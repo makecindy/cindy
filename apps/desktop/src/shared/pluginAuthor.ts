@@ -1,7 +1,6 @@
 import {
   isPluginStatisticCount,
   parsePluginDownloadStatistics,
-  VISIBILITY_AUDIENCE_EMAIL_MAX_LENGTH,
   type ManagedReleaseReview,
   type ManagedReleaseUploadFailure,
 } from '@cindy/plugin-protocol';
@@ -243,10 +242,7 @@ export const COLLEAGUES_PAGE_SIZE = 50;
 export const COLLEAGUE_SEARCH_LIMIT = 20;
 export const COLLEAGUE_SEARCH_MAX_LENGTH = 254;
 
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-export function isAudienceEmail(text: string): boolean {
-  return text.length <= VISIBILITY_AUDIENCE_EMAIL_MAX_LENGTH && EMAIL_PATTERN.test(text);
-}
+export { isAudienceEmail } from '@cindy/plugin-protocol/audience-draft';
 export const COLLEAGUE_LOOKUP_MAX = 100;
 
 export interface OrganizationReviewSnapshot {

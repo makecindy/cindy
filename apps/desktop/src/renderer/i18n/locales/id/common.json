@@ -1559,6 +1559,7 @@
     "REMOTE_PROVIDER_UNSUPPORTED": "Penyedia ini tidak mendukung tugas jarak jauh SSH; pilih sumber lain",
     "REMOTE_NATIVE_OAUTH_UNAVAILABLE": "Tugas jarak jauh tidak bisa memakai langganan Claude; pilih gateway atau model API key",
     "DEVICE_LINK_DEVICE_UNRESPONSIVE": "Perangkat tujuan sedang tidak merespons. Jaringan mungkin lambat atau perangkat sedang sibuk. Cindy akan terus memeriksa secara otomatis; coba lagi setelah koneksi pulih",
+    "DB_SCAN_TIMEOUT": "Pemindaian basis data melewati batas waktu. Coba lagi nanti.",
     "INTERNAL": "Terjadi kesalahan. Coba lagi nanti.",
     "SSH_CONFIG_CONCURRENT_MODIFICATION": "Konfigurasi SSH berubah di disk. Muat ulang lalu coba lagi.",
     "SSH_CONFIG_RELOAD_REQUIRED": "Konfigurasi SSH tersimpan, tetapi Cindy gagal menyegarkannya. Muat ulang konfigurasi SSH.",
@@ -3700,7 +3701,13 @@
           "recordingFailed": "Tidak bisa memulai perekaman pintasan: {{error}}",
           "listenerUnavailable": "Pendengar pintasan tidak bisa dijalankan. Mulai ulang Cindy lalu coba lagi.",
           "pendingInputMonitoring": "Pintasan tersimpan — berlaku setelah izin pendengar pintasan diberikan"
-        }
+        },
+        "waylandPortalUnavailable": "Desktop Wayland ini tidak menyediakan portal GlobalShortcuts, sehingga pintasan input suara global tidak tersedia. Pilih desktop X11 (Xorg) saat masuk, atau pakai tombol input suara di dalam aplikasi.",
+        "waylandPortalAvailable": "Tahan untuk bicara melalui portal GlobalShortcuts sistem. Di Wayland, teks hasil pengenalan disalin ke papan klip — tekan Ctrl+V untuk menempel.",
+        "waylandPortalAppIdRequired": "Sistem tidak dapat mengenali Cindy, sehingga pintasan input suara global tidak dapat didaftarkan lewat GlobalShortcuts. Buka Cindy versi terpasang dari menu aplikasi, atau pakai tombol input suara di dalam aplikasi.",
+        "waylandPortalHelperDependencyMissing": "Pintasan input suara global di Wayland memerlukan PyGObject, yang belum terpasang di sistem ini. Pasang lalu mulai ulang Cindy (Ubuntu/Debian: sudo apt install python3-gi; Arch: sudo pacman -S python-gobject; Fedora: sudo dnf install python3-gobject), atau pakai tombol input suara di dalam aplikasi.",
+        "waylandPortalBound": "Terikat",
+        "waylandPortalHyprlandHint": "Terdaftar di Hyprland. Ikat tombol ke {{shortcutId}} di konfigurasi Hyprland Anda, misalnya {{legacyBind}} atau di Lua Hyprland 0.56: {{luaBind}}."
       },
       "permissions": {
         "granted": "Diizinkan",
@@ -4917,6 +4924,12 @@
           "noPricing": "Tidak ada data harga untuk rute ini",
           "perMtok": "/ juta token",
           "discount": "Diskon",
+          "reasoningToggle": "Otomatis · Berpikir aktif/nonaktif",
+          "reasoningManual": "Manual · {{levels}}",
+          "reasoningOmit": "Tidak ditentukan",
+          "reasoningUnknownHint": "Tidak ada informasi tingkat. Pilih secara manual hanya jika layanan mendukungnya.",
+          "reasoningManualHint": "Hanya berlaku untuk model ini. Layanan harus mendukung tingkat tersebut.",
+          "reasoningOmitHint": "Gunakan setelan bawaan layanan tanpa mengirim tingkat penalaran.",
           "defaultEffort": "Tingkat penalaran bawaan",
           "defaultEffortHint": "Tingkat awal ketika model ini dipilih untuk tugas baru; masih bisa diubah sementara di dalam tugas.",
           "contextLimit": "Batas konteks",
@@ -6598,6 +6611,9 @@
     "collaboration": {
       "loading": "Memuat pengaturan kolaborasi…",
       "title": "Kolaborasi",
+      "remoteWorkerModel": "Model default untuk Worker jarak jauh",
+      "remoteWorkerModelHint": "Worker yang dikirim dari komputer ini ke komputer lain secara default menggunakan model dan tingkat penalaran ini, termasuk saat AI memberikan tugas. Komputer yang menjalankan Worker memilih penyedia.",
+      "remoteWorkerModelUnavailable": "Komputer yang dipilih tidak mendukung model atau tingkat penalaran default. Pilih opsi lain.",
       "workerSoftLimit": "Batas lunak Worker",
       "workerSoftLimitHint": "Menampilkan peringatan lunak ketika jumlah Worker mencapai ambang ini.",
       "workerHardLimit": "Batas keras Worker",
@@ -9820,7 +9836,10 @@
       "resetAllConfirm": {
         "heading": "Atur ulang semua pintasan ke bawaan?",
         "message": "Ini mengembalikan {{count}} pintasan kustom ke kombinasi bawaannya."
-      }
+      },
+      "waylandPortalConfigure": "Atur pintasan sistem",
+      "waylandUnsupportedBadge": "Tidak didukung",
+      "waylandScreenshotUnavailable": "Tangkapan layar area belum tersedia di Wayland. Pilih desktop X11 (Xorg) saat masuk untuk menggunakannya."
     },
     "ghosts": {
       "title": "Plugin",
@@ -11080,9 +11099,6 @@
         "cancel": "Batal",
         "action": "Tulis ulasan",
         "distribution": "Distribusi penilaian",
-        "open": "Ulas Plugin",
-        "collapse": "Sembunyikan ulasan",
-        "choosePlugin": "Pilih Plugin",
         "loading": "Memuat ulasan…",
         "loadFailed": "Ulasan gagal dimuat atau disimpan.",
         "notInstalled": "Pasang Plugin ini untuk memberi ulasan.",
@@ -15114,7 +15130,8 @@
       "useAvatar": "Pakai ini",
       "liveAvatars": "Avatar langsung",
       "liveBlackCat": "Kucing Hitam Minimalis",
-      "liveBlackCatHint": "Bereaksi langsung terhadap status percakapan"
+      "liveBlackCatHint": "Bereaksi langsung terhadap status percakapan",
+      "remoteCreateUnsupported": "{{device}} memerlukan versi Cindy yang lebih baru untuk membuat rekan dari jarak jauh."
     },
     "import": {
       "title": "Impor Rekan",
@@ -15340,7 +15357,16 @@
         "offline": "Tidak bisa terhubung ke cloud. Coba lagi nanti",
         "stillClearing": "Isi di cloud masih dihapus. Nyalakan lagi sinkronisasi setelah selesai",
         "failed": "Tidak bisa mengubah sinkronisasi cloud untuk {{name}}. Coba lagi nanti"
-      }
+      },
+      "requestRemoteControl": "Minta Kontrol Jarak Jauh",
+      "requestRemoteControlPurpose": "Terhubung ke rekan {{name}} dari komputer lain",
+      "requestRemoteControlPending": "Permintaan dikirim ke “{{device}}”. Menunggu persetujuan di komputer tersebut…",
+      "requestRemoteControlEnabled": "Kontrol jarak jauh aktif di “{{device}}”. Menyambungkan kembali…",
+      "requestRemoteControlDeclined": "Permintaan kontrol jarak jauh ditolak di “{{device}}”.",
+      "requestRemoteControlExpired": "Konfirmasi di “{{device}}” habis waktu.",
+      "requestRemoteControlBusy": "“{{device}}” sedang memproses permintaan lain atau baru saja menerima permintaan. Coba lagi sebentar lagi.",
+      "requestRemoteControlNoResponse": "“{{device}}” tidak merespons. Mungkin tidak terjangkau atau menjalankan versi Cindy yang lebih lama.",
+      "requestRemoteControlUnavailable": "Tidak dapat menghubungi “{{device}}”. Pastikan komputer tersebut online."
     },
     "market": {
       "heading": "Temukan Rekan",
@@ -15851,6 +15877,42 @@
       "metaWorkspace": "Ruang kerja",
       "metaGoal": "Tujuan",
       "summaryDone_one": "{{count}} selesai"
+    },
+    "configSync": {
+      "title": "Salin Konfigurasi “{{name}}”",
+      "description": "Salin persona, profil, Skill pribadi, dan preferensi kemampuan ke komputer lain tanpa memindahkan komputer utama.",
+      "syncToComputer": "Salin Konfigurasi ke Komputer Lain…",
+      "copyToThisComputer": "Salin Konfigurasi ke Komputer Ini…",
+      "copyHereShort": "Salin Konfigurasi ke Sini",
+      "settingsLocalRow": "Salin konfigurasi ke komputer lain",
+      "settingsRemoteRow": "Salin konfigurasi ke komputer ini",
+      "targetComputer": "Komputer Tujuan",
+      "noTargetComputer": "Tidak ada komputer online lain yang mengaktifkan kontrol jarak jauh.",
+      "modeLabel": "Tujuan",
+      "modeCreate": "Rekan independen baru",
+      "modeUpdate": "Perbarui rekan yang ada",
+      "newBuddyName": "Nama Rekan Baru",
+      "targetBuddy": "Rekan yang Ada",
+      "confirmOverwrite": "Timpa deskripsi, persona, avatar, Skill pribadi, dan preferensi kemampuan milik “{{name}}”. Riwayat obrolan, memori, file kerja, model, izin, dan saluran IM tetap utuh.",
+      "scopeIncluded": "Disalin: persona, deskripsi, konteks pengguna, avatar, Skill pribadi, dan preferensi kemampuan.",
+      "scopeExcluded": "Tidak disalin: riwayat obrolan, memori, file ruang kerja, koneksi IM, kredensial, dan rahasia. Model dan izin mengikuti pengaturan default komputer tujuan.",
+      "submitCreate": "Salin sebagai Rekan Baru",
+      "submitUpdate": "Timpa Konfigurasi",
+      "created": "Konfigurasi disalin ke rekan baru “{{name}}” di {{device}}.",
+      "updated": "Konfigurasi “{{name}}” diperbarui di {{device}}.",
+      "openBuddy": "Buka Rekan",
+      "missingCapabilitiesNotice": "{{count}} kemampuan yang direferensikan belum terpasang di komputer tujuan ({{items}}).",
+      "partialSkillsNotice": "{{count}} Skill pribadi gagal disalin.",
+      "errors": {
+        "snapshotMissing": "Belum ada cuplikan konfigurasi tersinkronisasi di cloud untuk “{{name}}”. Online-kan komputer utamanya atau aktifkan kontrol jarak jauh terlebih dahulu.",
+        "remoteUnsupported": "{{device}} memerlukan versi Cindy yang lebih baru untuk menyalin konfigurasi.",
+        "remoteOffline": "{{device}} sedang offline. Online-kan lalu coba lagi.",
+        "remoteControlOff": "{{device}} tidak mengizinkan kontrol jarak jauh.",
+        "remoteModelUnavailable": "Atur model default rekan yang tersedia di {{device}}, lalu coba lagi.",
+        "cindyBlocked": "Identitas Cindy default tidak dapat disalin ke komputer lain.",
+        "failed": "Gagal menyalin konfigurasi “{{name}}” ke {{device}}.",
+        "partialRemoteCreate": "“{{createdName}}” dibuat di “{{device}}”, tetapi penerapan pengaturannya gagal. Konfirmasi di bawah untuk mencoba pembaruan lagi."
+      }
     }
   },
   "common": {
@@ -18353,7 +18415,9 @@
       "inputFailed": "Input gagal",
       "transcriptKept": "Teks hasil pengenalan disimpan",
       "permissionRequired": "Perlu izin",
-      "error": "Input suara gagal"
+      "error": "Input suara gagal",
+      "copiedToClipboard": "Disalin ke papan klip",
+      "clipboardUnconfirmed": "Salin manual"
     },
     "hint": "Tekan pintasan lagi untuk input",
     "placeholder": "Mulai bicara…",
@@ -18364,7 +18428,9 @@
       "unconfirmed": "Tidak bisa dipastikan apakah input otomatis berhasil. Salin teksnya lalu masukkan secara manual.",
       "permission": "Izin Aksesibilitas diperlukan agar input suara bisa masuk ke aplikasi ini. Setelah diizinkan, coba lagi.",
       "appNotAllowed": "{{app}} tidak diizinkan mengendalikan aplikasi ini, jadi teksnya tidak dimasukkan. Tambahkan aplikasi ini untuk {{app}} di Penggantian Perlindungan Sistem & Aplikasi, atau salin teksnya dan tempel sendiri.",
-      "failed": "Input otomatis gagal. Salin teksnya lalu masukkan secara manual."
+      "failed": "Input otomatis gagal. Salin teksnya lalu masukkan secara manual.",
+      "copiedToClipboard": "Tekan Ctrl+V untuk menempel ke aplikasi saat ini.",
+      "clipboardUnconfirmed": "Tidak bisa dipastikan apakah papan klip sistem telah diperbarui. Klik Salin untuk menyalin teks secara manual."
     },
     "permissionPrompts": {
       "microphone": {
@@ -18481,6 +18547,7 @@
       "retryFailed": "Gambar sementara belum bisa dikirim. Pastikan komputer yang membuat gambar sedang online."
     },
     "failedSamplingAttempt": "Balasan ini belum selesai. Isinya hanya untuk referensi.",
+    "loadFollowingMessages": "Muat pesan berikutnya",
     "jumpToBottom": "Lompat ke bawah",
     "prevMessageJump": "Lompat ke pertanyaan sebelumnya: {{preview}}",
     "sessionLoading": "Memuat tugas",
@@ -18768,6 +18835,8 @@
       "gatewayQuotaExhausted": "Saldo Cindy AI tidak cukup, isi ulang untuk melanjutkan",
       "viewBalance": "Lihat saldo",
       "pluginEngineSignIn": "Masuk",
+      "pluginLoginRequired": "{{pluginName}} memerlukan login. Masuk melalui pengaturan plugin, lalu coba lagi.",
+      "openPluginSettings": "Buka pengaturan plugin",
       "viewBalanceTitle": "Buka “Penggunaan dan tagihan” untuk melihat saldo dan mengisi ulang",
       "credentialSwitchBusy": "Tugas Codex lain masih berjalan, jadi penyedia yang dipilih untuk tugas ini belum bisa diterapkan (proses Codex bersama perlu dimulai ulang). Klik “Coba lagi” setelah tugas tersebut selesai.",
       "accountBoundaryPending": "Cindy sedang mengganti status akun, jadi tugas ini belum bisa dimulai. Tunggu sebentar lalu klik “Coba lagi”; jika terus terjadi, mulai ulang Cindy.",
@@ -21654,6 +21723,8 @@
       "infoGit": "Hanya menghapus worktree menganggur yang bersih dan sudah digabung atau di-push. Tugas aktif dan perubahan lokal tetap dilindungi.",
       "infoMacOsNote": "Di macOS APFS, ukuran merupakan estimasi batas atas karena blok bersama.",
       "loadingTip": "Memeriksa ruang worktree…",
+      "notMeasured": "Belum diestimasi",
+      "lastMeasured": "Estimasi terakhir {{time}}",
       "diskLowSummary": "Sisa disk: {{free}} ({{percent}}%)",
       "shortDirty": "{{count}} perubahan belum disimpan",
       "shortUnpushed": "{{count}} commit lokal belum diunggah",
@@ -22012,6 +22083,7 @@
       "boundPluginEngineSelectionLocationRecovery": "Lokasi mesin plugin yang dipilih tidak dapat menjalankan otomasi ini. Di pengaturan model otomasi, pilih mesin di komputer yang didukung.",
       "boundPluginEngineTaskLocationRecovery": "Lokasi mesin plugin tugas tertaut tidak dapat menjalankan otomasi ini. Pindahkan mesin tugas ke komputer yang didukung atau hubungkan tugas yang kompatibel.",
       "boundPluginEngineModelRecovery": "Pengaturan model otomasi tidak cocok dengan mesin plugin tugas tertaut. Atur otomasi agar mengikuti model tugas.",
+      "sleepCatchUp": "Dijalankan setelah mode tidur (awalnya dijadwalkan pada {{time}})",
       "queueWaitTimeoutRecovery": "Waktu tunggu dalam antrean habis dan prompt tidak terkirim. Setelah tugas tujuan menganggur, klik “{{action}}” untuk menjalankannya lagi.",
       "prHookStatusOnlyRecovery": "Putaran ini hanya memeriksa status PR; skrip pemeriksaan awal tidak dijalankan. Skrip berjalan saat perubahan yang dipilih terjadi. Untuk menjalankannya setiap putaran, pilih “Ada aktivitas baru di PR”.",
       "automationHost": {
@@ -27586,6 +27658,7 @@
       "quotaOf": "Kuota: {{name}}",
       "managedBy": "Dikelola oleh “{{name}}”",
       "detach": "Lepaskan",
+      "bindingUnconfirmed": "Perutean cerdas tidak dapat dikonfirmasi. Periksa model dalam tugas ini.",
       "detached": "Dilepas dari perutean pintar. Model saat ini dipertahankan.",
       "autoTab": "Model cerdas",
       "routeDefault": "Bawaan rute",

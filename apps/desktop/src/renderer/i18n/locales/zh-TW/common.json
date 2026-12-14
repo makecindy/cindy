@@ -1542,6 +1542,7 @@
     "REMOTE_PROVIDER_UNSUPPORTED": "該供應商不支援 SSH 遠端會話，請更換來源",
     "REMOTE_NATIVE_OAUTH_UNAVAILABLE": "遠端任務不能使用 Claude 訂閱，請選擇閘道器或 API Key 模型",
     "DEVICE_LINK_DEVICE_UNRESPONSIVE": "暫時收不到目標裝置的回應，可能是網路較慢或裝置忙碌。Cindy 會自動持續偵測，連線恢復後再試",
+    "DB_SCAN_TIMEOUT": "掃描資料庫逾時，請稍後再試。",
     "INTERNAL": "操作失敗，請稍後重試。",
     "SSH_CONFIG_CONCURRENT_MODIFICATION": "SSH 設定已在磁碟上變更，請重新載入後再試。",
     "SSH_CONFIG_RELOAD_REQUIRED": "SSH 設定已儲存，但 Cindy 重新整理失敗。請重新載入 SSH 設定。",
@@ -3665,7 +3666,13 @@
           "recordingFailed": "無法開始錄製快捷鍵：{{error}}",
           "listenerUnavailable": "無法啟動快捷鍵監聽器，請重新啟動 Cindy 後再試",
           "pendingInputMonitoring": "快捷鍵已儲存，授權監聽權限後生效"
-        }
+        },
+        "waylandPortalUnavailable": "目前 Wayland 桌面未提供系統全域快捷鍵介面（GlobalShortcuts），無法註冊全域語音快捷鍵。可在登入時切換為 X11（Xorg），或改用應用程式內的語音輸入按鈕。",
+        "waylandPortalAvailable": "透過系統全域快捷鍵介面（GlobalShortcuts）按住說話。在 Wayland 下，識別結果會複製到剪貼簿，請按 Ctrl+V 貼上。",
+        "waylandPortalAppIdRequired": "系統無法識別 Cindy，無法透過 GlobalShortcuts 註冊全域語音快捷鍵。請從桌面應用程式選單啟動安裝版 Cindy，或改用應用程式內的語音輸入按鈕。",
+        "waylandPortalHelperDependencyMissing": "Wayland 下的全域語音快捷鍵需要 PyGObject，但目前系統尚未安裝。請安裝後重新啟動 Cindy（Ubuntu/Debian：sudo apt install python3-gi；Arch：sudo pacman -S python-gobject；Fedora：sudo dnf install python3-gobject），或改用應用程式內的語音輸入按鈕。",
+        "waylandPortalBound": "已繫結",
+        "waylandPortalHyprlandHint": "已向 Hyprland 註冊全域快捷鍵，請在 Hyprland 設定中將按鍵繫結至 {{shortcutId}}。範例：{{legacyBind}}；Hyprland 0.56 Lua：{{luaBind}}。"
       },
       "permissions": {
         "granted": "已授權",
@@ -4870,6 +4877,12 @@
           "noPricing": "此路由沒有報價資料",
           "perMtok": "/ 百萬 tokens",
           "discount": "折扣",
+          "reasoningToggle": "自動 · 思考開關",
+          "reasoningManual": "手動 · {{levels}}",
+          "reasoningOmit": "不指定",
+          "reasoningUnknownHint": "未取得可用檔位。確認服務支援後，可手動選擇。",
+          "reasoningManualHint": "僅適用於此模型，實際效果取決於服務支援。",
+          "reasoningOmitHint": "沿用服務預設值，不傳送推理強度。",
           "defaultEffort": "預設推理強度",
           "defaultEffortHint": "新任務選中該模型時的初始檔位，任務內仍可臨時調整。",
           "contextLimit": "上下文上限",
@@ -6551,6 +6564,9 @@
     "collaboration": {
       "loading": "正在載入協同設定…",
       "title": "協同",
+      "remoteWorkerModel": "遠端 Worker 預設模型",
+      "remoteWorkerModelHint": "從這台電腦派到其他電腦的 Worker 預設使用此模型和推理強度，AI 指派時也適用。由執行電腦選擇供應商。",
+      "remoteWorkerModelUnavailable": "這台電腦不支援預設模型或推理強度，請重新選擇。",
       "workerSoftLimit": "Worker 軟上限",
       "workerSoftLimitHint": "Worker 數量達到此門檻時給出軟提醒。",
       "workerHardLimit": "Worker 硬上限",
@@ -9773,7 +9789,10 @@
       "resetAllConfirm": {
         "heading": "恢復全部預設快速鍵？",
         "message": "這會還原已自訂的 {{count}} 項快速鍵，恢復為預設組合。"
-      }
+      },
+      "waylandPortalConfigure": "設定系統快捷鍵",
+      "waylandUnsupportedBadge": "暫不支援",
+      "waylandScreenshotUnavailable": "Wayland 暫不支援框選截圖，可在登入時選擇 X11（Xorg）。"
     },
     "ghosts": {
       "title": "插件",
@@ -11033,9 +11052,6 @@
         "cancel": "取消",
         "action": "寫短評",
         "distribution": "評分分布",
-        "open": "評價插件",
-        "collapse": "收起評價",
-        "choosePlugin": "選擇要評價的插件",
         "loading": "正在讀取評價…",
         "loadFailed": "無法讀取或儲存評價。",
         "notInstalled": "安裝此插件後即可評價。",
@@ -15061,7 +15077,8 @@
       "useAvatar": "使用這張",
       "liveAvatars": "動態形象",
       "liveBlackCat": "極簡黑貓",
-      "liveBlackCatHint": "隨對話狀態即時互動"
+      "liveBlackCatHint": "隨對話狀態即時互動",
+      "remoteCreateUnsupported": "「{{device}}」的 Cindy 版本暫不支援遠端新增夥伴，請更新該電腦上的 Cindy 後重試。"
     },
     "import": {
       "title": "匯入夥伴",
@@ -15287,7 +15304,16 @@
         "offline": "連不上雲端，請稍後再試",
         "stillClearing": "雲端內容還在刪除，刪完後再開啟同步",
         "failed": "沒能更改 {{name}} 的雲端同步，請稍後再試"
-      }
+      },
+      "requestRemoteControl": "請求開啟遠端控制",
+      "requestRemoteControlPurpose": "從其他電腦直連夥伴「{{name}}」",
+      "requestRemoteControlPending": "已向「{{device}}」傳送請求，請在對方電腦上確認…",
+      "requestRemoteControlEnabled": "「{{device}}」已開啟遠端控制，正在重新連線…",
+      "requestRemoteControlDeclined": "「{{device}}」拒絕了遠端控制請求。",
+      "requestRemoteControlExpired": "「{{device}}」上的確認已逾時，未開啟遠端控制。",
+      "requestRemoteControlBusy": "「{{device}}」正在處理其他確認或剛收到請求，請稍後再試。",
+      "requestRemoteControlNoResponse": "「{{device}}」未回應請求，可能暫時無法連線或 Cindy 版本較舊。",
+      "requestRemoteControlUnavailable": "無法向「{{device}}」發起請求，請確認對方電腦在線。"
     },
     "market": {
       "heading": "發現夥伴",
@@ -15790,6 +15816,42 @@
       "metaSource": "來源",
       "metaWorkspace": "工作區",
       "metaGoal": "目標"
+    },
+    "configSync": {
+      "title": "複製「{{name}}」的設定",
+      "description": "只複製夥伴的人設、資料、自有技能與能力偏好，不遷移主力電腦。",
+      "syncToComputer": "複製設定到其他電腦…",
+      "copyToThisComputer": "複製設定到此電腦…",
+      "copyHereShort": "複製設定到此電腦",
+      "settingsLocalRow": "複製設定到其他電腦",
+      "settingsRemoteRow": "複製設定到此電腦",
+      "targetComputer": "目標電腦",
+      "noTargetComputer": "目前沒有其他在線且允許遠端控制的電腦。",
+      "modeLabel": "目標方式",
+      "modeCreate": "新增獨立夥伴",
+      "modeUpdate": "更新既有夥伴設定",
+      "newBuddyName": "新夥伴名稱",
+      "targetBuddy": "目標夥伴",
+      "confirmOverwrite": "確認覆寫「{{name}}」的簡介、人設、頭像、自有技能與能力偏好（保留其對話紀錄、記憶、工作目錄、模型、權限與訊息平台連線）。",
+      "scopeIncluded": "會複製：人設、簡介、使用者背景、頭像、自有技能與能力偏好。",
+      "scopeExcluded": "不複製：對話紀錄、長期記憶、工作目錄、訊息平台連線、憑證與金鑰；模型與權限遵循目標電腦預設值。",
+      "submitCreate": "複製為新夥伴",
+      "submitUpdate": "確認覆寫設定",
+      "created": "已在「{{device}}」建立獨立夥伴「{{name}}」。",
+      "updated": "已更新「{{device}}」上「{{name}}」的設定。",
+      "openBuddy": "開啟夥伴",
+      "missingCapabilitiesNotice": "目標電腦尚未安裝 {{count}} 項關聯能力（{{items}}），其餘設定已保留。",
+      "partialSkillsNotice": "有 {{count}} 項自有技能未能寫入。",
+      "errors": {
+        "snapshotMissing": "雲端尚無「{{name}}」的完整設定快照，請先讓主力電腦在線完成同步，或開啟遠端控制後再複製。",
+        "remoteUnsupported": "「{{device}}」的 Cindy 版本暫不支援跨裝置複製設定，請更新後重試。",
+        "remoteOffline": "「{{device}}」已離線，請上線後重試。",
+        "remoteControlOff": "「{{device}}」未開放遠端控制。",
+        "remoteModelUnavailable": "請先在「{{device}}」設定可用的夥伴預設模型，再重試。",
+        "cindyBlocked": "不能跨裝置複製預設 Cindy 身分。",
+        "failed": "未能將「{{name}}」的設定複製到「{{device}}」，請重試。",
+        "partialRemoteCreate": "已在「{{device}}」建立「{{createdName}}」，但寫入設定失敗。確認下方選項後可繼續更新該夥伴。"
+      }
     }
   },
   "common": {
@@ -18274,7 +18336,9 @@
       "inputFailed": "輸入失敗",
       "transcriptKept": "已保留識別出的文字",
       "permissionRequired": "需要授權",
-      "error": "語音輸入失敗"
+      "error": "語音輸入失敗",
+      "copiedToClipboard": "已複製到剪貼簿",
+      "clipboardUnconfirmed": "請手動複製"
     },
     "hint": "再次按快捷鍵輸入",
     "placeholder": "開始說話…",
@@ -18285,7 +18349,9 @@
       "unconfirmed": "無法確認是否已經自動輸入。你可以複製文字後手動輸入。",
       "permission": "需要開啟輔助使用權限，才能自動把語音輸入到目前的應用程式。授權後可再次嘗試。",
       "appNotAllowed": "{{app}} 未獲准控制目前的 App，無法自動輸入。可在「System & App Protection Override」為 {{app}} 加入這個 App，或複製文字後手動貼上。",
-      "failed": "未能自動輸入。你可以複製文字後手動輸入。"
+      "failed": "未能自動輸入。你可以複製文字後手動輸入。",
+      "copiedToClipboard": "請按 Ctrl+V 貼上到目前應用程式。",
+      "clipboardUnconfirmed": "無法確認系統剪貼簿是否已更新。請點擊複製按鈕手動複製後貼上。"
     },
     "permissionPrompts": {
       "microphone": {
@@ -18401,6 +18467,7 @@
       "retryFailed": "暫時無法交付，請確認產生圖片的電腦在線。"
     },
     "failedSamplingAttempt": "此回覆未完成，內容僅供參考。",
+    "loadFollowingMessages": "載入後續訊息",
     "jumpToBottom": "跳到底部",
     "prevMessageJump": "跳到上一則提問：{{preview}}",
     "askUserQuestion": {
@@ -18683,6 +18750,8 @@
       "gatewayQuotaExhausted": "Cindy AI 餘額不足，請儲值後繼續",
       "viewBalance": "檢視餘額",
       "pluginEngineSignIn": "前往登入",
+      "pluginLoginRequired": "{{pluginName}} 需要登入。請在插件設定中完成登入後再試一次。",
+      "openPluginSettings": "開啟插件設定",
       "viewBalanceTitle": "開啟「用量和計費」檢視餘額並儲值",
       "credentialSwitchBusy": "Codex 正在其他任務中執行，暫時無法按本任務選擇的模型來源切換（需要重啟共享的 Codex 背景處理程序）。等它結束後點「重試」即可。",
       "accountBoundaryPending": "Cindy 正在切換帳號狀態，暫時無法開始這個任務。稍等片刻後點「重試」；如果一直出現，請重新啟動 Cindy。",
@@ -21555,6 +21624,8 @@
       "infoGit": "僅清理已合併或已推送且無改動的閒置副本，不會動未歸檔或有本機改動的任務。",
       "infoMacOsNote": "macOS APFS 共享區塊下空間為上限估算。",
       "loadingTip": "正在統計 worktree 空間…",
+      "notMeasured": "未估算",
+      "lastMeasured": "上次估算時間 {{time}}",
       "diskLowSummary": "所在磁碟剩餘 {{free}}（{{percent}}%）",
       "shortDirty": "有 {{count}} 處未提交改動",
       "shortUnpushed": "有 {{count}} 筆提交未上傳",
@@ -21909,6 +21980,7 @@
       "boundPluginEngineSelectionLocationRecovery": "所選插件引擎的位置不支援執行此自動化。請在自動化的模型設定中選擇受支援電腦上的引擎。",
       "boundPluginEngineTaskLocationRecovery": "繫結任務的插件引擎所在位置不支援執行此自動化。請將任務的引擎切換到受支援的電腦，或繫結相容的任務。",
       "boundPluginEngineModelRecovery": "自動化的模型設定與繫結任務的插件引擎不符。請將自動化設為沿用任務的模型。",
+      "sleepCatchUp": "休眠後補跑（原定 {{time}}）",
       "queueWaitTimeoutRecovery": "排隊等待逾時，提示詞未傳送。目標任務閒置後可點擊「{{action}}」補跑。",
       "prHookStatusOnlyRecovery": "本輪只核對了 PR 狀態，沒有執行前置檢查指令碼。出現所選變化時才會執行；若需每輪執行，請將觸發條件改成「有新動態」。",
       "automationHost": {
@@ -27466,6 +27538,7 @@
       "quotaOf": "配額：{{name}}",
       "managedBy": "目前由「{{name}}」持續託管",
       "detach": "解除託管",
+      "bindingUnconfirmed": "無法確認智慧路由設定，請在任務中檢查目前的模型。",
       "detached": "已解除智慧路由託管，保留目前模型",
       "autoTab": "智慧模型",
       "routeDefault": "路由預設",
