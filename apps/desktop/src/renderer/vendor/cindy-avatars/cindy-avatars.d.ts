@@ -94,6 +94,9 @@ export interface PartnerEngine extends PartnerMeta {
 export interface HubOptions {
   parallax?: boolean;
   pauseWhenHidden?: boolean;
+  pauseIdleWhenUnfocused?: boolean;
+  fps?: number;
+  idleFps?: number;
   defaultState?: AvatarState;
 }
 
