@@ -127,6 +127,28 @@ describe('mobile voice account rate limit', () => {
     expect(connectionProvider).toHaveBeenCalledTimes(1);
   });
 
+  it('stops switching managed ASR candidates when the WebSocket upgrade returns HTTP 429', async () => {
+    FakeSocket.instances = [];
+    const connectionProvider = vi.fn(async () => ({
+      websocketUrl: 'wss://voice.example.test/api/voice/asr',
+      authorizationToken: 'ticket-1',
+    }));
+    class RateLimitedHandshakeSocket extends FakeSocket {
+      constructor(url: string) {
+        super(url);
+        queueMicrotask(() => {
+          this.onerror?.({ message: 'Received bad response code from server: 429.' });
+        });
+      }
+    }
+    const provider = createMobileAsrProvider(managedCredential(), {
+      connectionProvider,
+      websocketFactory: RateLimitedHandshakeSocket as never,
+    });
+    await expect(provider.start()).rejects.toThrow('429');
+    expect(connectionProvider).toHaveBeenCalledTimes(1);
+  });
+
   it('still tries the next candidate for other session failures', async () => {
     const credential = managedCredential();
     const connectionProvider = vi.fn(async () => {
