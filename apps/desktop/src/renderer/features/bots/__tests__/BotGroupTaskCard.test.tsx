@@ -12,8 +12,8 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key.replace('bots.groupChat.task.state.', 'state:') }),
 }));
 vi.mock('../BotCollaborationCard', () => ({
-  BotTaskCard: ({ sessionId, inset }: { sessionId?: string; inset?: boolean }) => (
-    <span data-testid="live-card" data-inset={String(Boolean(inset))}>live:{sessionId}</span>
+  BotTaskCard: ({ sessionId, inset, surface }: { sessionId?: string; inset?: boolean; surface?: string }) => (
+    <span data-testid="live-card" data-surface={surface ?? (inset ? 'inset' : 'plain')}>live:{sessionId}</span>
   ),
 }));
 
@@ -153,7 +153,7 @@ describe('BotGroupLiveTaskCard', () => {
         />
       </>,
     );
-    expect(screen.getByTestId('live-card').dataset.inset).toBe('true');
+    expect(screen.getByTestId('live-card').dataset.surface).toBe('inset');
     for (const card of [
       screen.getAllByTestId('bot-group-task')[1]!,
       screen.getByTestId('bot-group-live-task'),
@@ -181,7 +181,7 @@ describe('BotGroupLiveTaskCard', () => {
         />
       </>,
     );
-    expect(screen.getByTestId('live-card').dataset.inset).toBe('false');
+    expect(screen.getByTestId('live-card').dataset.surface).toBe('elevated');
     for (const card of [
       screen.getAllByTestId('bot-group-task')[1]!,
       screen.getByTestId('bot-group-live-task'),

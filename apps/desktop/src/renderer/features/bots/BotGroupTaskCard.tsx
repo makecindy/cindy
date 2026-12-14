@@ -65,7 +65,7 @@ export function BotGroupTaskCard({
   if (owned && botId !== null && companionRunsHere(cloud, profiles.map((bot) => bot.id), botId)) {
     return (
       <div data-testid="bot-group-task" data-state={task.state} className="min-w-0 max-w-full">
-        <BotTaskCard card={task.meta} sessionId={task.meta.parentSessionId ?? undefined} inset={inset} />
+        <BotTaskCard card={task.meta} sessionId={task.meta.parentSessionId ?? undefined} surface={inset ? 'inset' : 'elevated'} />
       </div>
     );
   }
