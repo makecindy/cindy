@@ -297,6 +297,16 @@ export function ProjectSettingsDialog({
   const canEditMute = (snapshot?.settingsVersion ?? 0) >= HOST_PROJECT_SETTINGS_VERSION_NOTIFICATIONS_MUTED;
   const available = !!initial && (snapshot?.settingsVersion ?? 0) >= (create ? 6 : 2);
   const initialDirectory = project.workingDir.trim();
+  const namePatch = initial
+    ? resolveProjectSettingsNamePatch({
+        create,
+        directory,
+        name,
+        initialName: initial.name,
+        defaultName,
+        nameEdited: nameEdited.current,
+      })
+    : undefined;
   const dirty =
     !!initial &&
     ((create && (!!directory.trim() || !!repositoryUrl.trim())) ||
@@ -307,7 +317,7 @@ export function ProjectSettingsDialog({
   const hasUnsavedChanges =
     !!initial &&
     ((create && (directory.trim() !== initialDirectory || !!repositoryUrl.trim())) ||
-      (create && !nameEdited.current ? false : name.trim() !== initial.name) ||
+      namePatch !== undefined ||
       icon !== initial.icon ||
       (canEditMute && notificationsMuted !== initialNotificationsMuted) ||
       JSON.stringify(directories) !== JSON.stringify(initialDirectories));
@@ -385,15 +395,7 @@ export function ProjectSettingsDialog({
       notificationsMuted?: boolean;
       directories?: readonly ProjectDirectory[];
     } = {};
-    const nextName = resolveProjectSettingsNamePatch({
-      create,
-      directory,
-      name,
-      initialName: initial!.name,
-      defaultName,
-      nameEdited: nameEdited.current,
-    });
-    if (nextName !== undefined) value.name = nextName;
+    if (namePatch !== undefined) value.name = namePatch;
     if (icon !== initial!.icon) value.icon = icon;
     if (canEditMute && notificationsMuted !== initialNotificationsMuted) {
       value.notificationsMuted = notificationsMuted;

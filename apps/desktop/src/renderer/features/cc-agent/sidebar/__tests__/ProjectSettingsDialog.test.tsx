@@ -663,4 +663,93 @@ describe('ProjectSettingsDialog', () => {
     );
     expect(localOnClose).toHaveBeenCalledTimes(1);
   });
+
+  it('prompts discard confirmation when clearing a prefilled saved alias in create mode and closes cleanly when restored or untouched', async () => {
+    await seedRemoteSnapshot([{ projectKey: 'local:/home/ubuntu/source/smg', alias: 'Saved Alias' }]);
+    const onClose = vi.fn();
+    const view = render(
+      <ProjectSettingsDialog
+        project={makeProject({ workingDir: '/home/ubuntu/source/smg', displayName: '' })}
+        create
+        onClose={onClose}
+      />,
+    );
+
+    const input = view.getByLabelText('projectSettings.name') as HTMLInputElement;
+    await waitFor(() => expect(input.value).toBe('Saved Alias'));
+
+    fireEvent.change(input, { target: { value: '' } });
+    fireEvent.click(view.getByText('projectSettings.cancel'));
+    expect(onClose).not.toHaveBeenCalled();
+    expect(view.getByText('projectSettings.discardHint')).toBeTruthy();
+
+    fireEvent.click(view.getByText('projectSettings.keepEditing'));
+    expect(view.queryByText('projectSettings.discardHint')).toBeNull();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(view.getByText('projectSettings.discardHint')).toBeTruthy();
+
+    fireEvent.click(view.getByText('projectSettings.keepEditing'));
+    fireEvent.change(view.getByLabelText('projectSettings.name'), { target: { value: 'Saved Alias' } });
+    fireEvent.click(view.getByText('projectSettings.cancel'));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    cleanup();
+
+    const discardOnClose = vi.fn();
+    const discardView = render(
+      <ProjectSettingsDialog
+        project={makeProject({ workingDir: '/home/ubuntu/source/smg', displayName: '' })}
+        create
+        onClose={discardOnClose}
+      />,
+    );
+    const discardInput = discardView.getByLabelText('projectSettings.name') as HTMLInputElement;
+    await waitFor(() => expect(discardInput.value).toBe('Saved Alias'));
+    fireEvent.change(discardInput, { target: { value: '' } });
+    fireEvent.click(discardView.getByText('projectSettings.cancel'));
+    expect(discardOnClose).not.toHaveBeenCalled();
+    fireEvent.click(discardView.getByText('projectSettings.discard'));
+    expect(discardOnClose).toHaveBeenCalledTimes(1);
+    cleanup();
+
+    const saveOnClose = vi.fn();
+    const saveView = render(
+      <ProjectSettingsDialog
+        project={makeProject({ workingDir: '/home/ubuntu/source/smg', displayName: '' })}
+        create
+        onClose={saveOnClose}
+      />,
+    );
+    const saveInput = saveView.getByLabelText('projectSettings.name') as HTMLInputElement;
+    await waitFor(() => expect(saveInput.value).toBe('Saved Alias'));
+    fireEvent.change(saveInput, { target: { value: '' } });
+    fireEvent.click(saveView.getByRole('button', { name: 'projectSettings.createAction' }));
+    await waitFor(() => expect(saveOnClose).toHaveBeenCalledTimes(1));
+    expect(invoke).toHaveBeenCalledWith(
+      DEVICE_ID,
+      PROJECT_SETTINGS_SET_CHANNEL,
+      [
+        expect.objectContaining({
+          create: true,
+          projectKey: 'local:/home/ubuntu/source/smg',
+          value: expect.objectContaining({ name: '' }),
+        }),
+      ],
+    );
+    cleanup();
+
+    const plainOnClose = vi.fn();
+    const plainView = render(
+      <ProjectSettingsDialog
+        project={makeProject({ workingDir: '/home/ubuntu/source/plain-folder', displayName: '' })}
+        create
+        onClose={plainOnClose}
+      />,
+    );
+    const plainInput = plainView.getByLabelText('projectSettings.name') as HTMLInputElement;
+    await waitFor(() => expect(plainInput.value).toBe('plain-folder'));
+    fireEvent.click(plainView.getByText('projectSettings.cancel'));
+    expect(plainOnClose).toHaveBeenCalledTimes(1);
+    expect(plainView.queryByText('projectSettings.discardHint')).toBeNull();
+  });
 });
