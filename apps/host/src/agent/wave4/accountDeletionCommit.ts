@@ -203,7 +203,7 @@ function settlement(ports: Inputs, request: Request, scope: ReturnType<typeof ca
     receipt() { return receipt; },
     async finish() {
       closed = true;
-      if (!committed && attempted.size && scope.original()) {
+      if (!committed && attempted.size) {
         scope.writer();
         await hostAccountVaultLock(profile)(async () => compensate());
       }

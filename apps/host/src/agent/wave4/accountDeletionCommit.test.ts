@@ -261,9 +261,32 @@ test('failed compensation fences the profile until recovery under the original l
   assert.ok(f.state.suspended);
   await assert.rejects(f.confirm(f.page().ctx));
   f.state.restoreFailure = false;
+  const partial = await f.snapshot();
+  const writes = f.state.writes;
+  f.state.realm = 'global';
+  await assert.rejects(f.session.recover());
+  assert.equal(f.state.writes, writes);
+  assert.deepEqual(await f.snapshot(), partial);
+  assert.ok(f.state.suspended);
+  f.state.realm = 'cn';
+  await assert.rejects(f.session.requestChallenge(f.page().ctx));
+  await assert.rejects(f.confirm(f.page().ctx));
   await f.session.recover();
   assert.deepEqual(await f.snapshot(), f.before);
   assert.ok(!f.state.suspended);
+});
+
+test('external logout cannot discard pending credential compensation', async t => {
+  const f = await fixture(t);
+  f.state.fault = 'unlink';
+  f.state.restoreFailure = true;
+  await assert.rejects(f.confirm());
+  const writes = f.state.writes;
+  f.state.restoreFailure = false;
+  commitVolatileAppSession('signed-out');
+  await assert.rejects(f.session.recover());
+  assert.equal(f.state.writes, writes);
+  assert.ok(f.state.suspended);
 });
 
 test('a missing session fails before suspension or dispatch', async t => {
