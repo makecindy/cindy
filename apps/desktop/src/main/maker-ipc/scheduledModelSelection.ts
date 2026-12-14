@@ -37,6 +37,23 @@ const plainSelectionIdentifier = /^[a-z0-9][a-z0-9._-]*$/i;
 const namespacedSelectionModel = /^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*(?::[a-z0-9][a-z0-9._-]*)?$/i;
 const xaiAccountSelectionSource = /^xai~[a-z0-9][a-z0-9_-]*$/i;
 const catalogConfirmedSelections = new WeakSet<ScheduledModelSelection>();
+const runtimeConfirmedSources = new WeakSet<ScheduledModelSelection>();
+const credentialBoundary = /[._:/@~-]/g;
+const knownSelectionCredential = /(?:^|[^a-z0-9])(?:gh[pousr]_|github_pat_|xox[abposr]-|hf_[a-z0-9]{20,}|npm_[a-z0-9]{36}|glpat-[a-z0-9_-]{20,}|(?:sk|rk)_(?:live|test)_[a-z0-9]{16,}|gsk_[a-z0-9]{52}|xai-[a-z0-9]{80})/;
+
+function hasOpaqueSelectionSegment(value: string): boolean {
+  for (const segment of value.split(credentialBoundary)) {
+    if (segment.length >= 32 || /^[a-f0-9]{24,}$/i.test(segment)) return true;
+    if (segment.length >= 24 && (segment.match(/[0-9]/g)?.length ?? 0) >= 4) return true;
+    if (segment.length >= 20 && isMixedCaseWithDigits(segment)) return true;
+  }
+  return value.split(/[.:/@~]/).some(segment =>
+    segment.length >= 32 && isMixedCaseWithDigits(segment));
+}
+
+function isMixedCaseWithDigits(value: string): boolean {
+  return /[A-Z]/.test(value) && /[a-z]/.test(value) && /[0-9]/.test(value);
+}
 
 function isCompactJwt(value: string): boolean {
   const encrypted = /^([A-Za-z0-9_-]+)\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?=$|[^A-Za-z0-9_-])/.exec(value);
@@ -58,29 +75,27 @@ function containsDiagnosticCredential(value: string, normalized: string): boolea
     (normalized !== value && redactDiagnosticText(normalized, 96) !== normalized);
 }
 
-function safeSelectionIdentifier(value: string): boolean {
+function safeSelectionIdentifier(value: string, confirmed: boolean): boolean {
   if (value.length > 96 || /abort/i.test(value)) return false;
   const normalized = value.toLowerCase();
-  if (/(?:^|[^a-z0-9])(?:gh[pousr]_|github_pat_|xox[abposr]-|hf_[a-z0-9]{20,}|npm_[a-z0-9]{36}|glpat-[a-z0-9_-]{20,}|(?:sk|rk)_(?:live|test)_[a-z0-9]{16,})/.test(normalized) ||
-      containsDiagnosticCredential(value, normalized)) return false;
-  for (const boundary of value.matchAll(/[._:/@~-]/g)) {
+  if (knownSelectionCredential.test(normalized) || containsDiagnosticCredential(value, normalized)) return false;
+  for (const boundary of value.matchAll(credentialBoundary)) {
     const start = boundary.index + 1;
     if (containsDiagnosticCredential(value.slice(start), normalized.slice(start))) return false;
   }
-  return true;
+  return confirmed || !hasOpaqueSelectionSegment(value);
 }
 
 function displayScheduledModel(model: string, catalogConfirmed: boolean): string {
-  if (!safeSelectionIdentifier(model)) return '[redacted]';
+  const confirmed = catalogConfirmed || BUNDLED_CATALOG.modelRegistry?.models.some(entry => entry.id === model) === true;
+  if (!safeSelectionIdentifier(model, confirmed)) return '[redacted]';
   if (plainSelectionIdentifier.test(model)) return model;
-  return namespacedSelectionModel.test(model) &&
-    (catalogConfirmed || BUNDLED_CATALOG.modelRegistry?.models.some(entry => entry.id === model))
-    ? model : '[redacted]';
+  return namespacedSelectionModel.test(model) && confirmed ? model : '[redacted]';
 }
 
-function displayScheduledSource(providerId: string | null): string {
+function displayScheduledSource(providerId: string | null, runtimeConfirmed: boolean): string {
   if (providerId === null) return 'default';
-  if (!safeSelectionIdentifier(providerId)) return '[redacted]';
+  if (!safeSelectionIdentifier(providerId, runtimeConfirmed)) return '[redacted]';
   if (plainSelectionIdentifier.test(providerId) || providerId === LEGACY_XAI_CUSTOM_PROVIDER_RUNTIME_ID) {
     return providerId;
   }
@@ -96,14 +111,16 @@ export function formatScheduledModelSelectionFailure(
   providerId: string | null,
   reason: ScheduledModelSelectionFailureReason,
   catalogConfirmed = false,
+  runtimeConfirmed = false,
 ): string {
-  return `Scheduled model selection could not be applied (model: ${displayScheduledModel(model, catalogConfirmed)}, source: ${displayScheduledSource(providerId)}; reason: ${scheduledModelSelectionFailureReasons[reason]})`;
+  return `Scheduled model selection could not be applied (model: ${displayScheduledModel(model, catalogConfirmed)}, source: ${displayScheduledSource(providerId, runtimeConfirmed)}; reason: ${scheduledModelSelectionFailureReasons[reason]})`;
 }
 
 export class ScheduledModelSelectionApplyError extends Error {
   constructor(selection: ScheduledModelSelection, reason: ScheduledModelSelectionFailureReason) {
     super(formatScheduledModelSelectionFailure(
-      selection.model, selection.providerId, reason, catalogConfirmedSelections.has(selection),
+      selection.model, selection.providerId, reason,
+      catalogConfirmedSelections.has(selection), runtimeConfirmedSources.has(selection),
     ));
   }
 }
@@ -117,6 +134,7 @@ export function recordScheduledBoundByokModel(
   const engine = engines.find(candidate => candidate.key === provider.engineKey);
   if (engine?.boundByokModels?.[provider.hostProviderId]?.includes(selection.model)) {
     catalogConfirmedSelections.add(selection);
+    runtimeConfirmedSources.add(selection);
   }
   return selection;
 }
@@ -382,6 +400,7 @@ export function resolveScheduledModelSelection(
     fastMode: model.supportsFastMode === true && (builtinSelection.fastMode !== 'ultrafast' || (builtinSelection.agentKind === 'codex' && model.supportsUltrafastMode === true)) ? builtinSelection.fastMode : false,
   };
   if (model.id === resolved.model) catalogConfirmedSelections.add(resolved);
+  runtimeConfirmedSources.add(resolved);
   return resolved;
 }
 
@@ -475,6 +494,7 @@ export async function applyScheduledModelSelection(
     ? { ...rawResolved, accountId: undefined }
     : rawResolved;
   if (resolved !== rawResolved && catalogConfirmedSelections.has(rawResolved)) catalogConfirmedSelections.add(resolved);
+  if (resolved !== rawResolved && runtimeConfirmedSources.has(rawResolved)) runtimeConfirmedSources.add(resolved);
   const changesDevice = (target.agentDeviceId ?? null) !== (resolved.agentDeviceId ?? null);
   const changesPluginEngine = target.agentKind === 'acp' && resolved.agentKind === 'acp'
     && (target.providerId ?? null) !== (resolved.providerId ?? null);

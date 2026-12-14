@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers';
 import { applyScheduledModelSelection, formatScheduledModelSelectionFailure, resolveScheduledModelSelection, type ScheduledModelSelection } from '../scheduledModelSelection';
@@ -16,6 +17,9 @@ describe('scheduled model selection diagnostic', () => {
     ['model.alias.v1', 'provider.alias.v1'],
     ['npm_fixture', 'glpat-fixture'],
     ['sk_live_fixture', 'rk_test_fixture'],
+    ['gsk_fixture', 'xai-fixture'],
+    ['openai-xxxxxxxx', 'openai-xxxxxxxx'],
+    ['gpt-5.5', 'acp-plugin:_root__grok-acp:grok@xai~acc2'],
   ])('shows the model %s and its runtime source %s', (model, source) => {
     expect(formatScheduledModelSelectionFailure(model, source, 'superseded')).toBe(
       `${prefix} (model: ${model}, source: ${source}; reason: the selection was superseded)`,
@@ -99,6 +103,42 @@ describe('scheduled model selection diagnostic', () => {
     }
   });
 
+  it.each([
+    ['Groq', 'gsk_' + 'X'.repeat(52)],
+    ['xAI', 'xai-' + 'X'.repeat(80)],
+    ['unrecognized vendor', 'fixturevendor-' + createHash('sha256').update('synthetic vendor fixture').digest('hex')],
+    ['opaque lowercase hex', createHash('sha256').update('synthetic bare fixture').digest('hex').slice(0, 30)],
+    ['opaque lowercase alphanumeric', 'z8bgx6vh9psq305j7lrctfmy2wn'],
+    ['mixed case', 'Ab2Cv5Eg7Ws9Rm4Jt6Hq'],
+    ['compound base64url', 'aXb3Zp17_Cv5Eg7Ws9-M4Jt6Hq2xL8Zy'],
+  ])('redacts %s credentials in both fields irrespective of the alias prefix', (_family, credential) => {
+    for (const label of [credential, `alias_${credential}`, `alias.${credential}`]) {
+      expect(label.length).toBeLessThanOrEqual(96);
+      expect(formatScheduledModelSelectionFailure(label, 'source.alias', 'switch-failed')).toBe(
+        `${prefix} (model: [redacted], source: source.alias; reason: model switch failed)`,
+      );
+      expect(formatScheduledModelSelectionFailure('model.alias', label, 'switch-failed')).toBe(
+        `${prefix} (model: model.alias, source: [redacted]; reason: model switch failed)`,
+      );
+    }
+  });
+
+  it('allows verified opaque labels but never verified credential shapes', () => {
+    const knownModel = 'custom/generationwithacatalogverifiedlongname';
+    const knownSource = 'acp-plugin:_root__fixture:engine@byok-customerwitharegisteredlongruntimeid';
+    expect(formatScheduledModelSelectionFailure(knownModel, knownSource, 'superseded', true, true)).toContain(
+      `model: ${knownModel}, source: ${knownSource};`,
+    );
+    expect(formatScheduledModelSelectionFailure(knownModel, knownSource, 'superseded')).toContain(
+      'model: [redacted], source: [redacted];',
+    );
+    const groq = 'gsk_' + 'X'.repeat(52);
+    const xai = 'xai-' + 'X'.repeat(80);
+    expect(formatScheduledModelSelectionFailure(groq, xai, 'superseded', true, true)).toContain(
+      'model: [redacted], source: [redacted];',
+    );
+  });
+
   it('redacts an encrypted JWT with an empty key segment in both fields', () => {
     const header = Buffer.from('{"alg":"dir","enc":"A128GCM"}').toString('base64url');
     const iv = Buffer.alloc(12, 1).toString('base64url');
@@ -116,7 +156,7 @@ describe('scheduled model selection diagnostic', () => {
 
   it('shows a namespaced custom model after exact runtime catalog resolution for a remote selection', async () => {
     const model = 'meta/llama-4-405b';
-    const providerId = 'custom-provider';
+    const providerId = 'custom-providerwithanexactregisteredruntimeid';
     const provider = {
       id: providerId, name: providerId, source: 'user', connected: true, agents: ['codex'],
       auth: { method: 'none' },
