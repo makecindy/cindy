@@ -424,6 +424,7 @@ export interface DeviceLinkContextValue {
   getDevicePresenceEpoch?(deviceId: string): number;
   readDeviceList(options?: { fresh?: boolean }): Promise<{ devices: DeviceView[]; stale?: boolean; partial?: boolean;
     accountDirectory?: true;
+    rawAccountDevices?: readonly DeviceView[];
     displayBudget?: { remainingMs: number } }>;
   openLink(deviceId: string): Promise<LinkAcceptPayload>;
   reopenLink(deviceId: string): Promise<LinkAcceptPayload>;
@@ -977,7 +978,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       return { ...result, ...(snapshot.stale ? { stale: true as const } : {}),
         ...(snapshot.value.partial === true ? { partial: true as const } : {}),
         ...(officialRelay && !snapshot.stale && snapshot.value.partial !== true && snapshot.value.encryptedOnly !== true
-          ? { accountDirectory: true as const } : {}),
+          ? { accountDirectory: true as const, rawAccountDevices: rawDevices } : {}),
         displayBudget: { remainingMs: Math.max(0, snapshot.remainingMs) } };
     });
     rosterRequestRef.current = { client, epoch, route, promise };

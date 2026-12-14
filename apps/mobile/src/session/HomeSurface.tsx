@@ -1769,7 +1769,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       deviceRosterStateRef.current = nextRosterState;
       setDevices(serverDevices);
       const authoritative = directoryComplete && res.accountDirectory === true;
-      homeCacheDirectoryRef.current = authoritative ? res.devices : [];
+      homeCacheDirectoryRef.current = authoritative ? res.rawAccountDevices ?? [] : [];
       setDirectoryAuthoritative(authoritative);
       setDeviceRosterState(nextRosterState);
       setDeviceConnectionStates((current) => pruneHomeDeviceConnectionStates(
