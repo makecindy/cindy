@@ -1854,6 +1854,7 @@ import {
   projectModelGroupSessionListBinding,
   readActiveModelGroupBindingForDispatch,
   readModelGroupSessionBinding,
+  readScheduledBaselineModelGroupState,
   subscribeModelGroupSessionBindings,
   persistAppliedModelGroupBinding,
   targetMatchesPickedKey,
@@ -6455,7 +6456,7 @@ let scheduledBillingFallback: ScheduledBillingFallback | undefined;
 export const resolveScheduledBillingFallback: ScheduledBillingFallback = async (...args) =>
   await scheduledBillingFallback?.(...args) ?? null;
 
-let prepareScheduledModelPreferencesHolder: ((sessionId: string, override: boolean) => Promise<void>) | null = null;
+let prepareScheduledModelPreferencesHolder: ((sessionId: string, override: boolean, modelGroupId?: string | null) => Promise<void>) | null = null;
 let applyScheduledModelSelectionUnderLockHolder:
   ((
     sessionId: string,
@@ -6492,9 +6493,9 @@ export function recordDispatchedModel(sessionId: string, clientId: string): void
   recordDispatchedModelHolder?.(sessionId, clientId);
 }
 
-export async function prepareScheduledModelPreferencesUnderLock(sessionId: string, override: boolean) {
+export async function prepareScheduledModelPreferencesUnderLock(sessionId: string, override: boolean, modelGroupId?: string | null) {
   if (!prepareScheduledModelPreferencesHolder) throw new Error('Scheduled model selection is not initialized');
-  return prepareScheduledModelPreferencesHolder(sessionId, override);
+  return prepareScheduledModelPreferencesHolder(sessionId, override, modelGroupId);
 }
 
 export async function applyScheduledModelSelectionUnderLock(
@@ -14434,8 +14435,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     admitRemotePluginEngineTarget: (deviceId, target) =>
       agentSwitchDeps.admitRemotePluginEngineTarget!(deviceId, { ...target, providerId: target.providerId ?? '' }),
   });
-  prepareScheduledModelPreferencesHolder = async (sessionId, override) => {
-    if (override) await scheduledModelScope.begin(sessionId);
+  prepareScheduledModelPreferencesHolder = async (sessionId, override, modelGroupId) => {
+    if (override) await scheduledModelScope.begin(sessionId, { modelGroupId: modelGroupId ?? null });
     else await scheduledModelScope.restoreBeforeSend(sessionId);
   };
   applyScheduledModelSelectionUnderLockHolder = async (sessionId, selection, signal, assertModelCurrent) => {
@@ -14449,7 +14450,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       scheduled: true,
     });
     await replayPendingSessionContextWindowBudgetUnderLock(sessionId);
-    await scheduledModelScope.begin(sessionId);
+    await scheduledModelScope.begin(sessionId, { modelGroupId: selection.modelGroupId ?? null });
     let resolvedSelection = await applyScheduledProfile(sessionId, selection, signal, assertModelCurrent);
     const providerGroupChecked = !signal?.aborted
       ? await runProviderGroupBeforeSend({ providerGroupService, sessionId, signal, scheduled: true, log })
@@ -14548,7 +14549,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       let resolvedSelection: ScheduledModelSelection | undefined;
       if (selection) {
         stage = 'direct-send:applyScheduledModelSelection';
-        await scheduledModelScope.begin(sessionId);
+        await scheduledModelScope.begin(sessionId, { modelGroupId: selection.modelGroupId ?? null });
         resolvedSelection = await applyScheduledProfile(sessionId, selection, signal, assertModelCurrent);
       }
       let providerGroupChecked = false;
@@ -19854,7 +19855,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (params.onAccepted) {
         orcaInterAgentDispatcher.registerQueuedOrcaInterAgentAcceptedCallback(
           params.clientId,
-          () => params.onAccepted?.(enqueuedPermissions),
+          (context) => params.onAccepted?.(context?.recovered
+            ? {
+                permissionMode: context.permissionMode ?? enqueuedPermissions.permissionMode,
+                planMode: context.planMode ?? enqueuedPermissions.planMode,
+                recovered: true,
+              }
+            : enqueuedPermissions),
           params.onAcceptedRollback,
           params.onAcceptedCommit,
         );
@@ -21687,7 +21694,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   }
 
   async function activeModelGroupBinding(sessionId: string, row: {
-    source?: string | null; agentKind?: string | null; model?: string | null; providerId?: string | null; agentDeviceId?: string | null;
+    source?: string | null; agentKind?: string | null; model?: string | null; providerId?: string | null; agentDeviceId?: string | null; scheduledModelBaseline?: string | null;
   }) {
     await refreshAutoModelGroupRoutes();
     if (!row.providerId || !row.model ||
@@ -21698,6 +21705,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       providerId: row.providerId,
       agentDeviceId: row.agentDeviceId || undefined,
     });
+    const scheduledState = readScheduledBaselineModelGroupState(row.scheduledModelBaseline);
+    if (scheduledState.active) {
+      if (!scheduledState.selection) return null;
+      return {
+        selection: scheduledState.selection,
+        pickedKey: currentKey,
+        at: Date.now(),
+        fromScheduledBaseline: true as const,
+      };
+    }
     const binding = await readActiveModelGroupBindingForDispatch(sessionId, row);
     if (binding) return binding;
     const groupBinding = readProviderGroupBinding(sessionId);
@@ -21736,7 +21753,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const binding = await activeModelGroupBinding(sessionId, row);
     if (binding) {
       const offer = await readModelGroupRecoveryOffer(sessionId, { current, scheduled: true, accountUnavailable: true, visited: new Set(),
-        recordUnavailable: () => {}, ...('fromBotProfile' in binding ? { overrideSelection: binding.selection } : {}) });
+        recordUnavailable: () => {}, ...('fromBotProfile' in binding || 'fromScheduledBaseline' in binding ? { overrideSelection: binding.selection } : {}) });
       if (!offer || offer.agentDeviceId) return null;
       return { agentKind: dbToMakerEngineKind(offer.agentKind), model: offer.model, providerId: offer.providerId,
         agentDeviceId: null, effort: (offer.effort as Effort | undefined) ?? null, fastMode: offer.fastMode ?? false };
@@ -21894,11 +21911,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const excluded = new Set(visited.map(key => key.replace(/^claude-code\u0000/, 'cc\u0000')));
       const readOnlyLocal = row.source === 'bot' && await isReadOnlyGuestLaneSession(sessionId);
 
+      const fromScheduledBaseline = 'fromScheduledBaseline' in binding;
       const offer = await runOutsideDeviceLinkInvokeContext(() => readModelGroupRecoveryOffer(sessionId, {
         visited: excluded,
         ...recovery,
         ...(readOnlyLocal ? { readOnlyLocal } : {}),
-        ...('fromBotProfile' in binding ? { overrideSelection: binding.selection } : {}),
+        ...('fromBotProfile' in binding || fromScheduledBaseline ? { overrideSelection: binding.selection } : {}),
         recordUnavailable: (candidate) => recordFailedSessionRuntimeFallbackCandidate(sessionId, generation, {
           ...current,
           agentKind: dbToMakerEngineKind(candidate.agentKind),
@@ -21925,9 +21943,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         && (!!resolveSubscriptionPoolProviderRef(offer.providerId)
           || (!current.agentDeviceId && !!resolveSubscriptionPoolProviderRef(currentProviderId)))
         && (!!current.agentDeviceId || currentProviderId !== offer.providerId);
-      const localAccount = offer.agentDeviceId ? undefined : routedLocalAccountStep(
+      const rawLocalAccount = offer.agentDeviceId ? undefined : routedLocalAccountStep(
         sessionId, offer.providerId, offer.accountId, localSubscriptionSourceChanges,
       );
+      const localAccount = rawLocalAccount && fromScheduledBaseline
+        ? {
+            ...rawLocalAccount,
+            commit: async () => {
+              await recordScheduledPriorTaskAccount(sessionId, offer.providerId);
+              await rawLocalAccount.commit();
+            },
+          }
+        : rawLocalAccount;
       const groupBinding = readProviderGroupBinding(sessionId);
       const detachingForeignProviderGroup = Boolean(
         recovery.providerGroupMemberBlocked
@@ -21951,15 +21978,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           fastMode: offer.agentKind === 'acp' ? false : (offer.fastMode ?? false),
         },
         labels: { from: offer.fromLabel ?? current.model, to: `${offer.modelName} · ${offer.sourceName}` },
-        bindCommittedRoute: profile => {
-          if (profile.providerId) bindModelGroupSession(sessionId, binding.selection, modelGroupCandidateKey({
-            agentKind: makerToDbEngineKind(profile.agentKind),
-            model: profile.model,
-            providerId: profile.providerId,
-            agentDeviceId: profile.agentDeviceId || undefined,
-            accountId: profile.accountId,
-          }));
-        },
+        ...(fromScheduledBaseline
+          ? { scheduledModelSwitch: true }
+          : {
+              bindCommittedRoute: profile => {
+                if (profile.providerId) bindModelGroupSession(sessionId, binding.selection, modelGroupCandidateKey({
+                  agentKind: makerToDbEngineKind(profile.agentKind),
+                  model: profile.model,
+                  providerId: profile.providerId,
+                  agentDeviceId: profile.agentDeviceId || undefined,
+                  accountId: profile.accountId,
+                }));
+              },
+            }),
         ...(localAccount ? { localAccount } : {}),
       };
     },
@@ -24091,6 +24122,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const [botInput] = await getDbClient()
         .drizzle.select({
           agentKind: sessions.agentKind, providerId: sessions.providerId, model: sessions.model,
+          scheduledModelBaseline: sessions.scheduledModelBaseline,
           orcaRole: sessions.orcaRole,
           orcaRemoteLead: sessions.orcaRemoteLead,
           source: sessions.source,
@@ -24165,6 +24197,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           && ((origin?.kind === 'scheduler' && origin.runId) || ownsQuotaRoute())) {
           scheduledQuotaInputs.add(reconciledCreateOpts);
         } else scheduledQuotaInputs.delete(reconciledCreateOpts);
+        if (!ownsQuotaRoute()) await tagDirectSessionModelGroupInput(sessionId, reconciledCreateOpts);
       }
       const isAutoResumeSend =
         (args[3] as { persistUserMessage?: { autoResume?: boolean } } | undefined)
@@ -27446,7 +27479,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     async (_e, sessionId: unknown, clientId: unknown, locked: unknown, opts?: unknown) => {
       const sid = requireSessionId(sessionId);
       await assertRemoteInputControlBoundary(sid, isDeviceLinkInvoke(), opts);
-      return inputCoordinator.setEditLock(sid, requireClientId(clientId), locked === true);
+      return inputCoordinator.setEditLock(sid, requireClientId(clientId), locked === true, opts);
     },
   );
 

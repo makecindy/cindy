@@ -33,6 +33,11 @@ const state = vi.hoisted(() => ({
   modelGroupIds: [] as string[],
   pluginEngineShares: [] as { deviceId: string; name: string }[],
   pluginEngineCatalogues: new Map<string, unknown[] | null>(),
+  routeDevices: [] as { deviceId: string; name: string; favoriteSource?: { providerId: string } }[],
+  catalogHostDeviceId: undefined as string | undefined,
+  readPluginEngineCatalogues: vi.fn(),
+  devicesPluginEnginesKeys: [] as string[],
+  modelRouteCalls: [] as { controlledDeviceId?: string | null; leadAgentDeviceId?: string | null }[],
 }));
 vi.mock('@/features/provider-share/useProviderShareAgentDevices', () => ({
   useProviderShareAgentDevices: () => ({
@@ -42,7 +47,10 @@ vi.mock('@/features/provider-share/useProviderShareAgentDevices', () => ({
 }));
 vi.mock('@/hooks/usePluginEngines', async (importOriginal) => ({
   ...await importOriginal<object>(),
-  useDevicesPluginEngines: () => ({ catalogues: state.pluginEngineCatalogues, read: () => {} }),
+  useDevicesPluginEngines: (keys: readonly string[]) => {
+    state.devicesPluginEnginesKeys = [...keys];
+    return { catalogues: state.pluginEngineCatalogues, read: state.readPluginEngineCatalogues };
+  },
 }));
 vi.mock('react-router-dom', () => ({ useNavigate: () => vi.fn() }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { exists: () => true } }) }));
@@ -77,7 +85,14 @@ vi.mock('@/hooks/useDeviceProviders', () => ({
     error: state.remoteCatalogStatus === 'ready' ? null : 'catalog unavailable' }),
 }));
 vi.mock('@/hooks/useModelRouteDevices', () => ({
-  useModelRouteDevices: () => ({ leadAgentDeviceId: null, devices: [] }),
+  useModelRouteDevices: (input: { controlledDeviceId?: string | null; leadAgentDeviceId?: string | null }) => {
+    state.modelRouteCalls.push(input);
+    return {
+      leadAgentDeviceId: null,
+      devices: state.routeDevices,
+      ...(state.catalogHostDeviceId ? { catalogHostDeviceId: state.catalogHostDeviceId } : {}),
+    };
+  },
 }));
 vi.mock('@/hooks/useFeishuBot', () => ({ useFeishuBot: () => ({ status: 'disconnected' }) }));
 vi.mock('@/hooks/useWecomGroupNotificationSettings', () => ({ useWecomGroupNotificationSettings: () => ({}) }));
@@ -106,6 +121,9 @@ vi.mock('../ScheduleChips', () => ({
         onClick={() => selection.pluginEngines?.onSelect({ providerId: engine.providerId, deviceId: engine.deviceId, modelId: model.id })}>
         {engine.name} {model.id}
       </button>))}
+    {selection.pluginEngines && (
+      <button onClick={() => selection.pluginEngines?.readCatalogue?.()}>read plugin catalogues</button>
+    )}
     <button data-testid="model-selection" data-selection={JSON.stringify(selection)} onClick={() => onSelect({ engine: 'codex', modelId: 'remote-only', providerId: 'source',
       effort: 'ultra', fast: true, agentDevice: { deviceId: 'studio' } })}>select remote</button>
     <button onClick={() => onSelect({ engine: 'codex', modelId: 'remote-only', providerId: 'source',
@@ -165,6 +183,10 @@ beforeEach(() => {
   state.modelGroupIds = [];
   state.pluginEngineShares = [];
   state.pluginEngineCatalogues = new Map();
+  state.routeDevices = [];
+  state.catalogHostDeviceId = undefined;
+  state.devicesPluginEnginesKeys = [];
+  state.modelRouteCalls = [];
   localStorage.clear();
   vi.stubGlobal('electronAPI', { localDb: { bots: {
     list: vi.fn(async () => { throw new Error('full roster unavailable'); }),
@@ -741,6 +763,106 @@ it('edits a remote automation using the host share, reopens it and switches back
   await waitFor(() => expect(onSubmit).toHaveBeenLastCalledWith(expect.objectContaining({
     model: 'shared', modelAgentDeviceId: '', agentDeviceId: undefined, fastMode: false,
   }), true, host));
+});
+
+it('edits a remote automation with a plugin engine received through the host provider share and switches back to the host engine', async () => {
+  const host = 'automation-host';
+  const shareKey = modelCatalogKey('share:lizi', host)!;
+  state.catalogHostDeviceId = host;
+  state.routeDevices = [
+    { deviceId: 'share:lizi', name: 'Lizi AGY', favoriteSource: { providerId: 'acp-plugin:agy:engine' } },
+    { deviceId: 'share:builtin', name: 'Builtin Share', favoriteSource: { providerId: 'openai' } },
+  ];
+  const hostEngine = {
+    key: 'host:engine', providerId: 'acp-plugin:host:engine', ghostId: 'host', harnessId: 'engine', name: 'HostEngine',
+    availability: { state: 'available' as const }, models: [{ id: 'h1', displayName: 'H1' }],
+    permissionModes: [{ id: 'ask', displayName: 'Ask' }], defaultPermissionMode: 'ask', remoteUse: { supported: true, enabled: true },
+  };
+  const deviceLinkInvoke = vi.fn(async (_deviceId: string, channel: string) => (
+    channel === 'maker:list-plugin-engines' ? [hostEngine] : []
+  ));
+  Object.assign(window.electronAPI, { deviceLink: { invoke: deviceLinkInvoke } });
+  state.pluginEngineCatalogues = new Map([[shareKey, [{
+    key: 'agy:engine', providerId: 'acp-plugin:agy:engine', ghostId: 'agy', harnessId: 'engine', name: 'AGY',
+    availability: { state: 'available' }, models: [{ id: 'neon', displayName: 'Neon' }],
+    permissionModes: [], defaultPermissionMode: 'default', remoteUse: { supported: true, enabled: true },
+  }]]]);
+  const onSubmit = vi.fn(async (_input: unknown, _edit: boolean, _device?: string | null) => {});
+  const editor = (initial: Schedule, open = true) => render(
+    <ScheduleFormDialog open={open} initial={initial} targetDeviceId={host} onOpenChange={() => {}} onSubmit={onSubmit} />,
+  );
+  const save = () => fireEvent.click(screen.getByRole('button', { name: 'scheduler.editor.promptDialog.saveAria' }));
+  const view = editor(schedule());
+
+  await screen.findByRole('button', { name: 'HostEngine h1' });
+  expect(state.modelRouteCalls.at(-1)).toMatchObject({ controlledDeviceId: host });
+  expect(state.devicesPluginEnginesKeys).toEqual([shareKey]);
+
+  fireEvent.click(screen.getByRole('button', { name: 'read plugin catalogues' }));
+  expect(state.readPluginEngineCatalogues).toHaveBeenCalledTimes(1);
+
+  fireEvent.click(await screen.findByRole('button', { name: 'AGY neon' }));
+  save();
+  await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+    agentKind: 'acp',
+    modelAgentKind: 'acp',
+    providerId: 'acp-plugin:agy:engine',
+    model: 'neon',
+    agentDeviceId: 'share:lizi',
+    modelAgentDeviceId: 'share:lizi',
+  }), true, host));
+
+  view.unmount();
+  state.readPluginEngineCatalogues.mockClear();
+  const reopened = editor(schedule(JSON.parse(JSON.stringify(onSubmit.mock.calls[0][0]))));
+  expect(JSON.parse(screen.getByTestId('model-selection').getAttribute('data-selection')!).pluginEngines.active)
+    .toMatchObject({ providerId: 'acp-plugin:agy:engine', modelId: 'neon', deviceId: 'share:lizi' });
+  await waitFor(() => expect(state.readPluginEngineCatalogues).toHaveBeenCalledWith(shareKey));
+
+  fireEvent.click(await screen.findByRole('button', { name: 'HostEngine h1' }));
+  save();
+  await waitFor(() => expect(onSubmit).toHaveBeenLastCalledWith(expect.objectContaining({
+    agentKind: 'acp',
+    modelAgentKind: 'acp',
+    providerId: 'acp-plugin:host:engine',
+    model: 'h1',
+    agentDeviceId: undefined,
+    modelAgentDeviceId: '',
+  }), true, host));
+
+  reopened.rerender(
+    <ScheduleFormDialog open={false} initial={schedule()} targetDeviceId={host} onOpenChange={() => {}} onSubmit={onSubmit} />,
+  );
+  expect(state.modelRouteCalls.at(-1)).toMatchObject({ controlledDeviceId: undefined });
+});
+
+it('blocks saving a remote automation when its saved shared plugin engine is no longer available on the host', async () => {
+  const host = 'automation-host';
+  const shareKey = modelCatalogKey('share:removed', host)!;
+  state.catalogHostDeviceId = host;
+  state.routeDevices = [];
+  state.pluginEngineCatalogues = new Map([[shareKey, []]]);
+  const onSubmit = vi.fn(async () => {});
+  render(
+    <ScheduleFormDialog
+      open
+      initial={schedule({
+        agentKind: 'acp',
+        modelAgentKind: 'acp',
+        providerId: 'acp-plugin:agy:engine',
+        model: 'neon',
+        agentDeviceId: 'share:removed',
+        modelAgentDeviceId: 'share:removed',
+      })}
+      targetDeviceId={host}
+      onOpenChange={() => {}}
+      onSubmit={onSubmit}
+    />,
+  );
+  await waitFor(() => expect(state.readPluginEngineCatalogues).toHaveBeenCalledWith(shareKey));
+  fireEvent.click(screen.getByRole('button', { name: 'scheduler.editor.promptDialog.saveAria' }));
+  expect(onSubmit).not.toHaveBeenCalled();
+  expect(state.warning).toHaveBeenCalledWith('scheduler.editor.validation.pluginEngineUnavailable');
 });
 
 it('validates an override at the bound task location even without a saved device', async () => {

@@ -3157,8 +3157,8 @@
       },
       "linuxUpdates": {
         "title": "Instalasi dan pembaruan Linux",
-        "description": "Ubuntu memakai paket .deb sistem. Arch Linux dan Omarchy memakai penginstal direktori pengguna terkelola dengan payload .deb terverifikasi yang sama, tanpa manajer paket Debian.",
-        "item1": "Ubuntu: gunakan sudo apt install ./cindy-<version>-<arch>.deb. Arch/Omarchy: ikuti panduan instalasi direktori pengguna di docs/linux.md.",
+        "description": "Ubuntu memakai paket .deb sistem. Arch Linux, Omarchy, dan Fedora memakai penginstal direktori pengguna terkelola dengan payload .deb terverifikasi yang sama, tanpa manajer paket Debian.",
+        "item1": "Ubuntu: gunakan sudo apt install ./cindy-<version>-<arch>.deb. Arch/Omarchy/Fedora: ikuti panduan instalasi direktori pengguna di docs/linux.md.",
         "item2": "Setelah memilih pembaruan, instalasi .deb sistem memerlukan otorisasi; instalasi direktori pengguna dapat berganti versi tanpa kata sandi sistem. Versi dari manajer paket lain diperbarui melalui manajer paketnya.",
         "item3": "Linux x64 dan arm64 mendukung kanal Beta. Pembaruan Linux hanya diterapkan ketika kamu memilih mulai ulang, tidak pernah otomatis ketika idle."
       },
@@ -10507,6 +10507,7 @@
         "uiHost": "Menyediakan antarmuka dan aksi Host di Cindy",
         "uiHostAccess": "{{subject}}: {{access}}",
         "hostUi": {
+          "composerPet": "Tampilkan hewan di atas kotak input. Hewan menerima gerakan relatif penunjuk dalam obrolan, aktivitas mengetik, posisi kursor, dan status tugas tanpa teks pesan.",
           "viewScope": "Tampilkan halaman Plugin ({{scope}})",
           "view": "Tampilkan halaman {{scope}} memakai sumber daya “{{name}}”",
           "resource": "Memakai sumber daya {{kind}} “{{name}}”",
