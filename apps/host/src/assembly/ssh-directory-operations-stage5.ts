@@ -1,3 +1,4 @@
+import { sshCodexAuthActions, type SshCodexAuthExecutor } from '../../../desktop/src/main/remote-ssh/sshCodexAuthCore.js';
 import {
   addManagedHostWithInclude,
   updateManagedHostFields,
@@ -16,6 +17,8 @@ import { assertSshDocument, generateDocumentWorktreeName, readDocumentSshDraft, 
 import { captureSshConfigAdmission, handleSshAccessRequest, handleSshDeviceHostsRequest, normalizeAddInput } from '../../../desktop/src/main/remote-ssh/sshDirectoryActionsCore.js';
 import { isDeviceHost, type HostSnapshotWithPrefs } from '../../../desktop/src/main/remote-ssh/remoteSshSnapshotCore.js';
 import { remoteConnectionFieldsChanged } from '../../../desktop/src/main/remote-ssh/remoteSshReloadCore.js';
+import type { createSshKeyOperations } from '../../../desktop/src/main/remote-ssh/sshKeyOperationsCore.js';
+import { buildInstallCommand } from '../../../desktop/src/main/remote-ssh/ssh-keys.js';
 import { requireObject, requireString, throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 
 type Directory = Parameters<typeof withSshDirectoryWriteLease>[0];
@@ -33,11 +36,13 @@ interface DirectoryOperationPorts {
     check: () => void): Promise<HostSnapshotWithPrefs | null>;
   git: Pick<GitPorts, 'findProjects' | 'isCurrentOwner'>;
   loadModel: Model;
+  codexAuth?: SshCodexAuthExecutor;
+  localKeys?: ReturnType<typeof createSshKeyOperations>;
   accessTarget(): Parameters<typeof handleSshAccessRequest>[0];
   accessController(): Parameters<typeof handleSshDeviceHostsRequest>[0];
 }
 
-export function assembleSshDirectoryOperations(ports: DirectoryOperationPorts, lease: DomainAdmissionLease) {
+export function assembleSshDirectoryOperations(ports: DirectoryOperationPorts, lease: DomainAdmissionLease & { assertDeliveryCurrent?(): void }) {
   const { directory, pool } = ports;
   const files = sshDirectoryPaths(directory.profileDir, directory.homeDir);
   async function disk() {
@@ -49,7 +54,8 @@ export function assembleSshDirectoryOperations(ports: DirectoryOperationPorts, l
     assertSshDocument(document);
     const admitted = captureDomainAdmission(directory.profileDir, lease);
     const owner = directory.captureWriteAdmission();
-    const check = () => { signal.throwIfAborted(); assertSshDocument(document); admitted(); owner(); };
+    const selectionScope = () => { assertSshDocument(document); admitted(); owner(); };
+    const check = () => { signal.throwIfAborted(); selectionScope(); };
     const ready = <T>(id: string, work: (host: RemoteHost, assertCurrent: () => void) => Promise<T>) =>
       withReadySshHost(id, check, pool.get, async host => (await captureSshActionTarget(pool, host)).assertTarget, work);
     async function mutate(change: 'add' | 'update' | 'remove', raw: unknown) {
@@ -157,9 +163,50 @@ export function assembleSshDirectoryOperations(ports: DirectoryOperationPorts, l
         return value;
       });
     }
+    function localKeys() {
+      check();
+      if (!ports.localKeys) throwIpcError('PRECONDITION_FAILED', 'No approved local SSH key executor is available');
+      return ports.localKeys;
+    }
+    function captureAuth() {
+      check();
+      const executor = ports.codexAuth;
+      if (!executor) throwIpcError('PRECONDITION_FAILED', 'No authorized SSH login executor is available');
+      return (host: RemoteHost, current: () => void) => sshCodexAuthActions(host, () => {
+        current();
+        if (ports.codexAuth !== executor) throwIpcError('PRECONDITION_FAILED', 'The SSH login executor changed');
+      }, executor);
+    }
     return {
       add: (raw: unknown) => mutate('add', raw), update: (raw: unknown) => mutate('update', raw),
       remove: (raw: unknown) => mutate('remove', raw), pathRead,
+      async checkCodexAuth(id: string) {
+        const auth = captureAuth();
+        return ready(id, (host, current) => auth(host, current).check());
+      },
+      async syncCodexAuth(id: string) {
+        const auth = captureAuth();
+        return ready(id, (host, current) => auth(host, current).sync());
+      },
+      listLocalKeys: () => localKeys().list(document, check, selectionScope),
+      async readPubkey(publicFile: string) {
+        const content = await localKeys().read(document, publicFile, check);
+        check();
+        return { content };
+      },
+      generateKey(input: Parameters<ReturnType<typeof localKeys>['generate']>[1]) {
+        return localKeys().generate(document, input, check, selectionScope);
+      },
+      addKeyToAgent(input: Parameters<ReturnType<typeof localKeys>['load']>[1]) {
+        return localKeys().load(document, input, check);
+      },
+      buildInstallCommand(id: string, publicFile: string) {
+        const selected = localKeys().checkPublic(document, publicFile, check);
+        const host = pool.get(id);
+        if (!host) throwIpcError('SSH_HOST_NOT_FOUND', 'Unknown SSH host');
+        const { user, hostname, port } = host.config;
+        return { command: buildInstallCommand(user, hostname, port, selected), platform: process.platform };
+      },
       mkdir(id: string, pathname: string) {
         check();
         const original = ports.selectedRoot(document, id);
@@ -199,7 +246,13 @@ export function assembleSshDirectoryOperations(ports: DirectoryOperationPorts, l
           } });
       },
       generateName(raw: unknown) {
-        return generateDocumentWorktreeName({ source: document.source, current() { check(); return true; } }, raw, ports.loadModel);
+        const beforeDispatch = { source: document.source, current() { check(); return true; } };
+        return generateDocumentWorktreeName(beforeDispatch, raw, ports.loadModel, () => {
+          signal.throwIfAborted();
+          assertSshDocument(document);
+          if (typeof lease.assertDeliveryCurrent === 'function') lease.assertDeliveryCurrent();
+          else admitted();
+        });
       },
     };
   };

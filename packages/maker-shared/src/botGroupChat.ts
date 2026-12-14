@@ -611,6 +611,20 @@ function botGroupMentionReadSignature(signature: string | undefined): string {
   return hashIdx >= 0 ? signature.slice(hashIdx + 1) : '';
 }
 
+export function botGroupThreadMentionReads(signature: string | undefined, threads: readonly BotGroupThreadSummary[]) {
+  const ids = botGroupMentionReadSignature(signature);
+  if (!ids) return undefined;
+  const read = new Set(ids.split(','));
+  const unread = new Map<string, BotGroupThreadMentionSummary>();
+  for (const thread of threads) {
+    const mention = thread.lastMention;
+    if (thread.unread.mentioned && thread.unread.count > 0 && mention && !read.has(mention.messageId)) {
+      unread.set(thread.rootId, mention);
+    }
+  }
+  return { read, unread };
+}
+
 export function botGroupFollowedRootIds(signature: string | undefined): Set<string> {
   const parsed = parseThreadReadSignature(signature);
   const followed = new Set<string>();
@@ -976,10 +990,12 @@ export interface BotGroupSummary {
   round?: BotGroupRoundView;
   supportsMemberInvites?: boolean;
   allowMemberInvites?: boolean;
+  botReplyInThread?: boolean;
   supportsMemberMentionAll?: boolean;
   allowMemberMentionAll?: boolean;
   supportsMentionAudiences?: boolean;
   allowMentionAllBots?: boolean;
+  supportsBotReplyInThread?: boolean;
   supportsTopicMode?: boolean;
   supportsMessageDelete?: boolean;
   chatMode?: BotGroupChatMode;
@@ -1129,6 +1145,7 @@ export interface BotGroupCreateInput {
 
 export interface BotGroupUpdateInput {
   allowMemberInvites?: boolean;
+  botReplyInThread?: boolean;
   allowMemberMentionAll?: boolean;
   allowMentionAllBots?: boolean;
   chatMode?: BotGroupChatMode;
@@ -1351,23 +1368,29 @@ export function isChatOnlyGroupLane(routeKey: string | null | undefined): boolea
   return /^group:[^:]+:access:chat:[1-9][0-9]*(?::mask:[^:]+)?(?::plan:[^:]+|:thread:[^:]+|:talk:[^:]+|:personal-digest)?$/.test(routeKey ?? '');
 }
 
-export function groupLaneGuestPolicy(routeKey: string | null | undefined): ChatLaneGuestPolicy | null {
-  const match = typeof routeKey === 'string'
-    ? /^group:[^:]+:access:tools:[1-9][0-9]*:policy:(ro|auto|full)(?::(?:plan|thread|talk):[^:]+|:personal-digest)?$/.exec(routeKey)
-    : null;
-  return match ? (match[1] as ChatLaneGuestPolicy) : null;
+export function createBotLanePermissionPolicy() {
+  function groupLaneGuestPolicy(routeKey: string | null | undefined): ChatLaneGuestPolicy | null {
+    const match = typeof routeKey === 'string'
+      ? /^group:[^:]+:access:tools:[1-9][0-9]*:policy:(ro|auto|full)(?::(?:plan|thread|talk):[^:]+|:personal-digest)?$/.exec(routeKey)
+      : null;
+    return match ? (match[1] as ChatLaneGuestPolicy) : null;
+  }
+
+  function effectiveBotLanePermissionMode<T extends string | undefined>(
+    baseMode: T,
+    role: string,
+    routeKey: string | null | undefined,
+  ): T | 'ask' | 'auto' {
+    const policy = role === 'group' ? groupLaneGuestPolicy(routeKey) : null;
+    if (policy === 'ro') return 'ask';
+    if (policy === 'auto' && baseMode === 'bypassPermissions') return 'auto';
+    return baseMode;
+  }
+
+  return { groupLaneGuestPolicy, effectiveBotLanePermissionMode };
 }
 
-export function effectiveBotLanePermissionMode<T extends string | undefined>(
-  baseMode: T,
-  role: string,
-  routeKey: string | null | undefined,
-): T | 'ask' | 'auto' {
-  const policy = role === 'group' ? groupLaneGuestPolicy(routeKey) : null;
-  if (policy === 'ro') return 'ask';
-  if (policy === 'auto' && baseMode === 'bypassPermissions') return 'auto';
-  return baseMode;
-}
+export const { groupLaneGuestPolicy, effectiveBotLanePermissionMode } = createBotLanePermissionPolicy();
 
 export function isReadOnlyProjectGroupLane(routeKey: string | null | undefined): boolean {
   return groupLaneGuestPolicy(routeKey) === 'ro';
@@ -1465,7 +1488,7 @@ export type ChatGroupAction =
   | { type: 'assistantDevice'; deviceId: string }
   | { type: 'cancelAssistantDeviceWait'; executionId: string }
   | { type: 'notifications'; mode: ChatGroupNotificationMode }
-  | { type: 'update'; name: string; topic: string; description: string; expectedRevision: number; responseMode?: BotGroupReplyMode; speakingMode?: BotGroupSpeakingMode; allowMentionAllBots?: boolean; allowMemberMentionAll?: boolean; allowMemberInvites?: boolean; assistant?: boolean; chatMode?: BotGroupChatMode; topicPostPermission?: BotGroupTopicPostPermission }
+  | { type: 'update'; name: string; topic: string; description: string; expectedRevision: number; responseMode?: BotGroupReplyMode; speakingMode?: BotGroupSpeakingMode; allowMentionAllBots?: boolean; allowMemberMentionAll?: boolean; allowMemberInvites?: boolean; botReplyInThread?: boolean; assistant?: boolean; chatMode?: BotGroupChatMode; topicPostPermission?: BotGroupTopicPostPermission }
   | { type: 'deleteMessage'; messageId: string }
   | { type: 'nickname'; actorId: string; nickname: string | null }
   | { type: 'avatar'; actorId: string; avatar: { type: 'keep' | 'reset' } | { type: 'set'; data: Uint8Array; mimeType: string } }
@@ -1507,7 +1530,7 @@ export interface ChatServerApi {
     nextBefore: string | null;
   }>>;
   followThread(input: { groupId: string; rootId: string; following: boolean }): Promise<ChatServerResult<{ following: boolean }>>;
-  reply(input: { groupId: string; rootId: string; text: string; clientId: string; mentions: BotGroupMention; attachments?: BotGroupAttachmentInput[] }): Promise<ChatServerResult<{ messageId: string }>>;
+  reply(input: { groupId: string; rootId: string; quote?: BotGroupQuoteInput; text: string; clientId: string; mentions: BotGroupMention; attachments?: BotGroupAttachmentInput[] }): Promise<ChatServerResult<{ messageId: string }>>;
   editMessage?(input: {
     groupId: string;
     messageId: string;

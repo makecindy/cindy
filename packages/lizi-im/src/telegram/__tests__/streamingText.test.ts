@@ -694,3 +694,279 @@ describe('startTelegramProgressCarrier(官方 bot 只驱动过程载体)', () =>
     }
   });
 });
+
+describe('telegram streaming single-flight coalescing', () => {
+  it('在途 edit 长时间挂起期间的多次更新合并为尾沿单次最新编辑，绝不并发齐射', async () => {
+    vi.useFakeTimers();
+    try {
+      let releaseFirstEdit!: () => void;
+      let activeEdits = 0;
+      let maxConcurrentEdits = 0;
+      const editedTexts: string[] = [];
+      let editCallCount = 0;
+
+      const h = makeHarness({
+        editImpl: async (_messageId, markdown) => {
+          editCallCount += 1;
+          activeEdits += 1;
+          maxConcurrentEdits = Math.max(maxConcurrentEdits, activeEdits);
+          editedTexts.push(markdown);
+          try {
+            if (editCallCount === 1) {
+              await new Promise<void>((resolve) => {
+                releaseFirstEdit = resolve;
+              });
+            }
+          } finally {
+            activeEdits -= 1;
+          }
+        },
+      });
+      const handle = await startTelegramStreaming(h.deps, '第 0 帧');
+
+      handle.replace('第 1 帧');
+      await vi.advanceTimersByTimeAsync(TELEGRAM_UPDATE_THROTTLE_MS);
+      expect(editedTexts).toEqual(['第 1 帧']);
+
+      for (let i = 2; i <= 16; i += 1) {
+        handle.replace(`第 ${i} 帧`);
+        await vi.advanceTimersByTimeAsync(TELEGRAM_UPDATE_THROTTLE_MS);
+      }
+      expect(editedTexts).toEqual(['第 1 帧']);
+      expect(maxConcurrentEdits).toBe(1);
+
+      releaseFirstEdit();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(editedTexts).toEqual(['第 1 帧']);
+      expect(maxConcurrentEdits).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(TELEGRAM_UPDATE_THROTTLE_MS);
+      expect(editedTexts).toEqual(['第 1 帧', '第 16 帧']);
+      expect(maxConcurrentEdits).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(TELEGRAM_UPDATE_THROTTLE_MS * 3);
+      expect(editedTexts).toEqual(['第 1 帧', '第 16 帧']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('首帧 send 挂起期间收到多次 replace 绝不发出重复 send，落盘后仅尾沿 edit 最新帧', async () => {
+    vi.useFakeTimers();
+    try {
+      let releaseSend!: (id: string) => void;
+      const sends: string[] = [];
+      const edits: Array<{ id: string; text: string }> = [];
+      const carrier = startTelegramProgressCarrier({
+        send: async (markdown) => {
+          sends.push(markdown);
+          return new Promise<string>((resolve) => {
+            releaseSend = resolve;
+          });
+        },
+        edit: async (id, markdown) => {
+          edits.push({ id, text: markdown });
+        },
+      });
+
+      carrier.replace('首帧 1');
+      await vi.advanceTimersByTimeAsync(TELEGRAM_UPDATE_THROTTLE_MS);
+      expect(sends).toEqual(['首帧 1']);
+
+      carrier.replace('首帧 2');
+      await vi.advanceTimersByTimeAsync(TELEGRAM_UPDATE_THROTTLE_MS);
+      carrier.replace('首帧 3');
+      await vi.advanceTimersByTimeAsync(TELEGRAM_UPDATE_THROTTLE_MS);
+      expect(sends).toEqual(['首帧 1']);
+
+      releaseSend('p-1');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sends).toEqual(['首帧 1']);
+      expect(edits).toEqual([]);
+
+      await vi.advanceTimersByTimeAsync(TELEGRAM_UPDATE_THROTTLE_MS);
+      expect(sends).toEqual(['首帧 1']);
+      expect(edits).toEqual([{ id: 'p-1', text: '首帧 3' }]);
+
+      let rejectFailedSend!: (err: Error) => void;
+      const failedSends: string[] = [];
+      let activeSends = 0;
+      let maxConcurrentSends = 0;
+      const failingCarrier = startTelegramProgressCarrier({
+        send: async (markdown) => {
+          failedSends.push(markdown);
+          activeSends += 1;
+          maxConcurrentSends = Math.max(maxConcurrentSends, activeSends);
+          try {
+            if (failedSends.length === 1) {
+              return await new Promise<string>((_resolve, reject) => {
+                rejectFailedSend = reject;
+              });
+            }
+            return 'p-recovered';
+          } finally {
+            activeSends -= 1;
+          }
+        },
+        edit: async () => undefined,
+      });
+
+      failingCarrier.replace('失败首帧 1');
+      await vi.advanceTimersByTimeAsync(TELEGRAM_UPDATE_THROTTLE_MS);
+      failingCarrier.replace('失败首帧 2');
+      await vi.advanceTimersByTimeAsync(TELEGRAM_UPDATE_THROTTLE_MS);
+      failingCarrier.replace('失败首帧 3');
+      await vi.advanceTimersByTimeAsync(TELEGRAM_UPDATE_THROTTLE_MS);
+      expect(failedSends).toEqual(['失败首帧 1']);
+
+      rejectFailedSend(new Error('network timeout'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(failedSends).toEqual(['失败首帧 1']);
+      expect(maxConcurrentSends).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(TELEGRAM_UPDATE_THROTTLE_MS);
+      expect(failedSends).toEqual(['失败首帧 1', '失败首帧 3']);
+      expect(maxConcurrentSends).toBe(1);
+      expect(failingCarrier.messageId).toBe('p-recovered');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('中间 edit 失败且无后续更新时不自旋重刷，收到新更新才再次尝试', async () => {
+    vi.useFakeTimers();
+    try {
+      const edits: string[] = [];
+      let failNext = true;
+      const carrier = startTelegramProgressCarrier({
+        send: async () => 'p-1',
+        edit: async (_id, markdown) => {
+          edits.push(markdown);
+          if (failNext) {
+            failNext = false;
+            throw Object.assign(new Error('Bad Request: message to edit not found'), {
+              errorCode: 400,
+            });
+          }
+        },
+      });
+
+      carrier.replace('首帧');
+      await vi.advanceTimersByTimeAsync(TELEGRAM_UPDATE_THROTTLE_MS);
+      carrier.replace('失败帧');
+      await vi.advanceTimersByTimeAsync(TELEGRAM_UPDATE_THROTTLE_MS);
+      expect(edits).toEqual(['失败帧']);
+
+      await vi.advanceTimersByTimeAsync(TELEGRAM_UPDATE_THROTTLE_MS * 5);
+      expect(edits).toEqual(['失败帧']);
+
+      carrier.replace('恢复帧');
+      await vi.advanceTimersByTimeAsync(TELEGRAM_UPDATE_THROTTLE_MS);
+      expect(edits).toEqual(['失败帧', '恢复帧']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('并发 flush、finalize 与 close 在在途刷新挂起时保持单飞且不漏排空', async () => {
+    vi.useFakeTimers();
+    try {
+      let releaseFirstEdit!: () => void;
+      let active = 0;
+      let maxActive = 0;
+      const edits: string[] = [];
+      let failSecond = true;
+      const carrier = startTelegramProgressCarrier({
+        send: async () => 'p-1',
+        edit: async (_id, markdown) => {
+          active += 1;
+          maxActive = Math.max(maxActive, active);
+          edits.push(markdown);
+          try {
+            if (edits.length === 1) {
+              await new Promise<void>((resolve) => {
+                releaseFirstEdit = resolve;
+              });
+            } else if (failSecond) {
+              failSecond = false;
+              throw new Error('400 permanent');
+            }
+          } finally {
+            active -= 1;
+          }
+        },
+      });
+
+      carrier.replace('首帧');
+      await carrier.flush();
+
+      carrier.replace('第 1 次编辑');
+      await vi.advanceTimersByTimeAsync(TELEGRAM_UPDATE_THROTTLE_MS);
+      carrier.replace('第 2 次编辑');
+      const flushA = carrier.flush();
+      const flushB = carrier.flush();
+      releaseFirstEdit();
+      await Promise.all([flushA, flushB]);
+      expect(edits).toEqual(['第 1 次编辑', '第 2 次编辑']);
+      expect(maxActive).toBe(1);
+
+      let releaseBeforeClose!: () => void;
+      const closedEdits: string[] = [];
+      const closingCarrier = startTelegramProgressCarrier({
+        send: async () => 'p-2',
+        edit: async (_id, markdown) => {
+          closedEdits.push(markdown);
+          if (closedEdits.length === 1) {
+            await new Promise<void>((resolve) => {
+              releaseBeforeClose = resolve;
+            });
+          }
+        },
+      });
+      closingCarrier.replace('首帧');
+      await closingCarrier.flush();
+      closingCarrier.replace('关闭前在途');
+      await vi.advanceTimersByTimeAsync(TELEGRAM_UPDATE_THROTTLE_MS);
+      closingCarrier.replace('关闭前脏帧');
+      closingCarrier.close();
+      releaseBeforeClose();
+      await vi.advanceTimersByTimeAsync(TELEGRAM_UPDATE_THROTTLE_MS * 3);
+      expect(closedEdits).toEqual(['关闭前在途']);
+
+      let releaseBeforeFinalize!: () => void;
+      const finalizeOrder: string[] = [];
+      const h = makeHarness({
+        editImpl: async (_id, markdown) => {
+          finalizeOrder.push(`edit:${markdown}`);
+          if (markdown === '在途帧') {
+            await new Promise<void>((resolve) => {
+              releaseBeforeFinalize = resolve;
+            });
+          }
+        },
+        sendImpl: async (markdown) => {
+          finalizeOrder.push(`send:${markdown}`);
+          return markdown === '首帧' ? 'msg-1' : 'msg-2';
+        },
+      });
+      const handle = await startTelegramStreaming(h.deps, '首帧');
+      handle.replace('在途帧');
+      await vi.advanceTimersByTimeAsync(TELEGRAM_UPDATE_THROTTLE_MS);
+      handle.replace('待合并帧 1');
+      await vi.advanceTimersByTimeAsync(TELEGRAM_UPDATE_THROTTLE_MS);
+      handle.replace('待合并帧 2');
+      await vi.advanceTimersByTimeAsync(TELEGRAM_UPDATE_THROTTLE_MS);
+
+      const finalPromise = handle.finalize('最终答案');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(finalizeOrder).toEqual(['send:首帧', 'edit:在途帧']);
+
+      releaseBeforeFinalize();
+      await finalPromise;
+      await vi.advanceTimersByTimeAsync(TELEGRAM_UPDATE_THROTTLE_MS * 3);
+      expect(finalizeOrder).toEqual(['send:首帧', 'edit:在途帧', 'send:最终答案']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

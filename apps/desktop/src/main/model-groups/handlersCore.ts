@@ -21,14 +21,16 @@ import {
 } from '../../shared/modelGroups.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
+import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent, tapWindowBroadcast } from '../device-link/broadcast-tap.js';
 import { createLogger } from '../logger.js';
+import { MAKER_PUSH } from '../maker-ipc/channels.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { readModelGroupDecisions } from './decisionLog.js';
 import { assertModelGroupsCallerCore } from './remoteAccessCore.js';
 import { acceptModelGroupRouteNote, type ModelGroupRouteNotePorts } from './routeNote.js';
 import type { ModelGroupRuntime } from './runtimeCore.js';
 import {
-  bindModelGroupSession,
+  persistAppliedModelGroupBinding,
   projectModelGroupSessionBinding,
   readModelGroupSessionBinding,
   sanitizeModelGroupDeferredChoice,
@@ -163,7 +165,16 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
     set(raw: unknown, assertLocal?: () => void) {
       assertLocalOnly(assertLocal);
       const update = parseModelGroupsUpdate(raw);
-      return writeModelGroupsConfig(update.config, update.keep, update.edits);
+      const scope = captureDataOwnerBroadcastScope();
+      const saved = writeModelGroupsConfig(update.config, update.keep, update.edits);
+      if (scope.ownerStamp?.dataOwnerId && isDataOwnerBroadcastScopeCurrent(scope)) {
+        try {
+          tapWindowBroadcast(MAKER_PUSH.PROVIDER_CHANGED, {}, scope.ownerStamp);
+        } catch {
+          log.warn('failed to notify remote devices of a local route change');
+        }
+      }
+      return saved;
     },
 
     async readForSettings() {
@@ -293,18 +304,17 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
                 ? { taskEffortLevel: value.taskEffortLevel }
                 : {}),
             }
-          : {};
+          : undefined;
         const current = agentKind === 'acp' && ports.cancelDeferredRouteChoice
           ? await ports.readSessionTarget(sessionId) : null;
         assertCurrent();
-        if (bindModelGroupSession(sessionId, selection, pickedKey, undefined, bindOptions)) {
-          if (current?.status === 'active' && current.model === model &&
-              isSameAcpModelRoute(current, { agentKind, providerId, agentDeviceId })) {
-            await ports.cancelDeferredRouteChoice?.(sessionId);
-            assertCurrent();
-          }
-          ports.markPendingModelGroupPick?.(sessionId, pickedKey);
+        persistAppliedModelGroupBinding(sessionId, { selection, pickedKey, options: bindOptions });
+        if (current?.status === 'active' && current.model === model &&
+            isSameAcpModelRoute(current, { agentKind, providerId, agentDeviceId })) {
+          await ports.cancelDeferredRouteChoice?.(sessionId);
+          assertCurrent();
         }
+        ports.markPendingModelGroupPick?.(sessionId, pickedKey);
         if (!agentDeviceId && ports.pinLocalSource) {
           await ports.pinLocalSource(sessionId, { providerId, ...(accountId ? { accountId } : {}) });
         }

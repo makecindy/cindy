@@ -160,6 +160,24 @@ function isPiRequestBodyRecoveryExhausted(data: unknown): boolean {
     typeof value === 'string' && value.includes(PI_REQUEST_BODY_RECOVERY_EXHAUSTED));
 }
 
+function hasPiRequestBodyRejection(messages: OverflowSourceMessage[], freshInputClientId: string): boolean {
+  const latest = messages.findLast(message => message.role !== 'user' || message.clientId !== freshInputClientId);
+  if (latest?.role !== 'error') return false;
+  const error = errorContentToData(latest.content) as { sdkError?: unknown; diagnosticOnly?: unknown } | null;
+  if (error?.diagnosticOnly || typeof error?.sdkError !== 'string') return false;
+  const body = /^(?:HTTP\s+)?413[\s:]+(.+)$/is.exec(error.sdkError.trim())?.[1];
+  if (!body) return false;
+  if (/^request_too_large\b/i.test(body) ||
+      /^(?:(?:request entity|payload) too large|(?:failed to buffer the request body:\s*)?length limit exceeded|upstream rejected this request as too large)\.?$/i.test(body)) return true;
+  if (!body.startsWith('{')) return false;
+  try {
+    const envelope = JSON.parse(body);
+    return (envelope?.error ?? envelope)?.type === 'request_too_large';
+  } catch {
+    return false;
+  }
+}
+
 export function shouldRebuildPiNativeSession(data: unknown): boolean {
   return isContextOverflowErrorData(data, 'pi') || isPiPromptRpcTimeoutError(data) || isPiRequestBodyRecoveryExhausted(data);
 }
@@ -220,7 +238,7 @@ function isSyntheticUser(message: OverflowSourceMessage): boolean {
 }
 
 function hasTurnSideEffects(messagesAfterUser: OverflowSourceMessage[]): boolean {
-  return messagesAfterUser.some((message) => message.role !== 'error' && !isEmptyModelChangeMarker(message));
+  return messagesAfterUser.some((message) => message.role !== 'error' && message.role !== 'agent_switch' && !isEmptyModelChangeMarker(message));
 }
 
 export type OverflowReplayWireMessage =
@@ -600,6 +618,7 @@ export function shouldRebuildForModelWindowSwitch(input: {
 
 interface ModelWindowSwitchTarget {
   contextWindow: number;
+  verifiedCurrentWindow?: number | null;
   verifiedHandoffWindow?: number | null;
   nextInputChars?: number;
   recheckTargetPressure?: boolean;
@@ -619,7 +638,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     errorData: unknown,
     turnIdentity?: RecoveryTurnIdentity,
   ): Promise<boolean>;
-  prepareUnhealthySession(sessionId: string): Promise<boolean>;
+  prepareUnhealthySession(sessionId: string, freshInputClientId?: string): Promise<boolean>;
   prepareNativeSessionRecovery(
     sessionId: string,
     target: NativeSessionRecoveryTarget | 'retain-route' | null,
@@ -828,10 +847,13 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       const alreadyRolled =
         rebuildMeta?.reason === 'context-overflow' ? rebuildMeta.sourceUserClientId : null;
       let recoverySource = source;
-      if (oversized && !source.some((message) => message.role === 'user' && !isSyntheticUser(message))) {
+      if (oversized) {
         const sourceUser = await deps.findLatestUser?.(sessionId);
         signal?.throwIfAborted();
-        if (sourceUser && !isSyntheticUser(sourceUser)) recoverySource = [sourceUser, ...source];
+        if (sourceUser && !isSyntheticUser(sourceUser) && !source.some(message => message.clientId === sourceUser.clientId)) {
+          recoverySource = [...source, sourceUser]
+            .sort((a, b) => a.createdAt - b.createdAt || (a.rowid ?? 0) - (b.rowid ?? 0));
+        }
       }
       const plan = planContextOverflowRollover(recoverySource, alreadyRolled, oversized);
       if (plan.action === 'stop') {
@@ -985,12 +1007,17 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       liveUsage && Number.isFinite(liveUsage.contextWindow) && liveUsage.contextWindow > 0
         ? liveUsage.contextWindow
         : (sessionRow.contextWindow ?? 0);
-    const verifiedCurrentWindow = lookupVerifiedContextWindow(
-      deps.resolveVerifiedWindow,
-      sessionRow.model,
-      sessionRow.providerId,
-      sessionRow.agentKind,
-    );
+    const verifiedCurrentWindow =
+      typeof target.verifiedCurrentWindow === 'number' && target.verifiedCurrentWindow > 0
+        ? target.verifiedCurrentWindow
+        : sessionRow.agentDeviceId
+          ? null
+          : lookupVerifiedContextWindow(
+              deps.resolveVerifiedWindow,
+              sessionRow.model,
+              sessionRow.providerId,
+              sessionRow.agentKind,
+            );
     const piRuntimeWindow =
       liveUsage && Number.isFinite(liveUsage.contextWindow) && liveUsage.contextWindow > 0
         ? liveUsage.contextWindow
@@ -1087,7 +1114,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     return 'rebuilt';
   };
 
-  const runPrepare = async (sessionId: string, signal: AbortSignal): Promise<boolean> => {
+  const runPrepare = async (sessionId: string, signal: AbortSignal, freshInputClientId?: string): Promise<boolean> => {
     await deps.drainPersistQueue();
     const sessionRow = await deps.getSessionRow(sessionId);
     if (!sessionRow || sessionRow.status === 'deleted') return false;
@@ -1136,7 +1163,11 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     const window = effectiveContextWindow(sessionRow.model, reportedWindow, verified);
     const pressure = sessionRow.agentKind !== 'codex' && shouldRebuildForContextPressure(usedTokens, window);
     const compactFailed = liveUsage?.needsRollover === true;
-    const piByteRecoveryFailed = sessionRow.agentKind === 'pi' && isPiRequestBodyRecoveryExhausted(lastError);
+    const piBodyRejected = sessionRow.agentKind === 'pi' && sessionRow.source === 'desktop' &&
+      !sessionRow.agentDeviceId && !!freshInputClientId && !deps.hasExternalRecoveryOwner?.(sessionId) &&
+      hasPiRequestBodyRejection(source, freshInputClientId);
+    const piByteRecoveryFailed = piBodyRejected ||
+      (sessionRow.agentKind === 'pi' && isPiRequestBodyRecoveryExhausted(lastError));
     const tokenViolated =
       isContextOverflowErrorData(lastError, sessionRow.agentKind) ||
       isPiPromptRpcTimeoutError(lastError) ||
@@ -1185,6 +1216,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       : 'context-overflow';
     const pendingOutbound =
       lastUserIndex >= 0 &&
+      (!piBodyRejected || lastUser?.clientId === freshInputClientId) &&
       source.slice(lastUserIndex + 1).every((message) => message.role === 'error');
     const handoffGeneration = deps.readPendingHandoffGeneration?.(sessionId);
     const replaySource = await deps.listReplayMessages?.(sessionId) ?? source;
@@ -1401,7 +1433,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       }
     },
 
-    async prepareUnhealthySession(sessionId: string): Promise<boolean> {
+    async prepareUnhealthySession(sessionId: string, freshInputClientId?: string): Promise<boolean> {
       if (inFlight.has(sessionId)) {
         if (deps.needsSharedAccountIndexRebuild) {
           const row = await deps.getSessionRow(sessionId);
@@ -1414,7 +1446,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       const controller = new AbortController();
       inFlight.set(sessionId, controller);
       try {
-        return await deps.withCloseSuppressed(sessionId, () => runPrepare(sessionId, controller.signal));
+        return await deps.withCloseSuppressed(sessionId, () => runPrepare(sessionId, controller.signal, freshInputClientId));
       } catch (error) {
         deps.log.warn('unhealthy native session prepare failed', {
           sessionId,

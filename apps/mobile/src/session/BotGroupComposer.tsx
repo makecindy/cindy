@@ -1,5 +1,6 @@
 import { useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { ChatSnowcap } from './ChatSnow';
 import { useComposerResize } from './useComposerResize';
 import { useComposerDragOpen } from './useComposerDragOpen';
 import { useComposerPillOpen } from './useComposerPillOpen';
@@ -332,7 +333,7 @@ export function BotGroupComposer({
     },
   }));
 
-  const send = async () => {
+  const send = async (keepFocus = false) => {
     if (!canSend || sendingRef.current) return;
     const draft = text;
     const draftText = trimmed;
@@ -350,9 +351,11 @@ export function BotGroupComposer({
     }
     sendingRef.current = true;
     setSending(true);
-    inputRef.current?.blur();
-    setFocused(false);
-    Keyboard.dismiss();
+    if (!keepFocus) {
+      inputRef.current?.blur();
+      setFocused(false);
+      Keyboard.dismiss();
+    }
     updateText('');
     updateTitle('');
     setTopicComposerOpen(false);
@@ -440,7 +443,7 @@ export function BotGroupComposer({
       attemptRef.current = null;
       setAlsoSendToMain(false);
       tray.clearSent(attachmentIds);
-      if (!textRef.current) {
+      if (!keepFocus && !textRef.current) {
         inputRef.current?.blur();
         setFocused(false);
         Keyboard.dismiss();
@@ -562,7 +565,7 @@ export function BotGroupComposer({
       </ScrollView>
     </View> : null}
     {hint ? <Text accessibilityLiveRegion="polite" style={styles.hint}>{hint}</Text> : null}
-    <ResizableComposerInputRow
+    <View><ResizableComposerInputRow
       resize={resize}
       autoMaxHeight={shell.composerMaxHeight}
       chromeHeight={chromeHeight}
@@ -578,6 +581,7 @@ export function BotGroupComposer({
       accessibilityLabel={t('groupChat.composer.label')}
       inputRef={inputRef}
       inputTestID="botGroup.composer.input"
+      onHardwareSubmit={!actionDisabled && !showStop && !pickerOpen ? () => { void send(true); } : undefined}
       value={text}
       editable={online && hasMembers}
       placeholder={placeholder}
@@ -668,6 +672,8 @@ export function BotGroupComposer({
       trailing={trailing}
       testID="botGroup.composer.row"
     />
+    <ChatSnowcap />
+    </View>
     <ContextSheet
       visible={sheetOpen}
       onClose={() => setSheetOpen(false)}
@@ -710,7 +716,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   newTopicDock: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-start' },
   newTopicButton: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, minHeight: 40, paddingHorizontal: spacing.lg, borderRadius: radius.control, backgroundColor: colors.cta },
   newTopicButtonText: { color: colors.ctaText, fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, fontWeight: fontWeight.semibold },
-  wrap: { gap: spacing.sm, paddingHorizontal: spacing.lg, paddingTop: spacing.xs, paddingBottom: spacing.sm },
+  wrap: { flexShrink: 1, gap: spacing.sm, paddingHorizontal: spacing.lg, paddingTop: spacing.xs, paddingBottom: spacing.sm },
   leading: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
   control: { width: CONTROL_SIZE, height: CONTROL_SIZE, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center',
     borderWidth: StyleSheet.hairlineWidth },
@@ -719,7 +725,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   sendInactive: { backgroundColor: colors.surfaceChip, borderColor: colors.border },
   disabled: { opacity: 0.46 },
   hint: { color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, paddingHorizontal: spacing.xs },
-  picker: { backgroundColor: colors.surfaceElevated, borderColor: colors.border, borderWidth: StyleSheet.hairlineWidth,
+  picker: { flexShrink: 1, backgroundColor: colors.surfaceElevated, borderColor: colors.border, borderWidth: StyleSheet.hairlineWidth,
     borderRadius: radius.container, paddingVertical: spacing.xs, overflow: 'hidden' },
   pickerDivider: { height: StyleSheet.hairlineWidth, backgroundColor: colors.border, marginHorizontal: spacing.md, marginVertical: spacing.sm },
   pickerScroll: { maxHeight: PICKER_VISIBLE_ROWS * 44 },

@@ -32,7 +32,8 @@ export interface TaskRecoveryPorts {
 function deny(): never { return throwIpcError('PERMISSION_DENIED', 'Plugin write permission could not be confirmed'); }
 
 export function createTaskWriteRecovery(ports: TaskRecoveryPorts) {
-  return async (taskId: unknown, retry: boolean, assertLocalDocument: () => void) => {
+  return async (taskId: unknown, retry: boolean, assertLocalDocument: () => void,
+    assertDelivery?: () => void) => {
     assertLocalDocument();
     if (typeof taskId !== 'string' || !taskId || taskId.length > 128) throwIpcError('INVALID_PARAMS', 'taskId required');
     const db = ports.database();
@@ -55,9 +56,12 @@ export function createTaskWriteRecovery(ports: TaskRecoveryPorts) {
     check();
     const key = JSON.stringify([plugin, taskId]);
     const mode = ports.gate.recoverable(key, identity);
+    const originalLive = assertDelivery ? ports.live(taskId) : undefined;
+    if (assertDelivery && (!originalLive || original.status !== 'active' || original.planModeEnabled ||
+        originalLive.stablePlanModeState?.enabled !== false)) return { granted: false, available: false };
     if (!mode || !retry) return { granted: false, available: !!mode };
     const config = ports.configuration(plugin);
-    const live = ports.live(taskId);
+    const live = originalLive ?? ports.live(taskId);
     const checkedConfig = config === null || ports.permissionAllowed(original.permissionMode, config.mode);
     const assertWritable = () => {
       check();
@@ -126,7 +130,10 @@ export function createTaskWriteRecovery(ports: TaskRecoveryPorts) {
         return { granted: true };
       });
     });
-    check();
+    if (assertDelivery) {
+      assertDelivery();
+      if (ports.database() !== db || ports.installation(plugin) !== identity || ports.live(taskId) !== live) deny();
+    } else check();
     return { granted: result.granted, available: !result.granted, mode };
   };
 }

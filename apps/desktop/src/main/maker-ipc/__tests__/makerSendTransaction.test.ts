@@ -1,3 +1,5 @@
+import { createWorkingDirectoryPreflight } from '../workingDirectoryPreflight';
+import { PluginEngineAccountModelUnavailableError } from '../../plugin-engine-accounts/accountSelectionFailure.js';
 import { createOrcaTeamRosterNotes, type OrcaRosterMember } from '../orcaTeamRosterNote.js';
 import { RESTRICTED_DIRECTORY_REFRESH } from '../../__tests__/fixtures/acpDirectoryGrants';
 import Database from 'better-sqlite3';
@@ -603,6 +605,7 @@ it.each(['pi', 'codex', 'claude-code', 'acp', 'unavailable', 'disabled', 'acp-di
   const accepted = vi.fn();
   const transaction = createMakerSendTransaction(deps);
   const queue = new AgentInputCoordinator({
+    closeSessionForRebuild: async () => {},
     sendToAgent: async (id, msg, opts, sendOpts) =>
       (await transaction.sendToAgentAccepted(id, msg, opts, sendOpts)).outcome,
     sendToSessionHint: () => started ? hint : undefined,
@@ -828,6 +831,7 @@ it('relays a late Feishu answer through the Desktop input queue and send transac
   const accepted = vi.fn();
   const transaction = createMakerSendTransaction(deps);
   const queue = new AgentInputCoordinator({
+    closeSessionForRebuild: async () => {},
     sendToAgent: async (id, msg, opts, sendOpts) =>
       (await transaction.sendToAgentAccepted(id, msg, opts, sendOpts)).outcome,
     isTurnRunning: () => false, hasPendingInteraction: () => false, getAgentKind: () => 'codex',
@@ -1543,6 +1547,28 @@ describe('maker SEND transaction', () => {
     },
   );
 
+  it.each(['bootstrap', 'rehydrate'] as const)('preserves a plugin account model mismatch during %s', async (stage) => {
+    const oldSession = createSession({ id: 'session-1', workDir: 'C:\\repo' });
+    const stopped = new AgentStartupStoppedError(new PluginEngineAccountModelUnavailableError());
+    const { deps } = createDeps({
+      getSession: () => stage === 'rehydrate' ? oldSession : undefined,
+      isOrcaMcpHydrated: () => false,
+      synthesizeOrcaVendorOptionsFromDb: async () => true,
+      withRehydrateCloseSuppressed: async () => { throw stopped; },
+      bootstrapSession: async () => { throw stopped; },
+    });
+    await expect(createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'original', {
+      id: 'session-1', agentKind: 'acp', workingDir: 'C:\\repo', model: 'plugin-model',
+    })).resolves.toMatchObject({
+      accepted: false,
+      outcome: {
+        code: stage === 'rehydrate' ? 'REHYDRATE_FAILED' : 'LAZY_CREATE_FAILED',
+        message: '[MODEL_SELECTION_UNAVAILABLE] No subscription account is available',
+      },
+    });
+    expect(oldSession.send).not.toHaveBeenCalled();
+  });
+
   it('recognizes live shared native session ids across all engines and detects unavailable account errors', () => {
     for (const agentKind of ['claude-code', 'codex', 'pi', 'acp'] as const) {
       expect(liveSharedNativeId({
@@ -2221,6 +2247,7 @@ describe('maker SEND transaction', () => {
   it('links both attachment and text inputs to accepted Pi entries for exact retries', async () => {
     const { deps, session } = createDeps();
     session.agentKind = 'pi';
+    deps.prepareUnhealthySession = vi.fn(async () => false);
     const transaction = createMakerSendTransaction(deps);
 
     await transaction.sendToAgentAccepted(
@@ -2259,12 +2286,14 @@ describe('maker SEND transaction', () => {
     );
     expect(deps.linkPiUserEntry).toHaveBeenCalledTimes(2);
     expect(deps.linkPiUserEntry).toHaveBeenLastCalledWith('session-1', 'plain-client', 'pi-user-entry');
+    expect(deps.prepareUnhealthySession).toHaveBeenLastCalledWith('session-1', undefined, 'plain-client');
     deps.readPiUserEntry = vi.fn(async () => 'pi-user-entry');
     await transaction.sendToAgentAccepted('session-1', { type: 'user', content: 'Plain text' }, undefined, {
       retryUserClientId: 'plain-client',
       persistUserMessage: { clientId: 'retry-client', content: 'Plain text' },
     });
     expect(deps.readPiUserEntry).toHaveBeenCalledWith('session-1', 'plain-client');
+    expect(deps.prepareUnhealthySession).toHaveBeenLastCalledWith('session-1', undefined, undefined);
     expect(vi.mocked(session.send).mock.lastCall?.[1]?.retryTranscriptUserEntryId).toBe('pi-user-entry');
   });
 
@@ -2479,6 +2508,7 @@ describe('maker SEND transaction', () => {
     registerMakerSessionSendHandler(ipc, transaction);
     const accepted = vi.fn();
     const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
       sendToAgent: async (id, message, opts, sendOpts) =>
         (await ipc.invoke(MAKER_INVOKE.SEND, id, message, { id, ...opts }, sendOpts) as DesktopMakerSendResult).outcome,
       isTurnRunning: () => false, hasPendingInteraction: () => false, getAgentKind: () => 'codex',
@@ -2587,6 +2617,7 @@ describe('maker SEND transaction', () => {
         },
       );
       const coordinator = new AgentInputCoordinator({
+        closeSessionForRebuild: async () => {},
         sendToAgent, steerToAgent: vi.fn(), abortSession: vi.fn(),
         isTurnRunning: () => false, hasPendingInteraction: () => false,
         getAgentKind: () => 'pi', getSdkSessionId: async () => row.sdkSessionId ?? undefined,
@@ -2676,6 +2707,7 @@ describe('maker SEND transaction', () => {
           applyPendingAgentSwitchIfIdle(switchDeps, id, opts) });
         const transaction = createMakerSendTransaction(deps);
         const coordinator = new AgentInputCoordinator({
+          closeSessionForRebuild: async () => {},
           sendToAgent: async (id, msg, createOpts, sendOpts) =>
             (await transaction.sendToAgentAccepted(id, msg, { id, ...createOpts }, sendOpts)).outcome,
           isTurnRunning: () => false, hasPendingInteraction: () => false, getAgentKind: () => 'claude-code',
@@ -4436,6 +4468,40 @@ describe('maker SEND transaction', () => {
     release();
     await expect(sending).resolves.toMatchObject({ accepted: true });
     expect(deps.bootstrapSession).toHaveBeenCalledOnce();
+  });
+
+  it.each(['ready', 'gone'] as const)('checks a removed worktree after unarchiving and before dispatch: %s', async readiness => {
+    const h = createPreflightHarness();
+    const dir = '/repo/.cindy-worktrees/original';
+    const id = 'archived-local-task';
+    let status = 'archived';
+    h.deps.getManagedWorktreeBasePath = () => '/repo';
+    h.deps.getManagedWorktreeReadinessForSession = vi.fn(async () => {
+      expect(status).toBe('active');
+      return readiness;
+    });
+    h.io.stat.mockRejectedValue(filesystemError('ENOENT'));
+    const restored = createSession({ id, workDir: dir });
+    const { deps } = createDeps({
+      getSession: vi.fn(() => undefined),
+      restoreArchivedSessionForSend: vi.fn(async () => { status = 'active'; }),
+      checkWorkDirExists: createWorkingDirectoryPreflight(h.deps),
+      readSessionWorkingDirFromDb: vi.fn(async () => dir),
+      bootstrapSession: vi.fn(async () => ({ session: restored, didInjectOrcaInstructions: false, didInjectProjectContext: false })),
+    });
+    const result = await createMakerSendTransaction(deps).sendToAgentAccepted(id, 'continue', {
+      id, agentKind: 'codex', model: 'gpt-5.4', workingDir: dir,
+    });
+    expect(h.deps.getManagedWorktreeReadinessForSession).toHaveBeenCalledWith(id, dir);
+    expect(h.recover).not.toHaveBeenCalled();
+    if (readiness === 'ready') {
+      expect(result.accepted).toBe(true);
+      expect(restored.send).toHaveBeenCalledOnce();
+    } else {
+      expect(result.accepted).toBe(false);
+      expect(deps.bootstrapSession).not.toHaveBeenCalled();
+      expect(restored.send).not.toHaveBeenCalled();
+    }
   });
 
   it('does not resume or dispatch if restoring task status fails', async () => {

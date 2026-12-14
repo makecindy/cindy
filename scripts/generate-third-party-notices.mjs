@@ -174,6 +174,21 @@ function isSameOrInside(candidate, root) {
   );
 }
 
+function rootForPackage(root, pkgDir) {
+  if (!root || isSameOrInside(pkgDir, root) || !fs.existsSync(root)) return root;
+  const realRoot = fs.realpathSync.native(root);
+  if (isSameOrInside(pkgDir, realRoot)) return realRoot;
+
+  let dir = path.resolve(pkgDir);
+  const normalizedRoot = normalizePathForCompare(realRoot);
+  for (;;) {
+    if (normalizePathForCompare(fs.realpathSync.native(dir)) === normalizedRoot) return dir;
+    const parent = path.dirname(dir);
+    if (parent === dir) return root;
+    dir = parent;
+  }
+}
+
 function resolvePkgDir(name, fromDir, stopDir = REPO_ROOT) {
   const start = path.resolve(fromDir);
   const normalizedStop = stopDir ? normalizePathForCompare(stopDir) : null;
@@ -458,6 +473,7 @@ export function collectClosure(entryDirs, target, options) {
     const pkgDir = queue.shift();
     if (visitedDirs.has(pkgDir)) continue;
     visitedDirs.add(pkgDir);
+    const searchRoot = rootForPackage(stopDir, pkgDir);
 
     const pkgJson = readJson(path.join(pkgDir, "package.json"));
     const deps = new Map();
@@ -469,7 +485,7 @@ export function collectClosure(entryDirs, target, options) {
     }
 
     for (const [depName, depMeta] of deps) {
-      const depDir = resolvePkgDir(depName, pkgDir, stopDir);
+      const depDir = resolvePkgDir(depName, pkgDir, searchRoot);
       if (!depDir) {
         const label = `${depName} (from ${pkgJson.name})`;
         if (depMeta.optional) {
@@ -478,7 +494,7 @@ export function collectClosure(entryDirs, target, options) {
             pkgDir,
             pkgJson,
             target,
-            repoRoot,
+            repoRoot: rootForPackage(repoRoot, pkgDir),
             lockfileIndex,
             supportedArchitectures,
           });
@@ -912,6 +928,28 @@ function onnxRuntimeEntry(version) {
   });
 }
 
+function drawioViewerNotice() {
+  const drawioDir = path.join(DESKTOP_DIR, "src", "renderer", "vendor", "drawio");
+  const drawioLicense = normalizeNoticeText(
+    fs.readFileSync(path.join(drawioDir, "LICENSE"), "utf8"),
+  );
+  const drawioVersion =
+    /VERSION:"([\d.]+)"/.exec(
+      fs.readFileSync(path.join(drawioDir, "viewer-static.min.js"), "utf8"),
+    )?.[1] || "vendored";
+  return bundledComponent({
+    name: "drawio viewer (vendored)",
+    version: drawioVersion,
+    license: "Apache-2.0",
+    url: "https://github.com/jgraph/drawio",
+    licenseText:
+      drawioLicense +
+      "\n\nOnly the viewer JavaScript (viewer-static.min.js) is redistributed. " +
+      "Upstream icon sets / stencils / templates carry an additional no-Atlassian-use " +
+      "restriction; none of those assets are redistributed by this product.",
+  });
+}
+
 function buildDesktopCommonEntries(apacheText, sharpPackageNames) {
   const entries = [
     ...buildSpeakerModelEntries(apacheText),
@@ -1054,30 +1092,7 @@ function buildDesktopCommonEntries(apacheText, sharpPackageNames) {
   } catch {
   }
 
-  try {
-    const drawioDir = path.join(DESKTOP_DIR, "src", "renderer", "vendor", "drawio");
-    const drawioLicense = normalizeNoticeText(
-      fs.readFileSync(path.join(drawioDir, "LICENSE"), "utf8"),
-    );
-    const drawioVersion =
-      /VERSION:"([\d.]+)"/.exec(
-        fs.readFileSync(path.join(drawioDir, "viewer-static.min.js"), "utf8"),
-      )?.[1] || "vendored";
-    entries.push(
-      bundledComponent({
-        name: "drawio viewer (vendored)",
-        version: drawioVersion,
-        license: "Apache-2.0",
-        url: "https://github.com/jgraph/drawio",
-        licenseText:
-          drawioLicense +
-          "\n\nOnly the viewer JavaScript (viewer-static.min.js) is redistributed. " +
-          "Upstream icon sets / stencils / templates carry an additional no-Atlassian-use " +
-          "restriction; none of those assets are redistributed by this product.",
-      }),
-    );
-  } catch {
-  }
+  entries.push(drawioViewerNotice());
 
   entries.push(
     bundledComponent({
@@ -1235,6 +1250,52 @@ export function buildWindowsEntries(repoRoot = REPO_ROOT) {
       ),
     });
   });
+}
+
+function buildHarmonyArtifact() {
+  const inventory = readJson(path.join(REPO_ROOT, "docs/legal/vendor/harmony-asset-licenses.json"));
+  const source = fs.readFileSync(path.join(MOBILE_DIR, "src/session/richContentAssets.generated.ts"), "utf8").replace(/\r\n/g, "\n");
+  if (createHash("sha256").update(source).digest("hex") !== inventory.assetSha256) {
+    throw new Error("Mobile rich-content assets changed. Refresh and review the Harmony asset license inventory.");
+  }
+  const packages = inventory.packages.map((entry) => {
+    const policy = PACKAGE_POLICIES[entry.name];
+    if (FORBIDDEN_PACKAGE_POLICIES[entry.name] || policy?.category) {
+      throw new Error(`Review distribution terms for bundled ${entry.name}@${entry.version}`);
+    }
+    const override = policy && (!policy.verifiedVersion || entry.version === policy.verifiedVersion);
+    return {
+      ...entry, ecosystem: "npm",
+      license: normalizeLicenseExpression((override && policy.license) || entry.license),
+      licenseText: normalizeNoticeText(entry.licenseText),
+    };
+  });
+  const katex = packages.find((entry) => entry.name === "katex" &&
+    source.includes(`MOBILE_KATEX_VERSION = "${entry.version}"`));
+  if (!katex) throw new Error("Missing KaTeX runtime version in the Harmony distribution");
+  const ofl = readBundledLicense("apps/mobile/assets/fonts/JetBrainsMono-OFL.txt");
+  const licenseStart = ofl.indexOf("SIL OPEN FONT LICENSE Version 1.1");
+  if (licenseStart < 0) throw new Error("Missing SIL Open Font License 1.1 text");
+  return {
+    closure: { packages, excluded: [], missing: [] },
+    manual: [
+      ...buildProviderBrandingEntries(),
+      drawioViewerNotice(),
+      ...inventory.icons.map((icon) => bundledComponent({
+        ...icon, name: `${icon.name} SVG paths`, licenseText: normalizeNoticeText(icon.licenseText),
+      })),
+      bundledComponent({
+        name: "KaTeX WOFF2 fonts", version: katex.version, license: "OFL-1.1",
+        url: katex.url, licenseText: inventory.fontNotices + "\n\n" + ofl.slice(licenseStart),
+      }),
+    ],
+    productName: "Cindy native phone application — HarmonyOS",
+    description: ["原生鸿蒙 HAP 的共享协议、离线公式与图表，以及随包字体、图标的许可声明。"],
+    notes: [
+      "KaTeX、Mermaid、兼容层及 SVG 路径按实际随包素材披露。系统 Kit 由设备提供，DevEco 与 esbuild 用于构建。",
+      "提供商标识用于标明对应服务；图形著作权许可与商标使用条件分别适用。",
+    ],
+  };
 }
 
 function buildMobileEntries(apacheText, platform) {
@@ -1782,6 +1843,7 @@ function generateThirdPartyNotices() {
     "Apache License 2.0: https://www.apache.org/licenses/LICENSE-2.0";
 
   const artifactDefinitions = {
+    "mobile-harmony": buildHarmonyArtifact(),
     "desktop-win": {
       closure: mergeClosures(desktopWinNpm, cargoClosure),
       manual: [

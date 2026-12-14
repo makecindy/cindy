@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 
 export default {
   name: 'plugin-catalog-filters', entry: './fixture.tsx', viewport: { width: 1040, height: 640 },
-  real: 'PluginCatalogView, PluginCatalogBrowser source filters and sort, MarketPluginCard',
-  notCovered: 'Server paging, install transactions, recommendations and device targets; catalog pages are scenario data.',
+  real: 'PluginCatalogView, PluginRecommendationSlots, PluginCatalogBrowser source filters and sort, MarketPluginCard',
+  notCovered: 'Server paging, install transactions and device targets; catalog pages and recommendations are scenario data.',
   stubs: {
     'src/renderer/contexts/AuthContext': `export const useAuth = () => ({ mode: 'cloud', dataOwnerId: 'fixture', dataOwnerGeneration: 1, isAuthenticated: true, user: { id: 'fixture-user', membershipKind: 'org' } }); export const useOptionalAuthUser = () => null; export const useOptionalAuthDeviceId = () => 'fixture'; export const useOptionalDataOwnerGeneration = () => ({ dataOwnerId: 'fixture', generation: 1 });`,
   },
@@ -15,6 +15,7 @@ export default {
     'enterprise-wrap': { about: 'At the narrowest width the choices wrap instead of hiding in a scroller.', viewport: { width: 400, height: 640 } },
     'enterprise-search': { about: 'Search keeps the market title; the smaller filters sit apart from the sort menu.' },
     'sticky-wallpaper': { about: 'Catalog tabs stay on the same wallpaper while the list scrolls underneath.', viewport: { width: 720, height: 340 } },
+    'recommendations-wallpaper': { about: 'The progress line stays inside the featured card and passes behind sticky tabs.' },
     'installed-wallpaper': { about: 'The installed list and device picker share the sticky catalog backdrop.', viewport: { width: 720, height: 340 } },
     personal: { about: 'Personal market shows All, Official and Community as the same flat choices.' },
   },
@@ -22,6 +23,34 @@ export default {
     await page.locator('[data-plugin-id]').first().waitFor();
   },
   async check(page, ui) {
+    if (ui.case === 'recommendations-wallpaper') {
+      await page.emulateMedia({ reducedMotion: 'no-preference' });
+      const line = page.locator('.plugin-recommendation-progress-line');
+      await line.waitFor({ state: 'visible' });
+      await line.evaluate(el => {
+        const [clock] = el.getAnimations();
+        clock.pause();
+        clock.currentTime = clock.effect.getTiming().duration * 0.8;
+      });
+      await ui.capture('progress');
+      const card = await page.locator('.plugin-recommendation-card[data-featured="true"]').boundingBox();
+      const bar = await line.boundingBox();
+      const main = page.getByRole('main');
+      const heading = await page.locator('[data-catalog-region="heading"]').boundingBox();
+      await main.evaluate((el, y) => { el.scrollTop = y - el.getBoundingClientRect().top; }, bar.y - heading.height / 2);
+      await ui.capture('scrolled');
+      if (ui.role === 'before') return;
+      const behindHeading = await line.evaluate(el => {
+        const rect = el.getBoundingClientRect();
+        el.style.pointerEvents = 'auto';
+        const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+        el.style.removeProperty('pointer-events');
+        return Boolean(hit?.closest('[data-catalog-region="heading"]'));
+      });
+      assert.ok(behindHeading, 'Recommendation progress must scroll behind the sticky header');
+      assert.ok(bar.x - card.x >= 8 && card.y + card.height - (bar.y + bar.height) >= 8, 'Progress must clear the card corner');
+      return;
+    }
     if (ui.case.endsWith('-wallpaper')) {
       const heading = page.locator('[data-catalog-region="heading"]');
       const scroller = page.getByRole('main');

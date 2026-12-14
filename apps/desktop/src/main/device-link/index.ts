@@ -1196,7 +1196,7 @@ function decodeJwtExpiresAtMs(token: string): number | undefined {
   }
 }
 
-export async function buildDesktopRemoteDaemonEdgeConfig(renewOfficial = false): Promise<RemoteDaemonEdgeConfig | null> {
+export async function buildDesktopRemoteDaemonEdgeConfig(renewOfficial = false, desktopOnly = false): Promise<RemoteDaemonEdgeConfig | null> {
   if (!authManager.getAuthState().isAuthenticated || isAppSessionBoundaryPending()) {
     return null;
   }
@@ -1247,7 +1247,10 @@ export async function buildDesktopRemoteDaemonEdgeConfig(renewOfficial = false):
           }
         }
         if (enrolled && enrolled.certificate.expiresAt > Date.now()) {
-          const fallbackToken = allowsLegacy ? authManager.getAccessToken() : null;
+          if (enrolled.certificate.subject !== authManager.getCurrentUserId() ||
+              enrolled.certificate.deviceId !== authManager.getDeviceId() ||
+              !enrolled.certificate.networkId.startsWith('account:')) return null;
+          const fallbackToken = allowsLegacy && !desktopOnly ? authManager.getAccessToken() : null;
           return {
             mode: 'agent-net',
             deviceName: reportedName,
@@ -1286,6 +1289,7 @@ export async function buildDesktopRemoteDaemonEdgeConfig(renewOfficial = false):
     };
   }
 
+  if (desktopOnly) return null;
   const accessToken =
     authManager.getAccessToken() ??
     ((await authManager.refresh().catch(() => false)) ? authManager.getAccessToken() : null);
@@ -3519,9 +3523,12 @@ async function remoteInvokeLive(
       if (accelerated) return accelerated;
     }
     const invokeClient = client;
+    const needsSessionActivityPush = channel === 'notification:mark-session-unread'
+      && !isScopedPeer(deviceId)
+      && snapshotSubscriptions(deviceId).some(({ topics }) => topics.includes('sessions'));
     await ensureInvokeLinkReady(
       () => invokeClient.needsLinkRecovery(deviceId)
-        || (isSshTunnelOpenInvoke(channel, args) && !invokeClient.isLinkReady(deviceId)),
+        || ((needsSessionActivityPush || isSshTunnelOpenInvoke(channel, args)) && !invokeClient.isLinkReady(deviceId)),
       () => openRemoteLink(deviceId, { observed: false, preSend }),
       preSend,
     );

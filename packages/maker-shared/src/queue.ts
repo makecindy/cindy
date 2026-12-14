@@ -260,7 +260,13 @@ export function buildQueueRowPresentation(input: {
       moveDown: queueRowAction(baseDisabledReason, moveDownTarget, presentationText(localizer, 'message.queuePresentation.row.last', '已经是队列最后一条。')),
       steer: queueRowAction(baseDisabledReason ?? executionPausedSteerReason ?? steerUnsupportedReason ?? syntheticEditReason ?? autoSentReason),
       edit: queueRowAction(baseDisabledReason ?? syntheticEditReason ?? autoSentReason ?? orcaEditReason),
-      remove: queueRowAction(baseDisabledReason),
+      remove: queueRowAction(queueRowBaseDisabledReason({
+        busy: input.busy === true,
+        editLocked: false,
+        interactionLocked,
+        readOnlyReason: input.readOnlyReason,
+        steering,
+      }, localizer)),
     },
     editLocked,
     hint: queueRowHint({
