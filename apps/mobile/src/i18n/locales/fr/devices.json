@@ -1090,7 +1090,11 @@
       "memberLimitReached": "Un groupe peut compter jusqu’à {{limit}} amis. Désélectionnez-en pour enregistrer.",
       "saveFailed": "Les modifications du groupe d’amis n’ont pas été enregistrées",
       "deleteBuddySet": "Supprimer le groupe d’amis"
-    }
+    },
+    "pin": "Épingler en haut",
+    "unpin": "Désépingler",
+    "pinned": "Épinglés",
+    "pinFailed": "Impossible de modifier l’épinglage de l’ami."
   },
   "companionProfile": {
     "avatar": "Avatar",

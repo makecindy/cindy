@@ -2,6 +2,7 @@
 
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 
 import { setDataOwnerGeneration } from '../contexts/dataOwnerGeneration';
 import { createRemoteDeviceUsageMirror } from '../hooks/remoteDeviceUsageMirror';
@@ -14,6 +15,9 @@ import {
   requestRemoteCodexRateLimitsRefresh,
   useRemoteClaudeAccountUsage,
   useRemoteXaiRateLimit,
+  useRemoteXaiSubscriptionUsage,
+  requestRemoteCodexAccountRefresh,
+  requestRemoteXaiSubscriptionRefresh,
   resetRemoteDeviceUsageMirrorsForTest,
 } from '../hooks/useRemoteDeviceUsage';
 import {
@@ -712,4 +716,37 @@ it('rereads the recovered peer after the initial reset read failed, leaving its 
   expect(mocks.invoke.mock.calls[0]?.[0]).toBe('retry-a');
   a.unmount(); b.unmount();
   expect(mocks.reopenedListeners).toHaveLength(0);
+});
+
+it('never asks a shared-task host for account quota, even on focus, reconnects or explicit refreshes', async () => {
+  const peer = sharedTaskHostPeer('shared-task', 'host-device');
+  mocks.invoke.mockResolvedValue({ primary: { usedPercent: 3 } });
+  const views = renderHook(() => ({
+    codex: useRemoteCodexAccountUsage(peer, 'openai'),
+    live: useRemoteCodexAccountUsage(peer, 'openai', { live: true, web: true }),
+    state: useRemoteCodexRefreshState(peer, 'openai'),
+    claude: useRemoteClaudeAccountUsage(peer),
+    xai: useRemoteXaiSubscriptionUsage(peer, 'xai', { live: true }),
+    xaiLimit: useRemoteXaiRateLimit(peer),
+  }));
+  await flushMicrotasks();
+  act(() => {
+    requestRemoteCodexAccountRefresh(peer, 'openai', true);
+    requestRemoteCodexLiveRefresh(peer, 'openai');
+    requestRemoteXaiSubscriptionRefresh(peer, 'xai', true);
+    mocks.reopenedListeners.forEach(cb => cb({ deviceId: peer }));
+    mocks.peerResetListeners.forEach(cb => cb({ deviceId: peer }));
+    mocks.presenceListeners.forEach(cb => cb({ deviceId: peer, online: true }));
+    mocks.statusListeners.forEach(cb => cb({ status: 'online' }));
+    window.dispatchEvent(new Event('focus'));
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await act(async () => { await vi.advanceTimersByTimeAsync(600_000); });
+  expect(mocks.invoke).not.toHaveBeenCalled();
+  expect(views.result.current).toEqual({ codex: null, live: null, state: { failed: false, refreshing: false },
+    claude: null, xai: null, xaiLimit: null });
+  const neighbor = renderHook(() => useRemoteCodexAccountUsage('device-1', 'openai'));
+  await flushMicrotasks();
+  expect(mocks.invoke).toHaveBeenCalledWith('device-1', 'maker:usage:account', ['codex', 'openai', 'default-subscription-account']);
+  expect(neighbor.result.current).toMatchObject({ primary: { usedPercent: 3 } });
 });

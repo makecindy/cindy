@@ -1079,7 +1079,11 @@
       "memberLimitReached": "A buddy set can have up to {{limit}} buddies. Deselect some to save.",
       "saveFailed": "Buddy set changes were not saved",
       "deleteBuddySet": "Delete buddy set"
-    }
+    },
+    "pin": "Pin to top",
+    "unpin": "Unpin",
+    "pinned": "Pinned",
+    "pinFailed": "Couldn’t change the buddy’s pin."
   },
   "companionProfile": {
     "avatar": "Avatar",

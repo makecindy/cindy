@@ -1079,7 +1079,11 @@
       "memberLimitReached": "Satu grup dapat berisi hingga {{limit}} Rekan. Batalkan pilihan beberapa Rekan untuk menyimpan.",
       "saveFailed": "Perubahan grup Rekan tidak tersimpan",
       "deleteBuddySet": "Hapus grup Rekan"
-    }
+    },
+    "pin": "Sematkan ke atas",
+    "unpin": "Lepas sematan",
+    "pinned": "Disematkan",
+    "pinFailed": "Gagal mengubah status semat Rekan"
   },
   "companionProfile": {
     "avatar": "Avatar",

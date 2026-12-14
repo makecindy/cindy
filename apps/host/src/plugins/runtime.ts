@@ -583,7 +583,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   });
   const chromiumFailure = options.chromium?.available === false ? options.chromium : undefined;
   const sandbox = createHeadlessPluginSandbox({ ...assets, executablePath: options.chromiumExecutable ?? assets.executablePath ?? undefined, ownerKey: () => owner,
-    isCurrent: ghost => isCurrent(ghost), profileHoldMessage,
+    isCurrent: ghost => isCurrent(ghost), profileHoldMessage, log,
     send(ghost, payload) {
       const refusal = pluginPauseFailure();
       if (refusal) return Promise.resolve(refusal);

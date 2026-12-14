@@ -1079,7 +1079,11 @@
       "memberLimitReached": "仲間グループには最大 {{limit}} 人まで追加できます。選択を減らしてから保存してください。",
       "saveFailed": "仲間グループの変更は保存されませんでした",
       "deleteBuddySet": "仲間グループを削除"
-    }
+    },
+    "pin": "上部に固定",
+    "unpin": "固定を解除",
+    "pinned": "固定済み",
+    "pinFailed": "仲間の固定を変更できませんでした。"
   },
   "companionProfile": {
     "avatar": "アバター",

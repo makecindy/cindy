@@ -1079,7 +1079,11 @@
       "memberLimitReached": "每个伙伴集最多可有 {{limit}} 位伙伴。取消勾选部分伙伴后再保存。",
       "saveFailed": "伙伴集更改未保存",
       "deleteBuddySet": "删除伙伴集"
-    }
+    },
+    "pin": "置顶",
+    "unpin": "取消置顶",
+    "pinned": "已置顶",
+    "pinFailed": "未能更改伙伴的置顶状态"
   },
   "companionProfile": {
     "avatar": "头像",

@@ -1090,7 +1090,11 @@
       "memberLimitReached": "Cada grupo admite hasta {{limit}} amigos. Desmarca algunos para guardar.",
       "saveFailed": "Los cambios del grupo de amigos no se guardaron",
       "deleteBuddySet": "Eliminar grupo de amigos"
-    }
+    },
+    "pin": "Fijar arriba",
+    "unpin": "Desfijar",
+    "pinned": "Fijado",
+    "pinFailed": "No se pudo cambiar la fijación del amigo."
   },
   "companionProfile": {
     "avatar": "Avatar",

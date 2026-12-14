@@ -1079,7 +1079,11 @@
       "memberLimitReached": "Eine Freundesgruppe kann bis zu {{limit}} Freunde enthalten. Wähle einige ab, um zu speichern.",
       "saveFailed": "Änderungen an der Freundesgruppe wurden nicht gespeichert",
       "deleteBuddySet": "Freundesgruppe löschen"
-    }
+    },
+    "pin": "Oben anheften",
+    "unpin": "Lösen",
+    "pinned": "Angeheftet",
+    "pinFailed": "Das Anheften des Freundes konnte nicht geändert werden."
   },
   "companionProfile": {
     "avatar": "Avatar",

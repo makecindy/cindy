@@ -1079,7 +1079,11 @@
       "memberLimitReached": "그룹에는 동반자를 최대 {{limit}}명까지 추가할 수 있습니다. 일부 선택을 해제한 뒤 저장하세요.",
       "saveFailed": "동반자 그룹 변경 내용이 저장되지 않았습니다",
       "deleteBuddySet": "동반자 그룹 삭제"
-    }
+    },
+    "pin": "맨 위에 고정",
+    "unpin": "고정 해제",
+    "pinned": "고정됨",
+    "pinFailed": "동반자 고정 상태를 변경하지 못했습니다."
   },
   "companionProfile": {
     "avatar": "아바타",

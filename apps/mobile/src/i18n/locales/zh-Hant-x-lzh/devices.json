@@ -1079,7 +1079,11 @@
       "memberLimitReached": "一集至多容同伴 {{limit}} 位。減其所選而後儲存。",
       "saveFailed": "同伴之集之更未存",
       "deleteBuddySet": "刪同伴之集"
-    }
+    },
+    "pin": "置首",
+    "unpin": "罷置首",
+    "pinned": "已置首",
+    "pinFailed": "同伴置首未能更易"
   },
   "companionProfile": {
     "avatar": "肖像",
