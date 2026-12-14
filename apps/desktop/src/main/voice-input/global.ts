@@ -49,7 +49,7 @@ import {
   resolvePreferredSystemLocale,
 } from '../../shared/locale.js';
 import {
-  GLOBAL_VOICE_TASK_DRAFT_CHANNEL,
+  GLOBAL_VOICE_RENDERER_INSERT_CHANNEL,
   createVoiceGlobalShortcutSupportedArgument,
   createVoiceOverlayAuthPersistedHintArgument,
   createVoiceOverlayOsReleaseArgument,
@@ -59,7 +59,8 @@ import {
   supportsGlobalVoiceShortcut,
   voiceInputShortcutNeedsMacNativeListener,
   voiceInputShortcutNeedsWindowsNativeListener,
-  type GlobalVoiceTaskDraft,
+  type GlobalVoiceRendererInsert,
+  type GlobalVoiceRendererInsertResult,
   type VoiceInputSettings,
   type VoiceInputShortcut,
 } from '../../shared/voiceInputData.js';
@@ -234,6 +235,7 @@ type WindowsOverlayOrigin = {
   window: BrowserWindow;
   hwnd: string;
   url: string;
+  shortcutId: string;
 };
 
 type OverlayStart = {
@@ -1648,7 +1650,7 @@ function sendShortcutToFocusedWindowOrFallback(
   phase?: Extract<GlobalVoiceInputShortcutPhase, 'start'>,
 ): void {
   const id = `${invokedAt}-${++focusedWindowShortcutClaimSeq}`;
-  const windowsOrigin = process.platform === 'win32' ? captureWindowsOverlayOrigin(focusedWindow) : undefined;
+  const windowsOrigin = process.platform === 'win32' ? captureWindowsOverlayOrigin(focusedWindow, id) : undefined;
   if (pendingFocusedWindowShortcutClaim) {
     if (pendingFocusedWindowShortcutClaim.modifierEndQueued) {
       pendingModifierOverlaySubmit = true;
@@ -2675,10 +2677,10 @@ async function focusLinuxX11PasteTarget(pasteTarget: MacPasteTarget | null | und
   }
 }
 
-function captureWindowsOverlayOrigin(window: BrowserWindow): WindowsOverlayOrigin {
+function captureWindowsOverlayOrigin(window: BrowserWindow, shortcutId: string): WindowsOverlayOrigin {
   const handle = window.getNativeWindowHandle();
   const hwnd = handle.length === 8 ? handle.readBigInt64LE().toString() : handle.readInt32LE().toString();
-  return { window, hwnd, url: window.webContents.getURL() };
+  return { window, hwnd, url: window.webContents.getURL(), shortcutId };
 }
 
 async function captureWindowsPasteTarget(
@@ -2716,38 +2718,45 @@ async function captureWindowsPasteTarget(
   }
 }
 
+const STATIC_CC_AGENT_ROUTE_SEGMENTS = new Set(['boot', 'new', 'new-dialogue', 'scheduled']);
+
 function taskIdForWindowsOverlayOrigin(url: string): string | undefined {
   const hash = url.includes('#') ? url.slice(url.indexOf('#')) : '';
-  const match = /^#\/cc-agent\/([^/?#]+)\/?(?:\?|$)/.exec(hash);
-  if (!match || match[1] === 'new') return undefined;
+  const match = /^#\/cc-agent\/([^/?#]+)\/*(?:\?|$)/i.exec(hash);
+  if (!match) return undefined;
   try {
-    return decodeURIComponent(match[1]);
+    const sessionId = decodeURIComponent(match[1]);
+    return STATIC_CC_AGENT_ROUTE_SEGMENTS.has(sessionId.toLowerCase()) ? undefined : sessionId;
   } catch {
     return undefined;
   }
 }
 
-function insertWindowsTaskDraft(
+function insertIntoWindowsRenderer(
   origin: WindowsOverlayOrigin,
-  sessionId: string,
+  sessionId: string | undefined,
   text: string,
-): Promise<boolean> {
-  const { window, url } = origin;
+): Promise<GlobalVoiceRendererInsertResult> {
+  const { window, url, shortcutId } = origin;
   if (!window.isFocused()) focusActiveInlineVoiceInputWindow(window);
   const timeoutMs = 1000;
-  const draft: GlobalVoiceTaskDraft = { url, sessionId, text, expiresAt: Date.now() + timeoutMs };
+  const request: GlobalVoiceRendererInsert = {
+    url, shortcutId, text, sessionId, expiresAt: Date.now() + timeoutMs,
+  };
   const { port1, port2 } = new MessageChannelMain();
-  return new Promise<boolean>((resolve) => {
-    const finish = (inserted: boolean) => {
+  return new Promise((resolve) => {
+    const finish = (result: GlobalVoiceRendererInsertResult) => {
       clearTimeout(timeout);
       port1.close();
-      resolve(inserted);
+      resolve(result);
     };
     const timeout = setTimeout(() => finish(false), timeoutMs);
-    port1.once('message', ({ data }) => finish(data === true));
+    port1.once('message', ({ data }) => finish(
+      data === 'native' && request.sessionId === undefined ? 'native' : data === true,
+    ));
     port1.start();
     try {
-      window.webContents.postMessage(GLOBAL_VOICE_TASK_DRAFT_CHANNEL, draft, [port2]);
+      window.webContents.postMessage(GLOBAL_VOICE_RENDERER_INSERT_CHANNEL, request, [port2]);
     } catch {
       port2.close();
       finish(false);
@@ -2768,31 +2777,22 @@ async function pasteTextToWindowsTarget(
     );
   }
   const origin = pasteTarget.windowsOrigin;
-  if (origin && (
-    origin.window.isDestroyed()
-    || origin.window.webContents.isDestroyed()
-    || origin.window.webContents.getURL() !== origin.url
-  )) {
-    throw new PasteCommandError(
-      'The target page changed before automatic input completed.',
-      'windows_paste_target_page_changed',
-      'unavailable',
-    );
-  }
-
-  const sessionId = origin ? taskIdForWindowsOverlayOrigin(origin.url) : undefined;
-  if (origin && sessionId) {
-    if (
-      !fromOverlay || !isTrustedCindyRendererWindow(origin.window) ||
-      !await insertWindowsTaskDraft(origin, sessionId, text)
-    ) {
-      throw new PasteCommandError(
-        'Could not insert voice input into the original task draft.',
-        'windows_task_draft_unavailable',
-        'unavailable',
-      );
+  if (origin) {
+    assertWindowsOverlayOriginPage(origin);
+    const sessionId = taskIdForWindowsOverlayOrigin(origin.url);
+    const canInsertInRenderer = fromOverlay && isTrustedCindyRendererWindow(origin.window);
+    if (sessionId !== undefined || canInsertInRenderer) {
+      const result = canInsertInRenderer && await insertIntoWindowsRenderer(origin, sessionId, text);
+      if (result === true) return;
+      if (!result) {
+        throw new PasteCommandError(
+          'Could not insert voice input into the original input target.',
+          'windows_renderer_input_unavailable',
+          'unavailable',
+        );
+      }
+      assertWindowsOverlayOriginPage(origin);
     }
-    return;
   }
 
   const pasteStartedAt = Date.now();
@@ -2821,6 +2821,16 @@ async function pasteTextToWindowsTarget(
     verified: Boolean(pasteTarget?.hwnd || pasteTarget?.pid),
     elapsedMs: Date.now() - pasteStartedAt,
   });
+}
+
+function assertWindowsOverlayOriginPage({ window, url }: WindowsOverlayOrigin): void {
+  if (window.isDestroyed() || window.webContents.isDestroyed() || window.webContents.getURL() !== url) {
+    throw new PasteCommandError(
+      'The target page changed before automatic input completed.',
+      'windows_paste_target_page_changed',
+      'unavailable',
+    );
+  }
 }
 
 async function focusWindowsPasteTarget(pasteTarget: MacPasteTarget | null | undefined): Promise<void> {

@@ -3,7 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserWindow } from 'electron';
 
 import { getEffectiveAppShortcuts, type AppShortcutCombo } from '../../../shared/appShortcuts';
-import { GLOBAL_VOICE_TASK_DRAFT_CHANNEL, type VoiceInputShortcut } from '../../../shared/voiceInputData.js';
+import {
+  GLOBAL_VOICE_RENDERER_INSERT_CHANNEL,
+  type GlobalVoiceRendererInsertResult,
+  type VoiceInputShortcut,
+} from '../../../shared/voiceInputData.js';
 import type { GlobalVoiceInputIpcDeps } from '../global.js';
 
 const mocks = vi.hoisted(() => {
@@ -26,7 +30,7 @@ const mocks = vi.hoisted(() => {
       id: 42,
       isDestroyed: vi.fn(() => false),
       getURL: () => focusedWindowMainFrame.url,
-      postMessage: vi.fn<(_channel: string, _draft: unknown, _ports: Array<{ reply: (inserted: boolean) => void }>) => void>(),
+      postMessage: vi.fn<(_channel: string, _request: unknown, _ports: Array<{ reply: (result: GlobalVoiceRendererInsertResult) => void }>) => void>(),
       send: vi.fn(),
       sendInputEvent: vi.fn(),
       mainFrame: focusedWindowMainFrame,
@@ -258,16 +262,16 @@ vi.mock('electron', () => ({
     }),
   },
   MessageChannelMain: class {
-    private reply?: (message: { data: boolean }) => void;
+    private reply?: (message: { data: GlobalVoiceRendererInsertResult }) => void;
 
     port1 = {
-      once: (_event: string, callback: (message: { data: boolean }) => void) => { this.reply = callback; },
+      once: (_event: string, callback: (message: { data: GlobalVoiceRendererInsertResult }) => void) => { this.reply = callback; },
       start: vi.fn(),
       close: vi.fn(),
     };
 
     port2 = {
-      reply: (inserted: boolean) => this.reply?.({ data: inserted }),
+      reply: (result: GlobalVoiceRendererInsertResult) => this.reply?.({ data: result }),
       close: vi.fn(),
     };
   },
@@ -662,15 +666,19 @@ describe('voice input global shortcut registration', () => {
       { name: 'keeps the transcript when the task editor rejects insertion', draftReply: false, expected: false },
       { name: 'keeps the transcript when the task editor does not respond', noDraftReply: true, expected: false },
       { name: 'allows returning to the original task before confirmation', switchWhen: 'returning', expected: true },
+      { name: 'does not treat the scheduler as a task route', staticRoute: 'scheduled', nativeFallback: true, expected: true },
+      { name: 'does not treat the boot page as a task route', staticRoute: 'boot', nativeFallback: true, expected: true },
+      { name: 'does not treat the new dialogue redirect as a task route', staticRoute: 'new-dialogue', nativeFallback: true, expected: true },
       { name: 'rejects a different window captured after startup', wrongWindow: true, expected: false },
       { name: 'rejects paste when the target could not be captured', missingTarget: true, expected: false },
       { name: 'preserves paste into a captured external app', external: true, expected: true },
       { name: 'keeps the overlay unfocusable after a keyboard confirmation hides it during capture', earlyConfirm: true, expected: true },
-    ])('$name', async ({ switchWhen, wrongWindow, missingTarget, external, earlyConfirm, draftReply, noDraftReply, expected }) => {
+    ])('$name', async ({ switchWhen, wrongWindow, missingTarget, external, earlyConfirm, draftReply, noDraftReply, staticRoute, nativeFallback, expected }) => {
       const { BrowserWindow, clipboard } = await import('electron');
       const { windowsTextInsertionClient } = await import('../windowsTextInsertion.js');
       const { registerGlobalVoiceInputIpc } = await import('../global.js');
       const currentFrame = mocks.focusedWindow.webContents.mainFrame;
+      const startUrl = staticRoute ? originalUrl.replace('task-a', staticRoute) : originalUrl;
       const previousUrl = currentFrame.url;
       const getFocusedWindow = vi.mocked(BrowserWindow.getFocusedWindow);
       const previousFocusedWindow = getFocusedWindow.getMockImplementation();
@@ -688,7 +696,7 @@ describe('voice input global shortcut registration', () => {
       const { postMessage } = mocks.focusedWindow.webContents;
       postMessage.mockReset();
       if (!noDraftReply) {
-        postMessage.mockImplementation((_channel, _draft, [port]) => port.reply(draftReply ?? true));
+        postMessage.mockImplementation((_channel, _draft, [port]) => port.reply(nativeFallback ? 'native' : (draftReply ?? true)));
       }
       mocks.focusedWindow.focus.mockClear();
       const readText = vi.mocked(clipboard.readText);
@@ -696,7 +704,7 @@ describe('voice input global shortcut registration', () => {
       writeText.mockClear();
       readText.mockReturnValueOnce('previous clipboard').mockReturnValueOnce(transcript);
       try {
-        currentFrame.url = originalUrl;
+        currentFrame.url = startUrl;
         getFocusedWindow.mockReturnValue(external ? null : mocks.focusedWindow as unknown as BrowserWindow);
         registerGlobalVoiceInputIpc(mocks.ipcDeps);
         const shortcut: VoiceInputShortcut = {
@@ -746,7 +754,7 @@ describe('voice input global shortcut registration', () => {
           mocks.handlers.get('voice-input:global-overlay-show-passive')?.(event);
           expect(overlay.setFocusable).toHaveBeenLastCalledWith(true);
         }
-        if (external) {
+        if (external || nativeFallback) {
           expect(pasteVerified).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(target));
           expect(writeText).toHaveBeenCalledExactlyOnceWith(transcript, 'clipboard');
         } else {
@@ -756,8 +764,14 @@ describe('voice input global shortcut registration', () => {
         if (!external && (expected || noDraftReply || draftReply === false)) {
           expect(mocks.focusedWindow.focus).toHaveBeenCalledOnce();
           expect(postMessage).toHaveBeenCalledExactlyOnceWith(
-            GLOBAL_VOICE_TASK_DRAFT_CHANNEL,
-            { url: originalUrl, sessionId: 'task-a', text: transcript, expiresAt: expect.any(Number) },
+            GLOBAL_VOICE_RENDERER_INSERT_CHANNEL,
+            expect.objectContaining({
+              url: startUrl,
+              shortcutId: expect.any(String),
+              sessionId: staticRoute ? undefined : 'task-a',
+              text: transcript,
+              expiresAt: expect.any(Number),
+            }),
             [expect.objectContaining({ reply: expect.any(Function) })],
           );
         } else {

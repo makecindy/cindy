@@ -2013,6 +2013,7 @@ export function ChatInput({
       },
       attributes: {
         role: 'textbox',
+        'data-voice-task-composer': '',
         'aria-multiline': 'true',
         'aria-label': resolvedPlaceholder,
         class: cn(

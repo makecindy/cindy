@@ -11,8 +11,8 @@ import { createAccessibilitySupportBridge } from './accessibilitySupport';
 import { createLiveScreenEmbedBridge, createLiveScreenRelayBridge } from './liveScreenEmbed';
 import { createMicrophonePermissionSnapshot } from './microphonePermissionSnapshot';
 import { createVoiceInputDataSnapshot } from './voiceInputDataSnapshot';
+import { registerWindowsGlobalVoiceTarget } from './windowsGlobalVoiceTarget';
 import {
-  GLOBAL_VOICE_TASK_DRAFT_CHANNEL,
   readVoiceGlobalShortcutSupportedFromArgv,
   type GlobalVoiceTaskDraft,
   type VoiceInputDataSnapshot,
@@ -821,17 +821,9 @@ const fanOutVoiceInputGlobalShortcutTrigger = createIpcFanOut(
   'voice-input:global-shortcut-trigger',
 );
 const globalVoiceTaskDraftHandlers = new Set<(draft: GlobalVoiceTaskDraft) => boolean>();
-ipcRenderer.on(GLOBAL_VOICE_TASK_DRAFT_CHANNEL, (event, draft: GlobalVoiceTaskDraft) => {
-  const port = event.ports[0];
-  if (!port) return;
-  try {
-    const inserted = draft.url === location.href && Date.now() < draft.expiresAt &&
-      Array.from(globalVoiceTaskDraftHandlers).some((handler) => handler(draft));
-    port.postMessage(inserted);
-  } finally {
-    port.close();
-  }
-});
+if (process.platform === 'win32') {
+  registerWindowsGlobalVoiceTarget((draft) => Array.from(globalVoiceTaskDraftHandlers).some((handler) => handler(draft)));
+}
 const fanOutVoiceInputGlobalOverlayCommand = createIpcFanOut('voice-input:global-overlay-command');
 const fanOutVoiceInputDictionaryLearningEvidence = createIpcFanOut(
   VOICE_INPUT_DICTIONARY_LEARNING_EVIDENCE_CHANNEL,

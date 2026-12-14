@@ -157,7 +157,7 @@ export interface VoiceInputDataSnapshot {
   history: VoiceInputHistoryEntry[];
 }
 
-export const GLOBAL_VOICE_TASK_DRAFT_CHANNEL = 'voice-input:global-task-draft';
+export const GLOBAL_VOICE_RENDERER_INSERT_CHANNEL = 'voice-input:global-renderer-insert';
 
 export type GlobalVoiceTaskDraft = {
   url: string;
@@ -165,6 +165,13 @@ export type GlobalVoiceTaskDraft = {
   text: string;
   expiresAt: number;
 };
+
+export type GlobalVoiceRendererInsert = Omit<GlobalVoiceTaskDraft, 'sessionId'> & {
+  shortcutId: string;
+  sessionId: string | undefined;
+};
+
+export type GlobalVoiceRendererInsertResult = boolean | 'native';
 
 export type VoiceInputSettingsPatch = Partial<
   Omit<VoiceInputSettings, 'dictionarySyncEnabled' | 'composerLongPressEnabled' | 'speakerFilterStrictness'>
