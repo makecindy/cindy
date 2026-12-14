@@ -747,9 +747,13 @@ async function submit(options: {
     sessionService: { touchUserSend: vi.fn(async () => {}), get: async () => ({ status: 'active' }), update: async () => {} },
     crossAgentConvertService: { detect: async () => ({ items: [] }) },
     refreshWorktreeForSession: async () => {},
-    worktreeCreationStore: { holdFirstInputHandoff: worktreeCreationStore.holdFirstInputHandoff, clear: finishWorktree, set: (_id: string, state: { status: string }) => {
-      if (state.status === 'failed') finishWorktree();
-    } },
+    worktreeCreationStore: {
+      holdFirstInputHandoff: worktreeCreationStore.holdFirstInputHandoff,
+      clear: vi.fn((_id?: string) => finishWorktree()),
+      set: vi.fn((_id: string, state: { status: string; name?: string }) => {
+        if (state.status === 'failed') finishWorktree();
+      }),
+    },
     saveComposerDraft: vi.fn(),
     setDraftPermissionMode: vi.fn(),
     setDraftPermissionOverride: vi.fn(),
@@ -3755,6 +3759,11 @@ describe('local plugin engine worktree submission', () => {
     expect(result.clearDraft).toHaveBeenCalledExactlyOnceWith('fixture', { reason: 'sent' });
     expect(result.environment.rememberCreatedWorkspace).toHaveBeenCalledOnce();
     expect(result.environment.navigate).toHaveBeenCalledWith(`/cc-agent/${created.id}`, expect.any(Object));
+    expect(result.environment.worktreeCreationStore.set).toHaveBeenCalledWith(
+      created.id,
+      expect.objectContaining({ status: 'creating', name: 'creator' }),
+    );
+    expect(result.environment.worktreeCreationStore.clear).toHaveBeenCalledWith(created.id);
   });
 
   it('retains the composer text, attachments and permission when checkout fails', async () => {
@@ -3785,6 +3794,11 @@ describe('local plugin engine worktree submission', () => {
       pluginEngine: expect.objectContaining({ providerId: syntheticPluginEngine.engine.providerId }),
     }));
     expect(result.environment.navigate).toHaveBeenLastCalledWith('/cc-agent/new', expect.any(Object));
+    expect(result.environment.worktreeCreationStore.set).toHaveBeenCalledWith(
+      'remote-created',
+      expect.objectContaining({ status: 'creating', name: 'creator' }),
+    );
+    expect(result.environment.worktreeCreationStore.clear).toHaveBeenCalledWith('remote-created');
   });
 
   it('blocks a checked worktree whose source branch is not ready instead of sending in the repo', async () => {
