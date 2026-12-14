@@ -261,7 +261,7 @@ export function listSessionTasks(input: {
     const durableStatus = isWorkflowTool
       ? undefined
       : lookupSubagentRunStatus(subagentRunStatuses, toolUseId, update);
-    const status: AgentTaskStatus = isWorkflowTool
+    const status: AgentTaskStatus = isWorkflowTool || (isBackgroundBash && update?.taskType === 'local_bash')
       ? update?.status ?? (settled ? 'completed' : isSessionStreaming ? 'running' : 'stopped')
       : update
         ? deriveAgentTaskStatus(update.status, resultText, {

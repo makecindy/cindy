@@ -2,7 +2,7 @@ import { matchesHostIpcOwnerStamp, type HostIpcHandlerContext } from '@cindy/mak
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { listAtResourceProjectRoots } from '../../../desktop/src/main/maker-ipc/atResourceProjectRoots.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
-import { findAtResourceWorktree } from '../agent/at-resource-worktree.js';
+import { findAtResourceWorktree } from '../../../desktop/src/main/worktree/atResourceWorktreeCore.js';
 import { captureHostTaskWriteAdmission } from '../agent/provisional-session-commit.js';
 import { createHostAtContext, type AtContextPorts } from '../ipc-bindings/maker-at-context.js';
 import { AT_CONTEXT_RESULT_FIELDS } from '../ipc-bindings/maker-at-context-fields.js';

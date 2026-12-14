@@ -4,7 +4,12 @@ import { useOptionalConfirmDialog } from '@/components/ui/confirm-dialog-provide
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
+  subscribeDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
+import {
+  isDeviceLinkDirectoryStopped,
+  isDeviceLinkPermissionDeniedError,
+} from '@/features/device-link/deviceLinkDirectoryGuard';
 import {
   forgetPendingRemotePrecreatedWorktree,
   getRemoteWorktreeCleanupPendingMessage,
@@ -58,6 +63,9 @@ export function WorktreeRecycleCard() {
   const loading = useRef(false);
   const refreshQueued = useRef(false);
   const controlBusy = useRef(false);
+  const mountedRef = useRef(true);
+  const deviceLinkDirectoryBlockedRef = useRef(false);
+  const statusRevisionRef = useRef(0);
 
   const [policy, setPolicy] = useState<WorktreeAutoCleanupPolicy>({
     ...DEFAULT_WORKTREE_AUTO_CLEANUP_POLICY,
@@ -194,13 +202,35 @@ export function WorktreeRecycleCard() {
           .then(async (snapshot) => {
             setRemoteRecords(snapshot.records);
             setRemoteStorageReadable(snapshot.storageReadable);
-            if (snapshot.records.length > 0 && window.electronAPI?.deviceLink?.listDevices) {
+            if (
+              snapshot.records.length > 0 &&
+              window.electronAPI?.deviceLink?.listDevices &&
+              !deviceLinkDirectoryBlockedRef.current
+            ) {
+              const ownerAtStart = getDataOwnerGeneration();
+              const statusRevAtStart = statusRevisionRef.current;
+              const canMutateDirectoryGate = () =>
+                mountedRef.current &&
+                statusRevAtStart === statusRevisionRef.current &&
+                isDataOwnerGenerationCurrent(ownerAtStart);
+              if (await isDeviceLinkDirectoryStopped()) {
+                if (canMutateDirectoryGate()) {
+                  deviceLinkDirectoryBlockedRef.current = true;
+                  setKnownDevices([]);
+                }
+                return;
+              }
+              if (!canMutateDirectoryGate()) return;
               try {
                 const listed = await window.electronAPI.deviceLink.listDevices();
-                if (Array.isArray(listed?.devices)) {
+                if (canMutateDirectoryGate() && Array.isArray(listed?.devices)) {
                   setKnownDevices(listed.devices);
                 }
-              } catch {
+              } catch (err) {
+                if (canMutateDirectoryGate() && isDeviceLinkPermissionDeniedError(err)) {
+                  deviceLinkDirectoryBlockedRef.current = true;
+                  setKnownDevices([]);
+                }
               }
             }
           })
@@ -218,14 +248,45 @@ export function WorktreeRecycleCard() {
   }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
+    deviceLinkDirectoryBlockedRef.current = false;
+    statusRevisionRef.current += 1;
     void refresh();
     void refreshGovernance();
     const onFocus = () => {
       void refresh();
       void refreshGovernance();
     };
+    let lastLinkStatus: 'stopped' | 'connecting' | 'online' | undefined;
+    const offStatus = window.electronAPI?.deviceLink?.onStatusChanged?.((p) => {
+      const wasBlocked = deviceLinkDirectoryBlockedRef.current;
+      if (p.status !== 'stopped' && !wasBlocked && (p.dataPathChangedDeviceId || p.status === lastLinkStatus)) {
+        return;
+      }
+      lastLinkStatus = p.status;
+      statusRevisionRef.current += 1;
+      if (p.status === 'stopped') {
+        deviceLinkDirectoryBlockedRef.current = true;
+        setKnownDevices([]);
+      } else {
+        deviceLinkDirectoryBlockedRef.current = false;
+        if (wasBlocked || p.status === 'online') void refresh();
+      }
+    });
+    const offOwner = subscribeDataOwnerGeneration(() => {
+      lastLinkStatus = undefined;
+      statusRevisionRef.current += 1;
+      deviceLinkDirectoryBlockedRef.current = false;
+      setKnownDevices([]);
+      if (getDataOwnerGeneration().dataOwnerId !== null) void refresh();
+    });
     window.addEventListener('focus', onFocus);
-    return () => window.removeEventListener('focus', onFocus);
+    return () => {
+      mountedRef.current = false;
+      offStatus?.();
+      offOwner();
+      window.removeEventListener('focus', onFocus);
+    };
   }, [refresh, refreshGovernance]);
 
   const control = async (row: WorktreeRecycleStatus, action: 'retry' | 'keep') => {

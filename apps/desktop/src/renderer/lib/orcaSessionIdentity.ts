@@ -15,7 +15,11 @@ export function isArchivedOrcaWorkerSession(session: { orcaRole?: OrcaRole | nul
   return isOrcaWorkerSession(session) && session.status === 'archived';
 }
 
-export function isTaskListSession(session: { orcaRole?: OrcaRole | null; status?: string }): boolean {
+export function isTaskListSession(session: { orcaRole?: OrcaRole | null }): boolean {
+  return !isOrcaWorkerSession(session);
+}
+
+export function isSearchableSession(session: { orcaRole?: OrcaRole | null; status?: string }): boolean {
   return !isOrcaWorkerSession(session) || isArchivedOrcaWorkerSession(session);
 }
 

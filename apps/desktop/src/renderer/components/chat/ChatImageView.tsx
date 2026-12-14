@@ -26,7 +26,7 @@ import { ImageMissingPlaceholder } from './ImageMissingPlaceholder';
 import { ChatLoadingImage } from './ChatLoadingImage';
 import { useRemoteMediaUrl } from '@/hooks/useRemoteMediaUrl';
 import { useRemoteMediaErrorRetry } from '@/hooks/useRemoteMediaErrorRetry';
-import { isRemoteMediaUrl } from '../../../shared/remoteMediaUrl';
+import { isRemoteMediaUrl, toRemoteMediaPreviewUrl } from '../../../shared/remoteMediaUrl';
 import { useImageLoadFailure } from './useImageLoadFailure';
 import type { ToolMediaModelFile } from './AgentActionRow';
 
@@ -129,8 +129,9 @@ export function ChatImageView({
     setLightboxOpen(null);
     previewTriggerRef.current?.focus({ preventScroll: true });
   };
-  const { errored, onLoadError } = useRemoteMediaErrorRetry(displaySrc);
-  const localFailure = useImageLoadFailure(displaySrc);
+  const remote = isRemoteMediaUrl(displaySrc);
+  const { errored, onLoadError, retry: retryRemote } = useRemoteMediaErrorRetry(displaySrc);
+  const localFailure = useImageLoadFailure(remote ? undefined : displaySrc);
   const recoveryAttempted = useRef(false);
   const recoveryInFlight = useRef(false);
   function retryLocalImage() {
@@ -139,7 +140,6 @@ export function ChatImageView({
     void recoverImage().then(recovered => { if (recovered) localFailure.retry(); }, () => undefined)
       .finally(() => { recoveryInFlight.current = false; });
   }
-  const remote = isRemoteMediaUrl(displaySrc);
   const imageStatus = remote ? (errored ? 'unavailable' : null) : localFailure.status;
   const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
   const [modelPending, setModelPending] = useState<'open' | 'reveal' | null>(null);
@@ -151,7 +151,7 @@ export function ChatImageView({
       <ImageMissingPlaceholder
         filename={filename}
         status={imageStatus}
-        onRetry={remote ? undefined : recoverImage ? retryLocalImage : localFailure.canRetry ? localFailure.retry : undefined}
+        onRetry={remote ? retryRemote : recoverImage ? retryLocalImage : localFailure.canRetry ? localFailure.retry : undefined}
         compact={tile}
       />
     );
@@ -163,6 +163,7 @@ export function ChatImageView({
   }
 
   const { style, className } = VARIANT_STYLES[variant];
+  const inlineSrc = remote ? toRemoteMediaPreviewUrl(displaySrc) : displaySrc;
   const tileImageStyle: React.CSSProperties | undefined = tileGeometry
     ? {
         position: 'absolute', inset: 0, width: '100%', height: '100%',
@@ -227,7 +228,7 @@ export function ChatImageView({
       >
         <ChatLoadingImage
           ref={previewTriggerRef}
-          src={displaySrc}
+          src={inlineSrc}
           alt={filename}
           placeholderClassName={tile ? 'absolute inset-0' : undefined}
           style={tileImageStyle ?? (longImage ? {

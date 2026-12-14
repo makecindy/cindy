@@ -6,7 +6,7 @@ export default {
   real: 'Continue-on-another-computer dialog, the source task banner states and the move dividers',
   notCovered: 'Actual device transport, packing and the target computer. Uses fixture devices and move states.',
   stubs: {
-    'src/renderer/features/bots/useRemoteBots': 'export const useRemoteBots = () => [];',
+    'src/renderer/features/bots/useRemoteBots': 'export const useRemoteBots = () => []; export const readRemoteBots = () => [];',
     'src/renderer/features/bots/BotCollaborationCard': 'export const BotTaskCard = () => null; export const BotSessionTaskCard = () => null; export const BotSessionTaskMessageTrace = () => null;',
     'src/renderer/features/learn/LearnStatusCard': 'export const LearnStatusCard = () => null;',
   },

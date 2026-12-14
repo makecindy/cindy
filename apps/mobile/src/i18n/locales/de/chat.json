@@ -235,6 +235,8 @@
     "retryIn": "Automatischer Versuch in {{seconds}} s"
   },
   "subscriptionAccountError": {
+    "poolCooling": "Die Konten für dieses Modell befinden sich in einer Wartezeit. Versuche es danach erneut.",
+    "poolVerification": "Öffne auf dem Computer, auf dem die Aufgabe läuft, die Modellanbieter-Einstellungen. Schließe die Kontoverifizierung ab und versuche es erneut.",
     "unreachable": "Der Codex-Kontodienst ist vorübergehend nicht erreichbar.",
     "rechecking": "Der Codex-Kontodienst ist vorübergehend nicht erreichbar. Neuer Versuch um {{resetAt}}.",
     "poolModelLimited": "Das Nutzungslimit des Abos für dieses Modell ist erreicht. Sie können das Modell wechseln.",

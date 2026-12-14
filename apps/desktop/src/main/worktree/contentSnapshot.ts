@@ -219,10 +219,34 @@ export async function presentFilesMatchSnapshotTree(
   });
 }
 
-export async function checkoutMissingSnapshotFiles(worktreePath: string, tree: string, posixUmask?: number): Promise<void> {
+export async function checkoutMissingSnapshotFiles(
+  worktreePath: string,
+  tree: string,
+  posixUmask?: number,
+  sparse?: { baselines: readonly string[]; skipLfsSmudge: boolean },
+): Promise<void> {
   await withTemporaryIndex(async (extraEnv) => {
-    await gitExec(['read-tree', tree], worktreePath, { extraEnv });
-    await gitExec(['checkout-index', '--all', '--quiet'], worktreePath, { extraEnv, posixUmask }).catch(() => undefined);
+    await gitExec(['read-tree', ...(sparse ? ['-m', '-i'] : []), tree], worktreePath, { extraEnv });
+    if (sparse) {
+      const changedPaths = new Set<string>();
+      for (const baseline of new Set(sparse.baselines)) {
+        const { stdout } = await gitExec([
+          'diff-tree', '-r', '-z', '--no-commit-id', '--name-only', '--no-renames',
+          '--ignore-submodules=all', '--diff-filter=ACMRT', baseline, tree,
+        ], worktreePath, { extraEnv, maxBuffer: GIT_LISTING_MAX_BUFFER });
+        for (const file of stdout.split('\0')) if (file) changedPaths.add(file);
+      }
+      if (changedPaths.size > 0) {
+        await gitExec(['update-index', '--no-skip-worktree', '-z', '--stdin'], worktreePath, {
+          extraEnv,
+          input: [...changedPaths].join('\0') + '\0',
+        });
+      }
+    }
+    await gitExec(['checkout-index', '--all', '--quiet'], worktreePath, {
+      extraEnv: sparse?.skipLfsSmudge ? { ...extraEnv, GIT_LFS_SKIP_SMUDGE: '1' } : extraEnv,
+      posixUmask,
+    }).catch(() => undefined);
     await gitExec(['update-index', '-q', '--refresh'], worktreePath, { extraEnv }).catch(() => undefined);
     const { stdout } = await gitExec(['diff-files', '--name-status', '-z', '--diff-filter=D'], worktreePath, { extraEnv, maxBuffer: GIT_LISTING_MAX_BUFFER });
     if (stdout.length > 0) throw new Error('snapshot files could not be restored');

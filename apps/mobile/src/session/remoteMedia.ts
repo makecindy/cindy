@@ -1,4 +1,4 @@
-import type { FilePeerPreview } from "@cindy/device-link";
+import type { FilePeerPreview, FilePeerVideoCompat } from "@cindy/device-link";
 import { peerMediaUri, peerMediaExpiry, releasePeerMedia } from "@/device-link/peerFileRegistry";
 import { peerMediaPlayback } from '@/device-link/peerFileRegistry';
 import { isLocalAgentNetMediaReceipt } from '@/device-link/agentNetLocalMediaReceipt';
@@ -61,9 +61,11 @@ export interface MobileRemoteMediaFetchOptions {
   retainBackground?: (result: MobileRemoteMediaFetchResult, isCurrent?: () => boolean) => Promise<void>;
   onProgress?: (loaded: number, total: number) => void;
   stream?: boolean;
+  reusable?: boolean;
   skipCache?: boolean;
   thumbnail?: boolean;
   preview?: FilePeerPreview;
+  videoCompat?: FilePeerVideoCompat;
   signal?: AbortSignal;
   onDiscardOssKey?: (ossKey: string) => void;
 }
@@ -86,10 +88,12 @@ export interface MobileRemoteMediaResolveOptions {
   discardBackgroundOssKey?: (key: string) => void;
   onProgress?: (loaded: number, total: number) => void;
   stream?: boolean;
+  reusable?: boolean;
   signal?: AbortSignal;
   skipCache?: boolean;
   thumbnail?: boolean;
   preview?: FilePeerPreview;
+  videoCompat?: FilePeerVideoCompat;
   onOssKey?: (ossKey: string) => void;
 }
 
@@ -99,6 +103,7 @@ export type ResolveRemoteMediaFn = (
   media: Pick<NormalizedToolMedia, "url" | "previewable"> & {
     kind: NormalizedToolMedia["kind"] | "file";
     thumbnail?: boolean;
+    videoCompat?: FilePeerVideoCompat;
   },
   opts?: {
     front?: boolean;
@@ -229,11 +234,13 @@ export async function resolveMobileRemoteMedia(
     } } : {}),
     ...(opts?.onProgress ? { onProgress: opts.onProgress } : {}),
     ...(stream !== undefined ? { stream } : {}),
+    ...(opts?.reusable ? { reusable: true } : {}),
     ...(opts?.onOssKey ? { onDiscardOssKey: opts.onOssKey } : {}),
     ...(opts?.signal ? { signal: opts.signal } : {}),
     ...(opts?.skipCache ? { skipCache: true } : {}),
     ...(opts?.thumbnail ? { thumbnail: true } : {}),
     ...(opts?.preview ? { preview: opts.preview } : {}),
+    ...(opts?.videoCompat ? { videoCompat: opts.videoCompat } : {}),
   };
   const fetched = await deps.fetchRemoteMedia(
     media.url,

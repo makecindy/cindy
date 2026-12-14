@@ -1,10 +1,14 @@
 import { assertDesktopImWritable } from '../clientImControl.js';
-import { BLUEBUBBLES_SECRET_KEYS, parseBlueBubblesConfig } from '@cindy/im';
+import { randomBytes } from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../appSessionState.js';
+import { createBotImConnectionAdd, parseBotImConnectionAddInput } from './botImConnectionAddCore';
+import { BLUEBUBBLES_SECRET_KEYS } from '@cindy/im';
 
 import type { TeammateGroupBinding, TeammateGroupRequest } from '@cindy/mcps';
 import { BrowserWindow, ipcMain } from 'electron';
 import { eq } from 'drizzle-orm';
-import type { BlueBubblesIM, DingTalkIM, DiscordIM, FeishuIM, IMStatus, TelegramIM, WecomIM } from '@cindy/im';
+import type { FeishuIM, IMStatus } from '@cindy/im';
 
 import { createLogger } from '../../logger';
 import { getDbClient } from '../../localDb/client/current';
@@ -19,26 +23,22 @@ import { ownerScopedImSecrets } from '../ownerScopedStorage';
 import { readWechatChannelSettings, writeWechatCompanionBinding } from '../wechat/channelSettings';
 import {
   BOT_IM_CONNECTION_CHANGED_EVENT,
-  BOT_IM_CONNECT_TIMEOUT_REASON,
   isBotImGroupChatId,
   type BotImChannel,
   type BotImConnectionAddInput,
   type BotImConnectionAddResult,
   type BotImConnectionGroupsPayload,
-  BOT_IM_DISCORD_ACCESS_VERSION,
   type BotImDiscordChannelsPayload,
   type BotImConnectionListPayload,
   type BotImConnectionRecord,
   type BotImConnectionRemoveResult,
   type BotImConnectionView,
-  type BotImFeishuService,
 } from '../../../shared/botImConnection';
 import {
   addBotImConnectionRecord,
   claimIMessageGroup,
   authorizedIMessageRoute,
   removeDelegatedIMessageGroups,
-  isBotImChannel,
   isBotImConnectionId,
   listBotImConnections,
   listBotImConnectionsForBot,
@@ -49,20 +49,21 @@ import {
   setBotImConnectionGroupActivation,
   updateBotImConnectionRecord,
 } from './botImConnectionStore';
-import { companionConnectionRouteKeyPrefix } from './imBotBindingRoute';
+import {
+  connectionViewOf,
+  removeConnection,
+  routingIdentityOf,
+  type BotImTransportInstance,
+  type ConnectionRemovalDeps,
+} from './botImConnectionCore';
+import { createBotImConnectionRuntimeCore, type LiveInstance } from './botImConnectionRuntimeCore';
 import { archiveBotImConnectionLane, listBotImConnectionLanes, resetBotImConnectionLane } from './botImLaneRuntime';
 import type { ImOrchestrator } from './orchestrator';
 import { readPersonalChannelChoice } from './personalChannelStore';
 
 const log = createLogger('im:bot-connections');
 
-export type BotImTransportInstance =
-  | { kind: 'imessage'; im: BlueBubblesIM; orchestrator: ImOrchestrator }
-  | { kind: 'telegram'; im: TelegramIM; orchestrator: ImOrchestrator }
-  | { kind: 'feishu'; im: FeishuIM; orchestrator: ImOrchestrator }
-  | { kind: 'wecom'; im: WecomIM; orchestrator: ImOrchestrator }
-  | { kind: 'dingtalk'; im: DingTalkIM; orchestrator: ImOrchestrator }
-  | { kind: 'discord'; im: DiscordIM; orchestrator: ImOrchestrator };
+export type { BotImTransportInstance };
 
 export interface BotImSettingsIdentity {
   telegramToken: string | null;
@@ -78,12 +79,6 @@ export interface BotImConnectionRuntimeDeps {
   settingsIdentity(): BotImSettingsIdentity;
   listKnownGroups(record: BotImConnectionRecord): Promise<Array<{ chatId: string; chatName: string | null }>>;
   personalFeishuIm?: () => FeishuIM | null;
-}
-
-interface LiveInstance {
-  record: BotImConnectionRecord;
-  transport: BotImTransportInstance;
-  offStatus: () => void;
 }
 
 const TELEGRAM_SECRET_KEYS = [
@@ -138,11 +133,21 @@ const IDENTITY_IN_USE_CODE: Record<BotImChannel, string> = {
   discord: 'TOKEN_IN_USE: this Discord bot is already connected on this computer',
 };
 
-const ASYNC_CONNECT_SETTLE_MS = 15_000;
-
 let deps: BotImConnectionRuntimeDeps | null = null;
-const instances = new Map<string, LiveInstance>();
+const { instances, releaseInstance, stopBotImConnections } = createBotImConnectionRuntimeCore(message => log.warn(message));
 let ipcRegistered = false;
+let retiring = false;
+const pendingStarts = new Set<Promise<void>>();
+const pendingEdits = new Set<Promise<unknown>>();
+
+export function beginBotImRetirement(): Promise<void> {
+  retiring = true;
+  return Promise.all([...pendingStarts, Promise.allSettled(pendingEdits)]).then(() => undefined);
+}
+
+function assertCanConnect(): void {
+  if (retiring) throwIpcError('PRECONDITION_FAILED', 'IM_RETIRED');
+}
 
 export function configureBotImConnectionRuntime(next: BotImConnectionRuntimeDeps): void {
   deps = next;
@@ -158,43 +163,8 @@ function purgeSecrets(record: Pick<BotImConnectionRecord, 'id' | 'channel'>): vo
   for (const key of SECRET_KEYS_BY_CHANNEL[record.channel]) ownerScopedImSecrets.remove(`${prefix}${key}`);
 }
 
-function statusOf(transport: BotImTransportInstance | undefined): IMStatus {
-  return transport?.im.getStatus() ?? { kind: 'idle' };
-}
-
-function routingIdentityOf(transport: BotImTransportInstance, status: IMStatus): string | null {
-  if (status.kind !== 'connected') return null;
-  if (transport.kind === 'discord') return transport.im.botContextId || null;
-  return status.appId || null;
-}
-
-function identityOf(transport: BotImTransportInstance | undefined): BotImConnectionView['identity'] {
-  if (!transport) return { username: null, ownerUserId: null };
-  switch (transport.kind) {
-    case 'telegram': {
-      const state = transport.im.getConfigState();
-      return { username: state.botUsername ?? null, ownerUserId: state.ownerUserId ?? null };
-    }
-    case 'feishu':
-      return { username: null, ownerUserId: transport.im.getOwnerOpenId() };
-    case 'imessage':
-    case 'wecom':
-    case 'dingtalk':
-      return { username: null, ownerUserId: transport.im.getOwnerUserId() || null };
-    case 'discord': {
-      const status = transport.im.getStatus();
-      return {
-        username: status.kind === 'connected' ? status.appId || null : null,
-        ownerUserId: transport.im.getOwnerUserId() || null,
-      };
-    }
-  }
-}
-
 function toView(record: BotImConnectionRecord): BotImConnectionView {
-  const transport = instances.get(record.id)?.transport;
-  return { ...record, status: statusOf(transport), identity: identityOf(transport),
-    ...(transport?.kind === 'imessage' ? { health: transport.im.health() } : {}) };
+  return connectionViewOf(record, instances.get(record.id)?.transport);
 }
 
 export function buildBotImConnectionListPayload(botId?: string): BotImConnectionListPayload {
@@ -214,8 +184,11 @@ function broadcastChanged(): void {
 }
 
 function instantiate(record: BotImConnectionRecord): LiveInstance {
+  if (addRequest.getStore()?.id !== record.id) assertCanConnect();
+  const owner = activeOwnerScopeKey();
   const transport = requireDeps().create(record);
   const offStatus = transport.im.onStatusChange((status) => {
+    if (retiring || isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner || instances.get(record.id)?.transport !== transport) return;
     const routingIdentity = routingIdentityOf(transport, status);
     if (routingIdentity && live.record.botContextId !== routingIdentity) {
       void updateBotImConnectionRecord(record.id, { botContextId: routingIdentity })
@@ -233,33 +206,23 @@ function instantiate(record: BotImConnectionRecord): LiveInstance {
   return live;
 }
 
-async function releaseInstance(live: LiveInstance): Promise<void> {
-  live.offStatus();
-  try {
-    await live.transport.im.dispose();
-  } catch (err) {
-    log.warn(`bot im connection ${live.record.id}: dispose failed: ${String(err)}`);
-  }
-  live.transport.orchestrator.unregister();
-  instances.delete(live.record.id);
-}
-
 export async function startBotImConnections(): Promise<void> {
+  assertCanConnect();
   if (!deps) return;
-  await Promise.all(listBotImConnections().map(async (record) => {
-    if (instances.has(record.id)) return;
+  const start = Promise.all(listBotImConnections().map(async (record) => {
+    if (instances.has(record.id) || publishing.has(record.id)) return;
     try {
       const live = instantiate(record);
       await live.transport.im.init();
     } catch (err) {
       log.error(`bot im connection ${record.id} (${record.channel}) start failed: ${String(err)}`);
     }
-  }));
+  })).then(() => undefined);
+  pendingStarts.add(start);
+  try { await start; } finally { pendingStarts.delete(start); }
 }
 
-export async function stopBotImConnections(): Promise<void> {
-  for (const live of [...instances.values()]) await releaseInstance(live);
-}
+export { stopBotImConnections };
 
 export function getBotIMessageDirectTarget(botId: string, routeKey: string | null) {
   const target = resolveBotIMessageTarget(botId, routeKey);
@@ -373,12 +336,13 @@ export function findBotImConnectionByIdentity(
   );
 }
 
+function identityInUse(channel: BotImChannel, value: string, ignoreSettings: boolean) {
+  return (!ignoreSettings && settingsIdentityValueOf(requireDeps().settingsIdentity(), channel) === value)
+    || findBotImConnectionByIdentity(channel, value) !== null;
+}
+
 function assertNoDuplicateIdentity(input: BotImConnectionAddInput, ignoreSettings: boolean): void {
-  const value = identityValueOf(input);
-  const fromSettings = ignoreSettings ? null : settingsIdentityValueOf(requireDeps().settingsIdentity(), input.channel);
-  const sameAsSettings = fromSettings !== null && fromSettings === value;
-  const sameAsOther = findBotImConnectionByIdentity(input.channel, value) !== null;
-  if (sameAsSettings || sameAsOther) {
+  if (identityInUse(input.channel, identityValueOf(input), ignoreSettings)) {
     throwIpcError('PRECONDITION_FAILED', IDENTITY_IN_USE_CODE[input.channel]);
   }
 }
@@ -395,35 +359,12 @@ export async function assertBotImConnectionAddable(
   input: BotImConnectionAddInput,
   options: Pick<BotImConnectionAddOptions, 'adoptingSettingsBot'> = {},
 ): Promise<void> {
+  assertCanConnect();
   const status = await readBotProfileStatus(input.botId);
+  assertCanConnect();
   if (status === null) throwIpcError('NOT_FOUND', 'BOT_NOT_FOUND');
   if (status !== 'active') throwIpcError('PRECONDITION_FAILED', `BOT_INACTIVE: ${status}`);
   assertNoDuplicateIdentity(input, options.adoptingSettingsBot === true);
-}
-
-function awaitSettledStatus(
-  im: Pick<BotImTransportInstance['im'], 'getStatus' | 'onStatusChange'>,
-  timeoutMs: number,
-): Promise<IMStatus> {
-  const settled = (status: IMStatus) => status.kind !== 'connecting' && status.kind !== 'idle';
-  const current = im.getStatus();
-  if (settled(current)) return Promise.resolve(current);
-  return new Promise<IMStatus>((resolve) => {
-    let done = false;
-    const finish = (status: IMStatus) => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      off();
-      resolve(status);
-    };
-    const off = im.onStatusChange((status) => {
-      if (settled(status)) finish(status);
-    });
-    const timer = setTimeout(() => finish(im.getStatus()), timeoutMs);
-    const now = im.getStatus();
-    if (settled(now)) finish(now);
-  });
 }
 
 function awaitConflict(
@@ -444,141 +385,99 @@ function awaitConflict(
   });
 }
 
-function describeStatusFailure(status: IMStatus): string {
-  if (status.kind === 'error') return status.code ? `${status.code}: ${status.reason}` : status.reason;
-  if (status.kind === 'conflict') return 'conflict';
-  return status.kind;
+const publishing = new Set<string>();
+interface PendingAdd {
+  id: string;
+  conflictWindowMs: number;
+  live?: LiveInstance;
 }
+const addRequest = new AsyncLocalStorage<PendingAdd>();
 
-let addQueue: Promise<unknown> = Promise.resolve();
-
-export function addBotImConnection(
-  input: BotImConnectionAddInput,
-  options: BotImConnectionAddOptions = {},
-): Promise<BotImConnectionAddResult> {
-  const run = addQueue.then(() => addBotImConnectionNow(input, options));
-  addQueue = run.catch(() => undefined);
-  return run;
-}
-
-async function addBotImConnectionNow(
-  input: BotImConnectionAddInput,
-  options: BotImConnectionAddOptions,
-): Promise<BotImConnectionAddResult> {
-  assertDesktopImWritable(input.channel);
-  if (options.shouldProceed && !options.shouldProceed()) {
-    throw throwIpcError('PRECONDITION_FAILED', 'CANCELLED');
-  }
-  await assertBotImConnectionAddable(input, options);
-
-  let record = await addBotImConnectionRecord({
-    botId: input.botId,
-    channel: input.channel,
-    ...(input.channel === 'feishu' ? { service: input.service } : {}),
+function observeConfiguration<T extends BotImTransportInstance['im']>(im: T, ms: number): T {
+  return new Proxy(im, {
+    get(target, key) {
+      const value = Reflect.get(target, key, target);
+      if (typeof value !== 'function') return value;
+      if (key !== 'saveCredentials' && key !== 'setConfig') return value.bind(target);
+      return async (...args: unknown[]) => {
+        const result = await value.apply(target, args);
+        if (result?.saveErrorStatus || (result?.verdict && !['connected', 'pending'].includes(result.verdict))
+          || target.getStatus().kind === 'error') return result;
+        if (await awaitConflict(target, ms)) throw new Error('conflict');
+        return result;
+      };
+    },
   });
-  const groupActivation = input.channel === 'telegram' ? options.groupActivation : undefined;
-  if (groupActivation && Object.keys(groupActivation).length > 0) {
-    record = (await updateBotImConnectionRecord(record.id, { groupActivation })) ?? record;
-  }
-  let live: LiveInstance;
+}
+
+const addOperations = createBotImConnectionAdd({
+  assertWritable: assertDesktopImWritable,
+  readBotStatus: readBotProfileStatus, identityInUse,
+  addRecord: input => {
+    const request = addRequest.getStore();
+    if (!request) throw new Error('Missing connection add request');
+    publishing.add(request.id);
+    return addBotImConnectionRecord(input, { id: () => request.id });
+  },
+  updateRecord: async (...args) => {
+    const updated = await updateBotImConnectionRecord(...args);
+    const live = instances.get(args[0]);
+    if (updated && live) live.record = updated;
+    return updated;
+  },
+  readRecord: readBotImConnection, removeRecord: removeBotImConnectionRecord,
+  live: id => instances.get(id)?.transport,
+  instantiate: record => {
+    const live = instantiate(record);
+    const request = addRequest.getStore();
+    if (request?.id === record.id) request.live = live;
+    const transport = live.transport;
+    const ms = request?.conflictWindowMs;
+    if (!ms || ms <= 0) return transport;
+    const observed = observeConfiguration(transport.im, ms);
+    return new Proxy(transport, { get: (target, key) => key === 'im' ? observed : Reflect.get(target, key) });
+  },
+  release: async id => {
+    const original = addRequest.getStore()?.live;
+    if (original && instances.get(id) === original) await releaseInstance(original);
+  },
+  purgeSecrets, readSecret: key => ownerScopedImSecrets.read(key), secretKeyPrefix: secretKeyPrefixFor,
+  listKnownGroups: record => requireDeps().listKnownGroups(record),
+  withBotLock: (id, run) => withBotProfileLocks([id], run),
+  instantiateMissing: true, broadcast: broadcastChanged, listPayload: buildBotImConnectionListPayload,
+});
+
+async function track<T>(operation: Promise<T>) {
+  pendingEdits.add(operation);
+  try { return await operation; } finally { pendingEdits.delete(operation); }
+}
+
+export async function addBotImConnection(
+  input: BotImConnectionAddInput, options: BotImConnectionAddOptions = {},
+): Promise<BotImConnectionAddResult> {
+  assertCanConnect();
+  const owner = activeOwnerScopeKey();
+  const sameOwner = () => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === owner;
+  let admitted = false;
+  const request: PendingAdd = { id: randomBytes(6).toString('hex'), conflictWindowMs: options.rejectConflictWithinMs ?? 0 };
   try {
-    if (input.channel === 'imessage') {
-      record = (await updateBotImConnectionRecord(record.id, { botContextId: `imessage-${record.id}` })) ?? record;
-    }
-    live = instantiate(record);
-  } catch (err) {
-    await removeBotImConnectionRecord(record.id);
-    throw err;
-  }
-  const carriedOwner = options.ownerUserId?.trim() || '';
-
-  const rollback = async (reason: string): Promise<never> => {
-    if (live.transport.kind === 'imessage') await live.transport.im.clearCredentials();
-    await releaseInstance(live);
-    purgeSecrets(record);
-    await removeBotImConnectionRecord(record.id);
-    broadcastChanged();
-    return throwIpcError('PRECONDITION_FAILED', `CONNECT_FAILED: ${reason}`);
-  };
-
-  if (options.shouldProceed && !options.shouldProceed()) return rollback('CANCELLED');
-
-  const transport = live.transport;
-  if (transport.kind !== input.channel) return rollback('channel mismatch');
-  try {
-    switch (transport.kind) {
-      case 'imessage': {
-        if (input.channel !== 'imessage') return rollback('channel mismatch');
-        await transport.im.saveCredentials(input);
-        break;
-      }
-      case 'telegram': {
-        if (input.channel !== 'telegram') return rollback('channel mismatch');
-        const state = await transport.im.setConfig({ token: input.token, ownerUserId: input.ownerUserId });
-        const failed = state.saveErrorStatus ?? (state.status.kind === 'connected' ? null : state.status);
-        if (failed) return rollback(state.saveTimedOut ? BOT_IM_CONNECT_TIMEOUT_REASON : describeStatusFailure(failed));
-        break;
-      }
-      case 'feishu': {
-        if (input.channel !== 'feishu') return rollback('channel mismatch');
-        const { verdict } = await transport.im.saveCredentials({
-          appId: input.appId,
-          appSecret: input.appSecret,
-          service: input.service as BotImFeishuService,
-          ...(carriedOwner ? { ownerOpenId: carriedOwner } : {}),
-        });
-        if (verdict !== 'connected' && verdict !== 'pending') return rollback(verdict);
-        break;
-      }
-      case 'wecom': {
-        if (input.channel !== 'wecom') return rollback('channel mismatch');
-        const state = await transport.im.setConfig({ botId: input.wecomBotId, secret: input.secret });
-        if (state.saveErrorStatus) return rollback(describeStatusFailure(state.saveErrorStatus));
-        const settled = await awaitSettledStatus(transport.im, ASYNC_CONNECT_SETTLE_MS);
-        if (settled.kind === 'error' || settled.kind === 'conflict') return rollback(describeStatusFailure(settled));
-        if (carriedOwner && !transport.im.presetOwnerUserId(carriedOwner)) return rollback('secret-unavailable');
-        break;
-      }
-      case 'dingtalk': {
-        if (input.channel !== 'dingtalk') return rollback('channel mismatch');
-        await transport.im.saveCredentials({ appKey: input.appKey, appSecret: input.appSecret });
-        const status = transport.im.getStatus();
-        if (status.kind === 'error' || status.kind === 'conflict') return rollback(describeStatusFailure(status));
-        if (carriedOwner && !transport.im.presetOwnerUserId(carriedOwner)) return rollback('secret-unavailable');
-        break;
-      }
-      case 'discord': {
-        if (input.channel !== 'discord') return rollback('channel mismatch');
-        const state = await transport.im.setConfig({ token: input.token, ownerUserId: input.ownerUserId });
-        const failed = state.saveErrorStatus ?? (state.status.kind === 'connected' ? null : state.status);
-        if (failed) return rollback(describeStatusFailure(failed));
-        break;
-      }
-    }
-  } catch (err) {
-    return rollback(err instanceof Error ? err.message : String(err));
-  }
-  if (
-    options.rejectConflictWithinMs &&
-    options.rejectConflictWithinMs > 0 &&
-    (await awaitConflict(live.transport.im, options.rejectConflictWithinMs))
-  ) {
-    return rollback('conflict');
-  }
-
-  const connected = live.transport.im.getStatus();
-  const routingIdentity = routingIdentityOf(live.transport, connected);
-  if (routingIdentity && live.record.botContextId !== routingIdentity) {
-    const next = await updateBotImConnectionRecord(record.id, { botContextId: routingIdentity });
-    if (next) live.record = next;
-  }
-  log.info(
-    `bot im connection ${record.id} (${record.channel}) added for bot=...${record.botId.slice(-8)} status=${connected.kind}`,
-  );
-  broadcastChanged();
-  const list = buildBotImConnectionListPayload();
-  const view = list.connections.find((item) => item.id === record.id) ?? toView(live.record);
-  return { ...list, connection: view };
+    return await track(addRequest.run(request, () => addOperations.add(input, {
+      ...options,
+      assertCurrent: () => {
+        if (!admitted) {
+          assertCanConnect();
+          admitted = true;
+        }
+        if (!sameOwner()) throwIpcError('PRECONDITION_FAILED', 'OWNER_SCOPE_CHANGED');
+      },
+      canRollback: () => {
+        if (!sameOwner()) return false;
+        assertDesktopImWritable(input.channel);
+        const current = instances.get(request.id);
+        return !current || current === request.live;
+      },
+    })));
+  } finally { publishing.delete(request.id); }
 }
 
 export function listTeammateIMessageGroups(botId: string) {
@@ -646,70 +545,17 @@ export async function configureTeammateIMessageGroup(botId: string, request: Tea
   return inspect();
 }
 
-export function getBotIMessageConfig(id: string) {
-  const record = readBotImConnection(id);
-  if (!record || record.channel !== 'imessage') throwIpcError('NOT_FOUND', 'CONNECTION_NOT_FOUND');
-  try {
-    const raw = ownerScopedImSecrets.read(`${secretKeyPrefixFor(id)}bluebubbles-config`);
-    return parseBlueBubblesConfig(JSON.parse(raw ?? 'null'));
-  } catch { throwIpcError('PRECONDITION_FAILED', 'BLUEBUBBLES_CONFIG_MISSING'); }
+export const getBotIMessageConfig = addOperations.getIMessageConfig;
+
+export function updateBotIMessageConfig(id: string, input: unknown): Promise<BotImConnectionListPayload> {
+  const owner = activeOwnerScopeKey();
+  return track(addOperations.updateIMessageConfig(id, input, () => {
+    assertCanConnect();
+    if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner) throwIpcError('PRECONDITION_FAILED', 'OWNER_SCOPE_CHANGED');
+  }));
 }
 
-export async function updateBotIMessageConfig(id: string, input: unknown): Promise<BotImConnectionListPayload> {
-  const connection = readBotImConnection(id);
-  if (!connection || connection.channel !== 'imessage') throwIpcError('NOT_FOUND', 'CONNECTION_NOT_FOUND');
-  return withBotProfileLocks([connection.botId], () => {
-    const run = addQueue.then(async () => {
-      const record = readBotImConnection(id);
-      if (!record || record.channel !== 'imessage' || record.botId !== connection.botId) throwIpcError('NOT_FOUND', 'CONNECTION_NOT_FOUND');
-      if (await readBotProfileStatus(record.botId) !== 'active') throwIpcError('PRECONDITION_FAILED', 'BOT_INACTIVE');
-      const previous = getBotIMessageConfig(id);
-      const p = (input ?? {}) as Record<string, unknown>;
-      let config: ReturnType<typeof parseBlueBubblesConfig>;
-      try {
-        config = parseBlueBubblesConfig({ ...p, groupAliases: previous.groupAliases });
-        if (p.mentionAddress === undefined && previous.mentionAddress &&
-          config.serverUrl === previous.serverUrl && config.ownerAddress === previous.ownerAddress) {
-          config.mentionAddress = previous.mentionAddress;
-        }
-        if (p.selfAccountAddresses === undefined && previous.selfAccountAddresses &&
-          config.serverUrl === previous.serverUrl && config.ownerAddress === previous.ownerAddress) {
-          config.selfAccountAddresses = Object.fromEntries(Object.entries(previous.selfAccountAddresses)
-            .filter(([chat]) => config.chatGuids.includes(chat)));
-        }
-        if (p.password !== undefined && (typeof p.password !== 'string' || p.password.length > 4096)) throw new Error();
-      } catch { throwIpcError('INVALID_PARAMS', 'BLUEBUBBLES_INVALID_CONFIG'); }
-      const duplicate = findBotImConnectionByIdentity('imessage', config.serverUrl);
-      if (duplicate && duplicate.id !== id) throwIpcError('PRECONDITION_FAILED', IDENTITY_IN_USE_CODE.imessage);
-      const live = instances.get(id) ?? instantiate(record);
-      if (live.transport.kind !== 'imessage') throwIpcError('NOT_FOUND', 'CONNECTION_NOT_FOUND');
-      try { await live.transport.im.updateCredentials({ ...config, password: p.password as string | undefined }); }
-      catch { throwIpcError('PRECONDITION_FAILED', 'BLUEBUBBLES_UPDATE_FAILED'); }
-      finally { broadcastChanged(); }
-      return buildBotImConnectionListPayload();
-    });
-    addQueue = run.catch(() => undefined);
-    return run;
-  });
-}
-
-export async function listBotImConnectionGroups(id: string): Promise<BotImConnectionGroupsPayload> {
-  const record = readBotImConnection(id);
-  if (!record) throwIpcError('NOT_FOUND', 'CONNECTION_NOT_FOUND');
-  const transport = instances.get(id)?.transport;
-  const groups = transport?.kind === 'imessage'
-    ? transport.im.listChats().filter(chat => transport.im.isGroup(chat.guid)).map(chat => ({ chatId: chat.guid, chatName: chat.displayName ?? null }))
-    : record.botContextId ? await requireDeps().listKnownGroups(record) : [];
-  return {
-    connectionId: id,
-    groups: groups.map((group) => ({
-      chatId: group.chatId,
-      chatName: group.chatName,
-      activation: (transport?.kind === 'imessage' && authorizedIMessageRoute(record, group.chatId, transport.im.groupAuthorization(group.chatId))?.replyMode)
-        || record.groupActivation?.[group.chatId] || 'mention',
-    })),
-  };
-}
+export const listBotImConnectionGroups = addOperations.listGroups;
 
 export async function setBotImConnectionGroupMode(
   id: string,
@@ -727,17 +573,7 @@ export async function setBotImConnectionGroupMode(
 }
 
 export function listBotImDiscordChannels(id: string): BotImDiscordChannelsPayload {
-  const record = readBotImConnection(id);
-  if (!record || record.channel !== 'discord') throwIpcError('NOT_FOUND', 'CONNECTION_NOT_FOUND');
-  const transport = instances.get(id)?.transport;
-  const live = transport?.kind === 'discord' ? transport.im : null;
-  return {
-    connectionId: id,
-    accessVersion: BOT_IM_DISCORD_ACCESS_VERSION,
-    online: live?.getStatus().kind === 'connected',
-    guilds: live ? live.listGuilds() : [],
-    access: record.discordChannelAccess ?? { channels: [] },
-  };
+  return addOperations.listDiscordChannels(id);
 }
 
 export async function setBotImDiscordChannelAccess(
@@ -753,50 +589,25 @@ export async function setBotImDiscordChannelAccess(
   return listBotImDiscordChannels(id);
 }
 
-export async function removeBotImConnection(id: string): Promise<BotImConnectionRemoveResult> {
-  const record = readBotImConnection(id);
-  if (!record) throwIpcError('NOT_FOUND', 'CONNECTION_NOT_FOUND');
-  assertDesktopImWritable(record.channel);
-  const live = instances.get(id);
-  const deliveryDirectory = record.channel === 'imessage' ? directDeliveryDirectory(id) : undefined;
-  let archivedSessionIds: string[] = [];
-  if (record.botContextId) {
-    try {
-      archivedSessionIds = await archiveBotChannelLanes({
-        routeKeyPrefix: companionConnectionRouteKeyPrefix(record.channel, record.botContextId),
-      });
-    } catch (err) {
-      log.warn(`bot im connection ${id}: archive lanes failed: ${String(err)}`);
-    }
-  }
-  if (live) {
-    for (const sessionId of archivedSessionIds) {
-      try {
-        await live.transport.orchestrator.turnRunner.disposeOneSession(sessionId);
-      } catch (err) {
-        log.warn(`bot im connection ${id}: dispose lane ${sessionId} failed: ${String(err)}`);
-      }
-    }
-    try {
-      await live.transport.orchestrator.disposeAllSessions();
-    } catch (err) {
-      log.warn(`bot im connection ${id}: disposeAllSessions failed: ${String(err)}`);
-    }
-    try {
-      const transport = live.transport;
-      if (transport.kind === 'telegram' || transport.kind === 'discord') await transport.im.disconnect();
-      else await transport.im.clearCredentials();
-    } catch (err) {
-      log.warn(`bot im connection ${id}: disconnect failed: ${String(err)}`);
-    }
-    await releaseInstance(live);
-  }
-  if (deliveryDirectory) clearDirectDeliveries(deliveryDirectory);
-  purgeSecrets(record);
-  await removeBotImConnectionRecord(id);
-  log.info(`bot im connection ${id} (${record.channel}) removed archivedLanes=${archivedSessionIds.length}`);
-  broadcastChanged();
-  return { ...buildBotImConnectionListPayload(), archivedSessionIds };
+const removalDeps: ConnectionRemovalDeps = {
+  read: (id) => readBotImConnection(id),
+  assertWritable: (channel) => assertDesktopImWritable(channel),
+  live: (id) => {
+    const live = instances.get(id);
+    return live ? { transport: live.transport, release: () => releaseInstance(live) } : undefined;
+  },
+  archiveLanes: (routeKeyPrefix) => archiveBotChannelLanes({ routeKeyPrefix }),
+  directDeliveryDirectory: (id) => directDeliveryDirectory(id),
+  clearDirectDeliveries: (directory) => clearDirectDeliveries(directory),
+  purgeSecrets: (record) => purgeSecrets(record),
+  removeRecord: (id) => removeBotImConnectionRecord(id),
+  broadcastChanged: () => broadcastChanged(),
+  listPayload: () => buildBotImConnectionListPayload(),
+  log,
+};
+
+export function removeBotImConnection(id: string): Promise<BotImConnectionRemoveResult> {
+  return removeConnection(removalDeps, id);
 }
 
 export async function setWechatCompanionBinding(
@@ -838,53 +649,7 @@ export async function removeBotImConnectionsForBot(botId: string): Promise<void>
   }
 }
 
-export function parseBotImConnectionAddInput(payload: unknown): BotImConnectionAddInput {
-  const p = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {};
-  if (typeof p.botId !== 'string' || !p.botId.trim()) throwIpcError('INVALID_PARAMS', 'botId is required');
-  if (!isBotImChannel(p.channel)) throwIpcError('INVALID_PARAMS', 'channel is invalid');
-  const botId = p.botId.trim();
-  if (p.channel === 'imessage') {
-    try {
-      const config = parseBlueBubblesConfig(p);
-      if (typeof p.password !== 'string' || !p.password || p.password.length > 4096) throw new Error('invalid password');
-      return { botId, channel: 'imessage', ...config, password: p.password };
-    } catch { throwIpcError('INVALID_PARAMS', 'BLUEBUBBLES_INVALID_CONFIG'); }
-  }
-  if (p.channel === 'telegram') {
-    const token = typeof p.token === 'string' ? p.token.trim() : '';
-    const ownerUserId = typeof p.ownerUserId === 'string' ? p.ownerUserId.trim() : '';
-    if (!/^\d{6,20}:[A-Za-z0-9_-]{20,}$/.test(token)) throwIpcError('INVALID_PARAMS', 'token is invalid');
-    if (!/^\d{1,20}$/.test(ownerUserId)) throwIpcError('INVALID_PARAMS', 'ownerUserId is invalid');
-    return { botId, channel: 'telegram', token, ownerUserId };
-  }
-  if (p.channel === 'feishu') {
-    const appId = typeof p.appId === 'string' ? p.appId.trim() : '';
-    const appSecret = typeof p.appSecret === 'string' ? p.appSecret.trim() : '';
-    const service: BotImFeishuService = p.service === 'lark' ? 'lark' : 'feishu';
-    if (!appId || appId.length > 128) throwIpcError('INVALID_PARAMS', 'appId is invalid');
-    if (!appSecret || appSecret.length > 512) throwIpcError('INVALID_PARAMS', 'appSecret is invalid');
-    return { botId, channel: 'feishu', appId, appSecret, service };
-  }
-  if (p.channel === 'wecom') {
-    const wecomBotId = typeof p.wecomBotId === 'string' ? p.wecomBotId.trim() : '';
-    const secret = typeof p.secret === 'string' ? p.secret.trim() : '';
-    if (!wecomBotId || wecomBotId.length > 128) throwIpcError('INVALID_PARAMS', 'wecomBotId is invalid');
-    if (!secret || secret.length > 512) throwIpcError('INVALID_PARAMS', 'secret is invalid');
-    return { botId, channel: 'wecom', wecomBotId, secret };
-  }
-  if (p.channel === 'dingtalk') {
-    const appKey = typeof p.appKey === 'string' ? p.appKey.trim() : '';
-    const appSecret = typeof p.appSecret === 'string' ? p.appSecret.trim() : '';
-    if (!appKey || appKey.length > 256) throwIpcError('INVALID_PARAMS', 'appKey is invalid');
-    if (!appSecret || appSecret.length > 512) throwIpcError('INVALID_PARAMS', 'appSecret is invalid');
-    return { botId, channel: 'dingtalk', appKey, appSecret };
-  }
-  const token = typeof p.token === 'string' ? p.token.trim() : '';
-  const ownerUserId = typeof p.ownerUserId === 'string' ? p.ownerUserId.trim() : '';
-  if (!token || token.length > 256 || /\s/.test(token)) throwIpcError('INVALID_PARAMS', 'token is invalid');
-  if (!/^\d{1,20}$/.test(ownerUserId)) throwIpcError('INVALID_PARAMS', 'ownerUserId is invalid');
-  return { botId, channel: 'discord', token, ownerUserId };
-}
+export { parseBotImConnectionAddInput };
 
 const laneOptions = () => ({ knownGroups: (record: BotImConnectionRecord) => requireDeps().listKnownGroups(record) });
 export const listBotImConnectionLanesForSettings = (id: string) => listBotImConnectionLanes(id, laneOptions());

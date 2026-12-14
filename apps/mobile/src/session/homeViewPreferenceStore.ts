@@ -145,15 +145,24 @@ async function writeHomeViewPreferences(patch: HomeViewPreferencePatch, filterMo
     filters.taskInfoFields = [...patch.taskInfoFields];
     filters.taskInfoVersion = 3;
   }
-  for (const field of ['projectFilter', 'teammateFilter'] as const) {
-    const filter = patch[field];
-    if (!filter) continue;
-    if (filter.value === 'all') {
-      delete filters[field];
-      delete filters[`${field}Owner`];
+  if (patch.projectFilter) {
+    if (patch.projectFilter.value === 'all') {
+      delete filters.projectFilter;
+      delete filters.projectFilterOwner;
     } else {
-      filters[field] = filter.value === 'none' ? 'none' : [...filter.value];
-      filters[`${field}Owner`] = filter.owner;
+      filters.projectFilter = [...patch.projectFilter.value];
+      filters.projectFilterOwner = patch.projectFilter.owner;
+    }
+  }
+  if (patch.teammateFilter) {
+    if (patch.teammateFilter.value === 'all') {
+      delete filters.teammateFilter;
+      delete filters.teammateFilterOwner;
+      delete filters.teammateFilterVersion;
+    } else {
+      filters.teammateFilter = patch.teammateFilter.value === 'none' ? 'none' : [...patch.teammateFilter.value];
+      filters.teammateFilterOwner = patch.teammateFilter.owner;
+      filters.teammateFilterVersion = 3;
     }
   }
   if (patch.pluginFilter) {
@@ -239,12 +248,20 @@ function emptyPreferences(): HomeViewPreferences {
   };
 }
 
+function normalizeStoredTeammateFilter(value: unknown, version: unknown): HomeTeammateFilter {
+  if (value === 'none') return version === 3 ? 'none' : 'all';
+  if (value === 'all') return 'all';
+  if (!Array.isArray(value)) return 'all';
+  return normalizeProjectFilter(value);
+}
+
 function readFilters(record: Record<string, unknown>, owner: string): HomeFilterSelection {
   const sameProjectOwner = !!owner && readString(record.projectFilterOwner) === owner;
-  const teammate = owner && readString(record.teammateFilterOwner) === owner ? record.teammateFilter : undefined;
+  const sameTeammateOwner = !!owner && readString(record.teammateFilterOwner) === owner;
+  const teammate = sameTeammateOwner ? record.teammateFilter : undefined;
   return {
     projectFilter: sameProjectOwner ? normalizeProjectFilter(record.projectFilter) : 'all',
-    teammateFilter: teammate === 'none' ? 'none' : normalizeProjectFilter(teammate),
+    teammateFilter: sameTeammateOwner ? normalizeStoredTeammateFilter(teammate, record.teammateFilterVersion) : 'all',
     ...(owner && readString(record.pluginFilterOwner) === owner
       ? { pluginFilter: parsePluginSessionFilter(record.pluginFilter) } : {}),
     vendorFilter: normalizeVendorFilter(record.vendorFilter),

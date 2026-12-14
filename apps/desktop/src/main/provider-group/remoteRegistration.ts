@@ -22,11 +22,18 @@ import { handleProviderManagementRequest } from './management.js';
 import { bindGroupFastPolicy } from './fastPolicyRuntime.js';
 import { createGroupContinuityRuntime } from './continuityRuntime.js';
 import { isGroupContinuityRequest } from '../../shared/providerGroupContinuity.js';
+import { hostSessionIdFor } from '../remote-agent/host/sessionIdentity.js';
+import { readBoundSubscriptionBelowReserve } from '../subscription-accounts/runtime.js';
 
 export function registerProviderGroupRemoteHandler(options: { onGroupChanged?: (providerId: string) => void } = {}): void {
   const continuity = createGroupContinuityRuntime(readProviderRunningTurnsByProvider);
   setProviderGroupContinuityHandler(continuity.handle);
   const deps: ProviderGroupRemoteHandlerDeps = {
+    readBoundReserve(controller, request) {
+      return readBoundSubscriptionBelowReserve(
+        request.providerId, hostSessionIdFor(controller, request.sessionId), request.model, request.reservePercent,
+      );
+    },
     prepareContinuity: continuity.prepare,
     bindFastPolicy: bindGroupFastPolicy,
     scope: getProviderGroupOwnerScope,

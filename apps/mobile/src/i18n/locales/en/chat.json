@@ -235,6 +235,8 @@
     "retryIn": "Retrying automatically in {{seconds}} s"
   },
   "subscriptionAccountError": {
+    "poolCooling": "Accounts for this model are cooling down. Retry when the cooldown ends.",
+    "poolVerification": "Open model provider settings on the computer running the session and complete account verification, then retry.",
     "unreachable": "The Codex account service is temporarily unreachable.",
     "rechecking": "The Codex account service is temporarily unreachable. Retrying at {{resetAt}}.",
     "poolModelLimited": "Subscription usage for this model has reached its limit. You can switch models now.",

@@ -27,11 +27,13 @@ import notifications from '../../../resources/system-skills/cindy-plugin-creator
 import filesAndLibrary from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-files-and-library.md?raw';
 import agentTasks from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-agent-tasks.md?raw';
 import hostTools from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-host-tools.md?raw';
+import hostToolOperations from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-host-tool-operations.md?raw';
 import queueControl from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-queue-control.md?raw';
 import nativeToolCatalog from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-native-tool-catalog.md?raw';
 import historyAndHttp from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-history-and-http.md?raw';
 import interactivePages from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-interactive-pages.md?raw';
 import hostUi from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-host-ui.md?raw';
+import hostUiSdk from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-host-ui-sdk.md?raw';
 import nodeWorker from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-node-worker.md?raw';
 import sessionContext from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-session-context.md?raw';
 import directoryPicker from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-directory-picker.md?raw';
@@ -83,6 +85,7 @@ export const FORGE_GUIDE = [
   filesAndLibrary,
   agentTasks,
   hostTools,
+  hostToolOperations,
   queueControl,
   nativeToolCatalog,
   historyAndHttp,
@@ -101,6 +104,7 @@ export const FORGE_GUIDE = [
   recommendations,
   interactivePages,
   hostUi,
+  hostUiSdk,
   panels,
   mobilePages,
   sandbox,

@@ -7,6 +7,8 @@ import {
 } from '@cindy/agent-net';
 import {
   computeAllowlistHash,
+  ORCA_REMOTE_WORKER_MODELS_CHANNEL,
+  projectDaemonWorkerCatalog,
   DeviceLinkClient,
   DeviceLinkError,
   REMOTE_INVOKE_ALLOWLIST,
@@ -577,12 +579,15 @@ export class DeviceLinkEdge {
 
       let reply: InvokeResultPayload;
       try {
+        const catalog = payload.channel === ORCA_REMOTE_WORKER_MODELS_CHANNEL;
+        const request = payload.args?.[0];
+        if (catalog) projectDaemonWorkerCatalog(request);
         const result = await this.daemon.routeInboundInvoke(
           src,
           payload.channel,
           Array.isArray(payload.args) ? payload.args : [],
         );
-        reply = { ok: true, result };
+        reply = { ok: true, result: catalog ? projectDaemonWorkerCatalog(request, result) : result };
       } catch (err) {
         const code = err instanceof DeviceLinkError ? err.code : 'IPC_ERROR';
         reply = {

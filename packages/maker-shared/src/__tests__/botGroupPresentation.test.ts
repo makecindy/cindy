@@ -32,6 +32,7 @@ import {
   collapseBotGroupMemberJoined,
   botGroupListMessage,
   readBotGroupListMessagePage,
+  type BotGroupListCandidate,
   botGroupListTaskTitle,
   botGroupCodeRefLabel,
   describeBotGroupThreadRootFallback,
@@ -166,7 +167,7 @@ describe('group list activity', () => {
     });
     const spoken = { seq: '10', deleted: false, threadRootId: null, author: { kind: 'human' }, content: [{ type: 'text', text: '早安' }] };
     const calls: string[] = [];
-    const found = await readBotGroupListMessagePage(async query => {
+    const found = await readBotGroupListMessagePage<BotGroupListCandidate>(async query => {
       calls.push(query.toString());
       if (!query.get('before')) return Array.from({ length: 20 }, (_, i) => joinedAt(100 - i));
       return [spoken];
@@ -288,6 +289,21 @@ describe('server group membership affordances', () => {
   });
   it('does not infer a server permission for a legacy local group', () => {
     expect(chatGroupMembership({ members: [self, ownBot] })).toMatchObject({ owner: false, manager: false, canLeave: false });
+  });
+  it('ranks admins before earliest-joined human members for sole-owner transfer and distinguishes sole-owner dissolve', () => {
+    const ownerSelf = { actorId: 'me', actorKind: 'human', isSelf: true, role: 'owner' } as BotGroupMemberView;
+    const earlyMember = { actorId: 'u1', actorKind: 'human', isOwned: false, role: 'member' } as BotGroupMemberView;
+    const laterAdmin = { actorId: 'u2', actorKind: 'human', isOwned: false, role: 'admin' } as BotGroupMemberView;
+    const secondAdmin = { actorId: 'u3', actorKind: 'human', isOwned: false, role: 'admin' } as BotGroupMemberView;
+    const bot = { actorId: 'b1', actorKind: 'bot', isOwned: true, role: 'member' } as BotGroupMemberView;
+    const withPeers = chatGroupMembership({ serverBacked: true, members: [ownerSelf, bot, earlyMember, laterAdmin, secondAdmin] });
+    expect(withPeers.mustTransferToLeave).toBe(true);
+    expect(withPeers.mustDissolveToLeave).toBe(false);
+    expect(withPeers.transferCandidates.map(member => member.actorId)).toEqual(['u2', 'u3', 'u1']);
+    const onlyBots = chatGroupMembership({ serverBacked: true, members: [ownerSelf, bot] });
+    expect(onlyBots.mustTransferToLeave).toBe(false);
+    expect(onlyBots.mustDissolveToLeave).toBe(true);
+    expect(onlyBots.transferCandidates).toEqual([]);
   });
 });
 

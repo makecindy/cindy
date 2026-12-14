@@ -1,3 +1,4 @@
+import Database from 'better-sqlite3';
 import { MessageChannel } from 'node:worker_threads';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 
@@ -47,6 +48,7 @@ async function sendGuardedGoalEdit(
 }
 
 export interface DbClient {
+  withMemberDatabase?<T>(operation: (db: Database.Database) => T): T;
   readLocalWorktreeReferences?(): Promise<LocalWorktreeReference[]>;
   query<T = unknown>(sql: string, params?: unknown[]): Promise<T[]>;
   queryOne<T = unknown>(sql: string, params?: unknown[]): Promise<T | undefined>;
@@ -81,6 +83,7 @@ export interface CreateDbClientOptions {
   betterSqliteModulePath?: string;
   workerScriptPath?: string;
   useInlineWorker?: boolean;
+  optimizeInitialDelayMs?: number;
   onCorruption?: (error: Error) => void;
 }
 
@@ -125,6 +128,12 @@ export async function createDbClient(opts: CreateDbClientOptions = {}): Promise<
   rebindTerminationHandler();
 
   const client: DbClient = {
+    withMemberDatabase: operation => {
+      if (disposed || unavailableError || !opts.dbPath) throw new Error('Member database unavailable');
+      boundary.assertAvailable();
+      const db = new Database(opts.dbPath, { fileMustExist: true, timeout: 0, nativeBinding: opts.nativeBinding });
+      try { return operation(db); } finally { db.close(); }
+    },
     readLocalWorktreeReferences: () =>
       withTransport('worktreeReferences', () => transport.send('worktreeReferences')),
     query: (sql, params) =>
@@ -236,6 +245,7 @@ function createTransport(kind: DbTransportKind, opts: CreateDbClientOptions): Db
     betterSqliteModulePath: opts.betterSqliteModulePath,
     workerScriptPath: opts.workerScriptPath,
     useInlineWorker: opts.useInlineWorker,
+    optimizeInitialDelayMs: opts.optimizeInitialDelayMs,
     onCorruption: opts.onCorruption,
   });
 }

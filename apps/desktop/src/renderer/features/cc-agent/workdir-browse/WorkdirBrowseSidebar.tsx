@@ -14,7 +14,6 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
-import { getTextPreviewHost } from '@/components/find-in-page/findInPageOwnership';
 import { toast } from '@/lib/toast';
 import { createLogger } from '@/lib/logger';
 
@@ -46,6 +45,7 @@ import {
 import { buildNormalFileSelectionParams } from './lib/fileSelectionParams';
 import { toOsAbsolutePath } from './lib/fileMeta';
 import { SearchPanel } from './search/SearchPanel';
+import { registerProjectSearchEscape } from './search/projectSearchEscape';
 import { useProjectSearch } from './search/hooks/useProjectSearch';
 
 const log = createLogger('cc-agent.workdir-browse.sidebar');
@@ -132,15 +132,7 @@ export function WorkdirBrowseSidebar({
 
   useEffect(() => {
     if (mode !== 'search') return;
-    const handler = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      if (getTextPreviewHost() || document.querySelector('[data-doc-search-bar]')) return;
-      e.preventDefault();
-      e.stopPropagation();
-      setMode('tree');
-    };
-    window.addEventListener('keydown', handler, true);
-    return () => window.removeEventListener('keydown', handler, true);
+    return registerProjectSearchEscape(() => setMode('tree'));
   }, [mode]);
 
   const { showIgnoredDirs } = useFileBrowserPreference();

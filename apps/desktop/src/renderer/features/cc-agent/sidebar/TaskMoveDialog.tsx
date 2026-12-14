@@ -15,6 +15,10 @@ import {
   isDataOwnerGenerationCurrent,
 } from '@/contexts/dataOwnerGeneration';
 import {
+  isDeviceLinkDirectoryStopped,
+  isDeviceLinkPermissionDeniedError,
+} from '@/features/device-link/deviceLinkDirectoryGuard';
+import {
   formatTaskMoveBytes,
   readTaskMoveAutoContinue,
   requestTaskMove,
@@ -90,8 +94,18 @@ export function TaskMoveDialog({
     const team = session.orcaRole === 'lead';
     void (async () => {
       try {
+        if (await isDeviceLinkDirectoryStopped()) {
+          if (alive()) setCandidates([]);
+          return;
+        }
+        if (!alive()) return;
         const [list, source] = await Promise.all([
-          window.electronAPI.deviceLink.listDevices(),
+          window.electronAPI.deviceLink.listDevices().catch((err: unknown) => {
+            if (isDeviceLinkPermissionDeniedError(err)) {
+              return { devices: [] as DeviceLinkDeviceView[] };
+            }
+            throw err;
+          }),
           requestTaskMove(session, { action: 'caps' }),
         ]);
         if (!alive()) return;

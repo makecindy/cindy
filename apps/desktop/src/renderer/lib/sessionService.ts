@@ -81,7 +81,7 @@ export async function create(body?: {
   title?: string;
   workingDir?: string;
   workspaceKind?: WorkspaceKind;
-  localPluginWorktree?: { name: string; sourceBranch: string };
+  localPluginWorktree?: { name: string; sourceBranch: string; sparseProfile?: string };
   model?: string;
   effort?: string;
   permissionMode?: string;
@@ -165,7 +165,7 @@ export async function update(
     providerId?: string | null;
     notificationsMuted?: boolean;
     snoozedUntil?: string | null;
-    inboxHandled?: string | null;
+    inboxHandled?: string | null | { reopen: string };
   },
 ): Promise<Session> {
   invalidateLocalSessionReadFlight(id);
@@ -184,7 +184,7 @@ export async function patchMeta(
     pinnedAt?: string | null;
     notificationsMuted?: boolean;
     snoozedUntil?: string | null;
-    inboxHandled?: string | null;
+    inboxHandled?: string | null | { reopen: string };
   },
   target?: SessionStatusWriteTarget,
 ): Promise<Session> {

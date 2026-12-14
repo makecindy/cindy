@@ -50,11 +50,16 @@ import { resetRemoteDataOwnerPushFence } from '@/lib/remoteDataOwnerPushFence';
 import { useSelectedMachinePlaceholder } from '@/features/device-link/useMachineSwitcher';
 import { MACHINE_ALL, setSelectedMachineIdTransient } from '@/features/device-link/selectedMachineStore';
 
-const peers = ['slow', 'healthy'].map((deviceId) => ({
+const peers = ['slow', 'healthy'].map((deviceId): DeviceLinkDeviceView => ({
   deviceId,
   name: deviceId,
+  platform: 'darwin',
+  appVersion: null,
+  lastSeenAt: null,
   online: true,
   remoteControlEnabled: true,
+  busy: false,
+  controlEnabled: true,
   isSelf: false,
 }));
 type Listener = (event: any) => void;
@@ -1139,23 +1144,23 @@ describe('stale device directory', () => {
     expect(listDevices.mock.calls.length).toBeGreaterThan(initial);
   });
 
-  it('does not arm the directory retry loop while the link status is still unknown', async () => {
+  it('retries the state probe without reading the directory while the link status is unknown', async () => {
     const listDevices = window.electronAPI.deviceLink.listDevices as unknown as ReturnType<typeof vi.fn>;
     listDevices.mockRejectedValue(new Error('directory unavailable'));
     getState.mockRejectedValue(new Error('getState unavailable'));
     renderHook(() => useDeviceLinkRemoteProjects());
     await settle();
-    const initial = listDevices.mock.calls.length;
-    expect(initial).toBeGreaterThan(0);
+    expect(listDevices).not.toHaveBeenCalled();
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(120_000);
     });
-    expect(listDevices.mock.calls.length).toBe(initial);
+    expect(getState.mock.calls.length).toBeGreaterThan(1);
+    expect(listDevices).not.toHaveBeenCalled();
 
     act(() => listeners.onStatusChanged({ status: 'online', directDataDeviceIds: [] }));
     await settle();
-    expect(listDevices.mock.calls.length).toBeGreaterThan(initial);
+    expect(listDevices).toHaveBeenCalledTimes(1);
   });
 
   it('settles a cold-cache device the stale snapshot reports as offline', async () => {
@@ -1337,6 +1342,155 @@ describe('late cold-start cache hydrate', () => {
     expect(status()).toBe(immediately);
     await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
     expect(status()).toBe(afterGrace);
+  });
+
+  it('skips initial and control-target listDevices when getState reports stopped and recovers on online', async () => {
+    const listDevices = window.electronAPI.deviceLink.listDevices as unknown as ReturnType<typeof vi.fn>;
+    getState.mockResolvedValue({
+      linkStatus: 'stopped',
+      remoteControlEnabled: false,
+      standby: false,
+      disabledControlDeviceIds: [],
+    });
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    expect(listDevices).not.toHaveBeenCalled();
+
+    act(() => control(true));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120_000);
+    });
+    expect(listDevices).not.toHaveBeenCalled();
+
+    act(() => listeners.onStatusChanged({ status: 'online', directDataDeviceIds: [] }));
+    await settle();
+    expect(listDevices).toHaveBeenCalledTimes(1);
+  });
+
+  it('treats PERMISSION_DENIED as terminal without retrying and ignores stale rejections after online recovery', async () => {
+    const listDevices = window.electronAPI.deviceLink.listDevices as unknown as ReturnType<typeof vi.fn>;
+    const stale = deferred<{ devices: typeof peers }>();
+    listDevices
+      .mockRejectedValueOnce(new Error('[PERMISSION_DENIED] Device Link requires a Cindy account.'))
+      .mockReturnValueOnce(stale.promise)
+      .mockResolvedValue({ devices: peers });
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    expect(listDevices).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120_000);
+    });
+    expect(listDevices).toHaveBeenCalledTimes(1);
+
+    act(() => listeners.onStatusChanged({ status: 'online', directDataDeviceIds: [] }));
+    await settle();
+    expect(listDevices).toHaveBeenCalledTimes(2);
+
+    act(() => listeners.onStatusChanged({ status: 'stopped', directDataDeviceIds: [] }));
+    act(() => listeners.onStatusChanged({ status: 'online', directDataDeviceIds: [] }));
+    await settle();
+    expect(listDevices).toHaveBeenCalledTimes(3);
+
+    stale.reject(new Error('[PERMISSION_DENIED] Device Link requires a Cindy account.'));
+    await settle();
+
+    act(() => control(true));
+    await settle();
+    expect(listDevices).toHaveBeenCalledTimes(4);
+  });
+
+  it('completes an in-flight directory discovery across peer-only data-path and duplicate online status pushes', async () => {
+    const listDevices = window.electronAPI.deviceLink.listDevices as unknown as ReturnType<typeof vi.fn>;
+    const pending = deferred<{ devices: typeof peers }>();
+    listDevices.mockReturnValueOnce(pending.promise);
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    expect(listDevices).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      listeners.onStatusChanged({
+        status: 'online',
+        directDataDeviceIds: ['slow'],
+        dataPathChangedDeviceId: 'slow',
+      });
+      listeners.onStatusChanged({ status: 'online', directDataDeviceIds: ['slow'] });
+    });
+    await settle();
+    expect(listDevices).toHaveBeenCalledTimes(1);
+
+    pending.resolve({ devices: peers });
+    await settle();
+    expect(remoteProjectsStore.getDeviceIds().sort()).toEqual(['healthy', 'slow']);
+  });
+
+  it.each(['stopped', 'online'] as const)('retires the previous account before discovering a %s link', async (status) => {
+    setDataOwnerGeneration('test-owner', 1);
+    onTestFinished(() => setDataOwnerGeneration(null));
+    const listDevices = vi.mocked(window.electronAPI.deviceLink.listDevices);
+    const previous = deferred<Awaited<ReturnType<typeof listDevices>>>();
+    listDevices.mockResolvedValueOnce({ devices: [peers[0]] });
+    listDevices.mockReturnValueOnce(previous.promise);
+    listDevices.mockResolvedValue({ devices: [peers[1]] });
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    expect(remoteProjectsStore.getDeviceIds()).toEqual(['slow']);
+    act(() => control(true));
+    await settle();
+    expect(listDevices).toHaveBeenCalledTimes(2);
+
+    getState.mockResolvedValueOnce({ linkStatus: status, disabledControlDeviceIds: [] });
+    act(() => setDataOwnerGeneration('next-owner', 2));
+    expect(remoteProjectsStore.getAllDeviceIds()).toEqual([]);
+    expect(window.electronAPI.deviceLink.unsubscribe).toHaveBeenCalledWith('slow', ['sessions']);
+    await settle();
+    expect(listDevices).toHaveBeenCalledTimes(status === 'stopped' ? 2 : 3);
+    previous.resolve({ devices: [peers[0]] });
+    await settle();
+    expect(remoteProjectsStore.getAllDeviceIds()).toEqual(status === 'stopped' ? [] : ['healthy']);
+  });
+
+  it.each(['probe', 'status'] as const)('recovers a transient account probe failure via %s', async (recovery) => {
+    setDataOwnerGeneration('test-owner', 1);
+    onTestFinished(() => setDataOwnerGeneration(null));
+    const listDevices = vi.mocked(window.electronAPI.deviceLink.listDevices);
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    getState.mockRejectedValueOnce(new Error('[DEVICE_LINK_TIMEOUT] state unavailable'));
+    act(() => setDataOwnerGeneration('next-owner', 2));
+    await settle();
+    expect(remoteProjectsStore.getAllDeviceIds()).toEqual([]);
+    expect(listDevices).toHaveBeenCalledTimes(1);
+
+    if (recovery === 'status') {
+      act(() => listeners.onStatusChanged({ status: 'online', directDataDeviceIds: [] }));
+    }
+    await act(async () => vi.advanceTimersByTimeAsync(5_000));
+    expect(getState).toHaveBeenCalledTimes(recovery === 'status' ? 2 : 3);
+    expect(listDevices).toHaveBeenCalledTimes(2);
+    await settle();
+    expect(remoteProjectsStore.getDeviceIds().sort()).toEqual(['healthy', 'slow']);
+  });
+
+  it('does not retry a denied state probe or keep retrying after sign-out', async () => {
+    setDataOwnerGeneration('test-owner', 1);
+    const listDevices = vi.mocked(window.electronAPI.deviceLink.listDevices);
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    getState.mockRejectedValueOnce(new Error('[PERMISSION_DENIED] Device Link requires a Cindy account.'));
+    act(() => setDataOwnerGeneration('next-owner', 2));
+    await act(async () => vi.advanceTimersByTimeAsync(120_000));
+    expect(getState).toHaveBeenCalledTimes(2);
+    expect(listDevices).toHaveBeenCalledTimes(1);
+
+    getState.mockRejectedValueOnce(new Error('[DEVICE_LINK_TIMEOUT] state unavailable'));
+    act(() => setDataOwnerGeneration('third-owner', 3));
+    await settle();
+    act(() => setDataOwnerGeneration(null, 4));
+    await act(async () => vi.advanceTimersByTimeAsync(120_000));
+    expect(getState).toHaveBeenCalledTimes(3);
+    expect(listDevices).toHaveBeenCalledTimes(1);
+    expect(remoteProjectsStore.getAllDeviceIds()).toEqual([]);
   });
 
 });

@@ -105,6 +105,11 @@ describe('ACP protocol speed helpers', () => {
     expect(normalizeTurnThoughtTokens({ usage: { outputTokens: 27, thoughtTokens: 25 } })).toBe(25);
     expect(normalizeTurnThoughtTokens({ usage: { outputTokens: 27, reasoningTokens: 22 } })).toBe(22);
     expect(normalizeTurnThoughtTokens({ usage: { outputTokens: 10, thoughtTokens: 30 } })).toBe(10);
+    expect(
+      normalizeTurnThoughtTokens({
+        usage: { inputTokens: 2161, outputTokens: 15, cachedReadTokens: 9459, thoughtTokens: 120, totalTokens: 11755 },
+      }),
+    ).toBe(120);
     expect(normalizeTurnThoughtTokens({ usage: { outputTokens: 10 } })).toBeUndefined();
     expect(normalizeTurnThoughtTokens({ usage: { outputTokens: 10, thoughtTokens: -1 } })).toBeUndefined();
   });

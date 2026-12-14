@@ -199,10 +199,38 @@ function targetsExist(version, targets) {
   });
 }
 
+function windowsSystemRoot(env = process.env) {
+  const source = env && typeof env === 'object' ? env : {};
+  const candidates = [
+    source.SystemRoot,
+    source.SYSTEMROOT,
+    source.windir,
+    source.WINDIR,
+    ...Object.entries(source)
+      .filter(([key]) => key.toLowerCase() === 'systemroot')
+      .map(([, value]) => value),
+  ];
+  for (const value of candidates) {
+    const trimmed = typeof value === 'string' ? value.trim() : '';
+    if (trimmed) return trimmed;
+  }
+  return 'C:\\Windows';
+}
+
+export function resolveTarExecutable(
+  platform = process.platform,
+  env = process.env,
+  existsSync = fs.existsSync,
+) {
+  if (platform !== 'win32') return 'tar';
+  const candidate = path.win32.join(windowsSystemRoot(env), 'System32', 'tar.exe');
+  return existsSync(candidate) ? candidate : 'tar';
+}
+
 export async function extractArchive(archivePath, destDir) {
   const isZip = archivePath.endsWith('.zip');
   const args = isZip ? ['-xf', archivePath] : ['-xzf', '-'];
-  const child = spawn('tar', args, {
+  const child = spawn(resolveTarExecutable(), args, {
     cwd: destDir,
     stdio: isZip ? ['ignore', 'inherit', 'inherit'] : ['pipe', 'inherit', 'inherit'],
   });
@@ -373,6 +401,15 @@ export async function ensurePlatform({ version, platformKey, force = false }) {
   assertPinnedRuntimeAsset(readCache(), meta, version, platformKey, entry.asset);
   await downloadAsset(meta, version, platformKey, entry.asset, entry.binFile, { force, throughputGuard: true });
   promoteOnePlatform(version, platformKey, entry.binFile);
+}
+
+export async function unpackCdnDist({ archivePath, destDir, platformKey }) {
+  const entry = PLATFORMS.find((p) => p.key === platformKey);
+  if (!entry) throw new Error(`Unknown platform key for pi: ${platformKey}`);
+  fs.mkdirSync(destDir, { recursive: true });
+  await extractArchive(archivePath, destDir);
+  prepareExtractedPiDist(destDir, entry.binFile);
+  if (!entry.binFile.endsWith('.exe')) fs.chmodSync(path.join(destDir, entry.binFile), 0o755);
 }
 
 function parseArgs(argv) {

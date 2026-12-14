@@ -131,7 +131,9 @@ export type RichVectorShape = {
     | "text";
   props: Record<string, string | number>;
   text?: string;
+  runs?: { text: string; fill?: string }[];
 };
+const RAW_COLOR = /^#[0-9a-f]{6}$/i;
 const shapeTypes = new Set([
   "path",
   "rect",
@@ -166,7 +168,15 @@ const numbers = new Set([
 export function richVector(
   node: RichNode,
   palette: RichPalette,
+  options: { rawColors?: boolean } = {},
 ): { viewBox: string; shapes: RichVectorShape[] } {
+  const paint = (value: unknown): string | undefined =>
+    value === "none"
+      ? "none"
+      : (richColor(value, palette) ??
+        (options.rawColors && typeof value === "string" && RAW_COLOR.test(value)
+          ? value.toLowerCase()
+          : undefined));
   const vb = Array.isArray(node.props.viewBox)
     ? node.props.viewBox
     : String(node.props.viewBox ?? "")
@@ -189,7 +199,7 @@ export function richVector(
       if (numbers.has(k) && typeof v === "number" && Number.isFinite(v))
         props[k] = v;
       else if (["fill", "stroke"].includes(k)) {
-        const c = v === "none" ? "none" : richColor(v, palette);
+        const c = paint(v);
         if (c) props[k] = c;
       } else if (
         k === "d" &&
@@ -232,10 +242,21 @@ export function richVector(
       )
         props[k] = String(v);
     }
+    const runs =
+      options.rawColors && raw.type === "text" && Array.isArray(raw.runs)
+        ? (raw.runs as unknown[]).slice(0, 64).flatMap((run) => {
+            if (!run || typeof run !== "object") return [];
+            const { text, fill } = run as { text?: unknown; fill?: unknown };
+            if (typeof text !== "string") return [];
+            const color = paint(fill);
+            return [color ? { text, fill: color } : { text }];
+          })
+        : undefined;
     shapes.push({
       type: raw.type,
       props,
       text: raw.type === "text" ? String(raw.text ?? "") : undefined,
+      ...(runs?.length ? { runs } : {}),
     });
   }
   return { viewBox, shapes };
