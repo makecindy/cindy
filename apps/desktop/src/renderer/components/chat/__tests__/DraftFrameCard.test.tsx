@@ -108,6 +108,7 @@ describe('DraftFrameCard & MarkdownRenderer cindy-draft integration', () => {
     const scopedContent = primary.querySelector('[data-draft-frame-content]') as HTMLElement;
     expect(scopedContent.style.maxWidth).toBe('52ch');
     expect(scopedContent.style.textAlign).toBe('justify');
+    expect(scopedContent.style.getPropertyValue('--rich-textAlign')).toBe('justify');
 
     const outroParagraph = await screen.findByText('后记说明。');
     const introParagraph = screen.getByText('前言说明。');
@@ -116,6 +117,7 @@ describe('DraftFrameCard & MarkdownRenderer cindy-draft integration', () => {
       expect(outer.closest('[data-draft-frame-content]')).toBeNull();
       expect(outer.style.maxWidth).toBe('');
       expect(outer.style.textAlign).toBe('');
+      expect(outer.style.getPropertyValue('--rich-textAlign')).toBe('');
     }
 
     fireEvent.click(toggleButton);

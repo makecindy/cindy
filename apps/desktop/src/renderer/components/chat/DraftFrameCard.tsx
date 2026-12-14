@@ -56,11 +56,11 @@ export function DraftFrameCard({
 
   const headerTitle = title || t('chat.draftFrame.defaultTitle');
   const copyLabel = copied ? t('chat.draftFrame.copied') : t('chat.draftFrame.copy');
-  const contentStyle: CSSProperties | undefined =
+  const contentStyle: (CSSProperties & { '--rich-textAlign'?: DraftFrameAlign }) | undefined =
     width || align
       ? {
           ...(width ? { maxWidth: width } : {}),
-          ...(align ? { textAlign: align } : {}),
+          ...(align ? { textAlign: align, '--rich-textAlign': align } : {}),
         }
       : undefined;
 
