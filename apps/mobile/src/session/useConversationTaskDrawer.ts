@@ -53,7 +53,13 @@ export function useConversationTaskDrawer({ enabled, persistent, width, onSwipeB
     if (sessionListDrawerOpen) sessionListDrawerOpenCommittedRef.current = true;
     else if (!sessionListDrawerOverlayMounted) sessionListDrawerOpenCommittedRef.current = false;
   }, [sessionListDrawerOpen, sessionListDrawerOverlayMounted]);
+  const currentOpener = useRef<typeof showSessionListDrawer | null>(null);
+  useLayoutEffect(() => {
+    currentOpener.current = showSessionListDrawer;
+    return () => { currentOpener.current = null; };
+  }, [showSessionListDrawer]);
   const settleSessionListDrawerPull = useCallback(() => {
+    if (currentOpener.current !== showSessionListDrawer) return;
     if (!sessionListDrawerShownRef.current || sessionListDrawerClosingRef.current) return;
     if (!sessionListDrawerOpenCommittedRef.current) {
       sessionListDrawerShownRef.current = false;
@@ -65,16 +71,17 @@ export function useConversationTaskDrawer({ enabled, persistent, width, onSwipeB
     sessionListDrawerClosingRef.current = true;
     setSessionListDrawerOpen(false);
     mobileDebugLog('info', 'lifecycle', 'task drawer state', { phase: 'pull-cancel' });
-  }, []);
+  }, [showSessionListDrawer]);
   const [sessionListDrawerPulling, setSessionListDrawerPulling] = useState(false);
   const pullSessionListDrawer = useCallback(() => {
-    if (!showSessionListDrawer(false)) return;
+    if (currentOpener.current !== showSessionListDrawer || !showSessionListDrawer(false)) return;
     setSessionListDrawerPulling(true);
   }, [showSessionListDrawer]);
   const endSessionListDrawerPull = useCallback((opened: boolean) => {
+    if (currentOpener.current !== showSessionListDrawer) return;
     setSessionListDrawerPulling(false);
     if (opened && sessionListDrawerShownRef.current && !sessionListDrawerClosingRef.current) playHaptic('commit');
-  }, []);
+  }, [showSessionListDrawer]);
   const sessionListDrawerPullGesture = useSessionListDrawerOpenGesture({
     motion: sessionListDrawerMotion,
     enabled: sessionListDrawerFloating && !nativeSwipeBack && !nativeModalActive
