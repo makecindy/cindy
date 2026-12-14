@@ -101,6 +101,7 @@ import type { AcpByokModelEffort, AcpLineTransport, AcpTransportClosed } from '.
 import {
   ACP_ELICITATION_CREATE_METHOD,
   ACP_ERROR_AUTH_REQUIRED,
+  ACP_ERROR_RESOURCE_NOT_FOUND,
   ACP_PERMISSION_GATE_SCOPE,
   ACP_PROTOCOL_VERSION,
   ACP_SET_MCP_SERVERS_METHOD,
@@ -400,6 +401,14 @@ export function requiredOrcaMcpServers(role: unknown): readonly string[] {
   return role === 'worker' ? ['cindy_orca', 'orca_worker_bridge'] : role === 'lead' ? ['cindy_orca'] : [];
 }
 
+function resumeRpcReason(error: AcpRpcError): string {
+  if (error.code === ACP_ERROR_RESOURCE_NOT_FOUND) return 'resource-not-found';
+  if (error.code === JSONRPC_METHOD_NOT_FOUND) return 'method-not-found';
+  if (error.code === JSONRPC_INVALID_PARAMS) return 'invalid-params';
+  if (/\bfailed to read session\b/i.test(error.peerMessage ?? '')) return 'session-read-failed';
+  return 'rpc-error';
+}
+
 export class AcpResumeUnavailableError extends Error {
   constructor(readonly sessionId: string, readonly why: 'unsupported' | 'failed', readonly cause?: unknown) {
     super('[PLUGIN_ENGINE_RESUME_UNAVAILABLE] The plugin engine could not restore the previous conversation. Your messages are kept. Choose another engine or start a new task.');
@@ -605,7 +614,10 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
       const method = init.agentCapabilities.sessionCapabilities.resume
         ? 'session/resume'
         : init.agentCapabilities.loadSession ? 'session/load' : null;
-      if (!method) throw new AcpResumeUnavailableError(opts.resumeSessionId, 'unsupported');
+      if (!method) {
+        opts.logger?.warn('acp: session restore unavailable', { reason: 'unsupported' });
+        throw new AcpResumeUnavailableError(opts.resumeSessionId, 'unsupported');
+      }
       try {
         result = await connection.request(
           method,
@@ -618,6 +630,9 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
           || mapped instanceof AcpNetworkError
           || error instanceof AcpConnectionClosedError || error instanceof AcpRequestTimeoutError) throw mapped;
         if (error instanceof AcpRpcError && error.peerMessage && isNetworkishErrorMessage(error.peerMessage)) throw error;
+        opts.logger?.warn('acp: session restore unavailable', error instanceof AcpRpcError
+          ? { method, errorType: 'AcpRpcError', rpcCode: error.code, reason: resumeRpcReason(error) }
+          : { method, errorType: error instanceof Error ? 'Error' : 'unknown', reason: 'request-failed' });
         throw new AcpResumeUnavailableError(opts.resumeSessionId, 'failed', error);
       }
       sessionId = opts.resumeSessionId;
