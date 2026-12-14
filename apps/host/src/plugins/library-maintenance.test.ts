@@ -1480,7 +1480,7 @@ for (const phase of ['before','after','rename'] as const) {
     const { deps, fixture, source, target, to, identityKeys } = await recoveryFixture(t);
     const view = await discoverLibraryRecovery(deps);
     const sourceIdentity = await readLibraryDirectoryIdentity(source);
-    const child = spawn(process.execPath,['--import','./src/loaders/test-region.mjs','--import','tsx',
+    const child = spawn(process.execPath,['--disable-warning=ExperimentalWarning','--import','./src/loaders/test-region.mjs','--import','tsx',
       '--import','./src/loaders/register-raw.mjs',
       ...(process.env.CINDY_TEST_SLOW_FS === '1' ? ['--import','./src/loaders/test-slow-fs.ts'] : []),
       'src/plugins/fixtures/library-recovery-writer.ts',fixture.root,phase,...identityKeys],
@@ -1897,6 +1897,10 @@ for (const mode of ['local','cloud'] as const) {
           }
         } finally { rename.mock.restore(); }
         return;
+      }
+      if (process.platform !== 'win32') {
+        const pinnedTmp = await fs.promises.open(tmp);
+        t.after(() => pinnedTmp.close());
       }
       const oldTmp = identify(tmp);
       const oldStream = identify(stream);

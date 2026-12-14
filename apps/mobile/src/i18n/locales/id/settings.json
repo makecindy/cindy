@@ -54,6 +54,8 @@
     "reset": "Pulihkan default"
   },
   "appearance": {
+    "chatSnow": "Salju di obrolan",
+    "chatSnowSaveFailed": "Pengaturan salju gagal disimpan. Coba lagi.",
     "title": "Tampilan",
     "modeLabel": "Mode tampilan",
     "options": {
@@ -191,7 +193,7 @@
     "checking": "Memeriksa…",
     "checkingAccessibility": "Memeriksa pembaruan",
     "testFlightCheckingAccessibility": "Memeriksa pembaruan konten",
-    "testFlightUpdateManaged": "Pasang build pengujian baru dari TestFlight.",
+    "testFlightUpdateManaged": "Pasang build pengujian baru dari TestFlight. Aktifkan Pembaruan Otomatis di TestFlight agar pembaruan berjalan senyap di latar belakang.",
     "testFlightNoContentUpdate": "Tidak ada pembaruan konten saat ini.",
     "testFlightContentUpdateUnavailable": "Build ini tidak bisa memeriksa pembaruan konten.",
     "googlePlayUpdateManaged": "Perbarui ke versi baru dari Google Play.",
@@ -635,7 +637,44 @@
     "unmuteNotifications": "Izinkan notifikasi",
     "muteNotificationsHint": "Tugas di proyek ini hening secara default: penyelesaian normal tidak mengirim notifikasi, tidak menampilkan titik belum dibaca, dan tidak masuk ke Tertunda. Kesalahan dan permintaan konfirmasi tetap memberi peringatan seperti biasa.",
     "muteFailed": "Tidak dapat memperbarui pengaturan notifikasi proyek. Coba lagi.",
-    "mutedBadge": "Dibisukan"
+    "mutedBadge": "Dibisukan",
+    "startingClone": "Memulai klon…",
+    "shallowClone": "Klon dangkal",
+    "shallowCloneHint": "Hanya unduh commit terbaru (--depth 1). Lebih cepat untuk repositori besar.",
+    "importCompletedToast": "Proyek {{name}} siap digunakan",
+    "importStatus": {
+      "failed": "Gagal"
+    },
+    "importActions": {
+      "cancel": "Batalkan klon",
+      "cancelFailed": "Tidak dapat membatalkan klon",
+      "retry": "Coba lagi",
+      "dismiss": "Tutup"
+    },
+    "importProgress": {
+      "connecting": "Menghubungkan…",
+      "cancelling": "Membatalkan…",
+      "phase": {
+        "enumerating": "Menghitung objek",
+        "counting": "Menghitung",
+        "compressing": "Mengompresi",
+        "receiving": "Menerima",
+        "resolving": "Menyelesaikan delta",
+        "checkout": "Mengeluarkan berkas",
+        "filtering": "Mengunduh berkas"
+      }
+    },
+    "importErrors": {
+      "stalledTimeout": "Klon terhenti tanpa kemajuan selama 5 menit.",
+      "timeout": "Waktu klon habis.",
+      "authFailed": "Autentikasi Git gagal. Periksa kredensial atau kunci SSH.",
+      "notFound": "Repositori tidak ditemukan atau akses ditolak.",
+      "networkError": "Kesalahan jaringan saat mengklon repositori.",
+      "diskFull": "Ruang disk tidak cukup untuk mengklon repositori ini.",
+      "directoryNotEmpty": "Folder tujuan sudah ada dan tidak kosong.",
+      "tooManyImports": "Terlalu banyak klon berjalan bersamaan. Tunggu hingga selesai atau batalkan salah satu.",
+      "unknown": "Tidak dapat mengklon repositori. Periksa URL dan akses Git."
+    }
   },
   "navigation": {
     "unavailable": "Tidak dapat membuka pengaturan komputer tujuan. Pastikan komputer online dan mengizinkan kontrol jarak jauh; jika versinya lama, perbarui Cindy dulu."
@@ -732,6 +771,89 @@
       "busy": "Sedang mengirim. Harap tunggu.",
       "disabled": "Aktifkan diagnostik crash dan error terlebih dahulu.",
       "failed": "Gagal mengirim. Coba lagi nanti."
+    }
+  },
+  "mcp": {
+    "title": "Server MCP",
+    "description": "Kelola server MCP HTTP atau SSE kustom pada komputer desktop Cindy yang sedang online.",
+    "refresh": "Muat ulang",
+    "retry": "Coba lagi",
+    "loading": "Memuat server MCP…",
+    "deviceOffline": "Komputer ini sedang offline.",
+    "emptyDevices": "Belum ada komputer tersedia.",
+    "emptyServers": "Belum ada server MCP kustom.",
+    "badges": {
+      "token": "Token Bearer",
+      "headers": "{{count}} header"
+    },
+    "actions": {
+      "addServer": "Tambah server MCP kustom",
+      "add": "Tambah",
+      "save": "Simpan",
+      "edit": "Edit server",
+      "setToken": "Atur token Bearer",
+      "replaceToken": "Ganti token Bearer",
+      "removeToken": "Hapus token Bearer",
+      "addHeader": "Tambah atau perbarui header",
+      "removeHeader": "Hapus header",
+      "removeNamedHeader": "Hapus header: {{header}}",
+      "delete": "Hapus server"
+    },
+    "editor": {
+      "addTitle": "Tambah server MCP",
+      "editTitle": "Edit server MCP",
+      "tokenTitle": "Token Bearer",
+      "headerTitle": "Header kustom"
+    },
+    "fields": {
+      "url": "URL server",
+      "urlPlaceholder": "https://mcp.example.com/mcp",
+      "name": "Nama",
+      "namePlaceholder": "Server MCP saya",
+      "transport": "Transpor",
+      "token": "Token Bearer",
+      "tokenPlaceholder": "Tempel token Bearer",
+      "headerName": "Nama header",
+      "headerNamePlaceholder": "X-Api-Key",
+      "headerValue": "Nilai header",
+      "headerValuePlaceholder": "Masukkan nilai"
+    },
+    "confirm": {
+      "endpointChangeTitle": "Ubah URL server?",
+      "endpointChangeBody": "Mengubah URL akan menghubungkan ulang server MCP ini ke alamat baru.",
+      "removeTokenTitle": "Hapus token Bearer?",
+      "removeTokenBody": "Hapus token Bearer tersimpan dari \"{{name}}\"?",
+      "removeHeaderTitle": "Hapus header?",
+      "removeHeaderBody": "Hapus header \"{{header}}\" dari \"{{name}}\"?",
+      "deleteTitle": "Hapus server MCP?",
+      "deleteBody": "Hapus \"{{name}}\" dari komputer ini?"
+    },
+    "feedback": {
+      "added": "Server MCP ditambahkan.",
+      "saved": "Server MCP diperbarui.",
+      "tokenSaved": "Token Bearer diperbarui.",
+      "tokenRemoved": "Token Bearer dihapus.",
+      "headerSaved": "Header disimpan.",
+      "headerRemoved": "Header dihapus.",
+      "deleted": "Server MCP dihapus."
+    },
+    "errors": {
+      "loadDevicesFailed": "Tidak dapat memuat daftar komputer.",
+      "hostUnsupported": "Pengelolaan MCP kustom jarak jauh tidak didukung pada perangkat Host tanpa antarmuka.",
+      "updateRequired": "Perbarui Cindy di komputer ini untuk mengelola server MCP dari jarak jauh.",
+      "revoked": "Kontrol jarak jauh dinonaktifkan atau dicabut pada komputer ini.",
+      "unavailable": "Tidak dapat memuat server MCP dari komputer ini.",
+      "changed": "Pengaturan MCP di komputer ini berubah. Daftar dimuat ulang — periksa lalu coba lagi.",
+      "expired": "Tampilan ini kedaluwarsa. Daftar dimuat ulang — silakan coba lagi.",
+      "clearCredentialsFirst": "Hapus token Bearer dan header kustom terlebih dahulu sebelum mengubah URL server.",
+      "invalidInput": "Konfigurasi tidak valid. Periksa kolom lalu coba lagi.",
+      "invalidUrl": "Masukkan URL http:// atau https:// yang valid tanpa kredensial atau #.",
+      "nameRequired": "Masukkan nama server.",
+      "tokenRequired": "Masukkan token Bearer.",
+      "invalidHeaderName": "Masukkan nama header HTTP yang valid.",
+      "headerValueRequired": "Masukkan nilai header.",
+      "unknownOutcome": "Koneksi terputus sebelum konfirmasi. Daftar dimuat ulang untuk status terbaru.",
+      "actionFailed": "Gagal memperbarui server MCP. Silakan coba lagi."
     }
   }
 }

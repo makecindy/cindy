@@ -15,7 +15,6 @@
     "removeFailed": "失敗した添付ファイル {{name}} を削除",
     "cancelUpload": "{{name}} のアップロードをキャンセル",
     "uploadFailed": "{{name}} · アップロード失敗",
-    "uploadInProgressHint": "アップロード中です。この会話を離れたり、アプリを切り替えたり、画面をロックすると、アップロードは中断されます。",
     "collapsedBadge": "添付ファイル {{count}} 件、タップして展開",
     "imageNotAnnotatable": "この画像は注釈や転送に対応していません。",
     "downloadOriginalFailed": "元の画像をダウンロードできませんでした。しばらくしてからもう一度お試しください（HTTP {{status}}）。",

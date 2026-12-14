@@ -13,7 +13,7 @@ import type { LocalPluginEngineAccountSource } from '../../plugin-engine-account
 import type { ProviderGroupRouter } from '../../provider-group/router.js';
 import type { LocalSubscriptionAccountSource } from '../../subscription-accounts/runtime.js';
 import { clearSessionProvider, setSessionProvider } from '../../maker-host/session-provider-store.js';
-import { desktopModelGroupRuntime, readModelGroupRecoveryOffer, resolver } from '../desktopResolver.js';
+import { desktopModelGroupRuntime, readDesktopModelGroupTaskAccount, readModelGroupRecoveryOffer, resolver } from '../desktopResolver.js';
 import type { ModelGroupSessionBinding } from '../sessionBindings.js';
 import { createModelGroupSessionStart } from '../sessionStart.js';
 import type { ModelGroupSwitchOfferSessionRow } from '../switchOffer.js';
@@ -32,6 +32,7 @@ const host = vi.hoisted(() => ({
   extraLocalProviders: [] as ProviderView[],
   accounts: [] as LocalSubscriptionAccountSource[],
   coolingAccounts: new Set<string>(),
+  creditAccounts: new Set<string>(),
   coolingAccountScopes: new Map<string, Record<string, number>>(),
   cachedPoolUsage: new Map<string, SubscriptionAccountUsage>(),
   poolScheduling: vi.fn<(...args: unknown[]) => Promise<{ accounts: number; full: boolean } | null>>()
@@ -53,6 +54,8 @@ const host = vi.hoisted(() => ({
   pluginPoolSources: new Map<string, LocalPluginEngineAccountSource[] | null>(),
   pluginProbeOverride: null as ((providerId: string, model?: string, accountId?: string, options?: { mode?: 'cached' | 'budget' | 'wait' }) => Promise<{ available: boolean; pending: boolean }>) | null,
   pluginPoolReads: 0,
+  pluginTaskAccount: vi.fn<(sessionId: string, providerId: string) => string | undefined>(),
+  subscriptionTaskAccount: vi.fn<(sessionId: string, providerId: string) => string | undefined>(),
   providerGroups: new Set<string>(),
   providerGroupChangedListeners: new Set<(providerId: string) => void>(),
 }));
@@ -162,7 +165,7 @@ vi.mock('../../plugin-engine-accounts/runtime.js', () => ({
   listPluginEnginePoolSources: (providerId: string) =>
     host.pluginPoolSources.has(providerId) ? (host.pluginPoolSources.get(providerId) ?? null) : null,
   onPluginEngineAccountsChanged: () => () => {},
-  readSessionBoundPluginEngineAccount: () => undefined,
+  readSessionBoundPluginEngineAccount: host.pluginTaskAccount,
   warmPluginEnginePoolAccounts: async () => undefined,
 }));
 vi.mock('../../subscription-accounts/runtime.js', () => ({
@@ -173,7 +176,9 @@ vi.mock('../../subscription-accounts/runtime.js', () => ({
   listSubscriptionPoolSources: (providerId: string) => (providerId === 'openai' ? host.accounts : null),
   readCachedSubscriptionPoolUsage: (providerId: string, accountId: string) =>
     host.cachedPoolUsage.get(`${providerId}:${accountId}`) ?? null,
-  readSessionBoundSubscriptionAccount: () => null,
+  readSessionBoundSubscriptionAccount: host.subscriptionTaskAccount,
+  readSubscriptionAccountCreditsAvailable: (providerId: string, accountId: string) =>
+    host.creditAccounts.has(`${providerId}:${accountId}`),
   onSubscriptionAccountsChanged: () => {},
   readSubscriptionPool: async () => null,
   readSubscriptionPoolScheduling: (...args: unknown[]) => host.poolScheduling(...args),
@@ -218,6 +223,7 @@ afterEach(() => {
   host.extraLocalProviders = [];
   host.accounts = [];
   host.coolingAccounts.clear();
+  host.creditAccounts.clear();
   host.coolingAccountScopes.clear();
   host.cachedPoolUsage.clear();
   host.poolScheduling.mockReset().mockResolvedValue(null);
@@ -239,7 +245,58 @@ afterEach(() => {
   host.sessionRow = null;
   host.providerGroups.clear();
   host.activities.mockReset().mockReturnValue([]);
+  host.pluginTaskAccount.mockReset();
+  host.subscriptionTaskAccount.mockReset();
   desktopModelGroupRuntime.dispose();
+});
+
+it.each([
+  { agentKind: 'acp', providerId: 'acp-plugin:fixture:engine', source: 'pluginTaskAccount' },
+  { agentKind: 'codex', providerId: 'openai', source: 'subscriptionTaskAccount' },
+] as const)('projects the actual $agentKind account from the store used before sending', async ({ agentKind, providerId, source }) => {
+  const { projectModelGroupSessionBinding } = await vi.importActual<typeof import('../sessionBindings.js')>('../sessionBindings.js');
+  const sessionId = 'account-projection';
+  const target = { agentKind, providerId, model: 'gpt-6' };
+  const autoRoute = { ...route, parent: { id: 'auto:fixture', name: 'Fixture' }, candidates: [
+    { ...target, accountId: 'recorded' }, { ...target, accountId: 'active', off: true },
+  ] };
+  const params = {
+    binding: { selection: { type: 'route' as const, id: autoRoute.id },
+      pickedKey: modelGroupCandidateKey({ ...target, accountId: 'recorded' }), at: 1 },
+    config: { routes: [autoRoute] },
+    current: target,
+    readTaskAccount: (id: string) => readDesktopModelGroupTaskAccount(sessionId, id),
+  };
+  const reader = host[source];
+  reader.mockReturnValueOnce('active');
+  expect(projectModelGroupSessionBinding(params)?.currentAccountId).toBe('active');
+  expect(reader).toHaveBeenCalledExactlyOnceWith(sessionId, providerId);
+  expect(projectModelGroupSessionBinding(params)?.currentAccountId).toBe('recorded');
+});
+
+it('goes on with credits that the local Codex usage shows once every source is out of quota', async () => {
+  const now = Date.now();
+  host.route = { ...route, strategy: 'order' };
+  const spent = (providerId: string, resetInMs: number, credits: number | null): MenubarSubscriptionInput => ({
+    kind: 'subscription', id: providerId, providerId,
+    family: 'codex', brand: 'Codex', logoSvg: '', account: null, plan: null,
+    windows: [{ kind: 'period', label: null, usedPercent: 100, resetsAtMs: now + resetInMs, windowMinutes: 10_080 }],
+    credits, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: now,
+  });
+  const setQuota = (inputs: MenubarSubscriptionInput[]) => {
+    host.quotaSources = inputs;
+  };
+  const request = { selection: { type: 'route', id: route.id }, dryRun: true } as const;
+
+  setQuota([spent(sources[0], 3_600_000, 32_884.07), spent(sources[1], 86_400_000, 0)]);
+  expect(await resolver.resolve(request)).toMatchObject({ outcome: 'routed', route: { providerId: sources[1] }, why: 'soonest' });
+
+  host.route = { ...host.route, candidates: host.route.candidates.map(candidate =>
+    candidate.providerId === sources[0] ? { ...candidate, allowCredits: true } : candidate) };
+  expect(await resolver.resolve(request)).toMatchObject({ outcome: 'routed', route: { providerId: sources[0] }, why: 'creditsFallback' });
+
+  setQuota([spent(sources[0], 86_400_000, 0), spent(sources[1], 3_600_000, 0)]);
+  expect(await resolver.resolve(request)).toMatchObject({ outcome: 'routed', route: { providerId: sources[1] }, why: 'soonest' });
 });
 
 it.each([
@@ -310,6 +367,33 @@ it('keeps flattened accounts independent and keeps a merged API key in reserve',
 
   host.accounts[1].running = 0;
   expect(await resolver.resolve({ selection, dryRun: true })).toMatchObject({ route: { accountId: 'default' } });
+});
+
+it('marks only local subscription accounts that still have credits, never a merged API key', async () => {
+  host.accounts = [
+    { id: 'paid', label: 'API Key', paused: false, usable: true, running: 0, apiConnectionId: 'test-api' },
+    { id: 'default', label: 'First subscription', paused: false, usable: true, running: 0 },
+    { id: 'second', label: 'Second subscription', paused: false, usable: true, running: 0 },
+  ];
+  host.creditAccounts = new Set(['openai:paid', 'openai:default']);
+  host.route = {
+    ...route,
+    id: 'flat-credits-test',
+    parent: { id: 'source-route', name: 'OpenAI' },
+    candidates: host.accounts.map(({ id: accountId }) => ({
+      agentKind: 'codex', providerId: 'openai', accountId, model: 'gpt-6', allowCredits: true,
+    })),
+  };
+  const facts = await resolver.candidateFacts(host.route);
+  expect(facts.map((fact) => fact.credits ?? false)).toEqual([false, true, false]);
+
+  const whole: ModelGroupRoute = { ...route, id: 'whole-provider-credits',
+    candidates: [{ agentKind: 'codex', providerId: 'openai', model: 'gpt-6' }] };
+  expect((await resolver.candidateFacts(whole))[0].credits).toBeUndefined();
+  whole.candidates[0].allowCredits = true;
+  expect((await resolver.candidateFacts(whole))[0].credits).toBeUndefined();
+  host.accounts = [host.accounts[1]];
+  expect((await resolver.candidateFacts(whole))[0].credits).toBe(true);
 });
 
 it('skips cooling flat local accounts and treats credits-only custom-route pools as limited', async () => {
@@ -1002,6 +1086,19 @@ it('does not let a slow tail cold ACP candidate block a ready primary, while sti
     });
     expect(waitCalled).toBe(false);
     expect(factsResult.map((f) => f.available)).toEqual([false, true]);
+
+    host.route = {
+      ...route, id: 'primary-probe', strategy: 'expiring',
+      candidates: [
+        { agentKind: 'acp', providerId: slowEngine.providerId, model: 'slow-model' },
+        { agentKind: 'codex', providerId: sources[0], model: 'gpt-6', tier: 'secondary' },
+      ],
+    };
+    const selection = { type: 'route', id: host.route.id } as const;
+    expect(await resolver.resolve({ selection, dryRun: true })).toMatchObject({ route: { providerId: sources[0] } });
+    expect(waitCalled).toBe(false);
+    expect(await resolver.resolve({ selection })).toMatchObject({ route: { providerId: slowEngine.providerId } });
+    expect(waitCalled).toBe(true);
   } finally {
     host.pluginProbeOverride = null;
   }

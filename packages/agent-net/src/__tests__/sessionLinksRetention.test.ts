@@ -94,4 +94,36 @@ describe('AgentNetSessionLinks background cache retention', () => {
     expect((seenHistoryArgs[2] as { historyDelta?: { base?: string } }).historyDelta?.base).toBeUndefined();
     expect((seenMessageArgs[2] as { messageBodies?: { known?: [string, string][] } }).messageBodies?.known).toEqual([]);
   });
+
+  it('forwards Orca member writes when peer capabilities omit orca-member-write-v1', async () => {
+    const seen: Array<{ channel: string; args: unknown[] }> = [];
+    const session = createMockSession((channel, args) => {
+      seen.push({ channel, args });
+      return { ok: true, result: { ok: true, channel } };
+    });
+    const links = new AgentNetSessionLinks({
+      session: () => session,
+      connectionEpoch: () => 1,
+      selfDeviceId: () => 'controller-1',
+      log: { debug() {}, info() {}, warn() {}, error() {} },
+    });
+
+    await links.openLink('legacy-desktop', {});
+    const memberWrites = [
+      { channel: 'maker:worker:switch-focus', args: [{ leadSessionId: 'lead-1', workerIdOrLabel: 'w-2' }] },
+      { channel: 'maker:worker:update', args: [{ leadSessionId: 'lead-1', workerId: 'w-2', label: 'review' }] },
+      { channel: 'maker:mark-orca-role', args: ['s-2', 'worker'] },
+    ];
+    for (const payload of memberWrites) {
+      expect(await links.invoke('legacy-desktop', payload)).toMatchObject({
+        ok: true,
+        result: { ok: true, channel: payload.channel },
+      });
+    }
+    expect(seen).toEqual(memberWrites);
+    expect(await links.invoke('legacy-desktop', { channel: 'git-context:github-read', args: [] })).toMatchObject({
+      ok: false,
+      error: { message: expect.stringContaining('GITHUB_READ_UNSUPPORTED') },
+    });
+  });
 });

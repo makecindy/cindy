@@ -343,7 +343,9 @@ export function BotCapabilitySettings({
       </summary>
       <div className={cn('flex flex-col gap-5', expanded === undefined ? 'px-3 pt-4' : 'pt-1')}>
         <div className="flex flex-col gap-3">
-          <p className="text-12 leading-5 text-[var(--text-secondary)]">{t('bots.capabilities.intro')}</p>
+          <p className="text-12 leading-5 text-[var(--text-secondary)]">
+            {projectMode ? t('bots.capabilities.projectIntro') : t('bots.capabilities.intro')}
+          </p>
           <SearchInput
             ariaLabel={t('bots.capabilities.search')}
             placeholder={t('bots.capabilities.search')}

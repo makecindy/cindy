@@ -524,6 +524,33 @@ describe('parseCatalog presets 容错', () => {
 });
 
 describe('OpenCode bundled recommendations', () => {
+  it.each(['claude-code', 'codex', 'pi'] as const)(
+    'offers GPT-6.3 Astra on Zen Responses for %s',
+    (agent) => {
+      const catalog = mergeWithBundled(minimalCatalog({ modelRegistry: BUNDLED_CATALOG.modelRegistry }));
+      const zen = catalog.presets!.find(preset => preset.id === 'opencode')!;
+      const go = catalog.presets!.find(preset => preset.id === 'opencode-go')!;
+      const runtime = zen.runtimes[agent]!;
+      const id = 'gpt-6.3-astra';
+      const route = {
+        baseUrl: 'https://opencode.ai/inference/openai/v1',
+        wireProtocol: 'openai-responses',
+      };
+      expect(runtime.models.find(model => model.id === id)).toMatchObject({
+        defaultEnabled: false, contextWindow: 1_050_000, maxOutputTokens: 128_000,
+        supportsImageInput: true, api: 'openai-responses', route,
+      });
+      expect(go.runtimes[agent]?.models.some(model => model.id === id)).toBe(false);
+      const provider = buildUserProvider({
+        id: 'fixture', name: 'Fixture',
+        runtimes: { [agent]: { ...runtime, catalogPresetId: zen.id, models: [{ id, name: id }] } },
+      }, { presets: catalog.presets, modelRegistry: catalog.modelRegistry });
+      expect(provider.models[agent]?.find(model => model.id === id)).toMatchObject({
+        api: 'openai-responses', route,
+      });
+    },
+  );
+
   it.each([
     ['opencode', 'https://opencode.ai/inference/openai/v1'],
     ['opencode-go', 'https://opencode.ai/inference/go/openai/v1'],
@@ -1048,8 +1075,18 @@ describe('官方渠道预设契约', () => {
   });
 
   it('offers supported Ark and iFLYTEK models without changing defaults', () => {
-    const ark = preset('volcengine-agent-plan')?.runtimes.pi?.models;
-    expect(ark?.filter(model => model.defaultEnabled !== false).map(model => model.id)).toEqual(['ark-code-latest']);
+    const arkPreset = preset('volcengine-agent-plan');
+    const ark = arkPreset?.runtimes.pi?.models;
+    for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+      const models = arkPreset?.runtimes[agent]?.models;
+      expect(models?.find(model => model.id === 'minimax-m4')).toMatchObject({
+        defaultEnabled: false, contextWindow: 1_049_000, maxOutputTokens: 256_000, supportsImageInput: true,
+      });
+      expect(models?.filter(model => model.defaultEnabled !== false).map(model => model.id))
+        .toEqual(['ark-code-latest']);
+    }
+    expect(preset('volcengine-coding-plan')?.runtimes.pi?.models.map(model => model.id))
+      .not.toContain('minimax-m4');
     expect(ark).toEqual(expect.arrayContaining([
       expect.objectContaining({ id: 'glm-5.4', defaultEnabled: false }),
       expect.objectContaining({ id: 'deepseek-v4.1-flash-economy', defaultEnabled: false }),

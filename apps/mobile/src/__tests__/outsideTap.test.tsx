@@ -6,6 +6,7 @@ import {
   OutsideTapProvider,
   RootOverlay,
   useOutsideTap,
+  useOutsideTouchStart,
 } from "@/platform/OutsideTap";
 
 const harness = vi.hoisted(() => ({
@@ -26,21 +27,27 @@ vi.mock("react-native", () => ({
 let root: Root;
 let host: HTMLDivElement;
 const onOutsideTap = vi.fn();
-function Floating({ active }: { active: boolean }) {
+const onOutsideTouchStart = vi.fn();
+function Floating({ active, touchStart = false }: { active: boolean; touchStart?: boolean }) {
   useOutsideTap(
     active,
     (x, y) => x >= 100 && x <= 200 && y >= 100 && y <= 200,
     onOutsideTap,
   );
+  useOutsideTouchStart(
+    touchStart,
+    (x, y) => x >= 100 && x <= 200 && y >= 100 && y <= 200,
+    onOutsideTouchStart,
+  );
   return null;
 }
-const render = (active = true, overlay?: string) =>
+const render = (active = true, overlay?: string, touchStart = false) =>
   act(async () =>
     root.render(
       createElement(
         OutsideTapProvider,
         null,
-        createElement(Floating, { active }),
+        createElement(Floating, { active, touchStart }),
         overlay ? createElement(RootOverlay, null, overlay) : null,
       ),
     ),
@@ -69,6 +76,7 @@ const tap = (x: number, y: number) => {
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   onOutsideTap.mockReset();
+  onOutsideTouchStart.mockReset();
   host = document.createElement("div");
   root = createRoot(host);
 });
@@ -125,4 +133,25 @@ it("renders overlays in the window-sized layer and removes them on unmount", asy
   expect(layer()).toBe("updated card");
   await render(false);
   expect(layer()).toBe("");
+});
+
+it("reports outside touch-start immediately for scrolls and taps while ignoring inside and multi-touch starts", async () => {
+  await render(true, undefined, true);
+  touch("onTouchStart", 150, 150);
+  expect(onOutsideTouchStart).not.toHaveBeenCalled();
+  touch("onTouchStart", 20, 400, 2);
+  expect(onOutsideTouchStart).not.toHaveBeenCalled();
+  touch("onTouchStart", 20, 400);
+  expect(onOutsideTouchStart).toHaveBeenCalledTimes(1);
+  expect(onOutsideTap).not.toHaveBeenCalled();
+  touch("onTouchMove", 20, 300);
+  touch("onTouchEnd", 20, 300);
+  expect(onOutsideTouchStart).toHaveBeenCalledTimes(1);
+  expect(onOutsideTap).not.toHaveBeenCalled();
+  tap(20, 400);
+  expect(onOutsideTouchStart).toHaveBeenCalledTimes(2);
+  expect(onOutsideTap).toHaveBeenCalledTimes(1);
+  await render(true, undefined, false);
+  touch("onTouchStart", 20, 400);
+  expect(onOutsideTouchStart).toHaveBeenCalledTimes(2);
 });

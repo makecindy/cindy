@@ -44,6 +44,7 @@ import type { HostWorktreeLifecycle } from './worktree-lifecycle.js';
 const FIRST_GROUP_TASK_DELIVERY_TIMEOUT_MS = 60_000;
 
 export function createHostSessionHandoff(ports: {
+  assertNewWork?(): void;
   input: ReturnType<typeof createInputQueue>;
   worktree: HostWorktreeLifecycle;
   provisioning?: HandoffProvisioningService;
@@ -161,7 +162,7 @@ export function createHostSessionHandoff(ports: {
         companion?.assertCurrent();
       }, { onSettled: guard.onSettled, onRecordedDispatchRejected: guard.onRecordedDispatchRejected });
       if (companion === null) copyLocalTaskActionDeliveryBaseline(deliveryGuard, guard);
-      return await ports.input.enqueue(id, { clientId, text: message }, {
+      const result = await ports.input.enqueue(id, { clientId, text: message }, {
         ...params,
         onFirstGroupInputAccepted,
         companion: companion !== null,
@@ -169,6 +170,7 @@ export function createHostSessionHandoff(ports: {
         taskActionDeliveryGuard: deliveryGuard,
         onQueueAcceptanceStarted: () => { queueAcceptanceStarted = true; },
       });
+      return result.ok && !result.queuedMessageId ? { ...result, queuedMessageId: clientId } : result;
     } catch (error) {
       if (queueAcceptanceStarted) throw error;
       if (isTaskActionRevoked(error))
@@ -302,6 +304,7 @@ export function createHostSessionHandoff(ports: {
     openSessionCommit: async (row, assertCurrent) => {
       const db = getDbClient();
       assertCurrent();
+      ports.assertNewWork?.();
       await db.drizzle.insert(sessions).values(row).run();
     },
     broadcastCreated: ports.broadcastCreated,

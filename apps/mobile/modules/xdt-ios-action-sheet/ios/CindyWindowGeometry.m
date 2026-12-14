@@ -56,8 +56,7 @@
 - (void)startObserving {
   if (!self.window || self.window.windowScene.activationState != UISceneActivationStateForegroundActive) return;
   [self publishGeometry];
-#if CINDY_RESERVED_REGIONS
-  if (@available(iOS 27.1, *)) {
+  if (@available(iOS 26.0, *)) {
     // A region can move without bounds or size-class changes (hinge/camera).
     // Sample only attached, active views; unchanged snapshots never cross JS.
     if (!_displayLink) {
@@ -68,7 +67,6 @@
       [_displayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
     }
   }
-#endif
 }
 - (void)layoutSubviews { [super layoutSubviews]; [self publishGeometry]; }
 - (void)safeAreaInsetsDidChange { [super safeAreaInsetsDidChange]; [self publishGeometry]; }
@@ -103,13 +101,14 @@
     }
   }
 #endif
-  NSDictionary *geometry = @{
+  NSMutableDictionary *geometry = [@{
     @"width": @(self.bounds.size.width), @"height": @(self.bounds.size.height),
     @"insets": @{@"top": @(safe.top), @"right": @(safe.right), @"bottom": @(safe.bottom), @"left": @(safe.left)},
     @"regularWidth": @(self.traitCollection.horizontalSizeClass == UIUserInterfaceSizeClassRegular),
     @"regularHeight": @(self.traitCollection.verticalSizeClass == UIUserInterfaceSizeClassRegular),
     @"barEdge": edge, @"regions": regions, @"reservedRegionsSupported": @(supported)
-  };
+  } mutableCopy];
+  if (self.keyboardOverlap) geometry[@"keyboardOverlap"] = @(self.keyboardOverlap());
   if ([_lastGeometry isEqualToDictionary:geometry]) return;
   _lastGeometry = geometry;
   if (self.onChange) self.onChange(geometry);

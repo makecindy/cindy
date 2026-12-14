@@ -76,6 +76,11 @@ export interface PortableClientOptions {
   verifyDelegation?(root: string, delegation: unknown): delegation is Delegation;
   createWebSocket(url: string, headers: Record<string, string>): BinarySocket;
   fetch?: typeof fetch;
+  directUpload?: (
+    target: DirectMediaRequest,
+    body: Uint8Array,
+    options: { timeoutMs: number; signal?: AbortSignal },
+  ) => Promise<{ status: number }>;
   ownerPinnedHttp?: boolean;
   delegation?: Delegation;
   mediaRoute?: DirectMediaRouteState;
@@ -368,6 +373,22 @@ export class PortableAgentNetClient implements SocketClient {
   ): Promise<DirectUploadAttempt> {
     this.options.assertCurrent();
     const startedAt = this.nowMs();
+    if (this.options.directUpload) {
+      let result: { status: number };
+      try {
+        result = await this.options.directUpload(target, body, { timeoutMs, signal });
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        this.options.assertCurrent();
+        return { ok: false, unreachable: true, retryable: true };
+      }
+      this.options.assertCurrent();
+      if (result.status >= 200 && result.status < 300) {
+        return { ok: true, elapsedMs: Math.max(0, this.nowMs() - startedAt) };
+      }
+      const rejected = new PortableAgentNetClientError(result.status, 'MEDIA_STORAGE_REJECTED');
+      return { ok: false, rejected, unreachable: false, retryable: isRetryableDirectStatus(result.status) };
+    }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     const abort = () => controller.abort();

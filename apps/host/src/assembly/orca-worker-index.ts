@@ -1,5 +1,5 @@
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
-import { getTeamByWorkerSession } from '../../../desktop/src/main/localDb/orcaTeamStore.js';
+import { getTeamByLeadSession, getTeamByWorkerSession } from '../../../desktop/src/main/localDb/orcaTeamStore.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { workerIndexFor } from '../agent/orcaWorkerIndex.js';
@@ -22,11 +22,15 @@ function admit(ctx: HostAssemblyContext, request: HostIpcHandlerContext) {
 
 export const orcaWorkerIndexAssembly = {
   family: 'orca-worker-index',
-  replyChannels: ['local-db:orca-workflows:get-by-worker-session', 'local-db:orca-workflows:list-workers-by-lead',
-    'local-db:orca-workflows:list-workers-by-leads'],
+  replyChannels: ['local-db:orca-workflows:get-by-lead', 'local-db:orca-workflows:get-by-worker-session',
+    'local-db:orca-workflows:list-workers-by-lead', 'local-db:orca-workflows:list-workers-by-leads'],
   resultFields: {},
   replyScope: () => captureReplyIdentity(getCurrentDbClientSnapshot),
   bind: ctx => ({
+    'local-db:orca-workflows:get-by-lead': ([id], request) => {
+      admit(ctx, request);
+      return getTeamByLeadSession(id as string);
+    },
     'local-db:orca-workflows:get-by-worker-session': ([id], request) => {
       admit(ctx, request);
       return getTeamByWorkerSession(id as string);

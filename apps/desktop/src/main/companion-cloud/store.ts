@@ -4,6 +4,11 @@ import { chatRejection, type CompanionApi } from './types.js';
 
 export type CompanionRow = { key: string; value: unknown; revision: number; fromStore?: true; prefRevision?: number };
 
+export interface CompanionCloudKeyVersion {
+  prefRevision: number;
+  storeRevision: number;
+}
+
 export function storedValueHash(value: unknown, prefRevision: number) {
   return createHash('sha256').update(`${prefRevision}\n${canonicalJson(value)}`).digest('hex');
 }
@@ -161,18 +166,63 @@ export async function readCompanionRestoreSnapshot(api: CompanionApi, store: Com
   return { source, prefRevision: row?.revision ?? 0, storeRevision: stored?.revision ?? 0 };
 }
 
-export async function readCompanionRows(api: CompanionApi, store: CompanionStore | undefined, actorId: string): Promise<CompanionRow[]> {
+export async function readCompanionKeyVersions(
+  api: CompanionApi,
+  store: CompanionStore | undefined,
+  actorId: string,
+  keys: readonly string[],
+): Promise<Map<string, CompanionCloudKeyVersion>> {
+  let storeRevs = new Map<string, { revision: number; hash: string }>();
+  if (store?.active()) {
+    try { storeRevs = await store.revisions(actorId, api); } catch (error) {
+      if (store.active()) throw error;
+    }
+  }
+  const out = new Map<string, CompanionCloudKeyVersion>();
+  for (const key of keys) {
+    const pref = await readPreference(api, actorId, key);
+    out.set(key, {
+      prefRevision: pref?.revision ?? 0,
+      storeRevision: storeRevs.get(key)?.revision ?? 0,
+    });
+  }
+  return out;
+}
+
+export async function readCompanionRowsWithVersions(
+  api: CompanionApi,
+  store: CompanionStore | undefined,
+  actorId: string,
+): Promise<{ rows: CompanionRow[]; versions: Map<string, CompanionCloudKeyVersion> }> {
   store?.retryNow();
-  if (!store?.active()) return readPreferences(api, actorId);
+  const fromPrefsOnly = async () => {
+    const rows = await readPreferences(api, actorId);
+    const versions = new Map<string, CompanionCloudKeyVersion>();
+    for (const row of rows) versions.set(row.key, { prefRevision: row.revision, storeRevision: 0 });
+    return { rows, versions };
+  };
+  if (!store?.active()) return fromPrefsOnly();
   let stored: CompanionRow[];
   try { stored = await store.values(actorId); } catch (error) {
-    if (!store.active()) return readPreferences(api, actorId);
+    if (!store.active()) return fromPrefsOnly();
     throw error;
   }
   const rows = await readPreferences(api, actorId);
   const prefRevisions = new Map(rows.map(row => [row.key, row.revision]));
+  const storeRevisions = new Map(stored.map(row => [row.key, row.revision]));
+  const versions = new Map<string, CompanionCloudKeyVersion>();
+  for (const key of new Set([...prefRevisions.keys(), ...storeRevisions.keys()])) {
+    versions.set(key, {
+      prefRevision: prefRevisions.get(key) ?? 0,
+      storeRevision: storeRevisions.get(key) ?? 0,
+    });
+  }
   const extra = stored.filter(row => storeRowWins(row, prefRevisions.get(row.key)))
     .map(row => ({ ...row, fromStore: true as const }));
   const replaced = new Set(extra.map(row => row.key));
-  return [...rows.filter(row => !replaced.has(row.key)), ...extra];
+  return { rows: [...rows.filter(row => !replaced.has(row.key)), ...extra], versions };
+}
+
+export async function readCompanionRows(api: CompanionApi, store: CompanionStore | undefined, actorId: string): Promise<CompanionRow[]> {
+  return (await readCompanionRowsWithVersions(api, store, actorId)).rows;
 }

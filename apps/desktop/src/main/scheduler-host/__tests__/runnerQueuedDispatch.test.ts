@@ -76,6 +76,8 @@ vi.mock('../../localDb/ipc/messages.js', () => ({
 
 vi.mock('../../localDb/ipc/sessions.js', () => ({
   getSessionRowSnapshot: mocks.getSessionRowSnapshot,
+  getSessionRowSnapshotStrict: mocks.getSessionRowSnapshot,
+  restoreArchivedSessionForSend: vi.fn(),
   getSessionFsSnapshot: mocks.getSessionFsSnapshot,
   touchUserSendInDb: vi.fn().mockResolvedValue(undefined),
 }));
@@ -680,6 +682,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     const persisted = vi.fn();
     const takeOver = vi.fn(() => ({ sessionTotal: 1, attempt: 1, maxAttempts: 3 }));
     const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
       sendToAgent: async (_sid, _message, _opts, sendOpts) => {
         await preparations.get('snapshot-run-input')?.onPreparing();
         sendOpts.persistUserMessage?.onPersisting?.();
@@ -801,6 +804,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     let attempts = 0;
     let scheduledItem: AgentInputQueuedMessage;
     const coordinator: AgentInputCoordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
       sendToAgent: async (id, _text, _opts, sendOpts) => {
         const clientId = sendOpts.persistUserMessage!.clientId;
         try {
@@ -946,6 +950,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     let input!: ReturnType<typeof createInputEnqueueHarness>;
     let completion: Promise<{ runId: string }> | undefined;
     const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
       sendToAgent: async (_sid, _message, createOpts, sendOpts) => {
         await input.preparations.get(sendOpts.persistUserMessage!.clientId)?.onPreparing?.();
         planState.enabled = createOpts.planMode === true;
@@ -1258,9 +1263,15 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       metaModel: 'plugin-model', prepareModelPreferences, admitPluginEngine,
     });
     const ctx = createFireContext();
+    if (busy) ctx.sleepCatchUpPlannedAt = ctx.firedAt - 90_000;
     const outcome = runner.fire(heartbeatSchedule(), ctx).then(result => ({ result }), error => ({ error }));
     await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
     expect(queue.enqueueCalls[0]).toMatchObject({ sessionId: SESSION_ID, persistedContent: 'PR #971 heartbeat prompt' });
+    if (busy) {
+      expect(queue.enqueueCalls[0].text).toContain('started 90 seconds late.');
+    } else {
+      expect(queue.enqueueCalls[0].text).not.toContain('Catch-up after computer sleep');
+    }
     await queue.accept();
     await vi.waitFor(() => expect(h.listenerCount()).toBe(1));
     h.emit({ type: 'done', data: {} });
@@ -3859,6 +3870,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       const discarded = new Map<string, SchedulerQueuedPromptObserver>();
       const accepted = createQueuedAcceptedCallbacks();
       const coordinator = new AgentInputCoordinator({
+        closeSessionForRebuild: async () => {},
         sendToAgent: async (id, _text, _opts, sendOpts) => {
           const clientId = sendOpts.persistUserMessage!.clientId;
           try {
@@ -4219,8 +4231,11 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     const { runner, notifier } = createRunnerHarness(harness.session, queue.deps);
     const archiveIfUntouched = vi.fn(async () => {});
     const deleteUnusedIfUntouched = vi.fn(async () => {});
+    if (!fresh) {
+      mocks.getSessionRowSnapshot.mockResolvedValueOnce({ status: 'archived' })
+        .mockResolvedValueOnce({ status: 'archived', archivedAt: 500 });
+    }
     const wrapped = withQuietRunArchive(runner, {
-      targetStatus: async () => 'archived',
       isRunSilenced: () => false,
       archiveIfUntouched,
       deleteUnusedIfUntouched,
@@ -4240,11 +4255,11 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     await enqueueLast(queue).onAcceptedRollback?.('cancelled-before-dispatch');
     await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID, skipped: true });
     if (fresh) {
-      expect(deleteUnusedIfUntouched).toHaveBeenCalledExactlyOnceWith(SESSION_ID, ctx.firedAt);
+      expect(deleteUnusedIfUntouched).toHaveBeenCalledExactlyOnceWith(SESSION_ID, ctx.firedAt, ctx.runId);
       expect(archiveIfUntouched).not.toHaveBeenCalled();
     } else {
       expect(deleteUnusedIfUntouched).not.toHaveBeenCalled();
-      expect(archiveIfUntouched).toHaveBeenCalledExactlyOnceWith(SESSION_ID, ctx.firedAt, null);
+      expect(archiveIfUntouched).toHaveBeenCalledExactlyOnceWith(SESSION_ID, ctx.firedAt, 500, ctx.runId);
     }
     expect(harness.listenerCount()).toBe(0);
     expect(notifier.notify).not.toHaveBeenCalled();

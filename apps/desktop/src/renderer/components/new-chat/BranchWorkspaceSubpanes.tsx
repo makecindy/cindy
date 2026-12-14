@@ -45,9 +45,14 @@ export interface WorktreeModeCardProps {
   existingWorktreeBranch?: string | null;
   existingWorktreePath?: string;
   perProjectScope?: boolean;
+  onDemand?: boolean;
+  recommendOnDemand?: boolean;
+  onIsolationChange?: (onDemand: boolean) => void;
   disabled?: boolean;
   returnToMainDisabled?: boolean;
   cantUseReason?: string;
+  detectFailed?: boolean;
+  onRetryDetect?: () => void;
   sparseProfiles?: readonly WorktreeSparseProfileOption[];
   selectedSparseProfile?: string | null | undefined;
   onSparseProfileChange?: (profileId: string | null) => void;
@@ -68,9 +73,14 @@ export function WorktreeModeCard({
   existingWorktreeBranch,
   existingWorktreePath,
   perProjectScope = false,
+  onDemand = false,
+  recommendOnDemand,
+  onIsolationChange,
   disabled,
   returnToMainDisabled,
   cantUseReason,
+  detectFailed = false,
+  onRetryDetect,
   sparseProfiles,
   selectedSparseProfile,
   onSparseProfileChange,
@@ -149,6 +159,37 @@ export function WorktreeModeCard({
         )}
       </div>
 
+      {effectiveChecked && !isOneOff && onIsolationChange && (
+        <div className="mt-2">
+          <SegmentedControl
+            density="sm"
+            fullWidth
+            disabled={disabled}
+            aria-label={t('newChat.workspaceCapsule.worktreeTitle')}
+            value={onDemand ? 'on-demand' : 'immediate'}
+            onValueChange={(next) => onIsolationChange(next === 'on-demand')}
+            options={[
+              {
+                value: 'on-demand',
+                label: t('newChat.workspaceCapsule.isolateOnDemand'),
+                'data-testid': 'worktree-on-demand',
+              },
+              {
+                value: 'immediate',
+                label: t('newChat.workspaceCapsule.isolateNow'),
+                'data-testid': 'worktree-immediate',
+              },
+            ]}
+          />
+          <p className="mt-1.5 text-11 leading-[1.4] text-[var(--text-secondary)]">
+            {onDemand
+              ? t('newChat.workspaceCapsule.onDemandHint')
+              : t('newChat.workspaceCapsule.immediateHint')}
+            {recommendOnDemand && <span className="block">{t('newChat.workspaceCapsule.slowProjectHint')}</span>}
+          </p>
+        </div>
+      )}
+
       {effectiveChecked && sparseProfiles && sparseProfiles.length > 0 && onSparseProfileChange && (
         <div
           data-testid="worktree-sparse-profile-picker"
@@ -193,6 +234,32 @@ export function WorktreeModeCard({
               })),
             ]}
           />
+        </div>
+      )}
+
+      {detectFailed && onRetryDetect && (
+        <div
+          data-testid="worktree-detect-error"
+          className="mt-2 border-t border-[var(--border-default)] pt-2"
+        >
+          <div className="flex items-start gap-1.5">
+            <AlertTriangle size={12} className="mt-[2px] shrink-0 text-[var(--warning-accent)]" aria-hidden />
+            <p className="text-11 leading-[1.4] text-[var(--text-secondary)]">
+              {t('newChat.worktree.detectFailed')}
+            </p>
+          </div>
+          <div className="mt-1.5 flex items-center gap-1.5">
+            <Button
+              compact
+              size="sm"
+              variant="secondary"
+              tone="quiet"
+              data-testid="worktree-detect-retry-btn"
+              onClick={onRetryDetect}
+            >
+              {t('commonUi.retry')}
+            </Button>
+          </div>
         </div>
       )}
 
@@ -816,6 +883,14 @@ export interface WorkspaceCleanupEntryRowProps {
   onOpen: () => void;
 }
 
+function hasOnlyBranchClutter(summary: WorkspaceClutterSummary): boolean {
+  return (
+    summary.tier !== 'healthy' &&
+    summary.idleWorktreeCount === 0 &&
+    summary.failedCleanupCount === 0
+  );
+}
+
 export function WorkspaceCleanupEntryRow({
   summary,
   tier,
@@ -825,10 +900,12 @@ export function WorkspaceCleanupEntryRow({
   const { t } = useTranslation();
   if (!summary || tier === 'healthy') return null;
 
-  const isUrgent = tier === 'urgent';
-  const titleText = isUrgent
-    ? t('newChat.workspaceCleanup.entryUrgentTitle')
-    : t('newChat.workspaceCleanup.entrySuggestTitle');
+  const branchOnly = hasOnlyBranchClutter(summary);
+  const titleText = branchOnly
+    ? t('newChat.workspaceCleanup.branchOnlyTitle')
+    : tier === 'urgent'
+      ? t('newChat.workspaceCleanup.entryUrgentTitle')
+      : t('newChat.workspaceCleanup.entrySuggestTitle');
   const sizeText =
     summary.estimatedIdleBytes && summary.estimatedIdleBytes > 0
       ? formatBytes(summary.estimatedIdleBytes)
@@ -882,9 +959,11 @@ export function WorkspaceCleanupEntryRow({
             <div title={titleText} className="truncate text-12 font-medium text-[var(--text-primary)]">
               {titleText}
             </div>
-            <div title={subText} className="truncate text-10 text-[var(--text-tertiary)]">
-              {subText}
-            </div>
+            {!branchOnly && (
+              <div title={subText} className="truncate text-10 text-[var(--text-tertiary)]">
+                {subText}
+              </div>
+            )}
           </div>
         </div>
         <div className="inline-flex shrink-0 items-center gap-1">
@@ -1353,7 +1432,9 @@ export function WorkspaceCleanupPane({
                     </div>
                   ) : (
                     <div className="rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-2.5 text-center text-12 text-[var(--text-secondary)]">
-                      {t('newChat.workspaceCleanup.noSafeItems')}
+                      {candidatesData?.items.length === 0 && hasOnlyBranchClutter(summary)
+                        ? t('newChat.workspaceCleanup.branchOnlyEmpty')
+                        : t('newChat.workspaceCleanup.noSafeItems')}
                     </div>
                   )}
 

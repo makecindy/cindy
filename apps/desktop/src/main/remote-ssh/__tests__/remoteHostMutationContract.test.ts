@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-import { describe, expect, it } from 'vitest';
+import { reconcileSshDirectory, SshHostOwnershipConflictError } from '../remoteSshReloadCore.js';
+import type { HostConfig, HostSnapshot } from '@cindy/maker-remote-ssh';
+import { describe, expect, it, vi } from 'vitest';
 
 const source = readFileSync(resolve(__dirname, '..', 'index.ts'), 'utf8').replace(/\r\n?/g, '\n');
 
@@ -48,20 +50,29 @@ describe('remote SSH managed-host mutation contract', () => {
 
   it('ADD validates the app renderer before delegating to the shared add flow', () => {
     const body = handlerBody('ADD', 'UPDATE');
-    const guard = body.indexOf('assertTrustedAppRendererEvent(event);');
+    const guard = body.indexOf('captureLocalSshDocument(event, assertTrustedAppRendererEvent)');
     expect(guard).toBeGreaterThan(-1);
-    expect(guard).toBeLessThan(body.indexOf('return addRemoteSshHost(rawHost);'));
+    expect(guard).toBeLessThan(body.indexOf('return addRemoteSshHost(rawHost, () => assertSshDocument(document), () => assertSshOwner(document));'));
   });
 
   it.each([
-    ['UPDATE', 'REMOVE', 'updateRemoteSshHost(rawHost)'],
-    ['REMOVE', 'CONNECT', 'removeRemoteSshHost(args)'],
+    ['UPDATE', 'REMOVE', 'updateRemoteSshHost(rawHost, {}, () => assertSshDocument(document), () => assertSshOwner(document))'],
+    ['REMOVE', 'CONNECT', 'removeRemoteSshHost(args, () => assertSshDocument(document), () => assertSshOwner(document))'],
   ])('%s validates the app renderer before delegating', (channel, nextChannel, call) => {
     const body = handlerBody(channel, nextChannel);
-    const guard = body.indexOf('assertTrustedAppRendererEvent(event);');
+    const guard = body.indexOf('captureLocalSshDocument(event, assertTrustedAppRendererEvent)');
     const delegation = body.indexOf(`return ${call};`);
     expect(guard).toBeGreaterThan(-1);
     expect(delegation).toBeGreaterThan(guard);
+  });
+
+  it.each([
+    ['STAT_REMOTE_PATH', 'MKDIR_P_REMOTE'],
+    ['MKDIR_P_REMOTE', 'SET_AUTO_CONNECT'],
+    ['LIST_REMOTE_DIR', 'CC_MGR_FORCE_UPGRADE'],
+  ])('%s preserves typed IPC errors before wrapping command failures', (channel, nextChannel) => {
+    const body = handlerBody(channel, nextChannel);
+    expect(body).toContain('if (isIpcError(err)) throw err;');
   });
 
   it('serializes add, update, and remove with config reloads', () => {
@@ -72,7 +83,7 @@ describe('remote SSH managed-host mutation contract', () => {
     }
   });
 
-  it('does not disconnect existing aliases when an add write or refresh fails', () => {
+  it('does not disconnect existing aliases when an add write or refresh fails', async () => {
     const body = addHostBody();
     const hostWrite = body.indexOf('await addManagedHostWithInclude(');
     const hydrate = body.indexOf('await hydrateRemoteHostsUnqueued(new Set(), true, new Set([cfg.id]));');
@@ -83,19 +94,23 @@ describe('remote SSH managed-host mutation contract', () => {
     expect(reloadError).toBeGreaterThan(hydrate);
     expect(body).not.toContain('invalidateHostRuntimeState(');
     expect(body).not.toContain('.disconnect(');
-    expect(source).toContain('if (preserveExistingEndpoints && changedOrRemoved.length > 0)');
+    const invalidate = vi.fn();
+    const pool = { list: () => [{ config: { id: 'existing' } } as HostSnapshot], hydrate: vi.fn() };
+    await expect(reconcileSshDirectory([], pool, invalidate, () => {}, {
+      preserveExistingEndpoints: true, requiredManagedAliases: new Set(), alreadyInvalidated: new Set(),
+    })).rejects.toThrow('existing aliases');
+    expect(invalidate).not.toHaveBeenCalled();
+    expect(pool.hydrate).not.toHaveBeenCalled();
   });
 
-  it('checks ownership before publishing a hydrated pool and rolls back add conflicts', () => {
-    const hydrateSource = source.slice(
-      source.indexOf('async function hydrateRemoteHostsUnqueued('),
-      source.indexOf('function hydrateRemoteHosts()', source.indexOf('async function hydrateRemoteHostsUnqueued(')),
-    );
-    const ownershipCheck = hydrateSource.indexOf('requiredManagedAliases');
-    const poolPublish = hydrateSource.indexOf('await getPool().hydrate(result.hosts);');
-    expect(ownershipCheck).toBeGreaterThan(-1);
-    expect(ownershipCheck).toBeLessThan(poolPublish);
-
+  it('checks ownership before publishing a hydrated pool and rolls back add conflicts', async () => {
+    const pool = { list: () => [], hydrate: vi.fn() };
+    const invalidate = vi.fn();
+    await expect(reconcileSshDirectory([{ id: 'unmanaged', managedByCindy: false } as HostConfig], pool,
+      invalidate, () => {}, { requiredManagedAliases: new Set(['unmanaged']), alreadyInvalidated: new Set(), preserveExistingEndpoints: true },
+    )).rejects.toBeInstanceOf(SshHostOwnershipConflictError);
+    expect(invalidate).not.toHaveBeenCalled();
+    expect(pool.hydrate).not.toHaveBeenCalled();
     const body = addHostBody();
     const hydrate = body.indexOf('await hydrateRemoteHostsUnqueued(new Set(), true, new Set([cfg.id]));');
     const rollback = body.indexOf('await addReceipt.rollback();');
