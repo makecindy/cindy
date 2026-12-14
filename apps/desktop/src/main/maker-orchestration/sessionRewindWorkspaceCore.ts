@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { lstatSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { SnapshotAttemptStore } from '../git-snapshot/snapshotAttemptStore';
-import { createShadowSavepoint, getCurrentBranch, getHead, listShadowSavepoints, listSnapshots, writeWorktreeTreeForPaths, type SnapshotEntry } from '../git-snapshot/gitSnapshotService';
+import { chunkPathspecArgs, createShadowMarker, createShadowSavepoint, getCurrentBranch, getHead, listShadowSavepoints, listSnapshots, writeWorktreeTreeForPaths, type SnapshotEntry } from '../git-snapshot/gitSnapshotService';
 import { gitExec, withWorktreeGitAdmission } from '../worktree/gitExec';
 import { detectCwdForHostRead } from '../worktree/detectCwd';
 import type { DetectCwdResp } from '../worktree/types';
@@ -123,7 +123,19 @@ type Admission = {
   check(): void;
   verifyLocked(): Promise<void>;
   verifyFiles(): void;
+  verifyApplied(targetCommit: string): Promise<void>;
 };
+
+async function worktreeMatchesCommit(repoRoot: string, targetCommit: string, paths: readonly string[]): Promise<boolean> {
+  const pathspecs = paths.map((file) => `:(literal)${file}`);
+  return writeWorktreeTreeForPaths(repoRoot, paths, async (worktreeTree, diff) => {
+    for (const chunk of chunkPathspecArgs(pathspecs)) {
+      const stdout = await diff(['--name-only', '--no-renames', '-z', worktreeTree, targetCommit, '--', ...chunk]);
+      if (stdout.length > 0) return false;
+    }
+    return true;
+  });
+}
 
 export async function executeSessionRewindPlan<T>(plan: CodexRewindPlan, commitThreadRollback: () => Promise<T>,
   onCompensationError: CompensationError, admission?: Admission): Promise<T> {
@@ -131,7 +143,15 @@ export async function executeSessionRewindPlan<T>(plan: CodexRewindPlan, commitT
   if (plan.mode === 'file-restore') {
     const execute = executeCodexFileRestorePlanWithThreadRollback;
     let initial = true;
-    const result = admission ? await execute(plan, plan.sessionId, hooks, {
+    let marked = false;
+    const restoreHooks = admission ? {
+      async commitThreadRollback() {
+        await admission.verifyApplied(plan.baselineCommit);
+        return commitThreadRollback();
+      },
+      onCompensationError,
+    } : hooks;
+    const result = admission ? await execute(plan, plan.sessionId, restoreHooks, {
       beforeWrite: admission.check,
       async writeWorktreeTree(root, paths) {
         const tree = await writeWorktreeTreeForPaths(root, paths);
@@ -145,12 +165,26 @@ export async function executeSessionRewindPlan<T>(plan: CodexRewindPlan, commitT
         await admission.verifyLocked();
         return createShadowSavepoint(root, input);
       },
+      async createShadowMarker(root, input) {
+        if (!marked && input.meta.kind === 'rollback') {
+          marked = true;
+          await admission.verifyApplied(plan.baselineCommit);
+        }
+        return createShadowMarker(root, input);
+      },
     }) : await execute(plan, plan.sessionId, hooks);
     return result.threadRollback;
   }
   const execute = executeCodexFileRewindPlanWithThreadRollback;
   let initial = true;
-  const result = admission ? await execute(plan, plan.sessionId, hooks, {
+  const rewindHooks = admission && plan.mode === 'file-rewind' ? {
+    async commitThreadRollback(execution: { rollbackCommit: string | null } | null) {
+      await admission.verifyApplied(execution?.rollbackCommit ?? plan.currentHead);
+      return commitThreadRollback();
+    },
+    onCompensationError,
+  } : hooks;
+  const result = admission ? await execute(plan, plan.sessionId, rewindHooks, {
     beforeWrite: admission.check,
     async getHead(root) {
       if (initial) {
@@ -278,8 +312,28 @@ export async function prepareSessionRewindWorkspace(input: {
         invalid = false;
         guard();
       };
+      const verifyApplied = async (targetCommit: string) => {
+        if (applied !== undefined) {
+          guard();
+          return;
+        }
+        guard();
+        let verified = false;
+        try {
+          const snapshot = JSON.stringify(files());
+          if (paths.length > 0) {
+            if (paths.some(file => lstatSync(path.join(root, file), { bigint: true, throwIfNoEntry: false })?.isDirectory())) conflict();
+            if (!(await worktreeMatchesCommit(root, targetCommit, paths))) conflict();
+          }
+          if (JSON.stringify(files()) !== snapshot) conflict();
+          applied = snapshot;
+          verified = true;
+        } finally {
+          if (!verified) invalid = true;
+        }
+        guard();
+      };
       return executeSessionRewindPlan(plan, async () => {
-        applied = JSON.stringify(files());
         try {
           guard();
           let sent = false;
@@ -295,7 +349,7 @@ export async function prepareSessionRewindWorkspace(input: {
           compensating = true;
           throw error;
         }
-      }, effects.onCompensationError, { check: guard, verifyLocked, verifyFiles });
+      }, effects.onCompensationError, { check: guard, verifyLocked, verifyFiles, verifyApplied });
     },
   };
 }

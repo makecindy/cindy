@@ -3,14 +3,46 @@ import os from 'node:os';
 import Database from 'better-sqlite3';
 import path from 'node:path';
 import { afterAll, afterEach, expect, it, vi } from 'vitest';
-import { gitExec } from '../../worktree/gitExec';
 import { TestDirectoryTemplate } from '../../../test/vitest/testDirectoryTemplate';
+
+const testHooks = vi.hoisted(() => ({
+  duringMarker: undefined as (() => Promise<void>) | undefined,
+  afterRestore: undefined as (() => Promise<void>) | undefined,
+}));
+
+vi.mock('../../git-snapshot/gitSnapshotService', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../git-snapshot/gitSnapshotService')>();
+  return {
+    ...actual,
+    async createShadowMarker(repoPath: string, input: Parameters<typeof actual.createShadowMarker>[1]) {
+      const result = await actual.createShadowMarker(repoPath, input);
+      if (input.meta.kind === 'rollback') await testHooks.duringMarker?.();
+      return result;
+    },
+  };
+});
+
+vi.mock('../../worktree/gitExec', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../worktree/gitExec')>();
+  return {
+    ...actual,
+    async gitExec(args: readonly string[], cwd?: string, options?: Parameters<typeof actual.gitExec>[2]) {
+      const result = await actual.gitExec(args, cwd, options);
+      if (args[0] === 'restore') await testHooks.afterRestore?.();
+      return result;
+    },
+  };
+});
+
+import { gitExec } from '../../worktree/gitExec';
 import { createShadowSavepoint, createSnapshot } from '../../git-snapshot/gitSnapshotService';
 import { enqueueGitRepoWrite } from '../../git-snapshot/gitRepoWriteQueue';
 import { prepareSessionRewindWorkspace } from '../sessionRewindWorkspaceCore';
 
 const roots: string[] = [];
 afterEach(async () => {
+  testHooks.duringMarker = undefined;
+  testHooks.afterRestore = undefined;
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
 });
 
@@ -203,4 +235,31 @@ it('refuses a workspace replaced at the same path before reading its repository'
   await expect(p.commit(p.revision, f.effects)).rejects.toMatchObject({ code: 'REWIND_GIT_CONFLICT' });
   expect(f.effects.native).not.toHaveBeenCalled();
   expect(f.effects.beforeWrite).not.toHaveBeenCalled();
+}, 60_000);
+
+it('rejects and does not compensate over an edit saved while awaiting createShadowMarker', async () => {
+  const f = await fixture();
+  const p = await f.prepare();
+  testHooks.duringMarker = async () => {
+    await writeFile(f.file, 'user-during-marker');
+  };
+  await expect(p.commit(p.revision, f.effects)).rejects.toMatchObject({ code: 'REWIND_GIT_CONFLICT' });
+  expect(f.effects.native).not.toHaveBeenCalled();
+  expect(f.effects.history).not.toHaveBeenCalled();
+  expect(f.effects.onCompensationError).toHaveBeenCalledOnce();
+  expect(await f.read()).toBe('user-during-marker');
+}, 60_000);
+
+it('rejects and does not compensate over an edit saved right after file restore before marker', async () => {
+  const f = await fixture();
+  const p = await f.prepare();
+  testHooks.afterRestore = async () => {
+    testHooks.afterRestore = undefined;
+    await writeFile(f.file, 'user-after-restore');
+  };
+  await expect(p.commit(p.revision, f.effects)).rejects.toMatchObject({ code: 'REWIND_GIT_CONFLICT' });
+  expect(f.effects.native).not.toHaveBeenCalled();
+  expect(f.effects.history).not.toHaveBeenCalled();
+  expect(f.effects.onCompensationError).toHaveBeenCalledOnce();
+  expect(await f.read()).toBe('user-after-restore');
 }, 60_000);
