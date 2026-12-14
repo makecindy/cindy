@@ -118,6 +118,22 @@ export function createHostTelegram(ports: HostTelegramPorts) {
     goOnline: () => mutate(() => transport.goOnline()),
   };
   return {
+    regionalPersonal(check: () => void, busy: () => boolean) {
+      check();
+      const run = (action: () => Promise<unknown>) => lifecycle.runWhileStarted(async () => {
+        check();
+        await action();
+        check();
+      });
+      return {
+        identity() { check(); const name = transport.getConfigState().botUsername; return name ? `@${name}` : null; },
+        isBusy() { check(); return busy(); },
+        stop: () => run(() => transport.goOffline(undefined, check)),
+        start: () => run(() => transport.goOnline(check)),
+        clear: () => run(() => transport.disconnect(check)),
+      };
+    },
+    telegramContextId(check: () => void) { check(); return transport.botContextId; },
     start: () => lifecycle.start(),
     pause: () => lifecycle.stop(),
     async close() {
