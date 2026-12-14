@@ -174,8 +174,17 @@ export function createProviderGroupGuestRelay(deps: ProviderGroupGuestRelayDeps)
       }
       if (pick.kind === 'none') return null;
       if (pick.kind === 'unavailable') {
-        const { full, usageLimit } = pick;
-        return { kind: 'unavailable', ...(full || capacitySkipped ? { full: true as const } : {}), usageLimit };
+        const { full, usageLimit, cooling } = pick;
+        return {
+          kind: 'unavailable',
+          ...(full || capacitySkipped
+            ? { full: true as const }
+            : usageLimit
+              ? { usageLimit }
+              : cooling
+                ? { cooling }
+                : {}),
+        };
       }
       const { member } = pick;
       if (member.kind === 'local' || !member.agentDeviceId) return { kind: 'local', ...(load ? { load } : {}) };

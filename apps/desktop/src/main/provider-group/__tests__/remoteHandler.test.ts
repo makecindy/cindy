@@ -273,6 +273,25 @@ describe('provider-group:remote', () => {
     expect(await client.pick('mini', { ...PICK, agentKind: 'claude-code' })).toEqual({ kind: 'unavailable', usageLimit: { resetAtMs } });
   });
 
+  it('preserves member cooling metadata across computers while honoring full and usageLimit precedence', async () => {
+    const d = deps();
+    const cooling = { model: 'claude-fable-5-2', resetAtMs: 1_900_000_000_000 };
+    const client = createProviderGroupRemoteClient(async (_device, _channel, args) => ({
+      ok: true, result: await handleProviderGroupRemote(d, 'laptop', args[0]),
+    }));
+    d.router.pick.mockResolvedValueOnce({ kind: 'unavailable', resolved: [], cooling } as never);
+    expect(await client.pick('mini', { ...PICK, agentKind: 'claude-code' })).toEqual({ kind: 'unavailable', cooling });
+
+    d.router.pick.mockResolvedValueOnce({ kind: 'unavailable', resolved: [], cooling } as never);
+    expect(await client.pick('mini', { ...PICK, agentKind: 'claude-code', reservePercent: 20 })).toEqual({ kind: 'unavailable', cooling });
+
+    d.router.pick.mockResolvedValueOnce({ kind: 'unavailable', resolved: [], full: true, cooling } as never);
+    expect(await client.pick('mini', { ...PICK, agentKind: 'claude-code' })).toEqual({ kind: 'unavailable', full: true });
+
+    d.router.pick.mockResolvedValueOnce({ kind: 'unavailable', resolved: [], usageLimit: { resetAtMs: 5_000_000 }, cooling } as never);
+    expect(await client.pick('mini', { ...PICK, agentKind: 'claude-code' })).toEqual({ kind: 'unavailable', usageLimit: { resetAtMs: 5_000_000 } });
+  });
+
   it('stamps a group view with the host first-hop budget', async () => {
     const view = await handleProviderGroupRemote(deps(), 'laptop', { action: 'view', providerId: 'anthropic' });
     expect(view).toMatchObject({ providerContinuity: { stale: false, remainingMs: 30 * 60_000 } });

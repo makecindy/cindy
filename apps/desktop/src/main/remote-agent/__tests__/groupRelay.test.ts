@@ -1408,10 +1408,13 @@ describe('provider group relay for shared users', () => {
     const unavailable = setup({ plans: [
       { kind: 'unavailable', full: true },
       { kind: 'unavailable', usageLimit: { resetAtMs: 1794978600000 } },
+      { kind: 'unavailable', cooling: { model: 'claude-fable-5-2', resetAtMs: 1794978600000 } },
     ] });
     await expect(openAsGuest(unavailable, GUEST_A, openPayload(SESSION))).rejects.toThrow('[REMOTE_AGENT_GROUP_FULL]');
     await expect(openAsGuest(unavailable, GUEST_B, openPayload(SESSION)))
       .rejects.toThrow(/^\[REMOTE_AGENT_GROUP_USAGE_LIMIT\].*resets_at: 1794978600000$/);
+    await expect(openAsGuest(unavailable, GUEST_B, openPayload('session-cooling')))
+      .rejects.toThrow(/^\[REMOTE_AGENT_GROUP_COOLING\][\s\S]*model=claude-fable-5-2[\s\S]*resetAtMs=1794978600000$/);
     expect(unavailable.ownerStarted).toHaveLength(0);
   });
 
@@ -3445,6 +3448,10 @@ describe('provider group "switch to another computer" for shared users', () => {
   it.each([
     { fallback: null, error: 'the agent could not start' },
     { fallback: { kind: 'unavailable', full: true } as const, error: 'REMOTE_AGENT_GROUP_FULL' },
+    {
+      fallback: { kind: 'unavailable', cooling: { model: 'claude-fable-5-2', resetAtMs: 1794978600000 } } as const,
+      error: 'REMOTE_AGENT_GROUP_COOLING',
+    },
   ])('records a failed Host replacement when the guest receives $error', async ({ fallback, error }) => {
     const rows: Record<string, unknown>[] = [];
     const env = setup({

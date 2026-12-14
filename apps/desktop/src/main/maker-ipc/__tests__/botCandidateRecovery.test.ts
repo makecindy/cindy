@@ -431,6 +431,21 @@ describe('Bot candidate recovery', () => {
     expect(modelGroupFailureScope(budgetPaused)).toBe('model');
     expect(isRemoteLocationUnavailableError(budgetPaused)).toBe(false);
     expect(isBotCandidateUnavailable(budgetPaused)).toBe(true);
+
+    const groupCooling = {
+      message: '[REMOTE_AGENT_GROUP_COOLING] provider group members for this model are cooling down\nmodel=claude-fable-5-2\nresetAtMs=1900000000000',
+    };
+    expect(modelGroupFailureScope(groupCooling)).toBe('model');
+    expect(isRemoteLocationUnavailableError(groupCooling)).toBe(false);
+    expect(isBotCandidateUnavailable(groupCooling)).toBe(true);
+    expect(modelGroupSwitchCause(groupCooling, 'model')).toBe('unavailable');
+
+    const lazyGroupCooling = {
+      reason: 'LAZY_CREATE_FAILED',
+      message: 'LAZY_CREATE_FAILED: [REMOTE_AGENT_GROUP_COOLING] provider group members for this model are cooling down\nmodel=claude-fable-5-2\nresetAtMs=1900000000000',
+    };
+    expect(modelGroupFailureScope(lazyGroupCooling)).toBe('model');
+    expect(modelGroupSwitchCause(lazyGroupCooling, 'model')).toBe('unavailable');
   });
 
   it('moves a Bot to its next route after the remote agent closed', async () => {

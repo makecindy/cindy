@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DeviceLinkError, providerShareHostPeer, REMOTE_AGENT_CHANNEL } from '@cindy/device-link';
 import { createResponsivenessTracker } from '../../main/device-link/responsivenessTracker';
 import { ensureInvokeLinkReady } from '../../main/device-link/linkRecovery';
-import { canRecoverUndeliveredOrcaReport, canSwitchSharedHistoryOnRestoreFailure, probeSharedTask, sharedTaskFailureReason, sharedTaskRecoveryError, sharedTaskRecoveryStage } from '../sharedTaskRecovery.js';
+import { canRecoverUndeliveredOrcaReport, canSwitchSharedHistoryOnRestoreFailure, isRemoteStartupRestartRecoverableError, probeSharedTask, sharedTaskFailureReason, sharedTaskRecoveryError, sharedTaskRecoveryStage } from '../sharedTaskRecovery.js';
 
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 describe('shared task report preparation recovery', () => {
@@ -276,5 +276,18 @@ describe('shared task bounded diagnostic cause', () => {
     await expect(result).resolves.toBe('reconnected');
     expect(read).toHaveBeenCalledTimes(3);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('treats REMOTE_AGENT_GROUP_COOLING as terminal for remote startup restart recovery', () => {
+    expect(
+      isRemoteStartupRestartRecoverableError(
+        '[REMOTE_AGENT_GROUP_COOLING] provider group members for this model are cooling down\nmodel=claude-fable-5-2\nresetAtMs=1900000000000',
+      ),
+    ).toBe(false);
+    expect(
+      isRemoteStartupRestartRecoverableError(
+        '[DEVICE_OFFLINE] [REMOTE_AGENT_GROUP_COOLING] provider group members for this model are cooling down\nmodel=claude-fable-5-2\nresetAtMs=1900000000000',
+      ),
+    ).toBe(false);
   });
 });

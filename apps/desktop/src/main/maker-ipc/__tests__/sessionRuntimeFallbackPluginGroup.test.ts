@@ -189,6 +189,56 @@ describe('createSessionRuntimeFallback with plugin engine model groups', () => {
     expect(control().effectiveOverride).toMatchObject({ model: 'gpt', providerId: 'openai' });
   });
 
+  it('advances past a cooling provider group candidate during bootstrap without marking the whole group exhausted', async () => {
+    const id = 'companion-cooling-bootstrap';
+    sqlite.prepare('INSERT INTO sessions (id, source) VALUES (?, ?)').run(id, 'bot');
+    const first: FallbackRouteProfile = {
+      agentKind: 'claude-code', providerId: 'claude', agentDeviceId: 'first', model: 'claude-fable-5-2', effort: null, fastMode: false,
+    };
+    const second = { ...first, agentDeviceId: 'second' };
+    const third: FallbackRouteProfile = { ...first, agentKind: 'codex', providerId: 'openai', agentDeviceId: null, model: 'gpt' };
+    const control = () => getSessionRuntimeControlSnapshot(id);
+    const eligible = () => [second, third].find(route => !control().visitedRoutes.includes(modelGroupCandidateKey({
+      ...route, providerId: route.providerId ?? '',
+    }))) ?? null;
+    const switchAgent = vi.fn<typeof switchImplementation>(async (_deps, target) => ({
+      switched: true,
+      agentKind: target.model === second.model ? second.agentKind : third.agentKind,
+      model: String(target.model),
+      engineReady: target.model === third.model,
+      ...(target.model === second.model
+        ? { bootstrapError: '[REMOTE_AGENT_GROUP_COOLING] provider group members for this model are cooling down\nmodel=claude-fable-5-2\nresetAtMs=1900000000000' }
+        : {}),
+    }));
+    const readGroup = vi.fn(async () => ({ candidate: eligible() }));
+    const fallback = createSessionRuntimeFallback({
+      maker: { getSession: () => undefined, closeSession: vi.fn() },
+      readSessionRuntimeProfiles: async () => ({ effective: first, control: control() }),
+      canApplyAutomaticRuntimeSelection: (_id, generation) => control().generation === generation,
+      readBotFallbackCandidate: async () => ({ isBot: true, candidate: eligible() }),
+      readModelGroupFallbackCandidate: readGroup,
+      readSessionAgentDeviceId: async () => null,
+      readSessionRuntimeFallbackSettings: () => ({ enabled: false }),
+      getDesktopProviderService: vi.fn() as never,
+      pendingSessionRuntimeFallbackRebuilds: new Map(),
+      applySessionRuntimeSelection: vi.fn(),
+      getPendingCredentialSwitchTarget: () => null,
+      clearPendingCredentialSwitchForSession: vi.fn(),
+      broadcastSessionRuntimeProjection: vi.fn(),
+      agentSwitchDeps: {} as never,
+      performSessionAgentSwitch: switchAgent,
+      runtimeSelectionRequiresModelWindowConfirmation: () => false,
+      log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
+    });
+    expect(await fallback(id, 1, 1, true, () => true, { accountUnavailable: false, hasImages: false }))
+      .toMatchObject({ outcome: 'switched' });
+    expect(switchAgent.mock.calls.map(([, target]) => [target.model, target.agentDeviceId]))
+      .toEqual([['claude-fable-5-2', 'second'], ['gpt', null]]);
+    expect(readGroup).toHaveBeenLastCalledWith(id, second, expect.any(Array),
+      expect.objectContaining({ accountUnavailable: false, providerGroupExhausted: undefined }), 1);
+    expect(control().effectiveOverride).toMatchObject({ model: 'gpt', providerId: 'openai' });
+  });
+
   it('keeps the original offline device excluded after a different device refuses bootstrap for quota', async () => {
     const sessionId = 'offline-device-then-quota';
     sqlite.prepare('INSERT INTO sessions (id) VALUES (?)').run(sessionId);
