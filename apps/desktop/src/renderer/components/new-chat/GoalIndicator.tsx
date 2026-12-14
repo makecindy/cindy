@@ -255,7 +255,11 @@ function GoalEditor({
   );
 }
 
-function ResumeGoalButton({ sessionId, waiting }: { sessionId: string; waiting: boolean }) {
+function ResumeGoalButton({ sessionId, waiting, onUnsupported }: {
+  sessionId: string;
+  waiting: boolean;
+  onUnsupported?: () => void;
+}) {
   const { t } = useTranslation();
   const [pending, setPending] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
@@ -268,15 +272,10 @@ function ResumeGoalButton({ sessionId, waiting }: { sessionId: string; waiting: 
       const result = await goalApiFor(sessionId).resumeGoal(sessionId);
       if (button.current && !result?.ok) toast.error(t('ipcError.INTERNAL'));
     } catch (error) {
-      if (button.current) {
-        toast.error(
-          t(
-            extractIpcError(error)?.code === 'UNSUPPORTED_CAPABILITY'
-              ? 'logic.errors.remoteCapabilityUnavailable'
-              : 'ipcError.INTERNAL',
-          ),
-        );
-      }
+      if (!button.current) return;
+      const unsupported = extractIpcError(error)?.code === 'UNSUPPORTED_CAPABILITY';
+      if (unsupported && onUnsupported) onUnsupported();
+      else toast.error(t(unsupported ? 'logic.errors.remoteCapabilityUnavailable' : 'ipcError.INTERNAL'));
     } finally {
       setPending(false);
     }
@@ -303,6 +302,7 @@ export function GoalIndicator({ sessionId }: GoalIndicatorProps): React.ReactEle
   const goal = useGoalStatus(sessionId);
   const waiting = goal?.status === 'active' && goal?.waitingSince != null;
   const active = goal?.status === 'active' && !waiting;
+  const [unsupportedWake, setUnsupportedWake] = useState<string>();
   const [nowMs, setNowMs] = useState(() => Date.now());
   useEffect(() => {
     if (!active) return;
@@ -312,7 +312,10 @@ export function GoalIndicator({ sessionId }: GoalIndicatorProps): React.ReactEle
 
   if (!goal || !sessionId) return null;
 
-  const wakeByMessage = waiting && window.electronAPI.hostClientMode && !isRemoteSessionSticky(sessionId);
+  const resumeKey = JSON.stringify([sessionId, goal.status, goal.waitingSince]);
+  const waitingOnHost = waiting && window.electronAPI.hostClientMode && !isRemoteSessionSticky(sessionId);
+  const wakeByMessage = waitingOnHost &&
+    (typeof window.electronAPI.maker.resumeGoal !== 'function' || unsupportedWake === resumeKey);
   const attention = isAttentionStatus(goal.status);
   const isCapacityBackoff = isGoalCapacityBackoff(goal.status, goal.lastReason);
   const isNetworkWaiting = isGoalNetworkWaiting(goal.status, goal.lastReason);
@@ -426,9 +429,10 @@ export function GoalIndicator({ sessionId }: GoalIndicatorProps): React.ReactEle
               goal.status === 'usageLimited' ||
               waiting) && (
               <ResumeGoalButton
-                key={JSON.stringify([sessionId, goal.status, goal.waitingSince])}
+                key={resumeKey}
                 sessionId={sessionId}
                 waiting={waiting}
+                onUnsupported={waitingOnHost ? () => setUnsupportedWake(resumeKey) : undefined}
               />
             )}
             <button
