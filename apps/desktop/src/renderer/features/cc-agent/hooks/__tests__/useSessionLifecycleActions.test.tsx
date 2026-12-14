@@ -629,8 +629,23 @@ describe('useSessionLifecycleActions archive optimistic ordering', () => {
     );
   });
 
-  it('navigates first when the archived row stays visible in the all bucket', async () => {
-    const { result } = renderHook(() => useSessionLifecycleActions({ includeArchived: 'all' }));
+  function mountAllBucket(sessionId: string, deviceLinkDeviceId?: string) {
+    const entries = [
+      { kind: 'project', project: { projectKey: 'a', sessions: [{ id: sessionId, deviceLinkDeviceId }] } },
+      { kind: 'project', project: { projectKey: 'b', sessions: [{ id: 'other' }] } },
+    ] as MainListEntry[];
+    const { result } = renderHook(() => ({
+      keys: useProjectOrderHold(entries, 'activity', key => key, [], sessionId, deviceLinkDeviceId),
+      ...useSessionLifecycleActions({ includeArchived: 'all' }),
+    }));
+    mocks.navigate.mockImplementationOnce(() => {
+      expect(result.current.keys).toEqual(['a', 'b']);
+    });
+    return result;
+  }
+
+  it('captures order before navigating and then archives the visible row in the all bucket', async () => {
+    const result = mountAllBucket('session-1');
 
     await act(async () => {
       await result.current.runSessionAction('session-1', 'archive', {
@@ -964,7 +979,7 @@ describe('useSessionLifecycleActions archive optimistic ordering', () => {
   it('navigates before moving an archived remote row in the all bucket', async () => {
     window.history.replaceState(null, '', '#/cc-agent/remote-session');
     mocks.resolveStatusWriteTarget.mockResolvedValue({ kind: 'device-link', deviceId: 'device-1' });
-    const { result } = renderHook(() => useSessionLifecycleActions({ includeArchived: 'all' }));
+    const result = mountAllBucket('remote-session', 'device-1');
     await act(async () => {
       await result.current.runSessionAction('remote-session', 'archive', {
         activeSessionId: 'remote-session',

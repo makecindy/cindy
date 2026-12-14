@@ -17,12 +17,14 @@ interface ProjectOrderHold {
 
 function viewedProjectKey(entries: MainListEntry[], sessions: readonly Session[], viewedRowKey: string) {
   for (const entry of entries) {
-    if (entry.kind === 'project' && entry.project.sessions.some(row => sessionRowKey(row) === viewedRowKey)) {
-      return entry.project.projectKey;
+    if (getMainListEntrySessions(entry).some(row => sessionRowKey(row) === viewedRowKey)) {
+      return entry.kind === 'project' ? entry.project.projectKey : null;
     }
   }
   const session = sessions.find(row => sessionRowKey(row) === viewedRowKey);
-  return session && projectIdentityKeyForSession(session);
+  if (!session) return undefined;
+  if (!session.companion?.taskProjectDir && (session.workspaceKind === 'dialogue' || ('dialogueId' in session && session.dialogueId))) return null;
+  return projectIdentityKeyForSession(session);
 }
 
 function shouldRelease(

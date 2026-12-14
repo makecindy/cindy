@@ -130,10 +130,14 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
       leaveArchivedSession?: () => void,
     ): RemotePendingStatusToken => {
       const archivedRowStaysInList = listFilter === 'all';
-      if (archivedRowStaysInList) leaveArchivedSession?.();
+      const redirectFirst = archivedRowStaysInList && leaveArchivedSession;
+      if (redirectFirst) {
+        flushSync(holdOrder);
+        redirectFirst();
+      }
       let token!: RemotePendingStatusToken;
       flushSync(() => {
-        holdOrder();
+        if (!redirectFirst) holdOrder();
         token = remoteProjectsStore.beginPendingStatus(deviceId, sessionId, 'archived');
       });
       if (!archivedRowStaysInList) leaveArchivedSession?.();
@@ -162,15 +166,13 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
       let rollbackOrder: (() => void) | undefined;
       const archiveProjectKey = archivedSession ? projectIdentityKeyForSession(archivedSession) : null;
       const isActiveArchive = () => isActiveArchiveRoute(sessionId, activeSessionId, rowTarget);
-      let redirected = false;
       const holdOrder = () => {
         const rowKey = sessionRowKey({ id: sessionId, deviceLinkDeviceId: deviceId });
-        const targetProjectKey = archiveProjectKey && (redirected || isActiveArchive()) ? archiveProjectKey : undefined;
+        const targetProjectKey = archiveProjectKey && isActiveArchive() ? archiveProjectKey : undefined;
         rollbackOrder = holdProjectOrderForArchive(rowKey, targetProjectKey);
       };
       const leaveArchivedSession = () => {
         if (isActiveArchive()) {
-          redirected = true;
           navigate('/cc-agent/new', { state: archiveDraftState(archivedSession), flushSync: true });
         }
       };
@@ -232,10 +234,13 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
           },
           (begin) => {
             if (archiveBlockedByRunning(sessionId, deviceId)) return null;
-            if (archivedRowStaysInList) leaveArchivedSession();
+            if (archivedRowStaysInList) {
+              flushSync(holdOrder);
+              leaveArchivedSession();
+            }
             let transition: SessionStatusTransitionToken | null = null;
             flushSync(() => {
-              holdOrder();
+              if (!archivedRowStaysInList) holdOrder();
               transition = begin();
             });
             return transition;

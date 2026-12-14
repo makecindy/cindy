@@ -126,6 +126,19 @@ describe('useProjectOrderHold', () => {
     expect(result.current).toBe(entries);
   });
 
+  it.each([{ workspaceKind: 'dialogue' }, { dialogueId: 'chat' }])('does not infer a project from a pinned dialogue directory: %o', membership => {
+    const sessions = [{ id: 'chat', workingDir: '/repo', ...membership }] as Session[];
+    const repo = project('local:/repo', 'other');
+    const props = { ...initialProps, entries: [a, repo], viewed: 'chat', sessions };
+    const { result, rerender } = mount(props);
+    act(() => { holdProjectOrderForArchive(':latest'); });
+    const entries = [repo, older];
+    rerender({ ...props, entries });
+    expect(result.current).toEqual([older, repo]);
+    rerender({ ...props, entries, viewed: 'other' });
+    expect(result.current).toBe(entries);
+  });
+
   it('releases when the same viewed task moves to another project', () => {
     const props = { ...initialProps, viewed: 'older' };
     const { result, rerender } = mount(props);
