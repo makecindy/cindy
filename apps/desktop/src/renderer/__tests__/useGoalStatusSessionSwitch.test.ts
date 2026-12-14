@@ -46,7 +46,7 @@ describe('waiting goal controls', () => {
   }
 
   it('offers a message instead of unavailable controls only while the local client is waiting', async () => {
-    expect(findHostIpcEntry('maker:goal:resume')).toBeUndefined();
+    expect(findHostIpcEntry('maker:goal:resume')).toBeDefined();
     const { resumeGoal, update } = mount(true);
     await act(async () => {});
     expect(screen.getByText('goal.status.waiting')).toBeTruthy();
