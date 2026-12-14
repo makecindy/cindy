@@ -1,0 +1,36 @@
+import { isCredentialModeSwitchBusyError } from '../maker-host/codex-credential-switch.js';
+import { ScheduledModelSelectionApplyError, ScheduledModelSelectionBusyError, type ScheduledModelSelection } from './scheduledModelSelection.js';
+import type { ApplySessionRuntimeSelection } from './sessionRuntimeSelectionApply.js';
+
+export function runtimeSelectionRequiresModelWindowConfirmation(result: {
+  contextWindowConfirmationRequired?: number;
+  contextTokensForConfirmation?: number;
+}): boolean {
+  return result.contextWindowConfirmationRequired !== undefined || result.contextTokensForConfirmation !== undefined;
+}
+
+export async function applyScheduledRuntimeModelSelection(
+  applyRuntimeSelection: ApplySessionRuntimeSelection,
+  sessionId: string,
+  route: ScheduledModelSelection,
+  signal?: AbortSignal,
+  assertModelCurrent?: () => void,
+): Promise<boolean | undefined> {
+  if (signal?.aborted) throw new Error('Scheduled model selection aborted');
+  const thinking = route.agentKind === 'pi' ? route.thinking : undefined;
+  const result = await applyRuntimeSelection(sessionId, route.model, route.providerId,
+    { effort: route.effort, fastMode: route.fastMode, ...(thinking !== undefined ? { thinking } : {}) },
+    { source: 'user', configStaged: true, sessionLockHeld: true, applyingUserSelectionOnSend: true, assertScheduledModelCurrent: assertModelCurrent }).catch(error => {
+    if (isCredentialModeSwitchBusyError(error)) {
+      throw new ScheduledModelSelectionBusyError('Scheduled model selection deferred', { cause: error });
+    }
+    throw error;
+  });
+  if (result.deferred) throw new ScheduledModelSelectionBusyError('Scheduled model selection deferred');
+  if (result.superseded || runtimeSelectionRequiresModelWindowConfirmation(result)) {
+    throw new ScheduledModelSelectionApplyError(
+      route, result.superseded ? 'superseded' : 'context-window-confirmation',
+    );
+  }
+  return thinking;
+}

@@ -455,7 +455,6 @@ import {
   createScheduledModelSelectionResolver,
   reconcileScheduledModelRouteBeforeBaseline,
   type ScheduledModelSelection,
-  ScheduledModelSelectionApplyError,
   ScheduledModelSelectionBusyError,
   type ScheduledModelSelectionLease,
   updateScheduledModelBaselineIfUnchanged,
@@ -1924,6 +1923,7 @@ import {
   createHandleSetModel,
   type ApplySessionRuntimeSelection,
 } from './sessionRuntimeSelectionApply.js';
+import { applyScheduledRuntimeModelSelection, runtimeSelectionRequiresModelWindowConfirmation } from './scheduledRuntimeModelSelection.js';
 import {
   createRetireScheduledBaseline,
   createSessionRuntimeCleanup,
@@ -14179,22 +14179,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return result;
     },
     applyModel: async (route) => {
-      if (signal?.aborted) throw new Error('Scheduled model selection aborted');
-      const thinking = route.agentKind === 'pi' ? route.thinking : undefined;
-      const result = await applySessionRuntimeSelection(sessionId, route.model, route.providerId,
-        { effort: route.effort, fastMode: route.fastMode, ...(thinking !== undefined ? { thinking } : {}) },
-        { source: 'user', configStaged: true, sessionLockHeld: true, applyingUserSelectionOnSend: true, assertScheduledModelCurrent: assertModelCurrent }).catch(error => {
-        if (isCredentialModeSwitchBusyError(error)) {
-          throw new ScheduledModelSelectionBusyError('Scheduled model selection deferred', { cause: error });
-        }
-        throw error;
-      });
-      if (result.deferred) throw new ScheduledModelSelectionBusyError('Scheduled model selection deferred');
-      if (result.superseded || runtimeSelectionRequiresModelWindowConfirmation(result)) {
-        throw new ScheduledModelSelectionApplyError(
-          route, result.superseded ? 'superseded' : 'context-window-confirmation',
-        );
-      }
+      const thinking = await applyScheduledRuntimeModelSelection(
+        applySessionRuntimeSelection, sessionId, route, signal, assertModelCurrent,
+      );
       if (thinking !== undefined && !maker.getSession(sessionId)) {
         agentSwitchDeps.rememberThinkingIntent?.({ agentKind: 'pi', model: route.model, providerId: route.providerId, thinking });
       }
@@ -20920,12 +20907,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   let applySessionRuntimeSelection: ApplySessionRuntimeSelection = async () => {
     throw new Error('session runtime selection is not ready');
   };
-  const runtimeSelectionRequiresModelWindowConfirmation = (result: {
-    contextWindowConfirmationRequired?: number;
-    contextTokensForConfirmation?: number;
-  }): boolean =>
-    result.contextWindowConfirmationRequired !== undefined ||
-    result.contextTokensForConfirmation !== undefined;
   const settlePendingSessionRuntimeControl = createPendingSessionRuntimeControlSettlement({
     applySessionRuntimeSelection: (...args) => applySessionRuntimeSelection(...args),
     runtimeSelectionRequiresModelWindowConfirmation,

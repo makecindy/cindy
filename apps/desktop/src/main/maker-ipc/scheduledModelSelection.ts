@@ -1,7 +1,7 @@
 import { ScheduledModelSelectionBusyError } from './modelSelectionBusyError.js';
 import type { AgentKind, Effort, EngineKind } from '@cindy/maker-core';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
-import { actualSourceIdForModel, connectedProvidersForAgent, effectiveSourceIdForModel, findCatalogModel, isModelSelectableForNewRoute, type ProviderView } from '@cindy/model-providers';
+import { BUNDLED_CATALOG, LEGACY_XAI_CUSTOM_PROVIDER_RUNTIME_ID, actualSourceIdForModel, connectedProvidersForAgent, effectiveSourceIdForModel, findCatalogModel, isModelSelectableForNewRoute, type ProviderView } from '@cindy/model-providers';
 import { isDisallowedPluginEngineDeviceId } from './pluginEngineSessionAdmission';
 import { resolveCompatibleSessionRuntimeEffort } from './sessionRuntimeControl';
 import { parseScheduledModelBaseline, type ScheduledModelBaseline } from '../../shared/scheduledModelBaseline';
@@ -31,9 +31,29 @@ const scheduledModelSelectionFailureReasons = {
 
 type ScheduledModelSelectionFailureReason = keyof typeof scheduledModelSelectionFailureReasons;
 
-function safeScheduledModelIdentifier(value: string): string {
-  return /^[a-z0-9][a-z0-9._-]{0,95}$/i.test(value) && !/abort/i.test(value) &&
-    redactSensitiveText(value) === value ? value : '[redacted]';
+const plainSelectionIdentifier = /^[a-z0-9][a-z0-9._-]*$/i;
+const namespacedSelectionModel = /^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*(?::[a-z0-9][a-z0-9._-]*)?$/i;
+const pluginSelectionSource = /^acp-plugin:[a-z0-9_-]+:[a-z0-9_-]+(?:~[a-z0-9]{8}|@[a-z0-9][a-z0-9._-]*)?$/i;
+
+function safeSelectionIdentifier(value: string): boolean {
+  if (value.length > 96 || /abort/i.test(value)) return false;
+  const normalized = value.toLowerCase();
+  return !/(?:^|[/:@])(?:gh[pousr]_|github_pat_|xox[baprs]-)/.test(normalized) &&
+    redactSensitiveText(normalized) === normalized;
+}
+
+function displayScheduledModel(model: string): string {
+  if (!safeSelectionIdentifier(model)) return '[redacted]';
+  if (plainSelectionIdentifier.test(model)) return model;
+  return namespacedSelectionModel.test(model) && BUNDLED_CATALOG.modelRegistry?.models.some(entry => entry.id === model)
+    ? model : '[redacted]';
+}
+
+function displayScheduledSource(providerId: string | null): string {
+  if (providerId === null) return 'default';
+  if (!safeSelectionIdentifier(providerId)) return '[redacted]';
+  return plainSelectionIdentifier.test(providerId) || providerId === LEGACY_XAI_CUSTOM_PROVIDER_RUNTIME_ID ||
+    pluginSelectionSource.test(providerId) ? providerId : '[redacted]';
 }
 
 export function formatScheduledModelSelectionFailure(
@@ -41,8 +61,7 @@ export function formatScheduledModelSelectionFailure(
   providerId: string | null,
   reason: ScheduledModelSelectionFailureReason,
 ): string {
-  const source = providerId === null ? 'default' : safeScheduledModelIdentifier(providerId);
-  return `Scheduled model selection could not be applied (model: ${safeScheduledModelIdentifier(model)}, source: ${source}; reason: ${scheduledModelSelectionFailureReasons[reason]})`;
+  return `Scheduled model selection could not be applied (model: ${displayScheduledModel(model)}, source: ${displayScheduledSource(providerId)}; reason: ${scheduledModelSelectionFailureReasons[reason]})`;
 }
 
 export class ScheduledModelSelectionApplyError extends Error {

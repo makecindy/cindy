@@ -14,7 +14,7 @@ vi.mock('original-fs', async () => {
 });
 
 import type { AgentEvent, Maker, Session, SessionSendResult } from '@cindy/maker-core';
-import type { FireContext, Logger, Notifier, Schedule } from '@cindy/maker-scheduler';
+import type { FireContext, Logger, Notifier, Schedule, ScheduleRun } from '@cindy/maker-scheduler';
 import {
   setCodexAppliedCustomProviderRoutes,
   type CodexCustomProviderRoute,
@@ -89,8 +89,8 @@ import {
   createScheduledModelScope,
   createScheduledModelSelectionResolver,
   resolveScheduledModelSelection,
-  ScheduledModelSelectionApplyError,
 } from '../../maker-ipc/scheduledModelSelection';
+import { applyScheduledRuntimeModelSelection } from '../../maker-ipc/scheduledRuntimeModelSelection.js';
 import type { ProviderView } from '@cindy/model-providers';
 import { Scheduler, type ScheduleStorage } from '@cindy/maker-scheduler';
 
@@ -1554,33 +1554,70 @@ describe('MakerScheduleRunner model selection', () => {
   });
 
   describe('resolved automation selection survives the full fire', () => {
-    it('reports a redacted context-window refusal without dispatching the scheduled prompt', async () => {
+    const redactedRoute = { model: 'codex-abort-preview', providerId: ['', 'synthetic', 'private-provider'].join('/') };
+    const visibleRoute = { model: 'deepseek/deepseek-v4-pro', providerId: 'custom:xai' };
+    const contextWindowReason = 'the context window change requires confirmation';
+    it.each([
+      { result: { superseded: true }, route: visibleRoute, labels: visibleRoute, reason: 'the selection was superseded' },
+      { result: { contextWindowConfirmationRequired: 16_000 }, route: redactedRoute, reason: contextWindowReason },
+      { result: { contextTokensForConfirmation: 12_000 }, route: redactedRoute, reason: contextWindowReason },
+    ])('persists a timed runtime selection failure when $reason', async ({ result, route, labels, reason }) => {
       const h = createSessionHarness();
-      const route = { model: 'codex-abort-preview', providerId: ['', 'synthetic', 'private-provider'].join('/') };
-      const schedule = baseSchedule({ ...route, modelAgentKind: 'claude-code', targetSessionId: h.session.id });
-      const ctx = createFireContext();
-      const applyModel = vi.fn(async () => {
-        throw new ScheduledModelSelectionApplyError(route, 'context-window-confirmation');
-      });
-      const { runner, logger } = createRunnerHarness(h, { model: h.session.model, workDir: '/work' }, {
+      const rawCause = new Error('synthetic adapter abort with private provider diagnostics');
+      const runtimeResult = { deferred: false, superseded: false, ...result, cause: rawCause, error: rawCause.message };
+      const applyRuntimeSelection = vi.fn(async () => runtimeResult);
+      const observeFailure = vi.fn();
+      const harness = createRunnerHarness(h, { model: h.session.model, workDir: '/work' }, {
         sessionAlive: true,
-        acquirePendingAgentSwitch: async (_id, _signal, selection) => ({
+        acquirePendingAgentSwitch: async (sessionId, signal, selection, _beforeApply, assertCurrent) => ({
           release: vi.fn(),
           selection: await applyScheduledModelSelection(selection!, {
             getTarget: async () => ({ agentKind: 'claude-code', status: 'active' }),
             isBusy: () => false,
             resolveSelection: async (choice) => choice,
             switchHarness: async () => ({ engineReady: true }),
-            applyModel,
+            applyModel: async (resolved) => {
+              await applyScheduledRuntimeModelSelection(applyRuntimeSelection, sessionId, resolved, signal, assertCurrent)
+                .catch(error => { observeFailure(error); throw error; });
+            },
           }),
         }),
       });
+      const now = createFireContext().firedAt;
+      let schedule = baseSchedule({ ...route, modelAgentKind: 'claude-code', targetSessionId: h.session.id, nextFireAt: now });
+      const runs = new Map<string, ScheduleRun>();
+      const storage = {
+        listActive: async () => [schedule],
+        get: async () => schedule,
+        claimDueFire: async () => { schedule = { ...schedule, nextFireAt: undefined }; return schedule; },
+        update: async (_id: string, patch: Partial<Schedule>) => { schedule = { ...schedule, ...patch }; return schedule; },
+        insertRun: async (run: ScheduleRun) => { runs.set(run.id, run); return run; },
+        updateRun: async (id: string, patch: Partial<ScheduleRun>) => {
+          const original = runs.get(id);
+          if (!original) return null;
+          const updated = { ...original, ...patch };
+          runs.set(id, updated);
+          return updated;
+        },
+        listRuns: async () => [...runs.values()],
+        markRunningAsInterrupted: async () => [],
+        hasFreshRunningRuns: async () => false,
+      } satisfies Partial<ScheduleStorage>;
+      const scheduler = new Scheduler({ runner: harness.runner, storage: storage as ScheduleStorage, clock: { now: () => now } });
+      harness.runner.attachScheduler(scheduler);
 
-      const message = 'Scheduled model selection could not be applied (model: [redacted], source: [redacted]; reason: the context window change requires confirmation)';
-      await expect(runner.fire(schedule, ctx)).rejects.toMatchObject({ message });
-      expect(applyModel).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(route));
-      expect(logger.warn).toHaveBeenCalledExactlyOnceWith(`[runner] ${message}`, {
-        scheduleId: schedule.id, runId: ctx.runId,
+      await scheduler.tick();
+
+      const message = `Scheduled model selection could not be applied (model: ${labels?.model ?? '[redacted]'}, source: ${labels?.providerId ?? '[redacted]'}; reason: ${reason})`;
+      expect(observeFailure).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message }));
+      expect(observeFailure.mock.calls[0][0].cause).toBeUndefined();
+      const persisted = await scheduler.listRuns(schedule.id);
+      expect(persisted).toEqual([expect.objectContaining({ status: 'failed', errorMsg: message, scheduleId: schedule.id })]);
+      expect(applyRuntimeSelection).toHaveBeenCalledExactlyOnceWith(h.session.id, route.model, route.providerId,
+        expect.objectContaining({ effort: null, fastMode: false }),
+        expect.objectContaining({ source: 'user', applyingUserSelectionOnSend: true }));
+      expect(harness.logger.warn).toHaveBeenCalledExactlyOnceWith(`[runner] ${message}`, {
+        scheduleId: schedule.id, runId: persisted[0].id,
       });
       expect(h.send).not.toHaveBeenCalled();
     });
