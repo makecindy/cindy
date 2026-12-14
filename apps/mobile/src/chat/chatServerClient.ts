@@ -627,6 +627,11 @@ export function chatGroupView(
       }
     }
     for (const update of page.messageUpdates ?? []) if (update.deleted) poolById.set(update.id, update);
+    const isTopicMode = room.chat_mode === 'topic';
+    const isStandaloneTopicRoot = (message: ChatMessage) =>
+      !message.threadRootId && !message.deleted && message.origin !== 'system'
+      && !readBotGroupThreadShareCard(message)
+      && !message.content.some(block => block.type === 'card' && block.namespace === 'cindy.plan');
     const rootIds = new Set<string>();
     const repliesByRoot = new Map<string, ChatMessage[]>();
     for (const message of poolById.values()) {
@@ -637,7 +642,7 @@ export function chatGroupView(
           list.push(message);
           repliesByRoot.set(message.threadRootId, list);
         }
-      } else if ((!message.deleted || retainedRoot(message)) && (message.replyCount ?? 0) > 0) {
+      } else if ((!message.deleted || retainedRoot(message)) && ((message.replyCount ?? 0) > 0 || (isTopicMode && isStandaloneTopicRoot(message)))) {
         rootIds.add(message.id);
       }
     }
@@ -671,7 +676,7 @@ export function chatGroupView(
       const root = poolById.get(rootId);
       if (root?.deleted && !retainedRoot(root)) continue;
       const replies = (repliesByRoot.get(rootId) ?? []).sort(compareSeqDesc);
-      if (root && (root.replyCount ?? 0) === 0 && replies.length === 0) continue;
+      if (root && (root.replyCount ?? 0) === 0 && replies.length === 0 && !(isTopicMode && isStandaloneTopicRoot(root))) continue;
       const latest = replies[0];
       const participated = (root ? isSelfActivity(root) : false) || replies.some(isSelfActivity);
       const mentions = [
@@ -703,7 +708,7 @@ export function chatGroupView(
         ...(root && !root.deleted && root.origin !== 'system' ? [root] : []),
       ]);
       const rootCreatedAt = root ? Date.parse(root.createdAt) : undefined;
-      const rootPlainText = root && !root.deleted ? plainTextFor(root) : '';
+      const rootPlainText = root && !root.deleted ? (root.title?.trim() || plainTextFor(root)) : '';
       const rootFallback = root && !root.deleted && !rootPlainText ? describeBotGroupThreadRootFallback(root) : null;
       summaries.push({
         rootId,
@@ -2203,7 +2208,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
         const root = row.root;
         if (!root || (root.deleted && (options.chatMode !== 'topic' || row.replyCount <= 0))) continue;
         const rootCreatedAt = Date.parse(root.createdAt);
-        const rootPlainText = plainTextFor(root);
+        const rootPlainText = root.deleted ? '' : (root.title?.trim() || plainTextFor(root));
         const rootFallback = !root.deleted && !rootPlainText ? describeBotGroupThreadRootFallback(root) : null;
         const latest = row.latestReply;
         const mention = row.lastMention;

@@ -2,6 +2,7 @@
 
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 
 const mocks = vi.hoisted(() => ({
   listWorkersByLead: vi.fn(),
@@ -456,6 +457,28 @@ describe('useWorkers / worker projection store', () => {
     expect(mocks.listWorkersByLead).toHaveBeenCalledWith('dev-sticky', 'remote-sticky');
     expect(mocks.listWorkersByLeads).not.toHaveBeenCalled();
     expect(getWorkerProjectionSnapshot('remote-sticky').leadDeviceId).toBe('dev-sticky');
+  });
+
+  it('keeps a shared-task host lead unavailable without asking the host or this computer for its workers', async () => {
+    const { remoteProjectsStore } = await import('@/features/device-link/remoteProjectsStore');
+    const peer = sharedTaskHostPeer('shared-task', 'host-device');
+    remoteProjectsStore.setDeviceSessions(peer, 'Host', [leadSession('shared-lead')]);
+    mocks.isRemoteSessionSticky.mockReturnValue(true);
+
+    const hook = renderHook(() => useWorkers('shared-lead'));
+    let result: Awaited<ReturnType<typeof hook.result.current.refresh>> | undefined;
+    await act(async () => {
+      result = await hook.result.current.refresh();
+      callbacks.get('shared-lead')?.();
+      await revalidateActiveWorkersProjection('shared-lead');
+    });
+
+    expect(result).toMatchObject({ status: 'failed', workers: [] });
+    expect(getWorkerProjectionSnapshot('shared-lead')).toMatchObject({ workerStatus: 'failed', workers: [] });
+    expect(hook.result.current.workers).toEqual([]);
+    expect(mocks.listWorkersByLead).not.toHaveBeenCalled();
+    expect(mocks.listWorkersByLeads).not.toHaveBeenCalled();
+    remoteProjectsStore.setDeviceSessions(peer, 'Host', []);
   });
 
   it('keeps old attention when a changed lead refresh fails', async () => {

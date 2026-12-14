@@ -58,6 +58,7 @@ function applyPragmas(db: Database.Database): void {
   db.pragma('synchronous = NORMAL');
   db.pragma('temp_store = FILE');
   db.pragma('journal_size_limit = 67108864');
+  db.pragma('wal_autocheckpoint = 4000');
   db.pragma('mmap_size = 268435456');
   db.pragma('cache_size = -65536');
   db.pragma('busy_timeout = 5000');
