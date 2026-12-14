@@ -1,7 +1,9 @@
-import { useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Image, Pressable, ScrollView, StyleSheet, View, type GestureResponderEvent } from 'react-native';
+import { useContext, useRef, useState } from 'react';
+import { ActivityIndicator, Alert, I18nManager, Image, Platform, Pressable, ScrollView, StyleSheet, View, type GestureResponderEvent, type ViewStyle } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
+import { GeometryContext } from '@/platform/geometryContext';
+import { windowDivision } from '@/platform/windowGeometry';
 import { Ban, Check, Ellipsis, ImagePlus, Smartphone } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { MainWindowOptionButton } from '@/components/MobilePrimitives';
@@ -33,6 +35,17 @@ type GalleryTileId = typeof FOLLOW_APP_TILE | 'none' | SceneId;
 const appGallery: ('none' | SceneId)[] = ['none', ...Object.keys(wallpaperSources) as SceneId[]];
 const buddyGallery: GalleryTileId[] = [FOLLOW_APP_TILE, ...appGallery];
 
+function useWallpaperControlsStyle(): ViewStyle | undefined {
+  const geometry = useContext(GeometryContext);
+  const split = Platform.OS === 'android' && geometry ? windowDivision(geometry) : null;
+  if (split?.axis !== 'vertical') return;
+  const leftIsWider = split.first.width > split.second.width;
+  return {
+    width: leftIsWider ? split.first.width : split.second.width,
+    alignSelf: leftIsWider !== I18nManager.isRTL ? 'flex-start' : 'flex-end',
+  };
+}
+
 export function WallpaperSettings({
   companionKey = null,
   companionName,
@@ -44,6 +57,7 @@ export function WallpaperSettings({
   const { colors, mode } = useTheme();
   const router = useRouter();
   const row = useSettingsRowStyles();
+  const controlsStyle = useWallpaperControlsStyle();
   const isBuddyMode = Boolean(companionKey);
   useFocusedCompanionWallpaper(companionKey);
 
@@ -129,7 +143,7 @@ export function WallpaperSettings({
   return <SafeAreaView edges={simpleScrollScreenSafeAreaEdges()} style={[styles.screen, { backgroundColor: colors.surface }]}>
     <WallpaperBackdrop choice={previewChoice} />
     <SimpleStackHeader wallpaper={previewChoice} scrollEdge title={title} onBack={() => goBackGuarded(router, isBuddyMode ? '/' : '/settings')} />
-    <ScrollView {...simpleScrollInsetProps} contentContainerStyle={styles.content} testID="settings.wallpaper.screen">
+    <ScrollView {...simpleScrollInsetProps} style={controlsStyle} contentContainerStyle={styles.content} testID="settings.wallpaper.screen">
       <SettingsCardFill.Provider value={!wallpaperVisible ? undefined : wallpaperRaisedFill(colors.surfaceElevated, mode, previewChoice.appearance)}>
         <SettingsGroup footer={buddyFooter}>
           {custom ? (
