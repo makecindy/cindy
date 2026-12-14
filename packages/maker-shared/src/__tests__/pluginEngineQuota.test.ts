@@ -397,6 +397,18 @@ describe('pluginEngineQuota', () => {
     });
   });
 
+  it('keeps account-wide caps shared when empty model scopes fall back to group labels', () => {
+    const shared: PluginQuotaWindow = { label: 'Account · weekly', remainingPercent: 0, resetsAt: SEVEN_DAYS_LATER, windowMinutes: 10080 };
+    const gemini: PluginQuotaWindow = { label: 'Gemini models · 5h', remainingPercent: 90, resetsAt: FIVE_HOURS_LATER, windowMinutes: 300, models: [] };
+    const windows = [shared, gemini];
+    const matched = selectPluginWindowsForModel(windows, { id: 'gemini-4-neon' }, NOW, { strictModelMatch: true });
+    expect(matched.windows).toEqual([gemini, shared]);
+    expect(matched.groupName).toBe('Gemini models');
+    const unmatched = selectPluginWindowsForModel(windows, { id: 'claude-opus-4-7' }, NOW, { strictModelMatch: true });
+    expect(unmatched.windows).toEqual([shared]);
+    expect(unmatched.matchedModel).toBe(false);
+  });
+
   it('falls back to group-name matching when all plugin windows carry unresolved empty models[] arrays', () => {
     const unresolvedWindows: PluginQuotaWindow[] = [
       { label: 'Gemini models · weekly', remainingPercent: 82, resetsAt: SEVEN_DAYS_LATER, windowMinutes: 10080, models: [] },

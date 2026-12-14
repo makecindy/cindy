@@ -353,6 +353,10 @@ export function selectPluginWindowsForModel(
   const byGroup = new Map<string, PluginQuotaWindow[]>();
   const ungrouped: PluginQuotaWindow[] = [];
   for (const row of all) {
+    if (hasEmptyModelScopes && !Array.isArray(row.models)) {
+      ungrouped.push(row);
+      continue;
+    }
     const group = parsePluginQuotaWindowLabel(row.label).groupName;
     if (group) {
       const bucket = byGroup.get(group);

@@ -475,6 +475,28 @@ it('routes by the plugin window model IDs and applies shared windows to every mo
   expect(shared.trace.slice(0, 3).map(row => row.why)).toEqual(['limited', 'limited', 'limited']);
 });
 
+it('keeps resolved empty scopes excluded after the only nonempty model window expires', async () => {
+  const engine: PluginEngineView = {
+    key: 'agy:agy', providerId: 'acp-plugin:agy:agy', ghostId: 'agy', harnessId: 'agy', name: 'Antigravity',
+    availability: { state: 'available' }, models: [{ id: 'claude-opus-4-7', displayName: 'Claude Opus 4.7' }],
+    permissionModes: [], defaultPermissionMode: 'ask',
+  };
+  host.engines = [engine];
+  host.route = {
+    ...route, strategy: 'order',
+    candidates: [{ agentKind: 'acp', providerId: engine.providerId, model: 'claude-opus-4-7' }, route.candidates[0]!],
+  };
+  const now = Date.now();
+  const windows = [
+    { label: 'Gemini models · 5h', remainingPercent: 80, resetsAt: now - 1, windowMinutes: 300, models: ['gemini-4-neon'] },
+    { label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt: now + 86_400_000, windowMinutes: 10_080, models: [] },
+  ];
+  host.quotaSources = [pluginEngineSource(engine, { updatedAt: now, windows }, now)];
+  const resolved = await resolver.resolve({ selection: { type: 'route', id: route.id } });
+  expect(resolved).toMatchObject({ outcome: 'routed', route: { providerId: engine.providerId, model: 'claude-opus-4-7' } });
+  expect(resolved.trace[0]).toMatchObject({ state: 'picked' });
+});
+
 it('falls back to group labels when every ACP plugin window has an empty models array', async () => {
   const models = ['claude-opus-4-7', 'gemini-4-neon'];
   const engine: PluginEngineView = {

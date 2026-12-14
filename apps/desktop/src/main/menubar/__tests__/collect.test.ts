@@ -2019,6 +2019,19 @@ describe('plugin engine quota collection', () => {
     ...overrides,
   });
 
+  it.each([NOW - 1, NOW + 86_400_000])('excludes resolved empty scopes before removing expired plugin windows (reset=%s)', (resetsAt) => {
+    const windows = [
+      { label: 'Gemini models · 5h', remainingPercent: 80, resetsAt, windowMinutes: 300, models: ['gemini-4-neon'] },
+      { label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt: NOW + 86_400_000, windowMinutes: 10080, models: [] },
+      { label: 'Account · weekly', remainingPercent: 40, resetsAt: NOW + 86_400_000, windowMinutes: 10080 },
+    ];
+    const source = pluginEngineSource(engine(), { updatedAt: NOW, windows }, NOW);
+    expect(source.windows.map(window => window.label)).toEqual(resetsAt > NOW
+      ? ['Gemini models · 5h', 'Account · weekly']
+      : ['Account · weekly']);
+    expect(source.windows.at(-1)).toMatchObject({ usedPercent: 60 });
+  });
+
   it('collects local reporting plugin engines (windows and balance-only), drops expired windows, and marks running ACP tasks', async () => {
     const dsh = engine();
     const gemini = engine({ key: 'gem:cli', providerId: 'acp-plugin:gem:cli', ghostId: 'gem', harnessId: 'cli', name: 'Gemini CLI' });
