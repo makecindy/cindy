@@ -3269,6 +3269,29 @@ test('a queued row another controller is editing cannot be steered', async () =>
 
 const trustedHandoff = fields => ({ validateTarget: async () => ({ ok: true }), taskActionDeliveryGuard: async () => {}, ...fields });
 
+test('silent script dispatch hands the original archive policy to the last queued turn', { timeout: 30_000 }, async t => {
+  const archived = Promise.withResolvers();
+  const calls = [];
+  const h = createHarness({ onQuietSilentTurnArchive(id, policy) {
+    calls.push({ id, policy });
+    archived.resolve();
+  } });
+  t.after(() => h.queue.dispose());
+  const id = 'silent-script';
+  const policy = { startedAtMs: 100, priorArchivedAt: 50, createdForSilentDispatch: false };
+  const handoff = trustedHandoff({ silent: true, origin: { kind: 'scheduler', scheduleId: 'weekly', scheduleName: 'Weekly' } });
+  await enqueueUntilSent(h, id, { clientId: 'first', text: 'first' }, 1, { ...handoff, quietArchiveOnSilentComplete: policy });
+  await h.queue.enqueue(id, { clientId: 'second', text: 'second' }, handoff);
+  const second = Promise.withResolvers();
+  t.after(h.maker.onSent(sessionId => { if (sessionId === id) second.resolve(); }));
+  h.maker.getSession(id).emit({ type: 'done', data: {} });
+  await second.promise;
+  assert.deepEqual(calls, []);
+  h.maker.getSession(id).emit({ type: 'done', data: {} });
+  await archived.promise;
+  assert.deepEqual(calls, [{ id, policy }]);
+});
+
 for (const [kind, handoff] of [
   ['scheduler', trustedHandoff({ origin: { kind: 'scheduler', scheduleId: 'schedule', scheduleName: 'Fixture', runId: 'run' } })],
   ['plugin', trustedHandoff({ sourcePlugin: { pluginId: 'plugin', name: 'Plugin' } })],

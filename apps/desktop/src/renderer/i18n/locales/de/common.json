@@ -6782,9 +6782,9 @@
         "title": "Browserautomatisierung",
         "description": "Ein eigener Browser für Agents – getrennt von deinem alltäglichen Chrome",
         "toggleAria": "Browserautomatisierung umschalten",
-        "toggleHint": "Die Browser-Einstellung dieses Projekts gilt ab dem Start oder Neustart seiner Agent-Sitzungen.",
+        "toggleHint": "Die Browser-Einstellung dieses Projekts gilt für neue Agent-Sitzungen und wird automatisch mit unterstützten laufenden Sitzungen synchronisiert (beschäftigte Sitzungen übernehmen sie im Leerlauf oder in der nächsten Runde).",
         "userDefaultScopeHint": "Hier änderst du den Standard auf diesem Computer. Um die Einstellung eines Remote-Projekts zu ändern, öffne die Einstellungen auf dem Computer, auf dem das Projekt ausgeführt wird.",
-        "userDefaultToggleHint": "Wenn du den Browser-Standard änderst, wird der lokale Codex automatisch aktualisiert, sobald er nichts mehr ausführt. Deine Aufgaben und der Chatverlauf bleiben erhalten. Codex lädt alle Einstellungen für integrierte Werkzeuge neu. Projekteinstellungen haben Vorrang. Pi und andere Agents übernehmen den Browser-Standard beim nächsten Start oder Neustart.",
+        "userDefaultToggleHint": "Wenn du den Browser-Standard änderst, wird der lokale Codex automatisch aktualisiert, sobald er nichts mehr ausführt. Deine Aufgaben und der Chatverlauf bleiben erhalten. Codex lädt alle Einstellungen für integrierte Werkzeuge neu. Projekteinstellungen haben Vorrang. Pi und andere unterstützte Agents synchronisieren den Browser-Standard im Leerlauf oder in der nächsten Runde ebenfalls automatisch.",
         "noProjectHint": "Öffne die Einstellungen in einer Projektaufgabe, um die Browserautomatisierung für dieses Projekt umzuschalten.",
         "detected": "{{browser}} erkannt",
         "snapDetected": "Snap-Version von {{browser}} erkannt. Die Snap-Sandbox verhindert, dass der eigenständige Browser auf Cindys Profilverzeichnis zugreift; wechsle zum Seitenleisten-Browser oder installiere ein natives Paket (z. B. Google Chrome .deb).",
@@ -7075,7 +7075,7 @@
       "description": "Lege Standardwerte für Werkzeuge fest oder passe sie für ein Projekt an. Projekteinstellungen haben Vorrang.",
       "empty": "Keine Tools verfügbar.",
       "toggleAria": "Tool {{name}} umschalten",
-      "toggleHint": "Neue oder neu gestartete Agent-Sitzungen übernehmen diese Werkzeugeinstellungen.",
+      "toggleHint": "Neue Agent-Sitzungen und unterstützte laufende Sitzungen synchronisieren diese Werkzeugeinstellungen automatisch.",
       "loadFailed": "Tool-Liste konnte nicht geladen werden",
       "scopePicker": {
         "ariaLabel": "Geltungsbereich der Einstellungen für integrierte Tools wechseln",
@@ -7091,8 +7091,8 @@
         "productTooltip": "Von den Cindy-Produktstandards übernommen"
       },
       "toast": {
-        "enabled": "{{name}} aktiviert — gilt ab der nächsten Sitzung",
-        "disabled": "{{name}} deaktiviert — gilt ab der nächsten Sitzung",
+        "enabled": "{{name}} aktiviert — gilt automatisch für neue und unterstützte laufende Agent-Sitzungen",
+        "disabled": "{{name}} deaktiviert — gilt automatisch für neue und unterstützte laufende Agent-Sitzungen",
         "toggleFailed": "Tool konnte nicht umgeschaltet werden",
         "cannotModifyEssential": "{{name}} ist ein unverzichtbares Tool und kann nicht deaktiviert werden."
       },
@@ -11450,7 +11450,7 @@
       "dialog": {
         "createTitle": "MCP-Server hinzufügen",
         "editTitle": "MCP-Server bearbeiten",
-        "desc": "Nur Remote-MCP über http / sse. Neue Agent-Sitzungen können ihn nach dem Speichern aufrufen; laufende Agent-Sitzungen bleiben unverändert.",
+        "desc": "Nur Remote-MCP über http / sse. Nach dem Speichern nutzen neue Agent-Sitzungen ihn, und unterstützte laufende Sitzungen synchronisieren ihn automatisch im Leerlauf oder in der nächsten Runde.",
         "embeddedGuide": "Dein Assistent hat dieses Formular geöffnet, um MCP für die aktuelle Aufgabe einzurichten. Prüfe die vorausgefüllten Angaben anhand der Anleitung des Anbieters, ergänze fehlende Angaben und speichere die Konfiguration.",
         "teammateDesc": "Nur Remote-MCP über http / sse. Nach dem Speichern fügt dein Freund ihn seinen Werkzeugen hinzu und kann ihn ab der nächsten Nachricht in diesem Chat nutzen; eine neue Aufgabe ist nicht nötig."
       },
@@ -11484,7 +11484,7 @@
       },
       "deleteConfirm": {
         "title": "„{{name}}“ löschen?",
-        "message": "Neue Agent-Sitzungen laden diesen MCP nicht mehr.",
+        "message": "Nach dem Löschen laden neue Agent-Sitzungen diesen MCP nicht mehr, und unterstützte laufende Sitzungen synchronisieren die Entfernung im Leerlauf oder in der nächsten Runde.",
         "confirm": "Löschen"
       },
       "duplicates": {
@@ -24714,6 +24714,7 @@
       "set": "Ziel festgelegt — wird verfolgt",
       "cleared": "Ziel entfernt"
     },
+    "wakeByMessage": "Dieser Client kann das Ziel nicht direkt wecken. Sende eine Nachricht, um fortzufahren.",
     "wake": "Ziel wecken",
     "networkResumeNotice": "Netzwerk wiederhergestellt — Ziel wird fortgesetzt"
   },
@@ -27519,6 +27520,61 @@
     "packageReadyHint": "Cindy-Plugin- oder Theme-Paket, bereit zur Installation."
   },
   "modelGroups": {
+    "alignment": {
+      "entry_one": "Aufgaben mit möglichem Wechsel: {{count}} · Anzeigen",
+      "entry_other": "Aufgaben mit möglichem Wechsel: {{count}} · Anzeigen",
+      "title_one": "Aufgaben an neue Einstellungen anpassen ({{count}})",
+      "title_other": "Aufgaben an neue Einstellungen anpassen ({{count}})",
+      "applyDescription": "Nach dem Anwenden wechselt jede Aufgabe mit ihrer nächsten Nachricht die Quelle. Abgelaufene Caches und kürzere Gespräche haben Vorrang. Laufende Aufgaben bleiben unverändert.",
+      "plannedTarget": "Nach dem Anwenden → {{target}}",
+      "pendingEntry_one": "Wechsel ausstehend: {{count}} · Anzeigen",
+      "pendingEntry_other": "Wechsel ausstehend: {{count}} · Anzeigen",
+      "otherComputers_other": "Ohne {{count}} Aufgaben auf anderen Computern",
+      "otherComputers_one": "Ohne {{count}} Aufgabe auf einem anderen Computer",
+      "pendingTitle": "Ausstehende Quellenwechsel",
+      "pendingDescription_one": "{{count}} Wechsel ausstehend · Beim nächsten Senden",
+      "pendingDescription_other": "{{count}} Wechsel ausstehend · Beim nächsten Senden",
+      "error": "Angleichung nicht aktualisiert. Prüfe den aktuellen Vorschlag und versuche es erneut.",
+      "apply": "Angleichung anwenden",
+      "cancel": "Abbrechen",
+      "undo": "Angleichung rückgängig",
+      "close": "Schließen",
+      "moveList": "Zu verschiebende Aufgaben",
+      "pendingList": "Aufgaben mit ausstehendem Wechsel",
+      "waiting": "Wartet auf die nächste Nachricht",
+      "taskCount_one": "{{count}} Aufgabe",
+      "taskCount_other": "{{count}} Aufgaben",
+      "unchanged": "Unverändert: {{count}} ({{reasons}})",
+      "older_one": "Ältere Aufgaben bleiben unverändert: {{count}}.",
+      "older_other": "Ältere Aufgaben bleiben unverändert: {{count}}.",
+      "sourceUnknown": "Quelle nicht verfügbar",
+      "reason": {
+        "cache-expired": "Cache abgelaufen",
+        "shorter": "Kürzeres Gespräch",
+        "account-only": "Nur Kontowechsel",
+        "recently-aligned": "Kürzlich verschoben"
+      },
+      "stay": {
+        "context": "Zielfenster zu klein",
+        "unavailable": "Ziel nicht verfügbar",
+        "engine": "Andere Engine",
+        "running": "Läuft",
+        "at-target": "Schon bei der Zielquelle",
+        "pending": "Wechsel bereits geplant",
+        "unassigned": "Nicht zugewiesen",
+        "not-needed": "Kein Wechsel nötig"
+      },
+      "unchangedCount": {
+        "context": "{{count}}: Zielfenster zu klein",
+        "unavailable": "{{count}}: Ziel nicht verfügbar",
+        "engine": "{{count}}: Andere Engine",
+        "running": "{{count}}: Läuft",
+        "at-target": "{{count}}: Schon bei der Zielquelle",
+        "pending": "{{count}}: Wechsel bereits geplant",
+        "unassigned": "{{count}}: Nicht zugewiesen",
+        "not-needed": "{{count}}: Kein Wechsel nötig"
+      }
+    },
     "hideAccounts": "Kontodaten ausblenden",
     "hiddenAccountsHint": "Kontodaten sind ausgeblendet. Schalte die Option aus, um Routen zu bearbeiten.",
     "privateRoute": "Route {{index}}",
@@ -27837,6 +27893,7 @@
       "deviceLoading": "Einstellungen dieses Computers werden gelesen …"
     },
     "turnSwitch": {
+      "alignment": "Verteilung der Route angepasst, von {{from}} zu {{to}} gewechselt",
       "preflightUnavailable": "Aktuelle Quelle nicht verfügbar oder Kontingent erschöpft; vor dem Senden gewechselt",
       "sourceDisabled": "Du hast {{source}} im Smarten Routing ausgeschaltet; automatisch zu einer anderen Quelle gewechselt",
       "sourceDisabledCredits": "Du hast {{source}} im Smarten Routing ausgeschaltet; automatisch zu einer anderen Quelle gewechselt. Dabei werden Credits verwendet",

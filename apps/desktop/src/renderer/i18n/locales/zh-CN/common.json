@@ -6720,9 +6720,9 @@
         "title": "自动操作浏览器",
         "description": "一个 Agent 专用的独立浏览器，与你日常的 Chrome 互不影响",
         "toggleAria": "切换浏览器自动化",
-        "toggleHint": "此项目的浏览器设置在该项目的 Agent 会话启动或重启时生效。",
+        "toggleHint": "此项目的浏览器设置适用于新建 Agent 会话，并会自动同步到该项目支持热同步的运行中会话（正在回复的会话会在空闲或下一轮时生效）。",
         "userDefaultScopeHint": "这里修改的是本机默认值。要修改远程项目的设置，请到项目所在的电脑打开设置。",
-        "userDefaultToggleHint": "更改浏览器默认值后，Cindy 会在本地 Codex 空闲时自动刷新。原任务和对话记录会保留。Codex 会重新读取所有内置工具设置，并优先采用项目覆盖。Pi 等其他 Agent 在下次启动或重启时采用浏览器默认值。",
+        "userDefaultToggleHint": "更改浏览器默认值后，Cindy 会在本地 Codex 空闲时自动刷新。原任务和对话记录会保留。Codex 会重新读取所有内置工具设置，并优先采用项目覆盖。Pi 等其他支持的 Agent 也会在空闲或下一轮时自动同步浏览器默认值。",
         "noProjectHint": "从项目任务中打开「设置」可针对该项目开关浏览器自动化。",
         "detected": "已检测到 {{browser}}",
         "snapDetected": "检测到 Snap 版 {{browser}}。Snap 沙箱会限制独立浏览器读写 Cindy 专用配置目录；建议改用「侧边栏浏览器」，或安装原生版本（如 Google Chrome .deb 包）。",
@@ -7013,7 +7013,7 @@
       "description": "设置 Agent 会话默认值，或为指定项目添加覆盖。项目设置优先于用户默认值。",
       "empty": "暂无可用的工具。",
       "toggleAria": "切换 {{name}} 工具",
-      "toggleHint": "新建或重启的 Agent 会话会采用这里的工具设置。",
+      "toggleHint": "新建 Agent 会话与支持热同步的运行中会话会自动同步这里的工具设置。",
       "loadFailed": "加载工具列表失败",
       "scopePicker": {
         "ariaLabel": "切换内置工具设置的作用域",
@@ -7029,8 +7029,8 @@
         "productTooltip": "沿用 Cindy 产品默认值"
       },
       "toast": {
-        "enabled": "{{name}} 已启用，下次 Agent 会话生效",
-        "disabled": "{{name}} 已禁用，下次 Agent 会话生效",
+        "enabled": "{{name}} 已启用，新建及支持热同步的运行中 Agent 会话均会自动生效",
+        "disabled": "{{name}} 已禁用，新建及支持热同步的运行中 Agent 会话均会自动生效",
         "toggleFailed": "切换工具失败",
         "cannotModifyEssential": "{{name}} 是必需工具，不可关闭。"
       },
@@ -11387,7 +11387,7 @@
       "dialog": {
         "createTitle": "添加 MCP 服务器",
         "editTitle": "编辑 MCP 服务器",
-        "desc": "仅支持远程 http / sse 型 MCP。保存后新建或重启的 Agent 会话即可调用，正在运行的 Agent 会话不受影响。",
+        "desc": "仅支持远程 http / sse 型 MCP。保存后新建 Agent 会话即可使用，支持热同步的运行中会话会在空闲或下一轮时自动同步。",
         "embeddedGuide": "助手为当前任务打开了 MCP 配置表单。请按服务供应商的说明核对已填信息，补全缺项，再保存配置。",
         "teammateDesc": "仅支持远程 http / sse 型 MCP。保存后伙伴会把它加入自己的工具，在本对话的下一条消息起即可使用，无需新建任务。"
       },
@@ -11421,7 +11421,7 @@
       },
       "deleteConfirm": {
         "title": "删除「{{name}}」？",
-        "message": "删除后新建或重启的 Agent 会话将不再加载该 MCP。",
+        "message": "删除后，新建 Agent 会话将不再加载该 MCP，支持热同步的运行中会话会在空闲或下一轮时自动同步移除。",
         "confirm": "删除"
       },
       "duplicates": {
@@ -24574,6 +24574,7 @@
       "set": "目标已设置，开始自动推进",
       "cleared": "目标已清除"
     },
+    "wakeByMessage": "当前客户端暂不支持直接唤醒。发送一条消息即可继续。",
     "wake": "唤醒目标",
     "networkResumeNotice": "网络已恢复，继续推进目标"
   },
@@ -27363,6 +27364,54 @@
     "packageReadyHint": "Cindy 插件或主题包，可直接安装"
   },
   "modelGroups": {
+    "alignment": {
+      "entry_other": "{{count}} 个任务可按新设置调整 · 查看",
+      "title_other": "按新设置调整 {{count}} 个任务",
+      "applyDescription": "应用后，从各自的下一条消息起换来源。优先挪缓存已过期、对话短的；正在运行的不动。",
+      "plannedTarget": "应用后 → {{target}}",
+      "pendingEntry_other": "{{count}} 个任务待换 · 查看",
+      "otherComputers_other": "不含其他电脑上的 {{count}} 个任务",
+      "pendingTitle": "待换任务",
+      "pendingDescription_other": "还有 {{count}} 个任务待换 · 每个任务下一条消息时才换",
+      "error": "未能更新对齐。请核对最新方案后再试。",
+      "apply": "应用",
+      "cancel": "取消",
+      "undo": "撤销",
+      "close": "关闭",
+      "moveList": "要挪的任务",
+      "pendingList": "待换的任务",
+      "waiting": "等待下一条消息",
+      "taskCount_other": "{{count}} 个",
+      "unchanged": "不动的 {{count}} 个（{{reasons}}）",
+      "older_other": "更早的 {{count}} 个任务这次不调整。",
+      "sourceUnknown": "来源已不可用",
+      "reason": {
+        "cache-expired": "缓存已过期",
+        "shorter": "对话较短",
+        "account-only": "只换账号",
+        "recently-aligned": "最近已调整"
+      },
+      "stay": {
+        "context": "目标来源放不下",
+        "unavailable": "目标来源不可用",
+        "engine": "不能跨引擎挪",
+        "running": "正在运行",
+        "at-target": "已在目标来源",
+        "pending": "已有换源安排",
+        "unassigned": "待分配",
+        "not-needed": "这次不需要挪"
+      },
+      "unchangedCount": {
+        "context": "{{count}} 个目标来源放不下",
+        "unavailable": "{{count}} 个目标来源不可用",
+        "engine": "{{count}} 个不能跨引擎挪",
+        "running": "{{count}} 个正在运行",
+        "at-target": "{{count}} 个已在目标来源",
+        "pending": "{{count}} 个已有换源安排",
+        "unassigned": "{{count}} 个待分配",
+        "not-needed": "{{count}} 个不用挪"
+      }
+    },
     "hideAccounts": "隐藏账号信息",
     "hiddenAccountsHint": "账号信息已隐藏。关闭开关后可编辑路由。",
     "privateRoute": "路由 {{index}}",
@@ -27672,6 +27721,7 @@
       "deviceLoading": "正在读取那台电脑的设置…"
     },
     "turnSwitch": {
+      "alignment": "按路由比例调整，从 {{from}} 换到 {{to}}",
       "preflightUnavailable": "当前来源暂不可用或配额已满，发前自动切换",
       "sourceDisabled": "你在智能路由里关掉了 {{source}}，已自动换来源",
       "sourceDisabledCredits": "你在智能路由里关掉了 {{source}}，已自动换来源，这次用的是 credits",
