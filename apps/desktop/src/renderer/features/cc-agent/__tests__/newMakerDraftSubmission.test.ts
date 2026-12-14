@@ -303,6 +303,7 @@ function provider(id = providerId, efforts: PiReasoningEffort[] = []): ProviderV
 }
 
 async function submit(options: {
+  bindingConfirmed?: boolean;
   entry?: 'send' | 'goal';
   slashCatalog?: UnifiedCommand[];
   hostClientMode?: boolean;
@@ -613,8 +614,8 @@ async function submit(options: {
     routeTaskEffortRef: { current: options.routeTaskEffort ?? null },
     setRouteTaskEffort: vi.fn(),
     isBelowReserveUnavailable, isExcludedDraftFallback, modelGroupOwnerDevice, resolveDraftModelGroup: vi.fn(async () => options.resolveDraftModelGroupImpl ? options.resolveDraftModelGroupImpl() : (options.modelGroupRoute ?? null)), writeModelGroupRouteNote: noop,
-    bindModelGroupSession: vi.fn(), commitModelGroupDecision: vi.fn(), modelGroupLocationName: () => '', keptModelNameForGroupNote: () => '', i18n: { language: 'en' },
-    bindDeviceModelGroupSession: vi.fn(async () => undefined), commitDeviceModelGroupDecision: vi.fn(),
+    bindModelGroupSession: vi.fn(async () => options.bindingConfirmed ?? true), commitModelGroupDecision: vi.fn(), modelGroupLocationName: () => '', keptModelNameForGroupNote: () => '', i18n: { language: 'en' },
+    bindDeviceModelGroupSession: vi.fn(async () => options.bindingConfirmed ?? true), commitDeviceModelGroupDecision: vi.fn(),
     writeDeviceModelGroupRouteNote: vi.fn(), buildModelGroupRouteNote: vi.fn(() => ({ pluginName: 'g', outcome: 'routed', modelName: 'm', source: 'model-group' })),
     activePluginModel: options.pluginRoute ? { pluginId: 'router', pluginName: 'Router', id: 'auto', name: 'Auto' } : null,
     activePluginEngine: options.activePluginEngine ?? null,
@@ -2107,6 +2108,25 @@ describe('homepage submission to Main admission and first-message handoff', () =
     expect(result.errors).toEqual([]);
     expect(result.ipcCreate.mock.calls[0][0]).toMatchObject({ agentDeviceId: 'share:fixture', providerId });
   });
+  it.each(['send', 'goal'] as const)('reports an unconfirmed route without repeating or recording the %s', async entry => {
+    for (const deviceId of [undefined, 'host']) {
+      const result = await submit({
+        entry, deviceId, bindingConfirmed: false, providers: [provider(providerId, ['medium'])],
+        modelGroupRoute: {
+          outcome: 'routed', groupName: 'Fixture', modelName: modelId, sourceName: 'Local',
+          route: { agentKind: 'pi', model: modelId, providerId }, why: 'order', quota: null, trace: [], decisionId: 'decision',
+        },
+      });
+      expect(result.errors).toEqual([]);
+      expect(result.toastWarning).toHaveBeenCalledWith('modelGroups.picker.bindingUnconfirmed');
+      expect(result.environment.commitModelGroupDecision).not.toHaveBeenCalled();
+      expect(result.environment.commitDeviceModelGroupDecision).not.toHaveBeenCalled();
+      expect(result.environment.writeDeviceModelGroupRouteNote).not.toHaveBeenCalled();
+      if (!deviceId) expect(entry === 'send' ? result.sendMessage : result.setGoal).toHaveBeenCalledOnce();
+      else expect(result.invokeRemote.mock.calls.filter(([, channel]) => channel === 'maker:create-session')).toHaveLength(1);
+    }
+  });
+
   it('binds a local model group before dispatch and commits its decision after acceptance', async () => {
     const route = { agentKind: 'pi' as const, model: modelId, providerId };
     const result = await submit({ entry: 'send', modelGroupRoute: {
@@ -3022,7 +3042,8 @@ describe('homepage submission to Main admission and first-message handoff', () =
     expect(result.errors).toEqual([]);
     const env = result.environment;
     expect(env.resolveDraftModelGroup).toHaveBeenCalledWith({ type: 'route', id: 'r1' }, expect.objectContaining({ draftDeviceId: 'host' }));
-    expect(env.bindDeviceModelGroupSession).toHaveBeenCalledWith('host', expect.any(String), { type: 'route', id: 'r1' }, modelGroupRoute);
+    expect(env.bindDeviceModelGroupSession).toHaveBeenCalledWith('host', expect.any(String), { type: 'route', id: 'r1' }, modelGroupRoute.route);
+    expect(env.commitDeviceModelGroupDecision).toHaveBeenCalledExactlyOnceWith('host', modelGroupRoute);
     expect(env.writeDeviceModelGroupRouteNote).toHaveBeenCalledWith('host', expect.any(String), expect.objectContaining({ source: 'model-group' }));
     expect(env.bindModelGroupSession).not.toHaveBeenCalled();
     expect(env.commitModelGroupDecision).not.toHaveBeenCalled();
