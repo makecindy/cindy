@@ -196,6 +196,7 @@ function renderStream(
             messages={list}
             historyLoaded
             isSessionStreaming
+            isPlanTurnWorking={false}
             {...props}
           />
         </ConfirmDialogProvider>
