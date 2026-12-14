@@ -316,6 +316,73 @@ describe('listWorktreeCleanupCandidates & cleanupIdleWorktrees', () => {
     }
   }, 10_000);
 
+  it.each([
+    { overview: false, timeout: false },
+    { overview: false, timeout: true },
+    { overview: true, timeout: false },
+    { overview: true, timeout: true },
+  ])('releases stalled ordered scans (overview: $overview, timeout: $timeout)', async ({ overview, timeout }) => {
+    const { repo, managedRoot } = makeFixtureRepo();
+    const paths = Array.from({ length: 6 }, (_, i) => path.join(managedRoot, 'stalled-' + i));
+    paths.forEach(dir => fs.mkdirSync(dir));
+    const listing = [porcelainEntry(repo, 'main'), ...paths.map(dir => porcelainEntry(dir))].join('');
+    const releaseFirst = Promise.withResolvers<void>();
+    const readsStarted = Promise.withResolvers<void>();
+    const checked: string[] = [];
+    const estimateDiskBytes = vi.fn(async () => null);
+    const readProbeIndexIdentity = vi.fn(async (directory: string): Promise<string> => {
+      if (readProbeIndexIdentity.mock.calls.length === 4) readsStarted.resolve();
+      if (directory === paths[0]) await releaseFirst.promise;
+      return 'test-index';
+    });
+    const gitExec: NonNullable<IdleCleanupDeps['gitExec']> = async (args, cwd) => {
+      if (args[0] === 'status' && cwd) checked.push(cwd);
+      const stdout = args[0] === 'worktree' ? listing
+        : args.includes('--git-common-dir') ? path.join(repo, '.git') : '';
+      return { stdout, stderr: '' };
+    };
+    const probeQueue = new WorktreeProbeQueue(() => false);
+    const enqueue = vi.spyOn(probeQueue, 'enqueue');
+    const deps: IdleCleanupDeps = {
+      gitExec, probeScope: repo, probeQueue, primaryRepoResolved: true,
+      listKnownBaseRepos: async () => [repo], readActiveSessionPaths: async () => [],
+      listFailedRecyclePaths: async () => [], listKeptRecyclePaths: async () => [],
+      readDefaultRef: async () => 'refs/heads/main', estimateDiskBytes, readProbeIndexIdentity,
+    };
+    const view = new AbortController();
+    const options = { demand: view.signal, includeSizeTimestamp: true };
+    const scan = overview ? listWorktreeStorageOverview(deps, undefined, { ...options, requestedRepo: repo })
+      : listWorktreeCleanupCandidates(repo, deps, options);
+    const published = vi.fn();
+    const result = scan.then(value => { published(); return value; });
+    try {
+      await readsStarted.promise;
+      if (timeout) view.abort(new DOMException('View budget exhausted', 'TimeoutError'));
+      else view.abort();
+      await vi.waitFor(() => expect(published).toHaveBeenCalledOnce());
+      const response = await result;
+      if ('repos' in response) {
+        expect(response.unavailableCount).toBe(paths.length);
+        expect(response.repos[0]).toMatchObject({
+          candidateCount: paths.length, safePaths: [], nextCursor: expect.any(String),
+        });
+        expect(response.repos[0].retryLater).toBe(timeout ? true : undefined);
+      } else if (timeout) {
+        expect(response.items.map(item => [item.path, item.unchecked])).toEqual(paths.map(dir => [dir, true]));
+        expect(response).toMatchObject({ nextCursor: expect.any(String), retryLater: true });
+      } else {
+        expect(response.items).toEqual([]);
+      }
+      expect(enqueue).not.toHaveBeenCalled();
+      expect(checked).toEqual([]);
+      expect(estimateDiskBytes).not.toHaveBeenCalled();
+      expect(readProbeIndexIdentity).toHaveBeenCalledTimes(4);
+    } finally {
+      releaseFirst.resolve();
+      await result;
+    }
+  }, 5_000);
+
   it.each(['busy', 'full'] as const)('keeps deferred checkouts at the cursor when the queue is %s', async reason => {
     const { repo, managedRoot } = makeFixtureRepo();
     const paths = Array.from({ length: 27 }, (_, i) => path.join(managedRoot, 'deferred-' + i));
