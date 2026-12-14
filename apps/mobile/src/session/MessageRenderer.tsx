@@ -2114,7 +2114,7 @@ export function MessageRenderer({
   const stickyCheckTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const runStickyShareCheck = useCallback(async () => {
     const seq = ++stickyCheckSeqRef.current;
-    if (!shareSelectionActiveRef.current) {
+    if (!shareSelectionActiveRef.current || !historyActiveRef.current || !historyPositioningRef.current) {
       setStickyShareClientId(null);
       return;
     }
@@ -2166,12 +2166,19 @@ export function MessageRenderer({
   const scheduleStickyShareCheckRef = useRef(scheduleStickyShareCheck);
   scheduleStickyShareCheckRef.current = scheduleStickyShareCheck;
   useEffect(() => {
-    if (!shareSelectionActive) setStickyShareClientId(null);
-    else scheduleStickyShareCheck(true);
-  }, [shareSelectionActive, scheduleStickyShareCheck, topOverlayHeight]);
-  useEffect(() => () => {
-    if (stickyCheckTimerRef.current) clearTimeout(stickyCheckTimerRef.current);
-  }, []);
+    if (!shareSelectionActive || !historyActive || !historyPositioning) {
+      setStickyShareClientId(null);
+      return;
+    }
+    scheduleStickyShareCheck(true);
+    const unsubscribe = messageListVisibility.onViewportChange(scheduleStickyShareCheck);
+    return () => {
+      unsubscribe();
+      stickyCheckSeqRef.current += 1;
+      if (stickyCheckTimerRef.current) clearTimeout(stickyCheckTimerRef.current);
+      stickyCheckTimerRef.current = null;
+    };
+  }, [shareSelectionActive, historyActive, historyPositioning, messageListVisibility, scheduleStickyShareCheck, topOverlayHeight]);
   const scrollToBottom = useCallback((animated = true) => {
     entryBookmarkRef.current = null;
     focusedItemKeyRef.current = null;
@@ -2776,7 +2783,6 @@ export function MessageRenderer({
         }
       }
       attemptAutoLoadEarlier(metrics);
-      if (shareSelectionActiveRef.current) scheduleStickyShareCheck();
       return;
     }
     const wasNearBottom = nearBottomRef.current;
@@ -2862,7 +2868,6 @@ export function MessageRenderer({
     }
     acknowledgeCompanionReadRef.current();
     attemptAutoLoadEarlier(metrics);
-    if (shareSelectionActiveRef.current) scheduleStickyShareCheck();
     saveCurrentReadingPosition();
   }, [
     isUserControllingScroll,
@@ -2880,7 +2885,6 @@ export function MessageRenderer({
     attemptAutoLoadEarlier,
     bottomOverlayHeight,
     handoffHistoryPrependToUser,
-    scheduleStickyShareCheck,
     richContent,
     messageListVisibility,
     processViewport.scroll,
