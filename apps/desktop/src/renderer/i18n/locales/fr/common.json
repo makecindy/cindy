@@ -1,10 +1,13 @@
 {
   "profileHandover": {
-    "WRITER_RESTART_REQUIRED": "Quittez complètement l’ancienne version de Cindy. Si le transfert reste impossible, redémarrez l’ordinateur puis réessayez.",
+    "WRITER_RESTART_REQUIRED": "Le transfert a été enregistré. Redémarrez votre ordinateur une fois, puis lancez le service en arrière-plan de Cindy. Si vous avez déjà redémarré, envoyez le code ci-dessous au support.",
     "WRITER_UPGRADE_REQUIRED": "Mettez Cindy à jour, puis rouvrez-le pour utiliser ce profil.",
     "HOST_PROFILE_ADOPTED": "Ce profil utilise désormais le service d’arrière-plan de Cindy. Fermez l’ancienne application et ouvrez le client Cindy à jour.",
-    "WRITER_STILL_RUNNING": "Un autre processus Cindy utilise ce profil. Quittez-le complètement, puis réessayez.",
-    "HANDOVER_UNVERIFIED": "Cindy n’a pas pu vérifier le transfert. Fermez l’ancienne application et vérifiez l’emplacement du profil avant de réessayer."
+    "WRITER_STILL_RUNNING": "Une ancienne version ou une autre instance de Cindy utilise encore ce profil. Quittez-la complètement, y compris dans la zone de notification, puis réessayez.",
+    "HANDOVER_UNVERIFIED": "Cindy n’a pas pu vérifier le dossier du profil ou le service en arrière-plan. Conservez les fichiers, vérifiez leur emplacement et envoyez le code ci-dessous au support.",
+    "HOST_OFFLINE": "Le service en arrière-plan de Cindy est inaccessible. Lancez-le sur cet ordinateur, puis ouvrez Cindy.",
+    "HOST_BUSY": "Le service en arrière-plan de Cindy démarre ou est occupé. Réessayez dans un instant. Si le problème persiste, envoyez le code ci-dessous au support.",
+    "HANDOVER_PENDING": "Le transfert du profil est inachevé. Lancez la même version du service en arrière-plan de Cindy ou une version plus récente pour continuer. Ne revenez pas à une version antérieure et ne supprimez aucun fichier manuellement."
   },
   "antigravityVerification": {
     "title": "Validez votre compte Google",

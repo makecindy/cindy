@@ -27,6 +27,7 @@ import { shellInputRedirectionParserSource } from "../shared/shell-input-redirec
 import { PI_SUBAGENT_TOOL_NAME } from "@cindy/maker-shared/agent-task";
 import { CINDY_SUBAGENT_TOOL_NAME } from "./cindy-subagent-source.js";
 import { PI_NATIVE_SUBAGENT_CALL_ENTRY, piRetryActiveBranch } from "./session-tree.js";
+import { CONTROL_MARKER_KEY_FILENAME, createControlRequestMarker, isControlMarkerKey } from "./control-request-marker.js";
 
 const SHELL_INPUT_REDIRECTION_PARSER_SOURCE = shellInputRedirectionParserSource();
 const CREDENTIAL_WORD_BOUNDARY = '\u0001';
@@ -5134,6 +5135,24 @@ function registerCindyHostedTools(
   });
 }
 
+function createSubagentControlEchoFinalizer() {
+  const runDir = process.env[SUBAGENT_RUN_DIR_ENV];
+  if (!runDir) return undefined;
+  let key: string | undefined;
+  const marker = ${createControlRequestMarker.toString()}({
+    key: () => {
+      if (!key) {
+        try {
+          key = ${isControlMarkerKey.toString()}(readFileSync(path.join(runDir, ${JSON.stringify(CONTROL_MARKER_KEY_FILENAME)}), 'utf8').trim());
+        } catch (_) {}
+      }
+      return key;
+    },
+    sign: (secret: string, requestId: string) => createHmac('sha256', secret).update(requestId).digest('hex').slice(0, 16),
+  });
+  return (message: any) => marker.finalizeEchoMessage(message);
+}
+
 export default async function cindyBridge(piApi: any) {
   const localHostToolsOnly = process.env.CINDY_LOCAL_HOST_TOOLS_ONLY === '1';
   // 受邀者：只放行 Cindy 扩展注册的工具(本扩展经下面的 pi 注册的，加上子代理扩展的工具)。
@@ -5320,6 +5339,13 @@ export default async function cindyBridge(piApi: any) {
   let syncMcpGateway: ((payload: { token?: string; servers?: McpServerRef[] }, env?: Record<string, string>) => Promise<{ failedServers: string[] }>) | null = null;
   const mcpGateway = new CindyMcpGateway();
   const cacheRecovery = installCindyCacheRecovery(pi);
+  const finalizeSubagentControlEcho = createSubagentControlEchoFinalizer();
+  if (finalizeSubagentControlEcho) {
+    pi.on('message_end', (event: any) => {
+      const echoMessage = finalizeSubagentControlEcho(event && event.message);
+      return echoMessage ? { message: echoMessage } : undefined;
+    });
+  }
   const nativeProviderAdapters = await registerCindyNativeProviderAdapters(pi, cacheRecovery);
   // bash 隔离 home 经 resolveBashPackageHome 解析(首次加载读删 + 防篡改 stash,
   // 扩展重载(#3070)经双重验证取回,而不是拿到 undefined 让 bash 永久 fail-closed)。

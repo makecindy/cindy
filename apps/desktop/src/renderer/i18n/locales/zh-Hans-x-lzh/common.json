@@ -1,10 +1,13 @@
 {
   "profileHandover": {
-    "WRITER_RESTART_REQUIRED": "请彻底退出旧版 Cindy。若仍不能交接，请重启电脑后再试。",
+    "WRITER_RESTART_REQUIRED": "交接已记。请重启电脑一次，再启 Cindy 后台服务。若已重启，勿再重启，请以下码告客服。",
     "WRITER_UPGRADE_REQUIRED": "请更新 Cindy，再重开此配置。",
     "HOST_PROFILE_ADOPTED": "此配置已转由 Cindy 后台服务承载。请关闭旧版桌面，开启新版 Cindy 客户端。",
-    "WRITER_STILL_RUNNING": "另有 Cindy 进程正占用此配置。请彻底退出后再试。",
-    "HANDOVER_UNVERIFIED": "无法核实交接。请关闭旧版 Cindy，核对配置所在目录后再试。"
+    "WRITER_STILL_RUNNING": "旧版或他处 Cindy 尚用此配置。请尽退之，再试。",
+    "HANDOVER_UNVERIFIED": "配置所在或后台服务身份未明。请留原件，核其所在，以下码告客服。",
+    "HOST_OFFLINE": "未接 Cindy 后台服务。请先启本机后台服务，再开 Cindy。",
+    "HOST_BUSY": "Cindy 后台服务初启或正忙。请稍候再试，若仍未应，以下码告客服。",
+    "HANDOVER_PENDING": "配置交接未竟。请启同版或新版 Cindy 后台服务以续之。勿退旧版，勿自行删档。"
   },
   "antigravityVerification": {
     "title": "验 Google 账户",

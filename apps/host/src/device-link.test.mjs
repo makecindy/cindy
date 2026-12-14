@@ -23,7 +23,7 @@ import { BOT_SETTINGS_ACTION_ID, BOT_SETTINGS_PROTOCOL_VERSION } from '../../des
 import { CLOUD_IM_SETTINGS_CHANNEL } from '../../desktop/src/shared/cloudImSettings.ts';
 import { DeviceLinkClient, DeviceLinkError, PROTOCOL_VERSION, FILE_PEER_CHANNEL, REMOTE_AGENT_CHANNEL, REMOTE_DESKTOP_CHANNEL,
   CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1, CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
-  DL_HISTORY_MESSAGES_CHANNEL, DL_SESSION_HANDOFF_CHANNEL, ORCA_REMOTE_WORKER_MODELS_CHANNEL, PROVIDER_GROUP_CHANGED_CHANNEL,
+  DL_HISTORY_MESSAGES_CHANNEL, DL_HISTORY_QUERY_CHANNEL, DL_SESSION_HANDOFF_CHANNEL, ORCA_REMOTE_WORKER_MODELS_CHANNEL, PROVIDER_GROUP_CHANGED_CHANNEL,
   CONTROLLER_CAPABILITY_EXACT_MESSAGE_NOT_FOUND_V1, SESSION_DELETE_STATUS_CHANNEL,
   ORCA_REMOTE_WORKER_CAPS_CHANNEL, MACHINE_STATUS_CHANNEL, parseMachineStatus,
   RECENT_WORKDIRS_CHANGED_CHANNEL,
@@ -354,7 +354,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   const relay = await startClassicDeviceLinkRelay({
     dropFrame: (...args) => cutOutboxFrame(...args),
     notifyDisconnect: socket => socket === outboxDisconnectSocket,
-    devices: ['host', 'legacy-host', 'ios', 'android', 'desktop', 'receipt-source', 'receipt-desktop', 'schedule-controller', 'observer'],
+    devices: ['host', 'legacy-host', 'ios', 'android', 'desktop', 'receipt-source', 'receipt-desktop', 'schedule-controller', 'observer', 'history-peer'],
     onHello: (id, payload) => { if (id === 'host') hostHello = payload; },
     duplicateInvoke: () => { if (!duplicateNext) return false; duplicateNext = false; return true; },
   });
@@ -679,7 +679,13 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       broadcastRecentWorkdirsChanged: cannotRun,
     },
   });
+  let afterHistoryRead;
   const hostOptions = { profileDir: profile, worktree: worktreeLifecycle, version: 'test', getWsUrl: () => url,
+    async withInputAttempt(run) {
+      const result = await run();
+      if (result?.sessions && afterHistoryRead) await afterHistoryRead();
+      return result;
+    },
     inboxCompletion: {
       waitForError: async () => {},
       patch(id, patch, assertCommit, onWriteDispatched) {
@@ -911,6 +917,49 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     }
   });
   for (const id of ['ios', 'android', 'desktop']) clients.push(await connect(id));
+  await t.test('history query uses an accepted same-account controller and the local database', async () => {
+    const query = (client, args) => client.invoke('host', {
+      channel: DL_HISTORY_QUERY_CHANNEL, args: [{ tool: 'list_sessions', args }],
+    });
+    for (const client of [clients[0], clients[2]]) {
+      const reply = await query(client, {});
+      assert.equal(reply.ok, true, JSON.stringify(reply));
+      assert.equal(reply.result.ok, true, JSON.stringify(reply.result));
+      assert.deepEqual(reply.result.sessions.map(row => row.id), ['task']);
+    }
+    assert.equal((await query(clients[2], { device: 'android' })).ok, false);
+    const before = getCurrentDbClientSnapshot();
+    afterHistoryRead = () => setCurrentDbClient(db, 'test-headless-owner');
+    try {
+      const changed = await query(clients[2], {});
+      assert.notEqual(getCurrentDbClientSnapshot(), before);
+      assert.equal(changed.ok, false);
+      assert.doesNotMatch(JSON.stringify(changed), /Shared task/);
+    } finally { afterHistoryRead = undefined; }
+  });
+  await t.test('closing and reopening a peer link cannot deliver its previous history read', async () => {
+    const client = await connect('history-peer');
+    const pause = Promise.withResolvers();
+    const read = Promise.withResolvers();
+    const request = { channel: DL_HISTORY_QUERY_CHANNEL, args: [{ tool: 'list_sessions', args: {} }] };
+    try {
+      afterHistoryRead = () => { read.resolve(); return pause.promise; };
+      const old = client.invoke('host', request, 3000).then(reply => reply.ok, () => false);
+      await Promise.race([read.promise, old.then(() => { throw Error('no device history read'); })]);
+      client.closeLink('host', 'user');
+      await waitFor(() => oauthCancelled.includes('history-peer'));
+      await client.openLink('host', { controllerName: 'history-peer', protocolVersion: PROTOCOL_VERSION, appVersion: 'test' });
+      afterHistoryRead = undefined;
+      pause.resolve();
+      assert.equal(await old, false);
+      assert.equal((await client.invoke('host', request)).ok, true);
+    } finally {
+      afterHistoryRead = undefined;
+      pause.resolve();
+      client.closeLink('host', 'user');
+      client.stop();
+    }
+  });
   const controlCapability = await clients[2].invoke('host', {
     channel: DL_SESSION_HANDOFF_CHANNEL, args: [{ action: 'task-action-capability' }],
   });
@@ -3226,6 +3275,9 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     assert.equal(count(next), 1);
   });
   await host.revoke('ios');
+  const revokedHistory = await clients[0].invoke('host', { channel: DL_HISTORY_QUERY_CHANNEL,
+    args: [{ tool: 'list_sessions', args: {} }] });
+  assert.equal(revokedHistory.ok, false);
   const groupReadsBeforeRevocation = groupReads.length;
   const revokedGroup = await clients[0].invoke('host', { channel: REMOTE_RESOURCE_GET_CHANNEL,
     args: [{ client: { protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION, primitives: [BOT_GROUP_CHAT_PRIMITIVE] },
@@ -3460,6 +3512,10 @@ test('Host device-link refuses provider-share guests and the platform features i
       assert.equal(reply.ok, false, request.channel);
       assert.match(reply.error.message, /^\[PERMISSION_DENIED\]/, request.channel);
     }
+    const history = await guest.invoke(taskHostKey, { channel: DL_HISTORY_QUERY_CHANNEL,
+      args: [{ tool: 'list_sessions', args: {} }] });
+    assert.equal(history.ok, false);
+    assert.match(history.error.message, /PERMISSION_DENIED/);
     const deleted = await guest.invoke(taskHostKey, { channel: SESSION_DELETE_STATUS_CHANNEL, args: ['task'] });
     assert.equal(deleted.ok, false);
     assert.match(deleted.error.message, /^\[PERMISSION_DENIED\]/);
