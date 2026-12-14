@@ -49,16 +49,9 @@ export const ORDINARY_PLUGIN_ENGINE_TASK_SQL = ordinaryTaskSql('acp');
 
 const policy = resolveIdleResidentReclaimPolicy();
 const memory = createHostMemorySampler(undefined, {
-  now: Date.now, sampleIntervalMs: policy.memorySampleIntervalMs, maxAgeMs: policy.memorySampleMaxAgeMs,
+  now: Date.now, sampleIntervalMs: policy.memorySampleIntervalMs, maxAgeMs: policy.memorySampleMaxAgeMs, timeoutMs: 2_000,
 });
 let pressured = false;
-
-function underMemoryPressure(): boolean {
-  const sample = memory.sample(Date.now());
-  if (!sample) return false;
-  pressured = evaluateMemoryPressure(sample, pressured, policy).active;
-  return pressured;
-}
 
 export function createOrdinaryIdleReleaseTaskCheck(
   getDbClient: () => Pick<DbClient, 'queryOne'>,
@@ -81,8 +74,9 @@ export function createIdleReleaseRuntimeClose(
 
 export function createClaudeIdleReleaseWatcher(deps: ClaudeIdleReleaseDeps) {
   const agentKind = deps.agentKind ?? 'claude-code';
+  const automatic = agentKind !== 'claude-code';
   const label = agentKind === 'codex' ? 'Codex' : agentKind === 'acp' ? 'Plugin engine' : 'Claude';
-  const tracked = new Map<IdleClaudeSession, { since: number; generation: number; closeFailed: boolean; unsubscribe: () => void }>();
+  const tracked = new Map<IdleClaudeSession, { since: number; generation: number; sdkSessionId: string; closeFailed: boolean; unsubscribe: () => void }>();
   let timer: ReturnType<typeof setInterval> | undefined;
   let epoch = 0;
   let scanning = false;
@@ -98,7 +92,7 @@ export function createClaudeIdleReleaseWatcher(deps: ClaudeIdleReleaseDeps) {
   const activity = (session: IdleClaudeSession) => {
     const state = tracked.get(session);
     const status = session.getStatus();
-    if (!state || state.generation !== session.getTurnGeneration()
+    if (!state || state.generation !== session.getTurnGeneration() || (automatic && state.sdkSessionId !== session.sdkSessionId)
       || (status !== 'active' && !(state.closeFailed && status === 'error'))
       || !session.sdkSessionId || session.sdkSessionId === '<pending>' || session.isTurnRunning() || session.listBackgroundTasks().length > 0
       || session.countPendingWakeContinuations() > 0 || session.canResumeAfterClose?.() === false
@@ -121,8 +115,21 @@ export function createClaudeIdleReleaseWatcher(deps: ClaudeIdleReleaseDeps) {
       const sessions = deps.listSessions().filter(s => s.agentKind === agentKind && !s.remoteHostId && !s.agentDeviceId);
       const live = new Set(sessions);
       for (const session of tracked.keys()) if (!live.has(session)) forget(session);
-      const automatic = agentKind !== 'claude-code';
-      const pressure = automatic && sessions.length > 0 && (deps.memoryPressure ?? underMemoryPressure)();
+      const checkPressure = automatic && sessions.length > 0;
+      let pressure = checkPressure && (deps.memoryPressure?.() ?? false);
+      const useSampler = checkPressure && !deps.memoryPressure;
+      let sample = useSampler ? memory.sample(Date.now()) : null;
+      if (useSampler && memory.refreshing && sessions.some(session => {
+        const state = tracked.get(session);
+        return state && deps.now() - state.since < minutes * 60_000;
+      })) {
+        sample = await memory.waitForPending();
+        if (scanEpoch !== epoch) return;
+      }
+      if (sample) {
+        pressured = evaluateMemoryPressure(sample, pressured, policy).active;
+        pressure = pressured;
+      }
       const idleLimit = drainingToTarget ? policy.targetIdleResident : policy.maxIdleResident;
       const idle = new Set<IdleClaudeSession>();
       if (automatic && sessions.length > idleLimit) {
@@ -143,7 +150,7 @@ export function createClaudeIdleReleaseWatcher(deps: ClaudeIdleReleaseDeps) {
         if (scanEpoch !== epoch) return;
         let state = tracked.get(session);
         if (!state) {
-          state = { since: deps.now(), generation: session.getTurnGeneration(), closeFailed: false, unsubscribe: () => {} };
+          state = { since: deps.now(), generation: session.getTurnGeneration(), sdkSessionId: session.sdkSessionId, closeFailed: false, unsubscribe: () => {} };
           const observed = state;
           state.unsubscribe = session.onEvent(event => {
             if (event.type !== 'account_usage') observed.since = deps.now();
@@ -163,6 +170,7 @@ export function createClaudeIdleReleaseWatcher(deps: ClaudeIdleReleaseDeps) {
           if (status === 'busy') {
             postpone();
             state.generation = session.getTurnGeneration();
+            state.sdkSessionId = session.sdkSessionId;
             return;
           }
           const idleMs = deps.now() - state.since;
@@ -170,6 +178,7 @@ export function createClaudeIdleReleaseWatcher(deps: ClaudeIdleReleaseDeps) {
           const timeout = status === 'pending' ? resolveAsyncQuestionIdleReleaseMinutes(base) : base;
           if (idleMs >= timeout * 60_000) return 'timeout';
           if (status === 'pending' || !budget) return;
+          if (pressure && sample && !memory.isCurrent(sample)) return;
           if (pressure ? idleMs >= policy.memoryPressureMinIdleMs : idle.has(session) && idle.size > policy.targetIdleResident) return 'early';
         };
         try {

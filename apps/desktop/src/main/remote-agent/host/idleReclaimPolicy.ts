@@ -301,11 +301,11 @@ function isPromiseLike<T>(value: T | Promise<T>): value is Promise<T> {
 
 export function createHostMemorySampler(
   reader: HostMemoryReader = readDefaultHostMemory,
-  options: { now: () => number; sampleIntervalMs: number; maxAgeMs: number },
+  options: { now: () => number; sampleIntervalMs: number; maxAgeMs: number; timeoutMs?: number },
 ) {
   let disposed = false;
   let asyncMode = false;
-  let inFlight = false;
+  let inFlight: Promise<HostMemorySnapshot | null> | undefined;
   let generation = 0;
   let lastAttemptAt = -Infinity;
   let cached: { sample: HostMemorySnapshot; at: number } | null = null;
@@ -321,17 +321,27 @@ export function createHostMemorySampler(
 
   const trackAsync = (pending: Promise<HostMemorySnapshot | null>, at: number): void => {
     const sampleGeneration = generation;
-    inFlight = true;
     lastAttemptAt = at;
-    void pending
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const { timeoutMs } = options;
+    const result = timeoutMs === undefined ? pending : Promise.race([
+      pending,
+      new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), timeoutMs); }),
+    ]);
+    inFlight = result
       .then((raw) => {
-        if (disposed || sampleGeneration !== generation) return;
+        if (disposed || sampleGeneration !== generation) return null;
         const normalized = normalizeMemorySnapshot(raw);
-        if (normalized) cached = { sample: normalized, at: options.now() };
+        if (!normalized) return null;
+        const completedAt = options.now();
+        if (timeoutMs !== undefined && completedAt - at >= timeoutMs) return null;
+        cached = { sample: normalized, at: completedAt };
+        return normalized;
       })
-      .catch(() => undefined)
+      .catch(() => null)
       .finally(() => {
-        if (sampleGeneration === generation) inFlight = false;
+        if (timer !== undefined) clearTimeout(timer);
+        if (sampleGeneration === generation) inFlight = undefined;
       });
   };
 
@@ -343,7 +353,7 @@ export function createHostMemorySampler(
           try {
             trackAsync(Promise.resolve(reader()), at);
           } catch {
-            inFlight = false;
+            inFlight = undefined;
           }
         }
         return readCached(at);
@@ -361,16 +371,24 @@ export function createHostMemorySampler(
       }
       return normalizeMemorySnapshot(result);
     },
+    get refreshing() { return inFlight !== undefined; },
+    isCurrent(sample: HostMemorySnapshot): boolean {
+      return !disposed && (!asyncMode || readCached(options.now()) === sample);
+    },
+    async waitForPending(): Promise<HostMemorySnapshot | null> {
+      const sample = await inFlight;
+      return sample && readCached(options.now()) === sample ? sample : null;
+    },
     invalidate(): void {
       generation += 1;
-      inFlight = false;
+      inFlight = undefined;
       cached = null;
       lastAttemptAt = -Infinity;
     },
     dispose(): void {
       disposed = true;
       generation += 1;
-      inFlight = false;
+      inFlight = undefined;
       cached = null;
     },
   };
