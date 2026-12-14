@@ -4619,8 +4619,8 @@ export function ChatInput({
 
   useEffect(() => {
     if (!slashOpen) return;
-    reloadSlashCommands();
-  }, [slashOpen, reloadSlashCommands]);
+    reloadSlashCommands(deviceLinkDeviceId ? { forceReload: true } : undefined);
+  }, [deviceLinkDeviceId, slashOpen, reloadSlashCommands]);
   useEffect(() => {
     if (!slashOpen) {
       piRuntimeRetryRef.current = 0;
