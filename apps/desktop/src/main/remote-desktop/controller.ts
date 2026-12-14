@@ -514,6 +514,9 @@ export class RemoteDesktopController {
     }
     if (this.stopping) return this.stopping;
     const active = this.active;
+    if (active && reason === 'takeover') {
+      this.userStopped.set(active.peer, active.lease);
+    }
     if (active && !active.diagnostics.stopReason) {
       active.diagnostics.stopReason = reason;
       const at = this.now();

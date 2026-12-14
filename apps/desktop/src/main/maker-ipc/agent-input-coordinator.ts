@@ -2,6 +2,7 @@ import { cancelSessionUsageWait, editQueueText, finalizeQueueContent, hasQueuedC
 import { bindRemoteRunResume, type RemoteRunResumePin } from '../remote-agent/controller/readRecovery';
 import { isSteerDeliveryUncertainError } from './steerDeliveryCore.js';
 import { compactDispatchReceipt, compactDispatchException, isSessionRunningError } from './compactDispatchReceiptCore.js';
+import type { UserReplayTarget } from './agentHandoff.js';
 import type { SharedLiveQuotaRejection } from '../remote-agent/controller/proxyHandle.js';
 import { handOffSendToSessionLock } from './sendToSessionLock.js';
 import type { CapturedLiveQuotaRecovery } from './makerSendTransaction.js';
@@ -108,11 +109,15 @@ import {
 } from './interruptedTurnAutoResume.js';
 import type { SuppressedTurnErrorOwner } from './autoResumeBookkeeping.js';
 import {
+  accountReplayTarget,
   canRecoverDirectSessionOrigin,
+  isAutomaticInputReplay,
   isIndependentSchedulerOrigin,
+  replayIdentity,
   restoreTrustedDesktopQueuedOrigin,
   revokeTrustedDesktopQueuedOrigin,
   TRUSTED_DESKTOP_PI_COMMAND_SNAPSHOT,
+  visibleReplayClientId,
 } from './queuedInputOrigin.js';
 import type {
   DesktopSessionDispatchFailure,
@@ -356,6 +361,7 @@ export interface AgentInputSendOpts {
     expectedInputGeneration?: number;
     autoResume?: boolean;
     automaticReplaySourceClientId?: string;
+    handoffRetryClientId?: string;
     autoResumeInfo?: AutoResumeInfo;
     recoveryCheckpoint?: RecoveryCheckpoint;
     origin?: AgentInputQueuedMessage['origin'];
@@ -1317,6 +1323,8 @@ export class AgentInputCoordinator {
   }
 
   private readonly states = new Map<string, SessionInputState>();
+  private readonly closedSessionLru = new Set<string>();
+  private static readonly MAX_CLOSED_SESSION_STATES = 256;
   private readonly queueHeadWaits = new WeakMap<NonNullable<AgentInputRecovery>, string | null>();
   private readonly tailFailureEpochs = new WeakMap<SessionInputState, number>();
   private readonly emittedTailRecoveries = new WeakMap<SessionInputState, string>();
@@ -1580,8 +1588,28 @@ export class AgentInputCoordinator {
         || (state.networkRecoveryWait?.recovery === recovery && state.networkRecoveryWait.expiresAt !== null));
   }
 
+  accountSelectionReplay(sessionId: string, sendingClientId?: string): UserReplayTarget | undefined {
+    const state = this.states.get(sessionId);
+    if (sendingClientId === undefined) {
+      const recovery = state?.recovery;
+      if (state && recovery?.kind === 'queue-head') {
+        const head = state.pendingQueue[0];
+        if (!head?.replayOf || head.clientId !== recovery.clientId) return;
+        return accountReplayTarget(this.selectDrainBatch(state, head), 'sending');
+      }
+      if (recovery?.kind !== 'active-turn') return;
+      const head = recovery.item;
+      const followers = this.persistedBatchFollowers.get(head)?.followers ?? [];
+      return accountReplayTarget([head, ...followers], 'recovery');
+    }
+    const active = state?.activeTurn;
+    const head = active?.item;
+    if (!head || head.clientId !== sendingClientId) return;
+    return accountReplayTarget(active?.batchItems ?? [head], 'sending');
+  }
+
   getProjection(sessionId: string): AgentInputProjection {
-    return this.toProjection(sessionId, this.getState(sessionId));
+    return this.toProjection(sessionId, this.states.get(sessionId) ?? createInitialInputState());
   }
 
   refreshProjection(sessionId: string): void {
@@ -1589,7 +1617,8 @@ export class AgentInputCoordinator {
   }
 
   private emitProjection(sessionId: string, projection = this.getProjection(sessionId)): void {
-    this.emittedTailRecoveries.set(this.getState(sessionId), tailRecoveryKey(projection.tailRecovery));
+    const state = this.states.get(sessionId);
+    if (state) this.emittedTailRecoveries.set(state, tailRecoveryKey(projection.tailRecovery));
     this.deps.emitProjection(projection);
   }
 
@@ -1706,11 +1735,11 @@ export class AgentInputCoordinator {
   }
 
   isGenerationCurrent(sessionId: string, generation: number): boolean {
-    return this.getState(sessionId).generation === generation;
+    return (this.states.get(sessionId)?.generation ?? 0) === generation;
   }
 
   getClearBoundaryMs(sessionId: string): number | null {
-    return this.getState(sessionId).clearBoundaryMs;
+    return this.states.get(sessionId)?.clearBoundaryMs ?? null;
   }
 
   observeClearBoundary(sessionId: string, clearedAt: unknown): void {
@@ -3966,6 +3995,7 @@ export class AgentInputCoordinator {
           clientId,
           text: continueText,
           originalSyntheticTrigger: 'continue',
+          replayOf: undefined,
           persistedContent: continueText,
           autoResume: automatic ? true : undefined,
           recoveryCheckpoint,
@@ -4135,8 +4165,7 @@ export class AgentInputCoordinator {
           clientId,
           autoResume: automatic ? true : undefined,
           autoResumeInfo: automatic ? (automaticResumeInfo ?? undefined) : undefined,
-          retrySourceClientId: recovery.item.retrySourceClientId ?? recovery.item.supersedesUserClientId ?? recovery.item.clientId,
-          supersedesUserClientId: automatic ? undefined : recovery.item.clientId,
+          ...replayIdentity(recovery.item, automatic),
           chatMessage: {
             ...(retryItem ?? recovery.item).chatMessage,
             clientId,
@@ -4153,8 +4182,7 @@ export class AgentInputCoordinator {
             clientId: followerClientId,
             autoResume: automatic ? true : undefined,
             autoResumeInfo: automatic ? (automaticResumeInfo ?? undefined) : undefined,
-            retrySourceClientId: member.retrySourceClientId ?? member.supersedesUserClientId ?? member.clientId,
-            supersedesUserClientId: automatic ? undefined : member.clientId,
+            ...replayIdentity(member, automatic),
             chatMessage: { ...source.chatMessage, clientId: followerClientId, createdAt: new Date().toISOString() },
           })];
         });
@@ -4593,6 +4621,7 @@ export class AgentInputCoordinator {
         this.ownerManualCompanionFailoverItems.add(replacement);
       }
       replacement.retrySourceClientId = current.retrySourceClientId;
+      replacement.replayOf = current.replayOf;
     }
     return replacement;
   }
@@ -4987,7 +5016,7 @@ export class AgentInputCoordinator {
     sessionId: string,
     meta?: { sessionTurnGeneration?: number; sessionInstanceId?: string },
   ): boolean {
-    return isMatchingFencedStaleTerminal(this.getState(sessionId).fencedStaleTerminal, meta);
+    return isMatchingFencedStaleTerminal(this.states.get(sessionId)?.fencedStaleTerminal ?? null, meta);
   }
 
   noteSuppressedTerminalError(
@@ -5579,6 +5608,77 @@ export class AgentInputCoordinator {
       this.scheduleDrain(sessionId, 'session-closed-preserved-auto-resume');
     } else if (opts?.wakeQueuedInput && state.pendingQueue.length > 0) {
       this.scheduleDrain(sessionId, 'session-closed-unexpected');
+    } else {
+      this.noteClosedSessionForEviction(sessionId, state);
+    }
+  }
+
+  private canEvictClosedSessionState(sessionId: string, state: SessionInputState): boolean {
+    return (
+      !this.queueRestorePromises.has(sessionId) &&
+      !this.pendingAutoResumeRecoveries.has(sessionId) &&
+      !this.sharedReconnectClaims.has(sessionId) &&
+      !this.steerAbortControllers.has(sessionId) &&
+      !this.steerRequestLineages.has(sessionId) &&
+      !this.inputBoundaryAbortControllers.has(sessionId) &&
+      state.pendingQueue.length === 0 &&
+      state.unsentInputs.size === 0 &&
+      state.pendingCompacts.length === 0 &&
+      state.directSteeringItems.length === 0 &&
+      state.acceptedSteersByUuid.size === 0 &&
+      state.pendingEdits.size === 0 &&
+      state.queueEditLocks.length === 0 &&
+      state.queueInteractionLocks.length === 0 &&
+      state.interactionLocksPreservedOnStop.length === 0 &&
+      state.activeTurn === null &&
+      state.recovery === null &&
+      state.error === null &&
+      state.stickyError === null &&
+      state.detachedSteerPersistenceError === null &&
+      state.toolLoop === null &&
+      state.outputLimit === null &&
+      state.autoResumePending === null &&
+      state.autoResumeAttemptToken === null &&
+      state.usageLimitWait === null &&
+      state.networkRecoveryWait === null &&
+      state.providerGroupSwitchHold === null &&
+      state.remoteStartupLease === null &&
+      state.credentialSwitchWait === null &&
+      !state.queuePaused &&
+      !state.queuePausedByRestore &&
+      !state.executionPausedByOwner &&
+      state.executionPauseWriteHolders === 0 &&
+      state.orcaReportsStopped !== true &&
+      state.uncertainDeliveryClientId === null &&
+      !state.drainScheduled &&
+      !state.pendingExternalTerminalDone &&
+      !state.queueAbortPending &&
+      state.abortBoundaryToken === null &&
+      state.abortReconcileRetryTimer === null &&
+      state.sessionRunningRetryTimer === null &&
+      state.credentialSwitchRetryTimer === null &&
+      state.pendingExternalTerminalDoneTimer === null
+    );
+  }
+
+  private noteClosedSessionForEviction(sessionId: string, state: SessionInputState): void {
+    state.retractedSteerUuids.clear();
+    if (!this.canEvictClosedSessionState(sessionId, state)) {
+      this.closedSessionLru.delete(sessionId);
+      return;
+    }
+    this.closedSessionLru.delete(sessionId);
+    this.closedSessionLru.add(sessionId);
+    while (this.closedSessionLru.size > AgentInputCoordinator.MAX_CLOSED_SESSION_STATES) {
+      const candidateId = this.closedSessionLru.values().next().value;
+      if (candidateId === undefined) break;
+      this.closedSessionLru.delete(candidateId);
+      const candidateState = this.states.get(candidateId);
+      if (!candidateState || !this.canEvictClosedSessionState(candidateId, candidateState)) continue;
+      this.states.delete(candidateId);
+      this.restoredQueueSessions.delete(candidateId);
+      this.restoreAttempted.delete(candidateId);
+      this.lastQueueSnapshotJson.delete(candidateId);
     }
   }
 
@@ -5635,6 +5735,7 @@ export class AgentInputCoordinator {
   }
 
   private getState(sessionId: string): SessionInputState {
+    this.closedSessionLru.delete(sessionId);
     let state = this.states.get(sessionId);
     if (!state) {
       state = createInitialInputState();
@@ -6280,8 +6381,7 @@ export class AgentInputCoordinator {
     const draft: AgentInputQueuedMessage = {
       ...member,
       clientId,
-      retrySourceClientId: member.retrySourceClientId ?? member.supersedesUserClientId ?? member.clientId,
-      supersedesUserClientId: member.clientId,
+      ...replayIdentity(member, false),
       chatMessage: { ...member.chatMessage, clientId, createdAt: new Date().toISOString() },
     };
     const copy = confirmedPersisted ? acceptTaskActionRecoveryCopy(member, draft) : draft;
@@ -6734,8 +6834,8 @@ export class AgentInputCoordinator {
           expectedClearBoundaryMs: active.clearBoundaryMs,
           expectedInputGeneration: active.generation,
           ...(item.autoResume ? { autoResume: true } : {}),
-          ...(item.autoResume && item.retrySourceClientId && item.originalSyntheticTrigger !== 'continue'
-            ? { automaticReplaySourceClientId: item.retrySourceClientId } : {}),
+          ...(item.replayOf ? { handoffRetryClientId: item.replayOf.clientId } : {}),
+          ...(isAutomaticInputReplay(item) ? { automaticReplaySourceClientId: visibleReplayClientId(item) } : {}),
           ...(item.autoResumeInfo ? { autoResumeInfo: item.autoResumeInfo } : {}),
           ...(item.recoveryCheckpoint ? { recoveryCheckpoint: item.recoveryCheckpoint } : {}),
           ...(item.origin ? { origin: item.origin } : {}),
@@ -6953,6 +7053,7 @@ export class AgentInputCoordinator {
         return;
       }
       for (const item of items) {
+        if (item.replayOf) delete item.replayOf.pendingDispatch;
         this.failedQueueHeads.delete(item);
         this.orcaBatchDispatch.delete(item);
         this.safetyRefusalRetryMeta.delete(item);
