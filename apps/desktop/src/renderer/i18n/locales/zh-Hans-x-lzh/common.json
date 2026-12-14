@@ -21468,6 +21468,46 @@
       "imagePreview": {
         "loadFailed": "图不能载",
         "viewLarge": "览大图"
+      },
+      "changes": {
+        "title": "改动",
+        "toggle": "览改动",
+        "toggleWithCount_other": "览改动（{{count}} 卷有改动）",
+        "exit": "退出改动",
+        "filterPlaceholder": "筛改动",
+        "filterEmpty": "无所匹配",
+        "groupChanges": "改动",
+        "groupStaged": "已暂存",
+        "status": {
+          "modified": "已改",
+          "added": "新增",
+          "deleted": "已删",
+          "untracked": "未录",
+          "renamed": "易名",
+          "copied": "已录",
+          "typechange": "类型已变",
+          "unmerged": "有争",
+          "unknown": "已更"
+        },
+        "emptyTitle": "一字未动",
+        "emptyDesc": "此目录无未提交之改动。",
+        "loading": "方读改动…",
+        "errorTitle": "读取未成",
+        "refreshError": "重整未成，今所示者乃前次之列。",
+        "selectFile": "择一改动之卷以观异同",
+        "diffLoading": "方读差异…",
+        "diffError": "读差异未成：{{message}}",
+        "diffGone": "此卷已无改动",
+        "sideOriginal": "改前",
+        "sideModified": "改后",
+        "viewModeAria": "差异之式",
+        "viewMode": {
+          "split": "并列",
+          "unified": "合观"
+        },
+        "wordWrap": "自动换行",
+        "openFile": "启卷",
+        "closeTab": "闭改动之视"
       }
     },
     "search": {

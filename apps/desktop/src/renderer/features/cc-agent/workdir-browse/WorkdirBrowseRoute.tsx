@@ -47,11 +47,24 @@ import { resolveDocModeFilesSession } from './lib/docModeSwitchProjects';
 import { useChatRailResize } from './hooks/useChatRailResize';
 import { useChatRailCollapsed } from './hooks/useChatRailCollapsed';
 import { FileBodyView, type FileBodyHandle } from './FileBodyView';
+import { useReviewFileDiff } from '@/features/right-sidebar/plugins/review/useReviewGitState';
+import { ChangeDiffView } from './changes/ChangeDiffView';
+import { DiffTools } from './changes/DiffTools';
+import { changeStatusLetter, changeStatusTone } from './changes/changeRows';
+import { resolveChangeOpenRelPath } from './changes/changeOpenPath';
+import { exitChangesView, isChangesView, readChangeSelection } from './changes/changesParams';
+import {
+  setChangesDiffViewMode,
+  setChangesWordWrap,
+  useChangesViewPrefs,
+} from './changes/changesViewPrefs';
+import { useChangeStatusLabel } from './changes/useChangeStatusLabel';
 import { useConfirmSwitchAwayIfDirty } from './hooks/useConfirmSwitchAwayIfDirty';
 import { FileTabsBar } from './FileTabsBar';
 import { SessionTabsBar } from './SessionTabsBar';
 import { addTab as storeAddTab } from './lib/openTabsStore';
 import { saveSelectedFile } from './lib/selectedFileStore';
+import { basename } from './lib/fileMeta';
 import {
   buildNormalFileSelectionParams,
   clearConsumedSearchJumpParams,
@@ -134,7 +147,20 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
   }, [sessionsHook.sessions, browsableWorkdir, currentSession]);
 
   const selectedPath = searchParams.get('file');
-  const { content, setLocal: setLocalContent } = useFileContent(browsableWorkdir, selectedPath, remoteHostId, deviceId);
+  const changesActive = isChangesView(searchParams);
+  const changeSelection = changesActive ? readChangeSelection(searchParams) : null;
+  const { content, setLocal: setLocalContent } = useFileContent(browsableWorkdir, changesActive ? null : selectedPath, remoteHostId, deviceId);
+  const changeDiffState = useReviewFileDiff(
+    sessionId ?? null,
+    changeSelection,
+    0,
+    deviceId,
+    browsableWorkdir,
+    changesActive,
+  );
+  const changeDiff = changesActive ? (changeDiffState.data?.diff ?? null) : null;
+  const changesPrefs = useChangesViewPrefs();
+  const changeStatusLabel = useChangeStatusLabel();
   const rail = useChatRailResize();
   const railCollapse = useChatRailCollapsed();
   const activeSessionIsOrcaLead = Boolean(currentSession && isOrcaLeadSession(currentSession));
@@ -360,6 +386,10 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
     saveSelectedFile(browsableWorkdir, null);
   }, [setSearchParams, browsableWorkdir]);
 
+  const handleExitChanges = useCallback(() => {
+    setSearchParams((prev) => exitChangesView(prev), { replace: true });
+  }, [setSearchParams]);
+
   const handleSearchJumpConsumed = useCallback(() => {
     setSearchParams(
       (prev) => clearConsumedSearchJumpParams(prev),
@@ -379,6 +409,24 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
     return <div className="h-full w-full" />;
   }
 
+  const changesTitle = t('ccAgent.workdirBrowse.changes.title');
+  const pinnedTab = changesActive
+    ? {
+        label: changeDiff ? basename(changeDiff.path) : changesTitle,
+        tooltip: changeDiff
+          ? changeDiff.oldPath
+            ? `${changeDiff.oldPath} → ${changeDiff.path}`
+            : changeDiff.path
+          : changesTitle,
+        statusLetter: changeDiff ? changeStatusLetter(changeDiff.status) : null,
+        statusLabel: changeDiff ? changeStatusLabel(changeDiff.status) : null,
+        statusTone: changeDiff ? changeStatusTone(changeDiff.status) : ('neutral' as const),
+      }
+    : null;
+  const changeOpenRelPath = changeDiff
+    ? resolveChangeOpenRelPath(browsableWorkdir, changeDiffState.data?.scope.repoRoot ?? null, changeDiff)
+    : null;
+
   return (
     <div
       ref={rootRef}
@@ -392,33 +440,57 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
         <div className="flex h-full w-full flex-col">
           <FileTabsBar
             workdir={browsableWorkdir}
-            activePath={selectedPath}
+            activePath={changesActive ? null : selectedPath}
             onActivate={handleActivate}
             onActivateAfterClose={handleActivateAfterClose}
             onClear={handleClear}
             onBeforeClose={handleBeforeCloseFile}
             isChatRailCollapsed={railCollapse.collapsed}
             onToggleChatRail={railCollapse.toggle}
+            pinnedTab={pinnedTab}
+            onClosePinnedTab={handleExitChanges}
+            pinnedTrailing={
+              changesActive && changeDiff ? (
+                <DiffTools
+                  viewMode={changesPrefs.viewMode}
+                  wordWrap={changesPrefs.wordWrap}
+                  onViewModeChange={setChangesDiffViewMode}
+                  onWordWrapChange={setChangesWordWrap}
+                  onOpenFile={changeOpenRelPath ? () => handleActivateAfterClose(changeOpenRelPath) : null}
+                />
+              ) : null
+            }
           />
           <div className="min-h-0 flex-1">
-            <FileBodyView
-              ref={fileBodyRef}
-              workdir={browsableWorkdir}
-              remoteHostId={remoteHostId}
-              deviceId={deviceId}
-              sessionId={sessionId}
-              relPath={selectedPath}
-              content={content}
-              onSaved={setLocalContent}
-              jumpQuery={searchParams.get('search') || null}
-              jumpLine={(() => {
-                const v = searchParams.get('line');
-                if (!v) return null;
-                const n = Number.parseInt(v, 10);
-                return Number.isFinite(n) && n > 0 ? n : null;
-              })()}
-              onSearchJumpConsumed={handleSearchJumpConsumed}
-            />
+            {changesActive ? (
+              <ChangeDiffView
+                sessionId={sessionId ?? ''}
+                deviceId={deviceId}
+                workdir={browsableWorkdir}
+                selection={changeSelection}
+                state={changeDiffState}
+                onOpenFile={handleActivateAfterClose}
+              />
+            ) : (
+              <FileBodyView
+                ref={fileBodyRef}
+                workdir={browsableWorkdir}
+                remoteHostId={remoteHostId}
+                deviceId={deviceId}
+                sessionId={sessionId}
+                relPath={selectedPath}
+                content={content}
+                onSaved={setLocalContent}
+                jumpQuery={searchParams.get('search') || null}
+                jumpLine={(() => {
+                  const v = searchParams.get('line');
+                  if (!v) return null;
+                  const n = Number.parseInt(v, 10);
+                  return Number.isFinite(n) && n > 0 ? n : null;
+                })()}
+                onSearchJumpConsumed={handleSearchJumpConsumed}
+              />
+            )}
           </div>
           <InteractionPromptSlot className="empty:hidden py-3" />
         </div>

@@ -21468,6 +21468,46 @@
       "imagePreview": {
         "loadFailed": "圖不能載",
         "viewLarge": "覽大圖"
+      },
+      "changes": {
+        "title": "改動",
+        "toggle": "檢視改動",
+        "toggleWithCount_other": "檢視改動（{{count}} 個檔案有改動）",
+        "exit": "退出改動",
+        "filterPlaceholder": "篩選改動",
+        "filterEmpty": "沒有符合的改動",
+        "groupChanges": "改動",
+        "groupStaged": "已暫存",
+        "status": {
+          "modified": "已修改",
+          "added": "已新增",
+          "deleted": "已刪除",
+          "untracked": "未追蹤",
+          "renamed": "重新命名",
+          "copied": "複製",
+          "typechange": "類型變更",
+          "unmerged": "有衝突",
+          "unknown": "已變更"
+        },
+        "emptyTitle": "暫無改動",
+        "emptyDesc": "當前資料夾沒有未提交的改動。",
+        "loading": "正在讀取改動…",
+        "errorTitle": "讀取改動失敗",
+        "refreshError": "重新整理失敗，當前顯示的是上次的清單。",
+        "selectFile": "選擇一個改動的檔案以檢視差異",
+        "diffLoading": "正在讀取差異…",
+        "diffError": "讀取差異失敗：{{message}}",
+        "diffGone": "此檔案已沒有改動",
+        "sideOriginal": "修改前",
+        "sideModified": "修改後",
+        "viewModeAria": "差異版面",
+        "viewMode": {
+          "split": "分欄",
+          "unified": "統一"
+        },
+        "wordWrap": "自動換行",
+        "openFile": "開啟檔案",
+        "closeTab": "關閉改動檢視"
       }
     },
     "search": {

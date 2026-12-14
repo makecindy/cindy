@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronsLeft, ChevronsRight, Clipboard, X } from 'lucide-react';
+import { ChevronsLeft, ChevronsRight, Clipboard, FileDiff, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
@@ -35,6 +35,16 @@ function clampMenuPosition(x: number, y: number): { x: number; y: number } {
   };
 }
 
+export type PinnedTabStatusTone = 'modified' | 'added' | 'deleted' | 'neutral';
+
+export interface PinnedTab {
+  label: string;
+  tooltip: string;
+  statusLetter: string | null;
+  statusLabel: string | null;
+  statusTone?: PinnedTabStatusTone;
+}
+
 export interface FileTabsBarProps {
   workdir: string;
   activePath: string | null;
@@ -44,7 +54,17 @@ export interface FileTabsBarProps {
   onBeforeClose?: (relPath: string) => Promise<boolean>;
   isChatRailCollapsed?: boolean;
   onToggleChatRail?: () => void;
+  pinnedTab?: PinnedTab | null;
+  onClosePinnedTab?: () => void;
+  pinnedTrailing?: ReactNode;
 }
+
+const PINNED_TAB_STATUS_CLASS: Record<PinnedTabStatusTone, string> = {
+  modified: 'text-[var(--warning-fg)]',
+  added: 'text-[var(--diff-add-fg)]',
+  deleted: 'text-[var(--diff-del-fg)]',
+  neutral: 'text-[var(--text-secondary)]',
+};
 
 interface DropIndicator {
   insertAt: number;
@@ -70,6 +90,9 @@ export function FileTabsBar({
   onBeforeClose,
   isChatRailCollapsed,
   onToggleChatRail,
+  pinnedTab = null,
+  onClosePinnedTab,
+  pinnedTrailing = null,
 }: FileTabsBarProps) {
   const { t } = useTranslation();
   const { tabs, closeTabs, reorderTabs } = useOpenTabs(workdir);
@@ -128,7 +151,7 @@ export function FileTabsBar({
     }
   }, [activePath]);
 
-  if (tabs.length === 0 && !onToggleChatRail) {
+  if (tabs.length === 0 && !onToggleChatRail && !pinnedTab) {
     return null;
   }
 
@@ -288,6 +311,52 @@ export function FileTabsBar({
       )}
       style={WINDOW_DRAG_STYLE}
     >
+      {pinnedTab && (
+        <Tip text={pinnedTab.tooltip} mono side="bottom" delay={400}>
+          <div
+            style={WINDOW_NO_DRAG_STYLE}
+            className={cn(
+              'relative flex h-9 shrink-0 items-center gap-1.5 pl-3 pr-1.5',
+              'border-r border-[var(--cmd-palette-border)]',
+              'cursor-default text-12 font-medium select-none',
+              'bg-[var(--chat-input-chip-bg)] text-foreground',
+            )}
+          >
+            <FileDiff
+              size={14}
+              strokeWidth={1.75}
+              className={cn('shrink-0', PINNED_TAB_STATUS_CLASS[pinnedTab.statusTone ?? 'neutral'])}
+            />
+            <span className="max-w-[180px] truncate">{pinnedTab.label}</span>
+            {pinnedTab.statusLetter !== null && (
+              <span
+                className={cn(
+                  'font-mono text-11',
+                  PINNED_TAB_STATUS_CLASS[pinnedTab.statusTone ?? 'neutral'],
+                )}
+              >
+                {pinnedTab.statusLabel !== null && <span className="sr-only">{pinnedTab.statusLabel}</span>}
+                <span aria-hidden={pinnedTab.statusLabel !== null ? true : undefined}>{pinnedTab.statusLetter}</span>
+              </span>
+            )}
+            {onClosePinnedTab && (
+              <button
+                type="button"
+                onClick={onClosePinnedTab}
+                aria-label={t('ccAgent.workdirBrowse.changes.closeTab')}
+                className={cn(
+                  'ml-1 inline-flex size-4 shrink-0 items-center justify-center rounded-full',
+                  'text-[var(--cmd-palette-item-meta)]',
+                  'hover:bg-[var(--cmd-palette-border)] hover:text-foreground',
+                  'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--focus-ring)]',
+                )}
+              >
+                <X size={12} strokeWidth={2} />
+              </button>
+            )}
+          </div>
+        </Tip>
+      )}
       <div
         ref={scrollRef}
         className={cn(
@@ -371,6 +440,15 @@ export function FileTabsBar({
         );
       })}
       </div>
+
+      {pinnedTrailing && (
+        <div
+          className="flex shrink-0 items-center gap-0.5 border-l border-[var(--cmd-palette-border)] px-1.5"
+          style={WINDOW_NO_DRAG_STYLE}
+        >
+          {pinnedTrailing}
+        </div>
+      )}
 
       {onToggleChatRail && (
         <div className="flex shrink-0 items-center border-l border-[var(--cmd-palette-border)] px-1.5" style={WINDOW_NO_DRAG_STYLE}>

@@ -21861,7 +21861,49 @@
         "loadFailed": "Impossible de charger l'image",
         "viewLarge": "Afficher en taille réelle"
       },
-      "activeSessionCount_many": "{{count}} tâches actives"
+      "activeSessionCount_many": "{{count}} tâches actives",
+      "changes": {
+        "title": "Modifications",
+        "toggle": "Voir les modifications",
+        "toggleWithCount_one": "Voir les modifications ({{count}} fichier modifié)",
+        "toggleWithCount_many": "Voir les modifications ({{count}} fichiers modifiés)",
+        "toggleWithCount_other": "Voir les modifications ({{count}} fichiers modifiés)",
+        "exit": "Quitter les modifications",
+        "filterPlaceholder": "Filtrer les modifications",
+        "filterEmpty": "Aucune modification correspondante",
+        "groupChanges": "Modifications",
+        "groupStaged": "Indexés",
+        "status": {
+          "modified": "Modifié",
+          "added": "Ajouté",
+          "deleted": "Supprimé",
+          "untracked": "Non suivi",
+          "renamed": "Renommé",
+          "copied": "Copié",
+          "typechange": "Type modifié",
+          "unmerged": "Conflit",
+          "unknown": "Modifié"
+        },
+        "emptyTitle": "Aucune modification",
+        "emptyDesc": "Ce dossier n’a aucune modification non validée.",
+        "loading": "Lecture des modifications…",
+        "errorTitle": "Impossible de lire les modifications",
+        "refreshError": "Échec de l’actualisation. La liste précédente est affichée.",
+        "selectFile": "Sélectionnez un fichier modifié pour voir ses différences",
+        "diffLoading": "Lecture des différences…",
+        "diffError": "Impossible de lire les différences : {{message}}",
+        "diffGone": "Ce fichier n’a plus de modifications",
+        "sideOriginal": "Avant",
+        "sideModified": "Après",
+        "viewModeAria": "Disposition du diff",
+        "viewMode": {
+          "split": "Côte à côte",
+          "unified": "Unifié"
+        },
+        "wordWrap": "Retour à la ligne",
+        "openFile": "Ouvrir le fichier",
+        "closeTab": "Fermer la vue des modifications"
+      }
     },
     "search": {
       "open": "Rechercher",

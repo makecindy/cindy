@@ -343,6 +343,7 @@ export function PlainUnifiedDiff({
   viewMode = 'unified',
   wordWrap = false,
   wordDiff = true,
+  fill = false,
   loadImagePreview,
   onImagePreviewLoad,
   onOpenFile,
@@ -353,6 +354,7 @@ export function PlainUnifiedDiff({
   viewMode?: DiffViewMode;
   wordWrap?: boolean;
   wordDiff?: boolean;
+  fill?: boolean;
   loadImagePreview?: (diff: FileDiff) => Promise<import('@/lib/gitReview.types').ReviewImagePreviewData>;
   onImagePreviewLoad?: () => void;
   onOpenFile?: (diff: FileDiff) => void;
@@ -377,6 +379,13 @@ export function PlainUnifiedDiff({
     [rows, useHorizontalMinWidth, viewMode],
   );
   const noNewlineLabel = t('rightSidebar.review.noNewlineAtEof');
+  const clipsHorizontally = wordWrap || viewMode === 'split';
+  const scrollClass = fill
+    ? clipsHorizontally ? 'overflow-y-auto overflow-x-hidden' : 'overflow-auto'
+    : clipsHorizontally ? 'overflow-x-hidden' : 'overflow-x-auto';
+  const frameClass = fill
+    ? 'h-full max-w-full'
+    : 'max-w-full rounded-lg border border-[var(--border-default)] bg-[var(--surface-elevated)]';
   const virtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement: () => parentRef.current,
@@ -432,10 +441,7 @@ export function PlainUnifiedDiff({
       <div
         ref={parentRef}
         data-virtualized-diff="true"
-        className={cn(
-          'max-h-[70vh] max-w-full min-w-0 select-text rounded-lg border border-[var(--border-default)] bg-[var(--surface-elevated)]',
-          wordWrap || viewMode === 'split' ? 'overflow-y-auto overflow-x-hidden' : 'overflow-auto',
-        )}
+        className={cn(frameClass, !fill && 'max-h-[70vh]', 'min-w-0 select-text', scrollClass)}
       >
         <div
           className={cn('relative min-w-full', CHAT_CODE_CLASS)}
@@ -463,10 +469,7 @@ export function PlainUnifiedDiff({
   return (
     <div
       ref={parentRef}
-      className={cn(
-        'max-w-full min-w-0 select-text rounded-lg border border-[var(--border-default)] bg-[var(--surface-elevated)]',
-        wordWrap || viewMode === 'split' ? 'overflow-x-hidden' : 'overflow-x-auto',
-      )}
+      className={cn(frameClass, 'min-w-0 select-text', scrollClass)}
     >
       <div
         className={cn('min-w-full', CHAT_CODE_CLASS, useHorizontalMinWidth && 'w-max')}

@@ -21468,6 +21468,46 @@
       "imagePreview": {
         "loadFailed": "画像を読み込めません",
         "viewLarge": "拡大表示"
+      },
+      "changes": {
+        "title": "変更",
+        "toggle": "変更を表示",
+        "toggleWithCount_other": "変更を表示（{{count}} 個のファイルに変更あり）",
+        "exit": "変更表示を終了",
+        "filterPlaceholder": "変更を絞り込み",
+        "filterEmpty": "一致する変更はありません",
+        "groupChanges": "変更",
+        "groupStaged": "ステージ済み",
+        "status": {
+          "modified": "変更済み",
+          "added": "新規追加",
+          "deleted": "削除",
+          "untracked": "未追跡",
+          "renamed": "リネーム",
+          "copied": "コピー",
+          "typechange": "種類変更",
+          "unmerged": "競合あり",
+          "unknown": "変更あり"
+        },
+        "emptyTitle": "変更はありません",
+        "emptyDesc": "このフォルダーにはコミットされていない変更はありません。",
+        "loading": "変更を読み込み中…",
+        "errorTitle": "変更の読み込みに失敗しました",
+        "refreshError": "更新に失敗しました。前回の一覧を表示しています。",
+        "selectFile": "差分を表示する変更済みファイルを選んでください",
+        "diffLoading": "差分を読み込み中…",
+        "diffError": "差分の読み込みに失敗しました：{{message}}",
+        "diffGone": "このファイルの変更はなくなりました",
+        "sideOriginal": "変更前",
+        "sideModified": "変更後",
+        "viewModeAria": "diff の表示形式",
+        "viewMode": {
+          "split": "分割",
+          "unified": "統合"
+        },
+        "wordWrap": "自動折り返し",
+        "openFile": "ファイルを開く",
+        "closeTab": "変更表示を閉じる"
       }
     },
     "search": {

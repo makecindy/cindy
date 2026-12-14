@@ -21861,7 +21861,49 @@
         "loadFailed": "No se pudo cargar la imagen",
         "viewLarge": "Ver en tamaño completo"
       },
-      "activeSessionCount_many": "{{count}} tareas activas"
+      "activeSessionCount_many": "{{count}} tareas activas",
+      "changes": {
+        "title": "Cambios",
+        "toggle": "Ver cambios",
+        "toggleWithCount_one": "Ver cambios ({{count}} archivo modificado)",
+        "toggleWithCount_many": "Ver cambios ({{count}} archivos modificados)",
+        "toggleWithCount_other": "Ver cambios ({{count}} archivos modificados)",
+        "exit": "Salir de cambios",
+        "filterPlaceholder": "Filtrar cambios",
+        "filterEmpty": "No hay cambios que coincidan",
+        "groupChanges": "Cambios",
+        "groupStaged": "Preparados",
+        "status": {
+          "modified": "Modificado",
+          "added": "Agregado",
+          "deleted": "Eliminado",
+          "untracked": "Sin seguimiento",
+          "renamed": "Renombrado",
+          "copied": "Copiado",
+          "typechange": "Tipo cambiado",
+          "unmerged": "Conflicto",
+          "unknown": "Cambiado"
+        },
+        "emptyTitle": "Sin cambios",
+        "emptyDesc": "Esta carpeta no tiene cambios sin confirmar.",
+        "loading": "Leyendo cambios…",
+        "errorTitle": "No se pudieron leer los cambios",
+        "refreshError": "Error al actualizar. Se muestra la lista anterior.",
+        "selectFile": "Selecciona un archivo modificado para ver sus diferencias",
+        "diffLoading": "Leyendo diferencias…",
+        "diffError": "No se pudo leer la diferencia: {{message}}",
+        "diffGone": "Este archivo ya no tiene cambios",
+        "sideOriginal": "Antes",
+        "sideModified": "Después",
+        "viewModeAria": "Distribución del diff",
+        "viewMode": {
+          "split": "Lado a lado",
+          "unified": "Unificado"
+        },
+        "wordWrap": "Ajuste de línea",
+        "openFile": "Abrir archivo",
+        "closeTab": "Cerrar vista de cambios"
+      }
     },
     "search": {
       "open": "Buscar",

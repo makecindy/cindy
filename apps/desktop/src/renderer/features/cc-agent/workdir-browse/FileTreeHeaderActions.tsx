@@ -11,12 +11,16 @@ import { Tip } from '@/components/ui/tooltip';
 import { FILE_TREE_HEADER_ICON_BUTTON_CLASS } from './fileTreeHeaderButtonClass';
 import { FileTreeIgnoredDirsToggle } from './FileTreeIgnoredDirsToggle';
 
+export type SidebarHeaderMode = 'tree' | 'search' | 'changes';
+
 export interface FileTreeHeaderActionsProps {
-  mode: 'tree' | 'search';
+  mode: SidebarHeaderMode;
   onToggleSearch: () => void;
   onCollapseAll: () => void;
   onRefresh: () => void;
   ignoredDirsUnsupported?: boolean;
+  changesToggle?: ReactNode;
+  onExitChanges?: () => void;
 }
 
 export function FileTreeHeaderActions({
@@ -25,6 +29,8 @@ export function FileTreeHeaderActions({
   onCollapseAll,
   onRefresh,
   ignoredDirsUnsupported = false,
+  changesToggle,
+  onExitChanges,
 }: FileTreeHeaderActionsProps) {
   const { t } = useTranslation();
 
@@ -39,8 +45,20 @@ export function FileTreeHeaderActions({
     );
   }
 
+  if (mode === 'changes') {
+    return (
+      <HeaderIconButton
+        label={t('ccAgent.workdirBrowse.changes.exit')}
+        onClick={() => onExitChanges?.()}
+      >
+        <XIcon size={14} strokeWidth={2} />
+      </HeaderIconButton>
+    );
+  }
+
   return (
     <>
+      {changesToggle}
       <HeaderIconButton
         label={t('ccAgent.workdirBrowse.searchPanel.searchFiles')}
         onClick={onToggleSearch}

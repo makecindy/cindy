@@ -21468,6 +21468,46 @@
       "imagePreview": {
         "loadFailed": "无法加载图片",
         "viewLarge": "查看大图"
+      },
+      "changes": {
+        "title": "改动",
+        "toggle": "查看改动",
+        "toggleWithCount_other": "查看改动（{{count}} 个文件有改动）",
+        "exit": "退出改动",
+        "filterPlaceholder": "筛选改动",
+        "filterEmpty": "没有匹配的改动",
+        "groupChanges": "改动",
+        "groupStaged": "已暂存",
+        "status": {
+          "modified": "已修改",
+          "added": "已新增",
+          "deleted": "已删除",
+          "untracked": "未跟踪",
+          "renamed": "重命名",
+          "copied": "复制",
+          "typechange": "类型变更",
+          "unmerged": "有冲突",
+          "unknown": "已更改"
+        },
+        "emptyTitle": "暂无改动",
+        "emptyDesc": "当前文件夹没有未提交的改动。",
+        "loading": "正在读取改动…",
+        "errorTitle": "读取改动失败",
+        "refreshError": "刷新失败，当前显示的是上次的列表。",
+        "selectFile": "选择一个改动的文件查看差异",
+        "diffLoading": "正在读取差异…",
+        "diffError": "读取差异失败：{{message}}",
+        "diffGone": "此文件已没有改动",
+        "sideOriginal": "修改前",
+        "sideModified": "修改后",
+        "viewModeAria": "差异布局",
+        "viewMode": {
+          "split": "分栏",
+          "unified": "统一"
+        },
+        "wordWrap": "自动换行",
+        "openFile": "打开文件",
+        "closeTab": "关闭改动视图"
       }
     },
     "search": {
