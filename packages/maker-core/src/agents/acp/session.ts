@@ -21,6 +21,7 @@ import {
 } from '../base-agent.js';
 import {
   ACP_ACCOUNT_LICENSE_REQUIRED_MESSAGE,
+  ACP_SOURCE_UNAVAILABLE_MESSAGE,
   ACP_MODEL_NOT_OFFERED_MESSAGE,
   byokModelRelayErrorMessage,
   byokModelRelayErrorReason,
@@ -2379,7 +2380,7 @@ export class AcpSession {
 
   private runPrompt(turn: ActiveTurn, params: AcpRecord, allowRecovery: boolean, onSent?: () => void): void {
     turn.contextSnapshot = undefined;
-    this.translator.beginPrompt();
+    this.translator.beginPrompt(this.providerId);
     const usageModel = this.model;
     const choices = findModelOption(this.configOptions)?.options.filter(choice => choice.value === usageModel);
     const usagePrice = choices?.length === 1 ? choices[0]?.referencePrice : undefined;
@@ -2423,6 +2424,10 @@ export class AcpSession {
           } else {
             this.finishTurn(turn.token, { error: 'Google account verification is still required.', reason: 'acp-auth-required' });
           }
+          return;
+        }
+        if (!turn.cancelTimer && stopReason === 'end_turn' && this.translator.takeServiceUnavailableNotice()) {
+          this.finishTurn(turn.token, { error: ACP_SOURCE_UNAVAILABLE_MESSAGE, reason: 'acp-auth-required' });
           return;
         }
         if (!turn.cancelTimer && stopReason === 'end_turn' && this.translator.licenseWarning()) {
