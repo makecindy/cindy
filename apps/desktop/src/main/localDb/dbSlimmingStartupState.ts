@@ -11,6 +11,7 @@ const MAX_ESTIMATED_TOTAL_MS = 60 * 60 * 1000;
 type ProgressListener = (progress: DbSlimmingStartupProgress | null) => void;
 
 interface ActiveProgressJob {
+  ownerId: string;
   state: DbSlimmingStartupProgress;
   abortController: AbortController;
 }
@@ -33,7 +34,6 @@ function emit(progress: DbSlimmingStartupProgress | null): void {
     try {
       listener(progress ? { ...progress } : null);
     } catch {
-      // A presentation listener must never affect database maintenance.
     }
   }
 }
@@ -49,17 +49,19 @@ function initialEstimatedTotalMs(databaseBytes: number): number {
 export function beginDbSlimmingStartupProgress(
   request: DbSlimmingRequestRecord,
   now: () => number = Date.now,
+  cancellable = request.phase === 'scheduled',
 ): DbSlimmingStartupProgressJob {
   if (activeJob) throw new Error('database cleanup startup progress is already active');
   const startedAt = now();
   const abortController = new AbortController();
   const job: ActiveProgressJob = {
+    ownerId: request.ownerId,
     abortController,
     state: {
       requestId: request.id,
       phase: 'preparing',
       progress: 1,
-      cancellable: request.phase === 'scheduled',
+      cancellable,
       startedAt,
       updatedAt: startedAt,
       estimatedTotalMs: initialEstimatedTotalMs(request.beforeBytes),
@@ -105,8 +107,8 @@ export function getDbSlimmingStartupProgress(): DbSlimmingStartupProgress | null
   return activeJob ? { ...activeJob.state } : null;
 }
 
-export function cancelDbSlimmingStartupProgress(): boolean {
-  if (!activeJob || !activeJob.state.cancellable || activeJob.abortController.signal.aborted) {
+export function cancelDbSlimmingStartupProgress(ownerId?: string): boolean {
+  if (!activeJob || (ownerId !== undefined && ownerId !== activeJob.ownerId) || !activeJob.state.cancellable || activeJob.abortController.signal.aborted) {
     return false;
   }
   activeJob.state = {

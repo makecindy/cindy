@@ -3,7 +3,6 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { canonicalBuiltInSkillActivationPath } from '../built-in-skill-activation';
 
-// Exercise Windows path semantics on every CI host, without real filesystem I/O.
 vi.mock('node:path', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:path')>();
   return { default: actual.win32 };

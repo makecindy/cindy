@@ -1,10 +1,3 @@
-/**
- * authProfileMerge.test.ts — 手机版展示资料映射纯函数单测。
- * 2026-07 产品 /api/user/me 退役后,身份完全以 auth-server membership 为真源:
- * 原"产品资料合并/头像回落产品值"语义随之删除,这里守住 membership 映射与
- * 同账号合并(头像保留、passportId 兜底)的现行为。
- */
-
 import { describe, expect, it } from 'vitest';
 
 import type { AuthMembership } from '@cindy/auth-client';

@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>手机登录首屏提供扫码登录 — 方案对比</title>
+<style>
+:root {
+  --page: #E9E9E4; --card: #FDFDF8; --ink: rgba(0,0,0,.88); --ink2: rgba(0,0,0,.56); --ink3: rgba(0,0,0,.36);
+  --line: rgba(0,0,0,.08); --chip: rgba(0,0,0,.05); --chip-on: #3C3F43; --chip-on-fg: #FCFCFC;
+  --mark: #2F6BFF; --mark-soft: rgba(47,107,255,.10); --device: #111;
+  --l-bg: #F2F2ED; --l-panel: #FDFDF8; --l-panel-border: rgba(0,0,0,.08);
+  --l-control: rgba(0,0,0,.05); --l-control-border: rgba(0,0,0,.08); --l-control-border-active: rgba(0,0,0,.88);
+  --l-title: rgba(0,0,0,.88); --l-text2: rgba(0,0,0,.56); --l-placeholder: rgba(0,0,0,.32);
+  --l-btn: #3C3F43; --l-btn-text: #FCFCFC; --l-link: rgba(0,0,0,.88); --l-error: #D91F37; --l-scrim: rgba(0,0,0,.32);
+}
+[data-theme="dark"] {
+  --page: #0E0E0E; --card: #1A1A1A; --ink: rgba(255,255,255,.86); --ink2: rgba(255,255,255,.56); --ink3: rgba(255,255,255,.34);
+  --line: rgba(255,255,255,.10); --chip: rgba(255,255,255,.06); --chip-on: #EEEEEE; --chip-on-fg: #151515;
+  --mark: #6E98FF; --mark-soft: rgba(110,152,255,.14); --device: #000;
+  --l-bg: #181818; --l-panel: #1F1F1F; --l-panel-border: rgba(255,255,255,.10);
+  --l-control: rgba(255,255,255,.06); --l-control-border: rgba(255,255,255,.10); --l-control-border-active: rgba(255,255,255,.82);
+  --l-title: rgba(255,255,255,.82); --l-text2: rgba(255,255,255,.55); --l-placeholder: rgba(255,255,255,.30);
+  --l-btn: #EEEEEE; --l-btn-text: #151515; --l-link: rgba(255,255,255,.82); --l-scrim: rgba(0,0,0,.55);
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--page); color: var(--ink);
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif; }
+button { font: inherit; color: inherit; border: 0; background: none; padding: 0; cursor: pointer; }
+.top { padding: 20px 24px 4px; max-width: 1480px; margin: 0 auto; }
+.top h1 { margin: 0 0 6px; font-size: 20px; font-weight: 700; }
+.top p { margin: 0; font-size: 13px; line-height: 1.6; color: var(--ink2); max-width: 1000px; }
+.controls { display: flex; gap: 10px; padding: 10px 24px; max-width: 1480px; margin: 0 auto; }
+.seg { display: inline-flex; background: var(--chip); border-radius: 999px; padding: 3px; box-shadow: inset 0 0 0 1px var(--line); }
+.seg button { height: 28px; padding: 0 12px; border-radius: 999px; font-size: 13px; color: var(--ink2); }
+.seg button[aria-pressed="true"] { background: var(--chip-on); color: var(--chip-on-fg); font-weight: 600; }
+.grid { display: flex; flex-wrap: wrap; gap: 28px; padding: 8px 24px 28px; max-width: 1480px; margin: 0 auto; }
+.opt { width: 300px; }
+.opt h2 { margin: 0 0 4px; font-size: 15px; display: flex; align-items: center; gap: 8px; }
+.opt p { margin: 0 0 12px; font-size: 12.5px; line-height: 1.55; color: var(--ink2); min-height: 58px; }
+.rec { font-size: 11px; font-weight: 700; color: var(--mark); background: var(--mark-soft); padding: 2px 8px; border-radius: 999px; }
+.frame { width: 300px; height: 629px; position: relative; }
+.frame > .phone { transform: scale(.7246); transform-origin: 0 0; position: absolute; left: 0; top: 0; }
+.phone { width: 414px; height: 868px; border-radius: 64px; background: var(--device); padding: 12px; }
+.screen { position: relative; width: 390px; height: 844px; border-radius: 52px; overflow: hidden; background: var(--l-bg); }
+.statusbar { position: absolute; z-index: 30; left: 0; right: 0; top: 0; height: 50px; display: flex; align-items: center; justify-content: space-between; padding: 0 32px 0 40px; font-size: 15px; font-weight: 600; color: var(--l-title); }
+.statusbar.inv { color: #fff; }
+.island { position: absolute; z-index: 31; top: 11px; left: 50%; width: 120px; height: 34px; margin-left: -60px; border-radius: 20px; background: #000; }
+.mstage { position: absolute; left: 0; top: 0; width: 750px; height: 1624px; transform: scale(.52); transform-origin: 0 0; background: var(--l-bg); }
+.mstage img { position: absolute; display: block; }
+.lgroup { position: absolute; left: 35px; width: 680px; }
+.panel { position: relative; width: 680px; background: var(--l-panel); border-radius: 36px; box-shadow: inset 0 0 0 1px var(--l-panel-border); }
+.panel > * { position: absolute; }
+.lp-title { left: 90px; right: 90px; top: 31px; height: 38px; line-height: 38px; font-size: 32px; font-weight: 700; text-align: center; color: var(--l-title); }
+.lp-sub { left: 70px; top: 75px; width: 540px; font-size: 20px; line-height: 25px; color: var(--l-text2); }
+.lp-input { left: 70px; top: 158px; width: 540px; height: 80px; border-radius: 40px; background: var(--l-control); box-shadow: inset 0 0 0 2px var(--l-control-border); font-size: 24px; font-weight: 700; padding: 0 40px; display: flex; align-items: center; color: var(--l-placeholder); }
+.lp-btn { left: 70px; top: 300px; width: 540px; height: 80px; border-radius: 40px; background: var(--l-control); color: var(--l-placeholder); font-size: 24px; font-weight: 700; display: grid; place-items: center; }
+.lp-btn2 { left: 70px; width: 540px; height: 80px; border-radius: 40px; background: var(--l-control); box-shadow: inset 0 0 0 1px var(--l-control-border); color: var(--l-title); font-size: 24px; font-weight: 700; display: grid; place-items: center; }
+.lp-hint { left: 0; top: 380px; width: 680px; height: 60px; display: flex; justify-content: center; align-items: center; gap: 6px; font-size: 20px; color: var(--l-text2); }
+.lp-hint u { color: var(--l-link); }
+.lp-err { left: 0; top: 380px; width: 680px; height: 60px; display: flex; justify-content: center; align-items: center; font-size: 20px; color: var(--l-error); }
+.lp-ring { left: 300px; top: 168px; width: 80px; height: 80px; border-radius: 50%; border: 8px solid rgba(0,0,0,.1); border-top-color: var(--l-title); }
+.social { position: absolute; left: 0; width: 680px; display: flex; justify-content: center; gap: 70px; }
+.soc { position: relative; width: 80px; height: 80px; border-radius: 50px; background: var(--l-btn); color: var(--l-btn-text); display: grid; place-items: center; }
+.soc svg { width: 44px; height: 44px; }
+.consent { position: absolute; left: 0; width: 680px; height: 40px; display: flex; justify-content: center; align-items: center; gap: 10px; font-size: 20px; color: var(--l-text2); white-space: nowrap; }
+.consent i { width: 24px; height: 24px; border-radius: 9px; box-shadow: inset 0 0 0 2px var(--l-text2); }
+.consent u { color: var(--l-link); }
+.corner { position: absolute; right: 40px; top: 112px; height: 64px; padding: 0 26px 0 20px; border-radius: 32px; background: var(--l-panel); box-shadow: inset 0 0 0 1px var(--l-panel-border); display: flex; align-items: center; gap: 10px; font-size: 24px; font-weight: 700; color: var(--l-title); }
+.corner svg { width: 30px; height: 30px; }
+.is-new { outline: 4px dashed var(--mark); outline-offset: 6px; }
+.flag { position: absolute; z-index: 3; top: -18px; right: -14px; height: 30px; padding: 0 10px; border-radius: 15px; background: var(--mark); color: #fff; font-size: 17px; font-weight: 700; line-height: 30px; white-space: nowrap; }
+.dlg-scrim { position: absolute; inset: 0; background: var(--l-scrim); display: flex; align-items: center; justify-content: center; z-index: 20; }
+.dlg { width: 600px; background: var(--l-panel); border-radius: 36px; padding: 40px 40px 36px; text-align: center; }
+.dlg h4 { margin: 0 0 16px; font-size: 30px; color: var(--l-title); }
+.dlg p { margin: 0 0 32px; font-size: 22px; line-height: 32px; color: var(--l-text2); }
+.dlg .btns { display: flex; gap: 20px; justify-content: center; }
+.dlg .btns span { width: 250px; height: 80px; border-radius: 40px; font-size: 24px; font-weight: 700; display: grid; place-items: center; }
+.dlg .no { background: var(--l-control); color: var(--l-title); }
+.dlg .yes { background: var(--l-btn); color: var(--l-btn-text); }
+.scan { position: absolute; inset: 0; background: var(--l-panel); color: var(--l-title); }
+.scan .hdr { position: absolute; top: 54px; left: 0; right: 0; height: 44px; display: flex; align-items: center; justify-content: center; font-size: 17px; font-weight: 600; }
+.scan .hdr span { position: absolute; left: 16px; width: 36px; height: 36px; border-radius: 18px; background: var(--chip); display: grid; place-items: center; }
+.scan .hdr svg { width: 18px; height: 18px; }
+.scan .view { position: absolute; left: 24px; right: 24px; top: 120px; aspect-ratio: 1; border-radius: 22px; background: radial-gradient(120% 80% at 50% 40%, #3a3d42, #111); overflow: hidden; }
+.scan .view .qr { position: absolute; left: 50%; top: 50%; width: 120px; height: 120px; margin: -60px 0 0 -60px; background: #fff; padding: 8px; border-radius: 8px; transform: rotate(-4deg); }
+.scan .view .qr svg { width: 100%; height: 100%; display: block; }
+.scan .view .f { position: absolute; left: 50%; top: 50%; width: 200px; height: 200px; margin: -100px 0 0 -100px; border-radius: 18px; box-shadow: 0 0 0 3px rgba(255,255,255,.9); }
+.scan .tx { position: absolute; left: 24px; right: 24px; top: 480px; }
+.scan .tx b { display: block; font-size: 15px; font-weight: 600; margin-bottom: 8px; }
+.scan .tx span { display: block; font-size: 13px; line-height: 1.5; color: var(--l-text2); }
+.notes { max-width: 1480px; margin: 0 auto; padding: 0 24px 40px; }
+.notes .card { background: var(--card); border-radius: 20px; box-shadow: inset 0 0 0 1px var(--line); padding: 18px 20px; }
+.notes h3 { margin: 0 0 8px; font-size: 15px; }
+.notes ul { margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.7; }
+.notes code { font-size: 12px; background: var(--chip); padding: 1px 5px; border-radius: 6px; }
+.flow { display: flex; flex-wrap: wrap; gap: 28px; padding: 0 24px 24px; max-width: 1480px; margin: 0 auto; }
+body.focus .top p, body.focus .controls, body.focus .section-title, body.focus .flow, body.focus .notes { display: none; }
+body.focus .opt p { display: none; }
+.section-title { max-width: 1480px; margin: 8px auto 10px; padding: 0 24px; font-size: 16px; font-weight: 700; }
+</style>
+</head>
+<body>
+<header class="top">
+  <h1>手机登录首屏提供扫码登录</h1>
+  <p>现状：手机端只有在「输入邮箱 / 手机号 → 验证 → 账号不存在」之后，才在「还没有 Cindy 账号」页给出扫码登录。电脑已登录的用户其实在第一步就能扫码，省掉输入与收验证码。下面对比三种首屏入口，已选定 B：主按钮下方一行「电脑已登录？扫码登录」。</p>
+</header>
+<div class="controls">
+  <div class="seg" id="region"><button data-v="global" aria-pressed="true">国际版</button><button data-v="cn" aria-pressed="false">中国版</button></div>
+  <div class="seg" id="theme"><button data-v="light" aria-pressed="true">浅色</button><button data-v="dark" aria-pressed="false">深色</button></div>
+</div>
+<div class="section-title">首屏入口方案</div>
+<section class="grid" id="options"></section>
+<div class="section-title">已选 B：各状态与点了之后（扫码页、等待页沿用现有）</div>
+<section class="flow" id="flow"></section>
+<section class="notes"><div class="card">
+  <h3>已选 B 的规则</h3>
+  <ul>
+    <li>位置：登录面板内「继续」按钮正下方，占用原错误提示位（面板高度不变）；前半句用副标题灰，「扫码登录」用与「重新发送」相同的下划线链接色，整行可点。</li>
+    <li>出错让位：邮箱 / 手机号格式错误或登录报错时只显示错误，提示行隐藏；改正后恢复。</li>
+    <li>与第三方登录一样先过协议门：未勾选协议先弹协议窗，同意后再打开扫码页（扫码会向服务端认领登录，属于登录请求）。登录进行中不可点。</li>
+    <li>没有相机原生模块的旧安装包（<code>isQrScanSupported()</code> 为假）不显示该行，与「还没有 Cindy 账号」页规则一致。</li>
+    <li>文案：<code>scanPrompt</code>「电脑已登录？{action}」，<code>{action}</code> 复用现有「扫码登录」；13 种语言均有单行长度预算测试。</li>
+    <li>「还没有 Cindy 账号」页的扫码行保留；扫码页、等待电脑允许、跨版本询问沿用现有流程，不改协议与服务端。添加账号页同样显示。</li>
+  </ul>
+</div></section>
+<script>
+const ASSET = '../login-all-hifi/assets/';
+const S = { region: 'global', theme: 'light', lang: 'zh' };
+const IC = {
+  apple: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M16.37 12.6c-.02-2.2 1.8-3.26 1.88-3.31-1.03-1.5-2.62-1.7-3.18-1.73-1.35-.14-2.64.8-3.33.8-.69 0-1.74-.78-2.87-.76-1.47.02-2.83.86-3.59 2.18-1.53 2.66-.39 6.6 1.1 8.76.73 1.06 1.6 2.24 2.73 2.2 1.1-.04 1.51-.71 2.84-.71 1.32 0 1.7.71 2.86.69 1.18-.02 1.93-1.07 2.65-2.13.84-1.22 1.18-2.41 1.2-2.47-.03-.01-2.3-.88-2.3-3.5zM14.2 6.13c.6-.73 1.01-1.75.9-2.76-.87.04-1.92.58-2.54 1.31-.56.64-1.05 1.67-.92 2.66.97.08 1.96-.49 2.56-1.21z"/></svg>',
+  google: '<svg viewBox="0 0 48 48"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-7.9l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C36.9 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z"/></svg>',
+  wechat: '<svg viewBox="0 0 48 48"><path fill="#07C160" d="M19 8C10.7 8 4 13.6 4 20.5c0 3.9 2.2 7.4 5.6 9.7L8.2 35l5.4-2.8c1.7.5 3.5.8 5.4.8.5 0 1 0 1.4-.1-.3-1-.4-2-.4-3.1 0-6.9 6.6-12.4 14.8-12.4h.9C34.2 12 27.3 8 19 8z"/><path fill="#07C160" d="M44 29.8c0-5.8-5.7-10.5-12.6-10.5S18.8 24 18.8 29.8s5.7 10.5 12.6 10.5c1.5 0 3-.2 4.4-.7l4.3 2.3-1.1-3.9c3-2 5-5 5-8.2z"/><circle cx="13.6" cy="17.6" r="2" fill="#fff"/><circle cx="24.2" cy="17.6" r="2" fill="#fff"/><circle cx="27.4" cy="27.6" r="1.7" fill="#fff"/><circle cx="35.4" cy="27.6" r="1.7" fill="#fff"/></svg>',
+  sso: '<svg viewBox="0 0 48 48" fill="currentColor"><text x="24" y="33" text-anchor="middle" font-size="24" font-weight="800" font-family="Inter, sans-serif">SSO</text></svg>',
+  scan: '<svg viewBox="-2 -2 28 28" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8V5a2 2 0 0 1 2-2h3M16 3h3a2 2 0 0 1 2 2v3M21 16v3a2 2 0 0 1-2 2h-3M8 21H5a2 2 0 0 1-2-2v-3"/><path d="M7 12h10"/></svg>',
+  back: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>',
+  signal: '<svg width="18" height="12" viewBox="0 0 18 12" fill="currentColor"><rect x="0" y="8" width="3" height="4" rx="1"/><rect x="5" y="5.5" width="3" height="6.5" rx="1"/><rect x="10" y="3" width="3" height="9" rx="1"/><rect x="15" y="0" width="3" height="12" rx="1"/></svg>',
+};
+function qrSvg(seed) {
+  const n = 25; let s = seed * 9301 + 49297; const rnd = () => ((s = (s * 9301 + 49297) % 233280) / 233280);
+  const finder = (x, y) => `<rect x="${x}" y="${y}" width="7" height="7" fill="#111"/><rect x="${x + 1}" y="${y + 1}" width="5" height="5" fill="#fff"/><rect x="${x + 2}" y="${y + 2}" width="3" height="3" fill="#111"/>`;
+  const inFinder = (x, y) => (x < 8 && y < 8) || (x > n - 9 && y < 8) || (x < 8 && y > n - 9);
+  let cells = '';
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) { if (!inFinder(x, y) && rnd() > 0.52) cells += `<rect x="${x}" y="${y}" width="1" height="1" fill="#111"/>`; }
+  return `<svg viewBox="0 0 ${n} ${n}" shape-rendering="crispEdges"><rect width="${n}" height="${n}" fill="#fff"/>${cells}${finder(0, 0)}${finder(n - 7, 0)}${finder(0, n - 7)}</svg>`;
+}
+const flag = () => '<span class="flag">新增</span>';
+const cn = () => S.region === 'cn';
+const providers = () => (cn() ? ['apple', 'wechat', 'sso'] : ['apple', 'google', 'sso']);
+function social(top, withScan) {
+  let html = providers().map(p => `<span class="soc">${IC[p]}</span>`).join('');
+  if (withScan) html += `<span class="soc is-new" aria-label="扫码登录">${IC.scan}${flag()}</span>`;
+  return `<div class="social" style="top:${top}px">${html}</div>`;
+}
+function stage(panel, { PH = 440, scan = false, extra = '', dialog = false } = {}) {
+  const dark = S.theme === 'dark';
+  return `<div class="mstage">
+    <img src="${ASSET}mob-hero.png" alt="" style="left:0;top:106px;width:750px;height:902px">
+    <img src="${ASSET}mob-slogan-${dark ? 'dark' : 'light'}.png" alt="" style="left:444.9px;top:568px;width:269.66px">
+    <img src="${ASSET}mob-wordmark-${dark ? 'dark' : 'light'}.png" alt="Cindy" style="left:182px;top:669.17px;width:387px">
+    ${extra}
+    <div class="lgroup" style="top:827px">
+      <div class="panel" style="height:${PH}px">${panel}</div>
+      ${panel.includes('lp-input') ? social(PH + 40, scan) + `<div class="consent" style="top:${PH + 142}px"><i></i><span>我已阅读并同意 <u>服务条款</u> 和 <u>隐私协议</u></span></div>` : ''}
+    </div>
+    ${dialog ? '<div class="dlg-scrim"><div class="dlg"><h4>服务条款和隐私协议</h4><p>请阅读并同意 Cindy 的服务条款和隐私协议后继续</p><div class="btns"><span class="no">暂不同意</span><span class="yes">同意</span></div></div></div>' : ''}
+  </div>`;
+}
+function identifierPanel(hint) {
+  const ph = cn() ? '<span style="color:var(--l-title);margin-right:18px;padding-right:18px;box-shadow:inset -2px 0 0 var(--l-control-border)">+86</span>输入手机号' : '输入邮箱地址';
+  return `<div class="lp-title">登录 Cindy</div><div class="lp-input">${ph}</div><div class="lp-btn">继续</div>${hint || ''}`;
+}
+function hintB(marked, en = false) {
+  const text = en ? 'Signed in on a computer? <u>Scan to sign in</u>' : '电脑已登录？<u>扫码登录</u>';
+  return `<div class="lp-hint${marked ? ' is-new' : ''}">${text}${marked ? flag() : ''}</div>`;
+}
+function phone(inner, inv) {
+  return `<div class="frame"><div class="phone"><div class="screen">${inner}<div class="statusbar${inv ? ' inv' : ''}"><span>9:41</span><span>${IC.signal}</span></div><div class="island"></div></div></div></div>`;
+}
+function scanScreen() {
+  return `<div class="scan"><div class="hdr"><span>${IC.back}</span>扫码登录</div>
+    <div class="view"><div class="qr">${qrSvg(5)}</div><div class="f"></div></div>
+    <div class="tx"><b>扫描电脑上 Cindy 显示的二维码</b><span>电脑上：头像旁的手机图标 → 远程控制 Cindy</span></div></div>`;
+}
+function render() {
+  document.documentElement.dataset.theme = S.theme;
+  const opts = [
+    { t: 'A · 圆钮行末尾加「扫码」', d: '与 Apple / Google / 企业 SSO 同列，作为又一种登录方式。零新增文字，不改面板尺寸。',
+      html: stage(identifierPanel(), { scan: true }) },
+    { t: 'B · 面板内文字提示', rec: true, d: '主按钮下方一行「电脑已登录？扫码登录」。更直白，但占用错误提示位（出错时需让位），首屏多一行字。',
+      html: stage(identifierPanel(hintB(true))) },
+    { t: 'C · 右上角「扫码登录」胶囊', d: '类似常见 App 的「扫一扫」位置，醒目；但脱离登录面板，和品牌插画争视觉，平板与横屏要另算位置。',
+      html: stage(identifierPanel(), { extra: `<div class="corner is-new">${IC.scan}扫码登录${flag()}</div>` }) },
+  ];
+  if (location.hash === '#b') {
+    document.body.classList.add('focus');
+    opts.splice(0, 3, { ...opts[1], t: '常态', d: '' }, { ...flow0(), t: '出错时让位', d: '' }, { ...flow1(), t: '英文界面', d: '' });
+  }
+  document.getElementById('options').innerHTML = opts.map(o => `<div class="opt"><h2>${o.t}${o.rec ? '<span class="rec">已选</span>' : ''}</h2><p>${o.d}</p>${phone(o.html)}</div>`).join('');
+  const flow = [
+    flow0(),
+    flow1(),
+    { t: '① 未勾选协议：先弹协议窗', d: '与 Apple / Google 登录相同；已勾选则直接进入下一步。', html: stage(identifierPanel(hintB(false)), { dialog: true }) },
+    { t: '② 扫码页（现有）', d: '进入即开相机；提示去电脑的「远程控制 Cindy」里出码。', html: scanScreen() },
+    { t: '③ 等待电脑允许（现有）', d: '电脑点「允许」后手机自动登录；扫到另一版本的码先询问。', html: stage(`<div class="lp-title">等待电脑允许</div><div class="lp-sub" style="text-align:center">请在电脑上点「允许」，完成后手机会自动登录。</div><div class="lp-ring"></div><div class="lp-btn2" style="top:300px">取消</div>`) },
+  ];
+  document.getElementById('flow').innerHTML = flow.map(o => `<div class="opt"><h2>${o.t}</h2><p>${o.d}</p>${phone(o.html)}</div>`).join('');
+  for (const id of ['region', 'theme']) for (const b of document.querySelectorAll(`#${id} button`)) b.setAttribute('aria-pressed', String(b.dataset.v === S[id]));
+}
+function flow0() {
+  return { t: '出错时：提示行让位给错误', d: '格式错误或登录报错时只显示错误；改正后提示行恢复。', html: stage(identifierPanel(`<div class="lp-err">${cn() ? '请输入正确的手机号' : '请输入正确的邮箱地址'}</div>`)) };
+}
+function flow1() {
+  return { t: '英文界面', d: '「Signed in on a computer? Scan to sign in」，各语言单行放得下。', html: stage(identifierPanel(hintB(false, true)).replace('登录 Cindy', 'Sign in to Cindy').replace('继续', 'Continue').replace('输入邮箱地址', 'Email').replace('输入手机号', 'Phone number')) };
+}
+for (const id of ['region', 'theme']) document.getElementById(id).addEventListener('click', (e) => {
+  const v = e.target.closest('button')?.dataset.v; if (!v) return; S[id] = v; render();
+});
+render();
+</script>
+</body>
+</html>

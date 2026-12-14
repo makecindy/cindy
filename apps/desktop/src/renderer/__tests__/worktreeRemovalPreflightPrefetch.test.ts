@@ -1,15 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * 归档/删除前 worktree 预检的三态语义 + 预取缓存。
- *
- * 两条不变量：
- *   1. **三态**：查询失败必须是 `'unknown'`，不能塌成 `'clean'`。归档改成「干净就免
- *      确认」之后，把失败当干净就等于静默回收可能带着未提交改动的 worktree。
- *   2. **只复用 dirty**：`'clean'` / `'unknown'` 一律在执行前重新查。复用 clean 会让
- *      预取之后被写脏的工作区跳过确认；复用 unknown 只会把保守分支多留 8 秒。
- */
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -45,7 +35,6 @@ afterEach(() => {
 
 describe('worktree removal preflight — three states', () => {
   it('reports unknown (not clean) when the query fails', async () => {
-    // 这是关键的安全语义:失败塌成 clean 就会让归档静默放行。
     mocks.worktreeRemovalPreview.mockRejectedValue(new Error('ipc exploded'));
 
     await expect(resolveWorktreeRemovalPreflight('session-1')).resolves.toBe('unknown');
@@ -64,8 +53,6 @@ describe('worktree removal preflight — three states', () => {
   });
 
   it('keeps the boolean helper false on failure for always-confirm callers', async () => {
-    // 批量计数 / doc 模式关闭标签页 / 删除都必然弹确认框,那里 false 只影响
-    // 文案是否追加警告,不会变成静默放行。
     mocks.worktreeRemovalPreview.mockRejectedValue(new Error('ipc exploded'));
 
     await expect(fetchDirtyWorktreeForRemoval('session-1')).resolves.toBe(false);
@@ -86,12 +73,9 @@ describe('worktree removal preflight — three states', () => {
 });
 
 describe('worktree removal preflight — prefetch cache', () => {
-  // prefetch 是 fire-and-forget，测试里用同一入口 await 一次代表「预取已落地」
-  // （结论回填发生在内部 then 里，先于测试的 await 执行）。
   const settledPrefetch = (sessionId: string) => resolveWorktreeRemovalPreflight(sessionId);
 
   it('serves a prefetched dirty result without querying main again', async () => {
-    // dirty 复用是安全侧的:最坏只是确认弹窗多出现一次。
     mocks.worktreeRemovalPreview.mockResolvedValue({ hasWorktree: true, dirty: true });
 
     await settledPrefetch('session-1');
@@ -102,8 +86,6 @@ describe('worktree removal preflight — prefetch cache', () => {
   });
 
   it('never reuses a clean prefetch — revalidates at execution time', async () => {
-    // 归档会顺带回收 worktree。预取到 clean 之后工作区被写脏时,复用旧结论会整个
-    // 跳过 dirty 确认,用户拿不到「先提交或取消」的机会(greptile / codex 的 P1)。
     mocks.worktreeRemovalPreview.mockResolvedValue({ hasWorktree: true, dirty: false });
     await settledPrefetch('session-1');
     expect(mocks.worktreeRemovalPreview).toHaveBeenCalledTimes(1);
@@ -138,7 +120,6 @@ describe('worktree removal preflight — prefetch cache', () => {
     mocks.worktreeRemovalPreview.mockResolvedValue({ hasWorktree: true, dirty: true });
 
     prefetchDirtyWorktreeForRemoval('session-1');
-    // 预取还没回来就点了归档:in-flight 的结论同样可能是 clean，不能拿来放行。
     const resolved = resolveWorktreeRemovalPreflight('session-1');
     resolveFirst?.({ hasWorktree: true, dirty: false });
 
@@ -165,8 +146,6 @@ describe('worktree removal preflight — prefetch cache', () => {
     await resolveWorktreeRemovalPreflight('session-1');
     expect(mocks.worktreeRemovalPreview).toHaveBeenCalledTimes(1);
 
-    // TTL 是 8s：略长于行内 Confirm 胶囊 4s 的自动撤回窗口。只对 dirty 结论生效 ——
-    // clean / unknown 从不复用，所以不存在「过期结论被用来放行归档」。
     vi.advanceTimersByTime(8_001);
     mocks.worktreeRemovalPreview.mockResolvedValue({ hasWorktree: true, dirty: false });
     await expect(resolveWorktreeRemovalPreflight('session-1')).resolves.toBe('clean');

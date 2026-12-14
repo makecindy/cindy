@@ -1,11 +1,3 @@
-/**
- * 已建任务里 SET_MODEL 的窗口 / busy 闸门(纯函数)。
- *
- * 统一选择器把 Harness 与模型叠在一次点选上之后,同引擎切模会打到这条路。
- * 预检是护栏不是闸门:缺核实窗口或占用未知时放行热切,禁止拿「不确定」挡住用户。
- * Codex 保留历史并交原生压缩。其它引擎按已知目标容量与占用决定是否交接。
- */
-
 import { composeAtomicModelSelection } from '@cindy/model-providers';
 
 import {
@@ -15,11 +7,8 @@ import {
 } from './modelSwitchAssessment.js';
 
 export type RuntimeModelSwitchGate = {
-  /** 跳过破坏性换窗,继续 setModel / 延期登记。 */
   skipRebuild: boolean;
-  /** 本轮不能 live 生效:登记 pending,回合结束后再 apply。 */
   defer: boolean;
-  /** 远端无法交接缩窗时仍拒绝(没有本机 rebuild)。 */
   reject?: 'remote-shrink-rebuild';
 };
 
@@ -38,29 +27,12 @@ function isPositiveWindow(value: number | null | undefined): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0;
 }
 
-/**
- * 判定一次运行时切模该热切、延期还是拒绝。
- *
- * 矩阵(与单测逐行对应):
- *   - 路由没变 → 热切、不换窗
- *   - 远端 + 回合中 → 延期(不能 live 改远端 turn)
- *   - Codex → 跳过交接,由原生处理缩窗(执行句柄仍可按需重载)
- *   - Pi + 回合中 + 路由变了 → 延期(Pi 要在空闲时核实窗口)
- *   - 目标窗口未核实或占用未知 → 热切、不换窗(fail-open)
- *   - 已知目标容量下的占用为 danger/overflow（不依赖旧窗口）:
- *       远端 → 拒绝(远端不能 rebuild)
- *       回合中 → 延期
- *       空闲 → 走换窗重建
- *   - 目标容量足够 → 热切、不换窗
- */
 export function assessRuntimeModelSwitchGate(
   input: RuntimeModelSwitchGateInput,
 ): RuntimeModelSwitchGate {
   if (input.isRemote && input.inTurn) {
     return { skipRebuild: true, defer: true };
   }
-  // Codex owns downshift compaction, including using the previous model. Preserve
-  // its rollout; a host/catalog reload is independent of destructive handoff.
   if (input.agentKind === 'codex') return { skipRebuild: true, defer: false };
   if (input.agentKind === 'pi' && input.inTurn && input.runtimeRouteChanged) {
     return { skipRebuild: true, defer: true };
@@ -77,8 +49,6 @@ export function assessRuntimeModelSwitchGate(
     return { skipRebuild: true, defer: false };
   }
 
-  // Known target pressure is sufficient evidence for handoff. The old route's
-  // capacity may be absent or smaller; neither makes the target fit this history.
   const assessment = assessModelSwitchContext({
     contextTokens: input.contextTokens,
     targetContextWindow: targetWindow,
@@ -97,22 +67,6 @@ export function assessRuntimeModelSwitchGate(
   return { skipRebuild: false, defer: false };
 }
 
-/**
- * 冷 Pi 的窗口核实要**冷启动一个完整运行时**(实测 2~3s:asset-prep → `pi list` →
- * Pi boot)，是「点一次切模型等一次」的卡顿来源。但核实读到的**当前窗口 / 占用**
- * 只服务于一个判定：缩窗交接（见 `assessRuntimeModelSwitchGate`：`skipRebuild=false`
- * 要求 `target < current` 且占用已到 danger/overflow）。因此当**已知占用**相对
- * **目标窗口**还没到 danger/overflow 时，核实结果不可能改变结论 —— 矩阵里压根不会
- * 走换窗重建，冷启动是纯等待。
- *
- * `contextTokens` 必须来自 **live runtime 的最后一次读数**（关闭时固化，见
- * `maker-ipc/sessionLastLiveUsage.ts`），不能直接用 `sessions.context_tokens`：
- * 后者只在 turn 正常收尾时落库，中断 / 崩溃后可能低报真实占用，拿它证明「目标还有
- * 余量」会绕过缩窗交接（Greptile P1，2026-09-21）。
- *
- * 缺占用（null / 非法）或缺目标窗口时返回 false（保守）：没有可信占用就证明不了目标
- * 有余量，维持原核实路径，不省这次冷启动。
- */
 export function shouldSkipColdPiWindowRehydration(input: {
   contextTokens: number | null | undefined;
   targetContextWindow: number | null | undefined;
@@ -135,7 +89,6 @@ export function shouldSkipColdPiWindowRehydration(input: {
   );
 }
 
-/** Applied and pending snapshots preserve omitted axes; explicit null clears effort. */
 export function buildDeferredRuntimeSelectionProfile<
   TAgent extends string,
   TEffort extends string | null = string | null,
@@ -165,7 +118,6 @@ export function buildDeferredRuntimeSelectionProfile<
 export type DeferredModelWindowRetry =
   { action: 'done' } | { action: 'retry'; confirmedContextWindow: number } | { action: 'cancel' };
 
-/** 延期选择在空闲结算时若仍要换窗确认:带着核实窗口再 apply,缺窗口才取消。 */
 export function nextDeferredModelWindowRetry(
   confirmationRequired: boolean,
   confirmedWindow: number | undefined,
@@ -197,10 +149,6 @@ export interface UserRuntimeModelSwitchPlan {
   };
 }
 
-/**
- * 用户点选后的完整规划:原子快照 ⊕ 窗口闸门 ⊕ 延期 profile。
- * renderer 用 click 组快照;main 已归一化的 atomic selection 直接传入,不再猜档。
- */
 export function planUserRuntimeModelSwitch(input: {
   agentKind: string;
   model: string;
@@ -246,7 +194,6 @@ export function planUserRuntimeModelSwitch(input: {
   return { outcome: 'hot-apply', skipRebuild: gate.skipRebuild, selection, pendingProfile };
 }
 
-/** Complete an already-selected route using the host-verified handoff window. */
 export async function applyWithVerifiedModelWindow<
   T extends {
     contextWindowConfirmationRequired?: number;

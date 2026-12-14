@@ -1,19 +1,3 @@
-/**
- * Cross-process shared GitHub API rate-limit state (`~/.cache/cindy-pr/.rate-limit.json`).
- *
- * Shared with `cindy-github` plugin / `pr-heartbeat-gate.mjs` so Desktop, plugin tools,
- * and background gate scripts observe each other's GraphQL and REST quota pressure and
- * rate-limit backoffs without duplicating failed API calls.
- *
- * Security & reliability invariants:
- *   - Stores ONLY numeric quota/reset timestamps and fixed generic labels — never tokens,
- *     usernames, repo names, scopes, or raw error text.
- *   - Async atomic writes (0o700 dir, 0o600 temp file + rename); all read/write errors
- *     degrade silently and never block or fail GitHub requests.
- *   - Backward-compatible with legacy gate files that only contain top-level `until`:
- *     top-level `until` is synced ONLY when the `graphql` bucket is rate-limited.
- */
-
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -46,36 +30,25 @@ export interface SharedRateLimitObservation {
   remaining?: number;
   limit?: number;
   resetAt?: number;
-  /** True for rate-limit hits and pressure-level transitions (bypasses normal throttle). */
   immediate: boolean;
   now: number;
 }
 
 export interface SharedGithubRateLimitStore {
-  /** True when the in-memory read cache is still fresh at `now` (avoids unnecessary microtask yield). */
   isCacheFresh(now: number): boolean;
-  /** Return the latest in-memory snapshot without sync I/O; triggers async refresh if stale. */
   readCached(now: number): SharedRateLimitSnapshot | null;
-  /** Refresh the snapshot asynchronously if the short read cache (default 5s) has expired. */
   refresh(now: number, force?: boolean): Promise<SharedRateLimitSnapshot | null>;
-  /** Merge and atomically persist a rate-limit or quota observation (best-effort, never throws). */
   record(observation: SharedRateLimitObservation): Promise<void>;
-  /** Wait for any queued async writes to settle (useful in tests). */
   flush(): Promise<void>;
-  /** Drop cached and queued observations; ignore older bucket data when writing. */
   clearMemoryCache(ignoreBefore: number): void;
 }
 
 export interface SharedGithubRateLimitStoreOptions {
-  /** Override state directory (`null` disables disk persistence completely; default uses CINDY_PR_STATE_DIR or ~/.cache/cindy-pr). */
   stateDir?: string | null;
-  /** Short read cache TTL in ms (default 5s). */
   readCacheMs?: number;
-  /** Throttle window for ordinary quota watermark writes in ms (default 30s). */
   writeThrottleMs?: number;
 }
 
-/** Primary GitHub quota windows are 1 hour; cap external timestamps at 2 hours against clock skew. */
 export const MAX_SHARED_RATE_LIMIT_MS = 2 * 60 * 60_000;
 export const DEFAULT_SHARED_READ_CACHE_MS = 5_000;
 export const DEFAULT_SHARED_WRITE_THROTTLE_MS = 30_000;
@@ -155,7 +128,6 @@ export function parseSharedRateLimitPayload(raw: unknown, now: number): SharedRa
     if (rest) buckets.rest = rest;
   }
 
-  // Backward compatibility with legacy pr-heartbeat-gate.mjs files that only wrote top-level `until`.
   if (topUntil > now) {
     const targetBucket: GithubRateLimitBucket = topBucket ?? 'graphql';
     const existing = buckets[targetBucket];
@@ -256,7 +228,6 @@ function mergeBucketState(
   };
 }
 
-/** Create a non-blocking, silently degrading cross-process GitHub rate-limit store. */
 export function createSharedGithubRateLimitStore(
   options: SharedGithubRateLimitStoreOptions = {},
 ): SharedGithubRateLimitStore {
@@ -343,8 +314,6 @@ export function createSharedGithubRateLimitStore(
       const dir = path.dirname(filePath);
       await fs.mkdir(dir, { recursive: true, mode: 0o700 });
       await fs.chmod(dir, 0o700).catch(() => undefined);
-      // A full snapshot read/merge/write must share this lock with other writers.
-      // Legacy readers can keep reading atomically without taking the lock.
       await withCrossProcessLock(`${filePath}.lock`, { label: 'github-rate-limit', waitMs: 500 }, async ({ held }) => {
         if (!held || writeGeneration !== generation) return;
         const existing = await readRateLimitFile(filePath, obs.now);
@@ -361,8 +330,6 @@ export function createSharedGithubRateLimitStore(
         );
         mergedBuckets[obs.bucket] = nextBucket;
 
-        // Keep top-level `until` synced ONLY when GraphQL is actively rate-limited so older
-        // pr-heartbeat-gate.mjs scripts stay compatible without falsely pausing on REST-only limits.
         const graphqlUntil = mergedBuckets.graphql?.until ?? 0;
         const topUntil = graphqlUntil > obs.now ? graphqlUntil : 0;
         const snapshot: SharedRateLimitSnapshot = {

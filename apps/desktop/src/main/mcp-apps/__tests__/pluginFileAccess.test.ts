@@ -5,10 +5,6 @@ import os from 'node:os';
 vi.mock('../../cindy-media/ledger.js', () => ({ ghostCanRead: vi.fn(async () => false) }));
 import { createPluginFileAccess } from '../pluginFileAccess.js';
 
-// A2 production file reader: Range bytes and rejecting changed paths cannot be
-// covered by the pure virtual server fixture. Separate file for isolated disk IO.
-// Minimum failures: suffix Range, unowned media hash, symlink in the final component.
-// Tier: unit, mkdtemp only, no processes or network; cleanup after every case.
 const roots: string[] = [];
 afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));

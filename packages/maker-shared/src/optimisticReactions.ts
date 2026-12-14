@@ -1,28 +1,13 @@
-/**
- * Optimistic reactions for server-backed group chats on Mobile (bot-group-chat.md「手机直连服务器群显示并可添加表情回应」;
- * Desktop has its own `useChatReactions`). A tap shows the current actor's reaction at once, the
- * request runs behind it, and the server's copy takes over again once it agrees. A failed request
- * removes the local change and tells the caller. Taps on one emoji are sent in order and only the
- * last intent is kept. Every intent belongs to the data owner that made it, so an account switch
- * never shows another account's pending reactions. No React here: each app subscribes through
- * `subscribe` / `version`.
- */
-
 export interface ChatReaction { emoji: string; count: number; me: boolean }
 export interface ReactableMessage { id: string; reactions?: ChatReaction[] }
 export type ReactionRequestResult = { ok: true } | { ok: false; errorCode: string };
-/** Sends one reaction change; a thrown error counts as a failure without a code. */
 export type ReactionRequest = (input: { groupId: string; messageId: string; emoji: string; present: boolean }) => Promise<ReactionRequestResult>;
 export interface ReactionCallbacks {
-  /** Re-read the authoritative message after the final write settles. */
   onChanged(messageId: string): void;
-  /** Called once when the server accepts the final intent for this emoji. */
   onAccepted?(): void;
-  /** The last intent failed and its local change was removed; `null` when no code is known. */
   onFailed(errorCode: string | null): void;
 }
 
-/** The reaction choices offered by the reaction pickers, most common first. */
 export const CHAT_REACTION_EMOJIS = [
   '👍', '❤️', '😂', '🎉', '👀', '🙏',
   '✅', '🤔', '🔥', '👏', '🚀', '💯',
@@ -32,31 +17,23 @@ export const CHAT_REACTION_EMOJIS = [
   '👌', '🤝', '💪', '🙌', '👋', '✨',
 ] as const;
 
-/** After the server accepted, its copy wins at the latest by then, even if no agreeing read arrived. */
 export const SETTLED_REACTION_TTL_MS = 15_000;
 
 interface Pending<Owner> {
   owner: Owner;
-  /** What the actor last asked for; shown until the server agrees or a request fails. */
   desired: boolean;
   inFlight: boolean;
-  /** The last request for `desired` succeeded; the entry waits for a server copy that agrees. */
   settled: boolean;
   expiry: ReturnType<typeof setTimeout> | null;
   callbacks: ReactionCallbacks;
 }
 
 export interface OptimisticReactionStore {
-  /** The message as the actor should see it: the server's copy with pending intents applied. */
   apply<T extends ReactableMessage>(groupId: string | undefined, message: T): T;
-  /** A server copy that agrees with an accepted intent ends it; copies from `apply` are ignored. */
   reconcile(groupId: string, message: ReactableMessage): void;
-  /** Shows `present` for the current actor at once and saves it. */
   toggle(request: ReactionRequest, groupId: string, messageId: string, emoji: string, present: boolean, callbacks: ReactionCallbacks): void;
   subscribe(listener: () => void): () => void;
-  /** Changes whenever this message's pending intents change. */
   version(groupId: string, messageId: string): number;
-  /** Test-only: forget every pending reaction. */
   reset(): void;
 }
 
@@ -127,10 +104,8 @@ export function createOptimisticReactionStore<Owner>(owners: { current(): Owner;
         errorCode = result.ok ? undefined : result.errorCode;
       } catch { errorCode = null; }
       entry.inFlight = false;
-      // The account changed or the entry was dropped meanwhile: nothing here is shown any more.
       if (!owners.isCurrent(entry.owner) || pending.get(key)?.get(emoji) !== entry) return;
       if (entry.desired !== present) {
-        // A newer tap is waiting: send it whether or not this one landed; the server keeps the last.
         present = entry.desired;
         continue;
       }

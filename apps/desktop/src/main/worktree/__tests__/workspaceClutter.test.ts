@@ -1,9 +1,5 @@
-/**
- * Test value: verifies zero-token workspace clutter tier boundaries (L0/L1/L2) and
- * readWorkspaceClutterSummary aggregation (branch prefixes, active worktree protection,
- * failed recycle records). Tier: unit; no real Git processes or DB access.
- */
 import { describe, expect, it, vi } from 'vitest';
+import os from 'node:os';
 import path from 'node:path';
 import { computeWorkspaceClutterTier } from '../../../shared/worktreeWorkspaceClutter';
 import { parseLinkedWorktreePaths, readWorkspaceClutterSummary } from '../workspaceClutter';
@@ -179,5 +175,16 @@ describe('readWorkspaceClutterSummary', () => {
       ...deps,
       readActiveWorktreePaths: async () => { throw new Error('DB unavailable'); },
     })).rejects.toThrow('DB unavailable');
+  });
+
+  it('fails fast without spawning git when baseRepo directory does not exist', async () => {
+    const gitExec = vi.fn();
+    const missingRepo = path.join(os.tmpdir(), `cindy-missing-clutter-repo-${Date.now()}-${Math.random()}`);
+    await expect(readWorkspaceClutterSummary(missingRepo, {
+      gitExec: gitExec as never,
+      readActiveWorktreePaths: async () => [],
+      listFailedRecyclePaths: async () => [],
+    })).rejects.toThrow();
+    expect(gitExec).not.toHaveBeenCalled();
   });
 });

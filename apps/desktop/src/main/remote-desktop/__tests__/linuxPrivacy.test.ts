@@ -78,10 +78,6 @@ it('ends only this desktop when native privacy disappears', async () => {
   expect(h.owner.active).toBe(false);
   expect(vi.getTimerCount()).toBe(0);
 });
-// User decision 2026-12-05 (docs/product-rules/privacy-screen.md): masks that stop
-// answering are not someone here choosing to disconnect. The session ends through the
-// failure path (exit protection: a cover), never the local-exit lock; only 「断开连接」 in
-// the compositor's confirmation is the local exit.
 it('ends through the failure path, not the local exit, when native privacy disappears', async () => {
   vi.useFakeTimers();
   const failed = vi.fn(async () => {});
@@ -211,10 +207,6 @@ it('a late input resume cannot clear the replacement owner resume callback', asy
   expect(nextResume).toHaveBeenCalledOnce();
 });
 
-// Remote exit must adopt the compositor cover without a stop/start gap (2026-11-11).
-// Existing lease tests did not cover persistence or native lock acknowledgement.
-// Unit: fake compositor statuses and timers; no physical input or OS changes.
-// Standalone vitest duration: 1.31 s on 2026-11-11.
 it('retains the cover after lease cleanup and remote toggles until native lock confirmation', async () => {
   vi.useFakeTimers();
   const h = fixture();
@@ -258,10 +250,6 @@ it('requests native locking on shutdown and reports unsupported adoption for fal
   expect(old.awake).not.toHaveBeenCalledWith(true);
 });
 
-// PR #14180 review (docs/product-rules/privacy-screen.md): on Hyprland, failing to prepare
-// or cover, an unreadable idle clock, or a locked session must release display-awake so the
-// OS can lock and stay off instead of keeping an uncovered or locked screen awake.
-// Unit: fake probes and clock, no hyprctl or Electron process.
 it('releases display-awake when Hyprland is locked, idle is unreadable, or cover/prepare fails with backoff', async () => {
   let now = 0;
   let enabled = true;
@@ -287,7 +275,6 @@ it('releases display-awake when Hyprland is locked, idle is unreadable, or cover
     onError,
   });
 
-  // Prepare failure releases awake and backs off for AWAY_GUARD_RETRY_MS.
   prepare.mockRejectedValueOnce(new Error('DESKTOP_PRIVACY_UNAVAILABLE'));
   await controller.tick();
   expect(awake).toBe(false);
@@ -297,25 +284,21 @@ it('releases display-awake when Hyprland is locked, idle is unreadable, or cover
   expect(prepare).toHaveBeenCalledTimes(1);
   expect(awake).toBe(false);
 
-  // After backoff expires, unlocked + readable idle keeps the display awake.
   now += 1;
   await controller.tick();
   expect(prepare).toHaveBeenCalledTimes(2);
   expect(awake).toBe(true);
   expect(cover).not.toHaveBeenCalled();
 
-  // Unreadable idle releases awake immediately so the OS can lock.
   idle = null;
   await controller.tick();
   expect(awake).toBe(false);
 
-  // Locked session keeps awake released (e.g. right after the cover locked the screen).
   idle = 5_000;
   unlocked = false;
   await controller.tick();
   expect(awake).toBe(false);
 
-  // Unlocked past awayAfterMs covers; a cover failure releases awake and backs off.
   unlocked = true;
   idle = 60_000;
   cover.mockRejectedValueOnce(new Error('DESKTOP_PRIVACY_UNAVAILABLE'));
@@ -327,8 +310,121 @@ it('releases display-awake when Hyprland is locked, idle is unreadable, or cover
   expect(awake).toBe(true);
   expect(cover).toHaveBeenCalledTimes(2);
 
-  // Disabling releases awake.
   enabled = false;
   await controller.tick();
   expect(awake).toBe(false);
+});
+
+it('locks an in-flight Linux away cover when disabled mid-adoption without dropping it unlocked', async () => {
+  vi.useFakeTimers();
+  let finishAway!: (state: string) => void;
+  let awayReached!: () => void;
+  const awayStarted = new Promise<void>((resolve) => {
+    awayReached = resolve;
+  });
+  const h = fixture();
+  const baseCall = h.call.getMockImplementation()!;
+  h.call.mockImplementation(async (request) => {
+    if (request.op === 'away') {
+      awayReached();
+      return new Promise<string>((resolve) => {
+        finishAway = resolve;
+      });
+    }
+    return baseCall(request);
+  });
+  const covering = h.owner.coverOnExit(() => true);
+  await awayStarted;
+  expect(h.owner.active).toBe(true);
+  expect(h.owner.inputShielded).toBe(false);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(h.call.mock.calls.some(([request]) => request.op === 'stop')).toBe(false);
+  const locking = h.owner.lockOnExit();
+  finishAway('active');
+  await Promise.all([covering, locking]);
+  expect(h.call.mock.calls.filter(([request]) => request.op === 'lock')).toHaveLength(1);
+  expect(h.owner.inputShielded).toBe(true);
+  h.state('locked');
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(h.owner.active).toBe(false);
+});
+
+it('waits for a starting Linux away cover before locking on disable and cleans up failed fresh adoption', async () => {
+  vi.useFakeTimers();
+  let finishStart!: (state: string) => void;
+  let startReached!: () => void;
+  const startCalled = new Promise<void>((resolve) => {
+    startReached = resolve;
+  });
+  const h = fixture();
+  const baseCall = h.call.getMockImplementation()!;
+  h.call.mockImplementation(async (request) => {
+    if (request.op === 'start') {
+      startReached();
+      return new Promise<string>((resolve) => {
+        finishStart = resolve;
+      });
+    }
+    return baseCall(request);
+  });
+  const covering = h.owner.coverOnExit(() => true);
+  await startCalled;
+  const locking = h.owner.lockOnExit();
+  finishStart('active');
+  await Promise.all([covering, locking]);
+  expect(h.call.mock.calls.filter(([request]) => request.op === 'lock')).toHaveLength(1);
+  expect(h.owner.inputShielded).toBe(true);
+  h.state('locked');
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(h.owner.active).toBe(false);
+
+  const failing = fixture();
+  const failBase = failing.call.getMockImplementation()!;
+  failing.call.mockImplementation(async (request) =>
+    request.op === 'away' ? 'unavailable' : failBase(request),
+  );
+  await expect(failing.owner.coverOnExit(() => true)).rejects.toThrow('DESKTOP_PRIVACY_UNAVAILABLE');
+  expect(failing.owner.active).toBe(false);
+  expect(failing.call.mock.calls.some(([request]) => request.op === 'stop')).toBe(true);
+
+  const rejecting = fixture();
+  const rejectBase = rejecting.call.getMockImplementation()!;
+  rejecting.call.mockImplementation(async (request) => {
+    if (request.op === 'away') throw new Error('HYPRCTL_TIMEOUT');
+    return rejectBase(request);
+  });
+  await expect(rejecting.owner.coverOnExit(() => true)).rejects.toThrow('HYPRCTL_TIMEOUT');
+  expect(rejecting.owner.active).toBe(false);
+  expect(rejecting.call.mock.calls.some(([request]) => request.op === 'stop')).toBe(true);
+
+  const existing = fixture();
+  let existingCurrent = true;
+  let finishExistingAway!: (state: string) => void;
+  let existingAwayReached!: () => void;
+  const existingAwayStarted = new Promise<void>((resolve) => {
+    existingAwayReached = resolve;
+  });
+  await existing.owner.set(true, () => existingCurrent);
+  const existingBase = existing.call.getMockImplementation()!;
+  existing.call.mockImplementation(async (request) => {
+    if (request.op === 'away') {
+      existingAwayReached();
+      return new Promise<string>((resolve) => {
+        finishExistingAway = resolve;
+      });
+    }
+    return existingBase(request);
+  });
+  const adoptingExisting = existing.owner.coverOnExit(() => existingCurrent);
+  await existingAwayStarted;
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(existing.call.mock.calls.filter(([request]) => request.op === 'ping')).toHaveLength(0);
+  finishExistingAway('unavailable');
+  await expect(adoptingExisting).rejects.toThrow('DESKTOP_PRIVACY_UNAVAILABLE');
+  expect(existing.owner.active).toBe(true);
+  await vi.advanceTimersByTimeAsync(250);
+  expect(existing.call.mock.calls.filter(([request]) => request.op === 'ping')).toHaveLength(1);
+  existingCurrent = false;
+  existing.owner.stopSession();
+  expect(existing.owner.active).toBe(false);
 });

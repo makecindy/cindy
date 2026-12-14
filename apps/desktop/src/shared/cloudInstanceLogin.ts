@@ -40,7 +40,6 @@ export const cloudLoginHandleSchema = z.strictObject({ handle: z.string().uuid()
 export const cloudLoginDispatchSchema = cloudLoginHandleSchema
   .extend({ action: cloudLoginActionSchema })
   .strict();
-/** UI only. CIS capabilities, PKCE proofs, tickets and credentials stay in Main/CIS. */
 export interface CloudInstanceLoginView {
   handle: string;
   state: DesktopLoginState;

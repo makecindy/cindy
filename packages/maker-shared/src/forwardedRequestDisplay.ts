@@ -1,6 +1,3 @@
-// Persisted envelope dialects, not UI translations. Keep old spellings readable
-// regardless of the viewing device's locale. This parser never grants authorship
-// or permission; the host's receipt validator still consumes the original bytes.
 const DIALECTS = [
   ['[Source] ', 'User’s original words:', 'Agent supplement:', '[Task source] ', 'Task ID:'],
   ['[来源] ', '用户原话：', 'Agent补充：', '[任务来源] ', '任务 ID：'],
@@ -15,14 +12,10 @@ const DIALECTS = [
   ['[Origem] ', 'Palavras originais do usuário:', 'Complemento do Agent:', '[Origem da tarefa] ', 'ID da tarefa:'],
 ] as const;
 
-/** Display only, for attributed machine messages. Decode one complete envelope,
- * never arbitrary backslashes, nested payloads, code fences or truncated previews.
- * The wire body, history, replay and source receipts must remain untouched. */
-export function forwardedRequestDisplayText(body: string): string {
-  if (!body.startsWith('[')) return body;
+function decodeForwardedRequest(body: string) {
+  if (!body.startsWith('[')) return null;
   const lines = body.split('\n');
   for (const [sourcePrefix, userPrefix, agentPrefix, taskPrefix, taskIdPrefix] of DIALECTS) {
-    // Background tasks prepend two host lines separated by blank lines.
     const offset = lines.length === 7 && lines[0].startsWith(taskPrefix)
       && lines[1] === '' && lines[2].startsWith(`${taskIdPrefix} `) && lines[3] === '' ? 4 : 0;
     if (lines.length !== offset + 3 || !lines[offset].startsWith(sourcePrefix)
@@ -34,8 +27,20 @@ export function forwardedRequestDisplayText(body: string): string {
       const agent: unknown = JSON.parse(quotedAgent);
       if (typeof user !== 'string' || typeof agent !== 'string'
         || JSON.stringify(user) !== quotedUser || JSON.stringify(agent) !== quotedAgent) continue;
-      return [...lines.slice(0, offset), lines[offset], '', userPrefix, '', user, '', agentPrefix, '', agent].join('\n');
-    } catch { /* Malformed or incomplete history stays verbatim. */ }
+      return { prefix: lines.slice(0, offset + 1), userPrefix, agentPrefix, user, agent };
+    } catch { }
   }
-  return body;
+  return null;
+}
+
+export function forwardedRequestDisplayText(body: string): string {
+  const decoded = decodeForwardedRequest(body);
+  if (!decoded) return body;
+  const { prefix, userPrefix, agentPrefix, user, agent } = decoded;
+  return [...prefix, '', userPrefix, '', user, '', agentPrefix, '', agent].join('\n');
+}
+
+export function forwardedRequestPreviewText(body: string): string {
+  const decoded = decodeForwardedRequest(body);
+  return decoded ? (decoded.agent.trim() ? decoded.agent : decoded.user) : body;
 }

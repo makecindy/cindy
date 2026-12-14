@@ -12,11 +12,6 @@ export interface FileBrowserSegmentOption<T extends string> {
   testID?: string;
 }
 
-/**
- * 文件浏览 / 预览页的二选一切换(搜索范围、渲染 / 源码)。
- * 与远程桌面同一平台惯例:iOS 用系统分段控件,其它端用共享分段选项
- * (胶囊外框 + tab 角色 + 选中态,选中只换色不加粗)。两端命中高度都是 44。
- */
 export function FileBrowserSegmentedControl<T extends string>({
   accessibilityLabel,
   onChange,
@@ -40,6 +35,7 @@ export function FileBrowserSegmentedControl<T extends string>({
     return (
       <View accessibilityLabel={accessibilityLabel} style={style} testID={testID}>
         <SegmentedControl
+          accessibilityLabel={accessibilityLabel}
           appearance={mode}
           onChange={({ nativeEvent }) => {
             const next = options[nativeEvent.selectedSegmentIndex];

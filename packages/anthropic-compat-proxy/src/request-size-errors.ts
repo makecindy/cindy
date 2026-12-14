@@ -9,18 +9,12 @@ export interface RequestSizeError {
 
 const bytes = (value: string, unit: string): number => Math.floor(Number(value.replace(/,/g, '')) * (unit.toLowerCase().startsWith('m') ? 1024 * 1024 : unit.toLowerCase().startsWith('k') ? 1024 : 1));
 
-/** Human-readable local request-size rejection; numbers are part of the user-visible contract. */
 export function formatRequestTooLargeMessage(actualBytes: number, limitBytes: number): string {
   const mib = (value: number): string => `${(value / (1024 * 1024)).toFixed(1)} MiB`;
   const grouped = (value: number): string => Math.floor(value).toLocaleString('en-US');
   return `Request body is ${mib(actualBytes)} (${grouped(actualBytes)} bytes), above the ${mib(limitBytes)} (${grouped(limitBytes)} bytes) single-request limit, so it was stopped before upload. Start a new task or restart the buddy, and avoid reading whole files into context.`;
 }
-
-/** Classify decoded (possibly nested JSON) upstream text without retaining its payload. */
 export function classifyRequestSizeError(input: string): RequestSizeError {
-  // Limit work before case conversion: 4096 UTF-16 units (about 4 KiB for the
-  // ASCII provider messages). Bound every repetition below as well, so repeated
-  // keywords cannot cause unbounded overlapping scans of non-digit suffixes.
   const text = input.slice(0, 4096).toLowerCase();
   if (/unsupported image format|image format is not supported|invalid image format/.test(text)) return { kind: 'unsupported-image-format' };
   if (/model does not support image|does not support images|only supports text modality|image modality is not supported/.test(text)) return { kind: 'unsupported-image' };

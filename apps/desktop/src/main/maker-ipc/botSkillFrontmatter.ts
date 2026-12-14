@@ -16,19 +16,15 @@ export function unescapeFrontmatterValue(raw: string): string {
   return trimmed;
 }
 
-/** Same metadata semantics for full reads and streamed, byte-bounded previews. */
 export function createBotSkillFrontmatterReader(maxFieldBytes = Infinity) {
   const fields = new Map<string, string>();
   let block: { key?: string; header: string; indent: number; parts: string[]; bytes: number } | undefined;
   const finishBlock = () => {
     if (block?.key) {
       try {
-        // Parse only an isolated scalar, not arbitrary YAML objects/aliases.
-        // js-yaml supplies folding, indentation and chomping semantics.
         const parsed = yaml.load(`value: ${block.header}\n${block.parts.join('')}`) as { value?: unknown };
         fields.set(block.key, typeof parsed?.value === 'string' ? parsed.value : '');
       } catch {
-        // Malformed hand-written metadata stays listable, as before.
         fields.set(block.key, block.header);
       }
     }
@@ -54,7 +50,6 @@ export function createBotSkillFrontmatterReader(maxFieldBytes = Infinity) {
       const key = text.slice(0, separator).trim();
       let value = text.slice(separator + 1).trim();
       if (isFrontmatterBlock(value)) {
-        // Consume unknown blocks too: their "description:" lines are content.
         block = { ...(METADATA_KEYS.has(key) ? { key } : {}), header: value, indent, parts: [], bytes: 0 };
       } else if (METADATA_KEYS.has(key)) {
         if (truncated && /^["']/.test(value) && !value.endsWith(value[0])) value += value[0];

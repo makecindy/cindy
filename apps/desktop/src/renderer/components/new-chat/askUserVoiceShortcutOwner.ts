@@ -1,22 +1,6 @@
-/**
- * Picks the one question card that answers the voice shortcut.
- *
- * Several cards can be on screen at once (split panes, Orca columns, group
- * chats where more than one teammate asks). Every card hears each press, so
- * each asks here before acting and exactly one card claims it:
- *
- * 1. a card that is already dictating — the press stops it;
- * 2. the card holding keyboard focus. Focus on any control outside every card
- *    (a text field, button, link, menu or dialog) means the press belongs there
- *    (the composer or the global overlay), so no card claims it;
- * 3. otherwise an Orca lead's card, then the card that appeared most recently.
- *
- * A minimized or hidden card never starts dictation.
- */
 import { isForeignKeyboardControl } from '@/lib/editableKeyboardTarget';
 
 export type AskUserVoiceShortcutCard = {
-  /** Orca lead card: wins step 3 over worker cards, even newer ones. */
   preferred: boolean;
   getElement: () => Element | null;
   isBusy: () => boolean;
@@ -28,7 +12,6 @@ type Entry = AskUserVoiceShortcutCard & { order: number };
 const cards = new Set<Entry>();
 let lastOrder = 0;
 
-/** Appearance order for a newly mounted card; later cards win step 3. */
 export function nextAskUserVoiceShortcutOrder(): number {
   lastOrder += 1;
   return lastOrder;
@@ -36,7 +19,6 @@ export function nextAskUserVoiceShortcutOrder(): number {
 
 function isShown(element: Element | null): boolean {
   if (!element?.isConnected) return false;
-  // Electron's Chromium has checkVisibility; jsdom does not and renders nothing hidden.
   return typeof element.checkVisibility === 'function' ? element.checkVisibility() : true;
 }
 

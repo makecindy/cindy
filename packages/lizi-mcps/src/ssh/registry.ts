@@ -1,14 +1,3 @@
-/**
- * ssh/registry.ts
- * ---------------------------------------------------------------------------
- * Mirrors SchedulerToolRegistry — fine-grained ssh tools register here, NOT
- * directly on the McpServer. The MCP server only exposes `list_tools` +
- * `call_tool` entry tools, keeping startup context cost low. INVALID_ARGS
- * surfaces the JSON schema so the model self-corrects.
- *
- * One category 'ssh' for now.
- */
-
 import { InvalidArgsFeedback } from '../shared/invalidArgs.js';
 import { z } from 'zod';
 import { ensureZodDefaultLocale } from '../shared/zodLocale.js';
@@ -102,7 +91,6 @@ export class SshToolRegistry {
       };
     }
 
-    // strict:未知字段直接判失败(而非默默剥掉)，失败分支带 schema + hint 供自纠。
     ensureZodDefaultLocale();
     let objSchema = this.compiledSchemas.get(def.name);
     if (!objSchema) {

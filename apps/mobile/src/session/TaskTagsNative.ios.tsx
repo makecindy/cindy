@@ -42,7 +42,6 @@ import type { TaskTagsExpandedState } from './TaskTags';
 import type { NativeTagSwatchProps, NativeTaskTagsExpandedProps } from './TaskTagsNative';
 import { TAG_SWATCH, taskTagMoveTarget } from './taskTagsNativePage';
 
-/** One drawn swatch for every tag surface; the outline only rescues white tags. */
 export function NativeTagSwatch({ color, checkColor, outlined, selected, size }: NativeTagSwatchProps) {
   const { colors } = useTheme();
   const check = size >= TAG_SWATCH.picker ? iconSize.sm : iconSize.xs;
@@ -90,7 +89,6 @@ function NameField({
   onChange(value: string): void;
 }) {
   const { colors } = useTheme();
-  // Native owns the text while typing; the form page remounts this for each edit.
   const text = useNativeState(value);
   return (
     <TextField
@@ -105,7 +103,6 @@ function NameField({
   );
 }
 
-/** Two even rows; each swatch keeps a full 44pt target. */
 function ColorGrid({ form }: { form: TaskTagsExpandedState['form'] }) {
   const rows = [form.colors.slice(0, 6), form.colors.slice(6)];
   return (
@@ -244,13 +241,11 @@ function TagForm({ state }: { state: TaskTagsExpandedState }) {
   );
 }
 
-/** SwiftUI rendering of the expanded tag pages: list, add / edit, delete confirmation. */
 export function NativeTaskTagsExpanded({ state, onSortingChange }: NativeTaskTagsExpandedProps) {
   const { t } = useTranslation();
   const [sorting, setSorting] = useState(false);
   const latest = useRef({ sorting, state });
   latest.current = { sorting, state };
-  // SwiftUI requires editMode on the enclosing Form/List, not on its row group.
   useEffect(() => {
     onSortingChange?.(sorting);
     return () => onSortingChange?.(false);
@@ -258,8 +253,6 @@ export function NativeTaskTagsExpanded({ state, onSortingChange }: NativeTaskTag
   useEffect(() => {
     if (state.page !== 'list') setSorting(false);
   }, [state.page]);
-  // The failure text arrives asynchronously and focus does not move to it, so a footer
-  // alone is silent in VoiceOver; the React Native panel exposed it as an alert.
   useEffect(() => {
     if (state.message) AccessibilityInfo.announceForAccessibility(state.message);
   }, [state.message]);
@@ -312,7 +305,6 @@ export function NativeTaskTagsExpanded({ state, onSortingChange }: NativeTaskTag
               state.onMove(from, taskTagMoveTarget(from, destination));
             }}
           >
-            {/* A transparent Group adds a nested native ForEach and prevents row moves. */}
             {state.tags.map((tag) => (
               <ComposerNativeRow
                 key={tag.id}

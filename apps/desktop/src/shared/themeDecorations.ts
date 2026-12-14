@@ -1,92 +1,54 @@
-/**
- * Declarative theme decorations carried by `.cindy` theme packages (format v2).
- *
- * A theme supplies vector path data, numbers and colors only. The client owns
- * every renderer and every place a decoration can appear; packages never carry
- * markup, CSS, URLs or scripts. Older clients ignore the whole `decorations`
- * field, so a decorated package still installs there with its colors and assets.
- */
-
 export type ThemeDecorationViewBox = [number, number, number, number];
 
-/** `#rrggbb`, `#rrggbbaa`, or the id of a color token in the active palette. */
 export type ThemeDecorationColor = string;
 
 interface ThemeDecorationArt {
   viewBox: ThemeDecorationViewBox;
-  /** Stroked path data. At least one of `paths` / `fills` is required. */
   paths?: string[];
-  /** Filled path data, e.g. a pencil ribbon whose thickness varies like pen pressure. */
   fills?: string[];
-  /** Stroke width of `paths` in CSS px. */
   strokeWidth?: number;
   color?: ThemeDecorationColor;
 }
 
-/** A stroked vector drawn on a navigation row while it is hovered or selected. */
 export interface ThemeRowStateDecoration extends ThemeDecorationArt {
-  /** `frame` covers the row; `underline` sits under its content. */
   placement: 'frame' | 'underline';
-  /** Frame only: keep this many viewBox units at each corner undistorted (9-slice). */
   slice?: number;
-  /** Underline only: repeat the artwork horizontally at its own aspect ratio. */
   tile?: boolean;
-  /** Frame: inset (negative extends outside) on every side. Underline: horizontal inset. */
   inset?: number;
-  /** Underline box height. */
   height?: number;
-  /** Underline distance from the row's bottom edge. */
   offset?: number;
-  /** Left-to-right draw-in when the state starts. 0 or absent shows it at once. */
   revealMs?: number;
-  /** Opacity settle when the state starts, from `fadeFrom` to 1. */
   fadeMs?: number;
   fadeFrom?: number;
-  /**
-   * Selected only: when the selection moves within a list, the ornament slides
-   * from the previous row to the new one for up to this long. 0 or absent jumps.
-   */
   glideMs?: number;
 }
 
-/** A 9-slice frame drawn around a surface, replacing its plain border. */
 export interface ThemeSurfaceFrameDecoration extends ThemeDecorationArt {
-  /** Corner size in viewBox units; the artwork renders 1 unit = 1 CSS px. */
   slice: number;
-  /** Extends the frame outside the surface without changing layout. */
   outset?: number;
 }
 
 export interface ThemeSelectionDecoration {
   style: 'wavy-underline' | 'underline' | 'highlight';
   color?: ThemeDecorationColor;
-  /** Selection background; required for `highlight`, transparent by default otherwise. */
   background?: ThemeDecorationColor;
   thickness?: number;
 }
 
 export interface ThemeSignaturePenStroke {
-  /** Center line revealing the artwork, in writing order. */
   d: string;
-  /** Pen width in viewBox units. */
   width?: number;
   delayMs?: number;
   durationMs?: number;
 }
 
-/** Brand signature: written once on the startup brand stage, static elsewhere. */
 export interface ThemeSignatureDecoration {
   viewBox: ThemeDecorationViewBox;
-  /** Filled artwork paths (an outlined signature). */
   fill?: string[];
-  /** Stroked artwork paths (center-line lettering). */
   lines?: string[];
-  /** Width of `lines`, in viewBox units. */
   lineWidth?: number;
-  /** Writing order; defaults to `lines`. Filled artwork needs pen strokes to animate. */
   pen?: ThemeSignaturePenStroke[];
   color?: ThemeDecorationColor;
-  /** Total writing time when pen strokes omit their own timing. 0 or absent is static. */
   writeMs?: number;
 }
 
@@ -111,13 +73,10 @@ export const THEME_DECORATION_LIMITS = {
   underlineOffset: [-8, 16],
   rowMs: [0, 1000],
   fadeFrom: [0, 1],
-  /** A glide is a short transition between rows, within the base motion range. */
   glideMs: [0, 400],
   selectionThickness: [1, 4],
   signatureWidth: [0.1, 100],
-  /** Writing ends within the shortest startup screen (2s for returning sessions). */
   signatureMs: [0, 1800],
-  /** 9-slice art renders 1 viewBox unit = 1px; keeps the rasterized image small. */
   sliceArtSize: 2048,
 } as const;
 
@@ -130,9 +89,6 @@ export const THEME_DECORATION_DEFAULTS = {
   selectionThickness: 1.5,
 } as const;
 
-// Path data grammar characters only: commands, numbers, separators. No quotes,
-// angle brackets, parentheses or `#`, so a value cannot leave an attribute or URL.
-// Whitespace is spelled out so the authoring checker (Python) accepts the same set.
 const PATH_DATA = /^[ \t\n\r\f]*[Mm][MmLlHhVvCcSsQqTtAaZz0-9eE.,+\- \t\n\r\f]*$/;
 const HEX_COLOR = /^#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
 const COLOR_TOKEN = /^[a-z][a-z0-9-]{0,63}$/;
@@ -141,13 +97,6 @@ function fail(field: string): never {
   throw new Error(`Invalid 'decorations${field ? `.${field}` : ''}'.`);
 }
 
-/**
- * Known fields are validated strictly and unknown fields are ignored. A slot
- * whose known fields are invalid is skipped by `parseThemeDecorations`, so a
- * package written for a newer client (new values, wider ranges) still installs
- * here with its colors and the decorations this client understands. Authoring
- * validation (the theme creator's checker) reports both cases instead.
- */
 function record(value: unknown, field: string): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) fail(field);
   return value as Record<string, unknown>;
@@ -227,7 +176,6 @@ function parseRowState(value: unknown, field: string): ThemeRowStateDecoration {
   const fadeMs = optionalNumber(raw.fadeMs, `${field}.fadeMs`, L.rowMs);
   const fadeFrom = optionalNumber(raw.fadeFrom, `${field}.fadeFrom`, L.fadeFrom);
   if (fadeFrom !== undefined && fadeMs === undefined) fail(`${field}.fadeFrom`);
-  // Only a selection moves between rows; a hover ornament has nowhere to glide from.
   if (raw.glideMs !== undefined && field !== 'row.selected') fail(`${field}.glideMs`);
   const glideMs = optionalNumber(raw.glideMs, `${field}.glideMs`, L.glideMs);
   return {
@@ -295,16 +243,13 @@ function parseSignature(value: unknown): ThemeSignatureDecoration {
         ...(durationMs !== undefined ? { durationMs } : {}),
       };
     });
-    // Explicit timing is all-or-nothing so a sequence is never half specified.
     const timed = pen.filter(stroke => stroke.delayMs !== undefined || stroke.durationMs !== undefined);
     if (timed.length && (timed.length !== pen.length || timed.some(s => s.delayMs === undefined || s.durationMs === undefined))) {
       fail('signature.pen');
     }
-    // The whole sequence, not each stroke, must end within the startup screen.
     if (timed.length && Math.max(...pen.map(s => s.delayMs! + s.durationMs!)) > L.signatureMs[1]) fail('signature.pen');
   }
   const writeMs = optionalNumber(raw.writeMs, 'signature.writeMs', L.signatureMs);
-  // Filled artwork has no center line to follow; it needs explicit pen strokes to write.
   if (writeMs && !lines && !pen) fail('signature.pen');
   const tint = color(raw.color, 'signature.color');
   return {
@@ -318,7 +263,6 @@ function parseSignature(value: unknown): ThemeSignatureDecoration {
   };
 }
 
-/** Parses one slot; an invalid slot is skipped rather than rejecting the theme. */
 function slot<T>(value: unknown, parse: (value: unknown) => T): T | undefined {
   if (value === undefined) return undefined;
   try {
@@ -332,11 +276,6 @@ function group(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 }
 
-/**
- * Package parser: keeps every valid slot and drops invalid or unknown ones, so
- * nothing invalid reaches rendering and nothing here rejects a theme. Yields
- * undefined when no slot survives.
- */
 export function parseThemeDecorations(raw: unknown): ThemeDecorations | undefined {
   const value = group(raw);
   const row = group(value.row);

@@ -1,13 +1,3 @@
-/**
- * 读取某个供应商的组(含组内电脑实时状态)。组设置变化时 main 广播 CHANGED；组内电脑的在线与
- * 运行情况没有推送，打开期间定时重读。
- *
- * 读组要逐台问组内电脑的状态，可能要好几秒。所以打开时先显示已知的组，再在后台刷新
- * (2026-10-11 用户反馈：每次进来都看到先「未设置」再跳成组)：
- * - 这个窗口读过就先用上次的结果(按账号存，换账号不沿用)；
- * - 没读过就用本机组设置快照(useLocalProviderGroups，全窗口共用、模型列表启动时就读好)排出组与组内电脑，
- *   每台的状态先显示「检查中」，读回来再补上。
- */
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
@@ -16,19 +6,15 @@ import { peekLocalProviderGroup } from './useLocalProviderGroups';
 import { providerGroupManagementCommand, providerManagementErrorKey } from './providerManagement';
 import { extractIpcError } from '@/utils/ipcError';
 
-/** 组内电脑在线、正在运行等状态的重读间隔。 */
 const REFRESH_INTERVAL_MS = 15_000;
 
 interface CachedGroupView {
   view: ProviderGroupView;
-  /** Absolute deadlines derived from the host's remaining display budget. */
   wallUntil?: number;
   monoUntil?: number;
-  /** Sticky observation: wall rollback must not make an observed expiry live again. */
   expired?: boolean;
 }
 
-/** 上次读到的组，按「账号 + 供应商」存。 */
 const lastViews = new Map<string, CachedGroupView>();
 
 function cacheKey(providerId: string, deviceId?: string): string {
@@ -56,14 +42,10 @@ function staleGroupView(view: ProviderGroupView): ProviderGroupView {
   return { ...view, providerContinuity: { stale: true, remainingMs: 0 } };
 }
 
-/** 打开时先显示的组；null = 还不知道有没有组。 */
 function knownView(providerId: string, deviceId?: string, initialConfig?: ProviderGroupConfig | null): ProviderGroupView | null {
   const cached = lastViews.get(cacheKey(providerId, deviceId));
   if (cached) {
     if (cached.expired) return staleGroupView(cached.view);
-    // A cached view may be recalled long after its bounded display window. Keep
-    // config fallback for navigation, but never present its member/running/quota
-    // rows as live status once either clock passed the forwarded deadline.
     if (cached.wallUntil !== undefined && cached.monoUntil !== undefined
       && (Date.now() >= cached.wallUntil || performance.now() >= cached.monoUntil)) {
       cached.expired = true;
@@ -80,7 +62,6 @@ export interface ProviderGroupState {
   view: ProviderGroupView | null;
   loading: boolean;
   failed: boolean;
-  /** The current view's forwarded display budget has ended. */
   expired: boolean;
   errorKey: string | null;
   reload: () => Promise<void>;
@@ -90,9 +71,6 @@ export interface ProviderGroupState {
 
 export function useProviderGroup(providerId: string, options: { live?: boolean; deviceId?: string; initialConfig?: ProviderGroupConfig | null } = {}): ProviderGroupState {
   const { deviceId, initialConfig } = options;
-  // The exact cached entry this hook is displaying. An expiry observed during
-  // render must latch on this shared source, not only on this mount's ref, so an
-  // unmount/reopen after a wall rollback cannot revive it.
   const cachedEntry = lastViews.get(cacheKey(providerId, deviceId)) ?? null;
   const [view, setView] = useState<ProviderGroupView | null>(() => knownView(providerId, deviceId, initialConfig));
   const [loading, setLoading] = useState(() => knownView(providerId, deviceId, initialConfig) === null || Boolean(deviceId));
@@ -113,9 +91,6 @@ export function useProviderGroup(providerId: string, options: { live?: boolean; 
     }
     if (deadline.wallUntil === undefined || deadline.monoUntil === undefined) return false;
     if (Date.now() < deadline.wallUntil && performance.now() < deadline.monoUntil) return false;
-    // Latch a boundary observed during render; this is a ref, not a state update
-    // or notification. Latch the shared cache entry too: a later wall rollback
-    // must not revive the same source when the hook remounts and reopens it.
     deadline.expired = true;
     if (viewEntry.current) viewEntry.current.expired = true;
     return true;

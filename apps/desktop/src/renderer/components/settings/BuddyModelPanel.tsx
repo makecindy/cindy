@@ -1,8 +1,3 @@
-/**
- * 伙伴用哪个模型(2026-11-26 用户裁决，方案 B「默认为主」)：一台电脑上的伙伴一般都用同一个默认模型，
- * 只有真的不一样的伙伴才单独设置。伙伴只用一个模型(或一条智能路由)，不再有备用：想要出问题时自动换来源就选智能路由。
- * 本机与其他电脑共用这一块；其他电脑上的保存经那台电脑执行，模型从那台的目录里选。
- */
 import { useMemo } from 'react';
 
 import { Select } from '@/components/ui/select';
@@ -23,7 +18,6 @@ export interface BuddyModelPanelBuddy {
   capabilities: Pick<BotCapabilities, 'modelChainOverride' | 'modelChain'>;
 }
 
-/** 与智能路由列表里「按模型」「按供应商」同一档小标题。 */
 const GROUP_LABEL = 'px-1 text-12 font-medium leading-[1.33] text-[var(--text-tertiary)]';
 
 export function BuddyModelPanel({
@@ -40,13 +34,10 @@ export function BuddyModelPanel({
   onNavigateToProviders,
 }: {
   defaultChain: BotModelRoute[];
-  /** 不传：这里不能改默认(那台电脑是旧版本)，改为显示 `defaultNote`。 */
   onDefaultChange?(chain: BotModelRoute[]): void;
-  /** 默认模型是自定义的：给「恢复默认」，回到按产品推荐自动选。 */
   onDefaultRestore?(): void;
   defaultNote?: string;
   buddies: readonly BuddyModelPanelBuddy[];
-  /** chain 为 null：改回跟随默认。 */
   onSetBuddy(id: string, chain: BotModelRoute[] | null): void;
   deviceId?: string;
   hostModelGroups?: ModelGroupsConfig;
@@ -76,7 +67,6 @@ export function BuddyModelPanel({
           settingsRows={{
             primaryLabel: t('modelGroups.buddies.defaultLabel'),
             primaryHint: defaultNote ?? t('modelGroups.buddies.defaultHint'),
-            // 伙伴的模型常带远程电脑名，标签会把它挤到看不清；恢复按钮已说明是自定义的。
             hideCustomizedBadge: true,
           }}
           value={defaultChain}

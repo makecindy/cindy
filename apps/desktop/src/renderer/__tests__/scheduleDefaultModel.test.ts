@@ -1,17 +1,3 @@
-/**
- * scheduleDefaultModel.test.ts
- * ---------------------------------------------------------------------------
- * 回归 useScheduleForm.ts 新任务默认模型的三级回退约定:
- *   1. 上次建自动化任务时选的模型(scheduleFormPrefs.lastByAgent)优先
- *   2. 没有 → 跟随对话上次选择(newMakerDraft localStorage **真实持久化值**,
- *      不吃 sanitize 的默认回填 —— 全新用户不能被对话侧的 Opus 默认顶掉)
- *   3. 都没有 → 新建任务默认(resolveNewTaskDefaultRoute,与 runner 对空 model 任务的
- *      实时解析同源);不写死型号,供应商清单未到位或无可用来源时为 ''
- *
- * 项目 vitest env=node,无 window。与 newMakerDraft.test.ts 同款:
- * vi.stubGlobal 注入最小 localStorage,避免新增 jsdom 依赖。
- */
-
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 import type { CatalogModel, ProviderView } from '@cindy/model-providers';
@@ -108,8 +94,6 @@ function seedSchedulePrefs(model: string): void {
 }
 
 function seedChatDraft(ccModel?: string, opts: { chosen?: boolean } = {}): void {
-  // chosen 默认 true —— 模拟用户在 New Maker 界面显式选过 cc 模型
-  // (patchVendorPrefs 会打 modelChosenByVendor 标记)。
   const chosen = opts.chosen ?? true;
   memStorage.setItem(
     CHAT_DRAFT_KEY,
@@ -125,8 +109,6 @@ function seedChatDraft(ccModel?: string, opts: { chosen?: boolean } = {}): void 
 }
 
 describe('getScheduleDefaultModel 三级回退', () => {
-  // Unit characterization for the reported Grok default: existing tests cover
-  // schedule reads, but not whether saving a schedule changes ordinary defaults.
   it('自动任务记住 Grok 时，不改普通新建任务的模型与来源', async () => {
     const draft = await import('@/state/newMakerDraft');
     draft.patchVendorPrefs('pi', { model: 'gpt-6-sol', providerId: 'openai' });
@@ -209,7 +191,6 @@ describe('getScheduleDefaultModel 三级回退', () => {
       model: 'claude-sonnet-5',
       providerId: 'xd',
     });
-    // 清单未到位:先保留记着的来源,等清单到位在该来源内回填模型。
     expect(makeFormFromSchedule(null)).toMatchObject({ model: '', providerId: 'xd' });
   });
 
@@ -224,9 +205,6 @@ describe('getScheduleDefaultModel 三级回退', () => {
   });
 
   it('三级:对话 draft 持久化了种子默认 model 但用户从未显式选过 → 不算上次选择,按清单校准', async () => {
-    // lastByVendor 整个快照随任意 draft 写入落盘:只改过 workingDir / 只用过
-    // Codex 的用户,持久化里也躺着 cc 的种子默认。没有显式选择标记时不能当成
-    // 用户选择,必须按供应商清单校准(这里种子没有已连接来源)。
     seedChatDraft('claude-opus-4-8', { chosen: false });
     const { getScheduleDefaultModel } = await loadModule();
     expect(getScheduleDefaultModel('claude-code', PROVIDERS)).toBe('claude-opus-5-5');

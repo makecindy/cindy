@@ -42,7 +42,6 @@ describe('parseOutboundProxyUrl', () => {
   });
 
   it('rejects unsupported schemes and garbage', () => {
-    // https: = TLS-to-proxy, socks4/4a = 无认证无 IPv6 的老协议,都不支持。
     expect(parseOutboundProxyUrl('https://127.0.0.1:7890')).toBeNull();
     expect(parseOutboundProxyUrl('socks4://127.0.0.1:1080')).toBeNull();
     expect(parseOutboundProxyUrl('socks4a://127.0.0.1:1080')).toBeNull();
@@ -52,8 +51,6 @@ describe('parseOutboundProxyUrl', () => {
   });
 
   it('unbrackets IPv6 proxy hostnames for TCP connect while keeping the bracketed url form', () => {
-    // WHATWG URL.hostname 对 IPv6 带方括号;connect host 必须是裸地址(回归:
-    // 带括号的 hostname 直接交给 net.connect 会解析失败)。
     const parsed = parseOutboundProxyUrl('http://[::1]:7890');
     expect(parsed).toEqual({
       kind: 'http',
@@ -73,10 +70,8 @@ describe('parseOutboundProxyUrl', () => {
       username: undefined,
       password: undefined,
     });
-    // socks5h 的「域名交给代理解析」就是本实现的固定语义,别名归一成 socks5://。
     expect(parseOutboundProxyUrl('socks5h://127.0.0.1:1080')?.url).toBe('socks5://127.0.0.1:1080');
     expect(parseOutboundProxyUrl('socks://127.0.0.1:1080')?.kind).toBe('socks5');
-    // 省略端口 → SOCKS 默认 1080,url 补齐端口便于读日志。
     expect(parseOutboundProxyUrl('socks5://proxy.corp')).toMatchObject({
       url: 'socks5://proxy.corp:1080',
       hostname: 'proxy.corp',
@@ -96,7 +91,6 @@ describe('parseOutboundProxyUrl', () => {
   });
 
   it('drops socks5 credentials that exceed the RFC 1929 single-byte length prefix', () => {
-    // 超长凭证无法表达;静默截断会把错的凭证发出去,按「没有凭证」处理更好排查。
     const parsed = parseOutboundProxyUrl(`socks5://${'u'.repeat(256)}:pass@127.0.0.1:1080`);
     expect(parsed).toMatchObject({ kind: 'socks5', username: undefined, password: undefined });
   });
@@ -104,7 +98,6 @@ describe('parseOutboundProxyUrl', () => {
   it('never throws on malformed percent-encoding in userinfo (regression: URIError escaped fail-open)', () => {
     const parsed = parseOutboundProxyUrl('http://user%GG:pa%ZZss@127.0.0.1:8080');
     expect(parsed?.hostname).toBe('127.0.0.1');
-    // 解不开的按原文进 Basic,不抛 URIError。
     expect(parsed?.authHeader).toBe(`Basic ${Buffer.from('user%GG:pa%ZZss').toString('base64')}`);
   });
 });
@@ -115,8 +108,6 @@ describe('outboundProxyAgentKey', () => {
   });
 
   it('never collides across credentials that contain the separator', () => {
-    // 回归:拼接式 key 下 `a:b`+`c` 与 `a`+`b:c` 都产生 "a:b:c",第二次查询会复用
-    // 按第一组凭证建的 agent,用错身份去认证。
     expect(outboundProxyAgentKey(socks('a:b', 'c'), 'https:'))
       .not.toBe(outboundProxyAgentKey(socks('a', 'b:c'), 'https:'));
     expect(outboundProxyAgentKey(socks('u', 'p'), 'https:'))
@@ -139,7 +130,6 @@ describe('formatAuthority', () => {
     expect(formatAuthority('2001:db8::1', 443)).toBe('[2001:db8::1]:443');
     expect(formatAuthority('example.com', 8080)).toBe('example.com:8080');
     expect(formatAuthority('10.0.0.1', 80)).toBe('10.0.0.1:80');
-    // URL.hostname 已带方括号的形态不能二次包裹。
     expect(formatAuthority('[2001:db8::1]', 443)).toBe('[2001:db8::1]:443');
   });
 });
@@ -168,7 +158,6 @@ describe('isLoopbackHostname', () => {
     expect(isLoopbackHostname('localhost')).toBe(true);
     expect(isLoopbackHostname('sub.localhost')).toBe(true);
     expect(isLoopbackHostname('::1')).toBe(true);
-    // WHATWG URL.hostname 的 IPv6 形态带方括号,同样要识别。
     expect(isLoopbackHostname('[::1]')).toBe(true);
     expect(isLoopbackHostname('api.anthropic.com')).toBe(false);
     expect(isLoopbackHostname('10.0.0.1')).toBe(false);
@@ -208,10 +197,8 @@ describe('createEnvOutboundProxyResolver', () => {
     const env = { HTTPS_PROXY: 'http://127.0.0.1:1' };
     const r = (noProxy: string, url: string) =>
       createEnvOutboundProxyResolver({ ...env, NO_PROXY: noProxy })(url);
-    // 裸 IPv6:末段纯数字也不能被拆成端口(回归:`2001:db8::1` 曾被拆成 host `2001:db8::` + port 1)。
     expect(r('2001:db8::1', 'https://[2001:db8::1]')).toBeNull();
     expect(r('2001:db8::1', 'https://[2001:db8::99]')).toBe('http://127.0.0.1:1');
-    // [v6]:port 无歧义带端口形式:端口一致命中,不一致不命中。
     expect(r('[2001:db8::1]:8443', 'https://[2001:db8::1]:8443')).toBeNull();
     expect(r('[2001:db8::1]:8443', 'https://[2001:db8::1]')).toBe('http://127.0.0.1:1');
     expect(r('[2001:db8::1]', 'https://[2001:db8::1]')).toBeNull();
@@ -234,7 +221,6 @@ describe('hasProxyEnvConfig', () => {
     expect(hasProxyEnvConfig({ HTTPS_PROXY: '   ' })).toBe(false);
   });
 
-  // 回归：旧 Cindy 的 cli-proxy-bridge 经子进程/常驻终端泄漏给新实例时，不能把死桥当成用户显式代理。
   it.each([
     [
       'ignores matching inherited cli-proxy-bridge proxy vars',
@@ -311,12 +297,9 @@ describe('TunnelingHttpsAgent', () => {
     while (cleanups.length) await cleanups.pop()!();
   });
 
-  // 测试自签证书运行时生成(CN/SAN = upstream.test),不在仓库里存任何 PEM 私钥
-  // (即使是测试专用的假密钥也会触发 secret scanning / push protection)。
   let tlsKey = '';
   let tlsCert = '';
   beforeAll(async () => {
-    // 有效期用默认(365 天)—— 每次运行现生成,不存在过期问题。
     const pems = await generateSelfSignedCert([{ name: 'commonName', value: 'upstream.test' }], {
       keySize: 2048,
       algorithm: 'sha256',
@@ -329,7 +312,6 @@ describe('TunnelingHttpsAgent', () => {
     tlsCert = pems.cert;
   });
 
-  /** 起一个最小 CONNECT 代理:记录 CONNECT 目标,把隧道打到本地指定端口。 */
   async function startConnectProxy(tunnelToPort: number): Promise<{
     port: number;
     connects: string[];
@@ -366,7 +348,6 @@ describe('TunnelingHttpsAgent', () => {
 
   function requestViaAgent(agent: TunnelingHttpsAgent, host: string, port: number): Promise<number> {
     return new Promise<number>((resolve, reject) => {
-      // ca + servername:对测试自签证书走完整 TLS 校验(链 + 身份),不禁用证书验证。
       const req = httpsRequest(
         { host, port, path: '/probe', agent, ca: tlsCert, servername: 'upstream.test' },
         (res) => {
@@ -394,7 +375,6 @@ describe('TunnelingHttpsAgent', () => {
     expect(await requestViaAgent(agent, '127.0.0.1', tlsPort)).toBe(200);
     expect(await requestViaAgent(agent, '127.0.0.1', tlsPort)).toBe(200);
 
-    // keep-alive:第二个请求复用隧道,CONNECT 只发生一次;鉴权头透传。
     expect(connects).toEqual([`127.0.0.1:${tlsPort}`]);
     expect(authHeaders).toEqual(['Basic dGVzdDp0ZXN0']);
   });
@@ -418,7 +398,6 @@ describe('TunnelingHttpsAgent', () => {
   });
 
   it('surfaces unreachable proxy as a request error', async () => {
-    // 端口 1 基本必然拒绝连接;错误信息应指向代理不可达而非上游。
     const agent = new TunnelingHttpsAgent({
       kind: 'http',
       url: 'http://127.0.0.1:1',

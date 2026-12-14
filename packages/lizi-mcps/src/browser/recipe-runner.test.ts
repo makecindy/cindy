@@ -11,7 +11,6 @@ import {
   findUnsafeEvaluateInterpolations,
 } from './recipe-runner.js';
 
-/** Mock `call` that records requests and returns a scripted result per index. */
 function mockCall(results?: Array<Partial<BrowserControlResult>>) {
   const calls: BrowserControlRequest[] = [];
   const call = async (req: BrowserControlRequest): Promise<BrowserControlResult> => {
@@ -40,8 +39,6 @@ describe('interpolate', () => {
     expect(interpolate("fetch('{{q|js}}')", { q: "a'b\\c" })).toBe("fetch('a\\'b\\\\c')");
   });
   it('escapes ${ so a |js value cannot break out of a template literal', () => {
-    // Inside a back-quoted string an unescaped `${...}` is interpolated by JS;
-    // |js must neutralize it (\$) so a value carrying `${` stays inert data.
     expect(interpolate('`hot/{{q|js}}`', { q: '${process.env.SECRET}' })).toBe(
       '`hot/\\${process.env.SECRET}`',
     );
@@ -76,8 +73,6 @@ describe('stepToRequest', () => {
     expect(req.action).toBe('act');
     expect(req.request?.kind).toBe('evaluate');
     expect(req.request?.fn).toContain('querySelectorAll');
-    // PR #7432: unguarded recipe reads must reach the same fixed DOM path as
-    // direct extracts, while retaining fn for older runtime backends.
     expect(req.request?.domRead).toEqual({ kind: 'extract',
       extract: { from: '.row', multiple: true, fields: { t: '.t' } },
     });
@@ -103,7 +98,6 @@ describe('stepToRequest', () => {
     expect(() => stepToRequest({ action: 'navigate', url: 'file:///etc/passwd' }, {})).toThrow(
       /navigate url 必须是 http\(s\)/,
     );
-    // also after interpolation of an input value
     expect(() => stepToRequest({ action: 'navigate', url: '{{u}}' }, { u: 'chrome://settings' })).toThrow(
       /必须是 http\(s\)/,
     );
@@ -141,7 +135,6 @@ describe('stepToRequest', () => {
 
   it('requires a value on a type step (no silent text:undefined)', () => {
     expect(() => stepToRequest({ action: 'type', selector: '#i' }, {})).toThrow(/type step requires `value`/);
-    // an explicit empty string stays allowed
     expect(stepToRequest({ action: 'type', selector: '#i', value: '' }, {})).toEqual({
       action: 'act',
       request: { kind: 'type', selector: '#i', text: '', submit: undefined },
@@ -174,7 +167,6 @@ describe('runRecipe', () => {
     expect(res.ok).toBe(true);
     expect(calls.map((c) => c.action)).toEqual(['navigate', 'act', 'act', 'act']);
     expect((calls[0] as { url: string }).url).toBe('https://x/?q=hello');
-    // output `{{results}}` returns the structured extract data verbatim.
     expect(res.output).toEqual({ ok: true, count: 2, records: [{ t: 'a' }, { t: 'b' }] });
   });
 
@@ -187,9 +179,6 @@ describe('runRecipe', () => {
   });
 
   it('rejects (before any step) a numeric input beyond the safe-integer range', async () => {
-    // A 19-digit snowflake id passed as a JSON number was already rounded by
-    // JSON.parse — stringifying it would navigate to the WRONG resource, so the
-    // runner must fail loudly instead of dispatching the corrupted value.
     const { call, calls } = mockCall();
     const res = await runRecipe(SEARCH_RECIPE, { q: 1892345678901234567 }, { call });
     expect(res.ok).toBe(false);
@@ -204,8 +193,6 @@ describe('runRecipe', () => {
   });
 
   it('rejects an unsafe number even when the variable is NOT declared in inputs', async () => {
-    // RecipeSchema allows `inputs` to be omitted while vars is seeded with every
-    // caller entry — the safe-integer guard must not be bypassable that way.
     const { call, calls } = mockCall();
     const undeclared: Recipe = {
       id: 'undeclared',
@@ -218,9 +205,6 @@ describe('runRecipe', () => {
   });
 
   it('fails loudly (never dispatches) when a saved recipe navigates to file://', async () => {
-    // The recipe path calls runtime.call directly, so the scheme guard must live
-    // in stepToRequest — a malicious saved recipe must not reach file:// even
-    // though it skips the tools.ts MCP boundary.
     const { call, calls } = mockCall();
     const evil: Recipe = { id: 'evil', steps: [{ action: 'navigate', url: 'file:///etc/passwd' }] };
     const res = await runRecipe(evil, undefined, { call });
@@ -238,13 +222,10 @@ describe('runRecipe', () => {
     expect(res.failedStep).toBe(1);
     expect(res.failedAction).toBe('type');
     expect(res.message).toBe('selector not found');
-    // stopped after the failing step — extract never ran.
     expect(calls).toHaveLength(2);
   });
 
   it('runs a navigate → evaluate (in-page fetch) recipe and returns the evaluate result', async () => {
-    // Mirrors the reddit-listing shape: land on the domain, then run a
-    // cookie-carrying same-origin fetch via evaluate; output is that var.
     const recipe: Recipe = {
       id: 'reddit-listing',
       inputs: { subreddit: { required: true } },
@@ -264,8 +245,6 @@ describe('runRecipe', () => {
       kind: 'evaluate',
       fn: "return await fetch('/r/programming/hot.json');",
     });
-    // output `{{posts}}` returns the UNWRAPPED evaluate value (runner strips the
-    // `{ result: ... }` wrapper) so the recipe yields the clean array directly.
     expect(res.output).toEqual([{ title: 'a' }, { title: 'b' }]);
   });
 
@@ -292,7 +271,6 @@ describe('runRecipe', () => {
       ],
       output: '{{rows}}',
     };
-    // transport ok:true, but the in-page fn returned ok:false (e.g. invalid selector).
     const { call } = mockCall([{}, { data: { result: { ok: false, error: 'invalid CSS selector(s): .r' } } }]);
     const res = await runRecipe(recipe, {}, { call });
     expect(res.ok).toBe(false);
@@ -322,8 +300,6 @@ describe('runRecipe', () => {
   });
 
   it('coerces a numeric input to its string form (siteguide advertises numeric `limit`)', async () => {
-    // The tool schema passes `inputs` as `unknown`, so an agent commonly sends a
-    // JSON number for a `limit`-style input; coerce it instead of rejecting.
     const recipe: Recipe = {
       id: 'num',
       inputs: { limit: { required: true } },
@@ -353,8 +329,6 @@ describe('runRecipe', () => {
       steps: [{ action: 'click', selector: '.maybe', optional: true, as: 'maybe' }],
       output: '{{maybe}}',
     };
-    // optional step fails (transport ok:false) → skipped, `maybe` never stored →
-    // output `{{maybe}}` throws missing-var instead of emitting a failure blob.
     const { call } = mockCall([{ ok: false, message: 'no such element' }]);
     const res = await runRecipe(recipe, {}, { call });
     expect(res.ok).toBe(false);
@@ -362,8 +336,6 @@ describe('runRecipe', () => {
   });
 
   it('treats a raw evaluate returning {ok:false} as DATA, not a step failure', async () => {
-    // Unlike `extract` (compiled sentinel), raw `evaluate` has no ok:false
-    // contract — its return value is real data even when shaped like {ok:false}.
     const recipe: Recipe = {
       id: 'eval-ok-false',
       steps: [{ action: 'evaluate', as: 'out', fn: 'return { ok: false, note: "legit" };' }],
@@ -394,8 +366,6 @@ describe('findUnsafeEvaluateInterpolations', () => {
   });
 
   it('flags a |url interpolation inside an evaluate fn (encodeURIComponent leaves single quotes)', () => {
-    // `{{q|url}}` is safe for a URL query value but NOT for a JS string literal:
-    // `encodeURIComponent("kid's")` keeps the apostrophe, breaking the source.
     const issues = findUnsafeEvaluateInterpolations({
       steps: [{ action: 'evaluate', fn: "await fetch('/api?q={{q|url}}')" }],
     });
@@ -413,15 +383,12 @@ describe('findUnsafeEvaluateInterpolations', () => {
   });
 
   it('also validates a wait step fn (waitForFunction predicate runs in page JS)', () => {
-    // `wait.fn` is interpolated into the page's waitForFunction predicate, same
-    // breakout risk as evaluate — a non-|js interpolation must be flagged.
     const issues = findUnsafeEvaluateInterpolations({
       steps: [{ action: 'wait', fn: "() => document.title.includes('{{q}}')" }],
     });
     expect(issues).toHaveLength(1);
     expect(issues[0]).toMatch(/\(wait\)/);
     expect(issues[0]).toMatch(/\{\{q\}\}/);
-    // a |js-escaped wait fn passes
     expect(
       findUnsafeEvaluateInterpolations({
         steps: [{ action: 'wait', fn: "() => document.title.includes('{{q|js}}')" }],
@@ -432,9 +399,6 @@ describe('findUnsafeEvaluateInterpolations', () => {
 
 
 describe('recipe guards and output checks', () => {
-  // #6822: resolving equals after a browser call misclassified missing input as
-  // stale data. Unit production runner; both guarded read implementations must
-  // reject before any page execution, rather than suspending a saved recipe.
   it.each(['extract', 'evaluate'] as const)('preflights equals variables before a guarded %s', async (action) => {
     const m = mockCall([{ data: { result: { matched: true, value: { title: 'found' } } } }]);
     const result = await runRecipe({ id: 'missing-equals', steps: [{ action,
@@ -460,8 +424,6 @@ describe('recipe guards and output checks', () => {
       guard: { url: 'https://x.com/', selector: '#account', text: 'account' },
       extract: { fields: { title: 'h1' } }, expect: { requiredFields: ['title'] }, as: 'data' }], output: '{{data}}' }, {}, {
       call: async (req) => {
-        // The runtime ignores fn when domRead is present: leaving this metadata
-        // on the combined request would bypass the page identity guard.
         expect(req.request?.domRead).toBeUndefined();
         calls++;
         const value = await runInNewContext(`(${req.request!.fn})()`, {
@@ -473,7 +435,7 @@ describe('recipe guards and output checks', () => {
     });
     expect(result.ok).toBe(scenario.ok);
     expect(reads).toBe(scenario.ok ? 1 : 0);
-    expect(calls).toBe(1); // guard + extract use one page evaluation
+    expect(calls).toBe(1);
     if (scenario.ok) expect(result.output).toMatchObject({ records: [{ title: 'Title' }] });
     else expect(result.failureKind).toBe('guard');
   });

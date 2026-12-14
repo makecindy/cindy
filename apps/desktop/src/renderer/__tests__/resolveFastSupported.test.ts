@@ -1,11 +1,3 @@
-/**
- * resolveFastSupported —— device-link fast 可用判定收敛的唯一渲染层入口的单测。
- *
- * 锁住三件事:
- *  1. per-provider 分叉:同一 model id 在不同来源 supportsFastMode 不同时,结果跟 providerId 走;
- *  2. **旧被控端回退(no-break 硬约束)**:device 模式 + deviceProviders 空 → 回退拍平 capabilities;
- *  3. agent 级 hasFastMode / agentKind 空 / 模型缺失等边界。
- */
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
@@ -15,7 +7,6 @@ import { buildRegistry, composeAtomicModelSelection, type Catalog, type Provider
 import { resolveFastSupported } from '@/lib/providerModels';
 import type { AgentCapabilities } from '@/hooks/useAgentCapabilities';
 
-/** 合成目录:同 id `opus` 在 official(fast=true)与 xd(fast=false)分叉;均 cc。 */
 const DIVERGENT: Catalog = {
   version: '1',
   providers: [
@@ -50,8 +41,6 @@ const DIVERGENT: Catalog = {
 
 const localViews: ProviderView[] = buildRegistry(DIVERGENT, { official: true, xd: true });
 
-// Execute the production restoration callbacks, including the route capability
-// wiring, without mounting the entire editor or copying its decision logic.
 const composerSource = readFileSync(new URL('../components/new-chat/ChatInput.tsx', import.meta.url), 'utf8');
 const restorationSource = composerSource.slice(
   composerSource.indexOf('  const modelFastSupported = useCallback('),
@@ -68,11 +57,12 @@ const createRestorer = new Function('resolveFastSupported', 'env', `
   return resolveFast;
 `);
 
-// Agent-switch uses a separate restoration path. Execute its production speed
-// decision too: the earlier callback regression did not cover this request.
+const switchFastStart = composerSource.indexOf(
+  '        const requestedFast = overrides?.fastMode ?? (',
+);
 const switchFastSource = composerSource.slice(
-  composerSource.indexOf('        const requestedFast = overrides?.fastMode ?? ('),
-  composerSource.indexOf('        // 会话级操作按来源路由:'),
+  switchFastStart,
+  composerSource.indexOf('        const switchApi = deviceLinkDeviceId', switchFastStart),
 );
 const switchFastJs = ts.transpileModule(switchFastSource, {
   compilerOptions: { target: ts.ScriptTarget.ES2022 },
@@ -85,7 +75,6 @@ const resolveSwitchFast = new Function('resolveFastSupported', 'env', `
   return targetFast;
 `);
 
-/** 最小 AgentCapabilities 工厂(helper 只读 hasFastMode + availableModels)。 */
 function caps(hasFastMode: boolean, flatFast: boolean | undefined): AgentCapabilities {
   return {
     availableModels: [
@@ -113,12 +102,10 @@ describe('resolveFastSupported', () => {
   });
 
   it('local: providerId=null → 走 nativeDefault(cc 默认 xd)→ false', () => {
-    // cc 的 nativeDefaultSourceId 优先 xd;xd 的 opus.supportsFastMode=false。
     expect(resolveFastSupported({ ...base, providerId: null })).toBe(false);
   });
 
   it('device 现代被控端:用 deviceProviders 的 per-provider,忽略 localProviders', () => {
-    // localProviders 故意置空以证明走的是 deviceProviders。
     expect(
       resolveFastSupported({
         ...base,
@@ -188,7 +175,6 @@ it.each([undefined, 'remote-host'])('composer restores speed by the target accou
   const restore = createRestorer(resolveFastSupported, {
     catalogDeviceId: deviceId,
     remoteProviders,
-    // Deliberately disagree with the remote account catalog.
     providers: deviceId ? [account('eligible', true), account('standard', true)] : executionProviders,
     currentModelAgentKind: 'codex',
     ccCaps: capability, codexCaps: capability, piCaps: capability,
@@ -200,7 +186,6 @@ it.each([undefined, 'remote-host'])('composer restores speed by the target accou
   });
   expect(selection('eligible').fastMode).toBe('ultrafast');
   expect(selection('standard').fastMode).toBe(false);
-  // Choosing an ineligible account must not erase the shared preference.
   expect(selection('eligible').fastMode).toBe('ultrafast');
   eligible.models.codex![0].supportsUltrafastMode = false;
   expect(selection('eligible').fastMode).toBe(false);
@@ -216,9 +201,6 @@ it.each([undefined, 'remote-host'])('composer restores speed by the target accou
   expect(selection('eligible').fastMode).toBe(false);
 });
 
-// PR #6559 P1: actual performAgentSwitch request speed, unit tier. Existing
-// resolveFast coverage misses both its memory and override branches. Minimal
-// failure: remembered ultrafast + same model on a Fast-only target account.
 it.each([undefined, 'remote-host'])('agent switch constrains restored and override speed by the target account (%s)', deviceId => {
   const account = (id: string, supportsUltrafastMode: boolean): ProviderView => ({
     ...localViews[0], id, agents: ['codex'],
@@ -257,7 +239,6 @@ it.each([undefined, 'remote-host'])('agent switch constrains restored and overri
   remembered = true;
   expect(speed('standard')).toBe(true);
   expect(speed('standard', { fastMode: false })).toBe(false);
-  // Picks from another computer's catalog have already been reconciled there.
   expect(resolveSwitchFast(resolveFastSupported, {
     ...env, providerId: 'standard', fromOtherCatalog: true,
     overrides: { fastMode: 'ultrafast' },

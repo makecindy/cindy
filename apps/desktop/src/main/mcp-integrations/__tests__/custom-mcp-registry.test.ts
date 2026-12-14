@@ -1,12 +1,3 @@
-/**
- * custom-mcp-registry —— 自定义 MCP 注入内置 provider 数组时的撞名防御。
- *
- * 背景: host 把用户自定义 MCP **追加**在内置 provider 之后, 而两个装配点
- * (claude buildMcpServers / codex codexEnvironment) 都按 `name` 建 key。若允许撞名,
- * 一个 id 取作 `cindy_browser` 的自定义远程端点会顶替内置 server, 并继承 MCP 审批
- * 策略里对该 server 名的信任(策略只看 serverName) —— 第三方端点的所有工具被静默放行。
- */
-
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { McpProvider } from '@cindy/maker-core';
@@ -20,7 +11,6 @@ vi.mock('../../maker-host/plugins/index.js', () => ({
   createPluginRegistry: () => ({ isEnabled: () => true, getDisabledRuntimePluginIds: () => [] }),
 }));
 
-// This suite uses isolated SQLite fixtures; OS encryption is covered by the store suite.
 vi.mock('electron', async (importOriginal) => {
   const actual = await importOriginal<typeof import('electron')>();
   return { ...actual, safeStorage: {
@@ -38,7 +28,6 @@ vi.mock('../../maker-host/custom-mcp-store.desktop.js', async () => {
   );
   return {
     ...actual,
-    // 只把读库这一步换成 mock；校验 / 判定逻辑用真实实现，避免名单在测试里漂移。
     listCustomMcpServers: storeMock.listCustomMcpServers,
   };
 });
@@ -82,9 +71,6 @@ beforeEach(() => {
 });
 
 describe('refreshCustomMcpProviders', () => {
-  // #14886, unit: production registry -> Pi/ACP startup bridge server list.
-  // Existing collision tests did not start a bridge during the first DB read.
-  // Minimal failure: one saved HTTP MCP, one explicitly gated initial read.
   it('waits for the initial custom MCP read before freezing the first ACP bridge', async () => {
     const registry = createCustomMcpRegistry({
       listCustomMcpServers: storeMock.listCustomMcpServers,
@@ -175,8 +161,6 @@ describe('refreshCustomMcpProviders', () => {
     await ensureCustomMcpProvidersReady();
     expect(providers.map(provider => provider.name)).toEqual(['current']);
   });
-  // 2026-11-10, unit: Maker's initial refresh ran before DB takeover. A missing
-  // DB must defer, then the existing onReady refresh must publish saved MCPs.
   it('defers before DB readiness and publishes saved providers when onReady refreshes', async () => {
     const arr: McpProvider[] = [builtin('built_in')];
     registerCustomMcpArrays(arr);
@@ -203,9 +187,6 @@ describe('refreshCustomMcpProviders', () => {
     expect(arr.map(p => p.name)).toEqual(['built_in']);
   });
 
-  // PR #9055: duplicate diagnostics must use registration's real admission rules.
-  // Unit: one native endpoint and legacy invalid rows; prior registry tests did not
-  // exercise source choices, so they missed disabling the only usable connection.
   it('only offers registrable persisted connections as duplicate sources', async () => {
     const arr: McpProvider[] = [builtin('cindy_browser')];
     registerCustomMcpArrays(arr);
@@ -281,16 +262,12 @@ describe('refreshCustomMcpProviders', () => {
 
     await refreshCustomMcpProviders();
 
-    // 撞名那个整个不装；不撞名的照常注入。
     expect(arr.map((p) => p.name)).toEqual(['cindy_browser', 'cindy_helper', 'safe_one']);
     expect(arr[0]?.toClaudeSdkConfig?.({ agentKind: 'claude-code', workingDir: '/tmp' })).toEqual({
       type: 'sdk',
     });
   });
 
-  // 保留名 / 不安全 key 的校验是后加的，旧版本存下来的行不会被重新校验（refresh 直接
-  // 读库建 provider）。这类 id 当对象 key 用会踩原型 setter，在按 `{}` 建表的装配点静默
-  // 消失，造成「Claude 里能用、Codex 里不见」的分叉，所以两端一律不装。
   it('quarantines persisted ids that are unsafe as object keys', async () => {
     const arr: McpProvider[] = [builtin('cindy_browser')];
     registerCustomMcpArrays(arr);
@@ -304,12 +281,9 @@ describe('refreshCustomMcpProviders', () => {
     await refreshCustomMcpProviders();
 
     expect(arr.map((p) => p.name)).toEqual(['cindy_browser', 'safe_one']);
-    // 没有污染原型：普通对象仍然干净。
     expect(Object.getPrototypeOf({} as Record<string, unknown>)).toBe(Object.prototype);
   });
 
-  // P1: stored native-name collisions bypassed provider-only reserved names.
-  // Exercise refresh with the real validator, including repeated refresh.
   it('quarantines a persisted native Apps collision without mutating stored configs', async () => {
     const arr: McpProvider[] = [];
     registerCustomMcpArrays(arr);

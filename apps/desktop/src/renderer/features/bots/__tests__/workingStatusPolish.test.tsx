@@ -5,8 +5,6 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import i18n from '@/i18n';
 import { BotGenerationLabel } from '../BotGenerationLabel';
 
-// The composer-top bot status line was retired (bot chats now show the normal
-// work group and RunningStatusBar). Sidebar/group rows keep the polished copy.
 const request = vi.fn();
 const props = { sessionId: 'test', startedAt: 1000 };
 beforeEach(async () => {

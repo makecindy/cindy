@@ -63,12 +63,6 @@ beforeEach(() => {
 });
 afterEach(() => vi.useRealTimers());
 
-// Production entry: the call-local classifier, with only DB reads and the HTTP
-// utility seam mocked. Contract: companion-voice-mode.md. Existing local-rule
-// tests cannot detect route fallback or accidental Agent/history use here.
-// Unit tier; fake clock, no credentials, DB, microphone or paid model calls.
-// Minimal failure: a natural farewell calls an unrelated model or accepts a
-// stale EXIT. Standalone vitest run: 0.33s wall time (32 cases).
 describe('ephemeral semantic voice exit', () => {
   it('uses the exact companion route, only the current utterance, and no Agent/history context', async () => {
     const request = input();
@@ -83,14 +77,11 @@ describe('ephemeral semantic voice exit', () => {
       disableReasoning: true,
       timeoutMs: 2_000,
     });
-    // Attribution is host-only; it does not load Agent/history context or enter the prompt.
     expect(opts).toMatchObject({ source: 'voice-exit', sessionId: 'canonical' });
     expect(opts).not.toHaveProperty('systemPrompt');
     expect(opts.beforeDispatch).toBeTypeOf('function');
     expect(JSON.stringify(h.log.info.mock.calls)).not.toContain(request.text);
     expect(h.query).toHaveBeenCalledWith(expect.any(String), ['bot', 'canonical']);
-    // The only DB capability supplied by this fixture is read-only queryOne.
-    // Its projection must stay out of the content/history/memory tables.
     expect(h.query.mock.calls[0]![0]).not.toMatch(/messages|memory|identity|INSERT|UPDATE|DELETE/i);
   });
 
@@ -153,8 +144,6 @@ describe('ephemeral semantic voice exit', () => {
     expect(h.request.mock.calls[0]![1].agentKind).toBe(agentKind === 'cc' ? 'claude-code' : 'pi');
   });
 
-  // Review #14723: a companion session can have a visible session row while its
-  // profile is hidden. The existing companion cases exercise the botId path.
   it('requires the companion binding for an active bot session', async () => {
     const taskRow = {
       providerId: row.providerId,
@@ -176,8 +165,25 @@ describe('ephemeral semantic voice exit', () => {
     expect(await readVoiceSessionRoute('canonical')).toBeNull();
   });
 
-  // Regression (P0-2): ACP plugin-engine companions are valid bindings for
-  // realtime voice calls & handoff_task even though utility-text exit returns null.
+  it.each([
+    { change: {}, allowed: true },
+    { change: { agentDeviceId: 'other-device' }, allowed: false },
+    { change: { remoteHostId: 'ssh-host' }, allowed: false },
+    { change: { orcaRole: 'worker' }, allowed: false },
+    { change: { source: 'bot' }, allowed: false },
+    { change: { source: 'shared' }, allowed: false },
+    { change: { hiddenAt: 1 }, allowed: false },
+    { change: { status: 'archived' }, allowed: false },
+  ])('allows only eligible local realtime tasks with a provider share ($change)', async ({ change, allowed }) => {
+    h.query.mockResolvedValue({
+      ...row, source: 'desktop', status: 'active', agentDeviceId: 'share:received-model',
+      orcaRole: null, remoteHostId: null, ...change,
+    });
+    expect(await isVoiceSessionBindingValid('task', true)).toBe(allowed);
+    expect(await isVoiceSessionBindingValid('task')).toBe(false);
+    expect(await readVoiceSessionRoute('task')).toBeNull();
+  });
+
   it('accepts local ACP companion bindings while keeping utility-text route null', async () => {
     h.query.mockResolvedValue({ ...row, agentKind: 'acp', providerId: 'plugin-engine:ag', model: '' });
     expect(await readVoiceCompanionRoute('bot', 'canonical')).toBeNull();

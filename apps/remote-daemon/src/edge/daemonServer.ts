@@ -29,7 +29,7 @@ import {
   type StageUpgradeRequest,
   type UpstreamToDaemonMessage,
 } from '../protocol.js';
-import type { RemoteDaemonEdgeManager } from './edgeManager.js';
+import type { RemoteDaemonEdgeManager, RevokeReceipt } from './edgeManager.js';
 import type { RemoteCredentialProvider } from '../credentials/credentialProvider.js';
 import { VersionedDaemonStore } from '../upgrade/versionedStore.js';
 import {
@@ -64,6 +64,9 @@ export interface RemoteDaemonServerOptions {
 }
 
 interface AttachedUpstream {
+  revokeScope: string;
+  revision: number;
+  revoked?: Promise<RevokeReceipt>;
   ws: WebSocket;
   kind: 'desktop' | 'host';
   appVersion: string;
@@ -116,7 +119,6 @@ async function readOrCreateApiToken(tokenPath: string): Promise<string> {
       if (existing.length >= 32) return existing;
     }
   } catch {
-    /* generate new token */
   }
   await fs.mkdir(path.dirname(tokenPath), { recursive: true, mode: 0o700 });
   const token = crypto.randomBytes(32).toString('hex');
@@ -151,19 +153,6 @@ async function readJsonBody(
   return parsed as Record<string, unknown>;
 }
 
-/**
- * Independent Cindy Remote Daemon runtime.
- *
- * - Owns the single machine remote-connection edge & native Remote Desktop service.
- * - Routes `device-link:remote-desktop:v1` directly inside the daemon (never touches
- *   Cindy Desktop Electron or cindy-host).
- * - Forwards all other business RPC channels (`maker:*`, `local-db:*`, etc.) to the
- *   attached Cindy Desktop or cindy-host upstream over authenticated loopback WebSocket.
- * - When Cindy Desktop detaches to upgrade/restart, remote desktop stays 100% live;
- *   business RPCs return transient `CINDY_APP_UPGRADING` until Desktop reattaches.
- * - Self-upgrades are staged into `versions/<ver>` and applied ONLY when zero remote
- *   desktop sessions are active (plus disconnect grace window).
- */
 export class RemoteDaemonServer {
   readonly version: string;
   readonly instanceId: string;
@@ -221,7 +210,6 @@ export class RemoteDaemonServer {
     this.onPushToRemote = options.onPushToRemote;
     this.onSettingsChanged = options.onSettingsChanged;
 
-    // Security boundary: refuse non-loopback bind addresses for the local bridge API.
     if (!['127.0.0.1', 'localhost', '::1'].includes(this.host)) {
       throw new Error(`REMOTE_DAEMON_NON_LOOPBACK_FORBIDDEN: ${this.host}`);
     }
@@ -431,13 +419,6 @@ export class RemoteDaemonServer {
     };
   }
 
-  /**
-   * Central edge router for inbound remote requests from Device Link / Agent-Net.
-   *
-   * - `device-link:remote-desktop:v1` is ALWAYS handled locally inside the daemon,
-   *   so upgrading Cindy Desktop or cindy-host NEVER interrupts remote desktop.
-   * - All other channels forward to the attached Cindy upstream over local WS.
-   */
   async routeInboundInvoke(
     srcDeviceId: string,
     channel: string,
@@ -575,7 +556,6 @@ export class RemoteDaemonServer {
     };
     this.endpoint = record;
 
-    // Atomically publish endpoint discovery file for Cindy Desktop & cindy-host.
     const tmp = `${this.store.paths.endpointFile}.${process.pid}.${crypto.randomUUID()}.tmp`;
     await fs.writeFile(tmp, `${JSON.stringify(record, null, 2)}\n`, {
       encoding: 'utf8',
@@ -583,13 +563,11 @@ export class RemoteDaemonServer {
     });
     await fs.rename(tmp, this.store.paths.endpointFile);
 
-    // Mark running version committed after startup checks and the local bridge are healthy.
     await this.store.commitRunningVersion(this.version);
     return record;
   }
 
   private isLoopbackRequestAllowed(req: http.IncomingMessage): boolean {
-    // Reject browser cross-origin / DNS-rebinding requests carrying an Origin header.
     if (req.headers.origin !== undefined) return false;
     const rawHost = req.headers.host;
     if (typeof rawHost === 'string' && rawHost.length > 0) {
@@ -729,6 +707,13 @@ export class RemoteDaemonServer {
           return;
         }
         const body = (await readJsonBody(req)) as unknown as RemoteDaemonEdgeConfig;
+        const upstream = this.upstream;
+        const revision = Number(req.headers['x-cindy-edge-revision']);
+        if (!upstream || req.headers['x-cindy-revoke-scope'] !== upstream.revokeScope ||
+            !this.advanceRevision(upstream, revision)) {
+          sendJson(409, { error: 'STALE_CONNECTION' });
+          return;
+        }
         try {
           await this.edgeManager.applyConfig(body);
           sendJson(200, { ok: true, edge: this.getEdgeState() });
@@ -743,7 +728,14 @@ export class RemoteDaemonServer {
           sendJson(503, { error: 'EDGE_MANAGER_UNAVAILABLE' });
           return;
         }
-        const body = (await readJsonBody(req)) as { reason?: unknown };
+        const body = (await readJsonBody(req)) as { reason?: unknown; scope?: string; revision?: number };
+        const upstream = this.upstream;
+        const { scope, revision } = body;
+        if (!upstream || upstream.revokeScope !== scope || upstream.ws.readyState !== upstream.ws.OPEN ||
+            typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < upstream.revision) {
+          sendJson(409, { error: 'STALE_CONNECTION' });
+          return;
+        }
         const reason =
           body.reason === 'logout' ||
           body.reason === 'account-switch' ||
@@ -752,8 +744,15 @@ export class RemoteDaemonServer {
           body.reason === 'user'
             ? (body.reason as RemoteDaemonEdgeRevokeReason)
             : 'user';
-        await this.edgeManager.revoke(reason);
-        sendJson(200, { ok: true, edge: this.getEdgeState() });
+        if (revision > upstream.revision) this.advanceRevision(upstream, revision);
+        const flight = upstream.revoked ??= this.edgeManager.revoke(reason, scope);
+        const receipt = await flight;
+        if (this.upstream !== upstream || upstream.revision !== revision || upstream.ws.readyState !== upstream.ws.OPEN) {
+          sendJson(409, { error: 'STALE_CONNECTION' });
+          return;
+        }
+        if (receipt.status !== 'confirmed' && upstream.revoked === flight) upstream.revoked = undefined;
+        sendJson(200, { ok: receipt.status === 'confirmed', edge: this.getEdgeState(), scope, revision, receipt });
         return;
       }
 
@@ -783,11 +782,17 @@ export class RemoteDaemonServer {
     }
   }
 
+  private advanceRevision(upstream: AttachedUpstream, revision: number): boolean {
+    if (upstream.ws.readyState !== upstream.ws.OPEN || !Number.isSafeInteger(revision) || revision <= upstream.revision) return false;
+    upstream.revision = revision;
+    upstream.revoked = undefined;
+    return true;
+  }
+
   private handleUpstreamSocket(ws: WebSocket): void {
     let attached = false;
 
     ws.on('error', () => {
-      /* errors are followed by close; prevent uncaught EventEmitter crash */
     });
 
     ws.on('message', (data) => {
@@ -805,18 +810,18 @@ export class RemoteDaemonServer {
       const msg = parsed as UpstreamToDaemonMessage;
 
       if (msg.type === 'hello') {
+        if (attached) return;
         if (!isSupportedBridgeProtocol(msg.protocolVersion)) {
           ws.close(4002, 'unsupported-protocol-version');
           return;
         }
-        // Replace any stale upstream cleanly (e.g. upgraded Cindy Desktop reconnecting).
         if (this.upstream && this.upstream.ws !== ws) {
           this.rejectPendingUpstreamInvokes('CINDY_UPSTREAM_SUPERSEDED');
           this.upstream.ws.close(4001, REMOTE_DAEMON_UPSTREAM_SUPERSEDED);
         }
         const capabilities = sanitizeUpstreamCapabilities(msg.capabilities);
         this.upstream = {
-          ws,
+          ws, revokeScope: crypto.randomUUID(), revision: 0,
           kind: msg.kind,
           appVersion: msg.appVersion,
           pid: msg.pid,
@@ -831,6 +836,7 @@ export class RemoteDaemonServer {
         const edge = this.edgeManager?.edge;
         this.sendToUpstream({
           type: 'welcome',
+          revokeScope: this.upstream.revokeScope,
           protocolVersion: REMOTE_DAEMON_BRIDGE_PROTOCOL_VERSION,
           daemonVersion: this.version,
           instanceId: this.instanceId,
@@ -864,6 +870,8 @@ export class RemoteDaemonServer {
       }
 
       if (msg.type === 'edge-config-sync') {
+        const revision = 'revision' in msg ? Number(msg.revision) : this.upstream.revision + 1;
+        if (!this.advanceRevision(this.upstream, revision)) return;
         if (this.edgeManager) {
           void this.edgeManager.applyConfig(msg.config).catch((err) => {
             this.setEdgeIssue(err instanceof Error ? err.message : 'INVALID_EDGE_CONFIG');
@@ -887,9 +895,6 @@ export class RemoteDaemonServer {
       }
 
       if (msg.type === 'prepare-app-upgrade') {
-        // Cindy Desktop / cindy-host is about to quit and replace itself.
-        // Mark upstream upgrading so business RPCs return transient CINDY_APP_UPGRADING
-        // while active remote desktop sessions keep running completely undisturbed!
         this.upstreamUpgrading = true;
         return;
       }
@@ -902,10 +907,6 @@ export class RemoteDaemonServer {
           Number.isInteger(msg.linkGeneration)
             ? { connectionEpoch: msg.connectionEpoch, linkGeneration: msg.linkGeneration }
             : undefined;
-        // Best-effort delivery: an oversized frame rethrows PAYLOAD_TOO_LARGE
-        // from the edge, and letting it escape this synchronous socket listener
-        // would terminate the whole daemon (live remote-desktop sessions
-        // included). Drop just this frame.
         try {
           if (this.onPushToRemote) {
             this.onPushToRemote(msg.targetDeviceId, msg.channel, msg.payload, msg.ownerStamp);
@@ -919,8 +920,6 @@ export class RemoteDaemonServer {
       }
 
       if (msg.type === 'notify') {
-        // Fire-and-forget phone alert: a failed delivery must not escape the
-        // synchronous socket listener (same containment as pushes).
         try {
           this.edgeManager?.sendNotify(msg.payload);
         } catch (error) {
@@ -970,9 +969,10 @@ export class RemoteDaemonServer {
       if (msg.type === 'outbound-invoke') {
         const callerWs = ws;
         const edge = this.edgeManager?.edge;
+        let requestWritten = false;
         const sendReply = (reply: Extract<DaemonToUpstreamMessage, { type: 'outbound-invoke-result' }>) => {
           if (this.upstream?.ws === callerWs && callerWs.readyState === callerWs.OPEN) {
-            callerWs.send(JSON.stringify(reply));
+            callerWs.send(JSON.stringify({ ...reply, ...(msg.trackRequestWritten ? { requestWritten } : {}) }));
           }
         };
         if (!edge) {
@@ -989,7 +989,16 @@ export class RemoteDaemonServer {
           ? this.createOutboundPreSendOptions(callerWs, msg.id)
           : undefined;
         void edge
-          .invokeOutbound(msg.targetDeviceId, msg.payload, msg.timeoutMs, outboundPreSendOptions)
+          .invokeOutbound(msg.targetDeviceId, msg.payload, msg.timeoutMs, {
+            ...outboundPreSendOptions,
+            ...(msg.trackRequestWritten ? { onRequestWritten: () => {
+              if (requestWritten) return;
+              requestWritten = true;
+              if (this.upstream?.ws === callerWs && callerWs.readyState === callerWs.OPEN) {
+                callerWs.send(JSON.stringify({ type: 'outbound-request-written', id: msg.id }));
+              }
+            } } : {}),
+          })
           .then((result) => {
             sendReply({ type: 'outbound-invoke-result', id: msg.id, ok: true, result });
           })
@@ -1059,8 +1068,6 @@ export class RemoteDaemonServer {
         if (!this.upstreamUpgrading) {
           this.edgeManager?.reconcileUpstreamCapabilities([]);
         }
-        // CRITICAL INVARIANT: Do NOT stop active remote desktop sessions when
-        // Cindy Desktop / cindy-host disconnects or upgrades!
       }
     });
   }
@@ -1136,7 +1143,7 @@ export class RemoteDaemonServer {
     }
   }
 
-  private sendToUpstream(message: DaemonToUpstreamMessage): void {
+  private sendToUpstream(message: DaemonToUpstreamMessage & { revokeScope?: string }): void {
     if (!this.upstream || this.upstream.ws.readyState !== this.upstream.ws.OPEN) return;
     this.upstream.ws.send(JSON.stringify(message));
   }
@@ -1164,8 +1171,6 @@ export class RemoteDaemonServer {
         server.closeAllConnections?.();
       });
     }
-    // Only remove endpointFile if it still belongs to this daemon instance so a
-    // restarted successor's endpoint record is never deleted during shutdown overlap.
     try {
       const raw = await fs.readFile(this.store.paths.endpointFile, 'utf8');
       const parsed = JSON.parse(raw) as { instanceId?: unknown };
@@ -1173,7 +1178,6 @@ export class RemoteDaemonServer {
         await fs.rm(this.store.paths.endpointFile, { force: true });
       }
     } catch {
-      /* ignore missing/unreadable endpoint file */
     }
   }
 }

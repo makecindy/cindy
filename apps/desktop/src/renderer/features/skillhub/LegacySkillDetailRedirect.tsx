@@ -1,11 +1,5 @@
 import { Navigate, useLocation, useParams } from 'react-router-dom';
 
-/**
- * Preserve existing bookmarks, command-palette links, and older market URLs.
- *
- * Kept apart from SkillhubDetailRoute so the router can register these redirects
- * without statically loading the detail page (and its CodeMirror editor).
- */
 export function LegacySkillDetailRedirect({ market = false }: { market?: boolean }) {
   const params = useParams();
   const location = useLocation();

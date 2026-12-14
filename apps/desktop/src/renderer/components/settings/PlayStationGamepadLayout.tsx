@@ -12,13 +12,11 @@ import type {
 import * as Art from './dualSenseSilhouette';
 import type { EllipseGeom, RectGeom } from './dualSenseSilhouette';
 
-/** Colleague DualSense art, already cropped to the display board. */
 const VIEWBOX = { x: 0, y: 0, w: 1050, h: 660 };
 
 const PRESS_FILL = 'currentColor';
 const PRESS_OPACITY = 0.2;
 const STICK_TRAVEL = 14;
-/** Cap fill so the moving stick occludes the well and the socket behind it. */
 const CARVE = 'var(--settings-theme-card-bg)';
 
 export function PlayStationGamepadLayout({

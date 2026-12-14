@@ -3,13 +3,10 @@ import { getCurrentDbClientUserId, getDbClient } from '../localDb/client/current
 
 export type AccountUsageProvider = 'anthropic' | 'openai';
 
-/** The database is owner-scoped; placement in a different provider never changes account identity. */
 export function accountUsageStorageKey(provider: AccountUsageProvider, accountId: string): string {
   return `${provider === 'anthropic' ? 'claude-code' : 'codex'}:${accountId}`;
 }
 
-// One in-flight write and a clear/latest replacement per source, serialized on the account row.
-// Slow SQLite cannot build an unbounded queue or mix legacy observations into verified identity.
 type Source = 'verified' | 'legacy';
 type PendingWrite = { clears: Map<Source, () => Promise<void>>; next: Map<Source, () => Promise<void>>; promise: Promise<void> };
 const pending = new Map<string, PendingWrite>();
@@ -23,7 +20,6 @@ function scope(provider: AccountUsageProvider, accountId: string) {
   return { db, key, queueKey: `${owner}:${key}`, current };
 }
 
-/** Read old keys only when no new-format row exists. A null row is an intentional clear. */
 export async function readStoredAccountUsage(
   provider: AccountUsageProvider,
   accountId: string,
@@ -51,7 +47,6 @@ export async function readStoredAccountUsage(
   return null;
 }
 
-/** Only non-secret quota projections belong here. Null tombstones prevent legacy fallback revival. */
 export async function writeStoredAccountUsage(
   provider: AccountUsageProvider,
   accountId: string,
@@ -63,15 +58,13 @@ export async function writeStoredAccountUsage(
   const write = async () => {
     if (!s.current() || !isCurrent()) return;
     let payload = snapshot;
-    // Native pool identity and old native/WHAM observations have different proofs. Keep them
-    // in the SAME account row without attaching an unverified observation to a verified digest.
     if (source === 'legacy' || typeof (snapshot as Record<string, unknown> | null)?.accountFingerprint === 'string') {
       const row = await s.db.queryOne<{ snapshot: string | null }>(
         'SELECT snapshot FROM account_usage_snapshots WHERE agent_kind = ?', [s.key],
       );
       if (!s.current() || !isCurrent()) return;
       let previous: Record<string, unknown> | null = null;
-      try { previous = plainRecord(row?.snapshot ? JSON.parse(row.snapshot) : null); } catch { /* replace corrupt data */ }
+      try { previous = plainRecord(row?.snapshot ? JSON.parse(row.snapshot) : null); } catch { }
       if (source === 'legacy') {
         payload = typeof previous?.accountFingerprint === 'string'
           ? { ...previous, legacySnapshot: snapshot } : { legacySnapshot: snapshot };
@@ -112,7 +105,6 @@ export async function writeStoredAccountUsage(
         queue.delete(origin);
         try { await next(); } catch (error) { failure = error; }
       }
-      // A failed observation must not discard a removal already queued behind it.
       if (failure) throw failure;
     } finally {
       if (pending.get(s.queueKey) === entry) pending.delete(s.queueKey);

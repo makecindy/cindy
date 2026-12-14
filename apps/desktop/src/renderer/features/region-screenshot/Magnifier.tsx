@@ -4,7 +4,6 @@ import { useTranslation } from 'react-i18next';
 import { clampIntoArea, type RegionPoint, type RegionRect, type RegionSize } from '../../../shared/regionScreenshot';
 import { SCREENSHOT_OVERLAY } from './screenshotColors';
 
-/** 放大镜取样边长 (原图像素, 奇数让指针落在正中一格) 与放大倍数。 */
 const SAMPLE = 15;
 const ZOOM = 8;
 const VIEW = SAMPLE * ZOOM;
@@ -24,10 +23,6 @@ export function colorRgb({ r, g, b }: PixelColor): string {
   return `${r}, ${g}, ${b}`;
 }
 
-/**
- * 跟随指针的放大镜: 放大原图像素、十字线标出当前像素, 下方是物理像素坐标与颜色。
- * 放大区与色块显示的是用户截图内容本身; 外框与文字走主题 token。
- */
 export function Magnifier({
   frame,
   frameSize,
@@ -41,7 +36,6 @@ export function Magnifier({
   frameSize: RegionSize;
   point: RegionPoint;
   viewport: RegionSize;
-  /** 放大镜可放置的区域 (避开刘海与 Dock); 缺省为整个视口。 */
   bounds?: RegionRect;
   color: PixelColor | null;
   scaleFactor: number;
@@ -50,8 +44,6 @@ export function Magnifier({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const fx = Math.floor((point.x * frameSize.width) / viewport.width);
   const fy = Math.floor((point.y * frameSize.height) / viewport.height);
-  // Use the same ICC-tagged image as the desktop. CSS crops it before the
-  // final monitor conversion; there is no intermediate gamut for the swatch.
   const profileBackground = (zoom: number, offset: number) => frame instanceof HTMLImageElement ? {
     backgroundImage: `url("${frame.src}")`,
     backgroundSize: `${frameSize.width * zoom}px ${frameSize.height * zoom}px`,
@@ -64,8 +56,6 @@ export function Magnifier({
     if (!canvas || !frame) return;
     const dpr = window.devicePixelRatio || 1;
     const pixels = Math.round(VIEW * dpr);
-    // Assigning even an unchanged size resets the backing store and context.
-    // Pointer movement only needs a repaint; resize when the density changes.
     if (canvas.width !== pixels) canvas.width = pixels;
     if (canvas.height !== pixels) canvas.height = pixels;
     const ctx = canvas.getContext('2d');
@@ -80,7 +70,6 @@ export function Magnifier({
       ctx.fillRect(0, 0, VIEW, VIEW);
       ctx.drawImage(frame, fx - half, fy - half, SAMPLE, SAMPLE, 0, 0, VIEW, VIEW);
     }
-    // 十字线与中心格: 覆盖在任意截图内容上的功能像素, 暗色带 + 白框保证都看得见。
     const center = half * ZOOM;
     ctx.fillStyle = SCREENSHOT_OVERLAY.crosshair;
     ctx.fillRect(0, center, VIEW, ZOOM);
@@ -110,7 +99,6 @@ export function Magnifier({
         </div>
         <div className="flex items-center gap-1.5 text-[var(--text-primary)]">
           <span
-            // 取色色样：插画内部的形状，不是控件框（DESIGN.md §5 插画登记）
             className="inline-block h-3 w-3 shrink-0 rounded-sm border border-[var(--border-default)]"
             style={{ backgroundColor: color ? colorHex(color) : 'transparent', ...profileBackground(16, 0) }}
           />

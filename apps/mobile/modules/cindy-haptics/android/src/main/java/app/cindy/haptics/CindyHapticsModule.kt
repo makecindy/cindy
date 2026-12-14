@@ -24,7 +24,6 @@ class CindyHapticsModule : Module() {
 
   private fun play(kind: String): Boolean {
     if (kind !in SUPPORTED_KIND_SET) return false
-    // API level, hasVibrator, or amplitude control alone do not establish rich haptics.
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
     val activity = appContext.currentActivity ?: return false
     val view = activity.window?.decorView ?: return false
@@ -42,7 +41,6 @@ class CindyHapticsModule : Module() {
       val attributes = AudioAttributes.Builder()
         .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
         .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()
-      // Only play exact supported primitives; no predefined-effect or waveform fallback.
       vibrator.vibrate(effect, attributes)
       lastFeedback = now
       true

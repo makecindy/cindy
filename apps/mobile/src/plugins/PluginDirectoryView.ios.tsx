@@ -103,7 +103,7 @@ export function PluginDirectoryView(p: PluginDirectoryViewProps) {
           }
           leading={
             uri &&
-            /^data:image\/(?:png|jpeg|webp|svg\+xml);base64,/.test(uri) ? (
+            /^data:image\/(?:png|jpeg|webp|gif|svg\+xml);base64,/.test(uri) ? (
               <RNHostView matchContents>
                 <RNImage source={{ uri }} style={styles.icon} />
               </RNHostView>
@@ -286,7 +286,6 @@ export function PluginDirectoryView(p: PluginDirectoryViewProps) {
     >
       <List
         modifiers={[
-          // Ordinary title rows scroll with the list and have no section boundary.
           listStyle("plain"),
           scrollContentBackground("hidden"),
           background(colors.surface),
@@ -308,7 +307,6 @@ export function PluginDirectoryView(p: PluginDirectoryViewProps) {
           </VStack>
         ) : null}
         {!searching ? (
-          // Native segmented control as an ordinary list row, like the computer range row.
           <Picker
             testID="plugins.segment"
             label={t("plugins.market.segmentsLabel")}

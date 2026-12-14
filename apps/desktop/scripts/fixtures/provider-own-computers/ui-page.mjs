@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import runLocation from '../provider-run-location/ui-page.mjs';
 
-/** 模型供应商页的「我的其他电脑可用」状态：只看这个供应商的「允许被远程调用」与本机是否允许被连接。 */
 export default {
   name: 'provider-own-computers',
   entry: '../provider-run-location/fixture.tsx',
@@ -20,11 +19,18 @@ export default {
   },
   async check(page, ui) {
     if (ui.case === 'merged-shared') {
-      await page.getByText('OpenAI · old connection', { exact: true }).first().click();
+      await page.locator('[data-listed-source="local:openai"] button[aria-current="true"]').waitFor();
       const row = page.getByTestId('provider-remote-access');
       await row.waitFor();
-      assert.equal(await row.getByRole('switch').isDisabled(), true, 'the merged connection switch is read-only');
+      const remoteAccess = row.getByRole('switch');
+      const poolChecked = await remoteAccess.getAttribute('aria-checked');
+      assert.equal(poolChecked, 'false', 'remote access is off for the OpenAI pool');
+      const alias = page.getByTestId('provider-share-owned').locator('[data-listed-source="local:openai-old"]');
+      const title = `OpenAI · old connection · ${await ui.t('newChat.modelSelector.accountPoolAlias')}`;
+      await alias.getByText(title, { exact: true }).click();
       await row.getByText(await ui.t('settings.providers.detail.remoteAccess.followsPool', { pool: 'OpenAI' }), { exact: true }).waitFor();
+      assert.equal(await remoteAccess.getAttribute('aria-checked'), poolChecked, 'the merged connection follows the OpenAI pool');
+      assert.equal(await remoteAccess.isDisabled(), true, 'the merged connection switch is read-only');
       await ui.capture('merged-row');
       return;
     }

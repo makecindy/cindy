@@ -1,17 +1,3 @@
-/**
- * overloadError.test.ts
- * ---------------------------------------------------------------------------
- * ErrorBanner 服务过载类错误识别(renderer 侧)。判定与 maker-core 的
- * packages/maker-core/src/agents/shared/overload-error.ts 语义一致(两处同步,
- * 那边有同款用例)。
- *
- * 此处锁 renderer 消费场景:
- *  1. Codex 容量拒绝与 Anthropic 529 都要命中,否则 banner 显示裸英文;
- *  2. 过载**不能**被误判成网络类——把容量问题说成"网络异常"会让用户白折腾自己
- *     的网络;
- *  3. 有无 `(auto-retry N/M)` 后缀决定显示"正在重试"还是"请换模型",两者不能混。
- */
-
 import { describe, it, expect } from 'vitest';
 
 import { isNetworkishErrorMessage } from '@/utils/networkError';
@@ -26,15 +12,10 @@ import {
 
 describe('isOverloadErrorMessage', () => {
   it.each([
-    // Codex 透传的 OpenAI 原文(裸英文横幅的实际来源)
     'Selected model is at capacity. Please try a different model.',
-    // 容量抖动被 Codex 包装成"安全拒绝"时,真因在 rationale 里
     'Automatic approval review failed: Selected model is at capacity. Please try a different model.',
-    // 带重投进度后缀后仍必须命中,否则重试中的 banner 会退回裸英文
     'Selected model is at capacity. (auto-retry 2/4)',
-    // Anthropic 529
     'SDK API request failed: overloaded_error (HTTP 529)',
-    // 上游自己写的容量提示(issue #7897 的实录文案)
     'rate limit exceeded: The engine is currently overloaded, please try again later',
   ])('matches overload message: %s', (msg) => {
     expect(isOverloadErrorMessage(msg)).toBe(true);
@@ -46,24 +27,18 @@ describe('isOverloadErrorMessage', () => {
   });
 
   it('上游自己写的 currently overloaded 归 capacity,与 maker-core 一致', () => {
-    // 与 maker-core 的同名判定同步: 那句是上游 app-server 自己写的容量提示,
-    // 那条通道不重投,归 overloaded 会让 banner 显示成"正在自动重试"。
     expect(
       parseOverloadError('rate limit exceeded: The engine is currently overloaded, please try again later'),
     ).toEqual({ kind: 'capacity' });
   });
 
   it.each([
-    // 实现/业务文案里的 capacity 不是平台容量问题
     'buffer capacity dropping → replayLossy',
     'increase the cache capacity to 256',
-    // 裸词 overloaded 常出现在模型输出里
     'the operator is overloaded for this type',
-    // 邻近错误类别不得被吞
     'Invalid API key',
     'context window exceeded',
     'rate limit exceeded',
-    // 长数字含 529 片段不误伤
     'order id 15294 rejected',
   ])('does not match non-overload message: %s', (msg) => {
     expect(isOverloadErrorMessage(msg)).toBe(false);
@@ -71,7 +46,6 @@ describe('isOverloadErrorMessage', () => {
 
   it('过载与网络类判定互不串台', () => {
     const capacity = 'Selected model is at capacity. Please try a different model.';
-    // 容量问题绝不能走"网络异常"文案。
     expect(isNetworkishErrorMessage(capacity)).toBe(false);
     expect(isOverloadErrorMessage(capacity)).toBe(true);
 
@@ -80,14 +54,7 @@ describe('isOverloadErrorMessage', () => {
     expect(isOverloadErrorMessage(network)).toBe(false);
   });
 
-  // ── 稳定 reason key 优先 ─────────────────────────────────────────────────────
-  //
-  // renderer 隔着 IPC 投影拿不到 codex 的原始 codexErrorInfo tag, 靠 maker-core 带上
-  // 的 UPSTREAM_OVERLOAD_REASON 判定。这一组锁的是「codex 改了容量文案后 banner 仍显示
-  // 本地化过载文案与重试进度, 而不是英文原文」。
-
   it('reason key 命中时不依赖文案措辞', () => {
-    // message 故意完全不含 `at capacity`: 模拟 codex 改了措辞。
     expect(
       isOverloadErrorMessage('The upstream declined this request.', undefined, UPSTREAM_OVERLOAD_REASON),
     ).toBe(true);
@@ -97,7 +64,6 @@ describe('isOverloadErrorMessage', () => {
     expect(
       parseOverloadError('The upstream declined this request.', undefined, 'acp-overloaded'),
     ).toEqual({ kind: 'capacity' });
-    // 空文案同理(host 合成的错误可能不带 message)。
     expect(isOverloadErrorMessage('', undefined, UPSTREAM_OVERLOAD_REASON)).toBe(true);
   });
 
@@ -129,9 +95,7 @@ describe('parseOverloadRetryProgress', () => {
   });
 
   it.each([
-    // 退避耗尽后的终止错误没有后缀 → banner 必须改口说"换模型"
     'Selected model is at capacity. Please try a different model.',
-    // 后缀必须在结尾
     'auto-retry 2/4 was attempted earlier',
     'foo (auto-retry 0/4)',
     'foo (auto-retry 5/4)',
@@ -142,8 +106,6 @@ describe('parseOverloadRetryProgress', () => {
 
 describe('isGoalCapacityBackoff', () => {
   it('过载退避与账号限流分得开(两者共用 usageLimited 状态)', () => {
-    // 状态标签与「恢复时刻」文案都靠这个判定分岔: 账号从没被限流时说「用量受限 /
-    // X 点恢复」是假信息 —— 那个时刻只是"现在 + 60s 后重试"(review #844 codex P1)。
     expect(isGoalCapacityBackoff('usageLimited', GOAL_OVERLOAD_LAST_REASON)).toBe(true);
     expect(isGoalCapacityBackoff('usageLimited', 'usage limit reached')).toBe(false);
     expect(isGoalCapacityBackoff('usageLimited', null)).toBe(false);

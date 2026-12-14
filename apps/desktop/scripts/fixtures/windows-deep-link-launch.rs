@@ -1,6 +1,3 @@
-//! Disposable permission fixture for the deep-link integration check.
-//! Creates an ordinary sender through the verified same-user/session desktop.
-//! Compiled only by the integration script, never by cindy-updater.
 use std::{
     io, mem,
     os::windows::{
@@ -35,7 +32,6 @@ impl Drop for Token {
         }
     }
 }
-// Aligned storage for Windows' opaque attribute list, freed on every path.
 struct Attributes(Vec<usize>);
 impl Drop for Attributes {
     fn drop(&mut self) {
@@ -96,9 +92,6 @@ fn user(token: HANDLE) -> io::Result<Vec<usize>> {
     Ok(buffer)
 }
 
-/// None means the caller is already normal. Every Err occurs before a child
-/// was created, so the detached fallback cannot duplicate a fixture launch.
-/// Never change accounts, enable privileges, or alter ACLs to obtain a parent.
 pub(crate) fn launch_via_desktop_shell(exe: &Path) -> io::Result<Option<OwnedHandle>> {
     let mut handle = ptr::null_mut();
     if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut handle) } == 0 {
@@ -160,12 +153,6 @@ pub(crate) fn launch_via_desktop_shell(exe: &Path) -> io::Result<Option<OwnedHan
             "desktop token identity or elevation mismatch",
         ));
     }
-    // This documented parent attribute inherits the verified shell token, not
-    // the elevated test caller's token. Keep the opened process handle throughout,
-    // so shell exit/PID reuse cannot select a different parent.
-    // https://devblogs.microsoft.com/oldnewthing/20190425-00/?p=102443
-    // Environment and cwd retain the test caller's context; specifying a parent
-    // does not inherit Explorer's values.
     if !exe.is_absolute() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -230,8 +217,6 @@ pub(crate) fn launch_via_desktop_shell(exe: &Path) -> io::Result<Option<OwnedHan
     }
 }
 
-/// A fixed executable launch, never file associations or a UAC request. Both
-/// branches return the created process; fallback is possible only before that.
 pub(crate) fn spawn_detached(
     exe: &Path,
     on_shell_error: impl FnOnce(&io::Error),
@@ -248,9 +233,6 @@ pub(crate) fn spawn_detached(
         .map(Into::into)
 }
 
-/// Observe the exact created fixture process for a bounded window. None means
-/// still alive; Some(code) is read only AFTER the handle is signalled, including
-/// exit 259.
 pub(crate) fn wait_for_exit(process: &OwnedHandle, timeout: Duration) -> io::Result<Option<u32>> {
     let millis = u32::try_from(timeout.as_millis())
         .ok()

@@ -1,14 +1,16 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Envelope } from '../protocol.js';
 import {
   DEVICE_LINK_TRANSPORT_ACK_CHANNEL,
   MAX_TRANSPORT_CHUNK_BYTES,
+  buildReliableFrames,
   byteLength,
   decodeTransportJson,
   encodeReliableFrames,
   makeTransportAck,
   parseTransportAck,
   parseTransportPayload,
+  prepareReliablePayload,
   reliableRetryDelayMs,
   retransmitBaseMs,
   TRANSPORT_ADAPTIVE_RETRY_MAX_MS,
@@ -167,5 +169,63 @@ describe('adaptive retransmit interval', () => {
     expect(estimate.srttMs).toBeLessThan(1_600);
     for (let i = 0; i < 20; i += 1) updateRetransmitEstimate(estimate, 300);
     expect(retransmitBaseMs(estimate, 2_000)).toBe(2_000);
+  });
+
+  it('conservatively learns slow bandwidth from retransmitted deliveries without overestimating fast links', () => {
+    const cold: RetransmitEstimate = { srttMs: null, rttVarMs: 0 };
+    updateDeliveryEstimate(cold, 200 * 1024, 40_000, 2);
+    expect(cold.deliveryBytesPerMs).toBeCloseTo((200 * 1024) / 40_000, 5);
+    expect(reliableRetryDelayMs(cold, 2_000, 13, 1, 200 * 1024)).toBe(60_000);
+
+    const slowBaseline = cold.deliveryBytesPerMs!;
+    updateDeliveryEstimate(cold, 200 * 1024, 10_000, 2);
+    expect(cold.deliveryBytesPerMs).toBe(slowBaseline);
+
+    updateDeliveryEstimate(cold, 200 * 1024, 50_000, 0);
+    updateDeliveryEstimate(cold, 200 * 1024, 50_000, Number.NaN);
+    expect(cold.deliveryBytesPerMs).toBe(slowBaseline);
+
+    const degraded: RetransmitEstimate = { srttMs: null, rttVarMs: 0, deliveryBytesPerMs: 100 };
+    updateDeliveryEstimate(degraded, 200 * 1024, 40_000, 2);
+    expect(degraded.deliveryBytesPerMs).toBeLessThan(12);
+    expect(reliableRetryDelayMs(degraded, 2_000, 13, 1, 200 * 1024)).toBeGreaterThan(26_000);
+    const slowed = degraded.deliveryBytesPerMs!;
+    updateDeliveryEstimate(degraded, 200 * 1024, 2_000, 1);
+    expect(degraded.deliveryBytesPerMs).toBeGreaterThan(slowed);
+
+    const outage: RetransmitEstimate = { srttMs: null, rttVarMs: 0 };
+    updateDeliveryEstimate(outage, 64 * 1024, 120_000, 4);
+    expect(outage.deliveryBytesPerMs).toBe(2);
+  });
+
+  it('prepareReliablePayload + buildReliableFrames matches encodeReliableFrames across UTF-8 boundaries and Buffer fallback', () => {
+    const sample = `ascii-弱网-😀-\ud800-${'中文🎉'.repeat(40_000)}`;
+    expect(byteLength(sample)).toBe(Buffer.byteLength(sample, 'utf8'));
+    vi.stubGlobal('Buffer', undefined);
+    try {
+      expect(byteLength('ascii')).toBe(5);
+      expect(byteLength('弱网')).toBe(6);
+      expect(byteLength('😀')).toBe(4);
+      expect(byteLength('\ud800')).toBe(3);
+      expect(byteLength('\ud83d\ud83d\ude00')).toBe(7);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    const env: Envelope = {
+      v: 1,
+      kind: 'push',
+      dst: 'peer-a',
+      payload: { channel: 'maker:event', payload: { text: sample } },
+    };
+    const prepared = prepareReliablePayload(env.payload);
+    expect(prepared.chunks.length).toBeGreaterThan(2);
+    const built = buildReliableFrames(env, prepared, 'stream-1', 7, 3, 5_000);
+    const encoded = encodeReliableFrames(env, 'stream-1', 7, 3, 5_000);
+    expect(built).toEqual(encoded);
+    const rebuilt = buildReliableFrames(env, prepared, 'stream-1', 7, 4);
+    expect(rebuilt).toEqual(encodeReliableFrames(env, 'stream-1', 7, 4));
+    const assembled = rebuilt.map((frame) => parseTransportPayload(frame.payload)?.data ?? '').join('');
+    expect(decodeTransportJson(assembled)).toEqual(env.payload);
   });
 });

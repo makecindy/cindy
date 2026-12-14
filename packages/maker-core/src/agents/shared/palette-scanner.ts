@@ -1,4 +1,4 @@
-import { promises as fs } from 'node:fs';
+import { constants, promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -7,9 +7,14 @@ import type {
   AtResourceItem,
   ScanAtResourcesResult,
 } from '../../types/palette.js';
+import { parseFrontmatter } from './customization-scanner.js';
 import { shouldPruneSkillScanDirectory } from './skill-scan-limits.js';
 
+import { assertProjectRoot, type ProjectRootIdentity } from './project-root-identity.js';
+export { assertProjectRoot, assertProjectRootSync, captureProjectRoot, type ProjectRootIdentity } from './project-root-identity.js';
+
 const MAX_SCAN_ITEMS = 2_000;
+const PROJECT_AGENT_DESCRIPTION_MAX_LENGTH = 500;
 const IGNORE_DIRS = new Set([
   '.git',
   'node_modules',
@@ -77,7 +82,7 @@ function stripYamlQuotes(value: string): string {
   return trimmed;
 }
 
-function extractDescriptionFromFrontmatter(raw: string): string | undefined {
+function extractDescriptionFromFrontmatter(raw: string, maxLength = 200): string | undefined {
   if (!raw.startsWith('---')) return undefined;
   const lines = raw.split(/\r?\n/);
   if (lines[0]?.trim() !== '---') return undefined;
@@ -90,10 +95,6 @@ function extractDescriptionFromFrontmatter(raw: string): string | undefined {
     if (!match) continue;
 
     const value = match[1]?.trim() ?? '';
-    // YAML block scalar — `|` / `>` with optional chomping indicator (`-` / `+`),
-    // e.g. `description: >-`. Without the `[+-]?` part, `>-` fell through to the
-    // plain-value branch and the literal string ">-" showed up in the palette
-    // tooltip.
     if (/^[|>][+-]?$/.test(value)) {
       const block: string[] = [];
       for (let j = i + 1; j < fmLines.length; j += 1) {
@@ -102,17 +103,17 @@ function extractDescriptionFromFrontmatter(raw: string): string | undefined {
         if (line.trim()) block.push(line.trim());
       }
       const desc = block.join(value.startsWith('>') ? ' ' : '\n').trim();
-      return desc ? desc.slice(0, 200) : undefined;
+      return desc ? desc.slice(0, maxLength) : undefined;
     }
 
     const desc = stripYamlQuotes(value);
-    return desc ? desc.slice(0, 200) : undefined;
+    return desc ? desc.slice(0, maxLength) : undefined;
   }
   return undefined;
 }
 
-function extractDescription(raw: string): string | undefined {
-  const frontmatterDesc = extractDescriptionFromFrontmatter(raw);
+function extractDescription(raw: string, maxLength = 200): string | undefined {
+  const frontmatterDesc = extractDescriptionFromFrontmatter(raw, maxLength);
   if (frontmatterDesc) return frontmatterDesc;
 
   const bodyStart = raw.startsWith('---')
@@ -123,7 +124,7 @@ function extractDescription(raw: string): string | undefined {
     .split(/\r?\n/)
     .map((line) => line.trim())
     .find((line) => line.length > 0 && !line.startsWith('#') && line !== '---');
-  return firstLine?.slice(0, 200);
+  return firstLine?.slice(0, maxLength);
 }
 
 const PALETTE_SCAN_CONCURRENCY = 4;
@@ -134,10 +135,6 @@ interface CachedDescriptionEntry {
   description: string | undefined;
 }
 
-/**
- * Bounded LRU cache of extracted slash-command/skill descriptions, validated on
- * every read against the file's `(dev, ino, size, mtimeNs, ctimeNs)` stat stamp.
- */
 const markdownDescriptionCache = new Map<string, CachedDescriptionEntry>();
 
 type ConcurrencyLimiter = <T>(fn: () => Promise<T>) => Promise<T>;
@@ -200,7 +197,7 @@ async function readMarkdownDescription(
 export async function scanWorkspaceFileResources(
   workingDir: string,
   cap?: number,
-  opts?: { skipRelDirs?: Iterable<string>; query?: string },
+  opts?: { skipRelDirs?: Iterable<string>; query?: string; assertDirectory?: (dir: string) => Promise<void> },
 ): Promise<ScanAtResourcesResult> {
   const max = clampCap(cap);
   const query = normalizeQuery(opts?.query);
@@ -218,7 +215,9 @@ export async function scanWorkspaceFileResources(
     const cur = queue.shift()!;
     let entries: import('node:fs').Dirent[];
     try {
+      await opts?.assertDirectory?.(cur);
       entries = await fs.readdir(cur, { withFileTypes: true });
+      await opts?.assertDirectory?.(cur);
     } catch {
       continue;
     }
@@ -313,6 +312,75 @@ export async function scanClaudeAtResources(
   };
 }
 
+async function readProjectAgentDescription(file: string, checkDirectory: () => Promise<void>) {
+  try {
+    await checkDirectory();
+    const handle = await fs.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    try {
+      const actual = await handle.stat({ bigint: true });
+      if (!actual.isFile()) return;
+      await checkDirectory();
+      const expected = await fs.lstat(file, { bigint: true });
+      if (!expected.isFile() || actual.dev !== expected.dev || actual.ino !== expected.ino) return;
+      const buffer = Buffer.alloc(64 * 1024);
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+      await checkDirectory();
+      const raw = buffer.toString('utf8', 0, bytesRead);
+      const description = (/^---[ \t]*\r?\n/.test(raw) ? parseFrontmatter(raw).description : undefined)
+        ?? extractDescription(raw, PROJECT_AGENT_DESCRIPTION_MAX_LENGTH);
+      return description?.replace(/\s+/g, ' ').trim().slice(0, PROJECT_AGENT_DESCRIPTION_MAX_LENGTH);
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    return undefined;
+  }
+}
+
+export async function scanProjectAtResources(
+  root: ProjectRootIdentity, includeAgents: boolean, cap: number, query: string | undefined, assertCurrent: () => void,
+): Promise<ScanAtResourcesResult> {
+  const physicalRoot = root.canonical;
+  const checkRoot = async () => {
+    assertCurrent();
+    await assertProjectRoot(root);
+    assertCurrent();
+  };
+  const checkDirectory = async (dir: string) => {
+    await checkRoot();
+    if (await fs.realpath(dir) !== dir) throw new Error('Project directory changed');
+  };
+  await checkRoot();
+  const agents: AtResourceItem[] = [];
+  const dir = path.join(physicalRoot, '.claude', 'agents');
+  const needle = normalizeQuery(query);
+  if (includeAgents && cap > 0) {
+    let entries: import('node:fs').Dirent[] = [];
+    try {
+      await checkDirectory(dir);
+      const found = await fs.readdir(dir, { withFileTypes: true });
+      await checkDirectory(dir);
+      entries = found.filter(ent => ent.isFile() && ent.name.endsWith('.md')).sort((a, b) => a.name.localeCompare(b.name));
+    } catch {
+      await checkRoot();
+    }
+    for (const entry of entries) {
+      const file = path.join(dir, entry.name);
+      const name = entry.name.slice(0, -3);
+      const relPath = path.posix.join('.claude/agents', entry.name);
+      const description = await readProjectAgentDescription(file, () => checkDirectory(dir));
+      if (!matchesResourceQuery(name, relPath, needle) && !description?.toLowerCase().includes(needle)) continue;
+      agents.push({ type: 'agent', name, relPath, ...(description ? { description } : {}) });
+      if (agents.length === cap) break;
+    }
+  }
+  const common = await scanWorkspaceFileResources(physicalRoot, cap - agents.length, {
+    skipRelDirs: ['.claude/agents'], query, assertDirectory: checkDirectory,
+  });
+  await checkRoot();
+  return { items: [...agents, ...common.items], truncated: common.truncated };
+}
+
 async function scanClaudeCommandFiles(
   dirPath: string,
   scope: 'global' | 'project',
@@ -349,7 +417,6 @@ async function findSkillFile(dir: string): Promise<{ name: string; stamp: string
       const stat = await fs.stat(path.join(dir, name), { bigint: true });
       if (stat.isFile()) return { name, stamp: statStamp(stat) };
     } catch {
-      // continue
     }
   }
   return null;
@@ -391,7 +458,6 @@ async function scanClaudeSkillDirs(
           },
         };
       }
-      // Direct symlinked Skills remain supported; a symlinked namespace is not walked.
       const isSymlink = ent.isSymbolicLink() || (ent.isDirectory() && await isSymlinkDirectory(subDir));
       if (isSymlink || shouldPruneSkillScanDirectory(ent.name)) return { kind: 'ignore' };
       return { kind: 'namespace', subDir };
@@ -410,7 +476,6 @@ async function scanClaudeSkillDirs(
     }
   }
 
-  // At most one namespace/author level: <root>/<namespace>/<skill>.
   const namespaceListings = await mapWithLimiter(
     namespaces,
     limiter,
@@ -456,8 +521,6 @@ async function scanClaudeSkillDirs(
   );
 
   for (const command of nestedCommands) {
-    // Direct Skills win over nested Skills with the same leaf name, matching
-    // the Desktop `/` panel; keep the first namespace when names collide.
     if (!command || seenNames.has(command.name)) continue;
     seenNames.add(command.name);
     results.push(command);

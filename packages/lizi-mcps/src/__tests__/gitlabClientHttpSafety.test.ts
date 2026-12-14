@@ -1,14 +1,3 @@
-/**
- * gitlab-client HTTP 安全加固回归测试(2026-07 对外安全评估 P2)。
- *
- * gitlab-client 包本身无测试基建,故在 @cindy/mcps(已有 vitest 且依赖该 client)覆盖:
- *  1. assertSafeBaseUrl:非 http(s) 协议 / userinfo / 不可解析一律拒绝;GitLab 侧
- *     允许 http(自建实例惯例)但 https / loopback 恒通过。
- *  2. fetchWithSafeRedirect:非 3xx 原样返回;同源 3xx 带凭据继续跟随;跨源 3xx
- *     fail-closed 抛错且**绝不**把 PRIVATE-TOKEN 重放到另一个 host;超跳数抛错。
- *  3. 端到端:GitlabClient.request() 遇跨 host 重定向时抛错,且 fetch 只打到原 host。
- */
-
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   GitlabClient,
@@ -23,7 +12,6 @@ function rawRequest(c: GitlabClient): RequestFn {
   return (c as unknown as { request: RequestFn }).request.bind(c);
 }
 
-/** 显式给 fetch mock 签名,让 spy.mock.calls[i] 是 [url, init] 元组(strict tsc)。 */
 type FetchImpl = (input: string, init?: RequestInit) => Promise<Response>;
 
 afterEach(() => {
@@ -35,13 +23,11 @@ describe('assertSafeBaseUrl (gitlab, allowInsecureHttp)', () => {
     expect(() => assertSafeBaseUrl('https://gitlab.example.com')).not.toThrow();
     expect(() => assertSafeBaseUrl('http://localhost:8080', { allowInsecureHttp: true })).not.toThrow();
     expect(() => assertSafeBaseUrl('http://127.0.0.1', { allowInsecureHttp: true })).not.toThrow();
-    // loopback 即便不显式 allowInsecureHttp 也放行
     expect(() => assertSafeBaseUrl('http://localhost')).not.toThrow();
   });
 
   it('accepts non-loopback http only when allowInsecureHttp', () => {
     expect(() => assertSafeBaseUrl('http://git.internal.example', { allowInsecureHttp: true })).not.toThrow();
-    // 默认(不放行)时非 loopback http 拒绝
     expect(() => assertSafeBaseUrl('http://git.internal.example')).toThrow(/https/);
   });
 
@@ -59,7 +45,6 @@ describe('assertSafeBaseUrl (gitlab, allowInsecureHttp)', () => {
 
   it('GitlabClient constructor rejects an unsafe baseUrl', () => {
     expect(() => new GitlabClient({ baseUrl: 'https://a@evil.example', token: 't' })).toThrow(/userinfo/);
-    // 自建 http 实例仍可构造(allowInsecureHttp: true)
     expect(() => new GitlabClient({ baseUrl: 'http://git.internal.example', token: 't' })).not.toThrow();
   });
 });
@@ -84,7 +69,6 @@ describe('fetchWithSafeRedirect', () => {
     });
     expect(res.status).toBe(200);
     expect(spy).toHaveBeenCalledTimes(1);
-    // 强制 redirect:'manual' 传给底层 fetch
     expect((spy.mock.calls[0][1] as RequestInit).redirect).toBe('manual');
   });
 
@@ -104,7 +88,6 @@ describe('fetchWithSafeRedirect', () => {
     });
     expect(res.status).toBe(200);
     expect(spy).toHaveBeenCalledTimes(2);
-    // 两跳都发到同一 host,且都带凭据
     for (const call of spy.mock.calls) {
       const init = call[1] as RequestInit;
       expect((init.headers as Record<string, string>)['PRIVATE-TOKEN']).toBe('SECRET');
@@ -125,7 +108,6 @@ describe('fetchWithSafeRedirect', () => {
         headers: { 'PRIVATE-TOKEN': 'SECRET' },
       }),
     ).rejects.toThrow(/cross-host/);
-    // 关键断言:只打到原 host 一次,绝不对 evil.example 再发一次(token 不外泄)
     expect(spy).toHaveBeenCalledTimes(1);
     expect(spy.mock.calls[0][0]).toBe('https://gitlab.example.com/api/v4/user');
   });
@@ -143,8 +125,8 @@ describe('fetchWithSafeRedirect', () => {
     ).catch(e => e);
     expect(err).toBeInstanceOf(GitlabApiError);
     expect(err.message).toMatch(/too many redirects/);
-    expect(err.status).toBe(302); // last 3xx status, not 0
-    expect(spy).toHaveBeenCalledTimes(3); // hop 0,1,2 then bail
+    expect(err.status).toBe(302);
+    expect(spy).toHaveBeenCalledTimes(3);
   });
 
   it('follows HTTP→HTTPS same-host upgrade redirect (common nginx self-hosted pattern)', async () => {
@@ -163,7 +145,6 @@ describe('fetchWithSafeRedirect', () => {
     });
     expect(res.status).toBe(200);
     expect(spy).toHaveBeenCalledTimes(2);
-    // token still sent on upgraded HTTPS request
     expect((spy.mock.calls[1][1] as RequestInit & { headers: Record<string, string> }).headers['PRIVATE-TOKEN']).toBe('SECRET');
   });
 

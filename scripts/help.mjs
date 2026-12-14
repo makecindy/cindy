@@ -35,8 +35,12 @@ export function printHelp(log = console.log) {
   log('    pnpm update:codex-package');
   log('    pnpm update:ripgrep');
   log('    pnpm update:pi');
-  log('    # 依次把四种二进制全部升级到上游最新版');
+  log('    # 查看每个运行时的 pin、上游最新版与落后多少（只读）');
+  log('    pnpm vendors:status');
+  log('    # 把 Claude Code／Agent SDK／Codex／Pi／ripgrep 升到发布满 24 小时的上游最新版，冒烟与集成测试通过才保留 pin，失败自动回滚（每日 CI 自动执行并开 pin PR；有版本打包只校验 pin、不执行）');
   log('    pnpm update:vendors');
+  log('    # 只对当前 pin 跑同一套冒烟与集成测试');
+  log('    pnpm vendors:gate');
   log('    # 固定到指定版本：下面是完整示例，会修改 latest.json pin');
   log('    pnpm update:claude 2.1.199');
   log('    pnpm update:codex 0.144.1');
@@ -90,7 +94,8 @@ export function printHelp(log = console.log) {
   log('    pnpm test:unit -- --workspace-concurrency=1');
   log('    # 仅在需要跨 worktree 排队时主动开启；默认各任务独立运行');
   log('    pnpm test:unit:related -- --lock');
-  log('    pnpm benchmark:desktop-workers -- --workers=1,2,4,8 --output=<report.json>');
+  log('    # 比较不同并发数，会跑多轮桌面单测。需要 JSON 报告时追加 --output=tmp/desktop-workers.json');
+  log('    pnpm benchmark:desktop-workers -- --workers=1,2,4,8');
   log('    pnpm test:all');
   log('    pnpm test:db');
   log('    pnpm test:guard');

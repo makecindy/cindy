@@ -7,7 +7,6 @@ import type { ProviderShareCommandResult } from '../../../shared/providerShare';
 type SharedProviders = ReadonlyMap<string | null, ReadonlySet<string>>;
 const EMPTY: SharedProviders = new Map();
 
-/** Settings-only classification; null identifies this computer, other keys identify my other computers. */
 export function useOwnedProviderShares(deviceIds: readonly string[]): SharedProviders {
   const owner = getDataOwnerGeneration();
   const devicesKey = JSON.stringify([...new Set(deviceIds)].sort());
@@ -22,8 +21,6 @@ export function useOwnedProviderShares(deviceIds: readonly string[]): SharedProv
     const refreshAgain = new Set<string | null>();
     const legacyRefreshAfter = new Map<string, number>();
     const readLegacy = async (deviceId: string) => {
-      // Old computers only support owned, which enables fast polling for 60 seconds.
-      // Leave a quiet period between reads rather than continually extending that window.
       legacyRefreshAfter.set(deviceId, Date.now() + 90_000);
       const state = await providerShareManagementCommand({ action: 'owned', range: 'month' }, deviceId);
       return { ready: state.ready, providerIds: state.shares.filter(share => share.members.length > 0).map(share => share.providerId) };
@@ -58,7 +55,6 @@ export function useOwnedProviderShares(deviceIds: readonly string[]): SharedProv
           return { owner, providers };
         });
       } catch {
-        // Keep the last display classification on temporary failures.
       } finally {
         inFlight.delete(deviceId);
         if (refreshAgain.delete(deviceId) && current()) void load(deviceId);
@@ -69,7 +65,6 @@ export function useOwnedProviderShares(deviceIds: readonly string[]): SharedProv
     };
     refresh();
     const off = window.electronAPI?.providerShare?.onOwnedChanged?.(() => { void load(null); });
-    // Other computers do not push their sharing changes to this settings page.
     const timer = window.setInterval(refresh, 30_000);
     document.addEventListener('visibilitychange', refresh);
     return () => {

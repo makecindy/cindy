@@ -1,0 +1,1 @@
+Clarify that pure host-routed ACP harnesses declaring `hostModelRouting` in `ghost.json` `harnesses[]` without standalone models or accounts stay out of Settings → Model Providers and Add Provider → Official model plugins even while the external CLI is uninstalled.

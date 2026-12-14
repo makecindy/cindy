@@ -1,13 +1,3 @@
-/**
- * PiTransport 单元测试(轮 25 F1:transport.ts 此前零直测)。
- *
- * 覆盖:
- *   - createPiStdioTransport:spawn 参数、onClose 单次、close() 幂等竞态
- *     (轮 21 H-1)、SIGTERM→SIGKILL 升级、writeLine 关闭后拒绝、stderr 缓冲
- *   - attachJsonlReader:跨 chunk UTF-8、尾部 flush、OOM 守卫后resync 到下一行、
- *     CRLF strip、error 事件不崩(轮 21 M-1)
- */
-
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -70,8 +60,6 @@ describe('createPiStdioTransport', () => {
     );
   });
 
-  // #5173:Windows 上未设 windowsHide 时,每个本机 Pi 会话都会派生一个 conhost.exe,
-  // 与仓库内其它 spawn(binary-version-probe / piSubagentRunnerHost 等)口径不一致。
   it('spawns pi with windowsHide so Windows sessions do not fork conhost.exe (#5173)', () => {
     makeTransport();
     const options = mocks.spawn.mock.calls[0]?.[2] as Record<string, unknown> | undefined;
@@ -80,10 +68,8 @@ describe('createPiStdioTransport', () => {
 
   it('close() is idempotent under concurrency (round 21 H-1 — no twin SIGTERM/SIGKILL)', async () => {
     const { transport, child } = makeTransport();
-    // 并发两个 close:closed 标志须同步置位, 第二次直接 return。
     const p1 = transport.close();
     const p2 = transport.close();
-    // mock child 不自动退出 —— close 内部 SIGTERM 后等 'close' 事件, 补发。
     setImmediate(() => child.emit('close', null, null));
     await Promise.all([p1, p2]);
     expect(child.kill).toHaveBeenCalledTimes(1);
@@ -91,17 +77,11 @@ describe('createPiStdioTransport', () => {
     expect(transport.isClosed()).toBe(true);
   });
 
-  // 轮 40-w4-t16 HIGH-2(测试盲区):close() 进行中(child 尚未真正退出)的窗口,
-  // writeLine 必须立即 reject 且不再写 stdin —— 否则 teardown 期间尾包写入
-  // 已关闭连接, 协议污染。
   it('rejects writeLine during in-flight close, before child exits (round 40-w4-t16)', async () => {
     const { transport, child } = makeTransport();
-    // close 开始但不触发 child close(窗口保持)。
     const closePromise = transport.close();
-    // 窗口内写入:立即 reject, 且 child.stdin 未被写入。
     await expect(transport.writeLine('{"x":1}')).rejects.toThrow(/closed/);
     expect(child.stdin.write).not.toHaveBeenCalled();
-    // 收口:触发 child close 让 close() 完成。
     child.emit('close', null, null);
     await closePromise;
   });
@@ -110,11 +90,9 @@ describe('createPiStdioTransport', () => {
     vi.useFakeTimers();
     try {
       const { transport, child } = makeTransport();
-      // child 不响应 SIGTERM(不 emit close)
       const closePromise = transport.close();
       await vi.advanceTimersByTimeAsync(3_000);
       expect(child.kill).toHaveBeenCalledWith('SIGKILL');
-      // 补发 close 让 promise 结束
       child.emit('close', null, null);
       await closePromise;
     } finally {
@@ -141,7 +119,6 @@ describe('createPiStdioTransport', () => {
       expect(transport.isClosed()).toBe(true);
       await expect(transport.writeLine('{"x":1}')).rejects.toThrow(/closed/);
 
-      // A new owner retry shares one in-flight attempt and sends fresh signals.
       const retry = transport.close();
       const concurrentRetry = transport.close();
       expect(concurrentRetry).toBe(retry);
@@ -158,8 +135,6 @@ describe('createPiStdioTransport', () => {
         ['SIGKILL'],
       ]);
 
-      // A real close may arrive late from either kill attempt. It is the sole
-      // success signal and settles every waiter exactly once.
       child.emit('close', null, 'SIGKILL');
       await expect(retry).resolves.toBeUndefined();
       await expect(concurrentRetry).resolves.toBeUndefined();
@@ -235,7 +210,6 @@ describe('createPiStdioTransport', () => {
     expect(dispose).not.toHaveBeenCalled();
     expect(child.kill).not.toHaveBeenCalled();
     await expect(transport.writeLine('{}')).rejects.toThrow(/closed/);
-    // RPC unavailability must not make close falsely report successful cleanup.
     const closing = transport.close();
     expect(child.kill).toHaveBeenCalledWith('SIGTERM');
     child.emit('close', 23, null);
@@ -278,7 +252,6 @@ describe('createPiStdioTransport', () => {
     });
     child.stdout.emit('data', '{"type":"agent_settled"}');
     child.stdout.emit('end');
-    // Check the actual write result, not only the availability flag.
     await expect(tailWrite).rejects.toThrow(/closed/);
     expect(fencedAtTail).toBe(true);
     expect(child.stdin.write).not.toHaveBeenCalled();
@@ -361,9 +334,7 @@ describe('createPiStdioTransport', () => {
     const { transport, child } = makeTransport();
     const handler = vi.fn();
     transport.onClose(handler);
-    // child 自然退出触发 onClose
     child.emit('close', 0, null);
-    // 再显式 close —— 不重复触发
     await transport.close();
     expect(handler).toHaveBeenCalledTimes(1);
     expect(transport.isClosed()).toBe(true);
@@ -373,13 +344,11 @@ describe('createPiStdioTransport', () => {
     const { transport, child } = makeTransport();
     const handler = vi.fn();
     transport.onClose(handler);
-    // 显式 close:child 不先 emit close(主动 kill 场景), close() 必须补发通知。
     const p = transport.close();
     setImmediate(() => child.emit('close', null, null));
     await p;
     expect(handler).toHaveBeenCalledTimes(1);
     expect(transport.isClosed()).toBe(true);
-    // 通知后 writeLine 拒绝
     await expect(transport.writeLine('{"x":1}')).rejects.toThrow(/closed/);
   });
 
@@ -389,7 +358,6 @@ describe('createPiStdioTransport', () => {
     child.stderr.emit('data', Buffer.from('line2\n'));
     const handler = vi.fn();
     transport.onStderr?.(handler);
-    // drain:历史行喂给第一个 handler
     expect(handler).toHaveBeenCalledWith('line1');
     expect(handler).toHaveBeenCalledWith('line2');
   });
@@ -451,7 +419,6 @@ describe('attachJsonlReader', () => {
     const stream = makeStream();
     const lines: string[] = [];
     attachJsonlReader(stream, (l) => lines.push(l));
-    // 中文 3 字节被拆到两个 chunk
     const buf = Buffer.from('{"m":"你好"}\n{"m":"x"}\n', 'utf8');
     stream.emit('data', buf.subarray(0, 8));
     stream.emit('data', buf.subarray(8));
@@ -481,7 +448,6 @@ describe('attachJsonlReader', () => {
     const oversized = vi.fn();
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     attachJsonlReader(stream, (l) => lines.push(l), oversized);
-    // 超 16MB 无换行的流仍是同一行,不能把后续残余当新帧。
     const big = 'a'.repeat(16 * 1024 * 1024 + 100);
     stream.emit('data', big);
     stream.emit('data', 'residual-base64-fragment\n{"ok":1}\n');
@@ -503,11 +469,6 @@ describe('attachJsonlReader', () => {
     warnSpy.mockRestore();
   });
 
-  // 测试价值:attachJsonlReader 把无换行的 chunk 延后拼接(避免大帧逐块重扫的
-  // O(长度²)),这条用例锁住延后拼接后的两个可观察结果——跨很多块(含切开的
-  // 多字节字符)的一行原样产出;每块都远小于上限、只有累计超过 16 Mi 的未终止行
-  // 仍按超限丢弃并在下一个 \n 后恢复。旧用例只发单个超大块,覆盖不到累计计数。
-  // 最小失败输入:257 个 64 KiB 无换行块;tier unit。
   it('frames lines spread over many newline-free chunks and enforces the limit on their accumulated length', () => {
     const stream = makeStream();
     const lines: string[] = [];

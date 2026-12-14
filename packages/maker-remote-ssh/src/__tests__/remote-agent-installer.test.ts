@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import codexPackage from '../../../../tools/codex-package/latest.json';
@@ -20,11 +20,6 @@ import type { RemoteHost } from '../RemoteHost.js';
 describe('remote agent installer', () => {
   let bash: string;
 
-  /**
-   * One readiness scenario on a throwaway POSIX-style remote home: build the
-   * layout, then run the real probe + install path through Git Bash with every
-   * download stubbed, so an upgrade request cannot reach the network.
-   */
   const runReadinessScenario = async (
     complete: boolean, version: string, getProxySetup?: () => Promise<string>,
   ) => {
@@ -42,8 +37,6 @@ describe('remote agent installer', () => {
         chmodSync(target, 0o755);
       }
       writeFileSync(path.join(installDir, '.installed-codex'), '');
-      // #14420: observe an actual download subprocess without network access or
-      // ambient credentials. The original curl function stub only checked readiness.
       const downloader = path.join(root, 'curl');
       writeFileSync(downloader, '#!/bin/sh\nprintf "child-proxy=%s\\n" "$https_proxy"\nexit 1\n');
       chmodSync(downloader, 0o755);
@@ -55,8 +48,6 @@ describe('remote agent installer', () => {
           expect(command).not.toContain('.invalid');
           const result = spawnSync(bash, ['-s', '--', ...args], {
             cwd: root, encoding: 'utf8',
-            // Hook timers cannot interrupt spawnSync. Bound each of the two
-            // real calls below the existing 60s setup budget, including cold start.
             timeout: 20_000, killSignal: 'SIGKILL', windowsHide: true,
             env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
             input: 'export HOME="$PWD" PATH="$PWD:$PATH" https_proxy=http://ambient.invalid\nwget() { return 1; }\n' + opts.input,
@@ -78,11 +69,6 @@ describe('remote agent installer', () => {
     const shell = resolvePosixShell('bash');
     if (!shell) throw new Error('Git Bash is required for the remote bootstrap tests');
     bash = shell;
-    // The real probe + bootstrap initialize Bash and its helpers together.
-    // A separate no-op launch added no behavior coverage, but its independent
-    // 8s deadline aborted all 18 tests on Windows (run 46780707739).
-    // Keep cold-start work in this existing setup budget; each test retains
-    // its normal timeout and real script assertions.
     await runReadinessScenario(false, PINNED_CODEX_RELEASE_VERSION);
   }, 60_000);
 
@@ -108,7 +94,6 @@ describe('remote agent installer', () => {
     expect(result.ready).toBe(true);
     expect(result.installedVersion).toBe(PINNED_CODEX_RELEASE_VERSION);
     expect(PINNED_CODEX_RELEASE_VERSION).toBe(codexPackage.version);
-    // Full-package install.sh preserves this alias for legacy daemon callers.
     expect(result.binaryPath).toBe('/home/u/.xdt-server/v1/codex-home/packages/standalone/current/codex');
     expect(calls).toHaveLength(1);
     expect(calls[0].command).toContain(`'${PINNED_CODEX_RELEASE_VERSION}'`);
@@ -124,6 +109,35 @@ describe('remote agent installer', () => {
     const result = spawnSync(bash, ['-n'], { input: BOOTSTRAP_SH, encoding: 'utf8' });
     expect(result.error).toBeUndefined();
     expect(result.status, result.stderr).toBe(0);
+  });
+
+  it.each([false, true])('copies the synthetic login only for the legacy installer (create-only %s)', async missingCodexOnly => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-codex-login-mirror-'));
+    try {
+      const login = path.join(root, '.codex', 'auth.json');
+      mkdirSync(path.dirname(login));
+      const source = '{"testFixture":true}';
+      writeFileSync(login, source);
+      const host: Pick<RemoteHost, 'exec'> = {
+        async exec(command, opts) {
+          const args = [...command.matchAll(/'([^']*)'/g)].map(match => match[1]);
+          const result = spawnSync(bash, ['-s', '--', ...args], {
+            cwd: root, encoding: 'utf8', timeout: 20_000, killSignal: 'SIGKILL', windowsHide: true,
+            env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
+            input: 'export HOME="$PWD"\nawk() { return 0; }; curl() { return 1; }\n' + opts?.input,
+          });
+          expect(result.error).toBeUndefined();
+          return { exitCode: result.status, stdout: result.stdout, stderr: result.stderr, signal: result.signal };
+        },
+      };
+      await installRemoteAgent(host, 'codex', undefined, undefined,
+        missingCodexOnly ? { missingCodexOnly, copyCodexLogin: false } : undefined);
+      const mirrored = path.join(root, '.xdt-server', 'v1', 'codex-home', 'auth.json');
+      expect(existsSync(mirrored)).toBe(!missingCodexOnly);
+      expect(readFileSync(login, 'utf8')).toBe(source);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it.each([
@@ -207,7 +221,6 @@ describe('remote agent installer', () => {
     expect(probe.installed).toBe(ready);
     expect(install.ready).toBe(ready);
     if (complete && !ready) {
-      // A runnable stale release needs an upgrade, not binary-failure diagnostics.
       expect(outputs.at(-1)).toContain(`version codex-cli ${version} does not match managed pin`);
       expect(outputs.at(-1)).not.toContain('[verify-fail file]');
       expect(outputs.at(-1)).not.toContain('[verify-fail head]');
@@ -266,11 +279,8 @@ describe('remote agent installer', () => {
     expect(result.ready).toBe(true);
     expect(result.installedVersion).toBe(PINNED_PI_VERSION);
     expect(result.binaryPath).toBe('/home/u/.xdt-server/v1/pi/pi');
-    // 4 个 POSIX 平台 SHA256(darwin-arm64 / darwin-x64 / linux-arm64 / linux-x64)。
     expect(calls[0].command).toContain(`'${PINNED_PI_VERSION}'`);
-    // 精确数量断言:4 个平台 SHA256 缺一个/多一个都该失败(R7 测试覆盖审计)。
     expect(calls[0].command.match(/'[0-9a-f]{64}'/g)?.length).toBe(4);
-    // 安装脚本:tar.gz 下载 + sha256 校验 + 先解到临时目录再原子替换(解压失败不毁旧)。
     expect(calls[0].input).toContain('pi-${OS_TAG}-${ARCH_TAG}.tar.gz');
     expect(calls[0].input).toContain('shasum -a 256 -c -');
     expect(calls[0].input).toContain('tar xzf "$TMP/pi.tgz" -C "$TMP/extract"');
@@ -288,39 +298,24 @@ describe('remote agent installer', () => {
 
     await uninstallRemoteAgent(host, 'pi');
 
-    // Exactly 2 calls: killDaemons first, then rm -rf (轮 10 M-2 —— 多余 exec
-    // 调用会破坏精确的 2 步契约)。
     expect(calls.length).toBe(2);
 
-    // Call 1: killDaemons — pi-manager pidfile kill with identity verification
     const killCmd = calls[0].command;
     expect(killCmd).toContain('pi-manager/pi-manager.pid');
     expect(killCmd).toContain('kill -0 "$PID"');
-    // 轮 42 P2:身份验证升级为进程名 + 本 install 的 --socket 双匹配(防 stale
-    // pidfile 复用成别的 install root 的 daemon 时误杀)。
     expect(killCmd).toContain('grep -F -- "pi-manager.mjs"');
     expect(killCmd).toContain('grep -F -- "--socket');
     expect(killCmd).toContain('kill "$PID"');
-    // error isolation: killDaemons failures must not block rm
     expect(killCmd).toContain('|| true');
-    // 等待循环:kill 后最多 3s 等 daemon 退出, 防 rm 与 shutdown 竞态(轮 10 M-1)
     expect(killCmd).toContain('seq 1 15');
-    // 轮 18-T4:循环用 break 而非 exit —— 原 `exit 0` 在 daemon 正常退出时
-    // 直接退出整个 bash 脚本, rm -rf 被跳过, 卸载残留目录/凭证文件。
     expect(killCmd).toContain('kill -0 "$PID" 2>/dev/null || break');
-    // 等待循环内不再有把整个脚本截断的 exit(轮 18-T4 —— 保持 2 步 exec 契约)。
     expect(killCmd).not.toContain('|| { echo KILLED; exit 0; }');
-    // 轮 18-T4:SIGTERM 3s 未退出 → 补 SIGKILL 升级序列
     expect(killCmd).toContain('kill -9 "$PID"');
     expect(killCmd).toContain('WARN: pi-manager daemon (PID $PID) still alive after SIGKILL');
-    // socket-only sweep 不得匹配 grep / 本 bash -c(否则误杀卸载脚本自己)。
     expect(killCmd).toContain('grep -v -F "grep"');
     expect(killCmd).toContain('[ "$ORPHAN" = "$$" ] && continue');
-    // python daemon 已退役:不再有 pi-daemon.py kill 路径
     expect(killCmd).not.toContain('pi-daemon.py kill');
 
-    // Call 2: rm — must remove pi/, pi-manager/, pi-daemon/ (旧 host 残留,
-    // 退役审轮 8 LOW-2), pi-oneshot/, .installed-pi
     const rmCmd = calls[1].command;
     expect(rmCmd).toContain('rm -rf');
     expect(rmCmd).toContain('/pi ');
@@ -331,9 +326,6 @@ describe('remote agent installer', () => {
   });
 
   it('pi uninstall killDaemons runs BEFORE rm (kill depends on daemon process)', async () => {
-    // Verify call ordering: killDaemons (label='uninstall-pi-kill-daemons')
-    // comes before rm (label='uninstall-pi'). If rm ran first, the pidfile
-    // would be deleted and the kill command would fail silently.
     const labels: string[] = [];
     const host = {
       exec: async (_command: string, opts?: { label?: string }) => {
@@ -348,6 +340,6 @@ describe('remote agent installer', () => {
     const rmIdx = labels.findIndex((l) => l === 'uninstall-pi');
     expect(killIdx).toBeGreaterThanOrEqual(0);
     expect(rmIdx).toBeGreaterThanOrEqual(0);
-    expect(killIdx).toBeLessThan(rmIdx); // kill before rm
+    expect(killIdx).toBeLessThan(rmIdx);
   });
 });

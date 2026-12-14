@@ -1,7 +1,3 @@
-/**
- * 路线详情里的「例外」：在按选法挑之前先看这些情况——消息里有图片时只用能看图的来源，某个时段(可只在某几天)改走
- * 另一条路线。每条例外写成一句话；改动经 onChange 立即保存。规则见 docs/product-rules/model-groups.md §3.2。
- */
 import { useCallback, useMemo, useState } from 'react';
 import { Clock, Image as ImageIcon, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -22,14 +18,9 @@ interface HoursDraft {
   from: number;
   to: number;
   routeId: string;
-  /** 选中的星期(Date#getDay)；空 = 每天。 */
   days: number[];
 }
 
-/**
- * 一周七天按这种语言的习惯排(周一或周日开头)，名字用系统的短写法。说明句里连着的三天及以上写成一段
- * (周一至周五)，其余逐个列出。
- */
 function useWeekdays(locale: string, range: (from: string, to: string) => string) {
   return useMemo(() => {
     let firstDay = 1;
@@ -40,7 +31,6 @@ function useWeekdays(locale: string, range: (from: string, to: string) => string
       firstDay = 1;
     }
     const format = new Intl.DateTimeFormat(locale, { weekday: 'short', timeZone: 'UTC' });
-    // 2023-01-01 是星期日：加 day 天就是 Date#getDay() === day 的那一天。
     const name = (day: number) => format.format(Date.UTC(2023, 0, 1 + day));
     const start = firstDay % 7;
     const order = Array.from({ length: 7 }, (_, i) => (start + i) % 7);
@@ -70,7 +60,6 @@ export function ModelGroupRouteExceptions({
   onChange,
 }: {
   route: ModelGroupRoute;
-  /** 全部路线；时段例外只能改走别的路线。 */
   routes: readonly ModelGroupRoute[];
   onChange(next: ModelGroupException[]): Promise<boolean> | void;
 }) {
@@ -101,7 +90,6 @@ export function ModelGroupRouteExceptions({
   };
   const commitDraft = async () => {
     if (!draft || draft.from === draft.to) return;
-    // 七天全选与一天不选一样是每天，不存星期。
     const days = draft.days.length > 0 && draft.days.length < 7 ? [...draft.days].sort((a, b) => a - b) : undefined;
     const added: ModelGroupException = {
       when: { type: 'hours', from: draft.from, to: draft.to, ...(days ? { days } : {}) },

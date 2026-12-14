@@ -24,9 +24,6 @@ export function mobileAgentNetTransportProof(peer: string, requestId: string): u
       key = hkdf(sha256, fromBase64Url(seed), utf8(context), utf8('cindy-agent-net/device-signing/2'), 32);
       deviceId = cached?.api.identity.deviceId ?? existing!.deviceId;
     } else return undefined;
-    // Refused by Agent-Net, this phone runs on Device Link and says "off", as the Desktop does: a computer that hears "on" over
-    // Device Link answers every request with "Encrypted transport required", and one that no longer lists this phone's
-    // certificate drops the link (agent-net-device-removal.md; 2026-11-30, the switch on while refused).
     const plain = { v: 2 as const, deviceId, to: peer, requestId,
       enabled: preferences.ready && preferences.enabled && MobileAgentNetEngine.available() && !mobileAgentNetIdentityRefused()
         && (route ? !!route.signing?.agentNet : !!getOfficialAgentNetApiBaseUrl()), at: Date.now() };

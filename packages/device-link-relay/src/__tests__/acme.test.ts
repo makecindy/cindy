@@ -1,13 +1,3 @@
-/**
- * 测试价值
- * - 生产入口：AcmeClient.obtainCertificate；观察申请证书时网络抖动后的结果与错误分类。
- * - Bug/规则依据：2026-10-29 实机，国内服务器连 Let's Encrypt 偶发失败，一次 `fetch failed` 就让整轮申请失败，
- *   部署方随即回滚；错误也无法和「CA 拒绝验证」区分。
- * - 现有覆盖缺口：certificates.test.ts 把 AcmeClient 整个替换掉，没有任何用例经过 ACME 请求本身。
- * - 最小失败输入：目录请求与一次签名 POST 各断一次网；或 CA 一直连不上。
- * - tier：unit；CA 为进程内 fetch 桩，重试等待注入为立即返回，无网络、无真实等待。
- * - 单文件实测：0.50 秒（2 例，测试体 9ms，Windows）。
- */
 import { expect, it, vi } from 'vitest';
 import { AcmeClient, AcmeError, AcmeNetworkError, createAccountKey } from '../acme';
 

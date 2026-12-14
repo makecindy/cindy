@@ -43,13 +43,6 @@ describe('installOfficialSidecar', () => {
     ).rejects.toThrow();
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：installOfficialSidecar 推给 maker:local-model:install-progress 的
-  //   进度；设置页 Ollama 安装进度条据此显示重试原因、校验与安装阶段。
-  // - Bug／规则依据：verified-downloads.md「下载进度与界面」——重试与校验不能看起来像卡住。
-  // - 现有覆盖缺口：此前没有任何用例断言安装进度；旧实现丢弃了重试与校验回调。
-  // - 最小失败输入：下载中途一次龟速重试，随后完成。
-  // - tier：unit（注入下载与解压，临时目录）。
   it('reports retries, verifying and unpacking in the standard download progress', async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'ollama-install-'));
     const seen: Array<{ phase: string; download?: { phase: string; retryReason?: string } }> = [];
@@ -77,7 +70,7 @@ describe('installOfficialSidecar', () => {
     });
     expect(seen.map((p) => [p.phase, p.download?.phase])).toEqual([
       ['resolving', 'preparing'],
-      ['downloading', 'downloading'], // 40% falls inside the throttle window after the reset
+      ['downloading', 'downloading'],
       ['downloading', 'retrying'],
       ['downloading', 'downloading'],
       ['verifying', 'verifying'],

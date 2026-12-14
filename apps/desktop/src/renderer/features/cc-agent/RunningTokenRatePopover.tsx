@@ -19,23 +19,17 @@ import {
 import { formatThinkingShare } from '@cindy/maker-shared/usage-format';
 
 export function useRunningTokenRateHistory(input: {
-  /** 会话身份：用于进程内缓存速度历史，切任务再切回不清零（重启应用清零）。 */
   sessionKey: string | null;
   startedAt: number | null;
   outputTokens: number;
   generationDurationMs: number;
   generationReliable: boolean;
-  /** Host-measured speed; old hosts omit it. */
   tokenSpeed?: TokenSpeedSnapshot;
 }) {
   const { sessionKey, startedAt, outputTokens, generationDurationMs, generationReliable, tokenSpeed } = input;
-  // 挂载时从按会话的进程内缓存播种：RunningStatusBar 以 sessionId 为 key，
-  // 切走再切回是全新挂载，历史从缓存恢复而不是从零开始。
   const [history, setHistory] = useState<RateHistory>(() => {
     const cached = sessionKey ? loadCachedRateHistory(sessionKey) : null;
     if (!cached) return emptyRateHistory(null);
-    // 空闲态恢复时丢弃两个计数起点：无法判断计数属于哪一轮，既不能
-    // 用旧 baseline 计算区间，也不能用旧 lastReport 判定当前轮计数回退。
     return startedAt === null ? { ...cached, baseline: null, lastReport: null } : cached;
   });
   useEffect(() => {
@@ -62,8 +56,6 @@ export function useRunningTokenRateHistory(input: {
       Math.max(0, timestamp + RATE_SAMPLE_FRESH_MS - Date.now()));
     return () => clearTimeout(timer);
   }, [history.latestSampleAt, history.latestRate]);
-  // The panel keeps the turn's last measured reading for as long as the turn is shown;
-  // only the status bar treats a reading as live, and only for a minute after it was taken.
   const current = startedAt === null || history.startedAt === startedAt
     ? history
     : { ...history, startedAt, baseline: null, latestRate: null };
@@ -87,7 +79,6 @@ export function RunningTokenRatePopover({
   rate: string | null;
   rateText: string | null;
   isTokenCount?: boolean;
-  /** Authoritative count; only the visible token fallback interpolates it. */
   tokenUsage?: number;
   averageRate: string | null;
   outputTokens: number;
@@ -101,10 +92,8 @@ export function RunningTokenRatePopover({
   const samples = history.samples;
   const firstTime = samples[0]?.durationMs ?? 0;
   const lastTime = samples.at(-1)?.durationMs ?? 0;
-  // A request finishes a moment after the last reading taken while it streamed: keep its mark on the chart.
   const marks = (history.marks ?? []).map((mark) =>
     mark.durationMs > lastTime ? { ...mark, durationMs: lastTime } : mark);
-  // This turn's reasoning as a share of its output so far; a new turn starts without one.
   const thinkingShare = history.markStartedAt === history.startedAt
     ? formatThinkingShare(history.turnThinkingTokens ?? -1, history.turnThinkingOutputTokens ?? 0)
     : null;
@@ -143,7 +132,6 @@ export function RunningTokenRatePopover({
         />
         <dl
           className={`col-span-2 col-start-1 row-start-2 grid gap-2 text-12 tabular-nums [&>div]:flex-col [&>div]:items-start [&>div]:gap-1 ${
-            // Four figures in the width three had: columns take what their text needs, and labels wrap at spaces.
             thinkingShare === null ? 'grid-cols-3' : 'grid-cols-[repeat(4,minmax(0,auto))] justify-between'
           }`}
         >

@@ -11,7 +11,6 @@ const RESERVED_AUTHORIZATION_CODE_PARAMS = new Set([
 ]);
 const RESERVED_DEVICE_CODE_PARAMS = new Set(['client_id', 'scope']);
 
-/** 返回 OAuth 扩展参数里首个会覆盖标准字段的 key；没有冲突时返回 null。 */
 export function findReservedOAuthExtraParam(
   params: Record<string, unknown>,
   flow: NonNullable<OAuthProviderDescriptor['flow']>,

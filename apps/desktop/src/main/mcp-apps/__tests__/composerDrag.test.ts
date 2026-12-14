@@ -1,8 +1,6 @@
 import { expect, it } from 'vitest';
 import { supportsComposerDrag } from '../composerDrag.js';
 
-// Unit: the Electron drag scenario can exercise only the running OS/version.
-// Check the same decision Main uses to offer drag on verified desktop hosts.
 it.each([
   ['win32', '42.11.12', true],
   ['darwin', '42.11.12', true],

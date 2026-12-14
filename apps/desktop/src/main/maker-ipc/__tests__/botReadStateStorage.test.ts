@@ -1,8 +1,3 @@
-// Test value: R1/R2/R5/R6 of the approved secondary-window restart plan.
-// Public Main storage entry, real isolated atomic files: prior chatPersistence tests cover only
-// outbox/display snapshots, not min(seed)/max(ack), pagination, or failed read-position commits.
-// Minimal failures: reverse two windows' acknowledgements; late earlier seed; one ENOSPC commit.
-// Tier: unit (temporary local files, no database/network/process). Runtime recorded in task evidence.
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -177,7 +172,6 @@ it('keeps a successful commit successful when event delivery fails', async () =>
 it('paginates all remote identities beyond 200 within the byte budget and invalidates stale cursors', async () => {
   const scope = requestOwner();
   const writer = create();
-  // Multi-byte IDs make the transmission budget observable, not just a row-count assertion.
   const positions = Array.from({ length: 512 }, (_, i) => ({
     identity: { kind: 'remote-bot' as const, deviceId: `${'设'.repeat(185)}-${i % 3}`, botId: `${'伴'.repeat(185)}-${i}` }, ackAt: i,
   }));
@@ -215,4 +209,21 @@ it.each([
 ])('rejects malformed facts without creating files: %j', async position => {
   await expect(create().access({ action: 'merge', owner: requestOwner(), positions: [position] })).rejects.toThrow('INVALID_BOT_READ_STATE_REQUEST');
   expect(readdirSync(root)).toEqual([]);
+});
+
+it('drains admitted acknowledgements before a replacement storage reads and publishes', async () => {
+  const old = create();
+  const merge = (storage: typeof old, ackAt: number) => storage.access({
+    action: 'merge', owner: requestOwner(), positions: [{ identity: bot, ackAt }],
+  });
+  const admitted = merge(old, 20);
+  const drained = old.retire();
+  await expect(merge(old, 10)).rejects.toThrow('BOT_READ_STORAGE_RETIRED');
+  await Promise.all([drained, admitted]);
+  const current = create();
+  expect(await current.readPosition(requestOwner(), bot)).toBe(20);
+  await merge(current, 30);
+  await expect(merge(old, 20)).rejects.toThrow('BOT_READ_STORAGE_RETIRED');
+  expect(await create().readPosition(requestOwner(), bot)).toBe(30);
+  expect(pushes).toHaveLength(2);
 });

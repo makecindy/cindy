@@ -19,10 +19,6 @@ function isSnapshot(value: unknown): value is ClaudeAccountUsageSnapshot {
   );
 }
 
-/**
- * The Cindy AI period quota of the instance: the local header's module, read from the
- * instance's own Gateway account over the same-account `maker:usage:account` call.
- */
 export function CloudXdQuota({ deviceId, online }: { deviceId: string; online: boolean }) {
   const { t, i18n } = useTranslation();
   const [revision, setRevision] = useState(0);

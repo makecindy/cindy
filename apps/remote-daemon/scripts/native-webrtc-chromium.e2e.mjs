@@ -1,20 +1,3 @@
-/**
- * End-to-End Real Chromium WebRTC Interoperability & Live Cindy Upgrade Survival Test.
- *
- * Exercises:
- *   1. Real headless Chromium running Cindy's EXACT production viewer runtime
- *      (`packages/maker-shared/src/remote-desktop/mobileHtml.ts` -> `viewerRuntime.js`).
- *   2. Real `RemoteDaemonServer` + real compiled Rust `cindy-remote-media` binary
- *      streaming OpenH264 Baseline H.264 video over real WebRTC SRTP + Trickle ICE.
- *   3. Real bidirectional `input-v1` DataChannel (mouse/keyboard input + viewPing
- *      heartbeat + `signalingContinuity` media-channel heartbeat).
- *   4. LIVE Cindy Desktop upgrade (v1.0.0 -> prepareForAppUpgrade -> exit -> v1.1.0
- *      reconnect) WHILE Chromium is decoding live H.264 video: proves zero disconnect,
- *      continuous frame decoding, and uninterrupted remote input.
- *   5. Remote Daemon self-upgrade deferral: staging v0.2.0 while Chromium is connected
- *      stays `staged-waiting-idle` (`remote-desktop-active`), and only activates once
- *      the viewer disconnects and the quiet grace period completes.
- */
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -37,38 +20,78 @@ process.env.CINDY_REMOTE_MEDIA_ALLOW_LOOPBACK_ICE = '1';
 async function findChromiumExecutable() {
   if (process.argv[2]) return process.argv[2];
   if (process.env.CINDY_CHROME_BIN) return process.env.CINDY_CHROME_BIN;
-  const candidates = [
+
+  const candidates = [];
+  try {
+    const pwInstalled = chromium.executablePath();
+    if (pwInstalled) candidates.push(pwInstalled);
+  } catch {
+  }
+
+  if (process.platform === 'darwin') {
+    const configured = process.env.PLAYWRIGHT_BROWSERS_PATH?.trim();
+    const cacheDirs = [...new Set([
+      configured && configured !== '0' ? configured : null,
+      path.join(os.homedir(), 'Library', 'Caches', 'ms-playwright'),
+    ].filter(Boolean))];
+    const shellArchDirs = process.arch === 'arm64'
+      ? ['chrome-headless-shell-mac-arm64', 'chrome-headless-shell-mac-x64', 'chrome-headless-shell-mac']
+      : ['chrome-headless-shell-mac-x64', 'chrome-headless-shell-mac-arm64', 'chrome-headless-shell-mac'];
+    const chromeArchDirs = process.arch === 'arm64'
+      ? ['chrome-mac-arm64', 'chrome-mac-x64', 'chrome-mac']
+      : ['chrome-mac-x64', 'chrome-mac-arm64', 'chrome-mac'];
+
+    const headlessShellCandidates = [];
+    const chromiumCacheCandidates = [];
+    for (const pwDir of cacheDirs) {
+      const pwEntries = await fs.readdir(pwDir).catch(() => []);
+      const sortedByRev = (prefix) =>
+        pwEntries
+          .map((entry) => {
+            const m = new RegExp(`^${prefix}(\\d+)$`).exec(entry);
+            return m ? { entry, rev: Number.parseInt(m[1], 10) } : null;
+          })
+          .filter(Boolean)
+          .sort((a, b) => b.rev - a.rev);
+
+      for (const { entry } of sortedByRev('chromium_headless_shell-')) {
+        for (const archDir of shellArchDirs) {
+          headlessShellCandidates.push(path.join(pwDir, entry, archDir, 'chrome-headless-shell'));
+        }
+      }
+      for (const { entry } of sortedByRev('chromium-')) {
+        for (const archDir of chromeArchDirs) {
+          chromiumCacheCandidates.push(
+            path.join(
+              pwDir,
+              entry,
+              archDir,
+              'Google Chrome for Testing.app',
+              'Contents',
+              'MacOS',
+              'Google Chrome for Testing',
+            ),
+            path.join(pwDir, entry, archDir, 'Chromium.app', 'Contents', 'MacOS', 'Chromium'),
+          );
+        }
+      }
+    }
+    candidates.push(...headlessShellCandidates, ...chromiumCacheCandidates);
+  }
+
+  candidates.push(
     '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
     '/Applications/Chromium.app/Contents/MacOS/Chromium',
     '/usr/bin/google-chrome-stable',
     '/usr/bin/google-chrome',
     '/usr/bin/chromium',
     '/usr/bin/chromium-browser',
-  ];
-  const pwDir = path.join(os.homedir(), 'Library', 'Caches', 'ms-playwright');
-  const pwEntries = await fs.readdir(pwDir).catch(() => []);
-  for (const entry of pwEntries) {
-    if (entry.startsWith('chromium-')) {
-      candidates.unshift(
-        path.join(
-          pwDir,
-          entry,
-          'chrome-mac-arm64',
-          'Google Chrome for Testing.app',
-          'Contents',
-          'MacOS',
-          'Google Chrome for Testing',
-        ),
-        path.join(pwDir, entry, 'chrome-mac', 'Chromium.app', 'Contents', 'MacOS', 'Chromium'),
-      );
-    }
-  }
+  );
   for (const c of candidates) {
     try {
       await fs.access(c);
       return c;
     } catch {
-      /* next */
     }
   }
   return undefined;
@@ -116,7 +139,6 @@ try {
   await new Promise((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
   const viewerUrl = `http://127.0.0.1:${httpServer.address().port}/viewer`;
 
-  // 1. Attach Cindy Desktop v1.0.0 upstream.
   desktopV1 = new RemoteDaemonBridgeClient({
     rootDir: daemonRoot,
     kind: 'desktop',
@@ -125,7 +147,6 @@ try {
   });
   await desktopV1.connect();
 
-  // 2. Launch real Chromium with Cindy's production remote desktop viewer.
   const executablePath = await findChromiumExecutable();
   browser = await chromium.launch({
     headless: true,
@@ -144,7 +165,6 @@ try {
       msg,
     );
 
-  // Start remote desktop lease on the independent Remote Daemon!
   const started = await daemon.routeInboundInvoke('chromium-viewer', REMOTE_DESKTOP_CHANNEL, [
     { op: 'start', displayId: 'synthetic-1', control: true },
   ]);
@@ -297,7 +317,6 @@ try {
     throw new Error(`Timed out waiting for ${label}; last stats=${JSON.stringify(last)} pageErrors=${JSON.stringify(pageErrors)}`);
   };
 
-  // Wait until Chromium connects via WebRTC AND decodes real H.264 frames from Rust cindy-remote-media!
   const beforeUpgrade = await waitUntil(
     (s) =>
       s.connectionState === 'connected' &&
@@ -314,7 +333,6 @@ try {
   assert.ok(beforeUpgrade.framesDecoded >= 8, `expected >= 8 decoded H.264 frames, got ${beforeUpgrade.framesDecoded}`);
   assert.ok(iceExchanges >= 1, 'expected Trickle ICE exchange');
 
-  // Verify real DataChannel input reaches the daemon!
   await page.evaluate(() => {
     window.__cindyDc.send(
       JSON.stringify({
@@ -323,7 +341,6 @@ try {
       }),
     );
   });
-  // Verify media-channel heartbeat (`signalingContinuity`) directly over DataChannel!
   const mediaHbReply = await page.evaluate(
     (activeLease) =>
       new Promise((resolve, reject) => {
@@ -353,19 +370,16 @@ try {
   assert.equal(mediaHbReply.ok, true);
   assert.equal(mediaHbReply.result.controlling, true);
 
-  // 3. LIVE CINDY DESKTOP UPGRADE WHILE REAL CHROMIUM WEBRTC IS STREAMING!
   desktopV1.prepareForAppUpgrade('1.1.0');
   await new Promise((r) => setTimeout(r, 30));
   desktopV1.disconnect();
   await new Promise((r) => setTimeout(r, 50));
 
-  // Business RPC cleanly reports upgrading while Desktop is down.
   await assert.rejects(
     () => daemon.routeInboundInvoke('chromium-viewer', 'maker:list-active', []),
     /CINDY_APP_UPGRADING|CINDY_UPSTREAM_DISCONNECTED/,
   );
 
-  // Send input over WebRTC DataChannel WHILE Cindy Desktop is completely exited!
   await page.evaluate(() => {
     window.__cindyDc.send(
       JSON.stringify({
@@ -375,7 +389,6 @@ try {
     );
   });
 
-  // Wait for 10+ MORE H.264 frames to decode in Chromium while Desktop is down!
   const duringUpgrade = await waitUntil(
     (s) =>
       s.connectionState === 'connected' &&
@@ -395,7 +408,6 @@ try {
     'input sent during Cindy upgrade must arrive at daemon',
   );
 
-  // 4. Upgraded Cindy Desktop v1.1.0 reconnects and stages Remote Daemon v0.2.0!
   desktopV2 = new RemoteDaemonBridgeClient({
     rootDir: daemonRoot,
     kind: 'desktop',
@@ -422,7 +434,6 @@ try {
   assert.deepEqual(staged.blockReasons, ['remote-desktop-active']);
   assert.equal(daemonRestarts.length, 0, 'daemon must NOT restart while Chromium viewer is connected');
 
-  // 5. Chromium viewer stops remote desktop -> once idle grace elapses, daemon upgrades to 0.2.0!
   await daemon.routeInboundInvoke('chromium-viewer', REMOTE_DESKTOP_CHANNEL, [
     { op: 'stop', lease },
   ]);

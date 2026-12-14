@@ -15,13 +15,11 @@ import { ProjectSettingsDialog } from '../../../src/renderer/features/cc-agent/s
 import { setDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
 import { remoteProjectsStore } from '../../../src/renderer/features/device-link/remoteProjectsStore';
 import { recentWorkdirsStore } from '../../../src/renderer/lib/recentWorkdirsStore';
-// This isolated HTTP fixture lacks secure-context UUID support. Production uses Chromium's crypto.
 if (!crypto.randomUUID) {
   let sequence = 0;
   crypto.randomUUID = () => `00000000-0000-4000-8000-${String(++sequence).padStart(12, '0')}`;
 }
 setDataOwnerGeneration('fixture', 1);
-// Only the intro case starts as someone who has no project yet and has not seen the introduction.
 if (!page.data.intro) localStorage.setItem('featureIntro.project.seen', '1');
 const writes: unknown[] = [];
 const pickerScopes: unknown[] = [];
@@ -79,10 +77,8 @@ function DeviceEntry({ enabled, children }: { enabled: boolean; children: (close
   const [open, setOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const { t } = useTranslation();
-  // The sidebar keeps this computer's project list loaded; the introduction reads it.
   useEffect(() => {
     if (page.data.intro) {
-      // This isolated fixture has no remote devices; discovery has completed.
       const settleDiscovery = remoteProjectsStore.beginInitialDiscovery();
       settleDiscovery();
       void recentWorkdirsStore.ensure();

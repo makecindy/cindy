@@ -2,7 +2,6 @@ import http from 'node:http';
 import type { AddressInfo, ListenOptions } from 'node:net';
 import { expect, vi } from 'vitest';
 
-/** Keep real HTTP handlers/sockets, but allocate ports at bind time, not with a racy probe. */
 export function ephemeralCallbackPorts(expectedPort = 12345) {
   const servers = new Map<string, http.Server>();
   const ports = new Map<string, number>();
@@ -12,8 +11,6 @@ export function ephemeralCallbackPorts(expectedPort = 12345) {
     ...args: unknown[]
   ) {
     const options = args[0] as ListenOptions;
-    // The offered port is only the logical callback authority, never an OS reservation.
-    // Conflict tests restore this spy and retain an actual listen(0) owner.
     expect(options).toMatchObject({ port: expectedPort, ipv6Only: options.host === '::1' });
     expect(['127.0.0.1', '::1']).toContain(options.host);
     servers.set(options.host!, this);
@@ -35,8 +32,6 @@ export function ephemeralCallbackPorts(expectedPort = 12345) {
       url.port = String(port(url.hostname === '[::1]' ? '::1' : url.hostname));
       const headers = new Headers(init?.headers);
       if (!headers.has('Host')) headers.set('Host', authority);
-      // Node fetch may replace Host with the transport authority. Send the
-      // original callback authority explicitly while connecting to the owned port.
       return new Promise<Response>((resolve, reject) => {
         const req = http.request(
           url,

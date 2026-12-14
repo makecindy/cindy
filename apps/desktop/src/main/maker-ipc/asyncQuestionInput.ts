@@ -24,7 +24,6 @@ export function createAsyncQuestionInputDispatcher({ maker, inputCoordinator, bu
     const sharedTask = getDeviceLinkInvokeContext()?.sharedTask;
     const pausedBeforeAnswer = inputCoordinator.getProjection(session.id).queuePaused;
     const inputGeneration = inputCoordinator.getGeneration(session.id);
-    // Stop aborts this boundary without bumping the generation, so capture it before any await.
     const inputSignal = inputCoordinator.getInputAbortSignal(session.id, inputGeneration);
     await inputCoordinator.ensureQueueRestored(session.id);
     const assertCurrent = () => {
@@ -49,8 +48,6 @@ export function createAsyncQuestionInputDispatcher({ maker, inputCoordinator, bu
       ])));
     }
     const digest = hash.digest('hex');
-    // The question card already shows this answer: history keeps the readable copy for
-    // search, previews and older clients, and this identity keeps it out of the conversation.
     let item = await buildSessionControlInputItem({ targetSessionId: session.id, message: text,
       persistedContent: displayText, clientId: `${ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX}${requestId}:${digest}`, meta, inheritTargetPlanMode: true,
       ...(attachments?.length ? { files: attachments } : {}) });
@@ -62,7 +59,6 @@ export function createAsyncQuestionInputDispatcher({ maker, inputCoordinator, bu
       const outcome = await inputCoordinator.steerControlInput(session.id, { item }, {
         session, turnGeneration: session.getTurnGeneration(), beforeMutation: async () => assertCurrent(),
       });
-      // An uncertain ACK is already held in the coordinator's paused queue. Never resume or replay it.
       if (outcome === 'steered' || outcome === 'queued') {
         noteAsyncQuestionReplyClientId(requestId, item.clientId);
         return;
@@ -72,8 +68,6 @@ export function createAsyncQuestionInputDispatcher({ maker, inputCoordinator, bu
     assertCurrent();
     inputCoordinator.enqueue(session.id, item);
     noteAsyncQuestionReplyClientId(requestId, item.clientId);
-    // An answer submitted after Stop explicitly resumes; a newer Stop still wins the race.
-    // An ACK-uncertain steer keeps its protective pause: only an explicit user decision may re-dispatch it.
     if (pausedBeforeAnswer && inputCoordinator.getProjection(session.id).queuePaused &&
       !inputCoordinator.isPausedForUncertainDelivery(session.id)) inputCoordinator.resume(session.id);
   };

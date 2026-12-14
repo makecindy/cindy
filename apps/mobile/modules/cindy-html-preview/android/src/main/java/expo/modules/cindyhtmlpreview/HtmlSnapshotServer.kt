@@ -15,7 +15,6 @@ import java.util.concurrent.Future
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
-/** One bounded HTTP/1 GET/HEAD request per socket. No uploads, proxying, or directory listing. */
 internal class HtmlSnapshotServer(root: String, private val entry: String, private val token: String,
   private val csp: String, files: List<List<String>>,
   private val onRequest: ((String, String) -> Unit)? = null,
@@ -138,9 +137,6 @@ internal class HtmlSnapshotServer(root: String, private val entry: String, priva
       var disconnectWatcher: Future<*>? = null
       try {
         onRequest.invoke(id, relative)
-        // The request has no body. Keep one blocking read on the same socket so a
-        // WebView cancellation/close completes the resource future immediately;
-        // otherwise a peer fetch could remain in flight for the full 2-hour bound.
         socket.soTimeout = 0
         disconnectWatcher = disconnectWatchers.submit {
           try {
@@ -156,7 +152,6 @@ internal class HtmlSnapshotServer(root: String, private val entry: String, priva
         disconnectWatcher?.cancel(true)
         synchronized(requests) {
           requests.remove(id)
-          // On-demand files belong to the preview until stop(); snapshot assets are not request-owned.
           if (onRequest == null) future.getNow(null)?.file?.delete()
         }
         onClose?.invoke(id)

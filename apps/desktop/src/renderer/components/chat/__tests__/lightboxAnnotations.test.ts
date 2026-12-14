@@ -44,13 +44,12 @@ describe('shouldAppendPoint', () => {
 
 describe('annotationStrokeWidth', () => {
   it('scales with the short edge within [4, 24]', () => {
-    expect(annotationStrokeWidth(200, 100)).toBe(4); // 0.5 → floor 4
+    expect(annotationStrokeWidth(200, 100)).toBe(4);
     expect(annotationStrokeWidth(4000, 2000)).toBe(10);
-    expect(annotationStrokeWidth(20000, 20000)).toBe(24); // capped
+    expect(annotationStrokeWidth(20000, 20000)).toBe(24);
   });
 
   it('thickens very long screenshots so the mark survives model downscaling', () => {
-    // 1000×8000:旧公式只有 5px,缩到 1568 长边后不足 1px;共享核心保证 ≥3px。
     expect(annotationStrokeWidth(1000, 8000)).toBeGreaterThan(5);
   });
 });
@@ -130,7 +129,6 @@ describe('extendDraftSvgPath', () => {
       cache = extendDraftSvgPath(points, 640, 480, cache);
       expect(cache.d).toBe(strokeToSvgPath({ points: [...points] }, 640, 480));
     }
-    // 尺寸变化时全量重算。
     cache = extendDraftSvgPath(points, 320, 240, cache);
     expect(cache.d).toBe(strokeToSvgPath({ points: [...points] }, 320, 240));
   });

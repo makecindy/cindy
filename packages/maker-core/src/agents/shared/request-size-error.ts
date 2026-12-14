@@ -1,13 +1,3 @@
-/**
- * Local request-body limit rejection from Cindy's loopback proxy.
- *
- * The proxy stops an unshrinkable text request before dispatch and returns an
- * HTTP 413 whose JSON error carries a stable code plus the actual and allowed
- * byte counts. Pi surfaces that body as the assistant turn's errorMessage, so
- * the translator can keep a truthful, structured reason instead of treating it
- * as a transient network failure. Keep the marker aligned with
- * `packages/anthropic-compat-proxy/src/server.ts`.
- */
 export const REQUEST_TOO_LARGE_REASON = 'request-too-large';
 export const REQUEST_TOO_LARGE_CODE = 'cindy_request_body_limit';
 
@@ -26,11 +16,6 @@ function jsonString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined;
 }
 
-/**
- * Parse the proxy's structured 413 body. Pi may prefix the HTTP status, wrap
- * the body, or truncate it, so tolerate text around one JSON object and fall
- * back to the bounded fields when the whole envelope is not valid JSON.
- */
 export function parseRequestTooLargeMessage(input: string): RequestTooLargeDetails | null {
   if (!input.includes(REQUEST_TOO_LARGE_CODE)) return null;
   const start = input.indexOf('{');
@@ -51,7 +36,6 @@ export function parseRequestTooLargeMessage(input: string): RequestTooLargeDetai
         };
       }
     } catch {
-      /* Fall through to the bounded field scan below. */
     }
   }
   const message = /"message"\s*:\s*"((?:\\.|[^"\\])*)"/.exec(input)?.[1];

@@ -3,12 +3,10 @@ import { Animated, Easing, StyleSheet, View } from 'react-native';
 import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
 import { radius, spacing, useThemedStyles, type ThemeColors } from '@/theme';
 
-/** Desktop `thinking-dot-wave`: 1.2s cycle, 0.2s stagger, opacity 0.25 ↔ 1. */
 const CYCLE_MS = 1200;
 const STAGGER_MS = 200;
 const DIM = 0.25;
 const REDUCED_OPACITY = 0.6;
-/** 4pt dots; a tiny glyph measured in points, not an icon or radius step. */
 const DOT_SIZE = 4;
 
 function Dot({ index, animate }: { index: number; animate: boolean }) {
@@ -26,7 +24,6 @@ function Dot({ index, animate }: { index: number; animate: boolean }) {
   return <Animated.View style={[styles.dot, { opacity }]} />;
 }
 
-/** 工作中的三点波动，取代系统 ActivityIndicator；减弱动效时三点静止。 */
 export function ThinkingDots() {
   const styles = useThemedStyles(makeStyles);
   const animate = useReduceMotionEnabled() === false;

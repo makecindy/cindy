@@ -14,6 +14,7 @@ import {
   readCachedAssetDigest,
   validateCodexPackageDirectory,
 } from '../../tools/codex-package/update.mjs';
+import { ensurePlatform as ensureCodexCliPlatform } from '../../tools/codex/update.mjs';
 
 const VERSION = '1.2.3';
 const WINDOWS_PLATFORM = CODEX_PACKAGE_PLATFORMS.find((platform) => platform.key === 'win32-x64');
@@ -159,6 +160,35 @@ test('Codex package updater rejects release metadata that differs from the revie
     () => assertPinnedRuntimeAsset(cache, changed, VERSION, platform),
     /digest does not match pin/,
   );
+});
+
+test('standalone Codex CLI install keeps the committed pin when live release assets differ', async (t) => {
+  const pinFile = new URL('../../tools/codex/latest.json', import.meta.url);
+  const committed = fs.readFileSync(pinFile, 'utf8');
+  const pin = JSON.parse(committed);
+  for (const changedPlatform of ['linux-x64', 'linux-arm64']) {
+    const downloads = [];
+    t.mock.method(globalThis, 'fetch', async (url) => {
+      if (String(url).startsWith('https://api.github.com/')) {
+        return Response.json({
+          tag_name: pin.tag_name,
+          assets: Object.entries(pin.runtimeAssets).map(([platform, asset]) => ({
+            name: asset.url.split('/').at(-1),
+            browser_download_url: asset.url,
+            digest: `sha256:${platform === changedPlatform ? 'b'.repeat(64) : asset.sha256}`,
+            size: asset.size,
+          })),
+        });
+      }
+      downloads.push(String(url));
+      return new Response(null, { status: 503 });
+    });
+
+    await assert.rejects(ensureCodexCliPlatform({ version: pin.version, platformKey: 'linux-x64' }), new RegExp(`digest does not match pin for ${changedPlatform}@`));
+    assert.deepEqual(downloads, []);
+    assert.equal(fs.readFileSync(pinFile, 'utf8'), committed);
+    t.mock.restoreAll();
+  }
 });
 
 test('Codex package updater normalizes cached release asset digests', (t) => {

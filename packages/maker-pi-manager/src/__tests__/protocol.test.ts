@@ -1,14 +1,3 @@
-/**
- * protocol.test.ts — isRpcMessage / makeRpcError / type guards 完整覆盖。
- *
- * 覆盖清单 (自审轮 9):
- *   isRpcMessage 守卫:合法 request/response/notification 通过;
- *     NaN id / Infinity id / 负数 id / float id / 缺 id / 缺 method 拒绝;
- *     未知 type / null / string / array 拒绝。
- *   makeRpcError:有 data / 无 data / undefined data / null data 四种形态。
- *   附属守卫:isRpcRequest / isRpcResponse / isRpcNotification。
- */
-
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -23,9 +12,6 @@ import {
   NOTIFICATIONS,
 } from '../protocol.js';
 
-// ---------------------------------------------------------------------------
-// 常量
-// ---------------------------------------------------------------------------
 describe('PROTOCOL_VERSION', () => {
   it('should be 1', () => {
     expect(PROTOCOL_VERSION).toBe(1);
@@ -54,11 +40,7 @@ describe('NOTIFICATIONS', () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// isRpcMessage — 主守卫
-// ---------------------------------------------------------------------------
 describe('isRpcMessage', () => {
-  // Each row remains an independently reported case, including omitted fields.
   it.each<[string, unknown]>([
     ['accepts a valid request', { type: 'request', id: 1, method: 'test' }],
     ['accepts a request with id = 0', { type: 'request', id: 0, method: 't' }],
@@ -71,7 +53,6 @@ describe('isRpcMessage', () => {
     ['accepts a notification with params', {
       type: 'notification', method: 'session/closed', params: { sessionId: 'abc' },
     }],
-    // Negative IDs belong to the server-to-client reverse request namespace.
     ['accepts request with id = -1 (used by server→client reverse request)', {
       type: 'request', id: -1, method: 'test',
     }],
@@ -119,9 +100,6 @@ describe('isRpcMessage', () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// 附属 type guards
-// ---------------------------------------------------------------------------
 describe('isRpcRequest', () => {
   it('returns true for a request', () => {
     expect(
@@ -176,9 +154,6 @@ describe('isRpcNotification', () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// makeRpcError
-// ---------------------------------------------------------------------------
 describe('makeRpcError', () => {
   it('creates error without data (no data property)', () => {
     const err = makeRpcError('INTERNAL', 'test message');

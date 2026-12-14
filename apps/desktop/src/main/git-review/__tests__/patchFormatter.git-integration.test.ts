@@ -18,7 +18,6 @@ const repoTemplate = new TestDirectoryTemplate('xdt-git-review-patch-', async (d
   await runGit(['config', 'user.email', 'test@xdt.local'], { cwd: dir });
   await runGit(['config', 'user.name', 'XDT Test'], { cwd: dir });
   await runGit(['config', 'commit.gpgsign', 'false'], { cwd: dir });
-  // 测试内容显式用 LF 断言;屏蔽全局 autocrlf=true(Windows 默认)对 checkout/apply 的换行改写。
   await runGit(['config', 'core.autocrlf', 'false'], { cwd: dir });
 });
 
@@ -176,8 +175,6 @@ describe('git-review patchFormatter', () => {
     expect(() => formatPatchForSelection(diff, select(0, []))).toThrow(PatchFormatError);
   });
 
-  // NTFS 文件名不允许含 \t / \n / ",这些用例只能在 POSIX 上落盘;
-  // back\slash.txt 在 Windows 上会被当路径分隔符,git 侧等价 back/slash.txt,仍可跑。
   it.each([
     ['tab\tname.txt'],
     ['line\nname.txt'],

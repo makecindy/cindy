@@ -1,10 +1,3 @@
-/**
- * Test value: the phone's production Device Link adapter must address the data owner,
- * use the existing control envelope once per tap, and never infer stop from a failed receipt.
- * The message card had no control entry before this change; pure renderer tests cannot
- * verify wire routing. Minimal failure: a Pi child on another device; unit tier here,
- * plus the loopback dispatcher test for the transport and Host handler.
- */
 import { describe, expect, it, vi } from 'vitest';
 import type { SubagentRunDetail } from '@cindy/maker-shared/subagent-workspace';
 import {

@@ -21,7 +21,7 @@ RUN --mount=type=cache,id=cindy-linux-build-assets,target=/var/cache/cindy-build
     && pnpm config set store-dir /var/cache/cindy-pnpm --global \
     && ELECTRON_SKIP_BINARY_DOWNLOAD=1 pnpm install --frozen-lockfile \
     && /bin/sh /workspace/recipe/prepare-linux.sh \
-    && rm -f /workspace/electron-v42.11.12-headers.tar.gz \
+    && rm -f /workspace/electron-v42.11.16-headers.tar.gz \
              /workspace/ripgrep-linux-x64.tar.gz /workspace/codex-package-linux-x64.tar.gz /workspace/pi-linux-x64.tar.gz \
     && rm -rf /workspace/debs /var/lib/apt/lists/* /root/.npm/_cacache
 
@@ -44,7 +44,7 @@ RUN --network=none bash /workspace/plank-recipe/build.sh /workspace/plank-downlo
 
 FROM prepared AS prepared-native
 COPY recipe/prime-native-cache.cjs /workspace/recipe/
-RUN node /workspace/recipe/prime-native-cache.cjs /workspace/source /workspace/native-cache 42.11.12
+RUN node /workspace/recipe/prime-native-cache.cjs /workspace/source /workspace/native-cache 42.11.16
 COPY --from=dock-build /workspace/plank-output/ /workspace/plank-runtime/
 
 # A cacheonly solve can resolve remote metadata without restoring its filesystem.
@@ -53,7 +53,7 @@ COPY --from=dock-build /workspace/plank-output/ /workspace/plank-runtime/
 # parent snapshots and unexpectedly execute the installation RUN again.
 FROM prepared-native AS prepared-materialized
 RUN --network=none test -x /workspace/source/node_modules/electron/dist/electron \
-    && test -f /workspace/electron-v42.11.12-linux-x64.zip \
+    && test -f /workspace/electron-v42.11.16-linux-x64.zip \
     && test -d /workspace/source/node_modules/.pnpm \
     && test -x /workspace/source/apps/codex-package-bin/linux-x64/bin/codex \
     && head -c 1 /workspace/source/node_modules/electron/dist/electron >/dev/null \

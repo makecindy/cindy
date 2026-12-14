@@ -441,7 +441,6 @@ async function runSingleModel(
           if (done) break;
         }
       } catch {
-        // Session ended or audio interrupted
       }
     })();
   };
@@ -1022,12 +1021,7 @@ async function runSingleModel(
         continue;
       }
 
-      // Advance virtual session clock past any prior turn's streamed PCM playback
-      // horizon so non-disruptive triggers like `deliverProgress` (S11) do not
-      // see stale speaker-busy state after a fast-streamed live reply (S10).
       clockOffsetMs += 60_000;
-      // Clear any unused one-shot fault injections from prior scenarios so a
-      // skipped tool call never leaks into subsequent turns.
       fixture.nextHandoffFailureReason = null;
       fixture.nextStopStatus = null;
       scenario.setup?.(scenarioCtx);
@@ -1412,7 +1406,6 @@ function attachOfflineScriptedServer(socket: WebSocket, profile: OfflineProfile)
         }
         send({ type: 'conversation.item.created', item });
       } else if (item.type === 'function_call_output') {
-        // Track last executed tool via output content
         const out = String(item.output ?? '');
         if (out.includes('"totalMatching"')) lastToolName = 'list_tasks';
         else if (out.includes('"opened"')) lastToolName = 'open_task';
@@ -1558,7 +1551,6 @@ function attachOfflineScriptedServer(socket: WebSocket, profile: OfflineProfile)
       } else {
         emitReply({
           transcript: '好，我先起草给于浩博的回复给你确认，同时跑千问和 OpenAI 的 benchmark 对比。',
-          // Emit realistic ~2s PCM audio so S10 -> S11 exercises playback-horizon advancement.
           audioBytes: 96_000,
           inputTokens: baseIn,
           cachedTokens: cached,
@@ -1972,7 +1964,7 @@ function attachOfflineGeminiServer(socket: WebSocket): void {
       | undefined;
     if (realtimeInput?.audio?.data) {
       const pcm = Buffer.from(realtimeInput.audio.data, 'base64');
-      const durMs = pcm.byteLength / 32; // 16 kHz mono PCM16
+      const durMs = pcm.byteLength / 32;
       let peak = 0;
       for (let i = 0; i + 1 < pcm.byteLength; i += 2) {
         const v = Math.abs(pcm.readInt16LE(i));
@@ -2017,13 +2009,6 @@ function attachOfflineGeminiServer(socket: WebSocket): void {
   });
 }
 
-/**
- * Deterministic loopback offline benchmark (0 external API calls).
- * Exercises the exact production `RealtimeVoiceSession`, `RealtimeProtocolAdapter`,
- * `nativeVoiceCallInstructions`, `matchesVoiceTaskQuery`, and the Gemini Live
- * `BidiGenerateContent` harness across sequential, parallel, compact-GLM, and
- * Gemini Live profiles.
- */
 export async function runOfflineVoiceConductorBenchmark(options?: {
   targetKind?: VoiceConductorBenchmarkTargetKind;
   scenarioIds?: readonly string[];

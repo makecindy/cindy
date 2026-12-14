@@ -1,9 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { chatErrorDiagnostic, chatGroupFailure, chatRouteNonIds, missingGroupCode } from '../chatServerErrors.js';
 
-// #13122 review: the production 400 diagnostic must name only real ID slots, never their values.
-// Unit tier: the old coverage missed fixed subroutes like /executions/claim, which falsely logged
-// an invalid execution ID, and malformed IDs that happen to equal fixed route words.
 describe('chatRouteNonIds', () => {
   const room = '2768ca52-c901-4718-84c8-c617a967c594';
   it.each([

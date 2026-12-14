@@ -8,10 +8,6 @@ const samePath = (left: string, right: string) =>
     ? path.resolve(left).toLowerCase() === path.resolve(right).toLowerCase()
     : path.resolve(left) === path.resolve(right);
 
-/** Git on Windows can report successful removal while leaving dangling dependency junctions.
- * Only reclaim links inside node_modules and empty directories, never remaining file content.
- * The caller must first prove adoption, runtime shutdown and removal of Git registration.
- */
 export async function removeMergeWorktreeResidue(
   root: string,
   canCleanup: () => boolean,
@@ -45,7 +41,6 @@ export async function removeMergeWorktreeResidue(
       !canCleanup()
     )
       return false;
-    // Never recurse through a link or force-delete a file added since inspection.
     if (identity.isSymbolicLink()) await fs.unlink(target);
     else await fs.rmdir(target);
   }

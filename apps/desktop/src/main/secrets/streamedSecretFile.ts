@@ -6,8 +6,6 @@ const HEADER = 'CINDY_COMPANION_RESOURCE_V1';
 export const RESOURCE_CHUNK_CHARS = 64 * 1024;
 interface Cipher { encrypt(value: string): Buffer; decrypt(value: Buffer): string }
 
-/** OS-encrypted records with a terminal digest. Only ciphertext is staged;
- * consumers must exhaust the iterator before publishing their output. */
 export async function writeStreamedSecret(file: string, context: string, input: AsyncIterable<string>, cipher: Cipher, assertOwner: () => void): Promise<string> {
   assertOwner();
   await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
@@ -38,8 +36,6 @@ export async function writeStreamedSecret(file: string, context: string, input: 
   }
 }
 
-/** Bound even malformed ciphertext lines; readline alone can buffer an entire
- * corrupted file before a caller gets a chance to validate its line length. */
 async function* lines(file: string): AsyncGenerator<string> {
   const handle = await fs.open(file, 'r');
   const buffer = Buffer.alloc(64 * 1024);

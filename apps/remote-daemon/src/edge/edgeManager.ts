@@ -1,4 +1,6 @@
-import { createPrivateKey } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { createHash, randomUUID, createPrivateKey } from 'node:crypto';
 import os from 'node:os';
 import { isDeepStrictEqual } from 'node:util';
 import {
@@ -40,14 +42,19 @@ const FORBIDDEN_REFRESH_TOKEN_KEYS = new Set([
 const RELAY_CERT_REFRESH_INTERVAL_MS = 10 * 60 * 1000;
 const RELAY_CERT_UNKNOWN_SIGNER_MIN_MS = 5_000;
 
-/**
- * Optional encrypted OS credential store port for revocable device-scoped
- * credentials (`agent-net` / `self-hosted-relay`).
- *
- * Security invariant (`docs/dev-rules/credentials-and-local-storage.md`):
- * - NEVER backed by a custom plaintext file.
- * - NEVER stores `delegated-relay` short-lived account tokens or `refreshToken`.
- */
+export type RevokeReceipt =
+  | { status: 'confirmed' }
+  | { status: 'pending_reconcile'; reason: 'cleanup_failed' }
+  | { status: 'failed'; reason: 'marker_failed' | 'disconnected' | 'stale_connection' | 'unconfirmed' };
+
+type Revocation = { generation: string; targets: string[]; environment: string | null; pending: boolean };
+
+function fingerprint(value: unknown): string {
+  const data = JSON.stringify(value, (_, item) => item && typeof item === 'object' && !Array.isArray(item)
+    ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : item);
+  return createHash('sha256').update(data).digest('hex');
+}
+
 export interface RevocableEdgeCredentialStore {
   read(): Promise<Extract<RemoteDaemonEdgeConfig, { mode: 'agent-net' | 'self-hosted-relay' }> | null>;
   write(config: Extract<RemoteDaemonEdgeConfig, { mode: 'agent-net' | 'self-hosted-relay' }>): Promise<void>;
@@ -103,7 +110,6 @@ function assertNonEmptyString(raw: unknown, label: string): string {
 function sanitizeAgentNetForPersistence(
   config: Extract<RemoteDaemonEdgeConfig, { mode: 'agent-net' }>,
 ): Extract<RemoteDaemonEdgeConfig, { mode: 'agent-net' }> {
-  // Never persist memory-only fallback account tokens.
   return {
     mode: 'agent-net',
     deviceName: config.deviceName,
@@ -149,20 +155,6 @@ function buildAgentNetIdentity(
   };
 }
 
-/**
- * Production network edge controller for Cindy Remote Daemon (Scheme B-精简).
- *
- * Security & ownership invariants:
- * - Never accepts, stores, or refreshes account `refreshToken`.
- * - Supports revocable device-scoped authorization (`agent-net` device certificate
- *   or `self-hosted-relay` credential) so remote desktop remains reachable even when
- *   Cindy Desktop / Host exits or restarts.
- * - Supports short-lived memory-only `delegated-relay` access tokens for legacy V1
- *   official relay compatibility across Cindy upgrades; refreshes in place without
- *   interrupting active WebRTC remote desktop sessions.
- * - Immediately tears down the edge, stops active remote desktop, and clears all
- *   credentials on explicit logout, device removal (`4410`), or remote-control revoke.
- */
 export class RemoteDaemonEdgeManager {
   private readonly daemon: RemoteDaemonServer;
   private readonly credentialStore?: RevocableEdgeCredentialStore;
@@ -172,12 +164,18 @@ export class RemoteDaemonEdgeManager {
   private readonly now: () => number;
 
   private activeEdge: DeviceLinkEdge | null = null;
-  /** Connection epoch carried across edge rebuilds so guards from an old edge never match. */
   private connectionEpochFloor = 0;
   private activeConfig: RemoteDaemonEdgeConfig | null = null;
   private activeIssue: string | null = null;
   private legacyIssue: string | null = null;
   private relayFrameAuthTimer: ReturnType<typeof setInterval> | null = null;
+  private configInFlight = false;
+  private readonly configWaiters: Array<() => void> = [];
+  private configGeneration = 0;
+  private persisted: string | undefined;
+  private readonly unconfirmedWrites = new Set<string>();
+  private get journal() { return path.join(this.daemon.store.paths.stateDir, 'edge-revocation.json'); }
+  private edgeGeneration = 0;
   private revokedControllersSnapshot: string[];
   private remoteControlEnabledSnapshot: boolean;
   private remoteDesktopEnabledSnapshot: boolean;
@@ -208,29 +206,48 @@ export class RemoteDaemonEdgeManager {
     return this.activeIssue;
   }
 
-  /**
-   * Boot-time initialization for standalone/service daemon startup:
-   * 1. Restores any valid, unexpired revocable device credential from an OS-encrypted store.
-   * 2. Or honors explicit headless/service env (`CINDY_REMOTE_DAEMON_EDGE_WS_URL` +
-   *    `CINDY_REMOTE_DAEMON_EDGE_TOKEN`) for automated verification / self-hosted setups.
-   */
   async startFromEnvOrStore(): Promise<boolean> {
     if (this.disposed || !this.daemon.hasAuthorizationSettings()) return false;
+    const startGeneration = this.configGeneration;
+    try {
+      const record = this.readRevocation();
+      if (record?.pending) await this.withConfigLock(() => this.reconcile(record));
+      if (this.disposed || this.configGeneration !== startGeneration) return false;
+    } catch {
+      this.daemon.setEdgeIssue('revocation-unresolved');
+      return false;
+    }
     if (this.credentialStore) {
       try {
         const stored = await this.credentialStore.read();
+        if (this.disposed || this.configGeneration !== startGeneration) return false;
         if (stored) {
+          this.persisted = fingerprint(stored);
           await this.applyConfig(stored);
           return true;
         }
       } catch {
-        /* ignore corrupt/expired stored credential and wait for upstream attach */
+        this.daemon.setEdgeIssue('stored-config-unavailable');
+        return false;
       }
     }
+    if (this.disposed || this.configGeneration !== startGeneration) return false;
 
+    const config = this.environmentConfig();
+    if (!config || this.readRevocation()?.environment === this.environmentIdentity(config)) return false;
+    await this.applyConfig(config);
+    return true;
+  }
+
+  private environmentIdentity(config: RemoteDaemonEdgeConfig) {
+    return fingerprint(config.mode === 'delegated-relay' ? config.accessToken :
+      config.mode === 'self-hosted-relay' ? config.credential : config.certificate);
+  }
+
+  private environmentConfig(): RemoteDaemonEdgeConfig | null {
     const envWsUrl = process.env.CINDY_REMOTE_DAEMON_EDGE_WS_URL?.trim();
     const envToken = process.env.CINDY_REMOTE_DAEMON_EDGE_TOKEN?.trim();
-    if (!envWsUrl || !envToken) return false;
+    if (!envWsUrl || !envToken) return null;
 
     const envMode = process.env.CINDY_REMOTE_DAEMON_EDGE_MODE?.trim();
     const deviceName = process.env.CINDY_REMOTE_DAEMON_DEVICE_NAME?.trim() || os.hostname();
@@ -238,7 +255,7 @@ export class RemoteDaemonEdgeManager {
       const baseUrl =
         process.env.CINDY_REMOTE_DAEMON_EDGE_BASE_URL?.trim() ||
         envWsUrl.replace(/^ws:/i, 'http:').replace(/^wss:/i, 'https:').replace(/\/api\/device-link\/ws$/i, '');
-      await this.applyConfig({
+      return {
         mode: 'self-hosted-relay',
         deviceName,
         relayId: process.env.CINDY_REMOTE_DAEMON_RELAY_ID?.trim() || 'env-relay',
@@ -250,17 +267,15 @@ export class RemoteDaemonEdgeManager {
         ...(process.env.CINDY_REMOTE_DAEMON_SIGNING_SEED?.trim()
           ? { signingSeed: process.env.CINDY_REMOTE_DAEMON_SIGNING_SEED.trim() }
           : {}),
-      });
-      return true;
+      };
     }
 
-    await this.applyConfig({
+    return {
       mode: 'delegated-relay',
       deviceName,
       wsUrl: envWsUrl,
       accessToken: envToken,
-    });
-    return true;
+    };
   }
 
   validateConfig(raw: RemoteDaemonEdgeConfig): RemoteDaemonEdgeConfig {
@@ -339,28 +354,90 @@ export class RemoteDaemonEdgeManager {
           : {}),
         ...(fallbackRelayIdentity ? { fallbackRelayIdentity } : {}),
       };
-      // Validate cryptographic certificate and expiry eagerly (fail-closed).
       buildAgentNetIdentity(normalized, this.now());
       return normalized;
     }
     throw new Error('INVALID_EDGE_CONFIG: unsupported mode');
   }
 
-  async applyConfig(raw: RemoteDaemonEdgeConfig): Promise<void> {
-    if (this.disposed) return;
-    if (!this.daemon.hasAuthorizationSettings()) throw new Error('DAEMON_AUTHORIZATION_REQUIRED');
+  private withConfigLock<T>(op: () => Promise<T>): Promise<T> {
+    if (!this.configInFlight && this.configWaiters.length === 0) {
+      return this.runUnderConfigLock(op);
+    }
+    return new Promise<void>((resolve) => this.configWaiters.push(resolve)).then(() =>
+      this.runUnderConfigLock(op),
+    );
+  }
+
+  private runUnderConfigLock<T>(op: () => Promise<T>): Promise<T> {
+    this.configInFlight = true;
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      const next = this.configWaiters.shift();
+      if (next) next();
+      else this.configInFlight = false;
+    };
+    try {
+      const result = op();
+      result.then(release, release);
+      return result;
+    } catch (err) {
+      release();
+      throw err;
+    }
+  }
+
+  applyConfig(raw: RemoteDaemonEdgeConfig): Promise<void> {
+    if (this.disposed) return Promise.resolve();
+    if (!this.daemon.hasAuthorizationSettings()) {
+      return Promise.reject(new Error('DAEMON_AUTHORIZATION_REQUIRED'));
+    }
     let next: RemoteDaemonEdgeConfig;
     try {
       next = this.validateConfig(raw);
     } catch (error) {
-      if (raw?.mode === 'agent-net' && !raw.fallbackWsUrl && this.activeConfig &&
-          (this.activeConfig.mode !== 'agent-net' || this.activeConfig.fallbackWsUrl)) {
-        await this.revoke('disabled');
+      if (raw?.mode === 'agent-net' && !raw.fallbackWsUrl) {
+        const invalidGeneration = ++this.configGeneration;
+        const shouldRevokeNow = Boolean(
+          this.activeConfig &&
+            (this.activeConfig.mode !== 'agent-net' || this.activeConfig.fallbackWsUrl),
+        );
+        if (shouldRevokeNow) {
+          this.deactivateActiveEdgeImmediate('disabled');
+        }
+        return this.withConfigLock(async () => {
+          if (
+            !this.disposed &&
+            this.configGeneration === invalidGeneration &&
+            (shouldRevokeNow ||
+              (this.activeConfig &&
+                (this.activeConfig.mode !== 'agent-net' || this.activeConfig.fallbackWsUrl)))
+          ) {
+            await this.requestCleanup('disabled', true);
+          }
+          throw error;
+        });
       }
-      throw error;
+      return Promise.reject(error);
     }
 
-    // Zero-drop in-place refresh for short-lived delegated V1 tokens on the same relay.
+    const generation = ++this.configGeneration;
+    return this.withConfigLock(() => this.applyValidatedConfigLocked(next, generation));
+  }
+
+  private async applyValidatedConfigLocked(
+    next: RemoteDaemonEdgeConfig,
+    generation: number,
+  ): Promise<void> {
+    if (this.disposed || generation !== this.configGeneration) return;
+    const record = this.readRevocation();
+    if (record?.pending) {
+      await this.reconcile(record);
+      if (this.disposed || generation !== this.configGeneration) return;
+    }
+
     if (
       this.activeEdge &&
       this.activeConfig?.mode === 'delegated-relay' &&
@@ -409,9 +486,12 @@ export class RemoteDaemonEdgeManager {
         const liveSocket = activeEdge.getActiveAgentNetSocket();
         const replacement = liveSocket?.replaceClient(this.createAgentNetClient(next)).catch(() => {});
         if (this.credentialStore) {
-          await this.credentialStore.write(sanitizeAgentNetForPersistence(next)).catch(() => {});
+          await this.persist(sanitizeAgentNetForPersistence(next));
         }
         await replacement;
+        if (this.disposed || generation !== this.configGeneration || this.activeEdge !== activeEdge) {
+          return;
+        }
       }
       if (legacyTokenUpdated && next.fallbackAccessToken && this.legacyIssue === 'auth-failed') {
         this.legacyIssue = null;
@@ -426,17 +506,19 @@ export class RemoteDaemonEdgeManager {
       return;
     }
 
-    // Persist ONLY revocable device-scoped credentials when an encrypted store is supplied.
     if (this.credentialStore) {
       if (next.mode === 'agent-net') {
-        await this.credentialStore.write(sanitizeAgentNetForPersistence(next)).catch(() => {});
+        await this.persist(sanitizeAgentNetForPersistence(next));
       } else if (next.mode === 'self-hosted-relay') {
-        await this.credentialStore.write(next).catch(() => {});
+        await this.persist(next);
       } else {
-        // Delegated short-lived account tokens are NEVER persisted; clear prior revocable store.
-        await this.credentialStore.clear().catch(() => {});
+        await this.credentialStore.clear();
+        this.persisted = undefined;
+        this.unconfirmedWrites.clear();
       }
     }
+
+    if (this.disposed || generation !== this.configGeneration) return;
 
     this.stopCurrentEdge();
     this.activeConfig = next;
@@ -445,7 +527,8 @@ export class RemoteDaemonEdgeManager {
     this.daemon.setEdgeAuthMode(next.mode);
     this.daemon.setEdgeIssue(null);
 
-    const edge = this.createEdge(next);
+    const edgeGeneration = ++this.edgeGeneration;
+    const edge = this.createEdge(next, edgeGeneration);
     this.activeEdge = edge;
     edge.start();
   }
@@ -455,18 +538,21 @@ export class RemoteDaemonEdgeManager {
       config.rootPublicKey, undefined, { fetch: this.fetchImpl });
   }
 
-  private createEdge(config: RemoteDaemonEdgeConfig): DeviceLinkEdge {
+  private createEdge(config: RemoteDaemonEdgeConfig, edgeGeneration: number): DeviceLinkEdge {
+    let createdEdge: DeviceLinkEdge | null = null;
+    const isCurrentEdge = () =>
+      !this.disposed && this.edgeGeneration === edgeGeneration && this.activeEdge === createdEdge;
     const onConnectionIssue = (issue: { kind: string; detail?: string } | null) => {
+      if (!isCurrentEdge()) return;
       this.activeIssue = issue?.kind ?? null;
       this.daemon.setEdgeIssue(this.activeIssue);
-      // Server-side device removal (4410 / DEVICE_REVOKED): fail-closed immediately.
       if (issue?.kind === 'device-removed') {
         void this.revoke('device-removed');
       }
     };
 
     if (config.mode === 'delegated-relay') {
-      return new DeviceLinkEdge({
+      createdEdge = new DeviceLinkEdge({
         daemon: this.daemon,
         initialConnectionEpoch: this.connectionEpochFloor,
         deviceName: config.deviceName,
@@ -482,16 +568,20 @@ export class RemoteDaemonEdgeManager {
         createWebSocket: this.createWebSocket,
         onConnectionIssue,
       });
+      return createdEdge;
     }
 
     if (config.mode === 'self-hosted-relay') {
-      const frameAuth = this.createSelfHostedFrameAuth(config);
-      return new DeviceLinkEdge({
+      const frameAuth = this.createSelfHostedFrameAuth(
+        config,
+        () => !this.disposed && this.edgeGeneration === edgeGeneration,
+      );
+      createdEdge = new DeviceLinkEdge({
         daemon: this.daemon,
         initialConnectionEpoch: this.connectionEpochFloor,
         deviceName: config.deviceName,
         authorizationScheme: 'CindyRelay',
-        ...(frameAuth ? { frameAuth: () => frameAuth } : {}),
+        ...(frameAuth ? { frameAuth: () => (isCurrentEdge() ? frameAuth : null) } : {}),
         getWsUrl: () =>
           this.activeConfig?.mode === 'self-hosted-relay' ? this.activeConfig.wsUrl : config.wsUrl,
         getToken: async () => {
@@ -502,9 +592,9 @@ export class RemoteDaemonEdgeManager {
         createWebSocket: this.createWebSocket,
         onConnectionIssue,
       });
+      return createdEdge;
     }
 
-    // `agent-net`: revocable Ed25519/X25519 device certificate.
     const signedFallback = config.fallbackAuthorizationScheme === 'CindyRelay';
     const fallbackIdentity = signedFallback && config.fallbackWsUrl && config.fallbackAccessToken && config.fallbackRelayIdentity
       ? {
@@ -516,6 +606,7 @@ export class RemoteDaemonEdgeManager {
     let frameAuth: DeviceLinkFrameAuth | null = null;
 
     const onLegacyConnectionIssue = (issue: { kind: string; detail?: string } | null) => {
+      if (!isCurrentEdge()) return;
       this.legacyIssue = issue?.kind ?? null;
       if (issue?.kind === 'device-removed') {
         void this.revoke('device-removed');
@@ -527,7 +618,14 @@ export class RemoteDaemonEdgeManager {
       initialConnectionEpoch: this.connectionEpochFloor,
       deviceName: config.deviceName,
       authorizationScheme: config.fallbackAuthorizationScheme ?? 'Bearer',
-      ...(fallbackIdentity ? { frameAuth: () => frameAuth ??= this.createSelfHostedFrameAuth(fallbackIdentity) } : {}),
+      ...(fallbackIdentity
+        ? {
+            frameAuth: () => {
+              if (!isCurrentEdge()) return null;
+              return (frameAuth ??= this.createSelfHostedFrameAuth(fallbackIdentity, isCurrentEdge));
+            },
+          }
+        : {}),
       getWsUrl: () => config.fallbackWsUrl ?? config.relayUrl.replace(/^http/i, 'ws'),
       getToken: async () => {
         const cur = this.activeConfig;
@@ -584,14 +682,20 @@ export class RemoteDaemonEdgeManager {
       onConnectionIssue,
       onLegacyConnectionIssue,
     });
+    createdEdge = edge;
     return edge;
   }
 
   private createSelfHostedFrameAuth(
     config: Pick<Extract<RemoteDaemonEdgeConfig, { mode: 'self-hosted-relay' }>,
       'relayId' | 'deviceId' | 'ownerPublicKey' | 'signingSeed' | 'baseUrl' | 'credential'>,
+    isCurrent: () => boolean,
   ): DeviceLinkFrameAuth | null {
     if (!config.signingSeed || !config.ownerPublicKey) return null;
+    if (this.relayFrameAuthTimer) {
+      clearInterval(this.relayFrameAuthTimer);
+      this.relayFrameAuthTimer = null;
+    }
     let lastRefreshAt = 0;
     let refreshing: Promise<void> | null = null;
     const authenticator = new RelayFrameAuthenticator({
@@ -605,6 +709,7 @@ export class RemoteDaemonEdgeManager {
       },
     });
     const refresh = async (): Promise<void> => {
+      if (!isCurrent()) return;
       lastRefreshAt = this.now();
       try {
         const certs = await fetchRelayCertificates(
@@ -613,22 +718,28 @@ export class RemoteDaemonEdgeManager {
           config.credential,
           AbortSignal.timeout(10_000),
         );
+        if (!isCurrent()) return;
         authenticator.setCertificates(certs);
       } catch {
-        /* retry on next interval or unknown signer */
       }
     };
     const scheduleRefresh = (minIntervalMs: number) => {
-      if (refreshing || this.now() - lastRefreshAt < minIntervalMs) return;
+      if (!isCurrent() || refreshing || this.now() - lastRefreshAt < minIntervalMs) return;
       refreshing = refresh().finally(() => {
         refreshing = null;
       });
     };
     scheduleRefresh(0);
-    this.relayFrameAuthTimer = setInterval(() => {
+    const timer = setInterval(() => {
+      if (!isCurrent()) {
+        clearInterval(timer);
+        if (this.relayFrameAuthTimer === timer) this.relayFrameAuthTimer = null;
+        return;
+      }
       scheduleRefresh(0);
     }, RELAY_CERT_REFRESH_INTERVAL_MS);
-    this.relayFrameAuthTimer.unref?.();
+    timer.unref?.();
+    this.relayFrameAuthTimer = timer;
 
     return {
       peerChallenge: {
@@ -646,15 +757,104 @@ export class RemoteDaemonEdgeManager {
     };
   }
 
-  async revoke(reason: RemoteDaemonEdgeRevokeReason): Promise<void> {
+  private deactivateActiveEdgeImmediate(reason: RemoteDaemonEdgeRevokeReason): void {
     this.stopCurrentEdge();
     this.activeConfig = null;
     this.activeIssue = reason === 'device-removed' ? 'device-removed' : null;
+    this.legacyIssue = null;
     this.daemon.setEdgeAuthMode(null);
     this.daemon.setEdgeIssue(this.activeIssue);
     this.daemon.remoteDesktop.stop(undefined, undefined, 'host-stop');
+  }
+
+  private async persist(config: Parameters<RevocableEdgeCredentialStore['write']>[0]) {
+    const target = fingerprint(config);
+    if (this.unconfirmedWrites.size >= 32) throw new Error('EDGE_CONFIG_PERSISTENCE_FAILED');
+    this.unconfirmedWrites.add(target);
+    try {
+      await this.credentialStore!.write(config);
+      this.persisted = target;
+      this.unconfirmedWrites.clear();
+    } catch {
+      throw new Error('EDGE_CONFIG_PERSISTENCE_FAILED');
+    }
+  }
+
+  private readRevocation(): Revocation | undefined {
+    const stat = fs.lstatSync(this.journal, { throwIfNoEntry: false });
+    if (!stat) return;
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size > 8192) throw new Error('INVALID_REVOCATION');
+    const record: Revocation = JSON.parse(fs.readFileSync(this.journal, 'utf8'));
+    const digest = (v: unknown) => typeof v === 'string' && /^[a-f0-9]{64}$/.test(v);
+    if (!digest(record.generation) || typeof record.pending !== 'boolean' ||
+        !Array.isArray(record.targets) || !record.targets.every(digest) ||
+        !(record.environment === null || digest(record.environment))) throw new Error('INVALID_REVOCATION');
+    return record;
+  }
+
+  private publish(record: Revocation | null) {
+    if (record) {
+      const tmp = this.journal + '.' + randomUUID();
+      const fd = fs.openSync(tmp, 'wx', 0o600);
+      try {
+        try { fs.writeFileSync(fd, JSON.stringify(record)); fs.fsyncSync(fd); }
+        finally { fs.closeSync(fd); }
+        fs.renameSync(tmp, this.journal);
+      } catch (error) {
+        fs.rmSync(tmp, { force: true });
+        throw error;
+      }
+    } else fs.unlinkSync(this.journal);
+    if (process.platform !== 'win32') {
+      const dir = fs.openSync(path.dirname(this.journal), 'r');
+      try { fs.fsyncSync(dir); } finally { fs.closeSync(dir); }
+    }
+  }
+
+  private async reconcile(record: Revocation) {
+    const current = () => !this.disposed && this.readRevocation()?.generation === record.generation;
     if (this.credentialStore) {
-      await this.credentialStore.clear().catch(() => {});
+      const stored = await this.credentialStore.read();
+      if (!current()) throw new Error('REVOCATION_CHANGED');
+      if (!stored || record.targets.includes(fingerprint(stored))) {
+        await this.credentialStore.clear();
+        if (await this.credentialStore.read()) throw new Error('REVOCATION_UNCONFIRMED');
+      } else if (!record.targets.length) throw new Error('REVOCATION_UNIDENTIFIED');
+    } else if (record.targets.length) throw new Error('REVOCATION_STORE_UNAVAILABLE');
+    if (!current()) throw new Error('REVOCATION_CHANGED');
+    this.unconfirmedWrites.clear();
+    this.persisted = undefined;
+    this.publish(record.environment ? { ...record, targets: [], pending: false } : null);
+  }
+
+  revoke(reason: RemoteDaemonEdgeRevokeReason, connection = this.daemon.instanceId): Promise<RevokeReceipt> {
+    return this.requestCleanup(reason, false, connection);
+  }
+
+  private async requestCleanup(reason: RemoteDaemonEdgeRevokeReason, locked: boolean,
+    connection = this.daemon.instanceId): Promise<RevokeReceipt> {
+    if (this.disposed) return { status: 'failed', reason: 'disconnected' };
+    const generation = ++this.configGeneration;
+    this.deactivateActiveEdgeImmediate(reason);
+    let record: Revocation;
+    try {
+      const prior = this.readRevocation();
+      const env = this.environmentConfig();
+      const targets = [...new Set([...(prior?.targets ?? []), this.persisted, ...this.unconfirmedWrites].filter((v): v is string => !!v))];
+      record = { generation: fingerprint([this.daemon.instanceId, connection, generation, randomUUID()]), targets,
+        environment: env ? this.environmentIdentity(env) : prior?.environment ?? null, pending: true };
+      this.publish(record);
+    } catch {
+      this.daemon.setEdgeIssue('revocation-marker-failed');
+      return { status: 'failed', reason: 'marker_failed' };
+    }
+    try {
+      if (locked) await this.reconcile(record);
+      else await this.withConfigLock(() => this.reconcile(record));
+      return { status: 'confirmed' };
+    } catch {
+      if (this.configGeneration === generation) this.daemon.setEdgeIssue('revocation-unresolved');
+      return { status: 'pending_reconcile', reason: 'cleanup_failed' };
     }
   }
 
@@ -706,6 +906,7 @@ export class RemoteDaemonEdgeManager {
   }
 
   private stopCurrentEdge(): void {
+    this.edgeGeneration += 1;
     if (this.relayFrameAuthTimer) {
       clearInterval(this.relayFrameAuthTimer);
       this.relayFrameAuthTimer = null;
@@ -720,6 +921,7 @@ export class RemoteDaemonEdgeManager {
 
   dispose(): void {
     this.disposed = true;
+    this.configGeneration += 1;
     this.stopCurrentEdge();
     this.activeConfig = null;
   }

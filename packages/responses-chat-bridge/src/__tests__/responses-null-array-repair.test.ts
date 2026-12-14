@@ -9,7 +9,6 @@ import {
   ResponsesNullArrayRepairTransform,
 } from "../responses-null-array-repair.js";
 
-/** The exact minimal reproduction from #4251: array fields serialized as `null`. */
 const REASONING_ADDED_NULL =
   '{"type":"response.output_item.added","output_index":0,"item":{"id":"rs_1","type":"reasoning","status":"in_progress","summary":null}}';
 const MESSAGE_ADDED_NULL =
@@ -259,7 +258,7 @@ describe("ResponsesNullArrayRepairTransform", () => {
     );
     const whole = `data: ${message}\n\ndata: ${TEXT_DELTA}\n\n`;
     const bytes = Buffer.from(whole, "utf8");
-    const cut = whole.indexOf("进") + 1; // inside the multi-byte character
+    const cut = whole.indexOf("进") + 1;
     const chunks = [
       bytes.subarray(0, cut),
       bytes.subarray(cut, cut + 40),
@@ -321,7 +320,7 @@ describe("ResponsesNullArrayRepairTransform", () => {
 
   it("does not treat a CR split across chunks as a boundary too early", async () => {
     const whole = `data: ${MESSAGE_ADDED_NULL}\r\n\r\ndata: ${TEXT_DELTA}\n\n`;
-    const cut = whole.indexOf("\r\n\r\n") + 3; // pending ends with "\r\n\r"
+    const cut = whole.indexOf("\r\n\r\n") + 3;
     const output = await pump(new ResponsesNullArrayRepairTransform(), [
       whole.slice(0, cut),
       whole.slice(cut),
@@ -435,14 +434,12 @@ describe("chainResponseTransforms", () => {
     const tail = new PassThrough();
     const chained = chainResponseTransforms(new PassThrough(), tail)!;
     const chunk = Buffer.alloc(8 * 1024, 0x61);
-    // Write far more than the readable high-water mark with nobody consuming.
     for (let index = 0; index < 32; index += 1) chained.write(chunk);
     await new Promise((resolve) => setImmediate(resolve));
     expect(tail.isPaused()).toBe(true);
     expect(chained.readableLength).toBeLessThanOrEqual(
       chained.readableHighWaterMark + chunk.length,
     );
-    // Consuming drains the outer buffer, resumes the tail and lets the rest through.
     let received = 0;
     const ended = new Promise<void>((resolve) => chained.on("end", resolve));
     chained.on("data", (data: Buffer) => {
@@ -527,16 +524,6 @@ it.each(["\n", "\r\n"])("preserves SSE metadata and line endings when repairing 
     + `data: ${JSON.stringify(repaired)}` + newline + ": between data lines" + newline + "data:" + newline + newline);
 });
 
-/*
- * 测试价值（properties from fix history）
- * - 生产入口与可观察结果：ResponsesNullArrayRepairTransform（Codex 实际收到的 Responses SSE 字节）。
- * - Bug依据：035bef212fb（第三方模型把必需数组发成 null，Codex 丢弃 item 后「说一句就停」，#4251）、
- *   ab0a5bbe164（added 事件缺 summary/content/arguments/input/text 初始化字段，#4509）。
- * - 现有覆盖缺口：上方用例各用一种固定切分；没有验证任意事件序列 × 任意分隔符 × 任意字节切分
- *   （含 UTF-8 中间、CR/LF 之间）下输出都一致，且每个 added item 都带上 Codex 要求的字段。
- * - 最小失败输入：回退 ab0a5bbe164 → 单帧 output_item.added {item:{type:"message"}} 输出仍缺 content。
- * - tier：unit（内存 Transform）。实测耗时：本文件单独运行约 1s。
- */
 describe("properties from fix history", () => {
   const itemArb = fc.oneof(
     fc.record({ type: fc.constant("reasoning"), id: fc.constant("rs_1"), summary: fc.constantFrom(null, undefined, [], [{ type: "summary_text", text: "想" }]) }),
@@ -607,7 +594,6 @@ describe("properties from fix history", () => {
             if (item.type === "function_call") expect(typeof item.arguments).toBe("string");
             if (item.type === "custom_tool_call") expect(typeof item.input).toBe("string");
           }
-          // Terminal frames never get invented fields (an empty tool argument could run a different command).
           if (event.type === "response.output_item.done") {
             const before = source.item as Record<string, unknown>;
             const after = event.item as Record<string, unknown>;

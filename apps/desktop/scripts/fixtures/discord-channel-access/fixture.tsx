@@ -28,7 +28,6 @@ const accessFor = (name: string): Access => {
     case 'all':
       return { channels: [], guilds: [{ guildId: G1, enabled: true, mode: 'all' }] };
     case 'selected':
-      // 存量配置：只有 channels、没有服务器条目 = 已开启 + 仅指定频道。
       return { channels: [{ guildId: G1, channelId: '300000000000000001' }] };
     case 'closed-with-selection':
       return {

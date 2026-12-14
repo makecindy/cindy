@@ -1,8 +1,3 @@
-// #14747, manual Windows integration. Use a Store-only installation with the
-// user pwsh alias enabled and Windows PowerShell on PATH. Run from apps/desktop:
-//   node scripts/check-windows-store-pwsh.cjs
-//   pnpm exec electron scripts/check-windows-store-pwsh.cjs
-// The second invocation exercises Electron main without ELECTRON_RUN_AS_NODE.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');

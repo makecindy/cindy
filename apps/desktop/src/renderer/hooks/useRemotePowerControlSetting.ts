@@ -1,8 +1,3 @@
-/**
- * useRemotePowerControlSetting —— 「允许远程休眠 / 重启本机」开关的渲染层数据。
- *
- * 默认关闭（false），防止意外断电或中断任务；仅由本机用户在设置中显式开启。
- */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 

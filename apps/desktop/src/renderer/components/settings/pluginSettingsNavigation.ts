@@ -14,7 +14,6 @@ export interface PluginSettingsPage {
 }
 export interface PluginSettingsSearchDocument extends SettingsSearchDocument { page: PluginSettingsPage }
 
-/** Derived from the same approved host declaration; there is no settings registry. */
 export function buildPluginSettingsPages(ghosts: readonly InstalledGhost[]): PluginSettingsPage[] {
   return ghosts.flatMap(ghost => {
     const host = getApprovedGhostHostUi(ghost);

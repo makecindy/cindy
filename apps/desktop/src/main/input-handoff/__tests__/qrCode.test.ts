@@ -18,7 +18,6 @@ describe('代输入 QR code', () => {
 
   it('cuts the code out with a quiet zone, inside the picture', () => {
     expect(qrCrop([0.5, 0.25, 0.2, 0.2], { width: 1000, height: 1000 })).toEqual({ x: 476, y: 226, width: 248, height: 248 });
-    // A code at the edge keeps what is there.
     expect(qrCrop([0, 0, 0.3, 0.3], { width: 1000, height: 1000 })).toEqual({ x: 0, y: 0, width: 336, height: 336 });
     expect(qrCrop([0.5, 0.5, 0, 0.2], { width: 1000, height: 1000 })).toBeNull();
     expect(qrCrop([0.5, 0.5, 0.001, 0.001], { width: 1000, height: 1000 })).toBeNull();

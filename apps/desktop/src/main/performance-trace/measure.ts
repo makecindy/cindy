@@ -1,6 +1,5 @@
 import type { PerformanceTraceEvent } from '../../shared/performanceTrace';
 
-/** Exact operations only: no caller-controlled channel names or arguments leave this boundary. */
 export const TRACE_OPERATIONS = new Set([
   'local-db:sessions:list',
   'local-db:sessions:get',
@@ -12,8 +11,6 @@ export const TRACE_OPERATIONS = new Set([
   'maker:list-agent-skills:scan',
   'maker:list-agent-skills:identity',
   'maker:list-customizations',
-  // Screenshot backend/fallback diagnostics: static labels, no screen contents,
-  // window titles, display identifiers or raw color profiles.
   'region-screenshot:windows',
   'region-screenshot:native',
   'region-screenshot:electron:platform',
@@ -28,7 +25,6 @@ export function setTraceOperationObserver(next: typeof observer): void {
   observer = next;
 }
 
-/** Preserve synchronous returns, thrown errors and promise outcomes; never observe payloads. */
 export function measureTraceOperation<T>(channel: string, run: () => T): T {
   const current = observer;
   if (!current || !TRACE_OPERATIONS.has(channel)) return run();
@@ -39,7 +35,6 @@ export function measureTraceOperation<T>(channel: string, run: () => T): T {
     try {
       current({ at, kind: 'ipc', label: channel, durationMs: performance.now() - started });
     } catch {
-      /* Diagnostics must not change the operation. */
     }
   };
   try {

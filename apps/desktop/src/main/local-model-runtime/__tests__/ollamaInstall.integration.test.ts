@@ -1,21 +1,3 @@
-/**
- * Production entry: extractOfficialArchive() in main/local-model-runtime/ollamaInstall.ts.
- *
- * Basis: Linux Ollama official releases ship `.tar.zst` archives; extraction must stream via
- * Node's built-in `zlib.createZstdDecompress()` into fixed-path system `tar` without requiring
- * an external `zstd` CLI, locate `bin/ollama`, mark it executable, and fail cleanly on corrupt
- * `.tar.zst` archives.
- *
- * Gap: Default unit tests in `ollamaInstall.test.ts` inject `extract` to remain in-process and
- * isolated per engineering-conventions.md §3.2; this integration suite covers real `tar` process
- * streaming and filesystem permissions end-to-end.
- *
- * Minimal failing input: a real `.tar.zst` archive containing `bin/ollama` (must succeed and
- * chmod +x) and a corrupt `.tar.zst` file (must reject without hanging).
- *
- * Tier: integration (spawns real system `tar` subprocess + temp dir I/O; registered in
- * `scripts/test-workspaces.config.mjs` desktop `integration` tier).
- */
 import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';

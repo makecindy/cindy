@@ -12,10 +12,6 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 
-/**
- * Minimal synchronous key-value storage contract matching UserDefaults.synchronize()
- * semantics so slot logic stays fully testable on the JVM without Android instrumentation.
- */
 interface SlotPreferences {
   fun getString(key: String): String?
   fun putString(key: String, value: String): Boolean
@@ -32,10 +28,6 @@ class AndroidSlotPreferences(private val prefs: SharedPreferences) : SlotPrefere
     prefs.edit().remove(key).commit()
 }
 
-/**
- * Atomic, versioned incoming-share slot with cross-thread and cross-process locking
- * plus durable account-boundary rejection tombstones. Mirrors IncomingShareSlot.swift.
- */
 class IncomingShareSlot(
   val containerDir: File,
   private val slotPrefs: SlotPreferences,
@@ -49,11 +41,7 @@ class IncomingShareSlot(
     private const val REJECTION_PREFS_NAME = "cindy_incoming_share_rejections"
     private const val LOCK_FILE_NAME = ".cindy-incoming-share.lock"
 
-    // Java FileChannel.lock() throws OverlappingFileLockException if two threads in the
-    // same JVM lock the same file simultaneously. Coordinate intra-process threads first.
     private val inProcessLocks = ConcurrentHashMap<String, ReentrantLock>()
-    // Serializes rejection tombstone updates across JS and IO threads. Always acquired
-    // after any slot lock (never before) so lock order is fixed.
     private val rejectionLocks = ConcurrentHashMap<String, ReentrantLock>()
 
     fun forContext(context: Context): IncomingShareSlot {
@@ -68,10 +56,6 @@ class IncomingShareSlot(
       return IncomingShareSlot(container, slot, rejections)
     }
 
-    /**
-     * Wraps a serialized payload array into a version-1 snapshot with a per-share UUID.
-     * Matches IncomingShareSlot.makeSnapshot(_:) on iOS.
-     */
     fun makeSnapshot(payloadsJson: String): String {
       val payloads = try {
         JSONArray(payloadsJson)
@@ -134,7 +118,6 @@ class IncomingShareSlot(
       throw IOException("Incoming share slot is busy")
     }
     try {
-      // Never unlink the lock file: every caller must lock the same inode.
       RandomAccessFile(lockFile, "rw").use { raf ->
         val channel = raf.channel
         val fileLock = if (wait) {
@@ -160,7 +143,6 @@ class IncomingShareSlot(
           try {
             fileLock.release()
           } catch (_: IOException) {
-            // Best effort on close.
           }
         }
       }
@@ -224,7 +206,6 @@ class IncomingShareSlot(
     val snapshot = slotPrefs.getString(KEY)
     var rejected = currentRejection() ?: return@withLock snapshot
     if (rejected.isEmpty() && snapshot != null) {
-      // Pin the recovered bytes before cleanup so later, different shares remain eligible.
       val pinned = try {
         replaceRejection("", snapshot)
       } catch (_: IOException) {
@@ -234,7 +215,6 @@ class IncomingShareSlot(
       rejected = snapshot
     }
     if (snapshot != null && snapshot == rejected) {
-      // Retry clearing, but never expose rejected bytes even if clearing still fails.
       try {
         clearLocked(snapshot)
       } catch (_: IOException) {
@@ -244,7 +224,6 @@ class IncomingShareSlot(
     val keptNewerFence = try {
       !removeRejection(rejected)
     } catch (_: IOException) {
-      // Leave marker in place so subsequent reads retry durable removal.
       false
     }
     if (keptNewerFence) return@withLock null
@@ -257,11 +236,8 @@ class IncomingShareSlot(
     }
 
   fun discard(expected: String, wait: Boolean = false, retryTimeoutMs: Long = 0L): Boolean {
-    // Persist the exact tombstone before touching the locked slot store.
     persistRejection(expected)
     val cleared = clear(expected, wait = wait, retryTimeoutMs = retryTimeoutMs)
-    // A false comparison means the old bytes are already absent or replaced; finish rejection
-    // only if no newer fence superseded it concurrently.
     removeRejection(expected)
     return cleared
   }
@@ -276,7 +252,6 @@ class IncomingShareSlot(
   }
 
   fun rejectUnreadable() {
-    // Empty sentinel rejects the first readable slot after an unreadable account transition.
     persistRejection("")
   }
 }

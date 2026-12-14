@@ -69,8 +69,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-// Unit: editing a real persona field and closing settings flushes its pending
-// value. A rejected flush still has to reach the user's notification.
 it('reports a refused Telegram persona autosave when settings close', async () => {
   const persona = { botName: 'Fixture bot', soul: 'Old note' };
   const save = vi.fn().mockRejectedValue(new Error('[PRECONDITION_FAILED] fixture refusal'));
@@ -85,6 +83,15 @@ it('reports a refused Telegram persona autosave when settings close', async () =
 
   expect(save).toHaveBeenCalledExactlyOnceWith({ ...persona, soul: 'New note' });
   expect(errorToast).toHaveBeenCalledExactlyOnceWith('ipcError.PRECONDITION_FAILED');
+});
+
+it('explains that the Telegram persona editor is unavailable', async () => {
+  vi.stubGlobal('electronAPI', {
+    telegramBot: { getPersona: vi.fn().mockRejectedValue(new Error('[UNSUPPORTED_CAPABILITY] fixture refusal')) },
+  });
+  render(<TelegramPersonaSettings />);
+  expect((await screen.findByRole('status')).textContent).toBe('logic.errors.remoteCapabilityUnavailable');
+  expect(screen.queryByRole('textbox')).toBeNull();
 });
 
 describe('official Telegram behavior settings', () => {

@@ -3,7 +3,6 @@ import { resolve } from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 
-// Execute the real screen callbacks without mounting unrelated native settings UI.
 const source = ts.createSourceFile('voice-speaker-filter.tsx',
   readFileSync(resolve(process.cwd(), 'app/settings/voice-speaker-filter.tsx'), 'utf8'),
   ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);

@@ -12,13 +12,6 @@ import {
 } from '../../../desktop/src/main/cindy-brain/piSubagentRunnerLaunchCore.js';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 
-/**
- * Launch a durable PI Subagent runner from the Host, as the desktop does (cindy-brain/
- * piSubagentRunnerHost.ts) with one difference: the Host has no Electron, so it forks a Node child
- * process instead of a utilityProcess. The same path checks and pid-based stop come from the shared
- * core; the entry (pi-subagent-runner-process.cts) sends the same ready frame and then closes the
- * IPC channel before loading runner.cjs. The child receives only the request's environment.
- */
 export function spawnHostPiSubagentRunner(
   request: PiSubagentRunnerLaunchRequest,
   forkImpl: typeof fork = fork,
@@ -29,7 +22,6 @@ export function spawnHostPiSubagentRunner(
   const child = forkImpl(layout.piSubagentRunner, [requestedRunnerFile, requestedConfigFile], {
     cwd: request.cwd,
     env: request.env,
-    // A source run loads the TypeScript entry through tsx; a release runs the built entry.
     execArgv: layout.packaged ? [] : ['--import', import.meta.resolve('tsx')],
     stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
   });

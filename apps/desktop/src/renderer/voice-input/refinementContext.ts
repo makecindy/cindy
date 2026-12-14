@@ -46,13 +46,6 @@ export function buildReplyToMessageFromChatMessages(messages: VoiceInputChatMess
   return undefined;
 }
 
-/**
- * Build the only long-lived history block sent to refinement: prior voice
- * input text, oldest first. Normal chat history is deliberately excluded.
- *
- * The model only needs this as a terminology/style hint, so one bounded block
- * is simpler and less surprising than separate stable/recent fields.
- */
 export function buildVoiceInputHistoryContext(
   newestFirst: ReadonlyArray<{ text: string }>,
 ): Pick<DictationRefinementContext, 'voiceInputHistory'> {

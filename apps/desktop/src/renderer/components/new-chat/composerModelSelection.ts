@@ -2,7 +2,6 @@ import type { SessionRuntimePendingProjection, SessionRuntimeProfileProjection }
 
 type Profile = SessionRuntimeProfileProjection;
 
-/** Keep every displayed axis on one authoritative snapshot, including explicit null/false. */
 export function resolveComposerModelSelection(input: {
   current: Profile;
   effective?: Profile | null;

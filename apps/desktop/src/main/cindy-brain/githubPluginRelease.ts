@@ -109,7 +109,6 @@ async function readGithubReleasesWithFallback(
   source: { repository: string; tag?: string },
 ) {
   const data = await readGithubReleases(fetch, token, source.repository, source.tag);
-  // A local credential can be rejected even when the requested release is public.
   if (token && data.status !== 'ok' && data.status !== 'unavailable') {
     const publicData = await readGithubReleases(fetch, null, source.repository, source.tag);
     if (publicData.status === 'ok') return { data: publicData, authenticated: false };
@@ -164,8 +163,6 @@ export async function downloadGithubPluginRelease(
   callbacks?: DownloadProgressReporter['callbacks'],
 ): Promise<void> {
   const version = encodeURIComponent(release.version);
-  // Use the public binary URL for anonymous downloads. The authenticated API
-  // endpoint is still needed for private release assets.
   const assetUrl = !token && release.pluginId
     ? `https://github.com/${repository}/releases/download/v${version}/${release.pluginId}-${version}.cindy`
     : `${releaseApi(repository)}/assets/${release.assetId}`;

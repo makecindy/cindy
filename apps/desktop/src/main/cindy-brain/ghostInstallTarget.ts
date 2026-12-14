@@ -36,7 +36,6 @@ export function ghostInstallTargetContext(
   };
 }
 
-/** Local authoring can target root or the current organization, never another organization. */
 export function resolveForgeInstallTarget(
   ghosts: InstalledGhost[],
   ghostId: string,
@@ -70,8 +69,6 @@ export function resolveForgeInstallTarget(
       throwIpcError('PRECONDITION_FAILED', '目标插件已变化或不属于当前身份，请重新选择');
     return { namespace: installed.namespace!, installed };
   }
-  // A login's organization is not the provenance of a local package. New
-  // installs default to local; organization installs require an explicit target.
   const namespace = options.namespace === undefined ? LOCAL_PLUGIN_NAMESPACE : options.namespace;
   const installed = permitted.find((g) => g.namespace === namespace);
   if (options.installCopy === true) {
@@ -79,4 +76,22 @@ export function resolveForgeInstallTarget(
     return { namespace };
   }
   return { namespace, ...(installed ? { installed } : {}) };
+}
+
+export function resolveLegacyForgeUpdateTarget(
+  manager: { pendingLegacyForgeUpdateTarget(ghostId: string): { ghost: InstalledGhost; packageSha256: string } | null },
+  ghostId: string,
+  options: { targetInstanceId?: string; installCopy?: boolean; namespace?: string | null },
+  readSource: (ghost: InstalledGhost) => { marketRecord: unknown; sourceChanged: boolean },
+): { ghost: InstalledGhost; packageSha256: string } | null {
+  if (options.installCopy === true || options.namespace !== undefined) return null;
+  const legacy = manager.pendingLegacyForgeUpdateTarget(ghostId);
+  if (!legacy) return null;
+  if (options.targetInstanceId !== undefined &&
+      options.targetInstanceId !== installedGhostStoragePart(legacy.ghost)) return null;
+  const source = readSource(legacy.ghost);
+  if (source.marketRecord !== null || source.sourceChanged) {
+    throwIpcError('PRECONDITION_FAILED', '旧 Forge 插件来源不一致，不能保留原状态更新');
+  }
+  return legacy;
 }

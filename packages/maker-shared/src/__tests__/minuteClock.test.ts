@@ -55,7 +55,6 @@ describe('createMinuteClock', () => {
     expect(vi.getTimerCount()).toBe(1);
     expect(fake.watch).toHaveBeenCalledTimes(1);
 
-    // 12:00:30 -> the first tick waits for 12:01:00, then every full minute.
     vi.advanceTimersByTime(29_999);
     expect(a).not.toHaveBeenCalled();
     vi.advanceTimersByTime(1);
@@ -79,7 +78,6 @@ describe('createMinuteClock', () => {
     fake.set(false);
     expect(vi.getTimerCount()).toBe(0);
 
-    // Locked for 23 minutes: nothing ticks in the background.
     vi.advanceTimersByTime(23 * MINUTE_CLOCK_TICK_MS);
     expect(listener).not.toHaveBeenCalled();
 

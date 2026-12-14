@@ -1,13 +1,3 @@
-/**
- * 测试价值：
- * - 生产入口与可观察结果：createHostQuietRunArchive().deleteUnusedIfUntouched（Host 侧清理未派发的
- *   每轮新建空会话），验证事务写 `unusedOnly: true`、发布 deleted 事件与释放 worktree/runtime，
- *   以及 profileHold 期间零写入与 PRECONDITION_FAILED 静默保留。
- * - 规则依据：archive-pauses-automations.md & architecture-invariants.md §5（Desktop 与 Host 共用主体双端对齐）。
- * - 现有覆盖缺口：Host 此前无 scheduler-quiet-archive 单元测试。
- * - 最小失败输入：profileHold 置位或 `unusedOnly` 竞态抛出 PRECONDITION_FAILED。
- * - tier：unit（内存 DB 替身，无文件 I/O 或子进程）。
- */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
@@ -44,6 +34,7 @@ test('createHostQuietRunArchive deletes an unused per-round session, publishes d
       lastUserActionAt: () => 0,
       isBusy: () => false,
       hasPendingInput: () => false,
+      hasInflightScheduledRun: () => false,
       flushQueueSnapshots: async (id) => {
         events.push(['flush', id]);
         row.queued = 0;
@@ -86,6 +77,7 @@ test('createHostQuietRunArchive skips DB writes while profileHold is active and 
       lastUserActionAt: () => 0,
       isBusy: () => false,
       hasPendingInput: () => false,
+      hasInflightScheduledRun: () => false,
       publish: () => {},
       publishDeleted: () => {},
       afterDeleteUnused: () => { afterDeleteCalls += 1; },
@@ -100,6 +92,58 @@ test('createHostQuietRunArchive skips DB writes while profileHold is active and 
     await archive.deleteUnusedIfUntouched('raced-orphan', 1000);
     assert.equal(txCalls, 1);
     assert.equal(afterDeleteCalls, 0);
+  } finally {
+    clearCurrentDbClient(db);
+  }
+});
+
+test('createHostQuietRunArchive skips archiving while a scheduled run is in-flight and threads excludeRunId', async () => {
+  let txCalls = 0;
+  let publishCalls = 0;
+  const inflight = new Set(['run-other']);
+  let startDuringPrepare = false;
+  const baseDb = makeFakeDb({
+    row: { status: 'active', pinnedAt: null, queued: 0, snoozedAt: null },
+    onTx: () => {
+      txCalls += 1;
+      return { archivedAt: null };
+    },
+  });
+  const db = {
+    async queryOne(sql) {
+      const result = await baseDb.queryOne(sql);
+      if (startDuringPrepare && sql.includes('FROM sessions s')) {
+        inflight.add('run-raced');
+      }
+      return result;
+    },
+    tx: baseDb.tx,
+  };
+  setCurrentDbClient(db, 'test-owner');
+  try {
+    const archive = createHostQuietRunArchive({
+      assertOwner: () => {},
+      lastUserActionAt: () => 0,
+      isBusy: () => false,
+      hasPendingInput: () => false,
+      hasInflightScheduledRun: (_id, excludeRunId) =>
+        [...inflight].some((runId) => runId !== excludeRunId),
+      publish: () => { publishCalls += 1; },
+    });
+
+    await archive.archiveIfUntouched('host-task', 1000, null);
+    assert.equal(txCalls, 0);
+    assert.equal(publishCalls, 0);
+
+    await archive.archiveIfUntouched('host-task', 1000, null, 'run-other');
+    assert.equal(txCalls, 1);
+    assert.equal(publishCalls, 1);
+
+    inflight.clear();
+    startDuringPrepare = true;
+    await archive.archiveIfUntouched('host-task', 1000, null);
+    assert.equal(txCalls, 1);
+    assert.equal(publishCalls, 1);
   } finally {
     clearCurrentDbClient(db);
   }

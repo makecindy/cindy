@@ -3,14 +3,6 @@ import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState, 
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-// Unit regression for the 2026-11-12 StackToolbarHeader update-depth crash.
-// Production headers run against a navigator boundary that registers options in
-// layout effects, renders them outside the page, and rerenders the page on changes.
-// The old option-identity test did not exercise that feedback or press buttons.
-// Minimal failure: mounting a header in a stateful route with inline callbacks.
-// This file separately covers real state/visibility changes and task-switch presses.
-// SwiftUI/RN primitives are DOM adapters; the iOS title/actions implementation is real.
-// Standalone vitest run: 0.875s on 2026-11-12 (6 cases, no real waits/network).
 const h = vi.hoisted(() => ({ registrations: 0, dark: false, language: 'en', barEdge: 'top',
   nativePresses: new Map<string, () => void>(),
 }));
@@ -101,8 +93,6 @@ function setup(horizontal: boolean) {
   let title = 'Task', notice: string | null = null, tag = 'Tag', automation = false, syncing = false, rename = true;
   const actions: string[] = [];
   const page = () => {
-    // Capture the task like the actual route callbacks: the registered buttons
-    // must call this render's task even when their visual configuration is equal.
     const current = task;
     const action = (name: string) => () => { actions.push(`${current}:${name}`); };
     const props = { available, detailsOnly, filesDisabled,
@@ -165,8 +155,6 @@ it.each([false, true])('updates disabled, live-screen and worker actions in the 
   expect(page.actions).toEqual(['A:details', 'B:live', 'C:live', 'C:details', 'C:files']);
 });
 
-// Unit: rotate an open drawer-capable task and then narrow its window. The
-// registered leading controls must update in place and call the current task.
 it('shows only the sidebar button in drawer portrait and restores Back when resized', () => {
   const page = setup(true);
   page.change({ portrait: true, task: 'B' });
@@ -219,6 +207,5 @@ it('settles shared back/new-task buttons, refreshes callbacks and unregisters on
   view.unmount();
   lateBack();
   expect(actions).toEqual(['B:back', 'B:new', 'B:back']);
-  // Reopening the same task starts a fresh registration lifetime.
   render(<Navigator page={page} />); press('Back'); expect(actions.at(-1)).toBe('B:back');
 });

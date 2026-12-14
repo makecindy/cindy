@@ -1,5 +1,3 @@
-// Synthetic content only. No continuous animation/DOM updates: those would prevent
-// the delayed frame eviction that electron/electron#42378 describes.
 let clicks = 0;
 let timerTicks = 0;
 const visibilityEvents = [];

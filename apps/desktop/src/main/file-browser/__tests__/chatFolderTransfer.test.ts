@@ -1,8 +1,3 @@
-/**
- * PR #6551: folder copies use ordinary attachment ownership, not a folder job registry.
- * Production pack/extract + common file store, with native temp files and no network.
- * Existing archive tests do not cover draft discard, rejected sends or task deletion.
- */
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -138,8 +133,6 @@ it('removes a partial extraction when the archive is corrupt', async () => {
   await expect(fs.stat(`${archive}.contents`)).rejects.toThrow();
 });
 
-// Write tar headers directly so hostile targets can be tested even when the
-// machine cannot create symlinks (for example an unprivileged Windows runner).
 async function linkArchive(entries: HeaderData[]) {
   const archive = path.join(state.root, 'links.tar');
   const blocks = entries.map((entry) => {
@@ -168,7 +161,6 @@ it('rejects a symlink chain that escapes after resolving an intermediate directo
   const archive = await linkArchive([
     { path: 'sub/', type: 'Directory' },
     { path: 'sub/up', type: 'SymbolicLink', linkpath: '..' },
-    // Lexically inside the attachment; resolving "up" makes it escape.
     { path: 'escape', type: 'SymbolicLink', linkpath: 'sub/up/../private' },
   ]);
   await expect(extractChatFolder(archive)).rejects.toThrow('INCOMPLETE_FOLDER');

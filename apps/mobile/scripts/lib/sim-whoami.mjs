@@ -14,7 +14,6 @@ import { inspectMetroListeners, probeMetroOwnership } from "../sim-metro.mjs";
 const mobileDir = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const SIMULATOR_UDID_PATTERN = /^[0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12}$/;
 
-/** Parse one optional exact Simulator target without changing sim:start arguments. */
 export function extractSimWhoamiUdidArgs(args, platform = 'ios') {
   let simulatorUdid = null;
   const passthrough = [];
@@ -43,7 +42,6 @@ export function extractSimWhoamiUdidArgs(args, platform = 'ios') {
   return { simulatorUdid, passthrough };
 }
 
-/** Select only the exact booted device when Host supplies a Simulator target. */
 export function bootedSimulatorLinesForTarget(lines, simulatorUdid) {
   const booted = lines.filter((line) => /\(Booted\)/.test(line));
   if (!simulatorUdid) return booted;
@@ -51,10 +49,8 @@ export function bootedSimulatorLinesForTarget(lines, simulatorUdid) {
   return booted.filter((line) => line.toUpperCase().includes(`(${exactUdid})`));
 }
 
-/** Cindy's own simulator (the official Baguette plugin) keeps a private CoreSimulator device set. */
 export const CINDY_SIMULATOR_ROOT = join(homedir(), "Library/Application Support/BaguetteCindy");
 
-/** Same rule as the plugin: a missing settings file is its default (allowed), an unreadable one is paused. */
 export function cindySimulatorEnabled({ root = CINDY_SIMULATOR_ROOT, readFile = readFileSync } = {}) {
   try {
     return JSON.parse(readFile(join(root, "runtime-settings.json"), "utf8")).enabled === true;
@@ -63,7 +59,6 @@ export function cindySimulatorEnabled({ root = CINDY_SIMULATOR_ROOT, readFile = 
   }
 }
 
-/** Cindy's simulator is the default path whenever it is installed and allowed to run. */
 export function cindySimulatorAvailable({
   root = CINDY_SIMULATOR_ROOT,
   exists = existsSync,
@@ -72,11 +67,6 @@ export function cindySimulatorAvailable({
   return exists(join(root, "devices")) && cindySimulatorEnabled({ root, readFile });
 }
 
-/**
- * Device sets to search, in order. CINDY_MOBILE_SIMULATOR=auto (default) prefers Cindy's
- * simulator when it is available, then the system (Xcode) set;
- * `cindy` / `system` pin one, and an absolute path pins that CoreSimulator device set.
- */
 export function resolveSimulatorDeviceSets({
   choice = process.env.CINDY_MOBILE_SIMULATOR || "auto",
   root = CINDY_SIMULATOR_ROOT,
@@ -97,23 +87,14 @@ export function resolveSimulatorDeviceSets({
   }
   if (!isAbsolute(choice))
     throw new Error("CINDY_MOBILE_SIMULATOR 只能是 auto、cindy、system 或设备目录的绝对路径");
-  // The same directory by path is still Cindy's simulator: it must get the same notices.
   if (resolve(choice) === resolve(cindy.path)) return [cindy];
   return [{ name: choice, path: choice }];
 }
 
-/** simctl arguments scoped to one device set (`null` path = the system set). */
 export function simctlArgs(deviceSet, args) {
   return deviceSet?.path ? ["simctl", "--set", deviceSet.path, ...args] : ["simctl", ...args];
 }
 
-/**
- * Use the set holding the exact UDID, otherwise the first readable set, even with nothing booted:
- * an idle Cindy simulator must not silently hand the task to whatever the system set is running.
- * A set that cannot be listed is not an empty set: without an exact UDID, selecting another
- * backend because of a transient failure would defeat the Cindy-first rule, so it fails closed.
- * With an exact UDID the owner may be another set, so an unreadable one is skipped.
- */
 export function selectBootedSimulator(deviceSets, listBooted, simulatorUdid) {
   for (const deviceSet of deviceSets) {
     let lines;
@@ -131,7 +112,6 @@ export function selectBootedSimulator(deviceSets, listBooted, simulatorUdid) {
   return { deviceSet: deviceSets[0], booted: [], targetBooted: [] };
 }
 
-/** Explain a selection that leaves the default Cindy path; null when there is nothing to say. */
 export function simulatorBackendNotice({
   deviceSet,
   booted,
@@ -150,7 +130,6 @@ export function simulatorBackendNotice({
   try {
     reusable = listDevices(deviceSet).split("\n").filter((line) => /\(Shutdown\)/.test(line)).map((line) => line.trim());
   } catch {
-    // The list only saves a lookup; the guidance below still holds without it.
   }
   return {
     code: "cindy-idle",
@@ -159,26 +138,22 @@ export function simulatorBackendNotice({
   };
 }
 
-/** Without one exact target nothing was probed, so this must not read as "the app is missing". */
 export function inspectTargetNativeIdentity({ targetBooted, probeFailed, inspect }) {
   const reason = probeFailed ? "probe-timeout" : targetBooted.length !== 1 ? "target-not-unique" : null;
   if (!reason) return inspect();
   return { healthy: false, code: "native-unknown", reason, installedFingerprint: null, expectedFingerprint: null };
 }
 
-/** Find the set that knows this UDID in any state (build-only runs need no booted device). */
 export function findSimulatorDeviceSet(deviceSets, listDevices, simulatorUdid) {
   for (const deviceSet of deviceSets) {
     try {
       if (listDevices(deviceSet).toUpperCase().includes(`(${simulatorUdid.toUpperCase()})`)) return deviceSet;
     } catch {
-      // An unreadable candidate cannot own the device; keep looking.
     }
   }
   return null;
 }
 
-/** Probe app installation on the exact Host-owned Simulator without fallback. */
 export function getSimulatorAppContainer(run, simulatorUdid, bundleId, deviceSet = null) {
   return run("xcrun", simctlArgs(deviceSet, [
     "get_app_container",
@@ -188,7 +163,6 @@ export function getSimulatorAppContainer(run, simulatorUdid, bundleId, deviceSet
   ]));
 }
 
-/** Parse the optional Metro port shared by sim:start and sim:whoami. */
 export function extractSimMetroPortArgs(args, defaultPort = 8081) {
   let port = defaultPort;
   let seen = false;
@@ -218,7 +192,6 @@ export function extractSimMetroPortArgs(args, defaultPort = 8081) {
   return { port, explicit: seen, passthrough };
 }
 
-/** Parse the explicit simulator handoff permission used only by the personal Skill. */
 export function extractSimTakeoverArgs(args) {
   let takeover = false;
   const passthrough = [];
@@ -235,7 +208,6 @@ export function extractSimTakeoverArgs(args) {
   return { takeover, passthrough };
 }
 
-/** Decide whether a listener has enough Cindy-specific identity for an explicit handoff. */
 export function classifySimMetroListener({ cwd, source, targetWorktree, platform = process.platform }) {
   if (!cwd) return { confirmed: false, worktree: null };
 
@@ -289,10 +261,6 @@ export function validateSimMetroIdentity({
   return { healthy: code === 'target-fresh', code };
 }
 
-/**
- * Assemble the whoami Metro receipt and its start-hint decision. The CLI and
- * unit tests use this same entry; only read-only process I/O is injectable.
- */
 export function inspectSimMetroIdentity({
   ports, expectedPort, worktreeRoot, expectedSource, region, envFingerprint,
 }, {
@@ -438,7 +406,6 @@ export function resolveSimMetroHandoff({
   return { action: "restart", code: "occupied-foreign", lines: [] };
 }
 
-/** Parse the machine-readable output switch for mobile:sim:whoami. */
 export function extractSimJsonArgs(args) {
   let json = false;
   const passthrough = [];
@@ -455,10 +422,6 @@ export function extractSimJsonArgs(args) {
   return { json, passthrough };
 }
 
-/**
- * 用实际 Expo config 解析本地 Simulator development client 的 bundle id。
- * 测试可注入 execFile,避免真的启动 Expo CLI。
- */
 export function resolveMobileSimulatorBundleId(region, options = {}) {
   const run =
     options.execFile ??

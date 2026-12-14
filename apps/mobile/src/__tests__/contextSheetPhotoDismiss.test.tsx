@@ -9,15 +9,6 @@ import { ContextSheetMediaAddButton, useContextSheetMediaSelection } from '@/ses
 import { RecentPhotosStrip } from '@/session/ContextSheetMediaViews';
 import { contextSheetMediaUploadCandidates } from '@/session/contextSheetMediaUpload';
 
-// Regression: selecting a recent photo focused the composer while the native
-// sheet was dismissing, leaving a focused WebView without a working keyboard.
-// Existing row tests only cover launching pickers, not the shared photo strip.
-// Unit tier: real sheet + strip, with native dismissal delivered separately.
-//
-// Selection circles (user request, 2026-11-16; rule in ios-native-design.md §6): a circle picks
-// several photos, which wait for the sheet's bottom button; a tap on a photo still adds that
-// one at once. The earlier cases only tap photos, so adding the picked batch, discarding it
-// on close and the attachment limit while picking were uncovered.
 const native = vi.hoisted(() => ({ onClosed: undefined as (() => void) | undefined }));
 vi.mock('@/session/ContextSheet', async () => import('@/session/ContextSheet.ios'));
 vi.mock('@/session/ComposerSheet', () => ({
@@ -50,7 +41,6 @@ vi.mock('@/theme', () => ({
   fontWeight: {}, iconSize: {}, iconStroke: {}, lineHeight: {}, radius: {}, spacing: {}, typeScale: {},
   useTheme: () => ({ colors: {} }), useThemedStyles: () => ({}),
 }));
-// Only reached when an upload starts, which these cases never do; the real module loads i18n.
 vi.mock('@/session/mobileImageAttachment', () => ({ buildMobileImageAttachmentCandidate: vi.fn() }));
 vi.mock('@/session/useContextSheetMediaAssets', () => ({
   useContextSheetMediaAssets: () => ({ status: 'ready', assets: [
@@ -64,7 +54,6 @@ afterEach(() => { cleanups.splice(0).forEach(cleanup => cleanup()); });
 
 type AddAssets = React.ComponentProps<typeof ContextSheetMediaAddButton>['onAddAssets'];
 
-// The task page's wiring: one selection shared by the strip and the sheet's bottom button.
 function Sheet({ visible, addAssets, remainingSlots, onLimitReached, onClose }: {
   visible: boolean; addAssets: AddAssets; remainingSlots: () => number; onLimitReached: () => void; onClose: () => void;
 }) {
@@ -101,9 +90,6 @@ function mount(addAssets: AddAssets, remainingSlots: () => number, onLimitReache
   };
 }
 
-// Execute the task page's production callback, as the composer lifecycle tests do,
-// without importing the entire network/native task screen. The focus double models
-// the observed iOS state: an already focused editor cannot reopen its hidden keyboard.
 const page = ts.createSourceFile('session.tsx', readFileSync('app/sessions/[sessionId].tsx', 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 let selectPhotoCode = '';
 function findSelection(node: ts.Node) {
@@ -185,13 +171,10 @@ it('keeps the sheet open and shows the limit error when no attachment slot remai
 it('keeps circle-picked photos in the sheet until its bottom button adds them together', () => {
   const screen = setup();
   screen.pick('other');
-  // With photos picked, a tap on a photo picks too instead of adding it alone and dropping them.
   screen.select('screenshot');
   expect(screen.bindings.enqueueUploads).not.toHaveBeenCalled();
   expect(screen.events).toEqual([]);
   screen.addPicked();
-  // The picked order travels with the uploads: they run two at a time and may finish in any
-  // order, and the tray puts them back by this index (PR #10729 review).
   const [candidates] = screen.bindings.enqueueUploads.mock.calls[0];
   expect(candidates.map((item: any) => [item.sourceId, item.incomingShareOrder.index]))
     .toEqual([['other', 0], ['screenshot', 1]]);

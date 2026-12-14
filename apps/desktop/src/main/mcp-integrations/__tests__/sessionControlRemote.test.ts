@@ -1,16 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：createRemoteSessionControl（与真实 registerSessionHandoffHandlers +
- *   createSessionControlService + validateRemoteTaskActionReceipt 端到端闭环）与 runSubscriptionUsageRequest。
- *   验证跨电脑运行控制/队列操作、旧端 REMOTE_UNSUPPORTED 不降级、在途失败 REMOTE_RESULT_UNKNOWN /
- *   DELIVERY_UNKNOWN 不重试且保留回执、以及跨电脑订阅用量脱敏读与旧端映射。
- * - Bug／规则依据：docs/product-rules/agent-user-parity.md 与
- *   docs/dev-rules/protocol-compatibility/cross-computer-task-action-receipt.md（P1-2 跨电脑运行控制与订阅用量）。
- * - 现有覆盖缺口：新模块 sessionControlRemote.ts 与 subscriptionUsageRemote.ts。
- * - 最小失败输入：缺 sessionControlVersion 的旧端/Node Host；inFlight=true 断连；发包后切号；
- *   set_session_runtime CAS 冲突与部分失败 data；queue-update 替换后旧回执释放、新回执绑定；旧端订阅用量报 INVALID_PARAMS。
- * - tier：unit（进程内依赖注入，无 Electron、数据库与网络）。
- */
 import { describe, expect, it, vi } from 'vitest';
 import { DeviceLinkError, DL_SESSION_HANDOFF_CHANNEL, type InvokeResultPayload } from '@cindy/device-link';
 import {
@@ -27,16 +14,18 @@ import {
   taskActionInputGuard,
   type TaskActionDeliveryGuard,
 } from '../../maker-ipc/taskActionAuthorization.js';
-import { validateRemoteTaskActionReceipt } from '../../maker-ipc/remoteTaskActionReceipt.js';
+import { releaseRemoteTaskActionReceipt, renewTaskActionLeases, setTaskActionLeaseTransport, validateRemoteTaskActionReceipt } from '../../maker-ipc/remoteTaskActionReceipt.js';
 import { runDeviceLinkInvokeContext, type DeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
 import { setRemoteBotSessionLookup } from '../../device-link/remoteBotSessionBoundary.js';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import { createRemoteSessionControl } from '../sessionControlRemote.js';
+import { LEGACY_TARGET_NEEDS_INBOUND_MESSAGE } from '../sessionHandoffRemote.js';
 import { runSubscriptionUsageRequest } from '../subscriptionUsageRemote.js';
 
 function createRoundTripFixture(
   runSessionAction: NonNullable<SessionControlServiceDeps['runSessionAction']> = vi.fn(async ({ action }) => ({ ok: true as const, result: { action, done: true } })),
   extras: Partial<Pick<SessionControlServiceDeps, 'readSessionContextWindow' | 'commitSessionContextWindowBudget' | 'detachSessionModelGroup'>> = {},
+  sender: { inboundAccessBlock?: () => 'remote-control' | null; legacyPeer?: boolean } = {},
 ) {
   let queue: AgentInputQueuedMessage[] = [];
   let runtimeGeneration = 3;
@@ -71,6 +60,7 @@ function createRoundTripFixture(
       source: 'live', turnGeneration: 9, startedAtMs: 1000, lastActivityAtMs: 2000,
       currentActionSummary: null, gracefulStopState: 'none',
     }),
+    readQueueBlock: async () => undefined,
     getSessionRuntimeDetails: async (id) => ({
       sessionId: id, phase: 'running', recordStatus: 'active', attention: false, workflow: null,
       source: 'live', turnGeneration: 9, startedAtMs: 1000, lastActivityAtMs: 2000,
@@ -113,7 +103,8 @@ function createRoundTripFixture(
         chatMessage: { clientId: queuedMessageId, role: 'user', content: message, createdAt: new Date(0).toISOString() },
         createOpts: { agentKind: 'codex', workingDir: '/repo', model: 'gpt-5', permissionMode: currentPermissionMode, userPrompt: '' },
         ...(remoteSender?.kind === 'session'
-          ? { origin: { kind: 'session', senderSessionId: remoteSender.senderSessionId, displayText: message, senderSessionTitle: remoteSender.senderSessionTitle } }
+          ? { origin: { kind: 'session', senderSessionId: remoteSender.senderSessionId, displayText: message, senderSessionTitle: remoteSender.senderSessionTitle,
+            ...(remoteSender.replyUnavailable ? { replyUnavailable: true } : {}) } }
           : remoteSender?.kind === 'plugin'
             ? { sourcePlugin: remoteSender.sourcePlugin }
             : {}),
@@ -210,10 +201,15 @@ function createRoundTripFixture(
       { controllerDeviceId: 'macbook-1', channel: DL_SESSION_HANDOFF_CHANNEL } as DeviceLinkInvokeContext,
       () => receiver({}, args[0]),
     );
+    if (sender.legacyPeer && (args[0] as { action?: string }).action === 'task-action-capability') {
+      const { taskActionLease: _lease, ...legacy } = result as Record<string, unknown>;
+      return { ok: true, result: legacy };
+    }
     return { ok: true, result };
   };
   const remote = createRemoteSessionControl({
     captureAccess: () => () => {},
+    ...(sender.inboundAccessBlock ? { inboundAccessBlock: sender.inboundAccessBlock } : {}),
     resolveSender: async (callerSessionId) => ({ sessionId: callerSessionId ?? 'lead-1', title: 'Lead' }),
     invoke,
   });
@@ -229,9 +225,41 @@ function createRoundTripFixture(
 }
 
 describe('createRemoteSessionControl', () => {
-  // #15048: the existing round-trip only covers successful controls. A retry with no
-  // recovery must keep the target's rejection through handoff/service/invokeWrite,
-  // not tell callers the operation may have happened (unit, in-memory transport).
+  it.each(['steer', 'queue-update'] as const)('can revoke a leased %s that timed out before admission', async action => {
+    let authorized = true;
+    let receiptId = '';
+    const deviceId = 'timeout-' + action;
+    const remote = createRemoteSessionControl({
+      captureAccess: () => () => { if (!authorized) throw new Error('signed out'); },
+      resolveSender: async () => ({ sessionId: 'lead-1' }),
+      invoke: async (_device, _channel, args) => {
+        const wire = args[0] as { action: string; taskActionReceipt: string };
+        if (wire.action === 'task-action-capability') {
+          return { ok: true, result: { taskActionVersion: 1, taskActionLease: 1, sessionControlVersion: 1 } };
+        }
+        receiptId = wire.taskActionReceipt;
+        throw Object.assign(new DeviceLinkError('INVOKE_TIMEOUT', 'timed out before admission'), { inFlight: true });
+      },
+    });
+    const updateLease = vi.fn(async (_device: string, request: Record<string, unknown>): Promise<InvokeResultPayload> =>
+      ({ ok: true, result: { unknown: request.renew } }));
+    try {
+      const input = { deviceId, sessionId: 'studio-task', callerSessionId: 'lead-1', message: 'ping' };
+      const result = action === 'steer' ? await remote.steerSession(input)
+        : await remote.updateQueuedMessage({ ...input, queuedMessageId: 'q-1' });
+      expect(result).toMatchObject({ ok: false, errorCode: action === 'steer' ? 'DELIVERY_UNKNOWN' : 'REMOTE_RESULT_UNKNOWN' });
+      setTaskActionLeaseTransport(updateLease);
+      await renewTaskActionLeases();
+      expect(updateLease).toHaveBeenCalledWith(deviceId, { action: 'task-action-lease', renew: [receiptId], revoke: [] });
+      authorized = false;
+      await renewTaskActionLeases();
+      expect(updateLease).toHaveBeenCalledWith(deviceId, { action: 'task-action-lease', renew: [], revoke: [receiptId] });
+    } finally {
+      setTaskActionLeaseTransport(null);
+      if (receiptId) releaseRemoteTaskActionReceipt(receiptId);
+    }
+  });
+
   it('preserves a retry-not-started receipt across real transport ends without replay', async () => {
     setRemoteBotSessionLookup(async () => 'ordinary');
     try {
@@ -244,7 +272,6 @@ describe('createRemoteSessionControl', () => {
 
       expect(await f.remote.controlSession(retry)).toEqual(rejection);
       expect(runSessionAction).toHaveBeenCalledTimes(1);
-      // A later explicit retry can still be accepted; the rejection is not cached.
       expect(await f.remote.controlSession(retry)).toEqual({
         ok: true, result: { action: 'retry', status: 'requested' },
       });
@@ -285,18 +312,15 @@ describe('createRemoteSessionControl', () => {
         messages: [{ queuedMessageId: 'q-1', content: 'initial prompt' }],
       });
 
-      // CAS 冲突被精确透传
       expect(await f.remote.setSessionRuntime({
         deviceId: 'studio-1', sessionId: 'studio-task', expectedGeneration: 99, patch: { effort: 'high' },
       })).toMatchObject({ ok: false, errorCode: 'CONFLICT' });
 
-      // 带 permissionMode 与 effort 的原子修改成功
       expect(await f.remote.setSessionRuntime({
         deviceId: 'studio-1', sessionId: 'studio-task', expectedGeneration: 3,
         patch: { effort: 'high', permissionMode: 'auto' },
       })).toMatchObject({ ok: true, status: 'applied', generation: 4, permissionMode: 'auto' });
 
-      // steer 通过回执验证后注入目标 turn，并保留跨机来源身份
       expect(await f.remote.steerSession({
         deviceId: 'studio-1', sessionId: 'studio-task', callerSessionId: 'lead-1', message: 'stop and check logs',
       })).toMatchObject({ ok: true });
@@ -309,7 +333,6 @@ describe('createRemoteSessionControl', () => {
         deviceId: 'studio-1', sessionId: 'studio-task', callerSessionId: 'lead-1', action: 'pause',
       })).toMatchObject({ ok: true, result: { action: 'pause', done: true } });
 
-      // queue-update 绑定新回执并释放旧回执；新回执在派发前复核通过
       expect(await f.remote.updateQueuedMessage({
         deviceId: 'studio-1', sessionId: 'studio-task', callerSessionId: 'lead-1',
         queuedMessageId: 'q-1', message: 'updated prompt',
@@ -323,12 +346,10 @@ describe('createRemoteSessionControl', () => {
         deviceId: 'studio-1', sessionId: 'studio-task', callerSessionId: 'lead-1',
         queuedMessageId: 'q-1', position: 0,
       })).toEqual({ ok: true, queuedMessageId: 'q-1', position: 0 });
-      // 停点走同一条跨机控制通道：挂上后目标端回读 held
       expect(await f.remote.holdQueuedMessage({
         deviceId: 'studio-1', sessionId: 'studio-task', callerSessionId: 'lead-1', queuedMessageId: 'q-1',
       })).toEqual({ ok: true, queuedMessageId: 'q-1' });
       expect(f.getQueue()[0]!.held).toBe(true);
-      // 解除只在目标端本人队列上成立，跨机通道不提供（否则 caller 恒不匹配）
       f.releaseHold();
       expect(f.getQueue()[0]!.held).toBeUndefined();
       expect(await f.remote.steerQueuedMessage({
@@ -343,8 +364,43 @@ describe('createRemoteSessionControl', () => {
     }
   });
 
-  // 停点边界的确定性拒绝必须原样跨线:WRITE_TARGET_REJECTIONS 少一条就会被改写成
-  // REMOTE_RESULT_UNKNOWN,远端会误判"操作可能已生效"。与 MAPPING 同族,加代码必须同处登记。
+  it('steers one way when this computer does not accept replies, and stops before an older target', async () => {
+    setRemoteBotSessionLookup(async () => 'ordinary');
+    try {
+      const steer = { deviceId: 'studio-1', sessionId: 'studio-task', callerSessionId: 'lead-1', message: 'check logs' };
+      const current = createRoundTripFixture(undefined, {}, { inboundAccessBlock: () => 'remote-control' });
+      expect(await current.remote.steerSession(steer)).toMatchObject({ ok: true });
+      expect(current.getSteeredItem()?.origin).toMatchObject({ senderSessionId: 'macbook-1::lead-1', replyUnavailable: true });
+
+      const legacy = createRoundTripFixture(undefined, {}, { inboundAccessBlock: () => 'remote-control', legacyPeer: true });
+      expect(await legacy.remote.steerSession(steer)).toEqual({
+        ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: LEGACY_TARGET_NEEDS_INBOUND_MESSAGE,
+      });
+      expect(legacy.getSteeredItem()).toBeNull();
+    } finally {
+      setRemoteBotSessionLookup(null);
+    }
+  });
+
+  it('refreshes queued reply availability on leased edits in both directions', async () => {
+    setRemoteBotSessionLookup(async () => 'ordinary');
+    try {
+      let acceptsReplies = false;
+      const current = createRoundTripFixture(undefined, {}, { inboundAccessBlock: () => acceptsReplies ? null : 'remote-control' });
+      const edit = { deviceId: 'studio-1', sessionId: 'studio-task', callerSessionId: 'lead-1', queuedMessageId: 'q-1' };
+      expect(await current.remote.steerSession({ ...edit, message: 'initial prompt' })).toMatchObject({ ok: true });
+      const initial = current.getSteeredItem()!;
+      current.setQueue([{ ...initial, clientId: edit.queuedMessageId, chatMessage: { ...initial.chatMessage, clientId: edit.queuedMessageId } }]);
+      expect(await current.remote.updateQueuedMessage({ ...edit, message: 'replies blocked' })).toMatchObject({ ok: true });
+      expect(current.getQueue()[0]?.origin).toMatchObject({ replyUnavailable: true });
+      acceptsReplies = true;
+      expect(await current.remote.updateQueuedMessage({ ...edit, message: 'replies restored' })).toMatchObject({ ok: true });
+      expect(current.getQueue()[0]?.origin).toMatchObject({ replyUnavailable: undefined });
+    } finally {
+      setRemoteBotSessionLookup(null);
+    }
+  });
+
   it('surfaces hold-boundary rejections verbatim instead of REMOTE_RESULT_UNKNOWN', async () => {
     setRemoteBotSessionLookup(async () => 'ordinary');
     try {
@@ -373,11 +429,9 @@ describe('createRemoteSessionControl', () => {
       } as AgentInputQueuedMessage;
       f.setQueue([held, after]);
 
-      // 插话停点条目:目标端确定性拒绝,跨线后语义码保持不变
       expect(await f.remote.steerQueuedMessage({
         deviceId: 'studio-1', sessionId: 'studio-task', callerSessionId: 'lead-1', queuedMessageId: 'q-held',
       })).toMatchObject({ ok: false, errorCode: 'MESSAGE_HELD' });
-      // 停点后的条目提到停点前:同样确定性拒绝
       expect(await f.remote.moveQueuedMessage({
         deviceId: 'studio-1', sessionId: 'studio-task', callerSessionId: 'lead-1',
         queuedMessageId: 'q-2', position: 0,
@@ -387,7 +441,6 @@ describe('createRemoteSessionControl', () => {
       setRemoteBotSessionLookup(null);
     }
   });
-  // the semantic code and presents its own message, even if the peer supplies English.
   it.each([
     ['NOT_FOUND', 'Session does not exist', '目标电脑上找不到该任务。'],
     ['UNSUPPORTED_CAPABILITY', 'Partner sessions cannot be controlled here', '目标电脑不支持此查询。'],
@@ -422,7 +475,6 @@ describe('createRemoteSessionControl', () => {
     });
     expect(invoke).toHaveBeenCalledTimes(2);
 
-    // inFlight=true 断连/超时：写操作返回 REMOTE_RESULT_UNKNOWN，steer 返回 DELIVERY_UNKNOWN，且绝不自动重试
     let calls = 0;
     const flakyInvoke = vi.fn(async (_device: string, _channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
       calls += 1;
@@ -439,12 +491,12 @@ describe('createRemoteSessionControl', () => {
     expect(await flakyRemote.setSessionRuntime({
       deviceId: 'studio-1', sessionId: 's1', expectedGeneration: 1, patch: { effort: 'low' },
     })).toMatchObject({ ok: false, errorCode: 'REMOTE_RESULT_UNKNOWN' });
-    expect(calls).toBe(2); // 1 probe + 1 write, zero retry
+    expect(calls).toBe(2);
 
     expect(await flakyRemote.steerSession({
       deviceId: 'studio-1', sessionId: 's1', callerSessionId: 'lead-1', message: 'ping',
     })).toMatchObject({ ok: false, errorCode: 'DELIVERY_UNKNOWN' });
-    expect(calls).toBe(4); // 1 probe + 1 steer, zero retry
+    expect(calls).toBe(4);
   });
 
   it('withholds results after post-send owner switch and aborts cleanly when owner switches before send', async () => {
@@ -484,7 +536,6 @@ describe('createRemoteSessionControl', () => {
     });
   });
 
-  // 2026-12-06：任务窗口档位与「退出智能路由」走真实收发两端；旧端缺能力位时不发写入。
   it('reads and changes a remote task context window and leaves smart routing across real transport ends', async () => {
     setRemoteBotSessionLookup(async () => 'ordinary');
     try {
@@ -546,8 +597,6 @@ describe('createRemoteSessionControl', () => {
     expect(oldInvoke.mock.calls.every(([, , args]) => (args[0] as { action?: string }).action === 'task-action-capability')).toBe(true);
   });
 
-  // 2026-12-02 回归：跨电脑 set_session_runtime(model_group) 由 sessionControlModelGroup: 1 能力位门控，
-  // 旧端缺该能力位时直接返回 REMOTE_UNSUPPORTED，不发送写入也不静默降级。
   it('gates remote set_session_runtime(modelGroup) on sessionControlModelGroup capability', async () => {
     const oldInvoke = vi.fn(async (_device: string, _channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
       if ((args[0] as { action?: string }).action === 'task-action-capability') {

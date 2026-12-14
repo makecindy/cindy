@@ -3,7 +3,6 @@ import { getDbClient } from '../localDb/client/current.js';
 import { botDelegations, botProfiles, botSessionLinks, sessions } from '../localDb/schema.js';
 import type { BotTaskCoordination } from '../../shared/botTaskCoordination.js';
 
-/** Same-owner DB joins, not the caller's source labels, prove the delegation. */
 export async function readBotTaskCoordination(
   senderSessionId: string, targetSessionId: string,
 ): Promise<BotTaskCoordination | null> {

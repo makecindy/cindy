@@ -14,29 +14,18 @@ export interface ImportReceipt {
   nativePackage?: import('../../shared/botMarket.js').BotPackageIdentity & { locale?: string;
     opening?: import('../../shared/botMarket.js').BotPackageOpening };
   selectionHash: string;
-  /** Present on receipts whose identity includes the original setup choice. */
   deferSetup?: boolean;
   result: CompanionImportResult;
-  /** Already-redacted display metadata; status pages must not open the encrypted checkpoint. */
   entryNames?: Record<string, string>;
   copied: string[];
   environmentSaved?: boolean;
   checkpointSaved?: boolean;
-  /** Completion cleanup acknowledged after the private pending snapshot was removed. */
   checkpointCleared?: boolean;
   companionCreated?: true;
-  /** Terminal, non-secret rejection; retained so lost acknowledgements unlock callers. */
   creationRejected?: 'IMPORT_NAME_EXISTS';
-  /** Current bindings carry explicit handover markers; old receipts upgrade once. */
   handoverMarkers?: true;
-  /** Durable fence: a deleted companion's old preview/request must never recreate it. */
   cancelled?: boolean;
-  /**
-   * Imported automations by entry ID (stored name kept): `id` is the routine id their project
-   * automations derive from (`migratedAutomationId`).
-   */
   routines: Record<string, { id: string; phase: 'created' | 'verified' | 'pausing-source' | 'source-paused' | 'complete'; sourceRestored?: boolean }>;
-  /** `bots` entries: source stop / companion connect progress, by entry ID. */
   bots?: Record<string, ImportBotRecord>;
 }
 
@@ -46,7 +35,6 @@ export interface TransferDeps {
   readLegacyDeferSetup?(botId: string): Promise<boolean | undefined>;
   readSkillConfig?(source: ImportSource, budget: ImportReadBudget): Promise<Record<string, unknown>>;
   captureSkill?(botId: string, item: ImportItem): Promise<void>;
-  /** Return serialized UTF-8 bytes when available, avoiding a second full serialization. */
   saveReceipt(receipt: ImportReceipt): Promise<number | void>;
   createCompanion(botId: string, selection: CompanionImportSelection): Promise<void>;
   validateItems?(items: ImportItem[]): void | Promise<void>;
@@ -54,27 +42,15 @@ export interface TransferDeps {
   saveEnvironment(botId: string, items: ImportItem[]): Promise<void>;
   saveCheckpoint(botId: string, items: ImportItem[]): Promise<void>;
   createConversation(botId: string): Promise<string | undefined>;
-  /** Write the job as paused automations of the teammate's project; idempotent per creationId. */
   createAutomation(botId: string, input: RoutineInput, creationId: string, item: ImportItem): Promise<string>;
-  /** Success requires actual read evidence from the target environment, not just presence of keys. */
   verifyAutomation(botId: string, item: ImportItem): Promise<{ verified: boolean; reason?: string }>;
   pauseSource(item: ImportItem, snapshot: ImportSnapshot, resumeInterruptedPause: boolean): Promise<void>;
   resumeSource(item: ImportItem, snapshot: ImportSnapshot): Promise<void>;
-  /** Resume that job's project automations once its source is paused. */
   enableAutomation(botId: string, routineId: string, item: ImportItem): Promise<void>;
-  /**
-   * Turn an imported Telegram / Discord credential into the companion's own bot connection.
-   * Resolves to an advisory issue code when it could not; the credential stays saved for delivery.
-   */
   connectImBot?(botId: string, item: ImportItem): Promise<string | undefined>;
-  /**
-   * `bots` entries: stop the bot in the source agent, then connect it as the companion's own.
-   * `save` persists the durable progress record; resolves to an advisory issue code.
-   */
   takeOverImBot?(botId: string, item: ImportItem, record: ImportBotRecord | undefined, save: (record: ImportBotRecord | undefined) => Promise<void>): Promise<string | undefined>;
 }
 
-/** Advisory outcomes of connecting an imported bot. They never block automations that only deliver through it. */
 export const IMPORT_IM_BOT_ISSUES: ReadonlySet<string> = new Set([
   'IMPORT_IM_BOT_OWNER_MISSING',
   'IMPORT_IM_BOT_GATEWAY_RUNNING',
@@ -82,12 +58,10 @@ export const IMPORT_IM_BOT_ISSUES: ReadonlySet<string> = new Set([
   'IMPORT_IM_BOT_CONNECT_FAILED',
   'IMPORT_IM_BOT_SOURCE_STOP_UNCONFIRMED',
   'IMPORT_IM_BOT_SOURCE_CHANGED',
-  // The source CLI is missing: the bot credential is saved, only its source stop did not run.
   'SOURCE_COMMAND_UNAVAILABLE',
 ]);
 const IM_BOT_FORMATS = new Set(['telegram', 'discord']);
 
-/** Preserve previously accepted IDs; compact only IDs the memory service could never save. */
 function recoveredDocumentId(id: string): string {
   return id.length <= 40 ? id : `memory-${fingerprint(id).slice(0, 32)}`;
 }
@@ -109,21 +83,17 @@ export function validateImportSelection(value: CompanionImportSelection, snapsho
     ranges = value.entryRanges;
   }
   const count = ranges ? ranges.reduce((sum, [first, last]) => sum + last - first + 1, 0) : selected.size;
-  // Bound expansion by the actual snapshot before allocating indexes. This also
-  // supports selected-only checkpoints without assuming their storage order.
   if (!Number.isSafeInteger(count) || count > snapshot.items.length) throw new CompanionImportError('SELECTION_CHANGED');
   const remaining = new Set<number>();
   if (ranges) for (const [first, last] of ranges) for (let index = first; index <= last; index++) remaining.add(index);
   const items = snapshot.items.filter(item => ranges ? item.sourceIndex !== undefined && remaining.delete(item.sourceIndex) : selected.has(item.view.id));
   if (items.length !== count || remaining.size) throw new CompanionImportError('SELECTION_CHANGED');
   selectedImportEnvironment(items);
-  // Owner alternatives of one bot are mutually exclusive, like conflicting env accounts.
   const chosen = new Set(items.map(item => item.view.id));
   if (items.some(item => item.view.category === 'bots' && item.view.exclusiveWith?.some(id => chosen.has(id)))) throw new CompanionImportError('INVALID_SELECTION');
   return resolveImportEnvironmentDependencies(items);
 }
 
-/** Old hashes predate deferSetup; the durable checkpoint retains its original value. */
 export async function validateImportRequestIdentity(snapshot: ImportSnapshot, selection: CompanionImportSelection, existing: ImportReceipt | undefined,
   readLegacyDeferSetup?: TransferDeps['readLegacyDeferSetup']): Promise<string> {
   const items = validateImportSelection(selection, snapshot);
@@ -135,8 +105,6 @@ export async function validateImportRequestIdentity(snapshot: ImportSnapshot, se
     if (existing.selectionHash !== selectionHash || existing.deferSetup !== deferSetup) throw new CompanionImportError('REQUEST_ALREADY_USED');
   } else {
     if (existing.selectionHash !== fingerprint(identity)) throw new CompanionImportError('REQUEST_ALREADY_USED');
-    // Terminal legacy receipts may have already discarded their checkpoint.
-    // Returning them cannot start setup or change any takeover side effects.
     if (!existing.cancelled && existing.result.status !== 'complete') {
       const original = await readLegacyDeferSetup?.(existing.result.botId)
         ?? existing.result.checks.some(check => check.message === 'IMPORT_SETUP_DEFERRED');
@@ -146,7 +114,6 @@ export async function validateImportRequestIdentity(snapshot: ImportSnapshot, se
   return selectionHash;
 }
 
-/** One receipt is shared by GUI, remote actions and command callers. Writes are serialized by the host. */
 export async function transferCompanion(snapshot: ImportSnapshot, selection: CompanionImportSelection, deps: TransferDeps, reconcileOnly = false, resumeSetup = false): Promise<CompanionImportResult> {
   const items = validateImportSelection(selection, snapshot);
   deps.assertOwner();
@@ -157,13 +124,10 @@ export async function transferCompanion(snapshot: ImportSnapshot, selection: Com
   if (existing?.creationRejected) throw new CompanionImportError(existing.creationRejected);
   if (existing?.cancelled) return existing.result;
   if (existing?.result.status === 'complete') return existing.result;
-  // A prior attempt may already have captured the repaired subtree in its
-  // checkpoint. Normalize that case too, without requiring another source read.
   for (const item of items) for (const document of item.documents ?? []) document.id = recoveredDocumentId(document.id);
   const receipt: ImportReceipt = existing ?? { selectionHash, handoverMarkers: true, copied: [], routines: {}, result: {
     requestId: selection.requestId, botId: `import_${fingerprint(selection.requestId).slice(0, 24)}`, status: 'running', checks: [],
   } };
-  // A checkpoint resumes its original package; a pre-checkpoint restart adopts the package it will actually save.
   if (snapshot.nativePackage) receipt.nativePackage = snapshot.nativePackage;
   receipt.selectionHash = selectionHash;
   receipt.deferSetup = selection.deferSetup === true;
@@ -173,10 +137,6 @@ export async function transferCompanion(snapshot: ImportSnapshot, selection: Com
   const copied = new Set(receipt.copied);
   const checkIndexes = new Map(receipt.result.checks.map((item, index) => [item.entryId, index]));
   const selected = new Set(selectedIds);
-  // Charge changed records against the last serialized receipt (including the
-  // immutable name index). As the receipt grows, ordinary snapshots get farther
-  // apart instead of rewriting the full catalog ~100 times. Lost batches replay
-  // idempotently; source handover milestones still save before/after mutations.
   let progressBatchBytes = 64 * 1024, pendingProgressBytes = 0;
   const save = async () => {
     deps.assertOwner();
@@ -199,11 +159,7 @@ export async function transferCompanion(snapshot: ImportSnapshot, selection: Com
     const index = checkIndexes.get(id);
     return index !== undefined && receipt.result.checks[index]?.status === 'needs-attention';
   };
-  // Capture only selected resources, then publish a non-secret request index
-  // before storing credentials. Acceptance still waits for the full checkpoint.
   if (!receipt.checkpointSaved || items.some(item => item.captureIssue)) {
-    // Index the request before streaming ciphertext so a restart/deletion can
-    // reclaim even a capture interrupted before its checkpoint was accepted.
     await save();
     const budget = createImportBudget();
     await reserveSnapshotItems(snapshot.items, budget, deps.assertOwner);
@@ -215,15 +171,10 @@ export async function transferCompanion(snapshot: ImportSnapshot, selection: Com
         try {
           const source = item.sourceFile;
           const sharedDocumentRoots = source.sharedDocumentRoots ?? [];
-          // Older checkpoints recorded only the physical root. Recover its
-          // logical prefix only when both the known root and original entry ID
-          // agree; custom/standalone document checkpoints keep their old names.
           const relative = path.relative(source.root, source.file).split(path.sep).join('/');
           const prefix = source.logicalPrefix ?? ['memories', 'memory'].find(candidate =>
             path.basename(source.root) === candidate && item.view.id === `memory-${fingerprint(`${candidate}/${relative}`).slice(0, 20)}`);
           const logicalName = (name: string) => prefix ? `${prefix}/${name}` : name;
-          // Missing kind is a legacy checkpoint. Re-evaluate repaired paths, but
-          // keep containment anchored to the original memory root in either case.
           const directory = source.kind === 'directory' || source.kind !== 'file' && (await fs.stat(source.file)).isDirectory();
           if (directory) {
             const files = await readImportTree(source.root, undefined, budget, undefined, source.file, sharedDocumentRoots);
@@ -243,7 +194,6 @@ export async function transferCompanion(snapshot: ImportSnapshot, selection: Com
             const content = memoryFileContent(file);
             if (content.kind === 'text') {
               item.text = content.text;
-              // A failed individual USER.md has no role from initial discovery.
               if (!item.role && /(^|\/)USER\.md$/i.test(file.name)) item.role = 'user';
             }
             else item.asset = { name: file.name, bytes: file.bytes };
@@ -253,8 +203,6 @@ export async function transferCompanion(snapshot: ImportSnapshot, selection: Com
         deps.assertOwner();
       }
       if (item.sourceDirectory && !item.filesComplete) {
-        // Failed discovery uses a directory-based ID. Older successful imports
-        // also lack sourceAlias, so absence alone must not reinterpret them.
         const metadataPending = item.view.category === 'skills' && !!item.captureIssue && !item.sourceAlias
           && item.view.id === `skill-${fingerprint(item.sourceDirectory).slice(0, 20)}`;
         const captured = item.files ?? [];
@@ -270,7 +218,6 @@ export async function transferCompanion(snapshot: ImportSnapshot, selection: Com
             deps.assertOwner();
             const metadata = normalizeImportSkill(snapshot.source.kind, item.view.name, manifest, object(config.skills));
             const restored = { ...item, ...metadata, view: { ...item.view, ...metadata.view, id: item.view.id } };
-            // A newly readable credential must not silently choose a conflicting account.
             selectedImportEnvironment(items.map(candidate => candidate === item ? restored : candidate));
             Object.assign(item, restored);
           }
@@ -294,7 +241,6 @@ export async function transferCompanion(snapshot: ImportSnapshot, selection: Com
   deps.assertOwner();
   receipt.companionCreated = true;
   await save();
-  // Retry only selected resources; saved batches skip completed idempotent copies.
   for (const item of items.filter(item => !['automations', 'connections', 'bots'].includes(item.view.category))) {
     if (copied.has(item.view.id)) continue;
     deps.assertOwner();
@@ -323,7 +269,6 @@ export async function transferCompanion(snapshot: ImportSnapshot, selection: Com
     const index = checkIndexes.get(id);
     const prior = index === undefined ? undefined : receipt.result.checks[index]?.message;
     if (!issue && item.view.category === 'bots' && deps.takeOverImBot) {
-      // Reconciliation resumes an interrupted takeover, but never retries a reported outcome on its own.
       issue = reconcileOnly && prior ? prior : await deps.takeOverImBot(botId, item, receipt.bots?.[id], async record => {
         receipt.bots ??= {};
         if (record) receipt.bots[id] = record; else delete receipt.bots[id];
@@ -334,7 +279,6 @@ export async function transferCompanion(snapshot: ImportSnapshot, selection: Com
       continue;
     }
     if (!issue && item.view.category === 'connections' && deps.connectImBot && IM_BOT_FORMATS.has(item.credential?.format ?? '')) {
-      // Background reconciliation keeps an earlier advisory outcome instead of retrying the platform.
       issue = reconcileOnly && prior && IMPORT_IM_BOT_ISSUES.has(prior) ? prior : await deps.connectImBot(botId, item);
       deps.assertOwner();
     }
@@ -352,8 +296,6 @@ export async function transferCompanion(snapshot: ImportSnapshot, selection: Com
   };
   let automationDependencies: ReturnType<typeof indexAutomationDependencies> | undefined;
   for (const item of items.filter(item => item.automation)) {
-    // Background reconciliation repairs only interrupted work. A definitive
-    // failed verification needs an explicit retry, never another model/Ask call.
     const prior = receipt.routines[item.view.id];
     if (reconcileOnly && needsAttention(item.view.id)
       && prior?.phase !== 'pausing-source' && prior?.phase !== 'source-paused') continue;
@@ -364,7 +306,6 @@ export async function transferCompanion(snapshot: ImportSnapshot, selection: Com
       continue;
     }
     if (!automation.input) {
-      // Retry checkpoints created before unsupported tasks had visible drafts.
       automationDependencies ??= indexAutomationDependencies(items);
       const restored = normalizeAutomation(snapshot.source, automation.original, automationDependencies, 'UTC');
       automation.input = restored.automation!.input;
@@ -376,7 +317,6 @@ export async function transferCompanion(snapshot: ImportSnapshot, selection: Com
         const id = await deps.createAutomation(botId, { ...automation.input!, enabled: false }, fingerprint([selection.requestId, item.view.id]), item);
         deps.assertOwner();
         record = receipt.routines[item.view.id] = { id, phase: 'created' };
-        // createAutomation is idempotent if this progress batch is interrupted.
       } catch (error) {
         deps.assertOwner();
         check(item.view.id, 'needs-attention', importFailureCode(error));
@@ -391,9 +331,6 @@ export async function transferCompanion(snapshot: ImportSnapshot, selection: Com
       record.phase = 'complete'; check(item.view.id, 'paused'); await saveProgress(item.view.id); continue;
     }
     if (snapshot.source.kind !== 'cindy' && importedRuntimeRequired(snapshot.source.kind, automation.original)) {
-      // A checkpoint saved before imported jobs became project automations: its scripts, commands
-      // and monitors ran in a runtime that no longer exists, so the job stays at its source. A
-      // handover already under way gives the source back first.
       try {
         if (record.phase === 'pausing-source' || record.phase === 'source-paused') {
           await deps.resumeSource(item, snapshot);
@@ -428,7 +365,6 @@ export async function transferCompanion(snapshot: ImportSnapshot, selection: Com
     try {
       if (record.phase === 'verified' || record.phase === 'pausing-source') {
         const resumeInterruptedPause = record.phase === 'pausing-source';
-        // Persist intent before the native mutation. Its adapter can reconcile an interrupted pause.
         record.phase = 'pausing-source'; await save();
         await deps.pauseSource(item, snapshot, resumeInterruptedPause);
         deps.assertOwner();
@@ -441,7 +377,6 @@ export async function transferCompanion(snapshot: ImportSnapshot, selection: Com
       deps.assertOwner();
       if (record.phase === 'pausing-source' && error instanceof CompanionImportError && !['SOURCE_HANDOVER_UNCERTAIN', 'SOURCE_HANDOVER_PENDING'].includes(error.code)) record.phase = 'verified';
       if (record.phase === 'source-paused' && !(error instanceof CompanionImportError && error.code === 'TARGET_HANDOVER_UNCERTAIN')) {
-        // Only restore a source task this transaction actually paused; never alter other tasks.
         await deps.resumeSource(item, snapshot);
         deps.assertOwner();
         record.phase = 'verified';

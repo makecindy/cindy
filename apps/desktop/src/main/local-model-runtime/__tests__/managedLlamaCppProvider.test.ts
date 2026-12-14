@@ -13,7 +13,6 @@ import {
   assertManagedLlamaCppProvider,
 } from '../managedLlamaCppProvider.js';
 
-// Match parseRuntimes's read order instead of returning the builder's object.
 function storedConfig(config: CustomProviderConfig): CustomProviderConfig {
   const copy: CustomProviderConfig = JSON.parse(JSON.stringify(config));
   copy.runtimes = {

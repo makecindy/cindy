@@ -6,10 +6,11 @@ import {
   applyPluginEnginePick,
   buildRemoteCreateSessionOptions,
   DEFAULT_NEW_SESSION_DRAFT,
+  isNewSessionDraftMissingPayloadOnly,
+  validateNewSessionDraft,
 } from '../session/newSession';
+import { needsHostCreation, type DurableOutboxRecord } from '../session/durableOutbox';
 
-// Unit: restore the production form boundary; recovered text, Plan, remote Agent,
-// and plugin engine must be available before the next composer event (mobile-development: creation recovery).
 function fixture() {
   const state = { draft: { ...DEFAULT_NEW_SESSION_DRAFT }, selection: { start: 0, end: 0 }, plan: false, files: [] as RemoteSerializedAttachment[] };
   const bindings = {
@@ -24,6 +25,9 @@ function fixture() {
     setDraft: vi.fn((value: typeof state.draft) => { state.draft = value; }),
     setRemoteAgentChoice: vi.fn(),
     setPluginEngineChoice: vi.fn(),
+    setModelGroupChoice: vi.fn(),
+    setAttachedSourceRouteChoice: vi.fn(),
+    setPinnedSourceDeviceId: vi.fn(),
   };
   const apply = (...args: Parameters<typeof restoreNewSessionDraft> extends [unknown, ...infer Rest] ? Rest : never) =>
     restoreNewSessionDraft(bindings, ...args);
@@ -35,7 +39,6 @@ it.each([true, false])('restores Plan=%s and makes recovered text immediately av
   const draft = { ...DEFAULT_NEW_SESSION_DRAFT, firstMessage: 'Recovered message', model: 'saved-model', permissionMode: 'ask' };
   const files = [newSessionAttachment({ id: 'saved-file' })];
   f.apply(draft, files, { enabled, restorePermissionMode: 'ask' });
-  // Slash/mention/voice actions read these refs before another text-change event.
   const caret = f.firstMessageSelectionRef.current.end;
   const edited = f.firstMessageRef.current.slice(0, caret) + ' appended' + f.firstMessageRef.current.slice(caret);
   expect(edited).toBe('Recovered message appended');
@@ -46,7 +49,6 @@ it.each([true, false])('restores Plan=%s and makes recovered text immediately av
   expect(f.attachmentsRef.current).toBe(files);
   expect(f.state.files).toBe(files);
   expect(f.userTouchedWorkspaceRef.current && f.userTouchedRuntimeRef.current && f.appliedPermissionMemoryRef.current).toBe(true);
-  // A previously captured runtime preference continuation is now stale.
   expect(f.runtimeActionSeqRef.current).not.toBe(10);
 });
 
@@ -65,11 +67,11 @@ it('splits a saved remote Agent back into the remote choice and leaves the draft
   f.apply({ ...DEFAULT_NEW_SESSION_DRAFT, firstMessage: 'local' }, []);
   expect(f.setRemoteAgentChoice).toHaveBeenLastCalledWith(null);
   expect(f.setPluginEngineChoice).toHaveBeenLastCalledWith(null);
+  expect(f.setModelGroupChoice).toHaveBeenLastCalledWith(null);
+  expect(f.setAttachedSourceRouteChoice).toHaveBeenLastCalledWith(null);
+  expect(f.setPinnedSourceDeviceId).toHaveBeenLastCalledWith(null);
 });
 
-// 2026-12-01 回归：远程插件引擎(acp-plugin:...)新建失败返回编辑时，此前 restoreNewSessionDraft 只拆出
-// agentDeviceId、把 pluginEngine 留在 draft 里，导致误识别成「远程内置模型」且后续切内置模型后仍发旧 acp。
-// 最小失败输入：applyPluginEnginePick(builtinDraft, remotePluginEngine) 经 restoreNewSessionDraft 恢复。
 it('splits a saved remote or local plugin engine into pluginEngineChoice without poisoning draft or remoteAgentChoice', () => {
   const f = fixture();
   const builtin = {
@@ -103,14 +105,12 @@ it('splits a saved remote or local plugin engine into pluginEngineChoice without
     permissionMode: 'bypassPermissions',
     recoveryPending: true,
   });
-  // 恢复后若用户切回内置模型(pluginEnginePick = null)，发出参数必须走内置模型，不能残留旧 acp。
   expect(buildRemoteCreateSessionOptions(applyPluginEnginePick(f.state.draft, null))).toMatchObject({
     agentKind: 'codex',
     model: 'gpt-6.2',
     providerId: 'openai',
   });
 
-  // 本机插件引擎恢复不带 deviceId（即便 agentDeviceId 误写为被控电脑自身）；旧版路由把远程位置只写在顶层 agentDeviceId 时也应还原到 pluginEngineChoice。
   const localSaved = applyPluginEnginePick(builtin, {
     providerId: 'acp-plugin:acme:engine',
     model: '',
@@ -151,7 +151,6 @@ it('splits a saved remote or local plugin engine into pluginEngineChoice without
     recoveryPending: true,
   });
 
-  // 损坏的 pluginEngine 不得退化成远程内置模型，两个状态都清空。
   f.apply({
     ...builtin,
     agentDeviceId: 'mac-studio',
@@ -169,4 +168,77 @@ it('uses the same text recovery without inventing a Plan snapshot for legacy sta
   f.apply({ ...DEFAULT_NEW_SESSION_DRAFT, firstMessage: 'legacy draft' }, []);
   expect(f.firstMessageRef.current).toBe('legacy draft');
   expect(f.state.plan).toBe(true);
+});
+
+it('restores a saved custom model group on draft recovery and validates cold-start drafts without leaking wire fields', () => {
+  const f = fixture();
+  const coldStartDraft = {
+    ...DEFAULT_NEW_SESSION_DRAFT,
+    workspaceKind: 'dialogue' as const,
+    model: '',
+    firstMessage: 'hello via custom route',
+    modelGroup: { id: 'route-fast', name: 'Fast Route', effort: 'high' },
+  };
+  expect(validateNewSessionDraft(coldStartDraft)).toBeNull();
+  expect(isNewSessionDraftMissingPayloadOnly({ ...coldStartDraft, firstMessage: '' })).toBe(true);
+  expect(buildRemoteCreateSessionOptions(coldStartDraft)).not.toHaveProperty('modelGroup');
+
+  const pendingRecord = {
+    version: 1,
+    accountId: 'acc',
+    deviceId: 'mbp-16',
+    item: {
+      clientId: 'c1',
+      sessionId: 's1',
+      text: 'hello',
+      createdAt: '2026-12-07T00:00:00.000Z',
+      attachmentSlots: [],
+    },
+    createdAt: 1,
+    state: 'queued',
+    uploads: [],
+    creation: {
+      draft: coldStartDraft,
+      needsHostCreation: true,
+      deviceName: 'MBP',
+      planModeArm: false,
+      restorePermissionMode: null,
+    },
+  } as unknown as DurableOutboxRecord;
+  expect(needsHostCreation(pendingRecord)).toBe(false);
+  expect(needsHostCreation({
+    ...pendingRecord,
+    creation: {
+      ...pendingRecord.creation!,
+      modelRoute: { routeId: 'route-fast', isSourceRoute: false, keptModelName: '' },
+    },
+  })).toBe(true);
+
+  const routedThenFailed = {
+    ...coldStartDraft,
+    agentDeviceId: 'studio-mac',
+    pluginEngine: {
+      providerId: 'acp-plugin:acme:engine',
+      model: 'gemini-3-pro',
+      effort: 'high',
+      permissionMode: 'auto',
+      agentDeviceId: 'studio-mac',
+    },
+  };
+  f.apply(routedThenFailed, [], undefined, 'mbp-16');
+  expect(f.state.draft).not.toHaveProperty('modelGroup');
+  expect(f.state.draft).not.toHaveProperty('pluginEngine');
+  expect(f.state.draft).not.toHaveProperty('agentDeviceId');
+  expect(f.setPluginEngineChoice).toHaveBeenLastCalledWith(null);
+  expect(f.setRemoteAgentChoice).toHaveBeenLastCalledWith(null);
+  expect(f.setModelGroupChoice).toHaveBeenLastCalledWith({
+    controlledDeviceId: 'mbp-16',
+    id: 'route-fast',
+    name: 'Fast Route',
+    effort: 'high',
+  });
+
+  f.apply({ ...coldStartDraft, modelGroup: { id: 'src:merged:opus', name: 'Expanded' } }, [], undefined, 'mbp-16');
+  expect(f.state.draft).not.toHaveProperty('modelGroup');
+  expect(f.setModelGroupChoice).toHaveBeenLastCalledWith(null);
 });

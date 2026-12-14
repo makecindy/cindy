@@ -6,7 +6,6 @@ function fileDigest(file) {
   return createHash('sha256').update(readFileSync(file)).digest('hex');
 }
 
-/** Include sorted paths as well as contents, so removals and preserved mtimes invalidate. */
 export function bundleInputDigest(pkgDir, dependencyDirs = []) {
   const inputs = [];
   function visit(root, rel, prefix) {
@@ -37,7 +36,6 @@ export function bundleInputsMatch(bundle, inputDigest) {
   }
 }
 
-/** Called only after a successful build; failed builds never bless stale output. */
 export function recordBundleInputs(bundle, inputDigest) {
   writeFileSync(`${bundle}.inputs.json`, JSON.stringify({ version: 1, inputDigest, outputDigest: fileDigest(bundle) }) + '\n');
 }

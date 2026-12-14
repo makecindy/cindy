@@ -143,8 +143,6 @@ describe('createOffThreadGunzip', () => {
     expect(onFallback).toHaveBeenCalledWith('native-failed');
   });
 
-  // Unit regression: medium JSON responses (~20 KB inflated) previously stayed on-thread
-  // under the 64 KB / 256 KB worklet threshold even when native CindyCompression was available.
   it('routes medium payloads to native zlib while keeping tiny payloads on-thread', async () => {
     const medium = base64('{"id":"sess-1","title":"Medium payload row"}'.repeat(500));
     const tiny = base64('{"ok":true}');
@@ -167,7 +165,6 @@ describe('createOffThreadGunzip', () => {
     expect(decodeNative).toHaveBeenCalledTimes(1);
     expect(createSchedule).not.toHaveBeenCalled();
 
-    // Without native module, medium payload below worklet threshold stays on-thread without booting a worklet.
     const withoutNative = createOffThreadGunzip({
       loadNative: () => null,
       createSchedule,

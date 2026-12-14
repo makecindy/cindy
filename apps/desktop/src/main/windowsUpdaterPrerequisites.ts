@@ -12,6 +12,11 @@ export const WINDOWS_UPDATER_RUNTIME_FILES = [
   'vcruntime140_1.dll',
 ] as const;
 
+export const SUPPORTED_WINDOWS_UPDATER_RUNTIME_ARCHES = ['x64', 'arm64'] as const;
+
+export type WindowsUpdaterRuntimeArch =
+  (typeof SUPPORTED_WINDOWS_UPDATER_RUNTIME_ARCHES)[number];
+
 interface WindowsUpdaterRuntimeManifestFile {
   name: string;
   size: number;
@@ -74,23 +79,48 @@ function validateRuntimeFile(
   }
 }
 
-/** Keep the proprietary x64 Runtime out of every non-Windows artifact. */
-export function windowsUpdaterRuntimeExtraResourceForTarget(
-  targetPlatform: string,
-): string | null {
-  return targetPlatform === 'win32'
-    ? `resources/${WINDOWS_UPDATER_RUNTIME_DIRECTORY}`
-    : null;
+function assertSupportedWindowsUpdaterRuntimeArch(
+  arch: string,
+): WindowsUpdaterRuntimeArch {
+  if (arch === 'x64' || arch === 'arm64') {
+    return arch;
+  }
+  throw new Error(`unsupported Windows updater runtime architecture: ${arch}`);
 }
 
-/**
- * Validate the vendored app-local runtime exactly as it will be shipped.
- * Packaging calls this as a fail-closed gate; runtime probing catches the
- * error and can still fall back to a machine-wide VC++ Runtime installation.
- */
+export function defaultWindowsUpdaterRuntimeArch(
+  platform: string = process.platform,
+  arch: string = process.arch,
+): WindowsUpdaterRuntimeArch {
+  return platform === 'win32' && arch === 'arm64' ? 'arm64' : 'x64';
+}
+
+export function windowsUpdaterRuntimeExtraResourceForTarget(
+  targetPlatform: string,
+  targetArch = 'x64',
+): string | null {
+  if (targetPlatform !== 'win32') return null;
+  const arch = assertSupportedWindowsUpdaterRuntimeArch(targetArch);
+  return arch === 'arm64'
+    ? `native/${WINDOWS_UPDATER_RUNTIME_DIRECTORY}/arm64/${WINDOWS_UPDATER_RUNTIME_DIRECTORY}`
+    : `resources/${WINDOWS_UPDATER_RUNTIME_DIRECTORY}`;
+}
+
+export function windowsUpdaterRuntimeSourceResourcesPath(
+  desktopRoot: string,
+  targetArch: string,
+): string {
+  const arch = assertSupportedWindowsUpdaterRuntimeArch(targetArch);
+  return arch === 'arm64'
+    ? path.join(desktopRoot, 'native', WINDOWS_UPDATER_RUNTIME_DIRECTORY, 'arm64')
+    : path.join(desktopRoot, 'resources');
+}
+
 export function validateBundledWindowsUpdaterRuntime(
   resourcesPath: string,
+  expectedArch: string = defaultWindowsUpdaterRuntimeArch(),
 ): WindowsUpdaterRuntimeManifest {
+  const arch = assertSupportedWindowsUpdaterRuntimeArch(expectedArch);
   const directory = runtimeDirectory(resourcesPath);
   const manifestPath = path.join(directory, 'manifest.json');
   const manifest = JSON.parse(
@@ -102,8 +132,8 @@ export function validateBundledWindowsUpdaterRuntime(
       `unsupported Windows updater runtime manifest schema: ${manifest.schemaVersion}`,
     );
   }
-  if (manifest.architecture !== 'x64') {
-    throw new Error(`Windows updater runtime must be x64, got ${manifest.architecture}`);
+  if (manifest.architecture !== arch) {
+    throw new Error(`Windows updater runtime must be ${arch}, got ${manifest.architecture}`);
   }
   if (!manifest.version) {
     throw new Error('Windows updater runtime manifest version is empty');
@@ -134,26 +164,26 @@ export function validateBundledWindowsUpdaterRuntime(
   return manifest;
 }
 
-function hasVerifiedBundledRuntime(resourcesPath: string | undefined): boolean {
+function hasVerifiedBundledRuntime(
+  resourcesPath: string | undefined,
+  expectedArch: WindowsUpdaterRuntimeArch,
+): boolean {
   if (!resourcesPath) return false;
   try {
-    validateBundledWindowsUpdaterRuntime(resourcesPath);
+    validateBundledWindowsUpdaterRuntime(resourcesPath, expectedArch);
     return true;
   } catch {
     return false;
   }
 }
 
-/**
- * Prefer the updater's verified app-local DLLs. A complete machine-wide x64
- * Runtime remains a fallback for damaged/legacy packages so the existing
- * no-retry-loop prompt can still recover the update.
- */
 export function checkWindowsUpdaterPrerequisites(
   systemRoot = process.env.SystemRoot ?? process.env.WINDIR,
   resourcesPath = process.resourcesPath,
+  expectedArch: string = defaultWindowsUpdaterRuntimeArch(),
 ): WindowsUpdaterPrerequisiteResult {
-  if (hasVerifiedBundledRuntime(resourcesPath)) {
+  const arch = assertSupportedWindowsUpdaterRuntimeArch(expectedArch);
+  if (hasVerifiedBundledRuntime(resourcesPath, arch)) {
     return { satisfied: true, missingFiles: [] };
   }
 
@@ -175,19 +205,15 @@ export function checkWindowsUpdaterPrerequisites(
   };
 }
 
-/**
- * Copy the verified app-local Runtime beside the timestamped updater executable.
- * `fallback-safe` means no app-local DLL remains and the caller may separately
- * validate System32. `blocked` means a partial DLL could not be removed, so the
- * updater must not start even when a machine-wide Runtime is installed.
- */
 export function stageBundledWindowsUpdaterRuntime(
   resourcesPath: string,
   destinationDirectory: string,
+  expectedArch: string = defaultWindowsUpdaterRuntimeArch(),
 ): WindowsUpdaterRuntimeStageResult {
+  const arch = assertSupportedWindowsUpdaterRuntimeArch(expectedArch);
   let manifest: WindowsUpdaterRuntimeManifest;
   try {
-    manifest = validateBundledWindowsUpdaterRuntime(resourcesPath);
+    manifest = validateBundledWindowsUpdaterRuntime(resourcesPath, arch);
   } catch {
     return 'fallback-safe';
   }
@@ -200,9 +226,6 @@ export function stageBundledWindowsUpdaterRuntime(
         path.join(destinationDirectory, entry.name),
       );
     }
-    // Verify the actual loader inputs after the copy. Source verification alone
-    // leaves a gap where security software can quarantine or rewrite a target
-    // DLL before the updater is spawned.
     for (const entry of manifest.files) {
       validateRuntimeFile(destinationDirectory, entry);
     }
@@ -216,8 +239,6 @@ export function stageBundledWindowsUpdaterRuntime(
         cleanupFailed = true;
       }
     }
-    // A corrupt app-local DLL shadows a valid System32 copy. Never report a
-    // safe fallback unless every partial target was actually removed.
     const partialRuntimeRemains = WINDOWS_UPDATER_RUNTIME_FILES.some((fileName) =>
       fs.existsSync(path.join(destinationDirectory, fileName)));
     return cleanupFailed || partialRuntimeRemains ? 'blocked' : 'fallback-safe';

@@ -39,11 +39,9 @@ it('retains credentials before deletion commits and retries failed cleanup after
   await store.stageRemoval(root, 'fixture', () => {});
   const marker = path.join(root, 'companion-import-cleanups/fixture.json');
   expect(await fs.readFile(marker, 'utf8')).not.toContain('fixture-secret');
-  // A prepared deletion that rolled back in SQLite must leave the vault usable.
   await createCompanionEnvironmentStore(io).recoverRemovals(root, () => {}, async () => true);
   expect(await store.read(root, 'fixture', () => {})).toEqual(environment);
   expect(remove).not.toHaveBeenCalled();
-  // The profile and folder are now gone, but the vault cannot be updated yet.
   await fs.rm(path.join(root, 'bots/fixture'), { recursive: true });
   remove.mockReturnValueOnce(false);
   await expect(store.finishRemoval(root, 'fixture', () => {})).rejects.toThrow('CREDENTIAL_STORAGE_FAILED');

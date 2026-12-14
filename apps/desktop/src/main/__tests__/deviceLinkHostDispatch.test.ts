@@ -1,36 +1,14 @@
-/**
- * deviceLinkHostDispatch.test.ts —— device-link「被控端 dispatch 决策」端到端集成(Tier 2)。
- * ---------------------------------------------------------------------------
- * 把过去要真机验证的**被控端那一半**变成 CI 可跑:驱动**真实** runInvoke(dispatch.ts),
- * 串起真实双层门禁(remoteControlEnabled + allowlist)+ **真实 workingDir guard**
- * (`createRemoteWorkingDirGuard` 解析 SSH 归属,本地目录跑真实异步 fs 探测)
- * + dispatchLocalInvoke 路由到本机 handler + set-* 回流 + throwIpcError `[CODE]` 透传。
- *
- * 真实 vs 忠实替身的边界(诚实声明):
- *   - 真实:runInvoke 全部决策逻辑、guard 的 fs 存在性判定、
- *     allowlist、dispatchLocalInvoke 的 handler 查找与合成 event 调用、错误编码。
- *   - 替身:被控端业务 handler(maker:create-session / set-model / send 等)用忠实假实现
- *     (会拉起真 agent / 真 maker-host,不确定且无法在 node 跑)——这里只验证**dispatch 把请求
- *     正确门禁、收敛、路由到 handler**,handler 内部业务由各自单测覆盖。
- *
- * 直击 Bug 1(远程浏览的新目录建会话):fresh 真实目录 → 放行到 handler;不存在路径 → 拒。
- */
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// ── mocks(hoist 前置)──────────────────────────────────────────────────────────
 const h = vi.hoisted(() => ({
   settings: { remoteControlEnabled: true, revokedControllers: [] as string[] },
-  // ⚠️ 绝不能回落 process.cwd():TEMP 是 Windows 独有变量,macOS 上回落 cwd 曾让
-  // auth-adapters 的 codex-home 骨架(含真实凭证硬链)生成进仓库 apps/desktop/ 下
-  // (2026-07-03 事故)。统一走系统临时目录:macOS TMPDIR / Windows TEMP / 其余 /tmp。
   userDataDir: process.env.TMPDIR ?? process.env.TEMP ?? '/tmp',
 }));
 
-// electron:仅占位(dispatch 引 app、invoke-registry 引 ipcMain;runInvoke 不实际用)。
 vi.mock('electron', () => ({
   ipcMain: { handle: () => {}, removeHandler: () => {} },
   app: {
@@ -39,15 +17,12 @@ vi.mock('electron', () => ({
     getVersion: () => '1.0.0-test',
     isPackaged: false,
   },
-  // power-blocker.ts 模块级单例引用 powerSaveBlocker,需占位避免 vitest 报 mock 未定义
   powerSaveBlocker: { start: () => 0, stop: () => {}, isStarted: () => false },
-  // notificationService.ts 在 dev 模式加载通知图标；测试只需要一个空图占位。
   nativeImage: { createFromPath: () => ({ isEmpty: () => true }) },
 }));
 vi.mock('../logger', () => ({
   createLogger: () => ({ warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() }),
 }));
-// 被控开关:由 h.settings 控制(双层门禁第一道)。
 vi.mock('../device-link/settings-store.desktop', () => ({
   readDeviceLinkSettings: () => h.settings,
 }));
@@ -77,7 +52,7 @@ vi.mock('../maker-host/provider-account-usage.js', () => ({
   readKimiCodingAccountUsage: kimiRead,
   readOpenCodeGoAccountUsage: opencodeGoRead,
 }));
-const TMP_DIR = os.tmpdir(); // 真实存在的目录(模拟"浏览到/新建的远程目录")
+const TMP_DIR = os.tmpdir();
 let managedWorktreeTestRoot = '';
 let managedWorktreeDir = '';
 const localStat = vi.fn((dir: string) => stat(dir));
@@ -103,8 +78,6 @@ beforeEach(() => {
   findSshHosts.mockReset().mockResolvedValue([]);
   probeSshWorkingDirectory.mockReset().mockImplementation(async (_hostId, dir) => dir);
   localStat.mockClear();
-  // 与生产相同的端点解析 + 结构化 guard;仅 SSH/DB 注入内存依赖。
-  // 本地目录使用真实异步 stat,utilityProcess 的调度由其专属测试覆盖。
   setRemoteWorkingDirGuard(createRemoteWorkingDirGuard({
     findSshHosts,
     probeSshWorkingDirectory,
@@ -119,7 +92,6 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-/** 注册一个记录调用的本机 handler(模拟被控端业务 handler,不跑真 agent)。 */
 function registerHandler(channel: string, impl: (...args: unknown[]) => unknown): ReturnType<typeof vi.fn> {
   const fn = vi.fn((_event: unknown, ...args: unknown[]) => impl(...args));
   registry.register(channel, fn as never);
@@ -127,8 +99,6 @@ function registerHandler(channel: string, impl: (...args: unknown[]) => unknown)
 }
 
 describe('device-link host dispatch (runInvoke) — real gate + async fs guard + routing', () => {
-  // The desktop assembly does not supply the registry-presence port. This allowlisted,
-  // unregistered channel reaches the original IPC dispatcher in the existing unit fixture.
   it('preserves the desktop IPC error when the local handler is missing', async () => {
     const channel = 'model-groups:get';
     expect(await runInvoke(SRC, { channel, args: [] })).toEqual({
@@ -137,11 +107,6 @@ describe('device-link host dispatch (runInvoke) — real gate + async fs guard +
     });
   });
 
-  // #7117:生产 runInvoke 必须把 SSH 的 POSIX 路径交给对应主机,而非 Windows fs。
-  // 既有覆盖只有本机路径;最小失败输入为不存在于本机的路径 + remoteHostId。
-  // tier:unit,SSH/数据库用内存依赖,dispatch 与目录守卫使用真实生产入口。
-  // 单文件实测(2026-10-25,Windows):38.38s,其中收集38.00s、用例37ms。
-  // 超预算来自既有 dispatch 静态依赖图;复用本文件,不新增同模块加载或真实等待。
   it('#7117:SSH 新建任务保留主机归属,不被本机目录探测拦截', async () => {
     registerHandler('maker:create-session', (opts: unknown) => opts);
     const opts = { workingDir: '/home/user/project', remoteHostId: 'wsl-host' };
@@ -273,6 +238,46 @@ describe('device-link host dispatch (runInvoke) — real gate + async fs guard +
     expect(handler).toHaveBeenCalledTimes(1);
   });
 
+  it('create-session 与 worktree:create 的本机 ~/ 路径在被控端展开并传绝对路径给 handler，显式 SSH 保持原样', async () => {
+    setRemoteWorkingDirGuard(createRemoteWorkingDirGuard({
+      findSshHosts,
+      probeSshWorkingDirectory,
+    }, { stat: localStat, homeDir: managedWorktreeTestRoot }));
+
+    const createHandler = registerHandler('maker:create-session', (opts: unknown) => opts);
+    const createRes = (await runInvoke(SRC, {
+      channel: 'maker:create-session',
+      args: [{ workingDir: '~/.cindy-worktrees/auto-test', workspaceKind: 'project' }],
+    })) as Extract<InvokeResultPayload, { ok: true }>;
+    expect(createRes.ok).toBe(true);
+    expect(createRes.result).toEqual({
+      workingDir: managedWorktreeDir,
+      workspaceKind: 'project',
+    });
+    expect(createHandler).toHaveBeenCalledTimes(1);
+
+    const worktreeHandler = registerHandler('worktree:create', (opts: unknown) => opts);
+    const worktreeRes = (await runInvoke(SRC, {
+      channel: 'worktree:create',
+      args: [{ baseRepo: '~/.cindy-worktrees/auto-test' }],
+    })) as Extract<InvokeResultPayload, { ok: true }>;
+    expect(worktreeRes.ok).toBe(true);
+    expect(worktreeRes.result).toEqual({ baseRepo: managedWorktreeDir });
+    expect(worktreeHandler).toHaveBeenCalledTimes(1);
+
+    probeSshWorkingDirectory.mockResolvedValue('/remote/home/.dotfiles');
+    const sshRes = (await runInvoke(SRC, {
+      channel: 'maker:create-session',
+      args: [{ workingDir: '~/.dotfiles', remoteHostId: 'wsl-host' }],
+    })) as Extract<InvokeResultPayload, { ok: true }>;
+    expect(sshRes.ok).toBe(true);
+    expect(probeSshWorkingDirectory).toHaveBeenCalledWith('wsl-host', '~/.dotfiles');
+    expect(sshRes.result).toEqual({
+      workingDir: '/remote/home/.dotfiles',
+      remoteHostId: 'wsl-host',
+    });
+  });
+
   it('Bug1:create-session 的 workingDir 不存在 → 结构化拒绝,不落到 handler', async () => {
     const handler = registerHandler('maker:create-session', () => ({ sessionId: 'should-not-happen' }));
     const res = (await runInvoke(SRC, {
@@ -311,7 +316,7 @@ describe('device-link host dispatch (runInvoke) — real gate + async fs guard +
     const handler = registerHandler('maker:create-session', () => ({ sessionId: 'nope' }));
     const res = (await runInvoke(SRC, {
       channel: 'maker:create-session',
-      args: [{ workingDir: __filename }], // 真实文件,非目录
+      args: [{ workingDir: __filename }],
     })) as Extract<InvokeResultPayload, { ok: false }>;
     expect(res.ok).toBe(false);
     expect(res.error.code).toBe('IPC_ERROR');
@@ -319,8 +324,6 @@ describe('device-link host dispatch (runInvoke) — real gate + async fs guard +
     expect(handler).not.toHaveBeenCalled();
   });
 
-  // 远程 worktree:worktree:create 的 baseRepo 与 create-session 的 workingDir 同口径收敛
-  // (决定在被控端哪个仓库下跑 git worktree add)。
   it.each(['worktree:create', 'worktree:sync-branch', 'worktree:checkout'])('%s 的 baseRepo 是真实存在目录 → 放行到 handler', async (channel) => {
     const handler = registerHandler(channel, () => ({ ok: true }));
     const res = (await runInvoke(SRC, {
@@ -389,7 +392,6 @@ describe('device-link host dispatch (runInvoke) — real gate + async fs guard +
   });
 
   it('set-extra-dirs 回流持久化 handler 实际应用的子集(剔除被拒目录,非原始请求值)', async () => {
-    // 模拟被控端校验:请求 3 个目录,/rejected 在被控端被拒 → handler 返回 validation.valid 子集
     registerHandler('maker:set-extra-dirs', (_sessionId: unknown, dirs: unknown) =>
       (dirs as string[]).filter((d) => d !== '/rejected'),
     );
@@ -398,12 +400,10 @@ describe('device-link host dispatch (runInvoke) — real gate + async fs guard +
       args: ['sess-1', ['/ok/a', '/rejected', '/ok/b']],
     })) as Extract<InvokeResultPayload, { ok: true }>;
     expect(res.ok).toBe(true);
-    // 持久化的是 handler 返回的生效子集,不含被拒的 /rejected(否则被控端 DB 会存进会话从未接受的目录)
     expect(persistSpy).toHaveBeenCalledWith('sess-1', { extraDirs: ['/ok/a', '/ok/b'] });
   });
 
   it('set-extra-dirs handler no-op(返回 undefined)→ 不持久化', async () => {
-    // session 不在 / capability 不支持 → handler 返回 undefined,不应把请求目录写进 DB
     registerHandler('maker:set-extra-dirs', () => undefined);
     const res = (await runInvoke(SRC, {
       channel: 'maker:set-extra-dirs',
@@ -462,7 +462,6 @@ describe('device-link host dispatch (runInvoke) — real gate + async fs guard +
   });
 
   it('allowlist 内但无本机 handler → dispatchLocalInvoke 抛 NOT_FOUND → IPC_ERROR 透传', async () => {
-    // 不注册 handler。maker:list-active 在 allowlist 内、门禁过、guard 不管它 → 进 dispatchLocalInvoke。
     const res = (await runInvoke(SRC, { channel: 'maker:list-active', args: [] })) as Extract<
       InvokeResultPayload,
       { ok: false }
@@ -473,8 +472,6 @@ describe('device-link host dispatch (runInvoke) — real gate + async fs guard +
   });
 });
 
-// Tier 2: the real remote dispatch admits the dedicated read, sanitizes inputs,
-// and retains the existing remote-control gate before accessing credentials.
 describe('Kimi same-account quota read', () => {
   it('forwards only the validated query and preserves the read-only result', async () => {
     kimiRead.mockResolvedValueOnce({ status: 'unavailable', error: 'auth' });
@@ -491,7 +488,6 @@ describe('Kimi same-account quota read', () => {
   });
 });
 
-// Tier 2: a stale catalog must never authorize reading a disabled connection.
 it('checks current GLM permission and returns only the quota summary', async () => {
   const query = { channel: 'maker:usage:zhipu-coding-plan', args: [{ providerId: 'glm' }] };
   expect(await runInvoke(SRC, query)).toEqual({ ok: true, result: { status: 'unsupported' } });
@@ -521,7 +517,6 @@ describe('OpenCode Go same-account quota read', () => {
   });
 });
 
-// Tier 2: the real tunnel must advertise quota support without releasing routes.
 it('advertises coding-plan engines only from official routes in the redacted remote catalog', async () => {
   registerHandler('maker:provider:list', async () => ({ providers: [
     { id: 'glm', connected: true, remoteInvocationEnabled: true, auth: { method: 'apiKey' }, routing: {

@@ -1,12 +1,5 @@
 import type { Theme } from '../types';
 
-/*
- * Monokai Pro (Classic filter) — 经典 Monokai 暖暗底 (#2D2A2E) + 标志性
- * 暖黄 accent (#FFD866,Monokai Pro 的 string 色)。色板取自官方 Monokai Pro
- * VSCode 扩展 Classic filter (monokai.theme-monokai-pro-vscode)。
- */
-// 既有分组/对比度/否决依据：docs/design-rules/design-decision-log.md
-// 「2026-09-11 DS-8 内置主题依据迁移」→ monokai-pro（生成区外保留）。
 // BEGIN GENERATED DS-8: theme
 const GENERATED_OVERRIDES = {
   "surface": "#2D2A2E",
@@ -87,8 +80,8 @@ const GENERATED_OVERRIDES = {
   "muted-foreground": "0 0% 75%",
   "perm-allow-btn-bg": "#FFD866",
   "perm-allow-btn-text": "#2D2A2E",
-  "perm-allow-kbd-bg": "rgba(0, 0, 0, 0.08)", // kbd bg：叠黑 8%，随按钮深字叠一层黑（同 cindy-dark 写法）（产品 2026-11-27 裁决：原页面级 chip 色在彩色允许按钮上字底几乎同亮）
-  "perm-allow-kbd-border": "rgba(0, 0, 0, 0.20)", // 边框：叠黑 20%，同上
+  "perm-allow-kbd-bg": "rgba(0, 0, 0, 0.08)",
+  "perm-allow-kbd-border": "rgba(0, 0, 0, 0.20)",
   "perm-code-bg": "#2D2A2E",
   "perm-item-selected-bg": "#403E41",
   "plan-outline-active-bg": "#403E41",

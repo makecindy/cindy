@@ -1,10 +1,3 @@
-/**
- * scheduler/runNow.ts — schedule_run_now tool
- *
- * 立即触发一次。不改 nextFireAt / lastFiredAt（这些只由 cron-driven fire 推进），
- * 但会 emit 'changed' 让 GUI 历史抽屉刷新。
- */
-
 import { z } from 'zod';
 
 import { runOnDevice, writeDeviceShape } from './_devices.js';

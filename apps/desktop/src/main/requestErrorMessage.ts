@@ -1,6 +1,5 @@
 import { redact } from './log-upload/redact';
 
-/** Keep the original explanation (including nested fetch causes), not request/response objects. */
 export function requestErrorMessage(error: unknown): string {
   try {
     const messages: string[] = [];
@@ -10,7 +9,6 @@ export function requestErrorMessage(error: unknown): string {
         break;
       }
       const value = error as { name?: unknown; message?: unknown; code?: unknown; cause?: unknown };
-      // JSON parsers can quote response contents in both the message and stack.
       if (value.name === 'SyntaxError') {
         messages.push('SyntaxError');
         break;
@@ -19,7 +17,6 @@ export function requestErrorMessage(error: unknown): string {
       messages.push(typeof value.code === 'string' ? `${message} (${value.code})` : message);
       error = value.cause;
     }
-    // Resource paths can contain account/object IDs; retain only the transport origin.
     const message = (messages.join('\nCaused by: ') || 'Unknown error').replace(/https?:\/\/\S+/gi, (url) => {
       try { return new URL(url).origin; }
       catch { return '[redacted-url]'; }

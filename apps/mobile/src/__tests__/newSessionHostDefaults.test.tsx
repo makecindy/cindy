@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { useNewSessionHostDefaults } from '@/session/useNewSessionHostDefaults';
+import { nextHostModelGroupSyncKey, useNewSessionHostDefaults } from '@/session/useNewSessionHostDefaults';
 import { useNewSessionDefaultSelection } from '@/session/useNewSessionDefaultSelection';
 import { DEFAULT_NEW_SESSION_DRAFT, isNewSessionRuntimePending, type NewSessionAgentKind, type NewSessionStoredPreferences } from '@/session/newSession';
 import type { MobileNewMakerDefaults } from '@/device-link/mobileMakerTransport';
@@ -9,10 +9,8 @@ import { act, createElement, useRef, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
-import { getNewSessionHostDefaults } from '@/session/newSessionHostDefaultsCache';
+import { applyNewSessionHostModelGroupPush, getNewSessionHostDefaults } from '@/session/newSessionHostDefaultsCache';
 
-// Unit regression: import the same hooks as the page. The remote transport and
-// native permission UI are boundaries; cache/selection/lifecycle code is real.
 vi.mock('@/session/fullAccessConfirmation', () => ({ confirmFullAccessChange: vi.fn(async () => true) }));
 vi.mock('@/debug/mobileDebugLog', () => ({ mobileDebugLog: vi.fn() }));
 function usePageDefaults(bindings: Parameters<typeof useNewSessionHostDefaults>[0] & {
@@ -43,6 +41,8 @@ function usePageDefaults(bindings: Parameters<typeof useNewSessionHostDefaults>[
   });
   return {
     settled: defaults.hostDefaultsSettled, runtime: defaults.hostRuntimeFor('codex'),
+    liveModelGroup: defaults.hostLiveModelGroup,
+    writeModelGroup: defaults.writeHostModelGroupChoice,
     runtimeFor: defaults.hostRuntimeFor, draft, wait: defaults.waitHostDraftDefaults,
     pending: isNewSessionRuntimePending({
       settled: settledDeviceId === bindings.selectedDeviceId,
@@ -93,8 +93,6 @@ function mount(deviceId = 'desktop', agentKind: NewSessionAgentKind = 'codex', f
 }
 const defaults = (model: string) => ({ worktreeEnabled: false, model, providerId: 'provider', effort: 'high' });
 
-// A new-task page can be left before optional engines finish. Its successful
-// engine and explicit model choice must already be available on the next visit.
 it.each(['codex', 'pi', 'claude-code'] as const)('settles and caches %s without waiting for unrelated engines', async (agent) => {
   const others = (['codex', 'pi', 'claude-code'] as const).filter((kind) => kind !== agent);
   const first = mount('desktop', agent, undefined, agent, others);
@@ -236,8 +234,6 @@ it('caches a confirmed empty default but retries an unready host without discard
   await act(async () => {});
 });
 
-// PR #6355 Greptile P1：旧号池无模型行时仍须保留目录身份，不能误选同名自定义模型。
-// unit：真实页面 hooks + 列表构建 + 默认选择，覆盖初次默认和恢复已记住的引擎两条入口。
 it.each([null, 'pi'] as const)('旧号池没有模型行时按完整目录跟随 Auto（保存的引擎：%s）', async (storedAgent) => {
   const auto = 'auto/group-1';
   const provider = (id: string, source: ProviderView['source'], modelIds: string[]): ProviderView => ({
@@ -253,3 +249,104 @@ it.each([null, 'pi'] as const)('旧号池没有模型行时按完整目录跟随
   expect(page.state.draft.model).toBe(auto);
   expect(page.state.draft.providerId).toBe('pool-new');
 });
+
+it('syncs selectedModelGroup from live host reads, preserves old-host undefined, and fences stale reads after writes', async () => {
+  const page = mount('route-desktop', 'codex');
+  await act(async () => page.read.resolve({
+    worktreeEnabled: false,
+    model: 'gpt-5.4',
+    providerId: 'openai',
+    effort: 'high',
+    selectedModelGroup: { type: 'route', id: 'route-fast' },
+  }));
+  expect(page.state.liveModelGroup).toEqual({
+    deviceId: 'route-desktop',
+    selection: { type: 'route', id: 'route-fast' },
+  });
+
+  act(() => page.state.choose(false));
+  expect(page.bindings.maker.applyNewMakerDraftPref).toHaveBeenLastCalledWith(
+    expect.not.objectContaining({ modelGroup: null }),
+  );
+
+  act(() => page.state.choose(true));
+  expect(page.bindings.maker.applyNewMakerDraftPref).toHaveBeenLastCalledWith(
+    expect.objectContaining({ active: true, markModelChoice: true, modelGroup: null }),
+  );
+  expect(page.state.liveModelGroup).toEqual({ deviceId: 'route-desktop', selection: null, locallyApplied: true });
+
+  const legacy = mount('legacy-desktop', 'codex');
+  await act(async () => legacy.read.resolve({ worktreeEnabled: false, model: 'gpt-5.4', providerId: 'openai' }));
+  expect(legacy.state.liveModelGroup).toBeNull();
+
+  const racing = mount('racing-desktop', 'codex');
+  act(() => racing.state.writeModelGroup('route-custom'));
+  expect(racing.bindings.maker.applyNewMakerDraftPref).toHaveBeenLastCalledWith({
+    active: true,
+    modelGroup: { type: 'route', id: 'route-custom' },
+  });
+  await act(async () => racing.read.resolve({
+    worktreeEnabled: false,
+    model: 'gpt-5.4',
+    providerId: 'openai',
+    selectedModelGroup: null,
+  }));
+  expect(racing.state.liveModelGroup).toEqual({
+    deviceId: 'racing-desktop',
+    selection: { type: 'route', id: 'route-custom' },
+    locallyApplied: true,
+  });
+  expect(getNewSessionHostDefaults('racing-desktop')?.selectedModelGroup).toEqual({
+    type: 'route',
+    id: 'route-custom',
+  });
+});
+
+it('applies pushes from the selected host and does not let a late initial read restore an old route', async () => {
+  const page = mount('pushing-host', 'codex');
+  const selection = { type: 'route', id: 'route-current' };
+  act(() => applyNewSessionHostModelGroupPush('another-host', { codex: { selectedModelGroup: selection } }));
+  act(() => applyNewSessionHostModelGroupPush('pushing-host', { codex: { worktreeEnabled: false } }));
+  expect(page.state.liveModelGroup).toBeNull();
+  act(() => applyNewSessionHostModelGroupPush('pushing-host', { pi: { selectedModelGroup: selection } }));
+  expect(page.state.liveModelGroup).toEqual({ deviceId: 'pushing-host', selection, pushed: true });
+  act(() => applyNewSessionHostModelGroupPush('pushing-host', { claudeCode: { selectedModelGroup: null } }));
+  await act(async () => page.read.resolve({
+    worktreeEnabled: false,
+    model: 'gpt-5.4',
+    selectedModelGroup: { type: 'route', id: 'route-stale' },
+  }));
+  expect(page.state.liveModelGroup).toEqual({ deviceId: 'pushing-host', selection: null, pushed: true });
+  expect(getNewSessionHostDefaults('pushing-host')?.selectedModelGroup).toBeNull();
+});
+
+it.each([{ type: 'route', id: 'route-current' } as const, null])(
+  'applies a live route push (%j) even when the same initial default was ignored after an edit',
+  async (selection) => {
+    const deviceId = 'edited-draft-host';
+    const page = mount(deviceId, 'codex');
+    act(() => page.state.choose(false));
+    await act(async () => page.read.resolve({ ...defaults('host-model'), selectedModelGroup: selection }));
+    const initial = page.state.liveModelGroup;
+    expect(initial).toEqual({ deviceId, selection });
+    const ignoredKey = nextHostModelGroupSyncKey(null, deviceId, initial!, true);
+    expect(ignoredKey).toBeNull();
+
+    act(() => applyNewSessionHostModelGroupPush(deviceId, { codex: { selectedModelGroup: selection } }));
+    const pushed = page.state.liveModelGroup;
+    expect(pushed).toEqual({ deviceId, selection, pushed: true });
+    const appliedKey = nextHostModelGroupSyncKey(ignoredKey, deviceId, pushed!, true);
+    expect(appliedKey).toEqual(expect.any(String));
+    expect(nextHostModelGroupSyncKey(appliedKey, deviceId, pushed!, true)).toBe(appliedKey);
+    expect(nextHostModelGroupSyncKey(appliedKey, deviceId, initial!, true)).toBe(appliedKey);
+    const localSelection = selection ? null : { type: 'route' as const, id: 'local-route' };
+    act(() => page.state.writeModelGroup(localSelection?.id ?? null));
+    const localUpdate = page.state.liveModelGroup;
+    expect(localUpdate).toEqual({ deviceId, selection: localSelection, locallyApplied: true });
+    const localKey = nextHostModelGroupSyncKey(appliedKey, deviceId, localUpdate!, true);
+    expect(localKey).not.toBe(appliedKey);
+    act(() => applyNewSessionHostModelGroupPush(deviceId, { codex: { selectedModelGroup: localSelection } }));
+    expect(nextHostModelGroupSyncKey(localKey, deviceId, page.state.liveModelGroup!, true)).toBe(localKey);
+    expect(nextHostModelGroupSyncKey(localKey, deviceId, pushed!, true)).toBe(appliedKey);
+  },
+);

@@ -13,7 +13,6 @@ it('turns even minute lists and steps into "every N minutes", and only localizab
   expect(botRoutineRhythm('0 8 * * *', t, 'zh-CN')).toBe('scheduler.builtinTemplates.schedule.daily');
   expect(botRoutineRhythm('0 13 * * 1-5', t, 'zh-CN')).toBe('scheduler.builtinTemplates.schedule.weekdays');
   expect(botRoutineRhythm('0 9 * * 3', t, 'zh-CN')).toBe('scheduler.builtinTemplates.schedule.weekly');
-  // Uneven lists, odd gaps and shapes the shared formatter would print in English are hidden.
   for (const cron of ['0,20,30 * * * *', '5,35 * * * *', '*/7 * * * *', '15 3 1 6 *', '0 9 * * 0,6', 'not a cron']) {
     expect(botRoutineRhythm(cron, t, 'zh-CN'), cron).toBeUndefined();
   }

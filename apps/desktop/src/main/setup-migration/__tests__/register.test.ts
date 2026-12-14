@@ -1,8 +1,3 @@
-/**
- * Real migration registration, with explicit file-local host boundaries.
- * No real settings file, database, device, credential store or host service is loaded.
- * The normalize callback and checklist predicate are supplied by register.ts itself.
- */
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserWindow } from 'electron';
 import type { PersistedSetupMigrationState, SetupMigrationServiceDeps } from '../service.js';
@@ -14,7 +9,6 @@ const h = vi.hoisted(() => {
   log.child.mockReturnValue(log);
   return {
     blocked, log, ipcHandle: vi.fn(), snapshotHandler: vi.fn(), transferHandler: vi.fn(),
-    // Blocked like every other host boundary unless a case supplies one scan result.
     scanAllSkills: vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => {
       throw new Error('unexpected Skill scan in register test');
     }),
@@ -39,7 +33,8 @@ const h = vi.hoisted(() => {
     disk: '',
     instance: null as object | null,
     mainContents: {},
-    appSession: { dataOwnerId: 'owner-a', generation: 12 },
+    appSession: { dataOwnerId: 'owner-a' as string | null, generation: 12 },
+    boundaryPending: false,
     assertTrustedRenderer: vi.fn(),
   };
 });
@@ -53,7 +48,6 @@ vi.mock('../../maker-host/override-settings-file.js', () => ({
     return {
       read,
       writePatchAtomic: async (patch: Partial<PersistedSetupMigrationState>) => {
-        // Only the disk boundary is fake. Both directions invoke the actual normalizer.
         h.disk = JSON.stringify(options.normalize({ ...read(), ...patch }));
       },
     };
@@ -83,12 +77,10 @@ vi.mock('../transfer.js', () => ({
   requestSetupTransfer: h.blocked,
 }));
 
-// Named host imports are cut at this file's boundary, not recursively auto-mocked.
-// None of these operations is part of the predicate/normalizer contract under test.
 vi.mock('../../appSessionState.js', () => ({
   activeOwnerScopeKey: h.blocked,
   getActiveAppSession: () => h.appSession,
-  isAppSessionBoundaryPending: () => false,
+  isAppSessionBoundaryPending: () => h.boundaryPending,
   ownerScopedUserDataPath: h.blocked,
 }));
 vi.mock('../../cindy-brain/index.js', () => ({
@@ -128,8 +120,8 @@ vi.mock('../../remote-ssh/ssh-keys.js', () => ({ generateNewKey: h.blocked }));
 vi.mock('../../remote-ssh/setupMigrationSsh.js', () => ({ addAndCheckSetupSshHost: h.blocked, authorizeSetupSshKey: h.blocked, listSetupSshHosts: h.blocked, localSshHostIds: h.blocked }));
 vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendererEvent: h.assertTrustedRenderer }));
 vi.mock('../../skillhub/activationPreferences.js', () => ({ setCindySkillEnabled: h.blocked }));
-vi.mock('../../skillhub/importLocalSkill.js', () => ({ importLocalSkill: h.blocked, inspectLocalSkill: h.blocked }));
-vi.mock('../../skillhub/installService.js', () => ({ install: h.blocked }));
+vi.mock('../../skillhub/importLocalSkill.desktop.js', () => ({ importLocalSkill: h.blocked, inspectLocalSkill: h.blocked }));
+vi.mock('../../skillhub/installService.desktop.js', () => ({ install: h.blocked }));
 vi.mock('../../skillhub/installLock.js', () => ({ tryAcquireSkillInstallLock: h.blocked }));
 vi.mock('../../skillhub/scanner.js', () => ({ scanAllSkills: h.scanAllSkills }));
 vi.mock('../../skillhub/zipPacker.js', () => ({ pack: h.blocked }));
@@ -185,16 +177,22 @@ describe('real setup-migration registration callbacks', () => {
     expect(handle({ sender: {} }, 12)).toBeNull();
     expect(handle(event, 12)).toEqual(intent);
     expect(handle(event, 12)).toBeNull();
-    handle(event, 12, intent);
-    h.appSession = { dataOwnerId: 'owner-b', generation: 13 };
-    try {
-      expect(handle(event, 12, intent)).toBeNull();
-      expect(handle(event, 13)).toBeNull();
-    } finally {
-      h.appSession = { dataOwnerId: 'owner-a', generation: 12 };
+    for (const dataOwnerId of ['owner-a', 'owner-b']) {
+      handle(event, 12, intent);
+      h.appSession = { dataOwnerId, generation: 13 };
+      try {
+        expect(handle(event, 12, intent)).toBeNull();
+        expect(handle(event, 13)).toBeNull();
+      } finally {
+        h.appSession = { dataOwnerId: 'owner-a', generation: 12 };
+      }
     }
     const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
     try {
+      handle(event, 12, intent);
+      clock.mockReturnValue(30_999);
+      expect(handle(event, 12)).toEqual(intent);
+      clock.mockReturnValue(1000);
       handle(event, 12, intent);
       clock.mockReturnValue(31_000);
       expect(handle(event, 12)).toBeNull();
@@ -202,12 +200,34 @@ describe('real setup-migration registration callbacks', () => {
       clock.mockRestore();
     }
   });
+  it('rejects ineligible reload intent writes and preserves saved navigation through rejected reads', () => {
+    const handle = h.ipcHandle.mock.calls.find(([channel]) => channel === SETUP_MIGRATION_IPC.RELOAD_RESUME)?.[1];
+    const reloadResume = (sender: object, generation: number, resume?: unknown) => handle({ sender }, generation, resume);
+    const main = h.mainContents;
+    const other = {};
+    const intent = { action: 'walkthrough', itemIds: ['mcp-token:docs'] };
+    const withSessionState = (session: typeof h.appSession, pending: boolean, run: () => void) => {
+      const saved = [h.appSession, h.boundaryPending] as const;
+      [h.appSession, h.boundaryPending] = [session, pending];
+      try { run(); } finally { [h.appSession, h.boundaryPending] = saved; }
+    };
+    expect(reloadResume(other, 12, intent)).toBeNull();
+    expect(reloadResume(main, 12)).toBeNull();
+    const signedOut = { dataOwnerId: null, generation: 12 };
+    withSessionState(signedOut, false, () => expect(reloadResume(main, 12, intent)).toBeNull());
+    expect(reloadResume(main, 12)).toBeNull();
+    withSessionState(h.appSession, true, () => expect(reloadResume(main, 12, intent)).toBeNull());
+    expect(reloadResume(main, 12)).toBeNull();
+    reloadResume(main, 12, intent);
+    withSessionState(signedOut, false, () => expect(reloadResume(main, 12)).toBeNull());
+    withSessionState(h.appSession, true, () => expect(reloadResume(main, 12)).toBeNull());
+    expect(reloadResume(main, 12)).toEqual(intent);
+  });
   it('retains the copied flag through actual normalization and fake disk round trips', async () => {
     const normalized = normalize(stateWith([item({ mcpCredentialsCopied: true })]));
     await deps().writeState(normalized);
     const first = deps().readState();
     expect(first.lastRun?.checklist[0]).toEqual(item({ mcpCredentialsCopied: true }));
-    // Rehydrate JSON, then go through the same production callback again.
     h.disk = JSON.stringify(JSON.parse(h.disk));
     const second = deps().readState();
     expect(second).toEqual(first);
@@ -230,8 +250,6 @@ describe('real setup-migration registration callbacks', () => {
   });
 
   it('never reads an orphan old bearer to complete a failed current copy with no flag', async () => {
-    // The writer outcome is represented by the pending checklist produced by apply.
-    // This test targets the real registered live predicate, not the writer implementation.
     const pending = normalize(stateWith([item()]));
     await deps().writeState(pending);
     const restored = deps().readState().lastRun!.checklist[0];
@@ -244,7 +262,6 @@ describe('real setup-migration registration callbacks', () => {
   it('does not suggest a migration on a managed cloud instance', async () => {
     h.instance = {};
     try {
-      // Decided before reading plugins, providers or MCP servers.
       await expect(deps().looksNew()).resolves.toBe(false);
       expect(h.blocked).not.toHaveBeenCalled();
     } finally {
@@ -257,7 +274,6 @@ describe('real setup-migration registration callbacks', () => {
     const restored = deps().readState().lastRun!.checklist[0];
     expect(restored.done).toBe(true);
     expect(restored.mcpCredentialsCopied).toBeUndefined();
-    // service.ts preserves done before consulting this live predicate (covered there).
     expect(h.oldBearer).not.toHaveBeenCalled();
     expect(h.blocked).not.toHaveBeenCalled();
   });
@@ -267,12 +283,10 @@ describe('real setup-migration registration callbacks', () => {
     expect(conn.providerConnectionCopied).toBe(true);
     expect(deps().checklistItemDone(conn)).toBe(true);
     expect(deps().checklistItemDone({ id: 'provider-connection:gw', kind: 'provider-connection', label: 'GW', ref: 'gw' })).toBeNull();
-    // Wrong kind drops the flag cleanly.
     const wrong = normalize(stateWith([{ ...item(), providerConnectionCopied: true, sshAddedUnverified: true }])).lastRun!.checklist[0];
     expect(wrong.providerConnectionCopied).toBeUndefined();
     expect(wrong.sshAddedUnverified).toBeUndefined();
 
-    // Unverified SSH entry must stay false while disconnected and only complete once ready.
     const sshUnverified = normalize(stateWith([{ id: 'ssh-host:box', kind: 'ssh-host', label: 'Box', ref: 'box', sshAddedUnverified: true }])).lastRun!.checklist[0];
     expect(sshUnverified.sshAddedUnverified).toBe(true);
     h.sshHost.mockReturnValue({ getStatus: () => 'disconnected' });
@@ -310,7 +324,6 @@ describe('real setup-migration registration callbacks', () => {
     await expect(deps().checklistItemDone({ id: 'computer-use', kind: 'computer-use', label: 'computer', ref: 'computer' })).resolves.toBe(true);
     await expect(deps().checklistItemDone({ id: 'android-automation', kind: 'android-automation', label: 'android', ref: 'android' })).resolves.toBe(true);
 
-    // Built-in OAuth providers reported in hints and auto-detected on target.
     h.desktopProviders.mockResolvedValue([
       { id: 'xd', name: 'Cindy AI', source: 'builtin', auth: { method: 'managed' }, connected: true },
       { id: 'anthropic', name: 'Claude', source: 'builtin', auth: { method: 'oauth' }, connected: true },
@@ -328,7 +341,6 @@ describe('real setup-migration registration callbacks', () => {
     ).resolves.toBeNull();
     h.desktopProviders.mockResolvedValue([]);
 
-    // pendingMigrationOffer normalizes cleanly and survives round trips.
     const withPending = normalize({ suggestionDismissed: true, pendingMigrationOffer: true, lastRun: null });
     expect(withPending.pendingMigrationOffer).toBe(true);
     const withoutPending = normalize({ suggestionDismissed: true, pendingMigrationOffer: 'yes', lastRun: null });
@@ -339,7 +351,6 @@ describe('real setup-migration registration callbacks', () => {
     });
     expect(normalize({ lastRun: { ...priorRun, sourceDeviceId: '' } }).lastRun).toEqual(priorRun);
 
-    // looksNew tolerates a temporarily unavailable market catalog instead of misclassifying default plugins.
     h.ghosts.mockReturnValue([{ manifest: { id: 'cindy-web-search', name: 'Web Search', version: '1.0.0' }, namespace: null, enabled: true }]);
     h.customProviders.mockResolvedValue([]);
     h.marketSnapshot.mockResolvedValueOnce({ items: [], unavailableReason: 'offline' });
@@ -363,10 +374,6 @@ describe('real setup-migration registration callbacks', () => {
   });
 });
 
-// PR #12070 review: startup only warms the shared Skill preparation, and that pass is rejected
-// while a saved owner is restored. Setup migration scans installed Skills for the snapshot this
-// computer sends and the plan it builds, so it must join the same preparation first. Runs last:
-// it registers again, replacing the dependencies the cases above captured.
 describe('setup migration Skill scans', () => {
   it('joins shared Skill preparation before scanning global Skills and auto-completes skill-manual items', async () => {
     const order: string[] = [];
@@ -426,7 +433,6 @@ describe('setup migration Skill scans', () => {
     expect(h.marketListSources).toHaveBeenCalledTimes(1);
     expect(h.builtinToolsList).toHaveBeenCalledTimes(1);
 
-    // Next refresh pass re-reads fresh state so newly copied skills complete immediately.
     h.scanAllSkills.mockResolvedValueOnce({
       skills: [
         { scope: 'global', kind: 'skill', builtIn: false, managedByPlugin: false, name: 'skill-a', absolutePath: '/tmp/skill-a' },
@@ -440,4 +446,15 @@ describe('setup migration Skill scans', () => {
     ).resolves.toBe(true);
     expect(h.scanAllSkills).toHaveBeenCalledTimes(2);
   });
+});
+
+it('sends a client configuration import to the Host with the selected installation approval', async () => {
+  const send = vi.fn(async () => {});
+  const { registerSetupMigration } = await import('../register.js');
+  registerSetupMigration({ hostClient: true, setHostPluginEnabled: send, getMaker: h.blocked,
+    getManagedSkillRoots: h.blocked, getBuiltInSkills: h.blocked, getMainWindow: h.blocked, getLegacyMigrated: h.blocked });
+  const ghost = { instanceKey: 'restored', enabled: false, approval: 'approved-revision' };
+  await expect(deps().apply.setPluginEnabled(ghost, true)).resolves.toBeUndefined();
+  expect(send).toHaveBeenCalledExactlyOnceWith(ghost, true);
+  expect(h.blocked).not.toHaveBeenCalled();
 });

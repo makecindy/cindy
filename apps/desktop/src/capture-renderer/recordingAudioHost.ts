@@ -1,7 +1,6 @@
 import workletUrl from './recordingAudioWorklet.js?worker&url';
 import type { RecordingAudioApi, RecordingAudioError } from '../shared/recordingAudio';
 
-/** No application content, network or files. Main destroys this process on stop. */
 export function startRecordingAudioHost(api: RecordingAudioApi): () => void {
   const streams: MediaStream[] = [];
   let context: AudioContext | null = null;
@@ -20,7 +19,6 @@ export function startRecordingAudioHost(api: RecordingAudioApi): () => void {
       streams.push(stream);
       if (stopped) { stream.getTracks().forEach(track => track.stop()); throw new Error('Stopped'); }
       const tracks = stream.getAudioTracks();
-      // macOS can return an already-ended track when system audio is denied.
       if (!tracks.length || tracks.some(track => track.readyState !== 'live')) throw new Error('Audio unavailable');
       for (const track of tracks) track.onended = () => { if (!stopped) { api.state('audioFailed'); stop(); } };
       stream.getVideoTracks().forEach(track => { track.stop(); stream.removeTrack(track); });
@@ -41,11 +39,8 @@ export function startRecordingAudioHost(api: RecordingAudioApi): () => void {
     const pcm = new AudioWorkletNode(context, 'recording-pcm', { channelCount: 2, channelCountMode: 'explicit' });
     pcm.port.onmessage = ({ data }: MessageEvent<ArrayBuffer>) => { if (!stopped) api.data(new Uint8Array(data)); };
     pcm.onprocessorerror = () => { if (!stopped) { api.state('audioFailed'); stop(); } };
-    // The worklet's output stays zero. Connecting it keeps the audio graph running
-    // without monitoring the microphone or feeding loopback audio into itself.
     pcm.connect(context.destination);
     const limiter = context.createDynamicsCompressor();
-    // Preserve ordinary source volume; only limit peaks when both sources sum.
     limiter.threshold.value = -1;
     limiter.knee.value = 0;
     limiter.ratio.value = 20;

@@ -569,6 +569,94 @@ API_AVAILABLE(macos(12.3))
 
 // ─── Self-Test (no TCC Screen Recording permission required) ──────────────────
 
+@protocol H264ExcludedWindowIdentity <NSObject>
+@property(nonatomic, readonly) CGWindowID windowID;
+@end
+
+static BOOL h264WindowPlacement(CGWindowID window, CGRect *boundsOut, BOOL *onScreenOut) {
+  if (boundsOut) *boundsOut = CGRectNull;
+  if (onScreenOut) *onScreenOut = NO;
+  CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, window);
+  BOOL found = NO;
+  if (list && CFArrayGetCount(list) > 0) {
+    found = YES;
+    CFDictionaryRef info = CFArrayGetValueAtIndex(list, 0);
+    CFDictionaryRef raw = CFDictionaryGetValue(info, kCGWindowBounds);
+    CGRect bounds = CGRectNull;
+    if (raw && CGRectMakeWithDictionaryRepresentation(raw, &bounds) && boundsOut) *boundsOut = bounds;
+    CFTypeRef onscreen = CFDictionaryGetValue(info, kCGWindowIsOnscreen);
+    if (onscreen && CFGetTypeID(onscreen) == CFBooleanGetTypeID() && onScreenOut) {
+      *onScreenOut = CFBooleanGetValue((CFBooleanRef)onscreen) ? YES : NO;
+    } else if (onscreen && CFGetTypeID(onscreen) == CFNumberGetTypeID() && onScreenOut) {
+      int value = 0;
+      if (CFNumberGetValue((CFNumberRef)onscreen, kCFNumberIntType, &value)) *onScreenOut = value != 0;
+    }
+  }
+  if (list) CFRelease(list);
+  return found;
+}
+
+static NSArray<NSNumber *> *parseH264ExcludedWindowIDs(NSString *excluded) {
+  if (!excluded.length) return @[];
+  NSArray<NSString *> *parts = [excluded componentsSeparatedByString:@","];
+  NSMutableArray<NSNumber *> *result = [NSMutableArray arrayWithCapacity:parts.count];
+  NSMutableSet<NSNumber *> *seen = [NSMutableSet setWithCapacity:parts.count];
+  for (NSString *part in parts) {
+    const char *raw = part.UTF8String;
+    if (!raw || raw[0] < '0' || raw[0] > '9') return nil;
+    char *end = NULL;
+    unsigned long value = strtoul(raw, &end, 10);
+    if (!end || *end != '\0' || value == 0 || value > UINT32_MAX) return nil;
+    NSNumber *number = @((uint32_t)value);
+    if (![seen containsObject:number]) {
+      [seen addObject:number];
+      [result addObject:number];
+    }
+  }
+  return result.count ? result : nil;
+}
+
+static BOOL selectH264ExcludedWindows(
+  NSArray<NSNumber *> *targetIDs,
+  NSArray *shareableWindows,
+  CGRect displayBounds,
+  BOOL (^inspect)(CGWindowID, CGRect *, BOOL *),
+  NSMutableArray *matchedOut
+) {
+  if (!targetIDs.count) return NO;
+  NSMutableSet<NSNumber *> *remaining = [NSMutableSet setWithArray:targetIDs];
+  for (id window in shareableWindows) {
+    CGWindowID wid = [(id<H264ExcludedWindowIdentity>)window windowID];
+    NSNumber *key = @(wid);
+    if ([remaining containsObject:key]) {
+      [matchedOut addObject:window];
+      [remaining removeObject:key];
+    }
+  }
+  for (NSNumber *missing in remaining) {
+    if (CGRectIsNull(displayBounds) || CGRectIsEmpty(displayBounds)) return NO;
+    CGRect bounds = CGRectNull;
+    BOOL onScreen = NO;
+    if (!inspect((CGWindowID)missing.unsignedIntValue, &bounds, &onScreen) ||
+        !onScreen || CGRectIsNull(bounds) || CGRectIsEmpty(bounds) ||
+        CGRectIntersectsRect(bounds, displayBounds)) {
+      return NO;
+    }
+  }
+  return YES;
+}
+
+@interface H264SelfTestWindow : NSObject <H264ExcludedWindowIdentity>
+@property(nonatomic, readonly) CGWindowID windowID;
+- (instancetype)initWithWindowID:(CGWindowID)windowID;
+@end
+@implementation H264SelfTestWindow
+- (instancetype)initWithWindowID:(CGWindowID)windowID {
+  if ((self = [super init])) _windowID = windowID;
+  return self;
+}
+@end
+
 static int runSelfTest(void) {
   __block NSUInteger packetCount = 0;
   __block NSUInteger keyframeCount = 0;
@@ -643,6 +731,29 @@ static int runSelfTest(void) {
     fprintf(stderr, "CindyCursorImageCache dedup self-test failed (encodes=%lu)\n",
             (unsigned long)cursorCache.encodeCount);
     return 7;
+  }
+
+  CGRect d1 = CGRectMake(0, 0, 1440, 900);
+  CGRect d2 = CGRectMake(1440, 0, 1920, 1080);
+  H264SelfTestWindow *w1 = [[H264SelfTestWindow alloc] initWithWindowID:101];
+  H264SelfTestWindow *w2 = [[H264SelfTestWindow alloc] initWithWindowID:102];
+  NSMutableArray *excludedMatched = [NSMutableArray array];
+  if (![parseH264ExcludedWindowIDs(@"101,102,101") isEqualToArray:@[@101, @102]] ||
+      parseH264ExcludedWindowIDs(@"0") != nil ||
+      selectH264ExcludedWindows(@[@101, @102], @[w1], d2, ^BOOL(CGWindowID wid, CGRect *b, BOOL *on) {
+        if (wid == 102) { *b = d2; *on = YES; return YES; }
+        return NO;
+      }, excludedMatched)) {
+    fprintf(stderr, "Excluded window fail-closed self-test failed\n");
+    return 9;
+  }
+  excludedMatched = [NSMutableArray array];
+  if (!selectH264ExcludedWindows(@[@101, @102], @[w2], d2, ^BOOL(CGWindowID wid, CGRect *b, BOOL *on) {
+        if (wid == 101) { *b = d1; *on = YES; return YES; }
+        return NO;
+      }, excludedMatched) || excludedMatched.count != 1) {
+    fprintf(stderr, "Excluded window cross-display self-test failed\n");
+    return 10;
   }
 
   for (int i = 0; i < 6; i++) {
@@ -753,6 +864,8 @@ int main(int argc, const char *argv[]) {
         excluded = [NSString stringWithUTF8String:argv[i]];
       }
     }
+    NSArray<NSNumber *> *excludedIDs = excluded.length > 0 ? parseH264ExcludedWindowIDs(excluded) : @[];
+    if (excluded.length > 0 && !excludedIDs.count) return 2;
 
     // Wait out post-unlock display wake settle BEFORE checking CGDisplayIsOnline / pixel geometry (#15027).
     if (postUnlockDelayMs > 0) {
@@ -867,7 +980,20 @@ int main(int argc, const char *argv[]) {
               if (cand.displayID == display) { target = cand; break; }
             }
           }
-          if (!target) {
+          NSMutableArray<SCWindow *> *excludedWins = [NSMutableArray array];
+          BOOL exclusionReady = YES;
+          if (target && excludedIDs.count > 0) {
+            exclusionReady = selectH264ExcludedWindows(
+              excludedIDs,
+              content.windows,
+              CGDisplayBounds(target.displayID),
+              ^BOOL(CGWindowID wid, CGRect *boundsOut, BOOL *onScreenOut) {
+                return h264WindowPlacement(wid, boundsOut, onScreenOut);
+              },
+              excludedWins
+            );
+          }
+          if (!target || !exclusionReady) {
             if (contentAttempt + 1 < kContentMaxAttempts) {
               dispatch_after(dispatch_time(DISPATCH_TIME_NOW, kContentRetryDelayNs), controlQueue, ^{
                 void (^strongFn)(int) = weakStartStreamAttempt;
@@ -877,16 +1003,6 @@ int main(int argc, const char *argv[]) {
               shutdown(5);
             }
             return;
-          }
-
-          NSMutableArray<SCWindow *> *excludedWins = [NSMutableArray array];
-          if (excluded.length > 0) {
-            NSArray<NSString *> *ids = [excluded componentsSeparatedByString:@","];
-            for (SCWindow *w in content.windows) {
-              if ([ids containsObject:[NSString stringWithFormat:@"%u", w.windowID]]) {
-                [excludedWins addObject:w];
-              }
-            }
           }
 
           SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:target excludingWindows:excludedWins];

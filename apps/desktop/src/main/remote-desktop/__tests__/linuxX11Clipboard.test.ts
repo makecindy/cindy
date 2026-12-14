@@ -84,9 +84,6 @@ it.each(['wayland-display', 'wayland-session', 'hyprland', 'remote-display', 'ma
   },
 );
 
-// Regression: ordinary Ubuntu/XFCE desktops and cloud desktops without --cloud-instance
-// or xdotool were blocked by managedX11Clipboard(). Verify both headless Xvfb (no
-// XDG_SESSION_ID) and local desktop sessions (with XDG_SESSION_ID + logind lock gate).
 it('supports headless Xvfb and ordinary local X11 desktops without --cloud-instance', async () => {
   expect(isX11Clipboard()).toBe(true);
   expect(await supportsX11Clipboard()).toBe(true);
@@ -110,7 +107,6 @@ it('guards local X11 login sessions against locked screens and missing loginctl'
 
   h.supportsLock.mockReturnValue(true);
   h.logindUnlocked.mockResolvedValue(false);
-  // Capability remains advertised while locked; operations refuse until unlocked.
   expect(await supportsX11Clipboard()).toBe(true);
   await expect(readX11ClipboardSnapshot()).rejects.toThrow('DESKTOP_CLIPBOARD_UNAVAILABLE');
   await expect(writeX11Clipboard({ text: 'secret' }, () => true)).rejects.toThrow(
@@ -118,7 +114,6 @@ it('guards local X11 login sessions against locked screens and missing loginctl'
   );
   expect(h.write).not.toHaveBeenCalled();
 
-  // Mid-read lock discards the snapshot.
   h.logindUnlocked.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
   await expect(readX11ClipboardSnapshot()).rejects.toThrow('DESKTOP_CLIPBOARD_UNAVAILABLE');
 });

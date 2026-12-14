@@ -1,6 +1,5 @@
 import type { HostIpcEntry } from '../hostIpcRegistry.js';
 
-/** Claude session post-turn background activity and background command work snapshots. Sorted by channel. */
 export const MAKER_SESSION_BACKGROUND_ACTIVITY_IPC: readonly HostIpcEntry[] = [
   {
     channel: 'maker:session-background-activity',

@@ -18,7 +18,6 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (s: string) => s }
 vi.mock('@/hooks/useAgentIslandSettings', () => ({
   isAgentIslandSupported: () => mocks.supported,
 }));
-// The private-chat topic host belongs to the chat surface these tests isolate.
 vi.mock('../BotDmThreadHost', () => ({ BotDmThreadHost: ({ children }: { children: import('react').ReactNode }) => <>{children}</> }));
 vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({
   CCAgentSessionView: ({ readOnly }: { readOnly?: boolean }) => {
@@ -26,7 +25,6 @@ vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({
     return <div data-testid="chat" data-readonly={String(!!readOnly)} />;
   },
 }));
-// The chat gate reads the real roster store, whose hydration also uses these two.
 vi.mock('../botReadState', () => ({ getBotLastReadAt: () => null, markBotRead: vi.fn(),
   getBotLastReadAtMap: () => ({}), seedMissingBotReadState: vi.fn() }));
 
@@ -111,11 +109,8 @@ describe.each([
     const view = render(<View />);
     expect(view.queryByTestId('chat')).toBeNull();
     expect(report).not.toHaveBeenCalledWith('chat-a');
-    // Settle ownership and flush its passive effects before dispatching focus.
-    // Observing the chat DOM alone can precede the visibility effect's commit.
     await act(async () => resolveGate((View === BotSessionView ? profile : [{ id: 'chat-a' }]) as never));
     expect(view.getByTestId('chat')).toBeTruthy();
-    // Main owns foreground/pending-focus acceptance; do not lose its first ack.
     expect(report).toHaveBeenLastCalledWith('chat-a');
     report.mockClear();
     vi.mocked(document.hasFocus).mockReturnValue(true);
@@ -136,8 +131,6 @@ describe.each([
   });
 });
 
-// 错误页和旧地址外壳不处置提醒；原任务内容加载后才确认可见。
-// 点击重试或跟随兼容地址本身都不是已读。
 describe('unavailable Bot task page never disposes island alerts by itself', () => {
   it('shows the unavailable state without asking main to dispose anything', async () => {
     mocks.params = { botId: 'bot-a', sessionId: 'delegated-a' };
@@ -172,7 +165,6 @@ describe('unavailable Bot task page never disposes island alerts by itself', () 
   });
 });
 
-// The retired history wrapper only redirects; the standard task page owns alert recovery.
 it('does not consume an error or acknowledge visibility merely by following a history URL', async () => {
   mocks.location = { state: { islandEntryId: '42' } };
   render(<BotHistorySessionView />);
@@ -183,8 +175,6 @@ it('does not consume an error or acknowledge visibility merely by following a hi
 });
 
 describe.each([BotSessionView])('validated task in front for plugins', (View) => {
-  // A companion chat is where someone uses the simulator; plugins were told "no task"
-  // there, so "open in the current task" failed. Report it once ownership is proven.
   it('reports the validated chat, never an unowned route, and clears it on leave', async () => {
     mocks.supported = false;
     const view = render(<View />);

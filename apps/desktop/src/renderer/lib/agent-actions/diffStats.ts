@@ -1,13 +1,3 @@
-/**
- * Diff analysis shared by compact tool rows and the diff lightbox.
- *
- * The expensive part of an Edit/MultiEdit preview is line diffing, not the
- * React markup. This module keeps the pure implementation available for
- * small inputs and tests, while larger inputs are sent to a module Worker.
- * Both callers use the same bounded cache, so a row's `+N/-N` summary and the
- * opened detail view never calculate the same pair twice.
- */
-
 import { diffLines } from 'diff';
 
 export interface DiffStat {
@@ -24,11 +14,8 @@ export interface DiffLine {
 export interface DiffDetails {
   rows: DiffLine[];
   stats: DiffStat;
-  /** True when the input guard intentionally used a preview fallback. */
   truncated?: boolean;
-  /** True when the row payload was capped, while stats remain exact. */
   rowsTruncated?: boolean;
-  /** Number of rows omitted from the returned row payload, when known. */
   omittedRows?: number;
 }
 
@@ -49,19 +36,12 @@ export interface ToolDiffDetails {
   truncated: boolean;
 }
 
-/** Keep the fast path small enough that a chat render cannot monopolize a frame. */
 export const DIFF_MAIN_THREAD_MAX_CHARS = 32_000;
-/** Hard input guard for the worker and its structured-clone payload. */
 export const DIFF_MAX_INPUT_CHARS = 1_000_000;
-/** MultiEdit/pi edit can contain arbitrary model-provided segment counts. */
 export const DIFF_MAX_SEGMENTS = 200;
-/** Bound the number of rows returned by a fallback preview. */
 export const DIFF_MAX_PREVIEW_ROWS = 600;
-/** Bound a single unbroken line in a fallback preview as well. */
 export const DIFF_MAX_PREVIEW_LINE_CHARS = 16_384;
-/** Keep worker responses and the virtualizer's row index bounded. */
 export const DIFF_MAX_RENDER_ROWS = 20_000;
-/** Virtualize before React creates a large row subtree. */
 export const DIFF_VIRTUALIZE_THRESHOLD = 200;
 const DIFF_CACHE_LIMIT = 96;
 
@@ -81,9 +61,6 @@ interface CacheEntry {
   weight: number;
 }
 
-// An array-based LRU avoids concatenating whole source files into cache keys.
-// Entries keep references to the message strings instead of making another
-// potentially multi-megabyte copy.
 const detailsCache: CacheEntry[] = [];
 let detailsCacheWeight = 0;
 const pendingDetails: Array<{
@@ -124,9 +101,6 @@ function getCachedDetails(oldString: string, newString: string): DiffDetails | u
 
 function setCachedDetails(oldString: string, newString: string, details: DiffDetails): void {
   const weight = details.rows.reduce((total, row) => total + row.text.length + 1, 0);
-  // A cache hit must not retain many megabytes of rendered row objects. Large
-  // results are still shared directly from AgentActionRow to the lightbox;
-  // skipping the pair cache for them keeps unrelated messages bounded.
   if (weight > DIFF_CACHE_WEIGHT_LIMIT) return;
   const key = cacheKey(oldString, newString);
   const existing = detailsCache.findIndex(
@@ -151,11 +125,6 @@ function boundedDetailsForRequest(oldString: string, newString: string): DiffDet
     : computeDiffDetails(oldString, newString);
 }
 
-/**
- * A worker failure must never put a large batch back through diffLines on the
- * renderer thread. Keep this fallback deliberately bounded even when an
- * individual segment would otherwise fit the small-input fast path.
- */
 function workerFallbackDetails(oldString: string, newString: string): DiffDetails {
   return computeBoundedDetails(oldString, newString);
 }
@@ -197,8 +166,6 @@ function previewLines(text: string): string[] {
   for (let index = 0; index < tail; index += 1) {
     const newline = text.lastIndexOf('\n', tailEnd - 1);
     if (newline < headStart) {
-      // The head/tail windows overlap, so the full text has at most the
-      // preview limit of lines and can be materialized without duplication.
       return collectAllLines();
     }
     tailLines.unshift(previewLine(newline + 1, tailEnd));
@@ -207,11 +174,6 @@ function previewLines(text: string): string[] {
   return [...headLines, ...tailLines];
 }
 
-/**
- * For an input that is too large for `diffLines`, retain a bounded head/tail
- * replacement preview. The full source remains in the payload for copy; only
- * the expensive analysis is bounded.
- */
 function computeBoundedDetails(oldString: string, newString: string): DiffDetails {
   const oldLines = previewLines(oldString);
   const newLines = previewLines(newString);
@@ -221,14 +183,11 @@ function computeBoundedDetails(oldString: string, newString: string): DiffDetail
   for (const text of newLines) rows.push({ type: 'add', text, lineNum: lineNum++ });
   return {
     rows,
-    // Truncated previews must stay bounded even if the original text is huge.
-    // Callers suppress summary stats while `truncated` is true.
     stats: { add: newLines.length, del: oldLines.length },
     truncated: true,
   };
 }
 
-/** Count line-level additions and deletions using the historical DiffView semantics. */
 export function computeDiffDetails(oldString: string, newString: string): DiffDetails {
   if (oldString.length + newString.length > DIFF_MAX_INPUT_CHARS) {
     return computeBoundedDetails(oldString, newString);
@@ -259,12 +218,10 @@ export function computeDiffDetails(oldString: string, newString: string): DiffDe
   };
 }
 
-/** Compatibility API used by existing non-chat diff panels. */
 export function computeDiffStats(oldStr: string, newStr: string): DiffStat {
   return computeDiffDetails(oldStr, newStr).stats;
 }
 
-/** Count additions/deletions in an already-materialized unified diff. */
 export function computeUnifiedDiffStats(raw: string): DiffStat | null {
   let add = 0;
   let del = 0;
@@ -309,7 +266,6 @@ function boundedPiEditSources(inp: Record<string, unknown>): ToolDiffSources {
   return { segments, truncated };
 }
 
-/** Normalize Edit/Write/MultiEdit/pi edit input once for stats and details. */
 export function diffSourcesForToolCall(
   toolName: string,
   toolInput: unknown,
@@ -518,7 +474,6 @@ function requestWorkerDetails(segment: ToolDiffSegmentInput): Promise<DiffDetail
   return promise;
 }
 
-/** Request or retrieve the same pair-level analysis used by tool rows. */
 export function getDiffDetailsSync(oldString: string, newString: string): DiffDetails | null {
   const cached = getCachedDetails(oldString, newString);
   if (cached) return cached;
@@ -553,7 +508,6 @@ export function requestDiffDetails(oldString: string, newString: string): Promis
   return requestWorkerDetails({ key: 'diff:0', oldString, newString });
 }
 
-/** Request one shared analysis for all segments in an Edit/MultiEdit call. */
 export function requestToolDiffDetails(
   toolName: string,
   toolInput: unknown,
@@ -573,9 +527,6 @@ export function requestToolDiffDetails(
     0,
   );
   const allSmall = totalChars <= DIFF_MAIN_THREAD_MAX_CHARS;
-  // Segment-count truncation limits what we analyse, but it does not require
-  // falling back to renderer-thread work. The capped batch can still be sent
-  // to the worker whenever its aggregate text budget is safe.
   const canDiffInWorker = totalChars <= DIFF_MAX_INPUT_CHARS;
   const cached = allSmall
     ? sources.segments.map((segment) => getCachedDetails(segment.oldString, segment.newString))
@@ -617,7 +568,6 @@ export function requestToolDiffDetails(
   return promise;
 }
 
-/** Synchronous compatibility path; large inputs return null until the worker resolves. */
 export function statsForToolCall(toolName: string, toolInput: unknown): DiffStat | null {
   const inp = readRecord(toolInput);
   if (!inp) return null;

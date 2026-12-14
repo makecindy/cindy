@@ -1,9 +1,3 @@
-/**
- * worktree-parallel-sessions: isManagedWorktreePath 三条校验单测。
- *
- * 关键安全门: 任一条件不满足都必须返回 false, 防止 fs.rm 越权。
- */
-
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -28,12 +22,10 @@ describe('isManagedWorktreePath', () => {
     fs.mkdirSync(validPath, { recursive: true });
     fs.mkdirSync(path.join(legacyManagedRoot, 'legacy-one'), { recursive: true });
 
-    // 在托管目录下也建一个软链, 测试软链拒绝
     symlinkPath = path.join(managedRoot, 'evil-link');
     try {
       fs.symlinkSync(tmpRoot, symlinkPath, 'dir');
     } catch {
-      // Windows 上没管理员权限可能创不了软链, 测试用例后面会判 stat 不存在 → 拒绝
     }
   });
 
@@ -73,12 +65,10 @@ describe('isManagedWorktreePath', () => {
     try {
       linkExists = fs.lstatSync(symlinkPath).isSymbolicLink();
     } catch {
-      // 软链没建成 → 跳过(下面的 false 也是预期: 不存在 ⇒ 拒绝)
     }
     if (linkExists) {
       expect(isManagedWorktreePath(symlinkPath, baseRepo, [symlinkPath])).toBe(false);
     } else {
-      // 软链没建出来, 至少验证 lstat 失败的路径被拒绝
       const fakePath = path.join(managedRoot, 'never-existed');
       expect(isManagedWorktreePath(fakePath, baseRepo, [fakePath])).toBe(false);
     }

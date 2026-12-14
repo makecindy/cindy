@@ -1,25 +1,30 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 export type WorktreeRestoreBannerVariant = 'missing' | 'pending';
-export type WorktreeRestoreFailureReason = 'gone' | 'no-worktree' | 'git-error' | 'unknown';
+export type WorktreeRestoreFailureReason = 'gone' | 'no-worktree' | 'git-error' | 'references-unverified' | 'unknown';
 
 export type MobileWorktreeRestoreStatus =
   | { state: 'present'; worktreePath: string; hasSnapshot?: boolean }
   | { state: 'no-worktree' }
-  | { state: 'restorable'; worktreePath: string; hasSnapshot: boolean }
+  | {
+      state: 'restorable';
+      worktreePath: string;
+      hasSnapshot: boolean;
+      autoRestoreFailed?: boolean;
+      autoRestoreFailureReason?: 'git-error' | 'references-unverified';
+    }
   | { state: 'gone'; worktreePath: string };
 
 export interface MobileWorktreeRestoreResult {
   ok: boolean;
   snapshotApplied?: boolean;
-  reason?: 'gone' | 'no-worktree' | 'git-error';
+  reason?: 'gone' | 'no-worktree' | 'git-error' | 'references-unverified';
   detail?: string;
 }
 
 const STORAGE_KEY_PREFIX = 'cindy:worktreeRestoreDismissal:';
 const dismissedMemory = new Map<string, string>();
 
-/** Extract managed worktree folder name from POSIX or Windows absolute path. */
 export function worktreeNameFromPath(worktreePath: string): string {
   return worktreePath.split(/[\\/]/).filter(Boolean).pop() ?? '';
 }
@@ -33,10 +38,15 @@ export function worktreeRestoreBannerSignature(
 
 export function resolveWorktreeRestoreBannerVariant(
   status: MobileWorktreeRestoreStatus | null | undefined,
-): { variant: WorktreeRestoreBannerVariant; worktreePath: string } | null {
+): { variant: WorktreeRestoreBannerVariant; worktreePath: string; autoRestoreFailed: boolean } | null {
   if (!status || typeof status !== 'object') return null;
   if (status.state === 'restorable' && typeof status.worktreePath === 'string' && status.worktreePath) {
-    return { variant: 'missing', worktreePath: status.worktreePath };
+    if (status.autoRestoreFailed === false) return null;
+    return {
+      variant: 'missing',
+      worktreePath: status.worktreePath,
+      autoRestoreFailed: status.autoRestoreFailed === true,
+    };
   }
   if (
     status.state === 'present'
@@ -44,9 +54,18 @@ export function resolveWorktreeRestoreBannerVariant(
     && typeof status.worktreePath === 'string'
     && status.worktreePath
   ) {
-    return { variant: 'pending', worktreePath: status.worktreePath };
+    return { variant: 'pending', worktreePath: status.worktreePath, autoRestoreFailed: false };
   }
   return null;
+}
+
+export function worktreeRestoreErrorReason(error: unknown): 'references-unverified' | 'unknown' {
+  const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+  if (typeof code === 'string' && code !== 'IPC_ERROR') {
+    return code === 'WORKTREE_REFERENCES_UNVERIFIED' ? 'references-unverified' : 'unknown';
+  }
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  return /(?:^|: Error: )\[WORKTREE_REFERENCES_UNVERIFIED\]/.test(message) ? 'references-unverified' : 'unknown';
 }
 
 export function worktreeRestoreFailureI18nKey(reason: string | undefined): string {
@@ -55,6 +74,8 @@ export function worktreeRestoreFailureI18nKey(reason: string | undefined): strin
       return 'session.worktreeRestore.failures.gone';
     case 'no-worktree':
       return 'session.worktreeRestore.failures.noWorktree';
+    case 'references-unverified':
+      return 'session.worktreeRestore.failures.referencesUnverified';
     case 'git-error':
       return 'session.worktreeRestore.failures.gitError';
     default:
@@ -92,7 +113,6 @@ export async function dismissWorktreeRestoreBanner(
   try {
     await AsyncStorage.setItem(`${STORAGE_KEY_PREFIX}${key}`, signature);
   } catch {
-    // Memory cache still suppresses repeat prompts for this session.
   }
 }
 
@@ -105,7 +125,6 @@ export async function clearWorktreeRestoreBannerDismissal(
   try {
     await AsyncStorage.removeItem(`${STORAGE_KEY_PREFIX}${key}`);
   } catch {
-    // Non-fatal storage cleanup failure.
   }
 }
 

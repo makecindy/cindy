@@ -127,9 +127,6 @@ describe('mobile:xcode workspace 选择', () => {
 });
 
 describe('mobile:xcode 完整开发链路', () => {
-  // Execute main with only filesystem/process boundaries injected. The former
-  // source checks could not prove that region survives the Xcode-to-Metro bridge
-  // or that an occupied 8081 refuses before changing the generated project.
   it.each([
     { name: 'defaults to global despite a stale cn shell', argv: [], region: 'global', owner: 'free', sameEnv: false },
     { name: 'forwards explicit cn', argv: ['--region=cn'], region: 'cn', owner: 'free', sameEnv: false },

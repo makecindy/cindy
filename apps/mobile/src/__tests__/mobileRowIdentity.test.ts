@@ -1,11 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：resolveMobileRowIdentity；决定任务行单一左锚点、内联项目/设备图标与派生来源显隐。
- * - Bug／规则依据：对齐桌面 #15103（mobile-sidebar-redesign）v3 任务信息默认配置与单一左锚点规则。
- * - 现有覆盖缺口：原有单测未覆盖 v3 拆分后的 project / projectName / harness / automation / teammate / remote 组合。
- * - 最小失败输入：默认 ['time', 'project'] 下应由项目图标占左槽、隐藏 Harness/自动化/项目名，按设备分组内隐藏远程图标。
- * - tier：unit（纯函数，无 IO/DOM）。
- */
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_HOME_TASK_INFO_FIELDS, type HomeTaskInfoField } from '@/session/homeDisplaySettings';
 import { resolveMobileRowIdentity } from '@/session/mobileRowIdentity';
@@ -67,7 +59,6 @@ describe('resolveMobileRowIdentity', () => {
       showAutomation: true,
     });
 
-    // Inside a project folder (no projectLabel), projectName does not repeat the folder title.
     const grouped = resolveMobileRowIdentity({
       session: makeSession(),
       taskInfoFields: fields,
@@ -91,13 +82,47 @@ describe('resolveMobileRowIdentity', () => {
       showInlineProjectName: false,
     });
 
-    // Inside a dedicated dialogue folder (not ungrouped), do not show redundant dialogue left icon.
     const insideDialogueFolder = resolveMobileRowIdentity({
       session: makeSession({ workingDir: '', workspaceKind: 'dialogue' }),
       taskInfoFields: DEFAULT_HOME_TASK_INFO_FIELDS,
       inboxMode: false,
     });
     expect(insideDialogueFolder.showLeftDialogueIcon).toBe(false);
+  });
+
+  it.each([
+    { label: 'enabled', taskInfoFields: ['time', 'project'], showIcon: true },
+    { label: 'disabled', taskInfoFields: ['time'], showIcon: false },
+  ] satisfies { label: string; taskInfoFields: HomeTaskInfoField[]; showIcon: boolean }[])(
+    'respects the $label project icon setting for pinned dialogue tasks outside inbox',
+    ({ taskInfoFields, showIcon }) => {
+      const result = resolveMobileRowIdentity({
+        session: makeSession({ workingDir: '', workspaceKind: 'dialogue' }),
+        taskInfoFields,
+        inboxMode: false,
+        pinnedRow: true,
+      });
+      expect(result).toMatchObject({
+        showLeftProjectIcon: false,
+        showLeftDialogueIcon: showIcon,
+        hasLeftSlotIcon: showIcon,
+      });
+    },
+  );
+
+  it('keeps the project icon and leaves the project name hidden for an unlabeled pinned project task', () => {
+    const result = resolveMobileRowIdentity({
+      session: makeSession({ workspaceKind: 'project' }),
+      taskInfoFields: ['time', 'project', 'projectName'],
+      inboxMode: false,
+      pinnedRow: true,
+    });
+    expect(result).toMatchObject({
+      showLeftProjectIcon: true,
+      showLeftDialogueIcon: false,
+      hasLeftSlotIcon: true,
+      showInlineProjectName: false,
+    });
   });
 
   it('lets archived inbox rows keep project left anchor while regular archived rows reserve the special slot', () => {

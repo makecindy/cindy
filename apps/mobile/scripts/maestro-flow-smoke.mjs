@@ -52,8 +52,6 @@ const requiredFlows = [
 
 const requiredFlowMarkers = [
   'appId: ${APP_ID}',
-  // 登录前置走真实登录 UI + 登录 scenario harness(dev-only 调试登录入口已随
-  // auth-server 迁移删除),锚点即真实登录链路上的 testID。
   'login.identifierInput',
   'login.continueButton',
   'login.consentAgree',
@@ -192,8 +190,6 @@ const requiredSourceAnchors = [
   'newSession.slashCommandRow',
   'newSession.atPalette',
   'newSession.atResourceRow',
-  // 附件托盘收敛到共用 ComposerAttachmentTray(testID 模板化,锚模板字面量本身);
-  // 远程路径输入面板已随 Context 面板重构删除,对应锚点一并移除。
   '${testIDPrefix}.attachmentTray',
   '${testIDPrefix}.attachmentChip',
   '${testIDPrefix}.attachmentThumb',
@@ -376,8 +372,6 @@ const requiredSourceAnchors = [
   'session.searchPreview',
   'session.searchLoadEarlierButton',
   'session.attachmentToggleButton',
-  // 会话页附件入口重构为 Context 面板;chip / 移除按钮走 ComposerAttachmentTray 的
-  // 模板 testID(模板字面量锚点见 newSession 段),这里锚面板与收起态徽标等页面级 testID。
   'session.contextSheet',
   'session.contextSheetCommitMedia',
   'session.contextSheetGoalRow',

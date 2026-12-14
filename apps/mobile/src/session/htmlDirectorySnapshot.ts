@@ -1,8 +1,6 @@
-/** Bounded, complete directory snapshot. No native or React dependency. */
 export const HTML_SNAPSHOT_MAX_ENTRIES = 2000;
 export const HTML_SNAPSHOT_MAX_BYTES = 100 * 1024 * 1024;
 
-/** RN's AbortController polyfill does not implement AbortSignal.throwIfAborted. */
 export function assertHtmlSnapshotActive(signal: AbortSignal): void {
   if (signal.aborted) throw new Error('PREVIEW_CANCELLED');
 }
@@ -51,7 +49,6 @@ export async function collectHtmlSnapshot(
         || !['file', 'directory'].includes(item.type)) throw new Error('PREVIEW_LIST_FAILED');
       seen.add(expected);
       if (seen.size > HTML_SNAPSHOT_MAX_ENTRIES) throw new Error('PREVIEW_TOO_LARGE');
-      // Publishing policy, independent of the generic file browsing interface.
       if (item.name.startsWith('.')) continue;
       if (item.type === 'directory') pending.push(expected);
       else {
@@ -65,7 +62,6 @@ export async function collectHtmlSnapshot(
   return files;
 }
 
-/** Only guarded HTML documents can become the top-level WebView document. */
 export function snapshotDocumentPaths(files: HtmlSnapshotEntry[]): string[] {
   return files.filter((f) => /\.html?$/i.test(f.relPath)).flatMap((f) => {
     const path = '/' + f.relPath.split('/').map(encodeURIComponent).join('/');

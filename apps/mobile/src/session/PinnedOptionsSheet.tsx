@@ -15,7 +15,6 @@ export interface PinnedOptionsSheetProps {
   onClose(): void;
 }
 
-/** Options sheet for pinned section display and sorting preferences. */
 export function PinnedOptionsSheet({
   visible,
   pinnedView,

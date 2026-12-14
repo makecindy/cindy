@@ -1,16 +1,3 @@
-/**
- * 存量接入：旧版导入的任务（id 以 codex- / claude- 开头）自动接入新导入器，用户什么都不用做。
- *
- * 对每个旧任务做一次：
- *  - 补写来源记录（之后「是不是导入的、来自哪个工具」都查来源记录，不再看 id 前缀）；
- *  - Codex：把原生历史放进 Cindy 的 codex-home（解压 .zst、带上分页祖先），修复
- *    「导入后接不上」；Cindy 里已有自己的副本（之前续做过）时保留它，不用外部原文覆盖；
- *  - 还没在 Cindy 里续做过的：补齐之前没导入的内容（例如 Codex 的工具调用），沿用旧的行键，
- *    不产生重复；Claude Code 同时建立带新编号的 Cindy 副本，从此与原工具分开；
- *  - 已经在 Cindy 里续做过的 Claude Code 任务保持原样，不改动正在使用的原生会话。
- * 补齐只做这一次，之后同样按「只导入、不同步」处理。
- */
-
 import { recordPrRefsForImportedMessages } from '../git-context/prRefsStore.js';
 import { getCurrentDbClientUserId, getDbClient } from '../localDb/client/current.js';
 import { createLogger } from '../logger.js';
@@ -101,7 +88,6 @@ async function legacyRows(onlyId?: string): Promise<LegacyRow[]> {
   `, onlyId ? [onlyId] : []);
 }
 
-/** 打开某个旧导入任务前先接入它（与旧版「打开时导入」同等的等待），其余旧任务在后台处理。 */
 export async function adoptLegacySessionBeforeOpen(sessionId: string): Promise<void> {
   const user = getCurrentDbClientUserId();
   if (!user || !isLegacyImportedSessionId(sessionId)) return;
@@ -115,7 +101,6 @@ export async function adoptLegacySessionBeforeOpen(sessionId: string): Promise<v
   void ensureLegacyImportsAdopted();
 }
 
-/** 一次性接入全部旧导入任务（按账号；完成后写标记，下次启动不再扫）。 */
 export async function ensureLegacyImportsAdopted(): Promise<void> {
   const user = getCurrentDbClientUserId();
   if (!user || sweepUser === user) return;

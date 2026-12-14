@@ -1,19 +1,5 @@
-/**
- * `extract` — structured DOM extraction, compiled to a single injected JS
- * function shared by the isolated DOM reader and the legacy `act:evaluate`
- * fallback. Pulling just the fields you need is far cheaper than a
- * full-page snapshot + letting the model hunt for them in thousands of nodes.
- *
- * `buildExtractFnSource()` is a PURE function (spec → JS source string) so it is
- * unit-testable without a browser. All selectors/attrs are injected via
- * `JSON.stringify` (never string-concatenated) to avoid breaking out of the
- * generated source.
- */
-
 import { z } from "zod";
 
-/** Reusable zod schema for an extract spec — shared by the `browser` tool input
- *  and recipe `extract` steps so the two never drift. */
 export const ExtractSpecSchema = z.object({
   from: z.string().optional(),
   multiple: z.boolean().optional(),
@@ -31,26 +17,18 @@ export const ExtractSpecSchema = z.object({
   limit: z.number().int().positive().optional(),
 });
 
-/** A field is either a CSS selector shorthand (→ trimmed textContent) or a spec. */
 export type ExtractFieldSpec =
   | string
   | {
-      /** CSS selector relative to the record container; omit = the container itself. */
       selector?: string;
-      /** Attribute name (implies type 'attr' unless `type` says otherwise). */
       attr?: string;
-      /** How to read the resolved element. Default 'text'. */
       type?: "text" | "html" | "attr" | "href";
     };
 
 export interface ExtractSpec {
-  /** Container selector. With `multiple`, one record per match; else a single record. Omit = whole document. */
   from?: string;
-  /** querySelectorAll over `from` → one record each. */
   multiple?: boolean;
-  /** Field name → how to extract it. */
   fields: Record<string, ExtractFieldSpec>;
-  /** Cap the number of records (only meaningful with `multiple`). */
   limit?: number;
 }
 
@@ -60,18 +38,12 @@ interface NormalizedField {
   type: "text" | "html" | "attr" | "href";
 }
 
-/**
- * Agent-facing teaching hint embedded in the extract result when a selector is
- * invalid — mirrors the upstream "teach via error" idiom (SELECTOR_UNSUPPORTED_MESSAGE):
- * the error itself shows the correct usage so the model self-corrects.
- */
 export const EXTRACT_FIELD_HINT =
   "fields 的简写 string 是**纯 CSS 选择器**(取该元素 textContent);" +
   '要取属性用对象形式 {selector:"h3 a", attr:"title"};取链接用 {selector:"a", type:"href"}。' +
   '不要把属性名拼进选择器(如 "h3 a@title" 非法),也不要写自然语言。' +
   "不确定真实结构时,先用 snapshot(可带 selector 收窄)看 DOM,再据此写 extract 的选择器。";
 
-/** All selector strings referenced by a spec (`from` + each field's selector). */
 export function collectSelectors(spec: ExtractSpec): string[] {
   const out: string[] = [];
   if (spec.from) out.push(spec.from);
@@ -82,7 +54,6 @@ export function collectSelectors(spec: ExtractSpec): string[] {
   return out;
 }
 
-/** Expand field shorthands to a uniform `{selector, attr, type}` shape. */
 function normalizeFields(
   fields: Record<string, ExtractFieldSpec>,
 ): Record<string, NormalizedField> {
@@ -101,7 +72,6 @@ function normalizeFields(
   return out;
 }
 
-/** JSON quoting plus script-delimiter/line-separator escaping for JS source. */
 function javascriptLiteral(value: unknown): string {
   return JSON.stringify(value).replace(
     /[<>\u2028\u2029]/g,
@@ -115,11 +85,6 @@ function javascriptLiteral(value: unknown): string {
   );
 }
 
-/**
- * Compile an extract spec into a zero-arg JS function source string suitable for
- * `act:evaluate`. The function runs in page context and returns
- * `{ ok: true, count, records }`.
- */
 export function buildExtractFnSource(spec: ExtractSpec): string {
   const normalized = {
     from: spec.from,
@@ -127,13 +92,8 @@ export function buildExtractFnSource(spec: ExtractSpec): string {
     limit: spec.limit,
     fields: normalizeFields(spec.fields),
   };
-  // The whole spec + hint are embedded as JSON literals — selectors/attrs are
-  // data, not code, so there is no injection surface.
   const specLiteral = javascriptLiteral(normalized);
   const hintLiteral = javascriptLiteral(EXTRACT_FIELD_HINT);
-  // querySelector is guarded: an invalid selector (e.g. natural language, or the
-  // "h3 a@title" attr-in-selector mistake) is collected into `bad` and reported
-  // as ok:false + hint, instead of throwing and killing the whole extract.
   return `() => {
   const SPEC = ${specLiteral};
   const HINT = ${hintLiteral};
@@ -167,41 +127,25 @@ export function buildExtractFnSource(spec: ExtractSpec): string {
 }`;
 }
 
-/** What a page shows as text, and how far along the document is. */
 export const PageTextSpecSchema = z.object({
-  /** CSS selector of the part to read; omit = the whole page. */
   selector: z.string().optional(),
-  /** Character offset into the text, for continuing a read that was cut. */
   offset: z.number().int().nonnegative().optional(),
-  /** Characters of text to return; 0 returns none (state and length only). */
   maxChars: z.number().int().nonnegative().max(100_000).optional(),
 });
 export type PageTextSpec = z.infer<typeof PageTextSpecSchema>;
 
 export interface PageText {
   ok: boolean;
-  /** Set when `selector` is not valid CSS. */
   error?: string;
   url: string;
   title: string;
   readyState: string;
-  /** False when `selector` matched nothing. */
   found: boolean;
-  /** Length of the whole text, not of the returned part. */
   length: number;
-  /**
-   * Set by a backend that could only fetch a prefix of the text and cannot continue past it (My browser on a
-   * page that refuses scripts): `length` is then the length of that prefix, not of the page.
-   */
   capped?: boolean;
   text: string;
 }
 
-/**
- * Compile a text read into a zero-arg JS function source string. It returns the rendered text
- * (`innerText`: what a person sees, without scripts, styles or hidden parts), with runs of blank
- * lines collapsed. The spec is embedded as a JSON literal, so it is data and never code.
- */
 export function buildPageTextFnSource(spec: PageTextSpec): string {
   const specLiteral = javascriptLiteral({
     selector: spec.selector ?? null,
@@ -222,7 +166,6 @@ export function buildPageTextFnSource(spec: PageTextSpec): string {
 }`;
 }
 
-/** Fixed internal reads, not an assertion that arbitrary JavaScript is safe. */
 export const BrowserDomReadSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("extract"), extract: ExtractSpecSchema }).strict(),
   z.object({ kind: z.literal("login-wall") }).strict(),

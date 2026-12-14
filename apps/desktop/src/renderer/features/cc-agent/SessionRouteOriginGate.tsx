@@ -6,7 +6,6 @@ import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts
 import { confirmSessionOrigin } from '@/features/device-link/confirmSessionOrigin';
 import { SessionEntryError, sessionEntryFailure } from './SessionEntryError';
 
-/** Restore a route's host before any nested metadata read or composer mounts. */
 export function SessionRouteOriginGate({ sessionId, ownsWindowRoute, children }: {
   sessionId?: string;
   ownsWindowRoute: boolean;
@@ -14,11 +13,8 @@ export function SessionRouteOriginGate({ sessionId, ownsWindowRoute, children }:
 }) {
   const { sessionId: routeSessionId } = useParams<{ sessionId: string }>();
   const { search } = useLocation();
-  // An embedded task must never inherit the host of the surrounding route.
   const deviceId = ownsWindowRoute && sessionId === routeSessionId
     ? new URLSearchParams(search).get('device') : null;
-  // Transport is still keyed by session id. If that id has a remote origin,
-  // refuse to mount a local editor rather than send its reads or writes there.
   const localConflict = useSyncExternalStore(remoteProjectsStore.subscribe,
     () => deviceId === 'local' && !!getStickySessionDeviceId(sessionId));
   const key = deviceId && deviceId !== 'local' && sessionId ? JSON.stringify([sessionId, deviceId]) : null;

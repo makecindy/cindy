@@ -25,7 +25,6 @@ let helperBinaryPromise: Promise<string> | null = null;
 
 type NativeProcess = ChildProcessByStdio<Writable, Readable, Readable>;
 
-/** State that affects the native coach without moving permission logic into Swift. */
 export interface ComputerPermissionGuideNativeState {
   accessibilityGranted: boolean;
   screenRecordingGranted: boolean;
@@ -33,12 +32,10 @@ export interface ComputerPermissionGuideNativeState {
   draggedScreenRecording: boolean;
   switchTargetX?: number;
   switchTargetY?: number;
-  /** CuaDriver's coordinate-space size, used to normalize Retina bounds. */
   switchWindowWidth?: number;
   switchWindowHeight?: number;
 }
 
-/** Events emitted by the AppKit panel and its native dragging session. */
 export interface MacComputerPermissionGuideNativeHostOptions {
   onCloseRequested: () => void;
   onCompleted: () => void;
@@ -65,13 +62,6 @@ interface NativePayload {
   panelY?: unknown;
 }
 
-/**
- * Owns the one-shot AppKit helper used by the macOS permission flow.
- *
- * Electron retains permission state and cancellation. The helper exclusively
- * owns the non-activating NSPanel and NSDraggingSession, so clicking the coach
- * never makes the Electron application frontmost.
- */
 export class MacComputerPermissionGuideNativeHost {
   private child: NativeProcess | null = null;
   private stdoutBuffer = '';
@@ -118,7 +108,6 @@ export class MacComputerPermissionGuideNativeHost {
     try {
       child.stdin.write(`${JSON.stringify({ type: 'dismiss' })}\n`);
     } catch {
-      // The helper may have already closed itself.
     }
     this.clearCloseTimer();
     this.closeTimer = setTimeout(() => {
@@ -310,7 +299,6 @@ function isPermission(value: unknown): value is 'accessibility' | 'screenRecordi
 function resolveMacComputerPermissionGuideHelperBinary(): Promise<string> {
   if (helperBinaryPromise) return helperBinaryPromise;
   helperBinaryPromise = buildMacComputerPermissionGuideHelperBinary().finally(() => {
-    // 编译完成后释放 memo，避免缓存过期路径阻塞后续源码变更后的重试。
     helperBinaryPromise = null;
   });
   return helperBinaryPromise;
@@ -345,12 +333,6 @@ async function buildMacComputerPermissionGuideHelperBinary(): Promise<string> {
   return binary;
 }
 
-/**
- * Starts preparing the dev helper without making startup depend on compilation.
- *
- * The packaged helper is already present in resources, so prewarming it is
- * intentionally limited to the dev macOS path.
- */
 export function prewarmMacComputerPermissionGuideHelper(): void {
   if (process.platform !== 'darwin' || app.isPackaged) return;
   void resolveMacComputerPermissionGuideHelperBinary().catch((error) => {

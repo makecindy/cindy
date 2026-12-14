@@ -1,12 +1,3 @@
-/**
- * 测试价值
- * - 生产入口：currentRelayFrameAuth 返回的 verify；设备重加入换密钥后有界刷新证书，恢复接收后续帧。
- * - Bug/规则依据：已知设备 bad-signature 曾不触发刷新，非所有者电脑会丢消息十分钟。
- * - 缺口/最小输入：先缓存旧公钥，同一设备以新私钥签一帧；伪造流量不能绕过验签或连续拉证书。
- * - tier：unit；真实 Ed25519/生产认证模块，只有 fetch 与时钟为桩，无真实等待。
- *   与运行时测试的认证模块 mock 不兼容，单独加载一次。
- * - 单文件实测：1.04 秒（1 例，测试体 9ms，Windows）。
- */
 import { afterEach, expect, it, vi } from 'vitest';
 import { createRelaySigningKey, issueRelayDeviceCert, RELAY_AUTH_CHANNEL, RelayFrameAuthenticator, type Envelope } from '@cindy/device-link';
 import { nodeRelayAuthCrypto as crypto } from '@cindy/device-link/node-relay-crypto';

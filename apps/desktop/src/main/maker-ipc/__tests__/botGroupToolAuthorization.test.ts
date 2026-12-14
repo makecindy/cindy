@@ -40,7 +40,7 @@ describe('live group tool authority', () => {
     live = false; expect(authority.assertCurrent).toThrow();
     live = true; revoked = true;
     await expect(authority.refresh()).rejects.toThrow();
-    revoked = false; // Failed validation cannot revive the old execution.
+    revoked = false;
     await expect(authorizeGroupTool('lane', 'bot', 'owner-action')).rejects.toThrow();
   });
   it('cannot refresh an old operation using a replacement execution for the same lane', async () => {
@@ -50,6 +50,19 @@ describe('live group tool authority', () => {
     releases.push(registerGroupToolAuthority('lane', { ...grant }));
     await expect(old.refresh()).rejects.toThrow();
     await expect(authorizeGroupTool('lane', 'bot', 'owner-action')).resolves.toBeDefined();
+  });
+  it('refreshes the selected execution when another client starts in the same lane', async () => {
+    const grant = { botId: 'bot', mode: 'owner' as const, isCurrent: () => true };
+    const validateFirst = vi.fn(async () => {});
+    const validateSecond = vi.fn(async () => {});
+    releases.push(registerGroupToolAuthority('lane', { ...grant, validate: validateFirst }, 'first'));
+    const first = await authorizeGroupTool('lane', 'bot', 'owner-action');
+    releases.push(registerGroupToolAuthority('lane', { ...grant, validate: validateSecond }, 'second'));
+    validateFirst.mockRejectedValueOnce(new GroupToolAuthorizationError());
+    await expect(first.refresh()).rejects.toMatchObject({ code: 'GROUP_AUTHORIZATION_REQUIRED' });
+    expect(validateFirst).toHaveBeenCalledTimes(2);
+    expect(validateSecond).not.toHaveBeenCalled();
+    await expect(authorizeGroupTool('lane', 'bot', 'owner-action', 'second')).resolves.toBeDefined();
   });
   it('denies transient failures but retries validation on the same live execution', async () => {
     const validate = vi.fn().mockRejectedValueOnce(new Error('network timeout')).mockResolvedValue(undefined);
@@ -67,8 +80,6 @@ describe('live group tool authority', () => {
   });
 });
 
-// Unit: #8443 review distinguishes intentional permission tiers from revoked or
-// unavailable authorization. Only failed live validation may notify the group.
 it.each(['chat', 'tools', 'revoked', 'transport', 'stale', 'report-fails'])('keeps the original %s denial and reports only validation failures', async condition => {
   const onDenied = vi.fn(async (_error: GroupToolAuthorizationError) => { if (condition === 'report-fails') throw new Error('report unavailable'); });
   releases.push(registerGroupToolAuthority('notice-lane', {

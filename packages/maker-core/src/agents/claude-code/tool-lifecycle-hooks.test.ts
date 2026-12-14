@@ -2,10 +2,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { claudeToolLifecycleHooks } from './tool-lifecycle-hooks.js';
 import type { ToolLifecycleControl, ToolLifecycleVerdict } from '../shared/tool-lifecycle.js';
 
-// Native callback boundary, unit: plugins cannot emit permissionDecision=allow;
-// input/result changes and cancellation must follow the SDK hook contract.
-// Existing native-auto hooks tests cover Cindy policy, not optional plugin callbacks.
-// Minimal inputs: PreToolUse and PostToolUse with an injected host verdict.
 describe('Claude plugin tool hooks', () => {
   const input = { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 'call', tool_input: { command: 'original' } };
   function fixture(verdict: ToolLifecycleVerdict = {}) {

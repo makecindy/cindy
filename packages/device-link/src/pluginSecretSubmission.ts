@@ -1,7 +1,5 @@
-/** Dedicated trusted Desktop input only; never add this channel to the remote allowlist. */
 export const PLUGIN_SECRET_LOCAL_CHANNEL = "plugin-oauth:submit-secret";
 export const PLUGIN_SECRET_MAX_CHARS = 4096;
-/** What the user saw before typing. Main compares it with the authenticated Host offer. */
 export interface PluginSecretPresentation {
   ghostName: string;
   title: string;
@@ -92,7 +90,6 @@ export function parsePluginSecretValue(raw: unknown): PluginSecretValue {
   };
 }
 
-/** Validate local input before a transaction exists, without inventing a bridge state. */
 export function parsePluginSecretInput(value: unknown): string {
   if (
     typeof value !== "string" ||

@@ -127,7 +127,6 @@ describe('checkImRouteAuth', () => {
       }),
     ];
 
-    // 自定义供应商的 host 注入鉴权不应回落到 codex/ 的 XD 网关 key gate。
     await expect(
       checkImRouteAuth(
         row({ agentKind: 'codex', model: 'codex/foo', providerId: 'custom-litellm' }),
@@ -208,7 +207,6 @@ describe('checkImRouteAuth', () => {
       }),
     ];
 
-    // deps 缺省无 XD key、agent OAuth 未登录——oauth-token 由 host 注入 token，不应落 fallback 被阻断。
     await expect(
       checkImRouteAuth(row({ providerId: 'acme', model: 'acme-1' }), providerSnapshot, deps()),
     ).resolves.toEqual({
@@ -293,8 +291,6 @@ describe('checkImRouteAuth', () => {
     await expect(hasAuthForImRoute(row(), providerSnapshot, authDeps)).resolves.toBe(true);
   });
 
-  // 回归：IM 插件引擎(acp)任务自有凭据由插件负责，authCheck 只需校验合法 acp-plugin: providerId，
-  // 不应走内置供应商列表导致「API Key 缺失」。最小失败输入与 tier：unit，agentKind='acp'。
   it('passes valid plugin engine (acp) routes locally and remotely, and rejects missing engine identity', async () => {
     const validLocal = row({
       agentKind: 'acp',
@@ -313,9 +309,6 @@ describe('checkImRouteAuth', () => {
   });
 });
 
-// 2026-11-25: IM channels drive plugin-engine tasks too. Their engine signs in with its own CLI, so the
-// route check must not read Cindy provider credentials (which would report a missing key and block the
-// turn). Minimal input: agentKind 'acp' with no providers and no gateway key.
 describe('plugin-engine routes', () => {
   it('passes without consulting Cindy providers or agent logins', async () => {
     const d = deps({
@@ -334,9 +327,6 @@ describe('plugin-engine routes', () => {
 });
 
 describe('resolveEffectiveProvider', () => {
-  // issue #882 第 3 点(2026-07 review):同一 model id 在不同来源上 mode 不一致时,
-  // 鉴权解析不能只看"这个来源提供这个 id",还要看这个来源上这个 id 是不是聊天模型
-  // ——否则会去校验一个非聊天来源的凭证,校验"通过"也不代表这个任务真能发聊天请求。
   it('rejects an explicit providerId whose copy of the model is non-chat, even though the id exists there', () => {
     const nonChat = provider({
       id: 'xd',

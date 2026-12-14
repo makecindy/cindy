@@ -1,5 +1,3 @@
-/** 群消息池的入库护栏、容量观测与持久游标惰性清理。官方/个人 bot 共用。 */
-
 import { createHash } from 'node:crypto';
 
 import { and, eq, lt, notExists } from 'drizzle-orm';
@@ -110,8 +108,6 @@ export async function sweepExpiredGroupWindowCursors(now = Date.now()): Promise<
     .where(
       and(
         lt(hookGroupContextCursors.updatedAt, now - GROUP_CONTEXT_CURSOR_RETENTION_MS),
-        // cursor_key 是各车道的稳定 opaque scope，不能可靠反解 chat/thread。
-        // 只在整个 provider 已无消息时清理，避免永久历史或官方保留窗口重启后重放。
         notExists(
           db
             .select({ id: hookGroupMessages.id })

@@ -1,10 +1,4 @@
 // @vitest-environment jsdom
-/**
- * Issue #13109 — Desktop local async AskUserQuestion image attachment flows.
- * Entry: real AskUserQuestionPrompt and AskUserQuestionBubble components; tier: unit.
- * Covers pure-image paste, single-select draft (option + note + drop/pick + remove),
- * non-image rejection, sync/form/remote gating, and answered-card display without "Skipped".
- */
 
 import { createElement } from 'react';
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
@@ -121,7 +115,6 @@ describe('AskUserQuestionPrompt local async image attachments', () => {
       questions: [{ question: 'Which option?', options: [{ label: 'Plan A' }, { label: 'Plan B' }] }],
     });
 
-    // Drop first image onto the card to enter supplement/draft mode automatically.
     const firstFile = makeImageFile('first.png', 'C:\\shots\\first.png');
     const cardRoot = view.getByTestId('ask-user-add-image').closest('div.relative')!;
     fireEvent.drop(cardRoot, {
@@ -131,7 +124,6 @@ describe('AskUserQuestionPrompt local async image attachments', () => {
       expect(view.getByAltText('first.png')).not.toBeNull();
     });
 
-    // Pick second image through the hidden file input.
     const secondFile = makeImageFile('second.png', 'C:\\shots\\second.png');
     fireEvent.change(view.getByTestId('ask-user-image-input'), {
       target: { files: [secondFile] },
@@ -140,16 +132,13 @@ describe('AskUserQuestionPrompt local async image attachments', () => {
       expect(view.getByAltText('second.png')).not.toBeNull();
     });
 
-    // Remove the first image before submitting.
     fireEvent.click(view.getByRole('button', { name: 'Remove first.png' }));
     expect(view.queryByAltText('first.png')).toBeNull();
     expect(view.getByAltText('second.png')).not.toBeNull();
 
-    // Selecting a single-select option in draft mode highlights it without immediate submit.
     fireEvent.click(view.getByText('Plan B'));
     expect(onAnswer).not.toHaveBeenCalled();
 
-    // Add a note and send everything together.
     fireEvent.change(view.getByPlaceholderText('Type your answer…'), {
       target: { value: 'Button alignment is off' },
     });
@@ -252,7 +241,7 @@ describe('AskUserQuestionBubble answer image rendering', () => {
       content: 'Which option?',
       isStreaming: false,
       askUserStatus: 'answered',
-      askUserQuestions: [{ question: 'Which option?' }],
+      askUserQuestions: [{ question: 'Which option?', options: [{ label: 'Plan B' }] }],
       askUserAnswers: { 'Which option?': JSON.stringify(['Plan B', 'Keep header compact']) },
       askUserImages: [{ url: BLOB_URL_2, mimeType: 'image/png', originalName: 'marked.png' }],
     };

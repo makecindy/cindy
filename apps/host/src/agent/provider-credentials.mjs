@@ -2,7 +2,6 @@ import { storedCustomProviderId } from '@cindy/model-providers';
 import { customProviderSecretStorageKey } from '../../../desktop/src/shared/providerSecrets.ts';
 import { dataOwnerStorageKey } from '../../../desktop/src/main/dataOwnerPath.ts';
 
-/** Runtime-specific credentials never fall back to another provider or the gateway. */
 export function createProviderRouteResolver({ catalog, store, ownerId }) {
   const owner = dataOwnerStorageKey(ownerId);
   return async (providerId, agent) => {

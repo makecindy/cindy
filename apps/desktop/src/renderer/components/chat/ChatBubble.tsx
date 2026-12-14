@@ -3,12 +3,10 @@ import { cn } from '@/lib/utils';
 import { CHAT_BODY_CLASS } from './chatChrome';
 import './ChatBubble.css';
 
-/** Shared by group messages and the private task runtime, including their thread replies. */
-export const CHAT_BUBBLE_COLUMN_CLASS = 'chat-bubble-column max-w-[min(720px,calc(100%-var(--chat-bubble-gutter,120px)))]';
+export const CHAT_BUBBLE_COLUMN_CLASS = 'chat-bubble-column max-w-[calc(100%-var(--chat-bubble-gutter,max(14%,120px)))]';
 
 export function ChatBubble({ speaker = 'assistant', bare = false, className, ...props }: ComponentProps<'div'> & {
   speaker?: 'assistant' | 'user';
-  /** Ordinary task replies and an empty stream have no bubble surface. */
   bare?: boolean;
 }) {
   return <div {...props} className={cn(

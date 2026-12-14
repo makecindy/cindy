@@ -1,11 +1,5 @@
-// Local PCM16 sound evidence shared by every voice host. Neither check is a
-// speech classifier: both keep plausible sound rather than risk quiet words,
-// while adapting to steady ambient noise and gating brief start-cue echoes.
-
-// Conservative silence check for "the whole recording was silent" decisions.
-// PCM16 RMS 32 is about -60 dBFS; a short peak also keeps a very brief sound.
 export function hasPcmSound(pcm: ArrayBuffer): boolean {
-  if (pcm.byteLength % 2 !== 0) return true; // Unknown data must not be discarded.
+  if (pcm.byteLength % 2 !== 0) return true;
   const samples = new Int16Array(pcm);
   let energy = 0;
   for (const sample of samples) {
@@ -31,18 +25,6 @@ function measurePcm16Stats(pcm: ArrayBuffer): { rms: number; peak: number; sampl
   return { rms: Math.sqrt(sumSquares / sampleCount), peak, sampleCount };
 }
 
-/**
- * Stateful recording-level sound detector for "was the whole recording silent?"
- * decisions across renderer capture and mobile hosts.
- *
- * - In quiet rooms, preserves the conservative `-60 dBFS` sensitivity of
- *   `hasPcmSound` so quiet single words are never dropped.
- * - In steady ambient noise (fan / AC / cafe hum), calibrates an online noise
- *   floor so pure room noise does not false-trigger "speech detected but no
- *   transcript" errors.
- * - During `startCueEchoWindow`, ignores brief (< 300 ms) speaker-to-mic start
- *   cue echoes while immediately confirming continuous speech (>= 300 ms).
- */
 export class RecordingSoundDetector {
   static readonly defaults = {
     quietRmsFloor: 32,
@@ -76,7 +58,6 @@ export class RecordingSoundDetector {
     if (this.confirmed) return true;
     const stats = measurePcm16Stats(pcm);
     if (!stats) {
-      // Malformed PCM must never be discarded as silence.
       this.confirmed = true;
       return true;
     }
@@ -87,8 +68,6 @@ export class RecordingSoundDetector {
     const durationMs = options.durationMs ?? (stats.sampleCount * 1000) / Math.max(1, sampleRate);
     const inCueWindow = options.startCueEchoWindow === true;
 
-    // Update online noise floor only outside the start-cue echo window so a loud
-    // beep never inflates the ambient baseline.
     let stationaryWindowConfirmed = false;
     if (!inCueWindow) {
       stationaryWindowConfirmed = this.updateNoiseFloor(stats.rms);
@@ -105,10 +84,6 @@ export class RecordingSoundDetector {
 
     let chunkAboveFloor: boolean;
     if (isElevatedNoise) {
-      // Broadband Gaussian room noise (AC/fan/cafe) naturally produces 3.6σ–4.8σ
-      // single-sample peaks in 40 ms chunks while chunk RMS remains flat near
-      // 1.0× floor. Require either a clear RMS rise or a strong peak (>= 6× floor)
-      // backed by modest RMS elevation or two consecutive chunks.
       const rmsAbove = stats.rms >= rmsThreshold;
       const peakAbove = stats.peak >= peakThreshold;
       this.elevatedPeakStreak = peakAbove ? this.elevatedPeakStreak + 1 : 0;
@@ -134,7 +109,6 @@ export class RecordingSoundDetector {
 
     this.cueWindowActiveMs = 0;
 
-    // Very quiet room (confirmed floor < 24): immediately confirm on any speech-like sound.
     if (this.hasNoiseFloor && !isElevatedNoise) {
       if (chunkAboveFloor) {
         this.confirmed = true;
@@ -147,15 +121,7 @@ export class RecordingSoundDetector {
       return this.confirmed;
     }
 
-    // Elevated background (e.g. steady cafe/AC at RMS 80-350): wait until a
-    // chunk rises meaningfully above the estimated floor, OR exceeds the max
-    // ambient noise ceiling (RMS > maxNoiseFloorRms).
     if (stats.rms > d.maxNoiseFloorRms || chunkAboveFloor) {
-      // Guard chunks <= maxNoiseFloorRms before stationarity is established:
-      // steady broadband noise from t=0 has not yet established a floor, and
-      // RMS 250–450 Gaussian noise naturally produces 4σ peaks > 1200 in its
-      // opening frames. Hold moderate chunks until either a louder jump occurs
-      // or a quieter floor later reveals it really was speech.
       const initialPeakLimit = Math.max(
         d.initialHoldPeakFloor,
         stats.rms * d.initialHoldPeakMultiplier,
@@ -170,8 +136,6 @@ export class RecordingSoundDetector {
       return true;
     }
 
-    // If an earlier moderate chunk was held and ambient RMS later dropped much
-    // lower, that earlier chunk really was quiet speech.
     if (this.pendingFirstChunk) {
       const pendingTriggered = isElevatedNoise
         ? this.pendingFirstRms >= rmsThreshold
@@ -192,8 +156,6 @@ export class RecordingSoundDetector {
 
   get hasSound(): boolean {
     if (this.confirmed) return true;
-    // Short recording (or non-stationary opening burst) where a moderate sound
-    // arrived before the noise-floor estimator confirmed a stationary ambient floor.
     if (
       this.pendingFirstChunk
       && (!this.hasNoiseFloor || this.recentChunkRms.length < RecordingSoundDetector.defaults.stationaryWindowChunks)
@@ -269,24 +231,12 @@ export class RecordingSoundDetector {
     }
 
     if (chunkRms < this.noiseFloorRms) {
-      // Fast downward tracking when room gets quieter.
       this.noiseFloorRms = this.noiseFloorRms * 0.7 + chunkRms * 0.3;
     }
     return stationaryFullWindow;
   }
 }
 
-/**
- * Adaptive voiced-activity detector used by VoiceInputController for:
- * - speechActivitySeen (empty_transcript vs no_speech)
- * - pause-refinement / session-rotation quiet pause timing
- * - ASR stall watchdog voiced-audio accounting
- *
- * Adapts to steady ambient noise (raising the threshold above steady cafe/fan
- * hum so pause refinement and stall detection still work), lowers gently in
- * confirmed quiet rooms for soft speakers, and gates brief (< 300 ms) start-cue
- * echoes without ever dropping audio forwarded to ASR.
- */
 export class AdaptiveVoicedDetector {
   static readonly defaults = {
     initialThresholdRms: 300,
@@ -404,8 +354,6 @@ export class AdaptiveVoicedDetector {
       return;
     }
 
-    // Only adapt upward when a full window is genuinely stationary (e.g. ambient
-    // fan turns on or room noise level shifts), never during speech bursts.
     if (this.recentChunkRms.length >= d.stationaryWindowChunks) {
       let min = Infinity;
       let max = 0;
@@ -425,12 +373,6 @@ export class AdaptiveVoicedDetector {
   }
 }
 
-/** Local evidence for stop-time ASR finalization, not a speech classifier.
- * Measure 1 ms RMS buckets across packet boundaries. A 20 ms window must
- * contain 16 ms of quiet sound or 6 ms of stronger sound. Isolated impulses
- * cannot pass just by being loud. Adapts its floor to steady ambient room noise
- * while keeping full quiet-room sensitivity. Every PCM sample still goes to the ASR.
- */
 export class StopSoundActivity {
   static readonly thresholds = {
     weakRms: 32,
@@ -455,7 +397,6 @@ export class StopSoundActivity {
   private candidateEndMs = 0;
   private readonly samplesPerMs: number;
 
-  // Online stationary noise-floor tracker (20 ms frame granularity).
   private frameMs = 0;
   private frameMeanSquareSum = 0;
   private readonly recentFrameRms: number[] = [];
@@ -467,7 +408,6 @@ export class StopSoundActivity {
     this.samplesPerMs = Math.max(1, Math.round(sampleRate / 1000));
   }
 
-  /** Little-endian PCM16 on the clock the ASR receives. */
   append(pcm: Uint8Array): void {
     const t = StopSoundActivity.thresholds;
     const view = new DataView(pcm.buffer, pcm.byteOffset, pcm.byteLength);
@@ -509,9 +449,6 @@ export class StopSoundActivity {
   get lastSoundEndMs(): number {
     const nowMs = (this.samples * 1000) / this.sampleRate;
     const weakRms = this.effectiveWeakRms();
-    // An unfinished burst (including a final partial bucket) is uncertain:
-    // protect it on immediate stop. After quiet audio fills the window, a
-    // burst that never met either duration threshold no longer blocks stop.
     if (this.energy >= weakRms * weakRms * Math.max(1, this.bucketSamples))
       return nowMs;
     if (
@@ -585,12 +522,8 @@ export class StopSoundActivity {
     const avg = Math.min(t.maxNoiseFloorRms, sum / this.recentFrameRms.length);
     if (this.noiseFloorRms === 0) {
       if (!this.sawQuietFrame) {
-        // Recording began directly inside steady ambient noise: calibrate quickly.
         this.noiseFloorRms = avg;
       } else {
-        // Recording already observed a quiet baseline; require sustained
-        // stationarity (~1.5 s) before raising the floor so continuous speech
-        // or synthetic tones never erase themselves.
         this.elevatedStationaryFrames += 1;
         if (this.elevatedStationaryFrames >= 75) {
           this.noiseFloorRms = avg;

@@ -11,11 +11,6 @@ import {
   sqlMayAffectSessionGet,
 } from '../sessionGetSingleFlight';
 
-// Value: local-db:sessions:get single-flight coalesces burst duplicate reads on the same task
-// while isolating accounts/epochs/caller scopes and refusing to join reads issued after a write.
-// Gap: new main-side single-flight coordinator for sessions:get.
-// Minimal input: concurrent callers with matching/differing keys and a mid-flight invalidation; tier: unit.
-
 afterEach(() => {
   resetSessionGetSingleFlightForTests();
 });
@@ -92,7 +87,6 @@ describe('runSessionGetSingleFlight', () => {
     const preWriteRun = vi.fn(() => oldGate);
     const preWriteRead = runSessionGetSingleFlight('s1', key, preWriteRun);
 
-    // A write occurs on s1 while preWriteRead is still in flight.
     invalidateSessionGetFlight('s1');
 
     const postWriteRun = vi.fn(async () => ({ title: 'updated' }));
@@ -146,11 +140,6 @@ describe('runSessionGetSingleFlight', () => {
     expect(recovering).toHaveBeenCalledTimes(1);
   });
 
-  // Value: central DB write boundary (drizzleProxy) invalidates in-flight sessions:get
-  // for any direct sessions/messages/tags/IM-binding write (such as context snapshot or
-  // pendingModelChoice updates) without disturbing pure SELECT reads.
-  // Gap: verifies the write-boundary barrier covers direct Drizzle session writers.
-  // Minimal input: drizzleProxy mock transport with concurrent in-flight sessions:get; tier: unit.
   it('invalidates in-flight sessions:get on direct Drizzle session writes but not on SELECTs', async () => {
     expect(sqlMayAffectSessionGet('update "sessions" set "context_tokens" = ? where "id" = ?')).toBe(true);
     expect(sqlMayAffectSessionGet('insert into "messages" ("id") values (?)')).toBe(true);
@@ -175,12 +164,10 @@ describe('runSessionGetSingleFlight', () => {
     const preWriteRun = vi.fn(() => oldGate);
     const preWriteRead = runSessionGetSingleFlight('s1', key, preWriteRun);
 
-    // Pure SELECT on sessions must not break in-flight coalescing.
     await db.select({ id: sessions.id }).from(sessions).where(eq(sessions.id, 's1'));
     const joined = runSessionGetSingleFlight('s1', key, vi.fn(async () => ({ contextTokens: 999 })));
     expect(joined).toBe(preWriteRead);
 
-    // Direct Drizzle write (e.g. context snapshot / pendingModelChoice) must fence the old flight.
     await db.update(sessions).set({ contextTokens: 1234 }).where(eq(sessions.id, 's1')).run();
     const freshRun = vi.fn(async () => ({ contextTokens: 1234 }));
     const postWriteRead = runSessionGetSingleFlight('s1', key, freshRun);

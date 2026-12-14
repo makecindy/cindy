@@ -3,8 +3,6 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { openSystemBrowser } from './browser-open.mjs';
 
-// The opener's real process result is the boundary under test; no system
-// browser, user account or reusable pairing URL is used here.
 for (const platform of ['darwin', 'win32', 'linux']) test(`browser opening waits for the ${platform} opener's exit`, async () => {
   const child = new EventEmitter(); child.unref = () => {};
   let done = false;

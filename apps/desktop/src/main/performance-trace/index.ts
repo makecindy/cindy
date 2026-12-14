@@ -32,7 +32,6 @@ let registered = false;
 export function initPerformanceTraceService(getMainWindow: () => BrowserWindow | null): void {
   if (registered) return;
   registered = true;
-  // Capture the owner's path at start; a later account switch must not redirect the save.
   const directories = new Map<string, string>();
   const directory = (id: string) => {
     const result = directories.get(id);

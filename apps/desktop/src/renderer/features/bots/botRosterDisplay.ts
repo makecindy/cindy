@@ -4,7 +4,6 @@ import { remoteBotKey, type RemoteBot } from './remoteBotRoster';
 import type { CompanionCloudSnapshot } from '../../../shared/companionCloud';
 import { deviceDisplayName } from '@/lib/deviceName';
 
-/** Keep unnamed and identically named hosts distinguishable without changing routing IDs. */
 export function botDeviceLabel(
   device: { deviceId: string; name: string },
   devices: readonly { deviceId: string; name: string }[],
@@ -16,12 +15,10 @@ function finiteTimestamp(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
 }
 
-/** Recency used for roster ordering. A new profile may lead until another Bot speaks. */
 export function botRosterActivityAt(bot: BotProfile): number {
   return Math.max(
     finiteTimestamp(bot.createdAt),
     finiteTimestamp(bot.lastMessageAt),
-    // 群聊 / IM 群里的发言不把这位伙伴在伙伴列表里顶到前面。
     ...withoutBotHiddenLanes(bot.sessions).map((session) => finiteTimestamp(session.updatedAt)),
   );
 }
@@ -97,13 +94,6 @@ export function partitionRemoteBotRoster<T extends Pick<RemoteBot, 'deviceId' | 
   return { visible, hidden };
 }
 
-/**
- * Drop stale local hide preferences only when we have positive evidence that
- * the companion moved home to this computer (or the stored key is malformed).
- * Absence from a remote roster snapshot is not proof of deletion (the home
- * computer may have temporarily hidden/archived it, or hit the 200-item limit);
- * display already converges via `partitionRemoteBotRoster`.
- */
 export function pruneHiddenRemoteBotKeys(
   hiddenKeys: readonly string[],
   input: {

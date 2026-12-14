@@ -256,7 +256,6 @@ describe("project management MCP", () => {
           ).ok,
         ).toBe(false);
         remoteHostId = undefined;
-        // Bot surface now includes project management.
         surface = "bot";
         expect(await call("list_projects", {})).toMatchObject({ ok: true });
         expect(

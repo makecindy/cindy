@@ -45,12 +45,6 @@ export interface PluginIdleUpgradeReadinessInput {
   statefulSystemIdleSeconds?: number;
 }
 
-/**
- * Plugins that hold ongoing local/external connections, live screens, event hooks,
- * or non-harness resident processes whose restart is visibly disruptive while the
- * user is actively at the computer. Pure execution-engine (harness) plugins are
- * excluded because idle engine sessions transparently reconnect on the next turn.
- */
 export function isStatefulPluginForIdleUpdate(
   manifest: Pick<
     GhostManifest,
@@ -69,10 +63,6 @@ export function isStatefulPluginForIdleUpdate(
   return manifest.launch === 'resident';
 }
 
-/**
- * Pure idle-time upgrade gate. Returns `null` when it is safe to apply a
- * background plugin upgrade now, or a concrete block reason to defer it.
- */
 export function getPluginIdleUpgradeBlockReason(
   input: PluginIdleUpgradeReadinessInput,
 ): PluginIdleUpgradeBlockReason | null {
@@ -87,8 +77,6 @@ export function getPluginIdleUpgradeBlockReason(
 
   if (input.pluginBusy) return 'plugin-busy';
   if (input.globalTasksBusy) return 'global-tasks-busy';
-  // Cold owner-ready startup runs right after resident plugins boot; only live in-flight
-  // work or an active account boundary should block it.
   if (input.trigger === 'owner-ready') {
     return null;
   }
@@ -118,8 +106,6 @@ export function getPluginIdleUpgradeBlockReason(
     return 'recent-resume';
   }
   if (input.statefulPlugin) {
-    // Explicit screen lock means the user stepped away: allow immediately before the
-    // OS enters sleep and suspends timers.
     if (input.idleState === 'locked') {
       return null;
     }
@@ -165,11 +151,6 @@ export interface PluginIdleUpgradeCoordinatorDeps<TEntry extends PluginIdleUpgra
   };
 }
 
-/**
- * Coordinates deferred background plugin upgrades until an idle window opens.
- * Keeps zero timers running while the pending queue is empty and never polls
- * the remote catalog on local idle ticks.
- */
 export class PluginIdleUpgradeCoordinator<TEntry extends PluginIdleUpgradeTarget> {
   private readonly pending = new Map<string, TEntry>();
   private readonly lastLoggedBlockReason = new Map<string, PluginIdleUpgradeBlockReason>();
@@ -225,8 +206,6 @@ export class PluginIdleUpgradeCoordinator<TEntry extends PluginIdleUpgradeTarget
       this.lastGlobalBusyAtMs = this.now();
       return true;
     }
-    // Re-sample synchronous probes after awaiting SQLite/async checks to close
-    // the event-loop race where a turn started while querying storage.
     return this.safeSyncGlobalBusy();
   }
 
@@ -322,10 +301,6 @@ export class PluginIdleUpgradeCoordinator<TEntry extends PluginIdleUpgradeTarget
     return this.evaluateWithGlobalBusy(target, trigger, globalTasksBusy);
   }
 
-  /**
-   * Synchronous gate for inside the install lock immediately before stopping
-   * the plugin runtime. Never awaits, preserving the zero-gap TOCTOU boundary.
-   */
   evaluateSyncForCommit(
     target: { runtimeId: string; statefulPlugin: boolean },
     trigger: PluginIdleUpgradeTrigger,

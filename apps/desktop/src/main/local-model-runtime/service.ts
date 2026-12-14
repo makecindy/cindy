@@ -361,7 +361,6 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
       status: 'paused',
       done: true,
       bytesPerSecond: undefined,
-      // The inner meter state must agree with the paused checkpoint, not the last live frame.
       ...(progress.download
         ? {
             download: {
@@ -480,8 +479,6 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
     const pulls = visiblePulls(await rememberedPaused());
     const pull = pulls[0] ?? null;
     const pausedPull = pulls.find((item) => item.phase === 'paused') ?? null;
-    // Preserve existing agent membership until per-model capabilities are probed.
-    // Version alone has no tools evidence and would remove then re-add coding models.
     const catalogDirty = await migrateManagedOllamaOnCatalogLoad(opts?.ownerStillActive).catch(
       () => false,
     );
@@ -891,7 +888,6 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
       capabilities = show.capabilities;
       requires = show.requires;
     } catch {
-      /* show is best-effort */
     }
     const curated = findCuratedOllamaModel(name, deps.getLocalCatalog?.());
     const model = isCuratedQwen38Tag(name)

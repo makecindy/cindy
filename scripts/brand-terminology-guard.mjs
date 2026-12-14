@@ -13,8 +13,6 @@ const FORBIDDEN_TERMS = [
   },
 ];
 
-// 产品与提示词严禁以不对等关系称谓表达人与 Cindy、伙伴或设备的关系。
-// 字符串拆开书写，避免 guard 把自己的规则定义误判成违规。
 const FORBIDDEN_RELATIONSHIP_TERMS = [
   { term: '主' + '人', replacement: '直呼姓名或中性称谓（用户 / 本人 / 所属成员 / 绑定用户 / 拥有者）' },
   { term: '主' + '仆', replacement: '平等协作关系表述' },
@@ -25,7 +23,6 @@ const FORBIDDEN_RELATIONSHIP_TERMS = [
   { term: '主' + '様', replacement: 'ユーザー / 名前呼び' },
 ];
 
-// 仅在显式声明「禁止上述称谓」的规则正本 / 术语表里允许引用禁用词本身。
 const RELATIONSHIP_RULE_DOCS = new Set([
   'AGENTS.md',
   'docs/product-rules/core-product-principles.md',
@@ -36,7 +33,6 @@ const RELATIONSHIP_RULE_DOCS = new Set([
 ]);
 
 function isAllowedRelationshipRuleCitation(file, line, index) {
-  // Published bundle records are immutable. Allow only this historical line, not the directory.
   if (
     index === 0 &&
     file === 'apps/desktop/resources/system-skills/_versions/2026-11-16-provider-sharing-shared-task-authority.md' &&
@@ -62,18 +58,15 @@ const LOCALE_FORBIDDEN_RELATIONSHIP_RES = [
     replacement: '사용자 / 소유자 / 이름 직접 호칭',
   },
   {
-    // 文言文「之主」：排除「之主题 / 之主机 / 之主力 / 之主线 / 之主差事 / 之主言谈」等偏正复合词
     re: new RegExp('之' + '主(?![题題机機力线線差言])'),
     label: '之' + '主',
     replacement: '所属成员 / 拥有者 / 发起人 / 君',
   },
 ];
 
-// 检查运行期提示词源码及随应用交付给模型的技能正文和参考资料。
 const RUNTIME_PROMPT_SOURCE_RE = /^(?:(?:apps|packages)\/[^/]+\/src|apps\/desktop\/resources\/(?:system-skills|bot-packages)|deploy\/linux-desktop\/runtime-skills)\/.+\.(?:ts|tsx|js|jsx|mjs|cjs|md)$/;
 const RUNTIME_PROMPT_EXCLUDED_RE = /(?:^|\/)(?:__tests__|vendor|i18n\/locales)\/|\.(?:test|spec)\.[^/]+$|documentPreviewAssets\.generated\.ts$/;
 const PACKAGED_PARTNER_MANIFEST_RE = /^apps\/desktop\/resources\/bot-packages\/[^/]+\/[^/]+\/manifest\.json$/;
-// Only the technical master-key and Git branch phrases are exempt, not later matches on the same line.
 const RUNTIME_PROMPT_OWNER_RE = /\b(?:your|my)\s+(?:owner\b|master\b(?!\s+(?:keys?|branch(?:es)?)\b))/i;
 const ENGLISH_RELATIONSHIP_RULE = {
   re: RUNTIME_PROMPT_OWNER_RE,
@@ -82,8 +75,6 @@ const ENGLISH_RELATIONSHIP_RULE = {
 const LOCALE_RELATIONSHIP_RULES = [...LOCALE_FORBIDDEN_RELATIONSHIP_RES, ENGLISH_RELATIONSHIP_RULE];
 const PARTNER_MANIFEST_RELATIONSHIP_RULES = [ENGLISH_RELATIONSHIP_RULE];
 
-// Agent 工具名会直接显示在工具调用卡片和模型上下文中，也属于产品身份。
-// 字符串拆开书写，避免 guard 把自己的规则定义误判成违规。
 const FORBIDDEN_AGENT_TOOL_IDENTIFIERS = [
   { term: 'lizi_' + 'xdt_helper', replacement: 'cindy_helper' },
   { term: 'xdt_' + 'maker', replacement: 'cindy' },
@@ -108,23 +99,8 @@ const ALLOWED_LEGACY_OCCURRENCES = new Set([
   ].join(':'),
 ]);
 
-// ---------------------------------------------------------------------------
-// Locale 品牌名占位符检查:
-// 品牌展示名已收敛到 @cindy/maker-shared/branding 的 BRAND_NAME,四语言 locale
-// 文案统一用 {{appName}} 占位。这里拒绝在 locale JSON 里重新硬编码品牌名——
-// 硬编码在开发期无感知,未来改名时必漏。运行时插值的端到端断言在
-// apps/desktop/src/renderer/__tests__/i18nBrandPlaceholder.test.ts。
-// ---------------------------------------------------------------------------
-
 const LOCALE_FILE_RE = /^apps\/desktop\/src\/renderer\/i18n\/locales\/[^/]+\/common\.json$/;
 const LOCALE_BRAND_RE = /XDMaker|XD Maker|xdt-maker/;
-/**
- * key 级豁免:当前为空。历史豁免均已随 2026-07 品牌翻转清退:
- *  - openForLoginHint(Chrome 受管 profile 显示名)→ profile 已翻 Cindy,文案同步;
- *  - settings.remote.keys.nameHint(ssh 默认密钥名)→ 默认名已翻 cindy,文案同步。
- * 若未来需要新豁免,按完整 key 路径精确匹配——不能只按末段 key 名,否则任意
- * 嵌套下同名 key 都会被静默放过。
- */
 const LOCALE_EXEMPT_KEY_PATHS = new Set([]);
 function collectLocaleViolations(file, node, path, out) {
   if (typeof node === 'string') {
@@ -147,12 +123,9 @@ function fail(message) {
 
 const listed = spawnSync('git', ['ls-files', '-z'], {
   encoding: 'buffer',
-  // The tracked path list exceeds spawnSync's default 1 MiB output limit.
   maxBuffer: 64 * 1024 * 1024,
 });
 
-// macOS can report status 0 alongside ENOBUFS; scanning that partial listing
-// would silently omit files at the end of the index.
 if (listed.error || listed.status !== 0) {
   fail(`git ls-files failed with exit ${listed.status ?? 'null'}\n${listed.error ? `${listed.error.code ?? 'spawn error'}: ${listed.error.message}` : ''}\n${listed.stderr?.toString('utf8') ?? ''}`);
 }
@@ -217,7 +190,6 @@ for (const file of files) {
   const lines = text.split(/\r?\n/);
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index];
-    // project-knowledge 是 pctx 自动生成快照，不手改；它可能暂时引用历史名称。
     if (!file.startsWith('.cindy/project-knowledge/')) {
       for (const { term, replacement } of FORBIDDEN_AGENT_TOOL_IDENTIFIERS) {
         if (!line.includes(term)) continue;

@@ -3,7 +3,6 @@ import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { openMakeToolsDirectory } from '../toolsDirectory.js';
 
-// All filesystem calls are injected; these tests never touch a user profile.
 const userData = path.join(os.tmpdir(), 'cindy-make-folder-test');
 
 describe('Cindy Make tools directory', () => {

@@ -1,4 +1,3 @@
-/** Immutable signed runtimes. Business releases reference these; preparation never selects one. */
 import fs from 'node:fs';
 import path from 'node:path';
 import {createHash, randomUUID} from 'node:crypto';
@@ -36,7 +35,6 @@ export function prepareRuntime({store, inputs, signingIdentity, build, verifySig
     const runtime = {key, directory, digest:receipt.digest}; verifyRuntime(runtime, verifySignature); return runtime;
   }
   fs.mkdirSync(path.dirname(directory), {recursive:true, mode:0o700});
-  // A crashed or concurrent build is visible, never silently reused or overwritten.
   const lock = directory + '.lock'; fs.mkdirSync(lock, {mode:0o700});
   const stage = directory + '.building-' + randomUUID();
   try {
@@ -48,7 +46,6 @@ export function prepareRuntime({store, inputs, signingIdentity, build, verifySig
     return {key, directory, digest:receipt.digest};
   } finally { fs.rmSync(stage, {recursive:true, force:true}); fs.rmdirSync(lock); }
 }
-/** Called only after the supervisor's stop/profile guard. Smoke checks never call this. */
 export function selectRuntime(runtime, {isRunning, verifySignature}) {
   verifyRuntime(runtime, verifySignature);
   const store = path.dirname(path.dirname(runtime.directory)), link = path.join(store, 'Cindy.app');

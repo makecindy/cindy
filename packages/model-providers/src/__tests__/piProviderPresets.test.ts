@@ -33,14 +33,12 @@ describe('Pi supplier connection import', () => {
     for (const agent of ['claude-code', 'codex', 'pi'] as const) {
       expect(provider.models[agent], `${preset.id}/${agent}`).toHaveLength(rows.length);
       rows.forEach((row, index) => {
-        // Cindy's Coding route declarations supersede the imported Pi source
-        // limits; other supplier rows retain their original metadata contract.
         const kimiCode = preset.id === 'moonshot-kimi-code';
         const codingWindow = kimiCode && ['k3', 'k3-256k'].includes(row.id);
-        // Kimi platform serves Responses for the K3 series only; K2 models keep Chat for Codex.
         const kimiPlatformK3 = preset.id.startsWith('moonshot-kimi-') && !kimiCode && agent === 'codex' && /^kimi-k3/.test(row.id);
+        const bailianDeepSeekCc = preset.id === 'aliyun-bailian-token-plan-cn' && agent === 'claude-code' && row.id === 'deepseek-v4.1-flash';
         expect(provider.models[agent]![index], `${preset.id}/${agent}/${row.id}`).toMatchObject({
-          id: row.id, api: kimiPlatformK3 ? 'openai-responses' : nativeApis[preset.id]?.[agent] ?? row.execution.pi.api,
+          id: row.id, api: kimiPlatformK3 ? 'openai-responses' : bailianDeepSeekCc ? 'openai-completions' : nativeApis[preset.id]?.[agent] ?? row.execution.pi.api,
           ...(agent === 'pi' ? { piApi: row.execution.pi.api } : {}),
           ...(row.contextWindow === undefined ? {} : { contextWindow: codingWindow ? 262144 : row.contextWindow }),
           ...(row.maxOutput === undefined ? {} : { maxOutput: codingWindow ? 262144 : row.maxOutput }),
@@ -88,7 +86,6 @@ it('selects a direct Messages endpoint for a Messages model and carries its cont
     }],
   } });
   expect(provider.models['claude-code']![0]).toMatchObject({ api: 'anthropic-messages', contextWindow: 128000, defaultEnabled: true, route: { baseUrl: 'https://gateway.example/anthropic' } });
-  // The gateway offers Responses: Codex uses it as is and is enabled (Chris 2026-10-30).
   expect(provider.models.codex![0]).toMatchObject({ contextWindow: 64000, defaultEnabled: true });
   expect(modelProtocolComparison(provider, { codex: provider.models.codex![0] }).forAgent('codex')).toMatchObject({
     outbound: 'openai-responses', mode: 'matching', localConversion: false,

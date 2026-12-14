@@ -4,9 +4,6 @@ import type { ChatHistoryState, ChatHistoryStore } from '@cindy/maker-shared/cha
 import type { HistoryDiskIO } from '@/session/historyDiskStore';
 
 const writes = new Map<string, Promise<unknown>>();
-// What this process last saw or committed for each file. Every writer goes through this
-// module, so a store that already knows a room compares against it instead of re-reading
-// and re-parsing the whole room before each write.
 const committed = new Map<string, { version: number | null; generation: string | null }>();
 let io: Promise<HistoryDiskIO> | undefined;
 let epoch = 0;
@@ -22,7 +19,6 @@ async function persist(operation: () => Promise<void>) {
   }
 }
 
-/** Private, disposable files share the existing atomic replacement backend; no AsyncStorage quota. */
 export function createMobileChatHistoryStore(owner: string, realm: string, endpoint: string, human: string, current: () => boolean): ChatHistoryStore {
   const generation = epoch;
   const versions = new Map<string, number | null>();
@@ -55,7 +51,6 @@ export function createMobileChatHistoryStore(owner: string, realm: string, endpo
       return value?.state;
     }),
     write: (room, state) => serial(room, async (files, key) => {
-      // A store that has never read or written this room still checks the file itself.
       let old = versions.has(room) ? committed.get(key) : undefined;
       if (!old) {
         const value = decode(await files.read(key));
@@ -79,10 +74,8 @@ export function createMobileChatHistoryStore(owner: string, realm: string, endpo
   };
 }
 
-/** Changes whenever every earlier store has been fenced, so a shared history is rebuilt. */
 export const mobileChatHistoryStoreEpoch = () => epoch;
 
-/** Fence old mounts synchronously, drain native writes, then remove every account's files. */
 export function clearMobileChatHistoryStore(): Promise<void> {
   if (clearing) return clearing;
   epoch++; committed.clear();

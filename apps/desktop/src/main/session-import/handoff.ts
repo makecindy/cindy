@@ -1,18 +1,8 @@
-/**
- * 换引擎续做：导入完成后按现有「切换引擎」交接机制生成交接文本，写成隐藏的
- * context_rebuild 标记。下一次发送时由 agentHandoffPending 从数据库取出并注入，
- * 用户在发送前换了引擎，切换流程会生成新的交接覆盖它。
- *
- * 交接文本由代码确定性拼出（最近几轮逐字 + 更早轮次一行提要），不调用模型；
- * 完整记录仍全部留在任务里。
- */
-
 import { getDbClient } from '../localDb/client/current.js';
 import { buildHandoffText, type HandoffSourceMessage } from '../maker-ipc/agentHandoff.js';
 import type { ImportTargetHarness } from './types.js';
 
 const HARNESS_LABEL: Record<ImportTargetHarness, string> = { cc: 'Claude Code', codex: 'Codex', pi: 'Pi', acp: 'Plugin Engine' };
-/** 交接只需要近期逐字与早期一行提要：近期取足够多的行，早期只取用户消息。 */
 const RECENT_ROWS = 600;
 const EARLY_USER_TEXT_CAP = 600;
 

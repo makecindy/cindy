@@ -50,7 +50,6 @@ describe('isAppUpdateOwnerTurn', () => {
     expect(isAppUpdateOwnerTurn(facts({ route: imRoute(undefined), ownerAuthoredInput }))).toBe(
       false,
     );
-    // A channel route never falls back to Desktop input evidence.
     expect(ownerAuthoredInput).not.toHaveBeenCalled();
   });
 

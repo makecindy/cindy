@@ -5,18 +5,18 @@ import {
 } from 'expo-modules-core';
 import type { AudioTrace } from '@cindy/voice-input-core';
 import { i18n } from '@/i18n';
-import { logMobileVoice } from '@/session/mobileVoiceDiagnostics';
+import { logMobileVoice, tryMobileVoiceDiagnostics, type MobileVoiceDiagnosticPort } from '@/session/mobileVoiceDiagnostics';
 
 export type MobileRealtimeAudioChunk = {
   pcm16: ArrayBuffer;
   trace: AudioTrace;
-  /** Older native modules and Expo Audio timestamp JS delivery instead. */
   timestampSource?: 'hardware' | 'delivery';
-  /** Explicit native stop receipt; never inferred from a late event. */
   drained?: boolean;
 };
 
 type NativeAudioChunkEvent = {
+  resumedAfterInterruption?: boolean;
+  interruptionReason?: number;
   captureId?: string;
   base64Pcm16: string;
   capturedAt: number;
@@ -26,6 +26,9 @@ type NativeAudioChunkEvent = {
 };
 
 type NativeAudioErrorEvent = {
+  playbackFailed?: boolean;
+  interruptionOutcome?: string;
+  interruptionReason?: number;
   message: string;
   captureId?: string;
 };
@@ -41,7 +44,18 @@ type NativePlaybackFinishedEvent = {
   playedMs: number;
 };
 
+type NativeCaptureRouteChange = {
+  captureId: string;
+  reason?: number;
+  previousInputPortTypes?: string[];
+  previousOutputPortTypes?: string[];
+  routeInputPortTypes: string[];
+  routeOutputPortTypes: string[];
+  afterSessionActivationMs?: number;
+};
+
 type NativeRealtimeAudioModule = {
+  supportsRouteDiagnostics?(): boolean;
   start(options?: {
     sampleRate?: number;
     bufferSize?: number;
@@ -52,11 +66,24 @@ type NativeRealtimeAudioModule = {
   }): Promise<{
     backend?: 'ios-native' | 'android-native';
     inputPortTypes: string[];
+    routeInputs?: MobileVoiceDiagnosticPort[];
+    routeOutputs?: MobileVoiceDiagnosticPort[];
+    beforeCategoryInputs?: MobileVoiceDiagnosticPort[];
+    beforeCategoryOutputs?: MobileVoiceDiagnosticPort[];
+    beforeActivationInputs?: MobileVoiceDiagnosticPort[];
+    beforeActivationOutputs?: MobileVoiceDiagnosticPort[];
+    beforeActivationAvailableInputs?: MobileVoiceDiagnosticPort[];
+    availableInputPortTypes?: string[];
+    setCategoryMs?: number;
+    setActiveMs?: number;
+    captureStartMs?: number;
     inputSampleRate: number;
     inputChannels: number;
     ioBufferDurationMs?: number;
     sessionActivatedAt?: number;
     engineStartedAt?: number;
+    sessionCategory?: string;
+    sessionMode?: string;
     voiceProcessingActive?: boolean;
   } | void>;
   stop(): Promise<void>;
@@ -77,6 +104,7 @@ type NativeRealtimeAudioModule = {
 type NativeRealtimeAudioEvents = {
   onAudioChunk: (event: NativeAudioChunkEvent) => void;
   onAudioError: (event: NativeAudioErrorEvent) => void;
+  onCaptureRouteChange: (event: NativeCaptureRouteChange) => void;
   onPlaybackLevel: (event: NativePlaybackLevelEvent) => void;
   onPlaybackFinished: (event: NativePlaybackFinishedEvent) => void;
 };
@@ -139,13 +167,13 @@ type ExpoAudioPcm16ResampleState = {
 };
 
 const DEFAULT_NATIVE_AUDIO_BUFFER_SIZE = 4096;
+const CUSTOM_NATIVE_FIRST_CHUNK_RECOVERY_MS = 5_500;
+const CUSTOM_NATIVE_FIRST_CHUNK_FINAL_TIMEOUT_MS = 3_500;
 const EXPO_AUDIO_STREAM_STALL_TIMEOUT_MS = 5_000;
 const EXPO_AUDIO_STREAM_WATCHDOG_INTERVAL_MS = 1_000;
 
 let nativeBinding: RealtimeAudioNativeBinding | null | undefined;
 let expoAudioNativeModule: ExpoAudioNativeModule | null | undefined;
-// The custom native module owns one capture engine per platform. A replacement must wait for
-// the previous caller's complete start/stop lifecycle, including late cleanup.
 let customNativeCaptureReleased: Promise<void> = Promise.resolve();
 let nextCaptureId = 0;
 let nativePrewarm: Promise<void> | undefined;
@@ -155,10 +183,6 @@ export function isMobileRealtimeAudioAvailable(): boolean {
   return getNativeBinding() !== null || getExpoAudioNativeModule() !== null;
 }
 
-/**
- * Older Android builds use expo-audio's native PCM AudioStream when the custom
- * module is absent. Keep the entry hidden if neither backend is linked.
- */
 export function shouldShowMobileVoiceUi(
   platform: string,
 ): boolean {
@@ -202,11 +226,27 @@ async function startCustomNativeRealtimeAudio(
   customNativeCaptureReleased = new Promise<void>((resolve) => { releaseCapture = resolve; });
   await previousCapture;
   const subscriptions: EventSubscription[] = [];
-  const captureId = String(++nextCaptureId);
+  let activeCaptureId = String(++nextCaptureId);
+  const sessionCaptureIds = new Set([activeCaptureId]);
   let lastChunkIndex = -1;
+  let currentCaptureDeliveredChunk = false;
+  let firstChunkRecovered = false;
+  let stoppingRequested = false;
+  let errorReported = false;
+  let firstChunkTimer: ReturnType<typeof setTimeout> | null = null;
+  let restartInFlight: Promise<void> | null = null;
+  let stopping: Promise<void> | undefined;
+  const clearFirstChunkTimer = (): void => {
+    if (firstChunkTimer !== null) {
+      clearTimeout(firstChunkTimer);
+      firstChunkTimer = null;
+    }
+  };
   const deliver = (event: NativeAudioChunkEvent, drained = false): void => {
-    if (event.captureId !== undefined && event.captureId !== captureId) return;
+    if (event.captureId !== undefined && event.captureId !== activeCaptureId) return;
     if (event.chunkIndex <= lastChunkIndex) return;
+    currentCaptureDeliveredChunk = true;
+    clearFirstChunkTimer();
     const accepted = options.onChunk({
       pcm16: decodeBase64ToArrayBuffer(event.base64Pcm16),
       trace: {
@@ -219,57 +259,25 @@ async function startCustomNativeRealtimeAudio(
       timestampSource: binding.module.stopAndDrain ? 'hardware' : 'delivery',
       ...(drained ? { drained: true } : {}),
     });
-    // A stop can beat the native start receipt. Audio rejected as an ordinary
-    // late event must remain replayable through the explicit drain receipt.
     if (accepted !== false) lastChunkIndex = event.chunkIndex;
   };
-  try {
-    subscriptions.push(binding.module.addListener('onAudioChunk', (event) => {
-      deliver(event);
-    }));
-    subscriptions.push(binding.module.addListener('onAudioError', (event) => {
-      if (event.captureId !== undefined && event.captureId !== captureId) return;
-      options.onError?.(new Error(event.message));
-    }));
-    const input = await binding.module.start({
-      sampleRate: options.sampleRate ?? 16_000,
-      bufferSize: options.bufferSize ?? DEFAULT_NATIVE_AUDIO_BUFFER_SIZE,
-      captureId,
-    });
-    logMobileVoice('debug', 'capture input', {
-      backend: input?.backend ?? 'ios-native',
-      // Older installed native modules return void; capture remains compatible.
-      inputPortTypes: input?.inputPortTypes ?? ['unknown'],
-      inputSampleRate: input?.inputSampleRate,
-      inputChannels: input?.inputChannels,
-      ...(input?.ioBufferDurationMs === undefined ? {} : {
-        ioBufferDurationMs: input.ioBufferDurationMs,
-        sessionActivatedAt: input.sessionActivatedAt,
-        engineStartedAt: input.engineStartedAt,
-      }),
-    });
-  } catch (error) {
-    try {
-      subscriptions.forEach((subscription) => subscription.remove());
-    } finally {
-      releaseCapture();
-    }
-    throw error;
-  }
-
-  let stopping: Promise<void> | undefined;
-  return (stopRequestedAt) => {
+  const stopCapture = (stopRequestedAt?: number, drain = true): Promise<void> => {
+    stoppingRequested = true;
+    clearFirstChunkTimer();
     stopping ??= (async () => {
       const stoppedAt = stopRequestedAt ?? Date.now();
       try {
+        await restartInFlight?.catch(() => undefined);
         try {
-          subscriptions.forEach((subscription) => subscription.remove());
+          subscriptions.splice(0).forEach((subscription) => subscription.remove());
         } finally {
-          if (binding.module.stopAndDrain) {
+          if (drain && binding.module.stopAndDrain) {
             const chunks = await binding.module.stopAndDrain(lastChunkIndex, stoppedAt);
             for (const chunk of chunks) deliver(chunk, true);
-          } else {
+          } else if (binding.module.stop) {
             await binding.module.stop();
+          } else if (binding.module.stopAndDrain) {
+            await binding.module.stopAndDrain(lastChunkIndex, stoppedAt);
           }
         }
       } finally {
@@ -278,14 +286,143 @@ async function startCustomNativeRealtimeAudio(
     })();
     return stopping;
   };
+  const reportFailure = (error: Error): void => {
+    if (stoppingRequested || errorReported) return;
+    errorReported = true;
+    void stopCapture(undefined, false).catch(() => undefined);
+    options.onError?.(error);
+  };
+  const diagnosticPorts = (ports: MobileVoiceDiagnosticPort[] | undefined) =>
+    Array.isArray(ports) ? ports.map(({ portType, hasHardwareVoiceCallProcessing, isSpatialAudioEnabled, channelCount }) => ({
+      portType: typeof portType === 'string' ? portType : 'unknown',
+      ...(typeof hasHardwareVoiceCallProcessing === 'boolean' ? { hasHardwareVoiceCallProcessing } : {}),
+      ...(typeof isSpatialAudioEnabled === 'boolean' ? { isSpatialAudioEnabled } : {}),
+      ...(typeof channelCount === 'number' ? { channelCount } : {}),
+    })) : undefined;
+  const logCaptureInput = (
+    input: Awaited<ReturnType<NativeRealtimeAudioModule['start']>>,
+  ) => tryMobileVoiceDiagnostics(() => {
+    const routeFields = {
+      routeInputs: diagnosticPorts(input?.routeInputs),
+      routeOutputs: diagnosticPorts(input?.routeOutputs),
+      beforeCategoryInputs: diagnosticPorts(input?.beforeCategoryInputs),
+      beforeCategoryOutputs: diagnosticPorts(input?.beforeCategoryOutputs),
+      beforeActivationInputs: diagnosticPorts(input?.beforeActivationInputs),
+      beforeActivationOutputs: diagnosticPorts(input?.beforeActivationOutputs),
+      beforeActivationAvailableInputs: diagnosticPorts(input?.beforeActivationAvailableInputs),
+    };
+    logMobileVoice('debug', 'capture input', {
+      backend: input?.backend ?? 'ios-native',
+      ...(input?.sessionMode ? { sessionMode: input.sessionMode, sessionCategory: input.sessionCategory } : {}),
+      inputPortTypes: input?.inputPortTypes ?? ['unknown'],
+      ...Object.fromEntries(Object.entries(routeFields).filter(([, ports]) => ports !== undefined)),
+      ...(input?.availableInputPortTypes === undefined ? {} : { availableInputPortTypes: input.availableInputPortTypes }),
+      ...(input?.setCategoryMs === undefined ? {} : { setCategoryMs: input.setCategoryMs }),
+      ...(input?.setActiveMs === undefined ? {} : { setActiveMs: input.setActiveMs }),
+      ...(input?.captureStartMs === undefined ? {} : { captureStartMs: input.captureStartMs }),
+      inputSampleRate: input?.inputSampleRate,
+      inputChannels: input?.inputChannels,
+      ...(input?.ioBufferDurationMs === undefined ? {} : {
+        ioBufferDurationMs: input.ioBufferDurationMs,
+        sessionActivatedAt: input.sessionActivatedAt,
+        engineStartedAt: input.engineStartedAt,
+      }),
+    });
+  });
+  const scheduleFirstChunkWatchdog = (delayMs: number): void => {
+    clearFirstChunkTimer();
+    if (stoppingRequested || currentCaptureDeliveredChunk) return;
+    firstChunkTimer = setTimeout(() => {
+      firstChunkTimer = null;
+      if (stoppingRequested || currentCaptureDeliveredChunk) return;
+      if (firstChunkRecovered) {
+        reportFailure(new Error(i18n.t('composer.voice.incomplete')));
+        return;
+      }
+      firstChunkRecovered = true;
+      logMobileVoice('warn', 'capture first-chunk stall, restarting native audio', {
+        captureId: activeCaptureId,
+      });
+      restartInFlight = (async () => {
+        try {
+          if (binding.module.stop) {
+            await binding.module.stop();
+          } else if (binding.module.stopAndDrain) {
+            await binding.module.stopAndDrain(lastChunkIndex, Date.now());
+          }
+          if (stoppingRequested) return;
+          activeCaptureId = String(++nextCaptureId);
+          sessionCaptureIds.add(activeCaptureId);
+          lastChunkIndex = -1;
+          currentCaptureDeliveredChunk = false;
+          const restarted = await binding.module.start({
+            sampleRate: options.sampleRate ?? 16_000,
+            bufferSize: options.bufferSize ?? DEFAULT_NATIVE_AUDIO_BUFFER_SIZE,
+            captureId: activeCaptureId,
+          });
+          if (stoppingRequested) return;
+          logCaptureInput(restarted);
+          if (!currentCaptureDeliveredChunk) {
+            scheduleFirstChunkWatchdog(CUSTOM_NATIVE_FIRST_CHUNK_FINAL_TIMEOUT_MS);
+          }
+        } catch (error) {
+          reportFailure(error instanceof Error ? error : new Error(String(error)));
+        }
+      })().finally(() => {
+        restartInFlight = null;
+      });
+    }, delayMs);
+  };
+  try {
+    subscriptions.push(binding.module.addListener('onAudioChunk', (event) => {
+      if (stoppingRequested) return;
+      deliver(event);
+    }));
+    subscriptions.push(binding.module.addListener('onAudioError', (event) => {
+      if (stoppingRequested) return;
+      if (event.captureId !== undefined && !sessionCaptureIds.has(event.captureId)) return;
+      reportFailure(new Error(event.message));
+    }));
+    tryMobileVoiceDiagnostics(() => {
+      if (!binding.module.supportsRouteDiagnostics?.()) return;
+      subscriptions.push(binding.module.addListener('onCaptureRouteChange', event => {
+        tryMobileVoiceDiagnostics(() => {
+          if (stoppingRequested || event.captureId !== activeCaptureId) return;
+          logMobileVoice('debug', 'capture route changed', {
+            ...(event.reason === undefined ? {} : { reason: event.reason }),
+            ...(event.previousInputPortTypes === undefined ? {} : { previousInputPortTypes: event.previousInputPortTypes }),
+            ...(event.previousOutputPortTypes === undefined ? {} : { previousOutputPortTypes: event.previousOutputPortTypes }),
+            routeInputPortTypes: event.routeInputPortTypes,
+            routeOutputPortTypes: event.routeOutputPortTypes,
+            ...(event.afterSessionActivationMs === undefined ? {} : { afterSessionActivationMs: event.afterSessionActivationMs }),
+          });
+        });
+      }));
+    });
+    const input = await binding.module.start({
+      sampleRate: options.sampleRate ?? 16_000,
+      bufferSize: options.bufferSize ?? DEFAULT_NATIVE_AUDIO_BUFFER_SIZE,
+      captureId: activeCaptureId,
+    });
+    if (stoppingRequested) {
+      return (stopRequestedAt) => stopCapture(stopRequestedAt);
+    }
+    logCaptureInput(input);
+    scheduleFirstChunkWatchdog(CUSTOM_NATIVE_FIRST_CHUNK_RECOVERY_MS);
+  } catch (error) {
+    stoppingRequested = true;
+    clearFirstChunkTimer();
+    try {
+      subscriptions.splice(0).forEach((subscription) => subscription.remove());
+    } finally {
+      releaseCapture();
+    }
+    throw error;
+  }
+
+  return (stopRequestedAt) => stopCapture(stopRequestedAt);
 }
 
-/**
- * Mobile already ships expo-audio for permission and audio-mode management.
- * SDK 56 also exposes the native SharedObject behind its public useAudioStream
- * hook. The voice controller is intentionally imperative, so construct that
- * same stream class directly rather than carrying a second AudioRecord stack.
- */
 async function startExpoAudioRealtimeAudio(
   module: ExpoAudioNativeModule,
   options: {
@@ -320,13 +457,10 @@ async function startExpoAudioRealtimeAudio(
     try {
       stream.stop();
     } catch {
-      // The native stream may already have stopped after an Android audio
-      // interruption. Releasing the SharedObject below is still required.
     }
     try {
       stream.release();
     } catch {
-      // release() is best-effort and may already have run during teardown.
     }
   };
 
@@ -399,13 +533,6 @@ async function startExpoAudioRealtimeAudio(
   };
 }
 
-/**
- * Best-effort microphone warm-up, wired to touch-down (pressIn) of the mic
- * button. Both iOS and Android native XdtMobileRealtimeAudio modules warm their
- * audio stack ahead of start; older Android binaries falling back to Expo
- * AudioStream have no prepare phase and safely no-op here while ASR connects in
- * parallel. Never throws and never blocks the caller.
- */
 export function prewarmMobileRealtimeAudio(): void {
   if (isE2eMockRealtimeAudioEnabled()) return;
   const binding = getNativeBinding();
@@ -513,13 +640,6 @@ function createExpoAudioPcm16Converter(
   );
 }
 
-/**
- * Converts interleaved little-endian PCM16 from Expo AudioStream into the mono
- * sample rate declared to the ASR provider. AudioStream may fall back to a
- * hardware-supported rate, so forwarding its bytes unchanged would make the
- * provider interpret (for example) 48 kHz audio as 16 kHz. The optional state
- * keeps the resampling clock continuous across native buffer boundaries.
- */
 function convertExpoAudioPcm16(
   input: ArrayBuffer,
   sourceSampleRate: number,
@@ -659,11 +779,6 @@ export type MobileVoiceCallAudioHandle = {
   stop(): Promise<void>;
 };
 
-/**
- * Capability probe for full-duplex companion voice calls (hardware AEC + 24 kHz
- * streaming PCM playback inside XdtMobileRealtimeAudio). Older native binaries
- * installed before the cold update return false and degrade gracefully.
- */
 export function isMobileVoiceCallAudioSupported(): boolean {
   if (isE2eMockRealtimeAudioEnabled()) return true;
   const binding = getNativeBinding();
@@ -674,17 +789,13 @@ export function isMobileVoiceCallAudioSupported(): boolean {
   );
 }
 
-/**
- * Starts full-duplex voice-call audio capture + playback on the shared native
- * engine (iOS VoiceProcessingIO / Android VOICE_COMMUNICATION + AudioTrack).
- */
 export async function startMobileVoiceCallAudio(options: {
   sampleRate?: number;
   playbackSampleRate?: number;
   allowBackground?: boolean;
   canStart?: () => boolean;
   onChunk: (chunk: MobileRealtimeAudioChunk) => void;
-  onError?: (error: Error) => void;
+  onError?: (error: Error, recovery?: { canRetry: boolean; playbackFailed?: boolean }) => void;
   onPlaybackLevel?: (event: NativePlaybackLevelEvent) => void;
   onPlaybackFinished?: (event: NativePlaybackFinishedEvent) => void;
 }): Promise<MobileVoiceCallAudioHandle> {
@@ -752,6 +863,16 @@ export async function startMobileVoiceCallAudio(options: {
         if (stopped) return;
         if (event.captureId !== undefined && event.captureId !== captureId) return;
         if (event.chunkIndex <= lastChunkIndex) return;
+        if (lastChunkIndex === -1) {
+          logMobileVoice('debug', 'voice call first audio chunk', {
+            captureId, chunkIndex: event.chunkIndex, durationMs: event.durationMs,
+          });
+        }
+        if (event.resumedAfterInterruption) {
+          logMobileVoice('info', 'voice call capture resumed', {
+            captureId, interruptionReason: event.interruptionReason, chunkIndex: event.chunkIndex,
+          });
+        }
         lastChunkIndex = event.chunkIndex;
         options.onChunk({
           pcm16: decodeBase64ToArrayBuffer(event.base64Pcm16),
@@ -770,7 +891,17 @@ export async function startMobileVoiceCallAudio(options: {
       binding.module.addListener('onAudioError', (event) => {
         if (stopped) return;
         if (event.captureId !== undefined && event.captureId !== captureId) return;
-        options.onError?.(new Error(event.message));
+        const outcome = event.interruptionOutcome;
+        if (outcome === 'timed_out' || outcome === 'resume_denied' || outcome === 'resume_failed') {
+          logMobileVoice('warn', 'voice call system interruption', {
+            captureId, outcome, interruptionReason: event.interruptionReason,
+            receivedAudio: lastChunkIndex >= 0,
+          });
+        }
+        options.onError?.(new Error(event.message), {
+          canRetry: outcome !== 'timed_out' && outcome !== 'resume_denied',
+          ...(event.playbackFailed ? { playbackFailed: true } : {}),
+        });
       }),
     );
     if (options.onPlaybackLevel) {
@@ -787,13 +918,19 @@ export async function startMobileVoiceCallAudio(options: {
         }),
       );
     }
-    await binding.module.start({
+    const input = await binding.module.start({
       sampleRate: options.sampleRate ?? 16_000,
       bufferSize: DEFAULT_NATIVE_AUDIO_BUFFER_SIZE,
       captureId,
       voiceProcessing: true,
       ...(options.allowBackground ? { allowBackground: true } : {}),
       playbackSampleRate: options.playbackSampleRate ?? 24_000,
+    });
+    logMobileVoice('debug', 'voice call capture input', {
+      captureId, backend: input?.backend, inputPortTypes: input?.inputPortTypes,
+      inputSampleRate: input?.inputSampleRate, inputChannels: input?.inputChannels,
+      sessionMode: input?.sessionMode, sessionCategory: input?.sessionCategory,
+      voiceProcessingActive: input?.voiceProcessingActive,
     });
   } catch (error) {
     stopped = true;

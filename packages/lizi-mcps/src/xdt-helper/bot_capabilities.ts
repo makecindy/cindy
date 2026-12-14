@@ -54,7 +54,6 @@ export interface BotCapabilityCallbacks {
   voice?(input: { callerSessionId: string; request: TeammateVoiceRequest }): Promise<ControlResult<{ result: unknown }, string>>;
   iMessageGroup?(input: { callerSessionId: string; request: TeammateGroupRequest | { action: "applyFromProject"; revision: string } }): Promise<
     ControlResult<{ groups: TeammateGroupBinding[] }, string>>;
-  /** Plugins omit callerSessionId; the Host then applies the ordinary-task default. */
   models?(params: { callerSessionId?: string; agentDeviceId?: string | null }): Promise<ControlResult<{
     current: AppDefaultModelRoute | null;
     location?: string | null;
@@ -79,7 +78,6 @@ export interface BotCapabilityCallbacks {
   setDefaultModel?(params: { callerSessionId?: string; id: string; effort?: string; fastMode?: boolean | 'ultrafast' }): Promise<ControlResult<{
     current: AppDefaultModelRoute;
   }, string>>;
-  /** Host resolves the caller; tools never accept another Bot's id or raw config. */
   inspect?(params: { callerSessionId: string }): Promise<ControlResult<{ state: BotControlState }, string>>;
   updateProfile?(params: z.infer<typeof teammateProfilePatch> & {
     callerSessionId: string;
@@ -113,9 +111,6 @@ export interface BotCapabilityCallbacks {
   >;
 }
 
-/**
- * `feature` covers this teammate's own `memory` switch. The others reference shared installations.
- */
 export type TeammateCapabilityKind = "skill" | "mcp" | "toolset" | "feature";
 
 export interface AppDefaultModelRoute {
@@ -142,13 +137,11 @@ export interface BotControlState {
   references: { skills: string[]; mcpServers: string[]; toolsets: string[] };
 }
 
-/** Shared by the core prompt's self-knowledge and the profile tools' descriptions; details live in read_teammate_skill. */
 export const TEAMMATE_CONTROL_GUIDANCE = [
   'Use `get_teammate_state` to inspect your profile, stable chat, configured model candidates, memory switch and capability references. Candidates and references are not proof of the model or tools running this turn; the live runtime and registered tools are authoritative. Empty references do not mean you have no Skills: the shared core and your personal shelf are separate.',
   'Use `update_teammate_profile` when the user asks to change your name, introduction, identity or your own model selection. Read the current version first and patch only the requested fields; for modelChain read `get_app_default_model` first and supply exactly one route (a buddy uses a single model; backup models are no longer used), or null to clear modelChainOverride and follow the buddy default model (it follows the application default unless the user set a separate buddy default). Saves apply next turn and never change the application default, other buddies, Skills, memory or chat history. Details: `read_teammate_skill` name=models.',
 ].join('\n');
 
-/** @deprecated Internal compatibility export; new teammate guidance uses the product name. */
 export const BOT_CONTROL_GUIDANCE = TEAMMATE_CONTROL_GUIDANCE;
 
 const FIND_BOT_CAPABILITIES_CORE =
@@ -156,11 +149,6 @@ const FIND_BOT_CAPABILITIES_CORE =
 const FIND_BOT_CAPABILITIES_PLUGIN_SENTENCE =
   "插件用已安装插件网关的 ghost_list / ghost_info 发现并直接按现有授权调用。";
 
-/**
- * Local Cindy sessions keep the plugin/`ghost_*` sentence byte-identical.
- * SSH Claude/Codex mount `cindy_helper` but not the `cindy` gateway, so that
- * sentence must be omitted or the model is told to call unreachable tools.
- */
 export function buildFindBotCapabilitiesDescription(cindyAvailable = true): string {
   return cindyAvailable
     ? `${FIND_BOT_CAPABILITIES_CORE}${FIND_BOT_CAPABILITIES_PLUGIN_SENTENCE}`
@@ -179,7 +167,6 @@ export function withCindyGatedBotToolDescriptions<T extends { name: string; desc
   );
 }
 
-/** Shared capability discovery keeps schemas out of the companion's initial context. */
 export function registerBotCapabilityTools(
   registry: XdtHelperToolRegistry,
   deps: {
@@ -306,7 +293,6 @@ export function registerBotCapabilityTools(
   ]) if (registry.has(name)) registry.registerAlias(legacy, name);
 }
 
-/** The same default-model contract is available to ordinary tasks and teammates. */
 export function registerAppDefaultModelTools(
   registry: XdtHelperToolRegistry,
   deps: { getSessionContext: () => LiziMcpSessionContext;
@@ -315,7 +301,7 @@ export function registerAppDefaultModelTools(
 ): void {
   if (deps.callbacks.models) registry.register({
     name: 'get_app_default_model', category: deps.category ?? 'bots',
-    description: '读取当前用户在应用中选择的默认模型（若为自定义路由则含 modelGroup / modelGroupName），以及所查询位置可用的自定义路由（kind="custom_route"，排在本机 available 最前，带 name、note、models、id="model-group:<routeId>"）和已连接、已启用且可用的内置模型与插件引擎（ACP）。不传参数默认只查本机并在 locations 中列出同账号其他在线电脑和已授权分享；传入 provider_device_id（兼容 agent_device_id）可查询指定远程电脑或分享上开放的内置模型与插件引擎。修改应用默认模型或伙伴模型链前先读此表；当用户提及路由名或用途（如「把默认模型换成专家」）时优先按 name 与 note 选用排在最前的自定义路由 id。查询不会更改设置。available 中的 id 同时绑定位置、路由或型号、来源账号与引擎；不要猜型号或启用用户关闭的型号。伙伴显式配置的模型链可能与此默认值不同。',
+    description: '读取当前用户在应用中选择的默认模型（若为自定义路由则含 modelGroup / modelGroupName），以及所查询位置可用的自定义路由（kind="custom_route"，排在本机 available 最前，带 name、note、models、id="model-group:<routeId>"）和已连接、已启用且可用的内置模型与插件引擎（ACP）。不传参数默认只查本机并在 locations 中列出同账号其他在线电脑和已授权分享；传入 provider_device_id（兼容 agent_device_id）可查询指定远程电脑或分享上开放的内置模型与插件引擎。修改应用默认模型或伙伴模型链前先读此表。查询不会更改设置。available 中的 id 同时绑定位置、路由或型号、来源账号与引擎；不要猜型号或启用用户关闭的型号。伙伴显式配置的模型链可能与此默认值不同。',
     inputShape: {
       provider_device_id: z.string().trim().min(1).max(128).optional()
         .describe('可选，模型供应商位置：取上次返回的 locations[].provider_device_id（同账号其他在线电脑或已授权分享），或 "local" 表示本机；省略只查本机。'),

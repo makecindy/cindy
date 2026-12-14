@@ -16,7 +16,6 @@ import { monoFont, spacing, textStyles, useTheme } from "@/theme";
 import { writeClipboardText } from "@/session/messageActions";
 import { PreviewIconButton, PreviewToolbar } from "./PreviewChrome";
 
-/** Bounded, virtualized source reader. Finding and wrapping never modify the original. */
 export function TextDocumentPreview({
   text,
   initialLine,
@@ -116,7 +115,6 @@ export function TextDocumentPreview({
     />
   );
   return (
-    // 底色跟随宿主页面:预览顶栏是透明的浮动按钮,自带底色会在顶栏下方露出一道接缝。
     <View style={{ flex: 1 }}>
       <PreviewToolbar>
         <PreviewIconButton
@@ -217,7 +215,6 @@ export function TextDocumentPreview({
   );
 }
 
-// Keep the previous JSON rendering budget for every source reader. Copy uses the original text.
 function splitTextPreviewLines(text: string): { lines: string[]; truncated: boolean } {
   const lines: string[] = [];
   let start = 0;

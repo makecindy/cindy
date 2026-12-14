@@ -1,23 +1,8 @@
 import { estimateWordTokens } from '../shared/calibrated-token-speed.js';
 
-/**
- * A real Codex app-server turn reduced to what speed measurement reads: when
- * each notification arrived, how much answer text it carried, and the usage
- * every response reported. No text survives, so a recording can be kept in the
- * repository and replayed by tests and `scripts/token-speed-replay.ts`.
- *
- * Events are `[ms since the first event, code, ...]`:
- * `t` turn/started · `b` / `e` item started / completed: id, type · `d` answer
- * delta: item id, estimated words · `z` reasoning summary delta: item id, estimated
- * words · `u` output tokens, reasoning tokens · `x` a
- * model response ended (turn/moderationMetadata) · `s` the provider's own timing
- * of a response: tokens sampled so far in the turn, sampling milliseconds · `r`
- * turn/completed. Recordings made before `x` and `s` existed have neither.
- */
 export interface RecordedCodexStream {
   format: 'codex-stream-timing/1';
   model: string;
-  /** How it was recorded: Codex version, effort, what the turn did. */
   note: string;
   events: RecordedCodexEvent[];
 }
@@ -32,7 +17,6 @@ export type RecordedCodexEvent =
   | [number, 's', number, number]
   | [number, 'r'];
 
-/** One app-server notification with its arrival time. */
 export interface TimedCodexNotification {
   t: number;
   msg: { method?: string; params?: Record<string, unknown> };
@@ -41,11 +25,9 @@ export interface TimedCodexNotification {
 const TURN_ID = 'recorded-turn';
 const THREAD_ID = 'recorded-thread';
 
-/** Strips a captured app-server stream down to timing and sizes. */
 export function compactCodexStream(lines: TimedCodexNotification[], model: string, note: string): RecordedCodexStream {
   const events: RecordedCodexEvent[] = [];
   let origin: number | null = null;
-  // Provider item ids identify a real conversation; a recording only needs them distinct.
   const ids = new Map<string, string>();
   const anonymous = (id: unknown): string => {
     const key = String(id);
@@ -70,8 +52,6 @@ export function compactCodexStream(lines: TimedCodexNotification[], model: strin
         break;
       case 'item/agentMessage/delta': {
         const words = estimateWordTokens(String(params.delta ?? ''));
-        // Keep every delta, even several in one millisecond: a release of held-back output
-        // arrives as many small deltas, and merging them hides it from the speed meter.
         if (words > 0) events.push([at, 'd', anonymous(params.itemId), words]);
         break;
       }
@@ -101,7 +81,6 @@ export function compactCodexStream(lines: TimedCodexNotification[], model: strin
   return { format: 'codex-stream-timing/1', model, note, events };
 }
 
-/** Rebuilds notifications that measure exactly like the recorded ones. */
 export function expandCodexStream(stream: RecordedCodexStream): TimedCodexNotification[] {
   const notify = (t: number, method: string, params: Record<string, unknown>): TimedCodexNotification =>
     ({ t, msg: { method, params: { threadId: THREAD_ID, turnId: TURN_ID, ...params } } });

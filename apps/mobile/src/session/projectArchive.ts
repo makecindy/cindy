@@ -68,11 +68,6 @@ function isProjectArchiveMember(value: unknown): value is ProjectArchiveMember {
   );
 }
 
-/**
- * Preview all sessions eligible for whole-project archive/unarchive on the controlled host.
- * When archiving, also probes dirty worktree count via `worktree:removal-preview`
- * so the confirmation dialog warns the user before recycling dirty worktrees.
- */
 export async function previewRemoteProjectArchive(input: {
   invoke: DeviceInvoke;
   deviceId: string;
@@ -141,7 +136,6 @@ export async function previewRemoteProjectArchive(input: {
                   removalPreviewUnsupported = true;
                   break;
                 }
-                // Best-effort preview; keep counting remaining worktrees.
               }
             }
           }),

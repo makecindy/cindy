@@ -33,8 +33,6 @@ describe('explicit task capability approval', () => {
     expect(retry).toHaveBeenCalledOnce();
   });
 
-  // Unit, installation authority: current declarations are effective without a
-  // per-group receipt grant; install/enable/declaration failures still deny.
   it.each(['installed', 'undeclared', 'disabled', 'unapproved', 'uninstalled'] as const)('checks installed Host authority: %s', scenario => {
     const ghost = legacy();
     ghost.manifest.agent = { hostTools: ['history', 'control'] };
@@ -135,7 +133,6 @@ describe('explicit task capability approval', () => {
   });
 });
 
-// Missing independent consent is the minimal failing input; no provider or Desktop UI needed.
 it.each(['missing-declaration', 'old-receipt', 'deny', 'account-change', 'write-failure', 'approve'] as const)(
   'keeps target access separate from old tasks approval: %s', async scenario => {
     const ghost = legacy();
@@ -170,7 +167,6 @@ it.each(['missing-declaration', 'old-receipt', 'deny', 'account-change', 'write-
   },
 );
 
-// unit: old target approval must remain valid without becoming delegated execution consent.
 it.each(['missing-declaration', 'old-receipt', 'deny', 'account-change', 'approve'] as const)(
   'keeps delegation independently approved: %s', async scenario => {
     const ghost = legacy(); ghost.taskCapabilityApproved = true; ghost.targetCapabilityApproved = true;
@@ -194,7 +190,6 @@ it.each(['missing-declaration', 'old-receipt', 'deny', 'account-change', 'approv
   },
 );
 
-// unit: read-only observation needs its own receipt fact; tasks/targets grants and declarations alone never imply it.
 it.each(['missing-declaration', 'old-receipt', 'deny', 'account-change', 'approve'] as const)(
   'keeps observe independently approved without requiring tasks: %s', async scenario => {
     const ghost = legacy();
@@ -224,7 +219,6 @@ it.each(['missing-declaration', 'old-receipt', 'deny', 'account-change', 'approv
   },
 );
 
-// unit: companion viewing needs its own receipt fact; tasks, targets or observe grants never imply it.
 it.each(['missing-declaration', 'deny', 'account-change', 'approve'] as const)(
   'keeps companions independently approved without requiring tasks: %s', async scenario => {
     const ghost = legacy();

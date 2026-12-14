@@ -9,17 +9,14 @@ import { hasSessionPermissionUpdates } from '@cindy/maker-core';
 import { forgetSharedPending, registerPendingExternal } from './pendingInteractions';
 import type { SessionPermissionRequest } from './interactionCardModel';
 
-/** Receipt only: the Host may hold the choice until the task resumes. */
 export function interactionChoiceReceivedText(): string {
   return imText('imBot.text.shared.permission.choiceReceived');
 }
 
-/** Expired confirmation status line, shared by rich cards and text channels. */
 export function permissionExpiredText(): string {
   return imText('imBot.text.shared.permission.expired');
 }
 
-/** Text-only channels and Hook share the same final permission wording. */
 export function permissionOutcomeText(decision: InteractionDecision, toolName?: string): string {
   const status =
     decision.kind === 'permission' && decision.behavior === 'allow'
@@ -32,7 +29,6 @@ export function permissionOutcomeText(decision: InteractionDecision, toolName?: 
   return toolName ? imText('imBot.text.shared.permission.outcomeWithTool', { status, tool: toolName }) : status;
 }
 
-/** Register before network IO; a Desktop decision may arrive while send is in flight. */
 export function presentSharedPermissionCard(args: {
   requestId: string;
   permissionRequest: SessionPermissionRequest;
@@ -56,8 +52,6 @@ export function presentSharedPermissionCard(args: {
     { owner: args.owner, permissionRequest: args.permissionRequest, sharedPermission: permission },
   );
   void permission.result.then(() => forgetSharedPending(requestId, permission));
-  // Sending and updating are presentation only: neither delays execution nor
-  // rejects a permission that can still be answered in Cindy.
   void (async () => {
     const { messageId } = await args.send();
     const decision = await permission.result;

@@ -26,8 +26,6 @@ describe('account-scoped home navigation overrides', () => {
     expect(await readHomeNavigationPreferences('account-a')).toEqual({});
     expect(AsyncStorage.setItem).not.toHaveBeenCalled();
   });
-  // Unit: old collapsed records do not acquire an explicit avatar override; explicit false survives account switches.
-  // No prior test covered an independently persisted avatar setting.
   it('keeps explicit avatar choices per account without inferring them from an old collapsed state', async () => {
     await saveHomeNavigationPreferences('account-a', { teammatesCollapsed: true });
     expect((await readHomeNavigationPreferences('account-a')).showCollapsedTeammateAvatars).toBeUndefined();
@@ -84,7 +82,7 @@ describe('teammate identity navigation', () => {
       expect(count).toBe(2);
       state = reduceStack(router, state, StackActions.pop(count!), options);
       expect(state.routes).toEqual([home]);
-      expect(state.routes[0]).toBe(home); // Same key and params: React retains the mounted list.
+      expect(state.routes[0]).toBe(home);
     }
   });
   it('replaces a legacy teammate collection entry instead of preserving the retired route', () => {
@@ -106,8 +104,6 @@ describe('teammate identity navigation', () => {
   });
 });
 
-// Unit regression: task → group → task → same group used a fresh native route,
-// rebuilding the timeline despite a warm data cache. Existing tests only covered private chats.
 it('returns to the same live group without moving its native screen or conflating authorities', () => {
   const name = 'companions/groups/[groupId]';
   const router = StackRouter({ initialRouteName: 'index' });
@@ -127,7 +123,6 @@ it('returns to the same live group without moving its native screen or conflatin
   expect(returned.index).toBe(firstIndex);
   expect(returned.routes.at(-1)?.params).not.toHaveProperty('messageId');
   expect(returned.routes[0].key).toBe(state.routes[0].key);
-  // Reuse the native shell; the route's account/device/group keyed child is new.
   for (const params of [{ groupId: 'group', deviceId: 'other-mac' }, { groupId: 'different-group' }]) {
     const changed = existingDrawerConversationState(state, destination(params))!;
     expect(changed.routes.at(-1)?.key).toBe(first.key);
@@ -192,8 +187,6 @@ it('bounds peer shells while selecting different partners and groups repeatedly'
   expect(state.routes.at(-1)!.params).not.toHaveProperty('botId');
 });
 
-// Unit: one shared classifier must exclude nested threads from sidebar shell
-// reuse even when the exact thread already exists (previous coverage: new thread).
 it('does not reuse an existing nested thread as a top-level sidebar conversation', () => {
   const name = 'companions/groups/[groupId]';
   const params = { groupId: 'group', deviceId: 'mac', threadRootId: 'topic' };

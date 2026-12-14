@@ -1,9 +1,3 @@
-/**
- * 测试价值：Main 主进程授权和撤销必须显示申请方、只作用于选中的服务端授权。
- * 依据：通用应用授权边界；socket 测试不经过 Electron 弹窗或设置 adapter。
- * 最小失败输入：名称含替换元字符、两个授权只撤销其一、取消、非法或过期编号。
- * tier: unit（注入 Electron 与服务，不读取 profile、不使用模型或网络）。
- */
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../remoteCatalog.js', () => ({ remoteLocalAgentModels: vi.fn(async () => []) }));
@@ -156,8 +150,6 @@ afterEach(async () => {
 });
 
 describe('generic local app Cindy authorization', () => {
-  // #7631: a settings write is owner-scoped, validated and never granted by
-  // an app RPC. Existing revocation tests do not exercise this new operation.
   it('changes only the requested connection and rejects malformed or stale-owner settings writes', async () => {
     expect(await setLocalAgentCreateVisibleSessions('grant-a', true)).toBe(true);
     expect(mock.setVisible).toHaveBeenCalledWith('grant-a', true);
@@ -168,8 +160,6 @@ describe('generic local app Cindy authorization', () => {
     expect(await pending).toBe(false);
     expect(mock.setVisible).not.toHaveBeenCalled();
   });
-  // Regression: the old OS dialog owned cancellation. The shared Renderer round trip
-  // must now retire the exact request, including queued prompts and late replies.
   it.each(['abort', 'close', 'destroyed', 'render-process-gone', 'navigation', 'in-page', 'timeout', 'owner'] as const)(
     'retires a pending confirmation on %s and rejects its late approval', async reason => {
       vi.useFakeTimers();
@@ -266,7 +256,6 @@ describe('generic local app Cindy authorization', () => {
     mock.deps.changed();
     expect(mock.send).toHaveBeenCalledTimes(1);
   });
-  // appSessionState.activeOwnerScopeKey includes generation: A→B→A cannot revive an old approval.
   it('rejects stale consent after the same owner is recommitted', async () => {
     mock.confirm.mockImplementationOnce(async () => {
       mock.generation++;
@@ -309,7 +298,6 @@ describe('generic local app Cindy authorization', () => {
     await expect(localAgentConnections()).rejects.toThrow('[PRECONDITION_FAILED]');
     expect(mock.deps).toBeUndefined();
     expect(await localAgentDeveloperConnection()).toEqual({ state: 'host-in-use' });
-    // 退避重试不会因为别人还持着这个 profile 就去抢端点或读别人的授权快照。
     await vi.advanceTimersByTimeAsync(60_000);
     expect(mock.deps).toBeUndefined();
     expect(await localAgentDeveloperConnection()).toEqual({ state: 'host-in-use' });
@@ -337,7 +325,6 @@ describe('generic local app Cindy authorization', () => {
     expect(mock.deps).not.toBe(previous);
     expect(await localAgentDeveloperConnection()).not.toEqual(oldCode);
   });
-  // Build identity, never the shared-profile path/version, controls the developer entry.
   it.each([
     [true, false, 'cn', 'installed'],
     [true, false, 'global', 'installed'],
@@ -370,7 +357,6 @@ describe('generic local app Cindy authorization', () => {
     installLocalAgentHost({} as any);
     await expect(localAgentConnections()).rejects.toThrow('[INTERNAL]');
     expect(await localAgentDeveloperConnection()).toEqual({ state: 'failed' });
-    // 重试同样只能报失败态，不能把原始错误或旧 owner 的端点漏给查询方。
     await vi.advanceTimersByTimeAsync(2_000);
     expect(await localAgentDeveloperConnection()).toEqual({ state: 'failed' });
     await expect(
@@ -380,19 +366,6 @@ describe('generic local app Cindy authorization', () => {
     ).rejects.toThrow('[INTERNAL]');
   });
 
-  /**
-   * 测试价值
-   * - 生产入口与可观察结果：`installLocalAgentHost` 失败后本机应用仍然能拿到端点
-   *   （`localAgentConnections` / discovery 建立），而不是整个进程生命周期都没有本机接入。
-   * - Bug／规则依据：2026-11-20 自动更新重启（`reason=update-relaunch`,
-   *   `disposersCompleted=no`）把 `host.lock` 留在磁盘，新实例在 stale 窗口内拿到
-   *   HOST_IN_USE 后永不重试；TapTap PC 的「让 Cindy 帮我排查」由此连续 5 天报
-   *   「Cindy 本机服务还没就绪」，重启 Cindy 才恢复。
-   * - 现有覆盖缺口：相邻用例只断言「一次失败 → host-in-use / failed」，恢复路径无人覆盖。
-   * - 最小失败输入：`lockHeld=false` 后安装（等价旧实例刚退出、锁心跳还新的窗口）。
-   * - tier：unit（注入 Electron、锁与 server，不读写 profile、不用模型或网络）。
-   * - 实测耗时：本文件整体 < 1s。
-   */
   it('retries while a stale profile lock clears and then publishes the endpoint', async () => {
     const maker = {} as unknown as Parameters<typeof installLocalAgentHost>[0];
     vi.useFakeTimers();
@@ -440,7 +413,6 @@ describe('generic local app Cindy authorization', () => {
     expect(signal?.aborted).toBe(false);
 
     await disposeLocalAgentHost();
-    // 退出 / 切账号不能被最长 STARTUP_LOCK_WAIT_MS 的等锁拖住，也不能被记成启动失败。
     expect(signal?.aborted).toBe(true);
     expect(await localAgentDeveloperConnection()).toEqual({ state: 'stopped' });
   });

@@ -1,4 +1,3 @@
-/** Native capabilities for personal source builds; never patch an installed/live app. */
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -35,7 +34,6 @@ export function personalBundleId(name, region) {
   return 'app.cindy.personal.' + createHash('sha256').update(JSON.stringify([name, region])).digest('hex').slice(0, 16);
 }
 function resolveNativeToolchain() {
-  // Respect an explicit toolchain. Otherwise use a locally installed compatible Xcode.
   const candidates = process.env.DEVELOPER_DIR ? [process.env.DEVELOPER_DIR] : [null, ...fs.readdirSync('/Applications').filter(n => /^Xcode.*\.app$/.test(n)).sort().map(n => `/Applications/${n}/Contents/Developer`)];
   let env, sdk;
   for (const developer of candidates) {
@@ -46,7 +44,6 @@ function resolveNativeToolchain() {
   if (!env) throw Error('Live Activity capability missing: install/select macOS SDK 27.3 or newer before personal upgrade');
   return {env, sdk};
 }
-/** Finder associations must be sealed before signing, just like the Forge package. */
 export function personalOpenTypes(region = 'global') {
   if (!['global', 'cn'].includes(region)) throw Error('Invalid personal app region');
   const prefix = region === 'cn' ? 'com.xd.cindycn' : 'com.xd.cindy';
@@ -62,12 +59,6 @@ export function personalOpenTypes(region = 'global') {
         'public.mime-type':['application/x-xd-cindy']}}],
   };
 }
-/**
- * Privacy usage strings shared with the Forge package. macOS silently refuses some protected
- * resources when the key is absent: without NSLocalNetworkUsageDescription the personal runtime
- * (and every agent/scheduled child process it is responsible for) gets EHOSTUNREACH even to the
- * LAN gateway, which broke SSH hosts, direct device paths and LAN health checks (2026-11).
- */
 export function personalUsageDescriptions(root) {
   const locales = JSON.parse(fs.readFileSync(path.join(root, 'apps/desktop/resources/mac-permission-locales.json'), 'utf8'));
   const english = locales?.en;
@@ -76,7 +67,6 @@ export function personalUsageDescriptions(root) {
   if (!entries.some(([key]) => key === 'NSLocalNetworkUsageDescription')) throw Error('Missing local network usage description');
   return Object.fromEntries(entries);
 }
-/** Build the input helper into the app before sealing it; no profile cache identity. */
 export function preparePersonalInput(root, app, run) {
   const caller = fs.readFileSync(path.join(root, 'packages/remote-credentials-native/Sources/DesktopNativeCaller/DesktopNativeCaller.swift'), 'utf8');
   const input = fs.readFileSync(path.join(root, 'apps/desktop/native/remote-desktop/macos-input.swift'), 'utf8');
@@ -86,7 +76,6 @@ export function preparePersonalInput(root, app, run) {
   try {
     const main = path.join(temporary, 'main.swift');
     fs.writeFileSync(main, caller + '\n' + input);
-    // The linked Info.plist names Cindy in the owner-verification prompt; identifier unchanged.
     run('xcrun', ['swiftc', '-D', 'DESKTOP_INPUT_PERSONAL', '-O', main,
       '-o', path.join(directory, 'cindy-macos-desktop-input'),
       '-Xlinker', '-sectcreate', '-Xlinker', '__TEXT', '-Xlinker', '__info_plist',
@@ -122,26 +111,18 @@ export function prepareNativeCapabilities(root, {name = 'personal', region = 'gl
   const app = runtimeApp || sourceApp;
   const processList = execFileSync('ps',['-axo','command='],{encoding:'utf8'});
   if (processList.includes(app+'/Contents/MacOS/Electron')) throw Error('Native preparation requires a stopped candidate');
-  // Electron may be hard-linked to pnpm's store. Copy before modifying its plist/signature.
   if (runtimeApp) fs.cpSync(sourceApp, app, {recursive:true, verbatimSymlinks:true});
   else detachRuntime(app);
   const bundleId = personalBundleId(name, region);
   run('/usr/libexec/PlistBuddy',['-c',`Set :CFBundleIdentifier ${bundleId}`,path.join(app,'Contents/Info.plist')]);
   run('/usr/libexec/PlistBuddy',['-c','Set :CFBundleName Cindy Personal',path.join(app,'Contents/Info.plist')]);
-  // macOS prefers DisplayName over Name. Keep executable/helper and credential
-  // identities intact; branding must be sealed before signing the app.
   run('/usr/libexec/PlistBuddy',['-c','Set :CFBundleDisplayName Cindy',path.join(app,'Contents/Info.plist')]);
   run('/usr/libexec/PlistBuddy',['-c','Set :CFBundleIconFile cindy.icns',path.join(app,'Contents/Info.plist')]);
-  // Import structured fields without replacing Electron's existing plist or signing a live app.
   execFileSync('python3', ['-c', 'import json,plistlib,sys; p=sys.argv[1]; d=plistlib.load(open(p,"rb")); d.update(json.load(sys.stdin)); plistlib.dump(d,open(p,"wb"))',
     path.join(app,'Contents/Info.plist')], {input:JSON.stringify({...personalOpenTypes(region), ...personalUsageDescriptions(root)})});
   fs.copyFileSync(path.join(desktop,'resources/icon.icns'),path.join(app,'Contents/Resources/cindy.icns'));
-  // Give the personal runtime its own Mach-O LC_UUID before signing so macOS
-  // Local Network privacy does not confuse it with stock Electron.app or other Electron apps.
   const electronVersion = fs.readFileSync(path.join(root,'node_modules/electron/dist/version'),'utf8').trim();
   patchMachoUuid(path.join(app,'Contents/MacOS/Electron'), deriveMacAppMachoUuid(bundleId, electronVersion));
-  // Some developer Electron distributions omit resource seals. Seal the base
-  // runtime before adding the separately sandbox-signed WidgetKit extension.
   run('codesign',['--force','--deep','--sign','-','--preserve-metadata=entitlements',app]);
   const native = path.join(desktop,'native/agent-island');
   run('git',['lfs','pull','--include=apps/desktop/native/agent-island/**','--exclude=']);
@@ -162,7 +143,6 @@ export function prepareNativeCapabilities(root, {name = 'personal', region = 'gl
     preparePersonalInput(root, app, run);
     preparePersonalCredentials(root, app, run);
   }
-  // Preserve the extension's sandbox signature; do not use --deep to re-sign it.
   run('codesign',['--force','--sign','-',app]);
   if (signingIdentity) {
     signDeveloperRuntime(app, signingIdentity);
@@ -181,7 +161,6 @@ export function prepareNativeCapabilities(root, {name = 'personal', region = 'gl
 }
 
 
-/** Certificate-backed signing of nested code, inside-out; retain extension sandbox entitlements. */
 export function signDeveloperRuntime(app, identity) {
   if (!/^[A-F0-9]{40}$/.test(identity)) throw Error('A developer signing certificate is required');
   const sign = (file, preserve = false) => execFileSync('/usr/bin/codesign', ['--force', '--sign', identity,
@@ -212,7 +191,6 @@ export function verifyDeveloperSignature(app, identity) {
   const result = spawnSync('codesign', ['-dv','--verbose=4',app], {encoding:'utf8'});
   if (result.status !== 0 || !/TeamIdentifier=(?!not set)[A-Z0-9]+/.test(result.stderr) || /Signature=adhoc/.test(result.stderr))
     throw Error('Personal runtime lacks a developer identity');
-  // Compare the actual leaf certificate without recording credentials or private keys.
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-signature-'));
   try {
     execFileSync('codesign', ['-d', '--extract-certificates='+path.join(temp,'cert'), app], {stdio:'pipe'});
@@ -229,7 +207,6 @@ export function prepareStableNativeCapabilities(root, options = {}) {
   }
   if (process.platform !== 'darwin' || process.arch !== 'arm64' || !sdkSupported(os.release()))
     return prepareNativeCapabilities(root, options);
-  // Use the same certificate resolution as the credential helper, never silently fall back to ad-hoc.
   const here = path.dirname(fileURLToPath(import.meta.url));
   const env = {...process.env, PERSONAL_DATA_DIR:options.dataDir || path.join(os.homedir(),'Library/Application Support/CindyPersonal/unconfigured-profile'),
     PERSONAL_STATE_DIR:options.stateDir || path.join(os.homedir(),'Library/Application Support/CindyPersonal')};

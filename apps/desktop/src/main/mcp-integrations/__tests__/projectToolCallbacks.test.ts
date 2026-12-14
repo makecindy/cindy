@@ -1,10 +1,17 @@
-// Unit: the shared production tool router was previously embedded in Desktop.
-// Cover full profiles, target capability/version and account revocation using
-// fake transport/storage ports; no real devices, Git or user files are touched.
 import { expect, it, vi } from 'vitest';
 import { createProjectToolCallbacks, type ProjectToolPorts } from '../projectToolCallbacks.js';
 import type { HostProjectAliasesSnapshot } from '@cindy/maker-shared/project-alias-sync';
 import { admitPluginTaskAction } from '../../maker-ipc/taskActionAuthorization.js';
+
+it('rejects rich icon colors before sending a write to a version 10 host', async () => {
+  const f = fixture(10);
+  const result = await f.tools.projectManagement!.updateInfo!({
+    callerSessionId: 'task', device: 'remote-host', projectKey: 'local:/repo',
+    field: 'icon', value: 'symbol:Folder:gradient-holo',
+  });
+  expect(result).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+  expect(f.sendWrite).not.toHaveBeenCalled();
+});
 
 function fixture(version = 7) {
   let current = true;
@@ -29,7 +36,6 @@ function fixture(version = 7) {
   const invokeRemote = vi.fn<ProjectToolPorts['invokeRemote']>(
     async (_device, channel, _args, options) => {
       if (channel !== 'sidebar-settings:get-project-aliases') beforeWrite();
-      // Desktop calls preSend synchronously after reconnecting.
       options?.preSend?.();
       if (channel === 'sidebar-settings:get-project-aliases') {
         afterRead();
@@ -230,8 +236,6 @@ it('does not send a notification-mute write or report a value on a host older th
   if (result.ok) expect(result.project).not.toHaveProperty('notifications_muted');
 });
 
-// Unit, shared project callbacks: owner-scoped plugins do not have a caller task.
-// Exercise the existing pre-send revocation case with and without a caller ID.
 it.each(['task', undefined])('rechecks authority between target lookup and mutation for caller %s', async (callerSessionId) => {
   const f = fixture();
   f.onRead(f.revoke);

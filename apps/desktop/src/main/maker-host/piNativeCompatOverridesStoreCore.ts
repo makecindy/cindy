@@ -1,21 +1,12 @@
-/**
- * Learned Pi cache compatibility, shared by Desktop and the Node Host. Moved verbatim from
- * pi-native-compat-overrides-store.ts, which now builds the Desktop instance. The userData directory
- * (Electron's app) arrives as a port; every other import is unchanged. Each launcher creates one
- * instance holding the former module state (the overrides file store).
- */
-
 import { statSync } from 'node:fs';
 import path from 'node:path';
 import { desktopMakerLogger } from './logger-adapter.js';
 import { createOverrideSettingsFile } from './override-settings-file.js';
 
-/** The Desktop-only reads, resolved by each launcher. */
 export interface PiNativeCompatOverridesStorePorts {
   app: { getPath(name: 'userData'): string };
 }
 
-/** One instance per launcher; the former module state lives in it. */
 export function createPiNativeCompatOverridesStore(ports: PiNativeCompatOverridesStorePorts) {
 const { app } = ports;
 
@@ -51,14 +42,12 @@ function normalize(raw: unknown): PiNativeCompatOverrides {
           routes[key] = { supportsLongCacheRetention: false, learnedAt: record.learnedAt,
             expiresAt: record.expiresAt, evidence: record.evidence };
         } else {
-          // Match the native bridge's stable grace for untimed legacy learning.
-          // Preserve that deadline when an unrelated route is later written.
           const learnedAt = statSync(filePath()).mtimeMs;
           routes[key] = { supportsLongCacheRetention: false, learnedAt,
             expiresAt: learnedAt + 7 * 86400000, evidence: 'explicit' };
         }
       }
-    } catch { /* Invalid identities are not executable configuration. */ }
+    } catch { }
   }
   return { routes };
 }

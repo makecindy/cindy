@@ -10,11 +10,6 @@ const label = (value: string): string =>
     .trim()
     .slice(0, 128);
 
-/**
- * 在展示元数据截短前组装模型输入；服务端只提供事实，格式由 Desktop 维护。
- * 缺少完整身份/回复链契约时使用旧 prompt，不猜测作者、不丢弃旧上下文。
- * 排队与恢复复用已组装的 prompt，不再次注入背景。
- */
 export function composeXPrompt(source: TaskSource | undefined, fallback: string): string {
   const entries = source?.threadContext;
   const current = entries?.at(-1);
@@ -31,7 +26,6 @@ export function composeXPrompt(source: TaskSource | undefined, fallback: string)
     current.authorId !== x.requesterId
   )
     return fallback;
-  // 顺序必须由真实回复关系证明，不能把无法对应的条目当作当前请求。
   if (
     entries.some(
       (entry, index) =>
@@ -49,7 +43,6 @@ export function composeXPrompt(source: TaskSource | undefined, fallback: string)
   const ancestors = entries.slice(0, -1);
   if (!ancestors.length && !x.truncated) return `${header}\n\n${request}`;
 
-  // 逐行标注作者，保留随机引用栅栏，避免历史正文伪造作者行或固定闭合标签。
   const lines = ancestors.flatMap((entry) =>
     entry.text.split(LINE_BREAK_RE).map((line) => `[${label(entry.author) || 'unknown'}] ${line}`),
   );

@@ -6,23 +6,19 @@ import { desktop, root, scanPage } from './build.mjs';
 const git = (args) =>
   execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 const renderer = path.join(desktop, 'src/renderer');
-// Files whose change is visible in the UI; anything else is ignored for coverage.
 const UI_FILE = /\.(?:tsx|ts|css|json|png|jpe?g|gif|webp|avif|svg|woff2?|ttf|otf)$/;
 
-/** Merge-base with `requested`, or with the conventional upstream branch. */
 export function baseRef(requested) {
   if (typeof requested === 'string') return git(['merge-base', 'HEAD', requested]).trim();
   for (const candidate of ['upstream/main', 'origin/main', 'main']) {
     try {
       return git(['merge-base', 'HEAD', candidate]).trim();
     } catch {
-      // Try the next conventional base.
     }
   }
   throw new Error('No base for --changed; pass --changed=<ref>');
 }
 
-/** Worktree changes (committed since the base, staged, unstaged and untracked). */
 export function changedFiles(requested) {
   const base = baseRef(requested);
   const tracked = git(['diff', '--name-only', base, '--']).split('\n');
@@ -36,10 +32,6 @@ export function changedFiles(requested) {
   };
 }
 
-/**
- * Which pages load each changed file for real. A file a page replaces with a stub is not
- * covered by that page. Renderer UI files no page loads are reported as uncovered.
- */
 export async function coverageFor(pages, changed) {
   const covered = {};
   const replacedOnly = {};
@@ -54,7 +46,6 @@ export async function coverageFor(pages, changed) {
       if (stubbed.has(base)) (replacedOnly[path.relative(root, file)] ??= []).push(definition.name);
     }
     for (const file of hits) (covered[path.relative(root, file)] ??= []).push(definition.name);
-    // Fixture-only edits also select the page (its own scenario changed).
     const own = changed.some((file) => file.startsWith(definition.dir + path.sep));
     if (hits.length || own) selected.push(definition.name);
   }

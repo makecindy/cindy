@@ -271,4 +271,56 @@ describe('memorySettingsStore', () => {
     await expect(bootstrapMemorySettingsFromMain()).resolves.toBeUndefined();
     expect(getMakerMemoryEnabled()).toBe(false);
   });
+
+  it('sends an account-scoped opt-out to the Host even if the old window marked migration done', async () => {
+    const storage = createStorage();
+    storage.setItem('memorySettings.makerEnabled.fixture-a', 'false');
+    storage.setItem('memorySettings.makerLegacyMigrationV1.fixture-a', '1');
+    vi.stubGlobal('localStorage', storage);
+    const preserveLegacy = vi.fn().mockResolvedValue({ maker: false });
+    vi.stubGlobal('window', { electronAPI: { maker: {
+      memoryGetSettings: vi.fn().mockResolvedValue({ maker: false, legacyMigrationPending: true }),
+      memoryPreserveLegacyMakerDisabled: preserveLegacy,
+    } } });
+    const { bootstrapMemorySettingsFromMain, setMemorySettingsOwner } = await import('@/lib/memorySettingsStore');
+    setMemorySettingsOwner('fixture-a');
+    await bootstrapMemorySettingsFromMain();
+    expect(preserveLegacy).toHaveBeenCalledExactlyOnceWith(false, 'fixture-a');
+  });
+
+  it('does not submit a legacy receipt after the window changes accounts', async () => {
+    const read = Promise.withResolvers<{ maker: boolean; legacyMigrationPending: boolean }>();
+    vi.stubGlobal('localStorage', createStorage(false));
+    const preserveLegacy = vi.fn();
+    vi.stubGlobal('window', { electronAPI: { maker: {
+      memoryGetSettings: () => read.promise,
+      memoryPreserveLegacyMakerDisabled: preserveLegacy,
+    } } });
+    const { bootstrapMemorySettingsFromMain, setMemorySettingsOwner } = await import('@/lib/memorySettingsStore');
+    setMemorySettingsOwner('fixture-a');
+    const bootstrap = bootstrapMemorySettingsFromMain();
+    setMemorySettingsOwner('fixture-b');
+    read.resolve({ maker: false, legacyMigrationPending: true });
+    await bootstrap;
+    expect(preserveLegacy).not.toHaveBeenCalled();
+  });
+
+  it.each([[false, false], [undefined, null]] as const)(
+    'finishes Host migration with a malformed scoped marker and global choice %s', async (globalChoice, expected) => {
+      const storage = createStorage(globalChoice);
+      storage.setItem('memorySettings.makerEnabled.fixture-a', 'invalid');
+      vi.stubGlobal('localStorage', storage);
+      const preserveLegacy = vi.fn().mockResolvedValue({ maker: expected ?? true });
+      vi.stubGlobal('window', { electronAPI: { maker: {
+        memoryGetSettings: vi.fn().mockResolvedValue({ maker: false, legacyMigrationPending: true }),
+        memoryPreserveLegacyMakerDisabled: preserveLegacy,
+      } } });
+      const { bootstrapMemorySettingsFromMain, getMakerMemoryEnabled, setMemorySettingsOwner } =
+        await import('@/lib/memorySettingsStore');
+      setMemorySettingsOwner('fixture-a');
+      await bootstrapMemorySettingsFromMain();
+      expect(preserveLegacy).toHaveBeenCalledExactlyOnceWith(expected, 'fixture-a');
+      expect(getMakerMemoryEnabled()).toBe(expected ?? true);
+    },
+  );
 });

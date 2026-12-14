@@ -1,3 +1,6 @@
+import { randomUUID } from 'node:crypto';
+import { captureProjectRoot, type ProjectRootIdentity } from '@cindy/maker-core/project-root-identity';
+import { HOST_IPC_DOCUMENT_POLICY, matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { assertDisjointProjectPaths } from '../projectDirectoryValidation.js';
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
@@ -5,7 +8,6 @@ import type { WritableDirectoryGrantErrorCode } from '../../shared/writableDirec
 
 const GRANT_TTL_MS = 5 * 60_000;
 
-/** A rejected picker proof is distinct from a task creation/storage failure. */
 export class WritableDirectoryPickerGrantError extends Error {
   constructor(
     readonly code: WritableDirectoryGrantErrorCode,
@@ -39,7 +41,6 @@ function purgeExpired(now: number): void {
   }
 }
 
-/** Record a directory chosen by the trusted Main-owned picker for one local task. */
 export async function issueWritableDirectoryPickerGrant(input: {
   scopeId: string;
   senderId: number;
@@ -76,11 +77,6 @@ export async function issueWritableDirectoryPickerGrant(input: {
   return realPath;
 }
 
-/**
- * Record a directory chosen from the recent project list. Its reach matches choosing
- * the same directory as a task working directory, so only a path persisted in that
- * list qualifies; arbitrary renderer paths still require the system picker.
- */
 export async function issueWritableDirectoryRecentGrant(input: {
   scopeId: string;
   senderId: number;
@@ -94,7 +90,6 @@ export async function issueWritableDirectoryRecentGrant(input: {
       'Writable directory is not a recent project',
     );
   }
-  // 系统选择器只能选目录；这条来源的路径由 Renderer 传入，目录已被换成文件时同样按不可用处理。
   const isDirectory = await fs
     .stat(input.directory)
     .then((stat) => stat.isDirectory())
@@ -115,11 +110,6 @@ export async function issueWritableDirectoryRecentGrant(input: {
   }
 }
 
-/**
- * Consume Main picker evidence for every newly added local writable root.
- * Retained/revoked roots need no new picker action. Validation is all-or-nothing,
- * and the real target is checked again so a swapped symlink/junction fails closed.
- */
 export async function consumeWritableDirectoryPickerGrants(input: {
   scopeId: string;
   senderId: number;
@@ -187,4 +177,65 @@ export async function consumeWritableDirectoryPickerGrants(input: {
 
 export function clearWritableDirectoryPickerGrantsForTesting(): void {
   grants.clear();
+}
+
+export const DOCUMENT_LIFETIME_CONTROL = 'internal:document-lifetime';
+export const DOCUMENT_LIFETIME_MS = 120_000;
+export const PICKER_GRANT_TTL_MS = GRANT_TTL_MS;
+export const requiresDocumentConnection = (channel: string) => HOST_IPC_DOCUMENT_POLICY.requiresDocumentConnection(channel);
+export const requiresDocumentLifetime = (channel: string) => HOST_IPC_DOCUMENT_POLICY.requiresDocumentLifetime(channel);
+
+type PickerScope = {
+  instance: string;
+  document: string;
+  sessionId: string;
+  owner: HostIpcOwnerStamp;
+};
+export type ClientDirectorySelection = PickerScope & {
+  id: string;
+  root: ProjectRootIdentity;
+  expiresAt: number;
+};
+
+const documentSelections = new WeakMap<AbortSignal, Map<string, ClientDirectorySelection>>();
+
+export async function recordClientDirectorySelection(scope: PickerScope, signal: AbortSignal, directory: string) {
+  signal.throwIfAborted();
+  const captured = { ...scope, owner: { dataOwnerId: scope.owner.dataOwnerId, ownerGeneration: scope.owner.ownerGeneration } };
+  if (!captured.instance || !captured.document || !captured.sessionId || !captured.owner.dataOwnerId)
+    throw new WritableDirectoryPickerGrantError('WRITABLE_DIRECTORY_AUTHORIZATION_REQUIRED', 'Picker scope unavailable');
+  const expiresAt = Date.now() + GRANT_TTL_MS;
+  const root = await captureProjectRoot(directory);
+  signal.throwIfAborted();
+  let selections = documentSelections.get(signal);
+  if (!selections) {
+    selections = new Map();
+    documentSelections.set(signal, selections);
+    signal.addEventListener('abort', () => documentSelections.delete(signal), { once: true });
+  }
+  for (const [key, item] of selections) if (item.expiresAt <= Date.now()) selections.delete(key);
+  if (selections.size >= 256)
+    throw new WritableDirectoryPickerGrantError('WRITABLE_DIRECTORY_AUTHORIZATION_REQUIRED', 'Too many pending selections');
+  selections.set(JSON.stringify([scope.sessionId, root.path]), { ...captured, root, expiresAt, id: randomUUID() });
+  return root.path;
+}
+
+export function takeClientDirectorySelections(scope: PickerScope, signal: AbortSignal, requested: readonly unknown[]) {
+  signal.throwIfAborted();
+  const selections = documentSelections.get(signal);
+  const result: ClientDirectorySelection[] = [];
+  for (const value of new Set(requested)) {
+    if (typeof value !== 'string') continue;
+    const key = JSON.stringify([scope.sessionId, value]);
+    const selection = selections?.get(key);
+    if (!selection) continue;
+    if (selection.expiresAt <= Date.now()) {
+      selections!.delete(key);
+    } else if (selection.instance === scope.instance && selection.document === scope.document
+      && matchesHostIpcOwnerStamp(selection.owner, scope.owner)) {
+      result.push(selection);
+      selections!.delete(key);
+    }
+  }
+  return result;
 }

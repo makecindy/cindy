@@ -13,7 +13,6 @@ export interface AgentNetMediaBackend {
 }
 let backend: AgentNetMediaBackend | null = null;
 const destination = new AsyncLocalStorage<{ peer: string; check?: () => void }>();
-/** Main installs the implementation; legacy media readers don't load network keys or the V2 runtime. */
 export function installAgentNetMediaBackend(value: AgentNetMediaBackend | null) { backend = value; }
 export function captureAgentNetMediaGuard(caller?: () => void): () => void {
   const guard = backend?.guard();

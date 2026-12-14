@@ -12,7 +12,6 @@ vi.mock('electron', () => ({
   app: { getPath: vi.fn(() => tempRoot) },
 }));
 
-// Budget reconciliation does not exercise native account credential IO.
 vi.mock('../subscription-account-auth.js', () => ({ subscriptionAccountKind: () => null }));
 
 vi.mock('../logger-adapter.js', () => ({
@@ -52,8 +51,6 @@ function writeRawPrefs(value: unknown): void {
 }
 
 describe('model context limit store', () => {
-  // Unit: one model edit must reach every engine, including a later-enabled bridge alias;
-  // the old test only checked an explicit batch of per-harness writes.
   it('shares one supplier/model policy across harnesses and resets to 90 without reviving old globals', async () => {
     const targets = [{ providerId: 'openai', modelId: 'gpt' }];
     const routes = [
@@ -80,7 +77,6 @@ describe('model context limit store', () => {
     expect(readModelCompactionPct('openai', 'gpt')).toBeNull();
     expect(readModelContextLimit('codex', 'openai', 'gpt')).toBe(272_000);
   });
-  // Owner ruling 2026-10-29: the per-model ratio is back to the full 50–95 range with 1% granularity.
   it('accepts the full 50–95 ratio range and drops out-of-range stored values', async () => {
     const targets = [{ providerId: 'openai', modelId: 'gpt' }];
     await writeModelCompactionWithRefresh(targets, 95, async () => {}, async () => {});
@@ -95,19 +91,16 @@ describe('model context limit store', () => {
     expect(readModelCompactionPct('openai', 'other')).toBe(73);
   });
 
-  // The default ratio is not an override: setting it back must read as "not customized".
   it('treats the default ratio as no override', async () => {
     const targets = [{ providerId: 'openai', modelId: 'gpt' }];
     await writeModelCompactionWithRefresh(targets, 73, async () => {}, async () => {});
     expect(readModelCompactionPct('openai', 'gpt')).toBe(73);
     await writeModelCompactionWithRefresh(targets, 90, async () => {}, async () => {});
     expect(readModelCompactionPct('openai', 'gpt')).toBeNull();
-    // 删掉最后一条覆盖后偏好文件会被重置（不再残留 compactionPcts）。
     const stored = fs.existsSync(PREFS)
       ? JSON.parse(fs.readFileSync(PREFS, 'utf8')).compactionPcts
       : undefined;
     expect(stored?.['["openai","gpt"]']).toBeUndefined();
-    // A stored default left by an older build reads as no override too.
     writeRawPrefs({ limits: {}, compactionPcts: { '["openai","gpt"]': 90 } });
     expect(readModelCompactionPct('openai', 'gpt')).toBeNull();
   });
@@ -119,10 +112,6 @@ describe('model context limit store', () => {
     __testing.invalidate();
   });
 
-  // PR #7460 deletion P1, unit: existing write/reset tests did not cover removing
-  // every model of one connection, including off-catalog models and rollback.
-  // Windows CI #7300: successive atomic writes can share an mtime. Keep real
-  // disk writes but fix their timestamps to expose stale deletion/rollback caches.
   it('clears only the exact provider compaction policies and restores after deletion failure', async () => {
     const rename = fs.renameSync;
     const timestamp = new Date('2026-01-01T00:00:00Z');
@@ -269,7 +258,6 @@ describe('model context limit store', () => {
     writeModelContextLimit('codex', 'xd', 'gpt-5.6-sol', 272_000);
     expect(writeModelContextLimit('codex', 'xd', 'gpt-5.6-sol', null)).toBeNull();
     expect(isModelContextLimitCustomized('codex', 'xd', 'gpt-5.6-sol')).toBe(false);
-    // 最后一个条目被删掉后整份 override 文件应当消失（= 完全跟随默认）。
     expect(fs.existsSync(PREFS)).toBe(false);
   });
 
@@ -297,7 +285,6 @@ describe('model context limit store', () => {
   });
 
   it('不 clamp 到模型窗口：路由配错时用户能强行往上填', () => {
-    // 上游窗口 272K，用户填 1M —— 必须原样存下来（UI 侧给警示，不在这里拦）。
     writeModelContextLimit('codex', 'xd', 'gpt-5.6-sol', 1_024_000);
     expect(readModelContextLimit('codex', 'xd', 'gpt-5.6-sol')).toBe(1_024_000);
   });
@@ -374,7 +361,6 @@ describe('atomic context edits', () => {
   });
 });
 
-// Preserve the existing test owner/path contract after storage ports were extracted.
 vi.mock('../../ownerContext.js', () => ({
   activeDataOwnerId: () => ownerId,
   ownerGeneration: () => 1,

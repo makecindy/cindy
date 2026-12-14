@@ -1,6 +1,5 @@
 export const WATCH_VOICE_PROTOCOL_VERSION = 1;
 
-/** Compact binary frame header ("CW" v1, big-endian, 24 bytes fixed). */
 export const WATCH_AUDIO_FRAME_HEADER_BYTES = 24;
 export const WATCH_AUDIO_MAX_ITEM_ID_BYTES = 128;
 export const WATCH_AUDIO_MAX_PAYLOAD_BYTES = 16_000;
@@ -8,8 +7,8 @@ export const WATCH_AUDIO_MAX_PACKET_BYTES = 16_384;
 export const WATCH_VOICE_MAX_TRANSCRIPT_ITEMS = 8;
 export const WATCH_VOICE_MAX_COMPANIONS = 24;
 
-export const WATCH_AUDIO_MAGIC_0 = 0x43; // 'C'
-export const WATCH_AUDIO_MAGIC_1 = 0x57; // 'W'
+export const WATCH_AUDIO_MAGIC_0 = 0x43;
+export const WATCH_AUDIO_MAGIC_1 = 0x57;
 
 export const WATCH_AUDIO_FLAG_SPEECH_ACTIVE = 0x01;
 export const WATCH_AUDIO_FLAG_DONE = 0x02;

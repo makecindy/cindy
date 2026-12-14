@@ -1,5 +1,3 @@
-// Review of #8235: a plugin stop threw before reaching either runner, so the failure notification
-// the user configured was never sent, unlike a blocking pre-run script. Unit tier, no timers.
 import { describe, expect, it, vi } from 'vitest';
 import type { FireContext, Schedule } from '@cindy/maker-scheduler';
 import { screenScheduleRun } from '../scheduleControlPointGate';

@@ -1,15 +1,3 @@
-/**
- * Pure JS/TS Mobile Wake-on-LAN (WOL) proxy store.
- *
- * - Probes online controllable same-account computers via `WOL_WAKE_CHANNEL` (`op: 'probe'`)
- *   using background invoke with 15s cooldown and a 4-way concurrency cap.
- * - A computer that answered the channel as unknown (older Cindy) is not probed again while its
- *   link identity and app version stay the same, for at most `WOL_PEER_VERDICT_TTL_MS`, and until it is listed
- *   offline or leaves a loaded list (`isWolPeerVerdictCurrent`, shared with Desktop/Host).
- * - Never receives or stores raw MAC addresses; only tracks which online LAN proxy computer(s)
- *   can wake each offline computer on the same account.
- * - Clears all state immediately when the signed-in account changes.
- */
 import {
   createWolPeerVerdict,
   extractWolErrorCode,
@@ -51,7 +39,6 @@ export type MobileWolWakeResult =
   | { ok: true; alreadyOnline: boolean; proxyDeviceId: string; packetsSent: number }
   | { ok: false; errorCode: WolErrorCode };
 
-/** Current link and directory app version of a proxy computer, used to keep or drop an `update-required` verdict. */
 export type MobileWolPeerReader = (deviceId: string) => {
   link: WolPeerLinkIdentity | null;
   appVersion?: string | null;
@@ -71,7 +58,6 @@ const proxyEntries = new Map<string, MobileWolProxyEntry>();
 const probedAt = new Map<string, number>();
 const inflight = new Map<string, Promise<MobileWolProxyEntry>>();
 const updateRequiredVerdicts = new Map<string, WolPeerVerdict>();
-// Probes whose rejection may still become a verdict; revoked when the computer goes offline or leaves the list.
 const pendingVerdictProbes = new Map<string, { revoked: boolean }>();
 const wakePhases = new Map<string, 'waking' | 'waiting'>();
 const waitTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -131,18 +117,12 @@ export interface MobileWolListedDevice {
   readonly online: boolean;
 }
 
-/**
- * Called with the device list whenever it changes. `loaded` is true only once the list has been read from the server
- * (a screen starts with an empty list while the first read is in flight, which says nothing about absent devices).
- */
 export function syncMobileWolOnlineDevices(
   devices: readonly MobileWolListedDevice[],
   options: { readonly loaded: boolean },
 ): void {
   const listedOnline = new Map(devices.map((device) => [device.deviceId, device.online]));
   const onlineSet = new Set(devices.filter((device) => device.online).map((device) => device.deviceId));
-  // Listed offline, or missing from a loaded list: an older Cindy may come back upgraded, so its update-required
-  // verdict does not carry over and a probe still in flight must not write one back.
   const gone = (deviceId: string) => {
     const online = listedOnline.get(deviceId);
     return online === undefined ? options.loaded : !online;
@@ -176,10 +156,8 @@ export async function probeMobileWolProxy(
   let verdictExpired = false;
   if (existing?.kind === 'update-required' && verdict && options.readPeer) {
     const peer = options.readPeer(proxyDeviceId);
-    // Same link and version, within the time limit: the older Cindy would reject again, even on an explicit refresh.
     if (isWolPeerVerdictCurrent(verdict, peer.link, peer.appVersion, now())) return existing;
     updateRequiredVerdicts.delete(proxyDeviceId);
-    // The link, version or time limit changed: the cached "needs update" is stale, so ask now rather than after cooldown.
     verdictExpired = true;
   }
   const last = probedAt.get(proxyDeviceId) ?? 0;
@@ -191,7 +169,6 @@ export async function probeMobileWolProxy(
   if (running) return running;
 
   const owner: MobileAuthOwnerGeneration = getMobileAuthOwner();
-  // The link and version the probe goes out on; a rejection is remembered only if the link is the same afterwards.
   const atRequest = options.readPeer?.(proxyDeviceId);
   const pending = { revoked: false };
   pendingVerdictProbes.set(proxyDeviceId, pending);
@@ -224,7 +201,6 @@ export async function probeMobileWolProxy(
       }
       const fetchedAt = now();
       if (extractWolErrorCode(error) === 'WOL_PROXY_UPDATE_REQUIRED') {
-        // A reply whose link has since changed leaves the verdict alone: a newer probe may already hold it.
         const verdict = atRequest && options.readPeer && !pending.revoked
           ? createWolPeerVerdict(atRequest.link, options.readPeer(proxyDeviceId).link, atRequest.appVersion, fetchedAt)
           : null;

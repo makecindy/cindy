@@ -1,9 +1,3 @@
-/**
- * The requester's own group-Cindy requests held until they choose a computer (bot-group-chat.md
- * 第 9 节), docked above the composer like Desktop's card. Only this member sees it; the rest of
- * the group sees no notice or running state for it. Continue sets the computer, which releases
- * every held request; cancel ends them.
- */
 import { useEffect, useRef, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { EyeOff } from 'lucide-react-native';
@@ -59,7 +53,6 @@ export function BotGroupAssistantDeviceCard({ group, online, act }: {
           <Text style={styles.privateText}>{t('groupChat.assistantDevice.onlyYou')}</Text>
         </View>
       </View>
-      {/* Two sentences, two lines: languages join sentences differently (no space in Chinese or Japanese). */}
       <View>
         <Text style={styles.body}>{request}</Text>
         {chosen ? <Text style={styles.body}>{t('groupChat.assistantDevice.remember')}</Text> : null}

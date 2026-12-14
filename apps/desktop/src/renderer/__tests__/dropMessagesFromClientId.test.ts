@@ -1,14 +1,3 @@
-/**
- * dropMessagesFromClientId.test.ts
- * ---------------------------------------------------------------------------
- * edit-last-message: store 级内存裁剪的契约。
- *
- * dropMessagesFromClientId 必须镜像后端 rewind.commit 事务的软删语义:从
- * target clientId(含)裁到尾;clientId 不在列表时严格 no-op(状态引用不变,
- * 不触发订阅方重渲)。harness 复用 pendingQueueDefer.test.ts 的桥接假件,
- * 消息经 localDb onCreated 广播喂入(与生产同路径)。
- */
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/lib/messageService', () => ({

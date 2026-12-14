@@ -2,15 +2,6 @@ import { validateAdditionalSettingsOverrides } from '../../../shared/settingsEdi
 import { validateOptionalSettingsFields } from '../../maker-host/settings-inspection.js';
 import { inspectSettingsJson } from '../../maker-host/inspect-settings-json.js';
 import path from 'node:path';
-/**
- * main/im/telegram/behaviorStore.ts
- * ---------------------------------------------------------------------------
- * 个人 Telegram bot 行为配置的持久化(设置卡可视化操作面的存储层)。
- *
- * 设计 v3 §五点四/五点五: 配置的权威操作面是设置卡 UI, 存储用 owner-scoped
- * JSON override 文件(与 im-default-settings 同模式); transport 通过 getter
- * 每次使用时读 → 改动即生效, 不需要重启 bot。
- */
 
 import { desktopMakerLogger } from '../../maker-host/logger-adapter.js';
 import { createOverrideSettingsFile } from '../../maker-host/override-settings-file.js';
@@ -53,7 +44,6 @@ function isRecordOfActivation(
   );
 }
 
-/** 单个群的参与模式覆写(always=全响应·自主判断; mention=回默认并从表中清除)。 */
 export function setTelegramGroupActivation(
   chatId: string,
   mode: 'mention' | 'always',
@@ -78,14 +68,13 @@ const file = createOverrideSettingsFile<TelegramBehaviorConfig>({
   label: 'telegram-bot-behavior',
 });
 
-/** 人格配置(soul.md 语义): 名字进 Telegram 资料页同步与 persona 块, soul 每轮注入。 */
 export interface TelegramPersonaConfig {
   botName: string;
   soul: string;
 }
 
 const PERSONA_DEFAULTS: TelegramPersonaConfig = { botName: '', soul: '' };
-const BOT_NAME_MAX = 64; // Telegram setMyName 上限
+const BOT_NAME_MAX = 64;
 const SOUL_MAX = 4000;
 
 function normalizePersona(raw: unknown): TelegramPersonaConfig {
@@ -163,6 +152,5 @@ function normalizePatch(
   return next;
 }
 
-/** Internal Host settings adapter; no new IPC or persistence location. */
 export function getTelegramBehaviorSettingsStore() { return file; }
 export function getTelegramPersonaSettingsStore() { return personaFile; }

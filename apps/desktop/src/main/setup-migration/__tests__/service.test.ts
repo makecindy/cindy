@@ -115,8 +115,6 @@ function harness(overrides: Partial<SetupMigrationServiceDeps> = {}) {
 }
 
 describe('setup migration service', () => {
-  // Unit tier, real preview: a stale picker must not bypass the fresh directory's
-  // availability facts, contact another source, or require a second directory read.
   it.each([
     ['missing', null, 'NOT_FOUND'],
     ['offline', { online: false }, 'SETUP_SOURCE_UNAVAILABLE'],
@@ -214,8 +212,6 @@ describe('setup migration service', () => {
     await expect(service.handleRemote({ action: 'write' })).rejects.toThrow('SETUP_SNAPSHOT_INVALID');
   });
 
-  // Rule: first-run-guide.md §2 (when the guide is shown). Gap: the once-only decision and its
-  // two paths had no caller-level coverage. Tier: unit, through the service entry.
   it('shows the guide once on a new computer, caches the probed snapshot for immediate preview, and leads with migration', async () => {
     const { service, remote, state } = harness();
     const first = await service.firstRunGuide();
@@ -232,18 +228,15 @@ describe('setup migration service', () => {
       },
     });
     expect(state().suggestionDismissed).toBe(true);
-    expect(remote).toHaveBeenCalledTimes(2); // caps + snapshot
+    expect(remote).toHaveBeenCalledTimes(2);
 
-    // Immediate preview reuses the 60s single-use cached snapshot instead of hitting remote twice.
     const cachedPlan = await service.preview('dev-old', 1);
     expect(cachedPlan.source.deviceId).toBe('dev-old');
     expect(remote).toHaveBeenCalledTimes(2);
 
-    // Second preview (cache consumed) or forceRefresh re-fetches remotely.
     await service.preview('dev-old', 1);
     expect(remote).toHaveBeenCalledTimes(4);
 
-    // One-time gate stays consumed.
     expect(await service.firstRunGuide()).toEqual({ show: false, migration: false, legacyMigrated: false });
   });
 
@@ -251,7 +244,6 @@ describe('setup migration service', () => {
     const { service, remote } = harness();
     await service.firstRunGuide();
     expect(remote).toHaveBeenCalledTimes(2);
-    // forceRefresh must bypass AND evict the cached snapshot so a later preview also fetches fresh data.
     await service.preview('dev-old', 1, { forceRefresh: true });
     expect(remote).toHaveBeenCalledTimes(4);
     await service.preview('dev-old', 1);
@@ -283,7 +275,6 @@ describe('setup migration service', () => {
               hints: { builtinKeys: ['gemini'], imChannels: ['telegram'], sshHostCount: 0 },
             }),
     });
-    // Seed Run 1's persisted state with a provider-sign-in item from Run 1 and a manual done tick.
     state().lastRun = {
       sourceDeviceId,
       sourceName,
@@ -296,8 +287,6 @@ describe('setup migration service', () => {
     };
     const plan = await service.preview('dev-old', 7);
     const result = await service.apply({ planId: plan.planId, keys: ['skill:deploy'], approvedPluginKeys: [] }, 7, async () => true, () => {});
-    // Unfinished provider-sign-in from Run 1 is preserved; manual done tick on telegram is preserved;
-    // skill-manual:deploy is cleared because skill:deploy succeeded on retry.
     expect(result.checklist.some((item) => item.id === 'provider-sign-in:custom-oauth')).toBe(sameSource);
     expect(!!result.checklist.find((item) => item.id === 'im-channel:telegram')?.done).toBe(sameSource);
     expect(result.checklist.find((item) => item.id === 'skill-manual:deploy')).toBeUndefined();
@@ -324,7 +313,6 @@ describe('setup migration service', () => {
     expect(state().pendingMigrationOffer).toBe(true);
     expect((await service.state()).pendingMigrationOffer).toBe(true);
 
-    // While still offline, pendingOnly stays quiet and keeps pendingMigrationOffer armed.
     expect(await service.firstRunGuide({ pendingOnly: true })).toEqual({
       show: false,
       migration: false,
@@ -332,7 +320,6 @@ describe('setup migration service', () => {
     });
     expect(state().pendingMigrationOffer).toBe(true);
 
-    // Once the old computer comes online, recheck finds it without prematurely clearing pendingMigrationOffer.
     online = true;
     const rechecked = await service.firstRunGuide({ recheck: true });
     expect(rechecked).toMatchObject({
@@ -343,7 +330,6 @@ describe('setup migration service', () => {
     });
     expect(state().pendingMigrationOffer).toBe(true);
 
-    // pendingOnly surfaces the deferred offer while pendingMigrationOffer is still true.
     const deferred = await service.firstRunGuide({ pendingOnly: true });
     expect(deferred).toMatchObject({
       show: true,
@@ -351,7 +337,6 @@ describe('setup migration service', () => {
       recommendedSource: { deviceId: 'dev-old', name: 'Mac mini' },
     });
 
-    // Dismissing pending-offer permanently clears the deferred reminder.
     await service.dismiss({ kind: 'pending-offer' });
     expect(state().pendingMigrationOffer).toBe(false);
     expect(await service.firstRunGuide({ pendingOnly: true })).toEqual({
@@ -393,8 +378,6 @@ describe('setup migration service', () => {
 
 
 describe('MCP copy evidence through the service state boundary', () => {
-  // This is the real service/apply pipeline with JSON-only fake storage. It does not
-  // substitute for register.ts's private normalizeState or production live predicate.
   it.each(['saved', 'failed'] as const)('persists receipt evidence for %s without treating a fixture as register verification', async (token) => {
     let stored: PersistedSetupMigrationState = { lastRun: null, suggestionDismissed: false };
     const live = vi.fn<SetupMigrationServiceDeps['checklistItemDone']>(() => false);
@@ -467,7 +450,6 @@ describe('MCP copy evidence through the service state boundary', () => {
     expect(createChecklistDoneChecker).toHaveBeenCalledTimes(1);
     expect(scan).toHaveBeenCalledTimes(1);
 
-    // When all items are already persisted done, no checker or scan runs.
     state.lastRun!.checklist = state.lastRun!.checklist.map((item) => ({ ...item, done: true }));
     const second = await service.state();
     expect(second.lastRun?.checklist.every((item) => item.done)).toBe(true);
@@ -475,3 +457,27 @@ describe('MCP copy evidence through the service state boundary', () => {
     expect(scan).toHaveBeenCalledTimes(1);
   });
 });
+
+
+const HOST_OWNED_GROUPS = [
+  { id: 'memory', values: { maker: true } },
+  { id: 'auxiliaryModels', values: { models: ['codex-gpt-5.4-mini'] } },
+];
+for (const group of HOST_OWNED_GROUPS) {
+  for (const hostClient of [true, false]) {
+    it(`${hostClient ? 'skips' : 'imports'} the ${group.id} settings ${hostClient ? 'in a Host client without calling the Desktop writer' : 'when embedded'}`, async () => {
+      const applyPatch = vi.fn(async () => true);
+      const { service } = harness({
+        hostClient,
+        settingsGroups: [{ id: group.id, settings: { applyPatch, readCustomized: () => ({}) } }],
+        invokeRemote: async (_id, request) => request.action === 'caps'
+          ? { setupSnapshot: 1 } : snapshot({ settings: [{ id: group.id, values: group.values }] }),
+      });
+      const plan = await service.preview('dev-old', 7);
+      const key = plan.settings.find(item => item.id === group.id)!.key;
+      const result = await service.apply({ planId: plan.planId, keys: [key], approvedPluginKeys: [] }, 7, async () => true, () => {});
+      expect(result.results).toContainEqual({ key, outcome: hostClient ? 'skipped' : 'done' });
+      expect(applyPatch).toHaveBeenCalledTimes(hostClient ? 0 : 1);
+    });
+  }
+}

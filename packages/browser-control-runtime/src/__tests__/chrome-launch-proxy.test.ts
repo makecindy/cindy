@@ -52,13 +52,6 @@ describe('managed Chrome proxy launch arguments', () => {
     expect(args).not.toContain('--headless=new');
   });
 
-  // Regression: Chrome 156 on macOS accepts normal Quit but stays alive when
-  // --no-startup-window is paired with CDP. Exercise the production launch-argv
-  // contract: macOS must suppress startup UI without that automation keep-alive.
-  // Explicitly select the same profile to avoid Chrome's deferred activation
-  // of the first background tab after a restart with previously open windows.
-  // The previous Linux-only matrix missed it; headed darwin is the minimal
-  // failing input. Unit tier; real Quit/focus checks use an isolated Chrome.
   it('keeps macOS startup silent while allowing normal application Quit', () => {
     const args = launchArgs([], false, 'darwin');
     expect(args).toContain('--silent-launch');
@@ -93,10 +86,6 @@ describe('managed Chrome proxy launch arguments', () => {
   });
 
   it('treats a PAC-only launch as the explicit proxy route', () => {
-    // The host emits only `--proxy-pac-url` for a proxied start (Chromium
-    // ignores `--proxy-server` next to a PAC). That single flag must be enough
-    // to suppress the direct-mode default and to count as explicit routing
-    // for the navigation guard's proxy-mode detection.
     const pacArg = 'data:application/x-ns-proxy-autoconfig;base64,ZnVuY3Rpb24gRmluZFByb3h5Rm9yVVJMKCl7fQ==';
     const args = launchArgs([`--proxy-pac-url=${pacArg}`]);
     expect(args).not.toContain('--no-proxy-server');

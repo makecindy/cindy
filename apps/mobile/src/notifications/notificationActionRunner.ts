@@ -10,30 +10,16 @@ import {
   type NotificationActionRequest,
 } from './notificationActions';
 
-/**
- * Runs a button press from a task alert while the app stays in the background
- * (docs/product-rules/notification-actions.md).
- *
- * The press arrives outside the signed-in tree: the app may have been suspended
- * for hours or just launched. This module waits for the device-link layer to
- * offer its transport, keeps the connection for the one action, and tells the
- * person when the action did not get through.
- */
-
-/** Upper bound for one action, connection included. The system's grant can be shorter. */
 const ACTION_BUDGET_MS = 25_000;
 
 export interface NotificationActionTransport {
-  /** The guard must reach invoke's actual preSend check after connection/queue waits. */
   makerFor(deviceId: string, preSend: () => void): MobileMakerTransport;
-  /** Keep the relay connection in the background until the returned release is called. */
   holdConnection(): () => void;
 }
 
 let transport: NotificationActionTransport | null = null;
 const transportWaiters = new Set<() => void>();
 
-/** The device-link provider offers its transport while mounted; `null` withdraws it. */
 export function setNotificationActionTransport(next: NotificationActionTransport | null): void {
   transport = next;
   if (next) for (const wake of [...transportWaiters]) wake();
@@ -50,12 +36,6 @@ function transportBy(until: number): Promise<NotificationActionTransport | null>
 
 const claimedActions = new Set<string>();
 
-/**
- * A press is acted on once per process. The system replays the last response to
- * late listeners and on return to the foreground; without the claim a press
- * reported as undelivered could be sent minutes later. The key is the alert and
- * what was pressed, so a later alert of the same task is a new press.
- */
 function claimAction(key: string): boolean {
   if (claimedActions.has(key)) return false;
   claimedActions.add(key);
@@ -74,18 +54,12 @@ async function reportUndelivered(request: NotificationActionRequest | null, outc
     content: {
       title: request?.title || 'Cindy',
       body,
-      // Tapping it opens the task through the ordinary alert route.
       data: { [ACTION_RESULT_DATA_KEY]: true, ...(request ? { deepLink: request.route } : {}) },
     },
     trigger: null,
   }).catch(() => undefined);
 }
 
-/**
- * Handles a notification response if it is a button press. Returns false for an
- * ordinary tap, which the caller routes as before. Never throws: the outcome
- * the person needs to know about is reported as a local alert.
- */
 export function handleNotificationActionResponse(
   response: unknown,
   opts: { canRun?: boolean } = {},
@@ -102,7 +76,6 @@ export function handleNotificationActionResponse(
   void (async () => {
     if (request === 'invalid') { await reportUndelivered(null, 'failed'); return; }
     if (opts.canRun === false) { await reportUndelivered(request, 'failed'); return; }
-    // Anything that goes wrong on the way is a press that did not get through.
     const outcome = await runNotificationAction(request).catch((): NotificationActionOutcome => 'failed');
     if (outcome !== 'sent') await reportUndelivered(request, outcome);
   })().catch(() => undefined);
@@ -119,7 +92,6 @@ async function runNotificationAction(request: NotificationActionRequest): Promis
     const release = current.holdConnection();
     try {
       return await Promise.race([
-        // Starts no request after `until`; one already on its way may still land.
         performNotificationAction(request, current.makerFor(request.deviceId, () => {
           if (Date.now() >= until) throw new Error('notification action deadline passed');
         }), { until }),

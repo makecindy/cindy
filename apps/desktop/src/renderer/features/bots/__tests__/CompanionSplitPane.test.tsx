@@ -1,8 +1,4 @@
 // @vitest-environment jsdom
-// Unit regression for #11517: a restored background companion pane must render
-// its confirmed new home and persist that target, without navigating the window.
-// Existing route tests mount a single full-page companion and miss this boundary.
-// Minimal input: old remote target + Navigate to the same companion's new home.
 import { useSyncExternalStore } from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';

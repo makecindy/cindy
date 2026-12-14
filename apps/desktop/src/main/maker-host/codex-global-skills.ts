@@ -36,8 +36,9 @@ export interface CodexGlobalSkillsPrepareResult {
 
 interface PrepareOptions {
   homeDir?: string;
-  /** Owned storage roots, used only to recognize obsolete projections. */
+  sourceCodexHome?: string;
   managedRoots?: readonly string[];
+  appDataDir?: string;
   managedSkills?: readonly { path?: string; claudeCommandName: string }[];
 }
 
@@ -45,10 +46,12 @@ export function codexManagedSkillLinkName(command: string): `cindy-${string}` {
   return `cindy-${encodeURIComponent(command)}`;
 }
 
-function isManagedSkillTarget(target: string, roots: readonly string[]): boolean {
-  const normalized = normalizeForCompare(target);
-  if (!roots.some((root) => isSameOrInside(normalized, normalizeForCompare(root)))) return false;
-  const segments = normalized.split(path.sep);
+const SIBLING_CINDY_PROFILE_NAME_RE =
+  process.platform === 'win32'
+    ? /^cindy(?:global|dev)?(?:[-.][a-z0-9._-]+)?$/
+    : /^Cindy(?:Global|Dev)?(?:[-.][A-Za-z0-9._-]+)?$/;
+
+function hasManagedSkillLayout(segments: readonly string[]): boolean {
   return (
     segments.includes('shared-system-skills') ||
     segments.some(
@@ -58,6 +61,62 @@ function isManagedSkillTarget(target: string, roots: readonly string[]): boolean
         (segment === 'managed-agent-skills' && segments[index + 1] === 'cindy'),
     )
   );
+}
+
+function isProfileManagedSkillSegments(innerSegments: readonly string[]): boolean {
+  const [first, second, third, fourth] = innerSegments;
+  if (first === 'shared-system-skills' || first === 'system-skills') {
+    return innerSegments.length >= 2;
+  }
+  if (first === 'managed-agent-skills' && second === 'cindy') {
+    return innerSegments.length >= 3;
+  }
+  if (
+    first === 'ghost-install-state' &&
+    (second === 'skill-snapshots' || second === 'agent-skills')
+  ) {
+    return innerSegments.length >= 3;
+  }
+  if (
+    first === 'owners' &&
+    Boolean(second) &&
+    third === 'ghost-install-state' &&
+    (fourth === 'skill-snapshots' || fourth === 'agent-skills')
+  ) {
+    return innerSegments.length >= 5;
+  }
+  return false;
+}
+
+function isSiblingProfileManagedSkillTarget(
+  normalizedTarget: string,
+  siblingAppDataRoots: readonly string[],
+): boolean {
+  for (const appDataRoot of siblingAppDataRoots) {
+    const normalizedRoot = normalizeForCompare(appDataRoot);
+    if (!isSameOrInside(normalizedTarget, normalizedRoot)) continue;
+    const relative = path.relative(normalizedRoot, normalizedTarget);
+    if (!relative) continue;
+    const [profileName, ...innerSegments] = relative.split(path.sep);
+    if (!profileName || !SIBLING_CINDY_PROFILE_NAME_RE.test(profileName)) continue;
+    if (isProfileManagedSkillSegments(innerSegments)) return true;
+  }
+  return false;
+}
+
+function isManagedSkillTarget(
+  target: string,
+  roots: readonly string[],
+  siblingAppDataRoots: readonly string[] = [],
+): boolean {
+  const normalized = normalizeForCompare(target);
+  if (
+    roots.some((root) => isSameOrInside(normalized, normalizeForCompare(root))) &&
+    hasManagedSkillLayout(normalized.split(path.sep))
+  ) {
+    return true;
+  }
+  return isSiblingProfileManagedSkillTarget(normalized, siblingAppDataRoots);
 }
 
 async function cleanupLegacyAggregate(codexHome: string): Promise<void> {
@@ -91,14 +150,14 @@ async function cleanupLegacyAggregate(codexHome: string): Promise<void> {
   await fsp.rmdir(legacyAggregateDir).catch(() => undefined);
 }
 
-export function codexGlobalSkillsPaths(codexHome: string, homeDir = os.homedir()) {
+export function codexGlobalSkillsPaths(codexHome: string, homeDir = os.homedir(), sourceCodexHome = path.join(homeDir, '.codex')) {
   const skillsDir = path.join(codexHome, 'skills');
   return {
     codexHome,
     skillsDir,
     legacyCodexSkillsLink: path.join(skillsDir, CODEX_LEGACY_CODEX_SKILLS_LINK_NAME),
     sharedAgentsSkillsLink: path.join(skillsDir, CODEX_SHARED_AGENTS_SKILLS_LINK_NAME),
-    legacyCodexSkillsDir: path.join(homeDir, '.codex', 'skills'),
+    legacyCodexSkillsDir: path.join(sourceCodexHome, 'skills'),
     sharedAgentsSkillsDir: path.join(homeDir, '.agents', 'skills'),
   };
 }
@@ -144,7 +203,7 @@ export async function prepareCodexGlobalSkillsLinks(
   codexHome: string,
   opts: PrepareOptions = {},
 ): Promise<CodexGlobalSkillsPrepareResult> {
-  const paths = codexGlobalSkillsPaths(codexHome, opts.homeDir);
+  const paths = codexGlobalSkillsPaths(codexHome, opts.homeDir, opts.sourceCodexHome);
   await fsp.mkdir(paths.codexHome, { recursive: true });
   await fsp.mkdir(paths.skillsDir, { recursive: true });
 
@@ -153,9 +212,12 @@ export async function prepareCodexGlobalSkillsLinks(
   await cleanupLegacyAggregate(paths.codexHome);
 
   const realPathCache: RealPathCache = new Map();
-  const [skillsDirReal, existingEntries] = await Promise.all([
+  const appDataDir =
+    opts.appDataDir && path.isAbsolute(opts.appDataDir) ? opts.appDataDir : undefined;
+  const [skillsDirReal, existingEntries, resolvedAppDataDir] = await Promise.all([
     cachedRealPathOrNull(paths.skillsDir, realPathCache),
     fsp.readdir(paths.skillsDir),
+    appDataDir ? cachedRealPathOrNull(appDataDir, realPathCache) : Promise.resolve(null),
   ]);
   const resolvedOwnedRoots = await mapWithConcurrency(
     opts.managedRoots ?? [],
@@ -178,13 +240,14 @@ export async function prepareCodexGlobalSkillsLinks(
     ),
   ];
 
-  // Never expose a whole projection directory: preserved conflicts in it are
-  // not approved skills. Retire old aggregates and obsolete individual links.
   const desiredLinks = new Set(sourceDefs.map((source) => source.link));
   const ownedRoots = [...(opts.managedRoots ?? [])];
   for (const realRoot of resolvedOwnedRoots) {
     if (realRoot) ownedRoots.push(realRoot);
   }
+  const siblingAppDataRoots = appDataDir
+    ? [...new Set([appDataDir, ...(resolvedAppDataDir ? [resolvedAppDataDir] : [])])]
+    : [];
   const cindyEntries = existingEntries.filter((entry) => entry.startsWith('cindy-'));
   const entryChecks = await mapWithConcurrency(
     cindyEntries,
@@ -194,7 +257,14 @@ export async function prepareCodexGlobalSkillsLinks(
       if (!(await fsp.lstat(link)).isSymbolicLink()) return { kind: 'ignore' as const, link };
       const rawTarget = await fsp.readlink(link);
       const target = path.resolve(paths.skillsDir, rawTarget);
-      if (!isManagedSkillTarget(target, ownedRoots)) return { kind: 'foreign' as const, link };
+      let managed = isManagedSkillTarget(target, ownedRoots, siblingAppDataRoots);
+      if (!managed) {
+        const resolvedTarget = await cachedRealPathOrNull(link, realPathCache);
+        managed =
+          resolvedTarget !== null &&
+          isManagedSkillTarget(resolvedTarget, ownedRoots, siblingAppDataRoots);
+      }
+      if (!managed) return { kind: 'foreign' as const, link };
       if (!desiredLinks.has(link)) return { kind: 'obsolete' as const, link, rawTarget };
       return { kind: 'keep' as const, link };
     },
@@ -211,7 +281,6 @@ export async function prepareCodexGlobalSkillsLinks(
     }
   }
 
-  // Pre-inspect read-only link status in bounded parallel; only missing/stale links mutate.
   type SourcePrecheck =
     | { kind: 'resolved'; result: CodexGlobalSkillSourceResult; warning?: string }
     | { kind: 'missing'; sourceDef: (typeof sourceDefs)[number] }
@@ -274,8 +343,6 @@ export async function prepareCodexGlobalSkillsLinks(
     }
   }
 
-  // All callers share the same success contract: a verified managed Skill must
-  // have its current entry. User compatibility roots retain warning semantics.
   const failedManagedSource = sources.find(
     (source) => source.name.startsWith('cindy-') && !['linked', 'kept'].includes(source.status),
   );

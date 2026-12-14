@@ -65,8 +65,6 @@ it('opens a legacy cached task with null source instead of waiting forever', () 
   expect(state.getSession).not.toHaveBeenCalled();
 });
 
-// User decision (2026-11-27): a direct task address opens the primary plugin page.
-// Unit entrypoint: clear the mirror and navigate between two title-identical page tasks.
 it('restores each primary page from its own address without mounting the composer', async () => {
   state.getSession.mockImplementation(async (id: string) => ({
     id, title: 'Work', source: 'plugin-page', pluginSession: { instanceId: 'editor', name: 'Editor' },
@@ -83,7 +81,6 @@ it('restores each primary page from its own address without mounting the compose
   expect(screen.queryByRole('textbox', { name: 'Agent composer' })).toBeNull();
 });
 
-// Review P1, unit: the read gate consumes the same cold route detail as the page.
 it.each(['plugin-page', null])('publishes the source of an unlisted address after the detail resolves: %s', async source => {
   let resolveDetail!: (value: unknown) => void;
   state.getSession.mockImplementationOnce(() => new Promise(resolve => { resolveDetail = resolve; }));
@@ -104,8 +101,6 @@ it.each(['plugin-page', null])('publishes the source of an unlisted address afte
   expect(state.getSession).toHaveBeenCalledExactlyOnceWith('cold');
 });
 
-// Unit, #12799: neither the provisional id nor the hidden child is listed.
-// Losing the composer on either transition would interrupt active input.
 it('keeps the same composer from the side-chat preview through snapshot retirement', () => {
   const view = (id: string, snapshotId?: string) => <MemoryRouter>
     <CindyMakeSessionGate sessionId={id} sessionSnapshot={snapshotId ? { id: snapshotId, source: 'side-chat' } : null}>
@@ -121,9 +116,6 @@ it('keeps the same composer from the side-chat preview through snapshot retireme
   expect(state.getSession).not.toHaveBeenCalled();
 });
 
-// Unit #6529: the old hidden-task tests only covered warm origins. A route
-// surviving a renderer reload must pin its host before the first metadata read,
-// even when no mirror has persisted. Exercise the production gates and router.
 describe('remote task route origin', () => {
   function mountRoute(route: string, ownsWindowRoute = true, sessionId = 'child') {
     return render(<StrictMode><MemoryRouter initialEntries={[route]}>
@@ -138,8 +130,6 @@ describe('remote task route origin', () => {
     </MemoryRouter></StrictMode>);
   }
 
-  // Unit: the pending task's host row doesn't exist yet. Rendering the real
-  // route must show its composer without an existence lookup or an error.
   it.each(['local', 'remote'])('opens a %s new task before its host row arrives', async origin => {
     if (origin === 'local') state.localPreviewId = 'child';
     else state.previewId = 'child';
@@ -162,7 +152,6 @@ describe('remote task route origin', () => {
       if (device !== 'host/encoded' || state.origins.has(id)) throw new Error('Local task not found');
       return { id, source: 'side-chat', model: 'model', workingDir: '/host/work' };
     });
-    // Remount with the original URL and fresh memory, without a disk/list row.
     for (let reload = 0; reload < 2; reload++) {
       state.origins.clear();
       state.remote = [];
@@ -268,8 +257,6 @@ describe('old Cindy Make links', () => {
     expect(state.getSession).not.toHaveBeenCalled();
   });
 
-  // 协同侧栏给 Worker 发消息时，主进程会发新建通知，任务列表随即重拉。重拉期间任务短暂
-  // 不在缓存里，对话不能被卸载再重新挂载（用户看到整块清空后重新出现）。
   it('keeps an open task mounted while it briefly leaves the cached list', () => {
     state.localSource = 'desktop';
     let mounts = 0;

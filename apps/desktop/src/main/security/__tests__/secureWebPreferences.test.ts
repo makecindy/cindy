@@ -4,15 +4,6 @@ import {
   createSecureWebPreferences,
 } from '../secureWebPreferences.js';
 
-// 测试价值
-// - 生产入口与可观察结果：apps/desktop/src/main/security/secureWebPreferences.ts 的 createSecureWebPreferences；
-//   所有调用方拿到的 BrowserWindow webPreferences 必然包含全部 10 项显式安全配置且不能被覆盖降级。
-// - Bug／规则依据：审计中发现 bootstrap-electron.ts、voice-input/global.ts、electronSandboxAdapter.ts
-//   漏写了 6–10 项安全字段（依赖 Electron 默认值）；用类型与运行时工厂替代散文清单。
-// - 现有覆盖缺口：此前缺少共享安全工厂与对应防降级单测。
-// - 最小失败输入：传入运行时强制绕过类型的危险覆盖（nodeIntegration: true / enableBlinkFeatures）。
-// - tier：unit（纯函数，无 Electron 运行时依赖）。
-
 describe('createSecureWebPreferences', () => {
   it('populates all 10 explicit Electron security fields while preserving safe overrides', () => {
     const prefs = createSecureWebPreferences({

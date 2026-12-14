@@ -30,7 +30,6 @@ beforeEach(() => {
     width: 100,
   } as DOMRect);
   vi.stubGlobal('electronAPI', {
-    // Zero desktop transparency keeps the original backdrop on every platform (#9424).
     platform: 'darwin',
     appearanceSettings: {
       getSync: () => saved,
@@ -71,8 +70,6 @@ const visibilityThumb = () => screen.getByRole('slider', { name: 'settings.appea
 const visibilityTrack = () => visibilityThumb().closest('.cindy-slider')!;
 
 describe('wallpaper blur gesture persistence', () => {
-  // Upgrade regression, unit integration: a legacy artwork visibility must not
-  // reveal the desktop. Exercise the real provider, canvas and shared slider.
   it.each([undefined, 0.8])('keeps legacy visibility %s opaque until desktop opt-in and remembers both sources', async legacy => {
     saved = { ...saved, wallpaperId: 'none', wallpaperVisibility: legacy };
     const { unmount } = render(view());
@@ -98,8 +95,6 @@ describe('wallpaper blur gesture persistence', () => {
     expect(saved.desktopVisibility).toBeNull();
   });
 
-  // The real visibility slider used to save every pointer movement. Protect
-  // desktop/artwork preview and one-write commit via the real provider + control.
   it.each(['none', 'cindy-window'] as const)('previews %s visibility without writing until release', async wallpaperId => {
     saved = { ...saved, wallpaperId, wallpaperVisibility: 0.4, desktopVisibility: 0.4 };
     render(view());
@@ -163,9 +158,6 @@ describe('wallpaper blur gesture persistence', () => {
     expect(resetFields).not.toHaveBeenCalled();
     expect(visibility()).not.toBe('0.8');
   });
-  // Unit integration: zero visibility suspends rendering and interaction, but
-  // must never overwrite the preference shared by desktop and wallpaper modes.
-  // Existing gesture cases only exercised visible backgrounds.
   it.each(['none', 'cindy-window'] as const)(
     'suspends %s blur at zero visibility and restores its saved value', (wallpaperId) => {
       saved = { ...saved, wallpaperId, wallpaperVisibility: 0, wallpaperBlur: 12 };
@@ -272,9 +264,6 @@ describe('wallpaper blur gesture persistence', () => {
     act(() => changed({ ...saved, wallpaperBlur: 9 }));
     expect(blur()).toBe('9px');
   });
-  // Unit regression: the shared controls must retain an intermediate blur value
-  // when switching from None to artwork; the former switch discarded this input.
-  // Existing gesture cases only cover artwork. Native blur rendering is separate.
   it('shares the slider value between the desktop and wallpaper, saving only on release', async () => {
     saved = { ...saved, wallpaperId: 'none', desktopVisibility: 0.4 };
     render(view());
@@ -292,9 +281,6 @@ describe('wallpaper blur gesture persistence', () => {
     act(() => changed({ ...saved, wallpaperId: 'none' }));
     expect(screen.getByRole('slider', { name: 'settings.appearance.wallpaper.desktopBlurLabel' }).getAttribute('aria-valuenow')).toBe('12');
   });
-  // Unit: Windows Acrylic has one system strength, so the desktop blur there
-  // is a Switch. It shares wallpaperBlur with artwork, so turning it back on
-  // must restore the previous artwork strength rather than a fixed value.
   it('uses an on/off switch for desktop blur on Windows and restores the last strength', async () => {
     (window.electronAPI as { platform: string }).platform = 'win32';
     saved = { ...saved, wallpaperId: 'none', desktopVisibility: 0.4, wallpaperBlur: 7 };
@@ -307,7 +293,6 @@ describe('wallpaper blur gesture persistence', () => {
     expect(toggle.getAttribute('aria-checked')).toBe('false');
     fireEvent.click(toggle);
     await waitFor(() => expect(setPatch).toHaveBeenLastCalledWith({ wallpaperBlur: 7 }));
-    // Leaving the Appearance tab unmounts the section; the strength must survive it.
     fireEvent.click(toggle);
     await waitFor(() => expect(setPatch).toHaveBeenLastCalledWith({ wallpaperBlur: 0 }));
     rendered.rerender(view(false));

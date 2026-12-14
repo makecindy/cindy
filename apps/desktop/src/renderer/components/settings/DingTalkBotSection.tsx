@@ -391,7 +391,6 @@ export function useDingTalkListStatus(): { configured: boolean; tone: ImBotStatu
   return { configured: hasSecret || status.kind !== 'idle', tone: statusTone[status.kind], labelKey: statusKey[status.kind] };
 }
 
-/** 设置 → IM 机器人 → 钉钉。钉钉只有「你自己的机器人」一种方式, 未连接时表单直接在子页里。 */
 export function DingTalkBotSettings() {
   const bot = useDingTalkBot();
   const replyTarget = useImReplyTarget('dingtalk');
@@ -409,7 +408,6 @@ export function DingTalkBotSettings() {
     if (confirmed) await bot.clear();
   }, [bot, confirm, t]);
 
-  // 在填写页连上之后进这个机器人的设置页(解绑后的返回列表也只看设置页)。
   const nav = useImBotNav();
   const connected = bot.status.kind === 'connected';
   useEffect(() => {

@@ -73,7 +73,6 @@ describe('chatQuoteStore', () => {
       { text: 'kept', sourcePath: 'src/x.ts' },
     ]);
 
-    // 冷启动:内存清空后 hydrate 从 AsyncStorage 回填并通知订阅方。
     __testing.reset();
     const { getQuotes, hydrateQuotes, subscribeQuotes } = await import('@/session/chatQuoteStore');
     const seen: number[] = [];
@@ -134,8 +133,6 @@ describe('chatQuoteStore', () => {
     expect(resolveOrderedQuoteDraft('s1', 'edited', quotes)).toBeNull();
     expect(resolveOrderedQuoteDraft('s1', orderedDraft.projectedText, [quotes[1], quotes[0]])).toBeNull();
 
-    // 发送失败期间新采集的引用不在原 encodedBody 里，必须丢弃旧顺序基线，
-    // 否则重试会误命中并静默漏发 C。
     const expandedQuotes = [...quotes, { text: 'C' }];
     setOrderedQuoteDraft('s-extra', expandedQuotes, orderedDraft);
     expect(resolveOrderedQuoteDraft('s-extra', orderedDraft.projectedText, expandedQuotes)).toBeNull();
@@ -147,7 +144,6 @@ describe('chatQuoteStore', () => {
     await hydrateQuotes('s1');
     expect(resolveOrderedQuoteDraft('s1', orderedDraft.projectedText, quotes)).toEqual(orderedDraft);
 
-    // 普通引用更新明确让旧顺序基线失效。
     setQuotes('s1', quotes);
     expect(resolveOrderedQuoteDraft('s1', orderedDraft.projectedText, quotes)).toBeNull();
   });

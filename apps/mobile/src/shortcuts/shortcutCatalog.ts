@@ -16,10 +16,6 @@ export function isShortcutComputer(device: DeviceView): boolean {
   return !device.isSelf && device.remoteControlEnabled && !MOBILE_PLATFORMS.has(device.platform ?? '');
 }
 
-/**
- * Ranks online remote-controllable computers: preferred computer first, then Macs, then others.
- * Mirrors `usageWidgetCandidates` so Shortcuts and Widgets agree on "Automatic".
- */
 export function rankShortcutComputers(
   devices: readonly DeviceView[],
   preferredDeviceId?: string | null,
@@ -89,10 +85,6 @@ export interface TopPriorityTask {
   deepLink: string;
 }
 
-/**
- * Selects the highest-priority visible task using the exact same hierarchy as the iPhone
- * Live Activity (`AgentActivityBridge`): waiting for user action > unread result > running.
- */
 export function selectTopPriorityTask(
   sessions: readonly RemoteSession[],
   getActivity: (session: RemoteSession) => RemoteSessionLiveActivity | null | undefined,
@@ -236,7 +228,6 @@ export function buildShortcutCatalogSnapshot(input: {
   };
 }
 
-/** Compares catalog snapshots ignoring timestamps so App Group writes stay minimal. */
 export function shortcutCatalogSignature(snapshot: ShortcutCatalogSnapshot): string {
   return JSON.stringify({
     accountId: snapshot.accountId,

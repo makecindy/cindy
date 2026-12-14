@@ -13,6 +13,26 @@ const LEGACY_JPEG_LIMIT: usize = 180_000;
 const OVERLAY_MAX_EDGE: i32 = 4096;
 const LEGACY_MAX_EDGE: i32 = 1280;
 const OVERLAY_FALLBACK_EDGE: i32 = 1280;
+const MONITOR_RECT_TOLERANCE: i32 = 8;
+
+fn resolve_monitor_rect(requested: [i32; 4], monitor: RECT) -> Option<[i32; 4]> {
+    let width = monitor.right.checked_sub(monitor.left)?;
+    let height = monitor.bottom.checked_sub(monitor.top)?;
+    if !(1..=16384).contains(&width) || !(1..=16384).contains(&height) {
+        return None;
+    }
+    let [req_x, req_y, req_w, req_h] = requested;
+    let req_right = req_x.checked_add(req_w)?;
+    let req_bottom = req_y.checked_add(req_h)?;
+    if (monitor.left - req_x).abs() > MONITOR_RECT_TOLERANCE
+        || (monitor.top - req_y).abs() > MONITOR_RECT_TOLERANCE
+        || (monitor.right - req_right).abs() > MONITOR_RECT_TOLERANCE
+        || (monitor.bottom - req_bottom).abs() > MONITOR_RECT_TOLERANCE
+    {
+        return None;
+    }
+    Some([monitor.left, monitor.top, width, height])
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct OverlayBudget {
@@ -88,7 +108,6 @@ struct FrameEncoder {
     jpeg_end: usize,
 }
 
-// The memory DC and its selected DIB belong to one bound desktop and monitor.
 struct CaptureSurface {
     target: HDC,
     dib: HBITMAP,
@@ -219,29 +238,28 @@ impl Capture {
         {
             self.clear_cache();
         }
-        let [x, y, width, height] = self.rect;
+        let [req_x, req_y, req_w, req_h] = self.rect;
+        let requested = RECT {
+            left: req_x,
+            top: req_y,
+            right: req_x.saturating_add(req_w),
+            bottom: req_y.saturating_add(req_h),
+        };
         unsafe {
-            // Verify the requested region remains exactly one physical monitor.
-            // A geometry change invalidates capture instead of sampling another screen.
-            let monitor = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONULL);
+            let monitor = MonitorFromRect(&requested, MONITOR_DEFAULTTONULL);
             let mut info: MONITORINFO = mem::zeroed();
             info.cbSize = mem::size_of::<MONITORINFO>() as u32;
-            if monitor.is_null()
-                || GetMonitorInfoW(monitor, &mut info) == 0
-                || info.rcMonitor.left != x
-                || info.rcMonitor.top != y
-                || info.rcMonitor.right - x != width
-                || info.rcMonitor.bottom - y != height
-            {
+            let Some([x, y, width, height]) = (!monitor.is_null()
+                && GetMonitorInfoW(monitor, &mut info) != 0)
+                .then(|| resolve_monitor_rect(self.rect, info.rcMonitor))
+                .flatten()
+            else {
                 return denied();
-            }
+            };
             if self.monitor != monitor {
                 self.clear_cache();
                 self.monitor = monitor;
             }
-            // The negotiated path is also the normal video source. Do not force
-            // it through the legacy 1280px compatibility-preview ceiling.
-            // After a high-detail overflow, later frames reuse the kept edge.
             let (w, h) = scale_size(
                 width,
                 height,
@@ -281,7 +299,6 @@ impl Capture {
                 SRCCOPY | CAPTUREBLT,
             );
             ReleaseDC(ptr::null_mut(), source);
-            // The cursor is not necessarily included in the screen DC.
             let mut cursor: CURSORINFO = mem::zeroed();
             cursor.cbSize = mem::size_of::<CURSORINFO>() as u32;
             if !self.overlay
@@ -313,13 +330,11 @@ impl Capture {
             if GdiFlush() == 0 || ok == 0 {
                 return Err(error());
             }
-            // GDI has finished writing. The selected 32-bit top-down DIB owns this
-            // contiguous allocation until its CaptureSurface is dropped.
             let data = std::slice::from_raw_parts(surface.pixels.as_ptr(), (w * h * 4) as usize);
             self.encoder
                 .update(data, w, h, self.overlay, &mut self.budget)?;
             let cursor = if self.overlay {
-                self.cursor.read(self.rect, self.cursor_png)
+                self.cursor.read([x, y, width, height], self.cursor_png)
             } else {
                 None
             };
@@ -554,5 +569,32 @@ mod tests {
         .unwrap();
         assert_eq!(chosen, Some((1280, 720, 10)));
         assert_eq!(attempts, [(1280, 720, 10)]);
+    }
+
+    #[test]
+    fn resolves_monitor_rect_across_dpi_rounding_drift_and_rejects_mismatches() {
+        let primary = RECT {
+            left: 0,
+            top: 0,
+            right: 2560,
+            bottom: 1440,
+        };
+        assert_eq!(
+            resolve_monitor_rect([0, 0, 2561, 1440], primary),
+            Some([0, 0, 2560, 1440])
+        );
+        let secondary = RECT {
+            left: -1920,
+            top: 0,
+            right: 0,
+            bottom: 1080,
+        };
+        assert_eq!(
+            resolve_monitor_rect([-1921, -1, 1922, 1081], secondary),
+            Some([-1920, 0, 1920, 1080])
+        );
+        assert_eq!(resolve_monitor_rect([0, 0, 1920, 1080], primary), None);
+        assert_eq!(resolve_monitor_rect([100, 100, 800, 600], primary), None);
+        assert_eq!(resolve_monitor_rect([-1940, 0, 1920, 1080], secondary), None);
     }
 }

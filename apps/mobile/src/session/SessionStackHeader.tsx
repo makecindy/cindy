@@ -22,7 +22,6 @@ type ActionsProps = Pick<SessionHeaderNativeActionsProps, 'available' | 'details
   onDesktop(): void;
 };
 
-/** Real toolbar buttons retain the system's side/bottom navigation adaptation. */
 export function SessionStackActions({ available, detailsOnly, screen, filesDisabled,
   onFiles, onDetails, onDesktop }: ActionsProps) {
   const { t } = useTranslation();
@@ -35,8 +34,6 @@ export function SessionStackActions({ available, detailsOnly, screen, filesDisab
   const pressScreen = useNavigationCallback(screen?.onPress);
   const hasScreen = !!screen;
   const screenLabel = screen?.label;
-  // Stack.Toolbar derives options from children identity. Keep the whole array
-  // stable through navigation feedback and unrelated message/store updates.
   const items = useMemo(() => [
     detailsOnly ? null : <Stack.Toolbar.Button key="desktop"
       icon={require('../../assets/navigation/monitor.png')} iconRenderingMode="template"
@@ -59,7 +56,6 @@ type HeaderProps = ActionsProps & SessionHeaderNativeTitleProps & {
   onOpenSessionList?: () => void;
 };
 
-/** Horizontal system header keeps the existing custom title and native actions. */
 export function SessionStackHeader({ titleMaxWidth, listOnly, onBack, onOpenSessionList,
   available, detailsOnly, screen, filesDisabled, filesDisabledReason, onFiles, onDetails, onDesktop,
   title, projectIcon, automation, tags, pinned, syncing, syncingImmediately, notice, onTagsPress, onTitleDoubleTap }: HeaderProps) {
@@ -86,13 +82,10 @@ export function SessionStackHeader({ titleMaxWidth, listOnly, onBack, onOpenSess
   const automationLabel = automation?.label;
   const canPressTags = !!onTagsPress;
   const canRename = !!onTitleDoubleTap;
-  // Tags are JSON presentation data; equal snapshots may arrive as new arrays.
-  // Compare all fields, including removals, rather than freezing visible data.
   const stableTags = useStableValue(tags, (previous, next) => reuseJsonSnapshot(previous, next) === previous);
   const screenOptions = useMemo(() => ({ headerShown: true, headerTransparent: true,
       headerShadowVisible: false, headerBackVisible: false, headerTitleAlign: 'center' as const,
       headerStyle: { backgroundColor: 'transparent' }, headerTintColor: colors.textPrimary,
-      // Route-owned title options survive its unmount during a pop transition.
       headerTitle: () => <View style={{ width: titleMaxWidth, height: navigationChrome.target,
         minWidth: 0, flexShrink: 1, overflow: 'hidden', justifyContent: 'center' }}>
         <SessionHeaderNativeTitle

@@ -13,7 +13,6 @@ describe('makeRootSwappedLayout', () => {
     );
     expect(kinds).toEqual(['right-tabs', 'chat-main']);
     expect(validateLayout(swapped!)).toEqual({ ok: true });
-    // 原树保持默认顺序(immutable)。
     const originalKinds = (layout.content as { children: { node: { panelKind: string } }[] }).children.map(
       (c) => c.node.panelKind,
     );

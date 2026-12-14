@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -15,14 +16,8 @@ import type {
 
 export const LANGUAGE = 'typescript';
 
-// Mirror @anthropic-ai/claude-agent-sdk cli.js: 10MB hard ceiling for didOpen.
-// tsserver chokes on huge generated files and never recovers, so we refuse
-// before opening rather than killing the LSP host's project graph.
 export const FILE_SIZE_LIMIT_BYTES = 10 * 1024 * 1024;
 
-// Mirror Anthropic's per-tool result cap; keeps single tool call comfortably
-// below Claude Code's inline display threshold so the LLM parses it directly
-// instead of falling back to grep on an offloaded tool-results file.
 export const MAX_OUTPUT_CHARS = 100_000;
 
 const SYMBOL_KIND_NAMES: Record<number, string> = {
@@ -96,23 +91,12 @@ export function toLspPosition(line: number, character: number): Position {
   return { line: line - 1, character: character - 1 };
 }
 
-/**
- * Mirror Anthropic's i58: workdir-relative forward-slash path, fallback to the
- * decoded absolute path when the URI is outside the workdir (so out-of-tree
- * results from references / goto-definition still render legibly).
- */
 export function relativeFilePath(uri: string, workdir: string): string {
   if (!uri) return '<unknown location>';
   let abs = uri.replace(/^file:\/\//, '');
-  // Decode BEFORE stripping the leading `/` — Windows file URIs come as
-  // `file:///d%3A/foo`, where the drive-letter colon is percent-encoded.
-  // If we test the regex before decoding, `/d%3A/foo` won't match `/<letter>:`
-  // and the leading slash sticks around, turning relative paths into absolute
-  // ones (caught by bench-lsp.ts on first end-to-end run).
   try {
     abs = decodeURIComponent(abs);
   } catch {
-    // keep encoded form on decode error rather than dropping the path entirely
   }
   if (/^\/[A-Za-z]:/.test(abs)) abs = abs.slice(1);
   if (workdir) {
@@ -139,10 +123,6 @@ export function formatCallHierarchyItemText(item: CallHierarchyItem, workdir: st
   return out;
 }
 
-/**
- * Recursive document symbol formatter; indents by depth, matches Anthropic's
- * IGK output ("name (Kind) [detail] - Line N").
- */
 export function formatDocumentSymbolHierarchical(symbol: DocumentSymbol, depth = 0): string[] {
   const indent = '  '.repeat(depth);
   const kind = symbolKindName(symbol.kind);
@@ -206,33 +186,74 @@ export function isDocumentSymbol(symbol: DocumentSymbol | SymbolInformation): sy
   return 'selectionRange' in symbol;
 }
 
-/**
- * gitignore filter — mirrors Anthropic's oGK. Reused by goto_definition /
- * find_references / workspace_symbol so refs landing in build outputs or
- * generated code don't drown the real results.
- */
+const MAX_IGNORE_BYTES = 4 * 1024 * 1024;
+
+function gitRoot(workdir: string): Promise<string | null> {
+  return new Promise<string | null>((resolve) => {
+    execFile('git', ['rev-parse', '--show-toplevel'], { cwd: workdir, timeout: 5_000, windowsHide: true },
+      (error, stdout) => resolve(error ? null : stdout.replace(/\n$/, '')));
+  }).catch(() => null);
+}
+
+function outside(relative: string): boolean {
+  return relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative);
+}
+
+async function checkoutAlias(workdir: string, root: string): Promise<string | null> {
+  if (!outside(path.relative(root, workdir))) return null;
+  let dir = path.resolve(workdir);
+  while (true) {
+    const resolved = await realpath(dir).catch(() => null);
+    if (!resolved) return null;
+    const relative = path.relative(root, resolved);
+    if (!relative) return dir;
+    if (outside(relative)) return null;
+    const parent = path.dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+}
+
 export async function filterGitIgnoredUris(workdir: string, uris: string[]): Promise<Set<string>> {
-  if (uris.length === 0) return new Set();
   const uriToAbs = new Map<string, string>();
+  let root: string | null | undefined;
+  let alias: string | null = null;
   for (const uri of uris) {
     if (!uri || uriToAbs.has(uri)) continue;
-    const abs = uriToPath(uri);
-    if (abs) uriToAbs.set(uri, abs);
-  }
-  if (uriToAbs.size === 0) return new Set();
-
-  const files = Array.from(uriToAbs.values());
-  const batchSize = 50;
-  const batches: string[][] = [];
-  for (let i = 0; i < files.length; i += batchSize) {
-    batches.push(files.slice(i, i + batchSize));
+    let abs = uriToPath(uri);
+    if (!abs || abs.includes('\0')) continue;
+    const relative = path.relative(workdir, abs);
+    if (!relative || path.isAbsolute(relative)) continue;
+    if (outside(relative)) {
+      if (root === undefined) {
+        root = await gitRoot(workdir);
+        if (root) alias = await checkoutAlias(workdir, root);
+      }
+      if (!root) continue;
+      if (alias) {
+        const fromAlias = path.relative(alias, abs);
+        if (!outside(fromAlias)) abs = path.join(root, fromAlias);
+      }
+      if (outside(path.relative(root, abs))) continue;
+    }
+    uriToAbs.set(uri, abs);
   }
 
   const ignoredAbs = new Set<string>();
-  const results = await Promise.all(batches.map((batch) => runGitCheckIgnore(workdir, batch)));
-  for (const lines of results) {
-    for (const line of lines) ignoredAbs.add(line);
+  let batch: string[] = [];
+  let bytes = 0;
+  for (const file of new Set(uriToAbs.values())) {
+    const size = Buffer.byteLength(file) + 1;
+    if (size > MAX_IGNORE_BYTES) continue;
+    if (bytes + size > MAX_IGNORE_BYTES) {
+      await runGitCheckIgnore(workdir, batch, ignoredAbs);
+      batch = [];
+      bytes = 0;
+    }
+    batch.push(file);
+    bytes += size;
   }
+  if (batch.length) await runGitCheckIgnore(workdir, batch, ignoredAbs);
 
   const ignoredUris = new Set<string>();
   for (const [uri, abs] of uriToAbs) {
@@ -241,27 +262,45 @@ export async function filterGitIgnoredUris(workdir: string, uris: string[]): Pro
   return ignoredUris;
 }
 
-function runGitCheckIgnore(workdir: string, batch: string[]): Promise<string[]> {
-  return new Promise((resolve) => {
-    execFile(
+function runGitCheckIgnore(workdir: string, batch: string[], ignored: Set<string>, retry = true): Promise<void> {
+  return new Promise<void>((resolve) => {
+    let failed = false;
+    let stdinClosedEarly = false;
+    const child = execFile(
       'git',
-      ['check-ignore', ...batch],
-      { cwd: workdir, timeout: 5_000, windowsHide: true },
-      (_err, stdout) => {
-        const out: string[] = [];
-        for (const line of stdout.split(/\r?\n/)) {
-          const trimmed = line.trim();
-          if (trimmed) out.push(trimmed);
+      ['check-ignore', '--stdin', '-z'],
+      { cwd: workdir, timeout: 5_000, windowsHide: true, encoding: 'buffer', maxBuffer: MAX_IGNORE_BYTES },
+      (error, stdout, stderr) => {
+        if (!failed && retry && error?.code === 128 && batch.length > 1) {
+          const message = stderr.toString('utf8');
+          const rejected = batch.find((file) => message.includes(`'${file}'`));
+          if (rejected) {
+            resolve(runGitCheckIgnore(workdir, batch.filter((file) => file !== rejected), ignored, false));
+            return;
+          }
         }
-        resolve(out);
+        if (!error && !failed && !stdinClosedEarly) {
+          for (const file of stdout.toString('utf8').split('\0')) {
+            if (file) ignored.add(file);
+          }
+        }
+        resolve();
       },
     );
-  });
+    const abort = () => {
+      failed = true;
+      child.kill();
+    };
+    child.stdout?.on('error', abort);
+    child.stderr?.on('error', abort);
+    child.stdin?.on('error', (error: NodeJS.ErrnoException) => {
+      if (error.code === 'EPIPE' || error.code === 'EOF') stdinClosedEarly = true;
+      else abort();
+    });
+    child.stdin?.end(batch.join('\0') + '\0');
+  }).catch(() => undefined);
 }
 
-// Compatibility re-export: typescript-launcher and external callers still
-// reference fileToUri / pathToFileURL semantics. Kept thin so the v3 surface
-// stays Anthropic-aligned without breaking consumers that bypass tools.
 export function fileToUri(workdir: string, file: string): string {
   return pathToFileURL(resolveFileInWorkdir(workdir, file)).toString();
 }

@@ -17,9 +17,7 @@ describe('theme-import 颜色解析', () => {
     ['282c34', { r: 40, g: 44, b: 52 }],
     ['#333', { r: 51, g: 51, b: 51 }],
     ['#FFF', { r: 255, g: 255, b: 255 }],
-    // 8 位 hex：VSCode 主题里的半透明边框，剥掉 alpha 当实色用。
     ['#30363d80', { r: 48, g: 54, b: 61 }],
-    // 4 位简写同理。
     ['#333a', { r: 51, g: 51, b: 51 }],
     ['rgb(97, 175, 239)', { r: 97, g: 175, b: 239 }],
     ['rgba(97, 175, 239, 0.5)', { r: 97, g: 175, b: 239 }],
@@ -27,8 +25,6 @@ describe('theme-import 颜色解析', () => {
     expect(parseCssColor(input)).toEqual(expected);
   });
 
-  // 回归:百分号通道是 0-100% → 0-255，不能当原值用（`rgb(100%,0%,0%)` 是纯红，
-  // 按原值会解析成 {r:100} 这个几乎全黑的暗红）。
   it.each([
     ['rgb(100%, 0%, 0%)', { r: 255, g: 0, b: 0 }],
     ['rgb(0%, 100%, 0%)', { r: 0, g: 255, b: 0 }],
@@ -41,7 +37,6 @@ describe('theme-import 颜色解析', () => {
   it('解析 hsl()（Obsidian 主题常用 hsl(var(--accent-h) ...) 展开后的形态）', () => {
     expect(parseCssColor('hsl(0, 0%, 100%)')).toEqual({ r: 255, g: 255, b: 255 });
     expect(parseCssColor('hsl(0, 0%, 0%)')).toEqual({ r: 0, g: 0, b: 0 });
-    // 空格分隔的现代语法也要认。
     expect(parseCssColor('hsl(120 100% 50%)')).toEqual({ r: 0, g: 255, b: 0 });
   });
 
@@ -64,7 +59,6 @@ describe('theme-import 颜色解析', () => {
 
 describe('theme-import HSL 三元组换算', () => {
   it.each([
-    // one-dark-pro.ts 里手写的精确换算样本（该主题的 HSL 与 hex 严格对应）。
     ['#282c34', '220 13% 18%'],
     ['#abb2bf', '219 14% 71%'],
     ['#ffffff', '0 0% 100%'],
@@ -108,9 +102,9 @@ describe('theme-import 派生与判定', () => {
   });
 
   it('isDarkBackground 判定常见主题底色', () => {
-    expect(isDarkBackground({ r: 40, g: 44, b: 52 })).toBe(true); // #282c34
-    expect(isDarkBackground({ r: 250, g: 250, b: 250 })).toBe(false); // #FAFAFA
-    expect(isDarkBackground({ r: 253, g: 246, b: 227 })).toBe(false); // solarized base3
+    expect(isDarkBackground({ r: 40, g: 44, b: 52 })).toBe(true);
+    expect(isDarkBackground({ r: 250, g: 250, b: 250 })).toBe(false);
+    expect(isDarkBackground({ r: 253, g: 246, b: 227 })).toBe(false);
   });
 
   it('contrastRatio 黑白为 21:1', () => {

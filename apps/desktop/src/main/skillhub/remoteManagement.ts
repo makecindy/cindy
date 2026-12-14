@@ -57,7 +57,6 @@ function fail(
 const str = (v: unknown, max = 256): string =>
   typeof v === 'string' && v.length > 0 && v.length <= max ? v : fail();
 
-/** Host-owned identities and per-controller receipts; no local renderer path authority. */
 export class RemoteSkillsManagement<T> {
   private operations = new Map<string, Operation>();
   constructor(private readonly deps: RemoteSkillsDeps<T>) {}
@@ -113,7 +112,6 @@ export class RemoteSkillsManagement<T> {
         },
         marketUnavailable = false;
       try {
-        // New controllers use the paginated catalog API independently of scans.
         if (input.installedOnly !== true) {
           market = await this.deps.market(
             typeof input.query === 'string' ? input.query.slice(0, 256) : '',
@@ -192,7 +190,6 @@ export class RemoteSkillsManagement<T> {
             record.view.market.catalogScope ?? 'market',
           );
         } catch {
-          /* Keep installed content readable when the market is unavailable. */
         }
       }
       if (!access.current()) fail('NOT_FOUND');
@@ -225,8 +222,6 @@ export class RemoteSkillsManagement<T> {
       market = (await this.deps.latest(name, scope)) ?? undefined;
       if (!market || market.version !== input.version || !access.current()) fail('NOT_FOUND');
     }
-    // Two identical begin calls may finish their async reads together. Recheck
-    // the receipt at the final allocation point before starting any mutation.
     if (this.operations.has(operationId)) {
       const existing = this.operation(peer, operationId);
       if (existing.fingerprint !== fingerprint) fail();

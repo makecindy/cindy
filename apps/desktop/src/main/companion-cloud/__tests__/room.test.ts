@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { ROOM_HISTORY_MAX_PAGES, readAllRoomMessages, searchCompanionRooms, transcriptPageOf } from '../room.js';
+import { createCompanionTranscriptCache, ROOM_HISTORY_MAX_PAGES, readAllRoomMessages, searchCompanionRooms, transcriptPageOf } from '../room.js';
 import type { CompanionTranscriptMessage } from '../../../shared/companionCloud.js';
 import { deliverDirectRoomMessage } from '../directRoom.js';
 import { fakeApi } from './fakes.js';
@@ -26,7 +26,6 @@ it('delivers image-only private room input to the canonical session after valida
 
 describe('reading the whole room', () => {
   it('pages through every message and orders by message time, not arrival', async () => {
-    // Seq 101..200 arrived later but are older history (uploaded by a backfill).
     const room = [...Array.from({ length: 100 }, (_, i) => message(i + 1, 10_000 + i)),
       ...Array.from({ length: 100 }, (_, i) => message(i + 101, 1_000 + i, 'bot'))];
     const { api } = fakeApi((route) => {
@@ -44,7 +43,6 @@ describe('reading the whole room', () => {
 
 describe('reading the whole room for a take-over or a merge', () => {
   const pages = (count: number) => fakeApi((route) => {
-    // `count` full pages, newest first; seq counts down from count * 100.
     const before = Number(/before=(\d+)/.exec(route)?.[1] ?? count * 100 + 1);
     const top = before - 1;
     if (top < 1) return [];
@@ -67,8 +65,37 @@ describe('reading the whole room for a take-over or a merge', () => {
 describe('transcript pages', () => {
   const at = (createdAt: number, n: number): CompanionTranscriptMessage => ({ id: `x${n}`, seq: String(n), role: 'user', text: `${n}`, createdAt });
 
+  it.each([true, false])('older pages use the latest initiated completed scan (older finishes first: %s)', async olderFirst => {
+    const cache = createCompanionTranscriptCache();
+    const older = Promise.withResolvers<CompanionTranscriptMessage[]>();
+    const newer = Promise.withResolvers<CompanionTranscriptMessage[]>();
+    const first = cache.read('room', undefined, () => older.promise);
+    const second = cache.read('room', undefined, () => newer.promise);
+    if (olderFirst) { older.resolve([at(1, 1)]); await first; }
+    newer.resolve([at(2, 2)]);
+    await second;
+    older.resolve([at(1, 1)]);
+    await first;
+    const load = vi.fn(async () => []);
+    const authorize = vi.fn(async () => undefined);
+    expect((await cache.read('room', '3', load, authorize)).messages.map(item => item.text)).toEqual(['2']);
+    expect(authorize).toHaveBeenCalledTimes(1);
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it('does not repopulate an invalidated room from its old in-flight scan', async () => {
+    const cache = createCompanionTranscriptCache();
+    const scan = Promise.withResolvers<CompanionTranscriptMessage[]>();
+    const pending = cache.read('room', undefined, () => scan.promise);
+    cache.invalidate('room');
+    scan.resolve([at(1, 1)]);
+    await pending;
+    const load = vi.fn(async () => [at(2, 2)]);
+    expect((await cache.read('room', '3', load)).messages.map(item => item.text)).toEqual(['2']);
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+
   it('returns the latest page and a cursor for older messages, keeping equal times together', () => {
-    // 102 messages; the 100-message boundary falls between two that share a time: both stay.
     const messages = Array.from({ length: 102 }, (_, i) => at(i === 2 ? 1 : i, i));
     const first = transcriptPageOf(messages);
     expect(first.messages).toHaveLength(101);

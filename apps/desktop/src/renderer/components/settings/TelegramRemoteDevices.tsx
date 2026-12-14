@@ -1,18 +1,4 @@
 import { Button } from '@/components/ui/button';
-/**
- * TelegramRemoteDevices —— 个人 Telegram bot 设置卡里的「我的其他设备」区块。
- *
- * 为什么需要它: 个人 bot 是 BYO token 直连 Bot API 的长轮询, 同一 token 同时
- * 只有一台设备能收消息, 而两台设备之间没有任何通信通道。想让另一端让位, 原本
- * 只能人肉跑去那台机器上操作 —— 这里借 device-link 隧道补上这一步。
- *
- * 边界(与被控端 telegramRemoteControl.ts 对称): 只能让对方**下线**(停轮询),
- * 拿不到也删不掉对方的凭证; 解绑仍然只能在那台机器本地做。
- *
- * 老被控端没有这两个 channel → 隧道回 CHANNEL_NOT_ALLOWED, 这里显示「该设备
- * 版本不支持」而不是静默失败 —— 远程下线要等对方升级到含此功能的版本才可用,
- * 这一点必须让用户当场看见, 否则会以为是自己点错了。
- */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -30,18 +16,14 @@ const log = createLogger('TelegramRemoteDevices');
 const STATUS_CHANNEL = 'device-link:telegram:status';
 const SET_ONLINE_CHANNEL = 'device-link:telegram:set-online';
 
-/** 与被控端 TelegramRemoteStatus 同形(无凭证 / 无 owner id / 无 bot 身份)。 */
 interface RemoteStatus {
   kind: 'idle' | 'connecting' | 'connected' | 'conflict' | 'offline' | 'error';
   appId: string | null;
-  /** 诊断原文(可能是英文技术串), 不直接展示。 */
   reason: string | null;
-  /** 稳定错误分类, 展示走 i18n。 */
   code: 'invalid-token' | 'provider-api' | 'network' | 'secret-unavailable' | null;
   official?: OfficialTelegramStatus;
 }
 
-/** 每台设备的探测结果:未知(拉取中)/ 拿到状态 / 版本太老 / 拉取失败。 */
 type Probe =
   | { state: 'loading' }
   | { state: 'ok'; status: RemoteStatus }
@@ -52,7 +34,6 @@ function isChannelNotAllowed(err: unknown): boolean {
   return extractIpcError(err)?.code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED';
 }
 
-/** Stable device-link IPC codes → localized copy; never surface transport messages in UI. */
 const TELEGRAM_REMOTE_FAILURE_I18N: Record<string, string> = {
   PRECONDITION_FAILED: 'settings.telegramBot.remoteDevices.state.otherBot',
   DEVICE_LINK_REMOTE_DISABLED: 'settings.telegramBot.remoteDevices.failure.remoteDisabled',
@@ -79,7 +60,6 @@ export function TelegramRemoteDevices({ selfAppId }: { selfAppId: string | null 
   const { devices, loaded } = useSelectableDevices();
   const [probes, setProbes] = useState<Record<string, Probe>>({});
   const [busyDeviceId, setBusyDeviceId] = useState<string | null>(null);
-  /** 请求序号: presence 抖动会重触发探测, 老响应不得覆盖新一轮结果。 */
   const probeSeq = useRef(0);
 
   const probeAll = useCallback(async () => {
@@ -133,12 +113,9 @@ export function TelegramRemoteDevices({ selfAppId }: { selfAppId: string | null 
           { online: false, expectedAppId },
         ])) as RemoteStatus;
         setProbes((prev) => ({ ...prev, [deviceId]: { state: 'ok', status: result } }));
-        // 远端执行失败也会作为成功的 device-link 响应回来(例如目标机写不进下线标志时
-        // 只落 error 并保持轮询)。不核对终态就报成功, 会让人以为冲突已经解除。
         if (result.kind !== 'offline') {
           toast.error(
             t('logic.toasts.telegramRemoteFailed', {
-              // 远端的 reason 同样是诊断原文, 展示一律走 code / 状态 i18n。
               message:
                 result.kind === 'error' && result.code
                   ? t(`settings.telegramBot.errorCode.${result.code}`)
@@ -155,7 +132,6 @@ export function TelegramRemoteDevices({ selfAppId }: { selfAppId: string | null 
         } else {
           const ipcError = extractIpcError(err);
           if (ipcError?.code === 'PRECONDITION_FAILED') await probeAll();
-          // 原始 message 只写诊断日志；toast 只能展示稳定 code 对应的 locale 文案。
           log.error('remote set-online failed', {
             code: ipcError?.code ?? null,
             error: err instanceof Error ? err.message : String(err),
@@ -173,7 +149,6 @@ export function TelegramRemoteDevices({ selfAppId }: { selfAppId: string | null 
     [busyDeviceId, probeAll, t],
   );
 
-  // 一台其他设备都没有时整块不出现 —— 单机用户不该看到一个恒空的区块。
   if (!loaded || devices.length === 0) return null;
 
   return (
@@ -205,8 +180,6 @@ export function TelegramRemoteDevices({ selfAppId }: { selfAppId: string | null 
             : official?.status === 'error' ? 'error'
             : official?.bindingState !== 'confirmed' ? 'notConfigured'
             : official.status === 'connected' && official.available ? 'connected' : 'offline';
-          // 只有"正在占着同一个 bot"才值得给下线按钮: 不同 bot 根本不冲突,
-          // 已下线/未绑定的更没有可下线的东西。
           const sameBot = !!status?.appId && (!selfAppId || status.appId === selfAppId);
           const canTakeOffline =
             d.online && sameBot && (status.kind === 'connected' || status.kind === 'conflict');
