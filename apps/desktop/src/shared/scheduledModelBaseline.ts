@@ -13,6 +13,7 @@ export function isScheduledBaselinePermissionMode(value: unknown): value is Sche
 export interface ScheduledModelBaseline {
   scopeId: string;
   pendingBotProfileVersion?: number;
+  modelGroupId?: string;
   agentKind: MakerEngineKindWire;
   agentDeviceId?: string | null;
   model: string;
@@ -23,6 +24,22 @@ export interface ScheduledModelBaseline {
   fastMode: boolean | 'ultrafast';
   thinking?: boolean;
   permissionMode?: ScheduledBaselinePermissionMode;
+}
+
+const SCHEDULED_BASELINE_MODEL_GROUP_ID_MAX = 256;
+
+export function normalizeScheduledBaselineModelGroupId(value: unknown): string | undefined | null {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > SCHEDULED_BASELINE_MODEL_GROUP_ID_MAX) return null;
+  return trimmed;
+}
+
+export function scheduledBaselineModelGroupId(raw: string | null | undefined): string | null {
+  const baseline = parseScheduledModelBaseline(raw);
+  if (!baseline || baseline.pendingBotProfileVersion || !baseline.modelGroupId) return null;
+  return baseline.modelGroupId;
 }
 
 function parsePriorTaskAccounts(value: unknown): Record<string, string | null> | null | undefined {
@@ -47,7 +64,9 @@ export function parseScheduledModelBaseline(value: unknown): ScheduledModelBasel
     };
     const effort = parsed?.effort === '' ? null : parsed?.effort;
     const priorTaskAccounts = parsePriorTaskAccounts(parsed?.priorTaskAccounts);
+    const modelGroupId = normalizeScheduledBaselineModelGroupId(parsed?.modelGroupId);
     if (!parsed || typeof parsed.scopeId !== 'string' ||
+      modelGroupId === null ||
       !['claude-code', 'codex', 'pi', 'acp'].includes(parsed.agentKind) ||
       (parsed.agentDeviceId !== undefined && parsed.agentDeviceId !== null && typeof parsed.agentDeviceId !== 'string') ||
       typeof parsed.model !== 'string' || !parsed.model ||
@@ -63,6 +82,7 @@ export function parseScheduledModelBaseline(value: unknown): ScheduledModelBasel
       ? 'acp' : parsed.agentKind;
     return {
       ...parsed,
+      ...(modelGroupId !== undefined ? { modelGroupId } : {}),
       ...(priorTaskAccounts !== undefined ? { priorTaskAccounts } : {}),
       agentKind,
       effort,

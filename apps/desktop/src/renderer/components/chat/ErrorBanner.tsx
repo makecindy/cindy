@@ -7,6 +7,7 @@ import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
 import { remoteAgentLimitErrorKey } from '../../../shared/remoteAgentLimits';
 import { sharedTaskRecoveryFor } from '../../../shared/sharedTaskRecovery';
 import { pluginEngineKeyFromProviderId, pluginEngineSettingsPath } from '../../../shared/pluginEngines';
+import { isPluginEngineProviderIdShape } from '../../../shared/subscriptionAccounts';
 import { useCodexRateLimits } from '@/hooks/useCodexRateLimits';
 import { useCodexRateLimitReset } from '@/hooks/useCodexRateLimitReset';
 import { Button } from '@/components/ui/button';
@@ -16,7 +17,7 @@ import { buildChatErrorExplain, resolveExternalErrorProviderName } from '@/lib/c
 import { renderProviderErrorExplanation } from './ProviderErrorExplanation';
 import { AutoReviewRecoveryActions } from './AutoReviewRecoveryActions';
 import { isSharedTaskPeer } from '@cindy/device-link';
-import { isCodexGatewayWireModel, isOpenAiSubscriptionProvider } from '@cindy/model-providers';
+import { isClaudeSubscriptionProvider, isCodexGatewayWireModel, isOpenAiSubscriptionProvider } from '@cindy/model-providers';
 import { useProviders } from '@/hooks/useProviders';
 
 import { useEffect, useRef, useState } from 'react';
@@ -277,7 +278,8 @@ export function ErrorBanner({
     agentKind === 'codex' && errorReason === 'codex_history_oversized';
   const isSshRemoteSession = Boolean(remoteHostId);
   const normalizedProviderId = providerId?.trim() || null;
-  const authProviderId = errorSourceProviderId?.trim() || normalizedProviderId;
+  const explicitErrorSourceProviderId = errorSourceProviderId?.trim() || null;
+  const authProviderId = explicitErrorSourceProviderId || normalizedProviderId;
   const geminiLimit = isProviderSafetyRefusal ? null : parseGeminiInputRateLimit(error);
   const isQuotaExhausted =
     !isProviderSafetyRefusal && geminiLimit === null && isQuotaExhaustedErrorMessage(error);
@@ -397,8 +399,23 @@ export function ErrorBanner({
   const remoteGuidance = localizeUnavailableModelGroup(error, t)
     ?? (remoteErrorKey && i18n.exists(remoteErrorKey) ? t(remoteErrorKey) : undefined);
   const terminalRateLimitRetryProgress = isRecoverable ? parseTerminalRateLimitRetryProgress(error, errorReason) : null;
+  const explicitErrorSourceProvider = explicitErrorSourceProviderId
+    ? errorProviders.find((provider) => provider.id === explicitErrorSourceProviderId)
+    : undefined;
+  const isNonCodexUsageLimitSource =
+    errorReason === 'acp-usage-limit'
+    || (explicitErrorSourceProviderId !== null && (
+      explicitErrorSourceProviderId === 'anthropic'
+      || explicitErrorSourceProviderId.startsWith('anthropic-')
+      || explicitErrorSourceProviderId === 'xd'
+      || isPluginEngineProviderIdShape(explicitErrorSourceProviderId)
+    ))
+    || isClaudeSubscriptionProvider(explicitErrorSourceProvider)
+    || (explicitErrorSourceProvider !== undefined && !explicitErrorSourceProvider.agents.includes('codex'));
   const isCodexUsageLimitError =
-    agentKind === 'codex' && usageLimitRecovery?.isAccountUsageLimit === true
+    agentKind === 'codex'
+    && !isNonCodexUsageLimitSource
+    && usageLimitRecovery?.isAccountUsageLimit === true
     && remoteErrorCode !== 'REMOTE_AGENT_GROUP_USAGE_LIMIT';
   const codexResetProviderId = authProviderId ?? 'openai';
   const canReadCodexResetCredits =
@@ -542,8 +559,11 @@ export function ErrorBanner({
       || isAcpSignInRequiredStartupError(error))
       ? pluginEngineKeyFromProviderId(authProviderId)
       : null;
+  const externalErrorProviderId = errorReason === 'acp-usage-limit'
+    ? (explicitErrorSourceProviderId ?? (isPluginEngineProviderIdShape(normalizedProviderId) ? normalizedProviderId : null))
+    : authProviderId;
   const externalProviderName = resolveExternalErrorProviderName({
-    providerId: authProviderId,
+    providerId: externalErrorProviderId,
     providers: errorProviders,
   });
   const quotaSourceProviderId = errorSourceProviderId?.trim() || null;
