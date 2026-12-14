@@ -28162,7 +28162,19 @@
       "devicePageHint": "Elige entre los modelos y enrutamientos inteligentes que puede usar esa computadora. Se guarda allí.",
       "deviceDefaultReadOnly": "Actualiza esa computadora para cambiar aquí su modelo predeterminado.",
       "deviceUnavailable": "Ahora no se pueden leer los ajustes de amigos de esa computadora. Comprueba que esté en línea y vuelve a abrirlo.",
-      "deviceLoading": "Leyendo los ajustes de esa computadora…"
+      "deviceLoading": "Leyendo los ajustes de esa computadora…",
+      "acpScheduleOverrideWarning_one": "1 automatización vinculada define una anulación de modelo que no funcionará con un motor de complemento. Borra la anulación para usar el modelo actual del amigo.",
+      "acpScheduleOverrideWarning_many": "{{count}} automatizaciones vinculadas definen anulaciones de modelo que no funcionarán con un motor de complemento. Borra las anulaciones para usar el modelo actual del amigo.",
+      "acpScheduleOverrideWarning_other": "{{count}} automatizaciones vinculadas definen anulaciones de modelo que no funcionarán con un motor de complemento. Borra las anulaciones para usar el modelo actual del amigo.",
+      "acpScheduleOverrideClear": "Borrar anulación",
+      "acpScheduleOverrideClearAll": "Borrar todas",
+      "acpScheduleOverrideOpen": "Abrir",
+      "acpScheduleOverrideCleared": "Anulación de modelo borrada para {{name}}",
+      "acpScheduleOverrideClearedAll_one": "Se borró la anulación de modelo de 1 automatización",
+      "acpScheduleOverrideClearedAll_many": "Se borraron las anulaciones de modelo de {{count}} automatizaciones",
+      "acpScheduleOverrideClearedAll_other": "Se borraron las anulaciones de modelo de {{count}} automatizaciones",
+      "acpScheduleOverrideClearFailed": "No se pudo borrar la anulación de modelo. Inténtalo de nuevo.",
+      "acpScheduleOverrideClearPartialFailed": "Se borraron {{cleared}} de {{total}} automatizaciones. Inténtalo de nuevo con el resto."
     },
     "turnSwitch": {
       "preflightUnavailable": "Fuente actual no disponible o sin cuota; cambiado antes de enviar",

@@ -27664,7 +27664,15 @@
       "devicePageHint": "从那台电脑能用的模型和智能路由里选，保存在那台电脑上。",
       "deviceDefaultReadOnly": "那台电脑更新到新版本后，才能在这里改它的默认模型。",
       "deviceUnavailable": "现在读不到那台电脑的伙伴设置。确认它在线后再打开。",
-      "deviceLoading": "正在读取那台电脑的设置…"
+      "deviceLoading": "正在读取那台电脑的设置…",
+      "acpScheduleOverrideWarning_other": "有 {{count}} 个已绑定的自动化设置了模型覆盖，使用插件引擎时无法运行。清除覆盖后将沿用伙伴当前模型。",
+      "acpScheduleOverrideClear": "清除覆盖",
+      "acpScheduleOverrideClearAll": "全部清除",
+      "acpScheduleOverrideOpen": "查看",
+      "acpScheduleOverrideCleared": "已清除「{{name}}」的模型覆盖",
+      "acpScheduleOverrideClearedAll_other": "已清除 {{count}} 个自动化的模型覆盖",
+      "acpScheduleOverrideClearFailed": "未能清除模型覆盖，请重试",
+      "acpScheduleOverrideClearPartialFailed": "已清除 {{cleared}}/{{total}} 个自动化，其余请重试"
     },
     "turnSwitch": {
       "preflightUnavailable": "当前来源暂不可用或配额已满，发前自动切换",

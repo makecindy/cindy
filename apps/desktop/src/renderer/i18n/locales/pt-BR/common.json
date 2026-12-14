@@ -28163,7 +28163,19 @@
       "devicePageHint": "Escolha entre os modelos e roteamentos inteligentes que esse computador pode usar. Salvo nele.",
       "deviceDefaultReadOnly": "Atualize esse computador para mudar aqui o modelo padrão dele.",
       "deviceUnavailable": "Não é possível ler agora as configurações de amigos desse computador. Verifique se ele está online e abra de novo.",
-      "deviceLoading": "Lendo as configurações desse computador…"
+      "deviceLoading": "Lendo as configurações desse computador…",
+      "acpScheduleOverrideWarning_one": "1 automação vinculada define uma substituição de modelo que não funciona com um mecanismo de plugin. Limpe a substituição para usar o modelo atual do amigo.",
+      "acpScheduleOverrideWarning_many": "{{count}} automações vinculadas definem substituições de modelo que não funcionam com um mecanismo de plugin. Limpe as substituições para usar o modelo atual do amigo.",
+      "acpScheduleOverrideWarning_other": "{{count}} automações vinculadas definem substituições de modelo que não funcionam com um mecanismo de plugin. Limpe as substituições para usar o modelo atual do amigo.",
+      "acpScheduleOverrideClear": "Limpar substituição",
+      "acpScheduleOverrideClearAll": "Limpar todas",
+      "acpScheduleOverrideOpen": "Abrir",
+      "acpScheduleOverrideCleared": "Substituição de modelo limpa para {{name}}",
+      "acpScheduleOverrideClearedAll_one": "Substituição de modelo limpa para 1 automação",
+      "acpScheduleOverrideClearedAll_many": "Substituições de modelo limpas para {{count}} automações",
+      "acpScheduleOverrideClearedAll_other": "Substituições de modelo limpas para {{count}} automações",
+      "acpScheduleOverrideClearFailed": "Não foi possível limpar a substituição de modelo. Tente novamente.",
+      "acpScheduleOverrideClearPartialFailed": "{{cleared}} de {{total}} automações limpas. Tente novamente para o restante."
     },
     "turnSwitch": {
       "preflightUnavailable": "Fonte atual indisponível ou sem cota; trocada antes de enviar",

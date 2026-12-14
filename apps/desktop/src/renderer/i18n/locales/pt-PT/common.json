@@ -28162,7 +28162,19 @@
       "devicePageHint": "Escolha entre os modelos e roteamentos inteligentes que esse computador pode usar. Guardado nele.",
       "deviceDefaultReadOnly": "Atualize esse computador para alterar aqui o modelo predefinido dele.",
       "deviceUnavailable": "Não é possível ler agora as definições de amigos desse computador. Verifique se está online e abra de novo.",
-      "deviceLoading": "A ler as definições desse computador…"
+      "deviceLoading": "A ler as definições desse computador…",
+      "acpScheduleOverrideWarning_one": "1 automatização associada define uma substituição de modelo que não funciona com um motor de plugin. Limpa a substituição para usar o modelo atual do amigo.",
+      "acpScheduleOverrideWarning_many": "{{count}} automatizações associadas definem substituições de modelo que não funcionam com um motor de plugin. Limpa as substituições para usar o modelo atual do amigo.",
+      "acpScheduleOverrideWarning_other": "{{count}} automatizações associadas definem substituições de modelo que não funcionam com um motor de plugin. Limpa as substituições para usar o modelo atual do amigo.",
+      "acpScheduleOverrideClear": "Limpar substituição",
+      "acpScheduleOverrideClearAll": "Limpar todas",
+      "acpScheduleOverrideOpen": "Abrir",
+      "acpScheduleOverrideCleared": "Substituição de modelo limpa para {{name}}",
+      "acpScheduleOverrideClearedAll_one": "Substituição de modelo limpa para 1 automatização",
+      "acpScheduleOverrideClearedAll_many": "Substituições de modelo limpas para {{count}} automatizações",
+      "acpScheduleOverrideClearedAll_other": "Substituições de modelo limpas para {{count}} automatizações",
+      "acpScheduleOverrideClearFailed": "Não foi possível limpar a substituição de modelo. Tenta novamente.",
+      "acpScheduleOverrideClearPartialFailed": "{{cleared}} de {{total}} automatizações limpas. Tenta novamente para as restantes."
     },
     "turnSwitch": {
       "preflightUnavailable": "Fonte atual indisponível ou sem quota; alterada antes de enviar",

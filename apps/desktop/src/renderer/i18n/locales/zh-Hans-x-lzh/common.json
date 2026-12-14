@@ -27666,7 +27666,15 @@
       "devicePageHint": "于彼机可用之模型与智能路由中择之，存于彼机。",
       "deviceDefaultReadOnly": "彼机更新后，方可于此改其默认模型。",
       "deviceUnavailable": "今不能读彼机同伴之设。确其在线后再开。",
-      "deviceLoading": "方读彼机之设…"
+      "deviceLoading": "方读彼机之设…",
+      "acpScheduleOverrideWarning_other": "有 {{count}} 桩已系自运另设模型覆盖，法器引擎下不得行。清其覆盖，即沿同伴今所用模型。",
+      "acpScheduleOverrideClear": "清除覆盖",
+      "acpScheduleOverrideClearAll": "尽数清除",
+      "acpScheduleOverrideOpen": "往观",
+      "acpScheduleOverrideCleared": "已清「{{name}}」之模型覆盖",
+      "acpScheduleOverrideClearedAll_other": "已清 {{count}} 桩自运之模型覆盖",
+      "acpScheduleOverrideClearFailed": "未能清模型覆盖，请再试",
+      "acpScheduleOverrideClearPartialFailed": "已清 {{cleared}}/{{total}} 桩自运，余者请再试"
     },
     "turnSwitch": {
       "preflightUnavailable": "今源暂不可用或额已满，发前自易他源",

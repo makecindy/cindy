@@ -1,7 +1,12 @@
-import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useNavigate } from 'react-router-dom';
 
 import { SettingsCard, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  subscribeDataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import {
   capabilitiesFollowingDefault,
   capabilitiesWithModelChain,
@@ -19,8 +24,15 @@ import { useCompanionCloud } from '@/features/bots/companionCloudStore';
 import { cloudRemoteBots, withoutShadowedBots } from '@/features/bots/companionCloudPresentation';
 import { localBotSettingsTarget } from '@/features/bots/localBotSettingsTarget';
 import { useRemoteBots } from '@/features/bots/useRemoteBots';
+import { useModelGroups } from '@/features/model-groups/modelGroupsClient';
+import { useSchedules } from '@/features/scheduler/hooks/useSchedules';
 import { toast } from '@/lib/toast';
 import { BuddyModelPanel } from './BuddyModelPanel';
+import {
+  CLEAR_COMPANION_SCHEDULE_MODEL_OVERRIDE_PATCH,
+  collectAcpBuddyScheduleWarnings,
+  type BuddyScheduleModelOverrideWarning,
+} from './buddyScheduleModelWarnings';
 import { modelGroupsSettings } from './ModelGroupsSection.settings-search';
 
 const GROUP_LABEL = 'px-1 text-12 font-medium leading-[1.33] text-[var(--text-tertiary)]';
@@ -44,6 +56,119 @@ export function BuddyModelSettings({ onOpenDevice }: { onOpenDevice?(deviceId: s
   const { modelChain: defaultChain } = localBotSettingsTarget.useModelDefaults();
   const defaultCustomized = useSyncExternalStore(subscribeBotGlobalModel, isBotGlobalModelChainCustomized) !== false;
   const hiddenVendors = localBotSettingsTarget.useHiddenVendors();
+  const { schedules, refresh: refreshSchedules } = useSchedules();
+  const { config: modelGroupsConfig, loaded: modelGroupsLoaded } = useModelGroups(true, { includeHidden: true });
+  const dataOwner = useSyncExternalStore(
+    subscribeDataOwnerGeneration,
+    getDataOwnerGeneration,
+    getDataOwnerGeneration,
+  );
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const clearingIdsRef = useRef<Set<string>>(new Set());
+  const [clearingScheduleIds, setClearingScheduleIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [activeClearingScheduleId, setActiveClearingScheduleId] = useState<string | null>(null);
+  useEffect(() => {
+    clearingIdsRef.current.clear();
+    setClearingScheduleIds(new Set());
+    setActiveClearingScheduleId(null);
+  }, [dataOwner]);
+
+  const { defaultWarnings, buddyWarnings } = useMemo(
+    () => collectAcpBuddyScheduleWarnings({
+      buddies: roster,
+      defaultChain,
+      schedules,
+      modelGroupsConfig,
+      modelGroupsLoaded,
+    }),
+    [roster, defaultChain, schedules, modelGroupsConfig, modelGroupsLoaded],
+  );
+
+  const handleOpenSchedule = useCallback((scheduleId: string) => {
+    navigate(`/cc-agent/scheduled?focus=${encodeURIComponent(scheduleId)}`);
+  }, [navigate]);
+
+  const clearScheduleOverrides = useCallback(async (items: readonly BuddyScheduleModelOverrideWarning[]) => {
+    const targets = items.filter((item) => item.clearable && !clearingIdsRef.current.has(item.scheduleId));
+    if (targets.length === 0) return;
+    const updateSchedule = window.electronAPI?.maker?.schedule?.update;
+    if (!updateSchedule) {
+      toast.error(t('modelGroups.buddies.acpScheduleOverrideClearFailed'));
+      return;
+    }
+    const owner = getDataOwnerGeneration();
+    for (const item of targets) clearingIdsRef.current.add(item.scheduleId);
+    setClearingScheduleIds(new Set(clearingIdsRef.current));
+    let cleared = 0;
+    let failedCount = 0;
+    try {
+      for (const item of targets) {
+        if (!isDataOwnerGenerationCurrent(owner)) break;
+        if (mountedRef.current) setActiveClearingScheduleId(item.scheduleId);
+        try {
+          await updateSchedule(item.scheduleId, CLEAR_COMPANION_SCHEDULE_MODEL_OVERRIDE_PATCH);
+          cleared += 1;
+        } catch {
+          failedCount += 1;
+        } finally {
+          if (isDataOwnerGenerationCurrent(owner)) {
+            clearingIdsRef.current.delete(item.scheduleId);
+            if (mountedRef.current) {
+              setClearingScheduleIds(new Set(clearingIdsRef.current));
+            }
+          }
+        }
+      }
+    } finally {
+      if (isDataOwnerGenerationCurrent(owner)) {
+        for (const item of targets) clearingIdsRef.current.delete(item.scheduleId);
+        if (mountedRef.current) {
+          setClearingScheduleIds(new Set(clearingIdsRef.current));
+          setActiveClearingScheduleId((current) =>
+            current && targets.some((item) => item.scheduleId === current) ? null : current,
+          );
+        }
+      }
+    }
+    if (!isDataOwnerGenerationCurrent(owner)) return;
+    if (cleared > 0) {
+      await refreshSchedules();
+      if (!isDataOwnerGenerationCurrent(owner)) return;
+    }
+    if (!mountedRef.current) return;
+    if (targets.length === 1) {
+      if (cleared === 1) {
+        toast.success(t('modelGroups.buddies.acpScheduleOverrideCleared', { name: targets[0]!.scheduleName }));
+      } else {
+        toast.error(t('modelGroups.buddies.acpScheduleOverrideClearFailed'));
+      }
+      return;
+    }
+    if (failedCount === 0) {
+      toast.success(t('modelGroups.buddies.acpScheduleOverrideClearedAll', { count: cleared }));
+    } else if (cleared > 0) {
+      toast.warning(t('modelGroups.buddies.acpScheduleOverrideClearPartialFailed', {
+        cleared,
+        total: targets.length,
+      }));
+    } else {
+      toast.error(t('modelGroups.buddies.acpScheduleOverrideClearFailed'));
+    }
+  }, [refreshSchedules, t]);
+
+  const handleClearSingleOverride = useCallback((item: BuddyScheduleModelOverrideWarning) => {
+    void clearScheduleOverrides([item]);
+  }, [clearScheduleOverrides]);
+
+  const handleClearAllOverrides = useCallback((items: readonly BuddyScheduleModelOverrideWarning[]) => {
+    void clearScheduleOverrides(items);
+  }, [clearScheduleOverrides]);
   const failed = () => toast.error(t('modelGroups.buddies.saveFailed'));
   const latestRef = useRef({ roster, defaultChain, failed });
   latestRef.current = { roster, defaultChain, failed };
@@ -74,7 +199,19 @@ export function BuddyModelSettings({ onOpenDevice }: { onOpenDevice?(deviceId: s
           defaultChain={defaultChain}
           onDefaultChange={(chain) => { void setBotGlobalModelChain(chain).catch(failed); }}
           {...(defaultCustomized ? { onDefaultRestore: () => { void resetBotGlobalModelChain().catch(failed); } } : {})}
-          buddies={roster.map((bot) => ({ id: bot.id, name: bot.name, avatar: bot, capabilities: bot.capabilities }))}
+          buddies={roster.map((bot) => ({
+            id: bot.id,
+            name: bot.name,
+            avatar: bot,
+            capabilities: bot.capabilities,
+            scheduleWarnings: buddyWarnings.get(bot.id),
+          }))}
+          defaultScheduleWarnings={defaultWarnings}
+          clearingScheduleIds={clearingScheduleIds}
+          activeClearingScheduleId={activeClearingScheduleId}
+          onOpenSchedule={handleOpenSchedule}
+          onClearScheduleOverride={handleClearSingleOverride}
+          onClearAllScheduleOverrides={handleClearAllOverrides}
           onSetBuddy={(id, chain) => saveQueueRef.current?.enqueue(id, chain)}
           hiddenVendors={hiddenVendors}
           onNavigateToProviders={() => navigate('/settings?tab=providers')}

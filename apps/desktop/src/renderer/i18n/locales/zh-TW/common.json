@@ -27661,7 +27661,15 @@
       "devicePageHint": "從那台電腦能用的模型和智慧路由裡選，儲存在那台電腦上。",
       "deviceDefaultReadOnly": "那台電腦更新到新版本後，才能在這裡改它的預設模型。",
       "deviceUnavailable": "現在讀不到那台電腦的夥伴設定。確認它在線上後再開啟。",
-      "deviceLoading": "正在讀取那台電腦的設定…"
+      "deviceLoading": "正在讀取那台電腦的設定…",
+      "acpScheduleOverrideWarning_other": "有 {{count}} 個已綁定的自動化設定了模型覆蓋，使用插件引擎時無法執行。清除覆蓋後將沿用夥伴目前模型。",
+      "acpScheduleOverrideClear": "清除覆蓋",
+      "acpScheduleOverrideClearAll": "全部清除",
+      "acpScheduleOverrideOpen": "查看",
+      "acpScheduleOverrideCleared": "已清除「{{name}}」的模型覆蓋",
+      "acpScheduleOverrideClearedAll_other": "已清除 {{count}} 個自動化的模型覆蓋",
+      "acpScheduleOverrideClearFailed": "未能清除模型覆蓋，請重試",
+      "acpScheduleOverrideClearPartialFailed": "已清除 {{cleared}}/{{total}} 個自動化，其餘請重試"
     },
     "turnSwitch": {
       "preflightUnavailable": "目前來源暫不可用或配額已滿，傳送前自動切換",

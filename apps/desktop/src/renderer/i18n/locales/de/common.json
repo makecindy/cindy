@@ -27829,7 +27829,17 @@
       "devicePageHint": "Wähle aus den Modellen und Smarten Routings, die dieser Computer nutzen kann. Wird dort gespeichert.",
       "deviceDefaultReadOnly": "Aktualisiere diesen Computer, um sein Standardmodell hier zu ändern.",
       "deviceUnavailable": "Die Freund-Einstellungen dieses Computers können gerade nicht gelesen werden. Prüfe, ob er online ist, und öffne sie erneut.",
-      "deviceLoading": "Einstellungen dieses Computers werden gelesen …"
+      "deviceLoading": "Einstellungen dieses Computers werden gelesen …",
+      "acpScheduleOverrideWarning_one": "1 verknüpfte Automatisierung überschreibt das Modell und läuft nicht mit einer Plugin-Engine. Lösche die Überschreibung, damit das aktuelle Modell des Freunds genutzt wird.",
+      "acpScheduleOverrideWarning_other": "{{count}} verknüpfte Automatisierungen überschreiben das Modell und laufen nicht mit einer Plugin-Engine. Lösche die Überschreibungen, damit das aktuelle Modell des Freunds genutzt wird.",
+      "acpScheduleOverrideClear": "Überschreibung löschen",
+      "acpScheduleOverrideClearAll": "Alle löschen",
+      "acpScheduleOverrideOpen": "Öffnen",
+      "acpScheduleOverrideCleared": "Modellüberschreibung für „{{name}}“ gelöscht",
+      "acpScheduleOverrideClearedAll_one": "Modellüberschreibung für 1 Automatisierung gelöscht",
+      "acpScheduleOverrideClearedAll_other": "Modellüberschreibungen für {{count}} Automatisierungen gelöscht",
+      "acpScheduleOverrideClearFailed": "Modellüberschreibung konnte nicht gelöscht werden. Versuche es erneut.",
+      "acpScheduleOverrideClearPartialFailed": "{{cleared}} von {{total}} Automatisierungen gelöscht. Versuche es für den Rest erneut."
     },
     "turnSwitch": {
       "preflightUnavailable": "Aktuelle Quelle nicht verfügbar oder Kontingent erschöpft; vor dem Senden gewechselt",

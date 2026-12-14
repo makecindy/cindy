@@ -28162,7 +28162,19 @@
       "devicePageHint": "Choisissez parmi les modèles et routages intelligents utilisables sur cet ordinateur. Enregistré sur celui-ci.",
       "deviceDefaultReadOnly": "Mettez cet ordinateur à jour pour modifier ici son modèle par défaut.",
       "deviceUnavailable": "Impossible de lire les réglages des amis de cet ordinateur pour le moment. Vérifiez qu’il est en ligne, puis rouvrez.",
-      "deviceLoading": "Lecture des réglages de cet ordinateur…"
+      "deviceLoading": "Lecture des réglages de cet ordinateur…",
+      "acpScheduleOverrideWarning_one": "1 automatisation liée définit un remplacement de modèle incompatible avec un moteur de plugin. Effacez-le pour utiliser le modèle actuel de l’ami.",
+      "acpScheduleOverrideWarning_many": "{{count}} automatisations liées définissent un remplacement de modèle incompatible avec un moteur de plugin. Effacez-les pour utiliser le modèle actuel de l’ami.",
+      "acpScheduleOverrideWarning_other": "{{count}} automatisations liées définissent un remplacement de modèle incompatible avec un moteur de plugin. Effacez-les pour utiliser le modèle actuel de l’ami.",
+      "acpScheduleOverrideClear": "Effacer le remplacement",
+      "acpScheduleOverrideClearAll": "Tout effacer",
+      "acpScheduleOverrideOpen": "Ouvrir",
+      "acpScheduleOverrideCleared": "Remplacement de modèle effacé pour {{name}}",
+      "acpScheduleOverrideClearedAll_one": "Remplacement de modèle effacé pour 1 automatisation",
+      "acpScheduleOverrideClearedAll_many": "Remplacements de modèle effacés pour {{count}} automatisations",
+      "acpScheduleOverrideClearedAll_other": "Remplacements de modèle effacés pour {{count}} automatisations",
+      "acpScheduleOverrideClearFailed": "Impossible d’effacer le remplacement de modèle. Réessayez.",
+      "acpScheduleOverrideClearPartialFailed": "{{cleared}} automatisations sur {{total}} effacées. Réessayez pour le reste."
     },
     "turnSwitch": {
       "preflightUnavailable": "Source actuelle indisponible ou quota épuisé ; bascule avant envoi",

@@ -27827,7 +27827,17 @@
       "devicePageHint": "Pick from the models and smart routes that computer can use. Saved on that computer.",
       "deviceDefaultReadOnly": "Update that computer to change its default model here.",
       "deviceUnavailable": "Can’t read that computer’s buddy settings right now. Make sure it’s online, then open this again.",
-      "deviceLoading": "Reading that computer’s settings…"
+      "deviceLoading": "Reading that computer’s settings…",
+      "acpScheduleOverrideWarning_one": "1 bound automation sets a model override that won’t run with a plugin engine. Clear its override to use the buddy’s current model.",
+      "acpScheduleOverrideWarning_other": "{{count}} bound automations set model overrides that won’t run with a plugin engine. Clear their overrides to use the buddy’s current model.",
+      "acpScheduleOverrideClear": "Clear override",
+      "acpScheduleOverrideClearAll": "Clear all",
+      "acpScheduleOverrideOpen": "Open",
+      "acpScheduleOverrideCleared": "Model override cleared for {{name}}",
+      "acpScheduleOverrideClearedAll_one": "Cleared model override for 1 automation",
+      "acpScheduleOverrideClearedAll_other": "Cleared model overrides for {{count}} automations",
+      "acpScheduleOverrideClearFailed": "Could not clear the model override. Try again.",
+      "acpScheduleOverrideClearPartialFailed": "Cleared {{cleared}} of {{total}} automations. Try again for the rest."
     },
     "turnSwitch": {
       "preflightUnavailable": "Current source unavailable or out of quota; switched before sending",

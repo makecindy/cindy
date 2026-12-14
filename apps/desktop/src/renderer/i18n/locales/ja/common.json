@@ -27666,7 +27666,15 @@
       "devicePageHint": "そのコンピューターで使えるモデルとスマートルーティングから選び、そのコンピューターに保存します。",
       "deviceDefaultReadOnly": "そのコンピューターを更新すると、ここでデフォルトモデルを変更できます。",
       "deviceUnavailable": "今はそのコンピューターの仲間設定を読み取れません。オンラインか確認してから開き直してください。",
-      "deviceLoading": "そのコンピューターの設定を読み取っています…"
+      "deviceLoading": "そのコンピューターの設定を読み取っています…",
+      "acpScheduleOverrideWarning_other": "紐付けられた {{count}} 件の自動化にモデル上書きが設定されており、プラグインエンジンでは実行できません。上書きを解除すると仲間の現在のモデルを使用します。",
+      "acpScheduleOverrideClear": "上書きを解除",
+      "acpScheduleOverrideClearAll": "すべて解除",
+      "acpScheduleOverrideOpen": "開く",
+      "acpScheduleOverrideCleared": "「{{name}}」のモデル上書きを解除しました",
+      "acpScheduleOverrideClearedAll_other": "{{count}} 件の自動化のモデル上書きを解除しました",
+      "acpScheduleOverrideClearFailed": "モデル上書きを解除できませんでした。もう一度お試しください。",
+      "acpScheduleOverrideClearPartialFailed": "{{total}} 件中 {{cleared}} 件の自動化を解除しました。残りはもう一度お試しください。"
     },
     "turnSwitch": {
       "preflightUnavailable": "現在のソースが利用不可または上限のため、送信前に自動で切り替えました",
