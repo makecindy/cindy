@@ -484,7 +484,7 @@ function AgentIslandSkinRow({
   const { t } = useTranslation();
   const skinName = t(`settings.agentIsland.skins.${skin}.name`);
   const handleRowKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key !== 'Enter' && event.key !== ' ') return;
+    if (event.target !== event.currentTarget || (event.key !== 'Enter' && event.key !== ' ')) return;
     event.preventDefault();
     onSelect(skin);
   };
