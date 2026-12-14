@@ -163,6 +163,20 @@ export function onDirectoryAliasChange(listener: (change: AliasChange) => void):
 }
 
 
+type DirectoryAlias = DirEntry & { type: 'directory'; symlinkTarget: string };
+
+const directoryAliasesByListing = new WeakMap<readonly DirEntry[], readonly DirectoryAlias[]>();
+
+function directoryAliasesForListing(entries: readonly DirEntry[]): readonly DirectoryAlias[] {
+  const cached = directoryAliasesByListing.get(entries);
+  if (cached) return cached;
+  const aliases = entries.filter(
+    (entry): entry is DirectoryAlias => entry.type === 'directory' && entry.symlinkTarget !== undefined,
+  );
+  directoryAliasesByListing.set(entries, aliases);
+  return aliases;
+}
+
 export function fileTreeEventPaths(
   workdir: string,
   relPath: string,
@@ -173,7 +187,7 @@ export function fileTreeEventPaths(
   for (const store of stores.values()) {
     if (store.workdir !== workdir || store.remoteHostId !== remoteHostId || store.deviceId !== deviceId) continue;
     for (const entries of store.snapshot.entries.values()) {
-      for (const entry of entries) {
+      for (const entry of directoryAliasesForListing(entries)) {
         const alias = directoryAliasEventPath(entry, relPath);
         if (alias !== null) paths.add(alias);
       }
@@ -182,8 +196,7 @@ export function fileTreeEventPaths(
   return paths;
 }
 
-function directoryAliasEventPath(entry: DirEntry, eventRelPath: string): string | null {
-  if (entry.type !== 'directory' || entry.symlinkTarget === undefined) return null;
+function directoryAliasEventPath(entry: DirectoryAlias, eventRelPath: string): string | null {
   if (eventRelPath === entry.symlinkTarget || entry.symlinkTarget.startsWith(`${eventRelPath}/`)) return entry.relPath;
   const prefix = entry.symlinkTarget === '' ? '' : `${entry.symlinkTarget}/`;
   return eventRelPath.startsWith(prefix) ? `${entry.relPath}/${eventRelPath.slice(prefix.length)}` : null;
@@ -716,8 +729,7 @@ function queueEventRefresh(store: FileTreeStore, eventRelPath: string): void {
     if (store.refCount === 0) return;
     const parents = new Set(events.map(parentPath));
     for (const entries of store.snapshot.entries.values()) {
-      for (const entry of entries) {
-        if (entry.type !== 'directory' || entry.symlinkTarget === undefined) continue;
+      for (const entry of directoryAliasesForListing(entries)) {
         const target = entry.symlinkTarget;
         for (const eventRelPath of events) {
           const alias = directoryAliasEventPath(entry, eventRelPath);

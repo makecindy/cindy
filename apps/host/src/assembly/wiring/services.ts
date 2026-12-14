@@ -4,6 +4,7 @@ import { getDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-
 import type { createCredentialStore } from '../../credentials/store.mjs';
 import type { createHostDeviceLink } from '../../device-link.js';
 import type { createHostPluginGateway } from '../../plugins/gateway.js';
+import type { createWave4RuntimeOwners } from '../../agent/wave4/runtimeOwners.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { createMaintenanceServices } from '../maintenance-services.js';
 import type { createHostConfirmations } from '../../host-confirmations.js';
@@ -29,6 +30,9 @@ import type { HostAssemblySources } from '../context.js';
 
 type LivePorts = ReturnType<typeof createLiveRuntimePorts>['ports'];
 export interface SharedWiringServices extends LivePorts {
+  captureWave4: ReturnType<typeof createWave4RuntimeOwners>['capture'];
+  registerWave4Media: ReturnType<typeof createWave4RuntimeOwners>['registerMedia'];
+  captureOfficialIm(): ReturnType<Awaited<ReturnType<typeof import('../../telegram-runtime.js').createHostTelegramRuntime>>['captureOfficialConnection']>;
   readonly pluginSkillProjection: import('../../../../desktop/src/main/scheduler-host/hookCommandCore.js').PluginSkillProjectionRemapTarget | undefined;
   readonly captureMaintenance: ReturnType<typeof createMaintenanceServices>['capture'];
   captureDocument(context: HostIpcHandlerContext): RequestDocumentScope | null;
@@ -111,6 +115,7 @@ export function createModelOperationScope() {
   const operation = new AsyncLocalStorage<() => void>();
   return {
     current: () => operation.getStore(),
+    run<T>(check: () => void, task: () => T) { return operation.run(check, task); },
     capture(sync: Pick<ReturnType<typeof createHostModelAccess>['sync'], 'rotate'>, check: () => void, deliver: () => void = check) {
       return { async rotate() {
         check();
@@ -126,10 +131,16 @@ type Check = () => void;
 type Credentials = Pick<Awaited<ReturnType<typeof createCredentialStore>>, 'encrypt' | 'decrypt' | 'read' | 'write' | 'remove'>;
 type KeyGrant = { key: string; authorize(key: string, operation: 'read' | 'write' | 'remove'): void };
 type Gateway = Pick<ReturnType<typeof createHostPluginGateway>, 'answerPluginCall'>;
-type Link = Pick<ReturnType<typeof createHostDeviceLink>, 'captureRemoteAgentAccess' | 'captureOrcaCatalogAuthority'>;
+type DeviceLink = ReturnType<typeof createHostDeviceLink>;
+type Link = Pick<DeviceLink, 'captureOrcaCatalogAuthority'> & {
+  captureRemoteAgentAccess(...args: Parameters<DeviceLink['captureRemoteAgentAccess']>): Check & { assertDeliveryCurrent?: Check };
+};
 type Memory = Pick<MakerMemoryManager, 'getStore' | 'resetAll'>;
 type Store = NonNullable<Awaited<ReturnType<Memory['getStore']>>>;
-type RuntimeBinding = { credentials: Credentials; current(): boolean };
+type RuntimeBinding = { credentials: Credentials; current(): boolean; accountSnapshot?(): {
+  owner: string; generation: number; realm: string; passportId?: string | null;
+  savedAccounts: ReturnType<typeof import('../../../../desktop/src/main/authAccountVaultCore.js').listSavedAccountsFromVault>;
+} };
 
 export function createLiveRuntimePorts(source: {
   lease(): { assertCurrent(): void; assertDeliveryCurrent(): void } | null;
@@ -210,6 +221,10 @@ export function createLiveRuntimePorts(source: {
   }
   return { retire, beginStartup, ports: {
     captureOwnerCredentials,
+    captureAccountSnapshot(authorize: Check) {
+      const c = capture(() => binding?.accountSnapshot ?? null, authorize);
+      return c && (() => { c.deliver(); const snapshot = c.instance(); c.deliver(); return snapshot; });
+    },
     captureDeviceAuthority(peer: string, access: 'read' | 'write', authorize: Check) {
       const origin = getDeviceLinkInvokeContext();
       if (access === 'write' && (!origin || origin.controllerDeviceId !== peer || origin.sharedTask)) return null;
@@ -230,6 +245,7 @@ export function createLiveRuntimePorts(source: {
       const assertDeliveryCurrent = () => {
         c.deliver();
         checkConnection();
+        if (typeof guard.assertDeliveryCurrent !== 'function') return check();
         guard.assertDeliveryCurrent();
       };
       check();
@@ -241,6 +257,7 @@ export function createLiveRuntimePorts(source: {
       const guard = (operation: 'read' | 'update' | 'reset') => (path?: string, opening?: boolean) => {
         c.check();
         authorize(operation, path, opening);
+        c.check();
       };
       const store = () => c.instance.getStore(directory, { skipDisabledCheck: true, createIfMissing: false });
       return {
@@ -256,8 +273,9 @@ export function createLiveRuntimePorts(source: {
             if (!original) throwIpcError('MAKER_MEMORY_NOT_READY', 'Memory store unavailable');
             guard('update')();
             return original.update(filename, revision, changes, () => {
-              c.deliver(); authorize('update');
-              return c.sameHold();
+              if (!c.sameHold()) { c.deliver(); authorize('update'); return false; }
+              guard('update')();
+              return true;
             });
           });
           c.deliver(); authorize('update'); return result;
@@ -271,20 +289,31 @@ export function createLiveRuntimePorts(source: {
       };
     },
     capturePluginAnswer(caller: string, session: string, request: unknown, authorize: NonNullable<Parameters<Gateway['answerPluginCall']>[3]>) {
-      const c = capture(source.gateway, authorize);
+      const c = capture(source.gateway, () => {});
       if (!c) return null;
+      try { authorize(); } catch { return null; }
       const input = parseAnswerPluginCall(request);
       if (!input) return null;
       const original = structuredClone(input);
       const revision = source.pluginRevision(original.plugin, original.namespace);
       if (!revision) return null;
-      const check = (confirmed?: Parameters<typeof authorize>[0]) => {
-        c.check();
+      const assertRevision = () => {
         if (source.pluginRevision(original.plugin, original.namespace) !== revision)
           throwIpcError('PRECONDITION_FAILED', 'Plugin approval changed');
-        authorize(confirmed);
       };
-      return () => { check(); return c.instance.answerPluginCall(caller, session, original, check); };
+      const check = (confirmed?: Parameters<typeof authorize>[0]) => {
+        c.check(); assertRevision(); authorize(confirmed);
+      };
+      const receipt = authorize.receipt;
+      const scoped = Object.assign(check, { receipt: receipt && {
+        get committed() { return receipt.committed; },
+        set committed(value: boolean) { receipt.committed = value; },
+        assertTarget: (instance: string, revision: string) => { check(); receipt.assertTarget(instance, revision); },
+        ...(receipt.assertDeliveryCurrent && { assertDeliveryCurrent(confirmed?: Parameters<typeof authorize>[0]) {
+          c.deliver(); assertRevision(); receipt.assertDeliveryCurrent!(confirmed);
+        } }),
+      } });
+      return () => { check(); return c.instance.answerPluginCall(caller, session, original, scoped); };
     },
     captureWorktreeProtection() {
       const c = capture(source.protection, () => {});

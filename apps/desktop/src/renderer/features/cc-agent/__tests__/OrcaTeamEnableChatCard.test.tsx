@@ -192,6 +192,7 @@ it.each([false, true])('shows the submitted companion model choice in progress a
   const member: TeamEnableMember = {
     ...members[1],
     displayName: '写作伙伴',
+    botName: '写作伙伴',
     form: { ...members[1].form, botId: 'writer', model: explicit ? members[1].form.model : '' },
   };
   const run = orcaTeamEnableRuns.start({

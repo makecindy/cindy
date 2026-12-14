@@ -29,6 +29,8 @@ export function isUiPath(path) {
     UI_PATH_PREFIXES.some((prefix) => path.startsWith(prefix)) ||
     UI_FILE_SUFFIXES.some((suffix) => path.endsWith(suffix)) ||
     (path.startsWith(MOBILE_UI_ROOT) && path.endsWith('.tsx')) ||
+    (path.startsWith('apps/harmony/entry/src/main/ets/pages/') && path.endsWith('.ets')) ||
+    /^apps\/harmony\/(?:AppScope|entry\/src\/main)\/resources\/[^/]+\/(?:element|media)\//.test(path) ||
     (path.startsWith(MOBILE_UI_ROOT) && (path.startsWith(`${MOBILE_UI_ROOT}platform/`) || /\.(?:ios|android)\.ts$/.test(path)))
   );
 }

@@ -1062,7 +1062,11 @@
     "mrCount_one": "{{count}} MR",
     "prMrCount_one": "{{count}} PR",
     "mrCount_other": "{{count}} MR",
-    "prMrCount_other": "{{count}} PR"
+    "prMrCount_other": "{{count}} PR",
+    "pin": "Sematkan ke atas",
+    "unpin": "Lepas sematan",
+    "pinned": "Disematkan",
+    "pinFailed": "Gagal mengubah status semat Rekan"
   },
   "companionProfile": {
     "avatar": "Avatar",
