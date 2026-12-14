@@ -65,6 +65,7 @@ interface TipPlace { side: 'top' | 'bottom' | 'left' | 'right'; align: 'start' |
 const TIP_GAP = 8;
 const TIP_EDGE = 12;
 const TIP_ROWS_FROM = 3;
+const MAX_TIMEOUT_MS = 2_147_483_647;
 function tipPlace(trigger: HTMLElement, content: HTMLElement, kind: NodeKind): TipPlace {
   const box = trigger.getBoundingClientRect();
   const width = content.offsetWidth;
@@ -303,10 +304,18 @@ function RelationMap({ creditsUnapproved, availability, userRoutes, providerRout
   const { t, i18n } = useTranslation();
   const locale = i18n?.resolvedLanguage ?? i18n?.language;
 
-  const { groups: allGroups, accounts: allAccounts, edges: allEdges, nowMs } = useMemo(() => buildRelationGraph({
+  const [quotaResetRevision, setQuotaResetRevision] = useState(0);
+  const { groups: allGroups, accounts: allAccounts, edges: allEdges, nowMs, nextQuotaResetAtMs } = useMemo(() => buildRelationGraph({
     userRoutes, providerRoutes, standalone, pools, remotePools, shareQuota, providerGroups, providerName, providerIcon, payAsYouGo,
     availability, decisions, liveQuota, liveNames, namesOf, onOpenRoute, onOpenSourceRoute, providerOpener, t, locale,
-  }), [availability, userRoutes, providerRoutes, standalone, pools, remotePools, shareQuota, providerGroups, providerName, providerIcon, payAsYouGo, decisions, liveQuota, liveNames, namesOf, onOpenRoute, onOpenSourceRoute, providerOpener, t, locale]);
+  }), [availability, userRoutes, providerRoutes, standalone, pools, remotePools, shareQuota, providerGroups, providerName, providerIcon, payAsYouGo, decisions, liveQuota, liveNames, namesOf, onOpenRoute, onOpenSourceRoute, providerOpener, t, locale, quotaResetRevision]);
+
+  useEffect(() => {
+    if (nextQuotaResetAtMs === null) return;
+    const delay = Math.min(MAX_TIMEOUT_MS, Math.max(1, nextQuotaResetAtMs - Date.now()));
+    const timer = window.setTimeout(() => setQuotaResetRevision((previous) => previous + 1), delay);
+    return () => window.clearTimeout(timer);
+  }, [nextQuotaResetAtMs, quotaResetRevision]);
 
   const privacy = useRoutingPrivacy();
   const displayNode = (node: MapNode): MapNode => {
