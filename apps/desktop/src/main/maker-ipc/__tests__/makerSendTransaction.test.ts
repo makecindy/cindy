@@ -1,3 +1,4 @@
+import { DeviceLinkError } from '@cindy/device-link';
 import { createWorkingDirectoryPreflight } from '../workingDirectoryPreflight';
 import { PluginEngineAccountModelUnavailableError } from '../../plugin-engine-accounts/accountSelectionFailure.js';
 import { createOrcaTeamRosterNotes, type OrcaRosterMember } from '../orcaTeamRosterNote.js';
@@ -1567,6 +1568,34 @@ describe('maker SEND transaction', () => {
       },
     });
     expect(oldSession.send).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['INVOKE_TIMEOUT', 'no link-accept within 30000ms after first socket write', '[REMOTE_AGENT_TIMEOUT]', undefined],
+    ['REMOTE_DISABLED', 'remote control disabled on target device', '[REMOTE_AGENT_ACCESS_DENIED]', undefined],
+    ['NOT_CONNECTED', 'relay connection lost', '[NOT_CONNECTED]', '[REMOTE_AGENT_UNAVAILABLE]'],
+    ['PAYLOAD_TOO_LARGE', 'frame exceeds limit', '[PAYLOAD_TOO_LARGE]', '[REMOTE_AGENT_UNAVAILABLE]'],
+  ] as const)('formats raw DeviceLinkError %s during lazy create with accurate remote error code', async (code, rawMessage, expectedTag, forbiddenTag) => {
+    const err = new DeviceLinkError(code, rawMessage);
+    const { deps, session } = createDeps({
+      getSession: () => undefined,
+      bootstrapSession: vi.fn(async () => { throw err; }),
+    });
+    const result = await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'hello', {
+      id: 'session-1', agentKind: 'codex', workingDir: 'C:\\repo', model: 'gpt-5',
+    });
+    expect(result).toMatchObject({
+      accepted: false,
+      outcome: {
+        kind: 'host-send',
+        code: 'LAZY_CREATE_FAILED',
+      },
+    });
+    const message = (result.outcome as { message?: string }).message ?? '';
+    expect(message).toContain(expectedTag);
+    expect(message).toContain(rawMessage);
+    if (forbiddenTag) expect(message).not.toContain(forbiddenTag);
+    expect(session.send).not.toHaveBeenCalled();
   });
 
   it('recognizes live shared native session ids across all engines and detects unavailable account errors', () => {
