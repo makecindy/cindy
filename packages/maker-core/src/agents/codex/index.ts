@@ -11606,6 +11606,7 @@ assertRouteCurrent();
           !interactionContinuation &&
           !hasPlanForReview &&
           !hasNonSilentCompletion &&
+          !imQuery?.requested &&
           finalAssistantText.trim().length === 0 &&
           hadModelWork;
         if (isSilentStop) {

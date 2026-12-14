@@ -24,6 +24,7 @@ import { supportsCodexPersistentEffort } from './version-gates.js';
 import { CodexForkError } from './fork-error.js';
 import { MANUAL_ABORT_RECOVERY_GRACE_MS, Session } from '../../session.js';
 import { withFastModePolicy } from '../shared/fast-mode-policy.js';
+import { withProjectCheckout } from '../shared/project-checkout.js';
 import { LIBRARY_READ_ROOT, withLibraryNativeReadContext } from '../shared/library-native-read.js';
 import { AUTO_REVIEW_CONTINUATION_POLICY } from '../shared/continuation-policy.js';
 import { assembleSystemPromptSections } from '../shared/system-prompt-sections.js';
@@ -24337,6 +24338,150 @@ describe('CodexAgent empty final turn silentStop (#19122)', () => {
     );
 
     await handle.close();
+  });
+
+  it('exempts requested worktree handoffs from silentStop so withProjectCheckout activates the worktree, while still catching empty turns when worktree was not requested', async () => {
+    const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-worktree-handoff-'));
+    tempRoots.push(workspace);
+    const spyLogger = createLoggerSpy();
+    const agent = new CodexAgent(createDeps({}, { logger: spyLogger.logger }));
+    let turnSeq = 0;
+    const host = installFakeHost(
+      agent,
+      (method) => {
+        if (method === Method.ConfigRead) return { config: {} };
+        if (method === Method.McpServerStatusList) return { data: [], nextCursor: null };
+        if (method === Method.SkillsList) return { data: [] };
+        if (method === Method.TurnStart) {
+          turnSeq += 1;
+          return { turn: { id: `turn-worktree-ss-${turnSeq}` } };
+        }
+        return undefined;
+      },
+      { userAgent: 'mock-codex/0.156.0' },
+    );
+
+    const snapshot = {
+      commit: 'd'.repeat(40),
+      read: vi.fn(async () => 'pinned snapshot'),
+      activate: vi.fn(async () => undefined),
+      activated: false,
+    };
+    const imProjectQuery = {
+      requested: false,
+      invoke: vi.fn(async () => 'scoped history'),
+      snapshot,
+    };
+    const initial = await agent.startSession({
+      sessionId: 'session-codex-silent-stop-worktree',
+      model: 'gpt-5.5',
+      workingDir: workspace,
+      readOnlyTools: true,
+      imProjectQuery,
+    });
+
+    const resumedSend = vi.fn(async () => undefined);
+    const resumedEvents: CoreAgentEvent[] = [
+      { type: 'status', data: { status: 'Done', isRunning: false }, source: 'codex' },
+      { type: 'done', data: { result: 'Applied fix in isolated worktree.' }, source: 'codex' },
+    ];
+    const resumedHandle: AgentSessionHandle = {
+      id: 'resumed-worktree-thread',
+      agentKind: 'codex',
+      model: 'gpt-5.5',
+      send: resumedSend,
+      steer: vi.fn(async () => undefined),
+      abort: vi.fn(async () => undefined),
+      close: vi.fn(async () => undefined),
+      getUsageSnapshot: () => ({ tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }),
+      setInteractionResolver: vi.fn(),
+      events: async function* () {
+        for (const event of resumedEvents) yield event;
+      },
+    };
+    const resume = vi.fn(async () => resumedHandle);
+    const handle = withProjectCheckout(initial, imProjectQuery, resume);
+
+    const events: CoreAgentEvent[] = [];
+    const drain = (async () => {
+      for await (const event of handle.events()) events.push(event);
+    })();
+
+    try {
+      const handlers = host.getThreadHandlers()!;
+      await handle.send({ type: 'user', content: 'Inspect the repo first.' });
+      handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-worktree-ss-1' } });
+      await expect(
+        handlers.dynamicToolCall!({
+          threadId: 'start-thread-id',
+          turnId: 'turn-worktree-ss-1',
+          callId: 'req-denied-1',
+          namespace: null,
+          tool: 'cindy_request_worktree',
+          arguments: { path: '/repo' },
+        }, { requestId: 'req-denied-1' }),
+      ).resolves.toMatchObject({ success: false });
+      expect(imProjectQuery.requested).toBe(false);
+      handlers.itemCompleted?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-worktree-ss-1',
+        item: { id: 'dyn-denied-1', type: 'dynamicToolCall', tool: 'cindy_request_worktree', status: 'failed' },
+      } as never);
+      handlers.turnCompleted?.({ threadId: 'start-thread-id', turn: { id: 'turn-worktree-ss-1', status: 'completed' } });
+
+      await waitForExpectation(() => expect(events.filter((e) => e.type === 'done')).toHaveLength(1));
+      expect(events.find((e) => e.type === 'done')?.data).toMatchObject({ result: '', silentStop: true });
+      expect(snapshot.activate).not.toHaveBeenCalled();
+      expect(resume).not.toHaveBeenCalled();
+
+      spyLogger.warn.mockClear();
+
+      await handle.send({ type: 'user', content: 'Edit the project now.' });
+      handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-worktree-ss-2' } });
+      await expect(
+        handlers.dynamicToolCall!({
+          threadId: 'start-thread-id',
+          turnId: 'turn-worktree-ss-2',
+          callId: 'req-ok-2',
+          namespace: null,
+          tool: 'cindy_request_worktree',
+          arguments: {},
+        }, { requestId: 'req-ok-2' }),
+      ).resolves.toMatchObject({ success: true });
+      expect(imProjectQuery.requested).toBe(true);
+      handlers.itemCompleted?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-worktree-ss-2',
+        item: { id: 'dyn-ok-2', type: 'dynamicToolCall', tool: 'cindy_request_worktree', status: 'completed' },
+      } as never);
+      handlers.tokenUsageUpdated?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-worktree-ss-2',
+        tokenUsage: {
+          total: { inputTokens: 100, outputTokens: 20, reasoningOutputTokens: 10 },
+          last: { inputTokens: 100, outputTokens: 20, reasoningOutputTokens: 10 },
+        },
+      });
+      handlers.turnCompleted?.({ threadId: 'start-thread-id', turn: { id: 'turn-worktree-ss-2', status: 'completed' } });
+
+      await waitForExpectation(() => expect(resumedSend).toHaveBeenCalledTimes(1));
+      await drain;
+
+      expect(snapshot.activate).toHaveBeenCalledTimes(1);
+      expect(resume).toHaveBeenCalledTimes(1);
+      const handoffDone = events.find(
+        (e) => e.type === 'done' && (e.data as { raw?: { id?: string } } | undefined)?.raw?.id === 'turn-worktree-ss-2',
+      );
+      expect(handoffDone).toBeDefined();
+      expect(handoffDone?.turnContinuationId).toEqual(expect.any(Number));
+      expect((handoffDone?.data as { silentStop?: boolean } | undefined)?.silentStop).toBeUndefined();
+      expect(spyLogger.warn).not.toHaveBeenCalledWith(
+        'codex turn completed without a user-facing assistant reply',
+        expect.anything(),
+      );
+    } finally {
+      await handle.close();
+    }
   });
 });
 
