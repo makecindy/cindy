@@ -1,4 +1,5 @@
 import { CTenantAccessToken, type Cache, type Client } from '@larksuiteoapi/node-sdk';
+import { destroyStreamSafely, isReadableStream } from './mediaStore.js';
 
 export type FeishuHttpInstance = NonNullable<ConstructorParameters<typeof Client>[0]['httpInstance']>;
 export interface FeishuRequestGuard {
@@ -54,6 +55,9 @@ async function redactFailure<R>(request: Promise<R>): Promise<R> {
       response?: { status?: unknown; data?: FeishuFailureBody };
     } | null;
     const response = failure?.response;
+    if (isReadableStream(response?.data)) {
+      destroyStreamSafely(response.data);
+    }
     const safeError = new Error(platformFailure);
     if (!response) {
       const { code, name } = failure ?? {};
