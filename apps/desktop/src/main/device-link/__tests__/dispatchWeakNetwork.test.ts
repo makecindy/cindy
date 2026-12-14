@@ -839,8 +839,9 @@ describe('[1] link-accept 发送失败的有限重试', () => {
       client.sendPush.mockClear();
       const event = { sessionId: 'task', request: { kind: 'plugin_publish_confirm', requestId: 'publish' } };
       const payload = { ...event, publisherConfirmation: true };
-      tapWindowBroadcast('maker:interaction-request', payload, { ...stamp, ownerGeneration: 3 });
-      tapWindowBroadcast('maker:interaction-request', payload, stamp);
+      expect(tapWindowBroadcast('maker:interaction-request', payload, { ...stamp, ownerGeneration: 3 })).toBe(false);
+      expect(tapWindowBroadcast('maker:interaction-request', { ...payload, sessionId: 'unwatched' }, stamp)).toBe(false);
+      expect(tapWindowBroadcast('maker:interaction-request', payload, stamp)).toBe(true);
       expect(client.sendPush.mock.calls).toEqual([['phone', 'maker:interaction-request', event, stamp]]);
     } finally {
       projectOwner.current = undefined;

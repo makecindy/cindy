@@ -17,6 +17,12 @@ export interface PluginPublisherConfirmRequest {
   audience: PublisherAudienceContext;
 }
 
+export interface MobileConfirmTarget {
+  sessionId: string;
+  show(request: MobilePluginPublishRequest): boolean;
+  dismiss(requestId: string): void;
+}
+
 interface PendingConfirm {
   mobile?: { sessionId: string; request: MobilePluginPublishRequest; ownerStamp: DataOwnerPushStamp; dismiss(): void };
   requesterId: number;
@@ -38,7 +44,7 @@ export class PluginPublisherConfirmBridge {
     send: (request: PluginPublisherConfirmRequest) => boolean,
     signal?: AbortSignal,
     audience: PublisherAudienceContext = KEEP_CURRENT,
-    mobile?: { sessionId: string; show(request: MobilePluginPublishRequest): void; dismiss(requestId: string): void },
+    mobile?: MobileConfirmTarget,
   ): Promise<PluginPublisherConfirmDecision> {
     if (signal?.aborted) return Promise.resolve({ confirmed: false });
     const requestId = randomUUID();
@@ -52,8 +58,7 @@ export class PluginPublisherConfirmBridge {
       try {
         delivered = send({ requestId, ownerStamp, facts, audience });
         if (mobile) {
-          mobile.show(request);
-          delivered = true;
+          delivered = mobile.show(request) || delivered;
         }
       } finally {
         if (!delivered) this.settle(requestId, { confirmed: false });
@@ -134,5 +139,3 @@ export class PluginPublisherConfirmBridge {
     pending.mobile?.dismiss();
   }
 }
-
-export const publisherConfirmBridge = new PluginPublisherConfirmBridge();

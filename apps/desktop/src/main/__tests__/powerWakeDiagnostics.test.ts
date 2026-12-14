@@ -6,6 +6,7 @@ import {
   type PowerMonitorLike,
   type ResponsivenessWindowLike,
 } from '../powerWakeDiagnostics';
+import { createSendDiagnosticPowerContext } from '../remote-agent/sendDiagnostics';
 
 function createEmitter<E extends string>() {
   const listeners = new Map<E, Array<() => void>>();
@@ -61,6 +62,47 @@ describe('installPowerEventDiagnostics', () => {
     nowMs += 5_000;
     pm.emit('resume');
     expect(logger.info).toHaveBeenCalledWith('system resume', {});
+  });
+
+  it('tracks the existing suspend and resume events and the signals after each wake', () => {
+    const pm = createEmitter<'suspend' | 'resume' | 'lock-screen' | 'unlock-screen'>();
+    const context = createSendDiagnosticPowerContext();
+    expect(context.snapshot(0)).toMatchObject({ powerState: 'unobserved' });
+    context.start();
+    let now = 100;
+    installPowerEventDiagnostics({
+      powerMonitor: pm, now: () => now, onPowerEvent: context.notePower, logger: { info: vi.fn(), warn: vi.fn() },
+    });
+    pm.emit('suspend');
+    expect(context.snapshot(130)).toMatchObject({ powerState: 'suspended', sinceSuspendMs: 30 });
+    now = 200;
+    pm.emit('resume');
+    expect(context.snapshot(225)).toMatchObject({
+      powerState: 'awake', sinceSuspendMs: 125, sinceResumeMs: 25,
+      networkChangedSinceResume: false, relayOnlineSinceResume: false,
+    });
+    context.noteConnectivity('network-changed');
+    expect(context.snapshot(230)).toMatchObject({ networkChangedSinceResume: true, relayOnlineSinceResume: false });
+    context.noteConnectivity('relay-online');
+    expect(context.snapshot(231)).toMatchObject({ networkChangedSinceResume: true, relayOnlineSinceResume: true });
+    now = 250;
+    pm.emit('resume');
+    expect(context.snapshot(256)).toMatchObject({
+      sinceSuspendMs: 156, sinceResumeMs: 6, networkChangedSinceResume: false, relayOnlineSinceResume: false,
+    });
+  });
+
+  it('keeps native power event reporting when the send diagnostic observer throws', () => {
+    const pm = createEmitter<'suspend' | 'resume' | 'lock-screen' | 'unlock-screen'>();
+    const logger = { info: vi.fn(), warn: vi.fn() };
+    const observer = vi.fn(() => { throw new Error('diagnostics unavailable'); });
+    let now = 100;
+    installPowerEventDiagnostics({ powerMonitor: pm, now: () => now, logger, onPowerEvent: observer });
+    pm.emit('suspend');
+    now = 250;
+    pm.emit('resume');
+    expect(logger.info.mock.calls).toEqual([['system suspend'], ['system resume', { sleptMs: 150 }]]);
+    expect(observer.mock.calls).toEqual([['suspend', 100], ['resume', 250]]);
   });
 
   it('lock/unlock 事件各记一条', () => {

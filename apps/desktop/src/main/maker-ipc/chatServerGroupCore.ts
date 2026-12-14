@@ -20,7 +20,47 @@ import {
 import { isUnreadGroupMentionForSelf } from '@cindy/maker-shared/teammate-status';
 import { notificationPreview } from '../notificationPreview.js';
 
-export interface Actor { id: string; kind: string; externalId: string; name: string; avatar?: string | null; avatarSource?: string | null; homeDeviceId?: string | null; disabled?: boolean }
+export interface Actor {
+  id: string;
+  kind: string;
+  externalId: string;
+  name: string;
+  avatar?: string | null;
+  avatarSource?: string | null;
+  homeDeviceId?: string | null;
+  disabled?: boolean;
+  deleteDisposition?: 'purge' | 'keep_project' | null;
+}
+
+export function applyActorChangedEvent(
+  actors: Actor[],
+  change: { entityId?: unknown; data?: unknown },
+): boolean {
+  if (typeof change.entityId !== 'string' || !change.data || typeof change.data !== 'object' || Array.isArray(change.data)) {
+    return false;
+  }
+  const target = actors.find(actor => actor.id === change.entityId);
+  if (!target) return false;
+  const data = change.data as { homeDeviceId?: unknown; disabled?: unknown; deleteDisposition?: unknown };
+  if (typeof data.homeDeviceId === 'string' || data.homeDeviceId === null) {
+    target.homeDeviceId = data.homeDeviceId;
+  }
+  if (typeof data.disabled === 'boolean') {
+    target.disabled = data.disabled;
+    if (data.disabled === false) {
+      target.deleteDisposition = null;
+    } else if ('deleteDisposition' in data) {
+      target.deleteDisposition = data.deleteDisposition === 'purge' || data.deleteDisposition === 'keep_project'
+        ? data.deleteDisposition
+        : null;
+    }
+  } else if ('deleteDisposition' in data) {
+    target.deleteDisposition = data.deleteDisposition === 'purge' || data.deleteDisposition === 'keep_project'
+      ? data.deleteDisposition
+      : null;
+  }
+  return true;
+}
 export interface Member { id: string; kind: 'human' | 'bot' | 'integration'; name: string; state: string; role: 'owner' | 'admin' | 'member' | 'guest';
   displayName: string; avatar: string | null; groupAvatar?: string | null; defaultAvatarUrl?: string | null; nickname: string | null; ownerActorId: string; ownerName: string;
   orgName?: string | null; department?: string | null; departmentPath?: string | null; external?: boolean; showOrgName?: boolean;
@@ -30,7 +70,7 @@ export interface Message {
   maskAttribution?: BotGroupMessageView['maskAttribution'];
   id: string; seq: string; authorId: string; replyCount?: number; reactions?: Array<{ emoji: string; count: number; me: boolean }>; author: { kind: string; name: string };
   content: Array<{ type: string; text?: string; fallback?: string; namespace?: string; schemaRevision?: number; data?: Record<string, unknown>; mediaId?: string; caption?: string }>;
-  origin?: string; createdAt: string; deleted: boolean; threadRootId: string | null; title?: string | null; revision?: number;
+  origin?: string; createdAt: string; deleted: boolean; threadRootId: string | null; replyToId?: string | null; title?: string | null; revision?: number;
   mentions?: string[]; mentionAudience?: 'humans' | 'bots' | 'everyone';
   actingFor?: { actorId: string; name: string } | null;
 }

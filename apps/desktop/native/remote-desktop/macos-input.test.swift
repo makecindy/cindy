@@ -256,6 +256,64 @@ do {
   precondition(calls == 1)
   precondition(!matcher.isMatch(pid: 42, now: 7) { _ in calls += 1; return ("/usr/bin/osascript", nil) })
   precondition(calls == 2)
+
+  var privacyGate = PrivacyInputGate()
+  let resolveExternal: (Int32) -> (path: String?, bundleId: String?) = { pid in
+    switch pid {
+    case 77:
+      return ("/System/Library/CoreServices/RemoteManagement/ScreensharingAgent.bundle/Contents/MacOS/ScreensharingAgent", "com.apple.screensharing.agent")
+    case 88:
+      return ("/Applications/Cindy.app/Contents/Resources/tools/remote-desktop/cindy-macos-desktop-input", "app.cindy.desktop")
+    default:
+      return (nil, nil)
+    }
+  }
+  let appleExternal = privacyGate.isExternalRemote(physical: false, pid: 77, now: 1, resolve: resolveExternal)
+  let cindySynthetic = privacyGate.isExternalRemote(physical: false, pid: 88, now: 1, resolve: resolveExternal)
+  precondition(appleExternal)
+  precondition(!cindySynthetic)
+  precondition(!PrivacyInputGate.triggersExit(.flagsChanged, flags: [], externalRemote: true))
+  precondition(PrivacyInputGate.triggersExit(.flagsChanged, flags: [.maskCommand], externalRemote: true))
+  precondition(PrivacyInputGate.triggersExit(.flagsChanged, flags: [], externalRemote: false))
+  precondition(privacyGate.consume(
+    physical: appleExternal,
+    press: nil,
+    down: false,
+    trigger: PrivacyInputGate.triggersExit(.mouseMoved, flags: [], externalRemote: true),
+    swallowPassive: true
+  ) == (true, false))
+  precondition(privacyGate.consume(
+    physical: appleExternal,
+    press: 100000,
+    down: true,
+    trigger: PrivacyInputGate.triggersExit(.leftMouseDown, flags: [], externalRemote: true)
+  ) == (true, true))
+  precondition(privacyGate.consume(
+    physical: appleExternal,
+    press: 100000,
+    down: false,
+    trigger: false
+  ) == (true, false))
+  privacyGate.phase = 2
+  precondition(privacyGate.consume(
+    physical: cindySynthetic,
+    press: 100000,
+    down: true,
+    trigger: true
+  ) == (true, false))
+  precondition(privacyGate.consume(
+    physical: appleExternal,
+    press: nil,
+    down: false,
+    trigger: false,
+    swallowPassive: true
+  ) == (false, false))
+  precondition(privacyGate.consume(
+    physical: appleExternal,
+    press: 100000,
+    down: true,
+    trigger: true
+  ) == (false, false))
 }
 do {
   let screens: [(CGDirectDisplayID, CGRect)] = [

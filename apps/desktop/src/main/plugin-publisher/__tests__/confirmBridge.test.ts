@@ -99,7 +99,7 @@ it('recovers a task confirmation only for its owner and accepts the first decisi
     initial: { type: 'matchAny' as const }, members: [], unresolved: [],
   };
   let closed = 0;
-  const mobile = { sessionId: 'task', show: () => {}, dismiss: () => { closed++; } };
+  const mobile = { sessionId: 'task', show: () => true, dismiss: () => { closed++; } };
   const stale = { ...ownerStamp, ownerGeneration: 2 };
   const pending = bridge.request(0, facts, ownerStamp, () => true, undefined, editable, mobile);
   expect(bridge.mobileSnapshots('other', ownerStamp)).toEqual([]);
@@ -121,4 +121,12 @@ it('recovers a task confirmation only for its owner and accepts the first decisi
   expect(bridge.resolveMobile(second.requestId, confirm, ownerStamp)).toBe(false);
   await expect(next).resolves.toEqual({ confirmed: false });
   expect(closed).toBe(2);
+});
+
+it('releases an undeliverable task confirmation when neither endpoint can receive it', async () => {
+  const bridge = new PluginPublisherConfirmBridge();
+  const mobile = { sessionId: 'task', show: () => false, dismiss: () => {} };
+  await expect(bridge.request(0, facts, ownerStamp, () => false, undefined, undefined, mobile))
+    .resolves.toEqual({ confirmed: false });
+  expect(bridge.mobileSnapshots('task', ownerStamp)).toEqual([]);
 });

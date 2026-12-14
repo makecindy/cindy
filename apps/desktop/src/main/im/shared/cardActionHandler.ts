@@ -1404,7 +1404,7 @@ export function createCardActionHandler(
   ]);
 
   return function attachCardActionHandler(im: ChannelIM): () => void {
-    return im.onCardAction(async (event: IMCardActionEvent) => {
+    const handle = async (event: IMCardActionEvent) => {
       const accountGeneration = captureImAccountGeneration();
       if (accountGeneration === null) {
         log.info(`drop card action after account boundary closed channel=${channel}`);
@@ -1544,6 +1544,9 @@ export function createCardActionHandler(
         }
         throw err;
       }
-    });
+    };
+    return im.onCardAction(event => runtime.runInbound
+      ? runtime.runInbound(channel, () => handle(event))
+      : handle(event));
   };
 }

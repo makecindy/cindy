@@ -29,7 +29,7 @@ import {
   type StageUpgradeRequest,
   type UpstreamToDaemonMessage,
 } from '../protocol.js';
-import type { RemoteDaemonEdgeManager } from './edgeManager.js';
+import type { RemoteDaemonEdgeManager, RevokeReceipt } from './edgeManager.js';
 import type { RemoteCredentialProvider } from '../credentials/credentialProvider.js';
 import { VersionedDaemonStore } from '../upgrade/versionedStore.js';
 import {
@@ -64,6 +64,9 @@ export interface RemoteDaemonServerOptions {
 }
 
 interface AttachedUpstream {
+  revokeScope: string;
+  revision: number;
+  revoked?: Promise<RevokeReceipt>;
   ws: WebSocket;
   kind: 'desktop' | 'host';
   appVersion: string;
@@ -704,6 +707,13 @@ export class RemoteDaemonServer {
           return;
         }
         const body = (await readJsonBody(req)) as unknown as RemoteDaemonEdgeConfig;
+        const upstream = this.upstream;
+        const revision = Number(req.headers['x-cindy-edge-revision']);
+        if (!upstream || req.headers['x-cindy-revoke-scope'] !== upstream.revokeScope ||
+            !this.advanceRevision(upstream, revision)) {
+          sendJson(409, { error: 'STALE_CONNECTION' });
+          return;
+        }
         try {
           await this.edgeManager.applyConfig(body);
           sendJson(200, { ok: true, edge: this.getEdgeState() });
@@ -718,7 +728,14 @@ export class RemoteDaemonServer {
           sendJson(503, { error: 'EDGE_MANAGER_UNAVAILABLE' });
           return;
         }
-        const body = (await readJsonBody(req)) as { reason?: unknown };
+        const body = (await readJsonBody(req)) as { reason?: unknown; scope?: string; revision?: number };
+        const upstream = this.upstream;
+        const { scope, revision } = body;
+        if (!upstream || upstream.revokeScope !== scope || upstream.ws.readyState !== upstream.ws.OPEN ||
+            typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < upstream.revision) {
+          sendJson(409, { error: 'STALE_CONNECTION' });
+          return;
+        }
         const reason =
           body.reason === 'logout' ||
           body.reason === 'account-switch' ||
@@ -727,8 +744,15 @@ export class RemoteDaemonServer {
           body.reason === 'user'
             ? (body.reason as RemoteDaemonEdgeRevokeReason)
             : 'user';
-        await this.edgeManager.revoke(reason);
-        sendJson(200, { ok: true, edge: this.getEdgeState() });
+        if (revision > upstream.revision) this.advanceRevision(upstream, revision);
+        const flight = upstream.revoked ??= this.edgeManager.revoke(reason, scope);
+        const receipt = await flight;
+        if (this.upstream !== upstream || upstream.revision !== revision || upstream.ws.readyState !== upstream.ws.OPEN) {
+          sendJson(409, { error: 'STALE_CONNECTION' });
+          return;
+        }
+        if (receipt.status !== 'confirmed' && upstream.revoked === flight) upstream.revoked = undefined;
+        sendJson(200, { ok: receipt.status === 'confirmed', edge: this.getEdgeState(), scope, revision, receipt });
         return;
       }
 
@@ -758,6 +782,13 @@ export class RemoteDaemonServer {
     }
   }
 
+  private advanceRevision(upstream: AttachedUpstream, revision: number): boolean {
+    if (upstream.ws.readyState !== upstream.ws.OPEN || !Number.isSafeInteger(revision) || revision <= upstream.revision) return false;
+    upstream.revision = revision;
+    upstream.revoked = undefined;
+    return true;
+  }
+
   private handleUpstreamSocket(ws: WebSocket): void {
     let attached = false;
 
@@ -779,6 +810,7 @@ export class RemoteDaemonServer {
       const msg = parsed as UpstreamToDaemonMessage;
 
       if (msg.type === 'hello') {
+        if (attached) return;
         if (!isSupportedBridgeProtocol(msg.protocolVersion)) {
           ws.close(4002, 'unsupported-protocol-version');
           return;
@@ -789,7 +821,7 @@ export class RemoteDaemonServer {
         }
         const capabilities = sanitizeUpstreamCapabilities(msg.capabilities);
         this.upstream = {
-          ws,
+          ws, revokeScope: crypto.randomUUID(), revision: 0,
           kind: msg.kind,
           appVersion: msg.appVersion,
           pid: msg.pid,
@@ -804,6 +836,7 @@ export class RemoteDaemonServer {
         const edge = this.edgeManager?.edge;
         this.sendToUpstream({
           type: 'welcome',
+          revokeScope: this.upstream.revokeScope,
           protocolVersion: REMOTE_DAEMON_BRIDGE_PROTOCOL_VERSION,
           daemonVersion: this.version,
           instanceId: this.instanceId,
@@ -837,6 +870,8 @@ export class RemoteDaemonServer {
       }
 
       if (msg.type === 'edge-config-sync') {
+        const revision = 'revision' in msg ? Number(msg.revision) : this.upstream.revision + 1;
+        if (!this.advanceRevision(this.upstream, revision)) return;
         if (this.edgeManager) {
           void this.edgeManager.applyConfig(msg.config).catch((err) => {
             this.setEdgeIssue(err instanceof Error ? err.message : 'INVALID_EDGE_CONFIG');
@@ -1108,7 +1143,7 @@ export class RemoteDaemonServer {
     }
   }
 
-  private sendToUpstream(message: DaemonToUpstreamMessage): void {
+  private sendToUpstream(message: DaemonToUpstreamMessage & { revokeScope?: string }): void {
     if (!this.upstream || this.upstream.ws.readyState !== this.upstream.ws.OPEN) return;
     this.upstream.ws.send(JSON.stringify(message));
   }

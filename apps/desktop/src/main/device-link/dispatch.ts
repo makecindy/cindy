@@ -127,6 +127,8 @@ import {
   SESSION_ACTIVITY_CHANNEL,
   SESSION_SYNC_CHANNEL,
   RECENT_WORKDIRS_CHANGED_CHANNEL,
+  PR_STATUS_CHANGED_CHANNEL,
+  PR_REFS_CHANGED_CHANNEL,
   MAKER_EVENT_BATCH_CHANNEL,
   CONTROLLER_CAPABILITY_HISTORY_RELINK_FOLDED_V1,
   CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1,
@@ -2905,7 +2907,7 @@ function forwardProviderGroupChange(
   }
 }
 
-function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerStamp): void {
+function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerStamp): boolean | void {
   if ((channel === MAKER_PUSH.INTERACTION_REQUEST || channel === MAKER_PUSH.INTERACTION_DISMISSED)
       && payload && typeof payload === 'object' && 'publisherConfirmation' in payload) {
     const { publisherConfirmation, ...event } = payload as { publisherConfirmation: unknown; sessionId?: string };
@@ -2913,14 +2915,16 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
     if (!activeClient || publisherConfirmation !== true || !event.sessionId || !ownerStamp ||
         !makerEventBatchOwnerStampEquals(ownerStamp, owner.ownerStamp) || !broadcastTap.isDataOwnerBroadcastScopeCurrent(owner)) return;
     const settings = readDeviceLinkSettings();
+    let forwarded = false;
     for (const dst of acceptedLinkControllers.keys()) {
       if (isCatalogPeerAllowed(dst, settings) && subscriptions.controllerHasTopic(dst, `session:${event.sessionId}`)
           && subscriptions.controllerSupports(dst, PLUGIN_PUBLISH_CONFIRM_CAPABILITY)
           && captureInboundController(dst)() && canUsePeerDataPath(activeClient, dst)) {
         sendPushBestEffortAuthorized(dst, channel, event, ownerStamp);
+        forwarded = true;
       }
     }
-    return;
+    return forwarded;
   }
   if ((channel === MAKER_PUSH.INTERACTION_REQUEST || channel === MAKER_PUSH.INTERACTION_DISMISSED)
       && payload && typeof payload === 'object' && 'phoneDiagnosticTarget' in payload) {
@@ -2952,7 +2956,8 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
   const topic = topicForPush(channel, payload);
   if (!topic) return;
   const recentWorkdirsChanged = channel === RECENT_WORKDIRS_CHANGED_CHANNEL;
-  if (recentWorkdirsChanged) {
+  const prContextChanged = channel === PR_STATUS_CHANGED_CHANNEL || channel === PR_REFS_CHANGED_CHANNEL;
+  if (recentWorkdirsChanged || prContextChanged) {
     const scope = broadcastTap.captureDataOwnerBroadcastScope();
     if (!ownerStamp?.dataOwnerId || !broadcastTap.isDataOwnerBroadcastScopeCurrent(scope)
       || ownerStamp.dataOwnerId !== scope.ownerStamp?.dataOwnerId
@@ -3013,7 +3018,7 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
     const lookup = known ? subscriptions.getKnownControllersForTopic : subscriptions.getControllersForTopic;
     const ordinary = [...new Set([...lookup(topic), ...(listMessage
       ? lookup('sessions').filter(receivesListMessages) : [])])];
-    if (recentWorkdirsChanged) return ordinary.filter(dst => !isScopedPeer(dst) && captureInboundController(dst)());
+    if (recentWorkdirsChanged || prContextChanged) return ordinary.filter(dst => !isScopedPeer(dst) && captureInboundController(dst)());
     if (catalogSource !== undefined) {
       const sourceIndex = ordinary.indexOf(catalogSource);
       if (sourceIndex !== -1) ordinary.splice(sourceIndex, 1);

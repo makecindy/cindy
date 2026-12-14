@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { sanitizeModelGroupSelection, type ModelGroupDeferredChoice, type ModelGroupSelection } from '../../shared/modelGroups.js';
 import { sanitizeModelGroupDeferredChoice, sanitizeTaskEffortLevel, type AppliedModelGroupBinding } from '../model-groups/sessionBindings.js';
-import { sanitizePendingRemoteModelChoice } from '../maker-ipc/pendingRemoteModelChoice.js';
+import { sanitizePendingManualModelChoice } from '../maker-ipc/pendingRemoteModelChoice.js';
 import type { PendingAgentSwitchIntent } from '../maker-ipc/sessionAgentSwitchHandler.js';
 import type { ScheduledBaselinePermissionMode } from '../../shared/scheduledModelBaseline.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -39,7 +39,7 @@ export function parseSessionModelChoice(raw: string | null): StoredSessionModelC
     if (data?.schema !== 1 || typeof data.revision !== 'string') return null;
     const { kind, revision } = data;
     if (kind === 'manual') {
-      const intent = sanitizePendingRemoteModelChoice(data.intent);
+      const intent = sanitizePendingManualModelChoice(data.intent);
       return intent ? { raw, revision, choice: { kind, intent } } : null;
     }
     if (kind === 'route') {
@@ -133,7 +133,7 @@ export function createSessionModelChoiceStore(db: () => Pick<DbClient, 'drizzle'
       return parseSessionModelChoice(row?.raw ?? null);
     },
     async write(sessionId: string, choice: SessionModelChoice, expected?: string | null) {
-      const intent = choice.kind === 'manual' ? sanitizePendingRemoteModelChoice(choice.intent) : undefined;
+      const intent = choice.kind === 'manual' ? sanitizePendingManualModelChoice(choice.intent) : undefined;
       if (choice.kind === 'manual' && !intent) throwIpcError('INVALID_PARAMS', 'Invalid pending model choice');
       const raw = encode(intent ? { kind: 'manual', intent } : choice);
       invalidateSessionGetFlight(sessionId);

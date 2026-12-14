@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { createRef } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -13,7 +13,8 @@ import type { ModelSelectorProps } from '@/components/new-chat/ModelSelector';
 import type { ModelGroupResolveResult, ModelGroupsConfig } from '../../../../shared/modelGroups';
 
 const i18nValue = {
-  t: (key: string, values?: { count?: number }) => key === 'modelGroups.sourceCount' ? `${key}:${values?.count}` : key,
+  t: (key: string, values?: { count?: number; index?: number }) => key === 'modelGroups.sourceCount' ? `${key}:${values?.count}`
+    : values?.index ? `${key}:${values.index}` : key,
   i18n: { language: 'en' },
 };
 vi.mock('react-i18next', async (importOriginal) => ({
@@ -58,14 +59,84 @@ vi.mock('@/features/model-groups/modelGroupsClient', () => ({
   useModelGroups: () => ({ config, loaded: true }),
 }));
 
-import { ModelGroupsOverview } from '../ModelGroupsOverview';
+import type { SourceOption } from '../ModelGroupsAutoRoutes';
+import { ModelGroupsOverview as Overview, useModelGroupsOverviewData } from '../ModelGroupsOverview';
+import { RoutingPrivacy, useRoutingAliases } from '../routingPrivacy';
 import { ModelGroupsSection } from '../ModelGroupsSection';
 import { SettingsEscapeHarness } from './SettingsEscapeHarness';
+
+function ModelGroupsOverview({ hidden = false, ...props }: Omit<React.ComponentProps<typeof Overview>, 'data'> & { hidden?: boolean }) {
+  const data = useModelGroupsOverviewData(props.config);
+  const privacy = useRoutingAliases(hidden, [], props.config, data.graph.pools, data.graph.remotePools);
+  return <RoutingPrivacy.Provider value={privacy}><Overview {...props} data={data} /></RoutingPrivacy.Provider>;
+}
 
 const SOL = { agentKind: 'codex', providerId: 'openai', model: 'sol' } as const;
 const TERRA = { agentKind: 'codex', providerId: 'openai', model: 'terra' } as const;
 let config: ModelGroupsConfig = { routes: [{ id: 'r1', name: 'Dev', strategy: 'order', candidates: [SOL, TERRA] }] } as ModelGroupsConfig;
 const quota = (usedPercent: number) => ({ usedPercent, resetAtMs: Date.now() + 3_600_000, windowMs: 7 * 86_400_000 });
+
+describe('ModelGroupsOverview list visibility and aliases', () => {
+  it('refreshes a received share after returning to the list and retains the reading while the list is hidden', async ({ onTestFinished }) => {
+    const shareId = '718a8782-c7c4-4f03-b453-c0cf01cc685f';
+    const routed: ModelGroupsConfig = { routes: [{
+      id: 'shared-route', name: 'Shared', strategy: 'order', candidates: [{ ...SOL, agentDeviceId: `share:${shareId}` }],
+    }] };
+    const reading = (remainingPercent: number) => ({
+      status: { quota: 'ready' },
+      quota: { group: false, accounts: [{ usage: { plugin: { windows: [{ remainingPercent }] } } }] },
+    });
+    const command = vi.fn().mockResolvedValue(reading(71));
+    const started = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(started);
+    onTestFinished(() => clock.mockRestore());
+    Object.assign(window, { electronAPI: {
+      modelGroups: { resolve: vi.fn().mockResolvedValue(null), decisions: vi.fn().mockResolvedValue([]) },
+      providerShare: { command },
+    } });
+    const { result, rerender } = renderHook(({ visible }) => useModelGroupsOverviewData(routed, undefined, visible),
+      { initialProps: { visible: true } });
+    const readQuota = () => result.current.graph.shareQuota.get(shareId)?.accounts;
+    await waitFor(() => expect(readQuota()).toEqual(reading(71).quota.accounts));
+    expect(command).toHaveBeenCalledTimes(1);
+
+    rerender({ visible: false });
+    clock.mockReturnValue(started + 31_000);
+    command.mockResolvedValue(reading(43));
+    expect(readQuota()).toEqual(reading(71).quota.accounts);
+    expect(command).toHaveBeenCalledTimes(1);
+
+    rerender({ visible: true });
+    await waitFor(() => expect(readQuota()).toEqual(reading(43).quota.accounts));
+    expect(command).toHaveBeenCalledTimes(2);
+  });
+
+  it('uses each automatic route family for both parent and expanded model IDs after sources are reordered', () => {
+    const antigravity = { providerId: 'acp-plugin:antigravity:agy' };
+    const anthropic = { providerId: 'anthropic' };
+    const routed: ModelGroupsConfig = {
+      routes: [{ id: 'expanded-opus', name: 'Opus', strategy: 'order', candidates: [],
+        parent: { id: 'auto:anthropic', name: 'Anthropic · demo@example.com' } }],
+      sourceRoutes: [
+        { id: 'auto:anthropic', name: 'Anthropic · demo@example.com', auto: true, strategy: 'order',
+          sources: [{ ...antigravity, sameModelsOnly: true }, anthropic] },
+        { id: 'auto:antigravity', name: 'Antigravity · demo@example.com', auto: true, strategy: 'order', sources: [antigravity] },
+      ],
+    };
+    const options: SourceOption[] = [{
+      key: antigravity.providerId, providerId: antigravity.providerId, label: 'Antigravity', usable: true,
+      pluginEngine: {
+        key: 'antigravity:agy', providerId: antigravity.providerId, ghostId: 'antigravity', harnessId: 'agy',
+        name: 'Antigravity', availability: { state: 'available' }, models: [], permissionModes: [],
+        defaultPermissionMode: 'ask',
+      },
+    }];
+    const { result } = renderHook(() => useRoutingAliases(true, options, routed, new Map(), new Map()));
+    expect(result.current?.route('auto:anthropic')).toBe('Anthropic');
+    expect(result.current?.route('expanded-opus')).toBe('Anthropic');
+    expect(result.current?.route('auto:antigravity')).toBe('Antigravity');
+  });
+});
 
 describe('ModelGroupsOverview source quota', () => {
   it('shows the current quota on every source, including ones never picked before', async () => {
@@ -237,7 +308,10 @@ describe('ModelGroupsOverview accounts on another computer of the user', () => {
       ? { providerId: 'anthropic', configured: true, strategy: 'expiring', accounts: there[deviceId] }
       : Promise.reject(new Error('not an own computer'))));
     Object.assign(window, { electronAPI: {
-      modelGroups: { resolve: vi.fn().mockResolvedValue(null), decisions: vi.fn().mockResolvedValue([]) },
+      modelGroups: { resolve: vi.fn().mockResolvedValue(null), decisions: vi.fn().mockResolvedValue(['studio', 'mini'].map((device, index) => ({
+        at: Date.now() + index, groupType: 'route', groupId: 'r1', groupName: 'Dev', outcome: 'routed', ...claude(device),
+        accountId: device === 'mini' ? 'default' : 'main', sourceName: 'same@example.com',
+      }))) },
       deviceLink: { invoke, onRemotePush: () => () => {}, onPresenceChanged: () => () => {} },
     } });
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
@@ -278,6 +352,15 @@ describe('ModelGroupsOverview accounts on another computer of the user', () => {
     expect(mini.getAttribute('aria-label')).not.toContain('modelGroups.why.off');
     expect(onlyThere?.getAttribute('aria-label')).not.toContain('modelGroups.why.off');
     expect(lineTo(mini, onlyThere!)?.getAttribute('stroke-dasharray')).toBeNull();
+    view.rerender(<ModelGroupsOverview hidden config={routed} onOpenRoute={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'modelGroups.overview.recentTitle' }));
+    const hiddenAccount = Array.from(view.container.querySelectorAll('[data-model-group-node^="account:"]'))
+      .find((cell) => cell.getAttribute('data-model-group-node') === sharedAccount.getAttribute('data-model-group-node'));
+    const accountLabel = hiddenAccount?.querySelector('span.truncate')?.textContent;
+    expect(accountLabel).toMatch(/^providerGroup.member.accountFallback:/);
+    const decisions = within(screen.getByTestId('model-groups-recent'));
+    expect(decisions.getAllByText((label) => label.includes(accountLabel!))).toHaveLength(2);
+    expect(view.container.textContent).not.toMatch(/same@example\.com|ops@example\.com/);
   });
 
   it('reads and draws accounts for own remote plugin engines that declare accounts, deduplicates by accountKey, and skips engines without accounts or shares', async () => {
