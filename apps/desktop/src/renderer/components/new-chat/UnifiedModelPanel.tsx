@@ -1823,7 +1823,12 @@ function UnifiedModelPanelContent({
       setRevealPinAnchor(null);
       return;
     }
-    if (handledRevealRequestRef.current === revealSelectedConfig || deferCatalog || remoteListPending) return;
+    if (
+      handledRevealRequestRef.current === revealSelectedConfig ||
+      deferCatalog ||
+      remoteListPending ||
+      (waitingForWindow && !listRef.current?.contains(document.activeElement))
+    ) return;
     const consume = () => {
       setRevealPinAnchor(null);
       handledRevealRequestRef.current = revealSelectedConfig;
@@ -1925,7 +1930,7 @@ function UnifiedModelPanelContent({
     interactionDisabled, isSelectedRow, modelWindow.items, modelWindow.virtualItems,
     modelWindow.virtualizer, onRevealSelectedConfigConsumed, query, railItems, remoteListPending,
     remoteSources, revealFlyout, revealPinAnchor, revealSelectedConfig, sections,
-    selected.modelId, selected.providerId, windowEnabled,
+    selected.modelId, selected.providerId, waitingForWindow, windowEnabled,
   ]);
 
   const showsSourceRow =

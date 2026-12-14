@@ -6733,4 +6733,57 @@ describe('revealSelectedConfig navigation from effort shortcut (#17636)', () => 
     expect(onConsumed).toHaveBeenCalledExactlyOnceWith(5);
     expect(screen.queryByTestId('unified-model-config-flyout')).toBeNull();
   });
+
+  it.each(['late-0', 'late-75'] as const)(
+    'waits for initial-mount virtualization on >=80 models so %s reveals a connected, visible flyout',
+    async (selectedId) => {
+      const baseOpenAi = providersRef.providers.find((provider) => (provider as ProviderView).id === 'openai') as ProviderView;
+      const baseModel = baseOpenAi.models.codex![0]!;
+      const models = Array.from({ length: 85 }, (_, i) => ({
+        ...baseModel,
+        id: `late-${i}`,
+        name: `Late ${i}`,
+        sortOrder: i,
+      }));
+      const largeProvider: ProviderView = {
+        ...baseOpenAi,
+        models: { codex: models, 'claude-code': models },
+      };
+      const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+        return this.hasAttribute('data-model-list-scroll') || this.getAttribute('role') === 'listbox' ? 300 : 54;
+      });
+      onTestFinished(() => height.mockRestore());
+
+      const onConsumed = vi.fn();
+      render(
+        <ModelSelectorContent
+          purpose="chat"
+          remoteAgent={undefined}
+          modelId={selectedId}
+          currentProviderId="openai"
+          vendorKey="codex"
+          effort="medium"
+          providersOverride={[largeProvider]}
+          revealSelectedConfig={6}
+          onRevealSelectedConfigConsumed={onConsumed}
+          onModelChange={vi.fn()}
+          onEffortChange={vi.fn()}
+          onProviderChange={onProviderChange}
+          onFastModeChange={vi.fn()}
+          onUnifiedSelect={vi.fn()}
+        />,
+      );
+
+      const flyout = await screen.findByTestId('unified-model-config-flyout');
+      const wrapper = flyout.closest('[data-unified-flyout-wrapper]') as HTMLElement;
+      expect(wrapper).toBeTruthy();
+      await waitFor(() => {
+        expect(wrapper.style.visibility).not.toBe('hidden');
+      });
+      expect(onConsumed).toHaveBeenCalledExactlyOnceWith(6);
+      expect(flyout.querySelector('[data-engine-capsule="codex"]')?.getAttribute('aria-pressed')).toBe('true');
+      expect(flyout.querySelector('[data-engine-capsule="cc"]')).toBeTruthy();
+      expect(document.querySelector(`[data-unified-anchor="model::openai::${selectedId}"]`)?.isConnected).toBe(true);
+    },
+  );
 });
