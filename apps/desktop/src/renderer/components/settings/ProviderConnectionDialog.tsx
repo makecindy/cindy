@@ -3317,6 +3317,7 @@ export function ProviderConnectionDialog({
           </Button>
           <Button
             ref={saveButtonRef}
+            data-settings-search-action="Save the current provider connection and selected models"
             aria-describedby={piOnlyHintId}
             variant={simpleAdding ? 'cta' : 'primary'}
             size="lg"
