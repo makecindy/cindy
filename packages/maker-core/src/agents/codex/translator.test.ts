@@ -3152,6 +3152,26 @@ it('projects imageView once and retains mixed MCP media', async () => {
   ]);
 });
 
+describe('translateItemNotification mcpToolCall approval failures', () => {
+  const timeout = 'Cindy could not approve this tool call (interaction_timeout).';
+  const rejected = { status: 'failed', error: { message: 'user rejected MCP tool call' } };
+  const success = { status: 'completed', result: { content: [{ type: 'text', text: 'Task created.' }] } };
+
+  it.each([
+    ['host timeout', rejected, timeout, timeout, true],
+    ['successful call', success, timeout, 'Task created.', false],
+    ['unattributed failure', rejected, undefined, rejected.error.message, true],
+  ] as const)('preserves the correct MCP tool result for %s', async (_, item, approvalDenialReason, fullText, isError) => {
+    const q = createAsyncQueue<AgentEvent>();
+    const ctx = { ...makeCtx(newCodexRuntimeState()), approvalDenialReason };
+    translateItemNotification('completed', { threadId: 't', turnId: 'turn', item: {
+      type: 'mcpToolCall', id: 'report', server: 'cindy_helper', tool: 'send_to_session', ...item,
+    } }, q, ctx);
+    const result = (await collect(q)).find(event => event.type === 'tool_result_full');
+    expect(result?.data).toMatchObject({ toolUseId: 'report', fullText, isError });
+  });
+});
+
 it.each([
   ['a long streamed answer', recordedAnswer as RecordedCodexStream, 42, 44],
   ['a loop of tool calls', recordedToolLoop as RecordedCodexStream, 32, 50],

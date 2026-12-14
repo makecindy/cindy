@@ -152,7 +152,11 @@ interface CardRecord {
   };
 }
 
-type WecomRuntimeLease = { signal: AbortSignal; assertCurrent(): void };
+type WecomRuntimeLease = {
+  signal: AbortSignal;
+  assertCurrent(): void;
+  reserveCredential?(identity: string | null): () => void;
+};
 export interface WecomIMOptions {
   captureOwnership?(botId: string): WecomRuntimeLease;
   clientFactory?: (options: WSClientOptions) => WSClient;
@@ -169,6 +173,10 @@ export interface WecomConfigState {
   ownerUserId: string | null;
   lifecycleAnnouncement: boolean;
   saveErrorStatus?: IMStatus;
+}
+
+export function createDefaultWecomWSClient(options: WSClientOptions): WSClient {
+  return new WSClient(options);
 }
 
 function createDrainableClient(factory: (options: WSClientOptions) => WSClient, options: WSClientOptions) {
@@ -416,6 +424,14 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     this.announcedOnline = false;
     this.announceNextOnline = false;
     this.closeConnection();
+    const confirmClosed = lease?.reserveCredential?.(null);
+    if (confirmClosed) {
+      const generation = this.generation;
+      await this.drain.waitForPrevious();
+      if (generation !== this.generation) throw new Error("WECOM_CONNECTION_REPLACED");
+      this.drain.start(true);
+      confirmClosed();
+    }
     lease?.assertCurrent();
     this.host.secrets.remove(this.key(BOT_ID_SECRET_KEY));
     lease?.assertCurrent();
@@ -1285,24 +1301,25 @@ export class WecomIM extends BaseIM implements RichChannelIM {
   ): Promise<void> {
     this.drain.assertActive();
     lease?.assertCurrent();
+    const confirmClosed = lease?.reserveCredential?.(botId);
     const generation = (this.generation += 1);
     this.accountToken = this.host.accountScope
       ? this.host.accountScope.capture()
       : NO_ACCOUNT_SCOPE;
     this.closeConnection();
-    if (this.drain.strict) {
+    if (this.drain.strict || confirmClosed) {
       await this.drain.waitForPrevious();
       this.drain.assertActive();
       if (this.generation !== generation || !this.accountCurrent()) throw new Error("WECOM_CONNECTION_REPLACED");
       lease?.assertCurrent();
+      confirmClosed?.();
     }
     this.lastAuthFailureReason = "";
     this.announceNextOnline = opts?.announceOnline === true;
     this.announcedOnline = false;
     this.setStatus({ kind: "connecting" });
 
-    const clientFactory =
-      this.options.clientFactory ?? ((options) => new WSClient(options));
+    const clientFactory = this.options.clientFactory ?? createDefaultWecomWSClient;
     const client = createDrainableClient(clientFactory, {
       botId,
       secret,
