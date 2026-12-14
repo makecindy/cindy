@@ -190,6 +190,15 @@ describe('worktree size measurements', () => {
     expect(catalog.mock.calls.map(([key]) => key)).toEqual(['first', 'other']);
   });
 
+  it('publishes finished rows when a scan stops on its time budget', async () => {
+    const view = new AbortController();
+    const scan = shareWorktreeProbeScan('partial', view.signal, signal => new Promise<string[]>(resolve => {
+      signal.addEventListener('abort', () => resolve(['finished']), { once: true });
+    }));
+    view.abort(new DOMException('View budget expired', 'TimeoutError'));
+    await expect(scan).resolves.toEqual(['finished']);
+  });
+
   it('retains a visible session size for six hours across different views', async () => {
     const measure = vi.fn(async () => estimate);
     const sizes = new WorktreeSizeQueue({ identify: async () => 'identity', measure, isBusy: () => false });

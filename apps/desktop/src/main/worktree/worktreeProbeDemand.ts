@@ -8,6 +8,7 @@ export const STORAGE_CHECKOUT_SAMPLE = 24;
 const VIEW_PROBE_BUDGET_MS = 15_000;
 export const CURRENT_WORKTREE_SIZE_BUDGET_MS = 60_000;
 const MAX_VIEWS = 32;
+const SCAN_RESULT_GRACE_MS = 250;
 
 export function boundedWorktreeProbeSignal(): AbortSignal {
   return AbortSignal.timeout(VIEW_PROBE_BUDGET_MS);
@@ -76,6 +77,14 @@ export function writeWorktreeStorageCursor(scope: string, after: string): string
 
 const sharedScans = new Map<string, { subscribers: WorktreeProbeSubscribers; promise: Promise<unknown> }>();
 
+async function readPartialScan<T>(promise: Promise<T>, view: AbortSignal): Promise<T | null> {
+  const result = await waitForWorktreeProbe(promise, view);
+  if (result === null && view.reason?.name === 'TimeoutError') {
+    return waitForWorktreeProbe(promise, AbortSignal.timeout(SCAN_RESULT_GRACE_MS));
+  }
+  return result;
+}
+
 export function shareWorktreeProbeScan<T>(
   key: string,
   view: AbortSignal,
@@ -85,7 +94,7 @@ export function shareWorktreeProbeScan<T>(
   const existing = sharedScans.get(key);
   if (existing && !existing.subscribers.signal.aborted) {
     existing.subscribers.add(view);
-    return waitForWorktreeProbe(existing.promise as Promise<T>, view);
+    return readPartialScan(existing.promise as Promise<T>, view);
   }
   const subscribers = new WorktreeProbeSubscribers();
   subscribers.add(view);
@@ -94,5 +103,5 @@ export function shareWorktreeProbeScan<T>(
     if (sharedScans.get(key)?.promise === promise) sharedScans.delete(key);
   });
   sharedScans.set(key, { subscribers, promise });
-  return waitForWorktreeProbe(promise, view);
+  return readPartialScan(promise, view);
 }
