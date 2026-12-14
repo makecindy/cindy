@@ -52,6 +52,7 @@ import type {
   SendOrigin,
 } from './types/events.js';
 import {
+  ERROR_DRAIN_COMPLETE,
   isTerminalAgentErrorEvent,
   isTerminalTurnEvent,
   parseToolLoopErrorDetails,
@@ -951,7 +952,11 @@ export class Session {
       onTurnReserved?.(reservedTurnGeneration);
       const cancelledBeforePreparation = finishCancelledBeforeDispatch();
       if (cancelledBeforePreparation !== null) return cancelledBeforePreparation;
-      if (afterTurnReserved) await afterTurnReserved();
+      if (afterTurnReserved) {
+        await afterTurnReserved();
+        const cancelled = finishCancelledBeforeDispatch();
+        if (cancelled !== null) return cancelled;
+      }
       if (
         this.pendingMcpSyncGeneration !== null
         && this.pendingMcpSyncGeneration > this.appliedMcpSyncGeneration
@@ -971,12 +976,13 @@ export class Session {
           });
           syncResult = { status: 'unsupported' };
         }
+        const cancelledAfterMcpSync = finishCancelledBeforeDispatch();
+        if (cancelledAfterMcpSync !== null && syncResult.status !== 'synced') return cancelledAfterMcpSync;
         this.appliedMcpSyncGeneration = Math.max(this.appliedMcpSyncGeneration, targetGeneration);
         if (this.pendingMcpSyncGeneration !== null && this.pendingMcpSyncGeneration <= this.appliedMcpSyncGeneration) {
           this.pendingMcpSyncGeneration = null;
         }
         this.lastMcpSyncResult = syncResult;
-        const cancelledAfterMcpSync = finishCancelledBeforeDispatch();
         if (cancelledAfterMcpSync !== null) return cancelledAfterMcpSync;
         if (syncResult.status === 'requires-recycle' && this.canResumeAfterClose()) {
           this.onMcpRequiresRecycle?.(this);
@@ -2951,7 +2957,8 @@ export class Session {
       this.lastObservedTerminalKind = event.type === 'error' ? 'error' : 'done';
       if (event.type === 'error') {
         this.terminalEventObservedKind = 'error';
-        this.armTerminalErrorDrain(this.turnGeneration);
+        if (event[ERROR_DRAIN_COMPLETE] === true) this.clearTerminalErrorDrain();
+        else this.armTerminalErrorDrain(this.turnGeneration);
       } else {
         if (!sameGenerationError) {
           this.terminalEventObservedKind = 'done';

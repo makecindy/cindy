@@ -6,6 +6,7 @@ import { getSessionRuntimeGeneration, sessionRuntimeGenerationMatches } from './
 import { QUEUED_TURN_BATCH, QUEUED_TURN_BATCH_ATTEMPT, type QueuedTurnBatchAttempt } from './queuedTurnBatch.js';
 import { QUEUED_MESSAGE_PROJECTION, type QueuedMessageProjection } from './queuedMessageProjection.js';
 import { CodexAccountReadDeferred } from '../subscription-accounts/accountServiceError.js';
+import { PluginEngineAccountModelUnavailableError } from '../plugin-engine-accounts/accountSelectionFailure.js';
 import { messageContainsImage } from '../model-groups/applyTurnRouting.js';
 import { acceptedAttachmentReplay, type ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
 import { isIndependentSchedulerOrigin, TRUSTED_DESKTOP_QUEUE_ORIGIN, type TrustedDesktopQueueOriginReceipt } from './queuedInputOrigin.js';
@@ -471,7 +472,11 @@ export interface MakerSendTransactionDeps {
     signal?: AbortSignal;
   }): Promise<boolean | void>;
   onModelDispatched?(sessionId: string, clientId: string): void;
-  prepareUnhealthySession?(sessionId: string, retry?: { userClientId: string; onHandoff(full: string, forRetry: string): void }): Promise<boolean | void>;
+  prepareUnhealthySession?(
+    sessionId: string,
+    retry?: { userClientId: string; onHandoff(full: string, forRetry: string): void },
+    freshInputClientId?: string,
+  ): Promise<boolean | void>;
   prepareExternalInput?(sessionId: string): Promise<void>;
   restoreArchivedSessionForSend?(sessionId: string): Promise<void>;
   promoteProjectQuery?(sessionId: string, signal?: AbortSignal, requestedDir?: string): Promise<string | undefined>;
@@ -721,6 +726,13 @@ function byokRelayRevokedStartup(error: unknown, code: 'LAZY_CREATE_FAILED' | 'R
     Object.defineProperty(outcome, HOST_STARTUP_ERROR_REASON, { value: byokModelRelayErrorReason(cause.info.byokBindingRemoved) });
     return toCompatibleMakerSendResult(outcome);
   }
+}
+
+function startupFailureMessage(error: unknown, fallback: string): string {
+  if (error instanceof PluginEngineAccountModelUnavailableError) {
+    return `[MODEL_SELECTION_UNAVAILABLE] ${error.message}`;
+  }
+  return error instanceof Error ? error.message : fallback;
 }
 
 function stoppedSubscriptionAdmission(error: unknown) {
@@ -1033,7 +1045,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         result: toCompatibleMakerSendResult(
           createHostSendFailure(
             'REHYDRATE_FAILED',
-            err instanceof Error ? err.message : 'rehydrate failed',
+            startupFailureMessage(err, 'rehydrate failed'),
             replayScope ? { startupReplayScope: replayScope } : undefined,
           ),
         ),
@@ -1176,7 +1188,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         result: toCompatibleMakerSendResult(
           createHostSendFailure(
             'LAZY_CREATE_FAILED',
-            err instanceof Error ? err.message : 'lazy create failed',
+            startupFailureMessage(err, 'lazy create failed'),
             replayScope || remoteAgentDeviceId
               ? {
                   ...(replayScope ? { startupReplayScope: replayScope } : {}),
@@ -1293,7 +1305,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       const clientId = typeof rawClientId === 'string' ? rawClientId : undefined;
       const nextInput = typeof message === 'string' ? message
         : message && typeof message === 'object' && 'content' in message ? message.content : undefined;
-      const nextInputChars = (typeof nextInput === 'string' ? nextInput : extractPlainText(nextInput)).length;
+      const nextInputText = typeof nextInput === 'string' ? nextInput : extractPlainText(nextInput);
+      const nextInputChars = nextInputText.length;
       const hasImages = messageContainsImage(message, requestedSendOpts.persistUserMessage?.content);
       const isAutoResume = requestedSendOpts.persistUserMessage?.autoResume === true;
       const safetyRebuild = requestedSendOpts.cleanSafetyRebuild;
@@ -1368,11 +1381,19 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       }
       let retryHandoff: { full: string; forRetry: string } | undefined;
       const retrySource = requestedSendOpts.persistUserMessage?.automaticReplaySourceClientId;
+      const inputOrigin = requestedSendOpts[MAIN_OWNED_SEND_CONTEXT]?.origin ?? sendOrigin;
+      const freshInputClientId = clientId && !retrySource && !requestedSendOpts.retryUserClientId &&
+        !isAutoResume && !isSharedTask && !requestedSendOpts.directSessionRecovery &&
+        !requestedSendOpts[ASYNC_QUESTION_ANSWER] && !requestedSendOpts[MCP_APP_MESSAGE_GUARD] &&
+        (!inputOrigin || (inputOrigin as { kind?: unknown }).kind === 'desktop') &&
+        requestedSendOpts.persistUserMessage?.delivery !== 'steer' &&
+        !/^(?:\/|\[UI_ACTION_TRIGGER\])/.test(nextInputText.trimStart())
+        ? clientId : undefined;
       try {
         await deps.prepareUnhealthySession?.(sessionId, retrySource ? {
           userClientId: retrySource,
           onHandoff: (full, forRetry) => { retryHandoff = { full, forRetry }; },
-        } : undefined);
+        } : undefined, freshInputClientId);
       } catch (error) {
         if (!(error instanceof SharedMemoryScrubBlockedError)) throw error;
         return toCompatibleMakerSendResult(createHostSendFailure('SEND_FAILED', error.message));

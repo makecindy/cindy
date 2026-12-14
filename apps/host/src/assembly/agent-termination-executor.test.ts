@@ -61,7 +61,7 @@ test('registered child receives signals only with its original identity, documen
           signals.push(signal);
           if (change === 'none') child.kill(signal);
         },
-        killTree(target, children, original) {
+        killTree(target, _children, original) {
           assert.equal(target, pid);
           if (change === 'pid-reused') {
             const replacementStart = reg.osIdentity!.start + '0';
@@ -72,7 +72,7 @@ test('registered child receives signals only with its original identity, documen
           assert.equal(change, 'none');
           assert.deepEqual(original, reg.osIdentity);
           signals.push('taskkill');
-          return killProcessTree(target, children, original);
+          return child.kill('SIGKILL');
         },
         log: { info() {}, warn() {} },
       };

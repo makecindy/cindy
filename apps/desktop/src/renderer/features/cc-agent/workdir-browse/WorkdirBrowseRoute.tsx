@@ -23,6 +23,7 @@ import {
   loadActiveBoundSchedules,
 } from '@/features/scheduler/lib/archiveScheduleWarning';
 import * as sessionService from '@/lib/sessionService';
+import { sessionsStore } from '@/lib/sessionsStore';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { rememberCreatedTaskWorkspace } from '@/state/lastCreatedTaskWorkspace';
 import { resolveDirectLocalSessionDefaults } from '../lib/directLocalSessionDefaults';
@@ -318,7 +319,7 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
 
       makerChatStore.purgeSession(closingId);
       sessionsHook.patchLocal(closingId, { status: 'archived', pinnedAt: null });
-      void sessionsHook.refreshSessions();
+      sessionsStore.refreshInBackground('all', 'workdir-browse-archive');
 
       if (closingId === sessionId) {
         const search = searchParams.toString();

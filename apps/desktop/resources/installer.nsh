@@ -104,6 +104,28 @@
 !macroend
 
 !macro customUnInstall
+  ${IfNot} ${isUpdated}
+    !if "${APP_ID}" == "com.xd.cindycn"
+      !define CINDY_DESKTOP_PROFILE "Cindy"
+      !define CINDY_DESKTOP_TASK "cindycn-remote-daemon"
+    !else
+      !define CINDY_DESKTOP_PROFILE "CindyGlobal"
+      !define CINDY_DESKTOP_TASK "cindy-remote-daemon"
+    !endif
+    Push $0
+    Push $1
+    IfFileExists "$APPDATA\${CINDY_DESKTOP_PROFILE}\remote-desktop-service\state\grant.json" 0 cindy_desktop_service_done
+      Delete "$APPDATA\${CINDY_DESKTOP_PROFILE}\remote-desktop-service\state\grant.json"
+      nsExec::ExecToStack '"$SYSDIR\schtasks.exe" /End /TN "${CINDY_DESKTOP_TASK}"'
+      Pop $0
+      Pop $1
+      nsExec::ExecToStack '"$SYSDIR\schtasks.exe" /Delete /TN "${CINDY_DESKTOP_TASK}" /F'
+      Pop $0
+      Pop $1
+    cindy_desktop_service_done:
+    Pop $1
+    Pop $0
+  ${EndIf}
   !insertmacro cindyRemoveLoginItemOnUninstall
   ; Only --keep-shortcuts opts out: manual reinstall still uses its old cleanup
   ; path, although electron-builder also passes --updated to that uninstaller.

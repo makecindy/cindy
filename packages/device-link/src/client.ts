@@ -2050,7 +2050,10 @@ export class DeviceLinkClient {
       options?.cancelBeforeWrite,
     ))
       .catch(logAdmissionError)
-      .finally(() => this.maybeFinishSupersededInboundPeerRetirement(dst));
+      .finally(() => {
+        this.listingReadCoalescer.onInvokeSettled(dst, payload.channel);
+        this.maybeFinishSupersededInboundPeerRetirement(dst);
+      });
   }
 
   sendInvokeResult(
@@ -3950,7 +3953,7 @@ export class DeviceLinkClient {
         : this.resolveInboundInvokeDeadlineAt(peer, env, meta, receivedAt);
       stream.ready.set(meta.seq, {
         env,
-        json: parsed.data,
+        json: '',
         bytes,
         hasDecoded: true,
         decodedPayload,
@@ -4035,7 +4038,7 @@ export class DeviceLinkClient {
         }
         stream.ready.set(meta.seq, {
           env,
-          json,
+          json: '',
           bytes: assembly.bytes,
           hasDecoded: true,
           decodedPayload,
@@ -4096,8 +4099,6 @@ export class DeviceLinkClient {
           let logical: Envelope;
           try {
             const payload = ready.hasDecoded ? ready.decodedPayload : decodeTransportJson(ready.json);
-            ready.hasDecoded = false;
-            ready.decodedPayload = undefined;
             logical = { ...ready.env, payload };
             if (logical.kind === 'invoke-result') this.receivedDiagnosticBytes.set(logical, deliveredBytes);
             if (logical.kind === 'invoke' && ready.readyDeadlineAt !== undefined) {
@@ -5954,10 +5955,10 @@ export class DeviceLinkClient {
     let peerAttempts = this.outboundRouteGenerationByPeer.get(deviceId);
     const generationRuns = peerAttempts?.get(id);
     if (!generationRuns) {
-      const totalIds = Array.from(this.outboundRouteGenerationByPeer.values()).reduce(
-        (sum, attempts) => sum + attempts.size,
-        0,
-      );
+      let totalIds = 0;
+      for (const attempts of this.outboundRouteGenerationByPeer.values()) {
+        totalIds += attempts.size;
+      }
       if (
         (peerAttempts?.size ?? 0) >= MAX_OUTBOUND_ROUTE_IDS_PER_PEER
         || totalIds >= MAX_OUTBOUND_ROUTE_IDS_TOTAL
@@ -6106,10 +6107,10 @@ export class DeviceLinkClient {
       }
       if (peerAttempts.size === 0) this.settledOutboundRouteGenerationByPeer.delete(deviceId);
     }
-    let totalIds = Array.from(this.settledOutboundRouteGenerationByPeer.values()).reduce(
-      (sum, attempts) => sum + attempts.size,
-      0,
-    );
+    let totalIds = 0;
+    for (const attempts of this.settledOutboundRouteGenerationByPeer.values()) {
+      totalIds += attempts.size;
+    }
     if (totalIds <= MAX_SETTLED_OUTBOUND_ROUTE_IDS_TOTAL) return;
     for (const [deviceId, peerAttempts] of this.settledOutboundRouteGenerationByPeer) {
       while (peerAttempts.size > 0 && totalIds > MAX_SETTLED_OUTBOUND_ROUTE_IDS_TOTAL) {

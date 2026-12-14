@@ -17,7 +17,7 @@ matrix (comma lists; every combination gets an isolated browser context):
   --theme light,dark|all   default: light
   --locale <list>|all      ${LOCALES.join(', ')} (default: zh-CN)
   --viewport 1280x800,…    default: the page/case viewport
-  --platform darwin|win32|linux   value of electronAPI.platform (default: this machine)
+  --platform <list>|all    darwin, win32, linux (electronAPI.platform, default: this machine)
 runtime:
   --compare [<ref>]        also render the source at <ref> (default: upstream merge-base); overview pairs before/after
   --focus <css selector>   2x crop + measured box/padding/font of one element at every capture

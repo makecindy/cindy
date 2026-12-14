@@ -1,4 +1,4 @@
-import { runProjectQuery } from '../shared/project-query.js';
+import { PROJECT_QUERY_TOOL, runProjectQuery } from '../shared/project-query.js';
 import { commonObservedThinking } from '@cindy/maker-shared/agent-task';
 import { piToolMarkupProjection } from './tool-markup-projection.js';
 import { estimatePiContext, type PiPromptSource } from './context-estimate.js';
@@ -249,6 +249,7 @@ import {
   snapshotPiProjectResourceLaunch,
 } from './project-resource-cli.js';
 import {
+  beginPiModelRequest,
   createPiTranslateContext,
   disposePiTranslateContext,
   isCurrentTurnHostAbortRequested,
@@ -263,6 +264,7 @@ import {
   setPiTranslateModel,
   translatePiEvent,
   usageSnapshotOf,
+  piSubagentUsage,
   piTurnUsageOf,
   type PiTranslateContext,
 } from './translator.js';
@@ -2372,6 +2374,12 @@ export class PiAgent extends BaseAgent {
     const logicalWorkingDir = hosted?.workingDir ?? opts.workingDir;
     const imQuery = readOnlyTools && !reviewMode && !opts.botRuntimeProfile && !remote && !hosted && !opts[LOCAL_AGENT_CLIENT]
       ? opts.imProjectQuery : undefined;
+    const imQueryTools = imQuery?.snapshot ? 'snapshot' : imQuery?.invoke ? '1' : '';
+    const readOnlyToolNames = [
+      'read', 'grep', 'find', 'ls',
+      ...(imQuery ? ['cindy_request_worktree'] : []),
+      ...(imQueryTools ? [PROJECT_QUERY_TOOL.name] : []),
+    ];
     const hostedGuest = hosted?.guest === true;
     const nativeRecovery = !reviewMode && !remote && !opts.deviceHosted && opts.sessionId
       ? this.deps.nativeRecoveryObserver?.(opts.sessionId)
@@ -3704,7 +3712,7 @@ export class PiAgent extends BaseAgent {
         initialProvider,
         '--model',
         initialWireModel,
-        ...(hardReadOnly ? ['--tools', 'read,grep,find,ls'] : []),
+        ...(hardReadOnly ? ['--tools', readOnlyToolNames.join(',')] : []),
         ...(opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly ? ['--no-skills', '--no-context-files', '--no-prompt-templates'] : []),
         ...(isolatedBotProfile(opts.botRuntimeProfile) ? ['--no-context-files'] : []),
         ...(botSkillSelection.disableImplicitSkills ? ['--no-skills'] : []),
@@ -4061,6 +4069,7 @@ export class PiAgent extends BaseAgent {
           });
           newReceipts.push({
             id: `pi-child:${taskId}:${seg.id}`,
+            ...piSubagentUsage(taskId, seg.id, false),
             ...(seg.model ? { model: seg.model } : {}),
             inputTokens: seg.input,
             outputTokens: seg.output,
@@ -4119,6 +4128,7 @@ export class PiAgent extends BaseAgent {
       queue.push({
         type: 'account_usage',
         source: 'pi',
+        turnScope: 'background',
         data: {
           type: 'pi/request_usage',
           usage: {
@@ -5148,7 +5158,7 @@ export class PiAgent extends BaseAgent {
         ...(fastModels.length > 0 ? { CINDY_PI_FAST_MODELS: JSON.stringify(fastModels) } : {}),
         CINDY_PI_TURN_TOOL_POLICY: remote ? '' : runtimeInstanceId,
         CINDY_PI_IM_PROJECT_QUERY: imQuery ? '1' : '',
-        CINDY_PI_IM_QUERY_TOOLS: imQuery?.invoke ? '1' : '',
+        CINDY_PI_IM_QUERY_TOOLS: imQueryTools,
         CINDY_PI_TOOL_LIFECYCLE: !remote && !hosted && !reviewMode && opts.sessionId
           ? (['call', 'result'] as const).filter(phase => this.deps.toolLifecycleControl?.enabled(opts.sessionId!, phase)).join(',') : '',
         ...(allowPiPackageManagement ? { [PI_PACKAGE_MANAGEMENT_ENV]: piPackageManagementToken } : {}),
@@ -5433,9 +5443,11 @@ export class PiAgent extends BaseAgent {
               controlModelRequest: async input => {
                 const control = activeModelRequestControl;
                 if (!control || closed || accountBoundaryTeardown) throw new Error('Model request control is unavailable');
+                const requestIdentity = input.phase === 'payload' ? beginPiModelRequest(ctx) : undefined;
                 const native = typeof input.provider === 'string' ? nativeProviderById.get(input.provider) : undefined;
                 const sourceModel = native?.models.find(candidate => candidate.id === input.model || candidate.wireId === input.model);
                 const result = await control({ phase: input.phase,
+                  ...(requestIdentity ? { requestIdentity } : {}),
                   providerId: input.provider === PI_PROVIDER_ID ? 'xd' : resolveSourceProvider(input.provider),
                   model: sourceModel?.id ?? input.model,
                   ...(input.request ? { request: input.request } : {}),
@@ -5443,7 +5455,10 @@ export class PiAgent extends BaseAgent {
                   ...(input.failure ? { failure: input.failure } : {}),
                 });
                 if (control !== activeModelRequestControl || closed || accountBoundaryTeardown) throw new Error('Model request control expired');
-                if (result.skip) markPiHostAbortRequested(ctx);
+                if (result.skip) {
+                  if (ctx.pendingModelRequest === requestIdentity) ctx.pendingModelRequest = undefined;
+                  markPiHostAbortRequested(ctx);
+                }
                 if (!result.route) return result;
                 const route = result.route;
                 const target = nativeProviderForSource(route.providerId);

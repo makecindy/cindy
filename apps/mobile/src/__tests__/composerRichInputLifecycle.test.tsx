@@ -57,6 +57,7 @@ const bridge = vi.hoisted(() => ({
   state: 'active',
   listeners: new Set<(state: string) => void>(),
   mounts: 0,
+  html: '',
   clipboard: vi.fn<() => Promise<string>>(),
   inject: vi.fn(),
   requestFocus: vi.fn(),
@@ -75,7 +76,10 @@ vi.mock('react-native', () => ({
 }));
 vi.mock('react-native-webview', async () => {
   const { forwardRef, useImperativeHandle, useEffect } = await import('react');
-  return { WebView: forwardRef((props: Pick<typeof bridge, 'onMessage' | 'onContentProcessDidTerminate' | 'onRenderProcessGone'>, ref) => {
+  type Props = Pick<typeof bridge, 'onMessage' | 'onContentProcessDidTerminate' | 'onRenderProcessGone'>
+    & { source: { html: string } };
+  return { WebView: forwardRef((props: Props, ref) => {
+    bridge.html = props.source.html;
     bridge.onMessage = props.onMessage;
     bridge.onContentProcessDidTerminate = props.onContentProcessDidTerminate;
     bridge.onRenderProcessGone = props.onRenderProcessGone;
@@ -122,6 +126,7 @@ function appState(state: string) {
 function mount(hidden = false, pasteHandlers: Pick<ComposerRichInputProps, 'onPasteImages' | 'onPasteImagesLoading'> = {}, editable = true) {
   const ref = createRef<ComposerRichInputHandle>();
   const onChangeDocument = vi.fn();
+  const onHeightChange = vi.fn();
   const onPasteImagesLoadFailed = vi.fn();
   const page = {
     id: 0,
@@ -141,9 +146,9 @@ function mount(hidden = false, pasteHandlers: Pick<ComposerRichInputProps, 'onPa
   bridge.inject.mockImplementation((script: string) => runInNewContext(script, { window: { cindyComposer: page } }));
   root = createRoot(document.createElement('div'));
   let currentPasteHandlers = pasteHandlers;
-  const renderDocument = (document: ComposerDocument) => act(() => root!.render(createElement(ComposerRichInput, {
+  const renderDocument = (document: ComposerDocument, maxHeight = 264) => act(() => root!.render(createElement(ComposerRichInput, {
     ref, document, hidden, editable, onChangeDocument, onPasteImagesLoadFailed, ...currentPasteHandlers,
-    accessibilityLabel: 'input', placeholder: '', height: 40, maxHeight: 264,
+    accessibilityLabel: 'input', placeholder: '', height: 40, maxHeight, onHeightChange,
     theme: { background: '#fff', border: '#aaa', chip: '#ddd', focus: '#555', placeholder: '#777', text: '#111', textSecondary: '#333' },
   })));
   renderDocument(page.document);
@@ -152,7 +157,7 @@ function mount(hidden = false, pasteHandlers: Pick<ComposerRichInputProps, 'onPa
     currentPasteHandlers = next;
     renderDocument(page.document);
   };
-  return { ref, page, send, onChangeDocument, onPasteImagesLoadFailed, renderDocument, renderPasteHandlers };
+  return { ref, page, send, onChangeDocument, onHeightChange, onPasteImagesLoadFailed, renderDocument, renderPasteHandlers };
 }
 
 it('reads the visible send snapshot and acknowledges it without replacing the editor', async () => {
@@ -447,6 +452,45 @@ it.each(['onContentProcessDidTerminate', 'onRenderProcessGone'] as const)('rebui
   expect(page.applyDocument.mock.lastCall?.[1]).toBe(false);
   act(() => oldMessage({ nativeEvent: { data: JSON.stringify({ type: 'change', documentId: page.id, document: textComposerDocument('late') }) } }));
   expect(onChangeDocument).toHaveBeenCalledTimes(1);
+});
+
+it('starts the replacement Android WebView with the accepted draft and current layout before ready', () => {
+  Platform.OS = 'android';
+  const { page, send, renderDocument, onHeightChange } = mount();
+  send({ type: 'ready' });
+  const initialHtml = bridge.html;
+  const oldMessage = bridge.onMessage;
+  renderDocument(textComposerDocument('intermediate'), 100);
+  const draft = textComposerDocument('one\ntwo\nthree\nfour');
+  send({ type: 'change', documentId: page.id, document: draft });
+  expect(bridge.html).toBe(initialHtml);
+  appState('background');
+  act(() => bridge.onRenderProcessGone());
+  expect(bridge.mounts).toBe(1);
+  appState('active');
+  expect(bridge.mounts).toBe(2);
+  act(() => oldMessage({ nativeEvent: { data: JSON.stringify({ type: 'height', height: 50 }) } }));
+
+  const doc = new DOMParser().parseFromString(bridge.html, 'text/html');
+  const editor = doc.getElementById('editor')!;
+  Object.defineProperty(editor, 'scrollHeight', { get: () => editor.textContent!.split('\n').length * 36 });
+  const messages: { type: string }[] = [];
+  const context = {
+    window: { ReactNativeWebView: { postMessage: (data: string) => messages.push(JSON.parse(data)) } },
+    document: doc, Node, ResizeObserver: class { observe() {} },
+  };
+  bridge.inject.mockImplementation((script: string) => runInNewContext(script, context));
+  runInNewContext(doc.scripts[0].text, context);
+  const firstText = editor.textContent;
+  const ready = messages.pop();
+  expect(ready?.type).toBe('ready');
+  messages.splice(0).forEach(send);
+  send(ready);
+  messages.forEach(send);
+  expect({ firstText, restored: editor.textContent, heights: onHeightChange.mock.calls.flat() }).toEqual({
+    firstText: composerDocumentProjectedText(draft), restored: composerDocumentProjectedText(draft), heights: [100],
+  });
+  expect(bridge.requestFocus).not.toHaveBeenCalled();
 });
 
 it('does not probe slow initial loading or discard pending focus', () => {
