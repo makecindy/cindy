@@ -1,18 +1,17 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
-import { useWorktreeProbeFollowup } from '@/hooks/useWorktreeProbeFollowup';
+import { useWorktreeStorageVisibility } from '@/hooks/useWorktreeStorageVisibility';
 import { readWorktreeCandidates } from '@/lib/worktreeStorageReads';
 import type { WorktreeCleanupCandidatesResponse } from '../../../shared/worktreeWorkspaceClutter';
 import { normalizeWorktreePathKey } from './worktreeStorageModel';
 
 const SNAPSHOT_CACHE_TTL_MS = 45_000;
 const SNAPSHOT_CACHE_STALE_RETENTION_MS = 5 * 60_000;
-const DEFERRED_COLD_LOAD_MS = 150;
 export const MAX_WORKTREE_SNAPSHOT_CACHE_ENTRIES = 24;
 const MAX_KNOWN_SESSION_REPO_ENTRIES = 256;
 
@@ -26,7 +25,7 @@ interface InFlightRequestEntry {
   promise: Promise<WorktreeCleanupCandidatesResponse | null>;
   epoch: number;
   refreshSizes: boolean;
-  cacheOnly: boolean;
+  viewId: string;
   invalidated?: boolean;
 }
 
@@ -213,6 +212,12 @@ export function invalidateWorktreeStorageCache(baseRepo?: string): void {
   emitStoreChange();
 }
 
+export function seedWorktreeStorageSnapshotForTests(data: WorktreeCleanupCandidatesResponse): void {
+  const owner = getDataOwnerGeneration();
+  writeCachedSnapshot(makeCacheKey(owner, data.baseRepo), { data, fetchedAt: Date.now() }, owner);
+  emitStoreChange();
+}
+
 export function resetWorktreeStorageCacheForTests(): void {
   globalEpoch += 1;
   if (sharedWorktreeChangedUnsubscribe) {
@@ -254,9 +259,9 @@ function getActiveCleanActionForRepo(
 async function fetchSnapshot(
   baseRepo: string,
   force: boolean,
-  aliasRepo?: string | null,
-  refreshSizes = false,
-  cacheOnly = false,
+  aliasRepo: string | null | undefined,
+  refreshSizes: boolean,
+  viewId: string,
 ): Promise<WorktreeCleanupCandidatesResponse | null> {
   const api = window.electronAPI?.worktreeCleanupCandidates;
   if (typeof api !== 'function') return null;
@@ -273,12 +278,12 @@ async function fetchSnapshot(
   }
   const existing = inFlightRequests.get(cacheKey);
   const joinsExisting = existing?.epoch === currentEpoch;
-  if (joinsExisting && (cacheOnly || !existing.cacheOnly) && (!refreshSizes || existing.refreshSizes)) return existing.promise;
+  if (joinsExisting && existing.viewId === viewId && (!refreshSizes || existing.refreshSizes)) return existing.promise;
 
   const capturedGlobalEpoch = globalEpoch;
   const capturedEpoch = joinsExisting ? bumpCacheKeyEpoch(cacheKey) : currentEpoch;
 
-  const promise = readWorktreeCandidates(baseRepo, refreshSizes, false, cacheOnly)
+  const promise = readWorktreeCandidates(baseRepo, refreshSizes, snapshotCache.get(cacheKey)?.invalidated === true, false, viewId)
     .then((res) => {
       if (
         !isDataOwnerGenerationCurrent(owner) ||
@@ -307,7 +312,7 @@ async function fetchSnapshot(
       pruneSnapshotCaches(getDataOwnerGeneration());
     });
 
-  inFlightRequests.set(cacheKey, { promise, epoch: capturedEpoch, refreshSizes, cacheOnly });
+  inFlightRequests.set(cacheKey, { promise, epoch: capturedEpoch, refreshSizes, viewId });
   return promise;
 }
 
@@ -371,6 +376,8 @@ function detachSharedWorktreeChangedListenerIfUnused(): void {
   }
 }
 
+const storageViews = new Map<string, string>();
+
 export async function runWorktreeStorageCleanup<T>(params: {
   baseRepo: string;
   aliasRepo?: string | null;
@@ -402,7 +409,13 @@ export async function runWorktreeStorageCleanup<T>(params: {
     return await task();
   } finally {
     try {
-      await fetchSnapshot(baseRepo, true, aliasRepo);
+      const key = makeCacheKey(owner, baseRepo);
+      const viewId = storageViews.get(key) ?? (aliasRepo ? storageViews.get(makeCacheKey(owner, aliasRepo)) : undefined);
+      if (viewId && isDataOwnerGenerationCurrent(owner)) await fetchSnapshot(baseRepo, true, aliasRepo, false, viewId);
+      else {
+        snapshotCache.delete(key);
+        if (aliasRepo) snapshotCache.delete(makeCacheKey(owner, aliasRepo));
+      }
     } finally {
       for (const key of repoKeys) {
         const cleanKey = makeCleanActionKey(owner, key);
@@ -438,6 +451,14 @@ export function useWorktreeStorageSnapshot(params: {
 
   const cachedData = cacheKey ? (readCachedSnapshot(cacheKey, owner)?.data ?? null) : null;
   const isFresh = cacheKey ? readFreshCachedSnapshot(cacheKey, Date.now(), owner) !== null : false;
+  const snapshotFetchedAt = cacheKey ? snapshotCache.get(cacheKey)?.fetchedAt : undefined;
+  useEffect(() => {
+    if (snapshotFetchedAt === undefined) return;
+    const remaining = snapshotFetchedAt + SNAPSHOT_CACHE_TTL_MS - Date.now();
+    if (remaining < 0) return;
+    const timer = window.setTimeout(emitStoreChange, remaining + 1);
+    return () => window.clearTimeout(timer);
+  }, [cacheKey, snapshotFetchedAt]);
   const resolvedRepoKey = cachedData?.baseRepo ? normalizeWorktreePathKey(cachedData.baseRepo) : '';
   const activeCleanAction =
     getActiveCleanActionForRepo(owner, repoKey) ??
@@ -448,8 +469,7 @@ export function useWorktreeStorageSnapshot(params: {
     key: string;
     loading: boolean;
     refreshing: boolean;
-    staleRefreshing: boolean;
-  }>({ key: '', loading: false, refreshing: false, staleRefreshing: false });
+  }>({ key: '', loading: false, refreshing: false });
 
   const activeKeyRef = useRef(cacheKey);
   activeKeyRef.current = cacheKey;
@@ -458,12 +478,22 @@ export function useWorktreeStorageSnapshot(params: {
   resolvedRepoRef.current = cachedData?.baseRepo ?? null;
   const mainBranchRef = useRef<string | null>(cachedData?.mainBranch ?? null);
   mainBranchRef.current = cachedData?.mainBranch ?? null;
-  const wasRunningRef = useRef<{ repo: string | null; sessionId: string | null; running: boolean }>({
-    repo: activeRepo,
-    sessionId,
-    running: isRunning,
-  });
-  const wasOpenRef = useRef(popoverOpen);
+  const visible = useWorktreeStorageVisibility();
+  const demandRef = useRef<string | null>(null);
+  const [diskSpace, setDiskSpace] = useState<WorktreeCleanupCandidatesResponse | null>(null);
+
+  useEffect(() => {
+    if (!activeRepo) return;
+    let current = true;
+    const load = () => {
+      void readWorktreeCandidates(activeRepo, false, false, true).then(snapshot => {
+        if (current && isDataOwnerGenerationCurrent(owner)) setDiskSpace(snapshot);
+      }).catch(() => {});
+    };
+    load();
+    window.addEventListener('focus', load);
+    return () => { current = false; window.removeEventListener('focus', load); };
+  }, [activeRepo, cacheKey]);
 
   const isCurrentlyCleaning = useCallback((): boolean => {
     const currentOwner = getDataOwnerGeneration();
@@ -482,36 +512,22 @@ export function useWorktreeStorageSnapshot(params: {
     }
   }, [sessionId, repoKey, resolvedRepoKey]);
 
-  const [followupCycle, setFollowupCycle] = useState(0);
-  const readFollowup = useCallback(async () => {
-    if (activeRepo && !isCurrentlyCleaning()) await fetchSnapshot(activeRepo, true, undefined, false, true);
-  }, [activeRepo, cacheKey, isCurrentlyCleaning]);
-  useWorktreeProbeFollowup(popoverOpen && cachedData?.probesPending === true, followupCycle, readFollowup);
-
   const refresh = useCallback(
     async (options?: { force?: boolean; refreshSizes?: boolean }): Promise<WorktreeCleanupCandidatesResponse | null> => {
       if (!activeRepo || !cacheKey) return null;
-      if (options?.refreshSizes) setFollowupCycle((cycle) => cycle + 1);
-      const force = options?.force === true;
-      const seq = ++requestSeqRef.current;
-      const requestKey = cacheKey;
-      const hasCached = readCachedSnapshot(requestKey) !== null;
-      if (force && hasCached) {
-        setPendingState((prev) => ({
-          key: requestKey,
-          loading: false,
-          refreshing: true,
-          staleRefreshing: prev.key === requestKey ? prev.staleRefreshing : false,
-        }));
+      const viewId = demandRef.current;
+      if (!viewId) {
+        markSnapshotStale(cacheKey);
+        emitStoreChange();
+        return null;
       }
-      const next = await fetchSnapshot(activeRepo, force, undefined, options?.refreshSizes);
-      if (activeKeyRef.current !== requestKey || seq !== requestSeqRef.current) return next;
-      setPendingState({
-        key: requestKey,
-        loading: false,
-        refreshing: false,
-        staleRefreshing: false,
-      });
+      const seq = ++requestSeqRef.current;
+      const hasCached = readCachedSnapshot(cacheKey) !== null;
+      setPendingState({ key: cacheKey, loading: !hasCached, refreshing: hasCached });
+      const next = await fetchSnapshot(activeRepo, options?.force === true, undefined, options?.refreshSizes === true, viewId);
+      if (activeKeyRef.current === cacheKey && seq === requestSeqRef.current) {
+        setPendingState({ key: cacheKey, loading: false, refreshing: false });
+      }
       return next;
     },
     [activeRepo, cacheKey],
@@ -519,57 +535,28 @@ export function useWorktreeStorageSnapshot(params: {
 
   useEffect(() => {
     pruneSnapshotCaches(owner);
-    if (!activeRepo || !cacheKey) {
-      setPendingState({ key: '', loading: false, refreshing: false, staleRefreshing: false });
-      return;
-    }
-    if (readFreshCachedSnapshot(cacheKey)) {
-      setPendingState({ key: cacheKey, loading: false, refreshing: false, staleRefreshing: false });
-      return;
-    }
-    const hasStale = readCachedSnapshot(cacheKey) !== null;
-    setPendingState({
-      key: cacheKey,
-      loading: !hasStale,
-      refreshing: false,
-      staleRefreshing: hasStale,
-    });
-    const timer = window.setTimeout(() => {
-      if (isCurrentlyCleaning()) return;
-      void refresh({ force: false });
-    }, DEFERRED_COLD_LOAD_MS);
+    if (!activeRepo || !cacheKey || !popoverOpen || !visible) return;
+    const viewId = crypto.randomUUID();
+    demandRef.current = viewId;
+    storageViews.set(cacheKey, viewId);
+    if (!isCurrentlyCleaning()) void refresh({ force: true });
     return () => {
-      window.clearTimeout(timer);
+      demandRef.current = null;
+      if (storageViews.get(cacheKey) === viewId) storageViews.delete(cacheKey);
       requestSeqRef.current += 1;
+      bumpCacheKeyEpoch(cacheKey);
+      void readWorktreeCandidates(activeRepo, false, false, true, viewId).catch(() => {});
     };
-  }, [activeRepo, cacheKey, isCurrentlyCleaning, refresh]);
+  }, [activeRepo, cacheKey, popoverOpen, visible, isCurrentlyCleaning, refresh]);
 
+  const previousRun = useRef({ cacheKey, isRunning });
   useEffect(() => {
-    const prev = wasRunningRef.current;
-    wasRunningRef.current = {
-      repo: activeRepo,
-      sessionId,
-      running: isRunning,
-    };
-    if (
-      prev.running &&
-      !isRunning &&
-      activeRepo &&
-      prev.repo === activeRepo &&
-      prev.sessionId === sessionId &&
-      !isCurrentlyCleaning()
-    ) {
-      void refresh({ force: true });
-    }
-  }, [isRunning, activeRepo, sessionId, isCurrentlyCleaning, refresh]);
-
-  useEffect(() => {
-    const prevOpen = wasOpenRef.current;
-    wasOpenRef.current = popoverOpen;
-    if (!prevOpen && popoverOpen && activeRepo && !isCurrentlyCleaning()) {
-      void refresh({ force: true });
-    }
-  }, [popoverOpen, activeRepo, isCurrentlyCleaning, refresh]);
+    const previous = previousRun.current;
+    previousRun.current = { cacheKey, isRunning };
+    if (!cacheKey || previous.cacheKey !== cacheKey || !previous.isRunning || isRunning) return;
+    markSnapshotStale(cacheKey);
+    emitStoreChange();
+  }, [cacheKey, isRunning]);
 
   useEffect(() => {
     if (!activeRepo || !cacheKey || !repoKey) return;
@@ -610,7 +597,7 @@ export function useWorktreeStorageSnapshot(params: {
   }, [activeRepo, cacheKey, repoKey, isCurrentlyCleaning]);
 
   const isInitialLoading =
-    Boolean(activeRepo) &&
+    Boolean(activeRepo && popoverOpen && visible) &&
     cachedData === null &&
     (pendingState.key !== cacheKey || pendingState.loading);
   const isRefreshing =
@@ -621,8 +608,12 @@ export function useWorktreeStorageSnapshot(params: {
   const isStale =
     Boolean(activeRepo) &&
     cachedData !== null &&
-    (snapshotCache.get(cacheKey)?.invalidated === true ||
-      (!isFresh && (pendingState.key !== cacheKey || pendingState.staleRefreshing)));
+    (snapshotCache.get(cacheKey)?.invalidated === true || !isFresh);
 
-  return { data: cachedData, isInitialLoading, isRefreshing, isStale, activeCleanAction, refresh };
+  const volume = diskSpace?.baseRepo === activeRepo ? diskSpace : null;
+  const data = useMemo(() => activeRepo ? {
+    ...(cachedData ?? { baseRepo: activeRepo, items: [], totalIdleBytes: 0, safeReclaimableBytes: 0, isMacOs: volume?.isMacOs ?? false }),
+    ...(volume ? { diskFreeBytes: volume.diskFreeBytes, diskTotalBytes: volume.diskTotalBytes } : {}),
+  } : null, [activeRepo, cachedData, volume]);
+  return { data, hasSnapshot: cachedData !== null, isInitialLoading, isRefreshing, isStale, activeCleanAction, refresh };
 }

@@ -27,7 +27,7 @@ export async function measureWorktreeSize(
 
 interface Dependencies {
   identify(directory: string): Promise<string | null>;
-  measure(directory: string, mode: WorktreeSizeMode): Promise<Size | null>;
+  measure(directory: string, mode: WorktreeSizeMode, signal?: AbortSignal): Promise<Size | null>;
   queue?: WorktreeProbeQueue;
   isBusy?(): boolean;
   now?(): number;
@@ -41,7 +41,8 @@ export class WorktreeSizeQueue {
     this.cache = new WorktreeProbeCache(queue, CACHE_TTL_MS, RETRY_AFTER_FAILURE_MS, deps.now);
   }
 
-  async read(key: string, directory: string, mode: WorktreeSizeMode, onPending?: () => void): Promise<WorktreeSizeEstimate | null> {
+  async read(key: string, directory: string, mode: WorktreeSizeMode, onPending?: () => void, signal?: AbortSignal): Promise<WorktreeSizeEstimate | null> {
+    if (mode === 'cache-only' && !this.cache.has(key)) return null;
     const identity = await this.deps.identify(directory);
     if (!identity) {
       this.cache.invalidate(key);
@@ -49,14 +50,14 @@ export class WorktreeSizeQueue {
     }
     const measure = async () => {
       if (await this.deps.identify(directory) !== identity) return null;
-      const value = await this.deps.measure(directory, mode);
+      const value = await this.deps.measure(directory, mode, signal);
       if (!value || await this.deps.identify(directory) !== identity) return null;
       return { ...value, measuredAt: this.deps.now?.() ?? Date.now() };
     };
     if (mode === 'before-removal') {
       return this.cache.peek(key, identity) ?? await measure().catch(() => null);
     }
-    return this.cache.read(key, identity, measure, { refresh: mode === 'manual', cacheOnly: mode === 'cache-only', onPending });
+    return this.cache.read(key, identity, measure, { refresh: mode === 'manual', cacheOnly: mode === 'cache-only', onPending, signal, wait: !!signal && mode !== 'cache-only' });
   }
 
   invalidate(key?: string): void {

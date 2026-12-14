@@ -18,8 +18,9 @@ import {
   type PendingRemotePrecreatedWorktree,
 } from '@/features/cc-agent/remotePrecreatedWorktree';
 import { deviceDisplayName } from '@/lib/deviceName';
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { useWorktreeProbeFollowup } from '@/hooks/useWorktreeProbeFollowup';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useRecentWorkdirs } from '@/hooks/useRecentWorkdirs';
+import { useWorktreeStorageVisibility } from '@/hooks/useWorktreeStorageVisibility';
 import { readWorktreeOverview } from '@/lib/worktreeStorageReads';
 import { useTranslation } from 'react-i18next';
 import { ChevronDown, Folder, RefreshCw } from 'lucide-react';
@@ -77,7 +78,13 @@ export function WorktreeRecycleCard() {
   const [overview, setOverview] = useState<WorktreeStorageOverviewResponse | null>(null);
   const [cleaningRepo, setCleaningRepo] = useState<string | null>(null);
   const overviewBusy = useRef(false);
-  const [followupCycle, setFollowupCycle] = useState(0);
+  const viewRef = useRef<{ id: string; project?: string } | null>(null);
+  const visible = useWorktreeStorageVisibility();
+  const storageOwner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration, getDataOwnerGeneration);
+  const { entries: recentProjects, isLoading: projectsLoading } = useRecentWorkdirs();
+  const projects = recentProjects.filter(project => project.exists !== false);
+  const [selectedProject, setSelectedProject] = useState('');
+  const project = projects.find(entry => entry.path === selectedProject)?.path ?? projects[0]?.path;
   const governanceQueued = useRef<boolean | null>(null);
   const policyWriteEpoch = useRef(0);
 
@@ -87,24 +94,24 @@ export function WorktreeRecycleCard() {
     if (nextPolicy && policyWriteEpoch.current === epochAtStart) setPolicy(nextPolicy);
   }, []);
 
-  const refreshGovernance = useCallback(async (refreshSizes = false, cacheOnly = false): Promise<void> => {
+  const refreshGovernance = useCallback(async (refreshSizes = false): Promise<void> => {
     const api = window.electronAPI;
-    if (!api) return;
+    const view = viewRef.current;
+    if (!api || !view) return;
     if (overviewBusy.current) {
-      if (!cacheOnly) governanceQueued.current = refreshSizes || governanceQueued.current === true;
+      governanceQueued.current = refreshSizes || governanceQueued.current === true;
       return;
     }
     overviewBusy.current = true;
     const owner = getDataOwnerGeneration();
-    if (refreshSizes) setFollowupCycle((cycle) => cycle + 1);
     try {
       const overviewPromise =
         typeof api.worktreeStorageOverview === 'function'
-          ? readWorktreeOverview(refreshSizes, cacheOnly).then((nextOverview) => {
-              if (nextOverview && mountedRef.current && isDataOwnerGenerationCurrent(owner)) setOverview(nextOverview);
+          ? readWorktreeOverview(refreshSizes, false, view.id, view.project).then((nextOverview) => {
+              if (nextOverview && mountedRef.current && viewRef.current === view && isDataOwnerGenerationCurrent(owner)) setOverview(nextOverview);
             }).catch(() => undefined)
           : Promise.resolve();
-      await Promise.all([cacheOnly ? undefined : refreshPolicy(), overviewPromise]);
+      await Promise.all([refreshPolicy(), overviewPromise]);
     } finally {
       overviewBusy.current = false;
       const queued = governanceQueued.current;
@@ -114,8 +121,17 @@ export function WorktreeRecycleCard() {
       }
     }
   }, [refreshPolicy]);
-  const readFollowup = useCallback(() => refreshGovernance(false, true), [refreshGovernance]);
-  useWorktreeProbeFollowup(overview?.probesPending === true && cleaningRepo === null, followupCycle, readFollowup);
+  useEffect(() => {
+    if (!visible || (projectsLoading && !project)) return;
+    setOverview(null);
+    const viewId = crypto.randomUUID();
+    viewRef.current = { id: viewId, project };
+    void refreshGovernance();
+    return () => {
+      viewRef.current = null;
+      void readWorktreeOverview(false, true, viewId).catch(() => {});
+    };
+  }, [visible, storageOwner, project, projectsLoading, refreshGovernance]);
 
   const updatePolicy = useCallback(
     async (patch: Partial<Pick<WorktreeAutoCleanupPolicy, 'enabled' | 'idleDays' | 'deleteMergedBranches'>>) => {
@@ -258,7 +274,6 @@ export function WorktreeRecycleCard() {
     deviceLinkDirectoryBlockedRef.current = false;
     statusRevisionRef.current += 1;
     void refresh();
-    void refreshGovernance();
     const onFocus = () => {
       void refresh();
       void refreshPolicy();
@@ -287,7 +302,6 @@ export function WorktreeRecycleCard() {
       setOverview(null);
       if (getDataOwnerGeneration().dataOwnerId !== null) {
         void refresh();
-        void refreshGovernance();
       }
     });
     window.addEventListener('focus', onFocus);
@@ -579,6 +593,18 @@ export function WorktreeRecycleCard() {
                 )}
               </div>
               <div className="flex shrink-0 items-center gap-1.5">
+                {projects.length > 1 && (
+                  <Select
+                    size="compact"
+                    width="sm"
+                    label={t('newChat.folderPicker.selectProject')}
+                    value={project}
+                    onValueChange={setSelectedProject}
+                    options={projects.map(entry => ({
+                      value: entry.path, label: entry.path.split(/[\\/]/).filter(Boolean).at(-1) ?? entry.path,
+                    }))}
+                  />
+                )}
                 <Tip text={t('settings.worktreeStorage.rescan')}>
                   <Button
                     data-setting-id={worktreeRecycleCardSettings.worktreeStorageTitle.id}
@@ -632,6 +658,11 @@ export function WorktreeRecycleCard() {
                             ? formatBytes(repo.safeReclaimableBytes) : t('ccAgent.worktreeStorage.notMeasured'),
                         })}
                       </div>
+                      {repo.candidateCount !== undefined && (
+                        <p className="mt-0.5 text-11 tabular-nums text-[var(--text-secondary)]">
+                          {t('ccAgent.worktreeStorage.measurementProgress', { measured: repo.measuredCount ?? 0, total: repo.candidateCount })}
+                        </p>
+                      )}
                     </div>
                     {repo.safeCount > 0 && (
                       <Button

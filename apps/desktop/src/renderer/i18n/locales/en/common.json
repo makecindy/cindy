@@ -21688,6 +21688,7 @@
       "infoGit": "Only removes clean merged or pushed idle worktrees. Active sessions and local edits stay protected.",
       "infoMacOsNote": "On macOS APFS, sizes are upper-bound estimates due to shared blocks.",
       "loadingTip": "Checking worktree storage…",
+      "measurementProgress": "Measured {{measured}}/{{total}}",
       "notMeasured": "Not estimated",
       "lastMeasured": "Last estimated {{time}}",
       "diskLowSummary": "Disk free: {{free}} ({{percent}}%)",

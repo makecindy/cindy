@@ -11,22 +11,22 @@ async function withOlderHostFallback<T>(
   }
 }
 
-export function readWorktreeCandidates(baseRepo: string, refreshSizes = false, sizesStale = false, cacheOnly = false) {
+export function readWorktreeCandidates(baseRepo: string, refreshSizes = false, sizesStale = false, cacheOnly = false, viewId?: string) {
   const api = window.electronAPI;
   const preferred = api.worktreeCleanupCandidatesV2;
-  if (cacheOnly) return preferred?.({ baseRepo, cacheOnly, refreshSizes: false, sizesStale: false }) ?? Promise.resolve(null);
+  if (cacheOnly) return preferred?.({ baseRepo, cacheOnly, ...(viewId ? { viewId } : {}) }) ?? Promise.resolve(null);
   return withOlderHostFallback(
-    preferred && (() => preferred({ baseRepo, refreshSizes, sizesStale })),
+    preferred && (() => preferred({ baseRepo, refreshSizes, sizesStale, ...(viewId ? { viewId } : {}) })),
     () => api.worktreeCleanupCandidates!({ baseRepo }),
   );
 }
 
-export function readWorktreeOverview(refreshSizes = false, cacheOnly = false) {
+export function readWorktreeOverview(refreshSizes = false, cacheOnly = false, viewId?: string, baseRepo?: string) {
   const api = window.electronAPI;
   const preferred = api.worktreeStorageOverviewV2;
-  if (cacheOnly) return preferred?.(false, true) ?? Promise.resolve(null);
+  if (cacheOnly) return preferred?.(false, true, viewId) ?? Promise.resolve(null);
   return withOlderHostFallback(
-    preferred && (() => preferred(refreshSizes)),
+    preferred && (() => viewId ? preferred(refreshSizes, false, viewId, ...(baseRepo ? [baseRepo] as const : [] as const)) : preferred(refreshSizes)),
     () => api.worktreeStorageOverview!(),
   );
 }

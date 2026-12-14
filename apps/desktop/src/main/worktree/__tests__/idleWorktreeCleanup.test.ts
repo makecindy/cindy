@@ -10,6 +10,7 @@ import {
   invalidateWorktreeSizeCache,
   listWorktreeCleanupCandidates,
   listWorktreeStorageOverview,
+  readWorktreeDiskSnapshot,
   runIdleWorktreeAutoCleanupIfEnabled,
   setWorktreeAutoCleanupPolicy,
   type IdleCleanupDeps,
@@ -19,6 +20,7 @@ import { GIT_LISTING_MAX_BUFFER } from '../gitOutputLimits';
 import { readDirectoryIdentity } from '../residualRecovery';
 import * as worktreeStore from '../worktreeStore';
 import type { WorktreeMeta } from '../types';
+import { beginWorktreeProbeDemand, cancelWorktreeProbeDemand, worktreeProbeMetrics, withWorktreeProbeEntry } from '../worktreeProbeDemand';
 import { WorktreeProbeQueue } from '../worktreeProbeQueue';
 
 let root: string;
@@ -153,6 +155,45 @@ describe('listWorktreeCleanupCandidates & cleanupIdleWorktrees', () => {
     if (canMeasure) expect(result.reclaimedBytes).toBeGreaterThan(0);
     else expect(result.reclaimedBytes).toBeNull();
     expect(result.results[0].reclaimedBytes).toBe(result.reclaimedBytes);
+  });
+
+  it('reports a bounded sample for an open repository and skips its locked and kept checkouts', async () => {
+    const { repo, managedRoot } = makeFixtureRepo();
+    const paths = Array.from({ length: 30 }, (_, i) => path.join(managedRoot, `sample-${i}`));
+    paths.forEach(dir => fs.mkdirSync(dir));
+    const locked = porcelainEntry(paths[0]).replace(/\0\0$/, '\0locked\0\0');
+    const listing = [porcelainEntry(repo, 'main'), locked, ...paths.slice(1).map(dir => porcelainEntry(dir))].join('');
+    const gitExec = vi.fn<NonNullable<IdleCleanupDeps['gitExec']>>(async (args) => ({
+      stdout: args[0] === 'worktree' ? listing : '', stderr: '',
+    }));
+    const demand = beginWorktreeProbeDemand(repo, 'sample');
+    const result = await listWorktreeCleanupCandidates(repo, {
+      gitExec,
+      probeScope: repo,
+      probeQueue: new WorktreeProbeQueue(() => false),
+      primaryRepoResolved: true,
+      readActiveSessionPaths: async () => [{ path: paths[2], running: true }],
+      listFailedRecyclePaths: async () => [],
+      listKeptRecyclePaths: async () => [paths[1]],
+      readDefaultRef: async () => 'refs/heads/main',
+      estimateDiskBytes: async () => null,
+    }, { includeSizeTimestamp: true, demand });
+    cancelWorktreeProbeDemand(repo, 'sample');
+    expect(result.candidateCount).toBe(30);
+    expect(result.measuredCount).toBe(0);
+    expect(result.items).toHaveLength(24);
+    expect(result.items.filter(item => item.category === 'protected')).toHaveLength(3);
+    expect(gitExec.mock.calls.filter(([args]) => args[0] === 'status').map(([, dir]) => dir).sort())
+      .toEqual(paths.slice(3, 9).sort());
+  });
+
+  it('reads the system volume snapshot without spawning worktree probes', async () => {
+    worktreeProbeMetrics.reset();
+    const { repo } = makeFixtureRepo();
+    const snapshot = await withWorktreeProbeEntry('candidates', () => readWorktreeDiskSnapshot(repo));
+    expect(snapshot.items).toEqual([]);
+    expect(snapshot.diskTotalBytes).toBeGreaterThan(0);
+    expect(worktreeProbeMetrics.snapshot()).toEqual([]);
   });
 
   it('keeps a vanished managed checkout safe without treating a file as a checkout', async () => {

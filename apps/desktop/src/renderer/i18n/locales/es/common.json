@@ -21947,6 +21947,7 @@
       "infoGit": "Solo elimina worktrees inactivos fusionados o enviados sin cambios locales. Las tareas activas siguen protegidas.",
       "infoMacOsNote": "En macOS APFS los tamaños son estimaciones máximas por bloques compartidos.",
       "loadingTip": "Comprobando espacio de worktrees…",
+      "measurementProgress": "{{measured}}/{{total}} medidos",
       "notMeasured": "Sin estimar",
       "lastMeasured": "Última estimación: {{time}}",
       "diskLowSummary": "Disco libre: {{free}} ({{percent}} %)",

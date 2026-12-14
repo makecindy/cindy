@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { lstat } from 'node:fs/promises';
 import { inspectRemovalPreview, listBranches, listWorktreeSparseProfiles, suggestName } from '../../../desktop/src/main/worktree/WorktreeManager.js';
 import { readOriginDefaultBranch } from '../../../desktop/src/main/worktree/branchSync.js';
 import { inspectGitOperationStateInDir } from '../../../desktop/src/main/worktree/conflictSnapshot.js';
@@ -39,10 +40,12 @@ interface BrowseRepositoryScope extends BrowseScope {
 }
 
 function withSpawnAdmission(budget: ReadOnlyGitBudget, opts: GitExecOpts | undefined): ReadOnlyGitBudget {
-  const admit = opts?.assertBeforeSpawn;
-  if (!admit) return budget;
+  if (!opts?.signal && !opts?.assertBeforeSpawn) return budget;
   const inherited = budget.assertBeforeSpawn;
-  return { ...budget, assertBeforeSpawn: inherited ? () => { inherited(); admit(); } : admit };
+  const admit = opts?.assertBeforeSpawn;
+  const signal = opts?.signal && budget.signal ? AbortSignal.any([opts.signal, budget.signal])
+    : opts?.signal ?? budget.signal;
+  return { ...budget, signal, assertBeforeSpawn: admit && inherited ? () => { inherited(); admit(); } : admit ?? inherited };
 }
 
 function boundedGit(budget: ReadOnlyGitBudget): typeof gitExec {
@@ -108,6 +111,12 @@ export function createWorktreeBrowseReads(profileDir: string) {
       listKeptRecyclePaths: async () => (await readRecords()).filter(record =>
         record.retryPolicy?.state === 'kept' || record.phase === 'restoring')
         .map(record => record.meta.path),
+      readProbeIndexIdentity: async (cwd) => {
+        const checkout = checkouts.get(cwd);
+        if (!checkout) return null;
+        const index = await lstat(path.join(checkout.gitDir, 'index'), { bigint: true }).catch(() => null);
+        return index ? `${index.mtimeNs}:${index.size}` : null;
+      },
       readDefaultRef: (repo) => readOriginDefaultBranch(repo, { ...budget, readOnly: true }),
       hasActiveGitOperation: async (cwd) => {
         const checkout = checkouts.get(cwd);
@@ -116,9 +125,9 @@ export function createWorktreeBrowseReads(profileDir: string) {
     };
   }
 
-  async function cleanupCandidates(repo: string, input: BrowseRepositoryScope, includeSizeTimestamp = false, sizeMode?: WorktreeSizeMode, sizesStale = false) {
+  async function cleanupCandidates(repo: string, input: BrowseRepositoryScope, includeSizeTimestamp = false, sizeMode?: WorktreeSizeMode, sizesStale = false, demand?: AbortSignal, skipCautionDetails = false) {
     await assertReadOnlyGitReady(repo, input.budget);
-    return listWorktreeCleanupCandidates(repo, scanOptions(input), { includeSizeTimestamp, sizeMode, sizesStale });
+    return listWorktreeCleanupCandidates(repo, scanOptions(input), { includeSizeTimestamp, sizeMode, sizesStale, demand, skipCautionDetails });
   }
 
   return {
@@ -171,11 +180,11 @@ export function createWorktreeBrowseReads(profileDir: string) {
       return preview;
     },
     cleanupCandidates,
-    storageOverview(repos: ReadonlyMap<string, BrowseRepositoryScope>, includeSizeTimestamp = false, sizeMode?: WorktreeSizeMode) {
+    storageOverview(repos: ReadonlyMap<string, BrowseRepositoryScope>, includeSizeTimestamp = false, sizeMode?: WorktreeSizeMode, demand?: AbortSignal) {
       return listWorktreeStorageOverview(undefined, {
         roots: [...repos.keys()],
-        listCandidates: (root) => cleanupCandidates(root, repos.get(root)!, includeSizeTimestamp, sizeMode),
-      });
+        listCandidates: (root) => cleanupCandidates(root, repos.get(root)!, includeSizeTimestamp, sizeMode, false, demand, demand !== undefined),
+      }, { includeSizeTimestamp, demand });
     },
     async workspaceClutterSummary(repo: string, input: BrowseRepositoryScope, includeSizeTimestamp = false) {
       await assertReadOnlyGitReady(repo, input.budget);
@@ -185,7 +194,7 @@ export function createWorktreeBrowseReads(profileDir: string) {
         gitExec: deps.gitExec,
         resolveCheckout: deps.resolveCheckout,
         listFailedRecyclePaths: deps.listFailedRecyclePaths,
-        estimateDiskBytes: estimateDirectoryDiskBytes,
+        estimateDiskBytes: directory => estimateDirectoryDiskBytes(directory, 'cache-only'),
         readActiveWorktreePaths: async () => (await deps.readActiveSessionPaths!()).map(entry => entry.path),
       });
     },

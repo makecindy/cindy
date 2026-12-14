@@ -21554,6 +21554,7 @@
       "infoGit": "マージまたはプッシュ済みでローカル変更のない未使用コピーのみを削除し、進行中のタスクは保護します。",
       "infoMacOsNote": "macOS APFS では共有ブロックのため上限の推定値になります。",
       "loadingTip": "worktree 容量を集計中…",
+      "measurementProgress": "計測済み {{measured}}/{{total}}",
       "notMeasured": "未計測",
       "lastMeasured": "前回の計測 {{time}}",
       "diskLowSummary": "ディスク空き {{free}}（{{percent}}%）",

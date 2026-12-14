@@ -15,6 +15,7 @@ import { createDbClientForHandle } from '../../../desktop/src/main/localDb/clien
 import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { recentWorkdirs, sessions } from '../../../desktop/src/main/localDb/schema.ts';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
+import { worktreeProbeMetrics } from '../../../desktop/src/main/worktree/worktreeProbeDemand.ts';
 import { worktreeProbeQueue } from '../../../desktop/src/main/worktree/worktreeProbeQueue.ts';
 import { createHandoffProvisioningService } from '../../../desktop/src/main/worktree/handoffProvisioning.ts';
 import { DESKTOP_VISIBLE_SESSION_SOURCES } from '../../../desktop/src/shared/sessionSource.ts';
@@ -160,7 +161,10 @@ async function fixture(context: TestContext, { nonRepoRoots = 0 } = {}) {
     const refresh = channel === 'cleanup-candidates' ? [{ ...(args[0] as object), refreshSizes: true }] : [true];
     const snapshot = channel === 'cleanup-candidates' ? args : [false];
     await request(v2, refresh);
-    await worktreeProbeQueue.enqueue(async () => {});
+    await worktreeProbeQueue.whenIdle();
+    const result = await request(v2, snapshot);
+    if (!result.probesPending) return result;
+    await worktreeProbeQueue.whenIdle();
     return request(v2, snapshot);
   };
   return { t, root, profile, repo, linked, idle, foreign, quarantine, outside, nested, otherRepo, db, git, lifecycle, outcomes, invoke, read,
@@ -180,6 +184,37 @@ test('Host browses a registered local project before its first task, but not an 
   assert.equal((await invoke('worktree:cleanup-candidates', [{ baseRepo: otherRepo }])).status, 403);
   assert.equal((await invoke('worktree:detect-cwd', [{ cwd: outside }])).status, 403);
   assert.deepEqual(db.prepare('SELECT total_changes() AS count').get(), before);
+});
+
+test('Host volume, obsolete follow-up and cancellation never spawn a probe process', { timeout: 15_000 }, async t => {
+  const { repo, outside, foreign, invoke } = await fixture(t);
+  worktreeProbeMetrics.reset();
+  const volume = await invoke('worktree:cleanup-candidates:v2', [{ baseRepo: repo, cacheOnly: true }]);
+  assert.equal(volume.status, 200);
+  assert.ok(volume.body.result.diskTotalBytes > 0);
+  assert.equal((await invoke('worktree:cleanup-candidates:v2', [{ baseRepo: outside, cacheOnly: true }])).status, 403);
+  assert.equal((await invoke('worktree:cleanup-candidates:v2', [{ baseRepo: foreign, cacheOnly: true }])).status, 403);
+  const stopped = await invoke('worktree:storage-overview:v2', [false, true, 'closed-view']);
+  assert.equal(stopped.status, 200);
+  assert.deepEqual(stopped.body.result.repos, []);
+  assert.deepEqual(worktreeProbeMetrics.snapshot(), []);
+});
+
+test('Host scoped overview probes only a small sample of the selected repository', { timeout: 25_000 }, async t => {
+  const { repo, git, invoke, otherRepo, db } = await fixture(t);
+  await drizzle(db).insert(recentWorkdirs).values({ path: otherRepo, lastUsedAt: 1 });
+  for (const index of [1, 2, 3]) {
+    git('worktree', 'add', '-b', `cindy/sample-${index}`, path.join(repo, '.cindy-worktrees', `sample-${index}`), 'main');
+  }
+  worktreeProbeMetrics.reset();
+  const response = await invoke('worktree:storage-overview:v2', [false, false, 'selected-view', repo]);
+  assert.equal(response.status, 200, JSON.stringify(response.body));
+  assert.deepEqual(response.body.result.repos.map((row: { baseRepo: string }) => row.baseRepo), [repo]);
+  const counters = worktreeProbeMetrics.snapshot();
+  assert.equal(counters.find(metric => metric.key === 'overview:status')?.count, 3);
+  assert.equal(counters.find(metric => metric.key === 'overview:worktree list')?.count, 1);
+  assert.ok(counters.some(metric => metric.key === 'overview:rev-parse'));
+  assert.ok(counters.every(metric => metric.elapsedMs >= 0));
 });
 
 test('Host Git navigation reads under hold without changing the profile, SQLite or Git', { timeout: 30_000 }, async t => {

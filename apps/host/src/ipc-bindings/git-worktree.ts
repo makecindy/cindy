@@ -1,3 +1,5 @@
+import { beginWorktreeProbeDemand, cancelWorktreeProbeDemand, withWorktreeProbeEntry } from '../../../desktop/src/main/worktree/worktreeProbeDemand.js';
+import { readWorktreeDiskSnapshot } from '../../../desktop/src/main/worktree/idleWorktreeCleanup.js';
 import { checkoutAdvice } from '../../../desktop/src/main/worktree/checkoutAdviceCore.js';
 import path from 'node:path';
 import type { HostIpcBinding, HostIpcHandlerContext, HostIpcResultFields, ResultFields } from './index.js';
@@ -116,7 +118,7 @@ export const GIT_WORKTREE_RESULT_FIELDS = {
       safeReclaimableBytes: 'required', isMacOs: 'required', usesMultibox: 'optional',
       diskFreeBytes: 'optional', diskTotalBytes: 'optional', mainBranch: 'optional',
       defaultBranch: 'optional',
-    } satisfies ResultFields<Omit<WorktreeCleanupCandidatesResponse, 'sizeMeasuredAt'>>,
+    } satisfies ResultFields<Omit<WorktreeCleanupCandidatesResponse, 'sizeMeasuredAt' | 'probesPending' | 'measuredCount' | 'candidateCount'>>,
     'result.items[]': {
       path: 'required', name: 'required', branch: 'optional', managed: 'required', category: 'required',
       sizeBytes: 'optional', sizeApproximate: 'optional', dirtyFiles: 'required', unpushedCommits: 'required',
@@ -126,7 +128,7 @@ export const GIT_WORKTREE_RESULT_FIELDS = {
   },
   'worktree:cleanup-candidates:v2': {
     result: {
-      sizeMeasuredAt: 'optional',
+      sizeMeasuredAt: 'optional', probesPending: 'optional', measuredCount: 'optional', candidateCount: 'optional',
       baseRepo: 'required', items: 'required', totalIdleBytes: 'required',
       safeReclaimableBytes: 'required', isMacOs: 'required', usesMultibox: 'optional',
       diskFreeBytes: 'optional', diskTotalBytes: 'optional', mainBranch: 'optional',
@@ -184,19 +186,20 @@ export const GIT_WORKTREE_RESULT_FIELDS = {
   'worktree:storage-overview': {
     result: {
       repos: 'required', totalIdleBytes: 'required', safeReclaimableBytes: 'required', unavailableCount: 'optional', isMacOs: 'required',
-    } satisfies ResultFields<Omit<WorktreeStorageOverviewResponse, 'sizeMeasuredAt'>>,
+    } satisfies ResultFields<Omit<WorktreeStorageOverviewResponse, 'sizeMeasuredAt' | 'probesPending'>>,
     'result.repos[]': {
       baseRepo: 'required', name: 'required', idleCount: 'required', safeCount: 'required',
       activeCount: 'required', totalIdleBytes: 'required', safeReclaimableBytes: 'required', safePaths: 'required',
-    } satisfies ResultFields<WorktreeRepoStorageOverview>,
+    } satisfies ResultFields<Omit<WorktreeRepoStorageOverview, 'measuredCount' | 'candidateCount'>>,
   },
   'worktree:storage-overview:v2': {
     result: {
-      sizeMeasuredAt: 'optional',
+      sizeMeasuredAt: 'optional', probesPending: 'optional',
       repos: 'required', totalIdleBytes: 'required', safeReclaimableBytes: 'required', unavailableCount: 'optional', isMacOs: 'required',
     } satisfies ResultFields<WorktreeStorageOverviewResponse>,
     'result.repos[]': {
       baseRepo: 'required', name: 'required', idleCount: 'required', safeCount: 'required',
+      measuredCount: 'optional', candidateCount: 'optional',
       activeCount: 'required', totalIdleBytes: 'required', safeReclaimableBytes: 'required', safePaths: 'required',
     } satisfies ResultFields<WorktreeRepoStorageOverview>,
   },
@@ -206,11 +209,11 @@ export const GIT_WORKTREE_RESULT_FIELDS = {
       localBranchCount: 'required', cindyBranchCount: 'required', worktreeCount: 'required',
       idleWorktreeCount: 'required', activeWorktreeCount: 'required', failedCleanupCount: 'required',
       protectedWorktreePaths: 'required', estimatedIdleBytes: 'optional', tier: 'required',
-    } satisfies ResultFields<Omit<WorkspaceClutterSummary, 'sizeMeasuredAt'>>,
+    } satisfies ResultFields<Omit<WorkspaceClutterSummary, 'sizeMeasuredAt' | 'measuredCount'>>,
   },
   'worktree:workspace-clutter-summary:v2': {
     result: {
-      sizeMeasuredAt: 'optional',
+      sizeMeasuredAt: 'optional', measuredCount: 'optional',
       localBranchCount: 'required', cindyBranchCount: 'required', worktreeCount: 'required',
       idleWorktreeCount: 'required', activeWorktreeCount: 'required', failedCleanupCount: 'required',
       protectedWorktreePaths: 'required', estimatedIdleBytes: 'optional', tier: 'required',
@@ -478,36 +481,65 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
     };
   }
 
-  const cleanupCandidates = (args: readonly unknown[], ctx: HostIpcHandlerContext, includeSizeTimestamp: boolean) => withRepository(args, ctx, async (repo, input) => {
-    const scan = await scanPrimaryRepo(repo, input);
-    if (!scan) throwIpcError('PERMISSION_DENIED', 'Primary worktree is outside this account projects');
-    return deps.getWorktree().browse.cleanupCandidates(scan.root, scan.input, includeSizeTimestamp,
-      includeSizeTimestamp && (args[0] as { cacheOnly?: boolean }).cacheOnly === true ? 'cache-only'
-        : includeSizeTimestamp && (args[0] as { refreshSizes?: boolean }).refreshSizes === true ? 'manual' : 'background',
-      includeSizeTimestamp && (args[0] as { sizesStale?: boolean }).sizesStale === true);
-  });
+  const storageOwner = (ctx: HostIpcHandlerContext) => JSON.stringify([ctx.owner.dataOwnerId, ctx.owner.ownerGeneration]);
 
-  const workspaceClutterSummary = (args: readonly unknown[], ctx: HostIpcHandlerContext, includeSizeTimestamp: boolean) => withRepository(args, ctx, async (repo, input) => {
+  const cleanupCandidates = (args: readonly unknown[], ctx: HostIpcHandlerContext, includeSizeTimestamp: boolean) => {
+    assertCurrent(ctx);
+    const query = args[0] as { baseRepo: string; viewId?: string; cacheOnly?: boolean; refreshSizes?: boolean; sizesStale?: boolean };
+    const viewId = includeSizeTimestamp ? query.viewId : undefined;
+    if (includeSizeTimestamp && query.cacheOnly) {
+      return read(ctx, async (admission) => {
+        if (viewId) {
+          cancelWorktreeProbeDemand(storageOwner(ctx), viewId);
+          return readWorktreeDiskSnapshot(query.baseRepo, false);
+        }
+        const scope = await readOwnerWorktreeScope(admission.client, ctx.signal);
+        const dir = await resolveOwnedDirectory(requireWorkdir(query.baseRepo), scope);
+        const mayReadCheckout = deps.getWorktree().browse.checkoutAdmission({ scope, owner: admission.owner });
+        if (!dir || !(await mayReadCheckout(dir))) throwIpcError('PERMISSION_DENIED', 'Directory is outside this account projects');
+        return readWorktreeDiskSnapshot(dir);
+      });
+    }
+    const demand = viewId ? beginWorktreeProbeDemand(storageOwner(ctx), viewId) : undefined;
+    if (demand?.aborted) return readWorktreeDiskSnapshot(query.baseRepo, false);
+    return withWorktreeProbeEntry('candidates', () => withRepository(args, ctx, async (repo, input) => {
+      const scan = await scanPrimaryRepo(repo, input);
+      if (!scan) throwIpcError('PERMISSION_DENIED', 'Primary worktree is outside this account projects');
+      return deps.getWorktree().browse.cleanupCandidates(scan.root, scan.input, includeSizeTimestamp,
+        demand ? 'background' : includeSizeTimestamp && query.refreshSizes ? 'manual' : 'background',
+        includeSizeTimestamp && query.sizesStale === true, demand);
+    }));
+  };
+
+  const workspaceClutterSummary = (args: readonly unknown[], ctx: HostIpcHandlerContext, includeSizeTimestamp: boolean) => withWorktreeProbeEntry('clutter', () => withRepository(args, ctx, async (repo, input) => {
     const scan = await scanPrimaryRepo(repo, input);
     if (!scan) throwIpcError('PERMISSION_DENIED', 'Primary worktree is outside this account projects');
     return deps.getWorktree().browse.workspaceClutterSummary(scan.root, scan.input, includeSizeTimestamp);
-  });
+  }));
 
-  const storageOverview = (args: readonly unknown[], ctx: HostIpcHandlerContext, includeSizeTimestamp: boolean) => read(ctx, async (admission) => {
-    const input = await browseScope(ctx, admission);
+  const storageOverview = (args: readonly unknown[], ctx: HostIpcHandlerContext, includeSizeTimestamp: boolean) => withWorktreeProbeEntry('overview', () => read(ctx, async (admission) => {
+    const viewId = includeSizeTimestamp && typeof args[2] === 'string' ? args[2] : undefined;
+    if (includeSizeTimestamp && args[1] === true) {
+      if (viewId) cancelWorktreeProbeDemand(storageOwner(ctx), viewId);
+      return { repos: [], totalIdleBytes: 0, safeReclaimableBytes: 0, isMacOs: process.platform === 'darwin' };
+    }
+    const demand = viewId ? beginWorktreeProbeDemand(storageOwner(ctx), viewId) : undefined;
+    const requestedRepo = includeSizeTimestamp && typeof args[3] === 'string' ? requireWorkdir(args[3]) : undefined;
+    const input = await browseScope(ctx, admission, { allowRegisteredProjects: requestedRepo !== undefined });
     const repos = new Map<string, typeof input>();
     const commonDirs = new Set<string>();
-    for (const dir of input.scope.roots) {
+    for (const dir of requestedRepo ? [requestedRepo] : input.scope.roots) {
+      if (demand?.aborted) break;
       const repo = await input.resolveCheckout(dir);
       if (!repo || commonDirs.has(repo.commonDir)) continue;
       const scan = await scanPrimaryRepo(repo, input);
       if (!scan) continue;
       commonDirs.add(repo.commonDir);
       repos.set(scan.root, scan.input);
-      if (repos.size === 24) break;
+      if (repos.size === (demand ? 1 : 24)) break;
     }
-    return deps.getWorktree().browse.storageOverview(repos, includeSizeTimestamp, includeSizeTimestamp && args[1] === true ? 'cache-only' : includeSizeTimestamp && args[0] === true ? 'manual' : 'background');
-  });
+    return deps.getWorktree().browse.storageOverview(repos, includeSizeTimestamp, demand ? 'background' : includeSizeTimestamp && args[0] === true ? 'manual' : 'background', demand);
+  }));
 
   const bindings: Record<string, HostIpcBinding> = {
     'git-context:find-linked-worktree': (args, ctx) => read(ctx, async (admission) => {

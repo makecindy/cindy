@@ -1,3 +1,5 @@
+import { readWorktreeCandidates } from '@/lib/worktreeStorageReads';
+import { useWorktreeStorageVisibility } from '@/hooks/useWorktreeStorageVisibility';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -878,7 +880,11 @@ export function WorkspaceCleanupEntryRow({
       : t('newChat.workspaceCleanup.entrySuggestTitle');
   const sizeText =
     summary.estimatedIdleBytes && summary.estimatedIdleBytes > 0
-      ? formatBytes(summary.estimatedIdleBytes)
+      ? summary.measuredCount !== undefined && summary.measuredCount < summary.idleWorktreeCount
+        ? `${formatBytes(summary.estimatedIdleBytes)} · ${t('ccAgent.worktreeStorage.measurementProgress', {
+            measured: summary.measuredCount, total: summary.idleWorktreeCount,
+          })}`
+        : formatBytes(summary.estimatedIdleBytes)
       : null;
   const subText = sizeText
     ? t('newChat.workspaceCleanup.entrySubWithSize', {
@@ -1129,6 +1135,8 @@ export function WorkspaceCleanupPane({
   const [confirmingUnpushed, setConfirmingUnpushed] = useState(false);
   const [doneBanner, setDoneBanner] = useState<{ count: number; bytes: number | null } | null>(null);
   const loadSeqRef = useRef(0);
+  const viewRef = useRef<string | null>(null);
+  const visible = useWorktreeStorageVisibility();
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -1139,15 +1147,16 @@ export function WorkspaceCleanupPane({
   }, []);
 
   const loadCandidates = useCallback(async () => {
-    if (!supportsDirect || !baseRepo) return;
+    const viewId = viewRef.current;
+    if (!supportsDirect || !baseRepo || !viewId) return;
     const seq = ++loadSeqRef.current;
     setLoadingCandidates(true);
     try {
       const [res, policy] = await Promise.all([
-        window.electronAPI.worktreeCleanupCandidates!({ baseRepo }),
+        readWorktreeCandidates(baseRepo, false, false, false, viewId),
         window.electronAPI.worktreeGetAutoCleanupPolicy?.().catch(() => null) ?? Promise.resolve(null),
       ]);
-      if (!mountedRef.current || seq !== loadSeqRef.current) return;
+      if (!mountedRef.current || seq !== loadSeqRef.current || !res) return;
       setCandidatesData(res);
       setSelectedPaths(new Set(res.items.filter((i) => i.category === 'safe').map((i) => i.path)));
       if (policy) setAutoPolicy(policy);
@@ -1162,10 +1171,16 @@ export function WorkspaceCleanupPane({
   }, [supportsDirect, baseRepo]);
 
   useEffect(() => {
-    if (mode === 'direct' && supportsDirect) {
-      void loadCandidates();
-    }
-  }, [mode, supportsDirect, loadCandidates]);
+    if (mode !== 'direct' || !supportsDirect || !baseRepo || !visible) return;
+    const viewId = crypto.randomUUID();
+    viewRef.current = viewId;
+    void loadCandidates();
+    return () => {
+      viewRef.current = null;
+      loadSeqRef.current += 1;
+      void readWorktreeCandidates(baseRepo, false, false, true, viewId).catch(() => {});
+    };
+  }, [mode, supportsDirect, baseRepo, visible, loadCandidates]);
 
   const toggleScope = (key: keyof BranchCleanupFocusScopes) => {
     setScopes((prev) => {

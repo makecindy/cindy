@@ -184,8 +184,9 @@ export async function readWorkspaceClutterSummary(
   const worktreeCount = linkedWorktrees.length;
   const idleWorktreeCount = Math.max(0, worktreeCount - activeWorktreeCount);
 
-  const estimateFn = deps?.estimateDiskBytes ?? (!deps?.gitExec ? estimateDirectoryDiskBytes : undefined);
+  const estimateFn = deps?.estimateDiskBytes ?? (!deps?.gitExec ? (directory: string) => estimateDirectoryDiskBytes(directory, 'cache-only') : undefined);
   let estimatedIdleBytes: number | undefined;
+  let measuredCount = 0;
   let sizeMeasuredAt: number | undefined;
   if (estimateFn && idleWorktreePaths.length > 0) {
     const sizes = await mapBounded(idleWorktreePaths.slice(0, 20), 4, async (wtPath) => {
@@ -197,6 +198,7 @@ export async function readWorkspaceClutterSummary(
     });
     for (const estimate of sizes) {
       if (!estimate) continue;
+      measuredCount += 1;
       estimatedIdleBytes = (estimatedIdleBytes ?? 0) + estimate.bytes;
       if (estimate.measuredAt !== undefined) sizeMeasuredAt = Math.min(sizeMeasuredAt ?? Infinity, estimate.measuredAt);
     }
@@ -239,6 +241,7 @@ export async function readWorkspaceClutterSummary(
     failedCleanupCount,
     protectedWorktreePaths,
     ...(estimatedIdleBytes !== undefined ? { estimatedIdleBytes } : {}),
+    ...(deps?.includeSizeTimestamp ? { measuredCount } : {}),
     ...(deps?.includeSizeTimestamp && sizeMeasuredAt !== undefined ? { sizeMeasuredAt } : {}),
     tier,
   };

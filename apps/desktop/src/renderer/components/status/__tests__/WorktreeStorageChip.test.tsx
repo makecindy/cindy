@@ -16,6 +16,7 @@ import {
   getWorktreeStorageCacheStatsForTests,
   MAX_WORKTREE_SNAPSHOT_CACHE_ENTRIES,
   resetWorktreeStorageCacheForTests,
+  seedWorktreeStorageSnapshotForTests,
 } from '../useWorktreeStorageSnapshot';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { computeWorktreeStorageViewModel, formatWorktreeStorageBytes } from '../worktreeStorageModel';
@@ -378,8 +379,13 @@ describe('WorktreeStorageChip', () => {
     setDataOwnerGeneration(null, 0);
   });
 
-  it('shows cold-loading spinner then a single labelled reclaimable segment, opens popover on the reclaimable tab with multibox badge, and cleans all safe worktrees', async () => {
-    render(
+  async function renderCached(element: Parameters<typeof render>[0], initial?: WorktreeCleanupCandidatesResponse) {
+    seedWorktreeStorageSnapshotForTests(initial ?? await candidatesMock.getMockImplementation()?.());
+    return render(element);
+  }
+
+  it('shows a single labelled reclaimable segment, opens popover on the reclaimable tab with multibox badge, and cleans all safe worktrees', async () => {
+    await renderCached(
       <WorktreeStorageChip
         baseRepo={'D:\\repos\\flash-party-retro'}
         isWorktreeSession={true}
@@ -389,8 +395,6 @@ describe('WorktreeStorageChip', () => {
         onArchiveSession={vi.fn().mockResolvedValue(true)}
       />,
     );
-
-    expect(screen.getByTestId('worktree-storage-loading')).toBeTruthy();
 
     await act(async () => {
       vi.advanceTimersByTime(300);
@@ -538,7 +542,7 @@ describe('WorktreeStorageChip', () => {
       results: [],
     });
 
-    render(
+    await renderCached(
       <WorktreeStorageChip
         baseRepo={'E:\\cindy'}
         isWorktreeSession={false}
@@ -657,7 +661,7 @@ describe('WorktreeStorageChip', () => {
     mockSessions.current = [];
     candidatesMock.mockResolvedValue(quietResponse);
 
-    render(
+    await renderCached(
       <WorktreeStorageChip
         baseRepo={'E:\\cindy'}
         isWorktreeSession={false}
@@ -717,7 +721,7 @@ describe('WorktreeStorageChip', () => {
       }),
     );
 
-    render(
+    await renderCached(
       <WorktreeStorageChip
         baseRepo={'D:\\repos\\flash-party-retro'}
         isWorktreeSession={false}
@@ -746,7 +750,7 @@ describe('WorktreeStorageChip', () => {
   it('switches to in-use tab to archive an idle task and toggles auto-cleanup policy', async () => {
     const archiveMock = vi.fn().mockResolvedValue(true);
 
-    render(
+    await renderCached(
       <WorktreeStorageChip
         baseRepo={'D:\\repos\\flash-party-retro'}
         isWorktreeSession={true}
@@ -788,7 +792,7 @@ describe('WorktreeStorageChip', () => {
   it('shows footer archive button for idle current worktree session and hides it without blank spacer while running', async () => {
     const archiveMock = vi.fn().mockResolvedValue(true);
 
-    const { rerender } = render(
+    const { rerender } = await renderCached(
       <WorktreeStorageChip
         baseRepo={'D:\\repos\\flash-party-retro'}
         isWorktreeSession={true}
@@ -834,7 +838,7 @@ describe('WorktreeStorageChip', () => {
   it('prompts with ConfirmDialog before jumping to a linked non-current session row', async () => {
     const navigateMock = vi.fn();
 
-    render(
+    await renderCached(
       <WorktreeStorageChip
         baseRepo={'D:\\repos\\flash-party-retro'}
         isWorktreeSession={true}
@@ -888,7 +892,6 @@ describe('WorktreeStorageChip', () => {
     });
 
     candidatesMock
-      .mockResolvedValueOnce(initial)
       .mockImplementationOnce(
         () =>
           new Promise<WorktreeCleanupCandidatesResponse>((resolve) => {
@@ -904,7 +907,7 @@ describe('WorktreeStorageChip', () => {
         }),
     );
 
-    render(
+    await renderCached(
       <WorktreeStorageChip
         baseRepo={'D:\\repos\\flash-party-retro'}
         isWorktreeSession={true}
@@ -913,6 +916,7 @@ describe('WorktreeStorageChip', () => {
         isRunning={false}
         onArchiveSession={vi.fn().mockResolvedValue(true)}
       />,
+      initial,
     );
 
     await act(async () => {
@@ -925,7 +929,7 @@ describe('WorktreeStorageChip', () => {
 
     fireEvent.click(screen.getByTestId('worktree-storage-seg-reclaimable'));
     await screen.findByTestId('worktree-storage-popover');
-    expect(candidatesMock).toHaveBeenCalledTimes(2);
+    expect(candidatesMock).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByTestId('worktree-storage-clean-all'));
     await screen.findByRole('alertdialog');
@@ -939,7 +943,7 @@ describe('WorktreeStorageChip', () => {
     act(() => {
       for (const listener of worktreeChangeListeners) listener();
     });
-    expect(candidatesMock).toHaveBeenCalledTimes(2);
+    expect(candidatesMock).toHaveBeenCalledTimes(1);
 
     fireEvent.click(trigger);
     await waitFor(() => {
@@ -949,7 +953,7 @@ describe('WorktreeStorageChip', () => {
 
     fireEvent.click(trigger);
     expect(await screen.findByTestId('worktree-storage-cleaning-overlay')).toBeTruthy();
-    expect(candidatesMock).toHaveBeenCalledTimes(2);
+    expect(candidatesMock).toHaveBeenCalledTimes(1);
 
     fireEvent.click(trigger);
     await waitFor(() => {
@@ -968,7 +972,7 @@ describe('WorktreeStorageChip', () => {
       expect(screen.queryByTestId('worktree-storage-trigger-cleaning')).toBeNull();
       expect(screen.queryByTestId('worktree-storage-seg-reclaimable')).toBeNull();
     });
-    expect(candidatesMock).toHaveBeenCalledTimes(3);
+    expect(candidatesMock).toHaveBeenCalledTimes(1);
 
     await act(async () => {
       resolveStaleScan(initial);
@@ -982,7 +986,7 @@ describe('WorktreeStorageChip', () => {
     (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI.worktreeOpenMultiboxUi =
       openMultiboxUiMock;
 
-    render(
+    await renderCached(
       <WorktreeStorageChip
         baseRepo={'D:\\repos\\flash-party-retro'}
         isWorktreeSession={true}
@@ -1109,7 +1113,7 @@ describe('WorktreeStorageChip', () => {
         ],
       });
 
-    render(
+    await renderCached(
       <WorktreeStorageChip
         baseRepo={'V:\\RainbowCastleRemake'}
         isWorktreeSession={false}
@@ -1118,6 +1122,7 @@ describe('WorktreeStorageChip', () => {
         isRunning={false}
         onArchiveSession={vi.fn().mockResolvedValue(true)}
       />,
+      residual,
     );
 
     await act(async () => {
@@ -1230,7 +1235,7 @@ describe('WorktreeStorageChip', () => {
         },
       });
 
-    render(
+    await renderCached(
       <WorktreeStorageChip
         baseRepo={'V:\\RainbowCastleRemake'}
         isWorktreeSession={false}
@@ -1284,6 +1289,9 @@ describe('WorktreeStorageChip', () => {
         },
       });
 
+    await act(async () => {
+      seedWorktreeStorageSnapshotForTests(await candidatesMock.getMockImplementation()?.());
+    });
     fireEvent.click(screen.getByTestId('worktree-storage-footer-archive-btn'));
     const dirtyDialog = await screen.findByRole('alertdialog');
     expect(dirtyDialog.textContent).toContain('主目录当前有 2 处未提交改动');
@@ -1323,7 +1331,7 @@ describe('WorktreeStorageChip', () => {
     });
     (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI.worktreeCheckout = vi.fn();
 
-    const { rerender, unmount } = render(
+    const { rerender, unmount } = await renderCached(
       <WorktreeStorageChip
         baseRepo={'V:\\RainbowCastleRemake'}
         isWorktreeSession={false}
@@ -1460,7 +1468,7 @@ describe('WorktreeStorageChip', () => {
       }),
     };
 
-    render(
+    await renderCached(
       <WorktreeStorageChip
         baseRepo={'V:\\RainbowCastleRemake'}
         isWorktreeSession={false}
@@ -1488,10 +1496,10 @@ describe('WorktreeStorageChip', () => {
     await waitFor(() => {
       expect(screen.queryByTestId('worktree-storage-footer-archive-btn')).toBeNull();
     });
-    expect(candidatesMock).toHaveBeenCalledTimes(1);
+    expect(candidatesMock).not.toHaveBeenCalled();
   });
 
-  it('shares background reads across split panes without rescanning after worktree events', async () => {
+  it('shares the event listener across split panes without scanning after worktree events', async () => {
     const worktreeListeners: Array<(payload?: { sessionId?: string }) => void> = [];
     const onWorktreeChangedMock = vi.fn((cb: (payload?: { sessionId?: string }) => void) => {
       worktreeListeners.push(cb);
@@ -1540,7 +1548,7 @@ describe('WorktreeStorageChip', () => {
       vi.advanceTimersByTime(300);
     });
     expect(onWorktreeChangedMock).toHaveBeenCalledTimes(1);
-    expect(candidatesMock).toHaveBeenCalledTimes(2);
+    expect(candidatesMock).not.toHaveBeenCalled();
 
     candidatesMock.mockClear();
     await act(async () => { vi.advanceTimersByTime(50_000); });
@@ -1558,37 +1566,29 @@ describe('WorktreeStorageChip', () => {
     expect(getWorktreeStorageCacheStatsForTests().subscriberCount).toBe(0);
   });
 
-  it('reads the cache after an explicit refresh while the storage popover is open', async () => {
+  it('keeps a closed footer quiet for ten minutes and scans only the opened repository', async () => {
     const baseRepo = 'D:\\repos\\flash-party-retro';
-    const measured = makeCandidatesResponse({ sizeMeasuredAt: Date.now() });
-    const readV2 = vi.fn(async ({ cacheOnly }: { cacheOnly?: boolean }) => cacheOnly ? measured : {
-      probesPending: true,
-      ...measured,
-      sizeMeasuredAt: undefined,
-      totalIdleBytes: 0,
-      safeReclaimableBytes: 0,
-      items: measured.items.map((item) => ({ ...item, sizeBytes: undefined })),
-    });
+    const measured = makeCandidatesResponse({ sizeMeasuredAt: Date.now(), measuredCount: 6, candidateCount: 1300 });
+    const readV2 = vi.fn(async ({ cacheOnly }: { cacheOnly?: boolean }) => cacheOnly
+      ? { ...measured, items: [], totalIdleBytes: 0, safeReclaimableBytes: 0 }
+      : measured);
     (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI.worktreeCleanupCandidatesV2 = readV2;
-    render(<WorktreeStorageChip baseRepo={baseRepo} isWorktreeSession={true}
-      currentWorktreePath={measured.items[0].path} currentSessionId="sess-cur" isRunning={false}
-      onArchiveSession={vi.fn().mockResolvedValue(true)} />);
-    await act(async () => { vi.advanceTimersByTime(300); });
+    const props = { baseRepo, isWorktreeSession: true, currentWorktreePath: measured.items[0].path,
+      currentSessionId: 'sess-cur', onArchiveSession: vi.fn().mockResolvedValue(true) };
+    const view = render(<WorktreeStorageChip {...props} isRunning={true} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(300_000); });
+    view.rerender(<WorktreeStorageChip {...props} isRunning={false} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(300_000); });
+    expect(readV2.mock.calls).toEqual([[{ baseRepo, cacheOnly: true }]]);
     const trigger = screen.getByTestId('worktree-storage-trigger');
     expect(trigger.textContent).toBe('未估算');
-    expect(readV2).toHaveBeenCalledWith({ baseRepo, refreshSizes: false, sizesStale: false });
     await act(async () => { fireEvent.click(trigger); });
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: resolveLocaleKey('settings.worktreeStorage.rescan') }));
-    });
-    expect(readV2).toHaveBeenLastCalledWith({ baseRepo, refreshSizes: true, sizesStale: false });
-    expect(trigger.textContent).toBe('未估算');
-    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
-    expect(readV2).toHaveBeenLastCalledWith({ baseRepo, refreshSizes: false, sizesStale: false, cacheOnly: true });
-    expect(trigger.textContent).toBe('可清理 14.2 GB');
-    const reads = readV2.mock.calls.length;
-    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
-    expect(readV2).toHaveBeenCalledTimes(reads);
+    expect(readV2).toHaveBeenLastCalledWith(expect.objectContaining({ baseRepo, viewId: expect.any(String) }));
+    expect(screen.getByText('已统计 6/1300')).toBeTruthy();
+    await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+    expect(readV2).toHaveBeenCalledTimes(2);
+    view.unmount();
+    expect(readV2).toHaveBeenLastCalledWith({ baseRepo, cacheOnly: true, viewId: expect.any(String) });
   });
 
   it('keeps the mounted trigger after five minutes and retains the last snapshot when refreshing fails', async () => {
@@ -1600,7 +1600,7 @@ describe('WorktreeStorageChip', () => {
       isRunning: false,
       onArchiveSession: vi.fn().mockResolvedValue(true),
     };
-    const view = render(<WorktreeStorageChip {...props} />);
+    const view = await renderCached(<WorktreeStorageChip {...props} />);
     await act(async () => {
       vi.advanceTimersByTime(300);
     });
@@ -1621,9 +1621,9 @@ describe('WorktreeStorageChip', () => {
     await act(async () => {
       vi.advanceTimersByTime(200);
     });
-    expect(candidatesMock).toHaveBeenCalledTimes(1);
+    expect(candidatesMock).not.toHaveBeenCalled();
     await act(async () => { fireEvent.click(screen.getByTestId('worktree-storage-trigger')); });
-    expect(candidatesMock).toHaveBeenCalledTimes(2);
+    expect(candidatesMock).toHaveBeenCalledTimes(1);
     expect(screen.queryByTestId('worktree-storage-loading')).toBeNull();
     expect(screen.getByTestId('worktree-storage-trigger').textContent).toBe('可清理 14.2 GB');
 
@@ -1634,13 +1634,13 @@ describe('WorktreeStorageChip', () => {
     await act(async () => { fireEvent.click(screen.getByTestId('worktree-storage-trigger')); });
     expect(screen.queryByTestId('worktree-storage-popover')).toBeNull();
     await act(async () => { fireEvent.click(screen.getByTestId('worktree-storage-trigger')); });
-    expect(candidatesMock).toHaveBeenCalledTimes(3);
+    expect(candidatesMock).toHaveBeenCalledTimes(2);
     expect(screen.getByTestId('worktree-storage-popover')).toBeTruthy();
     view.unmount();
     await act(async () => {
       vi.advanceTimersByTime(300_001);
     });
-    expect(candidatesMock).toHaveBeenCalledTimes(3);
+    expect(candidatesMock).toHaveBeenCalledTimes(2);
     expect(getWorktreeStorageCacheStatsForTests().subscriberCount).toBe(0);
   });
 
@@ -1653,7 +1653,7 @@ describe('WorktreeStorageChip', () => {
       isRunning: false,
       onArchiveSession: vi.fn().mockResolvedValue(true),
     };
-    const view = render(<WorktreeStorageChip {...props} />);
+    const view = await renderCached(<WorktreeStorageChip {...props} />);
     await act(async () => {
       vi.advanceTimersByTime(300);
     });
@@ -1667,11 +1667,11 @@ describe('WorktreeStorageChip', () => {
     await act(async () => {
       fireEvent.click(screen.getByTestId('worktree-storage-trigger'));
     });
-    expect(candidatesMock).toHaveBeenCalledTimes(2);
+    expect(candidatesMock).toHaveBeenCalledTimes(1);
 
     setDataOwnerGeneration('snapshot-other-account');
     view.rerender(<WorktreeStorageChip {...props} />);
-    expect(screen.queryByTestId('worktree-storage-trigger')).toBeNull();
+    expect(screen.getByTestId('worktree-storage-trigger').textContent).toBe('未估算');
     candidatesMock.mockResolvedValue(
       makeCandidatesResponse({
         totalIdleBytes: 2 * GB,
@@ -1679,10 +1679,8 @@ describe('WorktreeStorageChip', () => {
         items: makeCandidatesResponse().items.map((item) => ({ ...item, sizeBytes: GB })),
       }),
     );
-    await act(async () => {
-      vi.advanceTimersByTime(200);
-    });
-    expect(candidatesMock).toHaveBeenCalledTimes(3);
+    await act(async () => { fireEvent.click(screen.getByTestId('worktree-storage-trigger')); });
+    expect(candidatesMock).toHaveBeenCalledTimes(2);
     expect(screen.getByTestId('worktree-storage-trigger').textContent).toBe('可清理 2.0 GB');
     await act(async () => {
       resolveOldRefresh(makeCandidatesResponse());
@@ -1722,7 +1720,7 @@ describe('WorktreeStorageChip', () => {
         />,
       );
       await act(async () => {
-        vi.advanceTimersByTime(200);
+        fireEvent.click(screen.getByTestId('worktree-storage-trigger'));
       });
     }
 
@@ -1746,7 +1744,7 @@ describe('WorktreeStorageChip', () => {
       />,
     );
     await act(async () => {
-      vi.advanceTimersByTime(200);
+      fireEvent.click(screen.getByTestId('worktree-storage-trigger'));
     });
 
     expect(getWorktreeStorageCacheStatsForTests().snapshotCount).toBe(1);
@@ -1811,7 +1809,7 @@ describe('WorktreeStorageChip', () => {
     });
     expect(model.reclaimableItems[0]?.needsForceClean).toBe(true);
 
-    render(
+    await renderCached(
       <WorktreeStorageChip
         baseRepo={'D:\\repos\\flash-party-retro'}
         isWorktreeSession={false}
