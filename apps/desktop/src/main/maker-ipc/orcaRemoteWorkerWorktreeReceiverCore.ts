@@ -2,7 +2,7 @@ import { lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { and, eq, ne } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
-import type { OrcaRemoteWorkerOpenResult } from '@cindy/device-link';
+import { parseOrcaRemoteWorkerWorktreeRequest, type OrcaRemoteWorkerOpenResult } from '@cindy/device-link';
 import { getActiveAppSession, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../appSessionState.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { sessions } from '../localDb/schema.js';
@@ -13,18 +13,22 @@ import { withSendToSessionLock } from './sendToSessionLock.js';
 import { createWorktree, discardPrecreatedWorktreeByRecoveryKey } from '../worktree/WorktreeManager.js';
 import { getForRead } from '../worktree/worktreeStore.js';
 import { gitExec, withWorktreeGitAdmission } from '../worktree/gitExec.js';
+import { readOnlyGitExec } from '../worktree/readOnlyGit.js';
+import { validateWorktreeName } from '../worktree/nameGenerator.js';
+import { physicalWorktreeKey } from '../worktree/resourceLock.js';
+import { MANAGED_WORKTREE_DIR_NAME } from '../../shared/managedWorktreePaths.js';
 import { readRecycleRecord } from '../worktree/recycleJournal.js';
 import type { ManagedRecycleOptions } from '../worktree/recycleMaintenanceCore.js';
 import type { WorktreeMeta } from '../worktree/types.js';
 import { withWorktreeRestoreMutation } from '../worktree/restoreLock.js';
 import { resolveWorkerWorktreeSourceSelection } from './orcaWorkerWorktreeCore.js';
-import { createOwnedWorkerLedger, createOwnedWorkerReceiver, ownedWorkerRecoveryKey, type OpenOwnedWorker, type TargetOwnedWorker } from './orcaRemoteWorkerWorktreeCore.js';
+import { createOwnedWorkerLedger, createOwnedWorkerReceiver, isOwnedWorkerRecoveryKey, ownedWorkerRecoveryKey, type OpenOwnedWorker, type TargetOwnedWorker } from './orcaRemoteWorkerWorktreeCore.js';
 import type { OpenedSessionRow } from '../localDb/sessionOpening.js';
 
-export function captureDesktopOwnedWorkerAccount() {
+export function captureDesktopOwnedWorkerAccount(requireWriter = true) {
   const account = getActiveAppSession();
   const db = getCurrentDbClientSnapshot();
-  if (!account.dataOwnerId || !db?.client.withMemberDatabase || db.userId !== account.dataOwnerId)
+  if (!account.dataOwnerId || (!db || (requireWriter && !db.client.withMemberDatabase)) || db.userId !== account.dataOwnerId)
     throw new Error('[UNSUPPORTED_CAPABILITY] Worker worktree storage is unavailable');
   const file = ownerScopedUserDataPath('orca-owned-worker-worktrees.json');
   const check = () => {
@@ -35,6 +39,20 @@ export function captureDesktopOwnedWorkerAccount() {
   };
   check();
   return { id: account.dataOwnerId, client: db.client, file, check };
+}
+
+export function assertLegacyOwnedWorkerMutationAllowed(sessionId: string) {
+  const meta = getForRead(sessionId);
+  if (isOwnedWorkerRecoveryKey(meta?.recoveryKey))
+    throw new Error('[UNSUPPORTED_CAPABILITY] Use the Worker worktree operation for this task');
+  let stored = false;
+  try {
+    const account = captureDesktopOwnedWorkerAccount(false);
+    stored = !!createOwnedWorkerLedger(account.file, account.check).read().target[sessionId];
+  } catch {
+    if (meta?.recoveryKey) throw new Error('[PRECONDITION_FAILED] Cannot verify the pending worktree for this task');
+  }
+  if (stored) throw new Error('[UNSUPPORTED_CAPABILITY] Use the Worker worktree operation for this task');
 }
 
 function gitEntryStamp(repo: string): string {
@@ -51,6 +69,70 @@ function directoryStamp(directory: string): string {
   return `${info.dev}:${info.ino}`;
 }
 
+async function readWorkerProject(workingDir: string, check: () => void) {
+  const repo = realpathSync(workingDir);
+  const repoStamp = directoryStamp(repo);
+  const marker = gitEntryStamp(repo);
+  const result = await readOnlyGitExec(
+    ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir', '--git-dir'], repo,
+  );
+  check();
+  const [root, commonDir, gitDir] = result.stdout.trimEnd().split(/\r?\n/);
+  const common = realpathSync(commonDir);
+  if (realpathSync(root) !== repo || realpathSync(gitDir) !== common)
+    throw new Error('[INVALID_PARAMS] Select the root of the primary Git project on the execution computer');
+  const commonStamp = directoryStamp(common);
+  const gitStamp = JSON.stringify([common, commonStamp, marker]);
+  const parent = path.join(repo, MANAGED_WORKTREE_DIR_NAME);
+  let parentStamp: string | undefined;
+  const recheck = () => {
+    if (realpathSync(workingDir) !== repo || directoryStamp(repo) !== repoStamp ||
+        realpathSync(common) !== common || directoryStamp(common) !== commonStamp || gitEntryStamp(repo) !== marker)
+      throw new Error('[PRECONDITION_FAILED] Worker project changed');
+    const entry = lstatSync(parent, { throwIfNoEntry: false, bigint: true });
+    if (!entry && !parentStamp) return;
+    if (!entry?.isDirectory() || realpathSync(parent) !== parent)
+      throw new Error('[PRECONDITION_FAILED] Worker worktree root changed');
+    const stamp = `${entry.dev}:${entry.ino}`;
+    if (parentStamp && parentStamp !== stamp) throw new Error('[PRECONDITION_FAILED] Worker worktree root changed');
+    parentStamp = stamp;
+  };
+  recheck();
+  return { repo, repoStamp, gitStamp, recheck };
+}
+
+async function readCheckoutIdentity(meta: WorktreeMeta, expected: NonNullable<TargetOwnedWorker['project']>, check: () => void) {
+  if (validateWorktreeName(meta.name)) return null;
+  const checkout = path.join(expected.baseRepo, MANAGED_WORKTREE_DIR_NAME, meta.name);
+  try {
+    const actual = await physicalWorktreeKey(meta.path);
+    check();
+    if (actual !== (process.platform === 'win32' ? checkout.toLowerCase() : checkout) ||
+        !lstatSync(meta.path, { throwIfNoEntry: false, bigint: true })?.isDirectory()) return null;
+    const { stdout } = await readOnlyGitExec(
+      ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'], meta.path,
+    );
+    check();
+    const [root, common] = stdout.trimEnd().split(/\r?\n/);
+    const [commonPath, commonStamp, gitMarker] = JSON.parse(expected.gitStamp);
+    const actualCommon = realpathSync(common);
+    if (realpathSync(root) !== checkout || (!meta.multibox && actualCommon !== commonPath) ||
+        realpathSync(commonPath) !== commonPath || directoryStamp(commonPath) !== commonStamp ||
+        directoryStamp(expected.baseRepo) !== expected.repoStamp || gitEntryStamp(expected.baseRepo) !== gitMarker) return null;
+    const readIdentity = () => JSON.stringify([
+      directoryStamp(checkout), gitEntryStamp(checkout), realpathSync(common), directoryStamp(common),
+    ]);
+    const key = readIdentity();
+    return { key, recheck: () => {
+      if (realpathSync(meta.path) !== checkout || readIdentity() !== key)
+        throw new Error('[PRECONDITION_FAILED] Worker checkout changed');
+    } };
+  } catch {
+    check();
+    return null;
+  }
+}
+
 export function createOwnedWorkerReceiverHandler(ports: {
   caller(): { controllerDeviceId: string; assertAccess(): void; assertProject(directory: string): Promise<void> } | null;
   admitWrite(): () => void;
@@ -59,19 +141,28 @@ export function createOwnedWorkerReceiverHandler(ports: {
   start(request: OpenOwnedWorker, checkout: NonNullable<TargetOwnedWorker['checkout']>, guard: () => void,
     insert: (row: OpenedSessionRow) => void): Promise<OrcaRemoteWorkerOpenResult>;
   stop(sessionId: string, guard: () => void): Promise<void>;
+  runtimeIdentity(sessionId: string): object | undefined;
   isRuntimeAlive(sessionId: string): boolean;
   publishArchive(sessionId: string): void;
 }) {
+  const runtimeCheckouts = new WeakMap<object, { generation: string; key: string }>();
   return async (raw: unknown) => {
     const context = ports.caller();
     if (!context) {
       throw new Error('[PERMISSION_DENIED] Same-account execution device required');
     }
-    const account = captureDesktopOwnedWorkerAccount();
+    const request = parseOrcaRemoteWorkerWorktreeRequest(raw);
+    const account = captureDesktopOwnedWorkerAccount(request.action !== 'status');
     const permission = context.assertAccess;
     let checkProject = () => {};
     const access = () => { permission(); account.check(); };
-    const write = () => { access(); checkProject(); };
+    let checkoutIdentity: Awaited<ReturnType<typeof readCheckoutIdentity>>;
+    const write = () => { access(); checkProject(); checkoutIdentity?.recheck(); };
+    const incomingProject = request.action === 'open' ? await (async () => {
+      await context.assertProject(request.workingDir);
+      access();
+      return readWorkerProject(request.workingDir, access);
+    })().then(project => ({ project }), error => ({ error })) : undefined;
     const read = (id: string) => account.client.drizzle.select({
       status: sessions.status,
       workingDir: sessions.workingDir,
@@ -120,29 +211,17 @@ export function createOwnedWorkerReceiverHandler(ports: {
       },
       withSessionLock: withSendToSessionLock,
       async prepare(request, existing, check) {
-        await context.assertProject(request.workingDir);
-        check();
-        const directory = realpathSync(request.workingDir);
-        const repo = realpathSync((await withWorktreeGitAdmission(check, () =>
-          gitExec(['rev-parse', '--show-toplevel'], directory))).stdout.trimEnd());
-        if (directory !== repo) throw new Error('[INVALID_PARAMS] Select the root of the Git project on the execution computer');
-        const common = realpathSync((await withWorktreeGitAdmission(check, () =>
-          gitExec(['rev-parse', '--path-format=absolute', '--git-common-dir'], repo))).stdout.trimEnd());
-        const gitDir = realpathSync((await withWorktreeGitAdmission(check, () =>
-          gitExec(['rev-parse', '--absolute-git-dir'], repo))).stdout.trimEnd());
-        if (gitDir !== common) throw new Error('[INVALID_PARAMS] Choose the primary Git project, rather than an existing worktree');
-        const repoStamp = directoryStamp(repo);
-        const commonStamp = directoryStamp(common);
-        const marker = gitEntryStamp(repo);
-        const gitStamp = JSON.stringify([common, commonStamp, marker]);
-        checkProject = () => {
-          if (realpathSync(request.workingDir) !== repo || directoryStamp(repo) !== repoStamp ||
-              realpathSync(common) !== common || directoryStamp(common) !== commonStamp || gitEntryStamp(repo) !== marker)
-            throw new Error('[PRECONDITION_FAILED] Worker project changed');
-        };
-        write();
-        if (existing && (existing.baseRepo !== repo || existing.repoStamp !== repoStamp || existing.gitStamp !== gitStamp))
+        if (!incomingProject || 'error' in incomingProject) throw incomingProject?.error ?? new Error('Worker project unavailable');
+        const initial = incomingProject.project;
+        initial.recheck();
+        const project = await readWorkerProject(request.workingDir, check);
+        initial.recheck();
+        const { repo, repoStamp, gitStamp, recheck } = project;
+        if (initial.repo !== repo || initial.repoStamp !== repoStamp || initial.gitStamp !== gitStamp ||
+            (existing && (existing.baseRepo !== repo || existing.repoStamp !== repoStamp || existing.gitStamp !== gitStamp)))
           throw new Error('[PRECONDITION_FAILED] Worker project changed');
+        checkProject = recheck;
+        write();
         const commit = await withWorktreeGitAdmission(write, async () => {
           const selection = existing?.commit ?? (await resolveWorkerWorktreeSourceSelection(
             repo, request.sourceRef, undefined, null, baseRepo => { write(); return ports.readPreference(baseRepo); },
@@ -164,8 +243,21 @@ export function createOwnedWorkerReceiverHandler(ports: {
           if (entry.phase === 'archiving' && row.remoteLead === null && await removed(entry)) return 'terminal';
           if (!linked(entry, row)) return 'changed';
           if (row.status !== 'active') return 'terminal';
-          return meta && !meta.backgroundCheckoutPending && !meta.pendingCommit && !meta.pendingSessionTransfer
-            ? 'bound' : 'changed';
+          const runtime = ports.runtimeIdentity(entry.sessionId);
+          const known = runtime && runtimeCheckouts.get(runtime);
+          if (!known || !entry.checkout || known.generation !== entry.checkout.generation ||
+              !meta || !entry.project || meta.backgroundCheckoutPending || meta.pendingCommit || meta.pendingSessionTransfer)
+            return 'unavailable';
+          const materialized = await readCheckoutIdentity(meta, entry.project, access);
+          access();
+          if (incomingProject) {
+            if ('error' in incomingProject) return 'unavailable';
+            const { project } = incomingProject;
+            if (project.repo !== entry.project.baseRepo || project.repoStamp !== entry.project.repoStamp ||
+                project.gitStamp !== entry.project.gitStamp) return 'unavailable';
+            try { project.recheck(); } catch { return 'unavailable'; }
+          }
+          return materialized?.key === known.key && ports.runtimeIdentity(entry.sessionId) === runtime ? 'bound' : 'unavailable';
         }
         if (ports.isRuntimeAlive(entry.sessionId)) return 'changed';
         return meta ? 'checkout' : 'none';
@@ -184,13 +276,21 @@ export function createOwnedWorkerReceiverHandler(ports: {
         if (!meta.generation || meta.backgroundCheckoutPending || meta.pendingCommit || meta.pendingSessionTransfer) {
           throw new Error('[PRECONDITION_FAILED] Worker checkout did not reach READY');
         }
+        checkoutIdentity = await readCheckoutIdentity(meta, project, write);
+        if (!checkoutIdentity) throw new Error('[PRECONDITION_FAILED] Worker checkout did not reach READY');
+        write();
         return { branch: meta.branch, generation: meta.generation, path: meta.path };
       },
-      start(entry, request) {
-        return ports.start(request, entry.checkout!, write, row => persist(db => {
+      async start(entry, request) {
+        const worker = await ports.start(request, entry.checkout!, write, row => persist(db => {
           if (row.agentDeviceId) throw new Error('[UNSUPPORTED_CAPABILITY] Worker must run on the execution computer');
           db.insert(sessions).values({ ...row, worktreePath: entry.checkout!.path }).run();
         }));
+        write();
+        const runtime = ports.runtimeIdentity(entry.sessionId);
+        if (!runtime || !checkoutIdentity) throw new Error('[PRECONDITION_FAILED] Worker runtime did not start');
+        runtimeCheckouts.set(runtime, { generation: entry.checkout!.generation, key: checkoutIdentity.key });
+        return worker;
       },
       async settle(entry, action) {
         const row = await read(entry.sessionId);
@@ -253,6 +353,6 @@ export function createOwnedWorkerReceiverHandler(ports: {
         });
       },
     });
-    return receiver(context.controllerDeviceId, raw);
+    return receiver(context.controllerDeviceId, request);
   };
 }

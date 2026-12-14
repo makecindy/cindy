@@ -108,9 +108,15 @@ export function sameOwnedWorker(a: OrcaRemoteWorkerWorktreeIdentity, b: OrcaRemo
     && a.teamId === b.teamId && a.leadSessionId === b.leadSessionId;
 }
 
+const ownedWorkerKeyPrefix = 'orca-owned-worker-v1_';
+
+export function isOwnedWorkerRecoveryKey(key: string | undefined): boolean {
+  return key?.startsWith(ownedWorkerKeyPrefix) === true;
+}
+
 export function ownedWorkerRecoveryKey(controllerId: string, request: OrcaRemoteWorkerWorktreeIdentity): string {
   const { sessionId, leadSessionId, teamId, workerId } = request;
-  return createHash('sha256').update(JSON.stringify([controllerId, sessionId, leadSessionId, teamId, workerId])).digest('hex');
+  return ownedWorkerKeyPrefix + createHash('sha256').update(JSON.stringify([controllerId, sessionId, leadSessionId, teamId, workerId])).digest('hex');
 }
 
 export function isOwnedWorkerReply(raw: unknown, expected: OrcaRemoteWorkerWorktreeIdentity): raw is OrcaRemoteWorkerWorktreeResult {
@@ -134,7 +140,7 @@ interface TargetWorktreePorts {
   admitWrite(): () => void;
   withSessionLock<T>(id: string, work: () => Promise<T>): Promise<T>;
   prepare(request: OpenOwnedWorker, existing: OwnedWorkerProject | undefined, check: () => void): Promise<OwnedWorkerProject>;
-  inspect(entry: TargetOwnedWorker): Promise<'none' | 'checkout' | 'bound' | 'terminal' | 'changed'>;
+  inspect(entry: TargetOwnedWorker): Promise<'none' | 'checkout' | 'bound' | 'unavailable' | 'terminal' | 'changed'>;
   create(entry: TargetOwnedWorker, project: OwnedWorkerProject, check: () => void): Promise<OwnedWorkerCheckout>;
   start(entry: TargetOwnedWorker, request: OpenOwnedWorker, check: () => void): Promise<OrcaRemoteWorkerOpenResult>;
   settle(entry: TargetOwnedWorker, action: 'archive' | 'abandon', check: () => void): Promise<boolean>;
@@ -170,7 +176,7 @@ export function createOwnedWorkerReceiver(ports: TargetWorktreePorts) {
         const signature = ownedWorkerRequestSignature(request);
         if (entry?.signature !== undefined && signature !== entry.signature) changed();
         if (entry?.phase === 'ready' && entry.ready && inspection === 'bound') return entry.ready;
-        if (inspection === 'bound' || inspection === 'terminal' || entry?.phase === 'archiving') return { ...replyIdentity, state: 'pending' };
+        if (entry?.phase === 'ready' || inspection === 'bound' || inspection === 'unavailable' || inspection === 'terminal' || entry?.phase === 'archiving') return { ...replyIdentity, state: 'pending' };
         const finish = ports.admitWrite();
         const save = (next: TargetOwnedWorker) =>
           ports.ledger.update(draft => { draft.target[identity.sessionId] = next; }, check);

@@ -1512,7 +1512,7 @@ import {
   createOrcaRemoteWorkerSessionOpener,
   registerOrcaRemoteWorkerHandlers,
 } from './orcaRemoteWorkerHost.js';
-import { captureDesktopOwnedWorkerAccount, createOwnedWorkerReceiverHandler } from './orcaRemoteWorkerWorktreeReceiverCore.js';
+import { assertLegacyOwnedWorkerMutationAllowed, captureDesktopOwnedWorkerAccount, createOwnedWorkerReceiverHandler } from './orcaRemoteWorkerWorktreeReceiverCore.js';
 import { createScopedDesktopRecycler } from '../worktree/managedRecycle.js';
 import { createOwnedWorkerLedger } from './orcaRemoteWorkerWorktreeCore.js';
 import { createOrcaRemoteWorkers, invokeDeviceValue, type OrcaRemoteWorkers } from './orcaRemoteWorkers.js';
@@ -4920,9 +4920,7 @@ interface OrcaCollabService {
   }) => Promise<
     { ok: true; workerId?: string } | { ok: false; errorCode: string; message: string }
   >;
-  endTeam: (params: {
-    leadSessionId: string;
-  }) => Promise<{ ok: true } | { ok: false; errorCode: string; message: string }>;
+  endTeam: OrcaMcpDeps['endTeam'];
   archiveWorker: (params: {
     callerLeadSessionId: string;
     workerId: string;
@@ -12768,12 +12766,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const remoteWorkerHost: ReturnType<typeof createOrcaRemoteWorkerHost> = createOrcaRemoteWorkerHost({
     supportsModelCatalogSnapshot: true,
     ownedWorktree: raw => ownedWorkerReceiver(raw),
-    assertLegacyMutationAllowed: sessionId => {
-      const account = captureDesktopOwnedWorkerAccount();
-      if (createOwnedWorkerLedger(account.file, account.check).read().target[sessionId]) {
-        throwIpcError('UNSUPPORTED_CAPABILITY', 'Use the Worker worktree operation for this task');
-      }
-    },
+    assertLegacyMutationAllowed: assertLegacyOwnedWorkerMutationAllowed,
     readModels: async (request) => {
       const owner = getCurrentDbClientSnapshot();
       const shareId = parseProviderShareAgentDeviceId(request.agentDeviceId);
@@ -13018,6 +13011,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return { sessionId: request.sessionId, ...opened };
     },
     stop: (id, check) => remoteWorkerHost.stopOwnedRuntime(id, check),
+    runtimeIdentity: id => maker.getSession(id) ?? undefined,
     isRuntimeAlive: id => !!maker.getSession(id) || hasPendingRemoteStart(id),
     publishArchive: id => broadcastSessionPatched(id, { status: 'archived' }),
   });
@@ -20218,7 +20212,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const markTeamEnded: typeof markStoredTeamEnded = async (id, status, check) => {
     await orcaRemoteWorkers.endTeamWithOwnedWorkers(id, guard => markStoredTeamEnded(id, status, guard), check);
     orcaWorkerPermissionConfirmBridge.cleanupForTeam(id);
-    if (status !== 'completed') void orcaRemoteWorkers.archiveEndedOwnedWorkers(id).catch(err => {
+    if (status !== 'completed') void orcaRemoteWorkers.archiveEndedOwnedWorkers({ teamId: id }).catch(err => {
       log.warn('Remote Worker worktree cleanup remains pending', { teamId: id, code: /^\[([A-Z_]+)\]/.exec(err instanceof Error ? err.message : '')?.[1] });
     });
   };
@@ -20232,9 +20226,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     cleanupPendingInteractionsForSession, forgetKnownOrcaWorkerSession,
     markTeamEnded, markWorkersStatusByTeam, archiveWorkersByTeam,
     releaseEnded: ids => orcaRemoteWorkers.releaseEnded(ids),
-    archiveEndedOwnedWorkers: id => orcaRemoteWorkers.archiveEndedOwnedWorkers(id).catch(err => {
-      log.warn('Remote Worker worktree cleanup remains pending', { teamId: id, code: /^\[([A-Z_]+)\]/.exec(err instanceof Error ? err.message : '')?.[1] });
-    }),
+    archiveEndedOwnedWorkers: (teamId, leadSessionId, check) =>
+      orcaRemoteWorkers.archiveEndedOwnedWorkers({ teamId, leadSessionId }, check),
     clearLeadOrcaRoleState, log,
   });
 
@@ -20359,7 +20352,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     getOwnerToken: getCurrentDbClientSnapshot,
     ownedWorktrees: {
       ledger: () => {
-        const owner = captureDesktopOwnedWorkerAccount();
+        const owner = captureDesktopOwnedWorkerAccount(false);
         return createOwnedWorkerLedger(owner.file, owner.check);
       },
       captureWrite: () => {
@@ -23156,12 +23149,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         };
       }
     },
-    endTeam: async ({ leadSessionId }) => {
+    endTeam: async ({ leadSessionId, retryOnly }) => {
       try {
         const { assertCurrent } = await captureOrcaTaskAuthority();
-        await disableOrcaInternal(leadSessionId, assertCurrent);
+        if (retryOnly || !(await getActiveTeamByLead(leadSessionId))) {
+          const cleanup = await orcaRemoteWorkers.archiveEndedOwnedWorkers({ leadSessionId }, assertCurrent);
+          if (!cleanup.attempted && retryOnly) return { ok: false, errorCode: 'NOT_ENABLED', message: '当前任务没有待归档的 Worker。' };
+          if (cleanup.attempted) return { ok: true, pendingWorkerArchives: cleanup.pendingWorkerArchives };
+        }
+        const result = await disableOrcaInternal(leadSessionId, assertCurrent);
         broadcastToAllWindows(MAKER_PUSH.ORCA_WORKER_CHANGED, { leadSessionId });
-        return { ok: true };
+        return result;
       } catch (err) {
         return {
           ok: false,
@@ -26711,10 +26709,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           : queued;
         let duplicate = false;
         const enqueueInput = (input: AgentInputQueuedMessage) => {
-          if (deviceLinkInvoke && parsed.origin?.kind === 'orca') {
-            const owner = captureDesktopOwnedWorkerAccount();
+          if (deviceLinkInvoke && parsed.origin?.kind === 'orca' &&
+              parseOrcaRemoteLead(inputSessionRow?.orcaRemoteLead)?.ownedWorktree === 1) {
+            const owner = captureDesktopOwnedWorkerAccount(false);
             const entry = createOwnedWorkerLedger(owner.file, owner.check).read().target[sid];
-            if (entry && (entry.phase !== 'ready' || entry.controllerId !== pluginLink?.controllerDeviceId))
+            if (!entry || entry.phase !== 'ready' || entry.controllerId !== pluginLink?.controllerDeviceId)
               throwIpcError('PRECONDITION_FAILED', 'Worker worktree no longer accepts Lead input');
           }
           assertCurrentInputGeneration();

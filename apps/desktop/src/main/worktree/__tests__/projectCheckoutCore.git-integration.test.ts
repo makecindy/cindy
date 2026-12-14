@@ -12,10 +12,12 @@ import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import type { CreateSessionOptions } from '@cindy/maker-core';
 import { commitVolatileAppSession } from '../../appSessionState';
 import { markSharedGuestSteer } from '../../maker-host/sharedGuestTurnRegistry';
-import { createOwnedWorkerReceiverHandler } from '../../maker-ipc/orcaRemoteWorkerWorktreeReceiverCore';
+import { assertLegacyOwnedWorkerMutationAllowed, captureDesktopOwnedWorkerAccount, createOwnedWorkerReceiverHandler } from '../../maker-ipc/orcaRemoteWorkerWorktreeReceiverCore';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current';
+import { createOwnedWorkerLedger, ownedWorkerRecoveryKey } from '../../maker-ipc/orcaRemoteWorkerWorktreeCore';
 import { createDbClientForHandle } from '../../localDb/client/createDbClientForHandle';
 import * as schema from '../../localDb/schema';
+import { sendToSessionLocks, withSendToSessionLock } from '../../maker-ipc/sendToSessionLock';
 import { sessionCreateToRow } from '../../localDb/mapper';
 import { createScopedDesktopRecycler } from '../managedRecycle';
 import { restoreRecordedWorktreeWith } from '../restoreRecoveryCore';
@@ -525,7 +527,8 @@ it('preserves a registered checkout and moved branch when recovery runs after th
 }, 30_000);
 
 async function withOwnedWorkerReceiver<T>(
-  run: (receiver: ReturnType<typeof createOwnedWorkerReceiverHandler>, db: Database.Database, isRunning: () => boolean) => Promise<T>,
+  run: (receiver: ReturnType<typeof createOwnedWorkerReceiverHandler>, db: Database.Database, isRunning: () => boolean,
+    setRuntime: (id: string, running: boolean) => void) => Promise<T>,
 ): Promise<T> {
   const sqlite = new Database(':memory:');
   const columns = Object.values(getTableColumns(schema.sessions)).map(({ name }) =>
@@ -537,7 +540,7 @@ async function withOwnedWorkerReceiver<T>(
 
   try {
     const controllerId = 'lead-desktop';
-    const running = new Set<string>();
+    const running = new Map<string, object>();
     const receiver = createOwnedWorkerReceiverHandler({
       caller: () => ({ controllerDeviceId: controllerId, assertAccess: guard, assertProject: async () => {} }),
       admitWrite: () => guard,
@@ -552,14 +555,18 @@ async function withOwnedWorkerReceiver<T>(
             leadSessionId: 'lead', leadTitle: request.title, workerLabel: 'developer' },
         }, Date.now());
         insert({ ...row, model: 'test-model' });
-        running.add(request.sessionId);
+        running.set(request.sessionId, {});
         return { sessionId: request.sessionId, workingDir: checkout.path, agentKind: 'codex', model: 'test-model' };
       },
       async stop(id, check) { check(); running.delete(id); },
+      runtimeIdentity: id => running.get(id),
       isRuntimeAlive: id => running.has(id),
       publishArchive: () => {},
     });
-    return await run(receiver, sqlite, () => running.size > 0);
+    return await run(receiver, sqlite, () => running.size > 0, (id, alive) => {
+      if (alive) running.set(id, {});
+      else running.delete(id);
+    });
   } finally {
     clearCurrentDbClient(client);
     sqlite.close();
@@ -604,6 +611,92 @@ it('gives remote Workers the normal checkout hook, and keeps failed checkouts ou
     expect(getForRead(sessionId)).toBeFalsy();
     expect(git(source.repo, 'worktree', 'list', '--porcelain')).toBe(worktrees);
     expect(git(source.repo, 'branch', '--list')).toBe(branches);
+  });
+}, 30_000);
+
+it('rechecks the project identity after waiting for the Worker lock', async () => {
+  const original = await reserve();
+  const replacement = await reserve();
+  await withOwnedWorkerReceiver(async (receiver, sqlite) => {
+    const identity = { sessionId: 'swapped-project', workerId: 'worker', teamId: 'team', leadSessionId: 'lead' };
+    let unlock!: () => void;
+    let locked!: () => void;
+    const acquired = new Promise<void>(resolve => { locked = resolve; });
+    const held = withSendToSessionLock(identity.sessionId, async () => {
+      locked();
+      await new Promise<void>(resolve => { unlock = resolve; });
+    });
+    await acquired;
+    const firstLock = sendToSessionLocks.get(identity.sessionId);
+    const opening = receiver({ ...identity, action: 'open', agentKind: 'codex', permissionMode: 'auto', workingDir: original.repo,
+      title: 'Worker', lead: { leadSessionId: 'lead', leadTitle: 'Lead', workerLabel: 'developer' } });
+    const backup = original.repo + '-original';
+    try {
+      await vi.waitFor(() => expect(sendToSessionLocks.get(identity.sessionId)).not.toBe(firstLock));
+      await fs.rename(original.repo, backup);
+      await fs.rename(replacement.repo, original.repo);
+      unlock();
+      await expect(opening).rejects.toThrow('Worker project changed');
+      expect(sqlite.prepare('SELECT COUNT(*) FROM sessions').pluck().get()).toBe(0);
+      expect(getForRead(identity.sessionId)).toBeFalsy();
+    } finally {
+      unlock();
+      await held;
+      await opening.catch(() => undefined);
+    }
+  });
+}, 30_000);
+
+it('does not replay a READY receipt for a missing checkout or a lost runtime', async () => {
+  const source = await reserve();
+  await withOwnedWorkerReceiver(async (receiver, sqlite, isRunning, setRuntime) => {
+    const identity = { sessionId: 'replay-owned', workerId: 'worker', teamId: 'team', leadSessionId: 'lead' };
+    const open = { ...identity, action: 'open', agentKind: 'codex', permissionMode: 'auto', workingDir: source.repo,
+      title: 'Worker', lead: { leadSessionId: 'lead', leadTitle: 'Lead', workerLabel: 'developer' } };
+    const reply = await receiver(open);
+    if (reply.state !== 'ready') throw new Error('Expected Worker worktree');
+    const status = { ...identity, action: 'status' };
+    const moved = reply.worker.workingDir + '-offline';
+    await fs.rename(reply.worker.workingDir, moved);
+    try {
+      await expect(receiver(status)).resolves.toMatchObject({ state: 'pending' });
+      await expect(receiver(open)).resolves.toMatchObject({ state: 'pending' });
+      await fs.cp(moved, reply.worker.workingDir, { recursive: true });
+      await expect(receiver(open)).resolves.toMatchObject({ state: 'pending' });
+    } finally {
+      await fs.rm(reply.worker.workingDir, { recursive: true, force: true });
+      await fs.rename(moved, reply.worker.workingDir);
+    }
+    setRuntime(identity.sessionId, false);
+    await expect(receiver(status)).resolves.toMatchObject({ state: 'pending' });
+    await expect(receiver(open)).resolves.toMatchObject({ state: 'pending' });
+    expect(isRunning()).toBe(false);
+    setRuntime(identity.sessionId, true);
+    await expect(receiver(open)).resolves.toMatchObject({ state: 'pending' });
+    expect(sqlite.prepare('SELECT COUNT(*) FROM sessions').pluck().get()).toBe(1);
+  });
+}, 30_000);
+
+it('protects a prepared Worker checkout when its ledger cannot be read', async () => {
+  const source = await reserve();
+  await withOwnedWorkerReceiver(async () => {
+    const identity = { sessionId: 'prepared-owned', workerId: 'worker', teamId: 'team', leadSessionId: 'lead' };
+    const account = captureDesktopOwnedWorkerAccount();
+    const ledger = createOwnedWorkerLedger(account.file, account.check);
+    ledger.update(draft => { draft.target[identity.sessionId] = { ...identity, controllerId: 'lead-desktop', phase: 'opening' }; }, guard);
+    const created = await createWorktree({
+      sessionId: identity.sessionId, baseRepo: source.repo, sourceBranch: source.head, name: '',
+      recoveryKey: ownedWorkerRecoveryKey('lead-desktop', identity),
+    }, { ...source.options, deferDbSync: true });
+    expect(created.ok).toBe(true);
+    const original = await fs.readFile(account.file, 'utf8');
+    try {
+      await fs.writeFile(account.file, '{');
+      expect(() => assertLegacyOwnedWorkerMutationAllowed(identity.sessionId)).toThrow('Use the Worker worktree operation');
+      expect(() => assertLegacyOwnedWorkerMutationAllowed('ordinary-remote-new')).not.toThrow();
+    } finally {
+      await fs.writeFile(account.file, original);
+    }
   });
 }, 30_000);
 

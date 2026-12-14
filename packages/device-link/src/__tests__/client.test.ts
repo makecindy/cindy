@@ -1,3 +1,4 @@
+import { ORCA_REMOTE_WORKER_WORKTREE_CHANNEL } from '../orcaRemoteWorker.js';
 import { diagnosticOperation } from '../stallDiagnostics.js';
 import { createHash } from 'node:crypto';
 import { PROVIDER_SHARE_DIRECT_SIGNAL_CAPABILITY } from '@cindy/device-link-protocol';
@@ -576,7 +577,8 @@ describe('outbound invoke admission', () => {
     }
   });
 
-  it('rechecks a queued write before dispatch and releases its slot when the caller cancels', async () => {
+  it.each(['maker:input:update-text', ORCA_REMOTE_WORKER_WORKTREE_CHANNEL])(
+    'rechecks a queued %s write before dispatch and releases its slot when the caller cancels', async channel => {
     vi.useFakeTimers();
     const metrics = vi.fn();
     const h = makeHarness({ timing: { pingIntervalMs: 60_000, requestTimeoutMs: 30_000 },
@@ -590,7 +592,11 @@ describe('outbound invoke admission', () => {
       let current = true;
       const cancelled = new Error('owner changed while queued');
       const preSend = vi.fn(() => { if (!current) throw cancelled; });
-      const stale = h.client.invoke('a', { channel: 'maker:input:update-text', args: ['stale'] }, undefined, { preSend }).catch(e => e);
+      const request = { action: 'open', sessionId: 'original', teamId: 'team', workerId: 'worker', leadSessionId: 'lead',
+        agentKind: 'codex', workingDir: '/project', title: 'Worker', permissionMode: 'auto',
+        lead: { leadSessionId: 'lead', leadTitle: 'Lead', workerLabel: 'dev' } };
+      const stalePayload = { channel, args: [channel === ORCA_REMOTE_WORKER_WORKTREE_CHANNEL ? request : 'stale'] };
+      const stale = h.client.invoke('a', stalePayload, undefined, { preSend }).catch(e => e);
       calls.push(stale);
       calls.push(h.client.invoke('a', { channel: 'maker:input:update-text', args: ['fresh'] }).catch(e => e));
       const sent = () => h.current().sent.filter(e => e.kind === 'invoke');
@@ -604,7 +610,7 @@ describe('outbound invoke admission', () => {
       expect(preSend).toHaveBeenCalledTimes(1);
       expect(sent()).toHaveLength(13);
       expect(sent().at(-1)?.payload).toMatchObject({ channel: 'maker:input:update-text', args: ['fresh'] });
-      expect(sent().some(e => (e.payload as { args: unknown[] }).args[0] === 'stale')).toBe(false);
+      expect(sent().map(e => e.payload)).not.toContainEqual(stalePayload);
       expect(metrics.mock.calls.filter(([event]) => event.phase === 'sent')).toHaveLength(13);
     } finally {
       h.client.stop(); await Promise.all(calls); vi.useRealTimers();

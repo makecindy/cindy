@@ -138,6 +138,13 @@ describe('model Orca cleanup authority', () => {
     return evaluate(createOrcaTeamEnd, rememberOrcaSessionRole, ...Object.values(bindings));
   }
 
+  const ordinaryRemotePorts = {
+    endTeamWithOwnedWorkers: async (_team: string, end: (check?: () => void) => Promise<void>, check?: () => void) => end(check),
+    archiveEndedOwnedWorkers: async () => ({ attempted: false, pendingWorkerArchives: [] }),
+    retryOwnedArchive: async () => undefined,
+    releaseEnded: async () => undefined,
+  };
+
   it('leaves the team retryable when strict close fails after draining a Worker delivery', async () => {
     const events: string[] = [];
     let releaseDelivery!: () => void;
@@ -164,7 +171,7 @@ describe('model Orca cleanup authority', () => {
       reconcileInactiveTeamWorkersForLead: vi.fn(), recycleSessionWorktreeForStatusChange: vi.fn(),
       markStoredTeamEnded: async () => { events.push('team ended'); },
       orcaWorkerPermissionConfirmBridge: { cleanupForTeam: vi.fn() },
-      markWorkersStatusByTeam: vi.fn(), orcaRemoteWorkers: { releaseEnded: vi.fn() },
+      markWorkersStatusByTeam: vi.fn(), orcaRemoteWorkers: ordinaryRemotePorts,
       setSessionOrcaRole: vi.fn(), knownNonOrcaSessionIds: new Set(),
       log: { warn: vi.fn(), info: vi.fn() },
     }, `${disable}\nreturn disableOrcaInternal;`);
@@ -264,7 +271,7 @@ describe('model Orca cleanup authority', () => {
       };
       const api = compile({
         captureOrcaTaskAuthority: async () => { await assertCurrent(); return { assertCurrent }; },
-        orcaTeamService: service, listWorkersByLead: deps.listWorkersByLead, findFocusTargetWorker,
+        orcaTeamService: service, orcaRemoteWorkers: ordinaryRemotePorts, listWorkersByLead: deps.listWorkersByLead, findFocusTargetWorker,
         setWorkerFocus: focus, resumeOrcaWorkerSessionIfMissing: resume,
         orcaWorkerResumeScheduler, log: { warn: vi.fn() },
         broadcastToAllWindows: vi.fn(), MAKER_PUSH: { ORCA_WORKER_CHANGED: 'changed' },
@@ -298,7 +305,7 @@ describe('model Orca cleanup authority', () => {
         orcaWorkerPermissionConfirmBridge: { cleanupForTeam: vi.fn() },
         orcaWorkerResumeScheduler: { cancel: vi.fn() },
         broadcastToAllWindows: vi.fn(), MAKER_PUSH: { ORCA_WORKER_CHANGED: 'changed' }, log: { info: vi.fn(), warn: vi.fn() },
-        orcaRemoteWorkers: { releaseEnded: vi.fn(async () => undefined) },
+        orcaRemoteWorkers: ordinaryRemotePorts,
       };
       const api = compile(bindings, `${disable}\nreturn { api: {${callbacks}}, disableOrcaInternal };`);
       const result = phase === 'user' ? await api.disableOrcaInternal('lead-1') : await api.api.endTeam({ leadSessionId: 'lead-1' });

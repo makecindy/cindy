@@ -327,9 +327,9 @@ export function createOrcaRemoteWorkerHost(deps: OrcaRemoteWorkerHostDeps) {
       const assertOwner = deps.captureOwner?.();
       return deps.withSessionLock(request.sessionId, async () => {
         assertOwner?.();
-        deps.assertLegacyMutationAllowed?.(request.sessionId);
         const existing = await deps.readSession(request.sessionId);
         assertOwner?.();
+        if (!existing) deps.assertLegacyMutationAllowed?.(request.sessionId);
         if (existing) {
           const lead = existing.orcaRemoteLead;
           if (lead?.ownedWorktree === 1) fail('UNSUPPORTED_CAPABILITY', 'Use the Worker worktree operation for this task');
@@ -393,10 +393,12 @@ export function createOrcaRemoteWorkerHost(deps: OrcaRemoteWorkerHostDeps) {
       const assertOwner = deps.captureOwner?.();
       return deps.withSessionLock(sessionId, async () => {
         assertOwner?.();
-        deps.assertLegacyMutationAllowed?.(sessionId);
         const existing = await deps.readSession(sessionId);
         assertOwner?.();
-        if (!existing) return { released: true };
+        if (!existing) {
+          deps.assertLegacyMutationAllowed?.(sessionId);
+          return { released: true };
+        }
         const lead = existing.orcaRemoteLead;
         if (lead?.ownedWorktree === 1) fail('UNSUPPORTED_CAPABILITY', 'Use the Worker worktree operation for this task');
         if (!lead || lead.leadDeviceId !== caller.controllerDeviceId) {
@@ -419,10 +421,12 @@ export function createOrcaRemoteWorkerHost(deps: OrcaRemoteWorkerHostDeps) {
     const target = raw && typeof raw === 'object' && 'target' in raw ? parseOrcaArchiveTarget(raw.target) : undefined;
     return deps.withSessionLock(sessionId, async () => {
       assertOwner?.();
-      if (!ownedCheck) deps.assertLegacyMutationAllowed?.(sessionId);
       const session = await deps.readSession(sessionId);
       assertOwner?.();
-      if (!session) return { runtimeClosed: true };
+      if (!session) {
+        if (!ownedCheck) deps.assertLegacyMutationAllowed?.(sessionId);
+        return { runtimeClosed: true };
+      }
       const lead = session.orcaRemoteLead;
       if (!ownedCheck && lead?.ownedWorktree === 1) fail('UNSUPPORTED_CAPABILITY', 'Use the Worker worktree operation for this task');
       if (!lead || lead.leadDeviceId !== caller.controllerDeviceId) {

@@ -458,7 +458,7 @@ export interface OrcaWorkerCreationDeps {
   broadcastSessionCreated(sessionId: string): void;
   broadcastOrcaWorkerChanged(leadSessionId: string): void;
   admitRemoteWorktreeCreation?(): () => void;
-  findPendingOwnedWorker?(input: { teamId: string; label: string }): Promise<{ workerId: string; attached: boolean } | undefined>;
+  findPendingOwnedWorker?(input: { teamId: string; label: string; required?: boolean }): Promise<{ workerId: string; attached: boolean } | undefined>;
   openRemoteWorker?(input: {
     deviceId: string;
     workerId: string;
@@ -496,7 +496,7 @@ export interface OrcaWorkerCreationDeps {
     worktree?: WorkerOwnedWorktree;
     assertLease?: () => void;
     companion?: OrcaRemoteWorkerCompanionSummary;
-  }): Promise<void>;
+  }): Promise<void | { recovered: true }>;
   discardRemoteWorker?(input: { proxySessionId: string; deviceId: string; remoteSessionId: string }): Promise<void>;
 }
 
@@ -1039,9 +1039,10 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
         if (!params.worktree) await discard();
         return { ok: false, errorCode: 'INTERNAL', message: `Worker creation reservation expired before persistence for ${workerId}` };
       }
+      let recovered = opened.recovered;
       try {
         await assertCurrent?.();
-        await deps.recordRemoteWorker({
+        const registration = await deps.recordRemoteWorker({
           workerId,
           teamId: params.teamId,
           leadSessionId: params.leadSessionId,
@@ -1055,6 +1056,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
           ...(opened.worktree ? { worktree: opened.worktree, assertLease: params.assertLease } : {}),
           ...(opened.companion ? { companion: opened.companion } : {}),
         });
+        if (registration?.recovered) recovered = true;
       } catch (err) {
         if (params.worktree) {
           return { ok: false, errorCode: 'DELIVERY_UNKNOWN',
@@ -1076,7 +1078,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
         workingDir: opened.workingDir,
         ...(lead.hiddenAt != null ? { hidden: true } : {}),
         executionDeviceId: deviceId,
-        ...(opened.worktree ? { worktree: opened.worktree, recovered: opened.recovered } : {}),
+        ...(opened.worktree ? { worktree: opened.worktree, recovered } : {}),
         softLimitExceeded,
         limit: limitSnapshot(settings.workerHardLimit, reservation.occupiedSlotsBefore + 1),
         resolved: {
@@ -1185,8 +1187,11 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
     if (!label.ok) return { ok: false, errorCode: 'INVALID_PARAMS', message: label.message };
     request = { ...request, role: role.value, label: label.value };
     await assertCurrent?.();
-    const admission = await checkWorkerCreationAdmission(request.leadSessionId, label.value, assertCurrent);
+    const admission = request.executionDeviceId !== undefined && request.worktree !== undefined
+      ? { ok: true as const, settings: await deps.readCollaborationSettings() }
+      : await checkWorkerCreationAdmission(request.leadSessionId, label.value, assertCurrent);
     if (!admission.ok) return admission;
+    await assertCurrent?.();
     const lead = await deps.getLeadSessionRow(request.leadSessionId);
     if (!lead) return { ok: false, errorCode: 'NOT_FOUND', message: 'Lead session not found' };
     const selection = await resolveWorkerCreationDefaults(request, lead, deps, admission.settings.remoteWorkerModel);
@@ -1225,7 +1230,9 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
     }
     let pending: Awaited<ReturnType<NonNullable<OrcaWorkerCreationDeps['findPendingOwnedWorker']>>>;
     try {
-      pending = remoteWorktree ? await deps.findPendingOwnedWorker!({ teamId: workingParams.teamId, label: labelValue }) : undefined;
+      pending = workingParams.executionDeviceId !== undefined
+        ? await deps.findPendingOwnedWorker?.({ teamId: workingParams.teamId, label: labelValue, required: remoteWorktree })
+        : undefined;
       await assertCurrent?.();
     } catch (error) {
       return { ok: false, errorCode: 'DELIVERY_UNKNOWN', message: error instanceof Error ? error.message : String(error) };
