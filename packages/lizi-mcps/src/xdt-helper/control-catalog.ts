@@ -30,6 +30,7 @@ const helper = (key: string, domain: string, title: string, summary: string, too
   ({ key, domain, title, summary, tools, aliases, notes, server: 'cindy_helper' });
 const nativeSearchPhrases: Record<string, readonly string[] | undefined> = {
   'native.send_to_session': [
+    '创建普通任务', '新建普通任务', '创建任务', '新建任务', 'create a task', 'create task',
     '给共享任务发消息', '向共享任务发送消息', '发给别人共享的任务', 'message a shared task', 'send to shared task',
     '发消息给另一个任务会话', '发消息给另一个任务', '发消息给另一个会话',
     '给另一个任务发消息', '给已有任务发消息', '向另一个任务发送消息', '向另一个会话发送消息',
@@ -49,6 +50,7 @@ const nativeSearchPhrases: Record<string, readonly string[] | undefined> = {
   ],
 };
 export const CONTROL_CATALOG: readonly Control[] = [
+  helper('models.available', 'models', '可用模型和常用情况', '按型号或来源查合并路由、混合组、直连、额度与重置时间。用 query 搜索，或传 overview=true 查看默认配置和近期用量。', ['list_available_models'], ['常用模型', '模型目录', '可用模型', '剩余额度', '重置时间', 'available models', 'model usage']),
   helper('models.provider-sharing', 'models', '供应商分享成员', '查询自己分享的成员、暂停恢复与成员模型范围；默认本机，可指定同账号已授权电脑。', ['list_provider_share_members', 'set_provider_share_member_status', 'get_provider_share_model_access', 'set_provider_share_model_access'], ['供应商分享成员', '供应商组', '分享', '成员', '暂停分享', 'provider', 'sharing']),
   helper('models.subscription-usage', 'models', '订阅用量', '只读查询执行电脑上各 Claude/Codex 账号的套餐、额度窗口与更新时间；插件需声明用量读取权限。', ['get_subscription_usage'], ['usage', 'quota', '用量', '额度', '配额', '订阅', '账号', 'Claude', 'Codex']),
   helper('models.session-quota', 'models', '任务额度', '只读查询任务实际执行来源的额度窗口和余额。支持已授权的同账号电脑与供应商分享。', ['get_session_quota'], ['session quota', '任务额度', '会话额度', '远程额度', '分享额度']),
@@ -167,6 +169,7 @@ export type ControlQuery = { key?: string; category?: string; toolQuery?: string
 interface ToolInfo { name: string; description: string; inputSchema?: unknown; }
 interface Deps {
   registry: XdtHelperToolRegistry;
+  taskOptions?: () => Promise<Record<string, unknown>>;
   allowedNames(): Promise<ReadonlySet<string>>;
   readRuntime?: RuntimeCapabilityReader;
   scopeKey(): string;
@@ -230,7 +233,8 @@ export function createControlReader(deps: Deps) {
       if (control.delegate) return { ok: true, control: { key: control.key, title: control.title, kind: 'delegate', summary: control.summary, availability: 'delegated', next: control.delegate } };
       const scoped = query.operation ? { ...control, tools: [query.operation] } : control;
       const found = await toolsFor(scoped, !!query.operation, allowed);
-      const operations = found.tools.map(tool => ({ name: tool.name, description: query.operation ? tool.description : tool.description.slice(0, 180),
+      const options = found.tools.some(tool => tool.name === 'send_to_session') ? await deps.taskOptions?.() : {};
+      const operations = found.tools.map(tool => ({ name: tool.name, ...(tool.name === 'send_to_session' ? options : {}), description: query.operation ? tool.description : tool.description.slice(0, 180),
         call: { server: control.server, tool: 'call_tool', args: { name: tool.name, ...(control.section ? { args: { section: control.section } } : {}) } },
         ...(query.operation ? { inputSchema: tool.inputSchema, schemaComplete: !!tool.inputSchema }
           : { describe: { server: 'cindy_helper', tool: 'call_tool', args: { name: 'get_capabilities', args: { scope: 'control', key: control.key, operation: tool.name } } } }),
@@ -274,6 +278,7 @@ export function createControlReader(deps: Deps) {
     }
     const page = matching.slice(offset, offset + 5);
     const items = await Promise.all(page.map(async item => ({ key: item.key, title: item.title, summary: item.summary,
+      ...(item.key === 'native.send_to_session' ? await deps.taskOptions?.() : {}),
       availability: item.delegate ? 'delegated' : (await toolsFor(item, false, allowed)).reason,
       next: next(item.key),
     })));

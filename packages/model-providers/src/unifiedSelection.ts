@@ -4,6 +4,7 @@ import {
   effectiveSourceIdForModel,
   getModel,
   modelSupportsFastMode,
+  providerForSelectionPass,
   providerOffersModel,
   providersForAgent,
   type ProviderView,
@@ -239,13 +240,13 @@ export function recommendedAgentForModel(
   return pickRecommendedAgent(provider, modelId, candidates);
 }
 
-export interface UnifiedAgentCapability extends Pick<CatalogModel, 'displayPricing' | 'currency' | 'costDiscount' | 'thinkingToggle' | 'contextWindowOverride'> {
+export interface UnifiedAgentCapability extends Pick<CatalogModel, 'displayPricing' | 'currency' | 'costDiscount' | 'thinkingToggle' | 'contextWindowOverride' | 'effortsUnknown'> {
   agent: AgentKind;
   wireModelId: string;
   discoveredSource?: import("./modelSource.js").DiscoveredModelSource;
   efforts: readonly Effort[];
   defaultEffort: Effort | null;
-  defaultEffortSource: 'catalog' | 'fallback-medium' | 'none';
+  defaultEffortSource: 'catalog' | 'fallback-high' | 'fallback-medium' | 'none';
   supportsFastMode: boolean;
   supportsUltrafastMode?: boolean;
   contextWindow: number;
@@ -262,6 +263,9 @@ function resolveDefaultEffort(model: CatalogModel): {
   const declared = model.defaultEffort;
   if (declared !== null && declared !== undefined && model.efforts.includes(declared)) {
     return { defaultEffort: declared, defaultEffortSource: 'catalog' };
+  }
+  if (model.efforts.includes('high')) {
+    return { defaultEffort: 'high', defaultEffortSource: 'fallback-high' };
   }
   if (model.efforts.includes('medium')) {
     return { defaultEffort: 'medium', defaultEffortSource: 'fallback-medium' };
@@ -294,6 +298,7 @@ function capabilityOf(
     nativeApi: comparison.reference,
     outboundApi: protocol?.outbound ?? null,
     efforts: orderEffortsForDisplay(model.efforts),
+    ...(model.effortsUnknown !== undefined ? { effortsUnknown: model.effortsUnknown } : {}),
     ...resolveDefaultEffort(model),
     supportsFastMode: modelSupportsFastMode(provider, model.id, agent),
     supportsUltrafastMode: agent === 'codex' && model.supportsUltrafastMode === true,
@@ -467,11 +472,12 @@ export function unifiedModelEntries(opts: UnifiedModelEntriesOptions): UnifiedMo
     }
   }
 
+  const indexedProviders = providers.map(providerForSelectionPass);
   const out: UnifiedModelEntry[] = [];
   for (const key of order) {
     const draft = drafts.get(key);
     if (!draft) continue;
-    const provider = providers.find((entry) => entry.id === draft.providerId);
+    const provider = indexedProviders.find((entry) => entry.id === draft.providerId);
     if (!provider) continue;
     const candidates: AgentKind[] = [];
     const capabilities: Partial<Record<AgentKind, UnifiedAgentCapability>> = {};
@@ -484,7 +490,7 @@ export function unifiedModelEntries(opts: UnifiedModelEntriesOptions): UnifiedMo
         includePaymentRequired &&
         findCatalogModel(provider, wireId, agent)?.availability === 'requires_payment';
       if (!keptAgent && !paymentRequired) {
-        const sourceId = resolveSourceId(providers, draft.providerId, wireId, agent, scope);
+        const sourceId = resolveSourceId(indexedProviders, draft.providerId, wireId, agent, scope);
         if (sourceId !== draft.providerId) continue;
       }
       const capability = capabilityOf(provider, wireId, agent);

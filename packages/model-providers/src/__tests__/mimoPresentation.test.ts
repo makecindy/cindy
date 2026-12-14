@@ -1,7 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { BUNDLED_CATALOG, presetDisplayName } from "../catalog.js";
 import { buildUserProvider } from "../user-provider.js";
-import { isMimoTokenPlanPreset } from "../mimoPresentation.js";
+import { isMimoTokenPlanPreset, isMimoTokenPlanUrl } from "../mimoPresentation.js";
 import type { CustomProviderConfig } from "../types.js";
 
 const config = (baseUrl: string): CustomProviderConfig => ({
@@ -95,5 +95,23 @@ describe("MiMo subscription presentation", () => {
     expect(
       presetDisplayName({ id: "xiaomi-mimo-api-cn", name: "old" }, "en"),
     ).toBe("Xiaomi MiMo API");
+  });
+
+  it("handles uppercase MiMo hostnames and skips URL parsing for unrelated hosts", () => {
+    expect(isMimoTokenPlanUrl("HTTPS://TOKEN-PLAN-CN.XIAOMIMIMO.COM/v1")).toBe(true);
+    const OriginalURL = globalThis.URL;
+    const spy = vi.fn();
+    globalThis.URL = new Proxy(OriginalURL, {
+      construct(target, args, newTarget) {
+        spy(...args);
+        return Reflect.construct(target, args, newTarget);
+      },
+    });
+    try {
+      expect(isMimoTokenPlanUrl("https://api.openai.com/v1")).toBe(false);
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      globalThis.URL = OriginalURL;
+    }
   });
 });

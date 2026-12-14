@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { readSqliteMemoryLimits } from './memoryLimits.js';
 import type Database from 'better-sqlite3';
 import { isSqliteCorruption } from '../client/sqliteCorruption.js';
 import { installDeletedTaskVectorCleanup } from '../deletedTaskVectors.js';
@@ -169,7 +170,7 @@ export function createWorkerDatabase(
     events.postLog({
       level: 'info',
       scope: 'db-worker',
-      payload: { event: 'dbWorker.init.ok', runtimeMode: 'file', userId: opts.userId, dbPath },
+      payload: { event: 'dbWorker.init.ok', runtimeMode: 'file', userId: opts.userId, dbPath, ...readSqliteMemoryLimits(db) },
     });
     return db;
   } catch (err) {
@@ -185,7 +186,8 @@ export function applyPragmas(db: Database.Database): void {
   db.pragma('journal_mode = WAL');
   db.pragma('foreign_keys = ON');
   db.pragma('synchronous = NORMAL');
-  db.pragma('temp_store = MEMORY');
+  db.pragma('temp_store = FILE');
+  db.pragma('journal_size_limit = 67108864');
   db.pragma('mmap_size = 268435456');
   db.pragma('cache_size = -65536');
   db.pragma('busy_timeout = 5000');

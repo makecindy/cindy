@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { createElement, type ReactElement } from 'react';
+import userEvent from '@testing-library/user-event';
 import type { WebviewTag } from 'electron';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -62,6 +63,9 @@ vi.mock('@/components/ui/dropdown-menu', () => {
         }),
         children,
       ),
+    DropdownMenuSub: () => null,
+    DropdownMenuSubTrigger: () => null,
+    DropdownMenuSubContent: () => null,
     DropdownMenuTrigger: ({ children }: { children: React.ReactNode }) =>
       react.createElement(react.Fragment, null, children),
     DropdownMenuContent: ({ children }: { children: React.ReactNode }) =>
@@ -168,6 +172,14 @@ function renderBrowserTab(
   });
 }
 
+const bookmarkStorageKey = 'xdt:browserBookmarks:v1:none';
+
+function seedStartPageBookmark() {
+  const url = 'https://example.com/';
+  localStorage.setItem(bookmarkStorageKey, JSON.stringify([{ url, title: 'Example', favicon: null }]));
+  return url;
+}
+
 describe('BrowserTabBody navigation', () => {
   beforeEach(() => {
     _resetNativePopupTabsForTests();
@@ -189,6 +201,7 @@ describe('BrowserTabBody navigation', () => {
 
   afterEach(() => {
     cleanup();
+    localStorage.removeItem(bookmarkStorageKey);
     _resetNativePopupTabsForTests();
     poolMocks.currentWrapper = null;
     document.getElementById('browser-webview-pool')?.remove();
@@ -204,6 +217,7 @@ describe('BrowserTabBody navigation', () => {
 
     render(renderBrowserTab('about:blank'));
 
+    expect(screen.queryByText('rightSidebar.browser.bookmarks.empty')).toBeNull();
     expect(nativePopupHook).toHaveBeenLastCalledWith(
       'surface-oauth',
       'session-a',
@@ -674,6 +688,96 @@ describe('BrowserTabBody navigation', () => {
     expect(patchState).toHaveBeenCalledWith({ url: 'https://www.google.com/' });
   });
 
+  it.each(['{Enter}', ' ', 'outside focus'])(
+    'keeps focus usable when opening a start-page bookmark with %s',
+    async (activation) => {
+      const user = userEvent.setup();
+      const url = seedStartPageBookmark();
+      const patchState = vi.fn();
+      browserState = makeBrowserState({ url: 'about:blank' });
+      const outside = document.createElement('button');
+      document.body.append(outside);
+      try {
+        const view = render(renderBrowserTab('about:blank', patchState));
+        const tile = screen.getByRole('button', { name: 'Example' });
+        if (activation === 'outside focus') {
+          act(() => outside.focus());
+          fireEvent.click(tile);
+        } else {
+          act(() => tile.focus());
+          await user.keyboard(activation);
+        }
+        expect(browserNavigate).toHaveBeenCalledWith(url);
+
+        view.rerender(renderBrowserTab(url, patchState));
+        expect(screen.queryByRole('button', { name: 'Example' })).toBeNull();
+        if (activation === 'outside focus') {
+          expect(document.activeElement).toBe(outside);
+        } else {
+          const address = screen.getByRole('button', { name: url });
+          expect(document.activeElement).toBe(address);
+          fireEvent.keyDown(address, { key: 'F5', code: 'F5' });
+          expect(browserState.reload).toHaveBeenCalledOnce();
+        }
+      } finally {
+        outside.remove();
+      }
+    },
+  );
+
+  it.each(['open', 'edit'] as const)(
+    'does not navigate to an address draft when you %s a start-page bookmark',
+    async (action) => {
+      const user = userEvent.setup();
+      const url = seedStartPageBookmark();
+      browserState = makeBrowserState({ url: 'about:blank' });
+      const patchState = vi.fn(({ url: nextUrl }: { url: string }) => {
+        view.rerender(renderBrowserTab(nextUrl, patchState));
+      });
+      const view = render(renderBrowserTab('about:blank', patchState));
+      await user.click(screen.getByRole('button', { name: 'rightSidebar.browser.newTab' }));
+      const address = screen.getByRole('textbox');
+      await waitFor(() => expect(document.activeElement).toBe(address));
+      await user.clear(address);
+      await user.type(address, 'draft.example');
+      const tile = screen.getByRole('button', { name: 'Example' });
+      if (action === 'open') {
+        await user.click(tile);
+        expect(browserNavigate.mock.calls).toEqual([[url]]);
+        expect(document.activeElement).toBe(screen.getByRole('button', { name: url }));
+      } else {
+        await act(async () => { fireEvent.contextMenu(tile); });
+        const editor = await screen.findByRole('dialog');
+        await waitFor(() => expect(editor.contains(document.activeElement)).toBe(true));
+        expect(browserNavigate).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it('keeps the focused bookmark mounted while reloading a blank tab', () => {
+    seedStartPageBookmark();
+    const reload = vi.fn();
+    browserState = makeBrowserState({ url: 'about:blank', reload });
+    const view = render(renderBrowserTab('about:blank'));
+    const tile = screen.getByRole('button', { name: 'Example' });
+    act(() => tile.focus());
+
+    fireEvent.keyDown(tile, { key: 'F5', code: 'F5' });
+    expect(reload).toHaveBeenCalledOnce();
+    browserState = { ...browserState, isLoading: true };
+    view.rerender(renderBrowserTab('about:blank'));
+
+    expect(screen.getByRole('button', { name: 'Example' })).toBe(tile);
+    expect(document.activeElement).toBe(tile);
+    expect(screen.getByRole('button', { name: 'rightSidebar.browser.stop' })).toBeTruthy();
+
+    browserState = { ...browserState, isLoading: false };
+    view.rerender(renderBrowserTab('about:blank'));
+    expect(document.activeElement).toBe(tile);
+    fireEvent.keyDown(tile, { key: 'F5', code: 'F5' });
+    expect(reload).toHaveBeenCalledTimes(2);
+  });
+
   it('does not patch about:blank back over a user-entered navigation before loading flips true', () => {
     browserState = makeBrowserState({
       url: 'about:blank',
@@ -682,6 +786,7 @@ describe('BrowserTabBody navigation', () => {
     const patchState = vi.fn();
     const view = render(renderBrowserTab('about:blank', patchState));
 
+    expect(screen.getByText('rightSidebar.browser.bookmarks.empty')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.browser.newTab' }));
     const input = screen.getByRole('textbox');
     fireEvent.change(input, { target: { value: 'baidu.com' } });

@@ -84,9 +84,9 @@ export function DirectoryContents({
     [entries],
   );
   const sorted = useMemo(() => {
-    const query = filter.trim().toLocaleLowerCase();
+    const query = filter.trim().toLocaleLowerCase().normalize('NFC');
     return query
-      ? ordered.filter((entry) => entry.name.toLocaleLowerCase().includes(query))
+      ? ordered.filter((entry) => entry.name.toLocaleLowerCase().normalize('NFC').includes(query))
       : ordered;
   }, [ordered, filter]);
   const columns = grid ? Math.max(1, Math.floor(width / 148)) : 1;

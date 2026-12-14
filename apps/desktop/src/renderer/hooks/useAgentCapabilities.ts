@@ -1,5 +1,13 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import { invokeModelCatalog, isModelCatalogTargetDisconnected, MODEL_CATALOG_TARGET_OFFLINE } from '@/lib/invokeModelCatalog';
+import {
+  canProbeModelCatalogTransport,
+  invokeModelCatalog,
+  isModelCatalogTargetDisconnected,
+  MODEL_CATALOG_TARGET_OFFLINE,
+  modelCatalogTransportErrorMessage,
+  probeModelCatalogTransportReady,
+  type ModelCatalogLinkShape,
+} from '@/lib/invokeModelCatalog';
 import { parseModelCatalogKey } from '../../shared/controlledModelCatalog';
 
 import { MetadataSnapshotExpiry } from '@cindy/device-link';
@@ -236,9 +244,7 @@ interface MakerApiShape {
   listAvailableAgents: () => Promise<readonly AgentKind[]>;
 }
 
-interface DeviceLinkShape {
-  invoke: (deviceId: string, channel: string, args: unknown[]) => Promise<unknown>;
-}
+type DeviceLinkShape = ModelCatalogLinkShape;
 
 function getMakerApi(): MakerApiShape | null {
   const api = (
@@ -372,6 +378,25 @@ async function fetchCapabilities(
   if (deviceId) {
     const dl = getDeviceLink();
     if (!dl) throw new Error('device-link IPC not available');
+    if (canProbeModelCatalogTransport(dl, deviceId)) {
+      const startOwner = getDataOwnerGeneration();
+      const status = await probeModelCatalogTransportReady(dl, deviceId);
+      if (!isDataOwnerGenerationCurrent(startOwner)) {
+        return null;
+      }
+      const refreshedCache = expiry.valid(key) ? cache.get(key) : undefined;
+      if (refreshedCache) return refreshedCache;
+      const activeInflight = inflight.get(key);
+      if (activeInflight) return activeInflight;
+      if ((deviceGen.get(deviceId) ?? 0) !== startGen) {
+        return null;
+      }
+      if (status !== 'ready') {
+        const message = modelCatalogTransportErrorMessage(status);
+        notifyRemoteCapabilities(deviceId, agentKind, { status: 'error', error: message });
+        throw new Error(message);
+      }
+    }
     raw = invokeModelCatalog(dl, deviceId, 'maker:get-capabilities', [agentKind]) as Promise<AgentCapabilities>;
   } else {
     const api = getMakerApi();
@@ -472,14 +497,17 @@ export function useAgentCapabilities(
   deviceId?: string,
 ): UseAgentCapabilitiesResult {
   const selectedKey = agentKind ? cacheKey(agentKind, deviceId) : null;
-  const initialCapabilities = agentKind ? getRetainedCapabilities(agentKind, deviceId) ?? undefined : undefined;
+  const initialFresh = agentKind ? getCachedCapabilities(agentKind, deviceId) : null;
+  const initialCapabilities = initialFresh ?? (
+    agentKind ? getRetainedCapabilities(agentKind, deviceId) : null
+  );
   const [ownerKey, setOwnerKey] = useState<CacheKey | null>(
     initialCapabilities ? selectedKey : null,
   );
   const [capabilities, setCapabilities] = useState<AgentCapabilities | null>(
-    initialCapabilities ?? null,
+    initialCapabilities,
   );
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(() => selectedKey !== null && !initialFresh);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -601,9 +629,14 @@ export function useAgentCapabilities(
   }, [agentKind, deviceId]);
 
   const ownsSelection = ownerKey === selectedKey;
+  const syncCached = !ownsSelection && agentKind ? getCachedCapabilities(agentKind, deviceId) : null;
+  const syncRetained =
+    !ownsSelection && agentKind && !syncCached
+      ? getRetainedCapabilities(agentKind, deviceId)
+      : null;
   return {
-    capabilities: ownsSelection ? capabilities : null,
-    loading: selectedKey !== null && (!ownsSelection || loading),
+    capabilities: ownsSelection ? capabilities : (syncCached ?? syncRetained),
+    loading: selectedKey !== null && (ownsSelection ? loading : !syncCached),
     error: ownsSelection ? error : null,
   };
 }
@@ -629,8 +662,11 @@ export function useCachedLocalWorkerHostCapabilities(enabled: boolean): AgentCap
   return useSyncExternalStore(subscribeLocalCapabilities, getSnapshot, getSnapshot);
 }
 
-export async function prefetchDeviceCapabilities(deviceId: string): Promise<void> {
-  await Promise.allSettled(ALL_AGENT_KINDS.map((agent) => fetchCapabilities(agent, deviceId)));
+export async function prefetchDeviceCapabilities(
+  deviceId: string,
+  agents: readonly AgentKind[] = ALL_AGENT_KINDS,
+): Promise<void> {
+  await Promise.allSettled(agents.map((agent) => fetchCapabilities(agent, deviceId)));
 }
 
 export function evictControlledDeviceCapabilities(taskDeviceId: string, recovered?: ReadonlySet<string>): void {

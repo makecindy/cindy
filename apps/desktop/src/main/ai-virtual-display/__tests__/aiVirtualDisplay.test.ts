@@ -4443,38 +4443,6 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
     });
     let toHost: ((lane: SessionLane, data: Uint8Array) => void) | null = null;
     let toCtrl: ((lane: SessionLane, data: Uint8Array) => void) | null = null;
-    hostSession = new SessionPeer({
-      wire: {
-        write: (lane, data) => {
-          const copy = data.slice();
-          queueMicrotask(() => toCtrl?.(lane, copy));
-        },
-        get bufferedAmount() {
-          return 0;
-        },
-        onData: (cb) => {
-          toHost = cb;
-        },
-      },
-      laneFor: agentNetSessionLane,
-      ...hostSessionLinks.handlers('ctrl'),
-    });
-    ctrlSession = new SessionPeer({
-      wire: {
-        write: (lane, data) => {
-          const copy = data.slice();
-          queueMicrotask(() => toHost?.(lane, copy));
-        },
-        get bufferedAmount() {
-          return 0;
-        },
-        onData: (cb) => {
-          toCtrl = cb;
-        },
-      },
-      laneFor: agentNetSessionLane,
-      ...ctrlSessionLinks.handlers('host'),
-    });
 
     const hostClient = routeSessionPeers(hostRawClient, hostSessionLinks, quietLogger);
     const linkOpenPayload = {
@@ -4489,6 +4457,11 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
         hostClient.sendInvokeResult(env.src, env.id, { ok: true, result: { ok: true, op: 'status' } });
       }
     });
+    const offCtrlFrame = ctrlDlClient.onFrame((env) => {
+      if (env.kind === 'link-open' && env.src && env.id) {
+        ctrlDlClient.sendLinkAccept(env.src, env.id, { appVersion: '1.0.0', allowlistHash: 'test' });
+      }
+    });
 
     hostClient.start();
     ctrlDlClient.start();
@@ -4498,12 +4471,46 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
         expect(ctrlDlClient.getStatus()).toBe('online');
       });
 
+      await hostClient.openLink('ctrl', linkOpenPayload);
       await ctrlDlClient.openLink('host', linkOpenPayload);
       relay.dropHostInvokeResults = true;
       await expect(
         ctrlDlClient.invoke('host', { channel: AI_VIRTUAL_DISPLAY_CHANNEL, args: [{ op: 'status' }] }, 150),
       ).rejects.toThrow();
       expect(hostRawClient.getReliableSendQueueDepth('ctrl')).toBeGreaterThan(0);
+
+      hostSession = new SessionPeer({
+        wire: {
+          write: (lane, data) => {
+            const copy = data.slice();
+            queueMicrotask(() => toCtrl?.(lane, copy));
+          },
+          get bufferedAmount() {
+            return 0;
+          },
+          onData: (cb) => {
+            toHost = cb;
+          },
+        },
+        laneFor: agentNetSessionLane,
+        ...hostSessionLinks.handlers('ctrl'),
+      });
+      ctrlSession = new SessionPeer({
+        wire: {
+          write: (lane, data) => {
+            const copy = data.slice();
+            queueMicrotask(() => toHost?.(lane, copy));
+          },
+          get bufferedAmount() {
+            return 0;
+          },
+          onData: (cb) => {
+            toCtrl = cb;
+          },
+        },
+        laneFor: agentNetSessionLane,
+        ...ctrlSessionLinks.handlers('host'),
+      });
 
       await ctrlSessionLinks.openLink('host', linkOpenPayload);
       expect(hostSessionLinks.ownsInbound('ctrl')).toBe(true);
@@ -4519,6 +4526,7 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
       expect(hostRawClient.getReliableSendQueueDepth('ctrl')).toBe(0);
     } finally {
       offFrame();
+      offCtrlFrame();
       hostClient.stop();
       ctrlDlClient.stop();
       ctrlSessionLinks.stop();

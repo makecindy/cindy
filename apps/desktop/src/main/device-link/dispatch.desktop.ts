@@ -44,7 +44,7 @@ import {
   remoteWorkingDirRejectionToIpcError,
   type RemoteWorkingDirGuard,
 } from './remote-workdir-guard';
-import { currentSshAccessTarget } from '../ssh-access/sshAccessTarget.desktop.js';
+import { currentSshAccessTarget, currentSshTunnelTarget } from '../ssh-access/sshAccessTarget.desktop.js';
 import { getRemoteVoiceCallBridge } from '../voice-conversation/index.js';
 import { getDesktopRemoteTerminalService } from '../terminal/remoteTerminalService.desktop.js';
 import { createInboundDispatch } from "./dispatch.js";
@@ -211,6 +211,7 @@ export const {
   projectInteractionRequestForRemote: (...args) => projectInteractionRequestForRemote(...args),
   remoteWorkingDirRejectionToIpcError: (...args) => remoteWorkingDirRejectionToIpcError(...args),
   sshAccessTarget: () => currentSshAccessTarget(),
+  sshTunnel: () => currentSshTunnelTarget(),
   remoteVoiceCall: () => getRemoteVoiceCallBridge(),
   remoteTerminal: () => getDesktopRemoteTerminalService(),
 });

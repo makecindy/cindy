@@ -15,6 +15,7 @@ import { requireObject, optionalNullableString } from '../utils/ipcValidate.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { createLogger } from '../logger.js';
 import { aiVirtualDisplay, setManagedBrowserIdentityProvider } from '../ai-virtual-display/index.js';
+import { deviceName } from '../device-link/deviceName.js';
 export { extractBrowserAvailability, type BrowserAvailability } from './browser-availability.js';
 const logger = createLogger('mcp/cindy_browser');
 let mainWindowAccessor: (op?: RsbBrowserBridgeTabOp) => Electron.WebContents | null = () => null;
@@ -31,7 +32,7 @@ export function createDesktopEmbeddedBackend(resolveUploadRoots: (sessionId: str
     readClipboardText: () => clipboard.readText(),
     resolveUploadRoots, bridge: { getHostWebContents: op => mainWindowAccessor(op), getAdditionalListHostsForSession: id => additionalListHostsAccessor(id), ensureHost: id => ensureHost(id), isDetached: () => isDetached(), logger }, logger });
 }
-const runtime = createBrowserRuntime({ tempDir: () => app.getPath('temp'), settings,
+const runtime = createBrowserRuntime({ tempDir: () => app.getPath('temp'), deviceName: () => deviceName(), settings,
   recipes: { ...loader, ...writer }, secretIo: genericOAuthSecretIo,
   createEmbeddedBackend: createDesktopEmbeddedBackend,
   getLaunchDisplayEnv: () => aiVirtualDisplay.getLaunchDisplayEnv(),

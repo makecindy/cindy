@@ -1,7 +1,7 @@
 # 远程连接与手机端适配
 
 > **读取时机**：修改 device-link 重试/超时/断链恢复或跨设备执行路径之前
-> **适用路径**：`packages/{device-link,remote-file-service,maker-remote-ssh}/**`、`apps/desktop/src/main/device-link/**`、`apps/mobile/src/device-link/**`
+> **适用路径**：`packages/{device-link,remote-file-service,maker-remote-ssh}/**`、`apps/desktop/src/main/device-link/**`、`apps/mobile/src/device-link/**`、`apps/harmony/entry/src/main/ets/services/{workspace,homeDevices,groupChats,companions,roomActions}.js`
 
 - **故障半径原则**：被控端一条 relay 服务同账号全部控制端，单 peer 或单请求故障严禁强拆整条共享连接；恢复动作半径必须 ≤ 故障半径，扩大半径须有多控制端零感知用例证明。
 - **发送前恢复单设备链路**：`DeviceLinkClient.needsLinkRecovery` 识别曾协商可靠传输但发送未就绪的设备，也覆盖已离线、无保留直连且旧就绪状态尚未由新握手确认的同账号 V1 对端。下一次有授权的请求或订阅发送前，复用该设备已有的单飞 `link-open` 握手；不重开共享中继、不重放已写出的请求。未建链、仅 legacy 或用户已显式关闭的设备不走此恢复路径。
