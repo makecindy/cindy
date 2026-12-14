@@ -4358,6 +4358,10 @@ function MessageBubble({
   const inspectViewport = useContext(ProcessDisclosureViewport);
   const [collapseLatchBody, setCollapseLatchBody] = useRecyclingState<string | null>(null);
   const collapseLatched = collapseLatchBody === displayBubbleBody;
+  // An Android bubble's collapse affordance stays latched for this body, so the
+  // hidden copy no longer needs to participate in subsequent width layouts.
+  const needsCollapseMeasurement = collapseMeasureEnabled
+    && (Platform.OS !== 'android' || !collapseLatched);
   const collapseResolved = collapseMeasureEnabled
     && resolveUserMessageCollapse(displayBubbleBody, measuredBodyLines, collapseThreshold);
   useEffect(() => {
@@ -4740,7 +4744,7 @@ function MessageBubble({
           />
         )
       ) : null}
-      {collapseMeasureEnabled ? (
+      {needsCollapseMeasurement ? (
         <View
           accessibilityElementsHidden
           accessible={false}
