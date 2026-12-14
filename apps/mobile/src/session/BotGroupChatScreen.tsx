@@ -174,6 +174,8 @@ import type { ResolveRemoteMediaFn } from './remoteMedia';
 import { useBotGroupChat } from './useBotGroupChat';
 import { useBotGroupRemoteMedia } from './useBotGroupRemoteMedia';
 import { botGroupRoute } from './botGroupNavigation';
+import { unpinMobileBotGroup } from './teammatePinStore';
+import { homeNavigationOwner } from './useHomeMode';
 import { incomingShareGroupDestination } from './incomingShare';
 import { BotGroupThreadEntry, BotGroupThreadFollow, BotGroupThreadShare, BotGroupThreadPosted } from './BotGroupThreadViews';
 import { toggleReaction, useOptimisticReactions } from '@/chat/optimisticReactions';
@@ -1132,10 +1134,12 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     if (hidePending.current) return;
     hidePending.current = true;
     const captured = currentHideScope;
+    const pinOwner = homeNavigationOwner(user);
     try {
       if (!await showConfirm({ title: t('groupChat.lifecycle.hide'), message: t('groupChat.lifecycle.hideNote'),
         cancelLabel: t('devices.common.cancel'), confirmLabel: t('groupChat.lifecycle.hide'), destructive: true }) || hideScope.current !== captured) return;
       await chat.act('hide');
+      if (pinOwner) void unpinMobileBotGroup(pinOwner, groupId);
       leaveCurrentChat(captured);
     } catch (error) { if (hideScope.current === captured) presentNativeInformationalAlert(botGroupActionErrorText(t, error, 'groupChat.lifecycle.failed')); }
     finally { hidePending.current = false; }
