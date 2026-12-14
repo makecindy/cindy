@@ -1664,4 +1664,74 @@ describe('private notification topic output', () => {
     expect(Buffer.byteLength(JSON.stringify(textData), 'utf8')).toBeLessThanOrEqual(150 * 1024);
     expect(JSON.parse(textData.content)).toEqual({ text: nearTextLimit });
   });
+
+  it('skips member lookup for private feishu-topic scopes while resolving mentions for group topic lanes (#14318)', async () => {
+    const privateTopic = 'feishu-topic:om_root:omt_private:oc_private';
+    larkMocks.reply.mockResolvedValue({
+      data: { message_id: 'om_replied', chat_id: 'oc_private', thread_id: 'omt_private' },
+    } as never);
+    larkMocks.request.mockImplementation(async (args: unknown) => {
+      const req = args as { url?: string };
+      if (req.url === 'open-apis/im/v1/chats/oc_group1/members') {
+        return {
+          code: 0,
+          data: {
+            items: [{ member_id: 'ou_alex', name: 'Alex' }],
+            member_total: 1,
+            has_more: false,
+          },
+        };
+      }
+      return { code: 0 };
+    });
+
+    await outbound.sendText('ou_owner', '@Alex 私聊话题', { threadTs: privateTopic });
+    expect(JSON.parse((larkMocks.reply.mock.calls.at(-1)?.[0].data as { content: string }).content)).toEqual({
+      text: '@Alex 私聊话题',
+    });
+
+    await outbound.sendText(privateTopic, '@Alex 私聊scope作为userId');
+    expect(JSON.parse((larkMocks.reply.mock.calls.at(-1)?.[0].data as { content: string }).content)).toEqual({
+      text: '@Alex 私聊scope作为userId',
+    });
+
+    await outbound.sendInteractive('ou_owner', { body: '@Alex 私聊卡片', buttons: [] }, { threadTs: privateTopic });
+    expect(
+      JSON.parse((larkMocks.reply.mock.calls.at(-1)?.[0].data as { content: string }).content).elements[0].text.content,
+    ).toBe('@Alex 私聊卡片');
+
+    await outbound.replyText('om_priv_msg', '@Alex 私聊回复', privateTopic);
+    expect(JSON.parse((larkMocks.reply.mock.calls.at(-1)?.[0].data as { content: string }).content)).toEqual({
+      text: '@Alex 私聊回复',
+    });
+
+    await outbound.replyMarkdownText('om_priv_msg', '@Alex 私聊MD回复', privateTopic);
+    expect(
+      JSON.parse((larkMocks.reply.mock.calls.at(-1)?.[0].data as { content: string }).content).body.elements[0].content,
+    ).toBe('@Alex 私聊MD回复');
+
+    await patchMarkdown('om_priv_opener', '@Alex 私聊开场白', privateTopic);
+    expect(JSON.parse(larkMocks.patch.mock.calls.at(-1)?.[0]?.data?.content ?? '{}').body.elements[0].content).toBe(
+      '@Alex 私聊开场白',
+    );
+
+    const stream = await start('ou_owner', '思考中', { threadTs: privateTopic });
+    await stream.finalize('@Alex 私聊流式');
+    expect(JSON.parse(larkMocks.patch.mock.calls.at(-1)?.[0]?.data?.content ?? '{}').body.elements[0].content).toBe(
+      '@Alex 私聊流式',
+    );
+
+    expect(larkMocks.request).not.toHaveBeenCalled();
+
+    larkMocks.reply.mockResolvedValueOnce({
+      data: { message_id: 'om_group_replied', chat_id: 'oc_group1', thread_id: 'omt_t1' },
+    } as never);
+    await outbound.sendText('g/oc_group1/omt_t1', '@Alex 群话题', {
+      threadTs: 'feishu-topic:om_root:omt_t1:oc_group1',
+    });
+    expect(larkMocks.request).toHaveBeenCalledTimes(1);
+    expect(JSON.parse((larkMocks.reply.mock.calls.at(-1)?.[0].data as { content: string }).content)).toEqual({
+      text: '<at user_id="ou_alex">Alex</at> 群话题',
+    });
+  });
 });

@@ -521,7 +521,7 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
 function resolveStreamingMentions(
   openId: string,
   markdown: string,
-  opts?: { isCurrent?: () => boolean; threadTs?: string },
+  opts?: { isCurrent?: () => boolean },
 ): Promise<string> {
   if (typeof outbound.resolveGroupOutboundMentions !== 'function') return Promise.resolve(markdown);
   return outbound.resolveGroupOutboundMentions(openId, markdown, 'markdown', opts);
@@ -591,7 +591,7 @@ function personalDeps(
       await outbound.sendText(openId, text, resultOnly ? answerAt : opts);
     },
     resolveMentions: (markdown) =>
-      resolveStreamingMentions(openId, markdown, { isCurrent, threadTs: opts?.threadTs }),
+      resolveStreamingMentions(openId, markdown, { isCurrent }),
     media: {
       resolveImagePath: (url) =>
         getHost().media?.resolveMediaUrl(url) ??

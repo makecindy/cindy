@@ -252,4 +252,89 @@ describe('feishu outboundMentions', () => {
       }
     }
   });
+
+  it('keeps apostrophes inside protected URL spans in plain-text and markdown modes', () => {
+    expect(
+      resolveOutboundMentions("https://example.test/search?owner='@Alex'", MEMBERS, 'text'),
+    ).toBe("https://example.test/search?owner='@Alex'");
+    expect(
+      hasOutboundMentionCandidate("https://example.test/search?owner='@Alex'", 'text'),
+    ).toBe(false);
+    expect(
+      resolveOutboundMentions(
+        "https://example.test/search?owner='@Alex' https://example.test/O'Reilly/@Alex 'https://example.test/search?owner='@Alex'' 'https://example.test/foo' @Alex",
+        MEMBERS,
+        'text',
+      ),
+    ).toBe(
+      "https://example.test/search?owner='@Alex' https://example.test/O'Reilly/@Alex 'https://example.test/search?owner='@Alex'' 'https://example.test/foo' <at user_id=\"ou_alex\">Alex</at>",
+    );
+    expect(
+      resolveOutboundMentions(
+        "https://example.test/search?owner='@Alex' //example.test/search?owner='@Alex' urn:example:'@Alex' @Alex",
+        MEMBERS,
+        'markdown',
+      ),
+    ).toBe(
+      "https://example.test/search?owner='@Alex' //example.test/search?owner='@Alex' urn:example:'@Alex' <at id=\"ou_alex\"></at>",
+    );
+    expect(
+      hasOutboundMentionCandidate("//example.test/search?owner='@Alex'", 'markdown'),
+    ).toBe(false);
+  });
+
+  it('decodes named HTML5 entities to their exact Unicode code points before matching member names', () => {
+    const members: OutboundMentionMember[] = [
+      { memberId: 'ou_ascii_dash', name: 'A-B' },
+      { memberId: 'ou_unicode_hyphen', name: 'A\u2010B' },
+      { memberId: 'ou_ascii_space', name: 'A B' },
+      { memberId: 'ou_nbsp_space', name: 'A\u00A0B' },
+      { memberId: 'ou_colon', name: 'A:B' },
+      { memberId: 'ou_prop', name: 'A\u2237B' },
+      { memberId: 'ou_alex', name: 'Alex' },
+    ];
+    expect(
+      resolveOutboundMentions(
+        '@A&hyphen;B @A&dash;B @A-B @A&nbsp;B @A B @A&Colon;B @A&colon;B @Alex&nbsp;请看',
+        members,
+        'markdown',
+      ),
+    ).toBe(
+      '<at id="ou_unicode_hyphen"></at> <at id="ou_unicode_hyphen"></at> <at id="ou_ascii_dash"></at> <at id="ou_nbsp_space"></at> <at id="ou_ascii_space"></at> <at id="ou_prop"></at> <at id="ou_colon"></at> <at id="ou_alex"></at>&nbsp;请看',
+    );
+
+    const asciiOnly: OutboundMentionMember[] = [
+      { memberId: 'ou_ascii_dash', name: 'A-B' },
+      { memberId: 'ou_ascii_space', name: 'A B' },
+      { memberId: 'ou_colon', name: 'A:B' },
+    ];
+    expect(
+      resolveOutboundMentions('@A&hyphen;B @A&dash;B @A&nbsp;B @A&Colon;B', asciiOnly, 'markdown'),
+    ).toBe('@A&hyphen;B @A&dash;B @A&nbsp;B @A&Colon;B');
+  });
+
+  it('resolves 2,000 shared-prefix members over 30KB text without quadratic stalls and preserves Greek final sigma semantics', () => {
+    const largeRoster: OutboundMentionMember[] = Array.from({ length: 2000 }, (_, i) => ({
+      memberId: `ou_${i}`,
+      name: `Alex ${String(i).padStart(4, '0')}`,
+    }));
+    const repeatedText = '@Alex '.repeat(5000);
+    const startMs = performance.now();
+    const resolvedUnmatchedText = resolveOutboundMentions(repeatedText, largeRoster, 'text');
+    const resolvedUnmatchedMarkdown = resolveOutboundMentions(repeatedText, largeRoster, 'markdown');
+    const elapsedMs = performance.now() - startMs;
+    expect(resolvedUnmatchedText).toBe(repeatedText);
+    expect(resolvedUnmatchedMarkdown).toBe(repeatedText);
+    expect(elapsedMs).toBeLessThan(500);
+
+    const matchedTail = `${'@Alex '.repeat(4998)}@Alex 1999`;
+    expect(resolveOutboundMentions(matchedTail, largeRoster, 'text')).toBe(
+      `${'@Alex '.repeat(4998)}<at user_id="ou_1999">Alex 1999</at>`,
+    );
+
+    const greekRoster: OutboundMentionMember[] = [{ memberId: 'ou_greek', name: 'ΑΒΣ' }];
+    expect(resolveOutboundMentions('@ΑΒΣ @αβς @αβσ', greekRoster, 'markdown')).toBe(
+      '<at id="ou_greek"></at> <at id="ou_greek"></at> @αβσ',
+    );
+  });
 });

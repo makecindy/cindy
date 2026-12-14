@@ -1,4 +1,4 @@
-import { parse, postprocess, preprocess } from 'micromark';
+import { micromark, parse, postprocess, preprocess } from 'micromark';
 import { cjkFriendlyExtension } from 'micromark-extension-cjk-friendly';
 import { gfmAutolinkLiteral } from 'micromark-extension-gfm-autolink-literal';
 
@@ -30,28 +30,14 @@ const CLOSE_AT_TAG_RE = /^<\/at\s*>$/i;
 const MAX_MEMBER_PAGES = 20;
 const MEMBER_PAGE_SIZE = 100;
 
-const NAMED_ENTITIES: Readonly<Record<string, string>> = {
+const HTML_UNESCAPE: Readonly<Record<string, string>> = {
   amp: '&',
   lt: '<',
   gt: '>',
   quot: '"',
-  apos: "'",
-  nbsp: ' ',
-  lowbar: '_',
-  commat: '@',
-  plus: '+',
-  lpar: '(',
-  rpar: ')',
-  num: '#',
-  ast: '*',
-  sol: '/',
-  bsol: '\\',
-  hyphen: '-',
-  dash: '-',
-  period: '.',
-  colon: ':',
-  semi: ';',
 };
+const MAX_DECODED_ENTITY_CACHE = 2500;
+const decodedNamedEntityCache = new Map<string, string>();
 
 interface VisibleChar {
   ch: string;
@@ -64,14 +50,16 @@ interface VisibleChar {
   fromLink: boolean;
 }
 
-interface IndexedAlias {
-  key: string;
+interface TrieNode {
+  children: Map<string, TrieNode> | null;
+  hasMatch: boolean;
   memberId: string | null;
+  hasSigmaVariant: boolean;
 }
 
 interface MemberIndex {
-  byFirstChar: Map<string, IndexedAlias[]>;
-  maxKeyLength: number;
+  root: TrieNode;
+  byKey: Map<string, string | null>;
 }
 
 interface Range {
@@ -83,13 +71,29 @@ function normalizeNameKey(name: string): string {
   return name.trim().normalize('NFC').toLowerCase();
 }
 
-function firstCodePoint(text: string): string {
-  const code = text.codePointAt(0);
-  return code === undefined ? '' : String.fromCodePoint(code);
+function foldGreekSigma(text: string): string {
+  return text.includes('\u03C2') ? text.replace(/\u03C2/g, '\u03C3') : text;
 }
 
 function escapeTagText(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function decodeNamedCharacterReference(raw: string): string {
+  const cached = decodedNamedEntityCache.get(raw);
+  if (cached !== undefined) return cached;
+  const html = micromark(`x${raw}x`);
+  const trimmed = html.endsWith('\n') ? html.slice(0, -1) : html;
+  const decoded =
+    trimmed.startsWith('<p>x') && trimmed.endsWith('x</p>')
+      ? trimmed
+          .slice(4, -5)
+          .replace(/&(amp|lt|gt|quot);/g, (_, name: string) => HTML_UNESCAPE[name]!)
+      : raw;
+  if (decodedNamedEntityCache.size < MAX_DECODED_ENTITY_CACHE) {
+    decodedNamedEntityCache.set(raw, decoded);
+  }
+  return decoded;
 }
 
 function decodeCharacterReference(raw: string): string {
@@ -109,7 +113,7 @@ function decodeCharacterReference(raw: string): string {
     }
     return '\uFFFD';
   }
-  return NAMED_ENTITIES[body] ?? NAMED_ENTITIES[body.toLowerCase()] ?? raw;
+  return decodeNamedCharacterReference(raw);
 }
 
 function buildMemberIndex(members: ReadonlyArray<OutboundMentionMember>): MemberIndex {
@@ -138,19 +142,37 @@ function buildMemberIndex(members: ReadonlyArray<OutboundMentionMember>): Member
     }
   }
 
-  const byFirstChar = new Map<string, IndexedAlias[]>();
-  let maxKeyLength = 0;
+  const root: TrieNode = {
+    children: null,
+    hasMatch: false,
+    memberId: null,
+    hasSigmaVariant: false,
+  };
   for (const [key, memberId] of byKey) {
-    if (key.length > maxKeyLength) maxKeyLength = key.length;
-    const first = firstCodePoint(key);
-    const bucket = byFirstChar.get(first) ?? [];
-    bucket.push({ key, memberId });
-    byFirstChar.set(first, bucket);
+    const folded = foldGreekSigma(key);
+    let node = root;
+    for (let k = 0; k < folded.length; k += 1) {
+      const unit = folded[k]!;
+      let next = node.children?.get(unit);
+      if (!next) {
+        next = { children: null, hasMatch: false, memberId: null, hasSigmaVariant: false };
+        if (!node.children) node.children = new Map();
+        node.children.set(unit, next);
+      }
+      node = next;
+    }
+    if (node.hasMatch) {
+      node.hasSigmaVariant = true;
+      node.memberId = null;
+    } else {
+      node.hasMatch = true;
+      node.memberId = memberId;
+      if (folded !== key || key.includes('\u03C3')) {
+        node.hasSigmaVariant = true;
+      }
+    }
   }
-  for (const bucket of byFirstChar.values()) {
-    bucket.sort((a, b) => b.key.length - a.key.length);
-  }
-  return { byFirstChar, maxKeyLength };
+  return { root, byKey };
 }
 
 function isTableSeparatorLine(line: string): boolean {
@@ -312,7 +334,7 @@ function isUrlPrefixBoundary(chars: readonly VisibleChar[], index: number): bool
 }
 
 function isUriStopChar(ch: string): boolean {
-  return /\s/u.test(ch) || ch === '<' || ch === '>' || ch === '"' || ch === "'" || ch === '`' ||
+  return /\s/u.test(ch) || ch === '<' || ch === '>' || ch === '"' || ch === '`' ||
     /^[\u3000-\u303f\uff00-\uffef]$/u.test(ch);
 }
 
@@ -713,33 +735,90 @@ export function hasOutboundMentionCandidate(text: string, mode: OutboundMentionM
   return false;
 }
 
-function matchAliasSpan(
+function collectVisibleSlice(
+  chars: readonly VisibleChar[],
+  startIdx: number,
+  endIdx: number,
+): string {
+  let out = '';
+  for (let k = startIdx; k < endIdx; k += 1) {
+    out += chars[k].ch;
+  }
+  return out;
+}
+
+function matchLongestAlias(
   chars: readonly VisibleChar[],
   firstIdx: number,
   blockId: number,
-  key: string,
-): { endIdx: number; visibleText: string } | null {
+  index: MemberIndex,
+): { endIdx: number; memberId: string | null } | null {
+  let node: TrieNode | undefined = index.root;
   let endIdx = firstIdx;
-  let raw = '';
-  let norm = '';
-  while (endIdx < chars.length && chars[endIdx].blockId === blockId && !chars[endIdx].tablePipe) {
-    raw += chars[endIdx].ch;
-    endIdx += 1;
-    while (
-      endIdx < chars.length &&
-      chars[endIdx].blockId === blockId &&
-      !chars[endIdx].tablePipe &&
-      COMBINING_MARK_RE.test(chars[endIdx].ch)
-    ) {
-      raw += chars[endIdx].ch;
-      endIdx += 1;
+  let bestMatch: { endIdx: number; memberId: string | null } | null = null;
+
+  while (
+    node &&
+    node.children !== null &&
+    endIdx < chars.length &&
+    chars[endIdx].blockId === blockId &&
+    !chars[endIdx].tablePipe
+  ) {
+    const base = chars[endIdx].ch;
+    let nextIdx = endIdx + 1;
+    const hasCombining =
+      nextIdx < chars.length &&
+      chars[nextIdx].blockId === blockId &&
+      !chars[nextIdx].tablePipe &&
+      chars[nextIdx].ch.charCodeAt(0) >= 0x80 &&
+      COMBINING_MARK_RE.test(chars[nextIdx].ch);
+
+    if (!hasCombining && base.length === 1) {
+      const code = base.charCodeAt(0);
+      if (code < 0x80) {
+        const unit = code >= 65 && code <= 90 ? String.fromCharCode(code + 32) : base;
+        node = node.children.get(unit);
+        endIdx = nextIdx;
+      } else {
+        const folded = foldGreekSigma(base.normalize('NFC').toLowerCase());
+        for (let k = 0; k < folded.length && node; k += 1) {
+          node = node.children?.get(folded[k]!);
+        }
+        endIdx = nextIdx;
+      }
+    } else {
+      let cluster = base;
+      while (
+        nextIdx < chars.length &&
+        chars[nextIdx].blockId === blockId &&
+        !chars[nextIdx].tablePipe &&
+        chars[nextIdx].ch.charCodeAt(0) >= 0x80 &&
+        COMBINING_MARK_RE.test(chars[nextIdx].ch)
+      ) {
+        cluster += chars[nextIdx].ch;
+        nextIdx += 1;
+      }
+      const folded = foldGreekSigma(cluster.normalize('NFC').toLowerCase());
+      for (let k = 0; k < folded.length && node; k += 1) {
+        node = node.children?.get(folded[k]!);
+      }
+      endIdx = nextIdx;
     }
-    norm = raw.normalize('NFC').toLowerCase();
-    if (norm.length >= key.length) break;
+
+    if (!node) break;
+    if (node.hasMatch && isValidRightBoundary(chars, endIdx, blockId)) {
+      if (node.hasSigmaVariant) {
+        const exactKey = collectVisibleSlice(chars, firstIdx, endIdx).normalize('NFC').toLowerCase();
+        if (index.byKey.has(exactKey)) {
+          bestMatch = { endIdx, memberId: index.byKey.get(exactKey)! };
+        }
+      } else {
+        bestMatch = { endIdx, memberId: node.memberId };
+      }
+    }
   }
-  if (norm !== key) return null;
-  if (!isValidRightBoundary(chars, endIdx, blockId)) return null;
-  return { endIdx, visibleText: raw };
+
+  return bestMatch;
 }
 
 export function resolveOutboundMentions(
@@ -749,7 +828,7 @@ export function resolveOutboundMentions(
 ): string {
   if (!text.includes('@') || members.length === 0) return text;
   const index = buildMemberIndex(members);
-  if (index.byFirstChar.size === 0) return text;
+  if (index.byKey.size === 0) return text;
   const chars = buildVisibleChars(text, mode);
 
   const replacements: Array<{ start: number; end: number; replacement: string }> = [];
@@ -765,49 +844,35 @@ export function resolveOutboundMentions(
       i += 1;
       continue;
     }
-    const probeEnd = Math.min(chars.length, firstIdx + 3);
-    let probe = '';
-    for (let k = firstIdx; k < probeEnd && chars[k].blockId === cur.blockId; k++) {
-      probe += chars[k].ch;
-    }
-    const firstKey = firstCodePoint(probe.normalize('NFC').toLowerCase());
-    const bucket = index.byFirstChar.get(firstKey);
-    if (!bucket) {
+
+    const match = matchLongestAlias(chars, firstIdx, cur.blockId, index);
+    if (!match) {
       i += 1;
       continue;
     }
-
-    let matchedEnd: number | null = null;
-    for (const entry of bucket) {
-      const match = matchAliasSpan(chars, firstIdx, cur.blockId, entry.key);
-      if (!match) continue;
-      if (entry.memberId === null) {
-        matchedEnd = match.endIdx;
-        break;
-      }
-      let cleanSpan = true;
-      for (let k = i; k < match.endIdx; k++) {
-        if (!chars[k].replaceable || chars[k].formatId !== cur.formatId) {
-          cleanSpan = false;
-          break;
-        }
-      }
-      if (!cleanSpan) {
-        matchedEnd = match.endIdx;
-        break;
-      }
-      const start = cur.sourceStart;
-      const end = chars[match.endIdx - 1].sourceEnd;
-      const replacement =
-        mode === 'markdown'
-          ? `<at id="${entry.memberId}"></at>`
-          : `<at user_id="${entry.memberId}">${escapeTagText(match.visibleText)}</at>`;
-      replacements.push({ start, end, replacement });
-      matchedEnd = match.endIdx;
-      break;
+    if (match.memberId === null) {
+      i = match.endIdx;
+      continue;
     }
-
-    i = matchedEnd ?? i + 1;
+    let cleanSpan = true;
+    for (let k = i; k < match.endIdx; k += 1) {
+      if (!chars[k].replaceable || chars[k].formatId !== cur.formatId) {
+        cleanSpan = false;
+        break;
+      }
+    }
+    if (!cleanSpan) {
+      i = match.endIdx;
+      continue;
+    }
+    const start = cur.sourceStart;
+    const end = chars[match.endIdx - 1].sourceEnd;
+    const replacement =
+      mode === 'markdown'
+        ? `<at id="${match.memberId}"></at>`
+        : `<at user_id="${match.memberId}">${escapeTagText(collectVisibleSlice(chars, firstIdx, match.endIdx))}</at>`;
+    replacements.push({ start, end, replacement });
+    i = match.endIdx;
   }
 
   if (replacements.length === 0) return text;

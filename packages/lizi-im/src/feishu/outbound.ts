@@ -35,8 +35,6 @@ const FEISHU_FILE_SIZE_LIMIT = 30 * 1024 * 1024;
 const FEISHU_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
 const FEISHU_CARD_REQUEST_MAX_BYTES = 30 * 1024;
 const FEISHU_TEXT_REQUEST_MAX_BYTES = 150 * 1024;
-const FEISHU_TOPIC_SCOPE_RE =
-  /^feishu-topic:(om_[A-Za-z0-9_-]+):(omt_[A-Za-z0-9_-]+):(oc_[A-Za-z0-9_-]+)$/;
 const HANDLE_PATH_HELPER_TIMEOUT_MS = 15_000;
 const HANDLE_PATH_HELPER_MAX_BYTES = 256 * 1024;
 
@@ -984,18 +982,8 @@ function ensureClient(): Lark.Client {
   return client;
 }
 
-function extractGroupChatId(userId?: string, threadTs?: string): string | null {
-  if (userId) {
-    const lane = decodeLaneUserId(userId);
-    if (lane) return lane.chatId;
-    const userTopic = FEISHU_TOPIC_SCOPE_RE.exec(userId);
-    if (userTopic) return userTopic[3]!;
-  }
-  if (threadTs) {
-    const optTopic = FEISHU_TOPIC_SCOPE_RE.exec(threadTs);
-    if (optTopic) return optTopic[3]!;
-  }
-  return null;
+function extractGroupChatId(userId?: string): string | null {
+  return userId ? decodeLaneUserId(userId)?.chatId ?? null : null;
 }
 
 function messageRequestBytes(target: SendTarget, msgType: string, content: string): number {
@@ -1014,9 +1002,9 @@ export async function resolveGroupOutboundMentions(
   userId: string | undefined,
   text: string,
   mode: OutboundMentionMode,
-  opts?: { isCurrent?: () => boolean; threadTs?: string },
+  opts?: { isCurrent?: () => boolean },
 ): Promise<string> {
-  const chatId = extractGroupChatId(userId, opts?.threadTs);
+  const chatId = extractGroupChatId(userId);
   if (!chatId) return text;
   if (!hasOutboundMentionCandidate(text, mode)) return text;
   const isCurrent = (): boolean => {
@@ -1037,7 +1025,7 @@ async function buildMentionedTextContent(
   target: SendTarget,
   userId: string | undefined,
   text: string,
-  opts?: { isCurrent?: () => boolean; threadTs?: string },
+  opts?: { isCurrent?: () => boolean },
 ): Promise<string> {
   const resolved = await resolveGroupOutboundMentions(userId, text, 'text', opts);
   if (resolved !== text) {
@@ -1054,7 +1042,7 @@ async function buildMentionedMarkdownV2Content(
   target: SendTarget,
   userId: string | undefined,
   markdown: string,
-  opts?: { isCurrent?: () => boolean; threadTs?: string },
+  opts?: { isCurrent?: () => boolean },
 ): Promise<string> {
   const resolved = await resolveGroupOutboundMentions(userId, markdown, 'markdown', opts);
   if (resolved !== markdown) {
@@ -1069,7 +1057,7 @@ async function buildMentionedMarkdownV2Content(
 
 export async function sendText(userId: string, text: string, opts?: { threadTs?: string }): Promise<{ messageId: string }> {
   return withSendTarget(userId, opts, async (target) => {
-    const content = await buildMentionedTextContent(target, userId, text, { threadTs: opts?.threadTs });
+    const content = await buildMentionedTextContent(target, userId, text);
     return createMessage(target, 'text', content);
   });
 }
@@ -1417,9 +1405,7 @@ export async function sendInteractive(
   const result = await withSendTarget(userId, opts, async (target) => {
     let content: string | null = null;
     if (isPlainMarkdownCard) {
-      const resolvedBody = await resolveGroupOutboundMentions(userId, spec.body, 'markdown', {
-        threadTs: opts?.threadTs,
-      });
+      const resolvedBody = await resolveGroupOutboundMentions(userId, spec.body, 'markdown');
       if (resolvedBody !== spec.body) {
         const candidateContent = JSON.stringify(buildInteractiveCardV1({ ...spec, body: resolvedBody }));
         if (messageRequestBytes(target, 'interactive', candidateContent) <= FEISHU_CARD_REQUEST_MAX_BYTES) {
