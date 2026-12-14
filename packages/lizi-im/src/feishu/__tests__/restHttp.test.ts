@@ -11,7 +11,7 @@ it('keeps the App Secret and bearer out of SDK logs and errors returned by the H
   const appendLog = vi.fn();
   const im = createRestTestIM(true, appendLog);
 
-  let cardDenied: { status: number; code: number; subject: string } | undefined;
+  let permissionDenial: { status: number; code: number; scopes?: readonly string[] } | undefined;
   let rejectToken = true;
   let rejectSend = true;
   const replyUuids: string[] = [];
@@ -20,10 +20,12 @@ it('keeps the App Secret and bearer out of SDK logs and errors returned by the H
     const tokenRoute = config.url?.endsWith('/tenant_access_token/internal');
     if (tokenRoute) expect(config.data).toContain(secret);
     else expect(config.headers.get('Authorization')).toBe('Bearer ' + bearer);
-    if (!tokenRoute && cardDenied) {
-      const { code, status, subject } = cardDenied;
-      const data = { code, msg: secret, error: { permission_violations: [{ subject, description: secret }, { subject: 'im:chat:readonly' }, { subject }, { subject: 'https://untrusted.example' }] } };
-      if (status === 403) throw Object.assign(new Error(secret), { config, response: { status, data } });
+    if (!tokenRoute && permissionDenial) {
+      const { code, status, scopes } = permissionDenial;
+      const data = { code, msg: secret, ...(scopes && { error: { permission_violations: [
+        ...scopes.map(subject => ({ subject, description: secret })), { subject: scopes[0] }, { subject: 'https://untrusted.example' },
+      ] } }) };
+      if (status !== 200) throw Object.assign(new Error(secret), { config, response: { status, data } });
       return { data, config, status, statusText: 'OK', headers: {} };
     }
     if (tokenRoute && rejectToken) {
@@ -67,13 +69,19 @@ it('keeps the App Secret and bearer out of SDK logs and errors returned by the H
     expect(timeout).not.toHaveProperty('config');
     expect(timeout).not.toHaveProperty('response');
     expect(inspect(timeout, { depth: 8 })).not.toContain(bearer);
-    for (const [status, code, subject] of [
-      [403, 99991672, 'cardkit:card:write'], [200, 99991672, 'cardkit:card:write'],
-      [403, 99991672, 'im:message'], [200, 230001, 'cardkit:card:write'],
+    const cardPath = '/open-apis/cardkit/v1/cards';
+    const preflightPath = '/open-apis/im/v1/chats/oc_group/members/is_in_chat';
+    for (const [status, code, scopes, path] of [
+      [403, 99991672, ['cardkit:card:write'], cardPath],
+      [200, 99991672, ['cardkit:card:write', 'im:message:send_as_bot'], cardPath],
+      [403, 99991672, ['im:message', 'im:chat:readonly'], cardPath],
+      [403, 99991672, undefined, cardPath], [200, 99991672, undefined, cardPath],
+      [400, 99991672, ['im:chat', 'im:chat:readonly', 'im:chat.group_info:readonly', 'im:chat.members:read'], preflightPath],
+      [200, 230001, ['cardkit:card:write'], cardPath],
     ] as const) {
-      cardDenied = { status, code, subject };
-      const refusal = im.callApi({ method: 'POST', path: '/open-apis/cardkit/v1/cards' });
-      await expect(refusal).rejects.toMatchObject({ code, missingPermissions: code === 99991672 ? [subject, 'im:chat:readonly'] : [] });
+      permissionDenial = { status, code, scopes };
+      const refusal = im.callApi({ method: path === preflightPath ? 'GET' : 'POST', path });
+      await expect(refusal).rejects.toMatchObject({ code, httpStatus: status, missingPermissions: code === 99991672 ? scopes ?? [] : [] });
       const diagnostic = inspect(await refusal.catch(err => err));
       expect(diagnostic).not.toContain(secret);
       expect(diagnostic).not.toContain('untrusted.example');

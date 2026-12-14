@@ -255,11 +255,7 @@ it('reports only the scopes returned on a confirmed CardKit or message send refu
     const error = new FeishuApiError({ code: 99991672, msg: 'denied', missingPermissions });
     const operation = applyCardKit({ callApi: vi.fn().mockRejectedValue(error) }, { chatId: 'room' },
       state, req, async () => {}, () => {}, [], 1);
-    if (missingPermissions.length) {
-      await expect(operation).rejects.toMatchObject({ message: 'CARD_PERMISSION_MISSING_PERSONAL_APP', permissions: missingPermissions });
-    } else {
-      await expect(operation).rejects.toBe(error);
-    }
+    await expect(operation).rejects.toMatchObject({ message: 'CARD_PERMISSION_MISSING_PERSONAL_APP', permissions: missingPermissions });
   }
 });
 
