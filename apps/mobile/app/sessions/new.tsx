@@ -1497,7 +1497,12 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   );
   const closeModelSheet = useCallback(() => setModelSheetOpen(false), []);
   const loadNewSessionCapabilities = useCallback(async (agent: AgentKind) => {
-    const targetDeviceId = selectedDeviceIdRef.current;
+    // The cache key and the transport must be bound to the same render.
+    const targetDeviceId = selectedDeviceId;
+    const assertTarget = () => {
+      if (selectedDeviceIdRef.current !== targetDeviceId) throw new Error('Capabilities unavailable');
+    };
+    assertTarget();
     if (targetDeviceId) {
       const cacheKey = buildAgentCapabilitiesCacheKey(targetDeviceId, agent);
       const cached = getCachedAgentCapabilities(cacheKey);
@@ -1507,15 +1512,19 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         await openLink(targetDeviceId);
         return maker.getCapabilities(agent);
       });
+      assertTarget();
       const result = normalizeMobileAgentCapabilities(raw);
       if (!result) throw new Error('Capabilities unavailable');
-      commitAgentCapabilities(targetDeviceId, agent, generation, result, raw);
+      if (!commitAgentCapabilities(targetDeviceId, agent, generation, result, raw)) {
+        throw new Error('Capabilities unavailable');
+      }
       return result;
     }
     const result = normalizeMobileAgentCapabilities(await maker.getCapabilities(agent));
+    assertTarget();
     if (!result) throw new Error('Capabilities unavailable');
     return result;
-  }, [maker, openLink]);
+  }, [maker, openLink, selectedDeviceId]);
   const loadCollabCapabilities = useCallback(async (agent: AgentKind) => {
     if (collabWorkerDeviceId) {
       const cacheKey = buildAgentCapabilitiesCacheKey(collabWorkerDeviceId, agent);
@@ -1528,7 +1537,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       });
       const result = normalizeMobileAgentCapabilities(raw);
       if (!result) throw new Error('Capabilities unavailable');
-      commitAgentCapabilities(collabWorkerDeviceId, agent, generation, result, raw);
+      if (!commitAgentCapabilities(collabWorkerDeviceId, agent, generation, result, raw)) {
+        throw new Error('Capabilities unavailable');
+      }
       return result;
     }
     const result = normalizeMobileAgentCapabilities(await collabForm.maker.getCapabilities(agent));

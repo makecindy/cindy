@@ -12,6 +12,18 @@ import {
 } from "@/device-link/mobileMakerTransport";
 import type { RemoteInvoke } from "@/device-link/mobileMakerTransport";
 import { installPeerFileDownload } from "@/device-link/peerFileRegistry";
+import { createDeviceCatalogRefresh } from "@/device-link/deviceCatalogRefresh";
+import { normalizeMobileAgentCapabilities } from "@/session/agentCapabilities";
+import {
+  buildAgentCapabilitiesCacheKey,
+  commitAgentCapabilities,
+  evictAgentCapabilitiesForDevice,
+  fetchAgentCapabilities,
+  getAgentCapabilitiesGeneration,
+  getCachedAgentCapabilities,
+  markAgentCapabilitiesStaleForDevice,
+  subscribeAgentCapabilities,
+} from "@/session/agentCapabilitiesCache";
 const fileCache = vi.hoisted(() => ({ readLatest: vi.fn(), readInline: vi.fn(), storeInline: vi.fn(), invalidate: vi.fn(), download: vi.fn() }));
 vi.mock('@/device-link/peerMediaStream', () => ({ openPeerMediaStream: async () => null }));
 vi.mock('@/device-link/peerFileCache', () => ({ createPeerFileCache: async () => fileCache }));
@@ -794,6 +806,155 @@ describe("mobile maker transport", () => {
         args: ["claude-code"],
       },
     ]);
+  });
+
+  it("sends one Windows Host capability read when the background catalog and Android picker overlap", async () => {
+    vi.useFakeTimers();
+    const host = "windows-picker-refresh-test";
+    const response = { availableModels: [{ id: "host-model", label: "Host model" }] };
+    let deliver!: (value: unknown) => void;
+    const wire = new Promise<unknown>((resolve) => { deliver = resolve; });
+    const invoke = vi.fn(() => wire);
+    const maker = createMobileMakerTransport({ deviceId: host, invoke: invoke as RemoteInvoke });
+    const refresh = createDeviceCatalogRefresh({
+      readProviders: async () => ({ providers: [] }),
+      readCapabilities: (_device, agent) => maker.getCapabilities(agent),
+      connectionEpoch: () => 1,
+    });
+    const published = vi.fn();
+    const stop = subscribeAgentCapabilities(host, "codex", published);
+    try {
+      refresh.notify(host, "observed");
+      await vi.advanceTimersByTimeAsync(50);
+      const pickerLoad = vi.fn(() => maker.getCapabilities("codex"));
+      const fromPicker = fetchAgentCapabilities(host, "codex", pickerLoad);
+      const fromDirectTransport = maker.getCapabilities("codex");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(invoke).toHaveBeenCalledExactlyOnceWith(host, "maker:get-capabilities", ["codex"]);
+      expect(published).not.toHaveBeenCalled();
+      deliver(response);
+      await expect(Promise.all([fromPicker, fromDirectTransport])).resolves.toEqual([response, response]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(pickerLoad).not.toHaveBeenCalled();
+      expect(published).toHaveBeenCalledExactlyOnceWith(normalizeMobileAgentCapabilities(response));
+      expect(getCachedAgentCapabilities(buildAgentCapabilitiesCacheKey(host, "codex"))?.availableModels[0]?.id).toBe("host-model");
+    } finally {
+      stop();
+      refresh.dispose();
+      evictAgentCapabilitiesForDevice(host);
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["missing", "unsupported", "transient"] as const)(
+    "settles a %s Host response and permits a fresh Android picker read",
+    async (kind) => {
+      const host = "windows-picker-response-" + kind;
+      const ready = { availableModels: [{ id: "ready", label: "Ready" }] };
+      const error = Object.assign(new Error(kind), {
+        code: kind === "unsupported" ? "UNSUPPORTED_CAPABILITY" : "BACKPRESSURE",
+      });
+      const invoke = vi.fn().mockResolvedValue(ready);
+      if (kind === "missing") invoke.mockResolvedValueOnce(null);
+      else invoke.mockRejectedValueOnce(error);
+      const maker = createMobileMakerTransport({ deviceId: host, invoke: invoke as RemoteInvoke });
+      const read = () => fetchAgentCapabilities(host, "codex", () => maker.getCapabilities("codex"));
+      try {
+        // Attach rejection handling before observing dispatch; a self-join must fail
+        // by a missing RPC assertion rather than hanging until the test deadline.
+        const first = read().then(value => ({ value }), failure => ({ error: failure }));
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        expect(invoke).toHaveBeenCalledExactlyOnceWith(host, "maker:get-capabilities", ["codex"]);
+        expect(await first).toEqual(kind === "missing" ? { value: null } : { error });
+        await expect(read()).resolves.toEqual(ready);
+        expect(invoke.mock.calls).toEqual([
+          [host, "maker:get-capabilities", ["codex"]],
+          [host, "maker:get-capabilities", ["codex"]],
+        ]);
+      } finally {
+        evictAgentCapabilitiesForDevice(host);
+      }
+    },
+  );
+
+  it("does not extend a shared capability snapshot deadline for a later picker", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+    const host = "windows-picker-metadata-deadline-test";
+    const agent = "codex";
+    const key = buildAgentCapabilitiesCacheKey(host, agent);
+    const response = { availableModels: [{ id: "host-model", label: "Host model" }],
+      providerContinuity: { stale: true, remainingMs: 100 } };
+    let deliver!: (value: unknown) => void;
+    const wire = new Promise<unknown>((resolve) => { deliver = resolve; });
+    const invoke = vi.fn(() => wire);
+    const maker = createMobileMakerTransport({ deviceId: host, invoke: invoke as RemoteInvoke });
+    const otherMaker = createMobileMakerTransport({ deviceId: host, invoke: invoke as RemoteInvoke });
+    try {
+      const direct = maker.getCapabilities(agent);
+      await vi.advanceTimersByTimeAsync(60);
+      const late = fetchAgentCapabilities(host, agent, () => otherMaker.getCapabilities(agent));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(invoke).toHaveBeenCalledExactlyOnceWith(host, "maker:get-capabilities", [agent]);
+      deliver(response);
+      const [, raw] = await Promise.all([direct, late]);
+      expect(raw).toBe(response);
+      expect(commitAgentCapabilities(host, agent, getAgentCapabilitiesGeneration(host),
+        normalizeMobileAgentCapabilities(raw)!, raw)).toBe(true);
+      await vi.advanceTimersByTimeAsync(39);
+      expect(getCachedAgentCapabilities(key)?.availableModels[0]?.id).toBe("host-model");
+      await vi.advanceTimersByTimeAsync(1);
+      expect(getCachedAgentCapabilities(key)).toBeNull();
+    } finally {
+      evictAgentCapabilitiesForDevice(host);
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not strand the replacement capability read or mix Host and agent scopes", async () => {
+    const host = "windows-picker-generation-test";
+    const otherHost = "other-picker-generation-test";
+    const stale = { availableModels: [{ id: "old", label: "Old" }] };
+    const fresh = { availableModels: [{ id: "new", label: "New" }] };
+    const independent = { availableModels: [{ id: "independent", label: "Independent" }] };
+    let deliver!: (value: unknown) => void;
+    const wire = new Promise<unknown>((resolve) => { deliver = resolve; });
+    const invoke = vi.fn().mockReturnValueOnce(wire).mockResolvedValue(fresh);
+    const alternateInvoke = vi.fn().mockResolvedValue(independent);
+    const maker = createMobileMakerTransport({ deviceId: host, invoke: invoke as RemoteInvoke });
+    const alternate = createMobileMakerTransport({ deviceId: otherHost, invoke: alternateInvoke as RemoteInvoke });
+    const otherAgent = createMobileMakerTransport({ deviceId: host, invoke: alternateInvoke as RemoteInvoke });
+    const read = () => fetchAgentCapabilities(host, "codex", () => maker.getCapabilities("codex"));
+    try {
+      const generation = getAgentCapabilitiesGeneration(host);
+      const first = read();
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      expect(invoke).toHaveBeenCalledExactlyOnceWith(host, "maker:get-capabilities", ["codex"]);
+      markAgentCapabilitiesStaleForDevice(host);
+      const nextGeneration = getAgentCapabilitiesGeneration(host);
+      const second = read();
+      await expect(Promise.all([
+        fetchAgentCapabilities(otherHost, "codex", () => alternate.getCapabilities("codex")),
+        fetchAgentCapabilities(host, "pi", () => otherAgent.getCapabilities("pi")),
+      ])).resolves.toEqual([independent, independent]);
+      expect(alternateInvoke.mock.calls).toEqual([
+        [otherHost, "maker:get-capabilities", ["codex"]],
+        [host, "maker:get-capabilities", ["pi"]],
+      ]);
+      expect(invoke).toHaveBeenCalledTimes(1);
+      deliver(stale);
+      await expect(first).resolves.toEqual(stale);
+      const oldCaps = normalizeMobileAgentCapabilities(stale)!;
+      expect(commitAgentCapabilities(host, "codex", generation, oldCaps, stale)).toBe(false);
+      const raw = await second;
+      expect(raw).toEqual(fresh);
+      const freshCaps = normalizeMobileAgentCapabilities(raw)!;
+      expect(commitAgentCapabilities(host, "codex", nextGeneration, freshCaps, raw)).toBe(true);
+      expect(getCachedAgentCapabilities(buildAgentCapabilitiesCacheKey(host, "codex"))?.availableModels[0]?.id).toBe("new");
+      expect(invoke).toHaveBeenCalledTimes(2);
+    } finally {
+      evictAgentCapabilitiesForDevice(host);
+      evictAgentCapabilitiesForDevice(otherHost);
+    }
   });
 
   it("mirrors the controlled desktop provider structure via maker:provider:list", async () => {

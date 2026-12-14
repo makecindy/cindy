@@ -255,7 +255,7 @@ const IosModelRow = memo(function IosModelRow({
   t: TFunction;
 }) {
   const quick = rowQuick?.optionsOf(row) ?? null;
-  const notice = [row.sourceUnavailableReason, row.windowNotice].filter(Boolean).join(" · ");
+  const notice = [row.sourceUnavailableReason, row.capabilityNotice, row.windowNotice].filter(Boolean).join(" · ");
   const identity = subtitleWithoutEffort(row.subtitle, row.effortLabel);
   const origin = mixed
     ? [row.originLabel ?? row.providerMark.name, identity].filter(Boolean).join(" · ")
@@ -1444,6 +1444,20 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
       {p.error ? (
         <Section>
           <NativeErrorNotice message={p.error} />
+        </Section>
+      ) : null}
+      {p.capabilityRetry ? (
+        <Section>
+          <Text modifiers={[font({ textStyle: "footnote" }), foregroundStyle(colors.errorText)]}>
+            {p.capabilityRetry.message}
+          </Text>
+          <Button
+            onPress={p.capabilityRetry.onPress}
+            modifiers={[disabled(p.busy)]}
+            testID={`${p.testID}.capabilityRetry`}
+          >
+            <Text>{p.capabilityRetry.label}</Text>
+          </Button>
         </Section>
       ) : null}
       {p.warningNotice ? (

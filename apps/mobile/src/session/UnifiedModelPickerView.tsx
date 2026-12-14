@@ -107,7 +107,7 @@ const AndroidModelRow = memo(function AndroidModelRow({
 }) {
   const disabled = busy || row.disabled;
   const quick = rowQuick?.optionsOf(row) ?? null;
-  const notice = [row.sourceUnavailableReason, row.windowNotice].filter(Boolean).join(" · ");
+  const notice = [row.sourceUnavailableReason, row.capabilityNotice, row.windowNotice].filter(Boolean).join(" · ");
   const identity = subtitleWithoutEffort(row.subtitle, row.effortLabel);
   const origin = mixed
     ? [row.originLabel ?? row.providerMark.name, identity].filter(Boolean).join(" · ")
@@ -251,7 +251,7 @@ const AndroidModelRow = memo(function AndroidModelRow({
               onPress={() => {
                 if (!usesNativePullDownMenu()) onOptions(row);
               }}
-              style={({ pressed }) => [styles.rowEnd, pressed && styles.pressed]}
+              style={({ pressed }) => [styles.rowEnd, row.disabled && styles.rowDisabled, pressed && styles.pressed]}
               testID={`${testID}.quick`}
             >
               <View style={styles.quickChip}>
@@ -272,7 +272,7 @@ const AndroidModelRow = memo(function AndroidModelRow({
             accessibilityState={{ disabled }}
             disabled={disabled}
             onPress={() => onOptions(row)}
-            style={({ pressed }) => [styles.rowEnd, pressed && styles.pressed]}
+            style={({ pressed }) => [styles.rowEnd, row.disabled && styles.rowDisabled, pressed && styles.pressed]}
             testID={`${testID}.optionsButton`}
           >
             {parts.text ? (
@@ -815,6 +815,19 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
 
   const listHeader = (
     <View style={styles.listHeader}>
+      {p.capabilityRetry ? (
+        <View>
+          <Text accessibilityLiveRegion="polite" style={styles.warningNoticeText}>
+            {p.capabilityRetry.message}
+          </Text>
+          <Row
+            title={p.capabilityRetry.label}
+            disabled={p.busy}
+            onPress={p.capabilityRetry.onPress}
+            testID={`${p.testID}.capabilityRetry`}
+          />
+        </View>
+      ) : null}
       <View style={styles.searchField}>
         <Search
           color={colors.textSecondary}
@@ -1654,7 +1667,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
   const modelRow = (row: UnifiedMobileRow, layout: Pick<ModelPickerGroupLayout, "mixed" | "showRowQuota">) => {
     const disabled = p.busy || row.disabled;
     const quick = p.rowQuick?.optionsOf(row) ?? null;
-    const notice = [row.sourceUnavailableReason, row.windowNotice].filter(Boolean).join(" · ");
+    const notice = [row.sourceUnavailableReason, row.capabilityNotice, row.windowNotice].filter(Boolean).join(" · ");
     const identity = subtitleWithoutEffort(row.subtitle, row.effortLabel);
     const origin = layout.mixed
       ? [row.originLabel ?? row.providerMark.name, identity].filter(Boolean).join(" · ")
@@ -1748,7 +1761,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
               onPress={() => {
                 if (!usesNativePullDownMenu()) p.onOptions(row);
               }}
-              style={({ pressed }) => [styles.rowEnd, pressed && styles.pressed]}
+              style={({ pressed }) => [styles.rowEnd, row.disabled && styles.rowDisabled, pressed && styles.pressed]}
               testID={`${testID}.quick`}
             >
               {trailingChip(parts, "menu")}
@@ -1761,7 +1774,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
             accessibilityState={{ disabled }}
             disabled={disabled}
             onPress={() => p.onOptions(row)}
-            style={({ pressed }) => [styles.rowEnd, pressed && styles.pressed]}
+            style={({ pressed }) => [styles.rowEnd, row.disabled && styles.rowDisabled, pressed && styles.pressed]}
             testID={`${testID}.optionsButton`}
           >
             {trailingChip(parts, "detail")}

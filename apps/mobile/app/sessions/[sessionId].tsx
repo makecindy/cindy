@@ -13229,7 +13229,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     : await maker.getCapabilities(agent);
                   const result = normalizeMobileAgentCapabilities(raw);
                   if (!result) throw new Error('Capabilities unavailable');
-                  if (deviceId) commitAgentCapabilities(deviceId, agent, generation, result, raw);
+                  if (deviceId && !commitAgentCapabilities(deviceId, agent, generation, result, raw)) {
+                    throw new Error('Capabilities unavailable');
+                  }
                   return result;
                 },
                 onSelect: async (config, source) => {
@@ -13380,7 +13382,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   : await maker.getCapabilities(agent);
                 const result = normalizeMobileAgentCapabilities(raw);
                 if (!result) throw new Error('Capabilities unavailable');
-                if (deviceId) commitAgentCapabilities(deviceId, agent, generation, result, raw);
+                if (deviceId && !commitAgentCapabilities(deviceId, agent, generation, result, raw)) {
+                  throw new Error('Capabilities unavailable');
+                }
                 return result;
               },
               onSelect: async (config, source) => forkRecovery.pick({
@@ -13432,7 +13436,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 });
                 const result = normalizeMobileAgentCapabilities(raw);
                 if (!result) throw new Error('Capabilities unavailable');
-                commitAgentCapabilities(targetDeviceId, agent, generation, result, raw);
+                if (!commitAgentCapabilities(targetDeviceId, agent, generation, result, raw)) {
+                  throw new Error('Capabilities unavailable');
+                }
                 return result;
               },
               onSelect: selectUnifiedComposerModel,
@@ -13524,7 +13530,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   });
                   const result = normalizeMobileAgentCapabilities(raw);
                   if (!result) throw new Error('Capabilities unavailable');
-                  commitAgentCapabilities(targetDeviceId, agent, generation, result, raw);
+                  if (!commitAgentCapabilities(targetDeviceId, agent, generation, result, raw)) {
+                    throw new Error('Capabilities unavailable');
+                  }
                   return result;
                 }
                 const result = normalizeMobileAgentCapabilities(await collab.workerForm.maker.getCapabilities(agent));

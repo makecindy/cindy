@@ -69,6 +69,11 @@
     "browseAccessibility": "浏览 {{agent}} 模型"
   },
   "unified": {
+    "hostEngineUnavailable": "这台电脑上的模型不支持所选引擎。",
+    "hostCapabilityUnavailableRow": "未能确认引擎是否可用。",
+    "hostCapabilityLoading": "正在检查引擎是否可用…",
+    "hostCapabilityLoadFailed": "未能读取任务电脑的引擎能力。请重试。",
+    "hostCapabilityRetry": "重试",
     "remoteCopyUnavailableOn": "「{{device}}」上的 {{provider}} 现在无法使用。",
     "remoteCopyUnavailableOnTaskComputer": "任务所在电脑上的 {{provider}} 现在无法使用。",
     "accountCount_one": "{{count}} 个账号",

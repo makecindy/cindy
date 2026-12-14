@@ -65,6 +65,14 @@ const desktopCapabilitiesPayload = {
 };
 
 describe('mobile agent capabilities', () => {
+  it('distinguishes an empty or malformed envelope from a valid empty model list', () => {
+    for (const value of [null, {}, { availableModels: null }, { hasFastMode: 'yes' }, { metadata: {} }]) {
+      expect(normalizeMobileAgentCapabilities(value)).toBeNull();
+    }
+    expect(normalizeMobileAgentCapabilities({ availableModels: [] })?.availableModels).toEqual([]);
+    expect(normalizeMobileAgentCapabilities({ hasFastMode: false })?.hasFastMode).toBe(false);
+  });
+
   it('normalizes desktop capability payloads for mobile runtime controls', () => {
     const capabilities = normalizeMobileAgentCapabilities(desktopCapabilitiesPayload);
 

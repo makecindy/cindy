@@ -10,9 +10,30 @@ const expiry = new MetadataSnapshotExpiry({ boundUnstampedRetention: true });
 const requestTimes = new WeakMap<object, { wall: number; mono: number }>();
 const deviceGen = new Map<string, number>();
 const listeners = new Map<string, Set<CapabilityListener>>();
-const inflight = new Map<string, { generation: number; promise: Promise<unknown> }>();
+type CapabilityFlights = Map<string, { generation: number; promise: Promise<unknown> }>;
+const catalogFlights: CapabilityFlights = new Map();
+// A catalog read can call the transport (including through a retry). The wire
+// request must not join the catalog promise that is waiting for its result.
+const transportFlights: CapabilityFlights = new Map();
 
 export function fetchAgentCapabilities(
+  deviceId: string,
+  agentKind: string,
+  fetcher: () => Promise<unknown>,
+): Promise<unknown> {
+  return readAgentCapabilities(catalogFlights, deviceId, agentKind, fetcher);
+}
+
+export function fetchTransportAgentCapabilities(
+  deviceId: string,
+  agentKind: string,
+  invoke: () => Promise<unknown>,
+): Promise<unknown> {
+  return readAgentCapabilities(transportFlights, deviceId, agentKind, invoke);
+}
+
+function readAgentCapabilities(
+  inflight: CapabilityFlights,
   deviceId: string,
   agentKind: string,
   fetcher: () => Promise<unknown>,
@@ -25,13 +46,20 @@ export function fetchAgentCapabilities(
     if (pending.generation === generation) return pending.promise;
     return pending.promise.catch(() => undefined).then(() => {
       if (!isAgentCapabilitiesGenerationCurrent(deviceId, generation)) throw new Error('Capabilities read superseded');
-      return fetchAgentCapabilities(deviceId, agentKind, fetcher);
+      return readAgentCapabilities(inflight, deviceId, agentKind, fetcher);
     });
   }
   expiry.retain(key);
   const requestedAt = { wall: Date.now(), mono: performance.now() };
   const promise = Promise.resolve().then(fetcher).then((raw) => {
-    if (raw && typeof raw === 'object') requestTimes.set(raw, requestedAt);
+    if (raw && typeof raw === 'object') {
+      const earlier = requestTimes.get(raw);
+      // A reader joining an existing wire response must not extend its trust.
+      requestTimes.set(raw, earlier ? {
+        wall: Math.min(earlier.wall, requestedAt.wall),
+        mono: Math.min(earlier.mono, requestedAt.mono),
+      } : requestedAt);
+    }
     return raw;
   }, (error: unknown) => {
     if (isAgentCapabilitiesGenerationCurrent(deviceId, generation) && isProviderAccessDeniedError(error)) {
