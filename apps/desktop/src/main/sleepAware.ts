@@ -47,6 +47,7 @@ export interface SleepAwareDeps {
   mode?: SleepAwareMode;
   subscribe(event: SleepEvent, listener: () => void): () => void;
   now(): number;
+  monotonicNow?(): number;
   getSystemIdleTime(): number;
   startSampling(listener: () => void, intervalMs: number): () => void;
   log(message: string, fields: SleepLogFields): void;
@@ -85,6 +86,7 @@ function inputOccurredAfter(now: number, idleSeconds: number, boundary: number):
 
 export function createSleepAware(deps: SleepAwareDeps) {
   const mode = resolveSleepAwareMode(deps.platform, deps.mode);
+  const monotonicNow = deps.monotonicNow ?? (() => performance.now());
   let state: SleepState = 'awake';
   let lastSampleAt = 0;
   let continuousSince = 0;
@@ -95,6 +97,8 @@ export function createSleepAware(deps: SleepAwareDeps) {
   let loggedAsleepInput = false;
   let sleepStartedAt: number | undefined;
   let elapsedSleepMs = 0;
+  let powerSuspendedAt: number | undefined;
+  let powerSuspendedMs = 0;
   let observeWakeUntil: number | undefined;
   let confirmedWake: { at: number; reason: TransitionReason } | undefined;
   const listeners = new Set<(state: SleepState) => void>();
@@ -157,6 +161,12 @@ export function createSleepAware(deps: SleepAwareDeps) {
     }
   }
 
+  function finishPowerSuspend(confirmedAwakeMs = 0): void {
+    if (powerSuspendedAt === undefined) return;
+    powerSuspendedMs += Math.max(0, monotonicNow() - powerSuspendedAt - confirmedAwakeMs);
+    powerSuspendedAt = undefined;
+  }
+
   function transition(next: SleepState, reason: TransitionReason, idleSeconds?: number) {
     if (state === next) return;
     const previous = state;
@@ -190,6 +200,7 @@ export function createSleepAware(deps: SleepAwareDeps) {
       ...(reason === 'user-input' && idleSeconds !== undefined ? { idleSeconds } : {}),
     });
     if (next === 'awake') {
+      finishPowerSuspend(reason === 'clock-fallback' ? SLEEP_CLOCK_FALLBACK_MS : 0);
       confirmedWake = { at: lastSampleAt, reason };
       if (previous === 'asleep') {
         observeWakeUntil = lastSampleAt + SLEEP_UNCONFIRMED_WAKE_OBSERVE_MS;
@@ -269,6 +280,7 @@ export function createSleepAware(deps: SleepAwareDeps) {
 
   const stops = mode === 'off' ? [] : [
     deps.subscribe('suspend', () => {
+      powerSuspendedAt ??= monotonicNow();
       resetSchedulerWait(deps.now(), false);
       observedSleepGap = false;
       recentInputSince = undefined;
@@ -280,6 +292,7 @@ export function createSleepAware(deps: SleepAwareDeps) {
       }
     }),
     deps.subscribe('resume', () => {
+      finishPowerSuspend();
       if (schedulerWait && !schedulerWait.resumed) resetSchedulerWait(deps.now(), true);
       if (state !== 'asleep') return;
       resumedAt = deps.now();
@@ -309,6 +322,10 @@ export function createSleepAware(deps: SleepAwareDeps) {
     getWakeAt: () => confirmedWake?.at,
     getSchedulerWake: () => schedulerWake,
     isSchedulerHeld: () => schedulerWait !== undefined,
+    powerSleepTime: (mono = monotonicNow()) => ({
+      suspended: powerSuspendedAt !== undefined,
+      suspendedMs: powerSuspendedMs + (powerSuspendedAt === undefined ? 0 : Math.max(0, mono - powerSuspendedAt)),
+    }),
     workNow: () => (sleepStartedAt ?? deps.now()) - elapsedSleepMs,
     isHeld: () => mode === 'enforce' && state !== 'awake',
     subscribe(listener: (state: SleepState) => void) {
@@ -345,6 +362,14 @@ export function installSleepAware(deps: SleepAwareDeps): () => void {
     tracker.dispose();
     if (activeSleepAware === tracker) activeSleepAware = undefined;
   };
+}
+
+export function getPowerSleepTime(mono = performance.now()): { suspended: boolean; suspendedMs: number } {
+  return activeSleepAware?.powerSleepTime(mono) ?? { suspended: false, suspendedMs: 0 };
+}
+
+export function awakeNow(): number {
+  return Date.now() - getPowerSleepTime().suspendedMs;
 }
 
 export const observeSleepDecision: ObserveSleepDecision = (decision, fields) =>
