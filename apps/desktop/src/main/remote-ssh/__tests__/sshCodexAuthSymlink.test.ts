@@ -130,8 +130,10 @@ describe('captureCodexAuthFile symlink resolution and chain attestation', () => 
     expect(chained.publish).toHaveBeenCalledExactlyOnceWith(expect.anything(), payload);
   });
 
-  it('checks and syncs acyclic hard-linked relative symlinks across nested directories while rejecting same-directory symlink loops', async () => {
-    if (process.platform === 'win32') return;
+  // symlink-platform-skip: Windows NTFS cannot hard-link a symbolic link itself via POSIX ln -P.
+  it.skipIf(process.platform === 'win32')(
+    'checks and syncs acyclic hard-linked relative symlinks across nested directories while rejecting same-directory symlink loops',
+    async () => {
     const root = await makeRoot();
     const real = path.join(root, 'auth.json');
     const dirA = path.join(root, 'a');
