@@ -1,5 +1,6 @@
 import {
   assertManagedChromeProfileOwnership,
+  createWindowsChromeProxyGuard,
   dispatchBrowserControlRequest,
 } from './_generated/extension/src/browser/local-dispatch.runtime.js';
 import { ManagedChromeOwnershipError } from './shim/managed-chrome-ownership.js';
@@ -338,21 +339,25 @@ export function createBrowserControlRuntime(
           const command = request.recipeCommand;
           if (!command || !request.targetId) throw new Error('recipeCommand requires an explicit targetId and command');
           const scope = JSON.stringify([request.profile ?? '', request.targetId]);
+          const profile = request.profile?.trim() || undefined;
           if (command.method !== 'Cindy.begin') {
-            await assertManagedChromeProfileOwnership(request.profile?.trim() || undefined);
+            await assertManagedChromeProfileOwnership(profile);
             const data = await recipeSessions.call(scope, command.sessionId ?? '', command.method, command.params);
             return { ok: true, action: request.action, data };
           }
-          const listed = await dispatchBrowserControlRequest({ method: 'GET', path: '/tabs', query: request.profile ? { profile: request.profile } : undefined });
+          const handoff = createWindowsChromeProxyGuard(profile);
+          const listed = await dispatchBrowserControlRequest({ method: 'GET', path: '/tabs', query: profile ? { profile } : undefined });
           if (listed.status >= 400) throw new Error('Cannot resolve browser recipe target');
           const tabs = (listed.body as { tabs?: Array<{ targetId: string; wsUrl?: string }> }).tabs ?? [];
           const resolved = resolveTargetIdFromTabs(request.targetId, tabs);
           if (!resolved.ok) throw new Error(`Selected browser recipe target is ${resolved.reason}`);
           const tab = tabs.find(item => item.targetId === resolved.targetId);
           if (!tab?.wsUrl) throw new Error('Selected browser recipe target is unavailable');
+          const guard = handoff ?? createWindowsChromeProxyGuard(profile);
+          const transport = guard ? await openRecipeSocket(tab.wsUrl, guard) : await openRecipeSocket(tab.wsUrl);
           const data = {
             targetId: tab.targetId,
-            sessionId: recipeSessions.begin(JSON.stringify([request.profile ?? '', tab.targetId]), await openRecipeSocket(tab.wsUrl)),
+            sessionId: recipeSessions.begin(JSON.stringify([request.profile ?? '', tab.targetId]), transport),
           };
           return { ok: true, action: request.action, data };
         } catch (error) {

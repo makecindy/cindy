@@ -987,7 +987,7 @@ describe('BrowserProxyAuthCoordinator', () => {
       allowedHostnames: ['allowed.example'],
     }, { warn: vi.fn() }, () => {}, publicLookup, userDataDir, guard);
     await coordinator.start(cdp.cdpUrl);
-    expect(guard.assertOwnership).toHaveBeenCalledTimes(2);
+    expect(guard.assertOwnership).toHaveBeenCalledTimes(cdp.commands.length + 2);
     revoked = true;
     cdp.disconnect();
 

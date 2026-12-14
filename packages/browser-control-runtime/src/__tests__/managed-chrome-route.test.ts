@@ -130,11 +130,13 @@ describe('Windows Chrome handoff ownership', () => {
       if (entry === 'another operation') {
         await expect(createWindowsChromeProxyGuard(profileName)?.assertOwnership()).rejects.toThrow('ownership could not be verified');
       }
-      socket.send(JSON.stringify({
-        method: 'Network.requestWillBeSent',
-        params: { requestId: 'fixture-request', request: { url: 'https://example.invalid/' } },
-      }));
-      socket.send(JSON.stringify({ method: 'Network.loadingFinished', params: { requestId: 'fixture-request' } }));
+      if (socket.readyState === WebSocket.OPEN) {
+        socket.send(JSON.stringify({
+          method: 'Network.requestWillBeSent',
+          params: { requestId: 'fixture-request', request: { url: 'https://example.invalid/' } },
+        }));
+        socket.send(JSON.stringify({ method: 'Network.loadingFinished', params: { requestId: 'fixture-request' } }));
+      }
 
       await vi.waitFor(() => expect(socket.readyState, commands.join(', ')).toBe(WebSocket.CLOSED), { timeout: 1_200 });
       expect(commands).toEqual(['Network.enable']);

@@ -1,6 +1,7 @@
 import {
   browserProxyRouteKey,
   createWindowsChromeProxyGuard,
+  ManagedChromeOwnershipError,
   parseBrowserProxyServer,
   redactBrowserProxyRoute,
   redactBrowserProxyText,
@@ -37,7 +38,7 @@ export interface ExternalChromeBackendOptions {
   createProxyAuth?: (
     route: BrowserProxyRoute,
     logger: BackendLogger,
-    onFailure: () => void,
+    onFailure: (error?: ManagedChromeOwnershipError) => void,
   ) => Pick<BrowserProxyAuthCoordinator, 'start' | 'dispose'>;
   closeAdoptedBrowser?: (cdpHttpUrl: string, expectedUserDataDir: string) => Promise<boolean>;
   terminateManagedPortOwner?: (params: {
@@ -129,8 +130,8 @@ export class ExternalChromeBackend implements BrowserBackend {
 
   private resolveManagedProfileName(): string | undefined {
     const value = this.options.managedProfileName;
-    if (typeof value === 'function') return value();
-    return value;
+    const name = typeof value === 'function' ? value() : value;
+    return name?.trim() || undefined;
   }
 
   async call(request: BackendRequest, options?: BrowserBackendCallOptions): Promise<BackendResult> {
@@ -502,9 +503,15 @@ export class ExternalChromeBackend implements BrowserBackend {
 
     if (requested.mode === 'proxied') {
       const handoff = createWindowsChromeProxyGuard(this.resolveManagedProfileName());
-      const onFailure = () => {
-        this.routeBlocked = true;
-        this.routeBlockedByUnprovenLiveness = false;
+      let ownershipFailure: ManagedChromeOwnershipError | undefined;
+      const onFailure = (error?: ManagedChromeOwnershipError) => {
+        if (error) {
+          ownershipFailure = error;
+          void this.revokeWindowsHandoff();
+        } else {
+          this.routeBlocked = true;
+          this.routeBlockedByUnprovenLiveness = false;
+        }
       };
       const coordinator = this.options.createProxyAuth?.(requested, this.logger, onFailure)
         ?? new BrowserProxyAuthCoordinator(
@@ -517,26 +524,30 @@ export class ExternalChromeBackend implements BrowserBackend {
         );
       try {
         await coordinator.start(this.resolveCdpHttpUrl());
+        if (ownershipFailure) throw ownershipFailure;
+        if (this.routeBlocked) {
+          throw new Error('proxy authentication failed while the managed browser was starting');
+        }
       } catch (err) {
         await coordinator.dispose();
         disposePreviousRuntime();
+        const conflict = ownershipFailure ?? (err instanceof ManagedChromeOwnershipError ? err : undefined);
+        if (conflict) {
+          await this.revokeWindowsHandoff();
+          return actionWithProxy({
+            ok: false,
+            action: 'start',
+            status: 409,
+            errorCode: 'BROWSER_RUNTIME_UNAVAILABLE',
+            message: redactBrowserProxyText(conflict),
+          }, undefined);
+        }
         await this.stopAndForget(nextRuntime, !handoff);
         return {
           ok: false,
           action: 'start',
           errorCode: 'BROWSER_RUNTIME_ACTION_FAILED',
           message: redactBrowserProxyText(err),
-        };
-      }
-      if (this.routeBlocked) {
-        await coordinator.dispose();
-        disposePreviousRuntime();
-        await this.stopAndForget(nextRuntime, !handoff);
-        return {
-          ok: false,
-          action: 'start',
-          errorCode: 'BROWSER_RUNTIME_ACTION_FAILED',
-          message: 'proxy authentication failed while the managed browser was starting',
         };
       }
       this.auth = coordinator;
@@ -568,7 +579,8 @@ export class ExternalChromeBackend implements BrowserBackend {
 
   private async stopBrowser(request: BackendRequest): Promise<BackendResult> {
     const managedProfile = this.resolveManagedProfileName();
-    const targetsThisBrowser = request.profile === undefined || request.profile === managedProfile;
+    const requestedProfile = request.profile?.trim() || undefined;
+    const targetsThisBrowser = requestedProfile === undefined || requestedProfile === managedProfile;
     const handoff = targetsThisBrowser ? createWindowsChromeProxyGuard(managedProfile) : undefined;
     const result = await this.runtime.call(this.withoutProxy(request));
     if (handoff || this.windowsHandoffRevoked) {

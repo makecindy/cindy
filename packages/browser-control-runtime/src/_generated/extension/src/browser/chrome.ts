@@ -22,7 +22,10 @@ import {
   monitorChromeStartup,
   type ManagedChromeListener,
 } from "../../../../shim/chrome-startup.js";
-import type { WindowsChromeHandoff } from "../../../../shim/managed-chrome-ownership.js";
+import {
+  revokeWindowsChromeHandoff,
+  type WindowsChromeHandoff,
+} from "../../../../shim/managed-chrome-ownership.js";
 import {
   assertManagedLaunchAllowed,
   getWindowsChromeProcessControl,
@@ -1404,7 +1407,7 @@ export async function stopOpenClawChrome(
   const proc = running.proc;
   try {
     if (running.windowsHandoff) {
-      running.windowsHandoff.revoked = true;
+      revokeWindowsChromeHandoff(running.windowsHandoff);
       if (!(await running.windowsHandoff.close())) {
         throw new Error("Windows Chrome handoff could not be torn down safely.");
       }

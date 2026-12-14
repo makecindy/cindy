@@ -1759,6 +1759,7 @@ import { resolveBrowserNavigationProxyMode } from "./browser-proxy-mode.js";`,
 } from "./control-service.js";`,
             `import {
   assertWindowsChromeHandoff,
+  onWindowsChromeHandoffRevoked,
   type WindowsChromeProxyGuard,
 } from "../../../../shim/managed-chrome-ownership.js";
 import { getBrowserControlState } from "../browser-control-state.js";
@@ -1784,21 +1785,29 @@ function resolveWindowsChromeHandoff(profileName?: string) {
   return { profile, handoff, isCurrent };
 }
 
+async function assertWindowsChromeBindingOwnership(
+  binding: NonNullable<ReturnType<typeof resolveWindowsChromeHandoff>>,
+): Promise<void> {
+  const current = getBrowserControlState();
+  if (current && binding.isCurrent()) {
+    refreshResolvedBrowserConfigFromDisk({ current, refreshConfigFromDisk: true, mode: "cached" });
+  }
+  await assertWindowsChromeHandoff(binding.handoff, binding.profile, binding.isCurrent);
+}
+
 export async function assertManagedChromeProfileOwnership(profileName?: string): Promise<void> {
   const binding = resolveWindowsChromeHandoff(profileName);
-  const current = getBrowserControlState();
-  if (!binding || !current) return;
-  if (binding.isCurrent()) refreshResolvedBrowserConfigFromDisk({ current, refreshConfigFromDisk: true, mode: "cached" });
-  await assertWindowsChromeHandoff(binding.handoff, binding.profile, binding.isCurrent);
+  if (binding) await assertWindowsChromeBindingOwnership(binding);
 }
 
 export function createWindowsChromeProxyGuard(profileName?: string): WindowsChromeProxyGuard | undefined {
   const binding = resolveWindowsChromeHandoff(profileName);
   if (!binding) return undefined;
-  const { handoff, profile, isCurrent } = binding;
+  const { handoff, isCurrent } = binding;
   const isRevoked = () => handoff.revoked === true || !isCurrent();
   return {
-    assertOwnership: () => assertWindowsChromeHandoff(handoff, profile, isCurrent),
+    assertOwnership: () => assertWindowsChromeBindingOwnership(binding),
+    onRevoked: (listener) => onWindowsChromeHandoffRevoked(handoff, listener),
     isRevoked,
     close: async () => !isRevoked() && await handoff.close(),
   };
@@ -2593,7 +2602,10 @@ import { assertManagedLaunchAllowed } from "../../../../shim/managed-launch-guar
   monitorChromeStartup,
   type ManagedChromeListener,
 } from "../../../../shim/chrome-startup.js";
-import type { WindowsChromeHandoff } from "../../../../shim/managed-chrome-ownership.js";
+import {
+  revokeWindowsChromeHandoff,
+  type WindowsChromeHandoff,
+} from "../../../../shim/managed-chrome-ownership.js";
 import {
   assertManagedLaunchAllowed,
   getWindowsChromeProcessControl,
@@ -2770,7 +2782,7 @@ import {
             `  const proc = running.proc;
   try {
     if (running.windowsHandoff) {
-      running.windowsHandoff.revoked = true;
+      revokeWindowsChromeHandoff(running.windowsHandoff);
       if (!(await running.windowsHandoff.close())) {
         throw new Error("Windows Chrome handoff could not be torn down safely.");
       }

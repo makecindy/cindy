@@ -10,6 +10,7 @@ import { splitWindowsCommandLine } from '../../openWithApps.js';
 
 import {
   isBrowserProxyRequestUrlAllowedAsync,
+  ManagedChromeOwnershipError,
   managedProfilePidOwnsCdpPort,
   pidIsManagedChromeForProfile,
   readManagedProfileOwnerPid,
@@ -546,11 +547,13 @@ export class BrowserProxyAuthCoordinator {
   private failed = false;
   private cdpHttpUrl: string | undefined;
   private teardown: Promise<void> | undefined;
+  private stopWatchingOwnership: (() => void) | undefined;
+  private ownershipFailure: ManagedChromeOwnershipError | undefined;
 
   constructor(
     private readonly route: BrowserProxyRoute,
     private readonly logger: { warn(message: string, ...args: unknown[]): void },
-    private readonly onFailure: () => void = () => {},
+    private readonly onFailure: (error?: ManagedChromeOwnershipError) => void = () => {},
     private readonly lookupFn?: LookupFn,
     private readonly managedUserDataDir?: string,
     private readonly windowsHandoff?: WindowsChromeProxyGuard,
@@ -563,13 +566,17 @@ export class BrowserProxyAuthCoordinator {
   async start(cdpHttpUrl: string): Promise<void> {
     if (this.route.mode !== 'proxied') return;
     this.cdpHttpUrl = cdpHttpUrl;
-    await this.windowsHandoff?.assertOwnership();
+    if (this.windowsHandoff) {
+      this.stopWatchingOwnership = this.windowsHandoff.onRevoked?.(error => this.revokeOwnership(error));
+      await this.assertProxyOwnership();
+    }
     let wsUrl: string;
     try {
       wsUrl = await fetchBrowserWebSocketUrl(cdpHttpUrl);
     } catch {
-      throw new Error('proxy authentication setup could not reach the managed browser');
+      throw this.ownershipFailure ?? new Error('proxy authentication setup could not reach the managed browser');
     }
+    if (this.closing) throw this.ownershipFailure ?? new Error('proxy authentication channel is closed');
 
     const socket = new WebSocket(wsUrl, { handshakeTimeout: COMMAND_TIMEOUT_MS });
     this.socket = socket;
@@ -594,11 +601,11 @@ export class BrowserProxyAuthCoordinator {
       };
       const onError = () => {
         cleanup();
-        reject(new Error('proxy authentication channel could not open'));
+        reject(this.ownershipFailure ?? new Error('proxy authentication channel could not open'));
       };
       const onClose = () => {
         cleanup();
-        reject(new Error('proxy authentication channel closed before setup'));
+        reject(this.ownershipFailure ?? new Error('proxy authentication channel closed before setup'));
       };
       const cleanup = () => {
         socket.off('open', onOpen);
@@ -610,7 +617,7 @@ export class BrowserProxyAuthCoordinator {
       socket.once('close', onClose);
     });
 
-    await this.windowsHandoff?.assertOwnership();
+    if (this.windowsHandoff) await this.assertProxyOwnership();
     await this.command('Target.setDiscoverTargets', { discover: true });
     await this.command('Target.setAutoAttach', {
       autoAttach: true,
@@ -633,15 +640,23 @@ export class BrowserProxyAuthCoordinator {
     }
     await this.command('Target.getTargets');
     await this.drainEventTasks();
-    if (this.failed) throw new Error('proxy authentication setup failed');
+    if (this.ownershipFailure) throw this.ownershipFailure;
+    if (this.failed || this.closing) throw new Error('proxy authentication setup failed');
   }
 
   async dispose(): Promise<void> {
     const teardown = this.teardown;
     this.teardown = undefined;
     if (teardown) await teardown.catch(() => undefined);
+    this.closeConnection();
+  }
+
+  private closeConnection(): void {
+    if (this.closing) return;
     this.closing = true;
-    this.rejectPending(new Error('proxy authentication channel closed'));
+    this.stopWatchingOwnership?.();
+    this.stopWatchingOwnership = undefined;
+    this.rejectPending(this.ownershipFailure ?? new Error('proxy authentication channel closed'));
     const socket = this.socket;
     this.socket = undefined;
     if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) {
@@ -656,6 +671,22 @@ export class BrowserProxyAuthCoordinator {
     this.workerClosures.clear();
     this.sessionTargets.clear();
     this.eventTasks.clear();
+  }
+
+  private revokeOwnership(error?: ManagedChromeOwnershipError): void {
+    if (this.closing) return;
+    this.ownershipFailure = error;
+    this.closeConnection();
+    if (error) this.onFailure(error);
+  }
+
+  private async assertProxyOwnership(): Promise<void> {
+    try {
+      await this.windowsHandoff?.assertOwnership();
+    } catch (error) {
+      if (error instanceof ManagedChromeOwnershipError) this.revokeOwnership(error);
+      throw error;
+    }
   }
 
   private closeWorkerTarget(targetId: string): Promise<void> {
@@ -737,6 +768,7 @@ export class BrowserProxyAuthCoordinator {
   }
 
   private handleMessage(data: WebSocket.RawData): void {
+    if (this.closing) return;
     let message: CdpResponse;
     try {
       message = JSON.parse(Buffer.isBuffer(data) ? data.toString('utf8') : String(data)) as CdpResponse;
@@ -770,6 +802,7 @@ export class BrowserProxyAuthCoordinator {
             await this.command('Runtime.runIfWaitingForDebugger', {}, sessionId);
           }
         } catch {
+          if (this.closing) return;
           this.logger.warn('browser proxy authentication could not prepare a new browser target');
           if (isWorkerTargetType(targetInfo?.type) && targetInfo?.targetId) {
             try {
@@ -936,13 +969,11 @@ export class BrowserProxyAuthCoordinator {
     await Promise.allSettled([...this.eventTasks]);
   }
 
-  private command(method: string, params?: Record<string, unknown>, sessionId?: string): Promise<unknown> {
-    if (this.windowsHandoff?.isRevoked()) {
-      return Promise.reject(new Error('Windows Chrome proxy route was revoked'));
-    }
+  private async command(method: string, params?: Record<string, unknown>, sessionId?: string): Promise<unknown> {
     const socket = this.socket;
-    if (!socket || socket.readyState !== WebSocket.OPEN) {
-      return Promise.reject(new Error('proxy authentication channel is not open'));
+    if (socket && this.windowsHandoff) await this.assertProxyOwnership();
+    if (!socket || this.socket !== socket || socket.readyState !== WebSocket.OPEN) {
+      throw this.ownershipFailure ?? new Error('proxy authentication channel is not open');
     }
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
