@@ -2619,7 +2619,7 @@ describe('queued cold start keeps the persisted Plan', () => {
 });
 
 describe('pre-send account history wiring', () => {
-  const start = registerSource.indexOf('const subscriptionAccountRecoveryDeps =');
+  const start = registerSource.indexOf('const resolveCodexHistoryHome =');
   const end = registerSource.indexOf('let runtimePluginBudgetClearer:', start);
   expect(start).toBeGreaterThanOrEqual(0);
   expect(end).toBeGreaterThan(start);
