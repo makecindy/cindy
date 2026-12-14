@@ -2,7 +2,12 @@ import { mkdir, mkdtemp, readdir, realpath, rm, writeFile } from 'node:fs/promis
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ProjectCloneProgress, ProjectImportJob } from '@cindy/maker-shared/project-alias-sync';
+import {
+  parseProjectImportJobs,
+  PROJECT_IMPORT_GIT_MISSING_DETAIL,
+  type ProjectCloneProgress,
+  type ProjectImportJob,
+} from '@cindy/maker-shared/project-alias-sync';
 import { GitRunError } from '../git-review/gitRunner';
 import { reserveNewProject } from '../projectCreation';
 import {
@@ -106,6 +111,40 @@ describe('projectImportCore', () => {
     } finally {
       offChanged();
       offRegistered();
+    }
+  });
+
+  it.each([
+    { gitMissing: true, reason: 'git_missing' },
+    { gitMissing: false, reason: 'unknown' },
+  ] as const)('publishes a compatible failure snapshot for $reason', async ({ gitMissing, reason }) => {
+    const reserved = await reserveNewProject(
+      { name: 'Demo', repositoryUrl: 'https://git.example.invalid/demo' },
+      () => {},
+      { root: async () => root, git: vi.fn() as never, github: async () => '/tools/gh' },
+    );
+    const changed = deferred<readonly ProjectImportJob[]>();
+    const unsubscribe = subscribeProjectImportsChanged(({ jobs }) => {
+      if (jobs[0]?.status === 'failed') changed.resolve(jobs);
+    });
+    const finalize = vi.fn();
+    try {
+      const job = startAsyncProjectImport({
+        owner: currentOwner, reserved, name: 'Demo', assertBackgroundCurrent: () => {},
+        finalize,
+        deps: { git: vi.fn().mockRejectedValue(new GitRunError({
+          args: ['clone'], exitCode: 1, stdout: '', stderr: PROJECT_IMPORT_GIT_MISSING_DETAIL, gitMissing,
+        })) },
+      });
+      const pushed = await changed.promise;
+      expect(pushed[0]).toMatchObject({ id: job.id, status: 'failed', errorCode: 'unknown' });
+      expect(pushed[0]?.errorDetail === PROJECT_IMPORT_GIT_MISSING_DETAIL).toBe(gitMissing);
+      expect(listProjectImports()).toEqual(pushed);
+      expect(parseProjectImportJobs(pushed)[0]).toMatchObject({ id: job.id, errorCode: reason });
+      expect(finalize).not.toHaveBeenCalled();
+      expect(await readdir(root)).toEqual([]);
+    } finally {
+      unsubscribe();
     }
   });
 

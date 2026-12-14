@@ -3,7 +3,7 @@ import { observeCloneProgress } from './cloneProgress.js';
 import type { ProjectCloneProgress } from '@cindy/maker-shared/project-alias-sync';
 import { constants as osConstants } from 'node:os';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 
 export interface GitRunResult {
@@ -139,6 +139,17 @@ interface GitTextRunOptions extends GitRunOptions {
   onCloneProgress?: (progress: ProjectCloneProgress) => void;
 }
 
+function confirmPosixGitMissing(cwd: string | undefined, env: NodeJS.ProcessEnv, signal: AbortSignal | undefined) {
+  return new Promise<boolean>((resolve) => {
+    execFile('/bin/sh', ['-c', 'command -v git > /dev/null || exit 127'], {
+      cwd,
+      env: { PATH: env.PATH ?? '/usr/bin:/bin' },
+      timeout: 2_000,
+      signal,
+    }, (error) => resolve(error?.code === 127));
+  }).catch(() => false);
+}
+
 async function runGitOnce(args: readonly string[], opts: GitTextRunOptions, operation = args): Promise<GitRunResult> {
   const allowed = new Set(opts.allowedExitCodes ?? [0]);
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
@@ -160,9 +171,10 @@ async function runGitOnce(args: readonly string[], opts: GitTextRunOptions, oper
     checkGitReviewDispatch(opts.cwd, operation);
     const job = process.platform === 'win32' && opts.killProcessGroup && opts.stdin === undefined && opts.cloneIdleTimeoutMs !== undefined
       ? windowsCloneCommand(args) : undefined;
+    const env = gitChildEnv({ ...opts.extraEnv, ...job?.env });
     const child = spawn(job?.file ?? 'git', job?.args ?? [...args], {
       cwd: opts.cwd,
-      env: gitChildEnv({ ...opts.extraEnv, ...job?.env }),
+      env,
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
       ...(group ? { detached: true } : {}),
@@ -273,23 +285,27 @@ async function runGitOnce(args: readonly string[], opts: GitTextRunOptions, oper
       if (readProgress) readProgress(chunk);
       else stderrChunks.push(chunk);
     });
-    child.on('error', (err) => {
+    child.on('error', (err: NodeJS.ErrnoException) => {
       if (stopping) {
         rejectStopped(Boolean(job));
         return;
       }
       finish(() => {
-        reject(
-          new GitRunError({
-            args,
-            cwd: opts.cwd,
-            exitCode: null,
-            stdout: Buffer.concat(stdoutChunks).toString('utf8'),
-            stderr: collectStderr(),
-            cause: err,
-            cloneCleanupUnconfirmed: Boolean(job && child.pid !== undefined),
-          }),
-        );
+        const rejectSpawn = (gitMissing?: boolean) => reject(new GitRunError({
+          args,
+          cwd: opts.cwd,
+          exitCode: null,
+          stdout: Buffer.concat(stdoutChunks).toString('utf8'),
+          stderr: collectStderr(),
+          cause: err,
+          cloneCleanupUnconfirmed: Boolean(job && child.pid !== undefined),
+          gitMissing,
+        }));
+        if (process.platform !== 'win32' && opts.cloneIdleTimeoutMs !== undefined && err.code === 'ENOENT') {
+          void confirmPosixGitMissing(opts.cwd, env, opts.signal).then((missing) => rejectSpawn(missing || undefined));
+        } else {
+          rejectSpawn();
+        }
       });
     });
     child.on('close', (code, signal) => {

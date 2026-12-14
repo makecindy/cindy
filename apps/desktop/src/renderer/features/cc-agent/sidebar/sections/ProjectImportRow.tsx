@@ -91,7 +91,8 @@ export const ProjectImportRow = memo(function ProjectImportRow({
         <p
           title={isFailed && job.errorDetail ? job.errorDetail : statusText}
           className={cn(
-            'mt-0.5 truncate text-11 tabular-nums',
+            'mt-0.5 text-11 tabular-nums',
+            job.errorCode === 'git_missing' ? 'whitespace-normal' : 'truncate',
             isFailed ? 'text-[var(--error-fg)]' : 'text-[var(--text-secondary)]',
           )}
         >

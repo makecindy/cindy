@@ -171,7 +171,7 @@ function ProjectImportBannerRow({
               styles.subtitle,
               { color: isFailed ? colors.errorText : colors.textSecondary },
             ]}
-            numberOfLines={1}
+            numberOfLines={job.errorCode === 'git_missing' ? undefined : 1}
           >
             {statusText}
           </Text>

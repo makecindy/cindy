@@ -1,12 +1,16 @@
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { WINDOWS_CLONE_CANCELLED, WINDOWS_CLONE_GIT_MISSING } from '../windowsCloneJob';
 import { GitRunError, runGit, runGitBuffer, withGitExecutionBackend, withGitReviewDispatchCheck } from '../gitRunner';
 
-vi.mock('node:child_process', () => ({
+vi.mock('node:child_process', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('node:child_process')>()),
   spawn: vi.fn(),
 }));
 
@@ -230,6 +234,32 @@ describe('git-review gitRunner', () => {
       });
     } finally {
       vi.unstubAllGlobals();
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')('distinguishes a missing Git executable from a vanished cwd or missing interpreter', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'cindy clone path '));
+    try {
+      const cwd = path.join(root, 'checkout');
+      const bin = path.join(root, 'bin');
+      await mkdir(cwd);
+      await mkdir(bin);
+      const { spawn: realSpawn } = await vi.importActual<typeof import('node:child_process')>('node:child_process');
+      vi.mocked(spawn).mockImplementation(realSpawn);
+      const options = { cwd, cloneIdleTimeoutMs: 300_000, extraEnv: { PATH: '../bin' } };
+      await expect(runGit(['clone'], options)).rejects.toMatchObject({
+        gitMissing: true, cause: { code: 'ENOENT' },
+      });
+      await writeFile(path.join(bin, 'git'), '#!/nonexistent/interpreter\n', { mode: 0o755 });
+      await expect(runGit(['clone'], options)).rejects.toMatchObject({
+        gitMissing: undefined, cause: { code: 'ENOENT' },
+      });
+      await rm(cwd, { recursive: true });
+      await expect(runGit(['clone'], options)).rejects.toMatchObject({
+        gitMissing: undefined, cause: { code: 'ENOENT' },
+      });
+    } finally {
+      await rm(root, { recursive: true, force: true });
     }
   });
 

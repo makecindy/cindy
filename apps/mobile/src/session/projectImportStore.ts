@@ -484,6 +484,8 @@ export function formatMobileProjectImportFailure(
   t: TFunction,
 ): string {
   switch (errorCode) {
+    case 'git_missing':
+      return t('settings.projectInfo.importErrors.gitMissing');
     case 'stalled_timeout':
       return t('settings.projectInfo.importErrors.stalledTimeout');
     case 'timeout':
