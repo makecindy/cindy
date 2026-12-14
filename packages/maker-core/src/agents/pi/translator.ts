@@ -182,6 +182,9 @@ export interface PiTranslateContext {
   toolNamesByCallId: Map<string, string>;
   plan: PiPlan;
   pendingPlans: Map<string, unknown>;
+  silentCompletionCallId: string | null;
+  silentCompletionConfirmed: boolean;
+  turnToolsFailed: boolean;
   pendingWorkerDispatches: Set<string>;
   workerDispatched: boolean;
   activeCompaction: { generation: number; background: boolean; model?: string } | null;
@@ -299,6 +302,9 @@ export function createPiTranslateContext(
     toolNamesByCallId: new Map(),
     plan: new PiPlan(),
     pendingPlans: new Map(),
+    silentCompletionCallId: null,
+    silentCompletionConfirmed: false,
+    turnToolsFailed: false,
     pendingWorkerDispatches: new Set(),
     workerDispatched: false,
     pendingAssistantError: null,
@@ -410,6 +416,9 @@ export function disposePiTranslateContext(ctx: PiTranslateContext): void {
   ctx.subagentToolCalls.clear();
   ctx.toolNamesByCallId.clear();
   ctx.pendingPlans.clear();
+  ctx.silentCompletionCallId = null;
+  ctx.silentCompletionConfirmed = false;
+  ctx.turnToolsFailed = false;
   ctx.pendingWorkerDispatches.clear();
   ctx.workerDispatched = false;
 }
@@ -851,6 +860,18 @@ function confirmsWorkerDispatch(text: string): boolean {
   }
 }
 
+function confirmsScheduledSilentCompletion(text: string): boolean {
+  try {
+    const receipt = JSON.parse(text) as {
+      ok?: unknown; data?: { silenced?: unknown; completed?: unknown; runId?: unknown };
+    } | null;
+    return receipt?.ok === true && receipt.data?.silenced === true && receipt.data.completed === true
+      && typeof receipt.data.runId === 'string' && receipt.data.runId.length > 0;
+  } catch {
+    return false;
+  }
+}
+
 function isRedactedThinkingDelta(delta: Record<string, unknown>, contentIndex: number): boolean {
   const partial = delta.partial;
   if (typeof partial === 'object' && partial !== null) {
@@ -921,6 +942,8 @@ function translatePiEventInternal(
     }
     case 'agent_start': {
       ctx.replyPhase = null;
+      ctx.silentCompletionCallId = null;
+      ctx.silentCompletionConfirmed = false;
       if (ctx.isStreaming && !ctx.turnSettled && !ctx.terminalAssistantErrorEmitted
           && ctx.pendingHostTurnStartToken === null) {
         ctx.pendingAssistantError = null;
@@ -972,6 +995,7 @@ function translatePiEventInternal(
       ctx.delegatedUsageIncompleteTaskIds.clear();
       ctx.subagentToolCalls.clear();
       ctx.toolNamesByCallId.clear();
+      ctx.turnToolsFailed = false;
       ctx.pendingWorkerDispatches.clear();
       ctx.workerDispatched = false;
       ctx.streamStopTokenByIndex.clear();
@@ -987,6 +1011,10 @@ function translatePiEventInternal(
     case 'message_start': {
       ctx.replyPhase = null;
       const role = (event.message as { role?: string } | undefined)?.role;
+      if (role === 'user') {
+        ctx.silentCompletionCallId = null;
+        ctx.silentCompletionConfirmed = false;
+      }
       if (role && role !== 'assistant') return;
       ctx.thinkingBlocks.clear();
       ctx.streamStopTokenByIndex.clear();
@@ -1071,6 +1099,8 @@ function translatePiEventInternal(
       const transientAssistantFailure = !hostInitiatedAbort
         && isPiTransientAssistantFailure(message);
       if (transientAssistantFailure) {
+        ctx.silentCompletionCallId = null;
+        ctx.silentCompletionConfirmed = false;
         const rawError = message.errorMessage?.trim() || fullText.trim() || 'Pi agent request failed';
         ctx.pendingAssistantError = piAssistantErrorOf(rawError);
         if (message.api === 'openai-responses' && !ctx.pendingAssistantError.reason
@@ -1128,6 +1158,16 @@ function translatePiEventInternal(
       const toolUseId = String(event.toolCallId ?? '');
       const toolName = String(event.toolName ?? 'tool');
       const toolArgs = (event.args as Record<string, unknown>) ?? {};
+      ctx.silentCompletionCallId = null;
+      ctx.silentCompletionConfirmed = false;
+      ctx.turnToolsFailed ||= !toolUseId || ctx.toolNamesByCallId.has(toolUseId);
+      if (ctx.isStreaming && !ctx.turnSettled && toolUseId && toolName === 'cindy_mcp_call_tool'
+          && toolArgs.server === 'cindy_scheduler' && toolArgs.tool === 'call_tool') {
+        const call = toolArgs.args as { name?: unknown; args?: { completed?: unknown } } | undefined;
+        if (call?.name === 'schedule_silence_current_run' && call.args?.completed === true) {
+          ctx.silentCompletionCallId = toolUseId;
+        }
+      }
       if (toolUseId) ctx.toolNamesByCallId.set(toolUseId, toolName);
       if (toolName === 'update_plan' && event.cindyPlanCall === true && !event.parentToolCallId && toolUseId) {
         ctx.pendingPlans.set(toolUseId, toolArgs);
@@ -1245,6 +1285,12 @@ function translatePiEventInternal(
           ?? (toolUseId ? ctx.toolNamesByCallId.get(toolUseId) : undefined)
           ?? '',
       );
+      ctx.turnToolsFailed ||= !toolUseId || ctx.toolNamesByCallId.get(toolUseId) !== toolName
+        || event.isError !== false;
+      if (toolUseId && toolUseId === ctx.silentCompletionCallId) {
+        ctx.silentCompletionCallId = null;
+        ctx.silentCompletionConfirmed = !ctx.turnToolsFailed && confirmsScheduledSilentCompletion(rawText);
+      }
       if (toolUseId) ctx.toolNamesByCallId.delete(toolUseId);
       if (toolName === 'update_plan' && ctx.pendingPlans.has(toolUseId)) {
         const input = ctx.pendingPlans.get(toolUseId);
@@ -1283,6 +1329,7 @@ function translatePiEventInternal(
           && !subagentSpawnResultIndicatesRunning(PI_SUBAGENT_TOOL_NAME, fullText)
           ? (isError ? 'failed' : 'completed')
           : subagentToolCall.status;
+        ctx.turnToolsFailed ||= status !== 'completed';
         queue.push({
           type: 'agent_task_update',
           data: {
@@ -1382,7 +1429,9 @@ function translatePiEventInternal(
         && !safetyRefusalStopped
         && pendingAssistantError === null
         && !ctx.terminalAssistantErrorEmitted
-        && ctx.finalAssistantText.trim().length === 0;
+        && ctx.finalAssistantText.trim().length === 0
+        && !(ctx.finalAssistantStopReason === 'stop' && ctx.silentCompletionConfirmed
+          && !ctx.turnToolsFailed && ctx.toolNamesByCallId.size === 0);
       if (silentStop) {
         ctx.logger.warn('pi turn settled without a user-facing assistant reply', {
           turnGeneration: ctx.turnGeneration,

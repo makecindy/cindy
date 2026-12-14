@@ -2005,7 +2005,7 @@ export function prependHandoffToUserMessage(
   return prependNoteToWireUserMessage(message, handoff);
 }
 
-function appendNoteToWireUserMessage(
+export function appendNoteToWireUserMessage(
   message: HandoffWireMessage,
   note: string,
 ): HandoffWireMessage {

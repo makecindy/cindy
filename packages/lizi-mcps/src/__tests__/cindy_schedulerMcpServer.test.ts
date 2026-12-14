@@ -1216,6 +1216,25 @@ describe('schedule_silence_current_run — runId resolution branches', () => {
     expect(fake.silencedArg).toBe('run-owned');
   });
 
+  it.each([undefined, false, true])('acknowledges completion only when requested: %s', async completed => {
+    const { fake, registry } = setup({ sessionId: 'sess-1', inflightRunForSession: 'run-owned' });
+    const env = await callSilence(registry, { completed, runId: 'run-other' });
+    expect(env.data).toEqual({
+      silenced: true, runId: 'run-owned', ...(completed === true ? { completed: true } : {}),
+    });
+    expect(fake.silencedArg).toBe('run-owned');
+  });
+
+  it.each([
+    { vendorRunId: 'run-without-context' },
+    { sessionId: 'sess-1' },
+    { sessionId: 'sess-1', inflightRunForSession: 'run-ended', silenceReturns: false },
+  ])('does not confirm completion without a calling task’s active run: %j', async opts => {
+    const { registry } = setup(opts);
+    expect(await callSilence(registry, { completed: true, runId: 'run-other' }))
+      .toMatchObject({ ok: false, code: 'NOT_FOUND' });
+  });
+
   it('sessionId 已知 + 无 in-flight run → NOT_FOUND(不回退到传入 runId)', async () => {
     const { fake, registry } = setup({
       sessionId: 'sess-1',
