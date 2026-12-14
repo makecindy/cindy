@@ -3286,12 +3286,17 @@ function VisualMockDeviceLinkProvider({ children }: { children: ReactNode }) {
   ), [value]);
   useEffect(() => {
     let mounted = true;
-    void import('@/debug/visualMock')
-      .then(({ prepareVisualMockDeviceLinkContext }) => prepareVisualMockDeviceLinkContext())
-      .then((context) => {
-        if (mounted) setValue(context);
-      });
-    return () => { mounted = false; };
+    let unsubscribe: (() => void) | undefined;
+    void import('@/debug/visualMock').then(async (mock) => {
+      const context = await mock.prepareVisualMockDeviceLinkContext();
+      if (!mounted) return;
+      setValue(context);
+      unsubscribe = mock.subscribeVisualPeerReconnect(() => setValue(mock.createVisualMockDeviceLinkContext()));
+    });
+    return () => {
+      mounted = false;
+      unsubscribe?.();
+    };
   }, []);
   if (!value || !stateStore) return null;
   return <DeviceLinkActionsContext.Provider value={value}>
