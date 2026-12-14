@@ -105,6 +105,7 @@ export const MAKER_INVOKE = {
   MODEL_PRICE_OVERRIDE_RESET: 'maker:model-price-override:reset',
   MODEL_CONTEXT_LIMIT_GET: 'maker:model-context-limit:get',
   MODEL_IMAGE_INPUT_GET: 'maker:model-image-input:get',
+  MODEL_REASONING_SET: 'maker:model-reasoning:set',
   MODEL_IMAGE_INPUT_SET: 'maker:model-image-input:set',
   MODEL_COMPACTION_SET: 'maker:model-compaction:set',
   MODEL_CONTEXT_LIMIT_SET: 'maker:model-context-limit:set',
