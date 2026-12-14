@@ -1975,6 +1975,40 @@ function productionHarness(options: {
       h.callbacks.getTailFollower().reset();
     });
 
+    it.each(['layout', 'scroll', 'touch'])('corrects list-first fitting disclosure growth through %s', (delivery) => {
+      vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
+      vi.stubGlobal('cancelAnimationFrame', vi.fn());
+      const h = productionHarness({ realTailFollower: true });
+      h.listDataRef.current = [makeWorkGroupItem('a')];
+      h.scrollMetricsRef.current = { contentHeight: 460, viewportHeight: 800, offsetY: 0 };
+      h.callbacks.releaseTurnTopAnchor(true, 'a');
+      h.callbacks.handleContentSize(400, 700);
+      const getState = h.mockListRef.current.getState;
+      let contentLength = 720;
+      h.mockListRef.current.getState = () => ({ ...getState(), contentLength });
+      if (delivery === 'touch') h.callbacks.handleHistoryTouchStart({ nativeEvent: { pageY: 100 } });
+      if (delivery === 'scroll') h.callbacks.handleScroll({ nativeEvent: {
+        contentSize: { height: 700 }, contentOffset: { y: 0 }, layoutMeasurement: { height: 450 },
+      } });
+      h.callbacks.handleListLayout({ nativeEvent: { layout: { height: 450 } } });
+      if (delivery === 'touch') {
+        expect(h.mockListRef.current.scrollToOffset).not.toHaveBeenCalled();
+        h.callbacks.handleHistoryTouchEnd({ nativeEvent: { pageY: 100 } });
+      }
+      h.callbacks.handleScroll({ nativeEvent: {
+        contentSize: { height: 720 }, contentOffset: { y: 270 }, layoutMeasurement: { height: 450 },
+      } });
+      h.callbacks.handleContentSize(400, 720);
+      expect(h.mockListRef.current.scrollToOffset).toHaveBeenLastCalledWith({ animated: false, offset: 270 });
+      expect(h.mockListRef.current.scrollToOffset).toHaveBeenCalledTimes(1);
+      expect(h.nearBottomRef.current).toBe(true);
+      contentLength = 1800;
+      h.callbacks.handleContentSize(400, 1800);
+      expect(h.mockListRef.current.scrollToOffset).toHaveBeenCalledTimes(1);
+      expect(h.nearBottomRef.current).toBe(false);
+      h.callbacks.getTailFollower().reset();
+    });
+
     it.each(['layout', 'scroll', 'touch'])('retains disclosure growth invalidation before content sizing through %s', (delivery) => {
       vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
       vi.stubGlobal('cancelAnimationFrame', vi.fn());

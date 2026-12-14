@@ -2678,7 +2678,8 @@ export function MessageRenderer({
       disclosureViewportRef.current = null;
       return;
     }
-    if (metrics.contentHeight > baseline.contentHeight + MOBILE_ANCHOR_VERIFY_TOLERANCE
+    if ((metrics.contentHeight > baseline.contentHeight + MOBILE_ANCHOR_VERIFY_TOLERANCE
+      && metrics.contentHeight > baseline.viewportHeight)
       || isUserControllingScroll()) {
       disclosureViewportRef.current = metrics.contentHeight <= metrics.viewportHeight ? metrics : baseline;
       return;
