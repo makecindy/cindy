@@ -589,7 +589,14 @@ function isSafeOutputRef(value: unknown): value is string {
   return typeof value === 'string' && OUTPUT_REF_RE.test(value) && !value.startsWith('.');
 }
 
-async function readBoundedRunFile(file: string, maxBytes: number): Promise<string | null> {
+class RunArtifactSizeChangedError extends Error {}
+
+async function readBoundedRunFile(
+  file: string,
+  maxBytes: number,
+  options: { allowAppendPrefix?: boolean } = {},
+): Promise<string | null> {
+  const allowAppendPrefix = options.allowAppendPrefix === true;
   for (let attempt = 0; ; attempt += 1) {
     try {
       const preflight = await fs.lstat(file);
@@ -601,21 +608,28 @@ async function readBoundedRunFile(file: string, maxBytes: number): Promise<strin
       try {
         const stat = await handle.stat();
         if (!stat.isFile() || stat.size > maxBytes) return null;
-        const buffer = Buffer.allocUnsafe(stat.size + 1);
+        const buffer = Buffer.allocUnsafe(allowAppendPrefix ? stat.size : stat.size + 1);
         let used = 0;
         while (used < buffer.length) {
           const { bytesRead } = await handle.read(buffer, used, buffer.length - used, used);
           if (bytesRead === 0) break;
           used += bytesRead;
         }
-        if (used > stat.size) throw new Error('run artifact changed size while reading');
+        if (!allowAppendPrefix && used > stat.size) {
+          throw new RunArtifactSizeChangedError('run artifact changed size while reading');
+        }
         return buffer.toString('utf8', 0, used);
       } finally {
         await handle.close();
       }
     } catch (error) {
       if ((error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') return null;
-      if (!isTransientFileShareError(error) || attempt >= READ_RETRY_ATTEMPTS - 1) return null;
+      if (
+        (!isTransientFileShareError(error) && !(error instanceof RunArtifactSizeChangedError))
+        || attempt >= READ_RETRY_ATTEMPTS - 1
+      ) {
+        return null;
+      }
       await new Promise<void>((resolve) => setTimeout(
         resolve,
         Math.min(READ_RETRY_STEP_MS * (attempt + 1), READ_RETRY_MAX_MS),
@@ -689,7 +703,11 @@ async function readUsageSegmentsSidecar(runDir: string): Promise<{
   all: PiSubagentUsageSegmentStatus[];
   byChild: Map<string, PiSubagentUsageSegmentStatus[]>;
 } | null> {
-  const rawText = await readBoundedRunFile(path.join(runDir, 'usage-segments.jsonl'), MAX_USAGE_SEGMENTS_BYTES);
+  const rawText = await readBoundedRunFile(
+    path.join(runDir, 'usage-segments.jsonl'),
+    MAX_USAGE_SEGMENTS_BYTES,
+    { allowAppendPrefix: true },
+  );
   if (rawText === null) return null;
   const all: PiSubagentUsageSegmentStatus[] = [];
   const byChild = new Map<string, PiSubagentUsageSegmentStatus[]>();
