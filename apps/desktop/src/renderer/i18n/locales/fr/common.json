@@ -18935,6 +18935,8 @@
       "gatewayQuotaExhausted": "Votre solde Cindy AI est épuisé. Ajoutez des fonds pour continuer.",
       "viewBalance": "Voir le solde",
       "pluginEngineSignIn": "Se connecter",
+      "pluginLoginRequired": "Vous devez vous connecter à {{pluginName}}. Connectez-vous dans les paramètres du plugin, puis réessayez.",
+      "openPluginSettings": "Ouvrir les paramètres du plugin",
       "viewBalanceTitle": "Ouvrir Facturation pour consulter votre solde et ajouter des fonds",
       "credentialSwitchBusy": "Une autre tâche Codex est toujours en cours d'exécution : le fournisseur de cette tâche ne peut donc pas encore être appliqué (le processus Codex partagé doit redémarrer). Réessayez une fois ces tâches terminées.",
       "accountBoundaryPending": "Cindy est encore en train de changer l'état du compte : cette tâche ne peut donc pas encore démarrer. Patientez un instant, puis cliquez sur Réessayer. Si le problème persiste, redémarrez Cindy.",

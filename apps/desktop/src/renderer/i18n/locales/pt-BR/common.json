@@ -18935,6 +18935,8 @@
       "gatewayQuotaExhausted": "Seu saldo do Cindy AI acabou. Adicione fundos para continuar.",
       "viewBalance": "Ver saldo",
       "pluginEngineSignIn": "Entrar",
+      "pluginLoginRequired": "Você precisa entrar em {{pluginName}}. Entre nas configurações do plugin e tente novamente.",
+      "openPluginSettings": "Abrir configurações do plugin",
       "viewBalanceTitle": "Abra Uso e cobrança para verificar seu saldo e adicionar fundos",
       "credentialSwitchBusy": "Outra tarefa do Codex ainda está em execução, então o provedor desta tarefa ainda não pode ser aplicado (o processo compartilhado do Codex precisa ser reiniciado). Tente novamente quando essas tarefas terminarem.",
       "accountBoundaryPending": "O Cindy ainda está alterando o estado da conta, então esta tarefa ainda não pode começar. Aguarde um momento e pressione Tentar novamente. Se isso persistir, reinicie o Cindy.",
