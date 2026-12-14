@@ -286,6 +286,7 @@ function installElectronBridge(): void {
   const w = globalThis as unknown as { window: Record<string, unknown> };
   w.window = {
     electronAPI: {
+      remoteOutbox: { list: vi.fn(async () => []), upsert: vi.fn(async () => {}), remove: vi.fn(async () => {}), removeSession: vi.fn(async () => {}) },
       maker: {
         input,
         onInputProjection: (cb: (data: unknown) => void) => {
@@ -3712,6 +3713,10 @@ describe('makerChatStore text delta batching', () => {
     expect(input.retryLastError).not.toHaveBeenCalled();
     expect(input.persistTurnErrorDeferred).toHaveBeenCalledOnce();
     expect(makerChatStore.getSnapshot(SESSION_ID).error).toContain('LiteLLM_VerificationTokenTable');
+    expect(errorBannerLog).toHaveBeenCalledWith(
+      'SDK error surfaced to user',
+      expect.stringContaining('LiteLLM_VerificationTokenTable'),
+    );
   });
 
   it('deferred persist IPC 回执只绑定 persistId，写失败时离开视图也不清 live error', async () => {
@@ -5279,6 +5284,7 @@ describe('makerChatStore text delta batching', () => {
       undefined,
       { beforeEnqueue: () => preflight },
     );
+    await expect(send).resolves.toBe(true);
 
     expect(
       deviceLinkInvoke.mock.calls.some(([, channel]) => channel === 'maker:input:enqueue'),
@@ -6215,6 +6221,7 @@ describe('makerChatStore text delta batching', () => {
       undefined,
       { beforeEnqueue: () => preflight },
     );
+    await expect(steer).resolves.toBe(true);
 
     expect(deviceLinkInvoke.mock.calls.some(([, channel]) => channel === 'maker:input:steer')).toBe(
       false,
@@ -7383,6 +7390,7 @@ describe('makerChatStore text delta batching', () => {
       undefined,
       { beforeEnqueue: () => preflight },
     );
+    await expect(send).resolves.toBe(true);
     const optimisticSnapshot = makerChatStore.getSnapshot(SESSION_ID);
     expect([
       ...optimisticSnapshot.messages,
@@ -7395,7 +7403,7 @@ describe('makerChatStore text delta batching', () => {
     resolvePreflight(true);
 
     await expect(send).resolves.toBe(true);
-    expect(enqueueCalls).toBe(1);
+    await vi.waitFor(() => expect(enqueueCalls).toBe(1));
   });
 
   it('does not LRU-evict a remote optimistic message while its annotation is materializing', async () => {
@@ -7753,6 +7761,7 @@ describe('makerChatStore text delta batching', () => {
       undefined,
       { beforeEnqueue: () => preflight },
     );
+    await expect(send).resolves.toBe(true);
     makerChatStore.clearSession(SESSION_ID);
     await flushPromises();
     resolvePreflight(true);
