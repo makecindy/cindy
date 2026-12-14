@@ -1460,14 +1460,31 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       return sourceHome;
     };
     if (verifyExternalSource) await source();
-    const find = async (home: string, id: string) => {
-      const matches = (await files(home)).filter(file => nativeRolloutIdentity(file)?.rolloutId === id.toLowerCase());
+    const duplicateSnapshots: Array<{ home: string; file: string; snapshot: NonEmptyRolloutSnapshot }> = [];
+    const find = async (home: string, id: string, byteCount: number) => {
+      const matches = (await files(home)).filter(file => nativeRolloutIdentity(file)?.rolloutId === id).sort();
       const plain = matches.filter(file => !isZstdRollout(file));
       const preferred = plain.length > 0 ? plain : matches;
-      if (preferred.some(file => !sameRegularFileIdentity(file, preferred[0]!))) {
-        throw resumePreparationBlocked(threadId, 'ambiguous paginated history ancestor');
+      const file = preferred.find(candidate => path.basename(candidate) === originalCodexRolloutName(candidate)) ?? preferred[0];
+      if (!file) return;
+      const snapshot = readPrivateNonEmptyRolloutSnapshot(home, file);
+      if (!snapshot) {
+        throw resumePreparationBlocked(threadId, 'paginated history ancestor is unsafe or shorter than its referenced range');
       }
-      return preferred[0];
+      for (const duplicate of matches) {
+        if (duplicate === file) continue;
+        const candidate = readPrivateNonEmptyRolloutSnapshot(home, duplicate);
+        if (!candidate) throw resumePreparationBlocked(threadId, 'ambiguous paginated history ancestor');
+        if (snapshot.dev === candidate.dev && snapshot.ino === candidate.ino
+          && isZstdRollout(file) === isZstdRollout(duplicate)) continue;
+        if (!await filesHaveSamePlaintextPrefix(file, duplicate, byteCount)
+          || !nonEmptyRolloutStillMatches(file, snapshot) || !isPathInside(home, file)
+          || !nonEmptyRolloutStillMatches(duplicate, candidate) || !isPathInside(home, duplicate)) {
+          throw resumePreparationBlocked(threadId, 'ambiguous paginated history ancestor');
+        }
+        duplicateSnapshots.push({ home, file: duplicate, snapshot: candidate });
+      }
+      return { file, snapshot };
     };
     const seen = new Set([rootIdentity.rolloutId]);
     const plan: Array<{ sourcePath?: string; localAlias?: string; destination: string; snapshot: NonEmptyRolloutSnapshot }> = [];
@@ -1475,14 +1492,14 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       const id = base.thread_id.toLowerCase();
       if (seen.has(id)) throw resumePreparationBlocked(threadId, 'cyclic paginated history ancestry');
       seen.add(id);
-      const local = await find(targetHome, id);
+      const local = await find(targetHome, id, base.end_byte_offset);
       if (!local) await source();
-      const external = sourceHome ? await find(sourceHome, id) : undefined;
-      const selected = external ?? local;
+      const external = sourceHome ? await find(sourceHome, id, base.end_byte_offset) : undefined;
+      const ancestor = external ?? local;
       const home = external ? sourceHome! : targetHome;
-      if (!selected) throw resumePreparationBlocked(threadId, 'missing paginated history ancestor');
-      const snapshot = readPrivateNonEmptyRolloutSnapshot(home, selected);
-      if (!snapshot || !(await rolloutHasAtLeastBytes(selected, base.end_byte_offset))) {
+      if (!ancestor) throw resumePreparationBlocked(threadId, 'missing paginated history ancestor');
+      const { file: selected, snapshot } = ancestor;
+      if (!(await rolloutHasAtLeastBytes(selected, base.end_byte_offset))) {
         throw resumePreparationBlocked(threadId, 'paginated history ancestor is unsafe or shorter than its referenced range');
       }
       const metaLine = await readFirstLineAsync(selected);
@@ -1495,14 +1512,13 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
         throw resumePreparationBlocked(threadId, 'invalid paginated history ancestor metadata');
       }
       if (local && external) {
-        const localSnapshot = readPrivateNonEmptyRolloutSnapshot(targetHome, local);
-        if (!localSnapshot || !await filesHaveSamePlaintextPrefix(local, external, base.end_byte_offset)
-          || !nonEmptyRolloutStillMatches(local, localSnapshot) || !nonEmptyRolloutStillMatches(external, snapshot)) {
+        if (!await filesHaveSamePlaintextPrefix(local.file, external.file, base.end_byte_offset)
+          || !nonEmptyRolloutStillMatches(local.file, local.snapshot) || !nonEmptyRolloutStillMatches(external.file, snapshot)) {
           throw resumePreparationBlocked(threadId, 'paginated history ancestor conflicts with local history');
         }
-        plan.push({ localAlias: local, destination: path.join(path.dirname(local), originalCodexRolloutName(local)), snapshot: localSnapshot });
-      } else if (local) {
-        plan.push({ localAlias: local, destination: path.join(path.dirname(local), originalCodexRolloutName(local)), snapshot });
+      }
+      if (local) {
+        plan.push({ localAlias: local.file, destination: path.join(path.dirname(local.file), originalCodexRolloutName(local.file)), snapshot: local.snapshot });
       } else {
         const relative = path.relative(normalizeCodexWindowsPath(home), normalizeCodexWindowsPath(selected));
         const destination = path.join(targetHome, relative);
@@ -1540,6 +1556,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     }
     if (!privateRolloutPublicationOwnsPath(targetHome, { path: rolloutPath, created: false, snapshot: rootSnapshot })
       || await readFirstLineAsync(rolloutPath) !== rootLine
+      || duplicateSnapshots.some(({ home, file, snapshot }) => !nonEmptyRolloutStillMatches(file, snapshot) || !isPathInside(home, file))
       || publications.some(publication => !privateRolloutPublicationStillMatches(targetHome, publication))) {
       throw resumePreparationBlocked(threadId, 'paginated history changed before resume');
     }
