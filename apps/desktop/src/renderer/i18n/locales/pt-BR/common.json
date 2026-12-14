@@ -14122,7 +14122,15 @@
       "title": "Amigos",
       "rosterNote": "A lista incluída cresce a cada versão.",
       "showReplyTarget": "Mostrar a qual mensagem uma resposta se refere",
-      "showReplyTargetHint": "Acima da resposta de um amigo, mostre a qual das suas mensagens ele está respondendo. Respostas antigas não mostram isso."
+      "showReplyTargetHint": "Acima da resposta de um amigo, mostre a qual das suas mensagens ele está respondendo. Respostas antigas não mostram isso.",
+      "pendingTaskOpenTarget": {
+        "label": "Abertura padrão de tarefas pendentes",
+        "hint": "Escolha se clicar em uma tarefa pendente abaixo de um amigo na barra lateral abre no painel direito ou direto na tela principal.",
+        "options": {
+          "split": "Painel direito",
+          "main": "Tela principal"
+        }
+      }
     },
     "session": {
       "ownedByBot": "Aberta por {{name}}",
@@ -16014,6 +16022,7 @@
       "needsYou": "Precisa de você",
       "inProgress": "Em andamento",
       "openInMain": "Abrir na tela principal",
+      "openInSplit": "Abrir no painel direito",
       "prevTask": "Tarefa anterior",
       "nextTask": "Próxima tarefa",
       "summaryNeedsYou_one": "{{count}} precisa de você",

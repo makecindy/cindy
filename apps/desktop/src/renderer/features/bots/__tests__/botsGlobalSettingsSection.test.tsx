@@ -95,4 +95,30 @@ describe('设置 › 伙伴', () => {
     expect(screen.queryByText('restore-default')).toBeNull();
     expect(mocks.setBotGlobalModelChain).not.toHaveBeenCalled();
   });
+
+  it('persists and syncs the default left-click open target for buddy pending tasks', () => {
+    localStorage.removeItem('bots.sidebar.pendingTaskOpenTarget');
+    render(<BotsGlobalSettingsSection />);
+
+    const splitOption = screen.getByRole('radio', { name: 'bots.globalSettings.pendingTaskOpenTarget.options.split' });
+    const mainOption = screen.getByRole('radio', { name: 'bots.globalSettings.pendingTaskOpenTarget.options.main' });
+    expect(splitOption.getAttribute('aria-checked')).toBe('true');
+    expect(mainOption.getAttribute('aria-checked')).toBe('false');
+
+    fireEvent.click(mainOption);
+    expect(localStorage.getItem('bots.sidebar.pendingTaskOpenTarget')).toBe('main');
+    expect(mainOption.getAttribute('aria-checked')).toBe('true');
+
+    fireEvent.click(splitOption);
+    expect(localStorage.getItem('bots.sidebar.pendingTaskOpenTarget')).toBeNull();
+    expect(splitOption.getAttribute('aria-checked')).toBe('true');
+
+    localStorage.setItem('bots.sidebar.pendingTaskOpenTarget', 'main');
+    fireEvent(window, new StorageEvent('storage', { key: 'bots.sidebar.pendingTaskOpenTarget', newValue: 'main' }));
+    expect(mainOption.getAttribute('aria-checked')).toBe('true');
+
+    localStorage.removeItem('bots.sidebar.pendingTaskOpenTarget');
+    fireEvent(window, new StorageEvent('storage', { key: 'bots.sidebar.pendingTaskOpenTarget', newValue: null }));
+    expect(splitOption.getAttribute('aria-checked')).toBe('true');
+  });
 });

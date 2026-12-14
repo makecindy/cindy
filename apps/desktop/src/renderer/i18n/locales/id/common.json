@@ -13988,7 +13988,15 @@
       "title": "Rekan",
       "rosterNote": "Susunan bawaan bertambah seiring setiap rilis.",
       "showReplyTarget": "Tampilkan pesan yang dibalas",
-      "showReplyTargetHint": "Di atas balasan Rekan, tampilkan pesanmu mana yang dibalasnya. Balasan lama tidak menampilkannya."
+      "showReplyTargetHint": "Di atas balasan Rekan, tampilkan pesanmu mana yang dibalasnya. Balasan lama tidak menampilkannya.",
+      "pendingTaskOpenTarget": {
+        "label": "Cara buka bawaan tugas menunggu",
+        "hint": "Pilih apakah mengklik tugas menunggu di bawah Rekan pada sidebar membukanya di panel kanan atau langsung di tampilan utama.",
+        "options": {
+          "split": "Panel kanan",
+          "main": "Tampilan utama"
+        }
+      }
     },
     "session": {
       "ownedByBot": "Dibuka oleh {{name}}",
@@ -15861,6 +15869,7 @@
       "needsYou": "Perlu tindakan",
       "inProgress": "Sedang berjalan",
       "openInMain": "Buka di tampilan utama",
+      "openInSplit": "Buka di panel kanan",
       "prevTask": "Tugas sebelumnya",
       "nextTask": "Tugas berikutnya",
       "summaryNeedsYou_one": "{{count}} perlu tindakan",
