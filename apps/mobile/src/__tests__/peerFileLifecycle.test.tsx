@@ -7,7 +7,7 @@ import { DirectLinkTransport } from "@/device-link/DirectLinkTransport";
 import { createDirectRuntimeBridge } from "@cindy/device-link";
 import { setMobileAuthOwner } from "@/auth/authOwnerGeneration";
 import { installMobileAgentNetMedia } from "@/device-link/agentNetMediaRegistry";
-import { installPeerStreamTransport, resetMobilePeer } from "@/device-link/peerFileRegistry";
+import { installPeerStreamTransport, PEER_FILE_DISK_RESERVE_BYTES, resetMobilePeer } from "@/device-link/peerFileRegistry";
 import { setActiveSelfHostedRelay } from "@/device-link/selfHostedRelayRouting";
 import { parseAttachmentOssRef } from "@/session/attachmentOssRef";
 import { uploadMobileAttachmentFromFile } from "@/session/mobileAttachmentUpload";
@@ -15,7 +15,9 @@ import { uploadMobileAttachmentFromFile } from "@/session/mobileAttachmentUpload
 const state = vi.hoisted(() => ({
   props: {} as any,
   sequence: 0,
+  diskSpace: 10 * 1024 ** 3,
   sessionBound: true,
+  accountGeneration: 1,
   status: "online",
   connectionEpoch: 1,
   mounted: false,
@@ -161,7 +163,7 @@ vi.mock("expo-file-system", () => ({
     }
     delete() { this.exists = false; state.deleted(); }
   },
-  Paths: { cache: "/cache", availableDiskSpace: 10 * 1024 ** 3 },
+  Paths: { cache: "/cache", get availableDiskSpace() { return state.diskSpace; } },
 }));
 vi.mock("expo-crypto", () => ({ randomUUID: () => `id-${++state.sequence}` }));
 vi.mock("@/device-link/peerFileCache", () => ({
@@ -171,7 +173,7 @@ vi.mock("@/auth/AuthContext", () => ({
   useAuth: () => ({
     isAuthenticated: true,
     user: { id: "a" },
-    accountGeneration: 1,
+    accountGeneration: state.accountGeneration,
   }),
 }));
 vi.mock("@/device-link/DeviceLinkContext", () => ({
@@ -240,7 +242,9 @@ const closes = () =>
 beforeEach(() => {
   vi.useFakeTimers();
   state.sequence = 0;
+  state.diskSpace = 10 * 1024 ** 3;
   state.sessionBound = true;
+  state.accountGeneration = 1;
   state.status = "online";
   state.connectionEpoch = 1;
   state.mounted = false;
@@ -392,7 +396,7 @@ it.each(["idle", "offer", "receive"])("disposes on relay loss during %s and reco
   expect(offers()).toHaveLength(count + 1);
 });
 
-it("releases a late host answer after backgrounding during setup", async () => {
+it.each(["background", "reset", "owner-change", "abort"] as const)("guards a late host answer after %s during setup", async (cause) => {
   const normal = state.rpc.getMockImplementation()!;
   let answer!: (value: unknown) => void;
   state.rpc.mockImplementation((...args) =>
@@ -402,17 +406,27 @@ it("releases a late host answer after backgrounding during setup", async () => {
         })
       : normal(...args),
   );
-  const transfer = connect();
+  const controller = new AbortController();
+  const transfer = cause === "background" ? connect() : state.download("device", "url", controller.signal);
   const cancelled = expect(transfer).rejects.toThrow("FILE_PEER_CANCELLED");
-  await vi.waitFor(() => expect(offers()).toHaveLength(1));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(offers()).toHaveLength(1);
   act(() => {
-    state.app = "background";
-    state.change("background");
-    vi.advanceTimersByTime(2500);
+    if (cause === "background") {
+      state.app = "background";
+      state.change("background");
+      vi.advanceTimersByTime(2500);
+    } else if (cause === "owner-change") {
+      state.accountGeneration++;
+      root.render(createElement(PeerFileTransport));
+    } else if (cause === "reset") state.reset("device");
+    else controller.abort();
   });
   answer({ connection: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", sdp: "v=0" });
   await cancelled;
-  expect(closes()).toHaveLength(1);
+  expect(closes()).toHaveLength(cause === "owner-change" ? 0 : 1);
+  if (cause === "abort" || cause === "reset")
+    expect(state.commands.filter((c) => c.action === "close")).toHaveLength(1);
   expect(state.commands.some((c) => c.action === "answer")).toBe(false);
 });
 
@@ -457,6 +471,61 @@ it.each([
   resume();
   await cancelled;
   expect(state.deleted).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  ["webrtc", false], ["webrtc", true], ["stream", false], ["stream", true],
+] as const)("closes once on storage fallback over %s (reuse=%s)", async (transport, reuse) => {
+  const stream = transport === "stream";
+  const off = installPeerStreamTransport(() => stream);
+  const normal = state.rpc.getMockImplementation()!;
+  const size = 4;
+  const remote = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+  state.rpc.mockImplementation(async (...args) => {
+    const request = args[2][0];
+    const reply = await normal(...args);
+    if (request.action === "caps") return { ...reply, streamTransport: stream };
+    if (request.action === "open") return { ...reply, size };
+    return reply;
+  });
+  try {
+    if (reuse) await connect();
+    state.diskSpace = PEER_FILE_DISK_RESERVE_BYTES + 2 * size - 1;
+    expect(await state.download("device", "url")).toBeNull();
+    expect(state.log).toHaveBeenCalledWith("debug", "files", "direct transfer skipped",
+      expect.objectContaining({ reason: "storage", size }));
+    expect(state.written).toEqual([]);
+    expect(state.cache.store).not.toHaveBeenCalled();
+    expect(state.rpc.mock.calls.filter(([, , [r]]) => r.action === (stream ? "stream-open" : "offer"))).toHaveLength(1);
+    expect.soft(closes().map(([device, , [r]]) => [device, r.connection])).toEqual([["device", remote]]);
+    const localCloses = state.commands.filter((c) => c.action === "close");
+    expect(localCloses.map((c) => c.args[0])).toEqual(stream ? [] : [state.commands.find((c) => c.action === "offer").args[0]]);
+    expect(await read()).toBeNull();
+    if (stream) {
+      state.sequence = 0;
+      state.rpc.mockImplementation(normal);
+      await connect();
+      expect(offers()).toHaveLength(1);
+    }
+  } finally { off(); }
+});
+
+it.each(["reset", "abort", "peer-closed"] as const)("respects %s during receive", async (cause) => {
+  state.holdReceive = true;
+  const controller = new AbortController();
+  const transfer = state.download("device", "url", controller.signal);
+  const result = cause === "peer-closed" ? expect(transfer).resolves.toBeNull() : expect(transfer).rejects.toThrow("FILE_PEER_CANCELLED");
+  await vi.advanceTimersByTimeAsync(0);
+  const receive = state.commands.find((c) => c.action === "receive");
+  const id = receive.args[0];
+  if (cause === "reset") {
+    state.reset("device");
+    message({ type: "reply", id: receive.id, ok: false });
+  } else if (cause === "abort") controller.abort();
+  else message({ type: "closed", connection: id });
+  await result;
+  expect(closes()).toHaveLength(cause === "reset" ? 0 : 1);
+  expect(state.commands.filter((c) => c.action === "close").map((c) => c.args[0])).toEqual([id]);
 });
 
 it("returns a cache hit without reserving space for another transfer", async () => {
@@ -524,6 +593,8 @@ it.each(["unknown", "timeout", "route-change", "debug-enabled"])("samples paths 
     expect(state.log).toHaveBeenCalledWith("debug", "files", "slow transfer fallback", expect.objectContaining({ reason: "stalled", path: "relay" }));
     expect(state.log.mock.calls.some((c) => c[2] === "direct transfer progress")).toBe(state.debug);
     expect(state.deleted).toHaveBeenCalledOnce();
+    expect(closes()).toHaveLength(1);
+    expect(state.commands.filter((c) => c.action === "close")).toHaveLength(1);
     const samples = state.stats.mock.calls.length;
     await vi.advanceTimersByTimeAsync(5000);
     expect(state.stats).toHaveBeenCalledTimes(samples);
@@ -536,6 +607,7 @@ it.each(["unknown", "timeout", "route-change", "debug-enabled"])("samples paths 
 it.each([false, true])("downloads over the Agent-Net session when the computer offers stream transport, without WebRTC (range=%s)", async (range) => {
   const off = installPeerStreamTransport((device) => device === "device");
   const size = 300 * 1024, block = 256 * 1024;
+  state.diskSpace = PEER_FILE_DISK_RESERVE_BYTES + 2 * size;
   state.rpc.mockImplementation(async (_device, _channel, [request]) => {
     if (request.action === "caps") return { version: 1, streaming: true, idleMs: 300_000, sessionBound: true, streamTransport: true, rangeReads: true };
     if (request.action === "stream-open") return { connection: "cccccccc-cccc-cccc-cccc-cccccccccccc" };
@@ -559,6 +631,7 @@ it.each([false, true])("downloads over the Agent-Net session when the computer o
     const reads = state.rpc.mock.calls.filter(([, , [r]]) => r.action === "stream-read").map(([, , [r]]) => [r.offset, r.maxBytes]);
     expect(reads).toEqual([[0, block], [block, size - block], [size, 1]]);
     expect(state.written).toEqual([block, size - block]);
+    expect(closes()).toHaveLength(0);
   } finally { off(); }
 });
 
@@ -1119,6 +1192,7 @@ it("requireDirectStream uploads over Agent-Net direct stream and never downgrade
     ).toBeNull();
     expect(offers()).toHaveLength(0);
     expect(closes()).toHaveLength(1);
+    expect(state.commands.filter((c) => c.action === "close")).toEqual([]);
 
     path = "direct";
     switchPathDuring = "none";
