@@ -7,7 +7,7 @@ import ts from 'typescript';
 import { worktreeCreationStore } from '@/lib/worktreeCreationStore';
 import { shouldApplyControlledDraftMirror } from '../draftModelPending';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { resetDesktopRemoteOutboxForTest } from '@/lib/desktopRemoteOutbox';
+import { getPendingRemoteCreation, resetDesktopRemoteOutboxForTest } from '@/lib/desktopRemoteOutbox';
 import { Schema } from '@tiptap/pm/model';
 import { EditorState } from '@tiptap/pm/state';
 import {
@@ -53,6 +53,7 @@ import { controlledComputerSupportsRemoteAgent, selectControlledTaskAgentDevices
 import { modelCatalogKey } from '../../../../shared/controlledModelCatalog';
 import { DraftDirectoryRecovery, type DraftDirectoryRecoveryContext } from '../draftDirectoryRecovery';
 import { getRemoteCreateEngineErrorMessage } from '@/lib/remoteCapabilityNotices';
+import { getRemoteWorkingDirErrorMessage } from '../remoteWorkingDirErrors';
 import { applyDraftSourceRouteAttach } from '@/components/new-chat/modelSelectorSmartRouting';
 import { extractIpcError } from '@/utils/ipcError';
 import { createIpcError } from '../../../../shared/ipc-errors';
@@ -105,6 +106,9 @@ let sourceRoutesImplicitDecl = '';
 function visit(node: ts.Node) {
   if (ts.isVariableDeclaration(node) && node.initializer && node.name.getText(source) === 'sourcePinnedForRouting') {
     callbacks.sourcePinnedForRouting = node.initializer;
+  }
+  if (ts.isVariableDeclaration(node) && node.initializer && node.name.getText(source) === 'toastCreateSessionFailed') {
+    callbacks.toastCreateSessionFailed = node.initializer;
   }
   if (ts.isVariableDeclaration(node) && node.initializer && ts.isIdentifier(node.name)
     && ['controlledPluginMirrorPending', 'controlledModelGroupMirrorPending'].includes(node.name.text)) {
@@ -408,6 +412,7 @@ async function submit(options: {
   workingDir?: string;
   finishPluginCheckout?: (request: { name: string; sourceBranch: string }) => Promise<void>;
   onFirstSend?: () => void;
+  toastError?: ReturnType<typeof vi.fn>;
 } = {}) {
   const providers = options.providers ?? [provider()];
   const backend = options.backendProviders ?? providers;
@@ -562,7 +567,7 @@ async function submit(options: {
   Object.values(remoteProjectsStore).forEach(spy => spy.mockClear());
   const setPending = vi.fn();
   const setPendingGoal = vi.fn();
-  const toastError = vi.fn();
+  const toastError = options.toastError ?? vi.fn();
   const toastWarning = vi.fn();
   const clearDraft = vi.fn();
   const refreshDisplayedBranch = vi.fn();
@@ -798,7 +803,7 @@ async function submit(options: {
     getRemoteWorktreeCleanupPendingMessage,
     onDemandWorktreeRequest, precreateRemoteDraftWorktree, makeRemoteWorktreeProgress: () => ({ start: noop, named: noop, end: noop }),
     showWorktreeError: (error: unknown) => errors.push(error),
-    getRemoteWorkingDirErrorMessage: () => null, getRemoteCreateEngineErrorMessage,
+    getRemoteWorkingDirErrorMessage, getRemoteCreateEngineErrorMessage,
     emitAutoTitlePreview: vi.fn(), emitAutoTitlePreviewCleared: noop, restoreRemoteOptimisticDraft: vi.fn(),
     normalizeAutoTitle: () => options.titlePreview ?? null,
     isLocalGoalWorktreeCleanupPendingError: () => false,
@@ -881,6 +886,126 @@ async function submit(options: {
     return { accepted, createSession, ipcCreate, createWorktree, sendMessage, setGoal, errors, environment, setPending, setPendingGoal, toastError, toastWarning, clearDraft, refreshDisplayedBranch, detectCwd, listAgentSkills, invokeRemote, enableOrca, createNote, checkAndConfirm, remoteProjectsStore };
   } finally { vi.unstubAllGlobals(); }
 }
+
+describe('draft remote creation failures', () => {
+  const fallback = 'ccAgent.draft.createSessionFailed';
+  const accessGuidance = 'chat.remoteError.REMOTE_AGENT_ACCESS_DENIED';
+  const ipcPrefix = "Error invoking remote method 'device-link:invoke': Error: ";
+  const relayRejection = 'relay rejected reliable link (REMOTE_DISABLED)';
+
+  function createFailureToast(error: Error, handled = false) {
+    const toastError = vi.fn();
+    const show = runInNewContext(executable('toastCreateSessionFailed'), {
+      createSessionErrorHandledRef: { current: handled },
+      createSessionErrorRef: { current: error },
+      t: (key: string) => key,
+      toast: { error: toastError },
+    });
+    show(error);
+    show();
+    return toastError.mock.calls;
+  }
+
+  const deniedErrors = [
+    '[DEVICE_LINK_REMOTE_DISABLED] remote control is disabled by the target',
+    `[DEVICE_LINK_NOT_CONNECTED] ${relayRejection}`,
+    '[REMOTE_AGENT_ACCESS_DENIED] Remote Agent access was denied',
+  ].flatMap(message => [new Error(message), new Error(ipcPrefix + message)]);
+  deniedErrors.push(
+    createIpcError('DEVICE_LINK_REMOTE_DISABLED', 'remote control is disabled by the target'),
+    Object.assign(new Error(relayRejection), { code: 'DEVICE_LINK_NOT_CONNECTED' }),
+    Object.assign(new Error(ipcPrefix + `[DEVICE_LINK_NOT_CONNECTED] ${relayRejection}`), { code: 'DEVICE_LINK_NOT_CONNECTED' }),
+  );
+
+  it.each(deniedErrors)('uses the access guide in the creation toast for $message', (error) => {
+    expect(createFailureToast(error)).toEqual([[accessGuidance], [accessGuidance]]);
+  });
+
+  it.each(deniedErrors)('shows the access guide and retains preview editing for $message', async (error) => {
+    const navigate = vi.fn();
+    const result = await submit({
+      deviceId: 'task-computer', navigate,
+      createRemote: async () => { throw error; },
+    });
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/remote-created', { replace: true, flushSync: true });
+    expect(result.invokeRemote).toHaveBeenCalledWith('task-computer', 'maker:create-session', [expect.any(Object)]);
+    expect(result.sendMessage).not.toHaveBeenCalled();
+    expect(result.remoteProjectsStore.setCreationPreview).toHaveBeenLastCalledWith(expect.objectContaining({
+      editAfterFailure: expect.any(Function), failureMessage: accessGuidance,
+    }));
+    expect(result.toastError).toHaveBeenCalledExactlyOnceWith(accessGuidance);
+  });
+
+  it.each([
+    '[DEVICE_LINK_DEVICE_OFFLINE] Remote device is offline',
+    '[DEVICE_LINK_NOT_CONNECTED] relay rejected reliable link (DEVICE_OFFLINE)',
+    '[DEVICE_LINK_NOT_CONNECTED] Remote device is not connected',
+    '[DEVICE_LINK_TIMEOUT] Remote request timed out',
+  ].flatMap(message => [message, ipcPrefix + message]))('keeps pending confirmation for %s', async (message) => {
+    const error = new Error(message);
+    const toastError = vi.fn();
+    const submission = submit({
+      deviceId: 'task-computer', toastError,
+      createRemote: async () => { throw error; },
+      probeRemote: () => { throw new Error('[NOT_FOUND] Task is absent'); },
+    });
+    try {
+      await vi.waitFor(() => {
+        expect(getPendingRemoteCreation('remote-created')).toMatchObject({ hostCreateStarted: true, state: 'queued' });
+      });
+      expect(toastError).not.toHaveBeenCalled();
+    } finally {
+      resetDesktopRemoteOutboxForTest();
+    }
+    const result = await submission;
+    expect(result.toastError).toHaveBeenCalledExactlyOnceWith(fallback);
+    expect(result.sendMessage).not.toHaveBeenCalled();
+    expect(createFailureToast(error)).toEqual([[fallback], [fallback]]);
+  });
+
+  it.each([
+    { message: 'Remote request timed out' },
+    { message: 'Diagnostic mentions REMOTE_DISABLED or REMOTE_AGENT_ACCESS_DENIED' },
+    { message: `Diagnostic quotes ${relayRejection}` },
+    { message: '[DEVICE_LINK_NOT_CONNECTED] Diagnostic mentions REMOTE_DISABLED' },
+    { message: `[DEVICE_LINK_NOT_CONNECTED] Diagnostic quotes ${relayRejection}` },
+    { message: `[DEVICE_LINK_NOT_CONNECTED] ${relayRejection} in a previous request` },
+    { message: '[DEVICE_LINK_ACCESS_REVOKED] Access was revoked' },
+    { message: '[DEVICE_LINK_CONTROL_DISABLED] This computer cannot control other devices' },
+    { message: '[REMOTE_WORKDIR_NOT_FOUND] Directory was removed', expected: 'ipcError.REMOTE_WORKDIR_NOT_FOUND' },
+    { message: '[PRECONDITION_FAILED] binary_not_ready: Engine is missing', expected: 'logic.errors.remoteEngineMissingOnDevice: Fixture Tower' },
+    { message: '[REMOTE_CODEX_SOURCE_UNSUPPORTED] Source is unsupported', expected: 'settings.remote.startSession.unsupportedCodexSource' },
+  ].flatMap(testCase => [testCase, { ...testCase, message: ipcPrefix + testCase.message }]))(
+    'keeps the existing send message for $message', async ({ message, expected }) => {
+      const error = new Error(message);
+      const result = await submit({
+        deviceId: 'task-computer', deviceName: 'Fixture Tower',
+        createRemote: async () => { throw error; },
+      });
+      expect(result.toastError).toHaveBeenCalledExactlyOnceWith(expected ?? fallback);
+      expect(result.remoteProjectsStore.setCreationPreview).toHaveBeenLastCalledWith(expect.objectContaining({
+        editAfterFailure: expect.any(Function),
+      }));
+      expect(result.remoteProjectsStore.setCreationPreview.mock.calls.at(-1)?.[0].failureMessage).toBeUndefined();
+      expect(createFailureToast(error)).toEqual([[fallback], [fallback]]);
+    },
+  );
+
+  it.each([
+    ['REMOTE_CODEX_SOURCE_UNSUPPORTED', 'settings.remote.startSession.unsupportedCodexSource'],
+    ['REMOTE_PROVIDER_UPDATING', 'ccAgent.draft.remoteProviderUpdating'],
+    ['REMOTE_NATIVE_OAUTH_UNAVAILABLE', 'ccAgent.draft.remoteNativeOauthUnavailable'],
+  ] as const)('keeps the specialized creation toast for %s', (code, expected) => {
+    const error = createIpcError(code, `Diagnostic mentions ${relayRejection}`);
+    expect(createFailureToast(error)).toEqual([[expected], [expected]]);
+    const wrapped = Object.assign(new Error(ipcPrefix + error.message), { code });
+    expect(createFailureToast(wrapped)).toEqual([[expected], [expected]]);
+  });
+
+  it('leaves the toast to directory recovery when it already handled the error', () => {
+    expect(createFailureToast(createIpcError('WRITABLE_DIRECTORY_AUTHORIZATION_REQUIRED', 'Picker proof required'), true)).toEqual([]);
+  });
+});
 
 describe('new-task team submission', () => {
   const members = ['developer', 'reviewer'].map(role => ({
