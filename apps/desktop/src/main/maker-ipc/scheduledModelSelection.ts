@@ -399,3 +399,24 @@ export async function applyScheduledModelSelection(
   }
   return resolved;
 }
+
+export function reconcileResolvedSelectionRoute(
+  resolvedSelection: ScheduledModelSelection,
+  row: { agentKind?: string | null; model?: string | null; providerId?: string | null; agentDeviceId?: string | null },
+  toEngineKind: (dbKind: string | null | undefined) => EngineKind,
+): ScheduledModelSelection {
+  if (row.model !== resolvedSelection.model || toEngineKind(row.agentKind) !== resolvedSelection.agentKind) {
+    return resolvedSelection;
+  }
+  const nextDeviceId = row.agentDeviceId ?? null;
+  const deviceChanged = nextDeviceId !== (resolvedSelection.agentDeviceId ?? null);
+  const nextProviderId = deviceChanged ? (row.providerId ?? null) : (row.providerId ?? resolvedSelection.providerId);
+  if (!deviceChanged && nextProviderId === resolvedSelection.providerId) {
+    return resolvedSelection;
+  }
+  return {
+    ...resolvedSelection,
+    providerId: nextProviderId,
+    agentDeviceId: nextDeviceId,
+  };
+}

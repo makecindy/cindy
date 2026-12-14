@@ -529,8 +529,22 @@ it.each([
 });
 
 describe('model group failure handling', () => {
+  const retiredNimErrors = [
+    ['structured provider status', { errorStatus: 410 }],
+    ['Pi bodyless NIM response', { message: '410 status code (no body)' }],
+    ['HTTP status line', { message: 'HTTP 410 Gone' }],
+    ['API error prefix', { message: 'API Error: 410: Gone' }],
+    ['NIM retirement response', {
+      message: '410 {"title":"Gone","status":410,"detail":"The model has reached its end of life"}',
+    }],
+  ] as const;
+
   it.each([
     ['a gateway 503', { errorStatus: 503 }, 'transient'],
+    ['an embedded 410 number in an upstream message', { reason: 'turn-failed', message: 'The provider reports 410 generated tokens.' }, 'transient'],
+    ['a leading token count', { message: '410 tokens remaining' }, 'transient'],
+    ['a structured status taking priority over text', { errorStatus: 503, message: '410 status code (no body)' }, 'transient'],
+    ['a local business error mentioning 410', { reason: 'WORKDIR_MISSING', message: 'The working directory report-410 is missing.' }, null],
     ['an overload', { reason: 'upstream-overload' }, 'overload'],
     ['an ACP overload', { reason: 'acp-overloaded', errorStatus: 529 }, 'overload'],
     ['a Codex serverOverloaded tag', { codexErrorInfo: 'serverOverloaded' }, 'overload'],
@@ -861,6 +875,14 @@ describe('model group failure handling', () => {
     expect(h.resume).not.toHaveBeenCalled();
   });
 
+  it.each(retiredNimErrors)('does not switch sources for %s when automatic switching is disabled', async (_name, signals) => {
+    const h = groupHarness('disabled');
+    expect(await h.fail(signals)).toBeNull();
+    expect(h.fallback).not.toHaveBeenCalled();
+    expect(h.resume).not.toHaveBeenCalled();
+    expect(h.delays).toEqual([]);
+  });
+
   it.each(['switched', 'unchanged', 'exhausted'] as const)('requires a new source for a confirmed Codex request budget error when fallback is %s', async outcome => {
     const h = groupHarness();
     h.fallback.mockResolvedValueOnce({
@@ -888,6 +910,27 @@ describe('model group failure handling', () => {
     expect(requireRouteChange).toBe(true);
     expect(recovery).toMatchObject({ retrySameSource: false, accountUnavailable: wholeConnection });
     expect(h.delays).toEqual([0]);
+  });
+
+  it.each(retiredNimErrors)('switches directly to another model for %s without disabling the connection', async (_name, signals) => {
+    expect(modelGroupFailureScope(signals)).toBe('model');
+    expect(modelGroupSwitchCause(signals, 'model')).toBe('unavailable');
+
+    const h = groupHarness('enabled', false);
+    h.fallback.mockResolvedValueOnce({
+      session: null,
+      outcome: 'switched',
+      sourceSwitch: { from: 'Pi · NVIDIA NIM', to: 'GPT · B' },
+    });
+    expect(await h.fail(signals)).toMatchObject({
+      requireRouteChange: true,
+      progress: { recoveryAction: 'switch-source' },
+      recovery: { retrySameSource: false, accountUnavailable: false },
+    });
+    expect(h.delays).toEqual([0]);
+    expect(h.resume.mock.calls.at(-1)).toEqual(['s', 1, {
+      agentSwitch: { from: 'Pi · NVIDIA NIM', to: 'GPT · B', cause: 'unavailable' },
+    }]);
   });
 
   it.each([
