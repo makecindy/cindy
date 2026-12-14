@@ -3,7 +3,7 @@ import { flushSync } from 'react-dom';
 import { sessionRowKey } from '../sidebar/sessionRowKey';
 import { sessionTaskProjectIconDirectory } from '@cindy/maker-shared/worktree-paths';
 import { makeProjectNewMakerRouteState } from '../lib/newMakerRouteState';
-import { holdProjectOrderForArchive } from '../lib/projectOrderHold';
+import { holdProjectOrderForArchive, releaseProjectOrderHold } from '../lib/projectOrderHold';
 import { projectIdentityKeyForSession } from '../lib/projectGrouping';
 import { useSidebarNavigate } from '../sidebar/sidebarNavigation';
 import { isSessionRemovalRouteCurrent, useCanRedirectAfterDelete } from '../lib/sessionRemovalNavigation';
@@ -400,6 +400,7 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
           makerChatStore.releaseRemoteArchivedTombstone(sessionId, remoteStatus.deviceId);
           remoteProjectsStore.completePendingStatus(remoteStatus, persisted);
         }
+        releaseProjectOrderHold(sessionRowKey({ id: sessionId, deviceLinkDeviceId: remoteStatus?.deviceId }));
       } catch (err) {
         log.error('[session unarchive]', err);
         if (statusTransition) sessionsStore.rollbackStatusTransition(statusTransition);

@@ -113,15 +113,17 @@ describe('useProjectOrderHold', () => {
     expect(result.current).toBe(entries);
   });
 
-  it('holds the project of a viewed pinned task when archiving in another project', () => {
+  it.each(['pinned', 'automation'])('holds the actual project of a viewed %s task', viewed => {
     const repo = project('local:/repo', 'other');
-    const sessions = [{ id: 'pinned', workingDir: '/repo', pinnedAt: '2026-04-19T00:00:00.000Z' }] as Session[];
-    const props = { ...initialProps, entries: [a, repo], viewed: 'pinned', sessions };
+    const pinnedAt = viewed === 'pinned' ? '2026-04-19T00:00:00.000Z' : null;
+    const sessions = [{ id: viewed, workingDir: '/repo', pinnedAt }] as Session[];
+    const groups: MainListEntry[] = pinnedAt ? [] : [{ kind: 'automations-group', sessions }];
+    const props = { ...initialProps, entries: [a, ...groups, repo], viewed, sessions };
     const { result, rerender } = mount(props);
     act(() => { holdProjectOrderForArchive(':latest'); });
-    const entries = [repo, older];
+    const entries = [repo, ...groups, older];
     rerender({ ...props, entries, viewed: 'other' });
-    expect(result.current).toEqual([older, repo]);
+    expect(result.current).toEqual([older, ...groups, repo]);
     rerender({ ...props, entries, viewed: 'older' });
     expect(result.current).toBe(entries);
   });

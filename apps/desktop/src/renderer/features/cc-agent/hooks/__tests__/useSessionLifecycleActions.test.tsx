@@ -123,7 +123,8 @@ vi.mock('@/lib/logger', () => ({
 import { useSessionLifecycleActions } from '../useSessionLifecycleActions';
 import { useProjectOrderHold } from '../useProjectOrderHold';
 import type { MainListEntry } from '../../lib/mainListModel';
-import { beginOfflineArchiveReplayWrite } from '@/features/device-link/offlineInboxIntentsStore';
+import { holdProjectOrderForArchive } from '../../lib/projectOrderHold';
+import { beginOfflineArchiveReplayWrite, queueOfflineSessionArchive } from '@/features/device-link/offlineInboxIntentsStore';
 import { undoQueuedOfflineArchive } from '../../lib/offlineSessionArchive';
 import { isSessionRemovalRouteCurrent } from '../../lib/sessionRemovalNavigation';
 import { clearRemoteSessionActivity, applyRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
@@ -135,6 +136,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   localStorage.clear();
   setDataOwnerGeneration(null);
+  mocks.navigate.mockReset();
   mocks.getStickySessionDeviceId.mockReset();
   mocks.getByFilter.mockReturnValue([]);
   mocks.getVisibleMergedRemoteSessions.mockReturnValue([]);
@@ -643,6 +645,23 @@ describe('useSessionLifecycleActions archive optimistic ordering', () => {
     });
     return result;
   }
+
+  it.each(['queued', 'replayed'])('releases the matching order hold after undoing a %s offline archive', async state => {
+    const result = mountAllBucket('session-1', 'device-1');
+    act(() => { holdProjectOrderForArchive('device-1:session-1'); });
+    await act(async () => {
+      await result.current.unarchiveSession('session-1', { kind: 'device-link', deviceId: 'device-2' });
+    });
+    expect(result.current.keys).toEqual(['a', 'b']);
+    await act(async () => {
+      if (state === 'queued') await queueOfflineSessionArchive('device-1', 'session-1', {});
+      const finish = state === 'replayed' ? beginOfflineArchiveReplayWrite('device-1', 'session-1') : undefined;
+      const undo = undoQueuedOfflineArchive('device-1', 'session-1', result.current.unarchiveSession);
+      finish?.();
+      expect(await undo).toBe(true);
+    });
+    expect(result.current.keys).toBeUndefined();
+  });
 
   it('captures order before navigating and then archives the visible row in the all bucket', async () => {
     const result = mountAllBucket('session-1');

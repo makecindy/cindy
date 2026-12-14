@@ -24,6 +24,7 @@ export function applyProjectOrderHold(
 type Listener = {
   archive: (rowKey: string, targetProjectKey: string | undefined, holdId: number) => void;
   rollback: (holdId: number) => void;
+  release: (rowKey: string) => void;
   select: (projectKey: string | null) => void;
 };
 
@@ -46,6 +47,10 @@ export function holdProjectOrderForArchive(rowKey: string, targetProjectKey?: st
   return () => {
     for (const listener of listeners) listener.rollback(holdId);
   };
+}
+
+export function releaseProjectOrderHold(rowKey: string) {
+  for (const listener of listeners) listener.release(rowKey);
 }
 
 export function selectDraftProject(projectKey: string | null) {

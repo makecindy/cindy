@@ -8,6 +8,7 @@ import { sessionRowKey } from '../sidebar/sessionRowKey';
 
 interface ProjectOrderHold {
   holdId: number;
+  rowKey: string;
   scope: string;
   heldAt: number;
   heldKeys: string[];
@@ -17,6 +18,7 @@ interface ProjectOrderHold {
 
 function viewedProjectKey(entries: MainListEntry[], sessions: readonly Session[], viewedRowKey: string) {
   for (const entry of entries) {
+    if (entry.kind === 'automations-group' || entry.kind === 'automation-group') continue;
     if (getMainListEntrySessions(entry).some(row => sessionRowKey(row) === viewedRowKey)) {
       return entry.kind === 'project' ? entry.project.projectKey : null;
     }
@@ -83,6 +85,7 @@ export function useProjectOrderHold(
           : targetProjectKey ?? (current ? current.targetProjectKey : initialProjectKey);
         return {
           holdId,
+          rowKey,
           scope,
           heldAt,
           heldKeys: projects.map(entry => entry.project.projectKey),
@@ -93,6 +96,9 @@ export function useProjectOrderHold(
     },
     rollback(holdId) {
       setHold(current => current?.holdId === holdId ? null : current);
+    },
+    release(rowKey) {
+      setHold(current => current?.rowKey === rowKey ? null : current);
     },
     select(projectKey) {
       setHold(current => current && shouldRelease(current, projectKey, comparisonKey, scope, entries) ? null : current);
