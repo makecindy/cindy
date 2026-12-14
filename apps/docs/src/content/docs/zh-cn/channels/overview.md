@@ -7,6 +7,7 @@ sources:
   - "apps/desktop/src/renderer/components/settings/ImBotSection.tsx"
   - "apps/desktop/src/renderer/components/settings/HookConnectionsSection.tsx"
   - "apps/desktop/src/renderer/components/settings/FeishuBotSection.tsx"
+  - "apps/desktop/src/renderer/components/settings/FeishuCardSetupLinks.tsx"
   - "apps/desktop/src/renderer/components/settings/TelegramBotSection.tsx"
   - "apps/desktop/src/renderer/components/settings/DiscordBotSection.tsx"
   - "apps/desktop/src/main/im/shared/turnRunner.ts"
@@ -27,6 +28,10 @@ verifiedRevision: 8c782f90e6bb6a6e94931fae46e0f995022fcec7
 | Telegram / Discord | 创建机器人，把平台签发的 Bot Token 填入设置表单，按要求指定可以发起任务的用户。 |
 
 保存后在目标平台私聊机器人，发送「回复：已连接」。收到回复再测试群聊。在群里使用时，将机器人加入目标群并按设置中的唤起方式发送消息。
+
+## 给自建飞书 / Lark 机器人开通卡片
+
+在设置的连接卡或伙伴的渠道页展开「权限配置指南」，复制权限 JSON。打开「权限管理」，选择「批量导入/导出权限」→「导入」，粘贴 JSON 并申请所需权限。读群历史需单独申请。要使用卡片按钮，打开「配置卡片回调」，选择长连接并添加 `card.action.trigger`。按后台提示在「管理版本」发布新版本。
 
 ## Telegram 群里提示引擎无法确认权限怎么办？
 

@@ -534,7 +534,7 @@ describe('workdir browse remote safety', () => {
       'const blockDisclosureChange = useCallback((nextExpanded: boolean)',
     );
     expect(workGroupBlockSource).toContain(
-      '(effectiveExpanded || isLivePreviewVisible) && focusAnnotationPreviewForHost(blockId)',
+      '(effectiveExpanded || isLivePreviewVisible || hasRunningPreview) && focusAnnotationPreviewForHost(blockId)',
     );
     expect(imageLightboxSource).toContain(
       'const externalRemoved = previousPublished.filter(',

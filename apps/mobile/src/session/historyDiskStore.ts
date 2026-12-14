@@ -160,10 +160,18 @@ export class HistoryDiskStore {
     });
     return result;
   }
-  private async init(): Promise<void> {
+  private async init(mode: 'load' | 'clear-matching' | 'clear-all' = 'load'): Promise<void> {
     if (this.entries) return;
+    let text: string | null = null;
+    if (mode !== 'clear-all') {
+      try { text = await this.io.read('index.json'); }
+      catch (error) {
+        if (mode !== 'clear-matching') throw error;
+        text = await this.io.read('index.json');
+      }
+    }
     let parsed: unknown;
-    try { parsed = JSON.parse(await this.io.read('index.json') ?? '{}'); } catch { parsed = {}; }
+    try { parsed = JSON.parse(text ?? '{}'); } catch { parsed = {}; }
     const files = new Set(await this.io.files());
     this.entries = Object.create(null) as Record<string, Entry>;
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
@@ -290,7 +298,7 @@ export class HistoryDiskStore {
     this.pendingClearPredicates.push(predicate);
     return this.run(async () => {
       try {
-        await this.init();
+        await this.init(matches ? 'clear-matching' : 'clear-all');
         for (const [key, entry] of Object.entries(this.entries!)) {
           if (!predicate(key)) continue;
           await this.io.remove(entry.file);

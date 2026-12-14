@@ -82,6 +82,7 @@ describe('findLatestUserMessageForRebuild', () => {
     row({ role: 'user', content: JSON.stringify({ text: 'other task' }), createdAt: 70, session: 's2' });
     sqlite.prepare("UPDATE sessions SET cleared_at = 10 WHERE id = 's1'").run();
     expect(await findLatestUserMessageForRebuild('s1')).toEqual({
+      rowid: expect.any(Number),
       clientId: 'want', role: 'user', content: { text: 'wanted' }, createdAt: 20, agentMeta: { source: 'x' }, toolUseId: 't1',
     });
   });
@@ -95,6 +96,7 @@ describe('findLatestUserMessageForRebuild', () => {
   it('keeps content that is not JSON as text and drops metadata that is not an object', async () => {
     row({ role: 'user', content: 'plain words', createdAt: 1, agentMeta: '[1]' });
     expect(await findLatestUserMessageForRebuild('s1')).toEqual({
+      rowid: expect.any(Number),
       clientId: expect.any(String), role: 'user', content: 'plain words', createdAt: 1, agentMeta: null, toolUseId: null,
     });
     row({ role: 'user', content: JSON.stringify(['array']), createdAt: 2, agentMeta: 'not json' });

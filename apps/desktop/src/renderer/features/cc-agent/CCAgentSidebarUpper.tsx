@@ -1208,9 +1208,13 @@ function ExpandedView({
             scheduleId,
           ]);
         } catch (e) {
-          toast.error(
-            t('scheduler.toast.runFailed', { error: e instanceof Error ? e.message : String(e) }),
-          );
+          if (isUnknownRunNowOutcome(e)) {
+            toast.info(t('scheduler.toast.runOutcomeUnknown'));
+          } else {
+            toast.error(
+              t('scheduler.toast.runFailed', { error: e instanceof Error ? e.message : String(e) }),
+            );
+          }
         } finally {
           pendingRunNowIdsRef.current.delete(busyKey);
         }

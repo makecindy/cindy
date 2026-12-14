@@ -55,7 +55,12 @@ import {
   isImageBytesReachable,
   loadImageSourceBase64,
 } from '@/lib/annotationBurnIn';
-import { parseRemoteMediaUrl } from '../../../shared/remoteMediaUrl';
+import {
+  isRemoteMediaUrl,
+  nextRemoteMediaManualRetryToken,
+  parseRemoteMediaUrl,
+  toRemoteMediaManualRetryUrl,
+} from '../../../shared/remoteMediaUrl';
 import { toWorkdirRel } from '../../../shared/workdirPath';
 import { openFileInSidebarFileBrowser } from '@/features/right-sidebar/lib/openInSidebarFileBrowser';
 import { useSidebarTargetSessionId } from '@/features/cc-agent/embeddedSessionNavigation';
@@ -761,6 +766,7 @@ function ImageLightboxContent({
   const [isVisible, setIsVisible] = useState(false);
   const [loadFailed, setLoadFailed] = useState<string | null>(null);
   const [retryVersion, setRetryVersion] = useState(0);
+  const [manualRetry, setManualRetry] = useState<{ load: string; token: string } | null>(null);
   const [gallery] = useState<{ items: readonly GalleryImage[]; start: number }>(() => {
     const single: GalleryImage =
       annotationFallbackSrc && !annotationEdit && initialStrokes?.length
@@ -813,6 +819,10 @@ function ImageLightboxContent({
       ? recoveredImage.src
       : baseSrc;
   const currentLoad = `${itemImage.revision}:${currentSrc}`;
+  const previewImgSrc =
+    manualRetry?.load === currentLoad && isRemoteMediaUrl(currentSrc)
+      ? toRemoteMediaManualRetryUrl(currentSrc, manualRetry.token)
+      : currentSrc;
   const previewRetryRef = useRef<symbol | null>(null);
   useLayoutEffect(() => () => { previewRetryRef.current = null; }, [index, baseLoad]);
   const isClosingRef = useRef(false);
@@ -1789,6 +1799,7 @@ function ImageLightboxContent({
     : undefined;
   async function retryPreviewImage() {
     if (actionCancelled() || previewRetryRef.current !== null) return;
+    let targetSrc = currentSrc;
     if (resolveActionSrc) {
       const attempt = Symbol();
       const owner = getDataOwnerGeneration();
@@ -1799,13 +1810,22 @@ function ImageLightboxContent({
           !recoveredSrc || previewRetryRef.current !== attempt || actionCancelled() ||
           !isDataOwnerGenerationCurrent(owner)
         ) return;
-        if (recoveredSrc !== currentSrc) setRecoveredImage({ index, baseLoad, src: recoveredSrc });
+        if (recoveredSrc !== currentSrc) {
+          setRecoveredImage({ index, baseLoad, src: recoveredSrc });
+          targetSrc = recoveredSrc;
+        }
       } catch {
         return;
       } finally {
         if (previewRetryRef.current === attempt) previewRetryRef.current = null;
       }
     }
+    const targetLoad = `${itemImage.revision}:${targetSrc}`;
+    setManualRetry(
+      isRemoteMediaUrl(targetSrc)
+        ? { load: targetLoad, token: nextRemoteMediaManualRetryToken() }
+        : null,
+    );
     setLoadFailed(null);
     setRetryVersion((value) => value + 1);
   }
@@ -2222,7 +2242,7 @@ function ImageLightboxContent({
         <img
             key={`${retryVersion}:${itemImage.revision}`}
             ref={imgRef}
-          src={currentSrc}
+          src={previewImgSrc}
           alt=""
           draggable={false}
           style={{

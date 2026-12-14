@@ -24,7 +24,6 @@ function sameTailEntries(
       entry.id !== next.id ||
       !sameSender(entry, next) ||
       entry.preview !== next.preview ||
-      entry.isAutomation !== next.isAutomation ||
       entry.isAnswer !== next.isAnswer ||
       entry.responderName !== next.responderName ||
       entry.attachmentsOnly !== next.attachmentsOnly ||

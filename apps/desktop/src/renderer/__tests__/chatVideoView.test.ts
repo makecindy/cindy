@@ -13,6 +13,7 @@ import { ChatVideoView } from '../components/chat/ChatVideoView';
 import { VideoLightbox } from '../components/chat/VideoLightbox';
 import { Tooltip } from '@/components/ui/tooltip';
 import { __resetMediaBusForTests } from '@/lib/mediaPlaybackBus';
+import { parseRemoteMediaManualRetry, stripRemoteMediaRetry } from '../../shared/remoteMediaUrl';
 
 describe('ChatVideoView inline keyboard controls', () => {
   beforeEach(() => {
@@ -102,10 +103,19 @@ describe('ChatVideoView 加载失败', () => {
 
       act(() => vi.advanceTimersByTime(2000));
       expect(view.container.querySelector('video')?.getAttribute('src')).toBe(remoteSrc);
+      expect(
+        parseRemoteMediaManualRetry(view.container.querySelector('video')?.getAttribute('src') ?? ''),
+      ).toBeUndefined();
 
       fireEvent.error(view.container.querySelector('video')!);
       const retryBtn = screen.getByRole('button', { name: 'chat.errorBanner.retry' });
       fireEvent.click(retryBtn);
+      const manualRetrySrc = view.container.querySelector('video')?.getAttribute('src') ?? '';
+      expect(parseRemoteMediaManualRetry(manualRetrySrc)).toBeTruthy();
+      expect(stripRemoteMediaRetry(manualRetrySrc)).toBe(remoteSrc);
+
+      fireEvent.error(view.container.querySelector('video')!);
+      act(() => vi.advanceTimersByTime(2000));
       expect(view.container.querySelector('video')?.getAttribute('src')).toBe(remoteSrc);
     } finally {
       vi.useRealTimers();
