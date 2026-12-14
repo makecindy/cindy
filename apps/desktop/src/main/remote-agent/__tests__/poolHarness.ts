@@ -1,4 +1,5 @@
 import { watchSessionPermissionChanges } from '../../maker-ipc/sessionPermissionChange';
+import { applyStartupUserPrompt } from '../../maker-host/userPromptStartup';
 import { withSendToSessionLock } from '../../maker-ipc/sendToSessionLock';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -213,7 +214,11 @@ export function sharedAccountSessionTool(dispatcherSessionId: string, ports: Rec
       readLatestStartupUserPrompt: async () => ({ status: 'ok', userPrompt: '', revision: 'rev-0' }),
     },
     whenUserPromptInvalidationSettled: async () => undefined,
+    whenColdCodexMarkerSweepSettled: async () => undefined,
+    readCodexHistoryHasProductPrompt: async () => null,
+    writeCodexHistoryHasProductPrompt: async () => undefined,
     readStartupUserPrompt: async () => ({ userPrompt: '', revision: 'rev-0' }),
+    applyStartupUserPrompt,
     ...ports,
   };
   const directSend = 'sendUserMessageWithAwaitedGitBaseline' in ports ? '' : compiledDirectSend;
@@ -313,7 +318,11 @@ export function sharedAccountRegisterWiring(ports: Record<string, unknown> & {
       readLatestStartupUserPrompt: async () => ({ status: 'ok', userPrompt: '', revision: 'rev-0' }),
     },
     whenUserPromptInvalidationSettled: async () => undefined,
+    whenColdCodexMarkerSweepSettled: async () => undefined,
+    readCodexHistoryHasProductPrompt: async () => null,
+    writeCodexHistoryHasProductPrompt: async () => undefined,
     readStartupUserPrompt: async () => ({ userPrompt: '', revision: 'rev-0' }),
+    applyStartupUserPrompt,
     getDbClient: () => ({ drizzle: {
       select: () => readRow,
       update: () => ({ set: (patch: { sdkSessionId: string | null }) => ({
@@ -365,7 +374,12 @@ export function sharedAccountRegisterWiring(ports: Record<string, unknown> & {
     },
     ...ports,
   };
-  const load = (body: string) => new Function(...Object.keys(bindings), body)(...Object.values(bindings));
+  const load = (body: string) => {
+    const fixtureScope = new Proxy({}, { get(_target, key) {
+      throw new Error(`poolHarness fixture binding drifted from register.ts: ${String(key)}`);
+    } });
+    return new Function('fixtureScope', ...Object.keys(bindings), `with (fixtureScope) { ${body} }`)(fixtureScope, ...Object.values(bindings));
+  };
   const bootstrapSession = load(compiledBootstrap);
   const captureSharedReconnectRecovery = load(compiledCapture);
   return {
