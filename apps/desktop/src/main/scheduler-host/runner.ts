@@ -15,6 +15,8 @@ import {
   isDataOwnerBroadcastScopeCurrent,
 } from '../device-link/broadcast-tap.js';
 import {
+  formatScheduledModelSelectionFailure,
+  ScheduledModelSelectionApplyError,
   ScheduledModelSelectionBusyError,
   type ScheduledModelSelection,
   type ScheduledModelSelectionLease,
@@ -38,6 +40,7 @@ import { withScheduledModelDispatch } from '../remote-agent/controller/scheduled
 
 import {
   isTerminalAgentErrorEvent,
+  NotSupportedError,
   safeTurnContinuationCancellationReason,
   UPSTREAM_OVERLOAD_REASON,
 } from '@cindy/maker-core';
@@ -1141,6 +1144,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
       throwIfFireAborted(ctx.signal, 'runner entry');
       return await withScheduledModelDispatch({ signal: ctx.signal, assertCurrent: ctx.assertFireContext },
         () => this.fireInner(schedule, ctx, holder, enqueuePrompt, savedDefinition));
+    } catch (error) {
+      if (error instanceof ScheduledModelSelectionApplyError) {
+        this.deps.logger.warn?.(`[runner] ${error.message}`, { scheduleId: schedule.id, runId: ctx.runId });
+      }
+      throw error;
     } finally {
       holder.feishuDelivery?.release();
       this.rejectedBillingProviders.delete(ctx.runId);
@@ -4139,9 +4147,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
           );
         }
         if (explicitRoute) {
-          throw new QueuedRouteDisabledError('Scheduled model selection could not be applied', {
-            cause: err,
-          });
+          const message = formatScheduledModelSelectionFailure(
+            targetModel, nextProviderId, err instanceof NotSupportedError ? 'switch-unsupported' : 'switch-failed',
+          );
+          this.deps.logger.warn?.(`[runner] ${message}`, { scheduleId: schedule.id, runId: ctx.runId });
+          throw new QueuedRouteDisabledError(message);
         }
         this.deps.logger.warn?.('[runner] queued heartbeat setModel failed (non-fatal)', err);
       }

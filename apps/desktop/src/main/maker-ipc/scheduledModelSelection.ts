@@ -1,5 +1,6 @@
 import { ScheduledModelSelectionBusyError } from './modelSelectionBusyError.js';
 import type { AgentKind, Effort, EngineKind } from '@cindy/maker-core';
+import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import { actualSourceIdForModel, connectedProvidersForAgent, effectiveSourceIdForModel, findCatalogModel, isModelSelectableForNewRoute, type ProviderView } from '@cindy/model-providers';
 import { isDisallowedPluginEngineDeviceId } from './pluginEngineSessionAdmission';
 import { resolveCompatibleSessionRuntimeEffort } from './sessionRuntimeControl';
@@ -19,6 +20,35 @@ export interface ScheduledModelSelection {
   fastMode: boolean | 'ultrafast';
   thinking?: boolean;
   permissionMode?: ScheduledModelBaseline['permissionMode'];
+}
+
+const scheduledModelSelectionFailureReasons = {
+  'switch-failed': 'model switch failed',
+  'switch-unsupported': 'the runtime does not support switching to this model',
+  superseded: 'the selection was superseded',
+  'context-window-confirmation': 'the context window change requires confirmation',
+} as const;
+
+type ScheduledModelSelectionFailureReason = keyof typeof scheduledModelSelectionFailureReasons;
+
+function safeScheduledModelIdentifier(value: string): string {
+  return /^[a-z0-9][a-z0-9._-]{0,95}$/i.test(value) && !/abort/i.test(value) &&
+    redactSensitiveText(value) === value ? value : '[redacted]';
+}
+
+export function formatScheduledModelSelectionFailure(
+  model: string,
+  providerId: string | null,
+  reason: ScheduledModelSelectionFailureReason,
+): string {
+  const source = providerId === null ? 'default' : safeScheduledModelIdentifier(providerId);
+  return `Scheduled model selection could not be applied (model: ${safeScheduledModelIdentifier(model)}, source: ${source}; reason: ${scheduledModelSelectionFailureReasons[reason]})`;
+}
+
+export class ScheduledModelSelectionApplyError extends Error {
+  constructor(selection: Pick<ScheduledModelSelection, 'model' | 'providerId'>, reason: ScheduledModelSelectionFailureReason) {
+    super(formatScheduledModelSelectionFailure(selection.model, selection.providerId, reason));
+  }
 }
 
 export type BuiltinScheduledModelSelection = Omit<ScheduledModelSelection, 'agentKind'> & {

@@ -89,6 +89,7 @@ import {
   createScheduledModelScope,
   createScheduledModelSelectionResolver,
   resolveScheduledModelSelection,
+  ScheduledModelSelectionApplyError,
 } from '../../maker-ipc/scheduledModelSelection';
 import type { ProviderView } from '@cindy/model-providers';
 import { Scheduler, type ScheduleStorage } from '@cindy/maker-scheduler';
@@ -196,6 +197,7 @@ function createFireContext(): FireContext {
 
 interface RunnerHarness {
   runner: MakerScheduleRunner;
+  logger: Logger;
   createSession: ReturnType<typeof vi.fn>;
   closeSession: ReturnType<typeof vi.fn>;
 }
@@ -294,6 +296,7 @@ function createRunnerHarness(
     recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
   } as unknown as Maker;
   const notifier: Notifier = { notify: vi.fn(async () => undefined) };
+  const logger = createLogger();
   const runner = new MakerScheduleRunner({
     maker,
     bootstrapSession: opts.bootstrapSession,
@@ -301,7 +304,7 @@ function createRunnerHarness(
     resolveInheritedModel: opts.resolveInheritedModel,
     getDb: () => ({}) as never,
     notifier,
-    logger: createLogger(),
+    logger,
     checkModelRoute: opts.checkModelRoute,
     ...(opts.isAgentOnOtherDevice ? { isAgentOnOtherDevice: opts.isAgentOnOtherDevice } : {}),
     acquirePendingAgentSwitch: opts.acquirePendingAgentSwitch,
@@ -323,7 +326,7 @@ function createRunnerHarness(
     ...(opts.recoverBoundModelGroup ? { recoverBoundModelGroup: opts.recoverBoundModelGroup } : {}),
     ...(opts.schedulerQueue ? { schedulerQueue: opts.schedulerQueue } : {}),
   });
-  return { runner, createSession, closeSession };
+  return { runner, logger, createSession, closeSession };
 }
 
 async function fireToCompletion(
@@ -1551,6 +1554,37 @@ describe('MakerScheduleRunner model selection', () => {
   });
 
   describe('resolved automation selection survives the full fire', () => {
+    it('reports a redacted context-window refusal without dispatching the scheduled prompt', async () => {
+      const h = createSessionHarness();
+      const route = { model: 'codex-abort-preview', providerId: ['', 'synthetic', 'private-provider'].join('/') };
+      const schedule = baseSchedule({ ...route, modelAgentKind: 'claude-code', targetSessionId: h.session.id });
+      const ctx = createFireContext();
+      const applyModel = vi.fn(async () => {
+        throw new ScheduledModelSelectionApplyError(route, 'context-window-confirmation');
+      });
+      const { runner, logger } = createRunnerHarness(h, { model: h.session.model, workDir: '/work' }, {
+        sessionAlive: true,
+        acquirePendingAgentSwitch: async (_id, _signal, selection) => ({
+          release: vi.fn(),
+          selection: await applyScheduledModelSelection(selection!, {
+            getTarget: async () => ({ agentKind: 'claude-code', status: 'active' }),
+            isBusy: () => false,
+            resolveSelection: async (choice) => choice,
+            switchHarness: async () => ({ engineReady: true }),
+            applyModel,
+          }),
+        }),
+      });
+
+      const message = 'Scheduled model selection could not be applied (model: [redacted], source: [redacted]; reason: the context window change requires confirmation)';
+      await expect(runner.fire(schedule, ctx)).rejects.toMatchObject({ message });
+      expect(applyModel).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(route));
+      expect(logger.warn).toHaveBeenCalledExactlyOnceWith(`[runner] ${message}`, {
+        scheduleId: schedule.id, runId: ctx.runId,
+      });
+      expect(h.send).not.toHaveBeenCalled();
+    });
+
     it.each(['accepted', 'intent'])('rejects a remote source suspended during direct dispatch preparation (%s)', async (stage) => {
       const h = createSessionHarness();
       Object.assign(h.session, { agentDeviceId: 'studio' });

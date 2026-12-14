@@ -455,6 +455,7 @@ import {
   createScheduledModelSelectionResolver,
   reconcileScheduledModelRouteBeforeBaseline,
   type ScheduledModelSelection,
+  ScheduledModelSelectionApplyError,
   ScheduledModelSelectionBusyError,
   type ScheduledModelSelectionLease,
   updateScheduledModelBaselineIfUnchanged,
@@ -14190,7 +14191,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       });
       if (result.deferred) throw new ScheduledModelSelectionBusyError('Scheduled model selection deferred');
       if (result.superseded || runtimeSelectionRequiresModelWindowConfirmation(result)) {
-        throw new Error('Scheduled model selection could not be applied');
+        throw new ScheduledModelSelectionApplyError(
+          route, result.superseded ? 'superseded' : 'context-window-confirmation',
+        );
       }
       if (thinking !== undefined && !maker.getSession(sessionId)) {
         agentSwitchDeps.rememberThinkingIntent?.({ agentKind: 'pi', model: route.model, providerId: route.providerId, thinking });
