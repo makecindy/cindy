@@ -285,6 +285,7 @@
     "moved": "Tarea movida",
     "failed": "No se pudo mover la tarea. Detenla, verifica el directorio de destino y vuelve a intentarlo.",
     "otherComputers": "Continuar en otra computadora",
+    "remoteAgentUnavailable": "El Agent se ejecuta en otra computadora, así que aún no se puede mover la tarea completa.",
     "toComputer": "{{name}}…",
     "running": {
       "wait": "Mover cuando termine este turno",
@@ -377,6 +378,7 @@
       "MIGRATION_TASK_RUNNING": "La tarea volvió a ejecutarse. Muévela cuando termine este turno.",
       "MIGRATION_SHARED_DIRECTORY_BUSY": "Otra tarea está usando este directorio. Detenla antes de volver a intentarlo.",
       "MIGRATION_TASK_UNSUPPORTED": "El tipo o el estado actual de esta tarea no permite moverla a otra computadora.",
+      "MIGRATION_REMOTE_AGENT_UNSUPPORTED": "El Agent se ejecuta en otra computadora, así que aún no se puede mover la tarea completa.",
       "MIGRATION_NO_MEMORY": "El historial de la tarea es demasiado grande para moverlo.",
       "MIGRATION_INCOMPLETE_CONTEXT": "El historial completo de la tarea no está disponible. Se detuvo el traslado para no perder contexto.",
       "MIGRATION_EXTERNAL_LINK": "El proyecto contiene enlaces fuera de este directorio o cadenas de enlaces no compatibles. Los archivos fuente no se modifican.",
