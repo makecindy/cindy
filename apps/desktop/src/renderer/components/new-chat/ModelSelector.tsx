@@ -868,6 +868,8 @@ export interface ModelSelectorContentBaseProps {
   onNavigateToProviders?: (target?: ProvidersNavigationTarget) => void;
   followSession?: FollowOption & { onFollow: () => void | boolean | Promise<void | boolean> };
   configurationEnabled?: UnifiedModelPanelProps['configurationEnabled'];
+  revealSelectedConfig?: number | null;
+  onRevealSelectedConfigConsumed?: (request: number) => void;
   fastModeConfigurable?: boolean | readonly AgentKind[];
   unifiedPanel?: boolean;
   sessionEngineFilter?: UnifiedModelPanelProps['sessionEngineFilter'];
@@ -1022,6 +1024,8 @@ function ModelSelectorContentView({
   onNavigateToProviders,
   followSession,
   configurationEnabled = true,
+  revealSelectedConfig = null,
+  onRevealSelectedConfigConsumed,
   fastModeConfigurable = true,
   unifiedPanel: useUnifiedPanel = true,
   sessionEngineFilter,
@@ -3622,6 +3626,8 @@ function ModelSelectorContentView({
             upstreamApplicationUnlockLabel={t('newChat.modelSelector.upstreamApplication.unlock')}
             onUpstreamApplicationRequired={showUpstreamApplicationRequired}
             configurationEnabled={configurationEnabled}
+            revealSelectedConfig={revealSelectedConfig}
+            onRevealSelectedConfigConsumed={onRevealSelectedConfigConsumed}
             selectionPolicy={unifiedSelectionPolicy}
             recordRecentUsage={recordRecentModelsOnSelect}
             rememberView={rememberView}
@@ -4166,10 +4172,16 @@ export function ModelSelector({
       }
     };
   }, [discovery.pending, resetDiscoveryPresentation]);
+  const revealConfigCounterRef = useRef(0);
+  const [revealConfigRequest, setRevealConfigRequest] = useState<number | null>(null);
+  const handleRevealSelectedConfigConsumed = useCallback((request: number) => {
+    setRevealConfigRequest((current) => (current === request ? null : current));
+  }, []);
   const setOpenWithoutAutoRefresh = useCallback(
     (next: boolean): void => {
       openRef.current = next;
       if (!next) {
+        setRevealConfigRequest(null);
         resetDiscovery();
         resetDiscoveryPresentation();
       }
@@ -4214,6 +4226,7 @@ export function ModelSelector({
         );
       }
       if (!nextOpen) {
+        setRevealConfigRequest(null);
         discovery.reset();
         resetDiscoveryPresentation();
       }
@@ -5370,6 +5383,10 @@ export function ModelSelector({
     if (modelGroups?.managedMeta?.pendingSwitch) return null;
     if (!effortLabel || shortcutEfforts.length < (effortField ? 1 : 2) || !shortcutEfforts.some((level) => level === effort) ||
       !triggerProvider?.connected) return null;
+    const canRevealEngines =
+      morphEnabled &&
+      unifiedPanel &&
+      !(pluginEngineSession && pluginEngineSessionActive);
     return {
       kind: 'model' as const,
       label: effortLabel,
@@ -5387,6 +5404,18 @@ export function ModelSelector({
             onChange: onFastModeChange,
           }
         : null,
+      ...(canRevealEngines
+        ? {
+            action: {
+              label: t('newChat.modelSelector.viewAvailableEngines'),
+              onClick: () => {
+                const nextRequest = ++revealConfigCounterRef.current;
+                setRevealConfigRequest(nextRequest);
+                handleOpenChange(true);
+              },
+            },
+          }
+        : {}),
     };
   })();
   const splitEffortTrigger = effortShortcut !== null;
@@ -6083,6 +6112,8 @@ export function ModelSelector({
       onProviderChange={onProviderChange}
       onNavigateToProviders={onNavigateToProviders}
       configurationEnabled={configurationEnabled}
+      revealSelectedConfig={revealConfigRequest}
+      onRevealSelectedConfigConsumed={handleRevealSelectedConfigConsumed}
       fastModeConfigurable={fastModeConfigurable}
       providersOverride={providersOverride}
       providersOverrideState={providersOverrideState}
