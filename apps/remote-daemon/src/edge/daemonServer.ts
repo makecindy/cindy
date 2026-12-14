@@ -723,17 +723,31 @@ export class RemoteDaemonServer {
         return;
       }
 
-      if (req.method === 'POST' && url.pathname === '/api/edge/revoke') {
+      if (req.method === 'POST' && (url.pathname === '/api/edge/revoke' || url.pathname === '/api/edge/reconcile')) {
         if (!this.edgeManager) {
           sendJson(503, { error: 'EDGE_MANAGER_UNAVAILABLE' });
           return;
         }
-        const body = (await readJsonBody(req)) as { reason?: unknown; scope?: string; revision?: number };
+        const body = (await readJsonBody(req)) as { reason?: unknown; scope?: string; revision?: number; requestId?: unknown };
         const upstream = this.upstream;
         const { scope, revision } = body;
         if (!upstream || upstream.revokeScope !== scope || upstream.ws.readyState !== upstream.ws.OPEN ||
             typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < upstream.revision) {
           sendJson(409, { error: 'STALE_CONNECTION' });
+          return;
+        }
+        if (url.pathname === '/api/edge/reconcile') {
+          const id = body.requestId;
+          if (revision !== upstream.revision || typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id)) {
+            sendJson(409, { error: 'STALE_CONNECTION' });
+            return;
+          }
+          const receipt = await this.edgeManager.reconcileRequest(id);
+          if (this.upstream !== upstream || upstream.revision !== revision || upstream.ws.readyState !== upstream.ws.OPEN) {
+            sendJson(409, { error: 'STALE_CONNECTION' });
+            return;
+          }
+          sendJson(200, { scope, revision, requestId: id, receipt });
           return;
         }
         const reason =
@@ -745,7 +759,7 @@ export class RemoteDaemonServer {
             ? (body.reason as RemoteDaemonEdgeRevokeReason)
             : 'user';
         if (revision > upstream.revision) this.advanceRevision(upstream, revision);
-        const flight = upstream.revoked ??= this.edgeManager.revoke(reason, scope);
+        const flight = upstream.revoked ??= this.edgeManager.revoke(reason, scope, revision);
         const receipt = await flight;
         if (this.upstream !== upstream || upstream.revision !== revision || upstream.ws.readyState !== upstream.ws.OPEN) {
           sendJson(409, { error: 'STALE_CONNECTION' });
@@ -837,6 +851,7 @@ export class RemoteDaemonServer {
         this.sendToUpstream({
           type: 'welcome',
           revokeScope: this.upstream.revokeScope,
+          durableRevocation: true,
           protocolVersion: REMOTE_DAEMON_BRIDGE_PROTOCOL_VERSION,
           daemonVersion: this.version,
           instanceId: this.instanceId,
