@@ -176,7 +176,8 @@ export function rememberHomeDisplayOrder(userId: string, order: HomeDisplayOrder
 
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 let writeEpoch = 0;
-let pendingPersist: { userId: string; collect: () => readonly RemoteSession[] } | null = null;
+type HomeListCollector = () => readonly RemoteSession[] | null;
+let pendingPersist: { userId: string; collect: HomeListCollector } | null = null;
 
 export function flushHomeListSnapshotPersist(): Promise<void> {
   if (persistTimer) {
@@ -187,7 +188,9 @@ export function flushHomeListSnapshotPersist(): Promise<void> {
   pendingPersist = null;
   if (!pending) return pendingWrite;
   try {
-    return cacheHomeListSnapshot(pending.userId, pending.collect()).catch(() => undefined);
+    const sessions = pending.collect();
+    if (sessions === null) return pendingWrite;
+    return cacheHomeListSnapshot(pending.userId, sessions).catch(() => undefined);
   } catch {
     return Promise.resolve();
   }
@@ -195,7 +198,7 @@ export function flushHomeListSnapshotPersist(): Promise<void> {
 
 export function scheduleHomeListSnapshotPersist(
   userId: string,
-  collect: () => readonly RemoteSession[],
+  collect: HomeListCollector,
   debounceMs: number = HOME_LIST_PERSIST_DEBOUNCE_MS,
 ): void {
   pendingPersist = { userId, collect };
