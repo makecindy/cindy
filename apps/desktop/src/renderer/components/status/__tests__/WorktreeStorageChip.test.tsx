@@ -361,6 +361,7 @@ describe('WorktreeStorageChip', () => {
     }));
 
     (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI = {
+      worktreeStorageSummary: candidatesMock,
       worktreeCleanupCandidates: candidatesMock,
       worktreeCleanupIdle: cleanIdleMock,
       worktreeGetAutoCleanupPolicy: getPolicyMock,
@@ -376,6 +377,59 @@ describe('WorktreeStorageChip', () => {
     resetSessionBackgroundActivityStoreForTests();
     resetWorktreeStorageCacheForTests();
     setDataOwnerGeneration(null, 0);
+  });
+
+  it('loads only the count until opened and scopes completion to the current worktree even while open', async () => {
+    const full = makeCandidatesResponse();
+    const currentPath = full.items[0].path;
+    const summary = vi.fn().mockResolvedValue({
+      ...full, items: [{ ...full.items[0], sizeBytes: undefined }], worktreeCount: 74,
+    });
+    const api = (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI;
+    api.worktreeStorageSummary = summary;
+    const props = {
+      baseRepo: full.baseRepo, isWorktreeSession: true, currentWorktreePath: currentPath,
+      currentSessionId: 'sess-cur', onArchiveSession: vi.fn(),
+    };
+    const view = render(<WorktreeStorageChip {...props} isRunning />);
+    await act(async () => { vi.advanceTimersByTime(300); });
+    expect(summary).toHaveBeenCalledExactlyOnceWith({ baseRepo: full.baseRepo, currentPath });
+    expect(candidatesMock).not.toHaveBeenCalled();
+    expect(screen.getByTestId('worktree-storage-count').textContent).toBe('74');
+    view.rerender(<WorktreeStorageChip {...props} isRunning={false} />);
+    await act(async () => { await Promise.resolve(); });
+    expect(summary).toHaveBeenLastCalledWith({ baseRepo: full.baseRepo, currentPath, inspectCurrent: true });
+    expect(candidatesMock).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(screen.getByTestId('worktree-storage-trigger')); });
+    expect(candidatesMock).toHaveBeenCalledExactlyOnceWith({ baseRepo: full.baseRepo });
+    expect(screen.getByTestId('worktree-storage-popover')).toBeTruthy();
+    view.rerender(<WorktreeStorageChip {...props} isRunning />);
+    view.rerender(<WorktreeStorageChip {...props} isRunning={false} />);
+    await act(async () => { await Promise.resolve(); });
+    expect(summary).toHaveBeenCalledTimes(3);
+    expect(candidatesMock).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('worktree-storage-seg-reclaimable').textContent).toContain('14.2 GB');
+  });
+
+  it('keeps summary data out of cleanup actions and allows retry after a failed detail scan', async () => {
+    const full = makeCandidatesResponse();
+    const api = (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI;
+    api.worktreeStorageSummary = vi.fn().mockResolvedValue({ ...full, items: [], worktreeCount: 74 });
+    candidatesMock.mockRejectedValueOnce(new Error('cooling down'));
+    const props = {
+      baseRepo: full.baseRepo, isWorktreeSession: false, currentWorktreePath: null,
+      currentSessionId: 'main', onArchiveSession: vi.fn(),
+    };
+    const view = render(<WorktreeStorageChip {...props} isRunning />);
+    await act(async () => { vi.advanceTimersByTime(300); });
+    view.rerender(<WorktreeStorageChip {...props} isRunning={false} />);
+    expect(candidatesMock).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(screen.getByTestId('worktree-storage-trigger')); });
+    expect(screen.queryByTestId('worktree-storage-popover')).toBeNull();
+    expect(screen.getByTestId('worktree-storage-count').textContent).toBe('74');
+    await act(async () => { fireEvent.click(screen.getByText(zhCN.settings.worktreeStorage.rescan)); });
+    expect(candidatesMock).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId('worktree-storage-popover')).toBeTruthy();
   });
 
   it('shows cold-loading spinner then a single labelled reclaimable segment, opens popover on the reclaimable tab with multibox badge, and cleans all safe worktrees', async () => {
@@ -1550,7 +1604,10 @@ describe('WorktreeStorageChip', () => {
       vi.advanceTimersByTime(200);
     });
     expect(candidatesMock).toHaveBeenCalledTimes(1);
-    expect(candidatesMock).toHaveBeenCalledWith({ baseRepo: 'D:\\repos\\flash-party-retro' });
+    expect(candidatesMock).toHaveBeenCalledWith({
+      baseRepo: 'D:\\repos\\flash-party-retro',
+      currentPath: 'D:\\repos\\flash-party-retro\\.cindy-worktrees\\bold-edison',
+    });
 
     view.unmount();
     expect(worktreeListeners).toHaveLength(0);

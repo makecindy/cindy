@@ -1479,6 +1479,7 @@ export function WorktreeStorageChip({
       enabled: canQuery,
       isRunning,
       popoverOpen: open,
+      currentWorktreePath,
     });
 
   const { sessions } = useCCSessions({ includeArchived: 'active' });
@@ -1592,7 +1593,7 @@ export function WorktreeStorageChip({
         const archived = onArchiveSession
           ? await onArchiveSession(item.session)
           : defaultArchiveRef.current
-            ? await defaultArchiveRef.current.archiveWorktree(item.session, item.sizeBytes)
+            ? await defaultArchiveRef.current.archiveWorktree(item.session, item.candidate.sizeBytes)
             : false;
         if (archived) {
           if (item.isCurrent) {
@@ -1792,12 +1793,16 @@ export function WorktreeStorageChip({
   const primaryBytes = isWorktreeSession
     ? (model.currentItem ? model.currentBytes : model.inUseBytes)
     : model.inUseBytes;
-  const showPrimary = primaryBytes > 0;
-  const showReclaimable = model.reclaimableItems.length > 0 && model.reclaimableBytes > 0;
+  const summaryCount = 'worktreeCount' in data && typeof data.worktreeCount === 'number'
+    ? data.worktreeCount
+    : null;
+  const showPrimary = summaryCount === null && primaryBytes > 0;
+  const showReclaimable = summaryCount === null && model.reclaimableItems.length > 0 && model.reclaimableBytes > 0;
   const showDiskLow =
     model.isDiskLow && model.diskFreeBytes !== null && model.diskFreePercent !== null;
   const showStorageTrigger =
-    model.shouldRenderTrigger && (showPrimary || showReclaimable || showDiskLow);
+    open || (summaryCount !== null && summaryCount > 0) ||
+    (model.shouldRenderTrigger && (showPrimary || showReclaimable || showDiskLow));
   const footerSegment: 'cleaning' | 'disk' | 'reclaimable' | 'current' | null = isCleaning
     ? 'cleaning'
     : showDiskLow
@@ -1833,6 +1838,7 @@ export function WorktreeStorageChip({
   }
 
   const tooltipLines: string[] = [];
+  if (summaryCount !== null) tooltipLines.push(t('ccAgent.worktreeStorage.repoCountSummary', { count: summaryCount }));
   if (isCleaning) {
     tooltipLines.push(t('ccAgent.worktreeStorage.cleaning'));
   }
@@ -2039,6 +2045,12 @@ export function WorktreeStorageChip({
                     open && 'bg-[var(--surface-hover)] text-[var(--text-primary)]',
                   )}
                 >
+                  {footerSegment === null && (
+                    <span data-testid="worktree-storage-count" className="inline-flex items-center gap-1">
+                      <FolderGit2 size={12} strokeWidth={1.85} aria-hidden />
+                      <span>{summaryCount ?? data.items.length}</span>
+                    </span>
+                  )}
                   {footerSegment === 'cleaning' && (
                     <span
                       data-testid="worktree-storage-seg-cleaning"
@@ -2115,7 +2127,24 @@ export function WorktreeStorageChip({
               }}
               className="z-float-top w-[min(352px,calc(100vw-24px))] overflow-hidden p-0"
             >
-              {open && (
+              {open && summaryCount !== null && (
+                <div role="status" className="flex items-center gap-2 p-3 text-12 text-[var(--text-secondary)]">
+                  {isRefreshing && <Spinner size={12} />}
+                  {isRefreshing ? t('ccAgent.worktreeStorage.loadingTip') : (
+                    <>
+                      <span>{t('settings.worktreeStorage.overviewIncomplete')}</span>
+                      <button
+                        type="button"
+                        className="shrink-0 text-[var(--text-primary)] hover:underline"
+                        onClick={() => void refresh({ force: true })}
+                      >
+                        {t('settings.worktreeStorage.rescan')}
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+              {open && summaryCount === null && (
                 <WorktreeStoragePopoverBody
                   model={model}
                   aliasRepo={baseRepo}

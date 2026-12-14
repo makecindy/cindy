@@ -14,6 +14,7 @@ import {
   cleanupIdleWorktrees,
   getWorktreeAutoCleanupPolicy,
   listWorktreeCleanupCandidates,
+  readWorktreeStorageSummary,
   listWorktreeStorageOverview,
   runIdleWorktreeAutoCleanupIfEnabled,
   scheduleIdleWorktreeAutoCleanupAfterPolicyChange,
@@ -159,6 +160,20 @@ export function registerWorktreeIpc(
       return null;
     }
   };
+
+  ipcMain.handle('worktree:storage-summary', (event, input: unknown) => {
+    if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'worktree:storage-summary is local only');
+    assertTrustedAppRendererEvent(event);
+    const body = requireObject(input);
+    const baseRepo = requireString(body.baseRepo, 'baseRepo');
+    const currentPath = body.currentPath === undefined ? undefined : requireString(body.currentPath, 'currentPath');
+    for (const dir of [baseRepo, currentPath]) {
+      if (dir !== undefined && (!path.isAbsolute(dir) || dir.length > 32768 || dir.includes('\0'))) {
+        throwIpcError('INVALID_PARAMS', 'Invalid worktree directory');
+      }
+    }
+    return readWorktreeStorageSummary({ baseRepo, currentPath, inspectCurrent: body.inspectCurrent === true }, { readRunningSessionPaths });
+  });
 
   ipcMain.handle('worktree:cleanup-candidates', (event, input: unknown) => {
     if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'worktree:cleanup-candidates is local only');

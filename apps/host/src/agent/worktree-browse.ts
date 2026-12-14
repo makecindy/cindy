@@ -6,6 +6,7 @@ import { type gitExec, type GitExecOpts } from '../../../desktop/src/main/worktr
 import {
   estimateDirectoryDiskBytes,
   listWorktreeCleanupCandidates,
+  readWorktreeStorageSummary,
   listWorktreeStorageOverview,
   type IdleCleanupDeps,
 } from '../../../desktop/src/main/worktree/idleWorktreeCleanup.js';
@@ -33,6 +34,7 @@ interface BrowseScope {
 interface BrowseRepositoryScope extends BrowseScope {
   budget: ReadOnlyGitBudget;
   resolveCheckout(path: string): Promise<WorktreeBrowseRepository | null>;
+  mayReadCheckout(path: string): Promise<boolean>;
   resolveMissingCheckout(path: string): Promise<string | null>;
 }
 
@@ -165,6 +167,18 @@ export function createWorktreeBrowseReads(profileDir: string) {
       return preview;
     },
     cleanupCandidates,
+    async storageSummary(repo: string, input: BrowseRepositoryScope, currentPath?: string, inspectCurrent?: boolean) {
+      await assertReadOnlyGitReady(repo, input.budget);
+      return readWorktreeStorageSummary({ baseRepo: repo, currentPath, inspectCurrent }, {
+        ...scanOptions(input),
+        async countListedWorktrees(paths) {
+          const visible = await Promise.all(paths.map(dir =>
+            path.isAbsolute(dir) && input.scope.roots.some(root => isWithinPhysicalRoot(dir, root))
+              && input.mayReadCheckout(dir)));
+          return visible.filter(Boolean).length;
+        },
+      });
+    },
     storageOverview(repos: ReadonlyMap<string, BrowseRepositoryScope>) {
       return listWorktreeStorageOverview(undefined, {
         roots: [...repos.keys()],

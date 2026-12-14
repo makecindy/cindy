@@ -183,6 +183,14 @@ test('Host Git navigation reads under hold without changing the profile, SQLite 
   assert.match((await read('suggest-name', { baseRepo: repo })).name, /\S/);
   assert.deepEqual(await read('removal-preview', 'session-a'), { hasWorktree: true, dirty: false, state: 'clean' });
   assert.deepEqual(await read('removal-preview', 'session-b'), { hasWorktree: false, dirty: false });
+  const summary = await read('storage-summary', { baseRepo: repo, currentPath: linked });
+  assert.equal(summary.worktreeCount, 2);
+  assert.deepEqual(summary.items.map((item: { path: string }) => item.path), [linked]);
+  assert.equal(summary.items[0].sizeBytes, undefined);
+  const scoped = await read('storage-summary', { baseRepo: repo, currentPath: idle, inspectCurrent: true });
+  assert.deepEqual(scoped.items.map((item: { path: string }) => item.path), [idle]);
+  assert.ok(scoped.items[0].sizeBytes > 0);
+  assert.deepEqual((await read('storage-summary', { baseRepo: repo, currentPath: foreign, inspectCurrent: true })).items, []);
   const candidates = await read('cleanup-candidates', { baseRepo: repo });
   assert.deepEqual(candidates.items.map((item: { path: string; protectedReason?: string }) =>
     [item.path, item.protectedReason]), [[idle, undefined], [linked, 'running-session']]);
@@ -201,7 +209,7 @@ test('Host Git navigation reads under hold without changing the profile, SQLite 
   assert.deepEqual(provisioning.map((item: { sessionId: string; interruptedOnRestart?: boolean }) =>
     [item.sessionId, item.interruptedOnRestart]), [['session-a', true]]);
 
-  for (const channel of ['list-branches', 'suggest-name', 'cleanup-candidates', 'workspace-clutter-summary']) {
+  for (const channel of ['list-branches', 'suggest-name', 'cleanup-candidates', 'storage-summary', 'workspace-clutter-summary']) {
     for (const baseRepo of [outside, foreign, path.join(quarantine, 'subdir')]) {
       const rejection = await invoke('worktree:' + channel, [{ baseRepo }]);
       assert.equal(rejection.status, 403, channel + ' ' + baseRepo);
@@ -699,6 +707,12 @@ test('Host cleanup reads never start fsmonitor and trip consecutive timeout circ
       }
     };
     try {
+      const cooled = await read('storage-overview');
+      assert.equal(cooled.unavailableCount, 1);
+      assert.equal(cooled.repos.length, 0);
+      assert.equal(overviewStatusDeadlineReads, 0);
+      const realNow = Date.now;
+      t.mock.method(Date, 'now', () => realNow() + 60_000);
       const overview = await read('storage-overview');
       assert.equal(overview.unavailableCount, allOwned.length);
       assert.equal(overview.repos.length, 0);

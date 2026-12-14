@@ -29,7 +29,7 @@ import { detectHostWorktreeForRead, type HostBranchSyncReadOptions, type HostWor
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import type { DetectCwdResp, ListBranchesResp, ListSparseProfilesResp, WorktreeSparseProfileOption } from '../../../desktop/src/main/worktree/types.js';
 import type { WorktreeRemovalPreview } from '../../../desktop/src/shared/worktreeRecycle.js';
-import type { WorktreeCleanupCandidate, WorktreeCleanupCandidatesResponse, WorktreeRepoStorageOverview, WorktreeStorageOverviewResponse, WorkspaceClutterSummary } from '../../../desktop/src/shared/worktreeWorkspaceClutter.js';
+import type { WorktreeCleanupCandidate, WorktreeCleanupCandidatesResponse, WorktreeStorageSummary, WorktreeStorageSummaryRequest, WorktreeRepoStorageOverview, WorktreeStorageOverviewResponse, WorkspaceClutterSummary } from '../../../desktop/src/shared/worktreeWorkspaceClutter.js';
 import type { WorktreeProvisioningProgress, WorktreeProvisioningSnapshot } from '../../../desktop/src/shared/worktreeProvisioning.js';
 import type { WorktreeBrowseRepository } from '../agent/worktree-browse.js';
 import type { BranchSyncRequest, BranchSyncStatus } from '../../../desktop/src/shared/worktreeBranchSync.js';
@@ -74,6 +74,13 @@ interface HostAdmission {
   owner: HostIpcHandlerContext['owner'];
 }
 
+const candidateFields = {
+  path: 'required', name: 'required', branch: 'optional', managed: 'required', category: 'required',
+  sizeBytes: 'optional', sizeApproximate: 'optional', dirtyFiles: 'required', unpushedCommits: 'required',
+  merged: 'required', hasKeepSentinel: 'required', failedRecycle: 'required', idleDays: 'required',
+  protectedReason: 'optional',
+} satisfies ResultFields<WorktreeCleanupCandidate>;
+
 export const GIT_WORKTREE_RESULT_FIELDS = {
   'git-context:find-linked-worktree': {
     result: { workdir: 'required', branch: 'required' } satisfies ResultFields<LinkedWorktreeRead>,
@@ -110,6 +117,15 @@ export const GIT_WORKTREE_RESULT_FIELDS = {
       divergedConflictFiles: 'optional', inProgressOp: 'optional',
     } satisfies ResultFields<BranchSyncStatus>,
   },
+  'worktree:storage-summary': {
+    result: {
+      baseRepo: 'required', items: 'required', totalIdleBytes: 'required', worktreeCount: 'required',
+      safeReclaimableBytes: 'required', isMacOs: 'required', usesMultibox: 'optional',
+      diskFreeBytes: 'optional', diskTotalBytes: 'optional', mainBranch: 'optional',
+      defaultBranch: 'optional',
+    } satisfies ResultFields<WorktreeStorageSummary>,
+    'result.items[]': candidateFields,
+  },
   'worktree:cleanup-candidates': {
     result: {
       baseRepo: 'required', items: 'required', totalIdleBytes: 'required',
@@ -117,12 +133,7 @@ export const GIT_WORKTREE_RESULT_FIELDS = {
       diskFreeBytes: 'optional', diskTotalBytes: 'optional', mainBranch: 'optional',
       defaultBranch: 'optional',
     } satisfies ResultFields<WorktreeCleanupCandidatesResponse>,
-    'result.items[]': {
-      path: 'required', name: 'required', branch: 'optional', managed: 'required', category: 'required',
-      sizeBytes: 'optional', sizeApproximate: 'optional', dirtyFiles: 'required', unpushedCommits: 'required',
-      merged: 'required', hasKeepSentinel: 'required', failedRecycle: 'required', idleDays: 'required',
-      protectedReason: 'optional',
-    } satisfies ResultFields<WorktreeCleanupCandidate>,
+    'result.items[]': candidateFields,
   },
   'worktree:detect-cwd': {
     result: {
@@ -392,7 +403,7 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
       ctx.signal.throwIfAborted();
       return physical;
     };
-    return { scope, budget, owner: admission.owner, readRepository, resolveCheckout, resolveMissingCheckout };
+    return { scope, budget, owner: admission.owner, readRepository, resolveCheckout, resolveMissingCheckout, mayReadCheckout };
   }
 
   async function withRepository<T>(
@@ -549,6 +560,14 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
     }), { allowRegisteredProjects: true }),
     'worktree:removal-preview': (args, ctx) => read(ctx, async (admission) =>
       deps.getWorktree().browse.removalPreview(requireSessionId(args[0]), await browseScope(ctx, admission))),
+    'worktree:storage-summary': (args, ctx) => withRepository(args, ctx, async (repo, input) => {
+      const scan = await scanPrimaryRepo(repo, input);
+      if (!scan) throwIpcError('PERMISSION_DENIED', 'Primary worktree is outside this account projects');
+      const { currentPath, inspectCurrent } = args[0] as WorktreeStorageSummaryRequest;
+      return deps.getWorktree().browse.storageSummary(
+        scan.root, scan.input, currentPath === undefined ? undefined : requireWorkdir(currentPath), inspectCurrent,
+      );
+    }),
     'worktree:cleanup-candidates': (args, ctx) => withRepository(args, ctx, async (repo, input) => {
       const scan = await scanPrimaryRepo(repo, input);
       if (!scan) throwIpcError('PERMISSION_DENIED', 'Primary worktree is outside this account projects');

@@ -39,6 +39,16 @@ export interface WorktreeCleanupCandidatesRequest {
   baseRepo: string;
 }
 
+export interface WorktreeStorageSummaryRequest {
+  baseRepo: string;
+  currentPath?: string;
+  inspectCurrent?: boolean;
+}
+
+export interface WorktreeStorageSummary extends WorktreeCleanupCandidatesResponse {
+  worktreeCount: number;
+}
+
 export interface WorktreeCleanupCandidatesResponse {
   baseRepo: string;
   items: WorktreeCleanupCandidate[];
