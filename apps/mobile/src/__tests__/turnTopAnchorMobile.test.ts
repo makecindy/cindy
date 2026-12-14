@@ -1952,6 +1952,29 @@ function productionHarness(options: {
       h.callbacks.getTailFollower().reset();
     });
 
+    it.each(['content', 'native', 'native-touch'])('advances fitting disclosure growth before a keyboard shrink through %s', (delivery) => {
+      vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
+      vi.stubGlobal('cancelAnimationFrame', vi.fn());
+      const h = productionHarness({ realTailFollower: true });
+      h.listDataRef.current = [makeWorkGroupItem('a')];
+      h.scrollMetricsRef.current = { contentHeight: 460, viewportHeight: 800, offsetY: 0 };
+      h.callbacks.releaseTurnTopAnchor(true, 'a');
+      h.callbacks.handleContentSize(400, 700);
+      if (delivery === 'native-touch') h.callbacks.handleHistoryTouchStart({ nativeEvent: { pageY: 100 } });
+      if (delivery === 'content') h.callbacks.handleContentSize(400, 720);
+      else h.callbacks.handleScroll(h.scrollEvent(0, 720));
+      h.callbacks.handleListLayout({ nativeEvent: { layout: { height: 450 } } });
+      if (delivery === 'native-touch') h.callbacks.handleHistoryTouchEnd({ nativeEvent: { pageY: 100 } });
+      h.callbacks.handleContentSize(400, 720);
+      expect(h.mockListRef.current.scrollToOffset).toHaveBeenLastCalledWith({ animated: false, offset: 270 });
+      expect(h.mockListRef.current.scrollToOffset).toHaveBeenCalledTimes(1);
+      expect(h.nearBottomRef.current).toBe(true);
+      h.callbacks.handleContentSize(400, 1800);
+      expect(h.mockListRef.current.scrollToOffset).toHaveBeenCalledTimes(1);
+      expect(h.nearBottomRef.current).toBe(false);
+      h.callbacks.getTailFollower().reset();
+    });
+
     it.each(['layout', 'scroll', 'touch'])('retains disclosure growth invalidation before content sizing through %s', (delivery) => {
       vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
       vi.stubGlobal('cancelAnimationFrame', vi.fn());

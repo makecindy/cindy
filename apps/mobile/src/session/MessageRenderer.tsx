@@ -2680,7 +2680,7 @@ export function MessageRenderer({
     }
     if (metrics.contentHeight > baseline.contentHeight + MOBILE_ANCHOR_VERIFY_TOLERANCE
       || isUserControllingScroll()) {
-      disclosureViewportRef.current = baseline;
+      disclosureViewportRef.current = metrics.contentHeight <= metrics.viewportHeight ? metrics : baseline;
       return;
     }
     if (!disclosureViewportRef.current && baseline.viewportHeight <= metrics.viewportHeight
