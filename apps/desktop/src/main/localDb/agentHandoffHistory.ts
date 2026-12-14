@@ -8,7 +8,6 @@ const messageRowid = sql<number>`rowid`;
 type HistoryDb = ReturnType<typeof getDbClient>['drizzle'];
 const { isSharedGuest } = createAutoReviewIntentProjection();
 const hasSharedTaskAuthor = sql`json_type(${messages.agentMeta}, '$.sharedTaskAuthor') IS NOT NULL`;
-// Match the history page's metadata exclusions before taking the latest guest.
 const isVisibleGuestMetadata = sql`CASE WHEN json_valid(${messages.agentMeta}) THEN
   ${hasSharedTaskAuthor}
   AND coalesce(json_extract(${messages.agentMeta}, '$.voiceCall'), 0) IN (0, '')
