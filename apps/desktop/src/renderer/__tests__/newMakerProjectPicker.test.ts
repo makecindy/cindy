@@ -63,7 +63,7 @@ const sidebarUpperSource = readSource('features', 'cc-agent', 'CCAgentSidebarUpp
 describe('Shared create project picker', () => {
   it('builds project options from the persistent recent_workdirs table, not from live sessions', () => {
     expect(projectPickerOptionsHookSource).toContain('useRecentWorkdirs()');
-    expect(projectPickerOptionsHookSource).toContain('extractDisplayName(');
+    expect(projectPickerOptionsHookSource).toContain('extractDisplayNames(');
     expect(projectPickerOptionsHookSource).toContain('getProjectPickerEmptyLabelKey');
     expect(newMakerDraftRouteSource).toContain(
       'const recentProjectOptions = useProjectPickerOptions()',
