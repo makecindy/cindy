@@ -549,8 +549,12 @@ const requestAutoReviewText = createAutoReviewModelRouter({
 });
 
 let autoReviewContextResolver: AutoReviewDelegate['prepareRequest'];
-export function setAutoReviewContextResolver(resolver: AutoReviewDelegate['prepareRequest']): void {
+export function setAutoReviewContextResolver(
+  resolver: AutoReviewDelegate['prepareRequest'],
+  hasQueuedWorkerUserInput: AutoReviewDelegate['hasQueuedWorkerUserInput'],
+): void {
   autoReviewContextResolver = resolver;
+  reviewAutoPermissionAction.hasQueuedWorkerUserInput = hasQueuedWorkerUserInput;
 }
 
 export const reviewAutoPermissionAction: AutoReviewDelegate = createAutoPermissionReviewer({

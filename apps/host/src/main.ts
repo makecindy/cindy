@@ -2086,7 +2086,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     agentGraph.autoReview.setContextResolver(createHostReviewContextResolver({
       acceptedInput: (id: string) => inputQueue.acceptedInputProvenance(id),
       orcaWorkerApproval,
-    }));
+    }), id => inputQueue.hasQueuedWorkerUserInput(id));
     attachAgentsToMakerMemory(makerMemory, agentGraph.instances);
     offMakerSessionClosed = runtimeSelection.attachMaker(agentGraph.maker);
     offOrcaLedgerSessionClosed = agentGraph.maker.on(event => {

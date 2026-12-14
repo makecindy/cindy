@@ -124,6 +124,16 @@ test('without the authorization context the action is not reviewed and needs con
   assert.equal(f.gateway.requests.length, 0);
 });
 
+test('queued Worker input requires confirmation even after a gateway approval', { timeout: TEST_TIMEOUT_MS }, async t => {
+  t = lifoCleanup(t);
+  const f = await fixture(t);
+  let queued = true;
+  f.review.setContextResolver(async request => request, id => queued && id === 'auto-review-task');
+  assert.equal((await f.decide()).verdict, 'ask');
+  queued = false;
+  assert.equal((await f.decide()).verdict, 'allow');
+});
+
 test('the dedicated gateway candidate reviews the action', { timeout: TEST_TIMEOUT_MS }, async t => {
   t = lifoCleanup(t);
   const f = await fixture(t);

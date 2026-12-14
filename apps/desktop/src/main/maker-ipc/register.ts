@@ -23282,7 +23282,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         instanceId: session.instanceId, turnGeneration: session.getTurnGeneration() };
     },
   });
-  setAutoReviewContextResolver(orcaWorkerApproval.reviewContext(createPluginTaskReviewResolver(loadPluginTargetReview)));
+  setAutoReviewContextResolver(
+    orcaWorkerApproval.reviewContext(createPluginTaskReviewResolver(loadPluginTargetReview)),
+    id => inputCoordinator.hasQueuedWorkerUserInput(id),
+  );
 
   pluginTargetReviewReady = true;
 

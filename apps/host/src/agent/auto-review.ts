@@ -126,6 +126,12 @@ export function createHostAutoReview(options: {
   };
   return {
     reviewAutoPermissionAction, toolLoopReviewer, oneShot, settings, chain, isOneShotRouteDisabled, memoryReview,
-    setContextResolver(resolver: AutoReviewDelegate['prepareRequest']) { contextResolver = resolver; },
+    setContextResolver(
+      resolver: AutoReviewDelegate['prepareRequest'],
+      hasQueuedWorkerUserInput?: AutoReviewDelegate['hasQueuedWorkerUserInput'],
+    ) {
+      contextResolver = resolver;
+      reviewAutoPermissionAction.hasQueuedWorkerUserInput = hasQueuedWorkerUserInput;
+    },
   };
 }
