@@ -13,13 +13,11 @@ import { useTranslation } from 'react-i18next';
 import {
   PastedTextChipNode,
   applyPastedTextChipEdit,
-  replacePastedTextChipWithPlainText,
 } from '@/components/new-chat/PastedTextChipNode';
 import { composerDocIsMultiline } from '@/components/new-chat/composerDocState';
 import {
   countPasteLines,
   isLongPasteText,
-  LONG_PASTE_MAX_CHARS,
 } from '@/components/new-chat/longPasteText';
 import { ToolPayloadLightbox } from '@/components/chat/ToolPayloadLightbox';
 import { botGroupDraftDoc } from './botGroupAttachments';
@@ -352,10 +350,6 @@ export function BotGroupTextEditor({
                 (maxLength >= 0 && value.length - edit.text.length + text.length > maxLength)
               )
                 return;
-              if (text.length > LONG_PASTE_MAX_CHARS) {
-                replacePastedTextChipWithPlainText(editor, edit.pos, edit.text, text);
-                return;
-              }
               applyPastedTextChipEdit(
                 editor,
                 edit.pos,

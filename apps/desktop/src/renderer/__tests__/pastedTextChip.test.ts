@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { createElement } from 'react';
+import { createElement, useRef, useState } from 'react';
 import { Editor } from '@tiptap/core';
 import Document from '@tiptap/extension-document';
 import Paragraph from '@tiptap/extension-paragraph';
@@ -7,10 +7,12 @@ import Text from '@tiptap/extension-text';
 import History from '@tiptap/extension-history';
 import HardBreak from '@tiptap/extension-hard-break';
 import { EditorContent } from '@tiptap/react';
-import { cleanup, render, waitFor } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { MentionChipNode } from '@/components/new-chat/MentionChipNode';
+import { BotGroupTextEditor } from '@/features/bots/BotGroupTextEditor';
+import type { BotGroupTextInput } from '@/features/bots/botGroupTextInput';
 import {
   applyPastedTextChipEdit,
   clearPastedTextRefs,
@@ -62,6 +64,38 @@ function dispatchPasteEvent(
   };
   Object.defineProperty(event, 'clipboardData', { value: clipboardData });
   target.dispatchEvent(event);
+  return event;
+}
+
+function dispatchDropEvent(
+  editor: Editor,
+  data: { plain?: string; html?: string },
+): Event {
+  const posAtCoordsSpy = vi
+    .spyOn(editor.view, 'posAtCoords')
+    .mockReturnValue({ pos: 1, inside: 0 });
+  const event = new Event('drop', { bubbles: true, cancelable: true }) as DragEvent;
+  const dataTransfer = {
+    getData: (type: string) => {
+      if (type === 'text/plain' || type === 'Text') return data.plain ?? '';
+      if (type === 'text/html') return data.html ?? '';
+      return '';
+    },
+    types: [
+      ...(data.plain !== undefined ? ['text/plain'] : []),
+      ...(data.html !== undefined ? ['text/html'] : []),
+    ],
+    items: [],
+    files: [],
+  };
+  Object.defineProperty(event, 'dataTransfer', { value: dataTransfer });
+  Object.defineProperty(event, 'clientX', { value: 10 });
+  Object.defineProperty(event, 'clientY', { value: 10 });
+  try {
+    editor.view.dom.dispatchEvent(event);
+  } finally {
+    posAtCoordsSpy.mockRestore();
+  }
   return event;
 }
 
@@ -398,6 +432,7 @@ describe('PastedTextChipNode', () => {
     const sampleA = `A${'x'.repeat(PASTED_TEXT_DOM_ATTR_MAX_CHARS)}`;
     const tokenA1 = registerPastedTextRef(sampleA);
     const tokenA2 = registerPastedTextRef(sampleA);
+    expect(tokenA1).not.toBeNull();
     expect(tokenA2).toBe(tokenA1);
     expect(getPastedTextRefRegistryStats().count).toBe(1);
 
@@ -407,12 +442,13 @@ describe('PastedTextChipNode', () => {
     }
     expect(getPastedTextRefRegistryStats().count).toBe(PASTED_TEXT_REF_MAX_ENTRIES);
 
-    expect(resolvePastedTextRef(tokenA1)).toBe(sampleA);
+    expect(resolvePastedTextRef(tokenA1!)).toBe(sampleA);
     const extraToken = registerPastedTextRef(`extra:${'x'.repeat(PASTED_TEXT_DOM_ATTR_MAX_CHARS)}`);
+    expect(extraToken).not.toBeNull();
     expect(getPastedTextRefRegistryStats().count).toBe(PASTED_TEXT_REF_MAX_ENTRIES);
-    expect(resolvePastedTextRef(tokenA1)).toBe(sampleA);
+    expect(resolvePastedTextRef(tokenA1!)).toBe(sampleA);
     expect(resolvePastedTextRef(tokens[1]!)).toBeUndefined();
-    expect(resolvePastedTextRef(extraToken)).toBeDefined();
+    expect(resolvePastedTextRef(extraToken!)).toBeDefined();
 
     clearPastedTextRefs();
     const hugeChunk = 'h'.repeat(Math.floor(PASTED_TEXT_REF_MAX_TOTAL_CHARS * 0.6));
@@ -422,7 +458,200 @@ describe('PastedTextChipNode', () => {
     expect(getPastedTextRefRegistryStats().totalChars).toBeLessThanOrEqual(
       PASTED_TEXT_REF_MAX_TOTAL_CHARS,
     );
-    expect(resolvePastedTextRef(huge1)).toBeUndefined();
-    expect(resolvePastedTextRef(huge2)).toBe(`2${hugeChunk}`);
+    expect(resolvePastedTextRef(huge1!)).toBeUndefined();
+    expect(resolvePastedTextRef(huge2!)).toBe(`2${hugeChunk}`);
+  });
+
+  it('recovers full text on cross-window drops of oversized chips and preserves same-window structured drops', () => {
+    const mediumOversized = `medium\r\n${'m'.repeat(PASTED_TEXT_DOM_ATTR_MAX_CHARS + 100)}`;
+    const mediumDrop = makeEditor();
+    dispatchDropEvent(mediumDrop, {
+      plain: mediumOversized,
+      html: '<span data-pasted-text-chip="" data-pasted-text-ref="cindy-pasted-ref:other-window:42" data-display="Pasted text (2 lines)">Pasted text (2 lines)</span>',
+    });
+    expect(firstInline(mediumDrop)?.type).toBe('pastedTextChip');
+    expect(firstInline(mediumDrop)?.attrs?.text).toBe(mediumOversized);
+
+    const source = makeEditor();
+    const display = 'Pasted text (20000 lines)';
+    source.commands.setContent({
+      type: 'doc',
+      content: [
+        {
+          type: 'paragraph',
+          content: [
+            {
+              type: 'mentionChip',
+              attrs: { kind: 'file', label: 'main.ts', path: 'src/main.ts' },
+            },
+            { type: 'text', text: ' ' },
+            { type: 'pastedTextChip', attrs: { text: OVERSIZED_20K_LINES, display } },
+            { type: 'text', text: ' suffix' },
+          ],
+        },
+      ],
+    });
+    const dragHtml = source.getHTML();
+    const dragPlain = `@src/main.ts ${OVERSIZED_20K_LINES} suffix`;
+
+    const sameWindowDrop = makeEditor();
+    dispatchDropEvent(sameWindowDrop, { plain: dragPlain, html: dragHtml });
+    const sameWindowInline = (sameWindowDrop.getJSON().content?.[0]?.content ?? []) as Array<{
+      type?: string;
+      attrs?: PastedTextChipAttrs;
+    }>;
+    expect(sameWindowInline.map((node) => node.type)).toEqual([
+      'mentionChip',
+      'text',
+      'pastedTextChip',
+      'text',
+    ]);
+    expect(sameWindowInline[2]?.attrs?.text).toBe(OVERSIZED_20K_LINES);
+
+    const crossWindowHtml = dragHtml.replace(
+      /cindy-pasted-ref:[^"]+/,
+      'cindy-pasted-ref:other-window:999',
+    );
+    const crossWindowDrop = makeEditor();
+    dispatchDropEvent(crossWindowDrop, { plain: dragPlain, html: crossWindowHtml });
+    expect(crossWindowDrop.getJSON().content).toHaveLength(1);
+    expect(firstInline(crossWindowDrop)?.type).toBe('pastedTextChip');
+    expect(firstInline(crossWindowDrop)?.attrs?.text).toBe(dragPlain);
+
+    const shortCrossWindowDrop = makeEditor();
+    dispatchDropEvent(shortCrossWindowDrop, {
+      plain: 'short line 1\nshort line 2',
+      html: '<span data-pasted-text-chip="" data-pasted-text-ref="cindy-pasted-ref:other-window:7" data-display="Pasted text (2 lines)">Pasted text (2 lines)</span>',
+    });
+    const shortInline = (shortCrossWindowDrop.getJSON().content?.[0]?.content ?? []) as Array<{
+      type?: string;
+      text?: string;
+    }>;
+    expect(shortInline.map((node) => node.type)).toEqual(['text', 'hardBreak', 'text']);
+    expect(shortInline[0]?.text).toBe('short line 1');
+    expect(shortInline[2]?.text).toBe('short line 2');
+
+    const emptyPlainDrop = makeEditor();
+    dispatchDropEvent(emptyPlainDrop, {
+      plain: '',
+      html: '<span data-pasted-text-chip="" data-pasted-text-ref="cindy-pasted-ref:other-window:8" data-display="Pasted text (2 lines)">Pasted text (2 lines)</span>',
+    });
+    expect(firstInline(emptyPlainDrop)).toBeUndefined();
+
+    const emptyPlainPaste = makeEditor();
+    dispatchPasteEvent(emptyPlainPaste.view.dom, {
+      plain: '',
+      html: '<span data-pasted-text-chip="" data-pasted-text-ref="cindy-pasted-ref:other-window:9" data-display="Pasted text (2 lines)">Pasted text (2 lines)</span>',
+    });
+    expect(firstInline(emptyPlainPaste)).toBeUndefined();
+  });
+
+  it('does not pin a single item exceeding PASTED_TEXT_REF_MAX_TOTAL_CHARS in memory and still round-trips via plain fallback', () => {
+    const cachedSample = `cached:${'c'.repeat(PASTED_TEXT_DOM_ATTR_MAX_CHARS)}`;
+    const cachedToken = registerPastedTextRef(cachedSample);
+    expect(cachedToken).not.toBeNull();
+
+    const singleOverCap = 'z'.repeat(PASTED_TEXT_REF_MAX_TOTAL_CHARS + 1);
+    expect(registerPastedTextRef(singleOverCap)).toBeNull();
+    expect(getPastedTextRefRegistryStats()).toEqual({
+      count: 1,
+      totalChars: cachedSample.length,
+    });
+    expect(resolvePastedTextRef(cachedToken!)).toBe(cachedSample);
+
+    const source = makeEditor();
+    source.commands.insertContent({
+      type: 'pastedTextChip',
+      attrs: { text: singleOverCap, display: 'Pasted text (1 line)' },
+    });
+    const html = source.getHTML();
+    expect(html.length).toBeLessThan(4_096);
+    expect(html).toContain(PASTED_TEXT_REF_ATTR);
+    expect(getPastedTextRefRegistryStats().totalChars).toBeLessThanOrEqual(
+      PASTED_TEXT_REF_MAX_TOTAL_CHARS,
+    );
+    expect(getPastedTextRefRegistryStats().count).toBe(1);
+
+    const pasted = makeEditor();
+    dispatchPasteEvent(pasted.view.dom, { plain: singleOverCap, html });
+    expect(firstInline(pasted)?.type).toBe('pastedTextChip');
+    expect(firstInline(pasted)?.attrs?.text.length).toBe(singleOverCap.length);
+
+    const dropped = makeEditor();
+    dispatchDropEvent(dropped, { plain: singleOverCap, html });
+    expect(firstInline(dropped)?.type).toBe('pastedTextChip');
+    expect(firstInline(dropped)?.attrs?.text.length).toBe(singleOverCap.length);
+  });
+
+  it('keeps >2M / 20k-line group-chat chips folded when saving edits in BotGroupTextEditor', async () => {
+    const initial = OVERSIZED_20K_LINES.replace(/\r\n/g, '\n');
+    const edited = `${initial}group-tail-edit`;
+    const inputHandleRef: { current: BotGroupTextInput | null } = { current: null };
+    const onChangeSpy = vi.fn();
+
+    function Harness() {
+      const [value, setValue] = useState(initial);
+      const ref = useRef<BotGroupTextInput | null>(null);
+      inputHandleRef.current = ref.current;
+      return createElement(BotGroupTextEditor, {
+        value,
+        inputRef: {
+          get current() {
+            return ref.current;
+          },
+          set current(next: BotGroupTextInput | null) {
+            ref.current = next;
+            inputHandleRef.current = next;
+          },
+        },
+        disabled: false,
+        readOnly: false,
+        foldRestoredValue: true,
+        label: 'Group message',
+        placeholder: 'Write a message',
+        onChange: (next) => {
+          onChangeSpy(next);
+          setValue(next);
+        },
+        onKeyDown: () => {},
+        onPaste: () => {},
+        onFocus: () => {},
+        onBlur: () => {},
+        onSelect: () => {},
+        ariaProps: {},
+      });
+    }
+
+    const { container } = render(createElement(Harness));
+    await waitFor(() => {
+      expect(container.querySelector<HTMLElement>('[data-pasted-text-chip]')).not.toBeNull();
+    });
+    const textbox = screen.getByRole('textbox') as HTMLElement & { editor: Editor };
+    const chipNode = textbox.editor.state.doc.nodeAt(1)!;
+    expect(chipNode.type.name).toBe('pastedTextChip');
+    act(() => {
+      textbox.editor.view.someProp('handleClickOn', (fn) =>
+        fn(textbox.editor.view, 1, chipNode, 1, new MouseEvent('click'), true),
+      );
+    });
+    const editBox = await waitFor(() => {
+      const textarea = document.body.querySelector<HTMLTextAreaElement>('textarea');
+      expect(textarea).not.toBeNull();
+      return textarea!;
+    });
+    expect(editBox.value).toBe(initial);
+
+    fireEvent.change(editBox, { target: { value: edited } });
+    const saveButton = screen.getByRole('button', { name: /save|保存/i });
+    fireEvent.click(saveButton);
+
+    await waitFor(() => {
+      expect(onChangeSpy).toHaveBeenCalledWith(edited);
+    });
+    const chipsAfterSave = container.querySelectorAll('[data-pasted-text-chip]');
+    expect(chipsAfterSave).toHaveLength(1);
+    expect(textbox.editor.getJSON().content?.[0]?.content).toHaveLength(1);
+    expect(container.querySelectorAll('.ProseMirror br:not(.ProseMirror-trailingBreak)')).toHaveLength(0);
+    expect(inputHandleRef.current?.value).toBe(edited);
   });
 });

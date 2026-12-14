@@ -16,6 +16,7 @@ export const PASTED_TEXT_TOOLTIP_MAX_CHARS = 4_096;
 export const PASTED_TEXT_REF_MAX_ENTRIES = 16;
 export const PASTED_TEXT_REF_MAX_TOTAL_CHARS = 64_000_000;
 export const PASTED_TEXT_REF_ATTR = 'data-pasted-text-ref';
+export const PASTED_TEXT_UNCACHED_REF = 'cindy-pasted-ref:uncached';
 
 const OWN_CHIP_MARKUP_RE =
   /data-(?:mention-chip|pasted-text-chip|composer-quote|quick-start-pill)/;
@@ -34,14 +35,16 @@ let pastedTextRefTotalChars = 0;
 const pastedTextRefToValue = new Map<string, string>();
 const pastedTextValueToRef = new Map<string, string>();
 
-interface PendingLongPasteState {
-  event: ClipboardEvent;
+interface PendingLongTransferState {
+  kind: 'paste' | 'drop';
+  event: ClipboardEvent | DragEvent;
+  text: string;
   bypassHtml: boolean;
   unresolvedRef: boolean;
 }
 
-const pendingLongPasteByView = new WeakMap<EditorView, PendingLongPasteState>();
-let activePasteState: PendingLongPasteState | null = null;
+const pendingLongTransferByView = new WeakMap<EditorView, PendingLongTransferState>();
+let activeTransferState: PendingLongTransferState | null = null;
 
 export function formatPastedTextTooltipPreview(text: string): string {
   if (text.length <= PASTED_TEXT_TOOLTIP_MAX_CHARS) return text;
@@ -53,7 +56,10 @@ export function formatPastedTextTooltipPreview(text: string): string {
   return `${text.slice(0, cutoff)}…`;
 }
 
-export function registerPastedTextRef(text: string): string {
+export function registerPastedTextRef(text: string): string | null {
+  if (text.length > PASTED_TEXT_REF_MAX_TOTAL_CHARS) {
+    return null;
+  }
   const existing = pastedTextValueToRef.get(text);
   if (existing !== undefined) {
     pastedTextRefToValue.delete(existing);
@@ -67,7 +73,7 @@ export function registerPastedTextRef(text: string): string {
 
   while (
     pastedTextRefToValue.size > PASTED_TEXT_REF_MAX_ENTRIES ||
-    (pastedTextRefTotalChars > PASTED_TEXT_REF_MAX_TOTAL_CHARS && pastedTextRefToValue.size > 1)
+    pastedTextRefTotalChars > PASTED_TEXT_REF_MAX_TOTAL_CHARS
   ) {
     const oldest = pastedTextRefToValue.entries().next();
     if (oldest.done) break;
@@ -128,6 +134,83 @@ function formatFallbackChipLabel(text: string): string {
   return i18n.t('newChat.pastedText.chipLabel', {
     lines: countPasteLines(text),
   });
+}
+
+function clearPendingTransfer(view: EditorView): void {
+  const existing = pendingLongTransferByView.get(view);
+  pendingLongTransferByView.delete(view);
+  if (existing && activeTransferState === existing) {
+    activeTransferState = null;
+  }
+}
+
+function beginPendingTransfer(
+  view: EditorView,
+  kind: 'paste' | 'drop',
+  event: ClipboardEvent | DragEvent,
+  dataTransfer: DataTransfer | null | undefined,
+): boolean {
+  const text = dataTransfer?.getData('text/plain') || dataTransfer?.getData('Text') || '';
+  const html = dataTransfer?.getData('text/html') ?? '';
+  if (!html) {
+    clearPendingTransfer(view);
+    return false;
+  }
+  const bypassHtml =
+    Boolean(text) && isLongPasteText(text) && shouldBypassHtmlParseForLongPaste(html, text);
+  const state: PendingLongTransferState = {
+    kind,
+    event,
+    text,
+    bypassHtml,
+    unresolvedRef: false,
+  };
+  pendingLongTransferByView.set(view, state);
+  activeTransferState = state;
+  queueMicrotask(() => {
+    if (pendingLongTransferByView.get(view) === state) {
+      pendingLongTransferByView.delete(view);
+    }
+    if (activeTransferState === state) {
+      activeTransferState = null;
+    }
+  });
+  return false;
+}
+
+function buildPlainTextSlice(view: EditorView, text: string): Slice {
+  const hardBreak = view.state.schema.nodes.hardBreak;
+  if (!hardBreak) {
+    return new Slice(Fragment.from(view.state.schema.text(text)), 0, 0);
+  }
+  const nodes: ProseMirrorNode[] = [];
+  text.split('\n').forEach((line, index) => {
+    if (index > 0) nodes.push(hardBreak.create());
+    if (line) nodes.push(view.state.schema.text(line));
+  });
+  return new Slice(Fragment.from(nodes), 0, 0);
+}
+
+function buildFallbackSliceForTransfer(
+  view: EditorView,
+  text: string,
+  unresolvedRef: boolean,
+): Slice | null {
+  if (!text) {
+    return unresolvedRef ? Slice.empty : null;
+  }
+  const chipType = view.state.schema.nodes.pastedTextChip;
+  if (chipType && isLongPasteText(text)) {
+    const node = chipType.create({
+      text,
+      display: formatFallbackChipLabel(text),
+    });
+    return new Slice(Fragment.from(node), 0, 0);
+  }
+  if (unresolvedRef) {
+    return buildPlainTextSlice(view, text);
+  }
+  return null;
 }
 
 export interface PastedTextChipAttrs {
@@ -241,7 +324,7 @@ export const PastedTextChipNode = Node.create<Record<string, never>, Record<stri
           if (ref !== null) {
             const resolved = resolvePastedTextRef(ref);
             if (resolved !== undefined) return resolved;
-            if (activePasteState) activePasteState.unresolvedRef = true;
+            if (activeTransferState) activeTransferState.unresolvedRef = true;
             return '';
           }
           return element.getAttribute('data-pasted-text') ?? '';
@@ -249,7 +332,8 @@ export const PastedTextChipNode = Node.create<Record<string, never>, Record<stri
         renderHTML: (attrs) => {
           const value = typeof attrs.text === 'string' ? attrs.text : '';
           if (value.length > PASTED_TEXT_DOM_ATTR_MAX_CHARS) {
-            return { [PASTED_TEXT_REF_ATTR]: registerPastedTextRef(value) };
+            const ref = registerPastedTextRef(value);
+            return { [PASTED_TEXT_REF_ATTR]: ref ?? PASTED_TEXT_UNCACHED_REF };
           }
           return { 'data-pasted-text': value };
         },
@@ -313,36 +397,15 @@ export const PastedTextChipNode = Node.create<Record<string, never>, Record<stri
           handleDOMEvents: {
             paste: (view, event) => {
               const clipboardEvent = event as ClipboardEvent;
-              const text =
-                clipboardEvent.clipboardData?.getData('text/plain') ||
-                clipboardEvent.clipboardData?.getData('Text') ||
-                '';
-              const html = clipboardEvent.clipboardData?.getData('text/html') ?? '';
-              if (!html) {
-                pendingLongPasteByView.delete(view);
-                activePasteState = null;
+              return beginPendingTransfer(view, 'paste', clipboardEvent, clipboardEvent.clipboardData);
+            },
+            drop: (view, event) => {
+              if (view.dragging) {
+                clearPendingTransfer(view);
                 return false;
               }
-              const bypassHtml =
-                Boolean(text) &&
-                isLongPasteText(text) &&
-                shouldBypassHtmlParseForLongPaste(html, text);
-              const state: PendingLongPasteState = {
-                event: clipboardEvent,
-                bypassHtml,
-                unresolvedRef: false,
-              };
-              pendingLongPasteByView.set(view, state);
-              activePasteState = state;
-              queueMicrotask(() => {
-                if (pendingLongPasteByView.get(view) === state) {
-                  pendingLongPasteByView.delete(view);
-                }
-                if (activePasteState === state) {
-                  activePasteState = null;
-                }
-              });
-              return false;
+              const dragEvent = event as DragEvent;
+              return beginPendingTransfer(view, 'drop', dragEvent, dragEvent.dataTransfer);
             },
           },
           clipboardTextParser: (text, $context, _plain, view) => {
@@ -360,15 +423,23 @@ export const PastedTextChipNode = Node.create<Record<string, never>, Record<stri
             return new Slice(Fragment.from(node), 0, 0);
           },
           transformPastedHTML: (html, view) => {
-            const pending = pendingLongPasteByView.get(view);
+            const pending = pendingLongTransferByView.get(view);
             if (pending?.bypassHtml) return '';
             return html;
           },
+          transformPasted: (slice, view) => {
+            const pending = pendingLongTransferByView.get(view);
+            if (!pending || pending.kind !== 'drop') return slice;
+            pendingLongTransferByView.delete(view);
+            if (activeTransferState === pending) activeTransferState = null;
+            if (!pending.bypassHtml && !pending.unresolvedRef) return slice;
+            return buildFallbackSliceForTransfer(view, pending.text, pending.unresolvedRef) ?? slice;
+          },
           handlePaste: (view, event) => {
-            const pending = pendingLongPasteByView.get(view);
-            pendingLongPasteByView.delete(view);
-            if (activePasteState === pending) activePasteState = null;
-            if (!pending || pending.event !== event) return false;
+            const pending = pendingLongTransferByView.get(view);
+            pendingLongTransferByView.delete(view);
+            if (activeTransferState === pending) activeTransferState = null;
+            if (!pending || pending.kind !== 'paste' || pending.event !== event) return false;
             if (!pending.bypassHtml && !pending.unresolvedRef) return false;
             if (!view.editable) return false;
 
@@ -376,7 +447,13 @@ export const PastedTextChipNode = Node.create<Record<string, never>, Record<stri
               event.clipboardData?.getData('text/plain') ||
               event.clipboardData?.getData('Text') ||
               '';
-            if (!text) return false;
+            if (!text) {
+              if (pending.unresolvedRef) {
+                event.preventDefault();
+                return true;
+              }
+              return false;
+            }
 
             const chipType = view.state.schema.nodes.pastedTextChip;
             if (chipType && isLongPasteText(text)) {
