@@ -50,13 +50,17 @@ function fixture(t: TestContext, dispatch?: DispatchHistoryQuery) {
   let generation = 1;
   let revoked = false;
   let queued = false;
+  let jammed = 0;
   const frames: Parameters<PeerLinks['sendInvokeResult']>[] = [];
   const runtime = createDeviceHistoryQuery({
     onFrame(callback) { receive = callback; return () => {}; },
     onInboundPeerReleased(callback) { release = callback; return () => {}; },
     onPeerSendProgress(callback) { progress = callback; return () => {}; },
     hasPendingInvokeResult: () => queued,
-    sendInvokeResult(...args) { frames.push(args); },
+    sendInvokeResult(...args) {
+      if (jammed > 0 && jammed--) throw Error('BACKPRESSURE');
+      frames.push(args);
+    },
   } satisfies Pick<PeerLinks, 'onFrame' | 'onPeerSendProgress' | 'onInboundPeerReleased' | 'hasPendingInvokeResult' | 'sendInvokeResult'>,
   src => {
     const captured = generation;
@@ -77,7 +81,7 @@ function fixture(t: TestContext, dispatch?: DispatchHistoryQuery) {
   };
   return { run, frame, query, send, frames,
     disconnect() { release(peer); }, revoke() { revoked = true; }, reconnect() { generation++; },
-    queue() { queued = true; }, acknowledge() { queued = false; progress(peer); } };
+    queue() { queued = true; }, acknowledge() { queued = false; progress(peer); }, jam() { jammed = 1; } };
 }
 
 test('only authenticated device frames may read the four history views', async t => {
@@ -208,5 +212,38 @@ test('device authority stays bound to the first frame until delivery settles', a
     await f.frame(invoke('reply'), async () => {
       assert.equal(f.send('reply', input)[2].ok, false);
     });
+  });
+  await t.test('backpressured reply is rethrown and retried under its original checks', async t => {
+    let closed = 0;
+    const f = fixture(t, async request => {
+      request.onReplyFinished(() => { closed++; });
+      return input;
+    });
+    let value: unknown;
+    await f.frame(invoke('busy'), async () => {
+      value = await f.run();
+      f.jam();
+      assert.throws(() => f.send('busy', value), /BACKPRESSURE/);
+      assert.equal(f.frames.length, 0);
+      assert.equal(closed, 0);
+    });
+    f.queue();
+    const retried = f.send('busy', value);
+    assert.equal(retried[2].ok, true);
+    assert.equal(retried[3]!.isAuthorized(), true);
+    assert.equal(closed, 0);
+    f.acknowledge();
+    assert.equal(closed, 1);
+    assert.equal(retried[3]!.isAuthorized(), false);
+    await f.frame(invoke('stale'), async () => {
+      value = await f.run();
+      f.jam();
+      assert.throws(() => f.send('stale', value), /BACKPRESSURE/);
+    });
+    f.reconnect();
+    const denied = f.send('stale', value);
+    assert.equal(denied[2].ok, false);
+    assert.equal(denied[3], undefined);
+    assert.equal(closed, 2);
   });
 });

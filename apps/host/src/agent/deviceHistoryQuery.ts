@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { PeerLinks } from '@cindy/agent-net';
-import { DL_HISTORY_QUERY_CHANNEL, isScopedPeer, parseInvokeTransferOptions, type InvokePayload,
-  type InvokeResultPayload } from '@cindy/device-link';
+import { DL_HISTORY_QUERY_CHANNEL, isScopedPeer, parseInvokeTransferOptions, resolveRemoteInvokeTimeoutMs,
+  type InvokePayload, type InvokeResultPayload } from '@cindy/device-link';
 import { matchesHostIpcOwnerStamp, type HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { getDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
@@ -22,6 +22,8 @@ function denied(): never {
 const unavailable: InvokeResultPayload = {
   ok: false, error: { code: 'IPC_ERROR', message: '[PERMISSION_DENIED] Device history unavailable' },
 };
+
+const retryLifetimeMs = 4 * (resolveRemoteInvokeTimeoutMs(DL_HISTORY_QUERY_CHANNEL) ?? 30_000);
 
 function captureReply(peer: string, id: string, authorize: Check) {
   const owner = Object.freeze(getActiveDataOwnerPushStamp());
@@ -77,7 +79,19 @@ export function createDeviceHistoryQuery<T extends Transport>(
   });
   const incoming = new AsyncLocalStorage<Frame>();
   const pending = new Map<string, Reply>();
+  const retries = new Map<string, { frame: Frame; until: number }>();
   const key = (peer: string, id: string) => JSON.stringify([peer, id]);
+  function holdForRetry(k: string, frame: Frame) {
+    const now = Date.now();
+    for (const [stale, entry] of retries) {
+      if (entry.until > now) break;
+      retries.delete(stale);
+    }
+    if (retries.has(k)) return true;
+    if (retries.size >= 256) return false;
+    retries.set(k, { frame, until: now + retryLifetimeMs });
+    return true;
+  }
   const finish = (reply: Reply) => {
     const k = key(reply.peer, reply.id);
     if (pending.get(k) === reply) pending.delete(k);
@@ -135,9 +149,10 @@ export function createDeviceHistoryQuery<T extends Transport>(
   });
 
   const sendInvokeResult: Transport['sendInvokeResult'] = (peer, id, payload, guard, legacy) => {
-    const frame = incoming.getStore();
-    if (!frame || frame.peer !== peer || frame.id !== id)
-      return client.sendInvokeResult(peer, id, payload, guard, legacy);
+    const k = key(peer, id);
+    const store = incoming.getStore();
+    const frame = store?.peer === peer && store.id === id ? store : retries.get(k)?.frame;
+    if (!frame) return client.sendInvokeResult(peer, id, payload, guard, legacy);
     const reply = frame.reply;
     const isAuthorized = () => !!reply?.completed && reply.current() && (!guard || guard.isAuthorized());
     try {
@@ -148,13 +163,14 @@ export function createDeviceHistoryQuery<T extends Transport>(
       } else {
         client.sendInvokeResult(peer, id, unavailable, undefined, legacy);
       }
-    } catch {
-      try { client.sendInvokeResult(peer, id, unavailable); } catch { return; }
-    } finally {
-      if (reply) {
-        reply.sent = true;
-        settle(reply);
-      }
+    } catch (error) {
+      if (holdForRetry(k, frame)) throw error;
+      try { client.sendInvokeResult(peer, id, unavailable); } catch { reply?.controller.abort(); }
+    }
+    retries.delete(k);
+    if (reply) {
+      reply.sent = true;
+      settle(reply);
     }
   };
 
