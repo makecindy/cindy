@@ -576,6 +576,20 @@ describe('paginated Codex rollout adoption (#7436)', () => {
     expect(fs.readFileSync(importedParent, 'utf8')).toBe(f.parentContents);
   });
 
+  it('resumes with separate copies of the same paginated ancestor in one directory', async () => {
+    const f = ancestorHistory();
+    const duplicate = f.parent.replace('T10-13-41-', 'T10-13-42-');
+    fs.copyFileSync(f.parent, duplicate);
+    expect(fs.statSync(duplicate).ino).not.toBe(fs.statSync(f.parent).ino);
+
+    await expect(prepareCodexRolloutForResume(threadId, f.broken, f.sqliteHome, true)).resolves.toBe(f.canonical);
+
+    expect(fs.readdirSync(path.dirname(f.localParent))).toEqual([path.basename(f.parent)]);
+    expect(fs.readFileSync(f.localParent, 'utf8')).toBe(f.parentContents);
+    expect(fs.readFileSync(f.parent, 'utf8')).toBe(f.parentContents);
+    expect(fs.readFileSync(duplicate, 'utf8')).toBe(f.parentContents);
+  });
+
   it.each(['missing', 'truncated', 'cycle', 'conflict'] as const)(
     'blocks %s ancestry without replacing the selected history or index', async fault => {
       const f = ancestorHistory();
