@@ -68,6 +68,27 @@ it('recovers an exited editor after disconnect without releasing a newer edit of
   expect(f.calls).toHaveLength(6);
 });
 
+it('releases the original device without overwriting a migrated session projection', async () => {
+  const f = fixture();
+  const edit = acquireQueueEditLock(null, 'q1', f.edit('original'));
+  await edit.ready;
+  f.setOffline(true);
+  await expect(releaseQueueEditLockAfter(edit, null)).rejects.toThrow('DEVICE_OFFLINE');
+  remoteSessionStore.setDeviceSessions('new-mac', 'Mac', [{
+    id: 'task', userId: 'editor', title: 'task', workingDir: '/repo', workspaceKind: 'project',
+    model: 'claude', effort: 'medium', permissionMode: 'default', fastMode: false, status: 'active',
+    agentKind: 'cc', userSendAt: null, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+  }]);
+  remoteSessionStore.setInputProjection('task', { sessionId: 'task', queueEditLocks: ['new-row'] });
+  const before = remoteSessionStore.getInputProjection('task');
+  f.setOffline(false);
+  recoverQueueEditUnlocks(() => 'back');
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(f.held.size).toBe(0);
+  expect(remoteSessionStore.getInputProjection('task')).toBe(before);
+});
+
 it('continues a switch and retries only the exited row when the first unlock is lost', async () => {
   const f = fixture();
   const first = acquireQueueEditLock(null, 'q1', f.edit('one'));

@@ -25,10 +25,10 @@ async function send(edit: RemoteEdit, clientId: string, locked: boolean) {
   if (!isMobileAuthOwnerCurrent(edit.owner)) throw new Error('OWNER_CHANGED');
   const epoch = remoteSessionStore.captureInputProjectionAuthorityEpoch(edit.sessionId);
   const projection = await edit.input.setEditLock(edit.sessionId, clientId, locked, edit.editLockId);
-  if (isMobileAuthOwnerCurrent(edit.owner)) {
-    remoteSessionStore.setInputProjectionIfCurrent(edit.sessionId, projection, epoch);
+  if (isMobileAuthOwnerCurrent(edit.owner) && projection?.sessionId === edit.sessionId) {
+    remoteSessionStore.setInputProjectionIfCurrent(edit.sessionId, projection, epoch, { expectedDeviceId: edit.deviceId });
   }
-  return projection?.editLockId === edit.editLockId;
+  return projection?.sessionId === edit.sessionId && projection.editLockId === edit.editLockId;
 }
 
 async function retry(unlock: PendingUnlock, entries: Set<PendingUnlock>) {
