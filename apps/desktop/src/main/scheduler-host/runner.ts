@@ -3122,6 +3122,15 @@ export class MakerScheduleRunner implements ScheduleRunner {
     throw new Error(errMsg);
   }
 
+  private hasQueuedDiagnosticModel(agentKind: AgentKind, model: string): boolean {
+    if (!model.includes('/')) return false;
+    try {
+      return this.deps.maker.getCapabilities(agentKind).availableModels.some(candidate => candidate.id === model);
+    } catch {
+      return false;
+    }
+  }
+
   private reconcileEffortForModel(
     agentKind: AgentKind,
     model: string,
@@ -4149,6 +4158,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         if (explicitRoute) {
           const message = formatScheduledModelSelectionFailure(
             targetModel, nextProviderId, err instanceof NotSupportedError ? 'switch-unsupported' : 'switch-failed',
+            this.hasQueuedDiagnosticModel(live.agentKind, targetModel),
           );
           this.deps.logger.warn?.(`[runner] ${message}`, { scheduleId: schedule.id, runId: ctx.runId });
           throw new QueuedRouteDisabledError(message);

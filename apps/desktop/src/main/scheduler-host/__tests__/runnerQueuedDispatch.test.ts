@@ -3697,7 +3697,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(moved.setModel).not.toHaveBeenCalled();
   });
 
-  it('一次性排队派发:本轮的模型应用失败就不发出去(不按会话当前模型跑)', async () => {
+  it.each(['gpt-6.2-astra', 'meta/llama-4-405b'])('一次性排队派发:本轮的模型应用失败就不发出去 (%s)', async (model) => {
     const h = createSessionHarness(async () => ({ accepted: true }));
     Object.assign(h.session, { agentKind: 'codex', model: 'gpt-5.4' });
     h.setModel.mockRejectedValue(new Error('Upstream abort: https://example.invalid/?token=fixture-secret'));
@@ -3707,21 +3707,21 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       acquirePendingAgentSwitch: async () => {
         throw new ScheduledModelSelectionBusyError('Scheduled model selection waits for the current turn');
       },
-      availableModels: [{ id: 'gpt-6.2-astra', efforts: ['high'], defaultEffort: null }],
+      availableModels: [{ id: model, efforts: ['high'], defaultEffort: null }],
     });
     const firePromise = runner.fire(
       heartbeatSchedule({
         recurring: false,
         agentKind: 'codex',
         modelAgentKind: 'codex',
-        model: 'gpt-6.2-astra',
+        model,
         providerId: 'openai',
       }),
       createFireContext(),
     );
     await vi.waitFor(() => expect(queue.enqueueCalls.length).toBe(1));
     await queue.accept();
-    const diagnostic = 'Scheduled model selection could not be applied (model: gpt-6.2-astra, source: openai; reason: model switch failed)';
+    const diagnostic = `Scheduled model selection could not be applied (model: ${model}, source: openai; reason: model switch failed)`;
     await expect(firePromise).rejects.toThrow(diagnostic);
     expect(h.send).not.toHaveBeenCalled();
     expect(logger.warn).toHaveBeenCalledWith(`[runner] ${diagnostic}`, {

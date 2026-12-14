@@ -1,6 +1,6 @@
 import { ScheduledModelSelectionBusyError } from './modelSelectionBusyError.js';
 import type { AgentKind, Effort, EngineKind } from '@cindy/maker-core';
-import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
+import { redactDiagnosticText } from '@cindy/maker-shared/diagnostic-events';
 import { BUNDLED_CATALOG, LEGACY_XAI_CUSTOM_PROVIDER_RUNTIME_ID, actualSourceIdForModel, connectedProvidersForAgent, effectiveSourceIdForModel, findCatalogModel, isModelSelectableForNewRoute, type ProviderView } from '@cindy/model-providers';
 import { isDisallowedPluginEngineDeviceId } from './pluginEngineSessionAdmission';
 import { resolveCompatibleSessionRuntimeEffort } from './sessionRuntimeControl';
@@ -33,19 +33,22 @@ type ScheduledModelSelectionFailureReason = keyof typeof scheduledModelSelection
 
 const plainSelectionIdentifier = /^[a-z0-9][a-z0-9._-]*$/i;
 const namespacedSelectionModel = /^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*(?::[a-z0-9][a-z0-9._-]*)?$/i;
-const pluginSelectionSource = /^acp-plugin:[a-z0-9_-]+:[a-z0-9_-]+(?:~[a-z0-9]{8}|@[a-z0-9][a-z0-9._-]*)?$/i;
+const pluginSelectionSource = /^acp-plugin:[a-z0-9_-]+(?::[a-z0-9_-]+)+(?:~[a-z0-9]{8}|@(?:custom:xai|[a-z0-9][a-z0-9._-]*))?$/i;
+const catalogConfirmedSelections = new WeakSet<ScheduledModelSelection>();
 
 function safeSelectionIdentifier(value: string): boolean {
   if (value.length > 96 || /abort/i.test(value)) return false;
   const normalized = value.toLowerCase();
   return !/(?:^|[/:@])(?:gh[pousr]_|github_pat_|xox[baprs]-)/.test(normalized) &&
-    redactSensitiveText(normalized) === normalized;
+    redactDiagnosticText(value, 96) === value &&
+    redactDiagnosticText(normalized, 96) === normalized;
 }
 
-function displayScheduledModel(model: string): string {
+function displayScheduledModel(model: string, catalogConfirmed: boolean): string {
   if (!safeSelectionIdentifier(model)) return '[redacted]';
   if (plainSelectionIdentifier.test(model)) return model;
-  return namespacedSelectionModel.test(model) && BUNDLED_CATALOG.modelRegistry?.models.some(entry => entry.id === model)
+  return namespacedSelectionModel.test(model) &&
+    (catalogConfirmed || BUNDLED_CATALOG.modelRegistry?.models.some(entry => entry.id === model))
     ? model : '[redacted]';
 }
 
@@ -60,13 +63,16 @@ export function formatScheduledModelSelectionFailure(
   model: string,
   providerId: string | null,
   reason: ScheduledModelSelectionFailureReason,
+  catalogConfirmed = false,
 ): string {
-  return `Scheduled model selection could not be applied (model: ${displayScheduledModel(model)}, source: ${displayScheduledSource(providerId)}; reason: ${scheduledModelSelectionFailureReasons[reason]})`;
+  return `Scheduled model selection could not be applied (model: ${displayScheduledModel(model, catalogConfirmed)}, source: ${displayScheduledSource(providerId)}; reason: ${scheduledModelSelectionFailureReasons[reason]})`;
 }
 
 export class ScheduledModelSelectionApplyError extends Error {
-  constructor(selection: Pick<ScheduledModelSelection, 'model' | 'providerId'>, reason: ScheduledModelSelectionFailureReason) {
-    super(formatScheduledModelSelectionFailure(selection.model, selection.providerId, reason));
+  constructor(selection: ScheduledModelSelection, reason: ScheduledModelSelectionFailureReason) {
+    super(formatScheduledModelSelectionFailure(
+      selection.model, selection.providerId, reason, catalogConfirmedSelections.has(selection),
+    ));
   }
 }
 
@@ -324,12 +330,14 @@ export function resolveScheduledModelSelection(
     !isModelSelectableForNewRoute(model, { userProvider: provider.source === 'user' })) {
     throwIpcError('MODEL_SELECTION_UNAVAILABLE', `Scheduled model "${builtinSelection.model}" is unavailable from provider "${providerId ?? 'default'}"`);
   }
-  return {
+  const resolved: BuiltinScheduledModelSelection = {
     ...builtinSelection,
     providerId,
     effort: resolveCompatibleSessionRuntimeEffort(model, builtinSelection.effort),
     fastMode: model.supportsFastMode === true && (builtinSelection.fastMode !== 'ultrafast' || (builtinSelection.agentKind === 'codex' && model.supportsUltrafastMode === true)) ? builtinSelection.fastMode : false,
   };
+  if (model.id === resolved.model) catalogConfirmedSelections.add(resolved);
+  return resolved;
 }
 
 export async function resolveScheduledModelSelectionWithRefresh(
@@ -421,6 +429,7 @@ export async function applyScheduledModelSelection(
   const resolved: ScheduledModelSelection = rawResolved.agentDeviceId
     ? { ...rawResolved, accountId: undefined }
     : rawResolved;
+  if (resolved !== rawResolved && catalogConfirmedSelections.has(rawResolved)) catalogConfirmedSelections.add(resolved);
   const changesDevice = (target.agentDeviceId ?? null) !== (resolved.agentDeviceId ?? null);
   const changesPluginEngine = target.agentKind === 'acp' && resolved.agentKind === 'acp'
     && (target.providerId ?? null) !== (resolved.providerId ?? null);

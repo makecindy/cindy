@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { formatScheduledModelSelectionFailure } from '../scheduledModelSelection';
+import type { ProviderView } from '@cindy/model-providers';
+import { applyScheduledModelSelection, formatScheduledModelSelectionFailure, resolveScheduledModelSelection, type ScheduledModelSelection } from '../scheduledModelSelection';
+import { applyScheduledRuntimeModelSelection } from '../scheduledRuntimeModelSelection';
 
 const prefix = 'Scheduled model selection could not be applied';
 
@@ -7,6 +9,7 @@ describe('scheduled model selection diagnostic', () => {
   it.each([
     ['deepseek/deepseek-v4-pro', 'custom:xai'],
     ['claude-opus-4-6', 'acp-plugin:_root__fixture:engine'],
+    ['claude-opus-4-6', 'acp-plugin:_root__grok-acp:grok@custom:xai'],
   ])('shows the model %s and its runtime source %s', (model, source) => {
     expect(formatScheduledModelSelectionFailure(model, source, 'superseded')).toBe(
       `${prefix} (model: ${model}, source: ${source}; reason: the selection was superseded)`,
@@ -21,9 +24,37 @@ describe('scheduled model selection diagnostic', () => {
     ['SK-synthetic123456', 'ghp_synthetic123456'],
     ['deepseek/AbOrT-preview', 'acp-plugin:_root__fixture:abort-preview'],
     ['model\nprivate', 'openai\nprivate'],
+    ['eyJsyntheticheader.syntheticpayload.syntheticsignature', 'AIza' + 'synthetic'.repeat(3) + 'x'.repeat(8)],
+    ['AIza' + 'synthetic'.repeat(3) + 'x'.repeat(8), 'acp-plugin:fixture:engine@eyJsyntheticheader.syntheticpayload.syntheticsignature'],
+    ['meta/llama-4-405b', 'acp-plugin:fixture:engine@custom:https://example.invalid'],
   ])('redacts unsafe model and source labels (%s, %s)', (model, source) => {
     expect(formatScheduledModelSelectionFailure(model, source, 'switch-failed')).toBe(
       `${prefix} (model: [redacted], source: [redacted]; reason: model switch failed)`,
     );
+  });
+
+  it('shows a namespaced custom model after exact runtime catalog resolution for a remote selection', async () => {
+    const model = 'meta/llama-4-405b';
+    const providerId = 'custom-provider';
+    const provider = {
+      id: providerId, name: providerId, source: 'user', connected: true, agents: ['codex'],
+      auth: { method: 'none' },
+      routing: { codex: { upstream: 'https://example.invalid', authStrategy: 'none' } },
+      models: { codex: [{ id: model, name: model, contextWindow: 128_000, efforts: [], defaultEffort: null }] },
+    } satisfies ProviderView;
+    const selection: ScheduledModelSelection = {
+      agentKind: 'codex', agentDeviceId: 'fixture-device', model, providerId, effort: null, fastMode: false,
+    };
+    await expect(applyScheduledModelSelection(selection, {
+      getTarget: async () => ({ agentKind: 'codex', agentDeviceId: selection.agentDeviceId, status: 'active' }),
+      isBusy: () => false,
+      resolveSelection: async route => resolveScheduledModelSelection(route, [provider]),
+      switchHarness: async () => ({ engineReady: true }),
+      applyModel: async route => {
+        await applyScheduledRuntimeModelSelection(async () => ({ deferred: false, superseded: true }), 'fixture-session', route);
+      },
+    })).rejects.toMatchObject({
+      message: `${prefix} (model: ${model}, source: ${providerId}; reason: the selection was superseded)`,
+    });
   });
 });
