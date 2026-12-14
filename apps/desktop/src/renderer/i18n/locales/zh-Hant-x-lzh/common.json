@@ -2502,9 +2502,9 @@
       "limitedAppearance": {
         "catChat": {
           "title": "與貓言",
-          "close": "閉對話",
-          "disabled": "外掛已停用，請於外掛詳情啟用。",
-          "unauthorized": "外掛未獲准，請於外掛詳情查驗權限。"
+          "close": "閉言談",
+          "disabled": "法器已停用，請於法器詳情啟用。",
+          "unauthorized": "法器未獲准，請於法器詳情查驗權限。"
         },
         "label": "界面之效",
         "mascot": "節慶之貓",

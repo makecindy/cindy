@@ -2501,10 +2501,10 @@
       "modeLabel": "顯示模式",
       "limitedAppearance": {
         "catChat": {
-          "title": "小貓聊天",
-          "close": "關閉聊天",
-          "disabled": "小貓聊天外掛已停用。請在外掛詳情中啟用。",
-          "unauthorized": "小貓聊天外掛尚未獲准。請在外掛詳情中檢查權限。"
+          "title": "小貓對話",
+          "close": "關閉對話",
+          "disabled": "小貓對話插件已停用。請在插件詳情中啟用。",
+          "unauthorized": "小貓對話插件尚未獲准。請在插件詳情中檢查權限。"
         },
         "label": "介面特效",
         "mascot": "節日貓咪",

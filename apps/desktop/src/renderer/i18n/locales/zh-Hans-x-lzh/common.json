@@ -2502,9 +2502,9 @@
       "limitedAppearance": {
         "catChat": {
           "title": "与猫言",
-          "close": "闭对话",
-          "disabled": "插件已停用，请于插件详情启用。",
-          "unauthorized": "插件未获准，请于插件详情查验权限。"
+          "close": "闭言谈",
+          "disabled": "法器已停用，请于法器详情启用。",
+          "unauthorized": "法器未获准，请于法器详情查验权限。"
         },
         "label": "界面之效",
         "mascot": "节庆之猫",
