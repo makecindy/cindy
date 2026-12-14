@@ -1,8 +1,8 @@
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { configureUserDataDir } from '../../userDataPath.js';
+import { configureUserDataDir, getUserDataDir } from '../../userDataPath.js';
 import * as atomic from '../../utils/atomicWriteFile.js';
 import { createBotReadStateStorage } from '../botReadStateStorage.js';
 import { captureBotResourceRoot, runBotReadState } from '../botReadStateCore.js';
@@ -76,34 +76,47 @@ it('checks the captured owner again when a committed change triggers an account 
   expect(JSON.parse(readFileSync(file,'utf8')).position.ackAt).toBe(10);
 });
 
-it('accepts a symlinked configured userData root and still detects root swap, retargeting and symlinked children', () => {
-  if (process.platform === 'win32') return;
-  const external = path.join(root, 'external-userdata');
-  const alternate = path.join(root, 'alternate-userdata');
-  const linkedRoot = path.join(root, 'linked-userdata');
-  const unconfiguredLink = path.join(root, 'unconfigured-link');
-  mkdirSync(path.join(external, 'A', 'bot-read-state'), { recursive: true });
-  mkdirSync(alternate, { recursive: true });
-  symlinkSync(external, linkedRoot);
-  symlinkSync(external, unconfiguredLink);
-  configureUserDataDir(linkedRoot);
+it('accepts a startup-approved linked configured userData root and rejects unapproved links, root swaps, retargeting and linked children', () => {
+  const dirLinkType = process.platform === 'win32' ? 'junction' : 'dir';
+  const previousUserDataDir = getUserDataDir();
+  try {
+    const external = path.join(root, 'external-userdata');
+    const alternate = path.join(root, 'alternate-userdata');
+    const linkedRoot = path.join(root, 'linked-userdata');
+    const unconfiguredLink = path.join(root, 'unconfigured-link');
+    mkdirSync(path.join(external, 'A', 'bot-read-state'), { recursive: true });
+    mkdirSync(alternate, { recursive: true });
+    symlinkSync(external, linkedRoot, dirLinkType);
+    symlinkSync(external, unconfiguredLink, dirLinkType);
+    configureUserDataDir(linkedRoot);
 
-  const guard = captureBotResourceRoot(linkedRoot);
-  const validTarget = path.join(linkedRoot, 'A', 'bot-read-state', 'entry.json');
-  expect(() => guard(validTarget, true)).not.toThrow();
+    const guard = captureBotResourceRoot(linkedRoot);
+    const validTarget = path.join(linkedRoot, 'A', 'bot-read-state', 'entry.json');
+    expect(() => guard(validTarget, true)).not.toThrow();
 
-  const unconfiguredGuard = captureBotResourceRoot(unconfiguredLink);
-  expect(() => unconfiguredGuard(path.join(unconfiguredLink, 'A'))).toThrow('Resource root changed');
+    const unconfiguredGuard = captureBotResourceRoot(unconfiguredLink);
+    expect(() => unconfiguredGuard(path.join(unconfiguredLink, 'A'))).toThrow('Resource root changed');
 
-  const childLink = path.join(external, 'A', 'escaped');
-  symlinkSync(alternate, childLink);
-  expect(() => guard(path.join(linkedRoot, 'A', 'escaped', 'entry.json'), true)).toThrow('Unsafe resource path');
+    const childLink = path.join(external, 'A', 'escaped');
+    symlinkSync(alternate, childLink, dirLinkType);
+    expect(() => guard(path.join(linkedRoot, 'A', 'escaped', 'entry.json'), true)).toThrow('Unsafe resource path');
 
-  renameSync(external, path.join(root, 'external-moved'));
-  mkdirSync(external, { recursive: true });
-  expect(() => guard(validTarget, true)).toThrow('Resource root changed');
+    renameSync(external, path.join(root, 'external-moved'));
+    mkdirSync(external, { recursive: true });
+    expect(() => guard(validTarget, true)).toThrow('Resource root changed');
 
-  rmSync(linkedRoot);
-  symlinkSync(alternate, linkedRoot);
-  expect(() => guard(validTarget, true)).toThrow('Resource root changed');
+    unlinkSync(linkedRoot);
+    symlinkSync(alternate, linkedRoot, dirLinkType);
+    expect(() => guard(validTarget, true)).toThrow('Resource root changed');
+
+    const normalRoot = path.join(root, 'normal-userdata');
+    mkdirSync(normalRoot, { recursive: true });
+    configureUserDataDir(normalRoot);
+    rmSync(normalRoot, { recursive: true, force: true });
+    symlinkSync(alternate, normalRoot, dirLinkType);
+    const substitutedGuard = captureBotResourceRoot(normalRoot);
+    expect(() => substitutedGuard(path.join(normalRoot, 'A'))).toThrow('Resource root changed');
+  } finally {
+    configureUserDataDir(previousUserDataDir);
+  }
 });
