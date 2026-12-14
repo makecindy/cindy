@@ -10,6 +10,10 @@ export function Text({ ref, ...props }: TextProps & { ref?: Ref<TextInstance> })
   return <RNText ref={ref} maxFontSizeMultiplier={MAX_FONT_SIZE_MULTIPLIER} {...props} />;
 }
 
+export function focusedAppTextInput() {
+  return RNTextInput.State.currentlyFocusedInput();
+}
+
 export function TextInput({ ref, ...props }: TextInputProps & { ref?: Ref<TextInputInstance> }) {
   const { colors } = useTheme();
   return (
