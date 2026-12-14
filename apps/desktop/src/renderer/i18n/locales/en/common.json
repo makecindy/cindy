@@ -6781,9 +6781,9 @@
         "title": "Browser automation",
         "description": "A dedicated browser for agents — separate from your everyday Chrome",
         "toggleAria": "Toggle browser automation",
-        "toggleHint": "This project’s Browser setting takes effect when its agent sessions start or restart.",
+        "toggleHint": "This project’s Browser setting applies to new agent sessions and automatically syncs to supported running sessions for this project (busy sessions apply it when idle or on the next turn).",
         "userDefaultScopeHint": "This changes the default on this computer. To change a remote project’s setting, open Settings on the computer where the project runs.",
-        "userDefaultToggleHint": "Changing the Browser default automatically refreshes local Codex when it is idle. Your sessions and chat history are kept. Codex reloads all built-in tool settings, with project overrides taking priority. Pi and other agents apply the Browser default the next time they start or restart.",
+        "userDefaultToggleHint": "Changing the Browser default automatically refreshes local Codex when it is idle. Your sessions and chat history are kept. Codex reloads all built-in tool settings, with project overrides taking priority. Pi and other supported agents also automatically sync the Browser default when idle or on the next turn.",
         "noProjectHint": "Open Settings from a project session to toggle browser automation for that project.",
         "detected": "Detected {{browser}}",
         "snapDetected": "Detected Snap-packaged {{browser}}. Snap’s sandbox prevents the standalone browser from accessing Cindy’s profile directory; switch to the sidebar browser or install a native package (such as Google Chrome .deb).",
@@ -7074,7 +7074,7 @@
       "description": "Set tool defaults or override them for a project. Project settings take priority.",
       "empty": "No tools available.",
       "toggleAria": "Toggle {{name}} tool",
-      "toggleHint": "New or restarted agent sessions pick up these tool settings.",
+      "toggleHint": "New agent sessions and supported running sessions automatically sync these tool settings.",
       "loadFailed": "Failed to load tool list",
       "scopePicker": {
         "ariaLabel": "Switch the scope of built-in tool settings",
@@ -7090,8 +7090,8 @@
         "productTooltip": "Inherited from Cindy product defaults"
       },
       "toast": {
-        "enabled": "{{name}} enabled — takes effect on next session",
-        "disabled": "{{name}} disabled — takes effect on next session",
+        "enabled": "{{name}} enabled — applies automatically to new and supported running agent sessions",
+        "disabled": "{{name}} disabled — applies automatically to new and supported running agent sessions",
         "toggleFailed": "Failed to toggle tool",
         "cannotModifyEssential": "{{name}} is an essential tool and cannot be disabled."
       },
@@ -11449,7 +11449,7 @@
       "dialog": {
         "createTitle": "Add MCP server",
         "editTitle": "Edit MCP server",
-        "desc": "Remote http / sse MCP only. New sessions can call it after saving; in-flight sessions are unaffected.",
+        "desc": "Remote http / sse MCP only. After saving, new agent sessions use it, and supported running sessions sync it automatically when idle or on the next turn.",
         "embeddedGuide": "Your assistant opened this form to set up MCP for the current session. Follow the service provider’s instructions to check any prefilled details, fill in what’s missing, and save the configuration.",
         "teammateDesc": "Remote http / sse MCP only. After saving, your buddy adds it to their tools and can use it from the next message in this chat, with no new session needed."
       },
@@ -11483,7 +11483,7 @@
       },
       "deleteConfirm": {
         "title": "Delete “{{name}}”?",
-        "message": "New sessions will no longer load this MCP.",
+        "message": "After deleting, new agent sessions will no longer load this MCP, and supported running sessions sync the removal when idle or on the next turn.",
         "confirm": "Delete"
       },
       "duplicates": {
@@ -24712,6 +24712,7 @@
       "set": "Goal set — working toward it",
       "cleared": "Goal cleared"
     },
+    "wakeByMessage": "This client can’t wake the goal directly. Send a message to continue.",
     "wake": "Wake goal",
     "networkResumeNotice": "Network restored — resuming the goal"
   },
@@ -27517,6 +27518,61 @@
     "packageReadyHint": "Cindy plugin or theme package, ready to install."
   },
   "modelGroups": {
+    "alignment": {
+      "entry_one": "Sessions that can move under the new settings: {{count}} · View",
+      "entry_other": "Sessions that can move under the new settings: {{count}} · View",
+      "title_one": "Adjust sessions to match the new settings ({{count}})",
+      "title_other": "Adjust sessions to match the new settings ({{count}})",
+      "applyDescription": "After you apply, each session switches sources on its next message. Sessions with expired caches and shorter conversations go first. Running sessions stay put.",
+      "plannedTarget": "After applying → {{target}}",
+      "pendingEntry_one": "{{count}} session waiting to switch · View",
+      "pendingEntry_other": "{{count}} sessions waiting to switch · View",
+      "otherComputers_other": "Excludes {{count}} sessions on other computers",
+      "otherComputers_one": "Excludes {{count}} session on another computer",
+      "pendingTitle": "Pending source changes",
+      "pendingDescription_one": "{{count}} session waiting to switch · It switches on its next message",
+      "pendingDescription_other": "{{count}} sessions waiting to switch · Each switches on its next message",
+      "error": "Couldn’t update alignment. Review the latest plan and try again.",
+      "apply": "Apply alignment",
+      "cancel": "Cancel",
+      "undo": "Undo alignment",
+      "close": "Close",
+      "moveList": "Sessions to move",
+      "pendingList": "Sessions waiting to switch",
+      "waiting": "Waiting for the next message",
+      "taskCount_one": "{{count}} session",
+      "taskCount_other": "{{count}} sessions",
+      "unchanged": "Keep {{count}} in place ({{reasons}})",
+      "older_one": "Older sessions staying in place: {{count}}.",
+      "older_other": "Older sessions staying in place: {{count}}.",
+      "sourceUnknown": "Source unavailable",
+      "reason": {
+        "cache-expired": "Cache expired",
+        "shorter": "Shorter conversation",
+        "account-only": "Account change only",
+        "recently-aligned": "Recently moved"
+      },
+      "stay": {
+        "context": "Target window too small",
+        "unavailable": "Target unavailable",
+        "engine": "Different engine",
+        "running": "Running",
+        "at-target": "Already at the target source",
+        "pending": "Already scheduled to switch",
+        "unassigned": "Unassigned",
+        "not-needed": "No move needed"
+      },
+      "unchangedCount": {
+        "context": "{{count}} Target window too small",
+        "unavailable": "{{count}} Target unavailable",
+        "engine": "{{count}} Different engine",
+        "running": "{{count}} running",
+        "at-target": "{{count}} at the target source",
+        "pending": "{{count}} already scheduled to switch",
+        "unassigned": "{{count}} unassigned",
+        "not-needed": "{{count}} need no move"
+      }
+    },
     "hideAccounts": "Hide account info",
     "hiddenAccountsHint": "Account info is hidden. Turn off the switch to edit routes.",
     "privateRoute": "Route {{index}}",
@@ -27835,6 +27891,7 @@
       "deviceLoading": "Reading that computer’s settings…"
     },
     "turnSwitch": {
+      "alignment": "Switched from {{from}} to {{to}} to match the route ratio",
       "preflightUnavailable": "Current source unavailable or out of quota; switched before sending",
       "sourceDisabled": "You turned off {{source}} in Smart routing; switched to another source automatically",
       "sourceDisabledCredits": "You turned off {{source}} in Smart routing; switched to another source automatically. This session is using credits",

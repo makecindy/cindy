@@ -96,7 +96,7 @@ export function MentionRow({ entry, onLocate, unread = true }: { entry: GroupMas
   );
 }
 
-export function BotGroupThreadHint({ groupId, threads, openRootId, onOpen, onOpenList, mentions = [], onLocateMention, active = true }: {
+export function BotGroupThreadHint({ groupId, threads, openRootId, onOpen, onOpenList, mentions = [], onLocateMention, active = true, persistMentionHint = false }: {
   groupId: string;
   threads: readonly BotGroupThreadSummary[];
   openRootId: string | null;
@@ -105,6 +105,7 @@ export function BotGroupThreadHint({ groupId, threads, openRootId, onOpen, onOpe
   mentions?: readonly GroupMaskMention[];
   onLocateMention?: (mention: GroupMaskMention) => void;
   active?: boolean;
+  persistMentionHint?: boolean;
 }) {
   const { t } = useTranslation();
   const { current: dismissed, dismiss, dismissedMentions, scope } = useHintDismissal(groupId);
@@ -116,19 +117,19 @@ export function BotGroupThreadHint({ groupId, threads, openRootId, onOpen, onOpe
   useEffect(() => {
     const token = { scope, active, batch };
     visit.current = token;
-    if (!active) return;
+    if (!active || persistMentionHint) return;
     return () => {
       const leaving = JSON.parse(token.batch) as string[];
       queueMicrotask(() => {
         if (visit.current === token || visit.current.scope !== scope || !visit.current.active) mentionDismissals.dismiss(scope, leaving);
       });
     };
-  }, [scope, active]);
+  }, [scope, active, persistMentionHint]);
   useEffect(() => {
-    if (!active || batch === '[]') return;
+    if (!active || persistMentionHint || batch === '[]') return;
     const timer = setTimeout(() => mentionDismissals.dismiss(scope, JSON.parse(batch) as string[]), GROUP_MENTION_HINT_MS);
     return () => clearTimeout(timer);
-  }, [scope, active, batch]);
+  }, [scope, active, persistMentionHint, batch]);
   const hasMentionInbox = active && fresh.length > 0;
   const hinted = botGroupHintThreads(threads, openRootId).filter(thread => !mentions.some(mention => mention.threadRootId === thread.rootId));
   const otherHint = hasNews(hinted, dismissed.threads);

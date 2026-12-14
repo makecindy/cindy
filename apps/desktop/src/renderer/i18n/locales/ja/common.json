@@ -6720,9 +6720,9 @@
         "title": "ブラウザ自動操作",
         "description": "Agent 専用の独立したブラウザ。普段の Chrome とは分離されています",
         "toggleAria": "ブラウザ自動操作を切り替える",
-        "toggleHint": "このプロジェクトのブラウザー設定は、プロジェクトの Agent セッションを開始または再起動したときに反映されます。",
+        "toggleHint": "このプロジェクトのブラウザー設定は新規の Agent セッションに適用され、対応エンジンの実行中セッションにも自動で同期されます（応答中のセッションはアイドル時または次のターンで反映）。",
         "userDefaultScopeHint": "ここでは、このコンピューターの既定値を変更します。リモートプロジェクトの設定を変更するには、そのプロジェクトが動作するコンピューターで設定を開いてください。",
-        "userDefaultToggleHint": "ブラウザーの既定値を変更すると、ローカルの Codex がアイドルになった時点で自動的に更新されます。タスクとチャット履歴は保持されます。Codex はすべての組み込みツール設定を読み直し、プロジェクトの設定を優先します。Pi などの Agent では、次回の起動または再起動時にブラウザーの既定値が反映されます。",
+        "userDefaultToggleHint": "ブラウザーの既定値を変更すると、ローカルの Codex がアイドルになった時点で自動的に更新されます。タスクとチャット履歴は保持されます。Codex はすべての組み込みツール設定を読み直し、プロジェクトの設定を優先します。Pi などの対応 Agent も、アイドル時または次のターンでブラウザーの既定値を自動で同期します。",
         "noProjectHint": "プロジェクトのタスクから「設定」を開くと、そのプロジェクトのブラウザ自動操作を切り替えられます。",
         "detected": "{{browser}} を検出しました",
         "snapDetected": "Snap 版の {{browser}} を検出しました。Snap のサンドボックス制限により独立ブラウザから Cindy 専用プロファイルディレクトリにアクセスできません。「サイドバーブラウザ」に切り替えるか、ネイティブパッケージ（Google Chrome .deb など）をインストールしてください。",
@@ -7013,7 +7013,7 @@
       "description": "ツールの既定値を設定するか、プロジェクトごとに上書きします。プロジェクト設定が優先されます。",
       "empty": "利用可能なツールはありません。",
       "toggleAria": "{{name}} ツールを切り替え",
-      "toggleHint": "Agent セッションの開始時または再起動時に、ここでのツール設定が反映されます。",
+      "toggleHint": "新規の Agent セッションおよび対応エンジンの実行中セッションに、ここでのツール設定が自動で同期されます。",
       "loadFailed": "ツール一覧の読み込みに失敗しました",
       "scopePicker": {
         "ariaLabel": "組み込みツール設定の適用範囲を切り替え",
@@ -7029,8 +7029,8 @@
         "productTooltip": "Cindy の製品デフォルトを継承"
       },
       "toast": {
-        "enabled": "{{name}} を有効化しました — 次回セッションから反映",
-        "disabled": "{{name}} を無効化しました — 次回セッションから反映",
+        "enabled": "{{name}} を有効化しました — 新規および対応エンジンの実行中 Agent セッションに自動反映",
+        "disabled": "{{name}} を無効化しました — 新規および対応エンジンの実行中 Agent セッションに自動反映",
         "toggleFailed": "ツールの切り替えに失敗しました",
         "cannotModifyEssential": "{{name}} は基盤ツールのため無効化できません。"
       },
@@ -11387,7 +11387,7 @@
       "dialog": {
         "createTitle": "MCP サーバーを追加",
         "editTitle": "MCP サーバーを編集",
-        "desc": "リモート http / sse 型の MCP のみ対応。保存後、新しい Agent セッションから呼び出せます。実行中の Agent セッションには影響しません。",
+        "desc": "リモート http / sse 型の MCP のみ対応。保存すると新規の Agent セッションで利用でき、対応エンジンの実行中セッションにもアイドル時または次のターンで自動同期されます。",
         "embeddedGuide": "アシスタントがこのタスクで使う MCP の設定フォームを開きました。サービスプロバイダーの案内に従って入力済みの内容を確認し、不足している項目を入力してから設定を保存してください。",
         "teammateDesc": "リモート http / sse 型の MCP のみ対応。保存すると仲間が自分のツールに追加し、このチャットの次のメッセージから使えます。新しいタスクは不要です。"
       },
@@ -11421,7 +11421,7 @@
       },
       "deleteConfirm": {
         "title": "「{{name}}」を削除しますか？",
-        "message": "削除すると、新しい Agent セッションではこの MCP が読み込まれなくなります。",
+        "message": "削除すると新規の Agent セッションではこの MCP が読み込まれなくなり、対応エンジンの実行中セッションでもアイドル時または次のターンで解除が自動同期されます。",
         "confirm": "削除"
       },
       "duplicates": {
@@ -24571,6 +24571,7 @@
       "set": "目標を設定しました。自動で進めます",
       "cleared": "目標をクリアしました"
     },
+    "wakeByMessage": "このクライアントでは目標を直接再開できません。メッセージを送ると続行できます。",
     "wake": "目標を起こす",
     "networkResumeNotice": "ネットワークが復旧しました。目標を再開します"
   },
@@ -27360,6 +27361,54 @@
     "packageReadyHint": "Cindy のプラグインまたはテーマパッケージです。このままインストールできます"
   },
   "modelGroups": {
+    "alignment": {
+      "entry_other": "新しい設定で調整できるタスク：{{count}} 件 · 表示",
+      "title_other": "新しい設定に合わせて {{count}} 件のタスクを調整",
+      "applyDescription": "適用後、各タスクは次のメッセージからソースを切り替えます。キャッシュの期限が切れたタスクや短い会話を優先します。実行中のタスクは移動しません。",
+      "plannedTarget": "適用後 → {{target}}",
+      "pendingEntry_other": "切り替え待ち {{count}} 件 · 表示",
+      "otherComputers_other": "他のコンピューターのタスク {{count}} 件を除く",
+      "pendingTitle": "切り替え待ち",
+      "pendingDescription_other": "切り替え待ち {{count}} 件 · 各タスクの次のメッセージで切り替わります",
+      "error": "配分を更新できませんでした。最新のプランを確認して、もう一度お試しください。",
+      "apply": "調整を適用",
+      "cancel": "キャンセル",
+      "undo": "調整を取り消す",
+      "close": "閉じる",
+      "moveList": "移動するタスク",
+      "pendingList": "切り替え待ちのタスク",
+      "waiting": "次のメッセージを待機中",
+      "taskCount_other": "{{count}} 件",
+      "unchanged": "移動しない {{count}} 件（{{reasons}}）",
+      "older_other": "古いタスク {{count}} 件は今回は移動しません。",
+      "sourceUnknown": "ソースを利用できません",
+      "reason": {
+        "cache-expired": "キャッシュの期限切れ",
+        "shorter": "短い会話",
+        "account-only": "アカウントのみ変更",
+        "recently-aligned": "最近移動済み"
+      },
+      "stay": {
+        "context": "移動先のウィンドウが小さい",
+        "unavailable": "移動先を利用できない",
+        "engine": "エンジンが異なる",
+        "running": "実行中",
+        "at-target": "すでに目標のソースを使用中",
+        "pending": "別の切り替えを予定済み",
+        "unassigned": "未割り当て",
+        "not-needed": "移動不要"
+      },
+      "unchangedCount": {
+        "context": "{{count}} 件：移動先のウィンドウが小さい",
+        "unavailable": "{{count}} 件：移動先を利用できない",
+        "engine": "{{count}} 件：エンジンが異なる",
+        "running": "{{count}} 件：実行中",
+        "at-target": "{{count}} 件：すでに目標のソースを使用中",
+        "pending": "{{count}} 件：別の切り替えを予定済み",
+        "unassigned": "{{count}} 件：未割り当て",
+        "not-needed": "{{count}} 件：移動不要"
+      }
+    },
     "hideAccounts": "アカウント情報を隠す",
     "hiddenAccountsHint": "アカウント情報を非表示にしています。スイッチをオフにするとルートを編集できます。",
     "privateRoute": "ルート {{index}}",
@@ -27674,6 +27723,7 @@
       "deviceLoading": "そのコンピューターの設定を読み取っています…"
     },
     "turnSwitch": {
+      "alignment": "ルートの比率に合わせて {{from}} から {{to}} に切り替えました",
       "preflightUnavailable": "現在のソースが利用不可または上限のため、送信前に自動で切り替えました",
       "sourceDisabled": "スマートルーティングで {{source}} をオフにしたため、自動でソースを切り替えました",
       "sourceDisabledCredits": "スマートルーティングで {{source}} をオフにしたため、自動でソースを切り替えました。今回は credits を使っています",

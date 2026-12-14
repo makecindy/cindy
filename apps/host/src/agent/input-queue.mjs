@@ -532,6 +532,7 @@ export function createInputQueue(deps) {
       });
     }
     const turnNotificationRegistry = createTurnNotificationRegistry({
+      pendingQueue: id => coordinator.getQueueControlSnapshot(id).pendingQueue,
       isProjectKeyMuted: isProjectKeyMutedSync,
     });
     setTurnSilenceProbe(sessionId => turnNotificationRegistry.isSilenced(sessionId));
