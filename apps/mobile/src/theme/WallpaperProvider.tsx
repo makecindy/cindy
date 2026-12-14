@@ -47,7 +47,6 @@ function companionSelection(
   if (id === 'none') {
     return { selected: 'none', dynamic: false, custom };
   }
-  // Follow app: drop the entry completely when no imported media remains.
   return custom ? { selected: null, dynamic: false, custom } : null;
 }
 
@@ -109,7 +108,6 @@ function writeChoice({ selected, dynamic, custom, appearance }: WallpaperChoice)
       JSON.stringify({ selected, dynamic, custom: serializeCustom(custom), appearance }),
     );
   }
-  // Keep the original built-in preference format when there's no imported media.
   return selected === 'none'
     ? AsyncStorage.removeItem(key)
     : AsyncStorage.setItem(key, dynamic ? motionPrefix + selected : selected);
@@ -155,7 +153,6 @@ export function WallpaperProvider({ children }: { children: ReactNode }) {
 
   const hydrate = useCallback(() => {
     hydration.current ??= (async () => {
-      // Read the global wallpaper key first so existing startup/unit expectations stay deterministic.
       const savedApp = await readChoice();
       const savedCompanions = await readCompanions();
       currentApp.current = savedApp;
@@ -185,8 +182,6 @@ export function WallpaperProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
-  // Commit the app choice and its file reference together. Retire the old copy only
-  // after the new preference is durable, even when two operations overlap.
   const changeApp = useCallback(
     (update: (previous: WallpaperChoice) => WallpaperChoice | Promise<WallpaperChoice>) => {
       const result = writes.current.then(async () => {
@@ -221,8 +216,6 @@ export function WallpaperProvider({ children }: { children: ReactNode }) {
     [hydrate],
   );
 
-  // Serialize per-buddy mutations through the same write queue as app wallpaper
-  // so media cleanup never deletes an in-flight or newly committed wallpaper.
   const changeCompanion = useCallback(
     (
       buddyKey: string,
@@ -331,7 +324,6 @@ export function WallpaperProvider({ children }: { children: ReactNode }) {
     (buddyKey: string) =>
       changeCompanion(buddyKey, (previous) => {
         if (!previous.custom) return previous;
-        // Removing custom media while custom is active returns this buddy to follow the app wallpaper.
         const nextId = previous.selected === 'custom' ? null : previous.selected;
         return companionSelection(nextId, previous.dynamic, null);
       }),

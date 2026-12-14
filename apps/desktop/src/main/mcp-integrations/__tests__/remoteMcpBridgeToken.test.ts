@@ -1,10 +1,3 @@
-/**
- * remoteMcpBridgeToken 的进程内缓存生命周期:
- * 首次惰性生成并写 safeStorage,后续命中缓存;账号切换 clearAll 触发
- * secrets-cleared 监听后缓存必须失效 —— 否则旧账号远端 daemon 的 token
- * 在当前进程内仍可通过 bridge 鉴权(防串号,P0 回归)。
- */
-
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
@@ -53,7 +46,7 @@ describe('remoteMcpBridgeToken', () => {
 
     const second = getRemoteMcpBridgeToken();
     expect(second).toBe(first);
-    expect(h.reads.count).toBe(1); // 第二次走进程内缓存,不再读 safeStorage
+    expect(h.reads.count).toBe(1);
   });
 
   it('invokes the rotated hook when secrets are cleared (R24 P2: remote CC must be invalidated)', () => {
@@ -84,13 +77,12 @@ describe('remoteMcpBridgeToken', () => {
     const before = getRemoteMcpBridgeToken();
     expect(before).toBeTruthy();
 
-    // 账号切换:safeStorage 被 clearAll 删除 + 触发清空监听。
     h.store.clear();
     for (const listener of h.clearListeners) listener();
 
     const after = getRemoteMcpBridgeToken();
     expect(after).toBeTruthy();
-    expect(after).not.toBe(before); // 重新生成,旧 token 在本进程内失效
+    expect(after).not.toBe(before);
     expect(h.writes.count).toBe(2);
   });
 });

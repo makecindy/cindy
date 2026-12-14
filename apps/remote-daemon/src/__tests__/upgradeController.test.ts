@@ -1,13 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：验证 VersionedDaemonStore 与 RemoteDaemonUpgradeController 的
- *   SHA-256 校验、有活跃远程桌面连接时延迟升级、断线宽限期防抖、探针异常 fail-closed、
- *   以及新版本连续启动失败自动回滚到 previous 版本。
- * - Bug／规则依据：docs/remote-daemon-architecture.md（远程桌面仅在无人连接且静默冷却后升级）。
- * - 现有覆盖缺口：新增守护进程自升级状态机，覆盖全部阻断原因与回滚路径。
- * - 最小失败输入：活跃远程桌面下调用 stageUpgrade；若未阻断会立即触发 requestRestart。
- * - tier：unit（使用 os.tmpdir 隔离目录 + vi.useFakeTimers，无真实等待）。
- */
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -102,7 +92,6 @@ describe('VersionedDaemonStore and RemoteDaemonUpgradeController', () => {
     const daemonRoot = path.join(tmpRoot, 'daemon');
     const store = new VersionedDaemonStore(daemonRoot);
     await store.ensureLayout();
-    // Seed running v0.1.0 directory so `previous` pointer can reference it.
     const v1 = await createReleasePayload(tmpRoot, '0.1.0');
     await store.stageVersion({
       version: '0.1.0',
@@ -132,7 +121,6 @@ describe('VersionedDaemonStore and RemoteDaemonUpgradeController', () => {
     });
     await controller.init();
 
-    // 1. Stage v0.2.0 while a remote desktop viewer is connected -> MUST stay deferred!
     const staged = await controller.stageUpgrade({
       version: '0.2.0',
       sourceDir: v2.dir,
@@ -142,25 +130,20 @@ describe('VersionedDaemonStore and RemoteDaemonUpgradeController', () => {
     expect(staged.stagedVersion).toBe('0.2.0');
     expect(staged.blockReasons).toEqual(['remote-desktop-active']);
     expect(restarts).toHaveLength(0);
-    // Currently active version MUST still be v0.1.0.
     expect(await store.readActiveVersion()).toBe('0.1.0');
 
-    // 2. Viewer disconnects -> MUST wait out 60s grace window!
     remoteDesktopActive = false;
     controller.notifyActivityChanged();
     expect(controller.getSnapshot().blockReasons).toEqual(['disconnect-grace-period']);
 
-    // Advance 30s -> still within grace period.
     clock += 30_000;
     await vi.advanceTimersByTimeAsync(30_000);
     expect(restarts).toHaveLength(0);
 
-    // 3. Viewer reconnects before grace expires -> resets quiet period, NEVER restarts!
     remoteDesktopActive = true;
     controller.notifyActivityChanged();
     expect(controller.getSnapshot().blockReasons).toEqual(['remote-desktop-active']);
 
-    // 4. Viewer disconnects again, but away privacy cover is up -> stays blocked!
     remoteDesktopActive = false;
     awayCoverActive = true;
     controller.notifyActivityChanged();
@@ -169,13 +152,11 @@ describe('VersionedDaemonStore and RemoteDaemonUpgradeController', () => {
     expect(controller.getSnapshot().blockReasons).toEqual(['away-privacy-cover-active']);
     expect(restarts).toHaveLength(0);
 
-    // 5. Away cover drops, active file transfer still running -> stays blocked!
     awayCoverActive = false;
     mediaTransferActive = true;
     controller.notifyActivityChanged();
     expect(controller.getSnapshot().blockReasons).toEqual(['media-transfer-active']);
 
-    // 6. All activity ends; after full 60s quiet period -> activates v0.2.0 and restarts!
     clock += 9_999;
     await vi.advanceTimersByTimeAsync(9_999);
     mediaTransferActive = false;
@@ -241,14 +222,12 @@ describe('VersionedDaemonStore and RemoteDaemonUpgradeController', () => {
     expect(snap.blockReasons).toEqual(['remote-desktop-probe-failed']);
     expect(restarts).toHaveLength(0);
 
-    // Probe recovers -> activates v0.2.0 (pendingCommitVersion = '0.2.0', applyAttempts = 0).
     probeExplodes = false;
     const applied = await controller.tryApplyIfIdle();
     expect(applied.applied).toBe(true);
     expect(await store.readActiveVersion()).toBe('0.2.0');
     controller.dispose();
 
-    // Simulate v0.2.0 failing to commit twice on startup -> 3rd check rolls back to v0.1.0!
     const firstBoot = await store.evaluateStartupRollback({ maxAttempts: 2 });
     expect(firstBoot.rolledBack).toBe(false);
     const secondBoot = await store.evaluateStartupRollback({ maxAttempts: 2 });

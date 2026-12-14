@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from 'vitest';
 import ts from 'typescript';
 import { withAutoReviewContext, type AutoReviewDelegate } from './auto-review-decision.js';
 
-// Exercise each production review closure while the final Host read is suspended.
 for (const engine of ['claude-code', 'codex', 'pi']) {
  const source = readFileSync(new URL(`../${engine}/index.ts`, import.meta.url), 'utf8');
  const start = source.indexOf('    const reviewAutoAction =');

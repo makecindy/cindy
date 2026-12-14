@@ -19,7 +19,6 @@ export interface LinkMenuAction {
   run: () => void | Promise<void>;
 }
 
-/** Shared open-actions → copy-link menu for message URLs and internal links. */
 export function useLinkContextMenu(href: string, actions: LinkMenuAction[]) {
   const { t } = useTranslation();
   const triggerRef = useRef<HTMLElement | null>(null);

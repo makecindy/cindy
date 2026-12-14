@@ -39,12 +39,11 @@ export interface TabCreationSelectionOptions {
 
 export interface TabCreationMenu {
   items: Array<TabKindMenuMeta & {
-    disabled: boolean; busy: boolean; group?: 'plugins'; alreadyOpen?: boolean; shortcut?: string;
+    navIconDataUrl?: string; navIconStaticDataUrl?: string; disabled: boolean; busy: boolean; group?: 'plugins'; alreadyOpen?: boolean; shortcut?: string;
   }>;
   select: (kind: TabKindId, options?: TabCreationSelectionOptions) => void;
 }
 
-/** Both entry surfaces share the registry, eligibility, pending state and open actions. */
 export function useTabCreationMenu({
   sessionId,
   subagentsAvailable,
@@ -149,12 +148,11 @@ export function useTabCreationMenu({
     onSelect(kind);
   };
 
-  // Keep unavailable future entries last on both surfaces.
   return { items: [
     ...items.filter(item => item.enabled),
     ...pluginEntries.map(entry => ({
       kind: entry.kind, labelKey: 'rightSidebar.tabs.menu.pluginsLabel', labelText: entry.title,
-      descriptionKey: 'rightSidebar.tabs.menu.pluginsLabel', icon: entry.icon, order: 0,
+      descriptionKey: 'rightSidebar.tabs.menu.pluginsLabel', icon: entry.icon, navIconDataUrl: entry.ghost.navIconDataUrl, navIconStaticDataUrl: entry.ghost.navIconStaticDataUrl, order: 0,
       enabled: true, disabled: false, busy: false, group: 'plugins' as const, alreadyOpen: entry.open,
     })),
     ...items.filter(item => !item.enabled),

@@ -1,6 +1,5 @@
 import type { LinkTrafficBytes, LinkTrafficSnapshot, LinkTrafficTotals } from '../../shared/deviceLinkIpc';
 
-/** Fifteen-second buckets bound the 24-hour history to 5,760 rows, including on a busy relay. */
 const BUCKET_MS = 15_000;
 export const TICKS_PER_HOUR = 3_600_000 / BUCKET_MS;
 const DAY = 24 * TICKS_PER_HOUR;
@@ -50,7 +49,6 @@ function sum(total: LinkTrafficTotals, row: TrafficBucket): void {
   total['agent-net'].received += row[4];
 }
 
-/** Per-owner, local transport counters. Snapshots remain entirely in memory while a checkpoint is being written. */
 export class LinkTrafficMeter {
   private saved: TrafficBucket[];
   private readonly pending = new Map<number, TrafficBucket>();
@@ -125,7 +123,6 @@ export class LinkTrafficMeter {
     }
   }
 
-  /** The socket/worker owns a cumulative counter. On close, take its final reading before removing it. */
   track(protocol: Protocol, read: () => LinkTrafficBytes): () => void {
     let last = { sent: 0, received: 0 };
     const sample = () => {

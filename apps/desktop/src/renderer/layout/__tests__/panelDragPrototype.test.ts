@@ -2,12 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { computeTriggerRange, isPointerInTargetZone } from '../PanelDragPrototype';
 
-/**
- * 拖面板原型的落点判定单测 —— 高亮/提交共用同一区间(所见即所得)。
- * 手势/拖影是 dev-only 交互原型,黑盒验;这里只锁纯判定逻辑不回归。
- */
 describe('computeTriggerRange', () => {
-  // 目标面板矩形 [800, 1400],默认入界余量 12。
   const LEFT = 800;
   const RIGHT = 1400;
 

@@ -3,8 +3,6 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
-// Expand Vite's eager glob for this esbuild-only fixture. Keep the actual catalog
-// implementation and every real sidecar; do not replace search behavior with mocks.
 const settingsDir = fileURLToPath(
   new URL('../../../src/renderer/components/settings/', import.meta.url),
 );
@@ -39,10 +37,6 @@ export default {
     'src/renderer/components/settings/settingsSearchCatalog': catalog,
     'src/renderer/contexts/AuthContext':
       'export const useAuth=()=>({mode:"cloud",isAuthenticated:true,dataOwnerId:"fixture-owner",dataOwnerGeneration:1}); export const useOptionalAuthDeviceId=()=>null; export const useOptionalAuthUser=()=>null; export const useOptionalDataOwnerGeneration=()=>1;',
-    // These cases show the previous providers page; the new one is not on this fixture yet.
-    'src/renderer/features/cloud-settings/remoteProvidersPageFlag':
-      'export function remoteProvidersPageEnabled(){return false;}',
-    // Voice input is not mounted here; its worklet needs Vite's ?url asset loader.
     'src/renderer/voice-input/workletUrl':
       'export function getVoiceInputWorkletUrl(){return "http://cindy-ui.test/unused-worklet.js";}',
   },
@@ -109,6 +103,15 @@ export default {
       about: 'The model provider list cannot be read: the local catalog notice under the title with a retry',
       data: { shown: true, providersUnreadable: true },
     },
+    'providers-older': {
+      about: 'An instance that cannot answer every read of the providers page: its sign-in list alone',
+      data: { shown: true, olderInstance: true },
+    },
+    'providers-reading': {
+      about:
+        'A current instance: the new providers page shows its header while the list is read, and the title stays in place once it is',
+      data: { shown: true, currentInstance: true },
+    },
     'header-default-name': {
       about: 'An instance with the default name: the page notice names it once',
       data: { defaultName: true },
@@ -143,7 +146,6 @@ export default {
     }
     if (ui.data.providersUnreadable) {
       await page.getByRole('tab', { name: await ui.t('settings.tabs.providers'), exact: true }).click();
-      // The local page's notice for a model list it cannot update.
       const notice = page.getByRole('status').filter({
         hasText: await ui.t('settings.providers.catalogRecovery.catalog'),
       });
@@ -151,13 +153,39 @@ export default {
       await notice
         .getByRole('button', { name: await ui.t('settings.providers.catalogRecovery.retry'), exact: true })
         .waitFor();
+      const title = page.getByRole('heading', { name: await ui.t('settings.providers.title'), exact: true });
+      await title.waitFor();
+      assert.ok((await title.boundingBox()).y < (await notice.boundingBox()).y);
       assert.equal(await page.getByText('DEVICE_LINK_TIMEOUT').count(), 0);
       await ui.capture('providers-unreadable');
       return;
     }
+    if (ui.data.olderInstance) {
+      await page.getByRole('tab', { name: await ui.t('settings.tabs.providers'), exact: true }).click();
+      const list = page.getByRole('region', { name: await ui.t('settings.providers.title'), exact: true });
+      await list.getByRole('heading', { name: await ui.t('settings.providers.title'), exact: true }).waitFor();
+      await list
+        .getByText(await ui.t('cloudSettings.authScope', { name: 'Cloud example' }), { exact: true })
+        .first()
+        .waitFor();
+      for (const text of ['Cloud provider', 'Shared Claude', await ui.t('settings.providers.subtitle')])
+        assert.equal(await page.getByText(text, { exact: true }).count(), 0, text);
+      await ui.capture('providers-older');
+      return;
+    }
+    if (ui.data.currentInstance) {
+      await page.getByRole('tab', { name: await ui.t('settings.tabs.providers'), exact: true }).click();
+      const title = page.getByRole('heading', { name: await ui.t('settings.providers.title'), exact: true });
+      await title.waitFor();
+      const reading = await title.boundingBox();
+      await ui.capture('providers-reading');
+      await page.evaluate(() => window.__uiReleaseProviderList());
+      await page.getByText('Cloud provider', { exact: true }).first().waitFor();
+      assert.deepEqual(await title.boundingBox(), reading);
+      await ui.capture('providers-read');
+      return;
+    }
     if (ui.data.shown) {
-      // No overview (it is the device card's Update dialog). Plugins shows the remote
-      // plugin page.
       assert.deepEqual(
         await page.getByRole('tab').allInnerTexts(),
         await Promise.all(
@@ -180,15 +208,10 @@ export default {
       await page.locator('#settings-panel-general #settings-collaboration').waitFor();
       await ui.capture('sidebar');
       await page.getByRole('tab', { name: await ui.t('settings.tabs.providers'), exact: true }).click();
-      await page.getByText('Cloud model', { exact: true }).waitFor();
-      await page.getByText('Shared Claude', { exact: true }).waitFor();
-      // Sharing, joining by link and the instance's CLI suggestions are shown, as on this computer.
-      await page.getByTestId('provider-share-paste-button').waitFor();
-      await page.getByText(await ui.t('cloudSettings.cliDetect.groupLabel'), { exact: true }).waitFor();
-      assert.equal(
-        await page.getByText(await ui.t('settings.providers.detect.groupLabel'), { exact: true }).count(),
-        0,
-      );
+      await page.getByText('Cloud provider', { exact: true }).first().waitFor();
+      await page.getByText('Cloud model', { exact: true }).first().waitFor();
+      await page.getByText('Shared Claude', { exact: true }).first().waitFor();
+      assert.equal(await page.getByTestId('provider-share-paste-button').count(), 0);
       await ui.capture('providers');
       await page.getByRole('tab', { name: await ui.t('settings.tabs.imBot'), exact: true }).click();
       await page.getByText(await ui.t('settings.feishuBot.title'), { exact: true }).waitFor();
@@ -209,40 +232,31 @@ export default {
       return;
     }
     if (ui.data.domainUnreadable) {
-      // In place of the group, named as on the page: 「读不到 Agent 资源占用设置」.
       const title = await ui.t('cloudSettings.groupReadFailed', {
         names: ` ${await ui.t('settings.agentResource.title')}`,
       });
       const place = page.locator('#settings-agent-resource-unreadable');
-      // The failure sits in the group's heading row, with an icon-only retry.
       const notice = place.locator('[data-cloud-group-status]');
-      // Not before the three automatic reads (about seven seconds).
       await page.waitForTimeout(1_000);
       assert.equal(await place.count(), 0);
       await notice.waitFor({ timeout: 15_000 });
       assert.equal((await notice.textContent()).trim(), title.trim());
       await notice.getByRole('button', { name: await ui.t('commonUi.retry'), exact: true }).waitFor();
       assert.equal(await place.getByText('SETTINGS_REQUEST_FAILED').count(), 0);
-      // Right after Collaboration, where Agent resources would be; none of its controls show.
       assert.equal(await place.evaluate((el) => el.previousElementSibling?.id), 'settings-collaboration');
       assert.equal(await page.locator('#settings-agent-resource').count(), 0);
-      // The rest of the category reads; no page-wide or generic notice.
       await page.locator('#settings-search-target-general-language [role="combobox"]').waitFor();
-      // Only that group says so: the page notice stays as it is.
       assert.equal(await page.getByText(await ui.t('bots.remoteSettings.loadFailed')).count(), 0);
       await place.scrollIntoViewIfNeeded();
       await ui.capture('domain-unreadable');
       return;
     }
     if (ui.data.readBroken) {
-      // Three reconnects (about seven seconds) before the page says it cannot read.
-      // The page's one notice says so (rule 4: each state in one place), with its retry.
       const notice = page.getByRole('status').filter({ hasText: await ui.t('bots.remoteSettings.loadFailed') });
       await notice.waitFor({ timeout: 15_000 });
       const retry = await ui.t('settings.ghosts.remote.retry');
       await notice.getByRole('button', { name: retry, exact: true }).waitFor();
       assert.equal(await page.getByText('CLOUD_SETTINGS_SCOPE_CHANGED').count(), 0);
-      // No retry in the sidebar.
       assert.equal(await page.locator('aside').getByRole('button', { name: retry, exact: true }).count(), 0);
       await ui.capture('read-failed');
       return;
@@ -253,7 +267,6 @@ export default {
         hasText: await ui.t('settings.ghosts.remote.managingTarget', { device: name }),
       });
       await notice.waitFor();
-      // Named once, in the title; the line below says what the page is doing.
       assert.equal((await notice.innerText()).split(name).length - 1, 1);
       await notice.getByText(await ui.t('cloudSettings.trial'), { exact: true }).waitFor();
       await ui.capture('header');
@@ -263,9 +276,6 @@ export default {
       const search = page.getByRole('combobox', { name: await ui.t('settings.search.ariaLabel') });
       await search.fill(await ui.t('settings.personalization.subtitle'));
       await page.locator('[id="settings-search-result-personalization.instructions"]').click();
-      // As on the local settings page: the shared section hook marks the
-      // prompt field and scrolls it to 8 px below the top of the scroll area, which lies under the
-      // page header rather than behind it.
       await page.waitForFunction(() => {
         const field = document.getElementById('settings-user-instructions');
         const scroller = field?.closest('.overflow-y-auto');
@@ -277,7 +287,6 @@ export default {
       return;
     }
     if (ui.data.pages) {
-      // Subagent pickers read the target catalog over DeviceLink.
       for (const [tab, anchor] of [
         ['settings.tabs.personalization', '#settings-search-target-personalization-subagents'],
       ]) {
@@ -297,7 +306,6 @@ export default {
           .first()
           .waitFor();
         await ui.capture(tab.split('.').pop());
-        // A cloud instance cannot reach the user's Android devices.
         if (tab === 'settings.tabs.computerUse')
           assert.equal(
             await page
@@ -309,7 +317,6 @@ export default {
       return;
     }
     if (ui.data.appearance) {
-      // Theme, fonts and reply animation only change the instance's own window: no tab here.
       assert.equal(
         await page.getByRole('tab', { name: await ui.t('settings.tabs.appearance'), exact: true }).count(),
         0,
@@ -340,7 +347,6 @@ export default {
       });
       const failed = defaults.getByText(await ui.t('cloudSettings.imReadFailed'), { exact: true });
       await failed.waitFor();
-      // Still there after the page's automatic re-reads (about seven seconds).
       await page.waitForTimeout(8_000);
       await failed.waitFor();
       await defaults.scrollIntoViewIfNeeded();
@@ -358,14 +364,12 @@ export default {
         exact: true,
       });
       await webhook.scrollIntoViewIfNeeded();
-      // The URL is stored on the target, so the hint names it instead of "this device".
       await page
         .getByText(await ui.t('cloudSettings.wecomGroupHint', { name: 'Cloud example' }), {
           exact: true,
         })
         .waitFor();
       await ui.capture('wecom-webhook');
-      // Trial tickets only: nothing is sent and no real webhook is stored.
       await webhook.fill('https://example.invalid/cgi-bin/webhook/send?key=fixture');
       await page
         .getByRole('button', { name: await ui.t('settings.notifications.wecomGroupSaveAndTest') })
@@ -431,7 +435,6 @@ export default {
       await ui.capture('terminal');
       if (ui.data.unavailable) {
         assert.ok((await terminal.textContent()).includes('fish'));
-        // The unavailable group is left out; the tips row beside it keeps working.
         assert.equal(
           await page
             .getByRole('switch', { name: await ui.t('settings.chatEmbedding.toggleAria') })
@@ -448,7 +451,6 @@ export default {
       await terminal.click();
       await ui.capture('shell-choices');
       await page.keyboard.press('Escape');
-      // Link opening only changes the instance's own window.
       assert.equal(
         await page.locator('#settings-search-target-personalization-link-open').count(),
         0,
@@ -488,7 +490,6 @@ export default {
       );
       await ui.capture('languages');
       await page.keyboard.press('Escape');
-      // The send shortcut only changes the instance's own window.
       assert.equal(await page.locator('#settings-composer').count(), 0);
       const lsp = page.getByRole('switch', { name: await ui.t('settings.lspMode.toggleAria') });
       const before = await lsp.getAttribute('aria-checked');

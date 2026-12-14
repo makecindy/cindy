@@ -4,7 +4,6 @@ import { Text } from '@/components/AppText';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
 import { fontWeight, lineHeight, radius, spacing, typeScale, useThemedStyles, type ThemeColors } from '@/theme';
 
-/** Shared compact pill shell for composer-adjacent and sent-message references. */
 export function InlineReferenceChip({
   accessibilityLabel,
   icon,

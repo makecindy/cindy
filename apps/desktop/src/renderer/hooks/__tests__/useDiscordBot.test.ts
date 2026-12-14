@@ -111,8 +111,6 @@ describe('useDiscordBot', () => {
     delete (window as unknown as { electronAPI?: unknown }).electronAPI;
   });
 
-  // Unit: the displayed toggle already rolled back on a failed IPC verdict,
-  // but the settings hook did not tell the user why the change was lost.
   it('reports the refused Discord lifecycle change after restoring the saved value', async () => {
     const api = installDiscordApi({ kind: 'idle' }, false);
     const { result } = renderHook(() => useDiscordBot());

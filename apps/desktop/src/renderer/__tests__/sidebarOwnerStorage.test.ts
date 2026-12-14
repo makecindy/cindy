@@ -458,20 +458,17 @@ describe('sidebar owner-scoped renderer storage', () => {
     expect(readSidebarOwnerStorage(PROJECTS_KEY, 'owner-a')).toBeNull();
     expect(claimLegacyRendererOwner).toHaveBeenCalledTimes(1);
 
-    // Subsequent turns for the same generation reuse the settled authority without sync IPC.
     await Promise.resolve();
     expect(writeSidebarOwnerStorage(PROJECTS_KEY, 'owner-a', '["scoped-a"]')).toBe(true);
     await Promise.resolve();
     expect(readSidebarOwnerStorage(PROJECTS_KEY, 'owner-a')).toBe('["scoped-a"]');
     expect(claimLegacyRendererOwner).toHaveBeenCalledTimes(1);
 
-    // Same-owner generation bump invalidates the settled cache immediately.
     currentClaim = { ...OWNER_A, ownerGeneration: 2 };
     setDataOwnerGeneration('owner-a', 2);
     expect(readSidebarOwnerStorage(PROJECTS_KEY, 'owner-a')).toBe('["scoped-a"]');
     expect(claimLegacyRendererOwner).toHaveBeenCalledTimes(2);
 
-    // Switching to another owner (foreign envelope) invalidates and then settles for owner-b.
     currentClaim = { ...OWNER_B, ownerGeneration: 3 };
     setDataOwnerGeneration('owner-b', 3);
     expect(writeSidebarOwnerStorage(PROJECTS_KEY, 'owner-b', '["scoped-b"]')).toBe(true);
@@ -479,7 +476,6 @@ describe('sidebar owner-scoped renderer storage', () => {
     expect(readSidebarOwnerStorage(PROJECTS_KEY, 'owner-b')).toBe('["scoped-b"]');
     expect(claimLegacyRendererOwner).toHaveBeenCalledTimes(3);
 
-    // Pre-commit auth boundary (null owner) invalidates immediately.
     setDataOwnerGeneration(null, 3);
     expect(readSidebarOwnerStorage(PROJECTS_KEY, 'owner-b')).toBe('["scoped-b"]');
     expect(claimLegacyRendererOwner).toHaveBeenCalledTimes(4);
@@ -494,13 +490,11 @@ describe('sidebar owner-scoped renderer storage', () => {
     });
     setDataOwnerGeneration('owner-a', 1);
 
-    // Envelope absent + unclaimed: must not cache across turns so recovery is immediate.
     expect(readSidebarOwnerStorage(PROJECTS_KEY, 'owner-a')).toBeNull();
     await Promise.resolve();
     expect(readSidebarOwnerStorage(PROJECTS_KEY, 'owner-a')).toBeNull();
     expect(claimLegacyRendererOwner).toHaveBeenCalledTimes(2);
 
-    // Next turn: once published, unconsumed pinned legacy still checks Main across turns until consumed flips true.
     await Promise.resolve();
     localStorage.setItem(
       __testing.OWNER_CLAIM_KEY,
@@ -523,7 +517,6 @@ describe('sidebar owner-scoped renderer storage', () => {
     expect(readClaimedLegacySidebarStorage(PINNED_ORDER_KEY, 'owner-a')).toBeNull();
     expect(claimLegacyRendererOwner).toHaveBeenCalledTimes(4);
 
-    // Once pinnedLegacyConsumed is true (monotonic), subsequent turns reuse the settled authority.
     await Promise.resolve();
     expect(readClaimedLegacySidebarStorage(PINNED_ORDER_KEY, 'owner-a')).toBeNull();
     expect(claimLegacyRendererOwner).toHaveBeenCalledTimes(4);

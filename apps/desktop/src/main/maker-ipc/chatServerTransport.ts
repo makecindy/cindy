@@ -26,9 +26,6 @@ export interface ChatHttpRequestOptions {
 
 const CHROMIUM_NET_CODE_PATTERN = /\bnet::(ERR_[A-Z0-9_]{1,56})\b/;
 
-// Shared keep-alive agent for the Node https fallback path (when running outside Electron
-// or before app readiness). Guarded via Object.keys so Vitest's strict mock proxy for
-// `node:https` ({ request }) does not throw on missing `Agent` export.
 const keepAliveHttpsAgent = (() => {
   try {
     if (!Object.keys(https).includes('Agent') || typeof https.Agent !== 'function') return undefined;
@@ -38,10 +35,6 @@ const keepAliveHttpsAgent = (() => {
   }
 })();
 
-/**
- * Extracts a safe uppercase Chromium `net::ERR_*` diagnostic code when Electron's
- * `net.fetch` surfaces a transport error without a structured `.code` property.
- */
 export function normalizeNetFetchError(error: unknown, timedOut: boolean): Error {
   if (timedOut) return new Error('REQUEST_TIMEOUT');
   if (error instanceof Error) {
@@ -57,10 +50,6 @@ export function normalizeNetFetchError(error: unknown, timedOut: boolean): Error
   return new Error(String(error));
 }
 
-/**
- * Electron's `net.fetch` runs on Chromium's network service: HTTP/2 multiplexing over
- * one pooled connection, TLS session resumption, and automatic OS proxy support.
- */
 export function shouldUseElectronNetFetch(): boolean {
   if (!process.versions?.electron) return false;
   if (typeof net?.fetch !== 'function') return false;
@@ -123,7 +112,6 @@ async function performWithNetFetch(
       redirect: 'manual',
       signal: controller.signal,
     });
-    // Ensure a late rejection or late response after timeout never leaks a rejection or body stream.
     void fetchPromise.then(
       lateResponse => { if (timedOut) void lateResponse.body?.cancel?.().catch(() => undefined); },
       () => undefined,

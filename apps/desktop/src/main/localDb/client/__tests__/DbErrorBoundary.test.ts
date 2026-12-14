@@ -34,8 +34,6 @@ describe('DbErrorBoundary', () => {
   });
 });
 
-// #9555: code-based isolation must not turn syntax/constraint/busy errors or
-// arbitrary prose into a permanent outage. No native resources in this matrix.
 it.each(['SQLITE_CORRUPT', 'SQLITE_CORRUPT_INDEX', 'SQLITE_CORRUPT_SEQUENCE', 'SQLITE_CORRUPT_VTAB'])('blocks re-entry and restart after %s', async (code) => {
   const notify = vi.fn();
   const boundary = new DbErrorBoundary({ onCorruption: notify });

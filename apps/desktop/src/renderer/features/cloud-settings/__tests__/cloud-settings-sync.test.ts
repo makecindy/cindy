@@ -1,6 +1,3 @@
-// Write coalescing and lifecycle of optimistic cloud settings. Tier: unit (fake timers).
-// Why: every cloud write waits 1–3 s for the instance mailbox; the page must not lock or
-// send one write per click, and must not submit a stale patch after leaving the page.
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { createTrialCloudSettingsClient } from '../trialClient';
 import { CLOUD_SYNC_DEBOUNCE_MS, createCloudSettingsSync } from '../cloudSettingsSync';
@@ -25,7 +22,6 @@ async function setup() {
   const limit = () => sync.view().collaboration?.value?.workerSoftLimit;
   return { client, original, save, sync, onChange, onFailure, limit };
 }
-/** Holds the next write open until `release` is called. */
 function hold(
   save: MockInstance<CloudSettingsClient['save']>,
   original: CloudSettingsClient['save'],
@@ -57,7 +53,6 @@ describe('optimistic cloud settings sync', () => {
     for (const value of [6, 7]) sync.change('collaboration', { workerSoftLimit: value }, [], true);
     await vi.advanceTimersByTimeAsync(CLOUD_SYNC_DEBOUNCE_MS);
     expect(save).toHaveBeenCalledTimes(1);
-    // An older read finishing now must not pull the shown value back.
     sync.ingest([{ ...sync.view().collaboration!, value: { workerSoftLimit: 4 } }], 0);
     expect(limit()).toBe(7);
     release();
@@ -70,8 +65,6 @@ describe('optimistic cloud settings sync', () => {
     expect(sync.busy()).toBe(false);
   });
 
-  // Leaving sends a waiting change at once instead of dropping it.
-  // Each change still goes out exactly once, and its result no longer touches the page.
   it('sends waiting changes once when leaving, and leaves the page alone afterwards', async () => {
     const { client, save, original, sync, onChange, onFailure } = await setup();
     const left = createCloudSettingsSync({ client, onChange: vi.fn(), onFailure });
@@ -86,7 +79,6 @@ describe('optimistic cloud settings sync', () => {
     await vi.advanceTimersByTimeAsync(CLOUD_SYNC_DEBOUNCE_MS * 2);
     expect(save).toHaveBeenCalledTimes(1);
     save.mockClear();
-    // A write in flight and a change waiting behind it: both go out, the second on the new revision.
     sync.ingest(await client.read(['collaboration']), sync.stamp());
     const release = hold(save, original);
     sync.change('collaboration', { workerSoftLimit: 6 });
@@ -121,8 +113,6 @@ describe('optimistic cloud settings sync', () => {
     expect(onFailure).not.toHaveBeenCalled();
   });
 
-  // Never "not sure whether it saved": an unknown outcome is read back, never resent, and the
-  // page says only what it found or what it will do.
   describe('a write whose outcome is unknown', () => {
     const unknown = () => Error('CLOUD_SETTINGS_SAVE_UNCONFIRMED');
     it('says it was not saved, shows the instance value, and retries the same change once asked', async () => {
@@ -135,7 +125,6 @@ describe('optimistic cloud settings sync', () => {
       expect(onFailure.mock.calls[0][0]).toMatchObject({ domain: 'collaboration', reason: 'notSaved' });
       expect(limit()).toBe(before);
       expect(save).toHaveBeenCalledTimes(1);
-      // The retry reads first, then writes the same value on the revision it read.
       const read = vi.spyOn(client, 'read');
       onFailure.mock.calls[0][0].retry();
       await vi.advanceTimersByTimeAsync(0);
@@ -165,7 +154,6 @@ describe('optimistic cloud settings sync', () => {
       expect(read).toHaveBeenCalledTimes(3);
       expect(onFailure).toHaveBeenCalledTimes(1);
       expect(onFailure.mock.calls[0][0]).toMatchObject({ reason: 'unreachable' });
-      // Back to the last confirmed value; nothing was sent again.
       expect(limit()).toBe(before);
       expect(save).toHaveBeenCalledTimes(1);
       expect(sync.busy()).toBe(false);
@@ -201,8 +189,6 @@ describe('optimistic cloud settings sync', () => {
     });
   });
 
-  // A quick on → off → on merges into a write of the original value, which would leave an explicit
-  // override and a "customized" mark. Nothing changed, so nothing is written.
   describe('changes that end where they started', () => {
     async function setupGroups() {
       const client = createTrialCloudSettingsClient();

@@ -43,9 +43,7 @@ export function buildMediaPlayerWebViewHtml({
   mimeType?: string;
   title?: string;
   url: string;
-  /** 页面底色(可选,缺省 light;调用方从 useTheme().colors.surface 注入)。 */
   surface?: string;
-  /** video 元素底色(可选,缺省 light;来自 colors.surfaceChip)。 */
   chip?: string;
   externalAudioControls?: boolean;
   audioRouteLabel?: string;

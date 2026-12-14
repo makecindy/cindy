@@ -1,10 +1,3 @@
-/**
- * 依据与覆盖缺口：验证插件引擎配额在桌面/手机共用纯逻辑下的模型归组、周期排序、周限总览与百分比格式。
- * 最小失败输入：Antigravity 上报 Gemini Models + Claude and GPT models 双组（且未填 `models` 字段）时，
- *   Gemini 4 Neon 若错误落回最紧缺组会显示 Claude/GPT 配额或把周限排在 5h 之前；
- *   显式声明 `models` 的插件若未命中某模型却回退到别组会张冠李戴。
- * tier：unit（纯函数，无 IO/DOM/原生依赖）。
- */
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -171,7 +164,6 @@ describe('pluginEngineQuota', () => {
       NOW,
     );
     expect(fallbackStatus.matchedModel).toBe(false);
-    // Gemini 5h is 79.69% < Claude/GPT 5h 83.73%, so Gemini group's paired 5h + weekly are returned.
     expect(fallbackStatus.windows.map((w) => w.label)).toEqual([
       'Gemini Models · 5h',
       'Gemini Models · weekly',
@@ -195,7 +187,6 @@ describe('pluginEngineQuota', () => {
     ];
     const snapshot: PluginQuotaSnapshot = { updatedAt: NOW, windows: geminiExpiredWindows };
 
-    // Gemini's own group expired -> never falls into the single-group branch and leaks Claude/GPT.
     const geminiStrict = selectPluginWindowsForModel(
       geminiExpiredWindows,
       { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' },
@@ -214,7 +205,6 @@ describe('pluginEngineQuota', () => {
     );
     expect(geminiStatus.windows).toEqual([]);
 
-    // Unmatched model in strict mode also stays empty rather than treating live Claude/GPT as single-group.
     const unmatchedStrict = selectPluginWindowsForModel(
       geminiExpiredWindows,
       { id: 'orchestrator-neon', displayName: 'Orchestrator (Neon)' },
@@ -223,7 +213,6 @@ describe('pluginEngineQuota', () => {
     );
     expect(unmatchedStrict.windows).toEqual([]);
 
-    // Mobile/Desktop picker helper reflects empty for Gemini while keeping Claude/GPT intact.
     expect(
       pickPluginModelPickerWindow(snapshot, { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }, NOW, {
         prefer: 'weekly',
@@ -235,7 +224,6 @@ describe('pluginEngineQuota', () => {
       }).primary?.label,
     ).toBe('Claude and GPT models · weekly');
 
-    // Explicit models[] scoping behaves identically when a model's scoped window expires.
     const explicitExpired: PluginQuotaWindow[] = [
       { label: 'Pro · 5h', remainingPercent: 5, resetsAt: NOW - 60_000, windowMinutes: 300, models: ['model-a'] },
       { label: 'Flash · 5h', remainingPercent: 95, resetsAt: FIVE_HOURS_LATER, windowMinutes: 300, models: ['model-b'] },
@@ -327,8 +315,6 @@ describe('pluginEngineQuota', () => {
     expect(formatPluginQuotaPercent(-5)).toBe('0%');
   });
 
-  // 2026-11-27 + 2026-12-04: separate model pools stay independent, and an exhausted short window
-  // keeps pool level calm ('normal') instead of turning a healthy weekly percentage red.
   it('keeps separate model pools apart, tracks exhaustedWindow, and resolves focused active pool', () => {
     const usage: PluginQuotaSnapshot = {
       updatedAt: NOW,
@@ -355,11 +341,9 @@ describe('pluginEngineQuota', () => {
     expect(matchPluginEngineQuotaPool(usage, pools, models[1], NOW)?.label).toBe('Claude & GPT');
     expect(pickActivePluginEngineQuotaPool(usage, pools, models, 'gemini-4-neon', NOW)?.label).toBe('Gemini');
     expect(pickActivePluginEngineQuotaPool(usage, pools, models, 'claude-opus-4-6', NOW)?.label).toBe('Claude & GPT');
-    // Filtered list (e.g. searching "claude") follows the visible rows even if an earlier active model is hidden.
     expect(pickActivePluginEngineQuotaPool(usage, pools, [models[1]!], 'gemini-4-neon', NOW)?.label).toBe('Claude & GPT');
     expect(pickActivePluginEngineQuotaPool(usage, pools, models, null, NOW)?.label).toBe('Gemini');
 
-    // When the focused model's pool has expired (only another pool remains live), never borrow the unrelated pool.
     const geminiExpiredUsage: PluginQuotaSnapshot = {
       updatedAt: NOW,
       windows: [
@@ -374,8 +358,6 @@ describe('pluginEngineQuota', () => {
     expect(pickActivePluginEngineQuotaPool(geminiExpiredUsage, claudeOnlyPools, models, null, NOW)).toBeNull();
     expect(pickActivePluginEngineQuotaPool(geminiExpiredUsage, claudeOnlyPools, models, 'claude-opus-4-6', NOW)?.label).toBe('Claude & GPT');
 
-    // NaN / non-positive resetsAt on an exhausted window never produces a bogus recovery time,
-    // and fractional remaining that rounds to 0% stays calm ('normal').
     const edgeUsage: PluginQuotaSnapshot = {
       updatedAt: NOW,
       windows: [

@@ -7,10 +7,6 @@ import {
   syncBetaChannel,
 } from './betaChannelStore';
 
-/**
- * 设备级 beta 开关的状态与写操作(设置页用)。
- * hydrate 完成前 ready=false,开关应禁用(显示的是 fail-safe 默认值,避免对陈旧值取反)。
- */
 export function useBetaChannel(): {
   enabled: boolean;
   ready: boolean;

@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-// Calls the Anthropic Messages API directly with a closed set of read-only
-// repository tools (tracked Git blobs, preloaded materialized guides, and
-// per-file diffs). No generic filesystem, shell, or environment tools exist,
-// and workflow credentials are rejected before writing the response file.
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -31,7 +27,6 @@ const SAFE_GLOB_RE = /^[A-Za-z0-9._/*?-]+$/;
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PROMPT_FILE = path.join(SCRIPT_DIR, 'sync-prompt.md');
 
-/** Validates and normalizes the Anthropic Messages API endpoint URL. */
 export function resolveMessagesUrl(rawBaseUrl = DEFAULT_BASE_URL) {
   const input = typeof rawBaseUrl === 'string' && rawBaseUrl.trim() ? rawBaseUrl.trim() : DEFAULT_BASE_URL;
   let url;
@@ -50,7 +45,6 @@ export function resolveMessagesUrl(rawBaseUrl = DEFAULT_BASE_URL) {
   return url.toString();
 }
 
-/** Minimal scrubbed environment for read-only Git child processes. */
 function safeGitEnv() {
   return {
     PATH: process.env.PATH ?? '/usr/bin:/bin',
@@ -114,12 +108,6 @@ function sliceNumberedLines(text, startInput, countInput, maxChars) {
   };
 }
 
-/**
- * Builds a strictly-scoped read-only repository and guide reader.
- * All source reads come from regular Git blobs at `head` (never symlinks,
- * untracked files, `.git`, runner files, or `/proc`). All guide reads come
- * from a preloaded in-memory map of valid materialized guides.
- */
 export function createRepoReader({ repoRoot = REPO_ROOT, contentDir = CONTENT_DIR, base, head }) {
   if (!SHA_RE.test(String(head ?? ''))) throw new Error('Invalid head revision.');
   if (base !== undefined && base !== null && base !== '' && !SHA_RE.test(String(base))) {
@@ -360,7 +348,6 @@ export function createRepoReader({ repoRoot = REPO_ROOT, contentDir = CONTENT_DI
   };
 }
 
-/** Reads fixed sync context and public answered-question fixtures from syncDir. */
 export function loadUntrustedSyncInputs(syncDir) {
   const contextPath = path.join(syncDir, 'context.md');
   const rawContext = fs.existsSync(contextPath) ? fs.readFileSync(contextPath, 'utf8') : '';
@@ -389,7 +376,6 @@ export function loadUntrustedSyncInputs(syncDir) {
   return { context, answers, answersText, range };
 }
 
-/** Projects only schema-allowed fields so stray model keys cannot enter snapshots. */
 function projectResult(raw) {
   const pages = (Array.isArray(raw?.pages) ? raw.pages : [])
     .filter((page) => page && typeof page === 'object')
@@ -488,7 +474,6 @@ const TOOL_DEFINITIONS = [
   },
 ];
 
-/** Runs the bounded Messages API docs-review loop and returns a validated envelope. */
 export async function requestSync({
   apiKey,
   baseUrl = DEFAULT_BASE_URL,

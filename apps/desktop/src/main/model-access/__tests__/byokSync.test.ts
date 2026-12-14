@@ -60,13 +60,6 @@ function deferred<T>() {
 }
 
 describe('enterprise BYOK sync', () => {
-  // 测试价值
-  // - 生产入口与可观察结果：createByokSync().sync() 发出的目录请求路径与发布的供应商目录。
-  // - 规则依据：docs/dev-rules/protocol-compatibility/model-access-byok-upstream-access.md（旧服务端对 v3 / v2
-  //   回 400 时依次回退；稳态每次刷新只发一次目录请求）与 server-channel-review.md。
-  // - 现有覆盖缺口：此前只有 v2 → v1 一级回退，且每次刷新都重新探测 v2。
-  // - 最小失败输入：v3、v2 均回 400 的 v1 服务端，连续刷新两次。
-  // - tier：unit（注入 fetch，进程内）。
   it('steps down v3 → v2 → v1 on HTTP 400, drops v3-only fields and keeps the accepted version', async () => {
     const h = setup();
     const icon = '<svg/>';
@@ -89,14 +82,12 @@ describe('enterprise BYOK sync', () => {
     expect(h.active()[0]?.provider).toMatchObject({ id: 'byok-a' });
     expect(h.active()[0]?.provider).not.toHaveProperty('icon');
     expect(h.active()[0]?.provider).not.toHaveProperty('upstreamAccess');
-    // Steady state: the accepted version is reused instead of re-probing newer ones.
     h.fetch.mockClear().mockResolvedValueOnce(directory()).mockResolvedValueOnce(credentials());
     await h.sync.sync();
     expect(h.fetch.mock.calls.map(([path]) => path)).toEqual([
       '/api/model-access/byok/providers?schemaVersion=1',
       '/api/model-access/byok/credentials?schemaVersion=1',
     ]);
-    // Another owner may reach a newer server and probes from v3 again.
     h.sync.setOwner({ scope: 'membership-b:cn:2', organizationId: 'org-a' });
     h.fetch.mockClear().mockResolvedValueOnce(directory([], '2'));
     await h.sync.sync();
@@ -229,7 +220,6 @@ describe('enterprise BYOK sync', () => {
       vi.useRealTimers();
     });
 
-    /** 第一轮目录 + pending 凭据;之后每次凭据重读由 `next` 决定。 */
     function pendingHarness(next: () => unknown) {
       vi.useFakeTimers();
       const h = setup();
@@ -254,7 +244,6 @@ describe('enterprise BYOK sync', () => {
     it('retries the credentials endpoint only, and converges without a directory refetch', async () => {
       const h = pendingHarness(readyBoth);
       await h.sync.sync();
-      // 间隔必须大于服务端 20 秒的签发宽限期,否则 recover 分支会白白空转一次。
       expect(PENDING_RETRY_DELAY_MS).toBeGreaterThan(20_000);
       expect(h.sync.getStatus().providers[1].state).toBe('pending');
       expect(h.active().map((entry) => entry.provider.id)).toEqual(['byok-a']);
@@ -264,7 +253,6 @@ describe('enterprise BYOK sync', () => {
 
       expect(h.sync.getStatus().providers[1].state).toBe('ready');
       expect(h.active().map((entry) => entry.provider.id)).toEqual(['byok-a', 'byok-b']);
-      // 目录此时已发布且未变,重试只允许再读凭据端点。
       const retryCalls = h.fetch.mock.calls.slice(callsAfterFirstSync);
       expect(retryCalls).toHaveLength(1);
       expect(retryCalls[0]![0]).toBe('/api/model-access/byok/credentials?schemaVersion=1');
@@ -282,10 +270,8 @@ describe('enterprise BYOK sync', () => {
       await h.sync.sync();
       const callsAfterFirstSync = h.fetch.mock.calls.length;
 
-      // 远超 3 个重试间隔;有界重试不应演变成常驻轮询。
       await vi.advanceTimersByTimeAsync(PENDING_RETRY_DELAY_MS * 10);
 
-      // 字面量而非常量:上限是产品契约,常量漂移必须让这条用例失败。
       expect(PENDING_RETRY_LIMIT).toBe(3);
       expect(h.fetch.mock.calls.length - callsAfterFirstSync).toBe(3);
       expect(h.sync.getStatus().providers[1].state).toBe('pending');
@@ -311,7 +297,6 @@ describe('enterprise BYOK sync', () => {
       h.sync.setOwner({ scope: 'membership-b:cn:2', organizationId: 'org-b' });
       await vi.advanceTimersByTimeAsync(PENDING_RETRY_DELAY_MS * 4);
 
-      // 旧世代的重试不得以新身份继续打网络。
       expect(h.fetch.mock.calls.length).toBe(callsAfterFirstSync);
     });
 

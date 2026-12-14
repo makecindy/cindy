@@ -34,11 +34,6 @@ const execFileAsync = promisify(execFile);
 
 const COMMAND_TIMEOUT_MS = 10_000;
 
-/**
- * Target types that can originate network requests and therefore need their own
- * Fetch gate: interception is per target/session, so a worker without it would
- * reach the proxy unfiltered. Non-network targets are merely resumed.
- */
 const NETWORK_CAPABLE_TARGET_TYPES = new Set([
   'page',
   'iframe',
@@ -49,12 +44,6 @@ const NETWORK_CAPABLE_TARGET_TYPES = new Set([
   'worklet',
 ]);
 
-/**
- * Child targets whose failed setup is contained to that target. Chromium does
- * not expose every domain on workers (e.g. Fetch / Target can answer "method
- * not found"), and a background worker failing to prepare must not take the
- * whole managed browser down. Pages and frames stay whole-browser fail-closed.
- */
 const WORKER_TARGET_TYPES = new Set([
   'service_worker',
   'shared_worker',
@@ -124,70 +113,16 @@ async function isCdpReachable(cdpHttpUrl: string): Promise<boolean> {
   }
 }
 
-/**
- * How long the CDP endpoint must stay continuously unreachable before the
- * browser counts as gone.
- *
- * A single failed probe only proves the endpoint did not answer within its
- * timeout, which a busy-but-alive Chrome also produces; a short burst of
- * failures proves little more. Requiring an uninterrupted unreachable window
- * distinguishes a real exit from a stall, at the cost of a bounded delay on
- * the (already slow) teardown path. Any successful probe resets the window.
- */
-/**
- * Upper bound on tracked proxy-auth challenges. Sized well above any realistic
- * number of simultaneously-challenging requests so eviction only ever reclaims
- * entries whose requests are long finished.
- */
 const MAX_TRACKED_AUTH_ATTEMPTS = 512;
 
 const CDP_GONE_CONFIRM_WINDOW_MS = 1_500;
 const CDP_GONE_PROBE_INTERVAL_MS = 100;
-/**
- * How long a signalled browser gets to release the CDP port before it counts
- * as a survivor. A killed browser (SIGKILL / `taskkill /F`) drops the port
- * almost immediately, so this only has to cover the scheduling delay — it is
- * kept short so a stop does not sit on a dead browser for the whole
- * quiescence window.
- */
 const CDP_PORT_FREE_WAIT_MS = 3_000;
 
-/**
- * Whether no live Chrome owns the managed profile.
- *
- * The CDP port is the floor, on every platform. A bare TCP connect (not an HTTP
- * request) is what separates "process gone" from "process busy": accepting a
- * connection happens in the socket layer, so a Chrome stalled on its main
- * thread still completes it while failing to answer `/json/version`.
- *
- * The profile's SingletonLock is deliberately NOT consulted here. It cannot
- * substitute for the port in either direction:
- *  - null does not mean absent — `readCurrentHostSingletonPid` also returns
- *    null when the lock is missing, unreadable, malformed, or records another
- *    hostname, all reachable with a live browser. Windows never writes one at
- *    all. Trusting null would report `gone` and let the request guard be
- *    disposed while Chrome still serves the old route.
- *  - a live PID does not mean present — the lock survives a crash and the OS
- *    recycles PIDs, so it can name an unrelated process and block the route
- *    until that process exits or the user clears the lock by hand.
- *
- * The lock is still used for TERMINATION, where it supplies a candidate PID —
- * but there it is paired with a command-line identity check before anything is
- * signalled.
- */
 async function confirmNoManagedChromeProcess(cdpHttpUrl: string): Promise<boolean> {
   return !(await isCdpPortListening(cdpHttpUrl));
 }
 
-/**
- * Whether a command line carries this exact argument, respecting token
- * boundaries.
- *
- * A substring test is not sufficient: `--user-data-dir=/p/Cindy` is a prefix of
- * `--user-data-dir=/p/Cindy-backup`, so `includes` would accept an unrelated
- * browser and hand it to a process kill. The argument must be delimited by
- * whitespace or quotes on both sides (or sit at a string edge).
- */
 export function commandLineHasExactArgument(commandLine: string, argument: string): boolean {
   let offset = commandLine.indexOf(argument);
   while (offset >= 0) {
@@ -199,20 +134,6 @@ export function commandLineHasExactArgument(commandLine: string, argument: strin
   return false;
 }
 
-/**
- * Whether the command line carries `--key=value` for exactly this value.
- *
- * Windows quotes an argument whose value contains spaces, so the same option
- * appears as `--user-data-dir="C:\Users\me\AppData\...\user-data"` there and
- * as `--user-data-dir=/Users/me/...` on POSIX. Exact-token matching alone
- * therefore answers "not ours" on Windows for every profile path under
- * `C:\Users\<name>`, which silently disables the profile+port identity proof
- * that guards each process kill — the browser then survives every stop and
- * keeps the CDP port.
- *
- * The value must match completely: a value that merely starts with the
- * expected one (`...Cindy-backup`) is a different profile and must not match.
- */
 export function commandLineHasArgumentValue(
   commandLine: string,
   key: string,
@@ -223,10 +144,6 @@ export function commandLineHasArgumentValue(
   while (offset >= 0) {
     const before = offset === 0 ? '' : commandLine[offset - 1];
     const rest = commandLine.slice(offset + marker.length);
-    // The value may arrive quoted (Windows) or bare (POSIX, where a path can
-    // contain spaces). Both must be followed by a delimiter so a longer value
-    // is not mistaken for the expected one: `"<dir>"-backup` is a different
-    // profile, and killing it would terminate an unrelated browser.
     const isDelimited = (end: number): boolean => {
       const after = rest[end] ?? '';
       return after === '' || /[\s"']/.test(after);
@@ -240,25 +157,12 @@ export function commandLineHasArgumentValue(
   return false;
 }
 
-/** Injectable command runner so tests can pin the PowerShell script and decode path. */
 export type ManagedChromeCommandRunner = (
   file: string,
   args: string[],
   options: { encoding: 'utf8'; timeout: number; windowsHide: boolean; maxBuffer: number },
 ) => Promise<{ stdout: string }>;
 
-/**
- * Windows command-line identity for a PID.
- *
- * The vendored `readManagedProcessCommandLine` only implements Linux (/proc)
- * and macOS (ps), returning null on win32 — so the shared identity verifier
- * always answers "not ours" there, which would silently disable the very
- * teardown this platform needs. Query Win32_Process for the command line so
- * the same profile/port proof can be applied.
- *
- * Returns null on any failure, so callers treat an unknown identity as "do not
- * signal" rather than assuming ownership.
- */
 export async function readWindowsProcessCommandLine(
   pid: number,
   runCommand: ManagedChromeCommandRunner = execFileAsync,
@@ -272,12 +176,6 @@ export async function readWindowsProcessCommandLine(
         '-NoProfile',
         '-NonInteractive',
         '-Command',
-        // Pin the console to BOM-less UTF-8 before writing: OutputEncoding is
-        // "the encoding the console uses to write output", so on a system whose
-        // code page is not UTF-8 a profile path with non-ASCII characters would
-        // otherwise come back mojibake. The identity comparison is exact, so
-        // mojibake would fail it and silently skip the very teardown this
-        // function gates. Same pin as desktopProcessIdentity.ts.
         '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); '
           + `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}" -ErrorAction Stop; `
           + 'if ($p) { [string]$p.CommandLine }',
@@ -291,7 +189,6 @@ export async function readWindowsProcessCommandLine(
   }
 }
 
-/** Whether a PID is a Chrome launched for exactly this profile and CDP port. */
 async function isManagedChromeProcess(params: {
   pid: number;
   cdpPort: number;
@@ -302,24 +199,10 @@ async function isManagedChromeProcess(params: {
   }
   const commandLine = await readWindowsProcessCommandLine(params.pid);
   if (!commandLine) return false;
-  // Same two proofs the POSIX path requires: our profile AND our debug port.
-  // Exact-argument matching, not substring: `--user-data-dir=<dir>` is a prefix
-  // of `--user-data-dir=<dir>-backup`, and this result feeds `taskkill /T /F`.
-  // Value matching (not token matching) because Windows quotes values that
-  // contain spaces, which would otherwise fail the proof on every Windows
-  // profile path and leave the browser unkillable.
   return commandLineHasArgumentValue(commandLine, '--user-data-dir', params.userDataDir)
     && commandLineHasArgumentValue(commandLine, '--remote-debugging-port', String(params.cdpPort));
 }
 
-/**
- * Whether anything still holds the CDP port.
- *
- * Deliberately a bare TCP connect, not an HTTP request: accepting a connection
- * is handled by the OS/socket layer, so a Chrome stalled on its main thread
- * still completes it while failing to answer `/json/version`. That difference
- * is the whole point — it separates "process gone" from "process busy".
- */
 async function isCdpPortListening(cdpHttpUrl: string): Promise<boolean> {
   let target: URL;
   try {
@@ -334,22 +217,17 @@ async function isCdpPortListening(cdpHttpUrl: string): Promise<boolean> {
     const finish = (listening: boolean) => {
       if (settled) return;
       settled = true;
-      try { socket.destroy(); } catch { /* best effort */ }
+      try { socket.destroy(); } catch { }
       resolve(listening);
     };
     const socket = createConnection({ port, host });
     socket.setTimeout(1_000);
     socket.once('connect', () => finish(true));
-    socket.once('timeout', () => finish(true)); // reachable but unresponsive
+    socket.once('timeout', () => finish(true));
     socket.once('error', () => finish(false));
   });
 }
 
-/**
- * Whether the CDP endpoint is verifiably gone, not merely slow to answer.
- * Fails closed: if the window cannot be established before the deadline, the
- * caller must treat the browser as still running.
- */
 async function confirmCdpGone(cdpHttpUrl: string): Promise<boolean> {
   const deadline = Date.now() + COMMAND_TIMEOUT_MS;
   let unreachableSince: number | undefined;
@@ -359,10 +237,6 @@ async function confirmCdpGone(cdpHttpUrl: string): Promise<boolean> {
     } else {
       unreachableSince ??= Date.now();
       if (Date.now() - unreachableSince >= CDP_GONE_CONFIRM_WINDOW_MS) {
-        // Endpoint silence is not process death: a Chrome stalled on its main
-        // thread stops answering while still alive, and calling that "gone"
-        // releases the request gate and lets the survivor be re-attributed to a
-        // new route. Require the OS to agree before declaring an exit.
         return await confirmNoManagedChromeProcess(cdpHttpUrl);
       }
     }
@@ -371,55 +245,13 @@ async function confirmCdpGone(cdpHttpUrl: string): Promise<boolean> {
   return false;
 }
 
-/**
- * Close an adopted browser through its browser-level CDP endpoint.
- *
- * Vendored `stop` cannot terminate a process that predates its in-memory
- * ownership state. A route transition must not re-adopt such a process and
- * claim the new route, so the host explicitly closes it and verifies the CDP
- * listener is gone before relaunching.
- */
-/**
- * Non-destructive liveness probe: whether the managed browser's CDP endpoint
- * is verifiably gone. Issues no commands, so it is safe on passive paths such
- * as a status poll — unlike {@link closeAdoptedManagedBrowser}, which proves
- * ownership by actually closing the browser.
- */
 export async function isManagedBrowserGone(cdpHttpUrl: string): Promise<boolean> {
   return await confirmCdpGone(cdpHttpUrl);
 }
 
-/**
- * Terminate the managed browser that owns the CDP port, at the OS level.
- *
- * The in-memory runtime can only signal a process it launched itself. On
- * Windows the spawned `msedge.exe` is a short-lived launcher: it hands the
- * command line to the real browser and exits, leaving the runtime with a PID
- * that no longer exists while the browser keeps serving CDP. Signal-based
- * stops then hit nothing, the port stays occupied, and the next launch fails
- * with "the pre-existing managed browser could not be stopped".
- *
- * Every candidate is re-identified by profile AND debug port before it is
- * signalled, so this can never touch a browser the user started themselves.
- * The port is re-checked afterwards, because issuing the kill is not the same
- * as the process being gone: taskkill can fail on permissions or lose a race.
- *
- * Returns true when the CDP port is free afterwards.
- */
-/**
- * Wait until the CDP port stops being listened on, within a bounded window.
- *
- * Signalling a browser is not the same as its exit: `process.kill` on POSIX and
- * `taskkill` on Windows return as soon as the signal is delivered, so the
- * process may still hold the port for a moment. Probing once right after the
- * signal therefore reports a survivor for a browser that is on its way out —
- * which fails a launch reclaim and blocks the route for nothing. Probe inside
- * a bounded window instead, and let the port decide.
- */
 export async function waitForCdpPortFree(
   cdpHttpUrl: string,
   options?: {
-    /** Returns true while the port is still taken. */
     probe?: () => Promise<boolean>;
     deadlineMs?: number;
     intervalMs?: number;
@@ -460,20 +292,9 @@ export async function terminateManagedChromePortOwner(params: {
     }
     await killPortOwner(owner, reclaimLogger);
   }
-  // Sending the signal is not the exit: `killPortOwner` returns as soon as the
-  // signal was delivered (`process.kill` on POSIX, `taskkill` on Windows), so
-  // the browser can still hold the port for a moment afterwards. Probing once
-  // right after the signal would call a browser that exits a second later a
-  // survivor — which fails the launch reclaim and blocks the route even
-  // though the browser is on its way out. Wait inside a bounded window
-  // instead, and let the port (not the first answer) decide.
   return await waitForCdpPortFree(params.cdpHttpUrl);
 }
 
-/**
- * Read the command line of the Chrome answering on a loopback CDP endpoint, without touching it.
- * Null when the endpoint does not answer in time.
- */
 export async function readCdpBrowserCommandLine(cdpHttpUrl: string): Promise<string | null> {
   let wsUrl: string;
   try {
@@ -500,13 +321,12 @@ export async function readCdpBrowserCommandLine(cdpHttpUrl: string): Promise<str
         const value = (message.result as { commandLine?: unknown } | undefined)?.commandLine;
         finish(typeof value === 'string' ? value : null);
       } catch {
-        // Ignore unrelated events.
       }
     });
     socket.once('close', () => finish(null));
     socket.once('error', () => finish(null));
   });
-  try { socket.close(); } catch { /* best effort */ }
+  try { socket.close(); } catch { }
   return commandLine;
 }
 
@@ -518,11 +338,6 @@ export async function closeAdoptedManagedBrowser(
   try {
     wsUrl = await fetchBrowserWebSocketUrl(cdpHttpUrl);
   } catch {
-    // A failed handshake does not prove the browser exited — the endpoint may
-    // be briefly unavailable while Chrome is busy. Treating that as "stopped"
-    // would unblock the route and mis-report a surviving process (possibly on
-    // an unknown proxy route) as direct. Require the endpoint to stay
-    // unreachable across the full quiescence window before claiming success.
     return await confirmCdpGone(cdpHttpUrl);
   }
 
@@ -531,7 +346,7 @@ export async function closeAdoptedManagedBrowser(
   const expectedCdpPort = new URL(cdpHttpUrl).port || '80';
   const closeRequested = new Promise<boolean>((resolve) => {
     const timer = setTimeout(() => {
-      try { socket.terminate(); } catch { /* best effort */ }
+      try { socket.terminate(); } catch { }
       resolve(false);
     }, COMMAND_TIMEOUT_MS);
     const finish = (value: boolean) => {
@@ -539,11 +354,6 @@ export async function closeAdoptedManagedBrowser(
       resolve(value);
     };
     socket.once('open', () => {
-      // SystemInfo.getInfo exposes the browser command line over CDP. Verify
-      // both Cindy's stable profile path and this listener's port before
-      // closing an adopted process; a loopback DevTools endpoint alone does
-      // not establish ownership.
-      // https://chromedevtools.github.io/devtools-protocol/tot/SystemInfo/#method-getInfo
       socket.send(JSON.stringify({ id: 1, method: 'SystemInfo.getInfo' }), (error) => {
         if (error) finish(false);
       });
@@ -568,7 +378,6 @@ export async function closeAdoptedManagedBrowser(
           finish(!message.error);
         }
       } catch {
-        // Ignore unrelated/malformed events while Chrome is exiting.
       }
     });
     socket.once('close', () => finish(commandSent));
@@ -576,28 +385,13 @@ export async function closeAdoptedManagedBrowser(
   });
   const requested = await closeRequested;
   if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) {
-    try { socket.close(); } catch { /* best effort */ }
+    try { socket.close(); } catch { }
   }
   if (!requested) return false;
 
   return await confirmCdpGone(cdpHttpUrl);
 }
 
-/**
- * Lifetime CDP guard for a proxied browser launch.
- *
- * CDP Fetch is enabled on every network-capable target (startup tabs, popups,
- * subframes, and workers — interception is per session, so a worker without
- * its own gate would reach the proxy unfiltered) for the whole browser
- * lifetime, and every paused request is checked against the fail-closed launch
- * policy: HTTPS only, to a hostname on the per-start allowlist. HTTP proxy authentication rides the
- * same channel — challenges are answered in memory with Fetch.continueWithAuth
- * so credentials never reach Chrome's command line.
- *
- * Known limitation: CDP Fetch does not intercept WebSocket handshakes, so WS
- * egress is not blocked at this layer (navigation-level guards still gate the
- * pages that could open one).
- */
 export class BrowserProxyAuthCoordinator {
   private socket: WebSocket | undefined;
   private nextId = 1;
@@ -611,21 +405,13 @@ export class BrowserProxyAuthCoordinator {
   private closing = false;
   private failed = false;
   private cdpHttpUrl: string | undefined;
-  /**
-   * In-flight failClosed() work. It runs detached from the backend's serial
-   * queue, so dispose() must await it: otherwise a `stop` + `start` can land a
-   * new Chrome on the same profile/port while the old cleanup is still running,
-   * and that cleanup would then terminate the replacement.
-   */
   private teardown: Promise<void> | undefined;
 
   constructor(
     private readonly route: BrowserProxyRoute,
     private readonly logger: { warn(message: string, ...args: unknown[]): void },
     private readonly onFailure: () => void = () => {},
-    /** Test seam only; production uses the platform resolver. */
     private readonly lookupFn?: LookupFn,
-    /** Managed profile path; required to close the browser if our socket dies. */
     private readonly managedUserDataDir?: string,
   ) {}
 
@@ -635,8 +421,6 @@ export class BrowserProxyAuthCoordinator {
 
   async start(cdpHttpUrl: string): Promise<void> {
     if (this.route.mode !== 'proxied') return;
-    // Retained for teardown: if this coordinator's own socket dies, closing the
-    // browser needs an endpoint it can reach over a fresh connection.
     this.cdpHttpUrl = cdpHttpUrl;
     let wsUrl: string;
     try {
@@ -698,27 +482,18 @@ export class BrowserProxyAuthCoordinator {
         try {
           await this.attach(target.targetId);
         } catch (error) {
-          // Same containment as the live attach path: a worker that cannot be
-          // gated is closed alone; startup only fails if that also fails.
           if (!isWorkerTargetType(target.type)) throw error;
           this.logger.warn('browser proxy authentication could not prepare a new browser target');
           await this.closeWorkerTarget(target.targetId);
         }
       }
     }
-    // CDP messages are ordered on the browser WebSocket. A final command acts
-    // as a barrier: every auto-attach event received before its response has
-    // registered an event task, which must settle before startup is committed.
     await this.command('Target.getTargets');
     await this.drainEventTasks();
     if (this.failed) throw new Error('proxy authentication setup failed');
   }
 
   async dispose(): Promise<void> {
-    // Settle any detached teardown BEFORE marking this coordinator closed, so
-    // the caller cannot start a replacement browser while old cleanup is still
-    // able to kill it. Awaited first because failClosed() itself bails once
-    // `closing` is set — flipping the flag first would abandon work midway.
     const teardown = this.teardown;
     this.teardown = undefined;
     if (teardown) await teardown.catch(() => undefined);
@@ -730,7 +505,6 @@ export class BrowserProxyAuthCoordinator {
       try {
         socket.close();
       } catch {
-        // Socket teardown is best effort.
       }
     }
     this.sessions.clear();
@@ -741,16 +515,6 @@ export class BrowserProxyAuthCoordinator {
     this.eventTasks.clear();
   }
 
-  /**
-   * Closes a worker that could not be gated. Concurrent callers (the live
-   * attach event and the startup discovery loop can observe the same failing
-   * setup) share one in-flight close; the record is dropped once it settles so
-   * short-lived workers cannot grow the map without bound. A close that fails
-   * because the worker already exited ("No target with given id") is a success:
-   * after a failure we recheck Target.getTargets and only rethrow when the
-   * target is still alive, so whole-browser teardown stays reserved for a
-   * worker that really cannot be contained.
-   */
   private closeWorkerTarget(targetId: string): Promise<void> {
     const inFlight = this.workerClosures.get(targetId);
     if (inFlight) return inFlight;
@@ -779,10 +543,6 @@ export class BrowserProxyAuthCoordinator {
         sessionId?: string;
       };
     } catch (error) {
-      // A target can disappear between discovery and attachment, while an
-      // auto-attach event can also win the race and prepare it first. Recheck
-      // both states; a still-live network-capable target without the Fetch gate
-      // must fail startup rather than being silently skipped.
       const targets = await this.command('Target.getTargets') as {
         targetInfos?: Array<{ targetId?: string; type?: string }>;
       };
@@ -798,9 +558,6 @@ export class BrowserProxyAuthCoordinator {
       if (stillLive) throw error;
       return;
     }
-    // Once attachment succeeds, Fetch.enable is part of the authentication
-    // readiness handshake. Propagate failure so start fails closed rather than
-    // reporting an authenticated route with no challenge handler installed.
     if (result.sessionId) await this.setupTarget(targetId, result.sessionId);
   }
 
@@ -810,26 +567,11 @@ export class BrowserProxyAuthCoordinator {
     const setup = (async () => {
       this.sessionTargets.set(sessionId, targetId);
       await this.enableFetch(sessionId);
-      // Auto-attach only covers targets related to the session it was set on,
-      // so the browser-level call does NOT reach a page's own dedicated/shared
-      // workers. Without this recursion such a worker never raises
-      // attachedToTarget, never gets Fetch enabled, and its HTTPS requests skip
-      // the DNS/private-address gate entirely — leaving only the hostname-only
-      // PAC. Playwright does the same thing (setAutoAttach per page session and
-      // per worker session, crPage.js), which is what makes nested targets
-      // reachable at all.
-      //
-      // Before runIfWaitingForDebugger: a target paused at start must not be
-      // resumed until its own children will be caught too.
       await this.command('Target.setAutoAttach', {
         autoAttach: true,
         waitForDebuggerOnStart: true,
         flatten: true,
       }, sessionId);
-      // This is harmless for an already-running target and is required for
-      // auto-attached targets paused before their first network request. Do
-      // not resume when Fetch setup fails: the page must never run without
-      // the authenticated-proxy challenge handler installed.
       await this.command('Runtime.runIfWaitingForDebugger', {}, sessionId);
     })();
     this.targetSetups.set(targetId, setup);
@@ -886,22 +628,13 @@ export class BrowserProxyAuthCoordinator {
           }
         } catch {
           this.logger.warn('browser proxy authentication could not prepare a new browser target');
-          // A worker that cannot be gated is closed on its own: it never runs
-          // ungated, and the page that owns it keeps working. Only when that
-          // containment fails (or for pages/frames) is the browser torn down.
           if (isWorkerTargetType(targetInfo?.type) && targetInfo?.targetId) {
             try {
               await this.closeWorkerTarget(targetInfo.targetId);
               return;
             } catch {
-              // fall through to whole-browser fail-closed
             }
           }
-          // Through the shared task, not failClosed() directly. During startup
-          // this is awaited by start(); afterwards it runs as a loose event
-          // task, so a teardown begun here must be visible to dispose() —
-          // otherwise a stop+start can land a replacement browser that this
-          // cleanup then kills.
           await this.beginTeardown();
         }
       }
@@ -923,10 +656,6 @@ export class BrowserProxyAuthCoordinator {
     if (message.method === 'Fetch.requestPaused') {
       const requestId = typeof params.requestId === 'string' ? params.requestId : undefined;
       if (requestId && message.sessionId) {
-        // Lifetime request-level enforcement of the fail-closed launch policy:
-        // HTTPS to an allowlisted hostname continues; everything else fails
-        // before egress, regardless of how the navigation was initiated
-        // (startup tab, manual address bar, timer, meta refresh, popup).
         const request = params.request as { url?: unknown } | undefined;
         const requestUrl = typeof request?.url === 'string' ? request.url : '';
         const allowed = await isBrowserProxyRequestUrlAllowedAsync(requestUrl, this.route, {
@@ -943,7 +672,6 @@ export class BrowserProxyAuthCoordinator {
             );
           }
         } catch {
-          // The request may have been cancelled while the browser restarted.
         }
       }
       return;
@@ -976,24 +704,11 @@ export class BrowserProxyAuthCoordinator {
           message.sessionId,
         );
       } catch {
-        // The request failure is surfaced by the browser navigation itself.
       }
       if (response !== 'ProvideCredentials') this.authAttempts.delete(attemptKey);
     }
   }
 
-  /**
-   * Bound the challenge-attempt map without depending on CDP event ordering.
-   *
-   * There is no documented guarantee that `Fetch.requestPaused` follows the
-   * `Fetch.authRequired` for a given request, nor that it fires exactly once,
-   * so it cannot serve as a completion signal: deleting on it could drop a
-   * live counter and let a repeat challenge re-send credentials. Instead cap
-   * the map and evict oldest-first — Map preserves insertion order, and only
-   * the newest entries can belong to challenges still in flight. The cap is
-   * far above any plausible concurrent-challenge count, so a real retry is
-   * never evicted before its second challenge arrives.
-   */
   private evictOldestAuthAttempts(): void {
     while (this.authAttempts.size > MAX_TRACKED_AUTH_ATTEMPTS) {
       const oldest = this.authAttempts.keys().next();
@@ -1002,47 +717,19 @@ export class BrowserProxyAuthCoordinator {
     }
   }
 
-  /**
-   * Start teardown once, and keep the promise that is actually doing the work.
-   *
-   * A dropped socket fires `error` and then `close`, so this runs twice. The
-   * second `failClosed()` returns immediately — `failed` is set synchronously
-   * before its first await — and assigning that already-resolved promise over
-   * `this.teardown` would make `dispose()` await nothing, reopening the window
-   * where a replacement browser gets killed by the old cleanup. Only the first
-   * call's promise is retained.
-   */
   private beginTeardown(): Promise<void> {
     this.teardown ??= this.failClosed();
-    // Returned so callers that CAN wait (the startup path) do, while
-    // fire-and-forget callers still register the same task for dispose().
     return this.teardown;
   }
 
   private async failClosed(): Promise<void> {
     if (this.failed || this.closing) return;
     this.failed = true;
-    // Block the host route before attempting browser teardown. Browser.close
-    // can itself fail if the CDP channel is already unhealthy; the host must
-    // still refuse ordinary traffic until a later stop is verified.
     this.onFailure();
     await this.command('Browser.close').catch(() => {});
-    // The common failure IS a dead socket — command() rejects outright when the
-    // channel is not OPEN, so the call above is a no-op precisely when teardown
-    // matters most. Blocking the host only stops future host calls; pages and
-    // workers already running keep their network access, and with this guard
-    // gone the DNS/private-address check is gone with it, leaving the
-    // hostname-only PAC. Close over a fresh connection instead.
     await this.closeBrowserWithoutOwnSocket();
   }
 
-  /**
-   * Terminate the browser without relying on this coordinator's socket.
-   *
-   * `closeAdoptedManagedBrowser` dials the CDP endpoint anew and verifies exit,
-   * so it still works when our own channel has dropped. Ownership is checked
-   * against the managed profile there, so this cannot close a stranger.
-   */
   private async closeBrowserWithoutOwnSocket(): Promise<void> {
     const cdpHttpUrl = this.cdpHttpUrl;
     const expectedUserDataDir = this.managedUserDataDir;
@@ -1054,65 +741,20 @@ export class BrowserProxyAuthCoordinator {
       closed = false;
     }
     if (closed) return;
-    // A `false` return is not an edge case here — it is the expected outcome
-    // when CDP itself is the thing that broke. Leaving it there keeps a browser
-    // running whose Fetch gate died with the connection: blocking new host
-    // calls does nothing about pages that are already loaded and still
-    // reaching the network. Every CDP-based remedy has now failed, so fall
-    // through to the OS.
     await this.terminateManagedChromeProcess(expectedUserDataDir);
   }
 
-  /**
-   * Terminate the managed browser without CDP, then verify it is gone.
-   *
-   * Only reachable once both the coordinator's socket and a fresh CDP
-   * connection have failed.
-   *
-   * The lock records a PID; it does not prove that PID is still Chrome. A crash
-   * can leave the lock behind and the OS recycles PIDs, so signalling on the
-   * lock alone can SIGKILL an unrelated process — the one failure here that is
-   * worse than doing nothing. Require positive identity first: the PID must
-   * actually hold the CDP port. No probe, no signal (Windows has neither lock
-   * nor probe), leaving the host's verified-stop requirement as the backstop.
-   */
   private async terminateManagedChromeProcess(managedUserDataDir: string): Promise<void> {
-    // Belt-and-braces against killing a replacement browser. dispose() awaits
-    // this work before it flips `closing`, so the ordinary path cannot race;
-    // this covers a dispose that lands while the await chain is already
-    // unwinding. Every identity check below would PASS for a legitimately
-    // restarted Chrome — same profile, same port — so "is it ours" cannot
-    // distinguish the two and only sequencing can.
     if (this.closing) return;
     const cdpPort = Number(new URL(this.cdpHttpUrl ?? 'http://127.0.0.1:18800').port || 80);
     const pid = readManagedProfileOwnerPid(managedUserDataDir);
     if (pid === null) {
-      // No usable lock. Windows never writes one, but this is also reached on
-      // macOS/Linux when the lock is missing, unreadable, or names a dead PID —
-      // so this path is not Windows-only and cannot assume anything about the
-      // platform.
-      //
-      // Resolve the owner from the loopback CDP port, then VERIFY it. Holding
-      // the port is not identity: Chrome may have exited and any other program
-      // can take a fixed port, and there is a reuse window between the lookup
-      // and the kill. So each candidate must present a command line carrying
-      // both our --user-data-dir and our --remote-debugging-port, re-checked
-      // immediately before signalling.
-      //
-      // killPortOwner refuses protected/self PIDs and uses `taskkill /T`, which
-      // matters because Chrome's renderer children would otherwise be orphaned.
       const gone = await terminateManagedChromePortOwner({
         cdpHttpUrl: this.cdpHttpUrl ?? 'http://127.0.0.1:18800',
         cdpPort,
         userDataDir: managedUserDataDir,
         logger: this.logger,
       });
-      // Issuing the kill is not exit. taskkill can fail on permissions, lose a
-      // race, or return an error, and killPortOwner reports that as false —
-      // which the loop above deliberately does not act on per-PID, since a
-      // partial failure still leaves the port to check. Verify centrally
-      // instead: if the port is still held, nothing was actually torn down and
-      // the caller must keep treating this route as untrusted.
       if (!gone) {
         this.logger.warn(
           'managed browser survived proxy-guard teardown; route stays blocked until a verified stop',
@@ -1120,8 +762,6 @@ export class BrowserProxyAuthCoordinator {
       }
       return;
     }
-    // Port ownership alone is not identity — verify the process is a Chrome
-    // launched for THIS profile and port before signalling it.
     const lockedPidIsOurs = async (): Promise<boolean> => managedProfilePidOwnsCdpPort(pid, cdpPort)
       && await isManagedChromeProcess({ pid, cdpPort, userDataDir: managedUserDataDir });
     if (!(await lockedPidIsOurs())) {
@@ -1131,16 +771,10 @@ export class BrowserProxyAuthCoordinator {
       return;
     }
     for (const signal of ['SIGTERM', 'SIGKILL'] as const) {
-      // Revalidate at the TOP of each iteration, immediately before signalling.
-      // Checking after the kill and before the sleep is not equivalent: the
-      // window that matters is the delay itself, during which SIGTERM can take
-      // effect and the OS can hand the PID to something else. A verdict taken
-      // before that wait is stale by the time SIGKILL is sent.
       if (!(await lockedPidIsOurs())) return;
       try {
         process.kill(pid, signal);
       } catch {
-        // Already gone, or not ours to signal; the next check is the arbiter.
       }
       await new Promise((resolve) => setTimeout(resolve, 250));
     }

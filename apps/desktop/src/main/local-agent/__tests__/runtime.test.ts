@@ -1,9 +1,3 @@
-/**
- * 测试价值：createEventProjection 的文本与工具事件直接决定 HHH 可见记录。
- * 依据：流式快照不得重复回复、宿主工具不得重复执行；既有 renderer 投影不覆盖本机 API。
- * 最小失败输入：delta 后 final、宿主 MCP 同时出现原生 tool_result、终态错误后 done。
- * tier: unit（纯事件、无 Electron）；单文件实测 2ms。与 server 分文件以隔离真实 socket tier。
- */
 import { describe, expect, it, vi } from 'vitest';
 vi.mock('@cindy/maker-core', () => ({ LOCAL_AGENT_CLIENT: Symbol('local-agent-client') }));
 import { createEventProjection } from '../runtime.js';
@@ -57,9 +51,6 @@ describe('whole Cindy catalog projection', () => {
       ),
     ).toHaveLength(1);
   });
-  // #8311 / review 4652420063, unit: existing tests only supplied a coherent catalog.
-  // A Zen MIME declaration plus an explicit false used to publish images=true.
-  // Real discovery -> refresh -> JSON save -> provider -> public local-app projection.
   it.each([undefined, { supports_image_input: false }, { model_info: { supports_vision: false } },
     { capabilities: { vision: false } }])('honors Zen image declarations in the local-app catalog: %j', denial => {
     const id = 'private-zen-model';
@@ -130,8 +121,6 @@ describe('whole Cindy catalog projection', () => {
 });
 
 describe('native event projection', () => {
-  // Actual native done envelopes differ: Codex promptTokens, Pi cacheCreation,
-  // and Claude request deltas alongside a cumulative SDK aggregate.
   it.each([
     { usage: { promptTokens: 2, cachedTokens: 3, cacheCreationTokens: 4, completionTokens: 5 } },
     { usage: { inputTokens: 2, cacheReadTokens: 3, cacheCreationTokens: 4, outputTokens: 5 } },
@@ -215,7 +204,6 @@ describe('native event projection', () => {
       p = createEventProjection(emit);
     p.begin();
     for (const event of [
-      // Codex holds a citation-boundary tail out of deltas and only publishes it in completed.
       { type: 'text', data: { text: 'See ', isFinal: false, agentMessageId: 'a' } },
       { type: 'text', data: { text: 'See docs.', isFinal: true, agentMessageId: 'a' } },
       { type: 'text', data: { text: 'Only final', isFinal: true, agentMessageId: 'b' } },
@@ -248,7 +236,6 @@ describe('native event projection', () => {
       'turn_end',
     ]);
   });
-  // Native Pi/Codex Stop uses cancelled; an error can carry paid usage before a paired done.
   it('preserves cancellation and usage on a failed turn without emitting another terminal', () => {
     const emit = vi.fn(),
       p = createEventProjection(emit);
@@ -271,7 +258,6 @@ describe('native event projection', () => {
     expect(emit.mock.calls.map(([event]) => event.type)).toEqual(['usage', 'turn_end']);
     expect(emit.mock.calls[0][0].data).toEqual({ input: 7, cached: 0, output: 2 });
   });
-  // Claude's failed result: a usage-less terminal error, then the paired done with usage.
   it('reports a failed turn usage before its end, and still ends when no done follows', () => {
     vi.useFakeTimers();
     try {

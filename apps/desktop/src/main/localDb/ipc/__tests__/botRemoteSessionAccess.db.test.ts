@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDrizzleProxy } from '../../client/drizzleProxy';
 import type { DbTransport } from '../../client/DbTransport';
 import { currentDbRpcAdmissionClass, runAsBackgroundDbRpc } from '../../client/rpcAdmission';
-import { DL_HISTORY_QUERY_CHANNEL } from '@cindy/device-link';
+import { DL_HISTORY_QUERY_CHANNEL, TASK_ACTIVITY_SNAPSHOT } from '@cindy/device-link';
+import { companionHomes, companionSnapshot } from '../../../companion-cloud/homes';
 import {
   projectRemoteBotPush,
   projectRemoteSessionResult,
@@ -25,6 +26,7 @@ let peak: number;
 let beforeReply: (() => void) | undefined;
 
 beforeEach(() => {
+  companionHomes.reset();
   state.owner = 1;
   active = peak = 0;
   calls = [];
@@ -47,7 +49,6 @@ beforeEach(() => {
       active++;
       peak = Math.max(peak, active);
       try {
-        // Real SQL through the production async Drizzle proxy, with a delayed RPC reply.
         const rows = sqlite.prepare(sql).raw().all(...params);
         await new Promise<void>((resolve) => setImmediate(resolve));
         beforeReply?.();
@@ -59,9 +60,45 @@ beforeEach(() => {
   state.db = createDrizzleProxy(transport);
   setRemoteBotSessionLookup(readRemoteBotSessionAccess, readRemoteBotSessionAccessBatch);
 });
-afterEach(() => { setRemoteBotSessionLookup(null); sqlite.close(); });
+afterEach(() => { setRemoteBotSessionLookup(null); companionHomes.reset(); sqlite.close(); });
 
 describe('remote visibility batch SQL', () => {
+  it('withdraws migrated source mirrors without hiding precise history or ordinary tasks, and restores on return', async () => {
+    const rows = [{ id: 'visible', source: 'bot', status: 'active' }, { id: 'ordinary', source: 'desktop' }];
+    const updateHome = (homeDeviceId: string) => companionHomes.update(companionSnapshot({
+      enabled: true, selfDeviceId: 'source', humanActorId: 'fixture-human',
+      actors: [{ id: 'actor', kind: 'bot', externalId: 'visible', name: 'Fixture', homeDeviceId }],
+    }));
+    updateHome('source');
+    expect(await projectRemoteSessionResult('local-db:sessions:list', rows)).toEqual(rows);
+    updateHome('target');
+    expect(await projectRemoteSessionResult('local-db:sessions:list', rows)).toEqual([rows[1]]);
+    expect(await projectRemoteSessionResult('maker:list-active', rows.map(row => ({ sessionId: row.id }))))
+      .toEqual([{ sessionId: 'ordinary' }]);
+    expect(await projectRemoteBotPush({ session: rows[0] }, 'local-db:sessions:created')).toBeNull();
+    expect(await projectRemoteBotPush({ sessionId: 'visible', patch: { status: 'active' } }, 'local-db:sessions:patched')).toBeNull();
+    expect(await projectRemoteBotPush({ selected: { sessionId: 'visible' } }, TASK_ACTIVITY_SNAPSHOT)).toEqual({ unavailable: true });
+    expect(await Promise.all([
+      projectRemoteBotPush({ sessionId: 'visible' }, 'local-db:sessions:activity'),
+      projectRemoteBotPush({ sessionId: 'visible' }, 'local-db:messages:created'),
+    ])).toEqual([null, { sessionId: 'visible' }]);
+    expect(await projectRemoteBotPush({ sessionId: 'ordinary' }, 'local-db:sessions:created')).toEqual({ sessionId: 'ordinary' });
+    expect(await projectRemoteBotPush({ sessionId: 'background' }, 'local-db:sessions:patched')).toEqual({ sessionId: 'background' });
+    expect(await projectRemoteSessionResult('local-db:sessions:get', rows[0])).toEqual(rows[0]);
+    expect(await projectRemoteSessionResult(DL_HISTORY_QUERY_CHANNEL, { ok: true, sessions: rows })).toMatchObject({ sessions: rows });
+    expect(sqlite.prepare("SELECT status FROM sessions WHERE id='visible'").get()).toEqual({ status: 'active' });
+    updateHome('source');
+    expect(await projectRemoteSessionResult('local-db:sessions:list', rows)).toEqual(rows);
+    expect(await projectRemoteBotPush({ session: rows[0] }, 'local-db:sessions:created')).toEqual({ session: rows[0] });
+  });
+
+  it('suppresses persisted demotions on a cold disabled home registry', async () => {
+    companionHomes.setPersistedShadows(['visible']);
+    expect(await projectRemoteSessionResult('local-db:sessions:list', [{ id: 'visible' }, { id: 'ordinary' }]))
+      .toEqual([{ id: 'ordinary' }]);
+    expect(await projectRemoteSessionResult('local-db:sessions:get', { id: 'visible' })).toEqual({ id: 'visible' });
+  });
+
   it('preserves ordinary, visible, hidden, archived, orphan and missing access semantics', async () => {
     const ids = ['ordinary', 'visible', 'hidden', 'archived', 'orphan', 'missing'];
     expect(Object.fromEntries(await readRemoteBotSessionAccessBatch(ids))).toEqual({
@@ -96,7 +133,6 @@ describe('remote visibility batch SQL', () => {
     expect(await projectRemoteSessionResult('local-db:sessions:get-many', rows)).toEqual(rows);
   });
 
-  // Integration: a queued sidebar-status reply loses access if the task is no longer observable.
   it('rechecks the same task scope on every status delivery in one database read', async () => {
     const ids = ['archived-task', 'removed', 'hidden-task', 'linked', 'worker', 'assigned-worker', 'review', 'side-chat'];
     const insert = sqlite.prepare("INSERT INTO sessions(id, source) VALUES (?, 'desktop')");
@@ -143,8 +179,6 @@ describe('remote visibility batch SQL', () => {
     const fromOrdinary = { id: 'from-ordinary', createdBySession: { kind: 'session', sessionId: 'ordinary', title: 'Ordinary task' } };
     const fromRemote = { id: 'from-remote', createdBySession: { kind: 'session', sessionId: 'other-device::hidden', title: 'Remote task', deviceId: 'other-device' } };
 
-    // Real readRemoteBotSessionAccessBatch returns 'background' for hidden/archived companions and plugin background tasks:
-    // list channels must omit createdBySession so hidden companion metadata never leaks into remote sidebars.
     expect(await projectRemoteSessionResult('local-db:sessions:list', [
       fromHiddenBot,
       fromArchivedBot,
@@ -171,7 +205,6 @@ describe('remote visibility batch SQL', () => {
       { sessionId: 'from-visible-bot', createdBySession: fromVisibleBot.createdBySession },
     ]);
 
-    // Live pushes for newly created/patched ordinary tasks must also strip hidden/background origins without dropping the visible task.
     expect(await projectRemoteBotPush({ session: fromHiddenBot }, 'local-db:sessions:created')).toEqual({
       session: { id: 'from-hidden-bot' },
     });
@@ -183,7 +216,6 @@ describe('remote visibility batch SQL', () => {
       session: fromVisibleBot,
     });
 
-    // Exact-ID reads and history queries keep 'background' companion lineage readable by ID.
     expect(await projectRemoteSessionResult('local-db:sessions:get', fromHiddenBot)).toEqual(fromHiddenBot);
     expect(await projectRemoteSessionResult('local-db:sessions:get-many', [fromHiddenBot, fromVisibleBot])).toEqual([
       fromHiddenBot,

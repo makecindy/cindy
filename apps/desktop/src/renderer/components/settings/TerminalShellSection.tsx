@@ -1,21 +1,4 @@
 import { personalizationDetailsSettings } from './PersonalizationDetails.settings-search';
-/**
- * TerminalShellSection — Settings → 个性化 下的 RSB 默认终端 shell 选择。
- *
- * UI:
- *   ┌─ 默认终端 shell ──────────────────────────┐
- *   │ 新建终端 tab 时使用此 shell                │
- *   │ ┌─────────────────────────────────────┐  │
- *   │ │ 自动选择 (zsh)                  ▼   │  │
- *   │ └─────────────────────────────────────┘  │
- *   └─────────────────────────────────────────┘
- *
- * - mount 时并行读取偏好和 shell 列表,两者齐备后再渲染完整控件。
- * - `'auto'` 永远是第一项;后面是当前机器实际装了的 shell（zsh / bash / pwsh / cmd / ...)，
- *   未装的不展示。
- * - 用户选 `'auto'` 之外 = 已 customize（rule 20），右侧出现「恢复默认」按钮 → 一键回 auto。
- * - 改变默认只影响**新建**的 terminal tab,已有 tab 不动（要切就 Settings 改 + 新建 tab）。
- */
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Select } from '@/components/ui/select';
@@ -33,12 +16,6 @@ export function TerminalShellSection() {
   const [shells, setShells] = useState<AvailableShell[] | null>(null);
   const [resetting, setResetting] = useState(false);
 
-  // 原生 <select> 的弹层打开后再异步追加 <option>,Windows 上不会可靠地
-  // 重算内容/高度。Electron 也记录过同类原生弹层渲染问题:
-  // https://github.com/electron/electron/issues/29665
-  // https://github.com/electron/electron/issues/33110
-  // 因此这里并行预取全部数据,齐备后才一次性渲染 Radix Select;不要把加载
-  // 重新挪回 pointer/focus 事件里。
   useEffect(() => {
     let cancelled = false;
     const prefRequest = window.electronAPI.terminal
@@ -67,7 +44,7 @@ export function TerminalShellSection() {
   const onChange = useCallback(
     (value: ShellId) => {
       const prev = pref;
-      setPref(value); // 乐观更新
+      setPref(value);
       void window.electronAPI.terminal.setDefaultShellPref(value).catch((err) => {
         setPref(prev);
         toast.error(err instanceof Error ? err.message : String(err));
@@ -92,7 +69,7 @@ export function TerminalShellSection() {
     }
   }, [resetting, pref, t]);
 
-  if (pref === null || shells === null) return null; // 数据齐备后再一次性显示,避免跳变
+  if (pref === null || shells === null) return null;
 
   const autoLabel = autoTargetLabel
     ? t('settings.terminalShell.autoWithTarget', { target: autoTargetLabel })
@@ -114,7 +91,6 @@ export function TerminalShellSection() {
   );
 }
 
-/** Shared native view. Local and cloud controllers provide the same state/actions. */
 export function TerminalShellSectionView({
   pref,
   shells,
@@ -134,7 +110,6 @@ export function TerminalShellSectionView({
   onReset: () => Promise<void>;
   autoLabel: string;
   unavailablePref: ShellId | null;
-  /** Cloud settings: a group that could not be read says so here, in place of the heading's action. */
   headingStatus?: React.ReactNode;
 }) {
   const { t } = useTranslation();
@@ -142,7 +117,6 @@ export function TerminalShellSectionView({
   return (
     <SettingsSection title={t('settings.terminalShell.title')} description={t('settings.terminalShell.description')} action={headingStatus}>
       <SettingsCard>
-        {/* 下拉框占满整行放在名称/说明下方, 名称与下拉框同属一项 */}
         <SettingsField
           title={t(personalizationDetailsSettings.terminalShellCardLabel.titleKey)}
           hint={t(personalizationDetailsSettings.terminalShellCardLabel.descriptionKey)}
@@ -165,7 +139,6 @@ export function TerminalShellSectionView({
             options={[
               { value: 'auto', label: autoLabel },
               ...shells.map((shell) => ({ value: shell.id, label: shell.displayName })),
-              // 用户上次选的 shell 当前不可用(卸了)时,仍要显示让用户可以切回 auto
               ...(unavailablePref
                 ? [{ value: unavailablePref, label: t('settings.terminalShell.unavailable', { shell: unavailablePref }) }]
                 : []),

@@ -40,8 +40,6 @@ beforeEach(() => {
 afterEach(() => fs.rmSync(h.dir, { recursive: true, force: true }));
 
 describe('profile-wide wallpaper preference', () => {
-  // #15799: plugin media updates and app-settings reset share the persisted appearance owner.
-  // Exercise the real profile stores with a selected playlist item. Tier: unit.
   it('returns explicit wallpaper selection and reset to single mode while retaining adjustments', async () => {
     const active = { entries: [{ key: 'dune-dawn', name: '' }], current: 'dune-dawn', trigger: 'interval' as const };
     await wallpaperPlaylist.writePatchAtomic(active);
@@ -56,8 +54,6 @@ describe('profile-wide wallpaper preference', () => {
     expect((await resetAppearanceSettings()).wallpaperId).toBe('none');
     expect(wallpaperPlaylist.readStrict().current).toBeNull();
   });
-  // Unit persistence regression: upgrade reads must leave the old file untouched;
-  // a desktop opt-in survives reread without rewriting artwork or other settings.
   it('persists desktop visibility separately and removes only its override on reset', async () => {
     const file = path.join(h.dir, 'appearance-settings.json');
     const original = JSON.stringify({ wallpaperVisibility: 0.8, wallpaperBlur: 12, uiSize: 18 });

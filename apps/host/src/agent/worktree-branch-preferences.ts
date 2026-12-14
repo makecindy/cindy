@@ -49,12 +49,11 @@ export async function getNewMakerWorktreeBranchPreference(
   return (await store.read()).preferences[canonicalize(baseRepo)] ?? null;
 }
 
-export function applyNewMakerWorktreeBranchPreference(input: {
-  baseRepo: string;
-  sourceBranch: string;
-}): Promise<NewMakerWorktreeBranchPreferenceSnapshot> {
+export function applyNewMakerWorktreeBranchPreference(
+  input: { baseRepo: string; sourceBranch: string },
+  assertCurrent: () => void,
+): Promise<NewMakerWorktreeBranchPreferenceSnapshot> {
   const baseRepo = canonicalize(input.baseRepo);
-  // Read and revision bump inside one ordered update, so concurrent writes never reuse a revision.
   return store.update(current => {
     const snapshot: NewMakerWorktreeBranchPreferenceSnapshot = {
       baseRepo,
@@ -62,5 +61,5 @@ export function applyNewMakerWorktreeBranchPreference(input: {
       revision: (current.preferences[baseRepo]?.revision ?? 0) + 1,
     };
     return { next: { preferences: { ...current.preferences, [baseRepo]: snapshot } }, result: snapshot };
-  });
+  }, assertCurrent);
 }

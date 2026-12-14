@@ -28,11 +28,6 @@ interface PasteCandidate {
 
 const TRAILING_PUNCTUATION = /[.,;:!?]+$/;
 
-/**
- * Convert one user-initiated plain-text paste into semantic composer nodes.
- * Long text wins over deep-link recognition so logs containing links stay one
- * compact pasted-text atom, matching the desktop composer.
- */
 export function composerNodesForPlainTextPaste(text: string): ComposerNode[] {
   if (!text) return [];
   if (isLongComposerPaste(text)) return [pastedTextComposerNode(text)];
@@ -58,7 +53,6 @@ export function composerNodesForPlainTextPaste(text: string): ComposerNode[] {
   return normalizeComposerDocument({ version: 1, nodes }).nodes;
 }
 
-/** Apply the native clipboard fallback limit before constructing Composer nodes. */
 export function composerNodesForBoundedPlainTextPaste(text: string): ComposerNode[] | null {
   if (text.length > MAX_PASTED_TEXT_CHARS) return null;
   return composerNodesForPlainTextPaste(text);

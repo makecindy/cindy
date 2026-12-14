@@ -1,6 +1,5 @@
 import { defineSettings, type SettingsSearchModule } from './settingsSearchTypes';
 
-/** Search entries owned by TipsSection. */
 export const tipsSettings = defineSettings({
   promptRecommendationLabel: {
     id: 'settings.promptRecommendation.label',

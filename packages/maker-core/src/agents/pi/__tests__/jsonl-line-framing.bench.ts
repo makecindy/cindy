@@ -1,14 +1,3 @@
-/**
- * Framing cost of the newline-delimited readers that sit between agent stdout
- * and the main process: Pi's `attachJsonlReader` and ACP's `AcpLineDecoder`.
- *
- * Child stdout arrives in pipe-sized chunks (64 KiB on macOS/Linux). A single
- * Pi `get_entries` frame with images can approach the 16 Mi-char limit and ACP
- * tool outputs reach several MB, so the readers must stay linear in the line
- * length rather than rescanning the whole pending line per chunk.
- *
- * Run: pnpm --dir packages/maker-core exec vitest bench --run src/agents/pi/__tests__/jsonl-line-framing.bench.ts
- */
 import { EventEmitter } from 'node:events';
 
 import { bench, describe } from 'vitest';
@@ -25,7 +14,6 @@ function chunked(payload: Buffer, size: number): Buffer[] {
 }
 
 function frame(chars: number): Buffer {
-  // JSON-ish body made of base64 characters, the shape of image-bearing entries.
   return Buffer.from(`{"type":"response","data":"${'QUJD'.repeat(Math.ceil(chars / 4)).slice(0, chars)}"}\n`, 'utf8');
 }
 

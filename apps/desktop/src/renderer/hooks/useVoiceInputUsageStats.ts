@@ -124,7 +124,6 @@ function writeVoiceInputUsageStats(next: VoiceInputUsageStats): void {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
   } catch {
-    // Keep in-memory updates working even if localStorage is unavailable.
   }
   window.dispatchEvent(new Event(CHANGE_EVENT));
 }

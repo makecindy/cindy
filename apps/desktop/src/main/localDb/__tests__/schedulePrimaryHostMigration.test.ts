@@ -1,4 +1,3 @@
-// Replay the shipped SQL and companion against historical layouts using in-memory SQLite.
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { DatabaseSync } from 'node:sqlite';

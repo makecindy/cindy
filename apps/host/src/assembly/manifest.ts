@@ -1,38 +1,30 @@
-/**
- * Registry families assembled from their own module (assembly/<family>.ts), one line each, sorted
- * by family name. ipc-bindings/index.ts merges them with the families still wired inline in
- * main.ts; every family of HOST_IPC_FAMILIES is in exactly one of the two (ipc-route.test.mjs).
- *
- * Reply scopes are registered, never chained in main.ts: a manifest family claims its channels on
- * its own entry, and a family still wired inline adds its claim to HOST_INLINE_REPLY_SCOPES.
- */
-
 import { HOST_IPC_FAMILIES } from '@cindy/maker-shared/host-ipc-registry';
-import type { HostIpcBinding, HostIpcResultFields } from '../ipc-bindings/index.js';
 import { BUILTIN_API_KEY_REPLY_SCOPE } from '../ipc-bindings/builtin-api-key.js';
-import { gitGithubFamily } from './git-github.js';
-import type { HostAssemblyContext, HostFamilyAssembly, HostReplyScopeClaim } from './context.js';
-import { imBindingsAssembly } from './im-bindings.js';
+import type { HostIpcBinding, HostIpcResultFields } from '../ipc-bindings/index.js';
+import { MAKER_SCHEDULE_READ_REPLY_SCOPE } from '../ipc-bindings/maker-schedule.js';
+import { SKILLHUB_WRITE_REPLY_SCOPE } from '../ipc-bindings/skillhub-reply-scope.js';
+import type { HostAssemblyContext, HostAssemblyEvent, HostFamilyAssembly, HostReplyScopeClaim } from './context.js';
+import * as domains from './domains/index.js';
 
-export const HOST_FAMILY_ASSEMBLY: readonly HostFamilyAssembly[] = [gitGithubFamily, imBindingsAssembly];
+const families = Object.values(domains).flat().sort((a, b) => a.family < b.family ? -1 : a.family > b.family ? 1 : 0);
 
-/** Reply scopes of families still wired inline in main.ts, one line each. */
-export const HOST_INLINE_REPLY_SCOPES: readonly HostReplyScopeClaim[] = [BUILTIN_API_KEY_REPLY_SCOPE];
+export type ManifestFamily = (typeof families)[number];
+export const HOST_FAMILY_ASSEMBLY: readonly HostFamilyAssembly[] = families;
 
-/**
- * The route's captureReplyScope: the scope registered for the channel, captured with `ctx`, or
- * undefined for a channel no family claims. A channel claimed twice or outside the claiming family,
- * and a scope or channels declared without the other (or an empty channel list), are startup errors.
- */
+export const HOST_INLINE_REPLY_SCOPES: readonly HostReplyScopeClaim[] = [
+  BUILTIN_API_KEY_REPLY_SCOPE,
+  MAKER_SCHEDULE_READ_REPLY_SCOPE,
+  SKILLHUB_WRITE_REPLY_SCOPE,
+];
+
 export function createHostReplyScopes(
   ctx: HostAssemblyContext,
   manifest: readonly HostFamilyAssembly[] = HOST_FAMILY_ASSEMBLY,
   inline: readonly HostReplyScopeClaim[] = HOST_INLINE_REPLY_SCOPES,
+  families: typeof HOST_IPC_FAMILIES = HOST_IPC_FAMILIES,
 ): (channel: string) => (() => boolean) | undefined {
   const byChannel = new Map<string, HostReplyScopeClaim>();
   for (const { family, replyChannels, replyScope } of [...manifest, ...inline]) {
-    // Checked at startup as well as by the types: a manifest built loosely (`as`, plain JS) cannot
-    // keep a scope whose channels are missing, which would silently drop the final reply check.
     if (replyChannels === undefined && replyScope === undefined) continue;
     if (!replyScope || !Array.isArray(replyChannels) || replyChannels.length === 0) {
       throw new Error(`Host IPC family ${family} must declare a reply scope together with its reply channels`);
@@ -40,7 +32,7 @@ export function createHostReplyScopes(
     for (const channel of replyChannels) {
       const holder = byChannel.get(channel);
       if (holder) throw new Error(`Host IPC channel ${channel} has two reply scopes (${holder.family}, ${family})`);
-      if (!HOST_IPC_FAMILIES[family]?.some(entry => entry.channel === channel)) {
+      if (!families[family]?.some(entry => entry.channel === channel)) {
         throw new Error(`Host IPC family ${family} claims the reply scope of ${channel}, which is not its channel`);
       }
       byChannel.set(channel, { family, replyChannels, replyScope });
@@ -49,7 +41,29 @@ export function createHostReplyScopes(
   return channel => byChannel.get(channel)?.replyScope(ctx, channel);
 }
 
-/** Adds each manifest family's bindings to `into`; a family already there is a startup error. */
+export function createHostNativeOwnerEvents(
+  manifest: readonly HostFamilyAssembly[] = HOST_FAMILY_ASSEMBLY,
+): (event: HostAssemblyEvent) => boolean {
+  const byChannel = new Map<string, { family: string; stampedOnly: boolean }>();
+  for (const { family, nativeOwnerPushChannels } of manifest) {
+    if (nativeOwnerPushChannels === undefined) continue;
+    if (!Array.isArray(nativeOwnerPushChannels) || nativeOwnerPushChannels.length === 0) {
+      throw new Error(`Host IPC family ${family} declares no native owner push channel`);
+    }
+    for (const claim of nativeOwnerPushChannels) {
+      const channel = typeof claim === 'string' ? claim : claim.channel;
+      const holder = byChannel.get(channel);
+      if (holder) throw new Error(`Host push channel ${channel} is declared native-owner twice (${holder.family}, ${family})`);
+      byChannel.set(channel, { family, stampedOnly: typeof claim !== 'string' });
+    }
+  }
+  return event => {
+    if (event.type !== 'plugin_push' || typeof event.channel !== 'string') return false;
+    const claim = byChannel.get(event.channel);
+    return claim !== undefined && (!claim.stampedOnly || event.ownerStamp !== undefined);
+  };
+}
+
 export function assembleHostFamilies(
   manifest: readonly HostFamilyAssembly[],
   ctx: HostAssemblyContext,

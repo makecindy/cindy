@@ -16,7 +16,6 @@ import {
   typeScale,
 } from "@/theme/tokens";
 
-/** 分享选择模式底部：关闭、标题 + 已选数量（对齐桌面 title/subtitle）、分享主按钮。 */
 export function ShareSelectionBar({
   busy,
   count,

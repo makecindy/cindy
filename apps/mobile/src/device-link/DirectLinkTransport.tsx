@@ -14,8 +14,6 @@ window.directLinkCommand=command=>host.command(command);
 window.ReactNativeWebView.postMessage(JSON.stringify({type:'ready'}));
 </script>`;
 
-/** Data-only WebView, separate from previews and media transfers. Closing this
- * process immediately releases its paths; DeviceLink replays pending frames via relay. */
 export function DirectLinkTransport({ bridge, enabled, owner }: {
   bridge: ReturnType<typeof createDirectRuntimeBridge>;
   enabled: boolean;
@@ -34,8 +32,6 @@ export function DirectLinkTransport({ bridge, enabled, owner }: {
   activeRef.current = active;
   const release = () => { detach.current?.(); detach.current = undefined; };
   useEffect(() => {
-    // The WebView can suspend before a JS grace timer runs. Detach synchronously
-    // so pending business frames use the relay. Inactive keeps the direct path.
     const unsubscribe = observeTransportAppState((available) => {
       if (!available) { activeRef.current = false; release(); setLifecycle(n => n + 1); }
       setForeground(available);
@@ -75,7 +71,7 @@ export function DirectLinkTransport({ bridge, enabled, owner }: {
               view.current.injectJavaScript(`window.directLinkCommand(${JSON.stringify(command)});true;`);
             });
           } else bridge.receive(message);
-        } catch { /* Malformed local bridge messages never reach DeviceLink. */ }
+        } catch { }
       }} />
   </View>;
 }

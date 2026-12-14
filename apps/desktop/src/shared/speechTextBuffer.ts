@@ -1,9 +1,5 @@
 export { streamingSpeechText } from '@cindy/maker-shared/speech-text';
 
-/** Choose a stable sentence prefix. Latin periods need following whitespace so
- * decimals/URLs split across deltas do not become premature sentence endings.
- * A long unpunctuated sentence can use a word/clause boundary, never half a word.
- */
 export function completeSpeechPrefix(text: string): string {
   let end = 0;
   const punctuation = /[。！？!?]+[”’"'）)】]*|\.+[”’"'）)】]*(?=\s)/g;
@@ -27,7 +23,6 @@ export function completeSpeechPrefix(text: string): string {
   return end > 0 ? text.slice(0, end) : '';
 }
 
-/** Sequential requests preserve the entire final reply without exceeding the speech endpoint limit. */
 export function speechChunks(text: string, limit = 3_500): string[] {
   const chunks: string[] = [];
   while (text.length > limit) {

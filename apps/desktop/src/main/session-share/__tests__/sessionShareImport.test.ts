@@ -1,8 +1,3 @@
-/**
- * 导入编排集成测试:在测试内构造真实 .xdtshare 包(明文/加密),mock DB 与
- * codex/媒体依赖,走 inspect → unlock → commit 全流程,验证转录落位、URL 重写、
- * 冲突拒绝与失败回滚。
- */
 import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { promises as fsp } from 'node:fs';
@@ -25,7 +20,6 @@ const piSessionsRoot = path.join(tmpRoot, 'pi-agent-home', 'sessions', 'shared')
 
 const dbMock = vi.hoisted(() => ({
   conflictRow: null as { id: string; status?: string } | null,
-  /** 只对指定 resume id 命中冲突(协同包按 Worker 定向测冲突)。 */
   conflictForResumeId: null as string | null,
   conflictGraphRows: [] as Array<{ id: string; status: 'active' | 'archived' }>,
   queryCalls: [] as Array<{ sql: string; params: unknown[] }>,
@@ -53,7 +47,6 @@ const cindyMediaMock = vi.hoisted(() => ({
   removeSessionRefsCalls: [] as string[],
   removeSessionRefsIfDeletedCalls: [] as string[],
   removeSessionRefsErrorFor: null as string | null,
-  /** 置为 Error 让 ingest 全部失败(测回落老目录路径)。 */
   ingestError: null as Error | null,
 }));
 const legacyImageMock = vi.hoisted(() => ({
@@ -61,7 +54,6 @@ const legacyImageMock = vi.hoisted(() => ({
 }));
 const closeSharedTaskForTask = vi.hoisted(() => vi.fn());
 vi.mock('../../device-link/sharedTaskRuntime.js', () => ({ closeSharedTaskForTask }));
-// 没有草稿偏好时按新建任务口径解析默认模型;本 harness 不搭供应商目录,按 agent 固定返回。
 const resolveNewTaskDefaultModelRoute = vi.hoisted(() =>
   vi.fn(async (agent: string) =>
     agent === 'codex'
@@ -154,15 +146,10 @@ vi.mock('../../modelCacheStore.js', () => ({
 vi.mock('../../logger.js', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn(), debug: vi.fn(), error: vi.fn() }),
 }));
-// cindy-media:blobStore 用真实实现(纯函数 + electron 已 mock);ingest/ledger
-// 记账依赖 DbClient,这里 mock 成调用记录器,测导入编排语义(指纹前置核对、
-// mismatch 跳过、journal 回滚)而非账本本体(账本有自己的单测)。
 vi.mock('../../cindy-media/ingest.js', () => ({
   ingestMedia: async (params: { buffer: Buffer; mimeType: string; refs: Array<Record<string, unknown>> }) => {
     if (cindyMediaMock.ingestError) throw cindyMediaMock.ingestError;
     cindyMediaMock.ingestCalls.push(params);
-    // 用真实 sha256 当指纹:导入路径会经 resolveHashRef 反推仓内路径,
-    // 假指纹会被形状校验拒掉、静默落回老路径,测不到新分支。
     const { createHash: ch } = await import('node:crypto');
     const hash = ch('sha256').update(params.buffer).digest('hex');
     const ext = params.mimeType === 'audio/mpeg' ? '.mp3' : '.png';
@@ -252,7 +239,6 @@ const SID = 'aaaaaaaa-1111-2222-3333-444444444444';
 const PI_SID = 'pi-0123456789abcdef0123456789abcdef.jsonl';
 const IMAGE_URL = `xdt-image://${OLD_SESSION_ID}/img-1.png`;
 
-/** 老包媒体入总仓后消息里的新地址 = 字节指纹(与 ingest mock 同算法)。 */
 function blobUrlOf(bytes: Buffer, ext = '.png'): string {
   return `cindy-media://blobs/${createHash('sha256').update(bytes).digest('hex')}${ext}`;
 }
@@ -262,22 +248,15 @@ const FILE_URL = `xdt-file://local/?path=${encodeURIComponent('/old/machine/doc.
 
 interface BundleOverrides {
   manifest?: Record<string, unknown>;
-  /** 覆盖 session.json snapshot 字段(导出方会话配置不进导入行的语义测试)。 */
   session?: Record<string, unknown>;
   omitTranscript?: boolean;
   agentKind?: 'cc' | 'codex' | 'pi' | 'acp';
   providerId?: string | null;
-  /** 伪造 media-map 里 image entry 的 filename 字段(路径穿越攻击面测试)。 */
   imageFilenameOverride?: string;
-  /** 额外加一条不同 old host 的图片 URL(fork 祖先链多 host 测试)。 */
   extraImage?: string;
-  /** 加一条 cindy-media blob 条目(媒体总仓);urlHash 可指定 URL 里声称的指纹(不给则用字节真实指纹)。 */
   blob?: { bytes: Buffer; urlHash?: string };
-  /** 加一条媒体类 loose 条目(xdt-audio mp3,测试入仓重写)。 */
   looseAudio?: { bytes: Buffer };
-  /** v1 旧包没有逐消息 agentKind。 */
   omitMessageAgentKind?: boolean;
-  /** 协同包:附带一个 Worker(cc / codex / acp),manifest 升到 v2(内置)或 v3(含 acp)。 */
   orcaWorker?: {
     agentKind: 'cc' | 'codex' | 'acp';
     providerId?: string | null;
@@ -595,13 +574,10 @@ describe('sessionShareImport', () => {
     });
     expect(result.fidelity).toBe('full');
 
-    // 转录落在新 workdir 的转码目录
     const key = newWorkdir.replace(/[^a-zA-Z0-9]/g, '-');
     const jsonl = path.join(projectsRoot, key, `${SID}.jsonl`);
     expect(fs.existsSync(jsonl)).toBe(true);
 
-    // DB tx:content 里老 xdt-image 图重写为总仓 blob 地址、loose 非
-    // 媒体 url 换 shared-media 新落盘路径
     expect(dbMock.txCalls).toHaveLength(1);
     const txArgs = dbMock.txCalls[0].args as {
       session: { id: string; source: string; sdkSessionId: string; workingDir: string };
@@ -619,7 +595,6 @@ describe('sessionShareImport', () => {
     expect(content0).not.toContain('%2Fold%2Fmachine%2Fdoc.pdf');
     expect(content0).toContain('2-doc.pdf');
 
-    // 图片入总仓(挂 import 引用),不再写 cc-agent/images;pdf 非媒体维持老路径
     const imgIngest = cindyMediaMock.ingestCalls.find((c) => Buffer.from(c.buffer).equals(IMG1_BYTES));
     expect(imgIngest?.refs).toEqual([{ refKind: 'import', refId: result.sessionId, originKind: 'user' }]);
     expect(fs.existsSync(path.join(tmpRoot, 'cc-agent', 'images', result.sessionId, 'img-1.png'))).toBe(false);
@@ -682,7 +657,6 @@ describe('sessionShareImport', () => {
     const restored = agentKind === 'cc'
       ? await fsp.readFile(path.join(projectsRoot, sanitizeClaudeProjectKey(newWorkdir), `${nativeId}.jsonl`), 'utf8')
       : await (async () => {
-          // A migration streams the rollout through writeRollout instead of a buffer.
           const call = codexMock.importCalls[0] as {
             rolloutBuffer: Buffer | null;
             writeRollout: (target: string) => Promise<void>;
@@ -702,7 +676,6 @@ describe('sessionShareImport', () => {
         : agentKind === 'codex'
           ? `transcripts/codex/rollout-x-${SID}.jsonl`
           : `transcripts/pi/${PI_SID}`;
-    /** The package without its transcript entry, plus the transcript as a separate file. */
     const external = async (agentKind: 'cc' | 'codex' | 'pi', content: string) => {
       const zip = await JSZip.loadAsync(await buildBundle({ agentKind }));
       zip.remove(transcriptPathOf(agentKind));
@@ -813,14 +786,12 @@ describe('sessionShareImport', () => {
     expect(call?.mimeType).toBe('audio/mpeg');
     expect(call?.refs).toEqual([{ refKind: 'import', refId: result.sessionId, originKind: 'user' }]);
 
-    // ?path= 重写为仓内绝对路径(blobStore 真实实现按 tmpRoot userData 反推)
     const hash = createHash('sha256').update(mp3).digest('hex');
     const expectedAbs = path.join(tmpRoot, 'cindy-media', 'blobs', hash.slice(0, 2), `${hash}.mp3`);
     const txArgs = dbMock.txCalls[0].args as { messages: Array<{ content: string }> };
     const content0 = txArgs.messages[0].content;
     expect(content0).toContain(buildLooseUrl('xdt-audio', expectedAbs));
     expect(content0).not.toContain('%2Fold%2Fmachine%2Fvoice.mp3');
-    // shared-media 老目录不再收媒体散件
     expect(fs.existsSync(path.join(sharedMediaRoot, result.sessionId, '5-voice.mp3'))).toBe(false);
   });
 
@@ -873,12 +844,10 @@ describe('sessionShareImport', () => {
       projectsRootOverride: projectsRoot,
       sharedMediaRootOverride: sharedMediaRoot,
     });
-    // bundle 里的 xdt-image 老图也会 ingest,按字节找 blob 条目那次调用
     const call = cindyMediaMock.ingestCalls.find((c) => Buffer.from(c.buffer).equals(bytes));
     expect(call).toBeDefined();
     expect(call!.mimeType).toBe('image/png');
     expect(call!.refs).toEqual([{ refKind: 'import', refId: result.sessionId, originKind: 'user' }]);
-    // 内容寻址地址跨机器稳定:content 里 blob URL 原样保留,不进 urlMap 重写
     const txArgs = dbMock.txCalls[0].args as { messages: Array<{ content: string }> };
     expect(txArgs.messages[0].content).toContain(`cindy-media://blobs/${hash}.png`);
     expect(cindyMediaMock.removeSessionRefsCalls).toHaveLength(0);
@@ -897,7 +866,6 @@ describe('sessionShareImport', () => {
       sharedMediaRootOverride: sharedMediaRoot,
     });
     expect(result.sessionId).toBeTruthy();
-    // 指纹不符的 evil 字节绝不入库(img-1 老图的 ingest 是正常行为)
     expect(
       cindyMediaMock.ingestCalls.some((c) => Buffer.from(c.buffer).equals(Buffer.from('evil-bytes'))),
     ).toBe(false);
@@ -1091,7 +1059,6 @@ describe('sessionShareImport', () => {
         overwrite: true,
       }),
     ).rejects.toMatchObject({ code: 'SHARE_IMPORT_FAILED' });
-    // tx mock 在失败时不记录调用；编排层没有提前 patch/清理旧 session。
     expect(dbMock.txCalls).toHaveLength(0);
     expect(closeSharedTaskForTask).not.toHaveBeenCalled();
   });
@@ -1129,7 +1096,6 @@ describe('sessionShareImport', () => {
       projectsRootOverride: projectsRoot,
       sharedMediaRootOverride: sharedMediaRoot,
     });
-    // 复用不降档,盘上副本未被包内容覆盖
     expect(result.fidelity).toBe('full');
     expect(await fsp.readFile(jsonl, 'utf-8')).toBe('old\n');
     expect(dbMock.txCalls).toHaveLength(1);
@@ -1153,7 +1119,6 @@ describe('sessionShareImport', () => {
         sharedMediaRootOverride: sharedMediaRoot,
       }),
     ).rejects.toMatchObject({ code: 'SHARE_IMPORT_FAILED' });
-    // journal 只登记真实写入的文件:复用的既有转录必须原样留存
     expect(await fsp.readFile(jsonl, 'utf-8')).toBe('old\n');
   });
 
@@ -1187,7 +1152,6 @@ describe('sessionShareImport', () => {
         sharedMediaRootOverride: sharedMediaRoot,
       }),
     ).rejects.toMatchObject({ code: 'SHARE_IMPORT_FAILED' });
-    // codex 写入被逆序回滚
     expect(codexMock.removeCalls).toHaveLength(1);
   });
 
@@ -1248,7 +1212,6 @@ describe('sessionShareImport', () => {
     await expect(
       commitShareImport({ draftId: inspect.draftId, workingDir: newWorkdir, projectsRootOverride: projectsRoot }),
     ).rejects.toMatchObject({ code: 'SHARE_FILE_INVALID' });
-    // 零写入:转码目录不应存在任何逃逸产物
     expect(fs.existsSync(path.join(projectsRoot, '..', 'evil.jsonl'))).toBe(false);
   });
 
@@ -1278,8 +1241,6 @@ describe('sessionShareImport', () => {
       projectsRootOverride: projectsRoot,
       sharedMediaRootOverride: sharedMediaRoot,
     });
-    // 图片入总仓(不落盘 cc-agent),包内伪造的 filename 全程不参与
-    // 任何路径拼接,无逃逸文件
     expect(cindyMediaMock.ingestCalls.some((c) => Buffer.from(c.buffer).equals(IMG1_BYTES))).toBe(true);
     expect(fs.existsSync(path.join(tmpRoot, 'cc-agent', 'images', result.sessionId, 'img-1.png'))).toBe(false);
     expect(fs.existsSync(path.join(tmpRoot, 'evil.png'))).toBe(false);
@@ -1299,7 +1260,6 @@ describe('sessionShareImport', () => {
     });
     const txArgs = dbMock.txCalls[0].args as { messages: Array<{ content: string }> };
     const content0 = txArgs.messages[0].content;
-    // 多 host 的祖先链图片统一入总仓,逐 URL 重写为各自字节的指纹地址
     expect(content0).toContain(blobUrlOf(IMG1_BYTES));
     expect(content0).toContain(blobUrlOf(IMG2_BYTES));
     expect(content0).not.toContain('xdt-image://');
@@ -1318,8 +1278,6 @@ describe('sessionShareImport', () => {
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
   });
 
-  // ── 导入语义:会话配置用导入端草稿默认值,agent 跟随分享包 ──
-  // 分享包 snapshot 塞满"导出方专属"的会话配置,断言它们一律不进导入行。
   const exporterSessionConfig = {
     model: 'exporter-custom-model',
     effort: 'xhigh',
@@ -1353,7 +1311,6 @@ describe('sessionShareImport', () => {
     expect(session.providerId).toBe('custom-provider-1');
     expect(session.fastMode).toBe(false);
     expect(session.planModeEnabled).toBe(false);
-    // 历史事实仍照搬 snapshot
     expect(session.createdAt).toBe(1700000000000);
     expect(session.userSendAt).toBe(1700000000100);
   });
@@ -1465,8 +1422,6 @@ describe('sessionShareImport', () => {
     expect(fs.existsSync(path.join(piSessionsRoot, PI_SID))).toBe(false);
   });
 
-  // ── useWorktree:在 worktree 中创建(与 New Maker 草稿开 worktree 同语义) ──
-
   it('useWorktree: creates worktree, session workingDir/worktreePath point at it, transcripts keyed by it', async () => {
     const wtPath = path.join(tmpRoot, 'wt', 'imported-wt');
     await fsp.mkdir(wtPath, { recursive: true });
@@ -1500,10 +1455,8 @@ describe('sessionShareImport', () => {
     const session = (dbMock.txCalls[0].args as { session: Record<string, unknown> }).session;
     expect(session.workingDir).toBe(wtPath);
     expect(session.worktreePath).toBe(wtPath);
-    // 转录转码目录按最终 workingDir(worktree 路径)计算,resume 才能找到历史
     const key = wtPath.replace(/[^a-zA-Z0-9]/g, '-');
     expect(fs.existsSync(path.join(projectsRoot, key, `${SID}.jsonl`))).toBe(true);
-    // 成功路径不回滚
     expect(worktreeMock.removeCalls).toHaveLength(0);
   });
 
@@ -1574,7 +1527,6 @@ describe('sessionShareImport', () => {
       }),
     ).rejects.toMatchObject({ code: 'SHARE_WORKTREE_FAILED' });
     expect(dbMock.txCalls).toHaveLength(0);
-    // 创建未成功,不应触发移除
     expect(worktreeMock.removeCalls).toHaveLength(0);
   });
 
@@ -1670,10 +1622,8 @@ describe('sessionShareImport', () => {
     expect(result.orcaWorkers).toBe(1);
     expect(result.fidelity).toBe('full');
 
-    // lead cc 转录照常落位
     const key = newWorkdir.replace(/[^a-zA-Z0-9]/g, '-');
     expect(fs.existsSync(path.join(projectsRoot, key, `${SID}.jsonl`))).toBe(true);
-    // Worker codex thread 独立落位(threadId 是 Worker 自己的)
     const codexCall = codexMock.importCalls.find(
       (c) => (c as { threadId: string }).threadId === WORKER_SID,
     ) as { newCwd: string; title: string } | undefined;
@@ -1688,15 +1638,12 @@ describe('sessionShareImport', () => {
     expect(txArgs.orca!.team.leadSessionId).toBe(txArgs.session.id);
     expect(txArgs.orca!.team.status).toBe('active');
     const worker = txArgs.orca!.workers[0];
-    // running 归一 idle;role/label/focused 照搬
     expect(worker.record.status).toBe('idle');
     expect(worker.record.role).toBe('developer');
     expect(worker.record.label).toBe('dev-1');
     expect(worker.record.focused).toBe(true);
     expect(worker.record.sessionId).toBe(worker.session.id);
     expect(worker.record.teamId).toBe(txArgs.orca!.team.id);
-    // Worker 行:orcaRole/permissionMode/agentKind/workdir;跨 vendor 不吃 lead 的
-    // draft 模型,落 codex 内置兜底
     expect(worker.session.orcaRole).toBe('worker');
     expect(worker.session.permissionMode).toBe('auto');
     expect(worker.session.agentKind).toBe('codex');
@@ -1704,7 +1651,6 @@ describe('sessionShareImport', () => {
     expect(worker.session.sdkSessionId).toBe(WORKER_SID);
     expect(worker.session.model).not.toBe('lead-model');
     expect(txArgs.session.model).toBe('lead-model');
-    // Worker 消息同样过媒体 URL 重写(共享同一张图,重写到同一 blob 地址)
     expect(worker.messages[0].content).toContain(blobUrlOf(IMG1_BYTES));
     expect(worker.messages[0].content).not.toContain('xdt-image://');
   });
@@ -1800,7 +1746,6 @@ describe('sessionShareImport', () => {
     ).rejects.toMatchObject({ code: 'SHARE_CONFLICT' });
     expect(dbMock.txCalls).toHaveLength(0);
 
-    // 覆盖导入:命中的旧 Worker 会话 id 随整包事务原子替换
     const result = await commitShareImport({
       draftId: inspect.draftId,
       workingDir: newWorkdir,
@@ -1996,7 +1941,6 @@ describe('sessionShareImport', () => {
       fidelity: 'db-only',
     });
 
-    // Built-in draftPrefs must NOT overwrite ACP providerId/model/effort/fastMode.
     const result = await commitShareImport({
       draftId: inspect.draftId,
       workingDir: newWorkdir,
@@ -2122,7 +2066,6 @@ describe('sessionShareImport', () => {
     );
     const acpInspect = await inspectShareFile(acpFile);
     if (acpInspect.encrypted) return;
-    // Target missing required ACP plugin must fail with MIGRATION_TARGET_MODEL_UNAVAILABLE.
     await expect(
       commitShareImport(
         {
@@ -2140,7 +2083,6 @@ describe('sessionShareImport', () => {
       ),
     ).rejects.toMatchObject({ message: 'MIGRATION_TARGET_MODEL_UNAVAILABLE' });
 
-    // Target with the canonical plugin succeeds and strips machine-local ~suffix.
     const acpInspect2 = await inspectShareFile(acpFile);
     if (acpInspect2.encrypted) return;
     const acpRes = await commitShareImport(
@@ -2162,7 +2104,6 @@ describe('sessionShareImport', () => {
       'acp-plugin:demo:lead',
     );
 
-    // Orca team with ACP worker whose plugin is missing on target must be rejected before commit.
     const missingWorkerPluginFile = await writeBundleFile(
       await buildBundle({
         agentKind: 'cc',

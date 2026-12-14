@@ -4,8 +4,6 @@ import { registerMakerAuthHandlers, type AuthLoginController } from '../../../de
 import type { IpcHandler } from '../../../desktop/src/main/maker-ipc/ipcHandlerRegistry.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 
-/** Shared login arbitration. Controller identities come from the authenticated
- * transport, never a request body or a fabricated renderer window. */
 export function createHostAgentAuth(options: {
   maker: Maker; readApiKey(): string | null; publish(channel: string, payload: unknown): void;
 }) {

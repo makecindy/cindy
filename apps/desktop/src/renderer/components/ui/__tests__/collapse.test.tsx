@@ -26,8 +26,6 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
-// 生产Collapse入口：评价区首个可见帧直接撑满，单RAF没有留下收起态绘制机会。
-// 既有测试不覆盖首次展开/取消调度。最小输入：closed→open；unit，无真实等待。
 describe('Collapse mount choreography', () => {
   it('reveals ordinary content on the next frame', () => {
     const view = render(<Collapse open={false}><button>Retry</button></Collapse>);

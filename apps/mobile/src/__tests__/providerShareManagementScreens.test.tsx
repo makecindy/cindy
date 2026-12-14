@@ -1,21 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 手机「我分享的供应商」几个页面的行为(provider-sharing.md §7.6)。只替换设备互联的 `invoke`、那台电脑的
- * 供应商目录与界面基础组件；页面、读取节奏与协议解析都是生产代码。「电脑短暂离线又回来」的用例改用真实的目录
- * hook 与缓存，只替换取目录的那一次远程调用。
- *
- * 测试价值
- * - 生产入口与可观察结果：`ProviderShareDetailScreen` / `ProviderSharesScreen`；断言用户看到的配对码、告知、
- *   链接与提示，以及发给供应商所在电脑的命令。
- * - 规则依据：provider-sharing.md §4.1 第 4 步(同意前核对供应商、Claude 邮箱告知、链接由生成它的设备显示申请)、
- *   §3(未打开「允许被远程调用」不能生成链接)；engineering-conventions.md §8.7(申请 5 秒、状态 15 秒)、
- *   §8.3(切到后台后不再发新的读取)。
- * - 现有覆盖缺口：手机此前没有分享者一侧的界面；Desktop 的同类流程在 renderer 测试里，不覆盖这两页。
- * - 最小失败输入：见各用例(目录未就绪时点同意、链接生成后 5 秒内到达的申请、生成链接途中点同意、读不到的电脑、
- *   链接在后台期间过期、六台电脑的额度读到一半切到后台、下拉刷新在途时退出页面、电脑短暂离线又回来、
- *   电脑刚删组而目录还记着组等)。
- * - tier：unit(jsdom 渲染；设备互联与应用前后台状态为内存替身，生成链接后的轮询与有效期用假计时器)。
- */
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -36,10 +19,8 @@ const mocks = vi.hoisted(() => ({
   clipboard: vi.fn(async () => undefined),
   params: {} as Record<string, string>,
   catalog: { providers: [] as unknown[], ready: false, error: null as string | null },
-  /** true = 用真实的目录 hook 与缓存，目录经 `maker.listProviders` 取。 */
   realCatalog: false,
   maker: { listProviders: vi.fn() },
-  /** 这台电脑的连接状态(真实目录 hook 读它；手机自己的中转连接代际固定为 1)。 */
   link: { connectionEpoch: 1, status: 'online', recoveringDeviceIds: new Set<string>() },
   appState: { current: 'active', listeners: new Set<(state: string) => void>() },
 }));
@@ -52,7 +33,6 @@ vi.mock('react-native', () => {
       <div data-testid={testID}>{refreshControl}{children}</div>
     ),
     ActivityIndicator: () => null,
-    // 下拉刷新没有可点的元素：用一个按钮代替手势，触发的是页面自己的 onRefresh。
     RefreshControl: ({ onRefresh }: { onRefresh?: () => void }) => <button data-testid="pullToRefresh" onClick={onRefresh} />,
     Share: { share: mocks.share },
     StyleSheet: { create: (value: unknown) => value },
@@ -132,7 +112,6 @@ vi.mock('@/device-link/useDeviceProviders', async (importOriginal) => {
   };
 });
 vi.mock('@/device-link/devices', () => ({
-  // 可达性判定是既有共享逻辑(maker-shared device-list)，这里只保留「在线且允许远程控制」。
   toDeviceListItems: (devices: Array<{ deviceId: string; name: string; online: boolean; remoteControlEnabled: boolean }>) =>
     devices.map((device) => ({ device, canOpen: device.online && device.remoteControlEnabled })),
 }));
@@ -155,7 +134,6 @@ const ownedShare = (providerId: string, members: unknown[], requests: unknown[])
   createdAt: '2026-11-01T00:00:00.000Z', members, requests,
 });
 
-/** 供应商所在电脑的内存替身：按命令回包，记录收到的命令。 */
 function host(handlers: Partial<Record<string, (command: Command, deviceId: string) => unknown>>) {
   const received: Array<{ deviceId: string; command: Command }> = [];
   mocks.invoke.mockImplementation(async (deviceId: string, _channel: string, args: unknown[]) => {
@@ -171,7 +149,6 @@ function host(handlers: Partial<Record<string, (command: Command, deviceId: stri
 }
 
 const noGroup = () => ({ providerId: 'anthropic', config: null, members: [] });
-/** 建了组的供应商：组里每台电脑各有自己的账号，额度要分别去问。 */
 const groupOf = (deviceIds: string[]) => ({
   providerId: 'anthropic',
   config: {
@@ -190,7 +167,6 @@ const weekQuota = () => ({
   windows: [{ kind: 'week', label: null, remainingPercent: 40, resetsAt: Date.now() + 3_600_000, windowMinutes: 10_080 }],
 });
 
-/** 应用切到后台 / 回到前台(React Native 的 AppState 事件)。 */
 function setAppState(state: 'active' | 'background') {
   mocks.appState.current = state;
   act(() => { for (const listener of [...mocks.appState.listeners]) listener(state); });
@@ -224,7 +200,6 @@ it('shows the applicant, pairing code and Claude email notice, then approves on 
   render(<ProviderShareDetailScreen />);
 
   expect((await screen.findByTestId('providerShareDetail.pairingCode.req-1')).textContent).toBe('4821');
-  // 分享的是 Claude 订阅登录：同意前必须告诉分享者受邀者的 Agent 看得到登录邮箱。
   expect(screen.getByTestId('providerShareDetail.claudeEmail.req-1')).toBeDefined();
   expect((await screen.findByRole('progressbar')).getAttribute('aria-valuenow')).toBe('40');
 
@@ -233,7 +208,6 @@ it('shows the applicant, pairing code and Claude email notice, then approves on 
   expect(computer.received.filter((entry) => entry.command.action === 'approve')).toEqual([
     { deviceId: 'studio', command: { action: 'approve', requestId: 'req-1' } },
   ]);
-  // 处理后重新读取现状；申请不再显示。
   await waitFor(() => expect(computer.count('owned')).toBeGreaterThan(1));
   expect(screen.queryByTestId('providerShareDetail.request.req-1')).toBeNull();
 });
@@ -248,7 +222,6 @@ it('keeps approval closed until the provider is found on that computer, while de
   });
   render(<ProviderShareDetailScreen />);
 
-  // 目录还没读到：不知道是不是 Claude 登录、有没有建组，不能同意，也不摆生成链接的入口。
   const approve = await screen.findByTestId('providerShareDetail.approve.req-1') as HTMLButtonElement;
   expect(approve.disabled).toBe(true);
   expect(screen.getByTestId('providerShareDetail.approvalBlocked').textContent).toBe('providerShare.manage.pending.checking');
@@ -261,8 +234,6 @@ it('keeps approval closed until the provider is found on that computer, while de
   expect(computer.count('reject')).toBe(1);
 });
 
-// 那台电脑短暂离线又回来(手机自己的中转没断，连接代际不变)：离线时它的目录被标成过期。页面开着就要在它回来后
-// 重新读，否则「同意分享」一直不可点、生成链接一直停在「正在确认」，只有退出页面再进来才恢复。
 it('reads the provider list again when the computer comes back while the page is open', async () => {
   mocks.realCatalog = true;
   mocks.maker.listProviders.mockResolvedValue({ providers: [anthropic] });
@@ -276,7 +247,6 @@ it('reads the provider list again when the computer comes back while the page is
   await waitFor(() => expect(approve().disabled).toBe(false));
   expect(mocks.maker.listProviders).toHaveBeenCalledTimes(1);
 
-  // 电脑离线：目录过期，同意先停用；离线期间不去问那台电脑。
   mocks.link.status = 'offline';
   act(() => { markDeviceProvidersStale('studio'); });
   page.rerender(<ProviderShareDetailScreen />);
@@ -284,7 +254,6 @@ it('reads the provider list again when the computer comes back while the page is
   expect(screen.getByTestId('providerShareDetail.approvalBlocked').textContent).toBe('providerShare.manage.pending.checking');
   expect(mocks.maker.listProviders).toHaveBeenCalledTimes(1);
 
-  // 电脑回来：重新读到目录，同意恢复可点，生成链接的入口也回来了。
   mocks.link.status = 'online';
   page.rerender(<ProviderShareDetailScreen />);
   await waitFor(() => expect(approve().disabled).toBe(false));
@@ -311,7 +280,6 @@ it('lists the providers again when the computer comes back while picking one to 
   expect(mocks.maker.listProviders).toHaveBeenCalledTimes(2);
 });
 
-// 电脑刚删了组：目录缓存可能还记着组，现读的组状态说没有组，同意前的告知就按没有组写。
 it('describes the request by the group state just read from the computer, not a catalog that still has the group', async () => {
   mocks.catalog = { providers: [{ ...anthropic, group: { members: [{ key: 'device:a:anthropic' }] } }], ready: true, error: null };
   const computer = host({
@@ -336,7 +304,6 @@ it('drops a request that was already handled elsewhere instead of reporting a fa
   render(<ProviderShareDetailScreen />);
   fireEvent.click(await screen.findByTestId('providerShareDetail.approve.req-1'));
   expect((await screen.findByTestId('providerShareDetail.notice')).textContent).toBe('providerShare.manage.pending.gone');
-  // 迟到的读取仍带着这条申请时也不再显示。
   await waitFor(() => expect(screen.queryByTestId('providerShareDetail.request.req-1')).toBeNull());
 });
 
@@ -352,7 +319,6 @@ it('creates a link, then checks for its request every five seconds until it arri
   render(<ProviderShareDetailScreen />);
   const create = await screen.findByTestId('providerShareDetail.createLink');
 
-  // 没有链接时按 15 秒读：5 秒内不再读申请。
   const idle = computer.count('owned');
   await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
   expect(computer.count('owned')).toBe(idle);
@@ -367,14 +333,12 @@ it('creates a link, then checks for its request every five seconds until it arri
   fireEvent.click(screen.getByTestId('providerShareDetail.sendLink'));
   expect(mocks.share).toHaveBeenCalledWith({ message: LINK });
 
-  // 那台电脑在这段时间不弹审批窗：手机 5 秒读一次，申请到了就在这一页显示。
   await waitFor(() => expect(computer.count('owned')).toBeGreaterThan(idle));
   const watching = computer.count('owned');
   requested = true;
   await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
   expect(computer.count('owned')).toBe(watching + 1);
   expect((await screen.findByTestId('providerShareDetail.pairingCode.req-9')).textContent).toBe('4821');
-  // 链接只能用一次：它带来的申请到了，就不再当作还能发出去的链接显示，可以直接为下一个人生成。
   expect(screen.queryByTestId('providerShareDetail.linkText')).toBeNull();
   expect(screen.queryByText('providerShare.manage.link.waiting')).toBeNull();
   expect(screen.queryByTestId('providerShareDetail.linkExpired')).toBeNull();
@@ -382,8 +346,6 @@ it('creates a link, then checks for its request every five seconds until it arri
 });
 
 it('keeps checking for the link request every five seconds while the group status is still on its way', async () => {
-  // 组状态要等那台电脑把组里每台电脑都读完才回(Desktop provider-group/directory.ts)，可能很慢：申请的读取不等它，
-  // 生成链接后照样 5 秒一次；组状态回来后再接着读额度。
   vi.useFakeTimers({ shouldAdvanceTime: true });
   let requested = false;
   let answerView: (value: unknown) => void = () => undefined;
@@ -406,7 +368,6 @@ it('keeps checking for the link request every five seconds while the group statu
   expect(computer.count('view')).toBe(1);
   expect(computer.count('quota-account')).toBe(0);
 
-  // 组状态回来：随即读组里各台的额度，不等下一轮。
   await act(async () => { answerView(groupOf(['a'])); });
   await waitFor(() => expect(computer.count('quota-account')).toBe(1));
 });
@@ -423,12 +384,10 @@ it('shows a link that expired while the app was in the background as expired, an
   fireEvent.click(await screen.findByTestId('providerShareDetail.createLink'));
   expect((await screen.findByTestId('providerShareDetail.linkText')).textContent).toBe(LINK);
 
-  // 切到后台后倒计时不走；有效期在后台期间过去。
   setAppState('background');
   await act(async () => { await vi.advanceTimersByTimeAsync(300_000); });
   setAppState('active');
 
-  // 回来时按现在的时刻判断：不再摆着旧倒计时和「发送」「复制」，而是写明已过期并可以重新生成。
   await waitFor(() => expect(screen.queryByTestId('providerShareDetail.linkText')).toBeNull());
   expect(screen.queryByTestId('providerShareDetail.sendLink')).toBeNull();
   expect(screen.getByTestId('providerShareDetail.linkExpired').textContent).toBe('providerShare.manage.link.expired');
@@ -451,16 +410,13 @@ it('stops asking the remaining computers for quota once the app is in the backgr
   });
   const asked = () => computer.received.filter((entry) => entry.command.action === 'quota-account').map((entry) => entry.deviceId);
   render(<ProviderShareDetailScreen />);
-  // 同时最多读 3 台，其余排队。
   await waitFor(() => expect(asked()).toEqual(['a', 'b', 'c']));
 
   setAppState('background');
   await release();
-  // 已发出的三台照常收下；排着队的三台在后台不再发(§8.3)。
   await waitFor(() => expect(screen.getAllByRole('progressbar')).toHaveLength(3));
   expect(asked()).toEqual(['a', 'b', 'c']);
 
-  // 回到前台：没读完的随即重读，不等满一分钟。
   setAppState('active');
   await waitFor(() => expect(waiting).toHaveLength(3));
   await release();
@@ -482,22 +438,17 @@ it('does not start another quota round when the owner pulls to refresh and leave
   await waitFor(() => expect(screen.getAllByRole('progressbar')).toHaveLength(2));
   expect(computer.count('quota-account')).toBe(2);
 
-  // 下拉刷新：名单与组状态在途时退出详情页。
   held = [];
   fireEvent.click(screen.getByTestId('pullToRefresh'));
   await waitFor(() => expect(held).toHaveLength(2));
   page.unmount();
   await act(async () => { for (const resolve of held!.splice(0)) resolve(); });
-  // 迟到的回包在微任务里走完(读名单与组状态都不经计时器)，让出一轮宏任务即可看到结果，不靠真实等待。
   await act(async () => { await new Promise((resolve) => { setTimeout(resolve, 0); }); });
 
-  // 页面已经不在：迟到的回包不再引出对组内每台电脑的额度读取。
   expect(computer.count('quota-account')).toBe(2);
 });
 
 it('still lists the group and reads its other computers when a shared-in computer is gone from the provider computer', async () => {
-  // 那台读不到这条分享时回 `label: ''`(Desktop provider-group/directory.ts)：这一台写「分享来的电脑」，
-  // 组里其他电脑照常显示、照常读额度，不因为这一台让整组读不出来。
   const group = groupOf(['a']);
   const computer = host({
     owned: () => ({ ready: true, shares: [ownedShare('anthropic', [member], [])] }),
@@ -536,7 +487,6 @@ it('sends one write at a time: approving and declining wait while a link is bein
   await screen.findByTestId('providerShareDetail.approve.req-1');
   expect(button('approve').disabled).toBe(false);
 
-  // 生成链接还没回来：这时点同意不会发出去，按钮就不该看起来能点。
   fireEvent.click(screen.getByTestId('providerShareDetail.createLink'));
   await waitFor(() => expect(button('approve').disabled).toBe(true));
   expect(button('reject').disabled).toBe(true);
@@ -570,7 +520,6 @@ it('lists the shares it could read per computer and says why the other computers
   });
   host({
     owned: (_command, deviceId) => {
-      // 旧电脑不认识管理动作。
       if (deviceId === 'old') throw Object.assign(new Error("channel 'provider-group:remote' not allowed"), { code: 'CHANNEL_NOT_ALLOWED' });
       return {
         ready: true,
@@ -586,11 +535,9 @@ it('lists the shares it could read per computer and says why the other computers
 
   const row = await screen.findByTestId('providerShares.share.share-anthropic');
   expect(row.textContent).toBe('Anthropic | providerShare.manage.list.pendingCount');
-  // 插件提供的供应商与只生成过链接的不列；每台读得到的电脑都能从这里分享其他供应商。
   expect(screen.queryByTestId('providerShares.share.share-acp-plugin:demo:engine')).toBeNull();
   expect(screen.queryByTestId('providerShares.share.share-link-only')).toBeNull();
   expect(screen.getByTestId('providerShares.shareOther.studio')).toBeDefined();
-  // 没读到的电脑不摆点不了的行，原因写在下面。
   expect(screen.queryByTestId('providerShares.computer.macbook')).toBeNull();
   expect(screen.getByTestId('providerShares.unreachable').textContent).toBe('providerShare.manage.list.unreachable');
   expect((await screen.findByTestId('providerShares.outdated')).textContent).toBe('providerShare.manage.list.needsUpdate');

@@ -11,7 +11,6 @@ import {
   type WindowsTrayWindow,
 } from '../windowsTrayLifecycle';
 
-/** Controllable BrowserWindow fake for fullscreen transition tests. */
 function makeWindow(fullScreen: boolean): WindowsTrayWindow & {
   destroyed: boolean;
   emitLeaveFullScreen(): void;
@@ -95,7 +94,6 @@ describe('Windows tray lifecycle', () => {
   });
 });
 
-/** Tray fake for the JS-driven menu popup (`setContextMenu` is deliberately unused). */
 function makeTrayMenuHost(): WindowsTrayMenuHost & { destroyed: boolean } {
   return {
     destroyed: false,
@@ -112,7 +110,6 @@ function makePopupMenu(id: string): FakeMenu {
   return { id, popup: vi.fn() };
 }
 
-/** Foreground owner fake; `disposed` counts how often the per-popup window was released. */
 function makeAnchor(id: string): WindowsTrayMenuAnchor<FakeAnchorWindow> & { disposed: number } {
   const anchor = {
     window: { id },
@@ -124,7 +121,6 @@ function makeAnchor(id: string): WindowsTrayMenuAnchor<FakeAnchorWindow> & { dis
   return anchor;
 }
 
-/** Production-shaped dependencies; individual tests override the branch under test. */
 function makePopupDeps(
   overrides: Partial<WindowsTrayMenuPopupDependencies<FakeMenu, FakeAnchorWindow>> = {},
 ): WindowsTrayMenuPopupDependencies<FakeMenu, FakeAnchorWindow> & { activeMenus: Set<FakeMenu> } {
@@ -167,16 +163,11 @@ describe('Windows tray menu popup', () => {
     lastPopupOptions(built).callback();
     expect(deps.activeMenus.has(built)).toBe(false);
 
-    // 第二次右键复用同一个菜单对象。
     expect(popUpWindowsTrayMenu({ ...deps, menu: retained })).toBe(true);
     expect(deps.buildMenu).toHaveBeenCalledTimes(1);
     expect(built.popup).toHaveBeenCalledTimes(2);
   });
 
-  // #14445: without a foreground owner the menu attaches to the hidden main window and
-  // survives clicks on the desktop or another app. Each popup must be owned by a fresh
-  // anchor, at the native cursor position (#1817: no coordinates), and the anchor must
-  // be released exactly once when the menu closes so no hidden window is left behind.
   it('opens each menu on its own foreground anchor and releases it when the menu closes', () => {
     const menu = makePopupMenu('menu');
     const anchors = [makeAnchor('first'), makeAnchor('second')];
@@ -193,7 +184,6 @@ describe('Windows tray menu popup', () => {
     expect(firstOptions).not.toHaveProperty('y');
     expect(first.disposed).toBe(0);
 
-    // A repeated right-click while the first menu is still unwinding gets its own owner.
     popUpWindowsTrayMenu(deps);
     expect(lastPopupOptions(menu).window).toBe(second.window);
 
@@ -203,8 +193,6 @@ describe('Windows tray menu popup', () => {
     expect(second.disposed).toBe(0);
   });
 
-  // #1817: the menu is the only Windows exit entry, so a failing anchor must not
-  // suppress it — fall back to the previous owner-less popup.
   it('still opens the menu when the foreground anchor cannot be created', () => {
     const menu = makePopupMenu('menu');
     const failure = new Error('anchor window rejected');
@@ -230,7 +218,6 @@ describe('Windows tray menu popup', () => {
     });
 
     popUpWindowsTrayMenu(deps);
-    // invalidateWindowsTrayMenu() 把缓存置空后的下一次右键。
     popUpWindowsTrayMenu(deps);
 
     expect(deps.buildMenu).toHaveBeenCalledTimes(2);

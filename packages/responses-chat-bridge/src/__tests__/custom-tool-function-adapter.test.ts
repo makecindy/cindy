@@ -33,17 +33,6 @@ function execRequest() {
 }
 
 describe("legacy Responses tool item ids", () => {
-  /*
-   * 测试价值（properties from fix history）
-   * - 生产入口与可观察结果：normalizeResponsesToolItemIds（发往 Responses 上游的 input[].id）。
-   * - Bug依据：6ea32d46141（legacy call_ 工具项 id 被 ctc/fc 前缀校验拒绝，#4023）、abc4e0284d0（msg_ 工具项 id，
-   *   #9645）、64e865ba5aa（前缀改写把 64 字符 id 撑到 65，超出上游长度上限）。
-   * - 现有覆盖缺口：下面的表驱动用例各钉一种前缀／长度；没有对任意混合历史同时验证方言前缀、长度上限、
-   *   幂等与「只动工具项 id」。
-   * - 最小失败输入：回退 64e865ba5aa → [{type:"custom_tool_call_output", id:"msg_"+60 字符}] 改写后 65 字符；
-   *   回退 abc4e0284d0 → [{type:"function_call", id:"msg_"}] 保持 msg_ 前缀。
-   * - tier：unit。实测耗时：本文件单独运行约 1s。
-   */
   const DIALECT: Record<string, { own: string; foreign: string }> = {
     custom_tool_call: { own: "ctc_", foreign: "fc_" },
     custom_tool_call_output: { own: "ctco_", foreign: "fco_" },
@@ -55,7 +44,6 @@ describe("legacy Responses tool item ids", () => {
       "message", "item_reference", "compaction", "reasoning"),
     id: fc.option(fc.tuple(
       fc.constantFrom("fc_", "ctc_", "fco_", "ctco_", "call_", "msg_", "rs_", "", "fcx"),
-      // Near the 64-char wire limit too: a prefix change grows or shrinks the id by one character.
       fc.oneof(fc.stringMatching(/^[A-Za-z0-9_-]{0,8}$/), fc.stringMatching(/^[A-Za-z0-9_-]{55,70}$/)),
     ).map(([prefix, suffix]) => prefix + suffix), { nil: undefined }),
     call_id: fc.constantFrom("call_a", "call_b"),
@@ -89,8 +77,6 @@ describe("legacy Responses tool item ids", () => {
     }), { seed: 0x5e04, numRuns: 400 });
   });
 
-  // #9645: saved msg_ tool items must replay without changing history or invocation pairing.
-  // Unit: the public wire normalizer lacked this prefix; ordinary message/reference IDs stay opaque.
   it("repairs message-prefixed tool history while preserving payloads and call_id pairing", () => {
     const body = { input: [
       { type: "custom_tool_call", id: "msg_custom", call_id: "call_custom", name: "exec", input: "msg_literal" },
@@ -113,8 +99,6 @@ describe("legacy Responses tool item ids", () => {
     expect(normalizeResponsesToolItemIds(repaired)).toBeNull();
   });
 
-  // #11371 review: a 64-character msg_ output expands to 65 after ctco_ repair.
-  // Unit: previous short-ID matrices missed the upstream length limit; suffixes must not collide.
   it.each([63, 64, 80])("keeps rewritten tool IDs within the wire limit (legacy length %s)", (length) => {
     const types = ["custom_tool_call", "custom_tool_call_output", "function_call", "function_call_output"];
     const input = types.flatMap(type => ["a", "b"].map(tail => ({
@@ -171,7 +155,6 @@ describe("legacy call_ tool item ids (issue #4023)", () => {
       { type: "custom_tool_call_output", id: "call_00_nRi4LX3KqCkex4kDJqBo0978", call_id: "call_00_nRi4LX3KqCkex4kDJqBo0978", output: "ok" },
       { type: "function_call", id: "call_fn", call_id: "call_fn", name: "read_file", arguments: "{}" },
       { type: "function_call_output", id: "call_fn", call_id: "call_fn", output: "{}" },
-      // Not a tool item: a legacy-looking id elsewhere stays opaque.
       { type: "message", id: "call_message", content: "unchanged" },
       { type: "item_reference", id: "call_ref" },
     ] };
@@ -227,7 +210,6 @@ describe("Responses custom-tool function adapter", () => {
     const chunks: Buffer[] = [];
     transform.on("data", chunk => chunks.push(Buffer.from(chunk)));
     const completed = new Promise<void>((resolve, reject) => { transform.on("end", resolve); transform.on("error", reject); });
-    // Exercise split framing and multi-byte text while two calls are in flight.
     const bytes = Buffer.from(body);
     for (let offset = 0; offset < bytes.length; offset += 7) transform.write(bytes.subarray(offset, offset + 7));
     transform.end();
@@ -266,13 +248,10 @@ describe("Responses custom-tool function adapter", () => {
       {
         ...execRequest(),
         input: [
-          // Both ids minted by Codex: the rollout was produced against a custom-tool upstream.
           { type: "custom_tool_call", id: "ctc_01", call_id: "a", name: "exec", input: "1" },
           { type: "custom_tool_call_output", id: "ctco_01", call_id: "a", output: "ok" },
-          // The steady state on a function-only upstream: it minted the call id, Codex the output id.
           { type: "custom_tool_call", id: "fc_upstream", call_id: "b", name: "exec", input: "2" },
           { type: "custom_tool_call_output", id: "ctco_02", call_id: "b", output: "ok" },
-          // Neither dialect: an upstream scheme we cannot vouch for, and a future Codex prefix.
           { type: "custom_tool_call", id: "weird_xyz", call_id: "c", name: "exec", input: "3" },
           { type: "custom_tool_call_output", id: "lsh_future", call_id: "c", output: "ok" },
         ],
@@ -320,9 +299,6 @@ describe("Responses custom-tool function adapter", () => {
 
   it("rewrites only the id of a real Code Mode output payload", () => {
     const adapter = createResponsesCustomToolFunctionAdapter(["exec"]);
-    // Captured verbatim from codex 0.152.1 with `[features.code_mode] enabled = true`. Code Mode
-    // outputs are content blocks rather than a string, so the exhaustive toEqual below is the
-    // assertion that the dialect flip forwards the payload untouched.
     const output = [
       { type: "input_text", text: "Script failed\nWall time 0.0 seconds\nOutput:\n" },
       { type: "input_text", text: "Script error:\nSyntaxError: Unexpected identifier 'hi'" },
@@ -569,11 +545,6 @@ describe("Responses custom-tool function adapter", () => {
     expect(adapted.input).toEqual(namespacedHistory);
   });
 
-  // Fingerprint 5f6758cf87bdd605, unit: a function-only upstream answered the adapted
-  // `exec` call with arguments that are not a `{input:string}` envelope. The proxy used to
-  // fail the whole stream after ~150KB of output, forcing Codex to resample the turn. Hand the
-  // raw arguments to the custom tool like the bridge and upstream repair do, so the tool handles
-  // them in the same turn, and record only their shape.
   const secret = "SECRET_PAYLOAD";
   it.each([false, true].flatMap(sse => [
     { label: "object input", args: `{"input":{"code":"text('${secret}')"}}`, input: null, warn: { shape: "non-string-input", fieldCount: 1, fields: ["input:object(1)"] } },
@@ -624,7 +595,6 @@ describe("Responses custom-tool function adapter", () => {
       expect(logger.warn).not.toHaveBeenCalled();
       return;
     }
-    // One diagnostic per call even though SSE restores it from three events.
     expect(logger.warn).toHaveBeenCalledTimes(1);
     expect(logger.warn).toHaveBeenCalledWith(
       expect.stringMatching(/custom tool call arguments/),
@@ -633,10 +603,6 @@ describe("Responses custom-tool function adapter", () => {
     expect(JSON.stringify(logger.warn.mock.calls)).not.toContain(secret);
   });
 
-  // #15835 review, unit: output_item.done can carry calls that never became active, so neither
-  // the active-call limit nor the argument budget bounds them. Diagnostics stop at the same
-  // per-response limit with one summary, while every call is still restored. The logger is an
-  // exported option, so a method that depends on its receiver must keep working.
   it("bounds malformed-call diagnostics per response", async () => {
     class RecordingLogger {
       readonly entries: Array<[string, Record<string, unknown> | undefined]> = [];

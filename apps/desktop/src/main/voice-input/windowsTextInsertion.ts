@@ -23,7 +23,6 @@ export type WindowsPasteTarget = {
   processName: string;
   bundleId: string;
   pid?: number;
-  /** Win32 HWND serialized as decimal string to avoid precision loss on 64-bit handles. */
   hwnd?: string;
 };
 
@@ -38,7 +37,6 @@ export type WindowsPasteContext = {
 export type WindowsCapturedOverlayTarget = {
   target: WindowsPasteTarget;
   context: WindowsPasteContext | null;
-  /** Physical screen coordinates returned by Win32 GetWindowRect (converted to DIP by caller). */
   frame: Rectangle | null;
 };
 
@@ -97,16 +95,6 @@ export interface WindowsHelperTransport {
   stop(): void;
 }
 
-/**
- * Resident PowerShell script that compiles a minimal Win32 + UIAutomationClient
- * helper once per process and serves JSON-line commands over stdin/stdout.
- *
- * Security & privacy invariants:
- * - Never reads AutomationElement text when IsPassword is true.
- * - Verifies foreground HWND/PID before issuing Win32 SendInput Ctrl+V so a
- *   focus shift never pastes dictated text into the wrong window.
- * - Never writes user dictated text to stdout/stderr logs.
- */
 const WINDOWS_HELPER_POWERSHELL_SCRIPT = [
   "$ErrorActionPreference = 'Stop'",
   '[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)',
@@ -421,12 +409,6 @@ function clampTail(value: unknown, maxChars: number): string {
   return value.length <= maxChars ? value : value.slice(value.length - maxChars);
 }
 
-/**
- * Normalize UIA text context returned from Windows helper.
- *
- * Security invariant: password fields (`isPassword: true`) ALWAYS normalize to
- * null so credentials never enter the dictation refiner or prompt context.
- */
 export function normalizeWindowsPasteContext(
   raw: HelperRawResponse['context'],
 ): WindowsPasteContext | null {
@@ -445,10 +427,6 @@ export function normalizeWindowsPasteContext(
   };
 }
 
-/**
- * Convert a Win32 physical-pixel window rectangle into Electron DIP coordinates
- * so `screen.getDisplayMatching` selects the right monitor under per-monitor DPI scaling.
- */
 export function normalizeWindowsFocusedFrame(
   rawFrame: unknown,
   physicalToDip?: (rect: Rectangle) => Rectangle,
@@ -636,12 +614,10 @@ class PowerShellWindowsHelperTransport implements WindowsHelperTransport {
       try {
         child.stdin.end();
       } catch {
-        // ignore
       }
       try {
         if (!child.killed && child.exitCode === null) child.kill();
       } catch {
-        // ignore
       }
     }
   }
@@ -760,10 +736,8 @@ export class WindowsTextInsertionClient {
     try {
       return await this.transport.send(payload, timeoutMs);
     } catch (firstError) {
-      // A lost acknowledgement does not prove SendInput was skipped.
       if (payload.command === 'paste-verified') throw firstError;
       if (this.transport.isAlive) throw firstError;
-      // Resident helper exited unexpectedly; spawn a clean instance once.
       const retryPayload = { ...payload, id: this.nextRequestId++ };
       return await this.transport.send(retryPayload, timeoutMs);
     }
@@ -774,10 +748,6 @@ export type WindowsClipboardPort = GuardedClipboardPort;
 
 export type WindowsPasteGuardResult = GuardedPasteResult;
 
-/**
- * Execute a guarded Windows paste critical section using the shared
- * guarded clipboard paste helper.
- */
 export async function executeWindowsGuardedPaste<TSnapshot>(params: {
   text: string;
   target: WindowsPasteTarget | null;

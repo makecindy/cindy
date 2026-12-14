@@ -1,13 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：验证 `attachHostToRemoteDaemon` 在无守护进程时安全返回 null，
- *   连接运行中的独立守护进程后以 `kind: 'host'` 挂载、正常路由业务 RPC，且在调用
- *   `prepareForHostUpgrade` 并断开 `cindy-host` 期间活跃远程桌面会话保持 0 中断。
- * - Bug／规则依据：docs/remote-daemon-architecture.md（cindy-host 与独立远程守护进程解耦）。
- * - 现有覆盖缺口：Host 侧独立桥接入口此前无独立单测覆盖。
- * - 最小失败输入：Host 调用 prepareForHostUpgrade 后断开，若守护进程结束远桌则心跳失败。
- * - tier：unit（本地 loopback 0 端口，无 sleep，运行 < 1s）。
- */
 import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
 import fs from 'node:fs/promises';
@@ -116,7 +106,6 @@ test('attachHostToRemoteDaemon advertises capabilities, tracks inbound links, an
     ]);
     assert.equal(acceptedLink.srcDeviceId, 'mobile-1');
 
-    // Stale generation guard must be dropped; matching guard must be delivered.
     const pushFramePromise = new Promise((resolve) => {
       const onFrame = (env) => {
         if (env.kind === 'push' && env.dst === 'mobile-1') {
@@ -236,7 +225,6 @@ test('attachHostToRemoteDaemon attaches as host upstream, syncs/revokes edge con
     assert.equal(hostV1.daemonVersion, '0.1.0');
     assert.equal(daemon.getStatus().upstream.kind, 'host');
 
-    // Sync delegated-relay edge config from Host -> Daemon connects to relay!
     const edgeReady = once(edgeEvents, 'connected', { signal: AbortSignal.timeout(4_000) });
     hostV1.syncSettings({ remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] });
     hostV1.syncEdgeConfig({
@@ -258,7 +246,6 @@ test('attachHostToRemoteDaemon attaches as host upstream, syncs/revokes edge con
     const biz1 = await daemon.routeInboundInvoke('viewer-1', 'maker:list-active', []);
     assert.deepEqual(biz1, { host: '2.0.0', channel: 'maker:list-active' });
 
-    // Upgrade cindy-host from 2.0.0 -> 2.1.0 while remote desktop & relay edge stay live!
     hostV1.prepareForHostUpgrade('2.1.0');
     await new Promise((r) => setImmediate(r));
     hostV1.dispose();
@@ -280,7 +267,6 @@ test('attachHostToRemoteDaemon attaches as host upstream, syncs/revokes edge con
     const biz2 = await daemon.routeInboundInvoke('viewer-1', 'maker:list-active', []);
     assert.deepEqual(biz2, { host: '2.1.0', channel: 'maker:list-active' });
 
-    // Logout revocation from Host stops daemon edge and remote desktop immediately!
     await hostV2.revokeEdgeAndWait('logout');
     assert.equal(daemon.getStatus().deviceLinkConnected, false);
     assert.equal(daemon.remoteDesktop.hasActiveSession(), false);

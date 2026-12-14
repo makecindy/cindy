@@ -18,6 +18,7 @@ import {
   useImChannelSettingsSummary,
 } from './ImChannelSettingsCard';
 import { ImDefaultSettingsSection } from './ImDefaultSettingsSection';
+import { PersonalFeishuReplySection } from './FeishuReplySettings';
 import { FeishuBotNotificationSection } from './FeishuBotNotificationSection';
 import {
   ImBotBlockCard,
@@ -32,6 +33,7 @@ import { ImChatSettingsCard } from './ImChatSettingsSection';
 import { ImBotDefaultsCard } from './ImChannelProjectRows';
 import { ImReplyTargetField, useImReplyTarget } from './ImReplyTargetField';
 import { FeishuBotQrConfig } from './FeishuBotQrConfig';
+import { FeishuCardSetupLinks } from './FeishuCardSetupLinks';
 
 const APP_LAUNCHER_URL: Record<FeishuBotService, string> = {
   feishu: 'https://open.feishu.cn/page/launcher?from=backend_oneclick',
@@ -130,7 +132,6 @@ export function FeishuBotSectionView({
   idPrefix?: string;
   canDisconnect?: boolean;
   canReconnect?: boolean;
-  /** 本地设置页用扫码授权; 云端表单没有本机 IPC, 继续用手填凭证。 */
   credentialEntry?: 'qr' | 'form';
   controller: Omit<
     ReturnType<typeof useFeishuBot>,
@@ -388,6 +389,7 @@ function SavedCredentialsCard(props: {
           </div>
         </div>
       )}
+      <FeishuCardSetupLinks service={props.service} appId={props.appId} />
       <div className="flex flex-wrap items-center gap-2 pt-1">
         {!hasError && reconnectButton}
         <Button data-settings-search-action="Clear the failed bot connection"
@@ -506,6 +508,8 @@ function ManualConfig(props: {
         </button>
       </div>
 
+      <FeishuCardSetupLinks service={props.service} appId={props.appId} manual />
+
       <div className="flex min-h-[18px] items-center justify-between gap-3">
         <div className="min-w-0 flex-1">
           {props.validationError ? (
@@ -566,7 +570,6 @@ export function useFeishuListStatus(): { configured: boolean; tone: ImBotStatusT
   return { configured: hasSavedCreds, tone: statusTone[display], labelKey: statusKey[display] };
 }
 
-/** 设置 → IM 机器人 → 飞书 / Lark 里「你自己的机器人」, 以及它的更深一层页面。 */
 export function FeishuBotSettings({
   preferredService,
   searchActivation,
@@ -600,7 +603,6 @@ export function FeishuBotSettings({
     if (hasLoadedState && !hasSavedCreds && preferredService) setService(preferredService);
   }, [hasLoadedState, hasSavedCreds, preferredService, searchActivation, setService]);
 
-  // 在填写页绑好之后进这个机器人的设置页。
   useEffect(() => {
     if (hasSavedCreds && nav.page === 'setup') nav.open('personal');
   }, [hasSavedCreds, nav]);
@@ -618,8 +620,6 @@ export function FeishuBotSettings({
     await clear();
   }, [confirm, clear, t]);
 
-  // 本机个人机器人新增绑定走扫码授权(#13166 的既定行为): 设备码流程自己建应用,
-  // 不再让用户手填 App ID / App Secret。云端表单没有本机 IPC, 仍用手填。
   const qrConfig = <FeishuBotQrConfig service={service} setService={setService} />;
 
   switch (nav.page) {
@@ -632,6 +632,7 @@ export function FeishuBotSettings({
     case 'notifications':
       return (
         <ImBotSubPage title={t('settings.imBot.rows.notifications')} description={name}>
+          <PersonalFeishuReplySection />
           <FeishuBotNotificationSection />
         </ImBotSubPage>
       );
@@ -660,7 +661,6 @@ export function FeishuBotSettings({
       receive={<ImReplyTargetField target={replyTarget} setting="feishu" />}
       defaults={<ImBotDefaultsCard channel="feishu" appName={name} settingId={imBotSettings.feishu.id} />}
       chats={(
-        // 设置搜索「飞书群聊」落在这张卡上(锚点 id 沿用, 深链不失效)。
         <div id={imBotSettings.feishuGroups.targetId} className="scroll-mt-4">
           <ImChatSettingsCard channel="feishu" />
         </div>
@@ -708,6 +708,9 @@ export function FeishuBotSettings({
               />
             </SettingsBlock>
           ) : null}
+          <SettingsBlock>
+            <FeishuCardSetupLinks service={service} appId={appId} />
+          </SettingsBlock>
           <SettingsRow data-settings-search-action="Clear the failed bot connection" danger title={t('settings.imBot.rows.unbind')}
             disabled={isClearing || isReconnecting} onClick={() => void handleClearClick()} />
         </SettingsCard>

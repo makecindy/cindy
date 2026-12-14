@@ -12,7 +12,6 @@ import { SimpleStackHeader, simpleScrollInsetProps, simpleScrollScreenSafeAreaEd
 import { useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 
-/** Full-screen management; confirmations stay compact, with native material on iOS. */
 export function SharedTaskScreen({ title, onClose, children, management = false }: {
   title: string; onClose(): void; children: ReactNode; management?: boolean;
 }) {

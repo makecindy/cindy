@@ -1,33 +1,15 @@
-/**
- * Electron-free enterprise period quota parser and state machine.
- *
- * Shared by Desktop (`claudeAccountUsage.ts` / `organizationAccountUsage.ts`) and
- * the Node Host (`apps/host/src/agent/enterprise-quota.ts`) per architecture-invariants.md §5:
- * both runtimes enforce identical response validation, 10s throttling, in-flight deduplication,
- * and authoritative `unlimited` vs `invalidated` clear semantics while injecting their own
- * auth/owner identity, transport, profile-hold gate, and broadcast ports.
- */
-
 import type { ClaudeQuotaClear } from '../../shared/claudeQuotaState.js';
 import type { MoneyCurrency } from '../../shared/regionalMoney.js';
 
-/** IPC channel: main → renderer / Device Link push for enterprise period quota changes. */
 export const USAGE_CLAUDE_ACCOUNT_CHANGED = 'usage:claude-account-changed';
 
 export interface ClaudeAccountUsageSnapshot {
-  /** 当前周期跨客户端累计消费，保持服务端账号口径。 */
   spend: number;
-  /** 周期预算上限，保持服务端原值。 */
   maxBudget: number;
-  /** 服务端账号金额的原生币种。 */
   currency: MoneyCurrency;
-  /** 下次周期重置时间 ISO8601。 */
   budgetResetAt?: string | null;
-  /** 服务端统计口径的当天跨客户端累计；日额度未启用或明细不可用时为 null。 */
   todaySpend: number | null;
-  /** 企业日额度开关；false 隐藏日额度和读取失败提示，旧主机可能不设置。 */
   dailyLimitEnabled?: boolean;
-  /** 拉取时戳 (Date.now)。 */
   fetchedAt: number;
 }
 
@@ -35,11 +17,6 @@ export type OrganizationQuotaFetchResult = ClaudeAccountUsageSnapshot | 'unlimit
 
 const THROTTLE_MS = 10_000;
 
-/**
- * Pure parser for Model Access `GET /api/model-access/quota`.
- * Rejects malformed/negative/non-finite fields, maps `maxBudget: null` to `'unlimited'`,
- * and suppresses `todaySpend` whenever `dailyLimitEnabled !== true`.
- */
 export function parseOrganizationQuotaResponse(
   data: unknown,
   nowMs: number = Date.now(),
@@ -74,33 +51,19 @@ export function parseOrganizationQuotaResponse(
 }
 
 export interface OrganizationQuotaOwner {
-  /** Logical owner key scoped to account / session generation. */
   ownerKey: string;
-  /** Optional endpoint / source key; changing it for the same owner triggers invalidation. */
   sourceKey?: string;
 }
 
 export interface OrganizationQuotaReaderPorts {
-  /** Returns the eligible cloud org owner, or null when unauthenticated / personal / disabled. */
   currentOwner(): OrganizationQuotaOwner | null;
-  /** Fetch and parse Model Access quota for the captured owner. */
   readQuota(owner: OrganizationQuotaOwner): Promise<OrganizationQuotaFetchResult>;
-  /** Broadcast snapshot (or null on authoritative clear / invalidation). */
   broadcast(payload: ClaudeAccountUsageSnapshot | null): void;
-  /** Optional guard (e.g. Host coexistence `profileHold`): skip network refreshes while held. */
   canRefresh?: () => boolean;
-  /** Optional credential-source generation counter (Desktop `quotaCredentialGeneration`). */
   readCredentialGeneration?: () => number;
-  /** Optional hook called right before fetching for `ownerKey` (Desktop `refreshQuotaCredentialOwner`). */
   beforeFetch?: (ownerKey: string) => void;
-  /** Optional idle polling interval in ms (Desktop uses 5 min; omitted/0 disables idle poll). */
   idlePollIntervalMs?: number;
-  /**
-   * When true, keep enforcing the 10s cooldown after a failed attempt even if `force=true`
-   * (prevents warm-start loops from hammering an unavailable endpoint).
-   */
   throttleForceAfterFailure?: boolean;
-  /** When true, queue a follow-up refresh if a different owner requests while a fetch is in flight. */
   queueOnOwnerMismatch?: boolean;
   now?: () => number;
 }
@@ -116,7 +79,6 @@ export interface OrganizationQuotaReader {
 export function createOrganizationQuotaReader(
   ports: OrganizationQuotaReaderPorts,
 ): OrganizationQuotaReader {
-  // Always read Date.now dynamically when no custom clock is injected so test fake timers work.
   const now = () => (ports.now ? ports.now() : Date.now());
   let snapshot: ClaudeAccountUsageSnapshot | null = null;
   let snapshotOwnerKey: string | null = null;

@@ -1,10 +1,3 @@
-/**
- * Organization plugin publish confirmation screen, shared by conversation and UI publishing.
- *
- * Shows organization, plugin id, version and size, and — when Main allows it — the visibility
- * audience: all members, or specific departments / members / emails (#1541). Main decides
- * whether the audience is editable; this screen only returns the user's choice.
- */
 import * as Dialog from '@radix-ui/react-dialog';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -72,7 +65,6 @@ function initialDraft(audience: PublisherAudienceContext): AudienceDraft {
   return draftOf(initial, members);
 }
 
-/** One confirmation at a time; later requests wait in arrival order. */
 export function PluginPublisherConfirmHost() {
   const [queue, setQueue] = useState<PluginPublisherConfirmPayload[]>([]);
 
@@ -113,11 +105,10 @@ function PublisherConfirmDialog({
     const chosen = confirmed && audience.kind === 'editable' ? audienceOf(draft) : null;
     void window.electronAPI.pluginPublisher
       .resolveConfirm(request.requestId, confirmed, chosen ?? undefined)
-      .catch(() => undefined) // Window teardown cancels the pending confirm in Main.
+      .catch(() => undefined)
       .finally(() => onFinished(request.requestId));
   }, [audience.kind, draft, onFinished, request.requestId]);
 
-  // A different account or data owner must never confirm this publish.
   useEffect(() => {
     if (!isDataOwnerPushStampCurrent(request.ownerStamp)) answer(false);
     return window.electronAPI.onAuthStateChange((state) => {
@@ -130,8 +121,6 @@ function PublisherConfirmDialog({
     });
   }, [answer, request.ownerStamp]);
 
-  // A specific audience that cannot be applied, or an upload the server rejects for anyone, blocks.
-  // A specific audience over the protocol's per-kind limit would only fail after the upload.
   const canConfirm = audience.kind !== 'blocked' && audience.kind !== 'denied' &&
     (audience.kind !== 'editable' || (audienceOf(draft) !== null && !audienceOverLimit(draft)));
 
@@ -145,7 +134,6 @@ function PublisherConfirmDialog({
           <Dialog.Title className="text-18 font-medium text-[var(--confirm-title)]">
             {t(`${copy}.confirmTitle`, { name: facts.name })}
           </Dialog.Title>
-          {/* The product prototype shows the facts right under the title; the sentence stays for screen readers. */}
           <Dialog.Description className="sr-only">{t(`${copy}.confirmDescription`)}</Dialog.Description>
           <div className="my-4 min-h-0 space-y-4 overflow-y-auto">
             <dl className="space-y-2 text-13 text-[var(--text-secondary)]">

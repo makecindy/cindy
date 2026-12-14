@@ -7,18 +7,8 @@ import { ServerApiError } from '../../serverApiClient.desktop.js';
 import { createBillingHandlers } from '../index.js';
 
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: vi.fn() }));
-vi.mock('../../serverApiClient.desktop.js', () => {
-  class ServerApiError extends Error {
-    constructor(
-      public readonly code: string,
-      public readonly statusCode: number,
-      message: string,
-      // 与真实 ServerApiError 一致：429 时带 Retry-After 换算出的时间戳。
-      public readonly retryAt?: number,
-    ) {
-      super(message);
-    }
-  }
+vi.mock('../../serverApiClient.desktop.js', async () => {
+  const { ServerApiError } = await vi.importActual<typeof import('../../serverApiClient.js')>('../../serverApiClient.js');
   return { ServerApiError, serverApiFetch: vi.fn() };
 });
 
@@ -125,7 +115,6 @@ function harness() {
 }
 
 describe('billing IPC', () => {
-  // 新成功历史必须经固定账号接口取下一页，renderer 不得覆盖账号或请求路径。
   it('passes a bounded history cursor to the fixed personal history endpoint', async () => {
     const { call, fetch } = harness();
     await expect(call('billing:list-payment-history', { limit: 10, cursor: 'previous_page' }))
@@ -139,7 +128,6 @@ describe('billing IPC', () => {
     );
   });
 
-  // 新版桌面端先于服务端上线时，旧服务端不认识 includeGiftCards（400）：订单记录不能因此打不开。
   it('falls back to the plain history request when the server does not know gift cards yet', async () => {
     const { call, fetch } = harness();
     fetch.mockRejectedValueOnce(new ServerApiError('INVALID_PARAMS', 400, 'redacted'));
@@ -151,8 +139,6 @@ describe('billing IPC', () => {
     ]);
   });
 
-  // 评审发现（PR #11412）：别的 400（比如游标过期）回退也会失败，不能因此记成「暂不支持」、10 分钟
-  // 都不带 includeGiftCards。只有不带参数的请求成功了才记下。
   it('only remembers the legacy server once the plain request succeeds', async () => {
     const { call, fetch } = harness();
     fetch.mockRejectedValueOnce(new ServerApiError('INVALID_PARAMS', 400, 'redacted'))
@@ -166,8 +152,6 @@ describe('billing IPC', () => {
     ]);
   });
 
-  // 评审发现（PR #11412）：旧服务端每次读付款记录都要先白跑一趟必然 400 的请求。记下这个地址暂不支持，
-  // 期间直接走原来的请求；过一段时间再试，服务端升级后自动恢复。
   it('remembers for a while that the server does not know gift cards yet', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
@@ -756,7 +740,6 @@ describe('gift card IPC', () => {
     status: 'AVAILABLE',
     amount: '20',
     faceCode: 'cindy',
-    // 旧服务端不下发卡面：按 faceCode 用内置卡面。
     face: null,
     senderName: 'Cindy Team',
     message: null,
@@ -774,7 +757,6 @@ describe('gift card IPC', () => {
       .resolves.toEqual({ ok: true, card: projected });
 
     const [path, options] = fetch.mock.calls[0]!;
-    // 兑换码不出现在路径里；上游错误细节脱敏，只放行礼品卡状态码。
     expect(path).toBe('/api/gift-cards/preview');
     expect(options).toMatchObject({
       method: 'POST',
@@ -873,7 +855,6 @@ describe('gift card purchase IPC', () => {
     }));
   });
 
-  // 自填面额的方案把单张面额带给服务端；固定面额方案的请求不带这个字段（上一条用例）。
   it('forwards a buyer-entered face value', async () => {
     const { call, fetch } = harness();
     fetch.mockResolvedValueOnce({
@@ -907,8 +888,6 @@ describe('gift card purchase IPC', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  // 发到邮箱：只把收件邮箱放进请求体；服务端明确拒绝的几种情况作为结果交给界面就地说明
-  // （冷却带上可以再发的时间），其它失败沿用统一错误。明显不是单个地址的输入不发请求。
   describe('send a purchased gift card by email', () => {
     const cardId = '1f0c2a4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b';
     const sentCard = {
@@ -965,7 +944,6 @@ describe('gift card purchase IPC', () => {
     );
 
     it.each([
-      // 卡号与读列表、取码同一条规则（isPurchasedGiftCardId）：只挡不是卡号的输入。
       { cardId: '../card_1', email: 'friend@example.com' },
       { cardId, email: 42 },
       { cardId, email: 'friend@example.com', membershipId: 'someone-else' },
@@ -976,7 +954,6 @@ describe('gift card purchase IPC', () => {
     });
   });
 
-  // 购买上限是明确的业务结果，要让界面说清楚，而不是当成「请求失败」。
   it('reports the purchase limit as its own error code', async () => {
     const { call, fetch } = harness();
     fetch.mockRejectedValueOnce(new ServerApiError('GIFT_CARD_PURCHASE_LIMIT_REACHED', 409, 'redacted'));
@@ -985,7 +962,6 @@ describe('gift card purchase IPC', () => {
     })).rejects.toMatchObject({ code: 'GIFT_CARD_PURCHASE_LIMIT_REACHED' });
   });
 
-  // 兑换码只放在链接的 fragment 里，分享站收不到；分享站地址不可信时不拼链接，只给兑换码。
   it('builds the claim link on the configured share site with the code in the fragment', async () => {
     const { fetch } = harness();
     const sender = { mainFrame: {} };
@@ -1017,8 +993,6 @@ describe('gift card purchase IPC', () => {
     });
   });
 
-  // 生产入口：CREATE_TAX_INVOICE / CANCEL_TAX_INVOICE IPC 边界的参数校验、错误映射与旧服务端 404 降级。
-  // 覆盖缺口：既有测试未覆盖新增的开票申请与撤回通道。最小失败输入：非法邮箱、404 未上线端点、已发财务 409 禁撤回；tier: unit。
   it('validates tax invoice creation and maps unsupported, conflict, and cancel errors', async () => {
     const { fetch } = harness();
     const sender = { mainFrame: {} };
@@ -1110,14 +1084,6 @@ describe('gift card purchase IPC', () => {
   });
 });
 
-/**
- * 测试价值
- * - 生产入口与可观察结果：退款申请两个 IPC handler；界面拿到的申请进度、退回邮件申请的信号、或「暂不能申请」。
- * - 依据：model-access-server docs §6.4 用户退款申请契约；旧服务端没有该路由时客户端必须照旧可用。
- * - 现有覆盖缺口：新 handler，此前没有退款申请通道。
- * - 最小失败输入：旧服务端通用 404（NOT_FOUND）；订单不可退（409 REFUND_REQUEST_NOT_AVAILABLE）；空原因。
- * - tier：unit（内存 fetch 替身，不连服务端）。
- */
 describe('refund request IPC', () => {
   const serverRequest = {
     id: 'rr_1', sourceType: 'CREDIT_TOPUP', sourceId: 'order_1', status: 'SUBMITTED', reason: '买错了',

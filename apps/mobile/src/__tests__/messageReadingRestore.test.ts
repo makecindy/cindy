@@ -4,7 +4,6 @@ import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { shouldRestoreMobileReadingPosition } from '@/session/messageReadingPosition';
 
-// Execute the production initial-position effect with a deterministic native list boundary.
 const source = ts.createSourceFile('renderer.tsx', readFileSync(resolve(process.cwd(),
   'src/session/MessageRenderer.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 let effect = '';

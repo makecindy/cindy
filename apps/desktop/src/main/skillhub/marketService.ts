@@ -6,7 +6,6 @@ import { createLogger } from '../logger';
 import { skillhubCatalogKey, withSkillhubCatalogScope, type SkillhubCatalogScope } from '../../shared/skillhubCatalog';
 
 const SKILLHUB_SYNC_BATCH_SIZE = 100;
-/** Upper bound on concurrent batch-detail requests so one sync cannot fan out to the hub. */
 const SKILLHUB_SYNC_CONCURRENCY = 4;
 const HUB_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,127}$/;
 const log = createLogger('skillhub:marketService');
@@ -71,14 +70,12 @@ export interface UpdatePublishedFields {
   tags?: string[];
   contentLocale?: 'zh-CN' | 'zh-TW' | 'en' | 'ja' | 'ko';
   visibility?: 'private' | 'shared' | 'public';
-  /** 归属统一参数:团队 slug / od- 部门 id;null = 收回到个人 */
   teamSlug?: string | null;
 }
 
 export interface SetPublishedVisibilityParams {
   name: string;
   visibility: 'private' | 'shared' | 'public';
-  /** Catalog containing the currently visible version before this mutation. */
   previousCatalogScope?: SkillhubCatalogScope;
   teamSlug?: string;
   visibleSlugs?: string[];
@@ -91,12 +88,6 @@ export interface SkillVisibilityUpdateResult {
   reviewStatus?: 'pending';
 }
 
-/**
- * Main-process SkillHub market API adapter.
- *
- * Keeps broker URL construction, input normalization, and Hub-to-desktop DTO
- * mapping out of Electron IPC registration so it can be tested directly.
- */
 function rejectMarketWrite(): never {
   throw new ServerApiError('UNSUPPORTED_CAPABILITY', 0, 'SkillHub market writes are not enabled');
 }
@@ -189,10 +180,10 @@ export class SkillhubMarketService {
   }
 
   async info(name: string, catalogScope?: SkillhubCatalogScope) {
-    const hub = await this.fetch<HubSkillInfoForDesktop | { deleted: true }>(
+    const hub = await this.fetch<(HubSkillInfoForDesktop & { deleted?: false }) | { deleted: true }>(
       withSkillhubCatalogScope(`/api/skills-hub/skills/${encodeURIComponent(name)}`, catalogScope),
     );
-    if ('deleted' in hub) {
+    if (hub.deleted === true) {
       return { success: true as const, deleted: true as const };
     }
     const info = mapHubSkillInfoToDesktopInfo(hub, { catalogScope });
@@ -260,7 +251,10 @@ export class SkillhubMarketService {
     return { success: true as const, result };
   }
 
-  async setPublishedVisibility({ name, visibility, previousCatalogScope, teamSlug, visibleSlugs }: SetPublishedVisibilityParams) {
+  async setPublishedVisibility(
+    { name, visibility, previousCatalogScope, teamSlug, visibleSlugs }: SetPublishedVisibilityParams,
+    { strictCatalogScope = false } = {},
+  ) {
     await this.assertWriteAllowed();
     await this.assertVisibilityAllowed(visibility);
     const result = await this.fetch<SkillVisibilityUpdateResult>(
@@ -274,13 +268,20 @@ export class SkillhubMarketService {
         },
       },
     );
-    // A public-review request has already moved the user's management view to
-    // the native record even while the old catalog visibility remains active.
-    const targetVisibility = result.requestedVisibility ?? result.visibility;
-    const catalogScope = targetVisibility === 'shared' ? 'team' as const : undefined;
-    await this.updateRegistryCatalogScope(name, catalogScope, previousCatalogScope).catch((err) => {
-      log.warn(`[visibility] registry catalog scope update failed name=${name}:`, err);
-    });
+    const effective = result?.visibility;
+    const hasEffectiveVisibility = effective === 'private' || effective === 'shared' || effective === 'public';
+    const pending = visibility === 'public' && result?.requestedVisibility === 'public' && result.reviewStatus === 'pending';
+    const applied = effective === visibility && result?.requestedVisibility === undefined && result?.reviewStatus === undefined;
+    if (!hasEffectiveVisibility || (!applied && !pending) || (result.slug !== undefined && result.slug !== name)) {
+      throw new ServerApiError('REMOTE_RESULT_UNKNOWN', 200, 'The visibility response did not confirm the requested state');
+    }
+    const catalogScope = visibility === 'shared' ? 'team' as const : undefined;
+    try {
+      await this.updateRegistryCatalogScope(name, catalogScope, previousCatalogScope);
+    } catch (error) {
+      if (strictCatalogScope) throw error;
+      log.warn(`[visibility] registry catalog scope update failed name=${name}:`, error);
+    }
     return { success: true as const, result };
   }
 
@@ -322,8 +323,6 @@ export class SkillhubMarketService {
         mySkillCount?: number;
       }>;
     }>>(`/api/skills-hub/categories?scope=${scope}${includeEmpty ? '' : '&includeEmpty=false'}`);
-    // Filtering belongs to the server: legacy counts may be absent, and older servers'
-    // team responses may contain public-market counts rather than team counts.
     const categories = flattenHubCategories(items ?? []);
     const totalCount = categories.reduce((s, c) => s + c.count, 0);
     const myTotalCount = categories.reduce((s, c) => s + c.myCount, 0);
@@ -337,8 +336,6 @@ export class SkillhubMarketService {
       type: string;
       source?: string | null;
       isPersonal?: boolean;
-      // Hub /users/teams 一直返回我在该团队的角色,之前 desktop 类型没接出来。
-      // 「我的管理」用它判断 viewer 身份 → 写操作前提示「权限不足」。
       myRole?: 'admin' | 'publisher' | 'viewer';
     }>>('/api/skills-hub/users/teams');
     return { success: true as const, teams };
@@ -361,7 +358,6 @@ export class SkillhubMarketService {
     return this.fetch<SkillhubBatchDetailResponse>(withSkillhubCatalogScope('/api/skills-hub/skills/batch-detail', catalogScope), {
       method: 'POST',
       body: { slugs },
-      // A cancelled window must abort the requests already on the wire, not only stop new ones.
       ...(signal ? { signal } : {}),
     });
   }
@@ -414,10 +410,6 @@ function normalizeInstalledSkillsForHub(items: unknown): SkillhubInstalledSkillF
   return [...bySlug.entries()].map(([slug, version]) => ({ slug, version }));
 }
 
-/**
- * Run every item with a bounded number of in-flight calls. Items keep their input order in the
- * result, and an aborted signal stops dispatching further items before they leave the process.
- */
 async function mapWithConcurrencyLimit<T, R>(
   items: readonly T[],
   run: (item: T) => Promise<R>,

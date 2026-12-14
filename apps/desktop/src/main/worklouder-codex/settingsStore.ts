@@ -1,5 +1,4 @@
 import path from 'node:path';
-/** Main-process persistence for Work Louder keyboard preferences, one file per model. */
 
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
 
@@ -60,7 +59,6 @@ function validateInspectionRaw(raw: Record<string, unknown>): void {
   if (isSettingsRecord(raw.layout.encoder)) validateOptionalSettingsFields(raw.layout.encoder, Object.fromEntries(['left', 'right', 'click', 'longPress'].map(key => [key, action])));
 }
 
-/** Persisted preferences only: never starts the keyboard host or reconciles layout. */
 export function inspectWorkLouderSettings(ownerRoot: string, model: WorkLouderModel) {
   return inspectSettingsJson(path.join(ownerRoot, settingsFileName(model)), (raw) => { validateInspectionRaw(raw); return normalize(raw, model); }, MAX_SETTINGS_BYTES);
 }
@@ -163,17 +161,12 @@ function normalizeLayout(raw: unknown, model: WorkLouderModel): WorkLouderCodexL
   if (microphoneMerged) {
     const alias = slots.ACT10_ACT11;
     const origin = slots.ACT10;
-    // Old files kept the 2U cap on ACT10_ACT11 while ACT10 was still a 1U blank.
-    // Origin is source of truth after that; copying the alias over a user-chosen
-    // MIC (or any other 1U cap) made the picker flash and revert.
     const unmigratedOrigin =
       isWorkLouderCodexBlankKeycap(origin.keycapId) &&
       !isWorkLouderCodexDoubleKeycap(origin.keycapId);
     const aliasHasMergedCap =
       isWorkLouderCodexDoubleKeycap(alias.keycapId) ||
       isWorkLouderCodexMicrophoneKeycap(alias.keycapId);
-    // Old files stored the 2U cap on ACT10_ACT11 and often left ACT10 as MIC.
-    // New files have `merges` and keep origin as source of truth.
     const legacyMergedAlias = value.merges === undefined && aliasHasMergedCap;
     if (aliasHasMergedCap && (legacyMergedAlias || unmigratedOrigin)) {
       slots = { ...slots, ACT10: { ...alias } };
@@ -213,7 +206,6 @@ function normalizeLayout(raw: unknown, model: WorkLouderModel): WorkLouderCodexL
   };
 }
 
-/** First Creator layouts stored empty EMPT actions; those keys would never fire. */
 function isCreatorFactoryBlankSlots(slots: WorkLouderCodexLayout['slots']): boolean {
   return WORKLOUDER_CODEX_COMMAND_SLOTS.every(
     (slot) => isWorkLouderCodexBlankKeycap(slots[slot].keycapId) && slots[slot].action === null,
@@ -296,8 +288,6 @@ export function resetWorkLouderCodexSettings(
   const keepEnabled = store.read().deviceEnabled;
   const settings = store.reset();
   log.info('Work Louder settings reset', { model });
-  // Restore-defaults resets layout and lighting, but never turns the keyboard off
-  // after the user has already chosen to use it in this instance.
   if (keepEnabled) return writeWorkLouderCodexSettingsPatch(model, { deviceEnabled: true });
   return settings;
 }

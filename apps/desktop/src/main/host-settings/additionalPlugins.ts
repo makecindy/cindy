@@ -28,7 +28,6 @@ function choices(domain: Domain): Record<string, Choice[]> {
   }
   if (domain === 'pluginSidebar') return { hidden: plugins.filter(plugin => plugin.supported.mainView).map(plugin => ({ value: plugin.id, label: plugin.name })) };
   const result: Record<string, Choice[]> = {};
-  // Keep the wire shape for older controllers, but offer no retired per-capability pins.
   for (const key of Object.keys(PLUGIN_CINDY_FIELDS)) result[key] = [];
   result.inflightLimits = plugins.filter(plugin => plugin.supported.cindy).map(plugin => ({ value: { ghostId: plugin.id }, label: plugin.name }));
   return result;
@@ -135,7 +134,6 @@ export const nativePluginSettings = {
       const result = await commitHostSidebarHidden(hidden, { ...options, assertCurrent: validate });
       return ready(domain, result.revision, { hidden });
     }
-    // Do not accept older clients' writes to model pins that the runtime does not consume.
     if ([...change.clear, ...Object.keys(change.set)].some(field => field !== 'inflightLimits'))
       throw new HostSettingsError('UNSUPPORTED_CAPABILITY');
     const next = { ...before.value, ...Object.fromEntries(change.clear.map(key => [key, []])), ...change.set };

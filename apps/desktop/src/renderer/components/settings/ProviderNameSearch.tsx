@@ -24,7 +24,6 @@ export function ProviderNameSearch({ choices, open, onOpenChange, onSelect, ...i
   const select = (result: ProviderSearchResult) => { onOpenChange(false); onSelect(result.target); };
   useEffect(() => {
     if (!expanded || active < 0) return;
-    // A closed popover has no option DOM until its portal is mounted again.
     const frame = requestAnimationFrame(() => {
       document.getElementById(`${id}-${active}`)?.scrollIntoView({ block: 'nearest' });
     });
@@ -51,7 +50,6 @@ export function ProviderNameSearch({ choices, open, onOpenChange, onSelect, ...i
             }} />
         </div>
       </PopoverAnchor>
-      {/* Keep wheel events inside the modal dialog’s scroll boundary. */}
       <PopoverContent align="start" sideOffset={6} collisionPadding={8}
         portalContainer={inputRef.current?.closest<HTMLElement>('[role="dialog"]')}
         onEscapeKeyDown={event => { if (event.isComposing || event.keyCode === 229) event.preventDefault(); }}

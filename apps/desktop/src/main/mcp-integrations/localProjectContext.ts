@@ -19,7 +19,6 @@ export interface LocalProjectContext {
   preSend?: () => void;
 }
 
-/** All project operations use one captured account and validate the calling task when present. */
 export async function withLocalProjectContext<T extends object>(
   callerSessionId: string | undefined,
   run: (context: LocalProjectContext) => Promise<ControlResult<T, string>>,
@@ -44,7 +43,6 @@ export async function withLocalProjectContext<T extends object>(
   };
   try {
     await assertTaskActionCurrent();
-    // Authenticated Host adapters and plugins act on the account without a calling task.
     if (callerSessionId !== undefined) {
       const [caller] = await client.drizzle
         .select({ id: sessions.id, remoteHostId: sessions.remoteHostId })
@@ -59,10 +57,6 @@ export async function withLocalProjectContext<T extends object>(
           'UNSUPPORTED_CAPABILITY',
           'Project registration only supports local Cindy tasks.',
         );
-      // Account-generation checkpoint. Bot callers may manage projects; the
-      // helper surface names the five project tools and keeps the rest of
-      // control/history closed. This read must stay so an account switch during
-      // the lookup still fails closed.
       await client.drizzle
         .select({ botId: botSessionLinks.botId })
         .from(botSessionLinks)

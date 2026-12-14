@@ -115,20 +115,15 @@ type CurrentPlanFacts = {
   resumable: boolean;
 };
 
-// 未完成首购只属于当前 checkout 会话，不能展示为当前套餐或阻断重新购买。
 const SUBSCRIPTION_CANCELLABLE_STATUSES = BILLING_SUBSCRIPTION_PURCHASE_BLOCKING_STATUSES;
 
 const PLAN_CHANGE_ENTRY_STATUSES: BillingSubscription['status'][] = ['ACTIVE'];
 const INVOICE_REQUIRED_FIELDS = ['invoiceTitle', 'contact', 'phone', 'email'] as const;
 const GMAIL_COMPOSE_URL = 'https://mail.google.com/mail/?view=cm&fs=1';
 
-/**
- * 沿用现有每页10笔的密度；服务端统一查询成功充值和每笔已付订阅账单。
- */
 const ORDER_HISTORY_LIMIT = 10;
 const PROMOTIONAL_GRANTS_PAGE_SIZE = 10;
 
-/** 订单号展示保留首尾用于对单，中段固定脱敏；复制仍使用服务端返回的完整原值。 */
 function maskedOrderId(orderId: string): string {
   if (orderId.length <= 2) return '*'.repeat(orderId.length);
   const visibleEdgeLength = Math.min(8, Math.floor((orderId.length - 1) / 2));
@@ -139,7 +134,6 @@ function isCurrentTaxInvoice(
   candidate: BillingTaxInvoice | null | undefined,
   current: BillingTaxInvoice | null | undefined,
 ): candidate is BillingTaxInvoice {
-  // Both timestamps are validated as canonical UTC ISO strings in main.
   return Boolean(candidate && (!current || candidate.updatedAt >= current.updatedAt));
 }
 
@@ -155,7 +149,6 @@ function latestRefundRequest(
 ) {
   if (!previous) return incoming;
   if (!incoming) return previous;
-  // Match the server's latest-application order, then compare versions of the same application.
   if (incoming.createdAt !== previous.createdAt) {
     return incoming.createdAt > previous.createdAt ? incoming : previous;
   }
@@ -312,13 +305,8 @@ function balanceIssue(error: unknown): Exclude<BalanceIssue, null> {
   return 'UNAVAILABLE';
 }
 
-/** 付款成功后取回这一单礼品卡的间隔（毫秒）：首读立即进行，之后逐次退避，最多 5 次。 */
 export const PURCHASED_CARDS_RETRY_DELAYS_MS = [0, 2_000, 4_000, 8_000, 16_000] as const;
 
-/**
- * Kept as a compatibility export for focused tests and old imports.
- * The actual product entry now lives in Settings.
- */
 export function BillingPage() {
   const { dataOwnerId, user } = useAuth();
   return (
@@ -337,9 +325,7 @@ export function BillingSettingsSection({
   accountEmail = null,
 }: {
   accountId: string | null;
-  /** 账号昵称，礼品卡署名默认用它。 */
   accountName?: string | null;
-  /** 账号邮箱，自助开票默认预填接收邮箱。 */
   accountEmail?: string | null;
 }) {
   const { t, i18n } = useTranslation();
@@ -359,8 +345,6 @@ export function BillingSettingsSection({
   const [usageDetailsUnavailable, setUsageDetailsUnavailable] = useState(false);
   const [loadingBalance, setLoadingBalance] = useState(true);
   const [balanceError, setBalanceError] = useState<BalanceIssue>(null);
-  // 订单记录按账号天然隔离:BillingPage 用 `billing:<dataOwnerId>` 做 key,换账号会整段
-  // 重挂,这份 state 连同缓存一起重建,不会把上一个账号的订单渲染给新账号。
   const [orderHistory, setOrderHistory] = useState<BillingPaymentHistory & {
     cursor?: string;
     previousCursors: (string | undefined)[];
@@ -379,7 +363,6 @@ export function BillingSettingsSection({
     code: null,
   });
   const [giftCardPurchaseOpen, setGiftCardPurchaseOpen] = useState(false);
-  // 付款成功后的「N 张礼品卡已备好」：cards 为 null 表示还在取回这一单的卡。
   const [purchasedDialog, setPurchasedDialog] = useState<{
     open: boolean;
     orderId: string | null;
@@ -387,7 +370,6 @@ export function BillingSettingsSection({
   }>({ open: false, orderId: null, cards: null });
   const giftCards = usePurchasedGiftCards();
   const giftCardsSectionRef = useRef<HTMLDivElement>(null);
-  /** 正在发到邮箱的那张卡（弹窗打开）；按 cardId 记，弹窗里始终显示列表里的最新状态。 */
   const [emailCardId, setEmailCardId] = useState<string | null>(null);
   const openGiftCardEmail = giftCards.state.emailSupported
     ? (card: BillingPurchasedGiftCard) => setEmailCardId(card.cardId)
@@ -411,9 +393,6 @@ export function BillingSettingsSection({
   const resumeSubscriptionLockRef = useRef(false);
   const subscriptionPortalLockRef = useRef(false);
   const subscriptionPortalRefreshPendingRef = useRef(false);
-  // 取消订阅的 DELETE 不带 subscriptionId,服务端按「请求时已认证的账号」执行。
-  // ConfirmDialogProvider 挂在 AuthProvider 之外(见 App.tsx),弹窗会活过本 section
-  // 因 dataOwnerId 变化而发生的卸载,所以必须记住确认时的账号与挂载态。
   const accountIdRef = useRef(accountId);
   const sectionMountedRef = useRef(true);
 
@@ -439,15 +418,6 @@ export function BillingSettingsSection({
     resetSelection();
   }, [resetSelection]);
 
-  /**
-   * 深链 `?tab=billing&intent=topup|subscribe|plan-change` —— 供应商设置页账户资产
-   * 模块的入口。弹窗依赖本 section 的目录 / 订阅 / checkout 状态，跨 feature 只投递
-   * 意图。消费即从 URL 摘除（replace，防返回/刷新重复弹窗），与 ProvidersSection 的
-   * `?connect` 同款契约。
-   *
-   * topup 立即打开：充值弹窗自己会等目录。subscribe / plan-change 等目录和订阅都回来
-   * 再开，避免先弹出可购买再变成 blocked，或 plan-change 入口还没算出来就空弹。
-   */
   const [searchParams, setSearchParams] = useSearchParams();
   useEffect(() => {
     if (searchParams.get('intent') !== 'topup') return;
@@ -458,7 +428,6 @@ export function BillingSettingsSection({
     setTopupDialogOpen(true);
   }, [resetSelection, searchParams, setSearchParams]);
 
-  // 礼品卡唤起链接：兑换码不进 URL，由 MainLayout 暂存在内存，这里取走一次。
   useEffect(() => {
     if (searchParams.get('intent') !== 'redeem-gift-card') return;
     const next = new URLSearchParams(searchParams);
@@ -490,7 +459,6 @@ export function BillingSettingsSection({
   }, []);
 
   const loadOrders = useCallback(async (cursor?: string, previousCursors: (string | undefined)[] = []) => {
-    // Only the active read collects write receipts that arrive while it is pending.
     const invoiceChanges = new Map<string, BillingTaxInvoice>();
     const request = { cursor, previousCursors, invoiceChanges };
     ordersRequestRef.current = request;
@@ -560,15 +528,12 @@ export function BillingSettingsSection({
         .finally(() => setLoadingCatalog(false)),
       loadSubscription(),
       loadBalance(),
-      // 进入页面和手动刷新都回到最新一页，自动续费的账单也从同一服务端历史读取。
       loadOrders(),
       giftCards.reload(),
     ]);
   }, [giftCards.reload, loadBalance, loadOrders, loadSubscription]);
 
   const refreshXdModelsAfterEntitlementChange = useCallback(async () => {
-    // 订阅权益会改变 Model Access 按当前用户返回的模型集合。这里必须走 XD 的
-    // 主进程真源刷新，不能只重载 Billing state 后继续使用 active-catalog 的旧快照。
     await window.electronAPI.maker.refreshBuiltinProviderModels('xd');
   }, []);
 
@@ -580,10 +545,6 @@ export function BillingSettingsSection({
     const refreshAfterPortal = () => {
       if (!subscriptionPortalRefreshPendingRef.current) return;
       subscriptionPortalRefreshPendingRef.current = false;
-      // Stripe Portal can upgrade, downgrade, cancel, or resume a subscription. Billing
-      // state and the XD catalog are separate snapshots, so returning to Cindy must refresh
-      // both explicitly; the app-wide focus refresh is throttled and cannot provide this
-      // entitlement boundary.
       void Promise.allSettled([loadBillingState(), refreshXdModelsAfterEntitlementChange()]);
     };
     const onVisible = () => {
@@ -604,13 +565,9 @@ export function BillingSettingsSection({
       setCurrentSubscription(null);
       void loadSubscription();
     }
-    // 关闭支付弹窗后重读服务端确认的成功历史；未付款记录不进入此列表。
     void loadOrders();
   }, [checkout, loadOrders, loadSubscription]);
 
-  // 付款成功后取回这一单的卡。发卡与支付成功同事务，但列表请求可能失败，或在发卡结果可见之前
-  // 就到了：按 0、2、4、8、16 秒最多读 5 次（共约 30 秒），读到这一单的卡就停；仍没有才显示
-  // 「稍后会出现在我买的礼品卡」。弹窗关闭、计费页卸载（含切换账号）即停，不再读取。
   const purchasedWaitRef = useRef(0);
   useEffect(() => {
     if (!purchasedDialog.open) purchasedWaitRef.current += 1;
@@ -643,7 +600,6 @@ export function BillingSettingsSection({
     const previousPhase = previousCheckoutPhaseRef.current;
     previousCheckoutPhaseRef.current = checkout.state.phase;
     if (previousPhase === checkout.state.phase) return;
-    // 支付阶段落位时重新读取已确认历史；当前支付结果仍由原支付弹窗承接。
     if (
       checkout.state.phase === 'AWAITING_PAYMENT' ||
       checkout.state.phase === 'COMPLETED' ||
@@ -655,7 +611,6 @@ export function BillingSettingsSection({
     }
     if (previousPhase !== 'COMPLETED' && checkout.state.phase === 'COMPLETED') {
       if (isGiftCardCheckout(checkout.state)) {
-        // 买礼品卡不改变买家自己的余额和分组：支付弹窗换成「礼品卡已备好」，取回这一单的卡。
         const orderId = checkout.state.order?.orderId ?? null;
         checkout.close();
         setPurchasedDialog({ open: true, orderId, cards: null });
@@ -663,8 +618,6 @@ export function BillingSettingsSection({
         return;
       }
       void loadBalance();
-      // 服务端的 paid tier 认有效订阅、兑换过的礼品卡和未全额退款的成功充值订单；两类支付
-      // 完成都必须重拉 `/models`，由服务端重算 tier 并收敛 AIGateway access group。
       if (checkout.state.kind === 'TOPUP' || checkout.state.kind === 'SUBSCRIPTION') {
         void refreshXdModelsAfterEntitlementChange().catch(() => undefined);
       }
@@ -687,8 +640,6 @@ export function BillingSettingsSection({
 
   const handlePlanChangeSettled = useCallback(
     (kind: PlanChangeSettledKind) => {
-      // APPLIED is the only settle that moves credits; one full reload covers
-      // subscription, catalog, and balance without a second balance call.
       if (kind === 'APPLIED') {
         void loadBillingState();
         void refreshXdModelsAfterEntitlementChange().catch(() => undefined);
@@ -725,7 +676,6 @@ export function BillingSettingsSection({
   );
   const giftCardOffers = useMemo(() => giftCardOffersOf(catalog), [catalog]);
 
-  /** 兑换给自己：取回兑换码后走已有的兑换弹窗（预览 → 确认领取）。 */
   const redeemPurchasedGiftCard = useCallback(
     async (card: BillingPurchasedGiftCard) => {
       const result = await giftCards.reveal(card);
@@ -972,8 +922,6 @@ export function BillingSettingsSection({
         cancelText: t('commonUi.confirmDialog.cancel'),
       });
       if (!confirmed) return;
-      // 确认期间账号被换掉(或本 section 已卸载)就放弃:再发请求会取消到另一个账号
-      // 的订阅状态。
       if (!sectionMountedRef.current || accountIdRef.current !== confirmingAccountId) return;
 
       setCancelingSubscription(true);
@@ -1021,7 +969,6 @@ export function BillingSettingsSection({
         cancelText: t('commonUi.confirmDialog.cancel'),
       });
       if (!confirmed) return;
-      // 确认期间账号被换掉(或本 section 已卸载)就放弃:恢复会作用到另一个账号的订阅。
       if (!sectionMountedRef.current || accountIdRef.current !== confirmingAccountId) return;
 
       setResumingSubscription(true);
@@ -1033,7 +980,6 @@ export function BillingSettingsSection({
       } catch (error) {
         const ipcError = extractIpcError(error);
         if (ipcError?.code === 'RESUME_NOT_AVAILABLE') {
-          // 服务端已否定当前投影，立即重拉，避免继续展示过期的恢复入口。
           void loadSubscription();
         }
         toast.error(
@@ -1049,10 +995,6 @@ export function BillingSettingsSection({
     }
   }, [confirm, currentSubscription, loadSubscription, t]);
 
-  // The server quote remains authoritative for business reachability. Until
-  // that contract supports cross-interval/provider changes, keep those two
-  // client-side compatibility gates so the dialog cannot offer known-invalid
-  // targets.
   const planChangeCandidates = useMemo<PlanChangeCandidate[]>(() => {
     if (!showPlanChangeEntry || !currentPlan || !currentProvider) return [];
     return subscriptionOffers
@@ -1126,9 +1068,6 @@ export function BillingSettingsSection({
     const intent = searchParams.get('intent');
     if (intent !== 'subscribe' && intent !== 'plan-change') return;
     if (loadingCatalog || loadingSubscription) return;
-    // 目录或订阅请求失败时 loading 也会结束。此时还不知道能不能打开对应弹窗，
-    // 不能把 intent 摘掉 —— 用户点刷新成功后才能重放。加载成功但没有改档入口
-    // 才消费 plan-change（落地计费页，重放也不会弹出）。
     if (catalogError || subscriptionError) return;
     const next = new URLSearchParams(searchParams);
     next.delete('intent');
@@ -1162,7 +1101,6 @@ export function BillingSettingsSection({
     }
     if (!isCatalogOfferPurchasable(entry)) return;
     setSelectedOfferCode(offerCode);
-    // 只有一种支付方式时默认选中,免去一次多余点击。
     setSelectedPurchaseOptionId(
       entry.purchaseOptions.length === 1 ? entry.purchaseOptions[0].id : null,
     );
@@ -1197,7 +1135,6 @@ export function BillingSettingsSection({
   };
 
   const openPlanChange = () => {
-    // 已排期变更可替换；付款处理中仍由服务端保留原单并复核。
     setPlanChangeTargetOpen(true);
   };
 
@@ -1227,8 +1164,6 @@ export function BillingSettingsSection({
   const closePlanChangeStatus = () => {
     const phase = planChange.state.phase;
     planChange.close();
-    // Leaving an open change mid-flow: re-sync the pending projection so the
-    // banner reflects what is still open on the server.
     if (phase === 'QUOTE_READY' || phase === 'PENDING_PROVIDER' || phase === 'AWAITING_PAYMENT')
       void loadSubscription();
   };
@@ -1243,7 +1178,6 @@ export function BillingSettingsSection({
     try {
       opened = (await window.electronAPI.openExternal(`mailto:${BILLING_FEEDBACK_EMAIL}`)).success;
     } catch {
-      // IPC rejection and a missing mail application use the same visible error below.
     }
     if (!opened) {
       toast.error(t('billing.orders.invoice.sendFailed', { email: BILLING_FEEDBACK_EMAIL }));
@@ -1327,7 +1261,6 @@ export function BillingSettingsSection({
             />
           </BillingGroup>
 
-          {/* 没买过卡（成功读到空列表，或旧服务端没有这个接口）才不显示；读取失败要显示错误与重试。 */}
           {(giftCards.state.cards.length > 0 || giftCards.state.error) && (
             <div ref={giftCardsSectionRef}>
               <BillingGroup
@@ -1498,18 +1431,13 @@ export function BillingSettingsSection({
         initialCode={giftCardDialog.code}
         onClose={() => setGiftCardDialog({ open: false, code: null })}
         onCodeUnusable={(code) => {
-          // 查询或领取时发现码已用不了（比如在另一台设备上兑换过）：同样清掉缓存并重读列表。
           giftCards.forgetCode(code);
           void giftCards.reload();
         }}
         onRedeemed={(code) => {
           void loadBalance();
-          // 兑换的可能是自己买的卡：先清掉缓存的这张卡的码（重读列表失败时也不能再复制出已兑换的码），
-          // 再重读列表让这张卡的状态随之变化。
           giftCards.forgetCode(code);
           void giftCards.reload();
-          // 兑换礼品卡与充值等同进入 paid tier；重拉 `/models` 让服务端立即收敛
-          // AIGateway access group，模型选择器当场解锁付费模型。
           void refreshXdModelsAfterEntitlementChange().catch(() => undefined);
         }}
       />
@@ -1527,7 +1455,6 @@ export function BillingSettingsSection({
 
       <GiftCardPurchasedDialog
         open={purchasedDialog.open}
-        // 这一单的卡按列表里的最新状态显示（发到邮箱后的状态随列表刷新）。
         cards={purchasedDialog.cards?.map(latestGiftCard) ?? null}
         giftCards={giftCards}
         onRedeemSelf={(card) => void redeemPurchasedGiftCard(card)}
@@ -1546,7 +1473,6 @@ export function BillingSettingsSection({
         onClose={() => setEmailCardId(null)}
         onSend={async (card, email) => {
           const result = await giftCards.sendEmail(card, email);
-          // 已离开计费页（含切换账号）就不再提示。
           if (result.ok && sectionMountedRef.current) {
             toast.success(t('billing.giftCardPurchase.toasts.emailQueued', { email: result.card.email?.recipient ?? email }));
           }
@@ -1810,7 +1736,6 @@ function SubscriptionOverviewCard({
   );
 }
 
-// 服务端普通订阅投影只下发 SCHEDULED 变更：它是已确定的期末事实，展示并允许撤销。
 function PendingPlanChangeBanner({
   pending,
   targetName,
@@ -1899,7 +1824,6 @@ function BalanceOverviewCard({
   loading: boolean;
   onPurchase: () => void;
   onRedeemGiftCard: () => void;
-  /** 目录里有可买的礼品卡时才出现「购买礼品卡」。 */
   onBuyGiftCard?: () => void;
 }) {
   const { t, i18n } = useTranslation();
@@ -2092,7 +2016,6 @@ function PromotionalGrantsCard({ usage }: { usage: ModelAccessCreditUsage }) {
     page * PROMOTIONAL_GRANTS_PAGE_SIZE,
   );
 
-  // 保留主干的滚动条宽度补偿；翻页会重新挂载列表，因此同时按页码重新测量。
   const listRef = useRef<HTMLDivElement>(null);
   const [scrolls, setScrolls] = useState(false);
   const grantCount = usage.promotionalGrants.length;
@@ -2218,10 +2141,6 @@ function PromotionalGrantStatus({ state }: { state: ModelAccessPromotionalGrantS
   );
 }
 
-/**
- * 订单记录卡。行结构与 PromotionalGrantsCard 同一套(12px 容器 + 1px 分隔行 + 左列双行
- * 加右侧数列),因为它们在同一页里是同一类东西:一条条只读流水。
- */
 type BillingRequest = {
   order: Pick<BillingPaymentHistoryRecord, 'amount' | 'currency' | 'provider' | 'providerTransactionId'> & {
     orderId: string;
@@ -2257,7 +2176,6 @@ export function OrderHistoryCard({
   onNext: () => void;
   onPrevious?: () => void;
   onRetry: () => void;
-  /** 读取退款进度或提交、撤回后，重新拉取当前显示的订单页。 */
   onRefresh?: () => void;
 }) {
   const { t, i18n } = useTranslation();
@@ -2277,7 +2195,6 @@ export function OrderHistoryCard({
   }, [orderDialogOpen]);
 
   const invoiceReturnFocus = () => {
-    // Radix also calls this when a view is replaced inside the open flow.
     if (orderDialogOpenRef.current || invoiceOpenerRef.current === null) return null;
     const recordId = invoiceOpenerRef.current;
     invoiceOpenerRef.current = null;
@@ -2292,7 +2209,6 @@ export function OrderHistoryCard({
     : undefined;
   const viewingInvoice = isActiveTaxInvoice(selectedInvoiceOrder?.taxInvoice);
   const activeTaxInvoiceOrder = viewingInvoice ? latestInvoiceOrder ?? selectedInvoiceOrder : selectedInvoiceOrder;
-  // Keep the request form mounted when a refresh discovers an existing invoice.
   const existingInvoiceOrder = !viewingInvoice && latestInvoiceOrder && isActiveTaxInvoice(latestInvoiceOrder.taxInvoice)
     ? latestInvoiceOrder
     : undefined;
@@ -2377,7 +2293,6 @@ export function OrderHistoryCard({
                   </span>
                 )}
               </p>
-              {/* 可见值只露首尾；整块按钮含 Copy 图标，点击任一位置都复制完整订单号。 */}
               <button
                 type="button"
                 onClick={() => void copyOrderId(order.sourceId)}
@@ -2449,7 +2364,6 @@ export function OrderHistoryCard({
                   <RefundActionLabel viewing={isActiveRefundRequest(order.refundRequest)} />
                 </Button>
               ) : (
-                // 不可退款的行留出同宽空位，让上下行的按钮与状态继续对齐。
                 <span aria-hidden="true" className="invisible hidden lg:inline-flex">
                   <Button variant="secondary" tabIndex={-1} className="whitespace-nowrap px-3">
                     <RefundActionLabel viewing={false} />
@@ -2520,10 +2434,6 @@ export function OrderHistoryCard({
   );
 }
 
-/**
- * 「申请退款」与「查看进度」叠在同一格里，按钮宽度取两者较长的那个：各行按钮同宽，
- * 状态文字和开票按钮在任何语言下都上下对齐。
- */
 function RefundActionLabel({ viewing }: { viewing: boolean }) {
   const { t } = useTranslation();
   const labels = [t('billing.orders.refund.action'), t('billing.orders.refundRequest.viewAction')];
@@ -2543,7 +2453,6 @@ function RefundActionLabel({ viewing }: { viewing: boolean }) {
   );
 }
 
-/** 行内状态：进行中或被拒的退款申请优先于订单本身的完成态。 */
 function orderStatusKey(order: BillingPaymentHistoryRecord): string {
   const refundRequest = order.refundRequest ?? null;
   if (refundRequest && isActiveRefundRequest(refundRequest)) return `billing.orders.refundRequest.status.${refundRequest.status}`;
@@ -2554,7 +2463,6 @@ function orderStatusKey(order: BillingPaymentHistoryRecord): string {
   return 'billing.orders.states.completed';
 }
 
-/** 已全额退款或没有实付的订单不再提供退款入口；有进行中的申请时始终可查看进度。 */
 function canRequestRefund(order: BillingPaymentHistoryRecord): boolean {
   if (isActiveRefundRequest(order.refundRequest)) return true;
   return order.refundSummary.status !== 'REFUNDED' && order.amountPaidMinor !== 0;
@@ -2751,7 +2659,6 @@ function GrantAmount({ label, amount }: { label: string; amount: string }) {
   const { i18n } = useTranslation();
   const billingLocale = i18n.resolvedLanguage ?? i18n.language;
   return (
-    // 窄窗口下三项排在名称下面，和名称一起靠左；宽窗口下与名称同一行，按数字靠右对齐。
     <div className="min-w-0 text-left lg:text-right">
       <p className="truncate text-10 text-[var(--text-tertiary)]">{label}</p>
       <p className="mt-0.5 truncate text-11 font-medium tabular-nums text-[var(--text-primary)]">

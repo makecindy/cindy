@@ -32,9 +32,6 @@ describe("mobile share selection eligibility", () => {
   });
 });
 
-// tier: unit. System sharing may stay pending after handoff. Selection must
-// disappear immediately; an opening error restores it without reviving an old
-// task or overwriting a newer selection. Eligibility tests do not cover this.
 it("closes selection at handoff and restores it only before newer user actions", () => {
   try {
     shareSelectionStore.enter("task-a", "first");

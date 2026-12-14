@@ -1,7 +1,3 @@
-/** Unit geometry regression for outward sidebar expansion: preserve chat width with
- * proportional or saved pixel widths. Existing layout tests did not solve native growth;
- * an 800px equal split or an additional docked pane exposes the missing divider/ratio delta.
- */
 import { describe, expect, it } from 'vitest';
 import { sidebarExpansionWidth } from '../sidebarExpansion';
 

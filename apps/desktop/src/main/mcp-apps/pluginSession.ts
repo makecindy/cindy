@@ -13,7 +13,6 @@ function sessionPageError(code: string): never {
   throw Object.assign(new Error(code), { code });
 }
 
-/** Source identity comes from the registered, approved installation, never from a page request. */
 export function requirePluginSessionView(instanceId: string, viewId: string, sourceKey?: string) {
   const manager = getGhostManager();
   const ghost = manager.findInstalledInstance(instanceId)
@@ -106,8 +105,7 @@ export async function bindPluginSessionPage(sessionId: string, options: {
         if (patch.status === 'deleted' || patch.status === 'active' || patch.status === 'archived') status = patch.status;
         if (typeof patch.title === 'string') title = patch.title;
         if (status !== 'deleted' && ('title' in patch || 'status' in patch)) {
-          // A lifecycle update can retire the View before delivery.
-          try { changed(); } catch { /* The standard View lifecycle releases it. */ }
+          try { changed(); } catch { }
         }
       });
     },

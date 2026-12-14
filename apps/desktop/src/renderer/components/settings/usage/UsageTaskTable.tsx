@@ -1,17 +1,3 @@
-/**
- * UsageTaskTable — 「最耗 token 的任务」(设置 → 用量历史)。
- *
- * 数据来自用量历史 payload 的 taskDaily / tasks(main 侧 daily_session_usage,多设备范围
- * 合并了其它电脑同步来的行):按所选时间范围对每个任务**在该范围内**产生的 token 求和,
- * 取前 TOP_TASKS 名。每日 × 任务的记录从功能上线起积累,更早的用量不计入 —— 所选范围
- * 早于最早记录时,卡片副标题注明「按天统计从 X 起」。
- *
- * 任务标题是跳转到该任务的链接;整行是鼠标的放大命中区(键盘仍只落在链接上)。其它电脑
- * 的任务只有在远程设备列表里能找到时才可点击(需要该设备已连接)。
- *
- * 标题 / 模型 / 供应商 / 上下文取任务当前值,不是每轮事实;providerId 为 null 留空。
- */
-
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useNavigate } from 'react-router-dom';
@@ -29,16 +15,10 @@ import { useRemoteProjectSessions } from '@/features/device-link/remoteProjectsS
 import { formatUsagePercent } from './formatUsagePercent';
 import { isUsageDayInRange, type UsageHistoryRange } from './usageHistoryStats';
 
-/** 展示条数 —— 与"最耗"的语义匹配, 不做成完整列表 (那是任务侧栏的事)。 */
 const TOP_TASKS = 8;
 const UNKNOWN_VALUE = '—';
-/** payload 里本机任务的设备键(见 main usageHistory LOCAL_TASK_DEVICE)。 */
 const LOCAL_TASK_DEVICE = 'local';
 
-/**
- * 列宽口径: 右侧五列都是短的定长内容, 按各自内容取满宽; 任务名是自由文本, 只能吃剩下
- * 的空间。`w-full + max-w-0` 让任务列先塌到 0 再领走余量, 内层 truncate 才生效。
- */
 const TH_CLASS =
   'whitespace-nowrap border-b border-[var(--border-default)] pb-2 pl-3 text-right text-12 font-medium text-[var(--text-secondary)]';
 const TD_CLASS =
@@ -56,11 +36,9 @@ export interface UsageTaskRow {
   contextTokens: number;
   contextWindow: number;
   lastActiveAt: number;
-  /** 所选范围内的 token。 */
   tokens: number;
 }
 
-/** 按所选范围汇总每个任务的 token,降序取前 TOP_TASKS。 */
 export function buildUsageTaskRows(
   history: UsageHistoryPayload | null,
   range: UsageHistoryRange,
@@ -87,10 +65,6 @@ export function buildUsageTaskRows(
   return rows.sort((a, b) => b.tokens - a.tokens).slice(0, TOP_TASKS);
 }
 
-/**
- * 最早有每日 × 任务记录的日期;所选范围早于它时返回它(用于「按天统计从 X 起」),
- * 否则返回 null。
- */
 export function usageTaskCoverageStart(
   history: UsageHistoryPayload | null,
   range: UsageHistoryRange,
@@ -100,7 +74,6 @@ export function usageTaskCoverageStart(
     (min, row) => (row.day < min ? row.day : min),
     history.taskDaily[0].day,
   );
-  // 所选范围内是否有早于最早记录的日期:检查最早记录的前一天是否落在范围里。
   const [y, m, d] = earliest.split('-').map(Number);
   const prev = new Date(y, (m ?? 1) - 1, (d ?? 1) - 1);
   const prevKey = `${prev.getFullYear()}-${String(prev.getMonth() + 1).padStart(2, '0')}-${String(prev.getDate()).padStart(2, '0')}`;
@@ -122,7 +95,6 @@ export function UsageTaskTable({
   const remoteSessions = useRemoteProjectSessions();
   const deviceNames = new Map((devices ?? []).map((device) => [device.deviceId, device.name]));
 
-  /** 其它电脑的任务:只认该设备当前已连接时的会话快照(断线后快照仍保留,但任务不可达)。 */
   const remoteSessionFor = (row: UsageTaskRow) =>
     remoteSessions.find(
       (session) =>
@@ -175,7 +147,6 @@ export function UsageTaskTable({
               className={cn(
                 openable && 'cursor-pointer transition-colors hover:bg-[var(--surface-hover)]',
               )}
-              // 整行只是鼠标的放大命中区;键盘与读屏仍落在标题链接上。
               onClick={openable ? () => openRow(row) : undefined}
             >
               <td className={cn(TD_CLASS, TASK_COL_CLASS, 'text-left')}>

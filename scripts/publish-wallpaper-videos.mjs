@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Verify/publish original wallpaper images and videos; only small previews are bundled.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { createHash } from "node:crypto";
@@ -44,13 +43,11 @@ for (const [id, entry] of Object.entries(manifest)) {
     [entry.image, ".webp", "image/webp"],
   ]) {
     if (!asset) continue;
-    // Read-only CDN checks verify against the manifest alone; clean checkouts lack originals.
     if (checkCdn) {
       if (entry.delivery === "cdn") assets.push({ id, ...asset, ext, mime });
       continue;
     }
     let file = path.resolve(source, id + ext);
-    // Accept both the prepared hash-named upload folder and the old external HD input layout.
     if (directory) {
       const candidates = [file, path.resolve(source, asset.sha256 + ext)];
       if (ext === ".mp4") candidates.push(path.resolve(source, id + "-hd.mp4"));
@@ -85,7 +82,6 @@ console.log(
     " bytes",
 );
 if (checkCdn || !verifyOnly) {
-  // Read-only verification needs no OSS credentials and never uploads.
   let config;
   if (checkCdn) {
     const cdnEnvName = {

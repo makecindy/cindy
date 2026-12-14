@@ -1,9 +1,3 @@
-/*
- * 生产入口：真实 HTTP、Goal IPC 绑定、Host 输入协调器和 SQLite。
- * 覆盖缺口：桌面 Goal 测试不经过 Host 受理、结算、Stop 和撤权边界。
- * 最小失败输入：一条历史目标、一次受理回执或终态、一次同步进入 hold 或切号。
- * tier：进程内联调，使用临时目录、回环端口和替身 SDK。
- */
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -20,12 +14,13 @@ import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } 
 import { messages, sessionGoals, sessions } from '../../../desktop/src/main/localDb/schema.ts';
 import { setSessionRouteLockImplementation } from '../../../desktop/src/main/localDb/sessionRouteLock.ts';
 import { acquireSendToSessionLock, withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
+import { onUiSessionIntervention, publishUiSessionIntervention } from '../../../desktop/src/main/maker-ipc/uiContinuationSignal.ts';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.ts';
 import { SILENT_STOP_AUTO_RESUME_SETTINGS_FILE } from '../../../desktop/src/main/maker-host/silentStopAutoResumeSettingsCore.ts';
 import { SILENT_STOP_RESUME_PROMPT } from '../../../desktop/src/main/maker-ipc/silentStopAutoResume.ts';
 import { markGoalTurnEndedDurable, markSessionTurnStartedDurable, markSessionTurnEnded, drainSessionActiveTurnWrites } from '../../../desktop/src/main/localDb/sessionActiveTurn.ts';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
-import { createHostGoalRuntime } from '../agent/goal-runtime.ts';
+import { createHostGoalRuntime, startupResumeGoalPorts } from '../agent/goal-runtime.ts';
 import { createInputQueue } from '../agent/input-queue.mjs';
 import { holdError } from '../agent/profile-hold.ts';
 import { createHostRuntimeSelection, hostRuntimeSelectionQueueHooks } from '../agent/runtime-selection.ts';
@@ -38,7 +33,8 @@ import { createHostService } from '../service.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
 import { createWebAuth } from '../web-auth.mjs';
-import { makerGoalIpcBindings } from './maker-goal.ts';
+import { assembleHostFamilies, HOST_FAMILY_ASSEMBLY } from '../assembly/manifest.ts';
+import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 
 const TASK = 'goal-fixture';
 const OTHER_TASK = 'ordinary-task';
@@ -49,8 +45,6 @@ const deferred = () => Promise.withResolvers();
 
 async function fixture(context, gitSnapshot, options) {
   const setupFinished = deferred();
-  // node:test may start teardown as soon as the test times out, while
-  // startup is still registering resources for the LIFO cleanup.
   context.after(() => setupFinished.promise);
   const t = lifoCleanup(context);
   try {
@@ -62,7 +56,7 @@ async function fixture(context, gitSnapshot, options) {
   }
 }
 
-async function startFixture(t, gitSnapshot, { silentStopEnabled = true, rollover } = {}) {
+async function startFixture(t, gitSnapshot, { silentStopEnabled = true, rollover, admission } = {}) {
   const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-goal-http-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   configureUserDataDir(root);
@@ -122,8 +116,6 @@ async function startFixture(t, gitSnapshot, { silentStopEnabled = true, rollover
   };
   live.abort = async () => { onAbort(); await abort(); };
   const insertMessage = createHostMessageStore({ getOwner: getCurrentDbClientSnapshot, publish: events.publish });
-  // The old queue's DB lease survives until its production teardown. The
-  // route's owner stamp and Goal's current DB can advance while a reply waits.
   const queueOwner = getCurrentDbClientSnapshot();
   const pendingHandoff = { peek: async () => null, consume() {} };
   const queueHooks = hostRuntimeSelectionQueueHooks(() => selection, { isSessionRestarting: () => false });
@@ -166,7 +158,7 @@ async function startFixture(t, gitSnapshot, { silentStopEnabled = true, rollover
     codexProxyAuthInjectionState: () => null, log: { ...logger, debug() {} },
   });
   const goal = createHostGoalRuntime({
-    input: queue, getSession: maker.getSession, getOwner: getCurrentDbClientSnapshot,
+    admission, input: queue, getSession: maker.getSession, getOwner: getCurrentDbClientSnapshot,
     ownerStamp: () => stamp, isReady: () => true, logger, insertMessage,
     pendingHandoff,
     getDefaults: () => ({ maxTurns: 3, budgetTokens: null, noProgressLimit: 3 }),
@@ -180,7 +172,8 @@ async function startFixture(t, gitSnapshot, { silentStopEnabled = true, rollover
   const logs = [];
   const assertWritable = () => { const hold = queue.profileHoldReason(); if (hold) throw holdError(hold); };
   const route = createHostIpcRoute({
-    instanceId: INSTANCE, entries: HOST_IPC_FAMILIES['maker-goal'], readOwnerStamp: () => stamp, bindings: makerGoalIpcBindings({ goal }),
+    instanceId: INSTANCE, entries: HOST_IPC_FAMILIES['maker-goal'], readOwnerStamp: () => stamp,
+    bindings: assembleHostFamilies(HOST_FAMILY_ASSEMBLY, testAssemblyContext({ goal, assertWritable }))['maker-goal'],
     assertWritable, log: item => logs.push(item),
   });
   const service = createHostService({ input: queue, profileHold: queue.profileHoldReason });
@@ -206,7 +199,7 @@ async function startFixture(t, gitSnapshot, { silentStopEnabled = true, rollover
     });
   }
   return {
-    a, b, live, maker, queue, pushes, logs,
+    a, b, live, maker, queue, pushes, logs, goal,
     set: (objective = 'Check fixture output') => invoke('set', [{ sessionId: TASK, objective }]),
     read: () => invoke('get-status', [TASK]),
     stop: (id = TASK) => post('/api/input/stop', { sessionId: id }),
@@ -263,6 +256,22 @@ async function readGoalPush(response) {
   }
 }
 
+test('startup recovery follows the current owner and yields to active and usage-limited goals', async t => {
+  const f = await fixture(t);
+  const { goalOwnsProbe } = startupResumeGoalPorts(() => f.goal);
+  const db = f.a.client.drizzle;
+  db.insert(sessionGoals).values({
+    sessionId: TASK, objective: 'Finish report', status: 'active', agentKind: 'claude-code', startedAt: 1, updatedAt: 1,
+  }).run();
+  assert.equal(await goalOwnsProbe(TASK), true);
+  for (const [status, expected] of [['paused', false], ['usageLimited', true]]) {
+    db.update(sessionGoals).set({ status }).where(eq(sessionGoals.sessionId, TASK)).run();
+    assert.equal(await goalOwnsProbe(TASK), expected);
+  }
+  clearCurrentDbClient();
+  assert.equal(await goalOwnsProbe(TASK), false);
+});
+
 test('cold status is observation, and an accepted goal continues after the window disconnects', { timeout: 10_000 }, async t => {
   const f = await fixture(t);
   const { drizzle: db } = f.a.client;
@@ -305,6 +314,45 @@ test('cold status is observation, and an accepted goal continues after the windo
   const marker = f.a.sqlite.prepare('SELECT active_turn_started_at, last_turn_ended_at FROM sessions WHERE id = ?').get(TASK);
   assert.ok(marker.last_turn_ended_at >= marker.active_turn_started_at);
   assert.equal(f.live.sent.length, 2);
+});
+
+test('a waiting Goal keeps its wait visible to status reads and wakes on new input', { timeout: 10_000 }, async t => {
+  const f = await fixture(t);
+  assert.equal((await f.set()).status, 200);
+  const stream = new AbortController();
+  t.after(() => stream.abort());
+  const response = await f.connect(stream.signal);
+  terminal(f.live, 'waiting');
+  const waiting = await readGoalPush(response);
+  assert.equal(waiting.payload.goal.status, 'active');
+  assert.equal(typeof waiting.payload.goal.waitingSince, 'number');
+  assert.equal(f.live.sent.length, 1);
+  assert.equal((await f.read()).body.result.waitingSince, waiting.payload.goal.waitingSince);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.live.sent.length, 1);
+  const next = deferred();
+  const off = f.maker.onSent(() => next.resolve());
+  t.after(off);
+  publishUiSessionIntervention(TASK);
+  await next.promise;
+  assert.equal(f.live.sent.length, 2);
+  assert.equal((await f.read()).body.result.waitingSince, null);
+});
+
+test('an accepted user input announces the intervention that ends a wait', { timeout: 10_000 }, async t => {
+  const f = await fixture(t);
+  assert.equal((await f.set()).status, 200);
+  const stream = new AbortController();
+  t.after(() => stream.abort());
+  const response = await f.connect(stream.signal);
+  terminal(f.live, 'waiting');
+  assert.equal(typeof (await readGoalPush(response)).payload.goal.waitingSince, 'number');
+  const seen = [];
+  const off = onUiSessionIntervention(id => seen.push(id));
+  t.after(off);
+  await f.queue.enqueue(TASK, { clientId: 'waking-input', text: 'wake the goal' });
+  assert.deepEqual(seen, [TASK]);
+  assert.equal((await f.read()).body.result.waitingSince, null);
 });
 
 test('Goal waits for a Git baseline before each dispatch and discards a refused continuation', { timeout: 10_000 }, async t => {
@@ -567,7 +615,6 @@ test('late terminal and completion text from before Stop cannot settle a new Goa
   assert.equal((await f.stop()).status, 200);
   assert.equal((await f.set('Replacement objective')).status, 200);
   terminal(f.live, 'complete', oldGeneration);
-  // The actual new turn's verdict takes precedence over any late old frame.
   const next = deferred();
   t.after(f.maker.onSent(() => next.resolve()));
   const stream = new AbortController();
@@ -640,8 +687,6 @@ test('a duplicate set during the continuation debounce leaves the accepted Goal 
   assert.equal((await readGoalPush(response)).payload.goal?.turnsUsed, 1);
   const next = deferred();
   t.after(f.maker.onSent(() => next.resolve()));
-  // If an erroneous replacement reaches the provider, it is refused. A
-  // continuation of the original Goal remains possible with the same provider.
   let replacing = true;
   let rejectedAttempts = 0;
   f.rejectSend(() => {
@@ -921,3 +966,28 @@ for (const boundary of ['while the ended writer waits', 'inside the ended UPDATE
     assert.equal(f.pushes.length, pushes);
   });
 }
+
+test('goal controls bind the original writer through pause, edit, recovery and clear', async t => {
+  const makeLease = () => ({ profile: 'test', assertCurrent() {} });
+  let lease = makeLease();
+  const f = await fixture(t, undefined, { admission: { profile: 'test', current: () => lease } });
+  const stamp = { dataOwnerId: 'a', ownerGeneration: 1 };
+  assert.equal((await f.set()).status, 200);
+  const original = f.goal.controls(stamp);
+  await original.pause(TASK);
+  assert.equal((await f.read()).body.result.status, 'paused');
+  await original.update({ sessionId: TASK, patch: { objective: 'Updated under original lease' } });
+  lease = makeLease();
+  await assert.rejects(original.clear(TASK), /admission changed/);
+  assert.equal((await f.read()).body.result.objective, 'Updated under original lease');
+  const next = f.goal.controls(stamp);
+  await next.resume(TASK);
+  await next.clear(TASK);
+  assert.equal((await f.read()).body.result, null);
+  lease = null;
+  for (const action of [
+    () => next.clear(TASK), () => next.pause(TASK), () => next.resume(TASK),
+    () => next.update({ sessionId: TASK, patch: { objective: 'retired' } }),
+  ]) await assert.rejects(action, /admission changed/);
+  assert.throws(() => f.goal.controls(stamp), /admission changed/);
+});

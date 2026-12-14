@@ -2,7 +2,6 @@ import type { Maker } from '@cindy/maker-core';
 import type { CodexAgent } from '@cindy/maker-core/agents/codex';
 import { prepareLocalCodexCredentialModeSwitch, CodexCredentialModeSwitchBusyError } from './codex-credential-switch.js';
 
-/** Refresh exactly one idle gateway host; native subscription hosts remain intact. */
 export async function refreshCodexGatewayRuntime(options: {
   maker: Maker; agent: CodexAgent; targetHostKey: string;
   isCurrent(): boolean; stillValid(): Promise<boolean>; isSessionInTurn(sessionId: string): boolean;

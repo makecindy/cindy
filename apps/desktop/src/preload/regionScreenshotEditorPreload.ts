@@ -3,7 +3,6 @@ import { REGION_SCREENSHOT_EDITOR_CHANNEL as C, type RegionScreenshotBegin, type
 import { exposeScreenshotPageElectronApi, onPayload } from './screenshotPageBridge';
 
 exposeScreenshotPageElectronApi();
-// An image editor has no screen-capture, automation or window-discovery privileges.
 contextBridge.exposeInMainWorld('regionScreenshotEditor', {
   setTranslationLanguage: (token: string, value: import('../shared/screenshotTranslation').ScreenshotTranslationPreference): Promise<boolean> => ipcRenderer.invoke(C.SET_TRANSLATION_LANGUAGE, token, value),
   failed: () => ipcRenderer.send(C.FAILED),

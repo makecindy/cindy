@@ -6,8 +6,6 @@ import { shouldSuppressLocalCodexAuth } from '../../../desktop/src/main/maker-ho
 import { captureCodexOAuthDispatchProof, chatgptAccountIdFromTokens, currentCodexCredentialGeneration } from '../../../desktop/src/main/maker-host/codexCredentialRead.js';
 import type { createHostProviderConfig } from './provider-config.js';
 
-/** Host-owned OpenAI requests use only this profile's explicit native login.
- * The shared dispatch proof rejects account replacement, logout and token refresh. */
 export function createHostCodexCredentials(profileDir: string, accounts: ReturnType<typeof createHostProviderConfig>['codexAccounts']) {
   const owner = activeOwnerScopeKey();
   const current = () => owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending();
@@ -18,7 +16,6 @@ export function createHostCodexCredentials(profileDir: string, accounts: ReturnT
     const home = homeFor(id);
     return isNativeProviderAuthBound('openai') && !shouldSuppressLocalCodexAuth(home, path.join(home, 'auth.json'));
   };
-  /** The proof the desktop adapter's captureOAuthDispatchProof gives the subscription bridge. */
   const captureDispatchProof = (accessToken: string, accountId: string | null, id = 'openai') => {
     if (!authenticated(id)) return null;
     const home = homeFor(id);
@@ -43,11 +40,6 @@ export function createHostCodexCredentials(profileDir: string, accounts: ReturnT
   return {
     hasLogin: () => read() !== null,
     captureDispatchProof,
-    /**
-     * The access token the subscription bridge checks a rejection against (the desktop
-     * adapter's getAccessToken). An independent account also needs its workspace id, as
-     * the desktop's readCodexOneShotCredsFromDisk requires.
-     */
     readAccessToken(id = 'openai'): string | null {
       if (!authenticated(id)) return null;
       try {
@@ -58,7 +50,6 @@ export function createHostCodexCredentials(profileDir: string, accounts: ReturnT
         return accessToken;
       } catch { return null; }
     },
-    /** The desktop adapter's readOneShotCreds: this login's token and its ChatGPT account id. */
     readOneShotCreds(id = 'openai'): { accessToken: string; accountId: string } | null {
       const value = read(id);
       return value?.accountId ? { accessToken: value.accessToken, accountId: value.accountId } : null;

@@ -26,9 +26,7 @@ describe('Switch', () => {
 
   it('keeps the thumb flat and clearly mutes the disabled state', () => {
     const { track, thumb } = renderSwitch();
-    // §6 零阴影哲学:滑块不得带任何投影(2026-08-05 用户裁决,试过可见投影后显式否决)
     expect(thumb.className).not.toContain('shadow');
-    // 禁用态两级弱化必须走皮肤可覆盖的 token,不得回退硬编码 opacity(定值见 colors.ts)
     expect(track.className).toContain('disabled:opacity-[var(--switch-disabled-opacity)]');
     expect(thumb.className).toContain(
       'data-[disabled]:opacity-[var(--switch-disabled-thumb-opacity)]',
@@ -36,8 +34,6 @@ describe('Switch', () => {
   });
 });
 
-// jsdom supplies neither pointer capture nor layout. Only those browser inputs
-// are supplied here; the real Radix component, click path and form input run.
 describe('Switch input compatibility', () => {
   beforeEach(() => {
     document.documentElement.style.fontSize = '16px';
@@ -131,7 +127,7 @@ describe('Switch input compatibility', () => {
     expect(
       (container.querySelector('input[name="notifications"]') as HTMLInputElement).checked,
     ).toBe(false);
-    fireEvent.click(track, { detail: 0 }); // keyboard-style activation
+    fireEvent.click(track, { detail: 0 });
     expect(changed.mock.calls).toEqual([[false], [true]]);
   });
 
@@ -187,7 +183,6 @@ describe('Switch input compatibility', () => {
       expect(changed).not.toHaveBeenCalled();
       expect(track.dataset.state).toBe('unchecked');
       expect(track.firstElementChild?.hasAttribute('data-dragging')).toBe(false);
-      // A cancelled pointer interaction must not swallow a later keyboard click.
       fireEvent.click(track, { detail: 0 });
       expect(changed.mock.calls).toEqual([[true]]);
     },
@@ -219,8 +214,6 @@ describe('Switch input compatibility', () => {
     fireEvent.pointerDown(track, { clientX: 106 });
     fireEvent.pointerMove(track, { clientX: 130 });
     fireEvent.pointerCancel(track);
-    // Browsers do not dispatch click after pointercancel. The next label
-    // activation is a separate interaction, with no pointerdown on the Switch.
     const label = screen.getByText('Notifications');
     fireEvent.pointerDown(label);
     fireEvent.pointerUp(label);

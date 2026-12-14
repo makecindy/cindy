@@ -1,18 +1,3 @@
-/**
- * 共享官方 IM Bot 群聊署名与群上下文身份标注单测。
- *
- * 生产入口与可观察结果:
- *   - sanitizeSharedBotOwnerName / appendTelegramGroupMarkdownSignature /
- *     appendTelegramGroupPlainSignature / appendTelegramGroupHtmlSignature /
- *     normalizeSharedBotStoredAuthor / formatSharedBotGroupAuthor /
- *     stripTrailingSharedBotSignature。
- *   - 保护用户可见群聊署名形态（绝不带 @、不暴露裸数字 ID、代码块外署名、中英 locale、
- *     防双署名）与 AI 可读群上下文身份标注（区分「你的 Cindy」与「其他成员的 Cindy」）。
- * 规则依据: docs/dev-rules/protocol-compatibility/shared-bot-group-attribution.md、
- *   docs/product-rules/telegram-bot-parity.md。
- * tier: unit（纯函数、无 I/O）。
- */
-
 import { describe, expect, it } from 'vitest';
 import {
   appendTelegramGroupHtmlSignature,
@@ -163,7 +148,6 @@ describe('群上下文身份标注与末尾署名降噪', () => {
       formatSharedBotGroupAuthor('Cindy(bot · Fico)', { isBot: true, currentOwnerName: 'Dash' }),
     ).toBe('Cindy(bot · Fico)');
 
-    // 结构化 ownerPrincipalId 精确区分同群重名成员
     const selfStored = normalizeSharedBotStoredAuthor(
       { name: 'Cindy(bot · Dash)', isBot: true, ownerPrincipalId: '101', ownerName: 'Dash' },
       '101',
@@ -179,7 +163,6 @@ describe('群上下文身份标注与末尾署名降噪', () => {
       formatSharedBotGroupAuthor(otherSameNameStored, { isBot: true, currentOwnerName: 'Dash' }),
     ).toBe('Cindy(bot · Dash · 其他成员)');
 
-    // 老服务端仅发裸 Cindy(bot) 时从末尾署名回填，无署名则保持 Cindy(bot)
     expect(
       formatSharedBotGroupAuthor('Cindy(bot)', {
         isBot: true,
@@ -195,7 +178,6 @@ describe('群上下文身份标注与末尾署名降噪', () => {
       }),
     ).toBe('Cindy(bot)');
 
-    // 人类用户即使起名伪装也不被提升为 bot 归属
     expect(
       formatSharedBotGroupAuthor('Cindy(bot · Dash)', { isBot: false, currentOwnerName: 'Dash' }),
     ).toBe('Cindy(bot · Dash)');

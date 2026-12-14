@@ -10,8 +10,6 @@ import {
   parseCommandCodeUsage,
 } from '../commandCodeUsage';
 
-// Unit tier: pure endpoint matching and billing payload parsing for Command Code (#14027).
-// Coverage gap: Command Code had no quota endpoint matcher or billing parser before this change.
 describe('commandCodeUsage', () => {
   it('recognizes official Command Code provider routes and rejects proxies or extra URL parts', () => {
     expect(commandCodeUsageEndpoint('https://api.commandcode.ai/provider')).toBe(

@@ -30,10 +30,6 @@ describe('VolcengineSaucAsrProvider protocol helpers', () => {
     ]);
   });
 
-  // Regression: a revised SAUC full snapshot left an obsolete partial waiting
-  // forever, duplicating the draft and eventually failing the 8s final wait.
-  // Existing parser tests used fixed timestamps. Exercise the real provider +
-  // continuous input over one loopback socket; no credentials or external ASR.
   it('reconciles revised full snapshots without orphaning partials or replaying finalized speech', async () => {
     const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
     let socket: WebSocket | undefined;
@@ -54,8 +50,6 @@ describe('VolcengineSaucAsrProvider protocol helpers', () => {
         const pong = once(socket!, 'pong');
         socket!.send(serverPayloadPacket(value));
         socket!.ping();
-        // Same socket: pong observes the preceding frame's synchronous parser,
-        // including frames that intentionally produce no segment callbacks.
         await pong;
       };
       const snapshot = (utterances: unknown[]) => payload({ result: { utterances } });
@@ -63,15 +57,11 @@ describe('VolcengineSaucAsrProvider protocol helpers', () => {
         ({ start_time, text, definite });
       const draft = () => events.filter((event) => event.type === 'draft').at(-1)?.text;
       await snapshot([part(100, 'obsolete draft')]);
-      // Missing/malformed utterances are not an authoritative empty snapshot.
       await payload({ result: {} });
       await payload({ result: { utterances: [{ text: 'malformed' }] } });
       expect(draft()).toBe('obsolete draft');
-      // A timestamp correction and split replaces the entire provisional tail.
       await snapshot([part(120, 'first'), part(600, 'provisional tail')]);
       expect(draft()).toBe('first provisional tail');
-      // The first timestamp returns after a revision; its retired ID cannot be
-      // reused or the consumer would discard this corrected, now-final text.
       await snapshot([part(100, 'first', true), part(620, 'second', true)]);
       expect(draft()).toBe('first second');
       input.finishUtterance(true);
@@ -79,7 +69,6 @@ describe('VolcengineSaucAsrProvider protocol helpers', () => {
       expect(events.filter((event) => event.type === 'utterance')).toEqual([
         { type: 'utterance', id: '1', text: 'first second' },
       ]);
-      // Repeated full snapshots must not send the finalized prefix again.
       await snapshot([part(100, 'first', true), part(620, 'second', true),
         part(1000, 'next draft'), part(1300, 'merged tail')]);
       expect(draft()).toBe('next draft merged tail');
@@ -300,8 +289,6 @@ describe('VolcengineSaucAsrProvider protocol helpers', () => {
       sockets[1].send(serverTranscriptPacket('今天小镇周会', false, 0, 100));
 
       await waitFor(() => events.some((event) => event.text === '你好，今天小镇周会'));
-      // Replay starts a different provider clock; it cannot shorten a later
-      // conversation pause using the old capture offset.
       expect(onSegment).toHaveBeenLastCalledWith(expect.objectContaining({ audioEndMs: undefined }));
     } finally {
       await provider?.stop();
@@ -409,7 +396,6 @@ describe('VolcengineSaucAsrProvider protocol helpers', () => {
         endpointPath: '/asr', resourceId: 'test', connectTimeoutMs: 250,
       });
       provider.onEvent((event) => events.push(event.type));
-      // Attach both settlement paths immediately, including the timeout case.
       const started = provider.start().then(() => 'unexpected success', (error: Error) => error.message);
       await waitFor(() => sockets.length === 1);
       if (outcome === 'close') sockets[0].close();
@@ -798,8 +784,6 @@ describe('VolcengineSaucAsrProvider protocol helpers', () => {
       });
       provider.onEvent(() => {});
 
-      // The dialed host/path must ride along so a route-level 404/403 can be
-      // attributed to the exact gateway address (issue #220 diagnosability).
       await expect(provider.start()).rejects.toThrow(
         `Volcengine SAUC ASR handshake failed: HTTP 403 Forbidden (127.0.0.1:${address.port}/volcengine/api/v3/sauc/bigmodel_async)`,
       );
@@ -809,11 +793,6 @@ describe('VolcengineSaucAsrProvider protocol helpers', () => {
     }
   });
 
-  // 测试价值：验证 VolcengineSaucAsrProvider 主动会话轮换的先建后拆（make-before-break）无感切流、Upgrade 响应头回调，以及 429 单会话并发限制时自动退化为先拆后建。
-  // 依据：语音输入优化 ⑤⑥ 要求在 180s 上限前无缝切至新连接且不触发 disconnected 报错，并预留单步 WS Upgrade 响应头透传。
-  // 缺口：既有测试仅覆盖断连后 recover()，未覆盖主动 rotateSession() 的双连接并发切换与 429 回退分支。
-  // 最小输入：本地回环 WebSocketServer 上 2 个连接（正常并发切换 + 并发连接拒 429）。
-  // tier: unit，本地回环 WS 服务器，耗时 <100ms。
   it('rotates sessions make-before-break without emitting disconnected and forwards upgrade response headers', async () => {
     let connectionCount = 0;
     let firstSocketClosedBeforeSecondConnected = false;

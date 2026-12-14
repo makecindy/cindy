@@ -8,7 +8,7 @@ import {
 import { combineSessionUsageMoney } from '@/hooks/useSessionUsageMoney';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import { buildTurnUsageDetails } from '../../shared/turnUsageDetails';
-import type { RegionalMoney } from '../../shared/regionalMoney';
+import { asValueEstimateMoney, type RegionalMoney } from '../../shared/regionalMoney';
 
 function usdEstimate(amount: number): RegionalMoney {
   return {
@@ -79,10 +79,6 @@ describe('syncEstimatedValueCostsFromStoreSnapshot', () => {
     expect(result?.storeClientIds).toHaveLength(0);
   });
 
-  // Regression: a long task's "本对话" total jumped between the full history
-  // value and only the loaded page whenever the chat window trimmed or reseeded
-  // its oldest rows. Rows leaving the top of the window still exist in the DB;
-  // only rows removed from inside the window (delete / rewind / edit) are gone.
   it.each([
     {
       name: 'keeps history costs for rows that only scrolled out of the loaded window',
@@ -124,7 +120,6 @@ describe('syncEstimatedValueCostsFromStoreSnapshot', () => {
 });
 
 describe('resolveEstimatedValueTurnCostEntry', () => {
-  // Unit: persisted model evidence and the live segment must produce the same two values on replay.
   it('preserves the other native estimate without counting the primary model twice', () => {
     const dollars = usdEstimate(2);
     const yuan = { ...usdEstimate(7), currency: 'CNY' as const };
@@ -150,6 +145,19 @@ describe('resolveEstimatedValueTurnCostEntry', () => {
         turnUsageDetails: GPT_DETAILS,
       })?.money.amount,
     ).toBeCloseTo(2.011);
+  });
+
+  it('preserves an explicit ACP reference estimate that matches the stale Codex formula', () => {
+    const money: RegionalMoney = { ...usdEstimate(8.76), estimateReasons: ['reference-price'] };
+    const payload = { clientId: 'acp', turnMoney: money, turnCostIsEstimate: true, turnUsageDetails: GPT_DETAILS };
+    const expected = asValueEstimateMoney(money);
+    expect(resolveEstimatedValueTurnCostEntry(payload)?.money).toEqual(expected);
+    const snapshot = {
+      messages: [{ ...assistantMessage('acp'), ...payload }],
+      historyLoaded: true,
+      hasMoreMessages: false,
+    };
+    expect(syncEstimatedValueCostsFromStoreSnapshot(new Map(), [], snapshot)?.costs.get('acp')).toEqual([expected]);
   });
 
   it('corrects stale legacy estimates after their CN fixed-FX projection', () => {

@@ -15,7 +15,6 @@ vi.mock('react-i18next', () => {
   return { useTranslation: () => ({ t, i18n: { language: 'en' } }) };
 });
 vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
-// The sharing wizard is a separate entry; keep the scanned-list UI real.
 vi.mock('@/components/settings/SessionShareImportWizard', () => ({
   SessionShareImportWizard: () => null,
 }));
@@ -76,12 +75,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-// PR #6196 / engineering-conventions §3.2: replace the old source-text checks
-// with the real component's mount and cache-reentry behavior. SettingsView's
-// tests stub this component, so they cannot catch either regression. Restore
-// this module's original unit file: mount once with a pending scan; then remount
-// after one result, while its refresh is pending. No other component shares
-// this module cache or lifecycle, so these cases cannot join its parent tests.
 describe('SessionImportSection automatic scans', () => {
   it('scans immediately once on mount and displays the result without a click', async () => {
     const request = pendingScan();
@@ -127,12 +120,6 @@ describe('SessionImportSection automatic scans', () => {
   });
 });
 
-// Regression (#12342 review PRRT_kwDOTgdRUs67AjOy). Production entry: SessionImportSection's
-// source filter (shared Select). After every task of the chosen source is imported, a rescan drops
-// that source from the counts while the filter keeps it; the trigger must still name the source
-// (main's hand-made trigger always did) instead of rendering blank over an empty list. The cases
-// above never change the source filter. Minimal input: pick Codex, rescan with only a Gemini task
-// left. Tier: unit (jsdom); Radix needs the same layout stubs as the shared Select tests.
 describe('SessionImportSection source filter', () => {
   beforeEach(() => {
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
@@ -160,7 +147,6 @@ describe('SessionImportSection source filter', () => {
     fireEvent.keyDown(codex, { key: 'Enter' });
     expect(trigger.textContent).toContain(IMPORT_SOURCE_NAMES.codex);
 
-    // Every Codex task has been imported: only the Gemini candidate remains.
     const imported = scanResult('Codex task', ['gemini', 'Gemini task']);
     const rescan = Promise.resolve({
       ...imported,

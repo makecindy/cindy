@@ -1,9 +1,3 @@
-/**
- * upstream-status.test.ts
- * ---------------------------------------------------------------------------
- * 上游 RPC 错误里的状态码提取：只取状态码本身，正文一律不外传。
- */
-
 import { describe, expect, it } from 'vitest';
 
 import { piUpstreamStatus } from '../upstream-status.js';

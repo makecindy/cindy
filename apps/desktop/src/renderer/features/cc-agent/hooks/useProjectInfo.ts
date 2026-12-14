@@ -37,7 +37,6 @@ async function refresh() {
     snapshot = next;
     notifyListeners();
   } catch {
-    /* The editor reports unavailable; a list keeps its last accepted image. */
   }
 }
 

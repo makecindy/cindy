@@ -1,13 +1,9 @@
-/**
- * listAllFilesWalk —— 无 rg 的纯 JS fallback 清单。
- * 覆盖:gitignore + BUILTIN_IGNORE 过滤、隐藏文件包含、cap 截断、symlink 跳过。
- */
-
 import { mkdtemp, mkdir, rm, writeFile, symlink } from 'node:fs/promises';
+import { promises as fsPromises } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { listAllFilesWalk } from '../listAllFiles.js';
 import { __clearCacheForTesting, loadIgnoreMatcher } from '../ignore.js';
@@ -41,7 +37,6 @@ describe('listAllFilesWalk', () => {
     expect(res.files).toEqual(
       expect.arrayContaining(['README.md', '.hidden.txt', 'src/a.ts', 'src/deep/b.ts']),
     );
-    // .gitignore:目录与 glob 都生效;BUILTIN_IGNORE:node_modules 永不遍历。
     expect(res.files.some((f) => f.startsWith('ignored-dir/'))).toBe(false);
     expect(res.files).not.toContain('src/noise.log');
     expect(res.files.some((f) => f.startsWith('node_modules/'))).toBe(false);
@@ -69,24 +64,12 @@ describe('listAllFilesWalk', () => {
   });
 
   it('skips symlinks (no follow, no loops)', async () => {
-    // 指回 workdir 自身的目录链接:follow 会造环,必须跳过。
-    // 'junction':Windows 无特权也能建目录链接(POSIX 下该参数被忽略,行为不变)。
     await symlink(workdir, path.join(workdir, 'src', 'loop'), 'junction');
     const res = await listAllFilesWalk({ workdir });
     expect(res.truncated).toBe(false);
     expect(res.files.some((f) => f.includes('loop'))).toBe(false);
   });
 
-  /**
-   * 决策测试(不是遗漏):文件名筛选**不跟随**文件树的「显示被忽略的目录」开关。
-   * 同一份工作区里两侧故意给出不同答案:文件树(loadIgnoreMatcher)在开关打开后
-   * 放行 build/,而筛选清单仍然不含它。
-   *
-   * 为什么不能只改 fallback:rg 后端无法"只放行构建产物"而保留用户自己的
-   * .gitignore 规则,单边跟随会让筛选结果随「机器上装没装 rg」而变(更细的理据
-   * 见 listAllFiles.ts 的 fallback 注释)。要改这条语义必须两个后端一起改,这条
-   * 测试就是那道闸。
-   */
   it('不跟随「显示被忽略的目录」:树放行 build/,筛选清单仍然不含它', async () => {
     await mkdir(path.join(workdir, 'build'));
     await writeFile(path.join(workdir, 'build', 'bundle.js'), 'x\n', 'utf8');
@@ -95,9 +78,44 @@ describe('listAllFilesWalk', () => {
       honorVcsIgnore: false,
       showIgnoredDirs: true,
     });
-    expect(treeMatcher.ignores('build/', true)).toBe(false); // 树:看得见
+    expect(treeMatcher.ignores('build/', true)).toBe(false);
 
     const res = await listAllFilesWalk({ workdir });
-    expect(res.files.some((f) => f.startsWith('build/'))).toBe(false); // 筛选:找不到
+    expect(res.files.some((f) => f.startsWith('build/'))).toBe(false);
+  });
+
+  it('stops reading directory entries early via opendir once cap is exceeded', async () => {
+    const bigDir = path.join(workdir, 'many');
+    await mkdir(bigDir);
+    await Promise.all(
+      Array.from({ length: 50 }, (_, i) => writeFile(path.join(bigDir, `item_${i}.ts`), 'x\n', 'utf8')),
+    );
+
+    const originalOpendir = fsPromises.opendir.bind(fsPromises);
+    let readCalls = 0;
+    let closedCount = 0;
+    const spy = vi.spyOn(fsPromises, 'opendir').mockImplementation(async (...args) => {
+      const handle = await originalOpendir(...args);
+      const originalRead = handle.read.bind(handle);
+      const originalClose = handle.close.bind(handle);
+      handle.read = (async () => {
+        readCalls += 1;
+        return originalRead();
+      }) as typeof handle.read;
+      handle.close = (async () => {
+        closedCount += 1;
+        return originalClose();
+      }) as typeof handle.close;
+      return handle;
+    });
+    try {
+      const res = await listAllFilesWalk({ workdir: bigDir, cap: 5 });
+      expect(res.truncated).toBe(true);
+      expect(res.files).toHaveLength(5);
+      expect(readCalls).toBe(6);
+      expect(closedCount).toBe(1);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

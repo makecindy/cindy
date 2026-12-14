@@ -4,10 +4,6 @@ import { TextSelection } from '@tiptap/pm/state';
 import type { MentionChipAttrs } from './MentionChipNode';
 
 interface InsertMentionChipOptions {
-  /**
-   * Absolute ProseMirror document position. When omitted, the chip is appended
-   * at the end to preserve the legacy pending-drop and palette behaviour.
-   */
   at?: number;
 }
 

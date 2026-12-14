@@ -1,9 +1,10 @@
-//! Main-only taskbar bridge. Electron 41 always resizes overlays to 16 physical
-//! pixels; pass the original DPI-sized image to the Shell instead. Also sets an
-//! owned window's light/dark mode, which tints its Windows 11 system backdrop.
 use napi::bindgen_prelude::Buffer;
 use napi_derive::napi;
+mod audio_mute;
 mod deep_link;
+pub use audio_mute::{
+    get_system_output_muted, mute_system_output_and_read_previous, set_system_output_muted,
+};
 use windows::{
     core::{w, PCWSTR},
     Win32::{
@@ -34,8 +35,6 @@ fn failure(error: impl std::fmt::Display) -> napi::Error {
     napi::Error::from_reason(format!("Windows taskbar: {error}"))
 }
 
-/// Read a browser's default manifest path in the current user's registry view.
-/// Validate the complete UTF-16 value before expanding environment variables.
 #[napi]
 pub fn read_browser_manifest(key: String) -> napi::Result<Option<String>> {
     use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, ERROR_UNSUPPORTED_TYPE};
@@ -47,8 +46,6 @@ pub fn read_browser_manifest(key: String) -> napi::Result<Option<String>> {
     let key = key.strip_prefix("HKCU\\").filter(|key| !key.contains('\0'))
         .ok_or_else(unsafe_path)?;
     let wide: Vec<u16> = key.encode_utf16().chain(Some(0)).collect();
-    // Longest Windows path, including its terminator. Larger or malformed
-    // values must never be mistaken for an unclaimed registration.
     let mut buffer = vec![0u16; 32768];
     let mut bytes = (buffer.len() * 2) as u32;
     let mut kind = 0;
@@ -87,9 +84,16 @@ pub fn read_browser_manifest(key: String) -> napi::Result<Option<String>> {
     }
 }
 
-// Only balance successful CoInitializeEx calls; Electron normally already owns
-// the apartment. A different existing apartment is usable without reinitializing.
-struct Apartment(bool);
+pub(crate) struct Apartment(bool);
+impl Apartment {
+    pub(crate) fn enter() -> windows::core::Result<Self> {
+        let initialized = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        if initialized.is_err() && initialized != RPC_E_CHANGED_MODE {
+            return Err(windows::core::Error::from(initialized));
+        }
+        Ok(Self(initialized.is_ok()))
+    }
+}
 impl Drop for Apartment {
     fn drop(&mut self) {
         if self.0 {
@@ -136,8 +140,6 @@ fn png_size(bytes: &[u8]) -> napi::Result<i32> {
 
 fn icon_from_png(bytes: &[u8]) -> napi::Result<Icon> {
     let size = png_size(bytes)?;
-    // Windows Vista+ accepts a PNG-compressed icon resource. Keep its exact
-    // physical dimensions: do not go through Electron's 16px bitmap conversion.
     unsafe { CreateIconFromResourceEx(bytes, true, 0x00030000, size, size, LR_DEFAULTCOLOR) }
         .map(Icon)
         .map_err(failure)
@@ -154,10 +156,6 @@ fn primary_button_is_down() -> bool {
     }
 }
 
-// Queue the native move outside the N-API/IPC stack. Dispatching a synchronous
-// WM_NCLBUTTONDOWN from JavaScript would enter a nested Windows message loop
-// while the JS callback is still on the stack. The one-shot subclass also
-// revalidates the physical gesture when the queued message actually arrives.
 unsafe extern "system" fn start_drag_message(
     window: HWND, message: u32,
     wparam: windows::Win32::Foundation::WPARAM,
@@ -177,16 +175,12 @@ unsafe extern "system" fn start_drag_message(
         let _ = RemoveWindowSubclass(window, Some(start_drag_message), id);
     }
     if message as usize == drag_message {
-        // A delayed start after mouse-up/focus change must never start a
-        // keyboard move, steal another window's gesture or resurrect a window.
         if GetForegroundWindow() == window && IsWindowVisible(window).as_bool()
             && !IsZoomed(window).as_bool() && primary_button_is_down() {
             let mut cursor = POINT::default();
             if GetCursorPos(&mut cursor).is_ok() {
                 let _ = ReleaseCapture();
                 let point = (cursor.x as u16 as u32) | ((cursor.y as u16 as u32) << 16);
-                // Bypass Chromium's client-area hit test: the title intentionally
-                // remains no-drag so DOM double-click-to-rename still works.
                 DefWindowProcW(window, WM_NCLBUTTONDOWN, WPARAM(HTCAPTION as usize), LPARAM(point as isize));
             }
         }
@@ -195,8 +189,6 @@ unsafe extern "system" fn start_drag_message(
     DefSubclassProc(window, message, wparam, lparam)
 }
 
-/// Transfer a title's DOM drag to the same native move path as app-region drag.
-/// Windows owns Snap, physical-pixel geometry, mouse-up, Escape and destruction.
 #[napi]
 pub fn start_window_drag(handle: Buffer) -> bool {
     use windows::Win32::{
@@ -205,11 +197,8 @@ pub fn start_window_drag(handle: Buffer) -> bool {
         UI::{Shell::{RemoveWindowSubclass, SetWindowSubclass}, WindowsAndMessaging::PostMessageW},
     };
     let Ok(window) = window_from_bytes(&handle) else { return false; };
-    // Non-mouse pointers can still use the existing manual follower. Never
-    // turn a synthetic/touch gesture into Windows' keyboard move mode.
     if !primary_button_is_down() { return false; }
     unsafe {
-        // Common-controls subclassing is confined to the owning UI thread.
         if GetWindowThreadProcessId(window, None) != GetCurrentThreadId() { return false; }
         let message = RegisterWindowMessageW(w!("Cindy.TaskTitle.NativeWindowDrag"));
         let id = start_drag_message as *const () as usize;
@@ -245,23 +234,16 @@ pub fn set_overlay_icon(
     };
     let description: Vec<u16> = description.encode_utf16().chain(Some(0)).collect();
     unsafe {
-        let initialized = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        if initialized.is_err() && initialized != RPC_E_CHANGED_MODE {
-            return Err(failure(initialized));
-        }
-        let _apartment = Apartment(initialized.is_ok());
+        let _apartment = Apartment::enter().map_err(failure)?;
         let taskbar: ITaskbarList3 =
             CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER).map_err(failure)?;
         taskbar.HrInit().map_err(failure)?;
-        // The Shell copies HICON before returning, so Icon can always release it.
         taskbar
             .SetOverlayIcon(window, icon.0, PCWSTR(description.as_ptr()))
             .map_err(failure)
     }
 }
 
-// Keep drag geometry in physical pixels. Electron's DIP bounds round-trip is
-// not idempotent at fractional DPI, even when the logical size is held fixed.
 #[napi(object)]
 pub struct WindowDragOffset {
     pub x: i32,
@@ -301,8 +283,6 @@ pub fn move_window_at_cursor(handle: Buffer, offset_x: i32, offset_y: i32) -> bo
     }
 }
 
-// A privacy mask must disappear from capture, including the area it covers.
-// Electron's content-protected state also accepts WDA_MONITOR (a black area).
 #[napi]
 pub fn exclude_privacy_mask_from_capture(handle: Buffer) -> bool {
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -317,9 +297,6 @@ pub fn exclude_privacy_mask_from_capture(handle: Buffer) -> bool {
     }
 }
 
-// The Acrylic/Mica system backdrop takes its tint from the window's own
-// light/dark mode. Electron derives that from the Windows setting, so a dark
-// Cindy theme on light Windows would otherwise show a white-tinted backdrop.
 #[napi]
 pub fn set_window_dark_mode(handle: Buffer, dark: bool) -> bool {
     let Ok(window) = window_from_bytes(&handle) else { return false; };
@@ -341,7 +318,6 @@ mod tests {
     use windows::Win32::Graphics::Gdi::{DeleteObject, GetObjectW, BITMAP};
     use windows::Win32::UI::WindowsAndMessaging::{GetIconInfo, ICONINFO};
 
-    // A 24px opaque PNG: 150% DPI must remain 24px after conversion to HICON.
     const PNG: &[u8] = &[
         137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 24, 0, 0, 0, 24, 8,
         6, 0, 0, 0, 224, 119, 61, 248, 0, 0, 0, 4, 115, 66, 73, 84, 8, 8, 8, 8, 124, 8, 100, 136,

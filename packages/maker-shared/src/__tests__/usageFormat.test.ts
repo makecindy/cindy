@@ -1,10 +1,3 @@
-/**
- * usageFormat.test.ts
- * ---------------------------------------------------------------------------
- * token 紧凑口径 —— desktop 消息动作行与 mobile 操作行共用这一份,
- * 同一轮在两端必须读到同一个数字。
- */
-
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -39,12 +32,10 @@ describe('formatCompactTokens', () => {
     expect(formatCompactTokens(9_290_698_420)).toBe('9.3B');
   });
 
-  // 舍入不得跨档:999_999 曾输出 "1000.0k"(量级已是 M、单位还停在 k),自相矛盾。
   it('舍入达到 1000.0 时进到上一档', () => {
     expect(formatCompactTokens(999_999)).toBe('1.0M');
     expect(formatCompactTokens(999_950)).toBe('1.0M');
     expect(formatCompactTokens(999_999_999)).toBe('1.0B');
-    // 恰好在阈值下方仍留在本档。
     expect(formatCompactTokens(999_949_999)).toBe('999.9M');
   });
 

@@ -31,7 +31,6 @@ describe('createRemotePluginIconCache', () => {
       [refB]: 'javascript:alert(1)',
     });
 
-    // Simulate process restart by constructing a fresh cache instance over the same backing store.
     const restarted = createRemotePluginIconCache(store, () => nowMs + 5_000);
     expect(restarted.getForDevice('mac-1')).toEqual({
       refs: [refA],

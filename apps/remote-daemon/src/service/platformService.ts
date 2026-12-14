@@ -42,17 +42,11 @@ function psDoubleQuoteArg(value: string, label: string): string {
   return `"${value}"`;
 }
 
-/**
- * Generates platform-native supervisor definitions (macOS LaunchAgent, Linux user
- * systemd unit, Windows Scheduled Task script) that launch the stable supervisor
- * outside the active version. It starts and verifies each selected release.
- */
 export function buildPlatformServiceSpec(options: {
   platform: NodeJS.Platform;
   homeDir: string;
   daemonRoot: string;
   nodeExecutable: string;
-  /** Optional signed macOS bundle executable (`<root>/current/CindyRemoteDaemon.app/Contents/MacOS/CindyRemoteDaemon`). */
   appBundleExecutable?: string;
   brandSlug?: string;
 }): PlatformServiceSpec {

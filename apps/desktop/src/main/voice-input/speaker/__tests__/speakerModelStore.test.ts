@@ -4,7 +4,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 
-// Tiny models with real content hashes exercise the same cache validation as production.
 vi.mock('@cindy/voice-input-core', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@cindy/voice-input-core')>();
   const assets = [
@@ -85,7 +84,7 @@ describe('SpeakerModelStore', () => {
       dir: () => dir,
       cdnBaseUrl: () => 'https://cdn.example.com/',
       download: (async (options: DownloadCall & { onProgress?: (event: unknown) => void }) => {
-        await Promise.resolve(); // the real downloader reports progress after starting asynchronously
+        await Promise.resolve();
         options.onProgress?.({ loaded: 4, total: 16, percent: 25, speedBps: 2 });
         seen = store.getState().download;
         fs.writeFileSync(options.targetPath, Buffer.alloc(16));
@@ -93,7 +92,6 @@ describe('SpeakerModelStore', () => {
       }) as never,
     });
     await store.ensureDownloaded();
-    // 8 bytes already present + 4 of 16 = 12 of 24; 12 bytes left at 2 B/s.
     expect(seen).toMatchObject({
       phase: 'downloading',
       loaded: 12,
@@ -202,7 +200,6 @@ describe('SpeakerModelStore', () => {
       fs.utimesSync(file, new Date(0), new Date(0));
       return data;
     });
-    // A fresh store has no cached result and must validate the files on disk.
     const reopened = createStore(fakeDownload([]));
     expect(reopened.getState().modelState).toBe('missing');
     expect(reopened.getModelPaths()).toBeNull();

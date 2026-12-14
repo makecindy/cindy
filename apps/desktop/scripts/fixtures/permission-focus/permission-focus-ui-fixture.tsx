@@ -12,7 +12,6 @@ import { CardMasonry } from '../../../src/renderer/features/cc-agent/sidebar/Car
 import { PermissionPrompt } from '../../../src/renderer/components/new-chat/PermissionPrompt';
 import type { Session } from '../../../src/renderer/lib/ccAgent.types';
 
-// Synthetic host data and navigation shell; all subjects and focus hooks are real.
 const sessions = ['A', 'B', 'C', 'D', 'E', 'F'].map((id) => ({
   id,
   title: `演示任务 ${id}`,

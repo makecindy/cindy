@@ -30,8 +30,6 @@ const catalog = {
   ],
 };
 describe("Registry V4 local model contract", () => {
-  // Unit: new-language descriptions used to reject the catalog; older servers still send five languages.
-  // Verify client fallback never replaces newer server copy with a stale translation.
   it('accepts French metadata and translates only an unchanged reviewed English description', () => {
     const localized = { ...catalog, models: [{ ...catalog.models[0], descriptions: { en: 'Local candidate', fr: 'Candidat local' } }] };
     expect(parseLocalModelCatalog(localized)).toEqual(localized);

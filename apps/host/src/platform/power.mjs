@@ -21,7 +21,6 @@ export async function createHostPowerMonitor({ profileDir, binary, script, spawn
   const exited = new Promise(resolve => { child.once('exit', resolve); child.once('error', resolve); });
   let closing;
   const stop = () => closing ??= (async () => {
-    // Only reap the exact worker created by this monitor. Never a driver or UI.
     child.stdin.end();
     const terminate = setTimeout(() => child.kill('SIGTERM'), 500);
     const kill = setTimeout(() => child.kill('SIGKILL'), 1500);

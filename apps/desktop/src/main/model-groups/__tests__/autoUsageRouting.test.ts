@@ -1,15 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：createAutoUsageProfileStore / buildAutoUsageProfile / pickModelGroupCandidate /
- *   createModelGroupResolver / modelGroupWhyText / modelGroupsConfigForRemote / modelGroupResolveResultForRemote。
- * - 规则依据：智能路由「自动（expiring）」融合本机近 14 天用量画像、余量分析、实时并发与用户设置的优先级；
- *   严格本机内存封闭不跨设备下发；「试一下」与任务说明准确归因，避免备用项「才重置」语义矛盾。
- * - 现有覆盖缺口：pick.test.ts 只覆盖纯配额 urgency 排序，未覆盖无配额共享/远端源不被淘汰、本机用量偏好、
- *   按量付费兜底、实时并发分流、SWR/0ms 同步读画像、切账号隔离以及 standbyQuotaNeutral 修复。
- * - 最小失败输入：个人号剩 34% 还有 3.7 天重置 + 共享号读不到配额（平时高频使用）+ 按量 API Key；
- *   旧逻辑会淘汰共享号死用个人号，且备用项会错误提示早于胜出项的日期「才重置」。
- * - tier：unit，纯函数与注入依赖。
- */
 import { describe, expect, it, vi } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers';
 import {
@@ -35,7 +23,7 @@ import { pickModelGroupCandidate, type ModelGroupCandidateFacts } from '../pick.
 import { createModelGroupResolver } from '../resolver.js';
 import { createModelGroupRuntime } from '../runtimeCore.js';
 
-const NOW = Date.UTC(2026, 10, 28, 3, 40); // Sat Nov 28 2026 11:40 CST
+const NOW = Date.UTC(2026, 10, 28, 3, 40);
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 const WEEK = 7 * DAY;
@@ -70,7 +58,6 @@ describe('autoUsageProfile', () => {
       { providerId: 'openai', model: 'byok-codex/gpt-6.2-astra', atMs: NOW - DAY, tokens: 120_000 },
       { providerId: 'openai', model: 'gpt-6.2-astra', atMs: NOW - 2 * DAY, tokens: 80_000 },
       { providerId: 'openai', model: 'gpt-5-mini', atMs: NOW - 10 * DAY, tokens: 5_000 },
-      // 超过 14 天的样本忽略
       { providerId: 'openai', model: 'ancient-model', atMs: NOW - 20 * DAY, tokens: 999_999 },
     ];
     const profile = buildAutoUsageProfile(samples, NOW);
@@ -81,8 +68,6 @@ describe('autoUsageProfile', () => {
     expect(profile.activeDays).toBe(3);
   });
 
-  // Unit: the local configuration read starts before background warmup;
-  // it must receive the ranking when the first history read completes.
   it('returns local model priorities from the first cold profile read', async () => {
     let loadSamples!: (samples: AutoUsageSample[]) => void;
     const usage = createAutoUsageProfileStore({
@@ -90,6 +75,7 @@ describe('autoUsageProfile', () => {
       readSamples: () => new Promise((resolve) => { loadSamples = resolve; }),
     });
     const runtime = createModelGroupRuntime({
+      localSubscriptionQuota: () => null,
       scope: () => 'owner',
       localViews: async () => [],
       localAgents: () => [],
@@ -108,16 +94,17 @@ describe('autoUsageProfile', () => {
   });
 
   it('shortens effective remaining time when user is active on weekdays but not weekends', () => {
-    // 连续 8 个工作日活跃，周末 0 活跃
-    const samples: AutoUsageSample[] = [2, 3, 4, 5, 6, 9, 10, 11].map((daysAgo) => ({
+    const saturday = new Date(2026, 10, 28, 3, 40).getTime();
+    const samples: AutoUsageSample[] = [18, 19, 20, 23, 24, 25, 26, 27].map((day) => ({
       providerId: 'openai',
       model: 'gpt-6.2-astra',
-      atMs: Date.UTC(2026, 10, 28, 6) - daysAgo * DAY,
+      atMs: new Date(2026, 10, day, 6).getTime(),
       tokens: 50_000,
     }));
-    const profile = buildAutoUsageProfile(samples, NOW);
-    // 周六上午到周一凌晨(40h 几乎全是周末)：有效剩余时间系数应 < 1
-    const factor = effectiveRemainingTimeFactor(profile, NOW, NOW + 40 * HOUR);
+    const profile = buildAutoUsageProfile(samples, saturday);
+    expect(profile.weekdayActiveDays).toBe(samples.length);
+    expect(profile.weekendActiveDays).toBe(0);
+    const factor = effectiveRemainingTimeFactor(profile, saturday, saturday + 40 * HOUR);
     expect(factor).toBeLessThan(0.9);
   });
 
@@ -127,7 +114,6 @@ describe('autoUsageProfile', () => {
     const readSamples = vi.fn(() => new Promise<AutoUsageSample[]>((resolve) => { resolveRead = resolve; }));
     const store = createAutoUsageProfileStore({ scope: () => scope, readSamples, now: () => NOW });
 
-    // 冷启动 peek() 立即同步返回 null，并在微任务里后台触发加载（不阻塞当前帧）
     expect(store.peek()).toBeNull();
     await Promise.resolve();
     expect(readSamples).toHaveBeenCalledTimes(1);
@@ -136,9 +122,8 @@ describe('autoUsageProfile', () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(store.peek()?.modelPriorities['gpt-6.2-astra']).toBe(1);
     store.recordPick({ providerId: 'openai', model: 'gpt-6.2-sol' });
-    expect(store.peek()?.modelPriorities['gpt-6.2-sol']).toBeGreaterThan(0);
+    expect(store.peek()?.modelPriorities['gpt-6.2-sol']).toBeUndefined();
 
-    // 切账号后立刻隔离清空，绝不串用上一个账号的用量画像
     scope = 'owner-b';
     expect(store.peek()).toBeNull();
   });
@@ -152,7 +137,6 @@ describe('pickModelGroupCandidate · smart Auto (expiring)', () => {
   ];
 
   it('routes to unknown-quota shared source when personal subscription is tight and keeps PAYG in reserve', () => {
-    // 个人号只剩 25% 但还有 5 天才重置(u=0.35)；共享号看不到额度；API Key 按量付费
     const picked = pickModelGroupCandidate(
       autoRoute(candidates),
       [fact([week(75, 5 * 24)]), fact(null), fact(null, { payAsYouGo: true })],
@@ -163,20 +147,181 @@ describe('pickModelGroupCandidate · smart Auto (expiring)', () => {
     expect(picked.trace[2]).toMatchObject({ state: 'standby', why: 'paygReserve' });
   });
 
-  it('picks habitual source with why=usageHabit even when an untouched personal account has 95% left with 5 days to go', () => {
+  it('reserves manual preference for close scores and never displaces a healthier source', () => {
     const profile = buildAutoUsageProfile([
-      { providerId: 'openai', agentDeviceId: 'share:team1', model: 'gpt-6.2-astra', atMs: NOW - HOUR, tokens: 80_000 },
-      { providerId: 'openai', agentDeviceId: 'share:team1', model: 'gpt-6.2-astra', atMs: NOW - DAY, tokens: 90_000 },
-      { providerId: 'openai', agentDeviceId: 'share:team1', model: 'gpt-6.2-astra', atMs: NOW - 2 * DAY, tokens: 70_000 },
+      { origin: 'manual', providerId: 'openai', agentDeviceId: 'share:team1', model: 'gpt-6.2-astra', atMs: NOW - HOUR, tokens: 80_000 },
+      { origin: 'manual', providerId: 'openai', agentDeviceId: 'share:team1', model: 'gpt-6.2-astra', atMs: NOW - DAY, tokens: 90_000 },
+      { origin: 'manual', providerId: 'openai', agentDeviceId: 'share:team1', model: 'gpt-6.2-astra', atMs: NOW - 2 * DAY, tokens: 70_000 },
     ], NOW);
-    // 个人号刚重置不久(95% 剩 5 天，u=1.33 < 2.0)；平时一直用共享号
     const picked = pickModelGroupCandidate(
       autoRoute(candidates),
       [fact([week(5, 5 * 24)]), fact(null), fact(null, { payAsYouGo: true })],
       { now: NOW, usageProfile: profile },
     );
-    expect(picked.index).toBe(1);
-    expect(picked.trace[1]).toMatchObject({ state: 'picked', why: 'usageHabit' });
+    expect(picked.index).toBe(0);
+    const tie = pickModelGroupCandidate(autoRoute(candidates), [fact(null), fact(null), fact(null)], {
+      now: NOW, usageProfile: profile,
+    });
+    expect(tie.index).toBe(1);
+    expect(tie.trace[1]).toMatchObject({ state: 'picked', why: 'usageHabit' });
+  });
+
+  it('rotates tied sources after actual auto commits without learning the first random choice', async () => {
+    const store = createAutoUsageProfileStore({ scope: () => 'owner', now: () => NOW, readSamples: async () => [] });
+    await store.readForPreview();
+    const route = autoRoute(candidates.slice(0, 2));
+    let lastPickedKey: string | undefined;
+    const picks = Array.from({ length: 10 }, () => {
+      const picked = pickModelGroupCandidate(route, [fact([week(50, 84)]), fact([week(50, 84)])], {
+        now: NOW, lastPickedKey, usageProfile: store.peek(),
+      });
+      const choice = route.candidates[picked.index!];
+      lastPickedKey = modelGroupCandidateKey(choice);
+      store.recordPick(choice);
+      return picked.index;
+    });
+    expect(picks).toEqual([0, 1, 0, 1, 0, 1, 0, 1, 0, 1]);
+  });
+
+  it('protects short windows and idle sources across the former 2x cliff without crossing tiers', () => {
+    const short = { usedPercent: 80, resetAtMs: NOW + 4 * HOUR, windowMs: 5 * HOUR };
+    for (const used of [43, 42]) {
+      const busy = fact([week(used, 48), short], { running: 5 });
+      const idle = fact([week(20, 72)]);
+      const result = pickModelGroupCandidate(autoRoute(candidates), [busy, idle, fact(null)], { now: NOW });
+      expect(result.index).toBe(1);
+      expect(result.trace[0].why).toBe('tight');
+      const route = autoRoute([candidates[0], { ...candidates[1], tier: 'secondary' }, candidates[2]]);
+      const pick = (first: ModelGroupCandidateFacts, second: ModelGroupCandidateFacts) =>
+        pickModelGroupCandidate(route, [first, second, idle], { now: NOW });
+      expect(pick(busy, idle).index).toBe(0);
+      expect(pick(fact([week(100, 24)]), busy).index).toBe(1);
+      expect(pick(fact(null, { available: false }), fact([week(100, 24)])).index).toBe(2);
+    }
+  });
+
+  it('prefers an exact task effort or speed within a tier and keeps higher tiers first', () => {
+    const facts = [fact(null, { effort: 'high' }), fact(null, { effort: 'xhigh', fastMode: true })];
+    const route = autoRoute(candidates.slice(0, 2));
+    const custom = { taskEffort: true, effort: 'xhigh' } as const;
+    expect(pickModelGroupCandidate(route, facts, { now: NOW, context: custom }).index).toBe(1);
+    expect(pickModelGroupCandidate(route, facts, { now: NOW, context: { fastMode: true } }).index).toBe(1);
+    expect(pickModelGroupCandidate(route, facts, { now: NOW, context: { effort: 'xhigh' } }).index).toBe(0);
+    const backup = autoRoute([candidates[0], { ...candidates[1], tier: 'secondary' }]);
+    expect(pickModelGroupCandidate(backup, facts, { now: NOW, context: custom }).index).toBe(0);
+  });
+
+  it.each([
+    { fastMode: true },
+    { fastMode: 'ultrafast' },
+    { taskEffort: true, effort: 'xhigh' },
+    { taskEffort: true, effort: 'xhigh', fastMode: true },
+  ] as const)('rotates only among equally good task matches for %j', context => {
+    const route = autoRoute([...candidates.slice(0, 2), { ...candidates[0], providerId: 'third' }]);
+    const match = fact(null, { effort: 'xhigh', fastMode: 'fastMode' in context ? context.fastMode : undefined });
+    const manual = buildAutoUsageProfile([{ ...candidates[1], origin: 'manual', atMs: NOW - HOUR, tokens: 80_000 }], NOW);
+    for (const { used, usageProfile } of [{ used: 58, usageProfile: null }, { used: 54, usageProfile: manual }]) {
+      const partial = fact([week(used, 84)], { effort: 'fastMode' in context ? 'xhigh' : 'high' });
+      const facts = [match, partial, match];
+      let lastPickedKey: string | undefined;
+      const picks = Array.from({ length: 4 }, () => {
+        const picked = pickModelGroupCandidate(route, facts, { now: NOW, context, lastPickedKey, usageProfile });
+        lastPickedKey = modelGroupCandidateKey(route.candidates[picked.index!]);
+        return picked.index;
+      });
+      expect(picks).toEqual([0, 2, 0, 2]);
+    }
+  });
+
+  it('uses task fit and quality when deciding whether to keep an eligible source', () => {
+    const route = autoRoute(candidates.slice(0, 2));
+    const options = { now: NOW, keepKey: modelGroupCandidateKey(candidates[0]) };
+    const facts = [fact(null), fact(null, { fastMode: true })];
+    expect(pickModelGroupCandidate(route, facts, options).index).toBe(0);
+    expect(pickModelGroupCandidate(route, facts, { ...options, context: { fastMode: true } }).index).toBe(1);
+    expect(pickModelGroupCandidate(route, [fact(null, { qualityPenalty: 0.35 }), facts[1]], options).index).toBe(1);
+  });
+
+  it.each(['speed', 'effort', 'quality'] as const)('weighs load on replacements when %s rules out a usable source', signal => {
+    const via = { key: 'combined', name: 'Combined', strategy: 'expiring' as const };
+    const sources = [...candidates.slice(0, 2), { ...candidates[0], providerId: 'third' }];
+    const current = fact(null, { qualityPenalty: signal === 'quality' ? 0.35 : 0 });
+    const match = { effort: 'xhigh', fastMode: true } as const;
+    const busy = fact([week(50, 84)], { ...match, running: 4 });
+    const idle = fact(null, match);
+    const context = signal === 'speed' ? { fastMode: true as const }
+      : signal === 'effort' ? { taskEffort: true as const, effort: 'xhigh' } : undefined;
+    const options = { now: NOW, keepKey: modelGroupCandidateKey(sources[0]), context };
+    for (const rows of [sources, sources.map(row => ({ ...row, via }))]) {
+      const pick = pickModelGroupCandidate(autoRoute(rows), [current, busy, idle], options);
+      expect(pick.index).toBe(2);
+      expect(pick.trace[2].why).toBe('lessBusy');
+    }
+  });
+
+  it('does not switch away from an eligible continuing source only because it is busy', () => {
+    const route = autoRoute(candidates.slice(0, 2));
+    const options = { now: NOW, keepKey: modelGroupCandidateKey(candidates[0]) };
+    const facts = [fact(null, { running: 4, qualityPenalty: 0.05 }), fact(null)];
+    expect(pickModelGroupCandidate(route, facts, options).index).toBe(0);
+    expect(pickModelGroupCandidate(route, facts, { now: NOW }).index).toBe(1);
+  });
+
+  it.each([89, 10])('uses load among comparable replacements on a quota revisit at %i%% usage', used => {
+    const via = { key: 'combined', name: 'Combined', strategy: 'expiring' as const };
+    const sources = [...candidates.slice(0, 2), { ...candidates[0], providerId: 'third' }];
+    const options = { now: NOW, keepKey: modelGroupCandidateKey(sources[0]) };
+    const current = fact([week(95, 20)]);
+    const busy = fact([week(used, 20)], { running: 4 });
+    const idle = fact([week(used, 20)]);
+    for (const rows of [sources, sources.map(row => ({ ...row, via }))]) {
+      const route = autoRoute(rows);
+      const picked = pickModelGroupCandidate(route, [current, busy, idle], options);
+      expect(picked.index).toBe(2);
+      expect(picked.trace[2].why).toBe('lessBusy');
+      expect(pickModelGroupCandidate(route, [current, idle, busy], options).index).toBe(1);
+      const close = fact([week(used + 0.5, 20)]);
+      expect(pickModelGroupCandidate(route, [current, busy, close], options).index).toBe(2);
+      const worse = fact([week(used + 2, 20)]);
+      expect(pickModelGroupCandidate(route, [current, worse, busy], options).index).toBe(2);
+    }
+  });
+
+  it('does not transfer continuity to a new representative of the same group', () => {
+    const via = { key: 'combined', name: 'Combined', strategy: 'expiring' as const };
+    const route = autoRoute([{ ...candidates[0], via }, { ...candidates[1], via }, { ...candidates[0], providerId: 'third' }]);
+    const facts = [fact(null, { available: false }), fact(null, { running: 1 }), fact(null)];
+    const picked = pickModelGroupCandidate(route, facts, { now: NOW, keepKey: modelGroupCandidateKey(candidates[0]) });
+    expect(picked.index).toBe(2);
+  });
+
+  it.each([10, 15])('keeps equal expiring sources rotating with partial usage history and %i hours left', hours => {
+    const via = { key: 'combined', name: 'Combined', strategy: 'expiring' as const };
+    const sources = candidates.slice(0, 2);
+    const facts = sources.map(() => fact([week(80, hours)]));
+    for (const observed of sources) {
+      const usageProfile = buildAutoUsageProfile(Array.from({ length: 14 }, (_, day) => ({
+        ...observed, atMs: NOW - (day + 1) * DAY, tokens: day < 3 ? 90000 : 10000, origin: 'background' as const,
+      })), NOW);
+      for (const rows of [sources, sources.map(row => ({ ...row, via }))]) {
+        const picks = rows.map(previous => pickModelGroupCandidate(autoRoute(rows), facts, {
+          now: NOW, usageProfile, lastPickedKey: modelGroupCandidateKey(previous),
+        }).index);
+        expect(picks).toEqual([1, 0]);
+      }
+    }
+  });
+
+  it('routes toward unused quota predicted from slower recent demand for otherwise equal peers', () => {
+    const profile = buildAutoUsageProfile(candidates.slice(0, 2).flatMap((candidate, index) =>
+      Array.from({ length: 14 }, (_, day) => ({
+        ...candidate, atMs: NOW - (day + 1) * DAY, tokens: day >= 3 ? 10000 : index === 0 ? 90000 : 500,
+        origin: 'background' as const,
+      }))), NOW);
+    const facts = [fact([week(60, 48)]), fact([week(60, 48)])];
+    const route = autoRoute(candidates.slice(0, 2));
+    expect(pickModelGroupCandidate(route, facts, { now: NOW }).index).toBe(0);
+    expect(pickModelGroupCandidate(route, facts, { now: NOW, usageProfile: profile }).index).toBe(1);
   });
 
   it('still rescues genuinely expiring personal quota (>= 2x pace) before it goes to waste', () => {
@@ -184,7 +329,6 @@ describe('pickModelGroupCandidate · smart Auto (expiring)', () => {
       { providerId: 'openai', agentDeviceId: 'share:team1', model: 'gpt-6.2-astra', atMs: NOW - HOUR, tokens: 120_000 },
       { providerId: 'openai', agentDeviceId: 'share:team1', model: 'gpt-6.2-astra', atMs: NOW - DAY, tokens: 120_000 },
     ], NOW);
-    // 个人号还剩 60% 但 20 小时后就重置(u=5.04 >= 2.0) -> 优先消耗快作废的额度
     const picked = pickModelGroupCandidate(
       autoRoute(candidates),
       [fact([week(40, 20)]), fact(null), fact(null, { payAsYouGo: true })],
@@ -214,7 +358,6 @@ describe('pickModelGroupCandidate · smart Auto (expiring)', () => {
     expect(picked.trace[2]).toMatchObject({ state: 'picked', why: 'paygFallback' });
   });
 
-  // 最小回归：三条同分来源，旧行为只在前两条之间轮转。
   it.each([{ windows: null }, { windows: [week(40, 20)] }])('soft-rotates through every matching source with quota $windows', ({ windows }) => {
     const three = [...candidates.slice(0, 2), { ...candidates[0], providerId: 'another-subscription' }];
     const route = autoRoute(three);
@@ -234,18 +377,14 @@ describe('modelGroupWhyText & remote privacy/protocol compatibility', () => {
     values ? `${key}:${Object.values(values).join('|')}` : key;
 
   it('never says standbyQuota ("resets later") when standby resets earlier than picked or picked won via usageHabit', () => {
-    const earlier = week(66, 88); // 34% left, Dec 2
-    const later = week(90, 118); // 10% left, Dec 3
-    // 1. 胜出项重置更晚 -> 备用项不能说 standbyQuota("才重置")，应走 standbyQuotaNeutral
+    const earlier = week(66, 88);
+    const later = week(90, 118);
     expect(modelGroupWhyText({ why: 'standby', quota: earlier }, t, 'en', { why: 'expiring', quota: later }))
       .toContain('modelGroups.why.standbyQuotaNeutral');
-    // 2. 胜出项按 usageHabit 胜出 -> 备用项走 standbyQuotaNeutral
     expect(modelGroupWhyText({ why: 'standby', quota: later }, t, 'en', { why: 'usageHabit', quota: null }))
       .toContain('modelGroups.why.standbyQuotaNeutral');
-    // 3. 只有胜出项按 expiring 胜出且备用项确实更晚重置时，才说 standbyQuota("才重置")
     expect(modelGroupWhyText({ why: 'standby', quota: later }, t, 'en', { why: 'expiring', quota: earlier }))
       .toContain('modelGroups.why.standbyQuota');
-    // 4. 新原因文案
     expect(modelGroupWhyText({ why: 'usageHabit', quota: earlier }, t, 'en')).toBe('modelGroups.why.usageHabitQuota:34');
     expect(modelGroupWhyText({ why: 'usageHabit', quota: null }, t, 'en')).toBe('modelGroups.why.usageHabit');
     expect(modelGroupWhyText({ why: 'paygReserve', quota: null }, t, 'en')).toBe('modelGroups.why.paygReserve');
@@ -289,9 +428,9 @@ describe('modelGroupWhyText & remote privacy/protocol compatibility', () => {
       models: { codex: [{ id: 'gpt-6', name: 'GPT-6', mode: 'chat' }] },
     }) as unknown as ProviderView;
     const profile = buildAutoUsageProfile([
-      { providerId: 'sub-b', model: 'gpt-6', atMs: NOW - HOUR, tokens: 90_000 },
-      { providerId: 'sub-b', model: 'gpt-6', atMs: NOW - DAY, tokens: 90_000 },
-      { providerId: 'sub-b', model: 'gpt-6', atMs: NOW - 2 * DAY, tokens: 90_000 },
+      { origin: 'manual', providerId: 'sub-b', model: 'gpt-6', atMs: NOW - HOUR, tokens: 90_000 },
+      { origin: 'manual', providerId: 'sub-b', model: 'gpt-6', atMs: NOW - DAY, tokens: 90_000 },
+      { origin: 'manual', providerId: 'sub-b', model: 'gpt-6', atMs: NOW - 2 * DAY, tokens: 90_000 },
     ], NOW);
     const onCommitPick = vi.fn();
     const resolver = createModelGroupResolver({
@@ -323,7 +462,6 @@ describe('modelGroupWhyText & remote privacy/protocol compatibility', () => {
     expect(onCommitPick).toHaveBeenCalledWith(expect.objectContaining({ providerId: 'sub-b', model: 'gpt-6' }));
   });
 
-  // 模型组 §3：三种计费来源均未设档时可在同档竞争；显式选择的三档要同时支配落点和预览理由。
   it('defaults subscription, BYOK and PAYG rows to primary and routes by manually assigned tiers', async () => {
     const subView = {
       id: 'openai',
@@ -358,11 +496,10 @@ describe('modelGroupWhyText & remote privacy/protocol compatibility', () => {
       models: { codex: [{ id: 'gpt-6.2-astra', name: 'GPT-6.2-Astra', mode: 'chat' }] },
     } as unknown as ProviderView;
 
-    // 同档时高频使用的 BYOK 可优先于仍有余量的订阅。
     const byokHeavyProfile = buildAutoUsageProfile([
-      { providerId: 'byok-openai-codex', model: 'byok-openai-codex/gpt-6.2-astra', atMs: NOW - HOUR, tokens: 120_000 },
-      { providerId: 'byok-openai-codex', model: 'byok-openai-codex/gpt-6.2-astra', atMs: NOW - DAY, tokens: 120_000 },
-      { providerId: 'byok-openai-codex', model: 'byok-openai-codex/gpt-6.2-astra', atMs: NOW - 2 * DAY, tokens: 120_000 },
+      { origin: 'manual', providerId: 'byok-openai-codex', model: 'byok-openai-codex/gpt-6.2-astra', atMs: NOW - HOUR, tokens: 120_000 },
+      { origin: 'manual', providerId: 'byok-openai-codex', model: 'byok-openai-codex/gpt-6.2-astra', atMs: NOW - DAY, tokens: 120_000 },
+      { origin: 'manual', providerId: 'byok-openai-codex', model: 'byok-openai-codex/gpt-6.2-astra', atMs: NOW - 2 * DAY, tokens: 120_000 },
     ], NOW);
 
     let route: ModelGroupRoute = {
@@ -403,17 +540,15 @@ describe('modelGroupWhyText & remote privacy/protocol compatibility', () => {
       ['openai-api', 'standby', 'paygReserve'],
     ]);
 
-    // 2) 主力订阅 5h 快满时：优先用备用档的 BYOK，不直接烧兜底档的个人 API Key
     subWindows = [week(27, Math.round(6.15 * 24)), { usedPercent: 92, resetAtMs: NOW + 4 * HOUR, windowMs: 5 * HOUR }];
-    const tightFallback = await resolver.resolve({ selection: { type: 'route', id: 'r-tiers' }, dryRun: true });
-    expect(tightFallback).toMatchObject({ outcome: 'routed', route: { providerId: 'byok-openai-codex' }, why: 'secondaryFallback' });
-    expect(tightFallback.trace.map((entry) => [entry.providerId, entry.state, entry.why])).toEqual([
-      ['openai', 'skipped', 'tight'],
-      ['byok-openai-codex', 'picked', 'secondaryFallback'],
+    const tightPrimary = await resolver.resolve({ selection: { type: 'route', id: 'r-tiers' }, dryRun: true });
+    expect(tightPrimary).toMatchObject({ outcome: 'routed', route: { providerId: 'openai' }, why: 'expiring' });
+    expect(tightPrimary.trace.map((entry) => [entry.providerId, entry.state, entry.why])).toEqual([
+      ['openai', 'picked', 'expiring'],
+      ['byok-openai-codex', 'standby', 'secondaryReserve'],
       ['openai-api', 'standby', 'paygReserve'],
     ]);
 
-    // 用户把 BYOK 提到主力、把订阅降为兜底。
     subWindows = [week(27, Math.round(6.15 * 24))];
     route = { ...route, candidates: [{ ...subscription, tier: 'fallback' }, { ...byok, tier: 'primary' }, configured[2]] };
     const inverted = await resolver.resolve({ selection: { type: 'route', id: 'r-tiers' }, dryRun: true });
@@ -421,8 +556,6 @@ describe('modelGroupWhyText & remote privacy/protocol compatibility', () => {
     expect(inverted.trace[0]).toMatchObject({ providerId: 'openai', state: 'standby', why: 'tierReserve' });
     expect(inverted.trace[2]).toMatchObject({ providerId: 'openai-api', state: 'standby', why: 'paygReserve' });
 
-    // 4) 前序(主力/备用)均不可用、仅剩兜底档可用时：用户放进兜底档的个人订阅胜出，why 为 tierFallback(非 paygFallback)，
-    //    且远程兼容映射可安全往返；当主力断开(available:false)但启用时，备用胜出也标 secondaryFallback。
     const unavailableByok = { ...byokView, connected: false } as unknown as ProviderView;
     const unavailableSub = { ...subView, connected: false } as unknown as ProviderView;
     let resolverViews: ProviderView[] = [subView, unavailableByok, apiView];
@@ -436,25 +569,22 @@ describe('modelGroupWhyText & remote privacy/protocol compatibility', () => {
       scope: () => 'owner',
       now: () => NOW,
     });
-    // route 当前为 [openai(fallback), byok(primary, 断开), openai-api(fallback)]：usable=2，但 enabled 含 primary → tierFallback！
     const tierFallbackPick = await fallbackResolver.resolve({ selection: { type: 'route', id: 'r-tiers' }, dryRun: true });
     expect(tierFallbackPick).toMatchObject({ outcome: 'routed', route: { providerId: 'openai' }, why: 'tierFallback' });
     const remoteTierFallback = modelGroupResolveResultForRemote(tierFallbackPick);
     expect(remoteTierFallback.outcome === 'routed' && remoteTierFallback.why).toBe('order');
     expect(modelGroupResolveResultFromRemote(remoteTierFallback)).toMatchObject({ outcome: 'routed', why: 'tierFallback' });
 
-    // 主力订阅断开(available:false)、备用 BYOK 与兜底 API Key 均可用 → BYOK 标 secondaryFallback（而非 order）
     resolverViews = [unavailableSub, byokView, apiView];
     route = { ...route, candidates: configured };
     const disconnectedPrimaryPick = await fallbackResolver.resolve({ selection: { type: 'route', id: 'r-tiers' }, dryRun: true });
     expect(disconnectedPrimaryPick).toMatchObject({ outcome: 'routed', route: { providerId: 'byok-openai-codex' }, why: 'secondaryFallback' });
 
-    const remoteSecondary = modelGroupResolveResultForRemote(tightFallback);
+    const remoteSecondary = modelGroupResolveResultForRemote(disconnectedPrimaryPick);
     expect(remoteSecondary.outcome === 'routed' && remoteSecondary.why).toBe('order');
     expect(modelGroupResolveResultFromRemote(remoteSecondary)).toMatchObject({ outcome: 'routed', why: 'secondaryFallback' });
   });
 
-  // 同一供应商的引擎分别走套餐与按量端点，只有手动设为兜底时才显示相应的计费说明。
   it.each([
     ['Kimi Coding', 'https://api.kimi.com/coding/v1', 'kimi'],
     ['Command Code', 'https://api.commandcode.ai/provider/v1', 'command-code'],
@@ -602,7 +732,6 @@ describe('modelGroupWhyText & remote privacy/protocol compatibility', () => {
     expect(isPayAsYouGoRoute({ providerId: xdView.id, provider: xdView, agentDeviceId: 'share:s1', agent: 'pi' })).toBe(false);
     expect(isPayAsYouGoRoute({ providerId: 'openai', accountPayAsYouGo: true, agent: 'codex' })).toBe(true);
 
-    // 本地 Ollama 移入兜底档后，应标 tierReserve（而非 paygReserve）
     const route: ModelGroupRoute = {
       id: 'r-local-fallback',
       name: 'Local Fallback',
@@ -626,7 +755,6 @@ describe('modelGroupWhyText & remote privacy/protocol compatibility', () => {
     expect(res.trace[1]).toMatchObject({ providerId: 'ollama', state: 'standby', why: 'tierReserve' });
   });
 
-  // 外层行未设置档位、里层只剩备用时，仍以主力竞争；调外层只改变整行，调内层只改变成员。
   it('routes merged rows by their own priority even when the winning member is a backup', () => {
     const config: Pick<ModelGroupsConfig, 'routes' | 'sourceRoutes'> = {
       sourceRoutes: [
@@ -657,7 +785,6 @@ describe('modelGroupWhyText & remote privacy/protocol compatibility', () => {
       ],
     };
     const expanded = expandMergedSources(outer, config);
-    // openai 订阅耗尽，auto:openai 只剩备用档 byok-1；外层两行均默认主力，byok-1 的同档得分更高。
     const picked = pickModelGroupCandidate(
       expanded,
       [
@@ -670,7 +797,6 @@ describe('modelGroupWhyText & remote privacy/protocol compatibility', () => {
     expect(picked.index).toBe(2);
     expect(picked.trace[0]).toMatchObject({ state: 'standby', why: 'standby' });
 
-    // 外层将 auto:openai 整行设为兜底且行内两项均健康时，被外层挡住的行内备选成员也继承 tierReserve（不会在预览里排到代表前面）。
     const outerDowngraded = expandMergedSources({
       ...outer,
       candidates: [
@@ -691,7 +817,6 @@ describe('modelGroupWhyText & remote privacy/protocol compatibility', () => {
     expect(pickedDowngraded.trace[1]).toMatchObject({ state: 'standby', why: 'tierReserve' });
     expect(pickedDowngraded.trace[2]).toMatchObject({ state: 'standby', why: 'tierReserve' });
 
-    // 用户把自定义路由里 auto:anthropic 整行设为备用，则 auto:openai 的 byok-1 若也显式提为外层主力时胜出。
     const outerOverridden = expandMergedSources({
       ...outer,
       candidates: [

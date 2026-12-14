@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-// Unit: the native WeCom card through its production entry. ImBotSection.test mocks this card
-// away, so collapse/expand of its body is covered only here.
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
@@ -75,7 +73,6 @@ it('defaults unconfigured WecomBotSettings to QR onboarding and lets the user to
   expect(screen.getByText('settings.wecomBot.qr.begin')).toBeTruthy();
 });
 
-// Unit regression for PR #15698: one typed character used to remove the manual form.
 it('keeps the manual form mounted until the host confirms it saved both credentials', async () => {
   wecomBot.setConfig
     .mockResolvedValueOnce({ ...idleConfig, saveErrorStatus: { kind: 'error' } })

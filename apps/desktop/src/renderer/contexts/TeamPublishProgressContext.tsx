@@ -1,12 +1,3 @@
-/**
- * Progress and outcome of organization publishes started from the UI (#1541).
- *
- * Lives at app level and is keyed by account, so leaving the plugin page neither drops the
- * subscription nor the result: toasts still report the outcome, and the "My plugins" page lists
- * what is in progress or finished until the user dismisses it. Switching accounts clears it.
- * Only transfers this window started are followed. Progress arrives on the existing
- * `plugin-publisher:progress` push; one status read catches up if the transfer already moved.
- */
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -15,9 +6,7 @@ import { useAuth } from './AuthContext';
 
 const copy = 'settings.ghosts.publish.progress';
 const ACTIVE_STAGES = new Set(['hashing', 'preparing', 'uploading', 'committing', 'processing']);
-/** Uploads the server rejects for anyone (member publishing off, archived or managed plugins). */
 const NOT_ALLOWED_CODES = new Set(['FORBIDDEN', 'PLUGIN_ARCHIVED', 'COMMON_PLUGIN_MANAGED', 'PLUGIN_REPOSITORY_MANAGED']);
-/** Finished results are kept until dismissed; the oldest beyond this count drop off. */
 const MAX_ENTRIES = 10;
 
 interface Progress {
@@ -35,7 +24,6 @@ interface Progress {
 export interface TeamPublishEntry {
   transferId: string;
   state: 'active' | 'succeeded' | 'failed';
-  /** i18n key under settings.ghosts.publish.progress and its arguments. */
   messageKey: string;
   args: Record<string, string | number>;
 }
@@ -47,10 +35,6 @@ function isProgress(value: unknown): value is Progress {
 
 const TeamPublishProgressContext = createContext<{
   entries: TeamPublishEntry[];
-  /**
-   * Counts organization publishes that reached `succeeded` for this account, whether started from
-   * the UI or the conversation, so the team list can read again and show a first submission.
-   */
   publishedSignal: number;
   track: (transferId: string, name: string) => void;
   dismiss: (transferId: string) => void;
@@ -62,7 +46,6 @@ export function TeamPublishProgressProvider({ children }: { children: ReactNode 
   const { t } = useTranslation();
   const { dataOwnerId, dataOwnerGeneration, user, mode } = useAuth();
   const owner = JSON.stringify([dataOwnerId, dataOwnerGeneration, user?.id, mode]);
-  // Only organization identities can publish to team sharing.
   const enabled = mode === 'cloud' && user?.membershipKind === 'org';
   const current = useRef(owner);
   current.current = owner;
@@ -71,7 +54,6 @@ export function TeamPublishProgressProvider({ children }: { children: ReactNode 
   const [published, setPublished] = useState<{ owner: string; count: number }>({ owner, count: 0 });
   const countedSuccess = useRef(new Set<string>());
 
-  // A different account never sees the previous account's publishes.
   useEffect(() => {
     const map = tracked.current;
     const counted = countedSuccess.current;
@@ -119,7 +101,6 @@ export function TeamPublishProgressProvider({ children }: { children: ReactNode 
       return;
     }
     if (progress.stage === 'cancelled' || (progress.stage === 'failed' && progress.errorCode === 'CONFIRM_UNAVAILABLE')) {
-      // The user cancelled on the confirmation screen: nothing to report.
       if (entry.toastId) toast.dismiss(entry.toastId);
       tracked.current.delete(progress.transferId);
       put(entry.owner, progress.transferId, null);
@@ -133,19 +114,16 @@ export function TeamPublishProgressProvider({ children }: { children: ReactNode 
       const code = progress.errorCode ?? progress.failure?.code ?? null;
       settle('failed', code === 'NETWORK_UNREACHABLE' ? 'networkUnreachable'
           : code === 'PUBLISH_VERSION_EXISTS' ? 'versionExists'
-            // The confirmation screen already said why this plugin cannot be published.
             : code && NOT_ALLOWED_CODES.has(code) ? 'notAllowed'
               : 'failed');
     }
   }, [put, t]);
 
   useEffect(() => {
-    // Windows without the publisher bridge never start team publishes.
     const bridge = window.electronAPI?.pluginPublisher;
     if (!enabled || !bridge) return;
     return bridge.onProgress((raw) => {
       if (!isProgress(raw)) return;
-      // Any organization publish of this window's Main, including ones the conversation started.
       if (raw.stage === 'succeeded' && !countedSuccess.current.has(raw.transferId)) {
         countedSuccess.current.add(raw.transferId);
         const at = current.current;

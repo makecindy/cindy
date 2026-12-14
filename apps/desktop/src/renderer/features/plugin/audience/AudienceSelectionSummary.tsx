@@ -1,4 +1,3 @@
-/** Selected departments, members, emails and legacy roles as removable chips. */
 import { Mail, User, Users, X } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -27,12 +26,10 @@ export function AudienceSelectionSummary({
   onChange,
 }: {
   draft: AudienceDraft;
-  /** null while loading: department names are not guessed. */
   departments: readonly AuthorDepartment[] | null;
   onChange: (draft: AudienceDraft) => void;
 }) {
   const { t } = useTranslation();
-  // Nothing selected: the surrounding field shows its add button and the requirement instead.
   if (draftItemCount(draft) === 0) return null;
   const byId = indexDepartments(departments);
   const chip = (key: string, icon: ReactNode, label: string, onRemove: () => void, detail?: string | null) => (
@@ -40,7 +37,6 @@ export function AudienceSelectionSummary({
       className="inline-flex h-7 max-w-full items-center gap-1 rounded-full bg-[var(--surface-chip)] pl-2.5 pr-0.5 text-12 text-[var(--text-primary)]">
       {icon}
       <span className="min-w-0 truncate">{label}</span>
-      {/* 「名字 · 部门」 (or the email) and 「部门 · 上级部门」 keep same-named entries apart. */}
       {detail ? <span className="min-w-0 truncate text-[var(--text-secondary)]">· {detail}</span> : null}
       <Tip text={t(`${copy}.picker.remove`, { name: label })}>
         <Button size="sm" variant="secondary" tone="quiet" className="w-7 shrink-0 px-0"

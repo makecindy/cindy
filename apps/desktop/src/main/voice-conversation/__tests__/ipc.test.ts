@@ -13,6 +13,7 @@ const h = vi.hoisted(() => ({
   emit: vi.fn(),
   append: vi.fn(),
   queryOne: vi.fn(),
+  warn: vi.fn(),
   boundary: false,
   gatewayBaseUrl: 'https://gateway.test/v1',
   catalog: undefined as Catalog | undefined,
@@ -89,7 +90,13 @@ vi.mock('../../localDb/ipc/bots.js', () => ({
 vi.mock('../../utility-model/oneShotCandidates.js', () => ({
   isProviderModelRouteDisabled: () => false,
 }));
-vi.mock('../semanticExit.js', () => ({ classifyVoiceExit: vi.fn(async () => false) }));
+vi.mock('../../logger.js', () => ({
+  createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: h.warn, error: vi.fn() }),
+}));
+vi.mock('../semanticExit.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../semanticExit.js')>(),
+  classifyVoiceExit: vi.fn(async () => false),
+}));
 
 vi.mock('../dialogue.js', () => ({ CompanionCallDialogue: class {
   async start() {}
@@ -107,7 +114,18 @@ import { createGenericOAuthService } from '../../maker-host/generic-oauth.js';
 import { normalizeVoiceInputSettings } from '../../../shared/voiceInputData.js';
 import { runAssistantReplyHook, type AssistantReplyHookDeps } from '../../cindy-brain/assistantReplyHook.js';
 import { VoiceConversationService } from '../service.js';
-import { getRemoteVoiceCallBridge, getVoiceSettingsHostApi, registerVoiceConversationIpc } from '../index.js';
+import {
+  configureDesktopRemoteVoiceTransport,
+  getRemoteVoiceCallBridge,
+  getVoiceSettingsHostApi,
+  registerVoiceConversationIpc,
+} from '../index.js';
+import type { DesktopRemoteVoiceTransport } from '../remoteClient.js';
+import {
+  DL_VOICE_CALL_CHANNEL,
+  sharedTaskHostPeer,
+} from '@cindy/device-link';
+import { voiceCallCoordinator } from '../callCoordinator.js';
 import { outboundFetch } from '../../maker-host/outbound-fetch.desktop.js';
 import { clearModelVisibilityMirror, setModelVisibilityMirror } from '../../maker-host/model-visibility-mirror.js';
 const sender = (id = 1) => ({ sender: { id, once: vi.fn(), on: vi.fn() } });
@@ -118,6 +136,8 @@ beforeEach(() => {
   h.listeners.clear();
   h.trusted.mockReset();
   h.append.mockReset();
+  h.warn.mockReset();
+  h.queryOne.mockReset();
   h.boundary = false;
   h.gatewayBaseUrl = 'https://gateway.test/v1';
   h.catalog = undefined;
@@ -147,6 +167,7 @@ beforeEach(() => {
   });
 });
 afterEach(async () => {
+  configureDesktopRemoteVoiceTransport(null);
   clearModelVisibilityMirror();
   h.trusted.mockReset();
   await call('end', 'call');
@@ -161,8 +182,6 @@ const startInput = () => ({
 });
 const start = () => call('start', startInput());
 
-// #15500, unit: exercise the registered DB reader. The bridge mock supplies plain text
-// and cannot detect dropped rich content or a rejected usage-only historical turn.
 it('opens a usage-only rich reply but excludes failed sampling attempts', async () => {
   await call('set-preference', 'bot', { modelId: 'voice-test', voice: 'alloy' });
   const bridge = getRemoteVoiceCallBridge()!;
@@ -191,8 +210,6 @@ it('opens a usage-only rich reply but excludes failed sampling attempts', async 
   expect(outboundFetch).not.toHaveBeenCalled();
 });
 
-// #15509, unit: canned query results cannot distinguish a stored row from a visible reply.
-// Exercise the registered reader against an in-memory database through both playback entries.
 it('only opens replies strictly after the session clear boundary', async () => {
   const db = new DatabaseSync(':memory:');
   const bridge = getRemoteVoiceCallBridge()!;
@@ -229,8 +246,6 @@ it('only opens replies strictly after the session clear boundary', async () => {
   }
 });
 
-// #15509: a hook can start and finish during a DB read. Only a fresh click may
-// synthesize the rewritten answer, even when the first query returns stale text.
 it('discards a reply read overlapping hook eligibility or rewrite persistence', async () => {
   await call('set-preference', 'bot', { modelId: 'voice-test', voice: 'alloy' });
   const bridge = getRemoteVoiceCallBridge()!;
@@ -254,7 +269,6 @@ it('discards a reply read overlapping hook eligibility or rewrite persistence', 
     const checking = runHook();
     await expect(open()).rejects.toThrow('busy');
     expect(speak).not.toHaveBeenCalled();
-    // #15509, unit: a reloaded desktop window has no renderer-side pending flag.
     const desktop = () => call('start-playback', { ...startInput(), messageId: 'history' });
     await expect(desktop()).rejects.toThrow();
     expect(outboundFetch).not.toHaveBeenCalled();
@@ -332,9 +346,6 @@ it('cancels only the matching window and realtime catalog request before fetchin
   expect(outboundFetch).toHaveBeenCalledTimes(2);
 });
 
-// PR #6900 unit: injected model tests missed production credential-store wiring.
-// Exercise real IPC -> catalog -> voice query/synthesis with a legacy display ID,
-// then remove its login. Only the stored ID is read, never an API-key fallback.
 it('uses the saved OpenRouter OAuth connection without exposing its credential to the renderer', async () => {
   const oauth = providerPresetOAuth('openrouter')!;
   const modelId = 'elevenlabs/eleven-v3';
@@ -374,8 +385,6 @@ it('uses the saved OpenRouter OAuth connection without exposing its credential t
   expect(outboundFetch).toHaveBeenCalledTimes(2);
 });
 
-// PR #6768 unit regression: model discovery must wait for current-owner display
-// preferences. Existing IPC tests start with ready state and cannot catch this race.
 it('waits for display preferences before returning the speech picker catalog', async () => {
   clearModelVisibilityMirror();
   const ready = vi.fn();
@@ -387,8 +396,6 @@ it('waits for display preferences before returning the speech picker catalog', a
   await expect(pending).resolves.toEqual([expect.objectContaining({ id: 'voice-test' })]);
 });
 
-// Oct 21 TTS stall: transport tests did not cover the IPC catch-all losing its
-// timeout cause. Unit: real handlers/service/transport, stalled fetch or PCM read.
 it.each(['headers', 'read'] as const)(
   'exposes only a safe timeout code for stalled speech %s',
   async (stage) => {
@@ -445,6 +452,8 @@ it('keeps untrusted upstream errors generic rather than forwarding their text or
   await expect(call('speak', { callId: 'call', requestId: 'one', text: 'hello' })).rejects.toThrow(
     '[PRECONDITION_FAILED] Voice conversation is unavailable.',
   );
+  expect(h.warn).toHaveBeenCalledWith('IPC operation failed', { operation: 'speak', reason: 'request' });
+  expect(JSON.stringify(h.warn.mock.calls)).not.toContain('private upstream detail');
 });
 
 it('maps gateway 429 quota refusals on realtime start and preview to VOICE_QUOTA_EXCEEDED without leaking body text', async () => {
@@ -497,6 +506,13 @@ it('maps gateway 429 quota refusals on realtime start and preview to VOICE_QUOTA
     await expect(
       call('preview', { ...realtimeSelection, previewId: 'quota-ipc-preview', text: 'Hi' }),
     ).rejects.toThrow('[VOICE_QUOTA_EXCEEDED] Voice conversation quota exhausted.');
+    const task = { ...realtimeSelection, botId: undefined, sessionId: 'ordinary-task', callId: 'shared-model-ipc-call' };
+    const row = { source: 'desktop', status: 'active', hiddenAt: null, remoteHostId: null, orcaRole: null };
+    h.queryOne.mockResolvedValueOnce({ ...row, agentDeviceId: 'share:received-model' });
+    await expect(call('start', task)).rejects.toThrow('[VOICE_QUOTA_EXCEEDED]');
+    h.queryOne.mockResolvedValueOnce({ ...row, agentDeviceId: 'other-device' });
+    await expect(call('start', task)).rejects.toThrow('[PRECONDITION_FAILED]');
+    expect(h.warn).toHaveBeenCalledWith('IPC operation failed', { operation: 'start', reason: 'invalid_session' });
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
@@ -730,8 +746,6 @@ it('validates preview boundaries before synthesis and cleans up when its sender 
   await expect(start()).resolves.toEqual({ callId: 'call' });
 });
 
-// The call now outlives every route, so only a real reload may release it. A lease
-// left behind would refuse all later calls. Unit, real IPC wiring; under 1s with the file.
 it('reports a held voice lease distinctly and releases it when the owner window reloads', async () => {
   const event = sender();
   const input = await h.handlers.get('voice-conversation:start')!(event, startInput());
@@ -853,9 +867,6 @@ it('bounds semantic exit IPC to trusted local call/final/generation references',
   await expect(call('classify-exit', 'call', '1', 0)).rejects.toThrow('untrusted frame');
 });
 
-// #7942 / review 4555210017. Unit: real IPC -> service -> speech/catalog transport
-// plus the production OAuth runner with an expired in-memory blob. Cache-only
-// wiring used to send the old Bearer; fake fetches observe every outbound header.
 it.each([
   ...(['voices', 'preview', 'speak'] as const).flatMap(entry =>
     (['refresh-success', 'refresh-failed', 'logout'] as const).map(outcome => ({ entry, outcome }))),
@@ -904,7 +915,6 @@ it.each([
     expect((await pending).failed).toBe(outcome !== 'refresh-success');
     expect(outboundFetch).toHaveBeenCalledTimes(outcome === 'refresh-success' ? 1 : 0);
     if (outcome === 'refresh-success' && entry === 'speak') {
-      // A call can outlive a token; each subsequent utterance must prepare again.
       now += 3_600_000;
       refreshFetch.mockResolvedValueOnce(new Response(JSON.stringify({ access_token: 'fake-next-voice', expires_in: 3600 })));
       await call('speak', { callId: 'call', requestId: 'speech-2', text: 'Again' });
@@ -918,4 +928,185 @@ it.each([
     release(new Response('{}', { status: 503 }));
     await pending;
   }
+});
+
+it('routes remote voice calls, typed IPC errors, audio/readSpeech, dictation suspend, and call-command deviceId validation', async () => {
+  const eventListeners = new Set<(deviceId: string, payload: unknown) => void>();
+  const invoke = vi.fn<DesktopRemoteVoiceTransport['invoke']>(async () => ({
+    ok: true,
+    result: {
+      callId: 'remote-1',
+      inputGeneration: 4,
+      mode: 'speech',
+      protocol: 'openai',
+      modelName: 'TTS',
+      voice: 'alloy',
+      openingGreeting: true,
+      playInteractionSound: true,
+      submitRetainedText: true,
+    },
+  }));
+  const transport: DesktopRemoteVoiceTransport = {
+    invoke,
+    subscribeEvent: (listener) => {
+      eventListeners.add(listener);
+      return () => {
+        eventListeners.delete(listener);
+      };
+    },
+    subscribePushChannel: () => () => {},
+  };
+  let settings = normalizeVoiceInputSettings({});
+  const dictation = registerVoiceConversationIpc({
+    createAudioGate: () => undefined,
+    getSettings: () => settings,
+    updateSettings: (patch) => {
+      settings = normalizeVoiceInputSettings({ ...settings, ...patch });
+      return settings;
+    },
+    hasDictation: () => false,
+    getRemoteTransport: () => transport,
+    createProvider: async () => ({
+      start: async () => {},
+      stop: async () => {},
+      appendAudio: h.append,
+      flushAudio: async () => {},
+      onEvent: () => {},
+      onSegment: () => {},
+    }),
+  });
+
+  await expect(
+    call('start', {
+      remote: true,
+      deviceId: sharedTaskHostPeer('share-1', 'host-1'),
+      callId: 'bad-scope',
+      sessionId: 'sess-1',
+    }),
+  ).rejects.toThrow('[VOICE_UNSUPPORTED_HOST]');
+
+  invoke.mockResolvedValueOnce({
+    ok: false,
+    error: { code: 'IPC_ERROR', message: 'VOICE_MODEL_UNAVAILABLE' },
+  });
+  await expect(
+    call('start', { remote: true, deviceId: 'mac-studio', callId: 'no-model', sessionId: 'sess-1' }),
+  ).rejects.toThrow('[VOICE_MODEL_UNAVAILABLE]');
+
+  invoke.mockResolvedValueOnce({
+    ok: false,
+    error: { code: 'DEVICE_OFFLINE', message: 'offline' },
+  });
+  await expect(
+    call('start', { remote: true, deviceId: 'mac-studio', callId: 'offline', sessionId: 'sess-1' }),
+  ).rejects.toThrow('[VOICE_HOST_OFFLINE]');
+
+  const started = await call('start', {
+    remote: true,
+    deviceId: 'mac-studio',
+    callId: 'remote-1',
+    sessionId: 'sess-remote',
+    locale: 'zh-CN',
+  });
+  expect(started).toEqual({
+    callId: 'remote-1',
+    inputGeneration: 4,
+    mode: 'speech',
+    openingGreeting: true,
+    playInteractionSound: true,
+    submitRetainedText: true,
+  });
+
+  invoke.mockResolvedValueOnce({ ok: true, result: true });
+  await expect(call('submit-turn', 'remote-1', 'retained-1', '恢复保留文字', false)).resolves.toBe(true);
+  expect(invoke).toHaveBeenLastCalledWith('mac-studio', DL_VOICE_CALL_CHANNEL, [
+    { op: 'submit-turn', callId: 'remote-1', inputId: 'retained-1', text: '恢复保留文字' },
+  ]);
+
+  for (const listener of eventListeners) {
+    listener('mac-studio', {
+      callId: 'remote-1',
+      event: {
+        type: 'realtime-audio-chunk',
+        itemId: 'seg-1',
+        seq: 0,
+        pcmBase64: Buffer.from([1, 2, 3, 4]).toString('base64'),
+        sampleRate: 22_050,
+        done: true,
+      },
+    });
+  }
+  expect(h.emit).toHaveBeenCalledWith('voice-conversation:event', {
+    callId: 'remote-1',
+    inputGeneration: 4,
+    event: { type: 'realtime-audio', itemId: 'seg-1', sampleRate: 22_050 },
+  });
+  const pcmChunk = (await call('read-speech', 'remote-1', 'seg-1')) as {
+    pcm: ArrayBuffer;
+    done: boolean;
+  };
+  expect(Array.from(new Uint8Array(pcmChunk.pcm))).toEqual([1, 2, 3, 4]);
+  expect(pcmChunk.done).toBe(true);
+
+  invoke.mockResolvedValueOnce({ ok: true, result: { inputGeneration: 5 } });
+  expect(dictation.canSuspendForDictation()).toBe(true);
+  expect(await dictation.suspendForDictation()).toBe(true);
+  invoke.mockResolvedValueOnce({ ok: true, result: { inputGeneration: 6 } });
+  await dictation.resumeFromDictation();
+
+  invoke.mockResolvedValue({ ok: true, result: { ok: true } });
+  await call('realtime-question', 'remote-1', true);
+  await call('interrupt', 'remote-1', { itemId: 'seg-1', playedMs: 120 }, 1);
+  await call('finish-utterance', 'remote-1');
+  await call('end', 'remote-1');
+  expect(invoke).toHaveBeenCalledWith('mac-studio', DL_VOICE_CALL_CHANNEL, [
+    { op: 'end', callId: 'remote-1' },
+  ]);
+
+  const receivedCommands: unknown[] = [];
+  voiceCallCoordinator.configure({
+    hostSender: () => 99,
+    send: (_sender, channel, payload) => {
+      if (channel === 'voice-conversation:call-command') receivedCommands.push(payload);
+    },
+    onActiveChange: () => {},
+    leaseHeld: () => false,
+  });
+  voiceCallCoordinator.publish(99, { ready: true });
+  expect(
+    await call('call-command', {
+      type: 'start',
+      sessionId: 'sess-remote',
+      bot: {
+        id: '',
+        kind: 'session',
+        name: 'Remote Task',
+        deviceId: 'mac-studio',
+        deviceName: 'Dash Mac Studio',
+      },
+    }),
+  ).toEqual({ ok: true });
+  expect(receivedCommands.at(-1)).toEqual({
+    type: 'start',
+    sessionId: 'sess-remote',
+    bot: {
+      id: '',
+      kind: 'session',
+      name: 'Remote Task',
+      deviceId: 'mac-studio',
+      deviceName: 'Dash Mac Studio',
+    },
+  });
+  await expect(
+    call('call-command', {
+      type: 'start',
+      sessionId: 'sess-shared',
+      bot: {
+        id: '',
+        kind: 'session',
+        name: 'Shared Task',
+        deviceId: sharedTaskHostPeer('share-1', 'host-1'),
+      },
+    }),
+  ).rejects.toThrow('Voice conversation is unavailable');
 });

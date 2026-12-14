@@ -1,10 +1,3 @@
-/**
- * cindy-docs/csv.ts 的 RFC 4180 口径测试。
- *
- * 这些用例就是解析口径本身:改了实现就必须来这里说明改的是哪一条,
- * 而不是把断言改成新行为。
- */
-
 import { describe, expect, it } from 'vitest';
 
 import {

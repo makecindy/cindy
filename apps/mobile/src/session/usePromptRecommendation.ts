@@ -4,7 +4,6 @@ import type { ComposerDraftSource } from '@/session/composerDraftSource';
 import { composerDocumentQuotes } from '@/session/composerDocument';
 import { usePromptRecommendationPreference } from '@/session/promptRecommendationPreference';
 
-// Runtime-only consumption survives page remounts; owner/device/task are all part of the key.
 const consumedRevisions = new Map<string, number>();
 const subscribeEmptyComposer = () => () => {};
 const CACHE_RETRY_DELAYS_MS = [1_000, 3_000, 5_000];
@@ -18,7 +17,6 @@ export function usePromptRecommendation({ ownerId, deviceId, sessionId, agentKin
   agentKind: MobileAgentKind | 'acp' | null;
   revision?: number | null;
   running: boolean;
-  /** Hydrated timeline ends in a completed assistant reply. Unknown keeps the legacy cache lookup. */
   completedReply?: boolean;
   available?: boolean;
   connectionEpoch?: number;
@@ -32,18 +30,13 @@ export function usePromptRecommendation({ ownerId, deviceId, sessionId, agentKin
   const preference = usePromptRecommendationPreference();
   const enabled = preference.ready && preference.enabled;
   const scope = JSON.stringify([ownerId, deviceId, sessionId]);
-  // Subscribe to occupancy, not the draft string: typing need not redraw the task.
   const hasComposerContent = useSyncExternalStore(composerSource?.subscribe ?? subscribeEmptyComposer, () => {
     const snapshot = composerSource?.getSnapshot();
     return !!snapshot && (!!snapshot.draft.trim() || composerDocumentQuotes(snapshot.document).length > 0);
   });
-  // Retention is separate from eligibility. All non-draft blockers hide cached
-  // results too; only ordinary draft visibility belongs to the composer UI.
   const displayBlocked = completedReply === false || hasAttachments || hasTerminalError || voiceIsBusy || queueEditing;
   const blocked = hasComposerContent || displayBlocked;
   const [result, setResult] = useState<{ scope: string; revision: number; prompt: string } | null>(null);
-  // The transport is recreated when the device-link context refreshes. Keep the
-  // latest callable without treating that refresh as a new recommendation run.
   const makerRef = useRef(maker);
   makerRef.current = maker;
   const request = useRef<{
@@ -87,7 +80,6 @@ export function usePromptRecommendation({ ownerId, deviceId, sessionId, agentKin
       setResult(null);
     }
     const run = observed.current;
-    // Loading only defers requests; a known opt-out discards the live run.
     if (preference.ready && !enabled) {
       cancelPending.current?.();
       run.running = false;
@@ -99,8 +91,6 @@ export function usePromptRecommendation({ ownerId, deviceId, sessionId, agentKin
     }
     if (running) {
       if (!run.running) {
-        // A fresh running edge starts a new completion generation. A dismissal
-        // from the previous generation must not suppress this one.
         consumedRevisions.delete(scope);
         run.sawRunning = true;
         run.revisionAtStart = revision ?? 0;
@@ -113,16 +103,11 @@ export function usePromptRecommendation({ ownerId, deviceId, sessionId, agentKin
       return;
     }
     run.running = false;
-    // Preserve the live completion path for older hosts. Keep waiting if
-    // stopped arrives before its revision. The completion timestamp can settle
-    // more than once during debounce; consume the live run only on dispatch.
-    // Later metadata refreshes cannot authorize a second paid request.
     if (run.sawRunning && revision != null && revision > run.revisionAtStart) {
       run.liveRevision = revision;
     }
     if (!deviceId || !sessionId || !agentKind || !revision || consumedRevisions.get(scope) === revision) return;
     if (hasTerminalError) {
-      // Failed turns are ineligible; ordinary composer interaction only hides.
       run.sawRunning = false;
       run.liveRevision = null;
       consumedRevisions.set(scope, revision);
@@ -130,14 +115,11 @@ export function usePromptRecommendation({ ownerId, deviceId, sessionId, agentKin
       return;
     }
     if (!enabled || !available || blocked || (result?.scope === scope && result.revision === revision)) return;
-    // The host joins concurrent opens by revision, including the first open after every client slept.
     const cacheOnly = !completedReply && run.liveRevision !== revision;
     const previous = request.current;
     const recovering = previous?.scope === scope && previous.revision === revision
       && previous.cacheOnly === cacheOnly;
     if (recovering && (!previous.failed || previous.recoveryGeneration === connection.current.generation)) return;
-    // A lost response does not mean the host did not generate a recommendation.
-    // Retry only after connectivity changes, and only read the host's cache.
     const requestCacheOnly = cacheOnly
       || (paidRequest.current?.scope === scope && paidRequest.current.revision === revision);
     const attempt = { scope, revision, cacheOnly, recoveryGeneration: connection.current.generation, failed: false };
@@ -167,23 +149,17 @@ export function usePromptRecommendation({ ownerId, deviceId, sessionId, agentKin
           if (!isCurrent()) return;
           if (prompt) setResult({ scope, revision, prompt });
           else if ((requestCacheOnly || retryable) && retry < CACHE_RETRY_DELAYS_MS.length) {
-            // A peer may create the cache after our lookup, or the host may still be sealing the turn.
             timer = setTimeout(predict, CACHE_RETRY_DELAYS_MS[retry++]);
           }
         }).catch(() => {
           if (!isCurrent()) return;
           attempt.failed = true;
-          // The old request can settle after reconnect. Recheck that already
-          // observed recovery without replaying requests on ordinary renders.
           setSettledAttempt((value) => value + 1);
         });
     };
     cancelPending.current = () => { cancelled = true; clearTimeout(timer); };
     timer = setTimeout(predict, 500);
     return () => {
-      // Once dispatched, keep the result even if editing hides the capsule.
-      // Its bounded cache-only retries can finish while hidden too; typing must
-      // neither strand a cache miss nor restart a paid prediction.
       if (!started || !isCurrent()) {
         cancelled = true;
         clearTimeout(timer);

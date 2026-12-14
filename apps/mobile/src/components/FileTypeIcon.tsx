@@ -8,7 +8,6 @@ export function pickFileIcon(name: string, mimeType?: string) {
   return glyphs[FILE_VISUAL_GLYPHS[getFileVisualKind({ name, mimeType })]];
 }
 
-/** Compact glyphs default to the regular stroke; large tiles pass their own absolute stroke. */
 export function FileTypeIcon({ name = '', mimeType, size = iconSize.sm, color, strokeWidth = iconStroke.regular, ...props }: FileVisualInput & LucideProps) {
   const { colors } = useTheme();
   const Icon = pickFileIcon(name, mimeType);

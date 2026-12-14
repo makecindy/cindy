@@ -1,16 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：scripts/macos-macho-uuid.mjs 的 deriveMacAppMachoUuid 与
- *   patchMachoUuid / patchMachoUuidBuffer，验证薄包 64 位 Mach-O 与 Universal Fat 二进制的
- *   LC_UUID 替换、确定性派生及非法二进制拒绝。
- * - Bug／规则依据：2026-11-26 macOS 27.3 实测，同版本 Electron 主二进制共享原厂 LC_UUID 时
- *   nehelper 静默继承拒绝、不弹系统本地网络授权框也不把 App 列进系统设置；签名前改写唯一
- *   LC_UUID 后立即正常弹出原生授权框。
- * - 现有覆盖缺口：此前构建链无 Mach-O LC_UUID 改写逻辑与测试。
- * - 最小失败输入：薄包 64 位 Mach-O、两切片 Universal Fat Mach-O、缺失 LC_UUID 的 Mach-O、
- *   空 bundleId 或空 electronVersion。
- * - tier：unit（纯内存与临时文件，跨平台可跑，无 codesign 依赖）。
- */
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -26,7 +13,6 @@ import {
 
 function makeThinMachO64({ uuid, includeUuid = true, bigEndian = false } = {}) {
   const cmds = [];
-  // A dummy LC_SEGMENT_64-like filler command (cmd=0x19, size=16) before LC_UUID
   const filler = Buffer.alloc(16);
   if (bigEndian) {
     filler.writeUInt32BE(0x19, 0);
@@ -53,11 +39,11 @@ function makeThinMachO64({ uuid, includeUuid = true, bigEndian = false } = {}) {
   const commandsBuf = Buffer.concat(cmds);
   const header = Buffer.alloc(32);
   if (bigEndian) {
-    header.writeUInt32LE(0xcffaedfe, 0); // MH_CIGAM_64
+    header.writeUInt32LE(0xcffaedfe, 0);
     header.writeUInt32BE(cmds.length, 16);
     header.writeUInt32BE(commandsBuf.length, 20);
   } else {
-    header.writeUInt32LE(0xfeedfacf, 0); // MH_MAGIC_64
+    header.writeUInt32LE(0xfeedfacf, 0);
     header.writeUInt32LE(cmds.length, 16);
     header.writeUInt32LE(commandsBuf.length, 20);
   }
@@ -68,7 +54,7 @@ function makeThinMachO64({ uuid, includeUuid = true, bigEndian = false } = {}) {
 function makeFatMachO(slices) {
   const headerSize = 8 + slices.length * 20;
   const header = Buffer.alloc(headerSize);
-  header.writeUInt32BE(0xcafebabe, 0); // FAT_MAGIC
+  header.writeUInt32BE(0xcafebabe, 0);
   header.writeUInt32BE(slices.length, 4);
   let offset = headerSize;
   for (let i = 0; i < slices.length; i++) {
@@ -100,7 +86,6 @@ test('patchMachoUuidBuffer replaces LC_UUID in thin 64-bit Mach-O without alteri
   assert.deepEqual(first.previous, [oldUuid]);
   assert.equal(first.uuid, nextUuid);
   assert.equal(first.buffer.length, source.length);
-  // Second patch confirms the new UUID is actually encoded in the LC_UUID slot.
   const second = patchMachoUuidBuffer(first.buffer, oldUuid);
   assert.deepEqual(second.previous, [nextUuid]);
   assert.deepEqual(second.buffer, source);

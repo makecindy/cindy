@@ -1,9 +1,3 @@
-/**
- * libraryVault 单测:路径纪律攻击矩阵 / 原子写与分块流 / 用量记账 /
- * 游标分页 / readonly 与 unavailable 语义 / 磁盘水位。全部走注入 deps +
- * os.tmpdir 临时目录(规则 23:生成物不落仓库工作区),零 Electron。
- * symlink 用例带能力探针(Windows 无特权时跳过;POSIX CI 实跑)。
- */
 import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -30,7 +24,6 @@ import { relocateLibraryMetaOwner } from '../libraryBinding.js';
 
 const nativeReplace = vi.hoisted(() => vi.fn<(source: string, destination: string) => Promise<void>>());
 vi.mock('../../windowsAtomicRename.js', () => ({ atomicReplaceWindowsDirectoryEntry: nativeReplace }));
-// Forward the named ESM export too: changing fs.promises alone does not replace its bound rename.
 vi.mock('node:fs/promises', async importOriginal => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   const { promises } = await import('node:fs');
@@ -44,12 +37,11 @@ describe('validateLibraryRelPath(路径纪律)', () => {
     expect(validateLibraryRelPath('canvases/c1/assets/objects/ab/abc123.png')).toBeNull();
     expect(validateLibraryRelPath('a.txt')).toBeNull();
     expect(validateLibraryRelPath(Array.from({ length: 32 }, (_v, i) => `d${i}`).join('/'))).toBeNull();
-    // 攻击矩阵(与 fsSlot 同源,新增 Library 专属边界)。
     expect(validateLibraryRelPath('../escape.txt')).not.toBeNull();
     expect(validateLibraryRelPath('a/../b.txt')).not.toBeNull();
     expect(validateLibraryRelPath('/abs/path.txt')).not.toBeNull();
     expect(validateLibraryRelPath('a\\b.txt')).not.toBeNull();
-    expect(validateLibraryRelPath('.cindy-library/meta.json')).not.toBeNull(); // 宿主命名空间不可写
+    expect(validateLibraryRelPath('.cindy-library/meta.json')).not.toBeNull();
     expect(validateLibraryRelPath('dir/.env')).not.toBeNull();
     expect(validateLibraryRelPath('NUL.txt')).not.toBeNull();
     expect(validateLibraryRelPath('logs/con')).not.toBeNull();
@@ -65,8 +57,7 @@ describe('validateLibraryRelPath(路径纪律)', () => {
 describe('LibraryVault', () => {
   let tmpRoot: string;
   let libraryRoot: string;
-  /** 注入覆盖项(磁盘余量/限额)。 */
-  let diskFree: number | null = 1024 ** 4; // 1 TiB:默认宽裕
+  let diskFree: number | null = 1024 ** 4;
   let limitsOverride: Partial<LibraryLimits> = {};
 
   const makeVault = (over: Partial<LibraryVaultDeps> = {}): LibraryVault => {
@@ -125,8 +116,6 @@ describe('LibraryVault', () => {
   });
 
   describe('open / status / meta', () => {
-    // B4: missing Content-Length must stream into the real vault, with no partial publication.
-    // tier: unit; minimum failure is two chunks and a cancellation between them.
     it('imports unknown-length Host streams atomically and aborts stale/oversize streams', async () => {
       const vault = makeVault({ limits: { streamMaxTotalBytes: 5 } });
       await vault.open();
@@ -144,8 +133,6 @@ describe('LibraryVault', () => {
       await expect(fs.promises.stat(path.join(libraryRoot, 'stale.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
       expect(await fs.promises.readdir(path.join(libraryRoot, '.cindy-library', 'tmp'))).toEqual([]);
     });
-    // 4420466789, unit: the earlier Windows mock lost the native sibling-only contract.
-    // Real importStream/writeCommit must replace old contents and reclaim both staging locations.
     it.each(['importStream', 'writeCommit'] as const)('publishes %s through a sibling-only Windows replacement', async entry => {
       const vault = makeVault();
       await vault.open();
@@ -185,8 +172,6 @@ describe('LibraryVault', () => {
         nativeReplace.mockReset();
       }
     });
-    // 4420466789, unit: publication failure/revocation must preserve the old file,
-    // release the reservation and remove sibling staging as well as the original stream.
     it.each(['publish-error', 'cancel-after-move', 'cross-device'] as const)('cleans both staging locations on %s', async mode => {
       const vault = makeVault();
       await vault.open();
@@ -213,8 +198,6 @@ describe('LibraryVault', () => {
         expect(vault.pendingStreamReservationBytes()).toBe(0);
       } finally { renameSpy.mockRestore(); }
     });
-    // A crash can leave host staging on disk: it must stay out of the public list/index
-    // and usage accounting, including subtraction when its containing directory is deleted.
     it('keeps sibling staging out of lists and reconciled/deleted user usage', async () => {
       const vault = makeVault();
       await vault.open();
@@ -256,9 +239,6 @@ describe('LibraryVault', () => {
       const parent = path.join(tmpRoot, 'picked-owner');
       const custom = path.join(parent, 'test-ghost');
       await fs.promises.mkdir(parent, { recursive: true });
-      // Seed the persisted tree without a native helper: this unit tests the
-      // vault's owner comparison, not cold PowerShell startup (15s under CI load).
-      // Real held-fd init/open coverage remains in the custom-tree tests below.
       const previous = makeVault({ rootDir: () => custom, ghostId: 'other-plugin' });
       expect(await previous.open()).toMatchObject({ ok: true, state: 'ready' });
       const metaFile = path.join(custom, '.cindy-library', 'meta.json');
@@ -287,7 +267,6 @@ describe('LibraryVault', () => {
       expect(metaRaw.version).toBe(1);
       const again = await vault.open();
       expect(again.ok).toBe(true);
-      // staging 目录存在(原子写的落点)。
       const stat = await fs.promises.stat(path.join(libraryRoot, '.cindy-library', 'tmp'));
       expect(stat.isDirectory()).toBe(true);
     });
@@ -296,10 +275,6 @@ describe('LibraryVault', () => {
       const parent = path.join(tmpRoot, 'picked-no-init');
       const custom = path.join(parent, 'mivo-canvas');
       await fs.promises.mkdir(parent, { recursive: true });
-      // Unit contract: LibraryVault.open must not recreate an initialized custom
-      // library after existing-open reports MISSING. Under CI load the native
-      // PowerShell helper can hit its 15s timeout instead (CI #7829). Inject
-      // its result here; adjacent custom-tree cases retain real helper coverage.
       const openExistingCustom = vi.fn(async () => ({ ok: false as const, code: 'MISSING' as const }));
       const initCustomTree = vi.fn(async () => ({ ok: false as const, code: 'UNSUPPORTED' as const }));
       const vault = makeVault({
@@ -320,9 +295,6 @@ describe('LibraryVault', () => {
     it('custom 已 open 后 ghost 子目录消失: 再 open 报 disk-missing 且不重建空库', async () => {
       const parent = path.join(tmpRoot, 'picked-ghost-gone');
       const custom = path.join(parent, 'mivo-canvas');
-      // Unit: keep the same-vault MISSING guard independent of native helper
-      // cold startup (the Windows CI failure stopped at the first open after
-      // 15s). Seed real files; adjacent custom-tree cases exercise real helpers.
       const seed = makeVault({ rootDir: () => custom });
       expect(await seed.open()).toMatchObject({ ok: true, state: 'ready' });
       await fs.promises.writeFile(path.join(custom, 'keep.txt'), 'keep-me');
@@ -350,10 +322,6 @@ describe('LibraryVault', () => {
     it('custom 用户父目录消失: open 报 disk-missing 且不重建空库; keep 仍在 rename 走的目录', async () => {
       const parent = path.join(tmpRoot, 'picked');
       const custom = path.join(parent, 'mivo-canvas');
-      // Keep this parent-disappearance contract independent of the Windows
-      // native helper's cold-start probe. Adjacent custom-tree cases retain
-      // real helper coverage; this case only needs an existing valid tree
-      // before the parent is moved away.
       const seed = makeVault({ rootDir: () => custom });
       expect(await seed.open()).toMatchObject({ ok: true, state: 'ready' });
       await fs.promises.writeFile(path.join(custom, 'keep.txt'), 'keep-me');
@@ -666,7 +634,6 @@ describe('LibraryVault', () => {
         expect(res.state).toBe('unavailable');
         expect(res.reason).toBe('corrupt');
       }
-      // 损坏的 meta 原样保留(不覆盖)。
       const raw = await fs.promises.readFile(path.join(libraryRoot, '.cindy-library', 'meta.json'), 'utf8');
       expect(raw).toBe('{not json');
     });
@@ -692,7 +659,6 @@ describe('LibraryVault', () => {
       const rename = fs.promises.rename;
       const lstat = fs.promises.lstat;
       const unlink = fs.promises.unlink;
-      // 2^54 及其相邻值在 float64 中舍入为同一 number,用于跨平台回归验证 Windows NTFS 64 位 File ID 比较。
       const highIno = 1n << 54n;
       const opened = vi.spyOn(fs.promises, 'open').mockImplementation(async (...args) => {
         const handle = await open(...args);
@@ -1117,7 +1083,6 @@ describe('LibraryVault', () => {
       expect(JSON.parse(fs.readFileSync(stateFile, 'utf8'))).toMatchObject({
         version: 1, ghostId: 'test-ghost', metaCreatedAt: createdAt, state: 'orphaned', name: '测试意识',
       });
-      // 代次状态文件：meta.json 不承载 orphaned，clear 也不会改写它。
       expect((JSON.parse(metaBefore) as { orphaned?: unknown }).orphaned).toBeUndefined();
       expect(await vault.clearOrphaned()).toBeNull();
       expect(vault.getMeta()?.orphaned).toBeUndefined();
@@ -1126,7 +1091,6 @@ describe('LibraryVault', () => {
         version: 1, ghostId: 'test-ghost', metaCreatedAt: createdAt, state: 'cleared',
       });
       expect(await readLibraryOverviewCold(libraryRoot, 'test-ghost')).toMatchObject({ orphaned: false });
-      // cleared 之后可以重新标回孤立。
       expect(await vault.markOrphaned('再次卸载')).toBeNull();
       expect(await readLibraryOverviewCold(libraryRoot, 'test-ghost')).toMatchObject({ orphaned: true });
       await vault.invalidate();
@@ -1136,7 +1100,6 @@ describe('LibraryVault', () => {
     });
 
     it('markExistingOrphaned: 空库零建目录/零写盘，held 在 lstat/写前拦截并保留原 meta', async () => {
-      // 1. 缺失库在首趟 lstat 命中 hold：零 mkdir、零 meta.json，且把准入错原样上抛给续办队列。
       const absentVault = makeVault();
       let held = false;
       const realLstat = fs.promises.lstat;
@@ -1159,7 +1122,6 @@ describe('LibraryVault', () => {
         mkdirSpy.mockRestore();
       }
 
-      // 2. 正常状态下缺失库同样零 mkdir、零 meta.json。
       const mkdirCleanSpy = vi.spyOn(fs.promises, 'mkdir');
       try {
         expect(await absentVault.markExistingOrphaned('测试意识', { assertCurrent: () => {} })).toBeNull();
@@ -1169,7 +1131,6 @@ describe('LibraryVault', () => {
         mkdirCleanSpy.mockRestore();
       }
 
-      // 3. 已有库在写临时文件后命中 hold：抛准入错、清理自己的 tmp、不改 meta.json；恢复后成功标 orphaned。
       const existing = makeVault();
       await existing.open();
       const metaPath = path.join(libraryRoot, '.cindy-library', 'meta.json');
@@ -1193,7 +1154,6 @@ describe('LibraryVault', () => {
       expect(fs.readdirSync(path.join(libraryRoot, '.cindy-library', 'tmp'))).toEqual([]);
 
       expect(await existing.markExistingOrphaned('已存意识', { assertCurrent: () => {} })).toBeNull();
-      // 代次状态文件：meta.json 一个字节都不动，orphaned 只落在本代次的 orphan-<hash>.json。
       expect(fs.readFileSync(metaPath, 'utf8')).toBe(beforeMeta);
       const marker = JSON.parse(fs.readFileSync(
         libraryOrphanStateFile(path.join(libraryRoot, '.cindy-library'), 'test-ghost', createdAt), 'utf8',
@@ -1203,8 +1163,6 @@ describe('LibraryVault', () => {
     });
 
     it('markExistingOrphaned: win32 首次 rename 前采集源身份的窗口内 held 仍零 rename 并原样上抛', async () => {
-      // withWin32TransientRetry 在首次 operation() 之前先异步采集源文件/目录锚点身份，
-      // 旧实现把准入交给重试前的 assertCurrent，这个窗口内 held 仍会执行一次 rename。
       const vault = makeVault();
       await vault.open();
       const metaPath = path.join(libraryRoot, '.cindy-library', 'meta.json');
@@ -1216,7 +1174,6 @@ describe('LibraryVault', () => {
       const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
       const lstatSpy = vi.spyOn(fs.promises, 'lstat').mockImplementation((async (target, opts) => {
         const result = await realLstat(target, opts as Parameters<typeof fs.promises.lstat>[1]);
-        // 只认写好的 .tmp：captureWin32RetryAnchors 在 tmp 还不存在时读不到身份。
         if (!held && String(target).endsWith('.tmp') && fs.existsSync(String(target))) held = true;
         return result;
       }) as typeof fs.promises.lstat);
@@ -1249,7 +1206,6 @@ describe('LibraryVault', () => {
       const metaDir = path.join(libraryRoot, '.cindy-library');
       const metaPath = path.join(metaDir, 'meta.json');
       const markerPath = libraryOrphanStateFile(metaDir, 'test-ghost', 100);
-      // 旧快照 createdAt=100；另一写者在本轮读取之后、标记落地之前原子替换成 createdAt=999。
       fs.writeFileSync(metaPath, JSON.stringify({ version: 1, ghostId: 'test-ghost', createdAt: 100 }, null, 2));
       let replaced = false;
       const realOpen = fs.promises.open;
@@ -1268,9 +1224,7 @@ describe('LibraryVault', () => {
         openSpy.mockRestore();
       }
       expect(replaced).toBe(true);
-      // 新对象一个字节都没被旧快照覆盖。
       expect(JSON.parse(fs.readFileSync(metaPath, 'utf8'))).toEqual({ version: 1, ghostId: 'test-ghost', createdAt: 999 });
-      // 状态文件绑定的是读到的 createdAt:100，与磁盘 999 不匹配 → 自动失效。
       expect(JSON.parse(fs.readFileSync(markerPath, 'utf8'))).toMatchObject({
         version: 1, ghostId: 'test-ghost', metaCreatedAt: 100, state: 'orphaned', name: '并存意识',
       });
@@ -1299,7 +1253,6 @@ describe('LibraryVault', () => {
       expect(await reopened.clearOrphaned()).toBeNull();
       expect(reopened.getMeta()?.orphaned).toBeUndefined();
       expect(JSON.parse(fs.readFileSync(markerPath, 'utf8'))).toMatchObject({ state: 'cleared' });
-      // 代次状态文件布局下 clearOrphaned 不触碰 meta.json。
       expect(fs.readFileSync(metaPath, 'utf8')).toBe(metaBefore);
       expect(await readLibraryOverviewCold(libraryRoot, 'test-ghost')).toMatchObject({ orphaned: false });
     });
@@ -1318,13 +1271,11 @@ describe('LibraryVault', () => {
       expect(vault.getMeta()?.orphaned?.name).toBe('老标记');
       expect(await vault.clearOrphaned()).toBeNull();
       expect(vault.getMeta()?.orphaned).toBeUndefined();
-      // 老布局存量库的 meta.json 一字不动，老字段由本代次 cleared 状态屏蔽。
       expect(fs.readFileSync(metaPath, 'utf8')).toBe(legacyMeta);
       expect(JSON.parse(fs.readFileSync(
         libraryOrphanStateFile(metaDir, 'test-ghost', 77), 'utf8',
       ))).toMatchObject({ version: 1, ghostId: 'test-ghost', metaCreatedAt: 77, state: 'cleared' });
       expect(await readLibraryOverviewCold(libraryRoot, 'test-ghost')).toMatchObject({ orphaned: false });
-      // 重新卸载可以再置回孤立。
       expect(await vault.markOrphaned('再次卸载')).toBeNull();
       expect(await readLibraryOverviewCold(libraryRoot, 'test-ghost')).toMatchObject({ orphaned: true });
     });
@@ -1375,7 +1326,6 @@ describe('LibraryVault', () => {
     it('clearOrphaned: 磁盘 meta.json 已换代时零覆写、不删新代次状态文件', async () => {
       const metaDir = path.join(libraryRoot, '.cindy-library');
       const metaPath = path.join(metaDir, 'meta.json');
-      // 旧实例在 createdAt=100 + 老式 orphaned 的代次上打开（内存里带着 orphaned）。
       fs.mkdirSync(metaDir, { recursive: true });
       fs.writeFileSync(metaPath, JSON.stringify({
         version: 1, ghostId: 'test-ghost', createdAt: 100, orphaned: { at: 1, name: '旧代次' },
@@ -1383,13 +1333,11 @@ describe('LibraryVault', () => {
       const vault = makeVault();
       await vault.open();
       expect(vault.getMeta()?.orphaned?.name).toBe('旧代次');
-      // 旧实例打开之后，磁盘被原子换入同 owner、createdAt=999 且带老式 orphaned 的新对象。
       const replacement = path.join(metaDir, 'next.json');
       fs.writeFileSync(replacement, JSON.stringify({
         version: 1, ghostId: 'test-ghost', createdAt: 999, orphaned: { at: 5, name: '新代次' },
       }, null, 2));
       fs.renameSync(replacement, metaPath);
-      // 新代次自己的状态文件也必须原样保留。
       const newStateFile = libraryOrphanStateFile(metaDir, 'test-ghost', 999);
       fs.writeFileSync(newStateFile, JSON.stringify({
         version: 1, ghostId: 'test-ghost', metaCreatedAt: 999, state: 'orphaned', at: 6, name: '新代次标记',
@@ -1443,7 +1391,6 @@ describe('LibraryVault', () => {
         metaCreatedAt: 999, state: 'orphaned', name: '新代次标记',
       });
       expect(await readLibraryOverviewCold(libraryRoot, 'test-ghost')).toMatchObject({ orphaned: true });
-      // 旧代次自己的 cleared 文件只影响旧代次，物理路径与新代次不相交。
       expect(fs.readFileSync(metaPath, 'utf8')).not.toBe(oldMeta);
     });
 
@@ -1458,7 +1405,6 @@ describe('LibraryVault', () => {
       }, null, 2));
       const foreignMarker = fs.readFileSync(foreignStateFile, 'utf8');
       expect(await vault.clearOrphaned()).toBeNull();
-      // 别的代次的文件不属于本实例，绝不能被删或改。
       expect(fs.readFileSync(foreignStateFile, 'utf8')).toBe(foreignMarker);
       expect(await readLibraryOverviewCold(libraryRoot, 'test-ghost')).toMatchObject({ orphaned: false });
     });
@@ -1468,17 +1414,14 @@ describe('LibraryVault', () => {
       fs.mkdirSync(metaDir, { recursive: true });
       const meta = { ghostId: 'test-ghost', createdAt: 1 };
       const markerPath = libraryOrphanStateFile(metaDir, meta.ghostId, meta.createdAt);
-      // 64 KiB 上限之外：直接回退，不读取整份内容。
       fs.writeFileSync(markerPath, JSON.stringify({
         version: 1, ghostId: 'test-ghost', metaCreatedAt: 1, state: 'orphaned', at: 1, name: 'x'.repeat(70 * 1024),
       }));
       expect(await readEffectiveLibraryOrphaned(metaDir, meta)).toBeUndefined();
-      // 非普通文件（目录）同样回退。
       fs.rmSync(markerPath, { force: true });
       fs.mkdirSync(markerPath);
       expect(await readEffectiveLibraryOrphaned(metaDir, meta)).toBeUndefined();
       fs.rmdirSync(markerPath);
-      // 正常状态可读，且 POSIX 下 open 带 O_NONBLOCK / O_NOFOLLOW。
       fs.writeFileSync(markerPath, JSON.stringify({
         version: 1, ghostId: 'test-ghost', metaCreatedAt: 1, state: 'orphaned', at: 2, name: 'ok',
       }));
@@ -1500,7 +1443,6 @@ describe('LibraryVault', () => {
       if (process.platform !== 'win32') {
         expect(flagsSeen[0] & fs.constants.O_NONBLOCK).toBe(fs.constants.O_NONBLOCK);
       }
-      // cleared 状态直接屏蔽老式 meta.orphaned；删除状态文件才回退老字段。
       fs.writeFileSync(markerPath, JSON.stringify({
         version: 1, ghostId: 'test-ghost', metaCreatedAt: 1, state: 'cleared', at: 3,
       }));
@@ -1514,17 +1456,14 @@ describe('LibraryVault', () => {
       const metaDir = path.join(libraryRoot, '.cindy-library');
       fs.mkdirSync(metaDir, { recursive: true });
       const meta = { ghostId: 'test-ghost', createdAt: 1 };
-      // 代次文件缺失（ENOENT）才回退 meta.json 老式字段。
       expect(await readEffectiveLibraryOrphanedStrict(metaDir, { ...meta, orphaned: { at: 4, name: 'legacy' } }))
         .toEqual({ at: 4, name: 'legacy' });
       const markerPath = libraryOrphanStateFile(metaDir, meta.ghostId, meta.createdAt);
       fs.writeFileSync(markerPath, JSON.stringify({
         version: 1, ghostId: 'test-ghost', metaCreatedAt: 1, state: 'cleared', at: 2,
       }));
-      // 已知 cleared 直接生效（屏蔽老字段）。
       expect(await readEffectiveLibraryOrphanedStrict(metaDir, { ...meta, orphaned: { at: 4, name: 'legacy' } }))
         .toBeUndefined();
-      // 畸形 JSON / 错代记录都拒绝，不能当 cleared。
       fs.writeFileSync(markerPath, '{not json');
       await expect(readEffectiveLibraryOrphanedStrict(metaDir, meta))
         .rejects.toMatchObject({ code: 'LIBRARY_ORPHAN_STATE_UNAVAILABLE' });
@@ -1533,10 +1472,8 @@ describe('LibraryVault', () => {
       }));
       await expect(readEffectiveLibraryOrphanedStrict(metaDir, meta))
         .rejects.toMatchObject({ code: 'LIBRARY_ORPHAN_STATE_UNAVAILABLE' });
-      // 容错读语义不变：同样的畸形/错代记录仍按「没有可用标记」回退老布局。
       expect(await readEffectiveLibraryOrphaned(metaDir, { ...meta, orphaned: { at: 4, name: 'legacy' } }))
         .toEqual({ at: 4, name: 'legacy' });
-      // I/O 失败原样向上抛，容错读仍按回退处理。
       fs.writeFileSync(markerPath, JSON.stringify({
         version: 1, ghostId: 'test-ghost', metaCreatedAt: 1, state: 'orphaned', at: 2, name: 'ok',
       }));
@@ -1552,7 +1489,6 @@ describe('LibraryVault', () => {
       } finally {
         openSpy.mockRestore();
       }
-      // 合法 orphaned 记录。
       expect(await readEffectiveLibraryOrphanedStrict(metaDir, meta)).toEqual({ at: 2, name: 'ok' });
     });
 
@@ -1583,12 +1519,10 @@ describe('LibraryVault', () => {
       await expect(readEffectiveLibraryOrphanedStrict(
         metaDir, { ...meta, orphaned: { at: 9, name: 'legacy' } }, { noFollowFlag: null },
       )).rejects.toMatchObject({ code: 'LIBRARY_ORPHAN_STATE_UNAVAILABLE' });
-      // 容错概览语义不变：链接不可用按「没有可用标记」回退老布局。
       expect(await readEffectiveLibraryOrphaned(
         metaDir, { ...meta, orphaned: { at: 9, name: 'legacy' } }, { noFollowFlag: null },
       )).toEqual({ at: 9, name: 'legacy' });
 
-      // 悬空链接：open 的 ENOENT 不能被当成真正缺失（不得回退 legacy）。
       fs.rmSync(markerPath);
       fs.symlinkSync(path.join(tmpRoot, 'missing-target.json'), markerPath, 'junction');
       await expect(readBoundedSettingsFileStrict(markerPath, 65536, { noFollowFlag: null }))
@@ -1598,7 +1532,6 @@ describe('LibraryVault', () => {
         metaDir, { ...meta, orphaned: { at: 9, name: 'legacy' } }, { noFollowFlag: null },
       )).rejects.toMatchObject({ code: 'LIBRARY_ORPHAN_STATE_UNAVAILABLE' });
 
-      // 真正不存在的路径仍返回 missing；普通文件照常可读。
       expect(await readBoundedSettingsFileStrict(path.join(metaDir, 'absent.json'), 65536, { noFollowFlag: null }))
         .toEqual({ kind: 'missing' });
       fs.rmSync(markerPath);
@@ -1719,7 +1652,6 @@ describe('LibraryVault', () => {
       if (commit.ok) expect(commit.sha256).toBe(sha256Of(whole));
       const r = await vault.read({ path: 'assets/video.bin' });
       if (r.ok) expect(r.content).toBe(whole);
-      // staging 清空。
       const tmpEntries = await fs.promises.readdir(path.join(libraryRoot, '.cindy-library', 'tmp'));
       expect(tmpEntries).toEqual([]);
       const dirSync = await vault.fsyncDir('assets');
@@ -1817,7 +1749,6 @@ describe('LibraryVault', () => {
       const gap = await vault.writeChunk({ streamId: begin.streamId, seq: 2, content: 'xx' });
       expect(gap.ok).toBe(false);
       if (!gap.ok) expect(gap.errorCode).toBe('STREAM_INVALID');
-      // 流仍可用(seq 期望回到 1)。
       await vault.writeChunk({ streamId: begin.streamId, seq: 1, content: 'x'.repeat(10) });
       const over = await vault.writeChunk({ streamId: begin.streamId, seq: 2, content: 'y' });
       expect(over.ok).toBe(false);
@@ -1854,10 +1785,9 @@ describe('LibraryVault', () => {
         if (!page.hasMore || page.nextCursor === null) break;
         cursor = page.nextCursor;
       }
-      // 8 个文件 + 8 个目录(canvases/ 与 7 个 c<i>/) = 16;.cindy-library 不入列。
       expect(seen.length).toBe(16);
-      expect(new Set(seen).size).toBe(16); // 不重
-      expect(seen).toEqual([...seen].sort()); // 不漏(最终有序)
+      expect(new Set(seen).size).toBe(16);
+      expect(seen).toEqual([...seen].sort());
 
       const flat = await vault.list({ path: 'canvases/c1' });
       if (flat.ok) expect(flat.entries.map((e) => e.path)).toEqual(['canvases/c1/state.json']);
@@ -1900,7 +1830,6 @@ describe('LibraryVault', () => {
       if (r.ok) expect(r.content).toBe('A');
       const gone = await vault.stat({ path: 'canvases/c1/a.png' });
       expect(gone.ok).toBe(false);
-      // c1 目录仍在(b.png 未删),但若整目录只余移动后文件,源父目录应被剪空。
       const st = await vault.status();
       if (st.ok) expect(st.fileCount).toBe(2);
     });
@@ -1911,7 +1840,7 @@ describe('LibraryVault', () => {
       const vault = makeVault();
       await vault.open();
       await vault.write({ path: 'a.txt', content: 'x' });
-      diskFree = 512 * 1024 * 1024; // 512 MiB < 1 GiB 保留水位
+      diskFree = 512 * 1024 * 1024;
       const w = await vault.write({ path: 'b.txt', content: 'y' });
       expect(w.ok).toBe(false);
       if (!w.ok) expect(w.errorCode).toBe('DISK_FULL');
@@ -1968,7 +1897,7 @@ describe('LibraryVault', () => {
         await fs.promises.symlink(path.join(probeDir, 'self'), path.join(probeDir, 'link'));
         supportsSymlink = true;
       } catch {
-        supportsSymlink = false; // Windows 无特权:跳过真实文件系统用例
+        supportsSymlink = false;
       }
     });
     afterAll(async () => {
@@ -1980,7 +1909,6 @@ describe('LibraryVault', () => {
       const vault = makeVault();
       await vault.open();
       await vault.write({ path: 'real.txt', content: 'x' });
-      // 目标本身是 symlink → 拒绝穿透写。
       await fs.promises.symlink(
         path.join(libraryRoot, 'real.txt'),
         path.join(libraryRoot, 'alias.txt'),
@@ -1988,7 +1916,6 @@ describe('LibraryVault', () => {
       const w = await vault.write({ path: 'alias.txt', content: 'y' });
       expect(w.ok).toBe(false);
       if (!w.ok) expect(w.errorCode).toBe('PATH_INVALID');
-      // 中间目录 symlink → 根外逃逸,读写删全拒。
       await fs.promises.symlink(tmpRoot, path.join(libraryRoot, 'escape-door'));
       const w2 = await vault.write({ path: 'escape-door/stolen.txt', content: 'y' });
       expect(w2.ok).toBe(false);
@@ -2101,7 +2028,6 @@ describe('LibraryVault', () => {
     });
   });
 
-  // #14943: Win32 瞬时锁退避重试、assertCurrent 中止、usage-checkpoint-io 透传与概览串行读
   describe('Win32 瞬时锁冲突退避重试与概览串行读 (#14943)', () => {
     const errno = (code: string, message = code): NodeJS.ErrnoException =>
       Object.assign(new Error(message), { code });
@@ -2216,10 +2142,6 @@ describe('LibraryVault', () => {
       expect(await fs.promises.readdir(path.join(metaDir, 'tmp'))).toEqual([]);
     });
 
-    // r4788359418: first open writes meta.json before usageDirectory exists, so the guard alone
-    // cannot see META_DIR being swapped for a link during the backoff. Anchored directory chain
-    // must abort the retry instead of renaming into the outside meta.json.
-    // tier: unit; minimum failure is one EPERM on the first meta rename plus a META_DIR swap.
     it('首次 open 写 meta 退避期间 .cindy-library 被换成外部链接时停止重试，不覆盖外部 meta.json', async () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
@@ -2235,7 +2157,6 @@ describe('LibraryVault', () => {
           if (metaAttempts === 1) {
             await fs.promises.mkdir(path.join(outsideMetaDir, 'tmp'), { recursive: true });
             await fs.promises.writeFile(outsideMeta, 'OUTSIDE-SENTINEL');
-            // Keep the staged tmp identity reachable through the swapped path.
             await realRename(src, path.join(outsideMetaDir, 'tmp', path.basename(String(src))));
             await realRename(metaDir, path.join(tmpRoot, 'parked-meta-dir'));
             await fs.promises.symlink(outsideMetaDir, metaDir, 'junction');
@@ -2303,7 +2224,6 @@ describe('LibraryVault', () => {
       expect(attempts).toBe(7);
       expect(assertCurrent).toHaveBeenCalledTimes(6);
 
-      // 非 win32（darwin）下首次 EPERM 即失败，不重试、不标 retryable
       platform.mockReturnValue('darwin');
       attempts = 0;
       assertCurrent.mockClear();
@@ -2313,7 +2233,6 @@ describe('LibraryVault', () => {
       expect(attempts).toBe(1);
       expect(assertCurrent).not.toHaveBeenCalled();
 
-      // win32 下 ENOENT 不重试、不标 retryable
       platform.mockReturnValue('win32');
       attempts = 0;
       renameSpy.mockImplementation(async (src, dst) => {
@@ -2360,7 +2279,6 @@ describe('LibraryVault', () => {
       expect(committed).toMatchObject({ ok: true, path: 'stream/item.bin', bytes: 5 });
       expect(stageAttempts).toBe(3);
       expect(publishAttempts).toBe(3);
-      // 3 次发布阶段前闸（mkdir / rename / replaceFile 前）+ 4 次重试前校验
       expect(assertCurrent).toHaveBeenCalledTimes(7);
       expect(await fs.promises.readFile(target, 'utf8')).toBe('hello');
     });
@@ -2383,7 +2301,6 @@ describe('LibraryVault', () => {
         if (String(dst) === target) {
           publishAttempts += 1;
           if (publishAttempts === 1) {
-            // 另一进程在退避窗口内用同大小的新文件原子替换待发布文件(dev/ino 变化)。
             const swap = path.join(path.dirname(String(src)), 'swap.tmp');
             await fs.promises.writeFile(swap, 'evil!');
             await realRename(swap, src);
@@ -2418,7 +2335,6 @@ describe('LibraryVault', () => {
         if (path.basename(String(dst)).startsWith('.cindy-library-publish-')) {
           moveAttempts += 1;
           if (moveAttempts === 1) {
-            // 退避窗口内暂存文件被同大小的新文件原子替换(dev/ino 变化)。
             const swap = `${String(src)}.swap`;
             await fs.promises.writeFile(swap, 'evil!');
             await realRename(swap, src);
@@ -2460,7 +2376,6 @@ describe('LibraryVault', () => {
       expect(stagedPath).not.toBe('');
       expect(await fs.promises.readFile(stagedPath, 'utf8')).toBe('hello');
 
-      // 两次调用之间：保留的 .stream 被同长度的新文件原子替换(dev/ino、mtime 变化)。
       const swap = `${stagedPath}.swap`;
       await fs.promises.writeFile(swap, 'evil!');
       await realRename(swap, stagedPath);
@@ -2484,7 +2399,6 @@ describe('LibraryVault', () => {
       await seed.open();
       expect(await seed.write({ path: 'stream/keep.bin', content: 'old!!' })).toMatchObject({ ok: true });
       await seed.invalidate();
-      // 从 clean 账本重开:首次 writeCommit 必先把脏标记写进 usage.json。
       const vault = makeVault();
       await vault.open();
       const begin = await vault.writeBegin({ path: 'stream/keep.bin', totalBytes: 5 });
@@ -2499,7 +2413,6 @@ describe('LibraryVault', () => {
       vi.spyOn(fs.promises, 'rename').mockImplementation(async (src, dst) => {
         if (String(dst) === usageFile && usageAttempts === 0) {
           usageAttempts += 1;
-          // 检查点退避窗口：暂存文件被同长度的新文件原子替换(dev/ino、mtime 变化)。
           const swap = `${stagedPath}.swap`;
           await fs.promises.writeFile(swap, 'EVIL!');
           await realRename(swap, stagedPath);
@@ -2699,7 +2612,6 @@ describe('LibraryVault', () => {
       const vault = makeVault({ assertCurrent });
       await vault.open();
 
-      // 1) rename 抛 EPERM -> replaceFile 回退 nativeReplace -> 前 2 次抛 (os error 32) 后第 3 次成功
       const begin1 = await vault.writeBegin({ path: 'native/a.bin', totalBytes: 3 });
       if (!begin1.ok) throw new Error(begin1.message);
       await vault.writeChunk({ streamId: begin1.streamId, seq: 1, content: 'abc' });
@@ -2724,11 +2636,9 @@ describe('LibraryVault', () => {
       const okRes = await driveFakeRetryTimers(() => vault.writeCommit({ streamId: begin1.streamId }));
       expect(okRes).toMatchObject({ ok: true, path: 'native/a.bin', bytes: 3 });
       expect(nativeAttempts).toBe(3);
-      // 3 次发布阶段前闸 + 2 次 native helper 重试前校验
       expect(assertCurrent).toHaveBeenCalledTimes(5);
       expect(await fs.promises.readFile(target1, 'utf8')).toBe('abc');
 
-      // 2) publish 全部耗尽但可将待发布临时文件归位回 stream.tmpAbs：保留流状态并返 retryable: true，解锁后同 streamId 重试成功
       const begin2 = await vault.writeBegin({ path: 'native/b.bin', totalBytes: 3 });
       if (!begin2.ok) throw new Error(begin2.message);
       await vault.writeChunk({ streamId: begin2.streamId, seq: 1, content: 'xyz' });
@@ -2741,7 +2651,6 @@ describe('LibraryVault', () => {
       });
       const exhausted = await driveFakeRetryTimers(() => vault.writeCommit({ streamId: begin2.streamId }));
       expect(exhausted).toMatchObject({ ok: false, errorCode: 'INTERNAL', retryable: true });
-      // 已进入提交阶段的流拒绝追加空块，避免触发 Hash digest finalized 异常
       expect(await vault.writeChunk({ streamId: begin2.streamId, seq: 2, content: '' })).toMatchObject({
         ok: false,
         errorCode: 'STREAM_INVALID',
@@ -2756,7 +2665,6 @@ describe('LibraryVault', () => {
       });
       expect(await fs.promises.readFile(target2, 'utf8')).toBe('xyz');
 
-      // 3) publish 耗尽且待发布文件无法归位（连同 finally rm 受锁）：中止流、不吞错误、且不得再标 retryable: true
       const begin3 = await vault.writeBegin({ path: 'native/c.bin', totalBytes: 3 });
       if (!begin3.ok) throw new Error(begin3.message);
       await vault.writeChunk({ streamId: begin3.streamId, seq: 1, content: 'uvw' });
@@ -2791,7 +2699,6 @@ describe('LibraryVault', () => {
       const vault = makeVault();
       await vault.open();
 
-      // 1) overwrite=false：link 成功、首次 unlink 命中 EPERM 后退避期间源文件被原子替换 → 中止 unlink 重试、保留新文件
       expect(await vault.write({ path: 'swap/src.txt', content: 'old-content' })).toMatchObject({ ok: true });
       const srcPath = path.join(libraryRoot, 'swap', 'src.txt');
       const dstPath = path.join(libraryRoot, 'swap', 'dst.txt');
@@ -2817,7 +2724,6 @@ describe('LibraryVault', () => {
           timerWatch.timerScheduled,
           pendingRename.then(() => { throw new Error('rename settled before scheduling unlink retry timer'); }),
         ]);
-        // 模拟编辑器原子保存替换源文件（新 inode）
         const replacementTmp = path.join(libraryRoot, 'swap', '.editor-atomic-save.tmp');
         await fs.promises.writeFile(replacementTmp, 'new-user-save');
         await fs.promises.rename(replacementTmp, srcPath);
@@ -2835,7 +2741,6 @@ describe('LibraryVault', () => {
         await pendingRename.catch(() => {});
       }
 
-      // 2) overwrite=false：link 已就位且源文件未变，unlink 耗尽重试后不得标 retryable: true（重试非覆盖 rename 只会 ALREADY_EXISTS）
       expect(await vault.write({ path: 'exhaust/src.txt', content: 'stay' })).toMatchObject({ ok: true });
       const exhaustSrc = path.join(libraryRoot, 'exhaust', 'src.txt');
       const exhaustSpy = vi.spyOn(fs.promises, 'unlink').mockImplementation(async (p) => {
@@ -2852,7 +2757,6 @@ describe('LibraryVault', () => {
         exhaustSpy.mockRestore();
       }
 
-      // 3) overwrite=true：首次 rename 命中 EPERM 后退避期间源文件被原子替换 → 中止重试，不把新文件误覆到目标
       expect(await vault.write({ path: 'ow/src.txt', content: 'v1' })).toMatchObject({ ok: true });
       expect(await vault.write({ path: 'ow/dst.txt', content: 'old-dst' })).toMatchObject({ ok: true });
       const owSrc = path.join(libraryRoot, 'ow', 'src.txt');
@@ -2927,7 +2831,6 @@ describe('LibraryVault', () => {
           timerWatch.timerScheduled,
           pendingRename.then(() => { throw new Error('rename settled before scheduling unlink retry timer'); }),
         ]);
-        // 编辑器原子保存替换目标(新 inode);源仍是原内容的唯一副本
         const replacementTmp = path.join(libraryRoot, 'lk', '.editor-atomic-save.tmp');
         await fs.promises.writeFile(replacementTmp, 'editor-save');
         await fs.promises.rename(replacementTmp, dstPath);
@@ -2971,7 +2874,6 @@ describe('LibraryVault', () => {
         }
         await realRename(s, d);
       });
-      // 用公开写入把变更计数推到批量落盘边界:先等到一次落盘,再补 31 次,下一次变更(rename)即触发落盘。
       let n = 0;
       while (usagePersists === 0 && n < 64) {
         expect(await vault.write({ path: `fill/${n}.txt`, content: 'x' })).toMatchObject({ ok: true });
@@ -3002,7 +2904,6 @@ describe('LibraryVault', () => {
       const realRename = fs.promises.rename.bind(fs.promises);
       let usagePersists = 0;
       let swapOnNextPersist = false;
-      // 库外放一份同结构的空目录:库根被换成指向它的链接后,沿旧路径剪枝会删到这里。
       const outside = path.join(tmpRoot, 'outside-root-prune');
       await fs.promises.mkdir(path.join(outside, 'mv', 'deep'), { recursive: true });
       vi.spyOn(fs.promises, 'rename').mockImplementation(async (s, d) => {
@@ -3100,7 +3001,6 @@ describe('LibraryVault', () => {
         await fs.promises.symlink(outside, docs, 'junction');
       };
 
-      // 覆盖写：首次 rename 遇锁，等待窗口内 docs 被换成库外 junction。
       const writeTarget = path.join(docs, 'escape.txt');
       let writeAttempts = 0;
       vi.spyOn(fs.promises, 'rename').mockImplementation(async (src, dst) => {
@@ -3116,7 +3016,6 @@ describe('LibraryVault', () => {
       expect(w).toMatchObject({ ok: false, errorCode: 'LIBRARY_UNAVAILABLE' });
       expect(fs.existsSync(path.join(outside, 'escape.txt'))).toBe(false);
 
-      // 恢复库内目录后删除：首次 unlink 遇锁，等待窗口内再次换成库外 junction。
       await fs.promises.unlink(docs);
       await realRename(path.join(libraryRoot, 'docs-old'), docs);
       const deleteTarget = path.join(docs, 'victim.txt');
@@ -3138,9 +3037,6 @@ describe('LibraryVault', () => {
       expect(await fs.promises.readFile(path.join(outside, 'victim.txt'), 'utf8')).toBe('outside-original');
     });
 
-    // Same-path directory replacement keeps resolveTarget() unchanged, so the boundary check and the
-    // usage-directory check both pass; only the anchored target directory chain notices the swap.
-    // tier: unit; minimum failure is one transient error at the call site plus one `out` replacement.
     it.each(['write', 'write-commit', 'rename-overwrite', 'rename-exclusive'] as const)(
       'win32 %s 退避期间目标父目录被同名新目录替换时停止重试，不写进新目录',
       async (mode) => {
@@ -3201,9 +3097,6 @@ describe('LibraryVault', () => {
       },
     );
 
-    // Abort cleanup used to rm/unlink the temp file by its old path after the retry gave up, so a
-    // same-named file behind the swapped-in link was deleted. tier: unit; minimum failure is one
-    // transient error plus one ancestor swap to an outside dir holding a file with the temp name.
     it('win32 writeCommit 发布退避期间目标父目录被换成库外链接时，中止后的清理不删库外同名文件', async () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
@@ -3249,7 +3142,6 @@ describe('LibraryVault', () => {
       await seed.open();
       await seed.write({ path: 'docs/seed.txt', content: 'seed' });
       await seed.invalidate();
-      // 从 clean 账本重开:首次提交必先把脏标记写进 usage.json。
       const vault = makeVault();
       await vault.open();
       const begin = await vault.writeBegin({ path: 'docs/item.bin', totalBytes: 5 });
@@ -3268,7 +3160,6 @@ describe('LibraryVault', () => {
         if (String(dst) === usageFile) {
           usageAttempts += 1;
           if (usageAttempts === 1) {
-            // 检查点落盘遇锁；退避期间元数据目录被换成指向库外的链接，库外恰有同名暂存文件。
             await realRename(metaDir, `${metaDir}-old`);
             await fs.promises.symlink(outside, metaDir, 'junction');
           }
@@ -3290,7 +3181,6 @@ describe('LibraryVault', () => {
       await seed.open();
       await seed.write({ path: 'docs/item.txt', content: 'old' });
       await seed.invalidate();
-      // 从 clean 账本重开:首次写入必先把脏标记写进 usage.json。
       const vault = makeVault();
       await vault.open();
 
@@ -3302,7 +3192,6 @@ describe('LibraryVault', () => {
         if (String(dst) === usageFile) {
           usageAttempts += 1;
           if (usageAttempts === 1) {
-            // 检查点落盘遇锁；退避期间目标父目录被移走，同路径重建普通目录并放入用户的新文件。
             await realRename(docsDir, `${docsDir}-old`);
             await fs.promises.mkdir(docsDir);
             await fs.promises.writeFile(path.join(docsDir, 'item.txt'), 'user-new');
@@ -3325,7 +3214,6 @@ describe('LibraryVault', () => {
       await seed.open();
       await seed.write({ path: 'docs/item.txt', content: 'old' });
       await seed.invalidate();
-      // 从 clean 账本重开:首次 mkdir 必先把脏标记写进 usage.json。
       const vault = makeVault();
       await vault.open();
 
@@ -3339,7 +3227,6 @@ describe('LibraryVault', () => {
         if (String(dst) === usageFile) {
           usageAttempts += 1;
           if (usageAttempts === 1) {
-            // 检查点落盘遇锁；退避期间父目录被移走，原路径换成指向库外的链接。
             await realRename(docsDir, `${docsDir}-old`);
             await fs.promises.symlink(outside, docsDir, 'junction');
             throw errno('EPERM', 'usage ledger lock');
@@ -3361,7 +3248,6 @@ describe('LibraryVault', () => {
       await seed.open();
       await seed.write({ path: 'docs/item.txt', content: 'old' });
       await seed.invalidate();
-      // 从 clean 账本重开:首次 writeCommit 必先把脏标记写进 usage.json。
       const vault = makeVault();
       await vault.open();
       const begin = await vault.writeBegin({ path: 'docs/item.txt', totalBytes: 4 });
@@ -3376,7 +3262,6 @@ describe('LibraryVault', () => {
         if (String(dst) === usageFile) {
           usageAttempts += 1;
           if (usageAttempts === 1) {
-            // 检查点落盘遇锁；退避期间目标父目录被移走，同路径重建普通目录并放入用户的新文件。
             await realRename(docsDir, `${docsDir}-old`);
             await fs.promises.mkdir(docsDir);
             await fs.promises.writeFile(path.join(docsDir, 'item.txt'), 'user-new');
@@ -3399,7 +3284,6 @@ describe('LibraryVault', () => {
       await seed.open();
       await seed.write({ path: 'dbs/keep.txt', content: 'old' });
       await seed.invalidate();
-      // 从 clean 账本重开:首次 SQLite 变更必先把脏标记写进 usage.json。
       const vault = makeVault();
       await vault.open();
       const database = await vault.resolveDbTarget('dbs/app.sqlite');
@@ -3413,7 +3297,6 @@ describe('LibraryVault', () => {
         if (String(dst) === usageFile) {
           usageAttempts += 1;
           if (usageAttempts === 1) {
-            // 检查点落盘遇锁；退避期间库父目录被移走，同路径重建普通目录并放入用户的新库。
             await realRename(dbsDir, `${dbsDir}-old`);
             await fs.promises.mkdir(dbsDir);
             await fs.promises.writeFile(path.join(dbsDir, 'app.sqlite'), 'user-db');
@@ -3436,7 +3319,6 @@ describe('LibraryVault', () => {
       await seed.write({ path: 'dbs/keep.txt', content: 'old' });
       await seed.write({ path: 'dbs/app.sqlite', content: 'plugin-db' });
       await seed.invalidate();
-      // 从 clean 账本重开:首次 SQLite 变更必先把脏标记写进 usage.json。
       const vault = makeVault();
       await vault.open();
       const database = await vault.resolveDbTarget('dbs/app.sqlite');
@@ -3449,7 +3331,6 @@ describe('LibraryVault', () => {
         if (String(dst) === usageFile) {
           usageAttempts += 1;
           if (usageAttempts === 1) {
-            // 检查点落盘遇锁；退避期间目录链不变，数据库文件被同目录的新文件原子替换。
             const replacement = path.join(libraryRoot, 'dbs', 'app.sqlite.new');
             await fs.promises.writeFile(replacement, 'user-db');
             await realRename(replacement, path.join(libraryRoot, 'dbs', 'app.sqlite'));
@@ -3472,7 +3353,6 @@ describe('LibraryVault', () => {
       await seed.open();
       await seed.write({ path: 'dbs/keep.txt', content: 'old' });
       await seed.invalidate();
-      // 从 clean 账本重开:首次 SQLite 变更必先把脏标记写进 usage.json。
       const vault = makeVault();
       await vault.open();
       const database = await vault.resolveDbTarget('dbs/app.sqlite');
@@ -3485,7 +3365,6 @@ describe('LibraryVault', () => {
         if (String(dst) === usageFile) {
           usageAttempts += 1;
           if (usageAttempts === 1) {
-            // 检查点落盘遇锁；退避期间原本不存在的数据库文件被别人建出。
             await fs.promises.writeFile(path.join(libraryRoot, 'dbs', 'app.sqlite'), 'user-db');
             throw errno('EPERM', 'usage ledger lock');
           }
@@ -3508,7 +3387,6 @@ describe('LibraryVault', () => {
       await seed.invalidate();
       const actual = path.join(libraryRoot, 'data');
       await fs.promises.symlink(actual, path.join(libraryRoot, 'alias'), 'junction');
-      // 从 clean 账本重开:首次写入必先把脏标记写进 usage.json。
       const vault = makeVault();
       await vault.open();
 
@@ -3519,7 +3397,6 @@ describe('LibraryVault', () => {
         if (String(dst) === usageFile) {
           usageAttempts += 1;
           if (usageAttempts === 1) {
-            // 检查点落盘遇锁；退避期间别名指向的实际目录被移走，原路径重建并放入用户的新文件，别名项本身不变。
             await realRename(actual, `${actual}-old`);
             await fs.promises.mkdir(actual);
             await fs.promises.writeFile(path.join(actual, 'keep.txt'), 'user-new');
@@ -3555,7 +3432,6 @@ describe('LibraryVault', () => {
       expect(first).toMatchObject({ ok: false, retryable: true });
       locked = false;
 
-      // 两次提交调用之间：暂存目录被换成指向库外的链接，库外恰有同名暂存文件。
       const tmpDir = path.join(libraryRoot, '.cindy-library', 'tmp');
       const outside = path.join(tmpRoot, 'outside');
       await fs.promises.mkdir(outside);
@@ -3590,18 +3466,15 @@ describe('LibraryVault', () => {
         if (String(dst) === target) {
           if (secondCall) {
             secondPublishAttempts += 1;
-            // 第二次发布等待期间，库外原暂存位置出现同名文件。
             if (!fs.existsSync(outsideTwin)) await fs.promises.writeFile(outsideTwin, 'outside-new');
           }
           throw errno('EBUSY', 'publishing locked');
         }
         await realRename(src, dst);
       });
-      // 首次提交耗尽重试，待发布文件归位回暂存路径，保留流供重试。
       const first = await driveFakeRetryTimers(() => vault.writeCommit({ streamId: begin.streamId }));
       expect(first).toMatchObject({ ok: false, retryable: true });
 
-      // 两次提交之间：暂存目录连同暂存文件被移到库外，原路径接回指向库外的链接（文件身份不变）。
       await realRename(tmpDir, outside);
       await fs.promises.symlink(outside, tmpDir, 'junction');
 
@@ -3620,7 +3493,6 @@ describe('LibraryVault', () => {
       const realLstat = fs.promises.lstat.bind(fs.promises) as (p: fs.PathLike, o?: fs.StatOptions) => Promise<fs.Stats | fs.BigIntStats>;
       vi.spyOn(fs.promises, 'lstat').mockImplementation((async (p: fs.PathLike, opts?: fs.StatOptions) => {
         const st = await realLstat(p, opts);
-        // 只把目录读成 ino=0（目录链锚点路径）；文件身份已有 ino=0 兼容分支。
         if (!opts?.bigint || !st.isDirectory()) return st;
         return Object.assign(Object.create(Object.getPrototypeOf(st)), st, { ino: 0n });
       }) as typeof fs.promises.lstat);
@@ -3649,7 +3521,6 @@ describe('LibraryVault', () => {
       const realLstat = fs.promises.lstat.bind(fs.promises) as typeof fs.promises.lstat;
       let lstatFailures = 0;
       vi.spyOn(fs.promises, 'lstat').mockImplementation((async (p: fs.PathLike, opts?: fs.StatOptions) => {
-        // 只让 atomicWrite 采集清理锚点时那一次读取暂存目录短暂报 EPERM。
         if (String(p) === tmpDir && lstatFailures === 0) {
           lstatFailures += 1;
           throw errno('EPERM', 'lstat lock');
@@ -3700,7 +3571,6 @@ describe('LibraryVault', () => {
         if (String(dst).includes('.cindy-library-publish-')) {
           attempts += 1;
           if (attempts === 1) {
-            // 首次搬运遇锁；退避期间流暂存目录被换成指向库外的链接，库外恰有同名文件。
             const streamDir = path.dirname(String(src));
             outsideTwin = path.join(outside, path.basename(String(src)));
             await fs.promises.writeFile(outsideTwin, 'outside-original');
@@ -3798,7 +3668,6 @@ describe('LibraryVault', () => {
         const outside = path.join(tmpRoot, 'outside');
         await fs.promises.mkdir(outside);
         await fs.promises.writeFile(path.join(outside, 'victim.txt'), 'outside-original');
-        // 从 clean 账本重开:首次变更必先把脏标记写进 usage.json。
         const vault = makeVault();
         await vault.open();
 
@@ -3971,7 +3840,6 @@ describe('LibraryVault', () => {
       const usageFile = path.join(libraryRoot, '.cindy-library', 'usage.json');
       const realRename = fs.promises.rename.bind(fs.promises);
 
-      // 1) win32 瞬时锁耗尽 → retryable: true, reason: 'usage-checkpoint-io'
       const winVault = makeVault();
       await winVault.open();
       let usageAttempts = 0;
@@ -3992,7 +3860,6 @@ describe('LibraryVault', () => {
       expect(usageAttempts).toBe(7);
       expect(fs.existsSync(path.join(libraryRoot, 'blocked.txt'))).toBe(false);
 
-      // 2) 非 win32（darwin）→ 保持原语义，不标 retryable / usage-checkpoint-io
       platform.mockReturnValue('darwin');
       usageAttempts = 0;
       const darwinVault = makeVault();
@@ -4003,7 +3870,6 @@ describe('LibraryVault', () => {
       expect(darwinRes.ok === false && darwinRes.reason).toBeUndefined();
       expect(usageAttempts).toBe(1);
 
-      // 3) win32 确定性错误（ENOSPC）→ 不重试、不标 retryable / usage-checkpoint-io
       platform.mockReturnValue('win32');
       usageAttempts = 0;
       renameSpy.mockImplementation(async (src, dst) => {
@@ -4021,7 +3887,6 @@ describe('LibraryVault', () => {
       expect(enospcRes.ok === false && enospcRes.reason).toBeUndefined();
       expect(usageAttempts).toBe(1);
 
-      // 4) .cindy-library 目录消失/被替换 → aborted，不标 retryable / usage-checkpoint-io
       renameSpy.mockRestore();
       const replacedVault = makeVault();
       await replacedVault.open();
@@ -4062,7 +3927,6 @@ describe('LibraryVault', () => {
         return snap;
       });
       await new Promise<void>((resolve) => setImmediate(resolve));
-      // 必须排队在 write 的 runSerialized 之后，避免并发裸读撞锁
       expect(overviewDone).toBe(false);
 
       releaseRename();
@@ -4081,7 +3945,6 @@ describe('LibraryVault', () => {
       renameSpy.mockRestore();
       readFileSpy.mockRestore();
 
-      // 冷读遇 Win32 短暂锁（1 次 EBUSY）重试恢复，持久锁安全降级为 readonly（避免触发 UI 漂移解绑）
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
       const realReadFile = fs.promises.readFile.bind(fs.promises);

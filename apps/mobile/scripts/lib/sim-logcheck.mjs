@@ -1,4 +1,3 @@
-// mobile:sim:logcheck 的纯逻辑:定位 Metro 日志,并判定最近一次打包之后的 ERROR / WARN。
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -15,11 +14,6 @@ const BUNDLE_FAILED = /\b(?:iOS|Android) Bundling failed\b/;
 const LOG_ENTRY = /^\s*(ERROR|WARN)\s+(.*)$/;
 const LOG_DIR_PREFIX = "cindy-metro-log-";
 
-/**
- * 每次启动 Metro 新建一个私有临时目录存日志(mkdtemp:路径不可预测、只有本人可访问),
- * 不复用固定路径,也就不会碰到别人预先放好的目录或链接,也读不到上一次的旧日志。
- * Metro 原始输出可能带凭证,所以不放进仓库工作区。失败返回 null,不阻止 Metro 启动。
- */
 export function prepareMetroLog(port, { source, region }) {
   let dir = null;
   try {
@@ -40,17 +34,14 @@ export function prepareMetroLog(port, { source, region }) {
   }
 }
 
-/** Metro 退出后删掉这次的日志目录:原始输出可能带凭证,而 logcheck 本就不认已停止的 Metro。 */
 export function removeMetroLog(path) {
   if (!path) return;
   const dir = dirname(path);
-  // 只删 prepareMetroLog 建的目录,路径来自别处时不动。
   if (dirname(dir) !== tmpdir() || !basename(dir).startsWith(LOG_DIR_PREFIX))
     return;
   try {
     rmSync(dir, { recursive: true, force: true });
   } catch {
-    // 删不掉时留在系统临时目录,不在仓库里。
   }
 }
 
@@ -77,10 +68,6 @@ function groupEntries(entries) {
   return [...groups.values()];
 }
 
-/**
- * 只判定最近一次入口打包之后的内容:再往前的错误属于已被替换的代码。
- * 懒加载模块的打包不算新起点,否则同一次运行前半段的错误会被漏掉。
- */
 export function analyzeMetroLog(text, knownWarnings = []) {
   const lines = text.replace(ANSI, "").split(/\r\n|\n|\r/);
   const lastBundle = lines.findLastIndex((line) => ENTRY_BUNDLED.test(line));
@@ -109,7 +96,6 @@ export function analyzeMetroLog(text, knownWarnings = []) {
   };
 }
 
-/** 0 = 通过,1 = 有错误,2 = 无法判定。有错误时优先报错误。 */
 export function logcheckExitCode(result) {
   if (result.errors.length > 0) return 1;
   return result.bundled ? 0 : 2;

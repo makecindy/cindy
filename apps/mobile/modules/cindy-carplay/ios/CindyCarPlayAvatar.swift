@@ -1,11 +1,6 @@
 import ImageIO
 import UIKit
 
-/// Renders display-ready Light/Dark artwork for CarPlay `CPVoiceControlTemplate` and `CPListTemplate`:
-/// - Full-bleed ambient studio backdrops tinted gently from the buddy's portrait (iOS 27.0+)
-/// - Sculpted 150×150 pt circular portraits and fluid animated voice-state medallions
-/// - Balanced action button glyphs and list selection badges
-/// Reads only sandbox-validated local image files via `CindyCarPlayAvatarPath`.
 @available(iOS 26.4, *)
 @MainActor
 enum CindyCarPlayAvatar {
@@ -18,8 +13,8 @@ enum CindyCarPlayAvatar {
   }
 
   private struct AccentHue {
-    let hue: CGFloat        // 0...1
-    let saturation: CGFloat // 0...1
+    let hue: CGFloat
+    let saturation: CGFloat
   }
 
   private struct BotHuePair {
@@ -37,7 +32,6 @@ enum CindyCarPlayAvatar {
   private static let unavailableMedallionDiameter: CGFloat = 104
   private static let animationFrameCount = 16
 
-  // Cindy registered semantic accents (docs/design-rules/exceptions/color.md).
   private static let tealLight = UIColor(red: 0x10 / 255.0, green: 0xB5 / 255.0, blue: 0xA6 / 255.0, alpha: 1)
   private static let tealDark = UIColor(red: 0x19 / 255.0, green: 0xD2 / 255.0, blue: 0xC1 / 255.0, alpha: 1)
   private static let thinkingOrange = UIColor(red: 0xEA / 255.0, green: 0x6B / 255.0, blue: 0x17 / 255.0, alpha: 1)
@@ -52,7 +46,6 @@ enum CindyCarPlayAvatar {
   private static let onlineGreenLight = UIColor(red: 0x24 / 255.0, green: 0xB8 / 255.0, blue: 0x4B / 255.0, alpha: 1)
   private static let onlineGreenDark = UIColor(red: 0x30 / 255.0, green: 0xD1 / 255.0, blue: 0x58 / 255.0, alpha: 1)
 
-  // Registered Bot Avatar Hues for deterministic monogram/emoji medallions.
   private static let fallbackHues: [BotHuePair] = [
     BotHuePair(
       lightTop: UIColor(red: 0.98, green: 0.90, blue: 0.88, alpha: 1),
@@ -130,8 +123,6 @@ enum CindyCarPlayAvatar {
   static func clearCache() {
     imageCache.removeAll()
   }
-
-  // MARK: - Voice Control State Hero Artwork (150×150 pt)
 
   static func voiceStateImage(
     for row: [String: String]?,
@@ -234,7 +225,7 @@ enum CindyCarPlayAvatar {
         let animated = UIImage.animatedImage(with: frames, duration: 1.1) ?? frames[0]
         result = (animated, true)
 
-      default: // "ready"
+      default:
         let img = dynamicImage(scale: effectiveScale) { traits in
           let dark = traits.userInterfaceStyle == .dark
           return renderImage(size: voiceCanvasSize, scale: effectiveScale) { cg in
@@ -261,10 +252,6 @@ enum CindyCarPlayAvatar {
     return result
   }
 
-  // MARK: - Full-Bleed Ambient Studio Backdrop (iOS 27.0+)
-
-  /// Renders a soft buddy-tinted ambient backdrop sized for CarPlay's frosted `systemThinMaterial`
-  /// voice-control background layer (which applies system blur and aspect-fill framing).
   static func voiceBackgroundImage(
     for row: [String: String]?,
     state: String,
@@ -296,16 +283,11 @@ enum CindyCarPlayAvatar {
     return image
   }
 
-  // MARK: - Action Button, Navigation Bar & List Artwork
-
   static func actionButtonImage(kind: ActionButtonKind, scale: CGFloat) -> UIImage {
     let effectiveScale = max(scale, 2.0)
     let cacheKey = "btn|\(kind)|\(Int(effectiveScale))"
     if let cached = imageCache[cacheKey] { return cached }
 
-    // CarPlay scales raster CPButton images to fit its button container height.
-    // Pad generously inside a 50×50 pt canvas (matching CPButtonMaximumImageSize)
-    // so glyphs never clip against the Liquid Glass pill border and stay optically balanced.
     let canvas = CGSize(width: 50, height: 50)
     let image = dynamicImage(scale: effectiveScale) { traits in
       let isDark = traits.userInterfaceStyle == .dark
@@ -317,14 +299,11 @@ enum CindyCarPlayAvatar {
         color = isDark ? UIColor(white: 0.97, alpha: 1) : UIColor(white: 0.08, alpha: 1)
         mutedGlow = false
       case .mute:
-        // Matches MobileVoiceCallBar: show live Mic icon while unmuted (tap to mute).
         symbolName = "mic.fill"
         maxGlyphSize = CGSize(width: 23, height: 23)
         color = isDark ? UIColor(white: 0.96, alpha: 1) : UIColor(white: 0.10, alpha: 1)
         mutedGlow = false
       case .unmute:
-        // Matches MobileVoiceCallBar: show Heart Orange MicOff icon while muted (tap to unmute).
-        // Avoid nested circle borders inside CarPlay's capsule button; use a soft ambient glow instead.
         symbolName = "mic.slash.fill"
         maxGlyphSize = CGSize(width: 24, height: 23)
         color = thinkingOrange
@@ -422,7 +401,6 @@ enum CindyCarPlayAvatar {
             width: dotDiameter,
             height: dotDiameter
           )
-          // Crisp cutout ring separating the status dot from the circular portrait edge.
           cg.saveGState()
           cg.setBlendMode(.clear)
           UIBezierPath(ovalIn: dotRect.insetBy(dx: -1.8, dy: -1.8)).fill()
@@ -497,8 +475,6 @@ enum CindyCarPlayAvatar {
     return UIImage(systemName: "arrow.clockwise", withConfiguration: config)
       ?? actionButtonImage(kind: .retry, scale: effectiveScale)
   }
-
-  // MARK: - Drawing Primitives (Studio Optics)
 
   private static func drawStudioBackdrop(
     in rect: CGRect,
@@ -583,7 +559,6 @@ enum CindyCarPlayAvatar {
       primaryPeak = isDark ? 0.29 : 0.14
       secondaryPeak = isDark ? 0.18 : 0.09
     } else {
-      // "ready" — serene gallery studio aura derived from the buddy portrait
       primaryGlow = buddyTint
       secondaryGlow = isDark ? tealDark : tealLight
       primaryPeak = isDark ? 0.25 : 0.13
@@ -608,7 +583,6 @@ enum CindyCarPlayAvatar {
       context: context
     )
 
-    // Delicate luminous studio center lift directly behind the hero portrait.
     let liftColor = isDark ? UIColor.white : UIColor.white
     let liftAlpha: CGFloat = isDark ? 0.045 : 0.42
     drawRadialGlow(
@@ -638,7 +612,6 @@ enum CindyCarPlayAvatar {
       alpha: 1
     )
 
-    // Soft diffused ambient halo behind portrait
     drawRadialGlow(
       center: center,
       radius: 72,
@@ -647,7 +620,6 @@ enum CindyCarPlayAvatar {
       context: context
     )
 
-    // Whisper-fine precision concentric hairline
     let haloRect = avatarRect.insetBy(dx: -7.5, dy: -7.5)
     let haloPath = UIBezierPath(ovalIn: haloRect)
     haloPath.lineWidth = 1.0
@@ -685,7 +657,6 @@ enum CindyCarPlayAvatar {
     let accent = isDark ? tealDark : tealLight
     let breath = 0.5 + 0.5 * sin(progress * 2 * .pi)
 
-    // Breathing studio aura
     drawRadialGlow(
       center: center,
       radius: 66 + breath * 8,
@@ -694,7 +665,6 @@ enum CindyCarPlayAvatar {
       context: context
     )
 
-    // Two phase-staggered seamless expanding acoustic ripples with soft luminous halo
     for phaseOffset in [CGFloat(0.0), CGFloat(0.5)] {
       let phase = (progress + phaseOffset).truncatingRemainder(dividingBy: 1.0)
       let eased = 1.0 - pow(1.0 - phase, 2.2)
@@ -702,7 +672,6 @@ enum CindyCarPlayAvatar {
       let alpha = sin(phase * .pi) * (isDark ? 0.56 : 0.46)
       if alpha > 0.02 {
         let waveRect = CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
-        // Soft diffused halo behind each wave line
         let glowPath = UIBezierPath(ovalIn: waveRect)
         glowPath.lineWidth = max(2.2, 5.0 * (1.0 - eased * 0.5))
         accent.withAlphaComponent(alpha * 0.24).setStroke()
@@ -715,7 +684,6 @@ enum CindyCarPlayAvatar {
       }
     }
 
-    // Crisp breathing inner resonance ring
     let innerRadius = (avatarRect.width / 2) + 3.5 + breath * 1.6
     let innerRect = CGRect(x: center.x - innerRadius, y: center.y - innerRadius, width: innerRadius * 2, height: innerRadius * 2)
     let innerPath = UIBezierPath(ovalIn: innerRect)
@@ -757,7 +725,6 @@ enum CindyCarPlayAvatar {
       context: context
     )
 
-    // Calm dashed perimeter ring indicating paused microphone
     let ringRadius = (avatarRect.width / 2) + 6.5
     let ringRect = CGRect(x: center.x - ringRadius, y: center.y - ringRadius, width: ringRadius * 2, height: ringRadius * 2)
     let ring = UIBezierPath(ovalIn: ringRect)
@@ -780,7 +747,6 @@ enum CindyCarPlayAvatar {
       context: context
     )
 
-    // Subtle calming veil over portrait so muted state reads unmistakably
     context.saveGState()
     UIBezierPath(ovalIn: avatarRect).addClip()
     (isDark ? UIColor.black.withAlphaComponent(0.24) : UIColor.white.withAlphaComponent(0.22)).setFill()
@@ -788,7 +754,6 @@ enum CindyCarPlayAvatar {
     context.restoreGState()
     drawSpecularRim(in: avatarRect, isDark: isDark, context: context)
 
-    // Centered symmetric 6-o'clock micro-pill badge
     let badgeDiameter: CGFloat = 28
     let badgeRect = CGRect(
       x: center.x - badgeDiameter / 2,
@@ -889,7 +854,6 @@ enum CindyCarPlayAvatar {
     let phase = progress * 2 * .pi
     let pulse = 0.5 + 0.5 * sin(phase)
 
-    // Luminous breathing voice bloom
     drawRadialGlow(
       center: center,
       radius: 70 + pulse * 5,
@@ -898,7 +862,6 @@ enum CindyCarPlayAvatar {
       context: context
     )
 
-    // Outer organic harmonic voice ribbon (companion-tinted)
     drawHarmonicWaveLoop(
       center: center,
       baseRadius: (avatarRect.width / 2) + 12.5,
@@ -913,7 +876,6 @@ enum CindyCarPlayAvatar {
       context: context
     )
 
-    // Inner organic harmonic voice ribbon (sapphire blue)
     drawHarmonicWaveLoop(
       center: center,
       baseRadius: (avatarRect.width / 2) + 7.5,
@@ -1105,7 +1067,6 @@ enum CindyCarPlayAvatar {
       seg.stroke()
     }
 
-    // Subtle specular head highlight
     let headPoint = CGPoint(x: center.x + cos(headAngle) * radius, y: center.y + sin(headAngle) * radius)
     drawRadialGlow(center: headPoint, radius: 7.5, color: color, peakAlpha: isDark ? 0.65 : 0.45, context: context)
     let dotRect = CGRect(x: headPoint.x - 2.2, y: headPoint.y - 2.2, width: 4.4, height: 4.4)
@@ -1301,8 +1262,6 @@ enum CindyCarPlayAvatar {
     borderPath.stroke()
   }
 
-  // MARK: - Helpers & Color Extraction
-
   private static func isAnimatedState(state: String, muted: Bool, reason: String) -> Bool {
     if state == "unavailable" { return reason == "connecting" }
     if state == "listening" { return !muted }
@@ -1345,8 +1304,6 @@ enum CindyCarPlayAvatar {
     }
   }
 
-  /// Renders an opaque studio backdrop in 16-bit precision and applies ordered 4×4 Bayer
-  /// dithering when quantizing to 8-bit sRGB, eliminating dark-mode radial banding without grain.
   private static func renderDitheredBackdrop(
     size: CGSize,
     draw: (CGContext) -> Void
@@ -1355,7 +1312,6 @@ enum CindyCarPlayAvatar {
     let height = Int(size.height)
     let colorSpace = CGColorSpaceCreateDeviceRGB()
 
-    // Step 1: Render gradients at 16-bit per channel so smooth dark falloffs retain sub-LSB precision.
     let srcBytesPerRow = width * 8
     var src16 = [UInt16](repeating: 0, count: height * width * 4)
     #if _endian(big)
@@ -1377,7 +1333,6 @@ enum CindyCarPlayAvatar {
             ) else {
         return false
       }
-      // Flip into UIKit top-left coordinates to match UIGraphicsImageRenderer.
       ctx.translateBy(x: 0, y: size.height)
       ctx.scaleBy(x: 1, y: -1)
       draw(ctx)
@@ -1387,8 +1342,6 @@ enum CindyCarPlayAvatar {
       return renderImage(size: size, scale: 1.0, opaque: true, draw: draw)
     }
 
-    // Step 2: Quantize 16-bit [0...65535] -> 8-bit [0...255] with centered 4×4 Bayer dithering.
-    // Threshold offset spans [-15/32, +15/32] LSB around 0.5 rounding (exact zero-mean).
     let bayer: [Int] = [
        0,  8,  2, 10,
       12,  4, 14,  6,
@@ -1402,7 +1355,6 @@ enum CindyCarPlayAvatar {
       let bayerRow = (y & 3) << 2
       for x in 0..<width {
         let idx = (rowPixelOffset + x) << 2
-        // Scale 16-bit value by 255/65535 (exact divisor 257), plus Bayer threshold in [0...256].
         let dither = (bayer[bayerRow | (x & 3)] * 16) + 8
         dst8[idx] = UInt8(clamping: (Int(src16[idx]) + dither) / 257)
         dst8[idx + 1] = UInt8(clamping: (Int(src16[idx + 1]) + dither) / 257)
@@ -1471,8 +1423,6 @@ enum CindyCarPlayAvatar {
     return UIImage(cgImage: cgImage)
   }
 
-  /// Extracts a perceptually balanced dominant hue from a buddy's portrait using circular hue
-  /// averaging weighted by chroma and mid-range luminance so backdrops stay refined, never neon.
   private static func extractAccent(from image: UIImage?, fallbackHue: CGFloat) -> AccentHue {
     guard let cgImage = image?.cgImage else {
       return AccentHue(hue: fallbackHue, saturation: 0.42)
@@ -1518,7 +1468,6 @@ enum CindyCarPlayAvatar {
       let minC = min(r, g, b)
       let delta = maxC - minC
       let sat = maxC > 0 ? delta / maxC : 0
-      // Skip near-white, near-black, and neutral pixels
       if maxC < 0.14 || (minC > 0.88 && sat < 0.15) || sat < 0.14 { continue }
 
       var hue: CGFloat

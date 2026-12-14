@@ -2,7 +2,6 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useEffect, useSyncExternalStore } from 'react';
 
 const STORAGE_KEY = 'cindy.mobile.prompt-recommendation.v1';
-// Adding an opt-out must preserve the existing enabled behavior.
 const DEFAULT_ENABLED = true;
 const initial = { ready: false, enabled: false, customized: false };
 let snapshot = initial;
@@ -26,7 +25,6 @@ function load(): Promise<void> {
       snapshot = { ready: true, enabled: override ?? DEFAULT_ENABLED, customized: override !== null };
       notify();
     }).catch(() => {
-      // A failed read must not start paid predictions over a saved opt-out.
       if (startedAt === revision) {
         snapshot = { ...initial, ready: true };
         loaded = undefined;
@@ -37,11 +35,9 @@ function load(): Promise<void> {
   return loaded;
 }
 
-/** Phone-local choice, independent of the controlled computer. Null removes the override. */
 export function savePromptRecommendationPreference(enabled: boolean | null): Promise<void> {
   const writeRevision = ++revision;
   loaded ??= Promise.resolve();
-  // Keep reset available until its persisted override is actually removed.
   snapshot = { ready: true, enabled: enabled ?? DEFAULT_ENABLED, customized: enabled !== null || snapshot.customized };
   notify();
   const write = writes.catch(() => undefined).then(async () => {
@@ -56,8 +52,6 @@ export function savePromptRecommendationPreference(enabled: boolean | null): Pro
     }
   });
   writes = write;
-  // Keep the choice active for this process on failure; the settings UI reports
-  // that it was not saved. Serialize writes so a quick toggle cannot undo it.
   return write;
 }
 

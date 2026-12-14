@@ -4,19 +4,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 
-/**
- * LoginHandoff 衔接动画测试(implementation-plan Step 3b WHAT2/WHAT3)。
- *
- * - fake-timer 时序:settle 0.3s → shift 650ms → panel 420ms 上滑 20px →
- *   slogan +100ms/500ms(demo splashHandoff() 时间轴逐项对照;Slogan 最后出现);
- * - 冷启动每次播放、resize/reset 不重播、卸载清理;reduced-motion 直落终态;
- * - 两条冷启动集成(real AuthProvider + resolved snapshot,集成层禁 mock-reject
- *   ——异常路径由 AuthContext catch 归一为 resolved-unauthenticated,单测另测):
- *   unauthenticated = 完整播放;authenticated = 品牌淡出直入主界面不闪登录面板。
- */
-
 const svc = vi.hoisted(() => ({
-  // onAuthStateChange 捕获 listener,供集成测试模拟「登出推送」(auth:state-change)
   authListener: null as ((state: unknown) => void) | null,
   service: {
     initialize: vi.fn<() => Promise<unknown>>(),
@@ -94,7 +82,6 @@ import { colorRegistry } from '@/themes/color-registry';
 import { defaultLight } from '@/themes/builtin/default-light';
 import { themeService } from '@/themes/theme-service';
 
-/* ── 探针:抓取 context 值供命令式驱动 ── */
 const probe: { current: LoginHandoffContextValue | null } = { current: null };
 function Probe() {
   probe.current = useLoginHandoff();
@@ -159,7 +146,6 @@ function fireAnchors({ splashComplete = true }: { splashComplete?: boolean } = {
 }
 
 describe('LoginHandoff 时序(fake-timer)', () => {
-  // unit：真实 Provider；旧 playedRef 在认证恢复后继续等待已卸载的登录面板。
   it.each([
     ['settle', 0, true],
     ['shift', T.settleMs, true],
@@ -205,14 +191,11 @@ describe('LoginHandoff 时序(fake-timer)', () => {
     );
     expect(probe.current!.phase).toBe('boot');
     expect(probe.current!.brandLayout).toBe('splash');
-    // 面板先挂载(未登录冷启动 LoginPage 在 env passed 后即挂,handoff 前不显示)
     act(() => probe.current!.reportLoginPanelMounted());
     expect(probe.current!.panelRevealed).toBe(false);
 
     fireAnchors();
     expect(probe.current!.phase).toBe('settle');
-    // Handoff timing starts with Splash fading, but the composition stays
-    // frozen until Splash reports that the fade has completed.
     expect(probe.current!.brandLayout).toBe('splash');
     expect(probe.current!.panelRevealed).toBe(false);
     expect(probe.current!.sloganRevealed).toBe(false);
@@ -225,23 +208,21 @@ describe('LoginHandoff 时序(fake-timer)', () => {
     act(() => vi.advanceTimersByTime(T.shiftMs - 1));
     expect(probe.current!.phase).toBe('shift');
     act(() => vi.advanceTimersByTime(1));
-    // t=950ms:面板入场(420ms cubic-bezier(.35,.1,.25,1) 由消费端 style 承载)
     expect(probe.current!.phase).toBe('panel');
     expect(probe.current!.panelRevealed).toBe(true);
-    expect(probe.current!.sloganRevealed).toBe(false); // Slogan 尚未出现
+    expect(probe.current!.sloganRevealed).toBe(false);
 
     act(() => vi.advanceTimersByTime(T.sloganDelayMs - 1));
     expect(probe.current!.phase).toBe('panel');
     act(() => vi.advanceTimersByTime(1));
     expect(probe.current!.phase).toBe('slogan');
-    expect(probe.current!.sloganRevealed).toBe(true); // Slogan 最后出现
+    expect(probe.current!.sloganRevealed).toBe(true);
 
     act(() => vi.advanceTimersByTime(T.sloganMs + T.doneBufferMs - 1));
     expect(probe.current!.phase).toBe('slogan');
     act(() => vi.advanceTimersByTime(1));
     expect(probe.current!.phase).toBe('done');
     expect(probe.current!.isPlaying).toBe(false);
-    // 时序常量本体锚定(demo 逐字):300/650/420/100/500 + 三条 easing
     expect(T.settleMs).toBe(300);
     expect(T.shiftMs).toBe(650);
     expect(T.panelMs).toBe(420);
@@ -276,11 +257,9 @@ describe('LoginHandoff 时序(fake-timer)', () => {
     );
     act(() => probe.current!.reportLoginPanelMounted());
     fireAnchors();
-    // phase 链每步在 effect 内续排 timer,分轮跑空直至收敛
     for (let round = 0; round < 4; round += 1) act(() => vi.runAllTimers());
     expect(probe.current!.phase).toBe('done');
 
-    // 模拟 resize/reset 后各类信号重放:不重播
     fireAnchors();
     act(() => {
       probe.current!.reportLoginPanelUnmounted();
@@ -311,7 +290,6 @@ describe('LoginHandoff 时序(fake-timer)', () => {
       </LoginHandoffProvider>,
     );
     fireAnchors();
-    // 不经 settle/shift/panel/slogan,直接 done;面板与 Slogan 即刻可见
     expect(probe.current!.phase).toBe('done');
     expect(probe.current!.panelRevealed).toBe(true);
     expect(probe.current!.sloganRevealed).toBe(true);
@@ -388,7 +366,6 @@ describe('LoginHandoff 时序(fake-timer)', () => {
     expect(probe.current!.phase).toBe('done');
     expect(probe.current!.brandLayout).toBe('splash');
     expect(screen.queryByTestId('login-brand-canvas')).toBeNull();
-    // /add-account retains the authenticated app target but mounts a LoginPage.
     act(() => probe.current!.reportLoginPanelMounted());
     expect(screen.getByTestId('login-brand-canvas')).toBeTruthy();
     expect(probe.current!.brandLayout).toBe('login');
@@ -457,8 +434,6 @@ describe('LoginHandoff 时序(fake-timer)', () => {
   });
 });
 
-/* ── 冷启动集成(real AuthProvider + LoginBrandStage + SplashScreen + LoginPage) ── */
-
 function HandoffHost({ children }: { children: React.ReactNode }) {
   const { startupTarget } = useAppShellCover();
   return (
@@ -468,7 +443,6 @@ function HandoffHost({ children }: { children: React.ReactNode }) {
   );
 }
 
-/** GuestRoute 等价物:auth 未决/已登录不挂 LoginPage(路由层职责的测试内投影)。 */
 function GuestGate() {
   const { isInitializing, canEnterApp } = useAuth();
   if (isInitializing || canEnterApp) return null;
@@ -517,8 +491,6 @@ function loadBrandAssets() {
 }
 
 describe('冷启动集成(resolved snapshot,禁 mock-reject)', () => {
-  // unit：真实 AuthProvider → AppShellCover → LocalDbGate / Splash / 品牌层。
-  // 认证恢复卸载面板后，旧动画不能遮住当前账号的主界面或数据库恢复页。
   it.each(['ready', 'fatal'] as const)('finishes recovery during login animation after the current database becomes %s', async (outcome) => {
     svc.service.initialize.mockResolvedValue({
       isAuthenticated: false, canEnterApp: false, mode: 'signed-out',
@@ -553,8 +525,6 @@ describe('冷启动集成(resolved snapshot,禁 mock-reject)', () => {
     else expect(screen.getByText('localDbFatal.initFailed.title')).toBeTruthy();
   });
 
-  // unit：主题包签名替换了 wordmark 图片，品牌层不能再等这张图的 load。
-  // 最小失败输入：带 decorations.signature 的主题 + 只加载 hero/slogan → 停在品牌屏不进 settle。
   it('a theme signature writes on startup without holding the handoff and stays static after logout', async () => {
     svc.service.initialize.mockResolvedValue({
       isAuthenticated: true, canEnterApp: true, mode: 'cloud',
@@ -618,7 +588,6 @@ describe('冷启动集成(resolved snapshot,禁 mock-reject)', () => {
   });
 
   it('unauthenticated 冷启动:品牌屏→完整衔接播放;全程单一品牌 DOM/最多一个可见 panel/done 后可点击/overlay 不拦截', async () => {
-    // 集成层异常路径口径 = resolved-unauthenticated snapshot(v6.8 消歧)
     svc.service.initialize.mockResolvedValue({
       isAuthenticated: false,
       isCanary: false,
@@ -628,27 +597,22 @@ describe('冷启动集成(resolved snapshot,禁 mock-reject)', () => {
     renderColdStart();
     await flush();
 
-    // ── 冷启动品牌屏(demo desktop-splash 相):品牌可见、Slogan 未出现、
-    //    Splash 统一面板在场、登录面板隐藏 ──
     expect(screen.getAllByTestId('login-stage-root').length).toBe(1);
     const hero = screen.getByTestId('login-brand-hero');
-    expect(hero.style.left).toBe('443px'); // wave4 品牌位 = 登录位(379:5xx 实测)
+    expect(hero.style.left).toBe('443px');
     expect(hero.style.top).toBe('275px');
     expect(screen.getByTestId('login-slogan').style.opacity).toBe('0');
     expect(screen.getByTestId('splash-panel')).toBeTruthy();
     const group = screen.getByTestId('login-group');
-    expect(group.style.opacity).toBe('0'); // splash 期登录面板不可见 → 最多一个可见 panel
+    expect(group.style.opacity).toBe('0');
     expect(group.style.pointerEvents).toBe('none');
-    // 单一品牌 DOM:LoginPage 面板宿主层内不含任何品牌图(所有权契约)
     const panelHost = screen.getByTestId('login-panel-stage-root');
     expect(
       panelHost.querySelectorAll('img[src*="hero"], img[src*="wordmark"], img[src*="slogan"]')
         .length,
     ).toBe(0);
-    // overlay 不拦截 hit-test
     expect(screen.getByTestId('login-stage-root').className).toContain('pointer-events-none');
 
-    // ── 品牌资产 onload(推进锚) + 3s 地板后 Splash 退场 → 起播 ──
     loadBrandAssets();
     await act(async () => {
       vi.advanceTimersByTime(3_000);
@@ -657,7 +621,6 @@ describe('冷启动集成(resolved snapshot,禁 mock-reject)', () => {
     expect(probe.current!.branch).toBe('unauthenticated');
     expect(probe.current!.brandLayout).toBe('splash');
 
-    // splash fade 500ms 后卸载;handoff 尚在 shift 段(t=500 < 950)
     await act(async () => {
       vi.advanceTimersByTime(500);
     });
@@ -667,7 +630,6 @@ describe('冷启动集成(resolved snapshot,禁 mock-reject)', () => {
     expect(screen.getByTestId('login-group').style.opacity).toBe('0');
     expect(screen.getByTestId('login-brand-canvas').style.transition).toBe('');
 
-    // t=950:面板入场(420ms 上滑 20px);Slogan 仍未出现
     await act(async () => {
       vi.advanceTimersByTime(450);
     });
@@ -682,7 +644,6 @@ describe('冷启动集成(resolved snapshot,禁 mock-reject)', () => {
     expect(groupIn.style.transition).toContain('420ms cubic-bezier(.35,.1,.25,1)');
     expect(screen.getByTestId('login-slogan').style.opacity).toBe('0');
 
-    // +100ms Slogan 最后出现(500ms 缓入)
     await act(async () => {
       vi.advanceTimersByTime(100);
     });
@@ -691,7 +652,6 @@ describe('冷启动集成(resolved snapshot,禁 mock-reject)', () => {
     expect(slogan.style.opacity).toBe('1');
     expect(slogan.style.transition).toContain('500ms cubic-bezier(.55,.06,.38,.96)');
 
-    // 收尾:done 后品牌固定登录位、面板可点击、全程单面板
     await act(async () => {
       vi.advanceTimersByTime(560);
     });
@@ -702,7 +662,6 @@ describe('冷启动集成(resolved snapshot,禁 mock-reject)', () => {
     const doneGroup = screen.getByTestId('login-group');
     expect(doneGroup.style.opacity).toBe('1');
     expect(doneGroup.style.pointerEvents).not.toBe('none');
-    // 全程单面板:splash 面板已卸载,仅剩 login-panel-identifier 一块
     expect(screen.queryByTestId('splash-panel')).toBeNull();
     expect(
       document.querySelectorAll(
@@ -725,7 +684,6 @@ describe('冷启动集成(resolved snapshot,禁 mock-reject)', () => {
     renderColdStart();
     await flush();
 
-    // 已登录从不挂载 login panel
     expect(screen.queryByTestId('login-panel-stage-root')).toBeNull();
     expect(screen.queryByTestId(/^login-panel-/)).toBeNull();
 
@@ -735,8 +693,6 @@ describe('冷启动集成(resolved snapshot,禁 mock-reject)', () => {
     });
     expect(probe.current!.branch).toBe('authenticated');
     expect(probe.current!.phase).toBe('brand-exit');
-    // 淡出中:保持 Splash 品牌布局,只淡出内容层;背景仍不透明,避免透出
-    // macOS transparent/vibrancy backing。
     expect(probe.current!.brandLayout).toBe('splash');
     const overlay = screen.getByTestId('login-stage-root');
     expect(overlay.style.opacity).toBe('');
@@ -765,7 +721,6 @@ describe('冷启动集成(resolved snapshot,禁 mock-reject)', () => {
       vi.advanceTimersByTime(1);
     });
     expect(probe.current!.phase).toBe('done');
-    // overlay 卸载,主界面接管;全程未出现登录面板
     expect(screen.queryByTestId('login-stage-root')).toBeNull();
     expect(screen.queryByTestId('login-panel-stage-root')).toBeNull();
   });
@@ -781,7 +736,6 @@ describe('冷启动集成(resolved snapshot,禁 mock-reject)', () => {
     renderColdStart();
     await flush();
 
-    // 走完 authenticated 冷启动:brand-exit 淡出 → done,overlay 卸载
     loadBrandAssets();
     await act(async () => {
       vi.advanceTimersByTime(3_000);
@@ -792,7 +746,6 @@ describe('冷启动集成(resolved snapshot,禁 mock-reject)', () => {
     expect(probe.current!.phase).toBe('done');
     expect(screen.queryByTestId('login-stage-root')).toBeNull();
 
-    // 登出:auth:state-change 推送未登录快照 → GuestGate 挂 LoginPage(/login)
     await act(async () => {
       svc.authListener!({
         isAuthenticated: false,
@@ -802,25 +755,20 @@ describe('冷启动集成(resolved snapshot,禁 mock-reject)', () => {
       });
     });
 
-    // 品牌层重挂(它是背景/立绘/字标/Slogan 唯一渲染者,缺席 = 悬空白面板)
     const overlay = screen.getByTestId('login-stage-root');
     expect(overlay.className).toContain('pointer-events-none');
-    // 终态:品牌固定登录位、Slogan 直落可见且无入场过渡(不重播,playedRef 语义)
     const hero = screen.getByTestId('login-brand-hero');
     expect(hero.style.left).toBe('443px');
     expect(hero.style.top).toBe('275px');
     const slogan = screen.getByTestId('login-slogan');
     expect(slogan.style.opacity).toBe('1');
     expect(slogan.style.transition).toBe('');
-    // 登录面板同样直落终态可点击,无入场动画重播
     const group = screen.getByTestId('login-group');
     expect(group.style.opacity).toBe('1');
     expect(group.style.transform).toBe('translateY(0px)');
     expect(group.style.transition).toBe('');
     expect(group.style.pointerEvents).not.toBe('none');
     expect(probe.current!.brandLayout).toBe('login');
-    // phase 恒 done;跑空全部在途 timer(仅剩 jsdom input focus 的 0ms 内部 timer)
-    // 后 phase/视觉零变化 = 不重播(playedRef 语义)
     expect(probe.current!.phase).toBe('done');
     act(() => vi.runAllTimers());
     expect(probe.current!.phase).toBe('done');

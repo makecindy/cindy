@@ -1,9 +1,3 @@
-/**
- * Batch 5C-2 loopback contract tests.
- * Production observable: createHostIpcRoute -> real HTTP -> createHostIpcProxy -> the
- * Electron-free outbox core. The fixture uses an isolated profile and Chat Server substitute.
- * It covers explicit claim/send, durable legacy rows, owner/hold fences and sender serialization.
- */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';

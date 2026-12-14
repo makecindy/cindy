@@ -1,24 +1,3 @@
-/**
- * The Host's edition: one release per region, fixed when it is built (region-and-editions.md §2.4).
- *
- * Test value
- * - Production entries and observable results: from source, the desktop modules the Host loads follow
- *   CINDY_HOST_REGION through the loader (loaders/raw-hook.mjs): the active catalog's unverified XD
- *   embedding models (hidden for cn before /models first succeeds), the currency of a zero amount
- *   (regionalMoney.zeroUsageMoney, which localDb/mapper.ts uses for tasks and runs without a cost) and the
- *   voice input default language the web client boots with (profile-settings.mjs). The release builder
- *   (scripts/build.mjs) refuses a missing or unknown --region before any work, and a renderer build of
- *   another region (release-region.mjs assertWebRegion).
- * - Rule: docs/host/personal-migration-release-table.md, the region row (甲类, 2026-11-17): the desktop
- *   constant was always global on the Host, so a mainland China account saw unverified XD models, USD
- *   zero amounts and an automatic voice language.
- * - Coverage gap: no Host test ran a desktop module under another region; the release builder had no region.
- * - Minimal failing input: CINDY_HOST_REGION=cn with the loader's define removed gives 7 embedding
- *   models, USD and auto; `build.mjs --output <dir>` without --region starts building.
- * - Tier: unit (Node test runner, child processes with an empty HOME; no account, network or engine).
- *   The source-mode children load the catalog module (under a second together on this machine); the
- *   builder children exit at argument checking.
- */
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
@@ -30,7 +9,7 @@ import { promisify } from 'node:util';
 import { build } from 'esbuild';
 
 import { assertWebRegion, readWebRegions, validateDevelopmentEndpoints } from './release-region.mjs';
-import { stageHostBuiltinGhostSeeds } from './runtime-layout.mjs';
+import { hostRuntimeLayout, hostSavedTeamsToolsEnabled, stageHostBuiltinGhostSeeds } from './runtime-layout.mjs';
 
 const exec = promisify(execFile);
 const hostDir = fileURLToPath(new URL('..', import.meta.url));
@@ -40,7 +19,6 @@ function childEnv(home, region) {
   delete env.CINDY_HOST_REGION;
   delete env.NODE_OPTIONS;
   if (region !== undefined) env.CINDY_HOST_REGION = region;
-  // A desktop build variable some shells inherit; the Host must not read it.
   env.VITE_CINDY_AUTH_REGION = region === 'cn' ? 'global' : 'cn';
   return env;
 }
@@ -68,10 +46,20 @@ test('release layout reads built-in plugin seeds staged by the packager', async 
       platform: process.platform, arch: process.arch, modules: process.versions.modules, version: '1.0.0',
     }) },
   });
-  const { hostRuntimeLayout } = await import(pathToFileURL(entry).href);
-  const { builtinGhostsDir } = hostRuntimeLayout();
+  const bundled = await import(pathToFileURL(entry).href);
+  const layout = bundled.hostRuntimeLayout();
+  const { builtinGhostsDir } = layout;
+  assert.equal(layout.packaged, true);
+  assert.equal(bundled.hostSavedTeamsToolsEnabled(layout, '1'), false);
   assert.equal(builtinGhostsDir, path.join(releaseResources, 'builtin-ghosts'));
   assert.equal(fs.readFileSync(path.join(builtinGhostsDir, 'official', 'demo', 'ghost.json'), 'utf8'), manifest);
+});
+
+test('source Host exposes saved-team tools only with team mode enabled', () => {
+  const layout = hostRuntimeLayout();
+  assert.equal(layout.packaged, false);
+  assert.equal(hostSavedTeamsToolsEnabled(layout, '1'), true);
+  assert.equal(hostSavedTeamsToolsEnabled(layout, undefined), false);
 });
 
 async function sourceModeReadings(region) {
@@ -126,7 +114,6 @@ test('a release only takes the renderer build of its own region', () => {
     return path.dirname(dir);
   };
   try {
-    // The shape Vite inlines for the renderer's import.meta.env (brandRegion.ts reads it optionally).
     const cn = web('cn', 'const e={MODE:"production",VITE_CINDY_AUTH_REGION:"cn"};', 'export const x=1;');
     assert.deepEqual(readWebRegions(cn), ['cn']);
     assert.doesNotThrow(() => assertWebRegion(cn, 'cn'));

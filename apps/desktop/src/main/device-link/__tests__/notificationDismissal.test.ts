@@ -1,9 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createNotificationDismissalLedger, type NotificationDismissalState } from '../notificationDismissal';
 
-// Regression: reading a task must not remove an unanswered question or a later result.
-// Existing notification tests only cover sending/deduplication. Unit tier exercises exact
-// retirement, restart recovery and a transport acknowledgement racing a new retirement.
 describe('notification retirement', () => {
   it('keeps unanswered questions and later results, and resumes unacknowledged retirement', () => {
     let stored: NotificationDismissalState = { pending: [], retired: [] };

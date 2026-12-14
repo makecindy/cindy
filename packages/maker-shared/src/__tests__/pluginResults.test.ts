@@ -65,7 +65,6 @@ describe('portable plugin results', () => {
         }
       }
     }
-    // A language prefix alone must not turn ordinary output into source code.
     expect(files('Saved ' + prefix + '"' + url + '"')).toEqual([{ url, title: 'prefixed.pdf' }]);
   });
   it.each([
@@ -105,7 +104,6 @@ describe('portable plugin results', () => {
           .toEqual([{ url, title: 'Callback' }]);
       }
     }
-    // A Markdown quote marker alone is not the arrow operator.
     expect(files('> ' + quote + url + quote)).toEqual([{ url, title: 'callback.pdf' }]);
   });
   it.each(["'", '"', String.fromCharCode(96)])('handles long escaped source literals ending in a backslash: %s', (quote) => {
@@ -158,8 +156,6 @@ describe('portable plugin results', () => {
     expect(files(source)).toEqual([]);
   });
   it('preserves the legacy direct-path punctuation alphabet in real references', () => {
-    // #4692 accepted these filename characters. Source filtering must not
-    // redefine the URL alphabet and silently point to a different file.
     for (const punctuation of "!#$%&'(*+,-.:;=?@[]^_{}~" + String.fromCharCode(96)) {
       const title = 'report' + punctuation + 'final.pdf';
       const url = 'xdt-file:///tmp/' + title;
@@ -391,29 +387,13 @@ describe('portable plugin results', () => {
   });
 });
 
-/*
- * 测试价值（fix 历史 → 性质）
- * - 生产入口与可观察结果：extractPayloadToolResultFiles 决定 Mobile / 远程工具卡里哪些 xdt-file
- *   引用变成可点的「交付文件」。
- * - Bug 依据（2026-10-01 一组 15 个 fix）：源码字面量里的路径被当成交付（2b198022bc5 8357ab482cc
- *   da9b7505335 da95e939d85 e466f8d5139 d7f942d4da1 fa5374ccb1c 25ddd389920 59b137cb14c），以及真实
- *   交付被误滤或切坏（3f861efa117 8519157e0a2 210342830b2 07e5e74b400 af031af2dab），66ade59401f 回溯。
- * - 现有覆盖缺口：上方矩阵按单一句式断言；这里把「交付行」与「源码行」随机交错拼成一份工具输出、
- *   再随机套 JSON 外壳，断言结果恰好是交付行里的 URL（按出现顺序），即两类 fix 的合取律。
- * - 回退验证：15 个 fix 中 14 个的父版本在第一条性质上失败，且该反例在修复版本通过，如 59b137cb14c 前
- *   `const path = 'xdt-file:///tmp/d0/a.pdf';` 被当成交付、8519157e0a2 前 `Saved xdt-file:///tmp/d0/,a.pdf`
- *   丢失、2b198022bc5 前 Python `"""…"""` 字面量漏判。66ade59401f（回溯耗时）不是可判定的输出律，未覆盖。
- * - tier：unit（纯函数，固定 seed）；单文件实测约 0.7 秒。
- */
 describe('properties from fix history', () => {
   const Q = ["'", '"', String.fromCharCode(96)] as const;
-  // 文件名字母表含旧直连路径允许的标点（af031af2dab / 3f861efa117 / 8519157e0a2 / 07e5e74b400）。
   const nameChar = fc.constantFrom(...("abcxyz019-_.,#%'!$&(*+;=@[]^{}~" + Q[2]).split(''));
   const fileName = fc
     .tuple(fc.array(nameChar, { minLength: 1, maxLength: 8 }), fc.constantFrom('.pdf', '.png', '.md'))
     .map(([chars, ext]) => chars.join('') + ext);
 
-  // 模板里 URL 是引用本身，LIT 是带引号（及语言前缀）的字面量；用字符串模板让收缩反例可读。
   const deliveryTemplate = fc.constantFrom(
     'Saved URL',
     '[report](URL)',
@@ -455,9 +435,6 @@ describe('properties from fix history', () => {
         fc.array(fc.tuple(line, fileName), { minLength: 1, maxLength: 6 }),
         fc.constantFrom('plain', 'text', 'array'),
         (entries, envelope) => {
-          // 文件名含有与包裹引号相同的引号时：源码里本就是非法字面量；交付行里则是已知例外（报告单列）——
-          // 源码分词器把它当成新字面量的开头并吞掉后续行，后面的源码字面量随之漏判。不生成这种组合。
-          // 同理，`'…/';a.pdf'` 里的 `';` 与源码语句 `'x';` 同形，属于有意的歧义。
           fc.pre(!entries.some(([entry, name], index) =>
             Q.some((q) => entry.template.includes(q) && name.includes(q))
             && (!entry.delivered || index < entries.length - 1 || name.includes(`${entry.template.includes("'") ? "'" : Q[2]};`))));

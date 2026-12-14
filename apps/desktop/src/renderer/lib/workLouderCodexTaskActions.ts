@@ -15,7 +15,6 @@ export interface WorkLouderCodexTaskActionHost {
   t(key: string): string;
 }
 
-/** Fork the current task at its latest assistant reply, then open the new one. */
 export async function forkCurrentTaskFromKeyboard(
   sessionId: string,
   host: WorkLouderCodexTaskActionHost,
@@ -40,25 +39,17 @@ export async function forkCurrentTaskFromKeyboard(
   }
 }
 
-/** Copy the current task as readable Markdown. */
 export async function copyCurrentTaskMarkdown(
   sessionId: string,
   host: WorkLouderCodexTaskActionHost,
 ): Promise<void> {
   try {
-    const messages = [...(await listAllMessagesNewestFirst(sessionId))].reverse();
-    const lines = messages.flatMap((message) => {
-      const text = sessionMessageDisplayText(message);
-      if (!text) return [];
-      const heading =
-        message.role === 'user' ? 'User' : message.role === 'assistant' ? 'Cindy' : null;
-      return heading ? [`## ${heading}`, '', text, ''] : [];
-    });
-    if (lines.length === 0) {
+    const sections = await listMarkdownSectionsNewestFirst(sessionId);
+    if (sections.length === 0) {
       toast.warning(host.t('settings.shortcuts.workLouderCodex.commands.copyConversationMarkdown.empty'));
       return;
     }
-    await navigator.clipboard.writeText(lines.join('\n').trimEnd());
+    await navigator.clipboard.writeText(sections.reverse().join('\n\n').trimEnd());
     toast.success(host.t('settings.shortcuts.workLouderCodex.commands.copyConversationMarkdown.copied'));
   } catch (error) {
     log.warn('copy conversation markdown failed', error);
@@ -68,31 +59,40 @@ export async function copyCurrentTaskMarkdown(
 
 const MESSAGE_PAGE_LIMIT = 100;
 
-/** Newest-first pages from `listMessagesFor`, walking older with `before`. */
 async function listRecentMessages(
   sessionId: string,
 ): Promise<Awaited<ReturnType<typeof listMessagesFor>>> {
   return listMessagesFor(sessionId, { limit: MESSAGE_PAGE_LIMIT });
 }
 
-async function listAllMessagesNewestFirst(
-  sessionId: string,
-): Promise<Awaited<ReturnType<typeof listMessagesFor>>> {
-  const pages: Awaited<ReturnType<typeof listMessagesFor>> = [];
+async function listMarkdownSectionsNewestFirst(sessionId: string): Promise<string[]> {
+  const sections: string[] = [];
+  const seenCursors = new Set<string>();
   let cursor: { before?: string; beforeTs?: number } = {};
   for (;;) {
     const page = await listMessagesFor(sessionId, { limit: MESSAGE_PAGE_LIMIT, ...cursor });
-    pages.push(...page);
-    if (page.length < MESSAGE_PAGE_LIMIT) break;
+    for (const message of page) {
+      const heading =
+        message.role === 'user' ? 'User' : message.role === 'assistant' ? 'Cindy' : null;
+      if (!heading) continue;
+      const text = sessionMessageDisplayText(message, 'markdown');
+      if (text) sections.push(`## ${heading}\n\n${text}`);
+    }
+    const hasMore =
+      page.length >= MESSAGE_PAGE_LIMIT || page.some((row) => row.agentMeta?.remoteRowsTrimmed === true);
+    if (!hasMore) break;
     const oldest = page[page.length - 1];
-    if (!oldest?.id) break;
+    if (!oldest?.id || seenCursors.has(oldest.id)) {
+      throw new Error('Conversation history cursor did not advance');
+    }
+    seenCursors.add(oldest.id);
     const nextBeforeTs = Date.parse(oldest.createdAt);
     cursor = {
       before: oldest.id,
       ...(Number.isFinite(nextBeforeTs) ? { beforeTs: nextBeforeTs } : {}),
     };
   }
-  return pages;
+  return sections;
 }
 
 function forkErrorMessage(error: unknown, t: (key: string) => string): string {

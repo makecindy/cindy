@@ -67,9 +67,6 @@ export async function runInit(options: InitOptions = {}): Promise<InitResult> {
     created.push(mod.id);
   }
 
-  // Detect orphan modules: .md files on disk whose ID is no longer in discovery.
-  // Common cause: a previously-discovered dir was deleted, or the source-files
-  // heuristic now rejects it (e.g. *-bin packages).
   const orphans: string[] = [];
   if (fs.existsSync(paths.modulesDir)) {
     for (const file of fs.readdirSync(paths.modulesDir).filter((f) => f.endsWith('.md'))) {
@@ -90,7 +87,6 @@ export async function runInit(options: InitOptions = {}): Promise<InitResult> {
   writeManifest(paths.manifestPath, entries);
   const tocResult = writeToc(paths);
 
-  // Console summary.
   console.log(chalk.bold(`project-context init`));
   console.log(`  repo root: ${repoRoot}`);
   console.log(`  discovered modules: ${modules.length}`);
@@ -137,9 +133,6 @@ export async function runInit(options: InitOptions = {}): Promise<InitResult> {
           'Skipping bootstrap; you can fill modules manually or wait for Phase 2.',
       ),
     );
-    // Bootstrap implementation is deferred. The hook is here so that
-    // the CLI accepts the flag without erroring; concerns/ scan + LLM prompting will
-    // land in the next iteration.
   }
 
   return { created, skipped, orphans, pruned, configCreated, bootstrapAttempted };

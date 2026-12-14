@@ -11,8 +11,6 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { applyNewSessionHostModelGroupPush, getNewSessionHostDefaults } from '@/session/newSessionHostDefaultsCache';
 
-// Unit regression: import the same hooks as the page. The remote transport and
-// native permission UI are boundaries; cache/selection/lifecycle code is real.
 vi.mock('@/session/fullAccessConfirmation', () => ({ confirmFullAccessChange: vi.fn(async () => true) }));
 vi.mock('@/debug/mobileDebugLog', () => ({ mobileDebugLog: vi.fn() }));
 function usePageDefaults(bindings: Parameters<typeof useNewSessionHostDefaults>[0] & {
@@ -95,8 +93,6 @@ function mount(deviceId = 'desktop', agentKind: NewSessionAgentKind = 'codex', f
 }
 const defaults = (model: string) => ({ worktreeEnabled: false, model, providerId: 'provider', effort: 'high' });
 
-// A new-task page can be left before optional engines finish. Its successful
-// engine and explicit model choice must already be available on the next visit.
 it.each(['codex', 'pi', 'claude-code'] as const)('settles and caches %s without waiting for unrelated engines', async (agent) => {
   const others = (['codex', 'pi', 'claude-code'] as const).filter((kind) => kind !== agent);
   const first = mount('desktop', agent, undefined, agent, others);
@@ -238,8 +234,6 @@ it('caches a confirmed empty default but retries an unready host without discard
   await act(async () => {});
 });
 
-// PR #6355 Greptile P1：旧号池无模型行时仍须保留目录身份，不能误选同名自定义模型。
-// unit：真实页面 hooks + 列表构建 + 默认选择，覆盖初次默认和恢复已记住的引擎两条入口。
 it.each([null, 'pi'] as const)('旧号池没有模型行时按完整目录跟随 Auto（保存的引擎：%s）', async (storedAgent) => {
   const auto = 'auto/group-1';
   const provider = (id: string, source: ProviderView['source'], modelIds: string[]): ProviderView => ({
@@ -256,12 +250,7 @@ it.each([null, 'pi'] as const)('旧号池没有模型行时按完整目录跟随
   expect(page.state.draft.providerId).toBe('pool-new');
 });
 
-// 依据：手机端与新主机经 maker:get-new-maker-defaults / apply-new-maker-draft-pref 双向同步自定义路由默认，
-// 同时兼容不带 selectedModelGroup 的旧主机（protocol-compatibility.md）。
-// 覆盖缺口：useNewSessionHostDefaults 此前只同步 per-agent 内置模型，不读/写 selectedModelGroup。
-// 最小失败输入（unit）：分别返回带路由、显式 null、旧端缺字段，以及在途读取晚于本页 writeHostModelGroupChoice 返回。
 it('syncs selectedModelGroup from live host reads, preserves old-host undefined, and fences stale reads after writes', async () => {
-  // 1) 新主机返回本机自定义路由 → hostLiveModelGroup 暴露该路由；显式切内置模型附带 modelGroup: null，仅调档不附带。
   const page = mount('route-desktop', 'codex');
   await act(async () => page.read.resolve({
     worktreeEnabled: false,
@@ -286,12 +275,10 @@ it('syncs selectedModelGroup from live host reads, preserves old-host undefined,
   );
   expect(page.state.liveModelGroup).toEqual({ deviceId: 'route-desktop', selection: null, locallyApplied: true });
 
-  // 2) 旧主机不返回 selectedModelGroup（undefined）→ hostLiveModelGroup 保持 null（不误清本地记忆）。
   const legacy = mount('legacy-desktop', 'codex');
   await act(async () => legacy.read.resolve({ worktreeEnabled: false, model: 'gpt-5.4', providerId: 'openai' }));
   expect(legacy.state.liveModelGroup).toBeNull();
 
-  // 3) 读取在途期间用户在手机端选中自定义路由 → 发出独立写穿且迟到的旧 null 读回不得覆盖新选择。
   const racing = mount('racing-desktop', 'codex');
   act(() => racing.state.writeModelGroup('route-custom'));
   expect(racing.bindings.maker.applyNewMakerDraftPref).toHaveBeenLastCalledWith({

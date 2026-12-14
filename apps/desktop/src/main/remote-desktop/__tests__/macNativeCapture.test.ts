@@ -22,7 +22,6 @@ afterEach(() => {
   owners.splice(0).forEach((o) => o.stop());
   children.splice(0).forEach((child) => child.emit('exit', 0, null));
   vi.unstubAllGlobals();
-  // A failed fake-timer case must not leave later cases waiting on frozen time.
   vi.useRealTimers();
 });
 function makeChild() {
@@ -54,9 +53,6 @@ it.each([
   expect(h.spawn.mock.calls[0][1]).toEqual(['1', 'cursor-overlay', ...args]);
 });
 
-// Unit: the local recording mode must preserve frame parsing, cancellation and
-// the private helper boundary. Existing tests only cover eager remote streams.
-// Minimum input: opt-in + one frame, then stop while the second frame is pending.
 it('opts local recording into demand encoding without changing replies or cancellation', async () => {
   const { child, owner } = setup(true);
   const settings = { fps: 30, quality: 'hd', audio: false } as const;
@@ -117,9 +113,6 @@ it('waits out a slow helper start but bounds later frames to the steady-state wa
   expect(h.spawn).toHaveBeenCalledOnce();
 });
 
-// Regression: ending a pending macOS capture must leave the helper alive long
-// enough to stop its asynchronous SCStream. Existing frame/timeout cases only
-// checked kill(), which allowed recording to start after the client disappeared.
 it.each([false, true])(
   'drains capture shutdown before forcing an unresponsive helper (%s)',
   async (unresponsive) => {
@@ -159,7 +152,6 @@ it('captures only the 代输入 window, never the display, and returns to the di
   const { owner } = setup();
   owner.setExcludedWindows([7, 8]);
   owner.setWindow(4242);
-  // The window view exists only as the overlay stream.
   await expect(owner.frame('1', false)).resolves.toBeNull();
   expect(h.spawn).not.toHaveBeenCalled();
   void owner.frame('1', true, { fps: 30, quality: 'auto', audio: false });
@@ -172,12 +164,6 @@ it('captures only the 代输入 window, never the display, and returns to the di
   expect(h.spawn.mock.calls[1][1].at(-1)).toBe('7,8');
 });
 
-// Unit: a still screen used to cost a 1-2 MB JPEG per frame through the helper
-// pipe, main and IPC. The helper now answers {"same":true} for a picture this
-// process already has. Only the caller that keeps its picture may receive
-// "unchanged"; relay viewers and recording still get pixels, and a picture the
-// caller has not drawn (taken by another caller, or a keyframe request) is resent.
-// Minimum input: one full frame, then "same" replies to each kind of caller.
 it('answers unchanged pictures without resending them to the caller that drew them', async () => {
   const { child, owner } = setup(true);
   const settings = { fps: 30, quality: 'auto', audio: false } as const;
@@ -194,7 +180,6 @@ it('answers unchanged pictures without resending them to the caller that drew th
   };
   const reply = async <T>(read: Promise<T>, line: object, chunks = 1) => {
     await vi.waitFor(() => expect(h.spawn).toHaveBeenCalledOnce());
-    // The line may arrive split over several pipe chunks.
     const text = JSON.stringify(line) + '\n';
     const size = Math.ceil(text.length / chunks);
     for (let i = 0; i < text.length; i += size) child.stdout.write(text.slice(i, i + size));
@@ -213,12 +198,10 @@ it('answers unchanged pictures without resending them to the caller that drew th
     unchanged: true,
     cursor: pointer,
   });
-  // After clearing its canvas the caller asks for the picture again.
   await expect(reply(aware(true), { same: true, cursor: null })).resolves.toEqual({
     jpeg: 'anBlZw==',
     cursor: null,
   });
-  // Relay viewers always receive pixels, never the private change share.
   await expect(
     reply(owner.frame('1', true, settings), { same: true, cursor: null }),
   ).resolves.toEqual({
@@ -228,8 +211,6 @@ it('answers unchanged pictures without resending them to the caller that drew th
   await expect(
     reply(owner.frame('1', true, settings), { jpeg: 'bmV3', change: 0.5, cursor: null }),
   ).resolves.toEqual({ jpeg: 'bmV3', cursor: null });
-  // That newer picture never reached the aware caller: it is resent, and the
-  // helper's change share (measured from a picture it did not draw) is dropped.
   await expect(reply(aware(), { same: true, cursor: null })).resolves.toEqual({
     jpeg: 'bmV3',
     cursor: null,
@@ -240,7 +221,6 @@ it('answers unchanged pictures without resending them to the caller that drew th
     change: 0.01,
   });
   expect(h.spawn).toHaveBeenCalledOnce();
-  // A "same" reply before any picture is a broken helper, not a frame.
   owner.stop();
   const fresh = setup(true);
   h.spawn.mockClear().mockReturnValue(fresh.child);
@@ -251,10 +231,6 @@ it('answers unchanged pictures without resending them to the caller that drew th
   expect(fresh.child.stdin.writableEnded).toBe(true);
 });
 
-// Regression: at unlock the helper exited with code 5 (ScreenCaptureKit during
-// the login-state switch) and the next frame pull respawned it at once, failing
-// again. A failed helper now waits a growing pause; an orderly exit does not.
-// Minimum input: exit code 5, then frames inside and after the pause.
 it('pauses restarts after a failed helper and after an unlock request', async () => {
   vi.useFakeTimers();
   const { child, owner } = setup(true);
@@ -267,11 +243,9 @@ it('pauses restarts after a failed helper and after an unlock request', async ()
   await expect(owner.frame('1', true, settings, { unchanged: true })).resolves.toBeNull();
   expect(h.spawn).toHaveBeenCalledOnce();
   await vi.advanceTimersByTimeAsync(250);
-  // Pending reads below end with their helper; only the spawn count matters.
   void owner.frame('1', true, settings).catch(() => {});
   await vi.advanceTimersByTimeAsync(0);
   expect(h.spawn).toHaveBeenCalledTimes(2);
-  // An orderly exit (idle parent) restarts on the next request.
   h.spawn.mock.results[1].value.emit('exit', 0, null);
   const next = makeChild();
   h.spawn.mockReturnValue(next);
@@ -289,4 +263,54 @@ it('pauses restarts after a failed helper and after an unlock request', async ()
   expect(h.spawn).toHaveBeenCalledTimes(4);
   unlocked.stdout.write('{"jpeg":"anBlZw==","cursor":null}\n');
   await expect(resumed).resolves.toEqual({ jpeg: 'anBlZw==', cursor: null });
+});
+
+it('deduplicates excluded window IDs and preserves HD 60fps settings in non-overlay macOS capture', async () => {
+  const { child, owner } = setup(true);
+  const hd60 = { fps: 60, quality: 'hd', audio: false } as const;
+  owner.setExcludedWindows([7, 0, -1, 8, 7, Number.NaN, 0x1_0000_0000]);
+  const preparing = owner.preparePrivacy('1', hd60, false);
+  await vi.waitFor(() => expect(h.spawn).toHaveBeenCalledOnce());
+  expect(h.spawn.mock.calls[0][1]).toEqual([
+    '1',
+    'video-demand',
+    '60',
+    '0.9',
+    '3840',
+    '3000000',
+    '7,8',
+  ]);
+  const largeHdJpeg = 'a'.repeat(500_000);
+  child.stdout.write(JSON.stringify({ jpeg: largeHdJpeg, change: 1, cursor: null }) + '\n');
+  await expect(preparing).resolves.toBeUndefined();
+  expect(owner.privacyReady).toBe(true);
+
+  const keyframe = owner.frame('1', false, hd60, { unchanged: true, keyframe: true });
+  child.stdout.write(JSON.stringify({ same: true }) + '\n');
+  await expect(keyframe).resolves.toEqual({ jpeg: largeHdJpeg, cursor: null });
+
+  const unchanged = owner.frame('1', false, hd60, { unchanged: true, keyframe: false });
+  child.stdout.write(JSON.stringify({ same: true }) + '\n');
+  await expect(unchanged).resolves.toEqual({ unchanged: true, cursor: null });
+
+  const relayFrame = owner.frame('1', false, hd60);
+  child.stdout.write(JSON.stringify({ same: true }) + '\n');
+  await expect(relayFrame).resolves.toBe(largeHdJpeg);
+  expect(h.spawn).toHaveBeenCalledOnce();
+
+  const saver30Child = makeChild();
+  h.spawn.mockReturnValue(saver30Child);
+  const switched = owner.frame('1', false, { fps: 30, quality: 'saver', audio: false });
+  await vi.waitFor(() => expect(h.spawn).toHaveBeenCalledTimes(2));
+  expect(h.spawn.mock.calls[1][1]).toEqual([
+    '1',
+    'video-demand',
+    '30',
+    '0.65',
+    '0',
+    '1000000',
+    '7,8',
+  ]);
+  saver30Child.stdout.write(JSON.stringify({ jpeg: 'anBlZw==', change: 1, cursor: null }) + '\n');
+  await expect(switched).resolves.toBe('anBlZw==');
 });

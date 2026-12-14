@@ -9,5 +9,4 @@ interface CindyHtmlPreviewModule {
   addListener(event: 'resourceRequest' | 'resourceClosed', listener: (event: { token: string; id: string; path?: string }) => void): { remove(): void };
   stop(token: string): Promise<void>;
 }
-// An older installed binary can still open source view without crashing at import.
 export default requireOptionalNativeModule<CindyHtmlPreviewModule>('CindyHtmlPreview');

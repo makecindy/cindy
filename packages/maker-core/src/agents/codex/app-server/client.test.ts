@@ -113,8 +113,6 @@ describe('detectAuthInvalidationReason', () => {
   });
 
   it('maps structured cloudConfigBundle auth errors from config load failures', () => {
-    // codex-rs app-server config_errors.rs: thread/resume 等在配置加载阶段撞
-    // 鉴权失败时返回 -32600 + reason=cloudConfigBundle (detail 带 refresh 失败句)。
     expect(
       detectAuthInvalidationReason({
         code: -32600,
@@ -164,14 +162,12 @@ describe('detectAuthInvalidationReason', () => {
   });
 
   it('rejects config-load errors and bare refresh sentences that lack the paired signal', () => {
-    // 非鉴权的配置加载失败: 不能清凭证。
     expect(
       detectAuthInvalidationReason({
         code: -32600,
         message: 'failed to load configuration: invalid TOML in config.toml',
       }),
     ).toBeNull();
-    // 孤立句子没有 config-load 包装也没有结构化 provenance: 保持窄门。
     expect(
       detectAuthInvalidationReason({
         code: -32000,
@@ -230,7 +226,7 @@ describe('AppServerClient incoming envelopes', () => {
     client.start();
     try {
       const response = client.request('model/list');
-      void response.catch(() => {}); // Keep cleanup safe if an earlier assertion fails.
+      void response.catch(() => {});
       const request = JSON.parse(transport.lines[0]!);
       for (const line of ['42', 'null', 'true', '"private banner"', '[]', '[{"id":1,"result":{}}]']) {
         expect(() => transport.emitLine(line)).not.toThrow();
@@ -248,10 +244,6 @@ describe('AppServerClient incoming envelopes', () => {
   });
 });
 
-// Log redaction: the timing trace line carries thread and response ids. It exists only for
-// the speed display and must never reach Cindy's logs, while other stderr stays logged as
-// before. Unit tier through the client's stderr entry point. The plain fixture alone
-// missed LOG_FORMAT=json (no speed sample) and target-only malformed traces (leaked ids).
 describe('AppServerClient response timing', () => {
   it('hands the timing line to the speed and keeps it out of the log', () => {
     const transport = new FakeTransport();
@@ -279,7 +271,6 @@ describe('AppServerClient response timing', () => {
     });
     const validFields = { message: 'responses websocket timing', thread_id: 't', turn_id: 'u', warmup: false, payload };
     transport.emitStderr(jsonTiming(validFields));
-    // Unreadable timing lines are dropped too: they carry the same ids.
     transport.emitStderr('TRACE codex_api::responses_websocket_timing: responses websocket timing thread_id="t" payload="{"');
     transport.emitStderr('TRACE request{thread_id="outer"}: codex_api::responses_websocket_timing: thread_id="t" payload="{"');
     transport.emitStderr(jsonTiming({ ...validFields, turn_id: undefined }));
@@ -463,8 +454,6 @@ describe('AppServerClient close completion', () => {
 });
 
 describe('AppServerClient request timeout', () => {
-  // PR #9916: a renderer deadline cannot release a native request. Drive the
-  // quota reader through the real client with a transport that never replies.
   it.each([false, true])('settles stalled quota RPCs and permits a fresh read (renewed=%s)', async renewed => {
     vi.useFakeTimers();
     const transport = new FakeTransport();
@@ -488,7 +477,6 @@ describe('AppServerClient request timeout', () => {
       await vi.advanceTimersByTimeAsync(15_000);
       expect(outcome).toBeInstanceOf(Error);
       expect((outcome as Error).message).toContain('timed out');
-      // A late old reply cannot fulfill the next caller's request.
       const retry = readAccountRateLimitsWithRefresh((method, params, options) => client.request(method, params, options));
       const fresh = JSON.parse(transport.lines.at(-1)!);
       transport.emitLine({ id: stalled.id, result: { rateLimits: { planType: 'old' } } });
@@ -573,7 +561,6 @@ describe('AppServerClient request timeout', () => {
         const rejection = expect(request).rejects.toThrow(
           'codex app-server thread/start timed out after 100ms (execution environment answered 3/4 requests)',
         );
-        // 往来持续到 70ms 后停止：50ms 时顺延，最后一次往来后 30ms(100ms)结束。
         for (let elapsed = 0; elapsed < 70; elapsed += 10) {
           lastProgressAt = Date.now() + 10;
           await vi.advanceTimersByTimeAsync(10);
@@ -645,7 +632,6 @@ describe('AppServerClient server requests', () => {
 
 describe('AppServerClient oversized lines', () => {
   const LIMIT = 256;
-  // 大字段要比信封读取窗口 (行首 / 行尾各 4 KiB) 更长, 才是真实超限行的形态。
   const bulk = 'x'.repeat(8 * 1024);
 
   function setup(onOversizedNotification?: (notification: OversizedNotification) => boolean) {
@@ -744,7 +730,6 @@ describe('AppServerClient oversized lines', () => {
         item: {
           type: 'fileChange',
           id: 'patch-1',
-          // 大字段之后、item 内部的同名字段不能被当成路由。
           changes: [{ path: 'data.json', diff: bulk, meta: { kind: 'add', threadId: 'nested-thread' } }],
           status: 'completed',
         },
@@ -771,7 +756,6 @@ describe('AppServerClient oversized lines', () => {
     client.onNotification('item/completed', vi.fn());
     client.start();
 
-    // params 后面还有顶层成员: 行尾的层级对不上, 宁可读不到也不猜。
     transport.emitLine({
       method: 'item/completed',
       params: { item: { type: 'fileChange', content: bulk }, threadId: 'thread-1', turnId: 'turn-1' },
@@ -790,7 +774,6 @@ describe('AppServerClient oversized lines', () => {
     client.onNotification('turn/completed', vi.fn());
     client.start();
 
-    // 与 Codex 0.159.2 的 Turn 字段顺序一致: id, items, itemsView, status, error, ...
     const line = JSON.stringify({
       method: 'turn/completed',
       params: {
@@ -841,9 +824,6 @@ describe('AppServerClient oversized lines', () => {
   });
 });
 
-// 测试价值：依据 Codex stderr 告警噪音审计（核实 orphan output 与 rmcp close 哪些是真错误）；此前 classifyStderrLine
-// 按 warn/error 关键字一刀切提升，导致 normalize 清理孤立输出与 MCP 会话收尾竞态刷满 WARN/ERROR；失效后果是正常会话噪音掩盖真实 MCP 故障、
-// 或反过来把握手/流异常吞进 debug；生产入口 classifyStderrLine / AppServerClient stderr 处理；最小失败输入为两类真实 Rust 日志行；tier: unit。
 describe('AppServerClient stderr classification', () => {
   it.each([
     '2026-11-25T02:00:00Z  WARN codex_core::context_manager::normalize: Orphan function call output for call id: call_abc123',
@@ -921,8 +901,6 @@ describe('AppServerClient stderr classification', () => {
     expect(spyLogger.error).toHaveBeenCalledTimes(1);
   });
 
-  // Regression 0855fd85f71882a9, unit through the stderr subscription. Text-only
-  // coverage missed the observed JSON DELETE 404 and errors carried outside message.
   it('filters only confirmed cleanup noise in both tracing formats', async () => {
     const transport = new FakeTransport();
     const debug = vi.fn();
@@ -962,5 +940,111 @@ describe('AppServerClient stderr classification', () => {
     expect.soft(stderrLines(debug)).toEqual([delete404, textDelete404, orphan, expectedClose, textClose]);
     expect.soft(stderrLines(warn)).toEqual([activeClose]);
     expect(stderrLines(error)).toEqual([tool404, joinError, textJoinError, ioError, deleteForbidden, mismatchedStatus, unknownClose]);
+  });
+
+  it('classifies HTTP 410 delete-session responses as debug while keeping 502/500/401 and non-delete 410 loud', () => {
+    const stream = 'rmcp::transport::streamable_http_client';
+    const json = (target: string, message: string, reason: object = {}, level = 'ERROR') =>
+      JSON.stringify({ level, fields: { message, ...reason }, target });
+
+    const benign410Lines = [
+      `ERROR ${stream}: fail to delete session: unexpected server response: DELETE returned HTTP 410 session_id="11111111-2222-3333-4444-555555555555"`,
+      `WARN ${stream}: fail to delete session: HTTP 410 Gone`,
+      `ERROR ${stream}: fail to delete session: HTTP 410: Session retired session_id="fixture"`,
+      json(stream, 'fail to delete session: unexpected server response: DELETE returned HTTP 410', { session_id: 'fixture' }),
+      json(stream, 'fail to delete session', { error: 'DELETE returned HTTP 410 Gone' }),
+    ];
+    for (const line of benign410Lines) {
+      expect(classifyStderrLine(line, { closing: false }), line).toBe('debug');
+      expect(classifyStderrLine(line, { closing: true }), line).toBe('debug');
+    }
+
+    const loudCases: ReadonlyArray<readonly [string, 'warn' | 'error']> = [
+      [`ERROR ${stream}: fail to delete session: unexpected server response: DELETE returned HTTP 502 session_id="11111111-2222-3333-4444-555555555555"`, 'error'],
+      [`WARN ${stream}: fail to delete session: HTTP 502 Bad Gateway`, 'warn'],
+      [`WARN ${stream}: fail to delete session: HTTP 500 Internal Server Error`, 'warn'],
+      [`WARN ${stream}: fail to delete session: HTTP 401 Unauthorized`, 'warn'],
+      [`ERROR ${stream}: tools/call failed: HTTP 410 Gone`, 'error'],
+      ['ERROR codex_rmcp_client: fail to delete session: HTTP 410 Gone', 'error'],
+      [json(stream, 'fail to delete session: HTTP 410', { error: 'DELETE returned HTTP 502' }), 'error'],
+      [`ERROR ${stream}: fail to delete session: HTTP 4100`, 'error'],
+      [`ERROR ${stream}: fail to delete session: HTTP 410 unexpected payload`, 'error'],
+    ];
+    for (const [line, expected] of loudCases) {
+      expect(classifyStderrLine(line, { closing: false }), line).toBe(expected);
+      expect(classifyStderrLine(line, { closing: true }), line).toBe(expected);
+    }
+  });
+
+  it('downgrades codex_core::util orphan tool output errors across text, span, and json formats while keeping missing outputs and attached errors loud', () => {
+    const utilTarget = 'codex_core::util';
+    const json = (target: string, message: string, fields: Record<string, unknown> = {}, level = 'ERROR') =>
+      JSON.stringify({ level, fields: { message, ...fields }, target });
+
+    const benignOrphanLines = [
+      `2026-12-13T12:34:56.789Z ERROR ${utilTarget}: Orphan function call output for call id: call_fn_1`,
+      `2026-12-13T12:34:56.789Z ERROR ${utilTarget}: Orphan custom tool call output for call id: call_custom_1`,
+      `2026-12-13T12:34:56.789Z ERROR ${utilTarget}: Orphan tool search output for call id: call_search_1`,
+      `2026-12-13T12:34:56.789Z ERROR session_loop{thread_id="thr_1"}:normalize: ${utilTarget}: Orphan custom tool call output for call id: call_span_1`,
+      `2026-12-13T12:34:56.789Z  WARN session_loop{thread_id="thr_1"}: codex_core::context_manager::normalize: Orphan function call output for call id: call_span_2`,
+      json(utilTarget, 'Orphan function call output for call id: call_json_fn'),
+      json(utilTarget, 'Orphan custom tool call output for call id: call_json_custom'),
+      json(utilTarget, 'Orphan tool search output for call id: call_json_search'),
+      JSON.stringify({
+        timestamp: '2026-12-13T12:34:56.789Z',
+        level: 'ERROR',
+        target: utilTarget,
+        fields: { message: 'Orphan custom tool call output for call id: call_json_span' },
+        span: { name: 'session_loop', thread_id: 'thr_1' },
+      }),
+    ];
+    for (const line of benignOrphanLines) {
+      expect(classifyStderrLine(line, { closing: false }), line).toBe('debug');
+      expect(classifyStderrLine(line, { closing: true }), line).toBe('debug');
+    }
+
+    const loudErrorLines = [
+      `ERROR ${utilTarget}: Custom tool call output is missing for call id: call_1`,
+      `ERROR ${utilTarget}: Function call output is missing for call id: call_2`,
+      `ERROR ${utilTarget}: Local shell call output is missing for call id: call_shell_1`,
+      `ERROR ${utilTarget}: Tool search output is missing for call id: call_search_missing`,
+      `ERROR ${utilTarget}: Orphan custom tool call output for call id: call_3 e="boom"`,
+      `ERROR ${utilTarget}: Orphan custom tool call output for call id: call_3 error="boom"`,
+      `ERROR ${utilTarget}: Orphan custom tool call output for call id: call_3 thread_id="t" unexpected trailing failure`,
+      json(utilTarget, 'Orphan custom tool call output for call id: call_3', { e: 'boom' }),
+      json(utilTarget, 'Orphan custom tool call output for call id: call_3', { error: 'boom' }),
+      json(utilTarget, 'Orphan custom tool call output for call id: call_3', { cause: 'unexpected' }),
+      'ERROR Orphan custom tool call output for call id: call_4',
+      `ERROR ${utilTarget}: Orphan custom tool call output for call id: call_5 unexpected trailing failure`,
+      'ERROR codex_core::session: Orphan custom tool call output for call id: call_6',
+      json(utilTarget, 'Custom tool call output is missing for call id: call_7'),
+    ];
+    for (const line of loudErrorLines) {
+      expect(classifyStderrLine(line, { closing: false }), line).toBe('error');
+      expect(classifyStderrLine(line, { closing: true }), line).toBe('error');
+    }
+
+    const transport = new FakeTransport();
+    const debug = vi.fn();
+    const warn = vi.fn();
+    const error = vi.fn();
+    const recording = { ...logger, debug, warn, error, child: () => recording };
+    const client = new AppServerClient({ createTransport: () => transport, logger: recording });
+    client.start();
+
+    const benignViaClient = `2026-12-13T12:34:56.789Z ERROR ${utilTarget}: Orphan custom tool call output for call id: call_e2e_1`;
+    const benignJsonViaClient = json(utilTarget, 'Orphan tool search output for call id: call_e2e_2');
+    const missingViaClient = `2026-12-13T12:34:56.789Z ERROR ${utilTarget}: Custom tool call output is missing for call id: call_e2e_3`;
+    const attachedErrViaClient = json(utilTarget, 'Orphan custom tool call output for call id: call_e2e_4', { e: 'boom' });
+
+    for (const line of [benignViaClient, benignJsonViaClient, missingViaClient, attachedErrViaClient]) {
+      transport.emitStderr(line);
+    }
+
+    const stderrLines = (log: typeof debug) =>
+      log.mock.calls.filter(([message]) => message === 'stderr').map(([, data]) => data.line);
+    expect(stderrLines(debug)).toEqual([benignViaClient, benignJsonViaClient]);
+    expect(stderrLines(warn)).toEqual([]);
+    expect(stderrLines(error)).toEqual([missingViaClient, attachedErrViaClient]);
   });
 });

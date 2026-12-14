@@ -1,11 +1,6 @@
 import { DeviceLinkError, type InvokeResultPayload } from '@cindy/device-link';
 import { SUBSCRIPTION_ACCOUNTS_CHANNEL } from '../../shared/subscriptionAccounts.js';
 
-/**
- * `get_subscription_usage`（Agent 工具、插件与自动化脚本共用）的本机 / 跨电脑分发器。
- * 跨电脑复用既有白名单通道 `maker:subscription-accounts` 的只读 `action: 'usage'`，
- * 由目标电脑直接生成已脱敏的白名单投影（不含邮箱、目录、账号指纹与凭证）。
- */
 export interface SubscriptionUsageRemotePorts {
   local(providerId?: string): Promise<Record<string, unknown>>;
   remote?(

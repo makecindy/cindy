@@ -223,8 +223,6 @@ describe('prompt prediction completion revision guard', () => {
     },
   );
 
-  // 插件引擎任务(docs/plans/acp-plugin-bridge.md；2026-11-25 用户要求与内置引擎一样有推荐)：推荐与标题一样只走
-  // 辅助模型链，按 'acp' 请求；请求的引擎与任务行不一致(例如任务刚换了引擎)时仍不派发。
   it('插件引擎任务按 acp 请求时经辅助模型推荐，引擎不一致时不派发', async () => {
     h.rows = [{ ...VALID_ROW, agentKind: 'acp', providerId: 'acp-plugin:dsh-acp:dsh' }];
     await expect(predict('acp')).resolves.toBe('继续补测试');

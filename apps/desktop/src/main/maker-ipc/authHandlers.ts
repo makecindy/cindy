@@ -1,10 +1,3 @@
-/**
- * maker:auth:* IPC 的纯 handler body。
- *
- * Electron adapter 只负责注入 registry 和 broadcast，这里维护参数校验、Maker 调用和
- * push payload 归一化。
- */
-
 import type { AgentKind, AgentLoginMode, AuthState, Maker } from '@cindy/maker-core';
 
 import { optionalEnum, requireEnum, requireObject, throwIpcError } from '../utils/ipcValidate.js';
@@ -16,10 +9,8 @@ import type { IpcHandlerRegistry } from './ipcHandlerRegistry.js';
 
 const log = createLogger('maker-ipc:authHandlers');
 
-/** main → renderer 的 push 广播能力。 */
 export type MakerIpcBroadcast = (channel: string, payload: unknown) => void;
 
-/** IPC 允许的 agent 种类；运行时枚举校验不能靠 TypeScript 强转替代。 */
 const AGENT_KINDS = ['claude-code', 'codex', 'pi'] as const satisfies readonly AgentKind[];
 const AGENT_LOGIN_MODES = ['browser', 'device-code', 'local'] as const satisfies readonly AgentLoginMode[];
 const MAX_LOGIN_PROGRESS_CHARS = 16_384;
@@ -58,7 +49,6 @@ type ActiveLoginOperation = {
   hasUnmanagedOwner: boolean;
   latestDeviceCodeProgress?: CodexDeviceCodeProgressPayload;
   cancellation?: Promise<void>;
-  /** Cloud settings page: the device code is shown on the controlling computer. */
   presentDeviceCode?: (payload: CodexDeviceCodeProgressPayload) => void;
 };
 
@@ -68,15 +58,10 @@ type LoginOwner = {
   operation: ActiveLoginOperation;
 };
 
-/** Codex CLI 输出带 ANSI 色码；Renderer 只应收到可展示的纯文本。 */
 function stripAnsi(value: string): string {
   return value.replace(ANSI_SEQUENCE, '');
 }
 
-/**
- * CLI 会把 URL 嵌在自然语言里，句末标点不属于验证地址。成对括号仍可能是 URL
- * 路径的一部分，只移除没有对应左括号的尾部闭合符。
- */
 function trimTrailingUrlPunctuation(value: string): string {
   let candidate = value.replace(/[.,;:!?]+$/g, '');
   const pairs = [
@@ -98,10 +83,6 @@ function trimTrailingUrlPunctuation(value: string): string {
   return candidate;
 }
 
-/**
- * 从 `codex login --device-auth` 的渐进输出提取验证页与一次性代码。
- * 输入可以是不完整的多 chunk 累积文本；两项没齐时返回 null。
- */
 export function parseCodexDeviceCodeProgress(text: string): CodexDeviceCodeProgress | null {
   const clean = stripAnsi(text);
   const codeMatch = clean.match(/\b[A-Z0-9]{4,8}(?:-[A-Z0-9]{4,8})+\b/);
@@ -113,7 +94,6 @@ export function parseCodexDeviceCodeProgress(text: string): CodexDeviceCodeProgr
         return { verificationUrl: url.toString(), userCode: codeMatch[0] };
       }
     } catch {
-      // CLI prose may trail punctuation after a URL; keep scanning later candidates.
     }
   }
   return null;
@@ -123,14 +103,7 @@ export function registerMakerAuthHandlers(
   registry: IpcHandlerRegistry,
   maker: Maker,
   broadcast: MakerIpcBroadcast,
-  /** 网关 API key 读取器(host 注入,同 renderer useApiKey 那把 key;handler 只暴露 presence)。 */
   readApiKey: () => string | null,
-  /**
-   * Codex(OpenAI)账号成功登录/登出后的额外回调(可选,可 async)；参数是边界后的登录态。
-   * 生产注入收口(见 auth.ts):live `model/list` 已应用时保留该快照；否则重读
-   * models_cache(缺失即清空旧账号清单)。handler 在 AUTH_STATE_CHANGED 广播**之前**
-   * await 它 —— renderer 收到广播后 refetch 的必须已是最新目录。
-   */
   onCodexAuthChange?: (
     authenticated: boolean,
     liveModelsApplied: boolean,
@@ -143,9 +116,6 @@ export function registerMakerAuthHandlers(
   const loginCancellationGeneration = new Map<AgentKind, number>();
   const logoutFinalizations = new Map<AgentKind, Promise<void>>();
   const activeLoginOperations = new Map<AgentKind, ActiveLoginOperation>();
-  // 一个 Maker/adapter 服务所有 BrowserWindow。owner token 同时绑定 operation 与
-  // webContents：旧组件的迟到 cleanup 不能误删同窗口的新登录，窗口被直接销毁时 main
-  // 也能回收它名下所有 token。
   const loginOwners = new Map<string, LoginOwner>();
   const senderOwners = new Map<
     RendererSender,
@@ -177,8 +147,6 @@ export function registerMakerAuthHandlers(
       const observed = logoutFinalizations.get(kind);
       if (!observed) return;
       await observed.catch(() => undefined);
-      // A later logout may replace the entry while this login is waiting. Only proceed
-      // after the most recently observed finalization has itself settled.
       if (logoutFinalizations.get(kind) === observed) return;
     }
   };
@@ -217,8 +185,6 @@ export function registerMakerAuthHandlers(
     sender: RendererSender | null,
     ownerId: string | undefined,
   ): void => {
-    // 老版本 renderer / tunnel 不会提供 owner token；它们仍可登录，但不能被某个新版
-    // renderer 的组件 cleanup 当作“无人持有”而取消。
     if (!ownerId) {
       operation.hasUnmanagedOwner = true;
       return;
@@ -256,17 +222,12 @@ export function registerMakerAuthHandlers(
     mode: AgentLoginMode,
     operation: ActiveLoginOperation,
   ): Promise<AuthState> => {
-    // 先登记请求再等待注销收尾，使等待期间到达的 Cancel 也能作废这次登录。
-    // 此 generation 与 auth mutation 分离，避免排队登录反过来提前作废正在收尾的 logout。
     const loginGeneration = beginLoginRequest(kind);
     const cancellationGeneration = currentLoginCancellation(kind);
     const invalidatedState = (): AuthState =>
       currentLoginCancellation(kind) !== cancellationGeneration
         ? cancelledAuthState()
         : supersededAuthState();
-    // Adapter 会把注销期间到达的登录排在 CLI logout 后面；这里还必须等主进程完成
-    // credential bridge / model snapshot 的注销收尾，再建立新的 mutation generation。
-    // 否则新登录会提前作废旧 generation，导致注销回调被跳过。
     await waitForLatestLogoutFinalization(kind);
     if (!isLoginRequestCurrent(kind, loginGeneration)) return invalidatedState();
     const generation = beginMutation(kind);
@@ -285,8 +246,6 @@ export function registerMakerAuthHandlers(
         progressText[stream] = (progressText[stream] + progressDetail(msg)).slice(
           -MAX_LOGIN_PROGRESS_CHARS,
         );
-        // stdout / stderr 是互相独立的字节流，只在两条流之间加分隔；同一流的
-        // data chunk 必须原样拼接，chunk 边界可能恰好落在 URL 或设备码中间。
         const deviceCode = parseCodexDeviceCodeProgress(
           [progressText.stdout, progressText.stderr, progressText.other].join('\n'),
         );
@@ -305,9 +264,6 @@ export function registerMakerAuthHandlers(
         broadcast(MAKER_PUSH.AUTH_LOGIN_PROGRESS, payload);
       },
     });
-    // Adapter 已返回 OAuth 成功后，pending login 会被清掉；若 Cancel 落在后续模型刷新/
-    // bridge 收口阶段，只有 handler 能再建立 durable disconnect。Adapter 自己返回
-    // login_cancelled 的路径已在 finalize 内完成必要清理，不能重复 logout。
     operation.requiresDurableDisconnect = result.authenticated && result.authSource === 'oauth';
     if (!isCurrent()) return invalidatedState();
     if (kind === 'codex' && result.authenticated && result.authSource === 'oauth') {
@@ -317,9 +273,6 @@ export function registerMakerAuthHandlers(
           credentialMode: 'oauth-bearer',
         });
       } catch (e) {
-        // 登录本身已成功；实时模型发现失败时由 host 回退磁盘快照，不能把登录判失败。
-        // 但记异常原因(原先静默吞掉,首登无模型时无从诊断是 app-server 起不来还是
-        // model/list RPC 出错)——走统一 logger(规则 12),不影响登录结果。
         log.warn(
           `codex live model refresh threw during login: ${e instanceof Error ? e.message : String(e)}`,
         );
@@ -343,9 +296,6 @@ export function registerMakerAuthHandlers(
 
     operation.acceptingOwners = false;
     const cancellation = (async (): Promise<void> => {
-      // Cancel is an auth mutation too: invalidate handler-level refresh/finalization work even
-      // when the CLI process has already exited and the adapter is reconciling credentials. The
-      // separate login request generation also covers a request still queued behind logout.
       beginLoginCancellation(kind);
       const loginGeneration = beginLoginRequest(kind);
       const generation = beginMutation(kind);
@@ -353,20 +303,13 @@ export function registerMakerAuthHandlers(
         isLoginRequestCurrent(kind, loginGeneration) && isMutationCurrent(kind, generation);
       maker.cancelAgentLogin(kind);
 
-      // 等被取消 handler 完全退出（含 adapter finalize / model refresh checkpoint），再建立
-      // 唯一的取消收口边界。否则旧 handler 可能在这次清理之后迟到写回缓存或成功广播。
       await operation.settled;
       if (!isCurrent()) return;
       if (kind === 'codex') {
         if (operation.requiresDurableDisconnect) {
           try {
-            // Cancel 可能落在 adapter 已返回成功、handler 正刷新模型的窗口；此时 adapter 的
-            // cancelLogin 已无 pending process，必须显式走 durable logout 才不会留下新 token。
             await maker.logoutAgent(kind);
           } catch (err) {
-            // 登录调用已经因 generation 作废并向其调用方返回 cancelled；durable logout
-            // 若失败，不能让其它观察窗口继续相信“已断开”。重读 Maker 权威状态并广播，
-            // renderer 的显式 cancel 路径也会重读一次，以覆盖广播丢失/订阅尚未就绪。
             try {
               const authoritative = await maker.getAgentAuthState(kind);
               if (isCurrent()) {
@@ -427,8 +370,6 @@ export function registerMakerAuthHandlers(
     return maker.getAgentAuthState(requireAgentKind(agentKind));
   });
 
-  // presence-only:只回「有没有配 key」,绝不回密钥本体。device-link 控制端(手机 / 远程桌面)
-  // 用它决定折扣版(codex/)行是否置灰 —— key 与请求都在被控端,这里才是判定真相。
   registry.handle(MAKER_INVOKE.API_KEY_PRESENT, async (): Promise<{ present: boolean }> => {
     return { present: !!readApiKey() };
   });
@@ -438,8 +379,6 @@ export function registerMakerAuthHandlers(
     async (event, agentKind: unknown, rawOptions?: unknown): Promise<AuthState> => {
       const kind = requireAgentKind(agentKind);
       const { mode, ownerId } = requireLoginOptions(kind, rawOptions);
-      // A cloud settings page can only complete a device-code login; a browser would open
-      // on the cloud desktop instead of the controlling computer.
       const management = cloudManagementExecution();
       if (management && (kind !== 'codex' || mode !== 'device-code'))
         throwIpcError('INVALID_PARAMS', 'cloud login uses the codex device code');
@@ -447,16 +386,12 @@ export function registerMakerAuthHandlers(
       const current = activeLoginOperations.get(kind);
       if (!management && current?.acceptingOwners && !current.settledFlag && current.mode === mode) {
         registerLoginOwner(kind, current, sender, ownerId);
-        // Device URL/code may have been emitted before this BrowserWindow joined the shared
-        // operation. Re-broadcast the retained payload so the late caller can render and finish it.
         if (current.latestDeviceCodeProgress) {
           broadcast(MAKER_PUSH.AUTH_LOGIN_PROGRESS, current.latestDeviceCodeProgress);
         }
         return current.promise;
       }
 
-      // 不同模式交给 adapter 串行切换，但 main 层必须建立新的 operation 边界；旧调用方
-      // 会按 generation 得到 superseded/cancelled，新调用方不会复用旧模式结果。
       let settleOperation!: () => void;
       const activeOperation: ActiveLoginOperation = {
         mode,
@@ -527,11 +462,8 @@ export function registerMakerAuthHandlers(
       return;
     }
 
-    // 显式“取消”保持既有语义：用户要求终止当前全局 CLI 登录。
     clearOwnersForKind(kind);
     const activeOperation = activeLoginOperations.get(kind);
-    // 无在途登录的迟到 Cancel 是彻底的 no-op：既不能翻转已认证状态，也不能推进
-    // generation 后误作废正在收尾的 logout。
     if (!activeOperation) return;
     await cancelLoginOperation(kind, activeOperation);
   });
@@ -574,7 +506,6 @@ export function registerMakerAuthHandlers(
   });
 }
 
-/** 被更新的 auth mutation 作废时，旧 IPC 调用方不得再把过期成功结果写回 UI。 */
 function supersededAuthState(): AuthState {
   return { authenticated: false, errorReason: 'auth_mutation_superseded' };
 }
@@ -660,7 +591,6 @@ function toLoginProgressPayload(
   msg: string,
   mode: AgentLoginMode,
 ): Record<string, unknown> {
-  // Codex CLI 会把 OAuth URL 打到 stdout/stderr，两路都归一成 login-pending。
   if (msg.startsWith('stdout:')) {
     return { agentKind, phase: 'login-pending', mode, detail: progressDetail(msg).trim() };
   }

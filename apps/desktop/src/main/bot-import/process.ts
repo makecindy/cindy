@@ -3,7 +3,6 @@ import { isIP } from 'node:net';
 import { killProcessTree } from '../scheduler-host/proc-util.js';
 import { CompanionImportError } from './types.js';
 
-/** Inherit OS execution basics only; proxy/auth/runtime injection must be explicitly selected. */
 export function importedProcessEnvironment(selected: NodeJS.ProcessEnv = {}, host: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): Record<string, string> {
   const basics = new Set(['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'TMPDIR', 'TMP', 'TEMP', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TZ',
     'SYSTEMROOT', 'SYSTEMDRIVE', 'WINDIR', 'COMSPEC', 'PATHEXT', 'PROGRAMDATA', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'HOMEDRIVE', 'HOMEPATH']);
@@ -14,7 +13,6 @@ export function importedProcessEnvironment(selected: NodeJS.ProcessEnv = {}, hos
   return env;
 }
 
-/** Imported commands get a private subprocess environment; the host environment is never mutated. */
 export function runImportedProcess(input: {
   command: string; args: string[]; cwd: string; env: NodeJS.ProcessEnv; timeoutMs: number;
   input?: string; noOutputTimeoutMs?: number; maxOutputBytes?: number;
@@ -59,16 +57,14 @@ export function runImportedProcess(input: {
       else if (bytes < limit) chunks.push(chunk.subarray(0, limit - bytes));
       bytes += chunk.length;
     });
-    // stderr can contain request headers, tokens and source URLs. Never send it to logs or models.
     child.stderr!.on('data', activity);
-    child.stdin?.on('error', () => { /* Early command exit may close stdin before consuming input. */ });
+    child.stdin?.on('error', () => { });
     child.stdin?.end(input.input);
     child.once('error', () => { failure = 'AUTOMATION_COMMAND_FAILED'; finish(null); });
     child.once('close', finish);
   });
 }
 
-/** Recognisable ordinary settings keep their meaning; arbitrary keys remain private. */
 export function isPublicImportSetting(name: string, value: string): boolean {
   if (/(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|AUTH|CREDENTIAL|COOKIE)/i.test(name)) return false;
   return (/(?:^|_)(?:ENABLED|DISABLED|COUNT|RETRIES|RETRY|LIMIT|TIMEOUT|INTERVAL|SIZE|TEMPERATURE|TOP_P|HEADLESS|UNBUFFERED)(?:_|$)|^(?:MAX_|MIN_|PYTHONUNBUFFERED$)/i.test(name)
@@ -92,7 +88,6 @@ export function environmentRedactions(env: Record<string, string>): Record<strin
   return Object.fromEntries(Object.entries(env).filter(([name, value]) => !isPublicImportSetting(name, value) && value.length > 0));
 }
 
-/** Compile once per projection/traversal; keep credential state local to its caller. */
 export function createEnvironmentRedactor(env: Record<string, string>, onMatch?: (value: string) => void): (text: string) => string {
   const { values, matcher } = environmentMatcher(env);
   if (!matcher) return text => text;
@@ -100,9 +95,6 @@ export function createEnvironmentRedactor(env: Record<string, string>, onMatch?:
 }
 
 function environmentMatcher(env: Record<string, string>) {
-  // Unknown variable names remain private. Short values match whole tokens so
-  // "us" cannot corrupt "status"; exact short credentials are still masked.
-  // Match in one pass so replacements cannot redact each other.
   const values = new Map(Object.entries(environmentRedactions(env)).map(([name, value]) => [value, `[${name}]`]));
   if (!values.size) return { values, matcher: undefined };
   const pattern = [...values.keys()].sort((a, b) => b.length - a.length)
@@ -114,8 +106,6 @@ function environmentMatcher(env: Record<string, string>) {
   return { values, matcher };
 }
 
-/** Same matcher as whole-file projection, with lookbehind and enough lookahead
- * for a credential split across chunks. Never re-scan replacement labels. */
 export function createStreamingEnvironmentRedactor(env: Record<string, string>, onMatch?: (value: string) => void) {
   const { values, matcher } = environmentMatcher(env);
   const overlap = [...values.keys()].reduce((max, value) => Math.max(max, value.length + 2), 2);
@@ -143,7 +133,6 @@ export function redactEnvironmentValues(text: string, env: Record<string, string
   return createEnvironmentRedactor(env, onMatch)(text);
 }
 
-/** Redact untrusted keys and string values without corrupting JSON numbers or booleans. */
 export function redactEnvironmentData<T>(value: T, env: Record<string, string>): T {
   const redact = createEnvironmentRedactor(env);
   const visit = (child: unknown): unknown => {

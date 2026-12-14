@@ -65,8 +65,6 @@ it('hides single-mode and duplicate-geometry outputs and refuses invalid or stal
   expect(h.run.mock.calls.every(([args]) => args[0] === '--current')).toBe(true);
 });
 
-// Review P1: Electron bounds are divided by scaleFactor, RandR reports pixels.
-// A 3840x2160 output at 200% must still be found and switched.
 it('matches a scaled output through its X11 pixel bounds next to another monitor', async () => {
   const h = setup();
   const scaled = (current: string) => `HDMI-1 connected 1920x1080+0+0 (0x40) normal
@@ -86,7 +84,6 @@ DP-2 connected primary ${current === 'native' ? '3840x2160' : '2560x1440'}+1920+
     .mockResolvedValueOnce(scaled('native'))
     .mockResolvedValueOnce('')
     .mockResolvedValueOnce(scaled('qhd'));
-  // x11PhysicalBounds of a 1920x1080 DIP display at 200%, right of HDMI-1.
   const target = { bounds: { x: 1920, y: 0, width: 3840, height: 2160 }, space: 'absolute' as const };
   expect((await h.modes.read(target)).map(({ width }) => width)).toEqual([3840, 2560]);
   await h.modes.set(target, String(0x52), vi.fn());
@@ -109,10 +106,6 @@ it('normalizes RandR positions to the top-left output only when requested in nor
   ).toEqual([]);
 });
 
-// Review P2 (#14379) Codex counterexample: two 1920x1080 outputs at x=1920 (DP-1)
-// and x=3840 (DP-2). Normalized bounds {x:1920,y:0,1920x1080} refer to DP-2, NOT DP-1;
-// matching absolute before normalized previously mutated the wrong monitor.
-// Tier: unit.
 it('uses explicit coordinate space so offset dual monitors never switch the wrong output', async () => {
   const h = setup();
   const dualOffset = (dp2Current = 'fhd') => `DP-1 connected 1920x1080+1920+0 (0x40) normal
@@ -138,11 +131,9 @@ DP-2 connected 1920x1080+3840+0 (0x50) normal
     .mockResolvedValueOnce(dualOffset('hd+'));
 
   const sharedRect = { x: 1920, y: 0, width: 1920, height: 1080 };
-  // Normalized x=1920 is DP-2 (3840 - 1920 = 1920), whose secondary mode is 1600x900 (0x52).
   expect(
     (await h.modes.read({ bounds: sharedRect, space: 'normalized' })).map(({ width }) => width),
   ).toEqual([1920, 1600]);
-  // Absolute x=1920 is DP-1, whose secondary mode is 1280x720 (0x42).
   expect(
     (await h.modes.read({ bounds: sharedRect, space: 'absolute' })).map(({ width }) => width),
   ).toEqual([1920, 1280]);
@@ -156,9 +147,6 @@ DP-2 connected 1920x1080+3840+0 (0x50) normal
   ]);
 });
 
-// 依据：B9 混合 DPI 多屏需要直接读取 RandR 物理像素矩形（含 primary 与旋转输出），同时模式切换仍只允许 normal 输出。
-// 覆盖缺口：已有单测仅测 read/set，未覆盖 readOutputs 枚举与旋转输出解析。最小失败输入：包含 primary 与 left 旋转输出的 xrandr 报告。
-// tier: unit。
 it('reads active RandR output physical bounds including primary and rotated outputs while keeping mode switches on normal outputs only', async () => {
   const h = setup();
   const multi = `HDMI-1 connected 1920x1080+0+0 (0x40) normal (normal left inverted right)
@@ -184,11 +172,6 @@ DP-2 disconnected (normal left inverted right)
   ).resolves.toEqual([]);
 });
 
-// 依据：Codex P2 (#14379) — LinuxX11Modes 需要支持在切换写入前回报已解析的输出名与原模式，
-// 并在恢复时通过 setOutput 按接口名直接切回，不因其他屏几何重叠而拒绝，同时对旋转/断开/缺失模式 fail-closed。
-// 覆盖缺口：已有单测仅覆盖按矩形匹配的 set，未覆盖 onBeforeWrite 时机与 setOutput 边界。
-// 最小失败输入：beforeChange 抛错时不应触发 onBeforeWrite；正常切换后 setOutput 可在两块非主屏同尺寸时直接恢复。
-// tier: unit。
 it('reports resolved output identity before writing and restores directly by output name while rejecting rotated or missing outputs', async () => {
   const h = setup();
   let mode: '0x51' | '0x52' = '0x51';

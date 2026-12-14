@@ -51,7 +51,6 @@ describe('UsageTokenBars registered geometry and interaction', () => {
       '2026-09-03',
     ]);
     expect(view.container.querySelectorAll('[aria-pressed="true"]')).toHaveLength(0);
-    // An exact date takes priority, including one outside the fixed chart window.
     view.rerender(<UsageTokenBars {...props} highlightRecentWeek selectedDay="2026-07-18" />);
     expect(highlightedDays()).toEqual([]);
     expect(view.container.querySelectorAll('[aria-pressed="true"]')).toHaveLength(0);

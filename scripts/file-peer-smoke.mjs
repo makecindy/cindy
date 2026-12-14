@@ -1,4 +1,3 @@
-// Real browser checks against production transport code. No account or user files required.
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,7 +9,6 @@ const { build } = require("esbuild");
 const { chromium } = require("playwright-core");
 const executablePath = process.argv[2];
 if (!executablePath) throw new Error("Pass a Chrome executable");
-// Acceptance runner supplies temporary loopback TURN credentials, never production secrets.
 const iceServers = JSON.parse(process.env.CINDY_PEER_TEST_ICE ?? "[]");
 const expectedPath = iceServers.length ? "relay" : "direct";
 const output = await build({
@@ -51,7 +49,6 @@ try {
           failWrite = false;
         const ticket = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
         const host = createFilePeerRuntime({
-          // Body requests echo a digest of the raw bytes so the client can verify them.
           invoke: async (_id, value, body) =>
             body
               ? JSON.stringify({
@@ -105,7 +102,6 @@ try {
           );
           if (replies.join("") !== "abcd")
             throw new Error("RPC correlation failed");
-          // Binary request bodies around the 16 KiB frame boundary, up to the 1 MiB block.
           const withBody = (value, length) => {
             const bytes = Uint8Array.from({ length }, (_, i) => (i * 7 + length) % 256);
             let binary = "";
@@ -120,7 +116,6 @@ try {
               });
           };
           for (const length of [1, 16384, 16385, 1048576]) await withBody("body", length);
-          // Three bodies in flight beside a plain request stay correlated.
           const [, plain] = await Promise.all([
             withBody("first", 1048576),
             client.invoke("client", "plain"),
@@ -164,7 +159,6 @@ try {
           }
           let diagnostics = null;
           if (streaming) {
-            // Progress diagnostics describe the last transfer and carry no addresses or URLs.
             const last = sizes[sizes.length - 1];
             const rawReceiver = await client.stats("client");
             const rawSender = await host.stats("host");

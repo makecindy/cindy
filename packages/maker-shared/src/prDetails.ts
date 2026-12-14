@@ -1,29 +1,15 @@
 import { prStatusKey, type PrIdentity, type PrStatusResult } from './sessionPrRefs.js';
 
-/**
- * PR 卡片详情面板（桌面悬停浮窗 / 手机详情抽屉）共用的数据归一化。
- *
- * 数据只来自现有 `git-context:github-read` → `get_pr_details` 协议，每种明细一次调用：
- *   - `checks`：PR head 提交上的每条 CI；
- *   - `reviews`：每位 Reviewer 的表态。
- * 刻意不读 `threads`：电脑端会连同每条评论正文与 diff 上下文一起返回（几条讨论就是几百 KB），
- * 而面板只需要状态里已有的计数（`unresolvedCount` / `commentCount`）。
- *
- * 无法完整读到（部分失败、被截断、超过 PR_DETAIL_MAX_ROWS 条、head 已变）时一律返回 null，
- * 由界面退回顶部汇总数，绝不把不完整的列表当成全部展示（可能漏掉失败项或更晚的表态）。
- */
 export type PrDetailKind = 'checks' | 'reviews';
 
 export type PrCheckState = 'failed' | 'running' | 'queued' | 'passed' | 'skipped';
 
 export interface PrCheckItem {
   id: string;
-  /** 与 GitHub 合并框一致：`workflow / job`，或单独的名字。 */
   name: string;
   state: PrCheckState;
   startedAt?: number;
   completedAt?: number;
-  /** 只保留指向本 PR 所在仓库内的 github.com 地址；其他地址一律丢弃。 */
   url?: string;
 }
 
@@ -34,7 +20,6 @@ export interface PrReviewer {
   verdict: PrReviewVerdict;
 }
 
-/** 某类明细为 null 表示没请求或读不到，界面退回汇总。 */
 export interface PrDetails {
   checks: PrCheckItem[] | null;
   reviewers: PrReviewer[] | null;
@@ -42,9 +27,7 @@ export interface PrDetails {
 
 export const EMPTY_PR_DETAILS: PrDetails = Object.freeze({ checks: null, reviewers: null }) as PrDetails;
 
-/** 电脑端单次最多返回的行数（`parseGithubReadArgs` 的 limit 上限）。 */
 export const PR_DETAIL_PAGE = 100;
-/** 某类明细超过这么多行时只显示汇总数。 */
 export const PR_DETAIL_MAX_ROWS = 300;
 const MAX_DETAIL_PAGES = Math.ceil(PR_DETAIL_MAX_ROWS / PR_DETAIL_PAGE);
 
@@ -64,10 +47,6 @@ function isGithub(ref: PrIdentity): boolean {
   return (ref.provider ?? 'github') === 'github' && (ref.host ?? 'github.com').toLowerCase() === 'github.com';
 }
 
-/**
- * 电脑端返回的链接只有落在本 PR 所在仓库（github.com/owner/repo/...）内才可点击外开；
- * 第三方服务的 Check 指向哪里由对方决定，一律不给链接。
- */
 export function prRepoUrl(ref: PrIdentity, value: unknown): string | undefined {
   if (typeof value !== 'string' || value.length > 2048 || !isGithub(ref)) return undefined;
   try {
@@ -85,7 +64,6 @@ export function prRepoUrl(ref: PrIdentity, value: unknown): string | undefined {
   }
 }
 
-/** 与电脑端 `summarizeChecks` 计数口径一致的状态归类。 */
 function checkState(state: string): PrCheckState {
   if (state === 'SUCCESS') return 'passed';
   if (state === 'NEUTRAL' || state === 'SKIPPED') return 'skipped';
@@ -122,12 +100,10 @@ export interface PrCheckRunIdentity {
   } | null;
 }
 
-/** Stable job identity; null keeps the run ungrouped (raw counts) rather than risk merging jobs. */
 function checkRunKey(node: PrCheckRunIdentity): string | null {
   const slug = node.checkSuite?.app?.slug;
   if (!slug || !node.name) return null;
   const workflowRun = node.checkSuite?.workflowRun;
-  // Workflow display names are not unique; only the workflow id separates same-named workflows.
   if (workflowRun || slug === 'github-actions') {
     const workflowId = workflowRun?.workflow?.databaseId;
     if (typeof workflowId !== 'number' || !Number.isSafeInteger(workflowId)) return null;
@@ -137,7 +113,6 @@ function checkRunKey(node: PrCheckRunIdentity): string | null {
 }
 
 export function supersededPrCheckRuns<Node extends PrCheckRunIdentity>(nodes: readonly Node[]): Set<Node> {
-  // key → suite id → runs of that suite and their newest run id.
   const groups = new Map<string, Map<number, { newest: number; runs: Node[] }>>();
   for (const node of nodes) {
     if (node.__typename !== 'CheckRun') continue;
@@ -165,10 +140,6 @@ export function supersededPrCheckRuns<Node extends PrCheckRunIdentity>(nodes: re
   return superseded;
 }
 
-/**
- * PR head 上的全部 Check：失败置顶，其次运行中、排队，最后通过与跳过；同组按名字排序。
- * 与顶栏汇总一样，仅在应用、工作流和检查组身份充分时排除过时运行。
- */
 export function normalizePrChecks(ref: PrIdentity, raw: unknown): PrCheckItem[] {
   if (!Array.isArray(raw)) return [];
   const items: PrCheckItem[] = [];
@@ -215,10 +186,6 @@ export function normalizePrChecks(ref: PrIdentity, raw: unknown): PrCheckItem[] 
   );
 }
 
-/**
- * 每位 Reviewer 的最新表态：普通评论既不给出也不收回表态，被驳回（DISMISSED）的表态收回。
- * 「要求修改」排在「已批准」之前。
- */
 export function normalizePrReviewers(raw: unknown): PrReviewer[] {
   if (!Array.isArray(raw)) return [];
   const rows = raw
@@ -242,10 +209,6 @@ export function normalizePrReviewers(raw: unknown): PrReviewer[] {
     .sort((a, b) => Number(b.verdict === 'changesRequested') - Number(a.verdict === 'changesRequested'));
 }
 
-/**
- * 按游标读完一类明细。读不全（ok 不为 true、partial、缺游标）、超过 PR_DETAIL_MAX_ROWS 行，
- * 或电脑端已经在回答更新的 head 提交（`head` 与回包 `head_sha` 不一致）时返回 null。
- */
 export async function readPrDetailRows(
   readPage: (after?: string) => Promise<unknown>,
   head?: string | null,
@@ -267,24 +230,18 @@ export async function readPrDetailRows(
   return null;
 }
 
-/** 一类明细的原始行 → 面板数据；null 行保持未知。 */
 export function normalizePrDetail(ref: PrIdentity, kind: PrDetailKind, rows: unknown[] | null): Partial<PrDetails> {
   return kind === 'checks'
     ? { checks: rows && normalizePrChecks(ref, rows) }
     : { reviewers: rows && normalizePrReviewers(rows) };
 }
 
-/** 本次读取是否拿到了任何明细；什么都没拿到的读取会更早重试。 */
 export function hasPrDetails(details: PrDetails): boolean {
   return details.checks !== null || details.reviewers !== null;
 }
 
 type OkPrStatus = Extract<PrStatusResult, { ok: true }>;
 
-/**
- * 值得请求的明细：有 Check（或旧主机没给计数）才读 checks；表态状态里没有，总是读 reviews。
- * GitLab 与状态读取失败的 PR 不请求任何明细。
- */
 export function prDetailKinds(ref: PrIdentity, status: PrStatusResult | null | undefined): PrDetailKind[] {
   if (!status?.ok || !isGithub(ref)) return [];
   const kinds: PrDetailKind[] = [];
@@ -293,7 +250,6 @@ export function prDetailKinds(ref: PrIdentity, status: PrStatusResult | null | u
   return kinds;
 }
 
-/** `get_pr_details` 的参数；只有第一页可以要求电脑端绕过缓存重新读取，否则后续游标会失效。 */
 export function prDetailRequestArgs(
   ref: PrIdentity,
   kind: PrDetailKind,
@@ -308,10 +264,6 @@ export function prDetailRequestArgs(
   };
 }
 
-/**
- * 按种类并发读取并归一化；某一类失败（旧主机、共享任务、断链）只让该类为 null，不影响其他类。
- * `read` 接收 `get_pr_details` 的参数并返回电脑端原样回包。永不 reject。
- */
 export async function readPrDetails(
   ref: PrIdentity,
   kinds: readonly PrDetailKind[],
@@ -324,7 +276,6 @@ export async function readPrDetails(
       try {
         const rows = await readPrDetailRows(
           (after) => read(prDetailRequestArgs(ref, kind, { after, refresh: options.refresh })),
-          // Check 属于提交；表态属于 PR 本身。
           kind === 'checks' ? (options.headSha ?? null) : null,
         );
         return normalizePrDetail(ref, kind, rows);
@@ -336,10 +287,6 @@ export async function readPrDetails(
   return { ...EMPTY_PR_DETAILS, ...Object.assign({}, ...answers) } as PrDetails;
 }
 
-/**
- * 详情缓存的状态签名：只取决定明细是否可能变化的字段。评论总数不在其中，
- * 新评论既不会让卡片重排，也不会让已读到的 CI / 表态明细作废重读。
- */
 export function prDetailsSignature(status: PrStatusResult | null | undefined): string {
   if (!status) return '';
   if (!status.ok) return `!${status.reason}`;
@@ -352,13 +299,6 @@ export function prDetailsSignature(status: PrStatusResult | null | undefined): s
   ].join('|');
 }
 
-/**
- * 评论区展示口径：
- *   - `total`：评论总数；旧主机不带（undefined）、主机读不全（null）、数值非法，
- *     或小于未解决讨论数（不可能成立）时都视为未知（null），界面不显示总数；
- *   - `unresolved`：未解决讨论数，原样透传（null = 未知）。
- * 总数未知时界面按旧版只显示未解决数。
- */
 export function prCommentSummary(status: OkPrStatus): { total: number | null; unresolved: number | null } {
   const unresolved =
     typeof status.unresolvedCount === 'number' && Number.isSafeInteger(status.unresolvedCount) && status.unresolvedCount >= 0
@@ -372,7 +312,6 @@ export function prCommentSummary(status: OkPrStatus): { total: number | null; un
 
 export type PrApprovalState = 'changesRequested' | 'approved' | 'reviewRequired';
 
-/** 审核结论：优先用 GitHub 的 reviewDecision，缺失时再看各 Reviewer 的表态。 */
 export function prApprovalState(
   status: OkPrStatus,
   reviewers: readonly PrReviewer[] | null,
@@ -385,7 +324,6 @@ export function prApprovalState(
   return reviewers?.length ? 'approved' : null;
 }
 
-/** 一条 Check 的用时（运行中按 `now` 实时计算）；排队或缺少时间时为 null。 */
 export function prCheckElapsedMs(check: PrCheckItem, now: number): number | null {
   if (check.startedAt === undefined || check.state === 'queued') return null;
   const end = check.state === 'running' ? now : check.completedAt;
@@ -394,12 +332,10 @@ export function prCheckElapsedMs(check: PrCheckItem, now: number): number | null
   return elapsed >= 0 ? elapsed : null;
 }
 
-/** PR 仍在跑 CI（开放或草稿，且有运行中 / 排队的 Check），用于状态图标的呼吸光。 */
 export function prChecksInFlight(status: PrStatusResult | null | undefined): boolean {
   return !!status?.ok && (status.status === 'open' || status.status === 'draft') && (status.checks?.pending ?? 0) > 0;
 }
 
-/** Cache in-flight and finished reads together. Replacing an entry isolates late replies to old commits. */
 export class PrDetailsCache {
   private entries = new Map<string, { signature: string; expires: number; result: Promise<PrDetails> }>();
 
@@ -413,7 +349,6 @@ export class PrDetailsCache {
       refresh: !!previous && previous.signature !== signature,
       headSha: status.headSha,
     }).then(details => {
-      // Older hosts omit suite identity. Keep the summary if their list still includes historical runs.
       if (status.checks && details.checks && details.checks.length > status.checks.total) {
         return { ...details, checks: null };
       }

@@ -7,6 +7,7 @@ import { PluginRecentUpdates } from './PluginRecentUpdates';
 import { PluginMoreDetails, type PluginRelatedCatalog } from './PluginMoreDetails';
 import { PluginDetailFactsSection, PluginDetailHeader, pluginPackageSizeFacts, PluginPermissionCount, ToolsSection } from './GhostPluginDetailView';
 import { PluginDetailArticle, PluginDetailPermissionRow, PluginDetailRecord, usePluginDetailLayout } from './PluginDetailRecord';
+import { PluginIdentityUseRow } from './PluginIdentityUseRow';
 import { PluginPermissionList, usePluginDetailPermissionFacts, type PluginPermissionFact } from './PluginPermissionList';
 import { memo, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ShieldCheck } from 'lucide-react';
@@ -17,7 +18,7 @@ import type { PluginMarketDetail, PluginMarketItem } from '../../../shared/plugi
 import { cn } from '@/lib/utils';
 import { PluginPublisherDescription } from './PluginPublisherBadge';
 import { usePluginMarketIcon } from './lib/usePluginMarketIcon';
-import { pluginPresentationAuthor, pluginPresentationOrigin, publicPublisherFilter } from './lib/pluginMarketPresentation';
+import { isOrganizationAdoptedPlugin, pluginIdentitySourceOfOrigin, pluginPresentationAuthor, pluginPresentationOrigin, publicPublisherFilter } from './lib/pluginMarketPresentation';
 import { PluginDetailTopBar, usePluginDetailScrolled } from './PluginDetailTopBar';
 import { PluginDetailReviewNavigation } from './PluginReviewPage';
 import { PLUGIN_MANAGEMENT_FRAME_CLASS } from './PluginManagementLayout';
@@ -33,10 +34,6 @@ interface MarketPluginDetailViewProps {
   installedVersion?: string;
   installedControls?: { enable: ReactNode; use?: ReactNode };
   busy: boolean;
-  /**
-   * Show this window's install of the plugin as a ring in place of the button. Only the local
-   * Plugin page turns it on; a remote computer's market view is not about installs here.
-   */
   showInstallProgress?: boolean;
   remote?: boolean;
   onBack: () => void;
@@ -46,7 +43,6 @@ interface MarketPluginDetailViewProps {
   onInstall?: () => void;
   onIconLoadError: () => void;
 }
-/** 尚未安装的市场 Plugin 详情；只展示协议事实，不创建 renderer 侧安装逻辑。 */
 export function MarketPluginDetailView({
   detail,
   error,
@@ -71,7 +67,7 @@ export function MarketPluginDetailView({
   const readme = 'readme' in detail ? detail.readme : undefined;
   const updates = 'updates' in detail ? detail.updates : undefined;
   const permissionItems = useMemo(() => manifest ? ghostPermissionItems(manifest) : [], [manifest]);
-  const permissions = usePluginDetailPermissionFacts(permissionItems, manifest);
+  const permissions = usePluginDetailPermissionFacts(permissionItems, manifest, pluginIdentitySourceOfOrigin(pluginPresentationOrigin(detail)));
   const layout = usePluginDetailLayout({
     id: `market:${detail.pluginId}`,
     ready: Boolean(manifest),
@@ -98,7 +94,6 @@ export function MarketPluginDetailView({
   const presentationOrigin = pluginPresentationOrigin(detail);
   const installProgress = usePluginInstallProgress(showInstallProgress ? detail.pluginId : null);
   const installFailed = installProgress?.download.phase === 'failed';
-  // 进行中与完成时圆环替换按钮;失败时圆环停在原处,按钮回来供重试。
   const installRing = installProgress && (!installFailed || onInstall) ? installProgress : null;
   const actionKey =
     detail.installState === 'update-available'
@@ -110,7 +105,6 @@ export function MarketPluginDetailView({
           : 'settings.ghosts.market.install';
   const installAction = installedControls && detail.installState === 'installed' ? undefined : onInstall;
   const actionDisabled = busy || refreshing || Boolean(error) || !manifest || detail.installState === 'installed';
-  // 同 id 已装时仍展示明确的替换语义；用户点击后才会进入真实包事务。
   const replacementDescriptionId = useId();
   const replacementDescription =
     detail.installState === 'conflict' ? t('settings.ghosts.market.replaceDescription') : undefined;
@@ -165,6 +159,7 @@ export function MarketPluginDetailView({
           onReviews={openReviews}
           origin={presentationOrigin}
           publisherKind={detail.publisherKind}
+          organizationAdopted={isOrganizationAdoptedPlugin(detail)}
           iconContainerRef={marketIcon.containerRef}
           iconDataUrl={marketIcon.iconDataUrl}
           officialCatalog={officialCatalog}
@@ -224,7 +219,7 @@ export function MarketPluginDetailView({
             <Button size="sm" onClick={onRetry}>{t('settings.ghosts.remote.retry')}</Button>
           } />
         ) : null}
-        <MarketPluginDetailBody detail={detail} error={manifest ? null : error} showLoading={showLoading} permissions={permissions} />
+        <MarketPluginDetailBody detail={detail} error={manifest ? null : error} showLoading={showLoading} permissions={permissions} remote={remote} />
         {manifest && detail.sourceType === 'server' && detail.installState === 'not-installed' ? (
           <PluginMoreDetails detailId={detail.pluginId} catalog={relatedCatalog}
             onSelect={onOpenRelated && (item => { layout.rememberForward(item.pluginId); onOpenRelated(item); })} />
@@ -238,12 +233,12 @@ export function MarketPluginDetailView({
   );
 }
 
-/** Body content stays mounted when only the install freshness indicator changes. */
-const MarketPluginDetailBody = memo(function MarketPluginDetailBody({ detail, error, showLoading, permissions }: {
+const MarketPluginDetailBody = memo(function MarketPluginDetailBody({ detail, error, showLoading, permissions, remote }: {
   detail: PluginMarketItem | PluginMarketDetail;
   error?: string | null;
   showLoading: boolean;
   permissions: readonly PluginPermissionFact[];
+  remote: boolean;
 }) {
   const { t } = useTranslation();
   const manifest = !error && 'manifest' in detail ? detail.manifest : undefined;
@@ -284,6 +279,7 @@ const MarketPluginDetailBody = memo(function MarketPluginDetailBody({ detail, er
         </div>
         </>}
       </PluginDetailPermissionRow>
+      {!remote ? <PluginIdentityUseRow manifest={manifest} origin={pluginPresentationOrigin(detail)} /> : null}
       <PluginDetailFactsSection facts={[
         { key: 'version', label: t('settings.ghosts.detail.infoVersion'), value: `v${detail.version}` },
         ...pluginPackageSizeFacts(t, detail),
@@ -291,9 +287,9 @@ const MarketPluginDetailBody = memo(function MarketPluginDetailBody({ detail, er
         { key: 'source', label: t('mcpApps.sourceLabel'), value: source },
         { key: 'identifier', label: t('settings.ghosts.detail.infoId'), value: detail.ghostId, monospace: true },
       ]}>
-        {origin === 'public' && detail.publisherKind === 'personal' ? null : (
-          <PluginPublisherDescription origin={origin} kind={detail.publisherKind} />
-        )}
+        <PluginPublisherDescription origin={origin} kind={detail.publisherKind}
+          hidePublisher={origin === 'public' && detail.publisherKind === 'personal'}
+          organizationAdopted={isOrganizationAdoptedPlugin(detail)} />
         {manifest?.tools ? <ToolsSection tools={pluginDetailTools(manifest)} /> : null}
       </PluginDetailFactsSection>
     </PluginDetailRecord>

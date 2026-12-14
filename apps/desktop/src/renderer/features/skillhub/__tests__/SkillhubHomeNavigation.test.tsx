@@ -29,7 +29,6 @@ const mocks = vi.hoisted(() => ({
   },
 }));
 
-// Use a real hash router without loading unrelated application routes.
 vi.mock('@/router', () => ({ get router() { return mocks.router; } }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: mocks.t }) }));
 vi.mock('@/contexts/AuthContext', () => ({
@@ -71,7 +70,6 @@ function NavigationControls() {
   );
 }
 
-// Exercise production rename/return navigation after a simulated scanner refresh, without file IPC.
 function DetailNavigation() {
   const navigate = useNavigate();
   const { backToCatalog, replaceLocalSkill } = useSkillhubHomeNavigation();
@@ -158,9 +156,6 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('Skill home navigation', () => {
-  // #15444 review, unit: real catalog/ErrorNotice must recover via its existing refresh port.
-  // Existing diagnostics coverage only expands details; it cannot detect a missing retry action.
-  // Minimal inputs: overall scan error, or one failed source with usable skills.
   it.each(['overall', 'partial'] as const)('offers recovery from a %s scan failure', (failure) => {
     if (failure === 'overall') mocks.store.error = 'temporary scan preparation failure';
     else mocks.store.sources = [{ kind: 'skill', scope: 'project', projectRoot: '/denied', path: '/denied',
@@ -172,7 +167,6 @@ describe('Skill home navigation', () => {
     expect(mocks.refresh).toHaveBeenCalledTimes(1);
     view.rerender(<CatalogHarness entry="/skillhub/local?tab=local" />);
     expect((screen.getByRole('button', { name: 'skillhub.unifiedDetail.retry' }) as HTMLButtonElement).disabled).toBe(true);
-    // Model the completed scan snapshot at the store boundary; UI must remove the stale error.
     mocks.store.loading = false;
     mocks.store.error = null;
     mocks.store.sources = [];
@@ -181,8 +175,6 @@ describe('Skill home navigation', () => {
     expect(screen.getByText('calendar-tools')).toBeTruthy();
   });
 
-  // #15444, unit: render the real local catalog with a root error and usable skills.
-  // Navigation fixtures previously had no source errors, hiding the missing diagnostic.
   it('shows partial scan diagnostics without removing available skill cards', () => {
     mocks.store.sources = [{ kind: 'skill', scope: 'project', projectRoot: '/denied', path: '/denied',
       status: { state: 'error', message: 'projectRoot is not owned' } }];
@@ -199,9 +191,6 @@ describe('Skill home navigation', () => {
     expectTab('public');
   });
 
-  // #9685: unit regression through the production checklist destination and catalog.
-  // Existing navigation tests start at the catalog, missing migration on a fresh target.
-  // One manual skill and no installed skills must expose Local and the existing import action.
   it('opens the manual skill migration destination on Local with file import available', () => {
     mocks.store.skills = [];
     renderCatalog(checklistRoute({
@@ -213,10 +202,7 @@ describe('Skill home navigation', () => {
       .toBe(false);
   });
 
-  // #9685 review: unit regression through the real settings, walkthrough and hash router.
-  // Cold-entry coverage misses a saved Public tab at the same manual-skill URL.
   it('reopens Local and clears stale search when opening or advancing a manual skill at the same URL', async () => {
-    // Node's Request (used by the data router) needs a native signal, not jsdom's.
     const nativeAbortController = transferableAbortController();
     vi.stubGlobal('AbortController', nativeAbortController.constructor);
     vi.stubGlobal('AbortSignal', nativeAbortController.signal.constructor);
@@ -245,7 +231,6 @@ describe('Skill home navigation', () => {
     }]);
     mocks.router = router;
     try {
-      // App mounts the global migration host outside RouterProvider.
       render(<><SetupMigrationWalkthroughBar /><RouterProvider router={router} /></>);
       fireEvent.click(await screen.findByRole('button', { name: 'setupMigration.checklist.startAll' }));
       await waitFor(() => expectTab('local'));
@@ -261,7 +246,6 @@ describe('Skill home navigation', () => {
         expect((screen.getByRole('textbox', { name: 'skillhub.home.search' }) as HTMLInputElement).value).toBe('');
       }
 
-      // Reopening the same destination should not add duplicate browser-Back stops.
       fireEvent.click(screen.getByRole('button', { name: 'Browser Back' }));
       await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/settings'));
     } finally {
@@ -316,9 +300,6 @@ describe('Skill home navigation', () => {
     expect(screen.getByTestId('location').textContent).toBe('/before');
   });
 
-  // Unit regression: the real catalog/header/router must retain IME drafts without
-  // filtering or replacing history. Existing navigation cases cover only committed text.
-  // Minimal failure: compositionstart followed by a single change used to navigate.
   it.each([
     ['/skillhub/local', true], ['/skillhub/local', false],
     ['/settings?tab=ghosts#catalog', true], ['/settings?tab=ghosts#catalog', false],

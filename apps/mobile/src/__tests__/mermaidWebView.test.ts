@@ -14,7 +14,6 @@ describe('mermaidWebView', () => {
     expect(html).not.toContain('cdn.jsdelivr.net');
     expect(html).not.toContain('registry.npmmirror.com');
     expect(html).toContain("securityLevel: 'strict'");
-    // htmlLabels:false 是导出 PNG 的前提(foreignObject 在 WebKit canvas 里丢文字)
     expect(html).toContain(
       'flowchart: { useMaxWidth: false, htmlLabels: false }',
     );
@@ -41,12 +40,9 @@ describe('mermaidWebView', () => {
   it('离线加固:零外链 + 源码首屏 + 本地资源失败降级', () => {
     const html = buildMermaidWebViewHtml('graph TD\nA --> B');
 
-    // 不允许出现阻塞式外链 <script src=...>:CDN 挂起会让页面停在 loading 几十秒
     expect(html).not.toMatch(/<script src=/);
-    // 首屏内容是图表源码(而非 "Loading Mermaid..." 占位)
     expect(html).not.toContain('Loading Mermaid');
     expect(html).toContain('<div id="root" class="source"><pre>graph TD');
-    // 动态注入固定版本的本地资源,执行失败仍停留在源码
     expect(html).toContain('script.textContent =');
     expect(html).not.toContain('cdn.jsdelivr.net');
     expect(html).not.toContain('registry.npmmirror.com');
@@ -75,7 +71,7 @@ describe('mermaidWebView', () => {
 
   it('首屏源码经 HTML 转义(escapeHtmlText),不给注入留口', () => {
     const html = buildMermaidWebViewHtml('graph TD\nA["<b>x</b>"] --> B');
-    expect(html).toContain('A[&quot;'.replace('&quot;', '"')); // 引号不转义,尖括号必须转义
+    expect(html).toContain('A[&quot;'.replace('&quot;', '"'));
     expect(html).toContain('&lt;b&gt;x&lt;/b&gt;');
   });
 
@@ -83,11 +79,8 @@ describe('mermaidWebView', () => {
     const html = buildMermaidWebViewHtml('graph TD\nA --> B', {
       deferSource: true,
     });
-    // 首屏无源码 pre(干净背景等 SVG 浮现,观感同图片加载)
     expect(html).toContain('<div id="root" class="source"></div>');
-    // 「静默停留首屏」的两条路径必须显式 showSource,否则永远空白
     expect(html).toContain('{ showSource(); return; }');
-    // 默认(内联)模式不受影响:源码仍是首屏
     const inlineHtml = buildMermaidWebViewHtml('graph TD\nA --> B');
     expect(inlineHtml).toContain('<div id="root" class="source"><pre>graph TD');
     expect(inlineHtml).not.toContain('{ showSource(); return; }');

@@ -1,19 +1,4 @@
 import { appearanceSettings } from './AppearanceSection.settings-search';
-/**
- * StreamFadeSection — Settings → 外观 下的「回复动效」分区。
- *
- * - 文字渐显:控制流式输出时正文的淡入浮现动效(词段 / inline code 原子 + 列表圆点
- *   同帧浮现,见 rehypeStreamWordFade):开(默认)= 新内容淡入;关 = 文字直接显示。
- *   系统 reduced-motion 开启时动效无条件关闭,本开关不覆盖该行为。
- *   存储走 useStreamFadePreference。
- * - 状态动画:运行状态栏左侧用闪光(默认)、光球、点阵还是像素猫,用下拉选择。
- *   下方预览按「思考 → 写回复 → 编辑文件 → 压缩 → 等待 → 完成」轮播。
- * - 闪光 / 光球 / 点阵的颜色:色块排在预览右侧、靠右对齐,不另起标题(2026-12-01 负责人要求)。几套预设 +
- *   最后一个「自定义」:点开 Cindy 自己的取色浮层(色相滑条 + 色值输入)。色块沿用任务标签色块的写法。
- *
- * 偏好都只存 override,切回默认即清除(规则 20);切换即时生效,正在运行的任务也立刻应用。
- * 版式用 settings-rows 的分区/卡片/行(外观页的子分区,组名 h3)。
- */
 
 import { useEffect, useState, type CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -55,32 +40,24 @@ import {
 } from '@/features/cc-agent/lib/runningIndicatorPalette';
 import type { RunningIndicatorPhase } from '@/features/cc-agent/lib/runningIndicatorPhase';
 
-/** 预览轮播的阶段与对应的状态栏文案(复用状态栏自己的翻译)。 */
 const PREVIEW_STEPS: readonly { phase: RunningIndicatorPhase; labelKey: string }[] = [
   { phase: 'thinking', labelKey: 'ccAgent.agentStatus.thinking' },
   { phase: 'writing', labelKey: 'ccAgent.agentStatus.generating' },
   { phase: 'editing', labelKey: 'ccAgent.agentStatus.editingFiles' },
   { phase: 'compacting', labelKey: 'ccAgent.agentStatus.compacting' },
   { phase: 'waiting', labelKey: 'ccAgent.agentStatus.waiting' },
-  // 最后一步演示完成的收尾(闪光对勾 / 光球提亮后停下 / 猫眯眼 / 点阵写出对勾)。
   { phase: 'done', labelKey: 'ccAgent.agentStatus.done' },
 ];
-/**
- * 每一步停留时长:长于阶段最短停留,也长于闪光最长的一圈(环绕 3.2s)——闪光要等
- * 当前这一圈播完才换式,步长太短会看不到新动作。
- */
 const PREVIEW_STEP_MS = 3600;
 
 function RunningIndicatorPreview({ style }: { style: RunningIndicatorStyle }) {
   const { t } = useTranslation();
   const reducedMotion = useReducedMotion();
   const accent = useIndicatorAccent(style);
-  // 预览滚出设置页可视区(挂载但看不见)时,图标、文字动画与轮播一并停。
   const [previewEl, setPreviewEl] = useState<HTMLDivElement | null>(null);
   const inViewport = useInViewport(previewEl);
   const [step, setStep] = useState(0);
   useEffect(() => {
-    // 减少动效时不轮播:停在「思考」的静态画面。
     if (reducedMotion) {
       setStep(0);
       return;
@@ -96,7 +73,6 @@ function RunningIndicatorPreview({ style }: { style: RunningIndicatorStyle }) {
     <div
       ref={setPreviewEl}
       aria-hidden
-      // 与运行状态栏左段同一套字号、间距与配色(文字见 RunningStatusText)。
       className="flex h-8 select-none items-center gap-[6px] text-13 font-medium text-[var(--status-bar-accent)]"
       style={accent}
     >
@@ -108,21 +84,14 @@ function RunningIndicatorPreview({ style }: { style: RunningIndicatorStyle }) {
   );
 }
 
-/** 色块外观:20px 圆,0.5px 中性描边;选中时外加 2px 主文字色的中性选中圈(与任务标签色块同一写法)。 */
 const SWATCH_HIT = 'flex h-8 w-8 items-center justify-center rounded-full hover:bg-[var(--surface-hover)]';
 const SWATCH_DOT = 'h-5 w-5 rounded-full border-[0.5px] border-[var(--border-default)]';
 const SWATCH_SELECTED = 'outline outline-2 outline-offset-2 outline-[var(--text-primary)]';
 const SWATCH_FOCUS = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]';
 
-/**
- * 自定义颜色的取色浮层:一条色相滑条(拖动即换色,饱和度与亮度取鲜明的一档)+ 一个色值输入框
- * (想要灰、浅、深等特定颜色时直接输入 #rrggbb,输入合法即生效)。都是 Cindy 现有的 Slider / Input,
- * 不用 Chromium 原生取色器(负责人:那个不像 Cindy)。
- */
 function ColorPickerPanel({ value, choice, onPick }: { value: string; choice: string; onPick: (next: string) => void }) {
   const { t } = useTranslation();
   const [draft, setDraft] = useState(value.toUpperCase());
-  // 外部值变了(拖滑条)就同步输入框;离开输入框时丢掉没输完的半截色值。
   useEffect(() => setDraft(value.toUpperCase()), [value]);
   const hueDrag = useHueDrag(choice, onPick, hueToHex);
   return (
@@ -166,10 +135,6 @@ const PRESET_IDS: Record<ColorableStyle, readonly string[]> = {
   matrix: MATRIX_PRESET_IDS,
 };
 
-/**
- * 闪光 / 光球 / 点阵的颜色:一排预设色块 + 最后一个「自定义」(打开取色浮层)。三种偏好都读,按样式取其一,
- * 避免切换样式时 hook 顺序变化。取色拖动时连续触发,偏好落盘已去抖。
- */
 function IndicatorColorSwatches({ style }: { style: ColorableStyle }) {
   const { t } = useTranslation();
   const isDark = useIsDarkMode();
@@ -179,7 +144,7 @@ function IndicatorColorSwatches({ style }: { style: ColorableStyle }) {
   const fill = (choice: string): CSSProperties =>
     style === 'orb'
       ? { backgroundImage: orbSwatchFill(resolveOrbStops(choice as OrbColorChoice, isDark)) }
-      : // 默认思考橙直接取状态栏强调色,与真实状态栏同源。
+      :
         { background: resolveAccentColor(choice as AccentColorChoice, isDark) ?? 'var(--status-bar-accent)' };
   const custom = ids.includes(color) ? null : color;
   const customLabel = custom
@@ -272,7 +237,6 @@ export function StreamFadeSection() {
             />
           }
         >
-          {/* 预览在左;闪光 / 光球 / 点阵的颜色色块在右、靠右对齐,窄宽时换到下一行。 */}
           <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
             <div className="min-w-0 flex-1">
               <RunningIndicatorPreview style={style} />

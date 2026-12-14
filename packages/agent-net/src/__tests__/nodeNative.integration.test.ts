@@ -1,18 +1,3 @@
-/**
- * Production entry: the Desktop's AgentNetSocket on the native engine's Node module (packages/agent-net-native/node) against a
- * Desktop on the WASM core, through a real private relay on loopback HTTP/WS/UDP.
- * Basis: the Desktop moves its transport to the native engine (2026-11-23: same speed as WASM on shaped lines, 20–35% less CPU,
- * about 3× on loopback); peers on either engine must keep working with each other, the engine must take the Desktop's stored
- * keys (not only a seed, as on phones), and a module that is missing, does not load or comes up with another identity must
- * leave the Desktop on WASM rather than without Agent-Net.
- * Coverage gap: native.integration.test.ts loads the engine through its C ABI from Python, as a phone would; nothing loaded the
- * Node module, drove it from NativeTransport in Node, or chose between the engines in socket.ts.
- * Minimal failing input: a session request with a multi-megabyte result each way between the two engines; a binding path that
- * does not exist.
- * Tier: integration. Real sockets and a temporary relay directory; keys are generated in memory for the test only.
- * The native cases run when CINDY_AGENT_NET_NODE_BINDING names a built module (cargo build --release in
- * packages/agent-net-native/node, then the cdylib renamed to .node); the fallback case always runs.
- */
 import { afterEach, expect, it } from 'vitest';
 import { copyFile, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { Worker } from 'node:worker_threads';
@@ -39,7 +24,6 @@ async function until(check: () => boolean | Promise<boolean>, ms = 10_000): Prom
 }
 const transportOf = (socket: AgentNetSocket) => (socket as unknown as { transport: unknown }).transport;
 
-/** A private relay, a computer on the WASM core (`a-wasm`) and one for the native engine (`b-native`); both keep stored keys. */
 async function network() {
   const directory = await mkdtemp(path.join(tmpdir(), 'cindy-agent-net-node-native-'));
   cleanups.push(async () => {
@@ -65,7 +49,6 @@ async function network() {
 const hello = (socket: Pick<AgentNetSocket, 'send' | 'deviceId'>) => socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'hello',
   payload: { deviceName: socket.deviceId, platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false } }));
 
-/** Both computers answer `test:echo` with its argument and `test:large` with a large result; returns the native side's session. */
 async function serveSessions(wasm: AgentNetSocket, native: AgentNetSocket, results: { wasm: string; native: string }) {
   for (const [socket, large] of [[wasm, results.wasm], [native, results.native]] as const) {
     socket.useSessions({ laneFor: () => 'normal', handlers: (peer) => ({
@@ -76,8 +59,6 @@ async function serveSessions(wasm: AgentNetSocket, native: AgentNetSocket, resul
   }
 }
 
-// `direct`: both have UDP, so the candidates they exchange give them a direct path on this machine. `relayed`: the WASM computer
-// has no UDP, so every packet goes through the relay: the native engine's over relay UDP, the other's over its relay WebSocket.
 for (const route of ['direct', 'relayed'] as const) {
   it.skipIf(!binding)(`runs sessions and large results both ways between a computer on the native engine and one on WASM (${route})`, async () => {
     const net = await network();
@@ -95,8 +76,6 @@ for (const route of ['direct', 'relayed'] as const) {
     expect(transport).toBeInstanceOf(NativeTransport);
     const results = { wasm: 'wasm-computer-result-'.repeat(120_000), native: 'native-computer-result-'.repeat(110_000) };
     await serveSessions(wasm, native, results);
-    // The relay's STUN answered on the engine's own port, and relayed datagrams went over relay UDP once it acknowledged; the
-    // connection page reads that route with its registration round trip (engine `relayRoute`).
     await until(() => (transport as NativeTransport).relayOverUdp);
     await until(() => native.relayRoute()?.via === 'udp' && typeof native.relayRoute()?.rttMs === 'number');
     await until(() => native.supports(net.owner.deviceId) && wasm.supports(net.member.deviceId));
@@ -110,13 +89,10 @@ for (const route of ['direct', 'relayed'] as const) {
     await expect(wasm.session(net.member.deviceId)!.request('test:large', [], { timeoutMs: 20_000 }))
       .resolves.toEqual({ ok: true, result: results.native });
     expect(native.peerSnapshot(net.owner.deviceId)?.path).toBe(route === 'direct' ? 'direct' : 'relay');
-    // The computer's UDP traffic meter counts the engine's socket: both results went over UDP, directly or through relay UDP.
     await until(() => Number(udpTraffic[0]) > results.native.length && Number(udpTraffic[1]) > results.wasm.length);
   }, 60_000);
 }
 
-// Route choice (pathRouter.ts, #12175): a preference set on either side moves both off a live direct path onto the relay and
-// back, with both round trips measured, whichever engine each side runs; the peer follows the control-stream message.
 it.skipIf(!binding)('switches a live peer between direct and relay from either side, a computer on the native engine with one on WASM', async () => {
   const net = await network();
   const wasm = await AgentNetSocket.open({ client: net.hostApi, userId: net.userId, lanDiscovery: false,
@@ -154,7 +130,6 @@ it.skipIf(!binding)('switches a live peer between direct and relay from either s
 it.skipIf(!binding)('keeps a computer on WASM when the native engine comes up with another identity', async () => {
   const net = await network();
   const fallbacks: string[] = [];
-  // A module that ignored the keys it was given (or a mix-up of identities) would present a key no peer knows this device by.
   const real = loadNodeNativeBinding(binding!), other = generateIdentity('b-native');
   const raw = (key: import('node:crypto').KeyObject) => key.export({ format: 'jwk' }).d!;
   const swapped: NodeNativeBinding = { ...real, create: (options, wakePort) => real.create(JSON.stringify({ ...JSON.parse(options),
@@ -184,8 +159,6 @@ it('keeps a computer on WASM, and reachable, when the native module does not loa
   await expect(socket.session(net.owner.deviceId)!.request('test:echo', ['ok'], { timeoutMs: 5_000 })).resolves.toEqual({ ok: true, result: 'ok' });
 }, 30_000);
 
-// The Desktop's own path: Main opens the Agent-Net worker (dist/node-worker.mjs, built by `node build.mjs`) with the module's
-// path; the worker loads it, reports which engine it runs on, and Main logs a fallback with its reason.
 for (const loads of [true, false]) {
   it.skipIf(loads && !binding)(`runs the Agent-Net worker on the ${loads ? 'native engine' : 'WASM core when the module does not load'} and reports it`, async () => {
     const net = await network();
@@ -217,10 +190,6 @@ for (const loads of [true, false]) {
   }, 30_000);
 }
 
-// Node unloads a native module when the last worker that loaded it ends, while the threads the module started can still run its
-// code (the pump thread for up to 250 ms, a relay or STUN name lookup for as long as DNS takes). In Electron 42 they came back to
-// unmapped code and the whole process crashed (2026-11-23, exit code 139 between two rounds of the bulk benchmark, whose workers
-// had both loaded the engine and ended). Node 24 unloads it the same way; the module pins itself (lib.rs `pin_module`).
 it.skipIf(!binding)('keeps the native module loaded after the only worker that loaded it ends', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'cindy-agent-net-pin-'));
   cleanups.push(async () => {
@@ -228,7 +197,6 @@ it.skipIf(!binding)('keeps the native module loaded after the only worker that l
       || !path.basename(directory).startsWith('cindy-agent-net-pin-')) throw new Error('UNSAFE_TEST_DIRECTORY');
     await rm(directory, { recursive: true, force: true }).catch(() => undefined);
   });
-  // A copy of its own: no other test in this process has loaded this file.
   const copy = path.join(directory, 'agent-net.node');
   await copyFile(binding!, copy);
   const loaded = () => (process.report.getReport() as { sharedObjects: string[] }).sharedObjects

@@ -8,17 +8,14 @@ import { botRoutineRhythm } from './botMarketDisplay';
 import { SIDEBAR_NAVIGATION_ITEM_ICONS } from '@/components/sidebar/sidebarNavigationPrefs';
 import { botSettingsIcons } from './botSettingsIcons';
 
-/** What the renderer already knows about a plugin the package works with; display only, never an install. */
 export interface BotMarketPluginInfo { name?: string; installed?: boolean }
 
-/** Icons for key capabilities: the BOT_CAPABILITY_ICONS whitelist, nothing free-form. */
 export const capabilityIcons: Record<BotCapabilityIcon, LucideIcon> = {
   code: Code2, check: Check, folder: Folder, file: FileText, target: Target, list: ListChecks, layout: LayoutPanelTop,
   search: Search, history: History, chart: BarChart3, alert: AlertTriangle,
   layers: Layers, link: Link2, video: Video,
 };
 
-/** Entrance stagger index (DESIGN.md §14.4); identity and capabilities take 0 and 1. */
 export const rise = (index: number) => ({ '--rise-index': index }) as CSSProperties;
 
 function Card({ children, className }: { children: ReactNode; className?: string }) {
@@ -26,7 +23,6 @@ function Card({ children, className }: { children: ReactNode; className?: string
 }
 const Tag = ({ children }: { children: ReactNode }) => <span className="rounded-full border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2 py-0.5 text-12 text-[var(--text-secondary-mid)]">{children}</span>;
 
-/** One module: label and count, then its rows. */
 function Module({ title, icon: Icon, count, index, heading, children }: { title: string; icon: LucideIcon; count?: number; index: number; heading?: ReactNode; children: ReactNode }) {
   return <section className={cn('bot-market-rise', heading ? 'pt-6' : 'pt-8')} style={rise(index)}>
     {heading}
@@ -39,11 +35,9 @@ function Module({ title, icon: Icon, count, index, heading, children }: { title:
 
 export function BotMarketModules({ entry, plugins, heading }: { entry: BotMarketEntry; plugins: Record<string, BotMarketPluginInfo>; heading: ReactNode }) {
   const { t, i18n } = useTranslation();
-  // Modules without data are hidden; the entrance order follows what is shown (at most 6 segments).
   let next = 2;
   const index = () => Math.min(next++, 5);
   const modules: ReactNode[] = [];
-  // Module icons: teammate settings entries (botSettingsIcons) for skills, memory and routines; work tools are plugins, so they use the sidebar Plugins icon.
   let headingSlot: ReactNode = heading;
   const take = () => { const slot = headingSlot; headingSlot = undefined; return slot; };
   if (entry.skills.length) modules.push(<Module key="skills" title={t('bots.market.skills')} icon={botSettingsIcons.capabilities} count={entry.skills.length} index={index()} heading={take()}>
@@ -93,8 +87,6 @@ function ToolRow({ id, purpose, info }: { id: string; purpose: string; info?: Bo
       <span className="text-14 font-medium text-[var(--text-primary)]">{info?.name ?? id}</span>
       <span className="min-w-0 text-13 leading-5 text-[var(--text-secondary-mid)]">{purpose}</span>
     </div>
-    {/* Both state labels share one grid cell, so the cell is as wide as the longer one in any language and a late
-        projection only fades the right label in; the row never changes width or height. */}
     <span data-plugin-status className="inline-grid shrink-0 justify-items-end whitespace-nowrap text-right text-12 text-[var(--text-secondary-mid)]">
       <span aria-hidden={!installed} className={cn(statusCell, installed ? 'opacity-100' : 'opacity-0')}>{t('bots.market.pluginInstalled')}</span>
       <span aria-hidden={!notInstalled} className={cn(statusCell, notInstalled ? 'opacity-100' : 'opacity-0')}>{t('bots.market.pluginNotInstalled')}</span>

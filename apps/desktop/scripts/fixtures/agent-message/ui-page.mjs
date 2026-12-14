@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 
-/** Orca Lead / Worker messages on the reply side: sender row, rail, five-line preview (message-source.md 2026-12-04). */
 export default {
   name: 'agent-message', entry: './agent-message-fixture.tsx', viewport: { width: 820, height: 1180 },
   real: 'UserMessage with host-stamped Orca origins: AgentMessage, UserAgentMessage, agentMessageSender, MarkdownRenderer, MessageActionBar',

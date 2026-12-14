@@ -20,7 +20,6 @@ import type { useCloudAuthorization } from './useCloudAuthorization';
 import type { CloudImTarget } from './cloudImTarget';
 import { CloudDesktopFallback } from './CloudDesktopFallback';
 
-/** The status call each local card reads; replies come with saved credentials removed. */
 const statusCalls = {
   telegram: 'telegramBot:get-status',
   discord: 'discordBot:get-status',
@@ -52,10 +51,6 @@ export const personalBotChannels = [
 ] as const;
 export type PersonalBotChannel = (typeof personalBotChannels)[number];
 
-/** Target-only controllers for the SAME native views. Never instantiate a local bot hook.
- * Inputs live for one ticket only (the parent keys this controller by that ticket).
- * Passwords are not prefilled, read back, persisted or sent with a different action.
- */
 export function CloudPersonalBotSettings({
   channel,
   deviceId,
@@ -76,7 +71,6 @@ export function CloudPersonalBotSettings({
   readStatus,
 }: {
   channel: PersonalBotChannel;
-  /** The instance, for settings left to its own page. */
   deviceId: string;
   targetName: string;
   item: ManagementItem;
@@ -87,14 +81,11 @@ export function CloudPersonalBotSettings({
   summary?: ImDefaultSettingsSummary | null;
   supplementary: ReactNode;
   telegramSettings?: ReactNode;
-  /** Target notification controls; `undefined` when the target does not offer them. */
   notificationSettings?: ReactNode;
   pending: boolean;
   run: ReturnType<typeof useCloudAuthorization>['run'];
   cancel(): Promise<void>;
-  /** The instance's WeChat working directory row; absent on runtimes without the IM channel. */
   workingDirectory?: ReactNode;
-  /** Reads the same connection status as the local card; absent on older runtimes. */
   readStatus?: CloudImTarget['call'];
 }) {
   const { t } = useTranslation();
@@ -114,8 +105,6 @@ export function CloudPersonalBotSettings({
   }, [readStatus, statusCall, expanded, item.status]);
   const validationError = null;
   useEffect(() => {
-    // The controller lives above the native accordion, unlike the old form.
-    // Clear its draft when the editor closes as well as when the ticket changes.
     if (!expanded) setValues({});
   }, [expanded]);
   const form = item.actions.find((a) => a.intent === 'connect' && a.fields.length > 0);
@@ -205,7 +194,6 @@ export function CloudPersonalBotSettings({
     idPrefix: 'cloud-',
     canDisconnect: !!disconnectAction,
     canReconnect: !!reconnectAction,
-    // With the instance's own status the local card shows its own account details.
     connectionDetails: remote ? undefined : details,
   };
   let view: ReactNode;
@@ -270,7 +258,6 @@ export function CloudPersonalBotSettings({
         <FeishuBotSectionView
           {...common}
           notificationSettings={notifications('settings.feishuBot.lifecycleAnnouncement.label')}
-          // 云端表单没有本机 IPC: 飞书继续手填凭证。
           credentialEntry="form"
           canSubmit={valid}
           services={
@@ -378,8 +365,6 @@ export function CloudPersonalBotSettings({
                   : status,
             botUsername: remote?.botUsername ?? null,
             validationError,
-            // The draft is cleared on submit and a failed save is reported by the operation,
-            // including a handshake timeout, so there is no kept-input timeout state here.
             saveTimedOut: false,
             isSaving: pending,
             isDisconnecting: false,
@@ -392,7 +377,6 @@ export function CloudPersonalBotSettings({
                 await reconnect();
                 return;
               }
-              // Going offline keeps the token, like the local switch; it opens no page.
               if (!readStatus || disabled || togglingOnline) return;
               setTogglingOnline(true);
               try {
@@ -401,7 +385,6 @@ export function CloudPersonalBotSettings({
                   { online: false },
                 );
                 setRemote(await readStatus<RemoteStatus>('telegramBot:get-status'));
-                // Like the local switch, only reaching offline counts as success.
                 if (result?.status?.kind === 'offline')
                   toast.success(t('logic.toasts.telegramBotWentOffline'));
                 else

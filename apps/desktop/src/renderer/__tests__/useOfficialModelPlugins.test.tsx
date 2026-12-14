@@ -5,9 +5,6 @@ import { getDataOwnerGeneration, setDataOwnerGeneration } from '../contexts/data
 import { invalidateOfficialModelPlugin, useOfficialModelPlugins } from '../components/settings/useOfficialModelPlugins';
 import type { OfficialModelPluginPage } from '../../shared/pluginMarket';
 
-// Unit: real discovery hook lifecycle (engineering-conventions §8.3–8.4).
-// Wizard tests cover selection, not close/reopen, owner changes or expired page batches.
-// Minimal regressions: two consumers, a delayed response, or advancing the five-minute clock.
 const item = (id: string) => ({ pluginId: id, ghostId: id, name: id, description: '' });
 const page = (ids: string[], nextCursor: string | null = null): OfficialModelPluginPage => ({
   items: ids.map(item), officialIds: ids, nextCursor, totalOfficial: null,
@@ -40,9 +37,6 @@ describe('official model discovery cache', () => {
   });
   afterEach(() => { cleanup(); setDataOwnerGeneration(null); document.documentElement.removeAttribute('data-app-hidden'); vi.useRealTimers(); });
 
-  // Regression: cloud AddProviderWizard disables this feature and forbids local bridges.
-  // The existing cloud setup test catches the crash; this unit case also proves a disabled
-  // consumer cannot replace the active local catalog or cancel its pending request.
   it('does not touch the local bridge or active catalog when disabled', async () => {
     let finish!: (value: OfficialModelPluginPage) => void;
     read.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
@@ -175,8 +169,6 @@ describe('official model discovery cache', () => {
     expect(hook.result.current.items).toEqual([item('online')]);
   });
 
-  // A reconnect can arrive before the previous network read has settled. Preserve one
-  // recovery request, coalesce repeated events, and cancel it when the picker closes.
   it.each(['failed', 'succeeded', 'closed'] as const)('handles reconnect overlapping a %s pending read', async outcome => {
     let finish!: (value: OfficialModelPluginPage) => void;
     let fail!: (error: Error) => void;
@@ -190,7 +182,6 @@ describe('official model discovery cache', () => {
     if (outcome !== 'closed') expect(hook.result.current.items).toEqual([item(outcome === 'failed' ? 'one' : 'fresh')]);
   });
 
-  // A successful continuation appends to the old batch and cannot absorb a reconnect.
   it('refreshes page one after an overlapping continuation succeeds', async () => {
     const hook = renderHook(() => useOfficialModelPlugins(true, 'en'));
     await flush();
@@ -226,7 +217,6 @@ describe('official model discovery cache', () => {
     expect(hook.result.current.items).toEqual([item('restored')]);
   });
 
-  // Electron may keep document.visibilityState visible in a minimized window.
   it.each([true, false])('defers native-hidden foreground reads until shown (reconnect %s)', async reconnect => {
     const hook = renderHook(() => useOfficialModelPlugins(true, 'en'));
     await flush();

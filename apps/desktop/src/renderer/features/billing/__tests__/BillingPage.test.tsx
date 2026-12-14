@@ -30,8 +30,6 @@ const billingLocales = {
   ...invoiceLocales, de, es, fr, 'pt-BR': ptBR, 'pt-PT': ptPT,
   'zh-Hans-x-lzh': zhHansLzh, 'zh-Hant-x-lzh': zhHantLzh,
 };
-// The page formats period ends in the machine's local time zone. Build the instants that
-// tests read back as a calendar date from local noon, so the date holds in every zone.
 const localNoon = (year: number, month: number, day: number) => new Date(year, month - 1, day, 12).toISOString();
 
 const i18n = createInstance();
@@ -60,10 +58,6 @@ const modelCatalogMocks = vi.hoisted(() => ({
 
 const authState = vi.hoisted(() => ({ dataOwnerId: 'account-fixture' as string | null }));
 
-/**
- * 计费页只用 useSearchParams 消费 `?intent=topup|subscribe|plan-change` 深链，不需要真的挂 Router：
- * 用一个可读写的 URLSearchParams 替身，既能驱动深链分支，也能断言参数被摘除。
- */
 const routerState = vi.hoisted(() => ({ search: '' as string }));
 
 const checkout = {
@@ -123,8 +117,6 @@ vi.mock('@/features/feature-context', () => ({
 vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => ({ dataOwnerId: authState.dataOwnerId }),
 }));
-// 只覆写 useSearchParams(深链 ?intent=topup 的读写口),其余导出保留真实实现 ——
-// 全量替换会让后续用到 Link / useNavigate 等导出的用例拿到 undefined 才炸在别处。
 vi.mock('react-router-dom', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-router-dom')>()),
   useSearchParams: () => [
@@ -143,8 +135,6 @@ vi.mock('@/lib/toast', () => ({
     success: uiMocks.toastSuccess,
   },
 }));
-// 只替换 hook 本身:同模块的 phaseForOrder 是纯函数,订单记录的状态文案刻意复用它
-// (支付弹窗与列表必须由同一个判据推导),整模块 mock 掉会把那条依赖一起挖空。
 vi.mock('../useBillingCheckout', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../useBillingCheckout')>()),
   useBillingCheckout: () => checkout,
@@ -449,7 +439,6 @@ describe('BillingPage remote catalog rendering', () => {
           getCurrentSubscription: vi.fn(async () => ({ subscription: null })),
           listOrders: vi.fn(async () => ({ orders: [], nextCursor: null })),
           listPaymentHistory: vi.fn(async () => ({ records: [], nextCursor: null })),
-          // 没买过卡：成功读到空列表时不显示「我买的礼品卡」。
           listPurchasedGiftCards: vi.fn(async () => ({ cards: [], nextCursor: null, emailSupported: false })),
           openPaymentRedirect: vi.fn(async () => ({ success: true })),
         },
@@ -684,12 +673,6 @@ describe('BillingPage remote catalog rendering', () => {
     expect(screen.queryByText((text) => text.startsWith('billing.recovery'))).toBeNull();
   });
 
-  // D20 replaces D19 (unit): exercise the real BillingPage header controls and
-  // visible rows. Previous coverage only grouped/collapsed history. Mixed states and expiry
-  // dates, 21/30 records and 0/9/10 records expose sorting, page boundaries,
-  // partial last pages and empty/single-page behavior without changing the API.
-  // 人工审查后的排序契约：active 优先，各组按到期时间排序；旧测试把未到期的
-  // depleted/voided 排在 active 前。五条乱序状态通过真实页面验证顺序和金额（unit）。
   it('sorts active grants first and each group by expiry while preserving usage details', async () => {
     const now = Date.now();
     window.electronAPI.billing.getCreditUsage = vi.fn(async () => ({
@@ -863,8 +846,6 @@ describe('BillingPage remote catalog rendering', () => {
     expect(screen.queryByRole('button', { name: 'billing.orders.history.next' })).toBeNull();
   });
 
-  // D17: render the server's stable source as a localized name, without guessing
-  // from displayName. Existing grant coverage only exercised source-less records (unit).
   it.each([
     ['en', 'Rollover grant'],
     ['zh-CN', '滚存额度'],
@@ -896,9 +877,6 @@ describe('BillingPage remote catalog rendering', () => {
     expect(within(rows[2]).getByText('Other gift')).toBeTruthy();
   });
 
-  // Server contract (unit): gift_card/rollover objects and null can share
-  // one usage response. Earlier cases rendered these origins separately; this
-  // checks the real BillingPage keeps both localized names and the null fallback.
   it('shows gift card and localized rollover names from the same usage response', async () => {
     const grant = {
       originalAmount: '10', usedAmount: '0', remainingAmount: '10',
@@ -928,8 +906,6 @@ describe('BillingPage remote catalog rendering', () => {
     expect(screen.queryByText('Server rollover fallback')).toBeNull();
   });
 
-  // 契约：礼品卡到账的赠送在明细里要认得出来。此前这一行只显示通用名称，和其它赠送无法区分。
-  // 组件层：真实 BillingPage + 假的宿主数据，验证名称的选择规则，不涉及服务端如何标注来源。
   it('names a redeemed gift card with its sender, and keeps other grants as they were', async () => {
     const grant = (grantId: string, extra: Record<string, unknown>) => ({
       grantId,
@@ -948,7 +924,6 @@ describe('BillingPage remote catalog rendering', () => {
       promotional: { remaining: '60', used: '0', total: '60' },
       promotionalGrants: [
         grant('gift', { source: { type: 'gift_card' as const, senderName: 'Cindy Team' } }),
-        // 礼品卡来源优先于 Gateway 上的名称；没有来源的赠送沿用原来的名称或通用名称。
         grant('named', { displayName: 'Welcome grant' }),
         grant('plain', {}),
       ],
@@ -1048,7 +1023,6 @@ describe('BillingPage remote catalog rendering', () => {
     expect(modelCatalogMocks.refreshBuiltinProviderModels).toHaveBeenCalledTimes(1);
   });
 
-  // 「购买礼品卡」只在目录真的在卖礼品卡时出现；礼品卡是一次性付款，不能被当成订阅渠道滤掉。
   it('offers Buy Gift Card only when the catalog sells gift cards', async () => {
     const view = render(<BillingPage />);
     await screen.findByText('billing.giftCard.action');
@@ -1070,8 +1044,6 @@ describe('BillingPage remote catalog rendering', () => {
     expect(await screen.findByText('billing.giftCardPurchase.action')).toBeTruthy();
   });
 
-  // 买礼品卡不改买家自己的余额和分组：付款完成后换成「礼品卡已备好」，只列这一单的卡，
-  // 不重拉模型目录；之后在「我买的礼品卡」里一直能找到它们。
   it('turns a paid gift card checkout into the cards-ready dialog for that order', async () => {
     const giftOrder = {
       orderId: 'order_gift',
@@ -1133,7 +1105,6 @@ describe('BillingPage remote catalog rendering', () => {
     expect(window.electronAPI.billing.revealPurchasedGiftCard).toHaveBeenCalledWith({ cardId: 'card_1', faceCode: 'cat' });
   });
 
-  // 「我买的礼品卡」读取失败要显示错误与重试；只有成功读到空列表或旧服务端没有这个接口时才不显示。
   it.each([
     ['an outage', () => new Error('timeout'), true],
     ['an old server', () => Object.assign(new Error('[NOT_FOUND] no route'), { code: 'NOT_FOUND' as const }), false],
@@ -1153,8 +1124,6 @@ describe('BillingPage remote catalog rendering', () => {
     }
   });
 
-  // 退款或拒付还在处理的卡（ON_HOLD）之后可能恢复：显示「处理中，暂不可用」，不给取码、发信等操作，
-  // 也不说已退款。
   it('shows a card held by a pending refund or chargeback as processing, without actions', async () => {
     const held = {
       cardId: 'card_held', orderId: 'order_gift', faceCode: 'cat', face: null, amount: '100', currency: 'cny',
@@ -1166,14 +1135,11 @@ describe('BillingPage remote catalog rendering', () => {
     }));
     render(<BillingPage />);
     expect(await screen.findByText(/billing\.giftCardPurchase\.list\.status\.onHold/)).toBeTruthy();
-    // 处理中的卡之后可能恢复：卡面照常显示，只有已退款的卡变淡（DESIGN.md 礼品卡卡面一节）。
     expect(screen.getByRole('img', { name: /billing\.giftCard\.cardLabel/ }).closest('.opacity-50')).toBeNull();
     expect(screen.queryByText(/billing\.giftCardPurchase\.list\.status\.refunded/)).toBeNull();
     expect(screen.queryByRole('button', { name: /billing\.giftCardPurchase\.actions\./ })).toBeNull();
   });
 
-  // 付款成功后发卡结果可能还没读到（列表请求失败，或先于发卡可见）：按退避有限次重读，读到这一单的卡
-  // 就显示；一直没有才说「稍后会出现在我买的礼品卡」。关闭弹窗后不再读。
   it.each([
     ['shows the cards once they appear', 3, 'billing.giftCardPurchase.done.title:{"count":1}'],
     ['gives up after a bounded wait', 1 + PURCHASED_CARDS_RETRY_DELAYS_MS.length, 'billing.giftCardPurchase.done.missing'],
@@ -1186,7 +1152,6 @@ describe('BillingPage remote catalog rendering', () => {
         claimedByName: null, purchasedAt: '2026-11-19T08:01:00.000Z', email: null,
       };
       const empty = { cards: [], nextCursor: null, emailSupported: false };
-      // 第 1 次是进入计费页时的读取，之后是付款成功后的重读。
       const list = vi.fn()
         .mockResolvedValueOnce(empty)
         .mockRejectedValueOnce(new Error('timeout'))
@@ -1250,7 +1215,6 @@ describe('BillingPage remote catalog rendering', () => {
     }
   });
 
-  // 取码请求在离开计费页（含切换账号）之后才返回：不提示、不复制、不再读列表。
   it.each([
     ['rejected', 'reject'],
     ['resolved', 'resolve'],
@@ -1279,7 +1243,6 @@ describe('BillingPage remote catalog rendering', () => {
   });
 
   describe('sending a bought card by email', () => {
-    // 冷却倒计时按 Date.now 计算：冷却用例只冻结时钟（定时器照常），剩余秒数不随 CI 上用例的先后与耗时漂移。
     const freezeClock = () => {
       vi.useFakeTimers({ toFake: ['Date'] });
       vi.setSystemTime(new Date('2026-11-19T08:06:00.000Z'));
@@ -1310,7 +1273,6 @@ describe('BillingPage remote catalog rendering', () => {
       return screen.findByLabelText('billing.giftCardPurchase.email.recipient') as Promise<HTMLInputElement>;
     }
 
-    // 生产入口：计费页「我买的礼品卡」→「⋯」→ 发送到邮箱。发出后就地显示正在发送，不重读整页。
     it('sends an unclaimed card to the address the buyer typed and shows it as sending', async () => {
       window.electronAPI.billing.listPurchasedGiftCards = vi.fn(async () => page([card()]));
       const send = vi.fn(async () => ({ ok: true as const, card: card({ email: delivery('PENDING') }) }));
@@ -1329,13 +1291,10 @@ describe('BillingPage remote catalog rendering', () => {
       expect(window.electronAPI.billing.listPurchasedGiftCards).toHaveBeenCalledTimes(1);
     });
 
-    // 服务端明确拒绝时就地说明，不关弹窗；冷却中的卡写明还要等几秒，可以换邮箱。
     it.each([
       ['INVALID_EMAIL', () => ({ ok: false as const, reason: 'INVALID_EMAIL' as const }), 'billing.giftCardPurchase.email.invalid'],
       ['NOT_AVAILABLE', () => ({ ok: false as const, reason: 'NOT_AVAILABLE' as const }), 'billing.giftCardPurchase.toasts.unavailable'],
-      // 截止时间在用例执行时才算，不在加载测试文件时算。
       ['COOLDOWN', () => ({ ok: false as const, reason: 'COOLDOWN' as const, retryAt: Date.now() + 42_000 }), 'billing.giftCardPurchase.email.cooldown:{"seconds":42}'],
-      // 冷却中却没给出剩余时间：按服务端的 60 秒冷却倒计时，不能立刻又能发送。
       ['COOLDOWN without a deadline', () => ({ ok: false as const, reason: 'COOLDOWN' as const, retryAt: null }), 'billing.giftCardPurchase.email.cooldown:{"seconds":60}'],
     ])('explains %s in the dialog', async (_reason, result, message) => {
       freezeClock();
@@ -1362,7 +1321,6 @@ describe('BillingPage remote catalog rendering', () => {
       expect(screen.getByRole('button', { name: 'billing.giftCardPurchase.email.send' }).hasAttribute('disabled')).toBe(true);
     });
 
-    // 旧服务端的列表不带 email 字段：没有发信接口，不出现「发送到邮箱」。
     it('does not offer sending by email when the server cannot send', async () => {
       window.electronAPI.billing.listPurchasedGiftCards = vi.fn(async () => page([card()], false));
       render(<BillingPage />);
@@ -1372,12 +1330,10 @@ describe('BillingPage remote catalog rendering', () => {
       expect(screen.queryByRole('menuitem', { name: 'billing.giftCardPurchase.actions.sendEmail' })).toBeNull();
     });
 
-    // 邮件异步发出：仍在排队或发送中时每 5 秒重读第一页，最多 6 次；发出或窗口隐藏时不再读。
     it.each([
       ['keeps waiting', () => delivery('SENDING'), 'visible', 1 + EMAIL_REFRESH_MAX_ROUNDS],
       ['stops once sent', () => delivery('SENT'), 'visible', 2],
       ['pauses while hidden', () => delivery('SENDING'), 'hidden', 1],
-      // 某一轮读取失败后仍按剩余轮数继续读，而不是停在那一轮。
       ['keeps going after a failed read', 'fail-then-sent', 'visible', 3],
     ] as const)('re-reads delivery status at most a few times (%s)', async (_label, next, visibility, reads) => {
       vi.useFakeTimers();
@@ -1409,7 +1365,6 @@ describe('BillingPage remote catalog rendering', () => {
       }
     });
 
-    // 「加载更多」载入的卡发信后，刷新要读它所在的那一页；只读第一页时这张卡一直停在「发送中」。
     it('re-reads the page that holds an emailed card loaded through "load more"', async () => {
       vi.useFakeTimers();
       try {
@@ -1436,8 +1391,6 @@ describe('BillingPage remote catalog rendering', () => {
       }
     });
 
-    // 评审发现（PR #11412）：自己兑换了买来的卡之后，缓存的码不能再被复制出去（重读列表失败时这张卡
-    // 仍显示为未领取）。兑换弹窗只知道码：按码清掉缓存，手动粘贴兑换的也算。
     it('forgets a cached code once that code is redeemed, however it was typed', async () => {
       const reveal = vi.fn(async () => ({ code: 'C012-3456-789A-BCDE', claimUrl: null }));
       window.electronAPI.billing.revealPurchasedGiftCard = reveal;
@@ -1459,8 +1412,6 @@ describe('BillingPage remote catalog rendering', () => {
       unmount();
     });
 
-    // 评审发现（PR #11412）：发信请求在途时列表已重读（比如关掉弹窗后兑换了这张卡），晚到的发信结果不能
-    // 把已兑换的卡改回未领取、重新放出操作；改为再重读一次，以服务端当前状态为准。
     it('does not let a late send-to-email result overwrite a newer reload', async () => {
       const pending = card();
       const redeemed = { ...pending, status: 'REDEEMED_BY_YOU' as const, claimedAt: '2026-11-19T08:10:00.000Z' };
@@ -1492,8 +1443,6 @@ describe('BillingPage remote catalog rendering', () => {
       unmount();
     });
 
-    // 评审发现（PR #11412）：重读之前发出的发信状态刷新晚到时，不能用旧快照把刚兑换的卡改回未领取、
-    // 重新放出操作。
     it('drops an email-status refresh that started before a newer reload', async () => {
       vi.useFakeTimers();
       try {
@@ -1527,8 +1476,6 @@ describe('BillingPage remote catalog rendering', () => {
       }
     });
 
-    // 评审发现（PR #11412）：发送中的卡分散在很多已加载的分页时，每轮按页并发重读会随页数无上限地
-    // 放大请求。每轮最多重读几页、逐页串行。
     it('re-reads at most a few pages per round, one request at a time', async () => {
       vi.useFakeTimers();
       try {
@@ -1597,12 +1544,10 @@ describe('BillingPage remote catalog rendering', () => {
     const input = within(await screen.findByRole('alertdialog'));
     fireEvent.change(input.getByRole('textbox'), { target: { value: 'C0123456789ABCDE' } });
     fireEvent.click(input.getByRole('button', { name: 'billing.giftCard.continue' }));
-    // 预览后切到确认步骤（另一个对话框）；此时还没有领取，也不刷新目录。
     const confirm = await screen.findByRole('button', { name: 'billing.giftCard.confirmAction' });
     expect(modelCatalogMocks.refreshBuiltinProviderModels).not.toHaveBeenCalled();
     fireEvent.click(confirm);
 
-    // 兑换礼品卡与充值等同进入 paid tier：余额与 XD 模型目录都要当场重拉。
     await waitFor(() =>
       expect(modelCatalogMocks.refreshBuiltinProviderModels).toHaveBeenCalledWith('xd'),
     );
@@ -1634,7 +1579,6 @@ describe('BillingPage remote catalog rendering', () => {
     });
 
     const view = render(<BillingPage />);
-    // 服务端仍下发的动作以服务端为准展示，不用本地时钟提前藏码。
     const qrCode = await screen.findByAltText('billing.checkout.qrAlt');
     expect(qrCode.parentElement?.querySelectorAll('img')).toHaveLength(2);
     expect(vi.mocked(QRCode.toDataURL)).toHaveBeenCalledWith(
@@ -1643,7 +1587,6 @@ describe('BillingPage remote catalog rendering', () => {
     );
     expect(screen.queryByText('billing.checkout.actionExpiredBody')).toBeNull();
 
-    // 服务端判定过期后轮询响应把动作置空：切换为过期提示，不再显示二维码。
     Object.assign(checkout.state, { order: { ...order, paymentAction: null } });
     view.rerender(<BillingPage />);
     expect(await screen.findByText('billing.checkout.actionExpiredBody')).toBeTruthy();
@@ -1729,8 +1672,6 @@ describe('BillingPage remote catalog rendering', () => {
   });
 
   it('深链 ?intent=topup 直接打开充值弹窗，并把参数摘掉防返回/刷新重复弹', async () => {
-    // 供应商设置页的账户资产模块「余额充值」走的就是这条深链：充值弹窗依赖本页的
-    // 目录 / 选项 / checkout 状态，跨 feature 只投递意图。
     routerState.search = 'tab=billing&intent=topup';
 
     render(<BillingPage />);
@@ -1839,8 +1780,6 @@ describe('BillingPage remote catalog rendering', () => {
 
     fireEvent.click(screen.getByText('billing.settings.subscriptionCard.action'));
     await screen.findByText('Configured subscription');
-    // D1/D2/U6: the monthly purchase flow must keep the grant expiry explanation
-    // visible in both comparison and confirmation; older coverage only checked payment (unit).
     expect(screen.getByText(/^billing\.comparison\.rolloverMonthlySummary:/)).toBeTruthy();
     fireEvent.click(
       (await screen.findByText('Configured subscription'))
@@ -3204,8 +3143,6 @@ describe('BillingPage plan change', () => {
     await selectSubscriptionManagementAction('billing.settings.subscriptionCard.cancelAction');
     expect(uiMocks.confirm).toHaveBeenCalledTimes(1);
 
-    // 弹窗还开着时账号被换掉:section 按 dataOwnerId 重挂,但弹窗挂在 AuthProvider
-    // 之外仍然存活。此时确认不能落到新账号的订阅上。
     authState.dataOwnerId = 'account-switched';
     view.rerender(<BillingPage />);
     await openSubscriptionManagementMenu();
@@ -3356,7 +3293,6 @@ describe('BillingPage plan change', () => {
     });
     fireEvent.click(screen.getByText('billing.planChange.confirm'));
     await screen.findByText('billing.planChange.appliedTitle');
-    // APPLIED refreshes subscription, catalog, and balance exactly once more.
     await waitFor(() => expect(billing.getBalance).toHaveBeenCalledTimes(2));
     expect(billing.getCurrentSubscription).toHaveBeenCalledTimes(2);
     expect(modelCatalogMocks.refreshBuiltinProviderModels).toHaveBeenCalledWith('xd');
@@ -3678,7 +3614,6 @@ describe('BillingPage plan change', () => {
   });
 
   it('keeps new selection enabled when no current subscription exists (no INCOMPLETE task)', async () => {
-    // 服务端不再把未支付的首购作为“当前订阅”下发；页面必须允许正常重新选择。
     const billing = billingMocks();
     billing.getCurrentSubscription = vi.fn(async () => ({
       subscription: null,
@@ -3949,13 +3884,10 @@ describe('BillingPage plan change', () => {
     await waitFor(() =>
       expect(billing.cancelPlanChange).toHaveBeenCalledWith({ planChangeId: 'plan_change_down' }),
     );
-    // The canceled settle re-syncs the subscription projection for the banner.
     await waitFor(() => expect(billing.getCurrentSubscription).toHaveBeenCalledTimes(2));
   });
 
   it('ignores non-SCHEDULED pending changes and reopens target selection instead', async () => {
-    // 兼容旧服务端：即使投影里出现 AWAITING_PAYMENT，也不再提供“继续支付”入口；
-    // 变更套餐总是回到目标选择，由服务端在新报价时自动替换旧动作。
     const qr = {
       type: 'QR_CODE' as const,
       value: 'https://qr.alipay.example/plan-change',
@@ -3997,17 +3929,11 @@ describe('BillingPage plan change', () => {
   });
 });
 
-/**
- * 生产入口 BillingPage：全部已付订阅/充值沿用原行结构并可翻页，读取失败可重试。
- * 用户 2026-11-05 要求不改布局；无订单仍不显示整组，不新增商品名/账期行。
- * 新增回归的最小输入是已结束订阅账单、第二页失败及退款/零元账单；tier: unit/jsdom。
- */
 describe('BillingPage order history', () => {
   const order = (over: Partial<BillingPaymentOrder> = {}): BillingPaymentOrder => ({
     orderId: 'ord_8f21c4de9a',
     productCode: 'credit_topup',
     offerCode: 'credit_topup_custom',
-    // 刻意与余额 / 赠送池的数字不同:同一页里重复的金额会让断言抓错节点。
     amount: '33',
     currency: 'cny',
     status: 'SUCCEEDED',
@@ -4054,7 +3980,6 @@ describe('BillingPage order history', () => {
           listPaymentHistory,
           listPurchasedGiftCards: vi.fn(async () => ({ cards: [], nextCursor: null, emailSupported: false })),
           openPaymentRedirect: vi.fn(async () => ({ success: true })),
-          // 默认模拟还没上线应用内退款申请的服务端：提交后退回邮件申请。
           createRefundRequest: vi.fn(async () => ({ ok: false, reason: 'UNSUPPORTED' })),
           cancelRefundRequest: vi.fn(),
         },
@@ -4099,15 +4024,6 @@ describe('BillingPage order history', () => {
     }
   };
 
-  /**
-   * 测试价值
-   * - 生产入口与可观察结果：BillingPage 订单行「申请退款」→ 应用内申请弹窗；提交后行内显示申请进度，
-   *   进行中可查看、可撤回尚未开始退钱的申请；已全额退款的订单不再给退款入口。
-   * - 依据：model-access-server docs §6.4；服务端未上线时退回邮件申请由上面的邮件用例经同一入口覆盖。
-   * - 现有覆盖缺口：此前退款只有邮件草稿，没有应用内提交、进度和撤回。
-   * - 最小失败输入：一笔成功充值；申请状态 SUBMITTED / REFUNDING；订单 REFUNDED。
-   * - tier：unit/jsdom，IPC 用内存替身。
-   */
   const refundRequest = (status: string, message: string | null = null) => ({
     id: 'rr_1', status, reason: '买错了', message, refundedAmount: null,
     createdAt: '2026-12-02T02:00:00.000Z', updatedAt: '2026-12-02T02:00:00.000Z',
@@ -4188,7 +4104,6 @@ describe('BillingPage order history', () => {
     expect(screen.queryByRole('button', { name: 'billing.orders.refundRequest.viewAction' })).toBeNull();
   });
 
-  // The open progress dialog on page two must consume a late terminal result without turning into a new request form.
   it('refreshes refund progress on the current order page and keeps showing the result when the refund finishes', async () => {
     const history = install([order()], 'older');
     const [first] = (await history()).records;
@@ -4203,7 +4118,7 @@ describe('BillingPage order history', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'billing.orders.refundRequest.viewAction' }));
 
     const dialog = await screen.findByRole('alertdialog');
-    expect(history).toHaveBeenCalledTimes(4); // fixture, initial load, page two, progress refresh
+    expect(history).toHaveBeenCalledTimes(4);
     expect(history).toHaveBeenLastCalledWith({ limit: 10, cursor: 'older' });
     expect(within(dialog).getByText('billing.orders.refundRequest.status.SUBMITTED')).toBeTruthy();
     expect(within(dialog).queryByRole('button', { name: 'billing.orders.refundRequest.cancelAction' })).toBeNull();
@@ -4260,8 +4175,6 @@ describe('BillingPage order history', () => {
     expect(screen.getByRole('button', { name: 'billing.orders.invoice.selfService.statuses.VOID_REQUESTED' })).toBeTruthy();
   });
 
-  // 用户要求帮助入口位于内容末尾且能打开反馈邮件；原用例只覆盖纯文本。
-  // 最小输入：无订单/一笔成功订单；unit/jsdom 验证真实页面，不启动邮件应用。
   it.each([false, true])('opens feedback email from the page footer (has orders: %s)', async (hasOrders) => {
     await i18n.changeLanguage('zh-CN');
     install(hasOrders ? [order()] : []);
@@ -4295,8 +4208,6 @@ describe('BillingPage order history', () => {
     ));
   });
 
-  // 旧服务端只支持邮件时，把原表单原因原样带入草稿，不要求用户重输。
-  // 最小输入：一笔成功充值，直接点击该行退款按钮；tier: unit/jsdom，无真实发信。
   it('opens a refund draft for the feedback inbox with the submitted reason', async () => {
     await i18n.changeLanguage('zh-CN');
     const history = install([order()]);
@@ -4412,8 +4323,6 @@ describe('BillingPage order history', () => {
     expect(history).toHaveBeenLastCalledWith({ limit: 10 });
   });
 
-  // In the real billing page, a delayed page response can arrive while an
-  // invoice draft is open. Unit/jsdom covers the otherwise untested empty page.
   it('keeps the invoice draft open when a pending page returns no records', async () => {
     const history = install([order()], 'page_two');
     const [first] = (await history()).records;
@@ -4439,8 +4348,6 @@ describe('BillingPage order history', () => {
     expect(screen.queryByRole('heading', { name: 'billing.orders.title' })).toBeNull();
   });
 
-  // Unit/jsdom: on the real page, the latest invoice wins in either completion
-  // order. The older pagination tests only vary read completion order.
   it.each([
     { action: 'submit', readFirst: false, readStatus: null, expectedStatus: 'REQUESTED' },
     { action: 'withdraw', readFirst: false, readStatus: 'REQUESTED', expectedStatus: null },
@@ -4515,7 +4422,6 @@ describe('BillingPage order history', () => {
     }
     expect(screen.getByText('CN¥44.00')).toBeTruthy();
     if (withdrawing && readFirst && readStatus === 'ISSUED') {
-      // The newer detail replaced the dialog that started the withdrawal.
       const details = within(screen.getByRole('dialog'));
       expect(details.getByText('billing.orders.invoice.selfService.statuses.ISSUED')).toBeTruthy();
       expect(details.queryByRole('button', { name: 'billing.orders.invoice.selfService.cancelAction' })).toBeNull();
@@ -4551,8 +4457,6 @@ describe('BillingPage order history', () => {
     expect(history).toHaveBeenCalledTimes(2);
   });
 
-  // Unit/jsdom: the refresh after NOT_AVAILABLE is distinct from successful
-  // writes. Only the active invoice for the selected order can replace Submit.
   it.each([true, false])('keeps the draft after a conflict (invoice found for this order: %s)', async (matchesOrder) => {
     const history = install([order(), order({ orderId: 'another_order' })]);
     const [first, second] = (await history()).records;
@@ -4608,8 +4512,6 @@ describe('BillingPage order history', () => {
     }
   });
 
-  // Unit/jsdom: cover keyboard exit from each open order view. Previous
-  // close tests assert dismissal, which can pass while focus falls to body.
   it.each([
     ['request', 'billing.orders.invoice.action'],
     ['detail', 'billing.orders.invoice.selfService.statuses.REQUESTED'],
@@ -4718,7 +4620,6 @@ describe('BillingPage order history', () => {
     expect(await screen.findByText('billing.orders.title')).toBeTruthy();
     expect(screen.getByText('billing.orders.count:{"count":1}')).toBeTruthy();
     expect(screen.getByText('billing.orders.description')).toBeTruthy();
-    // 展示首尾并固定脱敏中段，不把完整订单号写进可见文本或原生 title。
     const orderIdButton = screen.getByRole('button', {
       name: 'billing.orders.copy.action:{"id":"c2309a98****51f13c7f"}',
     });
@@ -5036,7 +4937,6 @@ describe('BillingPage order history', () => {
       }),
     ).toBeTruthy();
     expect(shortOrderButton.className).toContain('max-w-full');
-    // 长订单号为同行的两个操作按钮让出空间；行高由真实 UI 场景核对，悬停提示继续脱敏。
     expect(shortOrderButton.querySelector('span')?.getAttribute('title')).toBe(
       'billing.orders.orderId:{"id":"ord_8f****c4de9a"}',
     );
@@ -5095,7 +4995,6 @@ describe('BillingPage order history', () => {
     await screen.findByText('billing.orders.title');
     const baseline = listOrders.mock.calls.length;
 
-    // 支付阶段变化仍读取服务端已确认历史，未付款的本次尝试不进入记录。
     checkout.state = {
       ...initialState,
       open: true,
@@ -5105,12 +5004,10 @@ describe('BillingPage order history', () => {
     rerender(<BillingPage />);
     await waitFor(() => expect(listOrders.mock.calls.length).toBe(baseline + 1));
 
-    // 失败落位后仍只读取成功历史，错误提示由支付弹窗承接。
     checkout.state = { ...checkout.state, phase: 'FAILED' };
     rerender(<BillingPage />);
     await waitFor(() => expect(listOrders.mock.calls.length).toBe(baseline + 2));
 
-    // 同一相位重复渲染不重拉:effect 只认「相位变化」,不是每次 render 都打接口。
     rerender(<BillingPage />);
     await screen.findByText('billing.orders.title');
     expect(listOrders.mock.calls.length).toBe(baseline + 2);
@@ -5157,7 +5054,6 @@ describe('BillingPage order history', () => {
     await screen.findByText('billing.orders.title');
     expect(screen.getByText('alipay')).toBeTruthy();
     expect(screen.queryByText('billing.paymentActions.QR_CODE')).toBeNull();
-    // 缺支付方式的那一单占位,不把列整掉。
     expect(screen.getByText('—')).toBeTruthy();
   });
 

@@ -24,11 +24,10 @@ function activate() {
     return writing;
   });
   for (const notify of listeners) notify();
-  // A switch back to this account must see its last already-issued write.
   void writing.then(async () => {
     if (owner !== getMobileAuthOwner()) return;
     let stored: string | null = null;
-    try { if (key) stored = await AsyncStorage.getItem(key); } catch { /* Start with an empty cache. */ }
+    try { if (key) stored = await AsyncStorage.getItem(key); } catch { }
     if (owner !== getMobileAuthOwner()) return;
     current.restore(stored);
     loaded = true;

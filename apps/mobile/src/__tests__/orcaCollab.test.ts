@@ -26,8 +26,6 @@ function executeDetail<T>(code: string, globals: Record<string, unknown>): T {
   return new Function(...Object.keys(globals), emitted)(...Object.values(globals));
 }
 
-// orcaCollab 卡片文案已 i18n 化;固定 zh-CN 让字面量断言与语言环境解耦
-// (全局 mock 默认 en-US)。
 beforeAll(async () => {
   await i18n.changeLanguage('zh-CN');
 });
@@ -74,7 +72,6 @@ describe('orcaCollab dispatch tool classification', () => {
     expect(classifyOrcaDispatchTool('mcp__cindy_orca__send_to_worker')).toBe('send');
     expect(classifyOrcaDispatchTool('mcp__lizi_orca__send_to_worker')).toBe('send');
     expect(classifyOrcaDispatchTool('Read')).toBeNull();
-    // 不误匹配前缀粘连的无关 tool 名。
     expect(classifyOrcaDispatchTool('xcreate_worker')).toBeNull();
   });
 });
@@ -109,6 +106,14 @@ describe('buildOrcaDispatchCard', () => {
     });
   });
 
+  it('keeps the empty batch title distinct from the body fallback', () => {
+    expect(buildOrcaDispatchCard('mcp__cindy_orca__create_workers', { workers: [] })).toEqual({
+      variant: 'dispatch',
+      title: '批量派活给多个 Worker',
+      body: '批量创建 Worker',
+    });
+  });
+
   it('summarizes send_to_worker with the message body', () => {
     const card = buildOrcaDispatchCard('mcp__cindy_orca__send_to_worker', {
       target_session_id: 'sess-123',
@@ -131,7 +136,6 @@ describe('parseOrcaPersistedMessage', () => {
   it('parses an already-object report and falls back to the generic Worker title', () => {
     expect(parseOrcaPersistedMessage({ orcaSource: 'worker', content: '已修复' }))
       .toEqual({ variant: 'report', title: '来自 Worker 的消息', body: '已修复' });
-    // 主机反查不到 role 时退回的通用值不当角色名显示。
     expect(parseOrcaPersistedMessage({ orcaSource: 'worker', content: 'x' }, 'Worker')?.title)
       .toBe('来自 Worker 的消息');
   });
@@ -179,6 +183,7 @@ describe('normalizeRemoteMessages with orca collaboration', () => {
     const dispatch = items.find((item) => item.source.id === 'dispatch');
     expect(dispatch?.kind).toBe('system');
     expect(dispatch?.orcaCard).toEqual({ variant: 'dispatch', title: '派活给 Worker api', body: '建接口' });
+    expect(dispatch?.orcaDispatchEvidence).toBeUndefined();
 
     const report = items.find((item) => item.source.id === 'report');
     expect(report?.kind).toBe('user');
@@ -186,7 +191,6 @@ describe('normalizeRemoteMessages with orca collaboration', () => {
     expect(report?.orcaCard).toEqual({ variant: 'report', title: '来自 Worker「api」的消息', body: '接口完成' });
   });
 
-  // 回归：合批仍带首个 Worker 身份，历史归一化必须用总数覆盖卡头且不跳转它（unit）。
   it('renders a system batch with its total and every original Worker report', () => {
     const body = 'Worker A (worker-1): done\nA full report\nWorker B (worker-2): error\nB full report';
     const [item] = normalizeRemoteMessages([message({ id: 'batch', role: 'user',
@@ -210,7 +214,6 @@ describe('normalizeRemoteMessages with orca collaboration', () => {
     ]);
     expect(item).toMatchObject({
       kind: 'user',
-      // Lead 的消息在 worker 任务里是新一轮输入,仍是 turn 边界。
       label: 'user',
       body: '先跑一遍测试',
       align: 'agent',
@@ -354,8 +357,6 @@ describe('selectVisibleDeviceSessions', () => {
     const detail = ts.createSourceFile('device.tsx', readFileSync(resolve(process.cwd(), 'app/devices/[deviceId].tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
     const names = new Set(['sessions', 'effectiveScheduleIndex', 'sections']);
     const declarations: string[] = [];
-    // Only the component's derived rows feed its sections. A nested sync read
-    // also calls its response `sessions`; it must not enter this lexical scope.
     const component = detail.statements.find((node): node is ts.FunctionDeclaration =>
       ts.isFunctionDeclaration(node) && node.name?.text === 'DeviceDetailScreenContent');
     if (!component?.body) throw new Error('Missing device detail component');
@@ -377,7 +378,6 @@ describe('selectVisibleDeviceSessions', () => {
       declarations.join(String.fromCharCode(10)) + '; return { sections };', {
         useMemo: (compute: () => unknown) => compute(), selectVisibleDeviceSessions,
         buildRemoteSessionSections,
-        // The real detail sections now also consume alias metadata; worker filtering remains unchanged.
         visibleWorkerIds: new Set(), projectAliases: new Map(), allSessions, deviceId: 'dev-a', projectWorkingDir: '/repo/cindy',
         messagePreviewIndex: new Map(), pendingInteractionIndex: new Map(), scheduleIndex: new Map(),
         applyRemoteScheduleTimingsToIndex, scheduleEventSnapshot: { scheduleTimings: new Map() },
@@ -402,7 +402,6 @@ describe('MessageRenderer wires the orca card', () => {
     const show = (deviceId: string) => createElement(renderer.RenderItemView, { item, actions: { remoteDeviceId: deviceId, screenWidth: 320 } });
     const toggle = () => host.querySelector<HTMLButtonElement>('[data-testid="message.orcaCard.dispatch"]')!;
     try {
-      // Legacy dispatch toggles recorded collapsed state and cannot become new expansions.
       expansion.setExpanded('orca-toggled-' + JSON.stringify([1, JSON.stringify(['dev-a', 'dispatch']), 'dispatch']), true);
       act(() => root.render(show('dev-a')));
       expect(toggle().getAttribute('aria-expanded')).toBe('false');

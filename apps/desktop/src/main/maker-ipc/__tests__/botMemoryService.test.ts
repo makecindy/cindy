@@ -1,25 +1,25 @@
-/**
- * 伙伴记忆页服务:列表只含四类正式记忆、搜索走 store 检索、保存 / 删除前做并发比对,
- * 改正文时摘要按首句刷新,连续改动只合并请求一次运行时刷新。
- *
- * 读写落在真实的 MemoryStorage(文件 + MEMORY.md 索引),只有 FTS 检索用替身。
- */
-
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   DEFAULT_MEMORY_CONFIG,
+  loadMemoryContext,
+  MakerMemoryManager,
+  MemoryError,
   MemoryStorage,
+  type Logger,
   type MakerMemoryStore,
   type SearchHit,
 } from '@cindy/maker-core';
 
 import { BOT_MEMORY_CHANGED } from '../../../shared/botMemory';
 import { importFailureCode } from '../../bot-import/types.js';
+import { botMemoryEntryResourceId, createBotRemoteMemoryEditor } from '../../localDb/ipc/botRemoteMemory.js';
 import { botMemoryDescriptionFromBody, createBotMemoryService } from '../botMemoryService';
+import { createMakerMemoryEntriesService } from '../makerMemoryEntriesService';
 
 let dir = '';
 let storage: MemoryStorage;
@@ -52,6 +52,7 @@ afterEach(async () => {
 function setup(options: { bot?: { canonicalSessionId: string | null; scopeKey?: string } | null } = {}) {
   const store = {
     list: () => storage.list(),
+    readCoreMemory: () => storage.readCoreMemory(),
     read: (filename: string) => storage.read(filename),
     write: (opts: Parameters<MemoryStorage['write']>[0]) => storage.write(opts),
     update: (...args: Parameters<MemoryStorage['update']>) => storage.update(...args),
@@ -91,7 +92,6 @@ describe('bot memory service', () => {
     ]);
   });
 
-  // 依据：项目模式伙伴的记忆在项目里；缺口：设置页仍读旧的 bot: 记忆。tier：unit。
   it('reads a project-mode teammate\'s memory from its project', async () => {
     const { service, getStore } = setup({ bot: { canonicalSessionId: 'session-1', scopeKey: '/bots/bot-1/workspace' } });
     await service.list('bot-1');
@@ -101,16 +101,98 @@ describe('bot memory service', () => {
     expect(classic.getStore).toHaveBeenCalledWith('bot:bot-1');
   });
 
-  it('searches through the store and skips internal or vanished hits', async () => {
-    const { service, store } = setup();
+  it('shows saved V2 core-only memory that is loaded in a new session, without displaying the V1 derived index or an empty core', async () => {
+    const v2Workspace = path.join(dir, 'v2', 'workspace');
+    const emptyWorkspace = path.join(dir, 'empty', 'workspace');
+    const v2Dir = path.join(v2Workspace, '.cindy', 'memory');
+    const emptyDir = path.join(emptyWorkspace, '.cindy', 'memory');
+    await fs.mkdir(v2Dir, { recursive: true });
+    const core = '# Core memory\n- Synthetic preference: reply with violet-pineapple.';
+    await fs.writeFile(path.join(v2Dir, 'MEMORY.md'), core);
+    const logger: Logger = {
+      trace: () => {}, debug: () => {}, info: () => {}, warn: () => {}, error: () => {}, fatal: () => {}, child: () => logger,
+    };
+    for (const emptyCore of [null, '   \n', '_(empty — no memories saved yet for this workdir)_']) {
+      if (emptyCore !== null) await fs.writeFile(path.join(emptyDir, 'MEMORY.md'), emptyCore);
+      const manager = new MakerMemoryManager({
+        basePath: dir,
+        sqliteFactory: file => new Database(file),
+        agents: {},
+        logger,
+        initialEnabled: true,
+        resolveStorageDir: scope => scope === 'bot:classic' ? dir : scope === v2Workspace ? v2Dir : scope === emptyWorkspace ? emptyDir : null,
+      });
+      try {
+        const service = createBotMemoryService({
+          readBot: async botId => ({
+            canonicalSessionId: null,
+            ...(botId === 'classic' ? {} : { scopeKey: botId === 'v2' ? v2Workspace : emptyWorkspace }),
+          }),
+          getStore: scope => manager.getStore(scope),
+          requestRefresh: vi.fn(),
+        });
+        expect((await loadMemoryContext({ scopeKey: v2Workspace, manager })).index).toContain(core);
+        const local = { includeCoreMemory: true };
+        expect((await service.list('classic', undefined, local)).map(record => record.filename)).toEqual(['feedback_verify-before-claiming.md']);
+        expect(await service.list('empty', undefined, local)).toEqual([]);
+        expect(await service.list('v2')).toEqual([]);
+        expect(await service.list('v2', undefined, local)).toEqual([expect.objectContaining({
+          filename: 'MEMORY.md', title: 'Core memory', preview: 'Core memory Synthetic preference: reply with violet-pineapple.',
+        })]);
+        expect(await service.read('v2', 'MEMORY.md')).toMatchObject({ body: core });
+        expect(await service.list('v2', 'violet-pineapple', local)).toEqual([]);
+        const bind = vi.fn();
+        const remote = createBotRemoteMemoryEditor({ owner: () => 'fixture', assertOwner: () => {}, memory: service }, bind);
+        const request = { botId: 'v2', botName: 'Fixture', primitives: ['form'] };
+        const context = { controllerDeviceId: 'fixture-phone' };
+        expect((await remote(context, request)).blocks).toEqual([]);
+        const entry = botMemoryEntryResourceId('v2', 'MEMORY.md').split('/').at(-1);
+        await expect(remote(context, { ...request, entry })).rejects.toThrow('Memory not found');
+        expect(bind).not.toHaveBeenCalled();
+        expect(await service.list('empty', undefined, local)).toEqual([]);
+        expect(await fs.readFile(path.join(v2Dir, 'MEMORY.md'), 'utf8')).toBe(core);
+      } finally {
+        manager.dispose();
+      }
+    }
+  });
+
+  it.each([undefined, '/project'])('searches through the store and skips internal or vanished hits (scope %s)', async (scopeKey) => {
+    const { service, store } = setup({ bot: { canonicalSessionId: null, scopeKey } });
+    const coreRead = vi.spyOn(store, 'readCoreMemory');
     hits = [
       { filename: 'digest_pi-compaction-1.md', type: 'digest', title: '', snippet: '', score: 0 },
       { filename: 'user_missing.md', type: 'user', title: '', snippet: '', score: 0 },
       { filename: 'feedback_verify-before-claiming.md', type: 'feedback', title: '', snippet: '', score: 0 },
     ];
-    const entries = await service.list('bot-1', ' 核实 ');
+    const entries = await service.list('bot-1', ' 核实 ', { includeCoreMemory: true });
     expect(store.search).toHaveBeenCalledWith('核实', { limit: 50, excludeTypes: ['digest'] });
+    expect(coreRead).not.toHaveBeenCalled();
     expect(entries.map((entry) => entry.filename)).toEqual(['feedback_verify-before-claiming.md']);
+  });
+
+  it('keeps readable V2 topic memories available if the core file cannot be read, without suppressing scope errors', async () => {
+    const v2Storage = new MemoryStorage(dir, DEFAULT_MEMORY_CONFIG, undefined, true);
+    await fs.writeFile(path.join(dir, 'MEMORY.md'), '# Core\n- private fixture');
+    const readFile = fs.readFile.bind(fs);
+    const spy = vi.spyOn(fs, 'readFile').mockImplementation(async (...args: Parameters<typeof fs.readFile>) => {
+      if (args[0] === path.join(dir, 'MEMORY.md')) throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+      return readFile(...args);
+    });
+    const { service, store } = setup({ bot: { canonicalSessionId: null, scopeKey: '/project' } });
+    const coreRead = vi.spyOn(store, 'readCoreMemory').mockImplementation(() => v2Storage.readCoreMemory());
+    try {
+      expect((await service.list('bot-1')).map(item => item.filename)).toEqual(['feedback_verify-before-claiming.md']);
+      expect(coreRead).not.toHaveBeenCalled();
+      expect((await service.list('bot-1', undefined, { includeCoreMemory: true })).map(item => item.filename)).toEqual(['feedback_verify-before-claiming.md']);
+      hits = [{ filename: 'feedback_verify-before-claiming.md', type: 'feedback', title: '', snippet: '', score: 0 }];
+      expect((await service.list('bot-1', '核实')).map(item => item.filename)).toEqual(['feedback_verify-before-claiming.md']);
+      coreRead.mockRejectedValueOnce(new MemoryError('not-ready', 'owner changed'));
+      await expect(service.list('bot-1', undefined, { includeCoreMemory: true })).rejects.toThrow('[PRECONDITION_FAILED]');
+    } finally {
+      spy.mockRestore();
+      coreRead.mockRestore();
+    }
   });
 
   it('rejects unknown teammates and internal memories', async () => {
@@ -223,6 +305,124 @@ describe('bot memory service', () => {
   });
 });
 
+describe('Cindy memory entries service', () => {
+  const PROJECT = path.join(os.tmpdir(), 'cindy-memory-project');
+  const FILE = 'feedback_verify-before-claiming.md';
+
+  function setupEntries(options: { owner?: () => void; taskScopeKey?: string | null } = {}) {
+    const store = {
+      list: () => storage.list(),
+      read: (filename: string) => storage.read(filename),
+      update: (...args: Parameters<MemoryStorage['update']>) => storage.update(...args),
+      delete: (...args: Parameters<MemoryStorage['delete']>) => storage.delete(...args),
+      search: vi.fn(async () => hits),
+    } as unknown as MakerMemoryStore;
+    const getStore = vi.fn<(scopeKey: string, opts?: { skipDisabledCheck?: boolean }) => Promise<MakerMemoryStore>>(
+      async () => store,
+    );
+    const listScopes = vi.fn(async () => [
+      { scopeKey: 'user:account', kind: 'user' as const, count: 0 },
+      { scopeKey: PROJECT, kind: 'project' as const, count: 1 },
+      { scopeKey: 'ssh:build%20box:/srv/app', kind: 'project' as const, count: 2 },
+    ]);
+    const service = createMakerMemoryEntriesService({
+      getManager: () => ({ listScopes, getStore }),
+      resolveTaskScopeKey: async () => options.taskScopeKey ?? null,
+      captureOwner: () => ({ assertCurrent: options.owner ?? (() => {}) }),
+    });
+    return { service, getStore };
+  }
+
+  it('lists the account scope first, then projects with a folder name, path and SSH host', async () => {
+    expect(await setupEntries().service.scopes()).toEqual({
+      scopes: [
+        { scopeKey: 'user:account', kind: 'user', count: 0 },
+        { scopeKey: PROJECT, kind: 'project', count: 1, name: 'cindy-memory-project', path: PROJECT },
+        { scopeKey: 'ssh:build%20box:/srv/app', kind: 'project', count: 2, name: 'app', path: '/srv/app', host: 'build box' },
+      ],
+      taskScopeKey: null,
+    });
+  });
+
+  it('points a task at its project only when that project is one of the listed scopes', async () => {
+    const task = { workingDir: path.join(PROJECT, 'packages', 'app') };
+    expect((await setupEntries({ taskScopeKey: PROJECT }).service.scopes(task)).taskScopeKey).toBe(PROJECT);
+    const unlisted = path.join(os.tmpdir(), 'no-memories-yet');
+    expect((await setupEntries({ taskScopeKey: unlisted }).service.scopes(task)).taskScopeKey).toBeNull();
+    await expect(setupEntries().service.scopes({ workingDir: 'relative/dir' })).rejects.toThrow('[INVALID_PARAMS]');
+  });
+
+  it('reads, edits and deletes a memory of a listed scope even while memory is switched off', async () => {
+    const { service, getStore } = setupEntries();
+    expect((await service.list(PROJECT)).map((entry) => entry.filename)).toEqual([FILE]);
+    const opened = await service.read(PROJECT, FILE);
+    const saved = await service.update({
+      scopeKey: PROJECT,
+      filename: FILE,
+      title: '先核实再说',
+      body: '区分已实现与已验证。其余照旧。',
+      expectedUpdatedAt: opened.updatedAt,
+    });
+    expect(saved).toMatchObject({ title: '先核实再说', body: '区分已实现与已验证。其余照旧。' });
+    expect((await storage.read(FILE)).frontmatter.description).toBe('区分已实现与已验证。');
+    await service.delete({ scopeKey: PROJECT, filename: FILE, expectedUpdatedAt: saved.updatedAt });
+    await expect(storage.read(FILE)).rejects.toThrow();
+    expect(getStore.mock.calls.every(([key, opts]) => key === PROJECT && opts?.skipDisabledCheck === true)).toBe(true);
+  });
+
+  it('never opens a store for a scope key that is not listed', async () => {
+    const { service, getStore } = setupEntries();
+    const stray = path.join(os.tmpdir(), 'somewhere-else');
+    const version = (await storage.read(FILE)).frontmatter.updatedAt;
+    await expect(service.list(stray)).rejects.toThrow('[NOT_FOUND]');
+    await expect(service.read(stray, FILE)).rejects.toThrow('[NOT_FOUND]');
+    await expect(
+      service.update({ scopeKey: stray, filename: FILE, title: 't', body: 'b', expectedUpdatedAt: version }),
+    ).rejects.toThrow('[NOT_FOUND]');
+    await expect(
+      service.delete({ scopeKey: stray, filename: FILE, expectedUpdatedAt: version }),
+    ).rejects.toThrow('[NOT_FOUND]');
+    await expect(service.list(undefined)).rejects.toThrow('[INVALID_PARAMS]');
+    expect(getStore).not.toHaveBeenCalled();
+    expect((await storage.read(FILE)).frontmatter.title).toBe('说结论前核实');
+  });
+
+  it('refuses to overwrite or delete a memory a task changed after it was opened', async () => {
+    const { service } = setupEntries();
+    const opened = await service.read(PROJECT, FILE);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await storage.write({
+      type: 'feedback',
+      name: 'verify-before-claiming',
+      title: '任务改过',
+      description: '任务改过',
+      body: '任务改过的正文',
+      mode: 'update',
+    });
+    const conflict = `[PRECONDITION_FAILED] ${BOT_MEMORY_CHANGED}`;
+    await expect(
+      service.update({ scopeKey: PROJECT, filename: FILE, title: 'mine', body: 'mine', expectedUpdatedAt: opened.updatedAt }),
+    ).rejects.toThrow(conflict);
+    await expect(
+      service.delete({ scopeKey: PROJECT, filename: FILE, expectedUpdatedAt: opened.updatedAt }),
+    ).rejects.toThrow(conflict);
+    expect((await storage.read(FILE)).body).toBe('任务改过的正文');
+  });
+
+  it('does not open a store or hand back memories once the account has changed', async () => {
+    let switched = false;
+    const { service, getStore } = setupEntries({
+      owner: () => {
+        if (switched) throw new Error('account changed');
+      },
+    });
+    switched = true;
+    await expect(service.list(PROJECT)).rejects.toThrow('account changed');
+    await expect(service.scopes()).rejects.toThrow('account changed');
+    expect(getStore).not.toHaveBeenCalled();
+  });
+});
+
 describe('botMemoryDescriptionFromBody', () => {
   it('takes the first sentence as a single line', () => {
     expect(botMemoryDescriptionFromBody('- 第一条。\n- 第二条。')).toBe('第一条。');
@@ -272,7 +472,6 @@ it('reports a partial document write and retries missing chunks without duplicat
   const parts = await Promise.all([0, 1, 2].map(index => storage.read(`reference_import_retry-document_${index}.md`)));
   expect(parts.map(part => part.body).join('')).toBe(original);
   expect(parts[0].frontmatter.updatedAt).toBe(first.frontmatter.updatedAt);
-  // A user edit through the filesystem must not be hidden by stale serialization metadata.
   await fs.appendFile(path.join(dir, first.filename), '\nUser added this later.');
   expect((await storage.read(first.filename)).body).toContain('User added this later.');
   await expect(service.importDocument('bot-1', 'retry-document', 'retry', original)).rejects.toThrow('PRECONDITION_FAILED');
@@ -325,7 +524,6 @@ describe('cloud companion restore', () => {
     expect(restored.frontmatter).toMatchObject({ title: '说结论前核实', description: '先核实再陈述事实', type: 'user' });
     expect(restored.body).toBe((await storage.read('feedback_verify-before-claiming.md')).body);
     expect(await storage.getIndex()).toContain('user_tea.md');
-    // Updating an existing file keeps going through the same path.
     await service.restoreRaw('bot-1', 'user_tea.md', '---\ntitle: Tea\n---\nlikes green tea');
     expect((await storage.read('user_tea.md')).body).toBe('likes green tea');
     await service.removeRaw('bot-1', 'user_tea.md');
@@ -335,9 +533,6 @@ describe('cloud companion restore', () => {
     expect(requestRefresh).toHaveBeenCalledWith('session-1');
   });
 
-  // #9339: production restore/remove must accept storage-generated digest shards;
-  // existing cloud tests cover curated files only. Minimal input: one digest filename.
-  // Unit tier, real isolated MemoryStorage; FTS remains a test port.
   it('restores and tombstones internal digests without exposing curated editing', async () => {
     const { service, requestRefresh, flushTimers } = setup();
     const filename = 'digest_pi-compaction-1.md';
@@ -375,7 +570,6 @@ describe('cloud companion restore', () => {
     expect((await storage.read('project_legacy-note.md')).body).toBe('local body');
   });
 
-  // Cloud inputs remain bounded basenames, even for internal memory types (#9339, unit).
   it.each(['../digest_x.md', 'digest_../x.md', 'digest_..\\x.md', 'unknown_x.md', 'digest_.md',
     'digest_' + 'x'.repeat(65) + '.md', 'digest_x.md\n', 'digest_x\n.md', 'MEMORY.md'])('rejects unsafe cloud filename %s before opening storage', async filename => {
     const { service, getStore } = setup();
@@ -384,14 +578,13 @@ describe('cloud companion restore', () => {
     expect(getStore).not.toHaveBeenCalled();
   });
 
-  // Teammate memory v3 (unit): V2 project memory accepts freeform .md and MEMORY.md (up to 56 KB),
-  // preserves MEMORY.md on topic edits, and only requests a runtime refresh when MEMORY.md changes.
   it('supports V2 freeform topic files and MEMORY.md, refreshing runtime only on MEMORY.md edits', async () => {
     const v2Dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bot-memory-v2-'));
     try {
       const v2Storage = new MemoryStorage(v2Dir, DEFAULT_MEMORY_CONFIG, undefined, true);
       const v2Store = {
         list: () => v2Storage.list(),
+        readCoreMemory: () => v2Storage.readCoreMemory(),
         read: (filename: string) => v2Storage.read(filename),
         search: vi.fn(async () => []),
         write: (input: Parameters<MemoryStorage['write']>[0]) => v2Storage.write(input),
@@ -413,7 +606,6 @@ describe('cloud companion restore', () => {
       await service.restoreRaw('bot-v2', 'release-checklist.md', bigBody);
       await service.restoreRaw('bot-v2', 'MEMORY.md', '# Core\n- Always double check tags\n');
 
-      // Editing an ordinary V2 topic file should NOT trigger a runtime epoch refresh.
       const topic = await service.read('bot-v2', 'release-checklist.md');
       expect(topic.title).toBe('Release Checklist');
       await service.update({
@@ -424,10 +616,8 @@ describe('cloud companion restore', () => {
         expectedUpdatedAt: topic.updatedAt,
       });
       timers.splice(0).forEach((fn) => fn());
-      // Only restoreRaw('MEMORY.md') scheduled a refresh so far.
       expect(requestRefresh).toHaveBeenCalledTimes(1);
 
-      // Editing MEMORY.md MUST preserve raw core text and schedule a runtime refresh.
       const core = await service.read('bot-v2', 'MEMORY.md');
       await service.update({
         botId: 'bot-v2',
@@ -439,6 +629,65 @@ describe('cloud companion restore', () => {
       timers.splice(0).forEach((fn) => fn());
       expect(requestRefresh).toHaveBeenCalledTimes(2);
       expect(await fs.readFile(path.join(v2Dir, 'MEMORY.md'), 'utf8')).toContain('Keep answers concise');
+      const updatedCore = await service.read('bot-v2', 'MEMORY.md');
+      const renamed = await service.update({
+        botId: 'bot-v2',
+        filename: 'MEMORY.md',
+        title: 'Release rules',
+        body: updatedCore.body,
+        expectedUpdatedAt: updatedCore.updatedAt,
+      });
+      expect(renamed).toMatchObject({
+        title: 'Release rules',
+        body: '# Release rules\n- Always double check tags\n- Keep answers concise',
+      });
+      expect(await fs.readFile(path.join(v2Dir, 'MEMORY.md'), 'utf8')).toBe(`${renamed.body}\n`);
+      expect(await service.read('bot-v2', 'MEMORY.md')).toEqual(renamed);
+      const newerBody = await service.update({ ...renamed, botId: 'bot-v2', expectedUpdatedAt: renamed.updatedAt, body: '# Core\n- New rule' });
+      expect(newerBody).toMatchObject({ title: 'Release rules', body: '# Release rules\n- New rule' });
+
+      await v2Storage.writeRaw('MEMORY.md', '- Unheaded native memory\n');
+      const unheaded = await service.read('bot-v2', 'MEMORY.md');
+      const edited = await service.update({ ...unheaded, botId: 'bot-v2', expectedUpdatedAt: unheaded.updatedAt, body: '- Edited without a heading' });
+      expect(edited.body).toBe('- Edited without a heading');
+      const named = await service.update({ ...edited, botId: 'bot-v2', expectedUpdatedAt: edited.updatedAt, title: 'New heading' });
+      expect(named.body).toBe('# New heading\n\n- Edited without a heading');
+
+      const corePath = path.join(v2Dir, 'MEMORY.md');
+      await v2Storage.writeRaw('MEMORY.md', '---\ntitle: Existing title\nupdatedAt: "2099-01-01T00:00:00.000Z"\ncustom: keep me\n---\n- Native note\n');
+      const metadata = await service.read('bot-v2', 'MEMORY.md');
+      expect(metadata.updatedAt).toBe(new Date((await fs.stat(corePath)).mtimeMs).toISOString());
+      const originalRaw = await fs.readFile(corePath, 'utf8');
+      const readFile = fs.readFile.bind(fs);
+      let coreReads = 0;
+      const failMetadataRead = vi.spyOn(fs, 'readFile').mockImplementation(async (...args: Parameters<typeof fs.readFile>) => {
+        if (args[0] === corePath && ++coreReads === 2) throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+        return readFile(...args);
+      });
+      try {
+        await expect(v2Storage.update('MEMORY.md', metadata.updatedAt, { title: 'Unsafe overwrite', description: 'Unsafe', body: '- New note' })).rejects.toThrow('permission denied');
+      } finally {
+        failMetadataRead.mockRestore();
+      }
+      expect(await fs.readFile(corePath, 'utf8')).toBe(originalRaw);
+      const renamedMetadata = await service.update({ ...metadata, botId: 'bot-v2', expectedUpdatedAt: metadata.updatedAt, title: 'Updated title' });
+      expect(renamedMetadata).toMatchObject({ title: 'Updated title', body: '- Native note' });
+      const savedRaw = await fs.readFile(corePath, 'utf8');
+      expect(savedRaw).toContain('custom: keep me');
+      expect(savedRaw).toContain('2099-01-01T00:00:00.000Z');
+      const externalRaw = savedRaw.replace('- Native note', '- Updated by buddy');
+      await fs.writeFile(corePath, externalRaw);
+      const externalMtime = new Date(Date.parse(renamedMetadata.updatedAt) + 5000);
+      await fs.utimes(corePath, externalMtime, externalMtime);
+      const diskVersion = new Date((await fs.stat(corePath)).mtimeMs).toISOString();
+      expect(diskVersion).not.toBe(renamedMetadata.updatedAt);
+      expect(await service.read('bot-v2', 'MEMORY.md')).toMatchObject({ body: '- Updated by buddy', updatedAt: diskVersion });
+      expect(await service.list('bot-v2', undefined, { includeCoreMemory: true })).toContainEqual(expect.objectContaining({ filename: 'MEMORY.md', updatedAt: diskVersion }));
+      await expect(service.update({ ...renamedMetadata, botId: 'bot-v2', expectedUpdatedAt: renamedMetadata.updatedAt, body: '- Stale editor' })).rejects.toThrow(BOT_MEMORY_CHANGED);
+      await expect(service.delete({ botId: 'bot-v2', filename: 'MEMORY.md', expectedUpdatedAt: renamedMetadata.updatedAt })).rejects.toThrow(BOT_MEMORY_CHANGED);
+      await expect(v2Storage.update('MEMORY.md', renamedMetadata.updatedAt, { title: 'Stale editor', description: 'Stale', body: '- Stale editor' })).rejects.toMatchObject({ code: 'version-conflict' });
+      await expect(v2Storage.delete('MEMORY.md', renamedMetadata.updatedAt)).rejects.toMatchObject({ code: 'version-conflict' });
+      expect(await fs.readFile(corePath, 'utf8')).toBe(externalRaw);
     } finally {
       await fs.rm(v2Dir, { recursive: true, force: true });
     }

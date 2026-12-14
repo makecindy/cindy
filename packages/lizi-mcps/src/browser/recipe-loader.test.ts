@@ -1,6 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
+  loadRecipes,
+  loadSiteGuides,
   mergeRecipes,
   mergeSiteGuides,
   parseRecipes,
@@ -42,8 +44,6 @@ describe('parseRecipes', () => {
     expect(() => parseRecipes({ a: bad })).toThrow();
   });
 
-  // #6822: the production parser must reject result checks that can verify an
-  // absent result. Existing shape tests did not cover expectation semantics (unit).
   it.each([{ minCount: 0 }, {}])('rejects a vacuous result expectation: %j', (expectation) => {
     expect(() => parseRecipes({ a: JSON.stringify({ id: 'empty-check',
       steps: [{ action: 'evaluate', fn: '() => undefined', expect: expectation }] }) })).toThrow(/expect/);
@@ -75,8 +75,8 @@ describe('mergeRecipes (L1 builtin + L2 user)', () => {
       ['b', recipe('b')],
     ]);
     const user = new Map([
-      ['b', recipe('b')], // overrides builtin
-      ['c', recipe('c')], // new user-only
+      ['b', recipe('b')],
+      ['c', recipe('c')],
     ]);
     const merged = mergeRecipes(builtin, user);
     expect(merged.get('a')?.provenance).toBe('builtin');
@@ -110,5 +110,44 @@ describe('mergeSiteGuides', () => {
     expect(merged.get('x.com')?.provenance).toBe('overridden');
     expect(merged.get('x.com')?.guide.notes).toBe('user');
     expect(merged.get('y.com')?.provenance).toBe('user');
+  });
+});
+
+describe('memoized builtin loaders', () => {
+  it('returns identical builtin entries across repeated loads while keeping returned maps isolated', () => {
+    const firstRecipes = loadRecipes();
+    const firstGuides = loadSiteGuides();
+    const initialRecipeCount = firstRecipes.size;
+    const initialGuideCount = firstGuides.size;
+    expect(initialRecipeCount).toBeGreaterThan(0);
+    expect(initialGuideCount).toBeGreaterThan(0);
+
+    firstRecipes.clear();
+    firstGuides.clear();
+
+    const secondRecipes = loadRecipes();
+    const secondGuides = loadSiteGuides();
+    expect(secondRecipes.size).toBe(initialRecipeCount);
+    expect(secondGuides.size).toBe(initialGuideCount);
+    expect(secondRecipes).not.toBe(firstRecipes);
+    expect(secondGuides).not.toBe(firstGuides);
+
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    try {
+      const thirdRecipes = loadRecipes();
+      const thirdGuides = loadSiteGuides();
+      expect(parseSpy).not.toHaveBeenCalled();
+
+      const sampleRecipe = [...thirdRecipes.values()][0];
+      const sampleGuide = [...thirdGuides.values()].find((item) => Array.isArray(item.recipes) && item.recipes.length > 0);
+      expect(Object.isFrozen(sampleRecipe)).toBe(true);
+      expect(Object.isFrozen(sampleGuide)).toBe(true);
+      expect(Object.isFrozen(sampleGuide?.recipes)).toBe(true);
+      expect(() => {
+        (sampleGuide!.recipes as string[]).push('injected');
+      }).toThrow(TypeError);
+    } finally {
+      parseSpy.mockRestore();
+    }
   });
 });

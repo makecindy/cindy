@@ -42,15 +42,12 @@ it.each([{ isComposing: true }, { keyCode: 229 }])('keeps search open for IME Es
   expect(screen.getByRole('combobox').getAttribute('aria-expanded')).toBe('false');
 });
 
-// The visible row must interpolate the existing product name, not leak {{product}}.
 it('renders preset-specific summary values in the search result', () => {
   const choice = { ...a, metaKey: 'models.subscriptionProduct', metaValues: { product: 'MiMo Token Plan' } };
   render(<Harness choices={[choice]} onSelect={vi.fn()} />);
   expect(screen.getByText('settings.providers.models.subscriptionProduct: MiMo Token Plan')).toBeTruthy();
 });
 
-// #8065 r4431297882: reopening remounts the options after keydown; checking
-// the committed DOM catches the previous synchronous scroll of a missing row.
 it.each([false, true])('scrolls a remounted keyboard option (retained=%s)', retained => {
   let frameId = 0;
   const frames = new Map<number, FrameRequestCallback>();

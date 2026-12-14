@@ -60,25 +60,20 @@ describe('useAppShortcut terminal priority, CodeMirror yield, and webview forwar
     const xtermInput = getByTestId('xterm-input');
     xtermInput.focus();
 
-    // Default preference is true (override-only: no storage key written).
     expect(getTerminalPreferCtrlShortcuts()).toBe(true);
     expect(localStorage.getItem('terminal.preferCtrlShortcuts')).toBeNull();
 
-    // Windows Ctrl+E inside xterm yields to PTY.
     fireKey(xtermInput, { code: 'KeyE', key: 'e', ctrlKey: true });
     expect(onArchive).not.toHaveBeenCalled();
 
-    // Ctrl+` with allowInTerminal still fires inside xterm.
     fireKey(xtermInput, { code: 'Backquote', key: '`', ctrlKey: true });
     expect(onTerminal).toHaveBeenCalledTimes(1);
 
-    // Turning off preference lets Ctrl+E fire inside xterm (writes '0').
     act(() => setTerminalPreferCtrlShortcuts(false));
     expect(localStorage.getItem('terminal.preferCtrlShortcuts')).toBe('0');
     fireKey(xtermInput, { code: 'KeyE', key: 'e', ctrlKey: true });
     expect(onArchive).toHaveBeenCalledTimes(1);
 
-    // Restoring true clears the override key, and macOS ⌘E still works inside xterm.
     act(() => setTerminalPreferCtrlShortcuts(true));
     expect(localStorage.getItem('terminal.preferCtrlShortcuts')).toBeNull();
     platformState.platform = 'darwin';
@@ -160,7 +155,6 @@ describe('useAppShortcut terminal priority, CodeMirror yield, and webview forwar
     expect(dispatchForwardedAppShortcut('command-palette')).toBe(true);
     expect(onPalette).toHaveBeenCalledTimes(1);
 
-    // Respects shortcut recording suppression.
     document.body.dataset.appShortcutRecording = '1';
     expect(dispatchForwardedAppShortcut('command-palette')).toBe(false);
     expect(onPalette).toHaveBeenCalledTimes(1);

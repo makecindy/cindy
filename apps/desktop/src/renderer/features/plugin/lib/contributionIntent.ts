@@ -1,7 +1,6 @@
 import { ghostInstallApprovalToken, type InstalledGhost } from '../../../../shared/ghost';
 import { installedGhostStoragePart, LOCAL_PLUGIN_NAMESPACE } from '../../../../shared/pluginIdentity';
 
-/** Navigation intent only: no package, credential or grant crosses an owner boundary. */
 interface ExactTarget {
   instanceId: string;
   directory: string;

@@ -6,7 +6,6 @@ import { BOT_CAPABILITY_ICONS, botMarketLocale, type BotCapabilityIcon, type Bot
 import { validateBotSkillFiles } from '../maker-ipc/botSkillStore.js';
 import { CompanionImportError, type ImportItem, type ImportSnapshot } from './types.js';
 
-// This is a bundled catalog, not an arbitrary archive/path/URL importer.
 export const BOT_PACKAGE_IDS = ['engineer-bot', 'nightly-audit-engineer', 'startup-qa-bot',
   'seo-aeo-desk', 'cooper', 'video-editor', 'proto-bot',
   'ad-spend-watch', 'apple-search-ads-review', 'sable-game-art'] as const;
@@ -18,13 +17,11 @@ const record = (v: unknown): Record<string, unknown> => v && typeof v === 'objec
 const text = (v: unknown, max = 12000): string => typeof v === 'string' && v.trim().length > 0 && v.length <= max ? v : invalid();
 const array = (v: unknown): unknown[] => Array.isArray(v) && v.length <= 100 ? v : invalid();
 const sha = (bytes: Buffer | string) => createHash('sha256').update(bytes).digest('hex');
-/** Same sorted UTF-8 JSON algorithm as the offline package creator. */
 export function canonicalPackageJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonicalPackageJson).join(',')}]`;
   if (value && typeof value === 'object') return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${canonicalPackageJson((value as Record<string, unknown>)[key])}`).join(',')}}`;
   return JSON.stringify(value);
 }
-/** Avatars ship as a 256×256 WebP (RIFF container, its size field matching the file); anything else is refused. */
 const isWebp = (bytes: Buffer): boolean => bytes.length >= 20 && bytes.toString('latin1', 0, 4) === 'RIFF' && bytes.toString('latin1', 8, 12) === 'WEBP'
   && bytes.readUInt32LE(4) === bytes.length - 8;
 
@@ -38,7 +35,6 @@ const detailText = (value: unknown, max: number): string =>
 const bounded = (value: unknown, max: number): unknown[] => Array.isArray(value) && value.length <= max ? value : invalid();
 const sameSet = (refs: string[], expected: string[]) => refs.length === expected.length && new Set(refs).size === refs.length && expected.every(ref => refs.includes(ref));
 
-/** The package author's detail-page copy (`presentation.detailZh`); every ref must name a real entry of this package. */
 function readDetail(value: unknown, known: { skills: string[]; knowledge: string[]; plugins: string[]; routines: string[] }, scale = 1) {
   const lim = (base: number) => Math.round(base * scale);
   const detail = exact(value, ['skills', 'memory', 'tools', 'routines']);
@@ -68,7 +64,6 @@ function readDetail(value: unknown, known: { skills: string[]; knowledge: string
   return { skills, knowledge, remembers, tools, routines };
 }
 
-/** What the host needs of one language at invite time: profile name/description, opening text and routine names. */
 export interface NativeLocalizedCopy { name: string; description: string; welcome: string; capabilityLabels: string[]; starterOptions: string[]; routineNames: Record<string, string> }
 export interface NativeBotPackage { identity: BotPackageIdentity; entry: BotMarketEntry; snapshot: ImportSnapshot; localized: BotMarketTranslations<NativeLocalizedCopy> }
 
@@ -77,11 +72,9 @@ const LOCALES: readonly BotMarketLocale[] = [...LEGACY_LOCALES, 'es', 'fr', 'de'
 const LOCALE_SCALE: Record<BotMarketLocale, number> = { en: 3, ja: 1.5, ko: 1.5, 'zh-TW': 1, es: 3, fr: 3, de: 3, 'pt-PT': 3, 'pt-BR': 3, id: 3 };
 const VALUE_MAX: Record<BotMarketLocale, number> = { en: 200, ja: 160, ko: 160, 'zh-TW': 120, es: 200, fr: 200, de: 200, 'pt-PT': 200, 'pt-BR': 200, id: 200 };
 const LABEL_MAX: Record<BotMarketLocale, number> = { en: 48, ja: 24, ko: 24, 'zh-TW': 16, es: 48, fr: 48, de: 48, 'pt-PT': 48, 'pt-BR': 48, id: 48 };
-/** The onboarding Skill is not part of the authored detail copy; its name only shows in a partial-save notice. */
 const ONBOARDING_NAME: Record<BotMarketLocale, string> = { en: 'Getting started', ja: 'はじめの設定', ko: '시작 설정', 'zh-TW': '開場設定', es: 'Primeros pasos', fr: 'Premiers pas', de: 'Erste Schritte', 'pt-PT': 'Primeiros passos', 'pt-BR': 'Primeiros passos', id: 'Mulai' };
 
 type Detail = ReturnType<typeof readDetail>;
-/** One language of `presentation.i18n`: same shape and limits family as the base copy, and it must mirror `detailZh`. */
 function readLocale(locale: BotMarketLocale, value: unknown, known: Parameters<typeof readDetail>[1], zh: Detail, starterCount: number) {
   const block = exact(value, ['displayName', 'valueDescription', 'capabilities', 'welcome', 'starterOptions', 'detail', 'bubble']);
   const labels = bounded(block.capabilities, 3).map(label => detailText(label, LABEL_MAX[locale]));
@@ -94,9 +87,8 @@ function readLocale(locale: BotMarketLocale, value: unknown, known: Parameters<t
   return { name: detailText(block.displayName, 64), description: detailText(block.valueDescription, VALUE_MAX[locale]), welcome: detailText(block.welcome, 400), labels, starters, detail, bubble };
 }
 
-/** Shape the import snapshot for the language the invite was made in: profile name and description, the opening, routine names. */
 export function applyNativeLocale(pkg: NativeBotPackage, language: string | undefined): void {
-  if (!language) return; // no language given: the package's own Simplified Chinese copy
+  if (!language) return;
   const key = botMarketLocale(language);
   if (key === 'zh-CN') return;
   const copy = pkg.localized[key] ?? pkg.localized.en;
@@ -115,11 +107,9 @@ export function applyNativeLocale(pkg: NativeBotPackage, language: string | unde
   }
 }
 
-/** Validate every byte before constructing the existing private import input. */
 export async function readNativeBotPackage(root: string, packageId: string): Promise<NativeBotPackage> {
   if (!(BOT_PACKAGE_IDS as readonly string[]).includes(packageId)) invalid();
   const directory = path.join(root, packageId, BOT_PACKAGE_VERSION);
-  // Refuse links at every directory boundary, including the package root.
   for (const dir of [root, path.join(root, packageId), directory]) if (!(await fs.lstat(dir)).isDirectory() || (await fs.lstat(dir)).isSymbolicLink()) invalid();
   let total = 0;
   const files = new Map<string, Buffer>();
@@ -163,7 +153,6 @@ export async function readNativeBotPackage(root: string, packageId: string): Pro
   const identitySource = text(profile.identitySource);
   const items: ImportItem[] = [{ view: { id: 'package-identity', name, category: 'personality', selected: true }, text: identitySource, role: 'identity' }];
   const itemNames: Record<string, string> = { 'package-identity': name };
-  // The onboarding Skill is the host's opening pipeline, already visible as the greeting; the page does not list it.
   const firstUse = record(manifest.firstUse);
   const onboardingSlug = firstUse.onboardingSkill;
   const skills = array(manifest.skills).map(value => {
@@ -206,7 +195,6 @@ export async function readNativeBotPackage(root: string, packageId: string): Pro
   const welcome = text(firstUse.welcome, 400);
   const onboardingSkill = firstUse.onboardingSkill === undefined ? undefined : text(firstUse.onboardingSkill, 64);
   if (onboardingSkill !== undefined && !skillSlugs.includes(onboardingSkill)) invalid();
-  // The opening shows the package's own starter choices (`presentation.starterOptionsZh`), so the host never invents options.
   const starters = bounded(presentation.starterOptionsZh, 4).map(option => detailText(option, 60));
   if (starters.length < 3 || new Set(starters).size !== starters.length) invalid();
   const requiredInputs = array(record(firstUse.firstTask).requiredInputs).map(v => text(v));
@@ -219,7 +207,6 @@ export async function readNativeBotPackage(root: string, packageId: string): Pro
   const known = { skills: skills.map(skill => skill.slug), knowledge: knowledge.map(doc => doc.id), plugins, routines: routines.map(routine => routine.id) };
   const detail = readDetail(presentation.detailZh, known);
   const bubble = detailText(presentation.bubbleZh, 20);
-  // Every language must mirror the Chinese detail copy and starter options.
   const localesRaw = record(presentation.i18n);
   if (Object.keys(localesRaw).some(locale => !LOCALES.includes(locale as BotMarketLocale))
     || LEGACY_LOCALES.some(locale => !(locale in localesRaw))) invalid();

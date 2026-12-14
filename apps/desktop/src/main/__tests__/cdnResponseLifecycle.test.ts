@@ -10,8 +10,6 @@ vi.mock('../canaryFlagStore', () => ({ read: () => false }));
 vi.mock('../updateChannelStore', () => ({ isBetaChannelEnabled: () => false }));
 vi.mock('../clientEndpointsService', () => ({ getClientEndpoint: () => 'https://cdn.example.test' }));
 
-// Model response and request lifetimes separately: Electron's writable request
-// can emit close before response data/end. Only response termination owns the body.
 function transport(action: (request: EventEmitter, response: EventEmitter) => void) {
   const requests: Array<EventEmitter & { end: ReturnType<typeof vi.fn>; abort: ReturnType<typeof vi.fn> }> = [];
   const responses: Array<EventEmitter & { statusCode: number }> = [];
@@ -20,7 +18,6 @@ function transport(action: (request: EventEmitter, response: EventEmitter) => vo
     const request = Object.assign(new EventEmitter(), {
       end: vi.fn(() => action(request, response)),
       abort: vi.fn(() => {
-        // Exercise re-entrant cleanup and error listeners on discarded bodies.
         request.emit('error', new Error('aborted'));
         if (response.listenerCount('error')) response.emit('error', new Error('aborted body'));
         response.emit('close');
@@ -59,7 +56,6 @@ describe.each(['manifest', 'release'] as const)('%s response lifecycle', (consum
     await expect(call()).resolves.toBeNull();
     expect(requests).toHaveLength(1);
     expect(requests[0].abort).toHaveBeenCalledTimes(1);
-    // Late errors must remain handled after the HTTP result has settled.
     expect(() => responses[0].emit('error', new Error('late error'))).not.toThrow();
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -153,7 +149,6 @@ describe('manifest caller cancellation', () => {
     else {
       expect(requests[0].abort).toHaveBeenCalledTimes(1);
       expect(remove).toHaveBeenCalled();
-      // A late response cannot resurrect a completed request or update cache.
       requests[0].emit('response', responses[0]);
       responses[0].emit('data', Buffer.from('{"app":{"version":"9.0.0"}}'));
       responses[0].emit('end');

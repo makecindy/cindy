@@ -284,7 +284,6 @@ describe('resolveSendToSessionExecutionConfig', () => {
   });
 
   it('keeps an explicit effort for a custom model whose capabilities were never declared (#5535)', () => {
-    // 自定义来源只填了 id/name:目录与路由快照都没有档位声明,[] 只是占位,不是 valid: none。
     const undeclared = { id: 'custom/step-5-preview', efforts: [], defaultEffort: null, effortsUnknown: true };
     const routing: OrcaWorkerProviderRoutingContext = {
       availability: {
@@ -317,7 +316,6 @@ describe('resolveSendToSessionExecutionConfig', () => {
       },
     });
 
-    // 明确无档位(已声明空表,无 effortsUnknown)仍按原规则拒绝显式档位。
     const declaredNone = { id: 'custom/no-reasoning', efforts: [], defaultEffort: null };
     expect(resolveSendToSessionExecutionConfig({
       source: { agentKind: 'claude-code', model: declaredNone.id, fastMode: false, providerId: 'custom-anthropic' },
@@ -393,7 +391,6 @@ describe('resolveSendToSessionExecutionConfig', () => {
         effort: 'xhigh',
         fastMode: true,
       },
-      // 模拟跨 provider 拍平表首见条目缺少 xhigh/Fast；实际默认路由支持。
       availableModels: [{
         id: 'gpt-5.6-sol',
         efforts: ['high'],
@@ -408,8 +405,6 @@ describe('resolveSendToSessionExecutionConfig', () => {
     });
   });
 
-  // Unit regression: flattened model metadata may belong to a different account.
-  // Existing Fast/effort coverage did not exercise Ultrafast or inherited speed.
   it.each([true, false])('uses the selected account Ultrafast entitlement (%s)', (entitled) => {
     const model = 'gpt-5.6-sol';
     const routing = providerRouting();
@@ -455,12 +450,8 @@ describe('resolveSendToSessionExecutionConfig', () => {
   });
 });
 
-// #9195: send_to_session create 的 agent_device_id。生产入口是 register.ts create 分支调用的
-// resolveSendToSessionCreateRoute；它的结果直接决定 openSession 的 agentDeviceId 与模型来源，
-// 失败结果让 create 分支在建任务前返回。
 describe('resolveSendToSessionCreateRoute', () => {
   const SELF = 'self-device';
-  // 另一台电脑：同一个模型由那台的订阅提供，来源需要显式写入。
   const deviceSnapshot = (models: string[] = ['claude-fable-5']): SendToSessionRoutingSnapshot => ({
     availableModels: available('claude-code').filter((model) => models.includes(model.id)),
     providerRouting: {
@@ -489,8 +480,6 @@ describe('resolveSendToSessionCreateRoute', () => {
     readDeviceRouting: vi.fn((_deviceId: string, _agentKind: AgentKind) => device()),
   });
 
-  // #12060, unit: with two connections for one model the initial task config
-  // must select the requested connection, even when the model was inherited.
   it('pins the initial config to an available local connection without fallback', async () => {
     const deps = routingDeps();
     const snapshot = await deps.readLocalRouting('claude-code');
@@ -569,8 +558,6 @@ describe('resolveSendToSessionCreateRoute', () => {
       errorCode: 'INVALID_ARGS',
     },
     {
-      // "local" 到宿主是 null；SSH 来源的 Agent 在 SSH 主机上，显式本机位置同样要拒绝，
-      // 否则位置被当成未变、沿用 SSH 来源的模型与供应商在本机建任务。
       name: 'SSH 来源显式 "local"',
       params: { sourceIsSsh: true, requestedAgentDeviceId: null },
       device: async () => deviceSnapshot(),
@@ -609,10 +596,6 @@ describe('resolveSendToSessionCreateRoute', () => {
     }, deps)).rejects.toThrow('device offline');
   });
 
-  // 2026-11-27: standalone task creation (send_to_session) supports plugin engines (agent_kind="acp").
-  // Covers built-in → local/remote plugin engine, plugin engine → same/other plugin engine,
-  // plugin engine → built-in (requiring explicit route re-resolution), strict effort/model/Fast/disabled checks,
-  // and permission-mode normalization for engines that declare their own modes.
   describe('plugin engines (agent_kind="acp")', () => {
     const AGY_PROVIDER = 'acp-plugin:antigravity:antigravity';
     const DSH_PROVIDER = 'acp-plugin:_ns__local__dsh-acp:dsh';
@@ -727,7 +710,6 @@ describe('resolveSendToSessionCreateRoute', () => {
         fastMode: false as const,
         permissionMode: 'bypassPermissions' as const,
       };
-      // Same plugin engine, overriding only effort (no need to re-specify agent_kind or provider_id).
       expect(await resolveSendToSessionCreateRoute({
         source: acpSource,
         sourceAgentDeviceId: null,
@@ -737,7 +719,6 @@ describe('resolveSendToSessionCreateRoute', () => {
         ok: true,
         config: { agentKind: 'acp', providerId: AGY_PROVIDER, model: 'gemini-4-neon', effort: 'xhigh', permissionMode: 'bypassPermissions' },
       });
-      // Switch to a different plugin engine; narrows unsupported 'acceptEdits' to 'ask'.
       expect(await resolveSendToSessionCreateRoute({
         source: { ...acpSource, permissionMode: 'acceptEdits' as const },
         sourceAgentDeviceId: null,
@@ -782,7 +763,6 @@ describe('resolveSendToSessionCreateRoute', () => {
         agentDeviceId: null,
         config: { agentKind: 'pi', model: 'pi-model', effort: 'max', fastMode: false, providerId: 'local-pi' },
       });
-      // Switching to built-in without specifying model fails closed rather than inheriting plugin model.
       expect(await resolveSendToSessionCreateRoute({
         source: acpSource,
         sourceAgentDeviceId: null,
@@ -825,7 +805,6 @@ describe('resolveSendToSessionCreateRoute', () => {
         fastMode: false as const,
         permissionMode: 'bypassPermissions' as const,
       };
-      // Remote target disallows default model, yet offers the source's exact engine + model + effort.
       const remoteOnlyLocation = pluginDeps({
         remote: async () => [agyEngine({ defaultModelAllowed: false })],
       });
@@ -847,7 +826,6 @@ describe('resolveSendToSessionCreateRoute', () => {
         },
       });
 
-      // Remote → local also preserves the model and falls back to target saved effort when source effort is unsupported.
       const backToLocal = pluginDeps({
         local: [agyEngine({
           models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['low', 'high'] }],
@@ -865,7 +843,6 @@ describe('resolveSendToSessionCreateRoute', () => {
         config: { agentKind: 'acp', providerId: AGY_PROVIDER, model: 'gemini-4-neon', effort: 'high' },
       });
 
-      // Target lacks the source model (missing or empty model catalog) → PROVIDER_ROUTE_UNAVAILABLE, no silent fallback to default.
       for (const remoteModels of [[{ id: 'gemini-no-levels', displayName: 'No Levels' }], []]) {
         const missingOnTarget = pluginDeps({
           remote: async () => [agyEngine({ models: remoteModels })],
@@ -878,7 +855,6 @@ describe('resolveSendToSessionCreateRoute', () => {
         }, missingOnTarget)).toMatchObject({ ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE' });
       }
 
-      // Changing location AND switching to a different plugin engine without specifying model uses 'default'.
       const switchedEngine = pluginDeps({
         remote: async () => [dshEngine()],
       });

@@ -1,8 +1,6 @@
 import { GIFEncoder, applyPalette, quantize } from 'gifenc';
 import { MAX_RECORDING_BYTES } from '../../../shared/regionCapture';
 
-/** The original GIF algorithm, isolated from Canvas and scheduling. One instance
- * owns one recording; no approximate palettes, frame dropping or quality changes. */
 export class GifEncoding {
   private readonly gif = GIFEncoder();
   private histogram = new Uint32Array(4096 * 4);
@@ -15,9 +13,6 @@ export class GifEncoding {
   add(pixels: Uint8ClampedArray, at: number): boolean {
     if (this.previous && samePixels(this.previous.pixels, pixels)) return false;
     this.pause(at);
-    // gifenc's rgb444 quantizer depends only on each bin's count and RGB sums.
-    // Compare all integers, not a hash or approximate palette. Spatially moved
-    // colors can reuse quantization while still mapping and encoding every frame.
     const bins = this.nextHistogram;
     bins.fill(0);
     for (let i = 0; i < pixels.length; i += 4) {

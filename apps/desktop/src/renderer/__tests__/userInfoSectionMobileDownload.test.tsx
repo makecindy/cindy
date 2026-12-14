@@ -337,8 +337,6 @@ describe('UserInfoSection mobile download entry', () => {
     async (isCollapsed) => {
       render(<UserInfoSection isCollapsed={isCollapsed} />);
 
-      // The opening press starts on the trigger. Account rows arrive before
-      // release; Radix must not turn that release into an account selection.
       fireEvent.pointerDown(screen.getByRole('button', { name: 'sidebar.user.moreLabel' }), {
         button: 0,
         ctrlKey: false,
@@ -346,7 +344,6 @@ describe('UserInfoSection mobile download entry', () => {
       const account = await screen.findByRole('menuitem', { name: /Other user/ });
       await act(async () => {
         fireEvent.pointerUp(account, { button: 0 });
-        // Flush the asynchronous running-task check used by switchSavedAccount.
         await new Promise((resolve) => setTimeout(resolve, 0));
       });
       expect(switchAccount).not.toHaveBeenCalled();

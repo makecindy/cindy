@@ -1,25 +1,5 @@
 import type { Theme } from '../types';
 
-/*
- * One Dark Pro — VSCode 经典暗色主题,签名是温和的蓝灰底 (#282c34) +
- * 标志性蓝色 accent (#61afef,即 OneDark 的 function 色)。色板取自
- * https://github.com/Binaryify/OneDark-Pro 的官方 OneDark-Pro.json。
- *
- * 层级:
- *   SURFACE  #282c34  editor.background       (主背景)
- *   ELEVATED #21252b  sideBar.background      (侧栏/卡片更深一档)
- *   HOVER    #2c313a  list.hoverBackground    (悬停/选中)
- *   CHIP     #2c313a  同上,chip 复用 hover 层
- *   BORDER   #3e4452  panel.border            (描边)
- *
- * 文本层:
- *   PRIMARY   #abb2bf editor.foreground
- *   SECONDARY #7f848e comments
- *   TERTIARY  #5c6370 mid
- *   DISABLED  #495162 lineNumber.foreground
- */
-// 既有分组/对比度/否决依据：docs/design-rules/design-decision-log.md
-// 「2026-09-11 DS-8 内置主题依据迁移」→ one-dark-pro（生成区外保留）。
 // BEGIN GENERATED DS-8: theme
 const GENERATED_OVERRIDES = {
   "surface": "#282c34",
@@ -100,8 +80,8 @@ const GENERATED_OVERRIDES = {
   "muted-foreground": "220 6% 53%",
   "perm-allow-btn-bg": "#61afef",
   "perm-allow-btn-text": "#282c34",
-  "perm-allow-kbd-bg": "rgba(255, 255, 255, 0.30)", // kbd bg：叠白 30%，键帽比按钮更浅，深字才看得清（产品 2026-11-27 裁决：原页面级 chip 色在彩色允许按钮上字底几乎同亮）
-  "perm-allow-kbd-border": "rgba(255, 255, 255, 0.42)", // 边框：叠白 42%，同上
+  "perm-allow-kbd-bg": "rgba(255, 255, 255, 0.30)",
+  "perm-allow-kbd-border": "rgba(255, 255, 255, 0.42)",
   "perm-code-bg": "#282c34",
   "perm-item-selected-bg": "#2c313a",
   "plan-outline-active-bg": "#2c313a",

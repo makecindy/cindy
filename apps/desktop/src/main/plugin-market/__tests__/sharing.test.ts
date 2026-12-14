@@ -1,8 +1,3 @@
-// Test value: preparePluginShare exposes only validated public material and keeps
-// anonymous reads separate from account-bound attribution (scope contract).
-// Existing install/deep-link suites do not exercise this IPC business entry.
-// Minimal failures include malformed material, an expired token and an owner
-// switch during refresh; unit fakes avoid Electron, external HTTP and accounts.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   endpoint: vi.fn(),

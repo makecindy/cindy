@@ -1,11 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：buildSessionContextHeaderModel；组装无悬停移动端任务操作浮层顶部上下文（项目别名、对话态、Harness、自动化、派生、Token 与费用）。
- * - Bug／规则依据：手机端无 hover 悬停卡，通过操作面板顶部上下文头承接被精简的次级任务信息。
- * - 现有覆盖缺口：新增上下文摘要模型尚无行为覆盖。
- * - 最小失败输入：空/未命名标题应走草稿标题回退、零费用与零 Token 不得渲染无效文本、插件页不误显示 Harness。
- * - tier：unit（纯函数，无 IO/DOM）。
- */
 import { describe, expect, it } from 'vitest';
 import { buildSessionContextHeaderModel } from '@/session/SessionContextHeaderModel';
 import type { RemoteSession } from '@/session/types';

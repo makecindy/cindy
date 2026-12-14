@@ -1,6 +1,6 @@
 import { buildQueueRowPresentation } from '@cindy/maker-shared/queue';
 import { useEffect, useState } from 'react';
-import { ArrowDown, ArrowUp, ChevronDown, CircleAlert, ListEnd, Pause, Pencil, Play, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, ChevronDown, CircleAlert, ListEnd, Merge, Pause, Pencil, Play, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { QueuedMessage, RemoteQueueDelivery } from '@/lib/makerChatStore';
 import { Button } from '@/components/ui/button';
@@ -20,7 +20,6 @@ import { UserMessage } from './UserMessage';
 export interface PendingQueueBubbleProps {
   pluginUi: import('@/cindy-brain/PluginUiContributions').PluginUiMessageCandidates;
   entry: QueuedMessage;
-  /** Owning task: remote images in a device-linked task resolve through it. */
   sessionId?: string;
   index: number;
   count: number;
@@ -28,16 +27,17 @@ export interface PendingQueueBubbleProps {
   steeringClientIds: readonly string[];
   editLocks: readonly string[];
   interactionLocks: readonly string[];
-  /** 用户停点在可见队列里的下标;-1 = 没有停点。 */
   stopIndex?: number;
+  mergeCount?: number;
+  onMerge?(all: boolean): void;
   onHold?(clientId: string): void;
   onReleaseHold?(): void;
   readOnly?: boolean;
   retainedUnsent?: boolean;
+  hideRetryDelivery?: boolean;
   localSend?: boolean;
   simplifiedBotConversation?: boolean;
   onEdit(entry: QueuedMessage): void;
-  /** Omitted when the task's engine cannot take input into its running turn: no steer item. */
   onSteer?(clientId: string): Promise<boolean>;
   onRemove(clientId: string): void;
   onMove(clientId: string, targetIndex: number): void;
@@ -45,8 +45,8 @@ export interface PendingQueueBubbleProps {
   onDiscardDelivery?(clientId: string, delivery: RemoteQueueDelivery): void;
 }
 
-function RemoteQueueStatus({ entry, readOnly, onRetryDelivery, onDiscardDelivery }: Pick<
-  PendingQueueBubbleProps, 'entry' | 'readOnly' | 'onRetryDelivery' | 'onDiscardDelivery'
+function RemoteQueueStatus({ entry, readOnly, hideRetryDelivery, onRetryDelivery, onDiscardDelivery }: Pick<
+  PendingQueueBubbleProps, 'entry' | 'readOnly' | 'hideRetryDelivery' | 'onRetryDelivery' | 'onDiscardDelivery'
 >) {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
@@ -71,10 +71,12 @@ function RemoteQueueStatus({ entry, readOnly, onRetryDelivery, onDiscardDelivery
     <div className="flex flex-col items-end gap-1" data-remote-delivery={delivery.state}>
       <div className="flex flex-wrap items-center justify-end gap-1">
         <span>{t(unconfirmed ? 'newChat.remoteOutbox.deliveryUnconfirmed' : 'newChat.remoteOutbox.notSent')}</span>
-        <Button size="xs" variant="secondary" tone="quiet" disabled={disabled || !onRetryDelivery} aria-busy={delivery.checking}
-          onClick={() => onRetryDelivery?.(entry.clientId)}>
-          {t(unconfirmed ? 'newChat.remoteOutbox.recheckDelivery' : 'newChat.remoteOutbox.retry')}
-        </Button>
+        {!hideRetryDelivery && (
+          <Button size="xs" variant="secondary" tone="quiet" disabled={disabled || !onRetryDelivery} aria-busy={delivery.checking}
+            onClick={() => onRetryDelivery?.(entry.clientId)}>
+            {t(unconfirmed ? 'newChat.remoteOutbox.recheckDelivery' : 'newChat.remoteOutbox.retry')}
+          </Button>
+        )}
         <Button size="xs" variant="secondary" tone="quiet" disabled={disabled || !onDiscardDelivery} onClick={() => void remove()}>
           {t('newChat.remoteOutbox.delete')}
         </Button>
@@ -84,7 +86,6 @@ function RemoteQueueStatus({ entry, readOnly, onRetryDelivery, onDiscardDelivery
   );
 }
 
-/** Same full-content bubble as delivered input, with mobile's single queue menu. */
 export function PendingQueueBubble({
   pluginUi,
   entry,
@@ -96,10 +97,13 @@ export function PendingQueueBubble({
   editLocks,
   interactionLocks,
   stopIndex = -1,
+  mergeCount = 0,
+  onMerge,
   onHold,
   onReleaseHold,
   readOnly,
   retainedUnsent,
+  hideRetryDelivery,
   localSend,
   simplifiedBotConversation = false,
   onEdit,
@@ -127,7 +131,6 @@ export function PendingQueueBubble({
     },
   });
   const busy = Object.values(availability.actions).every((action) => action.disabled);
-  // 停点:它和它之后的排队消息都不会自动发送,这条推导与 main 的派发闸门同口径。
   const holdRow = resolveQueueHoldRow(stopIndex, index);
   const holdAvailable = Boolean(onHold) && !readOnly && holdRow.canHold && !busy;
   const releaseAvailable = Boolean(onReleaseHold) && !readOnly && holdRow.canRelease && !busy;
@@ -157,8 +160,6 @@ export function PendingQueueBubble({
       : presentation.isPlugin
         ? t('newChat.pendingQueue.pluginSenderFallback')
         : null);
-  // Plugin attribution can also be stamped by an edit of a composer item. Its
-  // chatMessage already has the display body, including ranges for UserMessage.
   const body = presentation.isSyntheticTrigger
     ? t(
         presentation.syntheticKind === 'continue'
@@ -170,7 +171,7 @@ export function PendingQueueBubble({
       : entry.chatMessage.content;
   const status = (
     <div className={`flex items-center justify-end gap-1 text-12 text-[var(--text-secondary)] ${simplifiedBotConversation ? "min-h-8" : "min-h-6"}`}>
-      {entry.remoteDelivery ? <RemoteQueueStatus entry={entry} readOnly={readOnly}
+      {entry.remoteDelivery ? <RemoteQueueStatus entry={entry} readOnly={readOnly} hideRetryDelivery={hideRetryDelivery}
         onRetryDelivery={onRetryDelivery} onDiscardDelivery={onDiscardDelivery} /> : editing ? (
         <>
           <Pencil size={14} />
@@ -229,6 +230,18 @@ export function PendingQueueBubble({
               >
                 <Play size={16} className="shrink-0" />
                 {t('newChat.pendingQueue.releaseHoldAction')}
+              </DropdownMenuItem>
+            )}
+            {canEdit && onMerge && mergeCount >= 2 && (
+              <DropdownMenuItem className="gap-2" onSelect={() => onMerge(false)}>
+                <Merge size={16} className="shrink-0" />
+                {t('newChat.pendingQueue.mergePrevious')}
+              </DropdownMenuItem>
+            )}
+            {canEdit && onMerge && mergeCount > 2 && (
+              <DropdownMenuItem className="gap-2" onSelect={() => onMerge(true)}>
+                <Merge size={16} className="shrink-0" />
+                {t('newChat.pendingQueue.mergePreviousGroup', { count: mergeCount })}
               </DropdownMenuItem>
             )}
             {canEdit && (

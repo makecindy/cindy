@@ -5,8 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const fixture = vi.hoisted(() => ({ root: '' }));
 
-// Windows 未开发者模式/无特权时创建文件 symlink 会 EPERM(junction 只适用于目录);
-// 探测一次,不可用则跳过依赖文件 symlink 的用例。
 const canSymlink = (() => {
   const probe = path.join(os.tmpdir(), `xdt-symlink-probe-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
   try {
@@ -125,7 +123,6 @@ describe('freezeProposal / unfreezeProposal(apply 的 TOCTOU 防线)', () => {
     expect(fs.existsSync(dir)).toBe(false);
     expect(fs.existsSync(path.join(frozen, 'SKILL.md'))).toBe(true);
 
-    // 模拟修订回合的迟到写入:staging 里重建同名目录 + 塞新文件
     await fs.promises.mkdir(dir, { recursive: true });
     await fs.promises.writeFile(path.join(dir, 'late.md'), 'unreviewed', 'utf8');
     const { files } = await collectProposalFiles(frozen);
@@ -139,7 +136,6 @@ describe('freezeProposal / unfreezeProposal(apply 的 TOCTOU 防线)', () => {
     expect(fs.existsSync(path.join(dir, 'SKILL.md'))).toBe(true);
     expect(fs.existsSync(frozen)).toBe(false);
 
-    // 再冻结,此间会话重建了同名目录 → unfreeze 丢弃冻结副本,保留新产物
     const frozen2 = await freezeProposal('run-5', 'my-skill');
     await fs.promises.mkdir(dir, { recursive: true });
     await fs.promises.writeFile(path.join(dir, 'SKILL.md'), 'newer', 'utf8');
@@ -168,7 +164,6 @@ describe('cleanupStaging 冻结区收尾 / 超大文件防线', () => {
   it('cleanupStaging 连同 apply 冻结区 wrapper 一起清(成功路径不留空壳)', async () => {
     await seedSkill('run-7', 'my-skill');
     const frozen = await freezeProposal('run-7', 'my-skill');
-    // 模拟 applyProposal 把冻结提案 moveDir 走,只剩 wrapper 空壳
     await fs.promises.rm(frozen, { recursive: true, force: true });
     await cleanupStaging('run-7');
     expect(fs.existsSync(stagingDirForRun('run-7'))).toBe(false);
@@ -178,7 +173,6 @@ describe('cleanupStaging 冻结区收尾 / 超大文件防线', () => {
   it('单文件超过提案总量上限:不读整文件,记违规拒绝', async () => {
     const dir = await seedSkill('run-8', 'my-skill');
     const big = path.join(dir, 'huge.bin');
-    // 稀疏写:seek 到上限+1 处写 1 字节,不真占 20MB 磁盘
     const fd = await fs.promises.open(big, 'w');
     await fd.write(Buffer.from([1]), 0, 1, 20 * 1024 * 1024);
     await fd.close();
@@ -214,14 +208,13 @@ describe('collectFiles 累计帽 / 目标目录指纹', () => {
       await fs.promises.writeFile(path.join(dir, `f${String(i).padStart(3, '0')}.md`), 'x', 'utf8');
     }
     const { candidates } = await scanStaging('run-9');
-    // 超帽即记违规(实现记录首个超帽文件的相对路径)并停止收集
     expect(candidates[0].violations.length).toBeGreaterThan(0);
     expect(candidates[0].files.length).toBeLessThanOrEqual(200);
   });
 
   it('computeTargetDirFingerprint 覆盖 package-ignored 条目(.env 变化必须动指纹)', async () => {
     const dir = await seedSkill('run-10', 'my-skill');
-    const target = path.join(dir); // 任意目录即可
+    const target = path.join(dir);
     const fp1 = await computeTargetDirFingerprint(target);
     await fs.promises.writeFile(path.join(target, '.env'), 'SECRET=1', 'utf8');
     const fp2 = await computeTargetDirFingerprint(target);

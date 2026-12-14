@@ -40,7 +40,6 @@ function createFakePackagedDir() {
     'resources/app.asar.unpacked/node_modules/@img/sharp-win32-x64/lib/sharp-win32-x64-0.35.3.node',
     'resources/app.asar.unpacked/node_modules/@parcel/watcher-win32-x64/watcher.node',
     'resources/app.asar.unpacked/node_modules/better-sqlite3/build/Release/better_sqlite3.node',
-    'resources/app.asar.unpacked/node_modules/loudness/impl/windows/adjust_get_current_system_volume_vista_plus.exe',
     'resources/app.asar.unpacked/node_modules/node-pty/prebuilds/win32-x64/conpty.node',
     'resources/app.asar.unpacked/node_modules/node-pty/prebuilds/win32-x64/conpty/OpenConsole.exe',
     'resources/app.asar.unpacked/node_modules/node-pty/prebuilds/win32-x64/conpty/conpty.dll',
@@ -65,22 +64,17 @@ function createFakePackagedDir() {
   ];
 
   const excludedOrNonPe = [
-    // Electron root DLLs (e.g. Microsoft-signed DirectX libraries) are not re-signed
     'd3dcompiler_47.dll',
     'dxil.dll',
     'ffmpeg.dll',
-    // Integrity-pinned Microsoft VC++ Runtime for updater
     'resources/cindy-updater-runtime/manifest.json',
     'resources/cindy-updater-runtime/vcruntime140.dll',
     'resources/cindy-updater-runtime/vcruntime140_1.dll',
-    // Integrity-sealed optional remote-daemon bundle
     'resources/remote-daemon/release-manifest.json',
     'resources/remote-daemon/release/native/cindy-remote-media.exe',
-    // Build intermediate directories (defensive exclusion matching macOS obj.target rule)
     'resources/app.asar.unpacked/node_modules/better-sqlite3/build/Release/obj/sqlite3.obj',
     'resources/app.asar.unpacked/node_modules/better-sqlite3/build/Release/obj/stale.dll',
     'resources/app.asar.unpacked/node_modules/node-pty/build/Release/obj.target/stale.node',
-    // Non-PE files
     'resources/app.asar',
     'resources/windows-installation-version.ps1',
     'resources/app.asar.unpacked/node_modules/better-sqlite3/build/Release/better_sqlite3.pdb',
@@ -133,7 +127,6 @@ describe('Windows packaged PE signing', () => {
     const buildPath = path.join(root, `pkg-${++fixtureId}`);
     writeFixtureFiles(buildPath, ['Cindy.exe', 'outside-resources/helper.dll', 'resources/real.node']);
     const resources = path.join(buildPath, 'resources');
-    // Use a junction on Windows so the test also runs without symlink privileges.
     fs.symlinkSync(
       path.join(buildPath, 'outside-resources'),
       path.join(resources, 'linked-tools'),

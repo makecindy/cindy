@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Public aggregate counts only. Daily observations preserve decreases as well as growth.
 import { execFileSync } from 'node:child_process';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
@@ -46,8 +45,6 @@ export function observe(history, date, count) {
   return validateHistory(next);
 }
 
-// Monotone cubic Hermite interpolation. Tangents are bounded by the adjacent
-// secants, so rounding the joins never invents peaks or conceals a decline.
 export function curve(points) {
   if (points.length === 1) return `M${points[0].join(',')}`;
   const slopes = points.slice(1).map(([x, y], i) => (y - points[i][1]) / (x - points[i][0]));
@@ -131,7 +128,6 @@ async function main() {
   }
   const files = await generate(history, output);
   if (publish) {
-    // This dedicated branch contains only generated public assets. Never main.
     const tree = api('git/trees', { tree: Object.entries(files).map(([path, content]) => ({ path, mode: '100644', type: 'blob', content })) });
     if (head && api(`git/commits/${head}`).tree.sha === tree.sha) {
       console.log('Star history unchanged'); return;
@@ -141,7 +137,6 @@ async function main() {
       tree: tree.sha, parents: head ? [head] : [],
       author: { name: 'github-actions[bot]', email: '41898282+github-actions[bot]@users.noreply.github.com' },
     });
-    // Non-force update rejects a concurrent writer instead of overwriting it.
     if (head) {
       execFileSync('gh', ['api', '--method', 'PATCH', `repos/${repository}/git/refs/heads/${branch}`, '--input', '-'], {
         input: JSON.stringify({ sha: commit.sha, force: false }), stdio: ['pipe', 'pipe', 'pipe'], timeout: 30_000,

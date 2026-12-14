@@ -1,6 +1,5 @@
 import { defineSettings, type SettingsSearchModule } from './settingsSearchTypes';
 
-/** Search entries owned by CollaborationSection. */
 export const collaborationSettings = defineSettings({
   workerSoftLimit: {
     id: 'settings.collaboration.workerSoftLimit',

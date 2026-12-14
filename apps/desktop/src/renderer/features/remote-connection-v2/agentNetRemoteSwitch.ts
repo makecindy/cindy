@@ -1,17 +1,3 @@
-/**
- * agentNetRemoteSwitch —— 在拓扑卡片里远程切换另一台电脑的连接方式(发起的这台电脑)。
- * ---------------------------------------------------------------------------
- * 规则见 docs/product-rules/agent-net.md「远程切换其他电脑的连接方式」(2026-11-12 用户确认):
- * - 先问再切：打开卡片(或批量前)向对方问一次状态。旧版 Cindy 不认识这个问题(CHANNEL_NOT_ALLOWED)
- *   就是「需要更新」；新版回答现在是否打开、能不能打开。不靠版本号猜，不轮询。
- * - 切了要真的连上：对方先回答再切换；打开时对方给出确认期限，这里在期限内反复发确认，确认请求本身会重新
- *   建起到对方的连接，只有这条连接是 Agent-Net(端到端加密)时对方才认。期限内没认，对方自己退回，这里显示已退回。
- * - 关闭不需要确认，问到对方已关闭即算完成。
- *
- * 状态放在模块里而不是组件里：关掉卡片或离开设置页，切换照常进行，结果用提示告诉用户。
- * 请求经本机命令 `selfHostedRelay.command({ type: 'peer-agent-net' })` 转给那台电脑，不改本机设置。
- */
-
 import type { PeerAgentNetReply, PeerAgentNetRequest } from '../../../shared/selfHostedRelay';
 import { isCindyApp } from '@cindy/maker-shared/device-list';
 import type { TopologyNode } from './topologyModel';
@@ -21,12 +7,9 @@ export type RemoteSwitchStep = 'request' | 'reconnect' | 'confirm' | 'revert';
 
 export type RemoteSwitchEntry =
   | { kind: 'running'; target: RemoteSwitchTarget; step: RemoteSwitchStep }
-  /** 期限内没有经 Agent-Net 连回来，对方已自己退回原来的连接方式。 */
   | { kind: 'reverted'; target: RemoteSwitchTarget }
-  /** 刚切换成功(连接方式以真实链路为准)。 */
   | { kind: 'done'; target: RemoteSwitchTarget };
 
-/** 对方的回答。unsupported:旧版 Cindy 没有这个入口；not-ready:有入口但现在打不开；unreachable:这次没问到。 */
 export type PeerNotReadyReason = 'not-signed-in' | 'secure-storage' | 'relay-identity';
 export type PeerDisableBlock = 'encryption-required' | 'controller-encryption-required' | 'agent-net-only-relay';
 export type PeerProbe =
@@ -38,11 +21,9 @@ export type PeerProbe =
 
 export type RemoteSwitchBlock = 'mobile' | 'peer-control-off' | 'control-off';
 
-/** 这台设备能不能在这里切换；不能时给出原因。离线、未建链和连接方式未知时不显示切换区。 */
 export function remoteSwitchAvailability(node: TopologyNode): { visible: false } | { visible: true; block: RemoteSwitchBlock | null } {
   if (!isCindyApp(node.app)) return { visible: false };
   if (node.status === 'offline' || node.status === 'unlinked' || node.status === 'connecting') return { visible: false };
-  // 对方没开被控时通常也没建链(不知道它用哪种方式)，仍要说明为什么不能在这里切。
   if (node.attention === 'peer-control-off' || (!node.isMobile && !node.remoteControlEnabled)) return { visible: true, block: 'peer-control-off' };
   if (!node.controlLinkOpen || node.encrypted === undefined) return { visible: false };
   if (node.isMobile) return { visible: true, block: 'mobile' };
@@ -50,7 +31,6 @@ export function remoteSwitchAvailability(node: TopologyNode): { visible: false }
   return { visible: true, block: null };
 }
 
-/** 现在就能发起切换(不含对方的回答)。批量与卡片共用。 */
 export function canAskToSwitch(node: TopologyNode, entry: RemoteSwitchEntry | null): boolean {
   const availability = remoteSwitchAvailability(node);
   return availability.visible && availability.block === null && entry?.kind !== 'running';
@@ -118,7 +98,6 @@ function readProbe(reply: PeerAgentNetReply): PeerProbe {
   return { kind: 'ready', disableBlock };
 }
 
-/** 开启前提只约束打开；切回则须尊重目标电脑自己的仅加密选择。单台与批量共用。 */
 export function switchProbeKind(probe: PeerProbe | undefined, target: RemoteSwitchTarget): PeerProbe['kind'] | PeerDisableBlock {
   if (!probe) return 'checking';
   if (target === 'device-link' && (probe.kind === 'ready' || probe.kind === 'not-ready')) {
@@ -127,10 +106,6 @@ export function switchProbeKind(probe: PeerProbe | undefined, target: RemoteSwit
   return probe.kind;
 }
 
-/**
- * 问对方一次：有没有这个入口、现在能不能打开 Agent-Net。只读，打开卡片或批量前问一次，不轮询；
- * 同一台设备正在问时合并。重新问时先保留上次的回答，避免卡片闪一下「正在确认」。
- */
 export function probePeer(deviceId: string): Promise<PeerProbe> {
   const inFlight = probing.get(deviceId);
   if (inFlight) return inFlight;
@@ -152,11 +127,8 @@ export function probePeer(deviceId: string): Promise<PeerProbe> {
 export type RemoteSwitchResult = 'done' | 'reverted' | 'unsupported' | 'not-ready' | PeerDisableBlock | 'busy' | 'failed';
 
 const RETRY_MS = 1_000;
-/** 关闭后等待对方明确回答开关已关闭的上限；超时不能当成完成。 */
 const OFF_SETTLE_MS = 30_000;
-/** 期限前留一点余量：对方的退回计时从它回答时算起。 */
 const DEADLINE_MARGIN_MS = 1_500;
-/** 对方先回答、约 0.4 秒后才重启连接：太早发出的确认会落在旧连接上，稍等再开始。 */
 const FIRST_TRY_DELAY_MS = 1_000;
 
 const sleep = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
@@ -221,7 +193,6 @@ async function runSwitch(deviceId: string, target: RemoteSwitchTarget): Promise<
   await sleep(FIRST_TRY_DELAY_MS);
 
   if (!enabled || confirmWithinMs === null) {
-    // 关闭(或本来就是这个状态)：不需要确认。问到对方已是这个状态即完成；它重连期间问不到就稍后再问。
     const until = startedAt + OFF_SETTLE_MS;
     let reached = false;
     while (Date.now() < until) {
@@ -247,8 +218,6 @@ async function runSwitch(deviceId: string, target: RemoteSwitchTarget): Promise<
     return 'done';
   }
 
-  // 打开：主动发确认，而不是等连接自己回来——确认请求本身会重新建起到对方的连接(这台电脑没在控制它时，
-  // 连接不会自己重建)。只有这条连接是 Agent-Net 时对方才认；期限内没认，对方自己退回。
   const deadline = startedAt + confirmWithinMs - DEADLINE_MARGIN_MS;
   while (Date.now() < deadline) {
     const confirmed = await ask(deviceId, { action: 'confirm', switchId });
@@ -257,16 +226,13 @@ async function runSwitch(deviceId: string, target: RemoteSwitchTarget): Promise<
       return 'done';
     }
     const code = switchErrorCode(confirmed);
-    // 对方已经退回，或那台电脑上的人改了开关：不再等。
     if (code === 'AGENT_NET_SWITCH_STALE') {
-      // 确认已处理但回包丢失时，待确认记录已经清掉；以实际链路和最终状态核实结果。
       if (reachedState(await ask(deviceId, { action: 'status' }), true)) {
         set(deviceId, { kind: 'done', target });
         return 'done';
       }
       break;
     }
-    // 已经联系上对方，只是这条连接还不是 Agent-Net。
     if (code === 'AGENT_NET_SWITCH_NOT_ON_AGENT_NET') set(deviceId, { kind: 'running', target, step: 'confirm' });
     await sleep(RETRY_MS);
   }

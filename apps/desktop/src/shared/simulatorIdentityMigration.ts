@@ -3,7 +3,6 @@ import { parsePluginInstallRelId, pluginInstallStoragePart } from './pluginIdent
 export const LEGACY_SIMULATOR_ID = 'baguette-simulator';
 export const SIMULATOR_ID = 'cindy-simulator';
 
-/** One host-owned migration; never an author-controlled alias or organization takeover. */
 export function isSimulatorMigrationTarget(value: {
   ghostId: string; namespace?: string | null; scope?: string;
 }): boolean {

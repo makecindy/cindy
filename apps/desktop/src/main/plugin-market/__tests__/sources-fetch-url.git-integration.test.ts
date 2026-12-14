@@ -1,13 +1,3 @@
-/* 测试价值（PR #12731 维护者评审 2026-11-25 两轮 + Codex P1）
- * - 生产入口与可观察结果：resolveFetchUrl 在真实 git 下解析出的实际取包地址（及其去敏仓库标识）；
- *   MarketSourceManager.refreshSource 用真实 git 刷新后落位版本的 HEAD。
- * - 缺口：sources-manager.test.ts 用 fake 执行器模拟 git，不能证明真实 git 会按 insteadOf / includeIf 改写，
- *   也不能证明上游停在祖先时 pull --ff-only 的真实行为。
- * - 最小失败输入：url.<mirror>.insteadOf 改写到另一仓库；只注入凭证的改写；只对缓存仓库路径生效的
- *   includeIf；只在初始分支上生效的 onbranch 规则；同一配置改写到落后于缓存的仓库 B 后刷新；初始分支（main）
- *   与远端默认分支（master）不同时，onbranch 规则只在 clone 中途生效（Codex P1）。
- * - tier：git-integration（真实 git，隔离的全局配置，不联网，不读本机 git 配置）。
- */
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -60,7 +50,6 @@ describe('resolveFetchUrl with real git', () => {
     );
     const resolved = await resolveFetchUrl('https://origin.example.test/acme/plugins.git', executor);
     expect(pluginMarketRepositoryFromUrl(resolved)).toBe('mirror.example.test/tenant/plugins');
-    // The same applies to `origin` inside a cloned working directory (the refresh path).
     const repo = path.join(root, 'repo');
     await executor(['init', '-q', repo], { timeoutMs: 10_000 });
     await executor(['remote', 'add', 'origin', 'https://origin.example.test/acme/plugins.git'], { cwd: repo, timeoutMs: 10_000 });
@@ -70,20 +59,12 @@ describe('resolveFetchUrl with real git', () => {
   it('keeps a token injected by an insteadOf rewrite out of the repository identity', async () => {
     const { executor } = isolatedGit('[url "https://ghp_SECRET@github.com/"]\n\tinsteadOf = https://github.com/\n');
     const resolved = await resolveFetchUrl('https://github.com/acme/plugins.git', executor);
-    // git itself resolves to the credentialed address; only the whitelist result may leave Main.
     expect(resolved).toContain('ghp_SECRET');
     expect(pluginMarketRepositoryFromUrl(resolved)).toBe('github.com/acme/plugins');
   });
 });
 
-// PR #12731 maintainer review 6054636680: the host recorded as the verified source must be the host git itself
-// parses. git hands a credential helper the protocol and host it will contact; every address the whitelist accepts
-// must name the same host and port, and the ambiguous shapes it rejects are the ones where they would differ.
 describe('fetch address whitelist against git URL parsing', () => {
-  /**
-   * The host git parses from `url`: a credential helper that echoes its input receives `host=` (with port). git
-   * skips the helper when the URL already holds a username and password, so such URLs are not listed here.
-   */
   function gitHost(env: NodeJS.ProcessEnv, cwd: string, url: string): Promise<string | null> {
     return new Promise((resolve) => {
       const child = execFile('git', ['-c', 'credential.helper=!f() { cat >&2; }; f', 'credential', 'fill'],
@@ -111,7 +92,6 @@ describe('fetch address whitelist against git URL parsing', () => {
       const parsed = await gitHost(env, root, url);
       expect(parsed?.toLowerCase(), url).toBe(address!.port ? `${address!.host}:${address!.port}` : address!.host);
     }
-    // git contacts git.example.test for these, while a greedy userinfo match would name evil.example: rejected.
     for (const url of ambiguous) {
       expect(await gitHost(env, root, url), url).toBe('git.example.test');
       expect(pluginMarketFetchAddress(url), url).toBeNull();
@@ -153,9 +133,6 @@ describe('fetch address context and refresh target with real git', () => {
     expect(pluginMarketRepositoryFromUrl(await resolveFetchUrl('origin', executor, repo))).toBe('origin.example.test/acme/plugins');
   });
 
-  // Codex P1 on PR #12731: some git versions fetch while the new repository is on its initial branch
-  // (init.defaultBranch) and switch to the remote's default branch before returning, so no sample taken afterwards
-  // can see a rule that only applied mid-clone. The manager therefore refuses to verify a clone whenever such rules exist.
   it('cannot see an onbranch rewrite that applied only mid-clone, but detects that such a rule exists', async () => {
     const { executor, root, setConfig } = isolatedGit('');
     const git = (args: string[], cwd?: string) => executor(args, { ...(cwd ? { cwd } : {}), timeoutMs: 30_000 });
@@ -179,9 +156,6 @@ describe('fetch address context and refresh target with real git', () => {
       samples.push(await resolveFetchUrl('origin', executor, repoDir));
     });
     samples.push(await resolveFetchUrl(configured, executor));
-    // Every sample names A. Which repository the clone actually fetched depends on the git version (2.43 applies the
-    // rule on the initial branch and fetches B; 2.56 fetches A), so the samples cannot tell; only detecting the rule
-    // makes the result safe on every version.
     expect(new Set(samples)).toEqual(new Set([configured]));
     expect(['a', 'b']).toContain(fs.readFileSync(path.join(dest, 'marker'), 'utf8'));
     expect(await hasBranchConditionalConfig(executor)).toBe(true);
@@ -193,7 +167,6 @@ describe('fetch address context and refresh target with real git', () => {
   it('clones afresh when the rewritten repository is behind the cached commit', async () => {
     const { executor, root, setConfig } = isolatedGit('');
     const git = (args: string[], cwd?: string) => executor(args, { ...(cwd ? { cwd } : {}), timeoutMs: 30_000 });
-    // Repository A has two commits; repository B only has the first one (an ancestor of A's HEAD).
     const work = path.join(root, 'work');
     await git(['init', '-q', work]);
     fs.mkdirSync(path.join(work, 'p'), { recursive: true });
@@ -224,7 +197,6 @@ describe('fetch address context and refresh target with real git', () => {
     };
     expect(await currentHead()).not.toBe(first);
 
-    // Same configuration, now rewritten to B, which sits on A's ancestor: pull --ff-only would keep A's commit.
     rewriteTo('b.git');
     await manager.refreshSource('hub');
     expect(await currentHead()).toBe(first);

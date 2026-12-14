@@ -52,22 +52,35 @@ export function createHostRemoteWorker(ports: HostRemoteWorkerPorts, request: Ho
     request.onWriteStarted();
   };
   const openWorker = createOrcaRemoteWorkerSessionOpener({
-    openSession: (options, commit) => openSession({
-      ...options,
-      async admitRuntime(id, selection) {
+    openSession: async (options, commit) => {
+      let body = options.body;
+      const agent = dbToMakerEngineKind(body.agentKind);
+      if (agent !== 'acp' && body.model && body.providerId == null) {
         assertWrite();
-        const { model, providerId } = selection;
-        if (!model) throwIpcError('PRECONDITION_FAILED', 'Choose an available Worker model');
-        const opts = { id, model, providerId, agentKind: dbToMakerEngineKind(selection.agentKind),
-          workingDir: selection.workingDir ?? '' };
-        ports.assertProviderExecutionSupported(id, providerId);
-        await ports.admitLocalRoute(opts);
+        const catalog = await request.readModels({ agent, snapshotOnly: true, omitLocations: true });
         assertWrite();
-        ports.assertProviderExecutionSupported(id, opts.providerId);
-        return { ...selection, providerId: opts.providerId };
-      },
-    }, commit),
-    // Host project git initialization uses the existing first-send path.
+        const models = catalog[agent === 'claude-code' ? 'claude_code' : agent];
+        const providerId = models?.find(model => model.id === body.model)?.defaultProviderId;
+        if (!providerId) throwIpcError('PROVIDER_ROUTE_UNAVAILABLE', 'Choose a visible Worker model');
+        body = { ...body, providerId };
+      }
+      return openSession({
+        ...options,
+        body,
+        async admitRuntime(id, selection) {
+          assertWrite();
+          const { model, providerId } = selection;
+          if (!model) throwIpcError('PRECONDITION_FAILED', 'Choose an available Worker model');
+          const opts = { id, model, providerId, agentKind: dbToMakerEngineKind(selection.agentKind),
+            workingDir: selection.workingDir ?? '' };
+          ports.assertProviderExecutionSupported(id, providerId);
+          await ports.admitLocalRoute(opts);
+          assertWrite();
+          ports.assertProviderExecutionSupported(id, opts.providerId);
+          return { ...selection, providerId: opts.providerId };
+        },
+      }, commit);
+    },
     deferGitInit: true,
     isSelfDeviceId: isLocalDevice,
     captureOwner: () => assertWrite,
@@ -122,8 +135,6 @@ export function createHostRemoteWorker(ports: HostRemoteWorkerPorts, request: Ho
       const row = await getSessionRowSnapshotStrict(id);
       if (!row) return null;
       const { status } = row;
-      // Only the three persisted task states below have defined open/release semantics.
-      // A future or malformed state must fail before an existing Worker is reused.
       if (status !== 'active' && status !== 'archived' && status !== 'deleted')
         throwIpcError('PRECONDITION_FAILED', 'Existing task has an unsupported state');
       return { status, workingDir: row.workingDir, model: row.model ?? '', effort: row.effort ?? undefined,
@@ -140,11 +151,9 @@ export function createHostRemoteWorker(ports: HostRemoteWorkerPorts, request: Ho
       }
       return openWorker(input, lead);
     },
-    async closeRuntime(id) {
+    async closeRuntime(id, origin) {
       assertWrite();
-      await ports.input.stop(id);
-      assertWrite();
-      await ports.input.closeRuntime(id);
+      await ports.input.archiveWorkerRuntime(id, origin, assertWrite);
     },
     async writeRemoteLead(sessionId, lead) {
       assertWrite();

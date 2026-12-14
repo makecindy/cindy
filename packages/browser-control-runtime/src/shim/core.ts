@@ -1,9 +1,3 @@
-/**
- * Shim: openclaw/plugin-sdk/core — only `resolveGatewayPort` is consumed.
- * The browser runtime is loopback-only and derives ports from a fixed base;
- * there is no live gateway, so we return a stable default base port. The CDP
- * port range is then derived from it by the vendored config resolver.
- */
 const DEFAULT_GATEWAY_PORT = 18789;
 
 export function resolveGatewayPort(_rootConfig?: unknown): number {

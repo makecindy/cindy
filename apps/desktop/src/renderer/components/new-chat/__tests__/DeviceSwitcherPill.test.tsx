@@ -25,9 +25,9 @@ describe('DeviceSwitcherPill', () => {
       <DeviceSwitcherPill
         devices={PEERS}
         lastUsedAtByDeviceId={{
-          'dev-3': 9000, // offline but recently used → top of offline group, never above online
-          'dev-5': 5000, // online & most recently used → first peer
-          'dev-4': 2000, // online & older → second peer
+          'dev-3': 9000,
+          'dev-5': 5000,
+          'dev-4': 2000,
         }}
         value={null}
         onChange={vi.fn()}

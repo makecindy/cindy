@@ -48,7 +48,6 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 it('rolls back schema and catalog if first preset initialization fails, then retries', async () => {
-  // Fail during preset insertion, after every pending migration has executed.
   const prepare = db.prepare.bind(db);
   const spy = vi.spyOn(db, 'prepare').mockImplementation((sql: string) => {
     if (sql === 'INSERT INTO task_tags(id,name,color,favorite_order,sort_order) VALUES(?,?,?,?,?)')

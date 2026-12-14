@@ -1,8 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { parseTaskSnoozeTime, taskSnoozeOptions, toLocalDateTimeValue } from '../taskSnoozeOptions';
 
-// Unit: the requested calendar presets must not turn into fixed 24-hour delays.
-// Covers evening expiry, Monday/week/year rollover and custom input bounds at the production helper.
 describe('task snooze calendar choices', () => {
   it('offers exact hourly delays and local evening, tomorrow and next Monday', () => {
     const now = new Date(2026, 10, 13, 1, 55, 17);

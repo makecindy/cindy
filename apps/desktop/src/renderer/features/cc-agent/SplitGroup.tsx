@@ -1,11 +1,5 @@
 import { isComposerAttachmentDrag } from '@/lib/composerDrop';
 import { companionChatTarget, isCompanionChatTarget } from '../bots/companionChatTarget';
-/**
- * SplitGroup — `chat-main` 内部的同窗多任务递归分栏。
- *
- * 全局布局树仍只有一个 `chat-main`；本组件在其内部渲染二叉分屏树。每个 pane
- * 都可再次向四边拆分，因此支持左一右二、左二右二及更深的混合布局。
- */
 
 import {
   lazy,
@@ -94,7 +88,6 @@ function showSplitAddBlocked(
 
 interface SplitGroupProps {
   children: ReactNode;
-  /** 普通任务 ID 或伙伴聊天路径；其它功能页不展示持久分屏。 */
   activeSessionId?: string;
 }
 
@@ -105,8 +98,6 @@ export function SplitGroup({ children, activeSessionId }: SplitGroupProps) {
   const paneCount = getSplitPanes(group.root).length;
   const staleRecoveryActiveSessionIdRef = useRef(activeSessionId);
   const staleRecoverySequenceRef = useRef(0);
-  // SplitGroupActive 卸载于 `/cc-agent/new`，但外层 layout 仍然常驻。保留最近一次
-  // 真正位于分屏树中的路由 owner，避免新任务创建后重新挂载时退回替换 panes[0]。
   const lastActiveSessionIdRef = useRef(activeSessionId);
 
   useLayoutEffect(() => {
@@ -238,10 +229,6 @@ function SplitGroupActive({
     if (missingSessionIds.length === 0) return;
     let cancelled = false;
 
-    // The merged catalog is eventually consistent while local refreshes and
-    // device-link mirrors rebuild. Only prune after the session's owning side
-    // confirms the pane is no longer active or is absent; readSessionBatchFor
-    // preserves remote routing.
     void readSessionBatchFor(missingSessionIds).then((results) => {
       const staleSessionIds = results.map(({ sessionId, value, errorCode }) =>
         errorCode === 'NOT_FOUND' || value?.status === 'archived' || value?.status === 'deleted'
@@ -396,8 +383,6 @@ function SplitGroupActive({
         focusRequestSequenceRef.current += 1;
       }
     } else if (pendingOwnerClose?.routeOwnerSessionId === activeSessionId) {
-      // Keep the route owner in the tree until its navigation request has committed.
-      // Removing it earlier lets route reconciliation restore the pane just closed.
       pendingOwnerCloseRef.current = null;
       if (panes.some((pane) => pane.sessionId === pendingOwnerClose.sourceSessionId)) {
         splitGroupStore.removeSession(pendingOwnerClose.sourceSessionId);
@@ -424,8 +409,6 @@ function SplitGroupActive({
       panes.some((pane) => pane.sessionId === pendingPaneNavigation.sourceSessionId),
     );
     if (pendingNavigationMatchesRoute && !pendingNavigationSourceExists) {
-      // The child action resolved after its source pane was removed. Do not let
-      // the stale intent fall through and replace the current owner pane.
       return;
     }
     const pendingSource =
@@ -445,10 +428,6 @@ function SplitGroupActive({
 
   const handlePaneSessionNavigate = useCallback(
     (sourceSessionId: string, targetSessionId: string, routeOwnerSessionId?: string) => {
-      // Child route actions (session links, handoff cards, encrypted recovery) are
-      // allowed to focus their pane on pointer/keyboard entry, but once the child
-      // announces its own target, suppress that pending source-pane navigation so
-      // it cannot race and overwrite the target route.
       pendingFocusSessionIdRef.current = null;
       focusRequestSequenceRef.current += 1;
       pendingOwnerCloseRef.current = null;
@@ -467,8 +446,6 @@ function SplitGroupActive({
         pendingOwnerCloseRef.current = null;
       }
       if (pendingFocusSessionIdRef.current === pane.sessionId) {
-        // A lazy route can have received navigate() before React commits its
-        // owner. Supersede that navigation before removing the destination.
         if (!isOwner && resolvedRouteOwnersRef.current.has(focusRequestSequenceRef.current)) {
           navigate(location, { replace: true, state: location.state });
         }
@@ -643,9 +620,6 @@ function SplitGroupCanvas({ root, ...paneProps }: SplitPaneSharedProps & { root:
     if (!viewport) return;
     const updateSize = () => {
       const rect = viewport.getBoundingClientRect();
-      // Floor outer CSS box dimensions so subpixel rounding never produces a canvas
-      // larger than the viewport, while tracking outer vs scrollbar-reduced content
-      // sizes separately so classic scrollbars neither oscillate nor mutually latch.
       const rectWidth = rect.width > 0 ? Math.floor(rect.width) : 0;
       const rectHeight = rect.height > 0 ? Math.floor(rect.height) : 0;
       const outerWidth = Math.max(0, rectWidth || viewport.clientWidth);

@@ -6,8 +6,6 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { expect, it } from 'vitest';
 
-// §3.2, unit. A single isolated Node process runs the desktop factory and actual
-// fatal process logger. Vitest owns its own rejection listeners in the parent.
 it('preserves desktop settlement order and one fatal rejection per throwing delivery, including a newer generation', async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'cindy-runtime-settlement-'));
   try {

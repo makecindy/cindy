@@ -1,7 +1,3 @@
-/** Run from repo root: node apps/desktop/scripts/benchmark-path-search.mjs <baseline-ref>
- * Actual production modules, real temporary files, separate processes per case.
- * Includes misses and partial hits; no app/profile access or strict timing gate.
- */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';

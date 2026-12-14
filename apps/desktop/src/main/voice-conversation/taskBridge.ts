@@ -41,7 +41,6 @@ export type VoiceSessionStopResult = {
     | 'no_active_turn'
     | 'unsupported'
     | 'failed';
-  /** False when the stop request is pending a safe point or could not be confirmed yet. */
   confirmed?: boolean;
   reason?: string;
 };
@@ -92,9 +91,7 @@ export type VoiceTaskListResult = {
     needsAttention: number;
   };
   tasks: VoiceTaskListItem[];
-  /** Present and `false` only when `query` matched nothing but the view is non-empty. */
   queryMatched?: boolean;
-  /** Compact fallback sample of tasks in `view` when `queryMatched` is `false`. */
   recentInView?: VoiceTaskListItem[];
   reason?: string;
 };
@@ -135,11 +132,9 @@ let readMemory: ((botId: string) => Promise<string>) | undefined;
 let readUserMemory: (() => Promise<string>) | undefined;
 let readUserName: (() => string) | undefined;
 
-/** Reverse dependency: use the canonical task queue, never create another executor. */
 export function setVoiceTaskDispatch(value: Dispatch): void {
   dispatch = value;
 }
-/** Reverse dependency: canonical session inspection, steering, stop, and queue control. */
 export function setVoiceSessionController(value: VoiceSessionController | undefined): void {
   sessionController = value;
 }

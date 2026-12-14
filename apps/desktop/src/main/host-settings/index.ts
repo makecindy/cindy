@@ -8,14 +8,11 @@ import { readPersonalization, commitPersonalization, currentSettingsOwner, asser
 import { SettingsOperationJournal, HostSettingsError } from './operations.js';
 import { OverrideSettingsError } from '../maker-host/override-settings-file.js';
 
-/** Synchronous fresh read. No auth loading, repairs, network, defaults writes or prompt bodies. */
 export function readHostSettings(): HostSettingsSnapshot {
   const ownerStamp = currentSettingsOwner();
   return {
     ownerStamp,
-    // New-task defaults stay in the app window's draft.
     newTaskDefaults: { status: 'unavailable', revision: null },
-    // The custom instructions live in the app window and are read asynchronously (inspectDomain).
     personalization: { status: 'unavailable', revision: null },
     databaseWarning: inspectDatabaseSizeWarningSettings(),
     appearance: inspectAppearanceSettings(),
@@ -44,7 +41,6 @@ const journal = new SettingsOperationJournal();
 async function inspectDomain(domain: HostSettingsDomain, workspaceId?: string) {
   if (isModelSettingsDomain(domain)) return application?.models ? application.models.read(domain) : { status: 'unavailable' as const, revision: null };
   if (domain === 'personalization') {
-    // Reading only reports whether instructions are set, never the text.
     const state = await readPersonalization();
     return state.status === 'ready' ? { ...state, value: { isCustomized: state.isCustomized }, defaults: { isCustomized: false } } : state;
   }
@@ -72,8 +68,6 @@ export function getHostSettingsOperation(caller: HostSettingsCaller, id: string)
   if (!owner) throw new HostSettingsError('OWNER_CHANGED');
   return journal.get(id, settingsOwnerKey(owner), caller.id);
 }
-// Cloud saves of one section run in order per owner and domain, so two controllers saving from the
-// same revision cannot both pass the revision check; the section repeats it where it persists.
 const sectionWrites = new Map<string, Promise<void>>();
 async function inSectionOrder<T>(key: string | null, write: () => Promise<T>): Promise<T> {
   if (key === null) return write();
@@ -108,16 +102,9 @@ export async function updateHostSettings(caller: HostSettingsCaller, input: Host
     let applicationFailed = false;
     const sectionBacked = isSectionDomain(change.domain);
     try {
-      // Runtime validation above closes the grammar; these casts only express the correlated domain to TS.
       if (sectionBacked) {
-        // Chosen models are checked against the catalog once, right before the write: a section may
-        // restart Codex while applying (smart subagent routing), which refreshes the catalog, so
-        // during and after its write only the owner is checked.
         options.assertCurrent();
-        // The section compares the revision where it persists, so a newer save from the app's own
-        // window is kept and this one is rejected.
         await commitThroughSection(change.domain as never, change, before as never, assertCurrent, input.expectedRevision);
-        // Saved from here on: a failed read-back only leaves the new revision unknown.
         try {
           const after = await inspectDomain(input.domain, input.workspaceId);
           revision = after.status === 'ready' ? after.revision : undefined;
@@ -134,13 +121,11 @@ export async function updateHostSettings(caller: HostSettingsCaller, input: Host
       if (error instanceof OverrideSettingsError) throw new HostSettingsError(error.code);
       throw error;
     }
-    // Persistence has completed. Never throw into the journal's save-failure path from here.
     const additionalEffect = isAdditionalSettingsDomain(change.domain) ? additionalSettingsMetadata[change.domain].applies : null;
     let applied: HostSettingsReceipt['application'] = additionalEffect === 'next_agent_start' ? 'next_agent_start' : additionalEffect === 'next_task' || additionalEffect === 'next_connection' ? 'next_task' : change.domain === 'newTaskDefaults' ? 'next_task' : change.domain === 'personalization' ? 'next_agent_start' : 'applied';
     try {
       assertCurrent();
-      // Section-backed domains apply their own changes.
-      if (sectionBacked) { /* applied by the section */ }
+      if (sectionBacked) { }
       else if (isAdditionalSettingsDomain(change.domain) && application?.additional && revision) await application.additional(change.domain, revision, [...Object.keys(change.set), ...change.clear]);
       else if (change.domain === 'databaseWarning') {
         if (!application) throw new Error('not ready');

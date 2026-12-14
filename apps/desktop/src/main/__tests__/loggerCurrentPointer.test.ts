@@ -1,9 +1,3 @@
-// 测试价值
-// - 生产入口与可观察结果：initLogger 创建/维护 `<logDir>/current.log` 与 `<userDataDir>/logs/current.log`
-//   稳定符号链接指针、getCurrentMainLogPath 返回活跃主日志路径，以及 log-upload collectLogs 忽略 current.log。
-// - 业务/缺陷依据：dev / 个人构建下日志目录落在构建目录而非 `<userData>/logs`，排查困难；
-//   稳定指针必须在零破坏既有主日志格式哨兵与上报采集契约的前提下工作。
-// - 现有覆盖缺口：current.log 指针与 getCurrentMainLogPath 为新增能力。
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -45,7 +39,6 @@ describe('logger current.log stable pointer', () => {
     expect(path.dirname(activePath)).toBe(buildLogDir);
     expect(path.basename(activePath)).toMatch(/^main-\d{4}-\d{2}-\d{2}\.log$/);
 
-    // Wait briefly for the async WriteStream open + sentinel flush so realpath can resolve the target file.
     for (let i = 0; i < 40; i += 1) {
       const stat = await fs.stat(activePath).catch(() => null);
       if (stat && stat.size > 0) break;
@@ -63,7 +56,6 @@ describe('logger current.log stable pointer', () => {
     expect(localReal).toBe(activeReal);
     expect(userDataReal).toBe(activeReal);
 
-    // 验证 collectLogs 不会打开 current.log（只打开 main-<date>.log）。
     const opened: string[] = [];
     await collectLogs(
       {

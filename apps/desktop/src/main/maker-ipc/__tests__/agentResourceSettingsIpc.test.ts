@@ -113,7 +113,6 @@ describe('agent resource settings IPC business body', () => {
       caught = err as Error;
     }
     expect(caught?.message).toContain('[INTERNAL]');
-    // 原始 fs 异常里的内部绝对路径不得透出
     expect(caught?.message).not.toContain('/internal/abs/path');
   });
 

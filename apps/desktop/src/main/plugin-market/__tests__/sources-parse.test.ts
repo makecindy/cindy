@@ -59,11 +59,9 @@ describe('parseMarketSource', () => {
     'https://user@example.com:443/org/repo.git',
     'https://example.com/org/repo.git?access_token=SECRET',
     'https://example.com/org/repo.git?sig=abc&token=def',
-    // fragment 与 query 一样能塞令牌/签名,并随 source 持久化、在 UI 摘要里露出。
     'https://example.com/org/repo.git#token=SECRET',
     'ssh://example.com/org/repo.git?token=SECRET',
     'ssh://example.com/org/repo.git#sig=abc',
-    // scp 形态不是合法 URL,new URL 解析不了,得单独拦。
     'git@example.com:org/repo.git?token=SECRET',
     'git@example.com:org/repo.git#sig=abc',
   ])('rejects git URL with embedded credentials %s', (source) => {
@@ -146,12 +144,10 @@ describe('parseMarketSource', () => {
   });
 
   it('rejects backslash in git URL authority (WHATWG/git 分歧,凭证闸失明)', () => {
-    // new URL 把 \ 归一成 /,userinfo 看不见;git 实际连 evil.com。
     expect(parse({ source: 'https://github.com\\@evil.com/x/y.git' })).toEqual({
       ok: false,
       code: 'INVALID_SOURCE_FORMAT',
     });
-    // 单段 token 形态:同样必须在 \ 处拒,不能落进 git 源。
     expect(parse({ source: 'https://ghp_secret\\@github.com/o/r.git' })).toEqual({
       ok: false,
       code: 'INVALID_SOURCE_FORMAT',
@@ -169,7 +165,6 @@ describe('parseMarketSource', () => {
   });
 
   it('unparseable https URL fails closed as possibly carrying credentials', () => {
-    // new URL 抛错的串按"可能带凭证"拒,而不是 fail-open 放行。
     expect(parse({ source: 'https://[not-a-host/o/r.git' }).ok).toBe(false);
   });
 });

@@ -1,9 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * MyIssueList —— 行内元信息拼装、来源标记、状态点形态、点击外链。
- */
-
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -13,7 +9,6 @@ import { MyIssueList } from '../MyIssueList';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    // 元信息断言直接看 key,避免绑死具体译文。
     t: (key: string, vars?: Record<string, unknown>) =>
       vars && 'count' in vars ? `${key}:${String(vars.count)}` : key,
     i18n: { language: 'zh-CN' },
@@ -60,13 +55,10 @@ describe('MyIssueList', () => {
     const meta = screen.getByText(/#1061/).textContent!;
     expect(meta).toContain('issueTracker.mine.statusUnknown');
     expect(meta).toContain('issueTracker.mine.sourceCindy');
-    // 拿不到评论数时不显示「0 条评论」这种误导信息。
     expect(meta).not.toContain('commentCount');
   });
 
   it('评论数 0 与 null 都不渲染,但两者是不同语义(0 = 已知没人回复)', () => {
-    // 判据必须是显式的 !== null && > 0:写成 falsy 会让 0 与「未知」在代码里混为一谈,
-    // 后续要改成「0 也展示」时会踩空。
     render(<MyIssueList items={[item({ commentCount: 0 })]} />);
     expect(screen.getByText(/#1061/).textContent).not.toContain('commentCount');
     cleanup();

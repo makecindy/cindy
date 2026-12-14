@@ -1,24 +1,3 @@
-/**
- * imageRefParseUserContent.test.ts
- * ---------------------------------------------------------------------------
- * Regression tests for `parseUserContent` (apps/desktop/src/renderer/lib/imageRef.ts).
- *
- * Bug context (round 1): historical user messages were rendered as raw JSON
- * strings in the chat bubble after the localDb mapper started JSON.parse-ing
- * the TEXT column back into objects/arrays. parseUserContent's old defensive
- * branch blindly stringified non-string input, surfacing the parsed object
- * as text.
- *
- * Bug context (round 2): non-image file attachments (.txt / .pdf) on user
- * messages were never persisted to the DB at all — the chip vanished after
- * a restart. Fixed by extending UserMessageContent with a `files: FileRef[]`
- * field and threading it through stringify / parse / mapServerMessages.
- *
- * These tests pin down the type-dispatched contract (string / array / object
- * / unknown fallback) for both `images` and `files` so neither regression
- * can reappear silently.
- */
-
 import { describe, it, expect } from 'vitest';
 import {
   parseUserContent,
@@ -46,8 +25,6 @@ const validFile2: FileRef = {
   name: 'spec.pdf',
   path: '/Users/sam/Documents/spec.pdf',
 };
-
-// ── Branch 1: string ────────────────────────────────────────────────────────
 
 describe('parseUserContent — string input', () => {
   it('returns plain text untouched (legacy non-JSON content)', () => {
@@ -110,7 +87,6 @@ describe('parseUserContent — string input', () => {
   });
 
   it('does not attempt JSON parse for strings not starting with { or [', () => {
-    // A string that happens to contain { later should NOT trigger parsing.
     expect(parseUserContent('hello {there}')).toEqual({
       text: 'hello {there}',
       images: [],
@@ -124,7 +100,7 @@ describe('parseUserContent — string input', () => {
       images: [
         validImage,
         { url: 'http://wrong-protocol.com/x.png', mimeType: 'image/png', originalName: 'x.png' },
-        { url: 'xdt-image://s/ok.png' /* missing mimeType/originalName */ },
+        { url: 'xdt-image://s/ok.png' },
         null,
         'not-an-object',
       ],
@@ -135,8 +111,6 @@ describe('parseUserContent — string input', () => {
       files: [],
     });
   });
-
-  // ── new: files persistence on string payloads ──────────────────────────────
 
   it('parses a stringified {text, images, files} payload (full triple)', () => {
     const raw = stringifyUserContent('看下这个文件', [validImage], [validFile]);
@@ -156,8 +130,6 @@ describe('parseUserContent — string input', () => {
     });
   });
 });
-
-// ── Branch 2: array (SDK-native content blocks) ────────────────────────────
 
 describe('parseUserContent — array input (SDK content blocks)', () => {
   it('concatenates text blocks', () => {
@@ -216,7 +188,7 @@ describe('parseUserContent — array input (SDK content blocks)', () => {
       null,
       'not-an-object',
       42,
-      { type: 'text' /* missing text */ },
+      { type: 'text' },
       { type: 'text', text: 'kept' },
       { type: 'unknown', text: 'dropped' },
     ];
@@ -240,8 +212,6 @@ describe('parseUserContent — array input (SDK content blocks)', () => {
     });
   });
 });
-
-// ── Branch 3: object ({text, images, files} already parsed) ────────────────
 
 describe('parseUserContent — object input ({text, images, files})', () => {
   it('reads text and validates images on a typed object', () => {
@@ -279,7 +249,6 @@ describe('parseUserContent — object input ({text, images, files})', () => {
   });
 
   it('falls back to JSON.stringify for unknown object shapes', () => {
-    // No `text` field — preserve old defensive behaviour as a last resort.
     const obj = { foo: 'bar', baz: 1 };
     expect(parseUserContent(obj)).toEqual({
       text: '{"foo":"bar","baz":1}',
@@ -287,8 +256,6 @@ describe('parseUserContent — object input ({text, images, files})', () => {
       files: [],
     });
   });
-
-  // ── new: files extraction on object inputs ────────────────────────────────
 
   it('extracts files from object input', () => {
     const obj = { text: 'with file', images: [], files: [validFile] };
@@ -325,9 +292,9 @@ describe('parseUserContent — object input ({text, images, files})', () => {
       images: [],
       files: [
         validFile,
-        { name: 1, path: '/x' }, // name not string
-        { name: 'a.txt' /* missing path */ },
-        { path: '/y' /* missing name */ },
+        { name: 1, path: '/x' },
+        { name: 'a.txt' },
+        { path: '/y' },
         null,
         'not-an-object',
         42,
@@ -345,12 +312,7 @@ describe('parseUserContent — object input ({text, images, files})', () => {
     expect(parseUserContent(obj)).toEqual({ text: 'hi', images: [], files: [] });
   });
 
-  // ── mobile schema drift: `name` instead of `originalName` ─────────────────
-
   it('accepts mobile-persisted image refs using `name` and normalises to originalName', () => {
-    // Historical apps/mobile buildAttachmentPersistImageRefs wrote `name`
-    // instead of `originalName`; those refs were silently filtered and the
-    // image never rendered on desktop. Stored messages must keep working.
     const mobileRef = {
       url: 'xdt-image://session-abc/49c4c61b-1783422697036.jpg',
       name: '85070F33.jpg',
@@ -393,8 +355,6 @@ describe('parseUserContent — object input ({text, images, files})', () => {
   });
 
   it('legacy {text, images} object still parses (files defaults to [])', () => {
-    // Historical messages persisted before round-2 fix won't have a `files`
-    // field. Make sure they don't blow up — files is just `[]`.
     const obj = { text: 'old message', images: [validImage] };
     expect(parseUserContent(obj)).toEqual({
       text: 'old message',
@@ -403,8 +363,6 @@ describe('parseUserContent — object input ({text, images, files})', () => {
     });
   });
 });
-
-// ── Branch 4: defensive fallback (null / undefined / primitives) ───────────
 
 describe('parseUserContent — fallback for null/undefined/primitives', () => {
   it('returns empty text for null', () => {
@@ -423,8 +381,6 @@ describe('parseUserContent — fallback for null/undefined/primitives', () => {
     expect(parseUserContent(true)).toEqual({ text: 'true', images: [], files: [] });
   });
 });
-
-// ── Round-trip: stringifyUserContent → JSON.parse → parseUserContent ──────
 
 describe('parseUserContent — round-trip with localDb mapper simulation', () => {
   it('round-trips long-paste display ranges without adding markers to text', () => {
@@ -503,7 +459,6 @@ describe('parseUserContent — round-trip with localDb mapper simulation', () =>
   });
 
   it('handles text-only content round-tripped through messageToCamel', () => {
-    // Simulate: stringifyUserContent saves to DB → messageToCamel JSON.parses back.
     const persisted = stringifyUserContent('repeat after me', []);
     const afterMapper: unknown = JSON.parse(persisted);
     expect(parseUserContent(afterMapper)).toEqual({
@@ -524,8 +479,6 @@ describe('parseUserContent — round-trip with localDb mapper simulation', () =>
   });
 
   it('does NOT surface raw JSON in the rendered text (regression guard)', () => {
-    // The exact failure mode: an object payload landed in the renderer and was
-    // stringified into the bubble. Now the text field must be the user's input.
     const persisted = stringifyUserContent('你好', []);
     const afterMapper: unknown = JSON.parse(persisted);
     const result = parseUserContent(afterMapper);
@@ -544,11 +497,7 @@ describe('parseUserContent — round-trip with localDb mapper simulation', () =>
     });
   });
 
-  // ── new: round-trip triple guards (text + image + file) ───────────────────
-
   it('round-trip: text + image + file survives stringify+parse (full triple)', () => {
-    // The full happy path: every field has data. After persist+restart the
-    // chip and the image and the text all come back identically.
     const persisted = stringifyUserContent('完整三元组', [validImage], [validFile]);
     const afterMapper: unknown = JSON.parse(persisted);
     expect(parseUserContent(afterMapper)).toEqual({
@@ -559,9 +508,6 @@ describe('parseUserContent — round-trip with localDb mapper simulation', () =>
   });
 
   it('round-trip: text + file only (no image) — adventurer .txt scenario', () => {
-    // This is the EXACT case the adventurer hit: attach a .txt file, send,
-    // restart. The chip MUST be back. If this test ever fails, the round-2
-    // bug has regressed.
     const persisted = stringifyUserContent('看下这个文件', [], [validFile]);
     const afterMapper: unknown = JSON.parse(persisted);
     const result = parseUserContent(afterMapper);
@@ -571,8 +517,6 @@ describe('parseUserContent — round-trip with localDb mapper simulation', () =>
   });
 
   it('round-trip: invalid file shapes get filtered after parse', () => {
-    // Simulate someone (a buggy future writer) shipping a malformed file ref
-    // through DB. The reader must defensively drop it, not throw.
     const malformed = JSON.stringify({
       text: 'defensive',
       images: [],

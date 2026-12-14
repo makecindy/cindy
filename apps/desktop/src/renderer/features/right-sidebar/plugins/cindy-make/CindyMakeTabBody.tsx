@@ -19,7 +19,7 @@ function useCindyMakeChat(sessionId: string) {
   );
 }
 
-export function CindyMakeTabBody({ ctx }: TabKindBodyProps<CindyMakeState>) {
+export function CindyMakeTabBody({ ctx, active = true, shellVisible = true }: TabKindBodyProps<CindyMakeState>) {
   const { t } = useTranslation();
   const [draft, setDraft] = useState('');
   const [request, setRequest] = useState<string | null>(null);
@@ -36,7 +36,9 @@ export function CindyMakeTabBody({ ctx }: TabKindBodyProps<CindyMakeState>) {
     disabled: !ctx.workdir || chat.isStreaming,
   });
 
+  const visible = active && shellVisible;
   useEffect(() => {
+    if (!visible) return;
     const leave = ctx.deviceLinkDeviceId ? makerChatStore.enterView(ctx.sessionId) : undefined;
     makerChatStore.ensureInitialMessages(ctx.sessionId);
     const previous = makerChatStore.getSnapshot(ctx.sessionId);
@@ -44,7 +46,7 @@ export function CindyMakeTabBody({ ctx }: TabKindBodyProps<CindyMakeState>) {
       void makerChatStore.reconcileRemoteMessages(ctx.sessionId).catch(() => undefined);
     }
     return leave;
-  }, [ctx.deviceLinkDeviceId, ctx.sessionId]);
+  }, [ctx.deviceLinkDeviceId, ctx.sessionId, visible]);
 
   const send = useCallback(async () => {
     if (!ctx.workdir || chat.isStreaming || submittingVoiceRef.current) return;
@@ -92,7 +94,6 @@ export function CindyMakeTabBody({ ctx }: TabKindBodyProps<CindyMakeState>) {
           key={ctx.sessionId}
           sessionId={ctx.sessionId}
           workingDir={ctx.workdir}
-          // 宿主给出的执行端：本地-only 能力(如嵌入媒体的任务目录搜索)只在已确认本机时开启。
           remoteHostId={ctx.remoteHostId}
           ownerDeviceId={ctx.deviceLinkDeviceId}
           messages={chat.messages}

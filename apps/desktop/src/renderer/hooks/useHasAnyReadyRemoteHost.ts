@@ -32,10 +32,6 @@ export function useHasAnyReadyRemoteHost(): boolean {
   return hasAny;
 }
 
-/**
- * 「添加远程项目」入口的统一 gate:有 ready SSH 主机 **或** 有可控被控设备时显示。
- * device-link 接入后,SSH 与同账号设备统一进同一个「添加远程项目」流程。
- */
 export function useHasAnyRemoteTarget(): boolean {
   const hasReadySsh = useHasAnyReadyRemoteHost();
   const devices = useControllableDevices();

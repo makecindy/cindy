@@ -9,6 +9,7 @@ import { resolveBundledNativePath } from '../paths.js';
 const execFileAsync = promisify(execFile);
 
 const MAX_INPUT_QUEUE_BYTES = 32_768;
+const INPUT_START_TIMEOUT_MS = 8_000;
 const INPUT_ACK_TIMEOUT_MS = 10_000;
 const INPUT_HEARTBEAT_MS = 2_000;
 const INPUT_RELEASE_TIMEOUT_MS = 1_500;
@@ -56,42 +57,20 @@ export interface NativeInputBridgeOptions {
   binaryPath?: string;
   platform?: NodeJS.Platform;
   env?: NodeJS.ProcessEnv;
-  /** Optional static CLI args when spawning the helper. */
   serveArgs?: string[];
-  /** Optional per-display CLI args resolver (e.g. `['--x11', x, y, w, h]` or `['--gnome', connector]`). */
   resolveServeArgs?: (display: NativeInputDisplayBounds) => string[] | null;
-  /** Optional CLI args resolver for `--check` (e.g. `['--x11', '--check']` on Linux). */
   resolveCheckArgs?: () => string[] | null;
-  /**
-   * Coordinate space expected by the native input helper:
-   * - `'screen-points'` (macOS logical points, Windows physical virtual screen pixels)
-   * - `'normalized'` (Linux `cindy-linux-desktop-input`, `[0, 1]`)
-   */
   coordinateMode?: 'screen-points' | 'normalized';
-  /** Optional transform for normalized coordinates (e.g. Hyprland multi-monitor logical layout). */
+  startTimeoutMs?: number;
+  ackTimeoutMs?: number;
   mapNormalizedPoint?: (
     display: NativeInputDisplayBounds,
     x: number,
     y: number,
   ) => { x: number; y: number } | null;
-  /** Resolve the active display bounds for coordinate mapping & validation. */
   resolveDisplay: (displayId: string) => Promise<NativeInputDisplayBounds | null>;
 }
 
-/**
- * Pure-Node, Electron-free native input & lock-screen bridge for Cindy Remote Daemon.
- * Speaks the exact stdio JSON-line contract implemented by Cindy's existing native helpers:
- *   - `cindy-macos-desktop-input` (`macos-input.swift`)
- *   - `cindy-windows-desktop-input.exe` (`windows-input`)
- *   - `cindy-linux-desktop-input` (`linux-input`)
- *
- * Wire contract:
- *   - `--check`       -> stdout `ready` | `permission` | `chosen-apps`
- *   - `--lock-state`  -> stdout `locked` | `unlocked`
- *   - `--lock-screen` -> stdout `locked` | `lock-failed <reason>`
- *   - stdin line:  `[{"kind":"move","x":...,"y":...}, ...]\n`
- *   - stdout line: `ok\n`
- */
 export class NativeInputBridge {
   private readonly platform: NodeJS.Platform;
   private readonly env: NodeJS.ProcessEnv;
@@ -100,6 +79,8 @@ export class NativeInputBridge {
   private readonly resolveServeArgs?: NativeInputBridgeOptions['resolveServeArgs'];
   private readonly resolveCheckArgs?: NativeInputBridgeOptions['resolveCheckArgs'];
   private readonly coordinateMode: 'screen-points' | 'normalized';
+  private readonly startTimeoutMs: number;
+  private readonly ackTimeoutMs: number;
   private readonly mapNormalizedPoint?: NativeInputBridgeOptions['mapNormalizedPoint'];
   private readonly resolveDisplay: NativeInputBridgeOptions['resolveDisplay'];
   private child: ChildProcessWithoutNullStreams | null = null;
@@ -109,6 +90,8 @@ export class NativeInputBridge {
   private writing: Promise<void> = Promise.resolve();
   private stopping: Promise<void> = Promise.resolve();
   private acknowledge: ((err?: Error) => void) | null = null;
+  private cancelStart: ((err: Error) => void) | null = null;
+  private failActive: (() => void) | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(options: NativeInputBridgeOptions) {
@@ -120,6 +103,8 @@ export class NativeInputBridge {
     this.resolveCheckArgs = options.resolveCheckArgs;
     this.coordinateMode =
       options.coordinateMode ?? (this.platform === 'linux' ? 'normalized' : 'screen-points');
+    this.startTimeoutMs = options.startTimeoutMs ?? INPUT_START_TIMEOUT_MS;
+    this.ackTimeoutMs = options.ackTimeoutMs ?? INPUT_ACK_TIMEOUT_MS;
     this.mapNormalizedPoint = options.mapNormalizedPoint;
     this.resolveDisplay = options.resolveDisplay;
   }
@@ -138,7 +123,7 @@ export class NativeInputBridge {
     const checkArgs = this.resolveCheckArgs
       ? this.resolveCheckArgs()
       : this.platform === 'darwin'
-        ? ['--check']
+        ? ['--check', '--post-events']
         : null;
     if (!checkArgs) return false;
     try {
@@ -207,23 +192,44 @@ export class NativeInputBridge {
       this.activeDisplay = null;
       throw new Error('DESKTOP_INPUT_UNAVAILABLE');
     }
-    // Matches Desktop inputHost.ts: macos-input / windows-input take `[]` by default;
-    // Linux helpers receive `--x11 <x> <y> <w> <h>` / `--gnome <connector>` / `[]` via `resolveServeArgs`.
     const child = spawn(bin, spawnArgs, {
       stdio: ['pipe', 'pipe', 'pipe'],
       env: this.env,
       windowsHide: true,
     });
     this.child = child;
+    let started = false;
     const fail = () => {
       if (this.generation !== generation || this.child !== child) return;
       this.stop();
-      onFailure?.();
+      if (started) onFailure?.();
     };
-    child.stdin.on('error', fail);
-
     let buf = '';
     let seenReady = false;
+    let settleStart: ((err?: Error) => void) | null = null;
+    const ready = new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(
+        () => finish(new Error('DESKTOP_INPUT_UNAVAILABLE')),
+        this.startTimeoutMs,
+      );
+      timer.unref?.();
+      const finish = (err?: Error) => {
+        if (!settleStart) return;
+        settleStart = null;
+        clearTimeout(timer);
+        if (this.cancelStart === finish) this.cancelStart = null;
+        if (err) reject(err);
+        else resolve();
+      };
+      settleStart = finish;
+      this.cancelStart = finish;
+    });
+    const handleFailure = () => {
+      if (settleStart) settleStart(new Error('DESKTOP_INPUT_UNAVAILABLE'));
+      else fail();
+    };
+    child.stdin.on('error', handleFailure);
+
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk: string) => {
       if (this.generation !== generation || this.child !== child) return;
@@ -232,24 +238,54 @@ export class NativeInputBridge {
       while ((nl = buf.indexOf('\n')) >= 0) {
         const line = buf.slice(0, nl).trim();
         buf = buf.slice(nl + 1);
-        // Consume the initial startup banner (`ready\n`) emitted by macos-input / windows-input
-        // even if `inject()` already queued a write before the helper finished starting.
-        if (!seenReady && line === 'ready') {
+        if (!seenReady) {
           seenReady = true;
-          continue;
+          if (line === 'ready') {
+            settleStart?.();
+            continue;
+          }
+          const permissionError = new Error(
+            this.platform === 'win32'
+              ? 'DESKTOP_INPUT_UNAVAILABLE'
+              : 'DESKTOP_ACCESSIBILITY_REQUIRED',
+          );
+          if (settleStart) settleStart(permissionError);
+          else fail();
+          return;
         }
         const ack = this.acknowledge;
-        if (!ack) continue;
-        this.acknowledge = null;
-        if (line === 'ok') ack();
-        else ack(new Error('DESKTOP_INPUT_UNAVAILABLE'));
+        if (line === 'ok') {
+          if (ack) {
+            this.acknowledge = null;
+            ack();
+          }
+          continue;
+        }
+        if (ack) {
+          this.acknowledge = null;
+          ack(new Error('DESKTOP_INPUT_UNAVAILABLE'));
+        }
+        fail();
+        return;
       }
     });
     child.stderr.resume();
-    child.on('error', fail);
-    child.on('exit', fail);
+    child.on('error', handleFailure);
+    child.on('exit', handleFailure);
 
-    // Keep macos-input's 5s stdin-silence `releaseAll()` watchdog alive while a session is active.
+    try {
+      await ready;
+      if (this.generation !== generation || this.child !== child) {
+        throw new Error('DESKTOP_LEASE_EXPIRED');
+      }
+    } catch (error) {
+      if (this.generation !== generation) throw new Error('DESKTOP_LEASE_EXPIRED');
+      this.stop();
+      throw error;
+    }
+
+    started = true;
+    this.failActive = fail;
     this.heartbeatTimer = setInterval(() => {
       if (this.generation !== generation || this.child !== child) return;
       if (this.queuedBytes > 0) return;
@@ -297,6 +333,7 @@ export class NativeInputBridge {
     const line = `${JSON.stringify(mapped)}\n`;
     const bytes = Buffer.byteLength(line);
     if (this.queuedBytes + bytes > MAX_INPUT_QUEUE_BYTES) {
+      this.failActive?.();
       return Promise.resolve(false);
     }
     this.queuedBytes += bytes;
@@ -317,7 +354,7 @@ export class NativeInputBridge {
         await new Promise<void>((resolve, reject) => {
           const timer = setTimeout(
             () => finish(new Error('DESKTOP_INPUT_TIMEOUT')),
-            INPUT_ACK_TIMEOUT_MS,
+            this.ackTimeoutMs,
           );
           timer.unref?.();
           const finish = (err?: Error) => {
@@ -338,7 +375,10 @@ export class NativeInputBridge {
     };
 
     return run()
-      .catch(() => false)
+      .catch(() => {
+        if (generation === this.generation && this.child === child) this.failActive?.();
+        return false;
+      })
       .finally(() => {
         if (generation === this.generation) {
           this.queuedBytes = Math.max(0, this.queuedBytes - bytes);
@@ -356,10 +396,14 @@ export class NativeInputBridge {
     this.activeDisplay = null;
     this.queuedBytes = 0;
     this.writing = Promise.resolve();
+    this.failActive = null;
     if (this.heartbeatTimer) {
       clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;
     }
+    const cancelStart = this.cancelStart;
+    this.cancelStart = null;
+    cancelStart?.(new Error('DESKTOP_LEASE_EXPIRED'));
     const ack = this.acknowledge;
     this.acknowledge = null;
     ack?.(new Error('DESKTOP_LEASE_EXPIRED'));

@@ -1,12 +1,3 @@
-/**
- * 测试价值：生产 startRemoteAgentSession → Host → 原生 Codex → 本机 Responses/MCP。
- * 2026-10-26 一个 Skill 引发 108 次串行插件归属查询；mirror 单测未覆盖原生扫描与启动耗时。
- * 最小输入：一个项目 Skill，关闭/开启短路，固定链路延迟；查询应减少且 Skill/插件结果完整。
- * e2e tier：真实进程、socket 与链路延迟；独立文件覆盖 Windows（codexHosted 含 Unix 命令）。
- * 模型回复和插件业务为 mock；插件 MCP 网关、文件查询与 Codex 引擎是真实实现。
- * 运行端原生插件按 guest 隔离停用；不替代第三方插件安装或 UI 验收。
- * 依赖 apps/codex-package-bin 和 ripgrep；缺失时跳过。实测耗时见远程适配文档。
- */
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import { createServer, type Server } from 'node:http';
@@ -125,8 +116,6 @@ describe.skipIf(!available)('remote agent with a real Codex', () => {
       'cli_auth_credentials_store="ephemeral"',
       'check_for_update_on_startup=false',
       '[analytics]', 'enabled=false',
-      // Match hosted guest isolation: provider-side native plugins must not leak into the task.
-      // Task-side Cindy plugins remain available through their real MCP gateway below.
       '[features]', 'plugins=false', 'remote_plugin=false',
       '[features.code_mode]', 'enabled=true',
       '[model_providers.fixture]', 'name="Fixture"',
@@ -263,8 +252,6 @@ describe.skipIf(!available)('remote agent with a real Codex', () => {
     console.log('STARTUP_AB_RESULT', JSON.stringify(results));
   });
 
-  // Production startup with the same eight-Skill/400ms fixture as the incident investigation.
-  // Unlike the causal probe, this uses real native metadata replies, including prefetch cost.
   it('batches eight-Skill startup queries across a delayed transport', { timeout: 240_000 }, async () => {
     const taskHome = path.join(root, 'isolated-task-home');
     fs.mkdirSync(taskHome);
@@ -279,7 +266,6 @@ describe.skipIf(!available)('remote agent with a real Codex', () => {
       fs.writeFileSync(path.join(dir, 'SKILL.md'), `---\nname: qa-${i}\ndescription: Project startup investigation ${i}\n---\nTest fixture only.\n`);
     }
     const originalShortcut = shortcutModule.createExecServerShortcut;
-    // Model the lack of raw absolute-path snapshots across Windows/POSIX; real RPCs still run on Windows.
     const shortcutSpy = vi.spyOn(shortcutModule, 'createExecServerShortcut').mockImplementation(layout =>
       originalShortcut({ ...layout, taskAncestorAbsence: [] }));
     const originalBatch = batchModule.createExecServerStartupBatch;
@@ -329,7 +315,6 @@ describe.skipIf(!available)('remote agent with a real Codex', () => {
         }
       }
       for (const index of [0, 2]) {
-        // A regression to serial traversal must fail, even if all four startups succeed.
         expect(results[index + 1].pushes).toBeLessThan(results[index].pushes / 2);
         expect(results[index + 1].durationMs).toBeLessThan(results[index].durationMs * 0.7);
       }

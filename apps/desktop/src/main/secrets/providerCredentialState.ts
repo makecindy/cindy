@@ -1,4 +1,3 @@
-/** Shared strict credential states; unreadable encrypted data is never absence. */
 export const UNRECOVERABLE_PROVIDER_CREDENTIAL = Symbol('unrecoverable-provider-credential');
 export type UnrecoverableProviderCredential = typeof UNRECOVERABLE_PROVIDER_CREDENTIAL;
 

@@ -8,7 +8,6 @@ const isByokVisible = ({ mode, voiceInput }: SettingsSearchContext) =>
 const isCustomAsrVisible = (context: SettingsSearchContext) =>
   isByokVisible(context) && context.voiceInput?.asrProvider === 'custom-realtime-asr';
 
-/** Static search metadata owned by this settings module; no component mounting or IPC. */
 export const voiceInputSettings = defineSettings({
   voiceInput: {
     id: 'voiceInput',
@@ -277,8 +276,6 @@ export const voiceInputSettings = defineSettings({
     descriptionKey: 'settings.voiceInput.serviceSource.hint',
     descriptionKeyForContext: ({ mode }) => mode === 'local'
       ? 'settings.voiceInput.serviceSource.localHint' : undefined,
-    // The local hint only appears in local mode; it is indexed through
-    // descriptionKeyForContext so cloud search never matches hidden copy.
     keywordKeys: [
       'settings.voiceInput.serviceSource.activeDefaultHint',
       'settings.voiceInput.serviceSource.optionDescriptions.cindyWithModel',

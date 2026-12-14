@@ -12,9 +12,6 @@ import { hostOutbound } from './outbound.mjs';
 import { useHostChromiumProxySession } from './outbound-proxy.ts';
 import { createDiscordPlatformFixture } from './test-support/discord-platform.mjs';
 
-// Host integration: the existing gateway loopback injects makeRequest. A rejected
-// CONNECT on this real REST path must fail the write without a direct retry and
-// leave a safe diagnostic that identifies the proxy failure (engineering §3.2).
 test('Host Discord distinguishes REST redirects from CONNECT refusals without replaying writes', { timeout: 10_000 }, async t => {
   const profileDir = await mkdtemp(path.join(tmpdir(), 'cindy-discord-rest-'));
   const ownerRoot = path.join(profileDir, 'owner');
@@ -24,7 +21,6 @@ test('Host Discord distinguishes REST redirects from CONNECT refusals without re
   t.mock.method(fs, 'createWriteStream', (file, options) => {
     const stream = createWriteStream(file, options);
     if (typeof file === 'string' && file.startsWith(logDir + path.sep)) {
-      // Keep fixture logs queued until close to exercise asynchronous writes.
       stream.cork();
       logStreams.push(stream);
     }
@@ -32,7 +28,6 @@ test('Host Discord distinguishes REST redirects from CONNECT refusals without re
   });
   async function settleLogStreams() {
     const results = await Promise.allSettled(logStreams.map(stream => {
-      // Observe a write error at close, after the file descriptor is released.
       const completion = finished(stream, { cleanup: true, error: false });
       if (!stream.writableEnded && !stream.destroyed) stream.end();
       return completion;

@@ -1,8 +1,3 @@
-/**
- * Instance registry load, owner cache, directory sync, and the one-time census.
- * Pending privileges follow namespaceState. pendingRelIds is only the adoption
- * allowlist captured by that census.
- */
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -44,7 +39,6 @@ interface PluginInstanceRegistryServiceDeps {
   readApproval(relId: string): CensusApproval;
   captureInstalledLegacy?(ghostId: string, packageSha256: string): boolean;
   recordLegacyEligibility(relId: string, revision: string): void;
-  /** Market plugin id for this directory, or null when the ledger cannot say. */
   marketIdentityForInstance?(instance: {
     ghostId: string;
     contentRelId: string;
@@ -55,10 +49,6 @@ interface PluginInstanceRegistryServiceDeps {
   log?: PluginInstanceRegistryLogger;
 }
 
-/**
- * Active pending rows must be on the census allowlist. Strict mode also
- * reports an allowlist id whose active row is no longer pending.
- */
 export function pendingCensusMismatches(
   registry: PluginInstanceRegistry,
   mode: 'privileges' | 'strict' = 'privileges',
@@ -66,7 +56,6 @@ export function pendingCensusMismatches(
   return pendingCensusMismatchFacts(registry, mode).map(([mismatch]) => mismatch);
 }
 
-/** Keep diagnostic identity with each mismatch so logging never rescans instances. */
 function pendingCensusMismatchFacts(
   registry: PluginInstanceRegistry,
   mode: 'privileges' | 'strict' = 'privileges',
@@ -173,11 +162,6 @@ export class PluginInstanceRegistryService {
     this.registry = registry;
   }
 
-  /**
-   * One quarantine path for sync and census. Unknown schemas are never rewritten.
-   * A read-only pass must not quarantine either: it reports the registry as blocked
-   * and leaves the bytes for the next real mutation to handle.
-   */
   private open(store: PluginInstanceRegistryStore, readOnly = false): OpenedRegistry {
     let read = store.read();
     if (read.kind === 'corrupt') {
@@ -212,23 +196,11 @@ export class PluginInstanceRegistryService {
     return this.registry;
   }
 
-  /**
-   * Adoption allowlist. Before the census is stored, a bare root directory is
-   * pending. Afterwards only the frozen pendingRelIds list is.
-   */
   isPendingMigrationRel(relId: string, registry: PluginInstanceRegistry): boolean {
     if (registry.census) return registry.census.pendingRelIds.includes(relId);
     return parsePluginInstallRelId(relId)?.ghostId === relId;
   }
 
-  /**
-   * Reconcile the registry with the installed directories.
-   *
-   * `readOnly` computes the same projection without touching the file or this
-   * service's cache: no adoption is persisted, a corrupt registry is not
-   * quarantined and the previous cache stays exactly as it was. Held profiles
-   * use it so a read can never rebuild `plugin-instances.v2.json`.
-   */
   sync(
     scan: Pick<PluginInstanceRegistryServiceDeps, 'listContentEntries' | 'receiptFact' | 'isPresenceUnknown'> = this.deps,
     options: { readOnly?: boolean; onReadOnlyBlocked?: () => void } = {},
@@ -337,7 +309,6 @@ export class PluginInstanceRegistryService {
     return this.recordIn(registry, id);
   }
 
-  /** recordForAddress over a given registry, e.g. a read-only projection; never touches the cache. */
   recordIn(registry: PluginInstanceRegistry, id: string): PluginInstanceRecord | null {
     return findInstanceByContentRelId(registry, id)
       ?? registry.instances[id]
@@ -347,8 +318,6 @@ export class PluginInstanceRegistryService {
 
   publish(record: PluginInstanceRecord): void {
     if (this.blocked) return;
-    // A cold cache is not an empty registry. Sync first so this write cannot
-    // replace every other instance with the one row being published.
     if (!this.registry) {
       this.sync();
       if (this.blocked) return;

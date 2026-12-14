@@ -23,7 +23,6 @@ import {
 import { useTheme, spacing, typeScale, lineHeight } from "@/theme";
 import type { RemoteKeyEvent } from "@/remote-desktop/remoteKeyInput";
 
-/** Native material/input fixture, with the same window geometry and components as the viewer. */
 export default function RetroSkinPreview() {
   const { skin } = useLocalSearchParams<{ skin?: string }>();
   if (!MOBILE_VISUAL_MOCK_ENABLED) return <Redirect href="/" />;
@@ -38,7 +37,6 @@ function Preview({ initialSkin }: { initialSkin: FoldDesktopSkin }) {
   const { colors } = useTheme();
   const [skin, setSkin] = useState(initialSkin);
   const [lastKey, setLastKey] = useState("");
-  // Like the real transport, keep the sender stable while key feedback rerenders.
   const send = useCallback((message: object) => {
     const event = (message as { events?: RemoteKeyEvent[] }).events?.at(-1);
     if (event?.kind === "key")

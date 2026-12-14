@@ -7,11 +7,9 @@ export interface NotificationMessage {
   topLevel: boolean;
 }
 
-/** Rows are newest first. A current successful seal is required; no legacy fallback. */
 export function selectNotificationReply(rows: NotificationMessage[], startedAt: number) {
   for (const row of rows) {
     if (row.createdAt < startedAt || row.role === 'user') return undefined;
-    // A sealed pre-tool preamble is not a final reply, even on adapters without phases.
     if (row.role === 'tool_use' || row.role === 'tool_result') return undefined;
     if (row.role !== 'assistant' || !row.topLevel) continue;
     const meta = row.agentMeta;

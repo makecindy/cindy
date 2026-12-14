@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import organizationQuota from '../organization-quota/ui-page.mjs';
 
-// Static module source (no runtime interpolation) for the synthetic MiMo Token Plan provider.
 const USE_PROVIDERS_STUB = `const providers = [{
   id: 'xiaomi-mimo-token-plan-cn',
   name: '小米 MiMo Token Plan',

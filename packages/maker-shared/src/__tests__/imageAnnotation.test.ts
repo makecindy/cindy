@@ -19,7 +19,6 @@ import {
   type AnnotationStroke,
 } from '../imageAnnotation';
 
-/** 旧版(单一短边)公式:常规比例图片的线宽必须与它完全一致。 */
 function legacyStrokeWidth(w: number, h: number): number {
   return Math.min(24, Math.max(4, Math.round(Math.min(w, h) * 0.005)));
 }
@@ -82,7 +81,6 @@ describe('annotationStrokeWidth', () => {
   it('thickens strokes on very long screenshots so they survive model downscaling', () => {
     const width = annotationStrokeWidth(1000, 8000);
     expect(width).toBeGreaterThan(legacyStrokeWidth(1000, 8000));
-    // 缩到长边 1568 后仍至少约 3px。
     expect((width * 1568) / 8000).toBeGreaterThanOrEqual(2.9);
   });
 
@@ -141,7 +139,6 @@ describe('drawAnnotationStrokes', () => {
     const widths = ctx.calls.filter((c) => c[0] === 'lineWidth').map((c) => c[1]);
     const w = annotationStrokeWidth(1000, 800);
     expect(widths).toEqual([annotationOutlineWidth(w), w]);
-    // 3 条非空笔迹 × 2 遍。
     expect(ctx.calls.filter((c) => c[0] === 'stroke')).toHaveLength(6);
   });
 });
@@ -184,7 +181,6 @@ describe('summarizeAnnotationRegions', () => {
     const regions = summarizeAnnotationRegions([
       { points: [{ x: 0.1, y: 0.1 }, { x: 0.2, y: 0.2 }] },
       { points: [{ x: 0.5, y: 0.1 }, { x: 0.6, y: 0.2 }] },
-      // 桥接前两处。
       { points: [{ x: 0.21, y: 0.15 }, { x: 0.49, y: 0.15 }] },
     ]);
     expect(regions).toEqual([{ x0: 0.1, y0: 0.1, x1: 0.6, y1: 0.2 }]);

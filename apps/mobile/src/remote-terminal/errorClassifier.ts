@@ -9,12 +9,6 @@ export type RemoteTerminalErrorKind =
   | 'offline'
   | 'generic';
 
-/**
- * Map a remote invoke error from `DL_REMOTE_TERMINAL_CHANNEL` to a user-facing
- * failure kind so Mobile can guide the user accurately (e.g., upgrading an older
- * Desktop host on `CHANNEL_NOT_ALLOWED`, or enabling the Desktop toggle on
- * `REMOTE_TERMINAL_DISABLED`).
- */
 export function classifyRemoteTerminalError(err: unknown): RemoteTerminalErrorKind {
   const dlCode = err instanceof DeviceLinkError ? err.code : undefined;
   const message = err instanceof Error ? err.message : String(err ?? '');

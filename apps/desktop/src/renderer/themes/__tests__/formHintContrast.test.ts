@@ -14,7 +14,6 @@ function resolve(theme: Theme, id: string, depth = 0): string {
   return color;
 }
 
-/** 屏幕上的实际颜色:半透明值(CINDY 的墨水文字)叠到给定底色上;不给底色时只认不透明 hex。 */
 function rgb(theme: Theme, id: string, over: Rgb | null = null): Rgb {
   const color = resolve(theme, id);
   if (!over && !/^#[\da-f]{6}$/i.test(color)) throw new Error(`Unsupported color: ${id}=${color}`);

@@ -1,4 +1,4 @@
-import { createContext, useContext, type ComponentType, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useMemo, useState, type ComponentType, type ReactNode } from 'react';
 import type { ProviderView } from '@cindy/model-providers';
 
 import {
@@ -16,7 +16,11 @@ import { useProviderBorrow } from '@/hooks/useProviderBorrow';
 import { useRemoteControlEnabled } from '@/hooks/useRemoteControlEnabled';
 import { useCodexRateLimits } from '@/hooks/useCodexRateLimits';
 import { useCodexRateLimitReset } from '@/hooks/useCodexRateLimitReset';
-import { usePluginEngines, usePluginEnginesSettled } from '@/hooks/usePluginEngines';
+import { useDevicesPluginEngines, usePluginEngines, usePluginEnginesSettled } from '@/hooks/usePluginEngines';
+import { getCachedDeviceProviders, subscribeDeviceProviders } from '@/hooks/useDeviceProviders';
+import { useWindowShown } from '@/hooks/useWindowVisible';
+import { PROVIDER_SHARE_AGENT_DEVICE_PREFIX } from '../../../shared/providerShare';
+import { pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines';
 import { useProviderOAuthDeviceCode } from '@/hooks/useProviderOAuthDeviceCode';
 import { useModelAccessCreditUsageResult } from '@/hooks/useModelAccessCreditUsage';
 import { useClaudeAccountUsageResult } from '@/hooks/useClaudeAccountUsage';
@@ -37,10 +41,6 @@ import { useOpenAiAccountGroup } from './OpenAiAccountGroupSection';
 import { useOwnRemoteProviderList } from './OwnRemoteProviders';
 import { useOwnRemotePluginEngines } from './OwnRemotePluginEngines';
 
-/**
- * Parts of the page that only make sense on the computer showing it: they read this computer's
- * other devices, local runtimes, files and apps, or settings kept only here.
- */
 export const LOCAL_ONLY_PROVIDERS_PAGE_FEATURES = [
   'smartRouting',
   'fileImport',
@@ -57,7 +57,6 @@ export const LOCAL_ONLY_PROVIDERS_PAGE_FEATURES = [
   'speechModels',
 ] as const;
 
-/** Parts that work wherever the operations behind them do, so each source says which it offers. */
 export const SOURCE_PROVIDERS_PAGE_FEATURES = [
   'order',
   'rename',
@@ -76,11 +75,8 @@ export const SOURCE_PROVIDERS_PAGE_FEATURES = [
   'shareJoin',
   'byokRefresh',
   'modelSettings',
-  // Restoring a built-in provider's own name.
   'resetName',
-  // The model panel: context limit, compaction, price and image input of one model.
   'modelPanel',
-  // Cindy AI's quota of the device the page shows, when the page is not this computer's.
   'deviceCredit',
 ] as const;
 
@@ -88,7 +84,6 @@ export type ProvidersPageFeature =
   | (typeof LOCAL_ONLY_PROVIDERS_PAGE_FEATURES)[number]
   | (typeof SOURCE_PROVIDERS_PAGE_FEATURES)[number];
 
-/** The page's calls plus the custom provider and visibility writes only the page itself makes. */
 export interface ProvidersPageSourceApi extends ProvidersPageApi {
   customProviders: {
     update: typeof updateCustomProvider;
@@ -97,20 +92,10 @@ export interface ProvidersPageSourceApi extends ProvidersPageApi {
     fetchModelsForRefresh: typeof fetchCustomProviderModelsForRefresh;
   };
   resetModelVisibilities: typeof resetModelVisibilities;
-  /** Reads account usage on the source's device; absent on this computer, which reads its own. */
   accountUsage?: Parameters<typeof useProviderAccountUsage>[4];
-  /**
-   * One provider with its full settings (endpoints included) for editing its connection; absent
-   * on this computer, whose list already carries them.
-   */
   readProvider?: (providerId: string) => Promise<ProviderView | undefined>;
 }
 
-/**
- * The page's subscriptions. A source is fixed for the lifetime of a mounted page (another
- * device's page is keyed by its device), so calling these is calling the same hooks in the
- * same order on every render.
- */
 export interface ProvidersPageHooks {
   useProviders: typeof useProviders;
   useCodexAuth: typeof useCodexAuth;
@@ -122,6 +107,7 @@ export interface ProvidersPageHooks {
   usePluginEngines: typeof usePluginEngines;
   usePluginEnginesSettled: typeof usePluginEnginesSettled;
   useProviderTasksInUse: typeof useProviderTasksInUse;
+  useSharedTaskCatalogues: typeof useSharedTaskCatalogues;
   useRemoteControlEnabled: typeof useRemoteControlEnabled;
   useCodexRateLimits: typeof useCodexRateLimits;
   useCodexRateLimitReset: typeof useCodexRateLimitReset;
@@ -137,32 +123,22 @@ export interface ProvidersPageHooks {
   useModelAccessCreditUsageResult: typeof useModelAccessCreditUsageResult;
   useClaudeAccountUsageResult: typeof useClaudeAccountUsageResult;
   useXdAssetPrimaryAction: typeof useXdAssetPrimaryAction;
-  /**
-   * A sign-in the source runs for this provider and shows itself (a device code, a browser link or
-   * a code to paste back); null on this computer, whose headers show their own.
-   */
   useProviderLoginPrompt: (providerId: string | undefined) => ReactNode;
 }
 
-/** Where the providers page reads and writes: this computer, or another device of the account. */
 export interface ProvidersPageSource {
   target: { kind: 'local' } | { kind: 'remote'; deviceId: string; deviceName: string };
   api: ProvidersPageSourceApi;
   hooks: ProvidersPageHooks;
-  /** Whether the page shows a part. Fixed for the source, like its hooks. */
   can: (feature: ProvidersPageFeature) => boolean;
-  /** Cindy AI's quota of the source's device, shown with `deviceCredit`; absent on this computer. */
   DeviceCredit?: ComponentType;
 }
 
-// Looks each import up when called, as the page's direct imports did, so loading this module
-// reads no binding early (module cycles, partial test mocks).
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function atCall<T extends (...args: any[]) => any>(get: () => T): T {
   return ((...args: Parameters<T>) => get()(...args)) as T;
 }
 
-// Inherits the call-time getters of the shared local calls.
 const localSourceApi: ProvidersPageSourceApi = Object.assign(
   Object.create(localProvidersPageApi) as ProvidersPageApi,
   {
@@ -176,7 +152,28 @@ const localSourceApi: ProvidersPageSourceApi = Object.assign(
   },
 );
 
-/** This computer, through the same calls and hooks the page used before. */
+function useSharedTaskCatalogues(receivedShares: ReturnType<typeof useProviderShareReceived>['received']) {
+  const tasksWindowShown = useWindowShown();
+  const watchedTaskShares = useMemo(() => tasksWindowShown ? receivedShares : [], [tasksWindowShown, receivedShares]);
+  const taskProviderShareDeviceIds = useMemo(() => watchedTaskShares.filter(share => !pluginEngineKeyFromProviderId(share.providerId))
+    .map(share => PROVIDER_SHARE_AGENT_DEVICE_PREFIX + share.shareId), [watchedTaskShares]);
+  const taskEngineShareDeviceIds = useMemo(() => watchedTaskShares.filter(share => pluginEngineKeyFromProviderId(share.providerId))
+    .map(share => PROVIDER_SHARE_AGENT_DEVICE_PREFIX + share.shareId), [watchedTaskShares]);
+  const { catalogues: taskEngineShareCatalogues } = useDevicesPluginEngines(taskEngineShareDeviceIds, 'observe');
+  const [taskShareCatalogRevision, setTaskShareCatalogRevision] = useState(0);
+  const taskShareProviderCatalogues = useMemo(() => new Map(taskProviderShareDeviceIds.map(deviceId =>
+    [deviceId, getCachedDeviceProviders(deviceId, { allowRetainedDisplay: true })],
+  )), [taskProviderShareDeviceIds, taskShareCatalogRevision]);
+  useEffect(() => {
+    if (!taskProviderShareDeviceIds.length) return;
+    const stops = taskProviderShareDeviceIds.map(deviceId => subscribeDeviceProviders(deviceId,
+      () => setTaskShareCatalogRevision(revision => revision + 1), { observeOnly: true }));
+    setTaskShareCatalogRevision(revision => revision + 1);
+    return () => { for (const stop of stops) stop(); };
+  }, [taskProviderShareDeviceIds]);
+  return { taskShareProviderCatalogues, taskEngineShareCatalogues };
+}
+
 export const localProvidersPageSource: ProvidersPageSource = {
   target: { kind: 'local' },
   api: localSourceApi,
@@ -191,6 +188,7 @@ export const localProvidersPageSource: ProvidersPageSource = {
     usePluginEngines: atCall(() => usePluginEngines),
     usePluginEnginesSettled: atCall(() => usePluginEnginesSettled),
     useProviderTasksInUse: atCall(() => useProviderTasksInUse),
+    useSharedTaskCatalogues,
     useRemoteControlEnabled: atCall(() => useRemoteControlEnabled),
     useCodexRateLimits: atCall(() => useCodexRateLimits),
     useCodexRateLimitReset: atCall(() => useCodexRateLimitReset),
@@ -211,14 +209,12 @@ export const localProvidersPageSource: ProvidersPageSource = {
   can: () => true,
 };
 
-// Defaults to this computer, so the page rendered without a provider keeps its local behaviour.
 const ProvidersPageSourceContext = createContext<ProvidersPageSource>(localProvidersPageSource);
 
 export function useProvidersPageSource(): ProvidersPageSource {
   return useContext(ProvidersPageSourceContext);
 }
 
-/** Shows the page for a source. Key it by the source's device so a page never changes source. */
 export function ProvidersPageSourceProvider({ source, children }: { source: ProvidersPageSource; children: ReactNode }) {
   return (
     <ProvidersPageSourceContext.Provider value={source}>

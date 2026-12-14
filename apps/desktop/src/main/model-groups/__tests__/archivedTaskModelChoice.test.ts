@@ -1,8 +1,3 @@
-/**
- * Unit: a model choice made in an archived task is kept for its next send, which restores the
- * task before landing it. Landing still needs an active task, and a deleted or missing task is
- * reported as missing rather than as a Harness switch that is not ready (#15910).
- */
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, expect, it } from 'vitest';

@@ -1,11 +1,3 @@
-/**
- * Department / member picker for an organization plugin visibility audience.
- *
- * Same shape as the enterprise console picker (#1504 rule 1): the department tree lists each
- * department's direct active members before its sub-departments; members and sub-departments of a
- * selected department show "included"; search groups departments, members and emails; a complete
- * email can be added on its own. Legacy role conditions are shown and removable, never added.
- */
 import * as Dialog from '@radix-ui/react-dialog';
 import { ChevronRight, Mail, User, Users, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -60,7 +52,6 @@ export function PluginAudiencePicker({
 }: {
   open: boolean;
   initial: AudienceDraft;
-  /** null while loading. */
   departments: readonly AuthorDepartment[] | null;
   departmentsFailed: boolean;
   onRetryDepartments: () => void;
@@ -79,7 +70,6 @@ export function PluginAudiencePicker({
   const [failedNodes, setFailedNodes] = useState<ReadonlySet<string>>(new Set());
   const mounted = useRef(true);
   useEffect(() => {
-    // StrictMode re-runs effects after a cleanup; mark mounted again each time.
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
@@ -90,7 +80,6 @@ export function PluginAudiencePicker({
     if (!open) return;
     setDraft({ ...initial, mode: 'matchAny' });
     setQuery('');
-    // Ancestors of selected departments start expanded so the selection is visible.
     setExpanded(new Set(initial.departmentIds.flatMap((id) => departmentAncestors(id, byId))));
     // eslint-disable-next-line react-hooks/exhaustive-deps -- reset only when the picker opens
   }, [open]);
@@ -103,7 +92,6 @@ export function PluginAudiencePicker({
       return;
     }
     setSearchFailed(false);
-    // The colleague search rejects longer text, and such text cannot match anyone anyway.
     if (keyword.length > COLLEAGUE_SEARCH_MAX_LENGTH) {
       setFound([]);
       return;
@@ -164,10 +152,6 @@ export function PluginAudiencePicker({
   const selected = new Set(draft.departmentIds);
   const covered = (id: string) => departmentAncestors(id, byId).some((parent) => selected.has(parent));
   const pickedMember = (id: string) => draft.members.some((member) => member.membershipId === id);
-  // Search results carry each member's primary department (servers since cindy-server #1651; the
-  // search also returns members of departments whose name matches). A member whose department is
-  // selected, directly or through a parent, reads 「已包含」 as in the tree; without a department
-  // nothing can be told and the row stays selectable.
   const memberCovered = (member: AudienceMember) =>
     Boolean(member.department && (selected.has(member.department.id) || covered(member.department.id)));
   const count = draftItemCount(draft);
@@ -247,7 +231,6 @@ export function PluginAudiencePicker({
 
   const tree = (parent: string | null, depth: number): ReactNode[] =>
     childDepartments(departments ?? [], byId, parent).flatMap((department) => [
-      // Every department may have direct members, so every department can expand.
       departmentRow(department, depth, { expandable: true }),
       ...(expanded.has(department.id) ? [...people(department, depth + 1), ...tree(department.id, depth + 1)] : []),
     ]);
@@ -256,8 +239,6 @@ export function PluginAudiencePicker({
     <p className="px-2 pb-1 pt-3 text-12 font-medium text-[var(--text-tertiary)] first:pt-1">{text}</p>
   );
 
-  // A failed department read only affects department browsing; member search and adding by
-  // email keep working (Greptile review on #12208).
   const departmentsError = (
     <p role="alert" className="flex flex-wrap items-center gap-2 px-2 py-2 text-13 text-[var(--text-secondary)]">
       {t(`${copy}.loadFailed`)}
@@ -277,8 +258,6 @@ export function PluginAudiencePicker({
       );
     }
     const lower = keyword.toLowerCase();
-    // Adding by email depends only on the text: a failed or skipped colleague search does not
-    // hide it (Greptile review on #12469). Once a search finds the member, the member row is used.
     const emailCandidate = isAudienceEmail(keyword) && (found !== null || searchFailed) &&
       !found?.some((member) => member.email?.toLowerCase() === lower) ? lower : null;
     const matchedDepartments = (departments ?? []).filter((department) => department.name.toLowerCase().includes(lower));

@@ -38,8 +38,6 @@ async function latestCompletedReply(maker: ForkMaker, sessionId: string, assertC
   for (let page = 0; page < 3; page++) {
     const rows = await maker.listMessages(sessionId, before ? { limit, before } : { limit, beforeTs });
     assertCurrent();
-    // messages:list is newest first. Keep that wire order when an older host
-    // omits rowid and several replies have the same timestamp.
     const newestFirst = rows.slice().sort((left, right) => compareMessageOrder(right, left));
     const anchor = newestFirst.find(row => {
       const time = Date.parse(row.createdAt);
@@ -63,7 +61,7 @@ function restoreRequest(saved: string, sessionId: string): ForkRequest {
       if (request.version === 1 && request.action === 'status' && request.sourceSessionId === sessionId
         && typeof request.requestId === 'string' && request.requestId
         && typeof request.messageClientId === 'string' && request.messageClientId && !request.target) return request;
-    } catch { /* An unreadable receipt is an unconfirmed write. */ }
+    } catch { }
   }
   throw new Error('[FORK_RECEIPT_UNAVAILABLE]');
 }

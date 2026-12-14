@@ -69,9 +69,6 @@ describe('RewindPreviewDialog running-session flow', () => {
     mocks.rewindCommit.mockResolvedValue({ id: 'session-1' });
   });
 
-  // A grouped rewind must acknowledge the same visible members; old single
-  // message confirmation tests cannot catch an undisclosed prefix removal.
-  // Minimal two inputs, unit renderer contract.
   it('lists every withdrawn batch message and acknowledges their identities', async () => {
     mocks.rewindPreview.mockResolvedValue({ canRewind: true, filesChanged: [],
       queuedBatchMessages: [{ clientId: 'head', content: 'first prompt' }, { clientId: 'tail', content: 'second prompt' }] });
@@ -85,8 +82,6 @@ describe('RewindPreviewDialog running-session flow', () => {
     }));
   });
 
-  // 测试价值：真实弹窗入口，运行中已有批次与预览竞争 SESSION_RUNNING
-  // 均应给出真实下一步而非停止超时，且不能绕过批次确认清单。tier: unit。
   it.each(['renderer-running', 'authoritative-running'] as const)('explains why a running batch cannot be rewound (%s)', async path => {
     const running = path === 'renderer-running';
     if (!running) mocks.rewindPreview.mockRejectedValueOnce(new ApiError('SESSION_RUNNING', 0, 'session running'));

@@ -1,6 +1,3 @@
-// Canonical documentation chapter taxonomy shared by the sidebar,
-// page breadcrumbs, and the home page atlas.
-
 export const DOC_SECTIONS = [
   { id: 'start', index: '01', en: 'Get started', zh: '开始使用', enCode: 'START' },
   { id: 'models', index: '02', en: 'Models', zh: '接入模型', enCode: 'MODELS' },
@@ -20,7 +17,6 @@ export const DOC_SECTIONS = [
 export function resolveDocMeta(entryId) {
   const normalized = entryId.replace(/\\/g, '/').replace(/\.(md|mdx)$/, '');
   const parts = normalized.split('/');
-  // Strip leading locale segment (`zh-cn` or `en`).
   const withoutLocale = parts[0] === 'zh-cn' || parts[0] === 'en' ? parts.slice(1) : parts;
   const pageKey = withoutLocale.join('/');
   const sectionId = withoutLocale[0] || '';

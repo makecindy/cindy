@@ -1,7 +1,3 @@
-/**
- * QuotaBar — 额度进度条，统一展示当前额度使用比例及预警等级。
- */
-
 import React from 'react';
 
 import { quotaLevelFromUsed, type QuotaLevel } from '@cindy/maker-shared/quota-level';
@@ -12,15 +8,11 @@ export type QuotaSeverity = QuotaLevel;
 
 export interface QuotaBarProps {
   usedPercent: number;
-  /** Invert only the displayed value; warnings still follow usage. */
   showRemaining?: boolean;
-  /** Optional cycle (e.g. weekly) remaining % shown as a subtle upper layer when 5h throttles below it. */
   cycleRemainingPercent?: number | null;
   'aria-valuetext'?: string;
   size?: 'regular' | 'mini';
-  /** 调用方已合并本地阈值与上游信号后的展示级别。 */
   severity?: QuotaSeverity;
-  /** 进度条的可访问名称；也可由 aria-labelledby 指向可见标题。 */
   ariaLabel?: string;
   'aria-labelledby'?: string;
   className?: string;
@@ -31,22 +23,16 @@ function clampPercent(usedPercent: number): number {
   return Math.min(100, Math.max(0, usedPercent));
 }
 
-/** 额度预警等级：各端共用 `@cindy/maker-shared/quota-level`（剩 ≤30% 黄、≤10% 红）。 */
 export function quotaSeverity(usedPercent: number): QuotaSeverity {
   return quotaLevelFromUsed(clampPercent(usedPercent));
 }
 
-/** 文字随额度变色时用的颜色类；正常时不着色。 */
 export const QUOTA_TEXT_COLOR_CLASSES: Record<QuotaSeverity, string | undefined> = {
   normal: undefined,
   warn: 'text-[var(--quota-bar-warn)]',
   crit: 'text-[var(--quota-bar-crit)]',
 };
 
-/**
- * 「尽情用」邀请色(2026-12-05 用户裁决)：配额到重置时用不完，是可以放开用的好消息，不是警告。
- * 小饼图与「多久后回满」的时间各处都用这一种青绿，不再随剩余时间升级成黄、红。
- */
 export const QUOTA_SPARE_TEXT_CLASS = 'text-[var(--quota-bar-spare)]';
 
 export const QUOTA_FILL_COLOR_CLASSES: Record<QuotaSeverity, string> = {

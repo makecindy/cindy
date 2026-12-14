@@ -32,8 +32,6 @@ async function readChunk(reads: Read[], deviceId: string, invoke: RemoteInvoke):
       value = await invoke(deviceId, 'local-db:sessions:get-many', [ids]);
     } catch (error) {
       if (!permitsSingleRead(error)) throw error;
-      // Old hosts / oversized batch replies only. Keep fallback serial, and do
-      // not issue queued reads after focus, account or connection has changed.
       for (const id of ids) {
         const consumers = reads.filter((read) => read.id === id);
         if (!consumers.some((read) => read.current())) {
@@ -55,12 +53,10 @@ async function readChunk(reads: Read[], deviceId: string, invoke: RemoteInvoke):
     const rows = new Map(value.map((row) => [row.id, row]));
     reads.forEach((read) => read.resolve(rows.get(read.id) ?? null));
   } catch (error) {
-    // Timeout, revocation and malformed replies never multiply into single GETs.
     reads.forEach((read) => read.reject(error));
   }
 }
 
-/** One in-flight batch per account/connection/host; no completed-result cache. */
 export function readCompanionTask(
   scope: string, deviceId: string, id: string, invoke: RemoteInvoke, current: () => boolean,
 ): Promise<unknown> {
@@ -70,7 +66,6 @@ export function readCompanionTask(
       queue = [];
       queues.set(scope, queue);
       const captured = queue;
-      // Let cards mounted in the same render register before selecting a batch.
       void Promise.resolve().then(async () => {
         try {
           while (captured.length) {
@@ -90,7 +85,6 @@ export function readCompanionTask(
   });
 }
 
-/** Poll together so differently mounted cards do not create separate read waves. */
 export function subscribeCompanionTaskRefresh(scope: string, intervalMs: number, load: () => void): () => void {
   const key = JSON.stringify([scope, intervalMs]);
   let entry = refreshes.get(key);

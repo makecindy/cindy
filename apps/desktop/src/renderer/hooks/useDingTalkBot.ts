@@ -126,8 +126,6 @@ export function useDingTalkBot() {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       log.error('save failed:', message);
-      // saveAndConnect restores the last persisted connection on failure. Keep
-      // the user's current credential draft so they can correct and retry it.
       toast.error(t(connectFailureToastKey(error)));
       return false;
     } finally {
@@ -148,7 +146,6 @@ export function useDingTalkBot() {
       try {
         updateState(await window.electronAPI.dingtalkBot.getState());
       } catch {
-        // The toast below remains the user-facing fallback.
       }
       toast.error(t(connectFailureToastKey(error)));
       return false;

@@ -9,8 +9,6 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { i18n } from '@/i18n';
 import { composerModelLabel, effortLabelFromRuntime } from '@/session/modelPickerRows';
 
-// Execute the real memo initializer and summary helpers. The old literal check
-// could not observe a mounted summary retaining stale labels after locale changes.
 function summaryMemo(file: string, name: string, helper: string) {
   const source = ts.createSourceFile(file, readFileSync(resolve(process.cwd(), file), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   let initializer: string | undefined;

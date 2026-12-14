@@ -1,8 +1,3 @@
-/** #10499: real Agent + native MCP startup, isolated homes and loopback model.
- * Existing MCP tests inspect catalogs, but do not check task-visible errors.
- * Minimal failure: helper exits before initialize while docs remains healthy.
- * Opt-in native tier keeps real processes/sockets out of default unit tests.
- */
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,13 +17,6 @@ import type { Logger } from '../../interfaces/logger.js';
 const binaryPath = process.env.CINDY_CODEX_TEST_BINARY;
 const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child: () => logger };
 
-// 2026-11-24 supplier triage: threadId without serverName invokes native catalog
-// discovery, creating new clients for every server. Existing startup/recovery
-// fixtures did not distinguish that probe from the thread's live connection.
-// Native tier: production reader -> real app-server -> synthetic HTTP MCP.
-// Minimal failure: helper + connected/failed plugin gateway, beside a sibling
-// that stalls only new discovery. The healthy-only fixture did not establish
-// the sibling's connected state or exercise an independently failed gateway.
 it.skipIf(!binaryPath).each(['connected', 'failed'] as const)(
   'reads helper and %s gateway readiness without starting fresh MCP clients or probing a sibling', async gatewayState => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-helper-status-'));
@@ -73,8 +61,6 @@ it.skipIf(!binaryPath).each(['connected', 'failed'] as const)(
     });
     const started = await host.request<{ thread: { id: string } }>('thread/start', { cwd: root });
     const threadId = started.thread.id;
-    // Establish the control: actual thread clients have settled before the
-    // sibling becomes unavailable to new discovery. No model request is sent.
     for (const serverName of ['cindy_helper', 'cindy', 'cindy_docs']) {
       const status = await host.request<CodexMcpServerStatusListResponse>('mcpServerStatus/list',
         { threadId, serverName, detail: 'toolsAndAuthOnly' });
@@ -114,11 +100,7 @@ it.skipIf(!binaryPath).each(['connected', 'failed'] as const)(
 
 async function stopWindowsFixtureTree(pid?: number): Promise<void> {
   if (process.platform !== 'win32' || !pid) return;
-  // Only the PID this fixture created. Native MCP/code-mode descendants can
-  // retain the fixture cwd after app-server exits on Windows.
   await promisify(execFile)('taskkill', ['/PID', String(pid), '/T', '/F']).catch(error => {
-    // A child may exit between taskkill's enumeration and termination. Accept
-    // that race only when the fixture's root is now confirmed gone.
     try { process.kill(pid, 0); } catch (probe) {
       if ((probe as NodeJS.ErrnoException).code === 'ESRCH') return;
     }
@@ -193,7 +175,6 @@ for await (const line of createInterface({ input: process.stdin })) {
           triggerLogin: async () => ({ authenticated: true }), logout: async () => {} },
         runtimeConfig: {}, binaryPath: process.execPath, logger,
       } satisfies AgentDeps);
-      // Only host construction is injected: Agent, host, native stdio and events are real.
       Object.defineProperty(agent, 'getHost', { value: async () => {
         (agent as unknown as { hosts: Map<string, AppServerHost> }).hosts.set('local', host);
         return host;
@@ -238,12 +219,6 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
 }, 30_000);
 
-// Supplier triage 2026-11-18: startup deadlines permanently removed helper from
-// subsequent turns. #10499 only checks the warning, not recovery or real calls.
-// Integration/native tier: real Agent -> host -> native HTTP MCP -> read-only
-// call. Minimal failure is one stalled initialize/tools/list, then a healthy URL.
-// The plugin-gateway cases cover the missing branch in helper-only recovery:
-// helper stays healthy while ALL_TOOLS loses ghost_info until the cold resume.
 it.skipIf(!binaryPath).each([
   ['initialize', 'cindy_helper'], ['tools/list', 'cindy_helper'],
   ['initialize', 'cindy'], ['tools/list', 'cindy'],
@@ -287,7 +262,7 @@ it.skipIf(!binaryPath).each([
       }
       const helper = req.url === '/helper';
       if (q.method === 'initialize') { if (helper) helperInitializes++; else docsInitializes++; }
-      if (helper && !healthy && q.method === failedMethod) return; // Native deadline, not a synthetic host error.
+      if (helper && !healthy && q.method === failedMethod) return;
       if (q.id === undefined) { res.writeHead(202); res.end(); return; }
       let result = {};
       if (q.method === 'initialize') result = { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'probe', version: '1' } };
@@ -309,7 +284,6 @@ it.skipIf(!binaryPath).each([
       host = new AppServerHost({
         logger, clientInfo: { name: 'cindy-helper-recovery-test', version: '1' },
         buildSessionMcpConfig: instance => ({
-          // The plugin gateway can fail independently of a healthy helper.
           ...(serverName === 'cindy' ? { 'mcp_servers.cindy_helper.url': `${endpoint}/docs` } : {}),
           [`mcp_servers.${serverName}.url`]: `${endpoint}/helper`,
           [`mcp_servers.${serverName}.enabled`]: instance !== 'peer',

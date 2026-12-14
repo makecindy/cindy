@@ -10,7 +10,6 @@ import {
   type FirstRunGuideContext,
 } from '../../../src/renderer/features/first-run-guide/firstRunGuideStore';
 
-// Fixture data only: tool counts, agent and computer names are generic examples.
 const data = ctx.data as {
   surface?: 'settings';
   context?: FirstRunGuideContext;
@@ -54,10 +53,6 @@ const candidates = (data.tasks ?? []).flatMap((group, groupIndex) =>
 
 const fresh: FirstRunGuideContext = { manual: false, migration: false, legacyMigrated: false };
 
-/**
- * Preview-only controls: after the guide is closed, open it again from the start on any of
- * its paths. Hidden in screenshots; the product's own way back is Settings → General.
- */
 function ReopenControls() {
   const paths: Array<[string, FirstRunGuideContext]> = [
     ['重新打开引导（新用户）', fresh],

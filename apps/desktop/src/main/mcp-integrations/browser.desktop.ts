@@ -1,9 +1,6 @@
-// 浏览器自动化 Desktop 装配；共用主体见 browser.ts。维护者指南：
-// packages/browser-control-runtime/upstream/MAINTAINING.md
-// Set the runtime directory before the browser package reads its eager config.
 import './browser-runtime-env.js';
 import nodePath from 'node:path';
-import { app, ipcMain } from 'electron';
+import { app, clipboard, ipcMain } from 'electron';
 import { createBrowserRuntime } from './browser.js';
 import { genericOAuthSecretIo } from '../secrets/providerSecretStore.js';
 import * as settings from '../browser-backend-settings-store.desktop.js';
@@ -30,6 +27,7 @@ export function setIsDetachedForBackend(impl: typeof isDetached) { isDetached = 
 export function createDesktopEmbeddedBackend(resolveUploadRoots: (sessionId: string) => Promise<string[]>) {
   return new RsbWebviewBackend({ registry: getRsbBrowserBridge(),
     getActiveSessionId: () => getActiveRsbSessionId(), artifactRoot: () => nodePath.join(app.getPath('temp'), 'cindy-browser-artifacts'),
+    readClipboardText: () => clipboard.readText(),
     resolveUploadRoots, bridge: { getHostWebContents: op => mainWindowAccessor(op), getAdditionalListHostsForSession: id => additionalListHostsAccessor(id), ensureHost: id => ensureHost(id), isDetached: () => isDetached(), logger }, logger });
 }
 const runtime = createBrowserRuntime({ tempDir: () => app.getPath('temp'), settings,

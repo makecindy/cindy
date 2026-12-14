@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-// Unit: a created subscription provider must read its task binding, never the default pool.
 import { act, render, screen } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { SessionSubscriptionAccountProvider, useSessionSubscriptionAccount, sessionSubscriptionPoolProvider } from '../components/new-chat/SessionSubscriptionAccount';
@@ -39,8 +38,6 @@ it('uses pool metadata for independent sources, never another catalog entry or S
   expect(sessionSubscriptionPoolProvider('codex', provider.id, 'ssh', provider)).toBeNull();
 });
 
-// #10111 (unit): the null route is only a probe of an already-established Codex task;
-// other engines, SSH, explicit custom routes and named-source consumers keep their boundaries.
 it('only probes old implicit Codex tasks when the task view explicitly opts in', () => {
   expect(sessionSubscriptionPoolProvider('codex', null)).toBeNull();
   expect(sessionSubscriptionPoolProvider('codex', null, null, undefined, true, { providers: [], catalogReady: true })).toBe('openai');
@@ -68,7 +65,6 @@ it('keeps the implicit task account separate from named sources and other comput
   invoke.mockResolvedValue({ providerId: 'openai', state: 'unassigned' });
   rerender(<SessionSubscriptionAccountProvider providerId="openai" routeProviderId={null}
     deviceId="peer" sessionId="new-unassigned-10111" nativeSessionId={null}><ImplicitProbe /></SessionSubscriptionAccountProvider>);
-  // No frame may reuse the previous task's second account.
   expect(screen.getByTestId('implicit-account').textContent).not.toContain('second@example.test');
   await act(async () => {});
   output = screen.getByTestId('implicit-account').textContent!;
@@ -130,8 +126,6 @@ it('updates the local implicit account after a pool change and unsubscribes on u
   expect(off).toHaveBeenCalledOnce();
 });
 
-// #11192 review (unit): do not spend a task-account query on a route whose
-// executor cannot consume the historical OAuth binding, including remote peers.
 it.each([
   { modelId: 'codex/gpt-5.5', source: null, catalogReady: true },
   { modelId: 'openai-codex/gpt-5.5', source: null, catalogReady: true },

@@ -48,7 +48,6 @@ export default {
         assert.equal(await marker.evaluate(el => getComputedStyle(el).opacity), '1');
       } else {
         assert.equal(await marker.evaluate(el => getComputedStyle(el).opacity), '0.4');
-        // 阴性用例覆盖真实 tooltip 的 150ms 悬停延时，不能只检查刚移入时的瞬间。
         await page.waitForTimeout(200);
         assert.equal(await card.count(), 0);
       }
@@ -84,7 +83,6 @@ export default {
       await card.first().waitFor();
       await dimmed.click();
       assert.equal(await page.locator('[data-ui-page-subject]').getAttribute('data-jumped'), 'own');
-      // 按住他人刻度拖到另一条本人提问，受控预览不能被按下事件关掉。
       const next = await ticks.nth(2).boundingBox();
       await dimmed.hover();
       await card.first().waitFor();
@@ -109,7 +107,6 @@ export default {
     }
     const own = ui.case === 'default';
     await page.locator(`[data-message-nav-index="${own ? 0 : 1}"]`).hover();
-    // Radix 另渲染一份 1×1 的读屏副本，截图和放大都以可见的弹层容器为准。
     const card = page.locator('[data-radix-popper-content-wrapper]');
     await card.getByText(own ? '这次重构对移动端有影响吗？' : '桌面端检查完成', { exact: !own }).first().waitFor();
     if (own) {

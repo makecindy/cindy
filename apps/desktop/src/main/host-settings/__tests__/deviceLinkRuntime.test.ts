@@ -1,12 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：createDeviceRemoteSettingsHandler（`device-link:remote-settings:v1` 的主进程入口）。
- *   覆盖 open 能力握手、readBatch/update 委托到核心读写、manage 委托到同账号管理运行时、
- *   拒绝 CIS 专属的 channel/desktop 指令，以及账号切换/权限撤销围栏拦截。
- * - Bug/规则依据：2026-12-02 全设备远程设置（摆脱 CIS 依赖，任何同账号桌面/Host 可远程修改设置）。
- * - 最小失败输入：非同账号/已撤销访问、ownerGeneration 漂移、畸形请求、非法 channel/desktop 命令。
- * - tier：unit（进程内 fake ports，无磁盘与网络 I/O）。
- */
 import { describe, expect, it, vi } from 'vitest';
 import { DEVICE_REMOTE_SETTINGS_VERSION } from '@cindy/device-link';
 import { createDeviceRemoteSettingsHandler, type DeviceRemoteSettingsPorts } from '../deviceLinkRuntime.js';

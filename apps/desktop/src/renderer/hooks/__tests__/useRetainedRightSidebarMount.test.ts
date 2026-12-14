@@ -25,8 +25,6 @@ function mountSequence(initial: RetainedRightSidebarMountInput) {
   };
 }
 
-// #6485: 任务 → 无项目目录的新建页 → 任务。右栏若在中间卸载，内置浏览器的 webview 宿主
-// 会被移出 DOM，Electron guest 被销毁，页面内输入与滚动位置丢失。
 describe('useRetainedRightSidebarMount', () => {
   it('keeps the sidebar mounted but force-collapsed on a route that does not declare it', () => {
     const view = mountSequence(route);

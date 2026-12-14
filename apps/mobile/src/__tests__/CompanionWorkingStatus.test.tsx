@@ -36,8 +36,6 @@ const messages: RemoteMessage[] = [];
 function Probe({ retry = null, recoveryLabel }: { retry?: RemoteSessionReconnectAttempt | null; recoveryLabel?: string }) {
   return useCompanionWorkingLabel({ sessionId: 'chat', deviceId: 'host', botId: 'bot', active: true, messages, reconnectAttempt: retry, recoveryLabel });
 }
-// Unit, model-groups §4.6: render the companion's activity through native retries
-// and the host handoff. Earlier coverage only mounted the normal generation label.
 it('shows engine retry progress and replaces it with the host source switch', async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   h.activity = { phase: 'running' };
@@ -118,7 +116,6 @@ it('names the teammate from the cached roster link when an ordinary task route h
       ref: { collectionId: 'teammates', kind: 'bot', id: 'working:mimi/reading-memory' },
     })]);
     expect(node.textContent).toBe('Checking what you told me');
-    // The route's resource stays authoritative whenever it is available.
     h.invoke.mockClear();
     await act(async () => root.render(createElement(EntryProbe, { botId: 'resource-bot' })));
     expect(h.invoke).toHaveBeenCalledWith('host', expect.any(String), [expect.objectContaining({
@@ -139,7 +136,6 @@ it('names and pictures a chat opened from a task link from its cached roster row
   try {
     await act(async () => root.render(createElement(DisplayProbe, { resource: null, enabled: true })));
     expect(seen.at(-1)).toMatchObject({ ref: { id: 'mimi' }, display: { title: { fallback: 'Mimi' } } });
-    // The route's resource stays authoritative; an ordinary task never borrows a teammate identity.
     const routed = { ref: { collectionId: 'teammates', kind: 'bot', id: 'resource-bot' }, display: { title: { fallback: 'Sora' } }, links: [], revision: 'r' };
     await act(async () => root.render(createElement(DisplayProbe, { resource: routed, enabled: true })));
     expect(seen.at(-1)).toBe(routed);
@@ -159,7 +155,6 @@ it('retries a lost caption once per reconnect and keeps a delivered caption', as
     await act(async () => root.render(createElement(EntryProbe, { botId: 'mimi' })));
     expect(node.textContent).toBe('devices.companions.working.reading-file');
     expect(h.invoke).toHaveBeenCalledTimes(1);
-    // Same turn and phase: nothing re-requests until the link comes back.
     await act(async () => root.render(createElement(EntryProbe, { botId: 'mimi' })));
     expect(h.invoke).toHaveBeenCalledTimes(1);
     h.epoch = 2;

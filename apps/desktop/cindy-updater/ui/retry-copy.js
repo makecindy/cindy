@@ -1,4 +1,3 @@
-// The standalone updater does not load the Electron renderer's i18next runtime.
 const RETRY_COPY = {
   'zh-CN': {
     retry: '重试',

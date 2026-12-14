@@ -14,8 +14,6 @@ it.skipIf(process.platform !== 'darwin')('removes only the owned proxy from open
     CINDY_CLI_PROXY_BRIDGE_URL: bridge, NO_PROXY: 'example.test', HTTP_PROXY: explicit,
   };
   try {
-    // After the launch wrapper resolves the system open, observe its child env
-    // without opening anything on the user's desktop.
     writeFileSync(path.join(dir, 'open'), [
       '#!/bin/sh',
       'echo "${HTTPS_PROXY-unset}|${https_proxy-unset}|${CINDY_CLI_PROXY_BRIDGE_URL-unset}|$HTTP_PROXY|$NO_PROXY|$2"',

@@ -39,7 +39,6 @@ export function createRuntimeContextProviders(control: ReturnType<typeof createR
             if (cut) truncated = true;
           }
         });
-      // A stale owner/selection must not leak an already-collected provider result.
       return pending?.then(() => ({ hits, ...(truncated ? { truncated: true } : {}) })).catch(() => ({ hits: [] }));
     },
   };

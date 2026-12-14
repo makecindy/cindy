@@ -1,14 +1,7 @@
-/**
- * A group avatar through the account's public asset store, the same contract as Desktop's
- * `ossPublicUpload.ts`: presign with the account token, PUT the bytes with exactly the signed
- * headers, and only then hand the public URL to Chat Server. The signed URL stays in memory.
- */
 export const GROUP_AVATAR_MAX_BYTES = 5 * 1024 * 1024;
-/** Desktop rejects larger avatars before uploading; the phone resizes to this edge. */
 export const GROUP_AVATAR_EDGE_PX = 512;
 
 export interface PublicAvatarUploadDeps {
-  /** The account's authenticated fetch against the object-store API. */
   presign(body: { scene: 'avatar'; contentType: string; size: number }): Promise<unknown>;
   put(url: string, uri: string, headers: Record<string, string>): Promise<void>;
   current(): boolean;

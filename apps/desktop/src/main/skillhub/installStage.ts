@@ -19,7 +19,6 @@ export function missing(error: unknown): boolean {
   return (error as NodeJS.ErrnoException)?.code === 'ENOENT';
 }
 
-/** Compare the entry to its opened object. A missing, linked or ambiguous inode cannot authorize a write. */
 export function installIdentity(file: string, directory: boolean): string | null {
   let entry: fs.BigIntStats;
   try { entry = fs.lstatSync(file, { bigint: true }); }
@@ -48,7 +47,6 @@ export function stageIo(check?: () => void) {
     mkdir(dir: string) {
       if (!check) return fs.promises.mkdir(dir, { recursive: true });
       check();
-      // The staging tree is transaction-owned. Reject a link inserted into it.
       for (let current = dir; ; current = path.dirname(current)) {
         if (installIdentity(current, true)) break;
       }

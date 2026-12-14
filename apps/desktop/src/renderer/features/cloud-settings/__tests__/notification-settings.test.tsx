@@ -9,7 +9,6 @@ import { toast } from '@/lib/toast';
 
 vi.mock('react-i18next', async (original) => ({
   ...(await original<typeof import('react-i18next')>()),
-  // Only the target name is interpolated, so scoped copy stays checkable.
   useTranslation: () => ({
     t: (key: string, options?: { name?: string }) =>
       options?.name ? `${key}:${options.name}` : key,
@@ -22,7 +21,6 @@ vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 beforeEach(() => {
   vi.mocked(toast.success).mockClear();
   vi.mocked(toast.error).mockClear();
-  // No local bot or notification IPC may run for a cloud target.
   Object.assign(window, {
     electronAPI: new Proxy(
       {},
@@ -52,7 +50,6 @@ const panel = async (channel: string) => {
   fireEvent.click(await screen.findByText(`settings.${channel}Bot.title`));
   return document.getElementById(`cloud-personal-im-${channel}-panel`)!;
 };
-// The card remounts when the list reloads with fresh tickets; always query the live panel.
 const live = (channel: string) =>
   within(document.getElementById(`cloud-personal-im-${channel}-panel`)!);
 const connectTrialBot = async (
@@ -70,8 +67,6 @@ const connectTrialBot = async (
   });
 };
 
-// Unit/jsdom: the WeCom card replaces its "not available" note with the native webhook
-// section, driven only by target tickets; the webhook is never shown back.
 it('saves, tests and removes the WeCom group webhook through target tickets', async () => {
   const client = createTrialCloudSettingsClient();
   const manage = vi.spyOn(client, 'manage');
@@ -91,7 +86,6 @@ it('saves, tests and removes the WeCom group webhook through target tickets', as
   const input = within(section).getByLabelText('settings.notifications.wecomGroupLabel');
   expect(input.getAttribute('type')).toBe('password');
   fireEvent.change(input, { target: { value: 'https://example.invalid/hook' } });
-  // The accordion animates open; roles become accessible once it settles.
   fireEvent.click(
     await within(section).findByRole('button', {
       name: 'settings.notifications.wecomGroupSaveAndTest',
@@ -105,7 +99,6 @@ it('saves, tests and removes the WeCom group webhook through target tickets', as
     message: 'settings.notifications.wecomGroupTestMessage',
   });
   expect(prefs.refresh).toHaveBeenCalledTimes(1);
-  // Configured: the masked key only, no input, and the native test/remove buttons.
   const test = await waitFor(() =>
     live('wecom').getByRole('button', { name: 'settings.notifications.wecomGroupTest' }),
   );
@@ -140,7 +133,6 @@ it('saves, tests and removes the WeCom group webhook through target tickets', as
 
 it('edits Feishu and Discord announcements and gates Feishu task notices on the owner', async () => {
   const client = createTrialCloudSettingsClient();
-  // Save credentials first; like the local cards, their notices need them.
   await connectTrialBot(client, 'bot:feishu', {
     appId: 'example-app',
     appSecret: 'example-secret',
@@ -196,7 +188,6 @@ it('edits Feishu and Discord announcements and gates Feishu task notices on the 
   expect(toast.error).not.toHaveBeenCalled();
 });
 
-// An older target lists no notification items: point to the instance's own page, never a dead control.
 it('opens the cloud desktop for notifications on a target without notification items', async () => {
   const client = createTrialCloudSettingsClient();
   const original = client.manage!;
@@ -208,7 +199,6 @@ it('opens the cloud desktop for notifications on a target without notification i
   });
   render(<CloudBotAuthorization deviceId="cloud-test-device" client={client} online active name="Cloud" trial />);
   const section = await panel('wecom');
-  // The client's 「请在「X」上完成此设置。」
   expect(within(section).getByText('bots.remoteSettings.finishOnHost')).toBeTruthy();
   const openRemoteDesktop = vi.fn(async () => {});
   Object.assign(window, { electronAPI: { openRemoteDesktop } });
@@ -219,7 +209,6 @@ it('opens the cloud desktop for notifications on a target without notification i
   );
   expect(openRemoteDesktop).toHaveBeenCalledWith({ deviceId: 'cloud-test-device', name: 'Cloud' });
   expect(within(section).queryByLabelText('settings.notifications.wecomGroupLabel')).toBeNull();
-  // Notification items never render as cards of their own.
   expect(screen.queryByText('WeCom group notifications')).toBeNull();
 });
 
@@ -232,10 +221,8 @@ it('drops the webhook input when the target goes offline', async () => {
     target: { value: 'https://example.invalid/hook' },
   });
   view.rerender(<CloudBotAuthorization deviceId="cloud-test-device" {...props} online={false} />);
-  // The bot's own connect form keeps its existing offline behaviour; the webhook input goes.
   expect(screen.queryByLabelText('settings.notifications.wecomGroupLabel')).toBeNull();
   expect(screen.queryByText('WeCom group notifications')).toBeNull();
-  // The typed URL is not kept for when the target returns.
   view.rerender(<CloudBotAuthorization deviceId="cloud-test-device" {...props} online />);
   expect(
     (
@@ -246,7 +233,6 @@ it('drops the webhook input when the target goes offline', async () => {
   ).toBe('');
 });
 
-// A failed target operation must surface the native failure toast, not a false success.
 it('reports a failed WeCom save and keeps the webhook unconfigured', async () => {
   const client = createTrialCloudSettingsClient();
   const original = client.manage!;
@@ -280,8 +266,6 @@ it('reports a failed WeCom save and keeps the webhook unconfigured', async () =>
   );
   expect(toast.success).not.toHaveBeenCalled();
   expect(prefs.refresh).not.toHaveBeenCalled();
-  // Like the local input, the typed URL survives the failure (and the card's remount
-  // on the reloaded list) so it can be corrected and retried.
   const typed = within(section).getByLabelText('settings.notifications.wecomGroupLabel');
   await waitFor(() =>
     expect(live('wecom').getByLabelText('settings.notifications.wecomGroupLabel')).not.toBe(typed),
@@ -290,7 +274,6 @@ it('reports a failed WeCom save and keeps the webhook unconfigured', async () =>
     (live('wecom').getByLabelText('settings.notifications.wecomGroupLabel') as HTMLInputElement)
       .value,
   ).toBe('https://example.invalid/hook');
-  // Closing the editor drops it, as leaving the local section does.
   fireEvent.click(screen.getByText('settings.wecomBot.title'));
   fireEvent.click(screen.getByText('settings.wecomBot.title'));
   expect(
@@ -302,7 +285,6 @@ it('reports a failed WeCom save and keeps the webhook unconfigured', async () =>
   ).toBe('');
 });
 
-// The URL is stored by the target instance, not on this computer.
 it('names the target instance in the WeCom webhook hint', async () => {
   render(
     <CloudBotAuthorization deviceId="cloud-test-device"

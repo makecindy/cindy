@@ -1,4 +1,3 @@
-/** Coalescing a move may involve both its former and current teammate. */
 export const SCHEDULE_CHANGE_MAX_TEAMMATES = 4;
 
 export type SchedulerEvent =
@@ -6,7 +5,6 @@ export type SchedulerEvent =
   | { type: 'completed'; scheduleId: string; runId: string; sessionId: string }
   | { type: 'failed'; scheduleId: string; runId: string; error: string; sessionId?: string; silenced?: boolean }
   | { type: 'deferred'; scheduleId: string; runId: string }
-  /** 前置检查脚本(preRunHook)exit 2 拦截:run 记 'skipped' 生而已读;sessionId 为留痕会话 id,可为空串。新主机会附带排期时间戳与检查恢复标记。 */
   | {
       type: 'skipped';
       scheduleId: string;
@@ -18,23 +16,11 @@ export type SchedulerEvent =
       preRunCheckSucceeded?: boolean;
     }
   | { type: 'session-bound'; scheduleId: string; runId: string; sessionId: string }
-  /**
-   * skippedRunId 标识宿主为兼容旧客户端(只认 changed 刷新下次时间)在 skipped 之后有界合并补发的事件;
-   * 旧端忽略未知字段照常重拉,已原位应用同次 skipped 补丁的现代端可据此去重。
-   */
   | { type: 'changed'; scheduleId: string; skippedRunId?: string; projectTeammateIds?: string[] | null }
   | { type: 'read'; scheduleId: string }
   | { type: 'all-read' }
   | { type: 'ready' }
-  /**
-   * In-flight 数量或并发闸门等待队列变化的运行诊断(desktop engine 高频广播)。与 desktop
-   * renderer 一致,不驱动任何列表 / run / 未读刷新;投影不需要 snapshot,因此不校验也不保留。
-   */
   | { type: 'runtime-state' }
-  /**
-   * 静默运行的提醒开关(silenced:本轮不提醒 / notified:agent 主动要求提醒)。只影响宿主侧
-   * 完成提醒,run 状态与未读由随后的 completed 收口;投影不驱动任何刷新。
-   */
   | { type: 'silenced' | 'notified'; scheduleId: string; runId: string };
 
 export type SchedulerEventType = SchedulerEvent['type'];
@@ -102,9 +88,6 @@ export function normalizeSchedulerEvent(value: unknown): NormalizedSchedulerEven
       };
     }
     case 'skipped': {
-      // sessionId 与 completed 不同**允许空串**:desktop engine 在留痕会话创建失败或
-      // 普通前置检查空跳时 emit sessionId=''(fail-soft),不能因此把整个事件打成 unknown。
-      // 新主机可选附带排期时间戳与 preRunCheckSucceeded,旧主机缺省仍合法。
       const scheduleId = readString(value.scheduleId);
       const runId = readString(value.runId);
       if (!scheduleId || !runId) return unknownEvent(type);
@@ -169,7 +152,6 @@ export function projectScheduleEvent(value: unknown): ScheduleEventProjection {
 export function projectNormalizedScheduleEvent(event: NormalizedSchedulerEvent): ScheduleEventProjection {
   switch (event.type) {
     case 'ready':
-      // 宿主冷启 / 切账号后会把残留 running 标成 interrupted、重算 nextFireAt,侧栏索引一并重拉。
       return projection(event, {
         runRefresh: { mode: 'none' },
         scheduleList: true,
@@ -184,7 +166,6 @@ export function projectNormalizedScheduleEvent(event: NormalizedSchedulerEvent):
         unreadSummary: true,
       }, 'none', runPatch(event.scheduleId, null, null, 'unknown'));
     case 'fired':
-      // 认领时宿主清空 nextFireAt 并插入 running run:索引里的运行态与下次运行时间都变了。
       return projection(event, {
         runRefresh: { mode: 'schedule', scheduleId: event.scheduleId },
         scheduleList: false,
@@ -206,9 +187,6 @@ export function projectNormalizedScheduleEvent(event: NormalizedSchedulerEvent):
         unreadSummary: true,
       }, 'may-increase', runPatch(event.scheduleId, event.runId, event.sessionId, 'terminal'));
     case 'skipped': {
-      // 携带完整完成/下次时间戳且无留痕会话的周期空跳由现代端原位补丁收口(不额外重拉索引或会话表);
-      // 故障恢复或冷启首检由宿主紧跟广播真实 changed(无 skippedRunId)并在持有旧失败快照的客户端升级刷新;
-      // 旧主机无时间戳或有留痕 sessionId 时保留 sessionIndex=true 兼容重拉。
       const patchable = isPatchableSkippedScheduleEvent(event);
       return projection(event, {
         runRefresh: { mode: 'schedule', scheduleId: event.scheduleId },
@@ -250,8 +228,6 @@ export function projectNormalizedScheduleEvent(event: NormalizedSchedulerEvent):
     case 'silenced':
     case 'notified':
     case 'runtime-state':
-      // 纯运行诊断:不能落进 unknown 的全量刷新,否则每次 in-flight 变化都让消费方重拉
-      // schedule index / 列表 / runs。
       return projection(event, {
         runRefresh: { mode: 'none' },
         scheduleList: false,

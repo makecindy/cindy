@@ -140,7 +140,6 @@ describe('Computer Use cua-driver MCP session schema validation (real MCP Client
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const compileSpy = vi.spyOn(Ajv.prototype, 'compile');
 
-    // Session 1: valid uint32/uint64 values pass without any unknown-format warnings.
     const first = await callComputerDriverTool('verify_state', {}, { sessionId: 'schema-sess-1' });
     expect(first).toEqual({
       status: 'satisfied',
@@ -148,7 +147,6 @@ describe('Computer Use cua-driver MCP session schema validation (real MCP Client
       delivery: { mode: 'background', delivered_count: 3 },
     });
 
-    // Nullable uint32 + exact IEEE-754 2**53 + Rust u64::MAX / i64::MAX JSON.parse values pass.
     const parsedU64Max = JSON.parse('18446744073709551615') as number;
     const parsedI64Max = JSON.parse('9223372036854775807') as number;
     nextResult = {
@@ -177,7 +175,6 @@ describe('Computer Use cua-driver MCP session schema validation (real MCP Client
       callComputerDriverTool('verify_state', {}, { sessionId: 'schema-sess-1' }),
     ).resolves.toMatchObject({ elapsed_ms: parsedU64Max, delivery: { delivered_count: 4_294_967_295 } });
 
-    // Out-of-range uint32 (-1 and 2^32) and uint64 (-1 and 2^65) must fail output validation.
     for (const badContent of [
       { status: 'satisfied', elapsed_ms: 1, delivery: { mode: 'background', delivered_count: -1 } },
       { status: 'satisfied', elapsed_ms: 1, delivery: { mode: 'background', delivered_count: 4_294_967_296 } },
@@ -190,7 +187,6 @@ describe('Computer Use cua-driver MCP session schema validation (real MCP Client
       ).rejects.toMatchObject({ code: 'DRIVER_OUTPUT_SCHEMA_MISMATCH' });
     }
 
-    // Session 2 with identical schema reuses the cached validator: still 1 total compile.
     nextResult = {
       content: [],
       structuredContent: {
@@ -209,7 +205,6 @@ describe('Computer Use cua-driver MCP session schema validation (real MCP Client
     expect(unknownFormatWarnings).toEqual([]);
     expect(compileSpy).toHaveBeenCalledTimes(1);
 
-    // Driver upgrade changes the schema: session 3 compiles the updated schema and enforces the new uint16 field.
     schemaVersion = 'v2';
     nextResult = {
       content: [],

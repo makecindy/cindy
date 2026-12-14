@@ -33,7 +33,6 @@ function ownedGit(git: MergeGit, isCurrent: () => boolean): MergeGit {
   };
 }
 const COMMIT = /^[0-9a-f]{40}$/i;
-/** Both strategies replay commits with `git rebase` in the retained candidate. */
 const rebases = (state: CindyMakeMergeState) =>
   state.strategy === 'rebase' || state.strategy === 'combine';
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -52,11 +51,6 @@ export const mergeBranch = (id: string) => {
   return `cindy-merge/${id}`;
 };
 
-/**
- * Managed paths are compared with `realpath`, so they are derived from the resolved profile
- * directory: the profile can sit under a symlinked parent (macOS temp dirs, linked homes),
- * while the managed directory itself must still not be a link.
- */
 const managedWorktree = async (userData: string, id: string) =>
   mergeWorktree(await realpath(userData), id);
 
@@ -72,7 +66,6 @@ async function assertSource(userData: string, git: MergeGit): Promise<string> {
   return source;
 }
 
-/** The candidate must belong to this managed repository and its dedicated merge branch. */
 export async function verifyMergeWorktree(
   userData: string,
   state: CindyMakeMergeState,
@@ -115,7 +108,6 @@ export async function verifyMergeWorktree(
   return worktree;
 }
 
-/** Remove a completed candidate worktree and its disposable branch ref. */
 export async function cleanupMergedCandidate(
   userData: string,
   state: CindyMakeMergeState,
@@ -169,7 +161,6 @@ export async function cleanupMergedCandidate(
     await git(['merge-base', '--is-ancestor', state.commit, CINDY_PERSONAL_BRANCH], source);
   } catch (error) {
     if ((error as { exitCode?: number }).exitCode !== 1) throw error;
-    // Packaging may already have restored the source while a Windows file lock deferred cleanup.
     const retained = (
       await git(['rev-parse', '--verify', 'refs/cindy-make/failed-builds/' + state.commit], source)
     ).trim();
@@ -193,9 +184,6 @@ export async function cleanupMergedCandidate(
     )
       return false;
     if (legacy) {
-      // Old file-only adoption committed in the personal checkout, leaving the
-      // candidate dirty and sometimes still in its original merge. Finish only
-      // that already-adopted tree, retaining its distinct history before removal.
       if (
         (await gitOperationExists(git, worktree, 'MERGE_HEAD')) &&
         (await git(['rev-parse', 'MERGE_HEAD'], worktree)).trim() !== state.upstreamCommit
@@ -211,7 +199,6 @@ export async function cleanupMergedCandidate(
       tip = normalized.commit;
       await retainLegacyTip();
     } else await assertNoGitOperation(git, worktree);
-    // Git also refuses tracked/untracked edits made after the snapshot check.
     try {
       await git(['-c', 'core.longpaths=true', 'worktree', 'remove', worktree], source);
     } catch (error) {
@@ -223,19 +210,15 @@ export async function cleanupMergedCandidate(
     if (removalError) throw removalError;
     return false;
   }
-  // A successful Git exit does not prove the physical directory is gone. Older
-  // cleanups could also delete the ref first; adoption still has to be retained.
   if ((await exists(worktree)) && !(await removeMergeWorktreeResidue(worktree, canCleanup)))
     return false;
   if (!(await unregistered())) return false;
-  // Keep the exact branch until the directory is gone, and preserve a changed tip.
   await retainLegacyTip();
   if (tip) await git(['update-ref', '--no-deref', '-d', branchRef, tip], source);
   else if (await branchTip()) return false;
   return true;
 }
 
-/** Discard only an unassigned update candidate, never the personal checkout or a task's work. */
 export async function cancelUpstreamMerge(
   userData: string,
   state: CindyMakeMergeState,
@@ -269,10 +252,8 @@ export async function cancelUpstreamMerge(
     }
     await assertNoGitOperation(git, worktree);
     tip = (await git(['rev-parse', 'HEAD'], worktree)).trim();
-    // No force: unexpected edits, untracked files and worktree locks must survive.
     await git(['worktree', 'remove', worktree], source);
   } else {
-    // A crash may leave only the branch, or may have completed both cleanup steps.
     tip = (
       await git(['rev-parse', '--verify', branchRef + '^{commit}'], source).catch((error) => {
         if ((error as { exitCode?: number }).exitCode === 128) return '';
@@ -287,7 +268,6 @@ export async function cancelUpstreamMerge(
   await git(['update-ref', '--no-deref', '-d', branchRef, tip], source);
 }
 
-/** Discard a confirmed, stopped build candidate. Original task/source checkouts are never removed. */
 export async function discardFeatureMerge(
   userData: string,
   state: CindyMakeMergeState,
@@ -318,8 +298,6 @@ export async function discardFeatureMerge(
   if (await exists(marker)) {
     if (!COMMIT.test(tip)) return false;
     await verifyMergeWorktree(userData, state, git);
-    // Conflict edits are disposable only on this explicit cancellation path,
-    // after the resolver has exited. A single force still respects worktree locks.
     try {
       await git(['-c', 'core.longpaths=true', 'worktree', 'remove', '--force', worktree], source);
     } catch (error) {
@@ -345,34 +323,27 @@ export async function discardFeatureMerge(
   return true;
 }
 
-/** At most this many uncarried changes are named in the state and the task prompt. */
 const MAX_NAMED_MISSING = 50;
 
-/** The side whose own commits a rebase replays: GitHub's when this computer's is kept. */
 function replayedSide(state: CindyMakeMergeState): string | undefined {
   const github = state.remote?.commit;
   return github && github !== state.upstreamCommit ? github : state.baselineCommit;
 }
 
-/** `result`: the checked result; using it anyway is bound to exactly that commit. */
 const missingError = (missing: string[], result: string) =>
   Object.assign(mergeError('checksFailed'), {
     missing: { count: missing.length, commits: missing.slice(0, MAX_NAMED_MISSING), result },
   });
 
-/** Durably record the carried content's trust facts before the source moves. */
 export type MergeJournal = (merged: CindyMakeMergeState) => void;
 
-/** Rebase only in the retained candidate, then move the clean personal checkout to its result. */
 export async function applyUpstreamMerge(
   userData: string,
   state: CindyMakeMergeState,
   git: MergeGit,
   isCurrent: () => boolean = () => true,
-  /** The user chose to use the result although some changes are not in it (see `uncarriedChanges`). */
   options: {
     acceptMissing?: boolean;
-    /** Durably record the carried content's trust facts before the source moves (see `adoptedRewrite`). */
     journal?: MergeJournal;
   } = {},
 ): Promise<CindyMakeMergeState> {
@@ -380,7 +351,6 @@ export async function applyUpstreamMerge(
   const worktree = await verifyMergeWorktree(userData, state, git);
   if (state.feature) return applyFeatureMerge(userData, state, git, isCurrent);
   if (rebases(state)) {
-    // The resolver stopped with conflicts left (it asks the user): keep waiting for its task.
     if ((await git(['ls-files', '--unmerged'], worktree)).trim())
       return { ...state, status: 'conflict', needsInput: true, error: undefined };
     if (
@@ -397,10 +367,8 @@ export async function applyUpstreamMerge(
     }
     const result = await commitLocalFiles(git, worktree, 'Cindy Make: resolve upstream rebase');
     await git(['merge-base', '--is-ancestor', state.upstreamCommit, result.commit], worktree);
-    // The user agreed to leave out what this exact result lacks; anything newer is checked again.
     if (options.acceptMissing && state.missing?.result !== result.commit)
       throw mergeError('checksFailed');
-    // Neither an official update nor a combine may lose a personal change unnoticed.
     if (!options.acceptMissing) {
       const replayed = replayedSide(state);
       if (!replayed) throw mergeError('checksFailed');
@@ -440,15 +408,7 @@ export async function applyUpstreamMerge(
       needsInput: undefined,
       missing: undefined,
     };
-    // The result carries the replayed content under new commits: its provenance must
-    // be durable before the source moves to it, so a crash right after the move can
-    // never leave still-unverified content looking trusted (over-marking is safe).
     options.journal?.(merged);
-    // Combining with the fork keeps the shared official base; an official update moves to it.
-    // The new baseline is recorded before the source moves — the same order the
-    // remote-tip adoption uses. An interruption in between leaves "old tip + new
-    // base", which the base clamp detects and recovers; the reverse ("new tip +
-    // old base") looks like ordinary ancestry and could be published elsewhere.
     await git(
       ['update-ref', PERSONAL_UPSTREAM_REF, state.remote?.base ?? state.upstreamCommit],
       source,
@@ -459,7 +419,6 @@ export async function applyUpstreamMerge(
   }
   const commit = (await git(['rev-parse', 'HEAD'], worktree)).trim();
   if (state.baselineTree && commit !== state.baselineCommit) throw mergeError('baselineChanged');
-  // Legacy candidates may already contain historical commits. Preserve them as file content.
   if (!state.baselineTree) {
     await git(['merge-base', '--is-ancestor', state.baselineCommit!, commit], worktree);
     const pending = (
@@ -511,7 +470,6 @@ export async function applyUpstreamMerge(
   };
 }
 
-/** Work through retained deltas. A conflict advances only after its resolved files are committed. */
 async function runFeatureSteps(
   userData: string,
   initial: CindyMakeMergeState,
@@ -536,7 +494,6 @@ async function runFeatureSteps(
         if (await gitOperationExists(git, worktree, 'MERGE_HEAD')) {
           if ((await git(['rev-parse', 'MERGE_HEAD'], worktree)).trim() !== feature.mergeCommit)
             throw mergeError('baselineChanged');
-          // A previous commit hook can fail after merge applied its files. Finalize that merge.
         } else
           await git(
             [...MAKE_GIT_IDENTITY, 'merge', '--no-commit', '--no-ff', feature.mergeCommit],
@@ -593,7 +550,6 @@ export async function prepareFeatureMerge(
     feature.mergeCommit &&
     (await git(['rev-parse', feature.mergeCommit + '^{tree}'], source)).trim() !== feature.taskTree
   ) {
-    // Upgrade a file-only completion using its preserved creation baseline.
     const before = (
       await git(['rev-parse', 'refs/cindy-make/tasks/' + feature.runId + '/base^{tree}'], source)
     ).trim();
@@ -625,7 +581,6 @@ export async function prepareFeatureMerge(
     : applyFeatureMerge(userData, prepared, git, isCurrent);
 }
 
-/** Adopts only a complete candidate; source history is never rewound to undo one feature. */
 export async function applyFeatureMerge(
   userData: string,
   initial: CindyMakeMergeState,
@@ -682,21 +637,12 @@ export async function applyFeatureMerge(
   };
 }
 
-/**
- * Combine the personal version saved on the user's GitHub with this computer's.
- * The side on the newer official version is kept as it is and the other side's
- * own changes are replayed onto it (both on the same base: this computer's onto
- * GitHub's). Neither side is lost: the kept side must be contained in the result,
- * this computer's version is backed up, and GitHub keeps its version until the
- * result is uploaded with a lease.
- */
 export async function preparePersonalCombine(
   userData: string,
   initial: CindyMakeMergeState,
   git: MergeGit,
   publish: (state: CindyMakeMergeState) => Promise<void>,
   isCurrent: () => boolean = () => true,
-  /** Passed through to the clean fast path: its adoption needs the same journal. */
   options: { journal?: MergeJournal } = {},
 ): Promise<CindyMakeMergeState> {
   git = ownedGit(git, isCurrent);
@@ -706,7 +652,6 @@ export async function preparePersonalCombine(
     throw mergeError('unavailable');
   const source = await assertSource(userData, git);
   await assertNoGitOperation(git, source);
-  // Combine exactly the GitHub version the last sync fetched.
   const tracked = (
     await git(['rev-parse', '--verify', '--quiet', PERSONAL_TRACKING_REF + '^{commit}'], source).catch(
       () => '',
@@ -729,7 +674,6 @@ export async function preparePersonalCombine(
       throw error;
     }
   };
-  // Official versions only move forward; unrelated lines cannot be combined safely.
   let ontoLocal: boolean;
   if (localBase === remoteBase || (await isAncestor(localBase, remoteBase))) ontoLocal = false;
   else if (await isAncestor(remoteBase, localBase)) ontoLocal = true;
@@ -739,9 +683,7 @@ export async function preparePersonalCombine(
   const replay = ontoLocal ? remote : personal.commit;
   const fork = (await git(['merge-base', replay, onto], source)).trim();
   if (!COMMIT.test(fork)) throw mergeError('unavailable');
-  // Only the replayed side's own changes move: its official base must be behind the fork point.
   if (!(await isAncestor(ontoLocal ? remoteBase : localBase, fork))) throw mergeError('unavailable');
-  // GitHub's version stays recoverable here even after the result replaces it there.
   if (!ID.test(initial.id)) throw mergeError('unavailable');
   await git(['update-ref', `refs/cindy-make/backups/${initial.id}/github`, remote], source);
   return startRebaseCandidate(
@@ -765,18 +707,15 @@ export async function preparePersonalCombine(
   );
 }
 
-/** Fetch a pinned official commit and try the merge away from the user's personal checkout. */
 export async function prepareUpstreamMerge(
   userData: string,
   initial: CindyMakeMergeState,
   git: MergeGit,
   publish: (state: CindyMakeMergeState) => Promise<void>,
   isCurrent: () => boolean = () => true,
-  /** Passed through to the clean fast path: its adoption needs the same journal. */
   options: { journal?: MergeJournal } = {},
 ): Promise<CindyMakeMergeState> {
   git = ownedGit(git, isCurrent);
-  // Reject an invalid operation id before any git call; the candidate path is derived from it.
   if (!ID.test(initial.id)) throw mergeError('unavailable');
   if (!COMMIT.test(initial.upstreamCommit)) throw mergeError('unavailable');
   const source = await assertSource(userData, git);
@@ -791,13 +730,9 @@ export async function prepareUpstreamMerge(
     () => '',
   );
   if (main.trim()) {
-    // A customized local main is never reset behind the user's back. Distinguish
-    // a main that is simply newer than the selected target from a divergent one:
-    // the former is normal when a Dev checkout is compared with an older release.
     try {
       await git(['merge-base', '--is-ancestor', main.trim(), initial.upstreamCommit], source);
     } catch (error) {
-      // Git exit 1 means "not an ancestor"; other failures cannot prove divergence.
       if ((error as { exitCode?: number }).exitCode !== 1) throw error;
       try {
         await git(['merge-base', '--is-ancestor', initial.upstreamCommit, main.trim()], source);
@@ -833,11 +768,6 @@ export async function prepareUpstreamMerge(
   });
 }
 
-/**
- * Replay `rebaseBase..baselineCommit` onto `upstreamCommit` in a new retained
- * candidate, never in the personal checkout. A conflict, or merge commits whose
- * own edits a rebase cannot carry, leaves the candidate for a resolution task.
- */
 async function startRebaseCandidate(
   userData: string,
   initial: CindyMakeMergeState,
@@ -846,13 +776,10 @@ async function startRebaseCandidate(
   isCurrent: () => boolean,
   start: {
     source: string;
-    /** This computer's personal version; it must be unchanged when the result is adopted. */
     baselineCommit: string;
     baselineTree: string;
     rebaseBase: string;
-    /** The commits replayed onto `upstreamCommit` end here; defaults to the baseline. */
     replay?: string;
-    /** Durably record the carried content's trust facts before a clean adopt moves. */
     journal?: MergeJournal;
   },
 ): Promise<CindyMakeMergeState> {
@@ -885,7 +812,6 @@ async function startRebaseCandidate(
     status: 'merging',
     hasWorkspace: true,
   };
-  // Save intent before creating the worktree so a crash cannot lose its identity.
   await publish(state);
   await git(['worktree', 'add', '-b', mergeBranch(state.id), worktree, replay], source);
   await git(['update-ref', 'refs/cindy-make/backups/' + state.id + '/files', baselineTree], source);
@@ -910,14 +836,10 @@ async function startRebaseCandidate(
     if (!conflicts.trim()) throw error;
     return { ...state, status: 'conflict' };
   }
-  // Rebase does not replay edits introduced only in a merge commit. Never silently adopt their loss.
   if (state.rebaseReview) return { ...state, status: 'conflict' };
   try {
-    // The clean fast path adopts the same way: its journal runs before the move too.
     return await applyUpstreamMerge(userData, state, git, isCurrent, { journal: start.journal });
   } catch (error) {
-    // A clean rebase that still lost a change (for example a merge's own edits): its task
-    // puts the named changes back before anything is adopted.
     const missing = (error as { missing?: CindyMakeMergeState['missing'] }).missing;
     if (!missing) throw error;
     return { ...state, status: 'conflict', rebaseReview: true, missing };

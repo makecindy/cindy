@@ -1,7 +1,9 @@
+import { addAbortListener } from 'node:events';
 import {
   extractGraphqlSamlSsoOrganization,
   parseGithubSsoHeader,
 } from './githubSso.js';
+import { SharedRead } from './sharedRead.js';
 import type {
   GithubRateLimitBucket,
   SharedGithubRateLimitStore,
@@ -22,7 +24,6 @@ export interface GithubRateLimitStatus {
 }
 
 export interface GithubReadTransportOptions {
-  /** Optional cross-process `.rate-limit.json` store; omit/null in unit tests to stay purely in-memory. */
   sharedRateLimit?: SharedGithubRateLimitStore | null;
 }
 
@@ -95,10 +96,9 @@ function isGraphqlRateLimitedPayload(data: unknown): boolean {
   });
 }
 
-/** Account-scoped conditional reads and backoff shared by badges, tools and scripts. */
 export class GithubReadTransport {
   private cache = new Map<string, { data: unknown; etag: string | null; observedAt: number }>();
-  private pending = new Map<string, Promise<unknown>>();
+  private pending = new Map<string, { shared: SharedRead; task: Promise<unknown> }>();
   private generation = 0;
   private observations = new WeakMap<object, number>();
   observedAt(data: unknown): number {
@@ -149,12 +149,10 @@ export class GithubReadTransport {
     for (const wake of waiters) wake(false);
   }
 
-  /** Refresh cross-process `.rate-limit.json` snapshot if its short cache (5s) has expired. */
   async refreshSharedRateLimit(force = false): Promise<void> {
     await this.sharedRateLimit?.refresh(this.now(), force);
   }
 
-  /** Wait for any pending best-effort shared rate-limit disk writes (primarily for tests). */
   async flushSharedRateLimitWrites(): Promise<void> {
     await this.sharedRateLimit?.flush();
   }
@@ -167,7 +165,6 @@ export class GithubReadTransport {
     if (!snapshot) return undefined;
     const entry = snapshot.buckets[bucket];
     if (!entry) return undefined;
-    // Ignore pre-invalidation external entries (including untimestamped legacy files) after an account/token switch.
     if (this.invalidatedAt > 0 && entry.updatedAt < this.invalidatedAt) {
       return undefined;
     }
@@ -207,7 +204,6 @@ export class GithubReadTransport {
     return { bucket, entry, pressureChanged: nextPressure !== prevPressure };
   }
 
-  /** Inspect live rate-limit pressure for adaptive background polling; auto-recovers once resetAt passes. */
   getRateLimitPressure(
     scope: string,
     bucket: GithubRateLimitBucket = 'rest',
@@ -302,8 +298,6 @@ export class GithubReadTransport {
       );
       this.retryAt.set(bucketKey, effectiveUntil);
     } else {
-      // Secondary rate limits still carry the hourly primary x-ratelimit-reset header
-      // even with remaining quota; back off only by retry-after (or the short default).
       const until = retryAfterMs ?? now + DEFAULT_RATE_LIMIT_BACKOFF_MS;
       effectiveUntil = Math.max(this.retryAt.get(scope) ?? 0, until);
       this.retryAt.set(scope, effectiveUntil);
@@ -323,9 +317,19 @@ export class GithubReadTransport {
       .catch(() => undefined);
   }
 
-  private waitForSlot(): Promise<boolean> {
+  private waitForSlot(signal: AbortSignal): Promise<boolean> {
+    signal.throwIfAborted();
     return new Promise<boolean>((resolve) => {
-      this.waitQueue.push(resolve);
+      const listener = addAbortListener(signal, () => {
+        const index = this.waitQueue.indexOf(wake);
+        if (index >= 0) this.waitQueue.splice(index, 1);
+        wake(false);
+      });
+      const wake = (acquired: boolean) => {
+        listener[Symbol.dispose]();
+        resolve(acquired);
+      };
+      this.waitQueue.push(wake);
     });
   }
 
@@ -342,8 +346,9 @@ export class GithubReadTransport {
     scope: string,
     token: string,
     path: string,
-    options: { body?: unknown; ttl?: number; refresh?: boolean } = {},
+    options: { body?: unknown; ttl?: number; refresh?: boolean; signal?: AbortSignal } = {},
   ): Promise<unknown> {
+    options.signal?.throwIfAborted();
     const key = `${scope}:${path}:${JSON.stringify(options.body ?? null)}`;
     const cached = this.cache.get(key);
     if (!options.refresh && cached && cached.observedAt + (options.ttl ?? 60_000) > this.now()) {
@@ -351,7 +356,9 @@ export class GithubReadTransport {
       return cached.data;
     }
     const existing = this.pending.get(key);
-    if (existing) return existing;
+    if (existing && !existing.shared.signal.aborted) return existing.shared.wait(existing.task, options.signal);
+    const shared = new SharedRead();
+    const signal = shared.signal;
     const generation = this.generation;
     const bucket = rateLimitBucket(path);
     const operation = (async () => {
@@ -359,20 +366,25 @@ export class GithubReadTransport {
         await this.refreshSharedRateLimit();
         if (generation !== this.generation) throw new Error('GITHUB_AUTH_CHANGED');
       }
+      signal.throwIfAborted();
       if (this.isRateLimited(scope, bucket)) throw rateLimitedError();
       if (this.activeRequests < this.maxConcurrent) {
         this.activeRequests += 1;
       } else {
-        const acquired = await this.waitForSlot();
-        if (!acquired) throw new Error('GITHUB_AUTH_CHANGED');
+        const acquired = await this.waitForSlot(signal);
+        if (!acquired) {
+          signal.throwIfAborted();
+          throw new Error('GITHUB_AUTH_CHANGED');
+        }
       }
       try {
+        signal.throwIfAborted();
         if (generation !== this.generation) throw new Error('GITHUB_AUTH_CHANGED');
         if (this.isRateLimited(scope, bucket)) throw rateLimitedError();
         const response = await this.fetchImpl(`https://api.github.com${path}`, {
           method: options.body ? 'POST' : 'GET',
           redirect: 'error',
-          signal: AbortSignal.timeout(30_000),
+          signal: AbortSignal.any([AbortSignal.timeout(30_000), signal]),
           headers: {
             Authorization: `Bearer ${token}`,
             Accept: 'application/vnd.github+json',
@@ -382,6 +394,7 @@ export class GithubReadTransport {
           },
           ...(options.body ? { body: JSON.stringify(options.body) } : {}),
         });
+        signal.throwIfAborted();
         if (generation !== this.generation) throw new Error('GITHUB_AUTH_CHANGED');
         const quotaUpdate = this.recordQuota(scope, bucket, response.headers);
         const effectiveBucket = quotaUpdate?.bucket ?? bucket;
@@ -425,9 +438,8 @@ export class GithubReadTransport {
           });
         }
         const data: unknown = await response.json();
+        signal.throwIfAborted();
         if (generation !== this.generation) throw new Error('GITHUB_AUTH_CHANGED');
-        // GitHub GraphQL reports both primary and secondary rate limits with HTTP 200 and
-        // an errors array; arm backoff immediately and never cache or return the error body.
         if (bucket === 'graphql' && isGraphqlRateLimitedPayload(data)) {
           if (!httpRateLimited) {
             this.recordRateLimit(scope, effectiveBucket, response.headers, primaryExhausted, quotaUpdate?.entry);
@@ -446,8 +458,6 @@ export class GithubReadTransport {
         if (data && typeof data === 'object') this.observations.set(data, observedAt);
         const etag = response.headers.get('etag');
         const ttl = options.ttl ?? 60_000;
-        // Skip caching responses that can neither serve a TTL hit nor revalidate via If-None-Match
-        // (e.g. POST /graphql status reads with ttl: 0), so they do not evict reusable REST ETags.
         const reusable = ttl > 0 || (!options.body && Boolean(etag));
         if (!reusable || JSON.stringify(data).length > 2_000_000) {
           this.cache.delete(key);
@@ -458,12 +468,10 @@ export class GithubReadTransport {
       } finally {
         this.releaseSlot();
       }
-    })();
-    this.pending.set(key, operation);
-    try {
-      return await operation;
-    } finally {
-      if (this.pending.get(key) === operation) this.pending.delete(key);
-    }
+    })().finally(() => {
+      if (this.pending.get(key)?.task === operation) this.pending.delete(key);
+    });
+    this.pending.set(key, { shared, task: operation });
+    return shared.wait(operation, options.signal);
   }
 }

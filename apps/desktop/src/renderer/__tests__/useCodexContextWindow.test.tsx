@@ -1,19 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 测试价值
- * - 生产入口与可观察结果：经真实 preload `createRemoteReadBridge` + `useCodexContextWindow` + `useDeviceProviders`
- *   验证远程/本机 Codex 原生上下文窗口结果、并发多任务独立返回值、`maker:model-context-limit:get` 请求次数、
- *   以及切号/重连/同账号跨代/splash 延迟与临时策略恢复行为。
- * - Bug／规则依据：线上诊断旧被控端重复触发 80 次 `maker:model-context-limit:get` `CHANNEL_NOT_ALLOWED`；
- *   审阅指出等待首探门禁期间切号/重连不得继续把旧 `sessionId` 发往新连接；
- *   `docs/dev-rules/remote-and-mobile-adaptation.md`、`docs/dev-rules/protocol-compatibility.md`。
- * - 现有覆盖缺口：原有用例未接入 `#12556` `remoteReadBridge` 联合验证，未覆盖两个不同任务/模型并发各自返回正确值、
- *   等待首探期间切号/重连/取消不再补发旧 `sessionId`、同账号 `generation` 跨代丢弃旧在途结果、以及 splash 缺 handler 与临时策略恢复。
- * - 最小失败输入：1) Hook A 在途首探时 Hook B（携带旧 `sessionId`）等待门禁，期间触发切号或重连；
- *   2) 旧对端返回 `channel 'maker:model-context-limit:get' not allowed remotely` 后连续触发 80 轮刷新。
- * - tier：unit（jsdom 下挂载真实 preload bridge 与 React hook，无外部进程或真实网络）。
- * - 实测耗时：2.10s（`pnpm --dir apps/desktop exec vitest run src/renderer/__tests__/useCodexContextWindow.test.tsx`）
- */
 import { EventEmitter } from 'node:events';
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { sharedTaskGuestPeer, sharedTaskHostPeer } from '@cindy/device-link';
@@ -143,8 +128,6 @@ const validProviderList = {
 };
 
 describe('native Codex capacity lookup', () => {
-  // #11716/#4477, unit: the old hook had no device scope and read the controller.
-  // Minimal input: the same task/model on two devices with different native windows.
   it('reads the target task without consulting controller preferences and rejects a late device reply', async () => {
     let finish!: (value: unknown) => void;
     const local = vi.fn(async () => ({ codexContext: info }));
@@ -261,7 +244,6 @@ describe('native Codex capacity lookup', () => {
     });
     expect(invoke).toHaveBeenCalledTimes(2);
 
-    // Stale generation-1 reply resolves first: must not bleed into generation 2.
     await act(async () => finishGen1({ codexContext: info }));
     expect(result.current).toBeNull();
 
@@ -518,7 +500,6 @@ describe('native Codex capacity lookup', () => {
           sessionId: 'probe-1',
         }),
       );
-      // Second hook mounts while probe-1 holds the first-probe gate, carrying `stale-before-boundary`.
       queued = renderHook(
         ({ sessionId }) =>
           useCodexContextWindow({
@@ -586,7 +567,6 @@ describe('native Codex capacity lookup', () => {
     });
     const { push } = installBridgedApi(rawInvoke);
 
-    // 1) Old peer: concurrent mount + 80 turns/inspections/same-owner generation repair send only 1 IPC call.
     let oldA!: ReturnType<
       typeof renderHook<
         ReturnType<typeof useCodexContextWindow>,
@@ -632,7 +612,6 @@ describe('native Codex capacity lookup', () => {
     expect(countContextCalls('device-old')).toBe(1);
     oldB.unmount();
 
-    // Upgrading old peer and reopening link recovers native context facts.
     oldPeerUpgraded = true;
     act(() => push(DEVICE_LINK_PUSH.PEER_LINK_REOPENED, { deviceId: 'device-old' }));
     await act(async () => {
@@ -641,7 +620,6 @@ describe('native Codex capacity lookup', () => {
     expect(oldA.result.current).toEqual(info);
     expect(countContextCalls('device-old')).toBe(2);
 
-    // 2) Splash missing-handler stays recoverable once registerMakerIpcsAfterSplash (`maker:provider:list` ready) completes.
     splashDone = false;
     const splash = await mountHook(() =>
       useCodexContextWindow({
@@ -658,7 +636,6 @@ describe('native Codex capacity lookup', () => {
     });
     expect(splash.result.current).toEqual(info);
 
-    // 3) Temporary local transport policy (`CHANNEL_NOT_ALLOWED`) recovers on next refresh.
     const policy = await mountHook(
       ({ refreshKey }) =>
         useCodexContextWindow({

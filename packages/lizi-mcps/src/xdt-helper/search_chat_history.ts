@@ -1,28 +1,3 @@
-/**
- * xdt-helper/search_chat_history.ts —— history 类工具:跨 session 混合检索聊天记录。
- *
- * 与 get_chat_history 的分工:
- *   - get_chat_history : "按元数据精确捞" —— 你已经知道 session / workdir / 时间段,
- *                        要把那段对话原样拉出来。
- *   - search_chat_history: "按内容语义找" —— 你只记得聊过 X 这个东西, 不知道在哪个
- *                        session / 什么时候, 用自然语言把它找回来。
- *
- * 检索策略(host 侧 chatHistorySearch.ts 实现, 本工具只做 schema 校验 + payload 整形):
- *   - FTS5 全文检索(messages_fts)是地基, 全量历史、永远可用。
- *   - 向量语义检索(chat_messages_vec_v1)是增益, 用户开了"聊天记录语义索引"后
- *     体验更好; 没开 / sqlite-vec 没加载 / embedding host 没起时静默退化为纯 FTS,
- *     搜索照常工作(响应里 vector_used=false + vector_skip_reason 标明原因)。
- *   - 两路结果用 RRF(Reciprocal Rank Fusion)融合排序。
- *   - 每条命中额外带同 session 内前后 ±context_radius 条邻居, 给出连贯对话片段。
- *
- * 设计取舍(与 get_chat_history 一致):
- *   - content / agentMeta 是 JSON.parse 后的原始结构, 不做 markdown 拼装。
- *   - session 元数据抽顶层 sessions map, 按 id 索引一次避免逐条命中重复。
- *   - toolUseId / agentMeta / rewindAt 这类默认几乎永远 null 的字段 omit-when-null。
- *   - 游标分页: 融合分非稳定 DB 排序, 走"物化候选池 + offset 游标", 串联 nextCursor
- *     拿后续页; pool_capped=true 表示候选池触达硬上限, 更靠后的相关结果可能未进池。
- */
-
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { z } from 'zod';
 
@@ -45,7 +20,6 @@ const ROLE_VALUES = [
   'thinking',
 ] as const satisfies readonly HistoryRole[];
 
-/** 缺省命中 role: 只搜问答类, 排除 tool_use / tool_result / thinking 技术性 role。 */
 const DEFAULT_QA_ROLES = ['user', 'assistant', 'ask_user', 'plan_review'] as const satisfies readonly HistoryRole[];
 
 const DESCRIPTION = [
@@ -170,9 +144,6 @@ export function registerSearchChatHistoryTool(
       const cursorWasBad = cursor !== undefined && cursor !== '' && offset === null;
       const effectiveRoles: HistoryRole[] = roles ?? [...DEFAULT_QA_ROLES];
 
-      // Host-only hint travels with normalized args through the existing local
-      // adapter (and the source device's tool registry). Public input has no knob.
-      // Internal UI/learn callers omit it and keep count-based result pages.
       const searchArgs = {
         query: query.trim(),
         sessionIds: scope.sessionIds,
@@ -200,7 +171,6 @@ export function registerSearchChatHistoryTool(
       }
 
       const { result } = res;
-      // Only for a caller on this computer (a remote query has no session) that may read everything.
       const callerSessionId = deps.getSessionContext?.()?.sessionId;
       const cloud = callerSessionId && deps.history.searchCompanionRooms && (offset ?? 0) === 0
         && scope.sessionIds === null && !workdir && !agent_kind && !args.source
@@ -244,7 +214,6 @@ export function registerSearchChatHistoryTool(
         ...(cloudPage?.continueTo ? { cloud_continue_to: cloudPage.continueTo } : {}),
         ...(cloud?.failed.length ? { cloud_failed: cloud.failed } : {}),
         hits: outputHits,
-        // Cloud hits are companion messages from other computers; their image URLs need the same hint.
         ...(containsManagedImageReference([outputHits, cloudPage?.hits ?? []])
           ? { image_view_hint: HISTORY_IMAGE_VIEW_HINT } : {}),
         sessions: Object.fromEntries(Object.entries(result.sessions).map(([id, meta]) => [id, {
@@ -280,7 +249,6 @@ export function registerSearchChatHistoryTool(
   });
 }
 
-/** 按条数和字节分页，与本机结果同一预算：不截断单条，放不下的留给下一次（hits 按时间从新到旧）。 */
 const CLOUD_PAGE_BUDGET_BYTES = 64 * 1024;
 function cloudHitsPage(hits: NonNullable<Awaited<ReturnType<NonNullable<XdtHelperHistoryDeps['searchCompanionRooms']>>>>['hits'], limit: number) {
   const page: Array<Omit<(typeof hits)[number], 'createdAt'> & { createdAt: string }> = [];
@@ -288,7 +256,6 @@ function cloudHitsPage(hits: NonNullable<Awaited<ReturnType<NonNullable<XdtHelpe
   for (const hit of hits) {
     const entry = { ...hit, createdAt: new Date(hit.createdAt).toISOString() };
     bytes += Buffer.byteLength(JSON.stringify(entry));
-    // 长消息分成多段时时间相同，续读按时间切（to 不含），所以同一时间的段不能拆开。
     if (page.length && (bytes > CLOUD_PAGE_BUDGET_BYTES || page.length >= limit) && entry.createdAt !== page.at(-1)!.createdAt) {
       return { hits: page, continueTo: page.at(-1)!.createdAt };
     }
@@ -297,11 +264,6 @@ function cloudHitsPage(hits: NonNullable<Awaited<ReturnType<NonNullable<XdtHelpe
   return { hits: page, continueTo: null };
 }
 
-/**
- * offset 游标编解码 —— search 的候选池是物化排名列表, 用简单 offset 翻页
- * (区别于 list/get 工具的 (createdAt,id) keyset 游标, 故不复用 _history_cursor)。
- * 坏 cursor 返 null, caller fallback 到第一页(offset=0)。
- */
 function encodeOffsetCursor(offset: number): string {
   return Buffer.from(JSON.stringify({ o: offset }), 'utf8').toString('base64url');
 }

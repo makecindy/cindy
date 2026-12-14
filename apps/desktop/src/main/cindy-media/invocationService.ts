@@ -14,6 +14,7 @@ import type {
   ResolvedMediaInvocationGuide,
 } from '../../shared/mediaInvocation.js';
 import { normalizeImageParameters, type ImageParameters } from './imageParameters.js';
+import { isVideoBudgetExceeded, VIDEO_BUDGET_EXCEEDED } from './videoBudgetError.js';
 import { getAppCapabilities } from '../appCapabilities.js';
 import * as authManager from '../authManager.js';
 import * as imageCacheStore from '../imageCacheStore.desktop.js';
@@ -23,6 +24,9 @@ import { ServerApiError } from '../serverApiClient.desktop.js';
 import { getCurrentDbClientUserId, getDbClient } from '../localDb/client/current.js';
 import type { DbClient } from '../localDb/client/DbClient.js';
 import { outboundFetch } from '../maker-host/outbound-fetch.desktop.js';
+import type { GatewayVideoBillingTarget } from '../usage/gatewayMediaBilling.js';
+import { readGatewayVideoBilling, type GatewayVideoBillingProjection } from '../usage/gatewayVideoSettlementHeader.js';
+import { videoSettlementBinding, videoSettlementTask, type VideoSettlementObserver } from '../usage/gatewayVideoSettlementObservation.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import { createGeminiImageChannel } from '../cindy-brain/geminiImageClient.js';
 import { decodeImageResponse } from '../cindy-brain/imageChannelRegistry.js';
@@ -94,7 +98,6 @@ interface MediaConnection {
   beforeSubmit?(): void;
   requestModelId?: string;
   onAuthRejected?(failure: { status: number; body: string }): Promise<unknown>;
-  /** 上游以 401 拒绝时调用;只有携带 Cindy AI Key 的网关连接提供。 */
   onUnauthorized?(): void;
 }
 
@@ -111,7 +114,6 @@ class MediaInvocationError extends Error {
 }
 
 const recoveredDatabases = new WeakSet<DbClient>();
-// Only coalesce active operations; the persisted invocation remains the result source.
 const activeInvocations = new Set<string>();
 
 interface MediaAuthScope {
@@ -120,7 +122,7 @@ interface MediaAuthScope {
   generation: number;
   downloadContext?: MediaDownloadContext;
   assertSourceCurrent?(): void;
-  taskContent?: { connection: ProviderVideoConnection; taskId: string; contentPath?: string; resultHosts?: string[] };
+  taskContent?: { connection: ProviderVideoConnection; taskId: string; contentPath?: string; resultHosts?: string[]; observeBilling?: (projection: GatewayVideoBillingProjection) => Promise<void> };
 }
 
 function currentAuthScope(downloadContext?: MediaDownloadContext): MediaAuthScope {
@@ -252,8 +254,6 @@ async function resolveInvocationConnection(invocation: StoredMediaInvocation): P
     ...connection, apiKey: '', pathPrefix: new URL(connection.baseUrl).pathname.replace(/\/+$/, ''),
     assertCurrent,
     beforeSubmit: () => {
-      // Re-read executable membership after reference reads and the database claim.
-      // Paid task polling/recovery remains independent of the model's enable switch.
       const current = resolveProviderMediaModel(binding.providerId, invocation.modelId, invocation.capability);
       if (!current || (binding.sourceAgent &&
           !(current.sourceAgents ?? (current.sourceAgent ? [current.sourceAgent] : [])).includes(binding.sourceAgent))) {
@@ -269,6 +269,16 @@ function resolveConnection(providerId: string): MediaConnection {
     if (error instanceof GatewayConnectionError) throw new MediaInvocationError(error.code, error.message);
     throw error;
   }
+}
+
+function submitPath(guide: PreparedMediaInvocationGuide, connection: MediaConnection): string {
+  const { path } = guide.request;
+  if (guide.binding.executor !== 'provider-http' || guide.binding.guideSource !== 'official' ||
+      !connection.pathPrefix?.endsWith('/v1')) return path;
+  const [pathname] = path.split('?', 1);
+  const versionInBase = (guide.capability === 'image.generate' && pathname === '/v1/images/generations') ||
+    (guide.capability === 'image.edit' && pathname === '/v1/images/edits');
+  return versionInBase ? path.slice('/v1'.length) : path;
 }
 
 function requestUrl(baseUrl: string, relativePath: string): string {
@@ -381,8 +391,6 @@ function multipartRequestBody(
       if (typeof item !== 'string') {
         throw new MediaInvocationError('MEDIA_INPUT_INVALID', `媒体字段 ${field} 必须是媒体地址`);
       }
-      // 结构性解析（#5081）：单张 ≥ ~3MiB 的参考图在组装阶段抛 RangeError，
-      // 这里不再对数百万字符的 base64 载荷跑带捕获组的正则，只切分前缀并逐字符校验。
       const parsed = parseDataUrl(item);
       const encoded = parsed?.base64 ? normalizeBase64Payload(parsed.payload) : null;
       if (!parsed || !encoded) {
@@ -459,8 +467,6 @@ async function dispatchRequest(input: {
     url: mediaRequestUrlForLog(url),
   };
   let responseStatus: number | undefined;
-  // 组装/日志阶段任何异常都发生在出站之前：请求从未发起、不产生费用，必须与
-  // 「结果未知」的上游失败区分开（#5081：RangeError 曾被包成 SUBMISSION_OUTCOME_UNKNOWN）。
   let dispatched = false;
   try {
     const requestBody = input.body
@@ -474,8 +480,6 @@ async function dispatchRequest(input: {
     });
     input.connection.assertCurrent?.();
     if (input.operation === 'submit') input.connection.beforeSubmit?.();
-    // Runtime header values are managed secrets regardless of their names.
-    // Snapshot before awaiting transport or native credential recovery.
     const managedHeaders: Record<string, string> = {
       ...(input.connection.apiKey ? { Authorization: `Bearer ${input.connection.apiKey}` } : {}),
       ...(input.connection.headers ?? {}),
@@ -515,8 +519,6 @@ async function dispatchRequest(input: {
       } catch (error) {
         log.warn('native media auth recovery failed', { error: mediaErrorForLog(error) });
       }
-      // Native OAuth already allowed one refreshed read retry. A paid POST is
-      // never replayed, even if credentials were recovered successfully.
       if (refreshed === true && input.operation === 'poll' && !input.authRetried) {
         return dispatchRequest({ ...input, authRetried: true });
       }
@@ -525,10 +527,12 @@ async function dispatchRequest(input: {
       log.warn('media billing failed', { error: mediaErrorForLog(billing.reason) });
     }
     const buffer = body.value;
-    // A successful paid response belongs to the original invocation even if
-    // its connection changed in flight. Save it before guarding later reads.
     if (input.operation === 'poll') input.connection.assertCurrent?.();
     if (!response.ok) {
+      if (input.providerId === 'xd' && input.operation === 'submit' && input.method === 'POST'
+        && input.capability.startsWith('video.') && isVideoBudgetExceeded(response.status, buffer)) {
+        throw new MediaInvocationError(VIDEO_BUDGET_EXCEEDED.code, VIDEO_BUDGET_EXCEEDED.message, false, response.status);
+      }
       const message = providerErrorMessage(buffer, managedHeaders);
       if (response.status >= 500) {
         if (input.operation === 'poll') {
@@ -782,8 +786,6 @@ async function providerImageRequest(
   let options: ImageParameters;
   try {
     const nativeParameters = { ...body };
-    // These fields already have a host-owned path. Every other body field is
-    // a native option; upstream additions do not require another allowlist edit.
     for (const key of ['model', 'prompt', 'image', 'aspect_ratio', 'size', 'resolution', 'quality'])
       delete nativeParameters[key];
     options = normalizeImageParameters(model.imageProtocol, model.id, {
@@ -850,18 +852,21 @@ async function mediaBytes(
   let buffer: Buffer;
   let headerMime: string | null = null;
   if (extractor.encoding === 'url') {
-    const downloaded = scope.taskContent && isVideoTaskContentRef(raw, scope.taskContent.taskId, scope.taskContent.connection.baseUrl, scope.taskContent.contentPath)
-      ? await fetchVideoTaskContent(scope.taskContent.connection, scope.taskContent.taskId, scope.downloadContext?.signal, scope.taskContent.contentPath)
-      : await downloadMediaResult({
-      raw,
-      allowedHosts: [...(extractor.allowedUrlHosts ?? []), ...(scope.taskContent?.resultHosts ?? [])],
+    const taskContent = scope.taskContent;
+    const download = (url: string) => downloadMediaResult({
+      raw: url,
+      allowedHosts: [...(extractor.allowedUrlHosts ?? []), ...(taskContent?.resultHosts ?? [])],
       context: scope.downloadContext,
       assertActive: () => assertAuthScope(scope),
     });
+    const downloaded = taskContent && isVideoTaskContentRef(raw, taskContent.taskId, taskContent.connection.baseUrl, taskContent.contentPath)
+      ? await fetchVideoTaskContent(taskContent.connection, taskContent.taskId, scope.downloadContext?.signal,
+        taskContent.contentPath, taskContent.observeBilling
+          ? { observeBilling: taskContent.observeBilling, downloadRedirect: download } : undefined)
+      : await download(raw);
     try {
       const file = await fs.open(downloaded.filePath, 'r');
       try {
-        // Reuse the existing bounded MIME probe; file size never controls allocation.
         let probe = Buffer.alloc(4096);
         const first = await file.read(probe, 0, probe.length, 0);
         probe = probe.subarray(0, first.bytesRead);
@@ -899,8 +904,6 @@ async function mediaBytes(
   if (buffer.byteLength === 0 || buffer.byteLength > maxResultBytes(extractor.kind)) {
     throw new MediaInvocationError('MEDIA_RESULT_INVALID', '上游返回空媒体或媒体超过大小限制');
   }
-  // Guide / Content-Type 只能帮助识别容器变体（例如无 ftyp 的 QuickTime），
-  // 不能在魔数识别失败时替上游字节“声明”一个可信类型。
   const declaredMime = extractor.mediaType ?? headerMime ?? '';
   const mimeType = sniffMediaMime(buffer, declaredMime);
   if (!mimeType) throw new MediaInvocationError('MEDIA_RESULT_INVALID', '无法从上游字节识别媒体类型');
@@ -945,14 +948,12 @@ async function materializeResults(
     assertAuthScope(scope);
     let media: Awaited<ReturnType<typeof mediaBytes>>;
     try {
-      // A local Guide describes the response; it cannot approve its own CDN.
       const extractor = 'guideSource' in binding && binding.guideSource === 'custom'
         ? { ...item.extractor, allowedUrlHosts: [] } : item.extractor;
       const raw = imageBaseUrl && extractor.kind === 'image' && extractor.encoding === 'url'
         ? resolveImageResultUrl(item.raw, imageBaseUrl) : item.raw;
       media = await mediaBytes(raw, extractor, scope);
     } catch (error) {
-      // 账号切换与下载失败同时发生时，账号边界优先，避免旧账号结果继续落状态。
       assertAuthScope(scope);
       throw error;
     }
@@ -962,8 +963,6 @@ async function materializeResults(
       for (let attempt = 0; ; attempt += 1) {
         assertAuthScope(scope);
         try {
-          // Content-addressed writes and zero-reference ledger updates are
-          // idempotent. Retry these same bytes without downloading or approving again.
           stored = await ingestMedia(
             {
               ...(media.filePath !== undefined ? { filePath: media.filePath } : { buffer: media.buffer }),
@@ -1163,8 +1162,6 @@ async function submitProviderInvocation(
     });
     assertAuthScope(scope, invocation.owner);
     if ('url' in result) {
-      // Persist the successful generation before downloading. A denied/failed
-      // CDN download can resume this result without paying for another image.
       const response = { url: result.url };
       const responseJson = JSON.stringify(response);
       const persisted = await transitionMediaInvocation(
@@ -1264,9 +1261,6 @@ async function materializeSyncInvocation(
     throw new MediaInvocationError('MEDIA_RESULT_INVALID', '同步媒体调用缺少同步响应说明');
   }
   try {
-    // Client channels may return an arbitrary CDN URL. Keep it out of the
-    // persisted server-guide contract, which requires a trusted host list.
-    // With no trusted hosts, the existing download gate requires approval.
     const extractors: readonly MediaResultExtractor[] = isClientProviderInvocation(invocation)
       ? [{ path: ['url'], encoding: 'url', kind: 'image' }, ...responseGuide.media]
       : responseGuide.media;
@@ -1280,8 +1274,6 @@ async function materializeSyncInvocation(
   } catch (error) {
     assertAuthScope(scope, invocation.owner);
     if (error instanceof MediaInvocationError || error instanceof MediaDownloadError) {
-      // Network recovery is owned by the client. Do not ask the agent to start
-      // another operation (and a fresh approval) after denial or exhausted retries.
       return {
         ...failure(error.code, error.message, false),
         invocation_id: invocation.id,
@@ -1390,7 +1382,6 @@ async function prepareInvocation(
         { outcomeKnown: true, allowedActions: ['get_or_complete_media_guide'], target: { providerId: model.providerId, agent, modelId: resolvedModelId } });
       selectedGuide = { modelId: resolvedModelId, guide: resolved.value };
       binding = { providerId: model.providerId, executor: 'provider-http', connectionRevision: connection.revision, sourceAgent: agent, guideSource: resolved.source };
-      // Public adapter Guides keep their existing executor; local Guides describe HTTP directly.
       if (resolved.source === 'official' && resolved.protocol === 'gemini' && connection.imageProtocol === 'gemini') {
         binding = { providerId: model.providerId, executor: 'provider-image', connectionRevision: connection.revision,
           sourceAgent: agent, guideSource: 'official' };
@@ -1488,7 +1479,6 @@ async function prepareInvocation(
   await pruneInvocations(owner, db);
   assertAuthScope(scope);
   const receipt = sourceInvocationId ? await preparePaidReceipt(preparedGuide, sourceInvocationId, scope, db) : undefined;
-  // Copying a saved result consumes storage even though it needs no generation.
   if ((await countMediaInvocations(owner, db, receipt !== undefined)) >= MAX_INVOCATIONS) {
     return failure('TOO_MANY_INVOCATIONS', '媒体任务数量已达上限，请等待现有任务完成后重试');
   }
@@ -1543,8 +1533,6 @@ async function requireInvocation(id: string): Promise<StoredMediaInvocation> {
   return invocation;
 }
 
-/** Bind paid facts during prepare; the new snapshot starts pending so request
- * cannot submit another generation. The original Guide remains immutable. */
 async function preparePaidReceipt(guide: PreparedMediaInvocationGuide, sourceId: string, scope: MediaAuthScope, db: DbClient): Promise<{ taskId?: string; responseJson: string }> {
   if (activeInvocations.has(`${scope.owner}:${sourceId}`)) throw new MediaInvocationError('MEDIA_INVOCATION_BUSY', '原调用仍在进行，请等待后 prepare');
   const source = await getMediaInvocation(sourceId, scope.owner, db);
@@ -1589,6 +1577,7 @@ async function submitInvocation(
   context?: MediaDownloadContext,
   sessionId?: string,
   observeResponse?: (response: unknown) => void,
+  settlementObserver?: VideoSettlementObserver,
 ): Promise<Record<string, unknown>> {
   const scope = currentAuthScope(context);
   assertAuthScope(scope, invocation.owner);
@@ -1606,8 +1595,6 @@ async function submitInvocation(
       return failure('MEDIA_RESULT_INVALID', '第三方媒体调用保存的结果不合法');
     }
     if ('url' in media) {
-      // Older channel receipts saved the path alone. Today's model connection
-      // cannot establish which origin actually handled the paid request.
       if (typeof media.url === 'string' && media.url.startsWith('/') && !media.url.startsWith('//')) {
         return { ...failure('MEDIA_RESULT_INVALID', '这份回执只有相对路径，无法确认原供应商源站。已保留原结果，请勿重复生成', false),
           invocation_id: invocation.id };
@@ -1651,8 +1638,6 @@ async function submitInvocation(
   if (isClientProviderInvocation(invocation)) {
     return submitProviderInvocation(invocation, body, scope, db);
   }
-  // prepare 与实际付费提交之间可能隔着 Agent 组装参数的时间；提交边界重新读取
-  // Gateway 清单和客户端停用状态，避免模型/供应商刚被停用后仍发出新请求。
   const models = await listAvailableMediaModels(invocation.capability, {
     skipGateway: !getAppCapabilities().canUseCindyGateway,
     providerId: invocation.guide.binding.providerId,
@@ -1671,7 +1656,6 @@ async function submitInvocation(
   const requestBody = await prepareRequestBody(validatedBody, invocation.guide);
   assertAuthScope(scope, invocation.owner);
   if (isClientVideoInvocation(invocation)) {
-    // Managed refs have now become data URLs with their actual stored media MIME.
     const { model: _injectedModel, ...videoBody } = requestBody;
     try { validateCustomVideoBody(videoBody, invocation.capability === 'video.image_to_video', videoProtocol, invocation.modelId); }
     catch (error) { throw new MediaInvocationError('REQUEST_INVALID', (error as Error).message); }
@@ -1691,9 +1675,17 @@ async function submitInvocation(
   if (connection.requestModelId && invocation.guide.request.bodyModelPath) {
     setObjectPath(requestBody, invocation.guide.request.bodyModelPath, connection.requestModelId);
   }
+  const trackSettlement = settlementObserver && invocation.guide.binding.providerId === 'xd' &&
+    invocation.capability.startsWith('video.') && invocation.guide.response.mode === 'async';
+  const finalBilling: { projection?: GatewayVideoBillingProjection; target?: GatewayVideoBillingTarget } = {};
   const recordBilling = invocation.guide.binding.providerId === 'xd'
     ? await import('../usage/gatewayMediaBilling.js').then(({ prepareGatewayMediaBilling }) =>
-        prepareGatewayMediaBilling({ model: invocation.modelId, sessionId, db }),
+        prepareGatewayMediaBilling({ model: invocation.modelId, sessionId, db,
+          ...(trackSettlement ? { onVideoFinal: async (projection, target) => {
+            finalBilling.projection = projection;
+            finalBilling.target = target;
+          } } : {}),
+        }),
       )
     : undefined;
   try {
@@ -1715,8 +1707,6 @@ async function submitInvocation(
         `该 invocation 当前状态为 ${current?.state ?? 'unknown'}；付费提交不可重复执行`,
       );
     }
-    // claim 之后再过一次认证代次闸；通过后到 outboundFetch 发起之间没有异步让出点，
-    // 因而不会拿切换后账号的 endpoint / key 提交旧账号的付费请求。
     assertAuthScope(scope, invocation.owner);
     try {
       const response = await dispatchRequest({
@@ -1726,7 +1716,7 @@ async function submitInvocation(
         capability: invocation.capability,
         connection,
         method: invocation.guide.request.method,
-        path: invocation.guide.request.path,
+        path: submitPath(invocation.guide, connection),
         headers: invocation.guide.request.headers,
         body: requestBody,
         bodyEncoding: invocation.guide.request.bodyEncoding,
@@ -1784,7 +1774,7 @@ async function submitInvocation(
           connection,
         );
       }
-      const responseJson = usesProviderReceipt(invocation)
+      const providerReceipt = usesProviderReceipt(invocation)
         ? serializeMediaInvocationReceipt({ submission: response }) : undefined;
       const taskId = valuesAtPath(response, invocation.guide.response.taskIdPath).find(
         (value): value is string => typeof value === 'string' && value.length > 0,
@@ -1796,13 +1786,32 @@ async function submitInvocation(
             owner: invocation.owner,
             from: 'submitting',
             to: 'unknown',
-            responseJson,
+            responseJson: providerReceipt,
           },
           db,
         );
         return submissionOutcomeUnknown(
           '上游响应没有任务 id，无法确认任务状态；不要自动重提',
         );
+      }
+      let responseJson = providerReceipt;
+      const projection = finalBilling.projection;
+      if (settlementObserver && projection?.mode === 'final' && projection.settlement && finalBilling.target) {
+        const guide = invocation.guide.response.poll;
+        const task = videoSettlementTask({ owner: scope.dbOwnerId, baseUrl: connection.baseUrl,
+          path: `${connection.pathPrefix ?? ''}${guide.path}`, method: guide.method, taskId,
+          model: connection.requestModelId ?? invocation.modelId });
+        const binding = task && videoSettlementBinding(task, finalBilling.target);
+        if (binding) {
+          try {
+            assertAuthScope(scope, invocation.owner);
+            if (await settlementObserver.register(binding, projection)) {
+              responseJson = serializeMediaInvocationReceipt({ settlementRef: projection.settlement.ref });
+            }
+          } catch {
+            log.warn('Video settlement registration unsuccessful');
+          }
+        }
       }
       let persisted = false;
       try {
@@ -1850,9 +1859,6 @@ async function submitInvocation(
       };
     } catch (error) {
       const expected = error instanceof MediaInvocationError ? error : null;
-      // 本地组装失败、提交前模型停用或连接变化：请求从未出站、无费用，把 invocation 放回 prepared，
-      // 让同一 invocation_id 可以直接再次 request；其余失败仍进入 failed / unknown。
-      // 已保存结果为 pending 时，submitting 条件更新不匹配，不回退已付费任务。
       const notSubmitted = expected?.code === 'REQUEST_BUILD_FAILED' || expected?.code === 'MODEL_NOT_AVAILABLE' || expected?.code === 'CONNECTION_CHANGED';
       const restored = await transitionMediaInvocation(
         {
@@ -1914,8 +1920,6 @@ async function materializeAsyncInvocation(
   } catch (error) {
     assertAuthScope(scope, invocation.owner);
     if (error instanceof MediaInvocationError || error instanceof MediaDownloadError) {
-      // Network recovery is owned by the client. Do not ask the agent to start
-      // another operation (and a fresh approval) after denial or exhausted retries.
       return {
         ...failure(error.code, error.message, false),
         invocation_id: invocation.id,
@@ -1936,6 +1940,7 @@ async function pollInvocation(
   context?: MediaDownloadContext,
   refreshExpiredUrl = false,
   observeResponse?: (response: unknown) => void,
+  settlementObserver?: VideoSettlementObserver,
 ): Promise<Record<string, unknown>> {
   const scope = currentAuthScope(context);
   assertAuthScope(scope, invocation.owner);
@@ -1950,6 +1955,10 @@ async function pollInvocation(
     return failure('INVOCATION_NOT_PENDING', `该 invocation 当前状态为 ${invocation.state}`);
   }
   const guide = invocation.guide.response.poll;
+  const receipt = readMediaInvocationReceipt(invocation.responseJson);
+  const settlementRef = receipt.settlementRef;
+  const taskSettlementObserver = settlementRef && invocation.guide.binding.providerId === 'xd'
+    && invocation.capability.startsWith('video.') ? settlementObserver : undefined;
   if (invocation.guide.binding.executor === 'provider-video' || invocation.guide.binding.executor === 'provider-http') {
     try {
       const connection = await resolveInvocationConnection(invocation);
@@ -1964,13 +1973,31 @@ async function pollInvocation(
       };
     }
     catch (error) { return failure('CONNECTION_CHANGED', (error as Error).message); }
+  } else if (taskSettlementObserver && guide.contentPath) {
+    const connection = await resolveInvocationConnection(invocation);
+    assertAuthScope(scope, invocation.owner);
+    const task = videoSettlementTask({ owner: scope.dbOwnerId, baseUrl: connection.baseUrl,
+      path: `${connection.pathPrefix ?? ''}${guide.path}`, method: guide.method,
+      taskId: invocation.taskId, model: connection.requestModelId ?? invocation.modelId });
+    const content = videoSettlementTask({ owner: scope.dbOwnerId, baseUrl: connection.baseUrl,
+      path: `${connection.pathPrefix ?? ''}${guide.contentPath}`, method: 'GET',
+      taskId: invocation.taskId, model: connection.requestModelId ?? invocation.modelId });
+    if (task && content) {
+      scope.taskContent = {
+        connection: { baseUrl: task.gatewayOrigin, headers: { Authorization: `Bearer ${connection.apiKey}` },
+          revision: 'gateway', assertCurrent: () => assertAuthScope(scope, invocation.owner) },
+        taskId: invocation.taskId,
+        contentPath: `${connection.pathPrefix ?? ''}${guide.contentPath}`.replaceAll('{model}', encodeURIComponent(connection.requestModelId ?? invocation.modelId)),
+        observeBilling: async projection => {
+          assertAuthScope(scope, invocation.owner);
+          await taskSettlementObserver.observe(task, projection).catch(() => log.warn('Video settlement observation unsuccessful'));
+        },
+      };
+    }
   }
-  const receipt = readMediaInvocationReceipt(invocation.responseJson);
   const hasSavedResult = receipt.result !== undefined;
   if (hasSavedResult && !refreshExpiredUrl) {
     observeResponse?.(persistedResponse(invocation));
-    // 已有成功响应的 poll 是结果恢复重试；刷新活动时间，避免仍在主动恢复的
-    // 已付费结果被常规 TTL 清理。保持 pending，不引入新的本地状态。
     await transitionMediaInvocation(
       {
         id: invocation.id,
@@ -1983,8 +2010,6 @@ async function pollInvocation(
     assertAuthScope(scope, invocation.owner);
     const restored = await materializeAsyncInvocation(invocation, persistedResponse(invocation), scope, db);
     if (restored.errorCode !== 'MEDIA_DOWNLOAD_URL_EXPIRED') return restored;
-    // Refresh an expired signed URL through the existing read-only task poll.
-    // Never submit another paid generation to repair a download.
     refreshExpiredUrl = true;
   }
   try {
@@ -1992,12 +2017,17 @@ async function pollInvocation(
     for (let attempt = 0; ; attempt += 1) {
       assertAuthScope(scope, invocation.owner);
       try {
+        const connection = await resolveInvocationConnection(invocation);
+        const settlementTask = taskSettlementObserver ? videoSettlementTask({
+            owner: scope.dbOwnerId, baseUrl: connection.baseUrl, path: `${connection.pathPrefix ?? ''}${guide.path}`,
+            method: guide.method, taskId: invocation.taskId, model: connection.requestModelId ?? invocation.modelId,
+          }) : null;
         response = await dispatchRequest({
           invocationId: invocation.id,
           providerId: invocation.guide.binding.providerId,
           modelId: invocation.modelId,
           capability: invocation.capability,
-          connection: await resolveInvocationConnection(invocation),
+          connection,
           method: guide.method,
           path: pollPath(guide.path, invocation.taskId),
           headers: guide.headers,
@@ -2005,6 +2035,10 @@ async function pollInvocation(
           timeoutMs: guide.timeoutMs,
           maxResponseBytes: guide.maxResponseBytes,
           operation: 'poll',
+          ...(settlementTask && taskSettlementObserver ? { recordBilling: async (response: Response) => {
+            assertAuthScope(scope, invocation.owner);
+            await taskSettlementObserver.observe(settlementTask, readGatewayVideoBilling(response));
+          } } : {}),
         });
         break;
       } catch (error) {
@@ -2022,12 +2056,10 @@ async function pollInvocation(
     const status = typeof rawStatus === 'string' ? rawStatus : '';
     if (guide.successValues.includes(status)) {
       if (hasSavedResult) {
-        // Keep the original durable response until refreshed media has actually
-        // been ingested. Completion replaces it atomically with managed URLs.
         return materializeAsyncInvocation(invocation, response, scope, db);
       }
-      const responseJson = usesProviderReceipt(invocation)
-        ? serializeMediaInvocationReceipt({ submission: receipt.submission, result: response }) : JSON.stringify(response);
+      const responseJson = settlementRef || usesProviderReceipt(invocation)
+        ? serializeMediaInvocationReceipt({ settlementRef, submission: receipt.submission, result: response }) : JSON.stringify(response);
       const persisted = await transitionMediaInvocation(
         {
           id: invocation.id,
@@ -2062,7 +2094,7 @@ async function pollInvocation(
         db,
       );
       if (downloaded.errorCode === 'MEDIA_DOWNLOAD_URL_EXPIRED' && !refreshExpiredUrl) {
-        return pollInvocation({ ...invocation, responseJson }, context, true, observeResponse);
+        return pollInvocation({ ...invocation, responseJson }, context, true, observeResponse, settlementObserver);
       }
       return downloaded;
     }
@@ -2104,22 +2136,18 @@ async function pollInvocation(
     assertAuthScope(scope, invocation.owner);
     if (error instanceof MediaDownloadError) return failure(error.code, error.message, false);
     if (error instanceof MediaInvocationError) {
-      // Polling an unfinished generation is safe to retry; completed-result
-      // recovery must not start a new operation after its client retries finish.
       return failure(error.code, error.message, error.code !== 'CONNECTION_CHANGED' && !hasSavedResult);
     }
     return failure('POLL_UNAVAILABLE', '媒体任务状态查询失败', !hasSavedResult);
   }
 }
 
-/** 当前 Agent 永久注册的 `mcp__cindy__media` 工具实现；不暴露给插件运行时。 */
 export async function callCindyMedia(
   request: CindyMediaToolRequest,
   context?: MediaDownloadContext,
-  /** Trusted Host context; never supplied through the model's tool arguments. */
   sessionId?: string,
-  /** Trusted compatibility receipt observer; never part of the tool's request schema. */
   observeResponse?: (response: unknown) => void,
+  settlementObserver?: VideoSettlementObserver,
 ): Promise<Record<string, unknown>> {
   try {
     if (request.action === 'resolve_local_path') {
@@ -2232,8 +2260,8 @@ export async function callCindyMedia(
     activeInvocations.add(operationKey);
     try {
       return await (request.action === 'request'
-        ? submitInvocation(invocation, request.body, context, sessionId, observeResponse)
-        : pollInvocation(invocation, context, false, observeResponse));
+        ? submitInvocation(invocation, request.body, context, sessionId, observeResponse, settlementObserver)
+        : pollInvocation(invocation, context, false, observeResponse, settlementObserver));
     } finally {
       activeInvocations.delete(operationKey);
     }
