@@ -129,7 +129,12 @@ async function supervise() {
       if (process.platform === 'linux') {
         const status = await readFile('/proc/' + pid + '/status', 'utf8');
         if (/^State:\s+Z(?:\s|$)/m.test(status)) return;
-        bytes = Number(/^VmRSS:\s+(\d+)\s+kB$/m.exec(status)?.[1]) * 1024;
+        const rss = /^VmRSS:\s+(\d+)\s+kB$/m.exec(status);
+        if (!rss) {
+          const state = await readPdfParserState(pid);
+          if (state === 'gone' || state?.stopped || state?.exiting) return;
+        }
+        bytes = Number(rss?.[1]) * 1024;
       } else if (process.platform === 'win32') {
         const sampled = sampleWindowsPdfParser(pid);
         if (sampled === 'unavailable') {
