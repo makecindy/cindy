@@ -126,6 +126,7 @@ export class RemoteDaemonBridgeClient {
   private ws: WebSocket | null = null;
   private connected = false;
   private revokeScope?: string;
+  private legacyRevoke = false;
   private revision = 0;
   private daemonVersion: string | null = null;
   private activeRemoteDesktop: ActiveRemoteDesktopSummary | null = null;
@@ -217,6 +218,7 @@ export class RemoteDaemonBridgeClient {
       this.ws = ws;
       this.connected = false;
       this.revokeScope = undefined;
+      this.legacyRevoke = false;
       let settled = false;
 
       const timer = setTimeout(() => {
@@ -257,6 +259,7 @@ export class RemoteDaemonBridgeClient {
             return reject(new Error('REMOTE_DAEMON_CONNECTION_REPLACED'));
           }
           this.revokeScope = 'revokeScope' in msg && typeof msg.revokeScope === 'string' ? msg.revokeScope : undefined;
+          this.legacyRevoke = !('revokeScope' in msg);
           this.revision = 0;
           this.connected = true;
           this.daemonVersion = msg.daemonVersion;
@@ -630,15 +633,16 @@ export class RemoteDaemonBridgeClient {
     this.send({ type: 'edge-revoke', reason });
   }
 
-  revokeEdgeAndWait(reason: RemoteDaemonEdgeRevokeReason, options: { receipt: true }): Promise<RevokeReceipt>;
-  revokeEdgeAndWait(reason: RemoteDaemonEdgeRevokeReason): Promise<void>;
-  async revokeEdgeAndWait(reason: RemoteDaemonEdgeRevokeReason, _options?: { receipt: true }): Promise<void | RevokeReceipt> {
+  async revokeEdgeAndWait(reason: RemoteDaemonEdgeRevokeReason, _options?: { receipt: true }): Promise<RevokeReceipt> {
     const scope = this.revokeScope;
     const revision = this.revision;
     const socket = this.ws;
     if (!this.endpoint || !this.isConnected) return { status: 'failed', reason: 'disconnected' };
-    if (!scope) return { status: 'failed', reason: 'unconfirmed' };
     try {
+      if (!scope) {
+        if (this.legacyRevoke) this.revokeEdge(reason);
+        return { status: 'failed', reason: 'unconfirmed' };
+      }
       const res = await fetch(`${this.endpoint.url}/api/edge/revoke`, {
         method: 'POST', signal: AbortSignal.timeout(2000), redirect: 'error',
         headers: { ...this.authHeaders(), 'content-type': 'application/json' },

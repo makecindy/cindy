@@ -164,6 +164,68 @@ test('attachHostToRemoteDaemon returns null cleanly when no remote daemon is run
   }
 });
 
+test('legacy welcome revokes the delegated relay before the next owner and on immediate logout disposal without claiming confirmation', async () => {
+  const rootDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-legacy-'));
+  const relay = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  const daemon = new RemoteDaemonServer({
+    rootDir, version: '0.1.0',
+    adapter: { platform: 'linux', listDisplays: async () => [], canControl: async () => false },
+  });
+  daemon.attachEdgeManager(new RemoteDaemonEdgeManager({ daemon }));
+  const send = daemon.sendToUpstream.bind(daemon);
+  daemon.sendToUpstream = (message) => {
+    if (message.type === 'welcome') delete message.revokeScope;
+    send(message);
+  };
+  const events = new EventEmitter();
+  let host;
+  try {
+    await once(relay, 'listening');
+    await daemon.start();
+    host = await attachHostToRemoteDaemon({
+      rootDir, hostVersion: '2.0.0', onInvoke: async () => null,
+      onEdgeStateChanged: state => { if (state.connected) events.emit('online'); },
+    });
+    assert.ok(host);
+    host.syncSettings({ remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] });
+    const connect = async owner => {
+      const connection = once(relay, 'connection', { signal: AbortSignal.timeout(4000) });
+      host.syncEdgeConfig({
+        mode: 'delegated-relay', deviceName: 'same-device',
+        wsUrl: `ws://127.0.0.1:${relay.address().port}`, accessToken: owner,
+      });
+      const [socket] = await connection;
+      const [raw] = await once(socket, 'message', { signal: AbortSignal.timeout(4000) });
+      assert.equal(JSON.parse(raw).kind, 'hello');
+      const online = once(events, 'online', { signal: AbortSignal.timeout(4000) });
+      socket.send(JSON.stringify({
+        v: PROTOCOL_VERSION, kind: 'hello-ack',
+        payload: { serverProtocolVersion: PROTOCOL_VERSION, deviceId: 'device', userId: owner, serverTime: Date.now() },
+      }));
+      await online;
+      assert.equal(daemon.getStatus().deviceLinkConnected, true);
+      return socket;
+    };
+    const a = await connect('owner-a');
+    const closedA = once(a, 'close', { signal: AbortSignal.timeout(4000) });
+    const unconfirmed = { status: 'failed', reason: 'unconfirmed' };
+    assert.deepEqual(await host.revokeEdgeAndWait('account-switch'), unconfirmed);
+    const [b] = await Promise.all([connect('owner-b'), closedA]);
+    const closedB = once(b, 'close', { signal: AbortSignal.timeout(4000) });
+    assert.deepEqual(await host.revokeEdgeAndWait('logout'), unconfirmed);
+    host.dispose();
+    await closedB;
+    assert.equal(daemon.getStatus().deviceLinkConnected, false);
+    assert.equal(daemon.getStatus().edgeAuthMode, null);
+  } finally {
+    host?.dispose();
+    await daemon.close();
+    for (const socket of relay.clients) socket.terminate();
+    await new Promise(resolve => relay.close(resolve));
+    await fs.rm(rootDir, { recursive: true, force: true });
+  }
+});
+
 test('attachHostToRemoteDaemon attaches as host upstream, syncs/revokes edge config, and keeps remote desktop live across host upgrade', async () => {
   const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-rd-live-'));
   const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 });
@@ -267,7 +329,7 @@ test('attachHostToRemoteDaemon attaches as host upstream, syncs/revokes edge con
     const biz2 = await daemon.routeInboundInvoke('viewer-1', 'maker:list-active', []);
     assert.deepEqual(biz2, { host: '2.1.0', channel: 'maker:list-active' });
 
-    await hostV2.revokeEdgeAndWait('logout');
+    assert.deepEqual(await hostV2.revokeEdgeAndWait('logout'), { status: 'confirmed' });
     assert.equal(daemon.getStatus().deviceLinkConnected, false);
     assert.equal(daemon.remoteDesktop.hasActiveSession(), false);
     assert.equal(disconnectCount, 0);

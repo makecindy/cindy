@@ -881,6 +881,22 @@ let currentDeviceId: string | null = null;
 let deviceLink: ReturnType<typeof createHostDeviceLink> | null = null;
 let remoteDaemonBridge: AttachedHostRemoteDaemonBridge | null = null;
 
+async function revokeAndDisposeHostRemoteDaemonBridge(): Promise<void> {
+  const bridge = remoteDaemonBridge;
+  if (!bridge) return;
+  try {
+    const receipt = await bridge.revokeEdgeAndWait('logout');
+    if (receipt.status !== 'confirmed') {
+      console.warn('[host] remote daemon edge revocation not confirmed', receipt.status, receipt.reason);
+    }
+  } catch {
+    console.warn('[host] remote daemon edge revocation failed');
+  } finally {
+    bridge.dispose();
+    if (remoteDaemonBridge === bridge) remoteDaemonBridge = null;
+  }
+}
+
 async function syncHostRemoteDaemonEdgeConfig(): Promise<void> {
   const bridge = remoteDaemonBridge;
   const link = deviceLink;
@@ -4112,9 +4128,7 @@ const serverDeps = {
     try {
       const { result, errors } = await runOwnerBoundary(ownerBoundary, {
         beforeDispose: async () => {
-          await remoteDaemonBridge?.revokeEdgeAndWait('logout').catch(() => undefined);
-          remoteDaemonBridge?.dispose();
-          remoteDaemonBridge = null;
+          await revokeAndDisposeHostRemoteDaemonBridge();
           await deviceLink?.sshAccessSignedOut().catch(() => undefined);
           return authRefreshFlight;
         },
@@ -4765,9 +4779,7 @@ const accountSwitcher = createHostAccountSwitcher({
   },
   resumeOwnerRequests: () => server.resumeOwnerRequests(),
   beforeDispose: async () => {
-    await remoteDaemonBridge?.revokeEdgeAndWait('logout').catch(() => undefined);
-    remoteDaemonBridge?.dispose();
-    remoteDaemonBridge = null;
+    await revokeAndDisposeHostRemoteDaemonBridge();
     await deviceLink?.sshAccessSignedOut().catch(() => undefined);
     const requestsDrained = server.pauseOwnerRequests();
     fileConfirmation.cleanupAll('session_closed');

@@ -40,7 +40,7 @@ export interface AttachedHostRemoteDaemonBridge {
   syncEdgeConfig(config: RemoteDaemonEdgeConfig): void;
   configureEdge(config: RemoteDaemonEdgeConfig): Promise<RemoteDaemonEdgeState>;
   revokeEdge(reason: RemoteDaemonEdgeRevokeReason): void;
-  revokeEdgeAndWait(reason: RemoteDaemonEdgeRevokeReason): Promise<void>;
+  revokeEdgeAndWait: RemoteDaemonBridgeClient['revokeEdgeAndWait'];
   sendPush(
     targetDeviceId: string,
     channel: string,
@@ -92,7 +92,7 @@ async function connectHostBridge(options: HostRemoteDaemonBridgeOptions): Promis
     syncEdgeConfig: (config) => client.syncEdgeConfig(config),
     configureEdge: (config) => client.configureEdge(config),
     revokeEdge: (reason) => client.revokeEdge(reason),
-    revokeEdgeAndWait: (reason) => client.revokeEdgeAndWait(reason),
+    revokeEdgeAndWait: (reason, options) => client.revokeEdgeAndWait(reason, options),
     sendPush: (targetDeviceId, channel, payload, guard, ownerStamp) =>
       client.sendPush(targetDeviceId, channel, payload, guard, ownerStamp),
     notifyNetworkChanged: () => client.notifyNetworkChanged(),
