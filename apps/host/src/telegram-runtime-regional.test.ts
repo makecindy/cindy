@@ -71,8 +71,17 @@ test('regional attachment revocation before creation or the first write leaves n
 
 test('a revoked sweep preserves an expired file while an authorized sweep removes it', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'regional-sweep-'));
-  t.after(() => fs.rm(root, { recursive: true, force: true }));
   configureOwnerContext({ read: () => ({ dataOwnerId: null, generation: 1, boundaryPending: false }), fallbackBaseDir: () => root });
+  const layout = hostRuntimeLayout();
+  const opened = await openOwnerDatabase({ userDataDir: root, ownerId: 'regional-sweep-fixture', isPackaged: false,
+    drizzleDir: layout.drizzleDir, sqliteVecExtPath: layout.sqliteVecPath });
+  const client = createDbClientForHandle({ db: opened.db, drizzle: opened.drizzle, dispose: async () => { opened.db.close(); } });
+  setCurrentDbClient(client, 'regional-sweep-fixture');
+  t.after(async () => {
+    clearCurrentDbClient(client);
+    await client.dispose();
+    await fs.rm(root, { recursive: true, force: true });
+  });
   for (const integration of ['discord', 'telegram'] as const) {
     const dir = path.join(root, 'im-attachments', integration, 'staging');
     const expired = path.join(dir, 'previous.bin');
