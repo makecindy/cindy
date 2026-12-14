@@ -27,6 +27,11 @@ type Listener = {
 };
 
 const listeners = new Set<Listener>();
+let currentSelectedDraftProjectKey: string | null = null;
+
+export function getSelectedDraftProjectKey() {
+  return currentSelectedDraftProjectKey;
+}
 
 export function subscribeProjectOrderHold(listener: Listener) {
   listeners.add(listener);
@@ -39,5 +44,6 @@ export function holdProjectOrderForArchive(rowKey: string) {
 }
 
 export function selectDraftProject(projectKey: string | null) {
+  currentSelectedDraftProjectKey = projectKey;
   for (const listener of listeners) listener.select(projectKey);
 }

@@ -1,10 +1,12 @@
 import { useLayoutEffect, useMemo, useState } from 'react';
+import { sessionCreatedMs } from '../lib/dateSessionGrouping';
 import { getMainListEntrySessions, type MainListEntry } from '../lib/mainListModel';
-import { applyProjectOrderHold, subscribeProjectOrderHold } from '../lib/projectOrderHold';
+import { applyProjectOrderHold, getSelectedDraftProjectKey, subscribeProjectOrderHold } from '../lib/projectOrderHold';
 import { sessionRowKey } from '../sidebar/sessionRowKey';
 
 interface ProjectOrderHold {
   scope: string;
+  heldAt: number;
   heldKeys: string[];
   projectKey: string;
   viewedRowKey: string | undefined;
@@ -38,7 +40,9 @@ export function useProjectOrderHold(
       const viewedKey = viewedProjectKey(entries, viewedRowKey);
       if (!viewedKey || comparisonKey(viewedKey) !== comparisonKey(hold.projectKey)) return true;
     }
-    return entries.some(entry => getMainListEntrySessions(entry).some(row => !hold.rows.has(sessionRowKey(row))));
+    return entries.some(entry => getMainListEntrySessions(entry).some(row =>
+      !hold.rows.has(sessionRowKey(row)) && sessionCreatedMs(row) > hold.heldAt,
+    ));
   }, [entries, hold, scope, viewedRowKey, comparisonKey]);
   if (released) setHold(null);
 
@@ -47,10 +51,12 @@ export function useProjectOrderHold(
       const projects = applyProjectOrderHold(entries, hold?.heldKeys, comparisonKey).filter(entry => entry.kind === 'project');
       const target = projects.find(entry => entry.project.sessions.some(row => sessionRowKey(row) === rowKey));
       if (!target || projects.length < 2) return;
+      const activeProjectKey = viewedRowKey ? viewedProjectKey(entries, viewedRowKey) : getSelectedDraftProjectKey();
       const next = {
         scope,
+        heldAt: Date.now(),
         heldKeys: projects.map(entry => entry.project.projectKey),
-        projectKey: viewedProjectKey(entries, viewedRowKey) ?? hold?.projectKey ?? target.project.projectKey,
+        projectKey: activeProjectKey ?? hold?.projectKey ?? target.project.projectKey,
         viewedRowKey,
         rows: new Set(entries.flatMap(entry => getMainListEntrySessions(entry).map(sessionRowKey))),
       };

@@ -1,14 +1,14 @@
 // @vitest-environment jsdom
 import { act, renderHook } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { projectKeyComparisonKey } from '../../../../../shared/projectKeys';
 import type { MainListEntry } from '../../lib/mainListModel';
 import { applyProjectOrderHold, holdProjectOrderForArchive, selectDraftProject } from '../../lib/projectOrderHold';
 import { useProjectOrderHold } from '../useProjectOrderHold';
 
-function project(projectKey: string, ...ids: string[]): MainListEntry {
+function project(projectKey: string, ...ids: (string | { id: string; createdAt?: string })[]): MainListEntry {
   const deviceLinkDeviceId = projectKey.startsWith('device:') ? projectKey.split(':')[1] : undefined;
-  const sessions = ids.map(id => ({ id, deviceLinkDeviceId }));
+  const sessions = ids.map(row => ({ ...(typeof row === 'string' ? { id: row } : row), deviceLinkDeviceId }));
   return { kind: 'project', project: { projectKey, sessions } } as MainListEntry;
 }
 
@@ -39,6 +39,21 @@ function mount(props: typeof initialProps & { deviceId?: string } = initialProps
 }
 
 describe('useProjectOrderHold', () => {
+  afterEach(() => {
+    act(() => selectDraftProject(null));
+    vi.restoreAllMocks();
+  });
+
+  it('uses the already selected draft project when archiving another project from new', () => {
+    const { result, rerender } = mount({ ...initialProps, viewed: 'new' });
+    act(() => selectDraftProject('b'));
+    act(() => { holdProjectOrderForArchive(':latest'); });
+    rerender(archived);
+    act(() => selectDraftProject('b'));
+    expect(result.current).toEqual([older, dialogue, b]);
+    act(() => selectDraftProject('a'));
+    expect(result.current).toBe(archived.entries);
+  });
   it('keeps the visual order across the archive redirect and same-project navigation only', () => {
     const { result, rerender } = mount();
     act(() => { holdProjectOrderForArchive(':latest'); });
@@ -81,15 +96,31 @@ describe('useProjectOrderHold', () => {
     expect(result.current).toBe(entries);
   });
 
-  it.each<[string, typeof initialProps]>([
-    ['filter or sort', { ...archived, scope: 'priority' }],
-    ['new session', { ...archived, entries: [b, project('a', 'older', 'created')] }],
-  ])('releases permanently on %s', (_, next) => {
+  it('keeps vacancy backfills held until a session created after the archive appears', () => {
+    const heldAt = Date.UTC(2026, 0, 1);
+    vi.spyOn(Date, 'now').mockReturnValue(heldAt);
+    const { result, rerender } = mount();
+    act(() => { holdProjectOrderForArchive(':latest'); });
+    const filled = project('a', 'older', 'missing',
+      { id: 'backfill', createdAt: new Date(heldAt - 1).toISOString() },
+      { id: 'same-time', createdAt: new Date(heldAt).toISOString() },
+      { id: 'invalid', createdAt: 'invalid' },
+    );
+    rerender({ ...archived, entries: [b, filled] });
+    expect(result.current).toEqual([filled, b]);
+    const created = project('b', 'other', { id: 'created', createdAt: new Date(heldAt + 1).toISOString() });
+    rerender({ ...archived, entries: [created, filled] });
+    expect(result.current[0]).toBe(created);
+    rerender(archived);
+    expect(result.current).toBe(archived.entries);
+  });
+
+  it('releases permanently on filter or sort', () => {
     const { result, rerender } = mount();
     act(() => { holdProjectOrderForArchive(':latest'); });
     rerender(archived);
     expect(result.current[0]).toBe(older);
-    rerender(next);
+    rerender({ ...archived, scope: 'priority' });
     rerender(archived);
     expect(result.current).toBe(archived.entries);
   });
