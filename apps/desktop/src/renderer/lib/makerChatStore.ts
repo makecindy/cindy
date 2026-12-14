@@ -886,6 +886,7 @@ interface RemoteOptimisticSendRecord {
   beforeEnqueue?: () => Promise<boolean>;
   preflightCompleted: boolean;
   materializationPending: boolean;
+  outboxPersistence?: Promise<boolean>;
   steerDispatchUncertain: boolean;
   authRetryPersistOnProjectionError?: SendMessageOpts['authRetryPersistOnProjectionError'];
   onRemoteAccepted?: SendMessageOpts['onRemoteAccepted'];
@@ -1434,7 +1435,7 @@ function registerRemoteOptimisticSend(
   };
   existingMap.set(queued.clientId, record);
   if (!skipOutboxPersist) {
-    persistRemoteOutboxMessage({
+    record.outboxPersistence = persistRemoteOutboxMessage({
       deviceId,
       sessionId,
       clientId: queued.clientId,
@@ -4949,7 +4950,7 @@ function applyInputProjection(
       const head = firstUnacceptedRemoteOptimisticSend(projection.sessionId);
       for (const record of optimisticRecords.values()) {
         const clientId = record.queued.clientId;
-        if (record.accepted || authoritativeIds.has(clientId) || persistedMessageIds.has(clientId)) continue;
+        if (record.outboxPersistence || record.accepted || authoritativeIds.has(clientId) || persistedMessageIds.has(clientId)) continue;
         const waiting = record.deliveryMode === 'queue' && head !== record;
         if (!waiting && !record.localDelivery && s.messages.some((message) => message.clientId === clientId)) continue;
         pendingQueue.push(remoteQueueEntry(record, waiting));
@@ -11332,7 +11333,7 @@ async function prepareRemoteOptimisticSend(
     scheduleRemoteClearRetry(sessionId);
     return { kind: 'deferred' };
   }
-  if (record.materializationPending) {
+  if (record.outboxPersistence || record.materializationPending) {
     record.phase = 'preflight';
     return { kind: 'deferred' };
   }
@@ -14955,6 +14956,7 @@ type SendMessageOpts = {
   beforeEnqueue?: () => Promise<boolean>;
   onInputCreated?: (clientId: string) => void;
   onLocalInputRejected?: () => void;
+  onRemoteOutboxPersistenceFailed?: () => void;
   onRemoteAccepted?: () => void;
   onRemoteInputRejected?: () => void;
   onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
@@ -15194,8 +15196,6 @@ async function sendMessageCore(
     return false;
   }
   const starPromptOwner = getDataOwnerGeneration();
-  const current = getOrCreateState(sessionId);
-  const wasFirst = current.isFirstMessage;
 
   const queued = buildQueuedMessage(
     sessionId,
@@ -15228,7 +15228,22 @@ async function sendMessageCore(
       )
     : undefined;
   if (deviceLinkRemote && !remoteRecord) return false;
+  if (remoteRecord?.outboxPersistence) {
+    const persisted = await remoteRecord.outboxPersistence;
+    if (!persisted || !isRemoteOptimisticSendRegistered(sessionId, remoteRecord) ||
+        !isRemoteOptimisticSendScopeActive(sessionId, remoteScopeAtStart!)) {
+      if (!persisted) opts?.onRemoteOutboxPersistenceFailed?.();
+      if (isRemoteOptimisticSendRegistered(sessionId, remoteRecord)) {
+        clearRemoteOptimisticSend(sessionId, queued.clientId);
+        toast.error(i18n.t('richAnswer.sendFailed'));
+      }
+      return false;
+    }
+    remoteRecord.outboxPersistence = undefined;
+  }
 
+  const current = getOrCreateState(sessionId);
+  const wasFirst = current.isFirstMessage;
   const waitingForPrevious = remoteRecord && firstUnacceptedRemoteOptimisticSend(sessionId) !== remoteRecord;
   if (isSendBusyForQueue(current) || waitingForPrevious) {
     const entry = remoteRecord ? remoteQueueEntry(remoteRecord, waitingForPrevious) : { ...queued, isPendingEnqueue: true };
@@ -15633,6 +15648,18 @@ async function steerMessageCore(
       )
     : undefined;
   if (deviceLinkRemote && !remoteRecord) return false;
+  if (remoteRecord?.outboxPersistence) {
+    const persisted = await remoteRecord.outboxPersistence;
+    if (!persisted || !isRemoteOptimisticSendRegistered(sessionId, remoteRecord) ||
+        !isRemoteOptimisticSendScopeActive(sessionId, remoteScopeAtStart!)) {
+      if (isRemoteOptimisticSendRegistered(sessionId, remoteRecord)) {
+        clearRemoteOptimisticSend(sessionId, queued.clientId);
+        toast.error(i18n.t('richAnswer.sendFailed'));
+      }
+      return false;
+    }
+    remoteRecord.outboxPersistence = undefined;
+  }
   if (deviceLinkRemote) {
     setState(sessionId, (s) =>
       s.messages.some((message) => message.clientId === queued.clientId)

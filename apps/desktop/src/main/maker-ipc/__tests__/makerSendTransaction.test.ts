@@ -2247,6 +2247,7 @@ describe('maker SEND transaction', () => {
   it('links both attachment and text inputs to accepted Pi entries for exact retries', async () => {
     const { deps, session } = createDeps();
     session.agentKind = 'pi';
+    deps.prepareUnhealthySession = vi.fn(async () => false);
     const transaction = createMakerSendTransaction(deps);
 
     await transaction.sendToAgentAccepted(
@@ -2285,12 +2286,14 @@ describe('maker SEND transaction', () => {
     );
     expect(deps.linkPiUserEntry).toHaveBeenCalledTimes(2);
     expect(deps.linkPiUserEntry).toHaveBeenLastCalledWith('session-1', 'plain-client', 'pi-user-entry');
+    expect(deps.prepareUnhealthySession).toHaveBeenLastCalledWith('session-1', undefined, 'plain-client');
     deps.readPiUserEntry = vi.fn(async () => 'pi-user-entry');
     await transaction.sendToAgentAccepted('session-1', { type: 'user', content: 'Plain text' }, undefined, {
       retryUserClientId: 'plain-client',
       persistUserMessage: { clientId: 'retry-client', content: 'Plain text' },
     });
     expect(deps.readPiUserEntry).toHaveBeenCalledWith('session-1', 'plain-client');
+    expect(deps.prepareUnhealthySession).toHaveBeenLastCalledWith('session-1', undefined, undefined);
     expect(vi.mocked(session.send).mock.lastCall?.[1]?.retryTranscriptUserEntryId).toBe('pi-user-entry');
   });
 

@@ -35,6 +35,8 @@ import { useHostTeammates } from './useHostTeammates';
 import { useCloudGroupCandidates, type GroupSettingsActionId, type useBotGroupSettingsManagement } from './useBotGroupSettingsManagement';
 import type { GroupPersonalMask } from './useGroupPersonalMask';
 import { useTeammateNavigation } from './useTeammateNavigation';
+import { homeNavigationOwner } from './useHomeMode';
+import { unpinMobileBotGroup } from './teammatePinStore';
 
 type Access = 'none' | 'chat' | 'tools';
 const ACCESS: readonly Access[] = ['none', 'chat', 'tools'];
@@ -139,7 +141,10 @@ export function ChatGroupSettingsSheet({ visible, group, host, identityFor, onli
       t(`groupChat.lifecycle.${action}`),
       t(`groupChat.lifecycle.${action}Note`),
       t(`groupChat.lifecycle.${action}`),
-      () => act(serverAction, serverAction === 'dissolve' ? { expectedRevision: group.revision } : undefined),
+      async () => {
+        await act(serverAction, serverAction === 'dissolve' ? { expectedRevision: group.revision } : undefined);
+        void unpinMobileBotGroup(homeNavigationOwner(user), group.id);
+      },
     );
   };
   const openTransferLeave = () => {
@@ -210,7 +215,10 @@ export function ChatGroupSettingsSheet({ visible, group, host, identityFor, onli
     content = <ManagePage k={k} group={group} owner={owner} writable={writable} online={online} busy={busy} direct={direct}
       settings={settings} rename={direct ? undefined : openEdit}
       archive={archive => void confirmed(k(archive ? 'archive' : 'unarchive'), k(archive ? 'archiveHint' : 'unarchiveHint'), k(archive ? 'archive' : 'unarchive'),
-        () => management ? management.act('archive', { archived: archive }) : act('delete', throughComputer({})))} />;
+        async () => {
+          await (management ? management.act('archive', { archived: archive }) : act('delete', throughComputer({})));
+          if (archive) void unpinMobileBotGroup(homeNavigationOwner(user), group.id);
+        })} />;
   } else if (page.kind === 'transferLeave') {
     title = k('transferLeaveTitle');
     const selectedTarget = transferCandidates.find(candidate => candidate.actorId === transferTargetId)?.actorId ?? transferCandidates[0]?.actorId ?? '';
@@ -224,7 +232,10 @@ export function ChatGroupSettingsSheet({ visible, group, host, identityFor, onli
       testID: 'botGroup.settings.transferLeaveConfirm',
       onPress: () => {
         if (!selectedTarget) return;
-        void run(() => act('leave', { transferToActorId: selectedTarget }), 'groupChat.lifecycle.failed');
+        void run(async () => {
+          await act('leave', { transferToActorId: selectedTarget });
+          void unpinMobileBotGroup(homeNavigationOwner(user), group.id);
+        }, 'groupChat.lifecycle.failed');
       },
     };
   } else if (page.kind === 'edit') {

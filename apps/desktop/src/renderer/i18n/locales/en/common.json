@@ -24719,7 +24719,6 @@
       "set": "Goal set — working toward it",
       "cleared": "Goal cleared"
     },
-    "wakeByMessage": "This client can’t wake the goal directly. Send a message to continue.",
     "wake": "Wake goal",
     "networkResumeNotice": "Network restored — resuming the goal"
   },
