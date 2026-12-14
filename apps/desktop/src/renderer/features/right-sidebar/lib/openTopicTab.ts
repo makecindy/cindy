@@ -293,11 +293,17 @@ export async function openDmThreadTab(opts: {
   sidebarSessionId?: string;
   rootSessionId: string;
   rootClientId: string;
+  deviceId?: string | null;
+  deviceName?: string;
+  botName?: string;
+  botAvatar?: string | null;
+  botAvatarColor?: string | null;
   threadSessionId?: string | null;
   title?: string;
 }): Promise<string> {
   const sessionId = opts.sidebarSessionId ?? opts.rootSessionId;
-  const topicKey = dmThreadTopicKey(opts.rootSessionId, opts.rootClientId);
+  const deviceId = opts.deviceId || null;
+  const topicKey = dmThreadTopicKey(opts.rootSessionId, opts.rootClientId, deviceId);
 
   await ensureSidebarTabWindowsStateReady();
   const poppedTabId = findPoppedOutTabIdByTopicKey(topicKey);
@@ -315,15 +321,22 @@ export async function openDmThreadTab(opts: {
   const existing = bucket.tabs.find((tab) => {
     if (tab.kind !== 'dm-thread') return false;
     const state = hydrateDmThreadTabState(tab.state);
-    return (state.rootSessionId || sessionId) === opts.rootSessionId && state.rootClientId === opts.rootClientId;
+    return (state.rootSessionId || sessionId) === opts.rootSessionId
+      && state.rootClientId === opts.rootClientId
+      && (state.deviceId ?? null) === deviceId;
   });
 
   if (existing) {
-    if (opts.threadSessionId || opts.title) {
+    if (opts.threadSessionId || opts.title || deviceId || opts.deviceName || opts.botName || opts.botAvatar || opts.botAvatarColor) {
       await patchTabState(sessionId, existing.id, (current) => {
         const prev = hydrateDmThreadTabState(current);
         return {
           ...prev,
+          ...(deviceId && !prev.deviceId ? { deviceId } : {}),
+          ...(opts.deviceName && !prev.deviceName ? { deviceName: opts.deviceName } : {}),
+          ...(opts.botName && !prev.botName ? { botName: opts.botName } : {}),
+          ...(opts.botAvatar && !prev.botAvatar ? { botAvatar: opts.botAvatar } : {}),
+          ...(opts.botAvatarColor && !prev.botAvatarColor ? { botAvatarColor: opts.botAvatarColor } : {}),
           ...(opts.threadSessionId && !prev.threadSessionId
             ? { threadSessionId: opts.threadSessionId }
             : {}),
@@ -357,6 +370,11 @@ export async function openDmThreadTab(opts: {
     botId: opts.botId,
     rootSessionId: opts.rootSessionId,
     rootClientId: opts.rootClientId,
+    ...(deviceId ? { deviceId } : {}),
+    ...(opts.deviceName ? { deviceName: opts.deviceName } : {}),
+    ...(opts.botName ? { botName: opts.botName } : {}),
+    ...(opts.botAvatar ? { botAvatar: opts.botAvatar } : {}),
+    ...(opts.botAvatarColor ? { botAvatarColor: opts.botAvatarColor } : {}),
     ...(opts.threadSessionId ? { threadSessionId: opts.threadSessionId } : {}),
     ...(opts.title ? { title: opts.title } : {}),
   };

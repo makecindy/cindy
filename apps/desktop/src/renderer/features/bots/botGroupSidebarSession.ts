@@ -55,6 +55,11 @@ export interface DmThreadTabState {
   botId: string;
   rootSessionId: string;
   rootClientId: string;
+  deviceId?: string | null;
+  deviceName?: string;
+  botName?: string;
+  botAvatar?: string | null;
+  botAvatarColor?: string | null;
   threadSessionId?: string | null;
   title?: string;
 }
@@ -96,6 +101,13 @@ export function hydrateDmThreadTabState(raw: unknown): DmThreadTabState {
     botId: typeof obj.botId === 'string' ? obj.botId : '',
     rootSessionId: typeof obj.rootSessionId === 'string' ? obj.rootSessionId : '',
     rootClientId: typeof obj.rootClientId === 'string' ? obj.rootClientId : '',
+    ...(typeof obj.deviceId === 'string' && obj.deviceId ? { deviceId: obj.deviceId } : {}),
+    ...(typeof obj.deviceName === 'string' && obj.deviceName ? { deviceName: obj.deviceName } : {}),
+    ...(typeof obj.botName === 'string' && obj.botName ? { botName: obj.botName } : {}),
+    ...(typeof obj.botAvatar === 'string' && obj.botAvatar ? { botAvatar: obj.botAvatar } : {}),
+    ...(typeof obj.botAvatarColor === 'string' && obj.botAvatarColor
+      ? { botAvatarColor: obj.botAvatarColor }
+      : {}),
     ...(typeof obj.threadSessionId === 'string' && obj.threadSessionId
       ? { threadSessionId: obj.threadSessionId }
       : {}),
@@ -111,8 +123,14 @@ export function groupThreadListTopicKey(groupId: string): string {
   return `group-thread-list:${groupId}`;
 }
 
-export function dmThreadTopicKey(rootSessionId: string, rootClientId: string): string {
-  return `dm-thread:${rootSessionId}:${rootClientId}`;
+export function dmThreadTopicKey(
+  rootSessionId: string,
+  rootClientId: string,
+  deviceId?: string | null,
+): string {
+  return deviceId
+    ? `dm-thread:${deviceId}:${rootSessionId}:${rootClientId}`
+    : `dm-thread:${rootSessionId}:${rootClientId}`;
 }
 
 export function topicKeyForTab(
@@ -133,7 +151,7 @@ export function topicKeyForTab(
     const state = hydrateDmThreadTabState(tab.state);
     const rootSessionId = state.rootSessionId || (typeof sessionId === 'string' ? sessionId : '');
     return rootSessionId && state.rootClientId
-      ? dmThreadTopicKey(rootSessionId, state.rootClientId)
+      ? dmThreadTopicKey(rootSessionId, state.rootClientId, state.deviceId)
       : undefined;
   }
   return undefined;

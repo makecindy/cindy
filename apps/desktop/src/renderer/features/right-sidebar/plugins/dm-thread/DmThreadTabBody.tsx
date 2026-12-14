@@ -19,7 +19,7 @@ import {
 } from '@/features/bots/botStore';
 import { useCompanionCloud } from '@/features/bots/companionCloudStore';
 import { withoutShadowedBots } from '@/features/bots/companionCloudPresentation';
-import { isDmThreadUnavailable, useBotDmThreadList } from '@/features/bots/botDmThreads';
+import { ensureBotDmThread, hydrateRemoteDmThreadSession, isDmThreadUnavailable, useBotDmThreadList } from '@/features/bots/botDmThreads';
 import {
   BotDmThreadPanel,
   type BotDmThreadPanelState,
@@ -29,10 +29,13 @@ import {
   type DmThreadTabState,
 } from '@/features/bots/botGroupSidebarSession';
 import type { BotChatIdentity } from '@/features/bots/BotSessionContentHeader';
+import { useRemoteBotsSnapshot } from '@/features/bots/remoteBotsSnapshot';
 import { closeTab } from '../../store';
 import type { TabKindBodyProps } from '../../types';
 
 const DM_TOPIC_TITLE_LIMIT = 60;
+const EMPTY_MENTIONS: ComposerBotMention[] = [];
+const EMPTY_TOPIC_IDS: string[] = [];
 
 function dmEnsureTitle(text: string | undefined): string {
   const line = text?.replace(/\s+/g, ' ').trim() ?? '';
@@ -46,27 +49,40 @@ export function DmThreadTabBody({
   shellVisible = true,
 }: TabKindBodyProps<DmThreadTabState>) {
   const { t } = useTranslation();
+  const tRef = useRef(t);
+  tRef.current = t;
   const windowShown = useWindowShown();
   const visible = active && shellVisible && windowShown;
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   const ownerKey = `${owner.dataOwnerId ?? ''}:${owner.generation}`;
   const rootSessionId = state.rootSessionId || ctx.sessionId;
+  const deviceId = state.deviceId || ctx.deviceLinkDeviceId || null;
   const profiles = useBotProfiles();
+  const remoteBots = useRemoteBotsSnapshot();
   const cloud = useCompanionCloud();
 
   useEffect(() => {
-    if (!hasLoadedBotProfiles()) {
+    if (!deviceId && !hasLoadedBotProfiles()) {
       void ensureBotProfilesLoaded().catch(() => undefined);
     }
-  }, [ownerKey]);
+  }, [deviceId, ownerKey]);
 
-  const profile = useMemo(
-    () => profiles.find((candidate) => candidate.id === state.botId),
-    [profiles, state.botId],
-  );
+  const profile = useMemo(() => (deviceId ? undefined : profiles.find((candidate) => candidate.id === state.botId)), [deviceId, profiles, state.botId]);
+  const remoteBot = useMemo(() => (deviceId ? remoteBots.find((candidate) => candidate.id === state.botId && candidate.deviceId === deviceId) : undefined), [deviceId, remoteBots, state.botId]);
+  const resolvedDeviceName = remoteBot?.deviceName ?? state.deviceName;
+  const deviceNameRef = useRef(resolvedDeviceName);
+  deviceNameRef.current = resolvedDeviceName;
 
   const bot = useMemo<BotChatIdentity | null>(() => {
     if (!state.botId) return null;
+    if (deviceId) {
+      return {
+        id: state.botId, deviceId, deviceName: resolvedDeviceName, templateId: remoteBot?.templateId,
+        name: remoteBot?.name || state.botName || '',
+        avatar: remoteBot?.avatar ?? state.botAvatar ?? null,
+        avatarColor: remoteBot?.avatarColor ?? state.botAvatarColor ?? null,
+      };
+    }
     if (profile) {
       return {
         id: profile.id,
@@ -82,9 +98,10 @@ export function DmThreadTabBody({
       avatar: null,
       avatarColor: null,
     };
-  }, [profile, state.botId]);
+  }, [deviceId, profile, remoteBot, resolvedDeviceName, state.botAvatar, state.botAvatarColor, state.botId, state.botName]);
 
   const mentions = useMemo<ComposerBotMention[]>(() => {
+    if (deviceId) return EMPTY_MENTIONS;
     const raw = profiles
       .filter(
         (candidate) =>
@@ -98,7 +115,7 @@ export function DmThreadTabBody({
         ...(candidate.description?.trim() ? { description: candidate.description } : {}),
       }));
     return withoutShadowedBots(raw, cloud);
-  }, [cloud, profiles, state.botId]);
+  }, [cloud, deviceId, profiles, state.botId]);
 
   const topicProjections = useMemo(
     () =>
@@ -111,22 +128,26 @@ export function DmThreadTabBody({
     [profile?.sessions, rootSessionId],
   );
   const topicSessionIds = useMemo(
-    () => topicProjections.map((session) => session.id).sort(),
-    [topicProjections],
+    () => (deviceId ? (state.threadSessionId ? [state.threadSessionId] : EMPTY_TOPIC_IDS) : topicProjections.map((session) => session.id).sort()),
+    [deviceId, state.threadSessionId, topicProjections],
   );
   const { threads, reload } = useBotDmThreadList(
     state.botId || null,
     rootSessionId || null,
     topicSessionIds,
     visible,
+    deviceId,
   );
 
   const [panelState, setPanelState] = useState<BotDmThreadPanelState>(() =>
-    state.threadSessionId
+    state.threadSessionId && !deviceId
       ? { kind: 'ready', sessionId: state.threadSessionId }
       : { kind: 'opening' },
   );
   const attemptRef = useRef(0);
+  const readySessionRef = useRef<string | null>(
+    state.threadSessionId && !deviceId ? `${ownerKey}::${state.threadSessionId}` : null,
+  );
   const titleRef = useRef(state.title);
   titleRef.current = state.title;
   const threadSessionIdRef = useRef(state.threadSessionId);
@@ -135,7 +156,8 @@ export function DmThreadTabBody({
   const ensureThread = useCallback(() => {
     if (!state.botId || !rootSessionId || !state.rootClientId) return;
     const request = ++attemptRef.current;
-    const owner = getDataOwnerGeneration();
+    const requestOwner = getDataOwnerGeneration();
+    const requestOwnerKey = `${requestOwner.dataOwnerId ?? ''}:${requestOwner.generation}`;
     setPanelState({ kind: 'opening' });
     const rootMessage = makerChatStore
       .getSnapshot(rootSessionId)
@@ -145,27 +167,15 @@ export function DmThreadTabBody({
       titleRef.current = derivedTitle;
       ctx.patchState({ title: derivedTitle });
     }
-    void window.electronAPI.localDb.bots.dmThread
-      .ensure({
-        botId: state.botId,
-        rootSessionId,
-        rootClientId: state.rootClientId,
-        title: dmEnsureTitle(rootMessage?.content),
-      })
+    void ensureBotDmThread({ botId: state.botId, rootSessionId, rootClientId: state.rootClientId, title: dmEnsureTitle(rootMessage?.content), deviceId, deviceName: deviceNameRef.current })
       .then((result) => {
-        if (request !== attemptRef.current || !isDataOwnerGenerationCurrent(owner)) return;
+        if (request !== attemptRef.current || !isDataOwnerGenerationCurrent(requestOwner)) return;
         if (!result.ok) {
-          setPanelState({
-            kind: 'failed',
-            message: t(
-              result.errorCode === 'ROOT_UNAVAILABLE'
-                ? 'bots.dmThread.rootUnavailable'
-                : 'bots.dmThread.openFailed',
-            ),
-          });
+          setPanelState({ kind: 'failed', message: tRef.current(result.errorCode === 'ROOT_UNAVAILABLE' ? 'bots.dmThread.rootUnavailable' : 'bots.dmThread.openFailed') });
           return;
         }
-        setPanelState({ kind: 'ready', sessionId: result.sessionId });
+        readySessionRef.current = `${requestOwnerKey}:${deviceId ?? ''}:${result.sessionId}`;
+        setPanelState({ kind: 'ready', sessionId: result.sessionId, ...(result.sessionSnapshot !== undefined ? { sessionSnapshot: result.sessionSnapshot } : {}) });
         if (result.sessionId !== threadSessionIdRef.current) {
           threadSessionIdRef.current = result.sessionId;
           ctx.patchState({ threadSessionId: result.sessionId });
@@ -173,22 +183,37 @@ export function DmThreadTabBody({
         reload();
       })
       .catch((error) => {
-        if (request !== attemptRef.current || !isDataOwnerGenerationCurrent(owner)) return;
-        setPanelState(isDmThreadUnavailable(error)
-          ? { kind: 'unavailable' } : { kind: 'failed', message: t('bots.dmThread.openFailed') });
+        if (request !== attemptRef.current || !isDataOwnerGenerationCurrent(requestOwner)) return;
+        setPanelState(isDmThreadUnavailable(error) ? { kind: 'unavailable' } : { kind: 'failed', message: tRef.current('bots.dmThread.openFailed') });
       });
-  }, [ctx, reload, rootSessionId, state.botId, state.rootClientId, t]);
+  }, [ctx, deviceId, reload, rootSessionId, state.botId, state.rootClientId]);
 
   useEffect(() => {
     if (state.threadSessionId) {
-      setPanelState({ kind: 'ready', sessionId: state.threadSessionId });
-      return;
+      const targetKey = `${ownerKey}:${deviceId ?? ''}:${state.threadSessionId}`;
+      if (!deviceId) {
+        readySessionRef.current = targetKey;
+        setPanelState({ kind: 'ready', sessionId: state.threadSessionId });
+        return;
+      }
+      if (readySessionRef.current === targetKey) return;
+      const request = ++attemptRef.current;
+      const requestOwner = getDataOwnerGeneration();
+      setPanelState({ kind: 'opening' });
+      void hydrateRemoteDmThreadSession(deviceId, deviceNameRef.current, state.threadSessionId).then((sessionSnapshot) => {
+        if (request !== attemptRef.current || !isDataOwnerGenerationCurrent(requestOwner)) return;
+        if (!sessionSnapshot) { setPanelState({ kind: 'failed', message: tRef.current('bots.dmThread.openFailed') }); return; }
+        readySessionRef.current = targetKey;
+        setPanelState({ kind: 'ready', sessionId: state.threadSessionId!, sessionSnapshot });
+      }).catch((error) => {
+        if (request !== attemptRef.current || !isDataOwnerGenerationCurrent(requestOwner)) return;
+        setPanelState(isDmThreadUnavailable(error) ? { kind: 'unavailable' } : { kind: 'failed', message: tRef.current('bots.dmThread.openFailed') });
+      });
+      return () => { attemptRef.current += 1; };
     }
     ensureThread();
-    return () => {
-      attemptRef.current += 1;
-    };
-  }, [ensureThread, ownerKey, state.threadSessionId]);
+    return () => { attemptRef.current += 1; };
+  }, [deviceId, ensureThread, ownerKey, state.threadSessionId]);
 
   const handleClose = useCallback(() => {
     void closeTab(ctx.sessionId, ctx.tabId).catch(() => undefined);
@@ -203,9 +228,10 @@ export function DmThreadTabBody({
   }
 
   const openThread = threads.get(state.rootClientId);
+  const remoteReadOnly = Boolean(deviceId && remoteBot && !remoteBot.online);
   const content = (
     <BotDmThreadPanel
-      key={`${state.rootClientId}:${ownerKey}`}
+      key={`${deviceId ?? 'local'}:${state.rootClientId}:${ownerKey}`}
       embedded
       visible={visible}
       bot={bot}
@@ -214,6 +240,8 @@ export function DmThreadTabBody({
       rootClientId={state.rootClientId}
       state={panelState}
       mentions={mentions}
+      deviceId={deviceId}
+      readOnly={remoteReadOnly}
       lastAssistantAt={openThread?.lastAssistantAt ?? null}
       replyCount={openThread?.replyCount}
       onRetry={ensureThread}
@@ -222,12 +250,11 @@ export function DmThreadTabBody({
   );
 
   if (isSidebarWindow()) {
+    const route = deviceId
+      ? `/bots/remote/${encodeURIComponent(deviceId)}/${encodeURIComponent(bot.id)}/session/${encodeURIComponent(rootSessionId)}`
+      : `/bots/${encodeURIComponent(bot.id)}/session/${encodeURIComponent(rootSessionId)}`;
     return (
-      <MemoryRouter
-        initialEntries={[
-          `/bots/${encodeURIComponent(bot.id)}/session/${encodeURIComponent(rootSessionId)}`,
-        ]}
-      >
+      <MemoryRouter initialEntries={[route]}>
         <UnavailableWorktreeProvider>{content}</UnavailableWorktreeProvider>
       </MemoryRouter>
     );

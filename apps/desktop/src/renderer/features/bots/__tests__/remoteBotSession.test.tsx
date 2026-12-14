@@ -94,6 +94,7 @@ vi.mock('@/features/device-link/remoteProjectsStore', () => ({
     captureSessionRead: () => Object.assign(() => h.readCurrent, { mergeActivity: <T,>(detail: T) => detail }),
   },
 }));
+vi.mock('../BotDmThreadHost', () => ({ BotDmThreadHost: ({ children }: { children: import('react').ReactNode }) => <>{children}</> }));
 vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({
   CCAgentSessionView: (props: unknown) => {
     h.view(props);

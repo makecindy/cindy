@@ -8,7 +8,9 @@ import { useTranslation } from 'react-i18next';
 import { CCAgentSessionView } from '@/features/cc-agent/CCAgentSessionView';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import type { Session } from '@/lib/ccAgent.types';
+import type { ComposerBotMention } from '@/lib/fileTypes';
 import { Spinner } from '@/components/ui/spinner';
+import { BotDmThreadHost } from './BotDmThreadHost';
 import { useBotPluginFocusedSession } from './useBotPluginFocusedSession';
 import { BotAvatar } from './BotAvatar';
 import { parseRemoteBots, type RemoteBot } from './remoteBotRoster';
@@ -25,6 +27,7 @@ const CloudCompanionOfflineView = lazy(() => import('./CloudCompanionOfflineView
 
 export const CLOUD_HOME_GRACE_MS = 15_000;
 const ROSTER_WAIT_MS = 30_000;
+const EMPTY_MENTIONS: readonly ComposerBotMention[] = [];
 
 function RemoteHomeRedirect(props: NavigateProps) {
   useBotPluginFocusedSession(null);
@@ -308,14 +311,27 @@ function RemoteBotSessionGate() {
   }
   if (liveChat && bot && ready) {
     return (
-      <CCAgentSessionView
-        key={`${deviceId}:${ready.sessionId}`}
-        sessionIdProp={ready.sessionId}
-        routeOwner
-        botIdentity={identity!}
-        onBotReadThrough={acknowledge}
-        readOnly={readOnly}
-      />
+      <main className="relative flex h-full min-w-0 overflow-hidden bg-[var(--surface)]">
+        <BotDmThreadHost
+          enabled={!readOnly && Boolean(identity?.canonicalChat)}
+          deviceId={deviceId}
+          deviceName={bot.deviceName}
+          bot={identity!}
+          rootSessionId={ready.sessionId}
+          mentions={EMPTY_MENTIONS}
+        >
+          <div className="min-h-0 flex-1">
+            <CCAgentSessionView
+              key={`${deviceId}:${ready.sessionId}`}
+              sessionIdProp={ready.sessionId}
+              routeOwner
+              botIdentity={identity!}
+              onBotReadThrough={acknowledge}
+              readOnly={readOnly}
+            />
+          </div>
+        </BotDmThreadHost>
+      </main>
     );
   }
   return (

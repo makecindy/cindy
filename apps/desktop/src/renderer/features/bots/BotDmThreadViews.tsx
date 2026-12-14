@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import type { Message, Session } from '@/lib/ccAgent.types';
 import { makerChatStore, mapServerMessages, type ChatMessage } from '@/lib/makerChatStore';
 import { ApiError } from '@/lib/httpClient';
 import { aroundClientId } from '@/lib/messageService';
@@ -17,9 +18,10 @@ import { BotGroupTimelineItem } from './BotGroupTimelineItem';
 import { usePluginUiMessageCandidates } from '@/cindy-brain/PluginUiContributions';
 import { botDmThreadReadKey, markBotRead } from './botReadState';
 
-function useRootMessage(rootSessionId: string, rootClientId: string, visible: boolean) {
+function useRootMessage(rootSessionId: string, rootClientId: string, visible: boolean, deviceId?: string | null) {
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
-  const key = JSON.stringify([owner.dataOwnerId, owner.generation, rootSessionId, rootClientId]);
+  const normalizedDeviceId = deviceId || null;
+  const key = JSON.stringify([owner.dataOwnerId, owner.generation, normalizedDeviceId ?? '', rootSessionId, rootClientId]);
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<{ key: string; status: 'missing' | 'failed' | 'pending' } | { key: string; status: 'ready'; message: ChatMessage }>();
   const snapshot = useSyncExternalStore(
@@ -33,14 +35,26 @@ function useRootMessage(rootSessionId: string, rootClientId: string, visible: bo
   const needsFetch = !root && visible && Boolean(rootSessionId && rootClientId);
   useEffect(() => {
     if (!needsFetch || !isDataOwnerGenerationCurrent(owner)) return;
+    if (normalizedDeviceId && !window.electronAPI?.deviceLink?.invoke) {
+      setResult({ key, status: 'missing' });
+      return;
+    }
     let cancelled = false;
     let retryTimer: ReturnType<typeof setTimeout>;
     const isCurrent = () => !cancelled && isDataOwnerGenerationCurrent(owner);
     const read = async (retry: boolean) => {
       try {
-        const rows = await aroundClientId(rootSessionId, rootClientId, { radius: 0 });
+        const rows = normalizedDeviceId
+          ? await (window.electronAPI.deviceLink.invoke(normalizedDeviceId, 'local-db:messages:around-client-id', [
+              rootSessionId,
+              rootClientId,
+              { radius: 0 },
+            ]) as Promise<Message[]>)
+          : await aroundClientId(rootSessionId, rootClientId, { radius: 0 });
         if (!isCurrent()) return;
-        const message = mapServerMessages(rows).find(row => row.clientId === rootClientId && (row.role === 'user' || row.role === 'assistant'));
+        const message = mapServerMessages(Array.isArray(rows) ? rows : []).find(
+          row => row.clientId === rootClientId && (row.role === 'user' || row.role === 'assistant'),
+        );
         setResult(message ? { key, status: 'ready', message } : { key, status: 'missing' });
       } catch (error) {
         if (!isCurrent()) return;
@@ -56,17 +70,17 @@ function useRootMessage(rootSessionId: string, rootClientId: string, visible: bo
     setResult({ key, status: 'pending' });
     void read(true);
     return () => { cancelled = true; clearTimeout(retryTimer); };
-  }, [attempt, key, needsFetch, owner, rootClientId, rootSessionId]);
+  }, [attempt, key, needsFetch, normalizedDeviceId, owner, rootClientId, rootSessionId]);
   return { root, status: current?.status ?? 'pending', retry: () => setAttempt(count => count + 1) };
 }
 
 export type BotDmThreadPanelState =
   | { kind: 'opening' }
   | { kind: 'unavailable' }
-  | { kind: 'ready'; sessionId: string }
+  | { kind: 'ready'; sessionId: string; sessionSnapshot?: Session | null }
   | { kind: 'failed'; message: string };
 
-export function BotDmThreadPanel({ bot, rootSessionId, sidebarSessionId = rootSessionId, rootClientId, state, mentions, lastAssistantAt, replyCount, onRetry, onClose, resize, embedded = false, visible = true }: {
+export function BotDmThreadPanel({ bot, rootSessionId, sidebarSessionId = rootSessionId, rootClientId, state, mentions, lastAssistantAt, replyCount, onRetry, onClose, resize, embedded = false, visible = true, deviceId, readOnly = false }: {
   bot: BotChatIdentity;
   rootSessionId: string;
   sidebarSessionId?: string;
@@ -80,10 +94,13 @@ export function BotDmThreadPanel({ bot, rootSessionId, sidebarSessionId = rootSe
   resize?: ThreadPanelResize;
   embedded?: boolean;
   visible?: boolean;
+  deviceId?: string | null;
+  readOnly?: boolean;
 }) {
   const { t, i18n } = useTranslation();
   const pluginUi = usePluginUiMessageCandidates();
-  const { root, status: rootStatus, retry: retryRoot } = useRootMessage(rootSessionId, rootClientId, visible);
+  const normalizedDeviceId = deviceId || null;
+  const { root, status: rootStatus, retry: retryRoot } = useRootMessage(rootSessionId, rootClientId, visible, normalizedDeviceId);
   const panelRef = useRef<HTMLElement>(null);
   const threadSessionId = state.kind === 'ready' ? state.sessionId : null;
 
@@ -153,18 +170,20 @@ export function BotDmThreadPanel({ bot, rootSessionId, sidebarSessionId = rootSe
       <div className="flex min-h-0 flex-1 flex-col">
         {state.kind === 'ready' ? (
           <CCAgentSessionView
-            key={state.sessionId}
+            key={normalizedDeviceId ? `${normalizedDeviceId}:${state.sessionId}` : state.sessionId}
             sessionIdProp={state.sessionId}
+            sessionSnapshotProp={state.sessionSnapshot}
             messageStreamHeader={threadRoot}
             compact
             compactToolbar
             hideRuntimeControls={isSidebarWindow()}
-            focusComposerOnOpen={visible}
+            focusComposerOnOpen={visible && !readOnly}
             viewVisible={visible}
             navigationMode="sidebar-embedded"
             sidebarTargetSessionId={sidebarSessionId}
-            botIdentity={{ ...bot, sessionId: state.sessionId }}
+            botIdentity={{ ...bot, ...(normalizedDeviceId ? { deviceId: normalizedDeviceId } : {}), sessionId: state.sessionId }}
             botMentions={mentions}
+            {...(readOnly ? { readOnly: true } : {})}
           />
         ) : (
           <>
