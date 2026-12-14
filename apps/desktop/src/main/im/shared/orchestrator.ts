@@ -42,6 +42,7 @@ export interface ImOrchestrator {
 
 export interface CreateImOrchestratorOptions {
   instanceKey?: string;
+  inboundSource?: 'teammate' | 'personal';
   companionBotId?: string | ((chatId?: string) => string | null);
 }
 
@@ -346,15 +347,19 @@ export function createImOrchestrator(
     (sessionId) => turnRunner.vendorOptionsForSession(sessionId),
   );
   const slash = createSlashHandlers(adapter, repo, cards, turnRunner);
+  const source = options.inboundSource === 'teammate' ? 'teammate'
+    : runtime.personalTransport?.(adapter.channel) === adapter.im ? 'personal' : undefined;
+  const dispatch = runtime.runInbound;
+  const runInbound: typeof dispatch = dispatch && ((channel, operation) => dispatch(channel, operation, source));
   const attachMessageHandler = createMessageHandler(adapter, slash, turnRunner, {
-    runInbound: runtime.runInbound,
+    runInbound,
     guestGate: chatChannel ? createPersonalGuestGate(chatChannel, () => imText('imBot.text.shared.membersPaused')) : undefined,
   });
 
   const offMessage = attachMessageHandler(adapter.im);
   let offCard: (() => void) | undefined;
   if (adapter.output.kind === 'rich-card') {
-    const attachCardActionHandler = createCardActionHandler(adapter, cards, turnRunner);
+    const attachCardActionHandler = createCardActionHandler(adapter, cards, turnRunner, runInbound);
     offCard = attachCardActionHandler(adapter.output.im);
   }
 
