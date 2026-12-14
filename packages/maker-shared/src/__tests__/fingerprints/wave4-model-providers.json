@@ -1,0 +1,11 @@
+{
+  "maker:provider:detect": "274b9de4ef4f68a3",
+  "maker:provider:import:cancel": "1d613926cb79c9b9",
+  "maker:provider:import:local-edit": "10bad932296a198f",
+  "maker:provider:import:local-scan": "917c75e37cd8137b",
+  "maker:provider:import:preview": "ebff77783aed1244",
+  "maker:provider:models-fetch": "62937ac943e36c6e",
+  "maker:provider:test-connection": "0697cd9dbcea7221",
+  "maker:sync-provider-model-memory": "5efd50137481bc5d",
+  "provider-share:set-received-note": "7e370ca994226835"
+}
