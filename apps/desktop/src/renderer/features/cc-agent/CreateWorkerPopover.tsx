@@ -139,6 +139,7 @@ import {
   type WorkerModelFieldProps,
   type WorkerFormFieldsProps,
 } from './WorkerFormFields';
+import type { WorkerArchiveConfirm } from './workerArchive';
 import { WorkerTeamView, type WorkerTeamViewProps } from './WorkerTeamView';
 import type { WorkerTeamCreationProgress } from './OrcaTeamEnableProgress';
 import { WorkerTeamMemberFields, type WorkerTeamEditorProps } from './WorkerTeamMemberFields';
@@ -220,6 +221,7 @@ export interface CreateWorkerPopoverProps {
   teamModeLockReason?: string;
   onClose: () => void;
   onCreate: (form: CreateWorkerForm) => void | Promise<void>;
+  onSingleSubmit?: (member: TeamEnableMember, draft: WorkerTeamDraft) => boolean;
   title?: string;
   description?: string;
   submitLabel?: string;
@@ -247,6 +249,8 @@ export interface CreateWorkerPopoverProps {
   favoritesContext?: WorkerTeamViewProps['favoritesContext'];
   teamProgress?: WorkerTeamCreationProgress;
   appendTeam?: WorkerTeamAppend;
+  appendTeamLimits?: WorkerTeamLimits | null;
+  appendMemberArchive?: { pending: boolean; request: (workerId: string, confirm: WorkerArchiveConfirm) => Promise<void> };
   teamEnable?: {
     leadName: string;
     editDraft?: WorkerTeamDraft;
@@ -334,6 +338,7 @@ function CreateWorkerPopoverForm({
   teamModeLockReason,
   onClose,
   onCreate,
+  onSingleSubmit,
   title,
   description,
   submitLabel,
@@ -358,6 +363,8 @@ function CreateWorkerPopoverForm({
   teamEnable,
   teamProgress,
   appendTeam,
+  appendTeamLimits,
+  appendMemberArchive,
   teamMember,
 }: CreateWorkerPopoverProps & {
   controllerDevices?: readonly SelectableDevice[];
@@ -489,7 +496,7 @@ function CreateWorkerPopoverForm({
     };
   }, [open, teamDraftScope, appendTeamId]);
   useEffect(() => {
-    if (!open || !showTeam) return;
+    if (!open || !showTeam || appendTeamLimits !== undefined) return;
     let current = true;
     setTeamLimits(null);
     const readLimits = async (): Promise<WorkerTeamLimits | null> => {
@@ -512,7 +519,7 @@ function CreateWorkerPopoverForm({
       if (current && isDataOwnerGenerationCurrent(owner)) setTeamLimits(result);
     }).catch(() => {});
     return () => { current = false; };
-  }, [leadDeviceId, leadSessionId, open, owner, showTeam]);
+  }, [appendTeamLimits, leadDeviceId, leadSessionId, open, owner, showTeam]);
   const {
     selectedRole, selectedBotKey, carrySourceContext, agent, model, effort, fast,
     providerSource, modelGroup, modelGroupOrigin, pluginEngine, pluginEngineOrigin, initialTask,
@@ -2067,8 +2074,25 @@ function CreateWorkerPopoverForm({
       }
     };
     try {
+      if (onSingleSubmit && !isDataOwnerGenerationCurrent(owner)) return;
       rememberSubmission(submittedTask);
-      await submitWorker(makeWorkerRequest(submittedTask));
+      const form = makeWorkerRequest(submittedTask);
+      if (onSingleSubmit) {
+        const id = crypto.randomUUID();
+        const started = onSingleSubmit({
+          id,
+          form,
+          displayName: selectedCompanion?.bot.name ?? roleDisplayName(form.role),
+          modelLabel: activePluginEngine?.modelId ?? currentModel?.displayName,
+          pluginEngineName: activePluginEngine?.engine.name,
+        }, {
+          ...EMPTY_TEAM,
+          members: [{ id, values: { ...draft, initialTask: submittedTask } }],
+        });
+        if (!started) toast.error(t('orca.teamProgress.reason.state-unavailable'));
+      } else {
+        await submitWorker(form);
+      }
     } finally {
       submittingRef.current = false;
       setIsSubmitting(false);
@@ -2543,6 +2567,8 @@ function CreateWorkerPopoverForm({
           lead={teamProgress?.canvas?.lead ?? teamLead}
           draft={teamProgress?.draft ?? teamDraft}
           existingMembers={appendTeam?.existingMembers}
+          onArchiveExistingMember={appendMemberArchive && ((workerId) => void appendMemberArchive.request(workerId, confirmDialog))}
+          archivingExistingMember={appendMemberArchive?.pending}
           existingMemberHostId={leadDeviceId ?? undefined}
           draftMemoryScope={teamDraftScope}
           onDraftChange={setTeamDraft}
@@ -2551,7 +2577,11 @@ function CreateWorkerPopoverForm({
           roles={listedRoles}
           companions={eligibleCompanions}
           progress={teamProgress}
-          limits={teamLimits}
+          limits={appendTeamLimits === undefined ? teamLimits : appendTeamLimits}
+          onOpenLimitSettings={leadDeviceId || isSidebarWindow() ? undefined : () => {
+            handleClose();
+            navigate('/settings?section=collaboration');
+          }}
           favoritesContext={favoritesContext ?? (newLocalTeam
             ? { leadIsOnCurrentComputer: true, capabilities: newLocalTeamCapabilities }
             : undefined)}
@@ -2571,7 +2601,7 @@ function CreateWorkerPopoverForm({
           submitHint={teamEnable?.newTask ? t('orca.newTaskTeam.createTogether') : undefined}
           headerControls={(afterVoice) => <OrcaTeamModeSwitch
             team
-            disabled={teamProgress?.running || !!teamModeLockReason}
+            disabled={teamProgress?.running || appendMemberArchive?.pending || !!teamModeLockReason}
             disabledReason={teamProgress?.running ? t('orca.teamMode.creatingHint') : teamModeLockReason}
             onChange={(next) => afterVoice(() => {
               if (teamProgress) {

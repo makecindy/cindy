@@ -633,6 +633,26 @@ describe('nextAfterStartFailure', () => {
     const context = await h.service.assignBeforeStart({ sessionId: 's1', agentKind: 'claude-code', model: MODEL });
     expect(await h.service.nextAfterStartFailure(context!, new Error('working directory is missing'))).toBeNull();
   });
+
+  it('retries on the same computer with a sibling account before cooling the member on start quota failure', async () => {
+    const readAccountSwitch = vi.fn(async () => 'local#anthropic:default');
+    const h = harness({ members: [LOCAL] });
+    const now = Date.parse('2026-11-12T13:00:00Z');
+    h.advance(now - h.deps.now());
+    h.deps.readResetAt.mockImplementation(signals => readTurnUsageResetAt(signals, now, { localTimeZoneTrusted: false }));
+    const service = createProviderGroupService({ ...h.deps, readAccountSwitch });
+    const context = await service.assignBeforeStart({ sessionId: 's1', agentKind: 'claude-code', model: MODEL });
+    const error = new Error(
+      `[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset\nresetAtMs=${now + 3_600_000}`,
+    );
+    const next = await service.nextAfterStartFailure(context!, error);
+    expect(next?.member.key).toBe(LOCAL.key);
+    expect(h.router.coolingUntil('anthropic', LOCAL.key, MODEL)).toBeNull();
+    expect(readAccountSwitch).toHaveBeenCalledOnce();
+    const again = await service.nextAfterStartFailure(next!, error);
+    expect(again).toBeNull();
+    expect(h.router.coolingUntil('anthropic', LOCAL.key, MODEL)).toBe(now + 3_600_000);
+  });
 });
 
 describe('onTurnError (automatic switch)', () => {
@@ -677,6 +697,27 @@ describe('onTurnError (automatic switch)', () => {
     await flush();
     expect(h.deps.switchAgentLocation).toHaveBeenCalledTimes(1);
     expect(h.deps.fallback).toHaveBeenCalledWith('s1', { sdkError: 'rate_limit' }, 2);
+  });
+
+  it('passes the earliest other member reset to fallback when all provider-group computers are usage-limited', async () => {
+    const h = harness({ members: [LOCAL, MINI] });
+    const now = Date.parse('2026-11-12T13:00:00Z');
+    h.advance(now - h.deps.now());
+    const miniReset = now + 37 * 60_000;
+    const localReset = now + 3 * 86_400_000;
+    h.deps.readResetAt.mockImplementation(signals => readTurnUsageResetAt(signals, now, { localTimeZoneTrusted: false }));
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: 'local', at: now });
+    h.deps.switchAgentLocation.mockRejectedValueOnce(
+      new Error(`[SUBSCRIPTION_ACCOUNT_LIMITED] waiting\nresetAtMs=${miniReset}`),
+    );
+    h.service.onTurnError('s1', { sdkError: 'rate_limit', usageResetAt: localReset }, 7);
+    await flush();
+    expect(h.deps.fallback).toHaveBeenCalledWith(
+      's1',
+      { sdkError: 'rate_limit', usageResetAt: localReset },
+      7,
+      { groupResetAtMs: miniReset },
+    );
   });
 
   it('does not switch for failures any computer would hit, or when auto switch is off', async () => {

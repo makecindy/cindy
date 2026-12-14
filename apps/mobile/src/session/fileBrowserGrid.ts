@@ -57,10 +57,11 @@ export function summarizeFileBrowserGrid(items: readonly { kind: 'dir' | 'file' 
   const dirs = items.filter((item) => item.kind === 'dir').length;
   const files = items.length - dirs;
   if (items.length === 0) return i18n.t('files.presentation.grid.empty');
-  if (dirs > 0 && files > 0) return i18n.t('files.presentation.grid.summaryMixed', { dirs, files });
-  return dirs > 0
-    ? i18n.t('files.presentation.grid.summaryDirs', { count: dirs })
-    : i18n.t('files.presentation.grid.summaryFiles', { count: files });
+  const dirLabel = dirs > 0 ? i18n.t('files.presentation.grid.summaryDirs', { count: dirs }) : '';
+  const fileLabel = files > 0 ? i18n.t('files.presentation.grid.summaryFiles', { count: files }) : '';
+  return dirs > 0 && files > 0
+    ? i18n.t('files.presentation.grid.summaryMixed', { dirs: dirLabel, files: fileLabel })
+    : dirLabel || fileLabel;
 }
 
 export function buildWorkdirPathLevels(workdirPath: string, relPath: string) {

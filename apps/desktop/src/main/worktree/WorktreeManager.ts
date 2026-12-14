@@ -625,14 +625,15 @@ async function checkoutRemainingPaths(
   stage?: { checkedOut: readonly string[] | null },
 ): Promise<void> {
   const excludes = stage ? BACKGROUND_CHECKOUT_EXCLUDES : [];
+  const paths = ['.', ...excludes.map(name => `:(exclude)${name}`)];
   try {
-    await gitExec([
-      'checkout', '--no-recurse-submodules', 'HEAD', '--', '.',
-      ...excludes.map(name => `:(exclude)${name}`),
-    ], worktreePath, options);
+    await gitExec(['checkout', '--no-recurse-submodules', 'HEAD', '--', ...paths], worktreePath, options);
   } catch (error) {
     if (!(error instanceof GitExecError) || error.exitCode !== 1 || error.aborted || error.timedOut
       || error.cleanupUnconfirmed || stage?.checkedOut === null) throw error;
+    const unmatched = paths.map(name => `error: pathspec '${name}' did not match any file(s) known to git`);
+    const errors = error.stderr.trimEnd().split(/\r?\n/);
+    if (!errors.includes(unmatched[0]!) || errors.some(line => !unmatched.includes(line))) throw error;
     throwIfCreateAborted(options.signal);
     const { stdout } = await gitExec(['ls-tree', '-z', '--name-only', 'HEAD'], worktreePath, options);
     throwIfCreateAborted(options.signal);

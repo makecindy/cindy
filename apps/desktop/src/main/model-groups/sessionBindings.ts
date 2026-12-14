@@ -5,7 +5,6 @@ import {
   modelGroupAutoSwitchOn,
   modelGroupAutoSwitchFor,
   modelGroupAgentDeviceId,
-  isAutoModelGroupId,
   modelGroupCandidateAccountId,
   modelGroupCandidateBaseKey,
   modelGroupCandidateKey,
@@ -564,7 +563,7 @@ export function projectModelGroupSessionBinding(params: {
     ...(entry.taskEffort && entry.taskEffortLevel ? { taskEffortLevel: entry.taskEffortLevel } : {}),
   };
   const matchedCurrent = targetMatchesPickedKey(entry.pickedKey, current);
-  const recordedAccountId = matchedCurrent && route.parent && isAutoModelGroupId(route.parent.id)
+  const recordedAccountId = matchedCurrent && route.parent
     ? modelGroupCandidateAccountId(entry.pickedKey) : undefined;
   const currentAccountId = recordedAccountId && current?.providerId && !current.agentDeviceId
     ? params.readTaskAccount(current.providerId) ?? recordedAccountId
