@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "cindy-media:storage-scan",
+  "row": "| `cindy-media:storage-scan` | invoke | contract | — | 0 | `bootstrap-electron.ts` |",
+  "retiredDebt": true
+}
