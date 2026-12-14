@@ -1,7 +1,8 @@
 import { useIsFocused } from 'expo-router';
 import { memo, useEffect, useState } from 'react';
-import { AccessibilityInfo, Animated, AppState, Easing, Platform, StyleSheet, View, type ViewStyle } from 'react-native';
+import { Animated, Easing, Platform, StyleSheet, View, type ViewStyle } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
+import { useLoopingAnimation } from '@/hooks/useLoopingAnimation';
 import { useTheme } from '@/theme';
 import { useChatSnowEnabled } from '@/theme/chatSnowPreference';
 
@@ -17,27 +18,7 @@ export function ChatSnow({ inset = 0 }: { inset?: number }) {
 function SnowDecoration({ inset }: { inset: number }) {
   const { colors, mode } = useTheme();
   const [width, setWidth] = useState(0);
-  const [foreground, setForeground] = useState(AppState.currentState === 'active');
-  const [reduceMotion, setReduceMotion] = useState(true);
-
-  useEffect(() => {
-    let live = true;
-    let preferenceChanged = false;
-    const appState = AppState.addEventListener('change', state => setForeground(state === 'active'));
-    const motion = AccessibilityInfo.addEventListener('reduceMotionChanged', reduced => {
-      preferenceChanged = true;
-      setReduceMotion(reduced);
-    });
-    setForeground(AppState.currentState === 'active');
-    void AccessibilityInfo.isReduceMotionEnabled().then(reduced => {
-      if (live && !preferenceChanged) setReduceMotion(reduced);
-    }).catch(() => undefined);
-    return () => {
-      live = false;
-      appState.remove();
-      motion.remove();
-    };
-  }, []);
+  const animating = useLoopingAnimation(width > 0);
 
   const dark = mode === 'dark';
   const flakeCount = Math.min(22, Math.round(width / 35));
@@ -50,7 +31,7 @@ function SnowDecoration({ inset }: { inset: number }) {
       style={[styles.layer, { left: 12 + inset }]}
       testID="chatSnow"
     >
-      {foreground && !reduceMotion && Array.from({ length: flakeCount }, (_, index) => (
+      {animating && Array.from({ length: flakeCount }, (_, index) => (
         <Snowflake key={index} index={index} count={flakeCount} color={dark ? colors.textPrimary : colors.inputCaret} dark={dark} />
       ))}
       <Svg width="100%" height={12} viewBox="0 0 100 12" preserveAspectRatio="none" style={styles.snowcap}>

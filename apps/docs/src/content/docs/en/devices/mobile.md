@@ -10,6 +10,8 @@ sources:
   - "apps/desktop/src/renderer/components/settings/UserProfileCard.tsx"
   - "apps/mobile/app/(auth)/login.tsx"
   - "apps/mobile/app/qr-scan.tsx"
+  - "apps/mobile/app/settings/appearance.tsx"
+  - "apps/mobile/src/session/ChatSnow.tsx"
   - "apps/mobile/app/sessions/[sessionId].tsx"
   - "apps/mobile/src/auth/**"
   - "apps/mobile/src/device-link/DeviceIconEditorSheet.tsx"
@@ -37,3 +39,7 @@ If you see ↘ above the message field after a reply, tap the text beside it to 
 The suggestion stays hidden while you have a draft. Clear the draft and dismiss the keyboard to see it again. Swipe left or right on the suggestion to dismiss it for this reply, even if you reopen the keyboard.
 
 If the task has linked pull requests (PRs), tap the rings above the message field to see the list. Tap a PR for details. A red cross inside a ring means a check failed.
+
+## Snow in chats on iPhone and iPad
+
+On iPhone or iPad, open **Settings** → **Appearance** and turn on **Snow in chats**. Snow falls above the message field in direct and group chats, with a small drift on its upper edge. With iOS Reduce Motion enabled, only the drift appears. Turn the switch off to remove both effects.

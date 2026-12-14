@@ -245,6 +245,7 @@ vi.mock('react-native', () => {
     Easing: { inOut: () => undefined, ease: undefined, bezier: () => undefined },
   };
 });
+vi.mock('react-native-svg', () => ({ default: () => null, Path: () => null }));
 vi.mock('expo-router', () => {
   const router = { back: h.back, replace: h.replace, push: h.push };
   return {
