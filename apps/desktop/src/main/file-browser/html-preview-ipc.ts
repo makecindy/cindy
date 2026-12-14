@@ -1,7 +1,7 @@
 import { ipcMain } from 'electron';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { statEntry, type DirEntry } from '@cindy/file-browser-core';
+import { statEntry } from '@cindy/file-browser-core';
 import {
   createHtmlPreview,
   copyPreviewFile,
@@ -22,19 +22,10 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { isIpcError } from '../../shared/ipc-errors.js';
 import { previewTransportErrorCode, readPreviewMetadata } from './html-preview-read.js';
+import { sharedTaskPreviewSource, type RemotePreviewSource } from './htmlPreviewRemoteCore.js';
 
 const log = createLogger('html-preview');
 export const HTML_PREVIEW_CHANNEL = 'maker:html-preview:open';
-interface RemoteSource {
-  cached?(args: HtmlPreviewArgs, root: string, rel: string): Promise<string | null>;
-  stat(
-    args: HtmlPreviewArgs,
-    root: string,
-    rel: string,
-    signal?: AbortSignal,
-  ): Promise<Omit<DirEntry, 'name'>>;
-  read(args: HtmlPreviewArgs, root: string, entry: DirEntry, signal?: AbortSignal): Promise<string>;
-}
 
 const active = new Set<() => Promise<void>>();
 const requests = new Map<string, { controller: AbortController; close?: () => Promise<void> }>();
@@ -45,7 +36,7 @@ export async function disposeHtmlPreviews(): Promise<void> {
   for (const request of requests.values()) request.controller.abort();
   await Promise.allSettled([...active].map((close) => close()));
 }
-export function registerHtmlPreviewIpc(remote: RemoteSource): void {
+export function registerHtmlPreviewIpc(remoteSource: RemotePreviewSource): void {
   ipcMain.handle(HTML_PREVIEW_CHANNEL, async (event, args: HtmlPreviewArgs) => {
     assertTrustedAppRendererEvent(event);
     if (shuttingDown || preparing >= 8)
@@ -70,9 +61,14 @@ export function registerHtmlPreviewIpc(remote: RemoteSource): void {
     event.sender?.on('did-start-navigation', onNavigate);
     preparing++;
     try {
-      previewLocation(args);
+      const { root: previewRoot } = previewLocation(args);
+      const { origin } = args;
+      const shared = origin.kind === 'device' && isSharedTaskPeer(origin.deviceId);
+      const remote = shared && !origin.ssh
+        ? sharedTaskPreviewSource(remoteSource, args.workdir, previewRoot)
+        : remoteSource;
       const scope = captureDataOwnerBroadcastScope();
-      const cacheable = !!scope.ownerScopeKey && !(args.origin.kind === 'device' && isSharedTaskPeer(args.origin.deviceId));
+      const cacheable = !!scope.ownerScopeKey && !shared;
       const isCurrent = () =>
         !shuttingDown &&
         !request.controller.signal.aborted &&
