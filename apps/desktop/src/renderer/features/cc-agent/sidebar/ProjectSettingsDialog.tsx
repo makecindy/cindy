@@ -162,6 +162,9 @@ export function ProjectSettingsDialog({
     (snapshot?.settingsVersion ?? 0) >= HOST_PROJECT_SETTINGS_VERSION_ASYNC_IMPORT &&
     (Boolean(project.deviceLinkDeviceId) || !isBrowserHostClient);
   const automaticDirectory = repositoryCreation && !directory;
+  const showRepositoryRootHint =
+    automaticDirectory && repositoryExpanded && !project.deviceLinkDeviceId &&
+    !isBrowserHostClient && !!window.electronAPI?.projectsRoot;
   const [conflict, setConflict] = useState<ProjectFolderAvailability | null>(null);
   const formEpoch = useRef(0);
   useEffect(() => {
@@ -760,7 +763,17 @@ export function ProjectSettingsDialog({
                             }
                           : undefined
                       }
-                      showHint={!create}
+                      hint={
+                        !create
+                          ? label('directoriesHint')
+                          : showRepositoryRootHint
+                            ? t('projectSettings.repositoryRootHint', {
+                                settings: t('settings.title'),
+                                storage: t('settings.tabs.storage'),
+                                location: t('settings.about.storage.projectsRootTitle'),
+                              })
+                            : undefined
+                      }
                       copied={copied}
                       onMainDirectoryChange={
                         create && !automaticDirectory

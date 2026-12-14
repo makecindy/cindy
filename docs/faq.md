@@ -93,6 +93,13 @@ on the versions on your PATH. It still picks up your setup:
   click **Scan Again**. Once the folder is confirmed, **Only existing folders** selects its tasks.
   The empty home page and first-run guide offer tasks whose folders have been confirmed, as well as standalone chats.
 
+## Why do repositories still clone to the same drive after I change the working directory for new sessions?
+
+For imports on this computer, go to **Settings → Storage → New project location** or search
+Settings for **git clone**. This is separate from the working directory for new sessions.
+After changing it, reopen the new project dialog and check the preview. This default also
+applies to future projects. It does not move existing repositories.
+
 ## Why can't my phone see my computer?
 
 Cindy has two editions, Global (cindy.app) and China (cindy.cn), with separate accounts

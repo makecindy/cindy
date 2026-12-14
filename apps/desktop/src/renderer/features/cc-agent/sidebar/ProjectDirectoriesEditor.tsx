@@ -14,7 +14,7 @@ export function ProjectDirectoriesEditor({
   copied,
   onCopy,
   allowAdd = true,
-  showHint = true,
+  hint,
   value,
   onChange,
   disabled,
@@ -29,7 +29,7 @@ export function ProjectDirectoriesEditor({
   copied: boolean;
   onCopy: () => void;
   allowAdd?: boolean;
-  showHint?: boolean;
+  hint?: string;
   value: readonly ProjectDirectory[];
   onChange(value: ProjectDirectory[]): void;
   disabled: boolean;
@@ -51,7 +51,7 @@ export function ProjectDirectoriesEditor({
     setEnteringPath(false);
   };
   return (
-    <FormField label={label('directories')} hint={showHint ? label('directoriesHint') : undefined}>
+    <FormField label={label('directories')} hint={hint}>
       {() => (
         <div className="flex flex-col gap-3">
           {mainDirectory && (

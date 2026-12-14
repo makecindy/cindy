@@ -78,6 +78,19 @@ describe('settings discoverability regressions', () => {
         .not.toContain('settings.auxiliaryModels.' + slot + '.label');
     }
   });
+  it('routes repository imports to the project location, not the default working directory for new tasks', () => {
+    const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, { ...searchContext, projectsRootAvailable: true });
+    for (const query of ['新项目存放位置', '仓库导入', '克隆目录', 'New project location', 'git clone', 'Import code repository']) {
+      expect(searchSettings(documents, query)[0]?.entry, query).toMatchObject({
+        id: 'storage.projectsRoot',
+        tab: 'storage',
+        targetId: 'settings-projects-root',
+      });
+    }
+    expect(searchSettings(documents, '新任务默认工作目录')[0]?.entry.id).toBe('general.defaultNewTaskWorkingDir');
+    const unavailable = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, { ...searchContext, projectsRootAvailable: false });
+    expect(unavailable.some(({ entry }) => entry.id === 'storage.projectsRoot')).toBe(false);
+  });
   it('finds storage rows by their visible descriptions', () => {
     const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, searchContext);
     for (const lng of ['zh-CN', 'en']) {

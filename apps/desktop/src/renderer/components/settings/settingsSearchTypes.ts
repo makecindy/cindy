@@ -8,6 +8,7 @@ export interface SettingsSearchContext extends ImBotIdentity {
   locale?: string;
   supportsBetaUpdateChannel?: boolean;
   hostClientMode?: boolean;
+  projectsRootAvailable?: boolean;
   linuxTrayCardAvailable?: boolean;
   voiceInput?: { serviceMode: 'cindy' | 'byok'; asrProvider: string };
   voiceRefinementEnabled?: boolean;

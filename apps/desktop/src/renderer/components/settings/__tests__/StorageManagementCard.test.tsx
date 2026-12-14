@@ -35,6 +35,7 @@ vi.mock('@/contexts/AuthContext', () => ({
 }));
 
 import { StorageManagementCard } from '../StorageManagementCard';
+import { resolveSettingsSearchTarget } from '../settingsSearchCatalog';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 
 function render(ui: ReactElement) {
@@ -147,6 +148,27 @@ beforeEach(() => {
 });
 
 afterEach(cleanup);
+
+it('anchors the project location search result on its directory controls', async () => {
+  const projectsRoot = {
+    get: vi.fn(async () => ({ path: 'C:\\Projects', source: 'default', exists: true })),
+    choose: vi.fn(async () => ({ path: 'D:\\Work', source: 'setting', exists: true })),
+    reset: vi.fn(),
+  };
+  Object.assign(window.electronAPI, { projectsRoot });
+  render(<StorageManagementCard />);
+  const path = await screen.findByText('C:\\Projects');
+  const target = document.getElementById(resolveSettingsSearchTarget('storage', 'projectsRoot') ?? '');
+  expect(target?.contains(path)).toBe(true);
+  const change = screen.getByRole('button', { name: 'settings.about.storage.projectsRootChoose' });
+  expect(target?.contains(change)).toBe(true);
+  expect(change.getAttribute('data-setting-id')).toBe('storage.projectsRoot');
+  expect(projectsRoot.choose).not.toHaveBeenCalled();
+  fireEvent.click(change);
+  expect(target?.contains(await screen.findByText('D:\\Work'))).toBe(true);
+  expect(projectsRoot.choose).toHaveBeenCalledTimes(1);
+  expect(projectsRoot.reset).not.toHaveBeenCalled();
+});
 
 describe('StorageManagementCard fixed cache directories', () => {
   it('scans only remote image copies and requires confirmation before clearing that scope', async () => {

@@ -421,6 +421,7 @@ function SettingsViewContent() {
     osRelease: window.electronAPI?.osRelease,
     supportsBetaUpdateChannel: window.electronAPI?.supportsBetaUpdateChannel,
     hostClientMode: window.electronAPI?.hostClientMode,
+    projectsRootAvailable: Boolean(window.electronAPI?.projectsRoot),
     linuxTrayCardAvailable: linuxTrayCard.available,
     voiceRefinementEnabled,
     voiceGlobalShortcutSupported: window.electronAPI?.voiceInput?.supportsGlobalShortcut,

@@ -87,6 +87,7 @@ describe('ProjectSettingsDialog', () => {
         dialog: {
           showOpenDirectory: vi.fn(),
         },
+        projectsRoot: { get: vi.fn(), choose: vi.fn(), reset: vi.fn() },
       },
     });
   });
@@ -292,6 +293,36 @@ describe('ProjectSettingsDialog', () => {
     );
   });
 
+  it('explains how to change the default local clone location without reading or changing settings', async () => {
+    vi.mocked(window.electronAPI.localDb.projectAliases.snapshot).mockResolvedValue({
+      ...makeSnapshot(),
+      platform: 'win32',
+      creationRoot: 'C:\\Projects',
+    });
+    const project = makeProject({
+      projectKey: 'local:',
+      scope: 'local',
+      workingDir: '',
+      displayName: '',
+      deviceLinkDeviceId: null,
+      deviceLinkDeviceName: null,
+      deviceLinkConnectionStatus: null,
+    });
+    const view = render(<ProjectSettingsDialog project={project} create onClose={vi.fn()} />);
+    const repository = await view.findByRole('radio', { name: 'projectSettings.source_repository' });
+    expect(view.queryByText('projectSettings.repositoryRootHint')).toBeNull();
+    fireEvent.click(repository);
+    fireEvent.change(view.getByLabelText('projectSettings.repository'), { target: { value: 'org/demo' } });
+    expect(view.getByText('C:\\Projects\\demo')).toBeTruthy();
+    expect(view.getByText('projectSettings.automaticMain')).toBeTruthy();
+    expect(view.getByText('projectSettings.repositoryRootHint')).toBeTruthy();
+    fireEvent.click(view.getByRole('radio', { name: 'projectSettings.source_local' }));
+    expect(view.queryByText('projectSettings.repositoryRootHint')).toBeNull();
+    expect(window.electronAPI.projectsRoot.get).not.toHaveBeenCalled();
+    expect(window.electronAPI.projectsRoot.choose).not.toHaveBeenCalled();
+    expect(window.electronAPI.projectsRoot.reset).not.toHaveBeenCalled();
+  });
+
   it('starts async repository import with optional shallow clone on v12 hosts and closes immediately', async () => {
     const snapV12: HostProjectAliasesSnapshot = {
       ...makeSnapshot([]),
@@ -339,6 +370,7 @@ describe('ProjectSettingsDialog', () => {
 
     const repoTab = await view.findByRole('radio', { name: 'projectSettings.source_repository' });
     fireEvent.click(repoTab);
+    expect(view.queryByText('projectSettings.repositoryRootHint')).toBeNull();
 
     const repoInput = view.getByLabelText('projectSettings.repository') as HTMLInputElement;
     await waitFor(() => expect(repoInput.disabled).toBe(false));

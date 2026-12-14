@@ -18,6 +18,18 @@ export const storageManagementCardSettings = defineSettings({
     titleKey: TAB_LABEL_KEY['storage'],
     sectionKey: 'settings.about.storage.title',
   },
+  projectsRoot: {
+    id: 'storage.projectsRoot',
+    tab: 'storage',
+    targetId: 'settings-projects-root',
+    fallbackTargetId: 'settings-panel-storage',
+    titleKey: 'settings.about.storage.projectsRootTitle',
+    descriptionKey: 'settings.about.storage.projectsRootDescription',
+    sectionKey: 'settings.tabs.storage',
+    keywordKeys: ['projectSettings.source_repository', 'projectSettings.sourceShort_repository'],
+    aliases: ['仓库导入目录', '克隆目录', 'git clone', 'clone location', 'repository import'],
+    isVisible: ({ projectsRootAvailable }) => projectsRootAvailable === true,
+  },
   taskExportDirectory: {
     id: 'storage.taskExportDirectory',
     tab: 'storage',
