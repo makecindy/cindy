@@ -929,6 +929,10 @@ async function processClaimedMessage(
     return;
   }
 
+  const topicRootCandidate = incomingThreadId
+    ? (data.message?.root_id || (!parentMessageId ? messageId : undefined))
+    : undefined;
+  const topicRootId = isFeishuMessageId(topicRootCandidate) ? topicRootCandidate : undefined;
   let laneUserId: string | null = null;
   if (isGroup) {
     const commit = incomingThreadId ? commitTopic : commitUnpairedFlat;
@@ -949,6 +953,7 @@ async function processClaimedMessage(
     contextId: botAppId,
     messageId,
     ...(inboxIdentity ? { inboxIdentity } : {}),
+    ...(topicRootId ? { feishuTopicRootId: topicRootId } : {}),
     text,
     ...(laneUserId || !senderIsOwner
       ? {
@@ -965,7 +970,13 @@ async function processClaimedMessage(
   };
   if ((senderIsOwner || isGroup) && getScope().admitInbound) {
     try {
-      if (await getScope().admitInbound?.(event)) return;
+      if (await getScope().admitInbound?.(event)) {
+        if (laneUserId) {
+          if (incomingThreadId) outbound.pushReplyAnchor(laneUserId, messageId, topicRootId);
+          else outbound.pushReplyAnchor(laneUserId, messageId);
+        }
+        return;
+      }
     } catch (error) {
       releaseInboundClaim(botAppId, messageId);
       retryAdmission?.();
@@ -973,12 +984,8 @@ async function processClaimedMessage(
     }
   }
   if (laneUserId) {
-    if (incomingThreadId) {
-      const rootId = data.message?.root_id || (!parentMessageId ? messageId : undefined);
-      outbound.pushReplyAnchor(laneUserId, messageId, isFeishuMessageId(rootId) ? rootId : undefined);
-    } else {
-      outbound.pushReplyAnchor(laneUserId, messageId);
-    }
+    if (incomingThreadId) outbound.pushReplyAnchor(laneUserId, messageId, topicRootId);
+    else outbound.pushReplyAnchor(laneUserId, messageId);
   }
   feishuEvents.emit('message', event);
   return true;

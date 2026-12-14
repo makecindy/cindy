@@ -436,7 +436,7 @@ export class FeishuIM extends BaseIM implements ChannelIM {
           decodeLaneUserId(event.senderId)?.chatId !== event.chatId : event.senderId !== this.getOwnerOpenId())) {
       throw new Error('Feishu input binding changed');
     }
-    if (event.speaker) outbound.pushReplyAnchor(event.senderId, event.messageId);
+    if (event.speaker) outbound.pushReplyAnchor(event.senderId, event.messageId, event.feishuTopicRootId);
   }
 
   releaseInboxInput(event: IMMessageEvent): void {

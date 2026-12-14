@@ -889,7 +889,7 @@ describe('persistent task inbox ingress', () => {
     const dm: IMMessageEvent = { channelName: 'feishu', contextId: 'bot', chatId: 'dm', senderId: 'owner',
       messageId: 'direct', text: 'direct input', attachments: [], unsupported: [] };
     const thread: IMMessageEvent = { ...dm, messageId: 'thread-one', scopeKey: 'feishu-topic:root:thread:dm',
-      replyThread: { rootMessageId: 'root', threadId: 'thread', parentMessageId: 'parent' } };
+      replyThread: { rootMessageId: 'root', threadId: 'thread', parentMessageId: 'parent' }, feishuTopicRootId: 'root' };
     const alias = { ...thread, inboxIdentity: 'feishu-logical:alias' };
     let busy = true;
     const process = vi.fn(async (event: IMMessageEvent) => {
@@ -914,7 +914,8 @@ describe('persistent task inbox ingress', () => {
       await inbox.restore();
       expect(process.mock.calls).toHaveLength(1);
       expect(db.sqlite.prepare("SELECT count(*) AS count FROM agent_input_queue_snapshots WHERE source = ?").get(source)).toEqual({ count: 2 });
-      expect(process.mock.calls[0][0]).toMatchObject({ messageId: 'thread-one', scopeKey: thread.scopeKey, replyThread: thread.replyThread });
+      expect(process.mock.calls[0][0]).toMatchObject({ messageId: 'thread-one', scopeKey: thread.scopeKey, replyThread: thread.replyThread,
+        feishuTopicRootId: 'root' });
     } finally { inbox.close(); db.close(); rmSync(folder, { force: true, recursive: true }); }
   });
 

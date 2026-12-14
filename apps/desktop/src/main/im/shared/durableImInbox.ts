@@ -56,9 +56,9 @@ function inboxMessageId(event: Pick<IMMessageEvent, 'contextId' | 'messageId' | 
 
 function encode(event: IMMessageEvent, gatePending = false, sessionId?: string): string {
   const { channelName, senderId, chatId, contextId, messageId, text, interactionSource, speaker,
-    invoked, attachments, unsupported, replyContext, feishuReplyAttachments, telegramHistoryTrigger, discordReplyReference, inboxIdentity, scopeKey, replyThread } = event;
+    invoked, attachments, unsupported, replyContext, feishuReplyAttachments, feishuTopicRootId, telegramHistoryTrigger, discordReplyReference, inboxIdentity, scopeKey, replyThread } = event;
   return JSON.stringify({ version: 1, ...(gatePending ? { gatePending } : {}), ...(sessionId ? { sessionId } : {}), event: { channelName, senderId, chatId, contextId, messageId, text,
-    interactionSource, speaker, invoked, attachments, unsupported, replyContext, feishuReplyAttachments, telegramHistoryTrigger, discordReplyReference, inboxIdentity, scopeKey, replyThread },
+    interactionSource, speaker, invoked, attachments, unsupported, replyContext, feishuReplyAttachments, ...(feishuTopicRootId ? { feishuTopicRootId } : {}), telegramHistoryTrigger, discordReplyReference, inboxIdentity, scopeKey, replyThread },
   } satisfies StoredInput);
 }
 
@@ -69,7 +69,8 @@ function decode(row: InboxIngressRecord): StoredInput | undefined {
     if (value.version !== 1 || !event || inboxMessageId(event) !== row.messageId ||
         ![event.channelName, event.senderId, event.chatId, event.contextId, event.messageId, event.text].every(x => typeof x === 'string')) return;
     const { channelName, senderId, chatId, contextId, messageId, text, interactionSource, speaker, invoked,
-      replyContext, feishuReplyAttachments, telegramHistoryTrigger, discordReplyReference, inboxIdentity, scopeKey, replyThread } = event;
+      replyContext, feishuReplyAttachments, feishuTopicRootId, telegramHistoryTrigger, discordReplyReference, inboxIdentity, scopeKey, replyThread } = event;
+    if (feishuTopicRootId !== undefined && typeof feishuTopicRootId !== 'string') return;
     if (discordReplyReference && (typeof discordReplyReference.messageId !== 'string' ||
         (discordReplyReference.channelId !== undefined && typeof discordReplyReference.channelId !== 'string'))) return;
     const attachments = event.attachments ?? [], unsupported = event.unsupported ?? [];
@@ -77,7 +78,7 @@ function decode(row: InboxIngressRecord): StoredInput | undefined {
         [a.absPath, a.originalName, a.mimeType].every(x => typeof x === 'string')) ||
         !Array.isArray(unsupported) || !unsupported.every(a => a && typeof a.type === 'string' && typeof a.label === 'string')) return;
     return { version: 1, event: { channelName, senderId, chatId, contextId, messageId, text, interactionSource,
-      speaker, invoked, attachments, unsupported, replyContext, feishuReplyAttachments, telegramHistoryTrigger, discordReplyReference, inboxIdentity, scopeKey, replyThread },
+      speaker, invoked, attachments, unsupported, replyContext, feishuReplyAttachments, ...(feishuTopicRootId ? { feishuTopicRootId } : {}), telegramHistoryTrigger, discordReplyReference, inboxIdentity, scopeKey, replyThread },
       sessionId: typeof value.sessionId === 'string' ? value.sessionId : undefined,
       clientId: typeof value.clientId === 'string' ? value.clientId : undefined, gatePending: value.gatePending === true, queuedNotified: value.queuedNotified === true,
       queuedReactionId: typeof value.queuedReactionId === 'string' ? value.queuedReactionId : undefined };

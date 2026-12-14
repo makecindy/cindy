@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { parseHookMessage, type HookMessage } from '@cindy/slack-hook-protocol';
-import type { InboxDeliveryReader, InboxIngressRecord, TaskInboxIngress } from '../localDb/taskInboxIngress.js';
+import { TaskInboxTransitionError, type InboxDeliveryReader, type InboxIngressRecord, type TaskInboxIngress } from '../localDb/taskInboxIngress.js';
 
 type DispatchFrame = Extract<HookMessage, { type: 'task.dispatch' }>;
 interface StoredHookInput {
@@ -75,7 +75,20 @@ export function hookInboxTicket(inbox: TaskInboxIngress, row: InboxIngressRecord
       if (sealedByTicket) { assertAuthorized(); return true; }
       const nextReservation = { ...reservation, sealed: true };
       const payload = JSON.stringify({ ...input, target, reservation: nextReservation });
-      const sealed = await inbox.updateClaim(row, payload, assertAuthorized);
+      let sealed: boolean;
+      try {
+        sealed = await inbox.updateClaim(row, payload, assertAuthorized);
+      } catch (error) {
+        if (error instanceof TaskInboxTransitionError && error.committed) {
+          row = { ...row, payload };
+          const { reservation: _reservation, ...pending } = input;
+          const pendingPayload = JSON.stringify({ ...pending, ...(target ? { target } : {}) });
+          if (await inbox.requeueClaim(row, pendingPayload).catch(() => false)) {
+            row = { ...row, phase: 'pending', payload: pendingPayload };
+          }
+        }
+        throw error;
+      }
       if (sealed) { row = { ...row, payload }; reservation = nextReservation; sealedByTicket = true; }
       return sealed;
     },

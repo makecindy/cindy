@@ -298,6 +298,8 @@ describe('feishu inbound message dedupe', () => {
       expect(admit).toHaveBeenCalledTimes(2);
       expect(admit.mock.calls[0][0].inboxIdentity).toMatch(/^feishu-logical:/);
       expect(admit.mock.calls[1][0].inboxIdentity).toBe(admit.mock.calls[0][0].inboxIdentity);
+      expect(admit.mock.calls[1][0].feishuTopicRootId).toBe('om_group_durable');
+      expect(mocks.pushReplyAnchor).toHaveBeenCalledWith('g/oc_chat1/omt_existing', 'om_group_durable', 'om_group_durable');
       expect(events).toHaveLength(0);
     } finally { delete scope.admitInbound; }
   });
