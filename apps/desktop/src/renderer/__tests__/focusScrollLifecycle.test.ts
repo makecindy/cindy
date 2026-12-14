@@ -298,8 +298,8 @@ describe('MessageStream focus cancellation wiring', () => {
 
   it('cancels the old focus before the portaled previous-message chip starts smooth scrolling', () => {
     const previousMessageJump = sourceBetween(
-      'const handleJumpToPrevUserMsg = useCallback(() => {',
-      'const prevPreview =',
+      'const handlePrevUserMsgJump = useCallback((clientId: string) => {',
+      'const navRailEntries = useMemo(',
     );
     const cancelIndex = previousMessageJump.indexOf(
       'cancelFocusJump({ consumeDeferredDelete: true });',
@@ -313,7 +313,7 @@ describe('MessageStream focus cancellation wiring', () => {
     expect(smoothScrollIndex).toBeGreaterThanOrEqual(0);
     expect(cancelIndex).toBeLessThan(beginIndex);
     expect(beginIndex).toBeLessThan(smoothScrollIndex);
-    expect(previousMessageJump).toContain('clientId: prevUserMsgId');
+    expect(previousMessageJump).toContain('data-user-msg-id=');
     expect(previousMessageJump).toContain("selector: 'user-message'");
   });
 
