@@ -975,6 +975,34 @@ describe('plugin engine account pool', () => {
     expect(unbindModelGroupSession(sid)).toBe(true);
   });
 
+  it('starts and resumes a prebound model-group task on the routed account without account-change failure', async () => {
+    await updatePluginEnginePool(ENGINE, pool => ({ ...pool, strategy: 'order' }));
+    const sid = 'remote-prebound-acp';
+    const model = 'dsh-v1';
+    expect(bindModelGroupSession(sid, { type: 'route', id: 'dsh-route' }, modelGroupCandidateKey({
+      agentKind: 'acp', providerId: PROVIDER, model, accountId: B,
+    }))).toBe(true);
+
+    const start = vi.fn(async (options: StartSessionOptions) => ({
+      id: options.resumeSessionId ?? 'native-prebound-b',
+      close: vi.fn(async () => undefined),
+    } as unknown as AgentSessionHandle));
+    const agent = withPluginEngineAccounts({ kind: 'acp', startSession: start } as unknown as BaseAgent);
+    const options = { providerId: PROVIDER, sessionId: sid, model, workingDir: '/w' } as StartSessionOptions;
+
+    const first = await agent.startSession(options);
+    expect(path.basename(start.mock.calls[0]![0][NATIVE_SUBSCRIPTION_ACCOUNT]!.configDir)).toBe(B);
+    expect(readSessionBoundPluginEngineAccount(sid, PROVIDER, first.id)).toBe(B);
+    expect(readSessionBoundPluginEngineAccount('legacy-task', PROVIDER, 'native-legacy-default')).toBe('default');
+    await first.close();
+
+    const resumed = await agent.startSession({ ...options, resumeSessionId: first.id });
+    expect(path.basename(start.mock.calls[1]![0][NATIVE_SUBSCRIPTION_ACCOUNT]!.configDir)).toBe(B);
+    expect(resumed.id).toBe(first.id);
+    await resumed.close();
+    expect(unbindModelGroupSession(sid)).toBe(true);
+  });
+
   it('re-reads an idle task account before sending once its last answer is old, and moves the task when it signed out', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {

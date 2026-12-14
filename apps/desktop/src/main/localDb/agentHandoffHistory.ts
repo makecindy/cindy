@@ -1,11 +1,12 @@
 import { and, eq, gt, lt, gte, desc, isNull, or, inArray, sql } from 'drizzle-orm';
 import { createAutoReviewIntentProjection, type OrcaLeadRevocation } from '@cindy/maker-shared/auto-review-intent';
 import { ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX } from '@cindy/maker-shared/interaction';
+import type { DbClient } from './client/DbClient.js';
 import { getDbClient, type CurrentDbClientSnapshot } from './client/current.js';
 import { messages, orcaTeams, orcaWorkers, sessions } from './schema.js';
 
 const messageRowid = sql<number>`rowid`;
-type HistoryDb = ReturnType<typeof getDbClient>['drizzle'];
+type HistoryDb = DbClient['drizzle'];
 const { isSharedGuest } = createAutoReviewIntentProjection();
 
 function hasSharedTaskAuthor() {
@@ -51,8 +52,9 @@ export async function listMessagesForAgentHandoff(
   after?: HistoryCursor,
   role?: HistoryRole,
   before?: HistoryCursor,
+  client?: DbClient,
 ): Promise<AgentHandoffHistoryRow[]> {
-  return (await readHistoryPage(sessionId, { limit, role, after, before })).messages;
+  return (await readHistoryPage(sessionId, { limit, role, after, before, client })).messages;
 }
 
 export type HistoryCursor = { createdAt: number; rowid: number };
@@ -66,6 +68,7 @@ export function readAgentHandoffHistoryPage(
     after?: HistoryCursor;
     before?: HistoryCursor;
     detectTruncation?: boolean;
+    client?: DbClient;
   },
 ): Promise<{ messages: AgentHandoffHistoryRow[]; complete: boolean; overflowCursor?: HistoryCursor }> {
   return readHistoryPage(sessionId, options);
@@ -78,7 +81,8 @@ export function readAutoReviewHistoryPage(sessionId: string): Promise<{ messages
 export function readWorkerAutoReviewHistoryPage(sessionId: string, owner: CurrentDbClientSnapshot, limit: number | null = 400) {
   return readHistoryPage(sessionId, {
     limit, role: 'authorization', detectTruncation: true, ownerEpoch: owner.clientEpoch,
-  }, owner.client.drizzle);
+    client: owner.client,
+  });
 }
 
 function authorizationAuthorityTime(row: AgentHandoffHistoryRow): number {
@@ -178,12 +182,19 @@ export async function readLatestVisibleLeadGuest(db: HistoryDb, sessionId: strin
 
 async function readHistoryPage(
   sessionId: string,
-  { limit, role, after, before, detectTruncation, allowOrcaLeadInheritance, ownerEpoch }: {
-    limit: number | null; role?: HistoryRole; after?: HistoryCursor; before?: HistoryCursor; detectTruncation?: boolean; allowOrcaLeadInheritance?: boolean;
+  { limit, role, after, before, detectTruncation, allowOrcaLeadInheritance, client, ownerEpoch }: {
+    limit: number | null;
+    role?: HistoryRole;
+    after?: HistoryCursor;
+    before?: HistoryCursor;
+    detectTruncation?: boolean;
+    allowOrcaLeadInheritance?: boolean;
+    client?: DbClient;
     ownerEpoch?: number;
   },
-  db = getDbClient().drizzle,
 ): Promise<{ messages: AgentHandoffHistoryRow[]; complete: boolean; overflowCursor?: HistoryCursor; orcaLeadRevocation?: OrcaLeadRevocation }> {
+  const dbClient = client ?? getDbClient();
+  const db = dbClient.drizzle;
   const [sessRow] = await readHistorySession(db, sessionId);
   const afterWatermark =
     after === undefined
@@ -385,7 +396,8 @@ async function readHistoryPage(
         role: 'authorization',
         detectTruncation,
         allowOrcaLeadInheritance: false,
-      }, db);
+        client: dbClient,
+      });
       if (leadPage.messages.length > 0 || !leadPage.complete) {
         const merged = [
           ...leadPage.messages.map((row, index) => ({ row, sourceOrder: 0, index, at: authorizationAuthorityTime(row) })),

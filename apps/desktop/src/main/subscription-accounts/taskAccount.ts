@@ -4,9 +4,18 @@ import { readAccountBinding, readPool, writeAccountBindings } from './store.js';
 import { accountProviderId, pinnedOwnAccount, providerAccounts, resolveSubscriptionPoolProvider } from './placement.js';
 import { apiKeyPoolMembers, legacyApiKeyPoolBinding } from './apiKeyMembers.js';
 
-export function readSessionBoundSubscriptionAccount(sessionId: string, providerId: string): string | undefined {
+export function readSessionBoundSubscriptionAccount(
+  sessionId: string,
+  providerId: string,
+  nativeSessionId?: string | null,
+): string | undefined {
   const ref = resolveSubscriptionPoolProvider(providerId);
-  return ref ? readAccountBinding(`task:${sessionId}`, ref.kind)?.accountId : undefined;
+  if (!ref) return undefined;
+  if (nativeSessionId) {
+    const nativeBound = readAccountBinding(`native:${nativeSessionId}`, ref.kind)?.accountId;
+    if (nativeBound) return nativeBound;
+  }
+  return readAccountBinding(`task:${sessionId}`, ref.kind)?.accountId;
 }
 
 export async function bindSessionSubscriptionAccount(
