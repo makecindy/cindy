@@ -696,7 +696,7 @@ export function remoteAgentLinkError(error: { code?: string; message?: string } 
   const causeCode = typeof code === 'string' && code !== 'IPC_ERROR' ? code : envelopeCode;
   const displayCode = remoteAgentLinkGuidanceCode(causeCode);
   const diagnostic = displayCode && causeCode && envelopeCode !== causeCode ? `[${causeCode}] ${message}` : message;
-  const keepRemoteError = /^\[REMOTE_AGENT_[A-Z_]+\]/.test(message)
+  const keepRemoteError = (displayCode !== undefined && envelopeCode === displayCode)
     || ((code === 'ACCESS_REVOKED' || code === 'REMOTE_DISABLED')
       && envelopeCode?.startsWith('REMOTE_AGENT_SHARE_') === true)
     || (!displayCode && /^\[REMOTE_[A-Z_]+\]/.test(message));
@@ -709,7 +709,7 @@ export function remoteAgentLinkError(error: { code?: string; message?: string } 
   if (failure) noteRemoteSendFailure(wrapped, failure);
   const preservedCode = typeof code === 'string'
     ? code
-    : causeCode && !causeCode.startsWith('REMOTE_AGENT_')
+    : causeCode && !displayCode && !causeCode.startsWith('REMOTE_AGENT_')
       ? causeCode
       : undefined;
   return preservedCode ? Object.assign(wrapped, { code: preservedCode }) : wrapped;
