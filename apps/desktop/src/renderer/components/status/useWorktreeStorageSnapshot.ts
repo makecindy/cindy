@@ -7,7 +7,7 @@ import {
 } from '@/contexts/dataOwnerGeneration';
 import { useWorktreeStorageVisibility } from '@/hooks/useWorktreeStorageVisibility';
 import { readWorktreeCandidates } from '@/lib/worktreeStorageReads';
-import type { WorktreeCleanupCandidatesResponse } from '../../../shared/worktreeWorkspaceClutter';
+import type { WorktreeCleanupCandidatesResponse, WorktreeStoragePageRequest } from '../../../shared/worktreeWorkspaceClutter';
 import { normalizeWorktreePathKey } from './worktreeStorageModel';
 
 const SNAPSHOT_CACHE_TTL_MS = 45_000;
@@ -24,8 +24,8 @@ interface CachedSnapshotEntry {
 interface InFlightRequestEntry {
   promise: Promise<WorktreeCleanupCandidatesResponse | null>;
   epoch: number;
-  refreshSizes: boolean;
-  viewId: string;
+  cacheKey: string;
+  page: string;
   invalidated?: boolean;
 }
 
@@ -114,7 +114,7 @@ function pruneSnapshotCaches(owner: DataOwnerGeneration, now = Date.now()): void
   }
 
   for (const key of requestEpochs.keys()) {
-    if (!key.startsWith(ownerPrefix) || (!snapshotCache.has(key) && !inFlightRequests.has(key))) {
+    if (!key.startsWith(ownerPrefix) || (!snapshotCache.has(key) && ![...inFlightRequests.values()].some(request => request.cacheKey === key))) {
       requestEpochs.delete(key);
     }
   }
@@ -262,6 +262,7 @@ async function fetchSnapshot(
   aliasRepo: string | null | undefined,
   refreshSizes: boolean,
   viewId: string,
+  page?: WorktreeStoragePageRequest,
 ): Promise<WorktreeCleanupCandidatesResponse | null> {
   const api = window.electronAPI?.worktreeCleanupCandidates;
   if (typeof api !== 'function') return null;
@@ -276,51 +277,43 @@ async function fetchSnapshot(
     const cached = readFreshCachedSnapshot(cacheKey, Date.now(), owner);
     if (cached && !cached.invalidated) return cached.data;
   }
-  const existing = inFlightRequests.get(cacheKey);
-  const joinsExisting = existing?.epoch === currentEpoch;
-  if (joinsExisting && existing.viewId === viewId && (!refreshSizes || existing.refreshSizes)) return existing.promise;
-
+  const requestKey = `${cacheKey}\0${viewId}`;
+  const pageKey = JSON.stringify({ refreshSizes, ...page });
+  const existing = inFlightRequests.get(requestKey);
+  if (existing?.epoch === currentEpoch && existing.page === pageKey) return existing.promise;
   const capturedGlobalEpoch = globalEpoch;
-  const capturedEpoch = joinsExisting ? bumpCacheKeyEpoch(cacheKey) : currentEpoch;
-
-  const promise = readWorktreeCandidates(baseRepo, refreshSizes, snapshotCache.get(cacheKey)?.invalidated === true, false, viewId)
+  const promise = readWorktreeCandidates(baseRepo, refreshSizes, snapshotCache.get(cacheKey)?.invalidated === true, false, viewId, page)
     .then((res) => {
-      if (
-        !isDataOwnerGenerationCurrent(owner) ||
-        !res ||
-        capturedGlobalEpoch !== globalEpoch ||
-        (requestEpochs.get(cacheKey) ?? 0) !== capturedEpoch
-      ) {
+      const current = inFlightRequests.get(requestKey);
+      if (!isDataOwnerGenerationCurrent(owner) || !res || current?.promise !== promise
+        || capturedGlobalEpoch !== globalEpoch || (requestEpochs.get(cacheKey) ?? 0) !== currentEpoch) {
         return null;
       }
-      const resolvedKey = makeCacheKey(owner, res.baseRepo);
-      const entry: CachedSnapshotEntry = { data: res, fetchedAt: Date.now(), invalidated: inFlightRequests.get(cacheKey)?.invalidated };
-      writeCachedSnapshot(cacheKey, entry, owner);
-      if (resolvedKey !== cacheKey) writeCachedSnapshot(resolvedKey, entry, owner);
-      if (aliasKey && aliasKey !== cacheKey && aliasKey !== resolvedKey) {
-        writeCachedSnapshot(aliasKey, entry, owner);
+      if (!page?.cursor) {
+        const resolvedKey = makeCacheKey(owner, res.baseRepo);
+        const entry: CachedSnapshotEntry = { data: res, fetchedAt: Date.now(), invalidated: current.invalidated };
+        writeCachedSnapshot(cacheKey, entry, owner);
+        if (resolvedKey !== cacheKey) writeCachedSnapshot(resolvedKey, entry, owner);
+        if (aliasKey && aliasKey !== cacheKey && aliasKey !== resolvedKey) writeCachedSnapshot(aliasKey, entry, owner);
+        emitStoreChange();
       }
-      emitStoreChange();
       return res;
     })
     .catch(() => null)
     .finally(() => {
-      const current = inFlightRequests.get(cacheKey);
-      if (current?.promise === promise) {
-        inFlightRequests.delete(cacheKey);
-      }
+      if (inFlightRequests.get(requestKey)?.promise === promise) inFlightRequests.delete(requestKey);
       pruneSnapshotCaches(getDataOwnerGeneration());
     });
-
-  inFlightRequests.set(cacheKey, { promise, epoch: capturedEpoch, refreshSizes, viewId });
+  inFlightRequests.set(requestKey, { promise, epoch: currentEpoch, cacheKey, page: pageKey });
   return promise;
 }
 
 function markSnapshotStale(cacheKey: string): void {
   const entry = snapshotCache.get(cacheKey);
   if (entry) entry.invalidated = true;
-  const inFlight = inFlightRequests.get(cacheKey);
-  if (inFlight) inFlight.invalidated = true;
+  for (const inFlight of inFlightRequests.values()) {
+    if (inFlight.cacheKey === cacheKey) inFlight.invalidated = true;
+  }
 }
 
 function handleSharedWorktreeChanged(payload?: { sessionId?: string; baseRepo?: string }): void {
@@ -376,7 +369,7 @@ function detachSharedWorktreeChangedListenerIfUnused(): void {
   }
 }
 
-const storageViews = new Map<string, string>();
+const storageViews = new Map<string, Set<string>>();
 
 export async function runWorktreeStorageCleanup<T>(params: {
   baseRepo: string;
@@ -410,7 +403,8 @@ export async function runWorktreeStorageCleanup<T>(params: {
   } finally {
     try {
       const key = makeCacheKey(owner, baseRepo);
-      const viewId = storageViews.get(key) ?? (aliasRepo ? storageViews.get(makeCacheKey(owner, aliasRepo)) : undefined);
+      const views = storageViews.get(key) ?? (aliasRepo ? storageViews.get(makeCacheKey(owner, aliasRepo)) : undefined);
+      const viewId = views?.values().next().value;
       if (viewId && isDataOwnerGenerationCurrent(owner)) await fetchSnapshot(baseRepo, true, aliasRepo, false, viewId);
       else {
         snapshotCache.delete(key);
@@ -437,11 +431,12 @@ export function isWorktreeStorageCleaning(baseRepo: string | null): boolean {
 export function useWorktreeStorageSnapshot(params: {
   baseRepo: string | null;
   sessionId?: string | null;
+  currentPath?: string | null;
   enabled: boolean;
   isRunning: boolean;
   popoverOpen: boolean;
 }) {
-  const { baseRepo, sessionId = null, enabled, isRunning, popoverOpen } = params;
+  const { baseRepo, sessionId = null, currentPath, enabled, isRunning, popoverOpen } = params;
   const activeRepo = enabled && baseRepo ? baseRepo : null;
   const owner = getDataOwnerGeneration();
   const cacheKey = activeRepo ? makeCacheKey(owner, activeRepo) : '';
@@ -480,6 +475,14 @@ export function useWorktreeStorageSnapshot(params: {
   mainBranchRef.current = cachedData?.mainBranch ?? null;
   const visible = useWorktreeStorageVisibility();
   const demandRef = useRef<string | null>(null);
+  const pageRef = useRef<string | undefined>(undefined);
+  const [viewPage, setViewPage] = useState<{ id: string; data: WorktreeCleanupCandidatesResponse } | null>(null);
+  useEffect(() => {
+    if (activeCleanAction) {
+      pageRef.current = undefined;
+      setViewPage(null);
+    }
+  }, [activeCleanAction]);
   const [diskSpace, setDiskSpace] = useState<WorktreeCleanupCandidatesResponse | null>(null);
 
   useEffect(() => {
@@ -513,7 +516,7 @@ export function useWorktreeStorageSnapshot(params: {
   }, [sessionId, repoKey, resolvedRepoKey]);
 
   const refresh = useCallback(
-    async (options?: { force?: boolean; refreshSizes?: boolean }): Promise<WorktreeCleanupCandidatesResponse | null> => {
+    async (options?: { force?: boolean; refreshSizes?: boolean; nextCursor?: string }): Promise<WorktreeCleanupCandidatesResponse | null> => {
       if (!activeRepo || !cacheKey) return null;
       const viewId = demandRef.current;
       if (!viewId) {
@@ -524,13 +527,18 @@ export function useWorktreeStorageSnapshot(params: {
       const seq = ++requestSeqRef.current;
       const hasCached = readCachedSnapshot(cacheKey) !== null;
       setPendingState({ key: cacheKey, loading: !hasCached, refreshing: hasCached });
-      const next = await fetchSnapshot(activeRepo, options?.force === true, undefined, options?.refreshSizes === true, viewId);
+      const cursor = options?.nextCursor ?? pageRef.current;
+      const forceRefresh = options?.refreshSizes === true && !options.nextCursor;
+      const next = await fetchSnapshot(activeRepo, options?.force === true, undefined, forceRefresh, viewId, {
+        cursor, ...(currentPath ? { currentPath } : {}), ...(forceRefresh ? { forceRefresh } : {}),
+      });
       if (activeKeyRef.current === cacheKey && seq === requestSeqRef.current) {
+        if (next) { pageRef.current = cursor; setViewPage(cursor ? { id: viewId, data: next } : null); }
         setPendingState({ key: cacheKey, loading: false, refreshing: false });
       }
       return next;
     },
-    [activeRepo, cacheKey],
+    [activeRepo, cacheKey, currentPath],
   );
 
   useEffect(() => {
@@ -538,13 +546,17 @@ export function useWorktreeStorageSnapshot(params: {
     if (!activeRepo || !cacheKey || !popoverOpen || !visible) return;
     const viewId = crypto.randomUUID();
     demandRef.current = viewId;
-    storageViews.set(cacheKey, viewId);
+    pageRef.current = undefined;
+    const views = storageViews.get(cacheKey) ?? new Set<string>();
+    views.add(viewId);
+    storageViews.set(cacheKey, views);
     if (!isCurrentlyCleaning()) void refresh({ force: true });
     return () => {
       demandRef.current = null;
-      if (storageViews.get(cacheKey) === viewId) storageViews.delete(cacheKey);
+      views.delete(viewId);
+      if (!views.size) storageViews.delete(cacheKey);
       requestSeqRef.current += 1;
-      bumpCacheKeyEpoch(cacheKey);
+      inFlightRequests.delete(`${cacheKey}\0${viewId}`);
       void readWorktreeCandidates(activeRepo, false, false, true, viewId).catch(() => {});
     };
   }, [activeRepo, cacheKey, popoverOpen, visible, isCurrentlyCleaning, refresh]);
@@ -611,9 +623,10 @@ export function useWorktreeStorageSnapshot(params: {
     (snapshotCache.get(cacheKey)?.invalidated === true || !isFresh);
 
   const volume = diskSpace?.baseRepo === activeRepo ? diskSpace : null;
+  const displayed = popoverOpen && viewPage && viewPage.id === demandRef.current ? viewPage.data : cachedData;
   const data = useMemo(() => activeRepo ? {
-    ...(cachedData ?? { baseRepo: activeRepo, items: [], totalIdleBytes: 0, safeReclaimableBytes: 0, isMacOs: volume?.isMacOs ?? false }),
+    ...(displayed ?? { baseRepo: activeRepo, items: [], totalIdleBytes: 0, safeReclaimableBytes: 0, isMacOs: volume?.isMacOs ?? false }),
     ...(volume ? { diskFreeBytes: volume.diskFreeBytes, diskTotalBytes: volume.diskTotalBytes } : {}),
-  } : null, [activeRepo, cachedData, volume]);
+  } : null, [activeRepo, displayed, volume]);
   return { data, hasSnapshot: cachedData !== null, isInitialLoading, isRefreshing, isStale, activeCleanAction, refresh };
 }

@@ -1566,13 +1566,59 @@ describe('WorktreeStorageChip', () => {
     expect(getWorktreeStorageCacheStatsForTests().subscriberCount).toBe(0);
   });
 
+  it('keeps cold and protected current tasks archivable without scanning or showing a zero size', async () => {
+    const archive = vi.fn().mockResolvedValue(true);
+    const current = mockSessions.current[0];
+    const baseRepo = makeCandidatesResponse().baseRepo;
+    render(<WorktreeStorageChip baseRepo={baseRepo} isWorktreeSession={true}
+      currentWorktreePath={current.worktreePath ?? null} currentSessionId={current.id} isRunning={false}
+      onArchiveSession={archive} />);
+    expect(screen.getByTestId('worktree-storage-trigger').textContent).toBe('未估算');
+    expect(candidatesMock).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(screen.getByTestId('worktree-storage-footer-archive-btn')); });
+    expect(archive).toHaveBeenCalledWith(current);
+    expect(candidatesMock).not.toHaveBeenCalled();
+  });
+
+  it('ignores a closed panel reply after reopening and switching repositories', async () => {
+    const firstRepo = makeCandidatesResponse().baseRepo;
+    const secondRepo = '/projects/second';
+    const pending: Array<{ repo: string; view: string; resolve: (value: WorktreeCleanupCandidatesResponse) => void }> = [];
+    const read = vi.fn(({ baseRepo, viewId, cacheOnly }: { baseRepo: string; viewId?: string; cacheOnly?: boolean }) =>
+      cacheOnly ? Promise.resolve(null) : new Promise<WorktreeCleanupCandidatesResponse>(resolve => {
+        pending.push({ repo: baseRepo, view: viewId!, resolve });
+      }));
+    Object.assign(window.electronAPI, { worktreeCleanupCandidatesV3: read });
+    const props = { isWorktreeSession: true, currentWorktreePath: null, currentSessionId: 'session', isRunning: false, onArchiveSession: vi.fn() };
+    const view = render(<WorktreeStorageChip {...props} baseRepo={firstRepo} />);
+    const toggle = () => fireEvent.click(screen.getByTestId('worktree-storage-trigger'));
+
+    await act(async () => { toggle(); });
+    await act(async () => { toggle(); });
+    await act(async () => { toggle(); });
+    expect(pending).toHaveLength(2);
+    expect(pending[0].view).not.toBe(pending[1].view);
+    expect(read).toHaveBeenCalledWith({ baseRepo: firstRepo, cacheOnly: true, viewId: pending[0].view });
+    view.rerender(<WorktreeStorageChip {...props} baseRepo={secondRepo} />);
+    await act(async () => { toggle(); });
+    expect(pending.map(entry => entry.repo)).toEqual([firstRepo, firstRepo, secondRepo]);
+
+    await act(async () => { pending[2].resolve(makeCandidatesResponse({ baseRepo: secondRepo, measuredCount: 1, candidateCount: 2 })); });
+    expect(screen.getByText('本批已统计 1/2')).toBeTruthy();
+    await act(async () => {
+      for (const entry of pending.slice(0, 2)) entry.resolve(makeCandidatesResponse({ measuredCount: 8, candidateCount: 9 }));
+    });
+    expect(screen.queryByText('本批已统计 8/9')).toBeNull();
+    expect(screen.getByText('本批已统计 1/2')).toBeTruthy();
+  });
+
   it('keeps a closed footer quiet for ten minutes and scans only the opened repository', async () => {
     const baseRepo = 'D:\\repos\\flash-party-retro';
     const measured = makeCandidatesResponse({ sizeMeasuredAt: Date.now(), measuredCount: 6, candidateCount: 1300 });
     const readV2 = vi.fn(async ({ cacheOnly }: { cacheOnly?: boolean }) => cacheOnly
       ? { ...measured, items: [], totalIdleBytes: 0, safeReclaimableBytes: 0 }
       : measured);
-    (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI.worktreeCleanupCandidatesV2 = readV2;
+    (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI.worktreeCleanupCandidatesV3 = readV2;
     const props = { baseRepo, isWorktreeSession: true, currentWorktreePath: measured.items[0].path,
       currentSessionId: 'sess-cur', onArchiveSession: vi.fn().mockResolvedValue(true) };
     const view = render(<WorktreeStorageChip {...props} isRunning={true} />);
@@ -1584,7 +1630,7 @@ describe('WorktreeStorageChip', () => {
     expect(trigger.textContent).toBe('未估算');
     await act(async () => { fireEvent.click(trigger); });
     expect(readV2).toHaveBeenLastCalledWith(expect.objectContaining({ baseRepo, viewId: expect.any(String) }));
-    expect(screen.getByText('已统计 6/1300')).toBeTruthy();
+    expect(screen.getByText('本批已统计 6/1300')).toBeTruthy();
     await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
     expect(readV2).toHaveBeenCalledTimes(2);
     view.unmount();

@@ -3,10 +3,15 @@ import os from 'node:os';
 import { accessSync, constants } from 'node:fs';
 import path from 'node:path';
 
-const backgroundScope = new AsyncLocalStorage<boolean>();
+const backgroundScope = new AsyncLocalStorage<true | AbortSignal>();
 
 export function isWorktreeProbe(): boolean {
-  return backgroundScope.getStore() === true;
+  return backgroundScope.getStore() !== undefined;
+}
+
+export function currentWorktreeProbeSignal(): AbortSignal | undefined {
+  const scope = backgroundScope.getStore();
+  return scope === true ? undefined : scope;
 }
 
 const MAX_LOAD_PER_CPU = 1.2;
@@ -14,6 +19,7 @@ const BUSY_RETRY_MS = 10_000;
 const PROBE_INTERVAL_MS = 250;
 const MAX_QUEUED_PROBES = 16;
 const MAX_CACHE_ENTRIES = 4_096;
+const VIEW_TIMEOUT_RETRY_MS = 5 * 60_000;
 
 export class WorktreeProbeQueue {
   private readonly pending: Array<() => Promise<void>> = [];
@@ -29,7 +35,7 @@ export class WorktreeProbeQueue {
     return new Promise((resolve, reject) => {
       const run = AsyncResource.bind(async () => {
         signal?.removeEventListener('abort', cancel);
-        try { resolve(await backgroundScope.run(true, probe)); }
+        try { resolve(await backgroundScope.run(signal ?? true, probe)); }
         catch (error) { reject(error); }
       });
       const cancel = () => {
@@ -81,11 +87,54 @@ export class WorktreeProbeQueue {
 
 export const worktreeProbeQueue = new WorktreeProbeQueue();
 
+export class WorktreeProbeSubscribers {
+  private readonly controller = new AbortController();
+  private readonly listeners = new Map<AbortSignal, () => void>();
+  private permanent = false;
+
+  get signal(): AbortSignal { return this.controller.signal; }
+
+  add(signal?: AbortSignal): void {
+    if (!signal) {
+      this.permanent = true;
+      return;
+    }
+    if (signal.aborted || this.listeners.has(signal)) return;
+    const remove = () => {
+      this.listeners.delete(signal);
+      if (!this.permanent && !this.listeners.size) this.controller.abort(signal.reason);
+    };
+    this.listeners.set(signal, remove);
+    signal.addEventListener('abort', remove, { once: true });
+  }
+
+  detach(): void {
+    for (const [signal, remove] of this.listeners) signal.removeEventListener('abort', remove);
+    this.listeners.clear();
+  }
+}
+
+export function waitForWorktreeProbe<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T | null> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.resolve(null);
+  return new Promise((resolve, reject) => {
+    const cancel = () => resolve(null);
+    signal.addEventListener('abort', cancel, { once: true });
+    void promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', cancel));
+  });
+}
+
+interface Pending<T> {
+  subscribers: WorktreeProbeSubscribers;
+  promise: Promise<T | null>;
+}
+
 interface Entry<T> {
   identity: string;
   value: T | null;
   expiresAt: number;
-  pending?: Promise<T | null>;
+  failureUntil: number;
+  pending?: Pending<T>;
 }
 
 export class WorktreeProbeCache<T> {
@@ -98,7 +147,14 @@ export class WorktreeProbeCache<T> {
     private readonly now = Date.now,
   ) {}
 
-  read(key: string, identity: string, probe: () => Promise<T | null>,
+  wouldSchedule(key: string, identity: string, refresh = false): boolean {
+    const entry = this.entries.get(key);
+    if (!entry || entry.identity !== identity) return true;
+    return !entry.pending
+      && entry.failureUntil <= this.now() && (refresh || entry.expiresAt <= this.now());
+  }
+
+  read(key: string, identity: string, probe: (signal: AbortSignal) => Promise<T | null>,
     { refresh = false, wait = false, cacheOnly = false, onPending, signal, freshOnly = false }: {
       refresh?: boolean; wait?: boolean; cacheOnly?: boolean; onPending?: () => void; signal?: AbortSignal; freshOnly?: boolean;
     } = {},
@@ -106,22 +162,34 @@ export class WorktreeProbeCache<T> {
     let entry = this.entries.get(key);
     if (entry?.identity !== identity) {
       if (cacheOnly) return null;
-      entry = { identity, value: null, expiresAt: 0 };
+      entry = { identity, value: null, expiresAt: 0, failureUntil: 0 };
       this.entries.set(key, entry);
     }
     const current = entry;
-    if (refresh) current.expiresAt = 0;
-    if (!cacheOnly && !signal?.aborted && !current.pending && current.expiresAt <= this.now()) {
-      current.pending = this.queue.enqueue(async () => {
+    if (!cacheOnly && !signal?.aborted && this.wouldSchedule(key, identity, refresh)) {
+      if (refresh) current.expiresAt = 0;
+      const subscribers = new WorktreeProbeSubscribers();
+      subscribers.add(signal);
+      const shared = subscribers.signal;
+      let started = false;
+      const promise = this.queue.enqueue(async () => {
         if (this.entries.get(key) !== current) return null;
-        const value = await probe().catch(() => null);
-        if (signal?.aborted || this.entries.get(key) !== current) return null;
-        if (value !== null) current.value = value;
-        const ttl = value === null ? this.retryMs
-          : typeof this.ttlMs === 'number' ? this.ttlMs : this.ttlMs(value);
-        current.expiresAt = this.now() + ttl;
+        started = true;
+        const value = await probe(shared).catch(() => null);
+        if (shared.aborted || this.entries.get(key) !== current) return null;
+        if (value !== null) {
+          current.value = value;
+          current.expiresAt = this.now() + (typeof this.ttlMs === 'number' ? this.ttlMs : this.ttlMs(value));
+        } else {
+          current.failureUntil = this.now() + this.retryMs;
+        }
         return value;
-      }, signal).finally(() => {
+      }, shared).finally(() => {
+        subscribers.detach();
+        if (current.pending?.promise !== promise) return;
+        if (started && shared.reason?.name === 'TimeoutError') {
+          current.failureUntil = this.now() + VIEW_TIMEOUT_RETRY_MS;
+        }
         current.pending = undefined;
         if (this.entries.size <= MAX_CACHE_ENTRIES) return;
         for (const [oldKey, oldEntry] of this.entries) {
@@ -129,14 +197,23 @@ export class WorktreeProbeCache<T> {
           if (this.entries.size <= MAX_CACHE_ENTRIES) break;
         }
       });
+      current.pending = { subscribers, promise };
     }
-    if (current.pending && !wait) onPending?.();
-    const value = freshOnly && current.expiresAt <= this.now() ? null : current.value;
-    return wait ? current.pending ?? value : value;
+    const pending = current.pending;
+    if (pending && !pending.subscribers.signal.aborted) {
+      if (!cacheOnly || wait) pending.subscribers.add(signal);
+      if (wait) return waitForWorktreeProbe(pending.promise, signal);
+      onPending?.();
+    }
+    return freshOnly && current.expiresAt <= this.now() ? null : current.value;
   }
 
   has(key: string): boolean {
     return this.entries.has(key);
+  }
+
+  lastValue(key: string): T | null {
+    return this.entries.get(key)?.value ?? null;
   }
 
   peek(key: string, identity: string): T | null {

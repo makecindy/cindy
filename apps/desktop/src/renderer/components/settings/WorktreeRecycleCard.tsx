@@ -78,7 +78,7 @@ export function WorktreeRecycleCard() {
   const [overview, setOverview] = useState<WorktreeStorageOverviewResponse | null>(null);
   const [cleaningRepo, setCleaningRepo] = useState<string | null>(null);
   const overviewBusy = useRef(false);
-  const viewRef = useRef<{ id: string; project?: string } | null>(null);
+  const viewRef = useRef<{ id: string; project?: string; cursor?: string } | null>(null);
   const visible = useWorktreeStorageVisibility();
   const storageOwner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration, getDataOwnerGeneration);
   const { entries: recentProjects, isLoading: projectsLoading } = useRecentWorkdirs();
@@ -94,7 +94,7 @@ export function WorktreeRecycleCard() {
     if (nextPolicy && policyWriteEpoch.current === epochAtStart) setPolicy(nextPolicy);
   }, []);
 
-  const refreshGovernance = useCallback(async (refreshSizes = false): Promise<void> => {
+  const refreshGovernance = useCallback(async (refreshSizes = false, nextCursor?: string): Promise<void> => {
     const api = window.electronAPI;
     const view = viewRef.current;
     if (!api || !view) return;
@@ -107,8 +107,11 @@ export function WorktreeRecycleCard() {
     try {
       const overviewPromise =
         typeof api.worktreeStorageOverview === 'function'
-          ? readWorktreeOverview(refreshSizes, false, view.id, view.project).then((nextOverview) => {
-              if (nextOverview && mountedRef.current && viewRef.current === view && isDataOwnerGenerationCurrent(owner)) setOverview(nextOverview);
+          ? readWorktreeOverview(refreshSizes, false, view.id, view.project, { cursor: nextCursor ?? view.cursor, forceRefresh: refreshSizes }).then((nextOverview) => {
+              if (nextOverview && mountedRef.current && viewRef.current === view && isDataOwnerGenerationCurrent(owner)) {
+                if (nextCursor) view.cursor = nextCursor;
+                setOverview(nextOverview);
+              }
             }).catch(() => undefined)
           : Promise.resolve();
       await Promise.all([refreshPolicy(), overviewPromise]);
@@ -123,6 +126,11 @@ export function WorktreeRecycleCard() {
   }, [refreshPolicy]);
   useEffect(() => {
     if (!visible || (projectsLoading && !project)) return;
+    if (!project && window.electronAPI?.worktreeStorageOverviewV3) {
+      setOverview(null);
+      void refreshPolicy();
+      return;
+    }
     setOverview(null);
     const viewId = crypto.randomUUID();
     viewRef.current = { id: viewId, project };
@@ -131,7 +139,7 @@ export function WorktreeRecycleCard() {
       viewRef.current = null;
       void readWorktreeOverview(false, true, viewId).catch(() => {});
     };
-  }, [visible, storageOwner, project, projectsLoading, refreshGovernance]);
+  }, [visible, storageOwner, project, projectsLoading, refreshGovernance, refreshPolicy]);
 
   const updatePolicy = useCallback(
     async (patch: Partial<Pick<WorktreeAutoCleanupPolicy, 'enabled' | 'idleDays' | 'deleteMergedBranches'>>) => {
@@ -478,6 +486,7 @@ export function WorktreeRecycleCard() {
   const totalIdleCount = overview ? overview.repos.reduce((sum, r) => sum + r.idleCount, 0) : 0;
   const totalSafeCount = overview ? overview.repos.reduce((sum, r) => sum + r.safeCount, 0) : 0;
   const hasUnavailableWorktrees = (overview?.unavailableCount ?? 0) > 0;
+  const scopedOverview = Boolean(project || overview?.repos.some(repo => repo.candidateCount !== undefined));
   const hasGovernanceApi =
     typeof window.electronAPI?.worktreeGetAutoCleanupPolicy === 'function' ||
     typeof window.electronAPI?.worktreeStorageOverview === 'function';
@@ -491,7 +500,8 @@ export function WorktreeRecycleCard() {
         action={
           overview && totalIdleCount > 0 ? (
             <span className="text-11 tabular-nums text-[var(--settings-section-sublabel)]">
-              {formatBytes(overview.totalIdleBytes)}
+              {overview.totalIdleBytes > 0 || overview.sizeMeasuredAt !== undefined
+                ? formatBytes(overview.totalIdleBytes) : t('ccAgent.worktreeStorage.notMeasured')}
             </span>
           ) : undefined
         }
@@ -567,12 +577,12 @@ export function WorktreeRecycleCard() {
                           size: overview.totalIdleBytes > 0 || overview.sizeMeasuredAt !== undefined
                             ? formatBytes(overview.totalIdleBytes) : t('ccAgent.worktreeStorage.notMeasured'),
                           safeCount: totalSafeCount,
-                          safeSize: overview.safeReclaimableBytes > 0 || totalSafeCount === 0
+                          safeSize: overview.safeReclaimableBytes > 0 || (!scopedOverview && totalSafeCount === 0)
                             ? formatBytes(overview.safeReclaimableBytes) : t('ccAgent.worktreeStorage.notMeasured'),
                         })
                       : hasUnavailableWorktrees
                         ? t('settings.worktreeStorage.overviewIncomplete')
-                        : t('settings.worktreeStorage.overviewEmpty')}
+                        : t(scopedOverview ? 'settings.worktreeStorage.overviewIncomplete' : 'settings.worktreeStorage.overviewEmpty')}
                 </p>
                 {overview?.sizeMeasuredAt !== undefined && (
                   <p className="mt-0.5 text-11 text-[var(--text-secondary)]">
@@ -605,6 +615,12 @@ export function WorktreeRecycleCard() {
                     }))}
                   />
                 )}
+                {overview?.repos[0]?.nextCursor && (
+                  <Button size="sm" variant="secondary" disabled={cleaningRepo !== null}
+                    onClick={() => void refreshGovernance(false, overview.repos[0].nextCursor)}>
+                    {t('ccAgent.worktreeStorage.nextBatch')}
+                  </Button>
+                )}
                 <Tip text={t('settings.worktreeStorage.rescan')}>
                   <Button
                     data-setting-id={worktreeRecycleCardSettings.worktreeStorageTitle.id}
@@ -630,7 +646,7 @@ export function WorktreeRecycleCard() {
                     disabled={cleaningRepo !== null}
                     onClick={() => void cleanRepos(overview.repos, '__all__')}
                   >
-                    {t('settings.worktreeStorage.cleanAllSafe')}
+                    {t(scopedOverview ? 'ccAgent.worktreeStorage.cleanBatch' : 'settings.worktreeStorage.cleanAllSafe')}
                   </Button>
                 )}
               </div>
@@ -654,7 +670,7 @@ export function WorktreeRecycleCard() {
                           idle: repo.idleCount,
                           size: repo.totalIdleBytes > 0 ? formatBytes(repo.totalIdleBytes) : t('ccAgent.worktreeStorage.notMeasured'),
                           safe: repo.safeCount,
-                          safeSize: repo.safeReclaimableBytes > 0 || repo.safeCount === 0
+                          safeSize: repo.safeReclaimableBytes > 0 || (!scopedOverview && repo.safeCount === 0)
                             ? formatBytes(repo.safeReclaimableBytes) : t('ccAgent.worktreeStorage.notMeasured'),
                         })}
                       </div>

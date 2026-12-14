@@ -7,7 +7,7 @@ import {
 import { getDbClient } from '../localDb/client/current';
 import { resolveExistingDirectory } from './existingDirectory';
 import { gitExec } from './gitExec';
-import { estimateDirectoryDiskBytes } from './idleWorktreeCleanup';
+import { estimateDirectoryDiskBytes, readLastWorktreeSizeEstimate } from './idleWorktreeCleanup';
 import { listRecycleRecords } from './recycleJournal';
 
 export interface WorkspaceClutterDeps {
@@ -244,5 +244,48 @@ export async function readWorkspaceClutterSummary(
     ...(deps?.includeSizeTimestamp ? { measuredCount } : {}),
     ...(deps?.includeSizeTimestamp && sizeMeasuredAt !== undefined ? { sizeMeasuredAt } : {}),
     tier,
+  };
+}
+
+export function readRegisteredWorkspaceClutter(
+  baseRepo: string,
+  registry: readonly { sessionId: string; path: string; baseRepo: string; ephemeral?: boolean }[],
+  refs: readonly { id: string; status?: string | null; projectDir?: string | null; worktreePath?: string | null }[],
+): WorkspaceClutterSummary {
+  const owned = new Map(refs.map(ref => [ref.id, ref.status]));
+  const root = normalizePathKey(baseRepo);
+  const byPath = new Map<string, boolean>();
+  for (const ref of refs) {
+    if (!ref.projectDir || !ref.worktreePath || normalizePathKey(ref.projectDir) !== root) continue;
+    const key = normalizePathKey(ref.worktreePath);
+    byPath.set(key, byPath.get(key) === true || (ref.status !== 'archived' && ref.status !== 'deleted'));
+  }
+  for (const entry of registry) {
+    if (entry.ephemeral || !owned.has(entry.sessionId) || normalizePathKey(entry.baseRepo) !== root) continue;
+    const status = owned.get(entry.sessionId);
+    const key = normalizePathKey(entry.path);
+    byPath.set(key, byPath.get(key) === true || (status !== 'archived' && status !== 'deleted'));
+  }
+  const protectedWorktreePaths = [...byPath].filter(([, active]) => active).map(([directory]) => directory);
+  const counts = {
+    localBranchCount: 0, cindyBranchCount: 0, worktreeCount: byPath.size,
+    idleWorktreeCount: byPath.size - protectedWorktreePaths.length,
+    activeWorktreeCount: protectedWorktreePaths.length, failedCleanupCount: 0,
+  };
+  let measuredCount = 0;
+  let estimatedIdleBytes = 0;
+  let sizeMeasuredAt = Infinity;
+  for (const [directory, active] of byPath) {
+    if (active) continue;
+    const known = readLastWorktreeSizeEstimate(directory);
+    if (!known) continue;
+    measuredCount += 1;
+    estimatedIdleBytes += known.bytes;
+    sizeMeasuredAt = Math.min(sizeMeasuredAt, known.measuredAt);
+  }
+  return { ...counts, countsPartial: true,
+    ...(measuredCount ? { measuredCount, estimatedIdleBytes, sizeMeasuredAt } : {}),
+    protectedWorktreePaths: protectedWorktreePaths.slice(0, MAX_PROTECTED_PATHS_IN_SUMMARY),
+    tier: computeWorkspaceClutterTier(counts),
   };
 }

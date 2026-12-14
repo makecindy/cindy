@@ -41,23 +41,32 @@ export class WorktreeSizeQueue {
     this.cache = new WorktreeProbeCache(queue, CACHE_TTL_MS, RETRY_AFTER_FAILURE_MS, deps.now);
   }
 
-  async read(key: string, directory: string, mode: WorktreeSizeMode, onPending?: () => void, signal?: AbortSignal): Promise<WorktreeSizeEstimate | null> {
+  lastEstimate(key: string): WorktreeSizeEstimate | null {
+    return this.cache.lastValue(key);
+  }
+
+  wouldSchedule(key: string, identity: string, refresh?: boolean): boolean {
+    return this.cache.wouldSchedule(key, identity, refresh);
+  }
+
+  async read(key: string, directory: string, mode: WorktreeSizeMode, onPending?: () => void, signal?: AbortSignal, refresh = false, expectedIdentity?: string): Promise<WorktreeSizeEstimate | null> {
     if (mode === 'cache-only' && !this.cache.has(key)) return null;
     const identity = await this.deps.identify(directory);
     if (!identity) {
       this.cache.invalidate(key);
       return null;
     }
-    const measure = async () => {
+    if (expectedIdentity !== undefined && expectedIdentity !== identity) return null;
+    const measure = async (probeSignal?: AbortSignal) => {
       if (await this.deps.identify(directory) !== identity) return null;
-      const value = await this.deps.measure(directory, mode, signal);
+      const value = await this.deps.measure(directory, mode, probeSignal);
       if (!value || await this.deps.identify(directory) !== identity) return null;
       return { ...value, measuredAt: this.deps.now?.() ?? Date.now() };
     };
     if (mode === 'before-removal') {
       return this.cache.peek(key, identity) ?? await measure().catch(() => null);
     }
-    return this.cache.read(key, identity, measure, { refresh: mode === 'manual', cacheOnly: mode === 'cache-only', onPending, signal, wait: !!signal && mode !== 'cache-only' });
+    return this.cache.read(key, identity, measure, { refresh: refresh || mode === 'manual', cacheOnly: mode === 'cache-only', onPending, signal, wait: !!signal });
   }
 
   invalidate(key?: string): void {

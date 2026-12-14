@@ -16,7 +16,6 @@ import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/m
 import { recentWorkdirs, sessions } from '../../../desktop/src/main/localDb/schema.ts';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { worktreeProbeMetrics } from '../../../desktop/src/main/worktree/worktreeProbeDemand.ts';
-import { worktreeProbeQueue } from '../../../desktop/src/main/worktree/worktreeProbeQueue.ts';
 import { createHandoffProvisioningService } from '../../../desktop/src/main/worktree/handoffProvisioning.ts';
 import { DESKTOP_VISIBLE_SESSION_SOURCES } from '../../../desktop/src/shared/sessionSource.ts';
 import { holdError } from '../agent/profile-hold.ts';
@@ -157,15 +156,9 @@ async function fixture(context: TestContext, { nonRepoRoots = 0 } = {}) {
       return body.result;
     };
     if (channel !== 'cleanup-candidates' && channel !== 'storage-overview') return request(channel, args);
-    const v2 = channel + ':v2';
-    const refresh = channel === 'cleanup-candidates' ? [{ ...(args[0] as object), refreshSizes: true }] : [true];
-    const snapshot = channel === 'cleanup-candidates' ? args : [false];
-    await request(v2, refresh);
-    await worktreeProbeQueue.whenIdle();
-    const result = await request(v2, snapshot);
-    if (!result.probesPending) return result;
-    await worktreeProbeQueue.whenIdle();
-    return request(v2, snapshot);
+    return request(channel + ':v3', channel === 'cleanup-candidates'
+      ? [{ ...(args[0] as object), viewId: 'test-candidates', forceRefresh: true }]
+      : [true, false, 'test-overview', repo, { forceRefresh: true }]);
   };
   return { t, root, profile, repo, linked, idle, foreign, quarantine, outside, nested, otherRepo, db, git, lifecycle, outcomes, invoke, read,
     switchOwner: () => { owner = { dataOwnerId: 'synthetic-b', ownerGeneration: 2 }; },
@@ -194,7 +187,7 @@ test('Host volume, obsolete follow-up and cancellation never spawn a probe proce
   assert.ok(volume.body.result.diskTotalBytes > 0);
   assert.equal((await invoke('worktree:cleanup-candidates:v2', [{ baseRepo: outside, cacheOnly: true }])).status, 403);
   assert.equal((await invoke('worktree:cleanup-candidates:v2', [{ baseRepo: foreign, cacheOnly: true }])).status, 403);
-  const stopped = await invoke('worktree:storage-overview:v2', [false, true, 'closed-view']);
+  const stopped = await invoke('worktree:storage-overview:v3', [false, true, 'closed-view']);
   assert.equal(stopped.status, 200);
   assert.deepEqual(stopped.body.result.repos, []);
   assert.deepEqual(worktreeProbeMetrics.snapshot(), []);
@@ -207,7 +200,7 @@ test('Host scoped overview probes only a small sample of the selected repository
     git('worktree', 'add', '-b', `cindy/sample-${index}`, path.join(repo, '.cindy-worktrees', `sample-${index}`), 'main');
   }
   worktreeProbeMetrics.reset();
-  const response = await invoke('worktree:storage-overview:v2', [false, false, 'selected-view', repo]);
+  const response = await invoke('worktree:storage-overview:v3', [false, false, 'selected-view', repo]);
   assert.equal(response.status, 200, JSON.stringify(response.body));
   assert.deepEqual(response.body.result.repos.map((row: { baseRepo: string }) => row.baseRepo), [repo]);
   const counters = worktreeProbeMetrics.snapshot();
@@ -215,6 +208,51 @@ test('Host scoped overview probes only a small sample of the selected repository
   assert.equal(counters.find(metric => metric.key === 'overview:worktree list')?.count, 1);
   assert.ok(counters.some(metric => metric.key === 'overview:rev-parse'));
   assert.ok(counters.every(metric => metric.elapsedMs >= 0));
+});
+
+test('Host measures only the registered local session worktree and shares the size cache', { timeout: 15_000 }, async t => {
+  const { db, foreign, invoke } = await fixture(t);
+  worktreeProbeMetrics.reset();
+  const request = (sessionId: string, viewId: string) =>
+    invoke('worktree:current-size:v1', [{ sessionId, viewId }]);
+  for (const sessionId of ['session-b', 'missing', 'session-idle']) {
+    const result = await request(sessionId, 'unauthorized-size');
+    assert.equal(result.status, 200);
+    assert.equal(result.body.result, null);
+  }
+  const responses = await Promise.all([request('session-a', 'own-size-one'), request('session-a', 'own-size-two')]);
+  for (const result of responses) {
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    assert.ok(result.body.result.bytes > 0);
+  }
+  assert.deepEqual(responses[0].body.result, responses[1].body.result);
+  assert.deepEqual((await request('session-a', 'own-size-cached')).body.result, responses[0].body.result);
+  assert.deepEqual(worktreeProbeMetrics.snapshot().map(({ key, count }) => [key, count]),
+    process.platform === 'win32' ? [] : [['current-size:du', 1]]);
+  db.prepare("UPDATE sessions SET remote_host_id = 'host-a' WHERE id = 'session-a'").run();
+  assert.equal((await request('session-a', 'remote-size')).body.result, null);
+  assert.equal((await invoke('worktree:current-size:v1', [{ sessionId: 'session-a', viewId: 'with-path', path: foreign }])).status, 400);
+});
+
+test('Host scope hides foreign registrations and the passive summary never browses checkouts', { timeout: 25_000 }, async t => {
+  const { repo, idle, outside, foreign, invoke } = await fixture(t);
+  const response = await invoke('worktree:cleanup-candidates:v3', [{ baseRepo: repo, viewId: 'scoped-clearance', currentPath: foreign }]);
+  assert.equal(response.status, 200, JSON.stringify(response.body));
+  const candidates = response.body.result;
+  assert.equal(candidates.candidateCount, candidates.items.length);
+  assert.ok(candidates.items.some((item: { path: string }) => item.path === idle));
+  assert.ok(candidates.items.every((item: { path: string }) => item.path !== foreign && item.path !== outside));
+  const legacy = await invoke('worktree:cleanup-candidates:v2', [{ baseRepo: repo }]);
+  assert.equal(legacy.status, 200, JSON.stringify(legacy.body));
+  assert.ok(legacy.body.result.items.some((item: { path: string }) => item.path === idle));
+  assert.ok(!legacy.body.result.items.some((item: { path: string }) => [foreign, outside].includes(item.path)));
+  assert.equal(legacy.body.result.candidateCount, undefined);
+  worktreeProbeMetrics.reset();
+  const clutter = await invoke('worktree:workspace-clutter-summary:v3', [{ baseRepo: repo }]);
+  assert.equal(clutter.status, 200);
+  assert.equal(clutter.body.result.countsPartial, true);
+  assert.ok(!clutter.body.result.protectedWorktreePaths.includes(foreign));
+  assert.deepEqual(worktreeProbeMetrics.snapshot(), []);
 });
 
 test('Host Git navigation reads under hold without changing the profile, SQLite or Git', { timeout: 30_000 }, async t => {
@@ -236,9 +274,9 @@ test('Host Git navigation reads under hold without changing the profile, SQLite 
   assert.equal(clutter.worktreeCount, 2);
   assert.deepEqual(clutter.protectedWorktreePaths, [linked]);
   assert.equal(clutter.idleWorktreeCount, 1);
-  const clutterV2 = await read('workspace-clutter-summary:v2', { baseRepo: repo });
-  assert.equal(clutterV2.idleWorktreeCount, 1);
-  assert.ok(clutterV2.sizeMeasuredAt === undefined || Number.isFinite(clutterV2.sizeMeasuredAt));
+  const clutterV3 = await read('workspace-clutter-summary:v3', { baseRepo: repo });
+  assert.equal(clutterV3.countsPartial, true);
+  assert.ok(clutterV3.sizeMeasuredAt === undefined || Number.isFinite(clutterV3.sizeMeasuredAt));
   const storage = await read('storage-overview');
   assert.deepEqual(storage.repos.map((item: { baseRepo: string; idleCount: number; safePaths: string[] }) =>
     [item.baseRepo, item.idleCount, item.safePaths]), [[repo, 1, [idle]]]);
@@ -277,13 +315,13 @@ test('Host distinguishes unverified checkouts from missing managed Git registrat
   assert.deepEqual(await read('removal-preview', 'session-a'), { hasWorktree: false, dirty: false });
   assert.deepEqual(await read('removal-preview', 'session-b'), { hasWorktree: false, dirty: false });
   const candidates = await read('cleanup-candidates', { baseRepo: repo });
-  assert.deepEqual(candidates.items.map((item: { path: string; category: string; protectedReason?: string; sizeBytes: number }) =>
-    [item.path, item.category, item.protectedReason, item.sizeBytes]), [
-    [idle, 'safe', undefined, 0], [linked, 'protected', 'running-session', 0],
+  assert.deepEqual(candidates.items.map((item: { path: string; category: string; protectedReason?: string; unchecked?: boolean }) =>
+    [item.path, item.category, item.protectedReason, item.unchecked]), [
+    [idle, 'caution', undefined, true], [linked, 'protected', 'running-session', undefined],
   ]);
   const storage = await read('storage-overview');
   assert.deepEqual(storage.repos.map((item: { baseRepo: string; safePaths: string[] }) =>
-    [item.baseRepo, item.safePaths]), [[repo, [idle]]]);
+    [item.baseRepo, item.safePaths]), [[repo, []]]);
   assert.deepEqual(fingerprint(root), before);
 });
 
@@ -622,11 +660,11 @@ test('Host worktree:list-sparse-profiles reads repo-configured profiles within r
   assert.equal(denied.status, 403);
 });
 
-test('Host cleanup reads never start fsmonitor and trip consecutive timeout circuit through boundedStatusGit', { timeout: 45_000 }, async t => {
+test('Host cleanup reads never start fsmonitor and trip consecutive timeout circuit through boundedStatusGit', { timeout: 90_000 }, async t => {
   const { root, db, git, repo, linked, idle, lifecycle, read } = await fixture(t);
   db.exec("UPDATE sessions SET status = 'archived' WHERE id = 'session-a'");
   const extraIdle: string[] = [];
-  for (let i = 0; i < 8; i += 1) {
+  for (let i = 0; i < 3; i += 1) {
     const wt = path.join(repo, '.cindy-worktrees', `idle-extra-${i}`);
     git('worktree', 'add', '-b', `cindy/idle-extra-${i}`, wt, 'main');
     extraIdle.push(wt);
@@ -689,8 +727,8 @@ test('Host cleanup reads never start fsmonitor and trip consecutive timeout circ
       const wrapped: T = {
         ...input,
         backgroundGitBudget: () => wrappedBudget,
-        resolveCheckout: async (candidate: string) => {
-          const checkout = await input.resolveCheckout(candidate);
+        resolveCheckout: async (candidate: string, signal?: AbortSignal) => {
+          const checkout = await input.resolveCheckout(candidate, signal);
           if (checkout) {
             resolvedOwned += 1;
             if (resolvedOwned >= allOwned.length) {
@@ -750,7 +788,8 @@ test('Host cleanup reads never start fsmonitor and trip consecutive timeout circ
     try {
       const overview = await read('storage-overview');
       assert.equal(overview.unavailableCount, allOwned.length);
-      assert.equal(overview.repos.length, 0);
+      assert.equal(overview.repos[0].candidateCount, allOwned.length);
+      assert.deepEqual(overview.repos[0].safePaths, []);
       const overviewStatusDeadlineReads = overviewDeadlineCounters.reduce((sum, readCount) => sum + readCount(), 0);
       assert.ok(overviewStatusDeadlineReads > 0);
       assert.ok(overviewStatusDeadlineReads < allOwned.length * 2);

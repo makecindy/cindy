@@ -179,12 +179,67 @@ describe('listWorktreeCleanupCandidates & cleanupIdleWorktrees', () => {
       estimateDiskBytes: async () => null,
     }, { includeSizeTimestamp: true, demand });
     cancelWorktreeProbeDemand(repo, 'sample');
-    expect(result.candidateCount).toBe(30);
+    expect(result.candidateCount).toBe(24);
     expect(result.measuredCount).toBe(0);
     expect(result.items).toHaveLength(24);
+    expect(result.items.filter(item => item.unchecked)).toHaveLength(15);
+    expect(result.nextCursor).toEqual(expect.any(String));
     expect(result.items.filter(item => item.category === 'protected')).toHaveLength(3);
     expect(gitExec.mock.calls.filter(([args]) => args[0] === 'status').map(([, dir]) => dir).sort())
       .toEqual(paths.slice(3, 9).sort());
+  });
+
+  it('keeps hidden checkouts out of the page quota and prioritizes the current checkout on subsequent reads', async () => {
+    const { repo, managedRoot } = makeFixtureRepo();
+    const hidden = Array.from({ length: 25 }, (_, i) => path.join(repo, `hidden-${i}`));
+    const allowed = Array.from({ length: 30 }, (_, i) => path.join(managedRoot, `allowed-${i}`));
+    allowed.forEach(dir => fs.mkdirSync(dir));
+    const listing = [porcelainEntry(repo, 'main'), ...[...hidden, ...allowed].map(dir => porcelainEntry(dir))].join('');
+    const status = vi.fn();
+    const gitExec = vi.fn<NonNullable<IdleCleanupDeps['gitExec']>>(async (args, cwd) => {
+      if (args[0] === 'status') status(cwd);
+      return { stdout: args[0] === 'worktree' ? listing : '', stderr: '' };
+    });
+    const opts = {
+      gitExec, probeScope: repo, probeQueue: new WorktreeProbeQueue(() => false), primaryRepoResolved: true,
+      resolveCheckout: async (directory: string) => allowed.includes(directory) ? directory : null,
+      readActiveSessionPaths: async () => [], listFailedRecyclePaths: async () => [], listKeptRecyclePaths: async () => [],
+      readDefaultRef: async () => 'refs/heads/main', estimateDiskBytes: async () => null,
+    };
+    const active = allowed[29];
+    const a = await listWorktreeCleanupCandidates(repo, opts, { includeSizeTimestamp: true,
+      demand: beginWorktreeProbeDemand(repo, 'first'), page: { currentPath: active } });
+    expect(status.mock.calls[0]).toEqual([active]);
+    expect(a.items).toHaveLength(24);
+    expect(a.items.every(item => allowed.includes(item.path))).toBe(true);
+    expect(a.candidateCount).toBe(24);
+    expect(a.nextCursor).toEqual(expect.any(String));
+    const b = await listWorktreeCleanupCandidates(repo, opts, { includeSizeTimestamp: true,
+      demand: beginWorktreeProbeDemand(repo, 'second'), page: { currentPath: active, cursor: a.nextCursor } });
+    expect(b.items.map(item => item.path)).toEqual(expect.arrayContaining(allowed.slice(23)));
+    expect(status.mock.calls.filter(([dir]) => dir === active)).toHaveLength(1);
+    expect(status.mock.calls.filter(([dir]) => allowed.slice(23, 29).includes(dir))).toHaveLength(6);
+  }, 10_000);
+
+  it('keeps residuals unchecked until an explicit budgeted recheck', async () => {
+    const { repo, managedRoot } = makeFixtureRepo();
+    const worktree = path.join(managedRoot, 'residual');
+    fs.mkdirSync(worktree);
+    const listing = [porcelainEntry(repo, 'main'), porcelainEntry(worktree).replace(/\0\0$/, '\0prunable\0\0')].join('');
+    const verify = vi.fn(async () => ({ identity: 'current', covered: true }));
+    const deps: IdleCleanupDeps = {
+      gitExec: async args => ({ stdout: args[0] === 'worktree' ? listing : '', stderr: '' }),
+      probeQueue: new WorktreeProbeQueue(() => false), primaryRepoResolved: true,
+      readActiveSessionPaths: async () => [], listFailedRecyclePaths: async () => [worktree], listKeptRecyclePaths: async () => [],
+      estimateDiskBytes: async () => null, verifyFailedRecycleResidual: verify,
+    };
+    const initial = await listWorktreeCleanupCandidates(repo, deps, { includeSizeTimestamp: true, demand: new AbortController().signal });
+    expect(initial.items[0]).toMatchObject({ category: 'caution', unchecked: true });
+    expect(verify).not.toHaveBeenCalled();
+    const explicit = await listWorktreeCleanupCandidates(repo, deps, { includeSizeTimestamp: true,
+      demand: new AbortController().signal, page: { forceRefresh: true } });
+    expect(explicit.items[0].category).toBe('safe');
+    expect(verify).toHaveBeenCalledOnce();
   });
 
   it('reads the system volume snapshot without spawning worktree probes', async () => {

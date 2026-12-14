@@ -901,10 +901,14 @@ export function WorkspaceCleanupEntryRow({
           cindyBranches: summary.cindyBranchCount,
           idleWorktrees: summary.idleWorktreeCount,
         });
-  const displayedSubText = !sizeText && summary.idleWorktreeCount > 0
+  const displayedSubText = summary.countsPartial
+    ? sizeText && summary.measuredCount
+      ? `${sizeText} · ${t('ccAgent.worktreeStorage.measurementProgress', { measured: summary.measuredCount, total: summary.idleWorktreeCount })}`
+      : t('ccAgent.worktreeStorage.notChecked')
+    : !sizeText && summary.idleWorktreeCount > 0
     ? `${subText} · ${t('ccAgent.worktreeStorage.notMeasured')}`
     : subText;
-  const countBadgeText = sizeText
+  const countBadgeText = summary.countsPartial ? null : sizeText
     ? t('newChat.workspaceCleanup.entryCountBadgeWithSize', {
         worktrees: summary.idleWorktreeCount,
         size: sizeText,
@@ -1146,19 +1150,21 @@ export function WorkspaceCleanupPane({
     };
   }, []);
 
-  const loadCandidates = useCallback(async () => {
+  const pageRef = useRef<string | undefined>(undefined);
+  const loadCandidates = useCallback(async (nextCursor?: string, forceRefresh = false) => {
     const viewId = viewRef.current;
     if (!supportsDirect || !baseRepo || !viewId) return;
     const seq = ++loadSeqRef.current;
     setLoadingCandidates(true);
     try {
       const [res, policy] = await Promise.all([
-        readWorktreeCandidates(baseRepo, false, false, false, viewId),
+        readWorktreeCandidates(baseRepo, forceRefresh, false, false, viewId, { cursor: nextCursor ?? pageRef.current, forceRefresh }),
         window.electronAPI.worktreeGetAutoCleanupPolicy?.().catch(() => null) ?? Promise.resolve(null),
       ]);
       if (!mountedRef.current || seq !== loadSeqRef.current || !res) return;
+      if (nextCursor) pageRef.current = nextCursor;
       setCandidatesData(res);
-      setSelectedPaths(new Set(res.items.filter((i) => i.category === 'safe').map((i) => i.path)));
+      setSelectedPaths(new Set(res.items.filter((i) => i.category === 'safe' && !i.unchecked).map((i) => i.path)));
       if (policy) setAutoPolicy(policy);
     } catch {
       if (!mountedRef.current || seq !== loadSeqRef.current) return;
@@ -1174,6 +1180,7 @@ export function WorkspaceCleanupPane({
     if (mode !== 'direct' || !supportsDirect || !baseRepo || !visible) return;
     const viewId = crypto.randomUUID();
     viewRef.current = viewId;
+    pageRef.current = undefined;
     void loadCandidates();
     return () => {
       viewRef.current = null;
@@ -1191,12 +1198,12 @@ export function WorkspaceCleanupPane({
   };
 
   const items = candidatesData?.items ?? [];
-  const safeItems = items.filter((i) => i.category === 'safe');
+  const safeItems = items.filter((i) => i.category === 'safe' && !i.unchecked);
   const cautionItems = items.filter((i) => i.category === 'caution');
   const protectedItems = items.filter((i) => i.category === 'protected');
 
   const isRowSelectable = (item: WorktreeCleanupCandidate) =>
-    item.category === 'safe' || (item.category === 'caution' && item.managed && item.dirtyFiles === 0);
+    !item.unchecked && (item.category === 'safe' || (item.category === 'caution' && item.managed && item.dirtyFiles === 0));
 
   const selectedItems = items.filter((i) => selectedPaths.has(i.path) && isRowSelectable(i));
   const selectedBytes = selectedItems.reduce((acc, i) => acc + (i.sizeBytes ?? 0), 0);
@@ -1331,7 +1338,8 @@ export function WorkspaceCleanupPane({
                         {t('newChat.workspaceCleanup.reclaimableLabel')}
                       </div>
                       <div className="text-16 font-medium tabular-nums text-[var(--text-primary)]">
-                        {formatBytes(selectedBytes)}
+                        {selectedItems.some(item => item.sizeBytes === undefined) || candidatesData?.measuredCount === 0
+                          ? t('ccAgent.worktreeStorage.notMeasured') : formatBytes(selectedBytes)}
                       </div>
                     </div>
                     <div className="text-right text-11 text-[var(--text-secondary)]">
@@ -1343,6 +1351,17 @@ export function WorkspaceCleanupPane({
                       </div>
                     </div>
                   </div>
+                  {candidatesData?.candidateCount !== undefined && (
+                    <div className="mt-1 flex items-center gap-2 text-11 text-[var(--text-secondary)]">
+                      <span>{t('ccAgent.worktreeStorage.measurementProgress', {
+                        measured: candidatesData.measuredCount ?? 0, total: candidatesData.candidateCount,
+                      })}</span>
+                      <Button size="sm" variant="secondary" disabled={cleaning || loadingCandidates}
+                        onClick={() => void loadCandidates(undefined, true)}>{t('settings.worktreeStorage.rescan')}</Button>
+                      {candidatesData.nextCursor && <Button size="sm" variant="secondary" disabled={cleaning || loadingCandidates}
+                        onClick={() => void loadCandidates(candidatesData.nextCursor)}>{t('ccAgent.worktreeStorage.nextBatch')}</Button>}
+                    </div>
+                  )}
                   {candidatesData?.isMacOs && (
                     <p className="mt-1 text-10 leading-[1.4] text-[var(--text-tertiary)]">
                       {t('newChat.workspaceCleanup.apfsEstimateNote')}
@@ -1401,7 +1420,7 @@ export function WorkspaceCleanupPane({
                                   {item.name}
                                 </span>
                                 <span className="shrink-0 text-11 tabular-nums text-[var(--text-primary)]">
-                                  {item.sizeBytes !== undefined ? formatBytes(item.sizeBytes) : '—'}
+                                  {item.sizeBytes !== undefined ? formatBytes(item.sizeBytes) : t('ccAgent.worktreeStorage.notMeasured')}
                                 </span>
                               </div>
                               <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-10 text-[var(--text-tertiary)]">
@@ -1423,9 +1442,11 @@ export function WorkspaceCleanupPane({
                     </div>
                   ) : (
                     <div className="rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-2.5 text-center text-12 text-[var(--text-secondary)]">
-                      {candidatesData?.items.length === 0 && hasOnlyBranchClutter(summary)
-                        ? t('newChat.workspaceCleanup.branchOnlyEmpty')
-                        : t('newChat.workspaceCleanup.noSafeItems')}
+                      {candidatesData?.candidateCount !== undefined
+                        ? t('settings.worktreeStorage.overviewIncomplete')
+                        : candidatesData?.items.length === 0 && hasOnlyBranchClutter(summary)
+                          ? t('newChat.workspaceCleanup.branchOnlyEmpty')
+                          : t('newChat.workspaceCleanup.noSafeItems')}
                     </div>
                   )}
 
@@ -1458,7 +1479,7 @@ export function WorkspaceCleanupPane({
                                   {item.name}
                                 </span>
                                 <span className="shrink-0 text-11 tabular-nums text-[var(--text-primary)]">
-                                  {item.sizeBytes !== undefined ? formatBytes(item.sizeBytes) : '—'}
+                                  {item.sizeBytes !== undefined ? formatBytes(item.sizeBytes) : t('ccAgent.worktreeStorage.notMeasured')}
                                 </span>
                               </div>
                               <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-10 text-[var(--text-tertiary)]">
@@ -1472,6 +1493,7 @@ export function WorkspaceCleanupPane({
                                     {t('newChat.workspaceCleanup.badgeUnpushed', { count: item.unpushedCommits })}
                                   </span>
                                 )}
+                                {item.unchecked && <span>{t('ccAgent.worktreeStorage.notChecked')}</span>}
                                 {!item.managed && (
                                   <span>{t('newChat.workspaceCleanup.badgeUnmanaged')}</span>
                                 )}
@@ -1516,7 +1538,7 @@ export function WorkspaceCleanupPane({
                                 <span className="truncate text-11 text-[var(--text-primary)]">{item.name}</span>
                               </div>
                               <span className="shrink-0 text-10 tabular-nums text-[var(--text-secondary)]">
-                                {item.sizeBytes !== undefined ? formatBytes(item.sizeBytes) : '—'}
+                                {item.sizeBytes !== undefined ? formatBytes(item.sizeBytes) : t('ccAgent.worktreeStorage.notMeasured')}
                               </span>
                             </div>
                           ))}
@@ -1672,10 +1694,10 @@ export function WorkspaceCleanupPane({
                   {t('newChat.workspaceCleanup.statBranchesLabel')}
                 </div>
                 <div className="mt-0.5 text-15 font-medium text-[var(--text-primary)]">
-                  {t('newChat.workspaceCleanup.statCount', { count: summary.localBranchCount })}
+                  {summary.countsPartial ? t('ccAgent.worktreeStorage.notChecked') : t('newChat.workspaceCleanup.statCount', { count: summary.localBranchCount })}
                 </div>
                 <div className="mt-0.5 text-10 text-[var(--text-secondary)]">
-                  {t('newChat.workspaceCleanup.statCindyBranches', { count: summary.cindyBranchCount })}
+                  {!summary.countsPartial && t('newChat.workspaceCleanup.statCindyBranches', { count: summary.cindyBranchCount })}
                 </div>
               </div>
 
@@ -1684,10 +1706,10 @@ export function WorkspaceCleanupPane({
                   {t('newChat.workspaceCleanup.statWorktreesLabel')}
                 </div>
                 <div className="mt-0.5 text-15 font-medium text-[var(--text-primary)]">
-                  {t('newChat.workspaceCleanup.statCount', { count: summary.worktreeCount })}
+                  {summary.countsPartial ? t('ccAgent.worktreeStorage.notChecked') : t('newChat.workspaceCleanup.statCount', { count: summary.worktreeCount })}
                 </div>
                 <div className="mt-0.5 text-10 text-[var(--text-secondary)]">
-                  {summary.failedCleanupCount > 0
+                  {!summary.countsPartial && (summary.failedCleanupCount > 0
                     ? t('newChat.workspaceCleanup.statIdleAndFailed', {
                         idle: summary.idleWorktreeCount,
                         failed: summary.failedCleanupCount,
@@ -1698,7 +1720,7 @@ export function WorkspaceCleanupPane({
                         })
                       : t('newChat.workspaceCleanup.statIdleOnly', {
                           count: summary.idleWorktreeCount,
-                        })}
+                        }))}
                 </div>
               </div>
             </div>

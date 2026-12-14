@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { measureWorktreeSize, WorktreeSizeQueue } from '../worktreeSizeQueue';
+import { shareWorktreeProbeScan } from '../worktreeProbeDemand';
 import { WorktreeProbeCache, WorktreeProbeQueue } from '../worktreeProbeQueue';
 
 const estimate = { bytes: 42, approximate: false };
@@ -19,10 +20,10 @@ describe('worktree size measurements', () => {
       queue.read('/a', '/a', 'background'),
       queue.read('/b', '/b', 'background'),
     ])).toEqual([null, null, null]);
-    expect(measure).toHaveBeenCalledExactlyOnceWith('/a', 'background', undefined);
+    expect(measure).toHaveBeenCalledExactlyOnceWith('/a', 'background', expect.any(AbortSignal));
     completions[0]();
     await vi.advanceTimersByTimeAsync(250);
-    expect(measure.mock.calls).toEqual([['/a', 'background', undefined], ['/b', 'background', undefined]]);
+    expect(measure.mock.calls).toEqual([['/a', 'background', expect.any(AbortSignal)], ['/b', 'background', expect.any(AbortSignal)]]);
     expect(await queue.read('/a', '/a', 'background')).toMatchObject(estimate);
     expect(measure).toHaveBeenCalledTimes(2);
     completions[1]();
@@ -37,7 +38,7 @@ describe('worktree size measurements', () => {
     expect(await queue.read('/c', '/c', 'manual')).toBeNull();
     expect(measure).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(500);
-    expect(measure.mock.calls).toEqual([['/a', 'background', undefined], ['/b', 'background', undefined], ['/c', 'manual', undefined]]);
+    expect(measure.mock.calls).toEqual([['/a', 'background', expect.any(AbortSignal)], ['/b', 'background', expect.any(AbortSignal)], ['/c', 'manual', expect.any(AbortSignal)]]);
   });
 
   it('pauses background and explicit refreshes while the system is busy', async () => {
@@ -49,7 +50,7 @@ describe('worktree size measurements', () => {
     expect(measure).not.toHaveBeenCalled();
     busy = false;
     await vi.advanceTimersByTimeAsync(10_250);
-    expect(measure.mock.calls).toEqual([['/a', 'background', undefined], ['/b', 'manual', undefined]]);
+    expect(measure.mock.calls).toEqual([['/a', 'background', expect.any(AbortSignal)], ['/b', 'manual', expect.any(AbortSignal)]]);
   });
 
   it('serves a stale estimate during manual refresh and drops it if the directory is replaced', async () => {
@@ -128,6 +129,78 @@ describe('worktree size measurements', () => {
     await expect(other).resolves.toBe(2);
     expect(closedProbe).not.toHaveBeenCalled();
     expect(otherProbe).toHaveBeenCalledOnce();
+  });
+
+  it('lets either subscriber close independently and backs off only an expired running probe', async () => {
+    const queue = new WorktreeProbeQueue(() => false);
+    const cache = new WorktreeProbeCache<number>(queue, 1000, 1000);
+    const first = new AbortController();
+    const second = new AbortController();
+    let release!: (n: number) => void;
+    const task = vi.fn((signal: AbortSignal) => new Promise<number>(resolve => {
+      release = resolve;
+      signal.addEventListener('abort', () => resolve(0), { once: true });
+    }));
+    const a = cache.read('shared', 'first', task, { wait: true, signal: first.signal });
+    const b = cache.read('shared', 'first', task, { wait: true, signal: second.signal });
+    first.abort();
+    await expect(a).resolves.toBeNull();
+    release(4);
+    await expect(b).resolves.toBe(4);
+    const elapsed = new AbortController();
+    const timed = cache.read('slow', 'first', task, { wait: true, signal: elapsed.signal });
+    await vi.advanceTimersByTimeAsync(250);
+    elapsed.abort(new DOMException('View budget expired', 'TimeoutError'));
+    await expect(timed).resolves.toBeNull();
+    await queue.whenIdle();
+    expect(cache.wouldSchedule('slow', 'first', true)).toBe(false);
+    const closed = new AbortController();
+    const stopped = cache.read('closed', 'first', task, { wait: true, signal: closed.signal });
+    await vi.advanceTimersByTimeAsync(250);
+    closed.abort();
+    await expect(stopped).resolves.toBeNull();
+    await queue.whenIdle();
+    expect(cache.wouldSchedule('closed', 'first')).toBe(true);
+    expect(task).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps a shared scan alive for the other view and isolates a reopened or switched view', async () => {
+    const popup = new AbortController();
+    const settings = new AbortController();
+    const reopen = new AbortController();
+    const otherRepo = new AbortController();
+    const complete = new Map<string, (value: number) => void>();
+    const catalog = vi.fn((key: string, signal: AbortSignal) => new Promise<number>(resolve => {
+      complete.set(key, resolve);
+      signal.addEventListener('abort', () => resolve(-1), { once: true });
+    }));
+    const a = shareWorktreeProbeScan('repo-a', popup.signal, signal => catalog('first', signal));
+    const b = shareWorktreeProbeScan('repo-a', settings.signal, signal => catalog('settings', signal));
+    popup.abort();
+    await expect(a).resolves.toBeNull();
+    expect(catalog).toHaveBeenCalledTimes(1);
+    const c = shareWorktreeProbeScan('repo-a', reopen.signal, signal => catalog('reopened', signal));
+    reopen.abort();
+    await expect(c).resolves.toBeNull();
+    const d = shareWorktreeProbeScan('repo-b', otherRepo.signal, signal => catalog('other', signal));
+    complete.get('other')?.(2);
+    await expect(d).resolves.toBe(2);
+    complete.get('first')?.(1);
+    await expect(b).resolves.toBe(1);
+    expect(catalog.mock.calls.map(([key]) => key)).toEqual(['first', 'other']);
+  });
+
+  it('retains a visible session size for six hours across different views', async () => {
+    const measure = vi.fn(async () => estimate);
+    const sizes = new WorktreeSizeQueue({ identify: async () => 'identity', measure, isBusy: () => false });
+    const read = () => sizes.read('/session', '/session', 'background', undefined, new AbortController().signal);
+    await expect(read()).resolves.toMatchObject(estimate);
+    await vi.advanceTimersByTimeAsync(6 * 60 * 60_000 - 1);
+    await expect(read()).resolves.toMatchObject(estimate);
+    expect(measure).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(read()).resolves.toMatchObject(estimate);
+    expect(measure).toHaveBeenCalledTimes(2);
   });
 
   it('does not fall back to walking a directory after background du times out', async () => {

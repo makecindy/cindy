@@ -1,14 +1,21 @@
+import { waitForWorktreeProbe, WorktreeProbeSubscribers } from './worktreeProbeQueue.js';
+import { randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 export const STORAGE_PROBE_CANDIDATES = 6;
 export const STORAGE_OVERVIEW_PROBE_CANDIDATES = 3;
 export const STORAGE_CHECKOUT_SAMPLE = 24;
 const VIEW_PROBE_BUDGET_MS = 15_000;
+export const CURRENT_WORKTREE_SIZE_BUDGET_MS = 60_000;
 const MAX_VIEWS = 32;
+
+export function boundedWorktreeProbeSignal(): AbortSignal {
+  return AbortSignal.timeout(VIEW_PROBE_BUDGET_MS);
+}
 
 const views = new Map<string, AbortController>();
 
-export function beginWorktreeProbeDemand(owner: string, viewId: string): AbortSignal {
+export function beginWorktreeProbeDemand(owner: string, viewId: string, budgetMs = VIEW_PROBE_BUDGET_MS): AbortSignal {
   const key = JSON.stringify([owner, viewId]);
   const existing = views.get(key);
   const controller = existing?.signal.aborted ? existing : new AbortController();
@@ -20,7 +27,7 @@ export function beginWorktreeProbeDemand(owner: string, viewId: string): AbortSi
     views.get(first)?.abort();
     views.delete(first);
   }
-  return AbortSignal.any([controller.signal, AbortSignal.timeout(VIEW_PROBE_BUDGET_MS)]);
+  return AbortSignal.any([controller.signal, AbortSignal.timeout(budgetMs)]);
 }
 
 export function cancelWorktreeProbeDemand(owner: string, viewId: string): void {
@@ -29,7 +36,7 @@ export function cancelWorktreeProbeDemand(owner: string, viewId: string): void {
   views.get(key)?.abort();
 }
 
-type ProbeEntry = 'candidates' | 'overview' | 'clutter' | 'auto-cleanup' | 'removal';
+type ProbeEntry = 'candidates' | 'overview' | 'clutter' | 'current-size' | 'auto-cleanup' | 'removal';
 const entryScope = new AsyncLocalStorage<ProbeEntry>();
 const totals = new Map<string, { count: number; elapsedMs: number }>();
 
@@ -51,4 +58,41 @@ export function startWorktreeProbeMetric(command: string): (() => void) | undefi
   totals.set(key, sample);
   const start = performance.now();
   return () => { sample.elapsedMs += performance.now() - start; };
+}
+
+const cursors = new Map<string, { scope: string; after: string }>();
+
+export function readWorktreeStorageCursor(scope: string, cursor?: string): string | undefined {
+  const entry = cursor ? cursors.get(cursor) : undefined;
+  return entry?.scope === scope ? entry.after : undefined;
+}
+
+export function writeWorktreeStorageCursor(scope: string, after: string): string {
+  const cursor = randomUUID();
+  cursors.set(cursor, { scope, after });
+  if (cursors.size > 128) cursors.delete(cursors.keys().next().value!);
+  return cursor;
+}
+
+const sharedScans = new Map<string, { subscribers: WorktreeProbeSubscribers; promise: Promise<unknown> }>();
+
+export function shareWorktreeProbeScan<T>(
+  key: string,
+  view: AbortSignal,
+  run: (signal: AbortSignal) => Promise<T>,
+): Promise<T | null> {
+  if (view.aborted) return Promise.resolve(null);
+  const existing = sharedScans.get(key);
+  if (existing && !existing.subscribers.signal.aborted) {
+    existing.subscribers.add(view);
+    return waitForWorktreeProbe(existing.promise as Promise<T>, view);
+  }
+  const subscribers = new WorktreeProbeSubscribers();
+  subscribers.add(view);
+  const promise = run(subscribers.signal).finally(() => {
+    subscribers.detach();
+    if (sharedScans.get(key)?.promise === promise) sharedScans.delete(key);
+  });
+  sharedScans.set(key, { subscribers, promise });
+  return waitForWorktreeProbe(promise, view);
 }

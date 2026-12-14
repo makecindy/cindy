@@ -118,6 +118,9 @@ const precreatedLocator = { type: 'oneOf', variants: [
 ] } as const satisfies HostIpcSchema;
 const discardResult = object({ discarded: yes, branchDeleted: optional(boolean) });
 
+const worktreeStoragePage = object({
+  cursor: optional(bounded(64)), currentPath: optional(absolutePath), forceRefresh: optional(boolean),
+});
 const cleanupCandidates = object({
   baseRepo: text,
   items: array(candidate),
@@ -167,7 +170,9 @@ export const GIT_WORKTREE_IPC: readonly HostIpcEntry[] = [
     strategy: optional(choice('ff-only', 'rebase')),
   })], result: branchSyncStatus },
   { ...read, channel: 'worktree:cleanup-candidates', params: [object({ baseRepo: absolutePath })], result: cleanupCandidates },
-  { ...read, channel: 'worktree:cleanup-candidates:v2', params: [object({ baseRepo: absolutePath, refreshSizes: optional(boolean), sizesStale: optional(boolean), cacheOnly: optional(boolean), viewId: optional(bounded(64)) })], result: object({ ...cleanupCandidates.properties, sizeMeasuredAt: optional(number), probesPending: optional(boolean), measuredCount: optional(number), candidateCount: optional(number) }) },
+  { ...read, channel: 'worktree:cleanup-candidates:v2', params: [object({ baseRepo: absolutePath, refreshSizes: optional(boolean), sizesStale: optional(boolean), cacheOnly: optional(boolean) })], result: object({ ...cleanupCandidates.properties, sizeMeasuredAt: optional(number), probesPending: optional(boolean) }) },
+  { ...read, channel: 'worktree:cleanup-candidates:v3', params: [object({ baseRepo: absolutePath, refreshSizes: optional(boolean), sizesStale: optional(boolean), cacheOnly: optional(boolean), viewId: optional(bounded(64)), ...worktreeStoragePage.properties })], result: object({ ...cleanupCandidates.properties, items: array(object({ ...candidate.properties, unchecked: optional(boolean) })), nextCursor: optional(text), sizeMeasuredAt: optional(number), probesPending: optional(boolean), measuredCount: optional(number), candidateCount: optional(number) }) },
+  { ...read, channel: 'worktree:current-size:v1', params: [object({ sessionId, viewId: bounded(64), cancel: optional(boolean) })], result: nullable(object({ bytes: number, measuredAt: number })) },
   { ...read, channel: 'worktree:detect-cwd', params: [detectCwd], result: object({
     isGitRepo: boolean,
     isInsideWorktree: boolean,
@@ -222,10 +227,12 @@ export const GIT_WORKTREE_IPC: readonly HostIpcEntry[] = [
     ],
   } },
   { ...read, channel: 'worktree:storage-overview', params: [], result: storageOverview },
-  { ...read, channel: 'worktree:storage-overview:v2', params: [boolean, optional(boolean), optional(bounded(64)), optional(absolutePath)], result: object({ ...storageOverview.properties, repos: array(object({ ...repoStorageOverview.properties, measuredCount: optional(number), candidateCount: optional(number) })), sizeMeasuredAt: optional(number), probesPending: optional(boolean) }) },
+  { ...read, channel: 'worktree:storage-overview:v2', params: [boolean, optional(boolean)], result: object({ ...storageOverview.properties, sizeMeasuredAt: optional(number), probesPending: optional(boolean) }) },
+  { ...read, channel: 'worktree:storage-overview:v3', params: [boolean, optional(boolean), optional(bounded(64)), optional(nullable(absolutePath)), optional(worktreeStoragePage)], result: object({ ...storageOverview.properties, repos: array(object({ ...repoStorageOverview.properties, nextCursor: optional(text), measuredCount: optional(number), candidateCount: optional(number) })), sizeMeasuredAt: optional(number), probesPending: optional(boolean) }) },
   { ...read, channel: 'worktree:suggest-name', params: [object({ baseRepo: absolutePath })], result: object({ name: text }) },
   { ...read, channel: 'worktree:workspace-clutter-summary', params: [object({ baseRepo: absolutePath })], result: clutterSummary },
-  { ...read, channel: 'worktree:workspace-clutter-summary:v2', params: [object({ baseRepo: absolutePath })], result: object({ ...clutterSummary.properties, sizeMeasuredAt: optional(number), measuredCount: optional(number) }) },
+  { ...read, channel: 'worktree:workspace-clutter-summary:v2', params: [object({ baseRepo: absolutePath })], result: object({ ...clutterSummary.properties, sizeMeasuredAt: optional(number) }) },
+  { ...read, channel: 'worktree:workspace-clutter-summary:v3', params: [object({ baseRepo: absolutePath })], result: object({ ...clutterSummary.properties, countsPartial: optional(boolean), sizeMeasuredAt: optional(number), measuredCount: optional(number) }) },
 ];
 
 const createdWorktreeMeta = object({ ...worktreeMeta.properties, multiboxWarnings: optional(array(text)) });

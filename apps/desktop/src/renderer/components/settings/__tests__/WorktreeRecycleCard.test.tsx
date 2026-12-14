@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { WorktreeRecycleCard } from '../WorktreeRecycleCard';
 import { toast } from '@/lib/toast';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { useRecentWorkdirs } from '@/hooks/useRecentWorkdirs';
 import { formatPrecreatedWorktreePreservedMessage } from '../../../../shared/remotePrecreatedWorktreeLedger';
 import type { PendingRemotePrecreatedWorktree } from '../../../../shared/remotePrecreatedWorktreeLedger';
 
@@ -13,6 +14,7 @@ const useOptionalConfirmDialogMock = vi.hoisted(() =>
 );
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('@/hooks/useRecentWorkdirs', () => ({ useRecentWorkdirs: vi.fn(() => ({ entries: [], isLoading: false, error: null, refresh: vi.fn() })) }));
 vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useOptionalConfirmDialog: () => useOptionalConfirmDialogMock(),
@@ -257,6 +259,9 @@ describe('worktree storage governance (P2)', () => {
 
   it('keeps the visible overview bounded to explicit reads and cancels its demand on unmount', async () => {
     vi.useFakeTimers();
+    const recentWorkdirs = vi.mocked(useRecentWorkdirs);
+    recentWorkdirs.mockReturnValue({ entries: [{ path: '/projects/cindy', exists: true } as ReturnType<typeof useRecentWorkdirs>['entries'][number]], isLoading: false, error: null, refresh: vi.fn() });
+    onTestFinished(() => { recentWorkdirs.mockReset(); });
     onTestFinished(() => { vi.useRealTimers(); });
     const initial = { repos: [], totalIdleBytes: 0, safeReclaimableBytes: 0, isMacOs: false };
     const measured = {
@@ -270,17 +275,17 @@ describe('worktree storage governance (P2)', () => {
       value: {
         worktreeRecycle: { list: vi.fn().mockResolvedValue([]) },
         worktreeStorageOverview: vi.fn(),
-        worktreeStorageOverviewV2: overview,
+        worktreeStorageOverviewV3: overview,
       },
       configurable: true,
     });
     const view = render(<WorktreeRecycleCard />);
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
-    expect(overview).toHaveBeenCalledExactlyOnceWith(false, false, expect.any(String));
+    expect(overview).toHaveBeenCalledExactlyOnceWith(false, false, expect.any(String), '/projects/cindy', expect.objectContaining({ forceRefresh: false }));
     await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
     expect(overview).toHaveBeenCalledTimes(1);
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'settings.worktreeStorage.rescan' })); });
-    expect(overview).toHaveBeenLastCalledWith(true, false, expect.any(String));
+    expect(overview).toHaveBeenLastCalledWith(true, false, expect.any(String), '/projects/cindy', expect.objectContaining({ forceRefresh: true }));
     expect(screen.getByText('ccAgent.worktreeStorage.measurementProgress')).toBeTruthy();
     view.unmount();
     expect(overview).toHaveBeenLastCalledWith(false, true, expect.any(String));
