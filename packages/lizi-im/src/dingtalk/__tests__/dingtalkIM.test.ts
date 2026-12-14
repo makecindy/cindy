@@ -1162,3 +1162,44 @@ describe("DingTalkIM", () => {
     expect(im.getStatus()).toEqual({ kind: "idle" });
   });
 });
+
+it("reserves on save and reconnect, releasing the previous identity only after the close receipt", async () => {
+  const { host, handlers, secrets } = makeHost();
+  const closing = Promise.withResolvers<void>();
+  const stopped = Promise.withResolvers<void>();
+  const calls: string[] = [];
+  const im = new DingTalkIM(host, {
+    fetcher: validCredentialFetcher(),
+    clientFactory: () => Object.assign(new FakeClient(), {
+      async disconnectAndWait() {
+        stopped.resolve();
+        await closing.promise;
+      },
+    }),
+    captureOwnership: () => ({
+      signal: new AbortController().signal, assertCurrent() {},
+      reserveCredential(id) {
+        if (id === "taken") throw new Error("occupied");
+        calls.push("reserve:" + id);
+        return () => calls.push("closed:" + id);
+      },
+    }),
+  });
+  im.registerIpc();
+  try {
+    await im.init(true);
+    await expect(im.saveCredentials({ appKey: "taken", appSecret: "test" })).rejects.toThrow("occupied");
+    expect(secrets.get("dingtalk-bot-app-key")).toBe("app-key");
+    const saving = im.saveCredentials({ appKey: "next", appSecret: "test" });
+    await stopped.promise;
+    expect(calls).toEqual(["reserve:app-key", "closed:app-key", "reserve:next"]);
+    closing.resolve();
+    await saving;
+    await handlers.get("dingtalkBot:reconnect")!();
+    await im.clearCredentials();
+    expect(calls.slice(3)).toEqual(["closed:next", "reserve:next", "closed:next", "reserve:null", "closed:null"]);
+  } finally {
+    closing.resolve();
+    await im.dispose(true);
+  }
+});

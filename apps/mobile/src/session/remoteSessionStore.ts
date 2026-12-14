@@ -300,6 +300,14 @@ const messages = {
 const listMessageKeys = new Map<string, Set<string>>();
 const livePlanSnapshots = new Map<string, Map<string, LivePlanSnapshot>>();
 const pendingInteractions = new Map<string, PendingInteraction[]>();
+interface PendingInteractionReads {
+  version: object;
+  started: number;
+  committed: number;
+  active: number;
+  lastChangeByKey: Map<string, number>;
+}
+const pendingInteractionReads = new Map<string, PendingInteractionReads>();
 const protectedQuestions = new Map<string, PendingInteraction[]>();
 const visibleInteractionCache = new Map<string, { raw: PendingInteraction[]; protected?: PendingInteraction[]; result: PendingInteraction[] }>();
 const pendingInteractionsAuthoritative = new Set<string>();
@@ -1142,12 +1150,20 @@ function bumpHomeStatusVersion(): void {
   homeStatusNotifyPending = true;
 }
 
+function recordInteractionChange(sessionId: string, key: string): void {
+  const reads = pendingInteractionReads.get(sessionId);
+  if (!reads) return;
+  reads.version = {};
+  reads.lastChangeByKey.set(key, reads.started);
+}
+
 function setPendingInteractionState(sessionId: string, next: PendingInteraction[]): void {
   pendingInteractions.set(sessionId, next);
   bumpHomeStatusVersion();
 }
 
 function deletePendingInteractionState(sessionId: string): boolean {
+  pendingInteractionReads.delete(sessionId);
   const changed = pendingInteractions.delete(sessionId);
   if (changed) bumpHomeStatusVersion();
   return changed;
@@ -3866,6 +3882,7 @@ function sweepDevicesOffline(deviceIds: readonly string[]): boolean {
 }
 
 function cleanupRemovedSession(deviceId: string, sessionId: string): void {
+  pendingInteractionReads.delete(sessionId);
   protectedQuestions.delete(sessionId);
   visibleInteractionCache.delete(sessionId);
   void clearHistoryDisk(deviceId, sessionId);
@@ -5149,10 +5166,47 @@ export const remoteSessionStore = {
     emit();
   },
 
+  async syncPendingInteractions(
+    sessionId: string,
+    deviceId: string,
+    read: (version: object) => Promise<PendingInteraction[]>,
+    isCurrent: () => boolean,
+    options: { finalizeStreaming?: boolean } = {},
+  ): Promise<boolean> {
+    const reads = pendingInteractionReads.get(sessionId) ?? {
+      version: {}, started: 0, committed: 0, active: 0, lastChangeByKey: new Map<string, number>(),
+    };
+    pendingInteractionReads.set(sessionId, reads);
+    const generation = ++reads.started;
+    reads.active++;
+    try {
+      const list = await read(reads.version);
+      if (!Array.isArray(list) || !isCurrent() || pendingInteractionReads.get(sessionId) !== reads
+        || generation < reads.committed || !sessionStateReadAllowed(sessionId, deviceId, sessionInteractionSources)) {
+        return false;
+      }
+      reads.committed = generation;
+      reads.version = {};
+      const changedDuringRead = reads.lastChangeByKey.size
+        ? (key: string) => (reads.lastChangeByKey.get(key) ?? 0) >= generation
+        : undefined;
+      this.setPendingInteractions(sessionId, list, { deviceId, ...options, changedDuringRead });
+      return true;
+    } finally {
+      if (--reads.active === 0 && pendingInteractionReads.get(sessionId) === reads) {
+        pendingInteractionReads.delete(sessionId);
+      }
+    }
+  },
+
   setPendingInteractions(
     sessionId: string,
     list: readonly PendingInteraction[],
-    options: { finalizeStreaming?: boolean; deviceId?: string } = {},
+    options: {
+      finalizeStreaming?: boolean;
+      deviceId?: string;
+      changedDuringRead?: (key: string) => boolean;
+    } = {},
   ): void {
     if (!acceptSessionStateSource(sessionId, options.deviceId, sessionInteractionSources)) return;
     const sessionPrefix = interactionResolveKey(sessionId, '');
@@ -5161,10 +5215,15 @@ export const remoteSessionStore = {
       .filter((id): id is string => typeof id === 'string' && id.length > 0));
     for (const key of [...confirmedInteractionDismissals]) {
       if (!key.startsWith(sessionPrefix)) continue;
-      if (!presentIds.has(key.slice(sessionPrefix.length))) confirmedInteractionDismissals.delete(key);
+      const id = key.slice(sessionPrefix.length);
+      if (!presentIds.has(id) && !options.changedDuringRead?.(`request:${id}`)) confirmedInteractionDismissals.delete(key);
     }
-    const currentByRequestId = interactionsByRequestId(pendingInteractions.get(sessionId) ?? emptyPendingInteractions);
-    const next = dedupeInteractions(list
+    const current = pendingInteractions.get(sessionId) ?? emptyPendingInteractions;
+    const currentByRequestId = interactionsByRequestId(current);
+    const snapshot = options.changedDuringRead
+      ? reconcilePendingInteractionChanges(list, current, options.changedDuringRead)
+      : list;
+    const next = dedupeInteractions(snapshot
       .filter((item) => !isInteractionResolveSuppressed(sessionId, item))
       .map((item) => {
         const requestId = item.request.requestId;
@@ -5438,6 +5497,7 @@ export const remoteSessionStore = {
 
   applyInteractionRequest(sessionId: string, item: PendingInteraction): void {
     if (isInteractionResolveSuppressed(sessionId, item)) return;
+    recordInteractionChange(sessionId, interactionDedupeKey(item));
     const nonBlockingDiagnostics = item.request.kind === 'phone_diagnostics';
     const streamingChanged = !nonBlockingDiagnostics && flushAndFinalizeRemoteStreamingMessages(sessionId);
     const reconnectCleared = !nonBlockingDiagnostics && clearSessionReconnectAttempt(sessionId);
@@ -5459,6 +5519,7 @@ export const remoteSessionStore = {
   },
 
   dismissInteraction(sessionId: string, requestId: string): void {
+    recordInteractionChange(sessionId, `request:${requestId}`);
     const existing = pendingInteractions.get(sessionId) ?? [];
     const next = existing.filter((i) => i.request.requestId !== requestId);
     if (next.length === existing.length) return;
@@ -6396,6 +6457,7 @@ export const remoteSessionStore = {
       pendingInteractions.clear();
       bumpHomeStatusVersion();
     }
+    pendingInteractionReads.clear();
     pendingInteractionsAuthoritative.clear();
     inFlightInteractionResolves.clear();
     confirmedInteractionDismissals.clear();
@@ -6822,6 +6884,21 @@ export const remoteSessionStore = {
 
 sessionMessageLifecycle.setReclaimer((sessionId, reason) =>
   remoteSessionStore.releaseSessionRuntimeState(sessionId, { reason }));
+
+function reconcilePendingInteractionChanges(
+  list: readonly PendingInteraction[],
+  current: readonly PendingInteraction[],
+  changed: (key: string) => boolean,
+): PendingInteraction[] {
+  const incoming = interactionsByRequestId(list);
+  const result = list.filter(item => !changed(interactionDedupeKey(item)));
+  for (const item of current) {
+    if (!changed(interactionDedupeKey(item))) continue;
+    const id = item.request.requestId;
+    result.push(pickFresherInteraction(item, id ? incoming.get(id) : undefined));
+  }
+  return result;
+}
 
 function dedupeInteractions(list: readonly PendingInteraction[]): PendingInteraction[] {
   const byId = new Map<string, PendingInteraction>();

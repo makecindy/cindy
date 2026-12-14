@@ -595,6 +595,7 @@ export async function runPlan(plan, options, externalSignal) {
         theme: variant.theme,
         locale: variant.locale,
         platform: variant.platform,
+        platformExplicit: options.platformExplicit,
         viewport: variant.viewport,
         data: definition.cases[variant.case]?.data ?? {},
         storage: definition.cases[variant.case]?.storage,
@@ -635,8 +636,7 @@ export async function runPlan(plan, options, externalSignal) {
       const definition = item.definition;
       const timeout = definition.cases[variant.case]?.timeout ?? options.timeout;
       if (process.env.CINDY_UI_PROGRESS) process.stderr.write(`UI_VARIANT ${variant.id} ${role}\n`);
-      const dir = path.join(variant.id, role === 'before' ? 'before' : '');
-      await mkdir(path.join(evidence, dir), { recursive: true });
+      let dir;
       const result = {
         id: variant.id,
         role,
@@ -677,6 +677,10 @@ export async function runPlan(plan, options, externalSignal) {
       const capture = async (name, captureOptions = {}, { audit = true, failure = false } = {}) => {
         if ((timedOut || interrupted) && !failure)
           throw new Error(`variant stopped before capture ${name}`);
+        if (!dir) {
+          dir = path.join(result.id, role === 'before' ? 'before' : '');
+          await mkdir(path.join(evidence, dir), { recursive: true });
+        }
         const file = path.join(dir, `${name}.png`);
         const target = captureOptions.locator ?? opened.page;
         await target.screenshot({
@@ -742,15 +746,28 @@ export async function runPlan(plan, options, externalSignal) {
           result.timings.readyMs = Math.round(performance.now() - started);
           const { page } = opened;
           if (definition.adhoc && options.cases === 'all' && !item.expanded) {
-            item.expanded = true;
-            const cases = await page.evaluate(() => window.__uiPage.cases ?? null);
+            const { cases, mountedCase } = await page.evaluate(() => {
+              const { cases, ctx } = window.__uiPage;
+              return { cases, mountedCase: ctx.case };
+            });
             if (cases?.length) {
               definition.cases = Object.fromEntries(cases.map((name) => [name, { about: name }]));
-              const all = variantsFor(definition, { ...options, cases: 'all' });
-              Object.assign(variant, all[0]);
+              const all = variantsFor(definition, options);
+              const index = item.variants.indexOf(variant);
+              const sameCase = all.filter((entry) => entry.case === mountedCase);
+              const mounted = sameCase[index];
+              assert.ok(mounted, `Undeclared mounted case: ${mountedCase}`);
+              const otherCases = all.filter((entry) => entry.case !== mountedCase);
+              Object.assign(variant, mounted);
               Object.assign(result, { id: variant.id, case: variant.case, about: variant.case });
-              item.variants.splice(0, item.variants.length, variant, ...all.slice(1));
+              item.variants.splice(
+                index + 1,
+                item.variants.length - index - 1,
+                ...sameCase.slice(index + 1),
+                ...otherCases,
+              );
             }
+            item.expanded = true;
           }
           await capture('initial');
           if (options.mode === 'check') {
@@ -919,7 +936,7 @@ export async function runPlan(plan, options, externalSignal) {
           const after = await measure('variantsMs', () => runVariant(item, variant, 'after'));
           rows.push({
             title: `${variant.page} · ${variant.case}`,
-            subtitle: `${variant.theme} · ${variant.locale} · ${variant.viewport.width}×${variant.viewport.height}`,
+            subtitle: `${variant.theme} · ${variant.locale} · ${variant.viewport.width}×${variant.viewport.height}${options.platforms.length > 1 ? ' · ' + variant.platform : ''}`,
             status: after.status,
             warnings: after.warnings.length,
             compare: Boolean(before),
