@@ -1,3 +1,4 @@
+import { getProjectsRootSettingsApi } from '@/lib/projectsRootSettingsApi';
 import { FileInput, FolderMinus, Pin, PinOff } from 'lucide-react';
 import { extractIpcError } from '@/utils/ipcError';
 import {
@@ -164,7 +165,7 @@ export function ProjectSettingsDialog({
   const automaticDirectory = repositoryCreation && !directory;
   const showRepositoryRootHint =
     automaticDirectory && repositoryExpanded && !project.deviceLinkDeviceId &&
-    !isBrowserHostClient && !!window.electronAPI?.projectsRoot;
+    getProjectsRootSettingsApi() !== undefined;
   const [conflict, setConflict] = useState<ProjectFolderAvailability | null>(null);
   const formEpoch = useRef(0);
   useEffect(() => {

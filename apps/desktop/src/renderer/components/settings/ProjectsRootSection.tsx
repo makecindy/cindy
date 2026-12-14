@@ -1,3 +1,4 @@
+import { getProjectsRootSettingsApi } from '@/lib/projectsRootSettingsApi';
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/toast';
 import { mapIpcErrorToI18nKey } from '@/utils/ipcError';
@@ -15,7 +16,7 @@ const SOURCE_BADGE_KEYS: Record<ProjectsRootState['source'], string> = {
 export function ProjectsRootSection() {
   const { t } = useTranslation();
   const setting = useSettingDefinition(storageManagementCardSettings.projectsRoot);
-  const api = window.electronAPI.projectsRoot;
+  const api = getProjectsRootSettingsApi();
   const { state, busy, update } = useOwnerScopedDirectory(api, (error) => {
     toast.error(t(mapIpcErrorToI18nKey(error, { fallback: 'settings.about.storage.projectsRootFailed' })));
   });

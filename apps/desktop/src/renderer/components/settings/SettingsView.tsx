@@ -1,3 +1,4 @@
+import { getProjectsRootSettingsApi } from '@/lib/projectsRootSettingsApi';
 import { generalSettings } from './GeneralSettings.settings-search';
 import { billingSettings } from './BillingSettings.settings-search';
 import { usageHistorySettings } from './usage/UsageHistorySection.settings-search';
@@ -410,6 +411,7 @@ function SettingsViewContent() {
       ),
     [canAccessBilling, canAccessUsage, isMac],
   );
+  const projectsRootAvailable = getProjectsRootSettingsApi() !== undefined;
   const searchContext = useMemo<SettingsSearchContext>(() => ({
     locale,
     wallpaperMotionAvailable,
@@ -421,7 +423,7 @@ function SettingsViewContent() {
     osRelease: window.electronAPI?.osRelease,
     supportsBetaUpdateChannel: window.electronAPI?.supportsBetaUpdateChannel,
     hostClientMode: window.electronAPI?.hostClientMode,
-    projectsRootAvailable: Boolean(window.electronAPI?.projectsRoot),
+    projectsRootAvailable,
     linuxTrayCardAvailable: linuxTrayCard.available,
     voiceRefinementEnabled,
     voiceGlobalShortcutSupported: window.electronAPI?.voiceInput?.supportsGlobalShortcut,
@@ -441,7 +443,7 @@ function SettingsViewContent() {
     } : undefined,
     canAccessCloudInstances,
     managedCloudInstance,
-  }), [locale, wallpaperMotionAvailable, mode, user?.membershipKind, linuxTrayCard.available, voiceModelSelection.ready, voiceModelSelection.selection, voiceRefinementEnabled, speakerFilterStatus?.supported, speakerFilterStatus?.enrolled, agentIslandEnabled, agentIslandSupported, agentIslandSoundEnabled, agentIslandLiveActivitySupported, agentIslandLiveActivity, canAccessCloudInstances]);
+  }), [locale, wallpaperMotionAvailable, mode, user?.membershipKind, projectsRootAvailable, linuxTrayCard.available, voiceModelSelection.ready, voiceModelSelection.selection, voiceRefinementEnabled, speakerFilterStatus?.supported, speakerFilterStatus?.enrolled, agentIslandEnabled, agentIslandSupported, agentIslandSoundEnabled, agentIslandLiveActivitySupported, agentIslandLiveActivity, canAccessCloudInstances]);
   const requestedEntry = selectedPluginPage
     ? pluginSearchDocuments.find(document => document.page.id === selectedPluginPage.id && document.entry.id === rawSection)?.entry ?? null
     : resolveSettingsSearchEntry(activeTab, searchParams.get('section'));

@@ -308,6 +308,20 @@ describe('SettingsView Escape', () => {
       }
     }
   });
+  it.each([['browser', false], ['desktop', true]] as const)(
+    'only offers project location search on a supported %s client', async (client, available) => {
+      const projectsRoot = { get: vi.fn(), choose: vi.fn(), reset: vi.fn() };
+      Object.assign(window.electronAPI, { hostConnection: { client }, projectsRoot });
+      await act(async () => { renderSettings('/settings'); });
+      fireEvent.change(screen.getByRole('combobox', { name: 'settings.search.ariaLabel' }), {
+        target: { value: 'git clone' },
+      });
+      expect(Boolean(document.getElementById('settings-search-result-storage.projectsRoot'))).toBe(available);
+      expect(projectsRoot.get).not.toHaveBeenCalled();
+      expect(projectsRoot.choose).not.toHaveBeenCalled();
+      expect(projectsRoot.reset).not.toHaveBeenCalled();
+    },
+  );
   it('updates sound search results when the sound rows are enabled and disabled', async () => {
     await act(async () => { expect(await setAgentIslandEnabled(true)).toBe(true); });
     await act(async () => { renderSettings('/settings'); });
