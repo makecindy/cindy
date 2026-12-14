@@ -6692,6 +6692,9 @@
     "collaboration": {
       "loading": "Carregando configurações de colaboração…",
       "title": "Colaboração",
+      "remoteWorkerModel": "Modelo padrão para Workers remotos",
+      "remoteWorkerModelHint": "Os Workers enviados deste computador para outros usam este modelo e esforço de raciocínio por padrão, inclusive quando a IA atribui tarefas. O computador que executa o Worker escolhe o provedor.",
+      "remoteWorkerModelUnavailable": "O computador escolhido não oferece suporte ao modelo ou esforço de raciocínio padrão. Escolha outra opção.",
       "workerSoftLimit": "Limite flexível de Workers",
       "workerSoftLimitHint": "Aviso quando o número de Workers atingir este limite.",
       "workerHardLimit": "Limite rígido de Workers",

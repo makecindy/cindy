@@ -19018,7 +19018,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           getCurrentDbClientSnapshot,
           getTask: service.get,
           inputQueue: inputCoordinator,
-          readWorkspace: (taskId) => getOrcaWorkspaceInfoReadOnly(createOrcaDiagnosticsDeps(), taskId, undefined, { includeArchived }),
+          readWorkspace: (taskId) => getOrcaWorkspaceInfoReadOnly(createOrcaDiagnosticsDeps(), taskId, undefined, undefined, { includeArchived }),
           readWorkerCompletion: readPluginWorkerCompletion,
           getSession: (taskId) => maker.getSession(taskId),
           readCapacity: (occupiedSlots) => workerCapacitySnapshot(readCollaborationSettings(), occupiedSlots),
@@ -22741,6 +22741,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       try {
         return await getOrcaWorkspaceInfoReadOnly(
           createOrcaDiagnosticsDeps(), leadSessionId, orcaRemoteWorkersForHost?.listExecutionDirectory,
+          readCollaborationSettings().remoteWorkerModel,
         );
       } catch (err) {
         return {

@@ -6551,6 +6551,9 @@
     "collaboration": {
       "loading": "協同設定を読み込み中…",
       "title": "協同",
+      "remoteWorkerModel": "リモート Worker の既定のモデル",
+      "remoteWorkerModelHint": "このコンピューターから他のコンピューターに割り当てる Worker は、AI による割り当ても含め、このモデルと推論強度を既定で使用します。プロバイダーは実行先が選びます。",
+      "remoteWorkerModelUnavailable": "実行先が既定のモデルまたは推論強度に対応していません。選び直してください。",
       "workerSoftLimit": "Worker ソフト上限",
       "workerSoftLimitHint": "Worker 数がこのしきい値に達したらソフト警告を表示します。",
       "workerHardLimit": "Worker ハード上限",

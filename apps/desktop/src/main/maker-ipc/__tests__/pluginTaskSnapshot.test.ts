@@ -1038,7 +1038,7 @@ it('getOrcaWorkspaceInfoReadOnly skips live flow probes for archived workers and
   expect(withoutArchived.workers).toEqual([]);
   expect(readLatestTeam).not.toHaveBeenCalled();
 
-  const withArchived = await getOrcaWorkspaceInfoReadOnly(deps, 'lead-1', undefined, { includeArchived: true });
+  const withArchived = await getOrcaWorkspaceInfoReadOnly(deps, 'lead-1', undefined, undefined, { includeArchived: true });
   expect(withArchived.workflow).toEqual({ workflow_id: 'team-ended', lead_session_id: 'lead-1', status: 'completed' });
   expect(withArchived.worker_count).toBe(0);
   expect(withArchived.workers).toHaveLength(1);
@@ -1076,9 +1076,9 @@ it('getTeam handler forwards includeArchived to readWorkspace', async () => {
     isSessionContextWindowBudgetCustomized: vi.fn(() => false),
   });
   await run('plugin', { kind: 'getTeam', taskId: 'lead-1', includeArchived: true });
-  expect(getOrcaWorkspaceInfoReadOnlySpy).toHaveBeenLastCalledWith({ tag: 'deps' }, 'lead-1', undefined, { includeArchived: true });
+  expect(getOrcaWorkspaceInfoReadOnlySpy).toHaveBeenLastCalledWith({ tag: 'deps' }, 'lead-1', undefined, undefined, { includeArchived: true });
   await run('plugin', { kind: 'getTeam', taskId: 'lead-1' });
-  expect(getOrcaWorkspaceInfoReadOnlySpy).toHaveBeenLastCalledWith({ tag: 'deps' }, 'lead-1', undefined, { includeArchived: false });
+  expect(getOrcaWorkspaceInfoReadOnlySpy).toHaveBeenLastCalledWith({ tag: 'deps' }, 'lead-1', undefined, undefined, { includeArchived: false });
 });
 
 function createPluginTaskOpenFixture() {
