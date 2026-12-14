@@ -14,6 +14,7 @@ const h = vi.hoisted(() => ({
   compact: null as any,
   input: null as any,
   onCatalog: null as any,
+  window: { width: 400, height: 800 },
   context: {
     status: "online",
     connectionEpoch: 1,
@@ -22,8 +23,12 @@ const h = vi.hoisted(() => ({
   },
 }));
 vi.mock("react-native", () => ({
-  View: ({ children }: any) => <div>{children}</div>,
-  ScrollView: ({ children }: any) => <div>{children}</div>,
+  View: ({ children, style }: React.PropsWithChildren<{ style?: React.CSSProperties }>) => (
+    <div style={{ flexShrink: style?.flexShrink, minHeight: style?.minHeight }}>{children}</div>
+  ),
+  ScrollView: ({ children }: React.PropsWithChildren) => (
+    <div data-scroll>{children}</div>
+  ),
   Pressable: ({ children, onPress, disabled, accessibilityLabel }: any) => (
     <button
       aria-label={accessibilityLabel}
@@ -33,7 +38,7 @@ vi.mock("react-native", () => ({
       {children}
     </button>
   ),
-  useWindowDimensions: () => ({ height: 800, width: 400 }),
+  useWindowDimensions: () => h.window,
 }));
 vi.mock("@/components/MobilePrimitives", () => ({
   ScreenBackButton: ({ onPress, testID }: any) => (
@@ -192,6 +197,7 @@ beforeEach(() => {
   resetTaskTagCatalogCache();
   onExpandedChange.mockClear();
   h.context.status = "online";
+  h.window = { width: 400, height: 800 };
   h.context.connectionEpoch = 1;
   h.context.recoveringDeviceIds.clear();
   h.invoke.mockReset().mockResolvedValue({ tags: [tag], sessions: [] });
@@ -578,4 +584,51 @@ it("persists native reorder and confirmed deletion when the panel is reopened", 
   ]);
   await open("deleted");
   expect(state.tags.map((item: any) => item.id)).toEqual(["second"]);
+});
+
+const longCatalog = Array.from({ length: 14 }, (_, index) => ({
+  ...tag,
+  id: String(index),
+  name: `Tag ${index}`,
+}));
+
+async function resizeTagEditor(width: number, height: number) {
+  h.window = { width, height };
+  await act(async () => root.render(
+    <TaskTagsPanel session={session} expanded showDone={false} onExpandedChange={onExpandedChange} />,
+  ));
+  return node.querySelector<HTMLElement>("[data-scroll]")!;
+}
+
+it("shrinks the list between the heading and Add and keeps Save in the scrolling editor", async () => {
+  h.invoke.mockResolvedValue({ tags: longCatalog, sessions: [] });
+  const list = await resizeTagEditor(1280, 840);
+  const edits = list.querySelectorAll<HTMLButtonElement>('[aria-label="taskTags.editLabel"]');
+  expect(edits).toHaveLength(longCatalog.length);
+  expect(list.parentElement!.nextElementSibling?.textContent).toBe("taskTags.add");
+  expect(list.parentElement!.parentElement!.style.flexShrink).toBe("1");
+  await act(async () => edits[0]!.click());
+  await act(async () => h.input.onChangeText("Edited"));
+  const editor = await resizeTagEditor(1024, 320);
+  expect(editor.parentElement!.style.flexShrink).toBe("1");
+  expect(h.input.value).toBe("Edited");
+  const save = Array.from(editor.querySelectorAll("button")).find((b) => b.textContent === "taskTags.save")!;
+  await act(async () => save.click());
+  expect(h.invoke.mock.calls.at(-1)![2][0]).toMatchObject({ action: "update", tagId: "0", name: "Edited" });
+});
+
+it("retains a row of cached tags when a refresh failure also needs space for Retry", async () => {
+  h.invoke.mockResolvedValue({ tags: longCatalog, sessions: [] });
+  await resizeTagEditor(1280, 800);
+  h.context.connectionEpoch++;
+  h.invoke.mockRejectedValueOnce(new Error("timeout"));
+  const list = await resizeTagEditor(1024, 320);
+  const retry = Array.from(node.querySelectorAll("button")).find((b) => b.textContent === "taskTags.retry")!;
+  expect(retry).toBeTruthy();
+  expect(list.contains(retry)).toBe(false);
+  expect(list.parentElement!.style.flexShrink).toBe("1");
+  expect(list.parentElement!.style.minHeight).toBe("44px");
+  await act(async () => retry.click());
+  expect(node.textContent).not.toContain("taskTags.retry");
+  expect(h.invoke).toHaveBeenCalledTimes(3);
 });
