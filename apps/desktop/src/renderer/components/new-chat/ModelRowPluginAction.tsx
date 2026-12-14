@@ -153,7 +153,7 @@ export function ModelRowPluginAction({
           sideOffset={8}
           onClick={(event) => event.stopPropagation()}
           onPointerDown={(event) => event.stopPropagation()}
-          className={cn('w-64 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] p-3 text-12 shadow-[var(--shadow-menu)]', overlayClassName)}
+          className={cn('w-64 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] p-3 text-12 shadow-[shadow:var(--shadow-menu)]', overlayClassName)}
         >
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
