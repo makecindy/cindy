@@ -1,3 +1,7 @@
+import { createBotLanePermissionPolicy } from '@cindy/maker-shared/botGroupChat';
+import { createScheduledModelBaselineParser, SCHEDULED_BASELINE_PERMISSION_MODES } from '../../../shared/scheduledModelBaseline.js';
+import { isPluginEngineProviderIdShape } from '../../../shared/subscriptionAccounts.js';
+import { createBotLanePermissionTransactions } from '../worker/opHandlers/botLanePermissionTx.js';
 import { applyManualAcpRebuild, pendingAcpRebuild } from '../manualAcpRebuild.js';
 import { assertMemberFence, memberFenceVersion } from '../../device-link/memberWriteFence.js';
 import { updateOrcaIdentity, markOrcaMemberRole, promoteOrcaSideChatLead } from '../worker/opHandlers/orcaMemberTx.js';
@@ -43,6 +47,15 @@ function buildInlineDbWorkerCode(): string {
   return `
 const readSqliteMemoryLimits = ${readSqliteMemoryLimits.toString()};
 const __name = (fn, name) => Object.defineProperty(fn, "name", { configurable: true, value: name });
+const createBotLanePermissionPolicy = ${createBotLanePermissionPolicy.toString()};
+const createScheduledModelBaselineParser = ${createScheduledModelBaselineParser.toString()};
+const isPluginEngineProviderIdShape = ${isPluginEngineProviderIdShape.toString()};
+const SCHEDULED_BASELINE_PERMISSION_MODES = ${JSON.stringify(SCHEDULED_BASELINE_PERMISSION_MODES)};
+const createBotLanePermissionTransactions = ${createBotLanePermissionTransactions.toString()};
+const { parseScheduledModelBaseline } = createScheduledModelBaselineParser(isPluginEngineProviderIdShape, SCHEDULED_BASELINE_PERMISSION_MODES);
+const { botsReconcileLanePermission } = createBotLanePermissionTransactions({
+  asRecord, expectString, parseScheduledModelBaseline, ...createBotLanePermissionPolicy(),
+});
 const pendingAcpRebuild = ${pendingAcpRebuild.toString()};
 const applyManualAcpRebuild = ${applyManualAcpRebuild.toString()};
 const updateOrcaIdentity = ${updateOrcaIdentity.toString()};
@@ -595,6 +608,8 @@ function dispatchTransaction(readyDb, payload, admitted) {
       return updatePluginPage(readyDb, request.args);
     case 'mcpApps.viewState.save':
       return saveMcpAppViewState(readyDb, request.args);
+    case 'bots.reconcileLanePermission':
+      return botsReconcileLanePermission(readyDb, request.args);
     case 'goal.edit':
       return runGoalEditTransaction(readyDb, request.args, commitGoalEdit, messageInsert);
     case 'message.insert':
