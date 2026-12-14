@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { forbid, mountPage, subscription } from '../../ui-page/harness';
 import { BotDmThreadPanel } from '../../../src/renderer/features/bots/BotDmThreadViews';
+import { BotGroupPlanCard } from '../../../src/renderer/features/bots/BotGroupPlan';
 import { ChatThreadPanel } from '../../../src/renderer/features/bots/ChatThreadPanel';
 import { BotGroupComposer } from '../../../src/renderer/features/bots/BotGroupComposer';
 import { useWallpaperBackground } from '../../../src/renderer/hooks/useWallpaperBackground';
@@ -60,6 +61,75 @@ const reportRoot = { ...root, content: report + '\n\n交付物：逐日、分来
 const narrowSelfReply = { ...actionRoot, id: 'narrow-self', sequence: 2, authorBotId: null,
   authorName: 'Alexandria Morgan-Sutherland · International Technical Documentation',
   content: 'https://example.com/report?run=alpha' };
+const surfacePolishPlan = {
+  id: 'plan-surface',
+  status: 'running' as const,
+  organizerBotId: bot.id,
+  organizerName: bot.name,
+  steps: [
+    { position: 0, botId: bot.id, botName: bot.name, task: '核对群聊话题中的卡片层次与边框对比度', status: 'done' as const },
+    { position: 1, botId: bot.id, botName: bot.name, task: '补充浅深色与壁纸模式下的视觉验收截图', status: 'running' as const },
+  ],
+  currentStep: 1,
+  workDir: null,
+  branch: null,
+  createdAt: 1792990000000,
+  updatedAt: 1792990060000,
+};
+const surfacePolishRoot = {
+  ...actionRoot,
+  content: '请核对话题里的转发引用卡与行内失败诊断弹层。',
+};
+const surfacePolishReplies = [
+  {
+    ...root,
+    id: 'reply-share-quote',
+    sequence: 2,
+    content: '',
+    threadShare: {
+      status: 'available' as const,
+      threadRootId: 'root',
+      messageId: 'reply-origin',
+      authorKind: 'bot' as const,
+      authorBotId: bot.id,
+      authorName: bot.name,
+      sharedByAuthor: false,
+      content: '这是贴回话题的引用内容：在无气泡面板和壁纸模式下也应拥有清晰的卡片底色与边框。',
+      attachments: [],
+      createdAt: 1792990000000,
+      edited: false,
+    },
+  },
+];
+const surfacePolishFailures = [
+  {
+    executionId: 'exec-fail-1',
+    epoch: 1,
+    sourceMessageId: 'root',
+    botId: bot.id,
+    botName: bot.name,
+    code: 'RUNTIME_ERROR' as const,
+    planId: null,
+    updatedAt: 1792990020000,
+    localDiagnostic: {
+      stage: 'runtime' as const,
+      httpStatus: 502,
+      errorCode: 'bad_gateway',
+      summary: 'upstream bad gateway while relaying group reply',
+      recordedAt: 1792990020000,
+    },
+  },
+  {
+    executionId: 'exec-fail-2',
+    epoch: 1,
+    sourceMessageId: 'root',
+    botId: bot.id,
+    botName: bot.name,
+    code: 'RUNTIME_TIMEOUT' as const,
+    planId: null,
+    updatedAt: 1792990040000,
+  },
+];
 
 function AttachmentComposer() {
   const [files, setFiles] = useState([{ id: 'csv', name: reportName, path: '/fixture/report.csv', ext: '.csv', category: 'text' as const, mimeType: 'text/csv', size: 100 }]);
@@ -79,15 +149,29 @@ function Scenario({ kind }: { kind: string }) {
     visibility: 0.65, blur: 0, reducedMotion: true,
   });
   return <div className="flex h-screen" data-ui-page-subject>
-    <div className="min-w-0 flex-1 p-4">
+    <div className="app-wallpaper-surface min-w-0 flex-1 bg-[var(--surface)] p-4">
       <button type="button" aria-pressed={wallpaperEnabled} data-ui-page-control
         onClick={() => setWallpaperEnabled(enabled => !enabled)}>Wallpaper</button>
       {closed && (kind === 'group-cache-pending' || kind.startsWith('group-quote')) ?
         <button type="button" onClick={() => setClosed(false)} data-ui-page-control>Reopen thread</button> : null}
+      {kind === 'group-surface-polish' ? (
+        <div className="mt-4" data-testid="bare-plan-preview">
+          <BotGroupPlanCard
+            plan={surfacePolishPlan}
+            members={mentionMembers}
+            actionable={false}
+            inset={false}
+            pending={null}
+            onStart={() => undefined}
+            onDismiss={() => undefined}
+            onEditStep={() => undefined}
+          />
+        </div>
+      ) : null}
     </div>
     {closed ? <span data-closed="" /> : kind.startsWith('group') ? <ChatThreadPanel
-      group={{ id: 'fixture-group', chatMode: kind === 'group-quote-topic' ? 'topic' : 'standard', members: kind === 'group-member-mention' || kind.startsWith('group-quote') ? mentionMembers : [], supportsMessageReaders: kind === 'group-narrow',
-        messages: [kind === 'group-narrow' ? reportRoot : kind === 'group-actions' ? actionRoot : kind === 'group-member-mention' || kind.startsWith('group-quote') ? mentionRoot : root] } as unknown as BotGroupDetail}
+      group={{ id: 'fixture-group', chatMode: kind === 'group-quote-topic' ? 'topic' : 'standard', members: kind === 'group-member-mention' || kind === 'group-surface-polish' || kind.startsWith('group-quote') ? mentionMembers : [], supportsMessageReaders: kind === 'group-narrow',
+        messages: [kind === 'group-narrow' ? reportRoot : kind === 'group-actions' ? actionRoot : kind === 'group-surface-polish' ? surfacePolishRoot : kind === 'group-member-mention' || kind.startsWith('group-quote') ? mentionRoot : root] } as unknown as BotGroupDetail}
       rootId="root" onOpenBotChat={kind === 'group-member-mention' ? () => undefined : undefined} canOpenBotChat={member => member?.botId === bot.id} onClose={() => setClosed(true)} /> : <BotDmThreadPanel
       bot={bot} rootSessionId="fixture-main" rootClientId="root"
       state={kind === 'unavailable' ? { kind: 'unavailable' } : kind === 'failed' ? { kind: 'failed', message: '暂时无法打开话题 · Could not open topic' } : { kind: 'opening' }}
@@ -120,8 +204,10 @@ void mountPage({
           readers: [{ actorId: 'fixture-reader', name: 'Fixture reader', readAt: null, formerMember: true }],
         } }),
         thread: async () => ({ ok: true,
-          root: ctx.case === 'group-actions' ? actionRoot : ctx.case === 'group-narrow' ? reportRoot : ctx.case === 'group-member-mention' || ctx.case.startsWith('group-quote') ? mentionRoot : ['group-attachments', 'group-cache-pending'].includes(ctx.case) ? { ...root, content: '图片附件验收 · Attachment check' } : root,
-          replies: ctx.case.startsWith('group-quote') ? quoteReplies : ctx.case === 'group-actions' ? actionReplies : ctx.case === 'group-member-mention' ? mentionReplies : ctx.case === 'group-narrow' ? [narrowSelfReply] : [], hasMore: false, following }),
+          root: ctx.case === 'group-actions' ? actionRoot : ctx.case === 'group-surface-polish' ? surfacePolishRoot : ctx.case === 'group-narrow' ? reportRoot : ctx.case === 'group-member-mention' || ctx.case.startsWith('group-quote') ? mentionRoot : ['group-attachments', 'group-cache-pending'].includes(ctx.case) ? { ...root, content: '图片附件验收 · Attachment check' } : root,
+          replies: ctx.case.startsWith('group-quote') ? quoteReplies : ctx.case === 'group-actions' ? actionReplies : ctx.case === 'group-surface-polish' ? surfacePolishReplies : ctx.case === 'group-member-mention' ? mentionReplies : ctx.case === 'group-narrow' ? [narrowSelfReply] : [],
+          ...(ctx.case === 'group-surface-polish' ? { executionFailures: surfacePolishFailures } : {}),
+          hasMore: false, following }),
         reply: async (input: unknown) => { sends.push(input); return { ok: true, messageId: 'fixture-image-reply' }; },
         followThread: async (input: { following: boolean }) => {
           following = input.following;

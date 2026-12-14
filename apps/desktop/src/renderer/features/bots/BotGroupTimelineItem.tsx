@@ -1081,6 +1081,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
                       members={members}
                       actionable={props.planActionable ?? false}
                       reassignable={props.planReassignable ?? false}
+                      inset={!thread}
                       pending={props.planPending ?? null}
                       runningSince={props.planRunningSince ?? null}
                       doneAt={props.planDoneAt}

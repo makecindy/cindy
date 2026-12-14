@@ -13,6 +13,7 @@ export default {
     'group-quote': { about: 'Quote a consecutive reply and redirect it to another member' },
     'group-quote-topic': { about: 'Quote a consecutive reply in topic mode' },
     'group-actions': { about: 'Bare topic rows keep message menus reachable for every author' },
+    'group-surface-polish': { about: 'Bare plan card, thread share quote and failure diagnostic popover maintain distinct surfaces' },
     'group-member-mention': { about: 'Left-click avatar/name directly mentions; right-click opens member menu without hover card' },
     group: { about: 'Group topic with a long source message and working follow switch, with and without wallpaper' },
     'group-attachments': { about: 'Thread + menu, image-only send and tray reset at narrow panel width' },
@@ -98,6 +99,59 @@ export default {
       await menu.waitFor();
       await ui.capture('member-context-menu-bot');
       await page.keyboard.press('Escape');
+      return;
+    }
+    if (ui.case === 'group-surface-polish') {
+      const shareQuote = panel.locator('figure').first();
+      const planSteps = page.getByTestId('bot-group-plan-steps');
+      await shareQuote.waitFor();
+      await planSteps.waitFor();
+      const checkSurfaces = await page.evaluate(() => {
+        const aside = document.querySelector('aside');
+        const panelBg = getComputedStyle(aside).backgroundColor;
+        const figure = aside.querySelector('figure');
+        const plan = document.querySelector('[data-testid="bot-group-plan-steps"]');
+        const fs = getComputedStyle(figure);
+        const ps = getComputedStyle(plan);
+        return {
+          panelBg,
+          figureBg: fs.backgroundColor,
+          figureBorder: fs.borderTopWidth,
+          planBg: ps.backgroundColor,
+          planBorder: ps.borderTopWidth,
+        };
+      });
+      assert.notEqual(checkSurfaces.figureBg, checkSurfaces.panelBg, 'thread share quote contrasts with bare thread panel');
+      assert.notEqual(checkSurfaces.figureBg, 'rgba(0, 0, 0, 0)', 'thread share quote has an explicit elevated fill');
+      assert.notEqual(checkSurfaces.figureBorder, '0px', 'thread share quote has a visible border');
+      assert.notEqual(checkSurfaces.planBg, checkSurfaces.panelBg, 'bare plan steps card contrasts with surface');
+      assert.notEqual(checkSurfaces.planBorder, '0px', 'bare plan steps card has a visible border');
+
+      const failureTrigger = panel.getByTestId('bot-group-inline-failure');
+      await failureTrigger.click();
+      const diagnostic = page.getByTestId('bot-group-failure-diagnostic');
+      await diagnostic.waitFor();
+      const diagSurface = await page.evaluate(() => {
+        const pop = document.querySelector('[data-testid="bot-group-inline-failure-popover"]');
+        const diag = document.querySelector('[data-testid="bot-group-failure-diagnostic"]');
+        const ps = getComputedStyle(pop);
+        const ds = getComputedStyle(diag);
+        return {
+          popBg: ps.backgroundColor,
+          diagBg: ds.backgroundColor,
+          diagBorder: ds.borderTopWidth,
+        };
+      });
+      assert.notEqual(diagSurface.diagBg, 'rgba(0, 0, 0, 0)', 'failure diagnostic block resolves a real surface background');
+      assert.notEqual(diagSurface.diagBg, diagSurface.popBg, 'failure diagnostic block contrasts with its popover');
+      assert.notEqual(diagSurface.diagBorder, '0px', 'failure diagnostic block has a visible border');
+      await ui.capture('surface-polish-popover');
+
+      await page.keyboard.press('Escape');
+      await diagnostic.waitFor({ state: 'detached' });
+      await page.getByRole('button', { name: 'Wallpaper', exact: true }).click();
+      await page.locator('html[data-wallpaper-active="true"]').waitFor({ state: 'attached' });
+      await ui.capture('surface-polish-wallpaper');
       return;
     }
     if (ui.case === 'group-actions') {
