@@ -14810,6 +14810,9 @@
           "accessChatHint": "Answers from group messages only. No access to your memory or private info, and no tools.",
           "accessToolsTitle": "Tools and information",
           "accessToolsHint": "Can use {{name}}'s existing tools and your private info. Results are visible to everyone. Approvals still apply; finished actions can't be undone after you revoke access.",
+          "memberAccessNoneHint": "Only its owner can ask it to respond here.",
+          "memberAccessChatHint": "Answers from group messages only. No access to its owner’s memory or private info, and no tools.",
+          "memberAccessToolsHint": "Can use its existing tools and its owner’s private info. Results are visible to everyone. Existing approval rules still apply.",
           "capabilitiesRow": "{{name}}'s tools and access",
           "accessMenu": "Permissions here",
           "botControls": {
