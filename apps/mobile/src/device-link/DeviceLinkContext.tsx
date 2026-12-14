@@ -1338,6 +1338,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     };
 
     const result = await rehydrateDeviceLinkPeer(plan, {
+      hasTopic: (deviceId, topic) => registryRef.current.hasTopic(deviceId, topic),
       isCancelled: () => (
         backgroundReleaseInFlightRef.current
         || client !== clientRef.current

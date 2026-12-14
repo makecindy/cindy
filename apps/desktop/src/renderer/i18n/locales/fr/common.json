@@ -4315,6 +4315,8 @@
         "close": "Fermer",
         "title": "Tâches utilisant {{provider}}",
         "routeTitle": "Tâches de cette route utilisant {{provider}}",
+        "routeTotalTitle": "Tâches de la route {{provider}}",
+        "otherRouteSources": "Autres sources",
         "total_many": "{{count}} au total",
         "total_one": "{{count}} au total",
         "total_other": "{{count}} au total",
@@ -5685,11 +5687,23 @@
         "cardActionHintAction": "Ouvrir la console développeur {{service}}"
       },
       "cardSetup": {
-        "permission": "Activer l’autorisation des cartes",
+        "permission": "Gérer les autorisations",
+        "guide": "Configurer les autorisations",
+        "importHint": "Dans Autorisations, choisissez l’importation en lot, puis Importer. Collez le JSON et demandez les autorisations nécessaires.",
+        "copyJson": "Copier le JSON des autorisations",
+        "copied": "JSON des autorisations copié",
+        "copyFailed": "Impossible de copier le JSON des autorisations",
+        "scope0": "Lire les messages directs",
+        "scope1": "Recevoir les mentions dans les groupes",
+        "scope2": "Envoyer des messages en tant que bot",
+        "scope3": "Créer et mettre à jour les cartes",
+        "scope4": "Vérifier les membres du groupe avant l’envoi de cartes",
+        "historyHint": "Demandez séparément l’accès à l’historique du groupe. Une validation administrative est généralement nécessaire.",
+        "historyLink": "Demander l’accès à l’historique du groupe",
+        "callbackHint": "Enregistrez les identifiants du bot, sélectionnez une connexion persistante dans les paramètres de rappel et ajoutez le rappel d’interaction des cartes.",
         "callback": "Configurer les rappels de carte",
         "version": "Gérer les versions",
-        "releaseHint": "Suivez les instructions de la console pour publier une nouvelle version et attendez sa validation si nécessaire.",
-        "permissionStep": "Pour envoyer des cartes, activez l’autorisation de création et de mise à jour des cartes (cardkit:card:write)."
+        "releaseHint": "Suivez les instructions de la console pour publier une nouvelle version et attendez sa validation si nécessaire."
       }
     },
     "wechatBot": {
@@ -24587,7 +24601,7 @@
       "appendMembers_other": "Ajouter {{count}} membres",
       "localComputerDescription": "Local · Cet ordinateur",
       "leadAssignsWork": "Lead attribue toutes les tâches",
-      "anotherComputerHint": "Choisir un ordinateur pour ajouter un membre",
+      "anotherComputerHint": "Choisir où ajouter un membre",
       "onlyThisComputer": "Un seul ordinateur est disponible. Tous les membres s’y exécutent.",
       "emptyTeam": "Aucun membre pour le moment",
       "taskDirectory": "Dossier de la tâche",

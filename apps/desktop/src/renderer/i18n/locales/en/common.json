@@ -4252,6 +4252,8 @@
         "close": "Close",
         "title": "Sessions using {{provider}}",
         "routeTitle": "Sessions in this route using {{provider}}",
+        "routeTotalTitle": "Sessions in the {{provider}} route",
+        "otherRouteSources": "Other sources",
         "total_one": "{{count}} total",
         "total_other": "{{count}} total",
         "menu": "Sessions in use",
@@ -5607,11 +5609,23 @@
         "cardActionHintAction": "Open the {{service}} Developer Console"
       },
       "cardSetup": {
-        "permission": "Enable card permissions",
+        "permission": "Manage permissions",
+        "guide": "Permission setup guide",
+        "importHint": "In Permissions & Scopes, select Batch import/export scopes → Import. Paste the JSON, then apply for the scopes you need.",
+        "copyJson": "Copy permission JSON",
+        "copied": "Permission JSON copied",
+        "copyFailed": "Couldn’t copy permission JSON",
+        "scope0": "Read direct messages",
+        "scope1": "Receive group @mentions",
+        "scope2": "Send messages as the bot",
+        "scope3": "Create and update cards",
+        "scope4": "Check group membership before sending cards",
+        "historyHint": "Request group message history separately. It usually requires admin approval.",
+        "historyLink": "Request group message history",
+        "callbackHint": "Save the bot credentials, then select a persistent connection in callback settings and add the card interaction callback.",
         "callback": "Configure card callbacks",
         "version": "Manage versions",
-        "releaseHint": "Follow the console instructions to publish a new version and wait for approval if required.",
-        "permissionStep": "To send cards, enable the Create and Update Cards permission (cardkit:card:write)."
+        "releaseHint": "Follow the console instructions to publish a new version and wait for approval if required."
       }
     },
     "wechatBot": {
@@ -24306,7 +24320,7 @@
       "appendMembers_other": "Add {{count}} members",
       "localComputerDescription": "Local · This computer",
       "leadAssignsWork": "Lead assigns all work",
-      "anotherComputerHint": "Choose a computer for another member",
+      "anotherComputerHint": "Choose a computer to add a member",
       "onlyThisComputer": "Only one computer is available. All members run on it.",
       "emptyTeam": "No members yet",
       "taskDirectory": "Session folder",

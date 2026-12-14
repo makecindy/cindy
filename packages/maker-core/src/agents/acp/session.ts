@@ -97,7 +97,7 @@ import {
   isAcpWriteToolKind,
   isAcpWriteWithinAllowedDirs,
 } from './sandbox.js';
-import type { AcpLineTransport, AcpTransportClosed } from './line-transport.js';
+import type { AcpByokModelEffort, AcpLineTransport, AcpTransportClosed } from './line-transport.js';
 import {
   ACP_ELICITATION_CREATE_METHOD,
   ACP_ERROR_AUTH_REQUIRED,
@@ -586,6 +586,7 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
         }
       }
     }
+    addByokModelEffortMeta(sessionParams, opts.transport.byokModelEffort);
     if (!snapshot && init.agentCapabilities.sessionCapabilities.systemPrompt && opts.personalSystemPrompt) {
       sessionParams.systemPrompt = { mode: 'append', content: [{ type: 'text', text: opts.personalSystemPrompt }] };
     }
@@ -811,6 +812,13 @@ function mergeGates(running: TurnGate, incoming: TurnGate): TurnGate {
   return { policy, toolsDisabled: running.toolsDisabled || incoming.toolsDisabled };
 }
 
+function addByokModelEffortMeta(params: AcpRecord, state?: AcpByokModelEffort): void {
+  const byokModelEffort = state?.read();
+  if (!byokModelEffort?.efforts.length) return;
+  const meta = asRecord(params._meta);
+  params._meta = { ...meta, cindy: { ...asRecord(meta.cindy), byokModelEffort } };
+}
+
 interface AcpSessionInit {
   connection: AcpConnection;
   init: AcpInitializeResult;
@@ -977,8 +985,13 @@ export class AcpSession {
   private readonly autoReviewUnavailableNotice: ReturnType<typeof createAutoReviewUnavailableNotice>;
   private readonly autoReviewConfirmUndeliveredNotice: ReturnType<typeof createAutoReviewConfirmUndeliveredNotice>;
 
+  private readonly byokModelEffort?: AcpByokModelEffort;
+  private readonly byokRouteModel?: string;
+
   constructor(init: AcpSessionInit) {
     this.connection = init.connection;
+    this.byokModelEffort = init.options.transport.byokModelEffort;
+    this.byokRouteModel = this.byokModelEffort ? init.options.model : undefined;
     this.imagePromptByteLimit = init.options.imagePromptByteLimit;
     this.cwd = init.options.cwd;
     this.reviewMode = init.options.reviewMode === true;
@@ -1159,6 +1172,7 @@ export class AcpSession {
   }
 
   getEffort(): Effort | null {
+    if (this.byokModelEffort) return this.byokModelEffort.read().effort;
     return currentEffort(findEffortOption(this.configOptions));
   }
 
@@ -1453,6 +1467,10 @@ export class AcpSession {
   }
 
   async setModel(model: string, opts?: { effort?: Effort }): Promise<void> {
+    if (model === this.byokRouteModel && opts?.effort) {
+      await this.setEffort(opts.effort);
+      return;
+    }
     await this.selectModel(model);
     if (opts?.effort) {
       try {
@@ -1483,6 +1501,12 @@ export class AcpSession {
   }
 
   async setEffort(effort: Effort): Promise<void> {
+    if (this.byokModelEffort) {
+      if (!this.byokModelEffort.set(effort)) {
+        throw new RangeError('The selected effort is not offered by this enterprise model.');
+      }
+      return;
+    }
     const option = findEffortOption(this.configOptions);
     const mapped = mapEffortValues(option).find((entry) => entry.effort === effort);
     if (!option || !mapped) throw new NotSupportedError('effort', { supported: false, reason: 'sdk-missing' });
@@ -1733,10 +1757,12 @@ export class AcpSession {
       this.backgroundPermission = null;
       this.resetTurnChangeCaptureState();
       if (!assertCurrent) this.pushCompactionEvent(this.compactionStatus(true));
-      const delivery = this.connection.request('session/prompt', {
+      const params: AcpRecord = {
         sessionId: this.id,
         prompt: [{ type: 'text', text: `/${ACP_COMPACT_COMMAND}` }],
-      }, { timeoutMs: null });
+      };
+      addByokModelEffortMeta(params, this.byokModelEffort);
+      const delivery = this.connection.request('session/prompt', params, { timeoutMs: null });
       if (assertCurrent) {
         this.emit(this.translator.flushPending());
         this.pushCompactionEvent(this.compactionStatus(true));
@@ -2344,6 +2370,7 @@ export class AcpSession {
     const usageModel = this.model;
     const choices = findModelOption(this.configOptions)?.options.filter(choice => choice.value === usageModel);
     const usagePrice = choices?.length === 1 ? choices[0]?.referencePrice : undefined;
+    addByokModelEffortMeta(params, this.byokModelEffort);
     this.connection.request('session/prompt', params, { timeoutMs: null, onSent }).then(
       (result) => {
         if (this.turn !== turn) return;
@@ -3766,7 +3793,16 @@ export class AcpSession {
   }
 
   private buildCapabilities(): Capabilities {
-    return buildAcpCapabilities({ ...this.initializeResult, steering: this.steeringOffered }, this.configOptions, this.agentCommands);
+    const capabilities = buildAcpCapabilities(
+      { ...this.initializeResult, steering: this.steeringOffered }, this.configOptions, this.agentCommands,
+    );
+    const byokEfforts = this.byokModelEffort?.read().efforts;
+    if (!byokEfforts) return capabilities;
+    return {
+      ...capabilities,
+      effort: byokEfforts.length ? { supported: true } : { supported: false, reason: 'sdk-missing' },
+      effortLevels: byokEfforts.map(id => ({ id, displayName: id })),
+    };
   }
 
   private applyAgentCommands(names: readonly string[]): void {

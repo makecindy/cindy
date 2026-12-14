@@ -30,6 +30,7 @@ interface Hit { method: string; path: string }
 async function httpDouble(t: test.TestContext) {
   const hits: Hit[] = [];
   const uploads: Buffer[] = [];
+  const replies = new Map<string, unknown>();
   const hooks = new Map<string, () => void>();
   let origin = '';
   let user = 'member-1';
@@ -65,6 +66,7 @@ async function httpDouble(t: test.TestContext) {
       hits.push({ method: req.method ?? '', path: url.pathname });
       hooks.get(key)?.();
       const body = Buffer.concat(chunks);
+      if (replies.has(key)) return void Promise.resolve(replies.get(key)).then(value => send(res, 200, value));
       if (key === 'GET /.well-known/openid-configuration') return send(res, 200, { issuer: origin });
       if (key === 'GET /api/plugin-contributions/preflight') {
         return send(res, 200, {
@@ -98,7 +100,7 @@ async function httpDouble(t: test.TestContext) {
   origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
   return {
-    hits, uploads, hooks,
+    hits, uploads, hooks, replies,
     get origin() { return origin; },
     get statusCalls() { return statusCalls; },
     switchUser(id: string) { user = id; },
@@ -137,6 +139,7 @@ async function fixture(t: test.TestContext, kind: 'personal' | 'org' = 'personal
   const instanceId = installedGhostStoragePart(ghost);
   const state = {
     user: member('member-1', kind),
+    realm: 'cn', generation: 0,
     held: false,
     revoked: false,
     document: 1,
@@ -157,7 +160,7 @@ async function fixture(t: test.TestContext, kind: 'personal' | 'org' = 'personal
     locale: () => 'en',
     auth: {
       state: () => ({ isAuthenticated: true, user: state.user }),
-      realm: () => 'cn',
+      realm: () => state.realm,
       accessToken: () => token(server.origin, state.user.id, state.user.membershipKind),
       refresh: async () => true,
       invalidateSession: async () => undefined,
@@ -534,4 +537,269 @@ test('every extracted core and the Host entry load with zero electron and zero o
   assert.equal(child.status, 0, child.stderr);
   const result = JSON.parse(child.stdout.trim().split('\n').at(-1)!);
   assert.deepEqual(result, { statics: [], runtime: [], loaded: entries.length });
+});
+
+const teamPath = '/api/personal/plugins';
+const changePath = 'GET ' + teamPath + '/changes';
+const readPath = 'GET ' + teamPath + '/review-reads';
+const putPath = 'PUT ' + teamPath + '/review-reads';
+const eventId = 'approved-event';
+const marker = { version: 1, read: { ['org:' + PLUGIN]: eventId } };
+
+async function team(t: test.TestContext) {
+  const f = await fixture(t, 'org');
+  const { server, state, runtime } = f;
+  const token = { changedAt: T0, eventCount: 1, readUpdatedAt: T0 };
+  const item = { id: PLUGIN, ghostId: 'hello', name: 'Hello', myRole: 'creator', status: 'active',
+    latestReviewEvent: { id: eventId, kind: 'approved', at: T0, releaseId: null, actorType: 'admin' } };
+  const reads = { readUpdatedAt: T0, reads: { [PLUGIN]: eventId } };
+  server.replies.set(changePath, token);
+  server.replies.set('GET ' + teamPath, { plugins: [item], nextCursor: null });
+  server.replies.set(readPath, reads);
+  server.replies.set(putPath, reads);
+  const directory = path.join(f.ownerData, 'plugin-contributions');
+  const hash = (value: string) => crypto.createHash('sha256').update(value).digest('hex');
+  const file = path.join(directory, 'review-read-' + hash(runtime.prepared.contributionAccountKey()) + '.v1.json');
+  const teamFile = (id = 'org-1') => file + '.org-' + hash(JSON.stringify(id));
+  function caller() {
+    const controller = new AbortController();
+    const document = state.document;
+    let retired = false;
+    const check = () => { if (retired || document !== state.document) throw Error('retired document'); };
+    const scope = {
+      signal: controller.signal,
+      profileHoldGeneration: () => state.generation,
+      isHeldForDesktop: () => state.held,
+      assertCurrent() { check(); f.scope.assertCurrent(); },
+      assertDeliveryCurrent() { check(); f.scope.assertDeliveryCurrent!(); },
+    };
+    return { controller, scope, retire: () => { retired = true; }, read: () => runtime.authorReviewUpdates(scope) };
+  }
+  const hold = () => { state.held = true; state.generation++; };
+  const routes = () => server.hits.map(h => h.method + ' ' + h.path);
+  return { ...f, caller, directory, file, teamFile, hold, routes };
+}
+
+test('author windows share a single team refresh, isolated from public reviews for the same plugin', async t => {
+  const f = await team(t);
+  const envelope = { subject: { authority: f.server.origin, membershipId: f.state.user.id }, queriedAt: T0 };
+  const plugin = { pluginId: PLUGIN, ghostId: 'hello', scope: 'public', namespace: null, name: 'Hello',
+    description: null, icon: null, latestSubmission: null, updatedAt: T0, actions: { canSubmit: true, canViewMarket: true },
+    market: { pluginStatus: 'active', currentRelease: null, available: false, unavailableReason: 'not_listed' } };
+  const event = { eventId, type: 'disabled', at: T0, releaseId: null, version: null, submissionId: null,
+    revision: null, reason: null };
+  const base = 'GET /api/plugin-contributions';
+  f.server.replies.set(base + '/changes', { ...envelope, changedAt: T0, eventCount: 1 });
+  f.server.replies.set(base + '/plugins', { ...envelope, plugins: [plugin], nextCursor: null });
+  f.server.replies.set(base + '/plugins/' + PLUGIN,
+    { ...envelope, plugin, latestSubmissionContent: null, history: { events: [event], nextCursor: null } });
+  const [first, second, shared, personal] = await Promise.all([
+    f.caller().read(), f.caller().read(), f.runtime.reviews.organizationReviewUpdates(f.caller().scope),
+    f.runtime.reviews.reviewUpdates(f.scope),
+  ]);
+  assert.deepEqual(first, second);
+  assert.deepEqual(first, shared);
+  assert.deepEqual(first.updates.map(x => [x.pluginId, x.unread]), [['org:' + PLUGIN, false]]);
+  assert.deepEqual(personal.map(x => [x.pluginId, x.unread]), [[PLUGIN, true]]);
+  assert.deepEqual(f.routes().filter(r => r.includes(teamPath)), [changePath, 'GET ' + teamPath, readPath]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.teamFile(), 'utf8')), marker);
+  assert.equal(fs.existsSync(f.file), false);
+  f.state.user.orgId = 'org-2';
+  f.server.replies.set(readPath, { reads: {}, readUpdatedAt: T0 });
+  assert.equal((await f.caller().read()).updates[0].unread, true);
+  assert.ok(!f.routes().includes(putPath));
+});
+
+test('a retired waiter cannot receive a shared author response', async t => {
+  const f = await team(t);
+  const second = f.caller();
+  f.server.hooks.set(changePath, () => second.controller.abort());
+  const first = f.caller().read();
+  await assert.rejects(second.read());
+  assert.equal((await first).updates.length, 1);
+  assert.equal(f.routes().filter(r => r === changePath).length, 1);
+});
+
+for (const edge of ['realm', 'team', 'lease', 'account', 'document', 'generation', 'held']) {
+  test('no marker sync across ' + edge, async t => {
+    const f = await team(t);
+    f.server.hooks.set(readPath, () => {
+      if (edge === 'realm') f.state.realm = 'global';
+      if (edge === 'team') f.state.user.orgId = 'org-2';
+      if (edge === 'lease') f.state.revoked = true;
+      if (edge === 'account') f.state.user = member('other', 'org');
+      if (edge === 'document') f.state.document++;
+      if (edge === 'generation') f.state.generation++;
+      if (edge === 'held') f.hold();
+    });
+    const result = f.caller().read();
+    if (edge === 'generation' || edge === 'held') assert.equal((await result).updates[0].unread, false);
+    else await assert.rejects(result);
+    assert.equal(fs.existsSync(f.directory), false);
+    assert.deepEqual(f.routes(), [changePath, 'GET ' + teamPath, readPath]);
+  });
+}
+
+test('a generation change prevents upload of an existing team marker', async t => {
+  const f = await team(t);
+  fs.mkdirSync(f.directory, { recursive: true });
+  fs.writeFileSync(f.teamFile(), JSON.stringify(marker));
+  f.server.replies.set(readPath, { readUpdatedAt: T0, reads: {} });
+  f.server.hooks.set(readPath, () => f.state.generation++);
+  assert.equal((await f.caller().read()).updates[0].unread, false);
+  assert.ok(!f.routes().includes(putPath));
+  f.server.hooks.delete(readPath);
+  f.server.hooks.set(putPath, f.hold);
+  assert.equal((await f.caller().read()).updates[0].unread, false);
+  assert.equal(f.routes().filter(r => r === putPath).length, 1);
+});
+
+test('revoking the document at the marker temporary write blocks rename', async t => {
+  const f = await team(t);
+  const write = fs.writeFileSync;
+  t.mock.method(fs, 'writeFileSync', (...args: Parameters<typeof write>) => {
+    write(...args);
+    if (String(args[0]).startsWith(f.teamFile() + '.')) f.state.document++;
+  });
+  await assert.rejects(f.caller().read());
+  assert.deepEqual(fs.readdirSync(f.directory), []);
+});
+
+test('hold after marker rename delivers without replaying any request', async t => {
+  const f = await team(t);
+  const rename = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (...args: Parameters<typeof rename>) => {
+    rename(...args);
+    if (args[1] === f.teamFile()) f.hold();
+  });
+  const result = await f.caller().read();
+  assert.ok(f.state.held);
+  assert.equal(result.updates[0].unread, false);
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.teamFile(), 'utf8')), marker);
+  assert.deepEqual(f.routes(), [changePath, 'GET ' + teamPath, readPath]);
+  await assert.rejects(f.caller().read());
+});
+
+test('dispose drains a team request, refusing new calls and later page requests', async t => {
+  const f = await team(t);
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<unknown>();
+  const response = f.server.replies.get(changePath);
+  f.server.replies.set(changePath, resume.promise);
+  f.server.hooks.set(changePath, entered.resolve);
+  const failed = assert.rejects(f.caller().read());
+  await entered.promise;
+  let finished = false;
+  const disposed = f.runtime.dispose().then(() => { finished = true; });
+  try {
+    await assert.rejects(f.caller().read());
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(finished, false);
+  } finally { resume.resolve(response); }
+  await Promise.all([failed, disposed]);
+  assert.ok(finished);
+  assert.deepEqual(f.routes(), [changePath]);
+});
+
+test('personal identities and a hold before the next team page cannot dispatch', async t => {
+  const f = await team(t);
+  f.state.user = member('member-1', 'personal');
+  await assert.rejects(f.caller().read());
+  assert.deepEqual(f.routes(), []);
+  f.state.user = member('member-1', 'org');
+  f.server.hooks.set(changePath, f.hold);
+  await assert.rejects(f.caller().read());
+  assert.deepEqual(f.routes(), [changePath]);
+});
+
+test('legacy admission fails closed after a held final read', async t => {
+  const f = await team(t);
+  const { assertDeliveryCurrent: _, ...legacy } = f.caller().scope;
+  f.server.hooks.set(readPath, f.hold);
+  await assert.rejects(f.runtime.authorReviewUpdates(legacy));
+  assert.equal(fs.existsSync(f.directory), false);
+});
+
+test('aborting the first author window keeps the shared refresh alive for a surviving waiter', async t => {
+  const f = await team(t);
+  const first = f.caller();
+  const second = f.caller();
+  f.server.hooks.set(changePath, () => first.controller.abort());
+  const firstRead = first.read();
+  const secondRead = second.read();
+  await assert.rejects(firstRead);
+  assert.equal((await secondRead).updates.length, 1);
+  assert.equal(f.routes().filter(r => r === changePath).length, 1);
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.teamFile(), 'utf8')), marker);
+});
+
+test('retiring the first author window document does not fail a surviving waiter', async t => {
+  const f = await team(t);
+  const first = f.caller();
+  const second = f.caller();
+  f.server.hooks.set(changePath, () => first.retire());
+  const firstRead = first.read();
+  const secondRead = second.read();
+  await assert.rejects(firstRead, /retired document/);
+  assert.equal((await secondRead).updates.length, 1);
+  assert.equal(f.routes().filter(r => r === changePath).length, 1);
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.teamFile(), 'utf8')), marker);
+});
+
+test('aborting every concurrent author window cancels the shared in-flight request', async t => {
+  const f = await team(t);
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<unknown>();
+  const response = f.server.replies.get(changePath);
+  f.server.replies.set(changePath, resume.promise);
+  f.server.hooks.set(changePath, entered.resolve);
+  const first = f.caller();
+  const second = f.caller();
+  const firstRead = first.read();
+  const secondRead = second.read();
+  try {
+    await entered.promise;
+    first.controller.abort();
+    await assert.rejects(firstRead);
+    second.controller.abort();
+    await assert.rejects(secondRead);
+  } finally { resume.resolve(response); }
+  assert.deepEqual(f.routes(), [changePath]);
+  assert.equal(fs.existsSync(f.directory), false);
+});
+
+test('a waiter arriving while the prior cancelled flight unwinds starts a fresh refresh cleanly', async t => {
+  const f = await team(t);
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<unknown>();
+  const response = f.server.replies.get(changePath);
+  f.server.replies.set(changePath, resume.promise);
+  f.server.hooks.set(changePath, () => {
+    f.server.replies.set(changePath, response);
+    f.server.hooks.delete(changePath);
+    entered.resolve();
+  });
+  const first = f.caller();
+  const firstRead = first.read();
+  try {
+    await entered.promise;
+    first.controller.abort();
+    const secondRead = f.caller().read();
+    await assert.rejects(firstRead);
+    assert.equal((await secondRead).updates.length, 1);
+  } finally { resume.resolve(response); }
+  assert.equal(f.routes().filter(r => r === changePath).length, 2);
+});
+
+test('a held final read still delivers to a surviving waiter when the initiating caller is legacy', async t => {
+  const f = await team(t);
+  const { assertDeliveryCurrent: _, ...legacy } = f.caller().scope;
+  const second = f.caller();
+  f.server.hooks.set(readPath, f.hold);
+  const firstRead = f.runtime.authorReviewUpdates(legacy);
+  const secondRead = second.read();
+  await assert.rejects(firstRead);
+  assert.equal((await secondRead).updates[0].unread, false);
+  assert.equal(fs.existsSync(f.directory), false);
+  assert.equal(f.routes().filter(r => r === changePath).length, 1);
 });

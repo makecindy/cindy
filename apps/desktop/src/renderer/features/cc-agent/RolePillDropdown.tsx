@@ -50,7 +50,8 @@ import { usePluginEngineIdentity, useRemotePluginEngines } from '@/hooks/usePlug
 import type { WorkerInfo } from './hooks/useWorkers';
 import type { WorkerExecutionDevice } from './hooks/workerProjectionStore';
 import { orcaAgentLabel } from './lib/orcaAgentDisplay';
-import { shouldShowWorkerLabel } from './workerLabel';
+import { getWorkerDisplayIdentity, shouldShowWorkerLabel } from './workerLabel';
+import { BUILTIN_WORKER_ROLES } from './workerTemplates';
 import { confirmWorkerArchive, getWorkerArchiveDisplayName, workerDeviceName } from './workerArchive';
 import { clearWorkerAttention, useWorkerAttentionSnapshot } from './lib/workerAttentionStore';
 
@@ -431,13 +432,13 @@ function storeWorkerListLayout(layout: WorkerListLayout): void {
   }
 }
 
-function useRequestArchiveWorker(onArchiveWorker: (workerId: string) => void) {
+function useRequestArchiveWorker(onArchiveWorker: (workerId: string) => void, workers: readonly WorkerInfo[]) {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
 
   return useCallback(async (target: WorkerInfo) => {
-    if (await confirmWorkerArchive(confirm, t, target)) onArchiveWorker(target.workerId);
-  }, [confirm, onArchiveWorker, t]);
+    if (await confirmWorkerArchive(confirm, t, target, workers)) onArchiveWorker(target.workerId);
+  }, [confirm, onArchiveWorker, t, workers]);
 }
 
 function clearTimerRef(ref: { current: number | null }): void {
@@ -499,8 +500,6 @@ function WorkerMenuRows({
   onArchive: (worker: WorkerInfo) => void;
   onEdit?: (workerId: string) => void;
 }) {
-  const roleCounts = countWorkerRoles(workers);
-
   return (
     <div className="flex shrink-0 flex-col gap-0.5 px-1.5 pb-1.5">
       {workers.map((worker) => {
@@ -512,10 +511,10 @@ function WorkerMenuRows({
           <WorkerMenuRow
             key={worker.workerId}
             worker={worker}
+            workers={workers}
             compact={compact}
             current={current}
             kind={kind}
-            label={(roleCounts.get(worker.role) ?? 0) > 1 ? worker.label : null}
             onSelect={onSelect}
             onArchive={onArchive}
             onEdit={onEdit}
@@ -527,18 +526,21 @@ function WorkerMenuRows({
 }
 
 function WorkerMenuRow({
-  worker, compact, current, kind, label, onSelect, onArchive, onEdit,
+  worker, workers, compact, current, kind, onSelect, onArchive, onEdit,
 }: {
   worker: WorkerInfo;
+  workers: readonly WorkerInfo[];
   compact: boolean;
   current: boolean;
   kind?: AttentionKind;
-  label: string | null;
   onSelect: (workerId: string) => void;
   onArchive: (worker: WorkerInfo) => void;
   onEdit?: (workerId: string) => void;
 }) {
   const { t } = useTranslation();
+  const { displayName, label, role, name: ariaName } = getWorkerDisplayIdentity(worker, workers, t);
+  const builtinRole = BUILTIN_WORKER_ROLES.includes(worker.role);
+  const identifier = builtinRole ? worker.label : label;
   const { project, deviceName, modelLine, model, effort } = useWorkerMetadata(worker);
   const offline = worker.executionDevice?.reachable === false;
   const unavailableLabel = offline ? t('orca.rolePill.deviceUnreachable') : null;
@@ -551,12 +553,12 @@ function WorkerMenuRow({
   ) : modelLine);
   const hasMetadata = Boolean(project || deviceName || summary);
   const isError = kind === 'error';
-  const ariaName = label ? `${worker.role} #${label}` : worker.role;
   const editLabel = t('orca.rolePill.editWorkerAria', { name: ariaName });
   const archiveLabel = t('orca.rolePill.archiveWorkerAria', { name: ariaName });
   const [identifierBase, identifierSuffix = ''] = label?.split(/(-\d+)$/) ?? [];
   const roleRef = useRef<HTMLSpanElement>(null);
   const identifierRef = useRef<HTMLSpanElement>(null);
+  const roleIdentifierRef = useRef<HTMLSpanElement>(null);
   const projectRef = useRef<HTMLSpanElement>(null);
   const deviceRef = useRef<HTMLSpanElement>(null);
   const metadataRef = useRef<HTMLSpanElement>(null);
@@ -571,6 +573,7 @@ function WorkerMenuRow({
     const fields = [
       roleRef.current,
       identifierRef.current,
+      roleIdentifierRef.current,
       projectRef.current,
       deviceRef.current,
       metadataRef.current?.querySelector<HTMLElement>('[data-worker-model-name]'),
@@ -590,20 +593,21 @@ function WorkerMenuRow({
       observer.disconnect();
       document.fonts?.removeEventListener('loadingdone', measure);
     };
-  }, [worker.role, label, project?.name, deviceName, model, effort, unavailableLabel]);
+  }, [displayName, label, role, project?.name, deviceName, model, effort, unavailableLabel]);
 
   return (
     <div className="group/worker relative">
       <Tip
         text={<div className="max-w-[calc(100vw-32px)] space-y-0.5 [overflow-wrap:anywhere]">
-          <div>{worker.role}</div>
-          {label && <div>#{label}</div>}
+          <div>{displayName}</div>
+          {identifier && <div>#{identifier}</div>}
+          {role && <div>{role}</div>}
           {project && <WorkerLocationLine icon={Folder}><span>{project.name}</span></WorkerLocationLine>}
           {deviceName && <WorkerLocationLine icon={Monitor}><span>{deviceName}</span></WorkerLocationLine>}
           {(unavailableLabel || modelLine) && <div>{unavailableLabel ?? modelLine}</div>}
           {project && project.path !== project.name && <div>{project.path}</div>}
         </div>}
-        controlledOpen={clipped && !actionHovered ? undefined : false}
+        controlledOpen={(clipped || (builtinRole && identifier)) && !actionHovered ? undefined : false}
         resetHoverOnControlChange
         side="left"
         delay={650}
@@ -621,7 +625,7 @@ function WorkerMenuRow({
               'min-h-[18px] truncate text-13 font-medium leading-[1.4] text-[var(--text-primary)]',
               compact && compactActionMargin,
             )}>
-              {worker.role}
+              {displayName}
             </span>
             {label && (
               <span className="flex min-w-0">
@@ -630,6 +634,7 @@ function WorkerMenuRow({
                 <span className="sr-only">#{label}</span>
               </span>
             )}
+            {role && <span ref={roleIdentifierRef} className="truncate">{role}</span>}
             {hasMetadata && (
               <span ref={metadataRef} data-worker-metadata className="grid min-w-0 gap-0.5">
                 {project && <WorkerLocationLine icon={Folder}>
@@ -804,7 +809,7 @@ function WorkerLayoutMenu({
   const hoverCloseTimerRef = useRef<number | null>(null);
   const attention = useWorkerAttentionSnapshot();
   const taskAttention = useWorkerTaskAttention(workers, leadSessionId);
-  const requestArchiveWorker = useRequestArchiveWorker(onArchiveWorker);
+  const requestArchiveWorker = useRequestArchiveWorker(onArchiveWorker, workers);
   const totalWorkerCount = workers.length;
   const runningCount = countRunningWorkers(workers);
   const open = openMode !== null;
@@ -1030,8 +1035,30 @@ function CreateWorkerTabButton({
 const WORKER_DETAILS_OPEN_DELAY_MS = 250;
 const WORKER_DETAILS_CLOSE_DELAY_MS = 180;
 
+function WorkerPillName({ identity, className, title }: {
+  identity: ReturnType<typeof getWorkerDisplayIdentity>;
+  className?: string;
+  title?: string;
+}) {
+  const { qualifier } = identity;
+  return (
+    <span className={cn('min-w-0 truncate font-medium', className)} title={qualifier ? identity.name : title}>
+      {qualifier ? (
+        <>
+          <span className="sr-only">{identity.name}</span>
+          <span aria-hidden className="flex min-w-0 items-baseline gap-1">
+            <span className="min-w-0 truncate">{identity.displayName}</span>
+            <span className="max-w-[60%] shrink-0 truncate">{qualifier}</span>
+          </span>
+        </>
+      ) : identity.name}
+    </span>
+  );
+}
+
 function WorkerTab({
   worker,
+  workers,
   selected,
   selectedRef,
   duplicateRole,
@@ -1042,6 +1069,7 @@ function WorkerTab({
   onArchive,
 }: {
   worker: WorkerInfo;
+  workers: readonly WorkerInfo[];
   selected: boolean;
   selectedRef: RefObject<HTMLButtonElement | null>;
   duplicateRole: boolean;
@@ -1061,8 +1089,10 @@ function WorkerTab({
   const cardHovered = useRef(false);
   const returningFocus = useRef(false);
   const detailsId = useId();
-  const label = duplicateRole || shouldShowWorkerLabel(worker.role, worker.label) ? worker.label : null;
-  const archiveLabel = t('orca.rolePill.archiveWorkerAria', { name: getWorkerArchiveDisplayName(worker) });
+  const identity = getWorkerDisplayIdentity(worker, workers, t);
+  const label = BUILTIN_WORKER_ROLES.includes(worker.role) || duplicateRole || shouldShowWorkerLabel(worker.role, worker.label)
+    ? worker.label : null;
+  const archiveLabel = t('orca.rolePill.archiveWorkerAria', { name: getWorkerArchiveDisplayName(worker, workers, t) });
   const copyLabel = t('orca.rolePill.copyIdentifier');
   const isError = attentionKind === 'error';
   const unreachable = worker.executionDevice?.reachable === false;
@@ -1168,9 +1198,8 @@ function WorkerTab({
               selected={selected}
               compact
             />
-            <span className={cn('min-w-0 truncate font-medium', selected && 'text-[var(--surface-on-card)]')}>
-              {worker.bot?.name ?? worker.role}
-            </span>
+            <WorkerPillName identity={identity}
+              className={selected ? 'text-[var(--surface-on-card)]' : undefined} />
             <WorkerAttentionDot
               kind={attentionKind}
               className="absolute inset-y-0 right-[3px] w-[18px] group-hover:opacity-0 group-focus-within:opacity-0"
@@ -1235,7 +1264,7 @@ function WorkerTab({
           <WorkerAttentionDot kind={attentionKind} />
         </div>
         <h2 id={`${detailsId}-role`} className="mt-1.5 text-16 font-medium leading-[1.4] text-[var(--text-primary)] [overflow-wrap:anywhere]">
-          {worker.bot?.name ?? worker.role}
+          {identity.name}
         </h2>
         <dl className="mt-[13px] grid gap-2 border-t border-[var(--border-default)] pt-3 text-13 leading-[1.45] empty:hidden">
           <WorkerMetadata worker={worker} />
@@ -1299,7 +1328,7 @@ function WorkerTabsList({
   const attention = useWorkerAttentionSnapshot();
   const taskAttention = useWorkerTaskAttention(workers, leadSessionId);
   const reducedMotion = useReducedMotion();
-  const requestArchiveWorker = useRequestArchiveWorker(onArchiveWorker);
+  const requestArchiveWorker = useRequestArchiveWorker(onArchiveWorker, workers);
   const focusedWorkerId =
     selectedWorkerId ?? workers.find((worker) => worker.focused)?.workerId ?? null;
 
@@ -1408,6 +1437,7 @@ function WorkerTabsList({
             <WorkerTab
               key={worker.workerId}
               worker={worker}
+              workers={workers}
               selected={selected}
               selectedRef={focusedTabRef}
               duplicateRole={(roleCounts.get(worker.role) ?? 0) > 1}
@@ -1632,7 +1662,7 @@ export function RolePillDropdown({
   const hoverCloseTimerRef = useRef<number | null>(null);
   const attention = useWorkerAttentionSnapshot();
   const taskAttention = useWorkerTaskAttention(workers, leadSessionId);
-  const requestArchiveWorker = useRequestArchiveWorker(onArchiveWorker);
+  const requestArchiveWorker = useRequestArchiveWorker(onArchiveWorker, workers);
   const open = openMode !== null;
   const menuPlacement = useWorkerMenuPlacement(triggerRef, open, 'left');
 
@@ -1722,6 +1752,7 @@ export function RolePillDropdown({
   );
   const currentAttention = workerAttention[workers.findIndex((item) => item.workerId === worker.workerId)];
   const triggerAttention = (['error', 'awaiting'] as const).find((kind) => workerAttention.includes(kind));
+  const identity = getWorkerDisplayIdentity(worker, workers, t);
 
   return (
     <div className="relative" onMouseEnter={handleMouseEnter} onMouseLeave={handleMouseLeave}>
@@ -1745,7 +1776,8 @@ export function RolePillDropdown({
           isError={currentAttention === 'error'}
           compact
         />
-        <span className="min-w-0 truncate font-medium text-[var(--text-primary)]">{worker.role}</span>
+        <WorkerPillName identity={identity}
+          className="text-[var(--text-primary)]" title={worker.label || undefined} />
         <WorkerAttentionDot kind={triggerAttention} />
         {open ? (
           <ChevronUp size={11} className="text-[var(--text-tertiary)]" />

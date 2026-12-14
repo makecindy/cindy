@@ -133,6 +133,7 @@ import {
   PLUGIN_ENGINE_DEFAULT_MODEL,
   findPluginEngineForDisplay,
   pluginEngineModelName,
+  boundByokPluginEffort,
   resolvePluginEngineEffort,
   type PluginEngineChoice,
 } from '@/lib/pluginEngineSelection';
@@ -4856,6 +4857,17 @@ export function ModelSelector({
   const triggerTitleBase = withAgentDeviceLabel(pendingSelectionTitle
     ? `${pendingSelectionTitle}${showSourceWarning ? ` · ${sourceIssueLabel}` : ''}`
     : showSourceWarning ? baseAriaLabel : displayIdentityLabel);
+  const effortForBoundRoute = (engine: PluginEngineChoice | null | undefined, providerId: string, modelId: string, requested?: unknown) => {
+    const hostProviderId = pluginEngineHostProviderIdFromProviderId(providerId);
+    return boundByokPluginEffort(engine, providers.find(provider => provider.id === hostProviderId), modelId, requested);
+  };
+  const resolveTriggerEffort = (
+    engine: PluginEngineChoice | null | undefined, providerId: string, modelId: string, requested?: unknown,
+    purpose: 'session' | 'new-task' = 'new-task',
+  ) => {
+    const boundEffort = effortForBoundRoute(engine, providerId, modelId, requested);
+    return boundEffort ? boundEffort.effort : resolvePluginEngineEffort(engine, modelId, requested, purpose);
+  };
   const triggerEngine: {
     name: string;
     engine: PluginEngineChoice | null;
@@ -4869,7 +4881,7 @@ export function ModelSelector({
         engine: pluginEnginePending.engine,
         providerId: pluginEnginePending.providerId,
         modelId: pluginEnginePending.modelId,
-        effort: resolvePluginEngineEffort(pluginEnginePending.engine, pluginEnginePending.modelId, pluginEnginePending.effort),
+        effort: resolveTriggerEffort(pluginEnginePending.engine, pluginEnginePending.providerId, pluginEnginePending.modelId, pluginEnginePending.effort),
         pending: true,
       }
     : pluginEngineSession && !shownModelGroupRow
@@ -4878,7 +4890,7 @@ export function ModelSelector({
         engine: pluginEngineSession.engine,
         providerId: pluginEngineSession.providerId,
         modelId: pluginEngineSession.modelId,
-        effort: resolvePluginEngineEffort(pluginEngineSession.engine, pluginEngineSession.modelId, pluginEngineSession.effort, 'session'),
+        effort: resolveTriggerEffort(pluginEngineSession.engine, pluginEngineSession.providerId, pluginEngineSession.modelId, pluginEngineSession.effort, 'session'),
       }
     : (() => {
         const active = shownModelGroupRow ? null : pluginEngines?.active;
@@ -4893,7 +4905,7 @@ export function ModelSelector({
           providerId: active.providerId,
           modelId: active.modelId,
           effort: configurationEnabled === true
-            ? resolvePluginEngineEffort(engine, active.modelId, active.effort)
+            ? resolveTriggerEffort(engine, active.providerId, active.modelId, active.effort)
             : null,
         };
       })();
@@ -5282,11 +5294,14 @@ export function ModelSelector({
       const engine = triggerEngine.engine;
       if (!engine || !triggerEngine.effort || !triggerEngineEffortLabel) return null;
       const session = !pluginEnginePending && pluginEngineSession ? pluginEngineSession : null;
-      const row = pluginEngineModelRows(engine, triggerEngine.modelId, session ? 'session' : 'new-task')
+      const byokEffort = effortForBoundRoute(engine, triggerEngine.providerId, triggerEngine.modelId);
+      const row = byokEffort
+        ?? pluginEngineModelRows(engine, triggerEngine.modelId, session ? 'session' : 'new-task')
         .find((item) => item.id === triggerEngine.modelId);
       const adjust = pluginEngines?.onSelectEffort ?? pluginEngines?.onSelect;
       if (!row || row.efforts.length < (effortField ? 1 : 2) || !(session || adjust)) return null;
       const modelId = triggerEngine.modelId;
+      const providerId = byokEffort ? triggerEngine.providerId : engine.providerId;
       return {
         kind: 'engine' as const,
         label: triggerEngineEffortLabel,
@@ -5303,14 +5318,14 @@ export function ModelSelector({
           }
           const verifiedRoute = activeSourceRouteName && effectiveTriggerModelGroup && modelGroups
             ? attachedSourceRouteForPluginEngine(modelGroups.config, effectiveTriggerModelGroup, {
-                providerId: engine.providerId,
+                providerId,
                 modelId,
                 deviceId: engine.deviceId,
               })
             : null;
           if (pluginEngines?.onSelectEffort) {
             const applied = pluginEngines.onSelectEffort({
-              providerId: engine.providerId, modelId, effort: value,
+              providerId, modelId, effort: value,
               ...(engine.deviceId ? { deviceId: engine.deviceId } : {}),
             });
             return applyDraftRouteTaskEffort(
@@ -5320,7 +5335,7 @@ export function ModelSelector({
             );
           }
           const applied = adjust!({
-            providerId: engine.providerId, modelId, effort: value,
+            providerId, modelId, effort: value,
             ...(engine.deviceId ? { deviceId: engine.deviceId } : {}),
           });
           return verifiedRoute && modelGroups?.onAttach

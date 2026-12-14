@@ -15,6 +15,7 @@ test('a packaged startup mutex excludes a second launcher while a generation own
   const root = await mkdtemp(join(tmpdir(), 'cutover-win-'));
   const file = join(root, 'synthetic-owner');
   const opts = { userDataDir: root, programName: 'CindyCutoverTest' + randomUUID(), timeoutMs: 200 };
+  const processQuery = { timeoutMs: 5_000 };
   const holder = spawn(join(process.env.SystemRoot!, 'System32/WindowsPowerShell/v1.0/powershell.exe'), [
     '-NoProfile', '-NonInteractive', '-Command',
     "$ErrorActionPreference='Stop'; $f=[IO.File]::Open($env:CUTOVER_FILE,'CreateNew','ReadWrite','None'); try { [Console]::WriteLine('held'); [Console]::Out.Flush(); [void][Console]::In.ReadLine() } finally { $f.Dispose() }",
@@ -23,13 +24,13 @@ test('a packaged startup mutex excludes a second launcher while a generation own
   try {
     assert.match(String(await Promise.race([once(holder.stdout, 'data'), closed])), /held/);
     const pid = holder.pid!;
-    const first = (await readProcessIdentities([pid])).get(pid);
+    const first = (await readProcessIdentities([pid], processQuery)).get(pid);
     assert.ok(first && first.startedAtMs > 0);
     const barrier = await acquireWindowsPackagedInstanceBarrier(opts);
     try {
       assert.equal(barrier.isHeld(), true);
       await assert.rejects(acquireWindowsPackagedInstanceBarrier(opts), /busy/);
-      assert.deepEqual((await readProcessIdentities([pid])).get(pid), first);
+      assert.deepEqual((await readProcessIdentities([pid], processQuery)).get(pid), first);
       await assert.rejects(open(file, 'r+'), { code: /^(?:EBUSY|EACCES|EPERM)$/ });
       holder.stdin.end('\n');
       assert.deepEqual(await closed, [0, null]);
