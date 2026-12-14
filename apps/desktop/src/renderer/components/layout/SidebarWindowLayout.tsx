@@ -13,9 +13,10 @@ import { closeTab, getBucket, getTabSnapshot, importTabSnapshot } from '@/featur
 import { browserWebviewPool } from '@/features/right-sidebar/lib/browserWebviewPool';
 import { markPtyDetached } from '@/features/right-sidebar/plugins/terminal/lib/xtermEntries';
 import { getGlobalTabs, type PluginViewTabState } from '@/features/right-sidebar/globalTabs';
+import { isBotGroupSidebarSessionId } from '@/features/bots/botGroupSidebarSession';
 import { WindowControls } from '@/components/title-bar/WindowControls';
 import { ChromeIconButton } from '@/components/title-bar/ChromeIconButton';
-import { readPluginUiEntries, PluginUiSlotControls } from '@/cindy-brain/PluginUiContributions';
+import { readPluginUiEntries, PluginUiSlotControls, visibleTitlebarEntries } from '@/cindy-brain/PluginUiContributions';
 import { useAppShortcut } from '@/hooks/useAppShortcut';
 import { useCloseShortcutShellOwner } from '@/hooks/useCloseWindowShortcut';
 import { useLocale } from '@/hooks/useLocale';
@@ -211,7 +212,11 @@ export function SidebarWindowLayout() {
     return true;
   });
 
-  const pluginTitlebarEntries = readPluginUiEntries('window.titlebar');
+  const taskSessionId = isBotGroupSidebarSessionId(interactiveSessionId) ? null : interactiveSessionId;
+  const pluginTitlebarEntries = visibleTitlebarEntries(
+    readPluginUiEntries('window.titlebar'),
+    taskSessionId,
+  );
   return (
     <div className="flex h-screen flex-col bg-content-area text-foreground">
       <div
@@ -230,7 +235,7 @@ export function SidebarWindowLayout() {
           style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
         >
           {pluginTitlebarEntries.length > 0 && <PluginUiSlotControls entries={pluginTitlebarEntries}
-            sessionId={interactiveSessionId} appearance="titlebar" />}
+            sessionId={taskSessionId} appearance="titlebar" />}
           <ChromeIconButton
             onClick={() => {
               void mergeSidebarWindowBack(interactiveSessionId).catch((err) => {
