@@ -1,11 +1,16 @@
 import { CTenantAccessToken, type Cache, type Client } from '@larksuiteoapi/node-sdk';
 
-type HttpInstance = NonNullable<ConstructorParameters<typeof Client>[0]['httpInstance']>;
+export type FeishuHttpInstance = NonNullable<ConstructorParameters<typeof Client>[0]['httpInstance']>;
+export interface FeishuRequestGuard {
+  signal: AbortSignal;
+  assertCurrent(): void;
+}
+type HttpInstance = FeishuHttpInstance;
 
 const platformFailure = 'Feishu platform request failed';
 const transportCodes = new Set([
   'ECONNABORTED', 'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT',
-  'ENOTFOUND', 'EAI_AGAIN', 'EPIPE', 'ERR_NETWORK',
+  'ENOTFOUND', 'EAI_AGAIN', 'EPIPE', 'ERR_NETWORK', 'ERR_CANCELED',
 ]);
 const transportNames = new Set(['AbortError', 'TimeoutError']);
 
@@ -68,6 +73,54 @@ export function createRedactedFeishuRestHttp(http: HttpInstance): HttpInstance {
     put: (...args) => redactFailure(http.put(...args)),
     patch: (...args) => redactFailure(http.patch(...args)),
   };
+}
+
+type GuardedRequestOptions<D = unknown> = Parameters<HttpInstance['request']>[0] & {
+  data?: D;
+  signal?: AbortSignal;
+};
+
+function withRequestSignal<D>(
+  opts: Parameters<HttpInstance['request']>[0] | undefined,
+  signal: AbortSignal,
+): GuardedRequestOptions<D> {
+  const existing = (opts as { signal?: AbortSignal } | undefined)?.signal;
+  return {
+    ...opts,
+    signal: existing ? AbortSignal.any([signal, existing]) : signal,
+  } as GuardedRequestOptions<D>;
+}
+
+export function createGuardedFeishuRestHttp(
+  http: HttpInstance,
+  guard: FeishuRequestGuard,
+): HttpInstance {
+  const send = <R>(dispatch: () => Promise<R>): Promise<R> => {
+    try {
+      guard.assertCurrent();
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    return dispatch();
+  };
+  return {
+    request: opts => send(() => http.request(withRequestSignal(opts, guard.signal))),
+    get: (url, opts) => send(() => http.get(url, withRequestSignal(opts, guard.signal))),
+    delete: (url, opts) => send(() => http.delete(url, withRequestSignal(opts, guard.signal))),
+    head: (url, opts) => send(() => http.head(url, withRequestSignal(opts, guard.signal))),
+    options: (url, opts) => send(() => http.options(url, withRequestSignal(opts, guard.signal))),
+    post: (url, data, opts) => send(() => http.post(url, data, withRequestSignal(opts, guard.signal))),
+    put: (url, data, opts) => send(() => http.put(url, data, withRequestSignal(opts, guard.signal))),
+    patch: (url, data, opts) => send(() => http.patch(url, data, withRequestSignal(opts, guard.signal))),
+  };
+}
+
+export function createFeishuRestHttp(
+  base: HttpInstance,
+  options?: { redactRestErrors?: boolean; requestGuard?: FeishuRequestGuard },
+): HttpInstance {
+  const redacted = options?.redactRestErrors ? createRedactedFeishuRestHttp(base) : base;
+  return options?.requestGuard ? createGuardedFeishuRestHttp(redacted, options.requestGuard) : redacted;
 }
 
 const tenantTokenPath = '/open-apis/auth/v3/tenant_access_token/internal';

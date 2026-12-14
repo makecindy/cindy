@@ -101,10 +101,11 @@ export function useTurnChangeSets(
             off();
           };
         }
-        if (connected && !entry.pending && current()) {
+        const api = turnChangeReadApiFor(deviceId);
+        if (connected && !entry.pending && current() && typeof api.listTurnChangeSets === 'function') {
           entry.updates.clear();
           const generation = ++entry.generation;
-          entry.pending = turnChangeReadApiFor(deviceId)
+          entry.pending = api
             .listTurnChangeSets(sessionId)
             .then((summaries) => {
               if (!current() || generation !== entry.generation) return;
