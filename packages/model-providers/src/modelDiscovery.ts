@@ -153,11 +153,11 @@ function contextTokens(value: unknown, truncate = false): number | undefined {
 
 const knownEfforts: ReadonlySet<string> = new Set(MODEL_ACCESS_EFFORTS);
 
-function declaredReasoningEfforts(value: unknown, key: "effort" | "value") {
+function declaredReasoningEfforts(value: unknown, key?: "effort" | "value") {
   if (!Array.isArray(value)) return undefined;
   const levels = value.map((level: unknown) =>
     typeof level === "string" ? level
-      : level && typeof level === "object" ? (level as Record<string, unknown>)[key]
+      : key && level && typeof level === "object" ? (level as Record<string, unknown>)[key]
         : undefined,
   );
   if (!levels.every((level): level is string => typeof level === "string")) return undefined;
@@ -365,7 +365,9 @@ export function parseModelsListResponse(
               option && typeof option === 'object' && (option as { type?: unknown }).type === 'effort')?.values
           : undefined) ??
         (record.reasoning === false || info.supports_reasoning === false
-          ? [] : undefined),
+          ? [] : undefined) ??
+        (record.efforts === undefined && record.supportsReasoning !== false
+          ? declaredReasoningEfforts(record.reasoning_levels) : undefined),
       supportsToolCalls: Array.isArray(record.supported_parameters)
         ? record.supported_parameters.includes("tools")
         : info.supports_function_calling ?? capabilities.trained_for_tool_use ?? (googleLive ? true : undefined),

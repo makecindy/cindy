@@ -527,6 +527,26 @@ describe('Sub2API Codex manifest reasoning', () => {
     expect(model.discoveredMetadata).toMatchObject({ efforts: [], defaultEffort: null });
   });
 
+  it('imports reasoning_levels unless a supported declaration or explicit disable takes priority', () => {
+    const models = parseModelsListResponse({ data: [
+      { id: 'levels-only', reasoning_levels: ['low', 'ultra', 'persistent', 'future', 'low'] },
+      { id: 'supported-wins', supported_reasoning_levels: [{ effort: 'high' }], reasoning_levels: ['ultra'] },
+      { id: 'disabled', reasoning: false, reasoning_levels: ['ultra'] },
+      { id: 'empty-supported', supported_reasoning_levels: [], reasoning_levels: ['ultra'] },
+      { id: 'direct', efforts: ['medium'], reasoning_levels: ['ultra'] },
+      { id: 'unrecognized', reasoning_levels: ['future'] },
+      { id: 'malformed', reasoning_levels: ['low', { effort: 'high' }] },
+      { id: 'no-reasoning', supportsReasoning: false, reasoning_levels: ['high'] },
+    ] })!;
+    expect(models.map(model => model.discoveredMetadata?.efforts))
+      .toEqual([['low', 'ultra', 'persistent'], ['high'], [], [], ['medium'], undefined, undefined, undefined]);
+    const provider = buildUserProvider({ id: 'relay', name: 'Relay', runtimes: { codex: {
+      baseUrl: 'https://relay.example/v1', models: mergeDiscoveredRuntimeModels([], models),
+    } } });
+    expect(provider.models.codex?.find(model => model.id === 'levels-only'))
+      .toMatchObject({ efforts: ['low', 'ultra', 'persistent'] });
+  });
+
   it('applies the same rule to Sub2API values and OpenCode Go effort strings', () => {
     const levels = ['high', 'future', 'low', 'high'];
     const models = parseModelsListResponse({ data: [
