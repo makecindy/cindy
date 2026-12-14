@@ -45,8 +45,10 @@ import { PluginNativeIntent } from "./PluginNativeIntent";
 import { PluginDirectoryPicker } from "./PluginDirectoryPicker";
 import { PluginModelPicker } from './PluginModelPicker';
 import { pluginPageHtml } from "./pluginPageHtml";
+import { softFocusRingColor } from "./pluginFocusRing";
 
 function pageColors(colors: ThemeColors) {
+  const focusRingSoft = softFocusRingColor(colors.inputCaret);
   return {
     background: colors.surface,
     surface: colors.surface,
@@ -60,6 +62,8 @@ function pageColors(colors: ThemeColors) {
     "border-strong": colors.borderStrong,
     "status-error": colors.statusError,
     "status-done": colors.statusDone,
+    ...(colors.inputCaret ? { "focus-ring": colors.inputCaret } : {}),
+    ...(focusRingSoft ? { "focus-ring-soft": focusRingSoft } : {}),
   };
 }
 

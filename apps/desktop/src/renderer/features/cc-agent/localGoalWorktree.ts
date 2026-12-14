@@ -30,11 +30,13 @@ export async function prepareLocalGoalWorktree(input: {
   name: string;
   initialBranchName: string;
   sourceBranch: string;
+  sparseProfile?: string;
   createWorktree: (request: {
     sessionId: string;
     baseRepo: string;
     name: string;
     sourceBranch: string;
+    sparseProfile?: string;
   }) => Promise<LocalGoalWorktreeCreateResponse>;
   updateWorkingDir: (path: string) => Promise<void>;
   patchWorkingDir: (path: string) => void;
@@ -52,6 +54,7 @@ export async function prepareLocalGoalWorktree(input: {
       baseRepo: input.baseRepo,
       name: input.name,
       sourceBranch: input.sourceBranch,
+      ...(input.sparseProfile ? { sparseProfile: input.sparseProfile } : {}),
     });
     if (!response.ok) {
       throw new Error(response.error.message ?? response.error.kind);

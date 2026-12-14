@@ -9,7 +9,18 @@ import type {
   SessionGracefulStopResult,
   SessionTurnControlSnapshot,
 } from '@cindy/maker-core';
-import { assertTaskActionCurrent, bindTaskActionInput, captureTaskActionGuard, captureTaskActionDeliveryGuard, combineInputGuards, hasTaskActionAuthorization, settleTaskActionInput, type TaskActionDeliveryGuard } from './taskActionAuthorization.js';
+import {
+  assertTaskActionCurrent,
+  bindTaskActionInput,
+  captureTaskActionGuard,
+  captureTaskActionDeliveryGuard,
+  captureTaskActionSyncGuard,
+  combineInputGuards,
+  preserveLocalTaskActionDeliveryGuard,
+  hasTaskActionAuthorization,
+  settleTaskActionInput,
+  type TaskActionDeliveryGuard,
+} from './taskActionAuthorization.js';
 import { revokeTrustedDesktopQueuedOrigin } from './queuedInputOrigin.js';
 import type { SessionQueueBlock } from '@cindy/maker-shared/queue';
 import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
@@ -87,6 +98,7 @@ export interface SessionRuntimeDetails extends SessionActivitySnapshot {
   queueBlock?: SessionQueueBlock;
   localAppToolPolicy?: import('../../shared/localAgent.js').LocalAppToolPolicy;
   permissionMode?: PermissionMode;
+  readonly contextTokens?: number;
   runtimeGeneration: number;
   baselineProfile: ToolRuntimeProfile<EngineKind>;
   effectiveProfile: ToolRuntimeProfile<EngineKind>;
@@ -152,6 +164,7 @@ export type SessionControlRemoteSteerSender =
       senderSessionId: string;
       senderSessionTitle?: string;
       senderMessageClientId?: string;
+      replyUnavailable?: true;
       autoReviewUserText: AgentRequestReceipt | string;
     }
   | {
@@ -167,7 +180,8 @@ export interface SessionControlServiceDeps {
     action: 'pause' | 'resume' | 'retry' | 'compact';
     instructions?: string;
     beforeMutation: () => Promise<void>;
-    beforeDelivery?: () => Promise<void>;
+    beforeDelivery?: TaskActionDeliveryGuard;
+    assertCompactAuthority?(): void;
   }): Promise<{ ok: true; result: unknown } | Failure<string>>;
   sessionExists(sessionId: string): Promise<boolean>;
   isPluginEngineTask(sessionId: string): Promise<boolean>;
@@ -301,15 +315,29 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
       action: 'pause' | 'resume' | 'retry' | 'compact';
       instructions?: string;
       beforeMutation?: () => Promise<void>;
+      preserveLocalTaskActionBaseline?: boolean;
       remotePluginCaller?: SessionControlRemotePluginCaller;
     }): Promise<{ ok: true; result: unknown } | Failure<string>> {
       const plugin = params.remotePluginCaller ?? deps.getPluginCaller?.();
       await assertTaskActionCurrent();
       const actionGuard = captureTaskActionGuard();
+      const syncGuard = params.action === 'compact' ? captureTaskActionSyncGuard() : undefined;
       const deliveryGuard = captureTaskActionDeliveryGuard();
       const beforeMutation = async () => { await params.beforeMutation?.(); await actionGuard?.(); plugin?.assertCurrent(); };
-      const beforeDelivery = deliveryGuard
-        ? async () => { await params.beforeMutation?.(); await deliveryGuard(); plugin?.assertCurrent(); }
+      const beforeDelivery: TaskActionDeliveryGuard | undefined = deliveryGuard
+        ? (!params.beforeMutation && !plugin
+            ? deliveryGuard
+            : (() => {
+                const wrapped: TaskActionDeliveryGuard = async () => {
+                  await params.beforeMutation?.();
+                  await deliveryGuard();
+                  plugin?.assertCurrent();
+                };
+                if (params.preserveLocalTaskActionBaseline && !plugin) {
+                  preserveLocalTaskActionDeliveryGuard(wrapped, deliveryGuard);
+                }
+                return wrapped;
+              })())
         : beforeMutation;
       const missing = await ensureTarget(params.targetSessionId);
       await beforeMutation();
@@ -324,6 +352,7 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
           ...(params.instructions !== undefined ? { instructions: params.instructions } : {}),
           beforeMutation,
           beforeDelivery,
+          ...(params.action === 'compact' ? { assertCompactAuthority: () => { syncGuard?.(); plugin?.assertCurrent(); } } : {}),
         });
       } catch (error) {
         const code = error instanceof Error && error.name === 'NotSupportedError' && params.action === 'compact'
@@ -340,6 +369,7 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
       beforeMutation?: () => Promise<void>;
       remotePluginCaller?: SessionControlRemotePluginCaller;
       remoteCapturedRequest?: AgentRequestReceipt;
+      remoteReplyUnavailable?: boolean;
       taskActionDeliveryGuard?: TaskActionDeliveryGuard;
       message: string;
     }): Promise<SessionQueuedMessageControlResult> {
@@ -388,6 +418,9 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
         rebuild: (item, message) => {
           previousItem = item;
           const next = rebuildSessionQueueItem(item, message, captured?.autoReviewUserText);
+          if (next.origin?.kind === 'session' && params.remoteReplyUnavailable !== undefined) {
+            next.origin.replyUnavailable = params.remoteReplyUnavailable ? true : undefined;
+          }
           bindTaskActionInput(params.targetSessionId, next, params.taskActionDeliveryGuard);
           return next;
         },

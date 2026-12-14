@@ -12,12 +12,24 @@ import {
   type SshAccessTargetPorts,
 } from '../../desktop/src/main/ssh-access/sshAccessTargetCore.js';
 import { createNodeSshAccessSystem } from '../../desktop/src/main/ssh-access/sshAccessSystem.js';
+import { connectSshTunnelLoopback } from '../../desktop/src/main/ssh-access/sshTunnelLoopback.js';
+import { createSshTunnelTarget, type SshTunnelConnect, type SshTunnelTarget } from '../../desktop/src/main/ssh-access/sshTunnelTarget.js';
 
 export type HostSshAccessMachine = Pick<SshAccessTargetPorts,
-  'platform' | 'homeDir' | 'detectCloudGuest' | 'probeSshd' | 'readEndpointFacts' | 'readPublicIpv4' | 'terminator'>;
+  'platform' | 'homeDir' | 'detectCloudGuest' | 'probeSshd' | 'readEndpointFacts' | 'readPublicIpv4' | 'terminator'>
+  & { connectTunnel: SshTunnelConnect };
 
 export function nodeSshAccessMachine(): HostSshAccessMachine {
-  return { platform: process.platform, homeDir: () => os.homedir(), ...createNodeSshAccessSystem(process.platform) };
+  return {
+    platform: process.platform,
+    homeDir: () => os.homedir(),
+    ...createNodeSshAccessSystem(process.platform),
+    connectTunnel: connectSshTunnelLoopback,
+  };
+}
+
+export function createHostSshTunnelTarget(target: SshAccessTarget, machine: HostSshAccessMachine): SshTunnelTarget {
+  return createSshTunnelTarget({ access: target, connect: machine.connectTunnel, log: createLogger('ssh-tunnel') });
 }
 
 export interface HostSshAccessPorts {
@@ -27,7 +39,7 @@ export interface HostSshAccessPorts {
   writeEnabledOverride(value: boolean | undefined): Promise<void>;
   onlineDesktopPeers(): readonly string[];
   sendAnnounce(deviceId: string, payload: SshAccessAnnounce): void;
-  revokeDevice(deviceId: string): Promise<void>;
+  revokeDevice(deviceId: string): Promise<void | string>;
   deviceName(deviceId: string): string | undefined;
   readDeviceDirectory(): Promise<readonly string[] | null>;
   canWrite(): boolean;
@@ -35,8 +47,9 @@ export interface HostSshAccessPorts {
 
 export function createHostSshAccessTarget(ports: HostSshAccessPorts): SshAccessTarget {
   const owner = () => (isAppSessionBoundaryPending() ? null : activeDataOwnerId());
+  const { connectTunnel: _connectTunnel, ...machine } = ports.machine;
   return createSshAccessTarget({
-    ...ports.machine,
+    ...machine,
     profileKey: createHash('sha256').update(ports.profileDir).digest('hex').slice(0, 12),
     ownerScope: () => (owner() ? activeOwnerScopeKey() : null),
     recordPath: () => {

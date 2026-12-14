@@ -3,6 +3,7 @@ import {
   type JS_ERROR_KINDS,
 } from "./diagnosticEvents";
 import { mobileDebugLog } from "./mobileDebugLog";
+import { recordJsErrorDiagnostic } from "./structuredDiagnosticEvents";
 
 export const LAUNCH_WINDOW_MS = 20_000;
 const MAX_FRAMES = 3;
@@ -37,10 +38,12 @@ export function describeJsError(
 }
 
 export function recordJsError(kind: JsErrorKind, error: unknown): void {
+  const fields = describeJsError(error);
   mobileDebugLog("error", "lifecycle", "js error", {
     kind,
-    ...describeJsError(error),
+    ...fields,
   });
+  recordJsErrorDiagnostic(kind, fields);
 }
 
 export function createJsErrorGuard(deps: {

@@ -156,7 +156,7 @@ it('a late rejection from a superseded request leaves the active listener armed'
   expect(result.current).toEqual({ collapsed: true, instant: true });
 });
 
-it('unfreezes on an early close viewport after the user resized while expanded', async () => {
+it('unfreezes on an early close viewport restoring standalone width after open-state resizes', async () => {
   const resolvers: ((delta: number) => void)[] = [];
   window.electronAPI = { windowSidebarExpansion: vi.fn(
     () => new Promise<number>((done) => { resolvers.push(done); }),
@@ -170,10 +170,22 @@ it('unfreezes on an early close viewport after the user resized while expanded',
   window.innerWidth = 2000;
   rerender({ collapsed: true });
   expect(result.current.frozenWidth).toBe(800);
-  window.innerWidth = 1200;
+  window.innerWidth = 1000;
   act(() => { window.dispatchEvent(new Event('resize')); });
   expect(result.current).toEqual({ collapsed: true, instant: true });
-  await act(async () => { resolvers[1](-800); });
+  await act(async () => { resolvers[1](-1000); });
+  expect(result.current.collapsed).toBe(true);
+  rerender({ collapsed: false });
+  window.innerWidth = 1800;
+  await act(async () => { resolvers[2](800); });
+  expect(result.current.collapsed).toBe(false);
+  window.innerWidth = 800;
+  rerender({ collapsed: true });
+  expect(result.current.frozenWidth).toBe(800);
+  window.innerWidth = 1000;
+  act(() => { window.dispatchEvent(new Event('resize')); });
+  expect(result.current).toEqual({ collapsed: true, instant: true });
+  await act(async () => { resolvers[3](200); });
   expect(result.current.collapsed).toBe(true);
 });
 

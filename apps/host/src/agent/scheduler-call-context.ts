@@ -20,8 +20,12 @@ export function currentScheduleSignal(): AbortSignal | undefined {
   return callSignal.getStore();
 }
 
+export function runOutsideScheduleCallContext<T>(work: () => T): T {
+  return callSignal.exit(() => callWriteGuard.exit(work));
+}
+
 export function createScheduleBackgroundInterval(callback: () => void, delayMs: number): ReturnType<typeof setInterval> {
-  return callSignal.exit(() => callWriteGuard.exit(() => setInterval(callback, delayMs)));
+  return runOutsideScheduleCallContext(() => setInterval(callback, delayMs));
 }
 
 export function runWithScheduleWriteGuard<T>(guard: ScheduleWriteGuard, run: () => T): T {

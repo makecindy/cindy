@@ -63,7 +63,13 @@
       "auto": "操作由 AI 模型审批，可能需要额外等待；必要时由你确认。",
       "bypass": "常规操作直接允许，可访问工作区外文件和联网执行命令。",
       "plan": "只分析和规划，不修改文件。"
-    }
+    },
+    "trustShareTitle": "信任 {{name}}",
+    "trustShareTitleWithProvider": "信任 {{name}}（{{provider}}）",
+    "trustShareScope": "对任务所在电脑的这个分享生效，后续不再弹窗。",
+    "trustShareAction": "信任并允许",
+    "trustShareConfirm": "再点一次确认信任并允许",
+    "trustShareAccessibility": "信任 {{name}} 的这个分享并允许本次操作"
   },
   "planMode": {
     "label": "计划模式",

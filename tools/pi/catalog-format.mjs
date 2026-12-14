@@ -131,7 +131,7 @@ export function toCindyProviderModel(row) {
       ? { nativeApi: row.nativeApi } : {}),
     ...(typeof row.reasoning === "boolean" ? { defaultEffort: row.defaultEffort === null ? null : efforts.includes(row.defaultEffort)
       ? row.defaultEffort
-      : (["medium", "high", "low", "xhigh", "max", "minimal", "ultra"].find(
+      : (["high", "medium", "low", "xhigh", "max", "minimal", "ultra"].find(
           (effort) => efforts.includes(effort),
         ) ?? null) } : {}),
     ...(Object.keys(cost).length ? { cost } : {}),

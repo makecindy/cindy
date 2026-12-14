@@ -1,8 +1,12 @@
+import { createSilentGroupRunLookup, scheduledPreviewRun } from './scheduledGroupPreview.js';
+import { throwIpcError } from '../utils/ipcValidate.js';
 import { localAppToolPolicy } from '../local-agent/visibleSessions.js';
 import { historyCompanionJson, parseHistoryCompanion } from './historyCompanion';
 import { normalizeTaskTags } from '@cindy/maker-shared';
 import { and, desc, eq, inArray, isNotNull, isNull, ne, or, sql, type SQL } from 'drizzle-orm';
 import type { DbClient } from './client/DbClient';
+import { isAutomationGeneratedSession } from '@cindy/maker-shared/session-list';
+import { DrizzleScheduleStorage } from '../scheduler-host/storage';
 import { imBindings, sessions } from './schema';
 import { ordinaryTaskSourceFilter } from './sessionVisibility.js';
 import { SESSION_LIST_IM_CHANNEL_SQL } from './sessionListProjection.sql';
@@ -63,8 +67,10 @@ const LATEST_MSG_ROLE_SQL = sql<string | null>`(
 )`.as('latest_message_role');
 
 export interface SessionListRow {
+  archivedSchedule?: { id: string; name: string } | null;
   session: typeof sessions.$inferSelect;
   messageCount: number;
+  scheduledPreviewRun?: string | null;
   latestMessageExtract: string | null;
   latestMessageRole: string | null;
   orcaLeadSessionId?: string | null;
@@ -94,13 +100,24 @@ function sessionReadSelection(includePluginSession: boolean) {
         'tags_json',
       ),
     messageCount: SESSION_MESSAGE_COUNT_SQL,
+    scheduledPreviewRun: scheduledPreviewRun(true),
     latestMessageExtract: LATEST_MSG_EXTRACT_SQL,
     latestMessageRole: LATEST_MSG_ROLE_SQL,
   };
 }
 
+function hideSilentGroupPreview(row: SessionListRow, isSilent: ReturnType<typeof createSilentGroupRunLookup>): SessionListRow {
+  if (!isSilent(row.scheduledPreviewRun)) return row;
+  return {
+    ...row,
+    session: { ...row.session, listPreview: null, listPreviewRole: null },
+    latestMessageExtract: null,
+    latestMessageRole: null,
+  };
+}
+
 export function flattenSessionReadRow(row: SessionListRow): SessionRowWithCount {
-  return { ...row.session, pluginSessionJson: row.pluginSessionJson,
+  return { ...row.session, ...(row.archivedSchedule !== undefined ? { archivedSchedule: row.archivedSchedule } : {}), pluginSessionJson: row.pluginSessionJson,
     ...(row.imChannel ? { imChannel: row.imChannel } : {}),
     ...(row.orcaLeadSessionId ? { orcaLeadSessionId: row.orcaLeadSessionId } : {}),
     companion: parseHistoryCompanion(row.companionJson),
@@ -134,10 +151,11 @@ export async function selectSessionsByIds(
 ): Promise<SessionRowWithCount[]> {
   const unique = [...new Set(ids)];
   const result = new Map<string, SessionRowWithCount>();
+  const isSilent = createSilentGroupRunLookup();
   for (let offset = 0; offset < unique.length; offset += 256) {
     const rows = await db.select(sessionReadSelection(includePluginSession)).from(sessions)
       .where(inArray(sessions.id, unique.slice(offset, offset + 256)));
-    for (const row of rows) result.set(row.session.id, flattenSessionReadRow(row));
+    for (const row of rows) result.set(row.session.id, flattenSessionReadRow(hideSilentGroupPreview(row, isSilent)));
   }
   return unique.flatMap((id) => { const row = result.get(id); return row ? [row] : []; });
 }
@@ -154,7 +172,7 @@ export async function selectOrdinarySessionWithCount(
   const [row] = await db.select(sessionReadSelection(false)).from(sessions)
     .where(and(eq(sessions.id, id), ne(sessions.status, 'deleted'), ordinaryTaskListFilter()))
     .limit(1);
-  return row && flattenSessionReadRow(row);
+  return row && flattenSessionReadRow(hideSilentGroupPreview(row, createSilentGroupRunLookup()));
 }
 
 export async function selectImAttachedSessionIds(
@@ -206,25 +224,35 @@ export async function selectOrdinarySessionListRows(
     query.statusFilter ? eq(sessions.status, query.statusFilter) : ne(sessions.status, 'deleted'),
     query.ids ? inArray(sessions.id, [...query.ids]) : undefined,
   );
-  const rows = await selectSessionListRows(db, where, query.cap, query.before, query.includePluginSession);
-  if (!query.includePinned) return rows;
-
-  const pinnedRows = await selectSessionListRows(db, and(where, isNotNull(sessions.pinnedAt)), null, undefined, query.includePluginSession);
-  const seen = new Set(rows.map(row => row.session.id));
-  for (const row of pinnedRows) {
-    if (seen.has(row.session.id)) continue;
-    seen.add(row.session.id);
-    rows.push(row);
+  const isSilent = createSilentGroupRunLookup();
+  const rows = await selectSessionListRows(db, where, query.cap, query.before, query.includePluginSession, isSilent);
+  if (query.includePinned) {
+    const pinnedRows = await selectSessionListRows(db, and(where, isNotNull(sessions.pinnedAt)), null, undefined, query.includePluginSession, isSilent);
+    const seen = new Set(rows.map(row => row.session.id));
+    for (const row of pinnedRows) {
+      if (seen.has(row.session.id)) continue;
+      seen.add(row.session.id);
+      rows.push(row);
+    }
   }
+  if (query.statusFilter === 'archived') await attachArchivedScheduleBindings(db, rows);
   return rows;
 }
 
-export function selectSessionListRows(
+async function attachArchivedScheduleBindings(db: DbClient['drizzle'], rows: SessionListRow[]) {
+  const candidates = rows.filter(row => isAutomationGeneratedSession(row.session));
+  if (!candidates.length) return;
+  const bindings = await DrizzleScheduleStorage.archivedPageBindings(db, candidates.map(row => row.session));
+  for (const row of candidates) row.archivedSchedule = bindings.get(row.session.id) ?? null;
+}
+
+export async function selectSessionListRows(
   db: DbClient['drizzle'],
   where: SQL | undefined,
   cap: number | null,
   before?: { updatedAt: number; id: string },
   includePluginSession = false,
+  isSilent = createSilentGroupRunLookup(),
 ): Promise<SessionListRow[]> {
   if (before) where = and(where, sql`(${sessions.updatedAt} < ${before.updatedAt}
     OR (${sessions.updatedAt} = ${before.updatedAt} AND ${sessions.id} < ${before.id}))`);
@@ -236,7 +264,7 @@ export function selectSessionListRows(
         ? pickedBase.orderBy(desc(sessions.updatedAt), desc(sessions.id))
         : pickedBase.orderBy(desc(sessions.updatedAt), desc(sessions.id)).limit(cap),
     );
-  return db
+  const rows = await db
     .with(picked)
     .select({
       ...sessionReadSelection(includePluginSession),
@@ -249,6 +277,13 @@ export function selectSessionListRows(
     .innerJoin(picked, eq(picked.id, sessions.id))
     .where(where)
     .orderBy(desc(sessions.updatedAt), desc(sessions.id));
+  return rows.map(row => hideSilentGroupPreview(row, isSilent));
+}
+
+export function userSendTimestamp(atMs?: number): number {
+  const ts = typeof atMs === 'number' && Number.isFinite(atMs) && atMs > 0 ? Math.floor(atMs) : Date.now();
+  if (ts > 8_640_000_000_000_000) throwIpcError('INVALID_PARAMS', 'Send time exceeds the Date range');
+  return ts;
 }
 
 export async function touchUserSendRow(db: DbClient['drizzle'], id: string, ts: number) {
@@ -275,5 +310,5 @@ export async function touchUserSendRow(db: DbClient['drizzle'], id: string, ts: 
       remoteHostId: sessions.remoteHostId,
       source: sessions.source,
       orcaRole: sessions.orcaRole,
-    });
+    }).all();
 }

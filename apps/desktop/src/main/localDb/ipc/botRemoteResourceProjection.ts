@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { botGroupPictureUrl } from '@cindy/maker-shared/botGroupChat';
 
 import type {
   RemoteCollectionItem,
@@ -44,7 +45,7 @@ const STATUS_COPY: Readonly<Record<string, RemoteResourceStatus>> = {
   archived: {
     label: {
       fallback: 'Archived',
-      translations: { 'zh-CN': '已归档', 'zh-TW': '已封存', ja: 'アーカイブ済み', ko: '보관됨' , "es":"Archivado","fr":"Archivé","de":"Archiviert","pt-PT":"Arquivado","pt-BR":"Arquivado","id":"Diarsipkan","zh-Hant-x-lzh":"已封存","zh-Hans-x-lzh":"已归档"},
+      translations: { 'zh-CN': '已归档', 'zh-TW': '已歸檔', ja: 'アーカイブ済み', ko: '보관됨' , "es":"Archivado","fr":"Archivé","de":"Archiviert","pt-PT":"Arquivado","pt-BR":"Arquivado","id":"Diarsipkan","zh-Hant-x-lzh":"已封存","zh-Hans-x-lzh":"已归档"},
     },
     tone: 'neutral',
   },
@@ -95,6 +96,7 @@ function sourceRevision(source: BotRemoteResourceSource): string {
     source.activityAt,
     source.canonicalSessionId ?? '',
     source.needsAttention ? 1 : 0,
+    source.hasPendingChoice ? 1 : 0,
     source.inboxSnooze?.snoozedUntil ?? '',
     source.inboxSnooze?.snoozedAt ?? '',
     source.inboxSnooze?.userSendAt ?? '',
@@ -118,7 +120,7 @@ export function botRemoteCollectionItemFromSource(
     ref: resourceRef(source.id),
     display: {
       title: source.name,
-      teammateActivity: { phase: source.needsAttention ? 'error'
+      teammateActivity: { ...(source.hasPendingChoice ? { hasPendingChoice: true } : {}), phase: source.needsAttention ? 'error'
         : source.lastMessageRole === 'assistant' && source.lastMessageAt === source.lastReplyAt ? 'completed' : 'idle' },
       lastReplyAt: source.lastReplyAt ?? 0,
       ...(source.lastReadAt !== undefined ? { lastReadAt: source.lastReadAt } : {}),
@@ -131,9 +133,11 @@ export function botRemoteCollectionItemFromSource(
           ? 'asset'
           : isManagedBotAvatarUrl(source.avatar)
             ? 'media'
-            : source.avatar
-              ? 'emoji'
-              : 'text',
+            : botGroupPictureUrl(source.avatar)
+              ? 'image'
+              : source.avatar
+                ? 'emoji'
+                : 'text',
         value: source.avatar,
         fallbackText,
         color: source.avatarColor,

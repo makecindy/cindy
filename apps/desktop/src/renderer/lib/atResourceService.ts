@@ -452,6 +452,7 @@ export async function scanAtResources(
     : [];
   return {
     success: true,
+    ...(workspaceFailed && res?.error ? { error: res.error } : {}),
     items: [...contextual, ...historicalTasks, ...workspace],
     truncated: !!res?.truncated,
   };

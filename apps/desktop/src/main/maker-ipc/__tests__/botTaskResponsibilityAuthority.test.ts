@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
-import { and, eq, inArray, isNull } from 'drizzle-orm';
+import { and, eq, inArray, isNull, or } from 'drizzle-orm';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
 import { botProfiles, botSessionLinks, sessions } from '../../localDb/schema.js';
@@ -40,7 +40,7 @@ function fixture(role: string) {
   const remoteBroadcast = vi.fn();
   const deps = {
     getDbClient: () => ({ drizzle: drizzle(sqlite) }),
-    and, eq, inArray, isNull, botProfiles, botSessionLinks, sessions,
+    and, eq, inArray, isNull, or, botProfiles, botSessionLinks, sessions,
     isAppSessionBoundaryPending: () => false,
     activeOwnerScopeKey: () => 'synthetic-owner',
     ownerScopedUserDataPath: () => '/synthetic-owner-home',

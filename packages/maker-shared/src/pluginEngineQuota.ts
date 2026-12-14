@@ -535,7 +535,7 @@ export function pickPluginModelPickerWindow(
   usage: PluginQuotaSnapshot | null | undefined,
   model: PluginQuotaModelRef | null | undefined,
   nowMs: number,
-  options?: { prefer?: 'tightest' | 'weekly'; includeExpired?: boolean },
+  options?: { prefer?: 'tightest' | 'weekly'; includeExpired?: boolean; knownMultiPool?: boolean },
 ): {
   primary: PluginQuotaWindow | null;
   windows: PluginQuotaWindow[];
@@ -544,6 +544,7 @@ export function pickPluginModelPickerWindow(
   const selected = selectPluginWindowsForModel(usage.windows, model, nowMs, {
     strictModelMatch: true,
     includeExpired: options?.includeExpired ?? false,
+    ...(options?.knownMultiPool ? { knownMultiPool: true } : {}),
   });
   if (selected.windows.length === 0) return { primary: null, windows: [] };
 

@@ -1,3 +1,4 @@
+import { remoteWorktreeProjectKey } from '@cindy/maker-shared/worktree-paths';
 import { captureNewSessionOwner } from '@/session/newSessionForm';
 import { accountVaultKey } from '@cindy/auth-client';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
@@ -25,6 +26,25 @@ describe('newSessionPreferenceStore', () => {
     await clearNewSessionPreferences();
     store.clear();
     setMobileAuthOwner('account-a');
+  });
+
+  it('remembers project modes per device and account and forgets them on reset', async () => {
+    const { readNewSessionPreferences, saveNewSessionPreferences, clearNewSessionPreferences } =
+      await import('@/session/newSessionPreferenceStore');
+    const a = remoteWorktreeProjectKey('device-1', '/project/a')!;
+    const b = remoteWorktreeProjectKey('device-1', '/project/b')!;
+    const c = remoteWorktreeProjectKey('device-2', '/project/a')!;
+    await saveNewSessionPreferences({ worktreeForProject: { key: a, mode: 'main' } });
+    await saveNewSessionPreferences({ worktreeForProject: { key: b, mode: 'on-demand' } });
+    await saveNewSessionPreferences({ worktreeForProject: { key: c, mode: 'immediate' } });
+    setMobileAuthOwner('account-b');
+    expect((await readNewSessionPreferences()).worktreeModeByProject?.[a]).toBeUndefined();
+    setMobileAuthOwner('account-a');
+    expect((await readNewSessionPreferences()).worktreeModeByProject).toEqual({
+      [a]: 'main', [b]: 'on-demand', [c]: 'immediate',
+    });
+    await clearNewSessionPreferences();
+    expect((await readNewSessionPreferences()).worktreeModeByProject?.[b]).toBeUndefined();
   });
 
   it('isolates directories on the same device across accounts and signed-out reads', async () => {
@@ -488,5 +508,47 @@ describe('newSessionPreferenceStore', () => {
     expect((await readNewSessionPreferences()).modelGroupByDevice).toEqual({
       'mac-c': { id: 'route-ok', name: 'Valid Route' },
     });
+  });
+
+  it('keeps the synchronous snapshot current when only a project worktree mode is saved', async () => {
+    const { peekNewSessionPreferences, readNewSessionPreferences, saveNewSessionPreferences } =
+      await import('@/session/newSessionPreferenceStore');
+    const key = remoteWorktreeProjectKey('device-1', '/project/a')!;
+    await readNewSessionPreferences();
+    await saveNewSessionPreferences({ worktreeForProject: { key, mode: 'on-demand' } });
+    expect(peekNewSessionPreferences()?.worktreeModeByProject).toEqual({ [key]: 'on-demand' });
+    await saveNewSessionPreferences({ agentKind: 'codex', worktreeForProject: { key, mode: 'main' } });
+    expect(peekNewSessionPreferences()).toMatchObject({ agentKind: 'codex', worktreeModeByProject: { [key]: 'main' } });
+  });
+
+  it('hydrates peekNewSessionPreferences synchronously after read or save and clears on owner change or reset', async () => {
+    const {
+      clearNewSessionPreferences,
+      peekNewSessionPreferences,
+      readNewSessionPreferences,
+      saveNewSessionPreferences,
+    } = await import('@/session/newSessionPreferenceStore');
+
+    expect(peekNewSessionPreferences()).toBeNull();
+    await saveNewSessionPreferences({
+      device: { deviceId: 'mac-sync', name: 'Mac Sync' },
+      agentKind: 'codex',
+      workingDirForDevice: { deviceId: 'mac-sync', workingDir: '/account-a/repo' },
+    });
+    expect(peekNewSessionPreferences()).toMatchObject({
+      device: { deviceId: 'mac-sync', name: 'Mac Sync' },
+      agentKind: 'codex',
+      workingDirByDevice: { 'mac-sync': '/account-a/repo' },
+    });
+
+    setMobileAuthOwner('account-b');
+    expect(peekNewSessionPreferences()).toBeNull();
+    await readNewSessionPreferences();
+    expect(peekNewSessionPreferences()).toMatchObject({
+      workingDirByDevice: {},
+    });
+
+    await clearNewSessionPreferences();
+    expect(peekNewSessionPreferences()).toBeNull();
   });
 });

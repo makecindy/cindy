@@ -94,7 +94,7 @@ describe('worktree restore IPC routing', () => {
           ipcMain: ipcMainMock as unknown as Electron.IpcMain,
           entries: [findHostIpcEntry(channel)!],
           proxy: { invoke: invokeHost, captureEvent: () => async () => {}, invalidate: () => {} },
-          admit: { 'trusted-app-renderer': assertTrusted, 'trusted-main-shell-renderer': assertTrusted },
+          admit: { 'trusted-app-renderer': assertTrusted, 'trusted-main-shell-renderer': assertTrusted, 'trusted-main-window-main-frame': assertTrusted },
         });
         claimProxiedChannels(ipcMainMock, () => {}, routes);
       }

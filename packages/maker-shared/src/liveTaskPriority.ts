@@ -34,6 +34,7 @@ export interface TaskInboxState {
   userSendAt?: string | null;
   lastActivityAt?: string | null;
   inboxHandledAt?: string | null;
+  imInboxBound?: boolean;
 }
 
 export function taskInboxHandled(task: TaskInboxState): boolean {
@@ -44,6 +45,10 @@ export function taskInboxHandled(task: TaskInboxState): boolean {
   return !Number.isFinite(shown) || handled >= shown;
 }
 
+export function isHandledImTask(task: TaskInboxState): boolean {
+  return task.status === 'active' && task.imInboxBound === true && !!task.inboxHandledAt && taskInboxHandled(task);
+}
+
 export function isTeammateOwnInboxTask(session: {
   source?: unknown;
   companion?: { role?: unknown } | null;
@@ -52,7 +57,7 @@ export function isTeammateOwnInboxTask(session: {
 }): boolean {
   const role = session.companion?.role;
   return (session.source === 'bot' && (role === 'routine' || role === 'channel' || role === 'group'))
-    || isTeammateProjectPath(sessionProjectDirectory(session));
+    || (session.source === 'scheduler' && isTeammateProjectPath(sessionProjectDirectory(session)));
 }
 
 export function taskInboxSection(
@@ -74,6 +79,7 @@ export function taskInboxSection(
   if (signals.teammate || signals.turnInboxPolicy === 'silent' ||
       (signals.projectMuted && signals.turnInboxPolicy !== 'notify')) return null;
   if (signals.unread) return 'inbox';
+  if (isHandledImTask(task)) return 'archived';
   if (signals.quietRun) return 'working';
   if (signals.following) return taskInboxHandled(task) ? 'working' : 'inbox';
   if (task.pinnedAt) return taskInboxHandled(task) ? null : 'inbox';

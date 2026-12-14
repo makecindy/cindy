@@ -1,0 +1,92 @@
+import type { TFunction } from 'i18next';
+import { describe, expect, it } from 'vitest';
+
+import type { SourceOption } from '@/components/settings/ModelGroupsAutoRoutes';
+import { modelGroupSourceKey, type ModelGroupRoute, type ModelGroupTraceEntry } from '../../../../shared/modelGroups';
+import type { SubscriptionAccountView } from '../../../../shared/subscriptionAccounts';
+import { candidateStatus, quotaResetText, wholeSourceStatus } from '../sourceAvailability';
+
+const t = ((key: string, values?: Record<string, unknown>) => (values?.time ? `${key}|${String(values.time)}` : key)) as unknown as TFunction;
+
+function spentAccount(credits: { hasCredits: boolean; unlimited: boolean; balance: string | null } | null, extra: Partial<SubscriptionAccountView> = {}): SubscriptionAccountView {
+  const now = Date.now();
+  return {
+    id: 'sub', directory: '/tmp/sub', status: 'limited', paused: false,
+    usage: { codex: {
+      buckets: { codex: { limitId: 'codex', limitName: null, updatedAt: now,
+        primary: { usedPercent: 40, windowMinutes: 300, resetsAt: Math.floor((now + 3_600_000) / 1000) },
+        secondary: { usedPercent: 100, windowMinutes: 10_080, resetsAt: Math.floor((now + 3 * 86_400_000) / 1000) } } },
+      credits,
+    } },
+    ...extra,
+  } as SubscriptionAccountView;
+}
+
+function optionsFor(account: SubscriptionAccountView, agentDeviceId?: string): SourceOption[] {
+  return [{
+    key: modelGroupSourceKey({ providerId: 'openai', ...(agentDeviceId ? { agentDeviceId } : {}) }),
+    providerId: 'openai', ...(agentDeviceId ? { agentDeviceId } : {}), label: 'OpenAI', usable: false,
+    pool: { providerId: 'openai', kind: 'openai', configured: true, strategy: 'auto', accounts: [account] },
+  } as unknown as SourceOption];
+}
+
+const SOURCE = { providerId: 'openai' };
+const ROUTE = { id: 'route', name: 'Route', candidates: [] } as unknown as ModelGroupRoute;
+const CANDIDATE = { agentKind: 'codex', providerId: 'openai', model: 'gpt' } as const;
+
+function limitedTrace(): Map<string, ModelGroupTraceEntry[]> {
+  const resetAtMs = Date.now() + 3 * 86_400_000;
+  return new Map([['route', [{
+    ...CANDIDATE, accountId: 'sub', modelName: 'gpt', sourceName: 'OpenAI', state: 'skipped', why: 'limited',
+    quota: { usedPercent: 100, resetAtMs, windowMs: 604_800_000 },
+  } as ModelGroupTraceEntry]]]);
+}
+
+describe('local subscription accounts that still have credits', () => {
+  it('does not report a spent quota while a credits balance remains', () => {
+    const options = optionsFor(spentAccount({ hasCredits: true, unlimited: false, balance: '33,804.31' }));
+    expect(wholeSourceStatus(options, SOURCE, t, true)).toBeUndefined();
+    expect(candidateStatus(ROUTE, CANDIDATE, options, limitedTrace(), t, true)).toBeUndefined();
+  });
+
+  it('treats unlimited credits as usable', () => {
+    const options = optionsFor(spentAccount({ hasCredits: true, unlimited: true, balance: null }));
+    expect(wholeSourceStatus(options, SOURCE, t, true)).toBeUndefined();
+  });
+
+  it('keeps the spent quota when credits are gone', () => {
+    for (const credits of [null, { hasCredits: false, unlimited: false, balance: '0' }, { hasCredits: true, unlimited: false, balance: '0' }]) {
+      const options = optionsFor(spentAccount(credits));
+      expect(wholeSourceStatus(options, SOURCE, t, true)).toMatch(/^modelGroups\.settings\.quotaReset/);
+      expect(candidateStatus(ROUTE, CANDIDATE, options, limitedTrace(), t, true)).toMatch(/^modelGroups\.settings\.quotaReset/);
+    }
+  });
+
+  it('keeps paused accounts paused even with credits', () => {
+    const options = optionsFor(spentAccount({ hasCredits: true, unlimited: false, balance: '500' }, { paused: true }));
+    expect(wholeSourceStatus(options, SOURCE, t, true)).toBe('settings.remoteControl.v2.providers.status.paused');
+  });
+
+  it('leaves accounts on another computer unchanged', () => {
+    const options = optionsFor(spentAccount({ hasCredits: true, unlimited: false, balance: '500' }), 'mac-2');
+    expect(wholeSourceStatus(options, { providerId: 'openai', agentDeviceId: 'mac-2' }, t, true)).toMatch(/^modelGroups\.settings\.quotaReset/);
+  });
+});
+
+describe('quotaResetText', () => {
+  const now = new Date(2026, 11, 9, 9, 0).getTime();
+
+  it('shows only the time when the quota resets today', () => {
+    expect(quotaResetText(new Date(2026, 11, 9, 12, 19).getTime(), t, now, 'zh-CN')).toBe('modelGroups.settings.quotaResetTime|12:19');
+  });
+
+  it('adds the weekday when the quota resets later this week', () => {
+    expect(quotaResetText(new Date(2026, 11, 12, 12, 19).getTime(), t, now, 'zh-CN')).toMatch(/^modelGroups\.settings\.quotaResetOn\|周六\s?12:19$/);
+    expect(quotaResetText(new Date(2026, 11, 10, 0, 5).getTime(), t, now, 'en')).toBe('modelGroups.settings.quotaResetOn|Thu 00:05');
+  });
+
+  it('shows the date when the quota resets a week or more away', () => {
+    const text = quotaResetText(new Date(2026, 11, 16, 12, 19).getTime(), t, now, 'en');
+    expect(text).toBe('modelGroups.settings.quotaResetOn|Dec 16, 12:19');
+  });
+});

@@ -3,14 +3,14 @@
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { sharedTaskHostPeer } from '@cindy/device-link';
+import { agentDeviceFavoriteSource, sharedTaskHostPeer } from '@cindy/device-link';
 import type { FastMode } from '@cindy/maker-shared';
 import type { Effort } from '@/lib/userPreferences.types';
 import { MemoryRouter } from 'react-router-dom';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { CreateWorkerPopover } from '@/features/cc-agent/CreateWorkerPopover';
 import { useTransientModelPickerPreferences } from '@/components/new-chat/modelPickerPreferences';
-import { PluginModelPickerDialog } from '@/cindy-brain/PluginModelPickerHost';
+import { PluginModelPickerDialog } from '@/cindy-brain/PluginModelPickerViews';
 import type { AgentCapabilities } from '@/hooks/useAgentCapabilities';
 import type { ProviderView } from '@cindy/model-providers';
 import { BUNDLED_CATALOG, buildUserProvider } from '@cindy/model-providers';
@@ -80,6 +80,7 @@ vi.mock('@/hooks/useAgentCapabilities', () => ({
   getCachedCapabilities: vi.fn(() => null),
   evictDeviceCapabilities: vi.fn(),
   prefetchDeviceCapabilities: vi.fn(async () => {}),
+  useCachedLocalWorkerHostCapabilities: vi.fn(() => null),
   useAgentCapabilities: (agent: string) => ({
     capabilities: workerCapabilities.byAgent[agent] ?? { hasFastMode: true, effortLevels: [], availableModels: [] },
     loading: false,
@@ -5064,7 +5065,7 @@ describe('Teammate settings with the real model picker', () => {
     await screen.findByRole('listbox');
     await act(async () => { fireEvent.click(document.querySelector('[data-rail-item="all"]')!); });
     const flyout = await openRowFlyout('GPT-5.5');
-    const fast = await waitFor(() => { const radio = speedRadio(flyout, 'fast'); expect(radio).not.toBeNull(); return radio!; });
+    const fast = await within(flyout).findByRole('radio', { name: 'newChat.modelSelector.speed.fast' });
     await act(async () => { fireEvent.click(fast); });
     await act(async () => { fireEvent.keyDown(within(flyout).getByRole('slider'), { key: 'ArrowLeft' }); });
     await act(async () => { fireEvent.click(within(rowFor('GPT-5.5')).getByText('GPT-5.5')); });
@@ -5092,6 +5093,28 @@ it('teammate model exposes supported Harness choices', async () => {
   await act(async () => { fireEvent.click(cc); });
   await act(async () => { fireEvent.click(within(rowFor('GPT-5.6')).getByText('GPT-5.6')); });
   expect(change).toHaveBeenLastCalledWith([expect.objectContaining({ harness: 'claude', providerId: 'openai', model: 'chatgpt/gpt-5.6' })]);
+});
+
+it('uses an accessible engine icon in the Worker model field and keeps the full engine names in the picker', async () => {
+  const { container } = render(<ModelSelector purpose="task-config" remoteAgent={undefined}
+    modelId="gpt-5.5" effort="high" vendorKey="codex" currentProviderId="xd"
+    triggerVariant="field" engineIconOnly showEffortField
+    unifiedAgents={['claude-code', 'codex']} onUnifiedSelect={vi.fn()}
+    onModelChange={vi.fn()} onEffortChange={vi.fn()} />);
+  const trigger = container.querySelector<HTMLButtonElement>('button[data-model-field]')!;
+  const icon = within(trigger).getByRole('img', { name: 'Codex' });
+  expect(icon.getAttribute('title')).toBe('Codex');
+  expect(trigger.textContent).toContain('GPT-5.5');
+  expect(trigger.textContent).not.toContain('Codex');
+
+  await act(async () => { fireEvent.click(trigger); });
+  const all = document.querySelector<HTMLButtonElement>('[data-rail-item="all"]');
+  if (all && all.getAttribute('aria-pressed') !== 'true') fireEvent.click(all);
+  const flyout = await openRowFlyout('GPT-5.6');
+  await waitFor(() => {
+    expect(within(flyout).getByRole('button', { name: /^Claude Code/ })).toBeTruthy();
+    expect(within(flyout).getByRole('button', { name: /^Codex/ })).toBeTruthy();
+  });
 });
 
 describe('harness configuration keeps the model menu open', () => {
@@ -5425,21 +5448,27 @@ describe('统一面板 · 打开时定位到当前选中项所在栏', () => {
         parent: { id: 'auto:antigravity', name: 'Antigravity' },
         candidates: [
           { agentKind: 'acp' as const, providerId: agyProviderId, accountId: 'a1', model: 'gemini-4-neon' },
-          { agentKind: 'acp' as const, providerId: agyProviderId, accountId: 'a2', model: 'gemini-4-neon' },
+          { agentKind: 'acp' as const, providerId: agyProviderId, agentDeviceId: 'device-b', model: 'gemini-4-neon' },
         ],
       }],
       sourceRoutes: [{
         id: 'auto:antigravity', name: 'Antigravity', strategy: 'expiring' as const, auto: true as const,
-        sources: [{ providerId: agyProviderId, accountId: 'a1' }, { providerId: agyProviderId, accountId: 'a2' }],
+        sources: [{ providerId: agyProviderId, accountId: 'a1' }, { providerId: agyProviderId, agentDeviceId: 'device-b' }],
       }],
     };
+    const localEngine = engineOf(agyProviderId, 'Antigravity', 'gemini-4-neon');
+    const onPickMerged = vi.fn();
+    const remoteUid = addModelFavorite({
+      providerId: agentDeviceFavoriteSource({ deviceId: 'device-b', providerId: agyProviderId }),
+      modelId: 'gemini-4-neon', agent: 'cc', effort: 'high',
+    });
     renderPanel({
       pluginEngines: {
-        engines: [engineOf(agyProviderId, 'Antigravity', 'gemini-4-neon'), engineOf(otherProviderId, 'Other', 'oth-1')],
+        engines: [localEngine, { ...localEngine, deviceId: 'device-b' }, engineOf(otherProviderId, 'Other', 'oth-1')],
         active: null,
         onSelect: vi.fn(),
       },
-      modelGroups: { config, active: null, onSelect: vi.fn(), onPickMerged: vi.fn() },
+      modelGroups: { config, active: null, onSelect: vi.fn(), onPickMerged },
     });
     const star = (rowKey: string) => {
       const row = document.querySelector<HTMLElement>(`[data-plugin-engine-model="${rowKey}"]`);
@@ -5450,18 +5479,32 @@ describe('统一面板 · 打开时定位到当前选中项所在栏', () => {
     };
     await act(async () => { fireEvent.click(railCell('model-groups')); });
     expect(pressedSub()).toBe(':all');
+    expect(document.querySelector('[data-plugin-engine-favorite]')).toBeNull();
     await act(async () => { fireEvent.click(star('sroute:auto:antigravity#gemini-4-neon')); });
     await act(async () => { fireEvent.click(railCell(`plugin-engine:${otherProviderId}`)); });
     await act(async () => { fireEvent.click(star(`${otherProviderId}#oth-1`)); });
     const favorites = listModelFavorites();
-    expect(favorites).toHaveLength(2);
-    const mergedFavorite = favorites.find((item) => item.modelId === 'gemini-4-neon');
+    expect(favorites).toHaveLength(3);
+    const mergedFavorite = favorites.find((item) => item.providerId === agyProviderId);
     expect(mergedFavorite).toBeTruthy();
 
     await act(async () => { fireEvent.click(railCell('model-groups')); });
     expect(pressedSub()).toBe(':all');
     expect([...document.querySelectorAll('[data-unified-anchor^="fav::"]')].map((row) => row.getAttribute('data-unified-anchor')))
       .toEqual([`fav::${mergedFavorite!.uid}`]);
+    await act(async () => { fireEvent.click(document.querySelector('[data-plugin-engine-favorite]')!); });
+    expect(onPickMerged).toHaveBeenCalledWith({ type: 'route', id: 'src:agy:gemini-4-neon' }, expect.anything());
+
+    await act(async () => { fireEvent.click(railCell('all')); });
+    await act(async () => { fireEvent.click(document.querySelector('[data-picker-sub-tab=":favorites"]')!); });
+    for (const uid of [remoteUid, mergedFavorite!.uid]) {
+      const row = document.querySelector<HTMLElement>(`[data-plugin-engine-favorite="${uid}"]`)!;
+      onPickMerged.mockClear();
+      await act(async () => { fireEvent.click(row); });
+      expect(onPickMerged).toHaveBeenCalledWith({ type: 'route', id: 'src:agy:gemini-4-neon' }, expect.anything());
+      await act(async () => { fireEvent.click(within(row).getByRole('button', { name: '取消收藏' })); });
+      expect(listModelFavorites().some((item) => item.uid === uid)).toBe(false);
+    }
   });
 
   it('「全部」顶上可切「最近 / 收藏」，不跨次污染下次按当前选中定位', async () => {
@@ -5629,6 +5672,17 @@ describe('统一面板 · 最近使用记录与陈列', () => {
     const sourceRow = list.querySelector('[data-model-source-details]');
     expect(sourceRow?.textContent).toContain('OpenAI');
     expect(within(list).queryByText(/A very long English description/)).toBeNull();
+  });
+
+  it('点最近行时把历史配置随模型交给新任务', async () => {
+    recordRecentModel({ providerId: 'openai', modelId: 'gpt-5.6', agent: 'codex', effort: 'medium' }, 1000);
+    const onUnifiedSelect = vi.fn();
+    renderPanel({ onUnifiedSelect });
+    await act(async () => fireEvent.click(document.querySelector('[data-picker-sub-tab=":recent"]') as HTMLElement));
+    await act(async () => fireEvent.click(within(screen.getByRole('listbox')).getByText('GPT-5.6')));
+    expect(onUnifiedSelect).toHaveBeenCalledWith(expect.objectContaining({
+      providerId: 'openai', modelId: 'gpt-5.6', engine: 'codex', effort: 'medium', fromRecent: true,
+    }));
   });
 
   it('最近视图为空时显示引导空态', async () => {
@@ -6073,6 +6127,42 @@ describe('统一面板 · 行尾强度标与对话入口', () => {
     expect(dismiss).not.toHaveBeenCalled();
     await act(async () => fireEvent.click(rowFor('Opus 5').querySelector('[data-row-quick-config]') as HTMLElement));
     await waitFor(() => expect(document.querySelector('[data-row-quick-menu]')).toBeNull());
+    expect(dismiss).not.toHaveBeenCalled();
+  });
+
+  it('行尾强度标:支持按住左右拖动调节,关闭旧配置浮层、实时预览、松手提交并关闭小菜单且不选中行', async () => {
+    const select = vi.fn();
+    const dismiss = vi.fn();
+    render(<QuickDraft select={select} dismiss={dismiss} />);
+    const row = rowFor('Opus 5');
+    await openRowFlyout('Opus 5');
+    expect(document.querySelector('[data-testid="unified-model-config-flyout"]')).not.toBeNull();
+
+    const trigger = row.querySelector('[data-row-quick-config]') as HTMLElement;
+    const pointer = (type: string, x: number) => {
+      const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: 120, button: 0 });
+      Object.defineProperty(event, 'pointerId', { value: 1 });
+      Object.defineProperty(event, 'isPrimary', { value: true });
+      return event;
+    };
+
+    fireEvent(trigger, pointer('pointerdown', 200));
+    fireEvent(document, pointer('pointermove', 200 + 8 + 48));
+    expect(document.querySelector('[data-testid="unified-model-config-flyout"]')).toBeNull();
+    expect(trigger.getAttribute('data-scrubbing')).toBe('true');
+    const menu = document.querySelector('[data-row-quick-menu]') as HTMLElement | null;
+    expect(menu).not.toBeNull();
+    expect(menu!.querySelector('[data-effort-quick-value]')?.getAttribute('data-effort-quick-value')).toBe('high');
+    expect(trigger.textContent).toContain('高');
+
+    await act(async () => {
+      fireEvent(document, pointer('pointerup', 200 + 8 + 48));
+      fireEvent.click(row, { detail: 1 });
+    });
+
+    await waitFor(() => expect(document.querySelector('[data-row-quick-menu]')).toBeNull());
+    expect(rowFor('Opus 5').querySelector('[data-unified-triple]')?.getAttribute('title')).toContain('高');
+    expect(select).not.toHaveBeenCalled();
     expect(dismiss).not.toHaveBeenCalled();
   });
 

@@ -93,6 +93,7 @@ import { SettingsTextInput } from './SettingsTextInput';
 import {
   computeSettingsAccountsPool,
   PoolQuotaSummaryBanner,
+  settingsAccountQuotaModel,
   SubscriptionCapacityStrip,
 } from './SubscriptionCapacityStrip';
 import { useProvidersPageApi } from './providersPageApi';
@@ -271,10 +272,11 @@ export function SubscriptionAccountsSection({
         cache?.set(providerId, next);
         setView(next);
         setFailed(false);
+        const refreshedAccount = manual?.refreshUsageAccountId ? next.accounts.find(account => account.id === manual.refreshUsageAccountId) : undefined;
         if (retryStatus && next.accounts.some(account =>
           (retryStatus === true || retryStatus === account.id) && account.status === 'unavailable')) {
           onError?.('subscriptionAccounts.unavailable');
-        } else if (manual?.refreshUsageAccountId && !hasPluginQuotaReading(next.accounts.find(account => account.id === manual.refreshUsageAccountId), Date.now())) {
+        } else if (manual?.refreshUsageAccountId && !refreshedAccount?.usageRefreshTimedOut && !hasPluginQuotaReading(refreshedAccount, Date.now())) {
           onError?.('providerShare.insights.usageUnavailable');
         }
       }
@@ -439,12 +441,17 @@ export function SubscriptionAccountsSection({
   if (needsAttention && !autoOpened) setAutoOpened(true);
   const expanded = openChoice ?? (autoOpened || accounts.length > 1);
   const summaryNow = Date.now();
-  const sectionPool = computeSettingsAccountsPool(accounts, plugin ? providerId : kind, summaryNow);
+  const summaryFamily = plugin ? providerId : kind;
+  const sectionPool = computeSettingsAccountsPool(accounts, summaryFamily, summaryNow, providerName);
   const memberShareById = new Map(
     (sectionPool?.members ?? []).map((member) => [member.id, member.sharePercent]),
   );
   const summary = accounts.map((account, index) => {
-    const extracted = extractAccountQuotaState({ usage: account.usage }, summaryNow);
+    const model = settingsAccountQuotaModel(accounts, account, summaryFamily, providerName);
+    const extracted = extractAccountQuotaState(
+      { family: summaryFamily, usage: account.usage, ...(model ? { model } : {}) },
+      summaryNow,
+    );
     const remaining = extracted !== null ? Math.round(extracted.usableNowPercent) : null;
     return {
       id: account.id,
@@ -675,9 +682,15 @@ export function SubscriptionAccountsSection({
                   connected && !account.apiKey && account.capacity?.length ? (
                     <SubscriptionCapacityStrip estimates={account.capacity} locale={locale} />
                   ) : null;
+                const quotaPending = refreshing && retrying.current?.refreshUsageAccountId === account.id;
+                const quotaTimedOut = account.usageRefreshTimedOut && !quotaPending;
+                const canRefreshQuota = !statusReadOnly && view?.pluginEngine?.canRefreshUsage
+                  && account.status !== 'signed-out' && !account.authIssue;
                 const usageNode =
                   usage ? (
-                    <QuotaHoverCard variant="embedded" hideIdentity account={usage}>
+                    <QuotaHoverCard variant="embedded" hideIdentity account={usage}
+                      updatedAtLabel={(quotaTimedOut || quotaPending) && usage.updatedAt
+                        ? t('providerShare.insights.updated', { time: formatDate(usage.updatedAt) }) : undefined}>
                       {capacityNode}
                       {resetNode}
                     </QuotaHoverCard>
@@ -776,14 +789,6 @@ export function SubscriptionAccountsSection({
                                   {t('subscriptionAccounts.verifyAccount')}
                                 </Button>
                               </Tip>
-                            )}
-                            {!statusReadOnly && view?.pluginEngine?.canRefreshUsage && !hasPluginQuotaReading(account, summaryNow)
-                              && account.status !== 'signed-out' && !account.authIssue && (
-                              <Button data-settings-search-action="Refresh remaining usage for this subscription account" variant="secondary" tone="quiet" size="sm"
-                                loading={refreshing && retrying.current?.refreshUsageAccountId === account.id} disabled={refreshing || busy}
-                                onClick={() => void retry({ refreshUsageAccountId: account.id })}>
-                                {t('subscriptionAccounts.refreshUsage')}
-                              </Button>
                             )}
                             {!statusReadOnly && account.status === 'unavailable' && !account.apiKey && account.authIssue !== 'verification-required' && (
                               <Button data-settings-search-action="Retry reading this unavailable subscription account" variant="secondary" tone="quiet" size="sm"
@@ -984,6 +989,17 @@ export function SubscriptionAccountsSection({
                           : check.blocked && check.result.billingCode ? t('openAiAccountGroup.billingPaused') : t(openAiGroupFailureKey(check.result.code))}
                       </p>,
                     ] : [])}
+                    {canRefreshQuota && (quotaPending || quotaTimedOut || !hasPluginQuotaReading(account, summaryNow)) && (
+                      <div className="mt-2 flex items-center gap-2 text-12 text-[var(--text-secondary)] [@container(min-width:440px)]:ml-7">
+                        <span role="status">{quotaPending ? t('subscriptionAccounts.readingUsage')
+                          : quotaTimedOut ? t('subscriptionAccounts.usageTimedOut') : null}</span>
+                        <Button data-settings-search-action="Refresh remaining usage for this subscription account" variant="secondary" tone="quiet" size="sm"
+                          loading={quotaPending} disabled={refreshing || busy}
+                          onClick={() => void retry({ refreshUsageAccountId: account.id })}>
+                          {t(quotaTimedOut ? 'commonUi.retry' : 'subscriptionAccounts.refreshUsage')}
+                        </Button>
+                      </div>
+                    )}
                     {usageNode && (
                       <div
                         data-testid="subscription-account-usage"

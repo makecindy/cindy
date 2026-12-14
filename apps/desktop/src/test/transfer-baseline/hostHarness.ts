@@ -202,6 +202,7 @@ function registerFixtureHandlers(): void {
   );
 
   const readModelCatalog = createControlledModelCatalogReader({
+    assertReceivedShareNotRemoved: null,
     assertCaller: () => {},
     captureOwner: () => () => {},
     retryShareDirectory: async () => ({ receivedChangeSequence: 1 }),

@@ -13,6 +13,7 @@ export function useSidebarPresentation(
   collapsed: boolean,
   ready: boolean,
   expansionWidth: () => number,
+  skipNextNativeCollapseRef?: { current: boolean },
 ): SidebarPresentation {
   const [presentation, setPresentation] = useState<SidebarPresentation>({ collapsed, instant: false });
   const expansion = useRef(expansionWidth);
@@ -20,7 +21,7 @@ export function useSidebarPresentation(
   const previous = useRef<boolean | null>(null);
   const latest = useRef(presentation);
   latest.current = presentation;
-  const lastExpansionGrowth = useRef<number | null>(null);
+  const preExpandViewport = useRef<number | null>(null);
 
   useLayoutEffect(() => {
     const wasCollapsed = previous.current;
@@ -28,10 +29,16 @@ export function useSidebarPresentation(
     if (ready && wasCollapsed === collapsed) return;
     const resize = window.electronAPI.windowSidebarExpansion;
     const width = root.current?.getBoundingClientRect().width ?? 0;
+    if (collapsed && skipNextNativeCollapseRef?.current) {
+      skipNextNativeCollapseRef.current = false;
+      preExpandViewport.current = null;
+      setPresentation({ collapsed: true, instant: false });
+      return;
+    }
     const openingFromMount = ready && wasCollapsed === null && !collapsed;
     if (!ready || (wasCollapsed === null && collapsed) || !resize || width <= 0) {
       if (!ready && wasCollapsed === false && resize) {
-        lastExpansionGrowth.current = null;
+        preExpandViewport.current = null;
         void resize(0).catch(() => undefined);
       }
       setPresentation({ collapsed, instant: true,
@@ -42,10 +49,9 @@ export function useSidebarPresentation(
     setPresentation({ ...latest.current, ...(openingFromMount ? { collapsed: true } : {}), frozenWidth: width });
     const viewport = window.innerWidth;
     const requested = collapsed ? 0 : expansion.current();
-    const expectedCollapseViewport = collapsed && lastExpansionGrowth.current !== null
-      ? viewport - lastExpansionGrowth.current
-      : null;
-    if (collapsed) lastExpansionGrowth.current = null;
+    const expectedCollapseViewport = collapsed ? preExpandViewport.current : null;
+    if (collapsed) preExpandViewport.current = null;
+    else preExpandViewport.current = viewport;
     let active = true;
     let frame: number | null = null;
     let growth: number | null = null;
@@ -59,7 +65,6 @@ export function useSidebarPresentation(
     const settle = (observed: number) => {
       if (!active) return;
       stopWaiting();
-      if (!collapsed) lastExpansionGrowth.current = observed > 0 ? observed : null;
       setPresentation({ collapsed, instant: observed !== 0,
         ...(!collapsed ? { expandedWidth: width + observed } : {}),
       });
@@ -74,9 +79,8 @@ export function useSidebarPresentation(
         settle(growth);
         return;
       }
-      if (collapsed ? observed > 0 : observed < 0) return;
       const expected = collapsed ? expectedCollapseViewport : viewport + requested;
-      if (expected === null || !atViewport(expected)) return;
+      if (expected === null || (!collapsed && observed < 0) || !atViewport(expected)) return;
       settle(observed);
     };
     const poll = (): void => {

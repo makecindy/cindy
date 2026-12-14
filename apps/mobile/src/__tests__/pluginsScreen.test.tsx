@@ -3547,3 +3547,17 @@ it("recovers the market list with its Retry after the first read failed (mock ma
     expect(shownMarket().items.map((entry: any) => entry.name)).toContain("Demo Agenda");
   } finally { setPluginMarketVisualScenario("normal", true); }
 });
+
+it("marks the selected computer explicit when launching a new task from plugin details", async () => {
+  fixture.push.mockClear();
+  await openDetail();
+  await act(async () => fixture.props.get("detail").onNewTask());
+  expect(fixture.push).toHaveBeenCalledWith({
+    pathname: "/sessions/new",
+    params: expect.objectContaining({
+      deviceId: "mac",
+      deviceName: "Mac",
+      deviceExplicit: "1",
+    }),
+  });
+});

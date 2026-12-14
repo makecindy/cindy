@@ -30,6 +30,7 @@ export interface TaskDigestActivity {
   phase: string;
   queueBlock?: TaskDigestWire['queue_block'];
   currentTurnActive?: boolean;
+  currentActionSummary?: string | null;
   source?: string;
   interactionKind?: string | null;
   startedAtMs?: number | null;
@@ -247,7 +248,8 @@ export function createTaskDigestReader(deps: TaskDigestDeps) {
     }
 
     const facts = await deps.local.readSession(key);
-    if (!facts || facts.status === 'deleted') return { ok: false, errorCode: 'NOT_FOUND', message: '找不到这件任务,它可能已被删除' };
+    if (!facts) return { ok: false, errorCode: 'NOT_FOUND', message: '没有找到这件任务，请先核对任务 ID。' };
+    if (facts.status === 'deleted') return { ok: false, errorCode: 'NOT_FOUND', message: '这件任务已删除。' };
     const [activity, exchange, prStatus, queuedCount] = await Promise.all([
       settle(() => deps.local.readActivity(key), null),
       settle(() => deps.local.readLastExchange(key), { lastUserAsk: null, lastAssistantLine: null }),
@@ -321,12 +323,16 @@ function assemble(input: {
     : (activity && 'lastRouteChange' in activity
       ? activity.lastRouteChange ?? null
       : input.facts.lastRouteChange ?? null);
+  const currentActionSummary = !input.facts.shared && typeof activity?.currentActionSummary === 'string' && activity.currentActionSummary.trim()
+    ? activity.currentActionSummary.trim()
+    : undefined;
   return {
     session_id: input.key,
     device: input.device,
     ...(input.facts.pinned !== undefined && { pinned: input.facts.pinned }),
     title: watched?.title || input.facts.title,
     phase,
+    ...(currentActionSummary ? { current_action_summary: currentActionSummary } : {}),
     elapsed_minutes: minutesSince(input.now, since),
     idle_minutes: minutesSince(input.now, watched?.lastActivityAt ?? activity?.lastActivityAtMs),
     last_user_ask: input.facts.shared ? null : input.exchange.lastUserAsk,

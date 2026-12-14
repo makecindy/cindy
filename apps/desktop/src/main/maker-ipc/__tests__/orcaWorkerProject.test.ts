@@ -58,6 +58,18 @@ afterAll(() => rmSync(directory, { recursive: true, force: true }));
 describe('Worker project HEAD probe', () => {
   const sha = 'a'.repeat(40);
   beforeAll(() => mkdirSync(path.join(directory, '.git')));
+  it('includes the shared read-only status arguments on Host probes', async () => {
+    const readonlyGit = await import('../../worktree/readOnlyGit');
+    const filter = vi.spyOn(readonlyGit, 'readOnlyStatusArgs').mockResolvedValue(['status', '--ignore-submodules=dirty']);
+    const run = vi.spyOn(readonlyGit, 'readOnlyGitExec').mockImplementation(async args => ({
+      stdout: args[0] === 'rev-parse' ? [directory, directory, directory].join('\n') : '', stderr: '',
+    }));
+    try {
+      await probeWorkerProject(directory, true, undefined, true);
+      expect(filter).toHaveBeenCalledOnce();
+      expect(run.mock.calls.at(-1)?.[0]).toEqual(['status', '--ignore-submodules=dirty', '--porcelain=v2', '--branch', '--untracked-files=normal']);
+    } finally { filter.mockRestore(); run.mockRestore(); }
+  });
   it.each([
     { oid: '(initial)', head: 'main', extra: '? file.txt\n', headState: 'unborn', branch: null, dirty: true },
     { oid: sha, head: 'main', extra: '', headState: 'branch', branch: 'main', dirty: false },
@@ -292,6 +304,18 @@ describe('Worker project IPC cross-device boundary', () => {
     h.getSession.mockResolvedValueOnce({ ...h.worker, workspaceKind: 'dialogue', workingDir: '/dialogues/worker' });
     await expect(h.invoke(projectChannels[1]!, ['worker-session'], false)).resolves.toBeNull();
     expect(h.probe).not.toHaveBeenCalled();
+  });
+  it.each(['/repo', '/other-repo'])('labels the Worker project %s even when it matches the Lead', async (baseRepo) => {
+    const h = ipcHarness();
+    const workingDir = '/worker-checkout';
+    h.getSession.mockResolvedValueOnce({ ...h.worker, workingDir });
+    h.probe.mockImplementationOnce(async () => ({
+      directory: workingDir, baseRepo, branch: 'worker', exists: true, dirty: false, isWorktree: true,
+    }));
+    await expect(h.invoke(projectChannels[1]!, ['worker-session'], false)).resolves.toEqual({
+      name: path.basename(baseRepo), path: baseRepo,
+    });
+    expect(h.probe).toHaveBeenCalledExactlyOnceWith(workingDir, false);
   });
   it('rejects a local worker project label when its Lead is SSH', async () => {
     const h = ipcHarness(true);

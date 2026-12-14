@@ -42,9 +42,9 @@
     "kind": "Konfirmasi izin",
     "deny": "tolak",
     "denyAccessibility": "Tolak permintaan izin",
-    "alwaysAllow": "Selalu izinkan untuk sesi ini",
-    "alwaysAllowAccessibility": "Selalu izinkan permintaan izin untuk sesi ini",
-    "alwaysAllowConfirm": "Konfirmasi izinkan untuk sesi ini",
+    "alwaysAllow": "Selalu izinkan untuk tugas ini",
+    "alwaysAllowAccessibility": "Selalu izinkan permintaan izin untuk tugas ini",
+    "alwaysAllowConfirm": "Konfirmasi izinkan untuk tugas ini",
     "allowOnce": "Izinkan sekali",
     "allowOnceAccessibility": "Izinkan permintaan izin sekali",
     "allowOnceConfirm": "Konfirmasi izinkan sekali",
@@ -63,7 +63,13 @@
       "auto": "Tindakan disetujui oleh model AI sehingga bisa perlu menunggu lebih lama; kamu mengonfirmasi saat diperlukan.",
       "bypass": "Tindakan rutin diizinkan langsung, termasuk berkas di luar ruang kerja dan perintah jaringan.",
       "plan": "Hanya menganalisis dan merencanakan, tanpa mengubah berkas."
-    }
+    },
+    "trustShareTitle": "Percayai {{name}}",
+    "trustShareTitleWithProvider": "Percayai {{name}} ({{provider}})",
+    "trustShareScope": "Berlaku untuk berbagi ini di komputer tugas agar konfirmasi berikutnya dilewati.",
+    "trustShareAction": "Percayai & izinkan",
+    "trustShareConfirm": "Ketuk lagi untuk percaya & izinkan",
+    "trustShareAccessibility": "Percayai berbagi dari {{name}} ini dan izinkan"
   },
   "planMode": {
     "label": "Mode rencana",

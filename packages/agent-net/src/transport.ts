@@ -381,7 +381,7 @@ export class CoreChannel implements PeerChannel {
   }
 
   private onControl(line: string): void {
-    let message: { candidates?: unknown; session?: unknown; pathPreference?: unknown; autoRelay?: unknown; relayVia?: unknown; rtc?: unknown; rtcSignal?: unknown; dataReset?: unknown; closeDataStreams?: unknown };
+    let message: { candidates?: unknown; session?: unknown; pathPreference?: unknown; autoRelay?: unknown; reevaluateAuto?: unknown; relayVia?: unknown; rtc?: unknown; rtcSignal?: unknown; dataReset?: unknown; closeDataStreams?: unknown };
     try {
       message = JSON.parse(line);
     } catch {
@@ -476,6 +476,12 @@ export class CoreChannel implements PeerChannel {
 
   onLocalNetworkChanged(): void {
     this.router.onLocalNetworkChanged();
+  }
+
+  directStalled(): void {
+    if (this.events.closed) return;
+    this.router.onDirectStalled();
+    if (this.webrtcDeviceId) this.webrtcOverlay?.noteDirectStall(this.webrtcDeviceId);
   }
 
   private openDataStream(guarded = false): SendStream {
@@ -1179,7 +1185,7 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
       activeStunServers = next;
       if (udp && added.length) queryStunServers(gathering, added);
     },
-    relayStalled() { relayUdp?.noteStall(); },
+    relayStalled(peerId?: string) { relayUdp?.noteStall(peerId); },
     relayUdpRttMs() { return closed ? null : relayUdp?.recentRttMs ?? null; },
     relayRoute() {
       if (!relay || closed) return null;

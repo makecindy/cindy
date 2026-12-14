@@ -11,7 +11,7 @@ export interface GhostModelPriceQuote {
   modelId: string;
   agents: string[];
   currency: string;
-  source: 'provider-reference';
+  source: 'provider-reference' | 'user-override';
   approximate: boolean;
   inputPerMtok: number | null;
   outputPerMtok: number | null;
@@ -47,6 +47,7 @@ export interface GhostModelPricesSnapshot {
   at: string;
   source: typeof GHOST_MODEL_PRICES_SOURCE;
   quotes: GhostModelPriceEntry[];
+  capabilities?: { userOverrides?: true };
 }
 
 export function normalizeGhostModelPriceModels(models: unknown): string[] {
@@ -67,6 +68,11 @@ export function isGhostModelPricesSnapshot(value: unknown): value is GhostModelP
     typeof snapshot.at === 'string' &&
     snapshot.at.length > 0 &&
     snapshot.source === GHOST_MODEL_PRICES_SOURCE &&
+    (snapshot.capabilities === undefined ||
+      (snapshot.capabilities !== null &&
+        typeof snapshot.capabilities === 'object' &&
+        !Array.isArray(snapshot.capabilities) &&
+        (snapshot.capabilities.userOverrides === undefined || snapshot.capabilities.userOverrides === true))) &&
     Array.isArray(snapshot.quotes) &&
     snapshot.quotes.every(
       (entry) =>
