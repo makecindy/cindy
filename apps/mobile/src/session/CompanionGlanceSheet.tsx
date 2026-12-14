@@ -133,7 +133,7 @@ function CollapsibleSection({
         testID={`companion.glance.section.${sectionId}.toggle`}
       >
         <View style={styles.collapsibleHeadingLeft}>
-          <Text style={styles.collapsibleLabel} numberOfLines={1}>{label}</Text>
+          <Text style={styles.collapsibleSectionLabel} numberOfLines={1}>{label}</Text>
           <Chevron size={iconSize.sm} strokeWidth={iconStroke.medium} color={colors.textTertiary} />
         </View>
         <Text style={styles.sectionCount} numberOfLines={1}>{count}</Text>
@@ -543,7 +543,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   },
   collapsibleHeadingPressed: { backgroundColor: colors.surfaceChip },
   collapsibleHeadingLeft: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
-  collapsibleLabel: {
+  collapsibleSectionLabel: {
     color: colors.textTertiary,
     fontSize: typeScale.footnote,
     lineHeight: lineHeight.caption,
@@ -553,7 +553,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     color: colors.textTertiary,
     fontSize: typeScale.footnote,
     lineHeight: lineHeight.caption,
-    fontWeight: fontWeight.medium,
+    fontWeight: fontWeight.regular,
     fontVariant: ['tabular-nums'],
   },
   sectionLabel: {
