@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import {
   chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync,
@@ -11,11 +12,15 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, expect, it, vi } from 'vitest';
 import { acquireHostAdmission, AdmissionError, isHostProfileAdopted, type HandoverGate } from '@cindy/maker-core/handover-gate';
 import {
-  cutoverProof, cutoverScope, cutoverSocket, proofMatches, retirementFileIdentity, retireDesktopTransports,
+  publishWindowsTransportClose, cutoverProof, cutoverScope, cutoverSocket, proofMatches, retirementFileIdentity, retireDesktopTransports,
 } from '../host-cutover-launch';
 import { linuxCutoverPaths, publishLinuxRecord, publishLinuxRetirement, readLinuxCutover } from '../linuxCutoverBinding';
+import { recoveryMessage } from '../profileHandoverRecovery';
 import { readSchemaMigrationBootIdentity } from '../localDb/schemaMigrationBootIdentity';
-import { createProfileHandoverLauncher, type ProfileHandoverPorts } from '../profileHandoverLauncher';
+import {
+  acquireManagedLock, createProfileHandoverLauncher, managedBinding, managedRoute, readManagedReceipt,
+  validateManagedServe, runManagedCoordinator, waitForRetiringDesktop, type ProfileHandoverPorts,
+} from '../profileHandoverLauncher';
 
 const dispose: Array<() => void | Promise<void>> = [];
 afterEach(async () => {
@@ -23,18 +28,7 @@ afterEach(async () => {
   for (const close of dispose.splice(0).reverse()) await close();
 });
 
-function readMacReceipt(file: string) {
-  const db = new DatabaseSync(file, { readOnly: true });
-  try {
-    const rows = db.prepare('SELECT * FROM transport_close').all();
-    expect(rows).toHaveLength(1);
-    const reboot = db.prepare("SELECT name FROM sqlite_master WHERE name='reboot'").get()
-      ? db.prepare('SELECT * FROM reboot WHERE id=1').get() : null;
-    return { transport: rows[0], reboot } as ReturnType<ProfileHandoverPorts['readMacReceipt']>;
-  } finally { db.close(); }
-}
-
-async function fixture(platform: 'darwin' | 'linux' = 'darwin') {
+async function fixture(platform: 'darwin' | 'win32' | 'linux' = 'darwin') {
   const appData = realpathSync.native(mkdtempSync(join(tmpdir(), 'handover-')));
   const region = platform === 'linux' ? 'cn' : 'global';
   const paths = linuxCutoverPaths(appData, region);
@@ -50,7 +44,7 @@ async function fixture(platform: 'darwin' | 'linux' = 'darwin') {
   const boot = process.platform === 'darwin' && platform === 'darwin'
     ? (await readSchemaMigrationBootIdentity())! : platform + ':' + randomUUID();
   const owner = { dataOwnerId: 'test-owner' as string | null, generation: 9 };
-  const context = { appData, packaged: true, managed: true, platform: platform as NodeJS.Platform,
+  const context = { windowsEnabled: platform === 'win32', appData, packaged: true, managed: true, platform: platform as NodeJS.Platform,
     version: '1.2.3', region, source, boot, machine: 'a'.repeat(64) } as const;
   const state = { ...context, version: String(context.version), host: 'absent' as ReturnType<ProfileHandoverPorts['hostState']>,
     locked: true, singleton: true, badProof: false, sealed: true, elapsed: 0, responding: () => {} };
@@ -58,7 +52,30 @@ async function fixture(platform: 'darwin' | 'linux' = 'darwin') {
   const events: string[] = [];
   const checkpoint = join(appData, 'supervisor');
   const reboot = () => { state.boot = platform + ':' + randomUUID(); };
+  const readMacReceipt = (path: string) => readManagedReceipt(path, platform === 'win32');
   async function proof() {
+    if (platform === 'win32') {
+      const alive = new AbortController();
+      const assertCurrent = () => { alive.signal.throwIfAborted(); expect(state.locked).toBe(true); };
+      const started = Date.now() - 1000;
+      const probes = {
+        boot: async () => ({ boot: state.boot, machine: context.machine }),
+        async acquire() {
+          return { singletonPid: 77, signal: alive.signal, assertCurrent, async release() { alive.abort(); } };
+        },
+        async inspect() { return { started, singleton: '123', bootType: 0, writers: [] }; },
+      };
+      const { captureWindowsStartup, openWindowsCutover } = await vi.importActual<{
+        captureWindowsStartup(root: string, ports: typeof probes): Promise<unknown>;
+        openWindowsCutover(root: string, snapshot: unknown, monitor: () => unknown): Promise<{
+          release(): Promise<void>; cutover: Pick<HandoverGate, 'verifyRetirement' | 'sealRetirement'>;
+        }>;
+      }>('../../../../host/src/agent/windows-production-cutover');
+      const win = await openWindowsCutover(source, await captureWindowsStartup(source, probes),
+        () => ({ assertCurrent, signal: alive.signal, close() { alive.abort(); } }));
+      dispose.push(win.release);
+      return win.cutover;
+    }
     const { openRebootWitness } = await vi.importActual<{ openRebootWitness(path: string): { close(): void } }>(
       '../../../../host/src/agent/reboot-witness');
     const witness = openRebootWitness(source);
@@ -94,6 +111,9 @@ async function fixture(platform: 'darwin' | 'linux' = 'darwin') {
       if (platform === 'linux') {
         await close();
         publishLinuxRetirement(paths, plan.source, boot, account.dataOwnerId!, account.generation);
+      } else if (platform === 'win32') {
+        await close();
+        publishWindowsTransportClose(source, boot, account.dataOwnerId!, account.generation, () => signal.throwIfAborted());
       } else if (process.platform === 'darwin') {
         await retireDesktopTransports(source, ports.owner, ports.holdsDesktopSingleton, close);
       } else {
@@ -131,7 +151,7 @@ async function fixture(platform: 'darwin' | 'linux' = 'darwin') {
       events.push('start');
       expect(plan.target).toBe(target);
       expect(plan.argument).toBe('--handover-to-host');
-      const mac = platform === 'darwin' ? await proof() : undefined;
+      const mac = platform !== 'linux' ? await proof() : undefined;
       const lease = await acquireHostAdmission(target, {
         async verifyRetirement(profile) {
           if (mac) await mac.verifyRetirement(profile);
@@ -283,7 +303,8 @@ posix.each(['missing', 'fingerprint', 'scope', 'machine', 'boot', 'code', 'recei
     else {
       const db = new DatabaseSync(f.file);
       try {
-        db.exec(change === 'missing' ? 'DELETE FROM reboot' : 'UPDATE reboot SET ' + change + " = '" + '0'.repeat(64) + "'");
+        const replacement = change === 'boot' ? 'darwin:' + randomUUID() : '0'.repeat(64);
+        db.exec(change === 'missing' ? 'DELETE FROM reboot' : 'UPDATE reboot SET ' + change + " = '" + replacement + "'");
       } finally { db.close(); }
     }
     return result;
@@ -340,4 +361,150 @@ posix('does not treat a listening service without admission as a migrated profil
   writeFileSync(join(f.source, 'host-endpoint.json'), JSON.stringify(f.endpoint));
   expect(await f.launch()).toEqual({ stage: 'endpoint' });
   expect(f.events).not.toContain('start');
+});
+
+posix.each(['darwin', 'win32', 'linux'] as const)('resumes after lost Desktop before preflight, authenticates once and bypasses adopted %s', async platform => {
+  const f = await fixture(platform);
+  const input = f.ports.current();
+  expect(managedRoute(input)).toBe('retire');
+  f.ports.waitForDesktopExit = async () => { throw new Error('interrupted'); };
+  expect(await f.launch()).toEqual({ stage: 'exit' });
+  expect(f.events).not.toContain('preflight');
+  expect(managedRoute(input)).toBe('coordinate');
+  f.state.singleton = false;
+  const resume = createProfileHandoverLauncher({ ...f.ports, exited: true });
+  expect(await resume()).toEqual({ stage: 'awaiting_system_reboot' });
+  const binding = managedBinding(input);
+  if (platform !== 'linux') {
+    const { transport, reboot } = readManagedReceipt(f.file, platform === 'win32');
+    expect(transport.owner).toBe(f.owner.dataOwnerId);
+    expect(reboot?.boot).toBe(input.boot);
+    expect(lstatSync(f.file, { bigint: true }).nlink).toBe(1n);
+  }
+  rmSync(join(input.appData, 'supervisor'));
+  f.reboot();
+  if (platform === 'win32') vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 60_000 });
+  const first = resume();
+  expect(resume()).toBe(first);
+  expect(await first).toMatchObject({ stage: 'authenticated', profile: f.target });
+  expect(managedBinding(input)).toBe(binding);
+  expect(managedRoute(input)).toBe('attach');
+  expect(managedRoute(input, 'CLIENT')).toBe('attach');
+  expect(f.events.filter(x => x === 'start')).toHaveLength(1);
+  expect(f.events.filter(x => x === 'retire')).toHaveLength(1);
+  expect(f.events.filter(x => x === 'preflight')).toHaveLength(platform === 'linux' ? 0 : 1);
+  rmSync(join(f.target, 'host-endpoint.json'));
+  expect(managedRoute(input)).toBe('coordinate');
+  expect(() => managedRoute(input, 'CLIENT')).toThrow(AdmissionError);
+});
+
+posix('Windows receipt is single-link, cannot clobber or publish on owner drift and binds the transport digest', async () => {
+  const f = await fixture('win32');
+  const input = f.ports.current();
+  let calls = 0;
+  expect(() => publishWindowsTransportClose(f.source, input.boot, 'first', 1, () => {
+    if (++calls === 3) throw new Error('changed');
+  })).toThrow('changed');
+  expect(managedRoute(input)).toBe('retire');
+  expect(await f.launch()).toEqual({ stage: 'awaiting_system_reboot' });
+  const original = readFileSync(f.file);
+  expect(() => publishWindowsTransportClose(f.source, input.boot, 'second', 2, () => {})).toThrow();
+  expect(readFileSync(f.file)).toEqual(original);
+  const db = new DatabaseSync(f.file);
+  try { db.exec("UPDATE transport_close SET owner='different'"); } finally { db.close(); }
+  expect(() => readManagedReceipt(f.file, true)).toThrow();
+});
+
+posix('requires packaged serve plus explicit switch, exact original path, region, version and receipt', async () => {
+  const f = await fixture('win32');
+  const input = f.ports.current();
+  f.ports.waitForDesktopExit = async () => { throw new Error(); };
+  expect(await f.launch()).toEqual({ stage: 'exit' });
+  const args = ['serve', '--handover-to-host', '--managed-handover=preflight', '--profile-binding=' + managedBinding(input)];
+  const env = { CINDY_MANAGED_HANDOVER: '1', CINDY_HOST_REGION: input.region,
+    CINDY_HOST_DATA_DIR: f.target, CINDY_HOST_APP_DATA_DIR: input.appData };
+  const check = (changes = {}, argv = args, vars = env, packaged = true) =>
+    validateManagedServe({ ...input, ...changes }, f.target, packaged, argv, vars);
+  expect(check().phase).toBe('preflight');
+  expect(() => check({}, args.map(arg => arg.replace('preflight', 'start')))).toThrow();
+  expect(() => check({ version: '9.9.9' })).toThrow();
+  expect(() => check({ source: input.appData })).toThrow();
+  expect(() => check({}, args, { ...env, CINDY_MANAGED_HANDOVER: '' })).toThrow();
+  expect(() => check({}, args, { ...env, CINDY_HOST_REGION: 'cn' })).toThrow();
+  expect(() => check({}, args, { ...env, CINDY_HOST_DATA_DIR: input.appData })).toThrow();
+  expect(() => check({}, args, env, false)).toThrow();
+  expect(() => check({}, args.slice(1))).toThrow();
+  expect(() => check({}, ['status', ...args.slice(1)])).toThrow();
+  expect(() => check({}, [...args, '--extra'])).toThrow();
+});
+
+posix('holds the coordinator lock until actual process death without exempting live writers', async () => {
+  const f = await fixture();
+  const input = f.ports.current();
+  const lock = acquireManagedLock(input)!;
+  const child = spawn(process.execPath, ['-e', 'process.stdin.resume()'], { stdio: ['pipe', 'ignore', 'ignore'] });
+  await once(child, 'spawn');
+  try {
+    expect(acquireManagedLock(input)).toBeNull();
+    await expect(waitForRetiringDesktop(child.pid!, AbortSignal.timeout(50))).rejects.toThrow();
+    lock.assertCurrent();
+    const exited = once(child, 'exit');
+    child.stdin.end();
+    await exited;
+    await waitForRetiringDesktop(child.pid!, AbortSignal.timeout(2000));
+  } finally { child.stdin.end(); lock.release(); }
+  const next = acquireManagedLock(input)!;
+  next.assertCurrent();
+  next.release();
+});
+
+posix.each(['darwin', 'win32', 'linux'] as const)('serial supervisor relays verified phases and coalesces a second launch on %s', async platform => {
+  const f = await fixture(platform);
+  const context = f.ports.current();
+  function rebootMessage() {
+    try { managedRoute(context, 'REBOOT'); }
+    catch (error) { return error instanceof AdmissionError ? recoveryMessage(error, key => key) : 'invalid'; }
+    return 'unexpected';
+  }
+  expect(rebootMessage()).not.toContain('[PH-REBOOT]');
+  f.ports.waitForDesktopExit = async () => { throw new Error('exit interrupted'); };
+  expect(await f.launch()).toEqual({ stage: 'exit' });
+  const desktop = spawn(process.execPath, ['-e', 'process.stdin.resume()'], { stdio: ['pipe', 'ignore', 'ignore'] });
+  await once(desktop, 'spawn');
+  const binding = managedBinding(context);
+  const plan = { ...context, target: f.target, sourceScope: cutoverScope(f.source), argument: '--handover-to-host' as const };
+  const coordinate = () => runManagedCoordinator(f.ports.current(), desktop.pid!, binding, {
+    async preflight(signal) {
+      const status = await f.ports.preflight(plan, signal);
+      return status.code === 'WRITER_RESTART_REQUIRED' ? 75 : 1;
+    },
+    async start() {
+      await f.ports.start(plan, new AbortController().signal);
+      return { pid: f.endpoint.pid, exitCode: null, signalCode: null };
+    },
+  });
+  const first = coordinate();
+  try {
+    expect(await coordinate()).toBeUndefined();
+    expect(f.events).not.toContain('preflight');
+  } finally {
+    f.state.singleton = false;
+    desktop.stdin.end();
+  }
+  expect(await first).toBe('REBOOT');
+  expect(rebootMessage()).toContain('[PH-REBOOT]');
+  f.state.version = '9.0.0';
+  expect(await coordinate()).toBe('VERIFY');
+  f.state.version = context.version;
+  expect(await coordinate()).toBe('REBOOT');
+  expect(f.events).not.toContain('start');
+  f.reboot();
+  if (platform === 'win32') vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 60_000 });
+  expect(await coordinate()).toBe('CLIENT');
+  expect(await coordinate()).toBe('CLIENT');
+  expect(f.events.filter(x => x === 'start')).toHaveLength(1);
+  expect(f.events.filter(x => x === 'preflight')).toHaveLength(platform === 'linux' ? 0 : 1);
+  f.state.badProof = true;
+  expect(await coordinate()).toBe('VERIFY');
+  expect(f.events.filter(x => x === 'start')).toHaveLength(1);
 });
