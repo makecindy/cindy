@@ -238,24 +238,19 @@ test('a live helper or unconfirmed IM connection blocks the Host even when the D
 
 test('checking the import source preserves stale Desktop registrations and their backups', { timeout: 15_000 }, async t => {
   const { profile, drizzle, proof } = fixture(t);
-  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 60_000)'], { stdio: 'ignore' });
-  const exited = once(child, 'exit');
-  try {
-    await once(child, 'spawn');
-    const directory = join(proof.importSource, '.dev-instances');
-    mkdirSync(directory);
-    const file = join(directory, child.pid + '.json');
-    const old = JSON.stringify({ schemaVersion: 1, instanceId: 'previous', startedAtMs: 1, pid: child.pid,
-      userDataDir: realpathSync(proof.importSource) });
-    writeFileSync(file, old);
-    writeFileSync(file + '.bak', old);
-    (await admitHostProfile(profile, drizzle, proof)).release();
-    assert.equal(readFileSync(file, 'utf8'), old);
-    assert.equal(readFileSync(file + '.bak', 'utf8'), old);
-  } finally {
-    child.kill();
-    await exited;
-  }
+  const child = spawn(process.execPath, ['-e', ''], { stdio: 'ignore' });
+  assert.deepEqual(await once(child, 'exit'), [0, null]);
+  assert.ok(child.pid);
+  const directory = join(proof.importSource, '.dev-instances');
+  mkdirSync(directory);
+  const file = join(directory, child.pid + '.json');
+  const old = JSON.stringify({ schemaVersion: 1, instanceId: 'previous', startedAtMs: 1, pid: child.pid,
+    userDataDir: realpathSync(proof.importSource) });
+  writeFileSync(file, old);
+  writeFileSync(file + '.bak', old);
+  (await admitHostProfile(profile, drizzle, proof)).release();
+  assert.equal(readFileSync(file, 'utf8'), old);
+  assert.equal(readFileSync(file + '.bak', 'utf8'), old);
 });
 
 test('a legacy writer born during the migration fence leaves the handover pending', async t => {
