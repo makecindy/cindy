@@ -264,6 +264,58 @@ describe('listWorktreeCleanupCandidates & cleanupIdleWorktrees', () => {
     expect(new Set(checked)).toEqual(new Set(paths));
   }, 25_000);
 
+  it('reserves overview probe slots in list order when later index reads finish first', async () => {
+    const { repo, managedRoot } = makeFixtureRepo();
+    const paths = Array.from({ length: 5 }, (_, i) => path.join(managedRoot, 'ordered-' + i));
+    paths.forEach(dir => fs.mkdirSync(dir));
+    const listing = [porcelainEntry(repo, 'main'), ...paths.map(dir => porcelainEntry(dir))].join('');
+    const releaseFirst = Promise.withResolvers<void>();
+    const laterReadsReady = Promise.withResolvers<void>();
+    const laterReads = new Set<string>();
+    const checked: string[] = [];
+    const gitExec: NonNullable<IdleCleanupDeps['gitExec']> = async (args, cwd) => {
+      if (args[0] === 'status' && cwd) checked.push(cwd);
+      return { stdout: args[0] === 'worktree' ? listing : '', stderr: '' };
+    };
+    const deps: IdleCleanupDeps = {
+      gitExec, probeScope: repo, probeQueue: new WorktreeProbeQueue(() => false), primaryRepoResolved: true,
+      readActiveSessionPaths: async () => [], listFailedRecyclePaths: async () => [], listKeptRecyclePaths: async () => [],
+      readDefaultRef: async () => 'refs/heads/main', estimateDiskBytes: async () => null,
+      readProbeIndexIdentity: async directory => {
+        if (directory === paths[0]) await releaseFirst.promise;
+        else {
+          laterReads.add(directory);
+          if (laterReads.size === 3) laterReadsReady.resolve();
+        }
+        return 'test-index';
+      },
+    };
+    const view = new AbortController();
+    const scan = listWorktreeCleanupCandidates(repo, deps, {
+      demand: view.signal, includeSizeTimestamp: true, skipCautionDetails: true,
+    });
+    try {
+      await laterReadsReady.promise;
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(laterReads).toEqual(new Set(paths.slice(1, 4)));
+      expect(checked).toEqual([]);
+      releaseFirst.resolve();
+      const first = await scan;
+      expect(checked).toEqual(paths.slice(0, 3));
+      expect(first.items.filter(item => item.unchecked).map(item => item.path)).toEqual(paths.slice(3));
+      const next = await listWorktreeCleanupCandidates(repo, deps, {
+        demand: view.signal, includeSizeTimestamp: true, skipCautionDetails: true,
+        page: { cursor: first.nextCursor },
+      });
+      expect(checked).toEqual(paths);
+      expect(next.items.map(item => item.path)).toEqual(paths.slice(3));
+    } finally {
+      releaseFirst.resolve();
+      view.abort();
+      await scan;
+    }
+  }, 10_000);
+
   it.each(['busy', 'full'] as const)('keeps deferred checkouts at the cursor when the queue is %s', async reason => {
     const { repo, managedRoot } = makeFixtureRepo();
     const paths = Array.from({ length: 27 }, (_, i) => path.join(managedRoot, 'deferred-' + i));

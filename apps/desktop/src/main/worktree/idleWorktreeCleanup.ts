@@ -1070,7 +1070,10 @@ async function inspectCleanupCandidates(
   let sizeMeasuredAt: number | undefined;
   let measuredCount = 0;
   let remaining = options?.skipCautionDetails ? STORAGE_OVERVIEW_PROBE_CANDIDATES : STORAGE_PROBE_CANDIDATES;
-  const items = await mapBounded(deduped, probeConcurrency, async (entry): Promise<WorktreeCleanupCandidate> => {
+  const inspectCandidate = async (
+    entry: (typeof deduped)[number],
+    reserveProbe?: (check: () => boolean) => Promise<boolean>,
+  ): Promise<WorktreeCleanupCandidate> => {
     let dirExists = false;
     let dirMissing = entry.missing;
     let isSymlink = false;
@@ -1175,7 +1178,6 @@ async function inspectCleanupCandidates(
       options?.outMissingGitLinkKeys?.add(entry.key);
     }
 
-    const blocked = options?.sizeMode === 'cache-only' || demand?.aborted === true;
     const forceCheck = options?.page?.forceRefresh === true || (!demand && (options?.sizeMode === 'manual' || options?.sizesStale === true));
     const markUnvisited = () => {
       if (entry.registrationPath !== current?.path) unvisited.add(entry.registrationPath);
@@ -1186,7 +1188,7 @@ async function inspectCleanupCandidates(
       markUnvisited();
     };
     const admit = (newWork: boolean, needsInspection = newWork) => {
-      if (blocked || (demand && newWork && remaining <= 0)) {
+      if (options?.sizeMode === 'cache-only' || demand?.aborted || (demand && newWork && remaining <= 0)) {
         if (demand && needsInspection) {
           if (demand.reason?.name === 'TimeoutError') deferProbe();
           else markUnvisited();
@@ -1202,7 +1204,8 @@ async function inspectCleanupCandidates(
       const forceGitCheck = forceCheck && gitCache.peek(entry.key, gitIdentity)?.dirtyFiles !== null;
       const wantsProbe = (refresh = false) => gitCache.wouldSchedule(entry.key, gitIdentity, refresh && forceGitCheck)
         || (!skipAllDiskSize && !deps?.estimateDiskBytes && worktreeSizeQueue.wouldSchedule(entry.key, identity, refresh));
-      const cacheOnly = !admit(wantsProbe(forceCheck), wantsProbe());
+      const reserve = () => admit(wantsProbe(forceCheck), wantsProbe());
+      const cacheOnly = !(reserveProbe ? await reserveProbe(reserve) : reserve());
       if (autoCleanupMinIdleDays !== undefined) {
         const statMtimeMs = await readWorktreeStatMtimeMs(entry.physical);
         if (statMtimeMs > 0 && Math.floor((nowMs - statMtimeMs) / MS_PER_DAY) < autoCleanupMinIdleDays) {
@@ -1245,7 +1248,7 @@ async function inspectCleanupCandidates(
 
     if (demand || options?.sizeMode === 'cache-only') {
       const inspectResidual = demand && dirExists && managed && failedRecycle && missingGitLink
-        && options?.page?.forceRefresh && admit(true);
+        && options?.page?.forceRefresh && await reserveProbe?.(() => admit(true));
       const sizeEst = dirExists && !skipAllDiskSize ? await estimateDisk(entry.physical, true) : null;
       if (!inspectResidual) return buildCandidate({ category: 'caution', sizeEst, unchecked: true });
       let started = false;
@@ -1375,7 +1378,27 @@ async function inspectCleanupCandidates(
       merged,
       idleDays,
     });
+  };
+
+  let previousAdmission = Promise.resolve();
+  const inspectCandidates = deduped.map(entry => {
+    if (!demand) return () => inspectCandidate(entry);
+    const previous = previousAdmission;
+    const admission = Promise.withResolvers<void>();
+    previousAdmission = admission.promise;
+    return () => inspectCandidate(entry, async check => {
+      await previous;
+      try {
+        return check();
+      } finally {
+        admission.resolve();
+      }
+    }).finally(async () => {
+      await previous;
+      admission.resolve();
+    });
   });
+  const items = await mapBounded(inspectCandidates, probeConcurrency, inspect => inspect());
 
   if (probeCircuit && probeCircuit.skippedCount > 0) {
     log.info('idle worktree git probe circuit tripped for scan; failing closed for remaining entries', {
