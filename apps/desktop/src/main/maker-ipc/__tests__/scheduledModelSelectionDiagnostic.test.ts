@@ -11,6 +11,7 @@ describe('scheduled model selection diagnostic', () => {
     ['claude-opus-4-6', 'acp-plugin:_root__fixture:engine'],
     ['claude-opus-4-6', 'acp-plugin:_root__grok-acp:grok@custom:xai'],
     ['grok-4.6', 'acp-plugin:_root__grok-acp:grok@xai~acc2'],
+    ['model_alias', 'provider_alias'],
   ])('shows the model %s and its runtime source %s', (model, source) => {
     expect(formatScheduledModelSelectionFailure(model, source, 'superseded')).toBe(
       `${prefix} (model: ${model}, source: ${source}; reason: the selection was superseded)`,
@@ -35,6 +36,20 @@ describe('scheduled model selection diagnostic', () => {
     expect(formatScheduledModelSelectionFailure(model, source, 'switch-failed')).toBe(
       `${prefix} (model: [redacted], source: [redacted]; reason: model switch failed)`,
     );
+  });
+
+  it('redacts underscore-prefixed credentials independently in both diagnostic fields', () => {
+    const githubToken = 'ghp_' + 'X'.repeat(36);
+    const googleKey = 'AIza' + 'X'.repeat(35);
+    const jwt = 'eyJsyntheticheader.syntheticpayload.syntheticsignature';
+    for (const credential of [githubToken, googleKey, jwt]) {
+      expect(formatScheduledModelSelectionFailure(`model_${credential}`, 'provider_alias', 'switch-failed')).toBe(
+        `${prefix} (model: [redacted], source: provider_alias; reason: model switch failed)`,
+      );
+      expect(formatScheduledModelSelectionFailure('model_alias', `provider_${credential}`, 'switch-failed')).toBe(
+        `${prefix} (model: model_alias, source: [redacted]; reason: model switch failed)`,
+      );
+    }
   });
 
   it('shows a namespaced custom model after exact runtime catalog resolution for a remote selection', async () => {

@@ -38,12 +38,20 @@ const namespacedSelectionModel = /^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*(?:
 const xaiAccountSelectionSource = /^xai~[a-z0-9][a-z0-9_-]*$/i;
 const catalogConfirmedSelections = new WeakSet<ScheduledModelSelection>();
 
+function containsDiagnosticCredential(value: string, normalized: string): boolean {
+  return redactDiagnosticText(value, 96) !== value ||
+    (normalized !== value && redactDiagnosticText(normalized, 96) !== normalized);
+}
+
 function safeSelectionIdentifier(value: string): boolean {
   if (value.length > 96 || /abort/i.test(value)) return false;
   const normalized = value.toLowerCase();
-  return !/(?:^|[/:@~])(?:gh[pousr]_|github_pat_|xox[baprs]-)/.test(normalized) &&
-    redactDiagnosticText(value, 96) === value &&
-    redactDiagnosticText(normalized, 96) === normalized;
+  if (/(?:^|[^a-z0-9])(?:gh[pousr]_|github_pat_|xox[baprs]-)/.test(normalized) ||
+      containsDiagnosticCredential(value, normalized)) return false;
+  for (let boundary = value.indexOf('_'); boundary >= 0; boundary = value.indexOf('_', boundary + 1)) {
+    if (containsDiagnosticCredential(value.slice(boundary + 1), normalized.slice(boundary + 1))) return false;
+  }
+  return true;
 }
 
 function displayScheduledModel(model: string, catalogConfirmed: boolean): string {
