@@ -20572,7 +20572,8 @@
         "automations": "자동화 작업",
         "taskCreated": "다른 작업에서 만든 작업",
         "teammates": "동반자의 작업",
-        "im": "IM 작업"
+        "im": "IM 작업",
+        "emptyProjects": "빈 프로젝트"
       },
       "filterCreatorsNone": "모두 숨기기",
       "filterSelectedCreators": "{{count}}명 선택됨",

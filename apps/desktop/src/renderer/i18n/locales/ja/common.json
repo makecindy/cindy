@@ -20572,7 +20572,8 @@
         "automations": "自動化タスク",
         "taskCreated": "他のタスクから作成されたタスク",
         "teammates": "仲間のタスク",
-        "im": "IM タスク"
+        "im": "IM タスク",
+        "emptyProjects": "空のプロジェクト"
       },
       "filterCreatorsNone": "すべて非表示",
       "filterSelectedCreators": "{{count}} 人を選択",

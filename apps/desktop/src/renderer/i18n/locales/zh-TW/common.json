@@ -20572,7 +20572,8 @@
         "automations": "自動化任務",
         "taskCreated": "由其他任務建立的任務",
         "teammates": "夥伴的任務",
-        "im": "IM 任務"
+        "im": "IM 任務",
+        "emptyProjects": "空專案"
       },
       "filterCreatorsNone": "都不顯示",
       "filterSelectedCreators": "已選 {{count}} 位",

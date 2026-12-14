@@ -20902,7 +20902,8 @@
         "automations": "Tareas automatizadas",
         "taskCreated": "Tareas creadas por otras tareas",
         "teammates": "Tareas de amigos",
-        "im": "Tareas de IM"
+        "im": "Tareas de IM",
+        "emptyProjects": "Proyectos vacíos"
       },
       "filterCreatorsNone": "Ocultar todo",
       "filterSelectedCreators": "Seleccionados: {{count}}",

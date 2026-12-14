@@ -20572,7 +20572,8 @@
         "automations": "自動之務",
         "taskCreated": "他差事所立之務",
         "teammates": "同伴之務",
-        "im": "即時通訊之務"
+        "im": "即時通訊之務",
+        "emptyProjects": "空案"
       },
       "filterCreatorsNone": "皆不示",
       "filterSelectedCreators": "已擇 {{count}} 位",
