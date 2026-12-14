@@ -50,6 +50,7 @@ import { AwayFromComputerSection } from './AwayFromComputerSection';
 import { WindowBehaviorSection } from './WindowBehaviorSection';
 import { ComposerSendShortcutSection } from './ComposerSendShortcutSection';
 import { DefaultNewTaskWorkingDirSection } from './DefaultNewTaskWorkingDirSection';
+import { TaskEditorSection } from './TaskEditorSection';
 import { LanguageSection } from './LanguageSection';
 import { LogoutSection } from './LogoutSection';
 import { ImBotSection, isImBotSettingsApp, isImBotSettingsGroup, type ImBotSettingsApp, type ImBotSettingsGroup } from './ImBotSection';
@@ -166,6 +167,7 @@ function SettingsViewContent() {
   const managedCloudInstance = window.electronAPI?.hostSettings?.hostOwned === true;
   const menuWidth = outletContext?.sidebarWidth ?? DEFAULT_SETTINGS_MENU_WIDTH;
   const isMac = window.electronAPI?.platform === 'darwin';
+  const isLocalMac = isMac && window.electronAPI?.hostClientMode !== true;
   const linuxTrayCard = useMenubarSetting(window.electronAPI?.platform === 'linux');
   const [helpAssistantOpen, setHelpAssistantOpen] = useState(false);
   const workingDir = useSyncExternalStore(
@@ -554,6 +556,15 @@ function SettingsViewContent() {
                 >
                   <DefaultNewTaskWorkingDirSection ownerId={dataOwnerId} />
                 </section>
+
+                {isLocalMac && (
+                  <section
+                    id={generalSettings.taskEditor.targetId}
+                    aria-label={t(generalSettings.taskEditor.titleKey)}
+                  >
+                    <TaskEditorSection ownerId={dataOwnerId} />
+                  </section>
+                )}
 
                 <section
                   id={generalSettings.bots.targetId}

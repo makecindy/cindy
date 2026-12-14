@@ -504,6 +504,7 @@ import {
 import { readFileThumbnail } from './fileThumbnail';
 import { createOpenWithHandlers, decodeRegOutput, parseChcpCodepage } from './openWithApps';
 import {
+  openTaskDirectoryInEditor,
   resolveLocalCindyPackageForOpen,
   resolveLocalOriginalForPluginOpen,
   resolveShellOpenPathTarget,
@@ -8872,6 +8873,7 @@ const registerIpcHandlers = () => {
     async (
       event: Electron.IpcMainInvokeEvent,
       filePathOrUrl: string,
+      editor?: unknown,
     ): Promise<{ success: boolean; error?: string }> => {
       try {
         assertTrustedAppRendererEvent(event);
@@ -8879,6 +8881,10 @@ const registerIpcHandlers = () => {
         const requestIsCurrent = () =>
           !isAppSessionBoundaryPending() && getActiveAppSession().generation === generation;
         if (!requestIsCurrent()) return { success: false, error: 'App session changed' };
+        if (editor !== undefined) {
+          if (hostClientMode) return { success: false };
+          return openTaskDirectoryInEditor(filePathOrUrl, editor, { isPathAllowed, requestIsCurrent });
+        }
         const filePath = resolveShellOpenPathTarget(filePathOrUrl);
         if (filePath === null) {
           return { success: false, error: 'Path must be absolute' };

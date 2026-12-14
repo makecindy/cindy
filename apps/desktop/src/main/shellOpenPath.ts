@@ -1,11 +1,49 @@
+import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { stripWinNamespace } from './filePathPolicy.js';
 
 import type { CindyPackageOpenResolution } from './cindy-brain/openFileInstallCore.js';
 import * as cindyMediaBlobStore from './cindy-media/blobStore.desktop.js';
 import { isCindyPackageFilePath } from '../shared/cindyFile';
 import { stripWindowsDriveUriSlash } from '../shared/pathText';
+import { isTaskEditor, type OpenPathResult, type TaskEditor } from '../shared/openPathResult';
+
+const EDITOR_BUNDLES: Record<TaskEditor, string> = {
+  vscode: 'com.microsoft.VSCode',
+  cursor: 'com.todesktop.230313mzl4w4u92',
+};
+
+const execFileAsync = promisify(execFile);
+
+export async function openTaskDirectoryInEditor(
+  directory: string,
+  editor: unknown,
+  deps: {
+    isPathAllowed(path: string): boolean;
+    requestIsCurrent(): boolean;
+    platform?: NodeJS.Platform;
+    realpath?(path: string): Promise<string>;
+    stat?(path: string): Promise<{ isDirectory(): boolean }>;
+    launch?(file: string, args: string[]): Promise<unknown>;
+  },
+): Promise<OpenPathResult> {
+  if ((deps.platform ?? process.platform) !== 'darwin' || !isTaskEditor(editor)
+    || !deps.requestIsCurrent() || typeof directory !== 'string' || !path.posix.isAbsolute(directory)
+    || !deps.isPathAllowed(directory)) return { success: false };
+  try {
+    const target = await (deps.realpath ?? fs.realpath)(directory);
+    if (!deps.isPathAllowed(target) || !(await (deps.stat ?? fs.stat)(target)).isDirectory()
+      || !deps.requestIsCurrent()) return { success: false };
+    const args = ['-b', EDITOR_BUNDLES[editor], target];
+    if (deps.launch) await deps.launch('/usr/bin/open', args);
+    else await execFileAsync('/usr/bin/open', args, { timeout: 10_000 });
+    return { success: true };
+  } catch {
+    return { success: false };
+  }
+}
 
 export function resolveShellOpenPathTarget(
   value: string,
