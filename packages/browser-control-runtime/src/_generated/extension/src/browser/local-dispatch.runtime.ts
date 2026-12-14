@@ -8,6 +8,11 @@
  * through the in-process route dispatcher for local Browser tool calls.
  */
 import {
+  assertWindowsChromeHandoff,
+  type WindowsChromeProxyGuard,
+} from "../../../../shim/managed-chrome-ownership.js";
+import { getBrowserControlState } from "../browser-control-state.js";
+import {
   createBrowserControlContext,
   startBrowserControlServiceFromConfig,
 } from "./control-service.js";
@@ -17,6 +22,41 @@ import {
   type BrowserDispatchResponse,
 } from "./routes/dispatcher.js";
 
+import { refreshResolvedBrowserConfigFromDisk } from "./resolved-config-refresh.js";
+import { readRequestedBrowserProfileName } from "./routes/utils.js";
+
+function resolveWindowsChromeHandoff(profileName?: string) {
+  const state = getBrowserControlState();
+  const profile = profileName ?? state?.resolved.defaultProfile;
+  const handoff = profile === undefined ? undefined : state?.profiles.get(profile)?.running?.windowsHandoff;
+  if (!profile || !handoff) return undefined;
+  const isCurrent = () => {
+    const current = getBrowserControlState()?.profiles.get(profile);
+    return current?.running?.windowsHandoff === handoff && !current.reconcile;
+  };
+  return { profile, handoff, isCurrent };
+}
+
+export async function assertManagedChromeProfileOwnership(profileName?: string): Promise<void> {
+  const binding = resolveWindowsChromeHandoff(profileName);
+  const current = getBrowserControlState();
+  if (!binding || !current) return;
+  if (binding.isCurrent()) refreshResolvedBrowserConfigFromDisk({ current, refreshConfigFromDisk: true, mode: "cached" });
+  await assertWindowsChromeHandoff(binding.handoff, binding.profile, binding.isCurrent);
+}
+
+export function createWindowsChromeProxyGuard(profileName?: string): WindowsChromeProxyGuard | undefined {
+  const binding = resolveWindowsChromeHandoff(profileName);
+  if (!binding) return undefined;
+  const { handoff, profile, isCurrent } = binding;
+  const isRevoked = () => handoff.revoked === true || !isCurrent();
+  return {
+    assertOwnership: () => assertWindowsChromeHandoff(handoff, profile, isCurrent),
+    isRevoked,
+    close: async () => !isRevoked() && await handoff.close(),
+  };
+}
+
 /** Dispatch one browser-control request through the local in-process router. */
 export async function dispatchBrowserControlRequest(
   req: BrowserDispatchRequest,
@@ -25,6 +65,19 @@ export async function dispatchBrowserControlRequest(
   if (!started) {
     throw new Error("browser control disabled");
   }
+  const path = req.path.startsWith("/") ? req.path : "/" + req.path;
+  if (req.method === "GET" && path === "/profiles") {
+    for (const profile of started.profiles.keys()) {
+      await assertManagedChromeProfileOwnership(profile);
+    }
+  } else if (!(req.method === "POST" && (path === "/stop" || path === "/profiles/create"))
+    && !(req.method === "DELETE" && path.startsWith("/profiles/"))) {
+    await assertManagedChromeProfileOwnership(readRequestedBrowserProfileName({
+      query: req.query ?? {},
+      body: req.body,
+    }));
+  }
+
   const dispatcher = createBrowserRouteDispatcher(createBrowserControlContext());
   return await dispatcher.dispatch(req);
 }

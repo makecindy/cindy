@@ -1,5 +1,6 @@
 import {
   browserProxyRouteKey,
+  createWindowsChromeProxyGuard,
   parseBrowserProxyServer,
   redactBrowserProxyRoute,
   redactBrowserProxyText,
@@ -92,6 +93,7 @@ export class ExternalChromeBackend implements BrowserBackend {
   private transition: Promise<void> = Promise.resolve();
   private used = false;
   private routeBlocked = false;
+  private windowsHandoffRevoked = false;
   private forceDirectOnReset = false;
   private runtimeRoute: BrowserProxyRoute = { mode: 'direct' };
   private runtimeOwnsNextLaunch = false;
@@ -219,16 +221,19 @@ export class ExternalChromeBackend implements BrowserBackend {
     const readOnly = request.action === 'status' || request.action === 'doctor';
     const transientBlock = this.routeBlocked && this.routeBlockedByUnprovenLiveness;
     if (
-      this.routeBlocked
-      && !readOnly
-      && request.action !== 'stop'
-      && !(transientBlock && request.action === 'start')
+      request.action !== 'stop'
+      && (this.windowsHandoffRevoked || (
+        this.routeBlocked && !readOnly && !(transientBlock && request.action === 'start')
+      ))
     ) {
       return {
         ok: false,
         action: request.action,
         errorCode: 'BROWSER_RUNTIME_UNAVAILABLE',
-        message: 'managed browser route is unknown after a failed restart; stop it before retrying',
+        ...(this.windowsHandoffRevoked ? { status: 409 } : {}),
+        message: this.windowsHandoffRevoked
+          ? 'Windows Chrome route ownership was lost; stop it before retrying'
+          : 'managed browser route is unknown after a failed restart; stop it before retrying',
       };
     }
 
@@ -269,6 +274,7 @@ export class ExternalChromeBackend implements BrowserBackend {
       ? await this.runtime.call(this.withoutProxy(request), { assertBeforeStart: guard })
       : await this.runtime.call(this.withoutProxy(request));
     if (typeof result.status === 'number') this.used = true;
+    if (await this.revokeRouteOnOwnershipError(result)) return actionWithProxy(result, undefined);
     if (this.routeBlocked && !readOnly) {
       return {
         ok: false,
@@ -281,6 +287,9 @@ export class ExternalChromeBackend implements BrowserBackend {
       const status = runningState(result) === 'running'
         ? result
         : await this.runtime.call({ action: 'status' });
+      if (await this.revokeRouteOnOwnershipError(status)) {
+        return actionWithProxy({ ...status, action: request.action }, undefined);
+      }
       const pid = (status.data as { pid?: unknown } | undefined)?.pid;
       if (runningState(status) === 'running'
         && (process.platform !== 'win32' || (typeof pid === 'number' && pid > 0))) {
@@ -339,6 +348,9 @@ export class ExternalChromeBackend implements BrowserBackend {
     const requestedKey = browserProxyRouteKey(requested);
     const currentStatus = await this.runtime.call({ action: 'status' });
     if (typeof currentStatus.status === 'number') this.used = true;
+    if (await this.revokeRouteOnOwnershipError(currentStatus)) {
+      return actionWithProxy({ ...currentStatus, action: 'start' }, undefined);
+    }
     assertBeforeStart?.();
     const state = runningState(currentStatus);
     const sameRoute = this.route && browserProxyRouteKey(this.route) === requestedKey;
@@ -478,6 +490,7 @@ export class ExternalChromeBackend implements BrowserBackend {
     }
     if (!started.ok) {
       disposePreviousRuntime();
+      if (await this.revokeRouteOnOwnershipError(started)) return actionWithProxy(started, undefined);
       await this.stopAndForget(nextRuntime, process.platform !== 'win32');
       return {
         ...started,
@@ -488,6 +501,7 @@ export class ExternalChromeBackend implements BrowserBackend {
     this.routeBlocked = false;
 
     if (requested.mode === 'proxied') {
+      const handoff = createWindowsChromeProxyGuard(this.resolveManagedProfileName());
       const onFailure = () => {
         this.routeBlocked = true;
         this.routeBlockedByUnprovenLiveness = false;
@@ -499,13 +513,14 @@ export class ExternalChromeBackend implements BrowserBackend {
           onFailure,
           undefined,
           this.resolveManagedUserDataDir(),
+          handoff,
         );
       try {
         await coordinator.start(this.resolveCdpHttpUrl());
       } catch (err) {
         await coordinator.dispose();
         disposePreviousRuntime();
-        await this.stopAndForget(nextRuntime);
+        await this.stopAndForget(nextRuntime, !handoff);
         return {
           ok: false,
           action: 'start',
@@ -516,7 +531,7 @@ export class ExternalChromeBackend implements BrowserBackend {
       if (this.routeBlocked) {
         await coordinator.dispose();
         disposePreviousRuntime();
-        await this.stopAndForget(nextRuntime);
+        await this.stopAndForget(nextRuntime, !handoff);
         return {
           ok: false,
           action: 'start',
@@ -532,13 +547,47 @@ export class ExternalChromeBackend implements BrowserBackend {
     return actionWithProxy(started, requested);
   }
 
+  private async revokeRouteOnOwnershipError(result: BrowserControlResult): Promise<boolean> {
+    if (result.ok || result.status !== 409 || result.errorCode !== 'BROWSER_RUNTIME_UNAVAILABLE') return false;
+    await this.revokeWindowsHandoff();
+    return true;
+  }
+
+  private async revokeWindowsHandoff(): Promise<void> {
+    if (this.windowsHandoffRevoked) return;
+    this.windowsHandoffRevoked = true;
+    this.route = undefined;
+    this.routeBlocked = true;
+    this.routeBlockedByUnprovenLiveness = false;
+    this.runtimeOwnsNextLaunch = false;
+    this.forceDirectOnReset = true;
+    await this.disposeAuth().catch((err) => {
+      this.logger.warn('failed to release the revoked browser proxy connection', redactBrowserProxyText(err));
+    });
+  }
+
   private async stopBrowser(request: BackendRequest): Promise<BackendResult> {
+    const managedProfile = this.resolveManagedProfileName();
+    const targetsThisBrowser = request.profile === undefined || request.profile === managedProfile;
+    const handoff = targetsThisBrowser ? createWindowsChromeProxyGuard(managedProfile) : undefined;
     const result = await this.runtime.call(this.withoutProxy(request));
+    if (handoff || this.windowsHandoffRevoked) {
+      if (targetsThisBrowser && result.ok && (result.data as { stopped?: boolean } | undefined)?.stopped === true) {
+        await this.disposeAuth();
+        this.resetStoppedRuntime();
+        return actionWithProxy(result, undefined);
+      }
+      await this.revokeWindowsHandoff();
+      return actionWithProxy(result.ok ? {
+        ok: false,
+        action: 'stop',
+        status: 409,
+        errorCode: 'BROWSER_RUNTIME_UNAVAILABLE',
+        message: 'Windows Chrome handoff stop could not be verified',
+      } : result, undefined);
+    }
+
     if (!result.ok) {
-      const requestedProfile = request.profile;
-      const targetsThisBrowser = requestedProfile === undefined
-        || (this.resolveManagedProfileName() !== undefined
-          && requestedProfile === this.resolveManagedProfileName());
       if (targetsThisBrowser && !mentionsUntornDownBrowser(result.message)
         && await this.terminateManagedPortOwner()) {
         await this.disposeAuth();
@@ -579,12 +628,14 @@ export class ExternalChromeBackend implements BrowserBackend {
   }
 
   private async resolveLiveness(known?: BrowserControlResult): Promise<Liveness> {
+    if (this.windowsHandoffRevoked) return 'unproven';
     const cheap = known ? runningState(known) : 'unknown';
     if (cheap === 'running') return 'running';
-    const state = cheap === 'unknown'
-      ? runningState(await this.runtime.call({ action: 'status' }))
-      : cheap;
-    if (state === 'running') return 'running';
+    if (cheap === 'unknown') {
+      const status = await this.runtime.call({ action: 'status' });
+      if (await this.revokeRouteOnOwnershipError(status)) return 'unproven';
+      if (runningState(status) === 'running') return 'running';
+    }
     return (await this.confirmBrowserGone()) ? 'gone' : 'unproven';
   }
 
@@ -634,7 +685,18 @@ export class ExternalChromeBackend implements BrowserBackend {
   }
 
   private async stopCurrentRuntime(): Promise<BackendResult> {
+    const handoff = createWindowsChromeProxyGuard(this.resolveManagedProfileName());
     const stopped = await this.runtime.call({ action: 'stop' });
+    if (handoff && (!stopped.ok || (stopped.data as { stopped?: boolean } | undefined)?.stopped !== true)) {
+      await this.revokeWindowsHandoff();
+      return {
+        ok: false,
+        action: 'start',
+        status: 409,
+        errorCode: 'BROWSER_RUNTIME_UNAVAILABLE',
+        message: 'Windows Chrome handoff stop could not be verified',
+      };
+    }
     if (!stopped.ok) {
       if (!mentionsUntornDownBrowser(stopped.message) && await this.terminateManagedPortOwner()) {
         await this.disposeAuth();
@@ -657,7 +719,7 @@ export class ExternalChromeBackend implements BrowserBackend {
         message: 'cannot change browser proxy route because the current browser could not be stopped',
       };
     }
-    if ((await this.resolveLiveness()) !== 'gone') {
+    if (!handoff && (await this.resolveLiveness()) !== 'gone') {
       this.routeBlocked = true;
       return {
         ok: false,
@@ -672,11 +734,15 @@ export class ExternalChromeBackend implements BrowserBackend {
 
   private async stopAndForget(runtime: BackendRuntimeShape, reclaimPort = true): Promise<void> {
     let stoppedSafely = true;
+    const handoff = createWindowsChromeProxyGuard(this.resolveManagedProfileName());
+    reclaimPort &&= !handoff && !this.windowsHandoffRevoked;
     try {
       const stopped = await runtime.call({ action: 'stop' });
       if (!stopped.ok) {
         stoppedSafely = false;
         reclaimPort &&= !mentionsUntornDownBrowser(stopped.message);
+      } else if (handoff || this.windowsHandoffRevoked) {
+        stoppedSafely = (stopped.data as { stopped?: boolean } | undefined)?.stopped === true;
       } else {
         stoppedSafely = (await this.resolveLiveness()) === 'gone';
       }
@@ -684,7 +750,7 @@ export class ExternalChromeBackend implements BrowserBackend {
       stoppedSafely = false;
       this.logger.warn('managed browser cleanup after failed start threw', redactBrowserProxyText(err));
     }
-    if (!stoppedSafely && reclaimPort) {
+    if (!stoppedSafely && reclaimPort && !this.windowsHandoffRevoked) {
       stoppedSafely = await this.terminateManagedPortOwner();
     }
     runtime.dispose?.();
@@ -692,6 +758,7 @@ export class ExternalChromeBackend implements BrowserBackend {
       if (stoppedSafely) {
         this.resetStoppedRuntime(true);
       } else {
+        if (handoff) await this.revokeWindowsHandoff();
         this.route = undefined;
         this.used = true;
         this.routeBlocked = true;
@@ -707,6 +774,7 @@ export class ExternalChromeBackend implements BrowserBackend {
       forceDirect || this.forceDirectOnReset || this.route?.mode === 'proxied';
     this.route = undefined;
     this.used = false;
+    this.windowsHandoffRevoked = false;
     this.routeBlockedByUnprovenLiveness = false;
     this.runtimeOwnsNextLaunch = true;
     if (!replaceWithDirect) {

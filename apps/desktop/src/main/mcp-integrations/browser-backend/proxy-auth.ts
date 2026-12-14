@@ -16,6 +16,7 @@ import {
   type BrowserProxyRoute,
   type LookupFn,
   type WindowsChromeProcessControl,
+  type WindowsChromeProxyGuard,
 } from '@cindy/browser-control-runtime';
 
 type CdpResponse = {
@@ -286,9 +287,12 @@ async function verifyWindowsListener(target: WindowsChromeTarget, listener: Wind
 export const windowsChromeProcessControl: WindowsChromeProcessControl = {
   find: findManagedWindowsChromeListener,
   async close(launch, listener) {
-    const closed = await closeAdoptedManagedBrowser(
-      launch.cdpUrl, launch.userDataDir, () => verifyWindowsListener(launch, listener),
-    );
+    const owned = await verifyWindowsListener(launch, listener);
+    const closed = owned
+      ? await closeAdoptedManagedBrowser(
+        launch.cdpUrl, launch.userDataDir, () => verifyWindowsListener(launch, listener),
+      )
+      : !(await isCdpPortListening(launch.cdpUrl));
     if (!closed) return false;
 
     const deadline = Date.now() + CDP_PORT_FREE_WAIT_MS;
@@ -549,6 +553,7 @@ export class BrowserProxyAuthCoordinator {
     private readonly onFailure: () => void = () => {},
     private readonly lookupFn?: LookupFn,
     private readonly managedUserDataDir?: string,
+    private readonly windowsHandoff?: WindowsChromeProxyGuard,
   ) {}
 
   private get hasCredentials(): boolean {
@@ -558,6 +563,7 @@ export class BrowserProxyAuthCoordinator {
   async start(cdpHttpUrl: string): Promise<void> {
     if (this.route.mode !== 'proxied') return;
     this.cdpHttpUrl = cdpHttpUrl;
+    await this.windowsHandoff?.assertOwnership();
     let wsUrl: string;
     try {
       wsUrl = await fetchBrowserWebSocketUrl(cdpHttpUrl);
@@ -604,6 +610,7 @@ export class BrowserProxyAuthCoordinator {
       socket.once('close', onClose);
     });
 
+    await this.windowsHandoff?.assertOwnership();
     await this.command('Target.setDiscoverTargets', { discover: true });
     await this.command('Target.setAutoAttach', {
       autoAttach: true,
@@ -862,6 +869,10 @@ export class BrowserProxyAuthCoordinator {
     if (this.failed || this.closing) return;
     this.failed = true;
     this.onFailure();
+    if (this.windowsHandoff) {
+      await this.windowsHandoff.close().catch(() => false);
+      return;
+    }
     await this.command('Browser.close').catch(() => {});
     await this.closeBrowserWithoutOwnSocket();
   }
@@ -926,6 +937,9 @@ export class BrowserProxyAuthCoordinator {
   }
 
   private command(method: string, params?: Record<string, unknown>, sessionId?: string): Promise<unknown> {
+    if (this.windowsHandoff?.isRevoked()) {
+      return Promise.reject(new Error('Windows Chrome proxy route was revoked'));
+    }
     const socket = this.socket;
     if (!socket || socket.readyState !== WebSocket.OPEN) {
       return Promise.reject(new Error('proxy authentication channel is not open'));

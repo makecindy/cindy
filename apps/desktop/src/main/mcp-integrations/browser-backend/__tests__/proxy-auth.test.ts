@@ -942,6 +942,31 @@ describe('BrowserProxyAuthCoordinator', () => {
     expect(await waitForCdpPortFree(cdp.cdpUrl, { deadlineMs: 0 })).toBe(true);
   }, 20_000);
 
+  it('uses only the recorded Windows handoff for proxy teardown after disconnection', async () => {
+    const userDataDir = '/isolated/browser/profile';
+    const cdp = await createFakeCdp({ closeOnBrowserClose: true, reportedUserDataDir: userDataDir });
+    let revoked = false;
+    const guard = {
+      assertOwnership: vi.fn(async () => {}),
+      isRevoked: () => revoked,
+      close: vi.fn(async () => false),
+    };
+    const coordinator = new BrowserProxyAuthCoordinator({
+      mode: 'proxied',
+      server: 'http://proxy.test:8080',
+      allowedHostnames: ['allowed.example'],
+    }, { warn: vi.fn() }, () => {}, publicLookup, userDataDir, guard);
+    await coordinator.start(cdp.cdpUrl);
+    expect(guard.assertOwnership).toHaveBeenCalledTimes(2);
+    revoked = true;
+    cdp.disconnect();
+
+    await vi.waitFor(() => expect(guard.close).toHaveBeenCalledOnce());
+    await coordinator.dispose();
+    expect(cdp.commands).not.toContainEqual(expect.objectContaining({ method: 'Browser.close' }));
+    expect((await fetch(cdp.cdpUrl + '/json/version')).status).toBe(200);
+  });
+
   it('closes and verifies an adopted managed browser through loopback CDP', async () => {
     const userDataDir = '/managed/browser/Cindy Profile/user-data';
     const cdp = await createFakeCdp({ closeOnBrowserClose: true, reportedUserDataDir: userDataDir });

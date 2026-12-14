@@ -1697,6 +1697,34 @@ async function pageTargetId(page: Page): Promise<string | null> {
   ],
   'extension/src/browser/server-context.tab-ops.ts': [
     {
+      desc: 'recheck the adopted browser before asynchronous tab cleanup',
+      transform: (source) =>
+        applyExactReplacements(source, [
+          [
+            `import { resolveBrowserNavigationProxyMode } from "./browser-proxy-mode.js";`,
+            `import { assertWindowsChromeHandoff } from "../../../../shim/managed-chrome-ownership.js";
+import { resolveBrowserNavigationProxyMode } from "./browser-proxy-mode.js";`,
+          ],
+          [
+            `    const pageTabs = await listTabs()
+      .then`,
+            `    const handoff = profileState.running.windowsHandoff;
+    const isCurrent = () => {
+      const current = getProfileState();
+      return current.running?.windowsHandoff === handoff && !current.reconcile;
+    };
+    await assertWindowsChromeHandoff(handoff, profile.name, isCurrent);
+    const pageTabs = await listTabs()
+      .then`,
+          ],
+          [
+            `    const candidates = pageTabs.filter((tab) => tab.targetId !== keepTargetId);`,
+            `    await assertWindowsChromeHandoff(handoff, profile.name, isCurrent);
+    const candidates = pageTabs.filter((tab) => tab.targetId !== keepTargetId);`,
+          ],
+        ]),
+    },
+    {
       desc: 'propagate background tab creation to the managed Chrome CDP target',
       transform: (source) =>
         applyExactReplacements(source, [
@@ -1719,6 +1747,142 @@ async function pageTargetId(page: Page): Promise<string | null> {
         ]),
     },
   ],
+  'extension/src/browser/local-dispatch.runtime.ts': [
+    {
+      desc: 'verify adopted Windows Chrome before dispatching CDP operations',
+      transform: (source) =>
+        applyExactReplacements(source, [
+          [
+            `import {
+  createBrowserControlContext,
+  startBrowserControlServiceFromConfig,
+} from "./control-service.js";`,
+            `import {
+  assertWindowsChromeHandoff,
+  type WindowsChromeProxyGuard,
+} from "../../../../shim/managed-chrome-ownership.js";
+import { getBrowserControlState } from "../browser-control-state.js";
+import {
+  createBrowserControlContext,
+  startBrowserControlServiceFromConfig,
+} from "./control-service.js";`,
+          ],
+          [
+            `/** Dispatch one browser-control request through the local in-process router. */`,
+            `import { refreshResolvedBrowserConfigFromDisk } from "./resolved-config-refresh.js";
+import { readRequestedBrowserProfileName } from "./routes/utils.js";
+
+function resolveWindowsChromeHandoff(profileName?: string) {
+  const state = getBrowserControlState();
+  const profile = profileName ?? state?.resolved.defaultProfile;
+  const handoff = profile === undefined ? undefined : state?.profiles.get(profile)?.running?.windowsHandoff;
+  if (!profile || !handoff) return undefined;
+  const isCurrent = () => {
+    const current = getBrowserControlState()?.profiles.get(profile);
+    return current?.running?.windowsHandoff === handoff && !current.reconcile;
+  };
+  return { profile, handoff, isCurrent };
+}
+
+export async function assertManagedChromeProfileOwnership(profileName?: string): Promise<void> {
+  const binding = resolveWindowsChromeHandoff(profileName);
+  const current = getBrowserControlState();
+  if (!binding || !current) return;
+  if (binding.isCurrent()) refreshResolvedBrowserConfigFromDisk({ current, refreshConfigFromDisk: true, mode: "cached" });
+  await assertWindowsChromeHandoff(binding.handoff, binding.profile, binding.isCurrent);
+}
+
+export function createWindowsChromeProxyGuard(profileName?: string): WindowsChromeProxyGuard | undefined {
+  const binding = resolveWindowsChromeHandoff(profileName);
+  if (!binding) return undefined;
+  const { handoff, profile, isCurrent } = binding;
+  const isRevoked = () => handoff.revoked === true || !isCurrent();
+  return {
+    assertOwnership: () => assertWindowsChromeHandoff(handoff, profile, isCurrent),
+    isRevoked,
+    close: async () => !isRevoked() && await handoff.close(),
+  };
+}
+
+/** Dispatch one browser-control request through the local in-process router. */`,
+          ],
+          [
+            `  const dispatcher = createBrowserRouteDispatcher(createBrowserControlContext());`,
+            `  const path = req.path.startsWith("/") ? req.path : "/" + req.path;
+  if (req.method === "GET" && path === "/profiles") {
+    for (const profile of started.profiles.keys()) {
+      await assertManagedChromeProfileOwnership(profile);
+    }
+  } else if (!(req.method === "POST" && (path === "/stop" || path === "/profiles/create"))
+    && !(req.method === "DELETE" && path.startsWith("/profiles/"))) {
+    await assertManagedChromeProfileOwnership(readRequestedBrowserProfileName({
+      query: req.query ?? {},
+      body: req.body,
+    }));
+  }
+
+  const dispatcher = createBrowserRouteDispatcher(createBrowserControlContext());`,
+          ],
+        ]),
+    },
+  ],
+  'extension/src/browser/routes/utils.ts': [
+    {
+      desc: 'share the route profile selector with ownership checks',
+      transform: (source) =>
+        applyExactReplacements(source, [
+          [
+            `export function getProfileContext(
+  req: BrowserRequest,
+  ctx: BrowserRouteContext,
+): ProfileContext | { error: string; status: number } {
+  let profileName: string | undefined;
+
+  // Check query string first (works for GET and POST)
+  if (typeof req.query.profile === "string") {
+    profileName = normalizeOptionalString(req.query.profile);
+  }
+
+  // Fall back to body for POST requests
+  if (!profileName && req.body && typeof req.body === "object") {
+    const body = req.body as Record<string, unknown>;
+    if (typeof body.profile === "string") {
+      profileName = normalizeOptionalString(body.profile);
+    }
+  }
+
+`,
+            `export function readRequestedBrowserProfileName(
+  req: Pick<BrowserRequest, "query" | "body">,
+): string | undefined {
+  let profileName: string | undefined;
+
+  // Check query string first (works for GET and POST)
+  if (typeof req.query.profile === "string") {
+    profileName = normalizeOptionalString(req.query.profile);
+  }
+
+  // Fall back to body for POST requests
+  if (!profileName && req.body && typeof req.body === "object") {
+    const body = req.body as Record<string, unknown>;
+    if (typeof body.profile === "string") {
+      profileName = normalizeOptionalString(body.profile);
+    }
+  }
+  return profileName;
+}
+
+export function getProfileContext(
+  req: BrowserRequest,
+  ctx: BrowserRouteContext,
+): ProfileContext | { error: string; status: number } {
+  const profileName = readRequestedBrowserProfileName(req);
+
+`,
+          ],
+        ]),
+    },
+  ],
   'extension/src/browser/server-context.types.ts': [
     {
       desc: 'type the host-only background option on profile tab operations',
@@ -1727,6 +1891,58 @@ async function pageTargetId(page: Page): Promise<string | null> {
     },
   ],
   'extension/src/browser/server-context.availability.ts': [
+    {
+      desc: 'retain adopted Chrome identity if profile reconciliation cannot stop it',
+      transform: (source) =>
+        applyExactReplacements(source, [
+          [
+            `    if (profileState.running) {
+      await stopOpenClawChrome(profileState.running).catch(() => {});
+      setProfileRunning(null);
+    }`,
+            `    const running = profileState.running;
+    if (running) {
+      if (running.windowsHandoff) {
+        await stopOpenClawChrome(running);
+      } else {
+        await stopOpenClawChrome(running).catch(() => {});
+      }
+      setProfileRunning(null);
+    }`,
+          ],
+          [
+            `  const reconcileProfileRuntime = async (): Promise<void> => {
+    const profileState = getProfileState();
+    const reconcile = profileState.reconcile;
+    if (!reconcile) {
+      return;
+    }`,
+            `  const reconcileProfileRuntime = async (): Promise<boolean> => {
+    const profileState = getProfileState();
+    const reconcile = profileState.reconcile;
+    if (!reconcile) {
+      return false;
+    }`,
+          ],
+          [
+            `    if (previousProfile.cdpUrl !== profile.cdpUrl) {
+      await closePlaywrightBrowserConnectionForProfile(profile.cdpUrl);
+    }
+  };`,
+            `    if (previousProfile.cdpUrl !== profile.cdpUrl) {
+      await closePlaywrightBrowserConnectionForProfile(profile.cdpUrl);
+    }
+    return Boolean(running?.windowsHandoff);
+  };`,
+          ],
+          [
+            `  const stopRunningBrowser = async (): Promise<{ stopped: boolean }> => {
+    await reconcileProfileRuntime();`,
+            `  const stopRunningBrowser = async (): Promise<{ stopped: boolean }> => {
+    if (await reconcileProfileRuntime()) return { stopped: true };`,
+          ],
+        ]),
+    },
     {
       desc: 'register verified Windows Chrome before using the managed route',
       transform: (source) =>
@@ -1773,18 +1989,6 @@ type AvailabilityDeps = {`,
           attachRunning(launched);
         }
         resetManagedLaunchFailure(profileState);`,
-          ],
-          [
-            `    if (await isReachable()) {
-      resetManagedLaunchFailure(profileState);`,
-            `    if (await isReachable()) {
-      const handoff = profileState.running?.windowsHandoff;
-      if (handoff && !(await handoff.verify())) {
-        throw new BrowserProfileUnavailableError(
-          \`Chrome CDP listener ownership could not be verified for profile "\${profile.name}".\`,
-        );
-      }
-      resetManagedLaunchFailure(profileState);`,
           ],
           [
             `    const relaunched = await launchManagedChrome(profileState, current, launchOptions);
@@ -2389,6 +2593,7 @@ import { assertManagedLaunchAllowed } from "../../../../shim/managed-launch-guar
   monitorChromeStartup,
   type ManagedChromeListener,
 } from "../../../../shim/chrome-startup.js";
+import type { WindowsChromeHandoff } from "../../../../shim/managed-chrome-ownership.js";
 import {
   assertManagedLaunchAllowed,
   getWindowsChromeProcessControl,
@@ -2398,11 +2603,7 @@ import {
             `  proc: ChildProcess;
   headless?: boolean;`,
             `  proc: ChildProcess;
-  windowsHandoff?: {
-    listener: ManagedChromeListener;
-    verify: () => Promise<boolean>;
-    close: () => Promise<boolean>;
-  };
+  windowsHandoff?: WindowsChromeHandoff;
   confirmWindowsLaunch?: () => Promise<void>;
   headless?: boolean;`,
           ],
@@ -2569,6 +2770,7 @@ import {
             `  const proc = running.proc;
   try {
     if (running.windowsHandoff) {
+      running.windowsHandoff.revoked = true;
       if (!(await running.windowsHandoff.close())) {
         throw new Error("Windows Chrome handoff could not be torn down safely.");
       }

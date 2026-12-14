@@ -257,19 +257,24 @@ export function createProfileAvailability({
     );
   };
 
-  const reconcileProfileRuntime = async (): Promise<void> => {
+  const reconcileProfileRuntime = async (): Promise<boolean> => {
     const profileState = getProfileState();
     const reconcile = profileState.reconcile;
     if (!reconcile) {
-      return;
+      return false;
     }
     profileState.reconcile = null;
     profileState.lastTargetId = null;
 
     const previousProfile = reconcile.previousProfile;
     resetManagedLaunchFailure(profileState);
-    if (profileState.running) {
-      await stopOpenClawChrome(profileState.running).catch(() => {});
+    const running = profileState.running;
+    if (running) {
+      if (running.windowsHandoff) {
+        await stopOpenClawChrome(running);
+      } else {
+        await stopOpenClawChrome(running).catch(() => {});
+      }
       setProfileRunning(null);
     }
     if (getBrowserProfileCapabilities(previousProfile).usesChromeMcp) {
@@ -280,6 +285,7 @@ export function createProfileAvailability({
     if (previousProfile.cdpUrl !== profile.cdpUrl) {
       await closePlaywrightBrowserConnectionForProfile(profile.cdpUrl);
     }
+    return Boolean(running?.windowsHandoff);
   };
 
   const waitForCdpReadyAfterLaunch = async (): Promise<void> => {
@@ -412,12 +418,6 @@ export function createProfileAvailability({
 
     // Port is reachable - check if we own it.
     if (await isReachable()) {
-      const handoff = profileState.running?.windowsHandoff;
-      if (handoff && !(await handoff.verify())) {
-        throw new BrowserProfileUnavailableError(
-          `Chrome CDP listener ownership could not be verified for profile "${profile.name}".`,
-        );
-      }
       resetManagedLaunchFailure(profileState);
       return;
     }
@@ -503,7 +503,7 @@ export function createProfileAvailability({
   };
 
   const stopRunningBrowser = async (): Promise<{ stopped: boolean }> => {
-    await reconcileProfileRuntime();
+    if (await reconcileProfileRuntime()) return { stopped: true };
     if (capabilities.usesChromeMcp) {
       const { closeChromeMcpSession } = await getChromeMcpModule();
       const stopped = await closeChromeMcpSession(profile.name);

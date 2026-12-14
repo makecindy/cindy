@@ -1,4 +1,8 @@
-import { dispatchBrowserControlRequest } from './_generated/extension/src/browser/local-dispatch.runtime.js';
+import {
+  assertManagedChromeProfileOwnership,
+  dispatchBrowserControlRequest,
+} from './_generated/extension/src/browser/local-dispatch.runtime.js';
+import { ManagedChromeOwnershipError } from './shim/managed-chrome-ownership.js';
 import { getRuntimeConfig, setBrowserRuntimeConfig } from './shim/runtime-config-snapshot.js';
 import { setBrowserRuntimeLogSink, type LogSink } from './shim/logging-core.js';
 import { sanitizeNaming, sanitizeNamingString } from './shim/sanitize-naming.js';
@@ -306,6 +310,21 @@ export function createBrowserControlRuntime(
     normalizeNonEmptyString(options.config?.browser?.defaultProfile)
     ?? normalizeNonEmptyString(getRuntimeConfig()?.browser?.defaultProfile);
 
+  const ownershipFailure = (action: BrowserControlAction, error: ManagedChromeOwnershipError): BrowserControlResult => {
+    const defaultProfile = resolveDefaultProfile();
+    recipeSessions.endMatching((scope) => {
+      const parsed = parseRecipeScope(scope);
+      return parsed !== null && recipeProfileMatches(parsed[0], error.profile, undefined, defaultProfile);
+    });
+    return {
+      ok: false,
+      action,
+      status: 409,
+      errorCode: 'BROWSER_RUNTIME_UNAVAILABLE',
+      message: sanitizeNamingString(error.message),
+    };
+  };
+
   return {
     dispose(): void {
       recipeSessions.dispose();
@@ -320,6 +339,7 @@ export function createBrowserControlRuntime(
           if (!command || !request.targetId) throw new Error('recipeCommand requires an explicit targetId and command');
           const scope = JSON.stringify([request.profile ?? '', request.targetId]);
           if (command.method !== 'Cindy.begin') {
+            await assertManagedChromeProfileOwnership(request.profile?.trim() || undefined);
             const data = await recipeSessions.call(scope, command.sessionId ?? '', command.method, command.params);
             return { ok: true, action: request.action, data };
           }
@@ -336,6 +356,7 @@ export function createBrowserControlRuntime(
           };
           return { ok: true, action: request.action, data };
         } catch (error) {
+          if (error instanceof ManagedChromeOwnershipError) return ownershipFailure(request.action, error);
           return { ok: false, action: request.action, message: error instanceof Error ? error.message : String(error) };
         }
       }
@@ -427,7 +448,8 @@ export function createBrowserControlRuntime(
                   }
                 }
               }
-            } catch {
+            } catch (err) {
+              if (err instanceof ManagedChromeOwnershipError) throw err;
             }
             if (targetsToEnd.size > 0) {
               recipeSessions.endMatching((scope) => {
@@ -467,6 +489,7 @@ export function createBrowserControlRuntime(
         };
       } catch (err) {
         if (err instanceof ManagedLaunchRefusedError) throw err.cause ?? err;
+        if (err instanceof ManagedChromeOwnershipError) return ownershipFailure(request.action, err);
         const message = redactBrowserProxyText(err);
         const disabled = /browser control disabled/i.test(message);
         return {

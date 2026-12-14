@@ -94,6 +94,48 @@ describe('Windows Chrome handoff routes', () => {
     }
   });
 
+  it('revokes a started route on an ownership conflict before the same-route start can reuse it', async () => {
+    let ownershipLost = false;
+    const current = fakeRuntime();
+    const call = vi.fn(async (request: BrowserControlRequest): Promise<BrowserControlResult> => {
+      if (ownershipLost && request.action === 'status') {
+        return {
+          ok: false,
+          action: 'status',
+          status: 409,
+          errorCode: 'BROWSER_RUNTIME_UNAVAILABLE',
+          message: 'Chrome CDP listener ownership could not be verified.',
+        };
+      }
+      if (ownershipLost && request.action === 'stop') {
+        return { ok: true, action: 'stop', status: 200, data: { stopped: false } };
+      }
+      return await current.call(request);
+    });
+    const terminateManagedPortOwner = vi.fn(async () => true);
+    const closeAdoptedBrowser = vi.fn(async () => true);
+    const backend = new ExternalChromeBackend({ call }, fakeLogger(), {
+      createRuntime: () => ({ call }),
+      isBrowserGone: vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false),
+      managedUserDataDir: '/isolated/browser/profile',
+      terminateManagedPortOwner,
+      closeAdoptedBrowser,
+    });
+
+    await expect(backend.call({ action: 'start' })).resolves.toMatchObject({ ok: true });
+    expect(backend.getEffectiveProxy()).toMatchObject({ mode: 'direct' });
+    ownershipLost = true;
+
+    await expect(backend.call({ action: 'start' })).resolves.toMatchObject({
+      ok: false, action: 'start', status: 409, errorCode: 'BROWSER_RUNTIME_UNAVAILABLE',
+    });
+    expect(backend.getEffectiveProxy()).toMatchObject({ mode: 'unknown' });
+    await expect(backend.call({ action: 'tabs' })).resolves.toMatchObject({ ok: false });
+    await expect(backend.call({ action: 'stop' })).resolves.toMatchObject({ ok: false });
+    expect(closeAdoptedBrowser).not.toHaveBeenCalled();
+    expect(terminateManagedPortOwner).not.toHaveBeenCalled();
+  });
+
   it('does not bypass a failed handoff stop with generic port reclamation', async () => {
     const stop = vi.fn<(req: BrowserControlRequest) => Promise<BrowserControlResult>>(
       async (req) => ({ ok: false, action: req.action, message: 'Windows Chrome handoff could not be torn down safely.' }),
