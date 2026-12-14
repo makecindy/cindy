@@ -4,6 +4,7 @@ import { getDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-
 import type { createCredentialStore } from '../../credentials/store.mjs';
 import type { createHostDeviceLink } from '../../device-link.js';
 import type { createHostPluginGateway } from '../../plugins/gateway.js';
+import type { createWave4RuntimeOwners } from '../../agent/wave4/runtimeOwners.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { createMaintenanceServices } from '../maintenance-services.js';
 import type { createHostConfirmations } from '../../host-confirmations.js';
@@ -29,6 +30,8 @@ import type { HostAssemblySources } from '../context.js';
 
 type LivePorts = ReturnType<typeof createLiveRuntimePorts>['ports'];
 export interface SharedWiringServices extends LivePorts {
+  captureWave4: ReturnType<typeof createWave4RuntimeOwners>['capture'];
+  registerWave4Media: ReturnType<typeof createWave4RuntimeOwners>['registerMedia'];
   captureOfficialIm(): ReturnType<Awaited<ReturnType<typeof import('../../telegram-runtime.js').createHostTelegramRuntime>>['captureOfficialConnection']>;
   readonly pluginSkillProjection: import('../../../../desktop/src/main/scheduler-host/hookCommandCore.js').PluginSkillProjectionRemapTarget | undefined;
   readonly captureMaintenance: ReturnType<typeof createMaintenanceServices>['capture'];
@@ -112,6 +115,7 @@ export function createModelOperationScope() {
   const operation = new AsyncLocalStorage<() => void>();
   return {
     current: () => operation.getStore(),
+    run<T>(check: () => void, task: () => T) { return operation.run(check, task); },
     capture(sync: Pick<ReturnType<typeof createHostModelAccess>['sync'], 'rotate'>, check: () => void, deliver: () => void = check) {
       return { async rotate() {
         check();
@@ -127,7 +131,10 @@ type Check = () => void;
 type Credentials = Pick<Awaited<ReturnType<typeof createCredentialStore>>, 'encrypt' | 'decrypt' | 'read' | 'write' | 'remove'>;
 type KeyGrant = { key: string; authorize(key: string, operation: 'read' | 'write' | 'remove'): void };
 type Gateway = Pick<ReturnType<typeof createHostPluginGateway>, 'answerPluginCall'>;
-type Link = Pick<ReturnType<typeof createHostDeviceLink>, 'captureRemoteAgentAccess' | 'captureOrcaCatalogAuthority'>;
+type DeviceLink = ReturnType<typeof createHostDeviceLink>;
+type Link = Pick<DeviceLink, 'captureOrcaCatalogAuthority'> & {
+  captureRemoteAgentAccess(...args: Parameters<DeviceLink['captureRemoteAgentAccess']>): Check & { assertDeliveryCurrent?: Check };
+};
 type Memory = Pick<MakerMemoryManager, 'getStore' | 'resetAll'>;
 type Store = NonNullable<Awaited<ReturnType<Memory['getStore']>>>;
 type RuntimeBinding = { credentials: Credentials; current(): boolean; accountSnapshot?(): {
