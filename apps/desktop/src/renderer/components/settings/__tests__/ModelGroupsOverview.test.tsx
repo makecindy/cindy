@@ -923,6 +923,61 @@ describe('ModelGroupsSection route edits', () => {
     }
   });
 
+  it.each([25, 100])('uses the expanded Spark bucket in the merged row and edge with %i%% used', async (sparkUsed) => {
+    const previous = config;
+    const previousApi = window.electronAPI;
+    const spark = { ...SOL, model: 'gpt-5.3-codex-spark' };
+    const merged = { id: 'auto:openai', model: spark.model };
+    config = {
+      routes: [
+        { id: 'merged-spark', name: 'Merged Spark', strategy: 'order', candidates: [{ ...spark, merged }] },
+        { id: 'spark-child', name: 'Spark', strategy: 'order', parent: { ...merged, name: 'OpenAI' }, candidates: [spark] },
+      ],
+      sourceRoutes: [{ id: merged.id, name: 'OpenAI', strategy: 'order', sources: [spark] }],
+    };
+    const token = beginProvidersRefresh();
+    const provider = { id: 'openai', name: 'OpenAI', connected: true, models: {}, subscriptionAccountPool: 'openai' } as ProviderView;
+    commitProvidersSnapshot(token, { dataOwnerId: token.owner.dataOwnerId, ownerGeneration: 1, providers: [provider], providerOrder: [] });
+    const bucket = (limitId: string, limitName: string | null, usedPercent: number) => ({
+      limitId, limitName, updatedAt: Date.now(), secondary: null,
+      primary: { usedPercent, windowMinutes: 300, resetsAt: Math.floor(Date.now() / 1000) + 3_600 },
+    });
+    const command = vi.fn().mockResolvedValue({ providerId: 'openai', configured: true, strategy: 'auto', accounts: [{
+      id: 'spark-account', status: 'limited', paused: false, identity: 'spark@example.com',
+      usage: { codex: { credits: null, buckets: { codex: bucket('codex', null, 100), spark: bucket('spark', 'GPT-5.3-Codex-Spark', sparkUsed) } } },
+    }] });
+    const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return new DOMRect(this.dataset.modelGroupNode === 'route:merged-spark' ? 10 : 0, 0, 0, 0);
+    });
+    try {
+      Object.assign(window, { electronAPI: {
+        modelGroups: { decisions: async () => [], resolve: async () => ({ trace: [] }) },
+        subscriptionAccounts: { command, onChanged: () => () => {} },
+      } });
+      vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+      const view = render(<SettingsEscapeHarness><ModelGroupsSection /></SettingsEscapeHarness>);
+      const exhausted = sparkUsed === 100;
+      const source = () => view.container.querySelector('[data-model-group-kind="model"] [data-model-group-column="sources"] [data-model-group-node]');
+      await waitFor(() => expect(source()?.querySelector('[data-model-group-node-left]')?.textContent).toContain(`${100 - sparkUsed}%`));
+      const edge = view.container.querySelector('svg path[d^="M10 0 C"]')!;
+      expect(edge).not.toBeNull();
+      expect(edge.getAttribute('stroke-dasharray')).toBe(exhausted ? '3 3' : null);
+      fireEvent.click(view.container.querySelector('[data-model-group-route="merged-spark"]')!);
+      const detail = await screen.findByTestId('model-group-route-detail');
+      await waitFor(() => {
+        const row = detail.querySelector('[data-model-group-candidate="0"]')!;
+        expect(row.className.includes('opacity-60')).toBe(exhausted);
+        expect(row.textContent?.includes('modelGroups.settings.quotaReset')).toBe(exhausted);
+      });
+    } finally {
+      cleanup();
+      bounds.mockRestore();
+      config = previous;
+      Object.assign(window, { electronAPI: previousApi });
+      act(() => invalidateProvidersSnapshot());
+    }
+  });
+
   it('moves the clicked source even when the list has not caught up with the last move', async () => {
     let latest = config;
     saveSpy.mockReset().mockImplementation(async (change) => { latest = change(latest); });

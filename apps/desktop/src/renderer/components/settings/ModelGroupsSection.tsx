@@ -256,7 +256,9 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
       if (!candidate.merged) return candidateStatus(route, candidate, sourceOptions, live.traces, t, localProvidersLoaded, context);
       const members = enabledMergedMembers.get(route.id)?.get(modelGroupCandidateKey(candidate));
       if (!members) return t('modelGroups.settings.mergedUnavailable');
-      const states = members.map(member => wholeSourceStatus(sourceOptions, member, t, localProvidersLoaded, undefined, context));
+      const states = members.map(member => wholeSourceStatus(sourceOptions, member, t, localProvidersLoaded, undefined, {
+        ...context, models: [{ id: member.model }],
+      }));
       if (states.includes(null)) return null;
       if (states.includes(undefined)) return undefined;
       return states.every(reason => reason === states[0]) ? states[0] : t('modelGroups.settings.temporarilyUnavailable');

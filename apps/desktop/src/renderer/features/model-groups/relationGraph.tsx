@@ -590,7 +590,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       return soon ? { resetSoon: [{ key: '', name, ...soon }] } : {};
     };
     const edgeResetAtMs = new Map<string, number>();
-    const hasHiddenAvailableShare = new Set<string>();
+    const hiddenShareResetAtMs = new Map<string, number | null>();
     const recordEdgeReset = (from: string, to: string, resetAtMs: number | null | undefined) => {
       if (resetAtMs == null) return;
       const key = `${from}>${to}`;
@@ -952,12 +952,18 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         if (node.left != null) read = true;
       });
       if (view.partial) {
-        hasHiddenAvailableShare.add(from);
+        hiddenShareResetAtMs.set(from, null);
       } else if (view.accounts.length > SHARE_ACCOUNT_CELLS) {
-        const hasOtherAvailable = view.accounts.slice(SHARE_ACCOUNT_CELLS).some(
-          (account) => shareAccountExhaustedResetMs(account, scope, shareOptions) === null,
-        );
-        if (hasOtherAvailable) hasHiddenAvailableShare.add(from);
+        let earliest: number | null = null;
+        for (const account of view.accounts.slice(SHARE_ACCOUNT_CELLS)) {
+          const resetAtMs = shareAccountExhaustedResetMs(account, scope, shareOptions);
+          if (resetAtMs === null) {
+            earliest = null;
+            break;
+          }
+          earliest = Math.min(earliest ?? resetAtMs, resetAtMs);
+        }
+        hiddenShareResetAtMs.set(from, earliest);
       }
       return { drawn: true, read };
     };
@@ -1498,14 +1504,15 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       }
     }
     for (const node of [...sources.values(), ...members.values()]) {
-      if (hasHiddenAvailableShare.has(node.id)) continue;
+      const hiddenResetAtMs = hiddenShareResetAtMs.get(node.id);
+      if (hiddenResetAtMs === null) continue;
       const children = (below.get(node.id) ?? []).filter((edge) => !edge.back);
       if (children.length === 0 || !children.every((edge) => edge.off || edge.unavailable)) continue;
       const unavailableChildren = children.filter((edge) => !edge.off && Boolean(edge.unavailable));
       if (unavailableChildren.length === 0) continue;
       const resetTimes = unavailableChildren.map((edge) => edgeResetAtMs.get(mapEdgeKey(edge)));
       const earliest = resetTimes.every((time): time is number => typeof time === 'number')
-        ? Math.min(...resetTimes)
+        ? Math.min(...resetTimes, hiddenResetAtMs ?? Infinity)
         : null;
       const reason = earliest !== null
         ? quotaResetText(earliest, t, now, locale)

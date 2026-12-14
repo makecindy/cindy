@@ -59,7 +59,7 @@ import {
   type MapNode,
   type RelationGraphInput,
 } from '../relationGraph';
-import { candidateStatus, wholeSourceStatus } from '../sourceAvailability';
+import { candidateStatus, quotaResetText, wholeSourceStatus } from '../sourceAvailability';
 
 beforeEach(() => {
   mockState.providers = [];
@@ -1580,6 +1580,47 @@ it('scopes Google Gemini smart provider balances, recovery waves, probes, and ho
   const customSources = customRefGraph.groups.find((group) => group.key === 'model')!.sources;
   expect(customSources.find((node) => node.id === referenceBalanceKey(claudeRefCandidate))?.left).toBe(0);
   expect(customSources.find((node) => node.id === referenceBalanceKey(geminiRefCandidate))?.left).toBe(83);
+});
+
+it.each([
+  { placement: 'route', remaining: 0, partial: false },
+  { placement: 'standalone', remaining: 0, partial: false },
+  { placement: 'route', remaining: 40, partial: false },
+  { placement: 'route', remaining: 0, partial: true },
+])('includes hidden accounts in the shared source recovery for $placement ($remaining%, partial: $partial)', ({ placement, remaining, partial }) => {
+  const providerId = 'anthropic';
+  const shareId = 'share-many-accounts';
+  const agentDeviceId = `share:${shareId}`;
+  const now = Date.now();
+  const early = now + HOUR * 1000;
+  const late = now + 72 * HOUR * 1000;
+  const account = (remainingPercent: number, resetsAt: number) => ({
+    state: 'ready' as const, updatedAt: now, balance: null,
+    windows: [{ kind: 'week' as const, label: null, remainingPercent, resetsAt, windowMinutes: 10_080 }],
+  });
+  const routeGraph = buildRelationGraph({
+    userRoutes: placement === 'route' ? [{ id: 'shared', name: 'Shared Claude', strategy: 'order', candidates: [
+      { agentKind: 'cc', providerId, agentDeviceId, model: 'claude-sonnet-4-6' },
+    ] }] : [],
+    providerRoutes: [],
+    standalone: placement === 'standalone' ? [{ providerId, agentDeviceId, name: 'Shared Claude' }] : [],
+    pools: new Map(), remotePools: new Map(), providerGroups: {},
+    shareQuota: new Map([[shareId, { group: true, partial, accounts: [
+      ...Array.from({ length: 12 }, () => account(0, late)), account(0, early), account(remaining, late),
+    ] }]]),
+    providerName: () => 'Claude', providerIcon: () => null, payAsYouGo: () => false,
+    decisions: [], liveQuota: new Map(), liveNames: new Map(), onOpenRoute: () => {}, providerOpener: null,
+    namesOf: (candidate) => ({ provider: undefined, modelName: candidate.model, sourceName: 'Claude', sourceLabel: 'Claude', known: true, connected: true }),
+    t, locale: 'en',
+  });
+  const accountIds = new Set(routeGraph.accounts.map((node) => node.id));
+  expect(accountIds.size).toBe(12);
+  const parentEdge = routeGraph.edges.find((edge) => !accountIds.has(edge.to))!;
+  expect(parentEdge).toBeDefined();
+  expect(parentEdge.unavailable).toBe(remaining > 0 || partial ? undefined : quotaResetText(early, t, routeGraph.nowMs, 'en'));
+  for (const edge of routeGraph.edges.filter((item) => accountIds.has(item.to))) {
+    expect(edge.unavailable).toBe(quotaResetText(late, t, routeGraph.nowMs, 'en'));
+  }
 });
 
 it('uses tightest aggregation for multi-model scoped share routes while keeping unscoped share accounts on highest weekly pool', () => {
