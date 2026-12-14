@@ -208,10 +208,13 @@ test('native provider documents isolate draft tickets, outbound probes and commi
   const defaults = async () => (await getHostNewMakerDefaultsByVendor()).pi.providerModelMemory;
   assert.deepEqual(await defaults(), snapshot('high'));
   const queued = Promise.withResolvers(), started = Promise.withResolvers(), resume = Promise.withResolvers();
-  const rename = fs.promises.rename;
-  const spy = context.mock.method(fs.promises, 'rename', async (from, to) => {
-    if (to.endsWith('host-new-maker-defaults.json')) { started.resolve(); await resume.promise; }
-    return rename(from, to);
+  const openFile = fs.promises.open;
+  const spy = context.mock.method(fs.promises, 'open', async (target, ...rest) => {
+    if (typeof target === 'string' && path.basename(target).startsWith('host-new-maker-defaults.json.')) {
+      started.resolve();
+      await resume.promise;
+    }
+    return openFile(target, ...rest);
   });
   const prior = applyHostNewMakerWorktreePref({ worktreeEnabled: true });
   await started.promise;
