@@ -625,6 +625,89 @@ function botsUpdateAttention(
   return { changed: result.changes > 0 };
 }
 
+function hasSqliteTable(db: Database.Database, name: string): boolean {
+  return Boolean(
+    db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name),
+  );
+}
+
+function sqliteTableColumnNames(db: Database.Database, table: string): Set<string> {
+  const rows = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  return new Set(rows.map(row => row.name));
+}
+
+const ROTATED_SESSION_INHERITED_COLUMNS = [
+  'extra_dirs',
+  'writable_dirs',
+  'notifications_muted',
+  'pinned_at',
+  'snoozed_until',
+  'snoozed_at',
+  'plan_mode_enabled',
+  'used_project_context',
+] as const;
+
+function copyRotatedSessionPreferences(
+  db: Database.Database,
+  previousSessionId: string,
+  nextSessionId: string,
+): void {
+  const cols = sqliteTableColumnNames(db, 'sessions');
+  const present = ROTATED_SESSION_INHERITED_COLUMNS.filter(col => cols.has(col));
+  if (present.length === 0) return;
+  const previous = db
+    .prepare(`SELECT ${present.join(', ')} FROM sessions WHERE id = ?`)
+    .get(previousSessionId) as Record<string, unknown> | undefined;
+  if (!previous) return;
+  const assignments = present.map(col => `${col} = ?`).join(', ');
+  const values = present.map(col => previous[col] ?? null);
+  db.prepare(`UPDATE sessions SET ${assignments} WHERE id = ?`).run(...values, nextSessionId);
+  if (cols.has('pinned_at') && previous.pinned_at !== null && previous.pinned_at !== undefined) {
+    db.prepare('UPDATE sessions SET pinned_at = NULL WHERE id = ?').run(previousSessionId);
+  }
+}
+
+function retargetRotatedCreatedBySessions(
+  db: Database.Database,
+  botId: string,
+  previousSessionId: string,
+  nextSessionId: string,
+  now: number,
+): number {
+  const cols = sqliteTableColumnNames(db, 'sessions');
+  if (!cols.has('created_by_session')) return 0;
+  const rows = db
+    .prepare(
+      `SELECT id, created_by_session AS createdBy FROM sessions
+       WHERE status = 'active' AND id != ? AND created_by_session IS NOT NULL AND instr(created_by_session, ?) > 0`,
+    )
+    .all(nextSessionId, previousSessionId) as Array<{ id: string; createdBy: string }>;
+  if (rows.length === 0) return 0;
+  const update = db.prepare('UPDATE sessions SET created_by_session = ?, updated_at = ? WHERE id = ?');
+  let updated = 0;
+  for (const row of rows) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(row.createdBy);
+    } catch {
+      continue;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+    const record = parsed as Record<string, unknown>;
+    if (
+      record.kind !== 'session'
+      || record.sessionId !== previousSessionId
+      || record.botId !== botId
+      || typeof record.deviceId === 'string'
+    ) {
+      continue;
+    }
+    update.run(JSON.stringify({ ...record, sessionId: nextSessionId }), now, row.id);
+    updated += 1;
+  }
+  return updated;
+}
+
 function botsReplaceCanonicalSession(
   db: Database.Database,
   args: unknown,
@@ -632,6 +715,9 @@ function botsReplaceCanonicalSession(
   created: boolean;
   canonicalSessionId: string | null;
   archivedCanonicalSessionId: string | null;
+  retargetedScheduleIds?: string[];
+  retargetedImBindings?: number;
+  retargetedDelegations?: number;
 } {
   const p = asRecord(args, 'bots.replaceCanonicalSession args');
   const botId = expectString(p.botId, 'botId');
@@ -647,6 +733,18 @@ function botsReplaceCanonicalSession(
           'compatibilityMissingCanonicalSessionId',
         );
   const expectedVersion = expectNumber(p.expectedProfileVersion, 'expectedProfileVersion');
+  const allowRotateActive = p.allowRotateActive === true;
+  const handoffMarker =
+    p.handoffMarker === undefined || p.handoffMarker === null
+      ? null
+      : (() => {
+          const marker = asRecord(p.handoffMarker, 'handoffMarker');
+          return {
+            id: expectString(marker.id, 'handoffMarker.id'),
+            clientId: expectString(marker.clientId, 'handoffMarker.clientId'),
+            content: expectString(marker.content, 'handoffMarker.content'),
+          };
+        })();
   const s = asRecord(p.session, 'session');
   const now = expectNumber(p.now, 'now');
   return db.transaction(() => {
@@ -684,28 +782,34 @@ function botsReplaceCanonicalSession(
         code: 'PRECONDITION_FAILED',
       });
     const sessionId = expectString(s.id, 'session.id');
-    if (canonicalSessionId) {
-      const previous = db
-        .prepare('SELECT status FROM sessions WHERE id = ?')
-        .get(canonicalSessionId) as { status: string } | undefined;
-      if (previous && previous.status !== 'deleted') {
-        return { created: false, canonicalSessionId, archivedCanonicalSessionId: null };
-      }
+    const previousSession = canonicalSessionId
+      ? (db
+          .prepare('SELECT source, status FROM sessions WHERE id = ?')
+          .get(canonicalSessionId) as { source: string; status: string } | undefined)
+      : undefined;
+    if (previousSession && previousSession.status !== 'deleted' && !allowRotateActive) {
+      return { created: false, canonicalSessionId, archivedCanonicalSessionId: null };
     }
+    const rotatingActive = Boolean(
+      allowRotateActive && canonicalSessionId && previousSession && previousSession.status !== 'deleted',
+    );
     insertBotSession(db, { ...s, id: sessionId, parentSessionId: null });
     let archived: string | null = null;
     let missingCanonicalSessionId: string | null = compatibilityMissingCanonicalSessionId;
+    let retargetedScheduleIds: string[] = [];
+    let retargetedImBindings = 0;
+    let retargetedDelegations = 0;
     if (canonicalSessionId) {
-      const previous = db
-        .prepare('SELECT source, status FROM sessions WHERE id = ?')
-        .get(canonicalSessionId) as { source: string; status: string } | undefined;
-      if (!previous) missingCanonicalSessionId = canonicalSessionId;
+      if (!previousSession) missingCanonicalSessionId = canonicalSessionId;
+      if (rotatingActive) {
+        copyRotatedSessionPreferences(db, canonicalSessionId, sessionId);
+      }
       db.prepare(
         `UPDATE bot_session_links SET role = 'history', archived_at = ?
         WHERE bot_id = ? AND session_id = ? AND role = 'canonical'`,
       ).run(now, botId, canonicalSessionId);
-      if (previous?.source === 'bot') {
-        if (previous.status !== 'deleted') {
+      if (previousSession?.source === 'bot') {
+        if (previousSession.status !== 'deleted') {
           db.prepare("UPDATE sessions SET status = 'archived', updated_at = ? WHERE id = ?").run(
             now,
             canonicalSessionId,
@@ -724,9 +828,55 @@ function botsReplaceCanonicalSession(
       now,
       botId,
     );
-    const canonicalEventType = canonicalSessionId || missingCanonicalSessionId
-      ? 'canonical-recovered'
-      : 'canonical-created';
+    if (rotatingActive && canonicalSessionId) {
+      if (hasSqliteTable(db, 'schedules')) {
+        const scheduleRows = db
+          .prepare(
+            "SELECT id FROM schedules WHERE target_session_id = ? AND status IN ('active', 'paused')",
+          )
+          .all(canonicalSessionId) as Array<{ id: string }>;
+        retargetedScheduleIds = scheduleRows.map(row => row.id);
+        if (retargetedScheduleIds.length > 0) {
+          db.prepare(
+            "UPDATE schedules SET target_session_id = ?, updated_at = ? WHERE target_session_id = ? AND status IN ('active', 'paused')",
+          ).run(sessionId, now, canonicalSessionId);
+        }
+        if (sqliteTableColumnNames(db, 'schedules').has('skip_log_session_id')) {
+          db.prepare(
+            "UPDATE schedules SET skip_log_session_id = ?, updated_at = ? WHERE skip_log_session_id = ? AND status IN ('active', 'paused')",
+          ).run(sessionId, now, canonicalSessionId);
+        }
+      }
+      if (hasSqliteTable(db, 'im_bindings')) {
+        retargetedImBindings = db
+          .prepare('UPDATE im_bindings SET target_session_id = ? WHERE target_session_id = ?')
+          .run(sessionId, canonicalSessionId).changes;
+      }
+      if (hasSqliteTable(db, 'bot_delegations')) {
+        retargetedDelegations += db
+          .prepare(
+            "UPDATE bot_delegations SET parent_session_id = ? WHERE parent_session_id = ? AND status IN ('queued', 'running', 'waiting')",
+          )
+          .run(sessionId, canonicalSessionId).changes;
+      }
+      retargetedDelegations += retargetRotatedCreatedBySessions(
+        db,
+        botId,
+        canonicalSessionId,
+        sessionId,
+        now,
+      );
+      if (handoffMarker && hasSqliteTable(db, 'messages')) {
+        db.prepare(
+          "INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at) VALUES (?, ?, ?, 'context_rebuild', ?, ?, ?)",
+        ).run(handoffMarker.id, handoffMarker.clientId, sessionId, handoffMarker.content, now, now);
+      }
+    }
+    const canonicalEventType = rotatingActive
+      ? 'canonical-rotated'
+      : canonicalSessionId || missingCanonicalSessionId
+        ? 'canonical-recovered'
+        : 'canonical-created';
     db.prepare(
       `INSERT INTO bot_lifecycle_events
       (id, bot_id, session_id, event_type, payload_json, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
@@ -739,10 +889,25 @@ function botsReplaceCanonicalSession(
         previousCanonicalSessionId: canonicalSessionId,
         missingCanonicalSessionId,
         profileVersion: version.version,
+        ...(rotatingActive
+          ? {
+              retargetedScheduleCount: retargetedScheduleIds.length,
+              retargetedImBindings,
+              retargetedDelegations,
+              hasHandoffMarker: Boolean(handoffMarker),
+            }
+          : {}),
       }),
       now,
     );
-    return { created: true, canonicalSessionId: sessionId, archivedCanonicalSessionId: archived };
+    return {
+      created: true,
+      canonicalSessionId: sessionId,
+      archivedCanonicalSessionId: archived,
+      ...(retargetedScheduleIds.length > 0 ? { retargetedScheduleIds } : {}),
+      ...(retargetedImBindings > 0 ? { retargetedImBindings } : {}),
+      ...(retargetedDelegations > 0 ? { retargetedDelegations } : {}),
+    };
   })();
 }
 
