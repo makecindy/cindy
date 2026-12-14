@@ -2267,4 +2267,156 @@ describe('Cindy durable PI Subagent runner', () => {
       await waitForClose(fixture.child, fixture.stderr);
     }
   });
+
+  it('keeps interim status.json slim while writing sidecars and full terminal status', async () => {
+    const largeOutput = 'A'.repeat(16 * 1024);
+    const fixture = await makeFixture({ outputThenHang: true, outputText: largeOutput });
+    try {
+      const hydratedInterim = await waitFor(async () => {
+        const [run] = await listPiSubagentRuns(fixture.root);
+        return run?.tasks[0]?.output === largeOutput ? run : null;
+      });
+      expect(hydratedInterim.usageSegments).toHaveLength(1);
+      expect(hydratedInterim.tasks[0]?.usageSegments).toHaveLength(1);
+
+      const rawInterim = JSON.parse(await readFile(path.join(fixture.runDir, 'status.json'), 'utf8')) as {
+        usageSegments?: unknown;
+        tasks: Array<{ output?: unknown; outputRef?: unknown; usageSegments?: unknown }>;
+      };
+      expect(rawInterim.usageSegments).toBeUndefined();
+      expect(rawInterim.tasks[0]?.output).toBeUndefined();
+      expect(rawInterim.tasks[0]?.usageSegments).toBeUndefined();
+      expect(typeof rawInterim.tasks[0]?.outputRef).toBe('string');
+
+      const sidecarText = await readFile(
+        path.join(fixture.runDir, 'outputs', String(rawInterim.tasks[0]?.outputRef)),
+        'utf8',
+      );
+      expect(sidecarText).toBe(largeOutput);
+      const segmentsRaw = await readFile(path.join(fixture.runDir, 'usage-segments.jsonl'), 'utf8');
+      expect(segmentsRaw.trim().split('\n')).toHaveLength(1);
+    } finally {
+      await controlPiSubagentRuns(fixture.root, fixture.runId, 'stop');
+      await waitForClose(fixture.child, fixture.stderr);
+    }
+
+    const rawTerminal = JSON.parse(await readFile(path.join(fixture.runDir, 'status.json'), 'utf8')) as {
+      state: string;
+      usageSegments?: unknown[];
+      tasks: Array<{ output?: string; usageSegments?: unknown[] }>;
+    };
+    expect(rawTerminal.state).toBe('stopped');
+    expect(rawTerminal.tasks[0]?.output).toBe(largeOutput);
+    expect(rawTerminal.usageSegments).toHaveLength(1);
+  });
+
+  it('updates heartbeat without rewriting status.json while idle', async () => {
+    const fixture = await makeFixture({ hang: true });
+    try {
+      await waitFor(async () => {
+        const [run] = await listPiSubagentRuns(fixture.root);
+        return run?.state === 'running' ? run : null;
+      });
+      const initialStatusStat = await stat(path.join(fixture.runDir, 'status.json'));
+      const initialHeartbeat = JSON.parse(
+        await readFile(path.join(fixture.runDir, 'heartbeat'), 'utf8'),
+      ) as { at: number };
+
+      const nextHeartbeat = await waitFor(async () => {
+        const current = JSON.parse(
+          await readFile(path.join(fixture.runDir, 'heartbeat'), 'utf8'),
+        ) as { at: number };
+        return current.at > initialHeartbeat.at ? current : null;
+      }, 10_000);
+      expect(nextHeartbeat.at).toBeGreaterThan(initialHeartbeat.at);
+
+      const afterStatusStat = await stat(path.join(fixture.runDir, 'status.json'));
+      expect(afterStatusStat.mtimeMs).toBe(initialStatusStat.mtimeMs);
+    } finally {
+      await controlPiSubagentRuns(fixture.root, fixture.runId, 'stop');
+      await waitForClose(fixture.child, fixture.stderr);
+    }
+  });
+
+  it('flushes buffered transcript events synchronously before terminal exit', async () => {
+    const root = await tempRoot();
+    const runId = randomUUID();
+    const runDir = path.join(root, runId);
+    const sessions = path.join(runDir, 'sessions');
+    const childConfigHome = path.join(runDir, 'pi-home');
+    await mkdir(sessions, { recursive: true });
+    await mkdir(childConfigHome, { recursive: true });
+    await writeFile(path.join(childConfigHome, 'models.json'), '{"providers":{}}\n');
+    const runnerFile = await sharedRunnerFile();
+    const fakePiFile = path.join(root, 'fake-pi-burst.cjs');
+    const bridgeFile = path.join(runDir, 'cindy-bridge.ts');
+    const permissionFile = path.join(runDir, 'permission.json');
+    await writeFile(bridgeFile, 'export default function () {}\n');
+    await writeFile(permissionFile, '{"mode":"ask"}\n');
+    await writeFile(fakePiFile, `
+'use strict';
+let buffer = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (chunk) => {
+  buffer += chunk;
+  for (;;) {
+    const newline = buffer.indexOf('\\n');
+    if (newline < 0) break;
+    const line = buffer.slice(0, newline).trim();
+    buffer = buffer.slice(newline + 1);
+    if (!line) continue;
+    const command = JSON.parse(line);
+    if (command.type === 'get_state') {
+      process.stdout.write(JSON.stringify({ type: 'response', id: command.id, command: 'get_state', success: true, data: { thinkingLevel: 'low' } }) + '\\n');
+    } else if (command.type === 'prompt') {
+      for (let i = 0; i < 150; i += 1) {
+        process.stdout.write(JSON.stringify({ type: 'tool_execution_start', toolCallId: 'call-' + i, toolName: 'read', args: { path: 'f-' + i } }) + '\\n');
+      }
+      process.stdout.write(JSON.stringify({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'burst-final-marker' }], usage: { input: 2, output: 1 } } }) + '\\n');
+      process.stdout.write(JSON.stringify({ type: 'agent_end' }) + '\\n');
+      process.stdout.write(JSON.stringify({ type: 'agent_settled' }) + '\\n');
+    }
+  }
+});
+`, { mode: 0o700 });
+    const configFile = path.join(runDir, 'config.json');
+    await writeFile(configFile, JSON.stringify({
+      version: 1,
+      runId,
+      runDir,
+      taskId: 'burst-task',
+      parentSessionId: 'parent-burst',
+      cwd: root,
+      binary: process.execPath,
+      binaryPrefixArgs: [fakePiFile],
+      bridgeExtension: bridgeFile,
+      permissionFile,
+      childConfigHome,
+      tasks: [{
+        childId: 'burst-1',
+        stepId: 'step-1',
+        agent: 'scout',
+        task: 'burst',
+        tools: 'read',
+        profilePrompt: 'burst',
+        provider: 'anthropic',
+        sessionId: 'sess-burst',
+        sessionDir: sessions,
+      }],
+    }));
+    await launchRunnerWithNode({ runnerFile, configFile, cwd: root, env: process.env });
+    const completed = await waitFor(async () => {
+      const [run] = await listPiSubagentRuns(root);
+      return run?.state === 'completed' ? run : null;
+    });
+    expect(completed.toolUses).toBe(150);
+    const transcriptLines = (await readFile(path.join(runDir, 'transcript.jsonl'), 'utf8'))
+      .trim()
+      .split('\n');
+    const childEvents = transcriptLines
+      .map((line) => JSON.parse(line) as { type?: string; event?: { type?: string; toolCallId?: string } })
+      .filter((entry) => entry.type === 'cindy.subagent.child_event');
+    expect(childEvents.filter((entry) => entry.event?.type === 'tool_execution_start')).toHaveLength(150);
+    expect(transcriptLines.join('\n')).toContain('burst-final-marker');
+  });
 });
