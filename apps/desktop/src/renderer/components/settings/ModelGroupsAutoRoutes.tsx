@@ -817,7 +817,7 @@ function SourceRouteProviderTasks({ name, usage, sourceGroups }: {
   return <span ref={rootRef} className="contents" data-route-tasks-total={sourceGroups ? true : undefined}>{usageStatus}{dialog}</span>;
 }
 
-function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = false, tasksBySource, routeTasks, save, onBack, onSwitchToModel, switchingKind = false, focusType = false }: SourceRouteDetailProps & {
+function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = false, taskRouteIndex, tasksBySource, routeTasks, save, onBack, onSwitchToModel, switchingKind = false, focusType = false }: SourceRouteDetailProps & {
   tasksBySource?: ReadonlyMap<string, ProviderTaskUsage>;
   routeTasks?: ProviderTaskUsage;
 }) {
