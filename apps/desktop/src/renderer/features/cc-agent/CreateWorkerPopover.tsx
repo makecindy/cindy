@@ -275,7 +275,7 @@ interface PreparedTeamMember {
   workerPermissionMode?: OrcaWorkerPermissionMode;
   sharedDefaultPermission?: OrcaWorkerPermissionMode;
   makeRequest: (initialTask: string) => CreateWorkerForm;
-  remember: (initialTask: string) => void;
+  remember: (initialTask: string, submittedTasks?: Map<string, string>) => void;
   fingerprint: string;
 }
 
@@ -284,12 +284,19 @@ interface TeamMemberPreparation {
   prepared: PreparedTeamMember | null;
 }
 
+interface RemoteWorkerRoles {
+  deviceId: string;
+  prefs: WorkerRolePrefs | null;
+  memory: 'host' | 'controller' | 'none';
+}
+
 interface TeamEditorContext {
   props: Omit<CreateWorkerPopoverProps, 'open' | 'onClose' | 'onCreate' | 'teamEnable' | 'teamProgress'>;
   devices: ExecutionDeviceOption[];
   controllerDevices?: readonly SelectableDevice[];
   companions: SelectableCompanion[];
   prefs: WorkerCreationPrefs;
+  remoteRoles: RemoteWorkerRoles | null;
   permission: OrcaWorkerPermissionPreference | null;
   updatePermission: (value: OrcaWorkerPermissionPreference) => void;
   firstMemberId?: string;
@@ -554,11 +561,10 @@ function CreateWorkerPopoverForm({
   const allBotProfiles = useBotProfiles();
   const allRemoteBots = useRemoteBotsSnapshot();
   const [moreSettingsOpen, setMoreSettingsOpen] = useState(false);
-  const [remoteRoles, setRemoteRoles] = useState<{
-    deviceId: string;
-    prefs: WorkerRolePrefs | null;
-    memory: 'host' | 'controller' | 'none';
-  } | null>(null);
+  const [formRemoteRoles, setRemoteRoles] = useState<RemoteWorkerRoles | null>(null);
+  const remoteRoles = teamMember ? teamMember.context.remoteRoles : formRemoteRoles;
+  const remoteRolesRef = useRef(remoteRoles);
+  remoteRolesRef.current = remoteRoles;
   const [remoteRolesRequest, setRemoteRolesRequest] = useState(0);
   const [modelPickerOpenRequest, setModelPickerOpenRequest] = useState(0);
   const modelPickerRequestSequence = useRef(0);
@@ -1064,20 +1070,21 @@ function CreateWorkerPopoverForm({
   const applyLeadModelDefaultRef = useRef(applyLeadModelDefault);
   applyLeadModelDefaultRef.current = applyLeadModelDefault;
 
+  const restoreDraft = (seed: WorkerDraftSeed, launch = companionLaunchRef.current) => restoreWorkerDraft(seed, {
+    sshRemote,
+    leadDeviceId,
+    leadModel: leadModelRef.current,
+    leadLocation: leadAgentDeviceIdRef.current,
+    canUseLeadModelGroup,
+    pluginEnginesAllowed,
+    modelSelectionScope,
+    dataOwnerId,
+    leadDefaultsFullAccess,
+    companionLaunchContext: launch,
+    defaultTaskFor: defaultTaskForRef.current,
+  });
   const restoreForm = (seed: WorkerDraftSeed) => {
-    const restored = restoreWorkerDraft(seed, {
-      sshRemote,
-      leadDeviceId,
-      leadModel: leadModelRef.current,
-      leadLocation: leadAgentDeviceIdRef.current,
-      canUseLeadModelGroup,
-      pluginEnginesAllowed,
-      modelSelectionScope,
-      dataOwnerId,
-      leadDefaultsFullAccess,
-      companionLaunchContext: companionLaunchRef.current,
-      defaultTaskFor: defaultTaskForRef.current,
-    });
+    const restored = restoreDraft(seed);
     setPrefs(seed.stored);
     modelSelectionChosenRef.current = restored.values.modelSelectionChosen;
     restoredModelSelectionRef.current = restored.values.restoredModelSelection;
@@ -1623,6 +1630,7 @@ function CreateWorkerPopoverForm({
     [applySavedModelRoute, executionDeviceId, leadDefaultsFullAccess, modelSelectionScope, sshRemote, supportsWorkerPermissionModeSelection],
   );
   useEffect(() => {
+    if (editingTeamMember) return;
     if (!open || !leadDeviceId) {
       setRemoteRoles(null);
       return;
@@ -1632,30 +1640,30 @@ function CreateWorkerPopoverForm({
     void Promise.resolve()
       .then(() => window.electronAPI.deviceLink.invoke(leadDeviceId, ORCA_WORKER_ROLES_GET, []))
       .then((value) => {
-        if (disposed) return;
+        if (disposed || !isDataOwnerGenerationCurrent(owner)) return;
         const remote = parseOrcaWorkerRoles(value);
         const roles = fromRemoteWorkerRoles(remote, modelSelectionScope);
         setRemoteRoles({ deviceId: leadDeviceId, prefs: roles, memory: 'host' });
         const stored = fromRemoteWorkerDefaults(remote, modelSelectionScope) ?? DEFAULT_WORKER_CREATION_PREFS;
-        if (editingTeamMember || interactedRef.current) {
+        if (interactedRef.current) {
           setPrefs(stored);
           return;
         }
         restoreFormRef.current({ stored, roles, prefsFromHost: true });
       })
       .catch((error) => {
-        if (disposed) return;
+        if (disposed || !isDataOwnerGenerationCurrent(owner)) return;
         const unsupported = extractIpcError(error)?.code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED';
         setRemoteRoles({ deviceId: leadDeviceId, prefs: null, memory: unsupported ? 'controller' : 'none' });
         if (unsupported) {
-          if (editingTeamMember || interactedRef.current) setPrefs(readWorkerCreationPrefs());
+          if (interactedRef.current) setPrefs(readWorkerCreationPrefs());
           else restoreFormRef.current({ stored: readWorkerCreationPrefs(), roles: EMPTY_WORKER_ROLE_PREFS, prefsFromHost: false });
         }
       });
     return () => {
       disposed = true;
     };
-  }, [editingTeamMember, leadDeviceId, modelSelectionScope, open, remoteRolesRequest]);
+  }, [editingTeamMember, leadDeviceId, modelSelectionScope, open, owner, remoteRolesRequest]);
   const selectRole = useCallback(
     (next: string | null) => {
       if (next === selectedRole) return;
@@ -1839,12 +1847,13 @@ function CreateWorkerPopoverForm({
     : undefined;
   const submitProviderId = activePluginEngine ? null : narrowProviderSource(providerSource, model);
 
-  const rememberSubmission = (submittedTask: string) => {
-    if (editingAppendMember || !isDataOwnerGenerationCurrent(owner)) return;
+  const rememberSubmission = (submittedTask: string, submittedTasks?: Map<string, string>) => {
+    if (!isDataOwnerGenerationCurrent(owner)) return;
     const starterTaskKey = workerStarterTaskKey(activeRole);
     const rememberedTask =
       starterTaskKey && submittedTask === t(starterTaskKey) ? undefined : submittedTask;
-    if (editingTeamMember && (!rememberedTask?.trim() || rememberedTask.length > MAX_REMEMBERED_WORKER_TASK_LENGTH)) return;
+    const keepRememberedTask = editingTeamMember
+      && (!rememberedTask?.trim() || rememberedTask.length > MAX_REMEMBERED_WORKER_TASK_LENGTH);
     const persistSubmittedMemory = (
       rememberedRoute: WorkerSavedModelRoute | undefined,
       builtInLegacy?: { submitProviderId: string | null },
@@ -1870,16 +1879,18 @@ function CreateWorkerPopoverForm({
               },
         } : {}),
       });
-      const latestWithSubmission = () => {
-        const updated = withSubmission(readWorkerCreationPrefs());
+      const latestWithSubmission = (latest: WorkerCreationPrefs) => {
+        const updated = withSubmission(latest);
         return rememberedPermission
           ? withWorkerPermissionOverride(updated, dataOwnerId, rememberedPermission)
           : updated;
       };
       if (leadDeviceId) {
-        const memoryHome = remoteRoles?.deviceId === leadDeviceId ? remoteRoles.memory : 'none';
+        const currentRoles = remoteRolesRef.current;
+        const memoryHome = currentRoles?.deviceId === leadDeviceId ? currentRoles.memory : 'none';
         const rememberHere = () => {
-          const merged = latestWithSubmission();
+          if (!isDataOwnerGenerationCurrent(owner)) return;
+          const merged = latestWithSubmission(readWorkerCreationPrefs());
           setPrefs(merged);
           writeWorkerCreationPrefs(merged);
         };
@@ -1915,10 +1926,14 @@ function CreateWorkerPopoverForm({
                 : rememberedPermission
                   ? { agent: prefs.lastAgent }
                   : undefined;
+          const previousTask = submittedTasks?.get(activeRole)
+            ?? (currentRoles?.prefs && workerRoleMemory(currentRoles.prefs, activeRole)?.task);
+          const task = keepRememberedTask ? previousTask : rememberedTask;
+          if (!keepRememberedTask && task?.trim()) submittedTasks?.set(activeRole, task);
           const mutation: OrcaWorkerRolesMutation = {
             kind: 'remember',
             role: activeRole,
-            ...(rememberedTask !== undefined && rememberedTask.trim() !== '' ? { task: rememberedTask } : {}),
+            ...(task?.trim() ? { task } : {}),
             ...(rememberedPermission ? { permission: rememberedPermission } : {}),
             ...(wirePluginEngine ? { pluginEngine: wirePluginEngine } : {}),
             ...(wireBuiltInModel ? { model: wireBuiltInModel } : {}),
@@ -1926,7 +1941,11 @@ function CreateWorkerPopoverForm({
             ...(choice ? { choice } : {}),
           };
           void Promise.resolve()
-            .then(() => window.electronAPI.deviceLink.invoke(leadDeviceId, ORCA_WORKER_ROLES_APPLY, [mutation]))
+            .then(() => {
+              if (isDataOwnerGenerationCurrent(owner)) {
+                return window.electronAPI.deviceLink.invoke(leadDeviceId, ORCA_WORKER_ROLES_APPLY, [mutation]);
+              }
+            })
             .catch((error) => {
               if (memoryHome === 'none' && extractIpcError(error)?.code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED') {
                 rememberHere();
@@ -1934,9 +1953,13 @@ function CreateWorkerPopoverForm({
             });
         }
       } else {
-        const nextPrefsWithRole = rememberWorkerRoleSubmission(latestWithSubmission(), dataOwnerId, {
+        const latest = readWorkerCreationPrefs();
+        const task = keepRememberedTask
+          ? workerRoleMemory(readWorkerRolePrefs(latest, dataOwnerId), activeRole)?.task
+          : rememberedTask;
+        const nextPrefsWithRole = rememberWorkerRoleSubmission(latestWithSubmission(latest), dataOwnerId, {
           role: activeRole,
-          ...(rememberedTask !== undefined ? { task: rememberedTask } : {}),
+          ...(task !== undefined ? { task } : {}),
           ...(rememberedPermission ? { permission: rememberedPermission } : {}),
           ...(rememberedRoute
             ? { model: { scope: modelSelectionScope, selection: rememberedRoute } }
@@ -2081,7 +2104,6 @@ function CreateWorkerPopoverForm({
     };
     try {
       if (onSingleSubmit && !isDataOwnerGenerationCurrent(owner)) return;
-      rememberSubmission(submittedTask);
       const form = makeWorkerRequest(submittedTask);
       if (onSingleSubmit) {
         const id = crypto.randomUUID();
@@ -2099,8 +2121,10 @@ function CreateWorkerPopoverForm({
           ...EMPTY_TEAM,
           members: [{ id, values: { ...draft, initialTask: submittedTask } }],
         });
-        if (!started) toast.error(t('orca.teamProgress.reason.state-unavailable'));
+        if (started) rememberSubmission(submittedTask);
+        else toast.error(t('orca.teamProgress.reason.state-unavailable'));
       } else {
+        rememberSubmission(submittedTask);
         await submitWorker(form);
       }
     } finally {
@@ -2325,22 +2349,13 @@ function CreateWorkerPopoverForm({
     } : null;
 
   const restoreTeamMember = (seed: WorkerTeamMemberSeed): WorkerDraftValues => {
-    const restored = restoreWorkerDraft({
-      stored: prefs,
-      roles: rolePrefs,
-      prefsFromHost: true,
+    const stored = leadDeviceId ? prefs : readWorkerCreationPrefs();
+    const restored = restoreDraft({
+      stored,
+      roles: leadDeviceId ? rolePrefs : readWorkerRolePrefs(stored, dataOwnerId),
+      prefsFromHost: hostPrefs,
       role: seed.kind === 'worker' ? seed.role : undefined,
-    }, {
-      leadModel: leadModel ?? null,
-      leadLocation: leadAgentDeviceId ?? null,
-      canUseLeadModelGroup,
-      pluginEnginesAllowed,
-      modelSelectionScope,
-      dataOwnerId,
-      leadDefaultsFullAccess,
-      companionLaunchContext: null,
-      defaultTaskFor,
-    });
+    }, null);
     const values = {
       ...createWorkerDraft(companionHasContext), ...restored.values, carrySourceContext: companionHasContext,
     };
@@ -2434,6 +2449,7 @@ function CreateWorkerPopoverForm({
     controllerDevices,
     companions: eligibleCompanions,
     prefs,
+    remoteRoles,
     permission: permissionState,
     updatePermission: (value) => {
       if (isDataOwnerGenerationCurrent(owner)) {
@@ -2672,12 +2688,13 @@ function CreateWorkerPopoverForm({
               })),
             };
             const confirmedDraft = { ...teamDraft, members };
-            if (teamEnable.onSubmit(queued, confirmedDraft, canvas) && !appendTeamId) {
+            if (teamEnable.onSubmit(queued, confirmedDraft, canvas)) {
               if (isNewTaskTeam && teamDraftScope) updateTeamMemory(memory => ({
                 ...memory, draft: confirmedDraft, confirmedDraft,
               }));
+              const submittedTasks = leadDeviceId ? new Map<string, string>() : undefined;
               for (const { entry, values } of prepared) {
-                if (values.initialTask.trim()) entry?.remember(values.initialTask);
+                entry?.remember(values.initialTask, submittedTasks);
               }
             }
           }}

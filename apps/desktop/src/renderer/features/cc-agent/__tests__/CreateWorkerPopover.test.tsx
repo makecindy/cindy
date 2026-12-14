@@ -758,6 +758,76 @@ describe('CreateWorkerPopover', () => {
     },
   );
 
+  it.each(['new team', 'append'] as const)('shares developer model choices between single creation and %s', async scenario => {
+    setUpNewTaskFavorites('shared-role-memory');
+    const codex = { id: 'gpt-5.5', efforts: ['low', 'high'], defaultEffort: 'high' };
+    const claude = { id: 'claude-sonnet-4-6', efforts: ['high'], defaultEffort: 'high' };
+    mocks.modelsByAgent.codex = [codex];
+    mocks.modelsByAgent['claude-code'] = [claude];
+    mocks.capabilitiesByAgent.codex = { availableModels: [codex] };
+    mocks.capabilitiesByAgent['claude-code'] = { availableModels: [claude] };
+    mocks.localProviders = [
+      { id: 'xd', name: 'XD', connected: true, agents: ['codex'], models: { codex: [codex] } },
+      { id: 'anthropic', name: 'Anthropic', connected: true, agents: ['claude-code'], models: { 'claude-code': [claude] } },
+    ];
+    const developer = 'orca.createWorker.templates.developer.name';
+    const leadModel = { agent: 'codex' as const, model: codex.id };
+    const onCreate = vi.fn();
+    const single = render(<CreateWorkerPopover open leadModel={leadModel} onClose={vi.fn()} onCreate={onCreate} />);
+    fireEvent.click(screen.getByRole('radio', { name: developer }));
+    fireEvent.click(await screen.findByTestId('pick-codex-config'));
+    fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
+    expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({
+      role: 'developer', model: codex.id, providerId: 'xd', effort: 'low',
+    }));
+    single.unmount();
+
+    const reviewer = render(<CreateWorkerPopover open leadModel={leadModel} onClose={vi.fn()} onCreate={onCreate} />);
+    fireEvent.click(screen.getByRole('radio', { name: 'orca.createWorker.templates.reviewer.name' }));
+    fireEvent.click(await screen.findByTestId('pick-claude-model'));
+    fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
+    expect(onCreate).toHaveBeenLastCalledWith(expect.objectContaining({ role: 'reviewer', model: claude.id }));
+    reviewer.unmount();
+
+    const append = scenario === 'append';
+    const submit = vi.fn(() => true);
+    const team = render(<CreateWorkerPopover open onClose={vi.fn()} onCreate={vi.fn()}
+      leadSessionId={append ? 'lead' : undefined} leadModel={leadModel} projectSelectionEnabled={false}
+      appendTeam={append ? { id: 'shared-role-team', existingMembers: [] } : undefined}
+      appendTeamLimits={append ? { activeCount: 1, hardLimit: 5 } : undefined}
+      teamEnable={{ leadName: 'Lead', newTask: append ? undefined : {}, onSubmit: submit }} />);
+    fireEvent.click(screen.getByRole('radio', { name: 'orca.teamMode.team' }));
+    if (append) fireEvent.click(screen.getAllByRole('button', { name: 'orca.teamView.addMember' })[0]);
+    const picker = within(await screen.findByRole('dialog', { name: 'orca.teamView.addMember' }));
+    fireEvent.click(picker.getByRole('radio', { name: developer }));
+    const model = () => screen.getByTestId('model-selector');
+    await waitFor(() => expect(model().dataset.currentProvider).toBe('xd'));
+    expect(model().firstChild?.textContent).toBe(codex.id);
+    expect(model().dataset.effort).toBe('low');
+
+    fireEvent.click(screen.getByTestId('pick-claude-model'));
+    const send = screen.getByRole<HTMLButtonElement>('button', {
+      name: append ? 'orca.teamView.appendMembers' : 'orca.newTaskTeam.writeToLead',
+    });
+    await waitFor(() => expect(send.disabled).toBe(false));
+    fireEvent.click(send);
+    expect(submit).toHaveBeenCalledWith([
+      expect.objectContaining({ form: expect.objectContaining({
+        role: 'developer', model: claude.id, providerId: 'anthropic', effort: 'high', initialTask: '',
+      }) }),
+    ], expect.anything(), expect.anything());
+    team.unmount();
+
+    render(<CreateWorkerPopover open leadModel={leadModel} onClose={vi.fn()} onCreate={vi.fn()} />);
+    await waitFor(() => expect(model().dataset.currentProvider).toBe('anthropic'));
+    expect(model().firstChild?.textContent).toBe(claude.id);
+    expect(model().dataset.effort).toBe('high');
+    const preferences = readWorkerRolePrefs(readWorkerCreationPrefs(), 'shared-role-memory');
+    expect(Object.values(preferences.memory.developer?.modelSelectionByHost ?? {})).toEqual([
+      expect.objectContaining({ model: claude.id, providerId: 'anthropic', effort: 'high' }),
+    ]);
+  });
+
   it.each([true, false])('honors the task host capability for a new-task favorite with an independent dialogue (%s)', async (supported) => {
     const owner = 'new-task-dialogue-favorite';
     setUpNewTaskFavorites(owner, supported);
@@ -3869,10 +3939,16 @@ describe('CreateWorkerPopover', () => {
     }
     expect(mocks.confirm).not.toHaveBeenCalled();
     expect(onCreate).not.toHaveBeenCalled();
-    expect(readWorkerCreationPrefs()).toEqual(originalPreferences);
-    expect(toRemoteWorkerRoles(readWorkerCreationPrefs(), owner).roles).toContainEqual(
-      expect.objectContaining({ role: 'reviewer', task: 'Review the release notes' }),
-    );
+    const saved = readWorkerCreationPrefs();
+    expect(workerPermissionOverride(saved, owner)).toBe(inherited
+      ? workerPermissionOverride(originalPreferences, owner) : 'bypassPermissions');
+    expect(readWorkerRolePrefs(saved, owner).memory).toMatchObject({
+      developer: {},
+      reviewer: inherited ? { task: 'Review the release notes' }
+        : { task: 'Review the release notes', permission: 'bypassPermissions' },
+    });
+    expect(readWorkerRolePrefs(saved, owner).memory.developer?.permission).toBeUndefined();
+    if (inherited) expect(readWorkerRolePrefs(saved, owner).memory.reviewer?.permission).toBeUndefined();
   });
 
   it('keeps the default permission snapshot when appending across computers', async () => {
@@ -4006,7 +4082,7 @@ describe('CreateWorkerPopover', () => {
     { submit: false, leadMode: 'auto', explicitFullAccess: true },
     { submit: true, leadMode: 'auto', explicitFullAccess: true },
     { submit: true, leadMode: 'bypassPermissions', explicitFullAccess: false },
-  ] as const)('restores an append member without writing preferences ($leadMode, submit: $submit)', async ({ submit, leadMode, explicitFullAccess }) => {
+  ] as const)('keeps the append permission reset scoped to the draft ($leadMode, submit: $submit)', async ({ submit, leadMode, explicitFullAccess }) => {
     setDataOwnerGeneration('append-reset-owner');
     onTestFinished(() => {
       setDataOwnerGeneration(null);
@@ -4057,7 +4133,12 @@ describe('CreateWorkerPopover', () => {
       expect(onClose).toHaveBeenCalledOnce();
     }
     expect(mocks.confirm).not.toHaveBeenCalled();
-    expect(readWorkerCreationPrefs()).toEqual(originalPreferences);
+    const saved = readWorkerCreationPrefs();
+    if (!submit) expect(saved).toEqual(originalPreferences);
+    expect(workerPermissionOverride(saved, owner)).toBe(submit && explicitFullAccess ? 'bypassPermissions' : 'auto');
+    const permissions = readWorkerRolePrefs(saved, owner).memory;
+    expect(permissions.developer?.permission).toBe(submit && explicitFullAccess ? 'bypassPermissions' : undefined);
+    expect(permissions.reviewer?.permission).toBeUndefined();
     expect(writes()).toEqual([]);
     expect(onCreate).not.toHaveBeenCalled();
     if (submit) {
