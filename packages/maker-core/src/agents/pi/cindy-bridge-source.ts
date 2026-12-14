@@ -5892,9 +5892,9 @@ export default async function cindyBridge(piApi: any) {
         } : response.request;
       }
     }
-    next = completeChatToolHistory(next, model);
     next = dropRejectedToolCalls(next, rejectedToolCallIds, rejectedToolCallText,
       rejectedToolCallHashes, toolCallStatuses);
+    next = completeChatToolHistory(next, model);
     next = boundedChatToolIds(next, model);
     // A one-way native notification adds no host round trip. This is the payload
     // preparation hook, not proof that HTTP was sent or accepted upstream.

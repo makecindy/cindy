@@ -2424,6 +2424,30 @@ describe('cindy-bridge extension source', () => {
     expect(out.messages[2].content).toBe(quoted);
   });
 
+  it('keeps Chat outcome positions when a malformed later call is removed (codex P2)', async () => {
+    const rejectionText = 'Validation failed for tool "codemode": bad\n\nReceived arguments:\n{}';
+    const ctx = { model: { api: 'openai-completions', compat: { maxToolCallIdLength: 64 } },
+      ui: { notify: vi.fn() } };
+    const live = await loadRejectedRequestHooks();
+    await live.fire('tool_execution_end', { isError: true, toolCallId: 'call_dup', toolName: 'codemode',
+      result: { content: [{ type: 'text', text: rejectionText }] } }, ctx);
+    await live.fire('tool_execution_end', { isError: false, toolCallId: 'call_dup', toolName: 'codemode',
+      result: { content: [{ type: 'text', text: 'never executed' }] } }, ctx);
+    const payload = { messages: [
+      { role: 'user', content: 'go' },
+      { role: 'assistant', content: null, tool_calls: [
+        { id: 'call_dup', type: 'function', function: { name: 'codemode', arguments: '{}' } },
+        { id: 'call_dup', type: 'function', function: { name: '', arguments: '{}' } },
+      ] },
+      { role: 'tool', tool_call_id: 'call_dup', content: rejectionText },
+      { role: 'tool', tool_call_id: 'call_dup', content: 'never executed' },
+    ] };
+    const out = await live.fire('before_provider_request', { payload }, ctx);
+    const wire = JSON.stringify(out);
+    expect(wire).not.toContain('call_dup');
+    expect(wire).not.toContain('Validation failed for tool');
+  });
+
   it('keeps a successful same-id call that returns a complete validation log (maintainer P1)', async () => {
     const rejectedText = 'Validation failed for tool "codemode": first attempt\n\nReceived arguments:\n{}';
     const successfulText = rejectedText;
