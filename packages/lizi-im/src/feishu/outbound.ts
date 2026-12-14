@@ -18,7 +18,7 @@ import * as ownerGuard from './ownerGuard.js';
 import { parseIncoming } from './incomingContent.js';
 import type { AttachmentRef } from './incomingContent.js';
 import { messages as transportMessages } from './messages.js';
-import { readTopicRoot, rememberTopicRoot } from './storage.js';
+import { claimLegacyTopicLookup, initializeTopicRoots, readTopicAnchor, rememberTopicRoot, saveLegacyTopicReply } from './storage.js';
 import type {
   IMMessageEvent,
   InteractiveCardSpec,
@@ -378,6 +378,7 @@ export function bindClient(c: BotCredentials): void {
     ...(redact && { logger: getLog() }),
   });
   S().client = client;
+  if (scope.scheduledTopicUpgrade) initializeTopicRoots();
 }
 
 export function unbindClient(): void {
@@ -793,11 +794,12 @@ interface GroupTopicMessage {
 
 export async function resolveGroupTopicReplyAnchor(
   userId: string, assertCurrent?: () => void | Promise<void>,
+  readBindingCreatedAt?: () => Promise<number | undefined>,
 ): Promise<string | undefined> {
   const lane = decodeLaneUserId(userId);
   if (!lane || !isFeishuTopicId(lane.threadId)) return;
-  const rootId = readTopicRoot(userId);
-  if (!rootId) return;
+  const anchor = readTopicAnchor(userId);
+  if (anchor === null || (!anchor && !readBindingCreatedAt)) return;
   const client = ensureClient();
   const epoch = S().accountEpoch;
   const current = async () => {
@@ -806,15 +808,36 @@ export async function resolveGroupTopicReplyAnchor(
     if (client !== S().client || epoch !== S().accountEpoch) throw new Error('CARD_ROUTE_CHANGED');
   };
   await current();
+  if (!anchor) {
+    const createdAt = await readBindingCreatedAt?.();
+    await current();
+    if (createdAt === undefined) return;
+    const binding = claimLegacyTopicLookup(userId, createdAt);
+    if (!binding) return;
+    const signal = AbortSignal.timeout(3000);
+    const request = {
+      method: 'GET', url: 'open-apis/im/v1/messages',
+      params: { container_id_type: 'thread', container_id: lane.threadId, page_size: 1 },
+      signal, retryHistoryToken: false,
+    };
+    const result = await client.request<{ code?: number; data?: { items?: GroupTopicMessage[] } }>(request)
+      .catch(() => undefined);
+    await current();
+    const item = result?.data?.items?.[0];
+    if (signal.aborted || result?.code !== 0 || !item || item.deleted ||
+        item.chat_id !== lane.chatId || item.thread_id !== lane.threadId || !isFeishuMessageId(item.message_id)) return;
+    if (saveLegacyTopicReply(userId, binding, item.message_id)) return item.message_id;
+    return;
+  }
   const signal = AbortSignal.timeout(3000);
   const res = await client.request<{ code?: number; data?: { items?: GroupTopicMessage[] } }>({
-    method: 'GET', url: 'open-apis/im/v1/messages/' + encodeURIComponent(rootId), signal,
+    method: 'GET', url: 'open-apis/im/v1/messages/' + encodeURIComponent(anchor.id), signal,
   }).catch(() => undefined);
   await current();
   if (signal.aborted || res?.code !== 0) return;
-  const root = res.data?.items?.[0];
-  if (root && !root.deleted && root.message_id === rootId && root.chat_id === lane.chatId &&
-    root.thread_id === lane.threadId && (!root.root_id || root.root_id === rootId)) return rootId;
+  const item = res.data?.items?.[0];
+  if (item && !item.deleted && item.message_id === anchor.id && item.chat_id === lane.chatId &&
+    item.thread_id === lane.threadId && (!anchor.isRoot || !item.root_id || item.root_id === anchor.id)) return anchor.id;
 }
 
 async function requireSendTarget(userId: string, opts?: { advanceRound?: boolean; threadTs?: string; replyTo?: ReplyPin }): Promise<SendTarget> {

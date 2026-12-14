@@ -1146,14 +1146,21 @@ describe('verified group topic anchors', () => {
     write: (key: string, value: string) => { stored.set(key, value); return true; },
   } } as IMHost;
   let previousHost: IMHost | null;
+  let previousUpgrade: boolean;
   beforeEach(() => {
     vi.clearAllMocks();
     stored.clear();
-    previousHost = getScope().host;
-    getScope().host = host;
+    const scope = getScope();
+    previousHost = scope.host;
+    previousUpgrade = scope.scheduledTopicUpgrade;
+    scope.host = host;
+    scope.scheduledTopicUpgrade = true;
     rebindFresh();
   });
-  afterEach(() => { getScope().host = previousHost; });
+  afterEach(() => {
+    getScope().host = previousHost;
+    getScope().scheduledTopicUpgrade = previousUpgrade;
+  });
 
   it.each([
     { ...anchor, message_id: 'om_other' },
@@ -1175,17 +1182,61 @@ describe('verified group topic anchors', () => {
   });
 
   it('verifies the saved root once after restart without using the latest reply', async () => {
+    const readBindingCreatedAt = vi.fn(async () => 1);
     outbound.pushReplyAnchor(lane, 'om_trigger', anchor.message_id);
     outbound.advanceRoundAnchor(lane);
     outbound.pushReplyAnchor(lane, 'om_new_reply');
     await runInScope(createFeishuScope({ host }), async () => {
       outbound.bindClient(creds);
       larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [{ ...anchor, root_id: anchor.message_id }] } });
-      await expect(outbound.resolveGroupTopicReplyAnchor(lane)).resolves.toBe(anchor.message_id);
+      await expect(outbound.resolveGroupTopicReplyAnchor(lane, undefined, readBindingCreatedAt)).resolves.toBe(anchor.message_id);
+    });
+    expect(readBindingCreatedAt).not.toHaveBeenCalled();
+    expect(larkMocks.request).toHaveBeenCalledExactlyOnceWith({
+      method: 'GET', url: 'open-apis/im/v1/messages/om_anchor', signal: expect.any(AbortSignal),
+    });
+    expect(larkMocks.list).not.toHaveBeenCalled();
+  });
+
+  it('looks up a saved legacy topic once and verifies its saved reply after restart', async () => {
+    const readBindingCreatedAt = async () => 1;
+    const reply = { ...anchor, root_id: 'om_root' };
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [reply] } });
+    await expect(outbound.resolveGroupTopicReplyAnchor(lane, undefined, readBindingCreatedAt)).resolves.toBe(anchor.message_id);
+    expect(larkMocks.request).toHaveBeenCalledExactlyOnceWith({
+      method: 'GET', url: 'open-apis/im/v1/messages',
+      params: { container_id_type: 'thread', container_id: anchor.thread_id, page_size: 1 },
+      signal: expect.any(AbortSignal), retryHistoryToken: false,
+    });
+
+    larkMocks.request.mockClear();
+    await runInScope(createFeishuScope({ host }), async () => {
+      outbound.bindClient(creds);
+      larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [reply] } });
+      await expect(outbound.resolveGroupTopicReplyAnchor(lane, undefined, readBindingCreatedAt)).resolves.toBe(anchor.message_id);
     });
     expect(larkMocks.request).toHaveBeenCalledExactlyOnceWith({
       method: 'GET', url: 'open-apis/im/v1/messages/om_anchor', signal: expect.any(AbortSignal),
     });
+  });
+
+  it('stops scheduled delivery after a denied legacy lookup and does not retry after restart', async () => {
+    const opts = { verifyGroupTopic: () => {}, readTopicBindingCreatedAt: async () => 1 };
+    larkMocks.request.mockRejectedValueOnce(new Error('missing history permission'));
+    await expect(start(lane, 'scheduled text', opts)).rejects.toThrow('CARD_SCHEDULE_TOPIC_UNAVAILABLE');
+    await runInScope(createFeishuScope({ host }), async () => {
+      outbound.bindClient(creds);
+      await expect(start(lane, 'scheduled text', opts)).rejects.toThrow('CARD_SCHEDULE_TOPIC_UNAVAILABLE');
+    });
+    expect(larkMocks.request).toHaveBeenCalledTimes(1);
+    expect(larkMocks.reply).not.toHaveBeenCalled();
+    expect(larkMocks.create).not.toHaveBeenCalled();
+  });
+
+  it('does not read history for a new binding even when its root is missing', async () => {
+    const readBindingCreatedAt = async () => Date.now() + 1;
+    await expect(outbound.resolveGroupTopicReplyAnchor(lane, undefined, readBindingCreatedAt)).resolves.toBeUndefined();
+    expect(larkMocks.request).not.toHaveBeenCalled();
     expect(larkMocks.list).not.toHaveBeenCalled();
   });
 

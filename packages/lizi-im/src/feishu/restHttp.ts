@@ -194,7 +194,10 @@ export function createFeishuTenantRest(
   return {
     cache,
     httpInstance: {
-      request: opts => request(opts, true),
+      request: opts => {
+        const { retryHistoryToken, ...requestOpts } = opts as RequestOptions & { retryHistoryToken?: boolean };
+        return request(requestOpts, retryHistoryToken !== false);
+      },
       post: async <T, R = T, D = unknown>(url: string, data?: D, opts?: RequestOptions): Promise<R> => {
         if (!url.endsWith(tenantTokenPath)) return http().post<T, R>(url, data, opts);
         if (exchange) return exchange.result as Promise<R>;

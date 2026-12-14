@@ -86,9 +86,14 @@ it('keeps the App Secret and bearer out of SDK logs and errors returned by the H
 });
 
 
-function createRestTestIM(redactRestErrors: boolean, log = vi.fn()) {
+function createRestTestIM(redactRestErrors: boolean, log = vi.fn(), stored?: Map<string, string>) {
   return createFeishuIM({
-    secrets: { read: () => null, write: () => false, remove() {}, isAvailable: () => true },
+    secrets: {
+      read: key => stored?.get(key) ?? null,
+      write: (key, value) => Boolean(stored?.set(key, value)),
+      remove: key => { stored?.delete(key); },
+      isAvailable: () => true,
+    },
     ipc: { handle() {}, broadcast() {}, throwIpcError: () => { throw new Error('Unexpected IPC'); } },
     paths: { feishuMediaDir: '' },
     httpPostForm: async () => { throw new Error('Unexpected form request'); },
@@ -161,6 +166,32 @@ it.each([
     rejectThrough = 0;
     await read();
     expect(exchanges).toBe(4);
+  } finally {
+    await im.dispose();
+  }
+});
+
+it('does not refresh and repeat the one-time legacy topic lookup on token rejection', async () => {
+  const im = createRestTestIM(true, vi.fn(), new Map());
+  im.enableScheduledTopicUpgrade();
+  const lookup = vi.fn();
+  defaultHttpInstance.defaults.adapter = async config => {
+    const url = new URL(config.url!);
+    const ok = (data: object) => ({ config, data, status: 200, statusText: 'OK', headers: {} });
+    if (url.pathname.endsWith('/tenant_access_token/internal'))
+      return ok({ code: 0, tenant_access_token: 'fixture-token', expire: 3600 });
+    expect(url.pathname).toBe('/open-apis/im/v1/messages');
+    lookup(config.params);
+    return ok({ code: 99991663 });
+  };
+  try {
+    runInScope(im.scope, () => bindClient(credentials));
+    const resolve = () => im.resolveGroupTopicReplyAnchor('g/oc_fixture/omt_topic', undefined, async () => 1);
+    await expect(resolve()).resolves.toBeUndefined();
+    await expect(resolve()).resolves.toBeUndefined();
+    expect(lookup).toHaveBeenCalledExactlyOnceWith({
+      container_id_type: 'thread', container_id: 'omt_topic', page_size: 1,
+    });
   } finally {
     await im.dispose();
   }

@@ -62,7 +62,12 @@ export function writeCredentials(creds: BotCredentials): boolean {
     restoreSecret(K(KEY_APP_SECRET), previous.appSecret);
     return false;
   }
-  if (previous.appId !== creds.appId || normalizeService(previous.service) !== creds.service) clearCardBinding();
+  if (previous.appId !== creds.appId || normalizeService(previous.service) !== creds.service) {
+    clearCardBinding();
+    const record = { binding: null, roots: {}, legacyBefore: 0 };
+    if (getScope().scheduledTopicUpgrade && !writeTopicRoots(record))
+      log.warn('[feishu/storage] topic lookup could not be initialized');
+  }
   log.info(
     `[feishu/storage] wrote credentials service=${creds.service} appId=${maskTail(creds.appId)} appSecret=${maskTail(creds.appSecret)}`,
   );
@@ -78,13 +83,17 @@ export function cardBindingGeneration(create: boolean): string | null {
   return secrets.write(key, id) ? id : null;
 }
 
+type TopicRoots = {
+  binding: string | null;
+  legacyBefore?: number;
+  roots: Record<string, string | { replyTo: string } | null>;
+};
+
 function clearCardBinding(): void {
-  const secrets = getHost().secrets;
-  secrets.remove(K(KEY_CARD_BINDING));
-  secrets.remove(K(KEY_TOPIC_ROOTS));
+  getHost().secrets.remove(K(KEY_CARD_BINDING));
 }
 
-function readTopicRoots(): { binding: string; roots: Record<string, string> } | undefined {
+function readTopicRoots(): TopicRoots | undefined {
   const secrets = getScope().host?.secrets;
   const key = K(KEY_TOPIC_ROOTS);
   const result = secrets?.readResult?.(key);
@@ -92,41 +101,87 @@ function readTopicRoots(): { binding: string; roots: Record<string, string> } | 
   const raw = result ? (result.kind === 'value' ? result.value : null) : secrets?.read(key);
   if (!raw) return;
   const record = JSON.parse(raw);
-  if (typeof record?.binding !== 'string' || !record.roots || typeof record.roots !== 'object' || Array.isArray(record.roots))
+  if ((typeof record?.binding !== 'string' && record?.binding !== null) ||
+      !record.roots || typeof record.roots !== 'object' || Array.isArray(record.roots))
     throw new Error('FEISHU_TOPIC_STORAGE_INVALID');
   return record;
 }
 
+function writeTopicRoots(record: TopicRoots): boolean {
+  return getHost().secrets.write(K(KEY_TOPIC_ROOTS), JSON.stringify(record));
+}
+
+export function initializeTopicRoots(): void {
+  if (!getScope().host?.secrets) return;
+  try {
+    const record = readTopicRoots();
+    if (record?.legacyBefore !== undefined) return;
+    if (!writeTopicRoots({ binding: null, roots: {}, ...record, legacyBefore: Date.now() }))
+      throw new Error('FEISHU_TOPIC_STORAGE_UNAVAILABLE');
+  } catch {
+    getLog().warn('[feishu/storage] topic lookup could not be initialized');
+  }
+}
+
 export function rememberTopicRoot(lane: string, rootId: string): void {
-  const secrets = getScope().host?.secrets;
-  if (!secrets || !isFeishuMessageId(rootId)) return;
+  if (!getScope().host?.secrets || !isFeishuMessageId(rootId)) return;
   try {
     const existing = readTopicRoots();
     const binding = cardBindingGeneration(true);
     if (!binding) return;
     const roots = existing?.binding === binding ? existing.roots : {};
     if (roots[lane] === rootId) return;
-    if (!secrets.write(K(KEY_TOPIC_ROOTS), JSON.stringify({ binding, roots: { ...roots, [lane]: rootId } })))
+    if (!writeTopicRoots({ ...existing, binding, roots: { ...roots, [lane]: rootId } }))
       throw new Error('FEISHU_TOPIC_STORAGE_UNAVAILABLE');
   } catch {
     getLog().warn('[feishu/storage] topic root could not be saved');
   }
 }
 
-export function readTopicRoot(lane: string): string | undefined {
+export function readTopicAnchor(lane: string): { id: string; isRoot: boolean } | null | undefined {
   if (!getScope().host?.secrets) return;
   try {
     const record = readTopicRoots();
-    const root = record && record.binding === cardBindingGeneration(false) ? record.roots[lane] : undefined;
-    if (isFeishuMessageId(root)) return root;
+    const anchor = record && record.binding === cardBindingGeneration(false) ? record.roots[lane] : undefined;
+    if (anchor === null) return null;
+    if (isFeishuMessageId(anchor)) return { id: anchor, isRoot: true };
+    if (anchor && typeof anchor === 'object' && isFeishuMessageId(anchor.replyTo))
+      return { id: anchor.replyTo, isRoot: false };
   } catch {
     return undefined;
+  }
+}
+
+export function claimLegacyTopicLookup(lane: string, createdAt: number): string | undefined {
+  if (!getScope().host?.secrets) return;
+  try {
+    const record = readTopicRoots();
+    if (!record?.legacyBefore || createdAt >= record.legacyBefore) return;
+    const binding = cardBindingGeneration(true);
+    if (!binding) return;
+    const roots = record.binding === binding ? record.roots : {};
+    if (Object.hasOwn(roots, lane)) return;
+    if (writeTopicRoots({ ...record, binding, roots: { ...roots, [lane]: null } })) return binding;
+  } catch {
+    return undefined;
+  }
+}
+
+export function saveLegacyTopicReply(lane: string, binding: string, replyTo: string): boolean {
+  try {
+    const record = readTopicRoots();
+    if (record?.binding !== binding || cardBindingGeneration(false) !== binding) return false;
+    if (record.roots[lane] !== null) return Boolean(readTopicAnchor(lane));
+    return writeTopicRoots({ ...record, roots: { ...record.roots, [lane]: { replyTo } } });
+  } catch {
+    return false;
   }
 }
 
 export function clearAll(): void {
   const secrets = getHost().secrets;
   clearCardBinding();
+  secrets.remove(K(KEY_TOPIC_ROOTS));
   secrets.remove(K(KEY_APP_ID));
   secrets.remove(K(KEY_APP_SECRET));
   secrets.remove(K(KEY_SERVICE));
