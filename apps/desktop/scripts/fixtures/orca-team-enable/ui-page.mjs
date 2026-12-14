@@ -4,8 +4,6 @@ import { checkWorkerRoleNames } from '../collab-start/worker-role-names.mjs';
 export default {
   name: 'orca-team-enable',
   entry: '../collab-start/fixture.tsx',
-  authRegion: 'dev',
-  orcaTeamMode: true,
   viewport: { width: 1320, height: 840 },
   real: 'Start Collaboration dialog, active collaboration toolbar, team canvas, member editor, team creation queue, and local chat summary',
   notCovered: 'Actual Host writes, live devices, native folders, worktrees, and cross-computer creation',

@@ -65,8 +65,8 @@ function team(snapshot = roster('applied'), leadSessionId = 'lead') {
 
 describe('Orca Lead composer team entry', () => {
   beforeEach(() => {
-    vi.stubEnv('DEV', true);
-    vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '1');
+    vi.stubEnv('DEV', false);
+    vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', undefined);
     vi.clearAllMocks();
     mocks.runs = [];
     mocks.dialog = null;
@@ -78,7 +78,7 @@ describe('Orca Lead composer team entry', () => {
     vi.unstubAllGlobals();
   });
 
-  it('only offers the chip to an operable Lead with the internal switch on', () => {
+  it('only offers the chip to an operable Lead in a production build with team mode available', () => {
     const lead = { orcaRole: 'lead', status: 'active', remoteHostId: null } as const;
     expect(canShowOrcaLeadComposerTeam(lead, null, true)).toBe(true);
     expect(canShowOrcaLeadComposerTeam({ ...lead, orcaRole: null }, null, true)).toBe(false);

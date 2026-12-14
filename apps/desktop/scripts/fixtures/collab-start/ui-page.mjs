@@ -32,7 +32,7 @@ export default {
   async check(page, ui) {
     if (ui.case === 'worker-role-names') return checkWorkerRoleNames(page, ui, false);
     assert.equal(await page.getByRole('radio', { name: await ui.t('orca.teamMode.team'), exact: true }).count(), 0,
-      'production builds do not show the team switch');
+      'builds with team mode disabled do not show the team switch');
     const task = page.getByRole('textbox', { name: await ui.t('orca.createWorker.initialTaskLabel') });
     const template = async (id) =>
       page.getByRole('radio', { name: await ui.t(`orca.createWorker.templates.${id}.name`), exact: true });

@@ -11,6 +11,7 @@ import { createOrcaMcpServer, createWorkerBatchStore, type OrcaMcpDeps } from '@
 import { waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { isOrcaTeamModeEnabled } from '../../shared/orcaTeamMode';
 import { dataOwnerStorageKey, ownerScopedPath } from '../../main/dataOwnerPath';
 import { listBranches } from '../../main/worktree/WorktreeManager';
 import { formatToolInput } from '../components/new-chat/PermissionPrompt';
@@ -43,6 +44,7 @@ beforeEach(() => {
 afterEach(() => {
   setDataOwnerGeneration(null);
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
 });
 
 async function withFixture(run: (fixture: Awaited<ReturnType<typeof setup>>) => Promise<void>, supported = true, timeoutMs?: number) {
@@ -286,13 +288,20 @@ it('rejects unbound, stored Worker and guest calls before touching the saved-tea
     await expect(fs.stat(profileFile)).rejects.toMatchObject({ code: 'ENOENT' });
   }));
 
-it('does not advertise the management tools when the host capability is off', () =>
-  withFixture(async ({ client, service }) => {
+it.each([
+  { flag: undefined, enabled: true },
+  { flag: '0', enabled: false },
+])('advertises list_saved_teams, save_team and delete_saved_team only when enabled in production (flag=$flag)', ({ flag, enabled }) => {
+  vi.stubEnv('DEV', false);
+  vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', flag);
+  return withFixture(async ({ client, service }) => {
     const { tools } = await client.listTools();
     expect(tools.map(tool => tool.name)).toContain('start_team');
-    for (const name of toolNames) expect(tools.some(tool => tool.name === name)).toBe(false);
+    expect(tools.map(tool => tool.name).filter(name => toolNames.includes(name)).sort())
+      .toEqual(enabled ? [...toolNames].sort() : []);
     expect(service).not.toHaveBeenCalled();
-  }, false));
+  }, isOrcaTeamModeEnabled());
+});
 
 it('blocks group guests from all three tools before opening the account store', () =>
   withFixture(async ({ call, caller, groups, service, readWorkers, confirmDelete, profileFile }) => {
