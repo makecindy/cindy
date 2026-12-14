@@ -226,11 +226,13 @@ export function ProviderTasksDialog({ providerName = '', rows, summary, onClose,
     const project = sessionTaskProjectIconDirectory(session)?.replace(/[\\/]+$/, '').split(/[\\/]/).pop();
     const open = () => void resolveSessionRoute(session.id, session).then(route => { onClose(); navigate(route); });
     const engineName = pluginEngine?.name ?? modelGroupHarnessLabel(agentKind) ?? t('newChat.pluginEngines.genericName');
-    const nextSource = nextTurn?.kind === 'pendingSwitch' ? nextTurn.source : undefined;
+    const nextSource = nextTurn?.source;
     const nextSourceName = typeof nextSource === 'string' ? nextSource : nextSource ? providerDisplayName(nextSource, t) : undefined;
-    const nextTurnText = nextTurn ? t(`${key}.nextTurnTarget`, {
-      target: [localizedModelName(nextTurn.modelName, t), nextSourceName].filter(Boolean).join(' · '),
-    }) : undefined;
+    const nextEngineName = nextTurn?.agentKind
+      ? nextTurn.engineName ?? modelGroupHarnessLabel(nextTurn.agentKind) ?? t('newChat.pluginEngines.genericName') : undefined;
+    const nextModelName = nextTurn?.modelName && localizedModelName(nextTurn.modelName, t);
+    const nextTarget = [...new Set([nextModelName, nextSourceName, nextEngineName].filter(Boolean))].join(' · ');
+    const nextTurnText = nextTarget ? t(`${key}.nextTurnTarget`, { target: nextTarget }) : undefined;
     return <ProviderTaskRowFrame key={session.id} sessionId={session.id} readIntent={shown && !session.remoteHostId}>
       <div className="flex min-h-14 items-center gap-2">
         <button type="button" data-settings-search-action="Opens this task; changes no setting" onClick={open} className="flex min-w-0 flex-1 self-stretch items-center gap-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] after:absolute after:inset-0 after:rounded-lg after:content-['']">

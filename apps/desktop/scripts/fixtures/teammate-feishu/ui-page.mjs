@@ -22,6 +22,8 @@ export default {
       for (const key of ['permission', 'callback', 'version']) {
         await page.getByRole('button', { name: await ui.t(`settings.feishuBot.cardSetup.${key}`) }).waitFor();
       }
+      await page.getByText(await ui.t('settings.feishuBot.cardSetup.guide'), { exact: true }).click();
+      await page.getByRole('button', { name: await ui.t('settings.feishuBot.cardSetup.copyJson') }).waitFor();
       await ui.capture('companion-card-setup');
       return;
     }

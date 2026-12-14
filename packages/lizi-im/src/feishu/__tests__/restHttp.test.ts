@@ -11,7 +11,7 @@ it('keeps the App Secret and bearer out of SDK logs and errors returned by the H
   const appendLog = vi.fn();
   const im = createRestTestIM(true, appendLog);
 
-  let cardDenied: { status: number; code: number; subject: string } | undefined;
+  let permissionDenial: { status: number; code: number; scopes?: readonly string[] } | undefined;
   let rejectToken = true;
   let rejectSend = true;
   const replyUuids: string[] = [];
@@ -20,10 +20,12 @@ it('keeps the App Secret and bearer out of SDK logs and errors returned by the H
     const tokenRoute = config.url?.endsWith('/tenant_access_token/internal');
     if (tokenRoute) expect(config.data).toContain(secret);
     else expect(config.headers.get('Authorization')).toBe('Bearer ' + bearer);
-    if (!tokenRoute && cardDenied) {
-      const { code, status, subject } = cardDenied;
-      const data = { code, msg: secret, error: { permission_violations: [{ subject, description: secret }] } };
-      if (status === 403) throw Object.assign(new Error(secret), { config, response: { status, data } });
+    if (!tokenRoute && permissionDenial) {
+      const { code, status, scopes } = permissionDenial;
+      const data = { code, msg: secret, ...(scopes && { error: { permission_violations: [
+        ...scopes.map(subject => ({ subject, description: secret })), { subject: scopes[0] }, { subject: 'https://untrusted.example' },
+      ] } }) };
+      if (status !== 200) throw Object.assign(new Error(secret), { config, response: { status, data } });
       return { data, config, status, statusText: 'OK', headers: {} };
     }
     if (tokenRoute && rejectToken) {
@@ -67,14 +69,22 @@ it('keeps the App Secret and bearer out of SDK logs and errors returned by the H
     expect(timeout).not.toHaveProperty('config');
     expect(timeout).not.toHaveProperty('response');
     expect(inspect(timeout, { depth: 8 })).not.toContain(bearer);
-    for (const [status, code, subject, missing] of [
-      [403, 99991672, 'cardkit:card:write', true], [200, 99991672, 'cardkit:card:write', true],
-      [403, 99991672, 'im:message', false], [200, 230001, 'cardkit:card:write', false],
+    const cardPath = '/open-apis/cardkit/v1/cards';
+    const preflightPath = '/open-apis/im/v1/chats/oc_group/members/is_in_chat';
+    for (const [status, code, scopes, path] of [
+      [403, 99991672, ['cardkit:card:write'], cardPath],
+      [200, 99991672, ['cardkit:card:write', 'im:message:send_as_bot'], cardPath],
+      [403, 99991672, ['im:message', 'im:chat:readonly'], cardPath],
+      [403, 99991672, undefined, cardPath], [200, 99991672, undefined, cardPath],
+      [400, 99991672, ['im:chat', 'im:chat:readonly', 'im:chat.group_info:readonly', 'im:chat.members:read'], preflightPath],
+      [200, 230001, ['cardkit:card:write'], cardPath],
     ] as const) {
-      cardDenied = { status, code, subject };
-      const refusal = im.callApi({ method: 'POST', path: '/open-apis/cardkit/v1/cards' });
-      await expect(refusal).rejects.toMatchObject({ code, missingCardWritePermission: missing });
-      expect(inspect(await refusal.catch(err => err))).not.toContain(secret);
+      permissionDenial = { status, code, scopes };
+      const refusal = im.callApi({ method: path === preflightPath ? 'GET' : 'POST', path });
+      await expect(refusal).rejects.toMatchObject({ code, httpStatus: status, missingPermissions: code === 99991672 ? scopes ?? [] : [] });
+      const diagnostic = inspect(await refusal.catch(err => err));
+      expect(diagnostic).not.toContain(secret);
+      expect(diagnostic).not.toContain('untrusted.example');
     }
     const logs = inspect(appendLog.mock.calls, { depth: 8 });
     expect(logs).not.toContain(secret);
@@ -106,6 +116,35 @@ const originalAdapter = defaultHttpInstance.defaults.adapter;
 
 afterEach(() => {
   defaultHttpInstance.defaults.adapter = originalAdapter;
+});
+
+it('keeps the four permission subjects from a refused group membership check', async () => {
+  const im = createRestTestIM(true);
+  const subjects = ['im:chat:readonly', 'im:chat', 'im:chat.group_info:readonly', 'im:chat.members:read'];
+  defaultHttpInstance.defaults.adapter = async config => {
+    if (config.url?.endsWith('/tenant_access_token/internal')) {
+      return { config, data: { code: 0, tenant_access_token: 'fixture-token', expire: 3600 }, status: 200, statusText: 'OK', headers: {} };
+    }
+    expect(config.method).toBe('get');
+    expect(config.url).toContain('/open-apis/im/v1/chats/oc_fixture/members/is_in_chat');
+    const data = {
+      code: 99991672,
+      msg: 'One of these scopes is required. https://untrusted.example',
+      error: { permission_violations: subjects.map(subject => ({ type: 'action_scope_required', subject })) },
+    };
+    throw Object.assign(new Error('permission denied'), { response: { status: 400, data } });
+  };
+  try {
+    runInScope(im.scope, () => bindClient(credentials));
+    const request = im.callApi({ method: 'GET', path: '/open-apis/im/v1/chats/oc_fixture/members/is_in_chat' });
+    await expect(request).rejects.toMatchObject({
+      code: 99991672, httpStatus: 400, missingPermissions: subjects,
+      permissionApp: { service: 'feishu', appId: credentials.appId },
+    });
+    expect(inspect(await request.catch(error => error))).not.toContain('untrusted.example');
+  } finally {
+    await im.dispose();
+  }
 });
 
 it.each([
