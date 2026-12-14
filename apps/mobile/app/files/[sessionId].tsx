@@ -80,6 +80,8 @@ import {
 import {
   buildFileBrowserGridItems,
   buildWorkdirPathLevels,
+  FILE_BROWSER_DOC_THUMB_WIDTH,
+  fileBrowserGridLayout,
   fileThumbKind,
   filterFileNameMatches,
   normalizeRemoteOpDirEntries,
@@ -119,7 +121,6 @@ import type { RemoteSession } from '@/session/types';
 import { fontWeight, lineHeight, monoFont, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { docThumbSnippetType, iconSize, iconStroke, radius, spacing, typeScale } from '@/theme/tokens';
 
-const GRID_COLUMNS = 3;
 const NOTICE_DISMISS_MS = 2500;
 const SEARCH_FILES_CAP = 20000;
 
@@ -738,8 +739,7 @@ function RemoteFileBrowserContent() {
   const summary = summarizeFileBrowserGrid(items);
   const isRoot = relPath === '';
   const noWorkdir = !!session && !workdir;
-  const gridColumns = Math.min(6, Math.max(GRID_COLUMNS, Math.floor(screenWidth / 130)));
-  const cellWidth = Math.floor((screenWidth - spacing.lg * 2 - spacing.md * (gridColumns - 1)) / gridColumns);
+  const { gridColumns, cellWidth } = fileBrowserGridLayout(screenWidth, Platform.OS === 'android');
 
   const renderGridItem = useCallback(({ item }: { item: FileBrowserGridItem }) => (
     <GridCell
@@ -936,9 +936,10 @@ function RemoteFileBrowserContent() {
         </Text>
       ) : viewMode === 'grid' ? (
         <FlatList
-          columnWrapperStyle={styles.gridRow}
+          columnWrapperStyle={gridColumns > 1 ? styles.gridRow : undefined}
           contentContainerStyle={styles.gridContent}
           data={items}
+          ItemSeparatorComponent={gridColumns === 1 ? GridRowSeparator : undefined}
           key={`grid-${gridColumns}`}
           keyExtractor={(item) => item.key}
           ListEmptyComponent={(!loading ? <Text style={styles.searchHint}>{t('files.browser.folderEmpty')}</Text> : null) ?? undefined}
@@ -1127,6 +1128,10 @@ function RealDocThumb({
       </Text>
     </View>
   );
+}
+
+function GridRowSeparator() {
+  return <View style={{ height: spacing.lg }} />;
 }
 
 function ListSeparator() {
@@ -1600,7 +1605,8 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     height: 104,
     paddingHorizontal: spacing.sm,
     paddingVertical: spacing.sm,
-    width: 80,
+    width: FILE_BROWSER_DOC_THUMB_WIDTH,
+    maxWidth: Platform.OS === 'android' ? '100%' : undefined,
   },
   docSnippetText: {
     color: colors.textSecondary,
