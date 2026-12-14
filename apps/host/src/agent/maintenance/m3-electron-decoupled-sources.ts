@@ -28,7 +28,7 @@ interface MaintenanceGrant {
 interface MaintenancePorts {
   getMaker: TidyTurnResources['getMaker'];
   inspectModel?(): Promise<LocalTidyInspection | null>;
-  readSubscriptionPoolModelAvailability?: TidyModelAvailabilityReader;
+  readSubscriptionPoolModelAvailability: TidyModelAvailabilityReader;
   demotedBotIds(): readonly string[];
   policyChanged(): void;
   sessionPatched(id: string, patch: { hiddenAt?: string; status?: 'archived'; updatedAt?: string }): void;
@@ -36,6 +36,8 @@ interface MaintenancePorts {
 }
 
 export function createHostMaintenanceLeafCommands(ports: MaintenancePorts) {
+  if (typeof ports.readSubscriptionPoolModelAvailability !== 'function')
+    throwIpcError('PRECONDITION_FAILED', 'Tidy quota availability reader unavailable');
   const db = getCurrentDbClientSnapshot();
   const owner = activeOwnerScopeKey();
   const profile = getUserDataDir();
@@ -110,7 +112,7 @@ export function createHostMaintenanceLeafCommands(ports: MaintenancePorts) {
         return resolveLocalTidyRoutes(
           inspected,
           getSelectedNewMakerRoute(owner),
-          ports.readSubscriptionPoolModelAvailability,
+          (providerId, model) => ports.readSubscriptionPoolModelAvailability(providerId, model),
           writable,
         );
       },

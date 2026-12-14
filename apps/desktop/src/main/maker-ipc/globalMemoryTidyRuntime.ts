@@ -207,7 +207,12 @@ async function resolveTidyRoutes(scope: string): Promise<LocalTidyRoute[]> {
   const assertScope = () => { if (activeOwnerScopeKey() !== scope) throw new Error('OWNER_CHANGED'); };
   const inspected = await inspectAppDefaultModel().catch(() => null);
   assertScope();
-  return resolveLocalTidyRoutes(inspected, getSelectedNewMakerRoute(scope), readSubscriptionPoolModelAvailability, assertScope);
+  return resolveLocalTidyRoutes(
+    inspected,
+    getSelectedNewMakerRoute(scope),
+    (providerId, model) => readSubscriptionPoolModelAvailability(providerId, model),
+    assertScope,
+  );
 }
 
 async function hideTidySessionInDb(sessionId: string): Promise<void> {

@@ -780,10 +780,10 @@ export function selectLocalTidyRoutes(
 
 export async function prioritizeLocalTidyRoutes(
   routes: readonly LocalTidyRoute[],
-  readPoolModelAvailability?: TidyModelAvailabilityReader,
+  readPoolModelAvailability: TidyModelAvailabilityReader,
   assertCurrent?: () => void,
 ): Promise<LocalTidyRoute[]> {
-  if (!readPoolModelAvailability || routes.length <= 1) {
+  if (routes.length <= 1) {
     assertCurrent?.();
     return [...routes];
   }
@@ -821,8 +821,8 @@ export async function prioritizeLocalTidyRoutes(
 
 export async function resolveLocalTidyRoutes(
   inspected: LocalTidyInspection | null,
-  savedLocalFallback?: ModelRoute | null,
-  readPoolModelAvailability?: TidyModelAvailabilityReader,
+  savedLocalFallback: ModelRoute | null | undefined,
+  readPoolModelAvailability: TidyModelAvailabilityReader,
   assertCurrent?: () => void,
 ): Promise<LocalTidyRoute[]> {
   return prioritizeLocalTidyRoutes(
