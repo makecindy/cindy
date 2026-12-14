@@ -262,13 +262,19 @@ export function createHostSessionHandoff(ports: {
       ports.assertProviderExecutionSupported('', execution.providerId);
       return execution;
     },
-    prepareWorktree: async (id, directory, baseRef) => {
+    prepareWorktree: async (id, directory, baseRef, signal) => {
       const assertOwner = captureOwner(true);
       const prepared = await prepareHandoffWorktree({
         getForSession, listAll, detectCwd: ports.worktree.detect, listBranches: ports.worktree.listBranches,
         suggestName: ports.worktree.suggestName, createId: () => id, ...hostHandoffSourceResolvers, resolveCommit: revParseCommit,
-        createWorktree: request => ports.worktree.createWorktree(request, { awaitFullCheckout: true, assertWriteAllowed: assertOwner }),
-      }, undefined, directory, baseRef ? { sourceRef: baseRef } : undefined);
+        createWorktree: (request, opts) => ports.worktree.createWorktree(request, {
+          awaitFullCheckout: true,
+          assertWriteAllowed: assertOwner,
+          ...(opts?.signal ? { signal: opts.signal } : {}),
+        }),
+      }, undefined, directory, baseRef || signal
+        ? { ...(baseRef ? { sourceRef: baseRef } : {}), ...(signal ? { signal } : {}) }
+        : undefined);
       return prepared.ok
         ? { ok: true, path: prepared.meta.path, baseRef: prepared.meta.sourceBranch,
           ...(prepared.staleBaseReason ? { staleBaseReason: prepared.staleBaseReason } : {}) }
@@ -288,14 +294,22 @@ export function createHostSessionHandoff(ports: {
           ? { ok: true as const, baseRepo: res.baseRepo }
           : { ok: false as const, errorCode: 'WORKTREE_UNAVAILABLE', message: res.message };
       },
-      beginAsyncWorktree: async ({ sessionId, baseRepo, workingDir }: { sessionId: string; baseRepo: string; workingDir: string }) => {
+      beginAsyncWorktree: async ({ sessionId, baseRepo, workingDir, sourceRef, signal }: {
+        sessionId: string;
+        baseRepo: string;
+        workingDir: string;
+        sourceRef?: string;
+        signal?: AbortSignal;
+      }) => {
         const outcome = await ports.provisioning!.beginProvisioning({
           sessionId,
           baseRepo,
           workingDir,
+          ...(sourceRef ? { sourceRef } : {}),
+          ...(signal ? { callerSignal: signal } : {}),
         });
         if (outcome.state === 'ready') return { state: 'ready' as const, path: outcome.meta.path, baseRef: outcome.meta.sourceBranch, staleBaseReason: outcome.staleBaseReason };
-        if (outcome.state === 'failed') return { state: 'failed' as const, message: outcome.message };
+        if (outcome.state === 'failed') return { state: 'failed' as const, message: outcome.message, ...(outcome.cancelled ? { cancelled: true as const } : {}) };
         return { state: 'provisioning' as const };
       },
       rollbackUnsentSession: async (id: string) => {
