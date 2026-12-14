@@ -177,7 +177,7 @@ import { CindyMakeEditingActions } from '@/components/cindy-make/CindyMakeEditin
 import { useCindyMakeEditing } from '@/components/cindy-make/useCindyMakeEditing';
 import { useCindyMakeState } from '@/lib/cindyMakeState';
 import { resolveLearnDesktopCommandFeedback } from '@/features/learn/desktopCommandFeedback';
-import { openSideChatTab, sideChatUnavailableKey, watchSideChatTabs } from '@/features/right-sidebar/lib/openSideChatTab';
+import { continueSideChatTab, openSideChatTab, sideChatUnavailableKey, watchSideChatTabs } from '@/features/right-sidebar/lib/openSideChatTab';
 import { GoalIndicator } from '@/components/new-chat/GoalIndicator';
 import { PinnedPlanPanel } from '@/components/new-chat/PinnedPlanPanel';
 import { sessionsStore } from '@/lib/sessionsStore';
@@ -6413,9 +6413,12 @@ function CCAgentSessionContent({
       : sessionId;
 
   const handleAskInSideChat = useCallback(
-    (quote: string): Promise<boolean> =>
-      sessionId ? openSideChatTab(sessionId, { quote }) : Promise.resolve(false),
-    [openSideChatTab, sessionId],
+    async (quote: string, options?: { continueCurrent?: boolean }): Promise<boolean> => {
+      if (!sessionId) return false;
+      if (options?.continueCurrent && await continueSideChatTab(sessionId, quote)) return true;
+      return openSideChatTab(sessionId, { quote });
+    },
+    [sessionId],
   );
   const providersContextValue = useMemo(() => ({ providers }), [providers]);
   const pendingMcpSetup = useMcpSetupRequest(sessionId ?? null, !remoteDeviceId && !readOnly);

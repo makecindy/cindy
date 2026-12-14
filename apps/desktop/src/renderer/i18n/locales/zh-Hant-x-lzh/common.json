@@ -19705,6 +19705,7 @@
       "originNamed": "此對話出自「{{title}}」之側欄追問。",
       "originUnavailable": "此對話出自側欄追問，原差事今不可啟。",
       "opening": "方啟…",
+      "continueHint": "按 Ctrl/⌘ 而擊,可併引文於當前追問",
       "notReady": "主差事尚未答一回，且稍安勿躁。",
       "unsupported": "此 Agent 之遠端差事暫不支援旁問。",
       "updateHost": "請先更新行差事之機，再開旁問。",

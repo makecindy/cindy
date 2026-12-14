@@ -19822,6 +19822,7 @@
       "originNamed": "This conversation started in a side chat from “{{title}}”.",
       "originUnavailable": "This conversation started in a side chat. The original session is unavailable.",
       "opening": "Opening…",
+      "continueHint": "Ctrl/⌘-click to add the quote to your current follow-up",
       "notReady": "Wait for the main session to complete its first reply.",
       "unsupported": "This session's agent runs in another execution environment. Side chat is not available here yet.",
       "updateHost": "Update the computer running this session to open a side chat.",

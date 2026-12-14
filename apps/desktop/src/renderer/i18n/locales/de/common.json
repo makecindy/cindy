@@ -19787,6 +19787,7 @@
       "originNamed": "Dieses Gespräch begann als Rückfrage zu „{{title}}“.",
       "originUnavailable": "Dieses Gespräch begann als Rückfrage. Die ursprüngliche Aufgabe ist nicht verfügbar.",
       "opening": "Wird geöffnet…",
+      "continueHint": "Strg/⌘-Klick fügt das Zitat zur aktuellen Rückfrage hinzu",
       "notReady": "Warte, bis die Hauptaufgabe ihre erste Antwort abgeschlossen hat.",
       "unsupported": "Der Agent dieser Aufgabe läuft in einer anderen Ausführungsumgebung. Nebenchats sind hier noch nicht verfügbar.",
       "updateHost": "Aktualisiere den Computer, auf dem diese Aufgabe läuft, um einen Nebenchat zu öffnen.",

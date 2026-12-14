@@ -299,6 +299,17 @@ describe('SelectionQuoteButton — message body selection actions', () => {
     expect(screen.queryByRole('button', { name: 'chat.sideChat.title' })).toBeNull();
   });
 
+  it.each([['ctrlKey'], ['metaKey']])('continues the current side chat when %s is held', async (modifier) => {
+    const onAskInSideChat = vi.fn(async () => true);
+    await renderMessages(onAskInSideChat);
+    const start = screen.getByText(assistantText);
+    selectText(start, start);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'chat.sideChat.title' }), { [modifier]: true });
+    });
+    expect(onAskInSideChat).toHaveBeenCalledExactlyOnceWith(start.textContent, { continueCurrent: true });
+  });
+
   it('omits message metadata from a cross-message native quote', async () => {
     await renderMessages();
     const selection = selectText(screen.getByText(userText), screen.getByText(assistantText));

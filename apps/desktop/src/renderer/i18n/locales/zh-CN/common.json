@@ -19713,6 +19713,7 @@
       "originNamed": "这条对话来自「{{title}}」的侧边追问。",
       "originUnavailable": "这条对话来自侧边追问，原任务当前无法打开。",
       "opening": "正在打开…",
+      "continueHint": "按住 Ctrl/⌘ 点击,可把引用追加到当前追问",
       "notReady": "请先等待主任务完成一次回答。",
       "unsupported": "此任务的 Agent 运行在其他执行环境中，暂不支持侧边追问。",
       "updateHost": "请先更新执行任务的电脑，再打开侧边追问。",

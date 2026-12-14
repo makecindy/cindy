@@ -19806,6 +19806,7 @@
       "originNamed": "Percakapan ini dimulai di obrolan samping dari “{{title}}”.",
       "originUnavailable": "Percakapan ini dimulai di obrolan samping. Tugas asalnya tidak tersedia.",
       "opening": "Sedang membuka…",
+      "continueHint": "Ctrl/⌘ + klik untuk menambahkan kutipan ke pertanyaan lanjutan saat ini",
       "notReady": "Tunggu tugas utama menyelesaikan balasan pertamanya.",
       "unsupported": "Agent tugas ini berjalan di lingkungan eksekusi lain; obrolan samping belum didukung di sini.",
       "updateHost": "Perbarui dulu komputer yang menjalankan tugas ini, lalu buka obrolan samping.",

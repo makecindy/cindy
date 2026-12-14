@@ -428,7 +428,7 @@ interface MessageStreamProps {
   header?: ReactNode;
   footer?: ReactNode;
   historyVisibleAfter?: number;
-  onAskInSideChat?: (quote: string) => Promise<boolean>;
+  onAskInSideChat?: (quote: string, options?: { continueCurrent?: boolean }) => Promise<boolean>;
   sessionId?: string;
   quoteDraftKey?: string;
   sessionTitle?: string | null;
