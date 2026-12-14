@@ -37,8 +37,9 @@ const outsideDir = path.join(tmpUserData, 'outside');
 const logWarnMock = vi.fn();
 const logInfoMock = vi.fn();
 const grantAttachmentsMock = vi.fn();
-const { packGhostDirMock, scaffoldGhostDirMock, forgeInstallPackageMock } = vi.hoisted(() => ({
+const { packGhostDirMock, prepareForgePackageMock, scaffoldGhostDirMock, forgeInstallPackageMock } = vi.hoisted(() => ({
   packGhostDirMock: vi.fn(),
+  prepareForgePackageMock: vi.fn(),
   scaffoldGhostDirMock: vi.fn(),
   forgeInstallPackageMock: vi.fn(),
 }));
@@ -271,6 +272,7 @@ vi.mock('../../cindy-brain/cardService.js', async importOriginal => ({
 vi.mock('../../cindy-brain/forge.js', () => ({
   FORGE_GUIDE: 'guide',
   packGhostDir: packGhostDirMock,
+  prepareForgePackage: prepareForgePackageMock,
   scaffoldGhostDir: scaffoldGhostDirMock,
 }));
 vi.mock('../../cindy-brain/forgePackStaging.js', () => ({
@@ -558,6 +560,7 @@ beforeEach(() => {
     remoteHostId: null,
   });
   packGhostDirMock.mockReset();
+  prepareForgePackageMock.mockReset();
   packGhostDirMock.mockResolvedValue({
     ok: false,
     errorCode: 'MANIFEST_INVALID',
@@ -683,6 +686,77 @@ describe('Forge session workdir gate', () => {
     expect(completeForgePackStagingMock).not.toHaveBeenCalled();
   });
 
+  it('checks the declared Desktop composer behavior without writing an artifact', async () => {
+    const workdir = fs.realpathSync.native(tmpUserData);
+    const dir = path.join(workdir, 'authoring-review-source');
+    fs.mkdirSync(dir);
+    const files = {
+      'ghost.json': JSON.stringify({
+        schemaVersion: 3, minCindyVersion: '1.2.3',
+        id: 'entry-review', name: 'Entry review', version: '1.0.0', kind: 'chip', entry: 'main.js',
+        mcpApps: {
+          ui: { resources: [{ uri: 'ui://action', file: 'action.html' }], tools: {} },
+          host: {
+            views: [{ id: 'action', title: 'Action', resourceUri: 'ui://action', scope: 'task' }],
+            contributions: [
+              { id: 'ordinary', title: 'Open', view: 'action', position: 'composer.toolbar', presentation: 'popover', icon: 'sparkles' },
+              { id: 'inline', title: 'Run', view: 'action', position: 'composer.toolbar', composerAction: 'inline', visible: true },
+              { id: 'above', title: 'Review', view: 'action', position: 'composer.header', icon: 'sparkles' },
+            ],
+          },
+        },
+      }),
+      'main.js': '',
+      'action.html': '<p>Action</p>',
+    };
+    for (const [file, content] of Object.entries(files)) fs.writeFileSync(path.join(dir, file), content);
+    const { prepareForgePackage } = await vi.importActual<typeof import('../../cindy-brain/forge.js')>('../../cindy-brain/forge.js');
+    const { isPathInsideDir } = await vi.importActual<typeof import('../../cindy-brain/dirDeposit.js')>('../../cindy-brain/dirDeposit.js');
+    prepareForgePackageMock.mockImplementationOnce(prepareForgePackage);
+    sessionSnapshotMock.mockResolvedValueOnce({ workingDir: workdir, permissionMode: 'auto', planModeEnabled: false, remoteHostId: null });
+
+    const server = createCindyGhostsMcpServer(makeDeps());
+    const client = new Client({ name: 'forge-authoring-review', version: '1' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    try {
+      await server.connect(serverTransport);
+      await client.connect(clientTransport);
+      await isPathInsideDirMock.withImplementation(isPathInsideDir, async () => {
+        const receipt = await client.callTool({ name: 'ghost_forge_pack', arguments: { dir, intent: 'check' } });
+        const content = receipt.content as Array<{ text: string }>;
+        const result = JSON.parse(content[0].text);
+        if (!result.ok) throw new Error(result.message);
+
+        expect(result).toMatchObject({
+          ok: true, checked: true,
+          authoring: {
+            pluginIcon: { source: 'default' },
+            composerButtons: [
+              { id: 'ordinary', placement: 'toolbar-middle', label: 'text', opens: 'popover' },
+              { id: 'inline', placement: 'toolbar-start', label: 'icon', opens: 'inline', initiallyVisible: true },
+              { id: 'above', placement: 'above-composer', label: 'icon', opens: 'sidebar' },
+            ],
+            notes: expect.arrayContaining([
+              expect.stringContaining('已选默认直接沿用'),
+              expect.stringContaining('已选图片核对嵌入结果'),
+              expect.stringContaining('已记录漏选则在本轮处理'),
+              expect.stringContaining('scope:"task"'),
+            ]),
+          },
+        });
+        expect(result).not.toHaveProperty('cindyPath');
+        expect(result).not.toHaveProperty('publishToken');
+      });
+    } finally {
+      await client.close();
+      await server.close();
+    }
+    expect(fs.readdirSync(dir).sort()).toEqual(Object.keys(files).sort());
+    expect(packGhostDirMock).not.toHaveBeenCalled();
+    expect(completeForgePackStagingMock).not.toHaveBeenCalled();
+    expect(forgeInstallPackageMock).not.toHaveBeenCalled();
+  });
+
   it('installs only through the explicit Forge install method and binds the packed bytes', async () => {
     const bytes = Buffer.from('packed');
     const cindyPath = path.join(WORKDIR, 'plugin-src', 'demo-1.0.0.cindy');
@@ -690,11 +764,18 @@ describe('Forge session workdir gate', () => {
       ok: true,
       buf: bytes,
       cindyPath,
-      manifest: { id: 'demo', name: 'Demo', version: '1.0.0' },
+      manifest: {
+        id: 'demo', name: 'Demo', version: '1.0.0', icon: 'assets/original.png',
+        schemaVersion: 3, tools: [{ name: 'refresh' }],
+        mcpApps: { host: { contributions: [
+          { id: 'refresh', title: 'Refresh', tool: 'refresh', position: 'composer.toolbar' },
+        ] } },
+      },
     });
 
     const result = await makeDeps().forgeInstall({
       dir: path.join(WORKDIR, 'plugin-src'),
+      iconSource: 'unavailable-image',
     });
 
     expect(forgeInstallPackageMock).toHaveBeenCalledWith(cindyPath, {
@@ -710,6 +791,11 @@ describe('Forge session workdir gate', () => {
       id: 'demo',
       enabled: true,
       publishTargets: ['organization', 'public'],
+      authoring: {
+        pluginIcon: { source: 'bundled', file: 'assets/original.png' },
+        composerButtons: [{ id: 'refresh', placement: 'toolbar-middle', label: 'text', opens: 'tool' }],
+      },
+      note: expect.stringContaining('包内保留源码原图标'),
     });
     expect(completeForgePackStagingMock).not.toHaveBeenCalled();
   });

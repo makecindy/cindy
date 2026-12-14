@@ -71,7 +71,7 @@ import { acquireDeviceSendSlot, resetDeviceResponsivenessTracking, settleDeviceS
 import { revokedDevicesStore } from '../device-link/revokedDevicesStore';
 import { localNetworkStore, type NetworkState } from '../device-link/localNetworkStatus';
 import { remoteSessionStore, sessionPendingWrites } from '../session/remoteSessionStore';
-import { restoreHomeListAfterSync, restoreHomeListBeforeSync } from '../session/homeListRestore';
+import { reconcileHomeListSeeds, restoreHomeListAfterSync, restoreHomeListBeforeSync } from '../session/homeListRestore';
 import { __testing as homeCache, clearCachedHomeListSnapshot, flushHomeListSnapshotPersist } from '../session/mobileHomeListCache';
 import { getRemoteHistoryView, mountRemoteHistoryView } from '../session/remoteHistoryViews';
 import { normalizeRemoteMessages } from '../session/messageNormalize';
@@ -981,16 +981,16 @@ describe('Provider device roster reads', () => {
       { deviceId: 'offline', deviceName: 'Offline', sessions: [noticeSession('kept', now, now)] },
     ] };
     try {
-      expect(restoreHomeListBeforeSync('fixture', snapshot, 'cleared', false, initial)).toBe(false);
+      expect(restoreHomeListBeforeSync('fixture', snapshot, 'cleared', undefined)).toBe(false);
       expect(remoteSessionStore.getHomeSessions()).toEqual([]);
-      expect(restoreHomeListBeforeSync('fixture', snapshot, 'cleared', true, initial)).toBe(true);
+      expect(restoreHomeListBeforeSync('fixture', snapshot, 'cleared', initial)).toBe(true);
       expect(remoteSessionStore.getHomeSessions().map(row => row.id)).toEqual(['kept']);
       auth.apiFetch.mockRejectedValueOnce(Object.assign(new Error('denied'), { statusCode: 403 }));
       await act(async () => {
         await expect(context.readDeviceList({ fresh: true })).rejects.toThrow('denied');
       });
       expect(readAccess?.()).toBeNull();
-      expect(restoreHomeListBeforeSync('fixture', snapshot, 'cleared', true, readAccess?.())).toBe(false);
+      expect(restoreHomeListBeforeSync('fixture', snapshot, 'cleared', readAccess?.())).toBe(false);
       expect(remoteSessionStore.getHomeSessions()).toEqual([]);
       await act(async () => { await context.readDeviceList({ fresh: true }); });
       expect(readAccess?.()).toBeTypeOf('number');
@@ -1025,7 +1025,9 @@ describe('Provider device roster reads', () => {
     })) };
     try {
       expect(remoteSessionStore.getSessions()).toEqual([]);
-      restoreHomeListAfterSync('fixture', snapshot, roster.rawAccountDevices ?? [], roster.devices);
+      setMobileAuthOwner('fixture');
+      const eligible = reconcileHomeListSeeds(roster.rawAccountDevices ?? [], roster.devices);
+      restoreHomeListAfterSync('fixture', snapshot, eligible, roster.devices);
       await flushHomeListSnapshotPersist();
       expect(remoteSessionStore.getHomeSessions().map(row => row.id)).toEqual(['allowed']);
       const key = homeCache.storageKeyForUser('fixture');
@@ -1034,6 +1036,7 @@ describe('Provider device roster reads', () => {
       expect(JSON.parse(writes[0][1]).devices).toEqual([expect.objectContaining({ deviceId: 'allowed' })]);
     } finally {
       remoteSessionStore.clear();
+      setMobileAuthOwner(null);
       await clearCachedHomeListSnapshot();
     }
   });

@@ -17,15 +17,9 @@ export function restoreHomeListBeforeSync(
   userId: string,
   snapshot: CachedHomeListState,
   roster: HomeDeviceRosterState,
-  onTime: boolean,
   accessEpoch: number | null | undefined,
-  retainUntilSync?: (snapshot: CachedHomeListState) => void,
 ): boolean {
   if (accessEpoch === null || (roster === 'cleared' && accessEpoch === undefined)) return false;
-  if (roster === 'cleared' && !onTime) {
-    retainUntilSync?.(snapshot);
-    return false;
-  }
   for (const device of snapshot.devices) {
     if (revokedDevicesStore.has(device.deviceId)) continue;
     if (device.projectAliases) hydrateRemoteProjectAliases(userId, device.deviceId, device.projectAliases);
@@ -34,22 +28,25 @@ export function restoreHomeListBeforeSync(
   return true;
 }
 
-export function reconcileHomeListSeeds(accountDirectory: readonly DeviceView[], currentDevices: readonly DeviceView[]): void {
+export function reconcileHomeListSeeds(
+  accountDirectory: readonly DeviceView[],
+  currentDevices: readonly DeviceView[],
+): ReadonlySet<string> {
   const listed = new Set(eligibleDevices(accountDirectory).map(device => device.deviceId));
   const masked = new Set(currentDevices
     .filter(device => !isSharedTaskPeer(device.deviceId) && !listed.has(device.deviceId))
     .map(device => device.deviceId));
   if (masked.size > 0) remoteSessionStore.discardCachedDeviceSessions(id => masked.has(id));
+  return listed;
 }
 
 export function restoreHomeListAfterSync(
   userId: string,
   snapshot: CachedHomeListState,
-  accountDirectory: readonly DeviceView[],
+  listed: ReadonlySet<string>,
   currentDevices: readonly DeviceView[],
 ): void {
-  if (!snapshot.devices.length || !accountDirectory.length) return;
-  const listed = new Set(eligibleDevices(accountDirectory).map(device => device.deviceId));
+  if (!snapshot.devices.length || !listed.size) return;
   const available = new Map(eligibleDevices(currentDevices)
     .filter(device => listed.has(device.deviceId))
     .map(device => [device.deviceId, device.name]));

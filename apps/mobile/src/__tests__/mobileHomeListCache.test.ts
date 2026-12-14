@@ -460,7 +460,7 @@ describe('mobileHomeListCache', () => {
       const initial = await read.initial;
       expect(initial.timedOut).toBe(false);
       expect(initial.value.displayOrder).toEqual(order);
-      expect(restoreHomeListBeforeSync(USER_ID, initial.value, 'cleared', true, 0)).toBe(true);
+      expect(restoreHomeListBeforeSync(USER_ID, initial.value, 'cleared', 0)).toBe(true);
       expect(remoteSessionStore.getHomeSessions()).toHaveLength(5);
       remoteSessionStore.upsertDeviceSession('disabled', 'Current', makeSession('live', 'disabled'));
       const release = sessionPendingWrites.track('pending', ['title']);
@@ -484,46 +484,6 @@ describe('mobileHomeListCache', () => {
     }
   });
 
-  it('retains a timed-out read for the first sync without seeding a cleared roster', async () => {
-    const { remoteSessionStore } = await import('@/session/remoteSessionStore');
-    const { restoreHomeListBeforeSync, restoreHomeListAfterSync } = await import('@/session/homeListRestore');
-    const { clearCachedHomeListSnapshot, getCachedHomeListState } = await import('@/session/mobileHomeListCache');
-    const directory = [computer('a', true), computer('b', false)];
-    remoteSessionStore.clear();
-    vi.useFakeTimers();
-    try {
-      await clearCachedHomeListSnapshot();
-      await cacheHomeListSnapshot(USER_ID, [
-        makeSession('old', 'a'), makeSession('offline', 'b'), makeSession('unbound', 'removed'),
-      ]);
-      const snapshot = await getCachedHomeListState(USER_ID);
-      const read = startBoundedStartupRead(new Promise<typeof snapshot>(resolve => {
-        setTimeout(() => resolve(snapshot), 2001);
-      }), { devices: [], displayOrder: null });
-      await vi.advanceTimersByTimeAsync(2000);
-      expect((await read.initial).timedOut).toBe(true);
-      await vi.advanceTimersByTimeAsync(1);
-      const late = await read.completion;
-      expect(late.ok).toBe(true);
-      const retain = vi.fn<(pending: typeof snapshot) => void>();
-      for (const access of [null, undefined]) {
-        expect(restoreHomeListBeforeSync(USER_ID, late.value, 'cleared', false, access, retain)).toBe(false);
-      }
-      expect(retain).not.toHaveBeenCalled();
-      expect(restoreHomeListBeforeSync(USER_ID, late.value, 'cleared', false, 0, retain)).toBe(false);
-      expect(retain).toHaveBeenCalledExactlyOnceWith(snapshot);
-      expect(remoteSessionStore.getSessions()).toEqual([]);
-      remoteSessionStore.setDeviceSessions('a', 'A', []);
-      restoreHomeListAfterSync(USER_ID, retain.mock.calls[0][0], directory, directory);
-      expect(remoteSessionStore.getHomeSessions().map(row => row.id)).toEqual(['offline']);
-      await vi.advanceTimersByTimeAsync(1201);
-      expect((await getCachedHomeListSnapshot(USER_ID)).map(device => device.deviceId)).toEqual(['b']);
-    } finally {
-      remoteSessionStore.clear();
-      await clearCachedHomeListSnapshot();
-    }
-  });
-
   it('keeps a joined shared task when offline presence races the account directory', async () => {
     const { remoteSessionStore } = await import('@/session/remoteSessionStore');
     const { reconcileHomeListSeeds, restoreHomeListBeforeSync } = await import('@/session/homeListRestore');
@@ -542,7 +502,7 @@ describe('mobileHomeListCache', () => {
       await clearCachedHomeListSnapshot();
       await cacheHomeListSnapshot(USER_ID, [makeSession('shared', peer), makeSession('ghost', 'removed')]);
       const snapshot = await getCachedHomeListState(USER_ID);
-      expect(restoreHomeListBeforeSync(USER_ID, snapshot, 'cleared', true, 0)).toBe(true);
+      expect(restoreHomeListBeforeSync(USER_ID, snapshot, 'cleared', 0)).toBe(true);
       expect(remoteSessionStore.getHomeSessions()).toHaveLength(2);
       expect(projected.map(device => device.deviceId)).toContain(peer);
       reconcileHomeListSeeds(raw, projected);
@@ -563,7 +523,7 @@ describe('mobileHomeListCache', () => {
 
   it.each([false, true])('restores only the unsynced computer when the startup read finishes late (already flushed: %s)', async flushed => {
     const { remoteSessionStore } = await import('@/session/remoteSessionStore');
-    const { restoreHomeListAfterSync } = await import('@/session/homeListRestore');
+    const { reconcileHomeListSeeds, restoreHomeListAfterSync } = await import('@/session/homeListRestore');
     const { clearCachedHomeListSnapshot, getCachedHomeListState, prefetchCachedHomeListState, scheduleHomeListSnapshotPersist } =
       await import('@/session/mobileHomeListCache');
     const storage = (await import('@react-native-async-storage/async-storage')).default;
@@ -589,7 +549,7 @@ describe('mobileHomeListCache', () => {
       deliver();
       const late = await read.completion;
       expect(late.ok).toBe(true);
-      restoreHomeListAfterSync(USER_ID, late.value, devices, devices);
+      restoreHomeListAfterSync(USER_ID, late.value, reconcileHomeListSeeds(devices, devices), devices);
       expect(remoteSessionStore.getHomeSessions().map(row => row.id).sort()).toEqual(['fresh', 'offline']);
       expect(remoteSessionStore.getSessions().find(row => row.id === 'offline')).toMatchObject({
         cacheSeeded: true, deviceLinkDeviceName: 'Current b',
@@ -605,7 +565,7 @@ describe('mobileHomeListCache', () => {
 
   it('requires current directory membership and access even for devices absent from memory during sync', async () => {
     const { remoteSessionStore } = await import('@/session/remoteSessionStore');
-    const { restoreHomeListAfterSync } = await import('@/session/homeListRestore');
+    const { reconcileHomeListSeeds, restoreHomeListAfterSync } = await import('@/session/homeListRestore');
     const { revokedDevicesStore } = await import('@/device-link/revokedDevicesStore');
     const { getCachedHomeListState } = await import('@/session/mobileHomeListCache');
     const directory = [computer('empty', true), computer('revoked', false), computer('disabled', true),
@@ -625,7 +585,7 @@ describe('mobileHomeListCache', () => {
       for (const status of ['archived', 'deleted'] as const) {
         remoteSessionStore.applySessionPatch(status, status, { status });
       }
-      restoreHomeListAfterSync(USER_ID, snapshot, directory, current);
+      restoreHomeListAfterSync(USER_ID, snapshot, reconcileHomeListSeeds(directory, current), current);
       expect(remoteSessionStore.getSessions()).toEqual([]);
     } finally {
       revokedDevicesStore.clearAll();
