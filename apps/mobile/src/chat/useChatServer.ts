@@ -25,7 +25,7 @@ import { cacheChatRoster, forgetRemoteResource, hideCachedChatRooms, markRemoteR
 import { useRemoteSyncCoordinator } from '@/device-link/remoteSyncTask';
 import type { BotGroupChatState } from '@/session/useBotGroupChat';
 import { createChatOptimisticReadStore, type ChatOptimisticReadSendResult, type ChatOptimisticReadStore } from '@cindy/maker-shared/optimistic-read-state';
-import { chatAccessLost, chatCursor, chatGroupAssistantChanged, chatGroupView, chatId, chatThreadMetadata, chatHttpsUrl, chatRateLimitDeadline, chatRetryWaitMs, chatRoomRow, chatReadAt, chatReadSequence, chatLastReplyAt, chatLastReplySequence, createChatServerClient, type ChatAccountIdentity, type ChatActor, type ChatMessage, type ChatRoom, type ChatThreadListOptions, type ChatThreadListPage, type ThreadBackfill, type ChatPage, type ChatRequest, type ChatSnapshot, type ResolveChatServerMedia } from './chatServerClient';
+import { chatAccessLost, chatCursor, chatGroupAssistantChanged, chatGroupView, chatId, chatThreadMetadata, chatHttpsUrl, chatRateLimitDeadline, chatRetryWaitMs, chatRoomRow, chatReadAt, chatReadSequence, chatLastReplyAt, chatLastReplySequence, createChatServerClient, mergeConcurrentOlderChatPage, type ChatAccountIdentity, type ChatActor, type ChatMessage, type ChatRoom, type ChatThreadListOptions, type ChatThreadListPage, type ThreadBackfill, type ChatPage, type ChatRequest, type ChatSnapshot, type ResolveChatServerMedia } from './chatServerClient';
 import type { TeammateActivity } from '@cindy/maker-shared/teammate-status';
 import { subscribeChatServer, type ChatChangesFrame } from './chatServerSubscription';
 import { createChatHistory, type ChatHistory } from '@cindy/maker-shared/chat-history';
@@ -651,7 +651,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
   const actorsRead = useRef({ identity, ok: false });
   const opening = useRef({ identity, at: Date.now(), shownMs: cached ? 0 : -1, source: cached ? 'memory' : '', fresh: false });
   if (opening.current.identity !== identity) opening.current = { identity, at: Date.now(), shownMs: cached ? 0 : -1, source: cached ? 'memory' : '', fresh: false };
-  const olderPending = useRef<Promise<void> | null>(null);
+  const olderPending = useRef<{ owner: typeof stopOwner; generation: number; promise: Promise<void> } | null>(null);
   const readingIdsRef = useRef<{ identity: string; ids: Set<string> }>({ identity, ids: new Set() });
   if (readingIdsRef.current.identity !== identity) readingIdsRef.current = { identity, ids: new Set() };
   const readingUpdateSeqRef = useRef(0);
@@ -765,7 +765,9 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
   }, [api, currentIndex, groupId]);
   const hydrate = useCallback(async (previous: NonNullable<typeof page.current>) => {
     const enriched = await api.client.hydrateThreads(groupId, previous.page);
-    if (!valid() || page.current !== previous || olderPending.current) return;
+    const pending = olderPending.current;
+    if (!valid() || page.current !== previous
+      || (pending?.owner === stopOwnerRef.current && pending.generation === accessGeneration.current)) return;
     page.current = { ...previous, page: enriched };
     setState(old => ({ ...old, value: { kind: 'ready', group: view(enriched, previous.self, previous.actors) } }));
     void cacheChatMessages(groupId, { version: 1, page: enriched, self: previous.self, actors: previous.actors }, true);
@@ -1302,23 +1304,40 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
   }, [api, groupId, identity, valid, view, loseAccess, request]);
   const loadOlder = useCallback(() => {
     const previous = page.current;
-    if (!previous || previous.identity !== identity || olderPending.current) return Promise.resolve();
+    const generation = accessGeneration.current;
+    const current = () => valid() && stopOwnerRef.current === stopOwner && accessGeneration.current === generation;
+    if (!enabled || !focused || !current() || !previous || previous.identity !== identity || previous.page.before === null) {
+      return Promise.resolve();
+    }
+    const pending = olderPending.current;
+    if (pending?.owner === stopOwner && pending.generation === generation) return pending.promise;
     setState(old => ({ ...old, loadingOlder: true }));
-    olderPending.current = (async () => {
+    const promise = Promise.resolve().then(async () => {
       try {
-        const next = await api.client.older(groupId, previous.page);
-        if (!valid() || page.current !== previous) return;
-        page.current = { ...previous, page: next };
-        void cacheChatMessages(groupId, { version: 1, page: next, self: previous.self, actors: previous.actors }, true);
-        setState(old => ({ ...old, value: { kind: 'ready', group: view(next, previous.self, previous.actors) }, online: true, loadingOlder: false }));
+        if (!current()) return;
+        const loaded = await api.client.older(groupId, previous.page);
+        const latest = page.current;
+        if (!current() || latest?.identity !== identity) return;
+        const next = latest === previous ? loaded : mergeConcurrentOlderChatPage(previous.page, latest.page, loaded);
+        if (!next) return;
+        page.current = { ...latest, page: next };
+        void cacheChatMessages(groupId, { version: 1, page: next, self: latest.self, actors: latest.actors }, true);
+        setState(old => ({ ...old, value: { kind: 'ready', group: view(next, latest.self, latest.actors) }, online: latest === previous || old.online, loadingOlder: false }));
         void hydrate(page.current).catch(() => undefined);
       } catch (error) {
-        if (valid() && page.current === previous && chatAccessLost(error)) loseAccess();
+        if (!current()) return;
+        if (page.current === previous && chatAccessLost(error)) loseAccess();
         throw error;
-      } finally { olderPending.current = null; if (valid()) setState(old => ({ ...old, loadingOlder: false })); }
-    })();
-    return olderPending.current;
-  }, [identity, api, groupId, valid, view, hydrate, loseAccess]);
+      } finally {
+        if (olderPending.current?.promise === promise) {
+          olderPending.current = null;
+          if (current()) setState(old => ({ ...old, loadingOlder: false }));
+        }
+      }
+    });
+    olderPending.current = { owner: stopOwner, generation, promise };
+    return promise;
+  }, [identity, api, groupId, valid, enabled, focused, stopOwner, view, hydrate, loseAccess]);
   const act = useCallback(async (action: BotGroupRemoteActionId, input?: Record<string, unknown>): Promise<RemoteActionInvokeResponse> => {
     if (['plan-start', 'plan-dismiss', 'plan-continue', 'plan-retry', 'plan-edit'].includes(action)) {
       if (!enabled || !focused || !valid() || threadRootId) throw new Error('OWNER_CHANGED');
@@ -1596,11 +1615,17 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     }
   }, [api, groupId]);
   const followThread = useCallback(async (following: boolean) => {
-    if (!valid() || !enabled || !threadRootId) throw new Error('THREAD_FOLLOW_UNSUPPORTED');
+    const paginatingOwner = stopOwner;
+    const paginatingGeneration = accessGeneration.current;
+    const current = () => valid() && stopOwnerRef.current === paginatingOwner && accessGeneration.current === paginatingGeneration;
+    if (!current() || !enabled || !threadRootId) throw new Error('THREAD_FOLLOW_UNSUPPORTED');
     const operationId = (await import('expo-crypto')).randomUUID();
     const result = await api.client.followThread(groupId, threadRootId, following, operationId);
-    while (olderPending.current) await olderPending.current.catch(() => undefined);
-    if (valid()) {
+    while (current() && olderPending.current?.owner === paginatingOwner
+      && olderPending.current.generation === paginatingGeneration) {
+      await olderPending.current.promise.catch(() => undefined);
+    }
+    if (current()) {
       const latest = page.current;
       if (latest?.identity === identity && latest.page.snapshot.reads) {
         const reads = latest.page.snapshot.reads;
@@ -1613,7 +1638,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
       reload();
     }
     return result.following;
-  }, [valid, enabled, threadRootId, api, groupId, identity, view, reload]);
+  }, [valid, enabled, threadRootId, api, groupId, identity, stopOwner, view, reload]);
   const shareToMain = useCallback(async (messageId: string) => {
     const latest = page.current;
     if (!valid() || !enabled || !latest || latest.identity !== identity) throw new Error('SHARE_UNAVAILABLE');

@@ -169,6 +169,46 @@ function messagePlanId(message: ChatMessage): string | null {
   try { return chatId(card.data.planId); } catch { return null; }
 }
 
+export function mergeConcurrentOlderChatPage(previous: ChatPage, current: ChatPage, loaded: ChatPage): ChatPage | null {
+  const before = previous.before;
+  if (before === null || current.before !== before
+    || current.snapshot.room.id !== previous.snapshot.room.id || loaded.snapshot.room.id !== previous.snapshot.room.id
+    || current.threadRootId !== previous.threadRootId || loaded.threadRootId !== previous.threadRootId
+    || current.historyRevision !== previous.historyRevision || loaded.historyRevision !== previous.historyRevision
+    || (loaded.before !== null && BigInt(chatCursor(loaded.before)) >= BigInt(chatCursor(before)))) return null;
+
+  const known = new Set([...previous.messages, ...current.messages].map(message => message.id));
+  const updates = new Map((current.messageUpdates ?? []).map(message => [message.id, message]));
+  const deletedRoots = new Set(current.snapshot.deletedRootIds);
+  const added: ChatMessage[] = [];
+  for (const message of loaded.messages) {
+    const inThread = current.threadRootId
+      ? message.threadRootId === current.threadRootId || message.id === current.threadRootId
+      : !message.threadRootId;
+    if (!inThread || known.has(message.id) || BigInt(chatCursor(message.seq)) >= BigInt(chatCursor(before))) continue;
+    known.add(message.id);
+    const update = updates.get(message.id);
+    const resolved = update && (update.deleted || (!message.deleted && (update.revision ?? 0) >= (message.revision ?? 0)))
+      ? { ...message, ...update } : message;
+    added.push(deletedRoots.has(message.id) ? { ...resolved, deleted: true } : resolved);
+  }
+
+  const addedIds = new Set(added.filter(message => !message.deleted).map(message => message.id));
+  const planIds = new Set(added.map(messagePlanId));
+  const currentPlans = new Set(current.plans?.map(plan => plan.id));
+  const currentFailures = new Set(current.failures?.map(failure => `${failure.id}:${failure.epoch}`));
+  const plans = (loaded.plans ?? []).filter(plan => planIds.has(plan.id) && !currentPlans.has(plan.id));
+  const failures = (loaded.failures ?? []).filter(failure =>
+    addedIds.has(failure.source_message_id) && !currentFailures.has(`${failure.id}:${failure.epoch}`));
+  return {
+    ...current,
+    messages: [...current.messages, ...added],
+    before: loaded.before,
+    ...(plans.length ? { plans: [...(current.plans ?? []), ...plans] } : {}),
+    ...(failures.length ? { failures: [...(current.failures ?? []), ...failures] } : {}),
+  };
+}
+
 function chatPlanView(plan: ChatPlan, snapshot: ChatSnapshot, self: string): BotGroupPlanView {
   return { id: plan.id, revision: plan.revision, status: plan.status, organizerBotId: plan.organizer_id,
     organizerName: snapshot.members.find(member => member.id === plan.organizer_id)?.name ?? '',

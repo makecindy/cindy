@@ -2454,6 +2454,66 @@ describe('incremental mobile group sync and 429 resilience', () => {
     expect(chat.state).toMatchObject({ kind: 'ready', group: { messages: [{ content: 'First' }, { content: 'Arrived mid-load' }] } });
   });
 
+  it('retains an older page fetched while live messages and edits arrive', async () => {
+    const { opened, deliver } = fakeSockets();
+    const message = (seq: number, text: string, revision = 1) => ({
+      id: `00000000-0000-4000-8000-${String(seq).padStart(12, '0')}`,
+      seq: String(seq), revision, authorId: self, author: { kind: 'human', name: 'Me' },
+      content: [{ type: 'text', text }], createdAt: '2026-10-09', deleted: false, threadRootId: null,
+    });
+    const initial = Array.from({ length: 100 }, (_, index) => message(300 - index, `Message ${index}`));
+    const older = message(200, 'Older page arrived');
+    const live = message(301, 'Live message arrived');
+    const edited = message(300, 'Live edit arrived', 2);
+    const waiting = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<unknown[]>();
+    const original = h.auth.apiFetch.getMockImplementation()!;
+    let olderReads = 0;
+    h.auth.apiFetch.mockImplementation(async (path, options) => {
+      if (path === '/v1/actors') return [];
+      if (path.endsWith('/snapshot')) return { room, members: [], messages: initial, cursor: '300' };
+      if (path.startsWith('/v1/changes?')) return { head: '300', cursor: '300', changes: [], hasMore: false };
+      if (path.includes('/messages?') && path.includes('before=')) { olderReads++; return [older]; }
+      if (path.includes('/messages?')) return initial;
+      if (path.includes('/execution-failures?') && path.includes(older.id)) {
+        waiting.resolve();
+        return release.promise;
+      }
+      return original(path, options);
+    });
+
+    showChat = true;
+    await render();
+    const ws = opened.at(-1)!;
+    await deliver(ws, { type: 'ready', actorId: self });
+    expect(chat.state).toMatchObject({ kind: 'ready', group: { hasMoreBefore: true } });
+    let loading!: Promise<void>;
+    await act(async () => {
+      loading = chat.loadOlder!();
+      await waiting.promise;
+    });
+    expect(chat.loadingOlder).toBe(true);
+    await deliver(ws, { type: 'changes', scope: `conversation:${id}`, cursor: '301',
+      changes: [{ type: 'message.created', entityId: live.id, data: { message: live } }] });
+    await deliver(ws, { type: 'changes', scope: `conversation:${id}`, cursor: '302',
+      changes: [{ type: 'message.updated', entityId: edited.id, data: { message: edited } }] });
+    expect(chat.state).toMatchObject({ kind: 'ready', group: { messages: expect.arrayContaining([
+      expect.objectContaining({ content: 'Live message arrived' }),
+      expect.objectContaining({ content: 'Live edit arrived' }),
+    ]) } });
+    await act(async () => { release.resolve([]); await loading; });
+    expect(chat.state).toMatchObject({ kind: 'ready', group: { hasMoreBefore: false, messages: expect.arrayContaining([
+      expect.objectContaining({ content: 'Older page arrived' }),
+      expect.objectContaining({ content: 'Live message arrived' }),
+      expect.objectContaining({ content: 'Live edit arrived' }),
+    ]) } });
+    if (chat.state.kind !== 'ready') throw new Error('Expected paged group');
+    const messages = chat.state.group.messages;
+    expect(new Set(messages.map(row => row.id)).size).toBe(messages.length);
+    expect(olderReads).toBe(1);
+    expect(chat.loadingOlder).toBe(false);
+  });
+
   it.each([false, true])('recovers an execution change after a stale read finishes (cooldown extended: %s)', async extended => {
     vi.useFakeTimers();
     const { opened, deliver } = fakeSockets();
