@@ -1,4 +1,6 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { BUNDLED_CATALOG, buildRegistry } from '@cindy/model-providers';
+import type { AgentKind } from '@cindy/maker-core';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({ owner: {} as object | null,
   run: vi.fn(async () => undefined), values: vi.fn(), bootstrap: vi.fn(async () => undefined),
 }));
@@ -7,9 +9,14 @@ vi.mock('../client/current', () => ({ getCurrentDbClientSnapshot: () => h.owner,
 vi.mock('../dialogueWorkspace', () => ({ ensureDialogueWorkspaceDir: (id: string) => `/dialogue/${id}` }));
 vi.mock('../../git-snapshot/projectGitBootstrap', () => ({ ensureProjectGitInitialized: h.bootstrap }));
 vi.mock('../../maker-host/git-safety-settings-store', () => ({ readGitSafetySettings: () => ({ autoSnapshotEnabled: false, autoInitProjectGit: false }) }));
-import { openSession, setSessionOpeningModelAdmission, type OpenedSessionRow } from '../sessionOpening';
+import { openSession, setSessionOpeningModelAdmission, type OpenedSessionRow, type SessionOpenBody } from '../sessionOpening';
 import { resolveSessionExecutionSelection } from '../../maker-ipc/sessionExecutionSelection';
 import { createOrcaRemoteWorkerHost, createOrcaRemoteWorkerSessionOpener } from '../../maker-ipc/orcaRemoteWorkerHost';
+import { buildLocalProviderRoutingContext, localAvailableModels, readOrcaWorkerProviderRoutingContextSnapshot } from '../../maker-ipc/orcaProviderRoutingContext';
+import { resolveWorkerCreationDefaults } from '../../maker-ipc/orcaWorkerDefaults';
+import { createSessionOptionsReconciler } from '../../maker-ipc/sessionOptionsReconciler';
+import type { MakerSessionCreateOpts } from '../../maker-ipc/sessionRequest';
+import { dbToMakerEngineKind } from '../../../shared/agentKindConversion';
 import { parseOrcaRemoteLead } from '../../../shared/orcaRemoteWorker';
 
 const remoteLead = {
@@ -248,6 +255,169 @@ it('does not start a persisted remote Worker in a replacement account', async ()
   expect(parseOrcaRemoteLead(h.values.mock.calls[0]![0].orcaRemoteLead)).toEqual(remoteLead);
   expect(bootstrapSession).not.toHaveBeenCalled();
   expect(broadcastSessionCreated).not.toHaveBeenCalled();
+});
+
+describe('visible provider defaults for new remote Workers', () => {
+  const workerAgent = 'claude-code';
+  const workerModel = 'deepseek/deepseek-v4-flash';
+  const implicitRequest = { ...remoteRequest, agentKind: workerAgent, model: workerModel, providerId: undefined } as const;
+  type OpenerDeps = Parameters<typeof createOrcaRemoteWorkerSessionOpener>[0];
+
+  function setupRoutes(hidden = ['qa-a'], modelHiddenOn?: string) {
+    const providers = ['qa-a', 'qa-b'];
+    const seed = BUNDLED_CATALOG.providers.find(provider => provider.id === 'xd')!;
+    const model = { ...seed.models[workerAgent]![0]!, id: workerModel, defaultEnabled: true };
+    const catalog = { ...BUNDLED_CATALOG, providers: providers.map(id => ({
+      ...seed, id, models: { [workerAgent]: [model] },
+    })) };
+    const views = buildRegistry(catalog, { 'qa-a': true, 'qa-b': true });
+    const admissionRouting = buildLocalProviderRoutingContext(views);
+    const availableModels = [{ id: workerModel, displayName: model.name, efforts: model.efforts }];
+    setSessionOpeningModelAdmission(async selection => {
+      if (selection.agentKind === 'acp') return selection;
+      const route = resolveSessionExecutionSelection({ selection, availableAgents: [workerAgent], availableModels,
+        providerRouting: admissionRouting, hasCindyAiApiKey: false });
+      return { ...selection, model: route.model, providerId: route.providerId, effort: route.effort ?? '' };
+    });
+    const listProviders = vi.fn(async () => views.map(view => ({ ...view, hidden: hidden.includes(view.id) })));
+    const readVisibleLocalModels = vi.fn(async (agent: AgentKind) => {
+      const routing = await readOrcaWorkerProviderRoutingContextSnapshot({
+        providerService: { listProviders }, getCatalog: () => catalog,
+        discoveryVisibility: (_agent, provider, id) => provider === modelHiddenOn && id === workerModel ? false : undefined,
+      });
+      return localAvailableModels(availableModels, routing.availability[agent], routing.resolveDefaultProviderIdForModel, agent);
+    });
+    const owner = h.owner;
+    const captureOwner = () => () => {
+      if (h.owner !== owner) throw new Error('[PRECONDITION_FAILED] Worker account changed');
+    };
+    const prepare = vi.fn<NonNullable<OpenerDeps['modelGroupStart']>['prepare']>().mockResolvedValue(null);
+    const resolveAgentSelection = vi.fn<NonNullable<OpenerDeps['resolveAgentSelection']>>(async request =>
+      ({ ...request, providerId: request.providerId ?? 'provider-on-other-computer' }));
+    const admission = vi.fn<(selection: SessionOpenBody) => void>();
+    const bootstrapSession = vi.fn<OpenerDeps['bootstrapSession']>();
+    const storedRow = () => h.values.mock.calls.at(-1)?.[0] as OpenedSessionRow | undefined;
+    const openerDeps = {
+      openSession: ((input, commit) => {
+        admission(input.body);
+        return openSession(input, commit);
+      }) as typeof openSession,
+      readVisibleLocalModels, captureOwner, resolveAgentSelection, modelGroupStart: { prepare },
+      insertSession: async (row: OpenedSessionRow) => { await h.values(row).run(); },
+      bootstrapSession, broadcastSessionCreated: vi.fn(),
+    };
+    const createHost = () => createOrcaRemoteWorkerHost({
+      getCaller: () => ({ controllerDeviceId: remoteLead.leadDeviceId }),
+      readSession: async () => {
+        const row = storedRow();
+        return row ? { ...row, status: 'active', orcaRemoteLead: parseOrcaRemoteLead(row.orcaRemoteLead),
+          agentKind: dbToMakerEngineKind(row.agentKind) } : null;
+      },
+      openSession: createOrcaRemoteWorkerSessionOpener(openerDeps),
+      writeRemoteLead: vi.fn(),
+      withSessionLock: async (_id, task) => task(),
+      now: () => 1_000,
+    });
+    return { createHost, readVisibleLocalModels, admission, bootstrapSession, prepare, resolveAgentSelection, storedRow };
+  }
+
+  it.each(['remote-default', 'explicit'] as const)('persists and starts the visible route from %s Worker creation', async source => {
+    const fixture = setupRoutes();
+    const choice = { agent: workerAgent, model: workerModel } as const;
+    const resolved = await resolveWorkerCreationDefaults({
+      leadSessionId: remoteLead.leadSessionId, role: 'tester', label: 'test', executionDeviceId: 'worker-computer',
+      ...(source === 'remote-default' ? { useCreationPrefs: true } : choice),
+    }, {
+      id: remoteLead.leadSessionId, agentKind: 'codex', model: workerModel, providerId: 'qa-a', workspaceKind: 'dialogue',
+      workingDir: null, effort: null, permissionMode: 'auto', fastMode: false, remoteHostId: null,
+    }, { getProviderRoutingContext: vi.fn(), getAvailableModels: vi.fn() }, choice);
+    expect(resolved).toMatchObject({ ok: true, defaults: { source } });
+    if (!resolved.ok) throw new Error(resolved.message);
+    const { agent, model, providerId } = resolved.params;
+    expect(providerId).toBeUndefined();
+    await fixture.createHost().open({ ...implicitRequest, agentKind: agent, model, providerId });
+    expect(fixture.storedRow()).toMatchObject({ model: workerModel, providerId: 'qa-b' });
+    expect(fixture.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({ providerId: 'qa-b' }), expect.any(Function));
+    expect(fixture.readVisibleLocalModels).toHaveBeenCalledExactlyOnceWith(workerAgent);
+  });
+
+  it('skips a model hidden on one provider while that provider is still visible', async () => {
+    const fixture = setupRoutes([], 'qa-a');
+    await fixture.createHost().open(implicitRequest);
+    expect(fixture.storedRow()?.providerId).toBe('qa-b');
+  });
+
+  it('keeps an explicit hidden provider and reuses its persisted route after both providers are hidden', async () => {
+    const hidden = ['qa-a'];
+    const fixture = setupRoutes(hidden);
+    await fixture.createHost().open({ ...implicitRequest, providerId: 'qa-a' });
+    expect(fixture.storedRow()?.providerId).toBe('qa-a');
+    hidden.push('qa-b');
+    await expect(fixture.createHost().open(implicitRequest)).resolves.toMatchObject({ sessionId: implicitRequest.sessionId });
+    const resumed: MakerSessionCreateOpts = { agentKind: workerAgent, model: workerModel, providerId: 'qa-b' };
+    const reconcile = createSessionOptionsReconciler({ log: { warn: vi.fn() }, readSession: async () => fixture.storedRow() });
+    await reconcile(implicitRequest.sessionId, resumed);
+    expect(resumed.providerId).toBe('qa-a');
+    expect(fixture.readVisibleLocalModels).not.toHaveBeenCalled();
+    expect(h.run).toHaveBeenCalledOnce();
+    expect(fixture.bootstrapSession).toHaveBeenCalledOnce();
+  });
+
+  it.each(['routed', 'missing'])('keeps the %s model group path with a backup model', async group => {
+    const fixture = setupRoutes();
+    if (group === 'routed') fixture.prepare.mockResolvedValueOnce({ token: 'group-receipt',
+      route: { agentKind: 'cc', model: workerModel, providerId: 'qa-a', agentDeviceId: null } });
+    await fixture.createHost().open({ ...implicitRequest, modelGroup: group });
+    expect(fixture.storedRow()?.providerId).toBe('qa-a');
+    expect(fixture.prepare).toHaveBeenCalledOnce();
+    expect(fixture.readVisibleLocalModels).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { agentDeviceId: 'supplier-computer', providerId: undefined, expected: 'provider-on-other-computer' },
+    { agentKind: 'acp', providerId: 'acp-plugin:fixture:engine', expected: 'acp-plugin:fixture:engine' },
+  ])('keeps a separate Agent route %j outside the local catalog', async ({ expected, ...selection }) => {
+    const fixture = setupRoutes(['qa-a', 'qa-b']);
+    await fixture.createHost().open({ ...implicitRequest, ...selection });
+    expect(fixture.resolveAgentSelection).toHaveBeenCalledOnce();
+    expect(fixture.storedRow()?.providerId).toBe(expected);
+    expect(fixture.readVisibleLocalModels).not.toHaveBeenCalled();
+  });
+
+  it('rejects a fully hidden model before opening or inserting a session', async () => {
+    const fixture = setupRoutes(['qa-a', 'qa-b']);
+    await expect(fixture.createHost().open(implicitRequest)).rejects.toThrow('[PROVIDER_ROUTE_UNAVAILABLE] Choose a visible Worker model');
+    expect(fixture.admission).not.toHaveBeenCalled();
+    expect(h.values).not.toHaveBeenCalled();
+    expect(fixture.bootstrapSession).not.toHaveBeenCalled();
+  });
+
+  it('rejects an account change during catalog lookup before opening a session', async () => {
+    const fixture = setupRoutes();
+    fixture.readVisibleLocalModels.mockImplementationOnce(async () => {
+      await Promise.resolve();
+      h.owner = {};
+      return [{ id: workerModel, label: workerModel, providers: [], defaultProviderId: 'qa-b' }];
+    });
+    await expect(fixture.createHost().open(implicitRequest)).rejects.toThrow('[PRECONDITION_FAILED] Worker account changed');
+    expect(fixture.admission).not.toHaveBeenCalled();
+    expect(h.values).not.toHaveBeenCalled();
+  });
+
+  it('propagates a failed snapshot without falling through to unfiltered admission', async () => {
+    const fixture = setupRoutes();
+    fixture.readVisibleLocalModels.mockRejectedValueOnce(new Error('catalog snapshot failed'));
+    await expect(fixture.createHost().open(implicitRequest)).rejects.toThrow('catalog snapshot failed');
+    expect(fixture.admission).not.toHaveBeenCalled();
+    expect(h.values).not.toHaveBeenCalled();
+  });
+
+  it('keeps the ordinary session admission default independent of Worker visibility', async () => {
+    const fixture = setupRoutes();
+    const opened = await openSession({ body: { ...body, agentKind: 'cc', model: workerModel, providerId: undefined } });
+    expect(opened.row.providerId).toBe('qa-a');
+    expect(fixture.readVisibleLocalModels).not.toHaveBeenCalled();
+  });
 });
 
 it('keeps explicit unsupported effort rejected with INVALID_ARGS while omitUnsupportedEffort strips only unsupported effort', async () => {
