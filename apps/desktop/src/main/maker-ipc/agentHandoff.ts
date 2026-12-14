@@ -1741,9 +1741,12 @@ export function handoffPreviewText(handoff: string): string {
 
 export function projectHandoffPreview(value: unknown): unknown {
   const content = asRecord(value);
-  if (!content || typeof content.handoff !== 'string') return value;
-  const handoff = handoffPreviewText(content.handoff);
-  return handoff === content.handoff ? value : { ...content, handoff };
+  if (!content) return value;
+  const handoff = typeof content.handoff === 'string' ? handoffPreviewText(content.handoff) : content.handoff;
+  if (handoff === content.handoff && !('accountReplay' in content)) return value;
+  const preview: Record<string, unknown> = { ...content, handoff };
+  delete preview.accountReplay;
+  return preview;
 }
 
 export function buildHandoffText(messages: HandoffSourceMessage[], opts: BuildHandoffOptions): string {
@@ -2090,7 +2093,7 @@ export interface AgentHandoffPendingRegistry {
 }
 
 export function createAgentHandoffPendingRegistry(
-  queryPending: (sessionId: string) => Promise<string | null>,
+  queryPending: (sessionId: string) => Promise<string | { text: string; replay?: UserReplayHandoff } | null>,
   onConsume?: (sessionId: string, assertCommit?: () => void) => void,
   prepareDecoration?: (sessionId: string) => Promise<((handoff: string) => string) | undefined>,
 ): AgentHandoffPendingRegistry {
@@ -2124,34 +2127,34 @@ export function createAgentHandoffPendingRegistry(
     async peek(sessionId, retryClientId) {
       const forInput = (entry: Entry) =>
         retryClientId && entry.replay?.userClientId === retryClientId ? entry.replay.text : entry.text;
-      const entry = pending.get(sessionId);
+      let entry = pending.get(sessionId);
       const gen = genOf(sessionId);
-      if (entry) {
-        if (entry.text === null || !prepareDecoration || entry.decorated) return forInput(entry);
+      if (!entry) {
+        let stored;
         try {
-          const decorate = await prepareDecoration(sessionId);
-          if (genOf(sessionId) !== gen || pending.get(sessionId) !== entry) return null;
-          const composed: Entry = {
-            text: decorate ? decorate(entry.text) : entry.text,
-            replay: entry.replay && decorate ? { ...entry.replay, text: decorate(entry.replay.text) } : entry.replay,
-            decorated: true,
-            ...(entry.cleanSafetyRebuild ? { cleanSafetyRebuild: true } : {}),
-          };
-          pending.set(sessionId, composed);
-          return forInput(composed);
+          stored = await queryPending(sessionId);
         } catch {
-          return genOf(sessionId) === gen && pending.get(sessionId) === entry ? forInput(entry) : null;
+          return null;
         }
+        if (genOf(sessionId) !== gen || pending.has(sessionId)) return null;
+        entry = typeof stored === 'string' || stored === null ? { text: stored, decorated: true } : stored;
+        pending.set(sessionId, entry);
       }
-      let fromDb: string | null;
+      if (entry.text === null || !prepareDecoration || entry.decorated) return forInput(entry);
       try {
-        fromDb = await queryPending(sessionId);
+        const decorate = await prepareDecoration(sessionId);
+        if (genOf(sessionId) !== gen || pending.get(sessionId) !== entry) return null;
+        const composed: Entry = {
+          ...entry,
+          text: decorate ? decorate(entry.text) : entry.text,
+          replay: entry.replay && decorate ? { ...entry.replay, text: decorate(entry.replay.text) } : entry.replay,
+          decorated: true,
+        };
+        pending.set(sessionId, composed);
+        return forInput(composed);
       } catch {
-        return null;
+        return genOf(sessionId) === gen && pending.get(sessionId) === entry ? forInput(entry) : null;
       }
-      if (genOf(sessionId) !== gen || pending.has(sessionId)) return null;
-      pending.set(sessionId, { text: fromDb, decorated: true });
-      return fromDb;
     },
     consume(sessionId, assertCommit) {
       assertCommit?.();

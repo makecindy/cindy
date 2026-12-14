@@ -183,6 +183,7 @@ export interface AgentSwitchBoundaryContent {
   fromNativeResumeSupported?: boolean;
   parkedReplayWatermark?: { sdkSessionId: string; createdAt: number; rowid: number; contextTokens?: number | null };
   handoff: string;
+  accountReplay?: UserReplayHandoff;
   handoffCoverage?: HandoffCoverage;
   handoffChars?: number;
   handoffTokens?: number;
@@ -1905,6 +1906,11 @@ export async function performSessionAgentSwitch(
       { force: forcedRelocation },
     );
 
+    const retry = !relocatedNativeId
+      ? (parked
+        ? parkedDeltaReplay
+        : buildUserReplayHandoff(fullSourceMessages, handoffOptsBase, replayTarget))
+      : undefined;
     const boundaryContent: AgentSwitchBoundaryContent = {
       fromAgentKind: fromDbKind,
       toAgentKind: toDbKind,
@@ -1924,6 +1930,7 @@ export async function performSessionAgentSwitch(
         },
       } : {}),
       handoff,
+      ...(retry && typeof replayTarget === 'object' ? { accountReplay: retry } : {}),
       ...(!relocatedNativeId ? {
         handoffCoverage: replay.handoffCoverage,
         handoffChars: replay.handoff.length,
@@ -1962,11 +1969,6 @@ export async function performSessionAgentSwitch(
       });
     }
     assertSwitchCurrent();
-    const retry = !relocatedNativeId
-      ? (parked
-        ? parkedDeltaReplay
-        : buildUserReplayHandoff(fullSourceMessages, handoffOptsBase, replayTarget))
-      : undefined;
     if (cleanSafetyRebuild) {
       deps.setPendingHandoff(sessionId, handoff, handoffGeneration, retry, { cleanSafetyRebuild: true });
     } else if (retry) {

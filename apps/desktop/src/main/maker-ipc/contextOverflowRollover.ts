@@ -482,6 +482,7 @@ export interface ContextOverflowRolloverDeps {
     meta: {
       reason: ContextRebuildReason;
       handoffCoverage?: HandoffCoverage;
+      accountReplay?: UserReplayHandoff;
       sourceUserClientId: string | null;
       sourceAgentKind?: 'cc' | 'codex' | 'pi' | 'acp';
       sourceModel?: string | null;
@@ -1327,6 +1328,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
           const commitArgs: Parameters<ContextOverflowRolloverDeps['commitRebuild']> = [sessionId, handoff, {
             reason: 'native-session-recovery',
             handoffCoverage,
+            ...(selection && replay ? { accountReplay: replay } : {}),
             sourceUserClientId: [...source].reverse().find((message) => message.role === 'user')?.clientId ?? null,
             sourceAgentKind: normalizeOverflowDbAgentKind(row.agentKind),
             sourceModel: row.model ?? null,
@@ -1337,7 +1339,8 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
           if (target === 'retain-route') assertReady();
           if (signal) commitArgs[3] = signal;
           await deps.commitRebuild(...commitArgs);
-          if (selection && replay) deps.setPendingHandoff(sessionId, handoff, generation, replay);
+          const { accountReplay } = commitArgs[2];
+          if (accountReplay) deps.setPendingHandoff(sessionId, handoff, generation, accountReplay);
           else deps.setPendingHandoff(sessionId, handoff, generation);
           if (replay && retry && !selection) retry.onHandoff(handoff, replay.text);
           onRebuilt();

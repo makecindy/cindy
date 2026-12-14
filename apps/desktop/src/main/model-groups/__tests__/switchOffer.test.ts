@@ -858,7 +858,7 @@ describe('model group session bindings', () => {
         { role: 'user', clientId: 'original', content: 'failed request', createdAt: 2 },
       ],
       relocateNativeHistory: vi.fn(async () => 'copied-id'), applyAgentSwitchToDb: vi.fn(),
-      setSessionProvider: vi.fn(), insertBoundaryMessage: async () => 'boundary',
+      setSessionProvider: vi.fn(), insertBoundaryMessage: vi.fn(async () => 'boundary'),
       applyResumeFallbackAtomically: vi.fn(), setPendingHandoff: vi.fn(), bootstrapSwitchedSession: vi.fn(),
       withCloseSuppressed: async (_id, run) => run(), log: { info: vi.fn(), warn: vi.fn() },
     };
@@ -884,6 +884,7 @@ describe('model group session bindings', () => {
       expect(replay?.userClientId).toBe('failed-replay');
       expect(replay?.text).toContain('saved history');
       expect(replay?.text).not.toContain('failed request');
+      expect(vi.mocked(deps.insertBoundaryMessage).mock.calls[0]?.[1]).toMatchObject({ handoff: full, accountReplay: replay });
     }
     if (mode === 'account') expect(deps.setPendingHandoff).toHaveBeenCalledWith(sessionId, expect.stringContaining('saved history'), undefined);
     expect(readModelGroupSessionBinding(sessionId)?.pickedKey).toBe(mode === 'detached' ? undefined : key);
