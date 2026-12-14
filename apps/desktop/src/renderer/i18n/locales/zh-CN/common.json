@@ -1,10 +1,13 @@
 {
   "profileHandover": {
-    "WRITER_RESTART_REQUIRED": "请完全退出旧版 Cindy。如果仍无法切换，请重启电脑后重试。",
+    "WRITER_RESTART_REQUIRED": "系统已记录交接状态。请重启电脑一次，再启动 Cindy 后台服务。若已重启，请将下方代码发给支持团队，无需再次重启。",
     "WRITER_UPGRADE_REQUIRED": "请更新 Cindy，再重新打开这份资料。",
     "HOST_PROFILE_ADOPTED": "这份资料已切换到本机 Cindy 后台服务。请关闭旧版桌面，打开新版 Cindy 客户端。",
-    "WRITER_STILL_RUNNING": "其他 Cindy 进程正在使用这份资料。请完全退出后重试。",
-    "HANDOVER_UNVERIFIED": "无法核实资料交接。请关闭旧版 Cindy，核对资料目录后重试。"
+    "WRITER_STILL_RUNNING": "旧版或另一个 Cindy 进程仍在使用这份资料。请完全退出旧版和其他实例，包括托盘中的程序，再试一次。",
+    "HANDOVER_UNVERIFIED": "无法确认资料目录或后台服务的身份。请保留原文件，核对资料位置，并将下方代码发给支持团队。",
+    "HOST_OFFLINE": "未连接到 Cindy 后台服务。请启动本机的 Cindy 后台服务，再打开 Cindy。",
+    "HOST_BUSY": "Cindy 后台服务正在启动或忙碌。请稍候再试，若仍无响应，请将下方代码发给支持团队。",
+    "HANDOVER_PENDING": "资料切换尚未完成。请启动相同或更高版本的 Cindy 后台服务继续切换。请勿退回旧版或手动删除文件。"
   },
   "antigravityVerification": {
     "title": "Google 账号需要验证",
@@ -283,6 +286,7 @@
     "moved": "任务已移动",
     "failed": "无法移动任务。请停止任务，检查目标目录后重试。",
     "otherComputers": "在另一台电脑继续",
+    "remoteAgentUnavailable": "Agent 在另一台电脑运行，暂不能移动完整任务。",
     "toComputer": "{{name}}…",
     "running": {
       "wait": "这一轮结束后再移",
@@ -372,6 +376,7 @@
       "MIGRATION_TASK_RUNNING": "任务又开始运行了，请等这一轮结束后再移。",
       "MIGRATION_SHARED_DIRECTORY_BUSY": "其他任务正在使用此目录，请停止后重试。",
       "MIGRATION_TASK_UNSUPPORTED": "此任务的类型或当前状态暂不支持移到另一台电脑。",
+      "MIGRATION_REMOTE_AGENT_UNSUPPORTED": "Agent 在另一台电脑运行，暂不能移动完整任务。",
       "MIGRATION_NO_MEMORY": "任务历史太大，无法移动。",
       "MIGRATION_INCOMPLETE_CONTEXT": "无法取得完整任务历史，已停止移动以免丢失上下文。",
       "MIGRATION_EXTERNAL_LINK": "项目包含指向目录外部的链接或暂不支持的链接链，源文件未改动。",
@@ -4199,6 +4204,8 @@
         "close": "关闭",
         "title": "正在使用 {{provider}} 的任务",
         "routeTitle": "这条路由里正在用 {{provider}} 的任务",
+        "routeTotalTitle": "「{{provider}}」路由的任务",
+        "otherRouteSources": "其他来源",
         "total_other": "共 {{count}} 个",
         "menu": "正在使用的任务",
         "activeGroup_other": "活跃中 <qty>{{count}}</qty>",
@@ -5542,8 +5549,27 @@
         "begin": "开始授权",
         "retry": "重新授权",
         "connecting": "正在连接机器人…",
-        "cardActionHint": "扫码创建的机器人默认只订阅消息事件，卡片按钮需要另外在开放平台添加事件订阅",
-        "cardActionHintAction": "打开开放平台 ↗"
+        "cardActionHint": "发卡片需要卡片权限，用按钮还需配置卡片回调。",
+        "cardActionHintAction": "打开{{service}}开发者后台"
+      },
+      "cardSetup": {
+        "permission": "权限管理",
+        "guide": "权限配置指南",
+        "importHint": "在「权限管理」选择「批量导入/导出权限」→「导入」，粘贴 JSON，再点「申请开通」。",
+        "copyJson": "复制权限 JSON",
+        "copied": "权限 JSON 已复制",
+        "copyFailed": "复制权限 JSON 失败",
+        "scope0": "读取私聊消息",
+        "scope1": "接收群聊 @ 消息",
+        "scope2": "以机器人身份发消息",
+        "scope3": "创建与更新卡片",
+        "scope4": "群里发卡时核对群成员",
+        "historyHint": "读群历史需单独申请，通常需要管理员审批。",
+        "historyLink": "申请读取群历史",
+        "callbackHint": "保存机器人凭证后，在回调配置中选择长连接并添加卡片回传交互。",
+        "callback": "配置卡片回调",
+        "version": "管理版本",
+        "releaseHint": "按后台提示发布新版本，如需审核请等待通过。"
       }
     },
     "wechatBot": {
@@ -17227,6 +17253,11 @@
       "retryRemoteModels": "重新读取模型",
       "remoteEmpty": "这台设备没有可用模型",
       "effortLabel": "推理强度",
+      "effortStatus": {
+        "unknown": "此连接未提供档位信息",
+        "fixed": "固定",
+        "none": "没有可切换的档位"
+      },
       "thinking": "思考",
       "edit": "编辑",
       "options": "选项",
@@ -24162,7 +24193,7 @@
       "appendMembers_other": "添加 {{count}} 人",
       "localComputerDescription": "本机 · 这台电脑",
       "leadAssignsWork": "都由 Lead 派活",
-      "anotherComputerHint": "点一台电脑，在上面添加成员",
+      "anotherComputerHint": "选择电脑添加成员",
       "onlyThisComputer": "只有一台电脑可用，成员都在同一台电脑上运行",
       "emptyTeam": "还没有成员",
       "taskDirectory": "任务目录",
@@ -24234,6 +24265,7 @@
       "memberPermissionLabel": "权限：{{mode}}",
       "removeSelectedMember": "移除这个成员",
       "selectMember": "选择成员后可编辑设置",
+      "addMemberToEdit": "添加新成员后可编辑设置",
       "selectMemberHint": "点击空白处可取消选择。",
       "startsImmediately": "立即开始",
       "companionUnavailable": "伙伴暂不可用",
@@ -24242,6 +24274,11 @@
       "limitsUnavailable": "暂时无法读取团队人数上限。",
       "applyHardLimit": "套用后会超过 {{count}} 人上限。有名额时可逐个添加，也可以先归档现有成员腾出名额。",
       "hardLimit": "已达到 {{count}} 人上限。",
+      "hardLimitWithResolution": "当前已有 {{active}} 人，上限是 {{limit}} 人。可归档成员，或在设置中调高上限。",
+      "reachesHardLimit": "添加后将达到 {{count}} 人上限。",
+      "overHardLimit": "还可添加 {{available}} 人，请减少 {{excess}} 人。可归档成员，或在设置中调高上限。",
+      "submitDeviceOffline": "{{name}} 已离线",
+      "submitDeviceNeedsUpdate": "{{name}} 需要更新",
       "lead": "Lead · {{name}}",
       "changeRole": "更改 {{name}} 的角色",
       "start_one": "开启协同 · {{count}} 人",
@@ -27378,6 +27415,7 @@
       "selectedRouteUnavailable": "所选路由暂时没有可用来源，消息未发送。",
       "chooseUnavailable": "「{{name}}」里现在没有能用的来源，没有选它。",
       "mergedLabel_other": "{{name}} · 路由（{{count}} 个来源）",
+      "sourceCount_other": "{{name}} · {{count}} 个来源",
       "routeDecides": "这次用哪个来源由路由「{{name}}」决定",
       "quotaOf": "配额：{{name}}",
       "managedBy": "当前由「{{name}}」持续托管",

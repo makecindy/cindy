@@ -6,14 +6,16 @@ import Database from 'better-sqlite3';
 import type { assemblePluginInteractions } from '../../assembly/plugin-interactions-stage5.js';
 import type { DomainAdmissionLease } from '../../assembly/domain-admission.js';
 import { withGhostInstallLock } from '../../../../desktop/src/main/cindy-brain/ghostInstallLock.js';
-import { assertLibraryMetaOwner, type LibraryBindingRecord, type LibraryBindingStore } from '../../../../desktop/src/main/cindy-brain/libraryBinding.js';
+import { assertLibraryFileVersion, assertLibraryMetaOwner, type LibraryBindingRecord, type LibraryBindingStore } from '../../../../desktop/src/main/cindy-brain/libraryBinding.js';
 import type { GhostLibrarySlot } from '../../../../desktop/src/main/cindy-brain/librarySlot.js';
 import { relocateOrAdoptLibraryMeta } from '../../../../desktop/src/main/cindy-brain/libraryLegacyReattach.js';
 import { migrateGhostLibrary } from '../../../../desktop/src/main/cindy-brain/libraryMigrate.js';
 import { trashGhostLibrary } from '../../../../desktop/src/main/cindy-brain/libraryTrash.js';
 import { DEFAULT_LIBRARY_LIMITS, readLibraryOverviewCold, statfsFreeBytes } from '../../../../desktop/src/main/cindy-brain/libraryVault.js';
 import type { LibraryGrantWriter } from '../../../../desktop/src/main/cindy-brain/pluginLibraryCommandsCore.js';
-import { isGhostInstanceId, isPluginInstanceKey } from '../../../../desktop/src/shared/pluginIdentity.js';
+import { createPluginInstanceRegistryStore, pluginInstanceRegistryPath } from '../../../../desktop/src/main/cindy-brain/pluginInstanceRegistry.js';
+import type { createHostPluginRuntime } from '../runtime.js';
+import { installedGhostStoragePart, isGhostInstanceId, isPluginInstanceKey } from '../../../../desktop/src/shared/pluginIdentity.js';
 import { isValidGhostId, type GhostLibraryOverview } from '../../../../desktop/src/shared/ghost.js';
 import {
   attachLegacy, inspectLibrary, legacyOffer, libraryPaths, physicalId, pinDirectory, requireLibrary,
@@ -361,4 +363,86 @@ async function relocateLibrary(paths: ReturnType<typeof libraryPaths>, profile: 
       },
     },
   });
+}
+
+type Plugins = Awaited<ReturnType<typeof createHostPluginRuntime>>;
+type ReadOnlyPlugins = Runtime & Pick<Plugins, 'ownerId' | 'profileDir' | 'assertCurrent' | 'getGhostReadOnly'> & {
+  dispatcher: object;
+  manager: Pick<Plugins['manager'], 'isReadOnlyRosterTargetCurrent'>;
+};
+
+function readBareOffer(base: string, id: string, namespace: string | null) {
+  const read = createPluginInstanceRegistryStore(pluginInstanceRegistryPath(path.join(base, 'ghost-install-state'))).read();
+  if (read.kind !== 'ok' && read.kind !== 'missing') return 'unavailable';
+  if (read.kind === 'ok') {
+    const holders = Object.values(read.registry.instances).filter(row => row.instanceKey === id || row.contentRelId === id);
+    if (holders.some(row => !row.active && row.namespace !== null && row.namespace !== namespace)) return 'unavailable';
+    if (holders.some(row => row.active)) return 'in-use';
+  }
+  return fs.lstatSync(path.join(base, 'cindy-brain', id), { bigint: true, throwIfNoEntry: false }) ? 'in-use' : 'available';
+}
+
+export function captureLibraryOverview(plugins: ReadOnlyPlugins, instance: unknown, assertOriginal: Guard) {
+  assertOriginal();
+  requireLibrary(isGhostInstanceId(instance) && isPluginInstanceKey(instance));
+  const { library, manager, dispatcher, archiveServices: { bindingStore }, ownerId, profileDir } = plugins;
+  const ghost = plugins.getGhostReadOnly(instance);
+  requireLibrary(dispatcher && ghost?.enabled && ghost.approval.state === 'approved' && ghost.approval.revision
+    && installedGhostStoragePart(ghost) === instance && isValidGhostId(ghost.manifest.id));
+  const target = { id: instance, manifestId: ghost.manifest.id, revision: ghost.approval.revision,
+    supported: ghost.manifest.library === true };
+  const paths = libraryPaths(profileDir, ownerId);
+  const pins = [pinDirectory(profileDir), directoryChain(paths.base), directoryChain(path.dirname(paths.defaultRoot(instance)))];
+  const bareOffer = () => target.supported && instance !== target.manifestId
+    ? readBareOffer(paths.base, target.manifestId, ghost.namespace ?? null) : 'unavailable';
+  const occupancy = bareOffer();
+  const current = () => {
+    assertOriginal();
+    plugins.assertCurrent();
+    requireLibrary(plugins.library === library && plugins.manager === manager && plugins.dispatcher === dispatcher &&
+      plugins.archiveServices.bindingStore === bindingStore && plugins.ownerId === ownerId && plugins.profileDir === profileDir);
+    for (const pin of pins) pin();
+    bindingStore.assertLocation(paths.bindingFile, instance, paths.defaultRoot(instance));
+    requireLibrary(manager.isReadOnlyRosterTargetCurrent(ghost));
+  };
+  let completed: View | undefined;
+  const check = () => {
+    current();
+    const live = plugins.getGhostReadOnly(instance);
+    requireLibrary(live?.enabled && live.approval.state === 'approved' && live.approval.revision === target.revision &&
+      live.manifest.id === target.manifestId && live.namespace === ghost.namespace && installedGhostStoragePart(live) === instance &&
+      bareOffer() === occupancy);
+    if (completed) {
+      const verify = (file: string, stamp?: string) => {
+        if (stamp) assertLibraryFileVersion(file, stamp);
+        else requireLibrary(!fs.lstatSync(file, { bigint: true, throwIfNoEntry: false }));
+      };
+      verify(paths.bindingFile, completed.bindingStamp);
+      verify(paths.reattachFile, completed.reattachStamp);
+    }
+  };
+  current();
+  return {
+    check,
+    read: () => withGhostInstallLock(instance, async () => {
+      current();
+      const snapshot = await inspectLibrary(paths, bindingStore);
+      current();
+      const bindings = snapshot.data.bindings;
+      const record = Object.hasOwn(bindings, instance) ? bindings[instance] : null;
+      const resolved = snapshot.ids.length ? { root: null, drift: 'recovery-required' }
+        : await bindingStore.resolveSnapshotRoot(instance, record);
+      current();
+      if (resolved.root) pins.push(pinDirectory(resolved.root));
+      const offer = snapshot.ids.length ? null : await legacyOffer(bindingStore, target, bindings, occupancy);
+      if (offer && offer !== 'in-use') pins.push(pinDirectory(offer.root));
+      current();
+      const result = await overview(library, target, resolved.root, record?.root ?? null, offer,
+        resolved.root === null ? resolved.drift : null);
+      sameSnapshot(snapshot, await inspectLibrary(paths, bindingStore));
+      completed = snapshot;
+      check();
+      return result;
+    }),
+  };
 }

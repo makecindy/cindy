@@ -105,14 +105,27 @@ export function accountResetSoon(
   return sharedAccountResetSoon(account.usage, nowMs, model, undefined, options);
 }
 
-export function useProviderAccountPools(providerIds: readonly string[], refreshKey: unknown = null, active = true): ReadonlyMap<string, SubscriptionPoolView> {
+type AccountPoolSource = { api: Window['electronAPI']['subscriptionAccounts'] };
+
+const emptyAccountPools: ReadonlyMap<string, SubscriptionPoolView> = new Map();
+
+export function useProviderAccountPools(
+  providerIds: readonly string[],
+  refreshKey: unknown = null,
+  active = true,
+  source?: AccountPoolSource,
+): ReadonlyMap<string, SubscriptionPoolView> {
   const key = [...new Set(providerIds)].sort().join('\n');
   const ids = useMemo(() => (key ? key.split('\n') : []), [key]);
-  const [pools, setPools] = useState<ReadonlyMap<string, SubscriptionPoolView>>(() => new Map());
+  const [snapshot, setSnapshot] = useState<{ source?: AccountPoolSource; pools: ReadonlyMap<string, SubscriptionPoolView> }>();
+  const pools = snapshot?.source === source ? snapshot?.pools ?? emptyAccountPools : emptyAccountPools;
   useEffect(() => {
-    const api = window.electronAPI?.subscriptionAccounts;
+    const api = source ? source.api : window.electronAPI?.subscriptionAccounts;
+    const setPools = (update: (previous: ReadonlyMap<string, SubscriptionPoolView>) => ReadonlyMap<string, SubscriptionPoolView>) => {
+      setSnapshot(current => ({ source, pools: update(current?.source === source ? current?.pools ?? emptyAccountPools : emptyAccountPools) }));
+    };
     if (!api || ids.length === 0) {
-      setPools(new Map());
+      setPools(() => emptyAccountPools);
       return;
     }
     if (!active) return undefined;
@@ -154,7 +167,7 @@ export function useProviderAccountPools(providerIds: readonly string[], refreshK
       cancelled = true;
       off();
     };
-  }, [ids, refreshKey, active]);
+  }, [ids, refreshKey, active, source]);
   return pools;
 }
 
