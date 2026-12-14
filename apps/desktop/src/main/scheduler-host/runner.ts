@@ -22,6 +22,7 @@ import {
   type ScheduledModelSelection,
   type ScheduledModelSelectionLease,
 } from '../maker-ipc/scheduledModelSelection';
+import { ScheduledOwnerChangedError } from '../maker-ipc/scheduledSessionBootstrap.js';
 import { isDisallowedPluginEngineDeviceId } from '../maker-ipc/pluginEngineSessionAdmission';
 import { CONTINUE_AFTER_APP_EXIT_PROMPT, UI_ACTION_TRIGGER_PREFIX } from '../../shared/interruptedTurn.js';
 import { workingDirEquals } from '../../shared/workingDir.js';
@@ -496,6 +497,11 @@ function formatUnattendedPermissionBlockedNote(tools: readonly string[]): string
 }
 
 class ScheduledDispatchStoppedError extends Error {}
+class ScheduledModelDispatchStaleError extends Error {
+  constructor() {
+    super('Scheduled model selection is no longer current');
+  }
+}
 
 interface TurnCompletionWaiter {
   turnFinished: Promise<void>;
@@ -586,7 +592,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     return live.setModel(model, { assertScheduledModelCurrent: () => {
       assertModelFireCurrent(ctx);
       if (this.deps.maker.getSession(live.id) !== live) {
-        throw new Error('Scheduled model selection is no longer current');
+        throw new ScheduledModelDispatchStaleError();
       }
     } });
   }
@@ -3553,7 +3559,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         const preparingLive = this.deps.maker.getSession(sessionId);
         if ((preparingLive?.agentKind ?? routingBaseline.agentKind ?? schedule.agentKind) !== 'pi') return;
         preparedPiRoute = await this.prepareQueuedPiRouting(
-          schedule, sessionId, preparingLive, routingBaseline,
+          schedule, sessionId, preparingLive, routingBaseline, ctx.signal,
         );
       },
       onPreparationFailed: (error) => {
@@ -3624,7 +3630,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
         } catch (err) {
           const routeDeferred = err instanceof ScheduledFireDeferredError || err instanceof RoutineDispatchDeferredError;
           if (
-            routeDeferred ||
+            isQueuedRouteControlError(err, ctx.signal) ||
+            err instanceof ScheduledModelSelectionApplyError ||
             err instanceof QueuedRouteDisabledError ||
             err instanceof QueuedPiRouteSyncError ||
             err instanceof QueuedCodexThreadIdentityMismatchError ||
@@ -4065,6 +4072,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       resolvedSelection?: ScheduledModelSelection;
       providerId: string | null;
     },
+    signal: AbortSignal,
   ): Promise<{ model: string; providerId: string | null }> {
     const model = schedule.model?.trim() || baseline.model?.trim() || live?.model || '';
     const currentProviderId = getSessionProvider(sessionId) ?? baseline.providerId;
@@ -4098,9 +4106,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         applyingUnattendedSelection: hasScheduledRouteOverride(schedule), scheduledQueuePreparation: true,
       },
     ).catch((error: unknown) => {
-      if (error instanceof ScheduledModelSelectionApplyError || error instanceof ScheduledModelSelectionBusyError ||
-          error instanceof RoutineDispatchDeferredError || error instanceof AcceptedCallbackDispatchCancelled ||
-          isAbortError(error)) throw error;
+      if (error instanceof ScheduledModelSelectionApplyError || isQueuedRouteControlError(error, signal)) throw error;
       throw new ScheduledModelSelectionApplyError(
         { model, providerId },
         error instanceof NotSupportedError ? 'switch-unsupported' : 'switch-failed',
@@ -4307,6 +4313,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           await this.setScheduledModel(live, targetModel, ctx);
         }
       } catch (err) {
+        if (err instanceof ScheduledModelSelectionApplyError || isQueuedRouteControlError(err, ctx.signal)) throw err;
         modelApplied = false;
         if (isModelSwitchRebuildRequiredError(err)) {
           throw new QueuedModelSwitchRebuildRequiredError(
@@ -5095,6 +5102,16 @@ type FireAbortStage =
   | 'model switch rebuild'
   | 'credential mode switch';
 
+function isQueuedRouteControlError(error: unknown, signal: AbortSignal): boolean {
+  return signal.aborted || isAbortError(error) ||
+    error instanceof ScheduledFireDeferredError ||
+    error instanceof ScheduledDispatchStoppedError ||
+    error instanceof ScheduledOwnerChangedError ||
+    error instanceof ScheduledModelDispatchStaleError ||
+    error instanceof ScheduledModelSelectionBusyError ||
+    error instanceof AcceptedCallbackDispatchCancelled;
+}
+
 function isAbortError(error: unknown): boolean {
   return typeof error === 'object' && error !== null && (error as { name?: unknown }).name === 'AbortError';
 }
@@ -5102,7 +5119,7 @@ function isAbortError(error: unknown): boolean {
 function assertModelFireCurrent(ctx: FireContext): void {
   ctx.signal.throwIfAborted();
   ctx.assertFireContext?.();
-  if (ctx.canDispatch?.() === false) throw new Error('Scheduled model selection is no longer current');
+  if (ctx.canDispatch?.() === false) throw new ScheduledModelDispatchStaleError();
 }
 
 function throwIfFireAborted(signal: AbortSignal, stage: FireAbortStage): void {

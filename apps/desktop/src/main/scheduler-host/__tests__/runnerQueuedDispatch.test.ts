@@ -26,7 +26,7 @@ import {
   ScheduledModelSelectionApplyError,
   ScheduledModelSelectionBusyError,
 } from '../../maker-ipc/scheduledModelSelection';
-import { createScheduledSessionBootstrap } from '../../maker-ipc/scheduledSessionBootstrap';
+import { createScheduledSessionBootstrap, ScheduledOwnerChangedError } from '../../maker-ipc/scheduledSessionBootstrap';
 import {
   setCodexAppliedCustomProviderRoutes,
   type CodexCustomProviderRoute,
@@ -3166,6 +3166,36 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(h.send).not.toHaveBeenCalled();
     expect(logger.warn).toHaveBeenCalledWith(`[runner] ${diagnostic}`, { scheduleId: 'schedule-hb', runId: 'run-q1' });
     expect(JSON.stringify(logger.warn.mock.calls)).not.toContain('fixture-secret');
+  });
+
+  it.each([
+    ['Pi', 'profile hold', new (class extends ScheduledFireDeferredError {})('profile held')],
+    ['Pi', 'owner scope changed', new ScheduledOwnerChangedError()],
+    ['Pi', 'queue cancelled', new AcceptedCallbackDispatchCancelled('queue cancelled')],
+    ['Pi', 'abort', new DOMException('aborted', 'AbortError')],
+    ['Codex', 'profile hold', new ScheduledFireDeferredError('profile held')],
+    ['Codex', 'owner scope changed', new ScheduledOwnerChangedError()],
+    ['Codex', 'abort', new DOMException('aborted', 'AbortError')],
+  ] as const)('preserves %s queued routing control error for %s', async (engine, _reason, controlError) => {
+    const agentKind = engine === 'Pi' ? 'pi' : 'codex';
+    const h = createSessionHarness(async () => ({ accepted: true }));
+    Object.assign(h.session, { agentKind, model: 'old-model' });
+    h.setModel.mockRejectedValue(controlError);
+    mocks.getSessionProvider.mockReturnValue('openai');
+    const queue = createQueueHarness({ busy: true });
+    const transaction = vi.fn(async () => { throw controlError; });
+    const { runner, logger } = createRunnerHarness(h.session, queue.deps, {
+      metaModel: 'old-model', applyPiModelSelectionUnderLock: transaction,
+    });
+    const outcome = runner.fire(heartbeatSchedule({
+      agentKind, model: 'new-model', providerId: 'openai',
+    }), createFireContext()).catch((error: unknown) => error);
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    await queue.accept();
+    expect(await outcome).toBe(controlError);
+    expect(agentKind === 'pi' ? transaction : h.setModel).toHaveBeenCalledOnce();
+    expect(h.send).not.toHaveBeenCalled();
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toContain('Scheduled model selection could not be applied');
   });
 
   it('cancels queued acceptance when the final route check requests deferral', async () => {
