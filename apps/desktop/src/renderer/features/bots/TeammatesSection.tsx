@@ -1383,7 +1383,22 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
           showHidden ? '1' : '0',
           iconTasksExpanded ? '1' : '0',
           collapsedTasksExpanded ? '1' : '0',
-          visibleNestedTaskKeys,
+          [...nestedTasksByPartner.entries()]
+            .map(
+              ([partnerKey, summary]) =>
+                `${partnerKey}:${summary.sidebarTasks
+                  .map(({ session }) => `${session.deviceLinkDeviceId ?? ''}:${session.id}`)
+                  .join(',')}`,
+            )
+            .join(';'),
+          [...nestedTasksByGroup.entries()]
+            .map(
+              ([groupId, summary]) =>
+                `${groupId}:${summary.sidebarTasks
+                  .map(({ session }) => `${session.deviceLinkDeviceId ?? ''}:${session.id}`)
+                  .join(',')}`,
+            )
+            .join(';'),
           JSON.stringify(nestedExpandOverrides),
           ...displayedChats.map((entry) =>
             entry.kind === 'group'

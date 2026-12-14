@@ -3821,7 +3821,7 @@ function ExpandedView({
               remoteSessionBootstrapFailures.length > 0 ? '1' : '0',
               remoteDeviceDirectoryStatus,
               remoteSessionBootstrapLoadingDevices.length > 0 ? '1' : '0',
-              selectedMachinePlaceholder ?? '',
+              selectedMachinePlaceholder || '',
               sortedPinnedEntries.length > 0 ? '1' : '0',
               [...collapse.collapsed].sort().join(','),
             ].join('|')}
