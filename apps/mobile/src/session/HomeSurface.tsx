@@ -372,7 +372,7 @@ import {
   scheduleHomeListSnapshotPersist,
 } from '@/session/mobileHomeListCache';
 import { startBoundedStartupRead } from '@/session/mobileHomeStartup';
-import { restoreHomeListAfterSync } from '@/session/homeListRestore';
+import { homeListRestoreMode, intersectHomeCacheDirectory, restoreHomeListAfterSync } from '@/session/homeListRestore';
 import {
   createHomeHydrateRerunTracker,
   diffHomeDeviceSyncScope,
@@ -787,7 +787,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const lastPresenceSnapshotProcessedRef = useRef<PresenceSnapshot | null>(null);
   const lastPresenceBatchProcessedRef = useRef<readonly PresenceSnapshot[] | null>(null);
   const lastSyncedAtRef = useRef<number | null>(null);
-  const homeCacheDirectoryRef = useRef<readonly DeviceView[]>([]);
+  const homeCacheDirectoryRef = useRef<readonly DeviceView[] | null>(null);
+  const resumeHomeCacheRestoreRef = useRef<(() => void) | null>(null);
   const [devices, setDevices] = useState<DeviceView[]>([]);
   const [directoryAuthoritative, setDirectoryAuthoritative] = useState(false);
   const [deviceRosterState, setDeviceRosterState] = useState<HomeDeviceRosterState>('none');
@@ -1075,7 +1076,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     lastPresenceSnapshotProcessedRef.current = null;
     lastPresenceBatchProcessedRef.current = null;
     lastSyncedAtRef.current = null;
-    homeCacheDirectoryRef.current = [];
+    homeCacheDirectoryRef.current = null;
     restoredSelectionUnvalidatedRef.current = false;
     retryingDeviceIdsRef.current.clear();
     projectOrderFetchFenceRef.current = createProjectOrderFetchFence();
@@ -1769,7 +1770,11 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       deviceRosterStateRef.current = nextRosterState;
       setDevices(serverDevices);
       const authoritative = directoryComplete && res.accountDirectory === true;
-      homeCacheDirectoryRef.current = authoritative ? res.devices : [];
+      if (directoryComplete) {
+        homeCacheDirectoryRef.current = authoritative
+          ? intersectHomeCacheDirectory(homeCacheDirectoryRef.current, res.devices)
+          : [];
+      }
       setDirectoryAuthoritative(authoritative);
       setDeviceRosterState(nextRosterState);
       setDeviceConnectionStates((current) => pruneHomeDeviceConnectionStates(
@@ -1840,6 +1845,11 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         if (!staleDirectory) {
           lastSyncedAtRef.current = now;
           setLastSyncedAt(now);
+          if (authoritative) {
+            const resume = resumeHomeCacheRestoreRef.current;
+            resumeHomeCacheRestoreRef.current = null;
+            resume?.();
+          }
           if (homeFullReloadOnFocusRef.current === fullReloadRequestAtStart) homeFullReloadOnFocusRef.current = null;
         }
       } else {
@@ -1942,7 +1952,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       getCachedHomeListState(homeCacheUserId),
       { devices: [], displayOrder: null },
     );
-    const applySnapshot = async (snapshot: Awaited<ReturnType<typeof getCachedHomeListState>>) => {
+    const applySnapshot = async (snapshot: Awaited<ReturnType<typeof getCachedHomeListState>>): Promise<void> => {
       while (syncInFlightRef.current && !cancelled) await syncInFlightRef.current;
       if (
         cancelled
@@ -1952,16 +1962,24 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         || rosterVersionRef.current !== rosterVersionAtRead
         || observeDirectoryBudgetExpiry(directoryBudgetRef.current)
       ) return;
-      if (lastSyncedAtRef.current !== null) {
-        if (deviceRosterStateRef.current !== 'complete') return;
+      const mode = homeListRestoreMode(deviceRosterStateRef.current, lastSyncedAtRef.current);
+      if (mode === 'discard') return;
+      if (mode === 'restore') {
         const policy = homeDeviceRosterPublisher.canPublish(
           accountGeneration, HOME_LIST_SUBSCRIPTION_OWNER, deviceRosterStateRef.current, devicesRef.current.length,
         );
         if (!policy.publishIdentity) return;
-        restoreHomeListAfterSync(homeCacheUserId, snapshot, homeCacheDirectoryRef.current, devicesRef.current);
+        restoreHomeListAfterSync(homeCacheUserId, snapshot, homeCacheDirectoryRef.current ?? [], devicesRef.current);
         return;
       }
-      if (deviceRosterStateRef.current === 'cleared') return;
+      if (mode === 'defer') {
+        if (snapshot.devices.length) {
+          resumeHomeCacheRestoreRef.current = () => {
+            void applySnapshot(snapshot).catch(() => undefined);
+          };
+        }
+        return;
+      }
       setDisplayOrderSeed(snapshot.displayOrder);
       for (const device of snapshot.devices) {
         if (device.projectAliases) hydrateRemoteProjectAliases(homeCacheUserId, device.deviceId, device.projectAliases);
@@ -1981,6 +1999,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       });
     return () => {
       cancelled = true;
+      resumeHomeCacheRestoreRef.current = null;
       offOfflineIntents();
     };
   }, [HOME_LIST_SUBSCRIPTION_OWNER, accountGeneration, homeCacheUserId, triggerOfflineInboxReplayForDevice, updateDeviceConnectionState]);
@@ -2246,6 +2265,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
 
   useEffect(() => {
     if (rosterVersion === 0) return;
+    resumeHomeCacheRestoreRef.current = null;
     setHomeDirectoryRetryAttempt(0);
     devicesRef.current = [];
     setDevices([]);

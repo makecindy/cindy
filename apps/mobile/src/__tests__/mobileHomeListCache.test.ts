@@ -4,6 +4,7 @@ import { hydrateRemoteProjectAliases, refreshRemoteProjectAliases, remoteProject
 import { resolveProjectAliasForSessions } from '@cindy/maker-shared/project-alias-sync';
 import type { RemoteSession } from '@/session/types';
 import type { DeviceView } from '@cindy/device-link';
+import { homeListRestoreMode, intersectHomeCacheDirectory } from '@/session/homeListRestore';
 import { startBoundedStartupRead } from '@/session/mobileHomeStartup';
 
 const store = vi.hoisted(() => new Map<string, string>());
@@ -435,6 +436,27 @@ describe('mobileHomeListCache', () => {
     await getCachedHomeListSnapshot(USER_ID);
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(store.has(__testing.legacyStorageKey)).toBe(false);
+  });
+
+  it('never restores a missing or disabled computer after a queued sync lists it again', () => {
+    const a = computer('a', true);
+    const b = computer('b', false);
+    const c = { ...computer('c', true), remoteControlEnabled: false };
+    const first = intersectHomeCacheDirectory(null, [a, c]);
+    const next = [a, b, computer('c', false)];
+    expect(intersectHomeCacheDirectory(first, next)).toEqual([a]);
+    expect(intersectHomeCacheDirectory([], next)).toEqual([]);
+  });
+
+  it('defers an early cache read on a reset roster until the first complete sync', () => {
+    expect(homeListRestoreMode('none', null)).toBe('seed');
+    expect(homeListRestoreMode('cleared', null)).toBe('defer');
+    expect(homeListRestoreMode('partial', null)).toBe('discard');
+    expect(homeListRestoreMode('complete', null)).toBe('discard');
+    expect(homeListRestoreMode('complete', 0)).toBe('restore');
+    expect(homeListRestoreMode('cleared', 1)).toBe('discard');
+    expect(homeListRestoreMode('partial', 1)).toBe('discard');
+    expect(homeListRestoreMode('none', 1)).toBe('discard');
   });
 
   it.each([false, true])('restores only the unsynced computer when the startup read finishes late (already flushed: %s)', async flushed => {
