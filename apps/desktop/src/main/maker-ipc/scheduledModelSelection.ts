@@ -46,7 +46,7 @@ function containsDiagnosticCredential(value: string, normalized: string): boolea
 function safeSelectionIdentifier(value: string): boolean {
   if (value.length > 96 || /abort/i.test(value)) return false;
   const normalized = value.toLowerCase();
-  if (/(?:^|[^a-z0-9])(?:gh[pousr]_|github_pat_|xox[baprs]-)/.test(normalized) ||
+  if (/(?:^|[^a-z0-9])(?:gh[pousr]_|github_pat_|xox[baprs]-|hf_[a-z0-9]{20,})/.test(normalized) ||
       containsDiagnosticCredential(value, normalized)) return false;
   for (let boundary = value.indexOf('_'); boundary >= 0; boundary = value.indexOf('_', boundary + 1)) {
     if (containsDiagnosticCredential(value.slice(boundary + 1), normalized.slice(boundary + 1))) return false;

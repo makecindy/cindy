@@ -12,6 +12,7 @@ describe('scheduled model selection diagnostic', () => {
     ['claude-opus-4-6', 'acp-plugin:_root__grok-acp:grok@custom:xai'],
     ['grok-4.6', 'acp-plugin:_root__grok-acp:grok@xai~acc2'],
     ['model_alias', 'provider_alias'],
+    ['hf_model', 'provider_hf_alias'],
   ])('shows the model %s and its runtime source %s', (model, source) => {
     expect(formatScheduledModelSelectionFailure(model, source, 'superseded')).toBe(
       `${prefix} (model: ${model}, source: ${source}; reason: the selection was superseded)`,
@@ -50,6 +51,16 @@ describe('scheduled model selection diagnostic', () => {
         `${prefix} (model: model_alias, source: [redacted]; reason: model switch failed)`,
       );
     }
+  });
+
+  it.each(['', 'alias_', 'alias-'])('redacts Hugging Face credentials in either diagnostic field (prefix %j)', alias => {
+    const credential = 'hf_' + 'X'.repeat(34);
+    expect(formatScheduledModelSelectionFailure(alias + credential, 'provider_alias', 'switch-failed')).toBe(
+      `${prefix} (model: [redacted], source: provider_alias; reason: model switch failed)`,
+    );
+    expect(formatScheduledModelSelectionFailure('model_alias', alias + credential, 'switch-failed')).toBe(
+      `${prefix} (model: model_alias, source: [redacted]; reason: model switch failed)`,
+    );
   });
 
   it('shows a namespaced custom model after exact runtime catalog resolution for a remote selection', async () => {
