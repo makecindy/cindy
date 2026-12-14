@@ -1251,7 +1251,7 @@ export class McpAppsHost {
                 return view.files.readGranted(uri, extra.signal);
               },
             });
-            await assertCurrent();
+            assertCurrentDocument();
             extra.signal.throwIfAborted();
             if (result.isError) return result;
           }
