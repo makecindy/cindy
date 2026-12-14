@@ -2273,6 +2273,11 @@ export function MainLayout() {
                   <CredentialStoreBanner />
                   <AgentNetCredentialsBanner />
                   {!isSecondaryWindow() && <div ref={setPerformanceTraceStatusHost} className="shrink-0" />}
+                  <RightSidebarHostProvider value={rightSidebarHostBridge}>
+                    <FadeSwitcher key={contentFeatureKey}>
+                      <Outlet context={outletContext} />
+                    </FadeSwitcher>
+                  </RightSidebarHostProvider>
                   {!isMac && (showWindowsRightSidebarTrigger || remoteDesktopDeviceId) && (
                     <div
                       data-testid="right-sidebar-fixed-trigger"
@@ -2312,11 +2317,6 @@ export function MainLayout() {
                       )}
                     </div>
                   )}
-                  <RightSidebarHostProvider value={rightSidebarHostBridge}>
-                    <FadeSwitcher key={contentFeatureKey}>
-                      <Outlet context={outletContext} />
-                    </FadeSwitcher>
-                  </RightSidebarHostProvider>
                 </ContentHeaderSlot>
                 {isMac && rightSidebarPaneAvailable && rsbWindow.loaded && (
                   <div
