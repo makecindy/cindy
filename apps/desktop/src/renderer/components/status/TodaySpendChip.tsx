@@ -19,9 +19,11 @@ import { useProviders } from '@/hooks/useProviders';
 
 import React from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { X } from 'lucide-react';
+import { ChevronUp, X } from 'lucide-react';
 import { Tip } from '@/components/ui/tooltip';
 import { Button } from '@/components/ui/button';
+import { useUsageChipCollapsed } from '@/hooks/useUsageChipCollapsed';
+import { UsageChipLabel } from './UsageChipLabel';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { summarizeCodexRateLimitReset } from '@cindy/maker-shared/session-controls';
@@ -285,6 +287,18 @@ function formatPercent(value: number): string {
   const clamped = clampPercent(value);
   if (Math.abs(clamped - Math.round(clamped)) < 0.05) return `${Math.round(clamped)}%`;
   return `${clamped.toFixed(1).replace(/\.0$/, '')}%`;
+}
+
+export function shouldRefreshQuotaEnteringTrigger(
+  relatedTarget: EventTarget | null,
+  collapseControl: Node | null | undefined,
+  chip: Node | null | undefined,
+  rowQuotaRefreshed: boolean,
+): { refresh: boolean; rowQuotaRefreshed: boolean } {
+  if (!(relatedTarget instanceof Node)) return { refresh: false, rowQuotaRefreshed };
+  if (collapseControl?.contains(relatedTarget)) return { refresh: true, rowQuotaRefreshed: true };
+  if (relatedTarget === chip && !rowQuotaRefreshed) return { refresh: true, rowQuotaRefreshed: true };
+  return { refresh: false, rowQuotaRefreshed };
 }
 
 function toEpochMs(epochSeconds: number | null | undefined): number | null {
@@ -795,12 +809,12 @@ function renderSegmentedLabel(segments: React.ReactNode[], wrap = false): React.
     </span>
   ));
   return segments.map((seg, i) => (
-    <React.Fragment key={i}>
+    <span key={i} className="inline-flex min-h-5 shrink-0 items-center whitespace-nowrap">
       {i > 0 && (
         <span aria-hidden="true" className="mx-2 inline-block h-3 w-px bg-current opacity-30" />
       )}
       <span className="tabular-nums">{seg}</span>
-    </React.Fragment>
+    </span>
   ));
 }
 
@@ -838,6 +852,7 @@ export function TodaySpendChip({
   routingContext = null,
 }: TodaySpendChipProps) {
   const { t, i18n } = useTranslation();
+  const { collapsed, setCollapsed } = useUsageChipCollapsed();
   const mixed = mixedBalance && mixedBalance.left != null ? mixedBalance : null;
   const formatterLocale = i18n.resolvedLanguage ?? i18n.language;
   const accountDeviceId =
@@ -1239,6 +1254,7 @@ export function TodaySpendChip({
         usesOpenCodeGoForm ||
         usesZhipuCodingPlanForm),
   });
+  const expanded = !collapsed;
   const [quotaPopoverPortalHost, setQuotaPopoverPortalHost] = React.useState<HTMLDivElement | null>(
     null,
   );
@@ -1246,11 +1262,14 @@ export function TodaySpendChip({
   const quotaPopoverOpenTimerRef = React.useRef<number | null>(null);
   const quotaPopoverCloseTimerRef = React.useRef<number | null>(null);
   const quotaPopoverPointerInsideRef = React.useRef(false);
+  const chipRef = React.useRef<HTMLDivElement | null>(null);
+  const quotaRowRefreshedRef = React.useRef(false);
   const quotaPopoverFocusInsideRef = React.useRef(false);
   const quotaPopoverOpenSourceRef = React.useRef<'hover' | 'focus' | null>(null);
   const quotaPopoverFocusTakenRef = React.useRef(false);
   const quotaPopoverRestoringFocusRef = React.useRef(false);
   const quotaPopoverTriggerRef = React.useRef<HTMLElement>(null);
+  const collapseControlRef = React.useRef<HTMLButtonElement | null>(null);
   const quotaPopoverContentRef = React.useRef<HTMLDivElement>(null);
   const quotaPopoverDashboardButtonRef = React.useRef<HTMLButtonElement>(null);
   const statusCardHandleRef = React.useRef<StatusBarCardHandle | null>(null);
@@ -1330,10 +1349,15 @@ export function TodaySpendChip({
     quotaPopoverPointerInsideRef.current = false;
     scheduleQuotaPopoverCloseIfOutside();
   }, [scheduleQuotaPopoverCloseIfOutside]);
-  const handleQuotaPopoverTriggerMouseEnter = React.useCallback(() => {
+  const handleQuotaPopoverTriggerMouseEnter = React.useCallback((event: React.MouseEvent) => {
     quotaPopoverPointerInsideRef.current = true;
     scheduleQuotaPopoverOpen();
-  }, [scheduleQuotaPopoverOpen]);
+    const decision = shouldRefreshQuotaEnteringTrigger(event.relatedTarget, collapseControlRef.current, chipRef.current, quotaRowRefreshedRef.current);
+    quotaRowRefreshedRef.current = decision.rowQuotaRefreshed;
+    if (decision.refresh) {
+      refreshCodexRateLimits();
+    }
+  }, [scheduleQuotaPopoverOpen, refreshCodexRateLimits]);
 
   React.useEffect(() => {
     const handle = registerStatusBarCard('quota', () => {
@@ -1653,8 +1677,26 @@ export function TodaySpendChip({
       </span>
     );
   });
+  const alertingWindowIndex = (() => {
+    const crit = chipWindows.findIndex((window) => !window.resetPending && window.level === 'crit');
+    return crit >= 0 ? crit : chipWindows.findIndex((window) => !window.resetPending && window.level === 'warn');
+  })();
 
-  const chipRef = React.useRef<HTMLDivElement | null>(null);
+  const prevCollapsedRef = React.useRef(collapsed);
+  const collapseControlOwnedFocusRef = React.useRef(false);
+  React.useEffect(() => {
+    const wasCollapsed = prevCollapsedRef.current;
+    prevCollapsedRef.current = collapsed;
+    if (!collapsed || wasCollapsed) return;
+    const controlOwnedFocus = collapseControlOwnedFocusRef.current;
+    collapseControlOwnedFocusRef.current = false;
+    if (!controlOwnedFocus || document.activeElement !== document.body) return;
+    quotaPopoverRestoringFocusRef.current = true;
+    quotaPopoverFocusTakenRef.current = true;
+    quotaPopoverTriggerRef.current?.focus({ preventScroll: true });
+    quotaPopoverRestoringFocusRef.current = false;
+    quotaPopoverFocusTakenRef.current = false;
+  }, [collapsed]);
   const celebrationProvider = JSON.stringify([
     isDeviceLinkRemote ? accountDeviceId : 'local',
     providerId ?? (usesCodexQuotaForm ? 'openai' : usesXaiQuotaForm ? 'xai' : 'anthropic'),
@@ -1805,38 +1847,54 @@ export function TodaySpendChip({
       : <span className="uppercase">{t('menubar.detail.apiKey')}</span>;
   }
   let labelNode: React.ReactNode;
+  let summaryNode: React.ReactNode;
   let account: UsageCardAccount = { title: t('quotaCard.usageTitle'), windows: [] };
   const codexEmptyState = getCodexApiEmptyState(latestTurnUsage);
   if (isDeviceLinkRemote && !deviceLinkRemoteFormResolved) {
     const chipSegments = sessionSegment ? [sessionSegment] : [];
+    summaryNode = chipSegments[0] ?? null;
     labelNode =
       chipSegments.length > 0 ? (
         renderSegmentedLabel(chipSegments)
       ) : (
         <span className="tabular-nums opacity-60">{DEFAULT_MONEY_SYMBOL}</span>
       );
+    summaryNode ??= labelNode;
   } else if (usesCodexQuotaForm || usesXaiQuotaForm || isClaudeSubscription || usesProviderAccountUsageForm) {
     const deepSeekBalanceSegment = usesDeepSeekAccountForm
       ? formatDeepSeekBalanceSegment(providerAccountSnapshot, t, formatterLocale)
       : null;
+    const claudeRejectedSegment =
+      isClaudeSubscription && isClaudeSessionRejected(claudeSubscriptionUsage, modelId) ? (
+        <span key="claude-rejected" className="text-[var(--error-fg)]">
+          {t('todaySpend.claude.temporarilyLimited')}
+        </span>
+      ) : null;
     const chipSegments = [
       ...(apiKeyLabel ? [apiKeyLabel] : []),
       ...(usesDeepSeekAccountForm && deepSeekBalanceSegment ? [deepSeekBalanceSegment] : []),
       ...windowSegments,
     ];
-    if (isClaudeSubscription && isClaudeSessionRejected(claudeSubscriptionUsage, modelId)) {
-      chipSegments.push(
-        <span key="claude-rejected" className="text-[var(--error-fg)]">
-          {t('todaySpend.claude.temporarilyLimited')}
-        </span>,
-      );
-    }
+    if (claudeRejectedSegment) chipSegments.push(claudeRejectedSegment);
+    let copilotStatusSegment: React.ReactNode = null;
+    let copilotSharedExhausted = false;
     if (usesCopilotUsageForm && !windowSegments.length) {
-      chipSegments.push(copilotWindow?.state === 'shared'
-        ? t(copilotWindow.hasQuota === false ? 'providerAccountUsage.copilot.sharedExhausted' : 'providerAccountUsage.copilot.shared')
-        : 'GitHub Copilot');
+      copilotSharedExhausted = copilotWindow?.state === 'shared' && copilotWindow.hasQuota === false;
+      copilotStatusSegment = copilotWindow?.state === 'shared'
+        ? t(copilotSharedExhausted ? 'providerAccountUsage.copilot.sharedExhausted' : 'providerAccountUsage.copilot.shared')
+        : 'GitHub Copilot';
+      chipSegments.push(copilotStatusSegment);
     }
     if (sessionSegment) chipSegments.push(sessionSegment);
+    const alertingWindowSegment = alertingWindowIndex >= 0 ? windowSegments[alertingWindowIndex] : null;
+    const collapsedAlertSegments = [
+      ...(claudeRejectedSegment ? [claudeRejectedSegment] : []),
+      ...(copilotSharedExhausted && copilotStatusSegment ? [copilotStatusSegment] : []),
+      ...(alertingWindowSegment ? [alertingWindowSegment] : []),
+    ];
+    summaryNode ??= collapsedAlertSegments.length > 0
+      ? renderSegmentedLabel(collapsedAlertSegments)
+      : windowSegments[0] ?? deepSeekBalanceSegment ?? sessionSegment ?? apiKeyLabel ?? null;
     const codexQuotaTokenFallback =
       codexFamilyQuotaForm && chipSegments.length === 0 && hasPositiveSessionTokens(sessionTokens);
     if (codexQuotaTokenFallback) {
@@ -1866,6 +1924,14 @@ export function TodaySpendChip({
       ) : (
         <span className="tabular-nums opacity-60">{DEFAULT_MONEY_SYMBOL}</span>
       );
+    if (chipSegments.length > 0) {
+      summaryNode ??= chipSegments[0];
+    } else if (codexQuotaEmptyState) {
+      summaryNode = t(codexQuotaEmptyState === 'no-usage'
+        ? 'todaySpend.codex.noUsageLabel' : 'todaySpend.codex.unavailableLabel');
+    } else {
+      summaryNode = summaryNode ?? labelNode;
+    }
     if (!remoteHostId) {
       account = usesCopilotUsageForm
         ? buildCopilotUsageCard(providerAccountSnapshot?.kind === 'copilot-quota' ? providerAccountSnapshot : null, t, windowLabelNowMs, formatterLocale)
@@ -2026,6 +2092,7 @@ export function TodaySpendChip({
     labelNode = chipSegments.length
       ? renderSegmentedLabel(chipSegments)
       : <span className="tabular-nums opacity-60">{DEFAULT_MONEY_SYMBOL}</span>;
+    summaryNode = (apiKeyLabel && chipSegments.length > 1 ? chipSegments[1] : chipSegments[0]) ?? null;
   }
 
   if (mixed) {
@@ -2037,6 +2104,9 @@ export function TodaySpendChip({
     }
     if (sessionSegment) segments.push(sessionSegment);
     labelNode = renderSegmentedLabel(segments);
+    summaryNode = segments.length > 1
+      ? renderSegmentedLabel(segments)
+      : segments[0] ?? labelNode;
     account = account.windows.length > 0 || account.identity
       ? { ...account, title: t('modelGroups.balance.current') }
       : { windows: [] };
@@ -2098,10 +2168,22 @@ export function TodaySpendChip({
     && !chipWindows.some((window) => window.level !== 'normal')
     && isXaiSubscriptionAlerting(xaiSubscriptionUsage);
 
+  const handleUsageCollapse = () => {
+    quotaPopoverPointerInsideRef.current = false;
+    quotaPopoverFocusInsideRef.current = false;
+    quotaPopoverRestoringFocusRef.current = true;
+    quotaPopoverFocusTakenRef.current = true;
+    quotaPopoverTriggerRef.current?.focus({ preventScroll: true });
+    quotaPopoverRestoringFocusRef.current = false;
+    closeQuotaPopoverImmediately();
+    setCollapsed(true);
+  };
   const buttonClass = cn(
     isClaudeSubscription
       ? 'inline-flex min-h-5 min-w-0 max-w-full flex-wrap items-center justify-end gap-y-1'
-      : 'inline-flex h-5 shrink-0 items-center',
+      : collapsed
+        ? 'inline-flex h-5 min-w-0 max-w-full items-center'
+        : 'inline-flex min-h-5 min-w-0 max-w-full flex-wrap items-center justify-end gap-y-1',
     'text-12 font-medium leading-none tabular-nums',
     chipAlertingFallback
       ? 'text-[var(--error-fg)] hover:text-[var(--error-fg-strong)]'
@@ -2114,9 +2196,17 @@ export function TodaySpendChip({
   return (
     <div
       ref={chipRef}
-      className={cn('inline-flex items-center gap-3', isClaudeSubscription ? 'min-h-5 min-w-0 max-w-full' : 'h-5 shrink-0')}
-      onMouseEnter={refreshCodexRateLimits}
+      className={cn('inline-flex items-center gap-3', collapsed ? 'h-5 min-w-0 max-w-full' : 'min-h-7 min-w-0 max-w-full')}
+      onMouseEnter={(event) => {
+        if (collapseControlRef.current?.contains(event.target as Node)) {
+          quotaRowRefreshedRef.current = false;
+          return;
+        }
+        quotaRowRefreshedRef.current = true;
+        refreshCodexRateLimits();
+      }}
       onFocusCapture={(event) => {
+        if (quotaPopoverRestoringFocusRef.current) return;
         if (event.target === quotaPopoverTriggerRef.current) refreshCodexRateLimits();
       }}
     >
@@ -2133,6 +2223,7 @@ export function TodaySpendChip({
             type="button"
             onClick={(event) => {
               event.preventDefault();
+              if (collapsed) setCollapsed(false);
               openQuotaPopoverImmediately();
             }}
             onMouseEnter={handleQuotaPopoverTriggerMouseEnter}
@@ -2152,13 +2243,27 @@ export function TodaySpendChip({
               closeQuotaPopoverImmediately();
             }}
             className={buttonClass}
-            aria-label={t('quotaCard.usageTitle')}
+            aria-label={collapsed ? undefined : t('quotaCard.usageTitle')}
             data-testid="task-usage-trigger"
           >
-            {labelNode}
+            <UsageChipLabel collapsed={!expanded} label={labelNode} summary={summaryNode} />
           </button>
         </PopoverTrigger>
         <div ref={setQuotaPopoverPortalHost} className="contents" />
+        {!collapsed ? (
+          <Tip text={t('quotaCard.collapseDetails')}>
+            <Button type="button" variant="secondary" tone="quiet" size="sm"
+              ref={collapseControlRef}
+              aria-label={t('quotaCard.collapseDetails')}
+              data-testid="task-usage-collapse"
+              onFocus={() => { collapseControlOwnedFocusRef.current = true; }}
+              onBlur={() => { collapseControlOwnedFocusRef.current = false; }}
+              className="w-7 shrink-0 px-0"
+              onClick={handleUsageCollapse}>
+              <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+            </Button>
+          </Tip>
+        ) : null}
         <PopoverContent
           ref={quotaPopoverContentRef}
           portalContainer={quotaPopoverPortalHost}
@@ -2178,6 +2283,7 @@ export function TodaySpendChip({
           onOpenAutoFocus={(event) => {
             event.preventDefault();
             if (quotaPopoverOpenSourceRef.current !== 'focus') return;
+            if (collapsed) return;
             const dashboardButton = quotaPopoverDashboardButtonRef.current;
             const focusTarget =
               dashboardButton ??
