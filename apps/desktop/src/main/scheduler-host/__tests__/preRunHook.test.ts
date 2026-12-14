@@ -73,6 +73,7 @@ describe('executePreRunHook', () => {
   it.runIf(process.platform !== 'win32')('exposes a user-installed gh only to the PR gate with Node already on PATH', async () => {
     const { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } = await import('node:fs');
     const home = mkdtempSync(path.join(os.tmpdir(), 'pr gate home-'));
+    const account = vi.spyOn(os, 'userInfo').mockReturnValue({ ...os.userInfo(), homedir: home });
     try {
       const bin = path.join(home, '.local', 'bin');
       const wrapper = path.join(home, 'pr-node.cjs');
@@ -99,6 +100,7 @@ describe('executePreRunHook', () => {
       expect(env).toEqual({ HOME: home, PATH: home });
       expect(process.env.PATH).toBe(processPath);
     } finally {
+      account.mockRestore();
       rmSync(home, { recursive: true, force: true });
     }
   });
@@ -748,6 +750,7 @@ describe('CINDY_NEXT_CHECK_AT, CINDY_PR_WEBHOOK_HEALTHY and fallback Node PATH',
   it('appends only executable user tools to a PR gate when standard Node directories are empty', async () => {
     const { mkdirSync, mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
     const home = mkdtempSync(path.join(os.tmpdir(), 'pr gate tools-'));
+    const account = vi.spyOn(os, 'userInfo').mockReturnValue({ ...os.userInfo(), homedir: home });
     try {
       const bin = path.join(home, '.local', 'bin');
       const nodeBin = path.join(home, '.local', 'node', 'bin');
@@ -773,6 +776,7 @@ describe('CINDY_NEXT_CHECK_AT, CINDY_PR_WEBHOOK_HEALTHY and fallback Node PATH',
         expect((await resolveHookNodeEnv(badHome, options)).env).toBe(badHome);
       }
     } finally {
+      account.mockRestore();
       rmSync(home, { recursive: true, force: true });
     }
   });

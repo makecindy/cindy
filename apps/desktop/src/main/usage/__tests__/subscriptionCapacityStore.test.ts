@@ -43,6 +43,7 @@ vi.mock('../../appSessionState.js', () => ({
 }));
 
 import { SubscriptionCapacityStore } from '../subscriptionCapacityStore.js';
+import { pluginCapacityAccountKey, resolveObservedPluginCapacityPool } from '../subscriptionCapacityQuota.js';
 import {
   clearXaiAccountCapacity,
   beginLocalCapacityBooking,
@@ -254,6 +255,19 @@ describe('SubscriptionCapacityStore & runtime extraction', () => {
     store.flush();
     expect(fs.existsSync(path.resolve(relativeDir))).toBe(false);
     expect(store.readEstimate('openai:default', CAPACITY_WEEKLY_POOL_KEY)?.status).toBe('warming');
+  });
+
+  it.each([false, true])('resolves observed capacity from the original scope snapshot before expiry (resolved=%s)', resolved => {
+    const store = new SubscriptionCapacityStore(() => path.join(tmpDir, 'scope-expiry.json'), 0);
+    const now = Date.UTC(2026, 11, 14, 12);
+    const usage = { updatedAt: now, windows: [
+      { label: 'Gemini models · 5h', remainingPercent: 80, resetsAt: now - 1, windowMinutes: 300, models: resolved ? ['gemini-4-neon'] : [] },
+      { label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt: now + 86_400_000, windowMinutes: 10080, models: [] },
+    ] };
+    observePluginEngineCapacityQuota('antigravity:agy', 'scope-expiry', usage, now, store);
+    const selected = resolveObservedPluginCapacityPool(pluginCapacityAccountKey('antigravity:agy', 'scope-expiry'), 'claude-opus-4-7', now);
+    if (resolved) expect(selected).toBeNull();
+    else expect(selected).toMatchObject({ poolKey: CAPACITY_WEEKLY_POOL_KEY });
   });
 
   it.each([undefined, 'gemini-flash'])('calibrates a single named plugin pool with model scope %j', (modelScope) => {
