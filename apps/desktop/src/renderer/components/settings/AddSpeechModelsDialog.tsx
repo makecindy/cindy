@@ -9,6 +9,7 @@ import { providerViewToCustomProviderConfig } from '@/lib/customProviders';
 import { toast } from '@/lib/toast';
 import {
   providerSpeechSetup,
+  speechModelRetirementNoticeKey,
   speechReferenceModels,
   realtimeReferenceModels,
   isSpeechModel,
@@ -230,7 +231,12 @@ export function AddSpeechModelsDialog({
                 )}
                 <SpeechModelChoices
                   mode={mode}
-                  choices={choices}
+                  choices={mode === 'audio_speech'
+                    ? choices.map((choice) => {
+                        const noticeKey = speechModelRetirementNoticeKey(choice.id);
+                        return noticeKey ? { ...choice, notice: t(noticeKey) } : choice;
+                      })
+                    : choices}
                   loading={saving}
                   onToggle={(id) =>
                     setChoices((previous) =>

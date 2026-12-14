@@ -89,6 +89,13 @@ export function isSpeechModel(model: {
   );
 }
 
+export function speechModelRetirementNoticeKey(modelId: string): string | undefined {
+  if (/^(?:openai\/)?gpt-4o-mini-tts(?:-\d{4}-\d{2}-\d{2})?$/i.test(modelId.trim())) {
+    return 'settings.providers.speechSetup.gpt4oMiniTtsRetirementNotice';
+  }
+  return undefined;
+}
+
 export function speechReferenceModels(baseUrl: string): ProviderRuntimeModelConfig[] {
   const service = speechServiceForUrl(baseUrl);
   if (!service) return [];

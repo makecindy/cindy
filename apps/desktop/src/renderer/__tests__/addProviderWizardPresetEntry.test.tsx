@@ -2449,7 +2449,14 @@ describe('speech models in the existing provider wizard', () => {
     await enter('openai-api', true);
     const recommended = await screen.findByRole('checkbox', { name: /gpt-4o-mini-tts/i });
     expect((recommended as HTMLInputElement).checked).toBe(true);
-    expect((screen.getByRole('checkbox', { name: /tts-1(?!-hd)/i }) as HTMLInputElement).checked).toBe(false);
+    const tts1 = screen.getByRole('checkbox', { name: /tts-1(?!-hd)/i }) as HTMLInputElement;
+    expect(tts1.checked).toBe(false);
+    expect(
+      within(recommended.closest('label')!).getByText('settings.providers.speechSetup.gpt4oMiniTtsRetirementNotice'),
+    ).toBeTruthy();
+    expect(
+      within(tts1.closest('label')!).queryByText('settings.providers.speechSetup.gpt4oMiniTtsRetirementNotice'),
+    ).toBeNull();
     fireEvent.click(screen.getByText('settings.providers.wizard.finish'));
     await waitFor(() => expect(createCustomProvider).toHaveBeenCalled());
     const config = vi.mocked(createCustomProvider).mock.calls[0][0];
@@ -2457,6 +2464,34 @@ describe('speech models in the existing provider wizard', () => {
     expect(enabled.map(model => model.id)).toEqual(['gpt-4o-mini-tts']);
     expect(config.runtimes.codex?.models.some(model => model.id === 'tts-1')).toBe(false);
     expect(updateCustomProvider).not.toHaveBeenCalled();
+  });
+  it('shows the retirement notice for dated gpt-4o-mini-tts snapshots and omits it for non-OpenAI speech presets', async () => {
+    vi.mocked(window.electronAPI.maker.fetchProviderModels).mockResolvedValue({
+      ok: true,
+      models: [
+        { id: 'gpt-4o-mini-tts', name: 'GPT-4o Mini TTS' },
+        { id: 'gpt-4o-mini-tts-2025-12-15', name: 'GPT-4o Mini TTS (2025-12-15)' },
+        { id: 'tts-1', name: 'TTS-1' },
+      ],
+    });
+    await enter('openai-api', true);
+    const speechRegion = screen.getByRole('region', { name: 'settings.providers.speechSetup.title' });
+    fireEvent.click(within(speechRegion).getByText('settings.providers.speechSetup.more'));
+    const dated = within(speechRegion).getByRole('checkbox', { name: /gpt-4o-mini-tts-2025-12-15/i });
+    expect(
+      within(dated.closest('label')!).getByText('settings.providers.speechSetup.gpt4oMiniTtsRetirementNotice'),
+    ).toBeTruthy();
+    for (const keptId of ['tts-1', 'tts-1-hd']) {
+      const keptRow = within(speechRegion).getByTitle(keptId).closest('label')!;
+      expect(
+        within(keptRow).queryByText('settings.providers.speechSetup.gpt4oMiniTtsRetirementNotice'),
+      ).toBeNull();
+    }
+
+    cleanup();
+    vi.mocked(window.electronAPI.maker.fetchProviderModels).mockResolvedValue({ ok: false });
+    await enter('elevenlabs-api');
+    expect(screen.queryByText('settings.providers.speechSetup.gpt4oMiniTtsRetirementNotice')).toBeNull();
   });
   it('supports ElevenLabs discovery and explicit false revokes a recommended offline TTS model', async () => {
     vi.mocked(window.electronAPI.maker.fetchProviderModels).mockResolvedValue({ ok: true, models: parseModelsListResponse([
@@ -2753,6 +2788,30 @@ describe('existing connection speech additions', () => {
     resolve({ ok: true, models: [] });
     expect(updateCustomProvider).not.toHaveBeenCalled();
     expect(createCustomProvider).not.toHaveBeenCalled();
+  });
+  it('shows the retirement notice only on gpt-4o-mini-tts in AddSpeechModelsDialog for OpenAI connections', async () => {
+    const openaiProvider = { ...buildUserProvider({ id: 'my-openai', name: 'OpenAI connection', runtimes: {
+      codex: { baseUrl: 'https://api.openai.com/v1', wireProtocol: 'openai-responses', models: [
+        { id: 'gpt-5.4', name: 'GPT-5.4', defaultEnabled: true },
+      ] },
+    } }), connected: true } as ProviderView;
+    vi.mocked(window.electronAPI.maker.fetchProviderModels).mockResolvedValue({ ok: false });
+    render(<AddSpeechModelsDialog provider={openaiProvider} onClose={vi.fn()} onSaved={vi.fn()} />);
+    const recommended = await screen.findByRole('checkbox', { name: /gpt-4o-mini-tts/i });
+    expect((recommended as HTMLInputElement).checked).toBe(true);
+    expect(
+      within(recommended.closest('label')!).getByText('settings.providers.speechSetup.gpt4oMiniTtsRetirementNotice'),
+    ).toBeTruthy();
+    const tts1 = screen.getByRole('checkbox', { name: /tts-1(?!-hd)/i }) as HTMLInputElement;
+    expect(tts1.checked).toBe(false);
+    expect(
+      within(tts1.closest('label')!).queryByText('settings.providers.speechSetup.gpt4oMiniTtsRetirementNotice'),
+    ).toBeNull();
+
+    cleanup();
+    render(<AddSpeechModelsDialog provider={provider} onClose={vi.fn()} onSaved={vi.fn()} />);
+    await screen.findByRole('checkbox', { name: /speech-2.8-turbo/ });
+    expect(screen.queryByText('settings.providers.speechSetup.gpt4oMiniTtsRetirementNotice')).toBeNull();
   });
 });
 
