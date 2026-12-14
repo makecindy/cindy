@@ -2674,12 +2674,12 @@ export function MessageRenderer({
     const metrics = normalizeMessageScrollMetrics(next);
     if (disclosureResizePendingRef.current.size === 0 || !nearBottomRef.current
       || inlineEditorCountRef.current > 0 || focusedItemKeyRef.current || readingOlderRef.current
-      || !Number.isFinite(metrics.viewportHeight) || metrics.viewportHeight <= 0
-      || metrics.contentHeight > baseline.contentHeight + MOBILE_ANCHOR_VERIFY_TOLERANCE) {
+      || !Number.isFinite(metrics.viewportHeight) || metrics.viewportHeight <= 0) {
       disclosureViewportRef.current = null;
       return;
     }
-    if (isUserControllingScroll()) {
+    if (metrics.contentHeight > baseline.contentHeight + MOBILE_ANCHOR_VERIFY_TOLERANCE
+      || isUserControllingScroll()) {
       disclosureViewportRef.current = baseline;
       return;
     }
