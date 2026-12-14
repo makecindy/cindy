@@ -108,7 +108,7 @@ describe('RolePillDropdown worker effort label', () => {
 
     const entry = surface === 'detail card'
       ? await screen.findByRole('dialog', { name: '开发' })
-      : screen.getByRole('button', { name: /^开发\s*(?:Mac mini|gpt-5\.6-sol)/ });
+      : screen.getByRole('button', { name: /^开发\s*(?:Mac mini|GPT-5\.6-Sol)/ });
     const rendered = within(entry);
     if (kind === 'local') {
       expect(rendered.queryByText('Mac mini')).toBeNull();
@@ -117,13 +117,13 @@ describe('RolePillDropdown worker effort label', () => {
     }
     if (kind === 'offline remote') {
       expect(rendered.getByText('orca.rolePill.deviceUnreachable')).toBeTruthy();
-      expect(entry.textContent).not.toMatch(/gpt-5\.6-sol|Extra high/);
+      expect(entry.textContent).not.toMatch(/GPT-5\.6-Sol|Extra high/);
     } else {
       if (surface === 'detail card') {
-        expect(entry.textContent?.replace(/\s+/g, ' ')).toContain('gpt-5.6-sol · Extra high');
+        expect(entry.textContent?.replace(/\s+/g, ' ')).toContain('GPT-5.6-Sol · Extra high');
         expect(rendered.getByText('Codex')).toBeTruthy();
       } else {
-        expect(entry.textContent?.replace(/\s+/g, ' ')).toContain('gpt-5.6-sol Extra high');
+        expect(entry.textContent?.replace(/\s+/g, ' ')).toContain('GPT-5.6-Sol Extra high');
         expect(rendered.getByRole('img', { name: 'Codex' })).toBeTruthy();
       }
       expect(rendered.queryByText('orca.rolePill.deviceUnreachable')).toBeNull();
@@ -170,11 +170,29 @@ describe('RolePillDropdown worker effort label', () => {
     });
   });
 
+  it('preserves a custom provider name for a known model in the sidebar', async () => {
+    const owner = getDataOwnerGeneration();
+    const providerId = 'custom-astra';
+    const modelId = 'gpt-6.3-astra';
+    const customName = 'Astra Review Gateway';
+    const providers = [{
+      id: providerId, name: 'Review Gateway', source: 'user', connected: true,
+      agents: ['codex'], auth: { method: 'none' }, routing: { codex: {} },
+      models: { codex: [{ id: modelId, name: customName, contextWindow: 272000, efforts: [], defaultEffort: null }] },
+    }] as unknown as ProviderView[];
+    commitProvidersSnapshot(beginProvidersRefresh(), {
+      dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation, providerOrder: [providerId], providers,
+    });
+    renderDropdown(worker({ model: modelId, providerId }));
+    const row = await screen.findByRole('button', { name: /^开发\s*Astra Review Gateway\s*Codex\s*Extra high$/ });
+    expect(within(row).getByText(customName, { selector: '[data-worker-model-name]' })).toBeTruthy();
+  });
+
   it.each([null, 'unknown'])('shows the model without a fallback effort for %s', (effort) => {
     const current = worker({ effort });
     renderDropdown(current);
-    const row = screen.getByRole('button', { name: /^开发\s*gpt-5\.6-sol\s*Codex$/ });
-    expect(within(row).getByText('gpt-5.6-sol')).toBeTruthy();
+    const row = screen.getByRole('button', { name: /^开发\s*GPT-5\.6-Sol\s*Codex$/ });
+    expect(within(row).getByText('GPT-5.6-Sol')).toBeTruthy();
     expect(within(row).queryByLabelText(/^effort /)).toBeNull();
   });
 
