@@ -628,6 +628,7 @@ async function submit(options: {
     isBelowReserveUnavailable, isExcludedDraftFallback, modelGroupOwnerDevice, resolveDraftModelGroup: vi.fn(async () => options.resolveDraftModelGroupImpl ? options.resolveDraftModelGroupImpl() : (options.modelGroupRoute ?? null)), writeModelGroupRouteNote: noop,
     bindModelGroupSession: vi.fn(async () => options.bindingConfirmed ?? true), commitModelGroupDecision: vi.fn(), modelGroupLocationName: () => '', keptModelNameForGroupNote: () => '', i18n: { language: 'en' },
     bindDeviceModelGroupSession: vi.fn(async () => options.bindingConfirmed ?? true), commitDeviceModelGroupDecision: vi.fn(),
+    prebindDeviceModelGroupSession: vi.fn(async () => {}),
     writeDeviceModelGroupRouteNote: vi.fn(), buildModelGroupRouteNote: vi.fn(() => ({ pluginName: 'g', outcome: 'routed', modelName: 'm', source: 'model-group' })),
     activePluginModel: options.pluginRoute ? { pluginId: 'router', pluginName: 'Router', id: 'auto', name: 'Auto' } : null,
     activePluginEngine: options.activePluginEngine ?? null,
@@ -3191,7 +3192,7 @@ describe('homepage submission to Main admission and first-message handoff', () =
   it.each(['send', 'goal'] as const)('asks the controlled computer to record its model group pick for %s', async (entry) => {
     const modelGroupRoute: ModelGroupResolveResult = {
       outcome: 'routed', groupName: 'Host', modelName: modelId, sourceName: 'Host source',
-      route: { agentKind: 'pi', model: modelId, providerId }, why: 'order', quota: null, trace: [], decisionId: 'host-receipt',
+      route: { agentKind: 'pi', model: modelId, providerId, accountId: 'acct-b' }, why: 'order', quota: null, trace: [], decisionId: 'host-receipt',
     };
     const result = await submit({ entry, deviceId: 'host', providers: [provider(providerId, ['medium'])], modelGroupRoute });
     expect(result.errors).toEqual([]);
@@ -3199,9 +3200,34 @@ describe('homepage submission to Main admission and first-message handoff', () =
     expect(env.resolveDraftModelGroup).toHaveBeenCalledWith({ type: 'route', id: 'r1' }, expect.objectContaining({ draftDeviceId: 'host' }));
     expect(env.bindDeviceModelGroupSession).toHaveBeenCalledWith('host', expect.any(String), { type: 'route', id: 'r1' }, modelGroupRoute.route);
     expect(env.commitDeviceModelGroupDecision).toHaveBeenCalledExactlyOnceWith('host', modelGroupRoute);
+    expect(env.prebindDeviceModelGroupSession).toHaveBeenCalledWith('host', expect.any(String), { type: 'route', id: 'r1' }, modelGroupRoute.route);
+    const createCallIndex = result.invokeRemote.mock.calls.findIndex(([, channel]) => channel === 'maker:create-session');
+    expect(createCallIndex).toBeGreaterThanOrEqual(0);
+    const createOrder = result.invokeRemote.mock.invocationCallOrder[createCallIndex]!;
+    expect(env.prebindDeviceModelGroupSession.mock.invocationCallOrder[0]!).toBeLessThan(createOrder);
+    expect(env.bindDeviceModelGroupSession.mock.invocationCallOrder[0]!).toBeGreaterThan(createOrder);
     expect(env.writeDeviceModelGroupRouteNote).toHaveBeenCalledWith('host', expect.any(String), expect.objectContaining({ source: 'model-group' }));
     expect(env.bindModelGroupSession).not.toHaveBeenCalled();
     expect(env.commitModelGroupDecision).not.toHaveBeenCalled();
+  });
+  it.each(['send', 'goal'] as const)('does not commit remote %s model group decision when create-session fails', async (entry) => {
+    const modelGroupRoute: ModelGroupResolveResult = {
+      outcome: 'routed', groupName: 'Host', modelName: modelId, sourceName: 'Host source',
+      route: { agentKind: 'pi', model: modelId, providerId, accountId: 'acct-b' }, why: 'order', quota: null, trace: [], decisionId: 'host-receipt',
+    };
+    const result = await submit({
+      entry,
+      deviceId: 'host',
+      providers: [provider(providerId, ['medium'])],
+      modelGroupRoute,
+      createRemote: () => Promise.reject(new Error('fixture remote create failed')),
+    });
+    expect(result.environment.prebindDeviceModelGroupSession).toHaveBeenCalledWith(
+      'host', expect.any(String), { type: 'route', id: 'r1' }, modelGroupRoute.route,
+    );
+    expect(result.environment.bindDeviceModelGroupSession).not.toHaveBeenCalled();
+    expect(result.environment.commitDeviceModelGroupDecision).not.toHaveBeenCalled();
+    expect(result.environment.writeDeviceModelGroupRouteNote).not.toHaveBeenCalled();
   });
   it.each(['send', 'goal'] as const)('does not create a remote %s when the route has no authorized source', async entry => {
     const result = await submit({

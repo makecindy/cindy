@@ -612,6 +612,7 @@ describe('MakerScheduleRunner model selection', () => {
         model: 'gpt-worker',
         providerId: 'openai-worker',
         accountId: 'acc-worker-2',
+        modelGroupId: 'worker',
         effort: 'medium',
         fastMode: 'ultrafast',
         agentDeviceId: null,
