@@ -1,17 +1,53 @@
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { makerChatStore } from '@/lib/makerChatStore';
-import { createOrcaMemberCreationQueue, type OrcaMemberCreationQueueInput, type OrcaQueuedMember } from './orcaMemberCreationQueue';
+import { createOrcaMemberCreationQueue, type OrcaMemberCreationQueueInput, type OrcaQueuedMember, type OrcaMemberCreationQueueSnapshot } from './orcaMemberCreationQueue';
 import type { OrcaMemberCreationResult } from './orcaMemberCreation';
 import type { CreateWorkerForm } from './workerFormDraft';
 import type { WorkerTeamAppend, WorkerTeamCanvas, WorkerTeamDraft } from './workerTeamDraft';
 import { isOrcaTeamModeEnabled } from './orcaTeamMode';
 import { removeAppendedDraftMembers, workerTeamAppendDraftScope } from './workerTeamDraftMemory';
+import type { TFunction } from 'i18next';
+import { existingWorkerTeamIdentities, planWorkerTeamNames } from './workerLabel';
+import { isActiveWorkerStatus } from '../../../shared/orca-worker-status';
+import { formatWorkerModelName } from './workerModelName';
 
 export interface TeamEnableMember extends OrcaQueuedMember {
   readonly displayName: string;
+  readonly botName?: string;
   readonly modelLabel?: string;
   readonly pluginEngineName?: string;
+}
+
+export function getTeamEnableDisplay(run: TeamEnableRun, snapshot: OrcaMemberCreationQueueSnapshot, t: TFunction) {
+  const createdWorkers = new Set<string>();
+  const planned = run.members.map(({ id, form, botName }, index) => {
+    const { label, progress } = snapshot.members[index];
+    if (progress.status === 'created') createdWorkers.add(progress.workerId);
+    return {
+      workerId: id,
+      role: form.role,
+      label,
+      bot: botName ? { name: botName } : undefined,
+    };
+  });
+  const initial = existingWorkerTeamIdentities(run.appendTeam?.existingMembers);
+  const initialById = new Map(initial.map(worker => [worker.workerId, worker]));
+  const existing = snapshot.roster?.flatMap(({ workerId, role, label, bot, status }) => {
+    if (createdWorkers.has(workerId) || !isActiveWorkerStatus(status)) return [];
+    const identity = role === undefined ? initialById.get(workerId) : { workerId, role, label, bot };
+    return identity ? [identity] : [];
+  }) ?? initial;
+  const occupiedLabels = snapshot.roster?.flatMap(({ label }) => label ? [label] : [])
+    ?? run.appendTeam?.occupiedLabels ?? [];
+  const { names, existingNames } = planWorkerTeamNames(planned, existing, occupiedLabels, t);
+  return {
+    members: run.members.map(({ form, modelLabel }, index) => ({
+      name: names[index],
+      model: formatWorkerModelName(form.model, modelLabel),
+    })),
+    existingNames,
+  };
 }
 
 type TeamRunInput = OrcaMemberCreationQueueInput & {

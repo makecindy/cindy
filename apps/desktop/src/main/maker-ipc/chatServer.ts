@@ -2174,9 +2174,13 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       const mentions = [...(root && root.origin !== 'system' ? [root] : []), ...replies]
         .filter(m => m.authorId !== selfId && m.mentions?.includes(selfId) && m.mentionAudience !== 'humans' && m.mentionAudience !== 'everyone')
         .sort(compareSeqDesc);
-      const m0 = mentions[0], m0View = m0 ? messageView(m0, s.members) : null;
+      const unreadMention = unread.mentioned && s.mentionReadIds?.length
+        ? mentions.find(m => m.threadRootId === rootId && BigInt(m.seq) > (reads.get(rootId) ?? 0n) && !s.mentionReadIds?.includes(m.id))
+        : undefined;
+      const m0 = unreadMention ?? mentions[0], m0View = m0 ? messageView(m0, s.members) : null;
       const liveMention = m0 && m0View ? { messageId: m0.id, authorName: m0View.authorName, text: threadPreviewText(m0) || mediaNames(m0), createdAt: m0View.createdAt } : null;
-      const cachedMentionStale = !!cached?.summary.lastMention && knownById.has(cached.summary.lastMention.messageId);
+      const cachedMentionStale = !!cached?.summary.lastMention && (knownById.has(cached.summary.lastMention.messageId)
+        || (unread.mentioned && s.mentionReadIds?.includes(cached.summary.lastMention.messageId)));
       const lastMention = canMerge && cached.summary.lastMention && !cachedMentionStale && (!liveMention || cached.summary.lastMention.createdAt > liveMention.createdAt) ? cached.summary.lastMention : liveMention;
       const liveResponders = dedupTake(replies, r => r.authorId, 3).map(r => { const v = messageView(r, s.members); return { id: r.id, authorBotId: v.authorBotId, authorName: v.authorName }; });
       const responders = canMerge && cached.summary.responders?.length

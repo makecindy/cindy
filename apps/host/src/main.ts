@@ -116,6 +116,11 @@ import { readStoredActiveAccountFromVault } from '../../desktop/src/main/authAcc
 import { createHostAccountSwitcher } from './auth/account-switch.ts';
 import { createHostLoginFlow } from './auth/login-flow.ts';
 import { resolveHostStartupOwner } from './auth/startup-owner.ts';
+import {
+  hasLocalModeTransition, isHostOwnerReady, isHostRuntimeLivenessOpen, LOCAL_PROFILE_DATA_OWNER_ID, readsLocalStartup,
+  verifyPersistedCloudOwner,
+} from './auth/local-mode.ts';
+import { createLocalModeCutover } from './agent/m8/localModeCutover.ts';
 import { getOrCreateHostDeviceId } from './auth/device-identity.mjs';
 import { createHostSharedGlobalSkills } from './agent/shared-global-skills.js';
 import { createHostAgentSkillList } from './agent/agent-skills.js';
@@ -331,7 +336,8 @@ import { createHostHistoryReader, dismissHostErrorMessage, readHostHistoryView, 
 import { requireString } from '../../desktop/src/main/utils/ipcValidate.js';
 import { reportLoginCommandFailure, runLoginCommand } from './login-cli.mjs';
 import { readOrCreateApiToken } from './api-token.mjs';
-import { CindyAuthClient } from '@cindy/auth-client';
+import { accountVaultKey, CindyAuthClient } from '@cindy/auth-client';
+import { readAuthAccountVaultFromStore, listSavedAccountsFromVault } from '../../desktop/src/main/authAccountVaultCore.js';
 import { hostAuthFetch } from './auth-fetch.mjs';
 import type { Effort, McpProvider, PermissionMode } from '@cindy/maker-core';
 import { isBotToolsetProviderAvailable } from '../../desktop/src/main/maker-host/botToolsetAvailability.js';
@@ -1084,9 +1090,27 @@ async function performAuthRefresh(): Promise<boolean> {
 let invalidation: Promise<void> | null = null;
 function invalidateHostSession(_reason: string): Promise<void> {
   if (invalidation) return invalidation;
+  if (authClosed) return Promise.resolve();
+  const targetEpoch = authRefreshEpoch;
+  const targetGeneration = getActiveAppSession().generation;
+  const targetActive = () => !authClosed
+    && authRefreshEpoch === targetEpoch
+    && getActiveAppSession().generation === targetGeneration;
   let release = () => {};
+  let applied = false;
+  const finishInvalidation = () => {
+    if (!applied) return;
+    applied = false;
+    commitVolatileAppSession('signed-out', null, true);
+    release();
+    runtime.state = 'uninitialized'; runtime.owner = null; runtime.storage = 'unopened';
+    runtime.detail = 'Sign-in expired. Stop the Host, sign in again, then start it.';
+    eventHub.clear();
+  };
   invalidation = runOwnerBoundary(ownerBoundary, {
+    shouldRun: targetActive,
     beforeDispose: async () => {
+      applied = true;
       server.freezeOwnerRequests();
       authClosed = true;
       endAuthRefreshes();
@@ -1104,14 +1128,14 @@ function invalidateHostSession(_reason: string): Promise<void> {
       await pluginGateway?.host.reset();
       await requestsDrained;
     },
-    dispose: disposeOwnerRuntime,
+    dispose: async () => {
+      try { await disposeOwnerRuntime(); }
+      finally { finishInvalidation(); }
+    },
   }).then(({ errors }) => { if (errors.length) throw errors[0]; }).finally(() => {
-    commitVolatileAppSession('signed-out', null, true);
-    release();
-    runtime.state = 'uninitialized'; runtime.owner = null; runtime.storage = 'unopened';
-    runtime.detail = 'Sign-in expired. Stop the Host, sign in again, then start it.';
-    eventHub.clear();
-  }).finally(() => { invalidation = null; });
+    finishInvalidation();
+    invalidation = null;
+  });
   return invalidation;
 }
 const serverApi = createHostServerApi({
@@ -1200,10 +1224,14 @@ const listProviders = createProviderCatalog({
     const payload = await withModelsSyncOverallDeadline(serverApi(request.path, { ...request.options, redactErrorDetails: true }));
     const parsed = parseModelsSyncPayload(payload);
     if (!parsed.ok) throw new Error('HOST_MODEL_ACCESS_INVALID_RESPONSE');
-    applyUsdCnyRate(parsed.exchangeRate);
-    return parsed.models;
+    return { models: parsed.models, exchangeRate: parsed.exchangeRate };
   },
   readOwner: () => ({ ...getActiveAppSession(), pending: isAppSessionBoundaryPending() }),
+  readHoldGeneration: () => inputQueue.profileHoldGeneration(),
+  applyExchangeRate(rate) {
+    if (rate && typeof rate === 'object' && 'rate' in rate && 'publishedAt' in rate)
+      applyUsdCnyRate({ rate: rate.rate, publishedAt: rate.publishedAt });
+  },
   applyPricedModels: (models, ownerId, options) => { usagePricing.replaceGatewayModelPricing(models, ownerId, options); },
   trackModelsSync: sync => usagePricing.trackGatewayModelPricingSync(sync),
   isProfileHeld: () => inputQueue.isHeldForDesktop(),
@@ -1258,6 +1286,18 @@ let account: { authenticated: boolean; realm: string | null; error?: string } = 
 
 const migrationProgress = createMigrationProgress();
 
+let ownerDatabaseEpoch = 0;
+function openHostOwnerDatabase(ownerId: string) {
+  return openOwnerDatabase({
+    admission: profileOccupancy.admission ?? undefined,
+    userDataDir: resolveHostDataDir(),
+    ownerId,
+    isPackaged: false,
+    drizzleDir: process.env.CINDY_HOST_DRIZZLE_DIR?.trim() || layout.drizzleDir,
+    sqliteVecExtPath: process.env.CINDY_HOST_SQLITE_VEC_PATH?.trim()
+      || layout.sqliteVecPath,
+  });
+}
 async function ensureRuntime(ownerId: string): Promise<void> {
   if (activeOwner !== null) {
     if (activeOwner === ownerId) return;
@@ -1298,7 +1338,8 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     throw new HostProfileInUseError(runtime.detail);
   }
 
-  if (!currentSessionToken) {
+  const localOwner = ownerId === LOCAL_PROFILE_DATA_OWNER_ID;
+  if (!currentSessionToken && !localOwner) {
     const state = await readAdoptedSessionState({
       userDataDir: dataDir,
       keyringApplication: process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined,
@@ -1313,23 +1354,19 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     }
   }
 
-  configureHostOwner({ userDataDir: dataDir, ownerId });
+  if (!localOwner) configureHostOwner({ userDataDir: dataDir, ownerId });
+  else if (getActiveAppSession().dataOwnerId !== ownerId) configureHostOwner({ userDataDir: dataDir, ownerId, mode: 'local' });
   observeSkillProjectionBoundary(ownerId);
-  const openDb = () => openOwnerDatabase({
-    admission: profileOccupancy.admission ?? undefined,
-    userDataDir: dataDir,
-    ownerId,
-    isPackaged: false,
-    drizzleDir: process.env.CINDY_HOST_DRIZZLE_DIR?.trim() || layout.drizzleDir,
-    sqliteVecExtPath: process.env.CINDY_HOST_SQLITE_VEC_PATH?.trim()
-      || layout.sqliteVecPath,
-  });
+  const openDb = () => openHostOwnerDatabase(ownerId);
   const { realm } = account;
   const generation = getActiveDataOwnerPushStamp().ownerGeneration;
-  const current = () => !authClosed && !shuttingDown && account.authenticated && account.realm === realm && accountUser?.id === ownerId
+  const current = () => !shuttingDown && (localOwner
+    ? getActiveAppSession().mode === 'local'
+    : !authClosed && account.authenticated && account.realm === realm && accountUser?.id === ownerId)
     && !isAppSessionBoundaryPending() && getActiveDataOwnerPushStamp().ownerGeneration === generation;
   const opened = !startupSettled && realm && current()
     ? await migrationProgress.open({ owner: ownerId, realm, generation }, current, openDb) : await openDb();
+  ownerDatabaseEpoch++;
   const client = createDbClientForHandle({
     db: opened.db,
     drizzle: opened.drizzle,
@@ -1404,6 +1441,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   const providerSecrets = providerConfig.builtinStore;
   const modelKeyWriter = providerConfig.builtinApiKeyWriter(ownerId);
   modelAccess = createHostModelAccess({ ownerId, region: (account.realm ?? resolveHostRegion()) as 'cn' | 'global',
+    cloudAuthenticated: !localOwner,
     readKey: () => providerSecrets.get('xd'),
     writeKey: value => {
       const check = modelOperation.current();
@@ -2121,7 +2159,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         agentGraph !== null &&
         activeOwnerScopeKey() === resumeScope &&
         !isAppSessionBoundaryPending() &&
-        !authClosed &&
+        isHostRuntimeLivenessOpen({ localOwner, authClosed, shuttingDown }) &&
         !inputQueue.isHeldForDesktop();
       const runner = new StartupQueuedInputResumeRunner({
         isCurrent,
@@ -2165,12 +2203,14 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   if (telegramOwner && telegramGraph) {
     const stamp = activeOwnerScopeKey();
     const telegramCurrent = () => getCurrentDbClientSnapshot() === telegramOwner && agentGraph === telegramGraph
-      && activeOwnerScopeKey() === stamp && !isAppSessionBoundaryPending() && !authClosed;
+      && activeOwnerScopeKey() === stamp && !isAppSessionBoundaryPending()
+      && isHostRuntimeLivenessOpen({ localOwner, authClosed, shuttingDown });
     const officialIdentity = currentDeviceId;
     const officialCurrent = () => telegramCurrent() && remoteIdentityReady && currentDeviceId === officialIdentity;
     let officialEndpoints: ReturnType<typeof readAuthEndpoints> | undefined;
     const readOfficialEndpoints = () => officialEndpoints ??=
       readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global');
+    const officialLease = sessionControlAdmission?.current();
     telegram = await initializeHostTelegramRuntime({
       profileDir: dataDir, ownerId, credentials, owner: telegramOwner,
       ownerRoot: ownerScopedPath(dataDir, ownerId), maker: telegramGraph.maker, input: inputQueue,
@@ -2196,6 +2236,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       sessionCreated: sessionDraftPorts.emitSessionCreated,
       publish: event => eventHub.publish(event),
       ...(telegramStorage && officialIdentity && { official: {
+        admission: officialLease ?? undefined,
         isCurrent: officialCurrent,
         accountFingerprint: dataOwnerStorageKey(ownerId),
         getTelegramUrl: () => readOfficialEndpoints().telegramHookWsUrl ?? '',
@@ -2265,7 +2306,16 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       };
     });
   }
-  completeLiveStartup({ credentials, current: () => !authClosed && !shuttingDown && toolOwnerCurrent()
+  const accountEpoch = getActiveDataOwnerPushStamp().ownerGeneration;
+  const accountRealm = account.realm;
+  completeLiveStartup({ credentials, accountSnapshot: () => {
+    if (accountUser?.id !== ownerId || !account.authenticated || account.realm !== accountRealm ||
+      (accountRealm !== 'cn' && accountRealm !== 'global') || getActiveDataOwnerPushStamp().ownerGeneration !== accountEpoch)
+      throwIpcError('PRECONDITION_FAILED', 'Account changed');
+    return { owner: ownerId, generation: accountEpoch, realm: accountRealm, passportId: accountUser.passportId,
+      savedAccounts: listSavedAccountsFromVault(readAuthAccountVaultFromStore(credentials),
+        accountVaultKey(accountRealm, ownerId), !hostWriteRefusal() && !accountSwitcher.isBusy()) };
+  }, current: () => isHostRuntimeLivenessOpen({ localOwner, authClosed, shuttingDown }) && toolOwnerCurrent()
     && runtime.state === 'ready' && activeOwner === ownerId && !!originalDatabase && originalDatabase.userId === ownerId
     && originalDatabase.client === client && originalDatabase === getCurrentDbClientSnapshot() });
 }
@@ -3508,6 +3558,10 @@ const releaseMaintenanceOwner = onAppSessionInvalidated(() => { liveRuntime.reti
 const releaseMaintenanceHold = profileHolds.subscribe(retireMaintenance);
 const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiringServices = {
   ...liveRuntime.ports,
+  captureOfficialIm() {
+    const lease = sessionControlAdmission?.current();
+    return lease && telegram ? telegram.captureOfficialConnection(lease) : null;
+  },
   captureMaintenance: wiredMaintenance.capture,
   get pluginSkillProjection() {
     const captured = wiredMaintenance.capture();
@@ -3911,11 +3965,20 @@ const serverDeps = {
   projectSearch,
   ...windowTerminalAssembly,
   instanceId,
-  isOwnerReady: () => runtime.state === 'ready' && account.authenticated && !isAppSessionBoundaryPending(),
+  isOwnerReady: () => isHostOwnerReady({
+    runtimeState: runtime.state,
+    runtimeOwner: runtime.owner,
+    activeOwner,
+    authenticated: account.authenticated,
+    sessionMode: getActiveAppSession().mode,
+    boundaryPending: isAppSessionBoundaryPending(),
+  }),
   isCleanlySignedOutIdle: () =>
     startupSettled
     && !shuttingDown
     && !account.authenticated
+    && getActiveAppSession().mode === 'signed-out'
+    && !localRuntimePending
     && !agentGraph
     && runtime.state !== 'ready'
     && !runtime.unavailable
@@ -4511,8 +4574,11 @@ const serverDeps = {
 };
 
 function projectAuthState() {
-  return projectHostAuthState({ account, accountUser, owner: runtime.owner,
-    generation: getActiveAppSession().generation, deviceId: currentDeviceId, unavailable: runtime.unavailable ?? null });
+  const session = getActiveAppSession();
+  const local = session.mode === 'local';
+  return projectHostAuthState({ account, accountUser, owner: local ? session.dataOwnerId : runtime.owner,
+    ...(local ? { mode: 'local' as const } : {}),
+    generation: session.generation, deviceId: currentDeviceId, unavailable: runtime.unavailable ?? null });
 }
 
 let stopIdleImMaintenance: (() => void) | undefined;
@@ -4818,8 +4884,104 @@ const loginFlow = createHostLoginFlow({
   log: (level, message, fields) => hostLog[level](message, fields),
 });
 
+let localRuntimePending = false;
+function startLocalRuntime(): void {
+  startup = startup.catch(() => undefined).then(async () => {
+    if (shuttingDown || getActiveAppSession().mode !== 'local') return;
+    try { await ensureRuntime(LOCAL_PROFILE_DATA_OWNER_ID); }
+    catch (error) {
+      try { await disposeOwnerRuntime(); } catch { hostLog.warn('Local runtime cleanup deferred'); }
+      runtime.state = 'error';
+      runtime.detail = error instanceof Error ? error.message : String(error);
+      hostLog.warn('Local runtime start failed', { detail: runtime.detail });
+    }
+    eventHub.publish({ type: 'auth_changed', ...projectAuthState() });
+  });
+}
+const localAdmission = profileOccupancy.admission;
+const localModeCutover = localAdmission ? createLocalModeCutover({
+  instanceId, profile: localAdmission.profile, boundary: ownerBoundary, admission: () => localAdmission,
+  holdGeneration: () => inputQueue.profileHoldGeneration(),
+  assertWritable: () => assertHostIpcWritable(),
+  snapshot: () => {
+    const { mode, dataOwnerId, generation } = getActiveAppSession();
+    return { mode, owner: dataOwnerId, generation, dbEpoch: ownerDatabaseEpoch };
+  },
+  async beginHostOwnerHandoff() {
+    const release = await beginHostOwnerHandoff();
+    return () => {
+      server.resumeOwnerRequests();
+      release();
+      if (localRuntimePending) { localRuntimePending = false; startLocalRuntime(); }
+    };
+  },
+  async drain(check) {
+    check();
+    const drained = server.pauseOwnerRequests();
+    fileConfirmation.cleanupAll('session_closed');
+    await drained;
+    check();
+  },
+  async closeRuntime(check) {
+    check();
+    authClosed = true;
+    endAuthRefreshes();
+    loginFlow.cancel();
+    await remoteDaemonBridge?.revokeEdgeAndWait('logout').catch(() => undefined);
+    remoteDaemonBridge?.dispose();
+    remoteDaemonBridge = null;
+    await deviceLink?.sshAccessSignedOut().catch(() => undefined);
+    await authRefreshFlight;
+    await disposeOwnerRuntime();
+  },
+  async prepare(target, _directory, check) {
+    check();
+    if (target.mode !== 'local') return;
+    const opened = await openHostOwnerDatabase(LOCAL_PROFILE_DATA_OWNER_ID);
+    opened.db.close();
+    check();
+  },
+  async verifyCloudOwner(owner, reason) {
+    if (account.authenticated && accountUser?.id === owner && activeOwner === owner) return;
+    if (reason !== 'recover') throwIpcError('PRECONDITION_FAILED', 'Signed-in account changed');
+    await verifyPersistedCloudOwner(owner, {
+      readStore: () => createCredentialStore({ userDataDir: resolveHostDataDir(),
+        keyringApplication: process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined }),
+      resolveAccountUser: async (expectedOwner, realm) => {
+        if (shuttingDown) return null;
+        authClosed = true;
+        endAuthRefreshes();
+        await authRefreshFlight;
+        if (shuttingDown) return null;
+        authClosed = false;
+        account = { authenticated: false, realm };
+        return resolveAccountUser(expectedOwner);
+      },
+    });
+  },
+  async retireCloudSession(_owner, check) {
+    const store = await createCredentialStore({ userDataDir: resolveHostDataDir(),
+      keyringApplication: process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined });
+    await hostAccountVaultLock(resolveHostDataDir())(async () => { check(); store.remove(AUTH_SESSION_KEY); });
+  },
+  confirmNewLocalProfile: () => true,
+  publish(target) {
+    configureHostOwner({ userDataDir: resolveHostDataDir(), ownerId: target.owner, mode: target.mode });
+    if (target.mode === 'cloud' && !shuttingDown) authClosed = false;
+    account = { authenticated: false, realm: null };
+    accountUser = null;
+    currentSessionToken = null;
+    runtime.unavailable = null;
+    runtime.detail = target.mode === 'signed-out' ? 'no signed-in session' : undefined;
+    localRuntimePending = target.mode === 'local' && startupSettled;
+    eventHub.publish({ type: 'auth_changed', ...projectAuthState() });
+  },
+  state: () => projectAuthState(),
+}) : null;
+
 const service = createHostService(serverDeps);
 const server = createHostServer({ ...serverDeps, service, platformClient: () => platformClient, declareStartupResume,
+  ...(localModeCutover ? { localMode: localModeCutover.localMode } : {}),
   telegramControl: (body: Record<string, unknown>, scope: ImControlScope) => {
     if (!telegram) throwIpcError('PRECONDITION_FAILED', 'Telegram is unavailable');
     return telegram.control(body, scope);
@@ -5933,7 +6095,10 @@ server.listen(PORT, '127.0.0.1', async () => {
     let owner = process.env.CINDY_HOST_OWNER?.trim() || null;
     const dataDir = resolveHostDataDir();
     void cleanExpiredSessionImageTransfers(dataDir).catch(() => hostLog.warn('Image transfer cleanup deferred'));
+    if (localModeCutover && localAdmission && hasLocalModeTransition(localAdmission.profile)) await localModeCutover.recover();
+    const startLocal = !!localAdmission && readsLocalStartup(dataDir, localAdmission);
     const resolved = await resolveHostStartupOwner({
+      ...(startLocal && localAdmission ? { localAdmission } : {}),
       explicitOwner: owner ?? undefined,
       userDataDir: dataDir,
       readAdoptedSessionState: () => readAdoptedSessionState({
@@ -5969,6 +6134,7 @@ server.listen(PORT, '127.0.0.1', async () => {
       throw new Error('Unable to adopt the signed-in Host account');
     }
     await ensureRuntime(owner);
+    if (resolved.mode === 'local') return;
     startDeviceLink();
     void maybeAttachHostRemoteDaemon();
     void orca?.startRemoteWorkers().catch(error =>
