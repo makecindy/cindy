@@ -1,6 +1,8 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Dimensions,
+  Platform,
   Pressable,
   StyleSheet,
   View,
@@ -52,6 +54,7 @@ import {
   ALL_INTERVAL_OPTION_MINUTES,
   buildValidatedAutomationWriteInput,
   createInitialAutomationFormState,
+  isValidClockText,
   parseClockParts,
   type AutomationCadencePreset,
   type AutomationHostTarget,
@@ -85,6 +88,7 @@ const COMMON_TIMEZONES: readonly string[] = [
   'America/Los_Angeles',
 ];
 
+const VERTICAL_CLOCK_DIALOG_MIN_HEIGHT = 516;
 const SEGMENT_HIT_SLOP = { top: 6, bottom: 6, left: 2, right: 2 };
 const SWITCH_HIT_SLOP = { top: 10, bottom: 10, left: 6, right: 6 };
 
@@ -281,6 +285,15 @@ export function AutomationFormSheet({
   const [cadence, setCadence] = useState(() => createInitialAutomationFormState(initialSchedule).cadence);
   const [cadenceTouched, setCadenceTouched] = useState(false);
   const [timePickerOpen, setTimePickerOpen] = useState(false);
+  const [clockFocused, setClockFocused] = useState(false);
+  const screen = Platform.OS === 'android' ? Dimensions.get('screen') : null;
+  const shortTabletWindow =
+    screen !== null &&
+    Math.min(screen.width, screen.height) >= 600 &&
+    height - insets.top - insets.bottom < VERTICAL_CLOCK_DIALOG_MIN_HEIGHT;
+  const invalidClock =
+    (cadence.preset === 'daily' || cadence.preset === 'weekdays') && !isValidClockText(cadence.clock);
+  const inlineClock = shortTabletWindow || clockFocused || invalidClock;
   const [saving, setSaving] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
@@ -312,6 +325,7 @@ export function AutomationFormSheet({
     setCadence(initial.cadence);
     setCadenceTouched(false);
     setTimePickerOpen(false);
+    setClockFocused(false);
     setErrorText(null);
     setSaving(false);
     setModelPickerOpen(false);
@@ -366,6 +380,14 @@ export function AutomationFormSheet({
     [t],
   );
 
+  useEffect(() => {
+    if (shortTabletWindow) setTimePickerOpen(false);
+  }, [shortTabletWindow]);
+
+  const updateClock = (clock: string) => {
+    setCadenceTouched(true);
+    setCadence((prev) => ({ ...prev, clock }));
+  };
   const clockDisplay = useMemo(() => {
     const { hour, minute } = parseClockParts(cadence.clock);
     return `${hour}:${minute}`;
@@ -463,7 +485,7 @@ export function AutomationFormSheet({
         ? 'automations.form.save'
         : 'automations.form.create',
   );
-  const submitDisabled = saving || !selectedDeviceId;
+  const submitDisabled = saving || !selectedDeviceId || invalidClock;
 
   return (
     <>
@@ -594,6 +616,7 @@ export function AutomationFormSheet({
                   if (preset === cadence.preset) return;
                   setCadenceTouched(true);
                   setTimePickerOpen(false);
+                  setClockFocused(false);
                   setCadence((prev) => ({
                     ...prev,
                     preset,
@@ -608,29 +631,51 @@ export function AutomationFormSheet({
               {cadence.preset === 'daily' || cadence.preset === 'weekdays' ? (
                 <>
                   <View style={styles.divider} />
-                  <Pressable
-                    accessibilityLabel={`${t('automations.form.selectTime')}: ${clockDisplay}`}
-                    accessibilityRole="button"
-                    accessibilityState={{ disabled: saving, expanded: timePickerOpen }}
-                    disabled={saving}
-                    onPress={() => setTimePickerOpen((prev) => !prev)}
-                    style={({ pressed }) => [styles.labeledRow, pressed && !saving && styles.pressed]}
-                    testID="automations.form.timePicker"
-                  >
-                    <Text style={styles.rowLabel}>{t('automations.form.selectTime')}</Text>
-                    <View style={styles.timeBadge}>
-                      <Text style={styles.timeBadgeText}>{clockDisplay}</Text>
+                  {inlineClock ? (
+                    <View style={styles.labeledRow}>
+                      <Text style={[styles.rowLabel, styles.clockLabel]}>{t('automations.form.time')}</Text>
+                      <TextInput
+                        accessibilityLabel={t('automations.form.time')}
+                        autoCorrect={false}
+                        editable={!saving}
+                        onBlur={() => setClockFocused(false)}
+                        onChangeText={(value) =>
+                          updateClock(value.replace('：', ':').replace(/^(\d{2})(\d{2})$/, '$1:$2'))
+                        }
+                        onFocus={() => setClockFocused(true)}
+                        selectTextOnFocus
+                        style={[styles.timeBadge, styles.timeBadgeText, styles.clockInput]}
+                        testID="automations.form.clockInput"
+                        value={cadence.clock}
+                      />
                     </View>
-                  </Pressable>
-                  <AutomationTimePickerDialog
-                    visible={timePickerOpen}
-                    clock={clockDisplay}
-                    onSelect={(nextClock) => {
-                      setCadenceTouched(true);
-                      setCadence((prev) => ({ ...prev, clock: nextClock }));
-                    }}
-                    onDismiss={() => setTimePickerOpen(false)}
-                  />
+                  ) : (
+                    <>
+                      <Pressable
+                        accessibilityLabel={`${t('automations.form.selectTime')}: ${clockDisplay}`}
+                        accessibilityRole="button"
+                        accessibilityState={{ disabled: saving, expanded: timePickerOpen }}
+                        disabled={saving}
+                        onPress={() => setTimePickerOpen((prev) => !prev)}
+                        style={({ pressed }) => [styles.labeledRow, pressed && !saving && styles.pressed]}
+                        testID="automations.form.timePicker"
+                      >
+                        <Text style={styles.rowLabel}>{t('automations.form.selectTime')}</Text>
+                        <View style={styles.timeBadge}>
+                          <Text style={styles.timeBadgeText}>{clockDisplay}</Text>
+                        </View>
+                      </Pressable>
+                      <AutomationTimePickerDialog
+                        visible={timePickerOpen}
+                        clock={clockDisplay}
+                        onSelect={updateClock}
+                        onDismiss={() => setTimePickerOpen(false)}
+                      />
+                    </>
+                  )}
+                  {invalidClock ? (
+                    <Text style={styles.sectionFooter}>{t('automations.form.invalidTime')}</Text>
+                  ) : null}
                 </>
               ) : null}
 
@@ -926,6 +971,14 @@ const makeStyles = (c: ThemeColors) =>
       minHeight: 32,
       paddingHorizontal: spacing.md,
       paddingVertical: spacing.xs,
+    },
+    clockLabel: {
+      flexShrink: 1,
+    },
+    clockInput: {
+      minHeight: 44,
+      width: 100,
+      textAlign: 'center',
     },
     timeBadgeText: {
       color: c.textPrimary,
