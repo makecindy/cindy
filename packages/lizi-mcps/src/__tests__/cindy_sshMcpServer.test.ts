@@ -431,6 +431,10 @@ describe('ssh_exec', () => {
     const hint = String((payload.data as Record<string, unknown>).hint);
     expect(hint).toContain('ssh-agent');
     expect(hint).toContain('ssh-add');
+    expect(hint).toContain('~/.ssh/config');
+    expect(hint).toContain('~/.ssh/cindy.conf');
+    expect(hint).toContain('Include');
+    expect(hint).toContain('不要在 Include 后追加同名 Host 块');
     expect(hint).toContain('# xdt-maker:auth=agent');
     expect(hint).toContain('# xdt-maker:auth=key');
     expect(hint).toContain('替换');

@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  addManagedHostWithInclude,
   ConnectionPool,
   generateOpenSshEd25519KeyPair,
   readSshConfigDetailed,
@@ -73,6 +74,8 @@ describe('SSH_AGENT_UNAVAILABLE opt-in key guidance', () => {
       expect(message).toContain('# xdt-maker:auth=key');
       expect(message).toContain('IdentityFile');
       expect(message).toContain('~/.ssh/config');
+      expect(message).toContain('~/.ssh/cindy.conf');
+      expect(message).toContain('Include');
       expect(message).toContain('ssh-add -l');
       expect(message).not.toContain('{{marker}}');
       expect(message).not.toContain('{{agentMarker}}');
@@ -108,6 +111,8 @@ describe('SSH_AGENT_UNAVAILABLE opt-in key guidance', () => {
 
       expect(ipcMsg, `${locale} ipcError.SSH_AGENT_UNAVAILABLE`).toContain('ssh-add -l');
       expect(ipcMsg, `${locale} ipcError.SSH_AGENT_UNAVAILABLE`).toContain('~/.ssh/config');
+      expect(ipcMsg, `${locale} ipcError.SSH_AGENT_UNAVAILABLE`).toContain('~/.ssh/cindy.conf');
+      expect(ipcMsg, `${locale} ipcError.SSH_AGENT_UNAVAILABLE`).toContain('Include');
       expect(ipcMsg, `${locale} ipcError.SSH_AGENT_UNAVAILABLE`).not.toMatch(/\{\{[^}]+\}\}/);
       expect(ipcMsg, `${locale} ipcError.SSH_AGENT_UNAVAILABLE`).not.toContain('xdt-maker');
 
@@ -115,6 +120,8 @@ describe('SSH_AGENT_UNAVAILABLE opt-in key guidance', () => {
       expect(defaultMsg, `${locale} defaultUnavailable`).toContain('{{agentMarker}}');
       expect(defaultMsg, `${locale} defaultUnavailable`).toContain('IdentityFile');
       expect(defaultMsg, `${locale} defaultUnavailable`).toContain('~/.ssh/config');
+      expect(defaultMsg, `${locale} defaultUnavailable`).toContain('~/.ssh/cindy.conf');
+      expect(defaultMsg, `${locale} defaultUnavailable`).toContain('Include');
       expect(defaultMsg, `${locale} defaultUnavailable`).not.toContain('xdt-maker');
     }
   });
@@ -251,5 +258,82 @@ describe('SSH_AGENT_UNAVAILABLE opt-in key guidance', () => {
     expect(invalidated).toEqual(['st']);
     expect(pool.get('st')?.config.authMethod).toBe('key');
     expect(pool.get('st')?.config.identityFile).toBe(keyPath);
+  });
+
+  it('reloads a managed agent host in included cindy.conf only after replacing the marker inside cindy.conf rather than appending a duplicate block after Include', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-ssh-reload-managed-include-'));
+    tempDirs.push(dir);
+    const configPath = path.join(dir, 'config');
+    const managedPath = path.join(dir, 'cindy.conf');
+    const keyPath = path.join(dir, 'ephemeral_ed25519');
+    const pair = await generateOpenSshEd25519KeyPair('cindy-reload-managed-include');
+    await fs.writeFile(keyPath, pair.privateKey, { mode: 0o600 });
+    await fs.writeFile(`${keyPath}.pub`, `${pair.publicKey}\n`, { mode: 0o644 });
+
+    await addManagedHostWithInclude(
+      {
+        id: 'managed-st',
+        hostname: '127.0.0.1',
+        port: 2023,
+        user: 'developer',
+        authMethod: 'agent',
+        identityFile: keyPath,
+        source: 'ssh-config',
+        managedByCindy: true,
+      },
+      configPath,
+      managedPath,
+    );
+
+    const pool = new ConnectionPool({
+      logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      formatAgentUnavailableError,
+    });
+    const invalidated: string[] = [];
+    const invalidate = vi.fn(async (id: string) => {
+      invalidated.push(id);
+    });
+
+    const initial = await readSshConfigDetailed(configPath, { managedConfigPath: managedPath });
+    await reconcileSshDirectory(initial.hosts, pool, invalidate, () => {});
+    expect(pool.get('managed-st')?.config.authMethod).toBe('agent');
+
+    const mainWithInclude = await fs.readFile(configPath, 'utf8');
+    expect(mainWithInclude).toContain('Include ');
+    await fs.writeFile(
+      configPath,
+      [
+        mainWithInclude.trimEnd(),
+        '',
+        'Host managed-st',
+        '  # xdt-maker:auth=key',
+        '  HostName 127.0.0.1',
+        '  Port 2023',
+        '  User developer',
+        `  IdentityFile "${keyPath}"`,
+        '',
+      ].join('\n'),
+    );
+
+    const duplicateAfterInclude = await readSshConfigDetailed(configPath, { managedConfigPath: managedPath });
+    await reconcileSshDirectory(duplicateAfterInclude.hosts, pool, invalidate, () => {});
+    expect(pool.get('managed-st')?.config.authMethod).toBe('agent');
+    expect(pool.get('managed-st')?.config.managedByCindy).toBe(false);
+
+    invalidated.length = 0;
+    await fs.writeFile(configPath, mainWithInclude);
+    const managedBefore = await fs.readFile(managedPath, 'utf8');
+    expect(managedBefore).toContain('# xdt-maker:auth=agent');
+    await fs.writeFile(
+      managedPath,
+      managedBefore.replace('# xdt-maker:auth=agent', '# xdt-maker:auth=key'),
+    );
+
+    const editedManaged = await readSshConfigDetailed(configPath, { managedConfigPath: managedPath });
+    await reconcileSshDirectory(editedManaged.hosts, pool, invalidate, () => {});
+    expect(invalidated).toEqual(['managed-st']);
+    expect(pool.get('managed-st')?.config.authMethod).toBe('key');
+    expect(pool.get('managed-st')?.config.identityFile).toBe(keyPath);
+    expect(pool.get('managed-st')?.config.managedByCindy).toBe(true);
   });
 });
