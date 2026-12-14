@@ -1,7 +1,7 @@
 import { assetPrefix, type createPluginAssets } from './pluginAssets.js';
 import { McpAppWindowLimitError } from '@cindy/maker-shared/mcp-app-controller';
 import { withHostAppSdk } from '@cindy/maker-shared/mcp-app-sdk';
-import { app, protocol, session, type WebContents, type WebFrameMain } from 'electron';
+import { app, protocol, session, webFrameMain, type WebContents, type WebFrameMain } from 'electron';
 import { createHash, randomUUID } from 'node:crypto';
 import { extractIpcError } from '../../shared/ipcError.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
@@ -41,6 +41,8 @@ interface DisplayMount {
   contentsId: number;
   carrier?: NonNullable<McpAppDisplayOptions['carrier']>;
   sandboxFrame?: WebFrameMain;
+  frameTreeNodeId?: number;
+  sandboxCommitted?: boolean;
   onLost?: McpAppDisplayOptions['onLost'];
 }
 interface AppDocumentEntry {
@@ -156,18 +158,26 @@ async function readBridgeBody(request: Request): Promise<string> {
     return new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks));
   } finally { reader.releaseLock(); }
 }
+function createDisplayMount(id: string, caller?: string, options?: McpAppDisplayOptions): DisplayMount | undefined {
+  const controllerId = pluginViewControllerId(caller);
+  if (controllerId === undefined) return;
+  const carrier = options?.carrier;
+  if (carrier) assertMcpAppCarrierLive(carrier);
+  return {
+    contentsId: carrier?.contents.id ?? controllerId,
+    carrier: carrier && { ...carrier },
+    frameTreeNodeId: carrier?.frame.frameTreeNodeId,
+    sandboxCommitted: carrier && isCurrentSandboxFrame(carrier.frame, id),
+    onLost: options?.onLost,
+  };
+}
+
 export function supplyMcpAppDocument(
   document: McpAppDocument, caller?: string, invoke?: InvokeMcpAppFrame,
   dispose?: () => void, hostContext?: McpAppThemeContext, assets?: ReturnType<typeof createPluginAssets>, reportInteraction = false, remotePackage?: true,
   displayOptions?: McpAppDisplayOptions,
 ): void {
-  const controllerId = pluginViewControllerId(caller);
-  const carrier = displayOptions?.carrier;
-  const display = controllerId === undefined ? undefined : {
-    contentsId: carrier?.contents.id ?? controllerId,
-    carrier,
-    onLost: displayOptions?.onLost,
-  };
+  const display = createDisplayMount(document.viewId, caller, displayOptions);
   documents.set(document.viewId, {
     html: withMcpAppTheme(preparedAppHtml(document), hostContext ?? {}, document.readyWhen === 'document-load', reportInteraction),
     assets, remotePackage, fileKey: randomUUID(), document, owner: getCurrentDbClientSnapshot(), caller, display, dispose,
@@ -238,6 +248,14 @@ function isCurrentSandboxFrame(frame: WebFrameMain | undefined, id: string): boo
 function currentMount(id: string, entry: AppDocumentEntry): boolean {
   return documents.get(id) === entry && entry.owner === getCurrentDbClientSnapshot();
 }
+export function assertMcpAppCarrierLive(carrier: NonNullable<McpAppDisplayOptions['carrier']>): void {
+  try {
+    if (!carrier.contents.isDestroyed() && !carrier.contents.isCrashed() && !carrier.frame.detached) return;
+  } catch (error) {
+    if (!isDisposedFrameError(error)) throw error;
+  }
+  throw new Error('MCP_APP_VIEW_UNAVAILABLE');
+}
 function isDisplayContents(display: DisplayMount | undefined, contentsId: number | undefined): display is DisplayMount {
   return !!display && display.contentsId === contentsId && !display.carrier?.contents.isDestroyed();
 }
@@ -282,6 +300,7 @@ export function registerMcpAppProtocol(): void {
         callback({ cancel: true }); return;
       }
       entry.display.sandboxFrame = frame;
+      entry.display.frameTreeNodeId = frame.frameTreeNodeId;
       const headers = Object.fromEntries(Object.entries(details.requestHeaders)
         .filter(([key]) => key.toLowerCase() !== frameHeader.toLowerCase()));
       callback({ requestHeaders: { ...headers, [frameHeader]: entry.bridge.key } });
@@ -297,28 +316,33 @@ export function registerMcpAppProtocol(): void {
   );
   app.on('web-contents-created', (_event, contents) => {
     const caller = `renderer:${contents.id}`;
-    const releaseCaller = (navigating = false) => {
-      for (const [id, entry] of documents) {
-        if (entry.caller === caller) removeMcpAppDocument(id);
-        else if (entry.display?.carrier?.contents === contents &&
-            (!navigating || entry.display.sandboxFrame)) loseMcpAppDisplay(id, entry);
-      }
+    const releaseCaller = () => {
+      for (const [id, entry] of documents) if (entry.caller === caller) removeMcpAppDocument(id);
       void callerCleanup?.(caller).catch(() => {});
     };
-    contents.on('destroyed', () => releaseCaller());
-    contents.on('render-process-gone', () => releaseCaller());
-    contents.on('did-start-navigation', (event, _url, isInPlace, isMainFrame) => {
-      if (isInPlace) return;
-      if (isMainFrame) {
-        releaseCaller(true);
-        return;
+    const releaseContents = () => {
+      releaseCaller();
+      for (const [id, entry] of documents) {
+        if (entry.display?.carrier?.contents === contents) loseMcpAppDisplay(id, entry);
       }
+    };
+    contents.on('destroyed', releaseContents);
+    contents.on('render-process-gone', releaseContents);
+    contents.on('did-frame-navigate', (_event, url, _code, _status, isMainFrame, processId, routingId) => {
+      if (isMainFrame) releaseCaller();
       try {
-        const frame = event.frame;
-        if (!frame) return;
+        const frame = webFrameMain.fromId(processId, routingId);
+        const frameTreeNodeId = frame?.frameTreeNodeId;
         for (const [id, entry] of documents) {
-          if (entry.display?.contentsId === contents.id && entry.display.sandboxFrame === frame)
-            loseMcpAppDisplay(id, entry);
+          const display = entry.display;
+          if (!display || display.contentsId !== contents.id) continue;
+          const isCarrierFrame = frameTreeNodeId !== undefined && frameTreeNodeId === display.frameTreeNodeId;
+          if (!isCarrierFrame && !(isMainFrame && display.carrier?.contents === contents)) continue;
+          if (frame && display.carrier && isCarrierFrame && !display.sandboxCommitted && isCurrentSandboxFrame(frame, id) &&
+              isSandboxFrameUrl(url, id) && (!display.sandboxFrame || display.sandboxFrame === frame)) {
+            display.carrier.frame = frame;
+            display.sandboxCommitted = true;
+          } else loseMcpAppDisplay(id, entry);
         }
       } catch (error) { if (!isDisposedFrameError(error)) throw error; }
     });

@@ -8,7 +8,7 @@ import type { McpAppSandboxView } from '../../shared/mcpApps.js';
 import { isMcpAppLinkAuthorizationCurrent } from '../../shared/mcpApps.js';
 import { MCP_APPS_MAX_BYTES, MCP_APPS_MAX_REMOTE_BYTES, safeAppLink } from './protocol.js';
 import { mcpAppOperationSchema } from './operations.js';
-import { assertMcpAppDocumentCaller, mountRemoteAppDocument, unmountRemoteAppDocument, type McpAppDisplayOptions } from './sandboxProtocol.js';
+import { assertMcpAppCarrierLive, assertMcpAppDocumentCaller, mountRemoteAppDocument, unmountRemoteAppDocument, type McpAppDisplayOptions } from './sandboxProtocol.js';
 import type { openMcpAppCindyLink, parseMcpAppCindyLink } from './cindyLinks.js';
 import { RemoteViewPackageCache } from './remoteViewPackage.js';
 import { assetPrefix, createPageAssets } from './pluginAssets.js';
@@ -174,6 +174,7 @@ export class RemoteMcpAppViews {
         this.assertLink(entry);
         if (entry.cancelled || this.deps.owner() !== owner) throw new Error('MCP_APP_OPEN_CANCELLED');
         entry.packageAbort.signal.throwIfAborted();
+        if (display?.carrier) assertMcpAppCarrierLive(display.carrier);
       };
       const packages = this.deps.viewPackages;
       const usePackage = packages && !isSharedTaskPeer(deviceId) && await packages.prepare(deviceId, assertCurrent);
