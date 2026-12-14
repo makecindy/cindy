@@ -5676,7 +5676,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               pastedTextRanges: opts?.pastedTextRanges, slashCommandRanges: opts?.slashCommandRanges,
             };
             if (remoteDeviceId) {
-              previewRemoteCreation({
+              await previewRemoteCreation({
                 deviceId: remoteDeviceId, deviceName: remoteDeviceName, remoteSessionId: presetSessionId,
                 createArgs, workDir: selectedWorkingDir, nowIso, logTag: 'draft send plugin engine',
                 ...(mentions?.length ? { mentions } : {}),
@@ -5697,6 +5697,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                     }
                   : {}),
               }, title, previewMessage, files);
+              if (!isCurrentDataOwner()) return;
               remoteOptimisticTitleSessionId = presetSessionId;
             } else {
               sessionsStore.setCreationPreview(buildTaskCreationPreview(
@@ -6940,7 +6941,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                       .find((name): name is string => typeof name === 'string' && name.length > 0)
                   : undefined)
               : undefined;
-            previewRemoteCreation({
+            await previewRemoteCreation({
               deviceId, deviceName, remoteSessionId: presetSessionId, createArgs, workDir: selectedWorkingDir,
               nowIso, logTag: 'draft send',
               ...(remoteSeedModelName ? { modelDisplayName: remoteSeedModelName } : {}),
@@ -6980,6 +6981,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             }, title, { ...firstMessageIdentity, role: 'user', content: message,
               quotesEncoded: opts?.quotesEncoded, agentReferences: opts?.agentReferences,
               pastedTextRanges: opts?.pastedTextRanges, slashCommandRanges: opts?.slashCommandRanges }, files);
+            if (!isCurrentDataOwner()) return;
             remoteOptimisticTitleSessionId = presetSessionId;
             markedStartingSessionId = presetSessionId;
             let recoveredFiles = files;

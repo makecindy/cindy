@@ -44,6 +44,7 @@ export type ModelGroupTurnSwitchCause =
 
 export interface ModelGroupTurnSwitchNoteDetail {
   source: string;
+  destination?: string;
   usesCredits?: true;
 }
 
@@ -86,6 +87,7 @@ export interface ModelGroupTurnDecisionSwitch {
   fromLabel: string;
   toLabel: string;
   fromSource?: string;
+  toSource?: string;
   usesCredits?: true;
   decisionId?: string;
   target: {
@@ -388,8 +390,12 @@ export async function evaluateModelGroupBeforeSend(
       && modelGroupCandidateHasQuota(candidate, fact, now, route)
       && modelGroupAlignmentFitsContext(contextTokens, Math.max(current.contextWindow ?? 0, currentWindow ?? 0), fact.contextWindow, candidate.agentKind === 'acp')
       && (!turn.hasImages || fact.acceptsImage === true)) {
-      const planned = switchTo('alignment', { ...fullPick, index });
-      if (planned.action === 'switch') return { ...planned, alignment };
+      const planned = switchTo('alignment', { ...fullPick, index }, {
+        fromSource: currentTrace?.sourceName ?? current.providerId,
+      });
+      if (planned.action === 'switch') {
+        return { ...planned, alignment, toSource: fullPick.trace[index].sourceName };
+      }
     }
     deps.clearAlignment?.(sessionId, alignment);
   }

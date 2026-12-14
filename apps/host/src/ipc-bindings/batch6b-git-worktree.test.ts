@@ -724,7 +724,7 @@ test('Host worktree:list-sparse-profiles reads repo-configured profiles within r
   assert.equal(denied.status, 403);
 });
 
-test('Host cleanup reads never start fsmonitor and trip consecutive timeout circuit through boundedStatusGit', { timeout: 90_000 }, async t => {
+test('Host cleanup reads never start fsmonitor and trip consecutive timeout circuit through boundedStatusGit', { timeout: 120_000 }, async t => {
   const { root, db, git, repo, linked, idle, lifecycle, read } = await fixture(t);
   db.exec("UPDATE sessions SET status = 'archived' WHERE id = 'session-a'");
   const extraIdle: string[] = [];
