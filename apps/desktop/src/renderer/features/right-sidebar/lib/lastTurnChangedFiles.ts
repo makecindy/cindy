@@ -94,8 +94,23 @@ function toolPathToWorkdirRelative(
   return normalizeWorkdirRelativePath(filePath);
 }
 
-function startsUserTurn(message: ChatMessage): boolean {
-  return message.role === 'user' && message.delivery !== 'steer' && !message.isSyntheticTrigger;
+function turnAnchor(message: ChatMessage): string {
+  return message.queuedBatchHeadClientId || message.clientId;
+}
+
+function lastTurnStart(messages: readonly ChatMessage[]): number {
+  let start = 0;
+  let anchor: string | undefined;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i];
+    if (message.role !== 'user' || message.delivery === 'steer' || message.isSyntheticTrigger) continue;
+    const id = turnAnchor(message);
+    if (anchor !== undefined && id !== anchor) break;
+    start = i;
+    if (message.clientId === id) break;
+    anchor = id;
+  }
+  return start;
 }
 
 export function collectLastTurnPaths(
@@ -114,10 +129,9 @@ export function collectLastTurnEvidence(
   const paths = new Set<string>();
   const anchors = new Set<string>();
   if (!workdir) return { paths, anchors };
-  const start = messages.findLastIndex(startsUserTurn);
-  for (let i = Math.max(0, start); i < messages.length; i += 1) {
+  for (let i = lastTurnStart(messages); i < messages.length; i += 1) {
     const message = messages[i];
-    if (message.role === 'user') anchors.add(message.clientId);
+    if (message.role === 'user') anchors.add(turnAnchor(message));
     for (const rel of editedPathsOfToolCall(message, workdir, platform)) paths.add(rel);
   }
   return { paths, anchors };

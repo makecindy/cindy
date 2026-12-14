@@ -297,6 +297,28 @@ describe('useLastTurnFilter subscriptions', () => {
     ]);
   });
 
+  it.each([true, false])('keeps queued batch paths with the head loaded: %s', (headLoaded) => {
+    const row = (clientId: string) => msg({
+      role: 'user', delivery: 'turn', clientId, queuedBatchHeadClientId: 'head',
+    });
+    const edit = (path: string) => msg({ role: 'tool_use', toolName: 'Write', toolInput: { file_path: path } });
+    const captured = (id: string) => mkChangeSet(id, id, '/repo', [
+      { id, path: id + '.ts', oldPath: null, status: 'modified', additions: 1, deletions: 0 },
+    ]);
+    chat.changeSets = [captured('old'), captured('head'), captured('resume')];
+    const messages = [
+      msg({ role: 'user', clientId: 'old' }), edit('old-tool.ts'),
+      ...(headLoaded ? [row('head')] : []),
+      row('second'), edit('batch-tool.ts'), row('third'),
+      msg({ role: 'user', isSyntheticTrigger: true, clientId: 'resume' }),
+    ];
+    chat.snapshot = { messages };
+    const view = renderHook(() => useLastTurnFilter('session-1', '/repo'));
+    expect([...view.result.current.paths].sort()).toEqual(['batch-tool.ts', 'head.ts', 'resume.ts']);
+    publish([...messages, msg({ role: 'user', clientId: 'next' })]);
+    expect(view.result.current.paths.size).toBe(0);
+  });
+
   it('includes paths beyond the summary limit without reloading on streaming updates', async () => {
     const { summary, detail } = truncatedSet();
     const user = msg({ clientId: 'u1', role: 'user' });
