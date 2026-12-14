@@ -200,3 +200,25 @@ it.each(['pi', 'codex'] as const)('reports late %s child receipts exactly once o
     tap.dispose();
   }
 });
+
+it.each(['pi', 'codex'] as const)('delivers a late %s child receipt stamped with another turn origin', async agent => {
+  publish.mockClear();
+  const tap = createGhostSessionTap(agent);
+  const segment = { id: 'late-goal', inputTokens: 9, [MODEL_SUBAGENT_USAGE]: { childId: 'child', includedInTurnTotal: false } };
+  const event = {
+    type: 'account_usage', source: agent, turnOrigin: { kind: 'goal' },
+    data: {
+      type: agent === 'pi' ? 'pi/request_usage' : 'codex/usage_receipt', isSubagent: true,
+      usage: { settlementId: 'pi-subagent:run', segments: [segment] },
+    },
+  };
+  try {
+    tap.handleEvent({ type: 'status', source: agent, data: { isRunning: true } });
+    await Promise.resolve();
+    tap.handleEvent(event);
+    expect(publish.mock.calls.map(call => call[1])).toEqual(['did-turn-start', 'did-subagent-usage']);
+    expect(publish.mock.calls[1]![2].requests).toMatchObject([{ agentRole: 'subagent', includedInTurnTotal: false, inputTokens: 9 }]);
+  } finally {
+    tap.dispose();
+  }
+});

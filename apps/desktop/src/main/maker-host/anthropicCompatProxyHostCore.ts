@@ -1150,6 +1150,7 @@ async function startAnthropicCompatProxy(generation: number): Promise<void> {
           },
         }),
       ),
+      localResponseObserver: observeClaudeModelResponse,
       transformRequest: [
         createPiResponsesVerbosityTransform(getPiProxySessionProvider),
         createClaudeSubagentUsageRequestTransform(),

@@ -4122,6 +4122,7 @@ export class PiAgent extends BaseAgent {
       queue.push({
         type: 'account_usage',
         source: 'pi',
+        turnScope: 'background',
         data: {
           type: 'pi/request_usage',
           usage: {

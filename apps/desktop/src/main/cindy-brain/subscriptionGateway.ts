@@ -1102,6 +1102,18 @@ export function readStatusIsRunning(ev: MinimalAgentEvent): boolean | null {
   return (ev.data as { isRunning?: unknown }).isRunning === true;
 }
 
+export function isIndependentChildUsageReceipt(data: unknown): boolean {
+  const receipt = data as {
+    type?: string;
+    isSubagent?: boolean;
+    usage?: { settlementId?: unknown };
+  } | undefined;
+  if (receipt?.type === 'codex/usage_receipt') return receipt.isSubagent === true;
+  return receipt?.type === 'pi/request_usage'
+    && typeof receipt.usage?.settlementId === 'string'
+    && receipt.usage.settlementId.startsWith('pi-subagent:');
+}
+
 export class GhostTapPendingQueue<T> {
   private readonly items: T[] = [];
   private droppedCount = 0;

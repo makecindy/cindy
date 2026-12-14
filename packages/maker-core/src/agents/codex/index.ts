@@ -4632,6 +4632,7 @@ assertRouteCurrent();
       eventQueue.push({
         type: 'account_usage',
         source: 'codex',
+        ...(isSubagent ? { turnScope: 'background' as const } : {}),
         data: {
           type: 'codex/usage_receipt',
           ...(isSubagent ? { isSubagent: true } : {}),

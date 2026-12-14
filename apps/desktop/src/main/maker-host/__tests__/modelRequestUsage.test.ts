@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createModelRequestIdentity, MODEL_REQUEST_SOURCE } from '@cindy/maker-core/tool-lifecycle';
 import type { GhostTurnUsageSegment } from '../../../shared/ghost.js';
-import { captureModelResponse, ModelRequestUsageTurn, WebSocketModelUsage } from '../model-request-usage.js';
+import { bindHttpModelRequest, captureModelResponse, ModelRequestUsageTurn, observeClaudeModelResponse, takeHttpModelRequest, WebSocketModelUsage } from '../model-request-usage.js';
 
 const scope = { threadId: 'main', turnId: 'turn' };
 const source = { [MODEL_REQUEST_SOURCE]: { agent: 'codex' as const, ...scope } };
@@ -92,6 +92,31 @@ describe('request attribution at turn end', () => {
     next.project(source, row);
     next.close();
     expect(row).toEqual({ ...counts, ...identity });
+  });
+
+  it('links a Claude response observed from a local handler to the bound request', () => {
+    const turn = new ModelRequestUsageTurn('local');
+    const identity = createModelRequestIdentity();
+    const headers = { 'x-claude-code-session-id': 'cc' };
+    bindHttpModelRequest(headers, 'local', identity);
+    const sink = observeClaudeModelResponse({
+      reqId: 1, method: 'POST', url: '/v1/messages', upstreamBase: 'local-handler', status: 200,
+      requestHeaders: headers, responseHeaders: { 'content-type': 'text/event-stream' },
+      requestBody: Buffer.from('{}'),
+    });
+    sink?.onData?.(Buffer.from('event: message_start\ndata: {"type":"message_start","message":{"id":"msg_local"}}\n\n'));
+    sink?.onData?.(Buffer.from('event: message_stop\ndata: {}\n\n'));
+    sink?.onEnd?.();
+    const row: GhostTurnUsageSegment = { ...counts };
+    turn.project({ [MODEL_REQUEST_SOURCE]: { agent: 'claude-code', messageId: 'msg_local' } }, row);
+    turn.close();
+    expect(row).toEqual({ ...counts, ...identity });
+    expect(takeHttpModelRequest(headers)).toBeUndefined();
+    expect(observeClaudeModelResponse({
+      reqId: 2, method: 'POST', url: '/v1/messages', upstreamBase: 'local-handler', status: 200,
+      requestHeaders: headers, responseHeaders: {},
+      requestBody: Buffer.from('{}'),
+    })).toBeNull();
   });
 
   it('requires a matching WebSocket creation and terminal event and discards overlapping attempts', () => {

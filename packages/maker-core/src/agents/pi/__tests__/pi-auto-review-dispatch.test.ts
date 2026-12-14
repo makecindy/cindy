@@ -915,7 +915,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       scansFinished++;
     });
     let handle: PiTestSessionHandle | undefined;
-    const events: Array<{ type: string; source?: string; data?: unknown }> = [];
+    const events: Array<{ type: string; source?: string; turnScope?: string; data?: unknown }> = [];
     try {
       handle = await start('ask');
       void (async () => {
@@ -931,6 +931,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       expect(usageReceipts[0]).toMatchObject({
         type: 'account_usage',
         source: 'pi',
+        turnScope: 'background',
         data: {
           type: 'pi/request_usage',
           usage: {

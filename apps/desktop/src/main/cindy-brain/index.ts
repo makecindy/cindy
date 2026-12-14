@@ -963,6 +963,7 @@ import {
   GhostTapPendingQueue,
   GhostTurnOriginTracker,
   resolveGhostPrimarySessionId,
+  isIndependentChildUsageReceipt,
   type GhostInteractionActivityKind,
   type MinimalAgentEvent,
 } from './subscriptionGateway.js';
@@ -3878,7 +3879,8 @@ export function createGhostSessionTap(sessionId: string, initialAgent = 'unknown
         catch { log.warn('tool observation projection failed'); }
       }
       origin.noteEvent(ev);
-      const isUserTurn = !ev.turnOrigin?.kind || ev.turnOrigin.kind === 'user';
+      const isChildReceipt = ev.type === 'account_usage' && isIndependentChildUsageReceipt(ev.data);
+      const isUserTurn = !ev.turnOrigin?.kind || ev.turnOrigin.kind === 'user' || isChildReceipt;
       const isPrTurn = isPrPublishFallbackTurnOrigin(ev.turnOrigin?.kind);
       if (!isUserTurn && !isPrTurn) return;
       if (state === 'ineligible') return;

@@ -2667,6 +2667,7 @@ describe('CodexAgent permissions', () => {
     const receipt = events.find(e => e.type === 'account_usage' &&
       (e.data as { type?: string }).type === 'codex/usage_receipt');
     expect(receipt?.data).toMatchObject({ isSubagent: true, rootTurnId: 'turn-1' });
+    expect(receipt?.turnScope).toBe('background');
     const { usage: { segments: [child] } } = receipt!.data as { usage: { segments: Record<symbol, unknown>[] } };
     expect(child![MODEL_SUBAGENT_USAGE]).toEqual({ childId: 'child-usage', includedInTurnTotal: false });
     expect(child![MODEL_REQUEST_SOURCE]).toEqual({ agent: 'codex', threadId: 'child-usage', turnId: 'child-turn' });
