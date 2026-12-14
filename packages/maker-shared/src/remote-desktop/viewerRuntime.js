@@ -2065,6 +2065,36 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     remoteSeen = new Set(),
     exchangeUntil = 0,
     remoteComplete = false;
+  let hostFirst = null;
+  function deferIceCandidate(side, candidate) {
+    if (!hostFirst || !/ typ (srflx|relay)(?: |$)/i.test(candidate.candidate))
+      return false;
+    hostFirst[side].push(candidate);
+    return true;
+  }
+  function scheduleHostCheck(rtc, g, delay) {
+    clearTimeout(hostFirst.timer);
+    hostFirst.timer = setTimeout(() => {
+      if (rtc.connectionState !== "connected") finishHostCheck(rtc, g);
+    }, delay);
+  }
+  function finishHostCheck(rtc, g) {
+    if (g !== generation || pc !== rtc || !hostFirst) return;
+    clearTimeout(hostFirst.timer);
+    const { local, remote } = hostFirst;
+    hostFirst = null;
+    localCandidates.push(...local);
+    for (const candidate of remote) {
+      rtc.addIceCandidate(candidate).catch(() => {
+        if (g === generation && rtc.connectionState !== "connected")
+          failRtc("candidates");
+      });
+    }
+    if (local.length && !icePending) {
+      clearTimeout(iceTimer);
+      pollIce();
+    }
+  }
   function clearRtcTimers() {
     for (const timer of [
       retryTimer,
@@ -2094,6 +2124,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     clearRtcTimers();
     cancelVideoHandoff();
     videoPresented = false;
+    clearTimeout(hostFirst?.timer);
+    hostFirst = null;
     localCandidates = [];
     localAck = remoteAfter = 0;
     icePending = null;
@@ -2200,9 +2232,14 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         const key = JSON.stringify(candidate);
         if (remoteSeen.has(key)) continue;
         if (remoteSeen.size >= net.maxCandidates) throw new Error();
-        await rtc.addIceCandidate(candidate);
+        if (!deferIceCandidate("remote", candidate))
+          await rtc.addIceCandidate(candidate);
         if (g !== generation) return;
         remoteSeen.add(key);
+        if (hostFirst && !hostFirst.checking && / typ host(?: |$)/i.test(candidate.candidate)) {
+          hostFirst.checking = true;
+          scheduleHostCheck(rtc, g, 650);
+        }
       }
       if (g !== generation) return;
       localAck += batch.sent;
@@ -2231,6 +2268,14 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         if (g === generation && rtc.connectionState !== "connected")
           failRtc("connect-timeout");
       }, net.connectMs);
+      if (hostFirst) {
+        if (localCandidates.some((c) => / typ host(?: |$)/i.test(c.candidate)))
+          scheduleHostCheck(rtc, g, 650);
+        else {
+          localCandidates.push(...hostFirst.local);
+          hostFirst = null;
+        }
+      }
       exchangeUntil = Date.now() + net.exchangeMs;
       pollIce();
     } catch {
@@ -2304,6 +2349,13 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         bundlePolicy: "max-bundle",
       });
       pc = rtc;
+      if (
+        typeof config !== "undefined" && config.desktop && trickleIce &&
+        transportPolicy !== "relay" &&
+        servers?.some((server) =>
+          [server.urls].flat().some((url) => /^turns?:/i.test(url)),
+        )
+      ) hostFirst = { local: [], remote: [], timer: null };
       dc = rtc.createDataChannel("input-v1");
       const fastChannel = rtc.createDataChannel("input-move-v1", {
         ordered: false,
@@ -2318,17 +2370,18 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           !candidate?.candidate ||
           !trickleIce ||
           isLinkLocalHostCandidate(candidate.candidate) ||
-          localCandidates.length >= net.maxCandidates
+          localCandidates.length + (hostFirst?.local.length ?? 0) >= net.maxCandidates
         )
           return;
-        localCandidates.push({
+        const entry = {
           candidate: candidate.candidate,
           sdpMid: candidate.sdpMid,
           sdpMLineIndex: candidate.sdpMLineIndex,
           ...(candidate.usernameFragment
             ? { usernameFragment: candidate.usernameFragment }
             : {}),
-        });
+        };
+        if (!deferIceCandidate("local", entry)) localCandidates.push(entry);
       };
       dc.onmessage = (e) => {
         try {
@@ -2438,6 +2491,10 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           return;
         }
         if (rtc.connectionState === "disconnected") {
+          if (hostFirst) {
+            exchangeUntil = Date.now() + net.disconnectedMs;
+            finishHostCheck(rtc, g);
+          }
           resetStats();
           clearTimeout(stableTimer);
           stableTimer = null;

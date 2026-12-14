@@ -8,6 +8,7 @@ function viewer(
   autoConfig = true,
   frameCallback = true,
   network: object = net,
+  desktop = false,
 ) {
   let api: any;
   const messages: any[] = [];
@@ -69,6 +70,7 @@ function viewer(
   const release = vi.fn();
   const context = vm.createContext({
     net: network,
+    config: { desktop },
     iceServers: [],
     window: { RTCPeerConnection: Peer },
     RTCPeerConnection: Peer,
@@ -571,6 +573,99 @@ it("bundles media on one transport, filters link-local host candidates, and caps
   expect(sent).toHaveLength(net.maxCandidates);
   expect(sent.every((c) => !c.candidate.includes("169.254."))).toBe(true);
   expect(sent.every((c) => !c.candidate.includes("fe80::"))).toBe(true);
+  h.api.stop();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+const reflexive = {
+  ...candidate,
+  candidate: "candidate:2 1 UDP 90 192.0.2.2 5001 typ srflx raddr 192.0.2.1 rport 5000",
+};
+const relay = {
+  ...candidate,
+  candidate: "candidate:3 1 UDP 80 192.0.2.3 5002 typ relay raddr 192.0.2.1 rport 5000",
+};
+async function configuredPeer(desktop = true, policy = "all") {
+  const h = viewer(true, false, true, net, desktop);
+  await h.api.start();
+  await h.api.config({
+    ...h.latest("iceConfig"),
+    iceServers: [{ urls: ["stun:a.test:3478", "turn:a.test:3478"] }],
+    iceTransportPolicy: policy,
+  });
+  return h;
+}
+
+it("gives desktop host candidates a head start and then flushes both fallback queues even after gathering completes", async () => {
+  const h = await configuredPeer();
+  const pc = h.peers[0];
+  for (const c of [relay, candidate, reflexive]) pc.onicecandidate({ candidate: c });
+  pc.iceGatheringState = "complete";
+  await h.answer();
+  expect(h.latest("ice").candidates).toEqual([candidate]);
+  await h.reply({ candidates: [reflexive, relay, candidate], next: 3, complete: true });
+  expect(pc.addIceCandidate.mock.calls).toEqual([[candidate]]);
+  await vi.advanceTimersByTimeAsync(649);
+  expect(h.latest("ice").candidates).toEqual([candidate]);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(h.latest("ice")).toMatchObject({ candidates: [relay, reflexive], after: 3 });
+  expect(pc.addIceCandidate.mock.calls).toEqual([[candidate], [reflexive], [relay]]);
+  await h.reply({ complete: true });
+  h.api.stop();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it.each([[false, "all"], [true, "relay"]] as const)(
+  "keeps the original exchange for desktop=%s policy=%s",
+  async (desktop, policy) => {
+    const h = await configuredPeer(desktop, policy);
+    const pc = h.peers[0];
+    for (const c of [candidate, relay]) pc.onicecandidate({ candidate: c });
+    await h.answer();
+    expect(h.latest("ice").candidates).toEqual([candidate, relay]);
+    await h.reply({ candidates: [relay], next: 1 });
+    expect(pc.addIceCandidate).toHaveBeenCalledWith(relay);
+    h.api.stop();
+  },
+);
+
+it("does not wait when host candidates are unavailable", async () => {
+  const h = await configuredPeer();
+  h.peers[0].onicecandidate({ candidate: relay });
+  await h.answer();
+  expect(h.latest("ice").candidates).toEqual([relay]);
+  h.api.stop();
+});
+
+it("discards delayed candidates when the viewer closes", async () => {
+  const h = await configuredPeer();
+  const pc = h.peers[0];
+  pc.onicecandidate({ candidate });
+  await h.answer();
+  await h.reply({ candidates: [relay], next: 1 });
+  h.api.stop();
+  expect(vi.getTimerCount()).toBe(0);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(pc.addIceCandidate).not.toHaveBeenCalled();
+});
+
+it("keeps a working direct path and offers parked fallbacks if it disconnects later", async () => {
+  const h = await configuredPeer();
+  const pc = h.peers[0];
+  pc.onicecandidate({ candidate });
+  pc.onicecandidate({ candidate: relay });
+  pc.iceGatheringState = "complete";
+  await h.answer();
+  await h.reply({ candidates: [candidate, relay], next: 2, complete: true });
+  h.change("connected");
+  await vi.advanceTimersByTimeAsync(net.exchangeMs + 1);
+  expect(pc.addIceCandidate.mock.calls).toEqual([[candidate]]);
+  expect(h.latest("ice").candidates).toEqual([candidate]);
+  h.change("disconnected");
+  expect(pc.addIceCandidate.mock.calls).toEqual([[candidate], [relay]]);
+  expect(h.latest("ice")).toMatchObject({ candidates: [relay], after: 2 });
+  h.change("connected");
+  expect(pc.close).not.toHaveBeenCalled();
   h.api.stop();
   expect(vi.getTimerCount()).toBe(0);
 });
