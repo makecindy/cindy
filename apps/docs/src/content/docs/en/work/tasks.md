@@ -18,6 +18,7 @@ sources:
   - "apps/desktop/src/main/mcp-integrations/idleImWorktrees.ts"
   - "apps/desktop/src/renderer/components/chat/SystemCard.tsx"
   - "apps/desktop/src/main/maker-ipc/agentHandoff.ts"
+  - "apps/desktop/src/renderer/components/settings/StreamFadeSection.tsx"
   - "apps/mobile/src/session/InlineQueueSection.tsx"
   - "apps/mobile/src/session/AutoContinueNotice.tsx"
   - "apps/mobile/app/sessions/new.tsx"
@@ -147,3 +148,7 @@ In the task menu, open **Move session**, pick a computer under **Continue on ano
 ## Pin a buddy
 
 Right-click a buddy in the desktop sidebar and choose **Pin**. You can pin buddies on this computer or another connected computer. Your other devices show the same pin when they connect to the computer that runs the buddy. Unpin from any connected device to update the others.
+
+## Choose the running status animation
+
+In desktop **Settings → Appearance**, find **Status Animation**. Choose **Ink strokes** for drawn status icons and handwriting, or **Theme default** to follow the current theme. Choosing another style keeps that choice when you switch themes.

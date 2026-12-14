@@ -195,11 +195,18 @@ describe('theme package installation and loading', () => {
     [{ terminalFont: { weight: 600 } }, []],
     [{ terminalFont: { style: 'italic' } }, []],
     [{ arbitraryCss: 'body { display:none }' }, []],
+    [{ runningIndicatorStyle: 'confetti' }, []],
     [{ bodyFont: { resource: 'asset:font' } }, [{ id: 'font', kind: 'font', path: 'assets/icon.png' }]],
   ])('rejects invalid v2 appearance or resource types before publication: %j', async (appearance, resources) => {
     const inspected = await packageFile([{ ...light, appearance }], { 'assets/icon.png': icon }, { formatVersion: 2, resources });
     await expect(installThemePackage(inspected, getLocalThemesDir())).rejects.toMatchObject({ code: 'invalid' });
     expect(fs.existsSync(path.join(getLocalThemesDir(), '.packages'))).toBe(false);
+  });
+
+  it('loads a recommended running indicator style', async () => {
+    const theme = { ...light, appearance: { runningIndicatorStyle: 'ink' } };
+    await installThemePackage(await packageFile([theme], { 'assets/icon.png': icon }, { formatVersion: 2 }), getLocalThemesDir());
+    expect(loadLocalThemesSync().themes[0]).toMatchObject({ appearance: theme.appearance });
   });
 
   it('loads v2 decorations and ignores slots this client does not know', async () => {

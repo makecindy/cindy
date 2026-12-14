@@ -1,6 +1,7 @@
 import { useSessionMessageNavigation } from './hooks/useSessionMessageNavigation';
 import { SessionHistorySearch } from './SessionHistorySearch';
 import { manualQueueMergeRunLengths } from '../../../shared/manualQueueMerge';
+import { InkIndicator } from './InkIndicator';
 import { SessionRightSidebarRegistration } from './SessionRightSidebarRegistration';
 import { WinterSnow } from '@/components/xmas/WinterDecor';
 import { useActiveLimitedAppearance } from '@/hooks/useLimitedAppearancePreference';
@@ -8356,7 +8357,8 @@ export function RunningStatusBar({
     backgroundTasksRunning && backgroundBashOnlyCount > 0 && backgroundBashWorkCount === 0;
   const statusActive = !isHidden && viewVisible && !isDone && visible && !reconnecting && !queuedWaiting && !backgroundServiceOnly;
   const showDone = !isHidden && isDone;
-  const textState = statusActive ? 'active' : showDone ? 'done' : null;
+  const inkWaiting = indicatorStyle === 'ink' && (queuedWaiting || reconnecting);
+  const textState = showDone ? 'done' : statusActive || inkWaiting ? 'active' : null;
 
   const elapsedText = elapsed === null ? null : formatSessionDuration(Math.floor(elapsed / 1000) * 1000, t, {
     minimumSeconds: 0,
@@ -8461,7 +8463,9 @@ export function RunningStatusBar({
         (elapsedText !== null || displayTokens > 0) && usageMeta.kind === 'rate'));
   const statusLabelContent = (
     <>
-      {reconnecting ? (
+      {indicatorStyle === 'ink' && (reconnecting || (queuedWaiting && !isDone)) ? (
+        <InkIndicator phase={reconnecting ? 'reconnecting' : 'queued'} still={reducedMotion || isHidden || !viewVisible} />
+      ) : reconnecting ? (
         <Spinner size={14} />
       ) :
       queuedWaiting && !isDone ? (
@@ -8485,7 +8489,7 @@ export function RunningStatusBar({
           textState && runningTextClass(indicatorStyle, textState),
         )}
       >
-        <RunningText style={indicatorStyle} state={textState} text={displayStatus} />
+        <RunningText still={reducedMotion || isHidden || !viewVisible} style={indicatorStyle} state={textState} text={displayStatus} />
       </span>
     </>
   );

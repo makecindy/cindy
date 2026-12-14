@@ -1,3 +1,4 @@
+import { InkStatusText } from './InkStatusText';
 import { useMemo, type CSSProperties, type ReactNode } from 'react';
 
 import { useIsDarkMode } from '@/components/markdown/useIsDarkMode';
@@ -32,11 +33,14 @@ export function RunningText({
   style,
   state,
   text,
+  still = false,
 }: {
   style: RunningIndicatorStyle;
   state: RunningTextState | null;
   text: string;
+  still?: boolean;
 }): ReactNode {
+  if (style === 'ink' && state) return <InkStatusText text={text} still={still} done={state === 'done'} />;
   if (style === 'orb' && state === 'active') {
     return (
       <>

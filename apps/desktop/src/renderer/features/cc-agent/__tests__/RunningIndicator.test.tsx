@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook } from '@testing-library/react';
 import { Profiler } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { themeService } from '@/themes/theme-service';
+import { useRunningIndicatorPreference } from '@/hooks/useRunningIndicatorPreference';
 import { RunningIndicator } from '../RunningIndicator';
 import { RunningText, runningTextClass } from '../RunningStatusText';
 
@@ -26,6 +28,30 @@ describe('RunningIndicator sparkle animationiteration lifecycle', () => {
   afterEach(() => {
     cleanup();
     vi.useRealTimers();
+  });
+
+  it('renders ink by phase and presents complete strokes with reduced motion', () => {
+    const view = render(<RunningIndicator variant="ink" phase="writing" reducedMotion={false} />);
+    expect(view.container.querySelectorAll('.running-ink-stroke').length).toBeGreaterThan(1);
+    view.rerender(<RunningIndicator variant="ink" phase="done" reducedMotion />);
+    expect(view.container.querySelectorAll('path')).toHaveLength(1);
+    expect(view.container.querySelector('.running-ink-stroke')).toBeNull();
+  });
+
+  it('follows the active theme until a user picks a style, including sparkle', () => {
+    const spy = vi.spyOn(themeService, 'getCurrentTheme').mockReturnValue({
+      id: 'paper', name: 'Paper', type: 'light', colors: {}, appearance: { runningIndicatorStyle: 'ink' },
+    });
+    try {
+      const hook = renderHook(useRunningIndicatorPreference);
+      expect(hook.result.current.style).toBe('ink');
+      act(() => hook.result.current.setStyle('sparkle'));
+      expect(localStorage.getItem('chat.runningIndicatorStyle')).toBe('sparkle');
+      expect(hook.result.current.style).toBe('sparkle');
+      act(() => hook.result.current.setStyle('theme'));
+      expect(hook.result.current.style).toBe('ink');
+      expect(localStorage.getItem('chat.runningIndicatorStyle')).toBeNull();
+    } finally { spy.mockRestore(); }
   });
 
   it('attaches no onAnimationIteration listener in steady state and ignores loop iterations', () => {
@@ -168,4 +194,13 @@ describe('RunningIndicator sparkle animationiteration lifecycle', () => {
     rerender(<RunningText style="orb" state={null} text="Thinking..." />);
     expect(container.querySelector('.status-text-sweep-sheen')).toBeNull();
   });
+  it('writes known glyphs as strokes and keeps joined scripts readable in still mode', () => {
+    const { container, rerender } = render(<RunningText style="ink" state="active" text="abc" />);
+    expect(container.querySelector('.sr-only')?.textContent).toBe('abc');
+    expect(container.querySelectorAll('.ink-status-glyph')).toHaveLength(3);
+    rerender(<RunningText style="ink" state="active" text="مرحبا" still />);
+    expect(container.textContent).toBe('مرحبا');
+    expect(container.querySelector('.ink-status-text')?.getAttribute('data-still')).toBe('true');
+  });
+
 });
