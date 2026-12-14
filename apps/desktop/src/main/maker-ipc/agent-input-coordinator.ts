@@ -108,10 +108,10 @@ import {
 } from './interruptedTurnAutoResume.js';
 import type { SuppressedTurnErrorOwner } from './autoResumeBookkeeping.js';
 import {
+  accountReplayTarget,
   canRecoverDirectSessionOrigin,
   isAutomaticInputReplay,
   isIndependentSchedulerOrigin,
-  recoveryReplaySource,
   replayIdentity,
   restoreTrustedDesktopQueuedOrigin,
   revokeTrustedDesktopQueuedOrigin,
@@ -1594,21 +1594,20 @@ export class AgentInputCoordinator {
     const state = this.states.get(sessionId);
     if (sendingClientId === undefined) {
       const recovery = state?.recovery;
+      if (state && recovery?.kind === 'queue-head') {
+        const head = state.pendingQueue[0];
+        if (!head?.replayOf || head.clientId !== recovery.clientId) return;
+        return accountReplayTarget(this.selectDrainBatch(state, head), 'sending');
+      }
       if (recovery?.kind !== 'active-turn') return;
       const head = recovery.item;
       const followers = this.persistedBatchFollowers.get(head)?.followers ?? [];
-      const sources = [head, ...followers].map(recoveryReplaySource);
-      return { retryClientId: sources[0]!.clientId, sourceClientIds: sources.map(source => source.visibleClientId) };
+      return accountReplayTarget([head, ...followers], 'recovery');
     }
     const active = state?.activeTurn;
     const head = active?.item;
     if (!head || head.clientId !== sendingClientId) return;
-    const retryClientId = head.replayOf?.clientId ?? (isAutomaticInputReplay(head)
-      ? head.retrySourceClientId : head.supersedesUserClientId);
-    if (!retryClientId) return;
-    const sourceClientIds = (active?.batchItems ?? [head]).map(item =>
-      item.replayOf?.visibleClientId ?? item.supersedesUserClientId ?? visibleReplayClientId(item));
-    return { retryClientId, sourceClientIds: [...new Set(sourceClientIds)] };
+    return accountReplayTarget(active?.batchItems ?? [head], 'sending');
   }
 
   getProjection(sessionId: string): AgentInputProjection {

@@ -5962,21 +5962,26 @@ test('context recovery assembly: a steer in flight when the replay is accepted i
   assert.deepEqual(replayed.sent, [`${r.marker('assembled-steer').handoff}\n\nlong task`, 'steer:also this']);
 });
 
-for (const failure of ['none', 'reject', 'throw']) test(`context recovery assembly: account retry sends the failed input once after persistence (${failure})`, { timeout: 30_000 }, async t => {
+for (const [failure, switchAfter] of [
+  ['none', 0], ['reject', 0], ['throw', 0], ['reject', 1], ['throw', 2],
+]) test(`context recovery assembly: account retry sends the failed input once after persistence (${failure}, switch after ${switchAfter})`, { timeout: 30_000 }, async t => {
   const r = await assembledRecovery(t, { isContextRecoveryOpen: () => false });
   const id = 'account-retry';
   const first = await r.overflow(id, 'retry this input');
   const { queue, maker } = r.h;
   await waitFor(() => queue.projection(id).recovery?.kind === 'active-turn');
-  await queue.contextRecoveryRollover().prepareNativeSessionRecovery(id, 'retain-route', () => {}, undefined,
-    { accountSelection: true, replay: queue.accountSelectionReplay(id) });
-  assert.equal(queue.projection(id).recovery?.item.clientId, id + '-input');
-  assert.match(await r.handoffs.peek(id), /retry this input/);
+  const switchAccount = async () => {
+    const previous = queue.projection(id).recovery.item.clientId;
+    await queue.contextRecoveryRollover().prepareNativeSessionRecovery(id, 'retain-route', () => {}, undefined,
+      { accountSelection: true, replay: queue.accountSelectionReplay(id) });
+    assert.equal(queue.projection(id).recovery?.item.clientId, previous);
+    assert.match(await r.handoffs.peek(id), /retry this input/);
+  };
+  if (!switchAfter) await switchAccount();
   if (failure !== 'none') {
     const create = maker.createSession.bind(maker);
     let remaining = 2;
-    maker.createSession = async opts => {
-      const session = await create(opts);
+    const intercept = session => {
       const send = session.send.bind(session);
       session.send = async (message, options) => {
         if (!remaining) return send(message, options);
@@ -5989,13 +5994,17 @@ for (const failure of ['none', 'reject', 'throw']) test(`context recovery assemb
       };
       return session;
     };
+    if (switchAfter) intercept(first);
+    maker.createSession = async opts => intercept(await create(opts));
     for (let i = 0; i < 2; i++) {
       const previous = queue.projection(id).recovery.item.clientId;
       await queue.retryLastError(id);
       await waitFor(() => queue.projection(id).recovery?.kind === 'active-turn'
         && queue.projection(id).recovery.item.clientId !== previous);
-      assert.equal(r.marker(id).consumed, false);
       assert.equal(r.rows(id, 'user').length, i + 2);
+      if (i + 1 < switchAfter) continue;
+      if (i + 1 === switchAfter) await switchAccount();
+      assert.equal(r.marker(id).consumed, false);
       r.handoffs.clear(id);
       assert.match(await r.handoffs.peek(id, 'unrelated'), /retry this input/);
     }

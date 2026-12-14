@@ -7141,6 +7141,12 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(second?.supersededUserClientId).toBe(firstClone);
     expect(second?.retryUserClientId).not.toBe(firstClone);
     expect(h.onDispatchedUserTurn.mock.calls[2]?.[1]?.retrySourceClientId).toBe('q-first');
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', 'failure after two accepted retries');
+    await flush();
+    expect(h.coordinator.accountSelectionReplay(sid)).toEqual({
+      retryClientId: second?.retryUserClientId, sourceClientIds: [second?.retryUserClientId],
+    });
   });
 
   it('matches a pending handoff until dispatch without changing which retry row is superseded', async () => {
@@ -7153,6 +7159,7 @@ describe('AgentInputCoordinator send transaction', () => {
     h.coordinator.onTurnEvent(sid, 'error', 'initial failure');
     await flush();
     let previous = 'original';
+    const visible = ['original'];
     for (const outcome of ['reject', 'throw', 'accept']) {
       if (outcome !== 'accept') h.sendToAgent.mockImplementationOnce(async (id, _msg, _create, opts) => {
         await persistQueuedUserMessage(id, opts);
@@ -7165,13 +7172,21 @@ describe('AgentInputCoordinator send transaction', () => {
       expect(opts.retryUserClientId).toBe(previous);
       expect(opts.persistUserMessage?.handoffRetryClientId).toBe('original');
       previous = opts.persistUserMessage!.clientId;
-      expect(h.coordinator.accountSelectionReplay(sid, outcome === 'accept' ? previous : undefined))
-        .toMatchObject({ retryClientId: 'original', sourceClientIds: ['original'] });
+      if (outcome !== 'accept') visible.push(previous);
+      const target = h.coordinator.accountSelectionReplay(sid, outcome === 'accept' ? previous : undefined);
+      expect(target).toEqual({ retryClientId: 'original', sourceClientIds: visible });
+      const history = ['unrelated', ...visible].map((clientId, createdAt) => ({
+        role: 'user', content: 'retry me', clientId, createdAt,
+      }));
+      const replay = buildUserReplayHandoff(history, { fromLabel: 'A', toLabel: 'B' }, target);
+      expect(replay?.text.match(/retry me/g)).toHaveLength(1);
     }
     h.setRunning(false);
     h.coordinator.onTurnEvent(sid, 'error', 'new failure after dispatch');
     await flush();
-    expect(h.coordinator.accountSelectionReplay(sid)).toEqual({ retryClientId: previous, sourceClientIds: [previous] });
+    expect(h.coordinator.accountSelectionReplay(sid)).toEqual({
+      retryClientId: previous, sourceClientIds: [...visible.slice(0, -1), previous],
+    });
   });
 
   it('does not supersede when the retry dispatch fails before the clone is persisted', async () => {
@@ -7192,6 +7207,7 @@ describe('AgentInputCoordinator send transaction', () => {
     await flush();
 
     expect(h.supersedeRetriedUserTurn).not.toHaveBeenCalled();
+    expect(h.coordinator.accountSelectionReplay(sid)).toEqual({ retryClientId: 'q-first', sourceClientIds: ['q-first'] });
   });
 
   it('does not supersede when the clone is persisted but cancelled before vendor dispatch', async () => {
