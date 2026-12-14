@@ -111,6 +111,7 @@ describe('startSubagentTabDiscovery', () => {
     });
 
     it.each([
+      ['DEVICE_LINK_STANDBY', 'onOwnershipChanged', { standby: false }],
       ['DEVICE_LINK_NOT_CONNECTED', 'onStatusChanged', { status: 'online' }],
       ['DEVICE_LINK_DEVICE_OFFLINE', 'onPresenceChanged', { online: true }],
       ['DEVICE_LINK_DEVICE_UNRESPONSIVE', 'onResponsivenessChanged', { unresponsive: false, recovered: true }],

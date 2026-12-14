@@ -25,6 +25,7 @@ interface Reader {
 }
 
 const blockers = new Map<string, Blocker>([
+  ['STANDBY', 'standby'],
   ['NOT_CONNECTED', 'disconnected'],
   ['DEVICE_OFFLINE', 'offline'],
   ['DEVICE_UNRESPONSIVE', 'unresponsive'],

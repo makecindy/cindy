@@ -2588,6 +2588,41 @@ describe('SubagentsBody', () => {
       expect(deviceInvoke).toHaveBeenCalledWith('device-1', transcriptChannel, expect.any(Array), { background: true });
     });
 
+    it('clears the previous transcript on direct run switch during backoff and fetches the new run on recovery', async () => {
+      currentDetail!.capabilities.viewFullTranscript = true;
+      const transcriptReads: string[] = [];
+      deviceInvoke.mockImplementation((async (id: string, channel: string, [input]: [{ runIdOrAlias: string }]) => {
+        if (!channel.endsWith(':transcript')) return defaultDeviceInvoke(id, channel);
+        transcriptReads.push(input.runIdOrAlias);
+        if (transcriptReads.length === 2) throw new Error('timeout');
+        return {
+          supported: true,
+          entries: [entry({ id: input.runIdOrAlias, content: `reply for ${input.runIdOrAlias}` })],
+        };
+      }) as typeof defaultDeviceInvoke);
+      const view = render(<SubagentsBody state={selection} ctx={ctx} />);
+      await tick();
+      expect(screen.getByText('reply for run-1')).toBeTruthy();
+      await tick(1_000);
+      expect(transcriptReads).toEqual(['run-1', 'run-1']);
+      expect(screen.getByText('reply for run-1')).toBeTruthy();
+
+      currentDetail = {
+        ...currentDetail!, id: 'run-2', title: 'Second task', logicalAgentId: 'task-2',
+        parentToolUseId: 'task-2', identityAliases: ['task-2'],
+      };
+      view.rerender(<SubagentsBody state={{ selectedRunId: 'run-2', selectedProvider: 'pi' }} ctx={ctx} />);
+      await tick();
+      expect(screen.getByText('Second task')).toBeTruthy();
+      expect(screen.queryByText('reply for run-1')).toBeNull();
+      await tick(999);
+      expect(transcriptReads).toEqual(['run-1', 'run-1']);
+      await tick(1);
+      expect(transcriptReads).toEqual(['run-1', 'run-1', 'run-2']);
+      expect(screen.getByText('reply for run-2')).toBeTruthy();
+      expect(screen.queryByText('reply for run-1')).toBeNull();
+    });
+
     it('keeps denial across a panel switch and ignores a stale failure across reconnect', async () => {
       deviceInvoke.mockRejectedValueOnce(new Error('[PERMISSION_DENIED] denied'));
       const view = render(<SubagentsBody state={selection} ctx={ctx} />);

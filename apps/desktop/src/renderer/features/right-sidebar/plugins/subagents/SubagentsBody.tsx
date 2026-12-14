@@ -580,6 +580,15 @@ function ScopedSubagentsBody({
       setTranscriptLoading(false);
       return;
     }
+    if (transcriptForRunId !== null && transcriptForRunId !== detail.id) {
+      transcriptTargetRef.current = null;
+      transcriptRevisionRef.current = undefined;
+      transcriptTailRef.current = null;
+      setTranscript([]);
+      setTranscriptCursor(null);
+      setTranscriptForRunId(null);
+      setTranscriptLoading(false);
+    }
     if (remoteDevice && !lastList.current?.canRead('transcript')) return;
     if (transcriptForRunId !== detail.id) {
       transcriptTailRef.current = null;
