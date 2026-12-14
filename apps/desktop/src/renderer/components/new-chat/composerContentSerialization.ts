@@ -94,6 +94,7 @@ function bulletListSeparator(node: ProseMirrorNode): string {
 function serializeComposerDocument(
   doc: ProseMirrorNode,
   decoratedSlashMatches: readonly SlashCommandMatch[],
+  options: { preserveEdgeWhitespace?: boolean } = {},
 ): SerializedComposerContent {
   const blocks: ComposerSerializedBlock[] = [];
   const mentions: MentionedResource[] = [];
@@ -519,11 +520,17 @@ function serializeComposerDocument(
     }
   });
 
+  const preserveEdgeWhitespace = options.preserveEdgeWhitespace === true;
   const lastTextBlock = blocks.at(-1);
   const preserveTrailingWhitespace =
-    lastTextBlock?.kind === 'text' && EMPTY_LIST_ITEM_MARKER_RE.test(lastTextBlock.text);
+    !preserveEdgeWhitespace &&
+    lastTextBlock?.kind === 'text' &&
+    EMPTY_LIST_ITEM_MARKER_RE.test(lastTextBlock.text);
   return {
-    ...serializeComposerContentBlocksWithRanges(blocks, { preserveTrailingWhitespace }),
+    ...serializeComposerContentBlocksWithRanges(blocks, {
+      preserveTrailingWhitespace,
+      preserveEdgeWhitespace,
+    }),
     mentions,
     hasQuotes,
   };
@@ -533,9 +540,17 @@ export function serializeEditorContent(editor: Editor): SerializedComposerConten
   return serializeComposerDocument(editor.state.doc, getDecoratedSlashCommandMatches(editor));
 }
 
+function fallbackSliceText(slice: Slice): string {
+  return slice.content.textBetween(0, slice.content.size, '\n', (node) =>
+    node.type.name === 'pastedTextChip' && typeof node.attrs.text === 'string'
+      ? node.attrs.text
+      : '',
+  );
+}
+
 export function serializeEditorSlice(editor: Editor | null, slice: Slice): string {
   if (!editor) {
-    return slice.content.textBetween(0, slice.content.size, '\n');
+    return fallbackSliceText(slice);
   }
 
   try {
@@ -615,8 +630,8 @@ export function serializeEditorSlice(editor: Editor | null, slice: Slice): strin
         }
       }
     }
-    return serializeComposerDocument(replaced, []).text;
+    return serializeComposerDocument(replaced, [], { preserveEdgeWhitespace: true }).text;
   } catch {
-    return slice.content.textBetween(0, slice.content.size, '\n');
+    return fallbackSliceText(slice);
   }
 }

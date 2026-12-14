@@ -192,7 +192,7 @@ export function serializeComposerContentBlocks(blocks: readonly ComposerSerializ
 
 export function serializeComposerContentBlocksWithRanges(
   blocks: readonly ComposerSerializedBlock[],
-  options: { preserveTrailingWhitespace?: boolean } = {},
+  options: { preserveTrailingWhitespace?: boolean; preserveEdgeWhitespace?: boolean } = {},
 ): {
   text: string;
   agentReferences: AgentInputReference[];
@@ -254,8 +254,14 @@ export function serializeComposerContentBlocksWithRanges(
     previousKind = block.kind;
   });
 
-  const leadingTrim = serialized.length - serialized.trimStart().length;
-  const text = options.preserveTrailingWhitespace ? serialized.trimStart() : serialized.trim();
+  const leadingTrim = options.preserveEdgeWhitespace
+    ? 0
+    : serialized.length - serialized.trimStart().length;
+  const text = options.preserveEdgeWhitespace
+    ? serialized
+    : options.preserveTrailingWhitespace
+      ? serialized.trimStart()
+      : serialized.trim();
   return {
     text,
     agentReferences: agentReferences

@@ -29,7 +29,10 @@ import {
   resolvePastedTextRef,
   type PastedTextChipAttrs,
 } from '@/components/new-chat/PastedTextChipNode';
-import { serializeEditorContent } from '@/components/new-chat/composerContentSerialization';
+import {
+  serializeEditorContent,
+  serializeEditorSlice,
+} from '@/components/new-chat/composerContentSerialization';
 import { countPasteLines, LONG_PASTE_MAX_CHARS } from '@/components/new-chat/pastePipeline';
 
 const editors: Editor[] = [];
@@ -653,5 +656,38 @@ describe('PastedTextChipNode', () => {
     expect(textbox.editor.getJSON().content?.[0]?.content).toHaveLength(1);
     expect(container.querySelectorAll('.ProseMirror br:not(.ProseMirror-trailingBreak)')).toHaveLength(0);
     expect(inputHandleRef.current?.value).toBe(edited);
+  });
+
+  it('preserves leading indentation and trailing blank lines through ChatInput clipboardTextSerializer across cross-window paste and drop', () => {
+    const payload = `\n    indented-head:${'w'.repeat(PASTED_TEXT_DOM_ATTR_MAX_CHARS)}\n  indented-tail\n\n\n`;
+    const source = makeEditor();
+    source.commands.insertContent({
+      type: 'pastedTextChip',
+      attrs: { text: payload, display: 'Pasted text (5 lines)' },
+    });
+
+    const fullSlice = source.state.doc.slice(0, source.state.doc.content.size);
+    const chipSlice = source.state.doc.slice(1, 2);
+    const plainFromFull = serializeEditorSlice(source, fullSlice);
+    const plainFromChip = serializeEditorSlice(source, chipSlice);
+    const plainFallback = serializeEditorSlice(null, chipSlice);
+    expect(plainFromFull).toBe(payload);
+    expect(plainFromChip).toBe(payload);
+    expect(plainFallback).toBe(payload);
+    expect(serializeEditorContent(source).text).toBe(payload.trim());
+
+    const html = source.getHTML();
+    expect(html).toContain(PASTED_TEXT_REF_ATTR);
+    clearPastedTextRefs();
+
+    const pastedTarget = makeEditor();
+    dispatchPasteEvent(pastedTarget.view.dom, { plain: plainFromChip, html });
+    expect(firstInline(pastedTarget)?.type).toBe('pastedTextChip');
+    expect(firstInline(pastedTarget)?.attrs?.text).toBe(payload);
+
+    const droppedTarget = makeEditor();
+    dispatchDropEvent(droppedTarget, { plain: plainFromFull, html });
+    expect(firstInline(droppedTarget)?.type).toBe('pastedTextChip');
+    expect(firstInline(droppedTarget)?.attrs?.text).toBe(payload);
   });
 });
