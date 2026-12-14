@@ -1,16 +1,24 @@
 import type { MainListEntry } from './mainListModel';
 
-export function applyProjectOrderHold(entries: MainListEntry[], heldKeys?: readonly string[]): MainListEntry[] {
+export function applyProjectOrderHold(
+  entries: MainListEntry[],
+  heldKeys: readonly string[] | undefined,
+  comparisonKey: (key: string) => string,
+): MainListEntry[] {
   if (!heldKeys?.length) return entries;
-  const projects = new Map(entries.flatMap(entry =>
-    entry.kind === 'project' ? [[entry.project.projectKey, entry] as const] : [],
-  ));
-  const held = heldKeys.flatMap(key => projects.get(key) ?? []);
-  const keys = new Set(heldKeys);
-  let index = 0;
-  return entries.map(entry => entry.kind === 'project' && keys.has(entry.project.projectKey)
-    ? held[index++]
-    : entry);
+  const ranks = new Map(heldKeys.map((key, index) => [comparisonKey(key), index]));
+  const slots: number[] = [];
+  const held = entries.flatMap((entry, index) => {
+    if (entry.kind !== 'project') return [];
+    const rank = ranks.get(comparisonKey(entry.project.projectKey));
+    if (rank === undefined) return [];
+    slots.push(index);
+    return [{ entry, rank }];
+  });
+  held.sort((a, b) => a.rank - b.rank);
+  const ordered = [...entries];
+  held.forEach(({ entry }, index) => { ordered[slots[index]] = entry; });
+  return ordered;
 }
 
 type Listener = {

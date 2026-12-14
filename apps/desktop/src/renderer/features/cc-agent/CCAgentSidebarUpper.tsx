@@ -4015,6 +4015,7 @@ function ExpandedView({
                   isAllCollapsed={collapse.isAllCollapsed}
                   activeSessionId={activeSessionId}
                   viewedSessionId={viewedSessionId}
+                  viewedSessionDeviceId={viewedSessionDeviceId}
                   priorityContext={projectPriorityContext}
                   priorityHold={projectPriorityProjection.hold}
                   runningSessionIds={displayRunningSessionIds}

@@ -219,6 +219,7 @@ export interface ProjectsSectionProps {
   isAllCollapsed: boolean;
   activeSessionId?: string;
   viewedSessionId?: string;
+  viewedSessionDeviceId?: string;
   priorityContext?: MainListPriorityContext;
   priorityHold?: ViewedPriorityHoldState;
   runningSessionIds: ReadonlySet<string>;
@@ -277,6 +278,7 @@ export function ProjectsSection({
   collapsed,
   activeSessionId,
   viewedSessionId,
+  viewedSessionDeviceId,
   priorityContext: suppliedPriorityContext,
   priorityHold,
   runningSessionIds,
@@ -631,8 +633,11 @@ export function ProjectsSection({
     filter.pluginSources, filter.groupBy, filter.groupDialogue, filter.groupAutomation,
     filter.groupIm, filter.groupPlugin, filter.groupDevice, filter.sortBy,
     displayedProjectOrder.projectOrder, displayedProjectOrder.manualProjectOrder,
-  ]), viewedIdForSort);
-  const mixedEntries = useMemo(() => applyProjectOrderHold(sortedEntries, heldKeys), [sortedEntries, heldKeys]);
+  ]), projectComparisonKey, viewedIdForSort, viewedSessionDeviceId);
+  const mixedEntries = useMemo(
+    () => applyProjectOrderHold(sortedEntries, heldKeys, projectComparisonKey),
+    [sortedEntries, heldKeys, projectComparisonKey],
+  );
 
   const entrySessions = getMainListEntrySessions;
   const previousLampFoldExemptIds = useRef<ReadonlySet<string>>(new Set());
@@ -737,10 +742,11 @@ export function ProjectsSection({
       projectOrder: displayedProjectOrder.projectOrder,
       manualProjectOrder: displayedProjectOrder.manualProjectOrder,
       priorityContext,
-    }).map(section => ({ ...section, entries: applyProjectOrderHold(section.entries, heldKeys) }));
+    }).map(section => ({ ...section, entries: applyProjectOrderHold(section.entries, heldKeys, projectComparisonKey) }));
   }, [
     deviceGroupingActive,
     heldKeys,
+    projectComparisonKey,
     visibleMixedEntries,
     mixedEntries,
     remoteDeviceIndex,

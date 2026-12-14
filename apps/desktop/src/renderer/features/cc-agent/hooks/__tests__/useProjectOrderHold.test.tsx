@@ -1,13 +1,18 @@
 // @vitest-environment jsdom
 import { act, renderHook } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
+import { projectKeyComparisonKey } from '../../../../../shared/projectKeys';
 import type { MainListEntry } from '../../lib/mainListModel';
 import { applyProjectOrderHold, holdProjectOrderForArchive, selectDraftProject } from '../../lib/projectOrderHold';
 import { useProjectOrderHold } from '../useProjectOrderHold';
 
 function project(projectKey: string, ...ids: string[]): MainListEntry {
-  return { kind: 'project', project: { projectKey, sessions: ids.map(id => ({ id })) } } as MainListEntry;
+  const deviceLinkDeviceId = projectKey.startsWith('device:') ? projectKey.split(':')[1] : undefined;
+  const sessions = ids.map(id => ({ id, deviceLinkDeviceId }));
+  return { kind: 'project', project: { projectKey, sessions } } as MainListEntry;
 }
+
+const comparisonKey = (key: string) => projectKeyComparisonKey(key, 'win32') ?? key;
 
 const a = project('a', 'latest', 'older');
 const older = project('a', 'older');
@@ -18,19 +23,19 @@ describe('applyProjectOrderHold', () => {
   it('uses fresh project objects without moving groups or unknown projects or resurrecting removed projects', () => {
     const c = project('c');
     const entries = [b, dialogue, c, older];
-    expect(applyProjectOrderHold(entries)).toBe(entries);
-    expect(applyProjectOrderHold(entries, ['a', 'removed', 'b'])).toEqual([older, dialogue, c, b]);
+    expect(applyProjectOrderHold(entries, undefined, comparisonKey)).toBe(entries);
+    expect(applyProjectOrderHold(entries, ['a', 'removed', 'b'], comparisonKey)).toEqual([older, dialogue, c, b]);
     expect(entries).toEqual([b, dialogue, c, older]);
   });
 });
 
 const initialProps = { entries: [a, dialogue, b], scope: 'activity', viewed: 'latest' };
 const archived = { entries: [b, dialogue, older], scope: 'activity', viewed: 'new' };
-function mount() {
-  return renderHook(({ entries, scope, viewed }) => {
-    const keys = useProjectOrderHold(entries, scope, viewed);
-    return applyProjectOrderHold(entries, keys);
-  }, { initialProps });
+function mount(props: typeof initialProps & { deviceId?: string } = initialProps) {
+  return renderHook(({ entries, scope, viewed, deviceId }) => {
+    const keys = useProjectOrderHold(entries, scope, comparisonKey, viewed, deviceId);
+    return applyProjectOrderHold(entries, keys, comparisonKey);
+  }, { initialProps: props });
 }
 
 describe('useProjectOrderHold', () => {
@@ -44,6 +49,36 @@ describe('useProjectOrderHold', () => {
     expect(result.current).toEqual([older, dialogue, b]);
     rerender({ ...archived, viewed: 'other' });
     expect(result.current).toBe(archived.entries);
+  });
+
+  it('keeps Windows project order across case changes in the draft, refreshed rows and viewed project', () => {
+    const repo = project('local:d:/repo', 'latest', 'older');
+    const refreshed = project('local:D:/Repo', 'older');
+    const { result, rerender } = mount({ ...initialProps, entries: [repo, b] });
+    act(() => { holdProjectOrderForArchive(':latest'); });
+    const entries = [b, refreshed];
+    rerender({ ...archived, entries });
+    act(() => selectDraftProject('local:D:/Repo'));
+    expect(result.current).toEqual([refreshed, b]);
+    rerender({ ...archived, entries, viewed: 'older' });
+    expect(result.current).toEqual([refreshed, b]);
+    act(() => selectDraftProject('local:D:/Other'));
+    expect(result.current).toBe(entries);
+  });
+
+  it('tracks the viewed device when local and remote sessions share an id', () => {
+    const local = project('local:/repo', 'shared', 'older');
+    const remote = project('device:remote:/repo', 'shared', 'older', 'latest');
+    const remaining = project('device:remote:/repo', 'shared', 'older');
+    const props = { ...initialProps, entries: [local, remote, b], viewed: 'shared', deviceId: 'remote' };
+    const { result, rerender } = mount(props);
+    act(() => { holdProjectOrderForArchive('remote:latest'); });
+    const entries = [local, b, remaining];
+    rerender({ ...props, entries, viewed: 'older' });
+    act(() => selectDraftProject('device:remote:/repo'));
+    expect(result.current).toEqual([local, remaining, b]);
+    rerender({ ...props, entries, deviceId: undefined });
+    expect(result.current).toBe(entries);
   });
 
   it.each<[string, typeof initialProps]>([
