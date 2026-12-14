@@ -653,24 +653,31 @@ describe('createRemoteSessionControl', () => {
 });
 
 describe('runSubscriptionUsageRequest', () => {
-  it.each(['local', 'paired'])('preserves plugin window model scopes on %s', async device => {
+  it.each(['local', 'paired'])('matches menu bar model exclusions and unresolved plugin windows on %s', async device => {
     const now = 1_900_000_000_000;
     const engine = { key: 'test-engine', providerId: 'test-plugin', name: 'Test' };
     const weekly = { label: 'Weekly', windowMinutes: 10_080, resetsAt: now + 86_400_000 };
-    const source = pluginEngineSource(engine, { updatedAt: now, windows: [
+    const resolved = pluginEngineSource(engine, { updatedAt: now, windows: [
       { ...weekly, models: ['opus'], remainingPercent: 0 },
       { ...weekly, models: ['gemini'], remainingPercent: 90 },
       { ...weekly, models: [], remainingPercent: 50 },
       { ...weekly, remainingPercent: 80 },
-    ] }, now);
-    const projected = projectProviderAccountUsage([source], engine.providerId, now);
+    ] }, now, 'resolved');
+    const unresolved = pluginEngineSource(engine, { updatedAt: now, windows: [
+      { ...weekly, label: 'Gemini weekly', models: [], remainingPercent: 50 },
+      { ...weekly, label: 'Claude weekly', models: [], remainingPercent: 75 },
+    ] }, now, 'unresolved');
+    const projected = projectProviderAccountUsage([resolved, unresolved], engine.providerId, now);
     const result = await runSubscriptionUsageRequest({ action: 'provider-account-usage', providerId: engine.providerId, device }, {
       local: async () => projected, remote: async () => ({ ok: true, result: projected }),
     }, () => {});
     const window = { label: 'Weekly', kind: 'week', windowMinutes: 10_080, resetsAtMs: weekly.resetsAt };
     expect(result.accounts).toEqual([{ ...projected.accounts[0], windows: [
       { ...window, usedPercent: 100, models: ['opus'] }, { ...window, usedPercent: 10, models: ['gemini'] },
-      { ...window, usedPercent: 50, models: [] }, { ...window, usedPercent: 20 },
+      { ...window, usedPercent: 20 },
+    ] }, { ...projected.accounts[1], windows: [
+      { ...window, label: 'Gemini weekly', usedPercent: 50, models: [] },
+      { ...window, label: 'Claude weekly', usedPercent: 25, models: [] },
     ] }]);
   });
 

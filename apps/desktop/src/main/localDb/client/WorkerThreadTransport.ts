@@ -108,6 +108,7 @@ export class WorkerThreadTransport implements DbTransport {
   private closed = false;
   private closing = false;
   private corruptionError: Error | null = null;
+  private readonly corruptionFlag = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
   private vecLoaded = false;
   private readonly pending = new Map<number, PendingRpc>();
   private readonly postedReplans = new Map<number, string>();
@@ -481,7 +482,8 @@ export class WorkerThreadTransport implements DbTransport {
   }
 
   private createWorker(): Worker {
-    const { onCorruption: _onCorruption, ...workerData } = this.opts;
+    const { onCorruption: _onCorruption, ...options } = this.opts;
+    const workerData = { ...options, corruptionFlag: this.corruptionFlag };
     if (this.opts.workerScriptPath) {
       return new Worker(this.resolveWorkerScriptPath(), { workerData });
     }
@@ -516,8 +518,9 @@ export class WorkerThreadTransport implements DbTransport {
     else this.replanCounts.set(scheduleId, count);
   }
 
-  private recordCorruption(serialized: CorruptionEvent): void {
+  recordCorruption(serialized: CorruptionEvent): void {
     if (this.corruptionError || !isSqliteCorruption(serialized)) return;
+    Atomics.store(this.corruptionFlag, 0, 1);
     this.corruptionError = Object.assign(new Error(serialized.message), {
       code: serialized.code,
       ...(serialized.stack ? { stack: serialized.stack } : {}),

@@ -1,4 +1,5 @@
 import { linuxCutoverPaths } from './linuxCutoverBinding.js';
+import { onceWebContentsEvent, onWebContentsEvent } from './webContentsEventHubCore.js';
 import { pendingManagedRetirement, requestManagedRetirement } from './profileHandoverLauncher.js';
 import { authenticatedClientSingleton, retireDesktopTransports } from './host-cutover-launch.js';
 import { captureProjectRoot, type ProjectRootIdentity } from '@cindy/maker-core/at-resources';
@@ -544,6 +545,7 @@ import { SKILLHUB_LOCAL_STATE_CHANGED, SKILLHUB_PUBLISH_PROGRESS } from '@cindy/
 import { runOwnerLocationPicker } from './owner-location-picker.js';
 import { REGIONAL_PUSH_CHANNELS } from './im/regionalPushDelivery.js';
 import { regionalClientGate } from './im/regionalClientHandoff.js';
+import { createHostWindowRoles } from './hostWindowRoleCore.js';
 import { createHostIpcProxy, registerHostIpcProxies, type HostIpcProxy } from './host-ipc-proxy';
 import { createHostGitWatchClient } from './host-git-watch';
 import { createPinnedCardModeRelay, SET_PINNED_CARD_SUMMARIES_CHANNEL } from './hostPinnedCardModeRelay.js';
@@ -600,6 +602,7 @@ import { registerHostSettingsIpc } from './host-settings/ipc.js';
 import { markCloudLoginWindow } from './cloud-settings-client/login-window-registry.js';
 import { cloudInstancesEnabled, cloudWindowArguments } from './cloud-settings-client/enabled.js';
 import { cloudLoginWindowLifecycle, registerCloudSettingsClientIpc } from './cloud-settings-client/runtime.js';
+import { runDbSlimmingScanInWorker } from './localDb/dbSlimmingWorkerClient';
 import { createDbMaintenanceCommands } from './localDb/ipc/maintenance';
 import {
   createDialogueWorkspaceHandlers,
@@ -1641,13 +1644,13 @@ function embeddedDocument(sender: Electron.WebContents) {
     current = new AbortController();
     windowDocuments.set(sender, current);
     const revoke = () => windowDocuments.get(sender)?.abort();
-    sender.once('destroyed', revoke);
-    sender.on('render-process-gone', revoke);
-    sender.on('did-start-navigation', (details, _url, inPlace, main) => {
+    onceWebContentsEvent(sender, 'destroyed', revoke);
+    onWebContentsEvent(sender, 'render-process-gone', revoke);
+    onWebContentsEvent(sender, 'did-start-navigation', (details, _url, inPlace, main) => {
       if ((details.isMainFrame ?? main) && !(details.isSameDocument ?? inPlace)) revoke();
     });
-    sender.on('did-navigate', () => { revoke(); windowDocuments.set(sender, new AbortController()); });
-    sender.on('did-stop-loading', () => {
+    onWebContentsEvent(sender, 'did-navigate', () => { revoke(); windowDocuments.set(sender, new AbortController()); });
+    onWebContentsEvent(sender, 'did-stop-loading', () => {
       if (windowDocuments.get(sender)?.signal.aborted) windowDocuments.set(sender, new AbortController());
     });
   }
@@ -1763,6 +1766,11 @@ configurePluginRosterBriefModel(async (prompt, signal) => {
     source: 'plugin-roster-brief', maxTokens: 80, timeoutMs: 15_000, disableReasoning: true, signal,
   });
   return result.ok ? result.text : undefined;
+});
+
+const hostWindowRoles = createHostWindowRoles({
+  main: () => mainWindowRef, fromSender: sender => BrowserWindow.fromWebContents(sender),
+  secondary: isSecondaryAppWindow, trusted: isTrustedAppRendererWindow, shell: isMainShellWindowUrl,
 });
 
 let hostManagementIpcProxy: HostIpcProxy | undefined;
@@ -1919,6 +1927,7 @@ function installHostClientMode(): boolean {
   const hostIpcLog = createLogger('host-ipc');
   let modelConnection: import('../shared/officialModelPaging.js').ModelPageConnection | undefined;
   const ipcProxy = createHostIpcProxy({
+    windows: hostWindowRoles,
     readClientVersion: () => app.getVersion(), modelConnection: () => modelConnection, reconnectModelStream: () => eventBridge.reconnect(),
     isOwnerBoundaryPending: () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
     preconditionMessage: () => t('ipcError.PRECONDITION_FAILED'),
@@ -2365,6 +2374,7 @@ function installHostClientMode(): boolean {
     instanceId: delegation.instanceId,
     owner: projectWindowOwnerStamp,
     orcaMemberRefresh: memberRefresh,
+    onWallpaperProgressReady: hostWindowRoles.ready,
     onModelConnection: stream => { modelConnection = stream; },
     onGitWatchStream: stream => { gitWatchClient.update(stream); projectSearch.update(stream); },
     onProjectSearch: projectSearch.forward,
@@ -2601,8 +2611,8 @@ function installHostClientMode(): boolean {
           if (!confirmationWindows.has(target)) {
             confirmationWindows.add(target);
             target.once('closed', () => cancelWindowConfirmations(target));
-            target.webContents.on('did-start-navigation', () => cancelWindowConfirmations(target));
-            target.webContents.on('render-process-gone', () => cancelWindowConfirmations(target));
+            onWebContentsEvent(target.webContents, 'did-start-navigation', () => cancelWindowConfirmations(target));
+            onWebContentsEvent(target.webContents, 'render-process-gone', () => cancelWindowConfirmations(target));
           }
           const pending = { window: target, channel }; pluginConfirmations.set(requestId, pending);
           target.webContents.send(channel, payload);
@@ -5548,6 +5558,7 @@ const createWindow = () => {
   });
   installSelectionContextMenu(mainWindow);
   installWindowResponsivenessDiagnostics(mainWindow, { label: 'main' });
+  hostWindowRoles.replaceMain();
   mainWindowRef = mainWindow;
   trackMainWindow(mainWindow, () => isQuitting);
   applyMainWindowBackgroundThrottling();
@@ -5573,7 +5584,7 @@ const createWindow = () => {
     rsbWindowController.destroyWindow();
     sidebarTabWindowsController.destroyAllWindows();
     destroySecondaryWindowSpare();
-    if (mainWindowRef === mainWindow) mainWindowRef = null;
+    if (mainWindowRef === mainWindow) { hostWindowRoles.replaceMain(); mainWindowRef = null; }
     setDeepLinkMainWindow(null);
   });
   const makeTestWindow = createMakeTestWindowBehavior({
@@ -9952,6 +9963,7 @@ const registerIpcHandlers = () => {
         getActiveAppSession().dataOwnerId === ownerId &&
         activeOwnerScopeKey() === scopeKey,
       getDbClient,
+      scanDatabase: (input, reportCorruption) => runDbSlimmingScanInWorker(input, reportCorruption),
       getDbClientOwnerId: getCurrentDbClientUserId,
       getCurrentDbPath: () => {
         const ownerId = getActiveAppSession().dataOwnerId;
@@ -11729,7 +11741,7 @@ function startReadyWorktreeMaintenance(): void {
         dbClientLog.warn('savepoint reconcile postponed', error),
       );
       if (isReady() && tryGetDbClient() === db) {
-        await runIdleWorktreeAutoCleanupIfEnabled().catch((error) =>
+        void runIdleWorktreeAutoCleanupIfEnabled().catch((error) =>
           dbClientLog.warn('idle worktree auto-cleanup postponed', error),
         );
       }

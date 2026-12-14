@@ -2,6 +2,7 @@ export type DesktopModuleSetterStatus = 'bound' | 'pending' | 'not-applicable' |
 export interface DesktopModuleSetterEntry { status: DesktopModuleSetterStatus; where?: string; reason?: string }
 
 export const DESKTOP_MODULE_SETTERS: Readonly<Record<string, DesktopModuleSetterEntry>> = {
+  'apps/desktop/src/main/agent-binaries/codexCatalogVersion.ts#configureCodexCatalogBinary': { status: 'not-applicable', reason: 'The Host uses the bundled Codex package version and has no desktop binary selection.' },
   'apps/desktop/src/main/agent-island/current.ts#setAgentIslandService': { status: 'not-applicable', reason: 'Agent Island is a desktop window service. The Host reads activity from its own session tracker.' },
   'apps/desktop/src/main/agent-island/state.ts#setAgentIslandSessionBackgroundWork': { status: 'not-applicable', reason: 'Plugin-engine background work state on an AgentIslandState instance; plugin engines do not run on the headless Host.' },
   'apps/desktop/src/main/appSessionState.ts#setAppSessionCommitBoundaryHook': { status: 'bound', where: 'apps/host/src/agent/runtime-selection.ts' },

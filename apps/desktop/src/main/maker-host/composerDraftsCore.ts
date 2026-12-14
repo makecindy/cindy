@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import fsPromises from 'node:fs/promises';
 import path from 'node:path';
+import { resolveApprovedUserDataRoot } from '../utils/approvedUserDataRoot.js';
 import { pinDirectory, replacePinnedSibling } from '../utils/pinnedDirectory.js';
 import {
   COMPOSER_DRAFT_MAX_ATTACHMENTS,
@@ -318,9 +319,15 @@ function assertOwnerPath(file: string, root: string): void {
   if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) {
     throwIpcError('PRECONDITION_FAILED', 'Draft path is outside the profile');
   }
-  let directory = root;
+  const resolution = resolveApprovedUserDataRoot(root);
+  if (resolution.status === 'invalidated' || resolution.status === 'missing') {
+    throwIpcError('PRECONDITION_FAILED', 'Composer drafts directory changed');
+  }
+  const childSegments = relative.split(path.sep).slice(0, -1);
+  let directory = resolution.status === 'approved' ? resolution.physicalPath : root;
+  const segments = resolution.status === 'approved' ? childSegments : ['', ...childSegments];
   try {
-    for (const segment of ['', ...relative.split(path.sep).slice(0, -1)]) {
+    for (const segment of segments) {
       directory = path.join(directory, segment);
       const stat = fs.lstatSync(directory, { bigint: true, throwIfNoEntry: false });
       if (!stat) break;
@@ -585,7 +592,11 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
       if (directoryIdentity(next) !== JSON.stringify(['', dir, ...chain])) {
         throwIpcError('PRECONDITION_FAILED', 'Composer drafts directory changed');
       }
-      const root = fs.realpathSync.native(target.profileRoot);
+      const resolution = resolveApprovedUserDataRoot(target.profileRoot);
+      if (resolution.status === 'invalidated' || resolution.status === 'missing') {
+        throwIpcError('PRECONDITION_FAILED', 'Composer drafts directory changed');
+      }
+      const root = resolution.status === 'approved' ? resolution.physicalPath : fs.realpathSync.native(target.profileRoot);
       const pinned = pinDirectory(root, dir);
       let stat: fs.BigIntStats;
       try {
