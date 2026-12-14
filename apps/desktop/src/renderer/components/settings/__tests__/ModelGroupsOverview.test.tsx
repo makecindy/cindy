@@ -1193,6 +1193,55 @@ describe('ModelGroupsOverview exhausted share and remote account edges', () => {
     return { bounds, lineTo };
   };
 
+  it.each([false, true])('clears expired share quota edges without another snapshot (hidden account: %s)', async (withHiddenAccount) => {
+    const previousApi = window.electronAPI;
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    const now = Date.now();
+    const shareId = 'f917e67b-9118-4c15-b441-66fae7ac4768';
+    const shared = `share:${shareId}`;
+    const exhausted = (delayMs: number) => ({
+      state: 'ready' as const, updatedAt: now, balance: null,
+      windows: [{ kind: 'week' as const, label: null, remainingPercent: 0, resetsAt: now + delayMs, windowMinutes: 10_080 }],
+    });
+    const accounts = withHiddenAccount ? [...Array.from({ length: 12 }, () => exhausted(2_000)), exhausted(1_000)] : [exhausted(1_000)];
+    const command = vi.fn().mockResolvedValue({ status: { quota: 'ready' }, quota: { group: withHiddenAccount, accounts } });
+    const routed: ModelGroupsConfig = { routes: [{ id: 'reset-share', name: 'Shared Claude', strategy: 'order', candidates: [
+      { agentKind: 'cc', providerId: 'anthropic', model: 'claude-sonnet-4-6', agentDeviceId: shared },
+    ] }] };
+    const { bounds, lineTo } = bindLineTracker();
+    try {
+      Object.assign(window, { electronAPI: {
+        modelGroups: { resolve: vi.fn().mockResolvedValue(null), decisions: vi.fn().mockResolvedValue([]) },
+        providerShare: { command },
+      } });
+      vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+      const view = render(<ModelGroupsOverview config={routed} onOpenRoute={vi.fn()} />);
+      await act(async () => {});
+      const route = view.container.querySelector('[data-model-group-node="route:reset-share"]')!;
+      const source = view.container.querySelector('[data-model-group-node^="source:"]')!;
+      const account = view.container.querySelector('[data-model-group-node^="account:"]');
+      const dash = (from: Element, to: Element) => lineTo(view.container, from, to)!.getAttribute('stroke-dasharray');
+      expect(dash(route, source)).toBe('3 3');
+      expect(source.className).toContain('opacity-60');
+      if (withHiddenAccount) expect(dash(source, account!)).toBe('3 3');
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      expect(dash(route, source)).toBeNull();
+      expect(source.className).not.toContain('opacity-60');
+      if (withHiddenAccount) {
+        expect(dash(source, account!)).toBe('3 3');
+        await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+        expect(dash(source, account!)).toBeNull();
+      }
+      expect(command).toHaveBeenCalledTimes(1);
+    } finally {
+      cleanup();
+      bounds.mockRestore();
+      vi.useRealTimers();
+      Object.assign(window, { electronAPI: previousApi });
+    }
+  });
+
   it('dashes exhausted shared accounts individually and dashes the share source when every account is exhausted', async () => {
     const SHARE_ID = '11111111-1111-4111-8111-111111111111';
     const SHARE = `share:${SHARE_ID}`;

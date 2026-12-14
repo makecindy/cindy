@@ -177,11 +177,15 @@ it.each([
   { kind: 'remote', models: ['gpt-5.3-codex-spark'], sparkUsed: 100, accountCount: 1, exhausted: true },
   { kind: 'remote', models: ['gpt-5.3-codex', 'gpt-5.3-codex-spark'], sparkUsed: 25, accountCount: 1, exhausted: false },
   { kind: 'local model route', models: ['gpt-5.3-codex-spark'], sparkUsed: 25, accountCount: 2, exhausted: false },
+  { kind: 'local model route', models: ['gpt-5.3-codex-spark'], sparkUsed: 100, accountCount: 1, exhausted: true },
   { kind: 'local provider route', models: ['gpt-5.3-codex', 'gpt-5.3-codex-spark'], sparkUsed: 25, accountCount: 2, exhausted: false },
   { kind: 'local provider route', models: ['gpt-5.3-codex-spark'], sparkUsed: 25, accountCount: 1, exhausted: false },
+  { kind: 'local provider route', models: ['gpt-5.3-codex-spark'], sparkUsed: 100, accountCount: 1, exhausted: true },
+  { kind: 'merged model route', models: ['gpt-5.3-codex-spark', 'gpt-5.3-codex'], sparkUsed: 100, accountCount: 1, exhausted: false },
 ])('checks the buckets used by a Codex route ($kind, $models, Spark used $sparkUsed%, $accountCount accounts)', ({ kind, models, sparkUsed, accountCount, exhausted }) => {
   const remote = kind === 'remote';
   const modelRoute = kind === 'local model route';
+  const mergedRoute = kind === 'merged model route';
   const source = { providerId: 'openai', ...(remote ? { agentDeviceId: 'laptop' } : {}) };
   const route: ModelGroupSourceRoute = { id: 'openai-route', name: 'OpenAI', strategy: 'order', sources: [source] };
   const children: ModelGroupRoute[] = models.map((model) => ({
@@ -193,7 +197,7 @@ it.each([
   const quotaAccount = account(remote ? 'laptop-account' : 'local-one', 0, HOUR, {
     status: 'limited',
     usage: { codex: { credits: null, buckets: {
-      codex: { limitId: 'codex', limitName: null, updatedAt: now, primary: { usedPercent: 100, resetsAt, windowMinutes: 300 }, secondary: null },
+      codex: { limitId: 'codex', limitName: null, updatedAt: now, primary: { usedPercent: mergedRoute ? 25 : 100, resetsAt, windowMinutes: 300 }, secondary: null },
       spark: { limitId: 'spark', limitName: 'GPT-5.3-Codex-Spark', updatedAt: now, primary: { usedPercent: sparkUsed, resetsAt, windowMinutes: 300 }, secondary: null },
     } } },
   });
@@ -201,20 +205,31 @@ it.each([
   const pool: SubscriptionPoolView = { providerId: 'openai', configured: true, strategy: 'expiring', accounts };
   const options: SourceOption[] = [{ ...source, key: modelGroupSourceKey(source), label: route.name, usable: true, ...(remote ? { remotePool: pool } : { pool }) }];
   const graph = buildRelationGraph({
-    userRoutes: modelRoute ? [{ ...children[0]!, id: route.id, parent: undefined }] : [],
+    userRoutes: modelRoute ? [{ ...children[0]!, id: route.id, parent: undefined }]
+      : mergedRoute ? [{
+        id: 'merged-model',
+        name: 'Merged model',
+        strategy: 'order',
+        candidates: [{ ...children[0]!.candidates[0]!, merged: { id: route.id, model: models[0]! } }],
+      }]
+        : [],
     providerRoutes: modelRoute ? [] : [{ route, children }], standalone: [],
     pools: new Map(remote ? [] : [['openai', pool]]), remotePools: new Map(remote ? [['laptop\u0000openai', pool]] : []),
     shareQuota: new Map(), providerGroups: {},
     providerName: () => route.name, providerIcon: () => null, payAsYouGo: () => false,
     decisions: [], liveQuota: new Map(), liveNames: new Map(), onOpenRoute: () => {}, providerOpener: null,
     namesOf: (candidate) => ({ provider: undefined, modelName: candidate.model, sourceName: route.name, sourceLabel: route.name, known: true, connected: true }),
-    availability: { candidate: () => undefined, source: (source, context) => wholeSourceStatus(options, source, t, true, undefined, context) },
+    availability: {
+      candidate: (route, candidate, context) => candidateStatus(route, candidate, options, new Map(), t, true, context),
+      source: (source, context) => wholeSourceStatus(options, source, t, true, undefined, context),
+    },
     t, locale: 'en',
   });
-  const member = graph.groups.flatMap((group) => group.sources)[0]!;
+  const member = graph.groups.find((group) => group.key === (modelRoute ? 'model' : 'provider'))!.sources[0]!;
   const routeEdge = graph.edges.find((edge) => edge.from === routeBalanceKey(route.id) && edge.to === member.id)!;
   const accountEdges = graph.edges.filter((edge) => edge.from === member.id && graph.accounts.some((node) => edge.to === node.id));
   expect(accountEdges).toHaveLength(remote || accountCount > 1 ? accountCount : 0);
+  if (exhausted || mergedRoute) expect(graph.nextQuotaResetAtMs).toBe(resetsAt * 1000);
   for (const edge of [routeEdge, ...accountEdges]) {
     if (exhausted) expect(edge.unavailable).toMatch(/^modelGroups\.settings\.quotaReset/);
     else expect(edge.unavailable).toBeUndefined();

@@ -554,6 +554,7 @@ export interface RelationGraphResult {
   accounts: MapNode[];
   edges: MapEdge[];
   nowMs: number;
+  nextQuotaResetAtMs: number | null;
 }
 
 export function buildRelationGraph(input: RelationGraphInput): RelationGraphResult {
@@ -590,12 +591,20 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       return soon ? { resetSoon: [{ key: '', name, ...soon }] } : {};
     };
     const edgeResetAtMs = new Map<string, number>();
+    let nextQuotaResetAtMs: number | null = null;
     const hiddenShareResetAtMs = new Map<string, number | null>();
+    const trackQuotaReset = (resetAtMs: number | null) => {
+      if (resetAtMs !== null && Number.isFinite(resetAtMs) && resetAtMs > now
+        && (nextQuotaResetAtMs === null || resetAtMs < nextQuotaResetAtMs)) {
+        nextQuotaResetAtMs = resetAtMs;
+      }
+    };
     const recordEdgeReset = (from: string, to: string, resetAtMs: number | null | undefined) => {
-      if (resetAtMs == null) return;
+      if (resetAtMs == null || !Number.isFinite(resetAtMs) || resetAtMs <= now) return;
       const key = `${from}>${to}`;
       const existing = edgeResetAtMs.get(key);
       if (existing === undefined || resetAtMs < existing) edgeResetAtMs.set(key, resetAtMs);
+      trackQuotaReset(resetAtMs);
     };
     type EdgeQuotaScope = {
       models?: readonly PluginQuotaModelRef[];
@@ -1426,7 +1435,11 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
     };
     const markIncomingUnavailable = (targetId: string, reason: string, resetAtMs: number | null) => {
       for (const edge of unique.values()) {
-        if (edge.to !== targetId || edge.off || edge.back || edge.unavailable) continue;
+        if (edge.to !== targetId || edge.off || edge.back) continue;
+        if (edge.unavailable) {
+          trackQuotaReset(resetAtMs);
+          continue;
+        }
         edge.unavailable = reason;
         if (resetAtMs !== null) recordEdgeReset(edge.from, edge.to, resetAtMs);
       }
@@ -1872,6 +1885,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         });
         const scopedOwner = sub.groups.flatMap((group) => group.routes).find((route) => route.id === node.sameAs);
         if (scopedOwner) {
+          trackQuotaReset(sub.nextQuotaResetAtMs);
           settled.set(node.id, scopedOwner.left ?? null);
           node.quotaParts = scopedOwner.quotaParts;
           if (scopedOwner.poolMembers) {
@@ -2026,6 +2040,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       accounts: [...accounts.values()],
       edges: [...unique.values(), ...backEdges],
       nowMs: now,
+      nextQuotaResetAtMs,
     };
 }
 
