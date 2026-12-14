@@ -600,6 +600,26 @@ describe('searchChatHistoryHybrid', () => {
     expect(embeddingMocks.embedSync).toHaveBeenCalledTimes(1);
   });
 
+  it.each([true, false])('reuses the local embedding and preserves valid hits when refilling (pool full: %s)', async (full) => {
+    const hit = { messageId: 'm1', sessionId: 's1', role: 'user', createdAt: 1_000, distance: 1 };
+    dbMocks.query.mockResolvedValueOnce([]).mockResolvedValueOnce([hit]).mockRejectedValueOnce(new Error('unavailable'));
+    dbMocks.queryOne.mockResolvedValue({ rowid: 1 });
+    embeddingMocks.embedSync.mockResolvedValue({ embeddings: [[0.1, 0.2]] });
+    dbMocks.select.mockImplementation(() => ({
+      from: () => ({ where: () => Promise.resolve([]) }),
+    }));
+
+    const result = await searchChatHistoryHybrid({
+      query: 'billing', sessionIds: ['s1'], workdir: null, fromMs: null, toMs: null,
+      agentKind: null, roles: null, contextRadius: 0, limit: 1, offset: 0, vectorPoolLimit: full ? 1 : 2,
+    });
+
+    expect(result.hits.map(entry => entry.messageId)).toEqual(['m1']);
+    expect(dbMocks.query).toHaveBeenCalledTimes(full ? 2 : 3);
+    expect(dbMocks.queryOne).toHaveBeenCalledTimes(1);
+    expect(embeddingMocks.embedSync).toHaveBeenCalledTimes(1);
+  });
+
   it('refreshes retrieval for each prepared search, including the same query', async () => {
     dbMocks.select.mockImplementation(() => ({
       from: () => ({ where: () => Promise.resolve([]) }),
