@@ -15,15 +15,19 @@ export type SymlinkedUserDataRootResolution =
   | { status: 'approved'; linkStat: fs.BigIntStats; physicalPath: string; physicalStat: fs.BigIntStats }
   | { status: 'invalidated' };
 
-let approvedSymlinkedUserDataRoot: ApprovedSymlinkedUserDataRoot | null = null;
+interface RecordedUserDataRootDecision {
+  configuredPath: string;
+  approved: ApprovedSymlinkedUserDataRoot | null;
+}
+
+let recordedRootDecision: RecordedUserDataRootDecision | null = null;
 
 function sameConfiguredPath(a: string, b: string): boolean {
   return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
 }
 
-function captureApprovedSymlinkedUserDataRoot(dir: string): ApprovedSymlinkedUserDataRoot | null {
+function captureApprovedSymlinkedUserDataRoot(configuredPath: string): ApprovedSymlinkedUserDataRoot | null {
   try {
-    const configuredPath = path.resolve(dir);
     const linkStat = fs.lstatSync(configuredPath, { bigint: true, throwIfNoEntry: false });
     if (!linkStat?.isSymbolicLink() || linkStat.ino === 0n) return null;
     const physicalPath = fs.realpathSync.native(configuredPath);
@@ -43,11 +47,18 @@ function captureApprovedSymlinkedUserDataRoot(dir: string): ApprovedSymlinkedUse
 }
 
 export function recordApprovedSymlinkedUserDataRoot(dir: string): void {
-  approvedSymlinkedUserDataRoot = captureApprovedSymlinkedUserDataRoot(dir);
+  const configuredPath = path.resolve(dir);
+  if (recordedRootDecision && sameConfiguredPath(configuredPath, recordedRootDecision.configuredPath)) {
+    return;
+  }
+  recordedRootDecision = {
+    configuredPath,
+    approved: captureApprovedSymlinkedUserDataRoot(configuredPath),
+  };
 }
 
 export function resolveApprovedSymlinkedUserDataRoot(dir: string): SymlinkedUserDataRootResolution {
-  const approved = approvedSymlinkedUserDataRoot;
+  const approved = recordedRootDecision?.approved ?? null;
   if (!approved) return { status: 'not-approved' };
   if (!sameConfiguredPath(path.resolve(dir), approved.configuredPath)) return { status: 'not-approved' };
   try {

@@ -86,6 +86,7 @@ it('rejects substituting a normal userData root with a link and rejects retarget
 
   fs.rmSync(normalRoot, { recursive: true, force: true });
   fs.symlinkSync(outside, normalRoot, dirLinkType);
+  configureUserDataDir(normalRoot);
   expect(() => pinDirectory(normalRoot, normalRoot)).toThrow(pinFailure);
   expect(() => captureProfileDirectory(normalRoot)).toThrow('Profile directory is unavailable');
 
@@ -113,6 +114,7 @@ it('rejects substituting a normal userData root with a link and rejects retarget
   fs.renameSync(movedA, physicalA);
   fs.unlinkSync(linkedRoot);
   fs.symlinkSync(physicalB, linkedRoot, dirLinkType);
+  configureUserDataDir(linkedRoot);
   expect(() => pinDirectory(linkedRoot, linkedRoot)).toThrow(pinFailure);
   expect(() => captureProfileDirectory(linkedRoot)).toThrow('Profile directory is unavailable');
 
@@ -120,6 +122,7 @@ it('rejects substituting a normal userData root with a link and rejects retarget
   fs.mkdirSync(replacementDir, { recursive: true });
   fs.unlinkSync(linkedRoot);
   fs.renameSync(replacementDir, linkedRoot);
+  configureUserDataDir(linkedRoot);
   expect(() => pinDirectory(linkedRoot, linkedRoot)).toThrow(pinFailure);
   expect(() => captureProfileDirectory(linkedRoot)).toThrow('Profile directory is unavailable');
 });

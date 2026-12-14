@@ -112,6 +112,7 @@ it('accepts a startup-approved linked configured userData root and rejects unapp
 
     unlinkSync(linkedRoot);
     mkdirSync(linkedRoot, { recursive: true });
+    configureUserDataDir(linkedRoot);
     expect(() => guard(validTarget, true)).toThrow('Resource root changed');
     expect(() => captureBotResourceRoot(linkedRoot)).toThrow('Resource root changed');
 
@@ -120,6 +121,7 @@ it('accepts a startup-approved linked configured userData root and rejects unapp
     configureUserDataDir(normalRoot);
     rmSync(normalRoot, { recursive: true, force: true });
     symlinkSync(alternate, normalRoot, dirLinkType);
+    configureUserDataDir(normalRoot);
     const substitutedGuard = captureBotResourceRoot(normalRoot);
     expect(() => substitutedGuard(path.join(normalRoot, 'A'))).toThrow('Resource root changed');
   } finally {
