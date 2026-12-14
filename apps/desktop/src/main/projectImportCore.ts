@@ -41,6 +41,7 @@ export interface AuthorizedProjectImportDirectory {
 }
 
 interface InternalImportEntry {
+  importParent?: string;
   owner: DataOwnerPushStamp;
   job: ProjectImportJob;
   controller: AbortController | null;
@@ -283,7 +284,7 @@ export async function verifyProjectImportRetryAuthorization(input: {
     !sameOwner(entry.owner, input.owner) ||
     entry.job.status !== 'failed' ||
     entry.job.repositoryUrl !== input.repositoryUrl ||
-    entry.job.importParent !== input.importParent ||
+    entry.importParent !== input.importParent ||
     entry.authorizedDirectories.length === 0
   ) {
     return false;
@@ -322,22 +323,21 @@ export async function verifyProjectImportRetryAuthorization(input: {
   return true;
 }
 
-export function getProjectImportRetryIconDraft(input: {
+export function getProjectImportRetryDetails(input: {
   importId: string;
   owner: DataOwnerPushStamp;
   repositoryUrl: string;
-}): string | null {
+}): Pick<InternalImportEntry, 'importParent' | 'pendingIconDraft'> | null {
   const entry = entries.get(input.importId);
   if (
     !entry ||
     !sameOwner(entry.owner, input.owner) ||
     entry.job.status !== 'failed' ||
-    entry.job.repositoryUrl !== input.repositoryUrl ||
-    !entry.pendingIconDraft
+    entry.job.repositoryUrl !== input.repositoryUrl
   ) {
     return null;
   }
-  return entry.pendingIconDraft;
+  return { importParent: entry.importParent, pendingIconDraft: entry.pendingIconDraft };
 }
 
 export function resetProjectImportsForTests(): void {
@@ -422,7 +422,6 @@ export function startAsyncProjectImport(input: StartAsyncProjectImportInput): Pr
     icon: input.icon ?? null,
     repositoryUrl: reserved.repository.url,
     directory: reserved.directory,
-    ...(input.importParent ? { importParent: input.importParent } : {}),
     ...(input.explicitDirectory ? { explicitDirectory: input.explicitDirectory } : {}),
     ...(input.directories?.length ? { directories: input.directories } : {}),
     ...(input.notificationsMuted !== undefined
@@ -435,6 +434,7 @@ export function startAsyncProjectImport(input: StartAsyncProjectImportInput): Pr
     progress: { phase: 'connecting' },
   };
   const entry: InternalImportEntry = {
+    importParent: input.importParent,
     owner,
     job,
     controller,

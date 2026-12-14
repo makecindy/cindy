@@ -457,7 +457,6 @@ export async function retryProjectImportJob(
     create: true,
     asyncImport: true,
     replaceImportId: job.id,
-    ...(job.importParent ? { importParent: job.importParent } : {}),
     projectKey: job.explicitDirectory ? `local:${job.explicitDirectory}` : 'local:',
     repositoryUrl: job.repositoryUrl,
     ...(job.shallow ? { shallow: true } : {}),

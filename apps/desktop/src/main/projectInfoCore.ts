@@ -6,7 +6,7 @@ import {
 } from './projectCreation.js';
 import {
   captureAuthorizedImportDirectories,
-  getProjectImportRetryIconDraft,
+  getProjectImportRetryDetails,
   startAsyncProjectImport,
   verifyProjectImportRetryAuthorization,
 } from './projectImportCore.js';
@@ -224,9 +224,9 @@ async function writeProjectInfoCore(
     (typeof body.repositoryUrl !== 'string' || body.repositoryUrl.length > 4096 || !body.create)
   )
     throwIpcError('INVALID_PARAMS', 'Invalid repository URL');
-  const importParent = body.importParent;
-  if (importParent !== undefined && (typeof importParent !== 'string' || !importParent ||
-      importParent.length > 4096 || !automaticCreation || !body.repositoryUrl || projectKey !== 'local:'))
+  const selectedParent = body.importParent;
+  if (selectedParent !== undefined && (typeof selectedParent !== 'string' || !selectedParent ||
+      selectedParent.length > 4096 || !automaticCreation || !body.repositoryUrl || projectKey !== 'local:'))
     throwIpcError('INVALID_PARAMS', 'Invalid repository parent directory');
   const previewPath = body.previewPath;
   if (previewPath !== undefined && (typeof previewPath !== 'string' || !previewPath ||
@@ -266,13 +266,6 @@ async function writeProjectInfoCore(
     requireCanonicalProjectDirectory(lexical.workingDir, physical.workingDir);
   }
   if (automaticCreation) {
-    const requestedSelection: ProjectDirectory[] = [
-      ...(importParent ? [{ path: importParent, access: 'write' as const }] : []),
-      ...(projectKey !== 'local:'
-        ? [{ path: projectKey.slice(6), access: 'write' as const }]
-        : []),
-      ...(directories ?? []),
-    ];
     const replaceImportId =
       body.asyncImport === true &&
       typeof body.replaceImportId === 'string' &&
@@ -283,6 +276,19 @@ async function writeProjectInfoCore(
       typeof body.repositoryUrl === 'string'
         ? parseProjectRepository(body.repositoryUrl)
         : null;
+    const retry = replaceImportId && parsedRepository
+      ? getProjectImportRetryDetails({ importId: replaceImportId, owner, repositoryUrl: parsedRepository.url })
+      : null;
+    if (replaceImportId && authorization?.kind === 'renderer' && !retry)
+      throwIpcError('PRECONDITION_FAILED', 'The failed import is no longer available');
+    const importParent = selectedParent ?? (projectKey === 'local:' ? retry?.importParent : undefined);
+    const requestedSelection: ProjectDirectory[] = [
+      ...(importParent ? [{ path: importParent, access: 'write' as const }] : []),
+      ...(projectKey !== 'local:'
+        ? [{ path: projectKey.slice(6), access: 'write' as const }]
+        : []),
+      ...(directories ?? []),
+    ];
     let usedRetryAuthorization = false;
     const checkSelection = async (checkOnly: boolean) => {
       if (
@@ -375,12 +381,8 @@ async function writeProjectInfoCore(
       const uploadedIconDraft =
         'icon' in changes && isProjectImageDraft(changes.icon)
           ? changes.icon
-          : !('icon' in changes) && replaceImportId && reserved.repository
-            ? getProjectImportRetryIconDraft({
-                importId: replaceImportId,
-                owner,
-                repositoryUrl: reserved.repository.url,
-              })
+          : !('icon' in changes)
+            ? retry?.pendingIconDraft ?? null
             : null;
       const finalizeRest =
         uploadedIconDraft && !('icon' in changes) && body.field === 'profile'

@@ -52,7 +52,6 @@ const projectImportJobFields = {
   repositoryUrl: 'required',
   directory: 'required',
   explicitDirectory: 'optional',
-  importParent: 'optional',
   directories: 'optional',
   notificationsMuted: 'optional',
   shallow: 'optional',
