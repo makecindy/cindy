@@ -128,7 +128,7 @@ export const sessions = sqliteTable(
     scheduledModelBaseline: text('scheduled_model_baseline'),
     pendingModelChoice: text('pending_model_choice'),
     effort: text('effort', {
-      enum: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
+      enum: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'],
     })
       .notNull()
       .default('high'),
@@ -1144,7 +1144,7 @@ export const schedules = sqliteTable(
     providerId: text('provider_id'),
     agentDeviceId: text('agent_device_id'),
     effort: text('effort', {
-      enum: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
+      enum: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'],
     }),
     modelGroup: text('model_group'),
     fastMode: speedSetting('fast_mode').notNull().default(false),
@@ -1695,6 +1695,32 @@ export const mediaInvocations = sqliteTable(
     byOwnerState: index('media_invocations_owner_state_idx').on(t.owner, t.state),
   }),
 );
+
+export const videoSettlements = sqliteTable('video_settlements', {
+  ref: text('ref').primaryKey(),
+  owner: text('owner').notNull(),
+  taskId: text('task_id').notNull(),
+  gatewayOrigin: text('gateway_origin').notNull(),
+  pollPath: text('poll_path').notNull(),
+  model: text('model').notNull(),
+  providerName: text('provider_name'),
+  sessionId: text('session_id'),
+  userClientId: text('user_client_id'),
+  scheduleId: text('schedule_id'),
+  createdAt: integer('created_at').notNull(),
+  observedAt: integer('observed_at').notNull(),
+  attempt: integer('attempt').notNull(),
+  nextCheckAt: integer('next_check_at'),
+  currency: text('currency', { enum: ['CNY', 'USD'] }).notNull(),
+  state: text('state', { enum: ['pending', 'complete'] }).notNull(),
+  chargedAmount: text('charged_amount'),
+  settlementId: text('settlement_id'),
+  outcome: text('outcome'),
+}, t => ({
+  byTask: uniqueIndex('video_settlements_owner_task_idx').on(t.owner, t.gatewayOrigin, t.pollPath),
+  byDue: index('video_settlements_owner_due_idx').on(t.owner, t.state, t.nextCheckAt),
+  byTurn: index('video_settlements_owner_turn_idx').on(t.owner, t.sessionId, t.userClientId),
+}));
 
 export const ghostCards = sqliteTable(
   'ghost_cards',

@@ -42,13 +42,14 @@ afterEach(async () => {
   else Reflect.deleteProperty(HTMLElement.prototype, 'scrollTo');
 });
 const ids = Array.from({ length: 200 }, (_, index) => `reply-${index}`);
-function List({ messages = ids, sharing = false, focus, onLocated = () => {} }: {
-  messages?: string[]; sharing?: boolean; focus?: { messageId: string; nonce: number }; onLocated?: (id: string) => void;
+function List({ messages = ids, sharing = false, focus, viewportVisible, onLocated = () => true }: {
+  messages?: string[]; sharing?: boolean; focus?: { messageId: string; nonce: number; personalMention?: boolean };
+  viewportVisible?: boolean; onLocated?: (id: string, target: HTMLElement) => boolean;
 }) {
   const scroll = useRef<HTMLDivElement>(null), following = useRef(false);
   return <div ref={scroll} data-viewport="true"><ThreadMessageWindow
     items={messages.map(id => ({ key: id, messageId: id }))} scrollRef={scroll} following={following}
-    sharing={sharing} focus={focus} onLocated={onLocated}
+    sharing={sharing} focus={focus} viewportVisible={viewportVisible} onLocated={onLocated}
     renderItem={index => <article data-share-message-id={messages[index]}>{messages[index]}</article>} /></div>;
 }
 it('keeps long history available while mounting only a viewport window', async () => {
@@ -62,10 +63,26 @@ it('keeps long history available while mounting only a viewport window', async (
   expect(view.container.querySelectorAll('article').length).toBeLessThan(30);
 });
 it('reveals a loaded but unmounted focus target without loading history again', async () => {
-  const onLocated = vi.fn();
+  const onLocated = vi.fn(() => true);
   render(<List focus={{ messageId: 'reply-175', nonce: 1 }} onLocated={onLocated} />);
   await vi.waitFor(() => expect(onLocated).toHaveBeenCalledWith('reply-175', expect.any(HTMLElement)));
   expect(screen.getByText('reply-175')).toBeTruthy();
+});
+it('keeps a personal mention lookup pending until the tab is visible and positioning succeeds', () => {
+  const focus = { messageId: 'reply-2', nonce: 1, personalMention: true };
+  const messages = ids.slice(0, 3);
+  const hiddenLocate = vi.fn(() => true);
+  const unavailableGeometry = vi.fn(() => false);
+  const visibleLocate = vi.fn(() => true);
+  const view = render(<List messages={messages} focus={focus} viewportVisible={false} onLocated={hiddenLocate} />);
+  expect(hiddenLocate).not.toHaveBeenCalled();
+  view.rerender(<List messages={messages} focus={focus} viewportVisible onLocated={unavailableGeometry} />);
+  expect(unavailableGeometry).toHaveBeenCalledWith('reply-2', expect.any(HTMLElement));
+  view.rerender(<List messages={messages} focus={focus} viewportVisible onLocated={visibleLocate} />);
+  expect(visibleLocate).toHaveBeenCalledTimes(1);
+  view.rerender(<List messages={messages} focus={focus} viewportVisible={false} onLocated={visibleLocate} />);
+  view.rerender(<List messages={messages} focus={focus} viewportVisible onLocated={visibleLocate} />);
+  expect(visibleLocate).toHaveBeenCalledTimes(1);
 });
 it('exposes all messages for sharing and restores the window when sharing ends', async () => {
   const view = render(<List sharing />);
@@ -96,7 +113,7 @@ it('preserves a live work form offscreen without mounting the intervening histor
     const scroll = useRef<HTMLDivElement>(null), following = useRef(false);
     return <div ref={scroll} data-viewport="true"><ThreadMessageWindow
       items={[{ key: 'work', keepMounted: true }, ...replies.map(id => ({ key: id, messageId: id }))]}
-      scrollRef={scroll} following={following} sharing={false} onLocated={() => {}}
+      scrollRef={scroll} following={following} sharing={false} onLocated={() => true}
       renderItem={index => index === 0 ? <InputHandoffCard sessionId="lane" snapshot={{
         kind: 'input_handoff', requestId: 'request', revision: 1, phase: 'ready',
         purpose: 'Fill a field', source: { app: 'Example' }, stepNumber: 1, remoteInput: true,

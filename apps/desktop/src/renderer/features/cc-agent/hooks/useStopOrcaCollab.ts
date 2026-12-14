@@ -53,7 +53,7 @@ function useStopOrcaCollabCore(
       const confirmTeamEnd = orcaTeamEnableRuns.captureTeamEnd(leadSessionId, getStickySessionDeviceId(leadSessionId));
       await makerApiForSticky(leadSessionId).disableOrca(leadSessionId);
       confirmTeamEnd();
-      void sessionsStore.forceRefresh('active');
+      sessionsStore.refreshInBackground('active', 'stop-orca-collab');
       if (navigateOnSuccess && navigate && isLeadChatRouteCurrent(leadSessionId)) {
         navigate(`/cc-agent/${leadSessionId}`, { replace: true });
       }

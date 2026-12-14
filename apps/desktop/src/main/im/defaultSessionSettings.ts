@@ -36,7 +36,9 @@ import {
   resolveImAutomaticDefaultsWithPorts,
 } from './defaultSettingsProjectionCore';
 import type { ImDefaultResolutionOptions, ImLaneRouteOverride, ImOrchestratorConfig } from './shared/types';
-import { isCreditsExcludedFallback, type ModelGroupResolveResult } from '../../shared/modelGroups.js';
+import { makerToDbAgentKind } from '../../shared/agentKindConversion.js';
+import { isExhaustedRemoteOpenAiFallback } from '../../shared/providerQuotaSource.js';
+import { isBelowReserveUnavailable, isCreditsExcludedFallback, type ModelGroupResolveResult } from '../../shared/modelGroups.js';
 import { getModelGroupStartBridge } from '../model-groups/startBridge.js';
 import { isImDefaultEffort } from '../../shared/imDefaultSettings.js';
 
@@ -215,6 +217,9 @@ export async function resolveImSessionDefaults(
       });
     }
   }
+  if (options?.newTask && isBelowReserveUnavailable(unavailableGroup)) {
+    throw new Error(NO_AVAILABLE_CHAT_MODEL);
+  }
   if (raw.agentKind === 'acp') {
     const acp = raw.agents.acp ?? IM_DEFAULT_PLUGIN_ENGINE_SETTINGS;
     if (!pluginEngineKeyFromProviderId(acp.providerId) || !acp.model.trim()) {
@@ -249,7 +254,11 @@ export async function resolveImSessionDefaults(
   }
   const remote = raw.agents[raw.agentKind];
   if (remote.agentDeviceId) {
-    const { model } = await readImRuntimePorts().readRemoteProviderRoute({ ...remote, agentDeviceId: remote.agentDeviceId, agentKind: raw.agentKind });
+    const route = { ...remote, agentDeviceId: remote.agentDeviceId, agentKind: raw.agentKind };
+    const { model, provider } = await readImRuntimePorts().readRemoteProviderRoute(route);
+    if (options?.newTask && isExhaustedRemoteOpenAiFallback(unavailableGroup, provider, { ...route, agentKind: makerToDbAgentKind(route.agentKind) })) {
+      throw new Error(NO_AVAILABLE_CHAT_MODEL);
+    }
     return {
       ...remote,
       agentKind: raw.agentKind,

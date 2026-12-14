@@ -24,6 +24,7 @@ export interface StoredMediaInvocation {
 }
 
 export interface MediaInvocationReceipt {
+  settlementRef?: string;
   submission?: unknown;
   poll?: unknown;
   result?: unknown;
@@ -37,7 +38,12 @@ export function readMediaInvocationReceipt(json?: string): MediaInvocationReceip
   if (value && typeof value === 'object' && !Array.isArray(value) && '__cindyMediaReceipt' in value &&
       (value.__cindyMediaReceipt === 'submission' || value.__cindyMediaReceipt === 'result')) {
     const receipt = value as MediaInvocationReceipt;
-    return { submission: receipt.submission, poll: receipt.poll, result: receipt.result };
+    return {
+      ...(typeof receipt.settlementRef === 'string' && receipt.settlementRef ? { settlementRef: receipt.settlementRef } : {}),
+      submission: receipt.submission,
+      poll: receipt.poll,
+      result: receipt.result,
+    };
   }
   return { result: value };
 }

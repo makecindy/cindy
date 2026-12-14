@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { resumableCompose } from './personal-build/composition.mjs';
 import { nativeIdentity } from './personal-build/native-capabilities.mjs';
+import { resolvePnpmInvocation, usablePnpmExecPath } from './shared/pnpm-invocation.mjs';
 
 export function run(command, args, cwd) {
   return execFileSync(command, args, { cwd, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024,
@@ -333,9 +334,22 @@ export function verifyReport(file) {
   }
   return r;
 }
+export function resolvePersonalBuildPnpmInvocation(args, options = {}) {
+  const exists = options.exists ?? fs.existsSync;
+  const npmExecPath = Object.prototype.hasOwnProperty.call(options, 'npmExecPath')
+    ? options.npmExecPath
+    : usablePnpmExecPath(process.env.npm_execpath, exists);
+  return resolvePnpmInvocation(args, { ...options, npmExecPath });
+}
 function pnpm(args, cwd) {
-  const command = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm';
-  execFileSync(command, args, { cwd, stdio: 'inherit', shell: process.platform === 'win32' });
+  const invocation = resolvePersonalBuildPnpmInvocation(args);
+  execFileSync(invocation.command, invocation.args, {
+    cwd,
+    stdio: 'inherit',
+    env: invocation.env ? { ...process.env, ...invocation.env } : process.env,
+    shell: invocation.shell,
+    ...(invocation.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+  });
 }
 export async function main(argv) {
   const [command, ...rest] = argv;
