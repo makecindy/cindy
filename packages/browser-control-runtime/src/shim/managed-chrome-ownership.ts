@@ -5,6 +5,7 @@ type HandoffRevocationListener = (error?: ManagedChromeOwnershipError) => void;
 export interface WindowsChromeHandoff {
   listener: ManagedChromeListener;
   verify(): Promise<boolean>;
+  verificationInFlight?: Promise<boolean>;
   close(): Promise<boolean>;
   revoked?: boolean;
   revocationError?: ManagedChromeOwnershipError;
@@ -63,7 +64,10 @@ export async function assertWindowsChromeHandoff(
   if (!handoff) return;
   if (!handoff.revoked && isCurrent()) {
     try {
-      if (await handoff.verify() && !handoff.revoked && isCurrent()) return;
+      handoff.verificationInFlight ??= handoff.verify().finally(() => {
+        handoff.verificationInFlight = undefined;
+      });
+      if (await handoff.verificationInFlight && !handoff.revoked && isCurrent()) return;
     } catch {}
   }
   const error = handoff.revocationError ?? new ManagedChromeOwnershipError(profile);

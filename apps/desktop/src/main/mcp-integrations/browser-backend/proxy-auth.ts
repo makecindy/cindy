@@ -972,7 +972,8 @@ export class BrowserProxyAuthCoordinator {
   private async command(method: string, params?: Record<string, unknown>, sessionId?: string): Promise<unknown> {
     const socket = this.socket;
     if (socket && this.windowsHandoff) await this.assertProxyOwnership();
-    if (!socket || this.socket !== socket || socket.readyState !== WebSocket.OPEN) {
+    if (!socket || this.socket !== socket || socket.readyState !== WebSocket.OPEN
+      || this.closing || this.windowsHandoff?.isRevoked()) {
       throw this.ownershipFailure ?? new Error('proxy authentication channel is not open');
     }
     const id = this.nextId++;
