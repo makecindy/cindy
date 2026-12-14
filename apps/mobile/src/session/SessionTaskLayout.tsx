@@ -469,6 +469,7 @@ export function SessionTaskLayout({ children }: {
     if (!deferSendNavigationRef.current?.(performSwitch)) performSwitch();
     return true;
   }, [navigation, activeDeviceId, activeSessionId, params.resourceId]);
+  const sidebarFocusSequence = useRef(0);
   const selectSession = useCallback((item: RemoteSessionListItem) => {
     const target = item.session as RemoteSession;
     const focusClientId = 'searchFocusClientId' in item
@@ -480,12 +481,22 @@ export function SessionTaskLayout({ children }: {
       Alert.alert(t('devices.list.error.sessionDeviceNotFound'));
       return;
     }
+    if (persistentRef.current && focusClientId
+      && destination.sessionId === activeSessionId && destination.deviceId === activeDeviceId
+      && sessionId === activeSessionId && linkedDeviceId === activeDeviceId) {
+      runSidebarNavigation(() => {
+        const current = committedIdentity.current;
+        if (!focusedRef.current || current?.key !== boundaryKey || current.deviceId !== destination.deviceId) return;
+        router.setParams({ focusClientId, focusRequestKey: `sidebar-${Date.now()}-${++sidebarFocusSequence.current}` });
+      });
+      return;
+    }
     const performSwitch = () => {
       beforeSessionSwitchRef.current?.();
       switchDrawerSessionInPlace(navigation, destination);
     };
     if (!deferSendNavigationRef.current?.(performSwitch)) performSwitch();
-  }, [activeDeviceId, navigation, activeSessionId, t]);
+  }, [activeDeviceId, activeSessionId, boundaryKey, linkedDeviceId, navigation, router, runSidebarNavigation, sessionId, t]);
   if (legacyHistory && deviceId) return null;
   return <SessionDrawerNavigationContext.Provider value={switchConversation}><View style={styles.root}>
     <SessionTaskDrawerProvider enabled={shareDrawer} focused={focused}
