@@ -3728,3 +3728,48 @@ html[data-gpu-fallback='true']:is([data-theme='cindy-light'], [data-theme='cindy
   aside.bg-sidebar[data-sidebar-peek-drawer] > .sidebar-frost {
   background: var(--sidebar-bg, var(--surface));
 }
+
+:root {
+  --chat-locate-highlight-bg: color-mix(in srgb, var(--bot-unread-bg) 11%, transparent);
+}
+.dark {
+  --chat-locate-highlight-bg: color-mix(in srgb, var(--bot-unread-bg) 16%, transparent);
+}
+
+@keyframes chat-message-locate-pulse {
+  0% {
+    opacity: 0;
+  }
+  10% {
+    opacity: 1;
+  }
+  68% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.chat-message-locate-overlay {
+  background-color: var(--chat-locate-highlight-bg);
+  will-change: opacity;
+}
+
+.chat-message-locate-overlay:not([hidden]) {
+  animation: chat-message-locate-pulse 2000ms var(--motion-ease-out) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-message-locate-overlay:not([hidden]) {
+    animation: none;
+    opacity: 1;
+  }
+}
+
+@media (forced-colors: active) {
+  .chat-message-locate-overlay {
+    border: 1px solid Highlight;
+    forced-color-adjust: none;
+  }
+}
