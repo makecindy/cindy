@@ -209,6 +209,7 @@ export function BotGroupSidebarRow({
               status={statusOverride ?? groupTeammateStatus(group, bots, islandActivity, unread > 0)}
               groupUnread={unread}
               mentioned={unread > 0 && group.serverUnread?.mentioned === true}
+              notificationMode={group.notificationMode}
               inline
             />
           </span>
