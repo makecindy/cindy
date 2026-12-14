@@ -407,6 +407,8 @@ async function submit(options: {
   leaveDuringPreview?: boolean;
   composerKey?: string;
   duringPreflight?: () => void;
+  leaveDuringWorktreeDetect?: boolean;
+  leaveDuringRemotePrebind?: boolean;
   worktreeSkillsAfterCollab?: AgentSkillCommand[];
   collab?: CollabDraft;
   collabPolicy?: { enabled: boolean; loading?: boolean; unavailable?: boolean; refresh?: () => Promise<{ enabled: boolean; unavailable?: boolean }> };
@@ -469,6 +471,7 @@ async function submit(options: {
   } : null;
   const chatPrefs = Object.freeze({ effort: options.effort ?? 'medium' });
   const errors: unknown[] = [];
+  const activeDraftPage = { current: {} as object | null };
   let currentOwner = true;
   const resolveTaskWorktreeName = vi.fn(async (_text: string, fallback: string) => {
     if (!options.modelNaming) return fallback;
@@ -510,6 +513,7 @@ async function submit(options: {
   const worktreePath = '/fixture/repo/.cindy-worktrees/creator';
   const hasWorktree = options.worktree?.enabled ?? options.worktreeSkills !== undefined;
   const detectCwd = vi.fn(async () => {
+    if (options.leaveDuringWorktreeDetect) activeDraftPage.current = null;
     if (options.detectCwdImpl) return options.detectCwdImpl();
     if (options.detectFailure) throw new Error('fixture probe failed');
     const gitInstalled = options.gitInstalled ?? true;
@@ -622,7 +626,6 @@ async function submit(options: {
   const refreshDisplayedBranch = vi.fn();
   const setWtExistingWorktree = vi.fn();
   let started = false;
-  const activeDraftPage = { current: {} as object | null };
   const checkAndConfirm = vi.fn(async (_vendor, params) => {
     if (options.leaveDuringPreflight) activeDraftPage.current = null;
     options.duringPreflight?.();
@@ -688,7 +691,9 @@ async function submit(options: {
     isBelowReserveUnavailable, isExcludedDraftFallback, modelGroupOwnerDevice, resolveDraftModelGroup: vi.fn(async () => options.resolveDraftModelGroupImpl ? options.resolveDraftModelGroupImpl() : (options.modelGroupRoute ?? null)), writeModelGroupRouteNote: noop,
     bindModelGroupSession: vi.fn(async () => options.bindingConfirmed ?? true), commitModelGroupDecision: vi.fn(), modelGroupLocationName: () => '', keptModelNameForGroupNote: () => '', i18n: { language: 'en' },
     bindDeviceModelGroupSession: vi.fn(async () => options.bindingConfirmed ?? true), commitDeviceModelGroupDecision: vi.fn(),
-    prebindDeviceModelGroupSession: vi.fn(async () => {}),
+    prebindDeviceModelGroupSession: vi.fn(async () => {
+      if (options.leaveDuringRemotePrebind) activeDraftPage.current = null;
+    }),
     writeDeviceModelGroupRouteNote: vi.fn(), buildModelGroupRouteNote: vi.fn(() => ({ pluginName: 'g', outcome: 'routed', modelName: 'm', source: 'model-group' })),
     activePluginModel: options.pluginRoute ? { pluginId: 'router', pluginName: 'Router', id: 'auto', name: 'Auto' } : null,
     activePluginEngine: options.activePluginEngine ?? null,
@@ -2269,6 +2274,53 @@ describe('homepage submission to Main admission and first-message handoff', () =
     expect(result.clearDraft).not.toHaveBeenCalled();
   });
   it.each([
+    ['success', false],
+    ['failure', true],
+  ] as const)('cancels a Goal whose worktree detection finishes after leaving the page (%s)', async (_case, detectFailure) => {
+    const result = await submit({
+      entry: 'goal',
+      leaveDuringWorktreeDetect: true,
+      detectFailure,
+      worktree: {
+        enabled: true,
+        sourceBranch: '',
+        baseRepo: null,
+        confirmedIneligible: null,
+        branchPreferenceReady: false,
+        sparseProfile: undefined,
+      },
+    });
+    expect(result.detectCwd).toHaveBeenCalledOnce();
+    expect(result.errors).toEqual([]);
+    expect(result.toastError).not.toHaveBeenCalled();
+    expect(result.createSession).not.toHaveBeenCalled();
+    expect(result.ipcCreate).not.toHaveBeenCalled();
+    expect(result.createWorktree).not.toHaveBeenCalled();
+    expect(result.setGoal).not.toHaveBeenCalled();
+    expect(result.setPendingGoal).not.toHaveBeenCalled();
+    expect(result.environment.navigate).not.toHaveBeenCalled();
+    expect(result.clearDraft).not.toHaveBeenCalled();
+    expect(result.environment.setDraftPermissionMode).not.toHaveBeenCalled();
+  });
+
+  it('cancels a Goal that leaves the page during its remaining readiness checks', async () => {
+    const result = await submit({
+      entry: 'goal',
+      leaveDuringPreflight: true,
+      worktree: { enabled: false, sourceBranch: 'main' },
+    });
+    expect(result.checkAndConfirm).toHaveBeenCalledOnce();
+    expect(result.errors).toEqual([]);
+    expect(result.toastError).not.toHaveBeenCalled();
+    expect(result.createSession).not.toHaveBeenCalled();
+    expect(result.ipcCreate).not.toHaveBeenCalled();
+    expect(result.setGoal).not.toHaveBeenCalled();
+    expect(result.setPendingGoal).not.toHaveBeenCalled();
+    expect(result.environment.navigate).not.toHaveBeenCalled();
+    expect(result.clearDraft).not.toHaveBeenCalled();
+  });
+
+  it.each([
     ['send', undefined, undefined],
     ['send', 'task-computer', undefined],
     ['send', 'task-computer', syntheticPluginEngine],
@@ -3736,6 +3788,25 @@ describe('homepage submission to Main admission and first-message handoff', () =
     expect(env.writeDeviceModelGroupRouteNote).toHaveBeenCalledWith('host', expect.any(String), expect.objectContaining({ source: 'model-group' }));
     expect(env.bindModelGroupSession).not.toHaveBeenCalled();
     expect(env.commitModelGroupDecision).not.toHaveBeenCalled();
+  });
+  it('cancels a remote Goal if the draft page was left while prebinding the model group', async () => {
+    const modelGroupRoute: ModelGroupResolveResult = {
+      outcome: 'routed', groupName: 'Host', modelName: modelId, sourceName: 'Host source',
+      route: { agentKind: 'pi', model: modelId, providerId, accountId: 'acct-b' },
+      why: 'order', quota: null, trace: [], decisionId: 'host-receipt',
+    };
+    const navigate = vi.fn();
+    const result = await submit({
+      entry: 'goal', deviceId: 'host', providers: [provider(providerId, ['medium'])],
+      modelGroupRoute, leaveDuringRemotePrebind: true, navigate,
+    });
+    expect(result.environment.prebindDeviceModelGroupSession).toHaveBeenCalledOnce();
+    expect(result.invokeRemote.mock.calls.map(([, channel]) => channel)).not.toContain('maker:create-session');
+    expect(result.invokeRemote.mock.calls.map(([, channel]) => channel)).not.toContain('maker:goal:set');
+    expect(result.environment.commitDeviceModelGroupDecision).not.toHaveBeenCalled();
+    expect(navigate).not.toHaveBeenCalled();
+    expect(result.clearDraft).not.toHaveBeenCalled();
+    expect(result.errors).toEqual([]);
   });
   it.each(['send', 'goal'] as const)('does not commit remote %s model group decision when create-session fails', async (entry) => {
     const modelGroupRoute: ModelGroupResolveResult = {
