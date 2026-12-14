@@ -8,6 +8,7 @@ import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionSt
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import type { WorktreeMeta } from '../../../desktop/src/main/worktree/types.js';
 import * as store from '../../../desktop/src/main/worktree/worktreeStore.js';
+import { resolveHostRegion } from '../profile-path.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { admitHostProfile } from './handover-admission.js';
 
@@ -22,9 +23,17 @@ async function fixture(context: TestContext) {
   const t = lifoCleanup(context);
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'registry-guard-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const profile = path.join(root, 'profile');
+  const profile = path.join(root, 'CindyHost', resolveHostRegion());
   fs.mkdirSync(path.join(root, 'retired'), { recursive: true });
-  fs.mkdirSync(profile);
+  fs.mkdirSync(profile, { recursive: true });
+  if (process.platform === 'linux') {
+    const appData = process.env.CINDY_HOST_APP_DATA_DIR;
+    process.env.CINDY_HOST_APP_DATA_DIR = root;
+    t.after(() => {
+      if (appData === undefined) delete process.env.CINDY_HOST_APP_DATA_DIR;
+      else process.env.CINDY_HOST_APP_DATA_DIR = appData;
+    });
+  }
   const state = { held: false, guards: 0 };
   const gate = await admitHostProfile(profile, root, { target: profile, importSource: path.join(root, 'retired'),
     assertCurrent() {}, async verifyRetirement(profile) { return { profile, inventory: 'complete', writerPids: [],
