@@ -2202,7 +2202,10 @@ describe('worktree workspace UX (P0+P1+P2)', () => {
 
     render(<BranchWorktreeChip {...props} onOrganizeWorkspace={vi.fn()} />);
     await openPopover();
-    fireEvent.click(await screen.findByTestId('workspace-cleanup-entry'));
+    expect(candidatesApi).not.toHaveBeenCalled();
+    const entry = await screen.findByTestId('workspace-cleanup-entry');
+    expect(entry.textContent).toContain('newChat.workspaceCleanup.entryIdleCount');
+    fireEvent.click(entry);
     await waitFor(() => expect(candidatesApi).toHaveBeenCalledWith({ baseRepo: '/repo' }));
 
     const cleanBtn = await screen.findByTestId('run-direct-cleanup-btn');

@@ -118,6 +118,19 @@ const precreatedLocator = { type: 'oneOf', variants: [
 ] } as const satisfies HostIpcSchema;
 const discardResult = object({ discarded: yes, branchDeleted: optional(boolean) });
 
+const cleanupCandidates = object({
+  baseRepo: text,
+  items: array(candidate),
+  totalIdleBytes: number,
+  safeReclaimableBytes: number,
+  isMacOs: boolean,
+  usesMultibox: optional(boolean),
+  diskFreeBytes: optional(number),
+  diskTotalBytes: optional(number),
+  mainBranch: optional(text),
+  defaultBranch: optional(text),
+});
+
 export const GIT_WORKTREE_IPC: readonly HostIpcEntry[] = [
   { ...read, channel: 'git-context:find-linked-worktree', params: [object({ sessionId })],
     result: nullable(object({ workdir: text, branch: nullable(text) })) },
@@ -140,18 +153,8 @@ export const GIT_WORKTREE_IPC: readonly HostIpcEntry[] = [
     branch: bounded(1024),
     strategy: optional(choice('ff-only', 'rebase')),
   })], result: branchSyncStatus },
-  { ...read, channel: 'worktree:cleanup-candidates', params: [object({ baseRepo: absolutePath })], result: object({
-    baseRepo: text,
-    items: array(candidate),
-    totalIdleBytes: number,
-    safeReclaimableBytes: number,
-    isMacOs: boolean,
-    usesMultibox: optional(boolean),
-    diskFreeBytes: optional(number),
-    diskTotalBytes: optional(number),
-    mainBranch: optional(text),
-    defaultBranch: optional(text),
-  }) },
+  { ...read, channel: 'worktree:cleanup-candidates', params: [object({ baseRepo: absolutePath })], result: cleanupCandidates },
+  { ...read, channel: 'worktree:cleanup-candidates-metadata', params: [object({ baseRepo: absolutePath })], result: cleanupCandidates },
   { ...read, channel: 'worktree:detect-cwd', params: [detectCwd], result: object({
     isGitRepo: boolean,
     isInsideWorktree: boolean,

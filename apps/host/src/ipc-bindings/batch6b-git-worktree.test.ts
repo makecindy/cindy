@@ -190,7 +190,7 @@ test('Host Git navigation reads under hold without changing the profile, SQLite 
   assert.equal(clutter.worktreeCount, 2);
   assert.deepEqual(clutter.protectedWorktreePaths, [linked]);
   assert.equal(clutter.idleWorktreeCount, 1);
-  assert.ok(clutter.estimatedIdleBytes > 0);
+  assert.equal(clutter.estimatedIdleBytes, undefined);
   const storage = await read('storage-overview');
   assert.deepEqual(storage.repos.map((item: { baseRepo: string; idleCount: number; safePaths: string[] }) =>
     [item.baseRepo, item.idleCount, item.safePaths]), [[repo, 1, [idle]]]);

@@ -77,6 +77,12 @@ export function WorktreeRecycleCard() {
   const governanceQueued = useRef(false);
   const policyWriteEpoch = useRef(0);
 
+  const refreshPolicy = useCallback(async () => {
+    const epochAtStart = policyWriteEpoch.current;
+    const nextPolicy = await window.electronAPI?.worktreeGetAutoCleanupPolicy?.().catch(() => undefined);
+    if (nextPolicy && policyWriteEpoch.current === epochAtStart) setPolicy(nextPolicy);
+  }, []);
+
   const refreshGovernance = useCallback(async (): Promise<void> => {
     const api = window.electronAPI;
     if (!api) return;
@@ -85,23 +91,14 @@ export function WorktreeRecycleCard() {
       return;
     }
     overviewBusy.current = true;
-    const epochAtStart = policyWriteEpoch.current;
     try {
-      const policyPromise =
-        typeof api.worktreeGetAutoCleanupPolicy === 'function'
-          ? api.worktreeGetAutoCleanupPolicy().then((nextPolicy) => {
-              if (nextPolicy && policyWriteEpoch.current === epochAtStart) {
-                setPolicy(nextPolicy);
-              }
-            }).catch(() => undefined)
-          : Promise.resolve();
       const overviewPromise =
         typeof api.worktreeStorageOverview === 'function'
           ? api.worktreeStorageOverview().then((nextOverview) => {
               if (nextOverview) setOverview(nextOverview);
             }).catch(() => undefined)
           : Promise.resolve();
-      await Promise.all([policyPromise, overviewPromise]);
+      await Promise.all([refreshPolicy(), overviewPromise]);
     } finally {
       overviewBusy.current = false;
       if (governanceQueued.current) {
@@ -109,7 +106,7 @@ export function WorktreeRecycleCard() {
         void refreshGovernance();
       }
     }
-  }, []);
+  }, [refreshPolicy]);
 
   const updatePolicy = useCallback(
     async (patch: Partial<Pick<WorktreeAutoCleanupPolicy, 'enabled' | 'idleDays' | 'deleteMergedBranches'>>) => {
@@ -176,11 +173,11 @@ export function WorktreeRecycleCard() {
       } catch {
         toast.error(t('settings.worktreeStorage.cleanFailed'));
       } finally {
-        await refreshGovernance();
+        setOverview(null);
         setCleaningRepo(null);
       }
     },
-    [cleaningRepo, policy.deleteMergedBranches, refreshGovernance, t],
+    [cleaningRepo, policy.deleteMergedBranches, t],
   );
 
   const refresh = useCallback(async (): Promise<void> => {
@@ -255,7 +252,7 @@ export function WorktreeRecycleCard() {
     void refreshGovernance();
     const onFocus = () => {
       void refresh();
-      void refreshGovernance();
+      void refreshPolicy();
     };
     let lastLinkStatus: 'stopped' | 'connecting' | 'online' | undefined;
     const offStatus = window.electronAPI?.deviceLink?.onStatusChanged?.((p) => {
@@ -287,7 +284,7 @@ export function WorktreeRecycleCard() {
       offOwner();
       window.removeEventListener('focus', onFocus);
     };
-  }, [refresh, refreshGovernance]);
+  }, [refresh, refreshGovernance, refreshPolicy]);
 
   const control = async (row: WorktreeRecycleStatus, action: 'retry' | 'keep') => {
     if (controlBusy.current) return;

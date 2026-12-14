@@ -318,6 +318,10 @@ describe('worktree storage governance (P2)', () => {
     expect(screen.getByText('settings.worktreeStorage.overviewSummary')).toBeTruthy();
     expect(screen.getByText('settings.worktreeStorage.overviewIncomplete')).toBeTruthy();
 
+    fireEvent(window, new Event('focus'));
+    await waitFor(() => expect(getPolicy).toHaveBeenCalledTimes(2));
+    expect(overview).toHaveBeenCalledTimes(1);
+
     fireEvent.click(screen.getByTestId('settings-worktree-auto-clean-switch'));
     await waitFor(() => expect(setPolicy).toHaveBeenCalledWith({ enabled: true }));
 
@@ -328,6 +332,9 @@ describe('worktree storage governance (P2)', () => {
         [{ baseRepo: '/projects/cindy', paths: safePaths.slice(200), allowUnpushed: false, deleteMergedBranches: true }],
       ]),
     );
+    await screen.findByText('settings.worktreeStorage.overviewNotScanned');
+    expect(overview).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'settings.worktreeStorage.rescan' }));
     await waitFor(() => expect(overview).toHaveBeenCalledTimes(2));
     await screen.findByText('settings.worktreeStorage.overviewEmpty');
     expect(screen.queryByText('settings.worktreeStorage.overviewIncomplete')).toBeNull();

@@ -74,6 +74,21 @@ interface HostAdmission {
   owner: HostIpcHandlerContext['owner'];
 }
 
+const cleanupCandidateResultFields = {
+  result: {
+    baseRepo: 'required', items: 'required', totalIdleBytes: 'required',
+    safeReclaimableBytes: 'required', isMacOs: 'required', usesMultibox: 'optional',
+    diskFreeBytes: 'optional', diskTotalBytes: 'optional', mainBranch: 'optional',
+    defaultBranch: 'optional',
+  } satisfies ResultFields<WorktreeCleanupCandidatesResponse>,
+  'result.items[]': {
+    path: 'required', name: 'required', branch: 'optional', managed: 'required', category: 'required',
+    sizeBytes: 'optional', sizeApproximate: 'optional', dirtyFiles: 'required', unpushedCommits: 'required',
+    merged: 'required', hasKeepSentinel: 'required', failedRecycle: 'required', idleDays: 'required',
+    protectedReason: 'optional',
+  } satisfies ResultFields<WorktreeCleanupCandidate>,
+};
+
 export const GIT_WORKTREE_RESULT_FIELDS = {
   'git-context:find-linked-worktree': {
     result: { workdir: 'required', branch: 'required' } satisfies ResultFields<LinkedWorktreeRead>,
@@ -110,20 +125,8 @@ export const GIT_WORKTREE_RESULT_FIELDS = {
       divergedConflictFiles: 'optional', inProgressOp: 'optional',
     } satisfies ResultFields<BranchSyncStatus>,
   },
-  'worktree:cleanup-candidates': {
-    result: {
-      baseRepo: 'required', items: 'required', totalIdleBytes: 'required',
-      safeReclaimableBytes: 'required', isMacOs: 'required', usesMultibox: 'optional',
-      diskFreeBytes: 'optional', diskTotalBytes: 'optional', mainBranch: 'optional',
-      defaultBranch: 'optional',
-    } satisfies ResultFields<WorktreeCleanupCandidatesResponse>,
-    'result.items[]': {
-      path: 'required', name: 'required', branch: 'optional', managed: 'required', category: 'required',
-      sizeBytes: 'optional', sizeApproximate: 'optional', dirtyFiles: 'required', unpushedCommits: 'required',
-      merged: 'required', hasKeepSentinel: 'required', failedRecycle: 'required', idleDays: 'required',
-      protectedReason: 'optional',
-    } satisfies ResultFields<WorktreeCleanupCandidate>,
-  },
+  'worktree:cleanup-candidates': cleanupCandidateResultFields,
+  'worktree:cleanup-candidates-metadata': cleanupCandidateResultFields,
   'worktree:detect-cwd': {
     result: {
       isGitRepo: 'required', isInsideWorktree: 'required', gitInstalled: 'required',
@@ -436,6 +439,14 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
     };
   }
 
+  function cleanupCandidates(args: readonly unknown[], ctx: HostIpcHandlerContext, skipDiskSize: boolean) {
+    return withRepository(args, ctx, async (repo, input) => {
+      const scan = await scanPrimaryRepo(repo, input);
+      if (!scan) throwIpcError('PERMISSION_DENIED', 'Primary worktree is outside this account projects');
+      return deps.getWorktree().browse.cleanupCandidates(scan.root, scan.input, skipDiskSize);
+    });
+  }
+
   const bindings: Record<string, HostIpcBinding> = {
     'git-context:find-linked-worktree': (args, ctx) => read(ctx, async (admission) => {
       const body = (args[0] ?? {}) as { sessionId?: unknown };
@@ -549,11 +560,8 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
     }), { allowRegisteredProjects: true }),
     'worktree:removal-preview': (args, ctx) => read(ctx, async (admission) =>
       deps.getWorktree().browse.removalPreview(requireSessionId(args[0]), await browseScope(ctx, admission))),
-    'worktree:cleanup-candidates': (args, ctx) => withRepository(args, ctx, async (repo, input) => {
-      const scan = await scanPrimaryRepo(repo, input);
-      if (!scan) throwIpcError('PERMISSION_DENIED', 'Primary worktree is outside this account projects');
-      return deps.getWorktree().browse.cleanupCandidates(scan.root, scan.input);
-    }),
+    'worktree:cleanup-candidates': (args, ctx) => cleanupCandidates(args, ctx, false),
+    'worktree:cleanup-candidates-metadata': (args, ctx) => cleanupCandidates(args, ctx, true),
     'worktree:workspace-clutter-summary': (args, ctx) => withRepository(args, ctx, async (repo, input) => {
       const scan = await scanPrimaryRepo(repo, input);
       if (!scan) throwIpcError('PERMISSION_DENIED', 'Primary worktree is outside this account projects');

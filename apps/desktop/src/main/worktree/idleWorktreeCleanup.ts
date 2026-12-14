@@ -692,6 +692,7 @@ interface InspectCandidatesOptions {
 export async function listWorktreeCleanupCandidates(
   baseRepo: string,
   deps?: IdleCleanupDeps,
+  { skipDiskSize = false } = {},
 ): Promise<WorktreeCleanupCandidatesResponse> {
   const exec = deps?.gitExec ?? gitExec;
   const realpathFn = deps?.realpath ?? ((p: string) => fs.realpath(p));
@@ -707,7 +708,7 @@ export async function listWorktreeCleanupCandidates(
       isMacOs: deps?.isMacOs ?? process.platform === 'darwin',
     };
   }
-  return inspectCleanupCandidates(physicalRepo, deps);
+  return inspectCleanupCandidates(physicalRepo, deps, { skipAllDiskSize: skipDiskSize });
 }
 
 async function resolveSnapshotSets(

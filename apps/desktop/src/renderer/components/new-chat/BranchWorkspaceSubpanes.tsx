@@ -876,15 +876,8 @@ export function WorkspaceCleanupEntryRow({
     : tier === 'urgent'
       ? t('newChat.workspaceCleanup.entryUrgentTitle')
       : t('newChat.workspaceCleanup.entrySuggestTitle');
-  const sizeText =
-    summary.estimatedIdleBytes && summary.estimatedIdleBytes > 0
-      ? formatBytes(summary.estimatedIdleBytes)
-      : null;
-  const subText = sizeText
-    ? t('newChat.workspaceCleanup.entrySubWithSize', {
-        idleWorktrees: summary.idleWorktreeCount,
-        size: sizeText,
-      })
+  const subText = summary.idleWorktreeCount > 0
+    ? t('newChat.workspaceCleanup.entryIdleCount', { idleWorktrees: summary.idleWorktreeCount })
     : summary.failedCleanupCount > 0
       ? t('newChat.workspaceCleanup.entrySubWithFailed', {
           cindyBranches: summary.cindyBranchCount,
@@ -895,15 +888,10 @@ export function WorkspaceCleanupEntryRow({
           cindyBranches: summary.cindyBranchCount,
           idleWorktrees: summary.idleWorktreeCount,
         });
-  const countBadgeText = sizeText
-    ? t('newChat.workspaceCleanup.entryCountBadgeWithSize', {
-        worktrees: summary.idleWorktreeCount,
-        size: sizeText,
-      })
-    : t('newChat.workspaceCleanup.entryCountBadge', {
-        branches: summary.localBranchCount,
-        worktrees: summary.idleWorktreeCount,
-      });
+  const countBadgeText = t('newChat.workspaceCleanup.entryCountBadge', {
+    branches: summary.localBranchCount,
+    worktrees: summary.idleWorktreeCount,
+  });
 
   return (
     <div className="border-t border-[var(--border-default)] p-1.5">

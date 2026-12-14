@@ -160,7 +160,7 @@ export function registerWorktreeIpc(
     }
   };
 
-  ipcMain.handle('worktree:cleanup-candidates', (event, input: unknown) => {
+  const cleanupCandidates = (event: Electron.IpcMainInvokeEvent, input: unknown, skipDiskSize: boolean) => {
     if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'worktree:cleanup-candidates is local only');
     assertTrustedAppRendererEvent(event);
     const body = requireObject(input);
@@ -168,8 +168,10 @@ export function registerWorktreeIpc(
     if (!path.isAbsolute(baseRepo) || baseRepo.length > 32768 || baseRepo.includes('\0')) {
       throwIpcError('INVALID_PARAMS', 'Invalid repository path');
     }
-    return listWorktreeCleanupCandidates(baseRepo, { readRunningSessionPaths });
-  });
+    return listWorktreeCleanupCandidates(baseRepo, { readRunningSessionPaths }, { skipDiskSize });
+  };
+  ipcMain.handle('worktree:cleanup-candidates', (event, input) => cleanupCandidates(event, input, false));
+  ipcMain.handle('worktree:cleanup-candidates-metadata', (event, input) => cleanupCandidates(event, input, true));
 
   ipcMain.handle('worktree:cleanup-idle', (event, input: unknown) => {
     if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'worktree:cleanup-idle is local only');

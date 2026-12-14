@@ -4,7 +4,6 @@ import { readOriginDefaultBranch } from '../../../desktop/src/main/worktree/bran
 import { inspectGitOperationStateInDir } from '../../../desktop/src/main/worktree/conflictSnapshot.js';
 import { type gitExec, type GitExecOpts } from '../../../desktop/src/main/worktree/gitExec.js';
 import {
-  estimateDirectoryDiskBytes,
   listWorktreeCleanupCandidates,
   listWorktreeStorageOverview,
   type IdleCleanupDeps,
@@ -110,9 +109,9 @@ export function createWorktreeBrowseReads(profileDir: string) {
     };
   }
 
-  async function cleanupCandidates(repo: string, input: BrowseRepositoryScope) {
+  async function cleanupCandidates(repo: string, input: BrowseRepositoryScope, skipDiskSize = false) {
     await assertReadOnlyGitReady(repo, input.budget);
-    return listWorktreeCleanupCandidates(repo, scanOptions(input));
+    return listWorktreeCleanupCandidates(repo, scanOptions(input), { skipDiskSize });
   }
 
   return {
@@ -178,7 +177,6 @@ export function createWorktreeBrowseReads(profileDir: string) {
         gitExec: deps.gitExec,
         resolveCheckout: deps.resolveCheckout,
         listFailedRecyclePaths: deps.listFailedRecyclePaths,
-        estimateDiskBytes: estimateDirectoryDiskBytes,
         readActiveWorktreePaths: async () => (await deps.readActiveSessionPaths!()).map(entry => entry.path),
       });
     },
