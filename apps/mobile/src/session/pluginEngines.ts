@@ -1170,6 +1170,21 @@ function isWithinTransientFailureBackoff(
   return entry !== undefined && now < entry.retryAfter;
 }
 
+function addControlledRetryDeviceIds(keys: Iterable<string>, into: Set<string>): void {
+  for (const retryKey of keys) {
+    if (retryKey.startsWith('locations:')) {
+      into.add(retryKey.slice('locations:'.length));
+      continue;
+    }
+    if (!retryKey.startsWith('catalog:')) continue;
+    try {
+      const pair = JSON.parse(retryKey.slice('catalog:'.length)) as unknown;
+      if (Array.isArray(pair) && typeof pair[0] === 'string') into.add(pair[0]);
+    } catch {
+    }
+  }
+}
+
 function recordTransientFailureBackoff(
   map: Map<string, TransientFailureBackoff>,
   key: string,
@@ -1202,6 +1217,8 @@ export function resetControlledPluginEnginesBackoff(deviceId?: string): void {
       } catch {
       }
     }
+    addControlledRetryDeviceIds(controlledRetryTimers.keys(), affectedDeviceIds);
+    addControlledRetryDeviceIds(controlledRetryAttempts.keys(), affectedDeviceIds);
     controlledFailureBackoff.clear();
     controlledLocationsFailureBackoff.clear();
     for (const retryKey of new Set([...controlledRetryTimers.keys(), ...controlledRetryAttempts.keys()])) {

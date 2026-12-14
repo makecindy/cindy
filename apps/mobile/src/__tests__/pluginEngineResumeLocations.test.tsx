@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import {
+  invalidateControlledPluginEnginesCache,
   loadControlledPluginEngineLocations,
   loadControlledPluginEngines,
   resetControlledPluginEnginesBackoff,
@@ -239,6 +240,37 @@ describe('relay reconnect while a backoff retry is pending', () => {
   });
 
   afterEach(() => { cleanup(); vi.useRealTimers(); });
+
+  it('wakes a host whose backoff entry was evicted while its retry stayed pending', async () => {
+    const host = 'resume-evicted-backoff-host';
+    const failing = vi.fn(async () => {
+      throw Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' });
+    }) as unknown as RemoteInvoke;
+
+    const version = renderHook(() => useControlledPluginEngineInvalidationVersion(host));
+    expect(version.result.current).toBe(0);
+
+    await act(async () => {
+      invalidateControlledPluginEnginesCache(host, 'agent-evicted');
+      await vi.advanceTimersByTimeAsync(MOBILE_PLUGIN_ENGINES_PUSH_COALESCE_MS + 10);
+      await loadControlledPluginEngines(host, 'agent-evicted', failing, { isActive: () => true });
+      await Promise.resolve();
+    });
+    const beforeReset = version.result.current;
+    expect(beforeReset).toBeGreaterThan(0);
+
+    await act(async () => {
+      for (let i = 0; i < 256; i += 1) {
+        await loadControlledPluginEngines(`evict-host-${i}`, 'agent-evicted', failing, { isActive: () => true });
+      }
+    });
+    expect(version.result.current).toBe(beforeReset);
+
+    await act(async () => { resetControlledPluginEnginesBackoff(); });
+
+    expect(version.result.current).toBe(beforeReset + 1);
+    version.unmount();
+  });
 
   it('wakes the affected readers when a reconnect reset clears their retry', async () => {
     const failing = vi.fn(async () => {
