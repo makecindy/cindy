@@ -18,6 +18,7 @@ import {
 } from '@/contexts/dataOwnerGeneration';
 import { createLogger } from '@/lib/logger';
 import { isWindowHidden } from '@/lib/hiddenAnimationGate';
+import { pluginEngineModelName } from '@/lib/pluginEngineSelection';
 import {
   canProbeModelCatalogTransport,
   invokeModelCatalog,
@@ -904,12 +905,14 @@ export function usePluginEngineIdentity(
   options?: {
     readRemote?: boolean;
     fallbackName?: boolean;
+    modelId?: string;
   },
 ): {
   name: string;
   iconDataUrl?: string;
   providerName: string;
   providerIconDataUrl?: string;
+  modelName?: string;
 } {
   const { t } = useTranslation();
   const remoteDeviceId = deviceId && !isSharedTaskPeer(deviceId) ? deviceId : undefined;
@@ -939,8 +942,10 @@ export function usePluginEngineIdentity(
     return { name: fallback, providerName: fallback };
   }
   const harnessIconDataUrl = pluginEngineHarnessIconDataUrl(engine);
+  const modelName = pluginEngineModelName(engine, options?.modelId);
   return {
     name: pluginEngineHarnessName(engine),
+    ...(modelName ? { modelName } : {}),
     ...(harnessIconDataUrl ? { iconDataUrl: harnessIconDataUrl } : {}),
     providerName: engine.name,
     ...(engine.iconDataUrl ? { providerIconDataUrl: engine.iconDataUrl } : {}),

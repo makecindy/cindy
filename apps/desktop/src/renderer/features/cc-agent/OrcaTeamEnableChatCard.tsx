@@ -9,7 +9,7 @@ import { cn } from '@/lib/utils';
 import { getWorkerCreationErrorMessage, remoteWorkerProjectFailure } from './collaborationErrors';
 import { OrcaTeamEngineMark } from './OrcaTeamEngineMark';
 import type { OrcaQueuedMemberProgress } from './orcaMemberCreationQueue';
-import { orcaTeamEnableRuns, type TeamEnableMember, type TeamEnableRun } from './orcaTeamEnableRun';
+import { getTeamEnableMemberDisplay, orcaTeamEnableRuns, type TeamEnableMember, type TeamEnableRun } from './orcaTeamEnableRun';
 import { isOrcaTeamModeEnabled } from './orcaTeamMode';
 
 export const OrcaTeamProgressViewContext = createContext<string | null>(null);
@@ -101,13 +101,13 @@ function TeamCreationCard({ run }: { run: TeamEnableRun }) {
         </span>
       </header>
       <ul className="divide-y divide-[var(--border-default)] border-b border-[var(--border-default)]">
-        {snapshot.members.map(({ id, progress }, index) => {
+        {snapshot.members.map(({ id, label, progress }, index) => {
           const member = run.members[index];
-          const { form, displayName, modelLabel, pluginEngineName } = member;
+          const { form, pluginEngineName } = member;
+          const { name, model } = getTeamEnableMemberDisplay(member, label, t);
           const assignmentReceipt = index === 0 ? firstAssignmentReceipt
             : progress.status === 'created' ? assignmentReceipts.get(progress.workerSessionId) : undefined;
           const device = form.executionDeviceName ?? defaultDevice;
-          const model = modelLabel || form.model;
           const followsCompanion = !!form.botId && !form.model;
           const customConnection = !!form.modelGroup && !form.providerId;
           const Icon = form.botId ? Bot : SquareTerminal;
@@ -118,13 +118,13 @@ function TeamCreationCard({ run }: { run: TeamEnableRun }) {
                   <Icon size={13} aria-hidden />
                 </span>
                 <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                  <span className="text-13 font-medium [overflow-wrap:anywhere]">{displayName}</span>
+                  <span className="text-13 font-medium [overflow-wrap:anywhere]">{name}</span>
                   <span className="inline-flex min-w-0 flex-wrap items-center gap-x-1 text-12 text-[var(--text-secondary)] [overflow-wrap:anywhere]">
                     <span>{device}</span>
                     <span aria-hidden>·</span>
                     {followsCompanion ? <span>{t('orca.teamChatCard.companionModel')}</span> : (
                       <>
-                        <OrcaTeamEngineMark kind={customConnection ? 'acp' : form.agent} name={customConnection ? modelLabel : pluginEngineName} />
+                        <OrcaTeamEngineMark kind={customConnection ? 'acp' : form.agent} name={customConnection ? model : pluginEngineName} />
                         {model && <span>{model}</span>}
                       </>
                     )}

@@ -48,6 +48,7 @@ export interface WorkerTeamExistingMember {
 export interface WorkerTeamAppend {
   id: string;
   existingMembers: readonly WorkerTeamExistingMember[];
+  occupiedLabels?: readonly string[];
 }
 
 export interface WorkerTeamCanvas {

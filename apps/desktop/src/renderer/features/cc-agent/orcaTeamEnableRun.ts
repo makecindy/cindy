@@ -7,11 +7,26 @@ import type { CreateWorkerForm } from './workerFormDraft';
 import type { WorkerTeamAppend, WorkerTeamCanvas, WorkerTeamDraft } from './workerTeamDraft';
 import { isOrcaTeamModeEnabled } from './orcaTeamMode';
 import { removeAppendedDraftMembers, workerTeamAppendDraftScope } from './workerTeamDraftMemory';
+import type { TFunction } from 'i18next';
+import { formatWorkerTeamName } from './workerLabel';
+import { formatWorkerModelName } from './workerModelName';
 
 export interface TeamEnableMember extends OrcaQueuedMember {
   readonly displayName: string;
   readonly modelLabel?: string;
   readonly pluginEngineName?: string;
+}
+
+export function getTeamEnableMemberDisplay(member: TeamEnableMember, label: string | null, t: TFunction) {
+  const { form, displayName, modelLabel } = member;
+  return {
+    name: label ? formatWorkerTeamName({
+      role: form.role,
+      label,
+      ...(form.botId ? { bot: { name: displayName } } : {}),
+    }, t) : displayName,
+    model: formatWorkerModelName(form.model, modelLabel),
+  };
 }
 
 type TeamRunInput = OrcaMemberCreationQueueInput & {

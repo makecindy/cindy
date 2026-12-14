@@ -23,6 +23,7 @@ export function snapshotWorkerTeamAppend(
     : sessionsStore.findById(id);
   return {
     id,
+    occupiedLabels: workers.flatMap(({ label }) => label ? [label] : []),
     existingMembers: activeWorkers.map(worker => {
       const execution = worker.executionDevice;
       const remoteSession = execution && remoteSessions.find(session => session.id === execution.remoteSessionId

@@ -33,7 +33,7 @@ import { useModelPickerAgents } from '@/hooks/useAvailableAgents';
 import { usePickerPluginEngines } from '@/hooks/usePickerPluginEngines';
 import { useModelRouteDevices, type ModelRouteDevices } from '@/hooks/useModelRouteDevices';
 import { useSelectableDevices, type SelectableDevice } from '@/hooks/useControllableDevices';
-import { resolveActivePluginEngine, type PluginEngineSelection } from '@/lib/pluginEngineSelection';
+import { pluginEngineModelName, resolveActivePluginEngine, type PluginEngineSelection } from '@/lib/pluginEngineSelection';
 import type { PluginEngineEffort } from '../../../shared/pluginEngines';
 import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -146,6 +146,8 @@ import { WorkerTeamMemberFields, type WorkerTeamEditorProps } from './WorkerTeam
 import { OrcaTeamModeSwitch } from './OrcaTeamModeSwitch';
 import { isOrcaTeamModeEnabled } from './orcaTeamMode';
 import type { TeamEnableMember } from './orcaTeamEnableRun';
+import { planWorkerTeamNames } from './workerLabel';
+import { formatWorkerModelName } from './workerModelName';
 import { getActiveWorkerCount, refreshWorkerCreationState } from './hooks/workerProjectionStore';
 import type { WorkerProjectContext } from '../../../shared/orca-worker-project';
 import {
@@ -2015,6 +2017,10 @@ function CreateWorkerPopoverForm({
   };
 
   const preparedMemberId = teamMember?.member.id;
+  const memberModelId = activePluginEngine?.modelId ?? model;
+  const memberModelName = formatWorkerModelName(memberModelId,
+    currentModel?.id === memberModelId ? currentModel.displayName : undefined,
+    pluginEngineModelName(activePluginEngine?.engine, activePluginEngine?.modelId));
   const reportTeamMember = teamMember?.context.report;
   const explicitLocalWorkingDir = projectEnabled && draft.project.target && 'directory' in draft.project.target
     ? project.context?.selected.directory : undefined;
@@ -2026,7 +2032,7 @@ function CreateWorkerPopoverForm({
       permission: { mode: effectivePermission, followingDefault: followingPermission },
       prepared: canCreate ? {
         values: draft,
-        modelLabel: activePluginEngine?.modelId ?? currentModel?.displayName ?? (model || undefined),
+        modelLabel: memberModelName,
         pluginEngineName: activePluginEngine?.engine.name,
         explicitLocalWorkingDir,
         workerPermissionMode: rememberedPermission,
@@ -2082,8 +2088,8 @@ function CreateWorkerPopoverForm({
         const started = onSingleSubmit({
           id,
           form,
-          displayName: selectedCompanion?.bot.name ?? roleDisplayName(form.role),
-          modelLabel: activePluginEngine?.modelId ?? currentModel?.displayName,
+          displayName: planWorkerTeamNames([{ role: form.role, bot: selectedCompanion?.bot }], appendTeam?.occupiedLabels ?? [], t)[0],
+          modelLabel: memberModelName,
           pluginEngineName: activePluginEngine?.engine.name,
         }, {
           ...EMPTY_TEAM,
@@ -2567,6 +2573,7 @@ function CreateWorkerPopoverForm({
           lead={teamProgress?.canvas?.lead ?? teamLead}
           draft={teamProgress?.draft ?? teamDraft}
           existingMembers={appendTeam?.existingMembers}
+          occupiedLabels={appendTeam?.occupiedLabels}
           onArchiveExistingMember={appendMemberArchive && ((workerId) => void appendMemberArchive.request(workerId, confirmDialog))}
           archivingExistingMember={appendMemberArchive?.pending}
           existingMemberHostId={leadDeviceId ?? undefined}

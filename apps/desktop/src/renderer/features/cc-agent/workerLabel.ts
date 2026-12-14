@@ -5,7 +5,7 @@ import { BUILTIN_WORKER_ROLES } from './workerTemplates';
 
 export { createWorkerLabel, shouldShowWorkerLabel } from '@cindy/maker-shared/orca-team';
 
-type WorkerName = Pick<WorkerInfo, 'role' | 'label' | 'bot'>;
+type WorkerName = Pick<WorkerInfo, 'role' | 'label'> & { bot?: { name: string } };
 
 function workerLabelSerial(baseLabel: string, label: string | null): string | null {
   const prefix = `${baseLabel}-`;
@@ -22,28 +22,37 @@ export function getCustomBuiltinWorkerLabel({ role, label }: WorkerName): string
 export function formatWorkerTeamName(worker: WorkerName, t: TFunction): string {
   if (worker.bot?.name) return worker.bot.name;
   const role = workerRoleName(worker.role, t);
-  const serial = workerLabelSerial(createWorkerLabel(worker.role, []), worker.label);
+  const serial = BUILTIN_WORKER_ROLES.includes(worker.role)
+    ? workerLabelSerial(createWorkerLabel(worker.role, []), worker.label)
+    : null;
   return serial ? `${role} ${serial}` : role;
+}
+
+export function planWorkerTeamNames(
+  workers: readonly Omit<WorkerName, 'label'>[],
+  occupiedLabels: readonly string[],
+  t: TFunction,
+): string[] {
+  const occupied = [...occupiedLabels];
+  return workers.map(worker => {
+    const label = createWorkerLabel(worker.role, occupied);
+    occupied.push(label);
+    return formatWorkerTeamName({ ...worker, label }, t);
+  });
 }
 
 function workerRoleName(role: string, t: TFunction): string {
   return BUILTIN_WORKER_ROLES.includes(role) ? t(`orca.createWorker.templates.${role}.name`) : role;
 }
 
-function getWorkerDisplayName(worker: WorkerName, t: TFunction): string {
-  return BUILTIN_WORKER_ROLES.includes(worker.role)
-    ? formatWorkerTeamName(worker, t)
-    : worker.bot?.name ?? worker.role;
-}
-
 function getWorkerDisplayNameWithCustomLabel(worker: WorkerName, t: TFunction): string {
-  const displayName = getWorkerDisplayName(worker, t);
+  const displayName = formatWorkerTeamName(worker, t);
   const customLabel = getCustomBuiltinWorkerLabel(worker);
   return customLabel ? `${displayName} #${customLabel}` : displayName;
 }
 
 export function getWorkerDisplayIdentity(worker: WorkerInfo, workers: readonly WorkerInfo[], t: TFunction) {
-  const displayName = getWorkerDisplayName(worker, t);
+  const displayName = formatWorkerTeamName(worker, t);
   const customLabel = getCustomBuiltinWorkerLabel(worker);
   const nameWithCustomLabel = customLabel ? `${displayName} #${customLabel}` : displayName;
   const namesakes = workers.filter(other =>
