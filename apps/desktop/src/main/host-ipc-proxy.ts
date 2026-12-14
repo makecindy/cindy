@@ -1,5 +1,6 @@
 import { stripWindowMetadata, type HostWindowRoles } from './hostWindowRoleCore.js';
 import { DOCUMENT_LIFETIME_CONTROL, DOCUMENT_LIFETIME_MS, takeClientDirectorySelections } from './maker-ipc/writableDirectoryPickerGrant.js';
+import { onceWebContentsEvent, onWebContentsEvent } from './webContentsEventHubCore.js';
 import { request as requestHttp } from 'undici';
 import { createModelPageConnection } from './plugin-market/modelPageConnection.js';
 import { MODEL_PAGE, CANCEL_MODEL_PAGE, MODEL_CLIENT_VERSION_HEADER, MODEL_CONNECTION_HEADER, MODEL_DOCUMENT_CONTROL, MODEL_SEQUENCE_HEADER,
@@ -1012,16 +1013,16 @@ export function registerHostIpcProxies(input: {
       if (!closing || closing.abort.signal.aborted) return;
       closing.abort.abort(createIpcError('CONNECTION_CANCELLED', 'The window document changed'));
     };
-    sender.once('destroyed', () => { revoke(); documents.delete(sender); });
-    sender.on('render-process-gone', revoke);
-    sender.on('did-start-navigation', (details, _url, isInPlace, isMainFrame) => {
+    onceWebContentsEvent(sender, 'destroyed', () => { revoke(); documents.delete(sender); });
+    onWebContentsEvent(sender, 'render-process-gone', revoke);
+    onWebContentsEvent(sender, 'did-start-navigation', (details, _url, isInPlace, isMainFrame) => {
       if ((details.isMainFrame ?? isMainFrame) && !(details.isSameDocument ?? isInPlace)) revoke();
     });
     const renew = () => {
       if (documents.get(sender)?.abort.signal.aborted) documents.set(sender, newDocument());
     };
-    sender.on('did-navigate', () => { revoke(); documents.set(sender, newDocument()); });
-    sender.on('did-stop-loading', renew);
+    onWebContentsEvent(sender, 'did-navigate', () => { revoke(); documents.set(sender, newDocument()); });
+    onWebContentsEvent(sender, 'did-stop-loading', renew);
     return document;
   }
   for (const entry of entries) {
