@@ -621,6 +621,17 @@ export const MAKER_SCHEDULE_IPC: readonly HostIpcEntry[] = [
     awaitsAcceptedWork: true,
   },
   {
+    channel: 'maker:schedule:run-now:v2',
+    contractVersion: 1,
+    audience: ['local'],
+    access: 'write',
+    sender: 'trusted-app-renderer',
+    params: [ID],
+    result: RUN_NOW_RESULT,
+    timeoutMs: 270_000,
+    awaitsAcceptedWork: true,
+  },
+  {
     channel: 'maker:schedule:script-capability-status',
     contractVersion: 1,
     audience: ['local'],

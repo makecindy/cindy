@@ -2,6 +2,7 @@ import { isHandledImTask } from '@cindy/maker-shared/live-task-priority';
 import { remoteProjectAliases, useRemoteProjectKeyScope } from '@/features/device-link/remoteProjectAliases';
 import { readBindingActionState } from './lib/sessionBindingAction';
 import { isUnknownRunNowOutcome } from '@/features/scheduler/lib/runNowOutcome';
+import { createScheduleRunBinding, startSidebarScheduleRun } from './sidebar/scheduleRunBinding';
 import { useHeaderProjectMenu, useProjectSettings, setProjectSettings } from '@/state/headerProjectMenu';
 import { rememberDeviceTaskWorkspace } from '@/state/lastCreatedTaskWorkspace';
 import { HeaderProjectDropdown } from './sidebar/HeaderProjectDropdown';
@@ -1218,9 +1219,9 @@ function ExpandedView({
 
       if (action === 'run') {
         if (pendingRunNowIdsRef.current.has(scheduleId)) return;
-        pendingRunNowIdsRef.current.add(scheduleId);
         pendingRunCleanupsRef.current.get(scheduleId)?.();
-        let capturedRunId: string | null = null;
+        pendingRunNowIdsRef.current.add(scheduleId);
+        const owner = getDataOwnerGeneration();
         let done = false;
         let timer: ReturnType<typeof setTimeout> | null = null;
         const cleanup = () => {
@@ -1231,36 +1232,36 @@ function ExpandedView({
           off();
           if (timer) clearTimeout(timer);
         };
-        const off = window.electronAPI.maker.schedule.onEvent((raw, ownerStamp) => {
-          if (!isDataOwnerPushCurrent(ownerStamp)) return;
-          const event = raw as SchedulerEvent;
-          if (done) return;
-          if (event.type === 'all-read' || event.type === 'ready' || event.type === 'runtime-state')
-            return;
-          if (event.scheduleId !== scheduleId) return;
-          if (event.type === 'fired') {
-            capturedRunId = event.runId;
-            pendingRunNowIdsRef.current.delete(scheduleId);
-            return;
-          }
-          if (event.type !== 'session-bound') return;
-          if (!event.sessionId) return;
-          if (capturedRunId === null) return;
-          if (event.runId !== capturedRunId) return;
-          const sessionId = event.sessionId;
+        const binding = createScheduleRunBinding(scheduleId, (sessionId) => {
           cleanup();
           void (async () => {
             const target = sessionsRef.current.find((s) => s.id === sessionId);
-            navigate(await resolveSessionRoute(sessionId, target));
+            const route = await resolveSessionRoute(sessionId, target);
+            if (isDataOwnerGenerationCurrent(owner)) navigate(route);
           })();
+        });
+        const off = window.electronAPI.maker.schedule.onEvent((raw, ownerStamp) => {
+          if (!done && isDataOwnerGenerationCurrent(owner) && isDataOwnerPushCurrent(ownerStamp)) {
+            binding.onEvent(raw as SchedulerEvent);
+          }
         });
         timer = setTimeout(cleanup, 15_000);
         pendingRunCleanupsRef.current.set(scheduleId, cleanup);
         try {
-          await window.electronAPI.maker.schedule.runNow(scheduleId);
-          cleanup();
+          const { runId } = await startSidebarScheduleRun(
+            () => window.electronAPI.maker.schedule.startRun(scheduleId),
+            () => {
+              if (!isDataOwnerGenerationCurrent(owner)) throw new Error('The active account changed');
+              return window.electronAPI.maker.schedule.runNow(scheduleId);
+            },
+          );
+          if (!done && isDataOwnerGenerationCurrent(owner)) {
+            pendingRunNowIdsRef.current.delete(scheduleId);
+            binding.accept(runId);
+          }
         } catch (e) {
           cleanup();
+          if (!isDataOwnerGenerationCurrent(owner)) return;
           if (isUnknownRunNowOutcome(e)) {
             toast.info(t('scheduler.toast.runOutcomeUnknown'));
           } else {

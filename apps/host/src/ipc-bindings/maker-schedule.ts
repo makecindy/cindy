@@ -161,6 +161,7 @@ export const MAKER_SCHEDULE_RESULT_FIELDS = {
   'maker:schedule:pause': { result: SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS },
   'maker:schedule:resume': { result: SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS },
   'maker:schedule:run-now': { result: RUN_NOW_FIELDS },
+  'maker:schedule:run-now:v2': { result: RUN_NOW_FIELDS },
   'maker:schedule:update': { result: SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS },
   'maker:schedule:update:v2': { result: GROUP_SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS },
 } as const satisfies HostIpcResultFields;
@@ -271,6 +272,7 @@ const CHANNELS: readonly (readonly [string, 'read' | 'write'])[] = [
   ['maker:schedule:pause', 'write'],
   ['maker:schedule:resume', 'write'],
   ['maker:schedule:run-now', 'write'],
+  ['maker:schedule:run-now:v2', 'write'],
   ['maker:schedule:update', 'write'],
   ['maker:schedule:update:v2', 'write'],
 ];

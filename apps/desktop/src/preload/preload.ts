@@ -8945,6 +8945,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
         : ipcRenderer.invoke('maker:schedule:resume', id, expected),
       runNow: (id: string): Promise<{ runId: string }> =>
         ipcRenderer.invoke('maker:schedule:run-now', id),
+      startRun: (id: string): Promise<{ runId: string }> =>
+        ipcRenderer.invoke('maker:schedule:run-now:v2', id),
       webhookReceiver: (): Promise<'cloud' | 'local' | 'signed-out' | 'unavailable'> =>
         ipcRenderer.invoke('maker:schedule:webhook-receiver'),
       webhookStatus: (id: string): Promise<{

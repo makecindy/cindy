@@ -272,6 +272,7 @@ export const MAKER_INVOKE = {
   SCHEDULE_PAUSE: 'maker:schedule:pause',
   SCHEDULE_RESUME: 'maker:schedule:resume',
   SCHEDULE_RUN_NOW: 'maker:schedule:run-now',
+  SCHEDULE_START_RUN: 'maker:schedule:run-now:v2',
   SCHEDULE_TEST_PRE_RUN_HOOK: 'maker:schedule:test-pre-run-hook',
   SCHEDULE_GENERATE_PRE_RUN_HOOK: 'maker:schedule:generate-pre-run-hook',
   SCHEDULE_LIST_RUNS: 'maker:schedule:list-runs',

@@ -267,6 +267,11 @@ export function createScheduleOperations(options: ScheduleOperationEvents & Sche
       ));
     },
 
+    [MAKER_INVOKE.SCHEDULE_START_RUN]: async (id: unknown) => {
+      const scheduleId = requireString(id, 'id');
+      return withScheduler(({ scheduler }) => scheduler.runNow(scheduleId, { returnOnAccept: true }));
+    },
+
     [MAKER_INVOKE.SCHEDULE_LIST_RUNS]: async (scheduleId: unknown, limit: unknown) => {
       const id = requireString(scheduleId, 'scheduleId');
       const lim = typeof limit === 'number' && Number.isFinite(limit) ? limit : undefined;

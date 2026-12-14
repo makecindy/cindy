@@ -1496,6 +1496,34 @@ test('maker-schedule: delete never clears unread history before its decision is 
   production.setHeld(false);
 });
 
+test('maker-schedule: local v2 returns the accepted run ID before the runner finishes', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const production = await createProductionSchedulerHarness(t);
+  const localOps = production.runtime.localWriteOperations;
+  const created = await localOps['maker:schedule:create']({
+    ...GUARDED_CREATE_INPUT, workingDir: production.profileDir, manual: true,
+  });
+  const scheduler = production.runtime.mcp.getScheduler();
+  const release = Promise.withResolvers();
+  const completed = Promise.withResolvers();
+  scheduler.once('completed', completed.resolve);
+  scheduler.runner = {
+    async fire() {
+      await release.promise;
+      return { sessionId: '', resultText: 'local-done' };
+    },
+  };
+
+  try {
+    const accepted = await localOps['maker:schedule:run-now:v2'](created.id);
+    assert.equal(typeof accepted.runId, 'string');
+    assert.deepEqual(runStatuses(production, created.id), ['running']);
+    release.resolve();
+    assert.equal((await completed.promise).runId, accepted.runId);
+  } finally {
+    release.resolve();
+  }
+});
+
 test('maker-schedule: remote run-now returns runId on durable acceptance while execution continues in background', { timeout: TEST_TIMEOUT_MS }, async t => {
   const production = await createProductionSchedulerHarness(t);
   const localOps = production.runtime.localWriteOperations;
