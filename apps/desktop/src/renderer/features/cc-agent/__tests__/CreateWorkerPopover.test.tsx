@@ -3556,6 +3556,43 @@ describe('CreateWorkerPopover', () => {
       } as never;
     };
 
+    it('third review: does not overwrite a newer Host task when appending a member without instructions', async () => {
+      const owner = 'third-review-remote-role-memory';
+      setUpNewTaskFavorites(owner);
+      let hostPrefs = rememberWorkerRoleSubmission(DEFAULT_WORKER_CREATION_PREFS, owner, {
+        role: 'reviewer', task: 'Review the old release notes',
+      });
+      const invoke = vi.fn(async (_device: string, channel: string, args: unknown[]) => {
+        if (channel === 'maker:worker-roles:get') {
+          const task = readWorkerRolePrefs(hostPrefs, owner).memory.reviewer?.task;
+          return { roles: [{ role: 'reviewer', task }] };
+        }
+        if (channel === 'maker:worker-roles:apply') {
+          const mutation = args[0] as Parameters<typeof applyWorkerRolesMutation>[2];
+          hostPrefs = applyWorkerRolesMutation(hostPrefs, owner, mutation);
+        }
+        return { ok: true };
+      });
+      useRemote(invoke);
+      const onSubmit = vi.fn(() => true);
+      const editDraft: WorkerTeamDraft = {
+        members: [{ id: 'reviewer', values: { ...createWorkerDraft(false), selectedRole: 'reviewer' } }],
+        customRoles: [], pinnedDevices: [],
+      };
+      render(<CreateWorkerPopover open deviceId="device-a" leadSessionId="lead" projectSelectionEnabled={false}
+        onClose={vi.fn()} onCreate={vi.fn()} appendTeam={{ id: 'third-review-remote-team', existingMembers: [] }}
+        appendTeamLimits={{ activeCount: 1, hardLimit: 5 }} teamEnable={{ leadName: 'Lead', editDraft, onSubmit }} />);
+      const append = await screen.findByRole<HTMLButtonElement>('button', { name: 'orca.teamView.appendMembers' });
+      await waitFor(() => expect(append.disabled).toBe(false));
+      expect(invoke.mock.calls.filter(([, channel]) => channel === 'maker:worker-roles:get')).not.toHaveLength(0);
+      hostPrefs = rememberWorkerRoleSubmission(hostPrefs, owner, { role: 'reviewer', task: 'Review the new rollout checklist' });
+      await act(async () => fireEvent.click(append));
+      expect(onSubmit).toHaveBeenCalledExactlyOnceWith([
+        expect.objectContaining({ form: expect.objectContaining({ role: 'reviewer', initialTask: '' }) }),
+      ], expect.anything(), expect.anything());
+      expect(readWorkerRolePrefs(hostPrefs, owner).memory.reviewer?.task).toBe('Review the new rollout checklist');
+    });
+
     it.each([true, false])('protects the previous remote role task when adding a member without instructions (readable: %s)', async readable => {
       setUpNewTaskFavorites('remote-team-role-memory');
       const remoteRoles = Promise.withResolvers<{ roles: { role: string; task: string }[] }>();
@@ -3588,9 +3625,7 @@ describe('CreateWorkerPopover', () => {
         expect.objectContaining({ form: expect.objectContaining({ role: 'reviewer', initialTask: '' }) }),
       ], expect.anything(), expect.anything());
       expect(invoke.mock.calls.filter(([, channel]) => channel === 'maker:worker-roles:get')).toHaveLength(1);
-      expect(invoke.mock.calls.filter(([, channel]) => channel === 'maker:worker-roles:apply')).toEqual(readable ? [
-        ['device-a', 'maker:worker-roles:apply', [expect.objectContaining({ role: 'reviewer', task: instruction })]],
-      ] : []);
+      expect(invoke.mock.calls.filter(([, channel]) => channel === 'maker:worker-roles:apply')).toEqual([]);
     });
 
     it.each(['single', 'team'] as const)('restores delayed remote role settings after selecting a reviewer in %s mode', async mode => {

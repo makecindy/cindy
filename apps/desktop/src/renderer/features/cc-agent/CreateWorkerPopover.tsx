@@ -273,7 +273,7 @@ interface PreparedTeamMember {
   workerPermissionMode?: OrcaWorkerPermissionMode;
   sharedDefaultPermission?: OrcaWorkerPermissionMode;
   makeRequest: (initialTask: string) => CreateWorkerForm;
-  remember: (initialTask: string, submittedTasks?: Map<string, string>) => void;
+  remember: (initialTask: string) => void;
   fingerprint: string;
 }
 
@@ -1897,7 +1897,7 @@ function CreateWorkerPopoverForm({
     : undefined;
   const submitProviderId = activePluginEngine ? null : narrowProviderSource(providerSource, model);
 
-  const rememberSubmission = (submittedTask: string, submittedTasks?: Map<string, string>) => {
+  const rememberSubmission = (submittedTask: string) => {
     if (!isDataOwnerGenerationCurrent(owner)) return;
     const starterTaskKey = workerStarterTaskKey(activeRole);
     const rememberedTask =
@@ -1951,12 +1951,10 @@ function CreateWorkerPopoverForm({
         setPrefs(nextPrefsWithRole);
         writeWorkerCreationPrefs(nextPrefsWithRole);
       }
-      if (leadDeviceId) {
-        if (executionDeviceId && keepRememberedTask && !permissionToRemember) return;
+      if (leadDeviceId && !keepRememberedTask) {
         const hostRoute = executionDeviceId ? undefined : rememberedRoute;
         const currentRoles = remoteRolesRef.current;
         const memoryHome = currentRoles?.deviceId === leadDeviceId ? currentRoles.memory : 'none';
-        if (keepRememberedTask && memoryHome === 'none') return;
         const rememberHere = () => {
           if (!isDataOwnerGenerationCurrent(owner)) return;
           const merged = latestWithSubmission(readWorkerCreationPrefs(), true);
@@ -1995,14 +1993,10 @@ function CreateWorkerPopoverForm({
                 : permissionToRemember
                   ? { agent: prefs.lastAgent }
                   : undefined;
-          const previousTask = submittedTasks?.get(activeRole)
-            ?? (currentRoles?.prefs && workerRoleMemory(currentRoles.prefs, activeRole)?.task);
-          const task = keepRememberedTask ? previousTask : rememberedTask;
-          if (!keepRememberedTask && task?.trim()) submittedTasks?.set(activeRole, task);
           const mutation: OrcaWorkerRolesMutation = {
             kind: 'remember',
             role: activeRole,
-            ...(task?.trim() ? { task } : {}),
+            ...(rememberedTask?.trim() ? { task: rememberedTask } : {}),
             ...(permissionToRemember ? { permission: permissionToRemember } : {}),
             ...(wirePluginEngine ? { pluginEngine: wirePluginEngine } : {}),
             ...(wireBuiltInModel ? { model: wireBuiltInModel } : {}),
@@ -2730,9 +2724,8 @@ function CreateWorkerPopoverForm({
               if (isNewTaskTeam && teamDraftScope) updateTeamMemory(memory => ({
                 ...memory, draft: confirmedDraft, confirmedDraft,
               }));
-              const submittedTasks = leadDeviceId ? new Map<string, string>() : undefined;
               for (const { entry, values } of prepared) {
-                entry?.remember(values.initialTask, submittedTasks);
+                entry?.remember(values.initialTask);
               }
             }
           }}
