@@ -180,6 +180,9 @@ import {
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
+const FAKE_SECRET_VALUE = ['sk', 'fixture', 'redaction', 'probe', '1234567890'].join('-');
+const FAKE_BEARER_VALUE = ['Bearer', 'fixture', 'redaction', 'probe'].join(' ');
+
 const RELAY_A = {
   relayId: 'relay-a',
   name: 'Relay A',
@@ -299,8 +302,8 @@ describe('mobileModelQuotaCache persistence, TTL, scrubbing & account/relay isol
             secondary: { windowMinutes: 10080, usedPercent: 25, resetsAt: Math.floor((now + 3600_000) / 1000) },
           },
         },
-        secretToken: 'sk-super-secret-value-1234567890',
-        apiKey: 'Bearer top-secret-token',
+        secretToken: FAKE_SECRET_VALUE,
+        apiKey: FAKE_BEARER_VALUE,
       },
       pool: {
         accounts: [{
@@ -333,8 +336,8 @@ describe('mobileModelQuotaCache persistence, TTL, scrubbing & account/relay isol
     await flushModelQuotaCache();
     expect(entries.size).toBe(1);
     const serialized = [...entries.values()][0]!;
-    expect(serialized).not.toContain('sk-super-secret');
-    expect(serialized).not.toContain('Bearer top-secret');
+    expect(serialized).not.toContain(FAKE_SECRET_VALUE);
+    expect(serialized).not.toContain(FAKE_BEARER_VALUE);
     expect(serialized).not.toContain('secretToken');
     expect(serialized).not.toContain('apiKey');
 
