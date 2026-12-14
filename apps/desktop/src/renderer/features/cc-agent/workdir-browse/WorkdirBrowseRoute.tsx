@@ -9,7 +9,6 @@ import { useCCSessions } from '@/hooks/useCCSessions';
 import { InteractionPromptSlot } from '@/components/interaction-portal';
 import { createLogger } from '@/lib/logger';
 import { toast } from '@/lib/toast';
-import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import {
   normalizeTaskArchiveConfirmation,
   useConfirmTaskArchive,
@@ -77,7 +76,6 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
   const navigate = useNavigate();
 
   const sessionsHook = useCCSessions({ includeArchived: 'all' });
-  const { confirmThree } = useConfirmDialog();
   const confirmTaskArchive = useConfirmTaskArchive();
   const fileBodyRef = useRef<FileBodyHandle>(null);
   const remoteMirrorSessions = useSyncExternalStore(
@@ -164,7 +162,7 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
     };
   }, [activeSessionIsOrcaLead, syncAgentIslandVisibleSession]);
 
-  const confirmSwitchAway = useConfirmSwitchAwayIfDirty();
+  const confirmSwitchAway = useConfirmSwitchAwayIfDirty(fileBodyRef);
 
   const handleActivate = useCallback(
     async (relPath: string) => {
@@ -194,20 +192,9 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
   const handleBeforeCloseFile = useCallback(
     async (relPath: string): Promise<boolean> => {
       if (relPath !== selectedPath) return true;
-      const handle = fileBodyRef.current;
-      if (!handle || !handle.isDirty()) return true;
-      const choice = await confirmThree({
-        title: t('ccAgent.workdirBrowse.confirmSwitchAway.title'),
-        description: t('ccAgent.workdirBrowse.confirmSwitchAway.descriptionCloseTab', { path: relPath }),
-        confirmText: t('ccAgent.workdirBrowse.confirmSwitchAway.save'),
-        tertiaryText: t('ccAgent.workdirBrowse.confirmSwitchAway.tertiary'),
-        cancelText: t('ccAgent.workdirBrowse.confirmSwitchAway.cancel'),
-      });
-      if (choice === 'cancel') return false;
-      if (choice === 'tertiary') return true;
-      return await handle.save();
+      return confirmSwitchAway(relPath, null, 'close');
     },
-    [selectedPath, confirmThree, t],
+    [selectedPath, confirmSwitchAway],
   );
 
   const handleActivateSession = useCallback(
