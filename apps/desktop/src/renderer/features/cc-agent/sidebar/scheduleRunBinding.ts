@@ -20,10 +20,16 @@ export async function startSidebarScheduleRun(
 export function createScheduleRunBinding(
   scheduleId: string,
   openSession: (sessionId: string) => void,
+  onLegacyFired: () => void,
 ) {
   const sessionsBeforeReceipt = new Map<string, string>();
   let acceptedRunId: string | undefined;
+  let legacyEvents = false;
   return {
+    enableLegacyEvents() {
+      legacyEvents = true;
+      sessionsBeforeReceipt.clear();
+    },
     accept(runId: string) {
       acceptedRunId = runId;
       const sessionId = sessionsBeforeReceipt.get(runId);
@@ -31,11 +37,17 @@ export function createScheduleRunBinding(
       if (sessionId) openSession(sessionId);
     },
     onEvent(event: SchedulerEvent) {
-      if (event.type !== 'session-bound' || event.scheduleId !== scheduleId || !event.sessionId) return;
-      if (acceptedRunId === undefined) {
-        sessionsBeforeReceipt.set(event.runId, event.sessionId);
-      } else if (event.runId === acceptedRunId) {
+      if (!('scheduleId' in event) || event.scheduleId !== scheduleId) return;
+      if (legacyEvents && event.type === 'fired') {
+        acceptedRunId = event.runId;
+        onLegacyFired();
+        return;
+      }
+      if (event.type !== 'session-bound' || !event.sessionId) return;
+      if (event.runId === acceptedRunId) {
         openSession(event.sessionId);
+      } else if (acceptedRunId === undefined && !legacyEvents) {
+        sessionsBeforeReceipt.set(event.runId, event.sessionId);
       }
     },
   };

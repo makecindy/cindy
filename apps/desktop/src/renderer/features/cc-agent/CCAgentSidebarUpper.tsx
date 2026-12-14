@@ -1239,7 +1239,7 @@ function ExpandedView({
             const route = await resolveSessionRoute(sessionId, target);
             if (isDataOwnerGenerationCurrent(owner)) navigate(route);
           })();
-        });
+        }, () => pendingRunNowIdsRef.current.delete(scheduleId));
         const off = window.electronAPI.maker.schedule.onEvent((raw, ownerStamp) => {
           if (!done && isDataOwnerGenerationCurrent(owner) && isDataOwnerPushCurrent(ownerStamp)) {
             binding.onEvent(raw as SchedulerEvent);
@@ -1252,6 +1252,7 @@ function ExpandedView({
             () => window.electronAPI.maker.schedule.startRun(scheduleId),
             () => {
               if (!isDataOwnerGenerationCurrent(owner)) throw new Error('The active account changed');
+              binding.enableLegacyEvents();
               return window.electronAPI.maker.schedule.runNow(scheduleId);
             },
           );

@@ -4,7 +4,7 @@ import { createScheduleRunBinding, startSidebarScheduleRun } from '../scheduleRu
 describe('sidebar schedule run binding', () => {
   it('ignores a timed run of the same schedule even if its session appears before the manual receipt', () => {
     const openSession = vi.fn();
-    const binding = createScheduleRunBinding('schedule-1', openSession);
+    const binding = createScheduleRunBinding('schedule-1', openSession, vi.fn());
     binding.onEvent({ type: 'fired', scheduleId: 'schedule-1', runId: 'manual-run' });
     binding.onEvent({ type: 'fired', scheduleId: 'schedule-1', runId: 'timed-run' });
     binding.onEvent({ type: 'session-bound', scheduleId: 'schedule-1', runId: 'timed-run', sessionId: 'timed-session' });
@@ -17,13 +17,24 @@ describe('sidebar schedule run binding', () => {
 
   it('retains the matching binding until its receipt arrives', () => {
     const openSession = vi.fn();
-    const binding = createScheduleRunBinding('schedule-1', openSession);
+    const binding = createScheduleRunBinding('schedule-1', openSession, vi.fn());
     binding.onEvent({ type: 'session-bound', scheduleId: 'schedule-1', runId: 'manual-run', sessionId: 'manual-session' });
     binding.onEvent({ type: 'session-bound', scheduleId: 'schedule-2', runId: 'manual-run', sessionId: 'other-session' });
     expect(openSession).not.toHaveBeenCalled();
 
     binding.accept('manual-run');
     expect(openSession).toHaveBeenCalledExactlyOnceWith('manual-session');
+  });
+
+  it('preserves in-window navigation before the slow legacy completion receipt', () => {
+    const openSession = vi.fn();
+    const onLegacyFired = vi.fn();
+    const binding = createScheduleRunBinding('schedule-1', openSession, onLegacyFired);
+    binding.enableLegacyEvents();
+    binding.onEvent({ type: 'fired', scheduleId: 'schedule-1', runId: 'legacy-run' });
+    binding.onEvent({ type: 'session-bound', scheduleId: 'schedule-1', runId: 'legacy-run', sessionId: 'legacy-session' });
+    expect(onLegacyFired).toHaveBeenCalledTimes(1);
+    expect(openSession).toHaveBeenCalledExactlyOnceWith('legacy-session');
   });
 
   it('uses the legacy write only when the Host reports the new entry is unsupported', async () => {
