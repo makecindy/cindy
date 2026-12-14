@@ -902,6 +902,68 @@ describe('Maker user prompt revision fence', () => {
     expect(session.startupUserPromptRevision).toBe('rev-1');
   });
 
+  it('pins the revision the lifecycle stamped during prepareStartOptions, not the pre-hook read', async () => {
+    const handle = createHandle({ id: 'cx-hydrated', agentKind: 'codex' });
+    handle.close = vi.fn(async () => undefined);
+    const revision = { current: 'rev-uninitialized' as string | null };
+    const maker = new Maker({
+      agents: { codex: createAgent(vi.fn(async () => handle), 'codex') },
+      storage: createStorage(),
+      logger: createLogger(),
+      startupPromptRevision: () => revision.current,
+      lifecycleHooks: {
+        prepareStartOptions: (_sessionId, options) => {
+          revision.current = 'rev-initialized';
+          options.startupUserPromptRevision = 'rev-initialized';
+        },
+      },
+    });
+    const session = await maker.createSession({
+      id: 'local-cx-hydrated',
+      agentKind: 'codex',
+      workingDir: '/repo',
+      model: 'cx-model',
+    });
+    expect(session.startupUserPromptRevision).toBe('rev-initialized');
+    expect(handle.close).not.toHaveBeenCalled();
+  });
+
+  it('awaits the cold codex marker sweep before reading the resume marker', async () => {
+    const handle = createHandle({ id: 'cx-resume-sweep', agentKind: 'codex' });
+    handle.close = vi.fn(async () => undefined);
+    const order: string[] = [];
+    let releaseSweep: () => void = () => {};
+    const sweepGate = new Promise<void>(resolve => { releaseSweep = resolve; });
+    const markerRead = vi.fn(async () => {
+      order.push('marker-read');
+      return false;
+    });
+    const maker = new Maker({
+      agents: { codex: createAgent(vi.fn(async () => handle), 'codex') },
+      storage: createStorage(),
+      logger: createLogger(),
+      whenColdCodexMarkerSweepSettled: async () => {
+        order.push('sweep-start');
+        await sweepGate;
+        order.push('sweep-done');
+      },
+      lifecycleHooks: { getCodexHistoryHasProductPrompt: markerRead },
+    });
+    const creating = maker.createSession({
+      id: 'local-cx-resume-sweep',
+      agentKind: 'codex',
+      workingDir: '/repo',
+      model: 'cx-model',
+      resumeSessionId: 'cx-thread-sweep',
+    });
+    await vi.waitFor(() => expect(order).toContain('sweep-start'));
+    expect(order).not.toContain('marker-read');
+    releaseSweep();
+    await creating;
+    expect(order).toEqual(['sweep-start', 'sweep-done', 'marker-read']);
+    expect(markerRead).toHaveBeenCalledExactlyOnceWith('local-cx-resume-sweep');
+  });
+
   it('keeps prompt-independent bot starts out of the user-prompt fence', async () => {
     const handle = createHandle({ id: 'bot-thread', agentKind: 'codex' });
     handle.close = vi.fn(async () => undefined);

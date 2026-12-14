@@ -63,7 +63,7 @@ export interface SessionBeforeStartContext {
   remoteHostId?: string;
 }
 
-function consumesStartupUserPrompt(kind: EngineKind): boolean {
+export function consumesStartupUserPrompt(kind: EngineKind): boolean {
   switch (kind) {
     case 'claude-code':
     case 'codex':
@@ -129,6 +129,7 @@ export interface MakerDeps {
   makerMemory?: MakerMemoryManager;
   toolLoopReviewer?: import('./agents/shared/tool-loop-review.js').ToolLoopReviewer;
   startupPromptRevision?: () => string | null | undefined;
+  whenColdCodexMarkerSweepSettled?: () => Promise<void>;
 }
 
 export class SessionCreationCleanupPendingError extends Error {
@@ -468,6 +469,7 @@ export class Maker {
   private readonly listFallbackPluginEngineSkills: MakerDeps['listFallbackPluginEngineSkills'];
   private readonly createOneShotUsageRecorder: MakerDeps['createOneShotUsageRecorder'];
   private readonly startupPromptRevision: MakerDeps['startupPromptRevision'];
+  private readonly whenColdCodexMarkerSweepSettled: MakerDeps['whenColdCodexMarkerSweepSettled'];
 
   constructor(deps: MakerDeps) {
     this.agents = deps.agents;
@@ -477,6 +479,7 @@ export class Maker {
     this.listFallbackPluginEngineSkills = deps.listFallbackPluginEngineSkills;
     this.toolLoopReviewer = deps.toolLoopReviewer;
     this.startupPromptRevision = deps.startupPromptRevision;
+    this.whenColdCodexMarkerSweepSettled = deps.whenColdCodexMarkerSweepSettled;
     this.logger = deps.logger;
     this.lifecycleHooks = deps.lifecycleHooks ?? {};
     this.makerMemory = deps.makerMemory;
@@ -652,16 +655,6 @@ export class Maker {
     const localPiPackageGeneration = (
       opts.agentKind === 'pi' && !opts.remoteHostId && !opts.agentDeviceId && !opts.reviewMode
     ) ? this.localPiPackageRuntimeGeneration : null;
-    const pinnedUserPromptRevision = typeof opts.startupUserPromptRevision === 'string'
-      ? opts.startupUserPromptRevision
-      : this.startupPromptRevision?.();
-    const localUserPromptRevision = (
-      consumesStartupUserPrompt(opts.agentKind)
-      && opts.consumesStartupUserPrompt !== false
-      && !opts.remoteHostId && !opts.agentDeviceId && !opts.reviewMode
-      && typeof pinnedUserPromptRevision === 'string'
-    ) ? pinnedUserPromptRevision
-    : null;
     const staleLocalStartupCause = (): 'pi-package' | null => {
       if (
         localPiPackageGeneration !== null
@@ -762,6 +755,7 @@ export class Maker {
       startOpts.codexHistoryHasProductPrompt === undefined &&
       this.lifecycleHooks.getCodexHistoryHasProductPrompt
     ) {
+      await this.whenColdCodexMarkerSweepSettled?.();
       try {
         startOpts.codexHistoryHasProductPrompt =
           await this.lifecycleHooks.getCodexHistoryHasProductPrompt(id);
@@ -773,6 +767,16 @@ export class Maker {
         startOpts.codexHistoryHasProductPrompt = undefined;
       }
     }
+    const pinnedUserPromptRevision = typeof startOpts.startupUserPromptRevision === 'string'
+      ? startOpts.startupUserPromptRevision
+      : this.startupPromptRevision?.();
+    const localUserPromptRevision = (
+      consumesStartupUserPrompt(opts.agentKind)
+      && startOpts.consumesStartupUserPrompt !== false
+      && !opts.remoteHostId && !opts.agentDeviceId && !opts.reviewMode
+      && typeof pinnedUserPromptRevision === 'string'
+    ) ? pinnedUserPromptRevision
+    : null;
     const sessionInstanceId = generateSessionId();
     let codexThreadClaim: CodexThreadClaimLease | null = null;
     let handle: AgentSessionHandle;

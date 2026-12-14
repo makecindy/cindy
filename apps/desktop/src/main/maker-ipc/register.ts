@@ -128,7 +128,7 @@ import {
   queryVisibleTaskInboxRows,
 } from '../localDb/taskInboxViewCore.js';
 import { getActiveAuthRealm, getAuthState, getDeviceId, isPassiveSharedUserDataInstance } from '../authManager.js';
-import { buildBotMemoryScopeKey, resolveMemoryScopeKey, SessionCreationCleanupPendingError, LOCAL_AGENT_CLIENT, USER_MEMORY_SCOPE_KEY } from '@cindy/maker-core';
+import { buildBotMemoryScopeKey, resolveMemoryScopeKey, consumesStartupUserPrompt, SessionCreationCleanupPendingError, LOCAL_AGENT_CLIENT, USER_MEMORY_SCOPE_KEY } from '@cindy/maker-core';
 import { createEmbeddedMemberRoleWriter } from './orcaEmbeddedMemberRoleCore.js';
 import { memberWriter, type MemberFence } from '../device-link/memberWriteFence.js';
 import { createMemberProjectReader } from './orcaMemberProjectsCore.js';
@@ -11212,7 +11212,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         makerMemoryEnabled: o.makerMemoryEnabled,
         displayReasoning: o.displayReasoning,
       };
-      if (!o.remoteHostId && (!o.agentDeviceId || o.agentDeviceId === 'local')) await captureHostPersonalization(o);
+      if (consumesStartupUserPrompt(o.agentKind) && o.consumesStartupUserPrompt !== false
+        && !o.remoteHostId && (!o.agentDeviceId || o.agentDeviceId === 'local')) await captureHostPersonalization(o);
     }
     startTimer.lap('workdir');
     assertAccess?.();
@@ -11271,7 +11272,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     startTimer.lap('admit');
     assertAccess?.();
     const hosted = !!getInstanceConfig();
-    if (hosted || (!o.remoteHostId && (!o.agentDeviceId || o.agentDeviceId === 'local'))) {
+    if ((hosted || (!o.remoteHostId && (!o.agentDeviceId || o.agentDeviceId === 'local')))
+      && consumesStartupUserPrompt(o.agentKind) && o.consumesStartupUserPrompt !== false) {
       const snapshot = await maker.readLatestStartupUserPrompt(readStartupUserPrompt);
       if (snapshot.status === 'read-failed') {
         throw new Error('SEND_STARTUP_PROMPT_READ_FAILED: preference read rejected; failing send');

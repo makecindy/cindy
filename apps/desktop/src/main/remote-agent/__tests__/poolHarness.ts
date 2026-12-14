@@ -16,7 +16,7 @@ import type { RemoteAgentKind } from '@cindy/device-link';
 import { ScriptTarget, transpileModule } from 'typescript';
 import {
   AUTO_REVIEW_DELEGATED_CONTINUATION, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT,
-  toSessionDispatchOutcome, type AgentEvent, type AgentSessionHandle,
+  consumesStartupUserPrompt, toSessionDispatchOutcome, type AgentEvent, type AgentSessionHandle,
 } from '@cindy/maker-core';
 import type { GhostAgentTurnRunnerDeps } from '../../maker-ipc/ghostAgentTurnRunner';
 import { prependHandoffToUserMessage } from '../../maker-ipc/agentHandoff';
@@ -219,6 +219,7 @@ export function sharedAccountSessionTool(dispatcherSessionId: string, ports: Rec
     writeCodexHistoryHasProductPrompt: async () => undefined,
     readStartupUserPrompt: async () => ({ userPrompt: '', revision: 'rev-0' }),
     applyStartupUserPrompt,
+    consumesStartupUserPrompt,
     ...ports,
   };
   const directSend = 'sendUserMessageWithAwaitedGitBaseline' in ports ? '' : compiledDirectSend;
@@ -323,6 +324,7 @@ export function sharedAccountRegisterWiring(ports: Record<string, unknown> & {
     writeCodexHistoryHasProductPrompt: async () => undefined,
     readStartupUserPrompt: async () => ({ userPrompt: '', revision: 'rev-0' }),
     applyStartupUserPrompt,
+    consumesStartupUserPrompt,
     getDbClient: () => ({ drizzle: {
       select: () => readRow,
       update: () => ({ set: (patch: { sdkSessionId: string | null }) => ({

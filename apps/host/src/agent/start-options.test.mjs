@@ -69,6 +69,30 @@ test('first provisional initialization publishes an owner-scoped change once', {
   assert.deepEqual(notifications, [stamp]);
 });
 
+test('explicit non-consumers skip personalization capture and keep their own prompt', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const { start, profile } = setup(t, 'prompt-optout-owner');
+  const service = promptService(profile);
+  await service.migrate(getActiveDataOwnerPushStamp(), 'host prompt', () => {});
+  const opts = { agentKind: 'codex', providerId: 'openai', model: 'fixture-model',
+    userPrompt: 'tidy maintenance prompt', consumesStartupUserPrompt: false };
+  await start.prepareStartOptions('global-tidy-task', opts);
+  assert.equal(opts.userPrompt, 'tidy maintenance prompt');
+  assert.equal(opts.hostStartupPreferences, undefined);
+});
+
+test('the shared IM startup reader serves the Host personalization snapshot', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const { start, profile } = setup(t, 'prompt-reader-owner');
+  const service = promptService(profile);
+  const owner = getActiveDataOwnerPushStamp();
+  await service.migrate(owner, 'host prompt', () => {});
+  const { readStartupUserPrompt } = await import('../../../desktop/src/main/maker-host/userPromptStartup.ts');
+  const snapshot = await readStartupUserPrompt();
+  assert.deepEqual(snapshot, { userPrompt: 'host prompt', revision: (await service.inspect(owner, () => {})).revision });
+  const opts = { agentKind: 'codex', providerId: 'openai', model: 'fixture-model' };
+  await start.preparePersonalization(opts);
+  assert.equal(opts.startupUserPromptRevision, snapshot.revision);
+});
+
 test('local new starts read the Host prompt and ignore a stale client prompt', { timeout: TEST_TIMEOUT_MS }, async t => {
   const { start, profile } = setup(t, 'prompt-owner');
   const service = promptService(profile);

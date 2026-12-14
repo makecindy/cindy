@@ -97,6 +97,7 @@ import { readAgentResourceSettings } from '../../../desktop/src/main/maker-host/
 import { createCommandConcurrencyGate } from '../../../desktop/src/main/maker-host/command-concurrency-gate.js';
 import { captureKnownFileBefore, noteOpaqueTurnChange, recordKnownFilePreimage } from '../../../desktop/src/main/turn-change-set/store.js';
 import { readCodexHistoryHasProductPrompt, writeCodexHistoryHasProductPrompt } from '../../../desktop/src/main/maker-host/session-storage.js';
+import { whenColdCodexMarkerSweepSettled } from '../../../desktop/src/main/maker-host/user-prompt-runtime-invalidation.js';
 import { buildPiRuntimeConfig, claudeUpstreamEndpoint, createAgentRuntimeConfigs } from '../../../desktop/src/main/maker-host/runtimeConfigsCore.js';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import type { HostAuxiliaryModels } from './auxiliary-models.js';
@@ -952,6 +953,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
   const maker = new Maker(explicitPorts<MakerDeps>({
     createOneShotUsageRecorder,
     startupPromptRevision: () => startOptions.readStartupPromptRevision(),
+    whenColdCodexMarkerSweepSettled,
     agents,
     storage: options.storage,
     listFallbackPluginEngineSkills: undefined,
