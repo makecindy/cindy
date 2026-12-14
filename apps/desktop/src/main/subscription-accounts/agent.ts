@@ -23,6 +23,7 @@ import { isSubscriptionProvider, type SubscriptionProvider } from '../../shared/
 import {
   acquireSubscriptionAccount,
   codexSubscriptionAccountForHistoryHome,
+  isOrphanedCodexAccount,
   observeSubscriptionAccountUsage,
   refreshSubscriptionPool,
   refreshSubscriptionPoolCodexModels,
@@ -175,6 +176,7 @@ async function historicalCodexAccount(
   threadId: string | undefined,
   keys: string[],
   auth?: SubscriptionAccountRouting,
+  localTaskId?: string,
 ): Promise<string | undefined> {
   const requested = options.providerId?.trim() || null;
   if (agent.kind !== 'codex' || options.remoteHostId || !threadId || !readPool('openai') ||
@@ -190,7 +192,12 @@ async function historicalCodexAccount(
   if (binding) return binding.accountId;
   const home = await auth?.resolveCodexHistoryHome?.(threadId);
   assertOwnerCurrent(owner);
-  return home ? codexSubscriptionAccountForHistoryHome(home) : undefined;
+  if (localTaskId && keys.some(key => readAccountBinding(key, 'openai')))
+    throw new Error('The task subscription account changed');
+  const account = home ? codexSubscriptionAccountForHistoryHome(home, localTaskId) : undefined;
+  if (localTaskId && account && isOrphanedCodexAccount(localTaskId, account))
+    throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task needs a new Codex session');
+  return account;
 }
 function legacyConnectionAccount(providerId: string | null | undefined, keys: string[], agentKind: string, hasNativeHistory: boolean): string | undefined {
   const ref = resolveSubscriptionPoolProviderRef(providerId);
@@ -505,7 +512,8 @@ export function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: S
           let selectingFirstPiAccount = false;
           try {
             if (!options.remoteHostId && options.providerId) await auth?.preparePool?.(options.providerId);
-            imported = await historicalCodexAccount(target, options, options.resumeSessionId, keys, auth);
+            imported = await historicalCodexAccount(target, options, options.resumeSessionId, keys, auth,
+              !options.deviceHosted && options.providerId?.trim() === 'openai' ? options.sessionId : undefined);
             provider = imported ? 'openai' : await resolveSubscriptionPoolProvider(target, options, auth);
             if (!provider) return startLegacy();
             const kind = kindOf(provider);

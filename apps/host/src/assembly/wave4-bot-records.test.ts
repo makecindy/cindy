@@ -166,6 +166,29 @@ test('companion memory and collaboration settings require the original writer an
   assert.equal(saved.body.result.workerIdleReleaseMinutes, 37);
   assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).workerIdleReleaseMinutes, 37);
   held = false;
+  afterHandler = undefined;
+  await context.test('remote Worker model changes preserve numeric overrides and reject invalid models without writing', async () => {
+    const setModel = (value: unknown) => post(set, { args: [{ key: 'remoteWorkerModel', value }], documentTicket });
+    const model = { agent: 'codex', model: 'gpt-5.5', effort: 'high' };
+    const configured = await setModel(model);
+    assert.equal(configured.status, 200, JSON.stringify(configured.body));
+    assert.deepEqual(configured.body.result.remoteWorkerModel, model);
+    const persisted = fs.readFileSync(file, 'utf8');
+    assert.deepEqual(JSON.parse(persisted), { workerIdleReleaseMinutes: 37, remoteWorkerModel: model });
+    for (const invalid of [{ ...model, effort: 'unknown' }, { agent: 'acp', model: 'custom' }]) {
+      const rejected = await setModel(invalid);
+      assert.equal(rejected.status, 400, JSON.stringify(rejected.body));
+      assert.equal(rejected.body.error.code, 'INVALID_PARAMS');
+      assert.equal(fs.readFileSync(file, 'utf8'), persisted);
+    }
+    const removedModel = await setModel(null);
+    assert.equal(removedModel.status, 200, JSON.stringify(removedModel.body));
+    assert.equal(Object.hasOwn(removedModel.body.result, 'remoteWorkerModel'), false);
+    assert.equal(removedModel.body.result.workerIdleReleaseMinutes, 37);
+    assert.deepEqual(removedModel.body.result.customizedKeys, ['workerIdleReleaseMinutes']);
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { workerIdleReleaseMinutes: 37 });
+  });
+  afterHandler = () => { generation++; held = true; };
   const cleared = await post(reset, { args: [], documentTicket });
   assert.equal(cleared.status, 200, JSON.stringify(cleared.body));
   assert.equal(cleared.body.result.isCustomized, false);
