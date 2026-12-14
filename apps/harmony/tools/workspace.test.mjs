@@ -5702,3 +5702,110 @@ test('unified model picker aligns cross-engine switching, plugin engines, model 
   assert.equal(app.state.modelWarning, 'hidden');
   await assert.rejects(() => app.send('should block'), err => err.code === 'MODEL_HIDDEN_RESELECT');
 });
+
+async function draftRecoveryWorkspace(t, beforeDraftWrite) {
+  globalThis.harmonyPorts = {};
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64'));
+  const app = new Workspace(() => {});
+  t.after(() => { app.cancelDraftTimer(); delete globalThis.harmonyPorts; });
+  const owner = 'draft-owner', host = 'draft-host', task = 'draft-task', other = 'other-task';
+  app.session = { id: owner };
+  app.state.device = host;
+  app.state.devices = [{ id: host }];
+  app.state.tasks = [{ id: task }, { id: other }];
+  const key = JSON.stringify([owner, host, task, 'draft']);
+  const otherKey = JSON.stringify([owner, host, other, 'draft']);
+  const store = new Map([[key, 'old draft'], [otherKey, 'other draft']]);
+  const writes = [];
+  let previous = Promise.resolve();
+  function enqueue(action) {
+    const operation = previous.then(action);
+    previous = operation.catch(() => {});
+    return operation;
+  }
+  app.cache = {
+    read: parts => enqueue(() => store.get(JSON.stringify(parts))),
+    write(parts, value) {
+      const id = JSON.stringify(parts);
+      if (parts[3] === 'draft') writes.push([id, value]);
+      return enqueue(async () => {
+        if (parts[3] === 'draft') await beforeDraftWrite?.(value);
+        store.set(id, value);
+      });
+    },
+    forget: (account, device) => enqueue(() => {
+      for (const id of store.keys()) {
+        const [owner, host] = JSON.parse(id);
+        if (owner === account && (!device || host === device)) store.delete(id);
+      }
+    }),
+  };
+  await app.openTask(task);
+  return { app, key, otherKey, task, other, host, store, writes };
+}
+
+test('Harmony draft recovery retries only on request after a failed local write', async t => {
+  let count = 0;
+  const { app, key, task, writes } = await draftRecoveryWorkspace(t, () => {
+    if (++count === 1) throw new Error('transient local cache write failure');
+  });
+  assert.equal(app.state.draft, 'old draft');
+  app.editDraft('my new changes');
+  await assert.rejects(app.back(), /transient local cache write failure/);
+  assert.equal(app.state.draft, 'my new changes');
+  assert.equal(app.state.task, task);
+  assert.deepEqual(writes, [[key, 'my new changes']]);
+  await app.back();
+  await app.openTask(task);
+  assert.equal(app.state.draft, 'my new changes');
+  assert.deepEqual(writes, [[key, 'my new changes'], [key, 'my new changes']]);
+});
+
+test('Harmony draft recovery joins an in-flight save before leaving and keeps the newer edit', async t => {
+  const { promise: paused, resolve: allowWrite } = Promise.withResolvers();
+  const { app, key, task, writes } = await draftRecoveryWorkspace(t, value => value === 'first edit' ? paused : undefined);
+  app.editDraft('first edit');
+  const debounceSave = app.flushDraft();
+  const leaving = app.back();
+  await Promise.resolve();
+  const taskDuringSave = app.state.task;
+  app.editDraft('newest edit');
+  allowWrite();
+  await Promise.all([debounceSave, leaving]);
+  assert.equal(taskDuringSave, task);
+  assert.deepEqual(writes, [[key, 'first edit'], [key, 'newest edit']]);
+  await app.openTask(task);
+  assert.equal(app.state.draft, 'newest edit');
+});
+
+test('Harmony draft recovery never restores a failed write after explicitly forgetting its computer', async t => {
+  const { promise: paused, reject: failWrite } = Promise.withResolvers();
+  const { app, key, host, store, writes } = await draftRecoveryWorkspace(t, () => paused);
+  app.editDraft('do not keep');
+  const saving = app.flushDraft();
+  const failed = assert.rejects(saving, /transient local cache write failure/);
+  const forgetting = app.forgetHost(host, true);
+  failWrite(new Error('transient local cache write failure'));
+  await Promise.all([failed, forgetting]);
+  await app.flushDraft();
+  assert.equal(app.state.task, '');
+  assert.equal(store.has(key), false);
+  assert.deepEqual(writes, [[key, 'do not keep']]);
+});
+
+test('Harmony draft recovery never drains text from a different task', async t => {
+  const { promise: paused, resolve: allowWrite } = Promise.withResolvers();
+  const { app, key, otherKey, other, writes } = await draftRecoveryWorkspace(t, value => value === 'first task changes' ? paused : undefined);
+  app.editDraft('first task changes');
+  const saving = app.flushDraft();
+  const openOther = app.openTask(other);
+  assert.equal(app.state.task, other);
+  app.editDraft('other task changes');
+  allowWrite();
+  await saving;
+  assert.deepEqual(writes, [[key, 'first task changes']]);
+  await openOther;
+  assert.equal(app.state.draft, 'other task changes');
+  await app.flushDraft();
+  assert.deepEqual(writes, [[key, 'first task changes'], [otherKey, 'other task changes']]);
+});
