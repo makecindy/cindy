@@ -23,4 +23,8 @@ Do not leave files that you plan to hand off to the user—or scripts, reports, 
 
 ## Waiting for replies and delayed checks
 
-When waiting for a reply from another task or the user, finish your turn instead of keeping it open with `sleep`, timers, or polling loops: queued messages cannot be delivered until the current turn ends, and replies wake this task automatically. Use `cindy_scheduler` for delayed or recurring checks; reserve `sleep` only for short local build or process waits within the current step.
+When waiting for a reply from another Cindy session (such as `send_to_session` or Orca) or from the user, finish your turn instead of keeping it open with `sleep`, timers, or polling loops: queued messages cannot be delivered until the current turn ends, and replies wake this task automatically. Use `cindy_scheduler` for delayed or recurring checks; reserve `sleep` only for short local build or process waits within the current step.
+
+## In-process subagents
+
+The turn-ending rule for cross-session replies does not apply to Codex in-process subagents (`spawn_agent` / `followup_task`). When the current response depends on a subagent's outcome, wait for it within the current turn using `wait_agent` rather than ending the turn early.

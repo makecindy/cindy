@@ -1588,6 +1588,8 @@ export interface AgentSessionHandle {
 
   requestGracefulStop?(opts?: { signal?: AbortSignal }): Promise<void>;
 
+  cancelPendingIdleWake?(): void;
+
   getCurrentTurnId?(): string | null;
 
   stopBackgroundTask?(taskId: string): Promise<void>;

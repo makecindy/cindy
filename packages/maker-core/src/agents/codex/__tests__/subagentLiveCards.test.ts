@@ -1299,4 +1299,189 @@ describe('createSubagentLiveCardTracker', () => {
     expect(tracker.size).toBe(0);
     expect(tracker.handleDescendantNotification('t-child', 'item/started', toolItem('x-1'))).toBeNull();
   });
+
+  it('reopens tracked cards only on confirmed followup_task completion and emits deltas for recovered cards', () => {
+    let clock = 1_000;
+    const tracker = createSubagentLiveCardTracker({ now: () => clock });
+    tracker.noteSpawnItem(v2SpawnItem('card-1', 't-child', '/root/tester'));
+    tracker.handleDescendantNotification('t-child', 'turn/completed', { turn: { status: 'failed' } });
+    expect(tracker.getRunningChildThreadIds()).toEqual([]);
+
+    expect(tracker.noteFollowupItem({
+      type: 'collabAgentToolCall',
+      id: 'followup-fail',
+      tool: 'sendInput',
+      status: 'inProgress',
+      receiverThreadIds: ['t-child'],
+    }, 'started')).toEqual([]);
+    expect(tracker.getRunningChildThreadIds()).toEqual([]);
+    expect(tracker.noteFollowupItem({
+      type: 'collabAgentToolCall',
+      id: 'followup-fail',
+      tool: 'sendInput',
+      status: 'failed',
+      receiverThreadIds: ['t-child'],
+    }, 'completed')).toEqual([]);
+    expect(tracker.getRunningChildThreadIds()).toEqual([]);
+    expect(tracker.hasRunning).toBe(false);
+
+    const reopened = tracker.noteFollowupItem({
+      type: 'collabAgentToolCall',
+      id: 'followup-1',
+      tool: 'sendInput',
+      status: 'completed',
+      receiverThreadIds: ['t-child'],
+    }, 'completed');
+    expect(reopened).toHaveLength(1);
+    expect(reopened[0]).toMatchObject({ taskId: 'card-1', status: 'running' });
+    expect(reopened[0].usageDelta).toBeUndefined();
+    expect(tracker.getRunningChildThreadIds()).toEqual(['t-child']);
+    expect(tracker.getCardThreadIds('card-1')).toEqual(['t-child']);
+    expect(tracker.isRecoveredFollowupCard('card-1')).toBe(false);
+
+    tracker.clear();
+    expect(tracker.noteFollowupItem({
+      type: 'collabAgentToolCall',
+      id: 'followup-2-fail',
+      tool: 'sendInput',
+      status: 'inProgress',
+      receiverThreadIds: ['t-reopened'],
+    }, 'started')).toEqual([]);
+    expect(tracker.noteFollowupItem({
+      type: 'collabAgentToolCall',
+      id: 'followup-2-fail',
+      tool: 'sendInput',
+      status: 'failed',
+      receiverThreadIds: ['t-reopened'],
+    }, 'completed')).toEqual([]);
+    expect(tracker.hasRunning).toBe(false);
+
+    clock = 2_000;
+    const recovered = tracker.noteFollowupItem({
+      type: 'collabAgentToolCall',
+      id: 'followup-2',
+      tool: 'sendInput',
+      status: 'completed',
+      receiverThreadIds: ['t-reopened'],
+    }, 'completed');
+    expect(recovered).toHaveLength(1);
+    expect(recovered[0]).toMatchObject({
+      taskId: 't-reopened',
+      status: 'running',
+      usageDelta: { totalTokens: 0, toolUses: 0, durationMs: 0 },
+    });
+    expect(tracker.isRecoveredFollowupCard('t-reopened')).toBe(true);
+    expect(tracker.getCardThreadIds('t-reopened')).toEqual(['t-reopened']);
+    expect(tracker.getRunningChildThreadIds()).toEqual(['t-reopened']);
+
+    clock = 4_000;
+    const afterTool = tracker.handleDescendantNotification('t-reopened', 'item/started', toolItem('followup-tool-1'));
+    expect(afterTool).toMatchObject({
+      toolUses: 1,
+      durationMs: 2_000,
+      usageDelta: { totalTokens: 0, toolUses: 1, durationMs: 2_000 },
+    });
+    const afterUsage = tracker.handleDescendantNotification('t-reopened', 'thread/tokenUsage/updated', {
+      tokenUsage: { total: { totalTokens: 500 } },
+    });
+    expect(afterUsage).toMatchObject({
+      totalTokens: 500,
+      toolUses: 1,
+      usageDelta: { totalTokens: 500, toolUses: 0, durationMs: 0 },
+    });
+    clock = 4_500;
+    const afterDone = tracker.handleDescendantNotification('t-reopened', 'turn/completed', {
+      turn: { status: 'completed' },
+    });
+    expect(afterDone).toMatchObject({
+      status: 'completed',
+      usageDelta: { totalTokens: 0, toolUses: 0, durationMs: 500 },
+    });
+  });
+
+  it('reports current thread status through getThreadStatus', () => {
+    const tracker = createSubagentLiveCardTracker({ now: () => 0 });
+    tracker.noteSpawnItem(v2SpawnItem('card-parent', 't-child', '/root/lead'));
+    expect(tracker.getThreadStatus('t-child')).toBe('running');
+    expect(tracker.getThreadStatus('t-missing')).toBeUndefined();
+    tracker.handleDescendantNotification('t-child', 'turn/completed', { turn: { status: 'completed' } });
+    expect(tracker.getThreadStatus('t-child')).toBe('completed');
+    expect(tracker.hasRunning).toBe(false);
+  });
+
+  it('preserves a newer child terminal when sendInput completion arrives after the child already finished', () => {
+    const tracker = createSubagentLiveCardTracker({ now: () => 0 });
+    tracker.noteSpawnItem(v2SpawnItem('card-1', 't-child', '/root/tester'));
+    tracker.handleDescendantNotification('t-child', 'turn/completed', { turn: { status: 'completed' } });
+
+    expect(tracker.noteFollowupItem({
+      type: 'collabAgentToolCall',
+      id: 'followup-fast',
+      tool: 'sendInput',
+      status: 'inProgress',
+      receiverThreadIds: ['t-child'],
+      agentsStates: {},
+    }, 'started')).toEqual([]);
+    tracker.handleDescendantNotification('t-child', 'turn/started', { turn: { id: 'c-2' } });
+    tracker.handleDescendantNotification('t-child', 'turn/completed', { turn: { id: 'c-2', status: 'completed' } });
+
+    expect(tracker.noteFollowupItem({
+      type: 'collabAgentToolCall',
+      id: 'followup-fast',
+      tool: 'sendInput',
+      status: 'completed',
+      receiverThreadIds: ['t-child'],
+      agentsStates: {},
+    }, 'completed')).toEqual([]);
+    expect(tracker.getThreadStatus('t-child')).toBe('completed');
+    expect(tracker.hasRunning).toBe(false);
+  });
+
+  it('clears spawn-failure latches when a confirmed follow-up already reports a terminal completed state', () => {
+    const tracker = createSubagentLiveCardTracker({ now: () => 0 });
+    tracker.noteSpawnItem({
+      type: 'collabAgentToolCall',
+      id: 'spawn-failed-card',
+      tool: 'spawnAgent',
+      status: 'failed',
+      receiverThreadIds: ['t-failed-child'],
+    }, 'completed');
+    expect(tracker.getThreadStatus('t-failed-child')).toBe('failed');
+
+    const updates = tracker.noteFollowupItem({
+      type: 'collabAgentToolCall',
+      id: 'followup-after-failed-spawn',
+      tool: 'sendInput',
+      status: 'completed',
+      receiverThreadIds: ['t-failed-child'],
+      agentsStates: {
+        't-failed-child': { status: 'completed' },
+      },
+    }, 'completed');
+    expect(updates).toHaveLength(1);
+    expect(updates[0]).toMatchObject({
+      taskId: 'spawn-failed-card',
+      status: 'completed',
+    });
+    expect(tracker.getThreadStatus('t-failed-child')).toBe('completed');
+    expect(tracker.hasRunning).toBe(false);
+
+    tracker.noteDescendantThread('t-untracked-failed', 't-parent-missing', undefined, true);
+    const recovered = tracker.noteFollowupItem({
+      type: 'collabAgentToolCall',
+      id: 'followup-recover-after-pending-failure',
+      tool: 'sendInput',
+      status: 'completed',
+      receiverThreadIds: ['t-untracked-failed'],
+      agentsStates: {
+        't-untracked-failed': { status: 'completed' },
+      },
+    }, 'completed');
+    expect(recovered).toHaveLength(1);
+    expect(recovered[0]).toMatchObject({
+      taskId: 't-untracked-failed',
+      status: 'completed',
+    });
+    expect(tracker.getThreadStatus('t-untracked-failed')).toBe('completed');
+  });
 });

@@ -23,7 +23,7 @@ Do not leave files that you plan to hand off to the user—or scripts, reports, 
 
 ## Waiting for replies and delayed checks
 
-When waiting for a reply from another task or the user, finish your turn instead of keeping it open with `sleep`, timers, or polling loops: queued messages cannot be delivered until the current turn ends, and replies wake this task automatically. Use `cindy_scheduler` for delayed or recurring checks; reserve `sleep` only for short local build or process waits within the current step.
+When waiting for a reply from another Cindy session (such as `send_to_session` or Orca) or from the user, finish your turn instead of keeping it open with `sleep`, timers, or polling loops: queued messages cannot be delivered until the current turn ends, and replies wake this task automatically. Use `cindy_scheduler` for delayed or recurring checks; reserve `sleep` only for short local build or process waits within the current step.
 
 Infer the user's primary language from the conversation and any explicit language preference. Whenever practical, use that language by default for reasoning, planning, explanations, and user-facing content. Preserve the language required by code, commands, identifiers, quoted material, external interfaces, or an explicit user request.
 
