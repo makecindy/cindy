@@ -249,6 +249,7 @@ interface LaneWaiter {
   groupId: string;
   clientId: string;
   accepted: boolean;
+  readyToAbort: Promise<boolean>;
   settle: (outcome: TurnOutcome) => void;
   refreshPendingInteraction?: () => void;
 }
@@ -487,8 +488,12 @@ export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
   const runtimes = new Map<string, GroupRuntime>();
   const waiters = new Map<string, LaneWaiter>();
   const interruptedLanes = new Set<string>();
-  const detached = new Set<Promise<unknown>>();
-  const track = (task: Promise<unknown>) => { detached.add(task); void task.finally(() => detached.delete(task)); };
+  const pending = new Set<Promise<unknown>>();
+  const track = (task: Promise<unknown>) => {
+    pending.add(task);
+    const forget = () => pending.delete(task);
+    void task.then(forget, forget);
+  };
   let disposed = false;
 
   const toGroupRow = (row: typeof botGroups.$inferSelect): GroupRow => ({
@@ -510,6 +515,7 @@ export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
     const runtime = runtimeFor(groupId);
     const next = runtime.tail.then(run, run);
     runtime.tail = next.catch(() => undefined);
+    track(runtime.tail);
     return next;
   };
 
@@ -984,9 +990,11 @@ export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
     isCancelled: () => boolean;
     afterDispatch?: () => Promise<void>;
   }): Promise<TurnOutcome> => {
+    if (disposed) return { kind: 'cancelled' };
     let settle!: (outcome: TurnOutcome) => void;
     const settled = new Promise<TurnOutcome>((resolve) => { settle = resolve; });
-    const waiter: LaneWaiter = { groupId: turn.groupId, clientId: turn.clientId, accepted: false, settle };
+    const readyToAbort = Promise.withResolvers<boolean>();
+    const waiter: LaneWaiter = { groupId: turn.groupId, clientId: turn.clientId, accepted: false, readyToAbort: readyToAbort.promise, settle };
     cancelWaiter(turn.sessionId);
     waiters.set(turn.sessionId, waiter);
     let dispatched: DispatchResult;
@@ -997,11 +1005,15 @@ export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
         persistedContent: `${UI_ACTION_TRIGGER_PREFIX}${turn.prompt}`,
         clientId: turn.clientId,
         ...(turn.attachments && turn.attachments.length > 0 ? { attachments: turn.attachments } : {}),
-        onAccepted: () => { waiter.accepted = true; },
+        onAccepted: () => {
+          waiter.accepted = true;
+          readyToAbort.resolve(true);
+        },
       });
     } catch (error) {
       dispatched = { ok: false, errorCode: 'DISPATCH_FAILED', message: error instanceof Error ? error.message : String(error) };
     }
+    readyToAbort.resolve(dispatched.ok);
     if (!dispatched.ok) {
       if (waiters.get(turn.sessionId) === waiter) waiters.delete(turn.sessionId);
       deps.log?.warn('Bot group turn was not accepted', { groupId: turn.groupId, errorCode: dispatched.errorCode });
@@ -1107,7 +1119,7 @@ export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
     scope?: DataOwnerBroadcastScope;
     subject?: string;
   }) => {
-    if (input.responders.length === 0) return;
+    if (disposed || input.responders.length === 0) return;
     track(runRound({ ...input, scope: input.scope }));
   };
 
@@ -1189,6 +1201,7 @@ export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
     fallback: (() => void) | null;
     scope?: DataOwnerBroadcastScope;
   }) => {
+    if (disposed) return;
     const runtime = runtimeFor(input.group.id);
     const planning: PlanningState = { cancelled: false, organizerBotId: input.organizer.botId, abort: new AbortController() };
     runtime.planning = planning;
@@ -1200,6 +1213,7 @@ export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
     planning: PlanningState,
     input: Parameters<typeof startPlanning>[0],
   ): Promise<void> => {
+    if (disposed || planning.cancelled) return;
     const groupId = input.group.id;
     let decision: PlanDecision | null = null;
     try {
@@ -1207,13 +1221,15 @@ export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
       const currentSteps = input.revisePlan
         ? (await readSteps(input.revisePlan.id)).map((step) => ({ botId: step.botId, task: step.task }))
         : undefined;
-      if (deps.decidePlan && !planning.cancelled) {
+      if (deps.decidePlan && !planning.cancelled && !disposed) {
+        const recent = await recentChat(groupId, input.requestSequence);
+        if (disposed || planning.cancelled) return;
         decision = await deps.decidePlan({
           mode: input.mode,
           groupName: input.group.name,
           organizerName: input.organizer.name,
           members: usable.map((member) => ({ botId: member.botId, name: member.name, description: member.description })),
-          recent: await recentChat(groupId, input.requestSequence),
+          recent,
           request: input.requestText,
           ...(input.requestAttachments.length > 0
             ? { requestAttachments: input.requestAttachments.map((attachment) => attachment.name) }
@@ -1320,7 +1336,7 @@ export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
       .where(and(eq(botGroupPlanSteps.planId, plan.id), eq(botGroupPlanSteps.position, step.position)));
     emit(plan.groupId, 'plan', scope);
     emit(plan.groupId, 'round', scope);
-    track(runStep(active, notes, scope));
+    if (!disposed) track(runStep(active, notes, scope));
   };
 
   const runStep = async (active: ActiveStep, initialNotes: StepNotes | null, scope?: DataOwnerBroadcastScope) => {
@@ -1890,10 +1906,20 @@ export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
     for (const sessionId of [...waiters.keys()]) cancelWaiter(sessionId);
   };
 
+  const abortTurn = async (sessionId: string, waiter: LaneWaiter) => {
+    try {
+      if (!await waiter.readyToAbort) return;
+      await deps.abortLane(sessionId, waiter.clientId);
+    } catch (error) {
+      deps.log?.warn('Bot group lane abort failed', { groupId: waiter.groupId, error: String(error) });
+    }
+  };
+
   const drain = async () => {
-    const queued = [...runtimes.values()].map(runtime => runtime.tail);
+    const active = [...waiters];
     dispose();
-    await Promise.allSettled([...queued, ...detached]);
+    for (const [sessionId, waiter] of active) track(abortTurn(sessionId, waiter));
+    while (pending.size > 0) await Promise.allSettled(pending);
   };
 
   const localRooms = Object.freeze({ serialize, createGroup, updateGroup, setMembers, deleteGroup, continueRound, stopRound, cancelRound, drain });

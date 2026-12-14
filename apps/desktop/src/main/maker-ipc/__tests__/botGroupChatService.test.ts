@@ -2055,6 +2055,105 @@ describe('local group room port', () => {
     await waitForIdle(harness, groupId);
   });
 
+  it.each(['dispose', 'drain'] as const)('%s prevents a queued message from starting planning', async mode => {
+    const decidePlan = vi.fn(async () => THREE_STEPS);
+    const harness = createHarness(() => null, { decidePlan });
+    const groupId = await createGroup(harness);
+    const gate = Promise.withResolvers<void>();
+    const held = harness.localRooms.serialize(groupId, () => gate.promise);
+    const sent = harness.service.sendMessage({ groupId, text: '一起做介绍页', division: true, clientId: 'queued-plan' });
+    await turns();
+    const stopping = mode === 'drain' ? harness.localRooms.drain() : harness.service.dispose();
+    gate.resolve();
+    await held;
+    expect(await sent).toMatchObject({ ok: true });
+    await stopping;
+    await turns();
+    expect(decidePlan).not.toHaveBeenCalled();
+    expect(harness.dispatches).toEqual([]);
+  });
+
+  it('drain waits for work enqueued by a retiring command after the initial queue was captured', async () => {
+    const harness = createHarness(() => null);
+    const gate = Promise.withResolvers<void>();
+    const queued = harness.localRooms.serialize('g1', async () => {
+      void harness.localRooms.serialize('g2', () => gate.promise);
+    });
+    let drained = false;
+    const draining = harness.localRooms.drain().then(() => { drained = true; });
+    await queued;
+    await turns();
+    expect(drained).toBe(false);
+    gate.resolve();
+    await draining;
+  });
+
+  it.each(['round', 'step'] as const)('drain awaits every dispatched %s lane abort even if another rejects', async kind => {
+    const gate = Promise.withResolvers<void>();
+    const abortLane = vi.fn(async (sessionId: string, _clientId?: string) => {
+      if (sessionId === 'lane-abu') throw new Error('already stopped');
+      await gate.promise;
+    });
+    const harness = createHarness(() => null, {
+      abortLane,
+      ...(kind === 'step' ? { decidePlan: async () => THREE_STEPS, workDir: fakeWorkDir() } : {}),
+    });
+    const groupId = await createGroup(harness);
+    if (kind === 'step') {
+      const plan = await proposePlan(harness, groupId);
+      expect(await harness.service.startPlan({ groupId, planId: plan.id })).toEqual({ ok: true });
+    } else {
+      await harness.service.sendMessage({ groupId, text: '大家好', mentions: NONE, clientId: 'active-round' });
+    }
+    await vi.waitFor(() => expect(harness.dispatches).toHaveLength(kind === 'step' ? 1 : 3));
+    let drained = false;
+    const draining = harness.localRooms.drain().then(() => { drained = true; });
+    await turns();
+    expect(abortLane).toHaveBeenCalledTimes(harness.dispatches.length);
+    for (const { sessionId, clientId } of harness.dispatches) expect(abortLane).toHaveBeenCalledWith(sessionId, clientId);
+    expect(drained).toBe(false);
+    gate.resolve();
+    await draining;
+    await harness.localRooms.drain();
+    expect(abortLane).toHaveBeenCalledTimes(harness.dispatches.length);
+  });
+
+  it('aborts a turn accepted during drain before dispatch returns', async () => {
+    const started = Promise.withResolvers<void>();
+    const accept = Promise.withResolvers<void>();
+    const stopped = Promise.withResolvers<void>();
+    const abortLane = vi.fn(async () => stopped.resolve());
+    const harness = createHarness(() => null, {
+      abortLane,
+      dispatch: async ({ onAccepted, targetSessionId }) => {
+        started.resolve();
+        await accept.promise;
+        await onAccepted();
+        await stopped.promise;
+        return { ok: true, targetSessionId, wakeKind: 'queued' };
+      },
+    });
+    const groupId = await createGroup(harness);
+    await harness.service.sendMessage({ groupId, text: '你好', mentions: { all: false, botIds: ['mimi'] }, clientId: 'pending' });
+    await started.promise;
+    const draining = harness.localRooms.drain();
+    await turns();
+    expect(abortLane).not.toHaveBeenCalled();
+    accept.resolve();
+    await draining;
+    expect(abortLane).toHaveBeenCalledOnce();
+  });
+
+  it('keeps desktop dispose synchronous without aborting lanes', async () => {
+    const harness = createHarness(() => null);
+    const groupId = await createGroup(harness);
+    await harness.service.sendMessage({ groupId, text: '你好', mentions: NONE, clientId: 'dispose' });
+    await vi.waitFor(() => expect(harness.dispatches).toHaveLength(3));
+    expect(harness.service.dispose()).toBeUndefined();
+    await turns();
+    expect(harness.abortLane).not.toHaveBeenCalled();
+  });
+
   it('drain waits for a round still preparing its lanes and dispatches nothing afterwards', async () => {
     let release!: () => void;
     const lanesReady = new Promise<void>(resolve => { release = resolve; });
