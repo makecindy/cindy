@@ -234,9 +234,33 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     regional?: { retire(): void; check(): void; link: RegionalLink };
     validUntil?: number;
     binding?: ReturnType<HostWindowRoles['open']>;
+    bindWindow?: (generation: number) => ReturnType<HostWindowRoles['open']>;
   };
   const documentLeases = new Map<string, DocumentLease>();
   const connectedLeases = new Map<string, DocumentLease>();
+  function advanceConnection() {
+    connectionGeneration += 1;
+    for (const lease of connectedLeases.values()) {
+      lease.binding?.stop();
+      lease.binding = undefined;
+      lease.regional?.retire();
+      lease.regional = undefined;
+    }
+  }
+  function currentBinding(lease: DocumentLease) {
+    if (!lease.bindWindow) return;
+    const binding = lease.binding ??= lease.bindWindow(connectionGeneration);
+    if (!binding) throw createIpcError('PERMISSION_DENIED', 'Original Host window unavailable');
+    binding.check();
+    return binding;
+  }
+  async function acquireDocument(lease: DocumentLease) {
+    const binding = currentBinding(lease);
+    lease.kickRenewal?.();
+    const ticket = await lease.ready;
+    binding?.check();
+    return { ticket, binding };
+  }
   function control(id: string, instance: string, owner: HostIpcOwnerView, command: Record<string, unknown>, signal = new AbortController().signal, stream?: ModelPageConnection) {
     return post(hostIpcPath(DOCUMENT_LIFETIME_CONTROL), {
       owner: { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.ownerGeneration }, ...command,
@@ -259,9 +283,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     const leases = stream ? connectedLeases : documentLeases;
     const old = leases.get(id);
     if (old?.instance === instance && old.stream === stream && matchesHostIpcOwnerStamp(old.owner, owner)) {
-      old.binding?.check();
-      old.kickRenewal?.();
-      return old.ready;
+      return acquireDocument(old);
     }
     if (old) finishDocument(id, 'release', leases);
     const isSameScope = () => !signal.aborted && instance === instanceId
@@ -274,13 +296,12 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       }
     };
     const born = Date.now();
-    const generation = connectionGeneration;
-    const binding = stream && deps.windows?.open(id, signal, stream, owner, born, () =>
+    const bindWindow = (generation: number) => stream && deps.windows?.open(id, signal, stream, owner, born, () =>
       generation === connectionGeneration && isSameScope() && !deps.isOwnerBoundaryPending?.() && deps.readOwner().canEnterApp);
+    const binding = bindWindow(connectionGeneration);
     const opened = control(id, instance, owner, { operation: 'open', born, windowBinding: binding?.metadata }, signal, stream);
-    const lease: DocumentLease = { instance, owner, stream, binding, ready: opened.then(reply => {
+    const lease: DocumentLease = { instance, owner, stream, binding, bindWindow: binding ? bindWindow : undefined, ready: opened.then(reply => {
       assertCurrent();
-      binding?.check();
       const ticket = (reply.body as { result?: unknown } | null)?.result;
       if (reply.status !== 200 || typeof ticket !== 'string') throw createIpcError('PERMISSION_DENIED', 'Host cannot verify the window lifetime');
       lease.ticket = ticket;
@@ -319,7 +340,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
             scheduleRetry(true);
             return;
           }
-          binding?.check();
+          currentBinding(lease);
           const sent = Date.now();
           if (!forced && sent >= validUntil) {
             stopRenewal(false);
@@ -364,7 +385,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       stream.signal.addEventListener('abort', drop, { once: true, signal });
       void lease.ready.catch(drop);
     }
-    return lease.ready;
+    return acquireDocument(lease);
   }
 
   function neverOpened(error: unknown): boolean {
@@ -450,7 +471,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
 
   function reattach(): Promise<string | null> {
     reattaching ??= (async () => {
-      connectionGeneration += 1;
+      advanceConnection();
       manifest = null;
       mismatched.clear();
       const attached = await attach();
@@ -615,26 +636,28 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       (entry.awaitsAcceptedWork === 'write' && hostIpcAccessForArgs(entry, wireArgs) === 'write');
     const send = async (caller: CallerScope | undefined, focusHeader?: string) => {
       if (isCurrent && !isCurrent(instance)) return;
+      let binding: DocumentLease['binding'];
       let lifetime: { documentTicket: string; writableSelections?: ReturnType<typeof takeClientDirectorySelections> } | undefined;
       if (documentPolicy.requiresDocumentLifetime(entry.channel)) {
         if (!caller?.id || !owner.dataOwnerId) throw createIpcError('PERMISSION_DENIED', 'Window authorization required');
         if (connected && (!stream || stream.signal.aborted || stream.instance !== instance ||
             deps.modelConnection?.() !== stream || !matchesHostIpcOwnerStamp(stream.owner, owner)))
           throw createIpcError('CONNECTION_CANCELLED', 'Window connection ended');
-        const documentTicket = await openDocument(caller.id, caller.signal, instance, owner, stream);
+        const document = await openDocument(caller.id, caller.signal, instance, owner, stream);
         if (stream && (stream.signal.aborted || deps.modelConnection?.() !== stream))
           throw createIpcError('CONNECTION_CANCELLED', 'Window connection ended');
         caller.signal.throwIfAborted();
         if (deps.isOwnerBoundaryPending?.() || !matchesHostIpcOwnerStamp(owner, deps.readOwner()))
           throw createIpcError('OWNER_CHANGED', 'Window account changed');
-        lifetime = { documentTicket };
+        lifetime = { documentTicket: document.ticket };
+        binding = document.binding;
         if (entry.channel === 'maker:set-writable-dirs' && typeof wireArgs[0] === 'string' && Array.isArray(wireArgs[1])) {
           lifetime.writableSelections = takeClientDirectorySelections({
             instance, document: caller.id, sessionId: wireArgs[0], owner,
           }, caller.signal, wireArgs[1]);
         }
       }
-      const download = stream && caller?.id ? connectedLeases.get(caller.id)?.binding?.subscribe(entry.channel, wireArgs) : undefined;
+      const download = binding?.subscribe(entry.channel, wireArgs);
       const reply = await post(hostIpcPath(entry.channel), {
         downloadId: download?.downloadId,
         ...lifetime,
@@ -681,7 +704,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     if (!error.instance) return;
     if (manifest?.instanceId === error.instance) manifest = null;
     if (instanceId === error.instance) {
-      connectionGeneration += 1;
+      advanceConnection();
       mismatched.clear();
       if (!pinned) instanceId = null;
     }
@@ -731,7 +754,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
             target.contents.isDestroyed() || target.frame.isDestroyed() || target.frame.detached) deny();
       };
       valid();
-      const documentTicket = await openDocument(id, signal, instance, owner, stream);
+      const { ticket: documentTicket } = await openDocument(id, signal, instance, owner, stream);
       const lease = connectedLeases.get(id);
       if (!lease || lease.stream !== stream || lease.ticket !== documentTicket) return deny();
       const check = () => {
@@ -923,7 +946,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       };
     },
     invalidate() {
-      connectionGeneration += 1;
+      advanceConnection();
       manifest = null;
       mismatched.clear();
       for (const controller of waitingForAcceptedWork) controller.abort();

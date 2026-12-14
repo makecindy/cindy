@@ -8,6 +8,7 @@ import { hostWallpaperProgressHeaders } from '@cindy/maker-shared/host-event-str
 import { createHostIpcDocumentPolicy, HOST_IPC_CALLER_DOCUMENT_HEADER, hostIpcFingerprint, type HostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { WALLPAPER_DOWNLOAD_PROGRESS_CHANNEL } from '../../shared/appearanceSettings.js';
 import type { ModelPageConnection } from '../../shared/officialModelPaging.js';
+import { DOCUMENT_LIFETIME_MS } from '../maker-ipc/writableDirectoryPickerGrant.js';
 import { isMainShellWindowUrl } from '../cindy-brain/scheduleSlot.js';
 import { createHostIpcProxy, registerHostIpcProxies } from '../host-ipc-proxy.js';
 import { startHostEventBridge } from '../host-delegation.js';
@@ -72,6 +73,9 @@ async function fixture(negotiate = true, challenge = randomBytes(32).toString('b
   const calls: Call[] = [];
   const pending: ReturnType<typeof Promise.withResolvers<void>>[] = [];
   const started = new EventEmitter();
+  const open = vi.spyOn(roles, 'open');
+  const beforeWrite = vi.fn<() => void>();
+  const opening = vi.fn<() => Promise<void> | void>();
   const proxy = createHostIpcProxy({
     instanceId: 'host', token: 'fixture', baseUrl: 'http://127.0.0.1', modelConnection: () => stream,
     windows: roles, documentPolicy: createHostIpcDocumentPolicy(entries), readOwner: () => ({ ...owner, canEnterApp: true }),
@@ -82,6 +86,8 @@ async function fixture(negotiate = true, challenge = randomBytes(32).toString('b
       const documentId = new Headers(init?.headers).get(HOST_IPC_CALLER_DOCUMENT_HEADER)!;
       const call: Call = { ...JSON.parse(String(init?.body)), documentId };
       calls.push(call);
+      if (call.operation === 'open') await opening();
+      if (call.args) beforeWrite();
       if (call.args && decodeURIComponent(String(url)).includes('ensure-wallpaper')) {
         const gate = Promise.withResolvers<void>();
         pending.push(gate);
@@ -120,7 +126,7 @@ async function fixture(negotiate = true, challenge = randomBytes(32).toString('b
     }
     return { sender, frame, event, invoke, download, destroy };
   }
-  return { calls, owner, page, original, streamId, deliver, stop, proxy, challenge };
+  return { calls, open, opening, beforeWrite, owner, page, original, streamId, deliver, stop, proxy, challenge };
 }
 
 it('attests each original main and secondary document once, only at open, without forwarding renderer roles', async () => {
@@ -187,6 +193,57 @@ it('keeps the legacy document body when the stream has not negotiated progress',
   await f.deliver({ ...download.packet, downloadId: 'unregistered' });
   expect(page.frame.send).not.toHaveBeenCalled();
   await expect(download.finish()).resolves.toBe(true);
+});
+
+it.each([true, false])('recovers on the same document and stream after a failed write, negotiated=%s', async negotiated => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  onTestFinished(() => { vi.useRealTimers(); });
+  const f = await fixture(negotiated);
+  const page = f.page();
+  const first = await page.download();
+  const opened = f.open.mock.results[0]!;
+  const original = opened.type === 'return' ? opened.value : undefined;
+  const stopped = original && vi.spyOn(original, 'stop');
+  f.beforeWrite.mockImplementationOnce(() => { throw new TypeError('offline', { cause: { code: 'ECONNREFUSED' } }); });
+  await expect(page.invoke()).rejects.toMatchObject({ code: 'CONNECTION_FAILED' });
+  const next = await page.download();
+  expect(next.packet.documentId).toBe(first.packet.documentId);
+  expect(f.calls.map(call => call.operation)).toEqual(['open', undefined, undefined, undefined]);
+  if (negotiated) {
+    expect(stopped).toHaveBeenCalledOnce();
+    expect(() => original!.check()).toThrow();
+    expect(f.open).toHaveBeenCalledTimes(2);
+    expect(next.packet.downloadId).toBeTruthy();
+    expect(next.packet.downloadId).not.toBe(first.packet.downloadId);
+    await f.deliver({ ...first.packet, progress: { ...progress, loaded: 12 } }, next.packet);
+    expect(page.frame.send.mock.calls).toEqual([[WALLPAPER_DOWNLOAD_PROGRESS_CHANNEL, progress]]);
+  } else {
+    expect(f.open).toHaveBeenCalledOnce();
+    expect(next.packet.downloadId).toBeUndefined();
+  }
+  await expect(next.finish()).resolves.toBe(true);
+  await expect(first.finish()).resolves.toBe(true);
+  await vi.advanceTimersByTimeAsync(DOCUMENT_LIFETIME_MS / 3);
+  expect(f.calls.at(-1)).toMatchObject({ operation: 'renew', documentId: first.packet.documentId, ticket: 'ticket' });
+  page.destroy();
+  await vi.advanceTimersByTimeAsync(DOCUMENT_LIFETIME_MS);
+  expect(f.calls.filter(call => call.operation).map(call => call.operation)).toEqual(['open', 'renew', 'retire']);
+});
+
+it('rejects the old caller while a replacement binding waits for the same Host ticket', async () => {
+  const f = await fixture();
+  const page = f.page();
+  const entered = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+  f.opening.mockImplementationOnce(() => { entered.resolve(); return resume.promise; });
+  const pending = page.invoke();
+  await entered.promise;
+  f.proxy.invalidate();
+  const next = page.invoke();
+  resume.resolve();
+  await expect(pending).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+  await expect(next).resolves.toBe(true);
+  expect(f.calls.map(call => call.operation)).toEqual(['open', undefined]);
+  expect(f.open).toHaveBeenCalledTimes(2);
 });
 
 it('dispatches concurrent downloads only to the subscribed top frame and stops on completion', async () => {
