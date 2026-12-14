@@ -189,7 +189,7 @@ function captureCodexAuthChain(startPath: string): PinnedCodexAuthChain | null {
     }
 
     if (!stat.isSymbolicLink() || stat.ino === 0n) changedSshSelection();
-    const visitKey = `${stat.dev}:${stat.ino}`;
+    const visitKey = `${stat.dev}:${stat.ino}:${comparableSshPath(parent.physical)}`;
     if (hops.length >= MAX_CODEX_AUTH_SYMLINK_HOPS || visited.has(visitKey)) changedSshSelection();
     visited.add(visitKey);
 

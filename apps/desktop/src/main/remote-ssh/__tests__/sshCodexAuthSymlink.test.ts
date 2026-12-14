@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { link, mkdir, mkdtemp, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { link, lstat, mkdir, mkdtemp, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -128,6 +128,64 @@ describe('captureCodexAuthFile symlink resolution and chain attestation', () => 
     expect((await chained.actions.check()).localExists).toBe(true);
     expect((await chained.actions.sync()).ok).toBe(true);
     expect(chained.publish).toHaveBeenCalledExactlyOnceWith(expect.anything(), payload);
+  });
+
+  it('checks and syncs acyclic hard-linked relative symlinks across nested directories while rejecting same-directory symlink loops', async () => {
+    if (process.platform === 'win32') return;
+    const root = await makeRoot();
+    const real = path.join(root, 'auth.json');
+    const dirA = path.join(root, 'a');
+    const dirB = path.join(dirA, 'b');
+    const managed = path.join(root, 'user-data', 'codex-home', 'auth.json');
+    const parentLink = path.join(dirA, 'auth.json');
+    const nestedLink = path.join(dirB, 'auth.json');
+    await Promise.all([
+      mkdir(dirB, { recursive: true }),
+      mkdir(path.dirname(managed), { recursive: true }),
+    ]);
+    const payload = '{"tokens":{"access_token":"dummy-hardlinked-relative-symlink"}}';
+    await writeFile(real, payload);
+    await symlink('../auth.json', parentLink, 'file');
+    await execFileAsync('ln', ['-P', parentLink, nestedLink]);
+
+    const [parentStat, nestedStat] = await Promise.all([
+      lstat(parentLink, { bigint: true }),
+      lstat(nestedLink, { bigint: true }),
+    ]);
+    expect(parentStat.isSymbolicLink()).toBe(true);
+    expect(nestedStat.isSymbolicLink()).toBe(true);
+    expect(nestedStat.dev).toBe(parentStat.dev);
+    expect(nestedStat.ino).toBe(parentStat.ino);
+
+    const direct = createAuthActions(managed, nestedLink);
+    expect((await direct.actions.check()).localExists).toBe(true);
+    expect((await direct.actions.sync()).ok).toBe(true);
+    expect(direct.publish).toHaveBeenCalledExactlyOnceWith(expect.anything(), payload);
+
+    await symlink(nestedLink, managed, 'file');
+    const chained = createAuthActions(managed, nestedLink);
+    expect((await chained.actions.check()).localExists).toBe(true);
+    expect((await chained.actions.sync()).ok).toBe(true);
+    expect(chained.publish).toHaveBeenCalledExactlyOnceWith(expect.anything(), payload);
+
+    let mutated = false;
+    const toctou = createAuthActions(managed, nestedLink, {
+      async afterSelect() {
+        mutated = true;
+        await rm(parentLink);
+      },
+    });
+    await expect(toctou.actions.sync()).rejects.toThrow('PRECONDITION_FAILED');
+    expect(mutated).toBe(true);
+    expect(toctou.publish).not.toHaveBeenCalled();
+
+    const loopDir = path.join(root, 'same-dir-loop');
+    await mkdir(loopDir, { recursive: true });
+    const loopA = path.join(loopDir, 'loop-a.json');
+    const loopB = path.join(loopDir, 'loop-b.json');
+    await symlink('loop-b.json', loopA, 'file');
+    await execFileAsync('ln', ['-P', loopA, loopB]);
+    expect(() => captureCodexAuthFile(loopA, loopA)).toThrow('PRECONDITION_FAILED');
   });
 
   it.each(['missing-file', 'missing-dir', 'enotdir-parent'] as const)(
