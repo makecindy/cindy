@@ -139,13 +139,13 @@ function readTrailingMembers(line: string, closers: number): Record<string, unkn
   return null;
 }
 
-function peekOversizedEnvelope(head: string, tail: string): OversizedEnvelope {
+function peekOversizedEnvelope(line: string): OversizedEnvelope {
   const envelope: OversizedEnvelope = {};
-  readEnvelopeMembers(head.slice(0, OVERSIZED_ENVELOPE_PEEK_CHARS), envelope);
+  readEnvelopeMembers(line.slice(0, OVERSIZED_ENVELOPE_PEEK_CHARS), envelope);
   if (envelope.turn) {
-    Object.assign(envelope.turn, readTrailingMembers(tail, 3));
+    Object.assign(envelope.turn, readTrailingMembers(line, 3));
   } else if (envelope.threadId === undefined || envelope.turnId === undefined) {
-    const params = readTrailingMembers(tail, 2);
+    const params = readTrailingMembers(line, 2);
     if (typeof params?.threadId === 'string') envelope.threadId ??= params.threadId;
     if (typeof params?.turnId === 'string') envelope.turnId ??= params.turnId;
   }
@@ -431,7 +431,10 @@ export class AppServerClient {
     transport.onLine((line) => this.handleLine(line), {
       maxBytes: this.maxLineBytes,
       peekChars: OVERSIZED_ENVELOPE_PEEK_CHARS,
-      onOversized: (head, tail, bytes) => this.handleOversizedLine(head, tail, bytes),
+      onOversized: (head, tail, bytes) => {
+        const sample = tail.length < OVERSIZED_ENVELOPE_PEEK_CHARS ? tail : head + tail;
+        this.handleOversizedLine(sample, bytes);
+      },
     });
     transport.onStderr?.((line) => this.handleStderrLine(line));
     transport.onClose((info) => this.handleTransportClose(info.reason));
@@ -604,7 +607,7 @@ export class AppServerClient {
     if (!line) return;
     const bytes = Buffer.byteLength(line);
     if (bytes > this.maxLineBytes) {
-      this.handleOversizedLine(line, line, bytes);
+      this.handleOversizedLine(line, bytes);
       return;
     }
 
@@ -640,9 +643,9 @@ export class AppServerClient {
     this.logger.warn('unrecognized incoming message', { bytes });
   }
 
-  private handleOversizedLine(head: string, tail: string, length: number): void {
+  private handleOversizedLine(line: string, length: number): void {
     const limit = this.maxLineBytes;
-    const { id, method, ...scope } = peekOversizedEnvelope(head, tail);
+    const { id, method, ...scope } = peekOversizedEnvelope(line);
     if (id !== undefined && method !== undefined) {
       this.logger.warn('oversized server request rejected', { method, id, length, limit });
       this.sendErrorResponse(id, {
