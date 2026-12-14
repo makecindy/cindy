@@ -66,7 +66,7 @@ export class WorktreeSizeQueue {
     if (expectedIdentity !== undefined && expectedIdentity !== identity) return null;
     const measure = async (probeSignal?: AbortSignal, hasAdmission?: () => Promise<boolean>, onStart?: () => void) => {
       if (await this.deps.identify(directory) !== identity || probeSignal?.aborted) return;
-      if (hasAdmission && !(await hasAdmission())) return;
+      if (hasAdmission && (!(await hasAdmission()) || await this.deps.identify(directory) !== identity)) return;
       if (probeSignal?.aborted) return;
       const value = await this.deps.measure(directory, mode, probeSignal, onStart);
       if (!value || await this.deps.identify(directory) !== identity) return null;

@@ -16,6 +16,7 @@ import { createDbClientForHandle } from '../../../desktop/src/main/localDb/clien
 import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { recentWorkdirs, sessions } from '../../../desktop/src/main/localDb/schema.ts';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
+import { worktreeProbeQueue } from '../../../desktop/src/main/worktree/worktreeProbeQueue.ts';
 import { worktreeProbeMetrics } from '../../../desktop/src/main/worktree/worktreeProbeDemand.ts';
 import { createHandoffProvisioningService } from '../../../desktop/src/main/worktree/handoffProvisioning.ts';
 import { DESKTOP_VISIBLE_SESSION_SOURCES } from '../../../desktop/src/shared/sessionSource.ts';
@@ -316,6 +317,62 @@ test('current size rechecks the session before starting an admitted scan', { tim
   assert.equal(result.body.result, null);
   assert.deepEqual(worktreeProbeMetrics.snapshot(), []);
 });
+
+test('current size does not start measuring a checkout replaced during session admission', { timeout: 15_000 }, async t => {
+  const { db, invoke, lifecycle, linked } = await fixture(t);
+  db.exec("UPDATE sessions SET project_dir = NULL WHERE id = 'session-a'");
+  worktreeProbeMetrics.reset();
+  const ready = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const original = lifecycle.browse.currentSize;
+  lifecycle.browse.currentSize = (sessionId, input, signal, admit) =>
+    original(sessionId, input, signal, async meta => {
+      ready.resolve();
+      await release.promise;
+      return admit(meta);
+    });
+  t.after(() => { release.resolve(); lifecycle.browse.currentSize = original; });
+  const read = invoke('worktree:current-size:v1', [{ sessionId: 'session-a', viewId: 'replace-during-admission' }]);
+  await ready.promise;
+  const originalDirectory = linked + '-original';
+  fs.renameSync(linked, originalDirectory);
+  fs.mkdirSync(linked);
+  fs.copyFileSync(path.join(originalDirectory, '.git'), path.join(linked, '.git'));
+  release.resolve();
+  const response = await read;
+  assert.equal(response.status, 200);
+  assert.equal(response.body.result, null);
+  assert.deepEqual(worktreeProbeMetrics.snapshot(), []);
+});
+
+for (const change of ['commondir', 'registration'] as const) {
+  test(`current size rechecks ${change} changed while queued`, { timeout: 15_000 }, async t => {
+    const { db, invoke, git, profile, repo, linked } = await fixture(t);
+    db.exec("UPDATE sessions SET project_dir = NULL WHERE id = 'session-a'");
+    const gitDir = git('-C', linked, 'rev-parse', '--absolute-git-dir').trim();
+    worktreeProbeMetrics.reset();
+    const release = Promise.withResolvers<void>();
+    const blocker = worktreeProbeQueue.enqueue(() => release.promise);
+    t.after(() => release.resolve());
+    const queued = Promise.withResolvers<void>();
+    const enqueue = worktreeProbeQueue.enqueue.bind(worktreeProbeQueue);
+    t.mock.method(worktreeProbeQueue, 'enqueue', (probe: () => Promise<unknown>, signal?: AbortSignal) => {
+      const result = enqueue(probe, signal);
+      queued.resolve();
+      return result;
+    });
+    const read = invoke('worktree:current-size:v1', [{ sessionId: 'session-a', viewId: 'changed-while-queued' }]);
+    await queued.promise;
+    if (change === 'commondir') fs.writeFileSync(path.join(gitDir, 'commondir'), path.join(repo, '.git', 'worktrees') + '\n');
+    else fs.writeFileSync(path.join(profile, 'worktrees.json'), JSON.stringify({ worktrees: {} }));
+    release.resolve();
+    await blocker;
+    const response = await read;
+    assert.equal(response.status, 200);
+    assert.equal(response.body.result, null);
+    assert.deepEqual(worktreeProbeMetrics.snapshot(), []);
+  });
+}
 
 test('closing the IPC request aborts the current size subscriber', { timeout: 15_000 }, async t => {
   const { invoke, lifecycle } = await fixture(t);

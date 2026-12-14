@@ -134,11 +134,12 @@ export function createWorktreeBrowseReads(profileDir: string) {
   return {
     async currentSize(sessionId: string, input: BrowseScope, signal: AbortSignal, admit: (meta: WorktreeMeta) => Promise<boolean>) {
       const row = input.scope.sessions.get(sessionId);
-      const meta = registry(input).find(entry => entry.sessionId === sessionId);
+      const readRegistration = () => registry(input).find(entry => entry.sessionId === sessionId);
+      const meta = readRegistration();
       const checkout = row?.worktreePath;
       if (!meta || meta.quarantinePath || !checkout || row.status === 'archived' || row.status === 'deleted') return null;
       if (!matchesLocalSessionCheckout(row, meta)) return null;
-      return measureSessionWorktree(meta, checkout, signal, () => admit(meta));
+      return measureSessionWorktree(meta, checkout, signal, () => admit(meta), readRegistration);
     },
     async registeredClutter(repo: string, input: BrowseScope, registeredProjects: readonly string[]) {
       const entries = readWorktreesForRead(profileDir);

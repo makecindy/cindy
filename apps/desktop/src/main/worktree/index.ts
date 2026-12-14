@@ -229,11 +229,14 @@ export function registerWorktreeIpc(
     const ref = await readLocalSessionCheckout(owner, sessionId);
     const directory = ref?.worktreePath;
     if (signal.aborted || !directory || !owner || owner !== getCurrentDbClientSnapshot()) return null;
-    const meta = worktreeStore.getForRead(sessionId);
-    if (!meta || meta.quarantinePath || (meta.ownerStamp && meta.ownerStamp.dataOwnerId !== owner.userId)
-      || !matchesLocalSessionCheckout(ref, meta)) return null;
+    const readRegistration = () => {
+      const registered = worktreeStore.getForRead(sessionId);
+      return registered?.ownerStamp && registered.ownerStamp.dataOwnerId !== owner.userId ? null : registered;
+    };
+    const meta = readRegistration();
+    if (!meta || meta.quarantinePath || !matchesLocalSessionCheckout(ref, meta)) return null;
     const result = await withWorktreeProbeEntry('current-size', () => measureSessionWorktree(meta, directory, signal,
-      () => sessionStillOwnsCheckout(owner, meta)));
+      () => sessionStillOwnsCheckout(owner, meta), readRegistration));
     return owner === getCurrentDbClientSnapshot() ? result : null;
   });
 

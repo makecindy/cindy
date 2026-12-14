@@ -11,8 +11,10 @@ describe('worktree size measurements', () => {
 
   it('serves the cache without waiting and serializes and deduplicates scans across callers', async () => {
     const completions: Array<() => void> = [];
+    const firstMeasurementStarted = Promise.withResolvers<void>();
     const measure = vi.fn(() => new Promise<typeof estimate>((resolve) => {
       completions.push(() => resolve(estimate));
+      firstMeasurementStarted.resolve();
     }));
     const queue = new WorktreeSizeQueue({ identify: async (name) => name, measure, isBusy: () => false });
     expect(await Promise.all([
@@ -20,6 +22,7 @@ describe('worktree size measurements', () => {
       queue.read('/a', '/a', 'background'),
       queue.read('/b', '/b', 'background'),
     ])).toEqual([null, null, null]);
+    await firstMeasurementStarted.promise;
     expect(measure).toHaveBeenCalledExactlyOnceWith('/a', 'background', expect.any(AbortSignal), expect.any(Function));
     completions[0]();
     await vi.advanceTimersByTimeAsync(250);
@@ -311,6 +314,23 @@ describe('worktree size measurements', () => {
     await expect(first).resolves.toMatchObject(estimate);
     await expect(second).resolves.toMatchObject(estimate);
     expect(measure).toHaveBeenCalledExactlyOnceWith('/shared', 'background', expect.any(AbortSignal), expect.any(Function));
+  });
+
+  it('does not invoke measure if the checkout identity changes during asynchronous admission', async () => {
+    const admitting = Promise.withResolvers<void>();
+    const admission = Promise.withResolvers<boolean>();
+    let identity = 'original';
+    const measure = vi.fn(async () => estimate);
+    const queue = new WorktreeSizeQueue({ identify: async () => identity, measure, isBusy: () => false });
+    const result = queue.read('/a', '/a', 'background', undefined, new AbortController().signal, false, identity, () => {
+      admitting.resolve();
+      return admission.promise;
+    });
+    await admitting.promise;
+    identity = 'replacement';
+    admission.resolve(true);
+    await expect(result).resolves.toBeNull();
+    expect(measure).not.toHaveBeenCalled();
   });
 
   it('retains a visible session size for six hours across different views', async () => {
