@@ -330,14 +330,16 @@ it('keeps an authorized offline device in the home cache when a pre-delete write
   });
   const staleWrite = cacheHomeListSnapshot(accountId, [deletedTask, { ...offlineTask, title: 'Updated offline task' }]);
   await writeStarted.promise;
+  let deletion!: Promise<boolean>;
   try {
     act(() => state.openDelete(device));
     apiFetch.mockResolvedValueOnce({ deviceId: device.deviceId, deleted: true });
-    await act(async () => expect(await state.confirmDelete()).toBe(true));
+    await act(async () => { deletion = state.confirmDelete(); });
   } finally {
     releaseWrite.resolve();
     await staleWrite;
   }
+  await act(async () => expect(await deletion).toBe(true));
   await flushHomeListSnapshotPersist();
 
   expect((await getCachedHomeListSnapshot(accountId)).map(({ deviceId }) => deviceId)).toEqual([offlineDeviceId]);
@@ -379,10 +381,13 @@ it('does not clear shared device state after an old-account deletion completes',
   expect(mocks.clearRevoked).not.toHaveBeenCalled();
 });
 
-it('does not treat deleted=false as successful deletion', async () => {
+it.each([
+  { deviceId: device.deviceId, deleted: false },
+  { deviceId: 'another-device', deleted: true },
+])('keeps device records without a successful deletion receipt for the target (%o)', async (receipt) => {
   await render();
   act(() => state.openDelete(device));
-  apiFetch.mockResolvedValueOnce({ deviceId: device.deviceId, deleted: false });
+  apiFetch.mockResolvedValueOnce(receipt);
   await act(async () => {
     expect(await state.confirmDelete()).toBe(false);
   });

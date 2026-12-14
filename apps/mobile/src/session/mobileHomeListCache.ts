@@ -49,6 +49,39 @@ export type CachedHomeListState = {
 
 let prefetchedHomeList: { userId: string; promise: Promise<CachedHomeListState> } | null = null;
 
+const noDeviceDeletions: ReadonlyMap<string, symbol> = new Map();
+const deviceDeletionsByUser = new Map<string, ReadonlyMap<string, symbol>>();
+const deviceDeletionListeners = new Set<() => void>();
+
+export function getHomeDeviceDeletions(userId: string): ReadonlyMap<string, symbol> {
+  return deviceDeletionsByUser.get(userId) ?? noDeviceDeletions;
+}
+
+export function subscribeHomeDeviceDeletions(listener: () => void): () => void {
+  deviceDeletionListeners.add(listener);
+  return () => { deviceDeletionListeners.delete(listener); };
+}
+
+function publishHomeDeviceDeletions(userId: string, deletions: ReadonlyMap<string, symbol>): void {
+  if (deletions.size) deviceDeletionsByUser.set(userId, deletions);
+  else deviceDeletionsByUser.delete(userId);
+  for (const listener of deviceDeletionListeners) listener();
+}
+
+export function reconcileHomeDeviceDeletions(
+  userId: string,
+  devices: readonly { deviceId: string }[],
+  deletionsAtRequestStart: ReadonlyMap<string, symbol>,
+): void {
+  const current = getHomeDeviceDeletions(userId);
+  if (!current.size || !deletionsAtRequestStart.size) return;
+  const remaining = new Map(current);
+  for (const { deviceId } of devices) {
+    if (current.get(deviceId) === deletionsAtRequestStart.get(deviceId)) remaining.delete(deviceId);
+  }
+  if (remaining.size !== current.size) publishHomeDeviceDeletions(userId, remaining);
+}
+
 async function readCachedHomeListStateFromStorage(userId: string): Promise<CachedHomeListState> {
   const empty: CachedHomeListState = { devices: [], displayOrder: null };
   if (typeof AsyncStorage.removeItem === 'function') {
@@ -87,12 +120,19 @@ export function prefetchCachedHomeListState(userId: string): void {
 
 export async function getCachedHomeListState(userId: string): Promise<CachedHomeListState> {
   const trimmed = userId.trim();
+  const deletionsAtReadStart = getHomeDeviceDeletions(trimmed);
+  let read: Promise<CachedHomeListState>;
   if (trimmed && prefetchedHomeList?.userId === trimmed) {
-    const { promise } = prefetchedHomeList;
+    read = prefetchedHomeList.promise;
     prefetchedHomeList = null;
-    return promise;
+  } else {
+    read = readCachedHomeListStateFromStorage(userId);
   }
-  return readCachedHomeListStateFromStorage(userId);
+  const state = await read;
+  const deletions = getHomeDeviceDeletions(trimmed);
+  return deletionsAtReadStart.size || deletions.size
+    ? { ...state, devices: state.devices.filter(({ deviceId }) => !deletionsAtReadStart.has(deviceId) && !deletions.has(deviceId)) }
+    : state;
 }
 
 let pendingWrite = Promise.resolve();
@@ -104,32 +144,61 @@ function enqueueHomeCacheWrite(write: () => Promise<void>): Promise<void> {
 }
 
 export function cacheHomeListSnapshot(userId: string, sessions: readonly RemoteSession[]): Promise<void> {
-  return enqueueHomeCacheWrite(() => writeHomeListSnapshot(userId, sessions));
+  const deletionsAtWriteStart = getHomeDeviceDeletions(userId);
+  return enqueueHomeCacheWrite(() => writeHomeListSnapshot(userId, sessions, deletionsAtWriteStart));
+}
+
+export function removeDeletedHomeDevice(userId: string, deviceId: string): Promise<void> {
+  if (!userId || !deviceId) return Promise.resolve();
+  const deletions = new Map(getHomeDeviceDeletions(userId));
+  deletions.set(deviceId, Symbol());
+  publishHomeDeviceDeletions(userId, deletions);
+  if (prefetchedHomeList?.userId === userId) prefetchedHomeList = null;
+  return updateStoredHomeList(userId, (saved) => {
+    const devices = saved.devices.filter(item => item?.deviceId !== deviceId);
+    if (devices.length === saved.devices.length) return false;
+    saved.devices = devices;
+    return true;
+  });
 }
 
 export function removeMissingHomeSession(userId: string, deviceId: string, sessionId: string, isCurrent: () => boolean): Promise<void> {
   if (!userId) return Promise.resolve();
+  return updateStoredHomeList(userId, (saved) => {
+    if (!isCurrent()) return false;
+    const device = saved.devices.find(item => item?.deviceId === deviceId);
+    if (!device || !Array.isArray(device.sessions) || !device.sessions.some(row => row?.id === sessionId)) return false;
+    device.sessions = device.sessions.filter(row => row?.id !== sessionId);
+    if (!device.sessions.length) saved.devices = saved.devices.filter(item => item !== device);
+    return true;
+  });
+}
+
+function updateStoredHomeList(userId: string, update: (saved: StoredHomeListCache) => boolean): Promise<void> {
   return enqueueHomeCacheWrite(async () => {
     const key = storageKeyForUser(userId);
     const raw = await AsyncStorage.getItem(key);
-    if (!raw || !isCurrent()) return;
+    if (!raw) return;
     const saved: StoredHomeListCache = JSON.parse(raw);
-    if (saved?.version !== 1 || !Array.isArray(saved.devices)) return;
-    const device = saved.devices.find(item => item?.deviceId === deviceId);
-    if (!device || !Array.isArray(device.sessions) || !device.sessions.some(row => row?.id === sessionId)) return;
-    device.sessions = device.sessions.filter(row => row?.id !== sessionId);
-    if (!device.sessions.length) saved.devices = saved.devices.filter(item => item !== device);
+    if (saved?.version !== 1 || !Array.isArray(saved.devices) || !update(saved)) return;
     lastPersistedContentByUser.delete(userId);
     if (saved.devices.length) await AsyncStorage.setItem(key, JSON.stringify(saved));
     else await AsyncStorage.removeItem(key);
   }).catch(() => undefined);
 }
 
-async function writeHomeListSnapshot(userId: string, sessions: readonly RemoteSession[]): Promise<void> {
+async function writeHomeListSnapshot(
+  userId: string,
+  sessions: readonly RemoteSession[],
+  deletionsAtWriteStart: ReadonlyMap<string, symbol>,
+): Promise<void> {
   if (!userId.trim()) return;
   const storageKey = storageKeyForUser(userId);
   const epoch = writeEpoch;
-  const grouped = groupSessionsByDevice(sessions);
+  const deletions = getHomeDeviceDeletions(userId);
+  const grouped = groupSessionsByDevice(sessions).filter(({ deviceId }) => (
+    !deletionsAtWriteStart.has(deviceId) && !deletions.has(deviceId)
+  ));
   for (const device of grouped) {
     device.projectAliases = projectAliasesForSessionList(projectAliasesForCache(userId, device.deviceId), device.sessions);
   }

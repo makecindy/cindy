@@ -367,8 +367,11 @@ import {
 import { homeNavigationOwner, useHomeMode } from '@/session/useHomeMode';
 import {
   getCachedHomeListState,
+  getHomeDeviceDeletions,
+  reconcileHomeDeviceDeletions,
   rememberHomeDisplayOrder,
   scheduleHomeListSnapshotPersist,
+  subscribeHomeDeviceDeletions,
 } from '@/session/mobileHomeListCache';
 import { startBoundedStartupRead } from '@/session/mobileHomeStartup';
 import {
@@ -707,6 +710,10 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const auth = useAuth();
   const { accountGeneration, deviceId: selfDeviceId, user } = auth;
   const homeCacheUserId = user?.id ?? '';
+  const homeDeviceDeletions = useSyncExternalStore(
+    subscribeHomeDeviceDeletions,
+    () => getHomeDeviceDeletions(homeCacheUserId),
+  );
   const {
     getDeviceConnections,
     getPresenceAvailability,
@@ -786,6 +793,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const lastPresenceBatchProcessedRef = useRef<readonly PresenceSnapshot[] | null>(null);
   const lastSyncedAtRef = useRef<number | null>(null);
   const [devices, setDevices] = useState<DeviceView[]>([]);
+  const listedHomeDevices = useMemo(() => homeDeviceDeletions.size
+    ? devices.filter(({ deviceId }) => !homeDeviceDeletions.has(deviceId))
+    : devices, [devices, homeDeviceDeletions]);
   const [directoryAuthoritative, setDirectoryAuthoritative] = useState(false);
   const [deviceRosterState, setDeviceRosterState] = useState<HomeDeviceRosterState>('none');
   const deviceRosterStateRef = useRef<HomeDeviceRosterState>('none');
@@ -1696,6 +1706,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         collectFreshPresenceDeviceIds(presenceFreshnessRef.current, presenceEpochAtFetchStart),
       );
       const directoryRequestedAt = { wall: Date.now(), mono: performance.now() };
+      const deletionsAtRequestStart = getHomeDeviceDeletions(homeCacheUserId);
       const res = await withTransientRemoteRetry(
         () => {
           if (homeAccountGenerationRef.current !== accountGenerationAtStart) {
@@ -1745,10 +1756,14 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         setRefreshing(true);
         return;
       }
-      const listedDevices = reconcileDeviceViews(res.devices).devices;
-      const serverDevices = staleDirectory
+      if (directoryComplete && res.accountDirectory === true) {
+        reconcileHomeDeviceDeletions(homeCacheUserId, res.devices, deletionsAtRequestStart);
+      }
+      const keepDevice = ({ deviceId }: DeviceView) => !getHomeDeviceDeletions(homeCacheUserId).has(deviceId);
+      const listedDevices = reconcileDeviceViews(res.devices.filter(keepDevice)).devices;
+      const serverDevices = (staleDirectory
         ? mergeDeviceViewsForStaleDirectory(listedDevices, devicesRef.current)
-        : mergeFreshPresence(listedDevices);
+        : mergeFreshPresence(listedDevices)).filter(keepDevice);
       const deviceRows = toDeviceListItems(serverDevices, now, revokedDevices);
       const availableRows = deviceRows.filter((item) => item.canOpen);
       const syncDeviceIds = resolveHomeDeviceSyncIds(
@@ -1821,7 +1836,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         || rosterVersionRef.current !== rosterVersionAtStart) return;
 
       const nextDevices = reconcileDeviceViews(
-        mergeFreshPresence(markDeviceViewsOffline(serverDevices, offlineDeviceIds)),
+        mergeFreshPresence(markDeviceViewsOffline(serverDevices, offlineDeviceIds)).filter(keepDevice),
       ).devices;
       const finalBudgetAllowsDisplay = budgetToken === 0
         || (directoryBudgetRef.current.token === budgetToken && !directoryBudgetRef.current.expired);
@@ -2203,7 +2218,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         blurredAt,
         lastSyncedAt: lastSyncedAtRef.current,
         now: Date.now(),
-        deviceIds: homeSyncRowsRef.current.map((item) => item.device.deviceId),
+        deviceIds: homeSyncRowsRef.current.map((item) => item.device.deviceId)
+          .filter((deviceId) => !getHomeDeviceDeletions(homeCacheUserId).has(deviceId)),
         freshness: homeListFreshnessRef.current,
         listMutationEpoch: (deviceId) => remoteSessionStore.captureDeviceSessionListMembershipEpoch(deviceId),
       });
@@ -2215,7 +2231,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       }
       refreshHomeScheduleIndexes();
       startSilentHomeSync();
-    }, [refillStaleHomeDevices, refreshHomeScheduleIndexes, startSilentHomeSync, accountGeneration, HOME_LIST_SUBSCRIPTION_OWNER]),
+    }, [refillStaleHomeDevices, refreshHomeScheduleIndexes, startSilentHomeSync, accountGeneration, HOME_LIST_SUBSCRIPTION_OWNER, homeCacheUserId]),
   );
 
   useFocusEffect(
@@ -2264,14 +2280,14 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       accountGeneration,
       HOME_LIST_SUBSCRIPTION_OWNER,
       deviceRosterState,
-      devices.length,
+      listedHomeDevices.length,
     );
     if (policy.publishIdentity) {
-      remoteSessionStore.setDeviceIdentity(devices.map((device) => ({ deviceId: device.deviceId, name: device.name })));
+      remoteSessionStore.setDeviceIdentity(listedHomeDevices.map((device) => ({ deviceId: device.deviceId, name: device.name })));
     }
     if (policy.publishDirectory) {
       remoteSessionStore.setDeviceDirectory(
-        devices.map((device) => ({
+        listedHomeDevices.map((device) => ({
           deviceId: device.deviceId,
           name: device.name,
           online: device.online,
@@ -2280,7 +2296,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         directoryAuthoritative,
       );
     }
-  }, [HOME_LIST_SUBSCRIPTION_OWNER, accountGeneration, deviceRosterState, devices, directoryAuthoritative, screenFocused]);
+  }, [HOME_LIST_SUBSCRIPTION_OWNER, accountGeneration, deviceRosterState, listedHomeDevices, directoryAuthoritative, screenFocused]);
 
   useDeviceLinkPresenceBatchEffect(
     deviceIdentityCacheReady,
@@ -2305,6 +2321,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       let anyChanged = false;
       const becameControllableDevices: DeviceView[] = [];
       for (const snap of snapshots) {
+        if (getHomeDeviceDeletions(homeCacheUserId).has(snap.deviceId)) continue;
         const result = patchDeviceViewsWithPresence(
           nextDevices,
           snap,
@@ -2405,7 +2422,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     directoryBudget, Date.now(), performance.now(),
   );
   if (directoryBudgetObservedExpired) scheduleDirectoryBudgetRetirement(directoryBudget, retireDirectoryBudget);
-  const visibleDevices = directoryBudgetObservedExpired ? EMPTY_DEVICES : devices;
+  const visibleDevices = directoryBudgetObservedExpired ? EMPTY_DEVICES : listedHomeDevices;
   useEffect(() => {
     if (visibleDevices.length > 0) recordMobileDeviceIconMetadata(visibleDevices);
   }, [visibleDevices]);
@@ -2804,7 +2821,12 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     return next;
   }, [homeStatusVersion, sessions]);
   const liveActivityIndex = useStableValue(liveActivityIndexRaw, mapContentEqual);
-  const homeSessions = useMemo(() => excludeOrcaWorkerSessions(sessions, visibleWorkerIds), [sessions, visibleWorkerIds]);
+  const homeSessions = useMemo(() => excludeOrcaWorkerSessions(
+    homeDeviceDeletions.size
+      ? sessions.filter((session) => !homeDeviceDeletions.has(session.deviceLinkDeviceId ?? ''))
+      : sessions,
+    visibleWorkerIds,
+  ), [homeDeviceDeletions, sessions, visibleWorkerIds]);
   const pluginIconTargets = useMemo(() => {
     const locals = new Set<string>();
     const remotes = new Map<string, { deviceId: string; agentDeviceId: string }>();

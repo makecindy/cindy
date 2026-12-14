@@ -5,6 +5,7 @@ import { DEVICE_LINK_API_BASE_URL, MOBILE_VISUAL_MOCK_ENABLED } from '@/config/e
 import { formatRemoteError } from '@/device-link/remoteStatus';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
+import { removeDeletedHomeDevice } from '@/session/mobileHomeListCache';
 import { i18n } from '@/i18n';
 import {
   getMobileAuthOwner,
@@ -270,15 +271,17 @@ export function useDeviceManagement(accountFetch: ApiFetch, focused: boolean, vi
         },
       );
       if (!isCurrent()) return false;
-      if (!result.deleted)
+      if (result.deleted !== true || result.deviceId !== target.deviceId)
         throw new Error(i18n.t('devices.management.deleteFailed'));
       setDevices((current) =>
         current.filter((device) => device.deviceId !== target.deviceId),
       );
       remoteSessionStore.removeDevice(target.deviceId);
+      let clearHomeCache: Promise<void> | undefined;
       if (accountDirectory && getSelfHostedRelayRouteGeneration() === route
         && getMobileAgentNetPreferences().generation === agentNetGeneration) {
         remoteSessionStore.removeDeviceFromDirectory(target.deviceId);
+        clearHomeCache = removeDeletedHomeDevice(owner.accountId, target.deviceId);
       }
       remoteSessionStore.setDeviceIdentity(
         remoteSessionStore
@@ -288,7 +291,8 @@ export function useDeviceManagement(accountFetch: ApiFetch, focused: boolean, vi
       revokedDevicesStore.clearRevoked(target.deviceId);
       void forgetMobileDeviceCustomIcon(target.deviceId);
       setDeleteTarget(null);
-      return true;
+      if (clearHomeCache) await clearHomeCache;
+      return isCurrent();
     } catch (cause) {
       if (!isCurrent()) return false;
       if ((cause as { code?: string })?.code !== 'ALREADY_EXISTS') {

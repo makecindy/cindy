@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cacheHomeListSnapshot, getCachedHomeListSnapshot } from '@/session/mobileHomeListCache';
+import {
+  cacheHomeListSnapshot,
+  getCachedHomeListSnapshot,
+  getHomeDeviceDeletions,
+  reconcileHomeDeviceDeletions,
+  removeDeletedHomeDevice,
+} from '@/session/mobileHomeListCache';
 import { hydrateRemoteProjectAliases, refreshRemoteProjectAliases, remoteProjectAliasesSnapshot, setRemoteProjectAliasesAccount } from '@/session/remoteProjectAliases';
 import { resolveProjectAliasForSessions } from '@cindy/maker-shared/project-alias-sync';
 import type { RemoteSession } from '@/session/types';
@@ -81,6 +87,31 @@ describe('mobileHomeListCache', () => {
     expect(label()).toBeNull();
     await cacheHomeListSnapshot(USER_ID, [row]);
     expect((await getCachedHomeListSnapshot(USER_ID))[0].projectAliases).toBeUndefined();
+  });
+
+  it('keeps a deletion across delayed reads and writes and allows fresh tasks after re-adding the device', async () => {
+    const accountId = 'readded-home-device-account';
+    const removed = makeSession('removed-task', 'removed-device');
+    const offline = makeSession('offline-task', 'offline-device');
+    const directory = [{ deviceId: 'removed-device' }, { deviceId: 'offline-device' }];
+    await cacheHomeListSnapshot(accountId, [removed, offline]);
+
+    const beforeDeletion = getHomeDeviceDeletions(accountId);
+    await removeDeletedHomeDevice(accountId, 'removed-device');
+    reconcileHomeDeviceDeletions(accountId, directory, beforeDeletion);
+    expect(getHomeDeviceDeletions(accountId).has('removed-device')).toBe(true);
+
+    const staleWrite = cacheHomeListSnapshot(accountId, [removed, offline]);
+    const readDuringDeletion = getCachedHomeListSnapshot(accountId);
+    reconcileHomeDeviceDeletions(accountId, directory, getHomeDeviceDeletions(accountId));
+    expect(getHomeDeviceDeletions(accountId).has('removed-device')).toBe(false);
+    await staleWrite;
+    expect((await readDuringDeletion).map(({ deviceId }) => deviceId)).toEqual(['offline-device']);
+    expect((await getCachedHomeListSnapshot(accountId)).map(({ deviceId }) => deviceId)).toEqual(['offline-device']);
+
+    await cacheHomeListSnapshot(accountId, [makeSession('fresh-task', 'removed-device'), offline]);
+    const snapshot = await getCachedHomeListSnapshot(accountId);
+    expect(snapshot.find(({ deviceId }) => deviceId === 'removed-device')?.sessions.map(({ id }) => id)).toEqual(['fresh-task']);
   });
 
   it('retains lane ownership, creator avatars and snooze deadlines across cold starts', async () => {
