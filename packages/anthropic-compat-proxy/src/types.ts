@@ -126,6 +126,10 @@ export interface ProxyLogger {
 export interface InboundAdmissionCtx {
   method: string;
   url: string;
+  authority?: string;
+  authorizationCount?: number;
+  apiKeyCount?: number;
+  connection?: string;
   headers: Record<string, string>;
 }
 
@@ -139,6 +143,7 @@ export interface ProxyOptions {
   upstream: string | null | undefined | (() => string | null | undefined);
   transformRequest?: RequestTransform[];
   authorizeInbound?: (ctx: InboundAdmissionCtx) => InboundRejection | null;
+  anthropicRequestErrors?: boolean;
   requestGuard?: (ctx: RequestTransformCtx) => {
     transformBody: (body: Buffer, ctx?: RequestTransformCtx) => Buffer;
     response: (headers: Readonly<Record<string, number | string | string[] | undefined>>) => Transform;
@@ -156,6 +161,7 @@ export interface ProxyOptions {
     ctx?: RequestTransformCtx,
   ) => RoutingDecision | null;
   responseObserver?: ResponseObserver;
+  localResponseObserver?: ResponseObserver;
   transformResponse?: ResponseTransform;
   logger?: ProxyLogger;
   recoveryRules?: RecoveryRule[];

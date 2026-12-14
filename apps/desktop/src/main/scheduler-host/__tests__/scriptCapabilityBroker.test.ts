@@ -8,6 +8,7 @@ import { PassThrough } from 'node:stream';
 
 import type { Schedule } from '@cindy/maker-scheduler';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION } from '@cindy/maker-core';
+import { LEGACY_FEISHU_PLUGIN_ID, PUBLIC_FEISHU_PLUGIN_ID } from '@cindy/maker-shared/feishu-plugin';
 import { GhostCardService } from '../../cindy-brain/cardService.js';
 import { GhostFsSlot } from '../../cindy-brain/fsSlot.js';
 import { GhostPipeDispatcher } from '../../cindy-brain/pipeDispatcher.js';
@@ -15,6 +16,8 @@ import type { GhostPipeToolCall, InstalledGhost } from '../../../shared/ghost.js
 import { installedGhostStoragePart, resolveInstalledGhost } from '../../../shared/pluginIdentity.js';
 import { SchedulerScriptCapabilityBroker } from '../script-capability-broker.desktop';
 import { SchedulerScriptCapabilityBroker as SharedBroker } from '../script-capability-broker';
+import { desktopScriptGhostResolverRuntime } from '../script-capability-ghosts.desktop';
+import { resolveScriptCapabilityStatuses } from '../script-capability-status';
 import { ScriptScheduleRunner } from '../script-runner';
 
 const spawnMock = vi.hoisted(() => vi.fn());
@@ -55,10 +58,14 @@ const registerCallMock = vi.hoisted(() => vi.fn());
 const finalizeCallMock = vi.hoisted(() => vi.fn());
 const findAvailableGhostMock = vi.hoisted(() => vi.fn());
 const findTrustedXdGhostMock = vi.hoisted(() => vi.fn());
+const findTrustedPublicFeishuMock = vi.hoisted(() => vi.fn());
+const accountConnectedMock = vi.hoisted(() => vi.fn());
 
 vi.mock('../../cindy-brain/index.js', () => ({
   findAvailableGhostForAuthorization: findAvailableGhostMock,
   findTrustedXdGhostForScript: findTrustedXdGhostMock,
+  findTrustedPublicFeishuGhostForScript: findTrustedPublicFeishuMock,
+  isGhostOauthAccountConnectedForScript: accountConnectedMock,
   getGhostPipeDispatcher: () => ({ callGhostTool: callGhostToolMock }),
   getGhostCardService: () => ({ registerCall: registerCallMock, finalizeCall: finalizeCallMock }),
 }));
@@ -110,6 +117,8 @@ describe('SchedulerScriptCapabilityBroker', () => {
     callGhostToolMock.mockImplementation(async (request: unknown) => ({ ok: true, result: request }));
     registerCallMock.mockReset();
     finalizeCallMock.mockReset();
+    findTrustedPublicFeishuMock.mockReset().mockReturnValue(null);
+    accountConnectedMock.mockReset().mockReturnValue(true);
     providerReads.current = true;
     for (const mock of [providerReads.models, providerReads.usage, providerReads.shares, providerReads.group, providerReads.remote]) mock.mockReset();
     mockAvailableGhosts(['xd-atlassian', 'xd-feishu'].map((id) => ({
@@ -264,7 +273,8 @@ describe('SchedulerScriptCapabilityBroker', () => {
   });
 
   it('reports unavailable host read ports and discoverable usage grants without loading desktop services', async () => {
-    const broker = new SharedBroker({}, { findTrustedXdGhostForScript: vi.fn(), getGhostCardService: vi.fn(),
+    const broker = new SharedBroker({}, { findTrustedXdGhostForScript: vi.fn(),
+      findTrustedPublicFeishuGhostForScript: vi.fn(), isScriptGhostAccountConnected: vi.fn(), getGhostCardService: vi.fn(),
       getGhostPipeDispatcher: vi.fn(), tryGetOrcaCollabService: vi.fn(),
       getSessionRowSnapshotStrict: vi.fn(), restoreArchivedSessionForSend: vi.fn() });
     for (const [method, capability] of [
@@ -576,6 +586,33 @@ describe('SchedulerScriptCapabilityBroker', () => {
     expect(callGhostToolMock).not.toHaveBeenCalled();
     expect(registerCallMock).not.toHaveBeenCalled();
     expect(finalizeCallMock).not.toHaveBeenCalled();
+  });
+
+  it('routes feishu.read and its status through the desktop trusted public feishu lookup', async () => {
+    const feishu: InstalledGhost = {
+      ...makeInstalledGhost(PUBLIC_FEISHU_PLUGIN_ID),
+      namespace: null, namespaceState: 'confirmed', dir: '/fake/ghosts/_ns/_root/' + PUBLIC_FEISHU_PLUGIN_ID,
+    };
+    findTrustedPublicFeishuMock.mockReturnValue(feishu);
+    const read = () => new SchedulerScriptCapabilityBroker().call(
+      { method: 'feishu.recent_chats', params: {} }, new Set(['feishu.read']), { schedule: schedule() },
+    );
+    await read();
+    expect(callGhostToolMock).toHaveBeenLastCalledWith(expect.objectContaining({ ghostId: installedGhostStoragePart(feishu) }));
+    expect(resolveScriptCapabilityStatuses(desktopScriptGhostResolverRuntime)
+      .find((status) => status.capability === 'feishu.read')).toEqual({ capability: 'feishu.read', state: 'ok' });
+
+    accountConnectedMock.mockImplementation((ghost: InstalledGhost) => ghost.manifest.id === LEGACY_FEISHU_PLUGIN_ID);
+    await read();
+    expect(callGhostToolMock).toHaveBeenLastCalledWith(expect.objectContaining({ ghostId: LEGACY_FEISHU_PLUGIN_ID }));
+
+    mockAvailableGhosts([]);
+    findTrustedPublicFeishuMock.mockReturnValue(null);
+    await expect(read()).rejects.toMatchObject({ code: 'GHOST_NOT_FOUND' });
+    expect(resolveScriptCapabilityStatuses(desktopScriptGhostResolverRuntime)
+      .find((status) => status.capability === 'feishu.read')).toEqual({
+      capability: 'feishu.read', state: 'ghost-missing', ghostName: PUBLIC_FEISHU_PLUGIN_ID,
+    });
   });
 
   it('lists recently-active feishu chats and forwards incremental start_time', async () => {

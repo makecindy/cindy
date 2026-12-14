@@ -55,6 +55,14 @@ it('preserves the steer projection while accepting legacy Host replies', () => {
   expect(entry.map?.({ ok: false })).toBe(false);
 });
 
+it('forwards the steer options so a queued row can be steered on Host', () => {
+  const entry = HOST_CONTRACT_CHANNELS.find(c => c.desktopChannel === 'maker:input:steer')!;
+  const item = { clientId: 'c', text: 'go' };
+  expect(entry.body?.(['s', item, { removeFromQueue: true, expectedClearBoundaryMs: 42 }]))
+    .toEqual({ sessionId: 's', item, options: { removeFromQueue: true, expectedClearBoundaryMs: 42 } });
+  expect(entry.body?.(['s', item])).toEqual({ sessionId: 's', item });
+});
+
 it('forwards the remote control options for set-hold, like remove', () => {
   const entry = HOST_CONTRACT_CHANNELS.find(c => c.desktopChannel === 'maker:input:set-hold')!;
   expect(entry.body?.(['s', 'c', { expectedClearBoundaryMs: 42 }]))
@@ -109,6 +117,17 @@ it('maps ack-interrupted and dismiss-error to their Host routes', () => {
   const clear = HOST_CONTRACT_CHANNELS.find(c => c.desktopChannel === 'notification:clear-session-attention')!;
   expect(clear.hostPath).toBe('/api/notifications/clear-session-attention');
   expect(clear.body?.(['s1', 'explicit'])).toEqual({ sessionId: 's1', intent: 'explicit' });
+  expect(clear.body?.(['s1', 'explicit', 'manual:tok-1'])).toEqual({
+    sessionId: 's1',
+    intent: 'explicit',
+    expectedCompletionToken: 'manual:tok-1',
+  });
+  const markUnread = HOST_CONTRACT_CHANNELS.find(c => c.desktopChannel === 'notification:mark-session-unread')!;
+  expect(markUnread.hostPath).toBe('/api/notifications/mark-session-unread');
+  expect(markUnread.body?.(['s1'])).toEqual({ sessionId: 's1' });
+  const listManualUnread = HOST_CONTRACT_CHANNELS.find(c => c.desktopChannel === 'notification:list-manual-unread')!;
+  expect(listManualUnread.hostPath).toBe('/api/notifications/list-manual-unread');
+  expect(listManualUnread.body?.([])).toBeNull();
   const retry = HOST_CONTRACT_CHANNELS.find(c => c.desktopChannel === 'maker:input:retry-last-error')!;
   expect(retry.body?.(['s1'])).toEqual({ sessionId: 's1' });
   expect(retry.body?.(['s1', { ownerConfirmed: true }])).toEqual({ sessionId: 's1' });
@@ -118,6 +137,17 @@ it('maps ack-interrupted and dismiss-error to their Host routes', () => {
     confirmedRecoveryClientId: 'r-1',
   });
   expect(retry.body?.(['s1', { ownerConfirmed: false, confirmedRecoveryClientId: 'r-1' }])).toEqual({ sessionId: 's1' });
+  expect(retry.body?.(['s1', { expectedTailRecoveryId: 't-1' }])).toEqual({ sessionId: 's1', expectedTailRecoveryId: 't-1' });
+  expect(retry.body?.(['s1', { ownerConfirmed: true, confirmedRecoveryClientId: 'r-1', expectedTailRecoveryId: 't-1' }])).toEqual({
+    sessionId: 's1', ownerConfirmed: true, confirmedRecoveryClientId: 'r-1', expectedTailRecoveryId: 't-1',
+  });
+  const clearError = HOST_CONTRACT_CHANNELS.find(c => c.desktopChannel === 'maker:input:clear-error')!;
+  expect(clearError.body?.(['s1'])).toEqual({ sessionId: 's1' });
+  expect(clearError.body?.(['s1', { expectedClearBoundaryMs: 1 }])).toEqual({ sessionId: 's1' });
+  const omittedClearBody = clearError.body?.(['s1', { expectedTailRecoveryId: undefined }]) as Record<string, unknown>;
+  expect(omittedClearBody).toStrictEqual({ sessionId: 's1' });
+  expect(Object.hasOwn(omittedClearBody, 'expectedTailRecoveryId')).toBe(false);
+  expect(clearError.body?.(['s1', { expectedTailRecoveryId: 7 }])).toEqual({ sessionId: 's1', expectedTailRecoveryId: 7 });
 });
 
 it('maps session runtime-control and around-client-id routes with trustedRenderer admission', () => {

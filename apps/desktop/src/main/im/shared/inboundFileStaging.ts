@@ -15,7 +15,7 @@ const SESSIONS_DIR = 'sessions';
 export const STAGING_MAX_AGE_MS = 24 * 60 * 60 * 1_000;
 const SWEEP_INTERVAL_MS = 60 * 60 * 1_000;
 
-type Integration = Parameters<IMHostFileStaging['stage']>[0]['integration'] | 'plugin';
+type Integration = Parameters<IMHostFileStaging['stage']>[0]['integration'] | 'plugin' | 'handoff';
 
 const lastSweepAt = new Map<string, number>();
 const UUID_PREFIX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-/i;
@@ -39,23 +39,23 @@ function truncateUtf8(value: string, maxBytes: number): string {
   return out;
 }
 
-export function sanitizeInboundFileName(name: string): string {
+export function sanitizeInboundFileName(name: string, maxBytes = MAX_NAME_BYTES): string {
   const base = path.basename(name.replace(/\\/g, '/'));
   // eslint-disable-next-line no-control-regex
   const cleaned = base.replace(/[\u0000-\u001f<>:"/\\|?*]/g, '_').replace(/^\.+/, '').trim();
   if (!cleaned) return 'attachment';
-  if (Buffer.byteLength(cleaned, 'utf8') <= MAX_NAME_BYTES) return cleaned;
+  if (Buffer.byteLength(cleaned, 'utf8') <= maxBytes) return cleaned;
   const rawExt = path.extname(cleaned);
   const ext = Buffer.byteLength(rawExt, 'utf8') <= 16 ? rawExt : '';
   const stem = cleaned.slice(0, cleaned.length - rawExt.length);
-  return `${truncateUtf8(stem, MAX_NAME_BYTES - Buffer.byteLength(ext, 'utf8'))}${ext}` || 'attachment';
+  return `${truncateUtf8(stem, maxBytes - Buffer.byteLength(ext, 'utf8'))}${ext}` || 'attachment';
 }
 
 function stagingDir(integration: Integration): string {
   return path.resolve(ownerScopedImUserDataPath(ROOT_DIR, integration, STAGING_DIR));
 }
 
-async function sweepStaleStaging(dir: string, now: number): Promise<void> {
+async function sweepStaleStaging(dir: string, now: number, assertWritable?: () => void): Promise<void> {
   const last = lastSweepAt.get(dir) ?? 0;
   if (now - last < SWEEP_INTERVAL_MS) return;
   lastSweepAt.set(dir, now);
@@ -71,6 +71,7 @@ async function sweepStaleStaging(dir: string, now: number): Promise<void> {
       try {
         const stat = await fs.lstat(candidate);
         if (stat.isFile() && now - stat.mtimeMs > STAGING_MAX_AGE_MS) {
+          assertWritable?.();
           await fs.rm(candidate, { force: true });
         }
       } catch {
@@ -83,19 +84,32 @@ export async function stageInboundFile(params: {
   integration: Integration;
   buffer: Uint8Array;
   fileName: string;
-}): Promise<{ absPath: string; discard: () => Promise<void> }> {
+}, assertWritable?: () => void): Promise<{ absPath: string; discard: () => Promise<void> }> {
   const dir = stagingDir(params.integration);
+  assertWritable?.();
   await fs.mkdir(dir, { recursive: true });
-  void sweepStaleStaging(dir, Date.now()).catch(() => undefined);
+  void sweepStaleStaging(dir, Date.now(), assertWritable).catch(() => undefined);
   const absPath = path.join(dir, `${randomUUID()}-${sanitizeInboundFileName(params.fileName)}`);
   if (!isWithin(dir, absPath)) throw new Error('IM_INBOUND_FILE_PATH_OUT_OF_BOUNDS');
-  await fs.writeFile(absPath, params.buffer, { flag: 'wx' });
-  return {
-    absPath,
-    discard: async () => {
-      await fs.rm(absPath, { force: true });
-    },
-  };
+  assertWritable?.();
+  const discard = () => fs.rm(absPath, { force: true });
+  if (!assertWritable) {
+    await fs.writeFile(absPath, params.buffer, { flag: 'wx' });
+    return { absPath, discard };
+  }
+  const file = await fs.open(absPath, 'wx');
+  try {
+    try {
+      assertWritable();
+      await file.writeFile(params.buffer);
+    } finally {
+      await file.close();
+    }
+  } catch (error) {
+    await discard();
+    throw error;
+  }
+  return { absPath, discard };
 }
 
 export const inboundFileStaging: IMHostFileStaging = { stage: stageInboundFile };

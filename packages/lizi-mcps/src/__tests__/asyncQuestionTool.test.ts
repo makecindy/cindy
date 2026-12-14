@@ -69,13 +69,18 @@ it.each(['codex', 'claude-code'] as const)('keeps one choice entry per harness w
     mcpCallerKind: 'root', mcpCallerAttested: true,
   };
   const ask = vi.fn(() => ({ request_id: 'question', questions: [{ request_id: 'question', question: 'Which scope?' }], pending_count: 1 }));
-  const { client, close } = await connect({ askUserQuestionAsync: ask }, factoryKind, () => context);
+  const { client, close } = await connect({ askUserQuestionAsync: ask, manageUserQuestions: () => ({ questions: [] }) }, factoryKind, () => context);
   try {
     const claudePrefix = await client.listTools();
     for (const agentKind of ['codex', 'pi', 'unknown', 'claude-code', 'codex']) {
       context = { ...context, agentKind };
       const supported = agentKind === 'claude-code' || agentKind === 'pi';
-      expect((await client.listTools()).tools.some((t) => t.name === 'ask_user_question_async')).toBe(supported);
+      const { tools } = await client.listTools();
+      const asyncQuestion = tools.find((t) => t.name === 'ask_user_question_async');
+      expect(asyncQuestion !== undefined).toBe(supported);
+      expect(asyncQuestion?._meta?.['anthropic/alwaysLoad']).toBe(agentKind === 'claude-code' ? true : undefined);
+      expect(tools.filter((t) => t._meta?.['anthropic/alwaysLoad'] === true).map((t) => t.name))
+        .toEqual(agentKind === 'claude-code' ? ['ask_user_question_async'] : []);
       ask.mockClear();
       const result = await client.callTool({ name: 'ask_user_question_async', arguments: { questions } });
       expect(result.isError === true).toBe(!supported);

@@ -10,6 +10,7 @@ import './side-chat';
 import './group-thread';
 import './group-thread-list';
 import './dm-thread';
+import './bot-glance';
 import './background-tasks';
 import './resource-usage';
 import './plugin-view';

@@ -15,6 +15,7 @@ import { createDbClientForHandle } from '../../../desktop/src/main/localDb/clien
 import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { recentWorkdirs, sessions } from '../../../desktop/src/main/localDb/schema.ts';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
+import { worktreeProbeQueue } from '../../../desktop/src/main/worktree/worktreeProbeQueue.ts';
 import { createHandoffProvisioningService } from '../../../desktop/src/main/worktree/handoffProvisioning.ts';
 import { DESKTOP_VISIBLE_SESSION_SOURCES } from '../../../desktop/src/shared/sessionSource.ts';
 import { holdError } from '../agent/profile-hold.ts';
@@ -38,6 +39,7 @@ function fingerprint(root: string, observeMtimes = false) {
 }
 
 async function fixture(context: TestContext, { nonRepoRoots = 0 } = {}) {
+  context.mock.method(os, 'loadavg', () => [0, 0, 0]);
   const t = lifoCleanup(context);
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-git-nav-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -116,6 +118,7 @@ async function fixture(context: TestContext, { nonRepoRoots = 0 } = {}) {
   const lifecycle = createHostWorktreeLifecycle(profile);
   const outcomes: string[] = [];
   const bindings = gitWorktreeIpcBindings({
+    assertWritable: () => { throw holdError('Synthetic hold'); }, profileHoldGeneration: () => 0,
     getWorktree: () => lifecycle,
     listWorktreeProvisioning: provisioning.listSnapshots,
     isOwnerCurrent: stamp => stamp.dataOwnerId === owner.dataOwnerId && stamp.ownerGeneration === owner.ownerGeneration,
@@ -147,9 +150,18 @@ async function fixture(context: TestContext, { nonRepoRoots = 0 } = {}) {
     return { status: response.status, body: await response.json() };
   }
   const read = async (channel: string, ...args: unknown[]) => {
-    const { status, body } = await invoke('worktree:' + channel, args);
-    assert.equal(status, 200, JSON.stringify(body));
-    return body.result;
+    const request = async (name: string, params: unknown[]) => {
+      const { status, body } = await invoke('worktree:' + name, params);
+      assert.equal(status, 200, JSON.stringify(body));
+      return body.result;
+    };
+    if (channel !== 'cleanup-candidates' && channel !== 'storage-overview') return request(channel, args);
+    const v2 = channel + ':v2';
+    const refresh = channel === 'cleanup-candidates' ? [{ ...(args[0] as object), refreshSizes: true }] : [true];
+    const snapshot = channel === 'cleanup-candidates' ? args : [false];
+    await request(v2, refresh);
+    await worktreeProbeQueue.enqueue(async () => {});
+    return request(v2, snapshot);
   };
   return { t, root, profile, repo, linked, idle, foreign, quarantine, outside, nested, otherRepo, db, git, lifecycle, outcomes, invoke, read,
     switchOwner: () => { owner = { dataOwnerId: 'synthetic-b', ownerGeneration: 2 }; },
@@ -189,7 +201,9 @@ test('Host Git navigation reads under hold without changing the profile, SQLite 
   assert.equal(clutter.worktreeCount, 2);
   assert.deepEqual(clutter.protectedWorktreePaths, [linked]);
   assert.equal(clutter.idleWorktreeCount, 1);
-  assert.ok(clutter.estimatedIdleBytes > 0);
+  const clutterV2 = await read('workspace-clutter-summary:v2', { baseRepo: repo });
+  assert.equal(clutterV2.idleWorktreeCount, 1);
+  assert.ok(clutterV2.sizeMeasuredAt === undefined || Number.isFinite(clutterV2.sizeMeasuredAt));
   const storage = await read('storage-overview');
   assert.deepEqual(storage.repos.map((item: { baseRepo: string; idleCount: number; safePaths: string[] }) =>
     [item.baseRepo, item.idleCount, item.safePaths]), [[repo, 1, [idle]]]);
@@ -549,4 +563,166 @@ test('Host branch list enforces the Git output and time ceilings', {
     assert.equal(result.body.error.code, 'INTERNAL');
   }
   assert.equal(fs.existsSync(timeoutCompleted), false, 'the timed-out child was stopped');
+});
+
+test('Host worktree:list-sparse-profiles reads repo-configured profiles within read scope', { timeout: 15_000 }, async t => {
+  const { repo, otherRepo, read, invoke } = await fixture(t);
+  assert.deepEqual(await read('list-sparse-profiles', { baseRepo: repo }), {
+    profiles: [],
+  });
+  fs.mkdirSync(path.join(repo, '.cindy'), { recursive: true });
+  fs.writeFileSync(path.join(repo, '.cindy', 'worktree-profiles.json'), JSON.stringify({
+    schema_version: 1,
+    default_profile: 'docs',
+    profiles: {
+      docs: { summary: 'Docs only', sparse_mode: 'cone', sparse_paths: ['docs'] },
+    },
+  }));
+  const listed = await read('list-sparse-profiles', { baseRepo: repo });
+  assert.equal(listed.defaultProfile, 'docs');
+  assert.deepEqual(listed.profiles, [
+    { id: 'docs', summary: 'Docs only', pathCount: 1 },
+  ]);
+  const denied = await invoke('worktree:list-sparse-profiles', [{ baseRepo: otherRepo }]);
+  assert.equal(denied.status, 403);
+});
+
+test('Host cleanup reads never start fsmonitor and trip consecutive timeout circuit through boundedStatusGit', { timeout: 120_000 }, async t => {
+  const { root, db, git, repo, linked, idle, lifecycle, read } = await fixture(t);
+  db.exec("UPDATE sessions SET status = 'archived' WHERE id = 'session-a'");
+  const extraIdle: string[] = [];
+  for (let i = 0; i < 8; i += 1) {
+    const wt = path.join(repo, '.cindy-worktrees', `idle-extra-${i}`);
+    git('worktree', 'add', '-b', `cindy/idle-extra-${i}`, wt, 'main');
+    extraIdle.push(wt);
+  }
+  const allOwned = [linked, idle, ...extraIdle];
+  const markerPath = path.join(root, 'host-fsmonitor-hook.marker');
+  const hookScriptPath = path.join(root, 'host-fsmonitor-hook.cjs');
+
+  const isDaemonRunning = (cwd: string): boolean => {
+    try {
+      git('-C', cwd, 'fsmonitor--daemon', 'status');
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const stopDaemonQuietly = (cwd: string): void => {
+    try {
+      git('-C', cwd, 'fsmonitor--daemon', 'stop');
+    } catch {
+    }
+  };
+
+  try {
+    git('config', 'core.fsmonitor', 'true');
+    const healthyCandidates = await read('cleanup-candidates', { baseRepo: repo });
+    assert.equal(healthyCandidates.items.length, allOwned.length);
+    assert.equal(healthyCandidates.items.every((item: { category: string }) => item.category === 'safe'), true);
+    for (const wt of allOwned) assert.equal(isDaemonRunning(wt), false);
+
+    fs.writeFileSync(
+      hookScriptPath,
+      `require('node:fs').writeFileSync(${JSON.stringify(markerPath)}, 'ran');\n`,
+    );
+    git('config', 'extensions.worktreeConfig', 'true');
+    git('-C', idle, 'config', '--worktree', 'core.fsmonitor', `${JSON.stringify(process.execPath)} ${JSON.stringify(hookScriptPath)}`);
+    git('config', '--unset', 'core.fsmonitor');
+
+    const hookChecked = await read('cleanup-candidates', { baseRepo: repo });
+    assert.equal(hookChecked.items.length, allOwned.length);
+    assert.equal(fs.existsSync(markerPath), false);
+
+    const wrapForExpiredStatus = <T extends Parameters<typeof lifecycle.browse.cleanupCandidates>[1]>(input: T) => {
+      let resolvedOwned = 0;
+      let statusPhase = false;
+      let expiredAt = 0;
+      let deadlineReadsInStatusPhase = 0;
+      const wrappedBudget = input.backgroundGitBudget?.() ?? { ...input.budget };
+      Object.defineProperty(wrappedBudget, 'deadlineAtMs', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          if (statusPhase) {
+            deadlineReadsInStatusPhase += 1;
+            return expiredAt;
+          }
+          return input.budget.deadlineAtMs;
+        },
+      });
+      const wrapped: T = {
+        ...input,
+        backgroundGitBudget: () => wrappedBudget,
+        resolveCheckout: async (candidate: string) => {
+          const checkout = await input.resolveCheckout(candidate);
+          if (checkout) {
+            resolvedOwned += 1;
+            if (resolvedOwned >= allOwned.length) {
+              expiredAt = performance.now() - 1;
+              statusPhase = true;
+            }
+          }
+          return checkout;
+        },
+      };
+      return { wrapped, getDeadlineReadsInStatusPhase: () => deadlineReadsInStatusPhase };
+    };
+
+    const originalCleanupCandidates = lifecycle.browse.cleanupCandidates;
+    const candidateDeadlineCounters: Array<() => number> = [];
+    lifecycle.browse.cleanupCandidates = async (dir, input, ...options) => {
+      const { wrapped, getDeadlineReadsInStatusPhase } = wrapForExpiredStatus(input);
+      try {
+        return await originalCleanupCandidates(dir, wrapped, ...options);
+      } finally {
+        candidateDeadlineCounters.push(getDeadlineReadsInStatusPhase);
+      }
+    };
+    try {
+      const timedOutCandidates = await read('cleanup-candidates', { baseRepo: repo });
+      assert.equal(timedOutCandidates.items.length, allOwned.length);
+      assert.equal(
+        timedOutCandidates.items.every(
+          (item: { category: string; protectedReason?: string }) =>
+            item.category === 'protected' && item.protectedReason === 'check-unavailable',
+        ),
+        true,
+      );
+      const candidateStatusDeadlineReads = candidateDeadlineCounters.reduce((sum, readCount) => sum + readCount(), 0);
+      assert.ok(candidateStatusDeadlineReads > 0);
+      assert.ok(candidateStatusDeadlineReads < allOwned.length * 2);
+    } finally {
+      lifecycle.browse.cleanupCandidates = originalCleanupCandidates;
+    }
+
+    const originalStorageOverview = lifecycle.browse.storageOverview;
+    const overviewDeadlineCounters: Array<() => number> = [];
+    lifecycle.browse.storageOverview = async (repos, ...options) => {
+      const wrappedRepos = new Map(repos);
+      const readers: Array<() => number> = [];
+      for (const [key, scope] of repos) {
+        const { wrapped, getDeadlineReadsInStatusPhase } = wrapForExpiredStatus(scope);
+        wrappedRepos.set(key, wrapped);
+        readers.push(getDeadlineReadsInStatusPhase);
+      }
+      try {
+        return await originalStorageOverview(wrappedRepos, ...options);
+      } finally {
+        overviewDeadlineCounters.push(...readers);
+      }
+    };
+    try {
+      const overview = await read('storage-overview');
+      assert.equal(overview.unavailableCount, allOwned.length);
+      assert.equal(overview.repos.length, 0);
+      const overviewStatusDeadlineReads = overviewDeadlineCounters.reduce((sum, readCount) => sum + readCount(), 0);
+      assert.ok(overviewStatusDeadlineReads > 0);
+      assert.ok(overviewStatusDeadlineReads < allOwned.length * 2);
+    } finally {
+      lifecycle.browse.storageOverview = originalStorageOverview;
+    }
+  } finally {
+    for (const wt of [repo, ...allOwned]) stopDaemonQuietly(wt);
+  }
 });

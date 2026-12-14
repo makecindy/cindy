@@ -2,8 +2,10 @@ import { ErrorNotice } from '@/components/ui/error-notice';
 import { Button } from '@/components/ui/button';
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { isSharedTaskPeer } from '@cindy/device-link';
 import { FolderX, RefreshCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { extractIpcError } from '../../../shared/ipcError';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { useRefreshWorktreeForSession } from '@/contexts/WorktreeContext';
@@ -19,7 +21,7 @@ import {
 
 type BannerPhase = 'hidden' | 'restorable' | 'restoring';
 type BannerVariant = 'missing' | 'pending';
-type RestoreFailureReason = 'gone' | 'no-worktree' | 'git-error' | 'unknown';
+type RestoreFailureReason = 'gone' | 'no-worktree' | 'git-error' | 'references-unverified' | 'unknown';
 
 function worktreeNameFromPath(worktreePath: string): string {
   return worktreePath.split(/[\\/]/).filter(Boolean).pop() ?? '';
@@ -31,6 +33,8 @@ function restoreFailureKey(reason: RestoreFailureReason | undefined): string {
       return 'chat.worktreeRestoreBanner.failures.gone';
     case 'no-worktree':
       return 'chat.worktreeRestoreBanner.failures.noWorktree';
+    case 'references-unverified':
+      return 'chat.worktreeRestoreBanner.failures.referencesUnverified';
     case 'git-error':
       return 'chat.worktreeRestoreBanner.failures.gitError';
     default:
@@ -58,7 +62,7 @@ export function WorktreeRestoreBanner({
   const [phase, setPhase] = useState<BannerPhase>('hidden');
   const [variant, setVariant] = useState<BannerVariant>('missing');
   const [worktreePath, setWorktreePath] = useState('');
-  const [autoRestoreFailed, setAutoRestoreFailed] = useState(false);
+  const [autoRestoreFailure, setAutoRestoreFailure] = useState<'git-error' | 'references-unverified' | null>(null);
   const markedSessionRef = useRef<string | null>(null);
   const restoreGeneration = useRef(0);
   useLayoutEffect(() => () => {
@@ -75,7 +79,7 @@ export function WorktreeRestoreBanner({
   useEffect(() => {
     let cancelled = false;
     setPhase('hidden');
-    if (!sessionId || !online) return;
+    if (!sessionId || !online || isSharedTaskPeer(deviceId)) return;
     void (async () => {
       try {
         const api = window.electronAPI;
@@ -84,11 +88,11 @@ export function WorktreeRestoreBanner({
           : await api.worktreeRestoreStatus(sessionId);
         if (cancelled) return;
         let nextVariant: BannerVariant;
-        let nextAutoRestoreFailed = false;
+        let failure: typeof autoRestoreFailure = null;
         if (status?.state === 'restorable') {
           if (status.autoRestoreFailed === false) return;
           nextVariant = 'missing';
-          nextAutoRestoreFailed = status.autoRestoreFailed === true;
+          if (status.autoRestoreFailed) failure = status.autoRestoreFailureReason ?? 'git-error';
         } else if (status?.state === 'present' && status.hasSnapshot) {
           nextVariant = 'pending';
         } else {
@@ -97,7 +101,7 @@ export function WorktreeRestoreBanner({
         }
         const nextPath = status.worktreePath ?? '';
         if (
-          !nextAutoRestoreFailed &&
+          !failure &&
           isWorktreeRestoreBannerDismissed(
             sessionId,
             worktreeRestoreBannerSignature(nextVariant, nextPath),
@@ -107,7 +111,7 @@ export function WorktreeRestoreBanner({
         }
         setWorktreePath(nextPath);
         setVariant(nextVariant);
-        setAutoRestoreFailed(nextAutoRestoreFailed);
+        setAutoRestoreFailure(failure);
         setPhase('restorable');
         markedSessionRef.current = sessionId;
         addSessionAttention(sessionId, 'error');
@@ -139,7 +143,7 @@ export function WorktreeRestoreBanner({
         if (result.snapshotApplied === false) {
           toast.warning(t('chat.worktreeRestoreBanner.restoredNoSnapshot'));
           setVariant('pending');
-          setAutoRestoreFailed(false);
+          setAutoRestoreFailure(null);
           setPhase('restorable');
         } else {
           toast.success(t('chat.worktreeRestoreBanner.restored'));
@@ -151,16 +155,17 @@ export function WorktreeRestoreBanner({
       } else {
         toast.error(
           t('chat.worktreeRestoreBanner.failed', {
-            message: t(restoreFailureKey(result.reason as RestoreFailureReason | undefined)),
+            message: t(restoreFailureKey(result.reason)),
           }),
         );
         setPhase('restorable');
       }
-    } catch {
+    } catch (error) {
       if (generation !== restoreGeneration.current) return;
+      const reason = extractIpcError(error)?.code === 'WORKTREE_REFERENCES_UNVERIFIED' ? 'references-unverified' : 'unknown';
       toast.error(
         t('chat.worktreeRestoreBanner.failed', {
-          message: t('chat.worktreeRestoreBanner.failures.unknown'),
+          message: t(restoreFailureKey(reason)),
         }),
       );
       setPhase('restorable');
@@ -181,17 +186,17 @@ export function WorktreeRestoreBanner({
       message={
         pending
           ? t('chat.worktreeRestoreBanner.textPendingSnapshot', { name })
-          : autoRestoreFailed
+          : autoRestoreFailure
             ? t('chat.worktreeRestoreBanner.textAutoRestoreFailed', {
                 name,
-                message: t('chat.worktreeRestoreBanner.failures.gitError'),
+                message: t(restoreFailureKey(autoRestoreFailure)),
               })
             : t('chat.worktreeRestoreBanner.text', { name })
       }
       onDismiss={() => {
         setPhase('hidden');
         if (!sessionId) return;
-        if (autoRestoreFailed) {
+        if (autoRestoreFailure) {
           clearOwnAttentionFor(sessionId);
           return;
         }

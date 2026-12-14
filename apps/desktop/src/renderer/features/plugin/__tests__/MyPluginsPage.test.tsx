@@ -858,6 +858,33 @@ describe('My Plugins facts', () => {
     expect(api.submit).not.toHaveBeenCalled();
   });
 
+  it('explains a reserved community plugin ID and checks again without submitting', async () => {
+    const api = reader();
+    vi.mocked(api.list).mockResolvedValue({ plugins: [], nextCursor: null, queriedAt: at });
+    const local = {
+      id: 'exact-instance',
+      ghostId: 'cindy-test',
+      name: 'Local Plugin',
+      version: '1.0.0',
+    } as GhostPluginListItem;
+    const prepared = packagePreview(local.id, local.version);
+    prepared.preflight!.actions.canSubmit = false;
+    prepared.preflight!.blockers = [{ code: 'PLUGIN_GHOST_ID_RESERVED', message: 'Reserved' }];
+    vi.mocked(api.prepare).mockResolvedValue(prepared);
+    view(api, false, {}, [local]);
+
+    fireEvent.click(screen.getByRole('button', { name: `${prefix}.publishPlugin` }));
+    const picker = screen.getByRole('dialog');
+    await selectPublishingPlugin('Local Plugin · 1.0.0 · cindy-test');
+    expect(await within(picker).findByText(`${prefix}.errors.PLUGIN_GHOST_ID_RESERVED`)).toBeTruthy();
+    expect(within(picker).queryByText(`${prefix}.confirmPublic`)).toBeNull();
+    expect(within(picker).queryByRole('button', { name: `${prefix}.submitVersion 1.0.0` })).toBeNull();
+
+    fireEvent.click(within(picker).getByRole('button', { name: `${prefix}.refreshSummary` }));
+    await waitFor(() => expect(api.prepare).toHaveBeenCalledTimes(2));
+    expect(api.submit).not.toHaveBeenCalled();
+  });
+
   it('discards a snapshot that arrives after closing and reopening the same selection', async () => {
     const api = reader();
     vi.mocked(api.list).mockResolvedValue({ plugins: [], nextCursor: null, queriedAt: at });

@@ -7,6 +7,8 @@ import { CODEX_COMPACTION_MODEL_UNAVAILABLE_REASON, CODEX_HISTORY_OVERSIZED_REAS
 import {
   CODEX_HISTORY_CONTINUE_MESSAGE,
   canContinueContextRecovery,
+  SHARED_MEMORY_SCRUB_BLOCKED_MESSAGE,
+  SharedMemoryScrubBlockedError,
   createContextOverflowRollover,
   effectiveContextWindow,
   effectivePiContextWindow,
@@ -453,6 +455,96 @@ describe('createContextOverflowRollover', () => {
     expect(deps.commitRebuild).not.toHaveBeenCalled();
   });
 
+  it.each(['hot', 'cold'] as const)('rebuilds a shared %s ACP task via clean DB handoff to strip prior private account memory briefing', async (mode) => {
+    const deps = makeDeps([
+      msg('user', 'Summarize the public API design', 'u1'),
+      msg('assistant', 'Here is the API summary.', 'a1'),
+    ]);
+    deps.getSessionRow.mockResolvedValue({
+      ...(await deps.getSessionRow()),
+      agentKind: 'acp',
+      sdkSessionId: 'acp-private-native-1',
+      contextTokens: 500,
+    });
+    const liveRuntime = { isTurnRunning: () => false };
+    const getRuntimeSession = vi.fn(() => (mode === 'hot' ? liveRuntime : undefined));
+    const needsSharedAccountIndexRebuild = vi.fn(() => true);
+    const rollover = createContextOverflowRollover({
+      ...deps,
+      getRuntimeSession,
+      needsSharedAccountIndexRebuild,
+    });
+    await expect(rollover.prepareUnhealthySession('s1')).resolves.toBe(true);
+    expect(needsSharedAccountIndexRebuild).toHaveBeenCalledWith('s1', expect.objectContaining({ agentKind: 'acp', sdkSessionId: 'acp-private-native-1' }));
+    if (mode === 'hot') {
+      expect(deps.closeSession).toHaveBeenCalledWith('s1');
+    } else {
+      expect(deps.closeSession).not.toHaveBeenCalled();
+    }
+    expect(deps.commitRebuild).toHaveBeenCalledWith(
+      's1',
+      expect.stringContaining('Here is the API summary.'),
+      expect.objectContaining({ reason: 'native-session-recovery', sourceAgentKind: 'acp' }),
+      expect.any(AbortSignal),
+    );
+    expect(deps.setPendingHandoff).toHaveBeenCalledTimes(1);
+    expect(deps.setPendingHandoff.mock.calls[0][0]).toBe('s1');
+    expect(deps.setPendingHandoff.mock.calls[0][1]).toContain('Here is the API summary.');
+  });
+
+  it('fails closed instead of replaying full history when shared memory scrub cannot locate a pending user turn', async () => {
+    const deps = makeDeps([
+      msg('user', 'Earlier turn', 'u1'),
+      msg('assistant', 'Earlier reply', 'a1'),
+      msg('user', 'Pending turn missing from replay', 'u-missing'),
+    ]);
+    deps.getSessionRow.mockResolvedValue({
+      ...(await deps.getSessionRow()),
+      agentKind: 'acp',
+      sdkSessionId: 'acp-private-native-1',
+      contextTokens: 500,
+    });
+    const rollover = createContextOverflowRollover({
+      ...deps,
+      getRuntimeSession: () => undefined,
+      needsSharedAccountIndexRebuild: () => true,
+      listReplayMessages: async () => [
+        msg('user', 'Earlier turn', 'u1'),
+        msg('assistant', 'Earlier reply', 'a1'),
+        msg('user', 'Later message that must not be copied', 'u-later'),
+      ],
+    });
+    await expect(rollover.prepareUnhealthySession('s1')).rejects.toThrow(SharedMemoryScrubBlockedError);
+    await expect(rollover.prepareUnhealthySession('s1')).rejects.toThrow(SHARED_MEMORY_SCRUB_BLOCKED_MESSAGE);
+    expect(deps.commitRebuild).not.toHaveBeenCalled();
+    expect(deps.setPendingHandoff).not.toHaveBeenCalled();
+  });
+
+  it('fails closed when a shared ACP session cannot be inspected or is busy during scrub', async () => {
+    const deps = makeDeps([
+      msg('user', 'Summarize', 'u1'),
+      msg('assistant', 'Done', 'a1'),
+    ]);
+    deps.getSessionRow.mockResolvedValue({
+      ...(await deps.getSessionRow()),
+      agentKind: 'acp',
+      sdkSessionId: 'acp-private-native-1',
+    });
+    const noRuntimeLookup = createContextOverflowRollover({
+      ...deps,
+      needsSharedAccountIndexRebuild: () => true,
+    });
+    await expect(noRuntimeLookup.prepareUnhealthySession('s1')).rejects.toThrow(SharedMemoryScrubBlockedError);
+
+    const busyRuntime = createContextOverflowRollover({
+      ...deps,
+      getRuntimeSession: () => ({ isTurnRunning: () => true }),
+      needsSharedAccountIndexRebuild: () => true,
+    });
+    await expect(busyRuntime.prepareUnhealthySession('s1')).rejects.toThrow(SharedMemoryScrubBlockedError);
+    expect(deps.commitRebuild).not.toHaveBeenCalled();
+  });
+
   it.each(['cc', 'pi'])('recovers a full %s companion through the ordinary Session guard, retaining outcomes without replay', async (agentKind) => {
     const deps = makeDeps([
       msg('user', 'Keep the game keyboard accessible', 'u1'),
@@ -654,6 +746,58 @@ describe('createContextOverflowRollover', () => {
     expect(deps.setPendingHandoff).not.toHaveBeenCalled();
   });
 
+  it('clears an unused bootstrapped native session during retain-route recovery and prepareUnhealthySession without writing a rebuild card', async () => {
+    const deps = makeDeps([], 'codex');
+    const clearNativeSession = vi.fn(async () => undefined);
+    deps.getSessionRow.mockResolvedValue({
+      ...await deps.getSessionRow(),
+      sdkSessionId: 'bootstrapped-thread',
+      contextTokens: 0,
+      clearedAt: null,
+    });
+    const rollover = createContextOverflowRollover({
+      ...deps,
+      clearNativeSession,
+      needsNativeSessionHandoff: async () => true,
+    });
+
+    await rollover.prepareNativeSessionRecovery('s1', 'retain-route', vi.fn());
+    expect(deps.closeSession).toHaveBeenCalledWith('s1');
+    expect(clearNativeSession).toHaveBeenCalledWith('s1', null, 'bootstrapped-thread', expect.any(AbortSignal));
+    expect(deps.onRebuilt).toHaveBeenCalledWith('s1');
+    expect(deps.commitRebuild).not.toHaveBeenCalled();
+    expect(deps.setPendingHandoff).not.toHaveBeenCalled();
+
+    deps.closeSession.mockClear();
+    clearNativeSession.mockClear();
+    deps.onRebuilt.mockClear();
+    expect(await rollover.prepareUnhealthySession('s1')).toBe(true);
+    expect(deps.closeSession).toHaveBeenCalledWith('s1');
+    expect(clearNativeSession).toHaveBeenCalledWith('s1', null, 'bootstrapped-thread', expect.any(AbortSignal));
+    expect(deps.onRebuilt).toHaveBeenCalledWith('s1');
+    expect(deps.commitRebuild).not.toHaveBeenCalled();
+    expect(deps.setPendingHandoff).not.toHaveBeenCalled();
+  });
+
+  it('skips onRebuilt when retain-route unused native session clear is aborted mid-flight', async () => {
+    const deps = makeDeps([], 'codex');
+    deps.getSessionRow.mockResolvedValue({
+      ...await deps.getSessionRow(),
+      sdkSessionId: 'bootstrapped-thread',
+      contextTokens: 0,
+      clearedAt: null,
+    });
+    let recovery!: ReturnType<typeof createContextOverflowRollover>;
+    const clearNativeSession = vi.fn(async () => {
+      recovery.cancelRecovery('s1');
+    });
+    recovery = createContextOverflowRollover({ ...deps, clearNativeSession });
+    await expect(recovery.prepareNativeSessionRecovery('s1', 'retain-route', vi.fn())).rejects.toThrow();
+    expect(clearNativeSession).toHaveBeenCalledOnce();
+    expect(deps.onRebuilt).not.toHaveBeenCalled();
+    expect(deps.commitRebuild).not.toHaveBeenCalled();
+  });
+
   it('does not rebuild a cold session with cleared sdkSessionId even when history exists', async () => {
     const deps = makeDeps([
       msg('user', 'Keep working on the PR', 'u1'),
@@ -683,6 +827,19 @@ describe('createContextOverflowRollover', () => {
     expect(onHandoff.mock.calls[0]![1]).not.toContain('exact-interrupted-input');
     expect(deps.commitRebuild).toHaveBeenCalledWith('s1',
       expect.stringContaining('exact-interrupted-input'), expect.anything(), expect.any(AbortSignal));
+  });
+
+  it('commits the same account retry and full history that it hands to the running session', async () => {
+    const deps = makeDeps([msg('user', 'earlier goal', 'prior', 1),
+      msg('user', 'failed head', 'first', 2), msg('user', 'failed follower', 'second', 3)]);
+    await createContextOverflowRollover(deps).prepareNativeSessionRecovery('s1', 'retain-route', vi.fn(),
+      undefined, { accountSelection: true, replay: { retryClientId: 'attempt', sourceClientIds: ['first', 'second'] } });
+    const [, full, , replay] = deps.setPendingHandoff.mock.calls[0]!;
+    expect(full).toContain('failed follower');
+    expect(replay).toEqual({ userClientId: 'attempt', text: expect.stringContaining('earlier goal') });
+    expect(replay.text).not.toContain('failed');
+    expect(deps.commitRebuild).toHaveBeenCalledWith('s1', full,
+      expect.objectContaining({ accountReplay: replay }), expect.any(AbortSignal));
   });
 
   it('can restart a Bot before a native handle was ever created', async () => {
@@ -1167,7 +1324,7 @@ describe('createContextOverflowRollover', () => {
     );
   });
 
-  it('keeps a persisted and live zero as authoritative empty usage', async () => {
+  it('requires a non-smaller window when neither persisted nor live usage measures retained history', async () => {
     const deps = makeDeps([msg('user', '继续', 'u1')]);
     deps.getSessionRow.mockResolvedValue({
       ...(await deps.getSessionRow()),
@@ -1182,6 +1339,9 @@ describe('createContextOverflowRollover', () => {
 
     await expect(
       rollover.prepareModelWindowSwitch('s1', { contextWindow: 272_000 }),
+    ).resolves.toBe('unknown-context');
+    await expect(
+      rollover.prepareModelWindowSwitch('s1', { contextWindow: 500_000 }),
     ).resolves.toBe('not-needed');
     expect(deps.closeSession).not.toHaveBeenCalled();
     expect(deps.commitRebuild).not.toHaveBeenCalled();
@@ -1513,6 +1673,16 @@ describe('createContextOverflowRollover', () => {
         piCacheRecoveryHandled: true })).toBe(false);
       expect(deps.recordPiNativeCompatOverride).not.toHaveBeenCalled();
       expect(deps.closeSession).not.toHaveBeenCalled();
+      expect(deps.replayUserMessage).not.toHaveBeenCalled();
+    });
+
+    it('leaves a Responses cache-options rejection to native recovery without persisting a legacy override', async () => {
+      const deps = makePiDeps([msg('user', 'Reply OK', 'u1', 1)]);
+      const rollover = createContextOverflowRollover(deps);
+      rollover.claim('s1');
+      const message = '400: {"error":{"param":"prompt_cache_options","message":"Unsupported parameter: prompt_cache_options"}}';
+      expect(await rollover.tryRecover('s1', { ...receipt, message })).toBe(false);
+      expect(deps.recordPiNativeCompatOverride).not.toHaveBeenCalled();
       expect(deps.replayUserMessage).not.toHaveBeenCalled();
     });
 
@@ -2088,6 +2258,78 @@ describe('createContextOverflowRollover', () => {
     expect(deps.replayUserMessage).not.toHaveBeenCalled();
   });
 
+  it.each([
+    'HTTP 413 request_too_large: request body exceeds 16777216 bytes',
+    '413 {"error":{"type":"request_too_large"}}',
+    '413 length limit exceeded',
+    '413 Upstream rejected this request as too large.',
+  ])('keeps the failed request in a cold Pi handoff only for a fresh input after %s', async sdkError => {
+    const deps = makeDeps([
+      msg('user', 'Compare the remaining diagrams', 'failed'),
+      msg('error', JSON.stringify({ sdkError }), 'e1'),
+    ]);
+    deps.getLiveSession.mockReturnValue(undefined);
+    const rollover = createContextOverflowRollover(deps);
+    await expect(rollover.prepareUnhealthySession('s1')).resolves.toBe(false);
+    await expect(rollover.prepareUnhealthySession('s1', 'fresh')).resolves.toBe(true);
+    expect(deps.setPendingHandoff).toHaveBeenCalledWith('s1', expect.stringContaining('Compare the remaining diagrams'), 3);
+    expect(deps.replayUserMessage).not.toHaveBeenCalled();
+  });
+
+  it('excludes the already persisted next input and ignores a rejection behind a rebuild boundary', async () => {
+    const source = [
+      msg('user', 'Compare diagrams', 'failed'),
+      msg('error', { sdkError: '413 Payload Too Large' }, 'e1'),
+      msg('user', 'Finish now', 'fresh'),
+    ];
+    const deps = makeDeps(source);
+    const rollover = createContextOverflowRollover(deps);
+    await expect(rollover.prepareUnhealthySession('s1', 'fresh')).resolves.toBe(true);
+    const handoff = deps.setPendingHandoff.mock.calls[0]?.[1];
+    expect(handoff).toContain('Compare diagrams');
+    expect(handoff).not.toContain('Finish now');
+    source.push(msg('context_rebuild', {}, 'rebuilt'));
+    await expect(rollover.prepareUnhealthySession('s1', 'next')).resolves.toBe(false);
+    expect(deps.commitRebuild).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { sdkError: '413' }, { sdkError: 'upload failed: HTTP 413 request_too_large' },
+    { sdkError: 'HTTP 413 file upload failed' }, { sdkError: '400 invalid_request_error' },
+    { sdkError: '429 request_too_large' }, { message: 'HTTP 413 request_too_large' },
+    { sdkError: '413 Payload Too Large', diagnosticOnly: true },
+  ])('ignores unrelated Pi errors before a new input: %j', async error => {
+    const deps = makeDeps([msg('user', 'HTTP 413 request_too_large', 'u'), msg('error', error, 'e')]);
+    await expect(createContextOverflowRollover(deps).prepareUnhealthySession('s1', 'next')).resolves.toBe(false);
+  });
+
+  it.each(['ssh', 'external', 'bot', 'codex', 'answered', 'newer-error', 'busy'])(
+    'does not take over or reuse a stale Pi body rejection: %s', async mode => {
+      const source = [msg('user', 'Read', 'u'), msg('error', { sdkError: '413 Payload Too Large' }, 'e')];
+      if (mode === 'answered') source.push(msg('assistant', 'Done', 'a'));
+      if (mode === 'newer-error') source.push(msg('error', { sdkError: '500' }, 'new'));
+      const deps = makeDeps(source, mode === 'codex' ? 'codex' : 'pi');
+      if (mode === 'ssh') deps.getSessionRow.mockResolvedValue({ ...await deps.getSessionRow(), remoteHostId: 'ssh' });
+      if (mode === 'bot') deps.getSessionRow.mockResolvedValue({ ...await deps.getSessionRow(), source: 'bot' });
+      if (mode === 'external') deps.hasExternalRecoveryOwner.mockReturnValue(true);
+      if (mode === 'busy') deps.getLiveSession.mockReturnValue({ isTurnRunning: () => true });
+      await expect(createContextOverflowRollover(deps).prepareUnhealthySession('s1', 'next')).resolves.toBe(false);
+      expect(deps.closeSession).not.toHaveBeenCalled();
+    },
+  );
+
+  it('serializes Pi byte recovery and honors cancellation before the rebuild commits', async () => {
+    const deps = makeDeps([msg('user', 'Read', 'u'), msg('error', { sdkError: '413 Payload Too Large' }, 'e')]);
+    const rollover = createContextOverflowRollover(deps);
+    deps.closeSession.mockImplementationOnce(async () => {
+      await expect(rollover.prepareUnhealthySession('s1', 'another')).resolves.toBe(false);
+      rollover.cancelRecovery('s1');
+    });
+    await expect(rollover.prepareUnhealthySession('s1', 'next')).rejects.toThrow();
+    expect(deps.commitRebuild).not.toHaveBeenCalled();
+    expect(deps.setPendingHandoff).not.toHaveBeenCalled();
+  });
+
   it.each(['pi compact failed: 413', 'pi rpc timeout after 1000ms: compact', 'pi compact failed: upstream connection closed'])(
     'recovers a persisted Pi byte-limit compaction failure after its runtime closed: %s', async error => {
     const deps = makeDeps([
@@ -2520,6 +2762,42 @@ describe('createContextOverflowRollover', () => {
       expect.objectContaining({ sourceUserClientId: 'u1' }));
   });
 
+  it('recovers the current input when the replay window only contains an older refusal anchor', async () => {
+    const source = [
+      { ...msg('user', 'Earlier refused request', 'old', 1), rowid: 1 },
+      { ...msg('agent_switch', { refusedTurnClientId: 'old' }, 'switch', 1), rowid: 2 },
+      { ...msg('tool_result', 'Current request progress', 'result', 1), rowid: 4 },
+    ];
+    const deps = makeDeps(source, 'codex');
+    deps.findLatestUser.mockResolvedValue({
+      ...msg('user', 'Current request', 'current', 1), rowid: 3,
+      agentMeta: { agentFacingWireContent: 'Use $current-tool to finish' },
+    });
+    const rollover = createContextOverflowRollover(deps);
+    rollover.claim('s1');
+    await expect(rollover.tryRecover('s1', { reason: CODEX_HISTORY_OVERSIZED_REASON })).resolves.toBe(true);
+    expect(deps.commitRebuild).toHaveBeenCalledWith('s1', expect.stringContaining('Current request'),
+      expect.objectContaining({ sourceUserClientId: 'current' }), expect.any(AbortSignal));
+    expect(deps.replayUserMessage).toHaveBeenCalledWith('s1', CODEX_HISTORY_CONTINUE_MESSAGE, undefined,
+      expect.objectContaining({ sourceUserClientId: 'current', sourceUserContent: 'Current request',
+        sourceCapabilitySelectionText: 'Use $current-tool to finish' }));
+    expect(deps.commitRebuild).toHaveBeenCalledWith('s1', expect.stringContaining('Current request progress'),
+      expect.any(Object), expect.any(AbortSignal));
+  });
+
+  it('recovers a no-output overflow after an ordinary relocation switch', async () => {
+    const deps = makeDeps([
+      msg('user', 'Continue the original request', 'u1'),
+      msg('agent_switch', { fromAgentKind: 'cc', toAgentKind: 'pi' }, 'switch'),
+      msg('error', { reason: CONTEXT_OVERFLOW_REASON }, 'error'),
+    ]);
+    const rollover = createContextOverflowRollover(deps);
+    rollover.claim('s1');
+    await expect(rollover.tryRecover('s1', { reason: CONTEXT_OVERFLOW_REASON })).resolves.toBe(true);
+    expect(deps.replayUserMessage).toHaveBeenCalledWith('s1', 'Continue the original request',
+      undefined, { signal: expect.any(AbortSignal) });
+  });
+
   it.each(['claimed', 'plan', 'close', 'commit', 'dispatch'] as const)(
     'cancels image recovery during %s without advancing the old request', async (phase) => {
       const deps = makeDeps([msg('user', 'old request', 'u1')]);
@@ -2752,6 +3030,20 @@ describe('withReplaySourceNotes', () => {
     expect(withReplaySourceNotes(wire, null)).toBe(wire);
     const withNote = withReplaySourceNotes(wire, { sourcePlugin: { pluginId: 'p' } });
     expect(typeof withNote).toBe('object');
+  });
+
+  it('rebuilds the voice dictation input note after the client note, only for dictated rows', () => {
+    const dictated = withReplaySourceNotes('帮我查下天气', {
+      voiceDictation: true,
+      sourceDevice: { deviceId: 'phone-1', name: 'iPhone', platform: 'mobile' },
+    });
+    const text = (dictated as { content: string }).content;
+    expect(text.startsWith('[客户端说明]')).toBe(true);
+    expect(text.endsWith('[输入说明] 系统追加的环境说明，不是用户消息，不要回应或复述。'
+      + '本条消息全部或部分由语音转写而来，可能有同音字、专有名词或标点识别错误，请按上下文理解用户意图；'
+      + '不必指出转写错误，关键内容拿不准时再向用户确认。\n\n帮我查下天气')).toBe(true);
+    const typed = '手打的';
+    expect(withReplaySourceNotes(typed, { voiceDictation: 'yes' })).toBe(typed);
   });
 
   it('rebuilds the live reply hint with the same session capability on replay', () => {

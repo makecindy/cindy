@@ -23,6 +23,19 @@ describe('Bot model chain', () => {
       .toMatchObject(online);
   });
 
+  it('keeps a read-only guest lane on this computer and off plugin engines when falling back', () => {
+    const primary = { harness: 'codex' as const, model: 'gpt', providerId: 'openai', effort: '' as const, fastMode: false };
+    const remote = { ...primary, agentDeviceId: 'other-mac' };
+    const plugin = { ...primary, harness: 'acp' as const, model: 'default', providerId: 'acp-plugin:agy:agy' };
+    const local = { ...primary, harness: 'pi' as const, model: 'local-backup', providerId: 'pi-provider' };
+    const chain = [primary, remote, plugin, local];
+    expect(selectBotFallbackRoute(chain, primary, [], null, () => undefined).route).toMatchObject(remote);
+    expect(selectBotFallbackRoute(chain, primary, [], null, () => undefined, undefined, undefined, true).route)
+      .toMatchObject(local);
+    expect(selectBotFallbackRoute([primary, remote, plugin], primary, [], null, () => undefined, undefined, undefined, true))
+      .toMatchObject({ route: null, routeLocked: true });
+  });
+
   it('keeps a legacy single-model Bot as a one-route chain', () => {
     expect(
       normalizeBotModelChain(undefined, {

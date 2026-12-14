@@ -35,7 +35,29 @@ const h = vi.hoisted(() => ({
   isPackaged: false,
   dataOwnerId: null as string | null,
   generation: 1,
+  logEntries: [] as Array<{ level: string; scope: string; msg: string; meta?: Record<string, unknown> }>,
 }));
+
+vi.mock('../../logger.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../logger.js')>();
+  return {
+    ...actual,
+    createLogger: (scope: string) => {
+      const inner = actual.createLogger(scope);
+      return {
+        ...inner,
+        info: (msg: string, meta?: Record<string, unknown>) => {
+          h.logEntries.push({ level: 'info', scope, msg, meta });
+          inner.info(msg, meta);
+        },
+        warn: (msg: string, meta?: Record<string, unknown>) => {
+          h.logEntries.push({ level: 'warn', scope, msg, meta });
+          inner.warn(msg, meta);
+        },
+      };
+    },
+  };
+});
 
 vi.mock('../../userDataPath.js', () => ({ getUserDataDir: () => h.userDataDir, userDataPath: (...parts: string[]) => path.join(h.userDataDir, ...parts) }));
 configureOwnerContext({
@@ -151,11 +173,13 @@ function trustIsolatedAuthSandbox(): void {
 }
 
 beforeEach(() => {
+  h.logEntries.length = 0;
   vi.spyOn(DesktopCodexAuthAdapter.prototype, 'ensureGlobalCodexAssets').mockResolvedValue();
 });
 
 afterEach(() => {
   h.isPackaged = false;
+  h.logEntries.length = 0;
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   h.dataOwnerId = null;
@@ -1227,5 +1251,230 @@ describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {
     expect(fs.readFileSync(localAuth)).toEqual(localBytes);
     expect(fs.readFileSync(systemAuth)).toEqual(systemBytes);
     expect(chmod).not.toHaveBeenCalled();
+  });
+
+  it('Dev Release 快照稳态重复调用不输出 orphan 告警(含已绑定与未绑定态)', async () => {
+    const { localAuth, releaseAuth, systemAuth } = fixture();
+    fs.rmSync(systemAuth);
+    fs.mkdirSync(path.dirname(releaseAuth), { recursive: true });
+    fs.writeFileSync(
+      releaseAuth,
+      JSON.stringify({
+        account: { email: 'release@example.test' },
+        tokens: { access_token: 'release-token-1', account_id: 'acct-release' },
+      }),
+      { mode: 0o600 },
+    );
+    bindReleaseOpenAi(releaseAuth, 'owner-a');
+    h.dataOwnerId = 'owner-a';
+    const orphanWarns = () =>
+      h.logEntries.filter(
+        (entry) =>
+          entry.level === 'warn' &&
+          entry.scope === 'auth-adapters:cred-path' &&
+          entry.msg === 'unproven Codex auth is an orphan repair candidate',
+      );
+
+    const adapter = new DesktopCodexAuthAdapter();
+    const initial = await adapter.getState({ credentialMode: 'oauth-bearer' });
+    expect(initial).toMatchObject({
+      authenticated: true,
+      credentialScope: 'system-shared',
+      oauthWritesBlocked: true,
+      credentialDiagnostics: { linkType: 'file', orphanRepair: 'none' },
+    });
+    expect(
+      JSON.parse(fs.readFileSync(path.join(h.userDataDir, 'native-provider-auth.json'), 'utf8')),
+    ).toMatchObject({
+      openai: 'owner-a',
+      sharedSystemCredential: { openai: 'owner-a' },
+    });
+
+    await adapter.getState({ credentialMode: 'oauth-bearer' });
+    await expect(adapter.getAccessToken()).resolves.toBe('release-token-1');
+    await expect(adapter.getAccountId()).resolves.toBe('acct-release');
+    const reconcile = (
+      adapter as unknown as { reconcileWithSystemCodex(): Promise<void> }
+    ).reconcileWithSystemCodex.bind(adapter);
+    await reconcile();
+    const restarted = new DesktopCodexAuthAdapter();
+    await expect(restarted.getState({ credentialMode: 'oauth-bearer' })).resolves.toMatchObject({
+      authenticated: true,
+      credentialScope: 'system-shared',
+      credentialDiagnostics: { linkType: 'file', orphanRepair: 'none' },
+    });
+    expect(orphanWarns()).toEqual([]);
+
+    h.logEntries.length = 0;
+    fs.writeFileSync(
+      path.join(h.userDataDir, 'native-provider-auth.json'),
+      JSON.stringify({ legacyClaimOwner: 'owner-other' }),
+    );
+    const unboundAdapter = new DesktopCodexAuthAdapter();
+    await expect(unboundAdapter.getState({ credentialMode: 'oauth-bearer' })).resolves.toMatchObject({
+      authenticated: false,
+      oauthWritesBlocked: true,
+    });
+    await expect(unboundAdapter.getAccessToken()).resolves.toBeNull();
+    await (
+      unboundAdapter as unknown as { reconcileWithSystemCodex(): Promise<void> }
+    ).reconcileWithSystemCodex();
+    expect(fs.readFileSync(localAuth)).toEqual(fs.readFileSync(releaseAuth));
+    expect(orphanWarns()).toEqual([]);
+  });
+
+  it('Dev Release token 轮换刷新自有快照时不误报 orphan', async () => {
+    const { localAuth, releaseAuth, systemAuth } = fixture();
+    fs.rmSync(systemAuth);
+    fs.mkdirSync(path.dirname(releaseAuth), { recursive: true });
+    const writeRelease = (token: string) => {
+      const next = `${releaseAuth}.next`;
+      fs.writeFileSync(
+        next,
+        JSON.stringify({
+          account: { email: 'release@example.test' },
+          tokens: { access_token: token, account_id: 'acct-release' },
+        }),
+        { mode: 0o600 },
+      );
+      fs.renameSync(next, releaseAuth);
+    };
+    writeRelease('release-token-1');
+    bindReleaseOpenAi(releaseAuth, 'owner-a');
+    h.dataOwnerId = 'owner-a';
+    const orphanWarns = () =>
+      h.logEntries.filter(
+        (entry) =>
+          entry.level === 'warn' &&
+          entry.scope === 'auth-adapters:cred-path' &&
+          entry.msg === 'unproven Codex auth is an orphan repair candidate',
+      );
+
+    const adapter = new DesktopCodexAuthAdapter();
+    await expect(adapter.getAccessToken()).resolves.toBe('release-token-1');
+    h.logEntries.length = 0;
+
+    writeRelease('release-token-2');
+    const rotated = await adapter.getState({ credentialMode: 'oauth-bearer' });
+    expect(rotated).toMatchObject({
+      authenticated: true,
+      credentialScope: 'system-shared',
+      credentialDiagnostics: { linkType: 'file', orphanRepair: 'none' },
+    });
+    await expect(adapter.getAccessToken()).resolves.toBe('release-token-2');
+    expect(fs.readFileSync(localAuth, 'utf8')).toContain('release-token-2');
+    expect(orphanWarns()).toEqual([]);
+
+    writeRelease('release-token-3');
+    const restarted = new DesktopCodexAuthAdapter();
+    await expect(restarted.getState({ credentialMode: 'oauth-bearer' })).resolves.toMatchObject({
+      authenticated: true,
+      credentialScope: 'system-shared',
+      credentialDiagnostics: { linkType: 'file', orphanRepair: 'none' },
+    });
+    await expect(restarted.getAccessToken()).resolves.toBe('release-token-3');
+    expect(orphanWarns()).toEqual([]);
+  });
+
+  it('Dev Release 快照替换真正无来源且内容不同的本地残留时仍告警并记录 orphanRepair', async () => {
+    const { codexHome, localAuth, releaseAuth, systemAuth } = fixture();
+    fs.rmSync(systemAuth);
+    fs.mkdirSync(path.dirname(releaseAuth), { recursive: true });
+    fs.mkdirSync(codexHome, { recursive: true });
+    fs.writeFileSync(
+      releaseAuth,
+      JSON.stringify({
+        account: { email: 'release@example.test' },
+        tokens: { access_token: 'release-token-1', account_id: 'acct-release' },
+      }),
+      { mode: 0o600 },
+    );
+    fs.writeFileSync(
+      localAuth,
+      JSON.stringify({
+        account: { email: 'stale@example.test' },
+        tokens: { access_token: 'stale-orphan-token', account_id: 'acct-stale' },
+      }),
+      { mode: 0o600 },
+    );
+    bindReleaseOpenAi(releaseAuth, 'owner-a');
+    h.dataOwnerId = 'owner-a';
+    const orphanWarns = () =>
+      h.logEntries.filter(
+        (entry) =>
+          entry.level === 'warn' &&
+          entry.scope === 'auth-adapters:cred-path' &&
+          entry.msg === 'unproven Codex auth is an orphan repair candidate',
+      );
+
+    const adapter = new DesktopCodexAuthAdapter();
+    const repaired = await adapter.getState({ credentialMode: 'oauth-bearer' });
+    expect(repaired).toMatchObject({
+      authenticated: true,
+      credentialScope: 'system-shared',
+      credentialDiagnostics: { linkType: 'file', orphanRepair: 'relinked' },
+    });
+    expect(fs.readFileSync(localAuth)).toEqual(fs.readFileSync(releaseAuth));
+    expect(orphanWarns()).toEqual([
+      {
+        level: 'warn',
+        scope: 'auth-adapters:cred-path',
+        msg: 'unproven Codex auth is an orphan repair candidate',
+        meta: { linkType: 'file', accountMatch: false, dryRunCandidate: true },
+      },
+    ]);
+
+    h.logEntries.length = 0;
+    await adapter.getState({ credentialMode: 'oauth-bearer' });
+    await expect(adapter.getAccessToken()).resolves.toBe('release-token-1');
+    expect(orphanWarns()).toEqual([]);
+  });
+
+  it('readState(oauth-bearer) 单次调用只触发一次 reconcile，且 skipReconcile 不被绕过', async () => {
+    const { releaseAuth, systemAuth } = fixture();
+    fs.rmSync(systemAuth);
+    fs.mkdirSync(path.dirname(releaseAuth), { recursive: true });
+    fs.writeFileSync(
+      releaseAuth,
+      JSON.stringify({
+        account: { email: 'release@example.test' },
+        tokens: { access_token: 'release-token-1', account_id: 'acct-release' },
+      }),
+      { mode: 0o600 },
+    );
+    bindReleaseOpenAi(releaseAuth, 'owner-a');
+    h.dataOwnerId = 'owner-a';
+
+    const adapter = new DesktopCodexAuthAdapter();
+    const reconcileSpy = vi.spyOn(
+      adapter as unknown as { reconcileWithSystemCodex(): Promise<void> },
+      'reconcileWithSystemCodex',
+    );
+
+    await expect(adapter.getState({ credentialMode: 'oauth-bearer' })).resolves.toMatchObject({
+      authenticated: true,
+      credentialScope: 'system-shared',
+    });
+    expect(reconcileSpy).toHaveBeenCalledTimes(1);
+
+    await expect(adapter.getState({ credentialMode: 'oauth-bearer' })).resolves.toMatchObject({
+      authenticated: true,
+      credentialScope: 'system-shared',
+    });
+    expect(reconcileSpy).toHaveBeenCalledTimes(2);
+
+    reconcileSpy.mockClear();
+    const readState = (
+      adapter as unknown as {
+        readState(opts: { skipReconcile?: boolean; credentialMode?: 'oauth-bearer' }): Promise<unknown>;
+      }
+    ).readState.bind(adapter);
+    await expect(
+      readState({ skipReconcile: true, credentialMode: 'oauth-bearer' }),
+    ).resolves.toMatchObject({
+      authenticated: true,
+      credentialScope: 'system-shared',
+    });
+    expect(reconcileSpy).not.toHaveBeenCalled();
   });
 });

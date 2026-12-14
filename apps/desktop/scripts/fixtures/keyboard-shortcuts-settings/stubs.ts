@@ -89,6 +89,10 @@ export const useCCSessions = () => ({
 });
 
 export const useRemoteProjectSessions = () => [];
+export const useRemoteDevices = () => [];
+export const useRemoteBootstrapFailedDeviceIds = () => new Set<string>();
+export const useRemoteBootstrapLoadingDeviceIds = () => new Set<string>();
+export const requestRemoteSessionStatus = noop;
 export const getSessionDeviceId = () => undefined;
 export const isRemoteDeviceMarkedDisconnected = () => false;
 export const remoteProjectsStore = {

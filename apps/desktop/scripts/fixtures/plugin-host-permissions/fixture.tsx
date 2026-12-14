@@ -1,6 +1,7 @@
 import { mountPage, subscription } from '../../ui-page/harness';
 import { GhostInstallConsentHost } from '../../../src/renderer/cindy-brain/GhostInstallConsentHost';
-import { PermissionSummary } from '../../../src/renderer/features/plugin/GhostPluginDetailView';
+import { PermissionSummary, PluginPermissionSummary } from '../../../src/renderer/features/plugin/GhostPluginDetailView';
+import { usePluginDetailPermissionFacts } from '../../../src/renderer/features/plugin/PluginPermissionList';
 import { ghostHostUiPermissionItems, ghostPermissionItems, type GhostManifest } from '../../../src/shared/ghost';
 import type { GhostInstallConsentRequest } from '../../../src/shared/ghostInstallConsent';
 
@@ -18,17 +19,29 @@ const permissions = [...ghostHostUiPermissionItems(manifest),
 const environmentManifest: GhostManifest = { ...manifest, name: '验收样本，非产品界面',
   node: { entry: 'node/worker.cjs', protocol: 'json-rpc-stdio', inheritEnv: true } };
 const environmentPermissions = ghostPermissionItems(environmentManifest).filter(item => item.kind === 'node');
+const computeManifest: GhostManifest = { ...manifest, name: 'Task Board', mcpApps: {
+  ui: { resources: [
+    { uri: 'ui://board/overview', file: 'overview.html' },
+    { uri: 'ui://board/filter', file: 'filter.html', browserFeatures: ['worker'] },
+    { uri: 'ui://board/report', file: 'report.html', browserFeatures: ['worker', 'wasm'] },
+  ], tools: {} },
+} };
+const computePermissions = ghostPermissionItems(computeManifest).filter(item => item.key === 'ui:pages');
+function ComputeDetails() {
+  return <main className="mx-auto max-w-2xl p-5"><PluginPermissionSummary
+    items={usePluginDetailPermissionFacts(computePermissions, computeManifest)} /></main>;
+}
 void mountPage({
   host: { ghosts: {
-    onInstallConsentRequest: (callback: (request: GhostInstallConsentRequest) => void) => subscription('hostConsent')((input?: { inheritEnv?: boolean }) => callback({
+    onInstallConsentRequest: (callback: (request: GhostInstallConsentRequest) => void) => subscription('hostConsent')((input?: { inheritEnv?: boolean; compute?: boolean }) => callback({
       requestId: 'fixture-host-permissions', initiator: 'user', origin: 'local-file',
       facts: { kind: 'install', ghostId: manifest.id, name: input?.inheritEnv ? environmentManifest.name : manifest.name,
-        version: manifest.version, permissions: input?.inheritEnv ? environmentPermissions : permissions },
+        version: manifest.version, permissions: input?.inheritEnv ? environmentPermissions : input?.compute ? computePermissions : permissions },
     })),
     onInstallConsentDismissed: subscription('hostDismissed'),
     resolveInstallConsent: async () => ({ handled: true }),
   } },
-  render: ctx => ctx.case === 'default' || ctx.case === 'inherit-install'
+  render: ctx => ctx.case === 'compute-details' ? <ComputeDetails /> : ctx.case === 'default' || ctx.case === 'inherit-install' || ctx.case === 'compute-install'
     ? <GhostInstallConsentHost />
     : <main className="mx-auto max-w-2xl p-5">
       {ctx.case === 'inherit-details' && <p>验收样本，非产品界面</p>}

@@ -4,7 +4,8 @@ import React from 'react';
 import { act, fireEvent, render } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
-vi.mock('react-i18next', () => ({
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...await importOriginal<typeof import('react-i18next')>(),
   useTranslation: () => ({
     t: (key: string, vars?: Record<string, unknown>) => {
       if (key === 'chat.agentTask.provider.claude') return 'Claude Code';
@@ -250,7 +251,11 @@ describe('AgentTaskCard', () => {
     expect(modelChip(container)).toBeNull();
   });
 
-  it('renders PI thinking from the durable task update', () => {
+  it.each([
+    ['off', 'effortLevels.off'],
+    ['medium', 'effortLevels.medium'],
+    [undefined, 'effortLevels.unknown'],
+  ])('renders the observed Pi thinking level %s', (observedThinking, expected) => {
     const { container } = render(
       React.createElement(AgentTaskCard, {
         update: {
@@ -259,10 +264,22 @@ describe('AgentTaskCard', () => {
           status: 'running',
           taskType: 'pi_subagent',
           reasoningEffort: 'high',
+          observedThinking,
         },
       }),
     );
-    expect(modelChip(container)?.textContent).toBe('effortLevels.high');
+    expect(modelChip(container)?.textContent).toBe(expected);
+  });
+
+  it('restores observed Pi thinking from the tool row after live updates are cleared', async () => {
+    const { mapServerMessages } = await import('@/lib/makerChatStore');
+    const [toolCall] = mapServerMessages([{
+      clientId: 'pi-row', role: 'tool_use', toolUseId: 'pi-1',
+      content: { toolName: 'cindy_subagent', input: { thinking: 'high' } },
+      agentMeta: { observedThinking: 'low' },
+    } as Parameters<typeof mapServerMessages>[0][number]]);
+    const { container } = render(React.createElement(AgentTaskCard, { toolCall }));
+    expect(modelChip(container)?.textContent).toBe('effortLevels.low');
   });
 
   it('does not present a Claude Agent request model as the actual model', () => {

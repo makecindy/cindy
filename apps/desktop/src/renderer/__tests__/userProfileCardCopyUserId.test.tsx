@@ -68,6 +68,16 @@ vi.mock('@/components/settings/ContactChangeAction', () => ({
   ContactChangeAction: () => <span data-testid="contact-change-action" />,
 }));
 
+vi.mock('@/components/sidebar/MobileDownloadDialog', () => ({
+  MobileDownloadDialog: ({ open, remoteAvailable }: { open: boolean; remoteAvailable: boolean }) => (
+    <div
+      data-testid="my-qr-code-dialog"
+      data-open={String(open)}
+      data-remote-available={String(remoteAvailable)}
+    />
+  ),
+}));
+
 import { UserProfileCard } from '@/components/settings/UserProfileCard';
 
 function renderCard() {
@@ -205,6 +215,20 @@ describe('UserProfileCard copy user ID', () => {
     expect(addAccountButton.parentElement?.className).toContain('flex-col');
   });
 
+  it('opens the scan-to-sign-in dialog from My QR code without loading it on page open', () => {
+    renderCard();
+
+    expect(screen.queryByTestId('my-qr-code-dialog')).toBeNull();
+
+    const qrButton = screen.getByRole('button', { name: 'settings.userProfile.myQrCode' });
+    expect(qrButton.id).toBe('settings-search-target-general-my-qr-code');
+    fireEvent.click(qrButton);
+
+    const dialog = screen.getByTestId('my-qr-code-dialog');
+    expect(dialog.getAttribute('data-open')).toBe('true');
+    expect(dialog.getAttribute('data-remote-available')).toBe('true');
+  });
+
   it('does not show cloud account actions in the not-signed-in card', () => {
     mocks.authState.user = null;
     mocks.authState.mode = 'local';
@@ -212,6 +236,7 @@ describe('UserProfileCard copy user ID', () => {
 
     expect(screen.queryByRole('button', { name: 'settings.logout.aria' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'sidebar.user.menuAddAccount' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'settings.userProfile.myQrCode' })).toBeNull();
   });
 
   it('shows an error toast when clipboard access fails', async () => {

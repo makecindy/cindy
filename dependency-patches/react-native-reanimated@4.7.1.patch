@@ -1,0 +1,88 @@
+diff --git a/Common/cpp/reanimated/LayoutAnimations/LayoutAnimationsProxy.cpp b/Common/cpp/reanimated/LayoutAnimations/LayoutAnimationsProxy.cpp
+index c0825bb47a6fac02331138b5e0a0e5bbb52df0fa..001a6f9c9041beaddf6a83b0193584ec8abc3117 100644
+--- a/Common/cpp/reanimated/LayoutAnimations/LayoutAnimationsProxy.cpp
++++ b/Common/cpp/reanimated/LayoutAnimations/LayoutAnimationsProxy.cpp
+@@ -416,10 +416,11 @@ void LayoutAnimationsProxy::updateLightTree(
+         // of the view only after it.
+         if (removedSubtreeRoots.erase(tag)) {
+           react_native_assert(it != lightNodes_.end() && "Delete mutation for an unknown node");
+-          const auto node = it->second;
+-          const auto parent = node->parent.lock();
+-          react_native_assert(parent && "Parent node is nullptr");
+-          handleSubtreeRemoval(node, parent, transaction);
++          if (it != lightNodes_.end() && it->second != nullptr) {
++            const auto node = it->second;
++            const auto parent = node->parent.lock();
++            handleSubtreeRemoval(node, parent, transaction);
++          }
+         }
+         staleSynchronousProps_.forget(tag);
+         break;
+@@ -737,27 +738,32 @@ void LayoutAnimationsProxy::handleSubtreeRemoval(
+     const std::shared_ptr<LightNode> &parent,
+     TransactionMeta &transaction) const {
+   ReanimatedSystraceSection s("handleSubtreeRemoval");
++  if (!node) {
++    return;
++  }
+   const bool defersTeardown = holdsSnapshottedScreen(node);
+   const StartAnimationsRecursivelyConfig config = {
+       .shouldRemoveSubviewsWithoutAnimations = true,
+       .shouldAnimate = !transaction.surfaceDropped,
+-      .isScreenPop = false,
++      .suppressExitAnimations = !parent,
+       .defersTeardown = defersTeardown,
+   };
+   if (startAnimationsRecursively(node, transaction, config)) {
+     return;
+   }
+   react_native_assert(node->state == DECISION_PENDING && "A subtree that does not animate stays DECISION_PENDING");
+-  const auto hostIndex = parent->removeChild(node);
+-  react_native_assert(hostIndex != -1 && "Removed node not found in its parent");
++  const int hostIndex = parent ? parent->removeChild(node) : -1;
++  react_native_assert((!parent || hostIndex != -1) && "Removed node not found in its parent");
+   node->setExitingState(TORN_DOWN);
+   unmapLightNode(node);
+   cancelLayoutAnimation(node->current.tag);
+   if constexpr (StaticFeatureFlags::getFlag("ENABLE_SHARED_ELEMENT_TRANSITIONS")) {
+     hiddenViewTags_.erase(node->current.tag);
+   }
+-  transaction.filteredMutations.push_back(
+-      ShadowViewMutation::RemoveMutation(parent->current.tag, node->current, hostIndex));
++  if (parent && hostIndex != -1) {
++    transaction.filteredMutations.push_back(
++        ShadowViewMutation::RemoveMutation(parent->current.tag, node->current, hostIndex));
++  }
+   (defersTeardown ? transaction.teardownMutations : transaction.filteredMutations)
+       .push_back(ShadowViewMutation::DeleteMutation(node->current));
+ }
+@@ -928,13 +934,14 @@ bool LayoutAnimationsProxy::startAnimationsRecursively(
+     TransactionMeta &transaction,
+     StartAnimationsRecursivelyConfig config) const {
+   react_native_assert(node->state == DECISION_PENDING && "Subtree removal of a view that React does not delete");
+-  auto &[shouldRemoveSubviewsWithoutAnimations, shouldAnimate, isScreenPop, defersTeardown] = config;
++  auto &[shouldRemoveSubviewsWithoutAnimations, shouldAnimate, suppressExitAnimations, defersTeardown] = config;
+   auto &mutations = defersTeardown ? transaction.teardownMutations : transaction.filteredMutations;
+   if (isRNSScreenOrStack(node)) {
+-    isScreenPop = true;
++    suppressExitAnimations = true;
+   }
+
+-  shouldAnimate = !isScreenPop && layoutAnimationsManager_->shouldAnimateExiting(node->current.tag, shouldAnimate);
++  shouldAnimate =
++      !suppressExitAnimations && layoutAnimationsManager_->shouldAnimateExiting(node->current.tag, shouldAnimate);
+
+   const auto exitConfig =
+       shouldAnimate ? layoutAnimationsManager_->takeExitingAnimationConfigAndClearTag(node->current.tag) : nullptr;
+diff --git a/Common/cpp/reanimated/LayoutAnimations/LayoutAnimationsProxy.h b/Common/cpp/reanimated/LayoutAnimations/LayoutAnimationsProxy.h
+index ed4df225d5a496087fbb0b6364dbd0c86beadb6a..705f2bb7bfa06270e6b58ff98ec33b9d42e2fb95 100644
+--- a/Common/cpp/reanimated/LayoutAnimations/LayoutAnimationsProxy.h
++++ b/Common/cpp/reanimated/LayoutAnimations/LayoutAnimationsProxy.h
+@@ -32,6 +32,6 @@ using namespace facebook;
+ struct StartAnimationsRecursivelyConfig {
+   bool shouldRemoveSubviewsWithoutAnimations;
+   bool shouldAnimate;
+-  bool isScreenPop;
++  bool suppressExitAnimations;
+   bool defersTeardown;
+ };

@@ -69,8 +69,8 @@
       "pairingLabel": "Código de emparelhamento",
       "pairingAria": "Código de emparelhamento {{digits}}",
       "pairingHint": "Antes de aprovar, pode perguntar através do canal pelo qual enviou a ligação: «Que código de emparelhamento aparece?» Aprove se corresponder.",
-      "callout": "Após a aprovação, {{name}} poderá utilizar os modelos de {{provider}} nas suas próprias sessões. O Agent é executado no computador que aloja este fornecedor e a utilização é contabilizada no seu {{provider}}. Pode colocar o acesso em pausa ou removê-lo a qualquer momento em «{{provider}} · Acesso remoto e partilha».",
-      "calloutGroup": "Após a aprovação, {{name}} poderá utilizar os modelos de {{provider}} nas suas próprias sessões. O grupo de fornecedores escolhe o computador que executa o Agent e a utilização é contabilizada no seu {{provider}}. Pode colocar o acesso em pausa ou removê-lo a qualquer momento em «{{provider}} · Acesso remoto e partilha».",
+      "callout": "Após a aprovação, {{name}} poderá utilizar os modelos de {{provider}} nas suas próprias tarefas. O Agent é executado no computador que aloja este fornecedor e a utilização é contabilizada no seu {{provider}}. Pode colocar o acesso em pausa ou removê-lo a qualquer momento em «{{provider}} · Acesso remoto e partilha».",
+      "calloutGroup": "Após a aprovação, {{name}} poderá utilizar os modelos de {{provider}} nas suas próprias tarefas. O grupo de fornecedores escolhe o computador que executa o Agent e a utilização é contabilizada no seu {{provider}}. Pode colocar o acesso em pausa ou removê-lo a qualquer momento em «{{provider}} · Acesso remoto e partilha».",
       "calloutClaudeEmail": "Enquanto {{name}} o utiliza, o Agent pode ver o endereço de e-mail que utiliza para iniciar sessão no Claude.",
       "calloutUnknown": "Se não reconhecer esta pessoa, recuse; a ligação deixa de funcionar assim que o pedido for recusado.",
       "approve": "Aprovar partilha",
@@ -121,9 +121,9 @@
     "members": {
       "title": "Pessoas com quem partilha",
       "statusActive": "Ativo",
-      "statusRunning_one": "Ativo · {{count}} sessão em execução",
-      "statusRunning_many": "Ativo · {{count}} sessões em execução",
-      "statusRunning_other": "Ativo · {{count}} sessões em execução",
+      "statusRunning_one": "Ativo · {{count}} tarefa em execução",
+      "statusRunning_many": "Ativo · {{count}} tarefas em execução",
+      "statusRunning_other": "Ativo · {{count}} tarefas em execução",
       "statusPaused": "Em pausa",
       "empty": "Ainda não partilhou com ninguém. Crie uma ligação de partilha e envie-a; quando pedirem acesso e aprovar, aparecerão aqui.",
       "footer": "Para pausar ou remover uma partilha, ou alterar o grupo de fornecedores, utilize Definições → Fornecedores num computador."

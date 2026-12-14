@@ -1508,6 +1508,142 @@ describe('provider share catalog identity changes', () => {
     }
   });
 
+  it('retains locations across rapid task-switch remounts while global push watcher is active, and detaches on change or grace expiry', async () => {
+    vi.useFakeTimers();
+    let onProvidersChanged: (() => void) | undefined;
+    let detachCount = 0;
+    let selfVersion = 'v1';
+    const invoke = vi.fn(async (_device: string, channel: string, args: unknown[]) => {
+      if (channel !== CONTROLLED_MODEL_CATALOG_CHANNEL) throw new Error('unexpected channel');
+      const request = args[0] as { op?: string; channel?: string } | undefined;
+      if (request?.op === 'locations') {
+        return { status: 'complete', locations: [{ agentDeviceId: 'self', name: 'Self' }] };
+      }
+      if (request?.op === 'read') {
+        return request.channel === 'maker:provider:list' ? { providers: [provider(selfVersion)] } : capabilities;
+      }
+      throw new Error('unexpected request');
+    });
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: {
+        deviceLink: {
+          invoke,
+          onPresenceChanged: () => () => { detachCount += 1; },
+          onStatusChanged: () => () => undefined,
+          onRemotePush: () => () => undefined,
+          onPeerLinkReset: () => () => undefined,
+          onControlTargetChanged: () => () => undefined,
+        },
+        maker: {
+          onProvidersChanged: (cb: () => void) => {
+            onProvidersChanged = cb;
+            return () => { onProvidersChanged = undefined; };
+          },
+          onAgentsChanged: () => () => undefined,
+          onPluginEnginesChanged: () => () => undefined,
+        },
+      },
+    });
+    const offWatcher = registerControlledCatalogPushWatcher();
+    const routeSelf = modelCatalogKey('self', 'host')!;
+    const locationReads = () =>
+      invoke.mock.calls.filter(
+        ([, ch, args]) => ch === CONTROLLED_MODEL_CATALOG_CHANNEL && (args[0] as { op?: string })?.op === 'locations',
+      ).length;
+    const providerReads = () =>
+      invoke.mock.calls.filter(
+        ([, ch, args]) =>
+          ch === CONTROLLED_MODEL_CATALOG_CHANNEL
+          && (args[0] as { op?: string; channel?: string })?.op === 'read'
+          && (args[0] as { channel?: string })?.channel === 'maker:provider:list',
+      ).length;
+    try {
+      const first = await renderHookFixture(() => useControlledModelLocations('host', 'self'));
+      await flushMounted();
+      await providers.prefetchDeviceProviders(routeSelf);
+      expect(locationReads()).toBe(1);
+      expect(providerReads()).toBe(1);
+
+      await first.unmount();
+      expect(detachCount).toBe(0);
+
+      const second = await renderHookFixture(() => useControlledModelLocations('host', 'self'));
+      await flushMounted();
+      expect(locationReads()).toBe(1);
+      expect(providerReads()).toBe(1);
+      expect(second.result.current?.map(item => item.agentDeviceId)).toEqual(['self']);
+
+      await second.unmount();
+      selfVersion = 'v2';
+      act(() => { onProvidersChanged?.(); });
+      expect(detachCount).toBe(1);
+
+      const third = await renderHookFixture(() => useControlledModelLocations('host', 'self'));
+      await flushMounted();
+      expect(locationReads()).toBe(2);
+      await providers.prefetchDeviceProviders(routeSelf);
+      expect(providers.getCachedDeviceProviders(routeSelf)?.providers[0]?.id).toBe('v2');
+
+      await third.unmount();
+      await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+      expect(detachCount).toBe(2);
+    } finally {
+      offWatcher();
+      await act(async () => { evictAllRemoteCapabilities(); });
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['before', 'after'])(
+    'restores locations when a task remounts %s an in-flight catalog refresh completes',
+    async (remountTiming) => {
+      vi.useFakeTimers();
+      let remotePush: ((push: { deviceId: string; channel: string }) => void) | undefined;
+      let finishRefresh!: (value: unknown) => void;
+      const locationsResult = (name: string) => ({
+        status: 'complete', locations: [{ agentDeviceId: 'host', name }],
+      });
+      const invoke = vi.fn().mockResolvedValue(locationsResult('Latest'))
+        .mockResolvedValueOnce(locationsResult('Initial'))
+        .mockReturnValueOnce(new Promise((resolve) => { finishRefresh = resolve; }));
+      Object.defineProperty(window, 'electronAPI', {
+        configurable: true,
+        value: { deviceLink: {
+          invoke,
+          onRemotePush: (callback: typeof remotePush) => {
+            remotePush = callback;
+            return () => { remotePush = undefined; };
+          },
+        } },
+      });
+      const offWatcher = registerControlledCatalogPushWatcher();
+      try {
+        const first = await renderHookFixture(() => useControlledModelLocations('host'));
+        expect(first.result.current?.map(({ name }) => name)).toEqual(['Initial']);
+        await act(async () => {
+          remotePush?.({ deviceId: 'host', channel: CONTROLLED_MODEL_CATALOG_CHANGED });
+        });
+        expect(first.result.current).toEqual([]);
+        expect(invoke).toHaveBeenCalledTimes(2);
+        await first.unmount();
+
+        const completeRefresh = () => act(async () => { finishRefresh(locationsResult('Refreshed')); });
+        if (remountTiming === 'after') await completeRefresh();
+        const next = await renderHookFixture(() => useControlledModelLocations('host'));
+        if (remountTiming === 'before') await completeRefresh();
+
+        const keptRefresh = remountTiming === 'before';
+        expect(invoke).toHaveBeenCalledTimes(keptRefresh ? 2 : 3);
+        expect(next.result.current?.map(({ name }) => name)).toEqual([keptRefresh ? 'Refreshed' : 'Latest']);
+        await next.unmount();
+      } finally {
+        offWatcher();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it('ignores a late initial share list from the previous owner', async () => {
     const f = await mountSharePicker({ deferInitial: true });
     setDataOwnerGeneration('new-owner', 1);

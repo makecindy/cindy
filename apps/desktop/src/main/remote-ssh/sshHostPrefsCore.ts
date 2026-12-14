@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { withSecurityBoundaryLock } from '../device-link/crossProcessLock.js';
 import { stageExclusiveFileSync } from '../utils/atomicWriteFile.js';
+import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
 import {
   LEGACY_AGENT_PROXY_REMOTE_PORT,
   normalizeAgentProxyUrl,
@@ -37,6 +38,40 @@ function isValidPort(v: unknown): v is number {
 
 export function isAllowedAgentProxyRemotePort(v: unknown): v is number {
   return isValidPort(v) && (v as number) >= 1024;
+}
+
+export function normalizeAgentProxyInput(raw: unknown): SshHostAgentProxyPref | null | undefined {
+  if (raw === undefined) return undefined;
+  if (raw === null) return null;
+  const obj = requireObject(raw, 'agentProxy');
+  const enabled = obj.enabled === true;
+  if (!enabled) return null;
+  const mode = obj.mode === 'env' ? 'env' : 'tunnel';
+  if (mode === 'env') {
+    const proxyUrl = normalizeAgentProxyUrl(obj.proxyUrl);
+    if (!proxyUrl) {
+      throwIpcError(
+        'INVALID_PARAMS',
+        'agentProxy.proxyUrl must be a remote-reachable http(s)/socks5 URL without whitespace/quotes, e.g. http://127.0.0.1:7890',
+      );
+    }
+    return { enabled: true, mode: 'env', proxyUrl };
+  }
+  const localHost = requireString(obj.localHost, 'agentProxy.localHost').trim();
+  if (!localHost || /\s/.test(localHost) || localHost.includes("'") || localHost.includes('"')) {
+    throwIpcError('INVALID_PARAMS', 'agentProxy.localHost must be a plain host (no whitespace/quotes), e.g. 127.0.0.1');
+  }
+  const localPort = typeof obj.localPort === 'number' && Number.isInteger(obj.localPort) && obj.localPort > 0 && obj.localPort < 65536
+    ? obj.localPort
+    : NaN;
+  if (!Number.isInteger(localPort)) {
+    throwIpcError('INVALID_PARAMS', 'agentProxy.localPort must be an integer in 1..65535');
+  }
+  const remotePortRaw = obj.remotePort === undefined ? LEGACY_AGENT_PROXY_REMOTE_PORT : obj.remotePort;
+  if (!isAllowedAgentProxyRemotePort(remotePortRaw)) {
+    throwIpcError('INVALID_PARAMS', 'agentProxy.remotePort must be an integer in 1024..65535 (privileged/service ports are rejected)');
+  }
+  return { enabled: true, mode: 'tunnel', localHost, localPort, remotePort: remotePortRaw };
 }
 
 export interface SshHostPref {
@@ -133,11 +168,13 @@ function parse(raw: string | null): RawPrefs {
   return result;
 }
 
-export function readSshHostPrefsSnapshot(profileDir: string, log: PrefsLog): {
+export function readSshHostPrefsSnapshot(profileDir: string, log: PrefsLog, strict = false): {
   revision: string | null;
   prefs: SshHostPrefs;
 } {
-  const { revision } = readRaw(sshHostPrefsPath(profileDir), true);
+  const { revision } = strict
+    ? readRaw(resolvePrefsTarget(profileDir, true).source)
+    : readRaw(sshHostPrefsPath(profileDir), true);
   return { revision, prefs: normalize(parse(revision), log) };
 }
 

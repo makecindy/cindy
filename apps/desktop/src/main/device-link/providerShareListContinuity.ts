@@ -1,13 +1,15 @@
 import { PROVIDER_SHARE_AUTHORITY_GRACE_MS, type ProviderShareListing, type ProviderShareOwned, type ProviderShareReceived } from '@cindy/device-link';
 import { createLogger } from '../logger.js';
+import { providerListElapsed, providerListTime, remainingAuthorityGraceMs, type ProviderListTime } from './providerShareListAuthority.js';
 
-interface ConfirmedAt { wall: number; mono: number; }
+type ConfirmedAt = ProviderListTime;
 interface AuthorityObservation {
   received: boolean;
   incomplete: boolean;
   unavailableAll?: true;
   retainedShareIds?: ReadonlySet<string>;
-  receivedList?: { sourceKey: string; previousShareIds: ReadonlySet<string>; shares: readonly ProviderShareReceived[]; confirmedAt?: ConfirmedAt };
+  receivedList?: { sourceKey: string; previousShareIds: ReadonlySet<string>; shares: readonly ProviderShareReceived[];
+    confirmedAt?: ConfirmedAt; previousConfirmation?: ConfirmedAt; previouslyListedShareIds?: ReadonlySet<string> };
   shareIds: ReadonlySet<string>;
   unavailableSources?: ReadonlySet<string>;
   isCurrent(): boolean;
@@ -37,18 +39,18 @@ export class ProviderShareListUnavailableError extends Error {
 
 export class ProviderShareListContinuity {
   private budgets = new Map<string, number>();
-  private wall = 0;
-  private mono = 0;
+  private budgetStart?: ProviderListTime;
   private timer: ReturnType<typeof setTimeout> | undefined;
 
-  constructor(private readonly expired: () => void) {}
+  constructor(private readonly expired: () => void, private readonly now = providerListTime) {}
 
-  update(list: ProviderShareListing<unknown>, wall: number, mono: number): void {
-    const previousElapsed = this.latchExpired();
+  update(list: ProviderShareListing<unknown>, wall: number, mono: number, suspendedMs?: number): void {
+    const previousElapsed = this.latchExpired(), now = this.now();
+    const requestElapsed = providerListElapsed({ wall, mono, suspendedMs }, now);
     const retained = new Set(list.retainedShareIds);
     const next = new Map<string, number>();
     for (const item of list.shareBudgets ?? []) {
-      const incoming = Math.max(0, Math.min(PROVIDER_SHARE_AUTHORITY_GRACE_MS, item.remainingMs));
+      const incoming = Math.max(0, Math.min(PROVIDER_SHARE_AUTHORITY_GRACE_MS, item.remainingMs) - requestElapsed);
       const previous = this.budgets.get(item.shareId);
       const bounded = retained.has(item.shareId) && previous !== undefined
         ? Math.min(Math.max(0, previous - previousElapsed), incoming)
@@ -59,20 +61,17 @@ export class ProviderShareListContinuity {
       if (this.budgets.get(id) === 0 && !next.has(id)) next.set(id, 0);
     }
     this.budgets = next;
-    this.wall = wall;
-    this.mono = mono;
+    this.budgetStart = now;
     this.latchExpired();
     this.schedule();
   }
 
   confirm(shareIds: readonly string[], confirmedAt: ConfirmedAt): void {
     if (!shareIds.length) return;
-    const elapsed = this.latchExpired(), wall = Date.now(), mono = performance.now();
+    const elapsed = this.latchExpired(), now = this.now();
     this.budgets = new Map([...this.budgets].map(([id, budget]) => [id, Math.max(0, budget - elapsed)]));
-    this.wall = wall;
-    this.mono = mono;
-    const remaining = Math.max(0, PROVIDER_SHARE_AUTHORITY_GRACE_MS
-      - Math.max(0, wall - confirmedAt.wall, mono - confirmedAt.mono));
+    this.budgetStart = now;
+    const remaining = remainingAuthorityGraceMs({ ...confirmedAt }, now);
     for (const id of shareIds) this.budgets.set(id, remaining);
     this.schedule();
     if (this.unavailable().size) this.expired();
@@ -100,7 +99,7 @@ export class ProviderShareListContinuity {
   }
 
   private elapsed(): number {
-    return Math.max(0, Date.now() - this.wall, performance.now() - this.mono);
+    return this.budgetStart ? providerListElapsed(this.budgetStart, this.now()) : 0;
   }
 
   private latchExpired(): number {

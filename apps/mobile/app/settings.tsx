@@ -1,5 +1,5 @@
 import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
-import { useAppWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
+import { isWallpaperActive, useAppWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
 import Constants from 'expo-constants';
 import { Stack, useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from 'react';
@@ -70,9 +70,11 @@ import { fontWeight, lineHeight, spacing, typeScale } from '@/theme/tokens';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import { useGuardedPush } from '@/utils/useGuardedPush';
 import { agentActivityNative } from '@/widgets/agentActivityPush';
+import { TestFlightUpdateBadge } from '@/update/TestFlightUpdateIndicators';
 import AboutSettingsScreen from './settings/about';
 import AppearanceSettingsScreen from './settings/appearance';
 import ConnectionSettingsScreen from './settings/connection';
+import McpSettingsScreen from './settings/mcp';
 import NotificationSettingsScreen from './settings/notifications';
 import VoiceSettingsScreen from './settings/voice';
 
@@ -89,11 +91,12 @@ const CLASSICAL_SCRIPTS: readonly { locale: ClassicalLocale; key: 'hans' | 'hant
   { locale: 'zh-Hant-x-lzh', key: 'hant' },
 ];
 type ClassicalPicker = 'script' | 'style';
-type SettingsCategory = 'notifications' | 'appearance' | 'voice' | 'connection' | 'about';
+type SettingsCategory = 'notifications' | 'appearance' | 'voice' | 'connection' | 'mcp' | 'about';
 const CATEGORY_PAGES: Record<SettingsCategory, ComponentType> = {
   about: AboutSettingsScreen,
   appearance: AppearanceSettingsScreen,
   connection: ConnectionSettingsScreen,
+  mcp: McpSettingsScreen,
   notifications: NotificationSettingsScreen,
   voice: VoiceSettingsScreen,
 };
@@ -107,6 +110,7 @@ export default function SettingsScreen() {
   const { colors, mode, preference: themePreference } = useTheme();
   const appWallpaper = useAppWallpaper();
   const { selected: wallpaper, appearance } = appWallpaper;
+  const wallpaperVisible = isWallpaperActive(wallpaper, appearance);
   const router = useRouter();
   const push = useGuardedPush();
   const auth = useAuth();
@@ -402,6 +406,13 @@ export default function SettingsScreen() {
             {...categoryRow('connection')}
             value={relayName}
           />
+          <ActionInfoRow
+            accessibilityLabel={t('settings.mcp.title')}
+            label={t('settings.mcp.title')}
+            onPress={() => openCategory('mcp')}
+            testID="settings.mcp.row"
+            {...categoryRow('mcp')}
+          />
         </SettingsGroup>
 
         <SettingsGroup footer={t('giftCard.settingsFooter')} testID="settings.sharing" title={t('settings.sharing.title')}>
@@ -432,6 +443,7 @@ export default function SettingsScreen() {
             label={t('settings.aboutCindy.title')}
             onPress={() => openCategory('about')}
             testID="settings.about.row"
+            trailing={<TestFlightUpdateBadge />}
             {...categoryRow('about')}
             value={appVersion}
           />
@@ -474,7 +486,7 @@ export default function SettingsScreen() {
       </>
   );
 
-  const cardFill = wallpaper === 'none' ? undefined : wallpaperRaisedFill(colors.surfaceElevated, mode, appearance);
+  const cardFill = wallpaperVisible ? wallpaperRaisedFill(colors.surfaceElevated, mode, appearance) : undefined;
   const sheets = (
     <>
       <SheetModal

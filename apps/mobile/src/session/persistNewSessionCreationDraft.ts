@@ -59,7 +59,12 @@ export async function persistNewSessionCreationDraft({ record, recovering, getUp
   pendingSources?: readonly PreparedOutboxAttachment[];
   isCurrent: () => boolean;
 }): Promise<DurableOutboxRecord | null> {
-  let saved: DurableOutboxRecord = { ...record, refreshUploads: !!recovering, uploads: [] };
+  let saved: DurableOutboxRecord = {
+    ...record,
+    timelineAnchor: record.timelineAnchor ?? { firstInSession: true },
+    refreshUploads: !!recovering,
+    uploads: [],
+  };
   let committed = false;
   try {
     for (let slot = 0; slot < saved.item.attachmentSlots.length; slot++) {

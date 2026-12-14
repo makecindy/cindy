@@ -4,7 +4,12 @@ import { useOptionalConfirmDialog } from '@/components/ui/confirm-dialog-provide
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
+  subscribeDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
+import {
+  isDeviceLinkDirectoryStopped,
+  isDeviceLinkPermissionDeniedError,
+} from '@/features/device-link/deviceLinkDirectoryGuard';
 import {
   forgetPendingRemotePrecreatedWorktree,
   getRemoteWorktreeCleanupPendingMessage,
@@ -14,6 +19,8 @@ import {
 } from '@/features/cc-agent/remotePrecreatedWorktree';
 import { deviceDisplayName } from '@/lib/deviceName';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useWorktreeProbeFollowup } from '@/hooks/useWorktreeProbeFollowup';
+import { readWorktreeOverview } from '@/lib/worktreeStorageReads';
 import { useTranslation } from 'react-i18next';
 import { ChevronDown, Folder, RefreshCw } from 'lucide-react';
 import type { DeviceNameSource } from '@cindy/maker-shared/device-list';
@@ -26,8 +33,12 @@ import { Tip } from '@/components/ui/tooltip';
 import { formatBytes } from '@/features/cc-agent/workdir-browse/lib/fileMeta';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
-import { cleanupWorktreeBatches } from '@/lib/worktreeCleanupBatches';
+import {
+  cleanupWorktreeBatches,
+  selectWorktreeCleanupFailureToastKey,
+} from '@/lib/worktreeCleanupBatches';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
+import { addReclaimedWorktreeBytes } from '../../../shared/worktreeWorkspaceClutter';
 import type { WorktreeRecycleStatus } from '../../../shared/worktreeRecycle';
 import {
   DEFAULT_WORKTREE_AUTO_CLEANUP_POLICY,
@@ -43,7 +54,7 @@ function remoteRecordKey(record: PendingRemotePrecreatedWorktree): string {
 }
 
 export function WorktreeRecycleCard() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const confirmDialog = useOptionalConfirmDialog();
   const [rows, setRows] = useState<WorktreeRecycleStatus[] | null>(null);
   const [failed, setFailed] = useState(false);
@@ -55,6 +66,9 @@ export function WorktreeRecycleCard() {
   const loading = useRef(false);
   const refreshQueued = useRef(false);
   const controlBusy = useRef(false);
+  const mountedRef = useRef(true);
+  const deviceLinkDirectoryBlockedRef = useRef(false);
+  const statusRevisionRef = useRef(0);
 
   const [policy, setPolicy] = useState<WorktreeAutoCleanupPolicy>({
     ...DEFAULT_WORKTREE_AUTO_CLEANUP_POLICY,
@@ -63,42 +77,45 @@ export function WorktreeRecycleCard() {
   const [overview, setOverview] = useState<WorktreeStorageOverviewResponse | null>(null);
   const [cleaningRepo, setCleaningRepo] = useState<string | null>(null);
   const overviewBusy = useRef(false);
-  const governanceQueued = useRef(false);
+  const [followupCycle, setFollowupCycle] = useState(0);
+  const governanceQueued = useRef<boolean | null>(null);
   const policyWriteEpoch = useRef(0);
 
-  const refreshGovernance = useCallback(async (): Promise<void> => {
+  const refreshPolicy = useCallback(async () => {
+    const epochAtStart = policyWriteEpoch.current;
+    const nextPolicy = await window.electronAPI?.worktreeGetAutoCleanupPolicy?.().catch(() => undefined);
+    if (nextPolicy && policyWriteEpoch.current === epochAtStart) setPolicy(nextPolicy);
+  }, []);
+
+  const refreshGovernance = useCallback(async (refreshSizes = false, cacheOnly = false): Promise<void> => {
     const api = window.electronAPI;
     if (!api) return;
     if (overviewBusy.current) {
-      governanceQueued.current = true;
+      if (!cacheOnly) governanceQueued.current = refreshSizes || governanceQueued.current === true;
       return;
     }
     overviewBusy.current = true;
-    const epochAtStart = policyWriteEpoch.current;
+    const owner = getDataOwnerGeneration();
+    if (refreshSizes) setFollowupCycle((cycle) => cycle + 1);
     try {
-      const policyPromise =
-        typeof api.worktreeGetAutoCleanupPolicy === 'function'
-          ? api.worktreeGetAutoCleanupPolicy().then((nextPolicy) => {
-              if (nextPolicy && policyWriteEpoch.current === epochAtStart) {
-                setPolicy(nextPolicy);
-              }
-            }).catch(() => undefined)
-          : Promise.resolve();
       const overviewPromise =
         typeof api.worktreeStorageOverview === 'function'
-          ? api.worktreeStorageOverview().then((nextOverview) => {
-              if (nextOverview) setOverview(nextOverview);
+          ? readWorktreeOverview(refreshSizes, cacheOnly).then((nextOverview) => {
+              if (nextOverview && mountedRef.current && isDataOwnerGenerationCurrent(owner)) setOverview(nextOverview);
             }).catch(() => undefined)
           : Promise.resolve();
-      await Promise.all([policyPromise, overviewPromise]);
+      await Promise.all([cacheOnly ? undefined : refreshPolicy(), overviewPromise]);
     } finally {
       overviewBusy.current = false;
-      if (governanceQueued.current) {
-        governanceQueued.current = false;
-        void refreshGovernance();
+      const queued = governanceQueued.current;
+      governanceQueued.current = null;
+      if (queued !== null && mountedRef.current) {
+        void refreshGovernance(queued);
       }
     }
-  }, []);
+  }, [refreshPolicy]);
+  const readFollowup = useCallback(() => refreshGovernance(false, true), [refreshGovernance]);
+  useWorktreeProbeFollowup(overview?.probesPending === true && cleaningRepo === null, followupCycle, readFollowup);
 
   const updatePolicy = useCallback(
     async (patch: Partial<Pick<WorktreeAutoCleanupPolicy, 'enabled' | 'idleDays' | 'deleteMergedBranches'>>) => {
@@ -125,7 +142,10 @@ export function WorktreeRecycleCard() {
       setCleaningRepo(lockKey);
       try {
         let totalRemoved = 0;
-        let totalBytes = 0;
+        let totalBytes: number | null = 0;
+        let totalFailed = 0;
+        let totalBusy = 0;
+        let totalLockedFile = 0;
         for (const repo of targets) {
           const res = await cleanupWorktreeBatches(cleanFn, {
             baseRepo: repo.baseRepo,
@@ -134,15 +154,28 @@ export function WorktreeRecycleCard() {
             deleteMergedBranches: policy.deleteMergedBranches,
           });
           totalRemoved += res.removedCount;
-          totalBytes += res.reclaimedBytes;
+          totalBytes = addReclaimedWorktreeBytes(totalBytes, res.reclaimedBytes);
+          totalFailed += res.failedCount;
+          totalBusy += res.busyCount;
+          totalLockedFile += res.lockedFileCount;
         }
+        const failureToastKey = selectWorktreeCleanupFailureToastKey({
+          failedCount: totalFailed,
+          busyCount: totalBusy,
+          lockedFileCount: totalLockedFile,
+        });
         if (totalRemoved > 0) {
           toast.success(
             t('settings.worktreeStorage.cleanedToast', {
               count: totalRemoved,
-              size: formatBytes(totalBytes),
+              size: totalBytes === null ? t('ccAgent.worktreeStorage.notMeasured') : formatBytes(totalBytes),
             }),
           );
+          if (failureToastKey) {
+            toast.error(t(failureToastKey));
+          }
+        } else if (failureToastKey) {
+          toast.error(t(failureToastKey));
         } else {
           toast.info(t('settings.worktreeStorage.nothingCleanedToast'));
         }
@@ -175,13 +208,35 @@ export function WorktreeRecycleCard() {
           .then(async (snapshot) => {
             setRemoteRecords(snapshot.records);
             setRemoteStorageReadable(snapshot.storageReadable);
-            if (snapshot.records.length > 0 && window.electronAPI?.deviceLink?.listDevices) {
+            if (
+              snapshot.records.length > 0 &&
+              window.electronAPI?.deviceLink?.listDevices &&
+              !deviceLinkDirectoryBlockedRef.current
+            ) {
+              const ownerAtStart = getDataOwnerGeneration();
+              const statusRevAtStart = statusRevisionRef.current;
+              const canMutateDirectoryGate = () =>
+                mountedRef.current &&
+                statusRevAtStart === statusRevisionRef.current &&
+                isDataOwnerGenerationCurrent(ownerAtStart);
+              if (await isDeviceLinkDirectoryStopped()) {
+                if (canMutateDirectoryGate()) {
+                  deviceLinkDirectoryBlockedRef.current = true;
+                  setKnownDevices([]);
+                }
+                return;
+              }
+              if (!canMutateDirectoryGate()) return;
               try {
                 const listed = await window.electronAPI.deviceLink.listDevices();
-                if (Array.isArray(listed?.devices)) {
+                if (canMutateDirectoryGate() && Array.isArray(listed?.devices)) {
                   setKnownDevices(listed.devices);
                 }
-              } catch {
+              } catch (err) {
+                if (canMutateDirectoryGate() && isDeviceLinkPermissionDeniedError(err)) {
+                  deviceLinkDirectoryBlockedRef.current = true;
+                  setKnownDevices([]);
+                }
               }
             }
           })
@@ -199,15 +254,50 @@ export function WorktreeRecycleCard() {
   }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
+    deviceLinkDirectoryBlockedRef.current = false;
+    statusRevisionRef.current += 1;
     void refresh();
     void refreshGovernance();
     const onFocus = () => {
       void refresh();
-      void refreshGovernance();
+      void refreshPolicy();
     };
+    let lastLinkStatus: 'stopped' | 'connecting' | 'online' | undefined;
+    const offStatus = window.electronAPI?.deviceLink?.onStatusChanged?.((p) => {
+      const wasBlocked = deviceLinkDirectoryBlockedRef.current;
+      if (p.status !== 'stopped' && !wasBlocked && (p.dataPathChangedDeviceId || p.status === lastLinkStatus)) {
+        return;
+      }
+      lastLinkStatus = p.status;
+      statusRevisionRef.current += 1;
+      if (p.status === 'stopped') {
+        deviceLinkDirectoryBlockedRef.current = true;
+        setKnownDevices([]);
+      } else {
+        deviceLinkDirectoryBlockedRef.current = false;
+        if (wasBlocked || p.status === 'online') void refresh();
+      }
+    });
+    const offOwner = subscribeDataOwnerGeneration(() => {
+      lastLinkStatus = undefined;
+      statusRevisionRef.current += 1;
+      deviceLinkDirectoryBlockedRef.current = false;
+      setKnownDevices([]);
+      setOverview(null);
+      if (getDataOwnerGeneration().dataOwnerId !== null) {
+        void refresh();
+        void refreshGovernance();
+      }
+    });
     window.addEventListener('focus', onFocus);
-    return () => window.removeEventListener('focus', onFocus);
-  }, [refresh, refreshGovernance]);
+    return () => {
+      mountedRef.current = false;
+      offStatus?.();
+      offOwner();
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [refresh, refreshGovernance, refreshPolicy]);
 
   const control = async (row: WorktreeRecycleStatus, action: 'retry' | 'keep') => {
     if (controlBusy.current) return;
@@ -460,14 +550,23 @@ export function WorktreeRecycleCard() {
                     : totalIdleCount > 0
                       ? t('settings.worktreeStorage.overviewSummary', {
                           count: totalIdleCount,
-                          size: formatBytes(overview.totalIdleBytes),
+                          size: overview.totalIdleBytes > 0 || overview.sizeMeasuredAt !== undefined
+                            ? formatBytes(overview.totalIdleBytes) : t('ccAgent.worktreeStorage.notMeasured'),
                           safeCount: totalSafeCount,
-                          safeSize: formatBytes(overview.safeReclaimableBytes),
+                          safeSize: overview.safeReclaimableBytes > 0 || totalSafeCount === 0
+                            ? formatBytes(overview.safeReclaimableBytes) : t('ccAgent.worktreeStorage.notMeasured'),
                         })
                       : hasUnavailableWorktrees
                         ? t('settings.worktreeStorage.overviewIncomplete')
                         : t('settings.worktreeStorage.overviewEmpty')}
                 </p>
+                {overview?.sizeMeasuredAt !== undefined && (
+                  <p className="mt-0.5 text-11 text-[var(--text-secondary)]">
+                    {t('ccAgent.worktreeStorage.lastMeasured', {
+                      time: new Date(overview.sizeMeasuredAt).toLocaleString(i18n?.resolvedLanguage),
+                    })}
+                  </p>
+                )}
                 {hasUnavailableWorktrees && totalIdleCount > 0 && (
                   <p className="mt-0.5 text-12 leading-[1.4] text-[var(--text-secondary)]">
                     {t('settings.worktreeStorage.overviewIncomplete')}
@@ -489,7 +588,7 @@ export function WorktreeRecycleCard() {
                     compact
                     className="w-7 px-0"
                     disabled={!hasGovernanceApi || cleaningRepo !== null}
-                    onClick={() => void refreshGovernance()}
+                    onClick={() => void refreshGovernance(true)}
                     aria-label={t('settings.worktreeStorage.rescan')}
                   >
                     <RefreshCw className="h-3.5 w-3.5" aria-hidden />
@@ -527,9 +626,10 @@ export function WorktreeRecycleCard() {
                       <div className="mt-0.5 text-12 tabular-nums text-[var(--text-secondary)]">
                         {t('settings.worktreeStorage.repoSummary', {
                           idle: repo.idleCount,
-                          size: formatBytes(repo.totalIdleBytes),
+                          size: repo.totalIdleBytes > 0 ? formatBytes(repo.totalIdleBytes) : t('ccAgent.worktreeStorage.notMeasured'),
                           safe: repo.safeCount,
-                          safeSize: formatBytes(repo.safeReclaimableBytes),
+                          safeSize: repo.safeReclaimableBytes > 0 || repo.safeCount === 0
+                            ? formatBytes(repo.safeReclaimableBytes) : t('ccAgent.worktreeStorage.notMeasured'),
                         })}
                       </div>
                     </div>

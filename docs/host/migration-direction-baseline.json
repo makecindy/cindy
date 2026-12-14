@@ -1,0 +1,42 @@
+{
+  "_说明": "pnpm check:host-migration-direction 的配置。allowanceLines：每个 PR 允许 Host 待迁通道实现在桌面专属文件里净增的行数。exemptions：确需留在桌面的文件，写明 file、check（a-impl / sqlite / profile / *）和 reason。adoptable：绿灯通道，只读且数据已能由 Host 读到，可以整条迁到 Host。pending：已知卡在写权交接上的通道，先只抽 *Core.ts，满足 conditions 后再迁。不在表里的待迁通道一律按黄灯处理。",
+  "allowanceLines": 20,
+  "exemptions": [
+    {
+      "file": "apps/desktop/src/main/localDb/nativeAbiProbe.ts",
+      "check": "sqlite",
+      "reason": "打包后的原生模块 ABI 探针在隔离临时库执行写入，验证 SQLite 和向量扩展能正常工作。"
+    },
+    {
+      "file": "apps/desktop/src/main/linux-wayland-shortcuts/WaylandGlobalShortcutsService.ts",
+      "check": "profile",
+      "reason": "Linux Wayland 桌面专属全局快捷键门户（xdg-desktop-portal GlobalShortcuts）本地绑定标记，仅用于本机桌面重启与重连时静默恢复已绑定的系统快捷键，与无头 Host 无关。"
+    }
+  ],
+  "adoptable": [
+    {
+      "channel": "maker:hook-control:workspace-provider-source-get",
+      "access": "read",
+      "entry": "apps/desktop/src/main/hook-control/ipc.ts",
+      "conditions": "仅从当前账号 hook-workspace-provider-source.json 读取合法 entries，保持原字段和顺序。不得初始化管理器、收养频道、同步偏好、修盘或触发 set。返回前复核原账号及代次。"
+    },
+    {
+      "channel": "telegramBot:get-behavior",
+      "access": "read",
+      "entry": "apps/desktop/src/main/im/host.ts",
+      "conditions": "只查当前账号个人 Telegram 已保存配置。用 inspectTelegramBehavior 或 inspectTelegramPersona 取规范化值，缺文件按默认值，坏文件不修复、不删除。不得访问官方绑定、联机、同步资料或写设置。交付前复核账号代次和原窗。"
+    },
+    {
+      "channel": "telegramBot:get-persona",
+      "access": "read",
+      "entry": "apps/desktop/src/main/im/host.ts",
+      "conditions": "只查当前账号个人 Telegram 已保存配置。用 inspectTelegramBehavior 或 inspectTelegramPersona 取规范化值，缺文件按默认值，坏文件不修复、不删除。不得访问官方绑定、联机、同步资料或写设置。交付前复核账号代次和原窗。"
+    }
+  ],
+  "pending": [
+    {
+      "channel": "plugin-contributions:prepare",
+      "conditions": "从不触发恢复写的安装快照核对原目录、批准修订、命名空间及真实发布来源。旧端退役后仅原执行者可打包，提交前复核写租约、账号代次、原文档及安装修订。preparedId 和制品绑定原发布实例与原窗。验未完成安装零恢复写、来源不明拒绝、新旧端无双写、跨窗与过期拒绝、固定中制品不误删、提交后仅 hold 正常交付且不重传。"
+    }
+  ]
+}

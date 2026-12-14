@@ -77,12 +77,13 @@ export class LearnRunStore {
     return 'update' in file && run ? structuredClone(run) : run;
   }
 
-  async put(run: LearnRunPublic): Promise<void> {
+  async put(run: LearnRunPublic, beforeCommit?: () => void): Promise<void> {
     const file = this.file;
     if ('update' in file) {
       if (this.loadPromise) await this.loadPromise;
       let next = this.runs;
       file.update(raw => {
+        beforeCommit?.();
         next = parseCommittedRuns(raw).set(run.runId, structuredClone(run));
         this.evict(next);
         return { schemaVersion: 1, runs: [...next.values()].sort(byNewest) };

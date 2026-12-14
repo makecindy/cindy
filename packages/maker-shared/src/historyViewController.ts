@@ -29,6 +29,7 @@ export interface HistoryViewSnapshot<T extends HistoryMessageSource> {
 export interface HistoryViewTransport<T extends HistoryMessageSource> {
   refreshOnResume?: boolean;
   maxGapPages?: number;
+  maxCollapsedDetailChars?: number;
   publishLatestBeforeGap?: boolean;
   fallbackOnGapError?: boolean;
   page(before?: string): Promise<HistoryViewPage<T>>;
@@ -741,12 +742,13 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     const summaries = historyWorkSummaries(items);
     const present = new Set(summaries.map(row => row.key));
     const running = new Set(summaries.filter(row => row.isStreaming).map(row => row.key));
+    const maxCollapsedChars = this.transport.maxCollapsedDetailChars ?? 32 * 1024 * 1024;
     let retained = 0;
     for (const [key, detail] of [...details].reverse()) {
       if (!present.has(key)) { details.delete(key); continue; }
       if (expanded.has(key) || running.has(key) || (detail.loading && this.detailRuns.has(key))) continue;
       const size = detailCharacters(detail.messages);
-      if (size >= 1024 * 1024 || retained + size > 32 * 1024 * 1024) details.delete(key);
+      if (size >= 1024 * 1024 || retained + size > maxCollapsedChars) details.delete(key);
       else retained += size;
     }
     return details.size === baseDetails.size ? baseDetails : details;
@@ -887,11 +889,71 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     return token.promise;
   }
 
-  async locate(clientId: string, createdAt: string): Promise<T | null> {
+  async openReadingWindow(
+    before: string,
+    matches: (row: T) => boolean,
+    isCurrent: () => boolean,
+  ): Promise<HistoryViewController<T> | null> {
+    const generation = this.generation;
+    if (!this.isActive() || !isCurrent()) return null;
+    const page = await this.transport.page(before);
+    if (!this.isActive() || generation !== this.generation || !isCurrent()) return null;
+    if (!historyViewLeaves(page.items).some(item => item.type === 'messages' && item.messages.some(matches))) return null;
+    const section = this.createReadingSection();
+    section.publish({ items: page.items, hasMore: page.hasMore, nextCursor: page.nextCursor, ready: true });
+    return section;
+  }
+
+  private createReadingSection(): HistoryViewController<T> {
+    return new HistoryViewController<T>({
+      page: before => this.transport.page(before),
+      details: (ref, after) => this.transport.details(ref, after),
+      expanded: async () => {},
+      refreshOnResume: false,
+    });
+  }
+
+  async appendFollowingPage(before: string, isCurrent: () => boolean): Promise<boolean> {
+    const generation = this.generation;
+    if (!this.isActive() || !isCurrent()) return false;
+    const page = await this.transport.page(before);
+    if (!this.isActive() || generation !== this.generation || !isCurrent()) return false;
+    const previous = this.state.items;
+    const start = previous.findIndex(item => item.key === page.items[0]?.key);
+    if (start < 0) return false;
+    const overlap = previous.slice(start);
+    if (overlap.length >= page.items.length || !overlap.every((item, index) => {
+      const next = page.items[index];
+      if (item.key !== next.key || item.type !== next.type) return false;
+      if (item.type === 'work') return next.type === 'work' && item.summary.revision === next.summary.revision;
+      return next.type === 'messages' && item.messages.length === next.messages.length
+        && item.messages.every((row, i) => row.id === next.messages[i].id);
+    })) return false;
+    this.publish({ items: [...previous.slice(0, start), ...page.items] });
+    return true;
+  }
+
+  async locate(clientId: string, createdAt: string, isCurrent?: () => boolean): Promise<T | null> {
+    if (!isCurrent) return this.locateInSection(clientId, createdAt, () => true);
+    if (this.pagePromise) await this.pagePromise;
+    if (!isCurrent() || !this.isActive() || this.pendingGap) return null;
+    const start = this.state;
+    const current = () => this.state === start && this.isActive() && isCurrent();
+    const section = this.createReadingSection();
+    section.publish({ items: start.items, details: start.details, hasMore: start.hasMore,
+      nextCursor: start.nextCursor, ready: start.ready });
+    const found = await section.locateInSection(clientId, createdAt, current);
+    if (!current() || !found) return null;
+    const { items, details, hasMore, nextCursor } = section.state;
+    this.publish({ items, details, hasMore, nextCursor }, 'older');
+    return found;
+  }
+
+  private async locateInSection(clientId: string, createdAt: string, isCurrent: () => boolean): Promise<T | null> {
     const generation = this.generation;
     const targetMs = Date.parse(createdAt);
     const tried = new Set<string>();
-    while (this.active && generation === this.generation) {
+    while (this.active && generation === this.generation && isCurrent()) {
       for (const item of historyViewLeaves(this.state.items)) {
         if (item.type === 'messages') {
           const found = item.messages.find((row) => row.clientId === clientId);
@@ -900,7 +962,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
         const summary = item.type === 'work' ? item.summary : item.deferred;
         if (summary && !tried.has(summary.key) && targetMs >= summary.startedAtMs && targetMs <= summary.endedAtMs) {
           tried.add(summary.key);
-          const current = () => this.active && generation === this.generation
+          const current = () => this.active && generation === this.generation && isCurrent()
             && historyWorkSummaries(this.state.items).some((value) => value.key === summary.key && value.revision === summary.revision
               && value.firstMessageId === summary.firstMessageId && value.lastMessageId === summary.lastMessageId);
           const cached = this.state.details.get(summary.key);

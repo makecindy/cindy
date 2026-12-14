@@ -1,3 +1,5 @@
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { getSessionDeviceId, remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useLocation, useSearchParams } from 'react-router-dom';
@@ -5,7 +7,8 @@ import { useLocation, useSearchParams } from 'react-router-dom';
 import { toast } from '@/lib/toast';
 import { createLogger } from '@/lib/logger';
 import { orcaWorkflowsFor, orcaWorkflowsForDevice } from '@/lib/makerTransport';
-import { assertRemoteWorkerCreationSupported } from '../remoteCollabHandoff';
+import { createSingleOrcaWorker } from '../createSingleOrcaWorker';
+import { archiveOrcaWorker } from '../workerArchive';
 import { extractIpcError } from '@/utils/ipcError';
 import {
   parseConversationSearchJump,
@@ -13,14 +16,9 @@ import {
 } from '../../../../shared/conversationSearchJump';
 import type { CreateWorkerForm } from '../CreateWorkerPopover';
 import type { EditWorkerForm } from '../EditWorkerPopover';
-import {
-  getCollaborationStartErrorMessage,
-  remoteWorkerProjectFailure,
-  getWorkerCreationErrorMessage,
-} from '../collaborationErrors';
-import { createWorkerLabel } from '../workerLabel';
 import { useWorkers } from './useWorkers';
 import { clearWorkerAttention } from '../lib/workerAttentionStore';
+import { switchOrcaWorkerFocus } from '../lib/workerSelectionActions';
 
 const log = createLogger('OrcaWorkerSelection');
 
@@ -63,6 +61,13 @@ export function useOrcaWorkerSelection({
     refreshCreationState,
   } = useWorkers(leadSessionId);
   const [createOpen, setCreateOpen] = useState(false);
+  const editIntent = useRef<{
+    leadId: string;
+    workerId: string;
+    workflows: ReturnType<typeof orcaWorkflowsFor>;
+    current(): boolean;
+    dispose(): void;
+  } | null>(null);
   const [editWorkerId, setEditWorkerId] = useState<string | null>(null);
   const [searchJumpPinnedWorkerSessionId, setSearchJumpPinnedWorkerSessionId] = useState<
     string | null
@@ -300,135 +305,79 @@ export function useOrcaWorkerSelection({
       });
   }, [acknowledgeDoneWorker, refresh, visibleDoneWorkerId]);
 
-  const handleCreateWorker = useCallback(
-    async (form: CreateWorkerForm) => {
-      const existingLabels = workers
-        .map((w) => w.label)
-        .filter((label): label is string => label !== null);
-      const allocatedLabels = [...existingLabels];
-      for (let attempt = 0; attempt < 1000; attempt += 1) {
-        const label = createWorkerLabel(form.role, allocatedLabels);
-        try {
-          if (deviceId && attempt === 0) await assertRemoteWorkerCreationSupported(deviceId, form);
-          const workflows = deviceId ? orcaWorkflowsForDevice(deviceId) : orcaWorkflowsFor(leadSessionId);
-          await workflows.createWorker({
-            leadSessionId,
-            role: form.role,
-            ...(form.botId ? { botId: form.botId } : {}),
-            agent: form.agent,
-            model: form.model,
-            ...(form.modelGroup ? { modelGroup: form.modelGroup } : {}),
-            effort: form.effort,
-            fast: form.fast,
-            providerId: form.providerId ?? undefined,
-            workerPermissionMode: form.workerPermissionMode,
-            ...(form.executionDeviceId
-              ? {
-                  executionDeviceId: form.executionDeviceId,
-                }
-              : {}),
-            ...(form.workingDir !== undefined ? {workingDir: form.workingDir} : {}),
-            ...(form.worktree ? {worktree: form.worktree} : {}),
-            ...(form.projectPath ? {projectPath: form.projectPath} : {}),
-            ...(form.agentDeviceId !== undefined ? { agentDeviceId: form.agentDeviceId } : {}),
-            label,
-            initialTask: form.initialTask || undefined,
-          });
-          setCreateOpen(false);
-          void refresh().catch(() => undefined);
-          return;
-        } catch (err) {
-          if (err instanceof Error && err.message.includes('DUPLICATE_LABEL')) {
-            allocatedLabels.push(label);
-            continue;
-          }
-          if (deviceId && remoteWorkerProjectFailure(err, form)) throw err;
-          toast.error(getWorkerCreationErrorMessage(err, t, form, Boolean(deviceId)));
-          return;
-        }
-      }
-      toast.error(
-        getCollaborationStartErrorMessage(
-          new Error('[DUPLICATE_LABEL] no unique worker label available'),
-          t,
-          { remoteDevice: Boolean(deviceId) },
-        ),
-      );
-    },
-    [deviceId, leadSessionId, refresh, t, workers],
-  );
+  const handleCreateWorker = useCallback(async (form: CreateWorkerForm) => {
+    if (!await createSingleOrcaWorker({ leadSessionId, deviceId, form, workers, t })) return;
+    setCreateOpen(false);
+    void refresh().catch(() => undefined);
+  }, [deviceId, leadSessionId, refresh, t, workers]);
 
   const handleSwitchFocus = useCallback(
     (workerId: string) => {
       clearSelectionHints();
       const worker = workersRef.current.find((item) => item.workerId === workerId);
-      const isDone = worker?.status === 'done';
-      const acknowledgeDone = isDone && viewVisible;
-      void (async () => {
-        try {
-          const workflows = orcaWorkflowsFor(leadSessionId);
-          await workflows.switchFocus({
-            leadSessionId,
-            workerIdOrLabel: workerId,
-          });
-          let acknowledged = false;
-          if (acknowledgeDone) {
-            try {
-              acknowledged = await acknowledgeDoneWorker(workerId);
-            } catch (err: unknown) {
-              const msg = err instanceof Error ? err.message : String(err);
-              toast.error(msg);
-            }
-          }
-          if (!isDone || acknowledged) clearWorkerAttention(workerId);
-          await refresh();
-        } catch (err: unknown) {
-          const msg = err instanceof Error ? err.message : String(err);
-          toast.error(msg);
-        }
-      })();
+      void switchOrcaWorkerFocus(leadSessionId, workerId, {
+        isDone: worker?.status === 'done',
+        acknowledgeDone: viewVisible ? acknowledgeDoneWorker : undefined,
+        refresh,
+      }).catch((err: unknown) => toast.error(err instanceof Error ? err.message : String(err)));
     },
     [acknowledgeDoneWorker, clearSelectionHints, leadSessionId, refresh, viewVisible],
   );
 
   const handleArchiveWorker = useCallback(
     (workerId: string) => {
-      void orcaWorkflowsFor(leadSessionId)
-        .archiveWorker(leadSessionId, workerId)
-        .then(() => refresh())
-        .catch((err: unknown) => {
-          const msg = err instanceof Error ? err.message : String(err);
-          toast.error(msg);
-        });
+      void archiveOrcaWorker(leadSessionId, workerId, refresh);
     },
     [leadSessionId, refresh],
   );
 
   const handleOpenEditWorker = useCallback((workerId: string) => {
+    editIntent.current?.dispose();
+    const owner = getDataOwnerGeneration();
+    const route = getSessionDeviceId(leadSessionId);
+    let valid = true;
+    const check = () => { if (getSessionDeviceId(leadSessionId) !== route) valid = false; };
+    editIntent.current = {
+      leadId: leadSessionId, workerId, workflows: deviceId ? orcaWorkflowsForDevice(deviceId) : orcaWorkflowsFor(leadSessionId),
+      current: () => valid && isDataOwnerGenerationCurrent(owner) && route === getSessionDeviceId(leadSessionId),
+      dispose: remoteProjectsStore.subscribe(check),
+    };
     setEditWorkerId(workerId);
-  }, []);
+  }, [leadSessionId, deviceId]);
+
+  useEffect(() => () => {
+    editIntent.current?.dispose();
+    editIntent.current = null;
+  }, [leadSessionId, deviceId]);
 
   const handleCloseEditWorker = useCallback(() => {
+    editIntent.current?.dispose();
+    editIntent.current = null;
     setEditWorkerId(null);
   }, []);
 
   const handleUpdateWorker = useCallback(
     async (form: EditWorkerForm): Promise<boolean> => {
-      if (!editWorkerId) return false;
+      const intent = editIntent.current;
+      if (!editWorkerId || !intent || intent.workerId !== editWorkerId || intent.leadId !== leadSessionId || !intent.current()) {
+        toast.error(t('orca.editWorker.saveFailed'));
+        return false;
+      }
       const payload: { role?: string; label?: string } = {};
       if (form.role !== undefined) payload.role = form.role.trim();
       if (form.label !== undefined) payload.label = form.label.trim();
       if (payload.role === undefined && payload.label === undefined) {
-        setEditWorkerId(null);
+        handleCloseEditWorker();
         return true;
       }
       try {
-        await orcaWorkflowsFor(leadSessionId).updateWorker({
+        await intent.workflows.updateWorker({
           leadSessionId,
           workerId: editWorkerId,
           ...payload,
         });
-        setEditWorkerId(null);
+        if (editIntent.current !== intent || !intent.current()) return false;
+        handleCloseEditWorker();
         await refresh();
         return true;
       } catch (err) {
@@ -445,7 +394,7 @@ export function useOrcaWorkerSelection({
         return false;
       }
     },
-    [deviceId, editWorkerId, leadSessionId, refresh, t],
+    [deviceId, editWorkerId, handleCloseEditWorker, leadSessionId, refresh, t],
   );
 
   return {

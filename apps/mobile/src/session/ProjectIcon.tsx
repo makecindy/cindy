@@ -3,9 +3,11 @@ import {
   parseAutomaticProjectIcon,
   type AutomaticProjectIcon,
 } from "@cindy/maker-shared/project-alias-sync";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
+import { Defs, LinearGradient, Stop } from "react-native-svg";
 import { Image, View } from "react-native";
-import { Folder } from "lucide-react-native";
+import { Folder, Icon as LucideNodeIcon, type IconNode } from "lucide-react-native";
+import { projectSymbolDrawing, projectSymbolPaintNode } from "@cindy/maker-shared";
 import {
   parseProjectSymbol,
   parseProjectLetters,
@@ -13,11 +15,13 @@ import {
   defaultProjectColor,
   projectIconInk,
   type ProjectIconColor,
+  type ProjectIconGradientColor,
   isProjectImage,
   isProjectImageDraft,
   PROJECT_ICON_IMAGE_CHANNEL,
+  isProjectIconGradient,
 } from "@cindy/maker-shared/project-alias-sync";
-import { useDeviceLink } from "@/device-link/DeviceLinkContext";
+import { useDeviceLinkActions } from "@/device-link/useDeviceLinkActions";
 import {
   getMobileAuthOwner,
   isMobileAuthOwnerCurrent,
@@ -33,6 +37,7 @@ import {
   fontWeight,
   iconStroke,
 } from "@/theme";
+import { projectIconGradientStops } from "@/theme/tokens";
 import {
   matchesManualProjectIconHash,
   MOBILE_PROJECT_ICON_AUTO_EMPTY_TTL_MS,
@@ -49,6 +54,42 @@ const PROJECT_IMAGE_SHA_RE = /^cindy-media:\/\/blobs\/([a-f0-9]{64})\.png$/;
 const MOBILE_AUTOMATIC_PROJECT_ICON_OPTIONS = { format: "webp", maxSize: 96 } as const;
 const ICON_CACHE_FAILURE_TTL_MS = 60_000;
 const ICON_CACHE_MAX_ENTRIES = 256;
+const MAX_CONCURRENT_AUTO_ICON_PER_DEVICE = 2;
+
+interface DeviceAutoIconSlotQueue {
+  active: number;
+  waiters: Array<() => void>;
+}
+
+const autoIconDeviceQueues = new Map<string, DeviceAutoIconSlotQueue>();
+
+async function runWithAutoIconDeviceSlot<T>(
+  deviceId: string,
+  task: () => Promise<T>,
+): Promise<T> {
+  let queue = autoIconDeviceQueues.get(deviceId);
+  if (!queue) {
+    queue = { active: 0, waiters: [] };
+    autoIconDeviceQueues.set(deviceId, queue);
+  }
+  if (queue.active >= MAX_CONCURRENT_AUTO_ICON_PER_DEVICE) {
+    await new Promise<void>((resolve) => {
+      queue!.waiters.push(resolve);
+    });
+  }
+  queue.active += 1;
+  try {
+    return await task();
+  } finally {
+    queue.active = Math.max(0, queue.active - 1);
+    const next = queue.waiters.shift();
+    if (next) {
+      next();
+    } else if (queue.active === 0 && autoIconDeviceQueues.get(deviceId) === queue) {
+      autoIconDeviceQueues.delete(deviceId);
+    }
+  }
+}
 
 interface ManualMemoryEntry {
   deviceId: string;
@@ -67,6 +108,38 @@ interface AutoMemoryEntry {
 const manualCache = new Map<string, ManualMemoryEntry>();
 const autoCache = new Map<string, AutoMemoryEntry>();
 const deviceEvictGenerations = new Map<string, number>();
+const autoIconListeners = new Set<() => void>();
+let autoIconVersion = 0;
+
+function hasDisplayableAutoIcon(value: AutomaticProjectIcon | null | undefined): boolean {
+  return Boolean(value && !value.candidate && value.image);
+}
+
+function notifyAutoIconListeners(): void {
+  autoIconVersion += 1;
+  autoIconListeners.forEach((listener) => listener());
+}
+
+function setAutoEntryValue(entry: AutoMemoryEntry, nextValue: AutomaticProjectIcon | null): void {
+  const previous = entry.value;
+  entry.value = nextValue;
+  const prevVisible = hasDisplayableAutoIcon(previous);
+  const nextVisible = hasDisplayableAutoIcon(nextValue);
+  if (prevVisible !== nextVisible || (nextVisible && previous?.image !== nextValue?.image)) {
+    notifyAutoIconListeners();
+  }
+}
+
+export function subscribeAutomaticProjectIconCache(listener: () => void): () => void {
+  autoIconListeners.add(listener);
+  return () => {
+    autoIconListeners.delete(listener);
+  };
+}
+
+export function getAutomaticProjectIconCacheVersion(): number {
+  return autoIconVersion;
+}
 
 function trimMap<K, V>(map: Map<K, V>): void {
   while (map.size >= ICON_CACHE_MAX_ENTRIES) {
@@ -81,9 +154,11 @@ subscribeMobileAuthOwner(() => {
 });
 
 export function clearProjectIconCache(): void {
+  const hadAuto = autoCache.size > 0;
   manualCache.clear();
   autoCache.clear();
   deviceEvictGenerations.clear();
+  if (hadAuto) notifyAutoIconListeners();
 }
 
 function clearProjectIconMemoryForDevice(deviceId: string): void {
@@ -91,9 +166,14 @@ function clearProjectIconMemoryForDevice(deviceId: string): void {
   for (const [key, entry] of manualCache.entries()) {
     if (entry.deviceId === deviceId) manualCache.delete(key);
   }
+  let removedAuto = false;
   for (const [key, entry] of autoCache.entries()) {
-    if (entry.deviceId === deviceId) autoCache.delete(key);
+    if (entry.deviceId === deviceId) {
+      autoCache.delete(key);
+      removedAuto = true;
+    }
   }
+  if (removedAuto) notifyAutoIconListeners();
 }
 
 registerProjectIconDeviceEvictor(clearProjectIconMemoryForDevice);
@@ -204,14 +284,16 @@ function resolveAutoIcon(
     disk: Awaited<ReturnType<typeof openMobileProjectIconDiskCache>>,
     fallback: AutomaticProjectIcon | null | undefined,
   ): Promise<AutomaticProjectIcon | null> => {
-    const remote = await readRemote().catch(() => null);
+    const remote = await runWithAutoIconDeviceSlot(deviceId, () =>
+      isStillValid() ? readRemote() : Promise.resolve(null),
+    ).catch(() => null);
     if (!isStillValid()) return null;
     if (remote) {
       const persisted = disk
         ? await disk.storeAuto(deviceId, projectKey, remote).catch(() => remote)
         : remote;
       if (!isStillValid()) return null;
-      entry.value = persisted;
+      setAutoEntryValue(entry, persisted);
       entry.until =
         Date.now() +
         (persisted.image
@@ -219,9 +301,9 @@ function resolveAutoIcon(
           : MOBILE_PROJECT_ICON_AUTO_EMPTY_TTL_MS);
       return persisted;
     }
-    entry.value = fallback ?? null;
+    setAutoEntryValue(entry, fallback ?? null);
     entry.until = Date.now() + ICON_CACHE_FAILURE_TTL_MS;
-    return entry.value;
+    return entry.value ?? null;
   };
 
   const task = (async (): Promise<AutomaticProjectIcon | null> => {
@@ -231,7 +313,7 @@ function resolveAutoIcon(
       const hit = await disk.lookupAuto(deviceId, projectKey).catch(() => null);
       if (!isStillValid()) return null;
       if (hit) {
-        entry.value = hit.result;
+        setAutoEntryValue(entry, hit.result);
         if (hit.fresh) {
           entry.until = hit.expiresAt;
           return hit.result;
@@ -272,7 +354,8 @@ export function ProjectIcon({
   automaticEnabled?: boolean;
   size?: number;
 }) {
-  const { invoke } = useDeviceLink();
+  const gradientId = `project-icon-${useId().replace(/:/g, '')}`;
+  const { invoke } = useDeviceLinkActions();
   const { colors, mode } = useTheme();
   const owner = getMobileAuthOwner();
   const blobSha = extractProjectImageSha(value);
@@ -349,7 +432,10 @@ export function ProjectIcon({
           if (value === null && source.startsWith("file://")) {
             const key = JSON.stringify([owner, deviceId, projectKey]);
             const entry = autoCache.get(key);
-            if (!entry?.promise && entry?.value?.image === source) autoCache.delete(key);
+            if (!entry?.promise && entry?.value?.image === source) {
+              autoCache.delete(key);
+              notifyAutoIconListeners();
+            }
           }
           setFailure({ identity: imageIdentity, source, retry });
         }}
@@ -405,6 +491,28 @@ export function ProjectIcon({
   }
   const compactSymbolSize = size * 0.75;
   const Icon = symbol ? projectSymbolIcon(symbol.name, symbol.color) : Folder;
+  if (symbol && isProjectIconGradient(symbol.color)) {
+    const stops = projectIconGradientStops[mode][symbol.color];
+    const paint = `url(#${gradientId})`;
+    const drawing = projectSymbolDrawing(symbol.name, symbol.color);
+    return (
+      <LucideNodeIcon
+        iconNode={projectSymbolPaintNode(drawing.node, paint) as unknown as IconNode}
+        size={size}
+        color={paint}
+        fill={drawing.filled ? paint : "none"}
+        strokeWidth={iconStroke.project}
+      >
+        <Defs>
+          <LinearGradient id={gradientId} gradientUnits="userSpaceOnUse" x1={3} y1={3} x2={21} y2={21}>
+            {stops.map((color, index) => (
+              <Stop key={index} offset={`${Math.round(index / (stops.length - 1) * 100)}%`} stopColor={color} />
+            ))}
+          </LinearGradient>
+        </Defs>
+      </LucideNodeIcon>
+    );
+  }
   if (symbol?.color === "white")
     return (
       <View
@@ -452,8 +560,21 @@ export function projectIconColor(
   colors: ThemeColors,
   color: ProjectIconColor,
 ): string {
-  const palette: Record<ProjectIconColor, string> = {
+  if (isProjectIconGradient(color)) return colors.textPrimary;
+  const palette: Record<Exclude<ProjectIconColor, ProjectIconGradientColor>, string> = {
     default: colors.textPrimary,
+    peach: colors.projectIconSoftPeach,
+    apricot: colors.projectIconSoftApricot,
+    butter: colors.projectIconSoftButter,
+    lime: colors.projectIconSoftLime,
+    mint: colors.projectIconSoftMint,
+    aqua: colors.projectIconSoftAqua,
+    sky: colors.projectIconSoftSky,
+    periwinkle: colors.projectIconSoftPeriwinkle,
+    lilac: colors.projectIconSoftLilac,
+    orchid: colors.projectIconSoftOrchid,
+    sakura: colors.projectIconSoftSakura,
+    rosy: colors.projectIconSoftRosy,
     blue: colors.taskTagBlue,
     purple: colors.taskTagPurple,
     pink: colors.taskTagPink,
@@ -470,13 +591,45 @@ export function projectIconColor(
   return palette[color];
 }
 
+export function hasCachedAutomaticProjectIcon(
+  deviceId: string | null | undefined,
+  projectKey: string,
+): boolean {
+  if (!deviceId || !projectKey) return false;
+  const owner = getMobileAuthOwner();
+  const entry = autoCache.get(JSON.stringify([owner, deviceId, projectKey]))?.value;
+  return hasDisplayableAutoIcon(entry);
+}
+
+export function prefetchAutomaticProjectIcon(
+  deviceId: string | null | undefined,
+  projectKey: string,
+  invoke: (deviceId: string, channel: string, args: unknown[]) => Promise<unknown>,
+): void {
+  if (!deviceId || !projectKey) return;
+  const owner = getMobileAuthOwner();
+  const identity = JSON.stringify([owner, deviceId, projectKey]);
+  void resolveAutoIcon(
+    identity,
+    owner,
+    deviceId,
+    projectKey,
+    () =>
+      Promise.resolve(
+        invoke(deviceId, PROJECT_AUTO_ICON_CHANNEL, [
+          { projectKey, ...MOBILE_AUTOMATIC_PROJECT_ICON_OPTIONS },
+        ]),
+      ).then(parseAutomaticProjectIcon),
+  );
+}
+
 export function useAutomaticProjectIcon(
   projectKey: string,
   deviceId: string | null | undefined,
   enabled = true,
   retry = false,
 ) {
-  const { invoke } = useDeviceLink();
+  const { invoke } = useDeviceLinkActions();
   const owner = getMobileAuthOwner();
   const identity = JSON.stringify([owner, deviceId, projectKey]);
   const [state, setState] = useState<{

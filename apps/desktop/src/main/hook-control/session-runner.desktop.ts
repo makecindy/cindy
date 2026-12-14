@@ -1,3 +1,4 @@
+import { ensureImWorktreeReady } from '../worktree/restore.js';
 import { getResolvedMainLocale, t } from '../i18n.desktop.js';
 import { ingestMedia, supportedMime } from '../cindy-media/ingest.js';
 import { resolveSafe as resolveCindyMediaUrl } from '../cindy-media/blobStore.desktop.js';
@@ -11,7 +12,7 @@ import {
   setSessionImChannelInDb, setSessionProviderIdInDb, setSessionSourceInDb, setWorktreePathInDb, touchUserSendInDb,
 } from '../localDb/ipc/sessions.js';
 import { desktopSessionStorage } from '../maker-host/session-storage.js';
-import { prepareBotSessionForImSend } from '../maker-ipc/register.js';
+import { prepareBotSessionForImSend, updateImQueuedWorkingDir } from '../maker-ipc/register.js';
 import { beginHeadlessGhostSetupTurn } from '../mcp-integrations/ghostSetupInteractionSurface.js';
 import { worktreeStore, WorktreeManager } from '../worktree/index.js';
 import {
@@ -20,6 +21,8 @@ import {
 } from './session-runner.js';
 
 const desktopPorts = {
+  ensureImWorktreeReady,
+  updateQueuedWorkingDir: (id, directory) => updateImQueuedWorkingDir(id, directory),
   prepareBotSessionForImSend: (...args) => prepareBotSessionForImSend(...args),
   createDraft: (...args) => desktopSessionStorage.create(...args),
   createMessage: (...args) => createMessage(...args),

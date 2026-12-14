@@ -11,7 +11,15 @@ export interface PayloadPluginScope {
 }
 
 export type CompanionPayloadTarget = RuntimePluginTarget & { payloadScope: PayloadPluginScope };
-export type RuntimePluginDispatchTarget = RuntimePluginTarget & { payloadScope?: PayloadPluginScope };
+export interface NewTaskPluginScope {
+  signal: AbortSignal;
+  dispatchCurrent(): boolean;
+  resolutionCurrent(): boolean;
+}
+export type RuntimePluginDispatchTarget = RuntimePluginTarget & {
+  payloadScope?: PayloadPluginScope;
+  newTaskScope?: NewTaskPluginScope;
+};
 type RuntimeControlPoint = Exclude<RuntimePluginPoint, 'system-prompt'>;
 
 export const RUNTIME_PLUGIN_RESULT_CURRENT = Symbol('runtime-plugin-result-current');
@@ -86,12 +94,14 @@ export function createRuntimePluginControl(deps: {
       requestBudget?: WaitBudget,
       scope?: {
         taskSelectionOnly?: boolean;
+        explicitTaskSelection?: boolean;
         companionPayloadTargets?: readonly CompanionPayloadTarget[];
         onCompanionRewrite?(isCurrent: () => Promise<boolean>): void;
       },
     ): Promise<Data> | undefined {
       const taskOnly = point === 'will-model-request' && scope?.taskSelectionOnly === true;
-      const read = taskOnly && deps.readTaskSettings ? deps.readTaskSettings : deps.readSettings;
+      const explicit = taskOnly || (point === 'will-model-request' && scope?.explicitTaskSelection === true);
+      const read = explicit && deps.readTaskSettings ? deps.readTaskSettings : deps.readSettings;
       const selected = read(sessionId)?.[point];
       const companionTargets = point === 'will-model-request' && !taskOnly
         ? scope?.companionPayloadTargets?.filter(target => !selected?.some(item => item.pluginId === target.pluginId))

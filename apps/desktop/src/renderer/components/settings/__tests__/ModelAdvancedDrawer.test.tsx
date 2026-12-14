@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { MemoryRouter, useLocation } from 'react-router-dom';
+import { __resetInstalledGhostsStoreForTest } from '@/cindy-brain/useInstalledGhosts';
+import type { PluginEngineView } from '../../../../shared/pluginEngines';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BUNDLED_CATALOG, buildUserProvider, resolveModelMetadata } from '@cindy/model-providers';
 import type { CatalogModel, ProviderView } from '@cindy/model-providers';
@@ -48,6 +51,7 @@ vi.mock('@/hooks/useModelContextLimit', () => ({
   },
 }));
 vi.mock('@/contexts/dataOwnerGeneration', () => ({
+  subscribeDataOwnerGeneration: () => () => {},
   getDataOwnerGeneration: () => ({ dataOwnerId: 'owner', generation: mocks.ownerGeneration }),
   isDataOwnerGenerationCurrent: (owner: { generation: number }) =>
     owner.generation === mocks.ownerGeneration,
@@ -120,6 +124,7 @@ vi.mock('@/components/ui/slider', () => ({
   },
 }));
 import { ModelAdvancedDrawer } from '../ModelAdvancedDrawer';
+import { buildUnionRows } from '../UnifiedModelList';
 import { setModelVisibility } from '@/state/modelVisibilityPrefs';
 import { setProviderModelEffort, getProviderModelEffort, clearProviderModelEffort } from '@/state/providerModelMemory';
 import { modelPricePresentation } from '@/lib/modelPriceFormat';
@@ -628,7 +633,7 @@ describe('model advanced editor', () => {
     expect(screen.getByText('1,048,576')).toBeTruthy();
     expect(screen.getByText(/modalities\.video/)).toBeTruthy();
     expect(screen.queryByText('settings.providers.models.advanced.lifecycle.alpha')).toBeNull();
-    expect(mocks.priceProps.mock.lastCall?.[0].manualPriceOnly('codex')).toBe(true);
+    expect(mocks.priceProps.mock.lastCall?.[0].subscriptionPricing('codex')).toBe(true);
   });
 
   it.each([
@@ -696,35 +701,50 @@ describe('model advanced editor', () => {
     expect(screen.queryByText('settings.providers.models.subscription')).toBeNull();
   });
 
-  it('leaves Kimi Code quote fields empty unless an estimate was explicitly saved', async () => {
+  it('shows official API reference estimate with reminder on Kimi Code and leaves unpriced models empty', async () => {
     mocks.realPricing = true;
     const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'moonshot-kimi-code')!;
     const source = { ...buildUserProvider({ id: 'kimi-plan', name: 'Kimi', runtimes: {
-      codex: { ...preset.runtimes.codex!, catalogPresetId: preset.id, models: [{ id: 'k3.1-pro', name: 'K3.1 Pro' }] },
+      codex: { ...preset.runtimes.codex!, catalogPresetId: preset.id, models: [
+        { id: 'k3.1-pro', name: 'K3.1 Pro' },
+        { id: 'kimi-for-coding', name: 'Kimi K2.8 Preview' },
+      ] },
     } }), connected: true } as ProviderView;
     const previous = window.electronAPI;
-    const quote = { currency: 'USD', inputPerMtok: 1, outputPerMtok: 4 };
-    const read = vi.fn(async () => ({ editable: true, reference: quote, effective: quote, override: null,
-      conflict: false, allowedCurrencies: ['USD'], registryUpdatedAt: null }));
+    const quote = { currency: 'USD', inputPerMtok: 2, outputPerMtok: 10, source: 'subscription-reference' };
+    const read = vi.fn(async ({ modelId }: { modelId: string }) => modelId === 'k3.1-pro'
+      ? { editable: true, reference: quote, effective: quote, override: null,
+          conflict: false, allowedCurrencies: ['USD', 'CNY'], registryUpdatedAt: '2026-12-11T00:00:00Z' }
+      : { editable: true, reference: null, effective: null, override: null,
+          conflict: false, allowedCurrencies: ['USD', 'CNY'], registryUpdatedAt: '2026-12-11T00:00:00Z' });
     Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: { getModelPriceOverride: read } } });
     try {
-      render(drawer(source.models.codex![0], 'high', ['high'], source));
+      const rendered = render(drawer(source.models.codex![0], 'high', ['high'], source));
       const input = screen.getByLabelText('settings.providers.models.priceOverride.input') as HTMLInputElement;
-      await waitFor(() => expect(input.disabled).toBe(false));
-      expect(read).toHaveBeenCalled();
-      expect(input.value).toBe('');
+      const output = screen.getByLabelText('settings.providers.models.priceOverride.output') as HTMLInputElement;
+      await waitFor(() => expect(input.value).toBe('2'));
+      expect(output.value).toBe('10');
+      expect(screen.getByText('settings.providers.models.priceOverride.subscriptionEstimateHint')).toBeTruthy();
+
+      rendered.rerender(drawer(source.models.codex![1], 'high', ['high'], source));
+      const nextInput = screen.getByLabelText('settings.providers.models.priceOverride.input') as HTMLInputElement;
+      const nextOutput = screen.getByLabelText('settings.providers.models.priceOverride.output') as HTMLInputElement;
+      await waitFor(() => expect(nextInput.disabled).toBe(false));
+      expect(nextInput.value).toBe('');
+      expect(nextOutput.value).toBe('');
       expect(screen.getByText('settings.providers.models.subscription')).toBeTruthy();
+      expect(screen.queryByText('settings.providers.models.priceOverride.subscriptionEstimateHint')).toBeNull();
     } finally { Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous }); }
   });
 
-  it.each(['USD', 'CNY'] as const)('updates a saved sparse %s Kimi Code estimate without revealing the inherited API value', async (currency) => {
+  it.each(['USD', 'CNY'] as const)('updates a saved %s Kimi Code estimate while showing the official API estimate context', async (currency) => {
     mocks.realPricing = true;
     const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'moonshot-kimi-code')!;
     const source = { ...buildUserProvider({ id: 'kimi-plan', name: 'Kimi', runtimes: {
       codex: { ...preset.runtimes.codex!, catalogPresetId: preset.id, models: [{ id: 'k3.1-pro', name: 'K3.1 Pro' }] },
     } }), connected: true } as ProviderView;
     const previous = window.electronAPI;
-    const reference = { currency, inputPerMtok: 1, outputPerMtok: 4 };
+    const reference = { currency, inputPerMtok: 1, outputPerMtok: 4, source: 'subscription-reference' };
     const estimate = (output: number) => ({ editable: true, reference, effective: { ...reference, outputPerMtok: output },
       override: { outputPerMtok: output }, conflict: false, allowedCurrencies: ['USD', 'CNY'], registryUpdatedAt: null });
     const write = vi.fn(async () => estimate(6));
@@ -736,14 +756,52 @@ describe('model advanced editor', () => {
       const input = screen.getByLabelText('settings.providers.models.priceOverride.input') as HTMLInputElement;
       const output = screen.getByLabelText('settings.providers.models.priceOverride.output') as HTMLInputElement;
       await waitFor(() => expect(output.value).toBe('5'));
-      expect(input.value).toBe('');
+      expect(input.value).toBe('1');
+      expect(screen.getByText('settings.providers.models.priceOverride.subscriptionEstimateHint')).toBeTruthy();
       fireEvent.change(output, { target: { value: '6' } });
       fireEvent.blur(output);
       await waitFor(() => expect(write).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
         currency, inputPerMtok: 1, outputPerMtok: 6,
       })));
-      expect(input.value).toBe('');
+      expect(input.value).toBe('1');
     } finally { Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous }); }
+  });
+
+  it('shows subscriptionEstimateHint in read-only reference pricing for built-in subscription providers', () => {
+    const subscriptionProvider: ProviderView = {
+      ...provider,
+      id: 'anthropic',
+      source: 'builtin',
+      access: { kind: 'subscription', product: 'Claude.ai' },
+      agents: ['claude-code'],
+      models: { 'claude-code': [model] },
+    };
+    render(
+      <ModelAdvancedDrawer
+        provider={subscriptionProvider}
+        row={{ id: model.id, name: model.name, avail: ['claude-code'], byAgent: { 'claude-code': model } }}
+        open
+        onOpenChange={vi.fn()}
+        pricePresentationOf={() => ({
+          kind: 'priced',
+          current: {
+            providerId: 'anthropic',
+            modelId: model.id,
+            currency: 'USD',
+            source: 'subscription-reference',
+            approximate: false,
+            inputPerMtok: 3,
+            outputPerMtok: 15,
+          },
+        })}
+        onDisable={vi.fn()}
+        disabled={false}
+        paymentRequired
+      />,
+    );
+    expect(screen.getByText('settings.providers.models.priceOverride.subscriptionEstimateHint')).toBeTruthy();
+    expect(screen.getByText('$3')).toBeTruthy();
+    expect(screen.getByText('$15')).toBeTruthy();
   });
 
   it('lets a legacy api/route-only preset choice return to automatic', async () => {
@@ -1244,6 +1302,25 @@ describe('model advanced editor', () => {
     expect(screen.getByText('settings.providers.models.advanced.contextMixed')).toBeTruthy();
   });
 
+  it('shows the matching budget and Fast declaration for each relay engine', () => {
+    mocks.limit = 525_000;
+    mocks.mixed = true;
+    const agents: ProviderView['agents'] = ['codex', 'claude-code', 'pi'];
+    const row = { id: model.id, name: model.name, avail: agents, byAgent: {
+      codex: { ...model, contextWindowOverride: 525_000, supportsFastMode: true },
+      'claude-code': { ...model, supportsFastMode: false },
+      pi: { ...model, contextWindowOverride: 750_000 },
+    } };
+    render(<ModelAdvancedDrawer provider={{ ...provider, id: 'relay', source: 'user', agents, routing: {} }}
+      row={row} open onOpenChange={vi.fn()} pricePresentationOf={() => null}
+      onDisable={vi.fn()} disabled={false} paymentRequired={false} />);
+    for (const value of ['525K', '272K', '750K']) expect(screen.getByTitle(value)).toBeTruthy();
+    const fast = screen.getByText('Fast', { exact: true }).parentElement!;
+    for (const [agent, label] of [['Codex', 'supported'], ['Claude Code', 'unsupported'], ['Pi', 'undeclared']]) {
+      expect(within(fast).getByText(agent).textContent).toContain(`settings.providers.models.advanced.${label}`);
+    }
+  });
+
   it('allows an intentional override above the maximum and rejects invalid input', () => {
     draw();
     const input = screen.getByRole('textbox', {
@@ -1280,14 +1357,41 @@ describe('model advanced editor', () => {
     expect(setProviderModelEffort).toHaveBeenCalledWith('claude-code', 'openai', 'chatgpt/gpt-6', 'high');
   });
 
-  it('shows one selected depth when another harness needs a supported-level mapping', () => {
+  it('shows actual engine differences even when one choice maps to both levels', () => {
     render(drawer(model, 'low', ['low']));
-    expect(screen.queryByText('settings.providers.models.advanced.effortMixed')).toBeNull();
+    expect(screen.getByText('settings.providers.models.advanced.effortMixed')).toBeTruthy();
     expect(screen.getByRole('radio', { name: 'effortLevels.high' }).getAttribute('aria-checked'))
       .toBe('true');
     fireEvent.click(screen.getByRole('radio', { name: 'effortLevels.high' }));
     expect(setProviderModelEffort).toHaveBeenCalledWith('codex', 'openai', 'gpt-6', 'high');
     expect(setProviderModelEffort).toHaveBeenCalledWith('claude-code', 'openai', 'chatgpt/gpt-6', 'low');
+  });
+
+  it('offers manual reasoning only for an unknown custom model and saves all displayed engine aliases', async () => {
+    const previous = window.electronAPI;
+    const setModelReasoningOverride = vi.fn(async () => ({ ok: true }));
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: { setModelReasoningOverride } } });
+    try {
+      const custom = { ...provider, source: 'user' as const, id: 'custom' };
+      const local = { ...model, efforts: [], defaultEffort: null, userModelConfig: { id: model.id, name: model.name } };
+      const view = render(drawer(local, null, [], custom));
+      const label = 'newChat.modelSelector.effortLabel';
+      fireEvent.keyDown(screen.getByRole('combobox', { name: label }), { key: 'ArrowDown' });
+      const options = await screen.findAllByRole('option');
+      expect(options).toHaveLength(4);
+      fireEvent.click(options[1]);
+      await waitFor(() => expect(setModelReasoningOverride).toHaveBeenCalledWith(
+        expect.objectContaining({ providerId: 'custom', relatedTargets: [expect.objectContaining({ providerId: 'custom' })] }),
+        'low-medium-high', { dataOwnerId: 'owner', ownerGeneration: 1 },
+      ));
+      view.rerender(drawer({ ...local, supportsReasoning: false }, null, [], custom));
+      expect(screen.queryByRole('combobox', { name: label })).toBeNull();
+      view.rerender(drawer({ ...local, efforts: ['low', 'high'] }, 'low', ['low', 'high'], custom));
+      fireEvent.keyDown(screen.getByRole('combobox', { name: label }), { key: 'ArrowDown' });
+      expect(await screen.findAllByRole('option')).toHaveLength(2);
+    } finally {
+      Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous });
+    }
   });
 
   it.each([true, false])('offers only two image-input choices with catalog default %s', async (catalogDefault) => {
@@ -1820,5 +1924,87 @@ describe('Claude 400K default context hint and quick presets', () => {
       screen.queryByRole('button', { name: 'settings.providers.models.advanced.contextLimitClaudeHint' }),
     ).toBeNull();
     expect(document.querySelector('[data-context-limit-presets]')).toBeNull();
+  });
+});
+
+describe('enterprise BYOK engine support', () => {
+  it.each(['mixed', 'plugin-only', 'unbound'] as const)('shows the engine list for %s', async (kind) => {
+    const instanceId = '_ns__acme__droid';
+    const modelId = 'sonnet';
+    const selected: CatalogModel = { id: modelId, name: 'Acme Sonnet', contextWindow: 200_000, efforts: [], defaultEffort: null };
+    const view: ProviderView = {
+      id: 'byok-acme', source: 'organization', name: 'Acme BYOK', connected: true, auth: { method: 'apiKey' },
+      agents: kind === 'plugin-only' ? [] : ['claude-code'],
+      models: kind === 'plugin-only' ? {} : { 'claude-code': [selected] },
+      routing: { 'claude-code': { wireProtocol: 'anthropic-messages', upstream: 'https://fixture.invalid', authStrategy: 'api-key-header' } },
+      byokPluginEngine: { market: 'organization', pluginId: 'c' + 'a'.repeat(24), ghostId: 'droid', name: 'Factory Droid' },
+      byokPluginModels: [{ ...selected, ...(kind === 'unbound' ? { id: 'different-model', name: 'Other model' } : {}),
+        byokPluginEngine: { wireProtocol: 'anthropic-messages' } }],
+      byokPluginInstallState: 'installed',
+    };
+    const message = '<a href="https://example.invalid">Sign in</a> ' + 'x'.repeat(200);
+    const engine: PluginEngineView = {
+      ghostId: instanceId, key: instanceId + ':droid', providerId: 'acp-plugin:' + instanceId + ':droid',
+      harnessId: 'droid', name: 'Factory Droid', iconDataUrl: 'data:image/png;base64,ZmFrZQ==',
+      models: [], permissionModes: [{ id: 'ask', displayName: 'Ask' }], defaultPermissionMode: 'ask',
+      hostModelRouting: { protocols: ['anthropic-messages'], providers: ['byok'] }, byokModelRelay: true,
+      boundByokModels: { [view.id]: [modelId] },
+      availability: kind === 'mixed' ? { state: 'available' } : { state: 'unavailable', message },
+    };
+    const previous = window.electronAPI;
+    const listPluginEngines = vi.fn(async () => [engine]);
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
+      ...previous,
+      maker: { ...previous?.maker, listPluginEngines, onPluginEnginesChanged: () => () => {} },
+      ghosts: { ...previous?.ghosts, listSync: () => ({ ghosts: [{
+        manifest: { id: 'droid', settingsHtml: 'settings.html' }, namespace: 'acme', namespaceState: 'confirmed',
+      }] }), onChanged: () => () => {} },
+    } });
+    __resetInstalledGhostsStoreForTest();
+    function Location() {
+      const location = useLocation();
+      return <output aria-label="Location">{location.pathname + location.search}</output>;
+    }
+    const row = buildUnionRows(view).find(candidate => candidate.id === modelId)!;
+    expect(row.avail).toEqual(kind === 'plugin-only' ? [] : ['claude-code']);
+    const onDisable = vi.fn();
+    const mounted = render(<MemoryRouter>
+      <ModelAdvancedDrawer provider={view} row={row} open onOpenChange={vi.fn()}
+        onDisable={onDisable} pricePresentationOf={() => null} disabled={false} paymentRequired={false} />
+      <Location />
+    </MemoryRouter>);
+    try {
+      const dialog = await screen.findByRole('dialog', { name: 'Acme Sonnet' });
+      const drawer = within(dialog);
+      if (kind === 'unbound') {
+        expect(drawer.queryByRole('group', { name: 'Factory Droid' })).toBeNull();
+        expect(listPluginEngines).not.toHaveBeenCalled();
+        return;
+      }
+      const plugin = within(drawer.getByRole('group', { name: 'Factory Droid' }));
+      expect(plugin.getByText('newChat.pluginEngines.byokEnterpriseManaged')).toBeTruthy();
+      expect(plugin.queryByRole('switch')).toBeNull();
+      if (kind === 'mixed') {
+        await waitFor(() => expect(drawer.getByRole('group', { name: 'Factory Droid' }).querySelector('img')?.getAttribute('src')).toBe(engine.iconDataUrl));
+        expect(plugin.queryByText('newChat.pluginEngines.unavailable')).toBeNull();
+        expect(drawer.getByRole('switch', { name: 'Acme Sonnet · Claude Code' })).toBeTruthy();
+      } else {
+        expect(drawer.queryAllByRole('switch')).toHaveLength(0);
+        for (const section of ['capability', 'pricing', 'identity']) {
+          expect(drawer.getByRole('heading', { name: `settings.providers.models.advanced.${section}` })).toBeTruthy();
+        }
+        expect(drawer.getByText(modelId)).toBeTruthy();
+        fireEvent.click(drawer.getByRole('button', { name: 'settings.providers.models.disableModel' }));
+        expect(onDisable).toHaveBeenCalledExactlyOnceWith(row);
+        const reason = await plugin.findByText(message.slice(0, 200));
+        expect(reason.querySelector('a')).toBeNull();
+        fireEvent.click(plugin.getByRole('button', { name: 'pluginUi.settings' }));
+        expect(screen.getByLabelText('Location', { selector: 'output' }).textContent).toBe('/plugins?ghost=' + instanceId + '&section=settings&device=local');
+      }
+    } finally {
+      mounted.unmount();
+      Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous });
+      __resetInstalledGhostsStoreForTest();
+    }
   });
 });

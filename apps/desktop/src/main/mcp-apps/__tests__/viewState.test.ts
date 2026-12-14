@@ -35,7 +35,9 @@ async function fixture(resourceSessionId?: string | null, caller = 'device:test'
   const read = vi.fn(async () => state);
   const save = vi.fn(async (value: ViewStateSnapshot) => { state = value.json === null ? null : JSON.parse(value.json); });
   const viewState = vi.fn(() => ({ read, save }));
-  const host = new McpAppsHost({ owner: () => owner, config: () => config, connection: () => connection,
+  const host = new McpAppsHost({
+    localPluginEnvironment: () => undefined,
+    owner: () => owner, config: () => config, connection: () => connection,
     readCard: async () => record, writeCard: async () => {}, authorizeTool: vi.fn(), sendMessage: vi.fn(),
     viewState,
   });

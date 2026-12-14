@@ -74,6 +74,9 @@ export function classifyRemoteHistoryError(
     case 'NOT_FOUND':
       return { errorCode: 'NOT_FOUND', message };
     case 'INVALID_PARAMS':
+      if (/^Unsupported history query$/i.test(message.trim())) {
+        return { errorCode: 'REMOTE_UNSUPPORTED', message };
+      }
       return { errorCode: 'INVALID_ARGS', message };
     case 'DEVICE_OFFLINE':
       return { errorCode: 'REMOTE_DEVICE_OFFLINE', message };

@@ -1,3 +1,4 @@
+import { notifyVoiceShortcutRegistrationChanged, withPendingVoiceShortcutCandidate } from './shortcutRegistrationEvents';
 import {
   app,
   BrowserWindow,
@@ -53,6 +54,7 @@ import {
   isLinuxX11GlobalVoiceSupported,
   isVoiceInputBareFunctionKeyShortcut,
   supportsGlobalVoiceShortcut,
+  voiceInputShortcutNeedsLinuxX11NativeListener,
   voiceInputShortcutNeedsMacNativeListener,
   voiceInputShortcutNeedsWindowsNativeListener,
   type VoiceInputSettings,
@@ -65,6 +67,7 @@ import {
   type MacInputMonitoringPermissionSnapshot,
 } from './MacModifierShortcutListener.js';
 import { WindowsFunctionKeyShortcutListener } from './WindowsFunctionKeyShortcutListener.js';
+import { LinuxX11FunctionKeyShortcutListener } from './LinuxX11FunctionKeyShortcutListener.js';
 import {
   computeOverlayPositionRatio,
   isBoundsCenterOnDisplay,
@@ -75,6 +78,8 @@ import {
 } from './overlayPlacement.js';
 import { voiceInputOverlayPositionStore } from './overlayPositionStore.js';
 import { voiceInputDataStore } from './VoiceInputDataStore.js';
+import { getAppShortcutStore } from '../app-shortcuts';
+import { findVoiceInputOverrideConflict } from '../../shared/appShortcuts';
 import { installWindowHiddenBroadcast } from '../windowHiddenBroadcast.js';
 import {
   resolveNativeVoiceActivation,
@@ -92,6 +97,15 @@ import {
   executeLinuxX11GuardedPaste,
   linuxTextInsertionClient,
 } from './linuxTextInsertion.js';
+import { ShortcutHoldPhaseController } from './ShortcutHoldPhaseController.js';
+import { waylandVoiceClipboard } from './waylandClipboard.js';
+import { t } from '../i18n.desktop.js';
+import { showWaylandCopiedToClipboardHint } from './waylandCopyHint.js';
+import { resolveWaylandVoicePreferredTrigger } from '../../shared/waylandGlobalShortcuts.js';
+import {
+  isWaylandGlobalShortcutsEnvironment,
+  waylandGlobalShortcutsService,
+} from '../linux-wayland-shortcuts/WaylandGlobalShortcutsService.js';
 
 const log = createLogger('voice-input-global');
 const DISABLE_GLOBAL_SHORTCUTS = process.env.XDT_DISABLE_GLOBAL_SHORTCUTS === '1';
@@ -140,6 +154,7 @@ function handleNativeGlobalShortcutPhase(
 }
 
 function abandonNativeShortcutAfterRestartLimit(): void {
+  const hadAccelerator = Boolean(registeredAccelerator);
   if (registeredAccelerator) {
     globalShortcut.unregister(registeredAccelerator);
     registeredAccelerator = null;
@@ -147,6 +162,7 @@ function abandonNativeShortcutAfterRestartLimit(): void {
   registeredShortcut = null;
   registeredNativeShortcutLabel = null;
   registeredNativeShortcutKey = null;
+  if (hadAccelerator) notifyVoiceShortcutRegistrationChanged();
   notifyPendingShortcutRecoveryFailed();
 }
 
@@ -171,9 +187,29 @@ const windowsFunctionKeyShortcutListener = new WindowsFunctionKeyShortcutListene
   onRestartLimitReached: abandonNativeShortcutAfterRestartLimit,
 });
 
+const linuxX11FunctionKeyShortcutListener = new LinuxX11FunctionKeyShortcutListener({
+  onTrigger: handleNativeGlobalShortcutPhase,
+  onRestartLimitReached: abandonNativeShortcutAfterRestartLimit,
+});
+
+const WAYLAND_PORTAL_MAX_HOLD_MS = 120_000;
+const waylandPortalHoldController = new ShortcutHoldPhaseController({
+  maxHoldMs: WAYLAND_PORTAL_MAX_HOLD_MS,
+  onTrigger: (phase) => {
+    if (phase === 'end') {
+      waylandGlobalShortcutsService.clearActiveShortcuts();
+    }
+    handleNativeGlobalShortcutPhase(phase, 'shortcut');
+  },
+});
+let disposeWaylandPortalShortcut: (() => void) | null = null;
+
 export function releaseActiveGlobalVoiceInputShortcut(): void {
   macModifierShortcutListener.releaseActiveTrigger();
   windowsFunctionKeyShortcutListener.releaseActiveTrigger();
+  linuxX11FunctionKeyShortcutListener.releaseActiveTrigger();
+  waylandGlobalShortcutsService.clearActiveShortcuts();
+  waylandPortalHoldController.releaseIfPressed();
 }
 
 export function triggerGlobalVoiceInputFromHardware(phase: GlobalVoiceInputShortcutPhase): void {
@@ -194,6 +230,8 @@ type VoiceInputGlobalErrorCode =
   | 'unconfirmed'
   | 'permission'
   | 'appNotAllowed'
+  | 'copiedToClipboard'
+  | 'clipboardUnconfirmed'
   | 'failed'
   | 'superseded';
 
@@ -811,6 +849,26 @@ export function registerGlobalVoiceInputIpc(deps: GlobalVoiceInputIpcDeps): void
 
   if (DISABLE_GLOBAL_SHORTCUTS) {
     log.info('global voice input and region screenshot shortcuts skipped (XDT_DISABLE_GLOBAL_SHORTCUTS=1)');
+  } else if (isWaylandGlobalShortcutsEnvironment()) {
+    disposeWaylandPortalShortcut?.();
+    disposeWaylandPortalShortcut = waylandGlobalShortcutsService.registerShortcutHandler('voice-input', {
+      onActivated: () => {
+        if (waylandPortalHoldController.isPressed()) return;
+        waylandPortalHoldController.setPressed(true);
+      },
+      onDeactivated: () => waylandPortalHoldController.setPressed(false),
+      onInterrupted: (reason) => {
+        log.info('releasing active Wayland voice hold after portal interruption', { reason });
+        waylandPortalHoldController.releaseIfPressed();
+      },
+    });
+    void waylandGlobalShortcutsService.start({
+      id: 'voice-input',
+      description: t('settings.voiceInput.title'),
+      preferredTrigger: resolveWaylandVoicePreferredTrigger(
+        voiceInputDataStore.getSettings().shortcut,
+      ),
+    });
   }
 
   onVoiceInputReady(prewarmGlobalVoiceInputOverlayAfterReady);
@@ -856,19 +914,34 @@ export function registerGlobalVoiceInputIpc(deps: GlobalVoiceInputIpcDeps): void
   ipcMain.handle(
     'voice-input:settings:update-shortcut',
     async (_event, shortcut: VoiceInputShortcut | null | undefined): Promise<VoiceInputSettingsUpdateResult> => {
-      return queueShortcutMutation(async () => {
+      return queueShortcutMutation(async (): Promise<VoiceInputSettingsUpdateResult> => {
         const nextShortcut = shortcut ?? null;
-        const registration = await setVoiceInputGlobalShortcut(nextShortcut);
-        if (!registration.ok && registration.errorCode !== 'permission') return registration;
-        if (!registration.ok) {
-          await setVoiceInputGlobalShortcut(null);
+        if (nextShortcut && findVoiceInputOverrideConflict(nextShortcut, getAppShortcutStore().getOverrides())) {
+          return { ok: false, error: 'Voice input shortcut conflicts with a customized app shortcut.' };
         }
-        clearPendingShortcutRecoveryFailure();
-        return {
-          ok: true,
-          settings: voiceInputDataStore.updateSettings({ shortcut: nextShortcut }),
-          ...(registration.ok ? {} : { pendingInputMonitoring: true }),
-        };
+        return withPendingVoiceShortcutCandidate(nextShortcut, async (replaceCandidate) => {
+          const previousShortcut = registeredShortcut;
+          const registration = await setVoiceInputGlobalShortcut(nextShortcut);
+          if (!registration.ok && registration.errorCode !== 'permission') return registration;
+          if (!registration.ok) {
+            await setVoiceInputGlobalShortcut(null);
+          }
+          clearPendingShortcutRecoveryFailure();
+          let settings: VoiceInputSettings;
+          try {
+            settings = voiceInputDataStore.updateSettings({ shortcut: nextShortcut });
+          } catch (error) {
+            replaceCandidate(previousShortcut);
+            const restored = await setVoiceInputGlobalShortcut(previousShortcut);
+            if (!restored.ok) log.warn('voice shortcut rollback failed', { error: restored.error });
+            throw error;
+          }
+          return {
+            ok: true,
+            settings,
+            ...(registration.ok ? {} : { pendingInputMonitoring: true }),
+          };
+        });
       });
     },
   );
@@ -932,7 +1005,21 @@ export function registerGlobalVoiceInputIpc(deps: GlobalVoiceInputIpcDeps): void
         hasPendingTargetCapture: Boolean(overlayPasteTargetPromise),
       });
       try {
-        await pasteTextToFocusedTarget(text, rawTranscriptText);
+        const pasteOutcome = await pasteTextToFocusedTarget(text, rawTranscriptText);
+        if (pasteOutcome === 'copiedToClipboard') {
+          return {
+            ok: false,
+            error: 'Copied to clipboard. Press Ctrl+V to paste.',
+            errorCode: 'copiedToClipboard',
+          };
+        }
+        if (pasteOutcome === 'clipboardUnconfirmed') {
+          return {
+            ok: false,
+            error: 'Could not confirm clipboard copy. Click Copy to copy the text manually.',
+            errorCode: 'clipboardUnconfirmed',
+          };
+        }
         return { ok: true };
       } catch (error) {
         const presentation = getPasteErrorPresentation(error);
@@ -1223,8 +1310,14 @@ export function registerGlobalVoiceInputIpc(deps: GlobalVoiceInputIpcDeps): void
     registeredShortcut = null;
     registeredNativeShortcutLabel = null;
     registeredNativeShortcutKey = null;
+    disposeWaylandPortalShortcut?.();
+    disposeWaylandPortalShortcut = null;
+    waylandPortalHoldController.reset();
+    waylandGlobalShortcutsService.stop();
+    waylandVoiceClipboard.stopWriter();
     macModifierShortcutListener.stop();
     windowsFunctionKeyShortcutListener.stop();
+    linuxX11FunctionKeyShortcutListener.stop();
     windowsTextInsertionClient.shutdown();
     linuxTextInsertionClient.shutdown();
     unregisterOverlayCancelShortcut();
@@ -1244,24 +1337,38 @@ function stopNativeShortcutListenerPreservingCapture(): void {
 
 const WINDOWS_NATIVE_LISTENER_FAILURE_MESSAGE =
   'Could not start the Windows voice input shortcut listener.';
+const LINUX_X11_NATIVE_LISTENER_FAILURE_MESSAGE =
+  'Could not start the Linux X11 voice input shortcut listener.';
 
-type WindowsNativeListenerStartResult =
-  { ok: true } | { ok: false; error: string; superseded?: true };
+type NativeFunctionKeyListenerStartResult =
+  | { ok: true }
+  | { ok: false; error: string; superseded?: true };
 
-async function startWindowsNativeListener(
-  start: () => Promise<WindowsNativeListenerStartResult>,
-): Promise<WindowsNativeListenerStartResult> {
+async function startNativeFunctionKeyListener(
+  start: () => Promise<NativeFunctionKeyListenerStartResult>,
+  label: string,
+  fallbackMessage: string,
+): Promise<NativeFunctionKeyListenerStartResult> {
   try {
     return await start();
   } catch (error) {
-    log.warn('Windows native shortcut listener threw while starting', {
+    log.warn(`${label} threw while starting`, {
       error: stringifyError(error),
     });
-    return { ok: false, error: WINDOWS_NATIVE_LISTENER_FAILURE_MESSAGE };
+    return { ok: false, error: fallbackMessage };
   }
 }
 
 async function setVoiceInputGlobalShortcut(
+  shortcut: VoiceInputShortcut | null,
+): Promise<VoiceInputGlobalResult> {
+  const previousAccelerator = registeredAccelerator;
+  const result = await applyVoiceInputGlobalShortcut(shortcut);
+  if (result.ok && previousAccelerator !== registeredAccelerator) notifyVoiceShortcutRegistrationChanged();
+  return result;
+}
+
+async function applyVoiceInputGlobalShortcut(
   shortcut: VoiceInputShortcut | null,
 ): Promise<VoiceInputGlobalResult> {
   if (DISABLE_GLOBAL_SHORTCUTS) return { ok: true };
@@ -1283,6 +1390,7 @@ async function setVoiceInputGlobalShortcut(
     registeredNativeShortcutKey = null;
     stopNativeShortcutListenerPreservingCapture();
     windowsFunctionKeyShortcutListener.stop();
+    linuxX11FunctionKeyShortcutListener.stop();
     destroyOverlayWindow();
     log.info('global shortcut disabled');
     return { ok: true };
@@ -1365,6 +1473,7 @@ async function setVoiceInputGlobalShortcut(
     }
     registeredAccelerator = reservationAccelerator;
     windowsFunctionKeyShortcutListener.stop();
+    linuxX11FunctionKeyShortcutListener.stop();
     registeredShortcut = shortcut;
     registeredNativeShortcutLabel = getNativeShortcutLogLabel(shortcut);
     registeredNativeShortcutKey = nativeShortcutKey;
@@ -1404,8 +1513,10 @@ async function setVoiceInputGlobalShortcut(
       return { ok: true };
     }
     const previousShortcut = registeredShortcut;
-    const result = await startWindowsNativeListener(() =>
-      windowsFunctionKeyShortcutListener.setShortcut(shortcut),
+    const result = await startNativeFunctionKeyListener(
+      () => windowsFunctionKeyShortcutListener.setShortcut(shortcut),
+      'Windows native shortcut listener',
+      WINDOWS_NATIVE_LISTENER_FAILURE_MESSAGE,
     );
     if (!result.ok && result.superseded) {
       if (reservedNewAccelerator) globalShortcut.unregister(reservationAccelerator);
@@ -1417,8 +1528,10 @@ async function setVoiceInputGlobalShortcut(
         previousShortcut &&
         voiceInputShortcutNeedsWindowsNativeListener(previousShortcut, process.platform)
       ) {
-        const restored = await startWindowsNativeListener(() =>
-          windowsFunctionKeyShortcutListener.setShortcut(previousShortcut),
+        const restored = await startNativeFunctionKeyListener(
+          () => windowsFunctionKeyShortcutListener.setShortcut(previousShortcut),
+          'Windows native shortcut listener',
+          WINDOWS_NATIVE_LISTENER_FAILURE_MESSAGE,
         );
         if (restored.ok && stableVoiceInputShortcutKey(previousShortcut) === nativeShortcutKey) {
           registeredShortcut = shortcut;
@@ -1445,7 +1558,134 @@ async function setVoiceInputGlobalShortcut(
     registeredNativeShortcutLabel = getNativeShortcutLogLabel(shortcut);
     registeredNativeShortcutKey = nativeShortcutKey;
     stopNativeShortcutListenerPreservingCapture();
+    linuxX11FunctionKeyShortcutListener.stop();
     log.info('Windows native global shortcut registered', { code: shortcut.code });
+    void prewarmVoiceInputProvider();
+    setTimeout(() => prewarmGlobalVoiceInputOverlay(), 1500);
+    return { ok: true };
+  }
+
+  if (voiceInputShortcutNeedsLinuxX11NativeListener(shortcut, process.platform, process.env)) {
+    const nativeShortcutKey = stableVoiceInputShortcutKey(shortcut);
+    const reservationAccelerator = toElectronAccelerator(shortcut);
+    if (!reservationAccelerator) {
+      return { ok: false, error: 'Unsupported voice input shortcut.' };
+    }
+    const hadSamePlainAccelerator =
+      registeredAccelerator === reservationAccelerator && registeredNativeShortcutKey === null;
+    const reservedNewAccelerator =
+      registeredAccelerator !== reservationAccelerator || hadSamePlainAccelerator;
+    if (hadSamePlainAccelerator) {
+      globalShortcut.unregister(reservationAccelerator);
+    }
+    if (
+      reservedNewAccelerator &&
+      !globalShortcut.register(reservationAccelerator, () => {
+      })
+    ) {
+      if (hadSamePlainAccelerator) {
+        if (!globalShortcut.register(reservationAccelerator, handleGlobalVoiceInputShortcut)) {
+          registeredAccelerator = null;
+          registeredShortcut = null;
+        }
+      }
+      log.warn('Linux X11 global shortcut reservation failed', { accelerator: reservationAccelerator });
+      return {
+        ok: false,
+        error: `Global shortcut is already in use: ${reservationAccelerator}`,
+      };
+    }
+    if (
+      registeredNativeShortcutKey === nativeShortcutKey &&
+      linuxX11FunctionKeyShortcutListener.isReady()
+    ) {
+      if (reservedNewAccelerator) {
+        if (registeredAccelerator && registeredAccelerator !== reservationAccelerator) {
+          globalShortcut.unregister(registeredAccelerator);
+        }
+        registeredAccelerator = reservationAccelerator;
+      }
+      return { ok: true };
+    }
+    const previousShortcut = registeredShortcut;
+    const previousAccelerator = registeredAccelerator;
+    const result = await startNativeFunctionKeyListener(
+      () => linuxX11FunctionKeyShortcutListener.setShortcut(shortcut),
+      'Linux X11 native shortcut listener',
+      LINUX_X11_NATIVE_LISTENER_FAILURE_MESSAGE,
+    );
+    if (!result.ok && result.superseded) {
+      if (reservedNewAccelerator) {
+        globalShortcut.unregister(reservationAccelerator);
+        if (hadSamePlainAccelerator) {
+          if (!globalShortcut.register(reservationAccelerator, handleGlobalVoiceInputShortcut)) {
+            registeredAccelerator = null;
+            registeredShortcut = null;
+          }
+        }
+      }
+      return { ok: false, error: result.error, errorCode: 'superseded' };
+    }
+    if (!result.ok) {
+      const previousWasLinuxNative = Boolean(
+        previousShortcut &&
+          voiceInputShortcutNeedsLinuxX11NativeListener(previousShortcut, process.platform, process.env),
+      );
+      if (previousWasLinuxNative && previousShortcut) {
+        const restored = await startNativeFunctionKeyListener(
+          () => linuxX11FunctionKeyShortcutListener.setShortcut(previousShortcut),
+          'Linux X11 native shortcut listener',
+          LINUX_X11_NATIVE_LISTENER_FAILURE_MESSAGE,
+        );
+        if (restored.ok && stableVoiceInputShortcutKey(previousShortcut) === nativeShortcutKey) {
+          if (previousAccelerator && previousAccelerator !== reservationAccelerator) {
+            globalShortcut.unregister(previousAccelerator);
+          }
+          registeredAccelerator = reservationAccelerator;
+          registeredShortcut = shortcut;
+          registeredNativeShortcutLabel = getNativeShortcutLogLabel(shortcut);
+          registeredNativeShortcutKey = nativeShortcutKey;
+          return { ok: true };
+        }
+        if (!restored.ok) {
+          if (previousAccelerator) {
+            globalShortcut.unregister(previousAccelerator);
+          }
+          registeredAccelerator = null;
+          registeredShortcut = null;
+          registeredNativeShortcutLabel = null;
+          registeredNativeShortcutKey = null;
+        }
+      }
+      if (reservedNewAccelerator) {
+        globalShortcut.unregister(reservationAccelerator);
+        if (hadSamePlainAccelerator) {
+          if (!globalShortcut.register(reservationAccelerator, handleGlobalVoiceInputShortcut)) {
+            registeredAccelerator = null;
+            registeredShortcut = null;
+          }
+        }
+      }
+      log.warn('Linux X11 native global shortcut registration failed', {
+        code: shortcut.code,
+        error: result.error,
+      });
+      return {
+        ok: false,
+        error: LINUX_X11_NATIVE_LISTENER_FAILURE_MESSAGE,
+        errorCode: 'failed',
+      };
+    }
+    if (previousAccelerator && previousAccelerator !== reservationAccelerator) {
+      globalShortcut.unregister(previousAccelerator);
+    }
+    registeredAccelerator = reservationAccelerator;
+    registeredShortcut = shortcut;
+    registeredNativeShortcutLabel = getNativeShortcutLogLabel(shortcut);
+    registeredNativeShortcutKey = nativeShortcutKey;
+    stopNativeShortcutListenerPreservingCapture();
+    windowsFunctionKeyShortcutListener.stop();
+    log.info('Linux X11 native global shortcut registered', { code: shortcut.code });
     void prewarmVoiceInputProvider();
     setTimeout(() => prewarmGlobalVoiceInputOverlay(), 1500);
     return { ok: true };
@@ -1458,11 +1698,20 @@ async function setVoiceInputGlobalShortcut(
   if (isReservedGlobalShortcut(shortcut)) {
     return { ok: false, error: 'This shortcut conflicts with a system or common editing shortcut.' };
   }
-  if (registeredAccelerator === accelerator) {
+  if (registeredAccelerator === accelerator && registeredNativeShortcutKey === null) {
     return { ok: true };
+  }
+  const replacingSameNativeReservation =
+    registeredAccelerator === accelerator && registeredNativeShortcutKey !== null;
+  if (replacingSameNativeReservation) {
+    globalShortcut.unregister(accelerator);
   }
   const ok = globalShortcut.register(accelerator, handleGlobalVoiceInputShortcut);
   if (!ok) {
+    if (replacingSameNativeReservation) {
+      globalShortcut.register(accelerator, () => {
+      });
+    }
     log.warn('global shortcut registration failed', { accelerator });
     return { ok: false, error: `Global shortcut is already in use: ${accelerator}` };
   }
@@ -1476,6 +1725,7 @@ async function setVoiceInputGlobalShortcut(
   registeredNativeShortcutKey = null;
   stopNativeShortcutListenerPreservingCapture();
   windowsFunctionKeyShortcutListener.stop();
+  linuxX11FunctionKeyShortcutListener.stop();
   log.info('global shortcut registered', { accelerator });
   void prewarmVoiceInputProvider();
   setTimeout(() => prewarmGlobalVoiceInputOverlay(), 1500);
@@ -1728,6 +1978,7 @@ async function hideOverlayWindow(options?: HideOverlayWindowOptions): Promise<vo
   pendingModifierOverlaySubmit = false;
   pendingModifierOverlaySuppressNextTap = false;
   pendingModifierOverlaySuppressNextRelease = false;
+  waylandPortalHoldController.reset();
   overlayDragSession = null;
   unregisterOverlayCancelShortcut();
   if (!window) return;
@@ -1748,6 +1999,7 @@ async function hideOverlayWindow(options?: HideOverlayWindowOptions): Promise<vo
 
 function destroyOverlayWindow(): void {
   const window = getOverlayWindow();
+  waylandPortalHoldController.reset();
   overlayWindow = null;
   overlayLoaded = false;
   overlayPresentationActive = false;
@@ -1802,6 +2054,36 @@ function cancelExternalDictionaryLearningWatch(): void {
 
 function registerOverlayCancelShortcut(): void {
   if (releaseOverlayCancel) return;
+  if (isWaylandGlobalShortcutsEnvironment(process.platform, process.env)) {
+    const overlay = getOverlayWindow();
+    if (!overlay || overlay.isDestroyed() || overlay.webContents.isDestroyed()) return;
+    const handleBeforeInputEvent = (event: Electron.Event, input: Electron.Input): void => {
+      if (
+        input.type !== 'keyDown' ||
+        input.key !== 'Escape' ||
+        input.isAutoRepeat ||
+        input.control ||
+        input.alt ||
+        input.meta ||
+        input.shift
+      ) {
+        return;
+      }
+      if (overlay.isDestroyed() || overlay.webContents.isDestroyed()) return;
+      event.preventDefault();
+      overlay.webContents.send('voice-input:global-overlay-command', { type: 'cancel' });
+    };
+    overlay.webContents.on('before-input-event', handleBeforeInputEvent);
+    releaseOverlayCancel = () => {
+      if (overlay.isDestroyed() || overlay.webContents.isDestroyed()) return;
+      if (typeof overlay.webContents.off === 'function') {
+        overlay.webContents.off('before-input-event', handleBeforeInputEvent);
+      } else {
+        overlay.webContents.removeListener('before-input-event', handleBeforeInputEvent);
+      }
+    };
+    return;
+  }
   releaseOverlayCancel = acquireOverlayEscape(() => {
     const overlay = getOverlayWindow();
     if (!overlay) return;
@@ -2304,7 +2586,49 @@ function computeDictionaryToastBounds(overlayBounds: Rectangle): Rectangle {
   };
 }
 
-async function pasteTextToFocusedTarget(text: string, rawTranscriptText?: string): Promise<void> {
+async function copyTextToWaylandClipboard(
+  text: string,
+): Promise<'copiedToClipboardHidden' | 'clipboardUnconfirmed'> {
+  const presentationSeq = overlayPresentationSeq;
+  const writeResult = await waylandVoiceClipboard.writeAndVerifyText(text);
+  const failureMeta = writeResult.dataControlFailureReason
+    ? { dataControlFailureReason: writeResult.dataControlFailureReason }
+    : {};
+  if (!writeResult.ok) {
+    log.warn('could not confirm Wayland clipboard copy; keeping overlay for manual copy', {
+      chars: text.length,
+      reason: writeResult.reason,
+      ...failureMeta,
+    });
+    return 'clipboardUnconfirmed';
+  }
+  if (!writeResult.verified) {
+    log.info('wrote global voice input text on Wayland without system clipboard confirmation', {
+      chars: text.length,
+      backend: writeResult.backend,
+      reason: writeResult.reason,
+      ...failureMeta,
+    });
+    return 'clipboardUnconfirmed';
+  }
+  const overlayStillCurrent = overlayPresentationSeq === presentationSeq;
+  if (overlayStillCurrent) await hideOverlayWindow();
+  const hintShown = showWaylandCopiedToClipboardHint();
+  log.info('copied global voice input text to Wayland clipboard', {
+    chars: text.length,
+    backend: writeResult.backend,
+    releasedOverlayFocus: overlayStillCurrent,
+    ...(overlayStillCurrent ? {} : { overlaySuperseded: true }),
+    hintShown,
+    ...failureMeta,
+  });
+  return 'copiedToClipboardHidden';
+}
+
+async function pasteTextToFocusedTarget(
+  text: string,
+  rawTranscriptText?: string,
+): Promise<'pasted' | 'copiedToClipboard' | 'copiedToClipboardHidden' | 'clipboardUnconfirmed'> {
   const toastAnchor = captureOverlayToastAnchor();
   const pasteTarget = await resolveOverlayPasteTarget();
   log.debug(PASTE_DEBUG_TAG, 'paste start', {
@@ -2315,15 +2639,22 @@ async function pasteTextToFocusedTarget(text: string, rawTranscriptText?: string
   if (process.platform === 'darwin') {
     await pasteTextToMacTarget(text, pasteTarget);
     scheduleExternalDictionaryLearningWatch(text, rawTranscriptText, pasteTarget, overlayPasteContext, toastAnchor);
-    return;
+    return 'pasted';
   }
   if (process.platform === 'win32') {
     await pasteTextToWindowsTarget(text, pasteTarget);
-    return;
+    return 'pasted';
   }
   if (process.platform === 'linux') {
+    if (isLinuxX11GlobalVoiceSupported(process.platform, process.env)) {
+      await pasteTextToLinuxX11Target(text, pasteTarget);
+      return 'pasted';
+    }
+    if (isWaylandGlobalShortcutsEnvironment(process.platform, process.env)) {
+      return copyTextToWaylandClipboard(text);
+    }
     await pasteTextToLinuxX11Target(text, pasteTarget);
-    return;
+    return 'pasted';
   }
 
   const snapshot = captureClipboardSnapshot();
@@ -2358,6 +2689,7 @@ async function pasteTextToFocusedTarget(text: string, rawTranscriptText?: string
     elapsedMs: Date.now() - pasteStartedAt,
   });
   scheduleClipboardRestore(snapshot, text);
+  return 'pasted';
 }
 
 async function pasteTextToMacTarget(text: string, pasteTarget: MacPasteTarget | null): Promise<void> {
@@ -3237,7 +3569,7 @@ function pasteContextText(context: MacPasteContext | null | undefined): Record<s
 }
 
 async function resolveOverlayPasteTarget(): Promise<MacPasteTarget | null> {
-  if (process.platform !== 'darwin') return null;
+  if (process.platform !== 'darwin' && process.platform !== 'linux') return null;
   if (overlayPasteTarget) {
     log.debug(PASTE_DEBUG_TAG, 'resolve target from cache', {
       target: describePasteTarget(overlayPasteTarget),

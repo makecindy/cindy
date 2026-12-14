@@ -7,7 +7,12 @@ import { deviceDisplayName } from '@/lib/deviceName';
 import { cn } from '@/lib/utils';
 
 export type UnifiedQuickConfigLeading =
-  | { kind: 'connect'; disabled?: boolean; onClick: () => void }
+  | {
+      kind: 'connect';
+      disabled?: boolean;
+      onClick: () => void;
+      browsing?: { deviceId: string; name: string | null };
+    }
   | {
       kind: 'device';
       deviceId: string;
@@ -26,7 +31,14 @@ export function UnifiedQuickConfigFooter({ leading }: { leading: UnifiedQuickCon
       )}
     >
       {connect && (
-        <ConfigureModelsButton disabled={connect.disabled} onClick={connect.onClick} className="-ml-1.5 min-w-0" />
+        <ConfigureModelsButton
+          disabled={connect.disabled}
+          onClick={connect.onClick}
+          className={cn('-ml-1.5', connect.browsing ? 'shrink-0' : 'min-w-0')}
+        />
+      )}
+      {connect?.browsing && (
+        <BrowsedDeviceNote deviceId={connect.browsing.deviceId} name={connect.browsing.name} />
       )}
       {leading?.kind === 'device' && (
         <DeviceLabel deviceId={leading.deviceId} name={leading.name} manage={leading.manage} />
@@ -82,15 +94,10 @@ function DeviceLabel({
   manage?: { disabled?: boolean; onClick: () => void };
 }) {
   const { t } = useTranslation();
-  const devices = useDeviceLinkDeviceList();
-  const device = devices?.find((candidate) => candidate.deviceId === deviceId);
-  const name = deviceDisplayName(deviceId, knownName ?? device?.name, devices ?? []);
-  const offline = device ? !device.online : false;
-  const hint = t('newChat.modelSelector.unified.deviceCatalog', { device: name });
-  const offlineLabel = t('taskMove.offline');
+  const { name, offline } = useFooterDevice(deviceId, knownName);
   return (
     <div data-quick-config-device-group className="flex min-w-0 items-center gap-2">
-      <DeviceName hint={hint} name={name} offline={offline} offlineLabel={offlineLabel} />
+      <DeviceName name={name} offline={offline} />
       {manage && (
         <>
           <span aria-hidden className="h-3.5 w-px shrink-0 bg-[var(--model-dropdown-border)]" />
@@ -107,24 +114,45 @@ function DeviceLabel({
   );
 }
 
+function BrowsedDeviceNote({ deviceId, name: knownName }: { deviceId: string; name: string | null }) {
+  const { name, offline } = useFooterDevice(deviceId, knownName);
+  return <DeviceName name={name} offline={offline} className="ml-auto" data-quick-config-browsing-device />;
+}
+
+function useFooterDevice(deviceId: string, knownName: string | null) {
+  const devices = useDeviceLinkDeviceList();
+  const device = devices?.find((candidate) => candidate.deviceId === deviceId);
+  return {
+    name: deviceDisplayName(deviceId, knownName ?? device?.name, devices ?? []),
+    offline: device ? !device.online : false,
+  };
+}
+
 function DeviceName({
-  hint,
   name,
   offline,
-  offlineLabel,
+  className,
+  ...rest
 }: {
-  hint: string;
   name: string;
   offline: boolean;
-  offlineLabel: string;
+  className?: string;
+  'data-quick-config-browsing-device'?: boolean;
 }) {
+  const { t } = useTranslation();
+  const hint = t('newChat.modelSelector.unified.deviceCatalog', { device: name });
+  const offlineLabel = t('taskMove.offline');
   return (
     <span
       data-quick-config-device
       title={hint}
       aria-label={offline ? `${hint} · ${offlineLabel}` : hint}
       role="note"
-      className="flex h-7 min-w-[14px] shrink items-center gap-1.5 whitespace-nowrap text-13 font-medium text-[var(--text-secondary)]"
+      className={cn(
+        'flex h-7 min-w-[14px] shrink items-center gap-1.5 whitespace-nowrap text-13 font-medium text-[var(--text-secondary)]',
+        className,
+      )}
+      {...rest}
     >
       <Laptop size={14} aria-hidden className={cn('shrink-0', offline && 'text-[var(--text-tertiary)]')} />
       <span className={cn('min-w-0 truncate', offline && 'text-[var(--text-tertiary)]')}>{name}</span>

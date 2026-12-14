@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  attachArchivedWorkerSearchSessionIds,
   buildPersistentLocalProjects,
   deviceLinkProjectKey,
   extractDisplayName,
@@ -9,6 +10,7 @@ import {
   normalizeProjectKey,
   normalizeWorkingDir,
   projectIdentityKey,
+  projectSearchSessionIds,
   pinnedSessionIdsInDisplayOrder,
   persistentProjectMatchesVendor,
 } from '@/features/cc-agent/lib/projectGrouping';
@@ -16,13 +18,14 @@ import {
   gcProjectsAgainstActive,
   normalizeManualPinnedOrder,
   normalizeManualProjectOrder,
+  projectFilterIncludes,
 } from '@/features/cc-agent/hooks/helpers/sidebarFilterCore';
 import {
   pinnedProjectEntryId,
   pinnedSidebarEntryComparisonKey,
 } from '@/features/cc-agent/lib/pinnedSidebarOrder';
 import type { Session } from '@/lib/ccAgent.types';
-import { findProjectRepresentativeKey } from '@/features/cc-agent/lib/sidebarProjectVisibility';
+import { findProjectRepresentativeKey, visibleSidebarProjects } from '@/features/cc-agent/lib/sidebarProjectVisibility';
 
 let id = 0;
 function s(partial: Partial<Session>): Session {
@@ -50,6 +53,7 @@ function s(partial: Partial<Session>): Session {
     userSendAt,
     status: partial.status ?? 'active',
     agentKind: partial.agentKind ?? 'cc',
+    orcaRole: partial.orcaRole,
     source: partial.source,
     remoteHostId: partial.remoteHostId ?? null,
     deviceLinkDeviceId: partial.deviceLinkDeviceId,
@@ -273,6 +277,119 @@ describe('extractDisplayName', () => {
 });
 
 describe('groupSessions', () => {
+  it('keeps a registered cloud project visible before the first task and merges that task by device', () => {
+    const cloudProject = {
+      workingDir: '/projects/test',
+      lastUsedAt: '2026-08-12T08:00:00.000Z',
+      knownAgentKinds: [],
+      deviceLinkDeviceId: 'cloud-a',
+      deviceLinkDeviceName: 'Cloud A',
+      deviceLinkConnectionStatus: 'connected' as const,
+    };
+    const options = {
+      persistentRemoteProjects: [cloudProject, { ...cloudProject, deviceLinkDeviceId: 'cloud-b' }],
+      remoteProjectAliases: new Map([
+        ['cloud-a', { platform: 'linux', aliases: [{ projectKey: 'local:/projects/test', alias: 'Test project' }] }],
+      ]),
+    };
+    const empty = groupSessions([], options).projects;
+    expect(empty).toHaveLength(2);
+    expect(empty.find(project => project.deviceLinkDeviceId === 'cloud-a')).toMatchObject({
+      projectKey: 'device:cloud-a:/projects/test',
+      scope: 'remote',
+      displayName: 'Test project',
+      sessions: [],
+      isPersistentRemote: true,
+    });
+
+    const first = s({ workingDir: '/projects/test', deviceLinkDeviceId: 'cloud-a' });
+    const populated = groupSessions([first], options).projects;
+    expect(populated).toHaveLength(2);
+    expect(populated.find(project => project.deviceLinkDeviceId === 'cloud-a')?.sessions).toEqual([first]);
+    expect(populated.find(project => project.deviceLinkDeviceId === 'cloud-b')?.sessions).toEqual([]);
+  });
+
+  it.each([true, false])('keeps a registered Windows project key with another task spelling (host platform received: %s)', (hasHostPlatform) => {
+    const workingDir = 'C:/Work/Test';
+    const options = {
+      persistentRemoteProjects: [{
+        workingDir, lastUsedAt: '2026-08-12T08:00:00.000Z', knownAgentKinds: [],
+        deviceLinkDeviceId: 'windows', deviceLinkDeviceName: 'Windows',
+        deviceLinkConnectionStatus: 'connected' as const,
+      }],
+      remoteProjectAliases: hasHostPlatform ? new Map([['windows', { platform: 'win32', aliases: [] }]]) : undefined,
+    };
+    const [empty] = groupSessions([], options).projects;
+    const tasks = [
+      s({ id: 'first', workingDir: 'c:/work/test', deviceLinkDeviceId: 'windows' }),
+      s({ id: 'second', workingDir: 'C:/WORK/Test', deviceLinkDeviceId: 'windows' }),
+    ];
+    const populated = groupSessions(tasks, options).projects;
+    expect(populated).toHaveLength(1);
+    expect(populated[0]).toMatchObject({ projectKey: empty.projectKey, workingDir, isPersistentRemote: true });
+    expect(populated[0].sessions).toEqual(expect.arrayContaining(tasks));
+
+    const filteredOptions = {
+      ...options,
+      persistentRemoteProjects: [...options.persistentRemoteProjects, {
+        ...options.persistentRemoteProjects[0], workingDir: 'C:/Work/Other',
+      }],
+      includeEmptyRemoteProjects: false,
+    };
+    const filtered = groupSessions([tasks[0]], filteredOptions).projects;
+    expect(filtered).toHaveLength(1);
+    expect(filtered[0]).toMatchObject({ projectKey: empty.projectKey, workingDir, sessions: [tasks[0]] });
+    expect(groupSessions([], filteredOptions).projects).toEqual([]);
+  });
+
+  it('uses synced remote tasks for vendor filtering when the catalog has no agent metadata', () => {
+    const workingDir = '/projects/new';
+    const member = s({ workingDir, deviceLinkDeviceId: 'cloud', agentKind: 'cc' });
+    const [project] = groupSessions([], {
+      projectAliasMembers: [member],
+      persistentRemoteProjects: [{
+        workingDir, lastUsedAt: '2026-08-12T08:00:00.000Z', knownAgentKinds: [],
+        deviceLinkDeviceId: 'cloud', deviceLinkDeviceName: 'Cloud',
+        deviceLinkConnectionStatus: 'connected',
+      }],
+    }).projects;
+    expect(persistentProjectMatchesVendor(project, 'cc')).toBe(true);
+    expect(persistentProjectMatchesVendor(project, 'codex')).toBe(false);
+  });
+
+  it('preserves an existing Windows UNC key when its registered path uses different casing', () => {
+    const workingDir = '//SERVER/Share/Repo';
+    const task = s({ workingDir, deviceLinkDeviceId: 'windows' });
+    const legacyKey = deviceLinkProjectKey('windows', workingDir);
+    const options = {
+      projectAliasMembers: [task],
+      persistentRemoteProjects: [{
+        workingDir: '//server/share/Repo', lastUsedAt: '2026-08-12T08:00:00.000Z', knownAgentKinds: [],
+        deviceLinkDeviceId: 'windows', deviceLinkDeviceName: 'Windows',
+        deviceLinkConnectionStatus: 'connected' as const,
+      }],
+      remoteProjectAliases: new Map([['windows', { platform: 'win32', aliases: [] }]]),
+    };
+    const empty = groupSessions([], { ...options, projectAliasMembers: [] }).projects[0];
+    const projects = groupSessions([], options).projects;
+    expect(projects).toHaveLength(1);
+    expect(projects[0].projectKey).toBe(legacyKey);
+    const scope = { localPlatform: 'darwin', remotePlatforms: options.remoteProjectAliases };
+    const saved = new Set([empty.projectKey]);
+    expect(projectFilterIncludes(saved, legacyKey, scope)).toBe(true);
+    expect(gcProjectsAgainstActive([empty.projectKey], [legacyKey], scope)).toEqual([empty.projectKey]);
+    expect(visibleSidebarProjects(projects, saved, scope)).toEqual([]);
+    expect(pinnedSidebarEntryComparisonKey(pinnedProjectEntryId(empty.projectKey), scope)).toBe(
+      pinnedSidebarEntryComparisonKey(pinnedProjectEntryId(legacyKey), scope),
+    );
+    expect(projectFilterIncludes(saved, legacyKey, 'darwin')).toBe(false);
+    expect(projectFilterIncludes(saved, deviceLinkProjectKey('other', workingDir), scope)).toBe(false);
+    expect(visibleSidebarProjects(projects, new Set([legacyKey]), 'darwin')).toEqual([]);
+    expect(groupSessions([task], options).projects).toHaveLength(1);
+    expect(groupSessions([task], { ...options, includeEmptyRemoteProjects: false }).projects[0].projectKey)
+      .toBe(legacyKey);
+  });
+
   it('returns empty result for empty input', () => {
     expect(groupSessions([])).toEqual({
       pinned: [],
@@ -434,10 +551,10 @@ describe('groupSessions', () => {
       project.workingDir.endsWith('/truly-empty'),
     )!;
 
-    expect(ccOnly.persistentLocalKnownAgentKinds).toEqual(['cc']);
+    expect(ccOnly.persistentKnownAgentKinds).toEqual(['cc']);
     expect(persistentProjectMatchesVendor(ccOnly, 'codex')).toBe(false);
     expect(persistentProjectMatchesVendor(ccOnly, 'cc')).toBe(true);
-    expect(trulyEmpty.persistentLocalKnownAgentKinds).toEqual([]);
+    expect(trulyEmpty.persistentKnownAgentKinds).toEqual([]);
     expect(persistentProjectMatchesVendor(trulyEmpty, 'codex')).toBe(true);
   });
 
@@ -1235,4 +1352,73 @@ it('groups a group lane under its buddy before the first message without changin
   expect(result.unclassified).toHaveLength(0);
   expect(result.projects[0].workingDir).toBe('/buddy/workspace');
   expect(result.projects[0].sessions[0].workingDir).toBe('/group/repo');
+});
+
+it('excludes active and archived Orca workers from projects, dialogues, unclassified, and pinned rows', () => {
+  const lead = s({ id: 'lead', workingDir: '/repos/app', orcaRole: 'lead' });
+  const activeWorker = s({
+    id: 'worker-active',
+    workingDir: '/tmp/eval-runs/uuid-active',
+    orcaRole: 'worker',
+    status: 'active',
+  });
+  const archivedWorker = s({
+    id: 'worker-archived',
+    workingDir: '/tmp/eval-runs/uuid-archived',
+    orcaRole: 'worker',
+    status: 'archived',
+    pinnedAt: '2026-06-01T00:00:00.000Z',
+  });
+  const dialogueWorker = s({
+    id: 'worker-dialogue',
+    workingDir: '/dialogues/lead/eval-runs/uuid-dialogue',
+    workspaceKind: 'dialogue',
+    orcaRole: 'worker',
+    status: 'archived',
+  });
+  const result = groupSessions([lead, activeWorker, archivedWorker, dialogueWorker], {
+    includePinnedInProjects: true,
+  });
+  expect(result.projects.map(p => p.workingDir)).toEqual(['/repos/app']);
+  expect(result.projects[0].sessions.map(item => item.id)).toEqual(['lead']);
+  expect(result.dialogues).toHaveLength(0);
+  expect(result.unclassified).toHaveLength(0);
+  expect(result.pinned).toHaveLength(0);
+});
+
+it('attaches archived Orca worker IDs to existing local projects for scoped search without creating standalone projects', () => {
+  const lead = s({ id: 'lead-1', workingDir: 'C:/Repos/App', orcaRole: 'lead' });
+  const archivedProjectWorker = s({
+    id: 'worker-archived-in-project',
+    workingDir: 'c:/repos/app/packages/sub',
+    projectDir: 'c:/repos/app',
+    orcaRole: 'worker',
+    status: 'archived',
+  });
+  const activeProjectWorker = s({
+    id: 'worker-active-in-project',
+    workingDir: 'c:/repos/app',
+    orcaRole: 'worker',
+    status: 'active',
+  });
+  const archivedOrphanWorker = s({
+    id: 'worker-archived-orphan',
+    workingDir: 'C:/Temp/eval-runs/uuid-99',
+    orcaRole: 'worker',
+    status: 'archived',
+  });
+  const archivedDialogueWorker = s({
+    id: 'worker-archived-dialogue',
+    workingDir: 'C:/Repos/App',
+    workspaceKind: 'dialogue',
+    orcaRole: 'worker',
+    status: 'archived',
+  });
+  const all = [lead, archivedProjectWorker, activeProjectWorker, archivedOrphanWorker, archivedDialogueWorker];
+  const grouped = groupSessions(all, { localPlatform: 'win32' });
+  const searchable = attachArchivedWorkerSearchSessionIds(grouped.projects, all, 'win32');
+
+  expect(searchable).toHaveLength(1);
+  expect(searchable[0].sessions.map(item => item.id)).toEqual(['lead-1']);
+  expect(projectSearchSessionIds(searchable[0])).toEqual(['lead-1', 'worker-archived-in-project']);
 });

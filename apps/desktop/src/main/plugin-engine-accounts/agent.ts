@@ -11,6 +11,7 @@ import {
   type StartSessionOptions,
 } from '@cindy/maker-core';
 
+import { PluginEngineAccountModelUnavailableError } from './accountSelectionFailure.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { readModelGroupRoutedAccount } from '../model-groups/sessionBindings.js';
 import { parsePluginEngineProviderId } from './ids.js';
@@ -161,7 +162,11 @@ export function withPluginEngineAccounts<T extends BaseAgent>(agent: T): T {
               });
             } catch (error) {
               if (lastFailure !== undefined) throw lastFailure;
-              throw new AgentStartupStoppedError(error);
+              const stopped = new AgentStartupStoppedError(error);
+              if (error instanceof PluginEngineAccountModelUnavailableError) {
+                Object.assign(stopped, { code: error.code });
+              }
+              throw stopped;
             }
             if (!lease) {
               if (lastFailure !== undefined) throw lastFailure;

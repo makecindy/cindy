@@ -42,9 +42,9 @@
     "kind": "権限",
     "deny": "拒否",
     "denyAccessibility": "権限リクエストを拒否",
-    "alwaysAllow": "このセッションで常に許可",
-    "alwaysAllowAccessibility": "このセッションで権限リクエストを常に許可",
-    "alwaysAllowConfirm": "このセッションで許可を確認",
+    "alwaysAllow": "このタスクで常に許可",
+    "alwaysAllowAccessibility": "このタスクで権限リクエストを常に許可",
+    "alwaysAllowConfirm": "このタスクで許可を確認",
     "allowOnce": "1回だけ許可",
     "allowOnceAccessibility": "権限リクエストを1回だけ許可",
     "allowOnceConfirm": "1回だけ許可を確認",
@@ -63,7 +63,13 @@
       "auto": "AI モデルが操作を承認するため、追加の待ち時間が生じる場合があります。必要に応じてあなたが確認します。",
       "bypass": "通常の操作はそのまま許可し、ワークスペース外のファイルやネットワークを使うコマンドも利用できます。",
       "plan": "分析と計画のみで、ファイルは変更しません。"
-    }
+    },
+    "trustShareTitle": "{{name}} を信頼",
+    "trustShareTitleWithProvider": "{{name}}（{{provider}}）を信頼",
+    "trustShareScope": "タスク実行パソコンのこの共有に適用され、以降は確認を省略します。",
+    "trustShareAction": "信頼して許可",
+    "trustShareConfirm": "もう一度タップして信頼して許可",
+    "trustShareAccessibility": "{{name}} のこの共有を信頼して許可"
   },
   "planMode": {
     "label": "プランモード",
@@ -182,7 +188,7 @@
       "label": "Issue"
     },
     "rename_sessions_confirm": {
-      "title": "セッション名の変更を確認してください",
+      "title": "タスク名の変更を確認してください",
       "label": "名前変更"
     },
     "ghost_grant_confirm": {
@@ -204,6 +210,10 @@
     "input_handoff": {
       "title": "代理入力が必要です",
       "label": "代理入力"
+    },
+    "plugin_publish_confirm": {
+      "title": "公開範囲を選択",
+      "label": "公開"
     }
   },
   "rewind": {
@@ -320,7 +330,7 @@
       "INLINE_INVALID": "設定内容が無効です。内容を確認してもう一度お試しください。",
       "INLINE_UNAVAILABLE": "このバージョンの Cindy ではチャット内でこの設定を保存できません。Cindy を更新してもう一度お試しください。",
       "SAVE_FAILED": "設定を保存できませんでした。もう一度お試しください。",
-      "WINDOW_CLOSED": "設定を開始したウィンドウが閉じられました。セッションに戻ってもう一度お試しください。",
+      "WINDOW_CLOSED": "設定を開始したウィンドウが閉じられました。タスクに戻ってもう一度お試しください。",
       "TARGET_UNAVAILABLE": "プラグインが無効、アンインストール済み、または利用できません。プラグインの状態を確認してもう一度お試しください。",
       "ASSESSMENT_FAILED": "設定状況を更新できませんでした。もう一度お試しください。",
       "TIMEOUT": "設定の待機時間を超えました。もう一度お試しください。"
@@ -545,7 +555,7 @@
     "anonymous": "匿名",
     "useAnonymous": "匿名の署名を使用",
     "envLine": "送信クライアント環境（送信時に自動で付加）:クライアント {{appVersion}} · {{platform}} {{arch}}（{{osVersion}}）· 表示言語 {{uiLanguage}}",
-    "runtimeLine": "Harness {{harness}} · Model ID {{modelId}}（このセッション）",
+    "runtimeLine": "Harness {{harness}} · Model ID {{modelId}}（このタスク）",
     "regionLine": "ビルドリージョン:{{region}}",
     "regionCodeCn": "CN",
     "regionCodeDev": "Dev",
@@ -559,5 +569,41 @@
     "attribution": "署名：{{name}}",
     "environment": "動作環境を添付",
     "identitySettings": "署名とアカウント"
+  },
+  "pluginPublish": {
+    "confirmTitle": "{{name}} を公開",
+    "cancel": "キャンセル",
+    "confirm": "公開",
+    "denied": {
+      "title": "このプラグインは公開できません",
+      "forbidden": "組織でメンバーによる公開がオフになっているか、公開する権限がありません。管理者に連絡してください。",
+      "archived": "このプラグインはアーカイブ済みのため、新しいバージョンを公開できません。",
+      "commonManaged": "このプラグインは管理者が一括管理しているため、ここでは公開や変更はできません。",
+      "repositoryManaged": "このプラグインはコードリポジトリから公開されています。新しいバージョンはリポジトリから公開してください。"
+    },
+    "all": "全メンバー",
+    "specified": "部門とメンバーを指定",
+    "keepCurrent": "現在の公開範囲を維持",
+    "blockedLocked": "このプラグインの公開範囲を変更できないか、現在読み込めません。キャンセルして範囲を指定せずに公開するか、プラグインの作成者に変更を依頼してください。",
+    "blockedLegacyRoles": "このプラグインの現在の公開範囲には以前のロール条件が含まれているため、公開時には変更できません。キャンセルして範囲を指定せずに公開し、その後プラグインの詳細で変更してください。",
+    "notFound": "見つかりません",
+    "ambiguous": "同名のメンバーが複数います。選択画面で選んでください",
+    "roleLabels": {
+      "owner": "オーナー",
+      "admin": "管理者",
+      "finance": "経理",
+      "department_manager": "部門管理者",
+      "member": "一般メンバー"
+    },
+    "tooMany": "{{kind}}は最大 {{max}} 件です（現在 {{count}} 件）。先に減らしてください。",
+    "search": "部門、メンバー名、メールアドレスを検索",
+    "remove": "{{name}} を削除",
+    "addEmail": "メールアドレスで追加 {{email}}",
+    "loadMore": "さらに表示",
+    "selected": "{{count}} 件を選択中",
+    "retry": "再試行",
+    "members": "メンバー",
+    "departments": "部門",
+    "loadFailed": "読み込めませんでした"
   }
 }

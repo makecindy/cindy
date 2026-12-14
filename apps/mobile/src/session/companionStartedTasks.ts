@@ -4,6 +4,9 @@ export interface MobileBotStartedTask {
   sessionId: string;
   title: string | null;
   created: boolean;
+  orcaDispatch?: true;
+  orcaWorkerRef?: true;
+  orcaWorkerId?: string;
 }
 
 export type MobileLinkedTaskStatus = 'running' | 'needs-action' | 'error' | 'idle';
@@ -86,7 +89,7 @@ export function botStartedTasksEqual(
   for (let index = 0; index < a.length; index += 1) {
     const left = a[index]!;
     const right = b[index]!;
-    if (left.sessionId !== right.sessionId || left.title !== right.title || left.created !== right.created) {
+    if (left.sessionId !== right.sessionId || left.title !== right.title || left.created !== right.created || left.orcaDispatch !== right.orcaDispatch || left.orcaWorkerRef !== right.orcaWorkerRef || left.orcaWorkerId !== right.orcaWorkerId) {
       return false;
     }
   }

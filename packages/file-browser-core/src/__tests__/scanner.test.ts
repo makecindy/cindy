@@ -1,3 +1,4 @@
+import { promises as fsPromises } from 'node:fs';
 import {
   lstat,
   mkdir,
@@ -8,12 +9,13 @@ import {
   rm,
   stat as fsStat,
   symlink,
+  truncate as fsTruncate,
   writeFile as fsWriteFile,
 } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   createFile,
@@ -358,6 +360,60 @@ describe('readFile binary detection', () => {
       await fsWriteFile(path.join(root, 'junk.pdf'), `ï»¿\n${MINIMAL_NUL_FREE_PDF}`, 'latin1');
       await expectBinaryFileError(readFile(root, 'junk.pdf'));
     } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('returns only the available bytes when the file shrinks after stat', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'xdt-file-browser-'));
+    const file = path.join(root, 'notes.md');
+    const realOpen = fsPromises.open.bind(fsPromises);
+    const bytesRead: number[] = [];
+    const open = vi.spyOn(fsPromises, 'open').mockImplementation(async (...args) => {
+      await fsTruncate(file, 3);
+      const handle = await realOpen(...args);
+      const read = handle.read.bind(handle);
+      handle.read = (async (buffer, offset, length, position) => {
+        const result = await read(buffer, offset, length, position);
+        bytesRead.push(result.bytesRead);
+        return result;
+      }) as typeof handle.read;
+      return handle;
+    });
+    try {
+      await fsWriteFile(file, 'abcdef', 'utf8');
+      const result = await readFile(root, 'notes.md');
+      expect(bytesRead).toEqual([3, 0]);
+      expect(result.content).toBe('abc');
+      expect(result.size).toBe(6);
+      expect(result.truncated).toBe(false);
+    } finally {
+      open.mockRestore();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps reading a text file when the first read returns only part of it', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'xdt-file-browser-'));
+    const realOpen = fsPromises.open.bind(fsPromises);
+    const open = vi.spyOn(fsPromises, 'open').mockImplementation(async (...args) => {
+      const handle = await realOpen(...args);
+      const read = handle.read.bind(handle);
+      handle.read = (async (buffer: Buffer, offset: number, length: number, position: number | null) => {
+        const capped = Math.min(length, 3);
+        return read(buffer, offset, capped, position);
+      }) as typeof handle.read;
+      return handle;
+    });
+    try {
+      const notes = 'abcdef';
+      await fsWriteFile(path.join(root, 'notes.md'), notes, 'utf8');
+      const result = await readFile(root, 'notes.md');
+      expect(result.content).toBe(notes);
+      expect(result.truncated).toBe(false);
+      expect(open).toHaveBeenCalled();
+    } finally {
+      open.mockRestore();
       await rm(root, { recursive: true, force: true });
     }
   });

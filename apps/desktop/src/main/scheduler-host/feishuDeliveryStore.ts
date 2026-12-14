@@ -12,7 +12,8 @@ import type { CardRoute } from '../im/feishu/taskCards.js';
 const deliveryReasons = [
   'SILENT', 'CONFIRM', 'UNSUPPORTED', 'CARD_SCHEDULE_UNSUPPORTED', 'INVALID_ARGS', 'BINDING_MISMATCH', 'BOUND_SCOPE_UNAVAILABLE',
   'NOT_CHAT_MEMBER', 'RATE_LIMITED', 'IDEMPOTENCY_CONFLICT', 'CARD_UNAVAILABLE', 'CARD_PERMISSION_MISSING_STORE_APP',
-  'CARD_PERMISSION_MISSING_ORG_APP', 'CARD_PERMISSION_MISSING_PERSONAL_APP', 'UNKNOWN', 'FAILED', 'CONNECTION',
+  'CARD_PERMISSION_MISSING_ORG_APP', 'CARD_PERMISSION_MISSING_PERSONAL_APP',
+  'CARD_GROUP_PERMISSION_MISSING_ORG_APP', 'CARD_GROUP_PERMISSION_MISSING_STORE_APP', 'UNKNOWN', 'FAILED', 'CONNECTION',
 ] as const;
 const knownReasons = new Set<string>(deliveryReasons);
 export type DeliveryReason = typeof deliveryReasons[number] | `FEISHU_${number}`;
@@ -21,6 +22,9 @@ function isReason(value: unknown): value is DeliveryReason {
 }
 function reasonText(reason: string) {
   if (!isReason(reason)) return imText('scheduler.feishuDelivery.FAILED');
+  if (reason === 'CARD_GROUP_PERMISSION_MISSING_ORG_APP' || reason === 'CARD_GROUP_PERMISSION_MISSING_STORE_APP') {
+    return imText('scheduler.feishuDelivery.api', { code: '99991672' });
+  }
   if (reason.startsWith('FEISHU_')) return imText('scheduler.feishuDelivery.api', { code: reason.slice(7) });
   return imText('scheduler.feishuDelivery.' + (reason === 'CARD_SCHEDULE_UNSUPPORTED' ? 'UNSUPPORTED' : reason));
 }
@@ -32,6 +36,7 @@ export interface RunDelivery {
 export function reasonOf(err: unknown): DeliveryReason {
   const code = err instanceof Error ? err.message : '';
   if (isReason(code)) return code;
+  if (code === 'CARD_SCHEDULE_TOPIC_UNAVAILABLE') return 'BOUND_SCOPE_UNAVAILABLE';
   if (err instanceof Error && err.name === 'FeishuApiError') {
     const apiCode = (err as Error & { code?: number }).code;
     return typeof apiCode === 'number' && Number.isSafeInteger(apiCode) ? `FEISHU_${apiCode}` : 'UNKNOWN';

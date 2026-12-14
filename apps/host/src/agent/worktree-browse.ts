@@ -1,8 +1,8 @@
 import path from 'node:path';
-import { inspectRemovalPreview, listBranches, suggestName } from '../../../desktop/src/main/worktree/WorktreeManager.js';
+import { inspectRemovalPreview, listBranches, listWorktreeSparseProfiles, suggestName } from '../../../desktop/src/main/worktree/WorktreeManager.js';
 import { readOriginDefaultBranch } from '../../../desktop/src/main/worktree/branchSync.js';
 import { inspectGitOperationStateInDir } from '../../../desktop/src/main/worktree/conflictSnapshot.js';
-import { type gitExec } from '../../../desktop/src/main/worktree/gitExec.js';
+import { type gitExec, type GitExecOpts } from '../../../desktop/src/main/worktree/gitExec.js';
 import {
   estimateDirectoryDiskBytes,
   listWorktreeCleanupCandidates,
@@ -12,6 +12,7 @@ import {
 import { assertReadOnlyGitReady, READ_ONLY_GIT_TIMEOUT_MS, readOnlyGitExec, type ReadOnlyGitBudget } from '../../../desktop/src/main/worktree/readOnlyGit.js';
 import { listRecycleRecords } from '../../../desktop/src/main/worktree/recycleJournal.js';
 import { readWorktreesForRead } from '../../../desktop/src/main/worktree/worktreeStore.js';
+import type { WorktreeSizeMode } from '../../../desktop/src/main/worktree/worktreeSizeQueue.js';
 import { readWorkspaceClutterSummary } from '../../../desktop/src/main/worktree/workspaceClutter.js';
 import type { WorktreeMeta } from '../../../desktop/src/main/worktree/types.js';
 
@@ -32,12 +33,20 @@ interface BrowseScope {
 
 interface BrowseRepositoryScope extends BrowseScope {
   budget: ReadOnlyGitBudget;
+  backgroundGitBudget?: () => ReadOnlyGitBudget;
   resolveCheckout(path: string): Promise<WorktreeBrowseRepository | null>;
   resolveMissingCheckout(path: string): Promise<string | null>;
 }
 
+function withSpawnAdmission(budget: ReadOnlyGitBudget, opts: GitExecOpts | undefined): ReadOnlyGitBudget {
+  const admit = opts?.assertBeforeSpawn;
+  if (!admit) return budget;
+  const inherited = budget.assertBeforeSpawn;
+  return { ...budget, assertBeforeSpawn: inherited ? () => { inherited(); admit(); } : admit };
+}
+
 function boundedGit(budget: ReadOnlyGitBudget): typeof gitExec {
-  return (args, cwd, opts) => readOnlyGitExec(args, cwd, budget, {
+  return (args, cwd, opts) => readOnlyGitExec(args, cwd, withSpawnAdmission(budget, opts), {
     maxBuffer: Math.min(opts?.maxBuffer ?? Infinity, 4 * 1024 * 1024),
     timeoutMs: Math.min(opts?.timeoutMs ?? Infinity, budget.timeoutMs ?? 10_000),
   });
@@ -49,7 +58,7 @@ function boundedStatusGit(budget: ReadOnlyGitBudget, checkoutFor: (dir: string) 
     if (args[0] !== 'status' || !cwd) return exec(args, cwd, opts);
     const checkout = checkoutFor(cwd);
     if (!checkout) throw new Error('Worktree status requires an admitted checkout');
-    const status = await readOnlyWorktreeStatusArgs(checkout, budget);
+    const status = await readOnlyWorktreeStatusArgs(checkout, withSpawnAdmission(budget, opts));
     const flags = args.slice(1).filter(arg => !arg.startsWith('--ignore-submodules'));
     return exec([...status, ...flags], cwd, opts);
   };
@@ -78,6 +87,10 @@ export function createWorktreeBrowseReads(profileDir: string) {
     const checkouts = new Map<string, WorktreeBrowseRepository>();
     return {
       gitExec: boundedStatusGit(budget, cwd => checkouts.get(cwd)),
+      backgroundGitExec: input.backgroundGitBudget
+        ? (args, cwd, opts) => boundedStatusGit(input.backgroundGitBudget!(), dir => checkouts.get(dir))(args, cwd, opts)
+        : undefined,
+      probeScope: JSON.stringify([profileDir, input.owner.dataOwnerId, input.owner.ownerGeneration]),
       primaryRepoResolved: true,
       protectUninspectable: true,
       resolveCheckout: async (candidate) => {
@@ -103,9 +116,9 @@ export function createWorktreeBrowseReads(profileDir: string) {
     };
   }
 
-  async function cleanupCandidates(repo: string, input: BrowseRepositoryScope) {
+  async function cleanupCandidates(repo: string, input: BrowseRepositoryScope, includeSizeTimestamp = false, sizeMode?: WorktreeSizeMode, sizesStale = false) {
     await assertReadOnlyGitReady(repo, input.budget);
-    return listWorktreeCleanupCandidates(repo, scanOptions(input));
+    return listWorktreeCleanupCandidates(repo, scanOptions(input), { includeSizeTimestamp, sizeMode, sizesStale });
   }
 
   return {
@@ -125,6 +138,9 @@ export function createWorktreeBrowseReads(profileDir: string) {
       const branches = await listBranches(repo, boundedGit(budget));
       const remoteDefaultBranch = await readOriginDefaultBranch(repo, { ...budget, readOnly: true });
       return { ...branches, remoteDefaultBranch };
+    },
+    listSparseProfiles(repo: string) {
+      return listWorktreeSparseProfiles(repo);
     },
     async suggestName(repo: string, input: BrowseScope, budget: ReadOnlyGitBudget) {
       await assertReadOnlyGitReady(repo, budget);
@@ -155,16 +171,17 @@ export function createWorktreeBrowseReads(profileDir: string) {
       return preview;
     },
     cleanupCandidates,
-    storageOverview(repos: ReadonlyMap<string, BrowseRepositoryScope>) {
+    storageOverview(repos: ReadonlyMap<string, BrowseRepositoryScope>, includeSizeTimestamp = false, sizeMode?: WorktreeSizeMode) {
       return listWorktreeStorageOverview(undefined, {
         roots: [...repos.keys()],
-        listCandidates: (root) => cleanupCandidates(root, repos.get(root)!),
+        listCandidates: (root) => cleanupCandidates(root, repos.get(root)!, includeSizeTimestamp, sizeMode),
       });
     },
-    async workspaceClutterSummary(repo: string, input: BrowseRepositoryScope) {
+    async workspaceClutterSummary(repo: string, input: BrowseRepositoryScope, includeSizeTimestamp = false) {
       await assertReadOnlyGitReady(repo, input.budget);
       const deps = scanOptions(input);
       return readWorkspaceClutterSummary(repo, {
+        includeSizeTimestamp,
         gitExec: deps.gitExec,
         resolveCheckout: deps.resolveCheckout,
         listFailedRecyclePaths: deps.listFailedRecyclePaths,

@@ -1,5 +1,8 @@
+import type { HostIpcOwnerStamp } from './hostIpcRegistry.js';
+
 export type HostRecoveryReason = 'initial' | 'restarted' | 'history-lost' | 'invalid-cursor' | 'legacy';
 export interface HostConnectionState {
+  instanceId?: string;
   status: 'connecting' | 'connected' | 'disconnected' | 'authorization-required';
   connection: number;
   recovery: number;
@@ -34,9 +37,141 @@ export function createHostFrameDecoder(deliver: (frame: Record<string, unknown>)
   };
 }
 
+const wallpaperHeader = 'x-cindy-wallpaper-progress';
+const wallpaperQuery = 'wallpaperProgress';
+
+export function hostWallpaperProgressHeaders(query: URLSearchParams, authenticatedDocumentStream: boolean) {
+  const headers: Record<string, string> = {};
+  if (authenticatedDocumentStream === true && query.getAll('protocol').length === 1 && query.get('protocol') === '2'
+    && query.getAll(wallpaperQuery).length === 1 && query.get(wallpaperQuery) === '1') headers[wallpaperHeader] = '1';
+  return headers;
+}
+
+const phases = ['preparing', 'queued', 'downloading', 'retrying', 'verifying', 'installing',
+  'paused', 'completed', 'failed', 'cancelled'] as const;
+const retries = ['slow', 'network', 'timeout', 'server'] as const;
+
+export interface HostWallpaperProgressFrame {
+  type: 'host_wallpaper_progress';
+  streamId: string;
+  documentId: string;
+  ownerStamp: HostIpcOwnerStamp;
+  downloadId: string;
+  progress: {
+    wallpaperId: string;
+    kind: 'image' | 'video';
+    loaded: number;
+    total: number;
+    download?: {
+      phase: typeof phases[number];
+      loaded: number;
+      total: number | null;
+      percent: number | null;
+      speedBps: number;
+      etaSeconds: number | null;
+      attempt?: number;
+      retryReason?: typeof retries[number];
+    };
+  };
+}
+
+const streamIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const documentIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const downloadIdPattern = /^[a-zA-Z0-9_-]{1,128}$/;
+const count = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
+const bounded = (n: unknown, max = Number.MAX_SAFE_INTEGER) => typeof n === 'number' && n >= 0 && n <= max;
+const fields = (v: unknown, keys: string[]): v is Record<string, unknown> =>
+  !!v && typeof v === 'object' && Object.getPrototypeOf(v) === Object.prototype && Object.keys(v).every(k => keys.includes(k));
+
+function validDownload(d: unknown) {
+  return fields(d, ['phase', 'loaded', 'total', 'percent', 'speedBps', 'etaSeconds', 'attempt', 'retryReason'])
+    && phases.some(value => value === d.phase) && count(d.loaded)
+    && (d.total === null || (count(d.total) && d.loaded <= d.total))
+    && (d.percent === null || bounded(d.percent, 100)) && bounded(d.speedBps)
+    && (d.etaSeconds === null || count(d.etaSeconds))
+    && (d.attempt === undefined || (count(d.attempt) && d.attempt > 0))
+    && (d.retryReason === undefined || retries.some(value => value === d.retryReason));
+}
+
+function isWallpaperProgress(value: unknown): value is HostWallpaperProgressFrame {
+  if (!fields(value, ['type', 'streamId', 'documentId', 'ownerStamp', 'downloadId', 'progress'])
+    || value.type !== 'host_wallpaper_progress' || typeof value.streamId !== 'string' || !streamIdPattern.test(value.streamId)
+    || typeof value.documentId !== 'string' || !documentIdPattern.test(value.documentId)
+    || typeof value.downloadId !== 'string' || !downloadIdPattern.test(value.downloadId)) return false;
+  const { ownerStamp: owner, progress: p } = value;
+  if (!fields(owner, ['dataOwnerId', 'ownerGeneration']) || !count(owner.ownerGeneration)
+    || typeof owner.dataOwnerId !== 'string' || !owner.dataOwnerId.trim() || owner.dataOwnerId.length > 256
+    || !fields(p, ['wallpaperId', 'kind', 'loaded', 'total', 'download'])
+    || typeof p.wallpaperId !== 'string' || !/^[a-z0-9-]{1,128}$/.test(p.wallpaperId)
+    || (p.kind !== 'image' && p.kind !== 'video') || !count(p.loaded) || !count(p.total) || p.total === 0
+    || p.loaded > p.total || (p.download !== undefined && !validDownload(p.download))) return false;
+  return true;
+}
+
+export function parseHostWallpaperProgress(value: unknown): HostWallpaperProgressFrame | null {
+  return isWallpaperProgress(value) ? value : null;
+}
+
+export function createHostWallpaperProgressFrame(input: Omit<HostWallpaperProgressFrame, 'type'>) {
+  const frame = parseHostWallpaperProgress({ ...input, type: 'host_wallpaper_progress' });
+  if (!frame) throw new Error('Invalid Host wallpaper progress');
+  return frame;
+}
+
+export interface HostWallpaperStream {
+  readonly windowChallenge?: string;
+  readonly streamId: string;
+  readonly signal: AbortSignal;
+  subscribe(documentId: string, downloadId: string, signal: AbortSignal,
+    receive: (progress: HostWallpaperProgressFrame['progress']) => void): () => void;
+}
+
+interface WallpaperPort {
+  connection(): { id: string; owner: HostIpcOwnerStamp; signal: AbortSignal } | undefined;
+  owner(): HostIpcOwnerStamp;
+  onReady(stream: HostWallpaperStream): void;
+}
+
+function bindWallpaperProgress(port: WallpaperPort, lifetime: AbortSignal, headers: Headers) {
+  const connection = port.connection();
+  if (!connection?.owner.dataOwnerId || !streamIdPattern.test(connection.id)) return;
+  const { id: streamId, owner: { dataOwnerId, ownerGeneration } } = connection;
+  const signal = AbortSignal.any([connection.signal, lifetime]);
+  const current = () => {
+    if (signal.aborted || port.connection() !== connection) return false;
+    const owner = port.owner();
+    return owner.dataOwnerId === dataOwnerId && owner.ownerGeneration === ownerGeneration;
+  };
+  if (!current()) return;
+  const targets = new Map<string, { deliver(progress: HostWallpaperProgressFrame['progress']): void; remove(): void }>();
+  signal.addEventListener('abort', () => { for (const target of targets.values()) target.remove(); }, { once: true });
+  port.onReady({
+    streamId, signal, windowChallenge: headers.get('x-cindy-window-challenge') ?? undefined,
+    subscribe(documentId, downloadId, documentSignal, receive) {
+      const key = documentId + '/' + downloadId;
+      if (!current() || documentSignal.aborted || !documentIdPattern.test(documentId)
+        || !downloadIdPattern.test(downloadId) || targets.has(key)) throw new Error('Invalid wallpaper subscription');
+      const remove = () => {
+        documentSignal.removeEventListener('abort', remove);
+        if (targets.get(key)?.remove === remove) targets.delete(key);
+      };
+      targets.set(key, { remove, deliver(progress) { if (!documentSignal.aborted) receive(progress); } });
+      documentSignal.addEventListener('abort', remove, { once: true });
+      return remove;
+    },
+  });
+  return (frame: HostWallpaperProgressFrame) => {
+    if (frame.streamId === streamId && frame.ownerStamp.dataOwnerId === dataOwnerId
+      && frame.ownerStamp.ownerGeneration === ownerGeneration && current())
+      targets.get(frame.documentId + '/' + frame.downloadId)?.deliver(frame.progress);
+  };
+}
+
 export function startHostEventStream(input: {
+  wallpaperProgress?: WallpaperPort;
   confirmations?: boolean;
   nativeSkillProgress?: boolean;
+  projectSearch?: boolean;
   open: (query: string, signal: AbortSignal) => Promise<Pick<Response, 'ok' | 'status' | 'headers' | 'body'>>;
   beforeEvents?: (signal: AbortSignal) => Promise<void>;
   onEvent: (event: Record<string, any>) => void;
@@ -70,6 +205,8 @@ export function startHostEventStream(input: {
     state = { ...state, connection: state.connection + 1 };
     notify('connecting');
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    const progressLifetime = new AbortController();
+    let progress: ReturnType<typeof bindWallpaperProgress>;
     let ready = false;
     let started = false;
     let watchdog: ReturnType<typeof setTimeout> | undefined;
@@ -80,7 +217,9 @@ export function startHostEventStream(input: {
     armWatchdog();
     try {
       const query = new URLSearchParams({ protocol: '2' });
+      if (input.wallpaperProgress) query.set(wallpaperQuery, '1');
       if (input.confirmations) query.set('confirmations', '1');
+      if (input.projectSearch) query.set('projectSearch', '1');
       if (input.nativeSkillProgress) query.set('nativeSkillProgress', '1');
       if (seq !== null) query.set('since', String(seq));
       if (runtime !== null) query.set('runtime', runtime);
@@ -99,6 +238,13 @@ export function startHostEventStream(input: {
       if (!versioned) notify('connected', 'legacy');
       const decode = createHostFrameDecoder(frame => {
         if (abort.signal.aborted) return;
+        if (frame.type === 'host_wallpaper_progress') {
+          const parsed = progress && parseHostWallpaperProgress(frame);
+          if (parsed) {
+            try { progress?.(parsed); } catch (error) { input.onError?.(error); }
+          }
+          return;
+        }
         if (versioned && frame.type === 'host_stream') {
           if (typeof frame.runtime !== 'string' || !Number.isSafeInteger(frame.seq) || Number(frame.seq) < 0) {
             throw new Error('Invalid Host stream cursor');
@@ -119,11 +265,23 @@ export function startHostEventStream(input: {
               || (seq !== null && seq !== boundary)) throw new Error('Incomplete Host replay');
             seq = Number(frame.seq);
             ready = true;
-            notify('connected', recovery);
+            if (input.wallpaperProgress && response.headers.get(wallpaperHeader) === '1') {
+              try {
+                progress = bindWallpaperProgress(input.wallpaperProgress, AbortSignal.any([abort.signal, progressLifetime.signal]), response.headers);
+              } catch (error) {
+                progressLifetime.abort();
+                input.onError?.(error);
+              }
+            }
+            if (!abort.signal.aborted) notify('connected', recovery);
           } else throw new Error('Invalid Host stream phase');
           return;
         }
         if (versioned && !started) throw new Error('Host event before stream start');
+        if (frame.type === 'project_search') {
+          if (input.projectSearch && versioned && ready && typeof frame.streamId === 'string') input.onEvent(frame);
+          return;
+        }
         if (frame.type === 'host_prompt') {
           if (!input.confirmations || !versioned || !ready
             || !['ghosts:confirm-request', 'ghosts:confirm-dismissed', 'ghosts:install-consent:request', 'ghosts:install-consent:dismissed'].includes(String(frame.channel))
@@ -168,6 +326,7 @@ export function startHostEventStream(input: {
         else input.onError?.(error);
       }
     } finally {
+      progressLifetime.abort();
       clearTimeout(watchdog);
       if (started && !ready) { runtime = null; seq = null; }
       if (reader) await reader.cancel().catch(() => undefined);

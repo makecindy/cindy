@@ -87,6 +87,14 @@ test('listRunningSessions surfaces worktree provisioning and failure entries wit
     worktreeProvisioningStartedAt: 300,
     worktreeProvisioningError: 'git multibox add failed',
   });
+
+  const running = listRunningSessions(
+    maker,
+    { summary: true, snapshotVersion: 2 },
+    () => new Map([['live-1', { phase: 'running', attention: false, currentActionSummary: '正在运行工具' }]]),
+    () => [],
+  );
+  assert.equal(running.sessions[0].activityCurrentActionSummary, '正在运行工具');
 });
 
 test('Host input queue enforces worktree-provisioning lock, blocks direct send, and rewrites queued workingDir', async () => {
@@ -402,6 +410,19 @@ test('Host event history updates and retracts the original rows without duplicat
   clearCurrentDbClient(client);
   await history.drain();
   assert.equal(sqlite.prepare('SELECT count(*) AS n FROM messages').get().n, 4);
+});
+
+test('session storage persists creation source and keeps it through later updates', async t => {
+  const { sqlite, db } = sessionListDb(t);
+  const storage = new OwnerSessionStorage({ db: () => ({ drizzle: db }) });
+  await storage.create(row('automatic', { creationSource: 'scheduler' }));
+  await storage.create(row('ordinary'));
+  await storage.create(row('private', { reviewMode: true, creationSource: 'scheduler' }));
+  for (const [id, source] of [['automatic', 'scheduler'], ['ordinary', 'desktop'], ['private', 'review']]) {
+    await storage.update(id, { title: 'Renamed' });
+    assert.equal(sqlite.prepare('SELECT source FROM sessions WHERE id = ?').get(id).source, source);
+    assert.equal((await storage.get(id)).creationSource, source === 'scheduler' ? source : undefined);
+  }
 });
 
 test('session storage readback stays with the owner that accepted the write', async t => {

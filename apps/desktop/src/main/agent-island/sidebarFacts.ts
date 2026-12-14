@@ -1,4 +1,9 @@
 import { eq, sql } from 'drizzle-orm';
+import {
+  isSessionRightStatusWaitingOrError,
+  resolveSessionRightStatus,
+  type SessionActivitySnapshot,
+} from '@cindy/maker-shared/session-activity';
 import { isImSidebarSession } from '@cindy/maker-shared/session-list';
 import { teammateFolderOfProjectPath } from '@cindy/maker-shared/teammate-project';
 import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
@@ -58,6 +63,7 @@ export async function readAgentIslandSessionSidebarFacts(
 export function isLocalSessionHiddenByFallbackRules(
   facts: AgentIslandSessionSidebarFacts,
   rules: AgentIslandSidebarVisibilityFallbackRules,
+  activity?: Pick<SessionActivitySnapshot, 'phase' | 'attention'> | null,
 ): boolean {
   if (facts.pinnedAt != null) return false;
   if (
@@ -86,7 +92,11 @@ export function isLocalSessionHiddenByFallbackRules(
   ) {
     return true;
   }
-  if (rules.hideTaskCreated && facts.hasCreatedBySession) {
+  if (
+    rules.hideTaskCreated
+    && facts.hasCreatedBySession
+    && !(activity && isSessionRightStatusWaitingOrError(resolveSessionRightStatus(activity)))
+  ) {
     return true;
   }
   if (rules.hideTeammates) {

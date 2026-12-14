@@ -4,7 +4,7 @@ import {
   CONTINUE_AFTER_ERROR_PROMPT,
 } from '@cindy/maker-shared/synthetic-trigger';
 import { i18n } from '@/i18n';
-import { ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
+import { ACP_BYOK_PLUGIN_BINDING_REMOVED_MESSAGE, ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON, ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import {
   findRetryableDismissedErrorTailClientId,
   isSessionTailContinuationSuppressed,
@@ -47,6 +47,17 @@ function baseInput(patch: Partial<ResolveSessionTailBannerInput> = {}): ResolveS
 }
 
 describe('resolveSessionTailBanner — error-tail', () => {
+  it.each(['', '[IPC_ERROR] '])('guides a buddy without a usable model to settings on its main computer (%s)', (prefix) => {
+    const state = resolveSessionTailBanner(baseInput({ messages: [errorRow('e1', '2026-01-01T00:00:02.000Z', {
+      message: `${prefix}[PRECONDITION_FAILED] 请先选择已开启的伙伴模型`,
+    })] }));
+    expect(state).toMatchObject({
+      kind: 'error-tail',
+      text: '伙伴的主力电脑上没有可用的伙伴模型。请在那台电脑的「设置 → 模型供应商 → 智能路由 → 伙伴的模型」中选一个已开启的模型，再重试原消息。',
+      retryable: false,
+    });
+  });
+
   it.each([true, false])('localizes only the Host-confirmed update in the visible tail (%s)', (update) => {
     const state = resolveSessionTailBanner(baseInput({ messages: [errorRow('e1', '2026-01-01T00:00:02.000Z', {
       reason: 'acp-agent-exited', message: update
@@ -57,6 +68,19 @@ describe('resolveSessionTailBanner — error-tail', () => {
     if (update) expect(state && 'text' in state ? state.text : null)
       .toBe('引擎插件为更新而停止，本轮已中断。插件重启后，可在原任务继续。');
   });
+  it('preserves a Desktop BYOK binding removal reason and details on mobile', () => {
+    const state = resolveSessionTailBanner(baseInput({ messages: [errorRow('e1', '2026-01-01T00:00:02.000Z', {
+      reason: ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON, message: ACP_BYOK_PLUGIN_BINDING_REMOVED_MESSAGE,
+    })] }));
+    expect(state).toMatchObject({
+      kind: 'error-tail',
+      reason: ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON,
+      rawError: ACP_BYOK_PLUGIN_BINDING_REMOVED_MESSAGE,
+      text: i18n.t('session.tail.replyFailed'),
+      retryable: true,
+    });
+  });
+
   it('surfaces an undismissed trailing error row with retry semantics', () => {
     const state = resolveSessionTailBanner(baseInput({
       messages: [
@@ -298,6 +322,20 @@ describe('findRetryableDismissedErrorTailClientId', () => {
       message({ id: 'u2', role: 'user', content: { text: '换个方法' }, createdAt: '2026-01-01T00:00:03.000Z' }),
     ];
     expect(findRetryableDismissedErrorTailClientId(rows, new Set())).toBeNull();
+  });
+
+  it('marks provider safety refusal tail errors non-retryable on the same model', () => {
+    const state = resolveSessionTailBanner(baseInput({
+      messages: [errorRow('e1', '2026-01-01T00:00:02.000Z', {
+        reason: 'provider-safety-refusal',
+        message: 'This content was flagged for possible cybersecurity risk.',
+      })],
+    }));
+    expect(state).toMatchObject({
+      kind: 'error-tail',
+      text: i18n.t('session.tail.providerSafetyRefusal'),
+      retryable: false,
+    });
   });
 });
 

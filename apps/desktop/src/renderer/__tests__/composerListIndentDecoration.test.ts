@@ -80,6 +80,13 @@ describe('buildListIndentDecorations', () => {
     expect(indentSpans(ed)).toEqual(['1. one', '  - nested', '> quote']);
   });
 
+  it('keeps the authored indentation of pasted text with embedded line breaks', () => {
+    const text = '1、交付清单 2026/12/11\n  （1）初稿\n  （2)复核\n\n2、验收';
+    const ed = makeEditor([text]);
+    expect(ed.view.dom.querySelector('[data-composer-list-prefix-length]')).toBeNull();
+    expect(ed.state.doc.textContent).toBe(text);
+  });
+
   it('builds paired hanging-indent variables without embedding user text', () => {
     const latinStyle = listPrefixIndentStyle('2. ');
     expect(latinStyle).toContain('--composer-list-hang:1.8ch;');
@@ -179,6 +186,22 @@ describe('buildListIndentDecorations', () => {
     expect(found[0].to).toBe(13);
     expect(found[1].from).toBe(14);
     expect(found[1].to).toBe(18);
+  });
+
+  it.each(['\n', '\r\n', '\r'])('keeps literal %j breaks outside hanging indents', (separator) => {
+    const pasted = ['1、清单 2026/12/11', '  （1）甲', '  （2)乙', '', '2、验收'].join(separator);
+    const ed = makeEditor([pasted]);
+    expect(buildListIndentDecorations(ed.state.doc).find()).toHaveLength(0);
+    expect(ed.state.doc.textContent).toBe(pasted);
+
+    ed.commands.setContent({
+      type: 'doc',
+      content: [{
+        type: 'paragraph',
+        content: [{ type: 'text', text: pasted }, { type: 'hardBreak' }, { type: 'text', text: '- next' }],
+      }],
+    });
+    expect(indentSpans(ed)).toEqual(['- next']);
   });
 
   it('decorates a prefix-only line (即时反馈:刚打完 `1. ` 就缩进)', () => {

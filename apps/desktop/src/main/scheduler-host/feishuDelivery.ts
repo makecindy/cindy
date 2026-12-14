@@ -7,6 +7,11 @@ import { imText } from '../im/shared/imText.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { and, desc, eq, gte, isNull, sql } from 'drizzle-orm';
 import type { Schedule } from '@cindy/maker-scheduler';
+import {
+  PersonalFeishuCardPermissionError,
+  RepeatedScheduledFeishuPermissionError,
+  ScheduledFeishuGroupPermissionError,
+} from '@cindy/maker-shared/feishu-card-setup';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { botProfiles, botSessionLinks, imBindings, messages, schedules, sessions } from '../localDb/schema.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
@@ -72,9 +77,57 @@ async function destinationName(id: string, channel: ScheduledFeishuChannel) {
   return last?.name ? last.name.slice(0, 128) + (topic ? ' · ' + imText('scheduler.feishuDelivery.topic') + ' …' + topic.slice(-6) : '') : undefined;
 }
 const log = createLogger('scheduled-feishu-delivery');
+const permissionReminderWindowMs = 24 * 60 * 60 * 1000;
+
+export function createFeishuPermissionReminders(now = Date.now) {
+  const reminders = new Map<string, Map<string, number>>();
+  return {
+    isRepeat(binding: string, code: string): boolean {
+      const time = now();
+      if ((reminders.get(binding)?.get(code) ?? 0) > time) return true;
+      for (const [key, deadlines] of reminders) {
+        if ([...deadlines.values()].every(until => until <= time)) reminders.delete(key);
+      }
+      const deadlines = reminders.get(binding) ?? new Map<string, number>();
+      deadlines.set(code, time + permissionReminderWindowMs);
+      reminders.set(binding, deadlines);
+      return false;
+    },
+    reset(binding: string) {
+      reminders.delete(binding);
+    },
+  };
+}
+
+const permissionReminders = createFeishuPermissionReminders();
 function confirmationToken(fingerprint: string) {
   return createHash('sha256').update(JSON.stringify([activeOwnerScopeKey(), fingerprint])).digest('hex');
 }
+export async function localFeishuDeliveryStatus(schedule: Schedule, registerReplyCheck?: (check: () => boolean) => void) {
+  const unavailable = { state: 'unavailable' } as const;
+  if (!schedule.targetSessionId || !hasOfficialBoundTask(schedule.targetSessionId)) {
+    return grantForTarget(schedule) ? unavailable : null;
+  }
+  const account = currentAccount();
+  try {
+    const target = await officialTarget(schedule, account);
+    const channel = target.channel();
+    if (!channel) return unavailable;
+    channel.assertCurrent();
+    const grant = grantForTarget(schedule);
+    if (grant?.fingerprint !== deliveryFingerprint(schedule, channel.route, channel.bindingGeneration)) return null;
+    registerReplyCheck?.(() => {
+      account.check();
+      channel.assertCurrent();
+      return grantForTarget(schedule)?.generation === grant.generation;
+    });
+    return { state: 'authorized' } as const;
+  } catch {
+    account.check();
+    return unavailable;
+  }
+}
+
 export async function feishuDeliveryPreview(schedule: Schedule) {
   const grant = grantForTarget(schedule);
   if (!schedule.targetSessionId || !hasOfficialBoundTask(schedule.targetSessionId)) return grant ? { state: 'unavailable' as const } : null;
@@ -226,12 +279,16 @@ export async function beginScheduledFeishuDelivery(schedule: Schedule, runId: st
     const pending = report.pending;
     const replay = report.card === 'UNKNOWN';
     const requestId = replay && pending ? pending.requestId : 'bound:' + randomUUID();
+    let permissionReminderBinding: string | undefined;
     try {
       if (replay && pending?.operationId !== operationId) throw new Error('CARD_DELIVERY_UNKNOWN');
       await check(); checkTurn();
       if (!official) personal ??= scheduledPersonalChannel(id);
       const active = official ? channel : personal?.();
       if (!active) throw new Error('CARD_SCOPE_UNAVAILABLE');
+      if (!official) {
+        permissionReminderBinding = JSON.stringify([activeOwnerScopeKey(), active.route.scopeId, active.route.bindingId]);
+      }
       const caller = active.caller(requestId, async () => { await check(); checkTurn(); });
       const output = await operateTaskCard(schedule.targetSessionId!, { ...caller, assertCurrent() {
         owner(); checkTurn();
@@ -243,6 +300,7 @@ export async function beginScheduledFeishuDelivery(schedule: Schedule, runId: st
         await saveRunDelivery(runId, { ...report, card: 'UNKNOWN' }, owner);
         await check(); checkTurn();
         await caller.apply(state, request, save);
+        if (permissionReminderBinding && request.op === 'create') permissionReminders.reset(permissionReminderBinding);
       } }, { ...input, operationId });
       delete report.pending;
       failures.delete(operationId);
@@ -259,6 +317,12 @@ export async function beginScheduledFeishuDelivery(schedule: Schedule, runId: st
         report.card = cardOutcome();
       }
       await record();
+      if (err instanceof PersonalFeishuCardPermissionError || err instanceof ScheduledFeishuGroupPermissionError) {
+        if (replay) throw new Error('CARD_DELIVERY_UNKNOWN');
+        if (permissionReminderBinding && permissionReminders.isRepeat(permissionReminderBinding, reason)) {
+          throw new RepeatedScheduledFeishuPermissionError(err);
+        }
+      }
       throw err;
     } finally { cardInFlight = false; }
   } });
