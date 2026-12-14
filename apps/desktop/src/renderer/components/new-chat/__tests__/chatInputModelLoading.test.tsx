@@ -2831,6 +2831,33 @@ describe('ChatInput inline Skill selection', () => {
     }
   });
 
+  it('keeps inline Skills available after a same-owner generation change but isolates another owner', async () => {
+    const onSend = vi.fn().mockResolvedValue(true);
+    const previous = getDataOwnerGeneration();
+    try {
+      setDataOwnerGeneration('inline-owner');
+      await mount(onSend, 'inline-skill-owner');
+      const editor = h.editor!;
+      act(() => setDataOwnerGeneration('inline-owner'));
+      act(() => { editor.commands.insertContent('abc'); });
+      await typeSlashQuery(editor, 'demo');
+      expect(screen.getByRole('button', { name: 'demo' })).toBeTruthy();
+      fireEvent.keyDown(editor.view.dom, { key: 'Tab', code: 'Tab' });
+      expect(editor.getText()).toBe('abc /demo ');
+
+      act(() => setDataOwnerGeneration('another-owner'));
+      act(() => { editor.commands.insertContent('src'); });
+      await typeSlashQuery(editor, 'lib');
+      expect(screen.queryByRole('button', { name: 'lib' })).toBeNull();
+      fireEvent.keyDown(editor.view.dom, { key: 'Tab', code: 'Tab' });
+      expect(editor.getText()).toBe('abc /demo src/lib');
+      expect(onSend).not.toHaveBeenCalled();
+    } finally {
+      cleanup();
+      setDataOwnerGeneration(previous.dataOwnerId, previous.generation);
+    }
+  });
+
   it('does not treat a restored same-position path slash as the previously typed inline Skill trigger', async () => {
     const onSend = vi.fn().mockResolvedValue(true);
     const sessionId = 'inline-skill-draft-restore';

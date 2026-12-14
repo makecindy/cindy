@@ -2781,7 +2781,7 @@ export function ChatInput({
   const installedGhosts = useInstalledGhosts(deviceLinkDeviceId === null);
   const installedGhostsRef = useRef(installedGhosts);
   installedGhostsRef.current = installedGhosts;
-  const inlineSkillFrom = editorStorageKeyRef.current === storageKey && isDataOwnerGenerationCurrent(editorDataOwnerRef.current)
+  const inlineSkillFrom = editorStorageKeyRef.current === storageKey && isDataOwnerIdCurrent(editorDataOwnerRef.current)
     ? inlineSkillFromRef.current
     : null;
   const trigger: TriggerState = editor
@@ -3682,7 +3682,7 @@ export function ChatInput({
     const dataOwnerAtTransition = getDataOwnerGeneration();
     latestStorageKeyRef.current = storageKey;
     const prevEditorKey = editorStorageKeyRef.current;
-    if (prevEditorKey !== storageKey || !isDataOwnerGenerationCurrent(editorDataOwnerRef.current)) {
+    if (prevEditorKey !== storageKey || !isDataOwnerIdCurrent(editorDataOwnerRef.current)) {
       inlineSkillFromRef.current = null;
     }
     const storageKeyFocusAnchor = document.activeElement;
