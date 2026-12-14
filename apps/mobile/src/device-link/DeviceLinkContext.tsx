@@ -271,6 +271,7 @@ import {
   classifyLinkOpenFailure,
   clearDeviceResponsivenessTrackingFor,
   createDeviceSendCohort,
+  createDeviceUnresponsiveError,
   DEVICE_RESPONSIVENESS_PROBE_CHANNEL,
   expediteDeviceResponsivenessProbe,
   isDeviceProbeDue,
@@ -1085,6 +1086,17 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         throw new DeviceLinkError(disabled ? 'REMOTE_DISABLED' : 'DEVICE_OFFLINE', 'remote device is unavailable');
       }
     };
+    const rejectBeforeReuse = !allowProbe && !pendingReplyRecovery
+      ? () => {
+          if (!unresponsiveDevicesStore.has(deviceId)) return undefined;
+          try {
+            checkAvailability();
+          } catch (err) {
+            return err;
+          }
+          return createDeviceUnresponsiveError(deviceId);
+        }
+      : undefined;
     const previous = refreshSettled ? openLinkInFlightRef.current.get(deviceId) : undefined;
     const tracked = getOrCreatePresenceTrackedRequest(
       openLinkInFlightRef.current,
@@ -1096,8 +1108,9 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
           noteSharedTaskPeerOffline(client, deviceId, err);
           throw err;
         }),
-      { retainSuccessful: true, refreshSettled },
+      { retainSuccessful: true, refreshSettled, rejectBeforeReuse },
     );
+    if (openLinkInFlightRef.current.get(deviceId) !== tracked) return tracked;
     if (previous && previous !== tracked) refreshedOpenLinksRef.current.set(previous, tracked);
     ownRequest = tracked;
     if (!presendRecovery) explicitOpenLinksRef.current.add(tracked);
