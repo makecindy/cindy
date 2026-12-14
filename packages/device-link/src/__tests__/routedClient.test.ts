@@ -421,6 +421,33 @@ describe('RoutedDeviceLinkClient', () => {
     client.stop();
   });
 
+  it.each(['link-open', 'invoke'] as const)('keeps delivering inbound %s on the compatibility connection after 10,000 unanswered ones', async (kind) => {
+    const sockets: FakeWs[] = [];
+    const options = (url: string): DeviceLinkClientOptions => ({
+      getWsUrl: () => url, getToken: async () => 'unit-test-token',
+      getHello: () => ({ deviceName: 'unit', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false }),
+      createWebSocket: (address, headers) => { const socket = new FakeWs(address, headers); sockets.push(socket); return socket; },
+    });
+    const client = new RoutedDeviceLinkClient(options('ws://v2-node'), undefined, {
+      active: () => true, useForPeer: (peer) => peer === 'old-device', options: options('ws://v1-relay'),
+    });
+    const delivered: string[] = [];
+    client.onFrame((frame) => { if (frame.id) delivered.push(frame.id); });
+    client.start(); await vi.advanceTimersByTimeAsync(1);
+    const primary = sockets.find((s) => s.url === 'ws://v2-node')!, legacy = sockets.find((s) => s.url === 'ws://v1-relay')!;
+    primary.ack(); legacy.ack(); await vi.advanceTimersByTimeAsync(1);
+    for (let i = 0; i <= 10_000; i++) {
+      const id = `unanswered-${i}`;
+      legacy.push(kind === 'invoke'
+        ? { v: PROTOCOL_VERSION, kind, src: 'old-device', id, payload: { channel: 'maker:fs:read', args: [] } }
+        : { v: PROTOCOL_VERSION, kind, src: 'old-device', id, payload: { controllerName: 'unit', protocolVersion: PROTOCOL_VERSION, appVersion: '1' } });
+    }
+    expect(delivered).toHaveLength(10_001);
+    expect(delivered.at(-1)).toBe('unanswered-10000');
+    expect(legacy.sent.filter((f) => f.kind === 'link-close' && f.dst === 'old-device')).toHaveLength(0);
+    client.stop();
+  });
+
   it('reports each peer\'s presence from the connection that carries it', async () => {
     const sockets: FakeWs[] = [];
     const options = (url: string): DeviceLinkClientOptions => ({
