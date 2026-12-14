@@ -239,12 +239,61 @@ describe('GitContextBadge', () => {
     }
   });
 
-  function renderHeader(unresolvedCount = 2) {
+  it('Windows 按徽标区实际余宽收起后续 PR，宽度恢复后按原顺序显示', () => {
+    const observers = new Set<() => void>();
+    vi.stubGlobal('ResizeObserver', class {
+      readonly measure: () => void;
+      constructor(measure: () => void) { this.measure = measure; }
+      observe(element: Element) {
+        if (element.querySelector('[data-pr-chip]')) observers.add(this.measure);
+      }
+      unobserve() {}
+      disconnect() { observers.delete(this.measure); }
+    });
+    let end = 300;
+    let secondWidth = 98;
+    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+      function (this: HTMLElement) {
+        if (this.hasAttribute('data-pr-chip')) {
+          return this.textContent?.includes('#7')
+            ? new DOMRect(100, 0, 80, 28)
+            : new DOMRect(184, 0, secondWidth, 28);
+        }
+        return new DOMRect(100, 0, end - 100, 28);
+      },
+    );
+    try {
+      const { triggers } = renderHeader(2, 'win32');
+      const visible = () => screen.getAllByRole('button', { name: /pr.summaryAria/ });
+      const resize = () => act(() => observers.forEach((measure) => measure()));
+      expect(visible()).toEqual(triggers);
+      fireEvent.click(triggers[1]);
+      expect(screen.getByRole('dialog')).toBeTruthy();
+      end = 281.5;
+      resize();
+      expect(visible()).toEqual([triggers[0]]);
+      expect(screen.queryByRole('dialog')).toBeNull();
+      end = 282;
+      resize();
+      expect(visible()).toEqual(triggers);
+      secondWidth = 112;
+      resize();
+      expect(visible()).toEqual([triggers[0]]);
+      fireEvent.click(triggers[0]);
+      expect(screen.getByRole('button', { name: 'ccAgent.gitContext.pr.manage.title' })).toBeTruthy();
+    } finally {
+      rect.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  function renderHeader(unresolvedCount = 2, platform = 'darwin') {
     vi.useFakeTimers();
     const openExternal = vi.fn();
     Object.defineProperty(window, 'electronAPI', {
       configurable: true,
       value: {
+        platform,
         openExternal,
         gitContext: {
           githubSetupStatus: vi.fn().mockResolvedValue({ phase: 'idle' }),
