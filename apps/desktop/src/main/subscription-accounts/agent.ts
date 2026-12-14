@@ -24,11 +24,8 @@ import {
   acquireSubscriptionAccount,
   codexSubscriptionAccountForHistoryHome,
   observeSubscriptionAccountUsage,
-  refreshSubscriptionPool,
-  refreshSubscriptionPoolCodexModels,
+  rediscoverSubscriptionPoolCodexModels,
   refreshSubscriptionPoolClaudeModels,
-  hasConnectedSubscriptionPool,
-  hasUnavailableSubscriptionPoolAccount,
   isStandaloneApiKeyPoolConnection,
   type SubscriptionAccountLease,
 } from './runtime.js';
@@ -452,23 +449,28 @@ export function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: S
           if (target.kind === 'pi') return target.refreshLocalModels(options);
           const provider = target.kind === 'claude-code' ? 'anthropic' : 'openai';
           const ref = options?.providerId ? resolveSubscriptionPoolProviderRef(options.providerId) : null;
+          const pool = readPool(provider);
           if (
-            !readPool(provider) ||
+            !pool ||
             (options?.providerId && ref?.kind !== provider) ||
             (ref && !ref.created && ref.providerId !== provider) ||
             options?.[NATIVE_SUBSCRIPTION_ACCOUNT] ||
-            options?.credentialMode === 'gateway-key'
+            options?.credentialMode === 'gateway-key' ||
+            (provider === 'openai' && options?.credentialMode === 'provider-oauth')
           )
             return target.refreshLocalModels(options);
           if (provider === 'anthropic')
             return refreshSubscriptionPoolClaudeModels(true, options?.providerId ?? undefined);
-          if (provider === 'openai' && readPool(provider)?.accounts.some(a => !readLegacyCodexProviderId(a.id))) {
+          if (options?.providerId || options?.credentialMode === 'oauth-bearer'
+            || pool.accounts.some(account => !account.paused || !readLegacyCodexProviderId(account.id))) {
             const providers = options?.providerId ? [options.providerId]
-              : [...new Set(readPool(provider)!.accounts.filter(account => !readLegacyCodexProviderId(account.id))
-                .map(account => accountProviderId(provider, account.id)))];
-            await Promise.all(providers.map(id => refreshSubscriptionPool(id)));
-            await refreshSubscriptionPoolCodexModels(true, options?.providerId ?? undefined);
-            return providers.some(id => hasConnectedSubscriptionPool(id) && !hasUnavailableSubscriptionPoolAccount(id));
+              : [...new Set(pool.accounts.map(account => accountProviderId(provider, account.id)))];
+            const refreshLegacy = (providerId: string, assertAccount: () => void) => target.refreshLocalModels({
+              ...options, credentialMode: 'oauth-bearer', providerId,
+              assertCurrent: () => { options?.assertCurrent?.(); assertAccount(); },
+            });
+            const applied = await Promise.all(providers.map(id => rediscoverSubscriptionPoolCodexModels(id, refreshLegacy)));
+            return applied.some(Boolean);
           }
           const lease = await acquireSubscriptionAccount(provider, undefined, [], true);
           try {
