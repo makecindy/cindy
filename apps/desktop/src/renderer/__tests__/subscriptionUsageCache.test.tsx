@@ -12,7 +12,7 @@ import { readPluginEngineUsage } from '@/hooks/pluginEngineUsage';
 import { PluginEngineUsageChip } from '@/components/status/PluginEngineUsageChip';
 import { resetPluginEnginesStoreForTests, usePluginEngines } from '@/hooks/usePluginEngines';
 
-afterEach(() => { cleanup(); setDataOwnerGeneration(null); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); localStorage.clear(); setDataOwnerGeneration(null); vi.unstubAllGlobals(); });
 
 it('shares plugin account usage across task switches without leaking it to a new account', async () => {
   setDataOwnerGeneration('quota-first');
@@ -87,9 +87,9 @@ it('uses the bound local engine account when viewing projects hosted for differe
     <PluginEngineUsageChip engineKey="demo:acp" deviceId={null} sessionId="s1" hosted hostedForDeviceId={device} running={false} />
   </I18nextProvider>);
   const first = mount('a');
-  expect((await first.findByRole('button')).textContent).toContain('73%');
+  expect((await first.findByTestId('task-usage-trigger')).textContent).toContain('73%');
   first.unmount();
-  expect((await mount('c').findByRole('button')).textContent).toContain('42%');
+  expect((await mount('c').findByTestId('task-usage-trigger')).textContent).toContain('42%');
   expect(getPluginEngineUsage.mock.calls).toEqual([
     ['demo:acp', { sessionId: 's1', hosted: true, hostedForDeviceId: 'a' }],
     ['demo:acp', { sessionId: 's1', hosted: true, hostedForDeviceId: 'c' }],
@@ -121,6 +121,7 @@ it('shows the pending balance after models change in the local catalogue', async
   } });
   const i18n = createInstance();
   await i18n.init({ lng: 'en', resources: { en: { translation: { providerAccountUsage: { deepSeek: { chipBalance: '{{balance}}' } } } } } });
+  localStorage.setItem('usageChip.collapsed', 'false');
   try {
     const catalogue = renderHook(() => usePluginEngines());
     await waitFor(() => expect(catalogue.result.current[0]?.key).toBe(engine.key));
@@ -130,11 +131,12 @@ it('shows the pending balance after models change in the local catalogue', async
     await waitFor(() => expect(getPluginEngineUsage).toHaveBeenCalledTimes(1));
     await act(async () => { push([{ ...engine, models: [{ id: 'new-model' }] }]); });
     await act(async () => finish({ updatedAt: 1234, balances: [{ currency: 'USD', amount: '0' }] }));
-    expect(chip.getByRole('button').textContent).toContain('USD');
+    expect(chip.getByRole('button', { name: 'quotaCard.usageTitle' }).textContent).toContain('USD');
     expect(getPluginEngineUsage).toHaveBeenCalledTimes(1);
   } finally {
     cleanup();
     resetPluginEnginesStoreForTests();
+    localStorage.removeItem('usageChip.collapsed');
   }
 });
 

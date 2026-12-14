@@ -5,6 +5,12 @@ const resetOffset = (days?: number) => (days ? days * 86_400 + 3_600 + 12 * 60 :
 
 void mountPage({
   host: (ctx) => ({
+    restoreDisplayLanguage: async (legacy) => legacy,
+    authHasPersistedSessionHintSync: () => false,
+    appearanceSettings: undefined,
+    setApplicationMenuLocale: async () => {},
+    setClassicalReplyStyle: async () => ({ ok: true }),
+    setUpdateRelaunchTheme: async () => {},
     maker: { usage: {
       getClaudeSubscription: async () => ({
         source: 'oauth-endpoint', updatedAt: Date.now(),
@@ -18,9 +24,12 @@ void mountPage({
     } },
     openExternal: async () => {},
   }),
-  render: () => (
-    <main className="flex h-screen min-w-0 items-start justify-end bg-content-area p-4">
-      <TodaySpendChip vendorKey="cc" providerId="anthropic" modelId="claude-fable-5-2" sessionId="fixture" />
-    </main>
-  ),
+  render: (ctx) => {
+    localStorage.setItem('usageChip.collapsed', ctx.data.collapsed ? 'true' : 'false');
+    return (
+      <main className="flex h-screen min-w-0 items-start justify-end bg-content-area p-4">
+        <TodaySpendChip vendorKey="cc" providerId="anthropic" modelId="claude-fable-5-2" sessionId="fixture" />
+      </main>
+    );
+  },
 });
