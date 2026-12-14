@@ -28021,7 +28021,7 @@
       "deviceLoading": "Leyendo los ajustes de esa computadora…",
       "contextWindow": {
         "title": "Límite de contexto",
-        "description": "Es el mismo ajuste que el límite de contexto en Proveedores → modelo → Configuración avanzada. Cambia el valor predeterminado de este modelo en todas partes; una tarea concreta aún puede ajustarse desde su anillo de contexto."
+        "description": "Ajústalo por modelo en Proveedores → modelo → Configuración avanzada; los amigos que usan el mismo modelo comparten el valor."
       }
     },
     "turnSwitch": {

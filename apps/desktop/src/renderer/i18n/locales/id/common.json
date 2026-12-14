@@ -27653,7 +27653,7 @@
       "deviceLoading": "Membaca pengaturan komputer itu…",
       "contextWindow": {
         "title": "Batas konteks",
-        "description": "Pengaturan yang sama dengan batas konteks di Penyedia → model → Pengaturan lanjutan. Ini mengubah nilai default model ini di semua tempat; satu tugas tetap bisa diatur dari cincin konteksnya."
+        "description": "Atur per model di Penyedia → model → Pengaturan lanjutan; rekan yang memakai model yang sama berbagi satu nilai."
       }
     },
     "turnSwitch": {

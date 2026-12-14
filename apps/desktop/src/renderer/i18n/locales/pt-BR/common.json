@@ -28022,7 +28022,7 @@
       "deviceLoading": "Lendo as configurações desse computador…",
       "contextWindow": {
         "title": "Limite de contexto",
-        "description": "É o mesmo ajuste do limite de contexto em Provedores → modelo → Configurações avançadas. Ele muda o padrão deste modelo em todos os lugares; uma tarefa específica ainda pode ser ajustada pelo anel de contexto."
+        "description": "Ajuste por modelo em Provedores → modelo → Configurações avançadas; amigos que usam o mesmo modelo compartilham o valor."
       }
     },
     "turnSwitch": {

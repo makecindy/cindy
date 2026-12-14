@@ -27690,7 +27690,7 @@
       "deviceLoading": "Reading that computer’s settings…",
       "contextWindow": {
         "title": "Context limit",
-        "description": "Same setting as the context limit under Providers → model → Advanced settings. It changes the default for this model everywhere; you can still adjust a single conversation from its context ring."
+        "description": "Adjust it per model under Providers → model → Advanced settings; buddies using the same model share one value."
       }
     },
     "turnSwitch": {

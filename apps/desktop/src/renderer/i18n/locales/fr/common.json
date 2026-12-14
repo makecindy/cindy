@@ -28021,7 +28021,7 @@
       "deviceLoading": "Lecture des réglages de cet ordinateur…",
       "contextWindow": {
         "title": "Limite de contexte",
-        "description": "Même réglage que la limite de contexte dans Fournisseurs → modèle → Paramètres avancés. Il change la valeur par défaut de ce modèle partout ; une tâche peut toujours être ajustée depuis son anneau de contexte."
+        "description": "À ajuster par modèle dans Fournisseurs → modèle → Paramètres avancés ; les amis qui utilisent le même modèle partagent la même valeur."
       }
     },
     "turnSwitch": {

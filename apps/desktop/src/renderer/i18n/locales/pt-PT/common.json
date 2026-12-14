@@ -28021,7 +28021,7 @@
       "deviceLoading": "A ler as definições desse computador…",
       "contextWindow": {
         "title": "Limite de contexto",
-        "description": "É a mesma definição do limite de contexto em Fornecedores → modelo → Definições avançadas. Altera o valor predefinido deste modelo em todos os lugares; uma tarefa específica ainda pode ser ajustada pelo anel de contexto."
+        "description": "Ajuste por modelo em Fornecedores → modelo → Definições avançadas; amigos que usam o mesmo modelo partilham o valor."
       }
     },
     "turnSwitch": {

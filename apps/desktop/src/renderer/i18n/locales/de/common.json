@@ -27692,7 +27692,7 @@
       "deviceLoading": "Einstellungen dieses Computers werden gelesen …",
       "contextWindow": {
         "title": "Kontextlimit",
-        "description": "Dieselbe Einstellung wie das Kontextlimit unter Anbieter → Modell → Erweiterte Einstellungen. Sie ändert den Standard für dieses Modell überall; eine einzelne Aufgabe lässt sich weiterhin über ihren Kontextring anpassen."
+        "description": "Unter Anbieter → Modell → Erweiterte Einstellungen pro Modell anpassen; Freunde mit demselben Modell teilen einen Wert."
       }
     },
     "turnSwitch": {

@@ -6,7 +6,6 @@ import {
   capabilitiesFollowingDefault,
   capabilitiesWithModelChain,
   createBuddyModelSaveQueue,
-  displayedModelChain,
 } from '@/features/bots/botModelChainPatch';
 import {
   isBotGlobalModelChainCustomized,
@@ -21,11 +20,6 @@ import { cloudRemoteBots, withoutShadowedBots } from '@/features/bots/companionC
 import { localBotSettingsTarget } from '@/features/bots/localBotSettingsTarget';
 import { useRemoteBots } from '@/features/bots/useRemoteBots';
 import { toast } from '@/lib/toast';
-import {
-  BotContextWindowBudgetSetting,
-  botContextWindowBudgetRowVisible,
-} from '@/features/bots/BotContextWindowBudgetSetting';
-import { useProviders } from '@/hooks/useProviders';
 import { BuddyModelPanel } from './BuddyModelPanel';
 import { modelGroupsSettings } from './ModelGroupsSection.settings-search';
 
@@ -50,18 +44,6 @@ export function BuddyModelSettings({ onOpenDevice }: { onOpenDevice?(deviceId: s
   const { modelChain: defaultChain } = localBotSettingsTarget.useModelDefaults();
   const defaultCustomized = useSyncExternalStore(subscribeBotGlobalModel, isBotGlobalModelChainCustomized) !== false;
   const hiddenVendors = localBotSettingsTarget.useHiddenVendors();
-  const { providers } = useProviders();
-  const budgetRows = useMemo(
-    () =>
-      roster
-        .map((bot) => ({
-          id: bot.id,
-          name: bot.name,
-          route: displayedModelChain(bot.capabilities, defaultChain)[0] ?? null,
-        }))
-        .filter((row) => botContextWindowBudgetRowVisible({ providers }, row.route)),
-    [roster, defaultChain, providers],
-  );
   const failed = () => toast.error(t('modelGroups.buddies.saveFailed'));
   const latestRef = useRef({ roster, defaultChain, failed });
   latestRef.current = { roster, defaultChain, failed };
@@ -97,14 +79,16 @@ export function BuddyModelSettings({ onOpenDevice }: { onOpenDevice?(deviceId: s
           hiddenVendors={hiddenVendors}
           onNavigateToProviders={() => navigate('/settings?tab=providers')}
         />
-        {budgetRows.length > 0 ? (
-          <div className="mt-3 flex min-w-0 flex-col gap-2">
-            <div className={GROUP_LABEL}>{t('modelGroups.buddies.contextWindow.title')}</div>
-            <div className={GROUP_LABEL}>{t('modelGroups.buddies.contextWindow.description')}</div>
+        {roster.length > 0 ? (
+          <div className="mt-3">
             <SettingsCard>
-              {budgetRows.map(({ id, name, route }) => (
-                <BotContextWindowBudgetSetting key={id} title={name} route={route} />
-              ))}
+              <SettingsRow
+                title={t('modelGroups.buddies.contextWindow.title')}
+                hint={t('modelGroups.buddies.contextWindow.description')}
+                chevron
+                data-settings-search-action="Opens the model-level context limit in provider settings; the same value applies to every buddy using that model"
+                onClick={() => navigate('/settings?tab=providers')}
+              />
             </SettingsCard>
           </div>
         ) : null}
