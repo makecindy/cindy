@@ -39,7 +39,6 @@ import type {
   AutomationScheduleSessionInfo,
   AutomationSessionGroup,
 } from '../../lib/automationSidebarGrouping';
-import { getProjectSessionCollapseLimit } from '../../lib/sidebarCollapseConfig';
 import type { SessionLampAggregate } from '../../lib/sessionLampAggregation';
 import type { FolderPickerOption } from '@/components/new-chat/FolderPickerPopover';
 import type { SessionMoveTarget } from '../sessionMoveTarget';
@@ -79,6 +78,7 @@ export interface ProjectNodeProps {
   scheduleSessionIndex: ReadonlyMap<string, AutomationScheduleSessionInfo>;
   selectedSessionIds?: ReadonlySet<string>;
   disableSessionCollapse: boolean;
+  collapseLimit?: number;
   hideRemoteMachineLabel?: boolean;
   lamp?: SessionLampAggregate;
   foldExemptSessionIds?: ReadonlySet<string>;
@@ -116,6 +116,7 @@ export const ProjectNode = memo(function ProjectNode({
   scheduleSessionIndex,
   selectedSessionIds,
   disableSessionCollapse,
+  collapseLimit,
   hideRemoteMachineLabel = false,
   lamp,
   foldExemptSessionIds,
@@ -172,7 +173,7 @@ export const ProjectNode = memo(function ProjectNode({
             scheduleSessionIndex={scheduleSessionIndex}
             selectedSessionIds={selectedSessionIds}
             collapsible
-            collapseLimit={getProjectSessionCollapseLimit()}
+            collapseLimit={collapseLimit}
             disableCollapse={disableSessionCollapse}
             foldExemptSessionIds={foldExemptSessionIds}
             sectionCollapsed={isCollapsed || parentSectionCollapsed}
