@@ -8184,3 +8184,242 @@ describe('AcpSession durable briefing recovery across compaction and cold resume
     expect(capabilitiesSeen).toEqual([['agy:agy', ['gemini-4-neon']]]);
   });
 });
+
+describe('ACP resume with requireSelectedModel when model configOption is omitted (#17805)', () => {
+  const allowlistPolicy = { mode: 'allowlist' as const, configured: [], catalog: [] };
+  const botRuntimeProfile = {
+    botId: 'research',
+    profileVersion: 1,
+    skillPolicy: allowlistPolicy,
+    mcpPolicy: allowlistPolicy,
+    toolsetPolicy: allowlistPolicy,
+  };
+  const deviceHosted = {
+    workingDir: '/shadow/p',
+    extraDirs: [],
+    writableDirs: [],
+    platform: 'darwin' as const,
+    shell: '/bin/zsh',
+    isGitRepo: false,
+    tunnelUrl: 'http://127.0.0.1:4711/',
+    tunnelToken: 'tok',
+    mcpServers: [] as string[],
+  };
+
+  function makeTestLogger() {
+    const logger = {
+      trace: vi.fn(),
+      debug: vi.fn(),
+      info: vi.fn(),
+      warn: vi.fn(),
+      error: vi.fn(),
+      fatal: vi.fn(),
+      child: () => logger,
+    };
+    return logger;
+  }
+
+  function makeEngine(agent: ReturnType<typeof createFakeAgent>, logger = makeTestLogger()) {
+    return new AcpAgent({
+      auth: {
+        getState: async () => ({ authenticated: true }),
+        triggerLogin: async () => ({ authenticated: true }),
+        logout: async () => {},
+        getAuthEnv: async () => ({}),
+      },
+      runtimeConfig: {},
+      binaryPath: '',
+      logger,
+      mcpProviders: [],
+      clientInfo: { name: 'cindy-test', version: '0.0.0' },
+      endpoints: { connect: async () => agent.transport },
+    });
+  }
+
+  it.each([
+    {
+      name: 'companion session/resume returning {}',
+      method: 'session/resume' as const,
+      expectedOutcome: 'resumed' as const,
+      caps: { sessionCapabilities: { resume: {} } },
+      result: {},
+      extra: { botRuntimeProfile },
+    },
+    {
+      name: 'companion session/resume returning only non-model configOptions',
+      method: 'session/resume' as const,
+      expectedOutcome: 'resumed' as const,
+      caps: { sessionCapabilities: { resume: {} } },
+      result: {
+        configOptions: [{
+          id: 'mode',
+          name: 'Mode',
+          category: 'mode',
+          type: 'select',
+          currentValue: 'ask',
+          options: [{ value: 'ask', name: 'Ask' }],
+        }],
+      },
+      extra: { botRuntimeProfile },
+    },
+    {
+      name: 'companion session/load returning {}',
+      method: 'session/load' as const,
+      expectedOutcome: 'loaded' as const,
+      caps: { loadSession: true },
+      result: {},
+      extra: { botRuntimeProfile },
+    },
+    {
+      name: 'hosted session/resume returning {}',
+      method: 'session/resume' as const,
+      expectedOutcome: 'resumed' as const,
+      caps: { mcpCapabilities: { http: true }, sessionCapabilities: { resume: {} } },
+      result: {},
+      extra: { deviceHosted },
+    },
+  ])('keeps the resumed session model with a warning for $name and still fails closed on explicit setModel', async ({
+    method,
+    expectedOutcome,
+    caps,
+    result,
+    extra,
+  }) => {
+    const logger = makeTestLogger();
+    const fake = createFakeAgent({
+      agentCapabilities: caps,
+      configOptions: [],
+      handlers: { [method]: () => result },
+    });
+    const engine = makeEngine(fake, logger);
+
+    const handle = await engine.startSession({
+      workingDir: '/w',
+      model: 'gemini-4-neon',
+      effort: 'high',
+      providerId: 'acp-plugin:agy:agy',
+      resumeSessionId: 'old-agy-1',
+      ...extra,
+    });
+    try {
+      expect(fake.methods()).toEqual(['initialize', method]);
+      expect(logger.warn).toHaveBeenCalledWith(
+        'acp: resumed session omitted model option; keeping resumed session model',
+        expect.objectContaining({
+          requestedModel: 'gemini-4-neon',
+          resumeOutcome: expectedOutcome,
+          requireSelectedModel: true,
+        }),
+      );
+
+      await handle.send({ type: 'user', content: 'follow-up after resume' });
+      await vi.waitFor(() => expect(fake.prompts).toHaveLength(1));
+      expect(fake.prompts[0]!.params.sessionId).toBe('old-agy-1');
+      fake.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+
+      expect(handle.setModel).toBeDefined();
+      const switchErr = await handle.setModel!('other-model').catch((error: unknown) => error);
+      expect(switchErr).toBeInstanceOf(NotSupportedError);
+      expect((switchErr as NotSupportedError).capability).toBe('switchModel');
+      expect((switchErr as NotSupportedError).status).toMatchObject({
+        supported: false,
+        reason: 'sdk-missing',
+      });
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('still fails closed on session/new omitting model configOption when requireSelectedModel is true', async () => {
+    const logger = makeTestLogger();
+    const fake = createFakeAgent({ configOptions: [] });
+    const engine = makeEngine(fake, logger);
+
+    const failure = await engine.startSession({
+      workingDir: '/w',
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:agy:agy',
+      botRuntimeProfile,
+    }).catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(AgentStartupStoppedError);
+    const cause = (failure as AgentStartupStoppedError).cause;
+    expect(cause).toBeInstanceOf(NotSupportedError);
+    expect((cause as NotSupportedError).capability).toBe('switchModel');
+    expect((cause as NotSupportedError).status).toMatchObject({
+      supported: false,
+      reason: 'sdk-missing',
+    });
+    expect(logger.warn).toHaveBeenCalledWith(
+      'acp: required initial model selection failed',
+      expect.objectContaining({
+        requestedModel: 'gemini-4-neon',
+        hasModelOption: false,
+        resumeOutcome: 'new',
+        requireSelectedModel: true,
+      }),
+    );
+    expect(fake.prompts).toHaveLength(0);
+    expect(fake.closedByClient).toBe(true);
+  });
+
+  it.each([
+    {
+      name: 'alternative models offered',
+      options: [{ value: 'other-model', name: 'Other' }],
+      expectGuidedMessage: true,
+    },
+    {
+      name: 'empty model options list',
+      options: [],
+      expectGuidedMessage: false,
+    },
+  ])('still fails closed on session/resume when model configOption does not offer requested model ($name)', async ({
+    options,
+    expectGuidedMessage,
+  }) => {
+    const logger = makeTestLogger();
+    const fake = createFakeAgent({
+      agentCapabilities: { sessionCapabilities: { resume: {} } },
+      handlers: {
+        'session/resume': () => ({
+          configOptions: [{
+            id: 'model',
+            name: 'Model',
+            category: 'model',
+            type: 'select',
+            currentValue: options[0]?.value ?? '',
+            options,
+          }],
+        }),
+      },
+    });
+    const engine = makeEngine(fake, logger);
+
+    const failure = await engine.startSession({
+      workingDir: '/w',
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:agy:agy',
+      resumeSessionId: 'old-agy-2',
+      botRuntimeProfile,
+    }).catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(AgentStartupStoppedError);
+    if (expectGuidedMessage) {
+      expect((failure as Error).message).toBe(ACP_MODEL_NOT_OFFERED_MESSAGE);
+    } else {
+      expect((failure as Error).message).toContain('does not offer model "gemini-4-neon"');
+    }
+    expect(logger.warn).toHaveBeenCalledWith(
+      'acp: required initial model selection failed',
+      expect.objectContaining({
+        requestedModel: 'gemini-4-neon',
+        hasModelOption: true,
+        resumeOutcome: 'resumed',
+        requireSelectedModel: true,
+      }),
+    );
+    expect(fake.prompts).toHaveLength(0);
+    expect(fake.closedByClient).toBe(true);
+  });
+});

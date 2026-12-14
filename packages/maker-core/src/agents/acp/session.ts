@@ -1891,22 +1891,45 @@ export class AcpSession {
           || mapped instanceof AcpNetworkError || error instanceof AcpConnectionClosedError) {
           throw mapped;
         }
-        if (this.requireSelectedModel) {
-          if (requestedModel !== 'default' && error instanceof AcpModelNotOfferedError && error.hasAlternatives) {
-            throw new Error(ACP_MODEL_NOT_OFFERED_MESSAGE, { cause: error });
-          }
-          throw error;
-        }
         const modelOption = findModelOption(this.configOptions);
-        if (
+        if (this.requireSelectedModel) {
+          if (
+            this.resumeOutcome !== 'new' &&
+            !modelOption &&
+            error instanceof NotSupportedError &&
+            error.capability === 'switchModel' &&
+            error.status.reason === 'sdk-missing'
+          ) {
+            this.logger?.warn('acp: resumed session omitted model option; keeping resumed session model', {
+              requestedModel,
+              resumeOutcome: this.resumeOutcome,
+              requireSelectedModel: this.requireSelectedModel,
+              error: String(error),
+            });
+          } else {
+            this.logger?.warn('acp: required initial model selection failed', {
+              requestedModel,
+              currentModel: this.model,
+              hasModelOption: Boolean(modelOption),
+              resumeOutcome: this.resumeOutcome,
+              requireSelectedModel: this.requireSelectedModel,
+              error: String(error),
+            });
+            if (requestedModel !== 'default' && error instanceof AcpModelNotOfferedError && error.hasAlternatives) {
+              throw new Error(ACP_MODEL_NOT_OFFERED_MESSAGE, { cause: error });
+            }
+            throw error;
+          }
+        } else if (
           this.resumeOutcome === 'new' &&
           requestedModel !== 'default' &&
           !this.model &&
           (!modelOption || modelOption.options.length === 0)
         ) {
           throw new AcpModelCatalogUnavailableError(requestedModel, error);
+        } else {
+          this.logger?.warn('acp: stored model not applied; keeping the agent default', { error: String(error) });
         }
-        this.logger?.warn('acp: stored model not applied; keeping the agent default', { error: String(error) });
       }
     }
     if (effort && effort !== this.getEffort()) {
