@@ -2645,6 +2645,26 @@ describe('cindy-bridge extension source', () => {
     expect(wire).toContain('call_ok');
   });
 
+  it('pairs a compacted Responses output with its surviving item id (codex P2)', async () => {
+    const rejectionText = 'Validation failed for tool "codemode": bad\n\nReceived arguments:\n{}';
+    const ctx = { model: { api: 'openai-responses', provider: 'openai' }, ui: { notify: vi.fn() } };
+    const live = await loadRejectedRequestHooks();
+    await live.fire('tool_execution_end', { isError: false, toolCallId: 'call_x|fc_old', toolName: 'codemode',
+      result: { content: [{ type: 'text', text: 'old success' }] } }, ctx);
+    await live.fire('tool_execution_end', { isError: true, toolCallId: 'call_x|fc_new', toolName: 'codemode',
+      result: { content: [{ type: 'text', text: rejectionText }] } }, ctx);
+    const payload = { input: [
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'go' }] },
+      { type: 'function_call', id: 'fc_new', call_id: 'call_x', name: 'codemode', arguments: '{}' },
+      { type: 'function_call_output', call_id: 'call_x', output: rejectionText },
+    ] };
+    const out = await live.fire('before_provider_request', { payload }, ctx);
+    const wire = JSON.stringify(out);
+    expect(wire).not.toContain('call_x');
+    expect(wire).not.toContain('fc_new');
+    expectRejectedToolCallRecovery(out.input[0]);
+  });
+
   it('matches Responses calls after native id shortening (codex P2)', async () => {
     const rejectionText = 'Validation failed for tool "codemode": bad\n\nReceived arguments:\n{}';
     const nativeCallId = 'call+' + 'a'.repeat(90);

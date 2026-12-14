@@ -5509,8 +5509,23 @@ export default async function cindyBridge(piApi: any) {
       }
       return hashes.size ? hashes : undefined;
     };
+    const responsesItems = new Map<string, string[]>();
+    if (key === 'input') {
+      for (const message of payload.input) {
+        if (!message || typeof message !== 'object') continue;
+        if ((message.type === 'function_call' || message.type === 'custom_tool_call')
+          && typeof message.call_id === 'string') {
+          let items = responsesItems.get(message.call_id);
+          if (!items) responsesItems.set(message.call_id, items = []);
+          items.push(typeof message.id === 'string' ? message.call_id + '|' + message.id : message.call_id);
+        }
+      }
+    }
+    const responsesOutputIdentities: string[] = [];
     const collectResultIds = (): string[] => {
       const ids: string[] = [];
+      const responseQueues = new Map([...responsesItems].map(([callId, items]) => [callId, [...items]]));
+      const responseIdentity = (callId: string): string => responseQueues.get(callId)?.shift() ?? callId;
       for (const message of payload[key]) {
         if (!message || typeof message !== 'object') continue;
         if (Array.isArray(message.parts)) {
@@ -5521,7 +5536,12 @@ export default async function cindyBridge(piApi: any) {
         }
         if (typeof message.tool_call_id === 'string') { ids.push(message.tool_call_id); continue; }
         if ((message.type === 'function_call_output' || message.type === 'custom_tool_call_output')
-          && typeof message.call_id === 'string') { ids.push(message.call_id); continue; }
+          && typeof message.call_id === 'string') {
+          const identity = responseIdentity(message.call_id);
+          responsesOutputIdentities.push(identity);
+          ids.push(identity);
+          continue;
+        }
         if (Array.isArray(message.content)) {
           for (const block of message.content) {
             if (block?.type === 'tool_result' && typeof block.tool_use_id === 'string') ids.push(block.tool_use_id);
@@ -5530,14 +5550,22 @@ export default async function cindyBridge(piApi: any) {
       }
       return ids;
     };
-    const statusAliases = new Map<string, string>();
+    const statusAliasOwners = new Map<string, Set<string>>();
     for (const nativeId of statuses?.keys() ?? []) {
       for (const alias of rejectedToolCallIdVariants(nativeId)) {
-        if (!statusAliases.has(alias)) statusAliases.set(alias, nativeId);
+        let owners = statusAliasOwners.get(alias);
+        if (!owners) statusAliasOwners.set(alias, owners = new Set());
+        owners.add(nativeId);
       }
     }
-    const statusOwner = (id: string): string | undefined => statusAliases.get(id)
-      ?? [...(statuses?.keys() ?? [])].find((nativeId) => sharesTruncatedId(nativeId, id));
+    const statusOwner = (id: string): string | undefined => {
+      if (!statuses) return undefined;
+      if (statuses.has(id)) return id;
+      const owners = statusAliasOwners.get(id);
+      if (owners) return owners.size === 1 ? [...owners][0] : undefined;
+      const candidates = [...statuses.keys()].filter((nativeId) => sharesTruncatedId(nativeId, id));
+      return candidates.length === 1 ? candidates[0] : undefined;
+    };
     const resultTotals = new Map<string, number>();
     for (const id of collectResultIds()) {
       const owner = statusOwner(id);
@@ -5562,8 +5590,9 @@ export default async function cindyBridge(piApi: any) {
       if (!queue) pendingCalls.set(id, queue = []);
       queue.push({ array, index, drop: false, name, topIndex, batchKey });
     };
-    const consumeResult = (id: string, entry: any, topIndex: number): boolean => {
-      const status = nextResultStatus(id);
+    let responsesOutputIndex = 0;
+    const consumeResult = (id: string, entry: any, topIndex: number, identity?: string): boolean => {
+      const status = nextResultStatus(identity ?? id);
       if (!matchesRejectedId(id)) return false;
       const queue = pendingCalls.get(id);
       const front = queue && queue.length ? queue.shift() : undefined;
@@ -5619,7 +5648,8 @@ export default async function cindyBridge(piApi: any) {
         continue;
       }
       if ((message.type === 'function_call_output' || message.type === 'custom_tool_call_output')
-        && typeof message.call_id === 'string' && consumeResult(message.call_id, message, j)) {
+        && typeof message.call_id === 'string' && consumeResult(message.call_id, message, j,
+          responsesOutputIdentities[responsesOutputIndex++])) {
         markRemoval(payload[key], j);
         continue;
       }
