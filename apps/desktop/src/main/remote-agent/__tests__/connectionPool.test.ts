@@ -1,5 +1,6 @@
 import { CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT, REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import { randomUUID } from 'node:crypto';
+import { DeviceLinkError } from '@cindy/device-link';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -14,7 +15,8 @@ import {
 } from '../controller/connectionPool';
 import { hostRewritesResumeId, startRemoteAgentSession, type StartRemoteAgentDeps } from '../controller/startRemote';
 import { ExecServerRelay } from '../controller/execServerRelay';
-import { RemoteAgentRunClient } from '../controller/runClient';
+import { remoteAgentInvoker, RemoteAgentRunClient } from '../controller/runClient';
+import { RemoteAgentPoller } from '../controller/poller';
 import { decideProviderGroupFailure, providerGroupFailureSignals, ProviderGroupUsageLimitError } from '../../provider-group/failurePolicy';
 import { holdsContextRecoveryBroadcast, isContextOverflowErrorData } from '../../maker-ipc/contextOverflowRollover';
 import { RemoteExecutor } from '../executor/executor';
@@ -623,6 +625,47 @@ afterEach(async () => {
 });
 
 describe('remote connection pool with a real host', () => {
+  it('retains a real hosted result when a written acknowledgement is lost', async () => {
+    const base = deps();
+    const observed = Promise.withResolvers<void>();
+    let callId: string | undefined;
+    let sendRequests = 0;
+    const invoke = remoteAgentInvoker('fixture-peer', async (_peer, _channel, args) => {
+      const req = args[0] as { op: string; method?: string; callId?: string };
+      const send = req.op === 'call' && req.method === 'send';
+      if (send) { callId = req.callId; sendRequests += 1; }
+      const result = await base.invoke(args);
+      if (send) {
+        await observed.promise;
+        throw Object.assign(new DeviceLinkError('NOT_CONNECTED', 'fixture transport disconnected'), { inFlight: true });
+      }
+      return { ok: true, result };
+    });
+    const poller = new RemoteAgentPoller(invoke);
+    const register = poller.register.bind(poller);
+    vi.spyOn(poller, 'register').mockImplementation(run => {
+      const onData = run.onData.bind(run);
+      run.onData = (data, done) => {
+        onData(data, done);
+        if (callId && data.toString().split('\n').some(line =>
+          line.includes('"t":"result"') && line.includes(JSON.stringify(callId)))) observed.resolve();
+      };
+      register(run);
+    });
+    try {
+      const handle = await startRemoteAgentSession('claude-code', {
+        sessionId: randomUUID(), workingDir: project, model: 'm1',
+      }, { ...base, invoke, poller });
+      opened.push(handle);
+      const result = await ask(handle, watch(handle), 'lost-ack-fixture').catch((error: unknown) => error);
+      expect(sendRequests).toBe(1);
+      expect(scenario.calls.filter(call => call.method === 'send')).toHaveLength(1);
+      expect(result).toBe('ok:lost-ack-fixture');
+    } finally {
+      observed.resolve();
+    }
+  });
+
   it.each(['eof', 'closed', 'detached', 'ended', 'superseded'] as const)(
     'preserves %s closing an unfinished turn without replaying the send', async close => {
       let interrupt = false;
