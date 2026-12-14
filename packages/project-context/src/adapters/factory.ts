@@ -14,5 +14,7 @@ export function makeAdapter(config: ConfigFile): AgentAdapter {
     case 'codex':
     case 'custom':
       throw new Error(`agent "${config.agent}" is not implemented in MVP. Use "claude-code".`);
+    default:
+      throw new Error(`Unknown agent "${config.agent}". Use "claude-code".`);
   }
 }

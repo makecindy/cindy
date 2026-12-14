@@ -33,25 +33,43 @@ function setupKnowledgeRepo(t: TestContext) {
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_ALLOW_PROTOCOL: 'file',
   };
-  const git = (...args: string[]) => execFileSync('git', args, { cwd, env, encoding: 'utf8' }).trim();
+  const git = (...args: string[]) =>
+    execFileSync('git', args, { cwd, env, encoding: 'utf8' }).trim();
   git('init', '--quiet');
   git('config', '--local', 'user.name', 'Project Context Test');
   git('config', '--local', 'user.email', 'pctx@example.invalid');
   git('commit', '--quiet', '--allow-empty', '-m', 'Baseline');
 
   const paths = resolvePaths(cwd);
-  writeKnowledgeFile(path.join(paths.modulesDir, 'math.md'), makeFrontmatter({
-    id: 'math', type: 'module', covers: ['math.ts'], head: git('rev-parse', 'HEAD'),
-  }), '# Math\n');
+  writeKnowledgeFile(
+    path.join(paths.modulesDir, 'math.md'),
+    makeFrontmatter({
+      id: 'math',
+      type: 'module',
+      covers: ['math.ts'],
+      head: git('rev-parse', 'HEAD'),
+    }),
+    '# Math\n',
+  );
   writeManifest(paths.manifestPath, rebuildManifestFromDisk(paths));
   writeFileSync(path.join(cwd, 'math.ts'), 'export const answer = 42;\n');
   git('add', '--', 'math.ts');
   git('commit', '--quiet', '-m', 'Update math');
 
   const cli = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
-  const run = (command: (typeof commands)[number], ...args: string[]) => spawnSync(process.execPath, [
-    '--import', import.meta.resolve('tsx'), cli, command, ...(command === 'refresh' ? ['--all'] : []), ...args,
-  ], { cwd, env, encoding: 'utf8', timeout: 15_000 });
+  const run = (command: (typeof commands)[number], ...args: string[]) =>
+    spawnSync(
+      process.execPath,
+      [
+        '--import',
+        import.meta.resolve('tsx'),
+        cli,
+        command,
+        ...(command === 'refresh' ? ['--all'] : []),
+        ...args,
+      ],
+      { cwd, env, encoding: 'utf8', timeout: 15_000 },
+    );
   return { cwd, paths, run };
 }
 
@@ -118,19 +136,48 @@ for (const command of commands) {
       const result = run(command);
 
       assert.ifError(result.error);
-      assert.deepEqual({
-        status: result.status,
-        namedAgent: result.stderr.includes(`agent "${agent}"`),
-        reportedUpdate: /updated: [1-9]\d*/.test(result.stdout),
-        changedKnowledge: !isDeepStrictEqual(knowledgeFiles(paths.contextDir), before),
-        leftLock: existsSync(paths.lockPath),
-      }, {
-        status: 1,
-        namedAgent: true,
-        reportedUpdate: false,
-        changedKnowledge: false,
-        leftLock: false,
-      }, `${result.stdout}\n${result.stderr}`);
+      assert.deepEqual(
+        {
+          status: result.status,
+          namedAgent: result.stderr.includes(`agent "${agent}"`),
+          reportedUpdate: /updated: [1-9]\d*/.test(result.stdout),
+          changedKnowledge: !isDeepStrictEqual(knowledgeFiles(paths.contextDir), before),
+          leftLock: existsSync(paths.lockPath),
+        },
+        {
+          status: 1,
+          namedAgent: true,
+          reportedUpdate: false,
+          changedKnowledge: false,
+          leftLock: false,
+        },
+        `${result.stdout}\n${result.stderr}`,
+      );
     });
   }
+}
+
+for (const command of commands) {
+  test(`${command} writes knowledge with the claude-code adapter`, (t) => {
+    const { cwd, paths, run } = setupKnowledgeRepo(t);
+    const stub = 'claude-stub.cjs';
+    writeFileSync(
+      path.join(cwd, stub),
+      "#!/usr/bin/env node\nprocess.stdin.resume();\nprocess.stdin.on('end', () => console.log('# Updated Math'));\n",
+      { mode: 0o755 },
+    );
+    const adapterCommand = process.platform === 'win32' ? `node ${stub}` : `./${stub}`;
+    writeFileSync(
+      paths.configPath,
+      `agent: claude-code\nagent_options:\n  command: ${adapterCommand}\n`,
+    );
+
+    const result = run(command);
+
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, command === 'update' ? /updated: 1/ : /refreshed: 1/);
+    assert.match(readFileSync(path.join(paths.modulesDir, 'math.md'), 'utf8'), /# Updated Math/);
+    assert.equal(existsSync(paths.lockPath), false);
+  });
 }

@@ -6,6 +6,7 @@ import { loadConfig, migrateLegacyContextRoot, resolvePaths, resolveReadOnlyPath
 import { readKnowledgeFile, writeKnowledgeFile } from '../knowledge.js';
 import { readManifest, rebuildManifestFromDisk, writeManifest } from '../manifest.js';
 import { makeAdapter } from '../adapters/factory.js';
+import type { AgentAdapter } from '../adapters/types.js';
 import { writeToc } from '../toc.js';
 import type { ManifestEntry } from '../types.js';
 
@@ -83,7 +84,6 @@ export async function runRefresh(options: RefreshOptions): Promise<RefreshResult
     };
   }
 
-  const adapter = makeAdapter(config);
   const refreshed: string[] = [];
   const skipped: { id: string; reason: string }[] = [];
   const failed: { id: string; error: string }[] = [];
@@ -91,7 +91,7 @@ export async function runRefresh(options: RefreshOptions): Promise<RefreshResult
   const concurrency = Math.max(1, options.parallel ?? 1);
   let completed = 0;
 
-  const refreshOne = async (entry: ManifestEntry): Promise<void> => {
+  const refreshOne = async (entry: ManifestEntry, adapter: AgentAdapter): Promise<void> => {
     const filePath = path.join(paths.contextDir, entry.path.replace(/\//g, path.sep));
     const knowledge = readKnowledgeFile(filePath);
 
@@ -131,10 +131,11 @@ export async function runRefresh(options: RefreshOptions): Promise<RefreshResult
   };
 
   try {
+    const adapter = makeAdapter(config);
     if (concurrency > 1) {
       console.log(chalk.dim(`  (parallel=${concurrency})`));
     }
-    await runWithConcurrency(targets, refreshOne, concurrency);
+    await runWithConcurrency(targets, (entry) => refreshOne(entry, adapter), concurrency);
 
     writeManifest(paths.manifestPath, rebuildManifestFromDisk(paths));
     writeToc(paths);
