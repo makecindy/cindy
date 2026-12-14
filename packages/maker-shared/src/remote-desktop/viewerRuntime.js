@@ -839,6 +839,13 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     };
     panAnimation = requestAnimationFrame(tick);
   }
+  let portraitWidth = 0;
+  function setPortraitCrop(width) {
+    if (!Number.isInteger(width) || width < 0 || width > 16384 || width === portraitWidth)
+      return;
+    portraitWidth = width;
+    render();
+  }
   function render() {
     const r = layout();
     shown = {
@@ -876,7 +883,10 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         ? "opacity 120ms ease-out"
         : "none";
     for (const el of fastVideo ? [image, video, fastVideo] : [image, video]) {
-      el.style.width = r.width + "px";
+      const crop = el !== image && portraitWidth >= 64 ? Math.ceil(portraitWidth / 4) * 4 - portraitWidth : 0;
+      el.style.width = r.width * (crop ? 1 + crop / portraitWidth : 1) + "px";
+      if (el !== image)
+        el.style.clipPath = crop ? "inset(0 " + r.width * crop / portraitWidth + "px 0 0)" : "";
       el.style.height = r.height + "px";
       el.style.left = r.x + "px";
       el.style.top = r.y + "px";
@@ -2139,6 +2149,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     if (typeof stopFastVideo === "function") stopFastVideo();
     video.onplaying = null;
     video.srcObject = null;
+    if (typeof setPortraitCrop === "function") setPortraitCrop(0);
     video.style.display = "none";
     video.style.zIndex = "0";
     image.style.display = "block";
@@ -2355,7 +2366,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           [server.urls].flat().some((url) => /^turns?:/i.test(url)),
         )
       ) hostFirst = { local: [], remote: [], timer: null };
-      dc = rtc.createDataChannel("input-v1");
+      dc = rtc.createDataChannel("input-v1", { protocol: "portrait-crop-v1" });
       const fastChannel = rtc.createDataChannel("input-move-v1", {
         ordered: false,
         maxRetransmits: 0,
@@ -2387,6 +2398,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           if (g !== generation || pc !== rtc) return;
           if (typeof e.data !== "string" || e.data.length > 80000) return;
           const message = JSON.parse(e.data);
+          if (message.type === "portraitCrop" && typeof setPortraitCrop === "function")
+            setPortraitCrop(message.width);
           if (message.type === "cursor") receiveCursor(message.cursor);
           if (message.type === "windowDisplay")
             post({ type: "windowDisplay", id: message.id, serial: message.serial });

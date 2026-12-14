@@ -358,3 +358,22 @@ it.each(['Win32', 'Linux x86_64'])('leaves %s native capture dimensions untouche
   expect(h.drawImage).toHaveBeenCalledExactlyOnceWith(h.bitmap, 0, 0);
   owner.stop();
 });
+
+it('pads Mac portrait video only for crop-aware viewers and resets on rotation', async () => {
+  const h = setup();
+  vi.stubGlobal('navigator', { platform: 'MacIntel' });
+  Object.assign(h.bitmap, { width: 1665, height: 2560 });
+  const owner = await nativeCaptureStream(async () => 'anBlZw==', () => true, vi.fn());
+  expect(h.canvas.width).toBe(1666);
+  const notify = vi.fn();
+  owner.setPortraitCrop!(notify);
+  await vi.advanceTimersByTimeAsync(67);
+  expect(h.canvas.width).toBe(1668);
+  expect(notify).toHaveBeenCalledWith(1665);
+  expect(h.drawImage).toHaveBeenLastCalledWith(h.bitmap, 0, 0);
+  Object.assign(h.bitmap, { width: 2560, height: 1662 });
+  await vi.advanceTimersByTimeAsync(67);
+  expect(notify).toHaveBeenLastCalledWith(0);
+  expect(h.canvas).toMatchObject({ width: 2560, height: 1662 });
+  owner.stop();
+});

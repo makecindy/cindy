@@ -1,3 +1,4 @@
+import { dragFeedback } from './dragFeedback';
 import {
   isDesktopInput,
   isLinkLocalHostIceCandidate,
@@ -225,6 +226,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
   let viewerHidden = false;
   let background = false;
   let interactiveBoost = false;
+  let pressure: ReturnType<typeof dragFeedback> | undefined;
   let dragBitrateActive = false;
   let primaryDown = false;
   let cancelDeferredMove: (() => void) | undefined;
@@ -239,6 +241,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
     interactiveBoostTimer = undefined;
     interactiveBoost = false;
     dragBitrateActive = false;
+    pressure?.reset();
   };
   let senderUpdates = Promise.resolve();
   const updateVideoSenders = (
@@ -469,6 +472,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
           (command.settings?.quality ?? 'auto') === 'auto' && !command.liveScreen
             ? profile.windowsBitrate
             : 0;
+        pressure = dragBitrate ? dragFeedback(dragBitrate, () => void tune()) : undefined;
         let moving = true;
         const tune = () =>
           updateVideoSenders((parameters, track) => {
@@ -489,7 +493,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
             );
             const targetBitrate =
               dragBitrateActive && dragBitrate && !native && !background && !viewerHidden
-                ? Math.min(limits.maxBitrate, dragBitrate)
+                ? Math.min(limits.maxBitrate, pressure?.ceiling() ?? dragBitrate)
                 : limits.maxBitrate;
             const targetFramerate =
               interactiveBoost && !native && !background && !viewerHidden
@@ -561,6 +565,18 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
             if (timeout) clearTimeout(timeout);
           }
         };
+        const enablePortraitCrop = () => {
+          const channel = inputChannel;
+          if (!native || channel?.protocol !== 'portrait-crop-v1' || channel.readyState !== 'open')
+            return;
+          native.setPortraitCrop?.((width) => {
+            if (current !== generation || channel !== inputChannel || channel.readyState !== 'open')
+              return;
+            try {
+              channel.send(JSON.stringify({ type: 'portraitCrop', width }));
+            } catch {}
+          });
+        };
         const nativeStream = async () => {
           captureResetPending = false;
           const result = await nativeCaptureStream(
@@ -585,6 +601,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
             throw new Error('DESKTOP_VIDEO_STOPPED');
           }
           native = result;
+          enablePortraitCrop();
           if (captureResetPending) {
             captureResetPending = false;
             result.clear();
@@ -1122,6 +1139,9 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
             !native && !background && !viewerHidden &&
             desktopVideoFramerate(command.settings) < 60 &&
             events.some((event) => event.kind !== 'release');
+          if (dragBitrateActive)
+            void pressure?.sample(rtc.getSenders().find((sender) => sender.track?.kind === 'video'));
+          else if (wasDragging) pressure?.reset();
           const changed = wasDragging !== dragBitrateActive || (boost && !interactiveBoost);
           if (boost) interactiveBoost = true;
           if (changed) void tune();
@@ -1206,6 +1226,8 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
             return;
           }
           inputChannel = channel;
+          channel.onopen = enablePortraitCrop;
+          enablePortraitCrop();
           if (command.cursorOverlay) {
             let lastCursor = '';
             const sendCursor = () => {
@@ -1223,7 +1245,10 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
               }
             };
             pushCursor = sendCursor;
-            channel.onopen = () => sendCursor();
+            channel.onopen = () => {
+              enablePortraitCrop();
+              sendCursor();
+            };
             sendCursor();
             cursorTimer = setInterval(sendCursor, 50);
           }

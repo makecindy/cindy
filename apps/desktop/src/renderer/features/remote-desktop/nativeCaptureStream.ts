@@ -58,11 +58,13 @@ export async function nativeCaptureStream(
   stop(): void;
   clear(): void;
   refresh(): void;
+  setPortraitCrop?(notify: (width: number) => void): void;
   hold(): void;
   resume(): boolean;
   setPaused(paused: boolean): void;
 }> {
   const mac = /^Mac/.test(navigator.platform) || /Macintosh/.test(navigator.userAgent);
+  let notifyCrop: ((width: number) => void) | undefined;
   let sourceWidth = 0;
   let sourceHeight = 0;
   const canvas = document.createElement('canvas');
@@ -134,7 +136,11 @@ export async function nativeCaptureStream(
       if (sourceWidth !== bitmap.width || sourceHeight !== bitmap.height) {
         sourceWidth = bitmap.width;
         sourceHeight = bitmap.height;
-        canvas.width = sourceWidth + (mac ? sourceWidth % 2 : 0);
+        const portrait = mac && notifyCrop && sourceWidth < sourceHeight && sourceWidth >= 64;
+        canvas.width = portrait
+          ? Math.ceil(sourceWidth / 4) * 4
+          : sourceWidth + (mac ? sourceWidth % 2 : 0);
+        notifyCrop?.(portrait && canvas.width !== sourceWidth ? sourceWidth : 0);
         canvas.height = sourceHeight + (mac ? sourceHeight % 2 : 0);
       }
       context.drawImage(bitmap, 0, 0);
@@ -197,6 +203,14 @@ export async function nativeCaptureStream(
     stream,
     stop,
     refresh,
+    setPortraitCrop(notify) {
+      if (!mac) return;
+      notifyCrop = notify;
+      if (sourceWidth < sourceHeight && sourceWidth % 4 !== 0) {
+        sourceWidth = 0;
+        needPicture = true;
+      }
+    },
     clear: () => {
       epoch++;
       lastThumb = null;

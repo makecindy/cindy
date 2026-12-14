@@ -5,6 +5,7 @@ import { DESKTOP_KEY_CODES, REMOTE_DESKTOP_NETWORK } from '@cindy/device-link';
 
 type Frame = { displayWidth: number; displayHeight: number; close: ReturnType<typeof vi.fn> };
 
+let input: { onmessage?: (event: { data: string }) => void };
 let messages: Record<string, unknown>[];
 let viewer: ReturnType<typeof mountRemoteDesktopViewer>;
 let peer: { ontrack?: (event: unknown) => void };
@@ -113,8 +114,10 @@ beforeEach(() => {
       constructor() {
         peer = this;
       }
-      createDataChannel() {
-        return { readyState: 'connecting', bufferedAmount: 0, send: vi.fn(), close: vi.fn() };
+      createDataChannel(label: string) {
+        const channel = { readyState: 'connecting', bufferedAmount: 0, send: vi.fn(), close: vi.fn() };
+        if (label === 'input-v1') input = channel as typeof input;
+        return channel;
       }
       addTransceiver() {}
       async createOffer() {
@@ -185,4 +188,22 @@ it('keeps the plain video path when low-latency painting is off or unsupported',
   await connect(unsupported);
   expect(document.getElementById('video-fast')).toBeNull();
   expect(copyStop).not.toHaveBeenCalled();
+});
+
+it('clips only the padding while preserving the input surface', async () => {
+  const video = mount(true);
+  await connect(video);
+  const image = document.getElementById('image')!;
+  const canvas = document.getElementById('video-fast')!;
+  const stage = document.getElementById('stage')!;
+  Object.defineProperties(stage, { clientWidth: { value: 1665 }, clientHeight: { value: 2560 } });
+  const crop = (width: number) =>
+    input.onmessage!({ data: JSON.stringify({ type: 'portraitCrop', width }) });
+  crop(1665);
+  expect(parseFloat(video.style.width)).toBeCloseTo((parseFloat(image.style.width) * 1668) / 1665);
+  expect(canvas.style.clipPath).toBe(video.style.clipPath);
+  expect(video.style.clipPath).toContain('inset');
+  crop(0);
+  expect(video.style.width).toBe(image.style.width);
+  expect(canvas.style.clipPath).toBe('');
 });

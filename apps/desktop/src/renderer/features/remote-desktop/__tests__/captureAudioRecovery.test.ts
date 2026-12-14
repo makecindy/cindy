@@ -1377,6 +1377,39 @@ it('coalesces moves that overtake a reliable press and discards moves overtaken 
   expect(h.api.input).toHaveBeenLastCalledWith('lease', 4, [motion], true);
 });
 
+it('backs off during a queued drag and restores the idle ceiling on release', async () => {
+  const h = setup();
+  Object.defineProperty(navigator, 'userAgent', { value: 'Windows' });
+  h.capture.mockResolvedValueOnce(h.video);
+  h.offer(false, false, false, 'auto', 60);
+  await flush();
+  const peer = h.peers[0] as any;
+  const reliable = { label: 'input-v1', readyState: 'open', close: vi.fn(), onmessage: null as any };
+  const move = { ...reliable, label: 'input-move-v1' };
+  peer.ondatachannel({ channel: reliable });
+  peer.ondatachannel({ channel: move });
+  const motion = { kind: 'move', x: 0.2, y: 0.5 };
+  const press = { kind: 'button', button: 0, down: true, x: 0.1, y: 0.5 };
+  const send = (sequence: number, event: object) =>
+    reliable.onmessage({ data: JSON.stringify({ sequence, events: [event] }) });
+  const row = { id: 'v', type: 'outbound-rtp', kind: 'video', packetsSent: 100, totalPacketSendDelay: 0 };
+  peer.video.getStats = async () => new Map([['v', { ...row }]]);
+  send(1, press);
+  send(2, motion);
+  await flush();
+  const ceiling = () => peer.video.setParameters.mock.calls.at(-1)[0].encodings[0].maxBitrate;
+  expect(ceiling()).toBe(8_000_000);
+  await vi.advanceTimersByTimeAsync(200);
+  row.packetsSent += 100;
+  row.totalPacketSendDelay = 2.68;
+  send(3, motion);
+  await flush();
+  expect(ceiling()).toBe(6_000_000);
+  send(4, { ...press, down: false });
+  await flush();
+  expect(ceiling()).toBe(20_000_000);
+});
+
 it('releases the Windows drag ceiling on input overload and ignores late moves', async () => {
   const h = setup();
   Object.defineProperty(navigator, 'userAgent', { value: 'Windows' });
