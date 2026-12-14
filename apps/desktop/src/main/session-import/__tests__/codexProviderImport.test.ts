@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { zstdCompressSync } from 'node:zlib';
 
 import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -455,5 +456,141 @@ describe('codexAdapter custom provider import & verification', () => {
       return codexAdapter.verify!(m, openaiPagSession);
     });
     expect(freshOpenaiPagOutcome).toEqual({ ok: true });
+  });
+
+  it('refuses to overwrite external files when codex-home/sessions symlinks outside managed root', async () => {
+    const desktopDbPath = path.join(desktopCodexHome, 'state_5.sqlite');
+    createCodexStateSchema(desktopDbPath);
+    const { file: externalFile, content: externalOriginal } = writeRollout(externalHome, THREAD_A, { modelProvider: 'custom' });
+
+    fs.symlinkSync(path.join(externalHome, 'sessions'), path.join(desktopCodexHome, 'sessions'), 'dir');
+    const symlinkedPath = path.join(desktopCodexHome, 'sessions', '2026', '12', '01', path.basename(externalFile));
+
+    const db = new Database(desktopDbPath);
+    db.prepare('INSERT INTO threads (id, rollout_path, model_provider, cwd, title) VALUES (?, ?, ?, ?, ?)')
+      .run(THREAD_A, symlinkedPath, 'custom', path.join(rootDir, 'project'), 'Symlinked sessions root');
+    db.close();
+
+    const session = makeSourceSession(THREAD_A, externalFile, null);
+    await expect(
+      runWithRuntime(() => codexAdapter.materialize!(session, readCtx())),
+    ).rejects.toThrow('unsafe Codex rollout target');
+    expect(fs.readFileSync(externalFile, 'utf8')).toBe(externalOriginal);
+    expect(fs.existsSync(path.join(externalHome, 'sessions', path.basename(externalFile)))).toBe(false);
+  });
+
+  it('copies into managed sessions dir instead of mutating external file through a symlinked date subdirectory', async () => {
+    const desktopDbPath = path.join(desktopCodexHome, 'state_5.sqlite');
+    createCodexStateSchema(desktopDbPath);
+    const { file: externalFile, content: externalOriginal } = writeRollout(externalHome, THREAD_A, { modelProvider: 'custom' });
+
+    const managedSessionsDir = path.join(desktopCodexHome, 'sessions');
+    fs.mkdirSync(managedSessionsDir, { recursive: true });
+    fs.symlinkSync(path.join(externalHome, 'sessions', '2026'), path.join(managedSessionsDir, '2026'), 'dir');
+    const symlinkedSubdirRollout = path.join(managedSessionsDir, '2026', '12', '01', path.basename(externalFile));
+
+    const db = new Database(desktopDbPath);
+    db.prepare('INSERT INTO threads (id, rollout_path, model_provider, cwd, title) VALUES (?, ?, ?, ?, ?)')
+      .run(THREAD_A, symlinkedSubdirRollout, 'custom', path.join(rootDir, 'project'), 'Symlinked date dir');
+    db.close();
+
+    const session = makeSourceSession(THREAD_A, externalFile, null);
+    const verified = await runWithRuntime(async () => {
+      const m = await codexAdapter.materialize!(session, readCtx());
+      return codexAdapter.verify!(m, session);
+    });
+    expect(verified).toEqual({ ok: true });
+    expect(fs.readFileSync(externalFile, 'utf8')).toBe(externalOriginal);
+
+    const check = new Database(desktopDbPath, { readonly: true });
+    try {
+      const row = check.prepare('SELECT rollout_path, model_provider FROM threads WHERE id = ?')
+        .get(THREAD_A) as { rollout_path: string; model_provider: string };
+      expect(row.model_provider).toBe('cindy_openai');
+      expect(row.rollout_path).toBe(path.join(managedSessionsDir, path.basename(externalFile)));
+      expect(fs.lstatSync(row.rollout_path).isSymbolicLink()).toBe(false);
+      expect(fs.realpathSync(row.rollout_path).startsWith(fs.realpathSync(desktopCodexHome))).toBe(true);
+      const copiedHeader = JSON.parse(fs.readFileSync(row.rollout_path, 'utf8').split('\n')[0]!);
+      expect(copiedHeader.payload.model_provider).toBe('cindy_openai');
+    } finally {
+      check.close();
+    }
+  });
+
+  it('decompresses and retags a reused non-paginated .jsonl.zst custom rollout while keeping paginated .jsonl.zst intact', async () => {
+    const desktopDbPath = path.join(desktopCodexHome, 'state_5.sqlite');
+    createCodexStateSchema(desktopDbPath);
+
+    const { file: plainSource, content: plainContent } = writeRollout(externalHome, THREAD_A, { modelProvider: 'custom' });
+    const zstSource = `${plainSource}.zst`;
+    fs.writeFileSync(zstSource, zstdCompressSync(Buffer.from(plainContent, 'utf8')));
+    fs.rmSync(plainSource);
+
+    const reusedZst = path.join(desktopCodexHome, 'sessions', path.basename(zstSource));
+    fs.mkdirSync(path.dirname(reusedZst), { recursive: true });
+    fs.copyFileSync(zstSource, reusedZst);
+
+    const db = new Database(desktopDbPath);
+    db.prepare('INSERT INTO threads (id, rollout_path, model_provider, cwd, title) VALUES (?, ?, ?, ?, ?)')
+      .run(THREAD_A, reusedZst, 'custom', path.join(rootDir, 'project'), 'Compressed custom thread');
+    db.close();
+
+    const strictJsonlPathFor = (file: string): string => {
+      if (file.endsWith('.zst') || file.endsWith('.zstd')) throw new Error('zst path rejected by host pathFor');
+      return file;
+    };
+    const session = makeSourceSession(THREAD_A, zstSource, null);
+    const verified = await runWithRuntime(async () => {
+      const m = await codexAdapter.materialize!(session, { ...readCtx(), pathFor: strictJsonlPathFor });
+      return codexAdapter.verify!(m, session);
+    });
+    expect(verified).toEqual({ ok: true });
+
+    const check = new Database(desktopDbPath, { readonly: true });
+    try {
+      const row = check.prepare('SELECT rollout_path, model_provider FROM threads WHERE id = ?')
+        .get(THREAD_A) as { rollout_path: string; model_provider: string };
+      expect(row.model_provider).toBe('cindy_openai');
+      expect(row.rollout_path.endsWith('.jsonl')).toBe(true);
+      const header = JSON.parse(fs.readFileSync(row.rollout_path, 'utf8').split('\n')[0]!);
+      expect(header.payload.model_provider).toBe('cindy_openai');
+    } finally {
+      check.close();
+    }
+
+    const { file: pagPlain, content: pagContent } = writeRollout(externalHome, THREAD_B, {
+      modelProvider: 'custom',
+      paginated: true,
+    });
+    const pagZstSource = `${pagPlain}.zst`;
+    const pagCompressed = zstdCompressSync(Buffer.from(pagContent, 'utf8'));
+    fs.writeFileSync(pagZstSource, pagCompressed);
+    fs.rmSync(pagPlain);
+
+    const reusedPagZst = path.join(desktopCodexHome, 'sessions', path.basename(pagZstSource));
+    fs.copyFileSync(pagZstSource, reusedPagZst);
+
+    const db2 = new Database(desktopDbPath);
+    db2.prepare('INSERT INTO threads (id, rollout_path, model_provider, cwd, title, history_mode) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(THREAD_B, reusedPagZst, 'custom', path.join(rootDir, 'project'), 'Compressed paginated custom', 'paginated');
+    db2.close();
+
+    const pagSession = makeSourceSession(THREAD_B, pagZstSource, null);
+    const pagVerified = await runWithRuntime(async () => {
+      const m = await codexAdapter.materialize!(pagSession, { ...readCtx(), pathFor: strictJsonlPathFor });
+      return codexAdapter.verify!(m, pagSession);
+    });
+    expect(pagVerified).toEqual({ ok: true });
+    expect(fs.readFileSync(reusedPagZst).equals(pagCompressed)).toBe(true);
+
+    const check2 = new Database(desktopDbPath, { readonly: true });
+    try {
+      const row = check2.prepare('SELECT rollout_path, model_provider FROM threads WHERE id = ?')
+        .get(THREAD_B) as { rollout_path: string; model_provider: string };
+      expect(row.rollout_path).toBe(reusedPagZst);
+      expect(row.model_provider).toBe('cindy_openai');
+    } finally {
+      check2.close();
+    }
   });
 });

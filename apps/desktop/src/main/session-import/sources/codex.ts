@@ -415,11 +415,91 @@ function isBuiltinCodexModelProvider(provider: string): boolean {
   return provider === 'openai';
 }
 
-function isInsideDir(parentDir: string, candidatePath: string): boolean {
-  const resolvedParent = path.resolve(parentDir);
-  const resolvedCandidate = path.resolve(candidatePath);
-  const rel = path.relative(resolvedParent, resolvedCandidate);
+function isRelativePathInside(parentDir: string, candidatePath: string): boolean {
+  const rel = path.relative(parentDir, candidatePath);
   return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+function resolveDeepestExistingDir(dirPath: string): string | null {
+  let cursor = path.resolve(dirPath);
+  while (true) {
+    try {
+      return fs.realpathSync(cursor);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return null;
+      const parent = path.dirname(cursor);
+      if (parent === cursor) return null;
+      cursor = parent;
+    }
+  }
+}
+
+function relativeSegmentsWithinDir(
+  parentDir: string,
+  candidatePath: string,
+): { realParent: string; segments: string[] } | null {
+  try {
+    const realParent = fs.realpathSync(parentDir);
+    const resolvedParent = path.resolve(parentDir);
+    const resolvedCandidate = path.resolve(candidatePath);
+    const rel = isRelativePathInside(resolvedParent, resolvedCandidate)
+      ? path.relative(resolvedParent, resolvedCandidate)
+      : isRelativePathInside(realParent, resolvedCandidate)
+        ? path.relative(realParent, resolvedCandidate)
+        : '';
+    if (!rel) return null;
+    const segments = rel.split(path.sep).filter(Boolean);
+    return segments.length > 0 ? { realParent, segments } : null;
+  } catch {
+    return null;
+  }
+}
+
+function isOwnedManagedRollout(parentDir: string, candidatePath: string): boolean {
+  const located = relativeSegmentsWithinDir(parentDir, candidatePath);
+  if (!located) return false;
+  try {
+    let cursor = located.realParent;
+    for (const segment of located.segments) {
+      cursor = path.join(cursor, segment);
+      if (fs.lstatSync(cursor).isSymbolicLink()) return false;
+    }
+    const realCandidate = fs.realpathSync(candidatePath);
+    if (!isRelativePathInside(located.realParent, realCandidate)) return false;
+    const stat = fs.lstatSync(realCandidate);
+    return stat.isFile() && stat.size > 0;
+  } catch {
+    return false;
+  }
+}
+
+function assertManagedWriteTarget(parentDir: string, targetPath: string): void {
+  const resolvedParent = path.resolve(parentDir);
+  const resolvedTarget = path.resolve(targetPath);
+  if (!fs.existsSync(resolvedParent)) {
+    if (!isRelativePathInside(resolvedParent, resolvedTarget)) {
+      throw new Error('unsafe Codex rollout target');
+    }
+    return;
+  }
+  const located = relativeSegmentsWithinDir(parentDir, targetPath);
+  if (!located) throw new Error('unsafe Codex rollout target');
+  let cursor = located.realParent;
+  for (const segment of located.segments) {
+    cursor = path.join(cursor, segment);
+    try {
+      if (fs.lstatSync(cursor).isSymbolicLink()) {
+        throw new Error('unsafe Codex rollout target');
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') break;
+      throw error;
+    }
+  }
+  const realTargetDir = resolveDeepestExistingDir(path.dirname(resolvedTarget));
+  if (!realTargetDir || (realTargetDir !== located.realParent && !isRelativePathInside(located.realParent, realTargetDir))) {
+    throw new Error('unsafe Codex rollout target');
+  }
 }
 
 function shouldRewriteCodexHeader(header: Record<string, unknown> | null, modelProvider: string): boolean {
@@ -557,13 +637,18 @@ async function materialize(session: SourceSession, ctx: ReadContext): Promise<Na
   const existingRollout = existing ? str(existing.rollout_path) : '';
   const modelProvider = await runtime.modelProvider(ctx.route?.providerId ?? null, ctx.route?.model ?? loc.model ?? '');
   ctx.assertCurrent?.();
-  if (
-    existingRollout
-    && isInsideDir(desktopHome, existingRollout)
-    && fs.existsSync(existingRollout)
-    && fs.statSync(existingRollout).size > 0
-  ) {
-    if (!isZstdPath(existingRollout)) {
+  let compressedFallbackSource: string | null = null;
+  if (existingRollout && isOwnedManagedRollout(desktopHome, existingRollout)) {
+    if (isZstdPath(existingRollout)) {
+      const existingHeader = parseJsonLine((await readFirstLine(existingRollout)) ?? '');
+      if (shouldRewriteCodexHeader(existingHeader, modelProvider)) {
+        compressedFallbackSource = existingRollout;
+      } else {
+        ctx.assertCurrent?.();
+        retagDesktopStateDbs(desktopHome, foundDb, resolvePath, loc.threadId, modelProvider);
+        return { sdkSessionId: loc.threadId, model: loc.model || undefined, tokensUsed: loc.tokensUsed };
+      }
+    } else {
       const boundExisting = resolvePath(existingRollout);
       const existingHeader = parseJsonLine((await readFirstLine(boundExisting)) ?? '');
       if (shouldRewriteCodexHeader(existingHeader, modelProvider)) {
@@ -574,15 +659,18 @@ async function materialize(session: SourceSession, ctx: ReadContext): Promise<Na
           ctx.assertCurrent,
         );
       }
+      ctx.assertCurrent?.();
+      retagDesktopStateDbs(desktopHome, foundDb, resolvePath, loc.threadId, modelProvider);
+      return { sdkSessionId: loc.threadId, model: loc.model || undefined, tokensUsed: loc.tokensUsed };
     }
-    ctx.assertCurrent?.();
-    retagDesktopStateDbs(desktopHome, foundDb, resolvePath, loc.threadId, modelProvider);
-    return { sdkSessionId: loc.threadId, model: loc.model || undefined, tokensUsed: loc.tokensUsed };
   }
-  const header = parseJsonLine((await readFirstLine(loc.file)) ?? '');
+  const sourceFile = fs.existsSync(loc.file) ? loc.file : compressedFallbackSource ?? loc.file;
+  const header = parseJsonLine((await readFirstLine(sourceFile)) ?? '');
   const rewriteHeader = shouldRewriteCodexHeader(header, modelProvider);
-  const stateRows = await dumpCodexThreadStateRows(loc.threadId, { sqliteHome: loc.home, rolloutPath: loc.file });
-  const filename = path.basename(loc.file).replace(/\.zst$/, '');
+  const stateRows = await dumpCodexThreadStateRows(loc.threadId, { sqliteHome: loc.home, rolloutPath: sourceFile });
+  const filename = path.basename(sourceFile).replace(/\.zstd?$/, '');
+  const candidateFilename = /^[\w.-]+\.jsonl$/.test(filename) ? filename : `rollout-imported-${loc.threadId}.jsonl`;
+  assertManagedWriteTarget(desktopHome, path.join(desktopHome, 'sessions', candidateFilename));
   ctx.assertCurrent?.();
   const result = await importSharedCodexThread({
     assertCurrent: ctx.assertCurrent, pathFor: ctx.pathFor,
@@ -594,8 +682,8 @@ async function materialize(session: SourceSession, ctx: ReadContext): Promise<Na
     },
     rolloutBuffer: null,
     writeRollout: (target) => rewriteHeader
-      ? writeMigratedTranscript(openPlain(loc.file), target, { agent: 'codex-provider', modelProvider }, ctx.assertCurrent)
-      : copyNativeFile(loc.file, target, ctx.assertCurrent),
+      ? writeMigratedTranscript(openPlain(sourceFile), target, { agent: 'codex-provider', modelProvider }, ctx.assertCurrent)
+      : copyNativeFile(sourceFile, target, ctx.assertCurrent),
     rolloutFilename: filename,
     newCwd: session.cwd ?? '',
     title: session.title,
@@ -605,10 +693,11 @@ async function materialize(session: SourceSession, ctx: ReadContext): Promise<Na
   ctx.assertCurrent?.();
   const writtenDb = findLatestStateDb(desktopHome);
   retagDesktopStateDbs(desktopHome, writtenDb, resolvePath, loc.threadId, modelProvider);
-  for (const part of await ancestorChain(loc.home, loc.file)) {
-    const rel = path.relative(loc.home, part.file).replace(/\.zst$/, '');
+  for (const part of await ancestorChain(loc.home, sourceFile)) {
+    const rel = path.relative(loc.home, part.file).replace(/\.zstd?$/, '');
     const dest = path.join(desktopHome, rel);
     if (rel.startsWith('..') || path.isAbsolute(rel)) throw new Error('unsafe Codex ancestor path');
+    assertManagedWriteTarget(desktopHome, dest);
     if (!fs.existsSync(dest)) await copyNativeFile(part.file, resolvePath(dest), ctx.assertCurrent);
   }
   return { sdkSessionId: loc.threadId, model: loc.model || undefined, tokensUsed: loc.tokensUsed };
