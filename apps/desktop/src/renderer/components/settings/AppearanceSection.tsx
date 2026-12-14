@@ -1,4 +1,5 @@
 import { appearanceSettings, UI_FONT_PRESETS, CODE_FONT_PRESETS, TERMINAL_FONT_PRESETS } from './AppearanceSection.settings-search';
+import { useSettingDefinition } from './useSettingDefinition';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -309,12 +310,6 @@ function FamilyDropdown({
   );
 }
 
-const FONT_SIZE_SETTINGS = {
-  uiSize: 'fontUiSizeLabel',
-  codeSize: 'fontCodeSizeLabel',
-  terminalSize: 'fontTerminalSizeLabel',
-} as const;
-
 function FontSizeRow({
   sizeKey,
   value,
@@ -322,7 +317,7 @@ function FontSizeRow({
   isCustomized,
   onReset,
 }: {
-  sizeKey: keyof typeof FONT_SIZE_SETTINGS;
+  sizeKey: 'uiSize' | 'codeSize' | 'terminalSize';
   value: number;
   onChange: (size: number) => void;
   isCustomized: boolean;
@@ -330,9 +325,14 @@ function FontSizeRow({
 }) {
   const { t } = useTranslation();
   const [draft, setDraft] = useState<string | null>(null);
-  const setting = appearanceSettings[FONT_SIZE_SETTINGS[sizeKey]];
-  const title = t(setting.titleKey);
-  const hintId = setting.targetId + '-hint';
+  const setting = useSettingDefinition(
+    sizeKey === 'uiSize'
+      ? appearanceSettings.fontUiSizeLabel
+      : sizeKey === 'codeSize'
+        ? appearanceSettings.fontCodeSizeLabel
+        : appearanceSettings.fontTerminalSizeLabel,
+  );
+  const hintId = setting.anchorProps.id + '-hint';
   const limits = APPEARANCE_LIMITS[sizeKey];
   const commit = () => {
     setDraft(null);
@@ -341,17 +341,17 @@ function FontSizeRow({
   };
 
   return (
-    <SettingsBlock id={setting.targetId}>
+    <SettingsBlock {...setting.anchorProps}>
       <TrackbarRow
-        label={title}
-        description={t(setting.descriptionKey)}
+        label={setting.title}
+        description={setting.description}
         descriptionId={hintId}
         value={
           <div className="flex flex-wrap items-center justify-end gap-2">
             <SettingsTextInput
-              data-setting-id={setting.id}
+              {...setting.controlProps}
               type="number"
-              aria-label={title}
+              aria-label={setting.title}
               aria-describedby={hintId}
               {...limits}
               step={1}
@@ -373,7 +373,7 @@ function FontSizeRow({
         }
       >
         <Slider
-          data-setting-id={setting.id}
+          {...setting.controlProps}
           {...limits}
           step={1}
           value={[value]}
