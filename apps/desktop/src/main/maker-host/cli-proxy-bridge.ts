@@ -639,6 +639,13 @@ export function ensureCliProxyBridge(
   return pending;
 }
 
+export function invalidateCliProxyBridgeCache(): void {
+  resolverEpoch += 1;
+  if (activeWorker) {
+    postToWorker(activeWorker, { type: 'reset-cache', epoch: resolverEpoch });
+  }
+}
+
 export function closeCliProxyBridge(): Promise<void> {
   const w = activeWorker;
   activeWorker = null;

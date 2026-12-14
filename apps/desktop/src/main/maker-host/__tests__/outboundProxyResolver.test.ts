@@ -52,11 +52,14 @@ import {
   resolveDesktopOutboundProxy,
 } from '../outbound-proxy-resolver.js';
 import {
+  readOutboundProxyBypassSettings,
   resetOutboundProxyBypassSettings,
   writeOutboundProxyBypassDomains,
 } from '../outbound-proxy-bypass-store.js';
 import {
+  MAX_OUTBOUND_PROXY_BYPASS_DOMAINS_LENGTH,
   normalizeOutboundProxyBypassDomains,
+  parseOutboundProxyBypassDomainsInput,
 } from '../outboundProxyBypassSettingsCore.js';
 
 const snapshotFor = (origin: string) => getOutboundPathSnapshotFor([origin]);
@@ -548,5 +551,30 @@ describe('outbound proxy bypass domains', () => {
 
     await expect(resolveDesktopOutboundProxy(target)).resolves.toBe(null);
     expect(electronState.resolveProxy).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects comma-only bypass lists whose canonical normalized form exceeds 4096 chars and never slices mid-domain', () => {
+    const expandedOverLimit = Array.from({ length: 400 }, (_, i) => `h${String(i).padStart(3, '0')}.test`).join(',');
+    expect(expandedOverLimit.length).toBeLessThanOrEqual(MAX_OUTBOUND_PROXY_BYPASS_DOMAINS_LENGTH);
+    expect(normalizeOutboundProxyBypassDomains(expandedOverLimit).length).toBeGreaterThan(
+      MAX_OUTBOUND_PROXY_BYPASS_DOMAINS_LENGTH,
+    );
+    expect(parseOutboundProxyBypassDomainsInput(expandedOverLimit)).toBeNull();
+
+    const exactFit = Array.from({ length: 372 }, (_, i) => `h${String(i).padStart(3, '0')}.test`).join(',');
+    const parsed = parseOutboundProxyBypassDomainsInput(exactFit);
+    expect(parsed).not.toBeNull();
+    expect(parsed!.length).toBeLessThanOrEqual(MAX_OUTBOUND_PROXY_BYPASS_DOMAINS_LENGTH);
+    writeOutboundProxyBypassDomains(parsed!);
+    expect(readOutboundProxyBypassSettings().domains).toBe(parsed);
+    expect(readOutboundProxyBypassSettings().domains.split(', ')).toHaveLength(372);
+
+    fs.writeFileSync(
+      path.join(electronState.userDataDir, 'outbound-proxy-bypass-settings.json'),
+      JSON.stringify({ domains: expandedOverLimit }),
+    );
+    const bounded = readOutboundProxyBypassSettings().domains;
+    expect(bounded.length).toBeLessThanOrEqual(MAX_OUTBOUND_PROXY_BYPASS_DOMAINS_LENGTH);
+    expect(bounded.split(', ').every((entry) => /^h\d{3}\.test$/.test(entry))).toBe(true);
   });
 });

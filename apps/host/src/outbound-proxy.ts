@@ -1,5 +1,6 @@
 import { hasProxyEnvConfig } from '@cindy/anthropic-compat-proxy';
 
+import { invalidateCliProxyBridgeCache } from '../../desktop/src/main/maker-host/cli-proxy-bridge.ts';
 import {
   createOutboundProxyResolver,
   type OutboundProxyResolverPorts,
@@ -28,7 +29,10 @@ const hostOutboundProxyResolver = createOutboundProxyResolver(explicitPorts<Outb
 
 export const resolveHostOutboundProxy = hostOutboundProxyResolver.resolveDesktopOutboundProxy;
 export const getHostOutboundPathSnapshotFor = hostOutboundProxyResolver.getOutboundPathSnapshotFor;
-export const invalidateHostOutboundProxyCache = hostOutboundProxyResolver.invalidateOutboundProxyCache;
+export function invalidateHostOutboundProxyCache(): void {
+  hostOutboundProxyResolver.invalidateOutboundProxyCache();
+  invalidateCliProxyBridgeCache();
+}
 
 export function useHostSystemProxySettings(readSettings: ReadSystemProxySettings | null, chromium: SystemProxySession | null = null): void {
   systemProxySession = readSettings ? createMacSystemProxySession(readSettings, chromium) : null;

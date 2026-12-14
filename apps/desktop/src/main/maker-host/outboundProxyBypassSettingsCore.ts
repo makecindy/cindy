@@ -32,15 +32,34 @@ export function normalizeOutboundProxyBypassDomains(raw: string): string {
   return entries.join(', ');
 }
 
+export function parseOutboundProxyBypassDomainsInput(raw: unknown): string | null {
+  if (typeof raw !== 'string' || raw.length > MAX_OUTBOUND_PROXY_BYPASS_DOMAINS_LENGTH) {
+    return null;
+  }
+  const normalized = normalizeOutboundProxyBypassDomains(raw);
+  if (normalized.length > MAX_OUTBOUND_PROXY_BYPASS_DOMAINS_LENGTH) {
+    return null;
+  }
+  return normalized;
+}
+
 function normalizeSettings(raw: unknown): OutboundProxyBypassSettings {
   if (!raw || typeof raw !== 'object') return { ...DEFAULT_OUTBOUND_PROXY_BYPASS_SETTINGS };
   const candidate = (raw as Record<string, unknown>).domains;
   if (typeof candidate !== 'string') return { ...DEFAULT_OUTBOUND_PROXY_BYPASS_SETTINGS };
-  return {
-    domains: normalizeOutboundProxyBypassDomains(
-      candidate.slice(0, MAX_OUTBOUND_PROXY_BYPASS_DOMAINS_LENGTH),
-    ),
-  };
+  const normalized = normalizeOutboundProxyBypassDomains(candidate);
+  if (normalized.length <= MAX_OUTBOUND_PROXY_BYPASS_DOMAINS_LENGTH) {
+    return { domains: normalized };
+  }
+  const kept: string[] = [];
+  let length = 0;
+  for (const entry of normalized.split(', ')) {
+    const nextLength = kept.length === 0 ? entry.length : length + 2 + entry.length;
+    if (nextLength > MAX_OUTBOUND_PROXY_BYPASS_DOMAINS_LENGTH) break;
+    kept.push(entry);
+    length = nextLength;
+  }
+  return { domains: kept.join(', ') };
 }
 
 export function createOutboundProxyBypassSettingsFile(

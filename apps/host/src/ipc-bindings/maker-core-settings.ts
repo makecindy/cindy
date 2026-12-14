@@ -6,7 +6,7 @@ import {
 } from '../../../desktop/src/main/maker-host/git-safety-settings-store.js';
 import {
   createOutboundProxyBypassSettingsFile,
-  MAX_OUTBOUND_PROXY_BYPASS_DOMAINS_LENGTH,
+  parseOutboundProxyBypassDomainsInput,
 } from '../../../desktop/src/main/maker-host/outboundProxyBypassSettingsCore.js';
 import { createSessionRuntimeFallbackSettingsFile } from '../../../desktop/src/main/maker-host/sessionRuntimeFallbackSettingsCore.js';
 import { createSilentEncryptedRetryStore } from '../../../desktop/src/main/maker-host/silentEncryptedRetryCore.js';
@@ -161,10 +161,11 @@ export function makerCoreSettingsIpcBindings(deps: MakerCoreSettingsDeps): Recor
       return { ...outboundProxyBypassWire(), effective: 'immediate' as const };
     },
     'maker:outbound-proxy-bypass:set': ([domains]) => {
-      if (typeof domains !== 'string' || domains.length > MAX_OUTBOUND_PROXY_BYPASS_DOMAINS_LENGTH) {
+      const normalized = parseOutboundProxyBypassDomainsInput(domains);
+      if (normalized === null) {
         throwIpcError('INVALID_PARAMS', 'outbound proxy bypass domains must be a valid string');
       }
-      outboundProxyBypassStore.writePatch({ domains });
+      outboundProxyBypassStore.writePatch({ domains: normalized });
       invalidateHostOutboundProxyCache();
       return { ...outboundProxyBypassWire(), effective: 'immediate' as const };
     },

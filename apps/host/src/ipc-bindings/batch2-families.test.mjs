@@ -261,6 +261,10 @@ test('maker-compaction and maker-core-settings families persist cleanly and enfo
   assert.deepEqual(await h.invoke('maker:outbound-proxy-bypass:get'), { domains: 'chatgpt.com, .openai.com', isCustomized: true, defaultDomains: '' });
   await assert.rejects(h.invoke('maker:outbound-proxy-bypass:set', 123), { code: 'INVALID_PARAMS' });
   await assert.rejects(h.invoke('maker:outbound-proxy-bypass:set', 'a'.repeat(4097)), { code: 'INVALID_PARAMS' });
+  const commaExpandedOverLimit = Array.from({ length: 400 }, (_, i) => `h${String(i).padStart(3, '0')}.test`).join(',');
+  assert.ok(commaExpandedOverLimit.length <= 4096);
+  await assert.rejects(h.invoke('maker:outbound-proxy-bypass:set', commaExpandedOverLimit), { code: 'INVALID_PARAMS' });
+  assert.deepEqual(await h.invoke('maker:outbound-proxy-bypass:get'), { domains: 'chatgpt.com, .openai.com', isCustomized: true, defaultDomains: '' });
   assert.deepEqual(await h.invoke('maker:outbound-proxy-bypass:reset'), { domains: '', isCustomized: false, defaultDomains: '', effective: 'immediate' });
 
   h.setHeld(true);

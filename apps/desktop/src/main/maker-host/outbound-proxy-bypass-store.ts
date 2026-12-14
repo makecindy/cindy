@@ -13,6 +13,7 @@ export type { OutboundProxyBypassSettings } from './outboundProxyBypassSettingsC
 export {
   MAX_OUTBOUND_PROXY_BYPASS_DOMAINS_LENGTH,
   normalizeOutboundProxyBypassDomains,
+  parseOutboundProxyBypassDomainsInput,
 } from './outboundProxyBypassSettingsCore.js';
 
 const store = createOutboundProxyBypassSettingsFile(() => app.getPath('userData'));

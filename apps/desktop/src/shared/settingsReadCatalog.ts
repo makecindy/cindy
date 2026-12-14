@@ -354,4 +354,5 @@ export const SETTINGS_READ_EXTERNAL_CATALOG = [
   { id: 'about.update', tab: 'about', control: 'AboutSection', kind: 'action', entry: 'about' },
   { id: 'about.logUpload', tab: 'about', control: 'AboutSection', kind: 'action', entry: 'about' },
   { id: 'general.piExtensions', tab: 'general', control: 'PiPackagesSection', kind: 'resource', entry: 'piExtensions' },
+  { id: 'general.outboundProxyBypass', tab: 'general', control: 'OutboundProxyBypassSection', kind: 'external', entry: 'outboundProxyBypass' },
 ] as const;

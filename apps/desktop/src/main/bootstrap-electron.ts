@@ -1220,7 +1220,7 @@ import {
   writeSessionRuntimeFallbackEnabled,
 } from './maker-host/session-runtime-fallback-store.js';
 import {
-  MAX_OUTBOUND_PROXY_BYPASS_DOMAINS_LENGTH,
+  parseOutboundProxyBypassDomainsInput,
   readOutboundProxyBypassSettingsState,
   resetOutboundProxyBypassSettings,
   writeOutboundProxyBypassDomains,
@@ -6865,10 +6865,11 @@ const registerIpcHandlers = () => {
   });
   ipcMain.handle(MAKER_IPC_INVOKE.OUTBOUND_PROXY_BYPASS_SET, async (event, domains: unknown) => {
     assertTrustedAppRendererEvent(event);
-    if (typeof domains !== 'string' || domains.length > MAX_OUTBOUND_PROXY_BYPASS_DOMAINS_LENGTH) {
+    const normalized = parseOutboundProxyBypassDomainsInput(domains);
+    if (normalized === null) {
       throwIpcError('INVALID_PARAMS', 'outbound proxy bypass domains must be a valid string');
     }
-    writeOutboundProxyBypassDomains(domains);
+    writeOutboundProxyBypassDomains(normalized);
     invalidateDesktopOutboundProxyCache();
     return { ...outboundProxyBypassWire(), effective: 'immediate' as const };
   });

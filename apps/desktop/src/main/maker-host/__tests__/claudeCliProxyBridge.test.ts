@@ -9,7 +9,11 @@ vi.mock('../../logger.js', () => ({
 }));
 
 import { startSocks5Stub, type Socks5Stub } from '../../../../../../packages/anthropic-compat-proxy/src/test-socks5-stub.js';
-import { closeCliProxyBridge, ensureCliProxyBridge } from '../cli-proxy-bridge.js';
+import {
+  closeCliProxyBridge,
+  ensureCliProxyBridge,
+  invalidateCliProxyBridgeCache,
+} from '../cli-proxy-bridge.js';
 
 const cleanups: Array<() => Promise<void> | void> = [];
 
@@ -323,5 +327,30 @@ describe('cli-proxy-bridge', () => {
     expect(received).toContain('ok');
     expect(stub.credentials).toEqual([{ username: 'u', password: 'p' }]);
     expect(stub.requests).toEqual([expect.objectContaining({ host: 'daily-cloudcode-pa.googleapis.com', port: 443 })]);
+  });
+
+  it('invalidateCliProxyBridgeCache clears cached worker routes without changing resolver identity', async () => {
+    const onDirectConnection = vi.fn((socket: Socket) => socket.pipe(socket));
+    const targetPort = await listen(createServer(onDirectConnection));
+    const echoPort = await startEchoServer();
+    const stub = await startStub({ tunnelToPort: echoPort });
+    let route: string | null = `socks5://127.0.0.1:${stub.port}`;
+    const resolver = vi.fn(async () => route);
+
+    const url = await ensureCliProxyBridge(resolver, { routeCacheTtlMs: 60_000 });
+    const port = bridgePort(url);
+    const request = connectTo(`127.0.0.1:${targetPort}`);
+
+    expect(await exchange(port, request, 'via-proxy', 'via-proxy')).toContain('via-proxy');
+    expect(stub.requests).toHaveLength(1);
+    expect(onDirectConnection).not.toHaveBeenCalled();
+
+    route = null;
+    invalidateCliProxyBridgeCache();
+
+    expect(await exchange(port, request, 'via-direct', 'via-direct')).toContain('via-direct');
+    expect(stub.requests).toHaveLength(1);
+    expect(onDirectConnection).toHaveBeenCalledTimes(1);
+    expect(resolver).toHaveBeenCalledTimes(2);
   });
 });
