@@ -210,6 +210,7 @@ import { isTaskListSession, isOrcaWorkerSession, orcaWorkerSessionRoute, resolve
 import {
   buildProjectKeyComparisonSet,
   isProjectHidden,
+  mergeSidebarFocusProjects,
   projectKeyComparisonSetHas,
   sidebarSessionsWithHiddenProjectsAsDialogues,
   visibleSidebarProjects,
@@ -1872,15 +1873,6 @@ function ExpandedView({
   );
 
   const sidebarScrollRef = useRef<HTMLDivElement>(null);
-  useSidebarProjectFocus({
-    projects: groupsWithPinnedProjects.projects,
-    projectKeyScope,
-    expand: collapse.expand,
-    sidebarScrollRef,
-    selectedMachineId,
-    isLoadingSessions: sessionsHook.isLoading,
-    isLoadingSidebarSessions,
-  });
 
   useEffect(
     () =>
@@ -1968,6 +1960,25 @@ function ExpandedView({
     pinnedProjectComparisonKeys,
     taskListMode,
   ]);
+
+  const focusableProjects = useMemo(
+    () =>
+      mergeSidebarFocusProjects(
+        groupsWithPinnedProjects.projects,
+        visiblePinnedProjects.map(({ project }) => project),
+        projectKeyScope,
+      ),
+    [groupsWithPinnedProjects.projects, visiblePinnedProjects, projectKeyScope],
+  );
+  useSidebarProjectFocus({
+    projects: focusableProjects,
+    projectKeyScope,
+    expand: collapse.expand,
+    sidebarScrollRef,
+    selectedMachineId,
+    isLoadingSessions: sessionsHook.isLoading,
+    isLoadingSidebarSessions,
+  });
 
   const visiblePinnedEntries = useMemo<PinnedSidebarEntry[]>(() => {
     const entries: PinnedSidebarEntry[] = [

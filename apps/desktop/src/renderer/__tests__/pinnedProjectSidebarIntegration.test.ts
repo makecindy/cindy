@@ -26,6 +26,8 @@ describe('pinned project sidebar integration', () => {
     expect(sidebarSource).toContain('if (filter.projectsAsSet === null) return notHidden;');
     expect(sidebarSource).toContain('filterSidebarProjectNodes(unpinnedProjects, {');
     expect(sidebarSource).toContain('filterSidebarProjectNodes(visibleProjects, {');
+    expect(sidebarSource).toContain('mergeSidebarFocusProjects(');
+    expect(sidebarSource).toContain('projects: focusableProjects,');
   });
 
   it('applies main-process pinned-order broadcasts to every mounted sidebar hook', () => {
