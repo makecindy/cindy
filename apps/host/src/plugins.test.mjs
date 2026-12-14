@@ -447,16 +447,18 @@ test('plugin environment inheritance reaches real workers and their children onl
   await build({ entryPoints: [fileURLToPath(new URL('./plugins/node-worker.ts', import.meta.url))],
     outfile: workerEntry, bundle: true, platform: 'node', format: 'cjs', target: 'node22' });
   const rawEntry = path.join(dir, 'raw.cjs');
-  fs.writeFileSync(rawEntry, 'process.stdout.write(JSON.stringify({ value: process.env.CINDY_PLUGIN_ENV_PROBE ?? null, id: process.env.CINDY_GHOST_ID }));');
+  fs.writeFileSync(rawEntry, 'process.stdout.write(JSON.stringify({ value: process.env.CINDY_PLUGIN_ENV_PROBE ?? null, id: process.env.CINDY_GHOST_ID, cwd: process.cwd() }));');
   fs.writeFileSync(path.join(dir, 'worker.cjs'), String.raw`
     require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
       const request = JSON.parse(line);
       const child = require('node:child_process').spawnSync(process.execPath, [require('node:path').join(__dirname, 'raw.cjs')], { encoding: 'utf8' });
       process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result: {
-        value: process.env.CINDY_PLUGIN_ENV_PROBE ?? null, child: JSON.parse(child.stdout)
+        value: process.env.CINDY_PLUGIN_ENV_PROBE ?? null, cwd: process.cwd(), child: JSON.parse(child.stdout)
       } }) + '\n');
     });
   `);
+  const realTmp = fs.realpathSync(os.tmpdir());
+  const realPluginDir = fs.realpathSync(dir);
   for (const inheritEnv of [false, true]) {
     const ghost = { dir, enabled: true, approval: { state: 'approved', revision: 'env-probe' },
       manifest: { id: 'env-probe', node: { entry: 'worker.cjs', protocol: 'json-rpc-stdio', inheritEnv } } };
@@ -465,7 +467,12 @@ test('plugin environment inheritance reaches real workers and their children onl
       const expected = inheritEnv ? 'synthetic-inherited-value' : null;
       const result = await broker.handleRequest('env-probe', { type: 'node-request', method: 'probe' });
       assert.equal(result.ok, true, JSON.stringify(result));
-      assert.deepEqual(result.result, { value: expected, child: { value: expected, id: 'env-probe' } });
+      const workerCwd = fs.realpathSync(result.result.cwd);
+      assert.notEqual(workerCwd, realTmp, 'plugin worker must not inherit shared os.tmpdir()');
+      assert.notEqual(workerCwd, realPluginDir, 'plugin worker must not lock plugin install dir');
+      assert.deepEqual(fs.readdirSync(workerCwd), [], 'plugin worker isolated cwd must stay empty');
+      assert.deepEqual({ value: result.result.value, child: { value: result.result.child.value, id: result.result.child.id } },
+        { value: expected, child: { value: expected, id: 'env-probe' } });
       const child = createNodePluginProcessFactory(workerEntry)(rawEntry, dir, 'env-probe', [], inheritEnv);
       let output = '';
       child.stdout.on('data', data => { output += data; });
@@ -473,7 +480,11 @@ test('plugin environment inheritance reaches real workers and their children onl
         new Promise((resolve, reject) => { child.on('exit', resolve); child.on('error', reject); }),
         new Promise(resolve => child.stdout.once('end', resolve)),
       ]);
-      assert.deepEqual(JSON.parse(output), { value: expected, id: 'env-probe' });
+      const parsedChild = JSON.parse(output);
+      const childCwd = fs.realpathSync(parsedChild.cwd);
+      assert.notEqual(childCwd, realTmp, 'plugin child must not inherit shared os.tmpdir()');
+      assert.notEqual(childCwd, realPluginDir, 'plugin child must not lock plugin install dir');
+      assert.deepEqual({ value: parsedChild.value, id: parsedChild.id }, { value: expected, id: 'env-probe' });
     } finally { await broker.stopAndWait('env-probe'); broker.destroyAll(); }
   }
 });

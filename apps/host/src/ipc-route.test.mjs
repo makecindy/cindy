@@ -198,7 +198,7 @@ test('admission runs in order and the handler only runs for an admitted call', {
   const documents = [];
   let owner = OWNER;
   const route = createHostIpcRoute({ instanceId: 'host-a', readOwnerStamp: () => owner, unsupported: OTHERS,
-    bindings: { [CHANNEL]: async ([id], ctx) => { documents.push(ctx.callerDocument); return [{ id: `${id}-child` }]; } } });
+    bindings: { [CHANNEL]: async ([id], ctx) => { documents.push({ document: ctx.callerDocument, native: ctx.nativeHostInstance }); return [{ id: `${id}-child` }]; } } });
   const webAuth = createWebAuth();
   const cookie = `cindy_host_web=${webAuth.exchange(webAuth.pair())}`;
   const request = await serve(t, { ipcRoute: route, webAuth });
@@ -232,8 +232,8 @@ test('admission runs in order and the handler only runs for an admitted call', {
 
   const ok = await call(pinned());
   assert.deepEqual([ok.status, ok.body], [200, { ok: true, result: [{ id: 'parent-child' }] }]);
-  assert.equal((await call(pinned({ [HOST_IPC_CALLER_DOCUMENT_HEADER]: 'doc_a-19' }))).status, 200);
-  assert.deepEqual(documents, [undefined, 'doc_a-19']);
+  assert.equal((await call(pinned({ [HOST_IPC_CALLER_DOCUMENT_HEADER]: 'doc_a-19', 'x-cindy-native-host-instance': 'host-a' }))).status, 200);
+  assert.deepEqual(documents, [{ document: undefined, native: undefined }, { document: 'doc_a-19', native: undefined }]);
 
   const paused = await serve(t, { ipcRoute: route, isOwnerReady: () => false });
   assert.deepEqual((await paused(hostIpcPath(CHANNEL), { headers: pinned(), body: { args: ['p'], owner: OWNER } })).body,

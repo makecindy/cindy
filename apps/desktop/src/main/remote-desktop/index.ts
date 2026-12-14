@@ -18,6 +18,7 @@ import {
 } from 'electron';
 import { macPermissionAppPath } from '../../shared/macControlPermission.js';
 import { randomUUID } from 'node:crypto';
+import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { readdirSync } from 'node:fs';
@@ -186,6 +187,11 @@ const permissions = new RemoteDesktopPermissionsService({
     return access.status;
   },
   request: async (permission, isCurrent, signal) => {
+    const service = getActiveRemoteDaemonBridge();
+    if (process.platform === 'darwin' && service?.isDesktopStandby) {
+      const access = await service.desktopPermissions().catch(() => null);
+      if (!isCurrent() || signal.aborted || !access || !access.capture || !access.control) return false;
+    }
     if (permission === 'accessibility') return requestDesktopInputPermission(isCurrent, signal, 'postEvents');
     await enumerateDesktopSources(
       () =>
@@ -405,7 +411,7 @@ let controllerDirectory: RemoteDesktopControllerDirectory | null = null;
 let privacyRequested = false;
 export function syncControlledOverlay(): void {
   const bridge = getActiveRemoteDaemonBridge();
-  if (bridge?.isConnected) {
+  if (bridge?.isConnected && !remoteDesktop.state) {
     const active = bridge.currentRemoteDesktop;
     controlledOverlay.update(active ? {
       displayId: active.displayId,
@@ -1357,6 +1363,25 @@ export async function requestRemoteDesktop(
     }
     throw new Error('DESKTOP_UNAVAILABLE');
   }
+  const service = getActiveRemoteDaemonBridge();
+  const isObjectRequest = value !== null && typeof value === 'object' && !Array.isArray(value);
+  const requestOp = isObjectRequest ? (value as { op?: unknown }).op : undefined;
+  const isHandoffStart =
+    requestOp === 'start' &&
+    typeof (value as { handoffRequestId?: unknown }).handoffRequestId === 'string' &&
+    (value as { handoffRequestId: string }).handoffRequestId.length > 0;
+  if (
+    source === 'relay' &&
+    service?.isDesktopStandby &&
+    !remoteDesktop.state &&
+    requestOp !== 'credential' &&
+    !isHandoffStart
+  ) {
+    const access = !service.currentRemoteDesktop
+      ? await service.desktopPermissions().catch(() => null)
+      : { capture: true, control: true };
+    if (access?.capture && access.control) return service.requestDesktop(peer, value);
+  }
   if (
     (process.platform === 'darwin' || process.platform === 'linux') &&
     value !== null &&
@@ -2207,6 +2232,7 @@ export function registerRemoteDesktopIpc(
     return {
       enabled,
       permissionGuide: permissions.guideOpen,
+      ...(bridge?.isDesktopStandby ? { backgroundService: true } : {}),
       ...(active?.lease ? { daemonSession: active.controlling ? 'controlling' : 'viewing' } : {}),
       ...(enabled && checkWindowsSupport === true
         ? { windowsSupport: await readWindowsDesktopSupport() }
@@ -2241,11 +2267,31 @@ export function registerRemoteDesktopIpc(
       remoteDesktop.stop(undefined, undefined, 'disabled');
       permissions.dismiss();
     } else {
-      await permissions.showIfNeeded(() => readDeviceLinkSettings().remoteDesktopEnabled);
+      const service = getActiveRemoteDaemonBridge();
+      const daemonReady =
+        process.platform === 'darwin' && service?.isDesktopStandby
+          ? await service.desktopPermissions().then((access) => access.capture && access.control, () => false)
+          : false;
+      if (!daemonReady) {
+        await permissions.showIfNeeded(() => readDeviceLinkSettings().remoteDesktopEnabled);
+      }
     }
   });
   ipcMain.handle(DESKTOP_LOCAL.PERMISSIONS, async (event) => {
     assertTrustedAppRendererEvent(event);
+    const service = getActiveRemoteDaemonBridge();
+    if (process.platform === 'darwin' && service?.isDesktopStandby) {
+      const access = await service.desktopPermissions().catch(() => null);
+      if (access) {
+        return {
+          screenRecording: access.capture ? 'granted' : 'missing',
+          accessibility: access.control ? 'granted' : 'missing',
+          appBundlePath: path.join(app.getPath('userData'), 'remote-desktop-service', 'current', 'CindyRemoteDaemon.app'),
+          permissionAppName: 'Cindy Remote Daemon',
+          separateWindowRetries: access.capture && access.control ? [] : permissions.separateWindowRetries,
+        };
+      }
+    }
     const status = await permissions.read();
     const bundle = macPermissionAppPath(process.platform, process.execPath);
     return {
@@ -2268,7 +2314,7 @@ export function registerRemoteDesktopIpc(
   ipcMain.handle(DESKTOP_LOCAL.STOP, async (event) => {
     assertTrustedAppRendererEvent(event);
     const bridge = getActiveRemoteDaemonBridge();
-    if (bridge?.isConnected) {
+    if (bridge?.isConnected && !remoteDesktop.state) {
       const lease = bridge.currentRemoteDesktop?.lease;
       if (lease) await bridge.stopRemoteDesktopLease(lease);
       return;

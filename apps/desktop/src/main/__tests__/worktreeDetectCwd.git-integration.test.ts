@@ -468,8 +468,34 @@ it('keeps checkout pending when a post-checkout hook fails on the only excluded 
   expect(created.ok, JSON.stringify(created)).toBe(true);
   if (!created.ok) return;
   expect(await fs.readFile(path.join(created.meta.path, 'hook-ran'), 'utf8')).toBe('ran');
-  await expect(ensureBackgroundCheckoutReady(sessionId)).rejects.toThrow('pathspec');
+  await expect(ensureBackgroundCheckoutReady(sessionId)).rejects.toThrow('HEAD -- .claude failed with exit code 1');
   expect(metadata.get(sessionId)?.backgroundCheckoutPending).toBe(true);
+}, 30_000);
+
+it.each(['.', '.claude'])('keeps a real smudge failure in %s visible at first send', async (directory) => {
+  fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-worktree-smudge-'));
+  vi.spyOn(app, 'getPath').mockReturnValue(fixture);
+  const git = (...args: string[]) => exec('git', args, { cwd: fixture, windowsHide: true, timeout: 10_000 });
+  await git('init', '-b', 'main');
+  const trackedDirectory = path.join(fixture, directory);
+  await fs.mkdir(trackedDirectory, { recursive: true });
+  await fs.writeFile(path.join(trackedDirectory, '.gitattributes'), 'broken.txt filter=fixture-failure\n');
+  await fs.writeFile(path.join(trackedDirectory, 'broken.txt'), 'tracked');
+  await git('add', '.');
+  await git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'fixture');
+  await git('config', 'filter.fixture-failure.smudge', 'false');
+  await git('config', 'filter.fixture-failure.required', 'true');
+
+  const sessionId = 'smudge-failure';
+  const created = await createWorktree(
+    { sessionId, baseRepo: fixture, name: sessionId, sourceBranch: 'main' },
+    { trackBackgroundCheckout: true },
+  );
+  expect(created.ok, JSON.stringify(created)).toBe(true);
+  await expect(ensureBackgroundCheckoutReady(sessionId)).rejects.toThrow('fixture-failure');
+  await awaitBackgroundCheckout(sessionId);
+  expect(metadata.get(sessionId)?.backgroundCheckoutPending).toBe(true);
+  await expect(ensureBackgroundCheckoutReady(sessionId)).rejects.toThrow('fixture-failure');
 }, 30_000);
 
 it.each([
@@ -496,6 +522,8 @@ it.each([
   await git(repo, 'commit', '--allow-empty', '-m', 'init');
 
   const verifyCheckout = async (cwd: string) => {
+    const indexPath = await git(cwd, 'rev-parse', '--git-path', 'index');
+    expect((await fs.stat(path.resolve(cwd, indexPath))).isFile()).toBe(true);
     expect(await git(cwd, 'ls-files', '-z')).toBe(files.map(file => file + '\0').join(''));
     await git(cwd, 'diff', '--cached', '--quiet', 'HEAD');
     for (const file of files) expect(await fs.readFile(path.join(cwd, file), 'utf8')).toBe(file);
