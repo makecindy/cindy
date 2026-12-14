@@ -50,6 +50,7 @@ import {
   readActiveModelGroupBindingForDispatch,
   readModelGroupBindingForDispatch,
   readModelGroupRoutedAccount,
+  readScheduledBaselineModelGroupState,
   subscribeModelGroupSessionBindings,
   unbindModelGroupSession,
 } from '../sessionBindings.js';
@@ -689,10 +690,128 @@ describe('computeModelGroupSwitchOffer', () => {
     });
   });
 
-  it('offers nothing without a record and does not read the task', async () => {
+  it('offers nothing without a record or scheduled model group and skips candidate facts', async () => {
     const d = deps({ pickedKey: null });
     expect(await computeModelGroupSwitchOffer(d, 's1')).toBeNull();
-    expect(d.readSession).not.toHaveBeenCalled();
+    expect(d.candidateFacts).not.toHaveBeenCalled();
+  });
+
+  it('uses the active scheduled baseline modelGroupId for manual and automatic recovery even when the session has a different permanent binding', async () => {
+    const acpCandidate: ModelGroupCandidate = {
+      agentKind: 'acp',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      model: 'claude-sonnet-5-5',
+      agentDeviceId: 'mac-mini',
+    };
+    const localClaude: ModelGroupCandidate = {
+      agentKind: 'cc',
+      providerId: 'anthropic',
+      model: 'claude-sonnet-5-5',
+    };
+    const scheduledRoute: ModelGroupRoute = {
+      id: 'src:sonnet',
+      name: 'Sonnet 5.5',
+      strategy: 'order',
+      candidates: [acpCandidate, localClaude],
+    };
+    const baseline = JSON.stringify({
+      scopeId: 'sched-1',
+      modelGroupId: 'src:sonnet',
+      agentKind: 'codex',
+      agentDeviceId: null,
+      model: 'gpt',
+      providerId: 'acct-a',
+      effort: 'high',
+      fastMode: false,
+    });
+    const d = deps({
+      config: { routes: [route('order'), scheduledRoute] },
+      row: {
+        agentKind: 'acp',
+        providerId: acpCandidate.providerId,
+        model: acpCandidate.model,
+        agentDeviceId: acpCandidate.agentDeviceId,
+        scheduledModelBaseline: baseline,
+      },
+      facts: [fact('Antigravity', used(100)), fact('Anthropic', used(20))],
+    });
+    expect(await computeModelGroupSwitchOffer(d, 's1')).toMatchObject({
+      selection: { type: 'route', id: 'src:sonnet' },
+      agentKind: 'cc',
+      providerId: 'anthropic',
+      model: 'claude-sonnet-5-5',
+      crossEngine: true,
+      crossLocation: true,
+    });
+    expect(await computeModelGroupSwitchOffer(d, 's1', {
+      current: acpCandidate,
+      visited: new Set(),
+      accountUnavailable: true,
+      recordUnavailable: vi.fn(),
+    })).toMatchObject({
+      selection: { type: 'route', id: 'src:sonnet' },
+      agentKind: 'cc',
+      providerId: 'anthropic',
+      model: 'claude-sonnet-5-5',
+      crossEngine: true,
+      crossLocation: true,
+    });
+
+    const unbound = deps({
+      pickedKey: null,
+      config: { routes: [scheduledRoute] },
+      row: {
+        agentKind: 'acp',
+        providerId: acpCandidate.providerId,
+        model: acpCandidate.model,
+        agentDeviceId: acpCandidate.agentDeviceId,
+        scheduledModelBaseline: baseline,
+      },
+      facts: [fact('Antigravity', used(100)), fact('Anthropic', used(20))],
+    });
+    expect(await computeModelGroupSwitchOffer(unbound, 's1')).toMatchObject({
+      selection: { type: 'route', id: 'src:sonnet' },
+      providerId: 'anthropic',
+    });
+
+    const fixedOverride = deps({
+      row: {
+        scheduledModelBaseline: JSON.stringify({
+          scopeId: 'sched-fixed',
+          agentKind: 'codex',
+          agentDeviceId: null,
+          model: 'gpt',
+          providerId: 'acct-a',
+          effort: 'high',
+          fastMode: false,
+        }),
+      },
+    });
+    expect(await computeModelGroupSwitchOffer(fixedOverride, 's1')).toBeNull();
+    expect(fixedOverride.candidateFacts).not.toHaveBeenCalled();
+
+    expect(readScheduledBaselineModelGroupState(baseline)).toEqual({
+      active: true,
+      selection: { type: 'route', id: 'src:sonnet' },
+    });
+    expect(readScheduledBaselineModelGroupState(JSON.stringify({
+      scopeId: 'sched-fixed',
+      agentKind: 'codex',
+      model: 'gpt',
+      providerId: 'acct-a',
+      effort: null,
+      fastMode: false,
+    }))).toEqual({ active: true, selection: null });
+    expect(readScheduledBaselineModelGroupState(JSON.stringify({
+      scopeId: 'pending-bot',
+      pendingBotProfileVersion: 2,
+      modelGroupId: 'src:sonnet',
+      agentKind: 'codex',
+      model: 'gpt',
+      providerId: 'acct-a',
+      effort: null,
+      fastMode: false,
+    }))).toEqual({ active: false });
   });
 
   it('offers nothing while the task is on another model, and offers again once it is on the recorded one', async () => {

@@ -3208,8 +3208,8 @@
       },
       "linuxUpdates": {
         "title": "Instalación y actualizaciones de Linux",
-        "description": "Ubuntu utiliza paquetes .deb del sistema. Arch Linux y Omarchy utilizan el instalador de usuario administrado con la misma carga útil .deb verificada, sin un administrador de paquetes Debian.",
-        "item1": "Ubuntu: usa sudo apt install ./cindy-<version>-<arch>.deb. Arch/Omarchy: sigue en docs/linux.md la guía de instalación en el directorio de usuario.",
+        "description": "Ubuntu utiliza paquetes .deb del sistema. Arch Linux, Omarchy y Fedora utilizan el instalador de usuario administrado con la misma carga útil .deb verificada, sin un administrador de paquetes Debian.",
+        "item1": "Ubuntu: usa sudo apt install ./cindy-<version>-<arch>.deb. Arch/Omarchy/Fedora: sigue en docs/linux.md la guía de instalación en el directorio de usuario.",
         "item2": "Después de elegir Actualizar, las instalaciones .deb del sistema solicitan autorización; las instalaciones gestionadas en el directorio de usuario cambian de versión sin contraseña del sistema. Otras instalaciones gestionadas por paquetes usan su propio gestor de paquetes.",
         "item3": "Linux x64 y arm64 admiten el canal Beta. Las instalaciones gestionadas en el directorio de usuario pueden instalar actualizaciones automáticamente en reposo; las instalaciones .deb del sistema autorizadas sin contraseña también pueden hacerlo en reposo, mientras que las demás solo las aplican cuando eliges reiniciar."
       },
@@ -10622,6 +10622,7 @@
         "uiHost": "Proporcionar interfaces y acciones del anfitrión en Cindy",
         "uiHostAccess": "{{subject}}: {{access}}",
         "hostUi": {
+          "composerPet": "Mostrar una mascota sobre el cuadro de texto. Recibe los movimientos relativos del puntero en el chat, la actividad de escritura, la posición del cursor y el estado de la tarea, sin el texto del mensaje.",
           "viewScope": "Mostrar una página del complemento ({{scope}})",
           "view": "Mostrar una página {{scope}} con «{{name}}»",
           "resource": "Usar el recurso de {{kind}} «{{name}}»",
