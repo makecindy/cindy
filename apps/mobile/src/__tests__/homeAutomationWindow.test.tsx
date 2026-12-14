@@ -10,9 +10,11 @@ import { expect, it, vi } from 'vitest';
 import { getRemoteSessionPreviewCollapse, toRemoteSessionListItem } from '@cindy/maker-shared/session-list';
 import {
   configureReorderDragPan,
+  createDragOrHoldOptionsController,
   REORDER_DRAG_HOLD_MS,
 } from '@/session/dragOrHoldOptions';
 import { buildHomeProjectChildOffsets, resolveHomeProjectChildAnchor, resolveHomeProjectChildWindow, shouldWindowHomeProjectChildren } from '@/session/homeProjectChildWindow';
+import { projectDropIndexFromY } from '@/session/homeProjectOrder';
 import type { HomeActiveSelection } from '@/session/HomeActiveSelectionContext';
 
 const source = ts.createSourceFile('HomeSurface.tsx', readFileSync(resolve(process.cwd(), 'src/session/HomeSurface.tsx'), 'utf8'),
@@ -159,6 +161,35 @@ it('keeps task data out of the project drag worklet and requires long press befo
   expect(pinnedStart).toHaveBeenCalledWith(220);
   expect(pinnedMove).toHaveBeenCalledWith(260);
   expect(pinnedFinish).toHaveBeenCalledOnce();
+});
+
+it.each(['beginProjectDrag', 'beginPinnedDrag'])('%s places the drag preview in home-local coordinates', (name) => {
+  const code = ts.transpileModule(`const begin = ${extractGestureInitializer('HomeScreenContent', name)};`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  for (const rootX of [0, 36]) {
+    const node = (x: number, y: number, width: number, height: number) => ({
+      measureInWindow: (measure: (...values: number[]) => void) => measure(x, y, width, height),
+    });
+    const rows = { current: new Map([['a', node(rootX + 12, 160, 376, 56)], ['b', node(rootX + 12, 216, 376, 56)]]) };
+    const dragY = { value: 0 };
+    const update = vi.fn();
+    const hold = { current: createDragOrHoldOptionsController() };
+    const bindings = {
+      useCallback: (fn: unknown) => fn, playHaptic: vi.fn(), swipeRegistry: { closeOpenRow: vi.fn() },
+      accountGeneration: 1, homeAccountGenerationRef: { current: 1 }, homeRootRef: { current: node(rootX, 24, 400, 720) },
+      sections: [], visibleProjectKeys: ['a', 'b'], visiblePins: ['a', 'b'].map(id => ({ session: { id } })),
+      projectDropIndexFromY, projectHeaderRefs: rows, pinnedRowRefs: rows, projectOptionOpenersRef: { current: new Map() },
+      projectDragEpochRef: { current: 0 }, pinnedDragEpochRef: { current: 0 },
+      projectDragRef: { current: null }, pinnedDragRef: { current: null },
+      projectDragHoldControllerRef: hold, pinnedDragHoldControllerRef: hold,
+      projectDragY: dragY, pinnedDragY: dragY, setProjectDrag: update, setPinnedDrag: update,
+    };
+    const begin = new Function(...Object.keys(bindings), `${code}; return begin;`)(...Object.values(bindings));
+    begin({ absoluteY: 188, key: 'a', title: 'A', count: 1 });
+    expect(update).toHaveBeenCalledWith(expect.objectContaining({ x: 12, width: 376, height: 56, rootY: 24 }));
+    expect(dragY.value).toBe(136);
+  }
 });
 
 function renderChildren(count: number, anchor: number, old = false, activeSelection: HomeActiveSelection = {}) {
