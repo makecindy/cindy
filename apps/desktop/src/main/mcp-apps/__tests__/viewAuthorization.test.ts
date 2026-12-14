@@ -12,7 +12,7 @@ import type { RequestOptions } from '@modelcontextprotocol/sdk/shared/protocol.j
 import type { JSONRPCMessage, Notification } from '@modelcontextprotocol/sdk/types.js';
 import type { McpAppRecord } from '../../../shared/mcpApps.js';
 import {
-  chooseMcpAppSuspendedSave, decideMcpAppHostRetention, decideMcpAppRetainedClose, decideMcpAppViewSlot, finishMcpAppRetention,
+  chooseMcpAppSuspendedSave, decideMcpAppRetention, decideMcpAppRetainedClose, decideMcpAppViewSlot, finishMcpAppRetention,
   type McpAppRetentionEntry,
 } from '../../../shared/mcpAppRetention.js';
 import { AppConnection, type AppServerConfig } from '../connection.js';
@@ -1896,7 +1896,7 @@ it.each([
   await vi.advanceTimersByTimeAsync(700);
   await f.host.setSuspended(caller, 'task', viewId, true, input.windowHidden);
   const view = { viewId, caller, owner: 'owner', generation: 1, lastInteractionAt: 0 };
-  const decision = decideMcpAppHostRetention([], view, {
+  const decision = decideMcpAppRetention([], view, { layer: 'host',
     ...input, now: Date.now(), offscreenSince, plugin: true, suspended: true,
     hiddenSuspended: input.windowHidden, resuming: false, closing: false, waitingForThisCaller: false,
   });
@@ -1932,7 +1932,7 @@ it('matches desktop plugin eviction and leaves custom MCP outside the Host pool'
   const planned: string[] = [];
   const register = async (host: McpAppsHost, viewId: string, caller: string, plugin: boolean, lastInteractionAt: number) => {
     await host.setSuspended(caller, 'task', viewId, true);
-    const decision = decideMcpAppHostRetention(retained, { viewId, caller, owner: 'owner', generation: 1, lastInteractionAt }, {
+    const decision = decideMcpAppRetention(retained, { viewId, caller, owner: 'owner', generation: 1, lastInteractionAt }, { layer: 'host',
       now: Date.now(), offscreenSince, plugin, suspended: true, hiddenSuspended: false,
       windowHidden: false, resource: false, resuming: false, closing: false, waitingForThisCaller: false,
     });
@@ -1986,9 +1986,9 @@ it.each([{ caller: 'renderer:1', limit: 16 }, { caller: 'device:phone', limit: 4
       const stop = f.host.requestRetainedViewSlot(caller);
       await f.host.setSuspended(caller, 'task', f.viewId, true);
       const since = Date.now();
-      const hostDecision = decideMcpAppHostRetention([], {
+      const hostDecision = decideMcpAppRetention([], {
         viewId: f.viewId, caller, owner: 'owner', generation: 1, lastInteractionAt: 0,
-      }, {
+      }, { layer: 'host',
         now: since, offscreenSince: since, resource: false, plugin: true, windowHidden: false,
         suspended: true, hiddenSuspended: false, resuming: false, closing: false, waitingForThisCaller: true,
       });

@@ -78,7 +78,7 @@ vi.mock('@cindy/maker-shared/mcp-app-controller', async importOriginal => {
 });
 import { McpAppCard } from '../McpAppCard';
 import {
-  decideMcpAppWindowRetention, finishMcpAppRetention, type McpAppRetentionEntry,
+  decideMcpAppRetention, finishMcpAppRetention, type McpAppRetentionEntry,
 } from '../../../../shared/mcpAppRetention';
 import { GhostWebviewBody } from '@/cindy-brain/ghostPanelBody';
 import { GhostPanelGuestRegistry } from '../../../../main/cindy-brain/ghostPanelGuestRegistry';
@@ -1427,7 +1427,7 @@ it('shares two offscreen slots between plugin and custom MCP cards and evicts th
     const evictions: string[] = [];
     for (const [index, callback] of callbacks.entries()) {
       const view = { viewId: `view-${index + 1}`, caller: 'renderer:1', owner: 'owner', generation: 1, lastInteractionAt: 0 };
-      const planned = decideMcpAppWindowRetention(pool, view, {
+      const planned = decideMcpAppRetention(pool, view, { layer: 'window',
         now: Date.now(), windowVisible: true, regionVisible: true, intersecting: false,
         wasVisible: true, revealed: false, localPlugin: index === 1, eligible: true, resource: false,
       });
@@ -1995,7 +1995,7 @@ it.each([
   let generation = 0;
   let wasVisible = true;
   const replay = (windowVisible: boolean, intersecting: boolean) => {
-    const result = decideMcpAppWindowRetention(retained, { ...scope, generation: generation + 1 }, {
+    const result = decideMcpAppRetention(retained, { ...scope, generation: generation + 1 }, { layer: 'window',
       now: Date.now(), windowVisible, intersecting, wasVisible, regionVisible: true,
       revealed: true, localPlugin: true, eligible: true, resource: kind === 'resource',
     });

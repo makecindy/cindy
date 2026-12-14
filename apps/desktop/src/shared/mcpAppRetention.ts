@@ -41,7 +41,7 @@ function insert(pool: Pool, entry: McpAppRetentionEntry, desktop: boolean) {
   return { retained, evicted };
 }
 
-export function decideMcpAppWindowRetention(pool: Pool, view: RetentionView, input: {
+function decideWindowRetention(pool: Pool, view: RetentionView, input: {
   now: number;
   windowVisible: boolean;
   regionVisible: boolean;
@@ -71,7 +71,7 @@ export function decideMcpAppWindowRetention(pool: Pool, view: RetentionView, inp
     offscreenBeforeHide: false };
 }
 
-export function decideMcpAppHostRetention(pool: Pool, view: RetentionView, input: {
+function decideHostRetention(pool: Pool, view: RetentionView, input: {
   now: number;
   offscreenSince: number;
   windowHidden: boolean;
@@ -101,6 +101,16 @@ export function decideMcpAppHostRetention(pool: Pool, view: RetentionView, input
   const decision = insert(retained, entry, true);
   return { retained: decision.retained, evicted: [...evicted, ...decision.evicted],
     reply: decision.retained.includes(entry) ? 'keep-waiting' : 'evict', consumedWaiter: false };
+}
+
+type WindowRetentionInput = Parameters<typeof decideWindowRetention>[2];
+type HostRetentionInput = Parameters<typeof decideHostRetention>[2];
+type RetentionInput = { layer: 'window' } & WindowRetentionInput | { layer: 'host' } & HostRetentionInput;
+
+export function decideMcpAppRetention(pool: Pool, view: RetentionView, input: { layer: 'window' } & WindowRetentionInput): ReturnType<typeof decideWindowRetention>;
+export function decideMcpAppRetention(pool: Pool, view: RetentionView, input: { layer: 'host' } & HostRetentionInput): ReturnType<typeof decideHostRetention>;
+export function decideMcpAppRetention(pool: Pool, view: RetentionView, input: RetentionInput) {
+  return input.layer === 'window' ? decideWindowRetention(pool, view, input) : decideHostRetention(pool, view, input);
 }
 
 export function decideMcpAppViewSlot(pool: Pool, input: {

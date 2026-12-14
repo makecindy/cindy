@@ -1,9 +1,8 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import {
-  decideMcpAppHostRetention,
+  decideMcpAppRetention,
   decideMcpAppRetainedClose,
   decideMcpAppViewSlot,
-  decideMcpAppWindowRetention,
   finishMcpAppRetention,
   type McpAppRetentionEntry,
 } from '../../../shared/mcpAppRetention.js';
@@ -23,10 +22,10 @@ afterEach(() => vi.useRealTimers());
 it('replays a delayed Host request from the original offscreen time', () => {
   vi.useFakeTimers();
   vi.setSystemTime(10_000);
-  const window = decideMcpAppWindowRetention([], view, { ...windowState, now: Date.now() });
+  const window = decideMcpAppRetention([], view, { layer: 'window', ...windowState, now: Date.now() });
   const [entry] = window.retained;
   vi.advanceTimersByTime(4_999);
-  const request = () => decideMcpAppHostRetention([], view, {
+  const request = () => decideMcpAppRetention([], view, { layer: 'host',
     ...hostState, now: Date.now(), offscreenSince: entry.offscreenSince,
   });
   expect(request()).toMatchObject({ reply: 'keep-waiting', retained: [{ expiresAt: 15_000 }] });
@@ -35,9 +34,9 @@ it('replays a delayed Host request from the original offscreen time', () => {
 });
 
 it('keeps the initial offscreen pause when the window is subsequently minimized', () => {
-  const first = decideMcpAppWindowRetention([], view, { ...windowState, now: 1_000 });
+  const first = decideMcpAppRetention([], view, { layer: 'window', ...windowState, now: 1_000 });
   expect(first.suspend).toBe(false);
-  const minimized = decideMcpAppWindowRetention(first.retained, { ...view, generation: 2 }, {
+  const minimized = decideMcpAppRetention(first.retained, { ...view, generation: 2 }, { layer: 'window',
     ...windowState, now: 1_500, windowVisible: false, wasVisible: false,
   });
   expect(minimized).toMatchObject({
@@ -54,7 +53,7 @@ it('filters expired and former-owner Host entries before selecting the least rec
     entry('cold', 'renderer:3', 980, 6_000),
     entry('expired', 'renderer:4', 999, 1_999),
   ]);
-  const result = decideMcpAppHostRetention(pool, { ...view, lastInteractionAt: 1_100 }, {
+  const result = decideMcpAppRetention(pool, { ...view, lastInteractionAt: 1_100 }, { layer: 'host',
     ...hostState, now: 2_000, offscreenSince: 1_100,
   });
   expect(result.evicted.map(item => item.viewId)).toEqual(['former', 'expired', 'cold']);
@@ -64,7 +63,7 @@ it('filters expired and former-owner Host entries before selecting the least rec
 });
 
 it('queues a foreground request for its own window and does not spend the slot until disposal', () => {
-  const pool = decideMcpAppHostRetention([], view, { ...hostState, now: 1_000, offscreenSince: 1_000 }).retained;
+  const pool = decideMcpAppRetention([], view, { layer: 'host', ...hostState, now: 1_000, offscreenSince: 1_000 }).retained;
   const slot = { owner: 'owner', caller: view.caller, mountedForCaller: 16 };
   expect(decideMcpAppViewSlot(pool, { ...slot, waiting: false })).toEqual({ admission: 'reject' });
   expect(decideMcpAppViewSlot(pool, { ...slot, waiting: true })).toEqual({ admission: 'queue', evict: pool[0] });
@@ -78,7 +77,7 @@ it.each([
   ['hidden-activity', 'host-eviction', 'timer'],
   ['host-eviction', 'timer', 'hidden-activity'],
 ] as const)('closes the current generation once when completion arrives as %s, %s, %s', (...events) => {
-  const pool = decideMcpAppWindowRetention([], { ...view, generation: 2 }, {
+  const pool = decideMcpAppRetention([], { ...view, generation: 2 }, { layer: 'window',
     ...windowState, now: 10_000, windowVisible: false, intersecting: true,
   }).retained;
   const stale = finishMcpAppRetention(pool, { ...view, now: 40_000, event: 'timer' });
