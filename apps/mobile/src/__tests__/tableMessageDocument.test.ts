@@ -126,13 +126,17 @@ describe('bounded message document protocol', () => {
   });
 });
 
+function mountTableShell() {
+  document.documentElement.innerHTML = new DOMParser().parseFromString(TABLE_MESSAGE_SHELL, 'text/html').documentElement.innerHTML;
+  const postMessage = vi.fn<(value: string) => void>();
+  Object.assign(window, { ResizeObserver: class { observe() {} disconnect() {} },
+    ReactNativeWebView: { postMessage }, requestAnimationFrame: (run: () => void) => { run(); return 1; } });
+  document.querySelectorAll('script').forEach(script => window.eval(script.textContent ?? ''));
+  return postMessage;
+}
+
 describe('trusted shell updates', () => {
-  beforeEach(() => {
-    document.documentElement.innerHTML = new DOMParser().parseFromString(TABLE_MESSAGE_SHELL, 'text/html').documentElement.innerHTML;
-    Object.assign(window, { ResizeObserver: class { observe() {} disconnect() {} },
-      ReactNativeWebView: { postMessage: vi.fn() }, requestAnimationFrame: (run: () => void) => { run(); return 1; } });
-    for (const script of document.querySelectorAll('script')) window.eval(script.textContent ?? '');
-  });
+  beforeEach(() => { mountTableShell(); });
   it('reflows a wider table without replacing the DOM range during a resize', () => {
     const narrow = build(markdown, 280);
     window.eval(tableMessageUpdateScript({ revision: 'narrow', html: narrow.html,
@@ -224,15 +228,15 @@ describe('actual message carrier lifecycle', () => {
     runtime = new RichContentRuntime(); root = createRoot(document.createElement('div'));
   });
   afterEach(() => { act(() => root.unmount()); runtime.clear(); vi.useRealTimers(); });
-  const draw = (text = source, visible = true, advance = 250, step: ReadingScale = 'md') => {
+  const draw = (text = source, visible = true, advance = 250, step: ReadingScale = 'md', width = 360, selectable = true) => {
     act(() => root.render(createElement(ReadingScaleContext.Provider, { value: step },
       createElement(RichContentContext.Provider, { value: runtime },
       createElement(TableDocumentRowContext.Provider, { value: { key: 'row', visible, pin: native.pin } },
         createElement(SelectionQuoteContext.Provider, { value: context },
           createElement(TableView, { text, blocks: parseMobileMarkdown(text), layout,
-            documentKey: 'one-message', selectable: true, initialHeight: 120,
+            documentKey: 'one-message', selectable, initialHeight: 120,
             onReadyChange: ready, onFailure: fail })))))));
-    act(() => native.layout({ nativeEvent: { layout: { width: 360 } } }));
+    act(() => native.layout({ nativeEvent: { layout: { width } } }));
     act(() => vi.advanceTimersByTime(advance));
   };
   const payload = () => {
@@ -296,12 +300,12 @@ describe('actual message carrier lifecycle', () => {
   it('retains the selected document outside the viewport, then releases and restores its measured height', () => {
     draw(); const first = load();
     send({ kind: 'height', revision: first.revision, height: 430, width: 360, slots: [] });
-    send({ kind: 'selection', revision: first.revision, active: true });
+    send({ kind: 'selection', revision: first.selectionRevision ?? first.revision, active: true });
     draw(source, false);
     expect(native.live).toBe(1); expect(native.pin).toHaveBeenLastCalledWith('row', true, expect.any(String));
     expect(ready).toHaveBeenLastCalledWith(true);
     const previousMount = native.props;
-    send({ kind: 'selection', revision: payload().revision, active: false });
+    send({ kind: 'selection', revision: payload().selectionRevision ?? payload().revision, active: false });
     expect(native.live).toBe(0);
     expect(ready).toHaveBeenLastCalledWith(false);
     act(() => runtime.onScroll());
@@ -316,6 +320,81 @@ describe('actual message carrier lifecycle', () => {
     expect(ready).toHaveBeenLastCalledWith(false);
     send({ kind: 'height', revision: current.revision, height: 431, width: 360, slots: [] });
     expect(ready).toHaveBeenLastCalledWith(true);
+  });
+  function queueTableSelection(initial: TableMessageDocument) {
+    const bridge = mountTableShell();
+    window.eval(tableMessageUpdateScript(initial));
+    return (active: boolean) => {
+      const selection = window.getSelection()!;
+      selection.removeAllRanges();
+      if (active) {
+        const range = document.createRange();
+        range.selectNodeContents(document.querySelector('tbody td')!);
+        selection.addRange(range);
+        expect(String(selection)).toBe('甲');
+      }
+      document.dispatchEvent(new Event('selectionchange'));
+      const event = JSON.parse(bridge.mock.calls.at(-1)![0]) as unknown;
+      expect(event).toMatchObject({ kind: 'selection', active });
+      return event;
+    };
+  }
+  it('keeps a range alive when the native selection arrives after a tablet pane narrows', () => {
+    draw(source, true, 250, 'md', 700);
+    const old = load();
+    const select = queueTableSelection(old);
+    const event = select(true);
+    const sameWebView = native.props.source;
+    act(() => native.layout({ nativeEvent: { layout: { width: 282 } } }));
+    const narrow = payload();
+    expect(narrow.revision).not.toBe(old.revision);
+    window.eval(tableMessageUpdateScript(narrow));
+    expect(String(window.getSelection())).toBe('甲');
+    send(event);
+    draw(source, false, 250, 'md', 282);
+    expect(native.live).toBe(1);
+    expect(native.pin).toHaveBeenLastCalledWith('row', true, expect.any(String));
+    expect(native.props.source).toBe(sameWebView);
+  });
+  it('unpins a narrow-pane row when a queued selection clear crosses the resize', () => {
+    draw(source, true, 250, 'md', 700);
+    const old = load();
+    const select = queueTableSelection(old);
+    send(select(true));
+    const clear = select(false);
+    draw(source, false, 250, 'md', 282);
+    const narrow = payload();
+    expect(narrow.revision).not.toBe(old.revision);
+    expect(native.live).toBe(1);
+    window.eval(tableMessageUpdateScript(narrow));
+    send(clear);
+    expect(native.live).toBe(0);
+    expect(native.pin).toHaveBeenLastCalledWith('row', false, expect.any(String));
+  });
+  it('never pins a replacement document or a re-enabled selection policy with an obsolete range', () => {
+    draw();
+    const first = load();
+    const oldRange = queueTableSelection(first)(true);
+    draw(source, true, 250, 'md', 360, false);
+    const disabled = payload();
+    expect(disabled.selectable).toBe(false);
+    native.pin.mockClear();
+    send(oldRange);
+    expect(native.pin).not.toHaveBeenCalled();
+    draw();
+    const enabled = payload();
+    expect(enabled.selectionRevision).not.toBe(first.selectionRevision);
+    const currentRange = queueTableSelection(enabled)(true);
+    send(oldRange);
+    expect(native.pin).not.toHaveBeenCalled();
+    send(currentRange);
+    expect(native.pin).toHaveBeenLastCalledWith('row', true, expect.any(String));
+
+    draw(source + '\n\nDifferent message');
+    load();
+    native.pin.mockClear();
+    send(currentRange);
+    expect(native.pin).not.toHaveBeenCalled();
   });
   it('unmounts the table WebView and clears selection pin when the history becomes inactive', () => {
     const drawWithHistoryActive = (historyActive: boolean) => {
@@ -332,7 +411,7 @@ describe('actual message carrier lifecycle', () => {
     };
     drawWithHistoryActive(true);
     const first = load();
-    send({ kind: 'selection', revision: first.revision, active: true });
+    send({ kind: 'selection', revision: first.selectionRevision ?? first.revision, active: true });
     expect(native.live).toBe(1);
     expect(native.pin).toHaveBeenLastCalledWith('row', true, expect.any(String));
     drawWithHistoryActive(false);

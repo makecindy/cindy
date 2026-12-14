@@ -14,7 +14,7 @@ export interface TableMessageLink { id: string; inline: MobileMarkdownInline; te
 export interface TableMessageCopy { id: string; kind: 'code' | 'table'; text: string }
 export interface TableMessageLinkState { text: string; lit: boolean; code?: boolean; longPress?: boolean }
 export interface TableMessageDocument {
-  revision: string; css: string; html: string; selectable: boolean;
+  revision: string; selectionRevision?: string; css: string; html: string; selectable: boolean;
   links: Record<string, TableMessageLinkState>;
 }
 export type TableMessageObservation =
@@ -124,12 +124,14 @@ export function tableMessageCss(
   `;
 }
 
-export function parseTableMessageObservation(data: string, revision: string, maxHeight: number): TableMessageObservation | null {
+export function parseTableMessageObservation(data: string, revision: string, maxHeight: number, selectionRevision: string | null = revision): TableMessageObservation | null {
   if (data.length > 100_000) return null;
   try {
     const value = JSON.parse(data);
+    if (value?.kind === 'selection') {
+      return selectionRevision !== null && value.revision === selectionRevision && typeof value.active === 'boolean' ? value : null;
+    }
     if (value?.revision !== revision) return null;
-    if (value.kind === 'selection' && typeof value.active === 'boolean') return value;
     if (value.kind === 'link' && typeof value.id === 'string' && /^\d{1,6}$/.test(value.id)
       && (value.action === 'open' || value.action === 'long-press')) return value;
     if (value.kind !== 'height' || !Number.isFinite(value.height) || value.height < 1 || value.height > maxHeight
@@ -147,8 +149,8 @@ export function parseTableMessageObservation(data: string, revision: string, max
 export const TABLE_MESSAGE_SHELL = withHtmlPreviewCsp(`<!doctype html><html><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
 <style id="chat-style"></style><style id="chat-selection"></style></head><body><div id="xdt-content"></div>
-<script>(()=>{const root=document.getElementById('xdt-content');let revision='',pending=false,markup='',links={};
-const send=value=>window.ReactNativeWebView?.postMessage(JSON.stringify({...value,revision}));
+<script>(()=>{const root=document.getElementById('xdt-content');let revision='',selectionRevision='',pending=false,markup='',links={};
+const send=(value,version=revision)=>window.ReactNativeWebView?.postMessage(JSON.stringify({...value,revision:version}));
 const report=()=>{pending=false;const rect=root.getBoundingClientRect();send({kind:'height',width:rect.width,height:Math.ceil(rect.height),
 slots:[...root.querySelectorAll('[data-copy-slot]')].map(el=>({id:el.dataset.copySlot,top:el.getBoundingClientRect().top-rect.top,height:el.getBoundingClientRect().height}))});};
 // A layout read runs before paint. Give the covered WebView a rendering frame before promotion.
@@ -160,13 +162,13 @@ if(el.textContent!==state.text){
   el.textContent=state.text;
 }el.classList.toggle('doc-inline-code',!!state.code);el.toggleAttribute('data-long-press',!!state.longPress);
 if(state.lit){el.setAttribute('role','link');el.tabIndex=0;}else{el.removeAttribute('role');el.removeAttribute('tabindex');}});};
-window.__cindyTableMessageUpdate=next=>{if(next.revision!==revision){revision=next.revision;}
+window.__cindyTableMessageUpdate=next=>{revision=next.revision;selectionRevision=next.selectionRevision??revision;
 document.getElementById('chat-style').textContent=next.css;
 document.getElementById('chat-selection').textContent='html,body,#xdt-content,#xdt-content *{-webkit-user-select:'+(next.selectable?'text':'none')+'!important;user-select:'+(next.selectable?'text':'none')+'!important}';
 if(markup!==next.html){getSelection()?.removeAllRanges();markup=next.html;root.innerHTML=markup;}
 links=next.links;updateLinks();queue();};
 new ResizeObserver(queue).observe(root);window.addEventListener('resize',queue);
-document.addEventListener('selectionchange',()=>{const s=getSelection();send({kind:'selection',active:!!s&&!s.isCollapsed&&!!String(s)});});
+document.addEventListener('selectionchange',()=>{const s=getSelection();send({kind:'selection',active:!!s&&!s.isCollapsed&&!!String(s)},selectionRevision);});
 const link=event=>event.target.closest?.('[data-chat-link][role=link]');
 document.addEventListener('click',event=>{const el=link(event);if(el){event.preventDefault();send({kind:'link',id:el.dataset.chatLink,action:'open'});}});
 document.addEventListener('keydown',event=>{if(event.key==='Enter'||event.key===' '){const el=link(event);if(el){event.preventDefault();send({kind:'link',id:el.dataset.chatLink,action:'open'});}}});
