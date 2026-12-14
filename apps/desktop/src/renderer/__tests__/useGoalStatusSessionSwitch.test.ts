@@ -26,7 +26,7 @@ afterEach(() => {
 describe('waiting goal controls', () => {
   const waiting = { ...goal('A', 'Goal A'), waitingSince: 100, startedAt: 10, turnsUsed: 1 };
 
-  function mount(hostClientMode: boolean, resumeGoal = vi.fn()) {
+  function mount(hostClientMode: boolean, resumeGoal = vi.fn(), hasResume = true) {
     let push!: (event: { sessionId: string; goal: GoalStatusPayload }) => void;
     const maker = {
       getGoalStatus: async (sessionId: string) => ({ ...waiting, sessionId }),
@@ -34,7 +34,7 @@ describe('waiting goal controls', () => {
         push = listener;
         return () => {};
       },
-      resumeGoal,
+      ...(hasResume ? { resumeGoal } : {}),
     };
     vi.stubGlobal('window', { electronAPI: { hostClientMode, maker } });
     const view = render(createElement(GoalIndicator, { sessionId: 'A' }));
@@ -45,9 +45,23 @@ describe('waiting goal controls', () => {
     };
   }
 
+  it('wakes a waiting goal through the native local Host contract and waits for the status push', async () => {
+    expect(findHostIpcEntry('maker:goal:resume')).toMatchObject({
+      nativeOnly: true, audience: ['local'], sender: 'trusted-app-renderer', access: 'write',
+    });
+    const { resumeGoal, update } = mount(true, vi.fn().mockResolvedValue({ ok: true }));
+    await act(async () => {});
+    expect(screen.queryByText('goal.wakeByMessage')).toBeNull();
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'goal.wake' })));
+    expect(resumeGoal).toHaveBeenCalledExactlyOnceWith('A');
+    expect(screen.getByText('goal.status.waiting')).toBeTruthy();
+    update({ ...waiting, waitingSince: null });
+    expect(screen.getByText('goal.status.active')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'goal.wake' })).toBeNull();
+  });
+
   it('offers a message instead of unavailable controls only while the local client is waiting', async () => {
-    expect(findHostIpcEntry('maker:goal:resume')).toBeUndefined();
-    const { resumeGoal, update } = mount(true);
+    const { resumeGoal, update } = mount(true, vi.fn(), false);
     await act(async () => {});
     expect(screen.getByText('goal.status.waiting')).toBeTruthy();
     expect(screen.getByRole('status').textContent).toBe('goal.wakeByMessage');
@@ -56,6 +70,29 @@ describe('waiting goal controls', () => {
     update({ ...waiting, waitingSince: null });
     expect(screen.queryByText('goal.wakeByMessage')).toBeNull();
     expect(screen.getByText('goal.status.active')).toBeTruthy();
+  });
+
+  it('falls back only for the local wait rejected by an older Host', async () => {
+    const { resumeGoal, update } = mount(true, vi.fn().mockRejectedValue(new Error('[UNSUPPORTED_CAPABILITY] unavailable')));
+    await act(async () => {});
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'goal.wake' })));
+    expect(resumeGoal).toHaveBeenCalledExactlyOnceWith('A');
+    expect(screen.getByRole('status').textContent).toBe('goal.wakeByMessage');
+    expect(screen.queryByRole('button')).toBeNull();
+    update({ ...waiting, waitingSince: 200 });
+    expect(screen.getByRole('button', { name: 'goal.wake' })).toBeTruthy();
+    expect(screen.queryByText('goal.wakeByMessage')).toBeNull();
+  });
+
+  it('keeps local wake available after a temporary Host failure', async () => {
+    const error = vi.spyOn(toast, 'error').mockReturnValue('error');
+    const { resumeGoal } = mount(true, vi.fn().mockRejectedValueOnce(new Error('temporary')).mockResolvedValue({ ok: true }));
+    await act(async () => {});
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'goal.wake' })));
+    expect(error).toHaveBeenCalledWith('ipcError.INTERNAL');
+    expect(screen.queryByText('goal.wakeByMessage')).toBeNull();
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'goal.wake' })));
+    expect(resumeGoal).toHaveBeenCalledTimes(2);
   });
 
   it('keeps a remote client wake on the device tunnel', async () => {
