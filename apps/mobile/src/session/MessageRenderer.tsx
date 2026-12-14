@@ -3207,11 +3207,12 @@ export function MessageRenderer({
       pendingViewportExpandPreviousHeightRef.current = 0;
     }
     scrollMetricsRef.current = { ...previous, contentHeight: height };
-    if (disclosureResizePendingRef.current.size > 0 && nearBottomRef.current
-      && height > 0 && height <= previous.viewportHeight) {
-      disclosureViewportRef.current = normalizeMessageScrollMetrics(scrollMetricsRef.current);
-    }
     if (disclosureResizePendingRef.current.size > 0) {
+      const disclosureMetrics = normalizeMessageScrollMetrics(scrollMetricsRef.current);
+      const disclosureContentHeight = disclosureMetrics.contentHeight;
+      if (nearBottomRef.current && disclosureContentHeight > 0 && disclosureContentHeight <= previous.viewportHeight) {
+        disclosureViewportRef.current = disclosureMetrics;
+      }
       const expanding = [...disclosureResizePendingRef.current.values()].some(Boolean);
       if (!expanding) {
         disclosureResizePendingRef.current.clear();
@@ -3222,16 +3223,16 @@ export function MessageRenderer({
       }
       if (!processViewport.inspecting.current && previous.viewportHeight > 0 && inlineEditorCountRef.current === 0
         && !focusedItemKeyRef.current && !readingOlderRef.current) {
-        if (height <= previous.viewportHeight && !nearBottomRef.current && disclosureFollowSuspendedRef.current) {
+        if (disclosureContentHeight <= previous.viewportHeight && !nearBottomRef.current && disclosureFollowSuspendedRef.current) {
           disclosureFollowSuspendedRef.current = false;
           disclosureViewportRef.current = null;
           nearBottomRef.current = true;
           userScrollForOlderRef.current = false;
           setIsAwayFromBottom(false);
           setHasNewMessages(false);
-        } else if (expanding && height > previous.viewportHeight
+        } else if (expanding && disclosureContentHeight > previous.viewportHeight
           && (!disclosureViewportRef.current || !nearBottomRef.current
-            || height > disclosureViewportRef.current.contentHeight + MOBILE_ANCHOR_VERIFY_TOLERANCE)) {
+            || disclosureContentHeight > disclosureViewportRef.current.contentHeight + MOBILE_ANCHOR_VERIFY_TOLERANCE)) {
           if (nearBottomRef.current) disclosureFollowSuspendedRef.current = true;
           nearBottomRef.current = false;
           userScrollForOlderRef.current = true;

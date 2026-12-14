@@ -1952,6 +1952,27 @@ function productionHarness(options: {
       h.callbacks.getTailFollower().reset();
     });
 
+    it.each([false, true])('preserves authoritative detail growth before a stale fitting callback, existingBaseline=%s', (existingBaseline) => {
+      vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
+      vi.stubGlobal('cancelAnimationFrame', vi.fn());
+      const h = productionHarness({ realTailFollower: true });
+      h.listDataRef.current = [makeWorkGroupItem('a')];
+      h.scrollMetricsRef.current = { contentHeight: 460, viewportHeight: 800, offsetY: 0 };
+      h.callbacks.releaseTurnTopAnchor(true, 'a');
+      if (existingBaseline) h.callbacks.handleContentSize(400, 700);
+      const getState = h.mockListRef.current.getState;
+      h.mockListRef.current.getState = () => ({ ...getState(), contentLength: 1800 });
+      h.callbacks.handleContentSize(400, 700);
+      h.callbacks.handleListLayout({ nativeEvent: { layout: { height: 450 } } });
+      h.callbacks.handleScroll({ nativeEvent: {
+        contentSize: { height: 700 }, contentOffset: { y: 0 }, layoutMeasurement: { height: 450 },
+      } });
+      h.callbacks.handleContentSize(400, 1800);
+      expect(h.mockListRef.current.scrollToOffset).not.toHaveBeenCalled();
+      expect(h.nearBottomRef.current).toBe(false);
+      h.callbacks.getTailFollower().reset();
+    });
+
     it.each(['end', 'cancel'])('retries a stationary-touch disclosure shrink on touch %s', (exit) => {
       vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
       vi.stubGlobal('cancelAnimationFrame', vi.fn());
