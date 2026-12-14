@@ -15906,6 +15906,7 @@ function SessionComposerInput({
                               setComposerVoiceHoldArmed(false);
                             }}
                             onChangeDocument={applyRichComposerChange}
+                            onHardwareSubmit={controls.onHardwareSubmit}
                             onFocus={() => setComposerFocused(true)}
                             onHeightChange={handleComposerRichInputHeight}
                             onScrollEdgeChange={composerResize.setTextScrollEdge}

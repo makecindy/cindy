@@ -1,6 +1,6 @@
 import { ComposerNativeInput, nativeComposerAvailable } from './ComposerNativeInput';
-import { forwardRef, useCallback, useEffect, useMemo, useRef } from 'react';
-import { Platform, StyleSheet } from 'react-native';
+import { forwardRef, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { Dimensions, Platform, StyleSheet } from 'react-native';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import Animated, { useAnimatedStyle, type SharedValue } from 'react-native-reanimated';
 import { File, Paths } from 'expo-file-system';
@@ -54,6 +54,7 @@ export interface ComposerRichInputProps {
   onBlur?: () => void;
   onChangeDocument(document: ComposerDocument): void;
   onFocus?: () => void;
+  onHardwareSubmit?: () => void;
   onHeightChange?: (height: number) => void;
   onPasteImages?: (uris: string[]) => void;
   onPasteImagesLoadFailed?: () => void;
@@ -87,6 +88,7 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
     onBlur,
     onChangeDocument,
     onFocus,
+    onHardwareSubmit,
     onHeightChange,
     onPasteImages,
     onPasteImagesLoadFailed,
@@ -135,9 +137,17 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
       clearTimeout(pending.timer);
       pending.reject(new Error('COMPOSER_SNAPSHOT_UNAVAILABLE'));
     }, []);
+    const screen = Platform.OS === 'android' && onHardwareSubmit ? Dimensions.get('screen') : null;
+    const hardwareSubmit = Boolean(screen && Math.min(screen.width, screen.height) >= 600 && editable && !hidden);
+    const hardwareSubmitRef = useRef<ComposerRichInputProps['onHardwareSubmit']>(undefined);
+    useLayoutEffect(() => {
+      hardwareSubmitRef.current = hardwareSubmit ? onHardwareSubmit : undefined;
+      return () => { hardwareSubmitRef.current = undefined; };
+    }, [hardwareSubmit, onHardwareSubmit]);
     const runtimeConfig = useMemo(() => ({
       accessibilityLabel,
       editable,
+      hardwareSubmit,
       maxHeight,
       opticalPadding,
       placeholder,
@@ -145,6 +155,7 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
     }), [
       accessibilityLabel,
       editable,
+      hardwareSubmit,
       maxHeight,
       opticalPadding,
       placeholder,
@@ -420,6 +431,10 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
           pendingFocusRef.current = false;
           focusEditor();
         }
+        return;
+      }
+      if (message.type === 'hardware-submit') {
+        if (readyRef.current && message.documentId === webDocumentRef.current.id) hardwareSubmitRef.current?.();
         return;
       }
       if (message.type === 'change' || message.type === 'snapshot' || message.type === 'hidden-snapshot') {
