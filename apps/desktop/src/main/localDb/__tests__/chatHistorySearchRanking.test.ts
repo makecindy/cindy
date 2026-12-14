@@ -112,6 +112,13 @@ describe('history FTS ranking through production search', () => {
     expect(result.hits.map(hit => hit.messageId).sort()).toEqual(expected.slice().sort());
   });
 
+  it('keeps matching content in a session scope larger than the SQLite bind limit', async () => {
+    const sessionIds = [...Array.from({ length: 33_000 }, (_, i) => `session-${i}`), 'c'];
+    const result = await searchChatHistoryHybrid({ ...defaults, sessionIds });
+
+    expect(result.hits.map(hit => hit.messageId)).toEqual(['c']);
+  });
+
   it('keeps permission filtering ahead of a small candidate limit', async () => {
     const result = await searchChatHistoryHybrid({ ...defaults, ftsPoolLimit: 2 });
     expect(result.hits).toHaveLength(2);
