@@ -35,6 +35,7 @@ import {
   buildHandoff,
   buildUserReplayHandoff,
   type UserReplayHandoff,
+  type UserReplayTarget,
   type HandoffCoverage,
   type BuildHandoffOptions,
   extractPlainText,
@@ -629,7 +630,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     assertCanCommit: () => void,
     signal?: AbortSignal,
     retry?: { userClientId: string; onHandoff(full: string, forRetry: string): void }
-      | { accountSelection: true; userClientId?: string; retryClientId?: string },
+      | { accountSelection: true; replay?: UserReplayTarget },
   ): Promise<void>;
   prepareModelWindowSwitch(
     sessionId: string,
@@ -1321,7 +1322,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
           };
           const { handoff, handoffCoverage } = buildHandoff(source, handoffOptions);
           const replay = target === 'retain-route' && retry
-            ? buildUserReplayHandoff(source, handoffOptions, retry.userClientId, selection ? retry.retryClientId : undefined) : undefined;
+            ? buildUserReplayHandoff(source, handoffOptions, selection ? retry.replay : retry.userClientId) : undefined;
           assertReady();
           const commitArgs: Parameters<ContextOverflowRolloverDeps['commitRebuild']> = [sessionId, handoff, {
             reason: 'native-session-recovery',

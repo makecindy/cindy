@@ -1,6 +1,7 @@
 import { cancelSessionUsageWait, editQueueText, finalizeQueueContent, hasQueuedCompactBarrier, nextSessionClearBoundary, toggleQueueLock, updateInteractionLock } from './sessionControlCore.js';
 import { bindRemoteRunResume, type RemoteRunResumePin } from '../remote-agent/controller/readRecovery';
 import { compactDispatchReceipt, compactDispatchException, isSessionRunningError } from './compactDispatchReceiptCore.js';
+import type { UserReplayTarget } from './agentHandoff.js';
 import type { SharedLiveQuotaRejection } from '../remote-agent/controller/proxyHandle.js';
 import { handOffSendToSessionLock } from './sendToSessionLock.js';
 import type { CapturedLiveQuotaRecovery } from './makerSendTransaction.js';
@@ -1578,6 +1579,30 @@ export class AgentInputCoordinator {
       && (state.autoResumePending !== null || isProviderGroupSwitchHoldLive(state)
         || (state.usageLimitWait?.recovery === recovery && state.usageLimitWait.resumeAt !== null)
         || (state.networkRecoveryWait?.recovery === recovery && state.networkRecoveryWait.expiresAt !== null));
+  }
+
+  accountSelectionReplay(sessionId: string, sendingClientId?: string): UserReplayTarget | undefined {
+    const state = this.states.get(sessionId);
+    if (sendingClientId === undefined) {
+      const recovery = state?.recovery;
+      if (recovery?.kind !== 'active-turn') return;
+      const head = recovery.item;
+      const followers = this.persistedBatchFollowers.get(head)?.followers ?? [];
+      return {
+        retryClientId: head.clientId,
+        sourceClientIds: [head, ...followers].map(item => isAutomaticInputReplay(item) ? item.retrySourceClientId! : item.clientId),
+      };
+    }
+    const active = state?.activeTurn;
+    const head = active?.item;
+    if (!head || head.clientId !== sendingClientId) return;
+    const retryClientId = isAutomaticInputReplay(head) ? head.retrySourceClientId : head.supersedesUserClientId;
+    if (!retryClientId) return;
+    const sourceClientIds = (active?.batchItems ?? [head]).flatMap(item => [
+      item.supersedesUserClientId,
+      item.originalSyntheticTrigger !== 'continue' ? item.retrySourceClientId : undefined,
+    ]).filter((id): id is string => !!id);
+    return { retryClientId, sourceClientIds: [...new Set(sourceClientIds)] };
   }
 
   getProjection(sessionId: string): AgentInputProjection {

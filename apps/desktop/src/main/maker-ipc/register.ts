@@ -31,7 +31,7 @@ import {
   localMakerDeltaBatcher,
 } from './localDeltaBroadcast.js';
 import { bindSessionUsageAccount } from '../usage/sessionUsageOwner.js';
-import { readContextRecoverySessionWithPorts, classifyCodexHistoryWithPorts, commitContextRecoveryWithPorts, clearNativeSessionRecoveryWithPorts, replayContextRecoveryWithPorts, contextRecoveryRebuilt, accountSelectionRecovery } from './contextRecoveryAssembly.js';
+import { readContextRecoverySessionWithPorts, classifyCodexHistoryWithPorts, commitContextRecoveryWithPorts, clearNativeSessionRecoveryWithPorts, replayContextRecoveryWithPorts, contextRecoveryRebuilt } from './contextRecoveryAssembly.js';
 import { desktopContextRecoveryAbortSignal } from './contextRecoveryAssembly.desktop.js';
 import { createSessionContextWindowBudgetReconcile } from './sessionContextWindowBudgetReconcile.js';
 import { appliedContextWindowBudgets, pendingSessionContextWindowBudgetReconciles } from './sessionContextWindowBudgetState.js';
@@ -13482,7 +13482,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     rebuildForAccountChange: async (id, assertCurrent) => {
       if (subscriptionAccountRecoveryDeps.isRunning(id)) throwIpcError('PRECONDITION_FAILED', 'Task is busy');
       await subscriptionAccountRecoveryDeps.rebuild(id, assertCurrent,
-        accountSelectionRecovery(agentInputCoordinatorHolder?.getProjection(id).recovery));
+        { accountSelection: true, replay: agentInputCoordinatorHolder?.accountSelectionReplay(id) });
     },
     readPendingSessionTarget: readPendingModelGroupTarget,
     markPendingModelGroupPick: (sessionId, pickedKey) => agentSwitchPending.markModelGroupPick(sessionId, pickedKey),
@@ -23630,6 +23630,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const expectedSwitch = agentInputCoordinatorHolder?.takeRetrySwitchRevision(sessionId, options?.clientId);
       await applyPendingAgentSwitchIfIdle(agentSwitchDeps, sessionId, {
         signal: options?.signal, expectedRevision: expectedSwitch, nextInputChars: options?.nextInputChars, scheduled,
+        accountReplay: agentInputCoordinatorHolder?.accountSelectionReplay(sessionId, options?.clientId),
         ...(options?.cleanSafetyRebuild ? { cleanSafetyRebuild: options.cleanSafetyRebuild } : {}),
       });
       const pending = scheduled ? readScheduledPendingSwitch(sessionId) : agentSwitchPending.get(sessionId);

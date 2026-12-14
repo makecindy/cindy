@@ -845,7 +845,7 @@ describe('model group session bindings', () => {
     },
   );
 
-  it.each(['account', 'ordinary', 'detached'])('applies a pending return to the task computer with the matching history (%s)', async mode => {
+  it.each(['account', 'retry', 'ordinary', 'detached'])('applies a pending return to the task computer with the matching history (%s)', async mode => {
     const sessionId = 'return-to-local';
     const target = { agentKind: 'codex' as const, providerId: 'openai', model: 'gpt' };
     const row = { ...target, id: sessionId, status: 'active' as const, agentDeviceId: 'worker',
@@ -853,7 +853,10 @@ describe('model group session bindings', () => {
     const pendingSwitches = createPendingAgentSwitchRegistry();
     const deps: MakerSessionAgentSwitchHandlerDeps = {
       pendingSwitches, getSessionRow: async () => row, getLiveSession: () => null, closeSession: vi.fn(),
-      listMessagesForHandoff: async () => [{ role: 'user', content: 'saved history', createdAt: 1 }],
+      listMessagesForHandoff: async () => [
+        { role: 'user', content: 'saved history', createdAt: 1 },
+        { role: 'user', clientId: 'original', content: 'failed request', createdAt: 2 },
+      ],
       relocateNativeHistory: vi.fn(async () => 'copied-id'), applyAgentSwitchToDb: vi.fn(),
       setSessionProvider: vi.fn(), insertBoundaryMessage: async () => 'boundary',
       applyResumeFallbackAtomically: vi.fn(), setPendingHandoff: vi.fn(), bootstrapSwitchedSession: vi.fn(),
@@ -867,11 +870,21 @@ describe('model group session bindings', () => {
     expect(bindModelGroupSession(sessionId, { type: 'route', id: 'r' }, key)).toBe(true);
     pendingSwitches.markModelGroupPick(sessionId, key);
     if (mode === 'detached') unbindModelGroupSession(sessionId);
-    await applyPendingAgentSwitchIfIdle(deps, sessionId);
-    expect(deps.relocateNativeHistory).toHaveBeenCalledTimes(Number(mode !== 'account'));
+    await applyPendingAgentSwitchIfIdle(deps, sessionId, mode === 'retry' ? {
+      accountReplay: { sourceClientIds: ['original'], retryClientId: 'failed-replay' },
+    } : undefined);
+    const rebuild = mode === 'account' || mode === 'retry';
+    expect(deps.relocateNativeHistory).toHaveBeenCalledTimes(Number(!rebuild));
     expect(deps.applyAgentSwitchToDb).toHaveBeenCalledWith(sessionId, expect.objectContaining({
-      agentDeviceId: null, sdkSessionId: mode === 'account' ? null : 'copied-id',
+      agentDeviceId: null, sdkSessionId: rebuild ? null : 'copied-id',
     }));
+    if (mode === 'retry') {
+      const [, full, , replay] = vi.mocked(deps.setPendingHandoff).mock.calls[0]!;
+      expect(full).toContain('failed request');
+      expect(replay?.userClientId).toBe('failed-replay');
+      expect(replay?.text).toContain('saved history');
+      expect(replay?.text).not.toContain('failed request');
+    }
     if (mode === 'account') expect(deps.setPendingHandoff).toHaveBeenCalledWith(sessionId, expect.stringContaining('saved history'), undefined);
     expect(readModelGroupSessionBinding(sessionId)?.pickedKey).toBe(mode === 'detached' ? undefined : key);
   });

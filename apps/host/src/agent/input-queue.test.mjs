@@ -77,7 +77,6 @@ import { createHostCodexThreadStorage } from './codex-thread-storage.ts';
 import { createHostContextRecoveryWiring } from './context-recovery-wiring.ts';
 import { CODEX_HISTORY_OVERSIZED_REASON, CODEX_LIVE_TAIL_OVERSIZED_BYTES } from '@cindy/maker-core';
 import { createHostContextRecoveryRollover } from './context-recovery-assembly.ts';
-import { accountSelectionRecovery } from '../../../desktop/src/main/maker-ipc/contextRecoveryAssembly.ts';
 import { createHostAgentHandoffPending } from './handoff-pending.ts';
 import { createHostSessionHandoff } from './session-handoff.ts';
 import { markCodexPlanInterrupted, writeCodexPlanUpdate } from '../../../desktop/src/main/localDb/codexPlanState.ts';
@@ -5970,7 +5969,7 @@ test('context recovery assembly: account selection leaves the failed turn for on
   const { queue, maker } = r.h;
   await waitFor(() => queue.projection(id).recovery?.kind === 'active-turn');
   await queue.contextRecoveryRollover().prepareNativeSessionRecovery(id, 'retain-route', () => {}, undefined,
-    accountSelectionRecovery(queue.projection(id).recovery));
+    { accountSelection: true, replay: queue.accountSelectionReplay(id) });
   assert.equal(queue.projection(id).recovery?.item.clientId, id + '-input');
   assert.match(await r.handoffs.peek(id), /retry this input/);
   await queue.retryLastError(id);

@@ -1496,7 +1496,7 @@ export function buildHandoff(
 function buildHandoffWithReplayUser(
   messages: HandoffSourceMessage[],
   options: BuildHandoffOptions,
-  replayUserClientId?: string,
+  replayUserIds?: ReadonlySet<string>,
 ): BuildHandoffResult {
   const requestedMode: 'full' | 'delta' = options.mode === 'delta' ? 'delta' : 'full';
   const parkedDowngradedToFresh =
@@ -1509,13 +1509,13 @@ function buildHandoffWithReplayUser(
   const refusalDropScope = options.workStateMessages ?? effectiveMessagesRaw;
   const droppedRefusalFragments = refusedTurnFragmentSet(refusalDropScope, options.stripAfterRefusedUserClientId);
   const keepMessage = (row: HandoffSourceMessage) => !droppedRefusalFragments.has(row)
-    && !(replayUserClientId && row.role === 'user' && row.clientId === replayUserClientId);
+    && !(row.role === 'user' && row.clientId && replayUserIds?.has(row.clientId));
   const cleanedWorkStateMessages = options.workStateMessages
-    ? (droppedRefusalFragments.size > 0 || replayUserClientId
+    ? (droppedRefusalFragments.size > 0 || replayUserIds
       ? options.workStateMessages.filter(keepMessage)
       : options.workStateMessages)
     : undefined;
-  const effectiveMessages = droppedRefusalFragments.size > 0 || replayUserClientId
+  const effectiveMessages = droppedRefusalFragments.size > 0 || replayUserIds
     ? effectiveMessagesRaw.filter(keepMessage)
     : effectiveMessagesRaw;
   const opts: BuildHandoffOptions = {
@@ -1607,13 +1607,20 @@ export interface UserReplayHandoff {
   text: string;
 }
 
+export interface UserReplayTarget {
+  sourceClientIds: readonly string[];
+  retryClientId: string;
+}
+
 export function buildUserReplayHandoff(
-  source: HandoffSourceMessage[], options: BuildHandoffOptions, userClientId?: string, retryClientId?: string,
+  source: HandoffSourceMessage[], options: BuildHandoffOptions, target?: string | UserReplayTarget,
 ): UserReplayHandoff | undefined {
-  if (!userClientId || !source.some(entry => entry.role === 'user' && entry.clientId === userClientId)) return;
+  if (!target) return;
+  const ids = new Set(typeof target === 'string' ? [target] : target.sourceClientIds);
+  if (!source.some(entry => entry.role === 'user' && entry.clientId && ids.has(entry.clientId))) return;
   return {
-    userClientId: retryClientId ?? userClientId,
-    text: buildHandoffWithReplayUser(source, options, userClientId).handoff,
+    userClientId: typeof target === 'string' ? target : target.retryClientId,
+    text: buildHandoffWithReplayUser(source, options, ids).handoff,
   };
 }
 

@@ -410,7 +410,6 @@ import { bindHostSessionRuntimeHooks, createHostRuntimeSelection, hostRuntimeSel
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
 import type { ContextRecoveryKind } from './agent/context-recovery.ts';
 import { createHostContextRecoveryWiring } from './agent/context-recovery-wiring.ts';
-import { accountSelectionRecovery } from '../../desktop/src/main/maker-ipc/contextRecoveryAssembly.js';
 import { lockSessionRoute } from './agent/session-route-lock.mjs';
 import { listPiRuntimePaletteCommands, mergePiPackageCommands, shouldListPiPackageCommands } from '../../desktop/src/shared/piPackages.js';
 import { createHostSessionUpdate } from './agent/session-update.ts';
@@ -2511,7 +2510,7 @@ const hostModelGroups = createHostModelGroups({
     const recovery = inputQueue.contextRecoveryRollover();
     if (!recovery || inputQueue.isTurnRunning(id)) throwIpcError('PRECONDITION_FAILED', 'Session recovery is unavailable');
     await recovery.prepareNativeSessionRecovery(id, 'retain-route', assertCurrent, undefined,
-      accountSelectionRecovery(inputQueue.projection(id).recovery));
+      { accountSelection: true, replay: inputQueue.accountSelectionReplay(id) });
   },
   readPendingSessionTarget: (sessionId) => runtimeSelection.readPendingTarget(sessionId),
   markPendingModelGroupPick: (sessionId, pickedKey) => runtimeSelection.markPendingModelGroupPick(sessionId, pickedKey),

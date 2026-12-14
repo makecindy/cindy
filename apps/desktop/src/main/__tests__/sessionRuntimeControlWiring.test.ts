@@ -15,8 +15,7 @@ import { clearCurrentDbClient, setCurrentDbClient } from '../localDb/client/curr
 import * as schema from '../localDb/schema';
 import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue';
 import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../maker-ipc/agent-input-coordinator';
-import { createAgentHandoffPendingRegistry } from '../maker-ipc/agentHandoff';
-import { accountSelectionRecovery } from '../maker-ipc/contextRecoveryAssembly';
+import { buildUserReplayHandoff, createAgentHandoffPendingRegistry } from '../maker-ipc/agentHandoff';
 import {
   createContextOverflowRollover, isContextOverflowErrorData, isOversizedHistoryErrorData,
   isUnsupportedRequestOptionErrorData, type OverflowSourceMessage,
@@ -2193,6 +2192,7 @@ describe('Desktop recovery assembly ordering and fences', () => {
         userPrompt: '', makerMemoryEnabled: true, displayReasoning: 'summarized' },
     });
     await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    expect(coordinator.accountSelectionReplay(id, 'failed')).toBeUndefined();
     running = false;
     coordinator.onTurnEvent(id, 'error', 'turn failed');
     let failedId = 'failed';
@@ -2214,7 +2214,7 @@ describe('Desktop recovery assembly ordering and fences', () => {
     }
     expect(coordinator.getProjection(id).recovery?.kind).toBe('active-turn');
     await rollover.prepareNativeSessionRecovery(id, 'retain-route', vi.fn(), undefined,
-      accountSelectionRecovery(coordinator.getProjection(id).recovery));
+      { accountSelection: true, replay: coordinator.accountSelectionReplay(id) });
     expect(h.order).toContain('reset');
     expect(coordinator.getProjection(id).recovery?.kind).toBe('active-turn');
     if (mode === 'dismissed') coordinator.clearError(id);
@@ -2223,6 +2223,17 @@ describe('Desktop recovery assembly ordering and fences', () => {
     if (mode !== 'dismissed') await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(beforeRetry + 1));
     else expect(send).toHaveBeenCalledTimes(beforeRetry);
     expect(runtime.closeSessionForRebuild).not.toHaveBeenCalled();
+    if (mode !== 'dismissed') {
+      const opts = send.mock.lastCall![3];
+      const target = coordinator.accountSelectionReplay(id, opts.persistUserMessage!.clientId);
+      if (mode === 'continue') expect(target).toBeUndefined();
+      else {
+        const deferred = buildUserReplayHandoff(history, { fromLabel: 'worker', toLabel: 'local' }, target);
+        expect(deferred?.userClientId).toBe(failedId);
+        expect(deferred?.text).toContain('previous question');
+        expect(deferred?.text).not.toContain(text);
+      }
+    }
     if (mode !== 'unused') {
       expect(await handoff.peek(id)).toContain(text);
       expect(await handoff.peek(id, 'unrelated')).toContain(text);

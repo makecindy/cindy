@@ -29,6 +29,7 @@ import {
   shouldDowngradeParkedToFresh,
   type BuildHandoffOptions,
   type UserReplayHandoff,
+  type UserReplayTarget,
   type HandoffCoverage,
   type DbAgentKind,
   type HandoffSourceMessage,
@@ -981,6 +982,7 @@ export async function performSessionAgentSwitch(
     onRelocationMutationStart?: () => void;
     forceRelocation?: boolean;
     cleanSafetyRebuild?: boolean;
+    accountReplay?: UserReplayTarget;
     retryClientId?: string;
     refusedTurnClientId?: string;
     nextInputChars?: number;
@@ -1423,6 +1425,7 @@ export async function performSessionAgentSwitch(
   const fullSourceMessages = fullHistoryPage.messages;
   throwIfAgentSwitchAborted(signal);
   const effectiveReplayClientId = params.retryClientId ?? findTrailingRefusedUserClientId(fullSourceMessages);
+  const replayTarget = (subscriptionAccountChanges && params.accountReplay) || effectiveReplayClientId;
   const fromEngineName = fromDbKind === 'acp'
     ? deps.describePluginEngine?.(row.providerId) ?? PLUGIN_ENGINE_FALLBACK_LABEL
     : null;
@@ -1512,8 +1515,8 @@ export async function performSessionAgentSwitch(
     if (replay.parkedDowngradedToFresh) {
       parked = null;
       parkedDowngradedToFresh = true;
-    } else if (effectiveReplayClientId) {
-      parkedDeltaReplay = buildUserReplayHandoff(deltaMessages, deltaOpts, effectiveReplayClientId);
+    } else if (replayTarget) {
+      parkedDeltaReplay = buildUserReplayHandoff(deltaMessages, deltaOpts, replayTarget);
     }
   } else {
     replay = buildFullHandoff();
@@ -1904,7 +1907,7 @@ export async function performSessionAgentSwitch(
     const retry = !relocatedNativeId
       ? (parked
         ? parkedDeltaReplay
-        : buildUserReplayHandoff(fullSourceMessages, handoffOptsBase, effectiveReplayClientId))
+        : buildUserReplayHandoff(fullSourceMessages, handoffOptsBase, replayTarget))
       : undefined;
     if (cleanSafetyRebuild) {
       deps.setPendingHandoff(sessionId, handoff, handoffGeneration, retry, { cleanSafetyRebuild: true });
@@ -2033,7 +2036,7 @@ export async function performSessionAgentSwitch(
               sessionId,
             });
           }
-          const fallbackRetry = buildUserReplayHandoff(fullSourceMessages, handoffOptsBase, effectiveReplayClientId);
+          const fallbackRetry = buildUserReplayHandoff(fullSourceMessages, handoffOptsBase, replayTarget);
           if (cleanSafetyRebuild) {
             deps.setPendingHandoff(sessionId, fullHandoff, handoffGeneration, fallbackRetry, { cleanSafetyRebuild: true });
           } else if (fallbackRetry) {
@@ -2150,6 +2153,7 @@ export function applyPendingAgentSwitchIfIdle(
     expectedRevision?: number;
     nextInputChars?: number;
     scheduled?: boolean;
+    accountReplay?: UserReplayTarget;
     cleanSafetyRebuild?: {
       retryClientId?: string;
       refusedTurnClientId?: string;
@@ -2305,6 +2309,7 @@ export function applyPendingAgentSwitchIfIdle(
         agentDeviceId: intent.targetAgentDeviceId,
         nextInputChars: opts?.nextInputChars,
         skipBootstrap: opts?.bootstrapAfterSwitch !== true,
+        accountReplay: opts?.accountReplay,
         ...(preserveModelGroupBinding ? { preserveModelGroupBinding: true, modelGroupPickedKey: intent.modelGroupPickedKey } : {}),
         ...(intent.routeChangeAttribution ? { routeChangeAttribution: intent.routeChangeAttribution } : {}),
         ...(applyCleanSafetyRebuild ? {

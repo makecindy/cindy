@@ -1,5 +1,6 @@
 import { CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT, INTERRUPTED_TOOL_RESULT_GUIDANCE, REMOTE_RUN_ENDED_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import { QUEUED_TURN_BATCH, queuedSendClientIds, retainQueuedBatchCallbacks } from '../queuedTurnBatch.js';
+import { buildUserReplayHandoff } from '../agentHandoff.js';
 import { HostTurnErrorReceipts } from '../../../../../host/src/agent/turn-error-receipts.js';
 import { recordUserSessionRuntimeMutation } from '../sessionRuntimeControl.js';
 import { createBotModelRouteApplier, createBotModelRouteReconciler } from '../botModelRouteReconciler.js';
@@ -9717,6 +9718,15 @@ describe('AgentInputCoordinator send transaction', () => {
     h.coordinator.onTurnEvent(sid, 'error', 'turn failed');
     await flush();
 
+    const history = ['earlier', 'a', 'b'].map((clientId, createdAt) => ({
+      role: 'user', clientId, createdAt, content: 'message-' + clientId,
+    }));
+    const replay = h.coordinator.accountSelectionReplay(sid);
+    const handoff = buildUserReplayHandoff(history, { fromLabel: 'A', toLabel: 'B', workStateMessages: history }, replay);
+    expect(handoff?.userClientId).toBe('a');
+    expect(handoff?.text).toContain('message-earlier');
+    expect(handoff?.text).not.toContain('message-a');
+    expect(handoff?.text).not.toContain('message-b');
     await h.coordinator.retryLastError(sid);
     await replaced.promise;
     expect(h.sendToAgent).toHaveBeenCalledTimes(2);
@@ -9727,6 +9737,8 @@ describe('AgentInputCoordinator send transaction', () => {
       .toEqual(original.map(row => row.origin));
     const replayIds = queuedSendClientIds(h.sendToAgent.mock.calls[1]![3]);
     expect(replayIds).toHaveLength(2);
+    expect(h.coordinator.accountSelectionReplay(sid, replayIds[0])).toEqual(replay);
+    expect(h.coordinator.accountSelectionReplay(sid, 'different-turn')).toBeUndefined();
     expect(h.supersedeRetriedUserTurn.mock.calls).toEqual([
       [sid, { supersededUserClientId: 'a', retryUserClientId: replayIds[0] }],
       [sid, { supersededUserClientId: 'b', retryUserClientId: replayIds[1] }],
@@ -9857,6 +9869,8 @@ describe('AgentInputCoordinator send transaction', () => {
 
     const restored = createHarness();
     const lease = restored.coordinator.restoreUsageLimitRecovery(sid, JSON.parse(JSON.stringify(saved)), 0)!;
+    const replay = { retryClientId: 'a', sourceClientIds: ['a', 'b'] };
+    expect(restored.coordinator.accountSelectionReplay(sid)).toEqual(replay);
     restored.setHasAssistantProgressAfter(async () => false);
     const replayed = deferred<void>();
     let restoredDispatches = 0;
@@ -9869,6 +9883,8 @@ describe('AgentInputCoordinator send transaction', () => {
     })).resolves.toBe('resumed');
     await replayed.promise;
     expect(restored.sendToAgent).toHaveBeenCalledOnce();
+    const [head] = queuedSendClientIds(restored.sendToAgent.mock.calls[0]![3]);
+    expect(restored.coordinator.accountSelectionReplay(sid, head)).toEqual(replay);
     expect(restored.sendToAgent.mock.calls[0]?.[1]).toEqual({ type: 'user', content: 'one\n\n---\n\ntwo' });
   });
 

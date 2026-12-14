@@ -93,7 +93,7 @@ describe('visible handoff decisions and inputs', () => {
 
     const replay = buildUserReplayHandoff(full, opts, 'u2');
     expect(replay?.userClientId).toBe('u2');
-    expect(buildUserReplayHandoff(full, opts, 'u2', 'u2-retry')).toEqual({
+    expect(buildUserReplayHandoff(full, opts, { sourceClientIds: ['u2'], retryClientId: 'u2-retry' })).toEqual({
       userClientId: 'u2-retry',
       text: replay?.text,
     });
