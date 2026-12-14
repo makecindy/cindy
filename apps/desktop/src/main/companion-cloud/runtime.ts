@@ -563,9 +563,26 @@ export function startCompanionCloud(input: {
     return run;
   }
 
-  async function claimInstall(actor: CompanionRuntimeActor, mode: 'check' | 'handed' | 'takeover', api: CompanionApi): Promise<InstallOwner> {
+  const installEpochs = new Map<string, number>();
+  const nextInstallEpoch = (botId: string) => {
+    const next = (installEpochs.get(botId) ?? 0) + 1;
+    installEpochs.set(botId, next);
+    return next;
+  };
+  const currentInstallEpoch = (botId: string, epoch: number) => installEpochs.get(botId) === epoch;
+
+  async function claimInstall(
+    actor: CompanionRuntimeActor,
+    mode: 'check' | 'handed' | 'takeover',
+    api: CompanionApi,
+    epoch = nextInstallEpoch(actor.externalId),
+  ): Promise<InstallOwner> {
     if (!installId) return 'mine';
     const row = await readPreference(api, actor.id, COMPANION_INSTALL_KEY);
+    if (mode === 'check' && !currentInstallEpoch(actor.externalId, epoch)) {
+      const latest = installs.get(actor.externalId);
+      return latest?.actorId === actor.id && latest.owner !== 'pending' ? latest.owner : 'other';
+    }
     const record = row?.value && typeof row.value === 'object' ? row.value as { installationId?: unknown; deviceId?: unknown } : {};
     const current = record.installationId;
     const handedFromOtherDevice = typeof record.deviceId === 'string'
@@ -576,15 +593,23 @@ export function startCompanionCloud(input: {
       : current === installId
         ? 'mine'
         : 'other';
+    let claimed = false;
     if ((owner === 'other' && (mode === 'takeover' || typeof current !== 'string')) || (owner === 'handed' && mode !== 'check')) {
       try {
         await api('/preferences', 'POST', { operationId: `cinstall:${actor.id}:${installId}:${row?.revision ?? 0}`,
           key: COMPANION_INSTALL_KEY, expectedRevision: row?.revision ?? 0,
           value: { installationId: installId, ...(input.selfDeviceId ? { deviceId: input.selfDeviceId } : {}) } }, actor.id);
         owner = 'mine';
+        claimed = true;
       } catch (error) {
         if (!chatRejection(error, 409, 'REVISION_CONFLICT')) throw error;
       }
+    }
+    if (claimed && mode !== 'check') {
+      nextInstallEpoch(actor.externalId);
+    } else if (!currentInstallEpoch(actor.externalId, epoch)) {
+      const latest = installs.get(actor.externalId);
+      return latest?.actorId === actor.id && latest.owner !== 'pending' ? latest.owner : owner;
     }
     installs.set(actor.externalId, { actorId: actor.id, owner, checkedAt: Date.now() });
     return owner;
@@ -595,6 +620,7 @@ export function startCompanionCloud(input: {
 
   async function readInstallOwner(actor: CompanionRuntimeActor, api: CompanionApi): Promise<InstallOwner | 'unclaimed'> {
     if (!installId) return 'mine';
+    const epoch = nextInstallEpoch(actor.externalId);
     const row = await readPreference(api, actor.id, COMPANION_INSTALL_KEY);
     fence.assertCurrent();
     const record = row?.value && typeof row.value === 'object' ? row.value as { installationId?: unknown; deviceId?: unknown } : {};
@@ -609,13 +635,19 @@ export function startCompanionCloud(input: {
         : typeof current === 'string' && current.length > 0
           ? 'other'
           : 'unclaimed';
+    if (!currentInstallEpoch(actor.externalId, epoch)) {
+      const latest = installs.get(actor.externalId);
+      if (latest?.actorId === actor.id && latest.owner !== 'pending') return latest.owner;
+      throw new Error('INSTALL_CHECK_SUPERSEDED');
+    }
     if (owner === 'mine' || owner === 'other') {
       const prior = installs.get(actor.externalId);
       installs.set(actor.externalId, { actorId: actor.id, owner, checkedAt: Date.now() });
       if (prior?.actorId !== actor.id || prior.owner !== owner) publish();
-    } else if (owner === 'handed' && installs.get(actor.externalId)?.owner === 'mine') {
-      installs.delete(actor.externalId);
-      publish();
+    } else if (owner === 'handed') {
+      const prior = installs.get(actor.externalId);
+      installs.set(actor.externalId, { actorId: actor.id, owner: 'handed', checkedAt: Number.NEGATIVE_INFINITY });
+      if (prior?.owner === 'mine' || prior?.owner === 'other') publish();
     }
     return owner;
   }
@@ -630,9 +662,14 @@ export function startCompanionCloud(input: {
     const prior = installs.get(actor.externalId);
     const known = prior?.actorId === actor.id ? prior : undefined;
     if (known && Date.now() - known.checkedAt < INSTALL_RECHECK_MS) return;
+    const epoch = nextInstallEpoch(actor.externalId);
     const checking = { actorId: actor.id, owner: known?.owner ?? 'pending' as const, checkedAt: Date.now() };
     installs.set(actor.externalId, checking);
-    const promise = claimInstall(actor, 'check', backgroundIdentityApi).then(owner => {
+    const promise = claimInstall(actor, 'check', backgroundIdentityApi, epoch).then(owner => {
+      if (!currentInstallEpoch(actor.externalId, epoch)) {
+        if (installs.get(actor.externalId) === checking) installs.delete(actor.externalId);
+        return;
+      }
       if (owner === 'handed' && input.host.materializer) scheduleAuto(actor);
       if (owner !== known?.owner) {
         publish();
@@ -648,7 +685,7 @@ export function startCompanionCloud(input: {
         if (deferred && known) installs.set(actor.externalId, known);
         else installs.delete(actor.externalId);
       }
-      if (deferred) return;
+      if (deferred || !currentInstallEpoch(actor.externalId, epoch)) return;
       input.log?.warn('Companion installation check will retry', { actorId: actor.id, code: errorCode(error) });
     }).finally(() => {
       if (installChecks.get(actor.externalId)?.promise === promise) installChecks.delete(actor.externalId);
@@ -912,6 +949,12 @@ export function startCompanionCloud(input: {
     const running = settling.get(botId);
     if (running) return running;
     const retryKey = `cloud-sync:${botId}`;
+    const disableRetryKey = `cloud-sync-disable:${botId}`;
+    const noteDisableRetry = (error: unknown) => {
+      if (input.backgroundIdentity?.isDeferred(error)) return;
+      const status = (error as { status?: unknown })?.status;
+      if (status !== 429 && status !== 401) autoRetryAt.set(disableRetryKey, Date.now() + AUTO_RETRY_MS);
+    };
     const task = (async () => {
       const api = mode === 'background' ? backgroundIdentityApi : input.api;
       const self = input.selfDeviceId;
@@ -937,7 +980,13 @@ export function startCompanionCloud(input: {
         actor.homeDeviceId = self;
       };
       const finishDisable = async (request: CompanionApi) => {
-        await patch(true, request);
+        try {
+          await patch(true, request);
+        } catch (error) {
+          noteDisableRetry(error);
+          throw error;
+        }
+        autoRetryAt.delete(disableRetryKey);
         state.update(botId, actor.id, entry => {
           if (entry.cloudClear) delete entry.cloudClear.disablePending;
         });
@@ -956,9 +1005,16 @@ export function startCompanionCloud(input: {
         return true;
       };
       if (clear?.disablePending) {
+        if (mode === 'background' && Date.now() < (autoRetryAt.get(disableRetryKey) ?? 0)) return;
         const request = mode === 'background' ? input.backgroundMirror?.api ?? api : api;
-        if (!await ensureInstallOwner(request)) return;
-        await finishDisable(request);
+        try {
+          if (!await ensureInstallOwner(request)) return;
+          await finishDisable(request);
+        } catch (error) {
+          if (mode === 'background' && input.backgroundIdentity?.isDeferred(error)) return;
+          noteDisableRetry(error);
+          throw error;
+        }
         return;
       }
       if (mode === 'background' && Date.now() < (autoRetryAt.get(retryKey) ?? 0)) return;
@@ -992,8 +1048,10 @@ export function startCompanionCloud(input: {
         roomClears.kick(botId, 0);
       }
       autoRetryAt.delete(retryKey);
+      autoRetryAt.delete(disableRetryKey);
     })().catch(error => {
       if (mode === 'background' && live() && chatRejection(error, 409, 'HOME_DEVICE_CONFLICT')) {
+        autoRetryAt.delete(disableRetryKey);
         const currentActor = cloudActor(botId);
         if (currentActor && clearFor(currentActor)) {
           state.update(botId, currentActor.id, entry => { delete entry.cloudClear; });
