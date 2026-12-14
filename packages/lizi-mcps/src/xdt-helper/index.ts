@@ -36,6 +36,11 @@ export {
   type SessionSteerFallbackReason,
 } from './send_to_session.js';
 export {
+  createSendToSessionCreateDeduplicator,
+  type SendToSessionCreateDeduplicator,
+  type SendToSessionCreateDeduplicatorOptions,
+} from './sendToSessionCreateIdempotency.js';
+export {
   registerArchiveSessionsTool,
   registerUnarchiveSessionsTool,
   registerPinSessionsTools,

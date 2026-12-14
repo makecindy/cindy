@@ -38,6 +38,7 @@ import { readDaemonRelease, type DaemonRelease } from '../../../../remote-daemon
 import {
   installDaemonSupervisor,
   installPlatformService,
+  installSupervisorRuntime,
   spawnDetachedCurrentDaemon,
 } from '../../../../remote-daemon/src/service/serviceManager.js';
 import { withCrossProcessLock } from '../device-link/crossProcessLock.js';
@@ -74,7 +75,7 @@ export function isIndependentRemoteDaemonOptIn(): boolean {
 }
 
 export function isRemoteDesktopDelegatedToDaemon(): boolean {
-  return activeClient?.isConnected === true;
+  return activeClient?.isConnected === true && !activeClient.isDesktopStandby;
 }
 
 export function getActiveRemoteDaemonBridge(): RemoteDaemonBridgeClient | null {
@@ -215,6 +216,9 @@ export async function resolveBundledRemoteDaemonRelease(options: {
 }
 
 interface DesktopBridgeOptions {
+  desktopStandby?: boolean;
+  serviceName?: string;
+  authorized?: () => boolean;
   rootDir?: string;
   capabilities?: string[];
   onInvoke: (srcDeviceId: string, channel: string, args: unknown[]) => Promise<unknown>;
@@ -260,6 +264,7 @@ async function connectDesktopBridge(
   const client = new RemoteDaemonBridgeClient({
     rootDir,
     kind: 'desktop',
+    desktopStandby: options.desktopStandby,
     appVersion: app.getVersion(),
     capabilities: options.capabilities,
     onInvoke: options.onInvoke,
@@ -299,7 +304,7 @@ async function connectDesktopBridge(
       syncActiveSettings = null;
       options.onRemoteDesktopChanged?.(null);
       log.info('detached from independent remote daemon', { reason });
-      if (reason === 'daemon-shutdown') {
+      if (reason === 'daemon-shutdown' && !options.desktopStandby) {
         void waitForBridgeConnect(() => connectDesktopBridge(options, rootDir, client)).then((next) => {
           if (!next && activeClient === client) {
             activeClient = null;
@@ -330,6 +335,10 @@ async function connectDesktopBridge(
     lastSentSettings = fingerprint;
   };
   const info = await client.connect();
+  if (options.authorized && !options.authorized()) {
+    await client.revokeEdgeAndWait('disabled').finally(() => client.disconnect());
+    return null;
+  }
   if (restartingClient && activeClient !== restartingClient) {
     client.disconnect();
     return null;
@@ -417,13 +426,7 @@ export async function ensureAndAttachIndependentRemoteDaemon(options: DesktopBri
     return false;
   }
 
-  const nodeExecutable = resolveIndependentNodeExecutable(options.nodeExecutable);
-  if (!nodeExecutable) {
-    log.warn(
-      'no independent Node.js runtime found outside Cindy install directory; refusing to spawn Electron as daemon',
-    );
-    return false;
-  }
+  const nodeExecutable = app.isPackaged ? undefined : resolveIndependentNodeExecutable(options.nodeExecutable) ?? undefined;
 
   try {
     const store = new VersionedDaemonStore(rootDir);
@@ -437,7 +440,8 @@ export async function ensureAndAttachIndependentRemoteDaemon(options: DesktopBri
         if (!status.held) return status.reason === 'busy' ? attachAfterStart() : false;
         if (await attachToIndependentRemoteDaemon(bridgeOptions)) return true;
 
-        await bootstrapIndependentRemoteDaemon(store, bundled, nodeExecutable, options.registerService);
+        if (options.authorized && !options.authorized()) return false;
+        await bootstrapIndependentRemoteDaemon(store, bundled, nodeExecutable, options.registerService, options.serviceName);
         return attachAfterStart();
       },
     );
@@ -452,8 +456,9 @@ export async function ensureAndAttachIndependentRemoteDaemon(options: DesktopBri
 async function bootstrapIndependentRemoteDaemon(
   store: VersionedDaemonStore,
   bundled: BundledRemoteDaemonRelease,
-  nodeExecutable: string,
+  nodeExecutable: string | undefined,
   registerService?: boolean,
+  brandSlug?: string,
 ): Promise<void> {
   if (registerService) {
     await installPlatformService({
@@ -465,6 +470,10 @@ async function bootstrapIndependentRemoteDaemon(
         sha256: bundled.sha256,
       },
       registerWithOs: true,
+      brandSlug,
+      ...(process.platform === 'darwin' ? {
+        appBundleExecutable: path.join(store.paths.currentLink, 'CindyRemoteDaemon.app/Contents/MacOS/CindyRemoteDaemon'),
+      } : {}),
     });
     return;
   }
@@ -480,7 +489,7 @@ async function bootstrapIndependentRemoteDaemon(
     await store.activateStagedVersion('0.0.0');
   }
   await installDaemonSupervisor(store);
-  spawnDetachedCurrentDaemon({ daemonRoot: store.paths.root, nodeExecutable });
+  spawnDetachedCurrentDaemon({ daemonRoot: store.paths.root, nodeExecutable: nodeExecutable ?? await installSupervisorRuntime(store) });
 }
 
 export function syncSettingsToRemoteDaemon(): void {
@@ -493,13 +502,18 @@ export function syncEdgeConfigToRemoteDaemon(config: RemoteDaemonEdgeConfig | nu
 }
 
 export async function revokeRemoteDaemonEdge(reason: RemoteDaemonEdgeRevokeReason): Promise<void> {
-  if (!activeClient) return;
+  const client = activeClient;
+  if (!client) return;
   try {
-    await activeClient.revokeEdgeAndWait(reason);
+    const receipt = await client.revokeEdgeAndWait(reason, { receipt: true });
+    if (receipt.status !== 'confirmed') {
+      log.warn('remote daemon edge revocation not confirmed', { trigger: reason, ...receipt });
+      return;
+    }
+    if (activeClient === client) activeEdgeState = null;
   } catch {
-    activeClient.revokeEdge(reason);
+    log.warn('remote daemon edge revocation failed', { reason });
   }
-  activeEdgeState = null;
 }
 
 export function sendPushViaRemoteDaemon(

@@ -1,9 +1,26 @@
+import { homedir, tmpdir } from 'node:os';
+import { readFile } from 'node:fs/promises';
+import { loadCatalogWithSource } from '@cindy/model-providers';
+import { DEFAULT_APPEARANCE_SETTINGS } from '../../../../desktop/src/shared/appearanceSettings.js';
+import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
+import { isClaudeSubscriptionProviderId } from '../../../../desktop/src/main/maker-host/subscription-account-kind.js';
+import { getActiveCatalog, getActiveCatalogRevision, setActiveCatalog, setDiscoveredCodexModels } from '../../../../desktop/src/main/maker-host/active-catalog.js';
+import { mapCodexAppServerModelsToCatalog } from '../../../../desktop/src/main/maker-host/codexModelMapping.js';
+import { readHostDeviceName } from '../../platform/machine-status.js';
+import { hostAuthFetch } from '../../auth-fetch.mjs';
+import { hostOutbound } from '../../outbound.mjs';
+import { readAuthEndpoints } from '../../auth/endpoints.mjs';
+import { hostPackageRegion } from '../../auth/region-policy.js';
+import { readProfileSettings, writeAppearanceSettingsPatch } from '../../profile-settings.mjs';
+import { captureHostTaskWriteAdmission } from '../../agent/provisional-session-commit.js';
+import { wireRemoteSsh } from './remote-ssh.js';
 import { MakerMemoryManager } from '@cindy/maker-core';
 import { parseAnswerPluginCall } from '../../../../desktop/src/main/mcp-apps/answerPluginCall.js';
 import { getDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-link/invoke-context.js';
 import type { createCredentialStore } from '../../credentials/store.mjs';
 import type { createHostDeviceLink } from '../../device-link.js';
 import type { createHostPluginGateway } from '../../plugins/gateway.js';
+import type { BatchOnePorts, createWave4RuntimeOwners } from '../../agent/wave4/runtimeOwners.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { createMaintenanceServices } from '../maintenance-services.js';
 import type { createHostConfirmations } from '../../host-confirmations.js';
@@ -29,6 +46,11 @@ import type { HostAssemblySources } from '../context.js';
 
 type LivePorts = ReturnType<typeof createLiveRuntimePorts>['ports'];
 export interface SharedWiringServices extends LivePorts {
+  captureWave4: ReturnType<typeof createWave4RuntimeOwners>['capture'];
+  registerWave4OwnerPorts?: ReturnType<typeof createWave4RuntimeOwners>['registerOwnerPorts'];
+  registerWave4Window?: ReturnType<typeof createWave4RuntimeOwners>['registerSessionWindow'];
+  bindWave4SignedOutRequest?: ReturnType<typeof createWave4RuntimeOwners>['bindSignedOutRequest'];
+  registerWave4Media: ReturnType<typeof createWave4RuntimeOwners>['registerMedia'];
   captureOfficialIm(): ReturnType<Awaited<ReturnType<typeof import('../../telegram-runtime.js').createHostTelegramRuntime>>['captureOfficialConnection']>;
   readonly pluginSkillProjection: import('../../../../desktop/src/main/scheduler-host/hookCommandCore.js').PluginSkillProjectionRemapTarget | undefined;
   readonly captureMaintenance: ReturnType<typeof createMaintenanceServices>['capture'];
@@ -112,6 +134,7 @@ export function createModelOperationScope() {
   const operation = new AsyncLocalStorage<() => void>();
   return {
     current: () => operation.getStore(),
+    run<T>(check: () => void, task: () => T) { return operation.run(check, task); },
     capture(sync: Pick<ReturnType<typeof createHostModelAccess>['sync'], 'rotate'>, check: () => void, deliver: () => void = check) {
       return { async rotate() {
         check();
@@ -127,7 +150,10 @@ type Check = () => void;
 type Credentials = Pick<Awaited<ReturnType<typeof createCredentialStore>>, 'encrypt' | 'decrypt' | 'read' | 'write' | 'remove'>;
 type KeyGrant = { key: string; authorize(key: string, operation: 'read' | 'write' | 'remove'): void };
 type Gateway = Pick<ReturnType<typeof createHostPluginGateway>, 'answerPluginCall'>;
-type Link = Pick<ReturnType<typeof createHostDeviceLink>, 'captureRemoteAgentAccess' | 'captureOrcaCatalogAuthority'>;
+type DeviceLink = ReturnType<typeof createHostDeviceLink>;
+type Link = Pick<DeviceLink, 'captureOrcaCatalogAuthority'> & {
+  captureRemoteAgentAccess(...args: Parameters<DeviceLink['captureRemoteAgentAccess']>): Check & { assertDeliveryCurrent?: Check };
+};
 type Memory = Pick<MakerMemoryManager, 'getStore' | 'resetAll'>;
 type Store = NonNullable<Awaited<ReturnType<Memory['getStore']>>>;
 type RuntimeBinding = { credentials: Credentials; current(): boolean; accountSnapshot?(): {
@@ -315,4 +341,190 @@ export function createLiveRuntimePorts(source: {
       });
     },
   } };
+}
+
+type BatchAccount = NonNullable<BatchOnePorts['account']>;
+type BatchModels = NonNullable<BatchOnePorts['models']>;
+type BatchSource = SharedWiringServices & Omit<NonNullable<BatchOnePorts['market']>, 'inputQueue'> & {
+  readonly currentDeviceId: string | null;
+  readonly companionAssembly: ReturnType<NonNullable<BatchOnePorts['records']>['companion']>;
+  readonly orca: ReturnType<NonNullable<BatchOnePorts['sessions']>['orca']>;
+  readonly plugins: ReturnType<NonNullable<BatchOnePorts['plugin']>>;
+};
+
+function missing(): never {
+  throwIpcError('UNSUPPORTED_CAPABILITY', 'Original Host service unavailable');
+}
+
+export function batchAccount(services: BatchSource, store: BatchAccount['store'], deviceId: BatchAccount['deviceId'],
+  auth: Pick<BatchAccount, 'withRefreshFlight' | 'profile' | 'publishAccessToken' | 'commitSignedOut'>): BatchAccount {
+  return {
+    ...auth, store, buildRegion: hostPackageRegion(), deviceId, deviceName: readHostDeviceName,
+    configDir: services.layout.configDir, authFetch: (url, init) => hostAuthFetch(url, init),
+    logWarn: message => services.hostLog.warn(message),
+    owner() {
+      const { dataOwnerId: id, ownerGeneration: epoch } = services.taskWriteAdmission.readOwnerStamp();
+      const { realm, authenticated } = services.account;
+      if (!id && !authenticated) return { id, epoch, realm: realm === 'cn' || realm === 'global' ? realm : hostPackageRegion(), passportId: null };
+      const user = services.accountUser;
+      if (!authenticated || !user || user.id !== id || (realm !== 'cn' && realm !== 'global')) missing();
+      return { id, epoch, realm, passportId: user.passportId ?? null };
+    },
+    accessToken(account) {
+      if (!services.account.authenticated || services.accountUser?.id !== account.id ||
+          services.accountUser.passportId !== account.passportId || services.account.realm !== account.realm) missing();
+      return services.currentSessionToken || missing();
+    },
+  };
+}
+
+function batchWallpaper(s: BatchSource, realm: () => 'cn' | 'global', current: () => boolean): NonNullable<BatchOnePorts['wallpaper']> {
+  const input = { dataDir: s.profileDir, ownerId: s.runtime.owner ?? null };
+  const check = () => { if (!current() || input.ownerId !== s.runtime.owner) missing(); };
+  const snapshotOf = () => {
+    check();
+    const snapshot = readProfileSettings(input);
+    if (snapshot.sources.appearance.status === 'invalid') missing();
+    return snapshot;
+  };
+  const read = () => snapshotOf().appearance;
+  return {
+    assertWriterCurrent: check,
+    source: { mode: 'host', temp: tmpdir(), guardedFetch: hostOutbound.guardedOutboundFetch,
+      cdn: () => readAuthEndpoints(realm(), s.layout.configDir).cdnBaseUrl,
+      appearance: {
+        read, referencedWallpapers() {
+          const value = read();
+          return [value.customWallpaperUrl, value.customWallpaperFallbackUrl].filter((url): url is string => !!url);
+        },
+        async updateAtomic(update, options) {
+          const { appearance: before, sources } = snapshotOf();
+          const keys = sources.appearance.status === 'missing' ? [] : Object.keys(before);
+          const patch = update({ value: before, defaults: DEFAULT_APPEARANCE_SETTINGS,
+            isCustomized: keys.length > 0, customizedKeys: keys });
+          if (!patch) return before;
+          return writeAppearanceSettingsPatch(input, patch, () => {
+            check();
+            options?.assertWritable?.();
+            if (JSON.stringify(read()) !== JSON.stringify(before)) missing();
+          });
+        },
+      },
+    },
+  };
+}
+
+export function batchOneSources(s: BatchSource, source: {
+  current(): boolean;
+  account: BatchAccount;
+  modelAccess: BatchModels['modelAccess'];
+  config: BatchModels['config'];
+  modelGroups: BatchModels['modelGroups'];
+  fallback: BatchModels['runtimeSelection']['fallback'];
+  observeControl: BatchModels['projection']['observeControl'];
+  invalidateBot(id: string): void;
+  discovery?: Partial<BatchModels['discovery']>;
+  onClaudeModels?: BatchModels['onClaudeModels'];
+  icons?: BatchOnePorts['icons'];
+}): BatchOnePorts {
+  const realm = () => s.account.realm === 'cn' || s.account.realm === 'global' ? s.account.realm : hostPackageRegion();
+  const originalQueue = s.inputQueue;
+  type Queue = NonNullable<ReturnType<NonNullable<BatchOnePorts['sessions']>['queue']>>;
+  const queue: Queue = { sessionControls: writer =>
+    originalQueue.sessionControls(writer) };
+  const market: NonNullable<BatchOnePorts['market']> = {
+    profileDir: s.profileDir, admission: s.admission, sessionControlAdmission: s.sessionControlAdmission,
+    layout: s.layout, hostWriteRefusal: s.hostWriteRefusal, serverApi: s.serverApi,
+    get plugins() { return s.plugins; }, get account() { return s.account; },
+    get accountUser() { return s.accountUser; }, get currentSessionToken() { return s.currentSessionToken; },
+    inputQueue: { profileHoldGeneration: () => originalQueue.profileHoldGeneration(),
+      profileHoldReason: () => originalQueue.profileHoldReason() },
+  };
+  const graph = s.agentGraph;
+  const token = () => s.currentSessionToken;
+  const publish = (channel: string, payload: unknown) => {
+    if (!source.current()) missing();
+    s.eventHub.publish({ type: 'plugin_push', channel, payload, ownerStamp: s.taskWriteAdmission.readOwnerStamp() });
+  };
+  const ssh = wireRemoteSsh(s);
+  const database = getCurrentDbClientSnapshot();
+  const discovery = (kind: keyof BatchModels['discovery']): BatchModels['discovery']['anthropic'] =>
+    scope => (source.discovery?.[kind] ?? missing())(scope);
+  return {
+    realm, market, account: source.account,
+    icons: source.icons, plugin: () => s.plugins,
+    sessions: { queue: () => s.inputQueue === originalQueue ? queue : null, orca: () => s.orca, publish },
+    records: { companion: () => s.companionAssembly, publish, invalidateBot: source.invalidateBot },
+    wallpaper: batchWallpaper(s, realm, source.current),
+    cloud: {
+      configDir: s.layout.configDir, outboundFetch: hostOutbound.outboundFetch,
+      committed() {
+        const userId = s.accountUser?.id, deviceId = s.currentDeviceId, region = s.account.realm, accessToken = token();
+        if (!source.current() || !s.account.authenticated || !userId || !deviceId || !accessToken ||
+            (region !== 'cn' && region !== 'global')) return null;
+        return { userId, deviceId, realm: region, accessToken };
+      },
+    },
+    ssh(request) {
+      const { runtime } = ssh.sshManagement(request);
+      const management = runtime.management ?? missing();
+      return {
+        active: () => s.hostSsh === runtime && runtime.management === management && source.current()
+          ? { runtime: management, pool: runtime.pool } : null,
+        directory: { profileDir: s.profileDir, homeDir: homedir(), captureWriteAdmission() {
+          return captureHostTaskWriteAdmission(s.taskWriteAdmission, { owner: s.taskWriteAdmission.readOwnerStamp() });
+        } },
+        noSessionReferences(id) {
+          if (!database || database !== getCurrentDbClientSnapshot() || !database.client.withMemberDatabase) missing();
+          const row = database.client.withMemberDatabase(db => db.prepare(
+            "SELECT 1 FROM sessions WHERE remote_host_id=? AND status != 'deleted' LIMIT 1").get(id));
+          if (row) throwIpcError('PRECONDITION_FAILED', 'SSH host still in use');
+        },
+        async loadModel() {
+          if (!graph || graph !== s.agentGraph) missing();
+          return ({ prompt, ...options }) => graph.autoReview.oneShot.requestUtilityText(graph.maker, prompt,
+            { ...options, source: 'worktree-name' });
+        },
+      };
+    },
+    models: graph ? {
+      agentGraph: graph, config: source.config, modelAccess: source.modelAccess,
+      modelGroups: source.modelGroups, runtimeSelection: { fallback: source.fallback },
+      listProviders: options => s.listProviders(options), readRecovery: id => s.inputQueue.projection(id).recovery,
+      projection: { observeControl: source.observeControl,
+        broadcastSessionPatched: (sessionId, patch) => s.eventHub.publish({ type: 'session_changed', sessionId, patch }) },
+      subscription: id => isClaudeSubscriptionProviderId(id) ? 'anthropic'
+        : id === 'openai' || getActiveCatalog().providers.some(p => p.id === id && p.auth.native === 'codex') ? 'openai' : null,
+      onClaudeModels: (id, models) => (source.onClaudeModels ?? missing())(id, models),
+      async prepareCodexModels(id, models) {
+        if (id !== 'openai') missing();
+        const mapped = mapCodexAppServerModelsToCatalog(models);
+        return () => setDiscoveredCodexModels(mapped, { source: 'list' });
+      },
+      discovery: { anthropic: discovery('anthropic'), xai: discovery('xai'), openaiMedia: discovery('openaiMedia'), xaiMedia: discovery('xaiMedia') },
+      async catalog(scope) {
+        const result = await loadCatalogWithSource({
+          baseUrl: readAuthEndpoints(realm(), s.layout.configDir).modelAccessApiBaseUrl,
+          url: process.env.XDT_MODELS_URL, localPath: process.env.XDT_MODELS_PATH,
+          disableFetch: process.env.XDT_DISABLE_MODELS_FETCH === '1',
+        }, {
+          readFile: file => readFile(file, 'utf8'),
+          async fetchText(url, timeout) {
+            const response = await hostOutbound.outboundFetch(url, {
+              redirect: 'error', signal: AbortSignal.any([scope.signal, AbortSignal.timeout(timeout)]),
+              headers: { 'cache-control': 'no-cache' },
+            }, scope.assertBeforeCommit);
+            if (!response.ok) missing();
+            return response.text();
+          },
+        });
+        if (result.source !== 'local' && result.source !== 'remote') missing();
+        return () => {
+          const before = getActiveCatalogRevision();
+          setActiveCatalog(result.catalog, result);
+          return { changed: before !== getActiveCatalogRevision() };
+        };
+      },
+    } : undefined,
+  };
 }

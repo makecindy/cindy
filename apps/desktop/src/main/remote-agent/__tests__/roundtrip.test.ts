@@ -5962,6 +5962,37 @@ describe('shared startup lease budget', () => {
     await outcome.handle.close({ reason: 'navigation' });
   });
 
+  it('wraps raw link-accept DeviceLinkError from renewSharedProviderLink into standard REMOTE_AGENT_TIMEOUT and preserves bracketed temporary codes', async () => {
+    const f = fixture();
+    f.state.ready = true;
+    f.state.duration = 300_000;
+    guestPermission.availabilityOwner = { hostDeviceId: 'owner-host', memberId: 'm1', hostOnline: true };
+    const rawTimeout = Object.assign(
+      new Error('no link-accept within 30000ms after first socket write'),
+      { code: 'INVOKE_TIMEOUT' },
+    );
+    historyOpenLink.mockRejectedValueOnce(rawTimeout);
+    const rejected = await f.open('fresh-link-accept-timeout', f.owner, 'm').then(() => null, (error: unknown) => error);
+    expect(rejected).toBeInstanceOf(Error);
+    expect((rejected as Error & { code?: string }).code).toBe('INVOKE_TIMEOUT');
+    expect((rejected as Error).message).toContain('[REMOTE_AGENT_TIMEOUT]');
+    expect((rejected as Error).message).toContain('[INVOKE_TIMEOUT] no link-accept within 30000ms after first socket write');
+
+    historyOpenLink.mockRejectedValueOnce(new Error('[DEVICE_LINK_NOT_CONNECTED] device-link client not initialized'));
+    const bracketed = await f.open('fresh-link-not-connected', f.owner, 'm').then(() => null, (error: unknown) => error);
+    expect(bracketed).toBeInstanceOf(Error);
+    expect((bracketed as Error & { code?: string }).code).toBe('DEVICE_LINK_NOT_CONNECTED');
+
+    const preWrapped = Object.assign(
+      new Error('[REMOTE_AGENT_TIMEOUT] [INVOKE_TIMEOUT] no link-accept within 30000ms after first socket write'),
+      { code: 'INVOKE_TIMEOUT' },
+    );
+    historyOpenLink.mockRejectedValueOnce(preWrapped);
+    const onceWrapped = await f.open('fresh-link-prewrapped', f.owner, 'm').then(() => null, (error: unknown) => error);
+    expect(onceWrapped).toBeInstanceOf(Error);
+    expect(((onceWrapped as Error).message.match(/\[REMOTE_AGENT_TIMEOUT\]/g) ?? [])).toHaveLength(1);
+  });
+
   it.each([
     { target: null, stage: 'backoff' }, { target: 'another-computer', stage: 'backoff' },
     { target: null, stage: 'in-flight' }, { target: 'another-computer', stage: 'in-flight' },

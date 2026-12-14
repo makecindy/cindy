@@ -1368,23 +1368,29 @@ export function isChatOnlyGroupLane(routeKey: string | null | undefined): boolea
   return /^group:[^:]+:access:chat:[1-9][0-9]*(?::mask:[^:]+)?(?::plan:[^:]+|:thread:[^:]+|:talk:[^:]+|:personal-digest)?$/.test(routeKey ?? '');
 }
 
-export function groupLaneGuestPolicy(routeKey: string | null | undefined): ChatLaneGuestPolicy | null {
-  const match = typeof routeKey === 'string'
-    ? /^group:[^:]+:access:tools:[1-9][0-9]*:policy:(ro|auto|full)(?::(?:plan|thread|talk):[^:]+|:personal-digest)?$/.exec(routeKey)
-    : null;
-  return match ? (match[1] as ChatLaneGuestPolicy) : null;
+export function createBotLanePermissionPolicy() {
+  function groupLaneGuestPolicy(routeKey: string | null | undefined): ChatLaneGuestPolicy | null {
+    const match = typeof routeKey === 'string'
+      ? /^group:[^:]+:access:tools:[1-9][0-9]*:policy:(ro|auto|full)(?::(?:plan|thread|talk):[^:]+|:personal-digest)?$/.exec(routeKey)
+      : null;
+    return match ? (match[1] as ChatLaneGuestPolicy) : null;
+  }
+
+  function effectiveBotLanePermissionMode<T extends string | undefined>(
+    baseMode: T,
+    role: string,
+    routeKey: string | null | undefined,
+  ): T | 'ask' | 'auto' {
+    const policy = role === 'group' ? groupLaneGuestPolicy(routeKey) : null;
+    if (policy === 'ro') return 'ask';
+    if (policy === 'auto' && baseMode === 'bypassPermissions') return 'auto';
+    return baseMode;
+  }
+
+  return { groupLaneGuestPolicy, effectiveBotLanePermissionMode };
 }
 
-export function effectiveBotLanePermissionMode<T extends string | undefined>(
-  baseMode: T,
-  role: string,
-  routeKey: string | null | undefined,
-): T | 'ask' | 'auto' {
-  const policy = role === 'group' ? groupLaneGuestPolicy(routeKey) : null;
-  if (policy === 'ro') return 'ask';
-  if (policy === 'auto' && baseMode === 'bypassPermissions') return 'auto';
-  return baseMode;
-}
+export const { groupLaneGuestPolicy, effectiveBotLanePermissionMode } = createBotLanePermissionPolicy();
 
 export function isReadOnlyProjectGroupLane(routeKey: string | null | undefined): boolean {
   return groupLaneGuestPolicy(routeKey) === 'ro';
@@ -1502,7 +1508,7 @@ export interface ChatServerApi {
   ownedBots(): Promise<ChatServerResult<{ bots: Array<{ actorId: string; botId?: string; name: string; avatar?: string | null; homeDeviceId?: string | null }> }>>;
   refreshProfile(): Promise<ChatServerResult<Record<never, never>>>;
   status(): Promise<{ enabled: boolean; connected: boolean; personalMask?: boolean }>;
-  thread(input: { groupId: string; rootId: string; before?: number; sourceMessageIds?: string[]; markRead?: boolean }): Promise<ChatServerResult<{
+  thread(input: { groupId: string; rootId: string; before?: number; sourceMessageIds?: string[]; markRead?: boolean; cacheOnly?: boolean }): Promise<ChatServerResult<{
     root: BotGroupMessageView; replies: BotGroupMessageView[]; hasMore: boolean;
     pageOldestSequence?: number;
     pageNewestSequence?: number;
@@ -1512,6 +1518,7 @@ export interface ChatServerApi {
     readBefore?: number;
     following?: boolean;
   }>>;
+  cachedThread?(input: { groupId: string; rootId: string; before?: number; sourceMessageIds?: string[] }): ReturnType<ChatServerApi['thread']>;
   listThreads?(input: {
     groupId: string;
     scope?: 'mine' | 'all';
