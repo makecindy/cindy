@@ -18,6 +18,7 @@ import { DOCUMENT_LIFETIME_CONTROL, DOCUMENT_LIFETIME_MS } from '../../../deskto
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { admitHostProfile } from '../agent/handover-admission.js';
+import { createAccountDeletionCommit } from '../agent/wave4/accountDeletionCommit.js';
 import type { DocumentRegistration } from '../assembly/request-document.js';
 import { createCredentialStore } from '../credentials/store.mjs';
 import { createEventHub } from '../events.mjs';
@@ -174,7 +175,7 @@ async function fixture(t: TestContext, enabled = true) {
       state.respond?.();
       return { ok: true, status: 200, json: async () => pending };
     },
-  });
+  }, createAccountDeletionCommit);
   let offset = 0;
   const deps: Parameters<typeof createHostIpcRoute>[0] = {
     instanceId: 'host', entries: [challenge, confirm], readOwnerStamp: getActiveDataOwnerPushStamp,

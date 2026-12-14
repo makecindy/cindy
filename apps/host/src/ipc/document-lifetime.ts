@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { onAppSessionCommitted } from '../../../desktop/src/main/appSessionState.js';
-import { createAccountDeletionCommit } from '../agent/wave4/accountDeletionCommit.js';
+import type { createAccountDeletionCommit } from '../agent/wave4/accountDeletionCommit.js';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import type { createImRegionalHandover } from '../agent/wave4/imRegionalHandover.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -106,10 +106,14 @@ function captureDeletion(ctx: Request, transport: ReplyTransport, original: () =
   return settlement;
 }
 
-export function createDeletionReplyOwner(ports: Parameters<typeof createAccountDeletionCommit>[0]) {
+export function createDeletionReplyOwner(
+  ports: Parameters<typeof createAccountDeletionCommit>[0],
+  createCommit: typeof createAccountDeletionCommit,
+) {
+  if (typeof createCommit !== 'function') return deny();
   const operation = new AsyncLocalStorage<Settlement>();
   const originals = new WeakMap<Request, Request>();
-  const owner = createAccountDeletionCommit({
+  const owner = createCommit({
     ...ports,
     get store() { return ports.store; },
     get nativeInstance() { return ports.nativeInstance; },
