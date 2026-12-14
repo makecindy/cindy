@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next';
 import {
   ActivityIndicator,
   Alert,
+  Dimensions,
   FlatList,
   Modal,
   Platform,
@@ -172,6 +173,8 @@ export const ImageLightbox = memo(function ImageLightbox({
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   const { width, height } = useWindowDimensions();
+  const screen = Platform.OS === 'android' ? Dimensions.get('screen') : null;
+  const androidTablet = screen !== null && Math.min(screen.width, screen.height) >= 600;
   const chrome = usePreviewChromeFrame();
   const chromeTop = chrome.documentContentTop;
   const chromeBottom = chrome.bottom + PREVIEW_FOOTER_ROW_HEIGHT;
@@ -398,6 +401,13 @@ export const ImageLightbox = memo(function ImageLightbox({
   const resolveMapRef = useRef(resolveMap);
   resolveMapRef.current = resolveMap;
   const listRef = useRef<FlatList<MobileMessageGalleryImage>>(null);
+  const dragViewport = useRef<{ width: number; measuredWidth: number } | null>(null);
+  const pageViewport = useRef({ width, previousWidth: width });
+  useLayoutEffect(() => {
+    if (pageViewport.current.width !== width) {
+      pageViewport.current = { width, previousWidth: pageViewport.current.width };
+    }
+  }, [width]);
 
   useEffect(() => {
     listRef.current?.scrollToOffset({ animated: false, offset: activeIndex * width });
@@ -732,7 +742,29 @@ export const ImageLightbox = memo(function ImageLightbox({
           horizontal
           initialScrollIndex={initialIndex}
           keyExtractor={(image) => image.key}
+          onScrollBeginDrag={androidTablet ? ({ nativeEvent }) => {
+            dragViewport.current = { width, measuredWidth: nativeEvent.layoutMeasurement?.width || width };
+          } : undefined}
           onMomentumScrollEnd={(event) => {
+            if (androidTablet) {
+              const drag = dragViewport.current;
+              const measuredWidth = event.nativeEvent.layoutMeasurement?.width;
+              // A running fling can outlive a split-window resize, even if its last event already reports the new width.
+              const resizedDuringDrag = drag !== null && Math.abs(drag.width - width) > 1;
+              const oldMeasurement = measuredWidth > 0
+                && Math.abs(pageViewport.current.previousWidth - width) > 1
+                && Math.abs(measuredWidth - pageViewport.current.previousWidth) <= 1
+                && Math.abs(measuredWidth - (drag?.measuredWidth ?? width)) > 1;
+              if (oldMeasurement || resizedDuringDrag) {
+                // An older end event must not recenter over a new drag in the resized viewport.
+                if (!drag || resizedDuringDrag) {
+                  dragViewport.current = null;
+                  listRef.current?.scrollToOffset({ animated: false, offset: activeIndex * width });
+                }
+                return;
+              }
+              dragViewport.current = null;
+            }
             const index = lightboxPageIndex(event.nativeEvent.contentOffset.x, width, images.length);
             const image = images[index];
             setActivePage({ key: image?.key, url: image?.url, galleryImageKey: image?.payload.galleryImageKey,
