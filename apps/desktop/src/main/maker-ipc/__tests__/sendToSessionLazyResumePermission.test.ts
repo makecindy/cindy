@@ -49,7 +49,7 @@ import { createWireNoteMemory } from '../wireNoteMemory.js';
 import { resolveSendToSessionCreateRoute } from '../sendToSessionExecutionConfig.js';
 import { checkWorktreeBaseRefArg } from '../../worktree/sourceRef.js';
 import { isInSystemTemporaryDirectory } from '../../worktree/temporaryLocation.js';
-import { shouldRecycleHandoffWorktreeOnFailure } from '../handoffWorktree.js';
+import { runCancellableHandoffWorktree, shouldRecycleHandoffWorktreeOnFailure } from '../handoffWorktree.js';
 import { handoffSourceResolvers } from '../handoffSourceResolvers.js';
 import { builtinAgentKindOrNull, hasBuiltinAgentKind, requireBuiltinAgentKind } from '../../maker-host/engineKind.js';
 import { createGhostAgentTurnRunner, type GhostAgentTurnRunnerDeps } from '../ghostAgentTurnRunner.js';
@@ -300,6 +300,7 @@ function botTaskDispatchHarness(
     normalizeAutoTitle,
     checkWorktreeBaseRefArg,
     isInSystemTemporaryDirectory,
+    runCancellableHandoffWorktree,
     shouldRecycleHandoffWorktreeOnFailure,
     resolveExplicitSourceRef: asyncNoop,
     refineCreatedTaskTitle: asyncNoop,
@@ -3100,6 +3101,222 @@ describe('sendToSessionInternal two-phase worktree provisioning wiring', () => {
       expect(enforceLockIfBlocked).toHaveBeenCalledWith(createdId);
       expect(enqueue).toHaveBeenCalledTimes(3);
       expect(h.bootstrapped).toEqual([]);
+    }
+  });
+
+  it('aborts slow prepareHandoffWorktree on caller signal without opening a session and recycles orphan worktree', async () => {
+    let resolveWorktree!: (value: { ok: true; sessionId: string; meta: { path: string; baseRepo: string; sourceBranch: string } }) => void;
+    let markWorktreeStarted!: () => void;
+    const worktreeStarted = new Promise<void>((resolve) => {
+      markWorktreeStarted = resolve;
+    });
+    let passedSignal: AbortSignal | undefined;
+    const removeWorktreeForSession = vi.fn(async () => undefined);
+    const openSession = vi.fn();
+    const enqueue = vi.fn(async () => undefined);
+    const broadcasted: string[] = [];
+
+    const h = botTaskDispatchHarness(
+      {},
+      {},
+      {
+        handoffProvisioningHolder: null,
+        openSession,
+        enqueueSendToSessionMessage: enqueue,
+        broadcastSessionCreated: (id: string) => { broadcasted.push(id); },
+        maker: {
+          getSession: () => undefined,
+          getSessionMeta: async (id: string) => ({
+            id,
+            agentKind: 'claude-code',
+            workDir: '/repo',
+            model: 'claude-opus-fixture',
+          }),
+        },
+        worktreeManager: {
+          getForSession: () => null,
+          listAll: () => [],
+          detectCwd: async () => ({ gitInstalled: true, isGitRepo: true, repoRoot: '/repo', isInsideWorktree: false }),
+          removeWorktreeForSession,
+        },
+        prepareHandoffWorktree: vi.fn((_deps, _disp, _dir, opts?: { signal?: AbortSignal }) => {
+          passedSignal = opts?.signal;
+          markWorktreeStarted();
+          return new Promise((resolve) => {
+            resolveWorktree = resolve;
+          });
+        }),
+      },
+    );
+
+    const controller = new AbortController();
+    const pending = h.sendToSessionInternal({
+      dispatcherSessionId: 'source',
+      message: 'Fix slow worktree race',
+      useWorktree: true,
+      baseRef: 'origin/main',
+      signal: controller.signal,
+    });
+
+    await worktreeStarted;
+    controller.abort();
+
+    const result = await pending;
+    expect(result).toMatchObject({ ok: false, errorCode: 'REQUEST_CANCELLED' });
+    expect(passedSignal?.aborted).toBe(true);
+    expect(openSession).not.toHaveBeenCalled();
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(broadcasted).toEqual([]);
+    expect(h.bootstrapped).toEqual([]);
+
+    resolveWorktree({
+      ok: true,
+      sessionId: 'orphan-wt-session',
+      meta: { path: '/repo/.cindy-worktrees/orphan', baseRepo: '/repo', sourceBranch: 'refs/remotes/origin/main' },
+    });
+    await vi.waitFor(() => {
+      expect(removeWorktreeForSession).toHaveBeenCalledWith('orphan-wt-session');
+    });
+    expect(openSession).not.toHaveBeenCalled();
+    expect(broadcasted).toEqual([]);
+  });
+
+  it('routes base_ref through async handoffProvisioningHolder, guards invalid base_ref, and isolates post-handoff abort', async () => {
+    const dbRows = new Map<string, Record<string, unknown>>();
+    const deletedRows: string[] = [];
+    const broadcasted: string[] = [];
+    const enqueue = vi.fn(async () => undefined);
+    const prepareHandoffWorktree = vi.fn();
+    let uuidSeq = 0;
+
+    const makeHarness = (holder: Record<string, unknown>) =>
+      botTaskDispatchHarness(
+        {},
+        {},
+        {
+          randomUUID: () => `prov-base-ref-${++uuidSeq}`,
+          handoffProvisioningHolder: holder,
+          prepareHandoffWorktree,
+          openSession: vi.fn(async (input: { id?: string; body: Record<string, unknown> }) => {
+            const id = input.id ?? `prov-base-ref-${++uuidSeq}`;
+            const row = { ...input.body, id, status: 'active', userSendAt: null, planModeEnabled: false };
+            dbRows.set(id, row);
+            return { row, value: undefined };
+          }),
+          deleteUnsentSessionRow: vi.fn(async (id: string) => {
+            deletedRows.push(id);
+            dbRows.delete(id);
+          }),
+          getSessionRowSnapshot: async (id: string) => dbRows.get(id) ?? null,
+          maker: {
+            getSession: () => undefined,
+            getSessionMeta: async (id: string) => {
+              const r = dbRows.get(id);
+              if (r) {
+                return {
+                  id,
+                  agentKind: r.agentKind === 'cc' ? 'claude-code' : r.agentKind,
+                  workDir: r.workingDir,
+                  model: r.model,
+                };
+              }
+              return { id, agentKind: 'claude-code', workDir: '/repo', model: 'claude-opus-fixture' };
+            },
+          },
+          broadcastSessionCreated: (id: string) => { broadcasted.push(id); },
+          enqueueSendToSessionMessage: enqueue,
+          awaitAgentInputQueueSnapshotPersistence: async () => undefined,
+          worktreeManager: {
+            getForSession: () => null,
+            listAll: () => [],
+            detectCwd: async () => ({ gitInstalled: true, isGitRepo: true, repoRoot: '/repo', isInsideWorktree: false }),
+            removeWorktreeForSession: vi.fn(async () => undefined),
+          },
+          resolveHandoffBaseRepo: vi.fn(async () => ({ baseRepo: '/repo' })),
+        },
+      );
+
+    {
+      const cancelProvisioning = vi.fn();
+      const beginProvisioning = vi.fn(async () => ({ state: 'provisioning' as const }));
+      const h = makeHarness({
+        beginProvisioning,
+        cancelProvisioning,
+        enforceLockIfBlocked: vi.fn(),
+        isBlocked: () => true,
+      });
+      const caller = new AbortController();
+      const res = await h.sendToSessionInternal({
+        dispatcherSessionId: 'source',
+        message: 'Slow explicit base_ref',
+        useWorktree: true,
+        baseRef: 'origin/main',
+        signal: caller.signal,
+      });
+      expect(res).toMatchObject({
+        ok: true,
+        wakeKind: 'provisioning',
+        worktreeStatus: 'provisioning',
+      });
+      expect(prepareHandoffWorktree).not.toHaveBeenCalled();
+      expect(beginProvisioning).toHaveBeenCalledWith(expect.objectContaining({
+        sourceRef: 'origin/main',
+        callerSignal: caller.signal,
+      }));
+      caller.abort();
+      expect(cancelProvisioning).not.toHaveBeenCalled();
+    }
+
+    {
+      const beginProvisioning = vi.fn(async () => ({
+        state: 'failed' as const,
+        message: 'invalid ref: refs/remotes/origin/missing. The remote has no such branch.',
+      }));
+      const h = makeHarness({
+        beginProvisioning,
+        cancelProvisioning: vi.fn(),
+        enforceLockIfBlocked: vi.fn(),
+        isBlocked: () => false,
+      });
+      const res = await h.sendToSessionInternal({
+        dispatcherSessionId: 'source',
+        message: 'Bad base_ref',
+        useWorktree: true,
+        baseRef: 'origin/missing',
+      });
+      expect(res).toMatchObject({
+        ok: false,
+        errorCode: 'WORKTREE_UNAVAILABLE',
+      });
+      if (res.ok) throw new Error('expected failure');
+      expect(res.message).toContain('origin/missing');
+      expect(deletedRows).toHaveLength(1);
+    }
+
+    {
+      const beginProvisioning = vi.fn(async () => ({
+        state: 'failed' as const,
+        cancelled: true as const,
+        message: 'Worktree provisioning aborted by caller',
+      }));
+      const h = makeHarness({
+        beginProvisioning,
+        cancelProvisioning: vi.fn(),
+        enforceLockIfBlocked: vi.fn(),
+        isBlocked: () => false,
+      });
+      const caller = new AbortController();
+      const res = await h.sendToSessionInternal({
+        dispatcherSessionId: 'source',
+        message: 'Cancelled during fast-wait',
+        useWorktree: true,
+        baseRef: 'origin/main',
+        signal: caller.signal,
+      });
+      expect(res).toMatchObject({ ok: false, errorCode: 'REQUEST_CANCELLED' });
+      expect(deletedRows).toHaveLength(2);
+      expect(broadcasted).toHaveLength(1);
+      expect(enqueue).toHaveBeenCalledTimes(1);
     }
   });
 

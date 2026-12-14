@@ -141,6 +141,7 @@ export type OrcaInterAgentSendToSessionInternalResult =
         | 'WORKTREE_UNAVAILABLE'
         | 'DELIVERY_UNKNOWN'
         | 'PERMISSION_DENIED'
+        | 'REQUEST_CANCELLED'
         | 'INTERNAL';
       message: string;
     };
