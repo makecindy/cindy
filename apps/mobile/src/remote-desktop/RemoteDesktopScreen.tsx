@@ -323,7 +323,14 @@ export function RemoteDesktopSession({
   const securityRef = useRef(security);
   securityRef.current = security;
   const unlockAttempt = useRef<Promise<void>>(Promise.resolve());
-  const rememberedFit = useRef<{ lease: string; edge: number } | null>(null);
+  const fitSequence = useRef(0);
+  const pendingFit = useRef<{
+    requestId: number;
+    lease: string;
+    display: RemoteDesktopLease["display"];
+    layout: { width: number; height: number; landscape: boolean };
+    edge?: number;
+  } | null>(null);
   const fitEdge = useRef<number | null>(null);
   const hostMode = useRef<{ lease: string; modeId?: string } | null>(null);
   const noteHostMode = (lease: string, modes: RemoteDesktopDisplayMode[]) => {
@@ -468,8 +475,8 @@ export function RemoteDesktopSession({
   const [viewerViewport, setViewerViewport] = useState({ width: 0, height: 0 });
   const viewerViewportRef = useRef(viewerViewport);
   viewerViewportRef.current = viewerViewport;
-  const windowSizeRef = useRef(windowSize);
-  windowSizeRef.current = windowSize;
+  const viewerLayout = useRef({ windowSize, landscape });
+  viewerLayout.current = { windowSize, landscape };
   const viewportGeneration = useRef(0);
   const fittedViewport = useRef({ width: 0, height: 0 });
   const matchesViewer = (
@@ -721,6 +728,21 @@ export function RemoteDesktopSession({
         });
     }
   }, []);
+  const measureFit = useCallback(
+    ({ lease, display }: RemoteDesktopLease, edge?: number) => {
+      const { windowSize, landscape } = viewerLayout.current;
+      const requestId = ++fitSequence.current;
+      pendingFit.current = {
+        requestId,
+        lease,
+        display,
+        layout: { width: windowSize.width, height: windowSize.height, landscape },
+        edge,
+      };
+      send({ type: "measureViewport", requestId });
+    },
+    [send],
+  );
   const nativeMessage = useRef<
     (event: { nativeEvent: { data: string } }) => void
   >(() => {});
@@ -1146,6 +1168,7 @@ export function RemoteDesktopSession({
       icePrefetch.current = null;
       setExitLockPending(Boolean(previous && (exiting || ended) && exitLock.current));
       active.current = null;
+      pendingFit.current = null;
       pendingVideoSettings.current = null;
       pendingRouteChange.current = null;
       setTurnAvailable(null);
@@ -1514,23 +1537,21 @@ export function RemoteDesktopSession({
           }
           if (current !== generation.current) return;
         }
-        if (
-          await applyRememberedDisplay.current(
-            next,
-            result,
-            () => current === generation.current && active.current === next,
-          )
-        ) {
-          if (current !== generation.current) return;
-          setLease({ ...next });
-        }
+        const hadControl = next.controlling;
+        const restored = await applyRememberedDisplay.current(
+          next,
+          result,
+          () => current === generation.current && active.current === next,
+        );
+        if (current !== generation.current || active.current !== next) return;
+        if (restored || hadControl !== next.controlling) setLease({ ...next });
         send({
           type: "init",
           trickleIce: result.trickleIce === true,
           epoch: next.lease,
           width: next.display.width,
           height: next.display.height,
-          fillHeight: landscape,
+          fillHeight: viewerLayout.current.landscape,
           audio:
             result.systemAudio &&
             videoSettingsRef.current.audio &&
@@ -1574,7 +1595,6 @@ export function RemoteDesktopSession({
       handoff,
       screenPlugin,
       screenId,
-      landscape,
       request,
       resolveControlFailure,
       send,
@@ -2227,11 +2247,23 @@ export function RemoteDesktopSession({
           typeof message.width === "number" &&
           typeof message.height === "number"
         ) {
-          const pending = rememberedFit.current;
-          rememberedFit.current = null;
+          const pending = pendingFit.current;
+          if (!pending || pending.requestId !== message.requestId) break;
+          pendingFit.current = null;
+          if (pending.lease !== current.lease || pending.display !== current.display)
+            break;
+          const { windowSize, landscape } = viewerLayout.current;
+          if (
+            pending.layout.width !== windowSize.width ||
+            pending.layout.height !== windowSize.height ||
+            pending.layout.landscape !== landscape
+          ) {
+            measureFit(current, pending.edge);
+            break;
+          }
           const base = viewerDisplaySize(message.width, message.height);
           const remembered =
-            pending?.lease === current.lease && pending.edge && base
+            pending.edge && base
               ? fittedDisplayModes(base, base).find(
                   (mode) => Math.max(mode.width, mode.height) === pending.edge,
                 )
@@ -3169,9 +3201,13 @@ export function RemoteDesktopSession({
     )
       return;
     settingInFlight.current = true;
-    fittedViewport.current =
+    pendingFit.current = null;
+    fitSequence.current++;
+    const fittedTo =
       viewport ??
       (exactResolution ? viewerViewportRef.current : { width, height });
+    const fittedWindow = viewerLayout.current.windowSize;
+    fittedViewport.current = fittedTo;
     setSettingBusy(true);
     setSettingNotice(null);
     const sourceDisplayId = recovery.current.displayId || current.display.id;
@@ -3193,9 +3229,6 @@ export function RemoteDesktopSession({
       recovery.current.displayId = sourceDisplayId;
       fitEdge.current =
         modeId || restore ? null : Math.max(size.width, size.height);
-      const fittedTo =
-        viewport ??
-        (exactResolution ? viewerViewportRef.current : { width, height });
       const ownMode =
         hostMode.current?.lease === current.lease &&
         hostMode.current.modeId === modeId;
@@ -3213,8 +3246,8 @@ export function RemoteDesktopSession({
                   height: size.height,
                   viewport: { ...fittedTo },
                   window: {
-                    width: Math.round(windowSizeRef.current.width),
-                    height: Math.round(windowSizeRef.current.height),
+                    width: Math.round(fittedWindow.width),
+                    height: Math.round(fittedWindow.height),
                   },
                 }
               : null,
@@ -3284,12 +3317,14 @@ export function RemoteDesktopSession({
     const fit = remembered.kind === "fit";
     if (fit ? !hostCaps.viewerDisplay : !hostCaps.resolutionRestore)
       return false;
-    if (
-      fit &&
-      (remembered.window?.width !== Math.round(windowSize.width) ||
-        remembered.window?.height !== Math.round(windowSize.height))
-    )
-      return false;
+    const fitsWindow = () => {
+      const { width, height } = viewerLayout.current.windowSize;
+      return !fit || (
+        remembered.window?.width === Math.round(width) &&
+        remembered.window.height === Math.round(height)
+      );
+    };
+    if (!fitsWindow()) return false;
     let displayChangeSent = false;
     try {
       let modeId: string | undefined;
@@ -3309,7 +3344,7 @@ export function RemoteDesktopSession({
       const control = current.controlling
         ? { controlling: true }
         : await viewerSession.current.control(true);
-      if (!isCurrent() || !control.controlling) return false;
+      if (!isCurrent() || !control.controlling || !fitsWindow()) return false;
       displayChangeSent = true;
       await viewerSession.current.fitDisplay(
         remembered.width,
@@ -3355,6 +3390,7 @@ export function RemoteDesktopSession({
       !frameReady ||
       !(caps?.resolutionRestore || caps?.viewerDisplay) ||
       fittedDisplay ||
+      pendingFit.current ||
       rememberedDisplayGaveUp.current ||
       rememberedResolutionLease.current === current.lease
     )
@@ -3362,8 +3398,11 @@ export function RemoteDesktopSession({
     rememberedResolutionLease.current = current.lease;
     const displayId = recovery.current.displayId || current.display.id;
     const { id, width, height } = current.display;
+    const sequence = fitSequence.current;
     const unchanged = () =>
       active.current === current &&
+      fitSequence.current === sequence &&
+      !settingInFlight.current &&
       current.display.id === id &&
       current.display.width === width &&
       current.display.height === height;
@@ -3374,11 +3413,7 @@ export function RemoteDesktopSession({
       if (!unchanged()) return;
       if (remembered.kind === "fit") {
         if (!caps?.viewerDisplay) return;
-        rememberedFit.current = {
-          lease: current.lease,
-          edge: Math.max(remembered.width, remembered.height),
-        };
-        send({ type: "measureViewport" });
+        measureFit(current, Math.max(remembered.width, remembered.height));
         return;
       }
       if (!caps?.resolutionRestore) return;
@@ -3401,6 +3436,7 @@ export function RemoteDesktopSession({
     caps?.resolutionRestore,
     caps?.viewerDisplay,
     fittedDisplay,
+    measureFit,
   ]);
   useEffect(() => {
     if (
@@ -3439,7 +3475,7 @@ export function RemoteDesktopSession({
 
   const toggleFitDisplay = () => {
     if (!fittedDisplay) {
-      send({ type: "measureViewport" });
+      if (active.current) measureFit(active.current);
     } else if (caps?.viewerDisplayRestore) {
       void fitViewerDisplay(
         fittedDisplay.width,

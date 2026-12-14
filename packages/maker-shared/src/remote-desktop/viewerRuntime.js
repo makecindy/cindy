@@ -2369,6 +2369,9 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       case "measureViewport":
         post({
           type: "viewportSize",
+          ...(Number.isSafeInteger(message.requestId)
+            ? { requestId: message.requestId }
+            : {}),
           width: viewportWidth(),
           height: usableHeight(),
         });
