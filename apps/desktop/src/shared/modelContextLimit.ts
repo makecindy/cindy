@@ -5,6 +5,8 @@ import type { AgentKind, ProviderView } from '@cindy/model-providers';
 export const DEFAULT_MODEL_COMPACTION_PCT = 90;
 export const MIN_MODEL_COMPACTION_PCT = 50;
 export const MAX_MODEL_COMPACTION_PCT = 95;
+export const MAX_GLOBAL_COMPACTION_PCT = 90;
+export type ModelCompactionSource = 'custom' | 'global' | 'default';
 
 export function parseContextTokenInput(input: string): number | null {
   const match = input.trim().match(/^(\d+(?:\.\d+)?)\s*(k|m|万|萬|tokens?)?$/i);

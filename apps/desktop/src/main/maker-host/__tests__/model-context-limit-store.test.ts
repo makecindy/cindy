@@ -39,6 +39,8 @@ import {
   stageProviderModelCompactionClear,
   resolveModelCompactionPct,
   writeModelCompactionWithRefresh,
+  readGlobalModelCompactionPct,
+  writeGlobalModelCompactionWithRefresh,
 } from '../model-context-limit-store';
 
 import { clearSessionProvider } from '../session-provider-store.js';
@@ -91,18 +93,81 @@ describe('model context limit store', () => {
     expect(readModelCompactionPct('openai', 'other')).toBe(73);
   });
 
-  it('treats the default ratio as no override', async () => {
+  it('resolves model, global and default policies across harnesses', async () => {
     const targets = [{ providerId: 'openai', modelId: 'gpt' }];
-    await writeModelCompactionWithRefresh(targets, 73, async () => {}, async () => {});
-    expect(readModelCompactionPct('openai', 'gpt')).toBe(73);
-    await writeModelCompactionWithRefresh(targets, 90, async () => {}, async () => {});
+    const routes = [['codex', 'gpt'], ['pi', 'gpt'], ['claude-code', 'chatgpt/gpt']] as const;
+    const values = () => routes.map(([agent, model]) => resolveModelCompactionPct(BUNDLED_CATALOG, agent, 'openai', model));
+    const refresh = async () => {};
+    expect(values()).toEqual([90, 90, 90]);
+    await writeGlobalModelCompactionWithRefresh(60, refresh, refresh);
+    expect(readGlobalModelCompactionPct()).toBe(60);
+    expect(values()).toEqual([60, 60, 60]);
+    await writeModelCompactionWithRefresh(targets, 90, refresh, refresh);
+    expect(values()).toEqual([90, 90, 90]);
+    await writeModelCompactionWithRefresh(targets, null, refresh, refresh);
+    expect(values()).toEqual([60, 60, 60]);
+    await writeGlobalModelCompactionWithRefresh(null, refresh, refresh);
+    expect(values()).toEqual([90, 90, 90]);
+  });
+
+  it('distinguishes legacy model 90 from newly selected model 90', async () => {
+    const key = JSON.stringify(['openai', 'gpt']);
+    const target = [{ providerId: 'openai', modelId: 'gpt' }];
+    const refresh = async () => {};
+    writeRawPrefs({
+      limits: {},
+      globalCompactionPct: 60,
+      compactionPcts: { [key]: 90, '["openai","other"]': 90 },
+    });
     expect(readModelCompactionPct('openai', 'gpt')).toBeNull();
-    const stored = fs.existsSync(PREFS)
-      ? JSON.parse(fs.readFileSync(PREFS, 'utf8')).compactionPcts
-      : undefined;
-    expect(stored?.['["openai","gpt"]']).toBeUndefined();
-    writeRawPrefs({ limits: {}, compactionPcts: { '["openai","gpt"]': 90 } });
+    expect(resolveModelCompactionPct(BUNDLED_CATALOG, 'codex', 'openai', 'gpt')).toBe(60);
+    await expect(writeModelCompactionWithRefresh(target, 90, async () => {
+      throw new Error('refresh failed');
+    }, refresh)).rejects.toThrow('refresh failed');
     expect(readModelCompactionPct('openai', 'gpt')).toBeNull();
+    await writeModelCompactionWithRefresh(target, 90, refresh, refresh);
+    __testing.invalidate();
+    expect(readModelCompactionPct('openai', 'gpt')).toBe(90);
+    expect(readModelCompactionPct('openai', 'other')).toBeNull();
+    expect(resolveModelCompactionPct(BUNDLED_CATALOG, 'codex', 'openai', 'gpt')).toBe(90);
+    await writeGlobalModelCompactionWithRefresh(65, refresh, refresh);
+    __testing.invalidate();
+    expect(readModelCompactionPct('openai', 'gpt')).toBe(90);
+    await writeModelCompactionWithRefresh(target, null, refresh, refresh);
+    __testing.invalidate();
+    expect(readModelCompactionPct('openai', 'gpt')).toBeNull();
+    expect(resolveModelCompactionPct(BUNDLED_CATALOG, 'codex', 'openai', 'gpt')).toBe(65);
+  });
+
+  it('validates global values and rolls back a failed refresh', async () => {
+    const refresh = async () => {};
+    for (const pct of [49, 91, 70.5])
+      await expect(writeGlobalModelCompactionWithRefresh(pct, refresh, refresh)).rejects.toThrow();
+    await writeGlobalModelCompactionWithRefresh(70, refresh, refresh);
+    await expect(writeGlobalModelCompactionWithRefresh(60, async () => { throw new Error('refresh failed'); }, refresh)).rejects.toThrow('refresh failed');
+    expect(readGlobalModelCompactionPct()).toBe(70);
+    await writeGlobalModelCompactionWithRefresh(90, refresh, refresh);
+    expect(readGlobalModelCompactionPct()).toBeNull();
+    writeRawPrefs({ limits: {}, globalCompactionPct: 95 });
+    expect(readGlobalModelCompactionPct()).toBeNull();
+  });
+
+  it('preserves newer global edits and pins rollback to the original owner', async () => {
+    const refresh = async () => {};
+    await writeGlobalModelCompactionWithRefresh(70, refresh, refresh);
+    await expect(writeGlobalModelCompactionWithRefresh(60, async () => {
+      writeRawPrefs({ limits: {}, globalCompactionPct: 75 });
+      throw new Error('refresh failed');
+    }, refresh)).rejects.toThrow('refresh failed');
+    expect(readGlobalModelCompactionPct()).toBe(75);
+    await expect(writeGlobalModelCompactionWithRefresh(60, async () => {
+      ownerId = 'another-owner';
+      throw new Error('refresh failed');
+    }, refresh)).rejects.toThrow('refresh failed');
+    expect(readGlobalModelCompactionPct()).toBeNull();
+    ownerId = 'test-owner';
+    __testing.invalidate();
+    expect(readGlobalModelCompactionPct()).toBe(75);
   });
 
   beforeEach(() => {
@@ -156,6 +221,32 @@ describe('model context limit store', () => {
     ownerId = 'test-owner';
     expect(readModelCompactionPct('custom:p', 'gpt')).toBe(80);
     expect(readModelCompactionPct('custom:p', 'retired')).toBe(65);
+  });
+
+  it('preserves explicit 90 through provider deletion and owner-pinned rollback', async () => {
+    const first = { providerId: 'custom:p', modelId: 'first' };
+    const second = { providerId: 'custom:p', modelId: 'second' };
+    const refresh = async () => {};
+    await writeModelCompactionWithRefresh([first, second], 90, refresh, refresh);
+    const restore = stageProviderModelCompactionClear('custom:p');
+    expect(readModelCompactionPct('custom:p', 'first')).toBeNull();
+    await writeModelCompactionWithRefresh([first], 80, refresh, refresh);
+    ownerId = 'deletion-other-owner';
+    await writeModelCompactionWithRefresh([second], 70, refresh, refresh);
+    expect(restore()).toBe(true);
+    expect(readModelCompactionPct('custom:p', 'second')).toBe(70);
+    ownerId = 'test-owner';
+    __testing.invalidate();
+    expect(readModelCompactionPct('custom:p', 'first')).toBe(80);
+    expect(readModelCompactionPct('custom:p', 'second')).toBe(90);
+    await expect(writeModelCompactionWithRefresh([second], 65, async () => {
+      ownerId = 'deletion-other-owner';
+      throw new Error('refresh failed');
+    }, refresh)).rejects.toThrow('refresh failed');
+    expect(readModelCompactionPct('custom:p', 'second')).toBe(70);
+    ownerId = 'test-owner';
+    __testing.invalidate();
+    expect(readModelCompactionPct('custom:p', 'second')).toBe(90);
   });
 
   it.each([1_000_000, null])('rolls back failed refresh for limit %s, including mixed/absent aliases', async (limit) => {

@@ -13,6 +13,7 @@ const mockGatewayPricing = vi.fn();
 const mockModelContextLimit = vi.fn();
 const mockModelContextLimitTarget = vi.fn();
 const mockNavigate = vi.fn();
+const mockGlobalCompaction = vi.fn();
 
 vi.mock('react-router-dom', () => ({ useNavigate: () => mockNavigate }));
 
@@ -231,10 +232,16 @@ beforeEach(() => {
   mockModelContextLimit.mockReset();
   mockModelContextLimit.mockReturnValue({ limit: null, isCustomized: false });
   mockModelContextLimitTarget.mockReset();
+  mockGlobalCompaction.mockReset();
+  mockGlobalCompaction.mockResolvedValue({ pct: 70, source: 'global' });
   resetRemoteContextWindowBoundsCache();
   (window as unknown as { electronAPI: unknown }).electronAPI = {
     deviceLink: { invoke: vi.fn().mockResolvedValue(null) },
-    maker: { getSessionContextWindowBounds: vi.fn().mockResolvedValue(null) },
+    maker: {
+      getSessionContextWindowBounds: vi.fn().mockResolvedValue(null),
+      getGlobalModelCompaction: mockGlobalCompaction,
+      onProvidersChanged: () => () => {},
+    },
   };
 });
 
@@ -244,6 +251,25 @@ afterEach(() => {
 });
 
 describe('ContextWindowBudgetChip', () => {
+  it('uses the local global source for a local model view and never reads it for remote tasks', async () => {
+    mockModelContextLimit.mockReturnValue({
+      limit: null,
+      isCustomized: false,
+      compaction: { pct: 70, isCustomized: false },
+    });
+    renderChip();
+    await openTierCard();
+    expect(await screen.findByText('ccAgent.contextRingPanel.compactionSource.global#{"pct":70}')).toBeTruthy();
+    expect(mockGlobalCompaction).toHaveBeenCalledOnce();
+    cleanup();
+
+    mockGlobalCompaction.mockClear();
+    renderChip({ deviceId: 'remote-device' });
+    await openTierCard();
+    expect(screen.queryByText(/ccAgent\.contextRingPanel\.compactionSource\./)).toBeNull();
+    expect(mockGlobalCompaction).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])('shows the native task percentage for remote=%s', async remote => {
     const native = { contextWindow: 100_000, usableContextWindow: 95_000, autoCompactTokenLimit: 90_000 };
     const getModelContextLimit = vi.fn().mockResolvedValue({ codexContext: remote ? { ...native, contextWindow: 200_000 } : native });

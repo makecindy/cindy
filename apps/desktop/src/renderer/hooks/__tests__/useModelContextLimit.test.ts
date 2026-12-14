@@ -32,7 +32,11 @@ beforeEach(() => {
 
 describe('provider refresh during model settings saves', () => {
   const piTarget = { ...target, agent: 'pi' as const };
-  const saved = { ...view(128_000), compaction: { pct: 90, isCustomized: false } };
+  const saved: {
+    limit: number | null;
+    isCustomized: boolean;
+    compaction: { pct: number; isCustomized: boolean };
+  } = { ...view(128_000), compaction: { pct: 90, isCustomized: false } };
   const mutations = [
     { name: 'window', start: (hook: ReturnType<typeof useModelContextLimit>) => hook.setLimit(256_000),
       result: { ...saved, ...view(256_000) }, api: set },

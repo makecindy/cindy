@@ -15,6 +15,7 @@ export default {
     'plugin-balance': { about: 'Zero available balance', data: { usage: 'balance' } },
     'plugin-missing': { about: 'Engine provides neither account nor context data', data: { usage: 'missing' } },
     default: { about: 'One ring opens usage, manual compaction and window choices' },
+    'global-compaction': { about: 'Ring details show an inherited global compaction threshold', data: { compactionSource: 'global' } },
     'claude-400k': { about: 'Claude 1M model defaults to 400K with 400K / 700K / 1M choices', data: { claude: true } },
     high: { about: 'Context nearly full', data: { high: true } },
     breakdown: {
@@ -90,6 +91,15 @@ export default {
     await card.hover();
     if (ui.data.breakdown) {
       await card.getByTestId('context-breakdown-section').waitFor();
+    }
+    const compactionSource = page.locator('[data-context-compaction-source]');
+    await compactionSource.waitFor();
+    if (ui.data.compactionSource === 'global') {
+      assert.match(await compactionSource.innerText(), /70%/);
+      assert.match(await compactionSource.innerText(), /global setting/);
+    } else {
+      assert.match(await compactionSource.innerText(), /90%/);
+      assert.match(await compactionSource.innerText(), /built-in default/);
     }
     await ui.capture('details', { locator: card });
     if (ui.case === 'codex') {

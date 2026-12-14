@@ -24,6 +24,7 @@ import businessOwnershipPrompt from './business-ownership-prompt.md?raw';
 import skillSourcePrecedencePrompt from './skill-source-precedence-prompt.md?raw';
 import piSystemPrompt from './pi-system-prompt.md?raw';
 import { DEFAULT_MODEL_COMPACTION_PCT } from '../../shared/modelContextLimit.js';
+import { readGlobalModelCompactionPct } from './model-context-limit-store.js';
 import type { MemorySettings } from './memory-settings-store.js';
 import { readSubagentModelSettings } from './subagent-model-settings-store.js';
 import { auxiliaryRouteRefId } from '../../shared/auxiliaryModelChain.js';
@@ -137,6 +138,10 @@ export interface PiRuntimeConfigHost {
   remoteEndpoint(): string;
 }
 
+function globalCompactionPct(): number {
+  return readGlobalModelCompactionPct() ?? DEFAULT_MODEL_COMPACTION_PCT;
+}
+
 export function buildPiRuntimeConfig(host: PiRuntimeConfigHost): AgentRuntimeConfig {
   const ripgrepPath = host.ripgrepPath;
   const config: AgentRuntimeConfig = {
@@ -148,7 +153,7 @@ export function buildPiRuntimeConfig(host: PiRuntimeConfigHost): AgentRuntimeCon
     userDataPath: host.userDataPath,
   };
   Object.defineProperty(config, 'piAutoCompactThresholdPct', {
-    get: () => DEFAULT_MODEL_COMPACTION_PCT,
+    get: () => globalCompactionPct(),
     enumerable: true,
     configurable: false,
   });
@@ -246,7 +251,7 @@ export function createAgentRuntimeConfigs(ports: AgentRuntimeConfigPorts) {
       configurable: false,
     });
     Object.defineProperty(config, 'autoCompactThresholdPct', {
-      get: () => DEFAULT_MODEL_COMPACTION_PCT,
+      get: () => globalCompactionPct(),
       enumerable: true,
       configurable: false,
     });

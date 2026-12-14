@@ -6610,6 +6610,7 @@ assertRouteCurrent();
     let appliedContextLimit = currentContextLimit();
     activeTurnContextLimit = effectiveThreadContextWindow(appliedContextLimit);
     activeTurnCompactionPct = currentCompactionPct() ?? 90;
+    const initialThreadCompactionPct = currentCompactionPct();
 
     function hostedEnvironmentParams(): { environments?: Array<Record<string, unknown>> } {
       if (!hosted || !hostedEnvironmentId) return {};
@@ -14309,7 +14310,9 @@ assertRouteCurrent();
 
       async requiresModelSwitchRebuild(model, target?: { providerId?: string | null; remoteRuntimeAxes?: RemoteRuntimeAxes }) {
         return (target?.remoteRuntimeAxes !== undefined && unconfirmedHostedSettingsWrite)
-          || modelSwitchRequiresRebuild(model, target);
+          || await modelSwitchRequiresRebuild(model, target)
+          || (!opts.remoteHostId && initialThreadCompactionPct !== null
+            && currentCompactionPct() !== initialThreadCompactionPct);
       },
 
       async setModel(
