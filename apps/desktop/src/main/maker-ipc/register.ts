@@ -1,4 +1,5 @@
 import { promoteProjectQuery } from '../hook-control/promoteProjectQuery.js';
+import { onceWebContentsEvent, onWebContentsEvent } from '../webContentsEventHubCore.js';
 import { createMemoryTaskCore } from './memoryTaskCore.js';
 import { createCompanionCloudCommandCore, companionBotId } from '../companion-cloud/commandCore.js';
 import { persistRemoteReadMessages } from './remoteReadMessageRecovery.js';
@@ -8631,17 +8632,17 @@ export function registerMakerDocuments(writeMemory: typeof setProviderModelMemor
     const bind = () => {
       if (!sender.isDestroyed()) documents.set(sender, { win, frame: sender.mainFrame, generation: ++generation, account: originalAccount });
     };
-    sender.on('did-start-navigation', (details, _url, same, main) => {
+    onWebContentsEvent(sender, 'did-start-navigation', (details, _url, same, main) => {
       if ((details.isMainFrame ?? main) && !(details.isSameDocument ?? same)) documents.delete(sender);
     });
-    sender.on('render-process-gone', () => documents.delete(sender));
-    sender.on('did-navigate', () => { originalAccount = account(); bind(); });
-    sender.once('destroyed', onAppSessionCommitted(() => {
+    onWebContentsEvent(sender, 'render-process-gone', () => documents.delete(sender));
+    onWebContentsEvent(sender, 'did-navigate', () => { originalAccount = account(); bind(); });
+    onceWebContentsEvent(sender, 'destroyed', onAppSessionCommitted(() => {
       originalAccount = account();
       const current = documents.get(sender);
       if (current) documents.set(sender, { ...current, account: originalAccount, generation: ++generation });
     }));
-    sender.on('did-stop-loading', () => {
+    onWebContentsEvent(sender, 'did-stop-loading', () => {
       if (!documents.has(sender) && !sender.isDestroyed() && !sender.isCrashed()) bind();
     });
     if (!sender.isLoadingMainFrame()) bind();
