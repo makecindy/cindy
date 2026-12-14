@@ -171,7 +171,14 @@ export function useRemoteBotSync(): void {
       updateRoster(cached);
     }
     if (!nextOwner) return;
-    if (!devices) { updateRoster(snapshot.map((bot) => ({ ...bot, online: false, connectionKnown: false, generation: undefined }))); return; }
+    if (!devices) {
+      const retained = snapshot.filter(bot => !revoked.has(bot.deviceId));
+      updateRoster(
+        retained.map(bot => ({ ...bot, online: false, connectionKnown: false, generation: undefined })),
+        retained.length !== snapshot.length,
+      );
+      return;
+    }
     let disposed = false;
     let relayAvailable: boolean | undefined;
     let statusRevision = 0;

@@ -138,7 +138,10 @@ describe('room history cache', () => {
     const file = readdirSync(state.root, { recursive: true }).find(entry => String(entry).endsWith('.json'))!;
     const stored = path.join(state.root, String(file));
     fs.copyFileSync(stored, stored + '.bak');
+    const schedule = vi.spyOn(globalThis, 'setTimeout');
     history.save(group.id, historyGroup(group.id, 'queued'));
+    const staleCommit = schedule.mock.lastCall![0];
+    schedule.mockRestore();
     writes.length = 0;
     history.forget(group.id);
     history.forget(group.id);
@@ -150,8 +153,41 @@ describe('room history cache', () => {
     expect(chatLocalHistory(endpoint, () => true).read(group.id)).toBeNull();
     expect(fs.existsSync(stored + '.bak')).toBe(false);
     history.save(group.id, group);
+    staleCommit();
+    expect(writes).toEqual([26, 26]);
     history.flush();
     expect(chatLocalHistory(endpoint, () => true).read(group.id)).toEqual(group);
+  });
+
+  it('releases room metadata after restoring and evicting forgotten rooms', () => {
+    const history = chatLocalHistory('https://chat.example', () => true);
+    const rooms = Array.from({ length: 96 }, (_, index) => `restored-room-${index}`);
+    const roomIds = new Set(rooms);
+    const roomMaps = new Set<Map<unknown, unknown>>();
+    const set = Map.prototype.set;
+    const record = vi.spyOn(Map.prototype, 'set').mockImplementation(function (this: Map<unknown, unknown>, key, value) {
+      if (typeof key === 'string' && roomIds.has(key)) roomMaps.add(this);
+      return set.call(this, key, value);
+    });
+    try {
+      for (const room of rooms) {
+        const group = historyGroup(room, 'restored');
+        history.save(room, group);
+        history.flush();
+        history.forget(room);
+        expect(history.read(room)).toBeNull();
+        history.save(room, group);
+        history.flush();
+      }
+      const evicted = rooms.slice(0, -32);
+      const maps = [...roomMaps];
+      const retained = evicted.filter(room => maps.some(map => map.has(room)));
+      expect(history.listRooms()).toEqual(rooms.slice(-32));
+      expect(retained).toHaveLength(0);
+    } finally {
+      record.mockRestore();
+      history.dispose();
+    }
   });
 
   it('flushes current rooms and discards pending writes on owner change or disposal', () => {

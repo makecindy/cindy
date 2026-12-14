@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   owner: 'owner-a',
   authenticated: true,
-  devices: [] as any[],
+  devices: [] as any[] | null,
   invoke: vi.fn(),
   cloudEnabled: false,
   actors: [] as Array<{ externalId: string; homeDeviceId: string | null }>,
@@ -735,6 +735,35 @@ it.each(['revocation', 'empty roster'] as const)('commits %s and ignores the int
     await act(async () => { finish(createdBy('canonical')); await vi.advanceTimersByTimeAsync(500); });
     expect(result.current).toEqual([]);
     expect(setItem.mock.calls.filter(([written]) => written === key)).toEqual([[key, '[]']]);
+  } finally { vi.useRealTimers(); }
+});
+
+it('commits a revocation while the device directory is unavailable', async () => {
+  h.devices = [host('a'), host('b')];
+  h.invoke.mockImplementation(async (_device, channel) => channel === REMOTE_RESOURCE_LIST_CHANNEL
+    ? collection() : { ok: true, delegations: [] });
+  const key = `cindy.remoteBots.v1.${h.owner}`;
+  const storedDevices = () => JSON.parse(window.localStorage.getItem(key) ?? '[]').map((bot: { deviceId: string }) => bot.deviceId);
+  const setItem = vi.spyOn(Storage.prototype, 'setItem');
+  vi.useFakeTimers();
+  try {
+    const { result, rerender, unmount } = renderHook(useRoster);
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(getBotReadStateSyncStatus().phase).toBe('ready');
+    expect(storedDevices()).toEqual(['a', 'b']);
+    setItem.mockClear();
+
+    h.devices = null;
+    rerender();
+    act(() => revokedDevicesStore.markRevoked('a'));
+    const visible = result.current.map(bot => bot.deviceId);
+    const storedAtRevocation = storedDevices();
+    unmount();
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+
+    expect({ visible, storedAtRevocation, storedAfterUnmount: storedDevices(),
+      writes: setItem.mock.calls.filter(([written]) => written === key).length })
+      .toEqual({ visible: ['b'], storedAtRevocation: ['b'], storedAfterUnmount: ['b'], writes: 1 });
   } finally { vi.useRealTimers(); }
 });
 

@@ -11,7 +11,6 @@ const WRITE_DELAY_MS = 400;
 type PendingHistory = {
   group: BotGroupDetail;
   raw: string;
-  generation: number;
   canCommit: () => boolean;
   timer: ReturnType<typeof setTimeout>;
 };
@@ -22,10 +21,8 @@ export function chatLocalHistory(endpoint: string, current: () => boolean, onFor
   const recent = new Map<string, BotGroupDetail>();
   const lastSaved = new Map<string, string>();
   const pending = new Map<string, PendingHistory>();
-  const generations = new Map<string, number>();
   let disposed = false;
   const active = () => !disposed && current();
-  const generationOf = (roomId: string) => generations.get(roomId) ?? 0;
   function remember(roomId: string, group: BotGroupDetail) {
     recent.delete(roomId);
     recent.set(roomId, group);
@@ -47,9 +44,8 @@ export function chatLocalHistory(endpoint: string, current: () => boolean, onFor
   }
 
   function commit(roomId: string, queued: PendingHistory): void {
-    if (pending.get(roomId) !== queued) return;
+    if (disposed || pending.get(roomId) !== queued) return;
     cancel(roomId);
-    if (disposed || queued.generation !== generationOf(roomId)) return;
     try {
       if (!queued.canCommit()) return;
       const target = file(roomId);
@@ -100,7 +96,7 @@ export function chatLocalHistory(endpoint: string, current: () => boolean, onFor
       cancel(roomId);
       if (lastSaved.get(roomId) === raw) return;
       const queued: PendingHistory = {
-        group, raw, generation: generationOf(roomId), canCommit,
+        group, raw, canCommit,
         timer: setTimeout(() => commit(roomId, queued), WRITE_DELAY_MS),
       };
       queued.timer.unref?.();
@@ -110,7 +106,6 @@ export function chatLocalHistory(endpoint: string, current: () => boolean, onFor
       if (!active()) return;
       const first = canDisplay(roomId);
       cancel(roomId);
-      generations.set(roomId, generationOf(roomId) + 1);
       recent.delete(roomId);
       lastSaved.delete(roomId);
       revoked.add(roomId);
@@ -128,7 +123,6 @@ export function chatLocalHistory(endpoint: string, current: () => boolean, onFor
       for (const roomId of pending.keys()) cancel(roomId);
       recent.clear();
       lastSaved.clear();
-      generations.clear();
       revoked.clear();
     },
   };
