@@ -692,7 +692,6 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
       ...overrides,
     });
 
-    // Strips leading bot mention with owner suffix and uses compact human name (no org suffix).
     expect(
       formatGroupThreadTabTitle({
         root: root({ content: '@Ask Cindy (Kai) 伙伴列表状态不对' }),
@@ -701,7 +700,6 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
       }),
     ).toBe('林溪：伙伴列表状态不对');
 
-    // Strips chained leading mentions including broadcast mentions and markdown formatting.
     expect(
       formatGroupThreadTabTitle({
         root: root({ content: '@Ask Cindy (Kai) @所有人 **# [需求文档](https://example.com) 评审**' }),
@@ -710,7 +708,6 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
       }),
     ).toBe('林溪：需求文档 评审');
 
-    // Prefers explicit topic title over body content.
     expect(
       formatGroupThreadTabTitle({
         root: root({ title: '话题模式一期评审', content: '@Ask Cindy (Kai) 详细说明' }),
@@ -719,7 +716,6 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
       }),
     ).toBe('林溪：话题模式一期评审');
 
-    // Preserves mid-sentence mentions and scoped package names.
     expect(
       formatGroupThreadTabTitle({
         root: root({ content: '@cindy/maker-shared 排查 @Ask Cindy' }),
@@ -728,7 +724,6 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
       }),
     ).toBe('林溪：@cindy/maker-shared 排查 @Ask Cindy');
 
-    // Uses compact base name for bot authors and caps overly long names.
     expect(
       formatGroupThreadTabTitle({
         root: root({ authorKind: 'bot', isSelf: false, authorBotId: 'ask-cindy', authorName: 'Ask Cindy (Kai)', content: '已完成排查' }),
@@ -744,7 +739,6 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
       }),
     ).toBe('Christoph…：检查发布脚本');
 
-    // Falls back to attachment / task label when body only contains a leading mention.
     expect(
       formatGroupThreadTabTitle({
         root: root({
@@ -763,10 +757,8 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
       }),
     ).toBe('林溪：@Ask Cindy (Kai)');
 
-    // Deleted root returns undefined so the tab falls back to the generic topic label.
     expect(formatGroupThreadTabTitle({ root: root({ deleted: true, content: '已删除' }), members, t: zhT })).toBeUndefined();
 
-    // DM thread title helper strips markdown links and heading prefix without adding an author prefix.
     expect(formatTopicTabTitle('# [发布清单](https://example.com) **最终版**')).toBe('发布清单 最终版');
   });
 
