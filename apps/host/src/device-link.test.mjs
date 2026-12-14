@@ -5252,3 +5252,139 @@ test('Host discards late WOL profile reply started from a partial official direc
   );
   await host.stop();
 });
+
+async function oldDeviceFixture(t, owner) {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-old-device-'));
+  configureAppDataDir(profile);
+  configureHostOwner({ userDataDir: profile, ownerId: owner });
+  commitVolatileAppSession('cloud', owner, true);
+  const hub = createEventHub();
+  const sockets = [];
+  const hosts = [];
+  class Wire extends EventEmitter {
+    sent = [];
+    bufferedAmount = 0;
+    send(data) {
+      const frame = JSON.parse(data);
+      this.sent.push(frame);
+      if (frame.kind === 'hello') queueMicrotask(() => this.push({ kind: 'hello-ack',
+        payload: { serverProtocolVersion: PROTOCOL_VERSION, deviceId: 'host', userId: owner } }));
+    }
+    push(frame) { this.emit('message', JSON.stringify({ v: PROTOCOL_VERSION, ...frame })); }
+    close(code = 1000) { this.emit('close', code); }
+  }
+  t.after(async () => {
+    for (const host of hosts) await host.stop();
+    commitVolatileAppSession('signed-out', null, true);
+    fs.rmSync(profile, { recursive: true, force: true });
+  });
+  const wire = () => sockets.at(-1);
+  const frames = (from, kind, dst) => wire().sent.slice(from).filter(frame => frame.kind === kind && (!dst || frame.dst === dst));
+  return {
+    hub, sockets, wire, frames,
+    async start(extra = {}) {
+      const host = createHostDeviceLink({
+        profileDir: profile, worktree: createHostWorktreeLifecycle(profile), version: 'test',
+        getWsUrl: () => 'ws://127.0.0.1:9', getToken: async () => 'synthetic-host', canRegister: () => true,
+        invoke: async () => ({ status: 200, body: {} }), subscribe: hub.subscribe,
+        createRuntimeSession: async () => ({}), closeRuntimeSession: async () => {}, disableShareAvailability: async () => {},
+        createWebSocket: () => {
+          const socket = new Wire();
+          sockets.push(socket);
+          setImmediate(() => socket.emit('open'));
+          return socket;
+        },
+        ...extra,
+      });
+      hosts.push(host);
+      const count = sockets.length;
+      await host.setEnabled(true);
+      await waitFor(() => sockets.length > count && host.state().status === 'online');
+      return host;
+    },
+    async link(src, id) {
+      const from = wire().sent.length;
+      wire().push({ kind: 'link-open', src, id, payload: { controllerName: src, protocolVersion: PROTOCOL_VERSION, appVersion: 'test' } });
+      await waitFor(() => frames(from, 'link-accept', src).length === 1);
+    },
+    invoke(src, id, channel, args) {
+      wire().push({ kind: 'invoke', src, id, payload: { channel, args } });
+      return waitFor(() => frames(0, 'invoke-result').some(frame => frame.id === id))
+        .then(() => frames(0, 'invoke-result').find(frame => frame.id === id).payload);
+    },
+    write(src, id) { return this.invoke(src, id, 'fs:mkdir-p', [{ path: path.join(profile, id) }]); },
+    written: id => fs.existsSync(path.join(profile, id)),
+    async settle() { for (let turn = 0; turn < 3; turn++) await new Promise(resolve => setImmediate(resolve)); },
+  };
+}
+
+test('an old phone is re-authorized on every reconnect, and after A→B→A the old generation gets no write, push or control', async t => {
+  const f = await oldDeviceFixture(t, 'account-a');
+  const first = await f.start();
+  await f.link('phone', 'phone-open');
+  assert.equal((await f.write('phone', 'before-drop')).ok, true);
+  assert.equal((await f.invoke('phone', 'phone-topics', 'device-link:subscribe', [{ topics: ['sessions'] }])).ok, true);
+  f.hub.publish({ type: 'project_aliases_changed', catalogChanged: true });
+  await f.settle();
+  assert.ok(f.frames(0, 'push', 'phone').length > 0);
+
+  f.wire().close(1006);
+  await first.revoke('phone');
+  await waitFor(() => f.sockets.length === 2 && first.state().status === 'online');
+  const reconnected = f.wire().sent.length;
+  f.wire().push({ kind: 'link-open', src: 'phone', id: 'phone-reopen',
+    payload: { controllerName: 'phone', protocolVersion: PROTOCOL_VERSION, appVersion: 'test' } });
+  assert.equal((await f.write('phone', 'after-drop')).error.code, 'ACCESS_REVOKED');
+  await f.link('tablet', 'tablet-open');
+  assert.deepEqual(f.frames(reconnected, 'link-accept', 'phone'), []);
+  assert.equal(f.written('after-drop'), false);
+
+  await first.stop();
+  const restarted = await f.start();
+  assert.equal((await f.write('phone', 'after-restart')).error.code, 'ACCESS_REVOKED');
+  assert.equal(f.written('after-restart'), false);
+  assert.equal((await f.write('tablet', 'tablet-write')).ok, true);
+  assert.equal((await f.invoke('tablet', 'tablet-topics', 'device-link:subscribe', [{ topics: ['sessions'] }])).ok, true);
+  const live = f.wire().sent.length;
+  f.hub.publish({ type: 'project_aliases_changed', catalogChanged: true });
+  await f.settle();
+  assert.ok(f.frames(live, 'push', 'tablet').length > 0);
+
+  commitVolatileAppSession('cloud', 'account-b');
+  commitVolatileAppSession('cloud', 'account-a');
+  const switched = f.wire().sent.length;
+  f.hub.publish({ type: 'project_aliases_changed', catalogChanged: true });
+  f.wire().push({ kind: 'link-open', src: 'tablet', id: 'tablet-stale-open',
+    payload: { controllerName: 'tablet', protocolVersion: PROTOCOL_VERSION, appVersion: 'test' } });
+  assert.equal((await f.write('tablet', 'old-generation')).error.code, 'REMOTE_DISABLED');
+  await f.settle();
+  assert.deepEqual(f.frames(switched, 'push'), []);
+  assert.deepEqual(f.frames(switched, 'link-accept'), []);
+  assert.equal(f.written('old-generation'), false);
+
+  await restarted.stop();
+  await f.start();
+  await f.link('tablet', 'tablet-current');
+  assert.equal((await f.write('tablet', 'current-generation')).ok, true);
+  assert.equal(f.written('current-generation'), true);
+});
+
+test('a profile hold refuses new controller writes while a write committed before the hold still gets its reply', async t => {
+  const f = await oldDeviceFixture(t, 'account-hold');
+  let held = null;
+  await f.start({ profileHold: () => held });
+  await f.link('phone', 'phone-open');
+  const mkdir = fs.promises.mkdir;
+  t.mock.method(fs.promises, 'mkdir', async (...args) => {
+    const result = await mkdir.apply(fs.promises, args);
+    if (String(args[0]).endsWith('committed')) held = 'HOST_PROFILE_IN_USE_BY_DESKTOP: held after the commit';
+    return result;
+  });
+  assert.equal((await f.write('phone', 'committed')).ok, true);
+  assert.equal(f.written('committed'), true);
+  assert.ok(held);
+  assert.match((await f.write('phone', 'while-held')).error.message, /HOST_PROFILE_IN_USE_BY_DESKTOP/);
+  assert.equal(f.written('while-held'), false);
+  held = null;
+  assert.equal((await f.write('phone', 'after-release')).ok, true);
+});
