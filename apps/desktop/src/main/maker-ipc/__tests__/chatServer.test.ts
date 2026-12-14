@@ -8083,6 +8083,20 @@ describe('Chat Server result delivery and refresh', () => {
       expect(Object.values(result.group.threadShareUpdates!).every(share => share.status === 'available')).toBe(true);
     });
 
+    it('targets the remaining unread thread mention without changing the latest reply', async () => {
+      const earlier = { ...replies[0], mentions: [selfId] };
+      const later = { ...replies[2], mentions: [selfId] };
+      fixture.handle.mockImplementation((route, method, body) => route.endsWith('/snapshot')
+        ? { body: { room: room(roomId), members, messages: [later, earlier, root], cursor: '4',
+          reads: [{ thread_key: rootId, read_seq: '1' }], mentionReadIds: [later.id] } }
+        : threadResponse(route, method, body));
+      const result = await service.getGroup(roomId);
+      if (!result.ok) throw new Error('Expected group');
+      expect(result.group.threads?.[0]).toMatchObject({
+        unread: { mentioned: true }, lastMention: { messageId: earlier.id }, lastReply: { authorName: 'Alice' },
+      });
+    });
+
     it('counts replies from others after the read position, names an @mention, and shows nothing without read state', async () => {
       const mentioning = { ...replies[2], mentions: [selfId] };
       const withReads = (reads?: Array<{ thread_key: string; read_seq: string }>) => fixture.handle.mockImplementation((route, method, body) =>
