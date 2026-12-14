@@ -94,6 +94,10 @@ function toolPathToWorkdirRelative(
   return normalizeWorkdirRelativePath(filePath);
 }
 
+export function startsUserTurn(message: ChatMessage): boolean {
+  return message.role === 'user' && message.delivery !== 'steer' && !message.isSyntheticTrigger;
+}
+
 export function collectLastTurnPaths(
   messages: readonly ChatMessage[],
   workdir: string | null,
@@ -103,7 +107,7 @@ export function collectLastTurnPaths(
   if (!workdir) return paths;
   let start = 0;
   for (let i = messages.length - 1; i >= 0; i -= 1) {
-    if (messages[i].role === 'user') {
+    if (startsUserTurn(messages[i])) {
       start = i;
       break;
     }

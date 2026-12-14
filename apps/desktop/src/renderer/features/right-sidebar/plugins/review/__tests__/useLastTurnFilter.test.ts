@@ -4,12 +4,15 @@ import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ChatMessage } from '@/lib/makerChatStore';
+import type { TurnChangeSetSummary } from '../../../../../../shared/turnChangeSet';
 
 const chat = vi.hoisted(() => {
   const listeners = new Set<() => void>();
   return {
     listeners,
     snapshot: { messages: [] as ChatMessage[] },
+    changeSets: [] as TurnChangeSetSummary[],
+    useTurnChangeSetsCalls: [] as Array<{ sessionId: string | undefined; remoteHostId: string | null | undefined }>,
   };
 });
 
@@ -20,6 +23,13 @@ vi.mock('@/lib/makerChatStore', () => ({
       chat.listeners.add(listener);
       return () => chat.listeners.delete(listener);
     },
+  },
+}));
+
+vi.mock('@/components/chat/useTurnChangeSets', () => ({
+  useTurnChangeSets: (sessionId: string | undefined, remoteHostId: string | null | undefined) => {
+    chat.useTurnChangeSetsCalls.push({ sessionId, remoteHostId });
+    return sessionId ? chat.changeSets : [];
   },
 }));
 
@@ -50,6 +60,8 @@ function publish(messages: ChatMessage[]): void {
 beforeEach(() => {
   chat.listeners.clear();
   chat.snapshot = { messages: [] };
+  chat.changeSets = [];
+  chat.useTurnChangeSetsCalls = [];
 });
 
 afterEach(() => {
@@ -203,5 +215,65 @@ describe('useLastTurnFilter subscriptions', () => {
     expect(renders).toBe(2);
     expect(view.result.current).not.toBe(initialResult);
     expect([...view.result.current].sort()).toEqual(['src/app.ts', 'src/new.ts']);
+  });
+
+  it('merges captured turn change-set paths for the latest real user anchor including renames and subdirs', () => {
+    const firstUser = msg({ clientId: 'u1', role: 'user', content: 'old turn' });
+    const realUser = msg({ clientId: 'u2', role: 'user', content: 'run script' });
+    const steerUser = msg({ clientId: 'u3', role: 'user', content: 'steer', delivery: 'steer' });
+    const syntheticUser = msg({ clientId: 'u4', role: 'user', content: 'synthetic', isSyntheticTrigger: true });
+    const edit = msg({
+      role: 'tool_use',
+      toolName: 'Write',
+      toolInput: { file_path: '/repo/tool-only.ts' },
+    });
+    chat.snapshot = { messages: [firstUser, realUser, edit, steerUser, syntheticUser] };
+    const mkChangeSet = (
+      id: string,
+      anchorClientId: string,
+      cwd: string,
+      files: TurnChangeSetSummary['files'],
+    ): TurnChangeSetSummary => ({
+      id,
+      sessionId: 'session-1',
+      anchorClientId,
+      provider: 'codex',
+      providerTurnId: null,
+      cwd,
+      state: 'complete',
+      workspaceState: 'applied',
+      isReversible: true,
+      incompleteReasons: [],
+      createdAt: 1,
+      completedAt: 2,
+      files,
+      fileCount: files.length,
+      additions: 1,
+      deletions: 1,
+    });
+    chat.changeSets = [
+      mkChangeSet('cs-old', 'u1', '/repo', [
+        { id: 'f0', path: 'ignored-old.ts', oldPath: null, status: 'modified', additions: 1, deletions: 0 },
+      ]),
+      mkChangeSet('cs-current', 'u2', '/repo/packages/app', [
+        { id: 'f1', path: 'src/renamed.ts', oldPath: 'src/original.ts', status: 'renamed', additions: 1, deletions: 1 },
+      ]),
+    ];
+
+    const view = renderHook(() => useLastTurnFilter('session-1', '/repo'));
+
+    expect([...view.result.current].sort()).toEqual([
+      'packages/app/src/original.ts',
+      'packages/app/src/renamed.ts',
+      'tool-only.ts',
+    ]);
+  });
+
+  it('skips subscribing to turn change sets when disabled', () => {
+    chat.snapshot = { messages: [msg({ clientId: 'u1', role: 'user', content: 'check' })] };
+
+    renderHook(() => useLastTurnFilter('session-1', '/repo', 'ssh-host', false));
+
+    expect(chat.useTurnChangeSetsCalls).toEqual([{ sessionId: undefined, remoteHostId: 'ssh-host' }]);
   });
 });

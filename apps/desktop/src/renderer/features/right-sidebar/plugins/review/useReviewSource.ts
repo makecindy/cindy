@@ -134,7 +134,12 @@ export function useReviewSource(
     workdir,
   );
   const currentBranchData = getCurrentBranchDiffData(branchState.data, branchBaseRef);
-  const lastTurnPaths = useLastTurnFilter(gitSessionId, gitState.data?.scope.repoRoot ?? null);
+  const lastTurnPaths = useLastTurnFilter(
+    gitSessionId,
+    gitState.data?.scope.repoRoot ?? null,
+    remoteHostId,
+    enabled && deviceLinkDeviceId !== undefined,
+  );
   const rawUnstaged = gitState.data?.diffs.unstaged ?? [];
   const rawStaged = gitState.data?.diffs.staged ?? [];
   const worktreeCapped = gitState.data?.diffs.capped ?? null;

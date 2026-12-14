@@ -1797,7 +1797,12 @@ export function buildRenderItems(
     }
     if (!opts?.botSessionId) {
       for (const changeSet of changeSets) {
-        if (!hasReviewableTurnChanges(changeSet)) continue;
+        if (
+          !hasReviewableTurnChanges(changeSet) &&
+          !changeSet.incompleteReasons.includes('outside-workspace')
+        ) {
+          continue;
+        }
         items.push({
           type: 'turn_changes',
           key: `turnchanges-${changeSet.id}`,
