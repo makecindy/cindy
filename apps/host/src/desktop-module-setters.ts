@@ -237,4 +237,5 @@ export const DESKTOP_MODULE_SETTERS: Readonly<Record<string, DesktopModuleSetter
   'packages/maker-core/src/agents/claude-code/index.ts#setClaudeSupportedModelsListener': { status: 'pending', reason: '乙 12 (model discovery and provider views, M2; release table section 二, subsection 订阅账号放置与供应商视图（rc10）): feeds Anthropic model discovery (model-discovery/anthropic.ts)' },
   'packages/maker-core/src/agents/shared/image-resizer.ts#configureDefaultImageResizer': { status: 'not-applicable', reason: 'The desktop only gives it a logger; resizing works on the defaults' },
   'packages/maker-core/src/session-send-terminal.ts#bindSessionSendOwner': { status: 'internal', reason: 'Called by maker-core session.ts' },
+  'packages/maker-remote-ssh/src/bootstrap/installer.ts#installRemoteAgent': { status: 'internal', reason: 'The installer owns the Claude Code rename conflict cache keyed by SSH transport. Only automatic installs consult it. Explicit Host upgrades in ssh/owned-managers.ts bypass the cooldown.' },
 };
