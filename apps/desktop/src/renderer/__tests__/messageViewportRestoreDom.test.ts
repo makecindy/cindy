@@ -294,22 +294,27 @@ describe('MessageStream follow-latest lifecycle', () => {
   const older: ChatMessage = { clientId: 'older', role: 'user', content: 'Earlier message' };
 
   function mountStream(sessionId: string, focusMessageClientId?: string,
-    initialReadSource?: makerChatModule.HistoryReadSource, initialMessages = [recent]) {
+    initialReadSource?: makerChatModule.HistoryReadSource, initialMessages = [recent],
+    searchProps: Pick<React.ComponentProps<typeof MessageStream>, 'readingLocation' | 'onResumeTimeline' | 'historyVisibleAfter'> = {}) {
     const container = document.body.appendChild(document.createElement('div'));
     const root = createRoot(container);
     const renderStream = (messages: ChatMessage[], historyReadSource = initialReadSource) => {
       const stream = createElement(MessageStream, {
-        historyReadSource, sessionId, messages, focusMessageClientId, workingDir: '', historyLoaded: true,
+        ...searchProps, historyReadSource, sessionId, messages, focusMessageClientId, workingDir: '', historyLoaded: true,
       });
       root.render(createElement(MemoryRouter, null,
         createElement(ConfirmDialogProvider, { children: createElement(TooltipProvider, null, stream) }),
       ));
     };
     vi.stubGlobal('electronAPI', { onSelectionContextMenuAddToChat: () => () => {} });
+    const contentObservers = new Set<() => void>();
     vi.stubGlobal('ResizeObserver', class {
-      observe() {}
+      constructor(readonly notify: () => void) {}
+      observe(element: Element) {
+        if (element.parentElement?.hasAttribute('data-scroll-container')) contentObservers.add(this.notify);
+      }
       unobserve() {}
-      disconnect() {}
+      disconnect() { contentObservers.delete(this.notify); }
     });
     vi.stubGlobal('matchMedia', (query: string) => ({
       matches: query === '(prefers-reduced-motion: reduce)', addEventListener() {}, removeEventListener() {},
@@ -336,24 +341,65 @@ describe('MessageStream follow-latest lifecycle', () => {
       const scrollContainer = container.querySelector<HTMLElement>('[data-scroll-container]')!;
       viewport = scrollContainer;
       const viewportHeight = 400;
-      const contentHeight = 2000;
+      const content = scrollContainer.firstElementChild as HTMLElement;
+      let contentHeight = 2000;
       let scrollTop = 0;
       Object.defineProperties(scrollContainer, {
         clientHeight: { value: viewportHeight },
-        scrollHeight: { value: contentHeight },
+        scrollHeight: { get: () => Math.max(contentHeight, parseFloat(content.style.minHeight) || 0) },
         scrollTop: {
-          get: () => scrollTop,
-          set: (top: number) => { scrollTop = Math.max(0, Math.min(top, contentHeight - viewportHeight)); },
+          get: () => Math.min(scrollTop, scrollContainer.scrollHeight - viewportHeight),
+          set: (top: number) => { scrollTop = Math.max(0, Math.min(top, scrollContainer.scrollHeight - viewportHeight)); },
         },
         scrollTo: { value: ({ top }: { top: number }) => { scrollContainer.scrollTop = top; } },
       });
       scrollContainer.getBoundingClientRect = () => new DOMRect(0, 0, 600, 400);
-      return { root, viewport: scrollContainer, renderStream, dispose };
+      const resizeContent = (height: number) => {
+        scrollTop = scrollContainer.scrollTop;
+        contentHeight = height;
+      };
+      const notifyResize = () => act(() => { for (const notify of contentObservers) notify(); });
+      return { root, viewport: scrollContainer, renderStream, dispose, resizeContent, notifyResize };
     } catch (error) {
       dispose();
       throw error;
     }
   }
+
+  it('mounts only the visible historical section and its gap when the live tail is elsewhere', async () => {
+    const target = { ...older, id: 'stored-0034', clientId: '18454-client-0034', createdAt: new Date(34).toISOString() };
+    const latest = { ...recent, id: 'stored-tail', createdAt: new Date(1200).toISOString() };
+    const parent = { ...target, id: 'stored-parent', clientId: 'before-promotion', createdAt: new Date(33).toISOString() };
+    const tail = new HistoryViewController<HistoryChatMessage>({
+      page: async before => ({ version: 1, items: projectHistoryView(before ? [parent, target] : [latest], false, true),
+        nextCursor: null, hasMore: false }),
+      details: vi.fn(), expanded: vi.fn(),
+    });
+    await tail.refresh();
+    const section = await tail.openReadingWindow('successor', row => row.id === target.id, () => true);
+    if (!section) throw new Error('Missing projected section');
+    const history = vi.spyOn(makerChatModule, 'getRemoteHistoryView').mockReturnValue(tail);
+    const resume = vi.fn(async () => {});
+    const focus = vi.spyOn(focusAnimation, 'animateFocusScroll').mockReturnValue(() => {});
+    const mounted = mountStream('search-reading-window', target.clientId, 'outline', [latest], {
+      readingLocation: { tail, section }, onResumeTimeline: resume, historyVisibleAfter: 34,
+    });
+    try {
+      const exact = mounted.viewport.querySelector('[data-message-client-id="18454-client-0034"]');
+      expect(exact).not.toBeNull();
+      expect(focus.mock.calls.at(-1)?.[0].getTarget()).toBe(exact);
+      expect(mounted.viewport.querySelector('[data-message-client-id="before-promotion"]')).toBeNull();
+      expect(mounted.viewport.querySelector('[data-message-client-id="recent"]')).toBeNull();
+      const gap = mounted.viewport.querySelector('[data-history-gap] button');
+      expect(gap).not.toBeNull();
+      await act(async () => { fireEvent.click(gap!); });
+      expect(resume).toHaveBeenCalledWith(target);
+    } finally {
+      mounted.dispose();
+      history.mockRestore();
+      focus.mockRestore();
+    }
+  });
 
   it.each([false, true])('saves the viewport on leave only for a consumed follow request (%s)', (consumeBeforeLeaving) => {
     const sessionId = `follow-on-leave-${consumeBeforeLeaving}`;
@@ -472,6 +518,45 @@ describe('MessageStream follow-latest lifecycle', () => {
     } finally {
       view.dispose();
       lookup.mockRestore();
+    }
+  });
+
+  it.each(['End', 'wheel'])('releases the collapsed work spacer on %s after a late scroll at the tail', (intent) => {
+    const view = mountStream(`collapse-follow-${intent}`, undefined, undefined, [
+      recent,
+      { clientId: 'thought', role: 'thinking', content: 'Working' },
+      { clientId: 'answer', role: 'assistant', content: 'Done', turnCompleted: true },
+    ]);
+    const { viewport } = view;
+    try {
+      const header = viewport.querySelector<HTMLButtonElement>('button[data-scroll-disclosure-header]')!;
+      const content = viewport.firstElementChild as HTMLElement;
+      const follow = () => intent === 'End'
+        ? fireEvent.keyDown(header, { key: 'End' })
+        : fireEvent.wheel(viewport, { deltaY: 120 });
+      viewport.scrollTop = viewport.scrollHeight - viewport.clientHeight - 48;
+      fireEvent.wheel(viewport, { deltaY: -48 });
+      fireEvent.scroll(viewport);
+      fireEvent.click(header);
+      follow();
+      expect(content.style.minHeight).not.toBe('');
+
+      viewport.scrollTop = viewport.scrollHeight;
+      fireEvent.click(header);
+      fireEvent.scroll(viewport);
+      expect(header.getAttribute('aria-expanded')).toBe('false');
+      expect(content.style.minHeight).not.toBe('');
+      const collapsedHeight = viewport.scrollHeight - 260;
+      view.resizeContent(collapsedHeight);
+      follow();
+      expect(content.style.minHeight).toBe('');
+      expect(viewport.scrollTop).toBe(collapsedHeight - viewport.clientHeight);
+      view.resizeContent(collapsedHeight + 2 * viewport.clientHeight);
+      fireEvent.scroll(viewport);
+      view.notifyResize();
+      expect(viewport.scrollTop).toBe(viewport.scrollHeight - viewport.clientHeight);
+    } finally {
+      view.dispose();
     }
   });
 

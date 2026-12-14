@@ -336,7 +336,7 @@ export type UnifiedListRow = BuiltInUnifiedListRow | (
   Omit<BuiltInUnifiedListRow, 'entry' | 'boundPluginOnly' | 'favorite' | 'recent' | 'agentDeviceId' | 'pluginEngine'> & {
     entry: BoundPluginDisplayEntry;
     boundPluginOnly: true;
-    favorite?: never;
+    favorite?: ModelFavoriteItem;
     recent?: never;
     agentDeviceId?: never;
     pluginEngine?: never;
@@ -466,6 +466,7 @@ export function buildUnifiedListSections(args: {
   providerOrder?: readonly string[];
   recommendation?: { agent: AgentKind; providerId: string | null; modelId: string };
   resolveForeignFavorite?: (item: ModelFavoriteItem) => ForeignFavoriteRow | null;
+  resolveBoundPluginFavorite?: (item: ModelFavoriteItem) => BoundPluginDisplayEntry | null;
   resolvePluginEngineFavorite?: (item: ModelFavoriteItem) => ResolvedPluginEngineFavorite | null;
   matchesPluginEngineFavorite?: (resolved: ResolvedPluginEngineFavorite, query: string) => boolean;
   listHiddenProviderIds?: ReadonlySet<string>;
@@ -491,6 +492,17 @@ export function buildUnifiedListSections(args: {
 
   const favRows: UnifiedListRow[] = [];
   for (const item of favorites) {
+    const boundFavorite = args.resolveBoundPluginFavorite?.(item);
+    if (boundFavorite) {
+      if ((rail.kind !== 'all' && rail.kind !== 'favorites') || !matches(boundFavorite, q)) continue;
+      favRows.push({
+        anchor: { kind: 'fav', uid: item.uid, providerId: item.providerId, modelId: item.modelId },
+        entry: boundFavorite,
+        favorite: item,
+        boundPluginOnly: true,
+      });
+      continue;
+    }
     const pluginFavorite = args.resolvePluginEngineFavorite?.(item);
     if (pluginFavorite) {
       const matchesRail =

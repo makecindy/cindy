@@ -1,3 +1,4 @@
+import { withProjectCheckout } from './agents/shared/project-checkout.js';
 import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -163,6 +164,22 @@ export type MakerEventListener = (event: MakerEvent) => void;
 
 function codexThreadOwnerKey(opts: { remoteHostId?: string; agentDeviceId?: string }): string | undefined {
   return opts.remoteHostId ?? (opts.agentDeviceId ? `device:${opts.agentDeviceId}` : undefined);
+}
+
+function captureProjectQueryFullAccess(session: Session, isCurrentOwner: () => boolean): (() => boolean) | undefined {
+  const origin = session.getCurrentTurnOrigin();
+  if (origin && (origin.kind !== 'user' || origin.surface === 'im')) return;
+  const permission = session.stablePermissionModeState;
+  const plan = session.stablePlanModeState;
+  const turn = session.getTurnGeneration();
+  if (permission?.mode !== 'bypassPermissions' || !plan || plan.enabled || turn === 0) return;
+  const current = () => {
+    const currentPlan = session.stablePlanModeState;
+    return session.getTurnGeneration() === turn && session.getObservedCurrentTurnTerminal().kind === 'none'
+      && session.stablePermissionModeState?.generation === permission.generation
+      && currentPlan?.generation === plan.generation && !currentPlan.enabled && isCurrentOwner();
+  };
+  return current() ? current : undefined;
 }
 
 function capabilitiesForSession(
@@ -692,20 +709,25 @@ export class Maker {
         throw error;
       }
     }
-    if (this.lifecycleHooks.onBeforeStart) {
+    const runBeforeStartHook = async (workingDir: string, remoteHostId: string | undefined, signal?: AbortSignal) => {
+      if (!this.lifecycleHooks.onBeforeStart) return;
       try {
         await this.lifecycleHooks.onBeforeStart({
           agentKind: opts.agentKind,
-          workingDir: startOpts.workingDir,
-          ...(opts.remoteHostId ? { remoteHostId: opts.remoteHostId } : {}),
+          workingDir,
+          ...(remoteHostId ? { remoteHostId } : {}),
         });
       } catch (err) {
+        signal?.throwIfAborted();
         this.logger.warn('lifecycleHooks.onBeforeStart threw; continuing session startup', {
           sessionId: id,
-          workingDir: startOpts.workingDir,
+          workingDir,
           error: String(err),
         });
       }
+    };
+    if (this.lifecycleHooks.onBeforeStart && !startOpts.imProjectQuery?.snapshot) {
+      await runBeforeStartHook(startOpts.workingDir, opts.remoteHostId);
     }
     if (
       opts.agentKind === 'codex' &&
@@ -727,6 +749,7 @@ export class Maker {
     const sessionInstanceId = generateSessionId();
     let codexThreadClaim: CodexThreadClaimLease | null = null;
     let handle: AgentSessionHandle;
+    let registerSessionForCheckout: ((session: Session) => void) | undefined;
     let agentStartAttempted = false;
     const nativeOwner: NativeSessionOwner = {
       agentKind: opts.agentKind, providerId: startOpts.providerId, sdkSessionId: startOpts.resumeSessionId,
@@ -794,15 +817,57 @@ export class Maker {
             onInvalidResumeSession,
           },
         });
-      } else handle = await (agent ?? this.requireAgent(opts.agentKind)).startSession({
-        ...startOpts,
-        sessionId: id,
-        sessionInstanceId,
-        isNewMakerTask: opts.agentKind === 'pi'
-          ? async () => !opts.id || (await this.storage.get(id)) === null
-          : undefined,
-        onInvalidResumeSession,
-      });
+      } else {
+        const engine = agent ?? this.requireAgent(opts.agentKind);
+        const launch: StartSessionOptions = {
+          ...startOpts,
+          sessionId: id,
+          sessionInstanceId,
+          isNewMakerTask: opts.agentKind === 'pi'
+            ? async () => !opts.id || (await this.storage.get(id)) === null
+            : undefined,
+          onInvalidResumeSession,
+        };
+        const query = startOpts.imProjectQuery;
+        let sessionForCheckout: Session | undefined;
+        if (query?.snapshot) {
+          const snapshot = query.snapshot;
+          snapshot.captureFullAccess = (callerId, instanceId) => {
+            const session = sessionForCheckout;
+            if (!session || session.id !== callerId || session.instanceId !== instanceId) return;
+            return captureProjectQueryFullAccess(session, () => this.activeSessions.get(id) === session
+              && !query.requested && !snapshot.activated && snapshot.isOwnerTurn?.() === true);
+          };
+          registerSessionForCheckout = (session) => { sessionForCheckout = session; };
+          const startReadOnly = (previous?: AgentSessionHandle, changes?: Partial<StartSessionOptions>) => engine.startSession({
+            ...launch,
+            ...(previous?.model ? { model: previous.model } : {}),
+            ...changes,
+            extraDirs: [],
+            writableDirs: [],
+            ...(previous ? {
+              resumeSessionId: previous.id && !previous.id.startsWith('<') ? previous.id : launch.resumeSessionId,
+              isNewMakerTask: previous.id && !previous.id.startsWith('<') ? undefined : launch.isNewMakerTask,
+            } : {}),
+          });
+          const initial = await startReadOnly();
+          handle = withProjectCheckout(initial, query, async (previous, activationSignal, changes) => {
+            await runBeforeStartHook(launch.workingDir, launch.remoteHostId, activationSignal);
+            activationSignal.throwIfAborted();
+            return engine.startSession({
+              ...launch, model: previous.model || launch.model, ...changes, readOnlyTools: undefined, imProjectQuery: undefined,
+              resumeSessionId: previous.id && !previous.id.startsWith('<') ? previous.id : undefined,
+              isNewMakerTask: undefined,
+            });
+          }, this.lifecycleHooks.beforeTurn
+            ? async (continuationSignal) => {
+                if (sessionForCheckout) await this.lifecycleHooks.beforeTurn!(sessionForCheckout, continuationSignal);
+              }
+            : undefined, startReadOnly);
+        } else {
+          handle = await engine.startSession(launch);
+        }
+      }
       handle = withFastModePolicy(handle, startOpts.fastModePolicy);
     } catch (error) {
       codexThreadClaim?.release();
@@ -1109,6 +1174,7 @@ export class Maker {
       toolLoopReviewer: this.toolLoopReviewer,
       isHostShuttingDown: () => this.shutdownStarted,
     });
+    registerSessionForCheckout?.(session);
 
     const deferredSdkSessionCommit: DeferredSdkSessionCommit | undefined =
       opts.agentKind === 'claude-code' && startOpts.agentDeviceId ? {} : undefined;

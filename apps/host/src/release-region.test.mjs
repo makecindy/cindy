@@ -9,7 +9,7 @@ import { promisify } from 'node:util';
 import { build } from 'esbuild';
 
 import { assertWebRegion, readWebRegions, validateDevelopmentEndpoints } from './release-region.mjs';
-import { stageHostBuiltinGhostSeeds } from './runtime-layout.mjs';
+import { hostRuntimeLayout, hostSavedTeamsToolsEnabled, stageHostBuiltinGhostSeeds } from './runtime-layout.mjs';
 
 const exec = promisify(execFile);
 const hostDir = fileURLToPath(new URL('..', import.meta.url));
@@ -46,10 +46,20 @@ test('release layout reads built-in plugin seeds staged by the packager', async 
       platform: process.platform, arch: process.arch, modules: process.versions.modules, version: '1.0.0',
     }) },
   });
-  const { hostRuntimeLayout } = await import(pathToFileURL(entry).href);
-  const { builtinGhostsDir } = hostRuntimeLayout();
+  const bundled = await import(pathToFileURL(entry).href);
+  const layout = bundled.hostRuntimeLayout();
+  const { builtinGhostsDir } = layout;
+  assert.equal(layout.packaged, true);
+  assert.equal(bundled.hostSavedTeamsToolsEnabled(layout, '1'), false);
   assert.equal(builtinGhostsDir, path.join(releaseResources, 'builtin-ghosts'));
   assert.equal(fs.readFileSync(path.join(builtinGhostsDir, 'official', 'demo', 'ghost.json'), 'utf8'), manifest);
+});
+
+test('source Host exposes saved-team tools only with team mode enabled', () => {
+  const layout = hostRuntimeLayout();
+  assert.equal(layout.packaged, false);
+  assert.equal(hostSavedTeamsToolsEnabled(layout, '1'), true);
+  assert.equal(hostSavedTeamsToolsEnabled(layout, undefined), false);
 });
 
 async function sourceModeReadings(region) {

@@ -2,7 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { classifyVisionCapability, isByokProviderId, type AgentKind, type CatalogModel, type ProviderView } from '@cindy/model-providers';
 
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
-import { labelHasModelScope, scopedLabelAppliesToModel } from '@cindy/maker-shared/mixed-balance';
+import {
+  hasResolvedPluginWindowModels,
+  labelHasModelScope,
+  pluginWindowScopeAppliesToModel,
+  scopedLabelAppliesToModel,
+} from '@cindy/maker-shared/mixed-balance';
 import { claudeModelFamily, scopedWindowBelongsToFamily } from '@cindy/maker-shared/subscription-usage';
 import { modelImageInputDefault } from '../../shared/modelImageInputOverride.js';
 import { getModelPriceQuote } from '../../shared/modelPriceQuote.js';
@@ -35,7 +40,7 @@ import {
   formatPluginEngineAccountLabel,
   formatProviderAccountLabel,
 } from '../../shared/subscriptionProviderName.js';
-import { isPayAsYouGoRoute, routingPlanReaders, type RoutingQuotaPlan } from '../../shared/providerQuotaSource.js';
+import { isPayAsYouGoRoute, isSameAccountRemoteOpenAiSubscription, routingPlanReaders, type RoutingQuotaPlan } from '../../shared/providerQuotaSource.js';
 import { GHOST_REMOTE_AGENT_MODELS } from '../cindy-brain/ghostAgentModels.js';
 import { isGhostCardModelRouteAvailable, isPluginModelPickerRouteAvailable } from '../cindy-brain/ghostModelPicker.js';
 import { isDisallowedPluginEngineDeviceId } from '../maker-ipc/pluginEngineSessionAdmission.js';
@@ -200,10 +205,10 @@ function remoteListedPrice(view: ProviderView | undefined, model: CatalogModel |
   return model.currency === 'CNY' ? output / usdToCnyRate() : output;
 }
 
-export function scopedWindowApplies(scopedTo: string, modelId: string, modelName: string): boolean {
+export function scopedWindowApplies(scopedTo: string, modelId: string, modelName: string, scopeId?: string): boolean {
   const family = claudeModelFamily(modelId) ?? claudeModelFamily(modelName);
-  if (family) return scopedWindowBelongsToFamily({ modelId: null, modelDisplayName: scopedTo } as Parameters<typeof scopedWindowBelongsToFamily>[0], family);
-  return modelName.toLowerCase().includes(scopedTo.toLowerCase());
+  if (family) return scopedWindowBelongsToFamily({ modelId: scopeId, modelDisplayName: scopedTo } as Parameters<typeof scopedWindowBelongsToFamily>[0], family);
+  return Boolean(scopedTo) && modelName.toLowerCase().includes(scopedTo.toLowerCase());
 }
 
 export function filterAcpQuotaWindowsForModel(
@@ -213,10 +218,11 @@ export function filterAcpQuotaWindowsForModel(
 ): ModelGroupTraceQuota[] {
   const modelRef = { id: source.model, displayName: source.modelName };
   const legacyAntigravity = isAntigravityProviderId(source.providerId, source.sourceName);
+  const hasResolvedModelScopes = hasResolvedPluginWindowModels(windows);
   return windows
     .filter(window => {
       if (window.resetAtMs !== null && window.resetAtMs <= now) return false;
-      if (window.models !== undefined) return window.models.includes(source.model);
+      if (window.models !== undefined) return pluginWindowScopeAppliesToModel(window, modelRef, hasResolvedModelScopes);
       return !legacyAntigravity || !labelHasModelScope(window.label)
         || scopedLabelAppliesToModel(window.label, modelRef);
     })
@@ -639,6 +645,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         sourceName,
         windows: effectiveWindows,
         ...(effectiveInner ? { inner: effectiveInner } : {}),
+        ...(isSameAccountRemoteOpenAiSubscription(agentDeviceId, view) ? { excludeLimitedFallback: true as const } : {}),
         ...(payAsYouGo ? { payAsYouGo: true } : {}),
         ...(!payAsYouGo && !agentDeviceId && !sshHostId
           && (subscriptionQuota?.credits === true || accountFact?.credits === true)

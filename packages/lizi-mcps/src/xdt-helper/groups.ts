@@ -78,6 +78,7 @@ export interface GroupChatToolCallbacks {
     messageId: string;
     emoji: string;
     present: boolean;
+    asTeammate?: boolean;
   }): Promise<GroupToolOutcome>;
 }
 
@@ -323,13 +324,14 @@ export function registerGroupChatTools(
     name: 'set_group_reaction',
     category: 'groups',
     description:
-      '以当前登录人类用户本人的身份对群消息（主群消息或话题回复均可）「点 emoji 表情」或「移除 emoji 表情」。' +
-      'present=true 表示添加该 emoji（已点过则幂等保持），present=false 表示移除本人点的该 emoji（未点过则幂等保持）。',
+      '对群消息（主群消息或话题回复均可）「点 emoji 表情」或「移除 emoji 表情」。默认以当前登录人类用户本人身份操作；用户明确要求以当前伙伴身份点/撤表情时，传 as_teammate=true；从伙伴私聊或向其他群操作时指定 group_id。' +
+      'present=true 表示添加该 emoji（已点过则幂等保持），present=false 表示移除对应操作身份自己点的该 emoji（未点过则幂等保持）。',
     inputShape: {
       group_id: groupSelector,
       message_id: z.string().uuid().describe('目标消息 ID（主群消息或话题内回复 ID）。'),
       emoji: z.string().trim().min(1).max(128).describe('Emoji 字符（如 "👍"、"🎉"、"❤️"、"👀"）或群自定义表情 key。'),
       present: z.boolean().describe('true=点上该表情，false=移除该表情。'),
+      as_teammate: z.boolean().optional().describe('仅伙伴会话可用：true=以当前伙伴自己的群成员身份添加或移除该伙伴自己的表情（须已加入目标群且本机为其宿主）；默认 false（以登录人类用户身份操作）。'),
     },
     handler: async (args) =>
       toResult(await callbacks.setReaction({
@@ -338,6 +340,7 @@ export function registerGroupChatTools(
         messageId: args.message_id,
         emoji: args.emoji,
         present: args.present,
+        ...(args.as_teammate !== undefined ? { asTeammate: args.as_teammate } : {}),
       })),
   });
 }

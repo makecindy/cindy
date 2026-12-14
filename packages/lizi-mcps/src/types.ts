@@ -116,6 +116,7 @@ export interface FeishuReplyFileScope {
 export interface FeishuBotMcpHostDeps {
   readReplyFileScope?(session: FeishuBotHostSession): FeishuReplyFileScope | null;
   interactiveCard?(input: import('./feishuCardTool.js').FeishuCardToolInput, session: FeishuBotHostSession): Promise<unknown>;
+  hasScheduledCardDelivery?(session: FeishuBotHostSession): boolean;
   readLaneScope?(session: FeishuBotHostSession): FeishuBotLaneScope | null;
   sendFile(
     chatId: string,

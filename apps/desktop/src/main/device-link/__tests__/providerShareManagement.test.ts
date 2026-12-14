@@ -265,9 +265,14 @@ it('persists private received notes in the requesting account and rejects stale 
     expect(JSON.parse(fs.readFileSync(path.join(state.noteRoot, state.owner, 'provider-share-received-notes.json'), 'utf8')))
       .toEqual({ notes: { 'share-2': 'Office' } });
     expect(localBroadcast).toHaveBeenCalledWith(PROVIDER_SHARE_IPC.NOTES_CHANGED, owner);
+    localBroadcast.mockClear();
+    const pending = write(event, owner, 'share-2', 'Late');
     state.owner = 'owner-b';
+    await expect(pending).rejects.toThrow('PRECONDITION_FAILED');
     await expect(read(event, { ...owner, dataOwnerId: state.owner })).resolves.toEqual({});
     await expect(write(event, owner, 'share-2', 'Wrong')).rejects.toThrow('PRECONDITION_FAILED');
+    expect(fs.existsSync(path.join(state.noteRoot, state.owner, 'provider-share-received-notes.json'))).toBe(false);
+    expect(localBroadcast).not.toHaveBeenCalled();
     state.owner = owner.dataOwnerId;
     await expect(read(event, owner)).resolves.toEqual({ 'share-2': 'Office' });
     await write(event, owner, 'share-2', '');

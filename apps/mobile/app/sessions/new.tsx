@@ -5,10 +5,17 @@ import { NewSessionSelector } from '@/session/NewSessionSelector';
 import { useOptionalHeaderHeight } from '@/session/useOptionalHeaderHeight';
 import { useRemoteProjectAliases as useProjectInfoSnapshots } from '@/session/remoteProjectAliases';
 import { ProjectSettingsSheet } from '@/session/ProjectSettingsSheet';
+import { ProjectImportBanner } from '@/session/ProjectImportBanner';
+import {
+  refreshMobileProjectImports,
+  subscribeMobileProjectImportCompletion,
+} from '@/session/projectImportStore';
+import { HOST_PROJECT_SETTINGS_VERSION_ASYNC_IMPORT } from '@cindy/maker-shared/project-alias-sync';
 import { ProjectPickerIcon } from '@/session/ProjectPickerIcon';
 import { playHaptic } from '@/platform/haptics';
 import { TaskArchiveUndoSlot } from '@/session/TaskArchiveUndoNotice';
 import { useComposerDragOpen } from '@/session/useComposerDragOpen';
+import { ChatSnowcap, ChatSnowfall } from '@/session/ChatSnow';
 import { ResizableComposerInputRow } from '@/session/ResizableComposerInputRow';
 import { Alert, type ViewInstance, type TextInputInstance, type ScrollViewInstance } from 'react-native';
 import { useBotGroupRemoteMedia } from "@/session/useBotGroupRemoteMedia";
@@ -199,7 +206,8 @@ import {
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ScreenBackButton } from '@/components/MobilePrimitives';
 import { PaperPlaneIcon } from '@/components/PaperPlaneIcon';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkNewSessionState } from '@/device-link/deviceLinkStateStore';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import type {
   MobileAtResourceItem,
   MobileSlashCommand,
@@ -383,7 +391,7 @@ import {
 import {
   remoteSessionStore,
   useRemoteNewMakerWorktreeBranchPreference,
-  useRemoteSessions,
+  useRemoteDeviceWorkspaceSessions,
 } from '@/session/remoteSessionStore';
 import { buildSessionComposerLayout } from '@/session/sessionComposerLayout';
 import { keyboardAvoidingBehaviorForPlatform } from '@/session/mobileNativeShellLayout';
@@ -499,6 +507,7 @@ import { MountOnFirstOpen } from '@/session/MountOnFirstOpen';
 import {
   applyHostModelGroupResult,
   applyHostModelGroupRoute,
+  bindHostModelGroupSession,
   buildDraftModelGroupQuickEffort,
   buildHostModelGroupRouteNote,
   hostModelGroupRowEffort,
@@ -542,6 +551,7 @@ import {
   shouldShowWorktreeToggle,
   worktreeEligibilityForTarget,
   worktreeEligibilityFromError,
+  canSelectOnDemandWorktree,
   worktreeSourceBranchFromPreference,
   type NewSessionWorktreeEligibility,
   type NewSessionWorktreeProbeSnapshot,
@@ -689,24 +699,27 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     getSelfHostedRelayRouteGeneration,
     getSelfHostedRelayRouteGeneration,
   );
+  const [selectedDeviceId, setSelectedDeviceId] = useState(routeDeviceId);
+  const [selectedDeviceName, setSelectedDeviceName] = useState(routeDeviceName);
   const {
     getConnectionEpoch,
-    getDevicePresenceEpoch,
     getPresenceAvailability,
-    getPresenceSnapshots,
     invoke,
     openLink,
     holdBackgroundConnection,
     subscribe,
     unsubscribe,
     onAgentsChanged,
+  } = useDeviceLinkActions();
+  const {
     status: deviceLinkStatus,
     connectionEpoch,
-    presenceVersion,
-    availabilityVersion,
+    deviceConnectionEpoch,
+    deviceAvailable,
+    devicePresenceEpoch: worktreePresenceEpoch,
     rosterVersion,
-    lastPresenceBatch,
-  } = useDeviceLink();
+    presenceSnapshots: livePresenceSnapshots,
+  } = useDeviceLinkNewSessionState(selectedDeviceId);
   const revokedDevices = useRevokedDevices();
   const deviceLinkStatusRef = useRef(deviceLinkStatus);
   deviceLinkStatusRef.current = deviceLinkStatus;
@@ -720,17 +733,12 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   );
   const routeDeviceExplicit = !!routeDeviceId
     && (readRouteString(params.deviceExplicit) === '1' || !!initialWorkingDir || routeDeviceOptions.length <= 1);
-  const [selectedDeviceId, setSelectedDeviceId] = useState(routeDeviceId);
-  const [selectedDeviceName, setSelectedDeviceName] = useState(routeDeviceName);
   const deviceOptions = useMemo(
     () => {
-      void presenceVersion;
-      void availabilityVersion;
       void rosterVersion;
-      void lastPresenceBatch;
       return mergeLiveNewSessionDeviceOptions({
         routeOptions: routeDeviceOptions,
-        presenceSnapshots: getPresenceSnapshots?.() ?? [],
+        presenceSnapshots: livePresenceSnapshots,
         revokedDeviceIds: revokedDevices,
         selfDeviceId: auth.deviceId,
         pinnedDeviceIds: selectedDeviceId ? [selectedDeviceId] : (routeDeviceId ? [routeDeviceId] : []),
@@ -738,10 +746,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     },
     [
       auth.deviceId,
-      availabilityVersion,
-      getPresenceSnapshots,
-      lastPresenceBatch,
-      presenceVersion,
+      livePresenceSnapshots,
       revokedDevices,
       rosterVersion,
       routeDeviceId,
@@ -792,16 +797,12 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   );
   const selectedDeviceLabel = selectedDeviceId ? deviceDisplayName(selectedDeviceId, selectedDeviceOption?.name || selectedDeviceName, deviceOptions) : t('session.new.selectDevice');
   const maker = useMobileMakerTransport(selectedDeviceId);
-  const sessions = useRemoteSessions();
+  const workspaceSessions = useRemoteDeviceWorkspaceSessions(selectedDeviceId);
   const projectAliases = useRemoteProjectAliases([selectedDeviceId]);
   const projectInfoSnapshots = useProjectInfoSnapshots();
   const projectInfo = projectInfoSnapshots.get(selectedDeviceId);
   useSyncExternalStore(subscribeColdStart, getColdStartRevision, getColdStartRevision);
   const cachedWorkspaces = getColdStartValue('directories', selectedDeviceId);
-  const deviceAvailable = getPresenceAvailability(selectedDeviceId);
-  const deviceConnectionEpoch = selectedDeviceId
-    ? (getConnectionEpoch?.(selectedDeviceId) ?? connectionEpoch)
-    : connectionEpoch;
   const registeredProjects = useRegisteredProjects(
     selectedDeviceId,
     invoke,
@@ -810,13 +811,13 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   );
   const projectOptions = useMemo(
     () => buildNewSessionProjectOptions({
-      sessions: sessions.filter((session) => session.deviceLinkDeviceId === selectedDeviceId && !session.cacheSeeded),
+      sessions: workspaceSessions,
       deviceId: selectedDeviceId,
       projectAliases,
       registered: registeredProjects.rows,
       cached: cachedWorkspaces ?? undefined,
     }),
-    [selectedDeviceId, sessions, projectAliases, registeredProjects.rows, cachedWorkspaces],
+    [selectedDeviceId, workspaceSessions, projectAliases, registeredProjects.rows, cachedWorkspaces],
   );
   const recentWorkspaces = useMemo(
     () => mergeRecentWorkspaceOptions({
@@ -1150,6 +1151,12 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const [goalError, setGoalError] = useState<string | null>(null);
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
   const createProjectPending = useRef(false);
+  const pendingImportRef = useRef<{ deviceId: string; importId: string } | null>(null);
+  useEffect(() => {
+    if (!selectedDeviceId || deviceAvailable === false) return;
+    if ((projectInfo?.settingsVersion ?? 0) < HOST_PROJECT_SETTINGS_VERSION_ASYNC_IMPORT) return;
+    void refreshMobileProjectImports(selectedDeviceId, invoke);
+  }, [deviceAvailable, deviceConnectionEpoch, invoke, projectInfo?.settingsVersion, selectedDeviceId]);
   const [workspacePickerOpen, setWorkspacePickerOpen] = useState(false);
   useRefreshProjectsWhenPickerOpens(workspacePickerOpen, registeredProjects.refreshOnOpen);
   const workspacePickerHostRef = useRef<ViewInstance>(null);
@@ -1981,9 +1988,6 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const WorkspaceIcon = draft.workspaceKind === 'dialogue' ? MessageCircle : Folder;
   const agentLabel = mobileAgentLabel(draft.agentKind);
   const worktreeConnectionEpoch = deviceConnectionEpoch;
-  const worktreePresenceEpoch = selectedDeviceId
-    ? (getDevicePresenceEpoch?.(selectedDeviceId) ?? presenceVersion)
-    : presenceVersion;
   const worktreeTarget = {
     deviceId: selectedDeviceId ?? '',
     workingDir: draft.workspaceKind === 'project' ? draft.workingDir.trim() : '',
@@ -2002,6 +2006,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     && worktreeProbe.target.deviceId === worktreeTarget.deviceId
     && worktreeProbe.target.workingDir.trim() === worktreeTarget.workingDir.trim()
     && worktreeProbe.supportsCheckout === true,
+  );
+  const worktreeCanDefer = canSelectOnDemandWorktree(
+    worktreeEligibility,
+    worktreeProbe?.supportsOnDemand,
+    Boolean(pluginEnginePick || remoteAgentPick),
   );
   const worktreeBranchBaseRepo = worktreeEligibility.status === 'eligible'
     ? worktreeEligibility.baseRepo
@@ -2082,9 +2091,19 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     resolveWorktreeCreateErrorKey,
     isWorktreeCreateIntentCurrent,
     toggleWorktree,
+    selectWorktreeMode,
+    worktreeOnDemand,
     prepareWorktreeCreateIntent,
   } = useNewSessionWorktreeSync({
     selectedDeviceId,
+    worktreeModeByProject: newSessionPreferences?.worktreeModeByProject,
+    saveProjectWorktreeMode: (key, mode) => {
+      setNewSessionPreferences((previous) => previous ? {
+        ...previous,
+        worktreeModeByProject: { ...previous.worktreeModeByProject, [key]: mode },
+      } : previous);
+      void saveNewSessionPreferences({ worktreeForProject: { key, mode } });
+    },
     connectionEpoch: worktreeConnectionEpoch,
     presenceVersion: worktreePresenceEpoch,
     deviceLinkStatus,
@@ -2270,6 +2289,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   );
 
   const patchDraft = useCallback((patch: Partial<NewSessionDraft>) => {
+    const previousFirstMessage = firstMessageRef.current;
     patchNewSessionDraft(
       {
         firstMessageRef,
@@ -2281,7 +2301,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       },
       patch,
     );
-    if (patch.firstMessage !== undefined) {
+    if (patch.firstMessage !== undefined && firstMessageRef.current !== previousFirstMessage) {
       syncedComposerDraftRef.current?.syncText(firstMessageRef.current);
     }
   }, [editRecoveredDraft, firstMessageStore]);
@@ -2325,6 +2345,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   }, [patchDraft, setFirstMessageSelection]);
 
   const setFirstMessageDraft = useCallback((next: SetStateAction<string>) => {
+    const previousFirstMessage = firstMessageRef.current;
     setNewSessionFirstMessage(
       {
         firstMessageRef,
@@ -2336,7 +2357,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       },
       next,
     );
-    syncedComposerDraftRef.current?.syncText(firstMessageRef.current);
+    if (firstMessageRef.current !== previousFirstMessage) {
+      syncedComposerDraftRef.current?.syncText(firstMessageRef.current);
+    }
   }, [editRecoveredDraft, firstMessageStore]);
 
   const cancelVoiceForDeviceSwitch = useCallback(() => {
@@ -2410,6 +2433,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       setAttachedSourceRouteChoice(null);
       setPinnedSourceDeviceId(null);
       initialWorkspaceKeyRef.current = null;
+      pendingImportRef.current = null;
     }
     selectedDeviceIdRef.current = option.deviceId;
     setSelectedDeviceId(option.deviceId);
@@ -2701,6 +2725,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     }
   }, [selectedDeviceId, maker, openLink]);
 
+  const clearPendingImport = useCallback(() => {
+    pendingImportRef.current = null;
+  }, []);
+
   const {
     selectWorkingDir,
     rememberWorkingDirForDevice,
@@ -2723,7 +2751,27 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     setWorkspacePickerOpen,
     initialWorkspaceKeyRef,
     loadBrowsePath,
+    onUserWorkspaceChange: clearPendingImport,
   });
+
+  useEffect(() => {
+    pendingImportRef.current = null;
+  }, [selectedDeviceId]);
+
+  useEffect(() => subscribeMobileProjectImportCompletion((event) => {
+    const pending = pendingImportRef.current;
+    if (pending && pending.deviceId === event.deviceId && pending.importId === event.job.id) {
+      pendingImportRef.current = null;
+      if (event.deviceId === selectedDeviceId) {
+        selectRecentProject(event.createdDirectory);
+        registeredProjects.refresh();
+      }
+      return;
+    }
+    if (event.deviceId === selectedDeviceId) {
+      registeredProjects.refresh();
+    }
+  }), [registeredProjects, selectRecentProject, selectedDeviceId]);
 
   const persistModelPreferences = useCallback((patch: NewSessionPreferencePatch) => {
     if (patch.remoteAgentForDevice || patch.pluginEngineForDevice || patch.modelGroupForDevice) {
@@ -3401,6 +3449,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           eligibility,
           supportsRecoveryKeyDiscard: result.supportsRecoveryKeyDiscard === true,
           supportsCheckout: result.supportsCheckout === true,
+          supportsOnDemand: result.supportsOnDemand === true,
+          recommendOnDemand: result.recommendOnDemand === true,
         });
       })
       .catch((err: unknown) => {
@@ -4775,6 +4825,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       pastePlaceholderCount={pastePlaceholderCount}
       pendingUploads={pendingUploads}
       previews={attachmentPreviews}
+      sending={creating}
       removeDisabled={creating}
       testIDPrefix="newSession"
     />
@@ -5017,6 +5068,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         const worktreeCreationIntent: DurableCreationWorktreeIntent | undefined = wantsDeferredWorktree
           ? {
               workingDir: effectiveDraft.workingDir,
+              ...(worktreeCanDefer && worktreeIntent.onDemand ? { onDemand: true } : {}),
               ...(worktreeIntent.eligibility.status === 'eligible'
                 ? { baseRepo: worktreeIntent.eligibility.baseRepo }
                 : {}),
@@ -5325,7 +5377,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         authOwnerAtCreate,
         worktreeAccountId,
         creatingWorktree,
-        worktreeIntent,
+        worktreeIntent: worktreeCanDefer ? worktreeIntent : { ...worktreeIntent, onDemand: undefined },
         isCurrentOwner,
         ensureDeviceAlive,
         isWorktreeCreateIntentCurrent,
@@ -5388,6 +5440,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                   ),
                 );
               }
+              let preboundModelGroup = false;
+              const taskEffortOptions = customRouteTaskEffortAtSend
+                ? { taskEffort: true, taskEffortLevel: customRouteTaskEffortAtSend }
+                : undefined;
               return {
                 draft: routedDraft,
                 confirmUnauthenticated: routedDraft.agentDeviceId || routedDraft.pluginEngine
@@ -5402,6 +5458,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                       t,
                     ),
                 authGateHint: agentAuthGateHint(routedDraft.agentKind),
+                beforeSessionCreate: async (targetSessionId: string) => {
+                  preboundModelGroup = await bindHostModelGroupSession(
+                    submissionMaker, targetSessionId, explicitOrImplicitRouteId, modelGroupResult, taskEffortOptions,
+                  );
+                },
                 onSessionCreated: (createdSessionId: string) => applyHostModelGroupResult(
                   submissionMaker, createdSessionId, explicitOrImplicitRouteId, modelGroupResult,
                   buildHostModelGroupRouteNote(
@@ -5409,9 +5470,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                     (agentDeviceId) => remoteAgentCatalogs.find((catalog) => catalog.deviceId === agentDeviceId)?.name
                       ?? t('models.modelGroups.anotherDevice'),
                   ),
-                  customRouteTaskEffortAtSend
-                    ? { taskEffort: true, taskEffortLevel: customRouteTaskEffortAtSend }
-                    : undefined,
+                  {
+                    ...taskEffortOptions,
+                    ...(preboundModelGroup ? { skipBind: true } : {}),
+                  },
                 ),
               };
             }
@@ -5876,6 +5938,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     worktreeBranchPreferenceSyncKey,
     worktreeCaptionKey,
     worktreeEnabled,
+    worktreeCanDefer,
     prepareWorktreeCreateIntent,
     isWorktreeCreateIntentCurrent,
     resolveWorktreeCreateErrorKey,
@@ -6255,6 +6318,14 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       });
       if (!isCurrentOwner()) return;
       if (await abortIfDeviceSwitched()) return;
+      const goalTaskEffortOptions = goalCustomRouteTaskEffort
+        ? { taskEffort: true, taskEffortLevel: goalCustomRouteTaskEffort }
+        : undefined;
+      const preboundGoalModelGroup = goalRouteId
+        ? await bindHostModelGroupSession(maker, sessionId, goalRouteId, goalModelGroupResult, goalTaskEffortOptions)
+        : false;
+      if (!isCurrentOwner()) return;
+      if (await abortIfDeviceSwitched()) return;
       let guardResult: SubmitGuardCatalog = {
         rows: [], providers: [], catalogKnown: false, genAt: getDeviceProvidersGen(guardDeviceId),
       };
@@ -6412,9 +6483,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
             (agentDeviceId) => remoteAgentCatalogs.find((catalog) => catalog.deviceId === agentDeviceId)?.name
               ?? t('models.modelGroups.anotherDevice'),
           ),
-          goalCustomRouteTaskEffort
-            ? { taskEffort: true, taskEffortLevel: goalCustomRouteTaskEffort }
-            : undefined,
+          {
+            ...goalTaskEffortOptions,
+            ...(preboundGoalModelGroup ? { skipBind: true } : {}),
+          },
         );
       }
       let collabEnabled = false;
@@ -6637,6 +6709,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     <SafeAreaView edges={paneLayout.persistent
       ? composerDock.enabled ? ['top'] : ['top', 'bottom']
           : composerDock.enabled ? ['left', 'right'] : simpleScreenSafeAreaEdges()} style={styles.safeArea} testID="newSession.screen">
+      <ChatSnowfall />
       {Platform.OS === 'ios' && paneLayout.persistent ? (
         <SystemNavigationBack label={t('shared.back')} onPress={handleBack} />
       ) : Platform.OS === 'ios' ? (
@@ -6659,7 +6732,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         style={[styles.keyboard, wallpaperUnderHeader && { marginTop: headerHeight }]}
       >
         <View style={[styles.screen, paneHeader && styles.paneScreen, composerDock.enabled && { paddingHorizontal: composerGeometry.horizontalInset }]}>
-          {Platform.OS !== 'ios' || paneHeader || buildLabel || creating ? (
+          {Platform.OS !== 'ios' || paneHeader || buildLabel ? (
             <View style={[styles.topBar, paneHeader && styles.paneTopBar]}>
             {paneHeader ? (
                 <NativeChromeBackButton
@@ -6676,9 +6749,6 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
             {buildLabel ? (
               <Text numberOfLines={1} style={styles.buildLabel}><Text style={readingSurface}>{buildLabel}</Text></Text>
             ) : null}
-            {creating ? (
-                <ActivityIndicator color={colors.textSecondary} style={readingSurface} />
-              ) : null}
           </View>
           ) : null}
 
@@ -6806,6 +6876,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                   }
                 />
               </View>
+              {selectedDeviceId ? (
+                <ProjectImportBanner deviceId={selectedDeviceId} />
+              ) : null}
               {worktreeRowVisible ? (
                 <View style={styles.worktreeToggleWrap}>
                   <View style={styles.worktreeControlTouchWrap}>
@@ -6889,6 +6962,41 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                       </Pressable>
                     </View>
                   </View>
+                  {worktreeCanDefer && worktreeChecked ? (
+                    <>
+                      <View style={styles.worktreeModeRow}>
+                        {[true, false].map((defer) => {
+                          const active = defer === worktreeOnDemand;
+                          return (
+                            <Pressable
+                              key={String(defer)}
+                              testID={defer ? 'newSession.worktreeOnDemand' : 'newSession.worktreeImmediate'}
+                              accessibilityRole="radio"
+                              accessibilityState={{ checked: active, disabled: worktreeToggleEffectiveDisabled }}
+                              disabled={worktreeToggleEffectiveDisabled}
+                              onPress={() => selectWorktreeMode(defer)}
+                              style={({ pressed }) => [
+                                styles.worktreeModeButton,
+                                active && styles.worktreeModeActive,
+                                pressed && styles.pressed,
+                                worktreeToggleEffectiveDisabled && styles.disabled,
+                              ]}
+                            >
+                              <Text style={[styles.worktreeToggleLabel, active && styles.worktreeModeActiveLabel]}>
+                                {defer ? t('session.new.isolateOnDemand') : t('session.new.isolateNow')}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+                      </View>
+                      <Text style={[styles.worktreeCaption, readingSurface]}>
+                        {worktreeOnDemand ? t('session.new.onDemandHint') : t('session.new.immediateHint')}
+                      </Text>
+                      {worktreeProbe?.recommendOnDemand ? (
+                        <Text style={[styles.worktreeCaption, readingSurface]}>{t('session.new.slowProjectHint')}</Text>
+                      ) : null}
+                    </>
+                  ) : null}
                   {worktreeControlCaptionKey ? (
                     <Text style={[styles.worktreeCaption, readingSurface]} testID="newSession.worktreeCaption">
                       {t(worktreeControlCaptionKey)}
@@ -7149,6 +7257,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                 draftContent={draftContent}
                 creationPending={creationPending}
                 creating={creating}
+                showCreateProgress={creating && !(goalBusy && contextSheetOpen && contextSheetView === 'goal')}
                 worktreeCreateBlocked={worktreeCreateBlocked}
                 worktreeBranchPreferenceSaving={worktreeBranchPreferenceSaving}
                 worktreeControlCaptionKey={worktreeControlCaptionKey}
@@ -7473,6 +7582,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       {createProjectOpen && selectedDeviceId && (
         <ProjectSettingsSheet create deviceId={selectedDeviceId} projectKey="local:"
           title="" directory="" visible onClose={() => setCreateProjectOpen(false)}
+          onImportStarted={(job) => {
+            pendingImportRef.current = { deviceId: selectedDeviceId, importId: job.id };
+          }}
           onCreated={(path) => {
             selectRecentProject(path);
             registeredProjects.refresh();
@@ -7847,7 +7959,7 @@ interface NewSessionComposerPaletteProps {
   contextSheetOpen: boolean;
   creating: boolean;
   maker: ReturnType<typeof useMobileMakerTransport>;
-  openLink: ReturnType<typeof useDeviceLink>['openLink'];
+  openLink: ReturnType<typeof useDeviceLinkActions>['openLink'];
   pendingGoalSkillRef: RefObject<string | null>;
   onSlashCommandsChange: (commands: MobileSlashCommand[]) => void;
   selectComposerPlugin: (plugin: ComposerPlugin, roster: ComposerPlugin[]) => void;
@@ -8138,6 +8250,7 @@ interface NewSessionComposerInputProps {
   draftContent: { attachmentCount: number };
   creationPending: boolean;
   creating: boolean;
+  showCreateProgress: boolean;
   worktreeCreateBlocked: boolean;
   worktreeBranchPreferenceSaving: boolean;
   worktreeControlCaptionKey: string | null;
@@ -8198,6 +8311,7 @@ function NewSessionComposerInput({
   draftContent,
   creationPending,
   creating,
+  showCreateProgress,
   worktreeCreateBlocked,
   worktreeBranchPreferenceSaving,
   worktreeControlCaptionKey,
@@ -8281,7 +8395,8 @@ function NewSessionComposerInput({
     [selectedDraftWithText, draftContent],
   );
   const composerHasMessage = firstMessage.trim().length > 0;
-  const composerShowCreateButton = composerHasMessage
+  const composerShowCreateButton = showCreateProgress
+    || composerHasMessage
     || attachmentsCount > 0
     || pendingUploadsCount > 0
     || voiceStartPending
@@ -8294,7 +8409,7 @@ function NewSessionComposerInput({
     && !voiceIsProcessing
     && !worktreeCreateBlocked
     && !mainCheckoutBusy;
-  const voiceProcessingIndicator = useMobileVoiceProcessingIndicator(voiceState);
+  const voiceProcessingIndicator = useMobileVoiceProcessingIndicator(voiceState, { sending: creating });
   const voiceRecordingTimer = useMobileVoiceRecordingTimer({
     expanded: voiceIsListening || voiceStartPending || voiceProcessingIndicator.stopping,
     counting: voiceIsListening,
@@ -8431,7 +8546,7 @@ function NewSessionComposerInput({
 
   const renderCreateButton = () => (
     <Pressable
-      accessibilityLabel={creating ? t('session.new.creatingSession') : t('session.new.createAndSend')}
+      accessibilityLabel={showCreateProgress ? t('session.new.creatingSession') : t('session.new.createAndSend')}
       accessibilityHint={createValidation
         ?? (worktreeBranchPreferenceSaving
             ? t('session.new.worktreeBranchSaving')
@@ -8440,10 +8555,7 @@ function NewSessionComposerInput({
               : undefined)}
       accessibilityRole="button"
       accessibilityState={{
-        busy: creating
-          || voiceIsProcessing
-          || worktreeBranchPreferenceSaving
-          || undefined,
+        busy: showCreateProgress || worktreeBranchPreferenceSaving || undefined,
         disabled: !canCreate || undefined,
       }}
       disabled={!canCreate}
@@ -8451,13 +8563,13 @@ function NewSessionComposerInput({
       onPress={() => { playHaptic('commit'); void create(); }}
       style={({ pressed }) => [
         styles.sendButton,
-        !canCreate && styles.sendButtonDisabled,
+        !canCreate && !showCreateProgress && styles.sendButtonDisabled,
         pressed && canCreate && styles.sendButtonPressed,
       ]}
       testID="newSession.createButton"
     >
-      {creating ? (
-        <ActivityIndicator color={colors.textSecondary} size="small" />
+      {showCreateProgress ? (
+        <ActivityIndicator color={colors.ctaText} size="small" />
       ) : (
         <PaperPlaneIcon
           color={canCreate ? colors.ctaText : colors.textSecondary}
@@ -8522,7 +8634,10 @@ function NewSessionComposerInput({
       <Pressable
         accessibilityLabel={voiceIsListening ? t('session.common.voiceStopRecording') : t('session.new.voiceInput')}
         accessibilityRole="button"
-        accessibilityState={{ busy: voiceIsProcessing || undefined, disabled: creating || undefined }}
+        accessibilityState={{
+          busy: (!creating && voiceIsProcessing) || undefined,
+          disabled: creating || voiceIsProcessing || undefined,
+        }}
         disabled={creating || voiceIsProcessing}
         hitSlop={10}
         onPress={() => {
@@ -8644,6 +8759,7 @@ function NewSessionComposerInput({
           voicePlacement={composerVoicePlacement}
           floatingVoiceButton={voiceUiAvailable ? renderComposerVoiceButton : undefined}
         />
+        <ChatSnowcap />
       </View>
     </>
   );
@@ -8961,6 +9077,28 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     backgroundColor: colors.border,
     height: 16,
     width: StyleSheet.hairlineWidth,
+  },
+  worktreeModeRow: {
+    flexDirection: 'row',
+    gap: spacing.xs,
+    paddingHorizontal: spacing.sm,
+  },
+  worktreeModeButton: {
+    alignItems: 'center',
+    borderColor: colors.border,
+    borderRadius: radius.pill,
+    borderWidth: StyleSheet.hairlineWidth,
+    flex: 1,
+    justifyContent: 'center',
+    minHeight: 44,
+    paddingHorizontal: spacing.sm,
+  },
+  worktreeModeActive: {
+    backgroundColor: colors.cta,
+    borderColor: colors.cta,
+  },
+  worktreeModeActiveLabel: {
+    color: colors.ctaText,
   },
   worktreeToggleRow: {
     alignItems: 'center',
