@@ -944,7 +944,11 @@ describe('modelSelectorSmartRouting', () => {
     expect(attachedSourceRouteForPluginEngine(mixedCfg, agyRoute, agyNeon)).toEqual(agyRoute);
     expect(attachedSourceRouteForPluginEngine(mixedCfg, agyRoute, agySharedNeon)).toEqual(agyRoute);
     expect(attachedSourceRouteForPluginEngine(mixedCfg, poisoned, agyNeon)).toBeNull();
-    expect(attachedSourceRouteForPluginEngine(mixedCfg, { type: 'route', id: 'custom:expert' }, agyNeon)).toBeNull();
+    const custom = { type: 'route' as const, id: 'custom:expert' };
+    expect(attachedSourceRouteForPluginEngine(mixedCfg, custom, agyNeon)).toEqual(custom);
+    expect(resolveDraftPluginSourceRoute(mixedCfg, { activeModelGroup: custom, sourceRoutesImplicit: true, pluginEngine: agyNeon })).toEqual(custom);
+    expect(resolveDraftPluginSourceRoute(mixedCfg, { activeModelGroup: custom, sourceRoutesImplicit: false, pluginEngine: agyNeon })).toBeNull();
+    expect(attachedSourceRouteForPluginEngine({ routes: [{ ...mixedCfg.routes.at(-1)!, hidden: true }] }, custom, agyNeon)).toBeNull();
     expect(attachedSourceRouteForPluginEngine(mixedCfg, { type: 'route', id: 'src:lent-neon' }, { providerId: agyProviderId, modelId: 'gemini-4-lent' })).toBeNull();
     expect(attachedSourceRouteForPluginEngine(mixedCfg, { type: 'route', id: 'src:hidden-agy' }, agyNeon)).toBeNull();
     expect(attachedSourceRouteForPluginEngine(mixedCfg, { type: 'route', id: 'src:off-agy' }, agyNeon)).toBeNull();

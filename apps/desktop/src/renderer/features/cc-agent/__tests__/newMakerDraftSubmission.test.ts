@@ -4640,6 +4640,34 @@ describe('controlled-computer plugin engine submission', () => {
 });
 
 describe('local plugin engine merged source route submission', () => {
+  it.each(['direct', 'merged'] as const)('submits an ACP custom default through its %s route instead of an implicit provider route', async (source) => {
+    const selection = { type: 'route' as const, id: 'custom:gemini' };
+    const candidate = { agentKind: 'acp' as const, providerId: syntheticPluginEngine.engine.providerId, model: syntheticPluginEngine.modelId };
+    const child = {
+      id: 'src:agy-pro', name: 'Gemini', strategy: 'order' as const,
+      parent: { id: 'auto:antigravity', name: 'Google Gemini', model: candidate.model },
+      candidates: [candidate],
+    };
+    const config: ModelGroupsConfig = { routes: [child, {
+      id: selection.id, name: 'Custom Gemini', strategy: 'order',
+      candidates: [{ ...candidate, ...(source === 'merged' ? { merged: { id: child.parent.id, model: candidate.model } } : {}) }],
+    }] };
+    const attached = attachedSourceRouteForPluginEngine(config, selection, {
+      providerId: candidate.providerId, modelId: candidate.model,
+    });
+    const result = await submit({
+      activePluginEngine: syntheticPluginEngine, activeModelGroup: attached, sourceRoutes: config,
+      modelGroupRoute: {
+        outcome: 'routed', groupName: 'Custom Gemini', modelName: 'Gemini', sourceName: 'Google Gemini',
+        route: { ...candidate, effort: 'high' }, why: 'order', quota: null, trace: [],
+      },
+    });
+    expect(result.errors).toEqual([]);
+    expect(result.environment.resolveDraftModelGroup).toHaveBeenCalledWith(selection, expect.anything());
+    expect(result.environment.bindModelGroupSession).toHaveBeenCalledWith('draft-id', selection, { ...candidate, effort: 'high' });
+    expect(result.ipcCreate).toHaveBeenCalledWith(expect.objectContaining({ agentKind: 'acp', providerId: candidate.providerId, model: candidate.model }));
+  });
+
   it('ignores a poisoned built-in source route on handleSend when sending with an active plugin engine', async () => {
     const poisoned = { type: 'route' as const, id: 'src:anthropic-fable' };
     const anthropicOnlyConfig = {

@@ -458,7 +458,8 @@ export function attachedSourceRouteForPluginEngine(
 ): ModelGroupSelection | null {
   if (!selection || selection.deviceId) return null;
   const route = config.routes.find((item) => item.id === selection.id);
-  if (!route) return null;
+  if (!route || route.hidden) return null;
+  if (!route.parent) return selection;
   return sourceRouteMatchesMember(route, sameModelsOnlyKeys(config), {
     agentKind: 'acp',
     providerId: engine.providerId,
