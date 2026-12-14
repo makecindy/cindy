@@ -1062,7 +1062,11 @@
     "mrCount_one": "{{count}} MR",
     "prMrCount_one": "{{count}} PR",
     "mrCount_other": "{{count}} MRs",
-    "prMrCount_other": "{{count}} PRs"
+    "prMrCount_other": "{{count}} PRs",
+    "pin": "Pin to top",
+    "unpin": "Unpin",
+    "pinned": "Pinned",
+    "pinFailed": "Couldn’t change the buddy’s pin."
   },
   "companionProfile": {
     "avatar": "Avatar",
