@@ -2361,7 +2361,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
                   onOpen={(rootId, focusMessageId) => onOpenThread(rootId, focusMessageId)}
                   onOpenList={group.serverBacked && !direct ? openThreadList : undefined}
                   mentions={mentionHistory?.unreadMentions} onLocateMention={locateMention}
-                  active={focused} />
+                  active={focused} persistMentionHint={topicMode} />
               </div>
             </div>
           ) : null}

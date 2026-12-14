@@ -25,7 +25,7 @@ import { prunePackagedRuntime, prunePackagedMigrationSnapshots } from './forge-p
 import { copyRuntimeDependencyTrees as copyRuntimeTrees } from './forge-runtime-deps';
 import { packagedResourcesPath, stagePackagedThirdPartyNotices } from './forge-third-party-notices';
 import { stageMacPermissionLocales } from './forge-mac-locales';
-import { stageRemoteDaemonExtraResource } from './forge-remote-daemon';
+import { refreshWindowsDaemonDigest, stageRemoteDaemonExtraResource } from './forge-remote-daemon';
 import {
   signOneWindowsPeWithExternalCommand,
   signPackagedWindowsBinaries,
@@ -1934,6 +1934,9 @@ const config: ForgeConfig = {
             executableName: CINDY_EXE,
             platform: opts.platform,
           });
+          if (opts.platform === 'win32' && REMOTE_DAEMON_RESOURCE) {
+            await refreshWindowsDaemonDigest(buildPath);
+          }
           applyMacPackagedDisplayName(buildPath, opts.platform);
           await applyMacUniqueExecutableUuid(buildPath, opts.platform);
           installMacAgentActivityExtension(buildPath, opts.platform, opts.arch);
