@@ -118,14 +118,16 @@ describe('sendToSessionInternal lazy-resume permission mode', () => {
   });
 });
 
+function sliceRegisterSource(startMarker: string, endMarker: string, from = 0): string {
+  const start = registerSource.indexOf(startMarker, from);
+  expect(start, startMarker).toBeGreaterThanOrEqual(0);
+  const end = registerSource.indexOf(endMarker, start);
+  expect(end, endMarker).toBeGreaterThan(start);
+  return registerSource.slice(start, end);
+}
+
 function botTaskDispatchSlice(): string {
-  const slice = (startMarker: string, endMarker: string, from = 0): string => {
-    const start = registerSource.indexOf(startMarker, from);
-    expect(start, startMarker).toBeGreaterThanOrEqual(0);
-    const end = registerSource.indexOf(endMarker, start);
-    expect(end, endMarker).toBeGreaterThan(start);
-    return registerSource.slice(start, end);
-  };
+  const slice = sliceRegisterSource;
   const sendToSessionInternal =
     slice('async function sendToSessionInternal(params: {', '\n  const welcomeDispatchReceipts');
   const sendWithBaseline = slice('async function sendUserMessageWithAwaitedGitBaseline(', '\n  async function readSenderIdentity(');
@@ -2557,14 +2559,16 @@ describe('queued cold start keeps the persisted Plan', () => {
 });
 
 describe('unbound Codex pre-send history wiring', () => {
-  it('resolves history through the host and completes the original recovery before cancelling the usage wait', async () => {
-    const start = registerSource.indexOf('export async function prepareUnhealthySessionForSend(');
-    const end = registerSource.indexOf('let runtimePluginBudgetClearer:', start);
-    expect(start).toBeGreaterThanOrEqual(0);
-    expect(end).toBeGreaterThan(start);
-    const body = ts.transpileModule(registerSource.slice(start, end).replace('export ', ''), {
+  function preSendBody() {
+    const resolveHistory = sliceRegisterSource('const resolveCodexHistoryHome =', 'const subscriptionAccountRecoveryDeps =');
+    const prepare = sliceRegisterSource('export async function prepareUnhealthySessionForSend(', 'let runtimePluginBudgetClearer:');
+    return ts.transpileModule(resolveHistory + prepare.replace('export ', ''), {
       compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
     }).outputText;
+  }
+
+  it('resolves history through the host and completes the original recovery before cancelling the usage wait', async () => {
+    const body = preSendBody();
     const order: string[] = [];
     const assertCurrent = vi.fn();
     const history = vi.fn(async () => ({ historyHome: 'original-home' }));
@@ -2596,11 +2600,7 @@ describe('unbound Codex pre-send history wiring', () => {
   });
 
   it('forwards retry context and invokeRemote to plugin engine account handoffs before cancelling the usage wait', async () => {
-    const start = registerSource.indexOf('export async function prepareUnhealthySessionForSend(');
-    const end = registerSource.indexOf('let runtimePluginBudgetClearer:', start);
-    const body = ts.transpileModule(registerSource.slice(start, end).replace('export ', ''), {
-      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
-    }).outputText;
+    const body = preSendBody();
     const assertCurrent = vi.fn();
     const prepareNativeSessionRecovery = vi.fn(async (_id: string, _mode: string, check: () => void) => { check(); });
     const cancelUsageLimitWait = vi.fn();
