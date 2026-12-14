@@ -395,6 +395,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
       return { verdict: status.kind };
     };
     return {
+      enableScheduledTopicUpgrade() {},
       init: connect, reconnect: connect,
       async saveCredentials({ appId, appSecret, service }) {
         host.secrets.write('feishu_bot_app_id', appId);

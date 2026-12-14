@@ -1,5 +1,7 @@
 import { MODEL_CONNECTION_HEADER, MODEL_DOCUMENT_CONTROL, MODEL_DOCUMENT_LIMIT } from '../../desktop/src/shared/officialModelPaging.ts';
 import { captureSshTaskRequest } from './ipc-bindings/ssh-task-request.ts';
+import { runRegionalControl } from './ipc/document-lifetime.ts';
+import { REGIONAL_PUSH_CHANNELS } from '../../desktop/src/main/im/regionalPushDelivery.ts';
 import { createHostService } from './service.mjs';
 import { isOwnerScopedHostEvent } from './events.mjs';
 
@@ -173,19 +175,46 @@ export function createHostServer(input) {
           if (stopping || logoutFlight || logoutGeneration !== ingressLogout || request.aborted || response.destroyed || deps.isStartupSettled?.() !== true)
             throw createIpcError('PRECONDITION_FAILED', 'Host is unavailable');
         };
+        const action = url.pathname === '/api/auth/enter-local' ? 'enter-local' : 'exit-local';
         const body = await readJson(request, 512);
         assertLive();
-        if (!body || Object.keys(body).length !== 1 || typeof body.document !== 'string' ||
-            !/^[a-zA-Z0-9-]{1,128}$/.test(body.document)) {
+        const ticketId = value => typeof value === 'string' && /^[a-zA-Z0-9-]{1,128}$/.test(value);
+        const shape = body && typeof body === 'object' && !Array.isArray(body) ? Object.keys(body).sort().join(',') : '';
+        const source = body?.source;
+        const issuing = (shape === 'source,window' || shape === 'source,stream,window') && ticketId(body.window)
+          && (body.stream === undefined || ticketId(body.stream)) && !!source && typeof source === 'object'
+          && Object.keys(source).sort().join(',') === 'dataOwnerId,mode,ownerGeneration';
+        const confirming = shape === 'committed,window' && ticketId(body.committed) && ticketId(body.window);
+        if (!issuing && !confirming && (shape !== 'document' || !ticketId(body.document))) {
           send(response, 400, { error: 'INVALID_PARAMS' }); return;
+        }
+        if (confirming) {
+          const state = await deps.localMode.confirm(body.committed, body.window);
+          assertLive();
+          send(response, 200, { instance: deps.instanceId, document: body.window, committed: true, state });
+          return;
         }
         if (ownerPaused || ingressOwnerDrain !== ownerDrainGeneration) {
           send(response, 409, { error: 'PRECONDITION_FAILED' }); return;
         }
+        if (issuing) {
+          const owner = deps.readSessionOwnerStamp?.();
+          if (!owner) { send(response, 409, { error: 'PRECONDITION_FAILED' }); return; }
+          const window = owner.dataOwnerId && body.stream !== undefined
+            ? deps.ipcRoute?.authenticatedDocument?.(body.stream, body.window, owner) ?? null : null;
+          if (owner.dataOwnerId ? !window : action !== 'enter-local') {
+            send(response, 403, { error: 'PERMISSION_DENIED' }); return;
+          }
+          const ticket = await deps.localMode.issue(window, body.window, action, { ...source });
+          assertLive();
+          send(response, 200, { instance: deps.instanceId, document: body.window, ticket: ticket.id });
+          return;
+        }
         const document = deps.localMode.captureDocument(body.document);
         const check = () => { assertLive(); document.assertCurrent(); };
         check();
-        const state = url.pathname === '/api/auth/enter-local'
+        document.pin?.();
+        const state = action === 'enter-local'
           ? await deps.localMode.enterLocal(check) : await deps.localMode.exitLocal(check);
         check();
         send(response, 200, { instance: deps.instanceId, document: body.document, state });
@@ -262,6 +291,28 @@ export function createHostServer(input) {
         ownerRequests.add(completion);
         finishOwnerRequest = (() => { const complete = finishOwnerRequest;
           return () => { ownerRequests.delete(completion); complete(); }; })();
+      }
+      if (url.pathname === '/api/im/regional-handover' && deps.regionalHandover) {
+        const document = request.headers[HOST_IPC_CALLER_DOCUMENT_HEADER];
+        if (request.method !== 'POST' || !nativeDocument() || !documentStream) {
+          send(response, 403, { error: 'PERMISSION_DENIED' }); return;
+        }
+        const endpoint = deps.regionalHandover();
+        if (!endpoint) { send(response, 409, { error: 'PRECONDITION_FAILED' }); return; }
+        const controller = new AbortController();
+        response.once('close', () => controller.abort());
+        const body = await readJson(request, 8192);
+        const current = () => deps.regionalHandover() === endpoint;
+        const life = !response.destroyed && nativeDocument() && documentStream.current(body?.owner)
+          && deps.ipcRoute?.authenticatedDocument(streamId, document, body.owner);
+        if (!life) { send(response, 403, { error: 'PERMISSION_DENIED' }); return; }
+        try {
+          await runRegionalControl(endpoint, expectedInstance, documentStream, life, body, controller.signal, current,
+            result => send(response, 200, { instance: expectedInstance, document, operationId: body.operationId, result }));
+        } catch {
+          if (!response.destroyed) send(response, 409, { error: 'PRECONDITION_FAILED' });
+        }
+        return;
       }
       if (request.method === 'POST' && url.pathname === '/control/platform') {
         if (!isAuthorized(request.headers.authorization, deps.token)) { send(response, 401, { error: 'unauthorized' }); return; }
@@ -545,7 +596,17 @@ export function createHostServer(input) {
             response.write(`data: ${JSON.stringify({ type: 'project_search', streamId: gitWatchStream, batch })}\n\n`);
             return true;
           }) : undefined;
+        const regionalSlot = Symbol();
+        const pendingRegional = new Map();
         const writeEvent = (event, live = false) => {
+          if (live && event[regionalSlot]) {
+            const pending = pendingRegional.get(event[regionalSlot]);
+            if (pending?.current()) {
+              response.write('id: ' + event.seq + '\ndata: ' + JSON.stringify({ ...pending.frame, seq: event.seq }) + '\n\n');
+              pending.sent = true;
+              return;
+            }
+          }
           const memberStream = event.type === 'orca_worker_changed' && versioned && native
             && request.headers['x-cindy-orca-index'] === '1';
           const memberOwner = memberStream && deps.workerChangeOwner?.(event, {
@@ -576,7 +637,8 @@ export function createHostServer(input) {
               : webOwnerAtSubscribe?.dataOwnerId !== owner?.dataOwnerId
                 || webOwnerAtSubscribe?.ownerGeneration !== owner?.ownerGeneration)));
           const hideGitWatchEvent = event.gitWatchStream !== undefined && (!disconnectGitWatch || event.gitWatchStream !== gitWatchStream);
-          const visible = (preference && !nativeDocument()) || (memberStream && !memberOwner) || hideOwnerEvent || hideGitWatchEvent || (!native && event.type === 'plugin_push'
+          const visible = (deps.regionalHandover && event.type === 'plugin_push' && REGIONAL_PUSH_CHANNELS.has(event.channel))
+            || (preference && !nativeDocument()) || (memberStream && !memberOwner) || hideOwnerEvent || hideGitWatchEvent || (!native && event.type === 'plugin_push'
             && (isHostGhostMirrorPush(event.channel) || event.channel === HOST_IM_STATUS_INVALIDATED || event.channel === 'maker:goal:status-changed'
               || event.channel === SKILLHUB_PUBLISH_PROGRESS || event.channel === 'worktree:create-progress'))
             ? { type: 'host_event_hidden', seq: event.seq }
@@ -651,8 +713,31 @@ export function createHostServer(input) {
                 && stamp?.dataOwnerId === requestedOwner && stamp.ownerGeneration === requestedGeneration;
             },
             registerDocument(document) {
-              return stream.current(owner) && disconnectController.registerDocument(document, event =>
-                stream.current(owner) && sendPrompt({ ...event, payload: { ...event.payload, document, ownerStamp: owner, streamId } }));
+              if (!stream.current(owner)) return false;
+              const deliver = event => stream.current(owner) &&
+                sendPrompt({ ...event, payload: { ...event.payload, document, ownerStamp: owner, streamId } });
+              if (deps.regionalHandover) {
+                const life = deps.ipcRoute.authenticatedDocument(streamId, document, owner);
+                if (!life) return false;
+                deliver.regional = frame => {
+                  const current = () => {
+                    try { life.assertCurrent(); } catch { return false; }
+                    return !!deps.regionalHandover() && frame.type === 'plugin_push' && REGIONAL_PUSH_CHANNELS.has(frame.channel)
+                      && document === frame.document && stream.current(frame.ownerStamp) && isWebAuthorized(request, deps)
+                      && response.writableLength <= HOST_PROMPT_BUFFER_BYTES;
+                  };
+                  if (!current()) return false;
+                  const key = Symbol();
+                  const pending = { current, sent: false, frame: { type: frame.type, channel: frame.channel, ownerStamp: owner,
+                    payload: { document, streamId, value: frame.payload } } };
+                  pendingRegional.set(key, pending);
+                  try {
+                    deps.events.publish({ type: 'host_event_hidden', [regionalSlot]: key });
+                    return pending.sent;
+                  } finally { pendingRegional.delete(key); }
+                };
+              }
+              return disconnectController.registerDocument(document, deliver);
             },
           };
           documentStreams.set(streamId, stream);

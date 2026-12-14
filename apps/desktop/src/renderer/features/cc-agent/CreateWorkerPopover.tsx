@@ -33,7 +33,7 @@ import { useModelPickerAgents } from '@/hooks/useAvailableAgents';
 import { usePickerPluginEngines } from '@/hooks/usePickerPluginEngines';
 import { useModelRouteDevices, type ModelRouteDevices } from '@/hooks/useModelRouteDevices';
 import { useSelectableDevices, type SelectableDevice } from '@/hooks/useControllableDevices';
-import { resolveActivePluginEngine, type PluginEngineSelection } from '@/lib/pluginEngineSelection';
+import { pluginEngineModelName, resolveActivePluginEngine, type PluginEngineSelection } from '@/lib/pluginEngineSelection';
 import type { PluginEngineEffort } from '../../../shared/pluginEngines';
 import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -146,6 +146,8 @@ import { WorkerTeamMemberFields, type WorkerTeamEditorProps } from './WorkerTeam
 import { OrcaTeamModeSwitch } from './OrcaTeamModeSwitch';
 import { isOrcaTeamModeEnabled } from './orcaTeamMode';
 import type { TeamEnableMember } from './orcaTeamEnableRun';
+import { existingWorkerTeamIdentities, planWorkerTeamNames } from './workerLabel';
+import { formatWorkerModelName } from './workerModelName';
 import { getActiveWorkerCount, refreshWorkerCreationState } from './hooks/workerProjectionStore';
 import type { WorkerProjectContext } from '../../../shared/orca-worker-project';
 import {
@@ -2015,6 +2017,10 @@ function CreateWorkerPopoverForm({
   };
 
   const preparedMemberId = teamMember?.member.id;
+  const memberModelId = activePluginEngine?.modelId ?? model;
+  const memberModelName = formatWorkerModelName(memberModelId,
+    currentModel?.id === memberModelId ? currentModel.displayName : undefined,
+    pluginEngineModelName(activePluginEngine?.engine, activePluginEngine?.modelId));
   const reportTeamMember = teamMember?.context.report;
   const explicitLocalWorkingDir = projectEnabled && draft.project.target && 'directory' in draft.project.target
     ? project.context?.selected.directory : undefined;
@@ -2026,7 +2032,7 @@ function CreateWorkerPopoverForm({
       permission: { mode: effectivePermission, followingDefault: followingPermission },
       prepared: canCreate ? {
         values: draft,
-        modelLabel: activePluginEngine?.modelId ?? currentModel?.displayName ?? (model || undefined),
+        modelLabel: memberModelName,
         pluginEngineName: activePluginEngine?.engine.name,
         explicitLocalWorkingDir,
         workerPermissionMode: rememberedPermission,
@@ -2079,11 +2085,15 @@ function CreateWorkerPopoverForm({
       const form = makeWorkerRequest(submittedTask);
       if (onSingleSubmit) {
         const id = crypto.randomUUID();
+        const bot = selectedCompanion?.bot;
+        const { names } = planWorkerTeamNames([{ workerId: id, role: form.role, bot }],
+          existingWorkerTeamIdentities(appendTeam?.existingMembers), appendTeam?.occupiedLabels ?? [], t);
         const started = onSingleSubmit({
           id,
           form,
-          displayName: selectedCompanion?.bot.name ?? roleDisplayName(form.role),
-          modelLabel: activePluginEngine?.modelId ?? currentModel?.displayName,
+          displayName: names[0],
+          botName: bot?.name,
+          modelLabel: memberModelName,
           pluginEngineName: activePluginEngine?.engine.name,
         }, {
           ...EMPTY_TEAM,
@@ -2567,6 +2577,7 @@ function CreateWorkerPopoverForm({
           lead={teamProgress?.canvas?.lead ?? teamLead}
           draft={teamProgress?.draft ?? teamDraft}
           existingMembers={appendTeam?.existingMembers}
+          occupiedLabels={appendTeam?.occupiedLabels}
           onArchiveExistingMember={appendMemberArchive && ((workerId) => void appendMemberArchive.request(workerId, confirmDialog))}
           archivingExistingMember={appendMemberArchive?.pending}
           existingMemberHostId={leadDeviceId ?? undefined}
@@ -2617,12 +2628,16 @@ function CreateWorkerPopoverForm({
               setShowPermissionConflicts(true);
               return;
             }
-            const prepared = members.map(({ id, values }) => ({ id, values, entry: preparedFor(values, id) }));
+            const prepared = members.map(({ id, values }) => ({
+              id, values, entry: preparedFor(values, id),
+              companion: eligibleCompanions.find(item => item.key === values.selectedBotKey),
+            }));
             if (prepared.some(({ entry }) => !entry)) return;
-            const requests = prepared.flatMap(({ id, values, entry }, index) => entry ? [{
+            const requests = prepared.flatMap(({ id, values, entry, companion }, index) => entry ? [{
               id, form: entry.makeRequest(values.initialTask), explicitLocalWorkingDir: entry.explicitLocalWorkingDir,
               sharedDefaultPermission: entry.sharedDefaultPermission,
-              displayName: displayNames[index], modelLabel: entry.modelLabel, pluginEngineName: entry.pluginEngineName,
+              displayName: displayNames[index], botName: companion?.bot.name,
+              modelLabel: entry.modelLabel, pluginEngineName: entry.pluginEngineName,
             }] : []);
             const queued: TeamEnableMember[] = requests.map(({ form, explicitLocalWorkingDir, sharedDefaultPermission, ...display }, index) => {
               const request = index > 0 && companionLaunchContext && !form.workerDialogue && !form.executionDeviceId
@@ -2639,8 +2654,7 @@ function CreateWorkerPopoverForm({
                 deviceId, name, platform, protocol, online, supported,
               })),
               members: Object.fromEntries(queued.map(({ id, form }, index) => {
-                const { values, entry } = prepared[index];
-                const companion = eligibleCompanions.find(item => item.key === values.selectedBotKey);
+                const { entry, companion } = prepared[index];
                 const followsCompanionModel = usesCompanionModel(form);
                 return [id, {
                   name: displayNames[index],
