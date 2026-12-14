@@ -90,7 +90,7 @@ const runtime = createTeammateImRuntime({
 });
 
 export const {
-  beginBotImRetirement, buildBotImConnectionListPayload,
+  regionalTeammates, beginBotImRetirement, buildBotImConnectionListPayload,
   startBotImConnections, getBotIMessageDirectTarget, getBotIMessageLaneTarget,
   getBotImConnectionOrchestrator, getBotFeishuTransport, findBotImConnectionByIdentity,
   assertBotImConnectionAddable, listTeammateIMessageGroups,
@@ -124,11 +124,16 @@ export const removeBotImConnectionsForBot = (botId: string) =>
 export { parseBotImConnectionAddInput };
 
 const laneOptions = () => ({ knownGroups: (record: BotImConnectionRecord) => runtime.listKnownGroups(record) });
+const resetBuiltInLane = regionalTeammates.guard((id: string, sessionId: string) =>
+  resetBotImConnectionLane(id, sessionId, laneOptions()));
+const archiveBuiltInLane = regionalTeammates.guard((id: string, sessionId: string) =>
+  archiveBotImConnectionLane(id, sessionId, laneOptions()));
+
 export const listBotImConnectionLanesForSettings = (id: string) =>
   pluginConnections?.has(id) ? pluginConnections.lanes(id) : listBotImConnectionLanes(id, laneOptions());
 export const resetBotImConnectionLaneForSettings = (id: string, sessionId: string) =>
   pluginConnections?.has(id)
-    ? pluginConnections.manageLane(id, sessionId, 'reset') : resetBotImConnectionLane(id, sessionId, laneOptions());
+    ? pluginConnections.manageLane(id, sessionId, 'reset') : resetBuiltInLane(id, sessionId);
 
 let ipcRegistered = false;
 export function registerBotImConnectionIpc(): void {
@@ -224,7 +229,7 @@ export function registerBotImConnectionIpc(): void {
       throwIpcError('INVALID_PARAMS', 'sessionId is invalid');
     }
     const operation = pluginConnections?.has(p.id)
-      ? pluginConnections.manageLane(p.id, p.sessionId, 'archive') : archiveBotImConnectionLane(p.id, p.sessionId, laneOptions());
+      ? pluginConnections.manageLane(p.id, p.sessionId, 'archive') : archiveBuiltInLane(p.id, p.sessionId);
     return operation.catch((error: unknown) => {
       if (isIpcError(error)) throw error;
       if (error instanceof Error && (error.message === 'ARCHIVE_CAPACITY_REACHED' || error.message === 'OWNER_CHANGED')) {

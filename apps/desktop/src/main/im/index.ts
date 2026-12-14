@@ -58,7 +58,7 @@ import {
   configureBotImConnectionRuntime,
   readBotProfileStatus,
   registerBotImConnectionIpc as registerBotImConnectionRuntimeIpc,
-  beginBotImRetirement,
+  regionalTeammates, beginBotImRetirement,
   startBotImConnections,
   stopBotImConnections,
 } from './shared/botImConnectionRuntime';
@@ -559,7 +559,7 @@ async function initializeImConnection(): Promise<void> {
   if (isHostClientMode()) {
     await bindingStore.preload(readClientImBindings);
     activateImAccountBoundary();
-    await Promise.all([localIm()?.init(), regionalClientGate.startLocal(), startBotImConnections()]);
+    await Promise.all([localIm()?.init(), regionalClientGate.startLocal(), startLocalTeammates()]);
     return;
   }
   await reconcileOwnerScopedImWorkingDirs();
@@ -580,7 +580,11 @@ async function initializeImConnection(): Promise<void> {
     log.warn(`discord sessions workspaceKind backfill failed (non-fatal): ${msg}`);
   }
   activateImAccountBoundary();
-  await Promise.all([localIm()?.init(), regionalClientGate.startLocal(), startBotImConnections()]);
+  await Promise.all([localIm()?.init(), regionalClientGate.startLocal(), startLocalTeammates()]);
+}
+
+function startLocalTeammates() {
+  if (!regionalClientGate.enabled() || regionalClientGate.phase() === 'local') return startBotImConnections();
 }
 
 function localIm() {
@@ -594,6 +598,7 @@ export function enableRegionalClientHandoff(
   const secret = (name: string) => () => ownerScopedImSecrets.read(name)?.trim() || null;
   regionalClientGate.enable({
     ...ports,
+    teammates: { ...regionalTeammates, start: startBotImConnections },
     personal: [
       { platform: 'dingtalk', identity: secret('dingtalk-bot-app-key'), start: () => dingtalkIm.init(true), close: () => dingtalkIm.dispose(true) },
       { platform: 'wecom', identity: secret('wecom-bot-id'), start: () => wecomIm.init(true), close: () => wecomIm.dispose(true) },

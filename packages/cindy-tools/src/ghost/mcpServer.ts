@@ -167,7 +167,7 @@ const D_RERANK = [
 
 const D_GHOST_FORGE_GUIDE = [
   "读取内置 cindy-plugin-creator Skill 中的插件编写参考资料，随当前主机版本发布。",
-  "创建、修改、调试、打包或发布 Cindy 插件时使用该 Skill；本工具保留按章读取同一份资料的兼容入口。",
+  "普通对话与专门创建入口都用该 Skill。新建或接续修改前按 §0 恢复已定需求与已知待办，把本轮相关规范对应到源码和验收结果。",
   '不传参数返回目录。传 section（完整章号，例如 "7.1"，或标题关键词）读取对应章节或小节。',
   'section "pages" 返回 MCP Apps 页面生成手册。',
   "本工具只读文档，不安装或发布插件。",
@@ -176,10 +176,11 @@ const D_GHOST_FORGE_GUIDE = [
 
 const D_GHOST_FORGE_SCAFFOLD = [
   "在一个全新的目录里生成可直接修改的 Cindy 插件源码骨架，绝不覆盖已有目录或文件。",
+  "动手前按 cindy-plugin-creator 的 §0 对齐原生入口、权限和验收条件，沿用已确定的选择。",
   "template 可选:plain(普通沙箱工具)、agent-action(卡片点击后让 Agent 继续/分叉/新建)、",
   "node-json-rpc(普通随包 Node 服务)、node-mcp(随包 stdio MCP)。Node 模板只写零依赖示例",
   "源码，不会执行 npm install / npx / postinstall。修改源码后按需求选择 ghost_forge_pack 或 ghost_forge_install。",
-  "骨架留空 icon。新插件按用途主动推荐一个图标方案，沿用用户已选来源，经用户同意后才生成图标。见手册 §7.1。",
+  "骨架留空 icon。按 §7.1 确定插件列表图标的来源（生成、用户提供或默认符号），已选则沿用，经用户同意后才生成。",
   "四种模板均可叠加 withUi:true，生成标准 MCP Apps 交互页面和 main.js 工具；不需要页面构建。参见 §4.23。",
   "骨架不自动填写 ghost.json.releaseNotes；首次上架可省略，后续更新须补写相对上一已上架版本完整变化的纯文本说明，见 ghost_forge_guide 的第 2、7.3 章。",
   "会话工作目录内直接生成；工作目录外(例如相邻 worktree)走当前会话权限:",
@@ -191,7 +192,8 @@ const D_FORGE_PUBLISH_TARGETS =
 
 const D_GHOST_FORGE_PACK = [
   "把一个插件源码目录校验并打包成 .cindy。只生成产物，不安装或更新插件。",
-  "缺省只打包并返回产物路径；intent=publish 时额外返回一次性 publishToken。",
+  "缺省只打包并返回产物路径；intent=check 只预检当前源码，不写产物；intent=publish 额外返回一次性 publishToken。",
+  "核对 authoring 的插件图标和 Desktop 输入框按钮推导是否符合已定设计。实际可见、可点击和动作结果仍需在目标任务验证。",
   "intent=publish 仅企业组织成员可用，用于发布到当前组织；公开市场投稿走 §7.3，个人账号仍可使用缺省的纯打包模式。",
   D_FORGE_PUBLISH_TARGETS,
   "releaseNotes 写在 ghost.json 顶层，使用一种语言的纯文本原文。市场译文按版本和语言单独维护。缺字段仍可打包和安装，首次上架可省略，曾上架插件的后续提审必须非空。个人发布从已安装实例走 ghost_contribution_prepare，见手册 §7.3。",
@@ -209,6 +211,7 @@ const D_GHOST_FORGE_PACK = [
 const D_GHOST_FORGE_INSTALL = [
   "把当前源码目录重新校验、打包，并立即安装到 Cindy；同 id 的目标实例已安装时原位更新。",
   "只有用户明确要求安装或更新当前插件时才调用。不要因为 scaffold 或 pack 成功就自动调用。",
+  "直装前也按 §7.2 核对本轮源码与已定行为，入口或列表图标有变化时可先 intent=check。用 authoring 和实际入口验收本次安装结果。",
   "缺省安装到本地开发副本(namespace:\"local\")，仅更新同 id 的 local 实例，不覆盖个人或组织市场实例。企业身份自测须显式传当前组织 namespace；local 不获得企业 OIDC 或 Broker。不能从登录身份推断安装归属。",
   "首次安装后直接启用；同来源更新保留启用状态、配置、数据与面板位置；换源会隔离旧账号与数据，需要重新连接。",
   "遇到 INSTALL_TARGET_REQUIRED，向用户展示 targets 的身份与版本，让用户选择更新已有实例(target_instance_id)，或另装一份(install_copy:true)。不得替用户默认另装或迁移账号。",
@@ -1235,7 +1238,7 @@ export async function handleForgeScaffold(
 
 export async function handleForgePack(
   deps: CindyGhostsMcpDeps,
-  input: { dir: string; icon_source?: string; intent?: "publish" },
+  input: { dir: string; icon_source?: string; intent?: "check" | "publish" },
 ): Promise<McpTextResult> {
   try {
     const result = await deps.forgePack({
@@ -1762,10 +1765,10 @@ export function createCindyGhostsMcpServer(
           "可选；仅当用户明确选择 AI 生成图标时，传图片工具结果的 xdt_image_url，或 xdt_image_urls 数组第一项(cindy-media:// 地址)；失败时保留原图标或缺省状态继续打包，不制作占位图",
         ),
       intent: z
-        .enum(["publish"])
+        .enum(["check", "publish"])
         .optional()
         .describe(
-          "缺省不传:只打包并返回产物路径；publish:为发布到当前组织返回一次性发布票据。publish 仅企业组织成员可用，个人账号仍可使用缺省的纯打包模式；公开市场投稿走贡献流程",
+          "缺省不传：打包并返回产物路径；check：只预检，不写产物；publish：返回当前组织发布票据。publish 仅企业组织成员可用，个人账号仍可使用缺省的纯打包模式；公开市场走贡献流程",
         ),
     },
     async (input) => handleForgePack(deps, input),
