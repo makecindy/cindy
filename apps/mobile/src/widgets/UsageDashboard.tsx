@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { memo, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import { ChevronRight } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import type { MobileUsageWidgetSnapshot as Snapshot } from '@cindy/maker-shared/device-link-contract';
 import { buildAllComputersUsageView, type AllComputersUsageView } from './allComputersUsage';
 import { UsageQuotaColumns } from './UsageQuotaColumns';
+import { useDrawerEntranceSettled } from '@/session/drawerEntranceContext';
 import { CountUp, useOpeningMotion } from './usageOpeningMotion';
 import { Text } from '@/components/AppText';
 import { useAuth } from '@/auth/AuthContext';
@@ -110,7 +111,7 @@ function usageSeries(usage: Snapshot['usage'], colors: ThemeColors, other: strin
     value: (day: Snapshot['usage']['daily'][number]) => sum(merged.map(bucket => bucket.value(day))) }];
 }
 
-function HistoryBars({ snapshot, small = false }: { snapshot: Snapshot; small?: boolean }) {
+const HistoryBars = memo(function HistoryBars({ snapshot, small = false }: { snapshot: Snapshot; small?: boolean }) {
   const { colors } = useTheme();
   const days = snapshot.usage.daily.slice(-30);
   const max = Math.max(1, ...days.map(day => sum(day.tokens)));
@@ -126,7 +127,7 @@ function HistoryBars({ snapshot, small = false }: { snapshot: Snapshot; small?: 
     {!small && average > 0 && <View pointerEvents="none" style={{ position: 'absolute', left: 0, right: 0,
       bottom: height * average / max, borderTopWidth: 1, borderStyle: 'dashed', borderColor: colors.textTertiary }} />}
   </View>;
-}
+});
 
 function TokenScope({ scope, name }: { scope: Snapshot['usage']['scope']; name?: string }) {
   const { t } = useTranslation();
@@ -148,6 +149,7 @@ export function DrawerUsage({ onOpen }: { onOpen(): void }) {
   const day = snapshot?.usage.daily.at(-1);
   const staleNotice = useStaleNotice(snapshot);
   const opening = useOpeningMotion();
+  const settled = useDrawerEntranceSettled();
   return <Pressable accessibilityRole="button" onPress={onOpen} testID="home.chromeDrawer.usage"
     style={({ pressed }) => [s.drawer, pressed && { backgroundColor: colors.surfaceChip }]}>
     <View style={s.between}><Text style={s.section}>{t('devices.usageTitle')}</Text>
@@ -159,7 +161,7 @@ export function DrawerUsage({ onOpen }: { onOpen(): void }) {
           {accounts.length > preview.length && <Text style={s.meta}>+{accounts.length - preview.length}</Text>}
         </View></View>
       <UsageQuotaColumns sources={preview} strings={snapshot.strings} compact stale={!!staleNotice} palette="panel"
-        opening={opening} locale={snapshot.locale} />
+        opening={opening} ready={settled} locale={snapshot.locale} />
     </View> : null}
     {day && state?.kind === 'snapshot' ? <View style={preview.length > 0 ? s.usageDivider : undefined}>
       <View style={s.between}>
@@ -167,7 +169,7 @@ export function DrawerUsage({ onOpen }: { onOpen(): void }) {
         <TokenScope scope={state.snapshot.usage.scope} name={state.deviceName} />
       </View>
       <View style={s.usageStrip}>
-        <Text style={s.number}><CountUp text={compact(sum(day.tokens), i18n.language)} locale={i18n.language} delay={0.2} play={opening} /></Text>
+        <Text style={s.number}><CountUp text={compact(sum(day.tokens), i18n.language)} locale={i18n.language} ready={settled} delay={0.2} play={opening} /></Text>
         <View style={s.spark}><HistoryBars snapshot={state.snapshot} small /></View>
       </View>
     </View> : null}

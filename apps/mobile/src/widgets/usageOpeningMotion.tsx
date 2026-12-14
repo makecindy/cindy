@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import Animated, { Easing, cancelAnimation, useAnimatedProps, useSharedValue, withTiming } from 'react-native-reanimated';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import Animated, { Easing, cancelAnimation, useAnimatedProps, useAnimatedStyle, useSharedValue, withDelay, withTiming } from 'react-native-reanimated';
 import { Path } from 'react-native-svg';
 import { getCachedReduceMotionEnabled } from '@/hooks/useReduceMotion';
 
@@ -86,16 +86,35 @@ export function useOpeningMotion(): boolean {
 
 const AnimatedPath = Animated.createAnimatedComponent(Path);
 
-export function OpeningLiquid({ x, bottom, width, level, fraction, index, fill, fillOpacity }: {
-  x: number; bottom: number; width: number; level: number; fraction: number; index: number; fill: string; fillOpacity: number;
+type LiquidProps = { level: number; index: number; fill: string; fillOpacity: number; ready?: boolean };
+
+export function AndroidOpeningLiquid({ level, index, fill, fillOpacity, ready = true }: LiquidProps) {
+  const progress = useSharedValue(0);
+  useEffect(() => {
+    if (!ready) return;
+    progress.value = withDelay(index * TUBE_STAGGER * 1000,
+      withTiming(1, { duration: RISE_SECONDS * 1000, easing: Easing.bezier(0.22, 1, 0.36, 1) }));
+    return () => cancelAnimation(progress);
+  }, [progress, ready, index]);
+  const rise = useAnimatedStyle(() => ({ transform: [{ translateY: level * (1 - progress.value) }] }));
+  const radius = Math.min(4, level / 2);
+  return <Animated.View style={[{
+    position: 'absolute', bottom: 0, left: 0, right: 0, height: level, backgroundColor: fill, opacity: fillOpacity,
+    borderTopLeftRadius: radius, borderTopRightRadius: radius,
+  }, rise]} />;
+}
+
+export function OpeningLiquid({ x, bottom, width, level, fraction, index, fill, fillOpacity, ready = true }: LiquidProps & {
+  x: number; bottom: number; width: number; fraction: number;
 }) {
   const [slosh] = useState(randomSlosh);
   const clock = useSharedValue(0);
   useEffect(() => {
+    if (!ready) return;
     const seconds = index * TUBE_STAGGER + ARRIVAL + 0.1 + SLOSH_SECONDS;
     clock.value = withTiming(seconds, { duration: seconds * 1000, easing: Easing.linear });
     return () => cancelAnimation(clock);
-  }, [clock, index]);
+  }, [clock, index, ready]);
   const animatedProps = useAnimatedProps(() => ({
     d: openingLiquid(clock.value - index * TUBE_STAGGER, { x, bottom, width, level, fraction, phase: index * 1.3 }, slosh),
   }));
@@ -104,17 +123,30 @@ export function OpeningLiquid({ x, bottom, width, level, fraction, index, fill, 
 
 const NUMBER_TEXT = /^(\D*)(\d(?:[\s\S]*\d)?)(\D*)$/;
 
+const samples = new Map<string, string>();
+const formats = new Map<string, Intl.NumberFormat>();
+
+function cached<T>(cache: Map<string, T>, key: string, create: () => T): T {
+  const existing = cache.get(key);
+  if (existing !== undefined) return existing;
+  const value = create();
+  if (cache.size >= 64) cache.delete(cache.keys().next().value!);
+  cache.set(key, value);
+  return value;
+}
+
 function readNumber(core: string, locale: string): ((value: number) => string) & { value: number } | null {
-  const sample = /^12(\D?)345(\D)6$/.exec(new Intl.NumberFormat(locale).format(12345.6));
+  const sample = /^12(\D?)345(\D)6$/.exec(cached(samples, locale, () => new Intl.NumberFormat(locale).format(12345.6)));
   if (!sample) return null;
   const [, group = '', decimal = '.'] = sample;
   const [whole = '', fraction = '', extra] = core.split(decimal);
   if (extra !== undefined) return null;
   const digits = group ? whole.split(group).join('') : whole;
   if (!/^\d+$/.test(digits) || !/^\d*$/.test(fraction)) return null;
-  const format = new Intl.NumberFormat(locale, {
-    minimumFractionDigits: fraction.length, maximumFractionDigits: fraction.length, useGrouping: !!group && whole.includes(group),
-  }).format;
+  const useGrouping = !!group && whole.includes(group);
+  const format = cached(formats, `${locale}:${fraction.length}:${useGrouping}`, () => new Intl.NumberFormat(locale, {
+    minimumFractionDigits: fraction.length, maximumFractionDigits: fraction.length, useGrouping,
+  })).format;
   const value = Number(digits + '.' + (fraction || '0'));
   return format(value) === core ? Object.assign((n: number) => format(n), { value }) : null;
 }
@@ -136,24 +168,47 @@ export function countUpFrames(text: string, locale: string): ((progress: number)
   };
 }
 
-export function CountUp({ text, locale, delay = 0, play }: { text: string; locale: string; delay?: number; play: boolean }) {
-  const [progress, setProgress] = useState(play ? 0 : 1);
+export function CountUp({ text, locale, delay = 0, play, ready = true, onDone }: {
+  text: string; locale: string; delay?: number; play: boolean; ready?: boolean; onDone?: () => void;
+}) {
+  const frames = useMemo(() => countUpFrames(text, locale), [text, locale]);
+  const initial = useMemo(() => play && frames ? frames(0) : text, [play, frames, text]);
+  const [shown, setShown] = useState<string | null>(null);
+  const done = useRef(!play);
+  const start = useRef<number | undefined>(undefined);
+  const previous = useRef(initial);
+  const latest = useRef({ text, frames, onDone });
+  useLayoutEffect(() => {
+    latest.current = { text, frames, onDone };
+    if (shown === null) previous.current = initial;
+  }, [text, frames, onDone, initial, shown]);
   useEffect(() => {
-    if (!play) return;
+    if (done.current || !ready) return;
+    const finish = () => {
+      done.current = true;
+      latest.current.onDone?.();
+    };
+    if (!play || !latest.current.frames) {
+      finish();
+      return;
+    }
     let frame = 0;
-    let start: number | undefined;
     let drawnAt = -Infinity;
     const tick = (ms: number) => {
-      start ??= ms + delay * 1000;
-      const next = Math.max(0, Math.min(1, (ms - start) / (RISE_SECONDS * 1000)));
+      start.current ??= ms + delay * 1000;
+      const next = Math.max(0, Math.min(1, (ms - start.current) / (RISE_SECONDS * 1000)));
       if (next < 1) frame = requestAnimationFrame(tick);
-      if (next < 1 && ms - drawnAt < COUNT_FRAME_MS) return;
+      if (next === 0 || (next < 1 && ms - drawnAt < COUNT_FRAME_MS)) return;
       drawnAt = ms;
-      setProgress(next);
+      const current = latest.current;
+      const value = next >= 1 || !current.frames ? current.text : current.frames(fillCurve(next));
+      if (next >= 1) finish();
+      if (value === previous.current) return;
+      previous.current = value;
+      setShown(value);
     };
     frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);
-  }, [play, delay]);
-  const render = progress < 1 ? countUpFrames(text, locale) : null;
-  return render ? render(fillCurve(progress)) : text;
+  }, [play, ready, delay]);
+  return done.current || !play || !frames ? text : shown ?? initial;
 }

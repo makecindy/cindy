@@ -1,5 +1,5 @@
 import { useEffect, useId, useState } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { Platform, StyleSheet, View } from 'react-native';
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import Svg, { ClipPath, Defs, G, LinearGradient, Path, Rect, Stop } from 'react-native-svg';
 import { useTranslation } from 'react-i18next';
@@ -7,7 +7,7 @@ import type { MobileUsageWidgetSnapshot, MobileUsageWidgetSource as Source } fro
 import { resetTimeLevel } from '@cindy/maker-shared/quota-level';
 import { Text } from '@/components/AppText';
 import { MobileProviderMark } from '@/session/MobileProviderMark';
-import { CountUp, OpeningLiquid, TUBE_STAGGER } from './usageOpeningMotion';
+import { AndroidOpeningLiquid, CountUp, OpeningLiquid, TUBE_STAGGER } from './usageOpeningMotion';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, iconSize, iconStroke, spacing, textStyles } from '@/theme/tokens';
 
@@ -29,9 +29,9 @@ function resetLabel(source: Source, now: number, strings: Strings, compact: bool
   return withPhrase && duration && strings.resetsIn ? strings.resetsIn.replace('{{duration}}', duration) : duration;
 }
 
-function QuotaTube({ source, small, dense, stale, panel, opening }: {
+function QuotaTube({ source, small, dense, stale, panel, opening, ready }: {
   source: Source; small: boolean; dense: boolean; stale: boolean; panel: boolean;
-  opening?: number;
+  opening?: number; ready: boolean;
 }) {
   const { colors, mode } = useTheme();
   const id = useId().replace(/[^a-zA-Z0-9]/g, '');
@@ -46,7 +46,8 @@ function QuotaTube({ source, small, dense, stale, panel, opening }: {
   const alert = source.level === 'error' ? colors.quotaBarCrit : source.level === 'warn' ? colors.quotaBarWarn : null;
   const tint = alert ?? (panel ? colors.textPrimary : colors.quotaWidgetPlenty);
   const tintOpacity = alert || !panel ? 1 : mode === 'dark' ? 0.72 : 0.46;
-  return <Svg width={width} height={height} accessible={false} opacity={stale ? 0.45 : 1}>
+  const isAndroid = Platform?.OS === 'android';
+  const tube = <Svg width={width} height={height} accessible={false} opacity={stale && !(isAndroid && opening != null && liquid > 0) ? 0.45 : 1}>
     <Defs>
       <LinearGradient id={'well' + id} x1="0%" y1="0%" x2="0%" y2="100%">
         <Stop offset="0" stopColor={colors.surfaceElevated} /><Stop offset="1" stopColor={colors.surfaceChip} />
@@ -81,13 +82,33 @@ function QuotaTube({ source, small, dense, stale, panel, opening }: {
       )}
       {liquid > 0 && (opening == null
         ? <Rect x={inset} y={height - inset - liquid} width={innerWidth} height={liquid + 4} rx={Math.min(4, liquid / 2)} fill={tint} fillOpacity={tintOpacity} />
-        : <OpeningLiquid x={inset} bottom={height - inset} width={innerWidth} level={liquid} fraction={fill} index={opening} fill={tint} fillOpacity={tintOpacity} />)}
+        : !isAndroid && <OpeningLiquid ready={ready} x={inset} bottom={height - inset} width={innerWidth} level={liquid} fraction={fill} index={opening} fill={tint} fillOpacity={tintOpacity} />)}
     </G>
   </Svg>;
+  if (!isAndroid || opening == null || liquid <= 0) return tube;
+  return <View style={{ width, height, opacity: stale ? 0.45 : 1 }}>
+    {tube}
+    <View style={{ position: 'absolute', left: inset, top: inset, width: innerWidth, height: innerHeight,
+      borderRadius: corner - inset, overflow: 'hidden' }}>
+      <AndroidOpeningLiquid ready={ready} level={liquid} index={opening} fill={tint} fillOpacity={tintOpacity} />
+    </View>
+  </View>;
 }
 
-export function UsageQuotaColumns({ sources, strings, compact = false, stale = false, palette = 'widget', opening = false, locale = 'en-US' }: {
-  sources: Source[]; strings: Strings; compact?: boolean; stale?: boolean; palette?: 'widget' | 'panel'; opening?: boolean; locale?: string;
+function QuotaValueText({ value, unit, compact, tight, opening, index, ready, locale }: {
+  value: string; unit?: string | null; compact: boolean; tight: boolean; opening: boolean; index: number; ready: boolean; locale: string;
+}) {
+  const s = useThemedStyles(styles);
+  const isAndroid = Platform?.OS === 'android';
+  const [countDone, setCountDone] = useState(false);
+  return <Text style={[s.value, tight && s.denseValue, compact && s.smallValue]} adjustsFontSizeToFit={!(opening && isAndroid && !countDone)} minimumFontScale={0.75} numberOfLines={1}>
+    {opening ? <CountUp text={value} locale={locale} delay={index * TUBE_STAGGER} play ready={ready} onDone={isAndroid ? () => setCountDone(true) : undefined} /> : value}
+    {unit && <Text style={[s.unit, (compact || tight) && s.compactUnit]}>{unit}</Text>}
+  </Text>;
+}
+
+export function UsageQuotaColumns({ sources, strings, compact = false, stale = false, palette = 'widget', opening = false, ready = true, locale = 'en-US' }: {
+  sources: Source[]; strings: Strings; compact?: boolean; stale?: boolean; palette?: 'widget' | 'panel'; opening?: boolean; ready?: boolean; locale?: string;
 }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
@@ -124,12 +145,10 @@ export function UsageQuotaColumns({ sources, strings, compact = false, stale = f
           const fullWhen = resetLabel(source, now, strings, false, expired, true);
           return <View key={source.id} style={s.column} accessible
             accessibilityLabel={[source.name, value + (unit ?? ''), fullWhen].filter(Boolean).join(', ')}>
-            <Text style={[s.value, tight && s.denseValue, compact && s.smallValue]} adjustsFontSizeToFit minimumFontScale={0.75} numberOfLines={1}>
-              {opening && source.value != null ? <CountUp text={value} locale={locale} delay={index * TUBE_STAGGER} play /> : value}
-              {unit && !source.reserve && <Text style={[s.unit, (compact || tight) && s.compactUnit]}>{unit}</Text>}
-            </Text>
+            <QuotaValueText value={value} unit={source.reserve ? null : unit} compact={compact} tight={tight}
+              opening={opening && source.value != null} index={index} ready={ready} locale={locale} />
             {hasCreditUnit && <Text numberOfLines={1} style={s.unit}>{source.reserve ? unit : ' '}</Text>}
-            <QuotaTube source={source} small={compact} dense={dense} stale={stale || !!source.stale} panel={palette === 'panel'} opening={opening ? index : undefined} />
+            <QuotaTube ready={ready} source={source} small={compact} dense={dense} stale={stale || !!source.stale} panel={palette === 'panel'} opening={opening ? index : undefined} />
             <View style={[s.identity, compact && s.compactIdentity]}>
               <View style={s.markSlot}>
                 {isAntigravityProviderId(source.id, source.detail?.title) || isAntigravityProviderId(source.id, source.name)

@@ -1,3 +1,4 @@
+import { boostAndroidWindowFrameRate } from '@/platform/androidFrameRate';
 import { useAdaptiveWindow, PaneViewportProvider, FloatingSheetContext } from '@/platform/AdaptiveWindowContext';
 import { modalLayout } from '@/platform/modalLayout';
 import { NativeBottomSheet } from './NativeBottomSheet';
@@ -107,7 +108,10 @@ function CompatibleSheetModal({
 
   const content = (
     <Animated.View key={contentEpoch} pointerEvents="box-none" style={contentLayerStyle}
-      onLayout={event => setContentHeight(event.nativeEvent.layout.height)}>
+      onLayout={(event) => {
+        const next = event.nativeEvent.layout.height;
+        setContentHeight((prev) => (Math.abs(prev - next) < 1 ? prev : next));
+      }}>
       <PaneViewportProvider value={{ width: displaced ? region.width : geometry.width, height: contentHeight }}>
         <FloatingSheetContext.Provider value={floating}>{children}</FloatingSheetContext.Provider>
       </PaneViewportProvider>
@@ -121,7 +125,12 @@ function CompatibleSheetModal({
       animationType="none"
       onRequestClose={onRequestClose}
       onDismiss={Platform.OS === 'ios' ? presentation.markDismissed : undefined}
-      onShow={() => { presentation.markShown(); onShowStartIn(); if (visible) onShow?.(); }}
+      onShow={() => {
+        boostAndroidWindowFrameRate();
+        presentation.markShown();
+        onShowStartIn();
+        if (visible) onShow?.();
+      }}
       presentationStyle="overFullScreen"
       transparent
       visible={mounted}

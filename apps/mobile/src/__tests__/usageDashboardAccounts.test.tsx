@@ -18,8 +18,10 @@ vi.mock('@/session/MobileProviderMark', () => ({
 }));
 const motion = vi.hoisted(() => ({ reduced: true as boolean | null }));
 vi.mock('@/hooks/useReduceMotion', () => ({ getCachedReduceMotionEnabled: () => motion.reduced }));
+const platform = vi.hoisted(() => ({ OS: 'ios' }));
 vi.mock('react-native-reanimated', () => ({
-  default: { createAnimatedComponent: (component: unknown) => component },
+  default: { View: () => <u data-rise="true" />, createAnimatedComponent: (component: unknown) => component },
+  useAnimatedStyle: (style: () => unknown) => style(),
   useSharedValue: (value: unknown) => ({ value }), useAnimatedProps: (props: () => unknown) => props(),
   withTiming: (value: unknown) => value, cancelAnimation: () => {}, Easing: { linear: null },
 }));
@@ -35,6 +37,7 @@ vi.mock('lucide-react-native', () => ({ ChevronRight: () => null }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }));
 vi.mock('@/components/AppText', () => ({ Text: ({ children }: { children?: ReactNode }) => <span>{children}</span> }));
 vi.mock('react-native', () => ({
+  Platform: platform,
   View: ({ children, style, accessibilityLabel }: { children?: ReactNode; style?: { backgroundColor?: string }; accessibilityLabel?: string }) =>
     <div data-fill={style?.backgroundColor} aria-label={accessibilityLabel}>{children}</div>,
   Pressable: ({ children }: { children?: ReactNode }) => <button>{children}</button>,
@@ -209,6 +212,18 @@ describe('opening motion', () => {
     motion.reduced = true;
     return { drawer: drawer!, details: details! };
   }
+  it('uses a translated view instead of an animated SVG path on Android', () => {
+    platform.OS = 'android';
+    try {
+      const { drawer, details } = firstFrame(false);
+      expect(drawer.querySelector('[data-rise="true"]')).not.toBeNull();
+      expect(drawer.querySelector('[data-opening]')).toBeNull();
+      expect(details.querySelector('[data-rise]')).toBeNull();
+      expect(firstFrame(true).drawer.querySelector('[data-rise]')).toBeNull();
+    } finally {
+      platform.OS = 'ios';
+    }
+  });
   it('starts the drawer card from an empty tube and zeroed numbers', () => {
     const { drawer, details } = firstFrame(false);
     expect(drawer.querySelector('[data-opening]')?.getAttribute('data-opening')).toBe('M0 0');
