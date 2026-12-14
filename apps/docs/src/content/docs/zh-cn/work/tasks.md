@@ -4,6 +4,9 @@ description: "选择文件夹、使用隔离副本，并在同一任务中继续
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/features/cc-agent/CCAgentSidebarUpper.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/BulkSettingsDialog.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/lib/bulkSessionSettings.ts"
   - "apps/desktop/src/main/worktree/projectCheckoutCore.ts"
   - "apps/desktop/src/main/worktree/checkoutAdviceCore.ts"
   - "apps/desktop/src/main/worktree/hibernateWorktreeCore.ts"
@@ -33,8 +36,8 @@ sources:
   - "apps/desktop/src/renderer/components/chat/WorktreeRestoreBanner.tsx"
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "docs/faq.md"
-verified: 2026-12-12
-verifiedRevision: c684f0f0a51e2e62d151418fcfc978d23862a7f5
+verified: 2026-12-14
+verifiedRevision: 41aed5947cc0d2053aa04f2e690a94a766823d5a
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
@@ -73,6 +76,14 @@ verifiedRevision: c684f0f0a51e2e62d151418fcfc978d23862a7f5
 ## 在同一任务里切换模型
 
 在输入框旁选择模型，发送下一条消息。切换引擎后，点对话中的切换提示可以查看交接内容。如果显示工作记录数量，再点下方的交接标题即可查看详情。切回原引擎时，提示会说明是否恢复了原会话，以及离开期间的记录是否经过压缩。压缩只影响本次交接，仍可向上翻看原消息。
+
+## 批量修改任务配置
+
+1. 在桌面端侧栏按住 Shift 点击一条任务。再点击其他任务调整选择，或点 **全选当前列表中的可见任务**。
+2. 点 **批量修改配置**，勾选 **修改权限模式**、**修改 Agent 和模型**，或同时勾选两项。只勾选权限模式时，各任务保留原来的 Agent 和模型。
+3. 点 **预览变更**，核对哪些任务将提高权限，再点 **应用变更**。开启完全访问需要再次确认。
+
+逐条查看修改结果。运行中的任务会跳过，等运行结束后再选中修改。如果模型已切换但权限未确认，先打开该任务核对当前权限再重试。
 
 ## 恢复已归档任务的 worktree
 

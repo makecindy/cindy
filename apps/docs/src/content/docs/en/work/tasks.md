@@ -4,6 +4,9 @@ description: "Choose a folder, isolate changes and continue in the same task."
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/features/cc-agent/CCAgentSidebarUpper.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/BulkSettingsDialog.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/lib/bulkSessionSettings.ts"
   - "apps/desktop/src/main/worktree/projectCheckoutCore.ts"
   - "apps/desktop/src/main/worktree/checkoutAdviceCore.ts"
   - "apps/desktop/src/main/worktree/hibernateWorktreeCore.ts"
@@ -33,8 +36,8 @@ sources:
   - "apps/desktop/src/renderer/components/chat/WorktreeRestoreBanner.tsx"
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "docs/faq.md"
-verified: 2026-12-12
-verifiedRevision: c684f0f0a51e2e62d151418fcfc978d23862a7f5
+verified: 2026-12-14
+verifiedRevision: 41aed5947cc0d2053aa04f2e690a94a766823d5a
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
@@ -73,6 +76,14 @@ If you enable automatic worktree cleanup, processed tasks may hibernate after yo
 ## Switch models within a task
 
 Select a model beside the message box and send your next message. If the engine changes, select the switch notice in the conversation to inspect the handoff. If a work log count appears, select the heading below it for details. When you switch back, the notice distinguishes a resumed session with updates from one with condensed updates. You can still scroll up to read the original messages.
+
+## Change settings for multiple tasks
+
+1. In the desktop sidebar, hold Shift and click a task. Click other tasks to adjust the selection, or choose **Select all visible sessions**.
+2. Choose **Edit session settings**. Select **Change permission mode**, **Change agent and model**, or both. Leave the second option unchecked to keep each task’s agent and model.
+3. Choose **Preview changes** and check which tasks will gain permissions. Choose **Apply changes**. Granting full access requires a second confirmation.
+
+Check the result for each task. For running tasks, wait until they finish and select them again. If the model changed but the permission update was not confirmed, check the task’s current permissions before retrying.
 
 ## Restore an archived task’s worktree
 
