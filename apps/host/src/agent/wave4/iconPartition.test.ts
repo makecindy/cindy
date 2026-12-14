@@ -113,11 +113,50 @@ test('a cold read misses without creating directories, keys or network requests'
   const window = await f.open();
   assert.equal(await window.request(icon('icon.png', false)), null);
   assert.equal(await window.request({ ...icon(), url: null }), null);
+  const { sha256, variant, url } = icon();
+  for (const fields of [{}, { fetch: false }, { fetch: true }, { url }, { url: undefined, fetch: undefined }])
+    assert.equal(await window.request({ sha256, variant, ...fields }), null);
+  for (const fields of [{ url: ' ' }, { fetch: null }, { fetch: 0 }])
+    await assert.rejects(window.request({ sha256, variant, ...fields }), /Invalid|invalid/);
   assert.deepEqual(f.tree(), []);
   assert.deepEqual(f.hits, []);
   assert.equal(fs.existsSync(path.join(f.profile, 'safe-storage')), false);
   await assert.rejects(window.request({ ...icon(), sha256: 'x' }), /Invalid|invalid/);
   assert.deepEqual(f.tree(), []);
+});
+
+for (const level of ['owners', 'account', 'icons']) {
+  test('provisioning refuses a linked ' + level + ' ancestor without writing through it', disk, async t => {
+    const f = await fixture(t);
+    const window = await f.open();
+    const outside = path.join(path.dirname(f.profile), 'outside');
+    const link = level === 'owners' ? path.join(f.profile, 'owners') :
+      level === 'account' ? path.dirname(f.parent()) : f.parent();
+    fs.mkdirSync(outside);
+    fs.mkdirSync(path.dirname(link), { recursive: true });
+    fs.symlinkSync(outside, link);
+    await assert.rejects(window.request(icon()), { code: 'PRECONDITION_FAILED' });
+    assert.deepEqual(fs.readdirSync(outside), []);
+    assert.deepEqual(f.hits, []);
+    assert.equal(fs.existsSync(path.join(f.profile, 'safe-storage')), false);
+  });
+}
+
+test('replacing the pinned parent before lock acquisition aborts provisioning', disk, async t => {
+  const f = await fixture(t);
+  const window = await f.open();
+  const parent = f.parent();
+  const moved = parent + '.old';
+  f.state.onCurrent = () => {
+    if (!fs.existsSync(parent) || fs.existsSync(moved)) return;
+    fs.renameSync(parent, moved);
+    fs.mkdirSync(parent, { mode: 0o700 });
+  };
+  await assert.rejects(window.request(icon()), { code: 'PRECONDITION_FAILED' });
+  assert.deepEqual(fs.readdirSync(parent), []);
+  assert.deepEqual(fs.readdirSync(moved), []);
+  assert.deepEqual(f.hits, []);
+  assert.equal(fs.existsSync(path.join(f.profile, 'safe-storage')), false);
 });
 
 test('a fetched icon is published once and read back after restart from the protected key', disk, async t => {

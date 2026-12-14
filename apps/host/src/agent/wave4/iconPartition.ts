@@ -5,8 +5,10 @@ import path from 'node:path';
 import { ownerScopedPath } from '../../../../desktop/src/main/dataOwnerPath.js';
 import { withCrossProcessLock } from '../../../../desktop/src/main/device-link/crossProcessLock.js';
 import type { GuardedImageFetch } from '../../../../desktop/src/main/im/publicImageFetch.js';
+import { openMaintenanceDirectory, withMaintenanceAnchor } from '../../../../desktop/src/main/utils/maintenanceDirectory.js';
 import { pinDirectory } from '../../../../desktop/src/main/utils/pinnedDirectory.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
+import { parseServerIconRequest } from '../../assembly/plugin-market-icons-stage5.js';
 import { createIconRuntime } from './iconRuntime.js';
 
 type Runtime = ReturnType<typeof createIconRuntime>;
@@ -58,16 +60,12 @@ function digest(...parts: string[]) {
 function same(a: BigIntStats, b: BigIntStats) {
   return a.ino !== 0n && a.dev === b.dev && a.ino === b.ino;
 }
-function request(raw: unknown) {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const { sha256, variant, url, fetch } = raw as Record<string, unknown>;
-  if (typeof sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(sha256) || (variant !== 'thumb' && variant !== 'full') ||
-      typeof fetch !== 'boolean' || (url !== null && (typeof url !== 'string' || url.length > 2048))) return null;
-  if (!fetch || typeof url !== 'string') return 'read';
+function needsFetch({ fetch, url }: ReturnType<typeof parseServerIconRequest>) {
+  if (!fetch || typeof url !== 'string') return false;
   try {
     const parsed = new URL(url);
-    return parsed.protocol === 'https:' && !parsed.username && !parsed.password ? 'fetch' : 'read';
-  } catch { return 'read'; }
+    return parsed.protocol === 'https:' && !parsed.username && !parsed.password;
+  } catch { return false; }
 }
 
 export function createIconPartitionRuntime(ports: IconPartitionPorts) {
@@ -85,7 +83,7 @@ export function createIconPartitionRuntime(ports: IconPartitionPorts) {
     return {
       parent,
       directory: path.join(parent, realm),
-      lock: path.join(parent, realm + '.lock'),
+      lockName: realm + '.lock',
       record: 'plugin_market_icon_partition_' + digest('v1', realm, owner).slice(0, 40),
     };
   }
@@ -131,15 +129,36 @@ export function createIconPartitionRuntime(ports: IconPartitionPorts) {
     entry.retired = true;
     changed();
   }
+  async function locked<T>(files: ReturnType<typeof layout>, mode: 'provision' | 'publish', guard: Check,
+    run: (parent: string, check: Check) => T) {
+    guard();
+    const createTail = mode === 'provision' ? path.relative(profile, files.parent).split(path.sep).length : undefined;
+    let parent: ReturnType<typeof openMaintenanceDirectory>;
+    try { parent = openMaintenanceDirectory(files.parent, { createTail }); }
+    catch { return changed(); }
+    try {
+      const check = () => {
+        guard();
+        const current = pinDirectory(profile, files.parent);
+        try { if (current.stat.dev + ':' + current.stat.ino !== parent.identity) changed(); }
+        finally { current.close(); }
+      };
+      return await withMaintenanceAnchor(parent.path, files.parent, () =>
+        withCrossProcessLock(path.join(parent.path, files.lockName), {
+          label: 'plugin-market-icons', waitMs: ports.lockWaitMs, beforeAttempt: check,
+        }, async lock => {
+          if (!lock.held) throwIpcError('PRECONDITION_FAILED', 'Icon cache writer is busy');
+          check();
+          return run(parent.path, check);
+        }));
+    } finally { parent.close(); }
+  }
   function writer(entry: Active) {
     const files = layout(entry.owner, entry.realm);
     return {
       async runExclusive<T>(run: () => T) {
         live(entry);
-        return withCrossProcessLock(files.lock, { label: 'plugin-market-icons', waitMs: ports.lockWaitMs,
-          beforeAttempt: () => live(entry) }, async lock => {
-          if (!lock.held) throwIpcError('PRECONDITION_FAILED', 'Icon cache writer is busy');
-          live(entry);
+        return locked(files, 'publish', () => live(entry), () => {
           const key = readKey(entry.owner, entry.realm);
           if (!key || !timingSafeEqual(key, entry.key)) changed();
           return run();
@@ -176,21 +195,21 @@ export function createIconPartitionRuntime(ports: IconPartitionPorts) {
     const realm = ports.realm();
     const files = layout(owner, realm);
     if (inspect(files.directory) && readKey(owner, realm)) return;
-    fs.mkdirSync(files.parent, { recursive: true, mode: 0o700 });
-    await withCrossProcessLock(files.lock, { label: 'plugin-market-icons', waitMs: ports.lockWaitMs,
-      beforeAttempt: guard }, async lock => {
-      if (!lock.held) throwIpcError('PRECONDITION_FAILED', 'Icon cache writer is busy');
+    const current = () => {
       guard();
       if (ports.realm() !== realm || !owned(owner)) changed();
+    };
+    await locked(files, 'provision', current, (parent, check) => {
       if (!inspect(files.directory)) {
-        fs.mkdirSync(files.directory, { mode: 0o700 });
-        if (!inspect(files.directory)) changed();
+        fs.mkdirSync(path.join(parent, realm), { mode: 0o700 });
+        check();
       }
+      const identity = inspect(files.directory) ?? changed();
       if (readKey(owner, realm)) return;
       const key = randomBytes(32);
       ports.credentials.write(files.record, encode(owner, realm, key), () => {
-        guard();
-        if (!owned(owner)) changed();
+        check();
+        if (!same(identity, inspect(files.directory) ?? changed())) changed();
       });
       const stored = readKey(owner, realm);
       if (!stored || !timingSafeEqual(stored, key)) changed();
@@ -234,13 +253,14 @@ export function createIconPartitionRuntime(ports: IconPartitionPorts) {
       return {
         ...handlers,
         async 'plugin-market:cached-server-icon'(raw: unknown) {
-          const kind = request(raw);
-          if (kind === 'fetch') await provision(original.owner ?? changed(), guard);
-          if (kind === 'read' && original.owner && !partition(original.owner)) {
+          guard();
+          const input = parseServerIconRequest(raw);
+          if (needsFetch(input)) await provision(original.owner ?? changed(), guard);
+          else if (original.owner && !partition(original.owner)) {
             guard();
             return null;
           }
-          return requests.run(guard, () => handlers['plugin-market:cached-server-icon'](raw));
+          return requests.run(guard, () => handlers['plugin-market:cached-server-icon'](input));
         },
       };
     },
