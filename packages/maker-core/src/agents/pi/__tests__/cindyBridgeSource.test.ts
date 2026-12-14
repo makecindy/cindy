@@ -2424,6 +2424,53 @@ describe('cindy-bridge extension source', () => {
     expect(out.messages[2].content).toBe(quoted);
   });
 
+  it('keeps a successful same-id call that returns a complete validation log (maintainer P1)', async () => {
+    const rejectedText = 'Validation failed for tool "codemode": first attempt\n\nReceived arguments:\n{}';
+    const successfulText = rejectedText;
+    const ctx = { model: { api: 'openai-completions', compat: { maxToolCallIdLength: 64 } },
+      ui: { notify: vi.fn() } };
+    const live = await loadRejectedRequestHooks();
+    await live.fire('tool_execution_end', { isError: true, toolCallId: 'call_retry', toolName: 'codemode',
+      result: { content: [{ type: 'text', text: rejectedText }] } }, ctx);
+    await live.fire('tool_execution_end', { isError: false, toolCallId: 'call_retry', toolName: 'codemode',
+      result: { content: [{ type: 'text', text: successfulText }] } }, ctx);
+    const payload = { messages: [
+      { role: 'user', content: 'go' },
+      { role: 'assistant', content: null, tool_calls: [
+        { id: 'call_retry', type: 'function', function: { name: 'codemode', arguments: '{"code":"const ok = 1;"}' } },
+      ] },
+      { role: 'tool', tool_call_id: 'call_retry', content: successfulText },
+    ] };
+    const out = await live.fire('before_provider_request', { payload }, ctx);
+    expect(out.messages).toHaveLength(3);
+    expect(out.messages[2].content).toBe(successfulText);
+    expect(JSON.stringify(out)).not.toContain('The previous');
+  });
+
+  it('drops only the rejected occurrence when a successful retry returns the same log (maintainer P1)', async () => {
+    const log = 'Validation failed for tool "codemode": first attempt\n\nReceived arguments:\n{}';
+    const ctx = { model: { api: 'openai-completions', compat: { maxToolCallIdLength: 64 } },
+      ui: { notify: vi.fn() } };
+    const live = await loadRejectedRequestHooks();
+    await live.fire('tool_execution_end', { isError: true, toolCallId: 'call_retry', toolName: 'codemode',
+      result: { content: [{ type: 'text', text: log }] } }, ctx);
+    await live.fire('tool_execution_end', { isError: false, toolCallId: 'call_retry', toolName: 'codemode',
+      result: { content: [{ type: 'text', text: log }] } }, ctx);
+    const exchange = { call: { id: 'call_retry', type: 'function', function: { name: 'codemode' } }, result: log };
+    const payload = { messages: [
+      { role: 'user', content: 'go' },
+      { role: 'assistant', content: null, tool_calls: [exchange.call] },
+      { role: 'tool', tool_call_id: 'call_retry', content: exchange.result },
+      { role: 'assistant', content: null, tool_calls: [exchange.call] },
+      { role: 'tool', tool_call_id: 'call_retry', content: exchange.result },
+    ] };
+    const out = await live.fire('before_provider_request', { payload }, ctx);
+    expect(out.messages).toHaveLength(3);
+    expect(out.messages[0].content).toBe('go');
+    expect(out.messages[2].content).toBe(log);
+    expect(JSON.stringify(out)).not.toContain('The previous');
+  });
+
   it('keeps a reused id on the Responses wire when the output is an array with an image part (codex P2)', () => {
     const filter = loadRejectedToolCallFilter();
     const rejected = new Set(['call_img']);

@@ -5281,6 +5281,8 @@ export default async function cindyBridge(piApi: any) {
   const REJECTED_TOOL_CALL_TEXT = 'Validation failed for tool "';
   const GOOGLE_THOUGHT_SIGNATURE_PLACEHOLDER = 'skip_thought_signature_validator';
   const rejectedToolCallIds = new Set<string>();
+  const rejectedToolCallHashes = new Map<string, Set<string>>();
+  const toolCallStatuses = new Map<string, boolean[]>();
   const rejectedToolCallText = (content: any): string => (Array.isArray(content) ? content : [])
     .filter((block: any) => block && block.type === 'text' && typeof block.text === 'string')
     .map((block: any) => block.text)
@@ -5389,20 +5391,37 @@ export default async function cindyBridge(piApi: any) {
     }
     return true;
   };
-  const rememberRejectedToolCall = (id: unknown): void => {
+  const rememberToolCallHash = (target: Map<string, Set<string>>, id: unknown, detail?: string): void => {
+    if (typeof id !== 'string' || !id || typeof detail !== 'string' || !detail.trim()) return;
+    let hashes = target.get(id);
+    if (!hashes) target.set(id, hashes = new Set());
+    hashes.add(shortToolCallHash(detail.trim()));
+  };
+  const rememberToolCallOutcome = (id: unknown, rejected: boolean): void => {
+    if (typeof id !== 'string' || !id) return;
+    let statuses = toolCallStatuses.get(id);
+    if (!statuses) toolCallStatuses.set(id, statuses = []);
+    statuses.push(rejected);
+  };
+  const rememberRejectedToolCall = (id: unknown, detail?: string): void => {
     if (typeof id !== 'string' || !id) return;
     rejectedToolCallIds.add(id);
+    rememberToolCallHash(rejectedToolCallHashes, id, detail);
   };
   const replayRejectedToolCalls = (ctx: any): void => {
     let entries: any;
     try { entries = ctx?.sessionManager?.getBranch?.(); } catch { return; }
     if (!Array.isArray(entries)) return;
+    rejectedToolCallIds.clear();
+    rejectedToolCallHashes.clear();
+    toolCallStatuses.clear();
     for (const entry of entries) {
       const message = entry?.message;
-      if (entry?.type !== 'message' || message?.role !== 'toolResult' || message.isError !== true) continue;
-      if (isValidatorRejectionText(rejectedToolCallText(message.content), message.toolName)) {
-        rememberRejectedToolCall(message.toolCallId);
-      }
+      if (entry?.type !== 'message' || message?.role !== 'toolResult') continue;
+      const text = rejectedToolCallText(message.content);
+      const rejected = message.isError === true && isValidatorRejectionText(text, message.toolName);
+      rememberToolCallOutcome(message.toolCallId, rejected);
+      if (rejected) rememberRejectedToolCall(message.toolCallId, text);
     }
   };
 
@@ -5410,6 +5429,8 @@ export default async function cindyBridge(piApi: any) {
     payload: any,
     rejectedIds: Set<string>,
     joinTextBlocks: (content: any) => string,
+    rejectedHashes?: Map<string, Set<string>>,
+    statuses?: Map<string, boolean[]>,
   ): any {
     if (!rejectedIds || !rejectedIds.size || !payload || typeof payload !== 'object') return payload;
     const key = Array.isArray(payload.messages) ? 'messages'
@@ -5475,6 +5496,65 @@ export default async function cindyBridge(piApi: any) {
       for (const recorded of rejectedIds) if (sharesTruncatedId(recorded, id)) return true;
       return false;
     };
+    const hashesForId = (source: Map<string, Set<string>> | undefined, id: string): Set<string> | undefined => {
+      if (!source || !source.size) return undefined;
+      const idVariants = new Set(rejectedToolCallIdVariants(id));
+      const hashes = new Set<string>();
+      for (const recorded of rejectedIds) {
+        const sameId = recorded === id || sharesTruncatedId(recorded, id)
+          || rejectedToolCallIdVariants(recorded).some((alias) => idVariants.has(alias));
+        if (!sameId) continue;
+        for (const hash of source.get(recorded) ?? []) hashes.add(hash);
+      }
+      return hashes.size ? hashes : undefined;
+    };
+    const collectResultIds = (): string[] => {
+      const ids: string[] = [];
+      for (const message of payload[key]) {
+        if (!message || typeof message !== 'object') continue;
+        if (Array.isArray(message.parts)) {
+          for (const part of message.parts) {
+            if (typeof part?.functionResponse?.id === 'string') ids.push(part.functionResponse.id);
+          }
+          continue;
+        }
+        if (typeof message.tool_call_id === 'string') { ids.push(message.tool_call_id); continue; }
+        if ((message.type === 'function_call_output' || message.type === 'custom_tool_call_output')
+          && typeof message.call_id === 'string') { ids.push(message.call_id); continue; }
+        if (Array.isArray(message.content)) {
+          for (const block of message.content) {
+            if (block?.type === 'tool_result' && typeof block.tool_use_id === 'string') ids.push(block.tool_use_id);
+          }
+        }
+      }
+      return ids;
+    };
+    const statusAliases = new Map<string, string>();
+    for (const nativeId of statuses?.keys() ?? []) {
+      for (const alias of rejectedToolCallIdVariants(nativeId)) {
+        if (!statusAliases.has(alias)) statusAliases.set(alias, nativeId);
+      }
+    }
+    const statusOwner = (id: string): string | undefined => statusAliases.get(id)
+      ?? [...(statuses?.keys() ?? [])].find((nativeId) => sharesTruncatedId(nativeId, id));
+    const resultTotals = new Map<string, number>();
+    for (const id of collectResultIds()) {
+      const owner = statusOwner(id);
+      if (owner) resultTotals.set(owner, (resultTotals.get(owner) ?? 0) + 1);
+    }
+    const resultOrdinals = new Map<string, number>();
+    const nextResultStatus = (id: string): boolean | undefined => {
+      const owner = statusOwner(id);
+      if (!owner || !statuses) return undefined;
+      const queue = statuses.get(owner);
+      if (!queue || !queue.length) return undefined;
+      const ordinal = resultOrdinals.get(owner) ?? 0;
+      resultOrdinals.set(owner, ordinal + 1);
+      const total = resultTotals.get(owner) ?? 0;
+      if (queue.length === total) return queue[ordinal];
+      if (queue.length > total) return queue[queue.length - total + ordinal];
+      return undefined;
+    };
     const pushCall = (id: string, array: any[], index: number, topIndex: number, batchKey: number, name?: unknown): void => {
       if (!matchesRejectedId(id)) return;
       let queue = pendingCalls.get(id);
@@ -5482,13 +5562,19 @@ export default async function cindyBridge(piApi: any) {
       queue.push({ array, index, drop: false, name, topIndex, batchKey });
     };
     const consumeResult = (id: string, entry: any, topIndex: number): boolean => {
+      const status = nextResultStatus(id);
       if (!matchesRejectedId(id)) return false;
       const queue = pendingCalls.get(id);
       const front = queue && queue.length ? queue.shift() : undefined;
       if (!front) return true;
       const info = resultText(entry);
-      front.drop = info === undefined
-        || (info.evidenceField === false ? false : isValidatorRejectionText(info.text, front.name));
+      const resultHash = info === undefined ? '' : shortToolCallHash(info.text.trim());
+      const recordedHashes = hashesForId(rejectedHashes, id);
+      const rejectionEvidence = info === undefined
+        || (info.evidenceField === false ? false
+          : recordedHashes ? recordedHashes.has(resultHash)
+          : isValidatorRejectionText(info.text, front.name));
+      front.drop = status ?? rejectionEvidence;
       if (front.drop) {
         markRemoval(front.array, front.index);
         noteRecovery(front.batchKey, front.topIndex, topIndex, rejectedToolCallRecoveryText(front.name, info?.text));
@@ -5776,7 +5862,8 @@ export default async function cindyBridge(piApi: any) {
       }
     }
     next = completeChatToolHistory(next, model);
-    next = dropRejectedToolCalls(next, rejectedToolCallIds, rejectedToolCallText);
+    next = dropRejectedToolCalls(next, rejectedToolCallIds, rejectedToolCallText,
+      rejectedToolCallHashes, toolCallStatuses);
     next = boundedChatToolIds(next, model);
     // A one-way native notification adds no host round trip. This is the payload
     // preparation hook, not proof that HTTP was sent or accepted upstream.
@@ -5797,13 +5884,14 @@ export default async function cindyBridge(piApi: any) {
     return next;
   });
   pi.on('tool_execution_end', (evt: any) => {
-    if (!evt || evt.isError !== true) return;
+    if (!evt) return;
     const result = evt.result;
     const content = Array.isArray(result) ? result
       : result && Array.isArray(result.content) ? result.content : [];
-    if (isValidatorRejectionText(rejectedToolCallText(content), evt.toolName)) {
-      rememberRejectedToolCall(evt.toolCallId);
-    }
+    const text = rejectedToolCallText(content);
+    const rejected = evt.isError === true && isValidatorRejectionText(text, evt.toolName);
+    rememberToolCallOutcome(evt.toolCallId, rejected);
+    if (rejected) rememberRejectedToolCall(evt.toolCallId, text);
   });
   pi.on('session_start', (_event: any, ctx: any) => replayRejectedToolCalls(ctx));
   let syncMcpGateway: ((payload: { token?: string; servers?: McpServerRef[] }, env?: Record<string, string>) => Promise<{ failedServers: string[] }>) | null = null;
