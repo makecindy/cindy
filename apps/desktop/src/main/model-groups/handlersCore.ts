@@ -21,7 +21,9 @@ import {
 } from '../../shared/modelGroups.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
+import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent, tapWindowBroadcast } from '../device-link/broadcast-tap.js';
 import { createLogger } from '../logger.js';
+import { MAKER_PUSH } from '../maker-ipc/channels.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { readModelGroupDecisions } from './decisionLog.js';
 import { assertModelGroupsCallerCore } from './remoteAccessCore.js';
@@ -163,7 +165,16 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
     set(raw: unknown, assertLocal?: () => void) {
       assertLocalOnly(assertLocal);
       const update = parseModelGroupsUpdate(raw);
-      return writeModelGroupsConfig(update.config, update.keep, update.edits);
+      const scope = captureDataOwnerBroadcastScope();
+      const saved = writeModelGroupsConfig(update.config, update.keep, update.edits);
+      if (scope.ownerStamp?.dataOwnerId && isDataOwnerBroadcastScopeCurrent(scope)) {
+        try {
+          tapWindowBroadcast(MAKER_PUSH.PROVIDER_CHANGED, {}, scope.ownerStamp);
+        } catch {
+          log.warn('failed to notify remote devices of a local route change');
+        }
+      }
+      return saved;
     },
 
     async readForSettings() {
