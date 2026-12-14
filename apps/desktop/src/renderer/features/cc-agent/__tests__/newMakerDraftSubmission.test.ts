@@ -62,7 +62,7 @@ import { filterHealthyDraftProviders, resolveDraftProviderForModel } from '../..
 import type { GhostStartTaskRouteResult } from '../../../../shared/ghost';
 import { pluginEngineHostRoutedProviderId } from '../../../../shared/pluginEngines';
 import { sshModel, sshNativeCodexProvider } from './sshModelFixtures';
-import { isBelowReserveUnavailable, type ModelGroupResolveResult, type ModelGroupsConfig } from '../../../../shared/modelGroups';
+import { findModelGroupRoute, isBelowReserveUnavailable, type ModelGroupResolveResult, type ModelGroupsConfig, type ModelGroupSelection } from '../../../../shared/modelGroups';
 import { buildUserMessageAttachmentPayload } from '@/lib/messageAttachmentPayload';
 import {
   buildTaskCreationPreview,
@@ -127,7 +127,7 @@ function visit(node: ts.Node) {
   }
   if (ts.isVariableDeclaration(node) && node.initializer && ts.isCallExpression(node.initializer)) {
     const name = ts.isIdentifier(node.name) ? node.name.text : '';
-    if (['activePluginEngine', 'rememberRemotePermission', 'handleEffortDidChange', 'handleFastModeChange', 'handlePermissionModeDidChange', 'handleVendorChange', 'handleUnifiedDraftSelect', 'createSession', 'openProvisionalDraftTask', 'sendWithPluginEngine', 'handleSend', 'handleCreateGoal', 'handleWtReturnToMain', 'localDraftEffort', 'draftSeedSelection', 'draftInitialEffort', 'targetSelectableProviders', 'pluginEnginesProps', 'modelGroupsProps', 'buildRestoredWorkdirChoicePlan', 'prepareLocalWorkdirModelRestore'].includes(name)) {
+    if (['activeModelGroup', 'activePluginEngine', 'rememberRemotePermission', 'handleEffortDidChange', 'handleFastModeChange', 'handlePermissionModeDidChange', 'handleVendorChange', 'handleUnifiedDraftSelect', 'createSession', 'openProvisionalDraftTask', 'sendWithPluginEngine', 'handleSend', 'handleCreateGoal', 'handleWtReturnToMain', 'localDraftEffort', 'draftSeedSelection', 'draftInitialEffort', 'targetSelectableProviders', 'pluginEnginesProps', 'modelGroupsProps', 'buildRestoredWorkdirChoicePlan', 'prepareLocalWorkdirModelRestore'].includes(name)) {
       callbacks[name] = node.initializer.arguments[0];
     }
     if (name === 'mirroredControlledPluginEngine') {
@@ -4640,6 +4640,55 @@ describe('controlled-computer plugin engine submission', () => {
 });
 
 describe('local plugin engine merged source route submission', () => {
+  function restoredGroup(config: ModelGroupsConfig, selection: ModelGroupSelection, pinned = false) {
+    return runInNewContext(executable('activeModelGroup'), {
+      activeDraftModelGroupSelection: selection, modelGroupsAllowed: true, activePluginModel: null,
+      unresolvedDraftPluginEngine: true, activePluginEngine: null, sourceRoutesImplicit: !pinned,
+      modelGroupsConfig: config, isDeviceLinkDraft: false, devicesModelGroups: new Map(),
+      findModelGroupRoute, attachedSourceRouteForPluginEngine,
+    })();
+  }
+
+  it.each([
+    { deviceId: 'engine-computer', merged: false },
+    { deviceId: 'share:revoked', merged: false },
+    { deviceId: 'share:revoked', merged: true },
+  ])('submits a saved ACP route through its builtin fallback when preview $deviceId is unavailable (merged=$merged)', async ({ deviceId, merged }) => {
+    const selection = { type: 'route' as const, id: 'custom:gemini' };
+    const fallback = { agentKind: 'pi' as const, providerId, model: modelId, effort: 'medium' };
+    const config: ModelGroupsConfig = { routes: [{
+      id: selection.id, name: 'Custom Gemini', strategy: 'order', candidates: [
+        { agentKind: 'acp', providerId: syntheticPluginEngine.engine.providerId, model: syntheticPluginEngine.modelId, agentDeviceId: deviceId,
+          ...(merged ? { merged: { id: 'auto:gemini', model: syntheticPluginEngine.modelId } } : {}) },
+        fallback,
+      ],
+    }] };
+    const activeModelGroup = restoredGroup(config, selection);
+    expect(activeModelGroup).toEqual(selection);
+    const result = await submit({
+      activeModelGroup, sourceRoutes: config, rememberedPluginEngineDeviceId: deviceId,
+      providers: [provider(providerId, ['medium'])],
+      modelGroupRoute: { outcome: 'routed', groupName: 'Custom Gemini', modelName: modelId,
+        sourceName: 'Fallback', route: fallback, why: 'order', quota: null, trace: [] },
+    });
+    expect(result.errors).toEqual([]);
+    expect(result.toastWarning).not.toHaveBeenCalled();
+    expect(result.environment.resolveDraftModelGroup).toHaveBeenCalledWith(selection, expect.anything());
+    expect(result.environment.bindModelGroupSession).toHaveBeenCalledWith('created', selection, fallback);
+    expect(result.ipcCreate).toHaveBeenCalledWith(expect.objectContaining(fallback));
+    expect(result.sendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['hidden', 'parent', 'missing', 'remote', 'pinned'] as const)('does not restore a %s route over an unavailable ACP selection', (kind) => {
+    const selection = { type: 'route' as const, id: 'custom:gemini', ...(kind === 'remote' ? { deviceId: 'other-computer' } : {}) };
+    const config: ModelGroupsConfig = { routes: kind === 'missing' ? [] : [{
+      id: selection.id, name: 'Gemini', strategy: 'order', candidates: [],
+      ...(kind === 'hidden' ? { hidden: true } : {}),
+      ...(kind === 'parent' ? { parent: { id: 'auto:gemini', name: 'Gemini' } } : {}),
+    }] };
+    expect(restoredGroup(config, selection, kind === 'pinned')).toBeNull();
+  });
+
   it.each(['direct', 'merged'] as const)('submits an ACP custom default through its %s route instead of an implicit provider route', async (source) => {
     const selection = { type: 'route' as const, id: 'custom:gemini' };
     const candidate = { agentKind: 'acp' as const, providerId: syntheticPluginEngine.engine.providerId, model: syntheticPluginEngine.modelId };
