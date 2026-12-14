@@ -193,6 +193,21 @@ export function createHostDiscord(ports: HostDiscordPorts) {
   };
 
   return {
+    regionalPersonal(check: () => void, busy: () => boolean) {
+      check();
+      const run = (action: () => Promise<unknown>) => connection.runWhileStarted(async () => {
+        check();
+        await action();
+        check();
+      });
+      return {
+        identity() { check(); return im.getStatus().kind === 'connected' ? im.botContextId || null : null; },
+        isBusy() { check(); return busy(); },
+        stop: () => run(() => im.dispose()),
+        start: () => run(() => im.reconnect(check)),
+        clear: () => run(() => im.disconnect(check)),
+      };
+    },
     start: () => connection.start(),
     pause() {
       connectionId = randomUUID();
