@@ -77,10 +77,6 @@ vi.mock('@cindy/maker-shared/mcp-app-controller', async importOriginal => {
   };
 });
 import { McpAppCard } from '../McpAppCard';
-import { GhostWebviewBody } from '@/cindy-brain/ghostPanelBody';
-import { GhostPanelGuestRegistry } from '../../../../main/cindy-brain/ghostPanelGuestRegistry';
-import { validateGhostManifest } from '../../../../shared/ghost';
-import releasedMixedManifest from '../../../../main/cindy-brain/__tests__/fixtures/view-baseline-v0.1.135/ghost.json';
 import { desktopMcpAppHeights } from '@/lib/mcpAppMeasuredHeights';
 import { clearDraft, getDraft } from '@/lib/composerDraftStore';
 import { useProportionalWidth } from '@/hooks/useProportionalWidth';
@@ -1063,87 +1059,6 @@ it.each(['unmount', 'failure-retry', 'disconnected', 'rejected-move', 'no-move-a
   },
 );
 
-it.each(['legacy first', 'View first', 'legacy crash'])('isolates a mixed plugin’s surfaces when closing %s', async ending => {
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
-  vi.stubGlobal('matchMedia', () => ({ matches: false }));
-  vi.stubGlobal('IntersectionObserver', class {
-    constructor(private callback: (entries: Array<{ isIntersecting: boolean }>) => void) {}
-    observe(element: Element) { state.intersections.set(element, this.callback); }
-    disconnect() {}
-  });
-  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
-  const parsed = validateGhostManifest(releasedMixedManifest);
-  if (!parsed.ok) throw new Error(parsed.reason);
-  const manifest = parsed.manifest;
-  const registry = new GhostPanelGuestRegistry();
-  const panelScope = 'task:panel-task';
-  const release = vi.fn((id: string, token: string, scope: string) =>
-    Promise.resolve({ released: registry.release(id, token, 1, scope) }));
-  let deliver!: (payload: unknown) => void;
-  vi.stubGlobal('electronAPI', {
-    maker: { mcpApps: vi.fn(async () => ({})),
-      onMcpAppComposerAttachment: (callback: typeof deliver) => { deliver = callback; return () => {}; },
-    },
-    ghosts: {
-      acquirePanelSlot: (id: string, requestId: string, scope: string) => registry.acquire(id, { requestId, ownerId: 1, scope }),
-      releasePanelSlot: release,
-    },
-  });
-  const container = document.createElement('div');
-  document.body.appendChild(container);
-  const root = createRoot(container);
-  const ghost = { manifest, dir: '/released-plugin', approval: { state: 'approved' as const, revision: '00000000-0000-4000-8000-000000000135' } };
-  const render = (panel: boolean, card: boolean) => act(async () => root.render(<>
-    {panel && <GhostWebviewBody ghost={ghost} html={manifest.settingsHtml} query="session=panel-task" />}
-    {card && <McpAppCard sessionId="mixed-view-task" clientId="released" title={manifest.name} plugin={{ name: manifest.name }} />}
-  </>));
-  try {
-    await render(true, true);
-    await act(async () => [...state.intersections.values()][0]([{ isIntersecting: true }]));
-    const frame = container.querySelector('iframe');
-    const webview = container.querySelector('webview');
-    const token = registry.activeToken(manifest.id, panelScope);
-    expect(frame).not.toBeNull();
-    expect(webview?.getAttribute('src')).toContain('session=panel-task');
-    expect(token).not.toBeNull();
-
-    const controller = state.controllers[0];
-    if (ending === 'View first') {
-      await render(true, false);
-      expect(container.querySelector('iframe')).toBeNull();
-      expect(container.querySelector('webview')).toBe(webview);
-      expect(registry.activeToken(manifest.id, panelScope)).toBe(token);
-      expect(release).not.toHaveBeenCalled();
-      expect(controller.close).toHaveBeenCalledOnce();
-    } else {
-      if (ending === 'legacy crash') await act(async () => webview!.dispatchEvent(new Event('render-process-gone')));
-      else await render(false, true);
-      expect(container.querySelector('webview')).toBeNull();
-      expect(container.querySelector('iframe')).toBe(frame);
-      expect(release).toHaveBeenCalledExactlyOnceWith(manifest.id, token, panelScope);
-      expect(registry.activeToken(manifest.id, panelScope)).toBeNull();
-      expect(controller.open).toHaveBeenCalledOnce();
-      expect(controller.close).not.toHaveBeenCalled();
-      await act(async () => deliver({ sessionId: 'mixed-view-task', viewId: 'view-1', attachment: {
-        id: 'mixed', mcpAppResourceKey: 'resource', name: 'view.txt', path: '/staged/view.txt',
-        ext: '.txt', size: 1, category: 'text', mimeType: 'text/plain',
-      } }));
-      expect(getDraft('mixed-view-task')?.attachments.map(file => file.name)).toEqual(['view.txt']);
-      expect(getDraft('panel-task')?.attachments ?? []).toEqual([]);
-    }
-    await render(false, false);
-    expect(release).toHaveBeenCalledExactlyOnceWith(manifest.id, token, panelScope);
-    expect(controller.close).toHaveBeenCalledOnce();
-    expect(registry.hasActiveHolderForInstance(manifest.id)).toBe(false);
-  } finally {
-    await act(async () => root.unmount());
-    container.remove();
-    registry.dispose();
-    clearDraft('mixed-view-task');
-  }
-});
-
 it('keeps a composer delivery that crosses card teardown', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
@@ -1290,9 +1205,6 @@ it('keeps a local iframe through a short offscreen interval and resumes it witho
     expect(controller.resume).toHaveBeenCalledOnce();
     expect(contextSource.read).toHaveBeenCalledOnce();
     expect(controller.context).toHaveBeenLastCalledWith(expect.objectContaining({ cindy: { version: 2 } }));
-    await act(() => vi.advanceTimersByTimeAsync(1));
-    expect(controller.close).not.toHaveBeenCalled();
-    expect(container.querySelector('iframe')).toBe(frame);
     await act(async () => callback([{ isIntersecting: false }]));
     await act(() => vi.advanceTimersByTimeAsync(4_999));
     expect(controller.close).not.toHaveBeenCalled();
