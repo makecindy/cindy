@@ -12,6 +12,7 @@ import { compositeFill, contrastRatio } from './wallpaperContrast';
 import { wallpaperReadingFill, type WallpaperChoice } from '@/theme/wallpaper';
 import { Platform } from 'react-native';
 import { clearSharedTaskInvitationIntent, receiveSharedTaskInvitationIntent, getPendingSharedTaskInvitationIntent } from '@/device-link/sharedTaskInvitationIntent';
+import { onSharedTaskMembershipChanged } from '@/device-link/sharedTaskMembershipSignal';
 import SharedSessionScreen from '../../app/shared-session';
 
 const h = vi.hoisted(() => ({
@@ -817,4 +818,51 @@ it('still leaves and reports invitationUnavailable when joining a hidden cindy-m
   expect(h.api.leave).toHaveBeenCalledWith('shared');
   expect(element.textContent).toContain('sharedTask.invitationUnavailable');
   expect(element.textContent).not.toContain('sharedTask.agentNetRequired');
+});
+
+it.each(['blur', 'owner-change'] as const)('handles confirmed host-close fallback after %s while stopping further batch work', async (transition) => {
+  h.params = { sessionId: 'task', deviceId: 'host' };
+  const first = { ...owned('first-origin'), hostDeviceId: 'desktop-online', sessionSource: 'desktop' };
+  const second = { ...owned('second-origin'), hostDeviceId: 'desktop-other', sessionSource: 'desktop' };
+  h.api.isPrivateOwner.mockReturnValue(false);
+  h.api.list.mockResolvedValue([first, second]);
+  h.api.close.mockRejectedValue(new Error('AGENT_NET_SHARING_HOST_REQUIRED'));
+  let finishInvoke!: (result: { ok: boolean }) => void;
+  h.link.invoke.mockImplementation((_peer: string, _channel: string, [command]: [{ action: string }]) => {
+    if (command.action === 'close') {
+      return new Promise<{ ok: boolean }>((resolve) => { finishInvoke = resolve; });
+    }
+    return Promise.resolve({ available: true, detail: null });
+  });
+  const membershipNotifications = vi.fn();
+  const unsubscribe = onSharedTaskMembershipChanged(membershipNotifications);
+  onTestFinished(unsubscribe);
+
+  await render(); await click('sharedTask.tabOwned'); await click('sharedTask.closeAll');
+  const closeRun = confirmation()[1].onPress!();
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+  expect(h.link.invoke).toHaveBeenCalledWith('desktop-online', 'maker:shared-task', [{ action: 'close', sharedTaskId: first.sharedTaskId }]);
+
+  if (transition === 'owner-change') {
+    setMobileAuthOwner('other');
+    h.generation++;
+  }
+  await act(async () => root.unmount());
+  await act(async () => {
+    finishInvoke({ ok: true });
+    await closeRun;
+  });
+
+  expect(h.api.close.mock.calls.map(([id]) => id)).toEqual([first.sharedTaskId]);
+  if (transition === 'blur') {
+    expect(h.api.noteHostClosed).toHaveBeenCalledWith({
+      sharedTaskId: first.sharedTaskId,
+      hostDeviceId: first.hostDeviceId,
+      sessionId: first.sessionId,
+    });
+    expect(membershipNotifications).toHaveBeenCalledTimes(1);
+  } else {
+    expect(h.api.noteHostClosed).not.toHaveBeenCalled();
+    expect(membershipNotifications).not.toHaveBeenCalled();
+  }
 });
