@@ -1062,7 +1062,11 @@
     "mrCount_one": "{{count}} MR",
     "prMrCount_one": "{{count}} PR",
     "mrCount_other": "{{count}} MRs",
-    "prMrCount_other": "{{count}} PRs"
+    "prMrCount_other": "{{count}} PRs",
+    "pin": "Oben anheften",
+    "unpin": "Lösen",
+    "pinned": "Angeheftet",
+    "pinFailed": "Das Anheften des Freundes konnte nicht geändert werden."
   },
   "companionProfile": {
     "avatar": "Avatar",
