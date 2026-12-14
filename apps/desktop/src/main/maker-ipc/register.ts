@@ -453,6 +453,7 @@ import {
   applyScheduledModelSelection,
   createScheduledModelScope,
   createScheduledModelSelectionResolver,
+  reconcileResolvedSelectionRoute,
   reconcileScheduledModelRouteBeforeBaseline,
   type ScheduledModelSelection,
   ScheduledModelSelectionBusyError,
@@ -6415,6 +6416,13 @@ export const resolveScheduledBillingFallback: ScheduledBillingFallback = async (
   await scheduledBillingFallback?.(...args) ?? null;
 
 let prepareScheduledModelPreferencesHolder: ((sessionId: string, override: boolean) => Promise<void>) | null = null;
+let applyScheduledModelSelectionUnderLockHolder:
+  ((
+    sessionId: string,
+    selection: ScheduledModelSelection,
+    signal?: AbortSignal,
+    assertModelCurrent?: () => void,
+  ) => Promise<ScheduledModelSelection>) | null = null;
 let scheduledSessionBootstrapHolder: ScheduledSessionBootstrap | null = null;
 let imSessionBootstrapHolder: ImSessionBootstrap | null = null;
 let recordDispatchedModelHolder: ((sessionId: string, clientId: string) => void) | null = null;
@@ -6447,6 +6455,20 @@ export function recordDispatchedModel(sessionId: string, clientId: string): void
 export async function prepareScheduledModelPreferencesUnderLock(sessionId: string, override: boolean) {
   if (!prepareScheduledModelPreferencesHolder) throw new Error('Scheduled model selection is not initialized');
   return prepareScheduledModelPreferencesHolder(sessionId, override);
+}
+
+export async function applyScheduledModelSelectionUnderLock(
+  sessionId: string,
+  selection: ScheduledModelSelection,
+  signal?: AbortSignal,
+  assertModelCurrent?: () => void,
+): Promise<ScheduledModelSelection> {
+  if (!applyScheduledModelSelectionUnderLockHolder) {
+    throw new Error('Scheduled model selection is not initialized');
+  }
+  return await withScheduledModelDispatch({ signal }, () =>
+    applyScheduledModelSelectionUnderLockHolder!(sessionId, selection, signal, assertModelCurrent),
+  );
 }
 
 export interface SessionRouteSelection {
@@ -14351,6 +14373,31 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (override) await scheduledModelScope.begin(sessionId);
     else await scheduledModelScope.restoreBeforeSend(sessionId);
   };
+  applyScheduledModelSelectionUnderLockHolder = async (sessionId, selection, signal, assertModelCurrent) => {
+    await takeOverLocalAgentVisibleSession(sessionId, true);
+    signal?.throwIfAborted();
+    await agentSwitchPending.restore?.(sessionId);
+    await reconcileBotModelRoute(sessionId, true);
+    await applyPendingAgentSwitchIfIdle(agentSwitchDeps, sessionId, {
+      bootstrapAfterSwitch: true,
+      signal,
+      scheduled: true,
+    });
+    await replayPendingSessionContextWindowBudgetUnderLock(sessionId);
+    await scheduledModelScope.begin(sessionId);
+    let resolvedSelection = await applyScheduledProfile(sessionId, selection, signal, assertModelCurrent);
+    const providerGroupChecked = !signal?.aborted
+      ? await runProviderGroupBeforeSend({ providerGroupService, sessionId, signal, scheduled: true, log })
+      : false;
+    const recovered = await prepareUnhealthySessionForSend(sessionId);
+    if (recovered || providerGroupChecked) {
+      const row = await getSessionRowSnapshotStrict(sessionId);
+      if (!row) throw new Error('The task route changed');
+      resolvedSelection = reconcileResolvedSelectionRoute(resolvedSelection, row, dbToMakerEngineKind);
+    }
+    signal?.throwIfAborted();
+    return resolvedSelection;
+  };
   scheduledSessionBootstrapHolder = createScheduledSessionBootstrap((options, assertAccess, inheritDesktopPrompt) =>
     bootstrapSession(options as MakerSessionCreateOpts, assertAccess, false, undefined, inheritDesktopPrompt), async (options, assertAccess) => {
       if (!options.id || options.resumeSessionId || maker.getSession(options.id)) return false;
@@ -19627,6 +19674,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     quietArchiveOnSilentComplete?: QuietTurnArchiveInput;
   }): Promise<void> {
     const queued = await buildSessionControlInputItem(params);
+    const enqueuedPermissions = {
+      permissionMode: queued.createOpts.permissionMode,
+      planMode: queued.createOpts.planMode,
+    };
     await inputCoordinator.ensureQueueRestored(params.targetSessionId).catch(() => undefined);
     await assertTaskActionCurrent();
     const enqueue = () => {
@@ -19634,10 +19685,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (params.onAccepted) {
         orcaInterAgentDispatcher.registerQueuedOrcaInterAgentAcceptedCallback(
           params.clientId,
-          () => params.onAccepted?.({
-            permissionMode: queued.createOpts.permissionMode,
-            planMode: queued.createOpts.planMode,
-          }),
+          () => params.onAccepted?.(enqueuedPermissions),
           params.onAcceptedRollback,
           params.onAcceptedCommit,
         );
@@ -23879,8 +23927,25 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
       const queuedClientId = (args[3] as { persistUserMessage?: { clientId?: string } } | undefined)
         ?.persistUserMessage?.clientId;
-      await runSchedulerQueuedPreparation(queuedClientId, schedulerQueuedPromptPreparations,
+      if (
+        queuedClientId &&
+        schedulerQueuedPromptPreparations.has(queuedClientId) &&
+        (isSessionInTurn(sessionId) || maker.getSession(sessionId)?.isTurnRunning())
+      ) {
+        throwIpcError('SESSION_RUNNING', `Session ${sessionId} is already running a turn`);
+      }
+      const prepared = await runSchedulerQueuedPreparation(queuedClientId, schedulerQueuedPromptPreparations,
         () => { if (queuedClientId) schedulerQueuedPromptDiscardWatchers.delete(queuedClientId); });
+      if (prepared && args[2] && typeof args[2] === 'object') {
+        const reconciledCreateOpts = args[2] as MakerSessionCreateOpts;
+        await reconcileCreateOptsAgainstDb(sessionId, reconciledCreateOpts);
+        const origin = (args[3] as { origin?: AgentInputQueuedMessage['origin'] } | undefined)?.origin;
+        if (botInput?.source === 'bot' && reconciledCreateOpts.agentDeviceId && !botInput.remoteHostId
+          && ['canonical', 'thread'].includes(botInput.role ?? '')
+          && ((origin?.kind === 'scheduler' && origin.runId) || ownsQuotaRoute())) {
+          scheduledQuotaInputs.add(reconciledCreateOpts);
+        } else scheduledQuotaInputs.delete(reconciledCreateOpts);
+      }
       const isAutoResumeSend =
         (args[3] as { persistUserMessage?: { autoResume?: boolean } } | undefined)
           ?.persistUserMessage?.autoResume === true;

@@ -7913,6 +7913,41 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(dispatched).toEqual(['following']);
   });
 
+  it('preserves scheduled preparation across a SESSION_RUNNING retry and reports whether preparation ran', async () => {
+    const h = createHarness();
+    const sid = 'scheduler-preparation-session-running-retry';
+    const onPreparing = vi.fn(async () => undefined);
+    const preparations = new Map([['scheduled', { onPreparing }]]);
+    const prepResults: boolean[] = [];
+    let busyOnce = true;
+    h.sendToAgent.mockImplementation(async (sessionId, _message, _create, opts) => {
+      const clientId = opts.persistUserMessage?.clientId;
+      if (busyOnce && clientId && preparations.has(clientId)) {
+        busyOnce = false;
+        h.setRunning(true);
+        throw Object.assign(new Error('[SESSION_RUNNING] Session is already running a turn'), {
+          code: 'SESSION_RUNNING',
+        });
+      }
+      prepResults.push(await runSchedulerQueuedPreparation(clientId, preparations, () => {}));
+      await persistQueuedUserMessage(sessionId, opts);
+      return sendSuccess();
+    });
+
+    h.coordinator.enqueue(sid, makeItem('scheduled', 'scheduled work', {
+      origin: { kind: 'scheduler', scheduleId: 'sch-1', scheduleName: 'Check' },
+    }));
+    await vi.waitFor(() => expect(h.sendToAgent).toHaveBeenCalledTimes(1));
+    expect(onPreparing).not.toHaveBeenCalled();
+    expect(preparations.has('scheduled')).toBe(true);
+
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    await vi.waitFor(() => expect(onPreparing).toHaveBeenCalledOnce());
+    expect(prepResults).toEqual([true]);
+    await expect(runSchedulerQueuedPreparation('missing', preparations, () => {})).resolves.toBe(false);
+  });
+
   it.each([true, false])('waits for the account device before sending the original queue head (cancel=%s)', async cancel => {
     const harness = createHarness();
     const sessionId = 'remote-admission';
