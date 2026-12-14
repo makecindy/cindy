@@ -17,7 +17,7 @@ vi.mock('../chatServerWorkspaces.js', async importOriginal => {
   };
 });
 vi.mock('../chatMigrationReceipts.js', () => ({ chatMigrationReceipts: () => ({ read: () => null, save: vi.fn() }) }));
-vi.mock('../chatLocalHistory.js', () => ({ chatLocalHistory: () => ({ read: () => null, save: vi.fn(), forget: vi.fn() }) }));
+vi.mock('../chatLocalHistory.js', () => ({ chatLocalHistory: () => ({ read: () => null, save: vi.fn(), forget: vi.fn(), flush: vi.fn(), dispose: vi.fn() }) }));
 vi.mock('../chatSendJournal.js', async importOriginal => {
   const actual = await importOriginal<typeof import('../chatSendJournal.js')>();
   return {

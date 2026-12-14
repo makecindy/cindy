@@ -29,10 +29,11 @@ beforeEach(() => {
 afterEach(() => rmSync(state.root, { recursive: true, force: true }));
 
 function historyGroup(id: string, content: string): BotGroupDetail {
+  const messages = [{ id: 'message-fixture', groupId: id, role: 'user', content, createdAt: 1, attachments: [] }];
   return {
     id, name: 'Room fixture', replyMode: 'all', speakingMode: 'auto', organizerBotId: null,
     projectDir: null, lastMessage: null, speakingBotIds: [], planningBotId: null, openPlan: null, createdAt: 1, updatedAt: 1,
-    messages: [{ id: 'message-fixture', groupId: id, role: 'user', content, createdAt: 1, attachments: [] }] as BotGroupDetail['messages'],
+    messages: messages as unknown as BotGroupDetail['messages'],
     members: [], plans: [], hasMoreBefore: false, round: { status: 'idle', speakers: [], canContinue: false },
   };
 }
@@ -85,6 +86,110 @@ describe('room history cache', () => {
     expect(chatLocalHistory('https://chat.example', () => true).read('burst')).toEqual(groups.at(-1));
     expect({ writes: writes.length, bytes: writes.reduce((total, bytes) => total + bytes, 0) })
       .toEqual({ writes: 1, bytes: Buffer.byteLength(JSON.stringify({ version: 1, group: groups.at(-1) })) });
+  });
+
+  it('reads a pending snapshot after its recent entry is evicted', () => {
+    const endpoint = 'https://chat.example';
+    const history = chatLocalHistory(endpoint, () => true);
+    const old = historyGroup('room', 'old');
+    const updated = historyGroup(old.id, 'new');
+    history.save(old.id, old);
+    history.flush();
+    history.save(old.id, updated);
+    for (let i = 0; i < 33; i++) {
+      const other = historyGroup(`other-${i}`, 'different room');
+      history.save(other.id, other);
+    }
+    expect(chatLocalHistory(endpoint, () => true).read(old.id)).toEqual(old);
+    expect(history.read(old.id)).toBe(updated);
+    history.flush();
+    expect(history.read(old.id)).toBe(updated);
+    expect(chatLocalHistory(endpoint, () => true).read(old.id)).toEqual(updated);
+  });
+
+  it('retries the same snapshot after a failed atomic replacement', () => {
+    const endpoint = 'https://chat.example';
+    const history = chatLocalHistory(endpoint, () => true);
+    const old = historyGroup('room', 'old');
+    const updated = historyGroup(old.id, 'new');
+    history.save(old.id, old);
+    history.flush();
+    writes.length = 0;
+    vi.mocked(fs.renameSync).mockImplementationOnce(() => { throw new Error('temporary rename failure'); });
+    history.save(old.id, updated);
+    history.flush();
+    expect(writes).toEqual([]);
+    expect(history.read(old.id)).toBe(updated);
+    expect(chatLocalHistory(endpoint, () => true).read(old.id)).toEqual(old);
+    history.save(old.id, structuredClone(updated));
+    vi.advanceTimersByTime(500);
+    expect(writes).toHaveLength(1);
+    expect(chatLocalHistory(endpoint, () => true).read(old.id)).toEqual(updated);
+    expect(readdirSync(state.root, { recursive: true }).some(file => String(file).endsWith('.tmp'))).toBe(false);
+  });
+
+  it('cancels forgotten snapshots and removes the committed file and its backup', () => {
+    const endpoint = 'https://chat.example';
+    const onForget = vi.fn();
+    const history = chatLocalHistory(endpoint, () => true, onForget);
+    const group = historyGroup('room', 'saved');
+    history.save(group.id, group);
+    history.flush();
+    const file = readdirSync(state.root, { recursive: true }).find(entry => String(entry).endsWith('.json'))!;
+    const stored = path.join(state.root, String(file));
+    fs.copyFileSync(stored, stored + '.bak');
+    history.save(group.id, historyGroup(group.id, 'queued'));
+    writes.length = 0;
+    history.forget(group.id);
+    history.forget(group.id);
+    history.flush();
+    vi.advanceTimersByTime(500);
+    expect(writes).toEqual([26, 26]);
+    expect(onForget).toHaveBeenCalledExactlyOnceWith(group.id);
+    expect(history.read(group.id)).toBeNull();
+    expect(chatLocalHistory(endpoint, () => true).read(group.id)).toBeNull();
+    expect(fs.existsSync(stored + '.bak')).toBe(false);
+    history.save(group.id, group);
+    history.flush();
+    expect(chatLocalHistory(endpoint, () => true).read(group.id)).toEqual(group);
+  });
+
+  it('flushes current rooms and discards pending writes on owner change or disposal', () => {
+    const endpoint = 'https://chat.example';
+    const owner = state.owner;
+    const history = chatLocalHistory(endpoint, () => state.owner === owner);
+    const group = historyGroup('room', 'saved');
+    history.save(group.id, group);
+    history.flush();
+    writes.length = 0;
+    history.save(group.id, historyGroup(group.id, 'old owner'));
+    state.owner = { dataOwnerId: 'b', generation: 2 };
+    history.flush();
+    expect(history.read(group.id)).toBeNull();
+    const other = chatLocalHistory(endpoint, () => true);
+    other.save(group.id, group);
+    other.dispose();
+    other.save(group.id, group);
+    other.flush();
+    vi.advanceTimersByTime(500);
+    expect(writes).toEqual([]);
+    expect(other.read(group.id)).toBeNull();
+    expect(chatLocalHistory(endpoint, () => true).read(group.id)).toBeNull();
+    state.owner = owner;
+    expect(chatLocalHistory(endpoint, () => true).read(group.id)).toEqual(group);
+  });
+
+  it('keeps the last accepted snapshot when a save exceeds 8 MiB', () => {
+    const history = chatLocalHistory('https://chat.example', () => true);
+    const cap = 8 * 1024 * 1024;
+    const empty = historyGroup('room', '');
+    const exact = historyGroup(empty.id, 'x'.repeat(cap - Buffer.byteLength(JSON.stringify({ version: 1, group: empty }))));
+    const oversized = historyGroup(empty.id, exact.messages[0].content + 'x');
+    history.save(exact.id, exact);
+    history.save(oversized.id, oversized);
+    expect(history.read(exact.id)).toBe(exact);
+    history.flush();
+    expect(writes).toEqual([cap]);
   });
 });
 
