@@ -96,7 +96,7 @@ export function createHostSessionControl(ports: {
     runSessionAction: async params => {
       if (params.action === 'compact') {
         const result = await ports.input.compactControl(params.targetSessionId, params.instructions,
-          params.beforeMutation, params.beforeDelivery ?? params.beforeMutation);
+          params.beforeMutation, params.beforeDelivery ?? params.beforeMutation, params.assertCompactAuthority);
         const native = result as { error?: unknown; tokensBefore?: unknown; estimatedTokensAfter?: unknown; noop?: unknown } | null;
         if (typeof native?.error === 'string' && native.error)
           return { ok: false, errorCode: 'COMPACT_FAILED', message: native.error };
@@ -294,15 +294,17 @@ export function createHostSessionControl(ports: {
     check();
     return result;
   };
-  const write = async <T>(id: string, work: (check: () => void) => Promise<T>, serialized = false): Promise<T> => {
+  const write = async <T>(id: string, work: (check: () => void) => Promise<T>, serialized = false,
+    replyAfterHold = false): Promise<T> => {
     const check = captureScope(true);
+    const checkReply = replyAfterHold ? captureScope(false) : check;
     await assertExecutionTarget(id, check);
     const operation = () => {
       check();
       return work(check);
     };
     const result = serialized ? await ports.input.sessionControlCommand(id, operation) : await operation();
-    check();
+    checkReply();
     return result;
   };
   const before = (check: () => void, original?: () => Promise<void>) => async () => {
@@ -324,7 +326,7 @@ export function createHostSessionControl(ports: {
         ...params,
         beforeMutation: before(check, params.beforeMutation),
         preserveLocalTaskActionBaseline: !params.beforeMutation,
-      })),
+      }), false, params.action === 'compact'),
     listSessionQueue: (id: string) => read(id, async check => {
       if (!await deps.sessionExists(id)) return { ok: false as const, errorCode: 'NOT_FOUND' as const, message: 'Session does not exist' };
       check();

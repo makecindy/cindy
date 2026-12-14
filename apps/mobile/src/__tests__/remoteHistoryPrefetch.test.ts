@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { HistoryViewController, projectHistoryView, type HistoryViewPage, type HistoryViewSnapshot } from '@cindy/maker-shared/message-window';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import type { DeviceLinkInvokeOptions } from '@/device-link/DeviceLinkContext';
+import { createMobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { clearHistoryDisk, fitsHistoryDisk, historyDiskAuthority, readHistoryDisk, writeHistoryDisk } from '@/session/remoteHistoryDiskCache';
-import { prefetchRemoteHistories } from '@/session/remoteHistoryPrefetch';
+import { historyPrefetchInvoke, prefetchRemoteHistories } from '@/session/remoteHistoryPrefetch';
 import { clearRemoteHistoryViews, findRemoteHistoryView, getRemoteHistoryView, mountRemoteHistoryView } from '@/session/remoteHistoryViews';
 import { rememberRecentTask } from '@/session/recentTasks';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
@@ -44,6 +46,90 @@ afterEach(async () => {
 });
 
 describe('history read ahead after a list refresh', () => {
+  it('leaves a task opened during an earlier read to the foreground and still prefetches the next task', async () => {
+    setMobileAuthOwner('user-1');
+    remoteSessionStore.setDeviceSessions(DEVICE, 'Mac', [
+      session('first', '2026-10-11T00:00:03Z'), session('opened', '2026-10-11T00:00:02Z'),
+      session('last', '2026-10-11T00:00:01Z'),
+    ]);
+    const source = {
+      readHistoryView: vi.fn(async () => page([row('fresh', 9)])),
+      readWorkDetails: vi.fn(async () => ({ version: 1 as const, messages: [], hasMore: false, nextCursor: null })),
+      setHistoryExpanded: vi.fn(async () => undefined),
+    };
+    const entry = getRemoteHistoryView(DEVICE, 'opened', source);
+    let release: (() => void) | undefined;
+    const reader = { readHistoryView: vi.fn(async (id: string) => {
+      if (id === 'first') {
+        release = mountRemoteHistoryView(entry, source, true);
+        await entry.view.refresh();
+      }
+      return page([row(id, 5)]);
+    }) };
+    try {
+      await prefetchRemoteHistories(DEVICE, reader, () => true);
+      expect(reader.readHistoryView.mock.calls).toEqual([['first'], ['last']]);
+      expect(source.readHistoryView).toHaveBeenCalledTimes(1);
+      expect(entry.view.getSnapshot().items[0]?.key).toBe('fresh');
+    } finally { release?.(); }
+  });
+
+  it.each(['cancelled', 'failed'])('allows a later prefetch after a foreground read was %s', async (outcome) => {
+    setMobileAuthOwner('user-1');
+    remoteSessionStore.setDeviceSessions(DEVICE, 'Mac', [
+      session('queued', '2026-10-11T00:00:02Z'), session('next', '2026-10-11T00:00:01Z'),
+    ]);
+    const foreground = createMobileMakerTransport({
+      deviceId: DEVICE,
+      invoke: async () => { throw new Error('foreground timeout'); },
+    });
+    const entry = getRemoteHistoryView(DEVICE, 'queued', foreground);
+    const dispatched: string[] = [];
+    const queued: [string, string, boolean | undefined][] = [];
+    let release: (() => void) | undefined;
+    let refresh: Promise<void> | undefined;
+    const reader = createMobileMakerTransport({
+      deviceId: DEVICE,
+      invoke: historyPrefetchInvoke(async <T>(_device: string, channel: string, args?: unknown[], options?: DeviceLinkInvokeOptions) => {
+        const id = String(args?.[0]);
+        queued.push([channel, id, options?.background]);
+        if (queued.length === 1) {
+          release = mountRemoteHistoryView(entry, foreground, true);
+          refresh = entry.view.refresh();
+          if (outcome === 'failed') await refresh;
+          else entry.view.setActive(false);
+        }
+        options?.preSend?.();
+        dispatched.push(id);
+        return page([row(id, 9)]) as T;
+      }, () => true),
+    });
+    try {
+      await prefetchRemoteHistories(DEVICE, reader, () => true);
+      await refresh;
+      expect(queued).toEqual([['local-db:messages:view', 'queued', true], ['local-db:messages:view', 'next', true]]);
+      expect(dispatched).toEqual(['next']);
+      if (outcome === 'failed') expect(entry.view.getSnapshot().error).toBeInstanceOf(Error);
+      else expect(entry.view.getSnapshot()).toMatchObject({ ready: false, error: null });
+    } finally { release?.(); }
+    await prefetchRemoteHistories(DEVICE, reader, () => true);
+    expect(dispatched).toEqual(['next', 'queued']);
+  });
+
+  it('does not let a disposed bridge swallow the next refresh for the same device', async () => {
+    setMobileAuthOwner('user-1');
+    remoteSessionStore.setDeviceSessions(DEVICE, 'Mac', [session('same', '2026-10-11T00:00:01Z')]);
+    let current = true;
+    const next = { readHistoryView: vi.fn(async () => page([row('new', 9)])) };
+    await prefetchRemoteHistories(DEVICE, { readHistoryView: async () => {
+      current = false;
+      await prefetchRemoteHistories(DEVICE, next, () => true);
+      return page([row('stale', 9)]);
+    } }, () => current);
+    expect(next.readHistoryView).toHaveBeenCalledTimes(1);
+    expect((await readHistoryDisk(historyDiskAuthority(DEVICE, 'same')))?.items[0]?.key).toBe('new');
+  });
+
   it('bridges bounded gaps to keep multi-page offline history, falls back to latest on mid-gap error, and trims >8 MiB tasks precisely', async () => {
     setMobileAuthOwner('user-1');
     const rows: RemoteMessage[] = Array.from({ length: 8 }, (_, index) => ({ ...row(String(index + 1), index + 1), role: 'user' }));

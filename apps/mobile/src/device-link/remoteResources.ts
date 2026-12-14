@@ -1,3 +1,5 @@
+import { isRemoteResourcesUnsupported } from './remoteResourcesUnsupported';
+export { isRemoteResourcesUnsupported } from './remoteResourcesUnsupported';
 import { deviceDisplayName } from '@/device-link/deviceName';
 import {
   REMOTE_RESOURCE_GET_CHANNEL,
@@ -297,19 +299,7 @@ function normalizeManifest(value: unknown): RemoteResourceManifestResponse | nul
   return { protocolVersion, collections };
 }
 
-function errorCode(error: unknown): string {
-  if (error && typeof error === 'object' && typeof (error as { code?: unknown }).code === 'string') {
-    return (error as { code: string }).code;
-  }
-  return '';
-}
 
-export function isRemoteResourcesUnsupported(error: unknown): boolean {
-  const code = errorCode(error);
-  if (code === 'CHANNEL_NOT_ALLOWED' || code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED') return true;
-  const message = error instanceof Error ? error.message : String(error);
-  return message.includes('CHANNEL_NOT_ALLOWED');
-}
 
 export async function loadRemoteResourceManifest(
   invoke: RemoteInvoke,
@@ -546,6 +536,16 @@ export function normalizeRemoteCollectionItems(
   });
 }
 
+export type ChatRowPreviewDescriptor =
+  | { kind: 'threadShare'; own: boolean; name: string }
+  | {
+      kind: 'message';
+      speaker: 'system' | 'self' | 'other' | 'direct';
+      name: string;
+      text: string;
+      isTask: boolean;
+    };
+
 export interface HostedRemoteCollectionItem {
   key: string;
   host: RemoteResourceHostTarget;
@@ -553,6 +553,7 @@ export interface HostedRemoteCollectionItem {
   lastReplySequence?: string;
   failureAt?: number;
   chatUnread?: { count: number; mentioned: boolean; threadCount: number; threadMentioned: boolean };
+  chatPreview?: ChatRowPreviewDescriptor;
   groupMembers?: readonly Pick<BotGroupMemberView, 'botId' | 'name' | 'avatar' | 'avatarUrl' | 'avatarColor'>[];
 }
 

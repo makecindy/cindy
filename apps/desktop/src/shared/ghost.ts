@@ -1121,6 +1121,8 @@ export interface InstalledGhost {
   navIconDataUrl?: string;
   navIconStaticDataUrl?: string;
   navIconPlaybackDurationMs?: number;
+  byokManagedBy?: string[];
+  byokBindingRequired?: true;
   defaultSidebarPlacement?: 'top';
   organizationAdopted?: true;
   installationSource?: import('@cindy/maker-shared/mcp-apps').PluginInstallationSource;
@@ -1142,6 +1144,7 @@ export interface InstalledGhost {
   approvedGroupHostTools?: GhostGroupHostToolGroup[];
   approvedHarnesses?: string[];
   approvedByokModelRelay?: string[];
+  deferredDownloadHosts?: string[];
   approvedRuntimeDefaultOn?: boolean;
   approvedFileOpenerExtensions?: string[];
   checksCapabilityApproved?: true;
@@ -1371,6 +1374,20 @@ export function declaredGhostHarnesses(manifest: Pick<GhostManifest, 'harnesses'
   return activeGhostHarnesses(manifest);
 }
 
+export function isByokAcpBridgeManifest(manifest: Pick<GhostManifest, 'schemaVersion' | 'models' | 'harnesses' | 'node'>): boolean {
+  return manifest.schemaVersion === 3 && manifest.models === undefined && !!manifest.node
+    && !!manifest.harnesses?.length && manifest.harnesses.every(harness => {
+      const protocols = harness.hostModelRouting?.protocols;
+      return harness.protocol === 'acp' && harness.byokModelRelay?.protocol === 'anthropic-messages'
+        && harness.standaloneProvider !== true && harness.accounts == null
+        && !(Array.isArray(harness.models) && harness.models.length > 0)
+        && !(Array.isArray(harness.disabledModels) && harness.disabledModels.length > 0)
+        && !harness.hostModelRouting?.providers?.some(provider => provider !== 'byok')
+        && (harness.hostModelRouting === undefined
+          || (!!protocols?.length && protocols.every(protocol => protocol === 'anthropic-messages')));
+    });
+}
+
 export function approvedGhostHarnesses(
   ghost: Pick<InstalledGhost, 'enabled' | 'manifest' | 'approval' | 'approvedHarnesses'>,
 ): GhostHarnessDecl[] {
@@ -1404,6 +1421,10 @@ export function runtimePluginDefaultTargets(
     points: (ghost.manifest.subscribe?.hooks ?? []).filter((hook) =>
       isGhostRuntimeDefaultOnHook(hook) && ghostControlPointActive(ghost, hook as GhostControlPointId)),
   })).filter((target) => target.points.length > 0);
+}
+
+export function normalizedOidcTokenHosts(hosts: readonly string[] | undefined): string[] {
+  return [...new Set((hosts ?? []).map((host) => host.trim().toLowerCase()).filter(Boolean))].sort();
 }
 
 export function ghostPermissionItems(manifest: GhostManifest): GhostPermissionItem[] {
@@ -4853,8 +4874,12 @@ function validateGhostManifestInput(
         reason: `network.hosts 必须是 1–${GHOST_NETWORK_MAX_HOSTS} 条的数组(仅声明了 network.connections 时才允许为空)`,
       };
     }
+    const bridge = !preserveHistoricalTasks && isByokAcpBridgeManifest({ schemaVersion: prepared.schemaVersion, node, harnesses, models });
     const hosts: string[] = [];
     for (const h of Array.isArray(n.hosts) ? n.hosts : []) {
+      if (bridge && typeof h === 'string' && /[\u0080-\uffff]/.test(h)) {
+        return { ok: false, reason: 'BYOK bridge network.hosts must use ASCII DNS names or ASCII Punycode' };
+      }
       if (typeof h !== 'string' || !isValidGhostNetworkHostPattern(h.trim().toLowerCase())) {
         return {
           ok: false,
@@ -6325,14 +6350,24 @@ export type GhostPipeAgentErrandResult =
 
 export const GHOST_NODE_REQUEST_MAX_TOTAL_MS = 15 * 60_000;
 
+export interface GhostDownloadConfirmText { body: string; confirmText?: string }
+export interface GhostDownloadConfirmDetails {
+  hostname: string;
+  filename: string | null;
+  bytes: number | null;
+  note?: string;
+}
+
 export type GhostPipeDownloadRequest =
   | { type: 'download-request'; kind: 'start'; id: string; url: string; sha256: string; bytes?: number }
+  | ({ type: 'download-request'; kind: 'confirm'; id: string; url: string; sha256: string; bytes: number } & GhostDownloadConfirmText)
+  | { type: 'download-request'; kind: 'confirmed-start'; id: string; url: string; sha256: string; bytes: number; grant: string }
   | { type: 'download-request'; kind: 'cancel'; id: string };
 
 export type GhostPipeDownloadResult =
   | { ok: true; token: string; bytes: number; sha256: string; fromCache: boolean }
   | { ok: true }
-  | { ok: false; message: string };
+  | { ok: false; message: string; cancelled?: true };
 
 export interface GhostPipeDownloadProgress {
   type: 'event';
@@ -7173,6 +7208,7 @@ export type GhostDidEventName =
   | 'did-task-state-changed'
   | 'did-turn-start'
   | 'did-turn-end'
+  | 'did-subagent-usage'
   | 'did-session-created'
   | 'did-session-archived'
   | 'did-session-switched'
@@ -7185,6 +7221,7 @@ export interface GhostEventTurnStartData {
 }
 
 export interface GhostEventTurnEndData extends GhostEventTurnStartData {
+  turnStartedAt?: number;
   durationMs: number;
   endReason: 'completed' | 'interrupted' | 'error';
   usage?: {
@@ -7192,9 +7229,33 @@ export interface GhostEventTurnEndData extends GhostEventTurnStartData {
     outputTokens?: number;
     cacheReadTokens?: number;
     cacheCreationTokens?: number;
+    requests?: GhostTurnUsageSegment[];
+    segmentsComplete?: boolean;
   };
 }
 
+export interface GhostEventSubagentUsageData extends GhostEventTurnStartData {
+  requests: GhostTurnUsageSegment[];
+}
+
+export interface GhostTurnUsageSegment {
+  agentRole?: 'main' | 'subagent';
+  subagentId?: string;
+  usageId?: string;
+  includedInTurnTotal?: boolean;
+  requestId?: string;
+  requestStartedAt?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheCreationTokens?: number;
+  cacheCreate1hTokens?: number;
+  reasoningTokens?: number;
+  model?: string;
+  modelConfirmed?: boolean;
+  complete?: boolean;
+  requestBoundaryUnknown?: boolean;
+}
 export interface GhostEventSessionData {
   sessionId: string;
   workdir?: string;
@@ -7213,7 +7274,7 @@ export interface GhostEventInteractionActivityData {
 export type GhostEventActivityData = GhostEventThinkingData | GhostEventInteractionActivityData;
 
 export type GhostDidEventData =
-  GhostEventTurnStartData | GhostEventTurnEndData | GhostEventSessionData | GhostEventActivityData | GhostTaskEventData |
+  GhostEventTurnStartData | GhostEventTurnEndData | GhostEventSubagentUsageData | GhostEventSessionData | GhostEventActivityData | GhostTaskEventData |
   GhostToolExecutionData | GhostNativeRecoveryData | GhostComposerState;
 export interface GhostNativeRecoveryData {
   sessionId: string;
@@ -7280,6 +7341,8 @@ export interface GhostRuntimePointData {
 
 export interface GhostModelPayloadPointData extends Omit<GhostRuntimePointData, 'route' | 'phase'> {
   phase: 'payload';
+  requestId?: string;
+  requestStartedAt?: number;
   route: GhostModelRoute | { agentKind: 'acp'; harnessId: string; providerId: string; model: string; agentDeviceId?: never };
 }
 

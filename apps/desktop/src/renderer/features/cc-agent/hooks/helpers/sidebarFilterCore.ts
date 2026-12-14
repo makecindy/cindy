@@ -165,32 +165,31 @@ export function loadProjects(ownerId: string | null, mode: TaskListMode = 'tasks
   return 'all';
 }
 
-const CREATORS_STORAGE_VERSION = 2;
+const CREATORS_STORAGE_VERSION = 3;
 
 function parseCreatorKeys(value: unknown): FilterCreators {
-  if (!Array.isArray(value)) return 'none';
+  if (!Array.isArray(value)) return 'all';
   const keys = [...new Set(value.filter((key): key is string => typeof key === 'string' && key.length > 0))];
-  return keys.length ? keys : 'none';
+  return keys.length ? keys : 'all';
 }
 
 export function loadCreators(ownerId: string | null, mode: TaskListMode = 'tasks'): FilterCreators {
   const raw = readSidebarOwnerStorage(sidebarModeKey(CREATORS_KEY, mode), ownerId);
-  if (!raw) return 'none';
+  if (!raw) return 'all';
   try {
     const parsed: unknown = JSON.parse(raw);
-    if (
-      parsed
-      && typeof parsed === 'object'
-      && !Array.isArray(parsed)
-      && (parsed as { version?: unknown }).version === CREATORS_STORAGE_VERSION
-    ) {
-      const value = (parsed as { value?: unknown }).value;
-      if (value === 'all' || value === 'none') return value;
-      return parseCreatorKeys(value);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const record = parsed as { version?: unknown; value?: unknown };
+      if (record.version === CREATORS_STORAGE_VERSION) {
+        if (record.value === 'all' || record.value === 'none') return record.value;
+        return parseCreatorKeys(record.value);
+      }
+      if (record.value === 'all' || record.value === 'none') return 'all';
+      return parseCreatorKeys(record.value);
     }
-    if (parsed === 'none' || parsed === 'all') return 'none';
+    if (parsed === 'none' || parsed === 'all') return 'all';
     return parseCreatorKeys(parsed);
-  } catch { return 'none'; }
+  } catch { return 'all'; }
 }
 
 export function persistCreators(value: FilterCreators, ownerId: string | null, mode: TaskListMode = 'tasks'): void {
@@ -576,7 +575,8 @@ export function sidebarHideCount(filter: {
 }): number {
   return (filter.hideAutomations ? 1 : 0)
     + (filter.hideIm ? 1 : 0)
-    + (filter.hideTaskCreated ? 1 : 0);
+    + (filter.hideTaskCreated ? 1 : 0)
+    + (filter.creators === 'none' ? 1 : 0);
 }
 
 export function sidebarContentFilterCount(filter: {

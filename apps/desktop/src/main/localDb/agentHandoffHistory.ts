@@ -1,7 +1,7 @@
 import { and, eq, gt, lt, gte, desc, isNull, or, inArray, sql } from 'drizzle-orm';
 import { ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX } from '@cindy/maker-shared/interaction';
 import { getDbClient } from './client/current.js';
-import { messages, sessions } from './schema.js';
+import { messages, orcaTeams, orcaWorkers, sessions } from './schema.js';
 
 const messageRowid = sql<number>`rowid`;
 
@@ -29,6 +29,7 @@ function isStructuredPersistedUserContent(value: unknown): boolean {
 
 export interface AgentHandoffHistoryRow {
   rowid?: number;
+  refusedTurnStart?: HistoryCursor;
   clientId: string;
   role: (typeof messages.$inferSelect)['role'];
   content: unknown;
@@ -67,12 +68,46 @@ export function readAutoReviewHistoryPage(sessionId: string): Promise<{ messages
   return readHistoryPage(sessionId, { limit: 400, role: 'authorization', detectTruncation: true });
 }
 
+function authorizationAuthorityTime(row: AgentHandoffHistoryRow): number {
+  if (row.role === 'ask_user' || row.role === 'plan_review') {
+    const receipt = row.agentMeta?.autoReviewUserText;
+    if (
+      receipt &&
+      typeof receipt === 'object' &&
+      !Array.isArray(receipt) &&
+      typeof (receipt as Record<string, unknown>).text === 'string' &&
+      typeof (receipt as Record<string, unknown>).acceptedAt === 'number' &&
+      Number.isFinite((receipt as Record<string, unknown>).acceptedAt)
+    ) {
+      return (receipt as Record<string, unknown>).acceptedAt as number;
+    }
+  }
+  return row.createdAt;
+}
+
+async function readActiveOrcaLeadSessionId(sessionId: string): Promise<string | null> {
+  const db = getDbClient().drizzle;
+  try {
+    const [row] = await db
+      .select({ leadSessionId: orcaTeams.leadSessionId })
+      .from(orcaWorkers)
+      .innerJoin(orcaTeams, eq(orcaTeams.id, orcaWorkers.teamId))
+      .where(and(eq(orcaWorkers.sessionId, sessionId), eq(orcaTeams.status, 'active')))
+      .limit(1);
+    return row?.leadSessionId && row.leadSessionId !== sessionId ? row.leadSessionId : null;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/no such table/i.test(message)) return null;
+    throw error;
+  }
+}
+
 async function readHistoryPage(
   sessionId: string,
-  { limit, role, after, before, detectTruncation }: {
-    limit: number | null; role?: HistoryRole; after?: HistoryCursor; before?: HistoryCursor; detectTruncation?: boolean;
+  { limit, role, after, before, detectTruncation, allowOrcaLeadInheritance }: {
+    limit: number | null; role?: HistoryRole; after?: HistoryCursor; before?: HistoryCursor; detectTruncation?: boolean; allowOrcaLeadInheritance?: boolean;
   },
-) {
+): Promise<{ messages: AgentHandoffHistoryRow[]; complete: boolean; overflowCursor?: HistoryCursor }> {
   const db = getDbClient().drizzle;
   const [sessRow] = await db
     .select({ clearedAt: sessions.clearedAt, source: sessions.source, createdAt: sessions.createdAt })
@@ -101,7 +136,7 @@ async function readHistoryPage(
   const scope = and(eq(messages.sessionId, sessionId), isNull(messages.rewindAt), afterClear, afterWatermark,
     before && or(lt(messages.createdAt, before.createdAt),
       and(eq(messages.createdAt, before.createdAt), lt(messageRowid, before.rowid))));
-  const replayRoleFilter = inArray(messages.role, ['user', 'assistant', 'tool_use', 'tool_result', 'error', 'ask_user', 'plan_review']);
+  const replayRoleFilter = inArray(messages.role, ['user', 'assistant', 'tool_use', 'tool_result', 'error', 'ask_user', 'plan_review', 'agent_switch']);
   const answeredDelivery = and(eq(messages.role, 'user'),
     sql`${messages.clientId} GLOB ${ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX + '*'}`);
   const selectColumns = {
@@ -135,6 +170,7 @@ async function readHistoryPage(
   const complete = !checkOverflow || limit === null || rows.length <= limit;
   const overflow = complete ? undefined : rows.pop();
   let orderedRows = rows.reverse();
+  const refusedTurnStarts = new Map<string, HistoryCursor>();
   if (!complete && role === 'replay' && orderedRows.length > 0) {
     const earliest = orderedRows[0]!;
     const earlierDecisions = await db
@@ -153,7 +189,69 @@ async function readHistoryPage(
       .orderBy(desc(messages.createdAt), desc(messageRowid))
       .limit(200);
     if (earlierDecisions.length > 0) {
-      orderedRows = [...earlierDecisions.reverse(), ...orderedRows];
+      const oldest = earlierDecisions[earlierDecisions.length - 1]!;
+      const decisionPoints = sql.join(earlierDecisions.map(row =>
+        sql`SELECT ${row.rowid} AS point_rowid, ${row.createdAt} AS point_at, 0 AS is_boundary`), sql` UNION ALL `);
+      const boundaries = await db.select(selectColumns).from(messages).where(and(scope,
+        sql`${messageRowid} IN (
+          WITH points AS (
+            ${decisionPoints}
+            UNION ALL
+            SELECT rowid AS point_rowid, ${messages.createdAt} AS point_at, 1 AS is_boundary
+            FROM ${messages}
+            WHERE ${scope} AND ${messages.role} = 'agent_switch'
+              AND (${messages.createdAt} > ${oldest.createdAt}
+                OR (${messages.createdAt} = ${oldest.createdAt} AND rowid > ${oldest.rowid}))
+              AND (${messages.createdAt} < ${earliest.createdAt}
+                OR (${messages.createdAt} = ${earliest.createdAt} AND rowid < ${earliest.rowid}))
+              AND CASE WHEN json_valid(${messages.content}) THEN
+                json_type(${messages.content}, '$.refusedTurnClientId') = 'text'
+                AND length(trim(json_extract(${messages.content}, '$.refusedTurnClientId'))) > 0 ELSE 0 END
+          ), adjacent AS (
+            SELECT point_rowid, is_boundary,
+              lag(is_boundary) OVER (ORDER BY point_at, point_rowid) AS previous_boundary
+            FROM points
+          )
+          SELECT point_rowid FROM adjacent WHERE is_boundary = 1 AND previous_boundary = 0
+        )`));
+      orderedRows = [...earlierDecisions, ...boundaries, ...orderedRows]
+        .sort((a, b) => a.createdAt - b.createdAt || a.rowid - b.rowid);
+    }
+  }
+  if (role === 'replay' || role === undefined) {
+    const userIds = new Set(orderedRows.filter(row => row.role === 'user').map(row => row.clientId));
+    const missingRefusedUserIds = new Set<string>();
+    const refusedUserBySwitch = new Map<string, string>();
+    for (const row of orderedRows) {
+      if (row.role !== 'agent_switch') continue;
+      try {
+        const content: unknown = JSON.parse(row.content);
+        if (!content || typeof content !== 'object' || Array.isArray(content)) continue;
+        const value = (content as Record<string, unknown>).refusedTurnClientId;
+        const clientId = typeof value === 'string' ? value.trim() : '';
+        if (clientId) refusedUserBySwitch.set(row.clientId, clientId);
+        if (clientId && !userIds.has(clientId)) missingRefusedUserIds.add(clientId);
+      } catch {
+      }
+    }
+    if (role === 'replay' && missingRefusedUserIds.size > 0) {
+      const refusedUsers = await db.select(selectColumns).from(messages)
+        .where(and(scope, eq(messages.role, 'user'), inArray(messages.clientId, [...missingRefusedUserIds])));
+      orderedRows = [...orderedRows, ...refusedUsers]
+        .sort((a, b) => a.createdAt - b.createdAt || a.rowid - b.rowid);
+    }
+    const userStarts = new Map(orderedRows.filter(row => row.role === 'user')
+      .map(row => [row.clientId, { createdAt: row.createdAt, rowid: row.rowid }]));
+    const missingStartIds = [...new Set(refusedUserBySwitch.values())].filter(id => !userStarts.has(id));
+    if (missingStartIds.length > 0) {
+      const starts = await db.select({ clientId: messages.clientId, createdAt: messages.createdAt, rowid: messageRowid })
+        .from(messages)
+        .where(and(eq(messages.sessionId, sessionId), inArray(messages.role, ['user', 'message_tombstone']), inArray(messages.clientId, missingStartIds)));
+      for (const start of starts) userStarts.set(start.clientId, { createdAt: start.createdAt, rowid: start.rowid });
+    }
+    for (const [switchId, userId] of refusedUserBySwitch) {
+      const start = userStarts.get(userId);
+      if (start) refusedTurnStarts.set(switchId, start);
     }
   }
   const page = orderedRows
@@ -199,6 +297,7 @@ async function readHistoryPage(
       }
       return {
         rowid: r.rowid,
+        ...(refusedTurnStarts.has(r.clientId) ? { refusedTurnStart: refusedTurnStarts.get(r.clientId)! } : {}),
         clientId: r.clientId,
         role: r.role,
         content,
@@ -208,6 +307,31 @@ async function readHistoryPage(
       };
     })
     .filter((row): row is NonNullable<typeof row> => row !== null);
+  if (role === 'authorization' && !after && !before && allowOrcaLeadInheritance !== false) {
+    const leadSessionId = await readActiveOrcaLeadSessionId(sessionId);
+    if (leadSessionId) {
+      const leadPage = await readHistoryPage(leadSessionId, {
+        limit,
+        role: 'authorization',
+        detectTruncation,
+        allowOrcaLeadInheritance: false,
+      });
+      if (leadPage.messages.length > 0 || !leadPage.complete) {
+        const merged = [
+          ...leadPage.messages.map((row, index) => ({ row, sourceOrder: 0, index, at: authorizationAuthorityTime(row) })),
+          ...page.map((row, index) => ({ row, sourceOrder: 1, index, at: authorizationAuthorityTime(row) })),
+        ]
+          .sort((a, b) => a.at - b.at || a.sourceOrder - b.sourceOrder || a.index - b.index)
+          .map((entry) => entry.row);
+        const truncatedMerged = limit !== null && merged.length > limit;
+        const finalMessages = truncatedMerged ? merged.slice(-limit) : merged;
+        return {
+          messages: finalMessages,
+          complete: leadPage.complete && complete && !truncatedMerged,
+        };
+      }
+    }
+  }
   return {
     messages: page,
     complete,

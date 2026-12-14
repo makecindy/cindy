@@ -19,6 +19,7 @@ export * from './filePresentation.js';
 export * from './fixtures.js';
 export * from './deviceLinkContract.js';
 export * from './errorRedaction.js';
+export * from './safetyRefusalUiState.js';
 export * from './expandedBlockMemory.js';
 export * from './goalVerdict.js';
 export * from './interaction.js';

@@ -259,6 +259,9 @@
     "handoffCoverageComplete": "Tout l’historique de la conversation a été repris",
     "handoffCoverageCondensed": "Les messages anciens ont été condensés. L’historique complet reste disponible.",
     "handoffContentTitle": "Contenu du transfert",
+    "resumedComplete": "Tâche reprise avec les derniers échanges",
+    "resumedCondensed": "Tâche reprise avec un résumé des derniers échanges",
+    "workLogSize": "Journal de travail · {{total}}",
     "sessionResumedPill": "Tâche d'origine reprise",
     "handoffContentDesc": "Transfert : le résumé du contexte envoyé au nouveau moteur lors du changement (ne fait pas partie de la transcription de la conversation ; affiché uniquement ici)",
     "handoffContentDescEnglishSource": "Transfert : le résumé du contexte envoyé au nouveau moteur lors du changement (ne fait pas partie de la transcription de la conversation ; affiché uniquement ici)",
@@ -758,8 +761,8 @@
       "summaryWithProvider": "Cindy a transmis votre demande telle quelle, mais la politique de sécurité et de contenu de {{provider}} a bloqué la sortie. Il ne s’agit ni d’une modération de Cindy ni d’un blocage par une extension locale.",
       "cause1": "Votre message, une pièce jointe ou le contexte précédent a déclenché les règles de sécurité du fournisseur.",
       "cause2": "Un filtre de sécurité a interrompu la réponse du modèle en cours de génération.",
-      "action1": "Réessayer à l’identique entraîne généralement le même blocage ; reformulez ou retirez le passage concerné avant de renvoyer.",
-      "action2": "Si le contexte antérieur est en cause, démarrez une nouvelle tâche ou changez de modèle."
+      "action1": "Utilisez « Changer de modèle et réessayer » pour continuer avec un autre modèle (le même modèle entraîne généralement le même blocage), ou reformulez avant de renvoyer.",
+      "action2": "Avec la bascule automatique de Routage intelligent activée, les blocages de sécurité basculent automatiquement vers un autre modèle tout en conservant l’historique précédent."
     },
     "overload": {
       "title": "Pourquoi le service est saturé",

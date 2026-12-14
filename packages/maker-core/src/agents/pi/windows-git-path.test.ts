@@ -484,6 +484,11 @@ describe('Windows Git/PATH helpers', () => {
     ['C:\\Git\\usr\\bin\\git.exe', 'C:\\Git'],
     ['C:\\Git\\mingw64\\bin\\git.exe', 'C:\\Git'],
     ['C:\\Git\\mingw32\\bin\\git.exe', 'C:\\Git'],
+    ['C:\\Git\\clangarm64\\bin\\git.exe', 'C:\\Git'],
+    ['C:\\msys64\\clangarm64\\bin\\git.exe', 'C:\\msys64'],
+    ['C:\\msys64\\ucrt64\\bin\\git.exe', 'C:\\msys64'],
+    ['C:\\msys64\\clang64\\bin\\git.exe', 'C:\\msys64'],
+    ['C:\\msys64\\clang32\\bin\\git.exe', 'C:\\msys64'],
   ])('infers install root from PATH executable %s', (gitPath, expected) => {
     expect(gitInstallRootFromPath(gitPath)).toBe(expected);
   });
@@ -519,6 +524,9 @@ describe('Windows Git/PATH helpers', () => {
     'C:\\Git\\bin\\git.exe',
     'C:\\Git\\usr\\bin\\git.exe',
     'C:\\Git\\mingw64\\bin\\git.exe',
+    'C:\\Git\\clangarm64\\bin\\git.exe',
+    'C:\\Git\\ucrt64\\bin\\git.exe',
+    'C:\\Git\\clang64\\bin\\git.exe',
   ])('uses a PATH executable at %s to add the inferred root paths', (gitPath) => {
     const fs = fakeFs([gitPath, 'C:\\Git\\cmd\\git.exe', 'C:\\Git\\bin\\git.exe']);
     const result = resolveWindowsGitPath({
@@ -527,6 +535,49 @@ describe('Windows Git/PATH helpers', () => {
       probes: { readRegistryInstallPaths: () => [], findGitExecutablesOnPath: () => [gitPath], ...fs },
     });
     expect(result).toContain('C:\\Git\\cmd');
+  });
+
+  it.each([
+    'clangarm64',
+    'ucrt64',
+    'clang64',
+  ])('resolves standalone MSYS2 %s root and usr/bin from bash.exe', (subsystem) => {
+    const gitPath = `C:\\msys64\\${subsystem}\\bin\\git.exe`;
+    const usrBash = 'C:\\msys64\\usr\\bin\\bash.exe';
+    const fs = fakeFs([gitPath, usrBash]);
+    const result = resolveWindowsGitPath({
+      platform: 'win32',
+      existingPath: `C:\\msys64\\${subsystem}\\bin;/${subsystem}/bin;/usr/bin;C:\\Windows`,
+      probes: {
+        readRegistryInstallPaths: () => [],
+        findGitExecutablesOnPath: () => [gitPath],
+        ...fs,
+      },
+    });
+    expect(result.split(';')).toEqual([
+      `C:\\msys64\\${subsystem}\\bin`,
+      'C:\\msys64\\usr\\bin',
+      'C:\\Windows',
+    ]);
+  });
+
+  it('groups MSYS2 clangarm64/bin and usr/bin probe candidates under the same install root batch', () => {
+    const clangarm64Bin = 'C:\\msys64\\clangarm64\\bin';
+    const clangarm64Git = `${clangarm64Bin}\\git.exe`;
+    const usrBin = 'C:\\msys64\\usr\\bin';
+    const usrBash = `${usrBin}\\bash.exe`;
+    const phases: string[][][] = [];
+
+    probePartitionedWindowsPathKinds(
+      [clangarm64Git, clangarm64Bin, usrBin, usrBash],
+      new Set(),
+      (batches) => {
+        phases.push(batches.map((batch) => [...batch]));
+        return new Map();
+      },
+    );
+
+    expect(phases).toEqual([[[clangarm64Git, clangarm64Bin, usrBin, usrBash]]]);
   });
 
   it('ignores executable shims without running PATH candidates', () => {

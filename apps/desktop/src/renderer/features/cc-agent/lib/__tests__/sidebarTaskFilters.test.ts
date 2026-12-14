@@ -159,17 +159,17 @@ describe('hideTaskCreated persistence and filter count', () => {
     expect(loadHideTaskCreated('tasks')).toBe(false);
     expect(loadHideTaskCreated('inbox')).toBe(true);
 
-    const defaultHiddenOnly = {
+    const defaultVisible = {
       projects: 'all' as const,
       vendor: 'all' as const,
       lastActivity: 'all' as const,
-      creators: 'none' as const,
+      creators: 'all' as const,
       hideAutomations: false,
       hideTaskCreated: false,
     };
-    expect(sidebarNarrowFilterCount(defaultHiddenOnly)).toBe(0);
-    expect(sidebarHideCount(defaultHiddenOnly)).toBe(0);
-    expect(sidebarContentFilterCount(defaultHiddenOnly)).toBe(0);
+    expect(sidebarNarrowFilterCount(defaultVisible)).toBe(0);
+    expect(sidebarHideCount(defaultVisible)).toBe(0);
+    expect(sidebarContentFilterCount(defaultVisible)).toBe(0);
 
     const hideOnly = {
       projects: 'all' as const,
@@ -180,8 +180,8 @@ describe('hideTaskCreated persistence and filter count', () => {
       hideTaskCreated: true,
     };
     expect(sidebarNarrowFilterCount(hideOnly)).toBe(0);
-    expect(sidebarHideCount(hideOnly)).toBe(2);
-    expect(sidebarContentFilterCount(hideOnly)).toBe(2);
+    expect(sidebarHideCount(hideOnly)).toBe(3);
+    expect(sidebarContentFilterCount(hideOnly)).toBe(3);
 
     const combined = {
       ...hideOnly,

@@ -17,6 +17,7 @@ export function installGhostPageModelPicker(deps: {
   instanceId: string;
   isCurrent(): boolean;
   picker(): GhostModelPicker;
+  issueReply(requestId: string, current: () => boolean): void;
   push(channel: string, payload: unknown): void;
 }): void {
   const { guest, host } = deps;
@@ -104,6 +105,13 @@ export function installGhostPageModelPicker(deps: {
         rect: anchor,
         zoomFactor: guest.getZoomFactor() / host.getZoomFactor(),
       });
+      const present = (presentation: PluginModelPickerPresentation | PluginDecisionModelPickerPresentation) => {
+        if (!current()) return false;
+        deps.issueReply(presentation.requestId, current);
+        deps.push('ghosts:model-picker:request', presentation);
+        presented = true;
+        return true;
+      };
       try {
         if (isDecisions) {
           const decorate = (
@@ -129,12 +137,7 @@ export function installGhostPageModelPicker(deps: {
               allowClear: Boolean(clearOption),
               isCurrent: current,
               send: () => false,
-              sendDecision: (presentation) => {
-                if (!current()) return false;
-                deps.push('ghosts:model-picker:request', decorate(presentation));
-                presented = true;
-                return true;
-              },
+              sendDecision: (presentation) => current() && present(decorate(presentation)),
               updateDecision: (presentation) => {
                 if (!current()) return;
                 deps.push('ghosts:model-picker:request', decorate(presentation));
@@ -165,9 +168,7 @@ export function installGhostPageModelPicker(deps: {
                 pageAnchor: makePageAnchor(),
                 ...(clearOption ? { clearOption } : {}),
               };
-              deps.push('ghosts:model-picker:request', presentation);
-              presented = true;
-              return true;
+              return present(presentation);
             },
             dismiss: (requestId) => {
               if (!host.isDestroyed()) deps.push('ghosts:model-picker:dismissed', { requestId });
