@@ -1,5 +1,11 @@
 export type LineHandler = (line: string) => void;
 
+export interface LineLimit {
+  maxBytes: number;
+  peekChars: number;
+  onOversized(head: string, tail: string, bytes: number): void;
+}
+
 export type StderrHandler = (line: string) => void;
 
 export interface TransportCloseInfo {
@@ -13,7 +19,7 @@ export interface Transport {
   nativeSqliteInitializationFailed?(): boolean;
   writeLine(line: string): Promise<void>;
 
-  onLine(handler: LineHandler): () => void;
+  onLine(handler: LineHandler, limit?: LineLimit): () => void;
 
   onStderr?(handler: StderrHandler): () => void;
 

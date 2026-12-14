@@ -434,7 +434,14 @@ export class AppServerClient {
     this.started = true;
     const transport = this.createTransport();
     this.transport = transport;
-    transport.onLine((line) => this.handleLine(line));
+    transport.onLine((line) => this.handleLine(line), {
+      maxBytes: this.maxLineBytes,
+      peekChars: OVERSIZED_ENVELOPE_PEEK_CHARS,
+      onOversized: (head, tail, bytes) => {
+        const sample = tail.length < OVERSIZED_ENVELOPE_PEEK_CHARS ? tail : head + tail;
+        this.handleOversizedLine(sample, bytes);
+      },
+    });
     transport.onStderr?.((line) => this.handleStderrLine(line));
     transport.onClose((info) => this.handleTransportClose(info.reason));
   }
@@ -604,19 +611,17 @@ export class AppServerClient {
 
   private handleLine(line: string): void {
     if (!line) return;
-    if (line.length > this.maxLineBytes) {
-      this.handleOversizedLine(line);
+    const bytes = Buffer.byteLength(line);
+    if (bytes > this.maxLineBytes) {
+      this.handleOversizedLine(line, bytes);
       return;
     }
 
     let msg: IncomingMessage;
     try {
       msg = JSON.parse(line) as IncomingMessage;
-    } catch (e) {
-      this.logger.warn('invalid JSON line', {
-        message: (e as Error).message,
-        preview: line.slice(0, 200),
-      });
+    } catch {
+      this.logger.warn('invalid JSON line', { bytes });
       return;
     }
 
@@ -641,11 +646,10 @@ export class AppServerClient {
       void this.dispatchNotification(msg.method, (msg as { params?: unknown }).params);
       return;
     }
-    this.logger.warn('unrecognized incoming message', { preview: line.slice(0, 200) });
+    this.logger.warn('unrecognized incoming message', { bytes });
   }
 
-  private handleOversizedLine(line: string): void {
-    const length = line.length;
+  private handleOversizedLine(line: string, length: number): void {
     const limit = this.maxLineBytes;
     const { id, method, ...scope } = peekOversizedEnvelope(line);
     if (id !== undefined && method !== undefined) {
