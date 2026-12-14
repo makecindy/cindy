@@ -38,7 +38,7 @@ export function TrackbarRow({
           )}
         </div>
         {typeof value === 'string' || typeof value === 'number' ? (
-          <span className="min-w-10 text-right tabular-nums">{value}</span>
+          <span className="w-[max(2.5rem,6ch)] text-right tabular-nums">{value}</span>
         ) : value}
       </div>
     </div>
