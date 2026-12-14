@@ -72,6 +72,7 @@ import {
 import { lockSessionRoute } from './session-route-lock.mjs';
 import { setSessionRouteLockImplementation } from '../../../desktop/src/main/localDb/sessionRouteLock.ts';
 import { CONTEXT_OVERFLOW_REASON } from '../../../../packages/maker-core/src/agents/shared/context-overflow-error.ts';
+import { createPiTranslateContext, translatePiEvent } from '../../../../packages/maker-core/src/agents/pi/translator.ts';
 import { RECOVERY_SHUTDOWN_WAIT_MS, contextRecoveryKind, createHostContextRecovery } from './context-recovery.ts';
 import { createHostCodexThreadStorage } from './codex-thread-storage.ts';
 import { createHostContextRecoveryWiring } from './context-recovery-wiring.ts';
@@ -6218,6 +6219,56 @@ test('pre-send recovery: a healthy decision cannot reuse the next owner\'s live 
   await waitFor(() => changed && Boolean(r.h.queue.projection(r.id).error));
   assert.equal(getStatus.mock.callCount(), 0, 'the old send never inspects the replacement owner\'s live session');
   assert.deepEqual(r.first.sent, ['first']);
+});
+
+test('Pi request body rejection after image tools hands off text once on the next ordinary input', async t => {
+  t = lifoCleanup(t);
+  const db = await recoveryDatabase(t);
+  const id = 'pi-body-limit';
+  await db.createTask(id);
+  db.db.prepare("UPDATE sessions SET agent_kind = 'pi' WHERE id = ?").run(id);
+  const { h } = assembledRuntime(t, db, {
+    readSession: async id => ({ id, status: 'active', agentKind: 'pi', model: 'stored-model',
+      workingDir: db.root, providerId: 'xd', permissionMode: 'ask', planModeEnabled: false }),
+  });
+  await h.queue.enqueue(id, { clientId: 'original', text: 'Compare the diagrams' });
+  await waitFor(() => h.maker.getSession(id)?.sent.length === 1);
+  const first = h.maker.getSession(id);
+  db.db.prepare('UPDATE sessions SET sdk_session_id = ? WHERE id = ?').run('old-pi', id);
+  first.getUsageSnapshot = () => ({ contextTokens: 15_600, contextWindow: 100_000 });
+  const ctx = createPiTranslateContext(quiet);
+  const sink = { push: event => first.emit({ ...event, sessionTurnGeneration: first.generation, sessionInstanceId: first.instanceId }) };
+  const tool = { toolCallId: 'read-diagram', toolName: 'read' };
+  const data = Buffer.from('old-image-payload'.repeat(512)).toString('base64');
+  const sdkError = '413 {"error":{"type":"request_too_large","message":"Upstream rejected this request as too large."}}';
+  for (const event of [
+    { type: 'agent_start' },
+    { type: 'message_end', message: { role: 'assistant', stopReason: 'toolUse', content: [{ type: 'text', text: 'First diagram checked' }] } },
+    { type: 'tool_execution_start', ...tool, args: { path: 'diagram.png' } },
+    { type: 'tool_execution_end', ...tool, result: { content: [{ type: 'image', mimeType: 'image/png', data }] } },
+    { type: 'compaction_start', reason: 'threshold' },
+    { type: 'compaction_end', reason: 'threshold', result: { tokensBefore: 30_000, estimatedTokensAfter: 15_600 } },
+    { type: 'message_end', message: { role: 'assistant', stopReason: 'error', content: [], errorMessage: sdkError } },
+    { type: 'agent_end' }, { type: 'agent_settled' },
+  ]) translatePiEvent(event, sink, ctx);
+  const rows = role => db.db.prepare('SELECT content FROM messages WHERE session_id = ? AND role = ?').all(id, role);
+  await waitFor(() => rows('error').length === 1 && !h.queue.projection(id).turnInProgress);
+  assert.equal(JSON.parse(rows('error')[0].content).sdkError, sdkError);
+  assert.equal(rows('tool_result').length, 1);
+  assert.equal(rows('context_rebuild').length, 0);
+  await h.queue.enqueue(id, { clientId: 'follow-up', text: 'Summarize now' });
+  await waitFor(() => h.maker.getSession(id)?.sent.some(text => text.endsWith('Summarize now')));
+  const live = h.maker.getSession(id);
+  assert.equal(rows('context_rebuild').length, 1);
+  assert.notEqual(live, first);
+  assert.equal(db.db.prepare('SELECT sdk_session_id FROM sessions WHERE id = ?').get(id).sdk_session_id, null);
+  assert.deepEqual(first.sent, ['Compare the diagrams']);
+  assert.equal(live.sent.length, 1);
+  assert.equal(live.sent[0].split('Compare the diagrams').length, 2);
+  assert.match(live.sent[0], /First diagram checked/);
+  assert.equal(live.sent[0].split('Summarize now').length, 2);
+  assert.ok(!live.sent[0].includes(data.slice(0, 64)));
+  assert.equal(rows('user').length, 2);
 });
 
 for (const full of [false, true]) {
