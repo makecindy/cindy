@@ -467,7 +467,15 @@ type VoiceInputGlobalResult =
   | {
       ok: false;
       error: string;
-      errorCode?: 'empty' | 'unavailable' | 'unconfirmed' | 'permission' | 'appNotAllowed' | 'failed' | 'superseded';
+      errorCode?:
+        | 'empty'
+        | 'unavailable'
+        | 'unconfirmed'
+        | 'permission'
+        | 'appNotAllowed'
+        | 'copiedToClipboard'
+        | 'failed'
+        | 'superseded';
     };
 type VoiceInputSettingsUpdateResult =
   | {
@@ -1524,7 +1532,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
       platform: string;
       linuxX11?: boolean;
       globalFailures?: unknown;
+      waylandGlobalShortcuts?: unknown;
     } => ipcRenderer.sendSync('app-shortcuts:get'),
+    configureWaylandGlobalShortcuts: (): Promise<{
+      ok: boolean;
+      cancelled?: boolean;
+      status: unknown;
+    }> => ipcRenderer.invoke('app-shortcuts:configure-wayland-global'),
     setOverride: (id: string, combo: unknown): Promise<{ overrides: Record<string, unknown> }> =>
       ipcRenderer.invoke('app-shortcuts:set-override', id, combo),
     clearOverride: (id: string): Promise<{ overrides: Record<string, unknown> }> =>
