@@ -1,6 +1,7 @@
 #include <node_api.h>
 #include <windows.h>
 #include <winternl.h>
+#include <cstdint>
 #include <cstdio>
 #include <memory>
 #include <string>
@@ -205,14 +206,26 @@ static napi_value close_directory(napi_env env, napi_callback_info info) {
   return result;
 }
 
+static bool read_u64_id(napi_env env, napi_value value, uint64_t& out) {
+  bool lossless = false;
+  if (napi_get_value_bigint_uint64(env, value, &out, &lossless) == napi_ok && lossless) {
+    return true;
+  }
+  int64_t signed_value = 0;
+  if (napi_get_value_bigint_int64(env, value, &signed_value, &lossless) == napi_ok && lossless && signed_value < 0) {
+    out = static_cast<uint64_t>(signed_value);
+    return true;
+  }
+  return false;
+}
+
 static napi_value verify_directory(napi_env env, napi_callback_info info) {
   size_t argc = 3;
   napi_value args[3], result;
   uint64_t dev = 0, ino = 0;
-  bool lossless = false;
   if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok || argc != 3 ||
-      napi_get_value_bigint_uint64(env, args[1], &dev, &lossless) != napi_ok || !lossless ||
-      napi_get_value_bigint_uint64(env, args[2], &ino, &lossless) != napi_ok || !lossless || !ino) {
+      !read_u64_id(env, args[1], dev) ||
+      !read_u64_id(env, args[2], ino) || !ino) {
     return fail(env, {"verify_args"});
   }
   auto* pin = get_pin(env, args[0]);
@@ -237,12 +250,11 @@ static napi_value replace_sibling(napi_env env, napi_callback_info info) {
   napi_value args[4], result;
   std::wstring source, name;
   uint64_t inode = 0;
-  bool lossless = false;
   bool replace_existing = true;
   if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok || (argc != 3 && argc != 4) ||
       !wide_string(env, args[0], source) || !wide_string(env, args[1], name) ||
       !simple_name(name) ||
-      napi_get_value_bigint_uint64(env, args[2], &inode, &lossless) != napi_ok || !lossless || !inode ||
+      !read_u64_id(env, args[2], inode) || !inode ||
       (argc == 4 && napi_get_value_bool(env, args[3], &replace_existing) != napi_ok)) {
     return fail(env, {"replace_args"});
   }

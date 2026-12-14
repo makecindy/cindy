@@ -1,11 +1,20 @@
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { fileURLToPath } from 'node:url';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { captureProfileDirectory, clearPinnedTokenGrants, TOKEN_GRANTS_FILE } from '../../product-token-usage/revocationCore.js';
 import { configureUserDataDir, getUserDataDir } from '../../userDataPath.js';
 import { resolveApprovedUserDataRoot } from '../approvedUserDataRoot.js';
-import { pinDirectory, readPinnedFile } from '../pinnedDirectory.js';
+import {
+  configureWindowsDirectoryPin,
+  pinDirectory,
+  publishPinnedSibling,
+  readPinnedFile,
+  replacePinnedSibling,
+  toUint64StatId,
+} from '../pinnedDirectory.js';
 
 const dirLinkType = process.platform === 'win32' ? 'junction' : 'dir';
 const pinFailure = /Physical directory changed|Cannot pin physical directory/;
@@ -363,5 +372,113 @@ it('fails closed without falling back on missing descendants and latches partial
     fs.mkdirSync(path.join(casingPhysical, 'cindy'), { recursive: true });
     const pin = pinDirectory(configuredCasing, configuredCasing);
     pin.close();
+  }
+});
+
+it('normalizes signed int64 BigInt stat IDs above 2^63-1 across TS and the Windows native pin addon', async () => {
+  const highBitIno = 0xa47000000013f109n;
+  const signedHighBitIno = BigInt.asIntN(64, highBitIno);
+  expect(signedHighBitIno).toBe(-6597773454096469751n);
+
+  expect(toUint64StatId(highBitIno)).toBe(highBitIno);
+  expect(toUint64StatId(signedHighBitIno)).toBe(highBitIno);
+  expect(toUint64StatId(-(1n << 63n))).toBe(1n << 63n);
+  expect(toUint64StatId(-1n)).toBe((1n << 64n) - 1n);
+  expect(toUint64StatId(0n)).toBe(0n);
+  expect(() => toUint64StatId(-(1n << 63n) - 1n)).toThrow(pinFailure);
+  expect(() => toUint64StatId(1n << 64n)).toThrow(pinFailure);
+
+  if (process.platform !== 'win32') return;
+
+  const defaultBinary = path.resolve(
+    path.dirname(fileURLToPath(import.meta.url)),
+    '../../../../resources/tools/windows-directory-pin/directory_pin.node',
+  );
+  const nativeAddon = createRequire(import.meta.url)(defaultBinary) as {
+    open(directory: string, leaf: boolean, parent?: object): object;
+    verify(pin: object, device: bigint, inode: bigint): void;
+    replaceSibling(source: string, name: string, inode: bigint, replaceIfExists?: boolean): void;
+    close(pin: object): void;
+  };
+
+  const realDir = path.join(scratch, 'high-bit-native');
+  const realFile = path.join(realDir, 'source.tmp');
+  fs.mkdirSync(realDir, { recursive: true });
+  fs.writeFileSync(realFile, 'payload');
+  const dirStat = fs.lstatSync(realDir, { bigint: true });
+
+  const handle = nativeAddon.open(path.toNamespacedPath(realDir), true);
+  try {
+    nativeAddon.verify(handle, dirStat.dev, dirStat.ino);
+
+    const captureStage = (fn: () => void) => {
+      try {
+        fn();
+        return undefined;
+      } catch (err) {
+        return (err as Error & { pinStage?: string }).pinStage;
+      }
+    };
+
+    expect(captureStage(() => nativeAddon.verify(handle, dirStat.dev, signedHighBitIno))).toBe('verify_identity');
+    expect(captureStage(() => nativeAddon.verify(handle, dirStat.dev, highBitIno))).toBe('verify_identity');
+    expect(captureStage(() => nativeAddon.verify(handle, dirStat.dev, 0n))).toBe('verify_args');
+    expect(captureStage(() => nativeAddon.verify(handle, dirStat.dev, -(1n << 63n) - 1n))).toBe('verify_args');
+    expect(captureStage(() => nativeAddon.verify(handle, dirStat.dev, 1n << 64n))).toBe('verify_args');
+
+    expect(captureStage(() => nativeAddon.replaceSibling(path.toNamespacedPath(realFile), 'dest.txt', signedHighBitIno))).toBe('replace_verify');
+    expect(captureStage(() => nativeAddon.replaceSibling(path.toNamespacedPath(realFile), 'dest.txt', highBitIno))).toBe('replace_verify');
+    expect(captureStage(() => nativeAddon.replaceSibling(path.toNamespacedPath(realFile), 'dest.txt', 0n))).toBe('replace_args');
+    expect(captureStage(() => nativeAddon.replaceSibling(path.toNamespacedPath(realFile), 'dest.txt', -(1n << 63n) - 1n))).toBe('replace_args');
+    expect(captureStage(() => nativeAddon.replaceSibling(path.toNamespacedPath(realFile), 'dest.txt', 1n << 64n))).toBe('replace_args');
+  } finally {
+    nativeAddon.close(handle);
+  }
+
+  const stubModulePath = path.join(scratch, 'pin-stub.cjs');
+  const recordedLogPath = path.join(scratch, 'pin-stub-calls.json');
+  fs.writeFileSync(
+    stubModulePath,
+    `const fs = require('node:fs');
+const logPath = ${JSON.stringify(recordedLogPath)};
+const calls = [];
+function flush() { fs.writeFileSync(logPath, JSON.stringify(calls)); }
+module.exports = {
+  open() { return {}; },
+  verify(_pin, dev, ino) { calls.push({ op: 'verify', dev: dev.toString(16), ino: ino.toString(16) }); flush(); },
+  replaceSibling(_src, _name, inode, replaceIfExists) { calls.push({ op: 'replaceSibling', inode: inode.toString(16), replaceIfExists: replaceIfExists ?? true }); flush(); },
+  close() {},
+};
+`,
+  );
+
+  const realLstatSync = fs.lstatSync.bind(fs);
+  const targetDir = path.join(scratch, 'high-bit-root');
+  fs.mkdirSync(targetDir, { recursive: true });
+  configureWindowsDirectoryPin(stubModulePath);
+  const lstatSpy = vi.spyOn(fs, 'lstatSync').mockImplementation(((target: fs.PathLike, options?: fs.StatOptions) => {
+    const stat = realLstatSync(target, options as never);
+    if (options && typeof options === 'object' && 'bigint' in options && options.bigint && typeof target === 'string' && path.resolve(target).toLowerCase() === path.resolve(targetDir).toLowerCase()) {
+      return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, { ino: signedHighBitIno });
+    }
+    return stat;
+  }) as typeof fs.lstatSync);
+
+  try {
+    const pinned = pinDirectory(targetDir, targetDir);
+    try {
+      expect(pinned.stat.ino).toBe(signedHighBitIno);
+    } finally {
+      pinned.close();
+    }
+    replacePinnedSibling(path.join(targetDir, 'a.tmp'), path.join(targetDir, 'a.json'), signedHighBitIno, true);
+    await publishPinnedSibling(path.join(targetDir, 'b.tmp'), path.join(targetDir, 'b.json'), signedHighBitIno);
+    const recorded = JSON.parse(fs.readFileSync(recordedLogPath, 'utf8')) as Array<{ op: string; dev?: string; ino?: string; inode?: string; replaceIfExists?: boolean }>;
+    expect(recorded.some(call => call.op === 'verify' && call.ino === highBitIno.toString(16))).toBe(true);
+    expect(recorded.some(call => call.op === 'replaceSibling' && call.inode === highBitIno.toString(16) && call.replaceIfExists === true)).toBe(true);
+    expect(recorded.some(call => call.op === 'replaceSibling' && call.inode === highBitIno.toString(16) && call.replaceIfExists === false)).toBe(true);
+  } finally {
+    lstatSpy.mockRestore();
+    configureWindowsDirectoryPin(defaultBinary);
   }
 });

@@ -32,10 +32,18 @@ export function windowsProfileWindow(profile: string, pid: number): bigint {
   return nativePins().profileWindow(profile, pid);
 }
 
+const MIN_INT64 = -(1n << 63n);
+const MAX_UINT64 = (1n << 64n) - 1n;
+
+export function toUint64StatId(value: bigint): bigint {
+  if (value < MIN_INT64 || value > MAX_UINT64) changed();
+  return value < 0n ? BigInt.asUintN(64, value) : value;
+}
+
 export function replacePinnedSibling(source: string, destination: string, inode: bigint, synchronous: boolean): void | Promise<void> {
   if (path.dirname(source) !== path.dirname(destination)) changed();
   if (process.platform === 'win32') {
-    return nativePins().replaceSibling(path.toNamespacedPath(source), path.basename(destination), inode);
+    return nativePins().replaceSibling(path.toNamespacedPath(source), path.basename(destination), toUint64StatId(inode));
   }
   if (synchronous) return fs.renameSync(source, destination);
   return fs.promises.rename(source, destination);
@@ -44,7 +52,7 @@ export function replacePinnedSibling(source: string, destination: string, inode:
 export async function publishPinnedSibling(source: string, destination: string, inode: bigint): Promise<void> {
   if (path.dirname(source) !== path.dirname(destination)) changed();
   if (process.platform === 'win32') {
-    nativePins().replaceSibling(path.toNamespacedPath(source), path.basename(destination), inode, false);
+    nativePins().replaceSibling(path.toNamespacedPath(source), path.basename(destination), toUint64StatId(inode), false);
     return;
   }
   await fs.promises.link(source, destination);
@@ -94,7 +102,7 @@ function pinWindowsDirectory(
     for (const entry of chain) {
       stat = fs.lstatSync(entry.name, { bigint: true });
       if (!stat.isDirectory()) changed();
-      pins.verify(entry.pin, stat.dev, stat.ino);
+      pins.verify(entry.pin, toUint64StatId(stat.dev), toUint64StatId(stat.ino));
       if (expectedPath !== undefined && path.resolve(entry.name).toLowerCase() === expectedPath) {
         if (!sameFile(stat, expectedRoot!.stat)) changed();
         matchedRoot = true;
@@ -159,7 +167,9 @@ export function pinDirectory(root: string, directory: string, options?: { allowC
       descriptors.push(fd);
       const stat = fs.fstatSync(fd, { bigint: true });
       if (!stat.isDirectory() || !sameFile(entry, stat) || !sameFile(fs.lstatSync(name, { bigint: true }), stat)) changed();
-      const anchor = process.platform === 'darwin' ? `/.vol/${stat.dev}/${stat.ino}` : `/proc/self/fd/${fd}`;
+      const anchor = process.platform === 'darwin'
+        ? `/.vol/${toUint64StatId(stat.dev)}/${toUint64StatId(stat.ino)}`
+        : `/proc/self/fd/${fd}`;
       if (!sameFile(fs.statSync(anchor, { bigint: true }), stat)) changed();
       return anchor;
     }
