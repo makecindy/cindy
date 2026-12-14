@@ -14,7 +14,8 @@ import {
 } from '@/components/ui/settings-rows';
 import { BotAvatar } from '@/features/bots/BotAvatar';
 import { useBotProfiles } from '@/features/bots/botStore';
-import { maskBotImContextId } from '@/features/bots/botImConnectionClient';
+import { FeishuConnectionDialog } from './FeishuReplySettings';
+import { botImConnectionApi, botImConnectionFeishuReplySupported, maskBotImContextId } from '@/features/bots/botImConnectionClient';
 import type { BotImChannel, BotImConnectionView } from '../../../shared/botImConnection';
 
 export interface ImBotNav {
@@ -243,20 +244,28 @@ function ImCompanionBotRowsBody({
             ? maskBotImContextId(conn.botContextId)
             : null;
         const statusLabel = t(`bots.channels.status.${conn.status.kind}`);
-        return (
+        const title = identity ?? t('settings.imBot.list.companionBot');
+        const openBot = bot && onOpenBot ? () => onOpenBot(bot.id) : undefined;
+        const editFeishu = channel === 'feishu' && botImConnectionFeishuReplySupported(botImConnectionApi());
+        const row = (
           <SettingsRow
             key={conn.id}
             lead={bot ? <BotAvatar bot={bot} size="sm" className="h-8 w-8" /> : <SettingsRowIcon><Bot size={16} aria-hidden /></SettingsRowIcon>}
-            title={identity ?? t('settings.imBot.list.companionBot')}
+            title={title}
             hint={
               <ImBotStatusText tone={COMPANION_CONN_TONE[conn.status.kind]}>
                 {[statusLabel, t('settings.imBot.replyTarget.summary', { name })].join(' · ')}
               </ImBotStatusText>
             }
-            chevron={!!bot && !!onOpenBot}
-            onClick={bot && onOpenBot ? () => onOpenBot(bot.id) : undefined}
+            chevron={editFeishu || !!openBot}
+            onClick={editFeishu ? undefined : openBot}
           />
         );
+        return editFeishu ? (
+          <FeishuConnectionDialog key={conn.id} id={conn.id} title={title} companion={name} onOpenBot={openBot}>
+            {row}
+          </FeishuConnectionDialog>
+        ) : row;
       })}
     </>
   );

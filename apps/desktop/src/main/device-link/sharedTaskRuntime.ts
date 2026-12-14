@@ -28,7 +28,7 @@ const MAX_DENY_WARN_ENTRIES = 128;
 const resourceRef = (resourceId: string) => createHash('sha256').update('shared-task:' + resourceId).digest('hex').slice(0, 16);
 interface Binding {
   host: SharedTaskHost;
-  stop(): Promise<void>;
+  stop(handoff?: boolean): Promise<void>;
   dbEpoch: number;
   database: object;
   creationState: SharedTaskCreationState;
@@ -40,6 +40,7 @@ interface Binding {
 }
 let binding: Binding | null = null;
 let generation = 0;
+const retirements = new Set<Promise<void>>();
 const authorizeDenyWarnAt = new Map<string, number>();
 
 function warnAuthorizeDenied(resourceId: string, reason: string, memberVersion?: number): void {
@@ -65,7 +66,14 @@ export function startSharedTaskRuntime(options: {
   changed(sharedTaskId: string): void;
 }): void {
   const previous = binding;
-  void previous?.stop().catch((error) => log.warn('sharedTask runtime disposal failed', error));
+  if (previous) {
+    const retirement = previous.stop(true);
+    retirements.add(retirement);
+    void retirement.then(() => retirements.delete(retirement), error => {
+      retirements.delete(retirement);
+      log.warn('sharedTask runtime disposal failed', error);
+    });
+  }
   const db = getCurrentDbClientSnapshot();
   const ownerAccountId = getCurrentUserId();
   if (!db || !ownerAccountId) return;
@@ -157,23 +165,48 @@ export function startSharedTaskRuntime(options: {
       refreshing = false;
     }
   };
+  let flight: Promise<void> | undefined;
+  const schedule = () => {
+    if (!flight) flight = refresh().finally(() => { flight = undefined; });
+  };
   const requestSync = () => {
     syncRequested = true;
     lastServerReadAt = undefined;
     forgetSharedTaskList();
-    void refresh();
+    schedule();
   };
-  const timer = setInterval(() => { void refresh(); }, LOCAL_JOURNAL_REFRESH_MS);
+  const timer = setInterval(schedule, LOCAL_JOURNAL_REFRESH_MS);
   timer.unref?.();
-  binding = { host, dbEpoch: db.clientEpoch, database: db.client, creationState, ownerAccountId, region, current, rebindIfStable, requestSync, stop() {
+  binding = { host, dbEpoch: db.clientEpoch, database: db.client, creationState, ownerAccountId, region, current, rebindIfStable, requestSync, stop(handoff = false) {
     stopped = true;
     clearInterval(timer);
     if (binding?.host === host) setSharedTaskDispatchHost(null);
-    return host.dispose();
+    const disposal = host.dispose(handoff);
+    if (!handoff) return disposal;
+    return Promise.allSettled([disposal, flight]).then(([result]) => {
+      if (result.status === 'rejected') throw result.reason;
+    });
   } };
   authorizeDenyWarnAt.clear();
   setSharedTaskDispatchHost(host);
-  void refresh();
+  schedule();
+}
+
+export function captureSharedTaskRuntimeHandoff() {
+  const original = binding;
+  if (!original?.current()) throw new Error('SharedTask runtime unavailable');
+  const assertStopped = () => {
+    if (binding !== original || original.current()) throw new Error('SharedTask runtime replaced');
+  };
+  return {
+    assertStopped,
+    async stopAndDrain() {
+      if (binding !== original || !original.current()) throw new Error('SharedTask runtime replaced');
+      const results = await Promise.allSettled([original.stop(true), ...retirements]);
+      for (const result of results) if (result.status === 'rejected') throw result.reason;
+      assertStopped();
+    },
+  };
 }
 
 export function requestSharedTaskAuthoritySync(): void {

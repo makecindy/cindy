@@ -3629,7 +3629,7 @@ function compactToolInputForMemory(input: unknown, toolName: string, acp?: AcpTo
   if (!acp && typeof obj.command === 'string') {
     slim.command =
       obj.command.length > LONG_TURN_COMPACT_COMMAND_PREVIEW_CHARS
-        ? obj.command.slice(0, LONG_TURN_COMPACT_COMMAND_PREVIEW_CHARS)
+        ? structuredClone(obj.command.slice(0, LONG_TURN_COMPACT_COMMAND_PREVIEW_CHARS))
         : obj.command;
   }
   if (Array.isArray(obj.changes)) {
@@ -3716,7 +3716,7 @@ function _compactLongTurnToolPayloads(sessionId: string, maxCompactEnd?: number)
       if (typeof row.content !== 'string' || !canCompactToolResultContent(row.content)) continue;
       const compacted: ChatMessage = {
         ...row,
-        content: row.content.slice(0, LONG_TURN_COMPACT_RESULT_PREFIX_CHARS),
+        content: structuredClone(row.content.slice(0, LONG_TURN_COMPACT_RESULT_PREFIX_CHARS)),
         payloadCompacted: true,
       };
       nextMessages[i] = compacted;
@@ -4934,6 +4934,7 @@ function applyInputProjection(
       agentMeta: Record<string, unknown> | null;
     } | null;
   } = { payload: null };
+  const beforeProjection = sessions.get(projection.sessionId);
   setState(projection.sessionId, (s) => {
     const persistedMessageIds = new Set(
       s.messages.filter((message) => !message.isPendingPersist).map((message) => message.clientId),
@@ -5146,6 +5147,7 @@ function applyInputProjection(
       ...(authRetryProjectionError ? { _authRetryPersistOnProjectionError: undefined } : {}),
     };
   }, { fromInputProjection: true });
+  logAutoResumeHandoffBanner(projection.sessionId, beforeProjection, sessions.get(projection.sessionId));
   if (deferredPersistFromProjection.payload) {
     persistTurnErrorDeferredTracked(
       projection.sessionId,
@@ -7696,8 +7698,86 @@ function dispatchStreamEventPayload(
     resolvedContent,
   } as CCAgentStreamEvent;
   supersedeInputProjectionOnTerminalEvent(sessionId, streamEvent);
+  const beforeError = event.type === 'error' ? sessions.get(sessionId) : undefined;
   setState(sessionId, (s) => handleStreamEvent(s, streamEvent), { deferNotification });
+  if (event.type === 'error') logErrorBannerOutcome(sessionId, event.data, beforeError, sessions.get(sessionId));
   scheduleWakeBridgeReconciliation(sessionId);
+}
+
+type ErrorBannerSuppression = 'ignored' | 'retrying' | 'auto-resume' | 'planned-upgrade';
+
+function hasAutoResumePendingCard(state: SessionChatState): boolean {
+  return state.messages.some((message) => message.clientId === AUTO_RESUME_PENDING_CLIENT_ID);
+}
+
+function errorBannerSuppression(
+  data: unknown,
+  before: SessionChatState | undefined,
+  after: SessionChatState | undefined,
+): ErrorBannerSuppression | null {
+  if (!after || after === before) return 'ignored';
+  if (!isTerminalErrorData(data)) return 'retrying';
+  if (after.error !== null) return null;
+  return hasAutoResumePendingCard(after) ? 'auto-resume' : 'planned-upgrade';
+}
+
+function logErrorBannerSurfaced(
+  sessionId: string,
+  fields: { sdkError: string | null; message: string; autoResumeExhausted?: true },
+  state: SessionChatState | undefined,
+): void {
+  bannerErrLog.error(
+    'SDK error surfaced to user',
+    JSON.stringify({
+      sessionId,
+      sdkError: fields.sdkError,
+      message: fields.message,
+      sdkSessionId: state?.sdkSessionId ?? null,
+      model: state?.lastAgentMeta?.model ?? null,
+      ...(fields.autoResumeExhausted ? { autoResumeExhausted: true } : {}),
+    }),
+  );
+}
+
+function logErrorBannerOutcome(
+  sessionId: string,
+  data: unknown,
+  before: SessionChatState | undefined,
+  after: SessionChatState | undefined,
+): void {
+  const errData = (data as { message?: string; sdkError?: string } | null) ?? {};
+  const message = redactSensitiveText(errData.message ?? '');
+  const sdkError = errData.sdkError ?? null;
+  const suppression = errorBannerSuppression(data, before, after);
+  if (suppression === null) {
+    logErrorBannerSurfaced(sessionId, { sdkError, message }, after);
+    return;
+  }
+  bannerErrLog.info(
+    'SDK error suppressed (no banner shown)',
+    JSON.stringify({
+      sessionId,
+      sdkError,
+      message,
+      isTerminal: isTerminalErrorData(data),
+      suppressed: true,
+      reason: suppression,
+    }),
+  );
+}
+
+function logAutoResumeHandoffBanner(
+  sessionId: string,
+  before: SessionChatState | undefined,
+  after: SessionChatState | undefined,
+): void {
+  if (!before || !after || after.error === null || after.error === before.error) return;
+  if (!hasAutoResumePendingCard(before) || hasAutoResumePendingCard(after)) return;
+  logErrorBannerSurfaced(
+    sessionId,
+    { sdkError: null, message: redactSensitiveText(after.error), autoResumeExhausted: true },
+    after,
+  );
 }
 
 function clearTextDeltaFlushTimer(): void {
@@ -8383,7 +8463,9 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
                 data: event.data,
               } as CCAgentStreamEvent;
               supersedeInputProjectionOnTerminalEvent(sessionId, terminalErrorEvent);
+              const beforeError = sessions.get(sessionId);
               setState(sessionId, (s) => handleStreamEvent(s, terminalErrorEvent));
+              logErrorBannerOutcome(sessionId, event.data, beforeError, sessions.get(sessionId));
               if (
                 isCindyGatewayProxyTokenInvalid ||
                 (preSnap.remoteHostId && preSnap.agentKind === 'claude-code')
@@ -8476,23 +8558,6 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
           : s,
       );
       queueMicrotask(_trimMessagesIfNeeded);
-    }
-
-    if (event.type === 'error') {
-      const errData = (event.data as { message?: string; sdkError?: string }) ?? {};
-      const errMsg = redactSensitiveText(errData.message ?? '');
-      const sdkError = errData.sdkError ?? null;
-      const snap = getOrCreateState(sessionId);
-      bannerErrLog.error(
-        'SDK error surfaced to user',
-        JSON.stringify({
-          sessionId,
-          sdkError,
-          message: errMsg,
-          sdkSessionId: snap.sdkSessionId ?? null,
-          model: snap.lastAgentMeta?.model ?? null,
-        }),
-      );
     }
   };
   bindIpc(
@@ -17921,6 +17986,16 @@ function getAgentSwitchIntentRev(sessionId: string): number {
   return sessions.get(sessionId)?.agentSwitchIntentRev ?? 0;
 }
 
+const intentPushListeners = new Set<(id: string) => void>();
+
+function onAgentSwitchIntentPush(sessionId: string, invalidate: () => void): () => void {
+  const listener = (id: string) => {
+    if (id === sessionId) invalidate();
+  };
+  intentPushListeners.add(listener);
+  return () => { intentPushListeners.delete(listener); };
+}
+
 function normalizeAgentSwitchIntent(value: unknown): AgentSwitchIntentRecord | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const item = value as Record<string, unknown>;
@@ -18068,8 +18143,13 @@ function mirrorSessionFields(
     | undefined,
 ): void {
   if (!sessionId || !patch) return;
-  if (patch.agentSwitchIntentCanceled === true) clearAgentSwitchIntent(sessionId);
-  if ('agentSwitchIntent' in patch) mirrorAgentSwitchIntent(sessionId, patch.agentSwitchIntent);
+  if (patch.agentSwitchIntentCanceled === true || 'agentSwitchIntent' in patch) {
+    const intent = patch.agentSwitchIntentCanceled === true ? null : patch.agentSwitchIntent;
+    if (intent === null || normalizeAgentSwitchIntent(intent)) {
+      for (const listener of intentPushListeners) listener(sessionId);
+      mirrorAgentSwitchIntent(sessionId, intent);
+    }
+  }
   const pluginEngineFlip = isPluginEngineKind(patch.agentKind);
   if (patch.agentKind === 'cc' || patch.agentKind === 'codex' || patch.agentKind === 'pi' || pluginEngineFlip) {
     const nextKind = pluginEngineFlip ? 'claude-code' : dbToMakerAgentKind(patch.agentKind as string);
@@ -18230,6 +18310,7 @@ export const makerChatStore = {
   clearAgentSwitchIntent,
   getAgentSwitchIntent,
   getAgentSwitchIntentRev,
+  onAgentSwitchIntentPush,
   mirrorAgentSwitchIntent,
   setContextWindow,
   enterView,
@@ -18976,10 +19057,12 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
           : undefined;
       const skippedKeys = normalizeAskSkippedKeys(c.skippedKeys);
       const answeredBy = normalizeAskQuestionResponder(c.answeredBy);
+      const askUserImages = status === 'answered' ? parseAskUserImages(c.images) : undefined;
       const hasLegacyReply = typeof c.reply === 'string' && c.reply.trim().length > 0;
       const hasAnswerOrSkip = Boolean(
         (answers && Object.keys(answers).length > 0) ||
         (skippedKeys && skippedKeys.length > 0) ||
+        askUserImages?.length ||
         hasLegacyReply,
       );
       const resolvedStatus = status === 'answered' && hasAnswerOrSkip ? 'answered' : 'expired';
@@ -18995,8 +19078,6 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         : typeof c.reply === 'string'
           ? c.reply
           : null;
-
-      const askUserImages = resolvedStatus === 'answered' ? parseAskUserImages(c.images) : undefined;
 
       return {
         clientId: m.clientId,
@@ -19112,7 +19193,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
     if (m.role === 'assistant' && m.agentMeta?.modelChange) {
       return {
         clientId: m.clientId, role: 'assistant' as const, content: '', isStreaming: false,
-        systemCardType: 'agent-switch' as const, systemCardData: { ...m.agentMeta.modelChange },
+        systemCardType: 'agent-switch' as const, systemCardData: { ...m.agentMeta.modelChange, dispatchModelBoundary: true },
       };
     }
     const taskMove = m.role === 'assistant' ? m.agentMeta?.taskMove : undefined;

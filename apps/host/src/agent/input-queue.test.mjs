@@ -2527,6 +2527,20 @@ test('panel holders retire independently and a queued compact rechecks the origi
   assert.equal(h.maker.getSession(id), null);
 });
 
+test('native expansion rechecks admission in the serialized queue before changing the projection', async () => {
+  const h = createHarness();
+  let permitted = true;
+  const queued = h.queue.setExpandedLocal('task-7', true, undefined, () => {
+    if (!permitted) throw Error('writer retired');
+  });
+  permitted = false;
+  await assert.rejects(queued, /writer retired/);
+  assert.equal(h.queue.projection('task-7').queueExpanded, false);
+  await assert.rejects(h.queue.setExpandedLocal('task-7', true, { expectedClearBoundaryMs: 123 }, () => {}));
+  assert.equal(h.queue.projection('task-7').queueExpanded, false);
+  assert.equal((await h.queue.setExpandedLocal('task-7', true, undefined, () => {})).queueExpanded, true);
+});
+
 test('setExpanded, setInteractionLock, setEditLock, clearSession update projection state', async () => {
   const h = createHarness();
   let proj = await h.queue.setExpanded('task-7', true);
@@ -3254,6 +3268,29 @@ test('a queued row another controller is editing cannot be steered', async () =>
 });
 
 const trustedHandoff = fields => ({ validateTarget: async () => ({ ok: true }), taskActionDeliveryGuard: async () => {}, ...fields });
+
+test('silent script dispatch hands the original archive policy to the last queued turn', { timeout: 30_000 }, async t => {
+  const archived = Promise.withResolvers();
+  const calls = [];
+  const h = createHarness({ onQuietSilentTurnArchive(id, policy) {
+    calls.push({ id, policy });
+    archived.resolve();
+  } });
+  t.after(() => h.queue.dispose());
+  const id = 'silent-script';
+  const policy = { startedAtMs: 100, priorArchivedAt: 50, createdForSilentDispatch: false };
+  const handoff = trustedHandoff({ silent: true, origin: { kind: 'scheduler', scheduleId: 'weekly', scheduleName: 'Weekly' } });
+  await enqueueUntilSent(h, id, { clientId: 'first', text: 'first' }, 1, { ...handoff, quietArchiveOnSilentComplete: policy });
+  await h.queue.enqueue(id, { clientId: 'second', text: 'second' }, handoff);
+  const second = Promise.withResolvers();
+  t.after(h.maker.onSent(sessionId => { if (sessionId === id) second.resolve(); }));
+  h.maker.getSession(id).emit({ type: 'done', data: {} });
+  await second.promise;
+  assert.deepEqual(calls, []);
+  h.maker.getSession(id).emit({ type: 'done', data: {} });
+  await archived.promise;
+  assert.deepEqual(calls, [{ id, policy }]);
+});
 
 for (const [kind, handoff] of [
   ['scheduler', trustedHandoff({ origin: { kind: 'scheduler', scheduleId: 'schedule', scheduleName: 'Fixture', runId: 'run' } })],
@@ -6377,6 +6414,18 @@ test('idle release: a task still releases on schedule after a desktop hold', asy
   assert.equal(h.maker.getSession(id), null, 'the next scan releases the idle task');
 });
 
+test('idle release: the Orca Worker watcher reads no settings while Desktop holds the profile', async t => {
+  let reads = 0;
+  const h = createHarness({ readClaudeIdleMinutes: () => 30, readOrcaWorkerIdleMinutes: () => { reads += 1; return 0; } });
+  t.after(() => h.queue.dispose());
+  h.queue.holdForDesktop('Desktop is using the profile');
+  await h.queue.scanIdleRelease();
+  assert.equal(reads, 0, 'a held profile is not read');
+  assert.equal(await h.queue.releaseDesktopHold(), true);
+  await h.queue.scanIdleRelease();
+  assert.equal(reads, 1, 'the watcher resumes once the hold is released');
+});
+
 test('idle release: a Claude turn\'s start and end reach background-activity detection', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-11-15T00:00:00Z') });
   const { recordClaudeApiActivity, getClaudeSessionBackgroundActivity, resetClaudeBackgroundActivityForTests } =
@@ -6472,6 +6521,41 @@ test('a send to a task whose directory was in another owner\'s namespace does no
   assert.equal(existsSync(other), false, 'the other owner\'s folder is not recreated');
   assert.equal(h.maker.getSession('other-owner-dir') ?? null, null, 'no Agent started');
 });
+
+for (const readiness of ['ready', 'gone']) {
+  test('archived ordinary task with removed worktree resumes only after host restoration: ' + readiness, async t => {
+    signInUnitOwner();
+    const id = 'resume-archived-' + readiness;
+    const repo = mkdtempSync(path.join(os.tmpdir(), 'cindy-host-archive-'));
+    t.after(() => rmSync(repo, { recursive: true, force: true }));
+    const worktree = path.join(repo, '.cindy-worktrees', id);
+    let status = 'archived';
+    const restored = [];
+    const h = createHarness({
+      statDirectory: undefined,
+      readSession: async () => ({ id, status, agentKind: 'claude-code', model: 'm', workingDir: worktree,
+        worktreePath: worktree, providerId: 'xd', permissionMode: 'ask', planModeEnabled: false }),
+      restoreArchivedSessionForSend: async sessionId => { assert.equal(sessionId, id); status = 'active'; },
+      restoreManagedWorktree: async (sessionId, directory) => {
+        restored.push({ sessionId, directory, status });
+        if (readiness === 'ready') mkdirSync(worktree, { recursive: true });
+        return readiness;
+      },
+    });
+    t.after(() => h.queue.dispose());
+    await h.queue.enqueue(id, { clientId: 'continue-1', text: 'keep the input' }, undefined, {});
+    await waitFor(() => h.maker.getSession(id)?.sent.length || h.queue.projection(id).error);
+    assert.deepEqual(restored[0], { sessionId: id, directory: worktree, status: 'active' });
+    if (readiness === 'ready') {
+      assert.equal(h.maker.getSession(id)?.workDir, worktree);
+      assert.equal(h.maker.getSession(id)?.sent.length, 1);
+    } else {
+      assert.equal(h.maker.getSession(id) ?? null, null);
+      assert.equal(existsSync(worktree), false);
+      assert.match(JSON.stringify(h.queue.projection(id)), /keep the input/);
+    }
+  });
+}
 
 test('a send to a task whose managed worktree is gone fails at once without a recovery directory', async t => {
   const repo = mkdtempSync(path.join(os.tmpdir(), 'cindy-host-worktree-repo-'));
@@ -7357,11 +7441,11 @@ test('auto-resume Antigravity transient 400: Host fails fast on fresh first beat
   }
 });
 
-test('auto-resume Antigravity stale model catalog with model-group routing: Host requires context and rebuilds once with a continuation', async t => {
+test('auto-resume Antigravity stale model catalog with model-group routing: Host recovers fresh first beat, caps consecutive rebuilds at 2, and rebuilds on manual retry', async t => {
   const AGY_PROVIDER = 'acp-plugin:_root__cindy-antigravity-acp:agy';
   const AGY_STALE_CATALOG = {
     reason: 'acp-request-failed',
-    message: 'ACP session/prompt failed (-32603): agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M535: model not found',
+    message: 'ACP session/prompt failed (-32603): failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found',
     isTerminal: true,
   };
   const agyOverrides = {
@@ -7392,14 +7476,39 @@ test('auto-resume Antigravity stale model catalog with model-group routing: Host
     return r.h.maker.sessions.get('r');
   };
 
-  const fresh = await resumeHarness(t, agyOverrides);
+  const emitStaleCatalog = session => {
+    const token = session.sendOptions.at(-1)?.turnAttemptToken;
+    session.emit({
+      type: 'error',
+      data: AGY_STALE_CATALOG,
+      ...(typeof token === 'number' ? { turnAttemptToken: token } : {}),
+    });
+  };
+
+  const fresh = await resumeHarness(t, { ...agyOverrides, hasAssistantProgressAfter: async () => false });
   try {
-    fresh.session.emit({ type: 'error', data: AGY_STALE_CATALOG });
+    const firstSession = fresh.session;
+    emitStaleCatalog(firstSession);
     await settle();
-    assert.equal(fresh.response.writableEnded, true, 'fresh first-beat stale catalog must fail fast');
-    assert.equal(fresh.streamed().find(e => e.type === 'error')?.autoResumePending, undefined);
-    assert.equal(fresh.errorRows().length, 1);
-    assert.equal(fresh.session.sent.length, 1);
+    assert.equal(fresh.response.writableEnded, false, 'fresh first-beat stale catalog must auto-rebuild');
+    const pending = fresh.streamed().find(e => e.type === 'error')?.autoResumePending;
+    assert.equal(pending?.reason, ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON);
+    assert.equal(pending?.attempt, 1);
+    assert.equal(pending?.maxAttempts, ACP_TRANSIENT_MODEL_CATALOG_MAX_CONSECUTIVE_ATTEMPTS);
+    const secondSession = await waitForRebuild(fresh, firstSession);
+    assert.ok(secondSession && secondSession !== firstSession, 'fresh first-beat stale agy process must be closed and rebuilt');
+    assert.equal(String(secondSession.sent.at(-1)), 'long job', 'fresh first-beat rebuild without prior progress must replay the original prompt');
+    secondSession.resumedFromNativeSession = true;
+    emitStaleCatalog(secondSession);
+    await settle();
+    const thirdSession = await waitForRebuild(fresh, secondSession);
+    assert.ok(thirdSession && thirdSession !== secondSession, 'second fresh first-beat stale catalog must rebuild once more');
+    assert.equal(String(thirdSession.sent.at(-1)), 'long job', 'second fresh first-beat rebuild with zero progress must still replay the original prompt');
+    thirdSession.emit({ type: 'text', data: { text: 'first-beat recovered', isFinal: true } });
+    thirdSession.emit({ type: 'done', data: {} });
+    await settle();
+    assert.equal(fresh.response.writableEnded, true);
+    assert.deepEqual(fresh.errorRows(), []);
   } finally {
     t.mock.timers.reset();
     await fresh.h.queue.dispose();
@@ -7452,22 +7561,35 @@ test('auto-resume Antigravity stale model catalog with model-group routing: Host
   try {
     const firstSession = repeated.session;
     firstSession.emit({ type: 'text', data: { text: 'inspected files', isFinal: true } });
-    firstSession.emit({ type: 'error', data: AGY_STALE_CATALOG });
+    emitStaleCatalog(firstSession);
     await settle();
-    const rebuiltSession = await waitForRebuild(repeated, firstSession);
-    assert.ok(rebuiltSession && rebuiltSession !== firstSession);
-    rebuiltSession.resumedFromNativeSession = true;
-    rebuiltSession.emit({ type: 'error', data: AGY_STALE_CATALOG });
+    const secondSession = await waitForRebuild(repeated, firstSession);
+    assert.ok(secondSession && secondSession !== firstSession);
+    secondSession.resumedFromNativeSession = true;
+    emitStaleCatalog(secondSession);
     await settle();
-    for (let i = 0; i < 20; i += 1) {
+    const thirdSession = await waitForRebuild(repeated, secondSession);
+    assert.ok(thirdSession && thirdSession !== secondSession, 'second consecutive stale catalog must rebuild once more');
+    thirdSession.resumedFromNativeSession = true;
+    emitStaleCatalog(thirdSession);
+    await settle();
+    for (let i = 0; i < 30; i += 1) {
       t.mock.timers.tick(500);
       await settle();
     }
-    assert.equal(repeated.h.maker.sessions.get('r'), rebuiltSession, 'a second stale catalog in a row must not rebuild again');
+    assert.equal(repeated.h.maker.sessions.get('r'), thirdSession, 'a third stale catalog in a row must not auto-rebuild again');
     assert.equal(repeated.response.writableEnded, true);
     const last = repeated.streamed().filter(e => e.type === 'error').at(-1);
     assert.equal(last.autoResumePending, undefined);
     assert.equal(repeated.errorRows().length, 1);
+
+    await repeated.h.queue.retryLastError('r');
+    const manualRebuiltSession = await waitForRebuild(repeated, thirdSession);
+    assert.ok(manualRebuiltSession && manualRebuiltSession !== thirdSession, 'manual retryLastError must close and rebuild the poisoned agy process');
+    manualRebuiltSession.emit({ type: 'text', data: { text: 'recovered on manual retry', isFinal: true } });
+    manualRebuiltSession.emit({ type: 'done', data: {} });
+    await settle();
+    assert.equal(repeated.h.queue.projection('r').error, null);
   } finally {
     t.mock.timers.reset();
     await repeated.h.queue.dispose();

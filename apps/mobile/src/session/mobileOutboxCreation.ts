@@ -1,3 +1,4 @@
+import { onDemandWorktreeRequest } from '@cindy/maker-shared/worktree-paths';
 import {
   isPreconditionFailedRemoteError,
   type CreateSessionAndEnqueueRequest,
@@ -271,6 +272,9 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
         }
         const eligibility = resolveWorktreeEligibility(detected, wt.workingDir);
         if (eligibility.status === 'ineligible') {
+          if (wt.onDemand || wt.baseRepo) {
+            throw new OutboxCreationError('worktree', i18n.t('session.new.worktreeDetectFailed'));
+          }
           const previousWorktree = wt;
           if (previousWorktree.createStarted) {
             await discardStartedWorktree(host, currentRecord, previousWorktree);
@@ -343,6 +347,7 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
             }
           }
           const createRequest = buildWorktreeCreateRequest({
+            ...onDemandWorktreeRequest(wt.onDemand === true && detected.supportsOnDemand === true && !effectiveDraft.pluginEngine, effectiveDraft.agentKind, effectiveDraft.agentDeviceId),
             sessionId: currentRecord.item.sessionId,
             eligibility: { status: 'eligible', baseRepo, sourceBranch },
             sourceBranch,
@@ -651,6 +656,7 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
         ? {
             worktree: {
               workingDir: wt.workingDir,
+              ...onDemandWorktreeRequest(wt.onDemand === true && !effectiveDraft.pluginEngine, effectiveDraft.agentKind, effectiveDraft.agentDeviceId),
               ...(wt.baseRepo ? { baseRepo: wt.baseRepo } : {}),
               ...(wt.sourceBranch ? { sourceBranch: wt.sourceBranch } : {}),
               recoveryKey: wt.recoveryKey,

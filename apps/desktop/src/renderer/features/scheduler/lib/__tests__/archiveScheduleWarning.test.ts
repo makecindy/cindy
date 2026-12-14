@@ -5,6 +5,7 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 
 import type { TFunction } from 'i18next';
 
@@ -117,6 +118,19 @@ describe('loadActiveBoundScheduleNames', () => {
     expect(mocks.getSessionScheduleBindings).not.toHaveBeenCalled();
     expect(mocks.ensure).not.toHaveBeenCalled();
     expect([...result]).toEqual([['a', ['Remote']]]);
+  });
+
+  it('共享任务访客不向房主直取绑定,直接用镜像里已有的快照', async () => {
+    const peer = sharedTaskHostPeer('shared-task', 'host-device');
+    mocks.getSessionScheduleBindings.mockReturnValue([
+      { id: 'm', name: 'Mirrored', status: 'active', targetSessionId: 'a' },
+    ]);
+
+    const result = await loadActiveBoundScheduleNames([{ id: 'a', deviceLinkDeviceId: peer }]);
+
+    expect(mocks.invoke).not.toHaveBeenCalled();
+    expect(mocks.ensure).not.toHaveBeenCalled();
+    expect(result.get('a')).toEqual(['Mirrored']);
   });
 
   it('远程直取失败或超时时退回镜像里已有的快照', async () => {

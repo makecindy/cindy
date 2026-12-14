@@ -15,7 +15,7 @@ import {
 } from '../../../desktop/src/main/maker-ipc/workerPermissionPreference.js';
 import type { OrcaWorkerPermissionMode } from '../../../desktop/src/shared/orca-worker-permission-mode.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
-import { captureHostTaskWriteAdmission, type HostTaskWriteAdmissionDeps } from '../agent/provisional-session-commit.js';
+import { assertHostTaskOwner, captureHostTaskWriteAdmission, type HostTaskWriteAdmissionDeps } from '../agent/provisional-session-commit.js';
 import type { HostIpcHandlerContext } from '../ipc-bindings/index.js';
 
 type Call = Pick<HostIpcHandlerContext, 'owner' | 'signal' | 'assertCallerAuthorized' | 'callerDocument'>;
@@ -25,6 +25,7 @@ export interface SessionToolsPorts {
   authority: HostTaskWriteAdmissionDeps;
   ownerDir(): string;
   profileDir(): string;
+  profileLease(): Guard & { assertDeliveryCurrent?: Guard };
   publish(channel: string, payload: unknown): void;
   setQueueExpanded(sessionId: string, expanded: boolean): Promise<unknown>;
   branchPreferences: {
@@ -61,15 +62,25 @@ export function createHostSessionTools(ports: SessionToolsPorts) {
     check();
     return check;
   };
-  const writeGuard = (call: Call): Guard => {
+  const writeGuard = (call: Call, lease = ports.profileLease()): Guard => {
     authorize(call);
     const admission = captureHostTaskWriteAdmission(authority, call);
     const check = () => {
       authorize(call);
       admission();
+      lease();
     };
     check();
     return check;
+  };
+  const deliveryGuard = (call: Call, lease = ports.profileLease()): Guard => {
+    return () => {
+      call.signal.throwIfAborted();
+      authorize(call);
+      assertHostTaskOwner(authority, call.owner);
+      if (typeof lease.assertDeliveryCurrent === 'function') lease.assertDeliveryCurrent();
+      else lease();
+    };
   };
   const snapshotFile = createMyIssuesSnapshotFile(() => path.join(ports.ownerDir(), 'my-issues-snapshot.json'));
   const issues = new MyIssuesService({
@@ -91,7 +102,7 @@ export function createHostSessionTools(ports: SessionToolsPorts) {
 
   const branchPreference = (call: Call, channel: string, request: unknown) => {
     const handlers = new Map<string, IpcHandler>();
-    let checkWrite: Guard;
+    let deliver: Guard;
     registerNewMakerWorktreeBranchPreferenceHandler({ handle: (name, handler) => handlers.set(name, handler) }, {
       isDeviceLinkInvoke: () => false,
       assertTrustedCaller: () => authorize(call),
@@ -102,11 +113,13 @@ export function createHostSessionTools(ports: SessionToolsPorts) {
         return preference;
       },
       applyPreference(input) {
-        checkWrite = writeGuard(call);
-        return ports.branchPreferences.apply(input, checkWrite);
+        const lease = ports.profileLease();
+        const check = writeGuard(call, lease);
+        deliver = typeof lease.assertDeliveryCurrent === 'function' ? deliveryGuard(call, lease) : check;
+        return ports.branchPreferences.apply(input, check);
       },
       broadcast(name, snapshot) {
-        checkWrite();
+        deliver();
         ports.publish(name, snapshot);
       },
     });
@@ -143,25 +156,31 @@ export function createHostSessionTools(ports: SessionToolsPorts) {
         return describeWorkerPermissionPreference(override);
       }
       const confirmed = readWorkerPermissionResetConfirmation(raw);
-      const check = writeGuard(call);
+      const lease = ports.profileLease();
+      const check = writeGuard(call, lease);
+      const deliver = typeof lease.assertDeliveryCurrent === 'function' ? deliveryGuard(call, lease) : check;
       await ports.workerPermission.reset(check, confirmed ? undefined : override => assertWorkerPermissionReset(false, override));
-      check();
+      deliver();
       ports.publish(MAKER_PUSH.WORKER_CREATION_PREFS_APPLY, { workerPermissionMode: null, ownerStamp: call.owner });
       return describeWorkerPermissionPreference(null);
     },
     [MAKER_INVOKE.MAKER_MEMORY_RESET]: async (call: Call) => {
       const check = writeGuard(call);
+      const deliver = deliveryGuard(call);
       const memory = ports.memory();
       if (!memory) throwIpcError('PRECONDITION_FAILED', 'Memory is unavailable');
-      const result = await memory.resetAll();
-      check();
+      const result = await memory.resetAll(check);
+      deliver();
       return result;
     },
     [MAKER_INVOKE.HELP_ASK]: (call: Call, request: unknown) => {
       const check = readGuard(call);
       return ask(request, check);
     },
-    [MAKER_INVOKE.HELP_FEEDBACK_CREATE]: (call: Call, raw: unknown) => feedback.create(raw, writeGuard(call)),
+    [MAKER_INVOKE.HELP_FEEDBACK_CREATE]: (call: Call, raw: unknown) => {
+      const check = writeGuard(call);
+      return feedback.create(raw, check, deliveryGuard(call));
+    },
     [MAKER_INVOKE.MY_ISSUES_SNAPSHOT]: async (call: Call) => {
       const check = readGuard(call);
       const snapshot = await handleMyIssuesSnapshot({ read: snapshotFile.read });
