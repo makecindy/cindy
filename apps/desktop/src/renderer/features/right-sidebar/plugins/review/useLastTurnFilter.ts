@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 
-import { useTurnChangeSets } from '@/components/chat/useTurnChangeSets';
+import { useTurnChangeSetList } from '@/components/chat/useTurnChangeSets';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { turnChangeReadApiFor } from '@/lib/gitReviewTransport';
 import { resolveToolFilePath } from '@/lib/localPathResolver';
@@ -35,7 +35,10 @@ export function useLastTurnFilter(
   deviceId: string | null = null,
 ) {
   const activeSession = enabled && repoRoot && remoteHostId === null ? sessionId : null;
-  const changeSets = useTurnChangeSets(activeSession ?? undefined, remoteHostId);
+  const { summaries: changeSets, status, retry: retryList } = useTurnChangeSetList(
+    activeSession ?? undefined,
+    remoteHostId,
+  );
   const subscribe = useCallback(
     (onChange: () => void) => {
       if (!sessionId || !enabled) return () => undefined;
@@ -66,7 +69,6 @@ export function useLastTurnFilter(
   }, [snapshot, changeSets, repoRoot, activeSession]);
 
   const [retry, setRetry] = useState(0);
-  const refresh = useCallback(() => setRetry((value) => value + 1), []);
   const owner = getDataOwnerGeneration();
   const request = useMemo(
     () => activeSession && repoRoot && truncated
@@ -110,5 +112,14 @@ export function useLastTurnFilter(
 
   const loaded = result?.request === request ? result : null;
   const merged = useMemo(() => loaded ? new Set([...paths, ...loaded.extra]) : paths, [paths, loaded]);
-  return { paths: merged, loading: Boolean(request && !loaded), partial: loaded?.partial ?? false, refresh };
+  const refresh = useCallback(() => {
+    if (status === 'failed') retryList();
+    if (loaded?.partial) setRetry((value) => value + 1);
+  }, [status, retryList, loaded]);
+  return {
+    paths: merged,
+    loading: status === 'loading' || Boolean(request && !loaded),
+    partial: status === 'failed' || Boolean(loaded?.partial),
+    refresh,
+  };
 }

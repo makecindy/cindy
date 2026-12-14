@@ -10,6 +10,8 @@ const chat = vi.hoisted(() => {
   const listeners = new Set<() => void>();
   return {
     listeners,
+    retryList: vi.fn(),
+    status: 'ready',
     getTurnChangeSets: vi.fn(),
     readApi: vi.fn(),
     snapshot: { messages: [] as ChatMessage[] },
@@ -33,9 +35,9 @@ vi.mock('@/lib/makerChatStore', () => ({
 }));
 
 vi.mock('@/components/chat/useTurnChangeSets', () => ({
-  useTurnChangeSets: (sessionId: string | undefined, remoteHostId: string | null | undefined) => {
+  useTurnChangeSetList: (sessionId: string | undefined, remoteHostId: string | null | undefined) => {
     chat.useTurnChangeSetsCalls.push({ sessionId, remoteHostId });
-    return sessionId ? chat.changeSets : [];
+    return { summaries: sessionId ? chat.changeSets : [], status: chat.status, retry: chat.retryList };
   },
 }));
 
@@ -99,6 +101,8 @@ function publish(messages: ChatMessage[]): void {
 
 beforeEach(() => {
   chat.listeners.clear();
+  chat.retryList.mockReset();
+  chat.status = 'ready';
   chat.getTurnChangeSets.mockReset();
   chat.readApi.mockReset().mockReturnValue({ getTurnChangeSets: chat.getTurnChangeSets });
   chat.snapshot = { messages: [] };
@@ -307,6 +311,30 @@ describe('useLastTurnFilter subscriptions', () => {
     expect(chat.getTurnChangeSets).toHaveBeenCalledExactlyOnceWith('session-1', ['large']);
   });
 
+  it('retains tool paths and retries an unavailable list even without any captured IDs', () => {
+    chat.status = 'failed';
+    chat.snapshot = { messages: [
+      msg({ clientId: 'u1', role: 'user' }),
+      msg({ role: 'tool_use', toolName: 'Write', toolInput: { file_path: '/repo/tool.ts' } }),
+    ] };
+    const view = renderHook(() => useLastTurnFilter('session-1', '/repo'));
+    expect(view.result.current.partial).toBe(true);
+    expect([...view.result.current.paths]).toEqual(['tool.ts']);
+    act(() => view.result.current.refresh());
+    expect(chat.retryList).toHaveBeenCalledTimes(1);
+    chat.status = 'loading';
+    view.rerender();
+    expect(view.result.current.loading).toBe(true);
+    chat.status = 'ready';
+    chat.changeSets = [mkChangeSet('cs', 'u1', '/repo', [
+      { id: 'f', path: 'captured.ts', oldPath: null, status: 'added', additions: 1, deletions: 0 },
+    ])];
+    view.rerender();
+    expect(view.result.current.partial).toBe(false);
+    expect(view.result.current.paths.has('captured.ts')).toBe(true);
+    expect(chat.getTurnChangeSets).not.toHaveBeenCalled();
+  });
+
   it('keeps known paths on a failed device read and supports retry', async () => {
     const { summary, detail } = truncatedSet();
     chat.snapshot = { messages: [msg({ clientId: 'u1', role: 'user' })] };
@@ -320,6 +348,7 @@ describe('useLastTurnFilter subscriptions', () => {
     act(() => view.result.current.refresh());
     await waitFor(() => expect(view.result.current.paths.has('pkg/file-54')).toBe(true));
     expect(view.result.current.partial).toBe(false);
+    expect(chat.retryList).not.toHaveBeenCalled();
   });
 
   it('drops late details after a new turn and stops reading remaining summaries', async () => {
