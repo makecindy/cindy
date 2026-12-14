@@ -14,6 +14,7 @@ vi.mock('../../im/feishu/notificationOrigin', () => ({
 import { hasFeishuOutputAssociation, readFeishuReplyInput } from '../../im/feishu/notificationOrigin';
 import { ChannelReplyUnavailableError } from '../../maker-ipc/channelReplyRequest';
 import { createScheduleReplyOriginFiles, scheduledReplyRequest, scheduleReplyOrigins, shouldSendScheduleOwnerNotification } from '../replyOrigin.desktop';
+import type { Scheduler, SchedulerInflightRunAttribution } from '@cindy/maker-scheduler';
 
 function fixture() {
   const records = new Map<string, string>();
@@ -24,6 +25,24 @@ function fixture() {
     async write(id: string, value: string) { records.set(id, value); },
   });
   return { capture, store: new ScheduleReplyOrigins(capture), records, revoke: () => { current = false; } };
+}
+async function persistDetachedOrigin(h: ReturnType<typeof fixture>, id = 'schedule') {
+  const request = { sessionId: 'A', clientId: 'input-A' };
+  await withScheduleReplyOrigin({ targetSessionId: 'A', request }, async () => {
+    await (await h.store.prepare(id, 'A'))();
+  });
+  await (await h.store.prepare(id, undefined, true))();
+}
+function attributionScheduler(
+  patch: Partial<SchedulerInflightRunAttribution> = {},
+  resolvedRunId = 'run',
+): Pick<Scheduler, 'resolveInflightRunForSession' | 'getInflightRunAttributions'> {
+  return {
+    resolveInflightRunForSession: sessionId => sessionId === 'ephemeral' ? resolvedRunId : undefined,
+    getInflightRunAttributions: () => [{
+      scheduleId: 'schedule', runId: 'run', phase: 'running', scheduleAttributed: true, ...patch,
+    }],
+  };
 }
 describe('scheduled reply provenance', () => {
   it('lets missing legacy provenance reach dispatch without granting a reply request', async () => {
@@ -219,6 +238,53 @@ describe('scheduled reply provenance', () => {
     expect(await h.store.read('schedule', 'task')).toBeNull();
     await (await h.store.prepare('unrelated', 'task'))();
     expect(h.records.has('unrelated')).toBe(false);
+  });
+  it('only reads an explicit detached schedule through its own live ephemeral run', async () => {
+    const h = fixture();
+    const request = { sessionId: 'A', clientId: 'input-A' };
+    await withScheduleReplyOrigin({ targetSessionId: 'A', request }, async () => {
+      await (await h.store.prepare('schedule', 'A'))();
+    });
+
+    const scheduler = attributionScheduler();
+    await expect(h.store.read('schedule', 'ephemeral', { runId: 'run', scheduler }))
+      .rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+
+    const commit = await h.store.prepare('schedule', undefined, true);
+    await expect(h.store.read('schedule', 'ephemeral', { runId: 'run', scheduler }))
+      .rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+    await commit();
+
+    const restarted = new ScheduleReplyOrigins(h.capture);
+    await expect(restarted.read('schedule', 'ephemeral')).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+    await expect(restarted.read('schedule', 'ephemeral', { runId: 'run', scheduler: null }))
+      .rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+    await expect(restarted.read('schedule', 'ephemeral', { runId: 'run', scheduler })).resolves.toBeNull();
+  });
+
+  it.each([
+    ['another source session', 'different-session', 'run', {}],
+    ['another run', 'ephemeral', 'other-run', {}],
+    ['another schedule', 'ephemeral', 'run', { scheduleId: 'other-schedule' }],
+    ['a non-running run', 'ephemeral', 'run', { phase: 'queued' }],
+    ['an unattributed run', 'ephemeral', 'run', { scheduleAttributed: false }],
+    ['a task-bound run', 'ephemeral', 'run', { targetSessionId: 'A' }],
+  ] as const)('rejects detached origin with %s', async (_label, sourceSessionId, resolvedRunId, patch) => {
+    const h = fixture();
+    await persistDetachedOrigin(h);
+    const scheduler = attributionScheduler(patch, resolvedRunId);
+    await expect(h.store.read('schedule', sourceSessionId, { runId: 'run', scheduler }))
+      .rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+  });
+
+  it('rejects detached origin records with a residual reply request', async () => {
+    const h = fixture();
+    await persistDetachedOrigin(h);
+    const raw = JSON.parse(h.records.get('schedule')!);
+    h.records.set('schedule', JSON.stringify({ ...raw, request: { sessionId: 'A', clientId: 'old-input' } }));
+    const scheduler = attributionScheduler();
+    await expect(h.store.read('schedule', 'ephemeral', { runId: 'run', scheduler }))
+      .rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
   });
   it('exits reply-origin context synchronously for detached work and restores it afterward', async () => {
     const h = fixture();
