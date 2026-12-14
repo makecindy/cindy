@@ -6858,9 +6858,9 @@
         "title": "Automatización del navegador",
         "description": "Un navegador para los Agents, separado de tu Chrome habitual",
         "toggleAria": "Alternar automatización del navegador",
-        "toggleHint": "El ajuste del navegador de este proyecto se aplica al iniciar o reiniciar sus sesiones de Agent.",
+        "toggleHint": "Las tareas de este proyecto compatibles con la actualización en vivo usan los nuevos ajustes del navegador a partir del siguiente turno.",
         "userDefaultScopeHint": "Aquí cambias el valor predeterminado de este equipo. Para cambiar la configuración de un proyecto remoto, abre Ajustes en el equipo donde se ejecuta el proyecto.",
-        "userDefaultToggleHint": "Al cambiar el valor predeterminado del navegador, Codex local se actualiza automáticamente cuando queda inactivo. Se conservan tus tareas y el historial del chat. Codex vuelve a cargar los ajustes de todas las herramientas integradas y da prioridad a los del proyecto. Pi y los demás Agents aplican el valor predeterminado del navegador la próxima vez que se inician o reinician.",
+        "userDefaultToggleHint": "Al cambiar el valor predeterminado del navegador, Codex local se actualiza cuando queda inactivo. Se conservan tus tareas y el historial del chat. Los ajustes del proyecto tienen prioridad.",
         "noProjectHint": "Abre Configuración desde una tarea de proyecto para activar o desactivar la automatización del navegador en ese proyecto.",
         "detected": "Detectado {{browser}}",
         "snapDetected": "Se detectó {{browser}} en formato Snap. El aislamiento de Snap impide que el navegador independiente acceda al directorio de perfil de Cindy; cambia al navegador de barra lateral o instala un paquete nativo (como Google Chrome .deb).",
@@ -7151,7 +7151,7 @@
       "description": "Establece los valores predeterminados de las herramientas o personalízalos para un proyecto. La configuración del proyecto tiene prioridad.",
       "empty": "No hay herramientas disponibles.",
       "toggleAria": "Activar o desactivar la herramienta {{name}}",
-      "toggleHint": "Las sesiones de Agent nuevas o reiniciadas adoptan estos ajustes de herramientas.",
+      "toggleHint": "Las tareas locales compatibles con la actualización en vivo usan los nuevos ajustes a partir del siguiente turno.",
       "loadFailed": "No se pudo cargar la lista de herramientas",
       "scopePicker": {
         "ariaLabel": "Cambiar el ámbito de configuración de las herramientas integradas",
@@ -7167,8 +7167,8 @@
         "productTooltip": "Heredado de los valores predeterminados de Cindy"
       },
       "toast": {
-        "enabled": "{{name}} activado: tendrá efecto en la próxima sesión",
-        "disabled": "{{name}} desactivado: tendrá efecto en la próxima sesión",
+        "enabled": "{{name}} activado",
+        "disabled": "{{name}} desactivado",
         "toggleFailed": "No se pudo activar o desactivar la herramienta",
         "cannotModifyEssential": "{{name}} es una herramienta esencial y no se puede desactivar."
       },
@@ -11549,7 +11549,7 @@
       "dialog": {
         "createTitle": "Agregar servidor MCP",
         "editTitle": "Editar servidor MCP",
-        "desc": "Solo MCP remoto http / sse. Las nuevas sesiones de Agent podrán usarlo después de guardar; las sesiones de Agent en curso no se verán afectadas.",
+        "desc": "Solo se admiten servidores MCP remotos por HTTP o SSE. Al guardar, las tareas locales compatibles con la actualización en vivo usan la nueva configuración a partir del siguiente turno.",
         "embeddedGuide": "Tu asistente abrió este formulario para configurar MCP en la tarea actual. Sigue las instrucciones del proveedor del servicio para revisar los datos que ya están rellenados, completar los que falten y guardar la configuración.",
         "teammateDesc": "Solo MCP remoto http / sse. Después de guardar, tu amigo lo añade a sus herramientas y puede usarlo desde el siguiente mensaje de esta conversación, sin necesidad de una nueva tarea."
       },
@@ -11583,7 +11583,7 @@
       },
       "deleteConfirm": {
         "title": "¿Eliminar “{{name}}”?",
-        "message": "Las nuevas sesiones de Agent ya no cargarán este MCP.",
+        "message": "Una vez eliminado, las tareas locales compatibles con la actualización en vivo dejan de cargar este servidor MCP a partir del siguiente turno.",
         "confirm": "Eliminar"
       },
       "duplicates": {
