@@ -73,6 +73,7 @@ export function createDbClientForHandle(deps: DbHandleClientDeps): DbClient {
   }
   let guardedDrizzle: BetterSQLite3Database<typeof schema> | undefined;
   return {
+    withMaintenanceRead: operation => run(() => boundary.wrap('maintenanceScan', operation)),
     withMemberDatabase: operation => run(() => operation(deps.db)),
     readLocalWorktreeReferences: async (): Promise<LocalWorktreeReference[]> =>
       run(() => readLocalWorktreeReferences(guard(deps.db), Database, deps.nativeBinding)),

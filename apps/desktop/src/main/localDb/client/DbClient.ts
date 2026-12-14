@@ -48,6 +48,7 @@ async function sendGuardedGoalEdit(
 }
 
 export interface DbClient {
+  withMaintenanceRead?<T>(operation: () => Promise<T>): Promise<T>;
   withMemberDatabase?<T>(operation: (db: Database.Database) => T): T;
   readLocalWorktreeReferences?(): Promise<LocalWorktreeReference[]>;
   query<T = unknown>(sql: string, params?: unknown[]): Promise<T[]>;
@@ -128,6 +129,7 @@ export async function createDbClient(opts: CreateDbClientOptions = {}): Promise<
   rebindTerminationHandler();
 
   const client: DbClient = {
+    withMaintenanceRead: operation => withTransport('maintenanceScan', operation),
     withMemberDatabase: operation => {
       if (disposed || unavailableError || !opts.dbPath) throw new Error('Member database unavailable');
       boundary.assertAvailable();
