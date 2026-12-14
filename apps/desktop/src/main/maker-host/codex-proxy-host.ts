@@ -4115,7 +4115,7 @@ async function createCodexProxyHandle(
     ctx: { url: string; headers: Readonly<Record<string, string>> },
     signal: AbortSignal,
   ): Promise<Buffer> => {
-    if (ports.transformWebSocketModelRequest && !guestProviderId && !isCollabSpawnRequest(ctx.headers)) {
+    if (ports.transformWebSocketModelRequest && !guestProviderId) {
       const sessionId = sessionIdFromHeaders(ctx.headers);
       if (sessionId) {
         const model = isPlainObject(parsed) && typeof parsed.model === 'string' ? parsed.model : '';

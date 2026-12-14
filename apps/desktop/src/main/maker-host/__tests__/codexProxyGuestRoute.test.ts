@@ -585,6 +585,106 @@ describe('Codex proxy gated WebSocket passthrough for guest and hosted OpenAI OA
     expect(upstream.httpReceived).toEqual([]);
   });
 
+  it('checks collaboration readback for full and incremental requests on the available transport', async () => {
+    const upstream = await startLoopbackWsUpstream();
+    const readSettings = () => withRuntimePluginDefaults(undefined, [{ pluginId: 'folder', points: ['will-model-request'] }]);
+    let declared = false;
+    let attested = true;
+    let readable = true;
+    let gateway = true;
+    const screen = vi.fn(async (_point: unknown, data: unknown) => {
+      const request = (data as { request: Record<string, unknown> }).request;
+      const input = request.input as Array<Record<string, unknown>>;
+      return {
+        action: 'transform' as const, ghostId: 'folder', ghostName: 'Folder',
+        request: { ...request, input: [{ ...input[0], output: 'folded-pointer' }] },
+        ...(declared ? { readbackTool: 'read_original' } : {}),
+      };
+    });
+    const control = createRuntimePluginControl({ readSettings, readTaskSettings: () => undefined, captureOwner: () => () => true, screen });
+    const policy = createRuntimeModelRequestProxyPolicy({ control: () => control, readSettings });
+    const probe = vi.fn(async () => readable);
+    const host = createLiveCodexHost({ upstreamUrl: upstream.url, policyPorts: {
+      withRuntimeModelRequestPolicy: policy.withScopedRuntimeModelRequestPolicy,
+      transformWebSocketModelRequest: policy.transformWebSocketModelRequest,
+      hasAttestedCodexDescendantMcpContext: (thread, root, task) =>
+        attested && thread === 'collab-frames-child' && root === 'collab-frames-root' && task === 'collab-frames-session',
+      canCodexDescendantCallGhost: async () => gateway,
+      canCodexDescendantReadback: probe,
+      isCodexDescendantReadbackCurrent: () => readable,
+    } });
+    host.setCodexProxyAuthInjection('oauth-bearer');
+    host.registerComposed('collab-frames-session', 'collab-frames-root', '');
+    expect(host.registerChildThread('collab-frames-root', 'collab-frames-child')).toBe(true);
+    setSessionProvider('collab-frames-session', 'openai');
+    await host.ensureCodexProxyReady();
+    const endpoint = host.getCodexProxyEndpoint();
+    const headers = {
+      'thread-id': 'collab-frames-child', 'x-openai-subagent': 'collab_spawn',
+      'x-codex-parent-thread-id': 'collab-frames-root',
+    };
+    let client: WebSocket | undefined;
+    try {
+      client = await openClientWs(wsUrl(endpoint), headers);
+    } catch (error) {
+      expect((error as Error).message).toBe('HTTP_426');
+    }
+    if (process.env.CINDY_EXPECT_COLLAB_WEBSOCKET === '1') expect(client).toBeDefined();
+    if (!client) clearSessionProvider('collab-frames-session');
+    const send = async (incremental: boolean, expected: string) => {
+      const request = {
+        model: 'gpt-5.5', ...(incremental ? { previous_response_id: 'previous-response' } : {}),
+        input: [{ type: 'function_call_output', call_id: 'call-1', output: 'original-payload' }],
+      };
+      if (client) {
+        await sendAndReceiveJson(client, { type: 'response.create', ...request });
+      } else {
+        const response = await fetch(`${endpoint}/v1/responses`, {
+          method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(request),
+        });
+        const responseBody = await response.text();
+        expect(response.status, responseBody).toBe(200);
+      }
+      const received = client ? upstream.received : upstream.httpReceived;
+      expect(received.at(-1)).toMatchObject({ input: [{ output: expected }] });
+      expect(received.at(-1)?.previous_response_id).toBe(incremental ? 'previous-response' : undefined);
+    };
+    try {
+      await send(false, 'original-payload');
+      expect(probe).not.toHaveBeenCalled();
+      declared = true;
+      await send(false, 'folded-pointer');
+      await send(true, 'folded-pointer');
+      expect(probe).toHaveBeenCalledWith('collab-frames-child', 'collab-frames-root', 'collab-frames-session', 'folder', 'read_original');
+      let releaseProbe!: (value: boolean) => void;
+      let markProbeStarted!: () => void;
+      const probeStarted = new Promise<void>(resolve => { markProbeStarted = resolve; });
+      probe.mockImplementationOnce(() => {
+        markProbeStarted();
+        return new Promise<boolean>(resolve => { releaseProbe = resolve; });
+      });
+      const pending = send(true, 'original-payload');
+      await probeStarted;
+      readable = false;
+      releaseProbe(true);
+      await pending;
+      await send(true, 'original-payload');
+      attested = false;
+      await send(false, 'original-payload');
+      attested = true;
+      readable = true;
+      probe.mockRejectedValueOnce(new Error('readback probe failed'));
+      await send(true, 'original-payload');
+      gateway = false;
+      await send(false, 'original-payload');
+      expect(screen).toHaveBeenCalledTimes(6);
+      for (const [, data] of screen.mock.calls) expect((data as { sessionId: string }).sessionId).toBe('collab-frames-session');
+      expect(client ? upstream.httpReceived : upstream.received).toEqual([]);
+    } finally {
+      clearSessionProvider('collab-frames-session');
+    }
+  });
+
   const binary = process.env.CINDY_TEST_CODEX_BINARY;
   it.skipIf(!binary)('native Codex retries the collab upgrade over HTTP through the registered task policy', async () => {
     const upstream = await startLoopbackWsUpstream();

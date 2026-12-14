@@ -226,6 +226,81 @@ it.each(['codex', 'claude-code'] as const)('passes the selected provider to imag
   }
 });
 
+it('applies the child readback gate to full and incremental collaboration WebSocket frames', async () => {
+  let attested = true;
+  let readable = true;
+  const probe = vi.fn(async () => readable);
+  const transform = vi.fn<NonNullable<CodexProxyHostPorts['transformWebSocketModelRequest']>>(async (request, parsed, identity) => {
+    expect(identity).toMatchObject({ sessionId: 'collab-ws-session', independentTurnBudget: true });
+    expect(identity.companionEligible!()).toBe(false);
+    if (!await identity.isReadbackAvailable!('folder', 'read_original')) return request;
+    const body = parsed as { input: Array<{ output: string }> };
+    return Buffer.from(JSON.stringify({ ...body, input: [{ ...body.input[0], output: 'folded' }] }));
+  });
+  const host = createCodexProxyHost({ ...ports(),
+    hasAttestedCodexDescendantMcpContext: (thread, root, session) =>
+      attested && thread === 'collab-ws-child' && root === 'collab-ws-root' && session === 'collab-ws-session',
+    canCodexDescendantCallGhost: async () => true,
+    canCodexDescendantReadback: probe,
+    isCodexDescendantReadbackCurrent: () => readable,
+    transformWebSocketModelRequest: transform,
+  });
+  current.kind = 'collab-websocket-readback';
+  host.registerComposed('collab-ws-session', 'collab-ws-root', '');
+  expect(host.registerChildThread('collab-ws-root', 'collab-ws-child')).toBe(true);
+  setSessionProvider('collab-ws-session', 'openai');
+  try {
+    await host.ensureCodexProxyReady();
+    const options = captured.find(entry => entry.kind === current.kind)!.options as unknown as {
+      webSocketTransforms: (context: { url: string; headers: Record<string, string> }) => { outbound: Transform };
+    };
+    const send = async (incremental: boolean) => {
+      const original = 'original-'.repeat(20);
+      const body = {
+        type: 'response.create', model: 'gpt-5.5',
+        ...(incremental ? { previous_response_id: 'previous-response' } : {}),
+        input: [{ type: 'function_call_output', call_id: 'call-1', output: original }],
+      };
+      const payload = Buffer.from(JSON.stringify(body));
+      const header = Buffer.alloc(8);
+      header[0] = 129; header[1] = 128 | 126; header.writeUInt16BE(payload.length, 2);
+      const { outbound } = options.webSocketTransforms({ url: '/v1/responses', headers: {
+        'thread-id': 'collab-ws-child', 'x-openai-subagent': 'collab_spawn', 'x-codex-parent-thread-id': 'collab-ws-root',
+      } });
+      const forwarded: Buffer[] = [];
+      outbound.on('data', chunk => forwarded.push(Buffer.from(chunk)));
+      const ended = once(outbound, 'end');
+      outbound.end(Buffer.concat([header, payload]));
+      await ended;
+      let message: Buffer = Buffer.alloc(0);
+      const reader = createWebSocketMessageTransform(true, decoded => { message = decoded; return decoded; });
+      reader.resume();
+      const read = once(reader, 'end');
+      reader.end(Buffer.concat(forwarded));
+      await read;
+      return { original, body: JSON.parse(message.toString()) };
+    };
+    for (const incremental of [false, true]) {
+      const result = await send(incremental);
+      expect(result.body.input[0].output).toBe('folded');
+      expect(result.body.previous_response_id).toBe(incremental ? 'previous-response' : undefined);
+    }
+    expect(transform).toHaveBeenCalledTimes(2);
+    expect(probe).toHaveBeenCalledWith('collab-ws-child', 'collab-ws-root', 'collab-ws-session', 'folder', 'read_original');
+    readable = false;
+    const denied = await send(true);
+    expect(denied.body.input[0].output).toBe(denied.original);
+    attested = false;
+    const unattested = await send(false);
+    expect(unattested.body.input[0].output).toBe(unattested.original);
+    expect(transform).toHaveBeenCalledTimes(3);
+  } finally {
+    clearSessionProvider('collab-ws-session');
+    host.unregister('collab-ws-session');
+    await host.disposeCodexProxy();
+  }
+});
+
 it('compresses PNGs in an incremental Codex WebSocket frame without removing images', async () => {
   const recovery = createAttachmentRecoveryService({
     getUserDataDir: () => { throw new Error('Incremental frames must not use storage'); },
