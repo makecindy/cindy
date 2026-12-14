@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
-import type { StyleProp, ViewStyle } from 'react-native';
+import { Dimensions, Platform, type StyleProp, type ViewStyle } from 'react-native';
 import { Pin, PinOff } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { AnchoredPullDownMenu } from '@/platform/chrome/AnchoredPullDownMenu';
@@ -66,12 +66,16 @@ export function CompanionPinContextMenu({
     return <>{children({})}</>;
   }
 
+  const screen = Platform.OS === 'android' ? Dimensions.get('screen') : null;
+  const followAnchorOnResize = screen !== null && Math.min(screen.width, screen.height) >= 600;
+
   return (
     <AnchoredPullDownMenu
       actions={actions}
       open={open}
       onOpenChange={setOpen}
       onAction={handleAction}
+      followAnchorOnResize={followAnchorOnResize}
       style={style}
       testID={testID}
     >

@@ -7,6 +7,7 @@ const h = vi.hoisted(() => ({ selected: 'none' as 'none' | 'custom', mode: 'ligh
   listeners: new Set<() => void>(), rowRenders: [] as string[] }));
 vi.mock('react-native', () => ({
   Platform: { OS: 'android' },
+  Dimensions: { get: () => ({ width: 400, height: 800 }) },
   View: ({ children, testID, style }: any) => el('div', { 'data-testid': testID, style: Object.assign({}, ...[style].flat().filter(Boolean)) }, children),
   Pressable: ({ children, testID, accessibilityLabel, disabled, onPress, onLongPress, style }: any) => {
     if (testID?.startsWith('teammates.item.')) h.rowRenders.push(testID);
