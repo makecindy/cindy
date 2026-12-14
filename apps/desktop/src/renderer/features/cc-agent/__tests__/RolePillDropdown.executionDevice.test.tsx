@@ -326,9 +326,13 @@ describe('RolePillDropdown worker on another computer', () => {
 
   it('removes the remote project label on reopen when the task keeps its directory but leaves the project', async () => {
     const workingDir = '/workspaces/former-project';
-    const invoke = vi.fn()
+    const getSession = vi.fn()
       .mockResolvedValueOnce({ id: 'remote-a', workspaceKind: 'project', workingDir })
       .mockResolvedValueOnce({ id: 'remote-a', workspaceKind: 'dialogue', workingDir });
+    const invoke = vi.fn(async (deviceId: string, channel: string, args: unknown) => {
+      if (channel === 'local-db:sessions:get') return getSession(deviceId, channel, args);
+      return { providers: [] };
+    });
     (window as unknown as { electronAPI: unknown }).electronAPI = { deviceLink: { invoke } };
     openMenu(worker({
       modelGroupRouteName: 'Transcription route',
@@ -341,7 +345,7 @@ describe('RolePillDropdown worker on another computer', () => {
     fireEvent.click(trigger);
     fireEvent.click(trigger);
     await act(async () => {});
-    expect(invoke.mock.calls).toEqual([
+    expect(getSession.mock.calls).toEqual([
       ['mac-mini', 'local-db:sessions:get', ['remote-a']],
       ['mac-mini', 'local-db:sessions:get', ['remote-a']],
     ]);

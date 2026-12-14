@@ -176,7 +176,7 @@ function useWorkerMetadata(worker: WorkerInfo) {
   const device = worker.executionDevice;
   const leadDeviceId = useContext(WorkerEngineDeviceContext);
   const model = useWorkerModelName({
-    ...worker, modelId: worker.model, modelLabel: worker.modelGroupRouteName, executionDeviceId: device?.deviceId,
+    ...worker, modelId: worker.model, executionDeviceId: device?.deviceId,
   }, leadDeviceId, device?.reachable !== false);
   const effort = model ? workerEffortLabel(t, worker.effort) : null;
   const deviceName = device ? workerDeviceName(t, device) : null;

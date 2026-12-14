@@ -150,8 +150,8 @@ Object.assign(window, { orcaTeamView: {
 } });
 
 const existingLocalMembers = [
-  { id: 'current-review', name: '审查', executionDeviceId: null, agent: 'codex' as const, modelLabel: 'Fixture Fast', projectLabel: '跟随 Lead' },
-  { id: 'current-test', name: '测试', executionDeviceId: null, agent: 'codex' as const, modelLabel: 'Fixture Model', projectLabel: '跟随 Lead' },
+  { id: 'current-review', name: '审查', executionDeviceId: null, agent: 'codex' as const, modelId: 'Fixture Fast', projectLabel: '跟随 Lead' },
+  { id: 'current-test', name: '测试', executionDeviceId: null, agent: 'codex' as const, modelId: 'Fixture Model', projectLabel: '跟随 Lead' },
 ];
 
 function Fixture({ scenario }: { scenario: string }) {

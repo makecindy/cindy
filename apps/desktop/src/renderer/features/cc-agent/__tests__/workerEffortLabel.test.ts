@@ -17,6 +17,7 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string) => {
       if (key === 'orca.createWorker.templates.developer.name') return '开发';
+      if (key === 'effortLevels.high') return '高';
       return key === 'effortLevels.xhigh' ? 'Extra high' : key;
     },
   }),
@@ -146,7 +147,7 @@ describe('RolePillDropdown worker effort label', () => {
       agentDeviceId: mode === 'managed' || mode === 'remote' ? 'mac-mini' : undefined,
       modelGroupRouteName: mode === 'managed' ? 'QA route' : undefined,
     }));
-    const modelName = mode === 'managed' ? 'QA route' : 'GPT';
+    const modelName = 'GPT';
     const row = await screen.findByRole('button', { name: new RegExp(`^开发\\s*${modelName}`) });
     expect(within(row).getByText(modelName, { selector: '[data-worker-model-name]' })).toBeTruthy();
     const source = row.querySelector('[data-worker-source-mark]')!;
@@ -168,6 +169,40 @@ describe('RolePillDropdown worker effort label', () => {
         expect(Number(source.querySelector('[data-remote-source-mark] > svg:last-child')?.getAttribute('width'))).toBeCloseTo(16.64);
       }
     });
+  });
+
+  it.each([
+    { kind: 'merged route', model: 'byok-openai-codex/gpt-6.2-sol', route: 'OpenAI', name: 'GPT-6.2 Sol' },
+    { kind: 'custom route', model: 'gpt-6.2-sol', route: '专家', name: 'GPT-6.2 Sol' },
+    { kind: 'direct model', model: 'gpt-6.2-sol', route: undefined, name: 'GPT-6.2 Sol' },
+    { kind: 'uncatalogued model', model: 'custom-provider/review-v2', route: '专家', name: 'custom-provider/review-v2' },
+    { kind: 'unresolved route', model: '', route: '专家', name: '专家' },
+  ])('shows the model and source in the dropdown and tooltip for a $kind', async ({ model, route, name }) => {
+    const current = worker({ model, modelGroupRouteName: route, effort: 'high' });
+    const menu = renderDropdown(current);
+    const row = screen.getAllByRole('button').find(button => button.querySelector('[data-worker-model-name]'))!;
+    expect(within(row).getByText(name, { selector: '[data-worker-model-name]' })).toBeTruthy();
+    expect(within(row).getByText('高')).toBeTruthy();
+    expect(Boolean(row.querySelector('[data-route-source-mark]'))).toBe(Boolean(route));
+    if (route && route !== name) expect(within(row).queryByText(route)).toBeNull();
+    menu.unmount();
+
+    render(createElement(WorkerListToolbar, {
+      worker: current, workers: [current], selectedWorkerId: current.workerId, activeWorkerCount: 1,
+      softLimit: 5, hardLimit: 8, onSwitchFocus: vi.fn(), onArchiveWorker: vi.fn(), onOpenCreate: vi.fn(),
+    }));
+    const tab = screen.getByRole('button', { name: '开发' });
+    expect(Boolean(tab.querySelector('[data-route-source-mark]'))).toBe(Boolean(route));
+    vi.useFakeTimers();
+    try {
+      fireEvent(tab, Object.assign(new MouseEvent('pointerover', { bubbles: true }), { pointerType: 'mouse' }));
+      act(() => vi.advanceTimersByTime(250));
+    } finally {
+      vi.useRealTimers();
+    }
+    const detail = await screen.findByRole('dialog', { name: '开发' });
+    expect(detail.textContent?.replace(/\s+/g, ' ')).toContain(`${name} · 高`);
+    if (route && route !== name) expect(within(detail).queryByText(route)).toBeNull();
   });
 
   it('preserves a custom provider name for a known model in the sidebar', async () => {
@@ -205,7 +240,7 @@ describe('RolePillDropdown worker effort label', () => {
 });
 
 function renderDropdown(current: WorkerInfo) {
-  render(createElement(RolePillDropdown, {
+  const menu = render(createElement(RolePillDropdown, {
     worker: current,
     workers: [current],
     selectedWorkerId: null,
@@ -214,4 +249,5 @@ function renderDropdown(current: WorkerInfo) {
     onArchiveWorker: vi.fn(),
   }));
   fireEvent.click(screen.getByRole('button', { name: '开发' }));
+  return menu;
 }

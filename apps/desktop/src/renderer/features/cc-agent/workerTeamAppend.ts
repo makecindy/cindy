@@ -54,7 +54,7 @@ export function snapshotWorkerTeamAppend(
         agentDeviceId: worker.agentDeviceId,
         providerId: worker.providerId,
         modelId: worker.model,
-        modelLabel: worker.modelGroupRouteName,
+        modelGroupRouteName: worker.modelGroupRouteName,
         effort: worker.effort,
         executionDeviceId: worker.executionDevice?.deviceId ?? null,
         ...(isOrcaWorkerPermissionMode(permissionMode) ? { permissionMode } : {}),

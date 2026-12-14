@@ -218,6 +218,7 @@ function mapWorkerRecord(raw: Record<string, unknown>): WorkerInfo {
   const session = raw.session as Record<string, unknown> | undefined;
   const identity = readOrcaWorkerModelIdentity(raw.modelIdentity);
   const model = identity ?? session;
+  const routeName = typeof model?.modelGroupRouteName === 'string' ? model.modelGroupRouteName : undefined;
   const bot = mapWorkerBot(raw.bot);
   const executionDevice = mapExecutionDevice(raw.executionDevice);
   const permissionMode = !raw.executionDevice && isOrcaWorkerPermissionMode(session?.permissionMode)
@@ -237,9 +238,8 @@ function mapWorkerRecord(raw: Record<string, unknown>): WorkerInfo {
     ...(typeof model?.providerId === 'string'
       ? { providerId: model.providerId }
       : {}),
-    ...(typeof model?.modelGroupRouteName === 'string' && model.modelGroupRouteName
-      ? { modelGroupRouteName: model.modelGroupRouteName } : {}),
-    model: (model?.model as string) ?? 'claude-sonnet-4-6',
+    ...(routeName ? { modelGroupRouteName: routeName } : {}),
+    model: typeof model?.model === 'string' ? model.model : routeName ? '' : 'claude-sonnet-4-6',
     ...(permissionMode ? { permissionMode } : {}),
     effort: (model?.effort as string | null) ?? null,
     label: (raw.label as string | null) ?? null,

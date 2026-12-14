@@ -19,7 +19,7 @@ import { useCachedLocalWorkerHostCapabilities } from '@/hooks/useAgentCapabiliti
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { useCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { existingWorkerTeamIdentities, planWorkerTeamNames } from './workerLabel';
-import { formatWorkerModelName, useWorkerModelName } from './workerModelName';
+import { formatWorkerModelName, selectedWorkerModelId, useWorkerModelName } from './workerModelName';
 import { pathBasename } from './sidebar/sessionWorktreeInfo';
 import './worker-team-view.css';
 import { cn } from '@/lib/utils';
@@ -619,14 +619,18 @@ export function WorkerTeamView({
     const { values, id } = card.member;
     const task = values.initialTask.trim();
     const kind = values.pluginEngine || values.modelGroup ? 'acp' : values.agent;
-    const name = values.pluginEngine || !values.modelGroup ? card.engineName ?? engineName?.(id) : card.model;
+    const name = values.pluginEngine || !values.modelGroup ? card.engineName ?? engineName?.(id) : modelLabel(values, id);
     const followsCompanion = card.followsCompanionModel ??
       (!!values.selectedBotKey && !values.modelSelectionChosen && !values.modelGroup && !values.pluginEngine);
     const effort = values.pluginEngine ? values.pluginEngine.effort : values.effort;
     const model = followsCompanion
       ? t('orca.teamView.companionModel')
       : [
-        formatWorkerModelName(values.model, card.model, values.pluginEngine?.modelId),
+        progress?.memberDisplay?.get(id)?.model ?? formatWorkerModelName({
+          modelId: values.pluginEngine?.modelId ?? selectedWorkerModelId(values.model, values.modelGroup),
+          modelName: card.model,
+          pluginModelName: values.pluginEngine?.modelId,
+        }),
         !values.modelGroup && effort && t(`effortLevels.${effort}`, { defaultValue: effort }),
       ].filter(Boolean).join(' · ');
     const directory = values.executionDeviceId
@@ -737,7 +741,7 @@ export function WorkerTeamView({
               <Archive size={13} aria-hidden />
             </Button>
           </Tip>}
-          {(member.modelId || member.modelLabel) && <div className="worker-team-existing-member-model min-w-0">
+          {(member.modelId || member.modelGroupRouteName) && <div className="worker-team-existing-member-model min-w-0">
             <ExistingMemberModel member={member} leadDeviceId={existingMemberHostId} />
           </div>}
           {member.projectLabel && <span className="worker-team-existing-member-project flex min-w-0 items-center gap-1.5 text-12">
