@@ -294,6 +294,31 @@ describe('conversationSearch.pure', () => {
     expect(preview.keywordMatchedVisibleText).toBe(true);
   });
 
+  it('keeps the first search snippet when a long answer repeats the keyword', () => {
+    const text = `${'😀'.repeat(12)}İ login${' tail login'.repeat(400)}`;
+    expect(normalizeConversationContentPreview('assistant', text, 'LOGIN', 14)).toEqual({
+      preview: `${'😀'.repeat(12)}İ...`,
+      snippet: '...😀😀İ login tail...',
+      keywordMatchedVisibleText: true,
+    });
+  });
+
+  it('preserves longer-token precedence without hiding an earlier adjacent match', () => {
+    const text = '0123456789.--bbaaabx--tail';
+    expect(normalizeConversationContentPreview('user', text, 'bbaa aaabx', 10).snippet)
+      .toBe('...bbaaabx--t...');
+    expect(normalizeConversationContentPreview('user', text, 'aaabx bb', 10).snippet)
+      .toBe('...9.--bbaaab...');
+  });
+
+  it('keeps query order for overlapping matches of equal length', () => {
+    const text = '0123456789.--aab--tail';
+    expect(normalizeConversationContentPreview('user', text, 'ab aa', 10).snippet)
+      .toBe('....--aab--ta...');
+    expect(normalizeConversationContentPreview('user', text, 'aa ab', 10).snippet)
+      .toBe('...9.--aab--t...');
+  });
+
   it('extracts visible AskUser and plan review text for conversation search', () => {
     expect(visibleMessageTextForConversationSearch('ask_user', {
       questions: [{ question: 'Which branch should I use?' }],
