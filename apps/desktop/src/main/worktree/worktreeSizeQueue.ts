@@ -3,7 +3,7 @@ import { WorktreeProbeCache, WorktreeProbeQueue, worktreeProbeQueue } from './wo
 const CACHE_TTL_MS = 6 * 60 * 60_000;
 const RETRY_AFTER_FAILURE_MS = 5 * 60_000;
 
-export type WorktreeSizeMode = 'background' | 'manual' | 'before-removal';
+export type WorktreeSizeMode = 'background' | 'manual' | 'cache-only' | 'before-removal';
 
 interface Size {
   bytes: number;
@@ -18,7 +18,7 @@ export async function measureWorktreeSize(
   mode: WorktreeSizeMode,
   platform: NodeJS.Platform,
   du: () => Promise<Size | null>,
-  walk: () => Promise<Size>,
+  walk: () => Promise<Size | null>,
 ): Promise<Size | null> {
   if (platform === 'win32') return walk();
   const measured = await du();
@@ -41,19 +41,22 @@ export class WorktreeSizeQueue {
     this.cache = new WorktreeProbeCache(queue, CACHE_TTL_MS, RETRY_AFTER_FAILURE_MS, deps.now);
   }
 
-  async read(key: string, directory: string, mode: WorktreeSizeMode): Promise<WorktreeSizeEstimate | null> {
+  async read(key: string, directory: string, mode: WorktreeSizeMode, onPending?: () => void): Promise<WorktreeSizeEstimate | null> {
     const identity = await this.deps.identify(directory);
     if (!identity) {
       this.cache.invalidate(key);
       return null;
     }
-    if (mode === 'before-removal') return this.cache.peek(key, identity);
-    return this.cache.read(key, identity, async () => {
+    const measure = async () => {
       if (await this.deps.identify(directory) !== identity) return null;
       const value = await this.deps.measure(directory, mode);
       if (!value || await this.deps.identify(directory) !== identity) return null;
       return { ...value, measuredAt: this.deps.now?.() ?? Date.now() };
-    }, { refresh: mode === 'manual' });
+    };
+    if (mode === 'before-removal') {
+      return this.cache.peek(key, identity) ?? await measure().catch(() => null);
+    }
+    return this.cache.read(key, identity, measure, { refresh: mode === 'manual', cacheOnly: mode === 'cache-only', onPending });
   }
 
   invalidate(key?: string): void {

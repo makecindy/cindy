@@ -11,18 +11,20 @@ async function withOlderHostFallback<T>(
   }
 }
 
-export function readWorktreeCandidates(baseRepo: string, refreshSizes = false, sizesStale = false) {
+export function readWorktreeCandidates(baseRepo: string, refreshSizes = false, sizesStale = false, cacheOnly = false) {
   const api = window.electronAPI;
   const preferred = api.worktreeCleanupCandidatesV2;
+  if (cacheOnly) return preferred?.({ baseRepo, cacheOnly, refreshSizes: false, sizesStale: false }) ?? Promise.resolve(null);
   return withOlderHostFallback(
     preferred && (() => preferred({ baseRepo, refreshSizes, sizesStale })),
     () => api.worktreeCleanupCandidates!({ baseRepo }),
   );
 }
 
-export function readWorktreeOverview(refreshSizes = false) {
+export function readWorktreeOverview(refreshSizes = false, cacheOnly = false) {
   const api = window.electronAPI;
   const preferred = api.worktreeStorageOverviewV2;
+  if (cacheOnly) return preferred?.(false, true) ?? Promise.resolve(null);
   return withOlderHostFallback(
     preferred && (() => preferred(refreshSizes)),
     () => api.worktreeStorageOverview!(),

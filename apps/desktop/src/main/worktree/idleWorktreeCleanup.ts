@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import nodeFs from 'node:fs/promises';
 import path from 'node:path';
 
+import { addReclaimedWorktreeBytes } from '../../shared/worktreeWorkspaceClutter';
 import { MANAGED_WORKTREE_DIR_NAMES } from '../../shared/managedWorktreePaths';
 import type {
   WorktreeCleanupCandidate,
@@ -364,7 +365,7 @@ async function estimateViaDuPosix(dirPath: string, mode: WorktreeSizeMode) {
 
 async function estimateViaBoundedWalk(
   dirPath: string,
-): Promise<{ bytes: number; approximate: boolean }> {
+): Promise<{ bytes: number; approximate: boolean } | null> {
   const deadline = Date.now() + WALK_TIME_BUDGET_MS;
   let totalBytes = 0n;
   let seen = 0;
@@ -381,6 +382,8 @@ async function estimateViaBoundedWalk(
     try {
       entries = await fs.readdir(current, { withFileTypes: true });
     } catch {
+      if (current === dirPath) return null;
+      approximate = true;
       continue;
     }
     for (const entry of entries) {
@@ -434,8 +437,9 @@ const worktreeSizeQueue = new WorktreeSizeQueue({
 export function estimateDirectoryDiskBytes(
   dirPath: string,
   mode: WorktreeSizeMode = 'background',
+  onPending?: () => void,
 ): Promise<WorktreeSizeEstimate | null> {
-  return worktreeSizeQueue.read(normalizePathKey(dirPath), dirPath, mode);
+  return worktreeSizeQueue.read(normalizePathKey(dirPath), dirPath, mode, onPending);
 }
 
 export function invalidateWorktreeSizeCache(dirPath?: string): void {
@@ -805,8 +809,10 @@ async function inspectCleanupCandidates(
             { timeoutMs: GIT_READ_OPTS.timeoutMs, repairSafeDirectory: false },
             probeExec,
           ));
+  let probesPending = false;
+  const onPending = () => { probesPending = true; };
   const estimateDisk = deps?.estimateDiskBytes
-    ?? ((directory: string) => estimateDirectoryDiskBytes(directory, options?.sizeMode));
+    ?? ((directory: string) => estimateDirectoryDiskBytes(directory, options?.sizeMode, onPending));
   const gitCache = targetKey === undefined && (deps?.probeScope !== undefined || !deps?.gitExec)
     ? getGitProbeCache(deps?.probeScope ?? currentOverviewOwnerScopeKey(), deps?.probeQueue)
     : undefined;
@@ -1060,7 +1066,7 @@ async function inspectCleanupCandidates(
         if (!(await sameDirectory())) return null;
         if (probeCircuit?.tripped) return UNAVAILABLE_GIT_FACTS;
         return { dirtyFiles, merged, unpushedCommits, idleDays };
-      }, { refresh: options?.sizeMode === 'manual', wait: autoCleanupMinIdleDays !== undefined });
+      }, { refresh: options?.sizeMode === 'manual', wait: autoCleanupMinIdleDays !== undefined, cacheOnly: options?.sizeMode === 'cache-only', onPending });
       const sizeEst = skipAllDiskSize ? null : await estimateDisk(entry.physical);
       const safe = facts && managed && facts.dirtyFiles === 0 && (facts.merged || facts.unpushedCommits === 0)
         && (autoCleanupMinIdleDays === undefined || facts.idleDays >= autoCleanupMinIdleDays);
@@ -1253,6 +1259,7 @@ async function inspectCleanupCandidates(
   return {
     baseRepo: physicalRepo,
     items,
+    ...(options?.includeSizeTimestamp && probesPending ? { probesPending } : {}),
     ...(options?.includeSizeTimestamp && sizeMeasuredAt !== undefined ? { sizeMeasuredAt } : {}),
     totalIdleBytes,
     safeReclaimableBytes,
@@ -1387,7 +1394,7 @@ async function cleanupWorktrees(
 
   const results: WorktreeDirectCleanupItemResult[] = [];
   let removedCount = 0;
-  let reclaimedBytes = 0;
+  let reclaimedBytes: number | null = 0;
 
   await withLegacyGuard(async (isLegacyGuardHeld) => {
     for (const [targetKey, { physicalPath: targetPath, isSymlink: requestedSymlink }] of requestedPaths) {
@@ -1696,7 +1703,7 @@ async function cleanupWorktrees(
             path: fresh.path,
             name: fresh.name,
             ok: true,
-            reclaimedBytes: size?.bytes ?? 0,
+            reclaimedBytes: size?.bytes ?? null,
             ...(branchDeleted ? { branchDeleted } : {}),
           };
         });
@@ -1718,7 +1725,7 @@ async function cleanupWorktrees(
       results.push(itemResult);
       if (itemResult.ok) {
         removedCount += 1;
-        reclaimedBytes += itemResult.reclaimedBytes;
+        reclaimedBytes = addReclaimedWorktreeBytes(reclaimedBytes, itemResult.reclaimedBytes);
       }
     }
   });
@@ -1924,6 +1931,7 @@ async function scanStorageOverview(
         };
 
   let sizeMeasuredAt: number | undefined;
+  let probesPending = false;
   const perRepo = await mapBounded(
     uniqueRoots,
     repoConcurrency,
@@ -1932,6 +1940,7 @@ async function scanStorageOverview(
         const listing = admittedRepos
           ? await admittedRepos.listCandidates(repoRoot)
           : await inspectCleanupCandidates(repoRoot, deps, inspectOptions);
+        probesPending ||= listing.probesPending === true;
         if (listing.sizeMeasuredAt !== undefined) {
           sizeMeasuredAt = Math.min(sizeMeasuredAt ?? Infinity, listing.sizeMeasuredAt);
         }
@@ -1969,6 +1978,7 @@ async function scanStorageOverview(
 
   return {
     repos,
+    ...(probesPending ? { probesPending } : {}),
     ...(sizeMeasuredAt !== undefined ? { sizeMeasuredAt } : {}),
     totalIdleBytes,
     safeReclaimableBytes,

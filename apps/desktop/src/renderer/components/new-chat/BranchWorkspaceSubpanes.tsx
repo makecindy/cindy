@@ -1127,7 +1127,7 @@ export function WorkspaceCleanupPane({
   const [autoPolicy, setAutoPolicy] = useState<WorktreeAutoCleanupPolicy | null>(null);
   const [cleaning, setCleaning] = useState(false);
   const [confirmingUnpushed, setConfirmingUnpushed] = useState(false);
-  const [doneBanner, setDoneBanner] = useState<{ count: number; bytes: number } | null>(null);
+  const [doneBanner, setDoneBanner] = useState<{ count: number; bytes: number | null } | null>(null);
   const loadSeqRef = useRef(0);
   const mountedRef = useRef(true);
 
@@ -1232,7 +1232,7 @@ export function WorkspaceCleanupPane({
         toast.success(
           t('newChat.workspaceCleanup.directDoneToast', {
             count: result.removedCount,
-            size: formatBytes(result.reclaimedBytes),
+            size: result.reclaimedBytes === null ? t('ccAgent.worktreeStorage.notMeasured') : formatBytes(result.reclaimedBytes),
           }),
         );
         if (failureToastKey) {
@@ -1296,7 +1296,7 @@ export function WorkspaceCleanupPane({
                 <span>
                   {t('newChat.workspaceCleanup.directDoneToast', {
                     count: doneBanner.count,
-                    size: formatBytes(doneBanner.bytes),
+                    size: doneBanner.bytes === null ? t('ccAgent.worktreeStorage.notMeasured') : formatBytes(doneBanner.bytes),
                   })}
                 </span>
               </div>

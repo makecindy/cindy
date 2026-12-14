@@ -41,6 +41,7 @@ export interface WorktreeCleanupCandidatesRequest {
 }
 
 export interface WorktreeCleanupCandidatesResponse {
+  probesPending?: boolean;
   sizeMeasuredAt?: number;
   baseRepo: string;
   items: WorktreeCleanupCandidate[];
@@ -80,15 +81,19 @@ export interface WorktreeDirectCleanupItemResult {
   path: string;
   name: string;
   ok: boolean;
-  reclaimedBytes: number;
+  reclaimedBytes: number | null;
   skippedReason?: WorktreeDirectCleanupSkipReason;
   branchDeleted?: boolean;
 }
 
 export interface WorktreeDirectCleanupResult {
   removedCount: number;
-  reclaimedBytes: number;
+  reclaimedBytes: number | null;
   results: WorktreeDirectCleanupItemResult[];
+}
+
+export function addReclaimedWorktreeBytes(total: number | null, bytes: number | null): number | null {
+  return total === null || bytes === null ? null : total + bytes;
 }
 
 export type WorktreeAutoCleanupDays = 7 | 14 | 30;
@@ -130,6 +135,7 @@ export interface WorktreeRepoStorageOverview {
 }
 
 export interface WorktreeStorageOverviewResponse {
+  probesPending?: boolean;
   sizeMeasuredAt?: number;
   repos: WorktreeRepoStorageOverview[];
   totalIdleBytes: number;

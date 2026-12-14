@@ -93,6 +93,25 @@ describe('worktree size measurements', () => {
     expect(probe).toHaveBeenCalledTimes(1);
   });
 
+  it('reports pending cached reads without queuing work and measures a cold explicit removal with fallback', async () => {
+    const du = vi.fn(async () => null);
+    const walk = vi.fn(async () => estimate);
+    const measure = vi.fn((directory: string, mode: Parameters<typeof measureWorktreeSize>[0]) =>
+      measureWorktreeSize(mode, 'darwin', du, walk));
+    const queue = new WorktreeSizeQueue({ identify: async (name) => name, measure, isBusy: () => true });
+    const onPending = vi.fn();
+    expect(await queue.read('/cold', '/cold', 'cache-only', onPending)).toBeNull();
+    expect(onPending).not.toHaveBeenCalled();
+    expect(measure).not.toHaveBeenCalled();
+    await queue.read('/cold', '/cold', 'background');
+    expect(await queue.read('/cold', '/cold', 'cache-only', onPending)).toBeNull();
+    expect(onPending).toHaveBeenCalledOnce();
+    expect(await queue.read('/cold', '/cold', 'before-removal')).toMatchObject(estimate);
+    expect(measure).toHaveBeenCalledExactlyOnceWith('/cold', 'before-removal');
+    expect(du).toHaveBeenCalledOnce();
+    expect(walk).toHaveBeenCalledOnce();
+  });
+
   it('does not fall back to walking a directory after background du times out', async () => {
     const du = vi.fn(async () => null);
     const walk = vi.fn(async () => estimate);

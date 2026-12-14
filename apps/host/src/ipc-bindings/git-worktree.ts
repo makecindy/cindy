@@ -482,7 +482,8 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
     const scan = await scanPrimaryRepo(repo, input);
     if (!scan) throwIpcError('PERMISSION_DENIED', 'Primary worktree is outside this account projects');
     return deps.getWorktree().browse.cleanupCandidates(scan.root, scan.input, includeSizeTimestamp,
-      includeSizeTimestamp && (args[0] as { refreshSizes?: boolean }).refreshSizes === true ? 'manual' : 'background',
+      includeSizeTimestamp && (args[0] as { cacheOnly?: boolean }).cacheOnly === true ? 'cache-only'
+        : includeSizeTimestamp && (args[0] as { refreshSizes?: boolean }).refreshSizes === true ? 'manual' : 'background',
       includeSizeTimestamp && (args[0] as { sizesStale?: boolean }).sizesStale === true);
   });
 
@@ -505,7 +506,7 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
       repos.set(scan.root, scan.input);
       if (repos.size === 24) break;
     }
-    return deps.getWorktree().browse.storageOverview(repos, includeSizeTimestamp, includeSizeTimestamp && args[0] === true ? 'manual' : 'background');
+    return deps.getWorktree().browse.storageOverview(repos, includeSizeTimestamp, includeSizeTimestamp && args[1] === true ? 'cache-only' : includeSizeTimestamp && args[0] === true ? 'manual' : 'background');
   });
 
   const bindings: Record<string, HostIpcBinding> = {

@@ -5,6 +5,7 @@ import {
   isDataOwnerGenerationCurrent,
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
+import { useWorktreeProbeFollowup } from '@/hooks/useWorktreeProbeFollowup';
 import { readWorktreeCandidates } from '@/lib/worktreeStorageReads';
 import type { WorktreeCleanupCandidatesResponse } from '../../../shared/worktreeWorkspaceClutter';
 import { normalizeWorktreePathKey } from './worktreeStorageModel';
@@ -25,6 +26,7 @@ interface InFlightRequestEntry {
   promise: Promise<WorktreeCleanupCandidatesResponse | null>;
   epoch: number;
   refreshSizes: boolean;
+  cacheOnly: boolean;
   invalidated?: boolean;
 }
 
@@ -254,6 +256,7 @@ async function fetchSnapshot(
   force: boolean,
   aliasRepo?: string | null,
   refreshSizes = false,
+  cacheOnly = false,
 ): Promise<WorktreeCleanupCandidatesResponse | null> {
   const api = window.electronAPI?.worktreeCleanupCandidates;
   if (typeof api !== 'function') return null;
@@ -270,12 +273,12 @@ async function fetchSnapshot(
   }
   const existing = inFlightRequests.get(cacheKey);
   const joinsExisting = existing?.epoch === currentEpoch;
-  if (joinsExisting && (!refreshSizes || existing.refreshSizes)) return existing.promise;
+  if (joinsExisting && (cacheOnly || !existing.cacheOnly) && (!refreshSizes || existing.refreshSizes)) return existing.promise;
 
   const capturedGlobalEpoch = globalEpoch;
   const capturedEpoch = joinsExisting ? bumpCacheKeyEpoch(cacheKey) : currentEpoch;
 
-  const promise = readWorktreeCandidates(baseRepo, refreshSizes)
+  const promise = readWorktreeCandidates(baseRepo, refreshSizes, false, cacheOnly)
     .then((res) => {
       if (
         !isDataOwnerGenerationCurrent(owner) ||
@@ -304,7 +307,7 @@ async function fetchSnapshot(
       pruneSnapshotCaches(getDataOwnerGeneration());
     });
 
-  inFlightRequests.set(cacheKey, { promise, epoch: capturedEpoch, refreshSizes });
+  inFlightRequests.set(cacheKey, { promise, epoch: capturedEpoch, refreshSizes, cacheOnly });
   return promise;
 }
 
@@ -479,9 +482,16 @@ export function useWorktreeStorageSnapshot(params: {
     }
   }, [sessionId, repoKey, resolvedRepoKey]);
 
+  const [followupCycle, setFollowupCycle] = useState(0);
+  const readFollowup = useCallback(async () => {
+    if (activeRepo && !isCurrentlyCleaning()) await fetchSnapshot(activeRepo, true, undefined, false, true);
+  }, [activeRepo, cacheKey, isCurrentlyCleaning]);
+  useWorktreeProbeFollowup(popoverOpen && cachedData?.probesPending === true, followupCycle, readFollowup);
+
   const refresh = useCallback(
     async (options?: { force?: boolean; refreshSizes?: boolean }): Promise<WorktreeCleanupCandidatesResponse | null> => {
       if (!activeRepo || !cacheKey) return null;
+      if (options?.refreshSizes) setFollowupCycle((cycle) => cycle + 1);
       const force = options?.force === true;
       const seq = ++requestSeqRef.current;
       const requestKey = cacheKey;

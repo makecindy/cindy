@@ -170,7 +170,7 @@ export function registerWorktreeIpc(
     if (!path.isAbsolute(baseRepo) || baseRepo.length > 32768 || baseRepo.includes('\0')) {
       throwIpcError('INVALID_PARAMS', 'Invalid repository path');
     }
-    return listWorktreeCleanupCandidates(baseRepo, { readRunningSessionPaths }, { includeSizeTimestamp, sizesStale: includeSizeTimestamp && body.sizesStale === true, sizeMode: includeSizeTimestamp && body.refreshSizes === true ? 'manual' : 'background' });
+    return listWorktreeCleanupCandidates(baseRepo, { readRunningSessionPaths }, { includeSizeTimestamp, sizesStale: includeSizeTimestamp && body.sizesStale === true, sizeMode: includeSizeTimestamp && body.cacheOnly === true ? 'cache-only' : includeSizeTimestamp && body.refreshSizes === true ? 'manual' : 'background' });
   };
   ipcMain.handle('worktree:cleanup-candidates', (event, input) => cleanupCandidates(event, input, false));
   ipcMain.handle('worktree:cleanup-candidates:v2', (event, input) => cleanupCandidates(event, input, true));
@@ -198,13 +198,13 @@ export function registerWorktreeIpc(
     return updated;
   });
 
-  const readStorageOverview = (event: Electron.IpcMainInvokeEvent, input: unknown, includeSizeTimestamp: boolean) => {
+  const readStorageOverview = (event: Electron.IpcMainInvokeEvent, input: unknown, includeSizeTimestamp: boolean, cacheOnly = false) => {
     if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'worktree:storage-overview is local only');
     assertTrustedAppRendererEvent(event);
-    return listWorktreeStorageOverview(undefined, undefined, { includeSizeTimestamp, sizeMode: includeSizeTimestamp && input === true ? 'manual' : 'background' });
+    return listWorktreeStorageOverview(undefined, undefined, { includeSizeTimestamp, sizeMode: cacheOnly ? 'cache-only' : includeSizeTimestamp && input === true ? 'manual' : 'background' });
   };
   ipcMain.handle('worktree:storage-overview', (event, input) => readStorageOverview(event, input, false));
-  ipcMain.handle('worktree:storage-overview:v2', (event, input) => readStorageOverview(event, input, true));
+  ipcMain.handle('worktree:storage-overview:v2', (event, input, cacheOnly) => readStorageOverview(event, input, true, cacheOnly === true));
 
   ipcMain.handle('worktree:create', (event, req: CreateWorktreeReq) => {
     const context = getDeviceLinkInvokeContext();

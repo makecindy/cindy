@@ -1558,10 +1558,11 @@ describe('WorktreeStorageChip', () => {
     expect(getWorktreeStorageCacheStatsForTests().subscriberCount).toBe(0);
   });
 
-  it('shows unestimated before the background cache fills and prioritizes an explicit refresh', async () => {
+  it('reads the cache after an explicit refresh while the storage popover is open', async () => {
     const baseRepo = 'D:\\repos\\flash-party-retro';
     const measured = makeCandidatesResponse({ sizeMeasuredAt: Date.now() });
-    const readV2 = vi.fn(async ({ refreshSizes }: { refreshSizes?: boolean }) => refreshSizes ? measured : {
+    const readV2 = vi.fn(async ({ cacheOnly }: { cacheOnly?: boolean }) => cacheOnly ? measured : {
+      probesPending: true,
       ...measured,
       sizeMeasuredAt: undefined,
       totalIdleBytes: 0,
@@ -1581,7 +1582,13 @@ describe('WorktreeStorageChip', () => {
       fireEvent.click(screen.getByRole('button', { name: resolveLocaleKey('settings.worktreeStorage.rescan') }));
     });
     expect(readV2).toHaveBeenLastCalledWith({ baseRepo, refreshSizes: true, sizesStale: false });
+    expect(trigger.textContent).toBe('未估算');
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(readV2).toHaveBeenLastCalledWith({ baseRepo, refreshSizes: false, sizesStale: false, cacheOnly: true });
     expect(trigger.textContent).toBe('可清理 14.2 GB');
+    const reads = readV2.mock.calls.length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(readV2).toHaveBeenCalledTimes(reads);
   });
 
   it('keeps the mounted trigger after five minutes and retains the last snapshot when refreshing fails', async () => {

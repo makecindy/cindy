@@ -75,16 +75,19 @@ export class WorktreeProbeCache<T> {
   ) {}
 
   read(key: string, identity: string, probe: () => Promise<T | null>,
-    { refresh = false, wait = false }: { refresh?: boolean; wait?: boolean } = {},
+    { refresh = false, wait = false, cacheOnly = false, onPending }: {
+      refresh?: boolean; wait?: boolean; cacheOnly?: boolean; onPending?: () => void;
+    } = {},
   ): T | null | Promise<T | null> {
     let entry = this.entries.get(key);
     if (entry?.identity !== identity) {
+      if (cacheOnly) return null;
       entry = { identity, value: null, expiresAt: 0 };
       this.entries.set(key, entry);
     }
     const current = entry;
     if (refresh) current.expiresAt = 0;
-    if (!current.pending && current.expiresAt <= this.now()) {
+    if (!cacheOnly && !current.pending && current.expiresAt <= this.now()) {
       current.pending = this.queue.enqueue(async () => {
         if (this.entries.get(key) !== current) return null;
         const value = await probe().catch(() => null);
@@ -103,6 +106,7 @@ export class WorktreeProbeCache<T> {
         }
       });
     }
+    if (current.pending) onPending?.();
     return wait ? current.pending ?? current.value : current.value;
   }
 

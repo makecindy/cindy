@@ -45,6 +45,7 @@ import {
   cleanupWorktreeBatches,
   selectWorktreeCleanupFailureToastKey,
 } from '@/lib/worktreeCleanupBatches';
+import { addReclaimedWorktreeBytes } from '../../../shared/worktreeWorkspaceClutter';
 import { resolveWorktreeRemovalPreflight } from '@/lib/worktreeRemovalWarning';
 import type { CheckoutStatus } from '../../../shared/worktreeCheckout';
 import {
@@ -530,7 +531,7 @@ function WorktreeStoragePopoverBody({
           setDoneNotice(
             t('ccAgent.worktreeStorage.cleanedDone', {
               count: result.removedCount,
-              size: formatWorktreeStorageBytes(result.reclaimedBytes),
+              size: result.reclaimedBytes === null ? t('ccAgent.worktreeStorage.notMeasured') : formatWorktreeStorageBytes(result.reclaimedBytes),
             }),
           );
           if (failureToastKey) {
@@ -571,7 +572,7 @@ function WorktreeStoragePopoverBody({
           actionKey: 'all',
           task: async () => {
             let removedCount = 0;
-            let reclaimedBytes = 0;
+            let reclaimedBytes: number | null = 0;
             let failedCount = 0;
             let busyCount = 0;
             let lockedFileCount = 0;
@@ -583,7 +584,7 @@ function WorktreeStoragePopoverBody({
                 deleteMergedBranches: autoPolicy.deleteMergedBranches,
               });
               removedCount += normalRes.removedCount;
-              reclaimedBytes += normalRes.reclaimedBytes;
+              reclaimedBytes = addReclaimedWorktreeBytes(reclaimedBytes, normalRes.reclaimedBytes);
               failedCount += normalRes.failedCount;
               busyCount += normalRes.busyCount;
               lockedFileCount += normalRes.lockedFileCount;
@@ -597,7 +598,7 @@ function WorktreeStoragePopoverBody({
                 deleteMergedBranches: false,
               });
               removedCount += residualRes.removedCount;
-              reclaimedBytes += residualRes.reclaimedBytes;
+              reclaimedBytes = addReclaimedWorktreeBytes(reclaimedBytes, residualRes.reclaimedBytes);
               failedCount += residualRes.failedCount;
               busyCount += residualRes.busyCount;
               lockedFileCount += residualRes.lockedFileCount;
@@ -611,7 +612,7 @@ function WorktreeStoragePopoverBody({
           setDoneNotice(
             t('ccAgent.worktreeStorage.cleanedDone', {
               count: result.removedCount,
-              size: formatWorktreeStorageBytes(result.reclaimedBytes),
+              size: result.reclaimedBytes === null ? t('ccAgent.worktreeStorage.notMeasured') : formatWorktreeStorageBytes(result.reclaimedBytes),
             }),
           );
           if (failureToastKey) {

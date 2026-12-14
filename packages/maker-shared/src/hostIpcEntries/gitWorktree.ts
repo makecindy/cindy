@@ -165,7 +165,7 @@ export const GIT_WORKTREE_IPC: readonly HostIpcEntry[] = [
     strategy: optional(choice('ff-only', 'rebase')),
   })], result: branchSyncStatus },
   { ...read, channel: 'worktree:cleanup-candidates', params: [object({ baseRepo: absolutePath })], result: cleanupCandidates },
-  { ...read, channel: 'worktree:cleanup-candidates:v2', params: [object({ baseRepo: absolutePath, refreshSizes: optional(boolean), sizesStale: optional(boolean) })], result: object({ ...cleanupCandidates.properties, sizeMeasuredAt: optional(number) }) },
+  { ...read, channel: 'worktree:cleanup-candidates:v2', params: [object({ baseRepo: absolutePath, refreshSizes: optional(boolean), sizesStale: optional(boolean), cacheOnly: optional(boolean) })], result: object({ ...cleanupCandidates.properties, sizeMeasuredAt: optional(number), probesPending: optional(boolean) }) },
   { ...read, channel: 'worktree:detect-cwd', params: [detectCwd], result: object({
     isGitRepo: boolean,
     isInsideWorktree: boolean,
@@ -220,7 +220,7 @@ export const GIT_WORKTREE_IPC: readonly HostIpcEntry[] = [
     ],
   } },
   { ...read, channel: 'worktree:storage-overview', params: [], result: storageOverview },
-  { ...read, channel: 'worktree:storage-overview:v2', params: [boolean], result: object({ ...storageOverview.properties, sizeMeasuredAt: optional(number) }) },
+  { ...read, channel: 'worktree:storage-overview:v2', params: [boolean, optional(boolean)], result: object({ ...storageOverview.properties, sizeMeasuredAt: optional(number), probesPending: optional(boolean) }) },
   { ...read, channel: 'worktree:suggest-name', params: [object({ baseRepo: absolutePath })], result: object({ name: text }) },
   { ...read, channel: 'worktree:workspace-clutter-summary', params: [object({ baseRepo: absolutePath })], result: clutterSummary },
   { ...read, channel: 'worktree:workspace-clutter-summary:v2', params: [object({ baseRepo: absolutePath })], result: object({ ...clutterSummary.properties, sizeMeasuredAt: optional(number) }) },

@@ -112,9 +112,10 @@ describe('listWorktreeCleanupCandidates & cleanupIdleWorktrees', () => {
       },
     };
     const snapshots = await Promise.all([
-      listWorktreeCleanupCandidates(repo, deps),
-      listWorktreeCleanupCandidates(repo, deps),
+      listWorktreeCleanupCandidates(repo, deps, { includeSizeTimestamp: true }),
+      listWorktreeCleanupCandidates(repo, deps, { includeSizeTimestamp: true, sizeMode: 'cache-only' }),
     ]);
+    expect(snapshots[0].probesPending).toBe(true);
     expect(snapshots.flatMap(snapshot => snapshot.items).map(item => item.category))
       .toEqual(['caution', 'caution', 'caution', 'caution']);
     await vi.waitFor(() => expect(status).toHaveBeenCalledTimes(1));
@@ -122,7 +123,8 @@ describe('listWorktreeCleanupCandidates & cleanupIdleWorktrees', () => {
     await vi.waitFor(() => expect(status).toHaveBeenCalledTimes(2));
     releases.shift()!();
     await probeQueue.enqueue(async () => {});
-    const cached = await listWorktreeCleanupCandidates(repo, deps);
+    const cached = await listWorktreeCleanupCandidates(repo, deps, { includeSizeTimestamp: true, sizeMode: 'cache-only' });
+    expect(cached.probesPending).toBeUndefined();
     expect(cached.items.map(item => item.category)).toEqual(['safe', 'safe']);
     expect(status).toHaveBeenCalledTimes(2);
 
@@ -131,6 +133,26 @@ describe('listWorktreeCleanupCandidates & cleanupIdleWorktrees', () => {
     expect(deletion.results).toMatchObject([{ path: first, ok: false, skippedReason: 'dirty' }]);
     expect(status).toHaveBeenCalledTimes(3);
     expect(exec.mock.calls.some(([args]) => args[0] === 'worktree' && args[1] === 'remove')).toBe(false);
+  });
+
+  it.each([true, false])('reports reclaimed space from a cold explicit removal when estimation works (%s)', async (canMeasure) => {
+    const { repo, managedRoot } = makeFixtureRepo();
+    const dir = path.join(managedRoot, 'cold');
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, 'payload'), Buffer.alloc(8192, 1));
+    const worktrees = [porcelainEntry(repo, 'main'), porcelainEntry(dir)].join('');
+    const result = await cleanupIdleWorktrees({ baseRepo: repo, paths: [dir] }, {
+      gitExec: async (args) => ({ stdout: args[0] === 'worktree' && args[1] === 'list' ? worktrees : '', stderr: '' }),
+      readActiveSessionPaths: async () => [],
+      listFailedRecyclePaths: async () => [],
+      listKeptRecyclePaths: async () => [],
+      withLock: async (_dir, run) => run(),
+      ...(canMeasure ? {} : { estimateDiskBytes: async () => null }),
+    });
+    expect(result.removedCount).toBe(1);
+    if (canMeasure) expect(result.reclaimedBytes).toBeGreaterThan(0);
+    else expect(result.reclaimedBytes).toBeNull();
+    expect(result.results[0].reclaimedBytes).toBe(result.reclaimedBytes);
   });
 
   it('keeps a vanished managed checkout safe without treating a file as a checkout', async () => {
