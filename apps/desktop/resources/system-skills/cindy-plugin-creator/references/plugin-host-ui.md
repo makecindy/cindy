@@ -61,12 +61,15 @@ Desktop 本机、同账号另一台电脑和手机都在当前查看端导航，
 弹层也按[首屏超时与重试](plugin-interactive-pages.md#首屏超时与重试)实现，加载和重试留在弹层内，关闭时取消未完成的读取。
 弹层方式在安装/更新时随声明展示，不需要为入口单独授权。例：
 `{"id":"quick","title":"快捷面板","position":"composer.toolbar","view":"board","presentation":"popover"}`。
+这类普通工具栏按钮显示在输入框底部的中部控件区，带 `icon` 也显示文字。
+需要输入框内左侧的纯图标时，核对下文的任务内联动作。需要输入框上方入口时按
+`composer.header` 检查图标或文字外观。
 
 #### 输入框内联动作
 
 `composer.header` 和 `composer.toolbar` 的原生按钮引用 `scope:"task"` 页面时可附加
-`composerAction:"inline"`。按钮只在已有本机 Desktop 任务的输入框可用。工具栏按钮以
-`title` 作可访问名称和提示，`icon:"sparkles"` 可选。上方按钮复用靠右单行和标题截断。
+`composerAction:"inline"`。按钮只在已有本机 Desktop 任务的输入框可用。工具栏入口在左侧显示
+纯图标，以 `title` 作可访问名称和提示，`icon:"sparkles"` 可选。上方按钮复用靠右单行和标题截断。
 新增内联入口没有隐式可见默认值：静态入口必须在 contribution 声明 `visible:true`；
 需要等待配置或按需出现的入口声明 `visible:false`，只在确有内容时发布 `{visible:true,title}`。
 空配置、读取失败或移除条目时发布 `{visible:false}`，隐藏后不留空槽或空行。

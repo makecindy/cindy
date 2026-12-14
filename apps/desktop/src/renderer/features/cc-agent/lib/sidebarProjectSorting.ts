@@ -16,14 +16,11 @@ export function sortSessionsForSidebar(
   sortBy: FilterSortBy,
   priorityContext?: MainListPriorityContext,
 ): Session[] {
-  if (sortBy === 'priority' && priorityContext) {
+  if (sessions.length < 2) return sessions.slice();
+  if (sortBy === 'created' || (sortBy === 'priority' && priorityContext)) {
     return sortSessionsForMainList(sessions, sortBy, priorityContext);
   }
-  return sortBy === 'created'
-    ? sessions
-        .slice()
-        .sort((a, b) => sessionCreatedMs(b) - sessionCreatedMs(a) || a.id.localeCompare(b.id))
-    : sessions.slice();
+  return sessions.slice();
 }
 
 export function sortProjectsForSidebar(
@@ -38,6 +35,7 @@ export function sortProjectsForSidebar(
     withProjectSessions(project, sortSessionsForSidebar(project.sessions, sortBy, priorityContext)),
   );
 
+  if (withSortedSessions.length < 2) return withSortedSessions;
   if (projectOrder === 'custom') {
     const normalizedOrder = normalizeManualProjectOrder(
       manualProjectOrder,
@@ -60,12 +58,17 @@ export function sortProjectsForSidebar(
   }
 
   if (sortBy === 'created') {
-    return withSortedSessions.sort(
-      (a, b) =>
-        Math.max(0, ...b.sessions.map(sessionCreatedMs)) -
-          Math.max(0, ...a.sessions.map(sessionCreatedMs)) ||
-        (a.sessions[0]?.id ?? '').localeCompare(b.sessions[0]?.id ?? ''),
-    );
+    return withSortedSessions
+      .map((project) => {
+        const first = project.sessions[0];
+        return {
+          project,
+          createdAt: first ? Math.max(0, sessionCreatedMs(first)) : 0,
+          firstId: first?.id ?? '',
+        };
+      })
+      .sort((a, b) => b.createdAt - a.createdAt || a.firstId.localeCompare(b.firstId))
+      .map(({ project }) => project);
   }
 
   if (sortBy === 'priority' && priorityContext) {

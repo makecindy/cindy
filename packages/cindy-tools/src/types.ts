@@ -220,6 +220,19 @@ export type CindyForgePackErrorCode =
   | 'TOO_LARGE'
   | 'INTERNAL';
 
+export interface CindyForgeAuthoringReview {
+  pluginIcon: { source: 'default' | 'bundled' | 'generated'; file?: string };
+  composerButtons?: Array<{
+    id: string;
+    placement: 'toolbar-start' | 'toolbar-middle' | 'above-composer';
+    label: 'icon' | 'text' | 'dynamic';
+    opens: 'inline' | 'popover' | 'sidebar' | 'tool';
+    initiallyVisible?: boolean;
+  }>;
+  omittedComposerButtons?: number;
+  notes?: string[];
+}
+
 export type CindyForgePackResult =
   | {
       ok: true;
@@ -230,6 +243,16 @@ export type CindyForgePackResult =
       navIcon?: { changes: string[]; warnings: NavIconWarning[] };
       publishToken?: string;
       publishTargets?: Array<'organization' | 'public'> | null;
+      authoring?: CindyForgeAuthoringReview;
+      note: string;
+    }
+  | {
+      ok: true;
+      checked: true;
+      id: string;
+      name: string;
+      version: string;
+      authoring: CindyForgeAuthoringReview;
       note: string;
     }
   | { ok: false; errorCode: CindyForgePackErrorCode; message: string; navIcon?: Extract<NavIconResult, { ok: false }> & { file: string } };
@@ -245,6 +268,7 @@ export type CindyForgeInstallResult =
       instanceId?: string;
       namespace?: string | null;
       publishTargets?: Array<'organization' | 'public'> | null;
+      authoring?: CindyForgeAuthoringReview;
       note: string;
     }
   | {
@@ -429,7 +453,7 @@ export interface CindyGhostsMcpDeps {
   }): Promise<CindyForgeScaffoldResult>;
   forgePack(request: {
     dir: string;
-    intent?: 'publish';
+    intent?: 'check' | 'publish';
     iconSource?: string;
   }): Promise<CindyForgePackResult>;
   forgeInstall(request: { dir: string; iconSource?: string; targetInstanceId?: string; installCopy?: boolean; namespace?: string | null }): Promise<CindyForgeInstallResult>;

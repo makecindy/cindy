@@ -516,7 +516,7 @@ describe('createWorktree naming authority', () => {
   );
 
   it.each(['failed selection', 'other file'] as const)(
-    'keeps the background checkout failure for %s even when config paths are present',
+    'reports the checkout failure for %s even when config paths are present',
     async (failure) => {
       const { GitExecError } = await import('../worktree/gitExec');
       const previousGit = gitExecMock.getMockImplementation()!;
@@ -532,7 +532,9 @@ describe('createWorktree naming authority', () => {
       });
       const result = await create('background', 'background');
       expect(result.ok).toBe(true);
-      await expect(manager.ensureBackgroundCheckoutReady('background')).rejects.toThrow(unmatchedRoot);
+      await expect(manager.ensureBackgroundCheckoutReady('background')).rejects.toThrow(
+        failure === 'failed selection' ? 'checkout failed' : unmatchedRoot,
+      );
       expect(gitExecMock.mock.calls.some(([args]) => args[0] === 'ls-tree' && args.includes('-z'))).toBe(failure === 'other file');
       expect(storeMap.get('background')?.backgroundCheckoutPending).toBe(true);
     },

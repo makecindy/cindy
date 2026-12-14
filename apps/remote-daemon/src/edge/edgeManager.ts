@@ -15,6 +15,11 @@ import {
 import { AgentNetClient } from '@cindy/agent-net-relay/client';
 import {
   decodeBase64Url,
+  REMOTE_DESKTOP_ICE_CONFIG_PATH,
+  REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS,
+  remoteDesktopVideoIcePath,
+  resolveDesktopVideoIceConfig,
+  type DesktopVideoIceConfig,
   fetchRelayCertificates,
   isRelayPublicKey,
   RelayFrameAuthenticator,
@@ -30,6 +35,7 @@ import type {
   RemoteDaemonSettings,
 } from '../protocol.js';
 import type { RemoteDaemonServer } from './daemonServer.js';
+import { requestDesktopTurn, validateTurnGrant } from '../credentials/desktopTurn.js';
 import { DeviceLinkEdge } from './deviceLinkEdge.js';
 
 const FORBIDDEN_REFRESH_TOKEN_KEYS = new Set([
@@ -47,7 +53,7 @@ export type RevokeReceipt =
   | { status: 'pending_reconcile'; reason: 'cleanup_failed' }
   | { status: 'failed'; reason: 'marker_failed' | 'disconnected' | 'stale_connection' | 'unconfirmed' };
 
-type Revocation = { generation: string; targets: string[]; environment: string | null; pending: boolean };
+type Revocation = { completed?: string[]; generation: string; targets: string[]; environment: string | null; pending: boolean };
 
 function fingerprint(value: unknown): string {
   const data = JSON.stringify(value, (_, item) => item && typeof item === 'object' && !Array.isArray(item)
@@ -64,6 +70,7 @@ export interface RevocableEdgeCredentialStore {
 export interface RemoteDaemonEdgeManagerOptions {
   daemon: RemoteDaemonServer;
   credentialStore?: RevocableEdgeCredentialStore;
+  onDeviceRemoved?: () => void;
   openAgentNetSocket?: (client: AgentNetClient) => Promise<AgentNetAppSocket | null>;
   createWebSocket?: DeviceLinkClientOptions['createWebSocket'];
   fetchImpl?: typeof fetch;
@@ -118,6 +125,7 @@ function sanitizeAgentNetForPersistence(
     rootPublicKey: config.rootPublicKey,
     signingPrivateKey: config.signingPrivateKey,
     transportPrivateKey: config.transportPrivateKey,
+    ...(config.desktopTurn ? { desktopTurn: validateTurnGrant(config.desktopTurn) } : {}),
     ...(config.fallbackWsUrl ? { fallbackWsUrl: config.fallbackWsUrl } : {}),
     ...(config.fallbackAuthorizationScheme
       ? { fallbackAuthorizationScheme: config.fallbackAuthorizationScheme }
@@ -157,12 +165,15 @@ function buildAgentNetIdentity(
 
 export class RemoteDaemonEdgeManager {
   private readonly daemon: RemoteDaemonServer;
+  private readonly onDeviceRemoved?: () => void;
   private readonly credentialStore?: RevocableEdgeCredentialStore;
   private readonly openAgentNetSocket?: (client: AgentNetClient) => Promise<AgentNetAppSocket | null>;
   private readonly createWebSocket?: DeviceLinkClientOptions['createWebSocket'];
   private readonly fetchImpl: typeof fetch;
   private readonly now: () => number;
 
+  private standby = false;
+  private retryPersistence = false;
   private activeEdge: DeviceLinkEdge | null = null;
   private connectionEpochFloor = 0;
   private activeConfig: RemoteDaemonEdgeConfig | null = null;
@@ -174,6 +185,7 @@ export class RemoteDaemonEdgeManager {
   private configGeneration = 0;
   private persisted: string | undefined;
   private readonly unconfirmedWrites = new Set<string>();
+  private get proof() { return path.join(this.daemon.store.paths.stateDir, 'edge-revocation-proof.json'); }
   private get journal() { return path.join(this.daemon.store.paths.stateDir, 'edge-revocation.json'); }
   private edgeGeneration = 0;
   private revokedControllersSnapshot: string[];
@@ -184,6 +196,7 @@ export class RemoteDaemonEdgeManager {
   constructor(options: RemoteDaemonEdgeManagerOptions) {
     this.daemon = options.daemon;
     this.credentialStore = options.credentialStore;
+    this.onDeviceRemoved = options.onDeviceRemoved;
     this.openAgentNetSocket = options.openAgentNetSocket;
     this.createWebSocket = options.createWebSocket;
     this.fetchImpl = options.fetchImpl ?? fetch;
@@ -231,7 +244,7 @@ export class RemoteDaemonEdgeManager {
         return false;
       }
     }
-    if (this.disposed || this.configGeneration !== startGeneration) return false;
+    if (this.credentialStore || this.disposed || this.configGeneration !== startGeneration) return false;
 
     const config = this.environmentConfig();
     if (!config || this.readRevocation()?.environment === this.environmentIdentity(config)) return false;
@@ -340,6 +353,7 @@ export class RemoteDaemonEdgeManager {
         rootPublicKey,
         signingPrivateKey,
         transportPrivateKey,
+        ...(raw.desktopTurn ? { desktopTurn: validateTurnGrant(raw.desktopTurn) } : {}),
         ...(raw.fallbackWsUrl
           ? { fallbackWsUrl: assertValidUrl(raw.fallbackWsUrl, ['ws:', 'wss:'], 'fallbackWsUrl') }
           : {}),
@@ -437,6 +451,13 @@ export class RemoteDaemonEdgeManager {
       await this.reconcile(record);
       if (this.disposed || generation !== this.configGeneration) return;
     }
+    const existing = this.activeConfig;
+    if (existing?.mode === 'agent-net' && next.mode === 'agent-net' && !next.desktopTurn &&
+        existing.desktopTurn && existing.desktopTurn.expiresAt > this.now() &&
+        existing.certificate.signature === next.certificate.signature && existing.relayUrl === next.relayUrl) {
+      next = { ...next, desktopTurn: existing.desktopTurn };
+    }
+    if (this.standby && !this.retryPersistence && isDeepStrictEqual(this.activeConfig, next)) return;
 
     if (
       this.activeEdge &&
@@ -482,6 +503,9 @@ export class RemoteDaemonEdgeManager {
         next.fallbackAccessToken !== previous.fallbackAccessToken ||
         next.fallbackExpiresAt !== previous.fallbackExpiresAt;
       this.activeConfig = next;
+      if (!renewed && this.credentialStore && !isDeepStrictEqual(previous.desktopTurn, next.desktopTurn)) {
+        await this.persist(sanitizeAgentNetForPersistence(next)).catch(() => {});
+      }
       if (renewed) {
         const liveSocket = activeEdge.getActiveAgentNetSocket();
         const replacement = liveSocket?.replaceClient(this.createAgentNetClient(next)).catch(() => {});
@@ -507,14 +531,20 @@ export class RemoteDaemonEdgeManager {
     }
 
     if (this.credentialStore) {
-      if (next.mode === 'agent-net') {
-        await this.persist(sanitizeAgentNetForPersistence(next));
-      } else if (next.mode === 'self-hosted-relay') {
-        await this.persist(next);
-      } else {
-        await this.credentialStore.clear();
-        this.persisted = undefined;
-        this.unconfirmedWrites.clear();
+      try {
+        if (next.mode === 'agent-net') {
+          await this.persist(sanitizeAgentNetForPersistence(next));
+        } else if (next.mode === 'self-hosted-relay') {
+          await this.persist(next);
+        } else {
+          await this.credentialStore.clear();
+          this.persisted = undefined;
+          this.unconfirmedWrites.clear();
+        }
+        this.retryPersistence = false;
+      } catch (error) {
+        if (!this.standby) throw error;
+        this.retryPersistence = true;
       }
     }
 
@@ -527,6 +557,24 @@ export class RemoteDaemonEdgeManager {
     this.daemon.setEdgeAuthMode(next.mode);
     this.daemon.setEdgeIssue(null);
 
+    if (!this.standby) this.startEdge(next);
+  }
+
+  setStandby(standby: boolean): void {
+    if (this.disposed || this.standby === standby) return;
+    this.standby = standby;
+    if (standby) {
+      this.stopCurrentEdge();
+    } else {
+      void this.withConfigLock(async () => {
+        if (this.disposed || this.standby || this.activeEdge || !this.activeConfig ||
+            !this.daemon.hasAuthorizationSettings()) return;
+        this.startEdge(this.validateConfig(this.activeConfig));
+      }).catch(() => this.revoke('disabled'));
+    }
+  }
+
+  private startEdge(next: RemoteDaemonEdgeConfig): void {
     const edgeGeneration = ++this.edgeGeneration;
     const edge = this.createEdge(next, edgeGeneration);
     this.activeEdge = edge;
@@ -767,6 +815,11 @@ export class RemoteDaemonEdgeManager {
     this.daemon.remoteDesktop.stop(undefined, undefined, 'host-stop');
   }
 
+  private async revokeTurn(config: Extract<RemoteDaemonEdgeConfig, { mode: 'agent-net' }>): Promise<void> {
+    if (!config.desktopTurn || config.desktopTurn.expiresAt <= this.now()) return;
+    await requestDesktopTurn(this.createAgentNetClient(config), config.desktopTurn, this.fetchImpl, { action: 'revoke' });
+  }
+
   private async persist(config: Parameters<RevocableEdgeCredentialStore['write']>[0]) {
     const target = fingerprint(config);
     if (this.unconfirmedWrites.size >= 32) throw new Error('EDGE_CONFIG_PERSISTENCE_FAILED');
@@ -780,80 +833,130 @@ export class RemoteDaemonEdgeManager {
     }
   }
 
-  private readRevocation(): Revocation | undefined {
-    const stat = fs.lstatSync(this.journal, { throwIfNoEntry: false });
+  private readRecord(file: string): Revocation | undefined {
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
     if (!stat) return;
-    if (!stat.isFile() || stat.nlink !== 1 || stat.size > 8192) throw new Error('INVALID_REVOCATION');
-    const record: Revocation = JSON.parse(fs.readFileSync(this.journal, 'utf8'));
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size > 16384) throw new Error('INVALID_REVOCATION');
+    const record: Revocation = JSON.parse(fs.readFileSync(file, 'utf8'));
     const digest = (v: unknown) => typeof v === 'string' && /^[a-f0-9]{64}$/.test(v);
     if (!digest(record.generation) || typeof record.pending !== 'boolean' ||
+        (record.completed !== undefined && (!Array.isArray(record.completed) || record.completed.length > 64 || !record.completed.every(digest))) ||
         !Array.isArray(record.targets) || !record.targets.every(digest) ||
         !(record.environment === null || digest(record.environment))) throw new Error('INVALID_REVOCATION');
     return record;
   }
 
-  private publish(record: Revocation | null) {
+  private publish(file: string, record: Revocation | null) {
     if (record) {
-      const tmp = this.journal + '.' + randomUUID();
+      const tmp = file + '.' + randomUUID();
       const fd = fs.openSync(tmp, 'wx', 0o600);
       try {
         try { fs.writeFileSync(fd, JSON.stringify(record)); fs.fsyncSync(fd); }
         finally { fs.closeSync(fd); }
-        fs.renameSync(tmp, this.journal);
+        fs.renameSync(tmp, file);
       } catch (error) {
         fs.rmSync(tmp, { force: true });
         throw error;
       }
-    } else fs.unlinkSync(this.journal);
+    } else fs.unlinkSync(file);
     if (process.platform !== 'win32') {
-      const dir = fs.openSync(path.dirname(this.journal), 'r');
+      const dir = fs.openSync(path.dirname(file), 'r');
       try { fs.fsyncSync(dir); } finally { fs.closeSync(dir); }
     }
   }
 
+  private readRevocation(): Revocation | undefined {
+    const proof = this.readRecord(this.proof);
+    const marker = this.readRecord(this.journal);
+    if (proof?.pending) return proof;
+    if (marker?.pending) return marker;
+    return proof ?? marker;
+  }
+
+  async reconcileRequest(id: string): Promise<RevokeReceipt> {
+    try {
+      const record = this.readRevocation();
+      if (record?.completed?.includes(id)) return { status: 'confirmed' };
+      if (!record || record.generation !== id) return { status: 'failed', reason: 'unconfirmed' };
+      if (record.pending) await this.withConfigLock(() => this.reconcile(record));
+      return { status: 'confirmed' };
+    } catch {
+      return { status: 'failed', reason: 'unconfirmed' };
+    }
+  }
+
   private async reconcile(record: Revocation) {
-    const current = () => !this.disposed && this.readRevocation()?.generation === record.generation;
+    const current = () => {
+      const latest = this.readRevocation();
+      return !this.disposed && latest?.pending && latest.generation === record.generation;
+    };
+    if (!current()) {
+      if (this.readRecord(this.proof)?.completed?.includes(record.generation)) return;
+      throw new Error('REVOCATION_CHANGED');
+    }
     if (this.credentialStore) {
       const stored = await this.credentialStore.read();
       if (!current()) throw new Error('REVOCATION_CHANGED');
-      if (!stored || record.targets.includes(fingerprint(stored))) {
+      if (stored ? record.targets.includes(fingerprint(stored)) : !record.targets.length) {
         await this.credentialStore.clear();
         if (await this.credentialStore.read()) throw new Error('REVOCATION_UNCONFIRMED');
-      } else if (!record.targets.length) throw new Error('REVOCATION_UNIDENTIFIED');
+      } else if (stored && !record.targets.length) throw new Error('REVOCATION_UNIDENTIFIED');
     } else if (record.targets.length) throw new Error('REVOCATION_STORE_UNAVAILABLE');
     if (!current()) throw new Error('REVOCATION_CHANGED');
     this.unconfirmedWrites.clear();
     this.persisted = undefined;
-    this.publish(record.environment ? { ...record, targets: [], pending: false } : null);
+    const completed = [...new Set([...(record.completed ?? []), record.generation])].slice(-64);
+    const done = { generation: record.generation, environment: record.environment, targets: [], pending: false, completed };
+    this.publish(this.proof, done);
+    if (this.readRecord(this.journal)) this.publish(this.journal, record.environment ? done : null);
   }
 
-  revoke(reason: RemoteDaemonEdgeRevokeReason, connection = this.daemon.instanceId): Promise<RevokeReceipt> {
-    return this.requestCleanup(reason, false, connection);
+  revoke(reason: RemoteDaemonEdgeRevokeReason, connection = this.daemon.instanceId, revision?: number): Promise<RevokeReceipt> {
+    return this.requestCleanup(reason, false, revision === undefined ? undefined : fingerprint([connection, revision]));
   }
 
   private async requestCleanup(reason: RemoteDaemonEdgeRevokeReason, locked: boolean,
-    connection = this.daemon.instanceId): Promise<RevokeReceipt> {
+    id = fingerprint([this.daemon.instanceId, randomUUID()])): Promise<RevokeReceipt> {
     if (this.disposed) return { status: 'failed', reason: 'disconnected' };
     const generation = ++this.configGeneration;
+    const config = this.activeConfig;
     this.deactivateActiveEdgeImmediate(reason);
+    const remote = config?.mode === 'agent-net' && config.desktopTurn
+      ? Promise.race([
+          this.revokeTurn(config).catch(() => {}),
+          new Promise<void>(resolve => setTimeout(resolve, 1200).unref?.()),
+        ])
+      : Promise.resolve();
+    if (reason === 'device-removed') this.onDeviceRemoved?.();
     let record: Revocation;
     try {
       const prior = this.readRevocation();
       const env = this.environmentConfig();
       const targets = [...new Set([...(prior?.targets ?? []), this.persisted, ...this.unconfirmedWrites].filter((v): v is string => !!v))];
-      record = { generation: fingerprint([this.daemon.instanceId, connection, generation, randomUUID()]), targets,
+      if (prior?.pending && prior.generation !== id) return { status: 'failed', reason: 'unconfirmed' };
+      record = prior?.pending ? prior : { generation: id, targets, completed: prior?.completed ?? [],
         environment: env ? this.environmentIdentity(env) : prior?.environment ?? null, pending: true };
-      this.publish(record);
+      if (!prior?.pending) {
+        try { this.publish(this.journal, record); }
+        catch {
+          this.publish(this.proof, record);
+          this.daemon.setEdgeIssue('revocation-unresolved');
+          return { status: 'pending_reconcile', reason: 'cleanup_failed' };
+        }
+      }
     } catch {
       this.daemon.setEdgeIssue('revocation-marker-failed');
+      await remote;
       return { status: 'failed', reason: 'marker_failed' };
     }
     try {
       if (locked) await this.reconcile(record);
       else await this.withConfigLock(() => this.reconcile(record));
+      await remote;
       return { status: 'confirmed' };
     } catch {
       if (this.configGeneration === generation) this.daemon.setEdgeIssue('revocation-unresolved');
+      await remote;
       return { status: 'pending_reconcile', reason: 'cleanup_failed' };
     }
   }
@@ -868,6 +971,19 @@ export class RemoteDaemonEdgeManager {
     this.remoteControlEnabledSnapshot = settings.remoteControlEnabled;
     this.remoteDesktopEnabledSnapshot = settings.remoteDesktopEnabled;
 
+    if (newlyRevoked.length > 0 || controlDisabled || desktopDisabled) {
+      const config = this.activeConfig;
+      if (config?.mode === 'agent-net' && config.desktopTurn) {
+        const next = { ...config, desktopTurn: undefined };
+        this.activeConfig = next;
+        void this.withConfigLock(async () => {
+          if (this.activeConfig === next && this.credentialStore) {
+            await this.persist(sanitizeAgentNetForPersistence(next)).catch(() => {});
+          }
+          await this.revokeTurn(config).catch(() => {});
+        });
+      }
+    }
     if (newlyRevoked.length > 0) {
       this.activeEdge?.closeInboundLinks('revoked', newlyRevoked);
       for (const peerId of newlyRevoked) {
@@ -899,6 +1015,53 @@ export class RemoteDaemonEdgeManager {
 
   reconcileUpstreamCapabilities(nextCapabilities: readonly string[]): void {
     this.activeEdge?.reconcileUpstreamCapabilities(nextCapabilities);
+  }
+
+  async loadDesktopVideoIce(peer: string): Promise<DesktopVideoIceConfig> {
+    const config = this.activeConfig;
+    const allowed = () => {
+      const settings = this.daemon.getSettings();
+      return !this.disposed && this.activeConfig === config && settings.remoteControlEnabled &&
+        settings.remoteDesktopEnabled && !settings.revokedControllers.includes(peer);
+    };
+    if (!config || !allowed()) return { kind: 'stun' };
+    if (config.mode === 'agent-net' && config.desktopTurn) {
+      const grant = config.desktopTurn;
+      const lease = this.daemon.remoteDesktop.getActiveSummary();
+      if (!lease || lease.peer !== peer || !peer.length || peer.length > 256) return { kind: 'stun' };
+      if (grant.expiresAt <= this.now() || config.certificate.expiresAt <= this.now()) return { kind: 'stun' };
+      const result = await resolveDesktopVideoIceConfig(() => requestDesktopTurn(
+        this.createAgentNetClient(config), grant, this.fetchImpl, { action: 'ice', peerDeviceId: peer },
+      ));
+      return allowed() && this.daemon.remoteDesktop.getActiveSummary()?.lease === lease.lease ? result : { kind: 'stun' };
+    }
+    const ws = config.mode === 'agent-net' ? config.fallbackWsUrl : config.wsUrl;
+    const scheme = config.mode === 'agent-net' ? config.fallbackAuthorizationScheme :
+      config.mode === 'self-hosted-relay' ? 'CindyRelay' : 'Bearer';
+    const token = config.mode === 'agent-net' ? config.fallbackAccessToken :
+      config.mode === 'self-hosted-relay' ? config.credential : config.accessToken;
+    const expires = config.mode === 'agent-net' ? config.fallbackExpiresAt :
+      config.mode === 'delegated-relay' ? config.expiresAt : undefined;
+    if (!ws || !scheme || !token || (expires !== undefined && expires <= this.now())) return { kind: 'stun' };
+    const url = new URL(ws);
+    const suffix = '/api/device-link/ws';
+    if (!url.pathname.endsWith(suffix) || url.username || url.password) return { kind: 'stun' };
+    const route = peer.startsWith('web:') ? REMOTE_DESKTOP_ICE_CONFIG_PATH : remoteDesktopVideoIcePath(peer);
+    url.protocol = url.protocol === 'wss:' ? 'https:' : 'http:';
+    url.search = '';
+    url.hash = '';
+    const endpoint = url.href.slice(0, -suffix.length) + route;
+    const result = await resolveDesktopVideoIceConfig(async () => {
+      const response = await this.fetchImpl(endpoint, {
+        headers: { authorization: scheme + ' ' + token },
+        redirect: 'error',
+        cache: 'no-store',
+        signal: AbortSignal.timeout(REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS),
+      });
+      if (!response.ok) throw new Error('DAEMON_ICE_UNAVAILABLE');
+      return response.json();
+    });
+    return allowed() ? result : { kind: 'stun' };
   }
 
   notifyNetworkChanged(): void {

@@ -1915,6 +1915,14 @@ it('projects group thread summaries with participation and persistent @mention t
   })]);
   expect(view.threads?.[0]?.responders?.map(r => r.authorBotId)).toEqual([id(10), id(11)]);
 
+  const later = { ...mentionReply, id: id(26), seq: message(26).seq, content: [{ type: 'text', text: '@Me already read' }] };
+  const partial = chatGroupView({ snapshot: {
+    ...snap, reads: [{ thread_key: root.id, read_seq: root.seq }], mentionReadIds: [later.id], messages: [later, mentionReply, root],
+  }, messages: [root], before: null }, id(10));
+  expect(partial.threads?.[0]).toMatchObject({
+    unread: { mentioned: true }, lastMention: { messageId: mentionReply.id }, lastReply: { text: '@Me already read' },
+  });
+
   const broadcastReply = { ...message(23), authorId: id(11), author: { kind: 'human', name: 'Peer' }, threadRootId: root.id, mentions: [id(10)], mentionAudience: 'humans' as const, content: [{ type: 'text', text: '@所有人 check update' }] };
   const broadcastSnap = { ...snapshot(), messages: [broadcastReply, root], reads: [{ thread_key: root.id, read_seq: broadcastReply.seq, following: false }] };
   const broadcastView = chatGroupView({ snapshot: broadcastSnap, messages: [root], before: null }, id(10));
@@ -1944,6 +1952,35 @@ it('projects group thread summaries with participation and persistent @mention t
     rootKind: 'task',
     rootText: '修复 Windows 提示',
   });
+
+  const zeroTopic = {
+    ...message(27),
+    id: id(27),
+    seq: '27',
+    authorId: id(10),
+    author: { kind: 'human', name: 'Me' },
+    title: 'Alpha Topic',
+    replyCount: 0,
+    content: [{ type: 'text', text: 'Zero-reply body' }],
+  };
+  const standardZeroSnap = { ...snapshot(), messages: [zeroTopic], reads: [] };
+  expect(chatGroupView({ snapshot: standardZeroSnap, messages: [zeroTopic], before: null }, id(10)).threads).toEqual([]);
+  const topicZeroSnap = {
+    ...snapshot(),
+    room: { ...snapshot().room, chat_mode: 'topic' as const },
+    messages: [zeroTopic],
+    reads: [{ thread_key: zeroTopic.id, read_seq: zeroTopic.seq, following: true }],
+  };
+  expect(chatGroupView({ snapshot: topicZeroSnap, messages: [zeroTopic], before: null }, id(10)).threads).toEqual([
+    expect.objectContaining({
+      rootId: zeroTopic.id,
+      rootText: 'Alpha Topic',
+      replyCount: 0,
+      following: true,
+      participated: true,
+      lastReply: null,
+    }),
+  ]);
 });
 
 it('backfills historical threads from older pages and snapshot reads on mobile', async () => {
