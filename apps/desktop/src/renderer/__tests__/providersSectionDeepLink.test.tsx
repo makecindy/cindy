@@ -168,6 +168,7 @@ import '@/components/settings/ModelGroupsSection';
 import '@/components/settings/OtherModelSettings';
 import { useProviderSubscriptionCard } from '@/components/settings/useProviderSubscriptionCard';
 import { __testing as localProviderGroupsTesting } from '@/features/provider-group/useLocalProviderGroups';
+import { __testing as dataOwnerTesting } from '@/contexts/dataOwnerGeneration';
 import { resetProviderShareStoreForTests } from '@/features/provider-share/providerShareStore';
 import { resetPluginEnginesStoreForTests } from '@/hooks/usePluginEngines';
 
@@ -235,6 +236,7 @@ function renderAt(search: string, onSearch?: (search: string) => void) {
 }
 
 beforeEach(() => {
+  dataOwnerTesting.reset();
   taskState.rows = [];
   taskState.useAttribution = false;
   routingState.useReal = false;

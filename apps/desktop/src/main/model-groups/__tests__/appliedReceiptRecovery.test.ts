@@ -29,6 +29,10 @@ vi.mock('../../ownerContext.js', () => ({
   activeDataOwnerId: () => 'fixture',
   ownerScopedPath: () => fx.file,
 }));
+vi.mock('../../appSessionState.js', () => ({
+  activeOwnerScopeKey: () => 'fixture',
+  isAppSessionBoundaryPending: () => false,
+}));
 vi.mock('../../localDb/client/current.js', () => ({ getDbClient: () => fx.db() }));
 vi.mock('../../logger.js', () => ({
   createLogger: () => ({ warn: vi.fn(), info: vi.fn(), debug: vi.fn() }),
