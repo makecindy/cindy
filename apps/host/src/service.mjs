@@ -425,7 +425,14 @@ export function createHostService(deps) {
         return { status: 200, body: await deps.modelGroups.get(body) };
     }
     if (url.pathname === '/api/model-groups/set') {
-        return { status: 200, body: await deps.modelGroups.set(body.config ?? body) };
+        const owner = deps.readOwnerStamp?.();
+        const saved = await deps.modelGroups.set(body.config ?? body);
+        const current = deps.readOwnerStamp?.();
+        if (owner?.dataOwnerId && current?.dataOwnerId === owner.dataOwnerId
+          && current.ownerGeneration === owner.ownerGeneration && (deps.isOwnerReady?.() ?? true)) {
+          deps.modelGroupsChanged?.(owner);
+        }
+        return { status: 200, body: saved };
     }
     if (url.pathname === '/api/model-groups/settings-read') {
         return { status: 200, body: await deps.modelGroups.readForSettings() };

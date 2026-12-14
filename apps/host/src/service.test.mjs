@@ -158,9 +158,34 @@ test('a local smart routing save announces the change once after writing for its
   assert.deepEqual(calls, [['write', config], ['changed', owner]]);
 });
 
+test('a local smart routing save does not announce a failed write or a change for a stale account', async () => {
+  const owner = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
+  const config = { routes: [] };
+  const notices = [];
+  let currentOwner = owner;
+  let afterWrite;
+  const invoke = createHostService({
+    readOwnerStamp: () => currentOwner,
+    modelGroups: { set: async () => { afterWrite(); return config; } },
+    modelGroupsChanged: (stamp) => { notices.push(stamp); },
+  });
+
+  afterWrite = () => { throw new Error('storage unavailable'); };
+  await assert.rejects(invoke('/api/model-groups/set', { config }), /storage unavailable/);
+  for (const nextOwner of [{ ...owner, dataOwnerId: 'owner-b' }, { ...owner, ownerGeneration: 2 }]) {
+    currentOwner = owner;
+    afterWrite = () => { currentOwner = nextOwner; };
+    assert.deepEqual(await invoke('/api/model-groups/set', { config }), { status: 200, body: config });
+  }
+  assert.deepEqual(notices, []);
+});
+
 test('a remote smart routing save without the revision it was read at is refused before it writes', async () => {
   const calls = [];
+  const owner = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
   const invoke = createHostService({
+    readOwnerStamp: () => owner,
+    modelGroupsChanged: () => { assert.fail('remote saves notify in DeviceLink'); },
     modelGroups: { saveForSettings: async (...args) => { calls.push(args); return { revision: 'r2', config: { routes: [] } }; } },
   });
   for (const revision of [undefined, '', 7]) {

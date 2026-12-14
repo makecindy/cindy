@@ -4,6 +4,8 @@ import { ipcMain } from 'electron';
 
 import { MODEL_GROUPS_IPC, type ModelGroupApplySwitchOfferResult } from '../../shared/modelGroups.js';
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
+import { broadcastModelSettingsChanged } from '../app-settings/models.js';
+import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent } from '../device-link/broadcast-tap.js';
 import { isDeviceLinkInvoke, readDeviceLinkModelSelectionOrigin } from '../device-link/invoke-context.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { createMessage } from '../localDb/ipc/messages.js';
@@ -93,8 +95,14 @@ export function registerModelGroupsIpc(): void {
   setTimeout(() => warmDesktopAutoUsageProfile(), 1_500).unref();
   ipcMain.handle(MODEL_GROUPS_IPC.GET, (event, rawOptions?: unknown) =>
     desktopModelGroupHandlers.get(rawOptions, () => assertTrustedAppRendererEvent(event)));
-  ipcMain.handle(MODEL_GROUPS_IPC.SET, (event, raw: unknown) =>
-    desktopModelGroupHandlers.set(raw, () => assertTrustedAppRendererEvent(event)));
+  ipcMain.handle(MODEL_GROUPS_IPC.SET, (event, raw: unknown) => {
+    const ownerScope = captureDataOwnerBroadcastScope();
+    const saved = desktopModelGroupHandlers.set(raw, () => assertTrustedAppRendererEvent(event));
+    if (ownerScope.ownerStamp?.dataOwnerId && isDataOwnerBroadcastScopeCurrent(ownerScope)) {
+      broadcastModelSettingsChanged();
+    }
+    return saved;
+  });
   ipcMain.handle(MODEL_GROUPS_IPC.RESOLVE, (event, raw: unknown) =>
     desktopModelGroupHandlers.resolve(raw, () => assertTrustedAppRendererEvent(event)));
   ipcMain.handle(MODEL_GROUPS_IPC.COMMIT, (event, decisionId: unknown) =>
