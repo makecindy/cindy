@@ -7,6 +7,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { enqueueGitRepoWrite, type GitRepoWriteQueueTiming } from '../../git-snapshot/gitRepoWriteQueue';
+import { GitSnapshotCoordinator } from '../../git-snapshot/gitSnapshotCoordinator';
 import { gitExec, verifyGitDirectoryReady } from '../../worktree/gitExec';
 import {
   assertGitDirectoryReady,
@@ -20,15 +21,25 @@ import {
 const tempDirs: string[] = [];
 const spawnedChildren: ChildProcess[] = [];
 
+const isolatedGitExtraEnv = {
+  GIT_CONFIG_NOSYSTEM: '1',
+  GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : os.devNull,
+};
+
+const isolatedGitEnv = {
+  ...process.env,
+  ...isolatedGitExtraEnv,
+};
+
 function createTempGitRepo(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-git-quarantine-'));
   tempDirs.push(dir);
-  execFileSync('git', ['init', '-b', 'main'], { cwd: dir, stdio: 'ignore' });
-  execFileSync('git', ['config', 'user.email', 'test@cindy.invalid'], { cwd: dir, stdio: 'ignore' });
-  execFileSync('git', ['config', 'user.name', 'Cindy Test'], { cwd: dir, stdio: 'ignore' });
+  execFileSync('git', ['init', '-b', 'main'], { cwd: dir, env: isolatedGitEnv, stdio: 'ignore', windowsHide: true });
+  execFileSync('git', ['config', 'user.email', 'test@cindy.invalid'], { cwd: dir, env: isolatedGitEnv, stdio: 'ignore', windowsHide: true });
+  execFileSync('git', ['config', 'user.name', 'Cindy Test'], { cwd: dir, env: isolatedGitEnv, stdio: 'ignore', windowsHide: true });
   fs.writeFileSync(path.join(dir, 'README.md'), 'hello\n', 'utf8');
-  execFileSync('git', ['add', 'README.md'], { cwd: dir, stdio: 'ignore' });
-  execFileSync('git', ['commit', '-m', 'init'], { cwd: dir, stdio: 'ignore' });
+  execFileSync('git', ['add', 'README.md'], { cwd: dir, env: isolatedGitEnv, stdio: 'ignore', windowsHide: true });
+  execFileSync('git', ['commit', '-m', 'init'], { cwd: dir, env: isolatedGitEnv, stdio: 'ignore', windowsHide: true });
   return dir;
 }
 
@@ -36,7 +47,7 @@ function spawnBlockingProcessGroup(): { child: ChildProcess; isStdioClosed: () =
   const child = spawn(
     process.execPath,
     ['-e', 'process.on("SIGTERM", () => {}); setInterval(() => {}, 60_000);'],
-    { detached: process.platform !== 'win32', stdio: 'pipe' },
+    { detached: process.platform !== 'win32', stdio: 'pipe', windowsHide: true },
   );
   spawnedChildren.push(child);
   let closed = false;
@@ -139,7 +150,9 @@ describe('git directory quarantine lifecycle and revalidation', () => {
     tempDirs.push(worktreeDir);
     execFileSync('git', ['worktree', 'add', '-b', 'wt-quarantine', worktreeDir], {
       cwd: repo,
+      env: isolatedGitEnv,
       stdio: 'ignore',
+      windowsHide: true,
     });
 
     const { child, isStdioClosed } = spawnBlockingProcessGroup();
@@ -260,4 +273,68 @@ describe('git directory quarantine lifecycle and revalidation', () => {
     });
     expect(JSON.stringify(summary)).not.toContain(repo);
   });
+
+  it('reports the active stalled git subcommand through the real gitExec timeout path', async () => {
+    const repo = createTempGitRepo();
+    let hungGitPromise: Promise<unknown> | undefined;
+    try {
+      fs.writeFileSync(path.join(repo, 'README.md'), 'changed\n', 'utf8');
+      const hangScript = path.join(repo, 'hang-diff.mjs');
+      fs.writeFileSync(hangScript, "process.on('SIGTERM', () => {});\nsetInterval(() => {}, 60_000);\n", 'utf8');
+      const externalDiffCmd = `"${process.execPath.replaceAll('\\', '/')}" "${hangScript.replaceAll('\\', '/')}"`;
+      const logger = { info: vi.fn(), warn: vi.fn(), debug: vi.fn() };
+      const coordinator = new GitSnapshotCoordinator({
+        readAutoSnapshotEnabled: () => true,
+        detectRepoRoot: vi.fn().mockResolvedValue(repo),
+        getSessionContext: vi.fn().mockResolvedValue({ workingDir: repo, agentKind: 'claude-code' }),
+        resolveAnchor: vi.fn().mockResolvedValue('msg-1'),
+        createShadowSavepoint: vi.fn().mockImplementation(async (targetRepo: string) => {
+          await gitExec(['rev-parse', '--show-toplevel'], targetRepo, { extraEnv: isolatedGitExtraEnv });
+          hungGitPromise = gitExec(['-c', `diff.external=${externalDiffCmd}`, 'diff'], targetRepo, {
+            extraEnv: isolatedGitExtraEnv,
+          });
+          await hungGitPromise;
+          return {
+            commit: 'never',
+            tree: 'tree1',
+            includedFiles: [],
+            skippedFiles: [],
+            skippedFingerprints: [],
+          };
+        }),
+        createShadowMarker: vi.fn().mockResolvedValue('marker1'),
+        logger,
+        snapshotTimeoutMs: 800,
+      });
+
+      await coordinator.onTurnStart('s-real-git-timeout');
+
+      expect(logger.warn).toHaveBeenCalledWith(
+        '[git-snapshot] snapshot timed out; entering repo timeout backoff',
+        expect.objectContaining({
+          sessionId: 's-real-git-timeout',
+          phase: 'turn-start',
+          stage: 'savepoint',
+          lastGitCommand: 'diff',
+          activeGitCommand: 'diff',
+          lastGitOutcome: 'in-flight',
+        }),
+      );
+      expect(logger.warn).toHaveBeenCalledWith(
+        '[git-snapshot] onTurnStart failed (swallowed)',
+        expect.objectContaining({
+          sessionId: 's-real-git-timeout',
+          phase: 'turn-start',
+          stage: 'savepoint',
+          runMs: expect.any(Number),
+          drainMs: expect.any(Number),
+          lastGitCommand: 'diff',
+          activeGitCommand: 'diff',
+          lastGitOutcome: 'in-flight',
+        }),
+      );
+    } finally {
+      await hungGitPromise?.catch(() => undefined);
+    }
+  }, 15_000);
 });

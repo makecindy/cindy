@@ -1,7 +1,3 @@
-import { execFileSync } from 'node:child_process';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { currentOperationBudget, operationCheckpoint, SnapshotOperationDeadlineError } from '../utils/operationBudget';
 
@@ -12,7 +8,7 @@ import {
 import { enqueueGitRepoWrite } from '../git-snapshot/gitRepoWriteQueue';
 import { SnapshotGitIsolationError } from '../git-snapshot/isolatedGitExec';
 import { SnapshotCaptureBudgetExceededError } from '../git-snapshot/snapshotFileFilter';
-import { gitExec, GitExecError } from '../worktree/gitExec';
+import { GitExecError } from '../worktree/gitExec';
 import type {
   CreateShadowSavepointInput,
   ShadowSavepointResult,
@@ -1546,71 +1542,50 @@ describe('per-repo snapshot timeout backoff', () => {
     );
   });
 
-  it('reports the active stalled git subcommand through the real gitExec timeout path', async () => {
-    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-snap-git-timeout-'));
-    const gitEnv = {
-      ...process.env,
-      GIT_CONFIG_NOSYSTEM: '1',
-      GIT_CONFIG_GLOBAL: os.devNull,
-    };
-    const extraEnv = {
-      GIT_CONFIG_NOSYSTEM: '1',
-      GIT_CONFIG_GLOBAL: os.devNull,
-    };
-    let hungGitPromise: Promise<unknown> | undefined;
-    try {
-      execFileSync('git', ['init', '-b', 'main'], { cwd: repo, env: gitEnv, stdio: 'ignore' });
-      execFileSync('git', ['config', 'user.email', 'test@cindy.invalid'], { cwd: repo, env: gitEnv, stdio: 'ignore' });
-      execFileSync('git', ['config', 'user.name', 'Cindy Test'], { cwd: repo, env: gitEnv, stdio: 'ignore' });
-      fs.writeFileSync(path.join(repo, 'tracked.txt'), 'before\n', 'utf8');
-      execFileSync('git', ['add', 'tracked.txt'], { cwd: repo, env: gitEnv, stdio: 'ignore' });
-      execFileSync('git', ['commit', '-m', 'init'], { cwd: repo, env: gitEnv, stdio: 'ignore' });
-      fs.writeFileSync(path.join(repo, 'tracked.txt'), 'after\n', 'utf8');
+  it('reports an active in-flight git subcommand when a savepoint times out', async () => {
+    vi.useFakeTimers();
+    const pendingDiff = deferred<void>();
+    const deps = makeDeps({
+      snapshotTimeoutMs: 50,
+      detectRepoRoot: vi.fn().mockResolvedValue('/inflight-git-timeout-repo'),
+      createShadowSavepoint: vi.fn().mockImplementation(async () => {
+        const budget = currentOperationBudget();
+        budget?.recordGitCommand('rev-parse', 4, 'ok');
+        const finishDiff = budget?.beginGitCommand('diff');
+        budget?.track(pendingDiff.promise.finally(() => finishDiff?.('aborted')));
+        await pendingDiff.promise;
+        return savepointResult('never');
+      }),
+    });
+    const coordinator = new GitSnapshotCoordinator(deps);
+    const turnStart = coordinator.onTurnStart('s-inflight-git-timeout');
+    await vi.advanceTimersByTimeAsync(50);
+    pendingDiff.resolve();
+    await turnStart;
 
-      const hangScript = path.join(repo, 'hang-diff.mjs');
-      fs.writeFileSync(hangScript, "process.on('SIGTERM', () => {});\nsetInterval(() => {}, 60_000);\n", 'utf8');
-      const externalDiffCmd = `"${process.execPath.replaceAll('\\', '/')}" "${hangScript.replaceAll('\\', '/')}"`;
-
-      const deps = makeDeps({
-        snapshotTimeoutMs: 800,
-        detectRepoRoot: vi.fn().mockResolvedValue(repo),
-        createShadowSavepoint: vi.fn().mockImplementation(async (targetRepo: string) => {
-          await gitExec(['rev-parse', '--show-toplevel'], targetRepo, { extraEnv });
-          hungGitPromise = gitExec(['-c', `diff.external=${externalDiffCmd}`, 'diff'], targetRepo, { extraEnv });
-          await hungGitPromise;
-          return savepointResult('never');
-        }),
-      });
-      const coordinator = new GitSnapshotCoordinator(deps);
-      await coordinator.onTurnStart('s-real-git-timeout');
-
-      expect(deps.logger.warn).toHaveBeenCalledWith(
-        '[git-snapshot] snapshot timed out; entering repo timeout backoff',
-        expect.objectContaining({
-          sessionId: 's-real-git-timeout',
-          phase: 'turn-start',
-          stage: 'savepoint',
-          lastGitCommand: 'diff',
-          activeGitCommand: 'diff',
-          lastGitOutcome: 'in-flight',
-        }),
-      );
-      expect(deps.logger.warn).toHaveBeenCalledWith(
-        '[git-snapshot] onTurnStart failed (swallowed)',
-        expect.objectContaining({
-          sessionId: 's-real-git-timeout',
-          phase: 'turn-start',
-          stage: 'savepoint',
-          runMs: expect.any(Number),
-          drainMs: expect.any(Number),
-          lastGitCommand: 'diff',
-          activeGitCommand: 'diff',
-          lastGitOutcome: 'in-flight',
-        }),
-      );
-    } finally {
-      await hungGitPromise?.catch(() => undefined);
-      fs.rmSync(repo, { recursive: true, force: true });
-    }
-  }, 15_000);
+    expect(deps.logger.warn).toHaveBeenCalledWith(
+      '[git-snapshot] snapshot timed out; entering repo timeout backoff',
+      expect.objectContaining({
+        sessionId: 's-inflight-git-timeout',
+        phase: 'turn-start',
+        stage: 'savepoint',
+        lastGitCommand: 'diff',
+        activeGitCommand: 'diff',
+        lastGitOutcome: 'in-flight',
+      }),
+    );
+    expect(deps.logger.warn).toHaveBeenCalledWith(
+      '[git-snapshot] onTurnStart failed (swallowed)',
+      expect.objectContaining({
+        sessionId: 's-inflight-git-timeout',
+        phase: 'turn-start',
+        stage: 'savepoint',
+        runMs: expect.any(Number),
+        drainMs: expect.any(Number),
+        lastGitCommand: 'diff',
+        activeGitCommand: 'diff',
+        lastGitOutcome: 'in-flight',
+      }),
+    );
+  });
 });
