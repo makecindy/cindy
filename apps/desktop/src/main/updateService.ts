@@ -1991,6 +1991,50 @@ function agentUpdateUnsupportedReason(): string | null {
   return agentUpdateApplyBlockReason();
 }
 
+type AgentChannelEvaluation =
+  | { kind: 'manifest_failed'; reason: string }
+  | { kind: 'manual_download'; targetVersion: string; manifest: Manifest }
+  | { kind: 'no_installable_update'; manifest: Manifest }
+  | { kind: 'installable'; targetVersion: string; targetArch: string | undefined; manifest: Manifest };
+
+function readStagedPatchForAgent(
+  currentVersion: string,
+): { version: string; targetArch: string | undefined } | null {
+  if (
+    currentStatus !== 'ready'
+    || !readyVersion
+    || shouldAbortStagedPatchApply()
+    || readyChannelEpoch !== updateChannelEpoch
+    || readObservedEnableBetaFromDisk() !== observedEnableBeta
+    || compareAppUpdateVersions(readyVersion, currentVersion) !== 'newer'
+  ) {
+    return null;
+  }
+  return { version: readyVersion, targetArch: readyTargetArch };
+}
+
+function evaluateManifestForAgent(manifest: Manifest | null, currentVersion: string): AgentChannelEvaluation {
+  if (!manifest) {
+    return { kind: 'manifest_failed', reason: '无法读取当前渠道的更新信息。' };
+  }
+  const relation = compareAppUpdateVersions(manifest.app?.version, currentVersion);
+  if (relation === 'invalid') {
+    return { kind: 'manifest_failed', reason: '当前渠道的更新版本信息无效。' };
+  }
+  if (relation === 'newer') {
+    if (resolveUpdateAsset(manifest)) {
+      return {
+        kind: 'installable',
+        targetVersion: manifest.app.version,
+        targetArch: getAppUpdateTargetArch(manifest),
+        manifest,
+      };
+    }
+    return { kind: 'manual_download', targetVersion: manifest.app.version, manifest };
+  }
+  return { kind: 'no_installable_update', manifest };
+}
+
 export async function checkAppUpdateForAgent(options: { refreshChannel?: boolean } = {}): Promise<{
   status: string;
   currentVersion: string;
@@ -2009,35 +2053,36 @@ export async function checkAppUpdateForAgent(options: { refreshChannel?: boolean
   ) {
     return { status: 'downloading', currentVersion, targetVersion: downloadingVersion };
   }
-  const stagedVersion = currentStatus === 'ready' && readyChannelEpoch === updateChannelEpoch
-    && readObservedEnableBetaFromDisk() === observedEnableBeta && advancesVersion(readyVersion) ? readyVersion : undefined;
-  if (stagedVersion && !options.refreshChannel) {
-    return { status: 'ready', currentVersion, targetVersion: stagedVersion };
+  const stagedBeforeFetch = readStagedPatchForAgent(currentVersion);
+  if (stagedBeforeFetch && !options.refreshChannel) {
+    return { status: 'ready', currentVersion, targetVersion: stagedBeforeFetch.version };
   }
-  const manifest = await fetchAppUpdateManifest();
-  if (!manifest) return { status: 'manifest_failed', currentVersion, reason: '无法读取当前渠道的更新信息。' };
-  const targetArch = getAppUpdateTargetArch(manifest);
-  const relation = compareAppUpdateVersions(manifest.app?.version, currentVersion);
-  if (relation === 'invalid') return {
-    status: 'manifest_failed', currentVersion, reason: '当前渠道的更新版本信息无效。',
-  };
-  if (relation === 'newer') {
-    if (resolveUpdateAsset(manifest)) {
-      if (stagedVersion === manifest.app.version && targetArch === readyTargetArch) {
-        return { status: 'ready', currentVersion, targetVersion: stagedVersion, channelChecked: true };
-      }
-      return { status: 'available', currentVersion, targetVersion: manifest.app.version, channelChecked: true };
-    }
-    if (options.refreshChannel) {
-      if (stagedVersion) discardStagedPatchFiles();
-      return { status: 'manual_download', currentVersion, targetVersion: manifest.app.version };
-    }
+  const channelEpochAtStart = updateChannelEpoch;
+  const enableBetaAtStart = readObservedEnableBetaFromDisk();
+  const evaluation = evaluateManifestForAgent(await fetchAppUpdateManifest(), currentVersion);
+  if (evaluation.kind === 'manifest_failed') {
+    return { status: 'manifest_failed', currentVersion, reason: evaluation.reason };
   }
-  if (options.refreshChannel && stagedVersion) {
-    discardStagedPatchFiles();
+  if (evaluation.kind === 'installable') {
+    const channelUnchanged = updateChannelEpoch === channelEpochAtStart
+      && readObservedEnableBetaFromDisk() === enableBetaAtStart;
+    const stagedAfterFetch = channelUnchanged ? readStagedPatchForAgent(currentVersion) : null;
+    if (
+      stagedAfterFetch
+      && stagedAfterFetch.version === evaluation.targetVersion
+      && stagedAfterFetch.targetArch === evaluation.targetArch
+    ) {
+      return { status: 'ready', currentVersion, targetVersion: stagedAfterFetch.version, channelChecked: true };
+    }
+    return { status: 'available', currentVersion, targetVersion: evaluation.targetVersion, channelChecked: true };
+  }
+  if (evaluation.kind === 'manual_download' && options.refreshChannel) {
+    return { status: 'manual_download', currentVersion, targetVersion: evaluation.targetVersion };
   }
   return {
-    status: 'no_installable_update', currentVersion, channelChecked: relation !== 'newer',
+    status: 'no_installable_update',
+    currentVersion,
+    channelChecked: evaluation.kind === 'no_installable_update',
     reason: '当前渠道没有适用于这台设备的可安装更新；也可能已是最新版本。',
   };
 }
@@ -2060,6 +2105,7 @@ export async function applyConfirmedAppUpdateForAgent(options: {
   beforeRelaunch: () => Promise<boolean>;
   beforeSpawn?: () => boolean;
 }): Promise<AgentConfirmedAppUpdateResult> {
+  const currentVersion = app.getVersion();
   const versionChanged = (): AgentConfirmedAppUpdateResult | null => {
     if (!options.expectedVersion) return null;
     const current = currentStatus === 'superseding' ? downloadingVersion : readyVersion;
@@ -2073,6 +2119,9 @@ export async function applyConfirmedAppUpdateForAgent(options: {
   };
   const relaunchCancelled: AgentConfirmedAppUpdateResult = {
     status: 'failed', reason: '更新已下载，但本次没有重启。', errorCode: 'relaunch_cancelled',
+  };
+  const targetNotReady: AgentConfirmedAppUpdateResult = {
+    status: 'failed', reason: '已下载的更新不再可用，请重新检查更新。', errorCode: 'not_ready',
   };
   const awaitRelaunchOutcome = async (
     targetVersion: string | undefined,
@@ -2097,30 +2146,76 @@ export async function applyConfirmedAppUpdateForAgent(options: {
   const unsupported = agentUpdateUnsupportedReason();
   if (unsupported) return { status: 'failed', reason: unsupported, errorCode: 'unsupported' };
   if (isRelaunching || autoRelaunchInProgress) return relaunchInProgress;
-  const stagedMatches = currentStatus === 'ready'
-    && readyChannelEpoch === updateChannelEpoch
-    && readObservedEnableBetaFromDisk() === observedEnableBeta
-    && (!options.expectedVersion || readyVersion === options.expectedVersion);
+  const channelEpochAtStart = updateChannelEpoch;
+  const enableBetaAtStart = readObservedEnableBetaFromDisk();
+  const evaluation = evaluateManifestForAgent(await fetchAppUpdateManifest(), currentVersion);
+  if (evaluation.kind === 'manifest_failed') {
+    return { status: 'failed', reason: AGENT_UPDATE_FAILURE_REASONS.manifest_failed, errorCode: 'manifest_failed' };
+  }
+  if (evaluation.kind === 'manual_download') {
+    return { status: 'failed', reason: AGENT_UPDATE_FAILURE_REASONS.manual_download, errorCode: 'manual_download' };
+  }
+  if (evaluation.kind === 'no_installable_update') {
+    return { status: 'failed', reason: AGENT_UPDATE_FAILURE_REASONS.idle, errorCode: 'idle' };
+  }
+  const channelUnchanged = updateChannelEpoch === channelEpochAtStart
+    && readObservedEnableBetaFromDisk() === enableBetaAtStart;
+  if (!channelUnchanged || shouldAbortStagedPatchApply()) {
+    return { status: 'failed', reason: AGENT_UPDATE_FAILURE_REASONS.idle, errorCode: 'idle' };
+  }
+  const stagedTargetMatches = (): boolean => {
+    const staged = readStagedPatchForAgent(currentVersion);
+    return staged !== null
+      && staged.version === evaluation.targetVersion
+      && staged.targetArch === evaluation.targetArch;
+  };
+  const stagedMatches = stagedTargetMatches()
+    && (!options.expectedVersion || evaluation.targetVersion === options.expectedVersion);
   if (!stagedMatches) {
-    const result = await checkForUpdate();
+    const joinedInFlight = inFlightCheck !== null;
+    let result = await checkForUpdate(evaluation.manifest);
+    if (
+      result === 'ready'
+      && joinedInFlight
+      && !stagedTargetMatches()
+      && updateChannelEpoch === channelEpochAtStart
+      && readObservedEnableBetaFromDisk() === enableBetaAtStart
+    ) {
+      result = await checkForUpdate(evaluation.manifest);
+    }
     if (result !== 'ready') {
       return { status: 'failed', reason: AGENT_UPDATE_FAILURE_REASONS[result], errorCode: result };
     }
   }
   const changedAfterDownload = versionChanged();
   if (changedAfterDownload) return changedAfterDownload;
+  if (!stagedTargetMatches()) {
+    if (options.expectedVersion && evaluation.targetVersion !== options.expectedVersion) {
+      return {
+        status: 'failed',
+        reason: `当前渠道的新版本是 ${evaluation.targetVersion}，与确认的 ${options.expectedVersion} 不同，本次没有安装；请重新发起更新。`,
+        errorCode: 'version_changed',
+        stagedVersion: evaluation.targetVersion,
+      };
+    }
+    if (currentStatus === 'ready' && readyVersion === evaluation.targetVersion && readyTargetArch !== evaluation.targetArch) {
+      return { status: 'failed', reason: AGENT_UPDATE_FAILURE_REASONS.download_failed, errorCode: 'download_failed' };
+    }
+    return targetNotReady;
+  }
   if (!await options.beforeRelaunch()) return relaunchCancelled;
   if (isRelaunching || autoRelaunchInProgress) return relaunchInProgress;
   const changedBeforeRelaunch = versionChanged();
   if (changedBeforeRelaunch) return changedBeforeRelaunch;
-  if (currentStatus !== 'ready' || !readyVersion) {
-    return { status: 'failed', reason: '已下载的更新不再可用，请重新检查更新。', errorCode: 'not_ready' };
+  if (!stagedTargetMatches() || !readyVersion) {
+    return targetNotReady;
   }
   const targetVersion = readyVersion;
   let cancelledBeforeSpawn: AgentConfirmedAppUpdateResult | null = null;
   await executeRelaunch(resolvedRelaunchTheme, {
     shouldProceed: () => {
       cancelledBeforeSpawn = versionChanged()
+        ?? (!stagedTargetMatches() ? targetNotReady : null)
         ?? (options.beforeSpawn?.() === false ? relaunchCancelled : null);
       return cancelledBeforeSpawn === null;
     },
