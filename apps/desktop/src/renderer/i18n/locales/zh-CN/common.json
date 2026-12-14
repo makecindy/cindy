@@ -283,6 +283,7 @@
     "moved": "任务已移动",
     "failed": "无法移动任务。请停止任务，检查目标目录后重试。",
     "otherComputers": "在另一台电脑继续",
+    "remoteAgentUnavailable": "Agent 在另一台电脑运行，暂不能移动完整任务。",
     "toComputer": "{{name}}…",
     "running": {
       "wait": "这一轮结束后再移",
@@ -372,6 +373,7 @@
       "MIGRATION_TASK_RUNNING": "任务又开始运行了，请等这一轮结束后再移。",
       "MIGRATION_SHARED_DIRECTORY_BUSY": "其他任务正在使用此目录，请停止后重试。",
       "MIGRATION_TASK_UNSUPPORTED": "此任务的类型或当前状态暂不支持移到另一台电脑。",
+      "MIGRATION_REMOTE_AGENT_UNSUPPORTED": "Agent 在另一台电脑运行，暂不能移动完整任务。",
       "MIGRATION_NO_MEMORY": "任务历史太大，无法移动。",
       "MIGRATION_INCOMPLETE_CONTEXT": "无法取得完整任务历史，已停止移动以免丢失上下文。",
       "MIGRATION_EXTERNAL_LINK": "项目包含指向目录外部的链接或暂不支持的链接链，源文件未改动。",

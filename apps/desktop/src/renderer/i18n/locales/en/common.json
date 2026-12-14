@@ -283,6 +283,7 @@
     "moved": "Session moved",
     "failed": "Could not move the session. Stop it, check the destination directory and retry.",
     "otherComputers": "Continue on another computer",
+    "remoteAgentUnavailable": "Its Agent runs on another computer, so the full session can’t move yet.",
     "toComputer": "{{name}}…",
     "running": {
       "wait": "Move when this turn ends",
@@ -372,6 +373,7 @@
       "MIGRATION_TASK_RUNNING": "The session started running again. Try moving it once this turn ends.",
       "MIGRATION_SHARED_DIRECTORY_BUSY": "Another session is using this directory. Stop it before retrying.",
       "MIGRATION_TASK_UNSUPPORTED": "This session’s type or current state doesn’t support moving to another computer.",
+      "MIGRATION_REMOTE_AGENT_UNSUPPORTED": "Its Agent runs on another computer, so the full session can’t move yet.",
       "MIGRATION_NO_MEMORY": "The session history is too large to move.",
       "MIGRATION_INCOMPLETE_CONTEXT": "The complete session history is unavailable. The move stopped to avoid losing context.",
       "MIGRATION_EXTERNAL_LINK": "The project contains links outside this directory or unsupported link chains. Source files are unchanged.",

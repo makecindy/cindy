@@ -283,6 +283,7 @@
     "moved": "작업을 이동했습니다",
     "failed": "작업을 이동할 수 없습니다. 작업을 중지하고 대상 폴더를 확인한 후 다시 시도하세요.",
     "otherComputers": "다른 컴퓨터에서 계속",
+    "remoteAgentUnavailable": "Agent가 다른 컴퓨터에서 실행 중이라 전체 작업을 아직 옮길 수 없습니다.",
     "toComputer": "{{name}}…",
     "running": {
       "wait": "이번 차례가 끝나면 옮기기",
@@ -372,6 +373,7 @@
       "MIGRATION_TASK_RUNNING": "작업이 다시 실행되기 시작했습니다. 이번 차례가 끝난 뒤 옮기세요.",
       "MIGRATION_SHARED_DIRECTORY_BUSY": "다른 작업이 이 폴더를 사용 중입니다. 중지한 후 다시 시도하세요.",
       "MIGRATION_TASK_UNSUPPORTED": "이 작업의 유형이나 현재 상태로는 다른 컴퓨터로 옮길 수 없습니다.",
+      "MIGRATION_REMOTE_AGENT_UNSUPPORTED": "Agent가 다른 컴퓨터에서 실행 중이라 전체 작업을 아직 옮길 수 없습니다.",
       "MIGRATION_NO_MEMORY": "작업 기록이 너무 커서 옮길 수 없습니다.",
       "MIGRATION_INCOMPLETE_CONTEXT": "전체 작업 기록을 가져올 수 없습니다. 맥락을 잃지 않도록 옮기기를 중단했습니다.",
       "MIGRATION_EXTERNAL_LINK": "폴더 외부 링크 또는 지원되지 않는 링크 체인이 있습니다. 원본 파일은 변경되지 않았습니다.",

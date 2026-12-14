@@ -283,6 +283,7 @@
     "moved": "Aufgabe verschoben",
     "failed": "Die Aufgabe konnte nicht verschoben werden. Stoppe sie, prüfe das Zielverzeichnis und versuche es erneut.",
     "otherComputers": "Auf einem anderen Computer fortsetzen",
+    "remoteAgentUnavailable": "Der Agent läuft auf einem anderen Computer, daher lässt sich die vollständige Aufgabe noch nicht verschieben.",
     "toComputer": "{{name}}…",
     "running": {
       "wait": "Nach dieser Runde verschieben",
@@ -372,6 +373,7 @@
       "MIGRATION_TASK_RUNNING": "Die Aufgabe läuft wieder. Verschiebe sie, wenn diese Runde endet.",
       "MIGRATION_SHARED_DIRECTORY_BUSY": "Eine andere Aufgabe verwendet dieses Verzeichnis. Stoppe sie, bevor du es erneut versuchst.",
       "MIGRATION_TASK_UNSUPPORTED": "Typ oder aktueller Zustand dieser Aufgabe erlauben kein Verschieben auf einen anderen Computer.",
+      "MIGRATION_REMOTE_AGENT_UNSUPPORTED": "Der Agent läuft auf einem anderen Computer, daher lässt sich die vollständige Aufgabe noch nicht verschieben.",
       "MIGRATION_NO_MEMORY": "Der Verlauf der Aufgabe ist zu groß zum Verschieben.",
       "MIGRATION_INCOMPLETE_CONTEXT": "Der vollständige Verlauf ist nicht verfügbar. Das Verschieben wurde gestoppt, um keinen Kontext zu verlieren.",
       "MIGRATION_EXTERNAL_LINK": "Das Projekt enthält Links außerhalb dieses Verzeichnisses oder nicht unterstützte Linkketten. Die Quelldateien bleiben unverändert.",

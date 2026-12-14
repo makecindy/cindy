@@ -484,6 +484,12 @@ class AcpRouter {
   }
 }
 
+const DIRECTORY_REVIEW_EXPIRED: AutoReviewDecision = {
+  verdict: 'block',
+  reason: 'Directory permissions changed; retry with the current scope.',
+  policyReason: true,
+};
+
 function userExtraDirsForHandshake(
   extraDirs: readonly string[] | undefined,
   libraryRoot: string | null | undefined,
@@ -875,9 +881,11 @@ export class AcpSession {
   private readonly reviewReadGrants: readonly ReviewReadGrant[];
   private extraDirs: string[];
   private readonly boundAdditionalDirs: string[];
+  private userReferenceDirs: string[];
   private writableDirs: string[];
   private libraryRoot: string | null | undefined;
   private directoryGeneration = 0;
+  private reviewContextGeneration = 0;
   private directoryGrantsDirty: boolean;
   private initialDirectoryBriefingPending: boolean;
   private compactionDynamicBriefingPending = false;
@@ -998,13 +1006,14 @@ export class AcpSession {
     this.hostToolsOnly = !!init.options.hostToolsOnly;
     this.reviewReadGrants = this.reviewMode ? [...(init.options.reviewReadGrants ?? [])] : [];
     this.extraDirs = this.reviewMode ? [] : [...new Set((init.options.extraDirs ?? []).map((dir) => dir.trim()).filter(Boolean))];
-    this.boundAdditionalDirs = this.reviewMode || !init.init.agentCapabilities.sessionCapabilities.additionalDirectories
-      ? []
-      : userExtraDirsForHandshake(init.options.extraDirs, init.options.libraryRoot);
-    this.writableDirs = this.reviewMode ? [] : [...new Set((init.options.writableDirs ?? []).map((dir) => dir.trim()).filter(Boolean))];
     this.libraryRoot = this.reviewMode || (init.resumeOutcome === 'new' && init.options.libraryRoot === null)
       ? undefined
       : init.options.libraryRoot;
+    this.userReferenceDirs = this.reviewMode ? [] : userExtraDirsForHandshake(init.options.extraDirs, this.libraryRoot);
+    this.boundAdditionalDirs = this.reviewMode || !init.init.agentCapabilities.sessionCapabilities.additionalDirectories
+      ? []
+      : this.userReferenceDirs;
+    this.writableDirs = this.reviewMode ? [] : [...new Set((init.options.writableDirs ?? []).map((dir) => dir.trim()).filter(Boolean))];
     this.initialDirectoryBriefingPending = !this.reviewMode && init.resumeOutcome === 'new';
     this.directoryGrantsDirty = !this.reviewMode && init.resumeOutcome !== 'new';
     this.captureSessionId = init.options.captureSessionId ?? init.sessionId;
@@ -1383,7 +1392,7 @@ export class AcpSession {
       this.currentAutoReviewIntent = prevIntent;
       this.autoReviewIntentInitialized = prevInitialized;
       this.currentAutoReviewAuthority = prevAuthority;
-      this.autoReviewDecisionCache.clear();
+      this.invalidateReviewContext();
     };
     let result: AcpRecord;
     try {
@@ -1435,7 +1444,7 @@ export class AcpSession {
   async abort(): Promise<void> {
     this.stopGeneration += 1;
     this.discardPendingPrompts();
-    this.autoReviewDecisionCache.clear();
+    this.invalidateReviewContext();
     const turn = this.turn;
     if (!turn) {
       this.backgroundPermission = null;
@@ -1493,7 +1502,7 @@ export class AcpSession {
     }
     if (option.currentValue !== model) {
       await this.setConfigValue(option.id, model);
-      this.autoReviewDecisionCache.clear();
+      this.invalidateReviewContext();
       this.autoReviewUnavailableNotice.reset();
       this.autoReviewConfirmUndeliveredNotice.reset();
     }
@@ -1545,7 +1554,7 @@ export class AcpSession {
       this.rememberNonPlanMode();
       if (option.currentValue !== planEntry.value) {
         await this.setConfigValue(option.id, planEntry.value);
-        this.autoReviewDecisionCache.clear();
+        this.invalidateReviewContext();
       }
       return;
     }
@@ -1558,7 +1567,7 @@ export class AcpSession {
       ?? mapped.find((entry) => entry.mode !== 'plan')?.value;
     if (targetValue && targetValue !== option.currentValue) {
       await this.setConfigValue(option.id, targetValue);
-      this.autoReviewDecisionCache.clear();
+      this.invalidateReviewContext();
     }
   }
 
@@ -1584,11 +1593,15 @@ export class AcpSession {
     const unchanged = normalized.length === this.extraDirs.length
       && normalized.every((dir, index) => dir === this.extraDirs[index])
       && nextLibraryRoot === this.libraryRoot;
-    if (unchanged) return;
+    const sameUserDirs = nextAdditionalDirs.length === this.userReferenceDirs.length
+      && nextAdditionalDirs.every((dir, index) => dir === this.userReferenceDirs[index]);
+    if (unchanged && sameUserDirs) return;
+    this.userReferenceDirs = nextAdditionalDirs;
     this.extraDirs = normalized;
     this.libraryRoot = nextLibraryRoot;
     this.directoryGeneration += 1;
-    this.autoReviewDecisionCache.clear();
+    if (sameUserDirs) this.autoReviewDecisionCache.clear();
+    else this.invalidateReviewContext();
     if (!this.initialDirectoryBriefingPending) this.directoryGrantsDirty = true;
   }
 
@@ -1600,7 +1613,7 @@ export class AcpSession {
     if (unchanged) return;
     this.writableDirs = normalized;
     this.directoryGeneration += 1;
-    this.autoReviewDecisionCache.clear();
+    this.invalidateReviewContext();
     if (!this.initialDirectoryBriefingPending) this.directoryGrantsDirty = true;
   }
 
@@ -2822,7 +2835,7 @@ export class AcpSession {
     this.selectedPermissionMode = mode;
     this.permissionMode = mode === 'bypassPermissions' ? 'bypassPermissions' : 'ask';
     if (changed) {
-      this.autoReviewDecisionCache.clear();
+      this.invalidateReviewContext();
       this.autoReviewUnavailableNotice.reset();
       this.autoReviewConfirmUndeliveredNotice.reset();
     }
@@ -2865,7 +2878,7 @@ export class AcpSession {
     this.currentAutoReviewIntent = normalizeAutoReviewUserIntent(content);
     this.autoReviewIntentInitialized = true;
     this.currentAutoReviewAuthority = nextAuthority ? { ...nextAuthority } : nextAuthority;
-    this.autoReviewDecisionCache.clear();
+    this.invalidateReviewContext();
     this.autoReviewUnavailableNotice.reset();
     this.autoReviewConfirmUndeliveredNotice.reset();
   }
@@ -2911,6 +2924,11 @@ export class AcpSession {
     return 'prompt-each-time';
   }
 
+  private invalidateReviewContext(): void {
+    this.reviewContextGeneration += 1;
+    this.autoReviewDecisionCache.clear();
+  }
+
   private reviewAutoAction(
     action: ReviewableAction,
     opts?: {
@@ -2931,6 +2949,7 @@ export class AcpSession {
     const hostAutoApprove = opts?.hostAutoApprove === true;
     const hostShortcutOnly = opts?.hostShortcutOnly === true;
     const directoryGeneration = this.directoryGeneration;
+    const contextGeneration = this.reviewContextGeneration;
     const primaryRoot = this.deviceHostedWorkingDir ?? this.cwd;
     const agentContext = this.autoReviewAgentText.snapshot(opts?.toolDescription);
     const request: AutoReviewRequest = {
@@ -2952,12 +2971,18 @@ export class AcpSession {
     return withAutoReviewContext(request, this.reviewAutoPermissionActionDelegate, (prepared) => {
       if (this.ended || this.closing
         || request.userIntent !== this.currentAutoReviewIntent
-        || request.authorizationContext !== (this.currentAutoReviewAuthority ?? undefined)) {
+        || request.authorizationContext !== (this.currentAutoReviewAuthority ?? undefined)
+        || contextGeneration !== this.reviewContextGeneration) {
         return Promise.resolve({
           verdict: 'block',
-          reason: 'User instructions changed; retry against the current request.',
+          reason: directoryGeneration !== this.directoryGeneration
+            ? DIRECTORY_REVIEW_EXPIRED.reason
+            : 'User instructions changed; retry against the current request.',
           policyReason: true,
         });
+      }
+      if (directoryGeneration !== this.directoryGeneration) {
+        return Promise.resolve(DIRECTORY_REVIEW_EXPIRED);
       }
       cacheKey = JSON.stringify([prepared, hostAutoApprove, hostShortcutOnly]);
       pending = this.autoReviewDecisionCache.get(cacheKey);
@@ -2976,17 +3001,22 @@ export class AcpSession {
       if (this.ended || this.closing
         || request.userIntent !== this.currentAutoReviewIntent
         || request.authorizationContext !== (this.currentAutoReviewAuthority ?? undefined)
-        || this.autoReviewDecisionCache.get(cacheKey) !== pending) {
+        || contextGeneration !== this.reviewContextGeneration) {
         return {
           verdict: 'block',
-          reason: 'User instructions changed; retry against the latest authorization.',
+          reason: directoryGeneration !== this.directoryGeneration
+            ? DIRECTORY_REVIEW_EXPIRED.reason
+            : 'User instructions changed; retry against the latest authorization.',
           policyReason: true,
         };
       }
       if (directoryGeneration !== this.directoryGeneration) {
+        return decision.verdict === 'block' ? decision : DIRECTORY_REVIEW_EXPIRED;
+      }
+      if (this.autoReviewDecisionCache.get(cacheKey) !== pending) {
         return {
           verdict: 'block',
-          reason: 'Directory permissions changed; retry with the current scope.',
+          reason: 'User instructions changed; retry against the latest authorization.',
           policyReason: true,
         };
       }
@@ -3303,48 +3333,104 @@ export class AcpSession {
 
     let autoReviewDecision: AutoReviewDecision | undefined;
     if (inAutoReview || hostAutoApprove) {
-      const normalizationGeneration = this.directoryGeneration;
-      const primaryRoot = this.deviceHostedWorkingDir ?? this.cwd;
-      const reviewInput = (mcpTarget && this.getMcpToolApprovalEvidence?.({
-        ...mcpTarget,
-        toolParams: toolCall.rawInput,
-      })) ?? toolCall.rawInput;
-      const normalizedAction = await normalizeAcpToolCallForAutoReview({
-        toolCall,
-        mcpTarget,
-        reviewInput,
-        cwd: primaryRoot,
-        workspaceRoots: this.autoReviewWorkspaceRoots(primaryRoot),
-        writableRoots: this.autoReviewWritableRoots(primaryRoot),
-        libraryRoot: this.libraryRoot,
-        deviceHosted: this.deviceHostedWorkingDir !== undefined,
-      });
-      if (signal.aborted || this.closing || this.turn?.cancelTimer) return { outcome: 'cancelled' };
-      if (normalizationGeneration !== this.directoryGeneration) {
-        const policyCause = 'Directory permissions changed; retry with the current scope.';
-        return rejectAutoReview(policyCause, policyCause);
+      const originalContext = this.reviewContextGeneration;
+      const originalStop = this.stopGeneration;
+      const originalTurn = this.turn;
+      const stopped = (): boolean => Boolean(
+        signal.aborted
+        || this.closing
+        || this.turn?.cancelTimer
+        || this.turn?.compaction
+        || this.stopGeneration !== originalStop
+        || this.turn !== originalTurn,
+      );
+      const modeChangedNow = (): boolean => this.selectedPermissionMode !== reviewPermissionMode
+        || (inAutoReview && this.getPlanMode() === true);
+      let normalizationGeneration = this.directoryGeneration;
+      const reviewCurrentScope = async (): Promise<AutoReviewDecision> => {
+        normalizationGeneration = this.directoryGeneration;
+        const primaryRoot = this.deviceHostedWorkingDir ?? this.cwd;
+        const reviewInput = (mcpTarget && this.getMcpToolApprovalEvidence?.({
+          ...mcpTarget,
+          toolParams: toolCall.rawInput,
+        })) ?? toolCall.rawInput;
+        const normalizedAction = await normalizeAcpToolCallForAutoReview({
+          toolCall,
+          mcpTarget,
+          reviewInput,
+          cwd: primaryRoot,
+          workspaceRoots: this.autoReviewWorkspaceRoots(primaryRoot),
+          writableRoots: this.autoReviewWritableRoots(primaryRoot),
+          libraryRoot: this.libraryRoot,
+          deviceHosted: this.deviceHostedWorkingDir !== undefined,
+        });
+        if (stopped()) {
+          return {
+            verdict: 'block',
+            reason: 'User instructions changed; retry against the latest authorization.',
+            policyReason: true,
+          };
+        }
+        if (originalContext !== this.reviewContextGeneration) {
+          return {
+            verdict: 'block',
+            reason: normalizationGeneration !== this.directoryGeneration
+              ? DIRECTORY_REVIEW_EXPIRED.reason
+              : 'User instructions changed; retry against the latest authorization.',
+            policyReason: true,
+          };
+        }
+        if (normalizationGeneration !== this.directoryGeneration) {
+          return DIRECTORY_REVIEW_EXPIRED;
+        }
+
+        const actionToReview = turnPolicyForcePrompt || nonOwnerImAction
+          ? toolAutoReviewAction(toolName, reviewInput, undefined, normalizedAction)
+          : normalizedAction;
+
+        return this.reviewAutoAction(actionToReview, {
+          hostAutoApprove,
+          hostShortcutOnly: !inAutoReview,
+          toolDescription: toolCall.title,
+        });
+      };
+
+      let decision = await reviewCurrentScope();
+      if (stopped()) return { outcome: 'cancelled' };
+      if (
+        decision === DIRECTORY_REVIEW_EXPIRED
+        && inAutoReview
+        && originalContext === this.reviewContextGeneration
+        && !modeChangedNow()
+      ) {
+        decision = await reviewCurrentScope();
+        if (stopped()) return { outcome: 'cancelled' };
       }
-
-      const actionToReview = turnPolicyForcePrompt || nonOwnerImAction
-        ? toolAutoReviewAction(toolName, reviewInput, undefined, normalizedAction)
-        : normalizedAction;
-
-      const decision = await this.reviewAutoAction(actionToReview, {
-        hostAutoApprove,
-        hostShortcutOnly: !inAutoReview,
-        toolDescription: toolCall.title,
-      });
-      if (signal.aborted || this.closing || this.turn?.cancelTimer) return { outcome: 'cancelled' };
 
       const livePermissionMode = this.selectedPermissionMode;
       if (livePermissionMode === 'bypassPermissions') {
         return allowDecision();
       }
-      const modeChanged = livePermissionMode !== reviewPermissionMode
-        || (inAutoReview && this.getPlanMode() === true);
+      const modeChanged = modeChangedNow();
       if (!modeChanged) {
         if (decision.verdict === 'allow') {
-          return allowDecision();
+          const outcome = await allowDecision();
+          if (stopped()) return { outcome: 'cancelled' };
+          const allowed = outcome.outcome === 'selected' && allowOnce && outcome.optionId === allowOnce.optionId;
+          if (!allowed || (normalizationGeneration === this.directoryGeneration && originalContext === this.reviewContextGeneration)) {
+            return outcome;
+          }
+          decision = {
+            verdict: 'block',
+            reason: normalizationGeneration !== this.directoryGeneration
+              ? DIRECTORY_REVIEW_EXPIRED.reason
+              : 'User instructions changed; retry against the latest authorization.',
+            policyReason: true,
+          };
+        }
+        if (!inAutoReview && decision.verdict === 'block' && decision.policyReason === true
+          && (decision === DIRECTORY_REVIEW_EXPIRED || normalizationGeneration !== this.directoryGeneration)) {
+          return rejectAutoReview(decision.reason, decision.reason);
         }
         if (inAutoReview && decision.verdict === 'block') {
           const policyCause = decision.policyReason === true ? decision.reason : undefined;
@@ -3775,7 +3861,7 @@ export class AcpSession {
     this.configOptions = normalizeConfigOptions(raw);
     this.rememberNonPlanMode();
     if (this.getPlanMode() !== prevPlanMode || this.model !== prevModel) {
-      this.autoReviewDecisionCache.clear();
+      this.invalidateReviewContext();
     }
     if (this.model !== prevModel) {
       this.generationTiming.setModel(this.model);
@@ -3789,7 +3875,7 @@ export class AcpSession {
     if (!option.options.some((entry) => entry.value === modeId)) return;
     this.configOptions = this.configOptions.map((entry) => entry.id === option.id ? { ...entry, currentValue: modeId } : entry);
     this.rememberNonPlanMode();
-    this.autoReviewDecisionCache.clear();
+    this.invalidateReviewContext();
   }
 
   private buildCapabilities(): Capabilities {
@@ -3955,7 +4041,7 @@ export class AcpSession {
     this.subagents.close();
     this.ended = true;
     this.generationTiming.dispose();
-    this.autoReviewDecisionCache.clear();
+    this.invalidateReviewContext();
     this.notifyReportedModelDetails(undefined);
     this.modelDetailsListener = undefined;
     this.clearBackgroundSegmentClose();
