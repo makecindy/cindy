@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { CollaborationSection } from '../CollaborationSection';
+import type { ModelSelectorProps } from '@/components/new-chat/ModelSelector';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
@@ -11,6 +12,19 @@ vi.mock('react-i18next', () => ({
 
 vi.mock('@/lib/toast', () => ({
   toast: { error: vi.fn(), success: vi.fn() },
+}));
+
+vi.mock('@/hooks/useAvailableAgents', () => ({ useModelPickerAgents: () => ['codex'] }));
+vi.mock('@/hooks/useModelRouteDevices', () => ({ useModelRouteDevices: () => ({ devices: [] }) }));
+vi.mock('../useSettingsPluginEngines', () => ({ useSettingsPluginEngines: () => ({ hasSources: false }) }));
+vi.mock('@/components/new-chat/ModelSelector', () => ({
+  ModelSelector: (props: ModelSelectorProps) => <>
+    <button onClick={() => props.onUnifiedSelect?.({
+      engine: 'codex', modelId: 'gpt-5.5', providerId: 'lead-only', effort: 'high', fast: false, favoriteUid: null,
+    })}>choose</button>
+    <button onClick={() => props.onEffortChange('low')}>{props.modelId}/{props.effort}</button>
+    <button onClick={() => props.fallbackOption?.onSelect()}>{props.fallbackOption?.active ? 'automatic' : 'clear'}</button>
+  </>,
 }));
 
 type Wire = {
@@ -60,6 +74,36 @@ describe('CollaborationSection', () => {
   });
   afterEach(() => {
     cleanup();
+  });
+
+  it('keeps automatic selection until the user chooses a model and clears it separately from limits', async () => {
+    const api = installElectronApi({ ...DEFAULT_WIRE, workerHardLimit: 12 });
+    render(<CollaborationSection />);
+    await screen.findByText('automatic');
+    expect(api.setCollaborationSetting).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('choose'));
+    fireEvent.click(await screen.findByText('gpt-5.5/high'));
+    await screen.findByText('gpt-5.5/low');
+    expect(api.setCollaborationSetting).toHaveBeenLastCalledWith('remoteWorkerModel', {
+      agent: 'codex', model: 'gpt-5.5', effort: 'low',
+    });
+    fireEvent.click(screen.getByText('clear'));
+    await screen.findByText('automatic');
+    expect(api.setCollaborationSetting).toHaveBeenLastCalledWith('remoteWorkerModel', null);
+    expect(api.resetCollaborationSettings).not.toHaveBeenCalled();
+    expect(limitInputs()[1]!.value).toBe('12');
+  });
+
+  it('shows the remote Worker choice while saving and restores the prior value on failure', async () => {
+    const api = installElectronApi(DEFAULT_WIRE);
+    const saving = Promise.withResolvers<Wire>();
+    api.setCollaborationSetting.mockReturnValueOnce(saving.promise);
+    render(<CollaborationSection />);
+    fireEvent.click(await screen.findByText('choose'));
+    expect(screen.getByText('gpt-5.5/high')).toBeTruthy();
+    saving.reject(new Error('write failed'));
+    await screen.findByText('automatic');
+    expect(screen.queryByText('gpt-5.5/high')).toBeNull();
   });
 
   it('renders the three worker limits', async () => {
