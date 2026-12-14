@@ -20,18 +20,12 @@ import { BotAvatar } from './BotAvatar';
 const key = (name: string) => `bots.groupChat.server.thread.${name}`;
 const FOCUS = 'outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]';
 
-const FLASH_CLASSES = ['ring-2', 'ring-[var(--focus-ring)]', 'rounded-xl'];
-const FLASH_MS = 1600;
 export function findThreadMessageElement(container: HTMLElement | null, messageId: string) {
   return [...container?.querySelectorAll<HTMLElement>(`[${SHARE_MESSAGE_ATTR}]`) ?? []]
-    .find(element => element.getAttribute(SHARE_MESSAGE_ATTR) === messageId) ?? null;
-}
-
-export function flashThreadTarget(target: HTMLElement) {
-  const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
-  target.scrollIntoView?.({ block: 'center', behavior: reduced ? 'auto' : 'smooth' });
-  target.classList.add(...FLASH_CLASSES);
-  window.setTimeout(() => target.classList.remove(...FLASH_CLASSES), FLASH_MS);
+    .find(element => element.getAttribute(SHARE_MESSAGE_ATTR) === messageId)
+    ?? [...container?.querySelectorAll<HTMLElement>('[data-bot-group-message-id]') ?? []]
+      .find(element => element.dataset.botGroupMessageId === messageId)
+    ?? null;
 }
 
 function memberFor(members: readonly BotGroupMemberView[], botId: string | null) {

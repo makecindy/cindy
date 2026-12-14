@@ -46,6 +46,7 @@ const h = vi.hoisted(() => ({
   appState: 'active',
   appStateListeners: new Set<(state: string) => void>(),
   screenReader: false,
+  reduceMotion: true,
   screenReaderListeners: new Set<(enabled: boolean) => void>(),
   closeSettings: null as null | (() => void),
   row: null as any,
@@ -514,7 +515,7 @@ vi.mock('@/session/useBotGroupSettingsManagement', () => ({ useBotGroupSettingsM
   return { shown: management.group ?? source, ...management };
 }, useCloudGroupCandidates: () => ({ ...h.teammates, rows: h.cloudRows ?? h.teammates.rows.map(row => ({ id: row.item.ref.id, name: row.item.display.title, avatar: null })) }) }));
 
-vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => true, getCachedReduceMotionEnabled: () => true }));
+vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => h.reduceMotion, getCachedReduceMotionEnabled: () => h.reduceMotion }));
 vi.mock('@/session/listDisclosureTransition', () => ({ DisclosureItem: ({ children, testID }: any) => el('div', { 'data-testid': testID }, children) }));
 vi.mock('@/session/FileBrowserSegmentedControl', () => ({
   FileBrowserSegmentedControl: ({ options, onChange, value }: any) => el('div', null, options.map((option: any) => el('button', {
@@ -629,7 +630,7 @@ beforeEach(() => {
   h.exported = []; h.pngExport.mockResolvedValue('encoded');
   h.uuid = 0; h.inputs = {}; h.teammateQuery = ''; h.teammates = { rows: [], loading: false, failed: false };
   h.appState = 'active'; h.appStateListeners.clear();
-  h.screenReader = false; h.screenReaderListeners.forEach(listener => listener(false));
+  h.screenReader = false; h.reduceMotion = true; h.screenReaderListeners.forEach(listener => listener(false));
   h.platform.OS = 'ios'; h.focused = true; h.inputFocused = false; h.keyboardVisible = false; h.keyboardAvoidingView = null; h.headerBlur = []; h.headerFade = []; h.screenOptions = [];
   h.insets = { top: 59, bottom: 34, left: 0, right: 0 };
   h.chat = { pending: [], reload: vi.fn(), act: vi.fn(async () => ({ effects: [] })), online: true };
@@ -4980,11 +4981,46 @@ it('locates unmounted rows and forgets their old content coordinates', async () 
   expect(byId('botGroup.row.first')).toBeNull();
   await act(async () => (byId('botGroup.row.target') as any).nativeLayout({ nativeEvent: { layout: { y: 1000, height: 100 } } }));
   expect(h.scrollTo).toHaveBeenCalledWith(expect.objectContaining({ animated: false }));
-  expect(byId('botGroup.highlight.target')).toBeNull();
+  expect(byId('botGroup.highlight.target')).not.toBeNull();
   h.scrollToItem.mockClear(); h.scrollTo.mockClear();
   await act(async () => root.render(el(BotGroupChatScreen, { ...props, messageId: 'first' })));
   expect(h.scrollToItem).toHaveBeenCalledWith(expect.objectContaining({ item: expect.objectContaining({ kind: 'message', value: first }), animated: false }));
   expect(h.scrollTo).not.toHaveBeenCalled();
+});
+
+it('restarts the locate highlight animation when locating the same message twice', async () => {
+  vi.useFakeTimers();
+  h.reduceMotion = false;
+  const { Animated } = await import('react-native');
+  const timing = vi.spyOn(Animated, 'timing');
+  const originalId = '22222222-2222-4222-8222-222222222222';
+  const quote = { messageId: originalId, authorName: '咪咪', authorKind: 'bot' as const, excerpt: '原文', attachmentCount: 0, attachmentName: null, sequence: 1 };
+  const data = group({
+    hasMoreBefore: false,
+    messages: [
+      message(originalId, 1, { authorBotId: 'mimi', authorName: '咪咪', content: '原文内容' }),
+      message('q-repeat', 2, { authorKind: 'user', content: '再次定位', quote }),
+    ],
+  });
+  await render(parseBotGroupChatData(data)!);
+  await act(async () => {
+    (byId('botGroup.row.' + originalId) as any).nativeLayout({ nativeEvent: { layout: { y: 120, height: 80 } } });
+  });
+  timing.mockClear();
+  await click('botGroup.quote');
+  expect(byId('botGroup.highlight.' + originalId)).not.toBeNull();
+  expect(timing).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ toValue: 1, duration: 200 }));
+  await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+  expect(timing).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ toValue: 0, duration: 640 }));
+  timing.mockClear();
+  await click('botGroup.quote');
+  expect(byId('botGroup.highlight.' + originalId)).not.toBeNull();
+  expect(timing).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ toValue: 1, duration: 200 }));
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  expect(byId('botGroup.highlight.' + originalId)).not.toBeNull();
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  expect(byId('botGroup.highlight.' + originalId)).toBeNull();
+  timing.mockRestore();
 });
 
 it('reuses history date dividers across unrelated UI renders and invalidates for messages', async () => {
