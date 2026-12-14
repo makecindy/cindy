@@ -1223,35 +1223,7 @@ export function ProjectsSection({
 
   return (
     <div className="flex flex-col gap-0.5 w-full">
-      <SidebarScrollAnchorProbe
-        tracker={scrollAnchor}
-        layoutKey={[
-          taskListMode,
-          hasMainListContent ? '1' : '0',
-          mainSessionVariant,
-          deviceGroupingActive ? '1' : '0',
-          showAllProjects ? '1' : '0',
-          unclassifiedHidden ? '1' : '0',
-          [...collapsed].sort().join(','),
-          [...collapsedDevices].sort().join(','),
-          [...collapsedDialogueGroups].sort().join(','),
-          [...expandedDeviceSections].sort().join(','),
-          visibleProjectImports.map((item) => `${item.deviceId ?? ''}:${item.job.id}`).join(','),
-          unclassified.map((session) => session.id).join(','),
-          deviceSections
-            .map((section) =>
-              `${section.deviceId ?? 'local'}:${section.entries
-                .map((entry) =>
-                  entry.kind === 'project'
-                    ? `p:${entry.project.projectKey}:${entry.project.sessions.map((session) => session.id).join(',')}`
-                    : `${entry.kind}:${entrySessions(entry).map((session) => session.id).join(',')}`,
-                )
-                .join(';')}`,
-            )
-            .join('/'),
-          taskListMode === 'inbox' ? (inboxSessions ?? []).map((session) => session.id).join(',') : '',
-        ].join('|')}
-      />
+      <SidebarScrollAnchorProbe tracker={scrollAnchor} />
       {makeCreateOpen && (
         <Suspense fallback={null}>
           <CindyMakeCreateDialog onOpenChange={setMakeCreateOpen} />

@@ -1373,54 +1373,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
 
   return (
     <div ref={sidebarRef} className="flex w-full flex-col gap-0.5" data-sidebar-section="teammates">
-      <SidebarScrollAnchorProbe
-        tracker={scrollAnchor}
-        layoutKey={[
-          collapsed ? '1' : '0',
-          viewMode,
-          showCollapsedAvatars ? '1' : '0',
-          showAllChats ? '1' : '0',
-          showHidden ? '1' : '0',
-          iconTasksExpanded ? '1' : '0',
-          collapsedTasksExpanded ? '1' : '0',
-          [...nestedTasksByPartner.entries()]
-            .map(
-              ([partnerKey, summary]) =>
-                `${partnerKey}:${summary.sidebarTasks
-                  .map(({ session }) => `${session.deviceLinkDeviceId ?? ''}:${session.id}`)
-                  .join(',')}`,
-            )
-            .join(';'),
-          [...nestedTasksByGroup.entries()]
-            .map(
-              ([groupId, summary]) =>
-                `${groupId}:${summary.sidebarTasks
-                  .map(({ session }) => `${session.deviceLinkDeviceId ?? ''}:${session.id}`)
-                  .join(',')}`,
-            )
-            .join(';'),
-          JSON.stringify(nestedExpandOverrides),
-          ...displayedChats.map((entry) =>
-            entry.kind === 'group'
-              ? `g:${entry.group.id}`
-              : entry.kind === 'cindy'
-                ? 'cindy'
-                : 'deviceId' in entry.bot
-                  ? `r:${entry.bot.deviceId}:${entry.bot.id}`
-                  : `b:${entry.bot.id}`,
-          ),
-          '/',
-          ...iconChats.map((entry) =>
-            entry.kind === 'group'
-              ? `g:${entry.group.id}`
-              : entry.kind === 'cindy'
-                ? 'cindy'
-                : 'deviceId' in entry.bot
-                  ? `r:${entry.bot.deviceId}:${entry.bot.id}`
-                  : `b:${entry.bot.id}`,
-          ),
-        ].join('|')}
-      />
+      <SidebarScrollAnchorProbe tracker={scrollAnchor} />
       {renderContextMenu('remote', menuRemoteBot ? remoteBotKey(menuRemoteBot) : '', menuRemoteBot && (() => {
         const route = `/bots/remote/${encodeURIComponent(menuRemoteBot.deviceId)}/${encodeURIComponent(menuRemoteBot.id)}`;
         const selected = menuRemoteBot.id === botId && menuRemoteBot.deviceId === deviceId;

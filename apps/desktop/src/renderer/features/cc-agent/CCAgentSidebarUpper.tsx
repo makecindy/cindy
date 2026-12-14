@@ -163,11 +163,7 @@ import { useMarkSessionsRead } from './hooks/useMarkSessionsRead';
 import { markScheduleRunsReadAndSync } from '../scheduler/lib/scheduleRunReadSync';
 import { markCompletedTaskHandled, shouldKeepCompletedTaskActive } from './lib/taskInboxCompletion';
 import { useMarkActiveTaskUnpinned } from './lib/scrollIntoNearestView';
-import {
-  SidebarScrollAnchorProbe,
-  SidebarScrollAnchorProvider,
-  useSidebarScrollAnchor,
-} from './sidebar/SidebarScrollAnchor';
+import { SidebarScrollAnchorProbe, useSidebarScrollAnchor } from './sidebar/SidebarScrollAnchor';
 import { usePublishedAutomationScheduleSessionIndex } from './hooks/useAutomationScheduleSessionIndex';
 import { useSessionLifecycleActions } from './hooks/useSessionLifecycleActions';
 import { useSidebarFilter, useSidebarFilterGc, type UseSidebarFilterReturn } from './hooks/useSidebarFilter';
@@ -3816,21 +3812,7 @@ function ExpandedView({
             } as React.CSSProperties
           }
         >
-          <SidebarScrollAnchorProvider tracker={sidebarScrollAnchor}>
-          <SidebarScrollAnchorProbe
-            tracker={sidebarScrollAnchor}
-            layoutKey={[
-              searchActive ? '1' : '0',
-              taskListMode,
-              hasVisibleSidebarContent ? '1' : '0',
-              remoteSessionBootstrapFailures.length > 0 ? '1' : '0',
-              remoteDeviceDirectoryStatus,
-              remoteSessionBootstrapLoadingDevices.length > 0 ? '1' : '0',
-              selectedMachinePlaceholder || '',
-              sortedPinnedEntries.length > 0 ? '1' : '0',
-              [...collapse.collapsed].sort().join(','),
-            ].join('|')}
-          />
+          <SidebarScrollAnchorProbe tracker={sidebarScrollAnchor} />
           <SidebarTopNav section="scrollable" />
           {searchActive ? (
             <div
@@ -4067,7 +4049,6 @@ function ExpandedView({
               </>
             )}
           </div>
-          </SidebarScrollAnchorProvider>
         </div>
       </div>
 

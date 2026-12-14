@@ -252,13 +252,7 @@ export function SharedTasksSection({ scrollAnchor, activeSessionId, localSession
       : <SessionItem key={key} {...props} />;
   };
   if (!isAuthenticated) return null;
-  const layoutKey = [
-    collapsed ? '1' : '0',
-    mode,
-    owned.length > 0 || joined.length > 0 ? '1' : '0',
-    ...rows.map(row => `${row.role}:${row.key}:${row.session ? '1' : '0'}`),
-  ].join('|');
-  return <><SidebarScrollAnchorProbe tracker={scrollAnchor} layoutKey={layoutKey} />{(owned.length > 0 || joined.length > 0) && <section className="ml-3 mr-0 mb-2 border-b border-[var(--border-default)] pb-3" aria-label={t('sharedTask.title')}
+  return <><SidebarScrollAnchorProbe tracker={scrollAnchor} />{(owned.length > 0 || joined.length > 0) && <section className="ml-3 mr-0 mb-2 border-b border-[var(--border-default)] pb-3" aria-label={t('sharedTask.title')}
     onContextMenu={event => {
       event.preventDefault();
       event.stopPropagation();

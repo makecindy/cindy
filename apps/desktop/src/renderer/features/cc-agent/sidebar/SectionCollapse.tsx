@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 
 import { cn } from '@/lib/utils';
-import { SidebarScrollAnchorProbe } from './SidebarScrollAnchor';
 
 export const SECTION_COLLAPSE_DURATION_MS = 200;
 
@@ -52,7 +51,6 @@ export function SectionCollapse({
         className,
       )}
     >
-      <SidebarScrollAnchorProbe layoutKey={`${collapsed ? '1' : '0'}|${mounted ? '1' : '0'}`} />
       <div
         aria-hidden={collapsed || undefined}
         data-sidebar-section-clip=""

@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { noteSidebarProgrammaticScroll } from '../../lib/sidebarScrollAnchor';
 import {
   SidebarScrollAnchorProbe,
-  SidebarScrollAnchorProvider,
   useSidebarScrollAnchor,
   type SidebarScrollAnchorTracker,
 } from '../SidebarScrollAnchor';
@@ -474,90 +473,5 @@ describe('sidebar scroll anchoring', () => {
 
     expect(list.scrollTop).toBe(initialScroll + 16);
     expect(readingRows[0].getBoundingClientRect().top).toBe(0);
-  });
-
-  it('skips layout measurement when layoutKey is unchanged and resumes when layoutKey changes', () => {
-    function KeyedSidebar({ groups, activeTask }: { groups: Group[]; activeTask: string }) {
-      const listRef = useRef<HTMLDivElement>(null);
-      const tracker = useSidebarScrollAnchor(listRef, { disabled: false });
-      const layoutKey = groups.map((group) => `${group.key}:${group.tasks.join(',')}`).join('|');
-      return (
-        <div ref={listRef} data-testid="sidebar-list" data-active={activeTask}>
-          <SidebarScrollAnchorProbe tracker={tracker} layoutKey={layoutKey} />
-          {groups.map((group) => (
-            <div key={group.key}>
-              <div data-scroll-key={`g:${group.key}`}>{group.key}</div>
-              {group.tasks.map((task) => (
-                <div key={task} data-scroll-key={`t:${task}`} data-selected={task === activeTask ? 'true' : undefined}>
-                  {task}
-                </div>
-              ))}
-            </div>
-          ))}
-        </div>
-      );
-    }
-
-    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect');
-    const page = render(<KeyedSidebar groups={initialGroups} activeTask="b1" />);
-    listElement().scrollTop = 3 * ROW_HEIGHT;
-    rectSpy.mockClear();
-
-    page.rerender(<KeyedSidebar groups={initialGroups} activeTask="b2" />);
-
-    expect(rectSpy).not.toHaveBeenCalled();
-    expect(listElement().scrollTop).toBe(3 * ROW_HEIGHT);
-
-    page.rerender(<KeyedSidebar groups={promote(initialGroups, 'delta')} activeTask="b2" />);
-
-    expect(rectSpy).toHaveBeenCalled();
-    expect(listElement().scrollTop).toBe(6 * ROW_HEIGHT);
-  });
-
-  it('anchors via SidebarScrollAnchorProvider when a nested list reveals a hidden row without changing parent order', () => {
-    function CollapsibleChildList({ tasks, revealed }: { tasks: string[]; revealed: boolean }) {
-      const visible = revealed ? tasks : tasks.slice(0, 1);
-      return (
-        <>
-          <SidebarScrollAnchorProbe layoutKey={visible.join(',')} />
-          {visible.map((task) => (
-            <div key={task} data-scroll-key={`t:${task}`}>
-              {task}
-            </div>
-          ))}
-        </>
-      );
-    }
-
-    function ProviderSidebar({ revealed, activeTask }: { revealed: boolean; activeTask: string }) {
-      const listRef = useRef<HTMLDivElement>(null);
-      const tracker = useSidebarScrollAnchor(listRef, { disabled: false });
-      return (
-        <div ref={listRef} data-testid="sidebar-list" data-active={activeTask}>
-          <SidebarScrollAnchorProvider tracker={tracker}>
-            <SidebarScrollAnchorProbe tracker={tracker} layoutKey="static-parent" />
-            <div data-scroll-key="g:alpha">alpha</div>
-            <CollapsibleChildList tasks={['a1', 'a2']} revealed={revealed} />
-            <div data-scroll-key="g:beta">beta</div>
-            <div data-scroll-key="t:b1">b1</div>
-            <div data-scroll-key="t:b2">b2</div>
-            <div data-scroll-key="g:gamma">gamma</div>
-          </SidebarScrollAnchorProvider>
-        </div>
-      );
-    }
-
-    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect');
-    const page = render(<ProviderSidebar revealed={false} activeTask="b1" />);
-    listElement().scrollTop = 2 * ROW_HEIGHT;
-    rectSpy.mockClear();
-
-    page.rerender(<ProviderSidebar revealed={false} activeTask="b2" />);
-    expect(rectSpy).not.toHaveBeenCalled();
-    expect(listElement().scrollTop).toBe(2 * ROW_HEIGHT);
-
-    page.rerender(<ProviderSidebar revealed={true} activeTask="b2" />);
-    expect(rectSpy).toHaveBeenCalled();
-    expect(listElement().scrollTop).toBe(3 * ROW_HEIGHT);
   });
 });

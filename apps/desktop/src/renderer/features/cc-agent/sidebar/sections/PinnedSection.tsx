@@ -401,19 +401,7 @@ export function PinnedSection({
 
   return (
     <div data-sortable-scope="pinned" className="flex flex-col w-full">
-      <SidebarScrollAnchorProbe
-        tracker={scrollAnchor}
-        layoutKey={[
-          collapsed ? '1' : '0',
-          inboxMode ? '1' : '0',
-          mode,
-          ...visibleEntries.map((entry) =>
-            entry.kind === 'session'
-              ? `s:${entry.session.id}`
-              : `p:${entry.project.projectKey}:${entry.displaySessions.map((session) => session.id).join(',')}`,
-          ),
-        ].join('|')}
-      />
+      <SidebarScrollAnchorProbe tracker={scrollAnchor} />
       <div data-scroll-key="s:pinned" className="group/sidebar-header flex h-6 items-center justify-between pr-3 pl-6">
         <div className="flex min-w-0 items-center gap-1">
           <button

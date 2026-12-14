@@ -1,5 +1,4 @@
 import { MountedMenuContent } from './MountedMenuContent';
-import { SidebarScrollAnchorProbe } from './SidebarScrollAnchor';
 import {
   useCallback,
   useEffect,
@@ -498,11 +497,6 @@ export const AutomationSessionGroupItem = withSidebarNavigation<AutomationSessio
 
     return (
       <div className="flex w-full flex-col gap-0.5">
-        <SidebarScrollAnchorProbe
-          layoutKey={`${collapsed ? '1' : '0'}|${childView.isOverflowing ? '1' : '0'}|${visibleSessions
-            .map((session) => session.id)
-            .join(',')}`}
-        />
         <AutomationGroupTooltipSurface
           text={rowTooltip}
           contentClassName={cn(

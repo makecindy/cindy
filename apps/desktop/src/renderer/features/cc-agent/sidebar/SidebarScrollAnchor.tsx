@@ -1,12 +1,4 @@
-import {
-  Component,
-  createContext,
-  useContext,
-  useLayoutEffect,
-  useRef,
-  type ReactNode,
-  type RefObject,
-} from 'react';
+import { Component, useLayoutEffect, useRef, type RefObject } from 'react';
 
 import { isSortableSettling } from '@/components/sidebar/SortableList';
 import {
@@ -85,16 +77,7 @@ function finishSidebarCommit(tracker: SidebarScrollAnchorTracker): void {
   if (snapshot && list) applyAnchor(tracker, list, snapshot);
 }
 
-class SidebarScrollAnchorCommitProbe extends Component<{
-  tracker: SidebarScrollAnchorTracker;
-  layoutKey?: string;
-}> {
-  shouldComponentUpdate(nextProps: { tracker: SidebarScrollAnchorTracker; layoutKey?: string }): boolean {
-    if (nextProps.tracker !== this.props.tracker) return true;
-    if (this.props.layoutKey === undefined && nextProps.layoutKey === undefined) return true;
-    return nextProps.layoutKey !== this.props.layoutKey;
-  }
-
+class SidebarScrollAnchorCommitProbe extends Component<{ tracker: SidebarScrollAnchorTracker }> {
   getSnapshotBeforeUpdate(): null {
     beginSidebarCommit(this.props.tracker);
     return null;
@@ -109,32 +92,8 @@ class SidebarScrollAnchorCommitProbe extends Component<{
   }
 }
 
-const SidebarScrollAnchorContext = createContext<SidebarScrollAnchorTracker | undefined>(undefined);
-
-export function SidebarScrollAnchorProvider({
-  tracker,
-  children,
-}: {
-  tracker: SidebarScrollAnchorTracker | undefined;
-  children: ReactNode;
-}) {
-  return (
-    <SidebarScrollAnchorContext.Provider value={tracker}>
-      {children}
-    </SidebarScrollAnchorContext.Provider>
-  );
-}
-
-export function SidebarScrollAnchorProbe({
-  tracker,
-  layoutKey,
-}: {
-  tracker?: SidebarScrollAnchorTracker;
-  layoutKey?: string;
-}) {
-  const contextTracker = useContext(SidebarScrollAnchorContext);
-  const resolved = tracker ?? contextTracker;
-  return resolved ? <SidebarScrollAnchorCommitProbe tracker={resolved} layoutKey={layoutKey} /> : null;
+export function SidebarScrollAnchorProbe({ tracker }: { tracker: SidebarScrollAnchorTracker | undefined }) {
+  return tracker ? <SidebarScrollAnchorCommitProbe tracker={tracker} /> : null;
 }
 
 const USER_SCROLL_INPUTS = ['wheel', 'touchmove'] as const;
