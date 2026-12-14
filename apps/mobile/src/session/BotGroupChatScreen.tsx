@@ -174,6 +174,7 @@ import type { ResolveRemoteMediaFn } from './remoteMedia';
 import { useBotGroupChat } from './useBotGroupChat';
 import { useBotGroupRemoteMedia } from './useBotGroupRemoteMedia';
 import { botGroupRoute } from './botGroupNavigation';
+import { taskListEntryParams } from './taskListNavigationPolicy';
 import { incomingShareGroupDestination } from './incomingShare';
 import { BotGroupThreadEntry, BotGroupThreadFollow, BotGroupThreadShare, BotGroupThreadPosted } from './BotGroupThreadViews';
 import { toggleReaction, useOptimisticReactions } from '@/chat/optimisticReactions';
@@ -807,11 +808,13 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     if (previousIsGroup) { goBackGuarded(router, fallback); return; }
     router.replace(fallback);
   }, [router, threadRootId, previousIsGroup, host, groupId, backToTaskList]);
+  const androidSidebarBack = Platform.OS === 'android' && !drawerCoveringChat
+    && taskListEntryParams(navigationState?.routes[navigationState.index]?.params).taskListEntry === 'sidebar';
   useFocusEffect(useCallback(() => {
-    if (!threadRootId) return;
+    if (!threadRootId && !androidSidebarBack) return;
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => { leave(); return true; });
     return () => subscription.remove();
-  }, [threadRootId, leave]));
+  }, [androidSidebarBack, threadRootId, leave]));
 
   const hasGroup = group !== null;
   const hasGroupRef = useRef(hasGroup);

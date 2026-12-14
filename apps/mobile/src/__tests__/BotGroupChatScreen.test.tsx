@@ -15,6 +15,7 @@ import { resolveBotGroupMentions } from '@cindy/maker-shared/botGroupMentions';
 import { useWallpaper, WallpaperContext, wallpaperRaisedFill, wallpaperReadingFill, type WallpaperId } from '@/theme/wallpaper';
 import { ProcessDisclosureViewport } from '@/session/useProcessDisclosureViewport';
 import { hasActiveNativeModal, presentNativeActionMenu } from '@/session/nativeModalPresentation';
+import { taskListDestination } from '@/session/taskListNavigationPolicy';
 
 const testThemeContext = createContext('light');
 
@@ -79,6 +80,7 @@ const h = vi.hoisted(() => ({
   push: vi.fn(), replace: vi.fn(), back: vi.fn(), scrollTo: vi.fn(),
   navigation: { index: 0, routes: [{ params: {} }] } as any,
   hardwareBack: null as null | (() => boolean),
+  realTaskListBack: false, dismiss: vi.fn(), dismissTo: vi.fn(),
   hookCalls: vi.fn(),
   local: null as any,
   discarded: [] as any[],
@@ -231,7 +233,10 @@ vi.mock('react-native', () => {
     AppState: { get currentState() { return h.appState; }, addEventListener: (_event: string, listener: (state: string) => void) => {
       h.appStateListeners.add(listener); return { remove: () => h.appStateListeners.delete(listener) };
     } },
-    BackHandler: { addEventListener: (_event: string, fn: () => boolean) => { h.hardwareBack = fn; return { remove() {} }; } },
+    BackHandler: { addEventListener: (_event: string, fn: () => boolean) => {
+      h.hardwareBack = fn;
+      return { remove() { if (h.hardwareBack === fn) h.hardwareBack = null; } };
+    } },
     Keyboard: { dismiss: h.keyboardDismiss, isVisible: () => h.keyboardVisible },
     AccessibilityInfo: {
       isScreenReaderEnabled: () => Promise.resolve(h.screenReader),
@@ -246,7 +251,7 @@ vi.mock('react-native', () => {
   };
 });
 vi.mock('expo-router', () => {
-  const router = { back: h.back, replace: h.replace, push: h.push };
+  const router = { back: h.back, replace: h.replace, push: h.push, dismiss: h.dismiss, dismissTo: h.dismissTo };
   return {
   useIsFocused: () => h.focused,
   Stack: {
@@ -295,7 +300,13 @@ vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({
   user: { id: 'owner' }, accountGeneration: h.accountGeneration, getAccessToken: async () => 'token', apiFetch: async () => ({}),
 }) }));
 vi.mock('@/utils/backGuard', () => ({ goBackGuarded: h.leave }));
-vi.mock('@/utils/useTaskListBack', () => ({ useTaskListBack: () => h.leave }));
+vi.mock('@/utils/useTaskListBack', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/utils/useTaskListBack')>();
+  return { useTaskListBack: () => {
+    const back = actual.useTaskListBack();
+    return h.realTaskListBack ? back : h.leave;
+  } };
+});
 vi.mock('@/platform/chrome/AnchoredPullDownMenu', () => ({ AnchoredPullDownMenu: ({ children, open, actions, onAction, onOpenChange }: any) =>
   el('div', null, children, open && actions.map((action: { id: string; title: string }) => el('button',
     { key: action.id, 'data-testid': `anchor.action.${action.id}`, onClick: () => { onOpenChange(false); onAction(action.id); } }, action.title))) }));
@@ -624,7 +635,7 @@ beforeEach(() => {
   clearChatServerMediaCache();
   h.management = null;
   h.cloudRows = null;
-  h.navigation = { index: 0, routes: [{ params: {} }] }; h.hardwareBack = null;
+  h.navigation = { index: 0, routes: [{ params: {} }] }; h.hardwareBack = null; h.realTaskListBack = false;
   vi.clearAllMocks();
   h.exported = []; h.pngExport.mockResolvedValue('encoded');
   h.uuid = 0; h.inputs = {}; h.teammateQuery = ''; h.teammates = { rows: [], loading: false, failed: false };
@@ -650,6 +661,73 @@ afterEach(async () => {
     for (const dismiss of h.informationalAlertDismissals.splice(0)) dismiss();
   });
   vi.useRealTimers();
+});
+
+describe('Android sidebar group return', () => {
+  const groupRouteName = 'companions/groups/[groupId]';
+  function enterGroupFromTask(sidebar: boolean) {
+    h.realTaskListBack = true;
+    const destination = taskListDestination({
+      pathname: '/companions/groups/[groupId]',
+      params: { groupId: 'g1', deviceId: 'mac' },
+    }, sidebar);
+    h.navigation = {
+      index: 2,
+      routes: [
+        { name: 'devices/index', key: 'kept-list' },
+        { name: 'sessions/[sessionId]', params: { sessionId: 'previous-task' } },
+        { name: groupRouteName, params: typeof destination === 'object' ? destination.params : undefined },
+      ],
+    };
+  }
+
+  it('returns to the existing task list after entering a group and narrowing the tablet window', async () => {
+    h.platform.OS = 'android';
+    enterGroupFromTask(true);
+    const initialWindow = h.window;
+    try {
+      h.window = { ...initialWindow, width: 1000, height: 700 };
+      await render();
+      await click('botGroup.back');
+      expect(h.dismiss).toHaveBeenCalledExactlyOnceWith(2);
+      h.dismiss.mockClear();
+
+      h.window = { ...initialWindow, width: 540, height: 700 };
+      await render();
+      await act(async () => { expect(h.hardwareBack?.()).toBe(true); });
+      expect(h.dismiss).toHaveBeenCalledExactlyOnceWith(2);
+      expect(h.dismissTo).not.toHaveBeenCalled();
+      expect(h.back).not.toHaveBeenCalled();
+      expect(h.replace).not.toHaveBeenCalled();
+    } finally {
+      h.window = initialWindow;
+    }
+  });
+
+  it('lets the drawer handle Back while it covers the group and removes the group handler on blur', async () => {
+    h.platform.OS = 'android';
+    enterGroupFromTask(true);
+    await render(group(), 'ready', undefined, 'mac', 'g1', true);
+    expect(h.hardwareBack).toBeNull();
+
+    await render();
+    expect(h.hardwareBack).not.toBeNull();
+
+    h.focused = false;
+    await render();
+    expect(h.hardwareBack).toBeNull();
+    expect(h.dismiss).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { platform: 'android', sidebar: false },
+    { platform: 'ios', sidebar: true },
+  ])('leaves system Back alone for $platform without an Android sidebar entry', async ({ platform, sidebar }) => {
+    h.platform.OS = platform;
+    enterGroupFromTask(sidebar);
+    await render();
+    expect(h.hardwareBack).toBeNull();
+  });
 });
 
 describe('group timeline', () => {
