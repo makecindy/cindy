@@ -5,7 +5,8 @@ import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-s
 import { DOCUMENT_LIFETIME_MS, PICKER_GRANT_TTL_MS, type ClientDirectorySelection } from '../../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 
-type Scope = { document: string; instance: string; owner: HostIpcOwnerStamp };
+type Stream = { id: string; signal: AbortSignal; current?(stamp: HostIpcOwnerStamp): boolean };
+type Scope = { stream?: Stream; document: string; instance: string; owner: HostIpcOwnerStamp };
 const deny = (): never => { throwIpcError('PERMISSION_DENIED', 'The window document or directory selection is no longer authorized'); };
 const contexts = new WeakMap<object, {
   signal: AbortSignal;
@@ -69,12 +70,12 @@ function verifyRoot(root: ProjectRootIdentity) {
 export function createHostDocumentRegistry(now = Date.now) {
   type Document = {
     document: string; created: number; born: number; ticket: string; abort: AbortController; expires: number; timer?: NodeJS.Timeout;
-    used: Map<string, number>;
+    stream?: Stream; used: Map<string, number>;
   };
   const active = new Map<string, Document>();
   const retired = new Map<string, number>();
   let refuseBefore = -Infinity;
-  const key = (s: Scope) => JSON.stringify([s.document, s.owner.dataOwnerId, s.owner.ownerGeneration]);
+  const key = (s: Scope) => JSON.stringify([s.document, s.owner.dataOwnerId, s.owner.ownerGeneration, !!s.stream]);
   const createdAt = (document: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(document)
     ? Number.parseInt(document.slice(0, 8) + document.slice(9, 13), 16) : 0;
   function close(id: string, created: number) {
@@ -104,36 +105,60 @@ export function createHostDocumentRegistry(now = Date.now) {
     life.timer.unref();
   }
   return {
+    authenticated(streamId: string, document: string, owner: HostIpcOwnerStamp, ownerIsCurrent: () => boolean) {
+      const id = JSON.stringify([document, owner.dataOwnerId, owner.ownerGeneration, true]);
+      const life = get(id);
+      const stream = life?.stream;
+      if (!life || !stream || stream.id !== streamId || life.document !== document) return null;
+      const live = () => get(id) === life && !stream.signal.aborted && !life.abort.signal.aborted
+        && stream.current?.(owner) !== false && ownerIsCurrent();
+      if (!live()) return null;
+      return Object.freeze({ id: document, signal: life.abort.signal, assertCurrent() { if (!live()) deny(); } });
+    },
     control(scope: Scope, operation: unknown, born: unknown, ticket: unknown, sent: unknown) {
       const id = key(scope);
       const created = createdAt(scope.document);
+      const stream = scope.stream;
+      if (stream?.signal.aborted) return deny();
+      if (stream && (operation === 'retire' || operation === 'release')) {
+        const life = get(id);
+        if (!life || life.stream !== stream || ticket !== life.ticket) return deny();
+        close(id, created);
+        return true;
+      }
       if (operation === 'retire') {
         close(scope.document, created);
-        for (const [key, life] of active) if (life.document === scope.document) close(key, created);
+        for (const [key, life] of active) if (!life.stream && life.document === scope.document) close(key, created);
         return true;
       }
       if (operation === 'release') { close(id, created); return true; }
       const time = now();
       const life = get(id);
       if (operation === 'renew') {
-        if (!life || ticket !== life.ticket || typeof sent !== 'number' || !Number.isSafeInteger(sent)
+        if (!life || life.stream !== stream || ticket !== life.ticket || typeof sent !== 'number' || !Number.isSafeInteger(sent)
           || sent > time || sent + DOCUMENT_LIFETIME_MS <= time) return deny();
         arm(id, life, Math.max(life.expires, sent + DOCUMENT_LIFETIME_MS));
         return true;
       }
       if (operation !== 'open' || typeof born !== 'number' || !Number.isSafeInteger(born)
-        || born > time || born + DOCUMENT_LIFETIME_MS <= time || retired.has(id) || retired.has(scope.document) || (!life && created <= refuseBefore)) return deny();
-      if (life) return life.born === born ? life.ticket : deny();
+        || born > time || born + DOCUMENT_LIFETIME_MS <= time || retired.has(id) || (!stream && retired.has(scope.document)) || (!life && created <= refuseBefore)) return deny();
+      if (life) return life.stream === stream && life.born === born ? life.ticket : deny();
       if (active.size >= 4096) return deny();
-      const next: Document = { document: scope.document, born, created, ticket: randomUUID(), abort: new AbortController(), expires: 0, used: new Map() };
+      const next: Document = { stream, document: scope.document, born, created, ticket: randomUUID(), abort: new AbortController(), expires: 0, used: new Map() };
       active.set(id, next);
+      stream?.signal.addEventListener('abort', () => {
+        if (active.get(id) === next) {
+          close(id, created);
+          retired.delete(id);
+        }
+      }, { once: true, signal: next.abort.signal });
       arm(id, next, born + DOCUMENT_LIFETIME_MS);
       return next.ticket;
     },
     bind(context: object, scope: Scope, ticket: unknown, checkOwner: () => boolean, writable: boolean, args: unknown[], packet?: unknown) {
       const id = key(scope);
       const life = get(id);
-      if (!life || life.ticket !== ticket) return deny();
+      if (!life || life.stream !== scope.stream || life.ticket !== ticket) return deny();
       const check = () => { if (!checkOwner() || get(id) !== life) deny(); };
       const session = args[0];
       const dirs = args[1];

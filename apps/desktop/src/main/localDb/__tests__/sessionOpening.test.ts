@@ -249,3 +249,104 @@ it('does not start a persisted remote Worker in a replacement account', async ()
   expect(bootstrapSession).not.toHaveBeenCalled();
   expect(broadcastSessionCreated).not.toHaveBeenCalled();
 });
+
+it('keeps explicit unsupported effort rejected with INVALID_ARGS while omitUnsupportedEffort strips only unsupported effort', async () => {
+  await expect(openSession({ body: { ...body, effort: 'low' } })).rejects.toMatchObject({
+    name: 'SessionEffortUnsupportedError',
+    code: 'INVALID_ARGS',
+    message: expect.stringContaining('effort "low" not supported by model "model". valid: none'),
+  });
+  expect(h.bootstrap).not.toHaveBeenCalled();
+  expect(h.values).not.toHaveBeenCalled();
+
+  const piRouting = {
+    availability: {
+      'claude-code': [],
+      codex: [],
+      pi: [{
+        id: 'custom-pi',
+        name: 'Custom Pi',
+        models: ['no-effort', 'partial-effort', 'unknown-effort'],
+        effortMetaByModel: {
+          'no-effort': { efforts: [], defaultEffort: null },
+          'partial-effort': { efforts: ['medium', 'high'], defaultEffort: null },
+          'unknown-effort': { efforts: [], defaultEffort: null, effortsUnknown: true },
+        },
+      }],
+    },
+    resolveDefaultProviderIdForModel: () => 'custom-pi',
+  };
+  const piModels = [
+    { id: 'no-effort', efforts: ['low'] },
+    { id: 'partial-effort', efforts: ['low', 'medium', 'high'] },
+    { id: 'unknown-effort', efforts: [] },
+  ];
+
+  expect(() => resolveSessionExecutionSelection({
+    selection: { agentKind: 'pi', model: 'partial-effort', providerId: 'custom-pi', effort: 'low' },
+    availableAgents: ['pi'],
+    availableModels: piModels,
+    providerRouting: piRouting,
+    hasCindyAiApiKey: false,
+  })).toThrow(/effort "low" not supported by model "partial-effort"\. valid: medium, high/);
+
+  expect(resolveSessionExecutionSelection({
+    selection: { agentKind: 'pi', model: 'no-effort', providerId: 'custom-pi', effort: 'low' },
+    availableAgents: ['pi'],
+    availableModels: piModels,
+    providerRouting: piRouting,
+    hasCindyAiApiKey: false,
+    omitUnsupportedEffort: true,
+  })).toEqual({
+    agentKind: 'pi',
+    model: 'no-effort',
+    providerId: 'custom-pi',
+    effort: undefined,
+    fastMode: false,
+  });
+
+  expect(resolveSessionExecutionSelection({
+    selection: { agentKind: 'pi', model: 'partial-effort', providerId: 'custom-pi', effort: 'low' },
+    availableAgents: ['pi'],
+    availableModels: piModels,
+    providerRouting: piRouting,
+    hasCindyAiApiKey: false,
+    omitUnsupportedEffort: true,
+  })).toEqual({
+    agentKind: 'pi',
+    model: 'partial-effort',
+    providerId: 'custom-pi',
+    effort: undefined,
+    fastMode: false,
+  });
+
+  expect(resolveSessionExecutionSelection({
+    selection: { agentKind: 'pi', model: 'partial-effort', providerId: 'custom-pi', effort: 'high' },
+    availableAgents: ['pi'],
+    availableModels: piModels,
+    providerRouting: piRouting,
+    hasCindyAiApiKey: false,
+    omitUnsupportedEffort: true,
+  })).toEqual({
+    agentKind: 'pi',
+    model: 'partial-effort',
+    providerId: 'custom-pi',
+    effort: 'high',
+    fastMode: false,
+  });
+
+  expect(resolveSessionExecutionSelection({
+    selection: { agentKind: 'pi', model: 'unknown-effort', providerId: 'custom-pi', effort: 'low' },
+    availableAgents: ['pi'],
+    availableModels: piModels,
+    providerRouting: piRouting,
+    hasCindyAiApiKey: false,
+    omitUnsupportedEffort: true,
+  })).toEqual({
+    agentKind: 'pi',
+    model: 'unknown-effort',
+    providerId: 'custom-pi',
+    effort: 'low',
+    fastMode: false,
+  });
+});

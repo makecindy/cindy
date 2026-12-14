@@ -465,10 +465,10 @@ describe('GhostInstallReceiptStore cleanup', () => {
     });
     const publish = lockedStore.write(next);
     await ensureStarted;
-    const remove = lockedStore.remove('hello', 'invalid', invalid.fingerprint);
+    const removalRejected = expect(lockedStore.remove('hello', 'invalid', invalid.fingerprint))
+      .rejects.toThrow('Cannot identify the installed approval');
     releaseEnsure();
-    await publish;
-    await expect(remove).rejects.toThrow('Cannot identify the installed approval');
+    await Promise.all([publish, removalRejected]);
     expect(lockedStore.read('hello')).toMatchObject({ state: 'approved', receipt: { revision: next.revision } });
     expect(fs.existsSync(lockedStore.skillSnapshotRoot('hello', next.revision))).toBe(true);
     expect(await fs.promises.readFile(path.join(lockedStore.skillSnapshotRoot('hello', next.revision), 'SKILL.md'), 'utf8')).toBe('new');

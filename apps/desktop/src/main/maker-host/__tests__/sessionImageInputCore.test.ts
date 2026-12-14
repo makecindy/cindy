@@ -235,6 +235,28 @@ describe('sessionImageInputCore', () => {
     ).not.toThrow();
   });
 
+  it.each([
+    ['gpt-oss-120b-medium', false],
+    ['gpt-3.5-turbo', false],
+    ['gpt-4o', true],
+    ['gpt-5', true],
+    ['codex/gpt-5.5:auto', true],
+    ['gpt-custom-engine', null],
+  ] as const)('resolves Codex image input for %s without provider metadata', (model, expected) => {
+    const providerId = 'custom-relay';
+    const catalog = makeCatalog([
+      makeProvider({ id: providerId, source: 'user', models: { codex: [makeModel({ id: model })] } }),
+    ]);
+    expect(resolveSessionSupportsImageInput({
+      sessionId: 'sess-codex',
+      agentKind: 'codex',
+      model,
+      providerId,
+      catalog,
+      resolveContextProviderId: () => providerId,
+    })).toBe(expected);
+  });
+
   it('checks selectedInterface supportsImageInput before catalog defaults', () => {
     const catalog = makeCatalog([
       makeProvider({

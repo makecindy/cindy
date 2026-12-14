@@ -33,10 +33,21 @@ export interface WorkerTeamExistingMember {
   id: string;
   name: string;
   executionDeviceId: string | null;
+  permissionMode?: OrcaWorkerPermissionMode;
   agent?: CreateWorkerForm['agent'];
+  agentDeviceId?: string;
+  providerId?: string;
+  modelId?: string;
   modelLabel?: string;
+  effort?: string | null;
   projectLabel?: string;
+  projectPath?: string;
   avatar?: BotAvatarProps['bot'];
+}
+
+export interface WorkerTeamAppend {
+  id: string;
+  existingMembers: readonly WorkerTeamExistingMember[];
 }
 
 export interface WorkerTeamCanvas {

@@ -39,7 +39,7 @@ import type { prepareChatReplyFiles } from './chatServerReplyFiles.js';
 import type { prepareChatReplyImages } from './chatServerReplyImages.js';
 import type { chatServerWorkspaces } from './chatServerWorkspaces.js';
 import { downloadTaskAttachments as readTaskAttachments, settleBounded, settledValues, TURN_DOWNLOAD_CONCURRENCY } from './chatTaskAttachments.js';
-import { createGroupAssistantTasks, formatGroupRequest } from './groupAssistantTask.js';
+import { createGroupAssistantTasks, formatGroupRequest, GroupAssistantTaskStartError } from './groupAssistantTask.js';
 import { GROUP_TEAMMATE_HANDOFF_GUIDANCE } from './groupCollaborationSkillContent.js';
 import { requestRepository, type GroupProjectFolders } from './groupProjectFolder.js';
 import { createGroupTaskCards, type GroupTaskCardsDeps } from './groupTaskCards.js';
@@ -203,6 +203,7 @@ export interface ChatExecutionRun {
   inTask?: boolean;
   mentionable?: BotGroupMentionMember[];
   assistant?: true;
+  assistantStartEffortUnsupported?: boolean;
   releaseToolAuthority?: () => void;
   capabilityNotices?: Map<BotGroupCapabilityNoticeCode, Promise<void>>;
   lifecycle: ReturnType<typeof createChatExecutionLifecycle<BotGroupLaneTerminal>>;
@@ -314,10 +315,20 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
   const importingMaskReports = new Set<string>();
 
   const failureCodes = new Map<string, BotGroupRuntimeFailureCode>();
-  const failureDiagnostics = new Map<string, BotGroupLocalFailureDiagnostic>();
-  function recordLocalFailureDiagnostic(key: string, diagnostic: BotGroupLocalFailureDiagnostic): void {
-    failureDiagnostics.set(key, diagnostic);
+  const failureDiagnostics = new Map<string, { diagnostic: BotGroupLocalFailureDiagnostic; assistantStartEffortUnsupported: boolean }>();
+  function recordLocalFailureDiagnostic(key: string, diagnostic: BotGroupLocalFailureDiagnostic, assistantStartEffortUnsupported = false): void {
+    failureDiagnostics.set(key, { diagnostic, assistantStartEffortUnsupported });
     if (failureDiagnostics.size > 1000) failureDiagnostics.delete(failureDiagnostics.keys().next().value!);
+  }
+
+  function presentLocalAssistantFailures(failures: BotGroupExecutionFailureView[]): BotGroupExecutionFailureView[] {
+    return failures.map(failure => {
+      const entry = failureDiagnostics.get(`${failure.executionId}:${failure.epoch}`);
+      if (!entry?.assistantStartEffortUnsupported || !failure.localDiagnostic) return failure;
+      return { ...failure, localDiagnostic: {
+        ...failure.localDiagnostic, summary: 'The selected reasoning effort is not supported by this model.',
+      } };
+    });
   }
 
   const taskCards = createGroupTaskCards({
@@ -564,7 +575,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       const member = members.find(value => value.id === failure.botId);
       const failureKey = `${failure.executionId}:${failure.epoch}`;
       const cachedCode = failureCodes.get(failureKey);
-      const localDiagnostic = includeLocalDiagnostics ? failureDiagnostics.get(failureKey) : undefined;
+      const localDiagnostic = includeLocalDiagnostics ? failureDiagnostics.get(failureKey)?.diagnostic : undefined;
       return [{ ...failure, botId: localBot(failure.botId)?.id ?? failure.botId,
         botName: member ? nameOf(member, members) : ports.actors.find(actor => actor.id === failure.botId)?.name ?? '',
         code: failure.code === 'RUNTIME_ERROR' && cachedCode ? cachedCode : failure.code,
@@ -905,6 +916,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     } catch (error) {
       deps.log?.warn('Group Cindy request was not delivered', { executionId: execution.id, sessionId: run.sessionId || null,
         live: live(), ...chatErrorDiagnostic(error) });
+      if (error instanceof GroupAssistantTaskStartError) run.assistantStartEffortUnsupported = error.unsupportedEffort;
       await settleExecution(run, {
         sessionId: run.sessionId,
         activeInputClientId: run.clientId,
@@ -1825,7 +1837,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       }
       await Promise.all(targets.map(run => stopRunSession(run, true).catch(() => undefined)));
     },
-    failureSnapshot, readMessage, settleLaneTurn,
+    failureSnapshot, presentLocalAssistantFailures, readMessage, settleLaneTurn,
     ...plans,
     dispose() {
       for (const [timer, finish] of capabilityNoticeRetries) { clearTimeout(timer); finish(); }
