@@ -1051,6 +1051,23 @@ it('keeps a still HD screen sharp under the background saver ceilings', async ()
   });
 });
 
+it('retries a missing native first frame before the two-second heartbeat', async () => {
+  const h = setup();
+  h.offer(false, true, false, 'auto');
+  await flush();
+  const [peer] = h.peers as any[];
+  const outbound = { type: 'outbound-rtp', kind: 'video', framesEncoded: 0 };
+  peer.video.getStats = async () => new Map([['video', outbound]]);
+  peer.connectionState = 'connected';
+  peer.onconnectionstatechange();
+  await vi.advanceTimersByTimeAsync(249);
+  expect(h.refresh).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(h.refresh).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(h.refresh).toHaveBeenCalledTimes(2);
+});
+
 it('refreshes the native picture on connection and once per new receiver keyframe request', async () => {
   const h = setup();
   h.offer(false, true, false, 'auto');

@@ -216,6 +216,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
   let remoteCandidates = new Set<string>();
   let countedRemoteCandidates = new Set<string>();
   let candidateCounts = emptyCandidateCounts();
+  let firstFrameTimer: ReturnType<typeof setTimeout> | undefined;
   let disconnectedTimer: ReturnType<typeof setTimeout> | undefined;
   let gatheringTimer: ReturnType<typeof setTimeout> | undefined;
   let finishGathering: (() => void) | undefined;
@@ -273,6 +274,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
     cancelDeferredMove = undefined;
     applyEncoder = null;
     exchanging = false;
+    clearTimeout(firstFrameTimer);
     clearTimeout(disconnectedTimer);
     clearTimeout(gatheringTimer);
     clearTimeout(audioRetryTimer);
@@ -1061,8 +1063,10 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
             stop();
             return;
           }
+          clearTimeout(firstFrameTimer);
           if (rtc.connectionState === 'connected') {
             reportConnectionState('connected');
+            if (native) firstFrameTimer = setTimeout(() => void refreshForReceiver(), 250);
             native?.refresh();
             void sampleHostRoute();
           }
