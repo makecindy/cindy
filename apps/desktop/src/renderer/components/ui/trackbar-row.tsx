@@ -20,7 +20,10 @@ export function TrackbarRow({
 }) {
   return (
     <div className="w-full min-w-0 text-12 text-[var(--settings-section-sublabel)] [container-type:inline-size]" style={style}>
-      <div className="grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)_fit-content(45%)] items-center gap-x-3 [overflow-wrap:anywhere] [@container(max-width:320px)]:grid-cols-[minmax(0,1fr)_fit-content(65%)]">
+      <div
+        style={{ display: 'grid' }}
+        className="grid-cols-[minmax(0,2fr)_minmax(0,3fr)_fit-content(45%)] items-center gap-x-3 [overflow-wrap:anywhere] [@container(max-width:320px)]:grid-cols-[minmax(0,1fr)_fit-content(65%)]"
+      >
         <div className="min-w-0">
           {label}
           {description && <p id={descriptionId} className={SETTINGS_HINT}>{description}</p>}

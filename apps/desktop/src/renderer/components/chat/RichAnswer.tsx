@@ -547,6 +547,7 @@ function RichAnswerDocument({
             value={<output className="min-w-0 text-right tabular-nums">{range.value}{richString(node, 'suffix')}</output>}
           >
             <Slider
+              data-chat-copy-exclude
               aria-label={label}
               min={range.min}
               max={range.max}
