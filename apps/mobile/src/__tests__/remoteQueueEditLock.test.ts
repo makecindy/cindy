@@ -52,7 +52,8 @@ it('recovers an exited editor after disconnect without releasing a newer edit of
   const actions = buildQueueRowPresentation({
     item: { clientId: 'q1', text: 'q1' }, projection, originalIndex: 0, queueLength: 2,
   }).actions;
-  expect([actions.edit.disabled, actions.remove.disabled]).toEqual([true, true]);
+  expect(actions.edit.disabled).toBe(true);
+  expect(actions.remove.disabled).toBe(false);
   f.setOffline(false);
   const next = acquireQueueEditLock(null, 'q1', f.edit('new'));
   await next.ready;

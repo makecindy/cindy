@@ -349,6 +349,10 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     else this.retryFlushAttempt = 0;
   }
 
+  enableScheduledTopicUpgrade(): void {
+    this.scope.scheduledTopicUpgrade = true;
+  }
+
   async init(): Promise<void> {
     this.log.info('init starting');
     const announceEnabled = storage.readLifecycleAnnouncement();
@@ -377,7 +381,7 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     await wsClient.stop({ announceOffline: false, reason: 'host-pause' });
   }
 
-  async dispose(): Promise<void> {
+  async dispose(strict = false): Promise<void> {
     this.log.info('dispose');
     this.disposed = true;
     this.resetConnectedFlushRetry();
@@ -393,6 +397,7 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     await wsClient.stop({
       offlineTimeoutMs: wsClient.QUIT_OFFLINE_ANNOUNCE_TIMEOUT_MS,
       reason: 'transport-dispose',
+      ...(strict && { requireClosed: true }),
       discardPendingTopicLeases: true,
     });
   }
@@ -491,13 +496,15 @@ export class FeishuIM extends BaseIM implements ChannelIM {
   startStreamingText(
     userId: string,
     initial?: string,
-    opts?: { threadTs?: string; verifyGroupTopic?: () => void },
+    opts?: { threadTs?: string; verifyGroupTopic?: () => void; readTopicBindingCreatedAt?: () => Promise<number | undefined> },
   ): Promise<StreamingTextHandle> {
     return streamingText.start(userId, initial, opts, { resultOnly: this.resultOnlyReplies() });
   }
 
-  resolveGroupTopicReplyAnchor(userId: string, assertCurrent?: () => void | Promise<void>): Promise<string | undefined> {
-    return outbound.resolveGroupTopicReplyAnchor(userId, assertCurrent);
+  resolveGroupTopicReplyAnchor(
+    userId: string, assertCurrent?: () => void | Promise<void>, readBindingCreatedAt?: () => Promise<number | undefined>,
+  ): Promise<string | undefined> {
+    return outbound.resolveGroupTopicReplyAnchor(userId, assertCurrent, readBindingCreatedAt);
   }
 
   patchMarkdownCard(messageId: string, markdown: string): Promise<void> {
