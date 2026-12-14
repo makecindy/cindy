@@ -515,11 +515,12 @@ import { createDesktopReadyInitializer } from './desktopStartupLifecycle.js';
 import { fetchReleaseNotes, fetchReleaseNotesIndex } from './releaseNotesService';
 import { resolveWorkspacePathCached, resolveWorkspacePathBatchCached } from './pathResolver';
 import { registerLocalDbIpc } from './localDb/ipc/registerAll';
+import { createLocalModeRequest } from './host-window-adapters/m8LocalModeRequest.js';
 import './localDb/orcaTeamStore.desktop.js';
 import {
   claimProxiedChannels,
   createHostClient,
-  requestHostLocalMode,
+  hostLocalModeAuthorizer,
   createHostGhostComposerRead,
   installUnsupportedMakerFallbacks,
   HOST_CLIENT_CAPABILITIES,
@@ -1623,6 +1624,7 @@ function hostDelegation(): HostDelegationConfig | null {
 const hostClientMode = hostDelegation() !== null;
 let capturePickerDocument: ((sender: Electron.WebContents) => { id: string; signal: AbortSignal }) | undefined;
 let localModeClient: (() => HostClient | undefined) | undefined;
+let localModeWindow: ((document: { id: string; signal: AbortSignal }) => Promise<{ instance: string; stream: string } | null>) | undefined;
 const windowDocuments = new WeakMap<Electron.WebContents, AbortController>();
 function embeddedDocument(sender: Electron.WebContents) {
   let current = windowDocuments.get(sender);
@@ -1695,11 +1697,21 @@ async function changeHostMode(event: Electron.IpcMainInvokeEvent, action: 'enter
   if (!client?.instanceId || !document || isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending)
     throwIpcError('PRECONDITION_FAILED', 'Host local mode unavailable');
   const frame = event.senderFrame;
-  const reply = await requestHostLocalMode(client, action, event, () => ({ ...document, assertCurrent() {
+  const window = { ...document, assertCurrent() {
     assertTrustedAppRendererEvent(event);
     if (document.signal.aborted || event.senderFrame !== frame)
       throwIpcError('PRECONDITION_FAILED', 'Host document changed');
-  } })) as authManager.AuthState;
+  } };
+  const request = createLocalModeRequest({
+    client,
+    captureTrustedDocument: () => window,
+    current() {
+      const { mode, dataOwnerId, ownerGeneration } = authManager.getAuthState();
+      return { mode, dataOwnerId, ownerGeneration };
+    },
+    authorize: hostLocalModeAuthorizer(client, localModeWindow),
+  });
+  const reply = await request(event, action) as unknown as authManager.AuthState;
   const current = projectWindowOwnerStamp();
   const attached = localModeClient?.();
   const enter = action === 'enter-local';
@@ -2273,6 +2285,7 @@ function installHostClientMode(): boolean {
   let hostConnectionState: HostConnectionState | null = null;
   localModeClient = () => hostConnectionState?.status === 'connected' && delegatedHostAuth.state &&
     !delegatedHostAuth.state.hostUnavailable ? confirmedMigrationClient?.() : undefined;
+  localModeWindow = async document => (await ipcProxy.openLocalModeWindow?.(document)) ?? null;
   const refreshWindowBindings = (disconnected = false) => {
     for (const win of BrowserWindow.getAllWindows()) {
       if (isTrustedAppRendererWindow(win)) win.webContents.send(IM_BINDING_CHANGED, disconnected ? { unavailable: true } : undefined);

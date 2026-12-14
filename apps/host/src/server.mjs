@@ -172,19 +172,46 @@ export function createHostServer(input) {
           if (stopping || logoutFlight || logoutGeneration !== ingressLogout || request.aborted || response.destroyed || deps.isStartupSettled?.() !== true)
             throw createIpcError('PRECONDITION_FAILED', 'Host is unavailable');
         };
+        const action = url.pathname === '/api/auth/enter-local' ? 'enter-local' : 'exit-local';
         const body = await readJson(request, 512);
         assertLive();
-        if (!body || Object.keys(body).length !== 1 || typeof body.document !== 'string' ||
-            !/^[a-zA-Z0-9-]{1,128}$/.test(body.document)) {
+        const ticketId = value => typeof value === 'string' && /^[a-zA-Z0-9-]{1,128}$/.test(value);
+        const shape = body && typeof body === 'object' && !Array.isArray(body) ? Object.keys(body).sort().join(',') : '';
+        const source = body?.source;
+        const issuing = (shape === 'source,window' || shape === 'source,stream,window') && ticketId(body.window)
+          && (body.stream === undefined || ticketId(body.stream)) && !!source && typeof source === 'object'
+          && Object.keys(source).sort().join(',') === 'dataOwnerId,mode,ownerGeneration';
+        const confirming = shape === 'committed,window' && ticketId(body.committed) && ticketId(body.window);
+        if (!issuing && !confirming && (shape !== 'document' || !ticketId(body.document))) {
           send(response, 400, { error: 'INVALID_PARAMS' }); return;
+        }
+        if (confirming) {
+          const state = await deps.localMode.confirm(body.committed, body.window);
+          assertLive();
+          send(response, 200, { instance: deps.instanceId, document: body.window, committed: true, state });
+          return;
         }
         if (ownerPaused || ingressOwnerDrain !== ownerDrainGeneration) {
           send(response, 409, { error: 'PRECONDITION_FAILED' }); return;
         }
+        if (issuing) {
+          const owner = deps.readSessionOwnerStamp?.();
+          if (!owner) { send(response, 409, { error: 'PRECONDITION_FAILED' }); return; }
+          const window = owner.dataOwnerId && body.stream !== undefined
+            ? deps.ipcRoute?.authenticatedDocument?.(body.stream, body.window, owner) ?? null : null;
+          if (owner.dataOwnerId ? !window : action !== 'enter-local') {
+            send(response, 403, { error: 'PERMISSION_DENIED' }); return;
+          }
+          const ticket = await deps.localMode.issue(window, body.window, action, { ...source });
+          assertLive();
+          send(response, 200, { instance: deps.instanceId, document: body.window, ticket: ticket.id });
+          return;
+        }
         const document = deps.localMode.captureDocument(body.document);
         const check = () => { assertLive(); document.assertCurrent(); };
         check();
-        const state = url.pathname === '/api/auth/enter-local'
+        document.pin?.();
+        const state = action === 'enter-local'
           ? await deps.localMode.enterLocal(check) : await deps.localMode.exitLocal(check);
         check();
         send(response, 200, { instance: deps.instanceId, document: body.document, state });
