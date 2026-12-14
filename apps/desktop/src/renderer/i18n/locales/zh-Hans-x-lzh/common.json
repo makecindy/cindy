@@ -16880,6 +16880,7 @@
     }
   },
   "newChat": {
+    "orcaReportDeliveryNotConfirmed": "此 Orca 回报未获送达之确认，已出发送列。",
     "homeSuggestions": {
       "shuffle": "易之",
       "dismiss": "不复示",

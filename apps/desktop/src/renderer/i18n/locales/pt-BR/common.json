@@ -17127,6 +17127,7 @@
     }
   },
   "newChat": {
+    "orcaReportDeliveryNotConfirmed": "Não foi possível confirmar a entrega deste relatório do Orca. Ele foi removido da fila de envio.",
     "homeSuggestions": {
       "shuffle": "Mostrar mais",
       "dismiss": "Não mostrar novamente",

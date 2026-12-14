@@ -16964,6 +16964,7 @@
     }
   },
   "newChat": {
+    "orcaReportDeliveryNotConfirmed": "Delivery of this Orca report could not be confirmed. It was removed from the send queue.",
     "homeSuggestions": {
       "shuffle": "Show more",
       "dismiss": "Don’t show again",

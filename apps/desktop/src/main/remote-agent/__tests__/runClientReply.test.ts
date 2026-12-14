@@ -8,7 +8,56 @@ import { RemoteAgentPoller } from '../controller/poller';
 import { remoteAgentInvoker, remoteAgentLinkError, RemoteAgentRunClient } from '../controller/runClient';
 import { withScheduledModelDispatch, withoutScheduledModelDispatch } from '../controller/scheduledModelDispatch';
 
+const diagnosticInfo = vi.hoisted(() => vi.fn());
+vi.mock('../../logger.js', async (load) => {
+  const original = await load<typeof import('../../logger.js')>();
+  return {
+    ...original,
+    createLogger: (scope: string) => scope === 'provider-share-send-diagnostics'
+      ? { ...original.createLogger(scope), info: diagnosticInfo }
+      : original.createLogger(scope),
+  };
+});
+
 afterEach(() => vi.useRealTimers());
+
+it('records both missing-receipt hops and matching results without another dispatch or logging content', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  diagnosticInfo.mockClear();
+  for (const hop of ['local-to-host', 'host-to-executor'] as const) {
+    const runId = randomUUID();
+    const invoke = vi.fn(async () => {
+      throw Object.assign(new Error('no invoke-result after first socket write: private transport details'), { code: 'INVOKE_TIMEOUT' });
+    });
+    const client = new RemoteAgentRunClient(runId, {
+      invoke, unregister() {},
+    } as unknown as RemoteAgentPoller, {
+      onEvent() {}, onState() {}, onWs() {}, onClosed() {},
+      onRequest: async () => ({ type: 'callback', value: null }),
+    }, randomUUID, undefined, hop);
+    for (let index = 0; index < 2; index++) {
+      const callId = randomUUID();
+      const sending = client.callWithId(callId, 'send', ['private prompt']);
+      await vi.advanceTimersByTimeAsync(0);
+      client.onData(Buffer.from(JSON.stringify({ t: 'result', callId, ok: true, value: 'private result' }) + '\n'), false);
+      await expect(sending).resolves.toBe('private result');
+      if (index === 0) {
+        expect(diagnosticInfo).toHaveBeenCalledWith('invoke timeout', {
+          hop, stage: 'send-invoke-timeout', runRef: runId.slice(0, 8), callRef: callId.slice(0, 8), firstWrite: 'observed',
+        });
+        expect(diagnosticInfo).toHaveBeenCalledWith('result received without invoke receipt', {
+          hop, runRef: runId.slice(0, 8), callRef: callId.slice(0, 8), outcome: 'ok', elapsedMs: 0,
+        });
+      }
+    }
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(client.hasPendingWork).toBe(false);
+    client.abandon('fixture-complete');
+  }
+  expect(diagnosticInfo).toHaveBeenCalledTimes(4);
+  expect(JSON.stringify(diagnosticInfo.mock.calls)).not.toContain('private');
+});
+
 
 it('allows the compensating model call outside an aborted scheduled scope', async () => {
   const paused = new AbortController();

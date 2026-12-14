@@ -2,6 +2,8 @@ import { setTimeout as delayFor } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { gzip } from 'node:zlib';
 
+import { noteRemoteSendFailure, recordSendDiagnostic, remoteSendFailureOf, type RemoteSendHop } from '../sendDiagnostics';
+
 import {
   DeviceLinkError,
   REMOTE_AGENT_CHANNEL,
@@ -138,7 +140,11 @@ export class RemoteAgentRunClient implements PolledRun {
   private modelGeneration = 0;
   private pushing = 0;
   private answering = 0;
-  private readonly pendingCalls = new Map<string, { resolve(value: unknown): void; reject(error: Error): void }>();
+  private readonly pendingCalls = new Map<string, {
+    resolve(value: unknown): void;
+    reject(error: Error): void;
+    observeResult?(ok: boolean): void;
+  }>();
   private started: {
     resolve(handle: Record<string, unknown>): void;
     reject(error: Error): void;
@@ -160,6 +166,7 @@ export class RemoteAgentRunClient implements PolledRun {
       debug?(message: string, meta?: Record<string, unknown>): void;
       warn(message: string, meta?: Record<string, unknown>): void;
     },
+    private readonly sendDiagnosticHop?: RemoteSendHop,
   ) {
     this.invoke = poller.invoke;
     let gate = deliveryGates.get(poller);
@@ -314,6 +321,9 @@ export class RemoteAgentRunClient implements PolledRun {
         });
       } catch (error) {
         this.started = null;
+        if (this.sendDiagnosticHop && isInvokeResultTimeout(error)) {
+          this.recordInvokeTimeout(error, this.sendDiagnosticHop, 'open-invoke-timeout');
+        }
         throw error;
       }
       if (this.closed) {
@@ -355,8 +365,24 @@ export class RemoteAgentRunClient implements PolledRun {
         assertScheduledModelCurrent();
       }
     };
+    const hop = method === 'send' ? this.sendDiagnosticHop : undefined;
+    const startedAt = performance.now();
+    let receiptMissing = false;
+    let receivedResult: boolean | undefined;
+    const recordResult = (ok: boolean) => {
+      if (!hop) return;
+      recordSendDiagnostic('result received without invoke receipt', hop, {
+        hop, runRef: this.runId.slice(0, 8), callRef: callId.slice(0, 8),
+        outcome: ok ? 'ok' : 'error', elapsedMs: Math.round(performance.now() - startedAt),
+      });
+    };
     const result = new Promise<unknown>((resolve, reject) => {
-      this.pendingCalls.set(callId, { resolve, reject });
+      this.pendingCalls.set(callId, { resolve, reject, ...(hop && {
+        observeResult: (ok: boolean) => {
+          receivedResult = ok;
+          if (receiptMissing) recordResult(ok);
+        },
+      }) });
     });
     void result.catch(() => undefined);
     try {
@@ -398,12 +424,27 @@ export class RemoteAgentRunClient implements PolledRun {
         await delivered;
       } catch (error) {
         if (!isInvokeResultTimeout(error)) throw error;
+        if (hop) {
+          receiptMissing = true;
+          this.recordInvokeTimeout(error, hop, 'send-invoke-timeout', callId);
+          if (receivedResult !== undefined) recordResult(receivedResult);
+        }
         return await waitForStreamResult(result, error, signal);
       }
       return await result;
     } finally {
       this.pendingCalls.delete(callId);
     }
+  }
+
+  private recordInvokeTimeout(error: Error, hop: RemoteSendHop,
+    stage: 'open-invoke-timeout' | 'send-invoke-timeout', callId?: string): void {
+    const fields = {
+      hop, stage, runRef: this.runId.slice(0, 8), callRef: callId?.slice(0, 8),
+      firstWrite: error.message.includes('after first socket write') ? 'observed' : 'unknown',
+    } as const;
+    noteRemoteSendFailure(error, fields);
+    recordSendDiagnostic('invoke timeout', `${hop}:${stage}`, fields);
   }
 
   async push(frames: RemoteAgentPushFrame[]): Promise<void> {
@@ -537,8 +578,18 @@ export class RemoteAgentRunClient implements PolledRun {
         const pending = this.pendingCalls.get(item.callId);
         if (!pending) return;
         this.pendingCalls.delete(item.callId);
+        pending.observeResult?.(item.ok);
         if (item.ok) pending.resolve(item.value);
-        else pending.reject(new RemoteAgentRemoteError(item.error));
+        else {
+          const error = new RemoteAgentRemoteError(item.error);
+          if (pending.observeResult && this.sendDiagnosticHop) {
+            noteRemoteSendFailure(error, {
+              hop: this.sendDiagnosticHop, stage: 'peer-result',
+              runRef: this.runId.slice(0, 8), callRef: item.callId.slice(0, 8),
+            });
+          }
+          pending.reject(error);
+        }
         return;
       }
       case 'request':
@@ -639,6 +690,8 @@ export function remoteAgentLinkError(error: { code?: string; message?: string } 
     keepRemoteError ? message : `[${displayCode ?? 'REMOTE_AGENT_UNAVAILABLE'}] ${diagnostic}${context}`,
     error instanceof DeviceLinkError && error.inFlight === false ? { cause: error } : undefined,
   );
+  const failure = remoteSendFailureOf(error);
+  if (failure) noteRemoteSendFailure(wrapped, failure);
   return typeof code === 'string' ? Object.assign(wrapped, { code }) : wrapped;
 }
 

@@ -3081,6 +3081,7 @@ it.each(['success', 'stop', 'clear'] as const)('ordinary permission admission pr
 });
 
 function createHarness(opts?: {
+  onFailedOrcaReportDiscarded?: AgentInputCoordinatorDeps['onFailedOrcaReportDiscarded'];
   now?: () => number;
   onAutoResumeDispatchFailed?: AgentInputCoordinatorDeps['onAutoResumeDispatchFailed'];
   onNetworkRecoverableError?: AgentInputCoordinatorDeps['onNetworkRecoverableError'];
@@ -3261,6 +3262,7 @@ function createHarness(opts?: {
     onUserEnqueue,
     onOwnerMessage,
     previewQueuedUserTurn,
+    onFailedOrcaReportDiscarded: opts?.onFailedOrcaReportDiscarded,
     onDiscardedQueuedMessage,
     onAutoResumeDispatchFailed: opts?.onAutoResumeDispatchFailed,
     onRejectedUserTurn,
@@ -18144,6 +18146,30 @@ describe('Orca report durable recovery', () => {
       (await transaction.sendToAgentAccepted(...args)).outcome;
     return send;
   }
+
+  it.each(['replaced', 'withdrawn'] as const)(
+    'reports a failed Orca delivery once when %s and preserves baseline dispatch counts', async action => {
+      const notice = vi.fn();
+      const h = createHarness({ onFailedOrcaReportDiscarded: notice });
+      const sid = 'lead';
+      h.sendToAgent.mockRejectedValueOnce(new Error('[REMOTE_AGENT_UNAVAILABLE] [DEVICE_LINK_NOT_CONNECTED] share unavailable'));
+      await h.coordinator.ensureQueueRestored(sid);
+      h.coordinator.enqueue(sid, report());
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+      expect(h.coordinator.getProjection(sid).recovery).toEqual({ kind: 'queue-head', clientId: 'report-1' });
+      expect(notice).not.toHaveBeenCalled();
+
+      if (action === 'withdrawn') h.coordinator.remove(sid, 'report-1');
+      h.coordinator.enqueue(sid, makeItem('owner-message', 'Continue'));
+      await flush();
+      h.coordinator.remove(sid, 'report-1');
+      expect(notice).toHaveBeenCalledExactlyOnceWith(sid, 'report-1');
+      expect(h.sendToAgent.mock.calls.map(([, , , options]) => options.persistUserMessage?.clientId))
+        .toEqual(['report-1', 'owner-message']);
+      expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+    },
+  );
 
   function wireHostReportRecovery(h: ReturnType<typeof createHarness>, workerInputs = new WeakSet<object>()) {
     const botFallbackInputs = new WeakSet<object>();

@@ -16880,6 +16880,7 @@
     }
   },
   "newChat": {
+    "orcaReportDeliveryNotConfirmed": "이 Orca 보고서의 전달을 확인할 수 없어 전송 대기열에서 제거했습니다.",
     "homeSuggestions": {
       "shuffle": "다른 제안",
       "dismiss": "다시 보지 않기",

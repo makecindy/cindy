@@ -9,6 +9,7 @@ import {
 import type { InterruptedTurnErrorSignals } from './interruptedTurnAutoResume.js';
 import { isAccountUsageLimitError } from './usageLimitAutoResume.js';
 import type { ObserveSleepDecision, SleepWorkGate } from '../sleepAware.js';
+import { recordSendDiagnostic, sendDiagnosticRef } from '../remote-agent/sendDiagnostics.js';
 
 export const NETWORK_RECOVERY_MAX_WAIT_MS = 24 * 60 * 60 * 1000;
 
@@ -422,6 +423,10 @@ export class NetworkRecoveryAutoResume {
       wakingTimer: null,
       firing: false,
     });
+    recordSendDiagnostic('network recovery armed', input.reason, {
+      source: 'armed', reason: input.reason, attempt: input.onlineAttempts + 1,
+      waitRef: sendDiagnosticRef(`${sessionId}:${input.token}`),
+    });
     this.deps.log('network-recovery wait armed', {
       sessionId,
       reason: input.reason,
@@ -470,6 +475,10 @@ export class NetworkRecoveryAutoResume {
       sleepHeld: entry.sleepHeld,
       wakingTimer: null,
       firing: false,
+    });
+    recordSendDiagnostic('network recovery armed', entry.reason, {
+      source: 'restored', reason: entry.reason, attempt: entry.onlineAttempts + 1,
+      waitRef: sendDiagnosticRef(`${sessionId}:${token}`),
     });
     this.deps.log('network-recovery wait restored', {
       sessionId,
@@ -540,19 +549,26 @@ export class NetworkRecoveryAutoResume {
   }
 
   private isRemoteDeviceReachable(sessionId: string, wait: PendingNetworkWait, allowProbe = false): boolean {
+    const observe = (outcome: 'directory-unavailable' | 'target-unreachable' | 'ready'): boolean => {
+      recordSendDiagnostic('network recovery check', outcome, {
+        outcome, source: allowProbe ? 'scheduled-check' : 'before-continue',
+        attempt: wait.onlineAttempts + 1, waitRef: sendDiagnosticRef(`${sessionId}:${wait.token}`),
+      });
+      return outcome === 'ready';
+    };
     const peer = wait.agentDeviceId ? this.resolveRemoteDevicePeer(wait.agentDeviceId) : null;
-    if (!peer) return false;
-    if (this.deps.isRemoteDeviceReachable?.(peer) === true) return true;
+    if (!peer) return observe('directory-unavailable');
+    if (this.deps.isRemoteDeviceReachable?.(peer) === true) return observe('ready');
     const probe = this.deps.remoteDeviceProbe;
-    if (!probe) return false;
+    if (!probe) return observe('target-unreachable');
     const epoch = probe.authorizationEpoch(sessionId, wait.token, peer);
-    if (epoch === null) return false;
+    if (epoch === null) return observe('target-unreachable');
 
     const now = this.deps.now();
     const cached = this.remoteDeviceProbeSamples.get(peer);
-    if (cached?.validUntil === Number.POSITIVE_INFINITY) return false;
+    if (cached?.validUntil === Number.POSITIVE_INFINITY) return observe('target-unreachable');
     const previous = cached?.epoch === epoch ? cached : undefined;
-    if (previous && previous.validUntil > now) return previous.online === true;
+    if (previous && previous.validUntil > now) return observe(previous.online === true ? 'ready' : 'target-unreachable');
     if (allowProbe) {
       const sample: RemoteDeviceProbeSample = {
         epoch, failureStep: previous?.failureStep ?? 0, validUntil: Number.POSITIVE_INFINITY,
@@ -574,7 +590,7 @@ export class NetworkRecoveryAutoResume {
         }
       });
     }
-    return false;
+    return observe('target-unreachable');
   }
 
   notifyConnectivityConfirmed(): void {
@@ -709,6 +725,9 @@ export class NetworkRecoveryAutoResume {
       if (needsNetworkProbe) {
         const online = await this.probeWaitingConnectivity();
         if (this.disposed) return;
+        recordSendDiagnostic('network recovery check', online ? 'network-online' : 'network-offline', {
+          source: 'general-connectivity', outcome: online ? 'network-online' : 'network-offline',
+        });
         if (online) {
           for (const [sessionId, wait] of this.waits) {
             if (wait.wakingTimer !== null || wait.firing || wait.sleepHeld || this.isWaitHeld(sessionId, wait)) continue;

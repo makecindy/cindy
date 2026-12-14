@@ -13,6 +13,7 @@ import type { ProviderShareFavoriteRecovery, ProviderShareReceivedSnapshot, Prov
 import { createLogger } from '../logger.js';
 import { ProviderShareListContinuity, ProviderShareListUnavailableError, type onProviderShareAuthorityObservation } from './providerShareListContinuity.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { noteRemoteSendFailure } from '../remote-agent/sendDiagnostics';
 
 const log = createLogger('provider-share:guest');
 
@@ -361,7 +362,9 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
       if (hidden) throw new Error('[REMOTE_AGENT_SHARE_LEGACY_DISABLED] encrypted-only connections block this older share');
       if (!runtime || !current(runtime) || !runtime.listConfirmed || isShareLocallyUnavailable(runtime, shareId)
         || cross.hasUnconfirmedReceivedList()) {
-        throw new Error(PROVIDER_SHARE_UNAVAILABLE_MESSAGE);
+        const error = new Error(PROVIDER_SHARE_UNAVAILABLE_MESSAGE);
+        noteRemoteSendFailure(error, { hop: 'local-to-host', stage: 'share-directory' });
+        throw error;
       }
       throw removed();
     }
@@ -716,7 +719,9 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
         }
       }
       if (localUnavailable() || cross.isShareListUnavailable(shareId)) {
-        throw new Error('[DEVICE_LINK_NOT_CONNECTED] shared provider service is unavailable');
+        const error = new Error('[DEVICE_LINK_NOT_CONNECTED] shared provider service is unavailable');
+        noteRemoteSendFailure(error, { hop: 'local-to-host', stage: 'share-directory' });
+        throw error;
       }
       if (findReceivedShare(shareId)) return resolveRemoteAgentTarget(agentDeviceId);
       if (rt.fetchedAt === 0) await refreshReceivedShares('resolve');

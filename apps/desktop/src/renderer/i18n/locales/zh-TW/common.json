@@ -16880,6 +16880,7 @@
     }
   },
   "newChat": {
+    "orcaReportDeliveryNotConfirmed": "這條 Orca 回報未能確認送達，已從傳送佇列移除。",
     "homeSuggestions": {
       "shuffle": "換一批",
       "dismiss": "不再顯示",

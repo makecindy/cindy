@@ -16880,6 +16880,7 @@
     }
   },
   "newChat": {
+    "orcaReportDeliveryNotConfirmed": "この Orca の報告は配信を確認できなかったため、送信キューから削除されました。",
     "homeSuggestions": {
       "shuffle": "別の提案",
       "dismiss": "今後表示しない",

@@ -16948,6 +16948,7 @@
     }
   },
   "newChat": {
+    "orcaReportDeliveryNotConfirmed": "Pengiriman laporan Orca ini tidak dapat dikonfirmasi. Laporan dihapus dari antrean pengiriman.",
     "homeSuggestions": {
       "shuffle": "Tampilkan lebih banyak",
       "dismiss": "Jangan tampilkan lagi",
