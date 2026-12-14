@@ -11,6 +11,7 @@
     "all": "Semua",
     "mine": "Saya",
     "showAll": "Tampilkan semua pertanyaan",
+    "answeredQuestion": "Pertanyaan dijawab",
     "onlyMine": "Tampilkan hanya pertanyaan saya"
   },
   "githubPrs": {
@@ -185,6 +186,7 @@
     "modelHiddenReselect": "{{model}} sudah dimatikan. Pilih model yang aktif sebelum mengirim.",
     "modelUnavailableReselect": "{{model}} tidak lagi tersedia di komputer ini. Pilih model lain sebelum mengirim.",
     "cancel": "Batal",
+    "stopRun": "Hentikan",
     "dismissRecommendation": "Tutup rekomendasi",
     "delete": "Hapus",
     "openContextPanel": "Buka panel konteks",
@@ -581,6 +583,11 @@
     "previewNotReadyTitle": "Belum siap dibuat",
     "previewReadySubtitle": "Setelah dikonfirmasi, tugas dibuat di perangkat jarak jauh dan pesan pertama masuk antrean.",
     "useWorktree": "Pakai worktree",
+    "isolateOnDemand": "Saat diperlukan",
+    "isolateNow": "Segera",
+    "onDemandHint": "Mulai percakapan sekarang. Ruang kerja terpisah akan dibuat saat tugas memerlukan proyek.",
+    "immediateHint": "Siapkan ruang kerja terpisah sebelum tugas dimulai.",
+    "slowProjectHint": "Persiapan proyek ini lama. Sebaiknya buat ruang kerja saat diperlukan.",
     "worktreeShortLabel": "worktree",
     "worktreeSourceBranch": "Branch sumber",
     "selectWorktreeBranchA11y": "Pilih branch sumber worktree. Saat ini: {{branch}}",

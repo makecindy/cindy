@@ -1,9 +1,11 @@
+import { captureExecutionPath } from '../commands/shellCommandExecutor.js';
 import { execFile, spawn } from 'node:child_process';
 import { constants } from 'node:fs';
 import { access, readdir, stat } from 'node:fs/promises';
 import { MAX_NEXT_CHECK_AHEAD_MS, type PreRunHookRunResult, type ScheduleWebhookEvent } from '@cindy/maker-scheduler';
 import { capAppend as capAppendBase, killProcessTree } from './proc-util';
 import { parseCindyNodeScriptPath, PRE_RUN_HOOK_SKIP_EXIT_CODE } from './pre-run-hook-protocol.js';
+import { isCwdIndependentPrGateCommand } from './hookCommandCore.js';
 import { readPrCheckDiagnosis } from '@cindy/maker-shared/schedule-model';
 import { deviceName } from '../device-link/deviceName.js';
 import { runBoundedWorkdirOperation } from '../workdir-probe-host/index.js';
@@ -38,6 +40,7 @@ export interface PreRunHookStdinPayload {
 
 export interface PreRunHookInput {
   assertCurrent?: () => void;
+  executionPaths?: { cwd: string; scripts: readonly string[] };
   command: string;
   timeoutMs?: number;
   cwd?: string;
@@ -131,7 +134,7 @@ export async function legacyNodeExecutable(
 
 export async function resolveHookNodeEnv(
   env: NodeJS.ProcessEnv,
-  options?: { legacy?: boolean; webhookHealthy?: boolean; fallbackDirs?: readonly string[]; skipCache?: boolean },
+  options?: { legacy?: boolean; webhookHealthy?: boolean; prGate?: boolean; fallbackDirs?: readonly string[]; skipCache?: boolean },
 ): Promise<{ env: NodeJS.ProcessEnv; executable?: string }> {
   const pathKey = Object.prototype.hasOwnProperty.call(env, 'PATH')
     ? 'PATH'
@@ -157,6 +160,11 @@ export async function resolveHookNodeEnv(
       nodePathLookupCache.set(pathVal, { executable: fromPath, checkedAt: now });
     }
   }
+  const home = env.HOME;
+  const localRoot = options?.prGate && process.platform !== 'win32' && home &&
+    path.isAbsolute(home) && !home.includes(path.delimiter)
+    ? path.join(home, '.local')
+    : undefined;
   let executable = fromPath;
   let augmentedPath: string | undefined;
   if (!executable) {
@@ -166,6 +174,9 @@ export async function resolveHookNodeEnv(
       const fallbacks = options?.fallbackDirs ?? await defaultFallbackNodeDirs(env.HOME || os.homedir());
       executable = await findNodeInDirs(fallbacks);
     }
+    if (!executable && localRoot) {
+      executable = await findNodeInDirs([path.join(localRoot, 'node', 'bin'), path.join(localRoot, 'bin')]);
+    }
     if (executable) {
       const dir = path.dirname(executable);
       augmentedPath = pathVal ? `${pathVal}${path.delimiter}${dir}` : dir;
@@ -173,6 +184,13 @@ export async function resolveHookNodeEnv(
   }
   if (options?.legacy && !executable && !process.versions.electron) {
     executable = process.execPath;
+  }
+  if (localRoot) {
+    const bin = path.join(localRoot, 'bin');
+    const current = augmentedPath ?? pathVal;
+    if (!current.split(path.delimiter).includes(bin) && await isExecutableFile(path.join(bin, 'gh'))) {
+      augmentedPath = current ? `${current}${path.delimiter}${bin}` : bin;
+    }
   }
   const needsCopy = Boolean(augmentedPath || (options?.legacy && executable) || options?.webhookHealthy);
   if (!needsCopy) return { env, executable };
@@ -222,6 +240,17 @@ function firstLine(text: string): string {
 const NODE_CRASH_LOCATION = /^(?:node:|file:|\/|[A-Za-z]:[\\/]).*:\d+$/;
 const NODE_ERROR_LINE = /^(?:Uncaught )?(?:[A-Z][\w$]*)?(?:Error|Exception)(?: \[[\w-]+\])?: \S/;
 
+function hasNodeStackFrame(lines: string[], error: number): boolean {
+  let frame = error + 1;
+  if (lines[frame] === 'Require stack:' && /^Error: Cannot find module '.+'$/.test(lines[error])) {
+    const start = frame + 1;
+    frame = start;
+    while (/^- \S/.test(lines[frame] ?? '')) frame++;
+    if (frame === start) return false;
+  }
+  return /^\s+at \S/.test(lines[frame] ?? '');
+}
+
 function stderrFailureReason(stderr: string, truncated: boolean): string {
   const text = stderr.trim();
   if (!truncated && text.startsWith('{')) {
@@ -235,10 +264,15 @@ function stderrFailureReason(stderr: string, truncated: boolean): string {
     } catch {
     }
   }
-  const rawHead = text.split(/\r?\n/, 1)[0] ?? '';
-  if (!NODE_CRASH_LOCATION.test(rawHead)) return firstLine(text);
-  const errorLine = text.split(/\r?\n/).find(line => NODE_ERROR_LINE.test(line));
-  return firstLine(errorLine ?? rawHead);
+  const lines = text.split(/\r?\n/);
+  const location = lines.findIndex(line => NODE_CRASH_LOCATION.test(line));
+  if (location < 0) return firstLine(text);
+  const error = lines.findIndex(line => NODE_ERROR_LINE.test(line));
+  if (error <= location) return firstLine(text);
+  if (location > 0 && (truncated || text.startsWith('{')
+    || !lines.slice(location + 1, error).some(line => /^\s*\^+\s*$/.test(line))
+    || !hasNodeStackFrame(lines, error))) return firstLine(text);
+  return firstLine(lines[error]);
 }
 
 const POSIX_SHELL = '/bin/sh';
@@ -394,6 +428,41 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
   const env = input.env ?? process.env;
   const legacy = usesLegacyNode(input.command);
   const nodeScript = parseCindyNodeScriptPath(input.command);
+  const pins = input.executionPaths;
+  if (pins && (!input.cwd || pins.cwd !== input.cwd || !input.assertCurrent))
+    throw new Error('Hook execution scope is unavailable');
+  const paths: Awaited<ReturnType<typeof captureExecutionPath>>[] = [];
+  const executionPathTimeoutMs = (): number | undefined => {
+    const remaining = currentRemainingMs();
+    return remaining === undefined ? undefined : Math.min(5_000, Math.max(1, remaining));
+  };
+  if (pins) {
+    try {
+      paths.push(await captureExecutionPath(pins.cwd, 'directory', {
+        signal: input.signal,
+        timeoutMs: executionPathTimeoutMs(),
+      }));
+      const scripts = new Set(pins.scripts.map(script => path.resolve(pins.cwd, script)));
+      if (nodeScript) scripts.add(path.resolve(pins.cwd, nodeScript));
+      for (const script of scripts) {
+        paths.push(await captureExecutionPath(script, 'file', {
+          signal: input.signal,
+          timeoutMs: executionPathTimeoutMs(),
+        }));
+      }
+    } catch (error) {
+      if (input.signal?.aborted) return abortedResult();
+      throw error;
+    }
+    if (input.signal?.aborted) return abortedResult();
+    input.assertCurrent?.();
+  }
+  const verifyPathsBeforeSpawn = pins
+    ? async () => {
+        const verifyTimeout = executionPathTimeoutMs();
+        for (const item of paths) await item.assertCurrent(input.signal, verifyTimeout);
+      }
+    : undefined;
   const syntaxError = nodeScript
     ? undefined
     : await findShellSyntaxError(resolved, {
@@ -469,21 +538,25 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
                 ? 'skipped'
                 : 'failed';
       const now = Date.now();
-      const diagnosis = status === 'failed' && !stdoutTruncated ? parsePrCheckOutput(stdout) : undefined;
-      const nextCheckAt = status === 'skipped' && !stdoutTruncated ? parseNextCheckAt(stdout, now) : undefined;
+      const safeStdout = status === 'aborted' ? '' : stdout;
+      const safeStderr = status === 'aborted' ? '' : stderr;
+      const safeStdoutTruncated = status === 'aborted' ? false : stdoutTruncated;
+      const safeStderrTruncated = status === 'aborted' ? false : stderrTruncated;
+      const diagnosis = status === 'failed' && !safeStdoutTruncated ? parsePrCheckOutput(safeStdout) : undefined;
+      const nextCheckAt = status === 'skipped' && !safeStdoutTruncated ? parseNextCheckAt(safeStdout, now) : undefined;
       resolve({
         status,
         ...(diagnosis && { prCheckDiagnosis: diagnosis }),
         ...(nextCheckAt !== undefined && { nextCheckAt }),
-        ...((status === 'passed' || status === 'skipped') && !stdoutTruncated
-          && stdout.split(/\r?\n/).includes('CINDY_PRECHECK_OK') ? { checkSucceeded: true as const } : {}),
+        ...((status === 'passed' || status === 'skipped') && !safeStdoutTruncated
+          && safeStdout.split(/\r?\n/).includes('CINDY_PRECHECK_OK') ? { checkSucceeded: true as const } : {}),
         decision: status === 'passed' ? 'run' : status === 'skipped' ? 'skip' : 'block',
         exitCode,
         durationMs: now - startedAt,
-        stdout,
-        stderr,
-        stdoutTruncated,
-        stderrTruncated,
+        stdout: safeStdout,
+        stderr: safeStderr,
+        stdoutTruncated: safeStdoutTruncated,
+        stderrTruncated: safeStderrTruncated,
         timedOut,
         aborted,
         spawnError: partial.spawnError,
@@ -535,11 +608,13 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
     const explicitCwd = input.cwd?.trim() ? input.cwd : undefined;
     const effectiveCwd = explicitCwd ?? os.homedir();
     let spawnErrorPending = false;
-    const spawnNow = (resolvedEnv: { env: NodeJS.ProcessEnv; executable?: string }): void => {
+    const launchChild = (resolvedEnv: { env: NodeJS.ProcessEnv; executable?: string }): void => {
       if (settled || aborted || timedOut) return;
       try {
         input.assertCurrent?.();
+        for (const item of paths) item.assertCurrentSync();
       } catch (error) {
+        if (settled || aborted) return;
         settled = true;
         cancelTimeout();
         input.signal?.removeEventListener('abort', onAbort);
@@ -613,6 +688,23 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
       } catch {
       }
     };
+    const spawnNow = (resolvedEnv: { env: NodeJS.ProcessEnv; executable?: string }): void => {
+      if (settled || aborted || timedOut) return;
+      if (!verifyPathsBeforeSpawn) {
+        launchChild(resolvedEnv);
+        return;
+      }
+      void verifyPathsBeforeSpawn().then(
+        () => launchChild(resolvedEnv),
+        (error) => {
+          if (settled || aborted) return;
+          settled = true;
+          cancelTimeout();
+          input.signal?.removeEventListener('abort', onAbort);
+          reject(error);
+        },
+      );
+    };
     const start = (resolvedEnv: { env: NodeJS.ProcessEnv; executable?: string }): void => {
       if (settled || aborted || timedOut) return;
       if (explicitCwd) {
@@ -634,7 +726,8 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
     if (nodeScript) {
       start({ env });
     } else {
-      void resolveHookNodeEnv(env, { legacy, webhookHealthy }).then(
+      const prGate = isCwdIndependentPrGateCommand(input.command, env);
+      void resolveHookNodeEnv(env, { legacy, webhookHealthy, prGate }).then(
         start,
         error => settle({ exitCode: null, spawnError: String(error) }),
       );

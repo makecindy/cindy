@@ -924,11 +924,13 @@ it.each([
     content: [{ type: 'text', text: 'Topic' }], createdAt: '2026-10-09', deleted: false, threadRootId: null };
   const replyId = '00000000-0000-4000-8000-000000000005';
   const quoted = { ...root, id: replyId, seq: '2', authorId: personal, threadRootId: self };
+  const humanId = '00000000-0000-4000-8000-000000000006';
   const original = h.auth.apiFetch.getMockImplementation()!;
   h.auth.apiFetch.mockImplementation(async (path, options) => {
     const members = [member, { ...member, id: personal, ownerActorId: self }];
     if (path.endsWith('/snapshot')) return { room: { ...room, chat_mode: chatMode, response_mode: responseMode }, members, messages: [root], cursor: '2' };
     if (path.endsWith('/messages/' + replyId)) return quoted;
+    if (path.endsWith('/messages/' + humanId)) return { ...quoted, id: humanId, authorId: self, author: { name: 'Me', kind: 'human' } };
     if (path.endsWith('/members')) return members;
     if (path.includes('/messages?')) return [];
     if (path.endsWith('/messages/' + self)) return root;
@@ -940,17 +942,19 @@ it.each([
   });
   await submit('plain-reply', []);
   await submit('directed-reply', [personal]);
-  if (chatMode === 'topic') {
-    await submit('quoted-reply', [], replyId);
-    await submit('quoted-reply-and-mentioned', [author], replyId);
-    await submit('quoted-root-and-mentioned', [personal], self);
-  }
+  await submit('quoted-reply', [], replyId);
+  await submit('quoted-reply-and-mentioned', [author], replyId);
+  await submit('quoted-root-and-mentioned', [personal], self);
+  await submit('quoted-human', [], humanId);
   const posts = h.auth.apiFetch.mock.calls.filter(([path, req]) => path.endsWith('/messages') && req.method === 'POST');
   expect(posts.map(([, { body }]) => [body.operationId, body.threadRootId, body.mentions])).toEqual([
     ['plain-reply', self, chatMode === 'topic' ? [] : [author]],
     ['directed-reply', self, [personal]],
-    ...(chatMode === 'topic' ? [['quoted-reply', self, [personal]], ['quoted-reply-and-mentioned', self, [author]],
-      ['quoted-root-and-mentioned', self, [personal]]] : []),
+    ['quoted-reply', self, [personal]], ['quoted-reply-and-mentioned', self, [author]],
+    ['quoted-root-and-mentioned', self, [personal]], ['quoted-human', self, []],
+  ]);
+  expect(posts.map(([, { body }]) => body.replyToId)).toEqual([
+    undefined, undefined, replyId, replyId, self, humanId,
   ]);
 });
 
@@ -3203,5 +3207,55 @@ describe('foreground group send fast path, concurrency, and backoff', () => {
     await enqueueChatMessage(store, account, id, { clientId: 'after-empty', text: 'hello', mentions: { all: false, botIds: [] } }, 0);
     await runner.send(false);
     expect(client.send).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops only the active thread round from inside a topic view', async () => {
+    const rootId = '00000000-0000-4000-8000-000000000701';
+    const replyId = '00000000-0000-4000-8000-000000000702';
+    const otherRootId = '00000000-0000-4000-8000-000000000703';
+    const otherReplyId = '00000000-0000-4000-8000-000000000704';
+    const assistantId = '00000000-0000-4000-8000-000000000705';
+    const threadExecId = '00000000-0000-4000-8000-000000000706';
+    const mainExecId = '00000000-0000-4000-8000-000000000707';
+    const otherThreadExecId = '00000000-0000-4000-8000-000000000708';
+    const members = [
+      { id: self, kind: 'human', state: 'joined', name: 'Me', ownerActorId: self, ownerName: '', role: 'member', avatar: null },
+      { id: assistantId, kind: 'bot', assistant: true, state: 'joined', name: 'Cindy', ownerActorId: '', ownerName: '', role: 'member', avatar: null },
+    ];
+    const rootMsg = { id: rootId, seq: '1', authorId: self, author: { kind: 'human', name: 'Me' }, content: [{ type: 'text', text: 'Topic root' }], createdAt: '2026-10-09', deleted: false, threadRootId: null };
+    const replyMsg = { ...rootMsg, id: replyId, seq: '2', threadRootId: rootId };
+    const otherReplyMsg = { ...rootMsg, id: otherReplyId, seq: '3', threadRootId: otherRootId };
+    const stopPosts: string[] = [];
+    let planReads = 0;
+    h.auth.apiFetch.mockImplementation(async (path: string, options: any) => {
+      options.assertCurrent();
+      if (path === '/v1/me') return { actor: { id: self, kind: 'human' } };
+      if (path.endsWith('/snapshot')) return { room, members, messages: [rootMsg, replyMsg, otherReplyMsg], cursor: '3' };
+      if (path.endsWith(`/messages/${rootId}`)) return rootMsg;
+      if (path.includes('/messages?')) return [replyMsg];
+      if (path.endsWith('/plans')) { planReads++; return []; }
+      if (path.includes('/execution-failures?')) return [];
+      if (path.endsWith('/executions')) return [
+        { id: threadExecId, bot_id: assistantId, requester_id: self, source_message_id: replyId, target_thread_root_id: rootId, epoch: 2, status: 'running' },
+        { id: mainExecId, bot_id: assistantId, requester_id: self, source_message_id: rootId, target_thread_root_id: null, epoch: 1, status: 'running' },
+        { id: otherThreadExecId, bot_id: assistantId, requester_id: self, source_message_id: otherReplyId, target_thread_root_id: otherRootId, epoch: 1, status: 'running' },
+      ];
+      if (options.method === 'POST' && path.includes('/executions/') && path.endsWith('/control?runEpoch=2')) {
+        stopPosts.push(path);
+        return {};
+      }
+      if (options.method === 'POST') { stopPosts.push(path); return {}; }
+      return [];
+    });
+    showChat = true;
+    threadRootId = rootId;
+    await render();
+    await act(async () => { await chat.act('stop'); });
+    expect(stopPosts).toEqual([`/v1/conversations/${id}/executions/${threadExecId}/control?runEpoch=2`]);
+    expect(planReads).toBe(0);
+
+    h.focused = false;
+    await render();
+    await expect(chat.act('stop')).rejects.toThrow('OWNER_CHANGED');
   });
 });

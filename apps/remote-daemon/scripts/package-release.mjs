@@ -1,4 +1,4 @@
-import crypto from 'node:crypto';
+import { computeDirSha256Sync } from './release-digest.mjs';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -15,107 +15,34 @@ function parseFlag(argv, name) {
   return idx >= 0 && idx + 1 < argv.length ? argv[idx + 1] : undefined;
 }
 
-function computeDirSha256Sync(dirPath) {
-  const absRoot = path.resolve(dirPath);
-  const files = [];
-  function walk(cur) {
-    const dirents = fs.readdirSync(cur, { withFileTypes: true });
-    dirents.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-    for (const d of dirents) {
-      const full = path.join(cur, d.name);
-      if (d.isSymbolicLink()) throw new Error(`SYMLINK_IN_RELEASE: ${full}`);
-      if (d.isDirectory()) walk(full);
-      else if (d.isFile()) files.push(full);
-    }
-  }
-  walk(absRoot);
-  const hash = crypto.createHash('sha256');
-  for (const file of files) {
-    const rel = path.relative(absRoot, file).split(path.sep).join('/');
-    hash.update(`F:${rel}\0`);
-    const bytes = fs.readFileSync(file);
-    hash.update(String(bytes.length));
-    hash.update('\0');
-    hash.update(bytes);
-    hash.update('\n');
-  }
-  return { sha256: hash.digest('hex'), fileCount: files.length };
-}
-
-function buildMacLauncherBinary(destBinary) {
-  const launcherSrc = `
-#include <libgen.h>
-#include <limits.h>
-#include <mach-o/dyld.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <unistd.h>
-
-/*
- * Native Mach-O trampoline for CindyRemoteDaemon.app.
- * Gives macOS TCC (Screen Recording / Accessibility) and DesktopNativeCaller
- * a real signed bundle executable independent from Cindy.app.
- */
-int main(int argc, char *argv[]) {
-  char exePath[PATH_MAX];
-  uint32_t size = sizeof(exePath);
-  if (_NSGetExecutablePath(exePath, &size) != 0) {
-    fprintf(stderr, "cindy-remote-daemon-launcher: failed to locate executable\\n");
-    return 70;
-  }
-  char resolved[PATH_MAX];
-  if (!realpath(exePath, resolved)) {
-    strncpy(resolved, exePath, sizeof(resolved) - 1);
-    resolved[sizeof(resolved) - 1] = '\\0';
-  }
-  /* <releaseDir>/CindyRemoteDaemon.app/Contents/MacOS/CindyRemoteDaemon -> <releaseDir>/daemon.mjs */
-  char dirBuf[PATH_MAX];
-  strncpy(dirBuf, resolved, sizeof(dirBuf) - 1);
-  dirBuf[sizeof(dirBuf) - 1] = '\\0';
-  char *d1 = dirname(dirBuf); /* .../Contents/MacOS */
-  char *d2 = dirname(d1);     /* .../Contents */
-  char *d3 = dirname(d2);     /* .../CindyRemoteDaemon.app */
-  char *releaseDir = dirname(d3);
-
-  char entryPath[PATH_MAX];
-  snprintf(entryPath, sizeof(entryPath), "%s/daemon.mjs", releaseDir);
-
-  const char *nodeBin = getenv("CINDY_REMOTE_DAEMON_NODE");
-  if (!nodeBin || !nodeBin[0]) {
-    nodeBin = "/usr/local/bin/node";
-    if (access(nodeBin, X_OK) != 0) nodeBin = "/opt/homebrew/bin/node";
-    if (access(nodeBin, X_OK) != 0) nodeBin = "node";
-  }
-
-  char **childArgv = (char **)calloc((size_t)(argc + 3), sizeof(char *));
-  if (!childArgv) return 71;
-  childArgv[0] = (char *)nodeBin;
-  childArgv[1] = entryPath;
-  for (int i = 1; i < argc; i++) {
-    childArgv[i + 1] = argv[i];
-  }
-  if (argc <= 1) {
-    childArgv[2] = (char *)"start";
-    childArgv[3] = NULL;
-  } else {
-    childArgv[argc + 1] = NULL;
-  }
-
-  execvp(nodeBin, childArgv);
-  perror("cindy-remote-daemon-launcher: execvp failed");
-  return 127;
-}
-`;
-  const tmpFile = path.join(os.tmpdir(), `cindy-rd-launcher-${process.pid}.c`);
-  fs.writeFileSync(tmpFile, launcherSrc, 'utf8');
+async function buildMacLauncherBinary(destBinary) {
+  const { inject } = await import('postject');
+  const esbuild = await import('esbuild');
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-daemon-sea-'));
   try {
-    execFileSync('xcrun', ['clang', '-O2', '-Wall', '-Wextra', tmpFile, '-o', destBinary], {
-      stdio: 'inherit',
+    const main = path.join(scratch, 'main.cjs');
+    const output = path.join(scratch, 'daemon.blob');
+    const config = path.join(scratch, 'sea.json');
+    await esbuild.build({
+      entryPoints: [path.join(root, 'src/cli.ts')], outfile: main,
+      bundle: true, platform: 'node', target: 'node22', format: 'cjs',
+      define: { 'import.meta.url': 'daemonModuleUrl' },
+      banner: { js: `const daemonModuleUrl = require('node:url').pathToFileURL(process.execPath).href;` },
     });
+    fs.writeFileSync(config, JSON.stringify({
+      main, output, disableExperimentalSEAWarning: true, execArgvExtension: 'none',
+    }));
+    execFileSync(process.execPath, ['--experimental-sea-config', config], { stdio: 'inherit' });
+    fs.copyFileSync(process.execPath, destBinary);
     fs.chmodSync(destBinary, 0o755);
+    execFileSync('/usr/bin/codesign', ['--remove-signature', destBinary]);
+    await inject(destBinary, 'NODE_SEA_BLOB', fs.readFileSync(output), {
+      sentinelFuse: 'NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2',
+      machoSegmentName: 'NODE_SEA',
+    });
+    execFileSync('/usr/bin/codesign', ['--force', '--sign', '-', destBinary]);
   } finally {
-    fs.rmSync(tmpFile, { force: true });
+    fs.rmSync(scratch, { recursive: true, force: true });
   }
 }
 
@@ -163,7 +90,7 @@ if (!skipNative) {
 const nativeSrcDir = path.join(root, 'dist', 'native');
 const platformSpec = {
   darwin: {
-    required: ['cindy-remote-media', 'cindy-macos-h264-capture', 'cindy-macos-desktop-input'],
+    required: ['cindy-remote-media', 'cindy-macos-h264-capture', 'cindy-macos-desktop-input', 'cindy-recovery-key', 'cindy-remote-desktop-menu'],
     optional: ['cindy-macos-remote-credentials'],
   },
   win32: {
@@ -185,6 +112,12 @@ const releaseBase = path.join(root, 'dist', 'release');
 const releaseDir = path.join(releaseBase, version);
 fs.rmSync(releaseDir, { recursive: true, force: true });
 fs.mkdirSync(path.join(releaseDir, 'native'), { recursive: true });
+const wasm = path.resolve(root, '../../packages/agent-net-core/prebuilt/core.wasm');
+fs.copyFileSync(wasm, path.join(releaseDir, 'core.wasm'));
+const runtime = path.join(releaseDir, 'native', process.platform === 'win32' ? 'node.exe' : 'node');
+if (process.versions.electron || Number(process.versions.node.split('.')[0]) < 22) throw new Error('REMOTE_DAEMON_NODE_REQUIRED');
+fs.copyFileSync(process.execPath, runtime);
+if (process.platform !== 'win32') fs.chmodSync(runtime, 0o755);
 fs.copyFileSync(path.join(root, 'dist', 'daemon.mjs'), path.join(releaseDir, 'daemon.mjs'));
 fs.writeFileSync(
   path.join(releaseDir, 'version.json'),
@@ -239,8 +172,9 @@ if (process.platform === 'darwin') {
 `;
   fs.writeFileSync(path.join(contentsDir, 'Info.plist'), plist, 'utf8');
 
+  fs.copyFileSync(wasm, path.join(contentsDir, 'Resources', 'core.wasm'));
   const launcherDest = path.join(macOsDir, 'CindyRemoteDaemon');
-  buildMacLauncherBinary(launcherDest);
+  await buildMacLauncherBinary(launcherDest);
   macBundleExecutable = path.relative(releaseDir, launcherDest);
 
   for (const toolName of [...platformSpec.required, ...platformSpec.optional]) {
@@ -260,11 +194,12 @@ if (process.platform === 'darwin') {
   }
 
   if (signIdentity) {
-    execFileSync(
-      '/usr/bin/codesign',
-      ['--force', '--options', 'runtime', '--sign', signIdentity, appDir],
-      { stdio: 'inherit' },
-    );
+    for (const binary of [runtime, appDir]) {
+      execFileSync('/usr/bin/codesign', [
+        '--force', '--options', 'runtime', '--entitlements', path.join(root, 'native-macos/daemon.entitlements.plist'),
+        '--sign', signIdentity, binary,
+      ], { stdio: 'inherit' });
+    }
   }
 }
 

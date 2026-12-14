@@ -1,3 +1,4 @@
+import { PROJECT_QUERY_TOOL, SNAPSHOT_QUERY_TOOL } from '../shared/project-query.js';
 import { isPiPlan } from './plan.js';
 import { PI_CACHE_RECOVERY_SOURCE } from './cache-recovery-source.js';
 import { completedPiResponsesMessage } from './responses-completion.js';
@@ -26,6 +27,7 @@ import { shellInputRedirectionParserSource } from "../shared/shell-input-redirec
 import { PI_SUBAGENT_TOOL_NAME } from "@cindy/maker-shared/agent-task";
 import { CINDY_SUBAGENT_TOOL_NAME } from "./cindy-subagent-source.js";
 import { PI_NATIVE_SUBAGENT_CALL_ENTRY, piRetryActiveBranch } from "./session-tree.js";
+import { CONTROL_MARKER_KEY_FILENAME, createControlRequestMarker, isControlMarkerKey } from "./control-request-marker.js";
 
 const SHELL_INPUT_REDIRECTION_PARSER_SOURCE = shellInputRedirectionParserSource();
 const CREDENTIAL_WORD_BOUNDARY = '\u0001';
@@ -62,7 +64,7 @@ export function projectPiRequestDiagnostics(value: unknown): Record<string, numb
   if (typeof row.preparationMs === 'number' && Number.isFinite(row.preparationMs)
       && row.preparationMs >= 0 && row.preparationMs <= 60_000) result.preparationMs = Math.round(row.preparationMs);
   result.wireEffort = typeof row.wireEffort === 'string' &&
-    ['none', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(row.wireEffort)
+    ['none', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'].includes(row.wireEffort)
     ? row.wireEffort : null;
   return result;
 }
@@ -231,6 +233,8 @@ const SECRET_ENV_NAMES = new Set<string>([
   'CINDY_PI_TASK_SYSTEM_PROMPT_FILE',
   'CINDY_PI_FAST_MODELS',
   'CINDY_PI_TURN_TOOL_POLICY',
+  'CINDY_PI_IM_PROJECT_QUERY',
+  'CINDY_PI_IM_QUERY_TOOLS',
   'CINDY_PI_TOOL_LIFECYCLE',
   PI_PACKAGE_MANAGEMENT_ENV,
   PI_BASH_PACKAGE_HOME_ENV,
@@ -5131,6 +5135,24 @@ function registerCindyHostedTools(
   });
 }
 
+function createSubagentControlEchoFinalizer() {
+  const runDir = process.env[SUBAGENT_RUN_DIR_ENV];
+  if (!runDir) return undefined;
+  let key: string | undefined;
+  const marker = ${createControlRequestMarker.toString()}({
+    key: () => {
+      if (!key) {
+        try {
+          key = ${isControlMarkerKey.toString()}(readFileSync(path.join(runDir, ${JSON.stringify(CONTROL_MARKER_KEY_FILENAME)}), 'utf8').trim());
+        } catch (_) {}
+      }
+      return key;
+    },
+    sign: (secret: string, requestId: string) => createHmac('sha256', secret).update(requestId).digest('hex').slice(0, 16),
+  });
+  return (message: any) => marker.finalizeEchoMessage(message);
+}
+
 export default async function cindyBridge(piApi: any) {
   const localHostToolsOnly = process.env.CINDY_LOCAL_HOST_TOOLS_ONLY === '1';
   // 受邀者：只放行 Cindy 扩展注册的工具(本扩展经下面的 pi 注册的，加上子代理扩展的工具)。
@@ -5234,6 +5256,43 @@ export default async function cindyBridge(piApi: any) {
       } catch { /* A missing receipt forces the host to retire this process. */ }
     },
   });
+  const imWorktreeToken = !guestToolGate && process.env.CINDY_PI_IM_PROJECT_QUERY === '1'
+    && currentPermissionState().reviewOnly && process.env.CINDY_PI_TURN_TOOL_POLICY;
+  const snapshotQuery = process.env.CINDY_PI_IM_QUERY_TOOLS === 'snapshot';
+  const imQueryEnabled = imWorktreeToken && (snapshotQuery || process.env.CINDY_PI_IM_QUERY_TOOLS === '1');
+  if (imWorktreeToken) {
+    pi.on('session_start', () => {
+      const active = pi.getActiveTools();
+      const allowed = ['cindy_request_worktree', ...(imQueryEnabled ? ['cindy_project_query'] : [])];
+      const missing = allowed.filter(name => !active.includes(name));
+      if (missing.length) pi.setActiveTools([...active, ...missing]);
+    });
+    if (imQueryEnabled) {
+      const query = snapshotQuery ? ${JSON.stringify(SNAPSHOT_QUERY_TOOL)} : ${JSON.stringify(PROJECT_QUERY_TOOL)};
+      pi.registerTool({
+        name: query.name, label: 'Project query', description: query.description, parameters: query.inputSchema,
+        execute: async (_id: string, params: unknown, signal: AbortSignal | undefined, _update: unknown, ctx: any) => {
+          if (toolsDisabledForTurn() || !currentPermissionState().reviewOnly || signal?.aborted) throw new Error('Project query unavailable');
+          const reply = await ctx.ui.input('cindy:project-query:' + imWorktreeToken, JSON.stringify(params));
+          const result = JSON.parse(reply || '{}');
+          if (signal?.aborted || !result?.text) throw new Error('Project query unavailable');
+          return { content: [{ type: 'text', text: result.text }], details: {} };
+        },
+      });
+    }
+    pi.registerTool({
+      name: 'cindy_request_worktree',
+      label: 'Request worktree',
+      description: 'Call only when the user request requires changing project files or running a build. End the read-only turn immediately after calling. The host will prepare an isolated worktree and continue the request.',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+      execute: async (_id: string, params: unknown, signal: AbortSignal | undefined, _update: unknown, ctx: any) => {
+        if (toolsDisabledForTurn() || !currentPermissionState().reviewOnly || signal?.aborted || !params
+          || typeof params !== 'object' || Array.isArray(params) || Object.keys(params).length) throw new Error('Worktree request unavailable');
+        ctx.ui.notify('cindy:request-worktree:' + imWorktreeToken, 'info');
+        return { content: [{ type: 'text', text: 'End this read-only turn now. The host will prepare a worktree and continue the request.' }], details: {} };
+      },
+    });
+  }
   if (!currentPermissionState().reviewOnly) {
     registerCindyQuestionTool(pi);
     if (!localHostToolsOnly) registerCindyPlanTool(pi);
@@ -5280,6 +5339,13 @@ export default async function cindyBridge(piApi: any) {
   let syncMcpGateway: ((payload: { token?: string; servers?: McpServerRef[] }, env?: Record<string, string>) => Promise<{ failedServers: string[] }>) | null = null;
   const mcpGateway = new CindyMcpGateway();
   const cacheRecovery = installCindyCacheRecovery(pi);
+  const finalizeSubagentControlEcho = createSubagentControlEchoFinalizer();
+  if (finalizeSubagentControlEcho) {
+    pi.on('message_end', (event: any) => {
+      const echoMessage = finalizeSubagentControlEcho(event && event.message);
+      return echoMessage ? { message: echoMessage } : undefined;
+    });
+  }
   const nativeProviderAdapters = await registerCindyNativeProviderAdapters(pi, cacheRecovery);
   // bash 隔离 home 经 resolveBashPackageHome 解析(首次加载读删 + 防篡改 stash,
   // 扩展重载(#3070)经双重验证取回,而不是拿到 undefined 让 bash 永久 fail-closed)。
@@ -5695,6 +5761,8 @@ export default async function cindyBridge(piApi: any) {
     }
     const permission = currentPermissionState();
     if (permission.reviewOnly) {
+      if (event.toolName === 'cindy_request_worktree' && imWorktreeToken) return;
+      if (event.toolName === 'cindy_project_query' && imQueryEnabled) return;
       if (
         READONLY_BUILTINS.has(event.toolName)
         && normalizeReviewReadInput(

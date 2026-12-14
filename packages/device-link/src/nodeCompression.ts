@@ -1,5 +1,5 @@
 import { performance } from 'node:perf_hooks';
-import { deflateRawSync, gzipSync, gunzipSync, inflateRawSync } from 'node:zlib';
+import { deflateRawSync, gunzip, gunzipSync, gzipSync, inflateRawSync } from 'node:zlib';
 
 export interface CompressionStats {
   originalBytes: number;
@@ -23,10 +23,46 @@ export function compressGzipSync(input: Buffer, level: number, base64 = false) {
   return result(input, gzipSync(input, { level }), started, base64);
 }
 
+function assertValidMaxChars(maxChars: number): void {
+  if (!Number.isSafeInteger(maxChars) || maxChars < 0) {
+    throw new RangeError('invalid maxChars limit');
+  }
+}
+
 export function gunzipBase64TextBounded(base64: string, maxChars: number): string {
+  assertValidMaxChars(maxChars);
   const text = gunzipSync(Buffer.from(base64, 'base64'), { maxOutputLength: maxChars * 3 }).toString('utf8');
   if (text.length > maxChars) throw new RangeError('decompressed text exceeds limit');
   return text;
+}
+
+export function gunzipBase64TextBoundedAsync(base64: string, maxChars: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let compressed: Buffer;
+    try {
+      assertValidMaxChars(maxChars);
+      compressed = Buffer.from(base64, 'base64');
+    } catch (error) {
+      reject(error);
+      return;
+    }
+    gunzip(compressed, { maxOutputLength: maxChars * 3 }, (error, output) => {
+      if (error) {
+        reject(error);
+        return;
+      }
+      try {
+        const text = output.toString('utf8');
+        if (text.length > maxChars) {
+          reject(new RangeError('decompressed text exceeds limit'));
+          return;
+        }
+        resolve(text);
+      } catch (decodeError) {
+        reject(decodeError);
+      }
+    });
+  });
 }
 
 export function deflateRawBase64Sync(text: string, level: number, dictionary: string) {
@@ -36,6 +72,7 @@ export function deflateRawBase64Sync(text: string, level: number, dictionary: st
 }
 
 export function inflateRawBase64TextBounded(base64: string, maxChars: number, dictionary: string): string {
+  assertValidMaxChars(maxChars);
   const text = inflateRawSync(Buffer.from(base64, 'base64'), {
     dictionary: dictionaryBytes(dictionary),
     maxOutputLength: maxChars * 3,

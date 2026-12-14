@@ -4,12 +4,13 @@ import { createBailianPersonalAccountUsage, hasBailianPersonalUsageRoute, withBa
 import { isQianfanPersonalUsageRoute } from '../../shared/qianfanPersonalUsage.js';
 import { BAILIAN_CODING_DASHBOARD, isBailianCodingUsageRoute, isDedicatedBailianCodingUsageConnection } from '../../shared/bailianCodingUsage.js';
 
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 
 import type { AgentKind, Provider } from '@cindy/model-providers';
 
 import {
   PROVIDER_ACCOUNT_USAGE_AGENTS,
+  PROVIDER_QUOTA_REF,
   ZHIPU_CODING_PLAN_ORIGINS,
   getProviderAccountUsageDashboardUrl,
   isZhipuCodingPlanPath,
@@ -52,6 +53,7 @@ const REQUEST_TIMEOUT_MS = 10_000;
 const MIN_MANUAL_REFRESH_INTERVAL_MS = 15_000;
 const MAX_RETRY_AFTER_MS = 60 * 60_000;
 const MAX_CACHE_ENTRIES = 256;
+const quotaRefSecret = randomUUID();
 const MAX_ACTIVITY_ENTRIES = 128;
 
 const INTEGRATIONS = {
@@ -909,7 +911,8 @@ export async function readProviderAccountUsage(
   if (!current()) return { status: 'unavailable', error: 'updating' };
   return {
     ...result,
-    ...(result.status === 'ready' ? { agent: resolution.agent }
+    ...(result.status === 'ready' ? { agent: resolution.agent,
+      ...(accountQuotaKey ? { [PROVIDER_QUOTA_REF]: createHmac('sha256', quotaRefSecret).update(accountQuotaKey).digest('hex') } : {}) }
       : result.status === 'unavailable' ? { usageKind: INTEGRATIONS[integrationId].kind } : {}),
     dashboardUrl: getProviderAccountUsageDashboardUrl(resolution.endpoint),
   };

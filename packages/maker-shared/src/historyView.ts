@@ -78,6 +78,7 @@ export interface HistoryWorkSummary extends HistoryWorkReference {
   startedAtMs: number;
   endedAtMs: number;
   isStreaming: boolean;
+  hasRunningTools?: boolean;
   messageCount: number;
   toolCount: number;
   revision: string;
@@ -90,6 +91,7 @@ export interface DeferredHistoryWork {
   timelineBoundaries?: readonly Pick<HistoryWorkSummary, 'lastMessageId' | 'endedAtMs' | 'isStreaming'>[];
   setVisible?(expanded: boolean, preview: boolean): () => void;
   livePreview?: boolean;
+  hasRunningTools?: boolean;
   previewComplete?: boolean;
   lines?: readonly HistoryWorkLine[];
   awaitingDetails?: boolean;
