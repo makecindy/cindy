@@ -11,7 +11,7 @@ interface ProjectOrderHold {
   scope: string;
   heldAt: number;
   heldKeys: string[];
-  targetProjectKey: string;
+  targetProjectKey: string | null;
   rows: Set<string>;
 }
 
@@ -33,7 +33,13 @@ function shouldRelease(
   entries: MainListEntry[],
 ) {
   if (scope !== hold.scope) return true;
-  if (projectKey !== undefined && (!projectKey || comparisonKey(projectKey) !== comparisonKey(hold.targetProjectKey))) return true;
+  if (projectKey !== undefined) {
+    const baseline = hold.targetProjectKey;
+    const changed = projectKey === null || baseline === null
+      ? projectKey !== baseline
+      : comparisonKey(projectKey) !== comparisonKey(baseline);
+    if (changed) return true;
+  }
   return entries.some(entry => getMainListEntrySessions(entry).some(row =>
     !hold.rows.has(sessionRowKey(row)) && (row.deviceLinkDeviceId || sessionCreatedMs(row) > hold.heldAt),
   ));
@@ -69,12 +75,15 @@ export function useProjectOrderHold(
       setHold(current => {
         const projects = applyProjectOrderHold(entries, current?.heldKeys, comparisonKey).filter(entry => entry.kind === 'project');
         if (projects.length < 2) return current;
+        const activeProjectKey = viewedKey !== undefined
+          ? viewedKey
+          : targetProjectKey ?? (current ? current.targetProjectKey : draftKey ?? target.project.projectKey);
         return {
           holdId,
           scope,
           heldAt,
           heldKeys: projects.map(entry => entry.project.projectKey),
-          targetProjectKey: viewedKey ?? targetProjectKey ?? current?.targetProjectKey ?? draftKey ?? target.project.projectKey,
+          targetProjectKey: activeProjectKey,
           rows,
         };
       });

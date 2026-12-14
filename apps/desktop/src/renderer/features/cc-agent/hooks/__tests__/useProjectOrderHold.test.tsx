@@ -163,6 +163,17 @@ describe('useProjectOrderHold', () => {
     expect(result.current).toBe(archived.entries);
   });
 
+  it('keeps a no-project baseline until navigating into the archived project', () => {
+    const sessions = [{ id: 'free', workingDir: null }] as Session[];
+    const props = { ...initialProps, viewed: 'free', sessions };
+    const { result, rerender } = mount(props);
+    act(() => { holdProjectOrderForArchive(':latest'); });
+    rerender({ ...props, entries: archived.entries });
+    expect(result.current).toEqual([older, dialogue, b]);
+    rerender({ ...archived, viewed: 'older', sessions });
+    expect(result.current).toBe(archived.entries);
+  });
+
   it('releases when an unresolved viewed session resolves without a project', () => {
     const { result, rerender } = mount();
     act(() => { holdProjectOrderForArchive(':latest'); });
