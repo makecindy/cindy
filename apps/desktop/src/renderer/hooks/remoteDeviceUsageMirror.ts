@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { isSharedTaskPeer } from '@cindy/device-link';
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
@@ -11,6 +12,9 @@ const UNSUPPORTED_RETRY_AFTER_MS = 15 * 60_000;
 const MOUNT_REUSE_MS = 60_000;
 const isVisible = () => document.visibilityState !== 'hidden'
   && !document.documentElement.hasAttribute(HIDDEN_ANIMATION_ATTR);
+function mirrorTarget(deviceId: string | null): string | null {
+  return isSharedTaskPeer(deviceId) ? null : deviceId;
+}
 function isSnapshotShape(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
@@ -106,7 +110,7 @@ export function createRemoteDeviceUsageMirror<T extends object>(cfg: {
     for (const notify of entry.stateListeners) notify();
   }
   function request(deviceId: string, providerId?: string, queueIfPending = false, scheduling?: { background?: boolean }, retryUnsupported = false): void {
-    if (!cfg.invokeChannel && !cfg.read) return;
+    if ((!cfg.invokeChannel && !cfg.read) || !mirrorTarget(deviceId)) return;
     const entry = entryFor(deviceId, providerId);
     if (entry.pending) {
       if (queueIfPending) {
@@ -182,7 +186,8 @@ export function createRemoteDeviceUsageMirror<T extends object>(cfg: {
       if (isDataOwnerGenerationCurrent(entry.owner) && entry.listeners.size > 0) request(deviceId, providerId, false, queuedScheduling, retrySupport);
     }
   }
-  function useMirror(deviceId: string | null, providerId?: string, options: { live?: boolean; refreshEpoch?: number; poll?: boolean } = {}): T | null {
+  function useMirror(requestedDeviceId: string | null, providerId?: string, options: { live?: boolean; refreshEpoch?: number; poll?: boolean } = {}): T | null {
+    const deviceId = mirrorTarget(requestedDeviceId);
     const entry = deviceId ? entryFor(deviceId, providerId) : null;
     const live = options.live === true;
     const polling = options.poll !== false;
@@ -303,7 +308,8 @@ export function createRemoteDeviceUsageMirror<T extends object>(cfg: {
   }
   return {
     useMirror,
-    useReadState(deviceId, providerId) {
+    useReadState(requestedDeviceId, providerId) {
+      const deviceId = mirrorTarget(requestedDeviceId);
       const entry = deviceId ? entryFor(deviceId, providerId) : null;
       const [, rerender] = useState(0);
       useEffect(() => {
