@@ -7187,6 +7187,7 @@ function CCAgentSessionContent({
                 <SessionRunningStatusBar
                   key={sessionId}
                   liveSessionId={confirmedSessionId}
+                  agentKind={session?.agentKind}
                   waitingRemoteStart={waitingRemoteStart}
                   sessionKey={sessionId ?? null}
                   clockDeviceId={turnActiveDeviceId}
@@ -8091,6 +8092,7 @@ export function RunningStatusBar({
   preparing = false,
   queuedWaiting = false,
   reconnectStatus = null,
+  agentKind,
   tokenUsage,
   outputTokens = 0,
   generationDurationMs = 0,
@@ -8124,6 +8126,7 @@ export function RunningStatusBar({
   preparing?: boolean;
   queuedWaiting?: boolean;
   reconnectStatus?: string | null;
+  agentKind?: string | null;
   tokenUsage: number;
   outputTokens?: number;
   generationDurationMs?: number;
@@ -8267,6 +8270,9 @@ export function RunningStatusBar({
   const tokenCountText = t('chat.runningStatus.tokenCount', {
     tokens: formatRunningTokenCount(displayTokens),
   });
+  const tokenCountHint = agentKind === 'cc' && tokenUsage > 0
+    ? t('chat.runningStatus.claudeTokenCountHint')
+    : undefined;
   const rateHistory = useRunningTokenRateHistory({
     sessionKey,
     startedAt,
@@ -8412,6 +8418,7 @@ export function RunningStatusBar({
                   (usageMeta.kind === 'rate' && (rateText === null || elapsedText === null) && displayTokens > 0)
                 }
                 tokenUsage={displayTokens}
+                tokenCountHint={tokenCountHint}
                 averageRate={averageRate}
                 outputTokens={tokenSpeed?.totalOutputTokens ?? rateOutputTokens}
                 history={rateHistory}
@@ -8446,9 +8453,15 @@ export function RunningStatusBar({
                   <>
                     {elapsedText && <span className="text-13 font-medium text-[var(--status-bar-meta)]">&middot;</span>}
                     <ArrowDown size={13} className="shrink-0 text-[var(--status-bar-meta)]" />
-                    <span className="text-13 font-medium text-[var(--status-bar-meta)]">
-                      <RunningTokenCount tokenUsage={tokenUsage} />
-                    </span>
+                    <Tip text={tokenCountHint} contentClassName="max-w-72 break-normal">
+                      <span
+                        className="text-13 font-medium text-[var(--status-bar-meta)]"
+                        aria-description={tokenCountHint}
+                        tabIndex={tokenCountHint ? 0 : undefined}
+                      >
+                        <RunningTokenCount tokenUsage={tokenUsage} />
+                      </span>
+                    </Tip>
                   </>
                 )}
               </>

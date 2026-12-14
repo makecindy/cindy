@@ -70,6 +70,7 @@ export function RunningTokenRatePopover({
   rateText,
   isTokenCount = false,
   tokenUsage,
+  tokenCountHint,
   averageRate,
   outputTokens,
   history,
@@ -80,6 +81,7 @@ export function RunningTokenRatePopover({
   rateText: string | null;
   isTokenCount?: boolean;
   tokenUsage?: number;
+  tokenCountHint?: string;
   averageRate: string | null;
   outputTokens: number;
   history: RateHistory;
@@ -99,6 +101,7 @@ export function RunningTokenRatePopover({
     : null;
   const readingLabel = history.latestKind === 'request' && rate !== null
     ? t('chat.runningStatus.lastRequestRate') : t('chat.runningStatus.currentRate');
+  const countHint = isTokenCount && rateText ? tokenCountHint : undefined;
   const card = (
     <div
       aria-description={t('chat.runningStatus.tokenRateDescription')}
@@ -166,6 +169,12 @@ export function RunningTokenRatePopover({
             </div>
           )}
         </dl>
+        {countHint && (
+          <p className="col-span-2 text-12 text-[var(--text-secondary)]">
+            <span className="mr-1.5 font-medium text-[var(--text-primary)]">{rateText}</span>
+            {countHint}
+          </p>
+        )}
       </div>
     </div>
   );
@@ -196,6 +205,7 @@ export function RunningTokenRatePopover({
                 }
                 onBlur={() => setMode((current) => (current === 'dismissed' ? 'idle' : current))}
                 className="inline-flex min-h-6 min-w-6 items-center justify-center gap-1.5 whitespace-nowrap rounded-full px-1 text-13 font-medium tabular-nums text-[var(--status-bar-meta)] hover:bg-[var(--button-secondary-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--text-secondary)]"
+                aria-description={countHint}
                 aria-label={
                   [elapsedText, rateText && (isTokenCount ? rateText : `${readingLabel}: ${rateText}`)]
                     .filter(Boolean).join(' · ') || readingLabel
