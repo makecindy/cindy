@@ -2,8 +2,10 @@ import { MODEL_CONNECTION_HEADER, type ModelPageConnection } from '../shared/off
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
+import { request as requestHttp } from 'undici';
 
 import type { IpcMainInvokeEvent } from 'electron';
+import { resolveRemoteInvokeTimeoutMs } from '@cindy/device-link';
 import { DEVICE_LINK_RECONCILIATION_PROBE_MARKER } from '@cindy/maker-shared/device-link-contract';
 import { PROJECT_SETTINGS_SET_CHANNEL } from '@cindy/maker-shared/project-alias-sync';
 import { HOST_PROJECT_SEARCH, HOST_CONTRACT_CHANNELS, type HostChannelDef } from '@cindy/maker-shared/host-channel-contract';
@@ -13,7 +15,7 @@ import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../shared/dataOwn
 import { GHOST_COMPOSER_LIST_CHANNEL } from '../shared/ghostComposer.js';
 import { hostFailureIpcError } from '../shared/ipcError.js';
 import { guardIpcRegistration, type IpcChannelUsage } from './ipcChannelUsage';
-import { HostEventAuthorizationError, startHostEventStream, type HostConnectionState } from '@cindy/maker-shared/host-event-stream';
+import { HostEventAuthorizationError, startHostEventStream, type HostConnectionState, type HostWallpaperStream } from '@cindy/maker-shared/host-event-stream';
 
 export interface HostDelegationConfig {
   readonly baseUrl: string;
@@ -63,9 +65,9 @@ export function createHostClient(config: HostDelegationConfig): HostClient {
   return {
     instanceId: config.instanceId,
     async request(path, body, signal) {
-      const response = await fetch(`${config.baseUrl}${path}`, {
-        method: 'POST',
-        redirect: 'error',
+      const url = `${config.baseUrl}${path}`;
+      const init = {
+        method: 'POST' as const,
         signal,
         headers: {
           'content-type': 'application/json',
@@ -73,7 +75,28 @@ export function createHostClient(config: HostDelegationConfig): HostClient {
           ...(config.instanceId ? { 'x-cindy-host-instance': config.instanceId } : {}),
         },
         body: JSON.stringify(body ?? null),
-      });
+      };
+      const projectSetInput =
+        path === '/api/project-info/desktop-set'
+          ? (body as { input?: unknown } | null | undefined)?.input
+          : path === '/api/project-info/set'
+            ? body
+            : undefined;
+      const isAsyncImport =
+        projectSetInput !== null &&
+        typeof projectSetInput === 'object' &&
+        (projectSetInput as { asyncImport?: unknown }).asyncImport === true;
+      const headersTimeout =
+        projectSetInput !== undefined && !isAsyncImport
+          ? resolveRemoteInvokeTimeoutMs(PROJECT_SETTINGS_SET_CHANNEL, [projectSetInput])
+          : undefined;
+      const response = headersTimeout
+        ? await requestHttp(url, { ...init, headersTimeout }).then(({ statusCode, body }) => ({
+            status: statusCode,
+            ok: statusCode >= 200 && statusCode < 300,
+            text: () => body.text(),
+          }))
+        : await fetch(url, { ...init, redirect: 'error' });
       const text = await response.text();
       if (!response.ok) {
         if (path === HOST_PROJECT_SEARCH.start.path && (response.status === 404 || response.status === 501)) {
@@ -692,6 +715,7 @@ export interface HostEventBridgeInput {
   readonly onScheduleEvent?: (event: unknown, ownerStamp?: unknown) => void;
   readonly onError?: (error: unknown) => void;
   readonly onConnectionState?: (state: HostConnectionState) => void;
+  readonly onWallpaperProgressReady?: (stream: HostWallpaperStream) => void;
   readonly onModelConnection?: (stream?: ModelPageConnection) => void;
   readonly onGitWatchStream?: (stream?: { id: string; owner: HostIpcOwnerStamp; signal: AbortSignal; client: HostClient }) => void;
   readonly beforeEvents?: (signal: AbortSignal, instanceId?: string) => Promise<void>;
@@ -727,13 +751,17 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
     projectSearch: !!input.onProjectSearch,
     confirmations: true,
     nativeSkillProgress: true,
+    wallpaperProgress: input.onWallpaperProgressReady && input.onModelConnection && input.owner ? {
+      connection: () => modelConnection, owner: input.owner.bind(input), onReady: input.onWallpaperProgressReady.bind(input),
+    } : undefined,
     open: async (query, signal) => {
       subscribedOwner = undefined;
       const instance = await eventInstance(signal);
       subscribedInstance = instance;
       if (input.owner) await input.beforeEvents?.(signal, instance);
       signal.throwIfAborted();
-      const owner = input.owner?.();
+      const activeOwner = input.owner?.();
+      const owner = activeOwner && input.onWallpaperProgressReady ? { ...activeOwner } : activeOwner;
       subscribedOwner = owner;
       modelDisconnect = new AbortController();
       modelConnection = owner && instance && input.onModelConnection ? { id: randomUUID(), instance, owner,

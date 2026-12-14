@@ -216,6 +216,7 @@ function execFileUtf8(
 
 export async function readProcessIdentities(
   pids: readonly number[],
+  options: { timeoutMs?: number } = {},
 ): Promise<ReadonlyMap<number, ProcessIdentitySnapshot | null>> {
   const uniquePids = [...new Set(pids)].filter((pid) => Number.isInteger(pid) && pid > 0);
   const result = new Map<number, ProcessIdentitySnapshot | null>();
@@ -253,6 +254,7 @@ export async function readProcessIdentities(
         {
           maxBuffer: 16_384,
           windowsHide: true,
+          timeoutMs: options.timeoutMs,
         },
       );
       const parsed = JSON.parse(output) as unknown;
@@ -283,6 +285,7 @@ export async function readProcessIdentities(
       {
         maxBuffer: 16_384,
         env: { ...process.env, LC_ALL: 'C' },
+        timeoutMs: options.timeoutMs,
       },
     );
     for (const line of output.split('\n')) {

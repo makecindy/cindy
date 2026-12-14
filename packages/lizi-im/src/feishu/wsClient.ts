@@ -10,12 +10,14 @@ import { parseIncoming } from './incomingContent.js';
 import { downloadAttachments } from './attachmentDownloader.js';
 import { readTaskCardAction } from './taskCardAction.js';
 import { parseCardAction } from './cardActionParser.js';
-import { encodeLaneUserId } from './codec.js';
+import { encodeLaneUserId, isFeishuTopicId } from './codec.js';
 import {
   coordinateDualDelivery,
   resetDualDeliveryForTest,
+  trackDualDeliveryTopicLookup,
 } from './dualDelivery.js';
 import { bindScope, getLog, getScope, runInScope, scopeSlot } from './moduleScope.js';
+import { createFeishuRestHttp } from './restHttp.js';
 import { messages as transportMessages } from './messages.js';
 import type { BotCredentials, FeishuConnectionStatus } from './internal-types.js';
 
@@ -343,6 +345,8 @@ export async function start(
   creds: BotCredentials,
   opts: StartOptions = {},
 ): Promise<'connected' | 'conflict' | 'error'> {
+  const scope = getScope();
+  scope.requestGuard?.assertCurrent();
   const log = getLog();
   log.info(
     `[feishu/wsClient] start requested reason=${opts.reason ?? 'unspecified'} announceLifecycle=${opts.announceLifecycle === false ? 'no' : 'yes'}`,
@@ -356,6 +360,7 @@ export async function start(
         reason: `${opts.reason ?? 'start'}:replace-existing-client`,
       });
     }
+    scope.requestGuard?.assertCurrent();
   } catch (err) {
     if (S().pendingStartAccount === pendingAccount) S().pendingStartAccount = null;
     throw err;
@@ -374,13 +379,19 @@ export async function start(
   });
   S().detector = startDetector;
 
-  const scope = getScope();
   const bound = <A extends unknown[], R>(fn: (...args: A) => R) => bindScope(scope, fn);
   const sdkLogger = makeCapturingLogger(startDetector, startedGeneration, creds.appId);
+  const httpInstance = scope.redactRestErrors || scope.requestGuard
+    ? createFeishuRestHttp(
+        Lark.defaultHttpInstance as unknown as Lark.HttpInstance,
+        { redactRestErrors: scope.redactRestErrors, requestGuard: scope.requestGuard },
+      )
+    : undefined;
   const client = new Lark.WSClient({
     appId: creds.appId,
     appSecret: creds.appSecret,
     domain: creds.service === 'lark' ? Lark.Domain.Lark : Lark.Domain.Feishu,
+    ...(httpInstance && { httpInstance }),
     loggerLevel: Lark.LoggerLevel.info,
     autoReconnect: true,
     wsConfig: {
@@ -549,6 +560,7 @@ async function stopCurrentClient(opts: StopOptions): Promise<void> {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       log.error(`[feishu/wsClient] close threw: ${msg}`);
+      throw err;
     }
     S().client = null;
   }
@@ -750,7 +762,7 @@ async function processClaimedMessage(
 ): Promise<void> {
   const log = getLog();
   const { messageId, chatId, isGroup, senderOpenId } = base;
-  const incomingThreadId = isGroup ? data.message?.thread_id : undefined;
+  let incomingThreadId = isGroup && isFeishuTopicId(data.message?.thread_id) ? data.message.thread_id : undefined;
   const msgType = data.message?.message_type ?? '';
   const rawContent = data.message?.content ?? '';
   let commitUnpairedFlat: (() => boolean) | undefined;
@@ -777,18 +789,27 @@ async function processClaimedMessage(
       return;
     }
 
-    const createTime = data.message?.create_time ?? '';
-    if (createTime) {
-      const paired = await coordinateDualDelivery({
-        appId: botAppId,
-        chatId,
-        senderOpenId,
-        createTime,
-        messageType: msgType,
-        rawContent,
-        messageId,
-        threadId: data.message?.thread_id ?? '',
-      });
+    const { create_time: createTime = '', root_id: rootId, parent_id: parentId } = data.message ?? {};
+    const delivery = { appId: botAppId, chatId, senderOpenId, createTime, messageType: msgType, rawContent };
+    let pairing: ReturnType<typeof coordinateDualDelivery> | undefined;
+    const needsTopicLookup = !incomingThreadId && (rootId || parentId);
+    const finishLookup = needsTopicLookup ? trackDualDeliveryTopicLookup(delivery) : undefined;
+    try {
+      if (needsTopicLookup) {
+        incomingThreadId = await outbound.readGroupTopicThreadId(chatId, messageId, { rootId, parentId }).catch(() => undefined);
+        if (!isActiveConnection(generation, botAppId)) {
+          if (S().inboundInFlight.get(`${botAppId}:${messageId}`)?.generation === generation) {
+            abandonInboundTurn(botAppId, messageId);
+          }
+          return;
+        }
+      }
+      if (createTime) pairing = coordinateDualDelivery({ ...delivery, messageId, threadId: incomingThreadId ?? '' });
+    } finally {
+      finishLookup?.();
+    }
+    if (pairing) {
+      const paired = await pairing;
       if (paired.kind === 'suppress-main-copy') {
         log.info('[feishu/wsClient] native thread main-feed copy suppressed');
         return;

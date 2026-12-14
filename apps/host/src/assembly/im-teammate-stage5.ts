@@ -1,3 +1,4 @@
+import { getDataOwnerLifetime } from '../../../desktop/src/main/appSessionState.js';
 import {
   createOfficialBindingControl,
   type OfficialBindingPorts,
@@ -17,6 +18,7 @@ import {
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { NeutralHookProvider } from '../../../desktop/src/shared/hookControlIpc.js';
 import type { HostIpcBinding } from '../ipc-bindings/index.js';
+import { assertImDeliveryCurrent } from './im-personal.js';
 import type { ImWriterAdmission } from '../official-settings-file.js';
 
 export const IM_TEAMMATE_STAGE5_CHANNELS = [
@@ -99,14 +101,15 @@ export function createImTeammateStage5(ports: ImTeammateStage5Ports) {
     const { ownerId, holdGeneration } = holder;
     const sameOwner = () => {
       if (ports.admission() !== admission || ports.holder()?.ownerId !== ownerId) throwIpcError('PRECONDITION_FAILED', 'IM writer changed');
-      admission.assertCurrent();
+      assertImDeliveryCurrent(admission);
     };
     const guard = () => {
       sameOwner();
+      admission.assertCurrent();
       if (ports.holder()?.holdGeneration !== holdGeneration) throwIpcError('PRECONDITION_FAILED', 'IM writer changed');
     };
     return Object.assign(guard, {
-      sameLease: () => { try { sameOwner(); return true; } catch { return false; } },
+      sameLease: () => { try { sameOwner(); admission.assertCurrent(); return true; } catch { return false; } },
       sameOwner,
     });
   };
@@ -134,8 +137,9 @@ export function createImTeammateStage5(ports: ImTeammateStage5Ports) {
     return next;
   };
   const wecomCore = createWecomRegistration(current(ports.wecom, {
+    isOwnerBoundaryPending: () => ports.wecom()?.isOwnerBoundaryPending() ?? true,
     ownerKey: () => {
-      const owner = available(ports.wecom()).ownerKey();
+      const owner = ports.wecom()?.ownerKey() ?? null;
       const holder = ports.holder();
       const admission = ports.admission();
       return owner && holder && admission ? [owner, holder.ownerId, holder.holdGeneration, leaseId(admission)].join('\u0000') : null;
@@ -146,8 +150,21 @@ export function createImTeammateStage5(ports: ImTeammateStage5Ports) {
       admission.assertCurrent();
       available(ports.wecom()).assertWritable();
     },
+    onStatus: (...args: Parameters<WecomRegistrationPorts['onStatus']>) => {
+      ports.wecom()?.onStatus(...args);
+    },
   }));
-  const officialCore = createOfficialBindingControl(current(ports.official, { captureAccount: enter }));
+  const officialCore = createOfficialBindingControl(current(ports.official, {
+    captureAccount: enter,
+    captureSelectionOwner: () => {
+      const { sameOwner } = enter();
+      const lifetime = getDataOwnerLifetime();
+      return () => {
+        sameOwner();
+        if (getDataOwnerLifetime() !== lifetime) throwIpcError('PRECONDITION_FAILED', 'IM writer changed');
+      };
+    },
+  }));
   const wecom = () => { available(ports.wecom()); return wecomCore; };
   const binding = () => { available(ports.official()); return officialCore; };
   const sessionAuth = (channel: 'telegram' | 'discord'): HostIpcBinding => () => {
@@ -165,7 +182,7 @@ export function createImTeammateStage5(ports: ImTeammateStage5Ports) {
     'botImConnection:add': ([payload]) => {
       const guard = enter();
       const input = parseBotImConnectionAddInput(payload);
-      return serialConnections(core => core.add(input, { assertCurrent: guard, canRollback: guard.sameLease }));
+      return serialConnections(core => core.add(input, { assertCurrent: guard, canRollback: guard.sameLease, assertCommittedOwner: guard.sameOwner }));
     },
     'botImConnection:get-imessage-config': ([payload]) => {
       const guard = enter();
@@ -176,7 +193,7 @@ export function createImTeammateStage5(ports: ImTeammateStage5Ports) {
     'botImConnection:update-imessage-config': ([payload]) => {
       const guard = enter();
       const id = requireConnectionId(payload);
-      return serialConnections(core => core.updateIMessageConfig(id, (payload as { config?: unknown }).config, guard));
+      return serialConnections(core => core.updateIMessageConfig(id, (payload as { config?: unknown }).config, guard, guard.sameOwner));
     },
     'botImConnection:list-groups': ([payload]) => {
       const guard = enter();

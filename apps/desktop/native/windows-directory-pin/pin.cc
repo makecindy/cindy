@@ -124,15 +124,17 @@ static napi_value verify_directory(napi_env env, napi_callback_info info) {
 }
 
 static napi_value replace_sibling(napi_env env, napi_callback_info info) {
-  size_t argc = 3;
-  napi_value args[3], result;
+  size_t argc = 4;
+  napi_value args[4], result;
   std::wstring source, name;
   uint64_t inode = 0;
   bool lossless = false;
-  if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok || argc != 3 ||
+  bool replace_existing = true;
+  if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok || (argc != 3 && argc != 4) ||
       !wide_string(env, args[0], source) || !wide_string(env, args[1], name) ||
       !simple_name(name) ||
-      napi_get_value_bigint_uint64(env, args[2], &inode, &lossless) != napi_ok || !lossless || !inode) return fail(env);
+      napi_get_value_bigint_uint64(env, args[2], &inode, &lossless) != napi_ok || !lossless || !inode ||
+      (argc == 4 && napi_get_value_bool(env, args[3], &replace_existing) != napi_ok)) return fail(env);
   Pin file{CreateFileW(source.c_str(), DELETE | FILE_READ_ATTRIBUTES, FILE_SHARE_READ, nullptr,
                        OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr)};
   BY_HANDLE_FILE_INFORMATION entry;
@@ -145,22 +147,48 @@ static napi_value replace_sibling(napi_env env, napi_callback_info info) {
   const size_t bytes = name.size() * sizeof(wchar_t);
   std::vector<unsigned char> buffer(sizeof(FILE_RENAME_INFO) + bytes, 0);
   auto* rename = reinterpret_cast<FILE_RENAME_INFO*>(buffer.data());
-  rename->ReplaceIfExists = TRUE;
+  rename->ReplaceIfExists = replace_existing ? TRUE : FALSE;
   rename->FileNameLength = static_cast<DWORD>(bytes);
   memcpy(rename->FileName, name.data(), bytes);
   IO_STATUS_BLOCK status;
   constexpr auto file_rename_information = static_cast<FILE_INFORMATION_CLASS>(10);
-  if (set_info(file.handle, &status, rename, static_cast<ULONG>(buffer.size()), file_rename_information) < 0) return fail(env);
+  const auto rc = set_info(file.handle, &status, rename, static_cast<ULONG>(buffer.size()), file_rename_information);
+  if (rc < 0) {
+    if (!replace_existing && rc == static_cast<NTSTATUS>(0xC0000035)) {
+      napi_throw_error(env, "EEXIST", "Target file already exists");
+      return nullptr;
+    }
+    return fail(env);
+  }
   napi_get_undefined(env, &result);
+  return result;
+}
+
+static napi_value profile_window(napi_env env, napi_callback_info info) {
+  size_t argc = 2;
+  napi_value args[2], result;
+  uint32_t pid = 0;
+  std::wstring profile;
+  if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok || argc != 2 ||
+      !wide_string(env, args[0], profile) || napi_get_value_uint32(env, args[1], &pid) != napi_ok || !pid)
+    return fail(env);
+  HWND window = FindWindowExW(HWND_MESSAGE, nullptr, L"Chrome_MessageWindow", profile.c_str());
+  DWORD owner = 0;
+  if (!window || !GetWindowThreadProcessId(window, &owner) || owner != pid ||
+      FindWindowExW(HWND_MESSAGE, window, L"Chrome_MessageWindow", profile.c_str()))
+    return fail(env);
+  if (napi_create_bigint_uint64(env, reinterpret_cast<uintptr_t>(window), &result) != napi_ok)
+    return fail(env);
   return result;
 }
 
 NAPI_MODULE_INIT() {
   const napi_property_descriptor properties[] = {
+    {"profileWindow", nullptr, profile_window, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"open", nullptr, open_directory, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"verify", nullptr, verify_directory, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"replaceSibling", nullptr, replace_sibling, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"close", nullptr, close_directory, nullptr, nullptr, nullptr, napi_default, nullptr},
   };
-  return napi_define_properties(env, exports, 4, properties) == napi_ok ? exports : nullptr;
+  return napi_define_properties(env, exports, sizeof(properties) / sizeof(properties[0]), properties) == napi_ok ? exports : nullptr;
 }

@@ -33,6 +33,7 @@ export interface BotImConnectionAddOptions {
   shouldProceed?: () => boolean;
   assertCurrent?: () => void;
   canRollback?: () => boolean;
+  assertCommittedOwner?: () => void;
 }
 
 const noCheck = () => {};
@@ -232,9 +233,17 @@ export function createBotImConnectionAdd(ports: BotImConnectionAddPorts) {
     try { check(); } catch (error) { return rollback(null, error); }
     const connected = transport.im.getStatus();
     const routingIdentity = routingIdentityOf(transport, connected);
-    if (routingIdentity && record.botContextId !== routingIdentity)
-      record = (await ports.updateRecord(record.id, { botContextId: routingIdentity })) ?? record;
-    try { check(); } catch (error) { return rollback(null, error); }
+    if (routingIdentity && record.botContextId !== routingIdentity) {
+      try {
+        record = (await ports.updateRecord(record.id, { botContextId: routingIdentity })) ?? record;
+      } catch (error) {
+        return rollback(null, error);
+      }
+    }
+    if (options.assertCommittedOwner) options.assertCommittedOwner();
+    else {
+      try { check(); } catch (error) { return rollback(null, error); }
+    }
     ports.broadcast();
     const list = ports.listPayload();
     return { ...list, connection: list.connections.find(item => item.id === record.id) ?? connectionViewOf(record, transport) };
@@ -248,7 +257,8 @@ export function createBotImConnectionAdd(ports: BotImConnectionAddPorts) {
     } catch { throwIpcError('PRECONDITION_FAILED', 'BLUEBUBBLES_CONFIG_MISSING'); }
   }
 
-  async function updateIMessageConfig(id: string, input: unknown, assertCurrent: () => void = noCheck): Promise<BotImConnectionListPayload> {
+  async function updateIMessageConfig(id: string, input: unknown, assertCurrent: () => void = noCheck,
+    assertCommittedOwner: () => void = assertCurrent): Promise<BotImConnectionListPayload> {
     assertCurrent();
     const connection = ports.readRecord(id);
     if (!connection || connection.channel !== 'imessage') throwIpcError('NOT_FOUND', 'CONNECTION_NOT_FOUND');
@@ -281,7 +291,7 @@ export function createBotImConnectionAdd(ports: BotImConnectionAddPorts) {
         assertCurrent();
         throwIpcError('PRECONDITION_FAILED', 'BLUEBUBBLES_UPDATE_FAILED');
       } finally { ports.broadcast(); }
-      assertCurrent();
+      assertCommittedOwner();
       return ports.listPayload();
     }));
   }

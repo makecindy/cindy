@@ -96,6 +96,7 @@ describe('messageHandler !stop routing', () => {
       channel?: string;
       companionBotIdFor?: (botContextId: string) => string | null;
       companionLane?: ImChannelAdapter['companionLane'];
+      channelToolScopeFor?: ImChannelAdapter['channelToolScopeFor'];
     } = {},
   ): void {
     stopActiveTurn = vi.fn(async () => ({ stopped: true, droppedQueued: 0 }));
@@ -130,6 +131,7 @@ describe('messageHandler !stop routing', () => {
       ...(prepareAgentTurnText ? { prepareAgentTurnText } : {}),
       ...(turnPermissionPolicyFor ? { turnPermissionPolicyFor } : {}),
       ...(options.companionLane ? { companionLane: options.companionLane } : {}),
+      ...(options.channelToolScopeFor ? { channelToolScopeFor: options.channelToolScopeFor } : {}),
     } as unknown as ImChannelAdapter;
 
     const attach = createMessageHandler(
@@ -251,14 +253,65 @@ describe('messageHandler !stop routing', () => {
       chatKind: 'group',
       requesterIsOwner: owner,
       companion: true,
+      assertCurrent: expect.any(Function),
     });
   });
 
-  it('gives a WeCom turn that is not handed to a teammate no tool scope', async () => {
-    wire(false, undefined, undefined, undefined, { channel: 'wecom', companionBotIdFor: () => null });
-    deliver(makeEvent({ text: '你好' }));
+  it.each([
+    ['wecom', 'direct message without speaker fails closed', { senderId: 'u1', chatId: 'u1' }, 'direct', false],
+    ['wecom', 'personal group member', { senderId: 'group/Y2hhdA', chatId: 'chat-1', speaker: { id: 'guest', name: 'Guest', isOwner: false } }, 'group', false],
+    ['dingtalk', 'personal group owner', { senderId: 'g/cid', chatId: 'cid', speaker: { id: 'owner', name: 'Owner', isOwner: true } }, 'group', true],
+    ['discord', 'personal guild member without tools', { senderId: 'g/1/2/3', chatId: '3', speaker: { id: 'guest', name: 'Guest', isOwner: false } }, 'group', false],
+  ])('gives a personal %s %s turn a non-companion lane tool scope', async (channel, _label, patch, chatKind, owner) => {
+    let companion: string | null = null;
+    let eventCurrent = true;
+    wire(false, undefined, undefined, undefined, { channel, companionBotIdFor: () => companion });
+    deliver(makeEvent({
+      text: '你好',
+      ...patch,
+      assertCurrent: () => { if (!eventCurrent) throw new Error('STALE_EVENT'); },
+    } as Partial<IMMessageEvent>));
     await vi.waitFor(() => expect(runAgentTurn).toHaveBeenCalledTimes(1));
-    expect(runAgentTurn.mock.calls[0][0]).not.toHaveProperty('channelToolScope');
+    const scope = runAgentTurn.mock.calls[0][0].channelToolScope;
+    expect(scope).toEqual({
+      channel,
+      botId: 'bot-ctx',
+      laneUserId: patch.senderId,
+      chatId: patch.chatId,
+      chatKind,
+      requesterIsOwner: owner,
+      companion: false,
+      assertCurrent: expect.any(Function),
+    });
+    expect(() => scope.assertCurrent?.()).not.toThrow();
+    companion = 'bot-mimi';
+    expect(() => scope.assertCurrent?.()).toThrow('IM_SCOPE_COMPANION_CHANGED');
+    companion = null;
+    eventCurrent = false;
+    expect(() => scope.assertCurrent?.()).toThrow('STALE_EVENT');
+  });
+
+  it('does not attach a fallback lane tool scope for channel x', async () => {
+    wire(false, undefined, undefined, undefined, { channel: 'x', companionBotIdFor: () => null });
+    deliver(makeEvent({ channelName: 'x', senderId: 'x-user', chatId: 'x-chat', text: 'hello' }));
+    await vi.waitFor(() => expect(runAgentTurn).toHaveBeenCalledTimes(1));
+    expect(runAgentTurn.mock.calls[0][0].channelToolScope).toBeUndefined();
+  });
+
+  it('omits lane tool scope when chatId/senderId are blank or adapter explicitly returns undefined', async () => {
+    wire(false, undefined, undefined, undefined, { channel: 'wecom', companionBotIdFor: () => null });
+    deliver(makeEvent({ channelName: 'wecom', senderId: '   ', chatId: '   ', text: 'hello' }));
+    await vi.waitFor(() => expect(runAgentTurn).toHaveBeenCalledTimes(1));
+    expect(runAgentTurn.mock.calls[0][0].channelToolScope).toBeUndefined();
+
+    wire(false, undefined, undefined, undefined, {
+      channel: 'wecom',
+      companionBotIdFor: () => null,
+      channelToolScopeFor: () => undefined,
+    });
+    deliver(makeEvent({ channelName: 'wecom', senderId: 'u1', chatId: 'u1', text: 'hello' }));
+    await vi.waitFor(() => expect(runAgentTurn).toHaveBeenCalledTimes(1));
+    expect(runAgentTurn.mock.calls[0][0].channelToolScope).toBeUndefined();
   });
 
   it('still drops an empty event without a summon, quote or attachment', async () => {

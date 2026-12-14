@@ -17,7 +17,8 @@ import {
 import { capacityPlanLabel } from '@cindy/maker-shared/subscription-capacity';
 import { verifiedCodexQuota, verifiedQuotaMember } from './verifiedCodexQuota';
 import { verifiedPluginQuota } from './verifiedPluginQuota';
-import { creditsBackupOf, mergeCreditsBackups, type CreditsBackup } from './creditsBackup';
+import { isSameAccountRemoteOpenAiSubscription } from '../../../shared/providerQuotaSource';
+import { creditsBackupOf, mergeCreditsBackups, singleRemoteCreditsAccount, type CreditsBackup } from './creditsBackup';
 
 import { agentOptionOf } from '@/components/new-chat/agentOptions';
 import type { ProviderOpener } from '@/components/settings/ProviderLink';
@@ -30,16 +31,19 @@ import {
   remoteAccountPoolKey,
   shareAccountQuotaWindows,
   shareAccountUsageCard,
-  useProviderAccountPools,
   useRemoteProviderAccountPools,
   useShareQuotaAccounts,
   type RemoteAccountPoolTarget,
   type ShareQuotaView,
 } from '@/features/model-groups/providerAccountPools';
-import { useLocalProviderGroups } from '@/features/provider-group/useLocalProviderGroups';
-import { usePluginEngines } from '@/hooks/usePluginEngines';
+import {
+  useModelGroupsTarget,
+  useRouteAccountPools,
+  useRoutePluginEngines,
+  useRouteProviderGroups,
+  useRouteProviders,
+} from '@/features/model-groups/modelGroupsTarget';
 import { useLiveQuotaForeground } from '@/hooks/useLiveQuotaForeground';
-import { useProviders } from '@/hooks/useProviders';
 import { createLogger } from '@/lib/logger';
 import { averageRemainingPercent, tightestRemainingPercent } from '@/lib/quotaHeadline';
 import { parsePluginQuotaWindowLabel, selectPluginWindowsForModel, type PluginQuotaModelRef } from '@cindy/maker-shared/plugin-engine-quota';
@@ -92,6 +96,9 @@ export interface MapNode {
   open?: () => void;
   openLabel?: string;
   candidate?: CandidateRef;
+  merged?: NonNullable<CandidateRef['merged']>;
+  referenceModelName?: string;
+  accountAliasKey?: string;
   left?: number | null;
   quotaParts?: ReadonlyMap<string, number>;
   poolMembers?: readonly QuotaPoolMemberInput[];
@@ -108,6 +115,7 @@ export interface MapNode {
   scopedResetSoon?: ResetSoonAccount[];
   sameAs?: string;
   credits?: CreditsBackup | null;
+  remoteCredits?: CreditsBackup | null;
 }
 export type ResetSoonAccount = UsageCardExpiring;
 export interface StandaloneProvider {
@@ -374,11 +382,12 @@ export function useLiveSourceQuota(routes: readonly ModelGroupRoute[], refreshKe
     .map((route) => `${route.id}\u0001${route.candidates.map((candidate) => modelGroupCandidateKey(candidate)).join('\u0002')}`)
     .join('\u0003');
   const foreground = useLiveQuotaForeground(routesKey.length > 0);
+  const targetResolve = useModelGroupsTarget()?.resolve;
   useEffect(() => {
     let cancelled = false;
     const ids = routesKey ? routesKey.split('\u0003').map((entry) => entry.split('\u0001')[0]) : [];
     let settled = false;
-    const api = window.electronAPI?.modelGroups;
+    const api = targetResolve ? { resolve: targetResolve } : window.electronAPI?.modelGroups;
     if (!api?.resolve || ids.length === 0 || !foreground) return undefined;
     const invalidated = new Set<string>();
     const deviceKeys = new Map<string, Set<string>>();
@@ -474,7 +483,7 @@ export function useLiveSourceQuota(routes: readonly ModelGroupRoute[], refreshKe
     void read(true);
     if (!passive) void read(false);
     return () => { cancelled = true; offPresence?.(); };
-  }, [routesKey, refreshKey, foreground, passive, collectTraces]);
+  }, [routesKey, refreshKey, foreground, passive, collectTraces, targetResolve]);
   return live;
 }
 
@@ -699,7 +708,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
 
     const sameLogin = new Map<string, { key: string; make: () => Omit<MapNode, 'id' | 'kind'> }>();
     const accountCell = (providerId: string, providerLabel: string, account: SubscriptionAccountView, index: number,
-      where?: { agentDeviceId: string; location?: string; iconDataUrl?: string }) => () => {
+      where?: { agentDeviceId: string; location?: string; iconDataUrl?: string; remoteCredits?: CreditsBackup | null }) => () => {
       const label = account.label?.trim() || account.identity || t('providerGroup.member.accountFallback', { index: index + 1 });
       const matchOptions = matchOptionsFor(isAntigravitySource({ providerId, ...(where ? { agentDeviceId: where.agentDeviceId } : {}) }, providerLabel));
       const left = accountLeftPercent(account, t, now, scopedModel, matchOptions);
@@ -713,7 +722,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         poolMembers: [poolMemberForAccount(memberId, providerId, account, label, scopedModel, matchOptions)],
         usageCard: scopedAccountCard(account, { providerName: providerLabel, label, t, nowMs: now, locale, model: scopedModel }, matchOptions),
         ...resetSoonOf(account, label, scopedModel, matchOptions),
-        ...(where ? {} : { credits: creditsBackupOf(account) }),
+        ...(where ? { remoteCredits: where.remoteCredits } : { credits: creditsBackupOf(account) }),
         icon: providerIcon(providerId, where?.iconDataUrl),
         ...(where ? openProvider({ providerId, agentDeviceId: where.agentDeviceId }, providerLabel) : openAccounts(providerId, providerLabel)),
       };
@@ -730,6 +739,8 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         .map((account, index) => ({ account, index }))
         .filter(({ account }) => !isUnusedDefaultAccount(account));
       if (listed.length === 0) return { drawn: false, read: false };
+      const provider = namesOf({ agentDeviceId, providerId, agentKind: 'codex', model: '' }).provider;
+      const showRemoteCredits = isSameAccountRemoteOpenAiSubscription(agentDeviceId, provider);
       let read = false;
       for (const { account, index } of listed) {
         const own = {
@@ -737,6 +748,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
           make: accountCell(providerId, providerLabel, account, index, {
             agentDeviceId,
             location,
+            ...(showRemoteCredits ? { remoteCredits: creditsBackupOf(account) } : {}),
             ...(iconDataUrl ? { iconDataUrl } : {}),
           }),
         };
@@ -775,13 +787,17 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       });
       return { drawn: true, read };
     };
-    const addRemoteLanding = (from: string, candidate: CandidateRef): Landing => {
+    const addRemoteLanding = (node: MapNode, candidate: CandidateRef): Landing => {
       if (!candidate.agentDeviceId) return { drawn: false, read: false };
       const names = namesOf(candidate);
       const shareId = providerShareIdOfAgentDeviceId(candidate.agentDeviceId);
-      if (shareId) return addShareAccounts(from, candidate, shareId, names.sourceName, names.location);
+      if (shareId) return addShareAccounts(node.id, candidate, shareId, names.sourceName, names.location);
+      if (isSameAccountRemoteOpenAiSubscription(candidate.agentDeviceId, names.provider)) {
+        const pool = remotePools.get(remoteAccountPoolKey({ deviceId: candidate.agentDeviceId, providerId: candidate.providerId }));
+        node.remoteCredits = creditsBackupOf(singleRemoteCreditsAccount(names.provider, pool));
+      }
       return addRemoteAccounts(
-        from,
+        node.id,
         candidate.agentDeviceId,
         candidate.providerId,
         names.sourceName,
@@ -799,6 +815,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
           const label = (member.kind === 'local' ? providerName(member.providerId) : null) ?? member.providerName ?? member.label ?? member.providerId;
           return {
             name: label,
+            ...(only ? { accountAliasKey: `${member.providerId}\0${only.id}` } : {}),
             left: only ? accountLeftPercent(only, t, now, scopedModel) : null,
             usageCard: only ? accountUsageCard(only, { providerName: groupName, label, t, nowMs: now, locale }) : null,
             ...resetSoonOf(only, label),
@@ -836,6 +853,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
           const only = first.kind === 'local' && pools.get(providerId)?.accounts.length === 1 ? pools.get(providerId)!.accounts[0] : undefined;
           const node = leaf(from, `${providerId}\u0000computer\u0000${device}`, () => ({
             name: where,
+            ...(only ? { accountAliasKey: `${providerId}\0${only.id}` } : {}),
             left: only ? accountLeftPercent(only, t, now, scopedModel) : null,
             usageCard: only ? accountUsageCard(only, { providerName: name, label: only.identity || where, t, nowMs: now, locale }) : null,
             ...resetSoonOf(only, only?.identity || where),
@@ -877,9 +895,11 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         const child = owner.children.find((item) => (item.parent?.model ?? item.id) === candidate.merged.model);
         const { merged, ...member } = candidate;
         const activeSourceCount = (child ? child.candidates : owner.route.sources).filter((item) => !item.off).length;
+        const modelName = child?.name ?? namesOf(member).modelName;
         references.set(key, {
           id, kind: 'source', merged, candidate: member, sameAs: nodeId('route', owner.route.id),
-          name: `${child?.name ?? namesOf(member).modelName} · ${owner.route.name}`,
+          referenceModelName: modelName,
+          name: `${modelName} · ${owner.route.name}`,
           detail: [t('modelGroups.settings.routeTypeProvider'), t('modelGroups.sourceCount', { count: activeSourceCount })].join(' · '),
           ...(onOpenSourceRoute ? { open: () => onOpenSourceRoute(owner.route.id), openLabel: t('modelGroups.overview.openRoute', { name: owner.route.name }) } : {}),
         });
@@ -902,7 +922,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       const candidate = node.candidate!;
       Object.assign(node, openProvider(candidate, namesOf(candidate).sourceLabel));
       if (candidate.agentDeviceId) {
-        addRemoteLanding(node.id, candidate);
+        addRemoteLanding(node, candidate);
         continue;
       }
       const name = namesOf(candidate).sourceLabel;
@@ -1015,7 +1035,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       const candidate = node.candidate!;
       Object.assign(node, openProvider(candidate, namesOf(candidate).sourceLabel));
       if (candidate.agentDeviceId) {
-        addRemoteLanding(node.id, candidate);
+        addRemoteLanding(node, candidate);
         continue;
       }
       const picked = memberAccounts.get(node.id);
@@ -1772,7 +1792,7 @@ const NO_DECISIONS: readonly ModelGroupDecision[] = [];
 export function useRelationGraphData(
   config: ModelGroupsConfig,
   decisions: readonly ModelGroupDecision[] = NO_DECISIONS,
-  { enabled = true, refreshKey = null, onlyProviders, standalonePickedAccounts, extraStandalone, sharedLive, passiveQuota = false }: {
+  { enabled = true, refreshKey = null, onlyProviders, standalonePickedAccounts, extraStandalone, sharedLive, passiveQuota = false, quotaActive = true }: {
     enabled?: boolean;
     refreshKey?: unknown;
     onlyProviders?: readonly string[];
@@ -1780,6 +1800,7 @@ export function useRelationGraphData(
     sharedLive?: LiveSourceQuota;
     extraStandalone?: readonly StandaloneProvider[];
     passiveQuota?: boolean;
+    quotaActive?: boolean;
   } = {},
 ) {
   const userRoutes = useMemo(() => config.routes.filter((route) => !route.parent), [config]);
@@ -1793,9 +1814,9 @@ export function useRelationGraphData(
   const ownLive = useLiveSourceQuota(sharedLive ? [] : probes, refreshKey, passiveQuota);
   const live = sharedLive ?? ownLive;
 
-  const { providers } = useProviders();
-  const engines = usePluginEngines();
-  const providerGroups = useLocalProviderGroups();
+  const { providers } = useRouteProviders();
+  const engines = useRoutePluginEngines();
+  const providerGroups = useRouteProviderGroups();
   const localUsable = useMemo(() => providers.filter((provider) => provider.connected && !provider.suspended && !provider.removed
     && !provider.subscriptionPoolAlias), [providers]);
   const localPooled = useMemo(() => localUsable.filter((provider) => !!provider.subscriptionAccountPool
@@ -1829,7 +1850,7 @@ export function useRelationGraphData(
     }
     return ids.filter((id) => wanted.has(id));
   }, [enabled, localPooled, pooledEngines, standalonePickedAccounts, passiveQuota, localUsable, onlyKey, config, providerGroups]);
-  const pools = useProviderAccountPools(poolIds, passiveQuota ? refreshKey : null);
+  const pools = useRouteAccountPools(poolIds, passiveQuota ? refreshKey : null, quotaActive);
   const remoteTargets = useMemo((): RemoteAccountPoolTarget[] => {
     const out: RemoteAccountPoolTarget[] = [];
     if (!enabled) return out;
@@ -1856,14 +1877,14 @@ export function useRelationGraphData(
     }
     return out;
   }, [enabled, onlyKey, config, userRoutes, providerRoutes, namesOf, localUsable, providerGroups]);
-  const remotePools = useRemoteProviderAccountPools(remoteTargets);
+  const remotePools = useRemoteProviderAccountPools(remoteTargets, quotaActive);
   const shareIds = useMemo(() => (enabled ? [
     ...[...userRoutes, ...providerRoutes.flatMap((item) => item.children)]
       .flatMap((route) => route.candidates)
       .flatMap((candidate) => providerShareIdOfAgentDeviceId(candidate.agentDeviceId) ?? []),
     ...(extraStandalone ?? []).flatMap((item) => providerShareIdOfAgentDeviceId(item.agentDeviceId) ?? []),
   ] : []), [enabled, userRoutes, providerRoutes, extraStandalone]);
-  const shareQuota = useShareQuotaAccounts(shareIds);
+  const shareQuota = useShareQuotaAccounts(shareIds, quotaActive);
   const standalone = useMemo((): StandaloneProvider[] => {
     const inRoute = new Set((config.sourceRoutes ?? []).filter((route) => !route.hidden)
       .flatMap((route) => route.sources.filter((source) => isMergedRouteSource(source) && !source.agentDeviceId).map((source) => source.providerId)));

@@ -16,6 +16,45 @@
 - 先部署兼容服务端再发布客户端；新客户端连接未声明支持的旧服务端不探测新接口，保留原换证周期与有界展示，旧客户端忽略能力位。仅官方跨区 HTTP 接口增加能力，不改变同区域、Agent-Net、自建 relay 或跨端帧格式。
 - 回归入口为 Desktop `providerShareCrossRegion.test.ts` 与 Server `providerShareCrossRegionRoutes.test.ts`，覆盖超过展示期限后的新名单、旧连接与凭证保持、失败不续期、身份隔离及撤权。
 
+## 本机 Agent API 临时会话
+
+本机应用通过 [v1 客户端](../../scripts/examples/local-agent-client.mjs) 向同一实例的 `/rpc` 请求 `capabilities`。仅当返回结果满足 `features.ephemeralSessions === true` 时，才向 `session/open` 传入 `ephemeral: true`。旧实例可能忽略新字段并创建永久恢复记录。依赖临时会话的客户端遇到缺失或不支持的能力位时应停止打开会话，实例变化后重新探测。
+
+已授权客户端可以这样打开一次审查会话。这里的 `model.id` 取自本次连接的 `models` 结果，`cwd` 为现有目录的绝对路径。
+
+```js
+const capabilities = await client.request('capabilities');
+if (capabilities.features?.ephemeralSessions !== true) throw new Error('需要支持临时会话的 Cindy');
+const { sessionId } = await client.request('session/open', {
+  sessionId: crypto.randomUUID(), cwd, model: model.id,
+  ephemeral: true, toolPolicy: 'client-only', tools: [],
+});
+try {
+  await client.request('send', { sessionId, parts: [{ type: 'text', text: prompt }] });
+  let cursor = 0;
+  for (;;) {
+    const batch = await client.request('events', { sessionId, cursor });
+    cursor = batch.cursor;
+    for (const { event } of batch.events) {
+      if (event.type === 'text') process.stdout.write(event.data);
+    }
+    const end = batch.events.find(({ event }) => event.type === 'turn_end');
+    if (end) {
+      if (end.event.data.status !== 'completed') throw new Error(end.event.data.status);
+      break;
+    }
+  }
+} finally {
+  await client.request('session/close', { sessionId });
+}
+```
+
+- `ephemeral` 可省略，显式传入时必须为布尔值。`true` 与任何 `resume` 字段互斥，含空串或 `null`。参数冲突或类型不符返回 `INVALID_REQUEST`。省略或传 `false` 保留原来的恢复协议，关闭后仍可用返回的 `id` 恢复。
+- 临时打开返回 `{ sessionId, resumed: false }`。连接启用了创建可见任务时仍额外返回 `cindySessionId`，任务和消息按原偏好保存。两个会话编号都不能用作恢复凭据。临时请求不查找、分配、返回或写入本机 API 恢复绑定，已有 4096 条记录也能打开，不淘汰旧记录。打开、发送和回合结束都不因此改写授权文件。
+- 连接授权、账号边界、请求去重、工具策略与 16 个活动会话的总上限不变。客户端仍须在结束或异常时关闭会话。收到 `turn_end` 后也可以继续发送。HTTP 断开不会立即关闭会话，超过 3 分钟没有会话请求时服务端会回收。撤销授权、退出服务时也会关闭运行时。收到 `RUNTIME_CLOSE_UNCONFIRMED` 表示清理尚未确认。
+- 在本机执行且未创建可见任务的临时会话使用独立临时目录，关闭时清理输入文件和使用该目录的 Codex 原生历史。同一活动会话在更新指令或重建引擎时仍可内部接续。此能力不保证崩溃后清除文件，也不控制可见任务、其他引擎、远程执行端或供应商的历史和日志。
+- `client-only` 保持所选模型，只注册调用方提供的应用工具。引擎仍可能提供 MCP 资源查询、提问等协议工具。不要把它视为系统级沙箱。共享执行端须支持 `localApplication`，旧端会返回 `REMOTE_AGENT_PEER_TOO_OLD`。缺少隔离工具目录的 Codex 执行端会拒绝启动。调用方应报告失败，不能自动改用 `native` 或换模型。
+
 ## 本机应用使用远程 ACP 插件引擎
 
 - 远程 ACP 的 Skill 列表和斜杠展开共用启动授权。控制端从伙伴配置推导 `options.acpSkillsAllowed: true`，新宿主仅接受布尔值 `true`。旧控制端缺少此字段时，宿主关闭这两项能力。隔离伙伴首次启动和重连时，若宿主声明 `pluginEngineHostedSkills`，还须声明 `pluginEngineSkillPolicy` 才能开任务。
@@ -59,6 +98,9 @@ Desktop BYOK 任务复用 `hostModelRouting` 会话契约：只有安装回执�
 企业 BYOK 目录 v3 可选能力 `byok_plugin_engines` 使用现有 `X-Cindy-Model-Capabilities` 请求头。服务端在 v3 响应顶层以 `capabilities: ["byok_plugin_engines"]` 确认能力，声明并收到确认的客户端接收供应商 `pluginEngine: { market: "organization", pluginId, ghostId, name }` 和模型 `pluginEngine: { wireProtocol: "anthropic-messages" }`。模型可仅有插件引擎，此时 `agents: []`，不伪造内置引擎路由；未协商时保留原解析规则。能力集合随目录缓存保存，能力变化不做同 revision 内容比较。缓存不能授予本次运行的绑定授权；请求失败或旧服务端返回未确认能力的目录时，仍可保留本次运行最后一次确认的绑定。旧响应照常更新普通模型，但不能授予新绑定或判定解绑。同一供应商的连接换代不撤销绑定；如果旧响应明确给出的模型 nativeApi 与已确认的 wireProtocol 不同，则在本次运行中按供应商与模型暂停该插件路由；后续未确认的目录即使显示格式匹配、没有给出格式或省略了模型，也不会解除暂停。重新收到确认能力且通过校验的目录时再判断；切换账号清除暂停记录。模型行手动重试或审阅安装会先刷新目录；没有取到确认时只提示稍后再试，不开始安装。已经关联的成员安装不能借未知状态恢复到不限供应商。账号切换时绑定授权失效。绑定要求当前企业市场、ghostId 和已核实的 pluginId 交付身份；规范 ID 对应市场区域别名时，以按规范 ID 请求返回的实际交付 ID 写入账本和维护路径，另记规范绑定 ID。非法绑定或模型插件字段暂停授权而不解释为解绑，未协商或未成功取得实时目录同样不触发卸载；管理员授权不写入成员批准回执。绑定安装复用市场下载与账本，按 ID 取详情，不依赖市场可见列表或默认安装开关。后续维护使用账本内 pluginId 经 `POST /api/plugins/resolve?usage=none` 获取版本摘要与下架通知，复用现有空闲静默升级与下架卸载流程。绑定安装由供应商管理，解绑先撤权再卸载；此前已有的成员安装不接管，解绑后仅按独立成员批准恢复旧行为。
 
 BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改写为当次授权模型；真凭证只在 Main 向受信任 HTTPS 上游注入，不跟随重定向。保留 BYOK 专有 `byok_relay_*` 错误码和错误脱敏规则。不新增 ACP、Device Link 通道或发送失败码；启动时撤权的消息沿用「未发送」，只有手动重试才重新校验。同账号远程操作及共享访客输入仍以执行电脑当前账号复核授权和归属用量；第一版不支持 Node Host 上的 BYOK、跨电脑执行或通过供应商分享借用。`models.byokPluginRelay` 只说明宿主支持企业 BYOK，不表示某条路由可用。
+
+
+仅当前企业目录明确绑定的 Anthropic Messages 模型使用目录思考档位。ACP `session/new`、`session/load`、`session/resume`、`session/prompt` 可附带 `_meta.cindy.byokModelEffort: { efforts, effort }`，其中 `efforts` 是目录声明的有效档位，`effort` 是当前任务档位，未指定时为 `null`。未声明有效档位时省略此扩展。插件可以忽略它，宿主不要求回执，也不为这条路径调用 `session/set_config_option`。本机转发向缺少 `output_config.effort` 的请求补入当前档位，保留插件提交的字段；其他 ACP 任务和非绑定转发沿用原来的请求和配置协商。
 
 ## 插件下载确认
 
@@ -107,7 +149,7 @@ BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改�
 
 - `device-link:file-peer` 的 `open` 请求追加可选字段 `preview?: { maxWidth?: number; format?: 'webp' }`（`maxWidth` 限幅 `128..1600`，默认 `1024`；`format` 仅接受 `'webp'`）。未知或非法 `preview` 字段忽略并平滑降级为返回原文件，绝不拒绝请求；携带 `range` 时忽略 `preview`。
 - `open` 响应追加可选字段 `preview?: true`（仅在实际返回转码后的 WebP 预览字节时设置），其 `size` 与 `mimeType`（`image/webp`）严格匹配实际预览字节且省略原文件 `version`；静态光栅图以外（GIF / SVG / 音视频 / 普通文件）、小图（`≤ 16 KiB`）、`sharp` 不可用/失败/超时或转码结果不小于原图时自动回退原文件且不带 `preview: true`。
-- 旧被控端忽略 `open.preview` 照常返回原文件，新控制端正常解码渲染；旧控制端不发送 `preview`，新被控端行为不变。移动端仅在聊天内联图片预览路径传 `preview`，全屏原图/保存/分享/文件下载不传 `preview`，且本地预览缓存与原图缓存严格分键隔离。自建中转（`@cindy/device-link-relay`）经原通道透传，无需修改中转帧格式。
+- 旧被控端忽略 `open.preview` 照常返回原文件，新控制端正常解码渲染；旧控制端不发送 `preview`，新被控端行为不变。移动端与桌面端仅在聊天内联图片预览路径传 `preview`，全屏原图/保存/复制/分享/文件下载不传 `preview`，且本地预览缓存与原图缓存严格分键隔离。自建中转（`@cindy/device-link-relay`）经原通道透传，无需修改中转帧格式。
 
 ## 新建任务自定义路由与插件引擎默认同步
 
@@ -252,3 +294,41 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 - 新增同账号 Device Link 交互通道 `maker:session:create-and-enqueue`（`CREATE_SESSION_AND_ENQUEUE_CHANNEL`），沿用 `maker:create-session` 同等的 `workingDir` 路径守卫与 SSH 目录解析；Desktop 与 Node Host 共用零 Electron 核心 `sessionCreateAndEnqueueCore.ts`，按 `(id, firstMessage.clientId)` 幂等在电脑本地一次完成会话检查、模型组解析、供应商登录态校验、worktree 异步准备（`handoffProvisioningHolder` 后台建库与落盘不阻塞回包）、建库与首条消息持久化入队，并返回 `{ status: 'accepted' | 'archived' | 'deleted', sessionId, workDir, agentKind, session, projection }`。
 - 旧被控端对该通道返回 `CHANNEL_NOT_ALLOWED` / `UNKNOWN_CHANNEL` / `UNSUPPORTED_CAPABILITY` 时，手机端按 `(deviceId, connectionEpoch)` 记录不支持并立即回退至既有分步新建流程，无感知降级；旧控制端不调用该通道，行为不变。
 - 既有通道 `maker:input:enqueue` 在远控调用路径追加可选返回字段 `inputDeliveryVersion: 1` 与 `accepted: true`（仅增量扩展，旧控制端忽略未知字段）；对带 `durableDelivery: true` 的远控入队，电脑端在幂等落库后立即返回回执，将远端 OSS 附件二次物化、auto-title 资格预检与 Agent 唤醒后移至异步阶段。无 relay 帧变更或数据库迁移。
+
+## 远程设置新增设置域（`gitSafetyMode`、`codexCompaction`）
+
+- Desktop 被控端在远程设置的 `open` 响应与设置网页 `connect` 的 `domains` 中追加两个设置域：`gitSafetyMode`（`{ mode: 'off' | 'existing-git' | 'all-projects' }`，经 `git-safety` 设置段读写，与本机三档选择一致）和 `codexCompaction`（`{ serverEnabled: boolean }`，未自定义时读作 `true`，清除即恢复默认）。Node Host 仍不申报设置域。
+- 旧控制端按自身已知设置域过滤，忽略新域，旧的布尔 `gitSafety` 域保留不变；新控制端连接旧被控端时，因对方未申报新域而不显示 Git 安全与 Codex 压缩，行为与之前一致。
+- 远程「关于」页的自动更新策略不新增设置域，复用现有 `device-link:peer-app-update:v1` 的 `status` 与 `set-policy`；被控端未声明 `canManageAutoUpdate: true` 或为 Node Host 时不显示。
+- 申报列表现为 60 个（含 2 个已退役域）。`cloudClientCapabilitiesSchema.domains` 与设置网页 `batchDomains` 上限均为 64，超过后经云端与设置网页路径的连接会被旧端拒绝（device-link 路径不限数量）；以后新增设置域前须先核对余量，必要时改为按需申报。
+
+## 远程设置管理被控电脑的智能路由（`cloud:model-groups:v1`）
+
+- 新增云端私有 device-link 通道 `cloud:model-groups:v1`（`CLOUD_MODEL_GROUPS_CHANNEL`），不进入 `packages/device-link` allowlist，只在被控端本机注册，和 `cloud:provider-settings:v1` 同一套门禁：入口校验调用方是当前账号拥有者（否则 `PERMISSION_DENIED`，换人后 `OWNER_CHANGED`），写入走 `runReportedRemoteChange` 维护闸门。
+- 请求为 `{ op: 'read' }` 或 `{ op: 'save', ownerGeneration, revision, update }`。`read` 返回 `{ status: 'ready' | 'unreadable', ownerGeneration, revision, config, supportedOps }`，`config` 是被控端完整的智能路由配置（含隐藏的自动路由，控制端自行过滤显示），响应超过 512 KiB 时返回 `SETTINGS_RESPONSE_TOO_LARGE`；`save` 的 `update` 超过 384 KiB 时在写入前返回 `INVALID_PARAMS`，为保存后的完整配置（含自动路由与 `autoModelPriorities`）留出回包余量。`save` 的 `update` 与本机 `model-groups:set` 同一解析与校验（含 `sourceRouteEdits`），只在 `revision` 与被控端配置文件当前 HMAC 修订一致、拥有者代次未变时提交；修订不一致返回 `REVISION_CONFLICT`（已登记为 IPC 错误码），控制端只在这个错误码下重读一次、且仅在同一拥有者代次下重放本次修改；超时等结果不明的错误不重放，避免已落盘的修改被再次应用。其余错误原样上抛、未知错误统一为 `PRECONDITION_FAILED` 且不泄露细节。控制端丢弃在一次保存发出前开始、却在其后返回的读取结果。
+- 实时选路与额度沿用已在 allowlist 的 `model-groups:resolve`（`dryRun`、`cachedQuota`、`passiveQuota`）；订阅账号额度沿用 `maker:subscription-accounts` 的只读 `read`。本机 `model-groups:set` 仍不对远程开放。
+- Desktop 与 Node Host 都注册该通道：Host 经 `/api/model-groups/settings-read`、`/api/model-groups/settings-save` 复用桌面同一核心，`settings-save` 缺少非空 `revision` 时直接拒绝；`settings-read` 可在维护暂停期间读取，`settings-save` 被暂停拒绝。保存成功后两端都推送 `maker:provider:changed`，控制端据此重读。
+- 旧被控端未注册通道，返回 `DEVICE_LINK_CHANNEL_NOT_ALLOWED`，新控制端视为不支持，不显示「智能路由」入口，不回退到其他写入路径；被控端返回 `unreadable` 或暂时读不到时同样不显示入口；旧控制端不调用该通道，行为不变。relay 不检查通道名，无 relay 帧、服务端或数据库迁移改动。
+- 测试：`instance-runtime/__tests__/modelGroupsChannel.test.ts`（读写、修订冲突、拥有者变更、维护闸门、错误透传与隐藏），`model-groups/__tests__/store.test.ts`（按修订原子提交），`cloud-settings/__tests__/remoteModelGroupsStore.test.ts`（控制端重读重放与拥有者隔离），`cloud-settings/__tests__/remoteSmartRouting.test.tsx`（远程页打开路由、保存只写被控端；旧端不显示入口），Host `service.test.mjs`（维护暂停时拒绝保存）。
+
+## 同账号远控端按需触发电脑模型自动刷新
+
+- `REMOTE_INVOKE_ALLOWLIST` 与 `BACKGROUND_INVOKE_CHANNELS` 追加既有通道 `maker:provider:models-auto-refresh`；不进入分享访客白名单（`SHARE_LIGHTWEIGHT_INVOKE_CHANNELS`、`sharedTaskDispatch`、`providerShareDispatch`），且桌面 `providerHandlers` 仅对同账号 owner 控制端（`isDeviceLinkInvoke() && readDeviceLinkModelSelectionOrigin() === 'owner'`）放行，并由 `providerModelRefreshCore` 限定仅接受 `'model-selector-open'`，异步触发受 30 分钟冷却与 ETag 条件请求保护的刷新后立即返回 `{ ok: true }`，目录或供应商模型实际变化时经既有 `maker:provider:changed` 推送同步给控制端。
+- 旧被控端或未挂载该通道的 Node Host 返回 `CHANNEL_NOT_ALLOWED` / `DEVICE_LINK_CHANNEL_NOT_ALLOWED` 时，手机端与远控桌面端按连接/设备静默缓存不支持状态并降级为既有只读拉取，不重试刷屏也不报错；旧控制端不调用该通道，行为不变。无新通道名、relay 帧或数据库迁移。
+
+## 移动端视频兼容转码（`videoCompat`）与流式上传复用（`reusable`）
+
+- `device-link:file-peer` 的 `open`、`device-link:media:fetch` 及 `file-browser:remote-op` 的 `exportFileStart` 均追加可选 append-only 字段 `videoCompat?: 'mp4'`；`device-link:media:fetch` 与 `exportFileStart` 另追加可选布尔字段 `reusable?: boolean`（`exportFileStart` 还接受可选 `skipCache?: boolean`，`exportFileStatus` 在完成态追加可选 `mimeType?: string`）。非 `'mp4'` 的 `videoCompat` 静默忽略并回退原文件，不拒绝请求。
+- 被控端（Desktop）在收到 `videoCompat: 'mp4'` 且源文件为 `.webm` / `video/webm` 且体积 ≤ 256 MiB 时，经单飞按需转码为 faststart H.264/AAC `.mp4`（优先 `ffmpeg`，显式限定 `-protocol_whitelist file -f matroska,webm`；未安装时对 ≤ 64 MiB 源文件自动回退至 Electron 隐藏宿主进程 WebCodecs + 纯 TS WebM 解复用与 MP4 封装，结果以 `0o600` 写入用户私有临时目录 `os.tmpdir()/cindy-video-compat-<uid>-v1` 的受限 LRU 缓存，缓存键绑定源文件 `sourceVersion`），并统一返回兼容 MP4 的 `size`、`mimeType: 'video/mp4'` 与与 `fileVersion` 一致的确定性 64 位十六进制 `version`；`file-peer` 的 `open + range` 在校验 `range.version` 前即切至兼容 MP4，确保 P2P 分片流播与 `prepare` 元数据一致。转码失败或超限时平滑回退原 `.webm`，不阻断请求。
+- `reusable: true` 仅用于流式预览上传，将 `xdt-file://` 与 `exportFileStart` 的云端对象复用缓存及在途单飞与 `stream: false`（下载后即删对象）严格隔离，避免移动端重试时从头重传；下载/分享原文件不传 `videoCompat` 与 `reusable`，始终返回原始未转码文件。
+- 兼容性：旧被控端在 `file-peer`、`media:fetch` 与 `exportFileStart` 上忽略未知字段并照常返回原 `.webm`；旧桌面端共享任务 `sharedTaskDispatch` 对 `media:fetch` 参数有白名单校验，故移动端对 `isSharedTaskPeer(deviceId)` 省略 `videoCompat` 与 `reusable`（新桌面端 `sharedTaskDispatch` 已放行两字段）；旧控制端不发送新字段，行为不变。两端针对 `videoCompat: 'mp4'` 与 `prepareOnly: false` 将 `media:fetch` 及 `file-peer` `open` 的调用/宿主超时基准提升至 120s。无新通道、relay 帧或服务端改动。
+
+## 同账号远控 PR 状态与关联变更推送（`git-context:pr-status-changed`、`git-context:pr-refs-changed`）
+
+- 同账号 Device Link 推送白名单追加既有内部推送通道 `git-context:pr-status-changed`（载荷为经 `withoutPrMetadata` 剥离后的 `PrStatusResult`）与 `git-context:pr-refs-changed`（载荷为 `{ sessionId }`），均归属 `sessions` 主题，并在派发前校验当前账号 `ownerStamp` 且严格排除跨账号 scoped peer 与共享任务访客。
+- Desktop 嵌入模式与 Node Host（含客户端模式本地窗口转发）同步接入两通道推送，由 `createPrStatusBroadcastGate` 按内容摘要去重，profile hold 期间不外发；Desktop 远控 `PrRefsContext` 与 Mobile `DeviceLinkContext` / `homeSessionPrStore` 收到后按账号与 `observedAt` 防倒退立即同步本地 PR 缓存、会话底部 PR 条与消息内 PR 插件卡。
+- 旧被控端不发送这两条推送时，新控制端继续沿用既有轮询与同屏插件卡联动同步；旧控制端不认识这两条推送通道时安全忽略，行为不变。自建中转按原通道透传，不新增 invoke 通道、relay 帧或数据库迁移。
+
+## 普通任务的跨电脑模型目录快照
+
+工具发现沿用 `maker:orca:remote-worker:caps` 和 `maker:orca:remote-worker:models`。执行端声明 `modelCatalogSnapshot: true` 后，发起端可传 `snapshotOnly: true` 避免主动发现供应商及刷新路由，可传 `omitLocations: true` 跳过供应商位置枚举。两个字段省略时沿用完整目录语义。旧执行端和未实现快照的 Host 不声明能力，工具发现省略该电脑的候选，普通任务创建和显式完整目录查询仍可用。每次显式跨电脑发现最多一次能力查询和一次目录查询，沿用原有同账号控制权限与通道。

@@ -31,6 +31,7 @@ export interface HandoffSourceMessage {
   content: unknown;
   createdAt: number;
   rowid?: number;
+  refusedTurnStart?: { createdAt: number; rowid: number };
   toolUseId?: string | null;
   agentMeta?: unknown;
 }
@@ -695,6 +696,8 @@ function imContextForHandoff(message: HandoffSourceMessage): string[] {
 }
 
 interface ReplayRecord {
+  scheduleId?: string;
+  toolId?: string;
   label: string;
   text: string;
   marker?: string;
@@ -748,8 +751,14 @@ export function isHandoffSafetyRefusal(msg: HandoffSourceMessage): boolean {
     || isProviderSafetyRefusalError(text, error?.reason);
 }
 
+function refusedUserAtSwitch(row: HandoffSourceMessage): string | undefined {
+  if (row.role !== 'agent_switch') return;
+  const content = asRecord(parseJsonObjectString(row.content));
+  return typeof content?.refusedTurnClientId === 'string' ? content.refusedTurnClientId.trim() || undefined : undefined;
+}
+
 function isRefusalTurnBoundary(row: HandoffSourceMessage): boolean {
-  if (row.role === 'agent_switch') return true;
+  if (row.role === 'agent_switch') return !!refusedUserAtSwitch(row);
   if (row.role !== 'user') return false;
   return !hasSubagentParent({ agentMeta: asRecord(parseJsonObjectString(row.agentMeta)) });
 }
@@ -786,14 +795,28 @@ function refusedTurnFragmentSet(
     }
   }
   const explicitIds = normalizeRefusedUserClientIds(stripAfterRefusedUserClientId);
-  for (const row of messages) {
-    if (row.role !== 'agent_switch') continue;
-    const content = asRecord(parseJsonObjectString(row.content));
-    const boundaryRefusedId = typeof content?.refusedTurnClientId === 'string'
-      ? content.refusedTurnClientId.trim()
-      : '';
-    if (boundaryRefusedId && !explicitIds.includes(boundaryRefusedId)) {
+  const currentRefusedIds = new Set(explicitIds);
+  const lastRefusalByUser = new Map<string, number>();
+  const firstTurnBoundary = messages.findIndex(isRefusalTurnBoundary);
+  for (const [index, row] of messages.entries()) {
+    const boundaryRefusedId = refusedUserAtSwitch(row);
+    if (!boundaryRefusedId) continue;
+    const previousRefusal = lastRefusalByUser.get(boundaryRefusedId);
+    lastRefusalByUser.set(boundaryRefusedId, index);
+    if (!explicitIds.includes(boundaryRefusedId)) {
       explicitIds.push(boundaryRefusedId);
+    }
+    if (row.refusedTurnStart || index === firstTurnBoundary || previousRefusal !== undefined) {
+      const start = row.refusedTurnStart;
+      for (let j = start ? 0 : (previousRefusal ?? -1) + 1; j < index; j++) {
+        const fragment = messages[j]!;
+        if (!start || fragment.createdAt > start.createdAt
+          || (fragment.createdAt === start.createdAt && (fragment.rowid ?? Infinity) > start.rowid)) {
+          if (refusedUserAtSwitch(fragment) === boundaryRefusedId) continue;
+          if (isRefusalTurnBoundary(fragment)) break;
+          dropped.add(fragment);
+        }
+      }
     }
   }
   for (const targetClientId of explicitIds) {
@@ -805,9 +828,13 @@ function refusedTurnFragmentSet(
         break;
       }
     }
+    const lastRefusal = lastRefusalByUser.get(targetClientId);
+    if (userIndex < 0 && currentRefusedIds.has(targetClientId)) userIndex = lastRefusal ?? -1;
     if (userIndex < 0) continue;
-    for (let j = userIndex + 1; j < messages.length; j++) {
+    const end = currentRefusedIds.has(targetClientId) ? messages.length : lastRefusal ?? messages.length;
+    for (let j = userIndex + 1; j < end; j++) {
       const row = messages[j]!;
+      if (refusedUserAtSwitch(row) === targetClientId) continue;
       if (isRefusalTurnBoundary(row)) break;
       dropped.add(row);
     }
@@ -956,6 +983,9 @@ function replayRecord(
       return {
         label: source ? `[User · ${source}]` : '[User]',
         text: combinedText,
+        ...(origin?.kind === 'scheduler' && typeof origin.scheduleId === 'string'
+          && origin.scheduleId && !origin.scheduleId.startsWith('hook:') && !marker
+          ? { scheduleId: origin.scheduleId } : {}),
         ...(marker ? { marker } : {}),
       };
     }
@@ -975,8 +1005,8 @@ function replayRecord(
       const id = includeToolResults ? toolUseIdOf(msg, content) : '';
       const label = `[Tool] ${name}${id ? ` (id=${id})` : ''}`;
       return content?.input === undefined
-        ? { label, text: '' }
-        : { label: `${label}:`, text: excerpt(toolResultText(content.input, true), HANDOFF_TOOL_USE_INPUT_MAX_CHARS) };
+        ? { label, toolId: id, text: '' }
+        : { label: `${label}:`, toolId: id, text: excerpt(toolResultText(content.input, true), HANDOFF_TOOL_USE_INPUT_MAX_CHARS) };
     }
     case 'tool_result': {
       if (!includeToolResults) return;
@@ -989,6 +1019,7 @@ function replayRecord(
         const outcome = extractCommandOutcome(content) ?? 'ok';
         const status = isFailedOutcome(outcome) ? 'failed' : 'ok';
         return {
+          toolId: id,
           label: `[Tool result${id ? ` id=${id}` : ''}; compacted]`,
           text: `(older tool output compacted: ~${bytes}, ${status})`,
           outcome,
@@ -997,6 +1028,7 @@ function replayRecord(
       const text = toolResultText(content?.fullText ?? content?.output ?? content?.content ?? msg.content);
       const status = content?.isError === true ? 'failed' : 'recorded; verify outcome from result';
       return {
+        toolId: id,
         label: `[Tool result${id ? ` id=${id}` : ''}; ${status}]`,
         text: text || '(no text result retained)',
         outcome: extractCommandOutcome(content ?? { fullText: text }),
@@ -1140,13 +1172,43 @@ interface SelectedLine {
   bytes: number;
 }
 
-function condenseReplay(
+function latestHandoffIndexes(entries: ReplayEntry[]): number[] {
+  const latest = (role: string) => entries.findLastIndex(entry => entry.role === role && !!entry.record);
+  const result = latest('tool_result');
+  const id = entries[result]?.record?.toolId;
+  const paired = id ? entries.findLastIndex((entry, index) =>
+    index < result && entry.role === 'tool_use' && entry.record?.toolId === id) : -1;
+  return [...new Set([latest('assistant'), result, paired, latest('tool_use')])].filter(index => index >= 0);
+}
+
+function abbreviateScheduledRepeats(entries: ReplayEntry[]) {
+  const latest = new Map<string, number>();
+  const repeats = new Map<number, number>();
+  const revised = entries.slice();
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i]!;
+    const record = entry.record;
+    if (!record?.scheduleId || record.text.length <= HANDOFF_USER_EXCERPT_CHARS) continue;
+    const key = JSON.stringify([record.scheduleId, record.label, record.text]);
+    const original = latest.get(key);
+    if (original === undefined) {
+      latest.set(key, i);
+      continue;
+    }
+    repeats.set(i, original);
+    revised[i] = { ...entry, record: { ...record, text: '(Same scheduled instruction repeated later.)' } };
+  }
+  return { revised, repeats };
+}
+
+function selectReplay(
   entries: ReplayEntry[],
   charRoom: number,
   effectiveCharScale: number,
   unitRoom: number,
   byteRoom: number,
-): string[] {
+  priority: readonly number[],
+) {
   const selected: Array<SelectedLine | undefined> = Array(entries.length).fill(undefined);
   const emptyChars = charRoom - (entries.length ? REPLAY_GAP_CHARS : 0);
   const emptyUnits = unitRoom - (entries.length ? REPLAY_GAP_UNITS : 0);
@@ -1161,7 +1223,9 @@ function condenseReplay(
     return Number(leftGap) + Number(rightGap) - 1;
   };
 
-  const insertionOverhead = (index: number) => {
+  const lineOverhead = (index: number) => {
+    const previous = selected[index];
+    if (previous) return { chars: -previous.line.length, units: -previous.units, bytes: -previous.bytes };
     const delta = gapDelta(index);
     return {
       chars: 1 + delta * REPLAY_GAP_CHARS,
@@ -1171,22 +1235,12 @@ function condenseReplay(
   };
 
   const keep = (index: number, line: string): boolean => {
-    const previous = selected[index];
+    const overhead = lineOverhead(index);
     const lUnits = tokenUnits(line);
     const lBytes = utf8Bytes(line);
-    let costChars: number;
-    let costUnits: number;
-    let costBytes: number;
-    if (previous === undefined) {
-      const overhead = insertionOverhead(index);
-      costChars = line.length + overhead.chars;
-      costUnits = lUnits + overhead.units;
-      costBytes = lBytes + overhead.bytes;
-    } else {
-      costChars = line.length - previous.line.length;
-      costUnits = lUnits - previous.units;
-      costBytes = lBytes - previous.bytes;
-    }
+    const costChars = line.length + overhead.chars;
+    const costUnits = lUnits + overhead.units;
+    const costBytes = lBytes + overhead.bytes;
     if (costChars > remChars || costUnits > remUnits || costBytes > remBytes) return false;
     selected[index] = { line, units: lUnits, bytes: lBytes };
     remChars -= costChars;
@@ -1204,10 +1258,10 @@ function condenseReplay(
   ): boolean => {
     const record = entries[index]!.record!;
     const previous = selected[index];
-    const overhead = previous === undefined ? insertionOverhead(index) : null;
-    const availChars = remChars - reserveChars + (previous ? previous.line.length : -overhead!.chars);
-    const availUnits = remUnits - reserveUnits + (previous ? previous.units : -overhead!.units);
-    const availBytes = remBytes - reserveBytes + (previous ? previous.bytes : -overhead!.bytes);
+    const overhead = lineOverhead(index);
+    const availChars = remChars - reserveChars - overhead.chars;
+    const availUnits = remUnits - reserveUnits - overhead.units;
+    const availBytes = remBytes - reserveBytes - overhead.bytes;
     if (availChars < record.label.length) return false;
     const sepLen = record.text ? 1 : 0;
     const maxBodyChars = Math.min(textLimit, availChars - record.label.length - sepLen, record.text.length);
@@ -1312,6 +1366,8 @@ function condenseReplay(
     recentToolReserveBytes = Math.floor(outcomeReserveBytes * 0.75);
   }
 
+  for (const index of priority) keepExcerpt(index, HANDOFF_RECENT_TOOL_EXCERPT_CHARS);
+
   const recentStart = users.at(-HANDOFF_RECENT_TURNS) ?? 0;
   const largeRecordLimit = Math.floor(effectiveCharScale * HANDOFF_TOOL_RESULT_MAX_FRACTION);
   const assistantsToExpand: number[] = [];
@@ -1320,7 +1376,7 @@ function condenseReplay(
     const entry = entries[index]!;
     if (entry.role !== 'assistant' || !entry.record) return;
     const line = replayLine(entry.record);
-    const overhead = selected[index] === undefined ? insertionOverhead(index) : { chars: 0, units: 0, bytes: 0 };
+    const overhead = lineOverhead(index);
     if (
       recent &&
       line.length + overhead.chars <= remChars - recentToolReserveChars &&
@@ -1330,18 +1386,14 @@ function condenseReplay(
     ) {
       return;
     }
-    if (
-      keepExcerpt(
-        index,
-        HANDOFF_ASSISTANT_EXCERPT_CHARS,
-        recent ? recentToolReserveChars : 0,
-        recent ? recentToolReserveUnits : 0,
-        recent ? recentToolReserveBytes : 0,
-      ) &&
-      recent
-    ) {
-      assistantsToExpand.push(index);
-    }
+    keepExcerpt(
+      index,
+      HANDOFF_ASSISTANT_EXCERPT_CHARS,
+      recent ? recentToolReserveChars : 0,
+      recent ? recentToolReserveUnits : 0,
+      recent ? recentToolReserveBytes : 0,
+    );
+    if (recent && selected[index]) assistantsToExpand.push(index);
   };
   const keepTool = (index: number, recent: boolean) => {
     const entry = entries[index]!;
@@ -1350,21 +1402,20 @@ function condenseReplay(
     const limit = entry.role === 'tool_result' ? largeRecordLimit : Infinity;
     const full = replayLine(record);
     if (recent && full.length <= limit && keep(index, full)) return;
-    if (
-      recent &&
-      limit !== Infinity &&
-      keepExcerpt(index, Math.min(HANDOFF_RECENT_TOOL_EXCERPT_CHARS, limit - record.label.length - 1))
-    ) {
-      toolsToExpand.push(index);
-      return;
+    const expandable = recent && limit !== Infinity;
+    if (expandable) {
+      keepExcerpt(index, Math.min(HANDOFF_RECENT_TOOL_EXCERPT_CHARS, limit - record.label.length - 1));
     }
-    const stub = toolReplayStub(entry, record);
-    if (stub.length <= limit && keep(index, stub) && recent && limit !== Infinity) toolsToExpand.push(index);
+    if (!selected[index]) {
+      const stub = toolReplayStub(entry, record);
+      if (stub.length <= limit) keep(index, stub);
+    }
+    if (expandable && selected[index]) toolsToExpand.push(index);
   };
   for (let index = entries.length - 1; index >= recentStart; index--) keepAssistant(index, true);
   for (let index = entries.length - 1; index >= recentStart; index--) keepTool(index, true);
-  for (let index = recentStart - 1; index >= 0; index--) keepAssistant(index, false);
-  for (let index = recentStart - 1; index >= 0; index--) keepTool(index, false);
+  for (let index = recentStart - 1; index >= 0; index--) keepAssistant(index, priority.includes(index));
+  for (let index = recentStart - 1; index >= 0; index--) keepTool(index, priority.includes(index));
   for (const index of assistantsToExpand) keepExcerpt(index, Infinity);
   for (const index of toolsToExpand) {
     keepExcerpt(index, largeRecordLimit - entries[index]!.record!.label.length - 1);
@@ -1372,11 +1423,15 @@ function condenseReplay(
 
   const lines: string[] = [];
   const markers: Array<{ index: number; marker: string }> = [];
+  const markerPositions = new Map<number, number>();
   let inGap = false;
   for (const [index, entry] of selected.entries()) {
     if (entry !== undefined) {
       const marker = entries[index]?.record?.marker;
-      if (marker) markers.push({ index: lines.length, marker });
+      if (marker) {
+        markerPositions.set(index, lines.length);
+        markers.push({ index: lines.length, marker });
+      }
       lines.push(entry.line);
     } else if (!inGap) {
       lines.push(REPLAY_GAP);
@@ -1386,12 +1441,62 @@ function condenseReplay(
   if (markers.length && remChars > 0 && remUnits > 0 && remBytes > 0) {
     appendReplayMarkers(lines, markers, remChars, remUnits, remBytes);
   }
-  return lines;
+  const retainedMarker = (index: number) => {
+    const position = markerPositions.get(index);
+    return position !== undefined && lines[position]!.endsWith(entries[index]!.record!.marker!);
+  };
+  return { lines, selected, retainedMarker };
+}
+
+function condenseReplay(
+  entries: ReplayEntry[],
+  charRoom: number,
+  effectiveCharScale: number,
+  unitRoom: number,
+  byteRoom: number,
+  agentSwitch: boolean,
+): string[] {
+  const select = (source: ReplayEntry[], priority: number[]) =>
+    selectReplay(source, charRoom, effectiveCharScale, unitRoom, byteRoom, priority);
+  const baseline = select(entries, []);
+  if (!agentSwitch) return baseline.lines;
+  const priority = latestHandoffIndexes(entries);
+  const { revised, repeats } = abbreviateScheduledRepeats(entries);
+  if (!repeats.size && priority.every(i => baseline.selected[i])) return baseline.lines;
+  const candidate = select(revised, priority);
+  for (const i of priority) {
+    const line = candidate.selected[i]?.line;
+    if (line === undefined) return baseline.lines;
+    if (line.length < (baseline.selected[i]?.line.length ?? 0) && line !== replayLine(entries[i]!.record!)) {
+      return baseline.lines;
+    }
+  }
+  for (const [i, entry] of entries.entries()) {
+    if (entry.role !== 'user') continue;
+    if (entry.record?.marker && baseline.retainedMarker(i) && !candidate.retainedMarker(i)) return baseline.lines;
+    const original = repeats.get(i);
+    if (original !== undefined) {
+      if (!candidate.selected[i] || candidate.selected[original]?.line !== replayLine(entries[original]!.record!)) {
+        return baseline.lines;
+      }
+    } else if ((candidate.selected[i]?.line.length ?? 0) < (baseline.selected[i]?.line.length ?? 0)) {
+      return baseline.lines;
+    }
+  }
+  return candidate.lines;
 }
 
 export function buildHandoff(
   messages: HandoffSourceMessage[],
   options: BuildHandoffOptions,
+): BuildHandoffResult {
+  return buildHandoffWithReplayUser(messages, options);
+}
+
+function buildHandoffWithReplayUser(
+  messages: HandoffSourceMessage[],
+  options: BuildHandoffOptions,
+  replayUserClientId?: string,
 ): BuildHandoffResult {
   const requestedMode: 'full' | 'delta' = options.mode === 'delta' ? 'delta' : 'full';
   const parkedDowngradedToFresh =
@@ -1403,13 +1508,15 @@ export function buildHandoff(
     : messages;
   const refusalDropScope = options.workStateMessages ?? effectiveMessagesRaw;
   const droppedRefusalFragments = refusedTurnFragmentSet(refusalDropScope, options.stripAfterRefusedUserClientId);
+  const keepMessage = (row: HandoffSourceMessage) => !droppedRefusalFragments.has(row)
+    && !(replayUserClientId && row.role === 'user' && row.clientId === replayUserClientId);
   const cleanedWorkStateMessages = options.workStateMessages
-    ? (droppedRefusalFragments.size > 0
-      ? options.workStateMessages.filter((row) => !droppedRefusalFragments.has(row))
+    ? (droppedRefusalFragments.size > 0 || replayUserClientId
+      ? options.workStateMessages.filter(keepMessage)
       : options.workStateMessages)
     : undefined;
-  const effectiveMessages = droppedRefusalFragments.size > 0
-    ? effectiveMessagesRaw.filter((row) => !droppedRefusalFragments.has(row))
+  const effectiveMessages = droppedRefusalFragments.size > 0 || replayUserClientId
+    ? effectiveMessagesRaw.filter(keepMessage)
     : effectiveMessagesRaw;
   const opts: BuildHandoffOptions = {
     ...options,
@@ -1504,25 +1611,9 @@ export function buildUserReplayHandoff(
   source: HandoffSourceMessage[], options: BuildHandoffOptions, userClientId?: string,
 ): UserReplayHandoff | undefined {
   if (!userClientId || !source.some(entry => entry.role === 'user' && entry.clientId === userClientId)) return;
-  const dropScope = options.workStateMessages ?? source;
-  const dropped = refusedTurnFragmentSet(dropScope, options.stripAfterRefusedUserClientId);
-  const cleanedSource = dropped.size > 0 ? source.filter((row) => !dropped.has(row)) : source;
-  const cleanedWorkState = options.workStateMessages
-    ? (dropped.size > 0 ? options.workStateMessages.filter((row) => !dropped.has(row)) : options.workStateMessages)
-    : undefined;
-  const replayOptions: BuildHandoffOptions = {
-    ...options,
-    stripAfterRefusedUserClientId: undefined,
-    ...(cleanedWorkState
-      ? { workStateMessages: cleanedWorkState.filter(entry => entry.role !== 'user' || entry.clientId !== userClientId) }
-      : {}),
-  };
   return {
     userClientId,
-    text: buildHandoff(
-      cleanedSource.filter(entry => entry.role !== 'user' || entry.clientId !== userClientId),
-      replayOptions,
-    ).handoff,
+    text: buildHandoffWithReplayUser(source, options, userClientId).handoff,
   };
 }
 
@@ -1605,7 +1696,7 @@ function buildHandoffJointBudget(
   const unitRoom = unitLimit - tokenUnits(condensedFrame);
   const byteRoom = byteLimit - utf8Bytes(condensedFrame);
   const condensed = charRoom > 0 && unitRoom > 0 && byteRoom > 0
-    ? condenseReplay(entries, charRoom, effectiveCharScale, unitRoom, byteRoom)
+    ? condenseReplay(entries, charRoom, effectiveCharScale, unitRoom, byteRoom, opts.reason === 'agent-switch')
     : [];
   const text = render(condensed, true);
   if (fitsAll(text)) {
@@ -1794,8 +1885,10 @@ function assembleHandoffSections(
     );
   }
 
-  const workSource = opts.workStateMessages ?? messages;
-  const work = extractWorkState(stripRefusedTurnFragments(workSource, opts.stripAfterRefusedUserClientId));
+  const workSource = opts.mode === 'delta' && opts.reason === 'agent-switch'
+    ? messages
+    : opts.workStateMessages ?? messages;
+  const work = extractWorkState(workSource);
   const workLedgerCount = work.changedFiles.length + work.commands.length + work.failedPaths.length;
   if (workLedgerCount > 0) {
     const lines: string[] = [];

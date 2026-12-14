@@ -1,6 +1,7 @@
 ### 浏览器核心规则
 
 - 先选路:公开静态页 / JSON / 文档优先用网页抓取或 `curl`;需要 JS 渲染、交互、站点登录态,或关键证据在图片里时才用浏览器。没看过图片不要断言图里没有信息。
+- 验收本地 HTML 或 127.0.0.1 预览页用 `action: "render"`(隐藏隔离窗截图,支持 `htmlPath`/`html`/`url`/`shots`/`outPath`,不启外部 Chrome)。
 - 认环境:`status` 读 `data.backend`(`external` 专用浏览器 / `rsb-webview` 侧边栏 / `user-browser` 我的浏览器)。只有用户明确要求才 `setBackend`;不因报错或断连自行切换,也不在 shell 里自行启动 Chrome / Playwright。
 - 复用页面:开新页前先 `tabs`,复用自己开过的页;`owner:"user"` 的页签不点击、不输入、不跳转。`targetId` 用返回的 `suggestedTargetId` / `tabId` / `label`,不用裸序号。
 - 先读后点:从 `snapshot` 或动作带的 `afterSnapshot:{}` 取 `ref`,只用最近一次快照的 ref,不猜 CSS selector。页面跳转或报 `STALE_REF` / `PAGE_CHANGED` 后先重新 `snapshot`,只重试一次。
@@ -243,6 +244,7 @@
 | `batch` | 一次调用按顺序执行确定的几步(`steps`),失败即停 |
 | `cdp` | 快照够不着时的底层出口(`commands`):nodes / click / type / call 与白名单内的原始协议命令;「我的浏览器」不可用 |
 | `screenshot` | 仅在需要视觉确认时用 |
+| `render` | 在隐藏隔离窗口里离屏渲染本地 HTML（`htmlPath` / `html`）或本机回环预览页（`url`）并返回截图（支持 `viewport` / `colorScheme` / `selector` / `fullPage` / `shots` / `outPath`），不依赖当前浏览器模式、不启动外部 Chrome。HTML 含外部脚本 `<script src>` 时，先通过本机 HTTP 预览提供页面及脚本，再传回环 `url`。 |
 | `console` / `pdf` / `upload` / `dialog` | 控制台日志 / 导出 PDF / 上传文件 / 处理原生弹窗 |
 
 > **直接调用 `browser` 工具时,`wait` 不是顶层 action**:`action: "wait"` 会报 `INVALID_ARGS`。等待请用 `act` + `request.kind: "wait"`（优先等 `loadState` / `textGone` 等页面条件；固定时长用 `timeMs`，`timeoutMs` 仅设上限）。同理,`evaluate` / `saveResource` 等原子操作也只能作为 `act` 的子操作(`request.kind`),顶层 action 枚举里没有它们。**此限制仅针对直接调用 `browser` 工具的 `action` 参数;配方 `recipeDraft.steps[].action` 里仅 `wait` / `evaluate` 是配方 DSL(由运行器转换为 `act`,不在此限制内),`saveResource` 在配方中同样不可用(`RecipeStepSchema` 不接受它)。**

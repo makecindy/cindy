@@ -276,6 +276,34 @@ it('rebuilds a same-engine route when Smart Routing moves the task to another lo
   expect(deps.setPendingHandoff).toHaveBeenCalledWith('s1', expect.stringContaining('你好'), undefined);
 });
 
+it.each(['invalid account', 'failed route write'] as const)('keeps a failed local subscription switch from landing: %s', async mode => {
+  const failure = new Error(mode);
+  const { deps } = makeDeps({
+    getSessionRow: vi.fn(async () => makeRow({ agentKind: 'codex', providerId: 'openai-key', agentDeviceId: null })),
+    applyAgentSwitchToDb: vi.fn(async () => { throw failure; }),
+  });
+  const validate = vi.fn(() => { if (mode === 'invalid account') throw failure; });
+  const rollback = vi.fn(async () => {});
+  const prepare = vi.fn(async () => rollback);
+  const commit = vi.fn(async () => {});
+  await expect(performSessionAgentSwitch(deps, {
+    ...validParams, providerId: 'openai', applyNow: true, configStaged: true, preserveModelGroupBinding: true,
+    localSubscriptionAccount: { changes: true, validate, prepare, commit },
+  })).rejects.toBe(failure);
+  expect(validate).toHaveBeenCalledOnce();
+  if (mode === 'invalid account') {
+    expect(deps.closeSession).not.toHaveBeenCalled();
+    expect(deps.applyAgentSwitchToDb).not.toHaveBeenCalled();
+    expect(prepare).not.toHaveBeenCalled();
+    expect(rollback).not.toHaveBeenCalled();
+  } else {
+    expect(prepare).toHaveBeenCalledBefore(deps.applyAgentSwitchToDb as ReturnType<typeof vi.fn>);
+    expect(rollback).toHaveBeenCalledOnce();
+  }
+  expect(commit).not.toHaveBeenCalled();
+  expect(deps.bootstrapSwitchedSession).not.toHaveBeenCalled();
+});
+
 it.each([
   ['Smart Routing local account', { configStaged: true, preserveModelGroupBinding: true, localSubscriptionAccount: { changes: true, commit: async () => {} } }],
   ['scheduled model override', { configStaged: true, scheduledModelSwitch: true }],
@@ -2489,7 +2517,8 @@ describe('Phase 2:切回停泊引擎(resume + 增量交接)', () => {
     expect(boundary.fromAgentDeviceId).toBeNull();
     expect(boundary).not.toHaveProperty('toAgentDeviceId');
     expect(boundary.handoff).toContain('now it is switching back to you');
-    expect(boundary.handoff).toContain('/repo/a.ts');
+    expect(boundary.handoff).not.toContain('/repo/a.ts');
+    expect(boundary.handoffWorkLedgerCount).toBe(0);
     expect(boundary.handoff).not.toContain('最早的问题');
     expect(boundary.handoff).toContain('离开期间的问题');
   });

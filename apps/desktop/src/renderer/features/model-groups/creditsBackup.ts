@@ -1,5 +1,6 @@
 import type { TFunction } from 'i18next';
-import type { SubscriptionAccountView } from '../../../shared/subscriptionAccounts';
+import type { ProviderView } from '@cindy/model-providers';
+import type { SubscriptionAccountView, SubscriptionPoolView } from '../../../shared/subscriptionAccounts';
 
 export interface CreditsBackup {
   unlimited: boolean;
@@ -12,6 +13,22 @@ export function creditsBackupOf(account: Pick<SubscriptionAccountView, 'paused' 
   if (credits.unlimited) return { unlimited: true, balance: 0 };
   const balance = Number(credits.balance?.trim().replace(/,/g, '') || Number.NaN);
   return credits.hasCredits && Number.isFinite(balance) && balance > 0 ? { unlimited: false, balance } : null;
+}
+
+export function singleRemoteCreditsAccount(
+  provider: Pick<ProviderView, 'subscriptionAccountKeys'> | undefined,
+  pool: SubscriptionPoolView | undefined,
+): SubscriptionAccountView | undefined {
+  return (provider?.subscriptionAccountKeys?.length ?? 0) < 2 && pool?.accounts.length === 1
+    ? pool.accounts[0] : undefined;
+}
+
+export function creditsBalanceText(backup: CreditsBackup, left: number | null, t: TFunction, locale: string | undefined): string {
+  if (left !== null) return creditsBackupText(backup, left, t, locale);
+  if (backup.unlimited) return t('todaySpend.codex.balanceUnlimited');
+  return t('todaySpend.codex.creditsLine', {
+    credits: new Intl.NumberFormat(locale, { notation: 'compact', maximumFractionDigits: 1 }).format(backup.balance),
+  });
 }
 
 export function mergeCreditsBackups(items: Iterable<CreditsBackup>): CreditsBackup | null {

@@ -1066,7 +1066,7 @@ describe("cindy_helper MCP server", () => {
         "list_tools",
       ]);
       const matchingEntries = topLevelTools.tools.filter((tool) => tool.description?.includes("send_to_session"));
-      expect(matchingEntries.map((tool) => tool.name)).toEqual(["list_tools"]);
+      expect(matchingEntries.map((tool) => tool.name)).toEqual(["list_tools", "call_tool"]);
       expect(matchingEntries[0].description).toContain("仅本机");
       const list = async (args: Record<string, string>) => parsePayload(
         await client.callTool({ name: "list_tools", arguments: args }),

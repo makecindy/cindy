@@ -413,9 +413,9 @@ function parseVisiblePluginDetail(value: unknown, path: string, options?: Plugin
     `${path}.currentRelease`,
     options,
   );
-  if (ghostManifestUsesOidcToken(currentRelease.manifest) && parsed.scope !== 'organization') {
+  if (ghostManifestUsesOidcToken(currentRelease.manifest) && parsed.scope === 'personal') {
     throw new PluginProtocolError(
-      `${path}.currentRelease.manifest 的 oidc-token 仅允许 organization scope`,
+      `${path}.currentRelease.manifest 的 oidc-token 不允许 personal scope`,
     );
   }
   if (parsed.namespace !== currentRelease.manifest.namespace) {

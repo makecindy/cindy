@@ -257,8 +257,9 @@ export async function queueMobileOfflineInboxComplete(
   deviceId: string,
   sessionId: string,
   rawHostSession: OfflineInboxSessionSnapshot,
+  options?: { expectedCompletionToken?: string },
 ): Promise<void> {
-  const intent = createOfflineCompleteIntent(deviceId, sessionId, rawHostSession);
+  const intent = createOfflineCompleteIntent(deviceId, sessionId, rawHostSession, undefined, options);
   await upsertMobileOfflineInboxIntent(userId, intent);
 }
 
@@ -290,7 +291,11 @@ export interface MobileOfflineInboxReplayDeps {
   ): Promise<MobileWorktreePreflightResult>;
   patchMeta(deviceId: string, sessionId: string, patch: Record<string, unknown>): Promise<RemoteSession>;
   applyPatchedSession(deviceId: string, sessionId: string, patch: Partial<RemoteSession>): void;
-  markAutomationTaskRead(deviceId: string, session: RemoteSession): Promise<void>;
+  markAutomationTaskRead(
+    deviceId: string,
+    session: RemoteSession,
+    expectedCompletionToken?: string,
+  ): Promise<void>;
   notifyRejected(intent: OfflineInboxIntent, reason: OfflineInboxReplayRejectReason): void;
   notifySnoozeFailed(intent: OfflineInboxIntent): void;
   nowMs?: () => number;
@@ -399,7 +404,7 @@ export function replayMobileOfflineInboxIntentsForDevice(
 
       if (!freshSession) continue;
       const automationStatus =
-        freshSession.pinnedAt != null
+        freshSession.imInboxBound || freshSession.pinnedAt != null
           ? 'active'
           : await deps.checkActiveBoundAutomation(deviceId, freshSession);
       if (!isIntentCurrent(intent)) continue;
@@ -411,7 +416,9 @@ export function replayMobileOfflineInboxIntentsForDevice(
       }
       if (automationStatus === 'active') {
         try {
-          await deps.markAutomationTaskRead(deviceId, freshSession);
+          await (intent.expectedCompletionToken
+            ? deps.markAutomationTaskRead(deviceId, freshSession, intent.expectedCompletionToken)
+            : deps.markAutomationTaskRead(deviceId, freshSession));
           if (freshSession.inboxHandledAt !== undefined && isIntentCurrent(intent)) {
             const updated = await deps.patchMeta(deviceId, intent.sessionId, {
               inboxHandled: freshSession.lastActivityAt ?? freshSession.userSendAt ?? null,

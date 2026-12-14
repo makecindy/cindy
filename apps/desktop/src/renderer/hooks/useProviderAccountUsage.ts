@@ -24,6 +24,7 @@ import {
   isMimoTokenPlanProviderView,
   isZhipuCodingPlanProviderView,
 } from '../lib/providerAccountUsageView';
+import { startVisibleInterval } from './useWindowVisible';
 
 export interface ProviderAccountUsageState {
   supported: boolean;
@@ -274,10 +275,21 @@ export function useProviderAccountUsage(
     lifecycle.recovery = recovery;
     if (live && lifecycle.observed && lifecycle.pending > 0) lifecycle.liveRefreshes.add(recovery);
     lifecycle.observed = true;
-    void load(false);
-    const timer = window.setInterval(() => void load(false, { background: true }), live ? 15_000 : REFRESH_INTERVAL_MS);
+    let initialLoaded = false;
+    const stopPolling = startVisibleInterval(
+      () => {
+        if (!initialLoaded) {
+          initialLoaded = true;
+          void load(false);
+        } else {
+          void load(false, { background: true });
+        }
+      },
+      live ? 15_000 : REFRESH_INTERVAL_MS,
+      { immediate: true },
+    );
     return () => {
-      window.clearInterval(timer);
+      stopPolling();
       lifecycle.liveRefreshes.delete(recovery);
       if (lifecycle.recovery === recovery) lifecycle.recovery = null;
       if (!live) requestId.current += 1;
