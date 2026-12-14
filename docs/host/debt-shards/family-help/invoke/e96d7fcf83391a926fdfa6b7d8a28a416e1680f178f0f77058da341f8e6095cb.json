@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:help:feedback:create",
+  "row": "| `maker:help:feedback:create` | invoke | contract | — | 0 | `maker-ipc/help-feedback.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}
