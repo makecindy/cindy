@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useDocumentVisible } from '@/hooks/useWindowVisible';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
 import { toast } from '@/lib/toast';
 import { extractIpcError } from '@/utils/ipcError';
 import type {
@@ -42,9 +44,20 @@ const INITIAL: PurchasedGiftCardsState = {
   emailSupported: false,
 };
 
+const purchasedGiftCardsCache = createOwnerScopedLruCache<
+  string,
+  Pick<PurchasedGiftCardsState, 'cards' | 'nextCursor' | 'emailSupported'>
+>(4);
+const GIFT_CARDS_CACHE_KEY = 'first-page';
+
 export function usePurchasedGiftCards() {
   const { t } = useTranslation();
-  const [state, setState] = useState<PurchasedGiftCardsState>(INITIAL);
+  const [state, setState] = useState<PurchasedGiftCardsState>(() => {
+    const cached = purchasedGiftCardsCache.get(GIFT_CARDS_CACHE_KEY);
+    return cached
+      ? { ...INITIAL, ...cached, loaded: true }
+      : INITIAL;
+  });
   const generationRef = useRef(0);
   const codesRef = useRef(new Map<string, BillingPurchasedGiftCardCode>());
   const mountedRef = useRef(true);
@@ -62,13 +75,19 @@ export function usePurchasedGiftCards() {
 
   const reload = useCallback(async (): Promise<BillingPurchasedGiftCard[] | null> => {
     if (!mountedRef.current) return null;
+    const owner = getDataOwnerGeneration();
     const generation = ++generationRef.current;
     freshnessRef.current += 1;
-    setState((current) => ({ ...current, loading: true, error: false }));
+    setState((current) => ({ ...current, loading: !current.loaded, error: false }));
     try {
       const page = await billingApi.listPurchasedGiftCards(PAGE_SIZE);
-      if (!mountedRef.current || generation !== generationRef.current) return null;
+      if (!mountedRef.current || generation !== generationRef.current || !isDataOwnerGenerationCurrent(owner)) return null;
       pageOfCardRef.current = new Map(page.cards.map((card) => [card.cardId, null]));
+      purchasedGiftCardsCache.set(
+        GIFT_CARDS_CACHE_KEY,
+        { cards: page.cards, nextCursor: page.nextCursor, emailSupported: page.emailSupported },
+        owner,
+      );
       setState({
         cards: page.cards,
         nextCursor: page.nextCursor,
@@ -79,7 +98,7 @@ export function usePurchasedGiftCards() {
       });
       return page.cards;
     } catch (error) {
-      if (!mountedRef.current || generation !== generationRef.current) return null;
+      if (!mountedRef.current || generation !== generationRef.current || !isDataOwnerGenerationCurrent(owner)) return null;
       const missing = extractIpcError(error)?.code === 'NOT_FOUND';
       setState((current) => ({ ...current, loading: false, loaded: true, error: !missing }));
       return null;

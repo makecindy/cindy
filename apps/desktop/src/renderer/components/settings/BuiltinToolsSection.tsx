@@ -10,6 +10,8 @@ import { Switch } from '@/components/ui/switch';
 import { SettingsCard, SettingsSection } from '@/components/ui/settings-rows';
 import { createLogger } from '@/lib/logger';
 import { extractIpcError } from '@/utils/ipcError';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
 import { recentWorkdirsStore, type RecentWorkdirEntry } from '@/lib/recentWorkdirsStore';
 import { normalizeWorkingDirForProjectSettings } from '../../../shared/workingDir';
 import { Button } from '@/components/ui/button';
@@ -62,9 +64,10 @@ function useRecentWorkdirs(): RecentWorkdirEntry[] {
   return snapshot ?? [];
 }
 
+const builtinToolsCache = createOwnerScopedLruCache<string, PluginListItem[]>(32);
+
 export function BuiltinToolsSection({ workingDir }: BuiltinToolsSectionProps) {
   const { t } = useTranslation();
-  const [plugins, setPlugins] = useState<PluginListItem[] | null>(null);
   const [pendingIds, setPendingIds] = useState<Set<string>>(new Set());
   const [selectedScope, setSelectedScope] = useState<string | null | undefined>();
 
@@ -74,16 +77,27 @@ export function BuiltinToolsSection({ workingDir }: BuiltinToolsSectionProps) {
     normalizeWorkingDirForProjectSettings(
       selectedScope === undefined ? workingDir : selectedScope,
     ) ?? undefined;
+  const scopeKey = effectiveWorkingDir ?? '__global__';
+  const [pluginsState, setPluginsState] = useState<{ scopeKey: string; list: PluginListItem[] } | null>(() => {
+    const cached = builtinToolsCache.get(scopeKey);
+    return cached ? { scopeKey, list: cached } : null;
+  });
+  const plugins = pluginsState?.scopeKey === scopeKey
+    ? pluginsState.list
+    : (builtinToolsCache.get(scopeKey) ?? null);
 
   const reload = useCallback(async () => {
+    const owner = getDataOwnerGeneration();
     try {
       const list = await window.electronAPI.maker.plugins.list(effectiveWorkingDir);
-      setPlugins(list);
+      if (!isDataOwnerGenerationCurrent(owner)) return;
+      builtinToolsCache.set(scopeKey, list, owner);
+      setPluginsState({ scopeKey, list });
     } catch (err) {
       log.warn('plugins.list failed', err);
       toast.error(t('settings.builtinTools.loadFailed'));
     }
-  }, [t, effectiveWorkingDir]);
+  }, [t, effectiveWorkingDir, scopeKey]);
 
   useEffect(() => {
     void reload();

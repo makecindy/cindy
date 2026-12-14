@@ -1,4 +1,5 @@
 import type { FileContent } from '../hooks/useFileContent';
+import { subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 interface CachedText {
   kind: 'text';
@@ -16,6 +17,11 @@ const MAX_BYTES = 16 * 1024 * 1024;
 
 const cache = new Map<string, CachedText>();
 let totalBytes = 0;
+
+subscribeDataOwnerGeneration(() => {
+  cache.clear();
+  totalBytes = 0;
+});
 
 export function fileContentScope(workdir: string, remoteHostId: string | null, deviceId: string | null): string {
   if (deviceId) return `dev:${deviceId}|${workdir}`;

@@ -10,6 +10,8 @@ import { Button } from '@/components/ui/button';
 import { Select, type SelectOption } from '@/components/ui/select';
 import { SettingsPageHeader, SettingsPageScope } from '@/components/ui/settings-rows';
 import { useMemorySettings } from '@/hooks/useMemorySettings';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
 import { extractIpcError } from '@/utils/ipcError';
 import type {
   MakerMemoryScopeSummary,
@@ -20,6 +22,9 @@ const api = () => window.electronAPI.maker.memoryEntries;
 
 const scopeLocation = (scope: MakerMemoryScopeSummary) =>
   scope.host ? `${scope.host} · ${scope.path ?? ''}` : (scope.path ?? '');
+
+const memoryScopesCache = createOwnerScopedLruCache<string, MakerMemoryScopeSummary[]>(4);
+const MEMORY_SCOPES_CACHE_KEY = 'scopes';
 
 export function MemoryEntriesPanel({
   initialTask,
@@ -36,9 +41,10 @@ export function MemoryEntriesPanel({
 }) {
   const { t } = useTranslation();
   const { makerEnabled } = useMemorySettings();
-  const [scopes, setScopes] = useState<MakerMemoryScopeSummary[] | null>(null);
+  const cachedScopes = !initialTask ? memoryScopesCache.get(MEMORY_SCOPES_CACHE_KEY) : undefined;
+  const [scopes, setScopes] = useState<MakerMemoryScopeSummary[] | null>(() => cachedScopes ?? null);
   const [failed, setFailed] = useState(false);
-  const [scopeKey, setScopeKey] = useState<string | null>(null);
+  const [scopeKey, setScopeKey] = useState<string | null>(() => cachedScopes?.[0]?.scopeKey ?? null);
   const [initialFilename, setInitialFilename] = useState<string | null>(null);
   const selectedRef = useRef(scopeKey);
   selectedRef.current = scopeKey;
@@ -46,10 +52,15 @@ export function MemoryEntriesPanel({
   const entryRef = useRef(initialEntry ?? null);
 
   const loadScopes = useCallback(async () => {
+    const owner = getDataOwnerGeneration();
     try {
       const requestedTask = taskRef.current;
       const requestedEntry = entryRef.current;
       const { scopes: next, taskScopeKey } = await api().scopes(requestedTask ?? undefined);
+      if (!isDataOwnerGenerationCurrent(owner)) return;
+      if (!requestedTask) {
+        memoryScopesCache.set(MEMORY_SCOPES_CACHE_KEY, next, owner);
+      }
       taskRef.current = null;
       entryRef.current = null;
       setScopes((previous) => {

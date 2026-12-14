@@ -1,4 +1,5 @@
 import { isDeviceLinkRemotePushCurrent } from '../lib/remoteDataOwnerPushFence';
+import { createOwnerScopedLruCache } from '../lib/ownerScopedCache';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '../contexts/dataOwnerGeneration';
 import { isCopilotUsageProvider } from '../../shared/copilotUsage';
 import { isCommandCodeProviderView } from '../../shared/commandCodeUsage';
@@ -34,6 +35,7 @@ export interface ProviderAccountUsageState {
 }
 
 const REFRESH_INTERVAL_MS = 60_000;
+const providerUsageCache = createOwnerScopedLruCache<string, ProviderAccountUsageResult>(256);
 
 function observeRemoteUsageInvalidation(
   deviceId: string,
@@ -147,8 +149,16 @@ export function useProviderAccountUsage(
     identity: string;
     result: ProviderAccountUsageResult | null;
     busy: boolean;
-  }>({ identity, result: null, busy: false });
-  const currentResult = state.identity === identity ? state.result : null;
+  }>(() => ({
+    identity,
+    result: supported && !sharedTaskGuest ? providerUsageCache.get(queryIdentity, owner) ?? null : null,
+    busy: false,
+  }));
+  const cachedForIdentity =
+    supported && !sharedTaskGuest && revision === 0
+      ? providerUsageCache.get(queryIdentity, owner) ?? null
+      : null;
+  const currentResult = state.identity === identity ? state.result : cachedForIdentity;
   const usageKind = currentResult?.status === 'ready' ? currentResult.snapshot.kind
     : currentResult?.status === 'unavailable' ? currentResult.usageKind : undefined;
   const watchDeepSeek = supported && !deviceId && !reader
@@ -183,7 +193,9 @@ export function useProviderAccountUsage(
       let sharedRead: PendingOpenCodeRead | null = null;
       setState((previous) => ({
         identity,
-        result: previous.identity === identity ? previous.result : null,
+        result: previous.identity === identity
+          ? previous.result
+          : (revision === 0 ? providerUsageCache.get(queryIdentity, owner) ?? null : null),
         busy: true,
       }));
       try {
@@ -224,7 +236,14 @@ export function useProviderAccountUsage(
             }
           }
         }
-        if (!sharedRead?.invalidated && id === requestId.current && isDataOwnerGenerationCurrent(owner)) setState({ identity, result: next, busy: false });
+        if (!sharedRead?.invalidated && id === requestId.current && isDataOwnerGenerationCurrent(owner)) {
+          if (next.status === 'ready') {
+            providerUsageCache.set(queryIdentity, next, owner);
+          } else if (next.status === 'unavailable' && (next.error === 'auth' || next.error === 'no-credentials')) {
+            providerUsageCache.delete(queryIdentity, owner);
+          }
+          setState({ identity, result: next, busy: false });
+        }
       } catch {
         if (!sharedRead?.invalidated && id === requestId.current && isDataOwnerGenerationCurrent(owner))
           setState((previous) => ({
@@ -245,7 +264,7 @@ export function useProviderAccountUsage(
         }
       }
     },
-    [provider?.id, agent, identity, queryIdentity, supported, deviceId, owner, opencodeGo, deepSeek, live, lifecycle, reader, fallbackAgents, sharedTaskGuest],
+    [provider?.id, agent, identity, queryIdentity, revision, supported, deviceId, owner, opencodeGo, deepSeek, live, lifecycle, reader, fallbackAgents, sharedTaskGuest],
   );
 
   useEffect(() => {
@@ -264,6 +283,7 @@ export function useProviderAccountUsage(
   useEffect(() => {
     if (!watchProviderChanges || sharedTaskGuest) return;
     const changed = () => {
+      providerUsageCache.delete(queryIdentity, owner);
       lifecycle.liveRefreshes.clear();
       requestId.current += 1;
       setRevision(value => value + 1);
@@ -275,7 +295,7 @@ export function useProviderAccountUsage(
     }) : undefined;
     const stopQianfan = qianfan ? window.electronAPI?.maker?.onQianfanQuotaChanged?.(changed) : undefined;
     return () => { stop?.(); stopBailian?.(); stopQianfan?.(); };
-  }, [watchProviderChanges, sharedTaskGuest, deviceId, lifecycle, owner, bailian, qianfan, provider?.id, bailianCoding]);
+  }, [watchProviderChanges, sharedTaskGuest, deviceId, lifecycle, owner, queryIdentity, bailian, qianfan, provider?.id, bailianCoding]);
 
   useEffect(() => {
     if (!supported || !active) return;

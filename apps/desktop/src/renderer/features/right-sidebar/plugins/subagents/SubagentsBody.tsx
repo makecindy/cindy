@@ -18,6 +18,7 @@ import type {
 } from '@cindy/maker-shared/subagent-workspace';
 
 import { getDataOwnerGeneration, isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
+import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
 import { isRemoteControlUpdateRequired, reportBackgroundTaskStopFailure } from '@/lib/backgroundTaskStopFailure';
 import { useIsSecondaryWindowWaitingForAssignment } from '@/lib/secondaryWindow';
 import { useRemoteSubagentPoll, type SubagentPollRound } from './remoteSubagentPoll';
@@ -34,6 +35,12 @@ import {
 } from './subagentChangeFence';
 
 type LoadState = 'idle' | 'loading' | 'ready' | 'unsupported' | 'error';
+
+const subagentRunsCache = createOwnerScopedLruCache<
+  string,
+  { runs: SubagentRun[]; nextCursor: string | null }
+>(32);
+const subagentDetailCache = createOwnerScopedLruCache<string, SubagentRunDetail>(64);
 
 type RunListBoundary = Pick<SubagentRun, 'startedAt' | 'id'>;
 
@@ -128,11 +135,28 @@ function ScopedSubagentsBody({
   const visible = active && shellVisible && !waiting && ctx.deviceLinkDeviceId !== undefined;
   const poll = useRemoteSubagentPoll(waiting ? undefined : ctx.deviceLinkDeviceId, ctx.sessionId);
   const lastList = useRef<SubagentPollRound | null>(null);
-  const [loadState, setLoadState] = useState<LoadState>('idle');
-  const [runs, setRuns] = useState<SubagentRun[]>([]);
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const readScopeKey = ctx.deviceLinkDeviceId !== undefined
+    ? subagentReadScopeKey(
+      getDataOwnerGeneration(),
+      ctx.sessionId,
+      ctx.deviceLinkDeviceId,
+      ctx.remoteHostId,
+    )
+    : null;
+  const selectedProviderHint = state.selectedProvider ?? null;
+  const selectedRunAlias = state.selectedRunId ?? null;
+  const remoteDevice = ctx.deviceLinkDeviceId !== null;
+  const selectedProvider: SubagentProvider | null = selectedRunAlias ? selectedProviderHint ?? 'pi' : null;
+  const cachedRunsEntry = readScopeKey ? subagentRunsCache.get(readScopeKey) : undefined;
+  const detailCacheKey = readScopeKey && selectedProvider && selectedRunAlias
+    ? `${readScopeKey}:${selectedProvider}:${selectedRunAlias}`
+    : null;
+  const cachedDetailEntry = detailCacheKey ? subagentDetailCache.get(detailCacheKey) : undefined;
+  const [loadState, setLoadState] = useState<LoadState>(() => (cachedRunsEntry ? 'ready' : 'idle'));
+  const [runs, setRuns] = useState<SubagentRun[]>(() => cachedRunsEntry?.runs ?? []);
+  const [nextCursor, setNextCursor] = useState<string | null>(() => cachedRunsEntry?.nextCursor ?? null);
   const [loadingMore, setLoadingMore] = useState(false);
-  const [detail, setDetail] = useState<SubagentRunDetail | null>(null);
+  const [detail, setDetail] = useState<SubagentRunDetail | null>(() => cachedDetailEntry ?? null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailRefreshVersion, setDetailRefreshVersion] = useState(0);
   const [stoppingRunId, setStoppingRunId] = useState<string | null>(null);
@@ -148,13 +172,11 @@ function ScopedSubagentsBody({
   const detailReadsInFlightRef = useRef(0);
   const transcriptReadsInFlightRef = useRef(0);
   const listReadsRef = useRef(newRunListReads());
-  const selectedProviderHint = state.selectedProvider ?? null;
-  const selectedRunAlias = state.selectedRunId ?? null;
-  const remoteDevice = ctx.deviceLinkDeviceId !== null;
-  const selectedProvider: SubagentProvider | null = selectedRunAlias ? selectedProviderHint ?? 'pi' : null;
   const selectedDetail = detail && runMatchesSelection(detail, selectedProvider, selectedRunAlias)
     ? detail
-    : null;
+    : (cachedDetailEntry && runMatchesSelection(cachedDetailEntry, selectedProvider, selectedRunAlias)
+        ? cachedDetailEntry
+        : null);
 
   const invalidateRunList = useCallback(() => {
     const reads = listReadsRef.current;
@@ -257,6 +279,9 @@ function ScopedSubagentsBody({
         const tail = boundary ? new Set(rows.filter((run) => isOlderThanRunListBoundary(run, boundary)).map((run) => run.id)) : null;
         for (const id of reads.tailPages.keys()) if (!tail?.has(id)) reads.tailPages.delete(id);
         publishRows(rows);
+        if (readScopeKey) {
+          subagentRunsCache.set(readScopeKey, { runs: rows, nextCursor: reads.cursor }, requestOwner);
+        }
         setLoadState('ready');
         if (round) {
           setDetailRefreshVersion((version) => version + 1);
@@ -272,7 +297,7 @@ function ScopedSubagentsBody({
         }
       }
     },
-    [ctx.deviceLinkDeviceId, ctx.sessionId, invalidateRunList, remoteDevice],
+    [ctx.deviceLinkDeviceId, ctx.sessionId, invalidateRunList, readScopeKey, remoteDevice],
   );
 
   const refreshRuns = useCallback(() => {
@@ -413,7 +438,13 @@ function ScopedSubagentsBody({
     }
     let disposed = false;
     const requestOwner = getDataOwnerGeneration();
-    setDetailLoading(true);
+    const cachedDetail = detailCacheKey ? subagentDetailCache.get(detailCacheKey, requestOwner) : undefined;
+    if (cachedDetail) {
+      setDetail(cachedDetail);
+      setDetailLoading(false);
+    } else {
+      setDetailLoading(true);
+    }
     detailReadsInFlightRef.current += 1;
     const input = {
       sessionId: ctx.sessionId,
@@ -431,7 +462,12 @@ function ScopedSubagentsBody({
     void request.then((response) => {
         if (disposed || !isCurrentSubagentReadOwner(requestOwner) || (round && !round.current())) return;
         round?.succeeded('detail');
-        setDetail(response.supported ? response.run : null);
+        const nextDetail = response.supported ? response.run : null;
+        if (detailCacheKey) {
+          if (nextDetail) subagentDetailCache.set(detailCacheKey, nextDetail, requestOwner);
+          else subagentDetailCache.delete(detailCacheKey, requestOwner);
+        }
+        setDetail(nextDetail);
         if (
           response.run
           && (response.run.id !== selectedRunAlias || response.run.provider !== selectedProviderHint)
@@ -456,6 +492,7 @@ function ScopedSubagentsBody({
     };
   }, [
     ctx,
+    detailCacheKey,
     detailRefreshVersion,
     loadState,
     selectedProvider,

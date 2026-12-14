@@ -1,4 +1,6 @@
 import { createLogger } from '@/lib/logger';
+import { getDataOwnerGeneration, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
 import type { Session } from '@/lib/ccAgent.types';
 import { buildSessionDeepLink, strictEncodeURIComponent } from '@/lib/deepLink';
 import {
@@ -41,6 +43,48 @@ export interface ScanResult {
 
 export const AT_MENTION_SEARCH_RESULT_LIMIT = 8;
 export const AT_MENTION_EMPTY_WORKSPACE_SCAN_CAP = 2000;
+const AT_BASE_SCAN_CACHE_TTL_MS = 2 * 60_000;
+const atBaseScanCache = createOwnerScopedLruCache<string, ScanResult>(32);
+
+function atBaseScanCacheKey(
+  workingDir: string,
+  agentKind: PaletteAgentKind,
+  remoteDeviceId: string | undefined,
+  includeLocalContext: boolean,
+): string {
+  return JSON.stringify([remoteDeviceId ?? null, workingDir, agentKind, includeLocalContext]);
+}
+
+export function peekCachedAtBaseScan(
+  workingDir: string,
+  agentKind: PaletteAgentKind,
+  remoteDeviceId: string | undefined,
+  includeLocalContext: boolean,
+  owner: DataOwnerGeneration = getDataOwnerGeneration(),
+): ScanResult | null {
+  const entry = atBaseScanCache.getEntry(
+    atBaseScanCacheKey(workingDir, agentKind, remoteDeviceId, includeLocalContext),
+    owner,
+  );
+  if (!entry || Date.now() - entry.updatedAt > AT_BASE_SCAN_CACHE_TTL_MS) return null;
+  return entry.value;
+}
+
+export function rememberAtBaseScan(
+  workingDir: string,
+  agentKind: PaletteAgentKind,
+  remoteDeviceId: string | undefined,
+  includeLocalContext: boolean,
+  result: ScanResult,
+  owner: DataOwnerGeneration = getDataOwnerGeneration(),
+): void {
+  if (!result.success) return;
+  atBaseScanCache.set(
+    atBaseScanCacheKey(workingDir, agentKind, remoteDeviceId, includeLocalContext),
+    result,
+    owner,
+  );
+}
 export const AT_FILE_PICKER_RESOURCE: AtResourceItem = {
   type: 'file-picker',
   name: '',

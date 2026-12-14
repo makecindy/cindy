@@ -352,6 +352,8 @@ import {
   AT_MENTION_EMPTY_WORKSPACE_SCAN_CAP,
   getAtDirectoryCompletionQuery,
   mergeAtResourceItems,
+  peekCachedAtBaseScan,
+  rememberAtBaseScan,
   scanAtResources,
   type AtResourceItem,
 } from '@/lib/atResourceService';
@@ -4277,10 +4279,24 @@ export function ChatInput({
       const seq = reservedSeq ?? ++atScanSeqRef.current;
       if (atScanSeqRef.current !== seq) return;
       const preservePreviousItems = reservedSeq !== undefined && !!normalizedQuery;
+      const scanOwner = getDataOwnerGeneration();
+      const includeLocalContext = !remoteDeviceId;
+      const cachedBase = !normalizedQuery
+        ? peekCachedAtBaseScan(workingDir ?? '', paletteAgentKind, remoteDeviceId, includeLocalContext, scanOwner)
+        : null;
       atLastScanQueryRef.current = normalizedQuery;
       setAtState((prev) => {
         if (prev.kind === 'ready' && normalizedQuery) {
           return { ...prev, searching: true };
+        }
+        if (cachedBase) {
+          return {
+            kind: 'ready',
+            items: cachedBase.items,
+            warning: cachedBase.error,
+            truncated: cachedBase.truncated,
+            searching: true,
+          };
         }
         return { kind: 'loading' };
       });
@@ -4292,7 +4308,7 @@ export function ChatInput({
         remoteDeviceId,
         {
           sessionId,
-          includeLocalContext: !remoteDeviceId,
+          includeLocalContext,
           includeTaskHistory: !!normalizedQuery,
           unnamedLabel: t('ccAgent.common.unnamedSession'),
           onPartial: (partial) => {
@@ -4312,8 +4328,20 @@ export function ChatInput({
         .then((res) => {
           if (atScanSeqRef.current !== seq) return;
           if (!res.success) {
-            setAtState({ kind: 'error', message: res.error ?? 'scan failed' });
+            if (!cachedBase) {
+              setAtState({ kind: 'error', message: res.error ?? 'scan failed' });
+            } else {
+              setAtState({
+                kind: 'ready',
+                items: cachedBase.items,
+                warning: cachedBase.error,
+                truncated: cachedBase.truncated,
+              });
+            }
             return;
+          }
+          if (!normalizedQuery) {
+            rememberAtBaseScan(workingDir ?? '', paletteAgentKind, remoteDeviceId, includeLocalContext, res, scanOwner);
           }
           setAtState({
             kind: 'ready',

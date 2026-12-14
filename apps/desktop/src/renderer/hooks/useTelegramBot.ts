@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 
 import { toast } from '@/lib/toast';
 import { createLogger } from '@/lib/logger';
+import { subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 const log = createLogger('useTelegramBot');
 export const OWNER_USER_ID_PATTERN = /^\d{4,20}$/;
@@ -15,6 +16,9 @@ interface TelegramBotCache {
 }
 
 let cachedState: TelegramBotCache | null = null;
+subscribeDataOwnerGeneration(() => {
+  cachedState = null;
+});
 
 export function describeTelegramStatusFailure(
   status: TelegramBotTransportStatus,

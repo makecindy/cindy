@@ -9,6 +9,8 @@ import { Tip } from '@/components/ui/tooltip';
 
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
 import { mapIpcErrorToI18nKey } from '@/utils/ipcError';
 import { getAllDraftAttachmentUrls } from '@/lib/composerDraftStore';
 import { acquireAppInteractionLock } from '@/lib/appInteractionLock';
@@ -338,11 +340,18 @@ export function StorageOverviewView({
   );
 }
 
+const storageStatsCache = createOwnerScopedLruCache<
+  string,
+  { stats: StatsResult | null; databaseBytes: number | null }
+>(4);
+const STORAGE_STATS_CACHE_KEY = 'local';
+
 export function StorageManagementCard() {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
-  const [stats, setStats] = useState<StatsResult | null>(null);
-  const [databaseBytes, setDatabaseBytes] = useState<number | null>(null);
+  const cachedStorage = storageStatsCache.get(STORAGE_STATS_CACHE_KEY);
+  const [stats, setStats] = useState<StatsResult | null>(() => cachedStorage?.stats ?? null);
+  const [databaseBytes, setDatabaseBytes] = useState<number | null>(() => cachedStorage?.databaseBytes ?? null);
   const [warningThresholdGiB, setWarningThresholdGiB] = useState(10);
   const [phase, setPhase] = useState<CleanPhase>({ kind: 'idle' });
   const [reconcile, setReconcile] = useState<ReconcileResult | null>(null);
@@ -362,16 +371,31 @@ export function StorageManagementCard() {
     statsBusyRef.current = true;
     setStatsRefreshing(true);
     try {
+      const owner = getDataOwnerGeneration();
       const databaseApi = window.electronAPI.localDb?.databaseSizeWarning;
       const [mediaResult, databaseResult] = await Promise.allSettled([
         window.electronAPI.cindyMediaStorage.stats(),
         databaseApi?.measure?.() ?? databaseApi?.getStatus?.() ?? Promise.resolve({ databaseBytes: null }),
       ]);
+      if (!isDataOwnerGenerationCurrent(owner)) return;
       const mediaSucceeded = mediaResult.status === 'fulfilled' && mediaResult.value.success;
       const databaseSucceeded =
         databaseResult.status === 'fulfilled' && databaseResult.value.databaseBytes !== null;
-      setStats(mediaSucceeded ? mediaResult.value : null);
-      setDatabaseBytes(databaseSucceeded ? databaseResult.value.databaseBytes : null);
+      const nextStats = mediaSucceeded ? mediaResult.value : null;
+      const nextDatabaseBytes = databaseSucceeded ? databaseResult.value.databaseBytes : null;
+      if (mediaSucceeded || databaseSucceeded) {
+        const previous = storageStatsCache.get(STORAGE_STATS_CACHE_KEY, owner);
+        storageStatsCache.set(
+          STORAGE_STATS_CACHE_KEY,
+          {
+            stats: mediaSucceeded ? nextStats : (previous?.stats ?? null),
+            databaseBytes: databaseSucceeded ? nextDatabaseBytes : (previous?.databaseBytes ?? null),
+          },
+          owner,
+        );
+      }
+      setStats(nextStats);
+      setDatabaseBytes(nextDatabaseBytes);
       setStatsFailed(!mediaSucceeded || !databaseSucceeded);
     } finally {
       statsBusyRef.current = false;

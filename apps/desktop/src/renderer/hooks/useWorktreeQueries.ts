@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
 import { createLogger } from '@/lib/logger';
 
 const log = createLogger('UseWorktreeQueries');
+const detectCwdCache = createOwnerScopedLruCache<string, DetectCwdResp>(128);
+const branchesCache = createOwnerScopedLruCache<string, ListBranchesResp>(128);
+const sparseProfilesCache = createOwnerScopedLruCache<string, ListSparseProfilesResp>(128);
 
 import type {
   DetectCwdResp,
@@ -121,43 +126,57 @@ export function useDetectCwd(
   deviceLinkDeviceId?: string | null,
   refreshEpoch = 0,
 ): DetectCwdState {
-  const [snapshot, setSnapshot] = useState<DetectCwdSnapshot>({
-    target: null,
-    data: null,
-    loading: false,
-  });
   const target: DetectCwdTarget | null = cwd
     ? { cwd, deviceLinkDeviceId: deviceLinkDeviceId ?? null, refreshEpoch }
     : null;
+  const cacheKey = cwd ? JSON.stringify([deviceLinkDeviceId ?? null, cwd]) : null;
+  const ownerForCache = getDataOwnerGeneration();
+  const cachedData = cacheKey ? detectCwdCache.get(cacheKey, ownerForCache) ?? null : null;
+  const [snapshot, setSnapshot] = useState<DetectCwdSnapshot>(() => (
+    target && cachedData
+      ? { target, data: cachedData, loading: false }
+      : { target: null, data: null, loading: false }
+  ));
 
   useEffect(() => {
-    if (!cwd) {
+    if (!cwd || !cacheKey) {
       setSnapshot({ target: null, data: null, loading: false });
       return;
     }
+    const owner = getDataOwnerGeneration();
     const requestTarget: DetectCwdTarget = {
       cwd,
       deviceLinkDeviceId: deviceLinkDeviceId ?? null,
       refreshEpoch,
     };
+    const warm = detectCwdCache.get(cacheKey, owner) ?? null;
     let cancelled = false;
-    setSnapshot({ target: requestTarget, data: null, loading: true });
+    setSnapshot({ target: requestTarget, data: warm, loading: warm === null });
     invokeDetectCwd(cwd, deviceLinkDeviceId)
       .then((data) => {
-        if (cancelled) return;
+        if (cancelled || !isDataOwnerGenerationCurrent(owner)) return;
+        detectCwdCache.set(cacheKey, data, owner);
         setSnapshot({ target: requestTarget, data, loading: false });
       })
       .catch((err: unknown) => {
-        if (cancelled) return;
+        if (cancelled || !isDataOwnerGenerationCurrent(owner)) return;
         log.warn('[useDetectCwd] failed:', err);
-        setSnapshot({ target: requestTarget, data: null, loading: false });
+        setSnapshot((prev) => ({
+          target: requestTarget,
+          data: prev.target?.cwd === cwd && prev.target.deviceLinkDeviceId === (deviceLinkDeviceId ?? null) ? prev.data : warm,
+          loading: false,
+        }));
       });
     return () => {
       cancelled = true;
     };
-  }, [cwd, deviceLinkDeviceId, refreshEpoch]);
+  }, [cwd, deviceLinkDeviceId, refreshEpoch, cacheKey]);
 
-  return detectCwdStateForTarget(snapshot, target);
+  const resolved = detectCwdStateForTarget(snapshot, target);
+  if (resolved.loading && cachedData) {
+    return { data: cachedData, loading: false };
+  }
+  return resolved;
 }
 
 interface BranchesState {
@@ -200,24 +219,38 @@ export function useBranches(
   baseRepo: string | null,
   deviceLinkDeviceId?: string | null,
 ): BranchesState {
-  const [snapshot, setSnapshot] = useState<BranchesSnapshot>({
-    target: null,
-    branches: [],
-    current: null,
-    loading: false,
-    failed: false,
-  });
-  const [tick, setTick] = useState(0);
   const target: BranchesTarget | null = baseRepo
     ? { baseRepo, deviceLinkDeviceId: deviceLinkDeviceId ?? null }
     : null;
+  const cacheKey = baseRepo ? JSON.stringify([deviceLinkDeviceId ?? null, baseRepo]) : null;
+  const ownerForCache = getDataOwnerGeneration();
+  const cachedRes = cacheKey ? branchesCache.get(cacheKey, ownerForCache) ?? null : null;
+  const [snapshot, setSnapshot] = useState<BranchesSnapshot>(() => (
+    target && cachedRes
+      ? {
+          target,
+          remoteDefaultBranch: cachedRes.remoteDefaultBranch,
+          branches: cachedRes.branches ?? [],
+          current: cachedRes.current ?? null,
+          loading: false,
+          failed: false,
+        }
+      : {
+          target: null,
+          branches: [],
+          current: null,
+          loading: false,
+          failed: false,
+        }
+  ));
+  const [tick, setTick] = useState(0);
 
   const refetch = useCallback(() => {
     setTick((t) => t + 1);
   }, []);
 
   useEffect(() => {
-    if (!baseRepo) {
+    if (!baseRepo || !cacheKey) {
       setSnapshot({
         target: null,
         branches: [],
@@ -227,6 +260,7 @@ export function useBranches(
       });
       return;
     }
+    const owner = getDataOwnerGeneration();
     const requestTarget: BranchesTarget = {
       baseRepo,
       deviceLinkDeviceId: deviceLinkDeviceId ?? null,
@@ -234,10 +268,21 @@ export function useBranches(
     const isSameTarget = (prev: BranchesSnapshot) =>
       prev.target?.baseRepo === requestTarget.baseRepo &&
       prev.target?.deviceLinkDeviceId === requestTarget.deviceLinkDeviceId;
+    const warm = branchesCache.get(cacheKey, owner) ?? null;
     let cancelled = false;
     setSnapshot((prev) => {
       if (isSameTarget(prev) && !prev.failed && !prev.loading) {
         return prev;
+      }
+      if (warm) {
+        return {
+          target: requestTarget,
+          remoteDefaultBranch: warm.remoteDefaultBranch,
+          branches: warm.branches ?? [],
+          current: warm.current ?? null,
+          loading: false,
+          failed: false,
+        };
       }
       return {
         target: requestTarget,
@@ -249,7 +294,8 @@ export function useBranches(
     });
     invokeListBranches(baseRepo, deviceLinkDeviceId)
       .then((res: ListBranchesResp) => {
-        if (cancelled) return;
+        if (cancelled || !isDataOwnerGenerationCurrent(owner)) return;
+        branchesCache.set(cacheKey, res, owner);
         setSnapshot({
           target: requestTarget,
           remoteDefaultBranch: res.remoteDefaultBranch,
@@ -260,7 +306,7 @@ export function useBranches(
         });
       })
       .catch((err: unknown) => {
-        if (cancelled) return;
+        if (cancelled || !isDataOwnerGenerationCurrent(owner)) return;
         log.warn('[useBranches] failed:', err);
         setSnapshot((prev) => {
           if (isSameTarget(prev) && !prev.failed && !prev.loading) {
@@ -278,9 +324,20 @@ export function useBranches(
     return () => {
       cancelled = true;
     };
-  }, [baseRepo, deviceLinkDeviceId, tick]);
+  }, [baseRepo, deviceLinkDeviceId, tick, cacheKey]);
 
-  return { ...branchesStateForTarget(snapshot, target), refetch };
+  const resolved = branchesStateForTarget(snapshot, target);
+  if (resolved.loading && cachedRes) {
+    return {
+      remoteDefaultBranch: cachedRes.remoteDefaultBranch,
+      branches: cachedRes.branches ?? [],
+      current: cachedRes.current ?? null,
+      loading: false,
+      failed: false,
+      refetch,
+    };
+  }
+  return { ...resolved, refetch };
 }
 
 interface SuggestNameState {
@@ -410,30 +467,56 @@ export function useSparseProfiles(
   deviceLinkDeviceId?: string | null,
 ): SparseProfilesState & { retry: () => void } {
   const [tick, setTick] = useState(0);
-  const [snapshot, setSnapshot] = useState<SparseProfilesSnapshot>({
-    target: null,
-    profiles: [],
-    loading: false,
-    failed: false,
-  });
   const target: SparseProfilesTarget | null = baseRepo
     ? { baseRepo, deviceLinkDeviceId: deviceLinkDeviceId ?? null }
     : null;
+  const cacheKey = baseRepo ? JSON.stringify([deviceLinkDeviceId ?? null, baseRepo]) : null;
+  const ownerForCache = getDataOwnerGeneration();
+  const cachedRes = cacheKey ? sparseProfilesCache.get(cacheKey, ownerForCache) ?? null : null;
+  const [snapshot, setSnapshot] = useState<SparseProfilesSnapshot>(() => (
+    target && cachedRes
+      ? {
+          target,
+          profiles: cachedRes.profiles,
+          ...(cachedRes.defaultProfile ? { defaultProfile: cachedRes.defaultProfile } : {}),
+          loading: false,
+          failed: false,
+        }
+      : {
+          target: null,
+          profiles: [],
+          loading: false,
+          failed: false,
+        }
+  ));
 
   useEffect(() => {
-    if (!baseRepo) {
+    if (!baseRepo || !cacheKey) {
       setSnapshot({ target: null, profiles: [], loading: false, failed: false });
       return;
     }
+    const owner = getDataOwnerGeneration();
     const requestTarget: SparseProfilesTarget = {
       baseRepo,
       deviceLinkDeviceId: deviceLinkDeviceId ?? null,
     };
+    const warm = sparseProfilesCache.get(cacheKey, owner) ?? null;
     let cancelled = false;
-    setSnapshot({ target: requestTarget, profiles: [], loading: true, failed: false });
+    setSnapshot(
+      warm
+        ? {
+            target: requestTarget,
+            profiles: warm.profiles,
+            ...(warm.defaultProfile ? { defaultProfile: warm.defaultProfile } : {}),
+            loading: false,
+            failed: false,
+          }
+        : { target: requestTarget, profiles: [], loading: true, failed: false },
+    );
     invokeListSparseProfiles(baseRepo, deviceLinkDeviceId)
       .then((res) => {
-        if (cancelled) return;
+        if (cancelled || !isDataOwnerGenerationCurrent(owner)) return;
+        sparseProfilesCache.set(cacheKey, res, owner);
         setSnapshot({
           target: requestTarget,
           profiles: res.profiles,
@@ -443,22 +526,33 @@ export function useSparseProfiles(
         });
       })
       .catch((error: unknown) => {
-        if (cancelled) return;
+        if (cancelled || !isDataOwnerGenerationCurrent(owner)) return;
         log.warn('[useSparseProfiles] failed:', error);
-        setSnapshot({
+        setSnapshot((prev) => ({
           target: requestTarget,
-          profiles: [],
+          profiles: prev.target?.baseRepo === baseRepo && prev.target.deviceLinkDeviceId === (deviceLinkDeviceId ?? null) && !prev.failed && !prev.loading ? prev.profiles : [],
           loading: false,
           failed: !isUnsupportedSparseProfilesChannel(error),
-        });
+        }));
       });
     return () => {
       cancelled = true;
     };
-  }, [baseRepo, deviceLinkDeviceId, tick]);
+  }, [baseRepo, deviceLinkDeviceId, tick, cacheKey]);
 
+  const resolved = sparseProfilesStateForTarget(snapshot, target);
+  const retry = useCallback(() => setTick((current) => current + 1), []);
+  if (resolved.loading && cachedRes) {
+    return {
+      profiles: cachedRes.profiles,
+      ...(cachedRes.defaultProfile ? { defaultProfile: cachedRes.defaultProfile } : {}),
+      loading: false,
+      failed: false,
+      retry,
+    };
+  }
   return {
-    ...sparseProfilesStateForTarget(snapshot, target),
-    retry: useCallback(() => setTick((current) => current + 1), []),
+    ...resolved,
+    retry,
   };
 }

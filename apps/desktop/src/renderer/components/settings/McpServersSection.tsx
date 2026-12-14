@@ -5,6 +5,8 @@ import { ChevronRight, Pencil, Plus, Trash2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
 import { deleteCustomMcpServer, listCustomMcpServers } from '@/lib/customMcpServers';
 import { SettingsCard, SettingsSection } from '@/components/ui/settings-rows';
 import { McpServerDialog } from './McpServerDialog';
@@ -124,21 +126,29 @@ export function McpAddRow({ onClick }: { onClick: () => void }) {
   );
 }
 
+const mcpServersCache = createOwnerScopedLruCache<string, CustomMcpConfig[]>(4);
+const MCP_SERVERS_CACHE_KEY = 'local';
+
 export function McpServersSection() {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
-  const [servers, setServers] = useState<CustomMcpConfig[]>([]);
-  const [loading, setLoading] = useState(true);
+  const cachedServers = mcpServersCache.get(MCP_SERVERS_CACHE_KEY);
+  const [servers, setServers] = useState<CustomMcpConfig[]>(() => cachedServers ?? []);
+  const [loading, setLoading] = useState(() => cachedServers === undefined);
   const [dialog, setDialog] = useState<DialogState>(null);
 
   const refetch = useCallback(async () => {
+    const owner = getDataOwnerGeneration();
     try {
       const list = await listCustomMcpServers();
+      if (!isDataOwnerGenerationCurrent(owner)) return;
+      mcpServersCache.set(MCP_SERVERS_CACHE_KEY, list, owner);
       setServers(list);
     } catch {
-      setServers([]);
+      if (!isDataOwnerGenerationCurrent(owner)) return;
+      if (mcpServersCache.get(MCP_SERVERS_CACHE_KEY, owner) === undefined) setServers([]);
     } finally {
-      setLoading(false);
+      if (isDataOwnerGenerationCurrent(owner)) setLoading(false);
     }
   }, []);
 

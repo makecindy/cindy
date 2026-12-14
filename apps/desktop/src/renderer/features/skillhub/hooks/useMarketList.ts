@@ -7,6 +7,7 @@ import {
   isDataOwnerGenerationCurrent,
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
+import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
 import { i18n } from '@/i18n';
 import { CATEGORY_ALL, type MarketCategory } from '../../../../shared/skillhubCategory';
 import { skillhubCatalogKey, type SkillhubCatalogScope } from '../../../../shared/skillhubCatalog';
@@ -110,6 +111,13 @@ interface ServerListItem {
 }
 
 export const MARKET_PAGE_SIZE = 24;
+
+const marketListPageCache = createOwnerScopedLruCache<
+  string,
+  { items: MarketSkill[]; nextCursor: string | null; resolvedScope: CatalogScope; resolvedMine: boolean }
+>(32);
+
+const categoryListCache = createOwnerScopedLruCache<string, CategoryListState>(16);
 
 function deriveAvatarInitial(authorName: string): string {
   const trimmed = authorName.trim();
@@ -426,12 +434,42 @@ export function useMarketList(
       category?: string;
     }) => {
       const myId = ++requestIdRef.current;
-      const queryKey = JSON.stringify([owner, params]);
-      setState((prev) => ({
-        ...(prev.queryKey === queryKey ? prev : INITIAL),
-        queryKey, loading: true, loadingMore: false, error: null,
-        resolvedScope: params.scope, resolvedMine: params.mine,
-      }));
+      const queryKey = JSON.stringify([owner, target?.deviceId ?? 'local', params]);
+      const cachedPage = marketListPageCache.get(queryKey, owner);
+      setState((prev) => {
+        if (prev.queryKey === queryKey) {
+          return {
+            ...prev,
+            queryKey,
+            loading: prev.items.length === 0,
+            loadingMore: false,
+            error: null,
+            resolvedScope: params.scope,
+            resolvedMine: params.mine,
+          };
+        }
+        if (cachedPage) {
+          return {
+            queryKey,
+            items: cachedPage.items,
+            loading: false,
+            loadingMore: false,
+            error: null,
+            nextCursor: cachedPage.nextCursor,
+            resolvedScope: cachedPage.resolvedScope,
+            resolvedMine: cachedPage.resolvedMine,
+          };
+        }
+        return {
+          ...INITIAL,
+          queryKey,
+          loading: true,
+          loadingMore: false,
+          error: null,
+          resolvedScope: params.scope,
+          resolvedMine: params.mine,
+        };
+      });
       const fail = (error: string) => setState((prev) => ({ ...prev, loading: false, loadingMore: false, error }));
       try {
         const res = await collectVisiblePage({
@@ -447,13 +485,20 @@ export function useMarketList(
           fail(res.error ?? i18n.t('skillhub.market.installError'));
           return;
         }
+        const nextItems = res.items ?? [];
+        const nextCursor = res.nextCursor ?? null;
+        marketListPageCache.set(
+          queryKey,
+          { items: nextItems, nextCursor, resolvedScope: params.scope, resolvedMine: params.mine },
+          owner,
+        );
         setState({
           queryKey,
-          items: res.items ?? [],
+          items: nextItems,
           loading: false,
           loadingMore: false,
           error: null,
-          nextCursor: res.nextCursor ?? null,
+          nextCursor,
           resolvedScope: params.scope,
           resolvedMine: params.mine,
         });
@@ -462,7 +507,7 @@ export function useMarketList(
         fail(err instanceof Error ? err.message : String(err));
       }
     },
-    [collectVisiblePage, owner],
+    [collectVisiblePage, owner, target?.deviceId],
   );
 
   const loadMore = useCallback(async () => {
@@ -569,12 +614,26 @@ export function useMarketList(
     });
   }, []);
 
-  const currentQueryKey = JSON.stringify([owner, {
+  const currentQueryKey = JSON.stringify([owner, target?.deviceId ?? 'local', {
     sort: sortBy, q: searchQuery, scope: catalogScope,
     mine: visibility === 'mine', available: visibility === 'available',
     category: categoryFilter !== CATEGORY_ALL ? categoryFilter : undefined,
   }]);
-  const visibleState = state.queryKey === currentQueryKey ? state : INITIAL;
+  const cachedVisible = state.queryKey === currentQueryKey ? undefined : marketListPageCache.get(currentQueryKey, owner);
+  const visibleState = state.queryKey === currentQueryKey
+    ? state
+    : cachedVisible
+      ? {
+          queryKey: currentQueryKey,
+          items: cachedVisible.items,
+          loading: false,
+          loadingMore: false,
+          error: null,
+          nextCursor: cachedVisible.nextCursor,
+          resolvedScope: cachedVisible.resolvedScope,
+          resolvedMine: cachedVisible.resolvedMine,
+        }
+      : INITIAL;
   return {
     items: visibleState.items,
     loading: visibleState.loading,
@@ -611,7 +670,7 @@ const EMPTY_CATEGORY_STATE: CategoryListState = { categories: [], totalCount: 0,
 
 interface ScopedCategoryListState {
   owner: DataOwnerGeneration;
-  scope: SkillhubCatalogScope;
+  cacheKey: string;
   value: CategoryListState;
 }
 
@@ -624,11 +683,13 @@ export function useCategoryList(scope: SkillhubCatalogScope = 'market'): Categor
   const target = useSkillhubTarget();
   const api = useSkillhubBrowseApi();
   const owner = getDataOwnerGeneration();
-  const [state, setState] = useState<ScopedCategoryListState>({
+  const cacheKey = `${target?.deviceId ?? 'local'}:${scope}`;
+  const cachedCategories = categoryListCache.get(cacheKey, owner);
+  const [state, setState] = useState<ScopedCategoryListState>(() => ({
     owner,
-    scope,
-    value: EMPTY_CATEGORY_STATE,
-  });
+    cacheKey,
+    value: cachedCategories ?? EMPTY_CATEGORY_STATE,
+  }));
 
   useEffect(() => {
     if (target && !target.ready) return;
@@ -650,11 +711,16 @@ export function useCategoryList(scope: SkillhubCatalogScope = 'market'): Categor
         inflightCategories.delete(owner);
       }
       if (!cancelled && isDataOwnerGenerationCurrent(owner)) {
-        setState({ owner, scope, value: next });
+        if (next.categories.length > 0 || next.totalCount > 0 || next.myTotalCount > 0) {
+          categoryListCache.set(cacheKey, next, owner);
+        }
+        setState({ owner, cacheKey, value: next });
       }
     });
     return () => { cancelled = true; };
-  }, [owner, scope, api, target?.ready]);
+  }, [owner, scope, api, target?.ready, cacheKey]);
 
-  return state.owner === owner && state.scope === scope ? state.value : EMPTY_CATEGORY_STATE;
+  return state.owner === owner && state.cacheKey === cacheKey
+    ? state.value
+    : (cachedCategories ?? EMPTY_CATEGORY_STATE);
 }
