@@ -1,17 +1,16 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
+import { browserWebviewPool } from '../../../lib/browserWebviewPool';
 import { InlineHtmlPreview } from '../InlineHtmlPreview';
 
 const chat = vi.hoisted(() => ({ getSnapshot: vi.fn(), subscribe: vi.fn(() => () => {}) }));
 const closeTab = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
 vi.mock('@/lib/makerChatStore', () => ({ makerChatStore: chat }));
 vi.mock('@/features/right-sidebar/store', () => ({ closeTab }));
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
+afterEach(() => { cleanup(); browserWebviewPool.releaseAll(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
 const tab = { sessionId: 'session', tabId: 'files', active: true };
 
-// #11392: remote snapshots must receive paths in the source filesystem's format.
-// Exercise the public component and the outgoing preview request in both directions.
 it.each([
   ['win32', '/home/docs', '/home/docs/out/index.html'],
   ['darwin', 'D:\\docs', 'D:\\docs\\out\\index.html'],
@@ -24,7 +23,7 @@ it.each([
   });
   const preview = { ...tab, workdir, relPath: 'out/index.html' };
   const view = render(<InlineHtmlPreview {...preview} />);
-  expect(view.container.querySelector('webview')).toBeNull();
+  expect(document.querySelector('webview')).toBeNull();
   expect(previewHtml).not.toHaveBeenCalled();
   const ssh = platform === 'win32';
   const source = ssh ? { remoteHostId: 'ssh-source' } : { deviceId: 'source' };
@@ -32,11 +31,9 @@ it.each([
   await waitFor(() => expect(previewHtml).toHaveBeenCalledWith(expect.objectContaining({
     origin: { kind: ssh ? 'ssh' : 'device', ...source }, absPath: expected, workdir,
   })));
-  expect(view.container.querySelector('webview')?.getAttribute('src')).toBe('http://localhost/preview/index.html');
+  expect(document.querySelector('webview')?.getAttribute('src')).toBe('http://localhost/preview/index.html');
 });
 
-// A completed turn can change the document while its guest has keyboard focus.
-// Verify a real turn transition and ensure a shortcut cannot close another pane.
 it('reloads the edited local page and closes only its focused file tab', async () => {
   let turnChanged = () => {};
   chat.subscribe.mockImplementation((_id?: string, cb?: () => void) => {
@@ -50,7 +47,7 @@ it('reloads the edited local page and closes only its focused file tab', async (
     return () => {};
   } });
   const view = render(<InlineHtmlPreview {...tab} workdir="/docs" relPath="index.html" deviceId={null} />);
-  const guest = view.container.querySelector<HTMLElement>('webview')!;
+  const guest = document.querySelector<HTMLElement>('webview')!;
   const reload = vi.fn();
   Object.assign(guest, { reload });
   fireEvent(guest, new Event('dom-ready'));
@@ -70,8 +67,6 @@ it('reloads the edited local page and closes only its focused file tab', async (
   expect(closeTab).toHaveBeenCalledExactlyOnceWith('session', 'files');
 });
 
-// A retained page can miss several completed turns. Only its own edits should
-// replace the live document, once, when the user comes back (PR #11392, unit).
 it('defers edits to a hidden local preview and leaves an unchanged page alone', () => {
   const listeners = new Set<() => void>();
   chat.subscribe.mockImplementation((_id?: string, cb?: () => void) => {
@@ -82,7 +77,7 @@ it('defers edits to a hidden local preview and leaves an unchanged page alone', 
   vi.stubGlobal('electronAPI', { onRsbBrowserCommand: () => () => {} });
   const preview = { ...tab, workdir: '/notes', relPath: 'draft.html', deviceId: null };
   const view = render(<InlineHtmlPreview {...preview} />);
-  const guest = view.container.querySelector('webview')!;
+  const guest = document.querySelector('webview')!;
   const reload = vi.fn();
   Object.assign(guest, { reload });
   fireEvent(guest, new Event('did-finish-load'));
@@ -103,16 +98,15 @@ it('defers edits to a hidden local preview and leaves an unchanged page alone', 
   edit('draft.html');
   expect(reload).not.toHaveBeenCalled();
   view.rerender(<InlineHtmlPreview {...preview} />);
-  expect(view.container.querySelector('webview')).toBe(guest);
+  expect(document.querySelector('webview')).toBe(guest);
   expect(reload).toHaveBeenCalledTimes(1);
 });
 
-// #11392, unit: the host intercepts these keys even for the inline webview.
 it('sends reload and available history navigation only to the focused preview', () => {
   const onCommand = vi.fn<typeof window.electronAPI.onRsbBrowserCommand>(() => () => {});
   vi.stubGlobal('electronAPI', { onRsbBrowserCommand: onCommand });
   const view = render(<InlineHtmlPreview {...tab} workdir="/docs" relPath="index.html" deviceId={null} />);
-  const guest = view.container.querySelector<HTMLElement>('webview')!;
+  const guest = document.querySelector<HTMLElement>('webview')!;
   const history = {
     reload: vi.fn(), canGoBack: vi.fn(() => true), goBack: vi.fn(),
     canGoForward: vi.fn(() => false), goForward: vi.fn(),
@@ -136,13 +130,12 @@ it('sends reload and available history navigation only to the focused preview', 
   expect(history.goForward).toHaveBeenCalledTimes(1);
 });
 
-// #11392, unit: a hidden inline preview used to keep playing into another tab.
 it('mutes the same page while hidden and restores its previous audio state', () => {
   const visibility = vi.fn<typeof window.electronAPI.onWindowHiddenChange>(() => () => {});
   vi.stubGlobal('electronAPI', { onRsbBrowserCommand: () => () => {}, onWindowHiddenChange: visibility });
   const preview = { ...tab, workdir: '/docs', relPath: 'index.html', deviceId: null };
   const view = render(<InlineHtmlPreview {...preview} />);
-  const guest = view.container.querySelector<HTMLElement>('webview')!;
+  const guest = document.querySelector<HTMLElement>('webview')!;
   let muted = false;
   Object.assign(guest, { isAudioMuted: () => muted, setAudioMuted: (value: boolean) => { muted = value; } });
   fireEvent(guest, new Event('dom-ready'));
@@ -159,22 +152,52 @@ it('mutes the same page while hidden and restores its previous audio state', () 
   act(() => windowHidden(true));
   act(() => windowHidden(false));
   expect(muted).toBe(true);
-  expect(view.container.querySelector('webview')).toBe(guest);
+  expect(document.querySelector('webview')).toBe(guest);
 });
 
-// #11392, unit: file previews use the same recoverable resource/crash surface
-// as browser tabs. Drive the actual guest event and click the displayed action.
 it('reopens the selected HTML after its renderer is terminated', async () => {
   vi.stubGlobal('electronAPI', { onRsbBrowserCommand: () => () => {} });
   const view = render(<InlineHtmlPreview {...tab} workdir="/docs" relPath="index.html" deviceId={null} />);
-  const guest = view.container.querySelector<HTMLElement>('webview')!;
+  const guest = document.querySelector<HTMLElement>('webview')!;
   const loadURL = vi.fn();
   Object.assign(guest, { loadURL });
   await waitFor(() => expect(guest.getAttribute('src')).toContain('index.html'));
   fireEvent(guest, Object.assign(new Event('render-process-gone'), { details: { reason: 'killed' } }));
-  // The recovery controls load on demand after the first crash.
   await act(() => vi.dynamicImportSettled());
   const retry = view.getByRole('button', { name: 'rightSidebar.browser.crash.reload' });
   fireEvent.click(retry);
   expect(loadURL).toHaveBeenCalledExactlyOnceWith(guest.getAttribute('src'));
+});
+
+it('handles throwing guest reload safely during deferred and direct reloads', () => {
+  let turnChanged = () => {};
+  chat.subscribe.mockImplementation((_id?: string, cb?: () => void) => {
+    turnChanged = cb!;
+    return () => {};
+  });
+  chat.getSnapshot.mockReturnValue({ agentStatus: { isRunning: false }, messages: [] });
+  vi.stubGlobal('electronAPI', { platform: 'darwin', onRsbBrowserCommand: () => () => {} });
+  const view = render(<InlineHtmlPreview {...tab} workdir="/docs" relPath="index.html" deviceId={null} />);
+  const guest = document.querySelector<HTMLElement>('webview')!;
+  const reload = vi.fn(() => {
+    throw new Error('Invalid guestInstanceId: 9');
+  });
+  Object.assign(guest, { reload });
+
+  const triggerEdit = (id: string) => {
+    chat.getSnapshot.mockReturnValue({ agentStatus: { isRunning: true }, messages: [] });
+    act(() => turnChanged());
+    chat.getSnapshot.mockReturnValue({
+      agentStatus: { isRunning: false },
+      messages: [
+        { clientId: id, role: 'tool_use', toolName: 'Write', toolInput: { file_path: '/docs/index.html' } },
+      ],
+    });
+    act(() => turnChanged());
+  };
+
+  triggerEdit('edit-before-ready');
+  expect(() => fireEvent(guest, new Event('did-finish-load'))).not.toThrow();
+  expect(() => triggerEdit('edit-after-ready')).not.toThrow();
+  expect(reload).toHaveBeenCalledTimes(2);
 });

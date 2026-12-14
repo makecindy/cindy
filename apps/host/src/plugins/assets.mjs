@@ -4,8 +4,6 @@ import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 
-/** Installed artifacts never build code. Source runs compile only owned workers
- * into an isolated temporary directory, removed after all children have exited. */
 export async function prepareHostPluginAssets() {
   const layout = hostRuntimeLayout();
   if (layout.packaged) return {

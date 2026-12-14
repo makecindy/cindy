@@ -2,7 +2,6 @@ import { projectAliasComparisonKey, resolveProjectIcon } from '@cindy/maker-shar
 import { useProjectInfo } from '../hooks/useProjectInfo';
 import { ProjectIcon } from './ProjectIcon';
 
-/** Resolve identity on the computer that owns the directory, including SSH hosts. */
 export function ResolvedProjectIcon({ directory, remoteHostId, deviceId, name, size = 20 }: {
   directory: string;
   remoteHostId?: string | null;

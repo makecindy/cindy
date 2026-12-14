@@ -15,9 +15,6 @@ function once(code, before, after) {
   );
   return code.replace(before, after);
 }
-// Main already enforces assertInstanceAuthMutationAllowed for logout, add,
-// switch and dispatch-login-action. This cloud-only overlay makes UI agree.
-// The presentation flag is derived from Main's validated instance window arg.
 export function transformCloudIdentitySource(code, file) {
   if (!targets.includes(file)) return null;
   assert.ok(

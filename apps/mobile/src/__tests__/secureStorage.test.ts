@@ -54,8 +54,6 @@ describe('secureStorage', () => {
     expect(secureStore.deleteItemAsync).toHaveBeenCalledWith('k');
   });
 
-  // 登录凭证要在锁屏时可续期(通知按钮从后台把结果送到电脑)，其余条目保持「解锁时可读」。
-  // 写错档位的后果:要么锁屏时续期失败、按钮点了送不出去，要么把不该放宽的条目放宽。
   it('stores only login credentials readable after first unlock', async () => {
     platform.os = 'ios';
     const store = secureStore as typeof secureStore & Record<string, unknown>;
@@ -70,8 +68,6 @@ describe('secureStorage', () => {
     expect(secureStore.setItemAsync).toHaveBeenNthCalledWith(2, 'key', 'v', { keychainAccessible: 'this-device' });
   });
 
-  // Unit: CarPlay authorization covers exact connection slots, not arbitrary secrets.
-  // Existing tests do not cover the build switch or identity preservation on read errors.
   it('uses device-only background protection only for CarPlay connection slots', async () => {
     platform.os = 'ios'; carPlay.enabled = true;
     const { setSecureItem } = await import('@/auth/secureStorage');
@@ -92,8 +88,10 @@ describe('secureStorage', () => {
     expect(secureStore.setItemAsync).toHaveBeenLastCalledWith('xdt.mobile.deviceId', 'same');
   });
 
-  it('never replaces an existing device identity when its Keychain read fails', async () => {
+  it('never replaces an existing device identity when its Keychain read fails and stores new ids device-only', async () => {
     platform.os = 'ios';
+    const store = secureStore as typeof secureStore & Record<string, unknown>;
+    store.WHEN_UNLOCKED_THIS_DEVICE_ONLY = 'this-device';
     const { ensureDeviceId } = await import('@/auth/deviceId');
     secureStore.getItemAsync.mockRejectedValueOnce(new Error('locked'));
     await expect(ensureDeviceId()).rejects.toThrow('locked');
@@ -103,7 +101,11 @@ describe('secureStorage', () => {
     expect(secureStore.setItemAsync).not.toHaveBeenCalled();
     secureStore.getItemAsync.mockResolvedValueOnce(null);
     await expect(ensureDeviceId()).resolves.toBe('new-device');
-    expect(secureStore.setItemAsync).toHaveBeenCalledWith('xdt.mobile.deviceId', 'new-device');
+    expect(secureStore.setItemAsync).toHaveBeenCalledWith('xdt.mobile.deviceId', 'new-device', { keychainAccessible: 'this-device' });
+    carPlay.enabled = true;
+    secureStore.getItemAsync.mockResolvedValueOnce(null);
+    await expect(ensureDeviceId()).resolves.toBe('new-device');
+    expect(secureStore.setItemAsync).toHaveBeenLastCalledWith('xdt.mobile.deviceId', 'new-device', { keychainAccessible: 'after-first-device' });
   });
 
 });

@@ -1,9 +1,3 @@
-/**
- * Orders complete user/plugin permission commits, including persistence and
- * rollback. This is separate from the send/restart fence: a runtime permission
- * change can wait for a running turn's policy lease to finish. That turn must
- * remain free to continue and restore its temporary policy.
- */
 const permissionChanges = new Map<string, Promise<void>>();
 
 export function withSessionPermissionChange<T>(
@@ -17,4 +11,24 @@ export function withSessionPermissionChange<T>(
   return operation.finally(() => {
     if (permissionChanges.get(sessionId) === settled) permissionChanges.delete(sessionId);
   });
+}
+
+const recoveryWatches = new Map<string, Set<AbortController>>();
+
+export function watchSessionPermissionChanges(sessionId: string) {
+  const controller = new AbortController();
+  const watches = recoveryWatches.get(sessionId) ?? new Set<AbortController>();
+  watches.add(controller);
+  recoveryWatches.set(sessionId, watches);
+  return {
+    signal: controller.signal,
+    dispose() {
+      watches.delete(controller);
+      if (watches.size === 0 && recoveryWatches.get(sessionId) === watches) recoveryWatches.delete(sessionId);
+    },
+  };
+}
+
+export function invalidateSessionPermissionRecoveries(sessionId: string): void {
+  for (const watch of recoveryWatches.get(sessionId) ?? []) watch.abort();
 }

@@ -3,10 +3,6 @@ import { openNativeMediaReader, type NativeMediaApi, type NativeMediaOptions, ty
 import { toBase64Url } from './portableBytes.js';
 
 export interface NativeMediaStream { url: string; size: number; isOpen(): boolean; close(): Promise<void>; retain?(): () => void; }
-/** Takes ownership of a dedicated native engine. Loopback requests carry only
- * an opaque random path; all upstream fetching remains signed and Root-bound.
- * Native limits concurrent players to four 1 MiB jobs. A bad AEAD block closes
- * this stream, never supplying unverified bytes or affecting other resources. */
 export async function openNativeMediaStream(api: NativeMediaApi | (() => NativeMediaApi), engine: NativeEnginePort,
   id: string, headerSha256: string, contentType: string, options: NativeMediaOptions = {}): Promise<NativeMediaStream> {
   return openNativeByteStream(engine, contentType,
@@ -18,7 +14,6 @@ export interface NativeByteReader {
   read(start: number, end: number, write: (bytes: Uint8Array, offset: number) => Promise<void>, activity?: NativeMediaReadActivity): Promise<unknown>;
   close(): Promise<void>;
 }
-/** Existing loopback bridge, with upstream authorization owned by the supplied reader. */
 export async function openNativeByteStream(engine: NativeEnginePort, contentType: string,
   openReader: (options: NativeMediaOptions) => Promise<NativeByteReader>,
   options: NativeMediaOptions = {}): Promise<NativeMediaStream> {
@@ -41,8 +36,6 @@ export async function openNativeByteStream(engine: NativeEnginePort, contentType
     assertCurrent(); options.signal?.addEventListener('abort', abort, { once: true });
     reader = await openReader({ ...options, signal: controller.signal, assertCurrent });
     assertCurrent();
-    // Container metadata identifies codecs; keep optional MIME parameters out
-    // of the native HTTP header's deliberately small character set.
     const result = await engine.command<{ url: string; progress?: boolean }>({ op: 'httpMediaStart', size: reader.size, contentType: contentType.split(';', 1)[0] });
     assertCurrent();
     if (!/^http:\/\/127\.0\.0\.1:\d{1,5}\/[A-Za-z0-9_-]{43}$/.test(result.url)) throw new Error('INVALID_MEDIA_STREAM_URL');

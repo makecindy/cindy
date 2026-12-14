@@ -7,18 +7,15 @@ const FILE_ERROR_CODES = new Set([
   'ENFILE', 'ENOENT', 'ENOSPC', 'ENOTDIR', 'EPERM', 'EROFS',
 ]);
 
-/** Storage errors can include private paths. Only known OS codes enter diagnostics. */
 export function ghostUninstallStorageErrorCode(error: unknown): string {
   const code = error && typeof error === 'object' && 'code' in error ? error.code : null;
   return typeof code === 'string' && FILE_ERROR_CODES.has(code) ? code : 'UNKNOWN';
 }
 
-/** Run inside the existing uninstall journal, after the package is isolated
- * and incoming credential references are revoked. Each store owns its data. */
 export function createGhostUninstallDataCleanup(ports: {
   withCredentialMutation(id: string, remove: () => void): Promise<void>;
   removeSecrets(id: string): void;
-  stores(): Readonly<Record<'kv' | 'published-models' | 'published-harnesses', Pick<GhostKvStore, 'remove'>>>;
+  stores(): Readonly<Record<'kv' | 'published-models' | 'published-harnesses' | 'mail-records', Pick<GhostKvStore, 'remove'>>>;
   removeDownloads(id: string, assertCurrent: () => void): Promise<void>;
   privateFiles(id: string): string;
   removeHandoff(id: string, assertCurrent: () => void): Promise<void>;
@@ -49,7 +46,6 @@ export function createGhostUninstallDataCleanup(ports: {
           id, stage, code: ghostUninstallStorageErrorCode(error),
         });
       }
-      // An owner's or journal's invalidation is never a retryable storage error.
       check();
     };
     await attempt('downloads', () => ports.removeDownloads(id, check));

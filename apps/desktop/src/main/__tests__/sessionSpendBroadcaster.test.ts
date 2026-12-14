@@ -1,7 +1,3 @@
-/**
- * sessionSpendBroadcaster tests for session-level context snapshot persistence.
- */
-
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { createDrizzleProxy } from '../localDb/client/drizzleProxy';
@@ -52,8 +48,6 @@ beforeEach(() => {
 });
 
 describe('recordSessionContextSnapshot', () => {
-  // #10198: previous coverage checked only .set arguments, not the persisted
-  // snapshot a reopened task reads (standard tier, SQLite, no file/network IO).
   it('reads the lower compaction watermark from a reopened database', async () => {
     const sqlite = new Database(':memory:');
     sqlite.exec(`CREATE TABLE sessions (id TEXT PRIMARY KEY, context_tokens INTEGER,
@@ -106,10 +100,6 @@ describe('recordSessionContextSnapshot', () => {
   });
 });
 
-// 3b (2026-11-18): the broadcast code moved into sessionSpendBroadcasterCore.ts and reaches Electron's
-// windows only through the ports the desktop wrapper (sessionSpendBroadcaster.ts) binds first.
-// Gap: the other cases here run with no windows, so a wrapper that binds nothing passed them.
-// Minimal input: one open window. Tier: unit, no Electron.
 describe('the desktop sessionSpendBroadcaster', () => {
   it('broadcasts to the open Electron windows', () => {
     const send = vi.fn();

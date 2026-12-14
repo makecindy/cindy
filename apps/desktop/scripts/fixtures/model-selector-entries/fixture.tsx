@@ -4,8 +4,6 @@ import { mountPage, subscription } from '../../ui-page/harness';
 import { ModelSelector, type ModelSelectorPurpose } from '../../../src/renderer/components/new-chat/ModelSelector';
 import type { Effort, ProviderView } from '@cindy/model-providers';
 
-// Every entry purpose side by side (model-selector-unified §1.2 入口表): one width rule, the narrow
-// row layout, the follow-default first row and the row-end depth menu on full-config purposes.
 const model = (id: string, name: string, efforts: Effort[], defaultEffort: Effort, extra: Record<string, unknown> = {}) => ({
   id, name, group: 'gpt', sortOrder: 1, contextWindow: 272000, efforts, defaultEffort, ...extra,
 });
@@ -41,7 +39,6 @@ interface EntrySpec {
   label: string;
   purpose: ModelSelectorPurpose;
   width: number;
-  /** i18n keys, resolved in the page language. */
   follow?: { label: string; badge?: string };
   placeholder?: string;
   modelOnly?: boolean;

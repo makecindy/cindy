@@ -1,4 +1,5 @@
 import { useCallback, useSyncExternalStore } from 'react';
+import { isSharedTaskPeer } from '@cindy/device-link';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { isWindowHidden } from '@/lib/hiddenAnimationGate';
 import type { SessionFileOrigin } from '@/lib/sessionFileOrigin';
@@ -36,8 +37,6 @@ function queueKeyFor(origin: RemoteHomeOrigin): string {
 
 function drain(queueKey: string, queue: DeviceQueue): void {
   while (queue.active < MAX_ACTIVE_PER_DEVICE && queue.jobs.length) {
-    // A click may promote a lookup already queued by rendering. Leave the
-    // shared device-link queue available for other task reads and actions.
     const explicit = queue.jobs.findIndex(job => job.entry.explicit);
     const [job] = queue.jobs.splice(explicit < 0 ? 0 : explicit, 1);
     queue.active++;
@@ -85,8 +84,6 @@ function toRemoteHomeOrigin(
     return originOrDeviceId ? { kind: 'device', deviceId: originOrDeviceId } : null;
   }
   if (originOrDeviceId.kind === 'device') {
-    // Two-hop (Desktop → Host Desktop → SSH): Host Desktop's fs:resolve-path
-    // expands Host Desktop's local ~, not the SSH host's ~. Never mix homes.
     if (originOrDeviceId.ssh) return null;
     return { kind: 'device', deviceId: originOrDeviceId.deviceId };
   }
@@ -109,9 +106,6 @@ function entryFor(origin: RemoteHomeOrigin, workingDir: string, href: string): E
   if (!entry) {
     entry = { owner, origin, queueKey, workingDir, href, result: null, checkedAt: 0, refreshQueued: false, explicit: false, listeners: new Set() };
     entries.set(key, entry);
-    // Render creates entries before React subscribes. Trim only after requests
-    // settle or subscriptions leave, so new mounted entries cannot be evicted
-    // before they acquire their listeners (including duplicates in this render).
   }
   return entry;
 }
@@ -120,13 +114,11 @@ function visible(): boolean {
   return document.visibilityState !== 'hidden' && !isWindowHidden();
 }
 
-/** Only the owning device/SSH host can expand ~. No viewer-home or cwd/~ fallback. */
 function request(entry: Entry, refresh = false, explicit = false): Promise<ResolvedHomePath | null> {
   if (!isDataOwnerGenerationCurrent(entry.owner)) return Promise.resolve(null);
+  if (entry.origin.kind === 'device' && isSharedTaskPeer(entry.origin.deviceId)) return Promise.resolve(null);
   if (explicit) entry.explicit = true;
   if (entry.pending) {
-    // A recovery while an old call is pending must not be lost. Keep one
-    // follow-up, never parallel calls or a connection-level restart.
     if (refresh) entry.refreshQueued = true;
     return entry.pending;
   }
@@ -134,11 +126,8 @@ function request(entry: Entry, refresh = false, explicit = false): Promise<Resol
     return Promise.resolve(entry.result);
   }
   entry.pending = enqueue(entry, async () => {
-    // Queued work must not outlive the view/account that requested it. A click
-    // is an explicit waiter even when no inline reference is mounted.
     if (!isDataOwnerGenerationCurrent(entry.owner) || !visible()
       || (!entry.listeners.size && !entry.explicit)) return null;
-    // A recovery before dispatch is covered by this first call, not a second.
     let force = refresh || entry.refreshQueued;
     do {
       entry.refreshQueued = false;
@@ -159,7 +148,7 @@ function request(entry: Entry, refresh = false, explicit = false): Promise<Resol
         if (typeof candidate === 'string' && /^(?:\/|[A-Za-z]:[\\/]|\\\\)/.test(candidate)) {
           resolved = { status: 'unique', absPath: candidate, kind: result?.kind };
         }
-      } catch { /* Offline or unsupported: remain unresolved until a natural retry boundary. */ }
+      } catch { }
       if (!isDataOwnerGenerationCurrent(entry.owner)) return null;
       if (!entry.refreshQueued) {
         entry.result = resolved;
@@ -175,8 +164,6 @@ function request(entry: Entry, refresh = false, explicit = false): Promise<Resol
 
 function observe(): void {
   if (stopObserving) return;
-  // One observer for all mounted references, so duplicate chips cannot turn
-  // one connection event into many refreshes. No polling while offline.
   const recover = (deviceId?: string) => {
     if (!visible()) return;
     for (const entry of entries.values()) {
@@ -201,8 +188,6 @@ function observe(): void {
   });
   const offReopened = link?.onPeerLinkReopened?.(event => recover(event.deviceId));
   const offResponsiveness = link?.onResponsivenessChanged?.(event => {
-    // A successful probe can clear the circuit without changing presence or
-    // reopening the link. A cleanup (recovered=false) is not a recovery.
     if (!event.unresponsive && event.recovered !== false) recover(event.deviceId);
   });
   const offHidden = window.electronAPI.onWindowHiddenChange?.(hidden => { if (!hidden) recover(); });
@@ -215,7 +200,6 @@ function observe(): void {
   };
 }
 
-/** Explicit authored-link retry uses the very same owner-scoped lookup. */
 export function resolveRemoteHomePath(
   originOrDeviceId: string | SessionFileOrigin,
   workingDir: string,

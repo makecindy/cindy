@@ -1,18 +1,14 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：createCloudComputerClient（主进程云主机 list / power / reconnect 客户端）
- *   以及 shared/cloudComputer 的解析与状态推导。
- * - Bug/规则依据：2026-12-02 云主机卡片状态、开关机/重启与登录失效一键重连。
- * - 最小失败输入：403/404 降级 supported=false、非法 UUID/action/revision、409 状态冲突映射为 PRECONDITION_FAILED。
- * - tier：unit（注入 fake fetchApi，无真实网络请求）。
- */
 import { describe, expect, it, vi } from 'vitest';
 import { ServerApiError, type ApiFetchOptions } from '../../serverApiClient.js';
 import { createCloudComputerClient, type CloudComputerFetch } from '../cloudComputerClient.js';
 import {
   hasActiveReconnectWindow,
   isCloudComputerTransitioning,
+  isCloudHostUpdateInProgress,
   isLikelyLostAuth,
+  parseCloudHostUpdateRequest,
+  parseCloudHostUpdateResponse,
+  parseCloudHostUpdateStatusResponse,
 } from '../../../shared/cloudComputer.js';
 
 const COMPUTER_UUID = '11111111-2222-4333-8444-555555555555';
@@ -91,7 +87,7 @@ describe('createCloudComputerClient', () => {
     await expect(client.list()).resolves.toEqual({ supported: false, machines: [], maxComputers: 0 });
   });
 
-  it('validates power inputs and maps 409 conflict to PRECONDITION_FAILED', async () => {
+  it('validates power inputs and preserves a distinct error for a server state conflict', async () => {
     const { spy, fetchApi } = createMockFetch(async () => ({ id: OP_UUID, status: 'pending' }));
     const client = createCloudComputerClient({ fetchApi, baseUrl: () => 'https://api.example.test' });
 
@@ -120,7 +116,10 @@ describe('createCloudComputerClient', () => {
     spy.mockRejectedValueOnce(new ServerApiError('CLOUD_POWER_CHANGED', 409, 'state changed'));
     await expect(
       client.power({ computerId: COMPUTER_UUID, action: 'start', operationId: OP_UUID, revision: 3 }),
-    ).rejects.toThrow('[PRECONDITION_FAILED]');
+    ).rejects.toMatchObject({
+      code: 'CLOUD_COMPUTER_STATE_CHANGED',
+      message: '[CLOUD_COMPUTER_STATE_CHANGED] state changed',
+    });
   });
 
   it('validates reconnect computerId and returns expiresAt window', async () => {
@@ -133,5 +132,125 @@ describe('createCloudComputerClient', () => {
     expect(res).toEqual({ expiresAt });
     expect(hasActiveReconnectWindow({ reconnect: { expiresAt } }, Date.parse('2026-12-02T02:50:00.000Z'))).toBe(true);
     expect(hasActiveReconnectWindow({ reconnect: { expiresAt } }, Date.parse('2026-12-02T03:05:00.000Z'))).toBe(false);
+  });
+});
+
+describe('cloud Host update', () => {
+  const HOST_UPDATE_PATH = `/api/model-access/personal/cloud-computer/computers/${COMPUTER_UUID}/host-update`;
+
+  it('parses the status answer and drops what the dialog cannot show', () => {
+    expect(
+      parseCloudHostUpdateStatusResponse({
+        available: true,
+        reason: null,
+        latest: { version: '0.1.160' },
+        operation: {
+          id: OP_UUID,
+          status: 'running',
+          fromVersion: '0.1.146',
+          toVersion: '0.1.160',
+          message: null,
+          requestedAt: '2026-12-07T01:00:00.000Z',
+          finishedAt: null,
+        },
+      }),
+    ).toEqual({
+      supported: true,
+      available: true,
+      reason: null,
+      latest: { version: '0.1.160' },
+      operation: {
+        id: OP_UUID,
+        status: 'running',
+        fromVersion: '0.1.146',
+        toVersion: '0.1.160',
+        message: null,
+        requestedAt: '2026-12-07T01:00:00.000Z',
+        finishedAt: null,
+      },
+    });
+    expect(
+      parseCloudHostUpdateStatusResponse({
+        available: false,
+        reason: 'something_new',
+        latest: { version: 'latest' },
+        operation: { id: OP_UUID, status: 'exploded' },
+      }),
+    ).toEqual({ supported: true, available: false, reason: null, latest: null, operation: null });
+    expect(parseCloudHostUpdateStatusResponse({ reason: 'not_running' })).toBeNull();
+    expect(parseCloudHostUpdateStatusResponse(null)).toBeNull();
+
+    expect(parseCloudHostUpdateResponse({ id: OP_UUID, status: 'queued' })).toEqual({ id: OP_UUID, status: 'queued' });
+    expect(parseCloudHostUpdateResponse({ id: OP_UUID, status: 'pending' })).toBeNull();
+
+    expect(parseCloudHostUpdateRequest({ computerId: COMPUTER_UUID, operationId: OP_UUID })).toEqual({
+      computerId: COMPUTER_UUID,
+      operationId: OP_UUID,
+      force: false,
+    });
+    expect(parseCloudHostUpdateRequest({ computerId: COMPUTER_UUID, operationId: OP_UUID, force: 'yes' })).toBeNull();
+    expect(parseCloudHostUpdateRequest({ computerId: COMPUTER_UUID, operationId: 'op-1' })).toBeNull();
+
+    expect(isCloudHostUpdateInProgress('queued')).toBe(true);
+    expect(isCloudHostUpdateInProgress('running')).toBe(true);
+    expect(isCloudHostUpdateInProgress('busy')).toBe(false);
+    expect(isCloudHostUpdateInProgress(null)).toBe(false);
+  });
+
+  it('reads the status and treats an older server (404) as not supported', async () => {
+    const { spy, fetchApi } = createMockFetch(async () => ({
+      available: false,
+      reason: 'not_running',
+      latest: { version: '0.1.160' },
+      operation: null,
+    }));
+    const client = createCloudComputerClient({ fetchApi, baseUrl: () => 'https://api.example.test' });
+
+    await expect(client.hostUpdateStatus('bad-id')).rejects.toThrow('[INVALID_PARAMS]');
+    await expect(client.hostUpdateStatus(COMPUTER_UUID)).resolves.toMatchObject({
+      supported: true,
+      available: false,
+      reason: 'not_running',
+    });
+    expect(spy).toHaveBeenCalledWith(HOST_UPDATE_PATH, expect.not.objectContaining({ method: 'POST' }));
+
+    spy.mockRejectedValueOnce(new ServerApiError('NOT_FOUND', 404, 'Not found'));
+    await expect(client.hostUpdateStatus(COMPUTER_UUID)).resolves.toEqual({
+      supported: false,
+      available: false,
+      reason: null,
+      latest: null,
+      operation: null,
+    });
+
+    spy.mockResolvedValueOnce({ reason: 'not_running' });
+    await expect(client.hostUpdateStatus(COMPUTER_UUID)).rejects.toThrow('[INTERNAL]');
+  });
+
+  it('posts only the operation id and force, and maps an unavailable update to a state conflict', async () => {
+    const { spy, fetchApi } = createMockFetch(async () => ({ id: OP_UUID, status: 'queued' }));
+    const client = createCloudComputerClient({ fetchApi, baseUrl: () => 'https://api.example.test' });
+
+    await expect(
+      client.requestHostUpdate({ computerId: 'bad-id', operationId: OP_UUID, force: false }),
+    ).rejects.toThrow('[INVALID_PARAMS]');
+
+    await expect(
+      client.requestHostUpdate({ computerId: COMPUTER_UUID, operationId: OP_UUID, force: true }),
+    ).resolves.toEqual({ id: OP_UUID, status: 'queued' });
+    expect(spy).toHaveBeenCalledWith(
+      HOST_UPDATE_PATH,
+      expect.objectContaining({ method: 'POST', body: { operationId: OP_UUID, force: true } }),
+    );
+
+    spy.mockRejectedValueOnce(new ServerApiError('CLOUD_HOST_UPDATE_UNAVAILABLE', 409, 'not available'));
+    await expect(
+      client.requestHostUpdate({ computerId: COMPUTER_UUID, operationId: OP_UUID, force: false }),
+    ).rejects.toMatchObject({ code: 'CLOUD_COMPUTER_STATE_CHANGED' });
+
+    spy.mockRejectedValueOnce(new ServerApiError('FORBIDDEN', 403, 'not owner'));
+    await expect(
+      client.requestHostUpdate({ computerId: COMPUTER_UUID, operationId: OP_UUID, force: false }),
+    ).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
   });
 });

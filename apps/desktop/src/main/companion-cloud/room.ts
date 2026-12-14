@@ -1,4 +1,3 @@
-/** Reading a companion's 1:1 room: the conversation layer every device can see. */
 import type { CompanionTranscriptMessage, CompanionTranscriptPage } from '../../shared/companionCloud.js';
 import { errorCode, type CompanionApi } from './types.js';
 
@@ -16,10 +15,6 @@ export interface CompanionRoomMessage {
 
 const PAGE = 100;
 
-/**
- * Visible user/assistant text of a room message, with its files; null for system rows, threads
- * and deletions. Files appear as attachments, not as text.
- */
 export function roomMessageView(message: CompanionRoomMessage, botActorId: string): CompanionTranscriptMessage | null {
   if (message.deleted || message.origin === 'system' || message.threadRootId) return null;
   const blocks = message.content ?? [];
@@ -40,7 +35,6 @@ export async function readRoomPage(api: CompanionApi, roomId: string, before?: s
   return Array.isArray(page) ? page : [];
 }
 
-/** One page of the room for display, oldest first. */
 export async function readTranscriptPage(api: CompanionApi, roomId: string, botActorId: string, before?: string): Promise<CompanionTranscriptPage> {
   const page = await readRoomPage(api, roomId, before);
   const messages = page.flatMap(message => roomMessageView(message, botActorId) ?? []).reverse();
@@ -48,22 +42,14 @@ export async function readTranscriptPage(api: CompanionApi, roomId: string, botA
   return { messages, ...(page.length === PAGE && oldest ? { nextBefore: oldest } : {}) };
 }
 
-/** Room pages read at most for the whole conversation (100 messages each). */
 export const ROOM_HISTORY_MAX_PAGES = 500;
 
-/** Message time first: history uploaded later (backfill, merges) arrives after newer messages. */
 export function byMessageTime(a: CompanionTranscriptMessage, b: CompanionTranscriptMessage): number {
   if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;
   const left = BigInt(a.seq); const right = BigInt(b.seq);
   return left < right ? -1 : left > right ? 1 : 0;
 }
 
-/** Every visible message of the room (bounded by `maxPages`), in message-time order. */
-/**
- * The room's messages in message-time order. A view reads at most `ROOM_HISTORY_MAX_PAGES`
- * pages; `complete` (a take-over or a merge, which treat the result as the whole history) reads
- * to the very first page and fails rather than return part of it.
- */
 export async function readAllRoomMessages(api: CompanionApi, roomId: string, botActorId: string,
   options: { complete?: boolean } = {}) {
   const collected: CompanionTranscriptMessage[] = [];
@@ -72,7 +58,6 @@ export async function readAllRoomMessages(api: CompanionApi, roomId: string, bot
     const result = await readTranscriptPage(api, roomId, botActorId, before);
     collected.push(...result.messages);
     if (!result.nextBefore) break;
-    // Paging must move to older messages; a cursor that does not would read forever.
     if (before !== undefined && BigInt(result.nextBefore) >= BigInt(before)) throw new Error('ROOM_HISTORY_STALLED');
     before = result.nextBefore;
   }
@@ -81,10 +66,6 @@ export async function readAllRoomMessages(api: CompanionApi, roomId: string, bot
 
 const TRANSCRIPT_PAGE = 100;
 
-/**
- * One display page of the whole conversation in message-time order: the latest messages older
- * than `before` (a message time in ms). Messages sharing the page's oldest time stay together.
- */
 export function transcriptPageOf(messages: readonly CompanionTranscriptMessage[], before?: number): CompanionTranscriptPage {
   let end = messages.length;
   if (before !== undefined) while (end > 0 && messages[end - 1]!.createdAt >= before) end -= 1;
@@ -94,24 +75,62 @@ export function transcriptPageOf(messages: readonly CompanionTranscriptMessage[]
   return { messages: page, ...(start > 0 && page.length ? { nextBefore: String(page[0]!.createdAt) } : {}) };
 }
 
+export function createCompanionTranscriptCache() {
+  const entries = new Map<string, {
+    started: number;
+    pending: number;
+    cached?: { order: number; at: number; messages: CompanionTranscriptMessage[] };
+  }>();
+  return {
+    async read(roomId: string, before: string | undefined, load: () => Promise<CompanionTranscriptMessage[]>, authorize?: () => Promise<unknown>) {
+      let entry = entries.get(roomId);
+      let loading = false;
+      try {
+        const cached = entry?.cached;
+        if (before && cached && Date.now() - cached.at < 5 * 60_000) {
+          await authorize?.();
+          const current = entries.get(roomId);
+          if (current === entry && current?.cached) return transcriptPageOf(current.cached.messages, Number(before));
+          entry = current;
+        }
+        if (!entry) {
+          entry = { started: 0, pending: 0 };
+          entries.set(roomId, entry);
+        }
+        const order = ++entry.started;
+        entry.pending++;
+        loading = true;
+        const messages = await load();
+        if (entries.get(roomId) === entry && order > (entry.cached?.order ?? 0)) {
+          entry.cached = { order, at: Date.now(), messages };
+        }
+        return transcriptPageOf(messages, before ? Number(before) : undefined);
+      } catch (error) {
+        const status = (error as { status?: number } | null)?.status;
+        if (status === 403 || status === 404) entries.delete(roomId);
+        throw error;
+      } finally {
+        if (loading && entry && --entry.pending === 0 && !entry.cached && entries.get(roomId) === entry) entries.delete(roomId);
+      }
+    },
+    invalidate(roomId: string) { entries.delete(roomId); },
+  };
+}
+
 export interface CompanionRoomSearchHit {
   teammateId: string; teammateName: string; messageId: string; role: 'user' | 'assistant'; text: string; createdAt: number;
 }
 export interface CompanionRoomSearchResult {
   hits: CompanionRoomSearchHit[];
-  /** Rooms that could not be searched: the result does not cover them. */
   failed: Array<{ teammateId: string; teammateName: string; code: string }>;
-  /** More may match than `hits` holds: narrow the search instead of reading this as everything. */
   incomplete: boolean;
 }
 export interface CompanionRoomSearchFilter { roles?: ReadonlyArray<'user' | 'assistant'>; fromMs?: number | null; toMs?: number | null }
 const ROOM_SEARCH_QUERY_MAX = 200;
 const ROOM_SEARCH_PAGE = 50;
-/** What one search reads of a room; reaching it is reported as `incomplete`, never as "no more". */
 const ROOM_SEARCH_PAGES = 10;
 const ROOM_SEARCH_TIMEOUT_MS = 8_000;
 
-/** Keyword search of companions' rooms (the server matches substrings); newest first. One slow room only costs itself. */
 export async function searchCompanionRooms(api: CompanionApi, companions: Array<{ id: string; externalId: string; name: string; room: () => Promise<string> }>,
   query: string, filter: CompanionRoomSearchFilter = {}, timeoutMs = ROOM_SEARCH_TIMEOUT_MS): Promise<CompanionRoomSearchResult> {
   const result: CompanionRoomSearchResult = { hits: [], failed: [], incomplete: false };
@@ -120,8 +139,6 @@ export async function searchCompanionRooms(api: CompanionApi, companions: Array<
   await Promise.all(companions.map(async companion => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let done = false;
-    // The server cannot filter by role or time, and its order is arrival, not message time: history
-    // uploaded later comes first. So "the newest matches" takes reading on, not just enough rows.
     const search = async () => {
       const roomId = await companion.room();
       let before: string | undefined;

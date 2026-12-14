@@ -10,29 +10,11 @@ import { PluginPendingChecksSheet } from "@/plugins/PluginPendingChecksSheet";
 import { PluginUiEnablePrompt } from "@/plugins/PluginUiEnablePrompt";
 import { PluginManagementConfirmation } from "@/plugins/PluginManagementConfirmation";
 import { pluginManagementSlotFor, pluginOperationHold } from "@/plugins/pluginManagementSlot";
-/**
- * Proven as this install: concluded as done from the computer's facts. Nothing opens a result's instance:
- * the list of checks says how it ended and leads to the installed list ("Go to Installed").
- */
 const provenDemo = () => __retainedForTests.conclusions().some((conclusion) => (conclusion.result === "succeeded" || conclusion.result === "installed")
   && conclusion.readback === "verified");
-// The plugins page's market read fences and lost-receipt facts (the order matrices); the rest of the page's cases are in
-// pluginsScreen.test.tsx, and the success-read cases in pluginsScreenSuccessRead.test.tsx. Split to keep each file within
-// the unit budget; all share pluginsScreenHarness.tsx.
 
-/* 测试价值（PR #12684 第五轮评审：读取围栏统一与回执过期后的判定绑定，2026-11-25）
- * - 生产入口与可观察结果：真实 PluginsScreen + usePluginMarket + 管理 client/controller；观察真正离开设备互联的请求、
- *   能力探测状态、行内状态与是否打开已装实例。
- * - 依据：维护者 03:10 第 1 条（NOT_FOUND 后只用本次新读到的快照与实例，核对市场详情读取代次）；Codex：卸载后的发送围栏、
- *   同 scope 能力探测代次、搜索未稳定时的滚动续页；server-channel-review.md 无消费者的请求不发。
- * - 缺口：此前回包落地有围栏，排队中的请求在发出前没有；探测只比较 scope；loadMore 不看未去抖的搜索词；
- *   NOT_FOUND 后可用旧快照结束核实。
- * - 最小失败输入：排队中卸载；A 的第一次探测在第二次成功后才超时；去抖期间滚动；NOT_FOUND 后新快照挂起；旧详情晚到。
- * - tier: unit（jsdom，内存 Host）。
- */
 describe("market read fences and lost-receipt facts", () => {
   type Request = { device: string; actionId?: string; input?: any; resourceRef?: any };
-  // Like the real link queue: the client's last check (preSend) runs only when the request actually leaves.
   function queuedWire(respond: (request: Request) => unknown, wait: (request: Request | "manifest", device: string) => Promise<void> | undefined) {
     const sent: Request[] = [];
     fixture.realManagement = true;
@@ -42,7 +24,6 @@ describe("market read fences and lost-receipt facts", () => {
         () => wait("manifest", device));
       const envelope = args?.[0] ?? {};
       const request = { device, actionId: envelope.actionId, input: envelope.input, resourceRef: envelope.resourceRef };
-      // `sent` records what passed the last check before the write (what actually reached the wire).
       return transportSend(options, async () => { sent.push(request); return { effects: [], result: await respond(request) }; },
         () => wait(request, device));
     });
@@ -61,15 +42,8 @@ describe("market read fences and lost-receipt facts", () => {
     await settle(10);
     expect(sent.filter((request) => request.input?.read === "catalog")).toEqual([]);
   });
-  /* 测试价值（独立复核剩余项 1–5；自查发现的读取取消、卸载与重探问题）
-   * - 生产入口与可观察结果：真实 PluginsScreen + usePluginMarket + 管理 client / controller，只替换传输；观察发出的请求、
-   *   探测与详情的状态、是否重新打开详情。
-   * - 依据：读取围栏关闭（离开市场、失焦、电脑离开、进后台、卸载）造成的结束是取消，不是失败；页面卸载后安装路径不再
-   *   发请求也不打开详情；电脑重新在线时重探一次；装好后旧详情回包不重新打开详情。
-   * - 最小失败输入：每条一次。tier: unit。
-   */
   it("treats a market detail read cancelled by leaving the screen as interrupted, and reads it again on return", async () => {
-    fixture.width = 900; // the market list stays beside its detail
+    fixture.width = 900;
     const item = marketItem("demo", "Demo");
     const gate = deferred();
     let held = true;
@@ -80,7 +54,6 @@ describe("market read fences and lost-receipt facts", () => {
     await openMarket();
     await act(async () => shownMarket().openDetail(item));
     await settle(6);
-    // A notification or a deep link takes the screen away while the read is queued.
     fixture.focused = false;
     await act(async () => root.render(createElement(PluginsScreen)));
     held = false;
@@ -115,7 +88,6 @@ describe("market read fences and lost-receipt facts", () => {
     const sent = queuedWire((request) => request.input?.read === "capabilities" ? { catalogPaging: paging } : marketPage([marketItem("demo", "Demo")]), () => undefined);
     await openMarket();
     expect(shownMarket().canInstall).toBe(false);
-    // The person updates Cindy on that computer; it restarts and comes back.
     paging = true;
     fixture.offlineDevices.add("mac");
     await act(async () => root.render(createElement(PluginsScreen)));
@@ -151,7 +123,6 @@ describe("market read fences and lost-receipt facts", () => {
     queuedWire((request) => {
       if (request.input?.read === "capabilities") return { catalogPaging: true };
       if (request.actionId === "management:market-detail") return { ...item, installState: installed ? "installed" : "not-installed", ...attributed(installed), manifest: { schemaVersion: 3, id: "demo", name: "Demo", version: "1" } };
-      // The read-back after the install fails, so the record cannot say it is done.
       if (request.actionId === "management:snapshot" && request.input?.read === "installed") {
         if (installed) throw new Error("[TIMEOUT] read-back timed out");
         return managementSnapshot(false);
@@ -160,13 +131,11 @@ describe("market read fences and lost-receipt facts", () => {
       return marketPage([item]);
     }, (request) => {
       if (request === "manifest" || request.actionId !== "management:market-detail") return undefined;
-      // Only the detail the person opened is held; the install's own reads go through.
       details += 1;
       return holdDetail && details === 1 ? gate.promise : undefined;
     });
     fixture.width = 900;
     await openMarket();
-    // The person opened the plugin's detail (its read still in flight), then installed from the row.
     holdDetail = true;
     await act(async () => shownMarket().openDetail(item));
     await act(async () => shownMarket().install(shownMarket().items[0]));
@@ -174,8 +143,6 @@ describe("market read fences and lost-receipt facts", () => {
     expect(shownMarket().installBusy).toBe(false);
     await act(async () => { gate.release(); });
     await settle(20);
-    // The detail the person opened stays theirs (nothing closes it for them). The read of it that was out before the
-    // install is dropped: the detail was read again once the install was known, so it does not offer it again.
     expect(shownMarket().detail?.item.pluginId).toBe(item.pluginId);
     expect(details).toBeGreaterThan(1);
   });
@@ -227,7 +194,6 @@ describe("market read fences and lost-receipt facts", () => {
     expect(sent.filter((request) => request.input?.query?.cursor)).toEqual([]);
   });
 
-  // Maintainer review 03:54 #3: a probe cancelled by leaving the market must not leave the market stuck at "failed".
   it("probes again when coming back after leaving the market while the probe was queued", async () => {
     const gate = deferred();
     let firstManifest = true;
@@ -244,7 +210,6 @@ describe("market read fences and lost-receipt facts", () => {
     await settle(14);
     expect(shownMarket()).toMatchObject({ status: "ready", items: [expect.objectContaining({ name: "Demo" })] });
   });
-  // Maintainer review 03:54 #3: a next page queued by scrolling is checked again when it actually leaves.
   it("drops a queued next page when a new search is typed before it is sent", async () => {
     const gate = deferred();
     const sent = queuedWire((request) => request.input?.read === "capabilities" ? { catalogPaging: true }
@@ -259,9 +224,6 @@ describe("market read fences and lost-receipt facts", () => {
     expect(sent.filter((request) => request.input?.query?.cursor)).toEqual([]);
   });
 
-  // Codex review (3200468): search A's first page and its count read wait in the Device Link queue; the search
-  // becomes B (debounced). The first page skipped the follow-up check and counts checked only their cache entry, so
-  // both A reads still went out after B was shown.
   it("drops queued first-page and count reads of a search that was replaced before they were sent", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
@@ -283,8 +245,6 @@ describe("market read fences and lost-receipt facts", () => {
       expect(sent.filter((request) => request.input?.query?.query === "alpha")).toEqual([]);
     } finally { vi.useRealTimers(); }
   });
-  // Maintainer review 03:10 #1: a snapshot read before NOT_FOUND must not settle the result, and a market
-  // detail from an earlier verification must not open an instance.
   const item = marketItem("demo", "Demo");
   const demoManifest = { schemaVersion: 3, id: "demo", name: "Demo", version: "1" };
   it("waits for the snapshot read after NOT_FOUND instead of settling from an earlier one", async () => {
@@ -298,7 +258,6 @@ describe("market read fences and lost-receipt facts", () => {
           if (request.input?.read === "catalog") return marketPage([item]);
           return managementSnapshot(installed);
         case "management:market-detail": return { ...item, installState: installed ? "conflict" : "not-installed", manifest: demoManifest };
-        // The install is accepted and keeps running on the computer.
         case "management:begin": installed = true; return { operationId: request.input.operationId, phase: "running" };
         case "management:operation":
           if (receiptGone) throw hostError("NOT_FOUND");
@@ -316,7 +275,6 @@ describe("market read fences and lost-receipt facts", () => {
     await act(async () => shownMarket().install(shownMarket().items[0]));
     await settle(14);
     expect(fixture.props.get("confirmation").state.outcome).toBe("running");
-    // While the operation runs, a plugin-change refresh puts the same-id instance into the controller's snapshot.
     await act(async () => { await fixture.props.get("confirmation").controller.refresh(); });
     await settle();
     expect(shownMarket()).toMatchObject({ installBusy: true });
@@ -325,22 +283,15 @@ describe("market read fences and lost-receipt facts", () => {
     const detailsBefore = sent.filter((request) => request.actionId === "management:market-detail").length;
     await act(async () => { void shownMarket().checkResult(item); });
     await settle(14);
-    // NOT_FOUND arrived but the fresh snapshot is still being read: nothing is concluded yet.
     expect(shownMarket()).toMatchObject({ installBusy: true });
     expect(shownMarket().rowState(item)).toEqual({ kind: "unknown" });
     expect(sent.filter((request) => request.actionId === "management:market-detail")).toHaveLength(detailsBefore);
-    // Meanwhile the instance was removed on the computer; the fresh facts decide.
     installed = false;
     await act(async () => { snapshotGate.release(); });
     await settle(14);
     expect(shownMarket().rowState(item)).toEqual({ kind: "failed", messageKey: "plugins.market.unconfirmedNotInstalled" });
     expect(provenDemo()).toBe(false);
   });
-  // Maintainer review 03:54 #1 (a second "Check result" while the first round is out). Since controller rule ④ (contract
-  // V2.10) a round settles only from its own installed snapshot, read inside that round's lookup (no market detail
-  // after NOT_FOUND), so the round lasts until its facts land: a second tap meanwhile starts no parallel round (no
-  // second lookup is sent), and the first round settles from its own facts, whatever they show. The earlier order
-  // (round 1's detail landing after round 2 began) can no longer occur. Tier: unit/jsdom.
   it.each([["show the plugin", true], ["show it gone", false]] as const)("a second Check result while the first round's facts are out waits for that round: they %s", async (_name, present) => {
     let verifying = false, heldFirst = false;
     const firstFacts = deferred();
@@ -374,19 +325,16 @@ describe("market read fences and lost-receipt facts", () => {
     const before = lookups();
     await act(async () => { void shownMarket().checkResult(item); });
     await settle(14);
-    // Still the first round: nothing settled, no second lookup sent.
     expect(lookups()).toBe(before);
     expect(shownMarket().rowState(item)).toEqual({ kind: "unknown" });
     await act(async () => { firstFacts.release(); });
     await settle(20);
     expect(provenDemo()).toBe(present);
     if (!present) expect(shownMarket().rowState(item)).toEqual({ kind: "failed", messageKey: "plugins.market.unconfirmedNotInstalled" });
-    // Settled from the installed snapshot alone (controller rule ④): no market detail is read after NOT_FOUND.
     expect(details()).toBe(detailsBefore);
     expect(sent.filter((request) => request.actionId === "management:begin")).toHaveLength(1);
   });
 
-  // Maintainer review 03:54 #2: the snapshot read after NOT_FOUND (A) is replaced by a later plugin-change read (B).
   it("settles from the newer snapshot when the read after NOT_FOUND is replaced and returns last", async () => {
     let instancePresent = false;
     const readA = deferred();
@@ -396,7 +344,6 @@ describe("market read fences and lost-receipt facts", () => {
         case "management:snapshot":
           if (request.input?.read === "capabilities") return { catalogPaging: true };
           if (request.input?.read === "catalog") return marketPage([item]);
-          // A answers with the state at the time it was sent (before the instance appeared).
           return managementSnapshot(instancePresent && !(request as any).sentBeforeInstance);
         case "management:market-detail": return { ...item, installState: instancePresent ? "installed" : "not-installed", ...(instancePresent ? { installedOperationId: "screen-operation", installedOperationAttribution: "self" } : {}), manifest: demoManifest };
         case "management:begin": return demoConsent(request);
@@ -419,7 +366,6 @@ describe("market read fences and lost-receipt facts", () => {
     holdNext = true;
     await act(async () => { void shownMarket().checkResult(item); });
     await settle(6);
-    // B: a plugin-change refresh starts after A and returns first, showing the plugin installed.
     instancePresent = true;
     await act(async () => { await fixture.props.get("confirmation").controller.refresh(); });
     await settle(6);
@@ -428,8 +374,6 @@ describe("market read fences and lost-receipt facts", () => {
     expect(shownMarket().rowState(item)).not.toEqual({ kind: "failed", messageKey: "plugins.market.unconfirmedNotInstalled" });
     expect(provenDemo()).toBe(true);
   });
-  // Maintainer review 04:20: A (read after NOT_FOUND) is held; refresh B lands showing nothing; a newer refresh C is
-  // still in flight when A returns. B was replaced by C, so it must not conclude "not on this computer".
   it("waits for the newest installed read when the facts after NOT_FOUND are replaced twice", async () => {
     const readA = deferred(), readC = deferred();
     let hold: "A" | "C" | null = null, began = false;
@@ -438,7 +382,6 @@ describe("market read fences and lost-receipt facts", () => {
         case "management:snapshot":
           if (request.input?.read === "capabilities") return { catalogPaging: true };
           if (request.input?.read === "catalog") return marketPage([item]);
-          // A and B answer without the plugin; C answers with it installed.
           return managementSnapshot((request as any).read === "C");
         case "management:market-detail": return { ...item, installState: began ? "installed" : "not-installed", ...(began ? { installedOperationId: "screen-operation", installedOperationAttribution: "self" } : {}), manifest: demoManifest };
         case "management:begin": return demoConsent(request);
@@ -462,10 +405,8 @@ describe("market read fences and lost-receipt facts", () => {
     hold = "A";
     await act(async () => { void shownMarket().checkResult(item); });
     await settle(6);
-    // B: a plugin-change refresh lands with an empty list.
     await act(async () => { await fixture.props.get("confirmation").controller.refresh(); });
     await settle(6);
-    // C: a newer refresh is sent and stays in flight; then A returns.
     hold = "C";
     await act(async () => { void fixture.props.get("confirmation").controller.refresh(); });
     await settle(6);
@@ -475,14 +416,10 @@ describe("market read fences and lost-receipt facts", () => {
     expect(shownMarket().rowState(item)).toEqual({ kind: "unknown" });
     expect(shownMarket().rowState(item)).toEqual({ kind: "unknown" });
     expect(provenDemo()).toBe(false);
-    // C lands with the plugin installed: the result follows the newest facts. This row had ended by then (its check
-    // carried on), so the page does not move for it: it is proven and listed at the top.
     await act(async () => { readC.release(); });
     await settle(14);
     expect(__retainedForTests.conclusions()).toEqual([expect.objectContaining({ result: "installed", readback: "verified" })]);
   });
-  // Maintainer review 04:20: a newer installed snapshot replaces the facts, so the older facts must not settle the result
-  // (since controller rule ④ the facts are the installed snapshot itself; no market detail is read on them).
   it("drops facts read after NOT_FOUND that a newer installed snapshot replaced", async () => {
     const heldFacts = deferred();
     let began = false, present = true, holdFacts = false;
@@ -512,8 +449,6 @@ describe("market read fences and lost-receipt facts", () => {
     holdFacts = true;
     await act(async () => { void shownMarket().checkResult(item); });
     await settle(14);
-    // The read after NOT_FOUND (it shows the same-id instance, this phone's ①) is in flight. Then the instance is
-    // removed and a plugin-change refresh lands with the newer facts.
     expect(holdFacts).toBe(false);
     present = false;
     await act(async () => { await fixture.props.get("confirmation").controller.refresh(); });
@@ -523,11 +458,6 @@ describe("market read fences and lost-receipt facts", () => {
     expect(provenDemo()).toBe(false);
     expect(shownMarket().rowState(item)).toEqual({ kind: "failed", messageKey: "plugins.market.unconfirmedNotInstalled" });
   });
-  // Maintainer review 05:04: facts settle a result only while they come from the newest installed read issued.
-  // Instead of hand-picked orders, run every order of: A (read after NOT_FOUND) returns, a plugin-change refresh B
-  // is sent, B returns (B is always sent before it returns). A shows the same-id instance. The result is judged from
-  // the installed read's own records, so no market detail is read for it (contract rule ④; asserted in every order):
-  // the orders that used to interleave that detail's reply are the same runs now and are no longer listed.
   const permutations = <T,>(items: T[]): T[][] => items.length <= 1 ? [items]
     : items.flatMap((first, index) => permutations([...items.slice(0, index), ...items.slice(index + 1)]).map((rest) => [first, ...rest]));
   type Step = "releaseA" | "sendB" | "releaseB";
@@ -572,8 +502,6 @@ describe("market read fences and lost-receipt facts", () => {
       checking = true;
       await act(async () => { void shownMarket().checkResult(item); });
       await settle(14);
-      // Proven as this install: concluded as installed from the facts read, and listed at the top (the page never moves
-      // for it; "opened" below means proven, the only thing that can lead to an Open).
       const opened = () => provenDemo()
         || __retainedForTests.conclusions().some((conclusion) => conclusion.result === "installed" && conclusion.readback === "verified");
       let openedBeforeB = false;
@@ -583,27 +511,14 @@ describe("market read fences and lost-receipt facts", () => {
         await settle(14);
         expect(detailReads, "no market detail is read to judge the result").toBe(0);
         if (!bIssued) { openedBeforeB = opened(); continue; }
-        // Once B is sent, nothing may open an instance until B has returned showing it.
         if (!bReturned) expect(opened()).toBe(openedBeforeB);
         if (!bPresent) expect(opened()).toBe(openedBeforeB);
       }
-      if (openedBeforeB) return; // A was the newest read and settled the result before B was sent: valid.
+      if (openedBeforeB) return;
       if (bPresent) expect(opened()).toBe(true);
       else expect(shownMarket().rowState(item)).toEqual({ kind: "failed", messageKey: "plugins.market.unconfirmedNotInstalled" });
     });
   });
-  /* 测试价值（调度要求：扩到第三次已装读取与再次点「核实结果」，让下一个顺序先由测试跑到）
-   * - 生产入口与可观察结果：真实 PluginsScreen + usePluginMarket + 管理 client / controller，只替换传输；观察是否打开
-   *   实例、行的结论。
-   * - 依据：核实事实只在它所依据的已装读取是最新发出的那次时有效（派生判断，单一出口 conclude）。
-   * - 剪枝：A 的回包固定在最前（维护者 05:04 点名的顺序即以它开头）；其余事件 B 发出 / 回包、C 发出 / 回包、再次点
-   *   核实的全部合法先后顺序（发出先于回包，C 在 B 之后发出）都在集合里，共 15 种 × 两种内容。结论只按已装读取同一次
-   *   响应里的记录判断（契约规则 ④），不再为它读市场详情（每个顺序里都断言没有这次读取），所以原先穿插「市场详情
-   *   回包」的顺序与这 15 种是同一次运行，不再重复列出。对应关系：05:04「B 挂起时先放行旧详情」= A → 发 B → B 回包；
-   *   03:54 #1「第一轮详情在途时再次核实」= A → 核实……。tier: unit。
-   * - 每一步之后断言：结论第一次出现时，最新发出的已装读取已回包且结论与它的内容一致；最新读取在途时仍待确认。
-   *   全部回包后有结论，且等于最新一次读取的内容。
-   */
   describe("every order with a third installed read and a second check", () => {
     type Step = "sendB" | "releaseB" | "sendC" | "releaseC" | "check";
     const perms = <T,>(items: T[]): T[][] => items.length <= 1 ? [items]
@@ -625,7 +540,6 @@ describe("market read fences and lost-receipt facts", () => {
             if (!gates.has(label)) { let release!: () => void; const promise = new Promise<void>((resolve) => { release = resolve; }); gates.set(label, { promise, release }); }
             return gates.get(label)!;
           };
-          // Installed reads in the order they were sent, with what each shows and whether it came back.
           const reads: Array<{ label: string; present: boolean; returned: boolean }> = [];
           let began = false, checking = false, wanted: "B" | "C" | null = null, detailReads = 0;
           const truth = () => reads.length ? reads[reads.length - 1].present : true;
@@ -670,7 +584,6 @@ describe("market read fences and lost-receipt facts", () => {
           const opened = () => provenDemo();
           const failed = () => shownMarket().rowState(item).kind === "failed";
           let concluded: boolean | null = opened() ? true : failed() ? false : null;
-          // A was the newest read and settled the result right away: valid (it is what A showed).
           if (concluded !== null) expect(concluded).toBe(true);
           for (const step of order) {
             if (step === "sendB" || step === "sendC") {
@@ -683,7 +596,6 @@ describe("market read fences and lost-receipt facts", () => {
             expect(detailReads, "no market detail is read to judge the result").toBe(0);
             const now = opened() ? true : failed() ? false : null;
             if (concluded === null && now !== null) {
-              // The first conclusion rests on the newest installed read issued, which has returned and agrees with it.
               const newest = reads[reads.length - 1];
               expect(newest.returned, `${step}: concluded before the newest read (${newest.label}) returned`).toBe(true);
               expect(now, `${step}: conclusion against ${newest.label}`).toBe(newest.present);
@@ -691,19 +603,12 @@ describe("market read fences and lost-receipt facts", () => {
             }
             if (concluded === null && reads.some((read) => !read.returned)) {
               expect(shownMarket().rowState(item)).toEqual({ kind: "unknown" });
-              // The attempt was handed to its pending check: the row still shows it as unconfirmed (above).
             }
           }
-          // Every gate released (a read a newer one replaced may never be sent): never left waiting; the conclusion was
-          // checked against the newest read when it appeared.
           expect(concluded, `still waiting: ${JSON.stringify(reads)}`).not.toBeNull();
         });
       });
   });
-  // Shuffled release (dispatcher request after the 03:54 review): instead of hand-picked orders, each small scenario
-  // holds 2–3 requests in flight and runs every order in which they could return, checking the invariants after each
-  // step. The 03:54 orders are among them: second "Check result" while round 1's detail is in flight (#1), the probe
-  // queued while leaving the market (#3), and a next page queued by scrolling before a new search (#3).
   describe("shuffled release of in-flight requests", () => {
     const orderings = <T,>(items: T[]): T[][] => items.length <= 1 ? [items]
       : items.flatMap((first, index) => orderings([...items.slice(0, index), ...items.slice(index + 1)]).map((rest) => [first, ...rest]));
@@ -718,8 +623,6 @@ describe("market read fences and lost-receipt facts", () => {
     };
     const opened = () => provenDemo();
 
-    // Group 2 (03:54 #3): the first probe P1 is held while the person leaves the market and comes back, which starts
-    // probe P2 (held too). P1 either times out or succeeds late.
     describe.each([["the first probe times out", true], ["the first probe succeeds late", false]])("probe while leaving and returning: %s", (_c, p1Fails) => {
       it.each(orderings(["P1", "P2"]).map((order) => [order.join(" → "), order] as const))("%s", async (_label, order) => {
         const g = gates();
@@ -742,7 +645,6 @@ describe("market read fences and lost-receipt facts", () => {
         for (const step of order) {
           g.release(step);
           await settle(14);
-          // Invariant ③: never "failed" on an online computer while the newer probe can still answer.
           if (!order.slice(0, order.indexOf(step) + 1).includes("P2")) expect(shownMarket().status).not.toBe("failed");
         }
         expect(shownMarket()).toMatchObject({ status: "ready", items: [expect.objectContaining({ name: "Demo" })] });
@@ -750,10 +652,6 @@ describe("market read fences and lost-receipt facts", () => {
       });
     });
 
-    // Group 4 (maintainer review 08:15): Allow is queued; before it leaves, either a plugin-change refresh puts the
-    // same-id instance on the computer (the last send check then stops it) or Allow leaves first and its reply is lost.
-    // Events: "allow queued", "allow stopped" or "allow sent", "allow reply lost"; then the receipt expires.
-    // Only an Allow that actually left can confirm the result.
     it.each(orderings(["refresh", "releaseAllow"]).map((order) => [order.join(" → "), order] as const))("allow queued, then %s", async (_label, order) => {
       const g = gates();
       let present = false, holdAllow = false, receiptGone = false, ours = false;
@@ -762,7 +660,6 @@ describe("market read fences and lost-receipt facts", () => {
           case "management:snapshot":
             if (request.input?.read === "capabilities") return { catalogPaging: true };
             if (request.input?.read === "catalog") return marketPage([item]);
-            // The same record as the market detail (V2.10: one install record behind both).
             return managementSnapshot(present, { ...item, installState: present ? "installed" : "not-installed",
               ...attributed(present, ours ? "screen-operation" : undefined) });
           case "management:market-detail": return { ...item, installState: present ? "installed" : "not-installed",
@@ -780,7 +677,7 @@ describe("market read fences and lost-receipt facts", () => {
       await settle(14);
       const controller = fixture.props.get("confirmation").controller;
       holdAllow = true;
-      await act(async () => { void controller.answer(true); }); // "allow queued"
+      await act(async () => { void controller.answer(true); });
       await settle(6);
       for (const step of order) {
         if (step === "refresh") { present = true; await act(async () => { await controller.refresh(); }); }
@@ -792,14 +689,11 @@ describe("market read fences and lost-receipt facts", () => {
       receiptGone = true;
       await act(async () => { await shownMarket().checkResult(item); });
       await settle(14);
-      // Sent with the reply lost: the result is confirmed from the computer. Stopped before sending: unconfirmed.
       expect(opened()).toBe(allowSent);
       if (!allowSent) expect(shownMarket().rowState(item)).toEqual({ kind: "failed", messageKey: "plugins.market.unconfirmedMismatch" });
       expect(sent.filter((request) => request.actionId === "management:begin")).toHaveLength(1);
       expect(sent.filter((request) => request.actionId === "management:answer").length).toBeLessThanOrEqual(1);
     });
-    // Group 4, disconnect path: Allow is queued, the computer goes offline before it leaves (stopped), comes back,
-    // and the receipt has expired while the plugin is on the computer from elsewhere.
     it("allow queued, stopped by a disconnect, then the receipt expires", async () => {
       const g = gates();
       let present = false, holdAllow = false, receiptGone = false;
@@ -839,18 +733,7 @@ describe("market read fences and lost-receipt facts", () => {
       expect(sent.filter((request) => request.actionId === "management:begin")).toHaveLength(1);
     });
 
-    // Maintainer review 03:52 of c6efda5691: after a success, the market row settles only on a snapshot read after the
-    // result. The first order the maintainer reproduced, through the page: the computer goes offline while the row waits
-    // for its read, which times out, and comes back (the row must end, and the reconnect read take over: the success's
-    // read proves the instance, which is then listed at the top). The second (a plugin-change refresh sent while the read is out, its reply
-    // held: nothing may settle on a snapshot from before the install) is the first case of the next group, where the
-    // success's own read, issued after the result, is the only one that decides. Only reads go out after Allow; begin
-    // and Allow once each. Both failed on c6efda5691 (stuck "installing"; "not on this computer now"). Tier: unit/jsdom.
     describe("a success read again around a disconnect (maintainer review 03:52)", () => {
-      /**
-       * `hold` / `fail` see each installed read written after Allow, labelled in the order written; a held read is
-       * written (it left this phone) and only its reply waits, as when the computer answers late.
-       */
       function successWire(hold: (label: string) => Promise<void> | undefined, fail: (label: string) => boolean) {
         let present = false, installedReads = 0;
         const sent = queuedWire(async (request) => {
@@ -886,13 +769,11 @@ describe("market read fences and lost-receipt facts", () => {
         await settle(14);
         await act(async () => { void fixture.props.get("confirmation").controller.answer(true); });
         await settle(14);
-        // The row ended with the result (another market install may start); the success's read is out.
         expect(shownMarket().installBusy).toBe(false);
         fixture.online = false;
         await act(async () => root.render(createElement(PluginsScreen)));
         g.release("reads");
         await settle(14);
-        // Nothing is concluded on facts that were not read.
         expect(held.length).toBeGreaterThan(0);
         expect(opened()).toBe(false);
         const reallyOpened = () => fixture.read.mock.calls.some((call: any[]) => call[2]?.id === "_root__demo");
@@ -900,9 +781,6 @@ describe("market read fences and lost-receipt facts", () => {
         fixture.online = true;
         await act(async () => root.render(createElement(PluginsScreen)));
         await settle(20);
-        // A read after the reconnect proves this install (V2.10 ①). The page does not move by itself for it: it is
-        // listed at the top as having a result; the list says it is done and leads to the installed list, never to the
-        // instance's detail.
         expect({ proven: opened(), opened: reallyOpened() }).toEqual({ proven: true, opened: false });
         const control = (id: string) => element.querySelector(`[data-testid="${id}"]`) as HTMLButtonElement;
         expect(control("plugins.slotHolder").textContent).toContain("plugins.checks.settledOne");
@@ -916,19 +794,9 @@ describe("market read fences and lost-receipt facts", () => {
       });
     });
 
-    /* 测试价值（推送前自查第三轮，2026-11-26：一笔安装装完时，页面不得把用户从别的确认面板前带走）
-     * - 生产入口与可观察结果：真实 PluginsScreen，市场安装与已装详情的更新各走真实控件；观察写出的 begin / answer / cancel
-     *   与页面打开了哪个实例。
-     * - 依据：维护者 17:43 第 1 条（离开未答复确认会自动取消，必须受控）；自查第三轮在 d5ee5bc707 上复现：市场行等到结果
-     *   后无条件打开已装详情，选择一变，另一项操作正开着的确认被取消（写出 management:cancel）。更早的版本同样如此。
-     * - 现有覆盖缺口：互斥矩阵覆盖同一台电脑上的入口占用，没有覆盖「一项已答复、等读取」与「另一项正等答复」并存。
-     * - 最小失败输入：见用例名；单机宽窄屏各一条、两台电脑一条。
-     * - tier: unit（jsdom，内存 Host）。
-     */
     describe("a market install ends while another operation's consent is on screen: the consent is left alone", () => {
       type Hold = (label: string, request: MarketWireRequest) => Promise<boolean> | undefined;
       const approval = { state: "approved", revision: "12345678-1234-4123-8123-123456789abc" };
-      /** Demo v1 is installed on "mac" (an update to v2 is offered); Notes is in every computer's market. */
       function computer() {
         const notes = marketItem("notes", "Notes");
         const demoPlugin: any = { instanceKey: "demo", namespace: null, enabled: true, manifest: { schemaVersion: 3, id: "demo", name: "Demo", version: "1" }, approval };
@@ -1026,7 +894,6 @@ describe("market read fences and lost-receipt facts", () => {
         await reviewConsents();
         await act(async () => allById("plugins.management.allow").at(-1)!.click());
         await settle(14);
-        // Notes succeeded; its read of the computer is out. The person goes to Installed and starts Demo's update.
         await act(async () => fixture.props.get("segment").onChange("installed"));
         await settle(14);
         await act(async () => fixture.props.get("pressable.plugins.detailsFor").onPress());
@@ -1046,7 +913,7 @@ describe("market read fences and lost-receipt facts", () => {
         fixture.extraDevices = [{ deviceId: "pc", name: "PC", platform: "win32", remoteControlEnabled: true }];
         await act(async () => root.render(createElement(PluginsScreen)));
         await settle(14);
-        await act(async () => fixture.props.get("pressable.plugins.detailsFor").onPress());    // Demo's installed detail (Mac), right pane
+        await act(async () => fixture.props.get("pressable.plugins.detailsFor").onPress());
         await settle(14);
         await act(async () => fixture.props.get("segment").onChange("market"));
         await settle(14);
@@ -1057,21 +924,16 @@ describe("market read fences and lost-receipt facts", () => {
         await click(`plugins.market.install.${world.notes.pluginId}`);
         await reviewConsents();
         await act(async () => allById("plugins.management.allow").filter((button) => !button.disabled).at(-1)!.click());
-        await settle(14);                                                                       // PC is installing (Allow written)
+        await settle(14);
         await act(async () => { void menu().props.onAction("update"); });
         await settle(30);
         expect({ writes: writes(world.requests), update: world.ops.get("operation-0002")!.phase }).toEqual({ writes: BOTH, update: "confirmation" });
-        // Two operations, both still under way (one on each computer): the notice says so in those words.
         expect(banner()).toContain("plugins.checks.many");
-        answer.release(true);                                                                   // PC's install ends
+        answer.release(true);
         await settle(40);
-        // One has a result now and one is still under way: they need a look.
         expect({ writes: writes(world.requests), update: world.ops.get("operation-0002")!.phase, banner: banner() })
           .toEqual({ writes: BOTH, update: "confirmation", banner: expect.stringContaining("plugins.checks.attentionMany") });
       }));
-      // Pre-push review, round 5 (failed on 7951455227 with "Open plugin", since removed, pressed for Notes before the
-      // consent came up: its read landed after it, the page moved to Notes and the update's unanswered consent was
-      // cancelled). Nothing opens when a read lands, and nothing is written for the update.
       it.each([["wide", 900], ["narrow", 390]] as const)("%s: the list is opened while Demo's update is getting ready; the update's consent comes up; Notes' read lands: nothing opens, nothing is written for the update", async (_name, width) => numbered(async () => {
         const world = computer();
         fixture.platform = "android";
@@ -1085,45 +947,42 @@ describe("market read fences and lost-receipt facts", () => {
         await reviewConsents();
         await act(async () => allById("plugins.management.allow").at(-1)!.click());
         await settle(30);
-        expect(banner()).toContain("plugins.checks.settledOne");                             // Notes: proven, listed
+        expect(banner()).toContain("plugins.checks.settledOne");
         await act(async () => fixture.props.get("segment").onChange("installed"));
         await settle(14);
-        await act(async () => fixture.props.get("pressable.plugins.detailsFor").onPress());   // Demo's installed detail
+        await act(async () => fixture.props.get("pressable.plugins.detailsFor").onPress());
         await settle(20);
-        // The update's preparing read (the market detail) is slow.
         const preparing = gate();
         const original = fixture.wire.getMockImplementation()!;
         fixture.wire.mockImplementation(async (device: string, channel: string, args?: any[], options?: any) => {
           if (args?.[0]?.actionId === "management:market-detail" && args[0].input?.pluginId === "market/demo") await preparing.promise;
           return original(device, channel, args, options);
         });
-        await act(async () => { void menu().props.onAction("update"); });                     // Update: getting ready, nothing written yet
+        await act(async () => { void menu().props.onAction("update"); });
         await settle(14);
         expect(writes(world.requests)).toEqual(BOTH.slice(0, 2));
         const read = gate();
         world.hold = (label) => label === "light" ? read.promise : undefined;
-        await click("plugins.slotHolder.show");                                              // the list of checks
-        preparing.release(true);                                                             // the update goes on: begin, its consent
+        await click("plugins.slotHolder.show");
+        preparing.release(true);
         await settle(30);
         expect({ writes: writes(world.requests), update: world.ops.get("operation-0002")?.phase, consent: allById("plugins.management.allow").length > 0 })
           .toEqual({ writes: BOTH, update: "confirmation", consent: true });
         const opened = fixture.read.mock.calls.length;
         world.hold = () => undefined;
-        read.release(true);                                                                  // Notes' read proves it
+        read.release(true);
         await settle(40);
         expect({ writes: writes(world.requests), update: world.ops.get("operation-0002")!.phase, opened: fixture.read.mock.calls.length - opened })
           .toEqual({ writes: BOTH, update: "confirmation", opened: 0 });
       }));
-      // Pre-push review, round 5 (failed on 7951455227: the market jumped to the Mac and offered Install for Notes while
-      // the top of the page said Notes on PC had a result).
       it("the market follows the Installed tab's computer (PC); Notes is installing there; the page is left and reopened; the install ends: the market stays on PC", async () => numbered(async () => {
         const world = computer();
         fixture.platform = "ios"; fixture.width = 390; fixture.realConfirmation = true;
         fixture.extraDevices = [{ deviceId: "pc", name: "PC", platform: "win32", remoteControlEnabled: true }];
         await act(async () => root.render(createElement(PluginsScreen)));
         await settle(14);
-        await act(async () => fixture.props.get("directory").onDeviceChange("pc"));            // Installed: PC
-        await act(async () => fixture.props.get("directory").onSegmentChange("market"));       // the market follows it
+        await act(async () => fixture.props.get("directory").onDeviceChange("pc"));
+        await act(async () => fixture.props.get("directory").onSegmentChange("market"));
         await settle(20);
         expect(shownMarket().target.deviceId).toBe("pc");
         const answer = gate();
@@ -1132,24 +991,21 @@ describe("market read fences and lost-receipt facts", () => {
         await settle(20);
         await reviewConsents();
         await act(async () => allById("plugins.management.allow").filter((button) => !button.disabled).at(-1)!.click());
-        await settle(14);                                                                     // Allow is written; PC is installing
+        await settle(14);
         expect(writes(world.requests)).toEqual(["begin:operation-0001", "answer:operation-0001"]);
-        await act(async () => root.render(createElement("div")));                             // the page is left
+        await act(async () => root.render(createElement("div")));
         await settle(6);
-        await act(async () => root.render(createElement(PluginsScreen)));                     // and opened again
+        await act(async () => root.render(createElement(PluginsScreen)));
         await settle(20);
         await act(async () => fixture.props.get("directory").onSegmentChange("market"));
         await settle(20);
         expect({ on: shownMarket().target.deviceId, busy: shownMarket().installBusy }).toEqual({ on: "pc", busy: true });
         world.hold = () => undefined;
-        answer.release(true);                                                                 // PC's install ends
+        answer.release(true);
         await settle(40);
         expect({ on: shownMarket().target.deviceId, offered: shownMarket().items.map((item: any) => `${item.name}:${shownMarket().rowState(item).kind}`), banner: banner() })
           .toEqual({ on: "pc", offered: [], banner: expect.stringContaining("plugins.checks.settledOne") });
       }));
-      // Pre-push review, round 6 (the three after the control failed on 84ddb5043c: any attempt that ended made its
-      // computer an explicit choice, so the market stayed on it, "not connected", on later visits). The computer of an
-      // attempt is only this visit's automatic pick.
       async function twoComputersMarket() {
         const world = computer();
         fixture.platform = "ios"; fixture.width = 390; fixture.realConfirmation = true;
@@ -1158,7 +1014,7 @@ describe("market read fences and lost-receipt facts", () => {
         await settle(14);
         await act(async () => fixture.props.get("directory").onSegmentChange("market"));
         await settle(20);
-        expect(shownMarket().target.deviceId).toBe("mac");                       // picked by itself (nothing chosen, nothing remembered)
+        expect(shownMarket().target.deviceId).toBe("mac");
         return world;
       }
       async function macGoesAwayAndTheMarketIsShownAgain() {
@@ -1198,8 +1054,6 @@ describe("market read fences and lost-receipt facts", () => {
         expect({ busy: shownMarket().installBusy, writes: writes(world.requests) }).toEqual({ busy: false, writes: [] });
         expect(await macGoesAwayAndTheMarketIsShownAgain()).toEqual({ on: "pc", status: "ready", remembered: undefined });
       }));
-      // Pre-push review, round 7 (failed on f8d1f490c4: an attempt that ended while the market was not shown still made
-      // its computer the pick of the next visit).
       it.each([
         ["the person goes to Installed", async () => { await act(async () => fixture.props.get("directory").onSegmentChange("installed")); await settle(14); }, async () => {}],
         ["another screen comes in front", async () => { fixture.focused = false; await act(async () => root.render(createElement(PluginsScreen))); await settle(14); }, async () => { fixture.focused = true; }],
@@ -1211,23 +1065,20 @@ describe("market read fences and lost-receipt facts", () => {
         await settle(20);
         await reviewConsents();
         await act(async () => allById("plugins.management.allow").filter((button) => !button.disabled).at(-1)!.click());
-        await settle(14);                                                                     // Allow is written; Mac is installing
+        await settle(14);
         expect(writes(world.requests)).toEqual(["begin:operation-0001", "answer:operation-0001"]);
-        await leave();                                                                        // the market is no longer what is shown
+        await leave();
         world.hold = () => undefined;
-        answer.release(true);                                                                 // the install ends meanwhile
+        answer.release(true);
         await settle(40);
         expect(__retainedForTests.conclusions().map((item: any) => item.result)).toEqual(["succeeded"]);
-        fixture.offlineDevices.add("mac");                                                    // later Mac goes offline
+        fixture.offlineDevices.add("mac");
         await comeBack();
         await act(async () => root.render(createElement(PluginsScreen))); await settle(14);
-        await act(async () => fixture.props.get("directory").onSegmentChange("market")); await settle(30);   // a new visit of the market
+        await act(async () => fixture.props.get("directory").onSegmentChange("market")); await settle(30);
         expect({ on: shownMarket().target?.deviceId, status: shownMarket().status, remembered: fixture.storage.get("cindy.pluginMarketDevice.v1.demo") })
           .toEqual({ on: "pc", status: "ready", remembered: undefined });
       }));
-      // Pre-push review, round 8 (failed on 251f7dd5fc, where an attempt's computer was kept only while the market's list
-      // was shown: with a market detail on the right and the list switched to Installed, the market moved to the other
-      // computer and the detail on screen was dropped).
       it.each([["", true], ["control (Mac stays away): ", false]] as const)("%swide, two computers; the market picked PC while Mac was away, Mac is back; Notes is installed from its market detail; the list is switched to Installed; the install ends: the market detail on screen stays and says installed", async (_name, macBack) => numbered(async () => {
         const world = computer();
         fixture.platform = "android"; fixture.width = 900; fixture.realConfirmation = true;
@@ -1237,7 +1088,7 @@ describe("market read fences and lost-receipt facts", () => {
         await settle(14);
         await act(async () => fixture.props.get("segment").onChange("market"));
         await settle(20);
-        if (macBack) fixture.offlineDevices.delete("mac");                                      // Mac is back; the market stays on PC for this visit
+        if (macBack) fixture.offlineDevices.delete("mac");
         await act(async () => root.render(createElement(PluginsScreen)));
         await settle(20);
         await click(`plugins.market.row.${world.notes.pluginId}`);
@@ -1248,20 +1099,18 @@ describe("market read fences and lost-receipt facts", () => {
         await click("plugins.market.detailInstall");
         await reviewConsents();
         await act(async () => allById("plugins.management.allow").filter((button) => !button.disabled).at(-1)!.click());
-        await settle(14);                                                                       // Allow is written; PC is installing
-        expect(world.requests.filter((request) => request.actionId === "management:begin").map((request) => request.device)).toEqual(["pc"]);
-        await act(async () => fixture.props.get("segment").onChange("installed"));             // the list on the left shows Installed
         await settle(14);
-        expect(detailText()).not.toBeNull();                                                    // the market detail is still on the right
+        expect(world.requests.filter((request) => request.actionId === "management:begin").map((request) => request.device)).toEqual(["pc"]);
+        await act(async () => fixture.props.get("segment").onChange("installed"));
+        await settle(14);
+        expect(detailText()).not.toBeNull();
         world.hold = () => undefined;
-        answer.release(true);                                                                   // PC's install ends
+        answer.release(true);
         await settle(40);
         expect(__retainedForTests.conclusions().map((item: any) => item.result)).toEqual(["succeeded"]);
         expect({ detail: detailText() !== null, installed: (detailText() ?? "").includes("plugins.market.alreadyInstalled"), install: allById("plugins.market.detailInstall").length })
           .toEqual({ detail: true, installed: true, install: 0 });
       }));
-      // Pre-push review, round 9 (the first row failed on 30ef70ed32: the consent was cancelled once the computer was
-      // back, though no consent was on screen when the person went back).
       it.each([["goes back to the list", true], ["control: stays on the detail", false]] as const)("Demo's update shows its consent from the installed detail; the computer drops (no consent on screen now); the person %s; the computer comes back: nothing is written for it", async (_name, leaves) => numbered(async () => {
         const world = computer();
         fixture.platform = "android"; fixture.width = 390; fixture.realConfirmation = true;
@@ -1277,9 +1126,6 @@ describe("market read fences and lost-receipt facts", () => {
         fixture.online = true; await act(async () => root.render(createElement(PluginsScreen))); await settle(40);
         expect({ writes: writes(world.requests), update: world.ops.get("operation-0001")!.phase }).toEqual({ writes: ["begin:operation-0001"], update: "confirmation" });
       }));
-      // Pre-push review, round 10. The market's pick for this visit was dropped as soon as its list was not shown, also
-      // with a market detail still open: the market moved to the other computer and dropped that detail (the first
-      // three rows and the next test's first row failed on f2f5038007).
       const rerenderPage = async () => { await act(async () => root.render(createElement(PluginsScreen))); await settle(20); };
       async function notesInstalledFromItsMarketDetailOnPc(width: number, macBack: boolean) {
         const world = computer();
@@ -1290,7 +1136,7 @@ describe("market read fences and lost-receipt facts", () => {
         await settle(14);
         await act(async () => fixture.props.get("segment").onChange("market"));
         await settle(20);
-        if (macBack) fixture.offlineDevices.delete("mac");                                      // Mac is back; the market stays on PC for this visit
+        if (macBack) fixture.offlineDevices.delete("mac");
         await rerenderPage();
         await click(`plugins.market.row.${world.notes.pluginId}`);
         await click("plugins.market.detailInstall");
@@ -1313,8 +1159,6 @@ describe("market read fences and lost-receipt facts", () => {
         await settle(30);
         expect(detail()).toEqual({ detail: true, installed: true });
       }));
-      // Pre-push review, round 11 (failed on 346028ad97: the list said the computer was waiting for the person, the row
-      // said "not confirmed, check the result", and checking changed nothing).
       it("Notes' consent is on screen; the page is left and the cancel for leaving is refused before it is written; back on the market: the row says it waits for the person, as the list does", async () => numbered(async () => {
         const world = computer();
         const original = fixture.wire.getMockImplementation()!;
@@ -1344,8 +1188,6 @@ describe("market read fences and lost-receipt facts", () => {
         expect({ rowText, listAwaitingYou: list.includes("plugins.checks.status.awaitingYou"), decide: allById("plugins.checks.decide").length, phase: world.ops.get("operation-0001")!.phase })
           .toEqual({ rowText: ["plugins.market.waiting"], listAwaitingYou: true, decide: 1, phase: "confirmation" });
       }));
-      // Pre-push review, round 10 (both failed on f2f5038007: the computer waited for an answer while the phone neither
-      // showed the consent nor offered "View and decide" for it).
       const cancelsWritten = (world: any) => writes(world.requests).filter((write: string) => write.startsWith("cancel"));
       async function updateConsentOnScreen(width: number, platform: string) {
         const world = computer();
@@ -1370,7 +1212,7 @@ describe("market read fences and lost-receipt facts", () => {
         fixture.online = true; await rerenderPage(); await settle(40);
         expect({ cancels: cancelsWritten(world), waits: __retainedForTests.checks().map((check: any) => [check.state.outcome, check.awaitingYou]) }).toEqual({ cancels: [], waits: [["confirmation", true]] });
         const withPage = { ...row(), item: { ...row().item, actions: [{ id: "open:panel", label: "Open" }, { id: "disable", label: "Enabled" }] } };
-        await act(async () => fixture.props.get("directory").onOpen(withPage));           // Demo's own page: its controller is attached again
+        await act(async () => fixture.props.get("directory").onOpen(withPage));
         await settle(30);
         await click("plugins.slotHolder.show");
         expect({ cancels: cancelsWritten(world), phase: world.ops.get("operation-0001")!.phase, decide: allById("plugins.checks.decide").length })
@@ -1401,17 +1243,6 @@ describe("market read fences and lost-receipt facts", () => {
       }));
     });
 
-    /* 测试价值（推送前自查第二轮，2026-11-26：已装详情里的更新与页面批准也只看那一次读取的结论；维护者 16:53 去掉
-     *   「从记录打开」后，详情不再算看过，结果列在顶部直到在记录面板里看过，用例按此改写）
-     * - 生产入口与可观察结果：真实 PluginsScreen 的已装详情（菜单的「更新」、页面批准提示、详情自己的「核实结果」），
-     *   生产 client / controller / 记录存储；观察详情是否重读、顶部提示是否还列着、提示了哪句话。
-     * - 依据：维护者 23:03 第 1、2 条与 01:21（更新走同一条只读核实路径、「打开」只按当前事实）；自查第二轮在本改动的
-     *   第一版（cefbf383b4）上复现：详情已经显示结果而顶部提示一直挂着「操作有结果了」（重连重读、失焦期间读出、
-     *   页面批准、回执过期后详情自己核实四种）；只有成功自己的那次读取失败时详情不再重读。
-     * - 现有覆盖缺口：新增的页面层用例只覆盖市场安装。
-     * - 最小失败输入：见各用例名；首条为对照（普通更新，改前改后都通过）。
-     * - tier: unit（jsdom，内存 Host）。
-     */
     describe("an update or a page approval from the installed detail: the detail is brought up to date, the result is listed until seen in the list", () => {
       type Hold = (label: string) => Promise<boolean> | undefined;
       function host(options: { ui?: boolean } = {}) {
@@ -1430,7 +1261,6 @@ describe("market read fences and lost-receipt facts", () => {
         }
         const world = { plugin, market, committed: false, reads: 0, operationId: "", hold: (() => undefined) as Hold,
           asked: [] as string[], loseBegin: false, operation: undefined as undefined | (() => unknown),
-          /** How the computer attributes the committed update to this phone. */
           attribution: "self" as "self" | "unattributed" | "legacy" };
         const commit = (request: any) => {
           world.committed = true;
@@ -1505,9 +1335,6 @@ describe("market read fences and lost-receipt facts", () => {
         expect({ results: results(), read: detailReads().includes("mac:demo"), actions: menuActions(), banner: banner() })
           .toEqual({ results: [{ entry: "update", result: "succeeded", readback: "verified", told: false }], read: true, actions: ["uninstall"], banner: expect.stringContaining("plugins.checks.settledOne") });
       });
-      // The success is read again from the list, by the person, and seen there. The page keeps no account of what the
-      // detail on screen shows: that detail is left as it was (its own read after the update did not land) until it is
-      // read again (a reconnect, pull to refresh, the computer's change notification, opening it), as on main.
       it("update; the reads after it time out; \"Read again\" in the list proves it and the list is closed: seen in the list, nothing stays listed, nothing is prompted", async () => {
         const world = host();
         world.hold = timesOut;
@@ -1537,7 +1364,6 @@ describe("market read fences and lost-receipt facts", () => {
       });
       it("update; begin's reply lost; receipt gone; the detail's own \"Check result\" proves it: listed as installed; seen in the list, with Go to Installed", async () => {
         const world = host();
-        // The installed detail's own resource, as the computer has it at the time (the detail shows its version block).
         fixture.read.mockImplementation(async () => ({ ...row().item, blocks: [{ id: "version", fallbackMarkdown: world.plugin.manifest.version }] }));
         await open();
         world.loseBegin = true;
@@ -1582,8 +1408,6 @@ describe("market read fences and lost-receipt facts", () => {
         await click("plugins.checks.close");
         expect(banner()).toBe("");
       });
-      // Third round (on d5ee5bc707): the detail's own effect pulled the person back from the plugin's page, read the
-      // detail twice, and said nothing when its own "Check result" ended unconfirmed.
       it.each([["wide", 900], ["narrow", 390]] as const)("update could not be read; the person opens the plugin's own page; the computer comes back and the read proves it (%s): the plugin's page stays in front", async (_name, width) => {
         const world = host();
         world.hold = timesOut;
@@ -1593,18 +1417,15 @@ describe("market read fences and lost-receipt facts", () => {
         expect(banner()).toContain("plugins.checks.waitingOne");
         await act(async () => fixture.props.get("detail").onOpen("panel"));
         await settle(10);
-        // The plugin's own page is in front: the header offers "details", not the management menu.
         const onPluginPage = () => ({ menu: !!fixture.props.get("header").rightToolbar, detailsButton: fixture.props.get("header").right?.props?.accessibilityLabel });
         expect(onPluginPage()).toEqual({ menu: false, detailsButton: "plugins.details" });
         fixture.online = false; await rerender();
-        // Back online only the first installed read written answers (the success's own, issued at once); the rest time out.
         const base = world.reads;
         world.hold = (label) => Number(label.slice(5)) === base + 1 ? undefined : Promise.resolve(false);
         fixture.read.mockClear();
         fixture.online = true; await rerender();
         await settle(30);
         expect(results()).toEqual([{ entry: "update", result: "succeeded", readback: "verified", told: false }]);
-        // Still not shown to the person (it stays listed for when they are back on the directory).
         expect({ ...onPluginPage(), detailReads: detailReads() }).toEqual({ menu: false, detailsButton: "plugins.details", detailReads: [] });
       });
       it.each([["another install since (②)", "unattributed", "plugins.market.unconfirmedMismatch"], ["an older computer (③)", "legacy", "plugins.market.unconfirmedLegacy"]] as const)(
@@ -1618,7 +1439,6 @@ describe("market read fences and lost-receipt facts", () => {
           await update();
           await act(async () => { fixture.props.get("detail").managementNotice.actions[0].onPress(); });
           await settle(30);
-          // Nothing is prompted; how it ended is listed at the top and said in the list of checks.
           expect({ prompts: prompts(), begins: world.asked.filter((id) => id === "management:begin").length, banner: banner() })
             .toEqual({ prompts: [], begins: 1, banner: expect.stringContaining("plugins.checks.settledOne") });
           await click("plugins.slotHolder.show");
@@ -1643,16 +1463,15 @@ describe("market read fences and lost-receipt facts", () => {
         await settle(30);
         expect({ banner: banner(), reads: detailReads() }).toEqual({ banner: expect.stringContaining("plugins.checks.settledOne"), reads: ["mac:demo"] });
       });
-      // Pre-push review, round 5; each failed on 7951455227.
       it.each([["wide", 900], ["narrow", 390]] as const)("%s: update started from the detail opened over the plugin's own page; back to the plugin's page while the computer installs; it ends: the plugin's page stays in front, and the detail is read when it is shown again", async (_name, width) => {
         const world = host();
         fixture.read.mockImplementation(async () => ({ ...row().item, actions: [{ id: "disable", label: "Enabled" }, { id: "open:panel", label: "Open" }], blocks: [] }));
         await open(width);
-        await act(async () => fixture.props.get("detail").onOpen("panel"));                  // the plugin's own page
+        await act(async () => fixture.props.get("detail").onOpen("panel"));
         await settle(10);
         const onPluginPage = () => ({ menu: !!fixture.props.get("header").rightToolbar, detailsButton: fixture.props.get("header").right?.props?.accessibilityLabel });
         expect(onPluginPage()).toEqual({ menu: false, detailsButton: "plugins.details" });
-        await act(async () => fixture.props.get("header").right.props.onPress());            // its "details" button: the detail over the page
+        await act(async () => fixture.props.get("header").right.props.onPress());
         await settle(14);
         expect(onPluginPage().menu).toBe(true);
         let release!: () => void;
@@ -1660,19 +1479,18 @@ describe("market read fences and lost-receipt facts", () => {
         const original = fixture.wire.getMockImplementation()!;
         fixture.wire.mockImplementation(async (device: string, channel: string, args: any[], options: any) => {
           const reply = await original(device, channel, args, options);
-          if (args?.[0]?.actionId === "management:begin") await installing;                  // the computer is installing: the result waits
+          if (args?.[0]?.actionId === "management:begin") await installing;
           return reply;
         });
         await update();
         expect(world.asked.filter((id) => id === "management:begin")).toHaveLength(1);
-        await act(async () => fixture.props.get("header").onBack());                         // back: the plugin's own page again
+        await act(async () => fixture.props.get("header").onBack());
         await settle(10);
         expect(onPluginPage()).toEqual({ menu: false, detailsButton: "plugins.details" });
-        release();                                                                           // the update ends
+        release();
         await settle(40);
         expect({ ...onPluginPage(), results: results() }).toEqual({ menu: false, detailsButton: "plugins.details",
           results: [{ entry: "update", result: "succeeded", readback: "verified", told: false }] });
-        // The person opens the detail again: it is read then, and that is where they see the result.
         fixture.read.mockClear();
         await act(async () => fixture.props.get("header").right.props.onPress());
         await settle(30);
@@ -1711,9 +1529,6 @@ describe("market read fences and lost-receipt facts", () => {
         await settle(30);
         expect({ results: results(), banner: banner() }).toEqual({ results: [{ entry: "update", result: "succeeded", readback: "verified", told: false }], banner: expect.stringContaining("plugins.checks.settledOne") });
       });
-      // Pre-push review, round 6; each failed on 84ddb5043c. Seen only on a detail read after the result was proven
-      // (also when the reads after the update land in one commit); and a read the person's own press issued after the
-      // result was proven is that read (nothing reads the detail a second time).
       const snapshots = (world: any) => world.asked.filter((id: string) => id === "management:snapshot").length;
       it.each([["wide", 900], ["narrow", 390]] as const)("%s: update from the detail over the plugin's own page; back to the page; it ends; the details button: the detail is read once, the computer is not read again", async (_name, width) => {
         const world = host();
@@ -1743,17 +1558,13 @@ describe("market read fences and lost-receipt facts", () => {
         expect({ detailReads: detailReads(), snapshots: snapshots(world) - before, results: results() })
           .toEqual({ detailReads: ["mac:demo"], snapshots: 0, results: [{ entry: "update", result: "succeeded", readback: "verified", told: false }] });
       });
-      // Pre-push review, round 9 (the rows after each control failed from 8a456c9f59 on, and pass on c6efda5691): the
-      // result comes with the write's own reply after the connection moved on meanwhile (the app left the foreground
-      // for a moment while the computer worked). The read after the result answered, but was issued with the request's
-      // old token and thrown away: the detail kept the old version and its Update; an uninstalled plugin's detail stayed.
       const whileTheComputerWorks = () => {
         let release!: () => void;
         const working = new Promise<void>((resolve) => { release = resolve; });
         const original = fixture.wire.getMockImplementation()!;
         fixture.wire.mockImplementation(async (device: string, channel: string, args: any[], options: any) => {
-          const reply = await original(device, channel, args, options);                   // begin is written and reaches the computer
-          if (args?.[0]?.actionId === "management:begin") await working;                  // its reply comes when the computer is done
+          const reply = await original(device, channel, args, options);
+          if (args?.[0]?.actionId === "management:begin") await working;
           return reply;
         });
         return release;
@@ -1794,8 +1605,6 @@ describe("market read fences and lost-receipt facts", () => {
           await rerender();
           expect({ results: results().map((item: any) => item.result), detailStillOpen: fixture.props.has("detail") }).toEqual({ results: ["succeeded"], detailStillOpen: false });
         });
-      // Pre-push review, round 8 (failed on 251f7dd5fc: opening the plugin's own page moved the selection on without
-      // reading the detail, and was taken for a detail read).
       it.each([["wide", 900], ["narrow", 390]] as const)("%s: update; the result is in and the reads after it are out; the person opens the plugin's own page; the reads land: no detail was read, so the result is not seen yet", async (_name, width) => {
         let release!: () => void;
         const held = new Promise<boolean>((resolve) => { release = () => resolve(true); });
@@ -1818,8 +1627,6 @@ describe("market read fences and lost-receipt facts", () => {
       });
     });
 
-    // Group 3 (03:54 #3): a next page N is queued by scrolling, then a new search is typed and settles; its first
-    // page S and count C are held too. Every request that leaves must match the list and search on screen then.
     it.each(orderings(["N", "S", "C"]).map((order) => [order.join(" → "), order] as const))("scroll queued, then a new search: %s", async (_label, order) => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       try {
@@ -1847,7 +1654,6 @@ describe("market read fences and lost-receipt facts", () => {
         await act(async () => { await vi.advanceTimersByTimeAsync(300); });
         await settle(6);
         for (const step of order) { g.release(step); await settle(10); }
-        // Invariant ④: nothing left for a list or search no longer on screen.
         for (const sent of leftWith.filter((entry) => entry.query || entry.cursor)) expect(sent.query).toBe(sent.screen);
         expect(leftWith.filter((entry) => entry.cursor)).toEqual([]);
         expect(shownMarket().items.map((row: any) => row.name)).toEqual(["Found"]);
@@ -1856,14 +1662,6 @@ describe("market read fences and lost-receipt facts", () => {
   });
 });
 
-/* 测试价值（推送前自查第九轮，2026-11-26：补上两条没有用例守着的规则）
- * - 生产入口与可观察结果：生产的 usePluginManagement / usePluginPendingChecks / 记录存储 + client / controller，只替换传输；
- *   观察这笔成功的结论。
- * - 依据：plugin-mobile-implementation.md「成功之后只有一个读取方 · 读取」：同一操作再读时只认最新发出的那次；电脑在读取
- *   还没回来时离线，这次读取当场按失败结束，它自己的回包后到也不算。
- * - 现有覆盖缺口：去掉 `readBack` 里「只认最新一次」的判断，全部插件用例仍然通过。
- * - 最小失败输入：见各用例名（现行实现通过；去掉上述判断后失败）。tier: unit（jsdom，内存 Host）。
- */
 describe("the store's read of a success: only the newest read issued settles it", () => {
   const detail: any = { pluginId: "market/demo", ghostId: "demo", namespace: null, name: "Demo", releaseId: "r1", version: "1",
     sourceType: "server", installState: "not-installed", manifest: { schemaVersion: 3, id: "demo", name: "Demo", version: "1" },
@@ -1878,7 +1676,6 @@ describe("the store's read of a success: only the newest read issued settles it"
     usePluginCheckConclusions();
     return view ? createElement(View) : null;
   }
-  /** A computer that installs on begin; every installed read after it is held until the test answers it. */
   async function installed() {
     const host = { there: false };
     const reads: Array<(ok: boolean) => void> = [];
@@ -1905,7 +1702,6 @@ describe("the store's read of a success: only the newest read issued settles it"
     const token = slot.tryAcquire("market-install", { name: "Demo", deviceId: "mac", deviceName: "Mac", pluginId: detail.pluginId, ghostId: "demo" })!;
     await act(async () => { void management.controller.install(detail, undefined, pluginOperationHold(slot, token)); });
     await settle(12);
-    // reads[0] is the store's own read of the success, reads[1] the controller's; the view (and its controller) goes.
     expect(reads).toHaveLength(2);
     reads[1](true);
     page.view = false; await render();
@@ -1919,10 +1715,10 @@ describe("the store's read of a success: only the newest read issued settles it"
     await settle(10);
     expect(w.reads).toHaveLength(3);
     w.host.there = false;
-    await w.answer(2);                       // the newest read: uninstalled since
+    await w.answer(2);
     expect(w.conclusion()).toEqual({ result: "succeeded", readback: "gone" });
     w.host.there = true;
-    await w.answer(0);                       // the first read's reply lands last
+    await w.answer(0);
     expect(w.conclusion()).toEqual({ result: "succeeded", readback: "gone" });
   });
   it("the computer goes offline while the read is out (it ends as not read); that read's own reply lands after all: still not read", async () => {
@@ -1934,13 +1730,6 @@ describe("the store's read of a success: only the newest read issued settles it"
   });
 });
 
-/* 测试价值（推送前自查第十轮，2026-11-26）
- * - 生产入口与可观察结果：聊天里的页面批准提示（PluginUiEnablePrompt，生产 controller / client），只替换传输；观察写出的
- *   begin / cancel。
- * - 依据：聊天发起的操作不是插件页的待核实记录，视图走开后没有任何地方能再答复它，所以离开它展示过的确认仍要取消
- *   （主干在销毁时取消）。上一版把「结果暂时未知就不算展示过」用在了所有操作上，这个入口的确认会留在电脑上没人管。
- * - 最小失败输入：见用例名；对照行改前也通过，另一行在 f2f5038007 上失败。tier: unit（jsdom，内存 Host）。
- */
 describe("the chat's page-approval prompt (an operation no entry of the plugins page started)", () => {
   const plugin: any = { instanceKey: "demo", namespace: null, enabled: true,
     manifest: { schemaVersion: 3, id: "demo", name: "Demo", version: "1", tools: [{ name: "open" }], mcpApps: { ui: { resources: [{ uri: "ui://form", file: "ui/form.html" }], tools: { open: { resourceUri: "ui://form" } } } } },
@@ -1984,14 +1773,6 @@ describe("the chat's page-approval prompt (an operation no entry of the plugins 
     });
 });
 
-/* 测试价值（推送前自查第十轮，2026-11-26：展示过、视图走开、又没被取消的确认）
- * - 生产入口与可观察结果：生产的记录存储 + controller + client + 记录面板与确认面板，只替换传输；观察写出的请求与面板上
- *   有没有「查看并决定」。
- * - 依据：plugin-mobile-implementation.md「记录面板」一条末尾：没有任何面板在显示的确认，在记录面板里只读等待
- *   「查看并决定」。
- * - 现有覆盖缺口与最小失败输入：三种走法在 c6efda5691 到 f2f5038007 上都停在「等待确认 / 核实结果」，面板不提供它：
- *   已答复后电脑要第二个确认；离开时的取消在写出前被拒；位置被别的操作占着、取消写不出去。tier: unit（jsdom，内存 Host）。
- */
 describe("a consent that was shown, left, and not cancelled waits in the list for \"View and decide\"", () => {
   const detail = { ...marketItem("demo", "Demo"), manifest: { schemaVersion: 3, id: "demo", name: "Demo", version: "1", kind: "chip" } };
   const byId = (id: string) => element.querySelector(`[data-testid="${id}"]`) as HTMLButtonElement | null;
@@ -2020,7 +1801,6 @@ describe("a consent that was shown, left, and not cancelled waits in the list fo
     return { written, asked };
   }
   let management: ReturnType<typeof usePluginManagement>;
-  /** What the page mounts for one operation: the hook and its confirmation sheet (which marks the consent it shows). */
   function View() {
     management = usePluginManagement("mac", true, true, "probe", false, "installed");
     return management.state && management.controller
@@ -2051,7 +1831,7 @@ describe("a consent that was shown, left, and not cancelled waits in the list fo
     await act(async () => { await management.controller!.answer(true); });
     await settle(20);
     expect(management.state).toMatchObject({ outcome: "confirmation", receipt: { consent: { requestId: "consent-2" } }, answerHeld: null });
-    await render(false);                                             // the view goes; the page stays
+    await render(false);
     expect(sent.written).toEqual(["begin", "answer"]);
     expect(listed()).toEqual({ outcome: "confirmation", request: "consent-2", awaitingYou: true, decide: true });
   });
@@ -2064,24 +1844,24 @@ describe("a consent that was shown, left, and not cancelled waits in the list fo
     await act(async () => { await __retainedForTests.checks()[0].verify(); });
     await settle(30);
     await render(false);
-    expect(sent.asked).toEqual(["begin", "cancel"]);                 // never a second cancel
+    expect(sent.asked).toEqual(["begin", "cancel"]);
     expect(listed()).toMatchObject({ outcome: "confirmation", awaitingYou: true, decide: true });
   });
   it("another plugin took the computer's slot; \"Check result\" finds a consent, it is shown, the view goes: nothing can be cancelled, and the list offers it", async () => {
     const host: Host = { loseBegin: true, operation: () => ({ phase: "nonsense" }) };
     const sent = wire(host);
-    await install();                                                 // begin is written, its reply lost
+    await install();
     expect(management.state).toMatchObject({ outcome: "unknown" });
-    await act(async () => { await management.controller!.reconcile(); });   // a protocol error: lookups stop
+    await act(async () => { await management.controller!.reconcile(); });
     await settle(20);
     const slot = pluginManagementSlotFor();
     expect(slot.holder("mac")).toBeNull();
     expect(slot.tryAcquire("uninstall", { name: "Other", deviceId: "mac", deviceName: "Mac", instanceKey: "_root__other", ghostId: "other" })).not.toBeNull();
     host.operation = demoConsent;
-    await act(async () => { await management.controller!.reconcile(); });   // "Check result": the computer waits for an answer
+    await act(async () => { await management.controller!.reconcile(); });
     await settle(20);
     expect(management.state).toMatchObject({ outcome: "confirmation" });
-    expect(management.controller!.consentUnseen()).toBe(false);      // its view is showing it
+    expect(management.controller!.consentUnseen()).toBe(false);
     await render(false);
     await render(false);
     expect({ asked: sent.asked, written: sent.written }).toEqual({ asked: ["begin"], written: ["begin"] });

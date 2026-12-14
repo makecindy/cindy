@@ -19,7 +19,6 @@ const money = (amount: number) => ({
   kind: 'actual-cost' as const,
 });
 
-/** 金额与 token 故意反向: 金额最大的那天 token 最少, 两种 metric 必须给出不同的深浅。 */
 const days = [
   { day: '2026-08-20', money: money(100), tokens: 1_000 },
   { day: '2026-08-21', money: money(10), tokens: 100_000 },
@@ -118,8 +117,6 @@ describe('UsageHeatmap metric', () => {
     expect(monthLabel).toBeTruthy();
   });
 
-  // User-selected annual view: older history must not extend the window on wide screens.
-  // Unit: the real component must expose a full year, without exposing older dates.
   it('全年视图在宽屏也固定为一年，不随更早记录扩展日期', () => {
     const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1600);
     const { getByRole, queryByRole } = render(

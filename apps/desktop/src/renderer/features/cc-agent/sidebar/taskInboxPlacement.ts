@@ -1,6 +1,5 @@
 import type { TaskInboxSection } from '@cindy/maker-shared/live-task-priority';
 
-/** Section → row keys, as shown when the pointer entered a Done button. */
 export type FrozenInboxLayout = ReadonlyMap<TaskInboxSection, readonly string[]>;
 
 export function snapshotInboxLayout<T>(
@@ -13,16 +12,6 @@ export function snapshotInboxLayout<T>(
 const NO_EXPLICIT_MOVES: ReadonlySet<string> = new Set();
 const SETTLED: ReadonlySet<TaskInboxSection> = new Set(['snoozed', 'archived']);
 
-/**
- * While the pointer is over a Done button, rows keep the order and section
- * they had, so a one-click Done never lands on a row that just moved. Status inside a row still
- * updates in place. Explicit moves into or out of snoozed / archived (Done, snooze, wake,
- * restore — here or on another device) take effect at once: the row leaves its frozen slot, the
- * rows below close the gap, and it enters the top of archived (newest-handled first) or the end
- * of any other target section. Other moves and
- * newly arriving tasks wait until the pointer leaves the button. A successful explicit Done on a bound
- * task also moves inbox → working immediately; its marker is consumed after layout commit.
- */
 export function freezeInboxLayout<T>(
   fresh: ReadonlyMap<TaskInboxSection, readonly T[]>,
   keyOf: (item: T) => string,
@@ -39,7 +28,7 @@ export function freezeInboxLayout<T>(
   for (const [section, keys] of frozen) {
     for (const key of keys) {
       const current = freshSection.get(key);
-      if (!current) continue; // deleted or filtered out
+      if (!current) continue;
       if (current.section !== section && (SETTLED.has(current.section) || SETTLED.has(section)
         || (section === 'inbox' && current.section === 'working' && explicitMoves.has(key)))) {
         moved.add(key);
@@ -58,7 +47,6 @@ export function freezeInboxLayout<T>(
     }
     if (!incoming.length) continue;
     const bucket = result.get(section)!;
-    // Handled rows are ordered newest-handled first, so newly completed tasks enter at the top.
     if (section === 'archived') bucket.unshift(...incoming);
     else bucket.push(...incoming);
   }

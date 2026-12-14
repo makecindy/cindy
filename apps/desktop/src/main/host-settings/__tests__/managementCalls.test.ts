@@ -1,6 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 
-// Unit: only the compiled allowlist enters the remote settings management call table.
 import {
   cloudManagementProviderRegistry,
   hasCloudManagementCall,

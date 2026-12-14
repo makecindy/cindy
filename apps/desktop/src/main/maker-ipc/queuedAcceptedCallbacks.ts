@@ -3,7 +3,6 @@ import type { AgentInputSendOpts, AgentInputSendResult } from './agent-input-coo
 import { queuedSendClientIds, retainQueuedBatchCallbacks } from './queuedTurnBatch.js';
 import { runAcceptedCallback, runAcceptedRollback, type AcceptedCallbackLogger } from './acceptedCallbackRunner.js';
 
-/** queued 消息的 accepted 副作用状态，用于派发失败时只回滚已经执行过的副作用。 */
 interface QueuedAcceptedCallback {
   accepted: () => void | Promise<void>;
   rollback?: (reason?: 'cancelled-before-dispatch') => void | Promise<void>;
@@ -11,7 +10,6 @@ interface QueuedAcceptedCallback {
   didRun: boolean;
 }
 
-/** One callback lifecycle for scheduled and inter-agent queued delivery. */
 export function createQueuedAcceptedCallbacks(log?: AcceptedCallbackLogger) {
   const callbacks = new Map<string, QueuedAcceptedCallback>();
 
@@ -23,13 +21,11 @@ export function createQueuedAcceptedCallbacks(log?: AcceptedCallbackLogger) {
   ): (() => void) => {
     const callback: QueuedAcceptedCallback = { accepted, rollback, commit, didRun: false };
     callbacks.set(clientId, callback);
-    // Admission owns only this registration; a later replacement has its own lifecycle.
     return () => {
       if (callbacks.get(clientId) === callback) callbacks.delete(clientId);
     };
   };
 
-  /** Preserve the existing void registration API for other queue callers. */
   const register = (
     clientId: string, accepted: () => void | Promise<void>,
     rollback?: (reason?: 'cancelled-before-dispatch') => void | Promise<void>,
@@ -55,8 +51,6 @@ export function createQueuedAcceptedCallbacks(log?: AcceptedCallbackLogger) {
     result: AgentInputSendResult,
   ): Promise<void> => {
     const clientIds = queuedSendClientIds(sendOpts);
-    // Provisional side effects nest in dispatch order. Unwind in reverse so
-    // failure restores the pre-batch state rather than an intermediate member.
     for (const clientId of [...clientIds].reverse()) {
       const callback = callbacks.get(clientId);
       if (!callback) continue;
@@ -78,8 +72,6 @@ export function createQueuedAcceptedCallbacks(log?: AcceptedCallbackLogger) {
     item: AgentInputQueuedMessage,
     recoverySourceClientId?: string,
   ): Promise<void> | undefined => {
-    // The scheduler bridge verifies the session/run owner before transferring
-    // an unaccepted callback to its coordinator-owned automatic replacement.
     if (!callbacks.has(item.clientId) && recoverySourceClientId) {
       const original = callbacks.get(recoverySourceClientId);
       if (original && !original.didRun) {

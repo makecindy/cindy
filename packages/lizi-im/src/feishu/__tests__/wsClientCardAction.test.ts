@@ -1,7 +1,3 @@
-/**
- * 卡片回调入站: 白名单门 + 群卡片 senderId 归一成发卡 lane(消息侧同键,
- * /ctr 锁与接管 binding 才能对齐);私聊卡保持 operator.open_id。
- */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { feishuEvents } from '../events.js';
@@ -131,7 +127,6 @@ function collectCardActions(): IMCardActionEvent[] {
   return events;
 }
 
-/** handleCardAction 用 setImmediate 延迟一 tick 再 emit, 等它落地。 */
 async function settleImmediate(): Promise<void> {
   await new Promise((resolve) => setImmediate(resolve));
 }
@@ -165,8 +160,6 @@ afterAll(() => {
 });
 
 describe('feishu card action inbound', () => {
-  // feishu-cards-v1, unit. Real SDK handler shape: form submits contain name and
-  // form_value only. The callback ACK precedes the new event, never a legacy command.
   it('handles native form submissions with no button value after ACK', async () => {
     await connect();
     const id = 'a'.repeat(48);

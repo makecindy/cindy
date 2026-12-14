@@ -23,8 +23,6 @@ const TOOL_ICONS: Record<Tool, ReactNode> = {
 const SHORTCUTS: Record<string, Tool> = { v: 'select', h: 'pan', p: 'point', r: 'box', b: 'brush', a: 'arrow' };
 const ZOOM_STEPS = [0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4];
 
-/** Image annotation: marks are data (normalized 0–1) bound like any input, so a button can
- * send or submit them. Nothing here talks to the model or a plugin. */
 export function RichAnnotate({ node, src, value, onChange, resolveImage }: {
   node: RichNode;
   src: string | null;
@@ -59,7 +57,6 @@ function AnnotateCanvas({ node, url, value, onChange }: {
   const stageRef = (element: HTMLDivElement | null) => {
     if (element && element.clientWidth !== stageWidth) setStageWidth(element.clientWidth);
   };
-  // Fit inside the stage first; zoom multiplies the fitted size.
   const stageHeight = richStageHeight(natural, stageWidth, 480, 200);
   const fit = natural && stageWidth ? Math.min(1, stageWidth / natural.w, stageHeight / natural.h) : 1;
   const scale = fit * zoom;
@@ -137,7 +134,6 @@ function AnnotateCanvas({ node, url, value, onChange }: {
     if (!draft) return;
     let mark: RichMark | null = draft;
     if (draft.type === 'box') {
-      // Store the box from its top-left corner whichever way it was dragged.
       const w = draft.w ?? 0, h = draft.h ?? 0;
       mark = Math.abs(w) > 0.005 && Math.abs(h) > 0.005
         ? { ...draft, x: w < 0 ? draft.x + w : draft.x, y: h < 0 ? draft.y + h : draft.y, w: Math.abs(w), h: Math.abs(h) } : null;
@@ -203,7 +199,6 @@ function AnnotateCanvas({ node, url, value, onChange }: {
             onLoad={(event) => setNatural({ w: event.currentTarget.naturalWidth || 1, h: event.currentTarget.naturalHeight || 1 })} />
           {natural && (
             <svg viewBox={`0 0 ${natural.w} ${natural.h}`} preserveAspectRatio="none" aria-hidden="true">
-              {/* A light underlay keeps marks readable on dark and light photos alike. */}
               {shown.map((mark) => <MarkShape key={`${mark.id}-halo`} halo mark={mark} w={natural.w} h={natural.h} scale={scale} selected={mark.id === selected} />)}
               {shown.map((mark) => <MarkShape key={mark.id} mark={mark} w={natural.w} h={natural.h} scale={scale} selected={mark.id === selected} />)}
             </svg>
@@ -219,7 +214,6 @@ function AnnotateCanvas({ node, url, value, onChange }: {
   );
 }
 
-/** Drawn in image pixels; strokes keep their on-screen width at any zoom. */
 function MarkShape({ mark, w, h, scale, selected, halo = false }: { mark: RichMark; w: number; h: number; scale: number; selected: boolean; halo?: boolean }) {
   const common = { 'data-mark': mark.id, 'data-selected': selected || undefined, vectorEffect: 'non-scaling-stroke' as const, className: halo ? 'rich-annotate-halo' : 'rich-annotate-mark' };
   if (mark.type === 'point') return <circle {...common} cx={mark.x * w} cy={mark.y * h} r={(halo ? 7 : 5) / scale} />;

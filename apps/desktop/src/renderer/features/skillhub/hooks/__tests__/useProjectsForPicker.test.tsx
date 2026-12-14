@@ -24,10 +24,6 @@ function draftRows() {
   } as Session];
 }
 
-// PR #6956 review: InstallTargetPicker's existing tests replace this hook, and
-// pure grouping tests cannot observe a mounted picker updating with unchanged
-// session rows. This jsdom unit file exercises that subscription and the remote
-// target override, keeping the node grouping suite independent of React.
 it('updates install projects when only the provisional identity changes', () => {
   draftRows();
   const { result } = renderHook(useProjectsForPicker);

@@ -15,7 +15,6 @@ import type { ResponseObserverSink } from '@cindy/anthropic-compat-proxy';
 type PriceVariant = 'standard' | 'priority';
 interface UsageKey {
   threadId?: string;
-  /** Total prompt tokens, including cached tokens. */
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens: number;
@@ -28,7 +27,6 @@ const MAX_COMPRESSED_BUFFER_BYTES = 2 * 1024 * 1024;
 const recordOf = (value: unknown): Record<string, unknown> | undefined =>
   value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 
-/** Each runtime gets its own receipt list, so delayed responses cannot affect a resumed runtime. */
 export function registerUsagePricing(sessionId: string): (usage: UsageKey) => PriceVariant | undefined;
 export function registerUsagePricing(sessionId: string, includeModel: true): (usage: UsageKey) => ObservedUsage | undefined;
 export function registerUsagePricing(sessionId: string, includeModel = false) {
@@ -46,7 +44,6 @@ export function registerUsagePricing(sessionId: string, includeModel = false) {
     if (!includeModel) return receipt.priceVariant;
     const ambiguous = receipts.filter(matches);
     if (ambiguous.some(other => other.model !== receipt.model)) {
-      // The provider did not supply a request ID in the matching notification.
       for (const other of ambiguous) other.model = undefined;
       return receipt.priceVariant ? { priceVariant: receipt.priceVariant } : {};
     }
@@ -61,31 +58,36 @@ export function clearUsagePricing(sessionId: string): void {
   sessions.delete(sessionId);
 }
 
-/** Capture the runtime and dispatch choice, never re-read the catalog or Fast preference at completion. */
+export function readResponseUsage(value: unknown) {
+  const body = recordOf(value);
+  if (!body) return;
+  if (typeof body.type === 'string' && body.type.startsWith('response.')
+    && body.type !== 'response.completed' && body.type !== 'response.incomplete') return;
+  const response = recordOf(body.response) ?? body;
+  const usage = recordOf(response.usage);
+  if (!usage) return;
+  const inputTokens = usage.input_tokens ?? usage.prompt_tokens;
+  const outputTokens = usage.output_tokens ?? usage.completion_tokens;
+  const cacheReadTokens =
+    recordOf(usage.input_tokens_details)?.cached_tokens ??
+    recordOf(usage.prompt_tokens_details)?.cached_tokens ??
+    usage.cache_read_input_tokens ??
+    usage.prompt_cache_hit_tokens ??
+    0;
+  const validCount = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0;
+  if (!validCount(inputTokens) || !validCount(outputTokens) || !validCount(cacheReadTokens)) return;
+  return { responseId: response.id, inputTokens, outputTokens, cacheReadTokens, model: response.model };
+}
+
 export function captureUsagePricing(sessionId: string, priceVariant?: PriceVariant, threadId?: string) {
   const receipts = sessions.get(sessionId);
   return (value: unknown): void => {
-    if (!receipts || !value || typeof value !== 'object') return;
-    const body = recordOf(value);
-    if (!body) return;
-    if (typeof body.type === 'string' && body.type.startsWith('response.')
-      && body.type !== 'response.completed' && body.type !== 'response.incomplete') return;
-    const response = recordOf(body.response) ?? body;
-    const usage = recordOf(response.usage);
+    if (!receipts) return;
+    const usage = readResponseUsage(value);
     if (!usage) return;
-    const inputTokens = usage.input_tokens ?? usage.prompt_tokens;
-    const outputTokens = usage.output_tokens ?? usage.completion_tokens;
-    const cacheReadTokens =
-      recordOf(usage.input_tokens_details)?.cached_tokens ??
-      recordOf(usage.prompt_tokens_details)?.cached_tokens ??
-      usage.cache_read_input_tokens ??
-      usage.prompt_cache_hit_tokens ??
-      0;
-    const validCount = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0;
-    if (!validCount(inputTokens) || !validCount(outputTokens) || !validCount(cacheReadTokens)) return;
-    // Bound unmatched receipts (cancelled requests, compaction, or delayed agent notifications).
+    const { inputTokens, outputTokens, cacheReadTokens } = usage;
     if (receipts.length >= 64) receipts.shift();
-    const model = typeof response.model === 'string' && response.model.length <= 256 ? response.model.trim() || undefined : undefined;
+    const model = typeof usage.model === 'string' && usage.model.length <= 256 ? usage.model.trim() || undefined : undefined;
     receipts.push({ threadId, inputTokens, outputTokens, cacheReadTokens, priceVariant, model });
   };
 }
@@ -126,11 +128,11 @@ export function createStreamingDecompressor(encoding: SupportedContentEncoding):
   return createZstdDecompress({ maxOutputLength: MAX_DECOMPRESSED_BYTES });
 }
 
-/** Read-only tee of native JSON/SSE responses; token/content bytes reach the harness unchanged. */
 export function createUsagePricingObserver(
   contentType: string,
   record: (value: unknown) => void,
   contentEncoding = '',
+  field: 'usage' | 'id' = 'usage',
 ): ResponseObserverSink {
   const encoding = parseContentEncoding(contentEncoding);
   if (encoding === 'unsupported') return { onData: () => {}, onEnd: () => {} };
@@ -140,15 +142,11 @@ export function createUsagePricingObserver(
   let pending = '';
   let overflow = false;
   const parse = (value: string): void => {
-    if (!value.includes('"usage"')) return;
-    try { record(JSON.parse(value)); } catch { /* Malformed frames remain the harness's responsibility. */ }
+    if (!value.includes(`"${field}"`)) return;
+    try { record(JSON.parse(value)); } catch { }
   };
   const ingest = (text: string): void => {
     pending += text;
-    // Codex's subscription HTTP fallback can omit Content-Type. The forwarding
-    // layer accepts these streams, so their receipts must follow the same path.
-    // Wait for a recognizable prefix across chunks; never override an explicit
-    // MIME type or retain an unbounded body while detecting the format.
     if (mode === 'detect') {
       const prefix = pending.trimStart();
       if (/^(?:data:|event:|id:|retry:|:)/.test(prefix)) mode = 'sse';
@@ -214,16 +212,12 @@ export function createUsagePricingObserver(
   return {
     onData: chunk => {
       if (failed) return;
-      // This observer must never apply backpressure to the forwarded response.
-      // Stop observing if its asynchronous inflater falls behind the upstream.
       if (decompressor.writableLength + chunk.length > MAX_COMPRESSED_BUFFER_BYTES) {
         failed = true;
         decompressor.destroy();
         return;
       }
       try {
-        // A false return means the inflater is behind; the bounded queue above
-        // is our limit because this side observer cannot pause the proxy.
         decompressor.write(chunk);
       } catch {
         failed = true;

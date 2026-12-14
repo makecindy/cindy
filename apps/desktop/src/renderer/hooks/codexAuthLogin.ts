@@ -1,4 +1,3 @@
-/** Renderer 内共享的 Codex OAuth 登录结果。 */
 import { createLogger } from '@/lib/logger';
 
 const log = createLogger('codexAuthLogin');
@@ -58,9 +57,7 @@ const loginOwnerPrefix = (() => {
       return `renderer-${[...entropy].map((value) => value.toString(16)).join('-')}`;
     }
   } catch {
-    // Older Electron/jsdom may not expose the Web Crypto methods.
   }
-  // The token is also bound to event.sender in Main, so this fallback supplies uniqueness only.
   return `renderer-${Date.now().toString(36)}`;
 })();
 
@@ -84,7 +81,6 @@ function notifyCodexLoginStarted(): void {
   }
 }
 
-/** 凭证恢复验证订阅真实登录启动点；同一 shared login 只通知一次。 */
 export function onCodexLoginStarted(listener: CodexLoginStartedListener): () => void {
   loginStartedListeners.add(listener);
   return () => loginStartedListeners.delete(listener);
@@ -100,12 +96,6 @@ function invokeCodexLogin(
   );
 }
 
-/**
- * 合并 renderer 内所有 ChatGPT 连接入口的并发请求。
- *
- * main adapter 也会复用正在运行的 CLI 登录，但在 renderer 先合并可以避免设置页、
- * 会话横幅等入口重复发 IPC，并避免同一结果重复执行 main handler 的刷新与广播收尾。
- */
 function getOrStartCodexLogin(
   mode: 'browser' | 'device-code' | 'local' = 'browser',
 ): PendingCodexLogin {
@@ -121,7 +111,6 @@ function getOrStartCodexLogin(
         .cancelLogin('codex', { releaseOwner: true, ownerId: previousOwnerId })
         .catch(() => undefined);
     } catch {
-      // Cancellation is best-effort; synchronous bridge failures must not abort mode switching.
     }
     const queued: Promise<CodexLoginResult> = previous
       .catch(() => undefined)
@@ -153,12 +142,6 @@ export function triggerCodexLoginOnce(
   return getOrStartCodexLogin(mode).promise;
 }
 
-/**
- * 获取共享 Codex 登录的一份 owner lease。
- *
- * 同一 renderer 内多个显式入口会复用一个登录 promise；组件卸载时只有最后一个 owner
- * 才能取消它。lease 绑定具体 promise，因此旧模式的 cleanup 不会误杀已排队的新模式。
- */
 export function acquireCodexLogin(
   mode: 'browser' | 'device-code' | 'local' = 'browser',
 ): CodexLoginLease {
@@ -201,13 +184,11 @@ export function acquireCodexLogin(
           .cancelLogin('codex', { releaseOwner: true, ownerId: ownership!.ownerId })
           .catch(() => undefined);
       } catch {
-        // Teardown cancellation is best-effort; a synchronous bridge failure must not escape React.
       }
     },
   };
 }
 
-/** 让尚未开始的模式切换失效；main 侧正在运行的登录仍由调用方显式取消。 */
 export function invalidatePendingCodexLogin(): void {
   ++loginGeneration;
   pendingCodexLogin = null;

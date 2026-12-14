@@ -1,10 +1,3 @@
-/*
- * Integration: Desktop proxy → loopback createHostServer → generic route and
- * production bindings → Host input queue and live session. The smallest
- * regression inputs are a held profile with a settling turn and a queued-only
- * task, plus an owner switch immediately after a live state read. No real SDK
- * process is needed; queue transitions and the owner database are production.
- */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -29,6 +22,7 @@ import { createHostServer } from '../server.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
 import { createHostIpcBindings } from './index.ts';
+import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 
 const CHANNEL = 'maker:session:turn-active';
 const ENTRY = findHostIpcEntry(CHANNEL);
@@ -91,6 +85,9 @@ async function harness(t) {
   t.after(removeListener);
 
   let onLiveLookup;
+  const assertWritable = () => {
+    if (queue.isHeldForDesktop()) throw holdError('desktop owns the profile');
+  };
   const bindings = createHostIpcBindings({
     skillhub: { getMaker: () => maker, getManagedSkillRoots: () => [] },
     taskProjections: {
@@ -102,16 +99,14 @@ async function harness(t) {
         return running;
       },
     },
-  });
+  }, testAssemblyContext({ profileDir: profile, assertWritable }));
   const instanceId = 'batch5f-host';
   const token = 'fixture-only';
   const events = [];
   const route = createHostIpcRoute({
     instanceId, bindings, readOwnerStamp: getActiveDataOwnerPushStamp,
     isOwnerBoundaryPending: isAppSessionBoundaryPending,
-    assertWritable: () => {
-      if (queue.isHeldForDesktop()) throw holdError('desktop owns the profile');
-    },
+    assertWritable,
     log: event => events.push(event),
   });
   const auth = () => ({ ...getActiveDataOwnerPushStamp(), canEnterApp: true });

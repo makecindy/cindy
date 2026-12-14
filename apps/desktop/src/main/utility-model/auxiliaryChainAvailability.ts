@@ -1,12 +1,3 @@
-/**
- * Static usability of each auxiliary-chain candidate, with the reason a user can act on.
- *
- * Uses the same predicates as the Settings picker (buildTextOneshotPinOptions and the
- * profile checks in auxiliary-model-settings.ts), so "unavailable" here means the
- * request path would skip the candidate before reaching a model. Credentials are
- * probed, never read or returned.
- */
-
 import { isModelDisabled, isProviderDisabled, type Catalog, type ModelDisableOverrides } from '@cindy/model-providers';
 
 import { parseAuxiliaryModelRef } from '../../shared/auxiliaryModelChain.js';
@@ -14,7 +5,6 @@ import type { AuxiliaryModelHealthCandidate, AuxiliaryModelIssue } from '../../s
 import { getUtilityModelProfile } from '../../shared/utilityModelProfiles.js';
 import { buildTextOneshotPinOptions, type OneshotCredentialProbe } from './textOneshotPinOptions.js';
 
-/** `issue: null` = usable now. */
 export type AuxiliaryChainCandidateStatus =
   Omit<AuxiliaryModelHealthCandidate, 'issue'> & { issue: AuxiliaryModelIssue | null };
 
@@ -24,13 +14,10 @@ export interface AuxiliaryChainAvailabilityInput {
   overrides: ModelDisableOverrides | undefined;
   providerOrder?: readonly string[];
   hasCredential: OneshotCredentialProbe;
-  /** Cindy AI entitlement gate for one model on one agent. */
   isCindyAiPaymentRequired: (model: string, agentKind: 'codex' | 'claude-code' | 'pi') => boolean;
-  /** Display name of the Cindy AI provider in the current locale. */
   cindyAiName: string;
 }
 
-/** Local candidates in chain order; routes pinned to another computer are not run by this chain. */
 export function evaluateAuxiliaryChainAvailability(input: AuxiliaryChainAvailabilityInput): AuxiliaryChainCandidateStatus[] {
   const usable = new Set(buildTextOneshotPinOptions(
     input.catalog, input.overrides, input.providerOrder, input.hasCredential, 'auxiliary',

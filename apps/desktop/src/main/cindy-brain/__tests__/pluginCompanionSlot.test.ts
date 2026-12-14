@@ -30,7 +30,6 @@ const hub = () => createCompanionWatchHub({ send: () => true, approved: () => tr
 
 afterEach(() => { vi.useRealTimers(); });
 
-// unit: request parsing and fail-closed authorization around the adapter; no Host, database or Electron.
 it('lists companions, reads the latest reply and opens through the guarded adapter', async () => {
   const a = adapter();
   const h = hub();
@@ -102,7 +101,6 @@ it('coalesces change notices per plugin, keeps a heartbeat and drops plugins tha
   expect(sent).toHaveLength(4);
   approved.delete('p');
   vi.advanceTimersByTime(COMPANION_HEARTBEAT_MS);
-  // p lost approval (not sent), q's page is gone (dropped on its failed send): nobody is left watching.
   expect(sent.slice(4)).toEqual([]);
   expect(vi.getTimerCount()).toBe(0);
 });
@@ -126,7 +124,6 @@ it('reads one request and hands a well-formed answer to the adapter with the plu
   expect(await handlePluginCompanionRequest(a, hub(), { kind: 'answer', companionId: 'b1', interactionRef: 'r', answer }, ctx()))
     .toEqual({ ok: true, data: { answered: true } });
   expect(a.answer).toHaveBeenCalledWith('b1', 'r', answer, { ghostId: 'p', guard: expect.any(Function) });
-  // Both reach the plugin as they are: wait for the open dialog, or allow it in Cindy (open) instead.
   for (const code of ['TASK_BUSY', 'ALLOW_IN_CINDY']) {
     (a.answer as ReturnType<typeof vi.fn>).mockRejectedValueOnce(Object.assign(new Error('x'), { code }));
     expect(await handlePluginCompanionRequest(a, hub(), { kind: 'answer', companionId: 'b1', interactionRef: 'r', answer: { kind: 'plan', decision: 'allow' } }, ctx()))

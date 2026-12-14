@@ -31,9 +31,6 @@ export async function setBotProfileAvatarCore(botId: string, image: { buffer: Bu
     .limit(1);
   if (!version) throwIpcError('PRECONDITION_FAILED', 'Bot Profile 版本不存在');
 
-  // The file bytes are published first, then the profile address and durable
-  // reference move together in one SQLite transaction. If the transaction
-  // loses a race, the unreferenced content-addressed blob is recycler-safe.
   assertCurrent();
   const written = await store(image, db, assertCurrent);
   const capabilities = parseJson(version.capabilitiesJson);

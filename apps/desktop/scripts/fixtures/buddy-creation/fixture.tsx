@@ -13,9 +13,8 @@ const provider: ProviderView = { ...BUNDLED_CATALOG.providers.find(p => p.id ===
 void mountPage({
   route: '/bots',
   host: () => {
-    // The isolated HTTP fixture lacks the desktop secure context's randomUUID.
     if (!crypto.randomUUID) crypto.randomUUID = () => '00000000-0000-4000-8000-000000000001';
-    Math.random = () => 0; // Keep the portrait identical in before/after captures.
+    Math.random = () => 0;
     const owner = getDataOwnerGeneration();
     commitProvidersSnapshot(beginProvidersRefresh(), { dataOwnerId: owner.dataOwnerId,
       ownerGeneration: owner.generation, providers: [provider], providerOrder: ['openai'] });
@@ -23,7 +22,6 @@ void mountPage({
       localDb: { bots: {
         list: async () => [],
         getModelChainSettings: async () => ({ modelChain: [route], isCustomized: true }),
-        // Leave the real store's optimistic profile pending, without touching a database.
         create: () => {
           (window as unknown as { __buddyCreationPending: boolean }).__buddyCreationPending = true;
           return new Promise(() => {});

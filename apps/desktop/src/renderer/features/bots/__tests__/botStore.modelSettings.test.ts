@@ -231,8 +231,6 @@ describe('global teammate model restore', () => {
 
 });
 
-// #9706 / unit-jsdom: the real ready-window sync, rather than module import,
-// owns startup reads. Preserve the saved locale before Provider mount.
 it('automatically hydrates the saved locale when ready-window sync mounts before a provider', async () => {
   const api = apiFixture();
   Object.assign(window.electronAPI, { preferredSystemLocale: 'en', setApplicationMenuLocale: vi.fn() });

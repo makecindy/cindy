@@ -1,7 +1,3 @@
-/**
- * Unit regressions for device-bound setting filters and SSH unverified-host rollback
- * (docs/product-rules/new-device-setup-migration.md §2, §4).
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -14,7 +10,7 @@ const h = vi.hoisted(() => ({
   ensureRemoteHostReady: vi.fn(),
   removeRemoteSshHost: vi.fn(),
   disconnect: vi.fn(async () => {}),
-  hostKeyGet: vi.fn(async () => null),
+  hostKeySnapshot: vi.fn(async () => new Map()),
   hostKeySet: vi.fn(async () => {}),
 }));
 
@@ -25,7 +21,7 @@ vi.mock('../../remote-ssh/index.js', () => ({
   addRemoteSshHost: h.addRemoteSshHost,
   ensureRemoteHostReady: h.ensureRemoteHostReady,
   removeRemoteSshHost: h.removeRemoteSshHost,
-  getRemoteSshHostKeyStore: () => ({ get: h.hostKeyGet, set: h.hostKeySet }),
+  getRemoteSshHostKeyStore: () => ({ readSnapshot: h.hostKeySnapshot, set: h.hostKeySet }),
   getRemoteSshPool: () => ({ disconnect: h.disconnect, list: () => [], get: () => undefined }),
   getRemoteSshPoolHydrated: async () => ({ list: () => [] }),
 }));
@@ -102,6 +98,13 @@ describe('addAndCheckSetupSshHost rollback', () => {
     user: 'ci',
     hostKey: null,
   };
+
+  it('keeps a pin found in the latest local trust snapshot during import', async () => {
+    const { addAndCheckSetupSshHost } = await import('../../remote-ssh/setupMigrationSsh.js');
+    h.hostKeySnapshot.mockResolvedValueOnce(new Map([['10.0.0.12:22', 'SHA256:local']]));
+    await expect(addAndCheckSetupSshHost({ ...host, hostKey: 'SHA256:incoming' }, '/tmp/key')).resolves.toEqual({ outcome: 'done' });
+    expect(h.hostKeySet).not.toHaveBeenCalled();
+  });
 
   it('removes the newly added alias when connectivity verification fails so checklist stays pending', async () => {
     const { addAndCheckSetupSshHost } = await import('../../remote-ssh/setupMigrationSsh.js');

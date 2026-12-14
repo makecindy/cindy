@@ -75,7 +75,6 @@ describe('applySetupPlan', () => {
     const plan = buildSetupPlan(
       planInputs({
         snapshot: source,
-        // The user saw permissions for another host than the package will request.
         catalog: new Map([['plg_gmail', { pluginId: 'plg_gmail', releaseId: 'r', version: '1.0.0', consent: installFacts('gmail', 'old') }]]),
       }),
     );
@@ -139,8 +138,6 @@ describe('applySetupPlan', () => {
   });
 
   it('keeps a value another process changed after the preview, deciding inside the write lock', async () => {
-    // Review repro (PR #6473): the preview saw no local value, then another store instance
-    // on the same file wrote limit 9; applying must keep it instead of writing the source's 3.
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-setup-apply-'));
     try {
       const file = path.join(dir, 'settings.json');

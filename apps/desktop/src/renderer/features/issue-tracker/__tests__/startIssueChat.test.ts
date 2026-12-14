@@ -1,23 +1,19 @@
-/**
- * 「点 /issue 开新对话」的草稿预填 —— 钉住两件事:
- *  1. 写进去的必须是能被命令正则识别的纯文本(不是自然语言指令);
- *  2. 必须把远程目标重置回本机 —— 否则会话会发到对端机器,issue 就成了用对端
- *     账号提交的。
- */
-
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { remoteNewMakerDraftKey } from '@/features/cc-agent/newMakerDraftKeys';
 
 const saveDraft = vi.fn();
-const resetDraftWorkspaceTargets = vi.fn();
+const lastWorkspace = vi.hoisted(() => ({
+  current: null as null | { deviceId: string | null; deviceName: string | null; remoteHostId: string | null; workingDir: string | null },
+}));
 
 vi.mock('@/lib/composerDraftStore', () => ({
   saveDraft: (...args: unknown[]) => saveDraft(...args),
-  // 只需保持「文本原样进、结构化出」的可断言形状,不测 tiptap 序列化本身。
   plainTextToTiptapDoc: (text: string) => ({ type: 'doc', plain: text }),
+  clearComposerVoiceDictation: vi.fn(),
 }));
 
-vi.mock('@/state/newMakerDraft', () => ({
-  resetDraftWorkspaceTargets: () => resetDraftWorkspaceTargets(),
+vi.mock('@/state/lastCreatedTaskWorkspace', () => ({
+  getLastCreatedTaskWorkspace: () => lastWorkspace.current,
 }));
 
 const { ISSUE_COMMAND_DRAFT_TEXT, prefillIssueCommandDraft } = await import('../lib/startIssueChat');
@@ -25,11 +21,11 @@ const { ISSUE_COMMAND_DRAFT_TEXT, prefillIssueCommandDraft } = await import('../
 describe('prefillIssueCommandDraft', () => {
   beforeEach(() => {
     saveDraft.mockClear();
-    resetDraftWorkspaceTargets.mockClear();
+    lastWorkspace.current = null;
   });
 
   it('把 /issue 预填进 New Maker 草稿,不带附件', () => {
-    prefillIssueCommandDraft();
+    const state = prefillIssueCommandDraft();
     expect(saveDraft).toHaveBeenCalledTimes(1);
     const [key, draft] = saveDraft.mock.calls[0]!;
     expect(key).toBe('__new_maker_draft__');
@@ -37,13 +33,20 @@ describe('prefillIssueCommandDraft', () => {
       text: { type: 'doc', plain: ISSUE_COMMAND_DRAFT_TEXT },
       attachments: [],
     });
+    expect(state).toMatchObject({
+      workspacePrompt: 'dialogue',
+      workspaceTargetRequest: {
+        deviceId: null,
+        deviceName: null,
+        workingDir: null,
+        explicitNoProject: true,
+      },
+    });
   });
 
   it('预填文本能被发送路径的命令正则识别成 issue 命令', () => {
-    // 与 CCAgentSessionView.maybeDispatchDesktopSlashCommand 同一条正则。
     const match = ISSUE_COMMAND_DRAFT_TEXT.match(/^\/(\S+)(?:\s+(.*))?$/s);
     expect(match?.[1]).toBe('issue');
-    // 尾随空格不该被当成参数带进命令。
     expect(match?.[2] ?? '').toBe('');
   });
 
@@ -55,10 +58,26 @@ describe('prefillIssueCommandDraft', () => {
     expect(match?.[2]).toBe('列表刷新按钮点了没反应');
   });
 
-  it('走共享的工作区复位入口(而不是手写字段清单)', () => {
-    // 手写清单正是漏掉 extraDirs 目录授权的原因;复位语义与字段覆盖由
-    // newMakerDraftWorkspaceReset.test.ts 单独钉住。
-    prefillIssueCommandDraft();
-    expect(resetDraftWorkspaceTargets).toHaveBeenCalledTimes(1);
+  it('通过统一路由状态继承最近任务的远端设备，并以对话模式打开', () => {
+    lastWorkspace.current = {
+      deviceId: 'remote-dev-1',
+      deviceName: 'Remote Workstation',
+      remoteHostId: null,
+      workingDir: '/srv/app',
+    };
+    const state = prefillIssueCommandDraft();
+    expect(saveDraft).toHaveBeenCalledWith(remoteNewMakerDraftKey('remote-dev-1'), {
+      text: { type: 'doc', plain: ISSUE_COMMAND_DRAFT_TEXT },
+      attachments: [],
+    });
+    expect(state).toMatchObject({
+      workspacePrompt: 'dialogue',
+      workspaceTargetRequest: {
+        deviceId: 'remote-dev-1',
+        deviceName: 'Remote Workstation',
+        workingDir: null,
+        explicitNoProject: true,
+      },
+    });
   });
 });

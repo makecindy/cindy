@@ -1,19 +1,10 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { acquireLocalWorkBudget } from '../../../../../scripts/shared/local-work-budget.mjs';
+import { isLowPriorityGitScope } from './gitPriority.js';
+import { createLogger } from '../logger.js';
 
-/**
- * Worktree concurrency governance (Electron-free, shared by Desktop & Node Host).
- *
- * Lock hierarchy (strictly ordered to prevent deadlocks):
- *   1. Per-session precreated operation queue (WorktreeManager)
- *   2. Per-repo worktree creation queue (`withRepoWorktreeQueue`)
- *   3. Per-worktree physical resource lock (`withWorktreeResourceLock`)
- *   4. Process-wide heavy Multibox clone queue (`withMultiboxHeavyOpQueue`,
- *      per-repo concurrency = 1, cross-repo concurrency = 2)
- *
- * Lightweight non-Multibox `git worktree add --no-checkout` across different repos
- * never enters the Multibox queue and continues to run concurrently without regression.
- */
+const log = createLogger('worktree-concurrency');
 
 export const MULTIBOX_MAX_CONCURRENCY = 2;
 
@@ -59,11 +50,6 @@ function normalizeRepoKeyString(resolvedPath: string): string {
   return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
 }
 
-/**
- * Canonical repository key using `fs.realpath` (with `path.resolve` fallback) and
- * Windows case-folding so symlinked or differently-cased paths to the same repo
- * serialize properly.
- */
 export async function canonicalRepoKey(repoPath: string): Promise<string> {
   try {
     return normalizeRepoKeyString(await fs.realpath(repoPath));
@@ -78,11 +64,6 @@ export interface WorktreeQueueOptions {
   onQueueAcquired?: () => void;
 }
 
-/**
- * Serialize worktree creation per canonical base repository with FIFO ordering
- * and abortable queue waiting. Calling `releaseQueue()` early releases the repo
- * slot once metadata creation completes (matching PR #13203).
- */
 export async function withRepoWorktreeQueue<T>(
   baseRepo: string,
   fn: (releaseQueue: () => void) => Promise<T>,
@@ -144,8 +125,8 @@ export async function withRepoWorktreeQueue<T>(
     throw createAbortError(signal.reason);
   }
 
-  options?.onQueueAcquired?.();
   try {
+    options?.onQueueAcquired?.();
     return await fn(release);
   } finally {
     release();
@@ -153,20 +134,9 @@ export async function withRepoWorktreeQueue<T>(
 }
 
 export interface MultiboxQueueOptions extends WorktreeQueueOptions {
-  /**
-   * Canonical base repository path. When provided, at most one Multibox
-   * operation runs per repository while distinct repositories may overlap up
-   * to `MULTIBOX_MAX_CONCURRENCY`, avoiding cross-repo head-of-line blocking.
-   */
   baseRepo?: string;
 }
 
-/**
- * Process-wide concurrency cap for heavy Multibox clones (`git multibox add`
- * during both creation and restoration). Enforces at most 1 active clone per
- * canonical repository and up to `MULTIBOX_MAX_CONCURRENCY` across distinct
- * repositories. Acquire strictly as a leaf lock inside per-repo / per-worktree locks.
- */
 export async function withMultiboxHeavyOpQueue<T>(
   fn: () => Promise<T>,
   options?: MultiboxQueueOptions,
@@ -174,7 +144,6 @@ export async function withMultiboxHeavyOpQueue<T>(
   return withHeavyQueue(multibox, fn, options);
 }
 
-/** The native checkout budget is independent of Multibox and has no per-repo restriction. */
 export function withCheckoutQueue<T>(
   fn: () => Promise<T>,
   signal?: AbortSignal,
@@ -228,8 +197,6 @@ async function withHeavyQueue<T>(
     released = true;
     if (repoKey) queue.activeRepos.delete(repoKey);
     queue.active = Math.max(0, queue.active - 1);
-    // Wake eligible waiters in FIFO order, skipping waiters whose repository is
-    // still held by another active slot so distinct repos never starve behind it.
     while (queue.active < queue.limit) {
       const idx = queue.waiters.findIndex(
         (waiter) => !waiter.repoKey || !queue.activeRepos.has(waiter.repoKey),
@@ -250,35 +217,42 @@ async function withHeavyQueue<T>(
     throw createAbortError(signal.reason);
   }
 
+  let lease: Awaited<ReturnType<typeof acquireLocalWorkBudget>> | undefined;
   try {
+    try {
+      lease = await acquireLocalWorkBudget({
+        label: 'git',
+        requested: 2,
+        interactive: !isLowPriorityGitScope(),
+        signal,
+        onWait: canAcquire ? options?.onQueueWaitStart : undefined,
+      });
+    } catch (error) {
+      if (signal?.aborted) throw createAbortError(signal.reason);
+      log.warn('Shared local work budget unavailable, retaining Git queue limit', { code: (error as NodeJS.ErrnoException)?.code });
+    }
+    if (signal?.aborted) throw createAbortError(signal.reason);
     options?.onQueueAcquired?.();
     return await fn();
   } finally {
     release();
+    await lease?.release().catch(() => log.warn('Could not release shared Git work budget'));
   }
 }
 
-/** Whether the canonical repository already has an active worktree creation holding its queue. */
 export async function isRepoWorktreeQueueBusy(baseRepo: string): Promise<boolean> {
   const key = await canonicalRepoKey(baseRepo);
   return repoQueues.get(key)?.active === true;
 }
 
-/** Whether any heavy Multibox operation is currently active in this process. */
 export function hasActiveMultiboxHeavyOp(): boolean {
   return multibox.active > 0;
 }
 
-/** Whether all process-wide Multibox heavy-op slots are currently saturated. */
 export function isMultiboxHeavyOpQueueBusy(): boolean {
   return multibox.active >= multibox.limit;
 }
 
-/**
- * Whether a new worktree creation for `baseRepo` would have to wait behind an
- * already-running operation. Callers use this to yield immediately into async
- * provisioning instead of burning a fast-wait budget while queued.
- */
 export async function isWorktreeCreationQueueBusy(
   baseRepo: string,
   useMultibox: boolean,
@@ -289,7 +263,6 @@ export async function isWorktreeCreationQueueBusy(
   return repoQueues.get(key)?.active === true;
 }
 
-/** Test-only reset to ensure clean isolation between unit tests. */
 export function resetWorktreeConcurrencyForTest(limit = MULTIBOX_MAX_CONCURRENCY): void {
   repoQueues.clear();
   multibox.activeRepos.clear();

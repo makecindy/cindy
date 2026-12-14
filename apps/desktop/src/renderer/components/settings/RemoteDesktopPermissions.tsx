@@ -6,12 +6,11 @@ import {
   desktopPermissionReady,
   type DesktopPermission,
 } from '@cindy/device-link';
-import accessibilityIcon from '@/assets/system-settings/accessibility-icon.png';
+import accessibilityIcon from '@/assets/system-settings/accessibility-icon.webp';
 import screenRecordingIcon from '@/assets/system-settings/screen-recording-icon.png';
 import type { LocalDesktopPermissions } from '../../../shared/remoteDesktop';
 import { ComputerPermissionRow } from './ComputerPermissionRow';
 
-/** Compact permission rows backed by the actual remote host. */
 export function RemoteDesktopPermissions() {
   const { t } = useTranslation();
   const [status, setStatus] = useState<LocalDesktopPermissions | null>(null);
@@ -68,10 +67,11 @@ export function RemoteDesktopPermissions() {
     }
   };
   const bundle = status?.appBundlePath;
+  const app = status?.permissionAppName ?? window.electronAPI.macPermissionAppName ?? 'Cindy';
   return (
     <div className="flex flex-col gap-1.5 border-t border-[var(--border-default)] pt-3">
       <p role="status" className="text-12 text-[var(--settings-section-desc)]">
-        {t(ready ? 'remoteDesktop.permissionsReady' : 'remoteDesktop.permissionsIntro')}
+        {ready ? t('remoteDesktop.permissionsReady') : t('remoteDesktop.permissionsIntro', { app })}
       </p>
       {(['screenRecording', 'accessibility'] as const).map((permission) => {
         const value = status?.[permission];
@@ -100,15 +100,13 @@ export function RemoteDesktopPermissions() {
               <p className="whitespace-pre-line text-12 text-[var(--settings-section-desc)]">
                 {value === 'unknown' ? `${t('remoteDesktop.permissionUnknown')} · ` : ''}
                 {modernPermissions && permission === 'accessibility'
-                  // Remote keyboard and mouse are system-wide: macOS 27.3 drops them
-                  // unless Cindy may control every app, so never suggest Choose Apps here.
                   ? t(
                       status?.accessibilityChosenAppsOnly
                         ? 'macControlPermission.chosenAppsOnly'
                         : 'macControlPermission.reviewWholeMac',
-                      { app: window.electronAPI.macPermissionAppName ?? 'Cindy' },
+                      { app },
                     )
-                  : t(`remoteDesktop.${permission}Help`)}
+                  : t(`remoteDesktop.${permission}Help`, { app })}
               </p>
             )}
           </div>

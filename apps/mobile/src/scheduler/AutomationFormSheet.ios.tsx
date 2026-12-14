@@ -20,6 +20,7 @@ import {
 import {
   accessibilityLabel,
   autocorrectionDisabled,
+  buttonStyle,
   containerRelativeFrame,
   datePickerStyle,
   disabled,
@@ -56,6 +57,11 @@ import {
   type AutomationCadencePreset,
 } from './automationsModel';
 import type { AutomationFormSheetProps } from './AutomationFormSheet';
+import {
+  AutomationModelPickerSheet,
+  automationDraftModelLabel,
+  type AutomationModelDisplayOverride,
+} from './AutomationModelPickerSheet';
 
 export type { AutomationFormSheetProps } from './AutomationFormSheet';
 
@@ -93,13 +99,6 @@ function dateToClock(date: Date): string | null {
   return `${hour}:${minute}`;
 }
 
-/**
- * iOS-native create/edit automation sheet:
- * - System large-detent Liquid Glass BottomSheet with symmetric circular glass Cancel (xmark)
- *   and prominent Confirm (checkmark) actions in the sheet chrome so keyboard never blocks Save.
- * - Native SwiftUI Form + Sections using native Picker (menu & segmented), native DatePicker
- *   (compact hourAndMinute wheel/keypad), native Toggle, and IME-safe native TextField.
- */
 export function AutomationFormSheet({
   visible,
   mode,
@@ -131,6 +130,8 @@ export function AutomationFormSheet({
   const [cadenceTouched, setCadenceTouched] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [modelPickerStage, setModelPickerStage] = useState<'closed' | 'opening' | 'open' | 'closing'>('closed');
+  const [modelDisplay, setModelDisplay] = useState<AutomationModelDisplayOverride | null>(null);
 
   const onlineTargetsRef = useRef(onlineTargets);
   onlineTargetsRef.current = onlineTargets;
@@ -139,8 +140,6 @@ export function AutomationFormSheet({
   const initialDeviceIdRef = useRef(initialDeviceId);
   initialDeviceIdRef.current = initialDeviceId;
 
-  // Initialize only when opening the sheet or switching the edited target so
-  // background presence/connectivity updates never wipe user input or `saving`.
   const formSessionKey = visible
     ? mode === 'edit'
       ? `edit:${initialDeviceId ?? ''}:${initialSchedule?.id ?? ''}`
@@ -148,7 +147,10 @@ export function AutomationFormSheet({
     : null;
 
   useEffect(() => {
-    if (!formSessionKey) return;
+    if (!formSessionKey) {
+      setModelPickerStage('closed');
+      return;
+    }
     const currentOnlineTargets = onlineTargetsRef.current;
     const currentInitialDeviceId = initialDeviceIdRef.current;
     const next = createInitialAutomationFormState(mode === 'edit' ? initialScheduleRef.current : null);
@@ -157,6 +159,8 @@ export function AutomationFormSheet({
     setCadenceTouched(false);
     setErrorText(null);
     setSaving(false);
+    setModelPickerStage('closed');
+    setModelDisplay(null);
     if (mode === 'edit' && currentInitialDeviceId) {
       setSelectedDeviceId(currentInitialDeviceId);
     } else if (
@@ -167,11 +171,21 @@ export function AutomationFormSheet({
     } else {
       setSelectedDeviceId(currentOnlineTargets[0]?.deviceId ?? currentInitialDeviceId ?? '');
     }
-    // Intentionally keyed only on `formSessionKey` (which encodes visible + mode + edit target).
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [formSessionKey]);
 
-  // Fill an empty computer selection in create mode if a computer comes online after opening.
+  useEffect(() => {
+    if (modelPickerStage === 'opening') {
+      const timer = setTimeout(() => setModelPickerStage('open'), 260);
+      return () => clearTimeout(timer);
+    }
+    if (modelPickerStage === 'closing') {
+      const timer = setTimeout(() => setModelPickerStage('closed'), 350);
+      return () => clearTimeout(timer);
+    }
+    return undefined;
+  }, [modelPickerStage]);
+
   useEffect(() => {
     if (!visible || mode !== 'create' || selectedDeviceId) return;
     const fallback = onlineTargets[0]?.deviceId ?? '';
@@ -226,8 +240,6 @@ export function AutomationFormSheet({
       setErrorText(t('automations.form.selectComputerRequired'));
       return;
     }
-    // Pull synchronous native observable text values so tapping confirm immediately after
-    // typing or IME commit never reads a stale React state snapshot.
     const syncedDraft = {
       ...draft,
       name: nameField.text.get(),
@@ -270,8 +282,30 @@ export function AutomationFormSheet({
         : 'automations.form.create',
   );
   const showTimezonePicker = cadence.preset === 'daily' || cadence.preset === 'weekdays' || cadence.preset === 'custom';
+  const modelSummary = useMemo(
+    () => automationDraftModelLabel(draft, t, modelDisplay),
+    [draft, modelDisplay, t],
+  );
+  const handleSelectDevice = (nextDeviceId: string) => {
+    setSelectedDeviceId(nextDeviceId);
+    if (nextDeviceId !== selectedDeviceId) {
+      setModelDisplay(null);
+      setDraft((prev) => ({
+        ...prev,
+        ...(prev.agentKind === 'acp' ? { agentKind: 'claude-code' as const } : {}),
+        model: '',
+        providerId: '',
+        effort: '',
+        fastMode: false,
+        modelGroup: undefined,
+        modelAgentKind: undefined,
+        modelAgentDeviceId: prev.modelAgentDeviceId === undefined ? undefined : '',
+      }));
+    }
+  };
 
   return (
+    <>
     <Host
       colorScheme={colorScheme}
       seedColor={colors.textPrimary}
@@ -279,9 +313,9 @@ export function AutomationFormSheet({
       style={{ position: 'absolute' }}
     >
       <BottomSheet
-        isPresented={visible}
+        isPresented={visible && modelPickerStage === 'closed'}
         onIsPresentedChange={(presented) => {
-          if (!presented && visible && !saving) onClose();
+          if (!presented && visible && !saving && modelPickerStage === 'closed') onClose();
         }}
       >
         <Group
@@ -386,7 +420,7 @@ export function AutomationFormSheet({
                     <Picker<string>
                       label={t('automations.form.computer')}
                       selection={selectedDeviceId}
-                      onSelectionChange={(next) => setSelectedDeviceId(next)}
+                      onSelectionChange={(next) => handleSelectDevice(next)}
                       modifiers={[pickerStyle('menu'), disabled(saving)]}
                       testID="automations.form.deviceDropdown"
                     >
@@ -576,6 +610,37 @@ export function AutomationFormSheet({
                 ) : null}
               </Section>
 
+              {!isScriptMode && selectedDeviceId ? (
+                <Section title={t('models.picker.title')}>
+                  <Button
+                    onPress={() => {
+                      if (!saving) setModelPickerStage('opening');
+                    }}
+                    testID="automations.form.model"
+                    modifiers={[buttonStyle('plain'), disabled(saving)]}
+                  >
+                    <LabeledContent label={t('models.picker.title')}>
+                      <HStack spacing={6} alignment="center">
+                        <Text
+                          modifiers={[
+                            font({ textStyle: 'body' }),
+                            foregroundStyle(colors.textSecondary),
+                            lineLimit(1),
+                          ]}
+                        >
+                          {modelSummary}
+                        </Text>
+                        <Image
+                          systemName="chevron.right"
+                          size={iconSize.xs}
+                          modifiers={[foregroundStyle(colors.textTertiary)]}
+                        />
+                      </HStack>
+                    </LabeledContent>
+                  </Button>
+                </Section>
+              ) : null}
+
               <Section
                 title={t('automations.form.options')}
                 footer={
@@ -608,5 +673,20 @@ export function AutomationFormSheet({
         </Group>
       </BottomSheet>
     </Host>
+    {(modelPickerStage === 'open' || modelPickerStage === 'closing') && selectedDeviceId ? (
+      <AutomationModelPickerSheet
+        visible={modelPickerStage === 'open'}
+        deviceId={selectedDeviceId}
+        deviceName={targetName}
+        draft={draft}
+        onChange={(patch, display) => {
+          setDraft((prev) => ({ ...prev, ...patch }));
+          if (display !== undefined) setModelDisplay(display);
+        }}
+        onClose={() => setModelPickerStage('closing')}
+        onClosed={() => setModelPickerStage('closed')}
+      />
+    ) : null}
+    </>
   );
 }

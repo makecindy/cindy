@@ -35,7 +35,6 @@ describe('OAuth result page language and copy', () => {
     expect(pickOAuthResultPageLang('zh')).toBe('zh');
     expect(pickOAuthResultPageLang('zh-CN,zh;q=0.9')).toBe('zh');
     expect(pickOAuthResultPageLang('zh-Hans')).toBe('zh');
-    // An explicit Hans script subtag wins over a Traditional-default region.
     expect(pickOAuthResultPageLang('zh-Hans-HK')).toBe('zh');
   });
 
@@ -197,8 +196,6 @@ describe('renderOAuthResultPage', () => {
   });
 });
 
-// ── PR3:wave4 新品牌卡(pageKind='desktop-login')与三层 adapter ──────────────
-
 const BRAND_BASE = {
   htmlLang: 'zh-CN',
   title: '登录成功',
@@ -214,7 +211,6 @@ describe('wave4 brand login callback card (pageKind=desktop-login)', () => {
       variant: 'success',
       pageKind: 'desktop-login',
     });
-    // 成功态移除 CTA 后使用紧凑流式卡,避免沿用失败态卡片的底部空白。
     expect(html).toContain('data-cindy-oauth-layout="compact"');
     expect(html).toContain('data-card-width="560" data-card-height="500"');
     expect(html).toContain('.card.success{width:560px;height:500px;display:flex;flex-direction:column;align-items:center;padding:48px 40px 44px}');
@@ -225,10 +221,8 @@ describe('wave4 brand login callback card (pageKind=desktop-login)', () => {
     expect(html).toContain('id="close-countdown" data-template="{{count}}秒后自动关闭">3秒后自动关闭</p>');
     expect(html).not.toContain('尝试自动关闭');
     expect(html).toContain('border-radius:36px');
-    // U-10 demo 冻结公式逐字面出现在内联脚本中
     expect(html).toContain('w<760?88:80');
     expect(html).toContain('Math.min(1,(w-32)/cardWidth,(h-topOffset-24)/cardHeight)');
-    // chibi data URI(U-7)+ 加载失败降级
     expect(html).toContain(LOGIN_CALLBACK_CHIBI.success.slice(0, 64));
     expect(html).toContain('onerror=');
     expect(html).toContain('data-cindy-oauth-visual="success"');
@@ -304,7 +298,6 @@ describe('wave4 brand login callback card (pageKind=desktop-login)', () => {
       theme: 'light',
     });
     expect(light).toContain('<html lang="zh-CN" data-theme="light">');
-    // 页面底色 = 登录画布 #F2F2ED/#181818,卡底 = 登录面板 #FDFDF8/#1F1F1F(DESIGN §16.1)
     expect(light).toContain('--page:#f2f2ed');
     expect(light).toContain('--card:#fdfdf8');
     const dark = renderOAuthResultPage({
@@ -388,7 +381,6 @@ describe('wave4 brand login callback card (pageKind=desktop-login)', () => {
       pageKind: 'desktop-login',
       detail: longDetail,
     });
-    // 单行契约:detail 样式冻结为 nowrap + ellipsis(错误码单行,现网行为)
     expect(html).toContain(
       '.detail{position:absolute;left:41px;top:434px;width:599px;margin:0;text-align:center;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:17px;color:var(--detail);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
     );

@@ -10,7 +10,6 @@ import { select, matches } from 'hast-util-select';
 import { toString } from 'hast-util-to-string';
 import { remove } from 'unist-util-remove';
 
-// Convert the rendered article, including MDX cards and the current edition's directives.
 export function markdownOutput(market) {
   return {
     name: 'cindy-markdown',

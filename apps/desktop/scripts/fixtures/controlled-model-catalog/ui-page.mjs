@@ -1,22 +1,67 @@
 import assert from 'node:assert/strict';
 
-// #8010 / UI integration: real discovery, catalog hooks, model panel and Worker form.
-// Existing unified-model-rail fixtures supply providersOverride and never exercise
-// B's directory. Minimum input: A controls B, B lists A and a B-only share.
-// Only the preload transport is simulated; no login, network or Agent is invoked.
 export default {
   name: 'controlled-model-catalog', entry: './fixture.tsx',
   viewport: { width: 780, height: 720 },
-  real: 'ModelSelectorContent, useControlledModelLocations, useDeviceProviders, useAgentCapabilities, CreateWorkerPopover',
+  real: 'ModelSelectorContent, useControlledModelLocations, useDeviceProviders, useAgentCapabilities, ScheduleFormDialog, updateScheduleOnDevice, CreateWorkerPopover, useOrcaWorkerSelection, ToastContainer',
   notCovered: 'Real device-link transport, main authorization, actual Agent execution and persistence',
   cases: {
+    automation: { about: 'Edit a schedule on B with a share only B can access, save and reopen', viewport: { width: 1100, height: 900 } },
     default: { about: 'A controls B: choose A, B-only share, then B private source' },
+    revoked: { about: 'A controls B; B has lost access to A but retains its share' },
     local: { about: 'Local catalog still includes private sources without remote reads' },
     worker: { about: 'Worker uses B-only share; creation returns the actual share ID' },
+    'worker-revoked': { about: 'A revokes B after the Worker model was selected' },
     favorites: { about: 'B-only share favorites read and write B without any membership on A' },
     'shared-group-status': { about: 'B-only share shows confirmed availability through B' },
   },
   async check(page, ui) {
+    if (ui.case === 'automation') {
+      await page.getByRole('button', { name: /Codex · B Main Model/ }).click();
+      await page.getByRole('button', { name: 'Shared · B-only share', exact: true }).click();
+      const shared = page.getByText('Shared Model', { exact: true }).filter({ visible: true }).first();
+      await shared.waitFor();
+      await ui.capture('automation-host-share');
+      await shared.click();
+      const save = page.getByRole('button', { name: await ui.t('scheduler.editor.promptDialog.saveAria'), exact: true });
+      await save.click();
+      await page.getByTestId('reopen').click();
+      const saved = await page.evaluate(() => window.catalogAcceptance.selected());
+      assert.equal(saved.agentDeviceId, 'share:b-only');
+      assert.equal(saved.modelAgentDeviceId, 'share:b-only');
+      assert.equal(saved.model, 'shared-model');
+      assert.equal(saved.providerId, 'shared');
+      const restored = page.getByRole('button', { name: /Codex · Shared Model/ });
+      await restored.waitFor();
+      await ui.capture('automation-restored');
+      await restored.click();
+      await page.getByRole('button', { name: 'B Main', exact: true }).click();
+      await page.getByText('B Main Model', { exact: true }).filter({ visible: true }).first().click();
+      await save.click();
+      await page.getByTestId('reopen').waitFor();
+      const calls = await page.evaluate(() => window.catalogAcceptance.calls);
+      assert.ok(calls.every(call => call.host === 'device-b'));
+      const updates = calls.filter(call => call.channel === 'maker:schedule:update');
+      assert.equal(updates.length, 2);
+      assert.equal(updates[1].args[1].agentDeviceId, null);
+      assert.equal(updates[1].args[1].modelAgentDeviceId, '');
+      assert.equal(updates[1].args[1].model, 'b-main-model');
+      await page.getByTestId('reopen').click();
+      await page.getByRole('button', { name: /Codex · B Main Model/ }).click();
+      await page.getByRole('button', { name: 'Shared · B-only share', exact: true }).click();
+      await shared.waitFor();
+      return;
+    }
+    if (ui.case === 'worker-revoked') {
+      await page.getByText('A Open Model', { exact: true }).first().waitFor();
+      await page.getByRole('button', { name: await ui.t('orca.createWorker.submit'), exact: true }).click();
+      await page.getByText(await ui.t('settings.remoteControl.accessRevokedByPeer'), { exact: true }).waitFor();
+      const attempts = await page.evaluate(() => window.catalogAcceptance.calls.filter(call => call.channel === 'maker:worker:create'));
+      assert.equal(attempts.length, 1);
+      assert.equal(attempts[0].args[0].agentDeviceId, 'device-a');
+      await ui.capture('worker-access-revoked');
+      return;
+    }
     if (ui.case === 'worker') {
       await page.getByRole('dialog').waitFor();
       await page.getByText('Shared Model', { exact: true }).first().waitFor();
@@ -31,6 +76,14 @@ export default {
     }
     const list = page.getByRole('listbox', { name: await ui.t('newChat.modelSelector.modelListAria') });
     await list.waitFor();
+    if (ui.case === 'revoked') {
+      await page.getByRole('button', { name: 'Shared · B-only share', exact: true }).click();
+      await list.getByText('Shared Model', { exact: true }).waitFor();
+      assert.equal(await page.getByRole('button', { name: /Computer A/ }).count(), 0);
+      assert.equal(await list.getByText('A Open Model', { exact: true }).count(), 0);
+      await ui.capture('revoked-source-with-active-share');
+      return;
+    }
     if (ui.case === 'local') {
       await list.getByText('A Private Model', { exact: true }).waitFor();
       assert.equal(await list.getByText('B Main Model', { exact: true }).count(), 0);

@@ -1,14 +1,3 @@
-/**
- * watcher-host 单例接线 — 真实 Electron 环境下的 WatcherHostClient。
- *
- * fork 细节:
- *   - 产物路径:与 main bundle 同目录的 watcherHostProcess.js(forge VitePlugin
- *     独立 entry,dev / packaged 布局一致,参考 db-worker 的解析方式)
- *   - @parcel/watcher 模块路径由 main 预解析后经 env 传入,避免子进程在
- *     packaged(asar.unpacked)布局下猜错解析根
- *   - app before-quit 时 dispose(kill 子进程、抑制退出期的误重启)
- */
-
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { app, utilityProcess } from 'electron';
@@ -51,7 +40,6 @@ function forkWatcherHost(): ReturnType<typeof utilityProcess.fork> {
   return child;
 }
 
-/** main 进程全局唯一的 watcher host client。 */
 export const watcherHostClient = new WatcherHostClient({
   fork: forkWatcherHost,
   log,

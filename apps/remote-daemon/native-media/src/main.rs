@@ -140,7 +140,6 @@ async fn main() {
         let cmd: HostCommand = match serde_json::from_str(trimmed) {
             Ok(parsed) => parsed,
             Err(err) => {
-                // If an id was provided on malformed command, report a clean reply error.
                 if let Ok(raw) = serde_json::from_str::<serde_json::Value>(trimmed) {
                     if let Some(id) = raw.get("id").and_then(|v| v.as_str()) {
                         let _ = events_tx.send(HostEvent::Reply {
@@ -170,6 +169,7 @@ async fn main() {
                 attempt_id,
                 sdp,
                 ice_servers,
+                relay_only,
                 settings,
                 cursor_overlay,
                 background,
@@ -181,6 +181,7 @@ async fn main() {
                         attempt_id,
                         sdp,
                         ice_servers,
+                        relay_only,
                         settings,
                         cursor_overlay,
                         background,

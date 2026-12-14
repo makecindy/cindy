@@ -20,17 +20,10 @@ import {
 } from '../../../shared/pluginIdentity';
 import type { TaskLiveScreens } from './useTaskLiveScreens';
 
-/** Entries shown at once; a task rarely uses more than one device plugin. */
 export const TASK_LIVE_SCREEN_LIMIT = 3;
 
-/**
- * What this computer still needs before it can show a device: the plugin that
- * provides it must be installed here, turned on, and able to draw
- * another computer's device in its own task page.
- */
 export type TaskLiveScreenNeed = 'install' | 'enable' | 'unsupported';
 
-/** One plugin's devices for the task, and whether this computer can show them. */
 export interface TaskLiveScreenEntry {
   plugin: string;
   pluginName: string;
@@ -40,13 +33,6 @@ export interface TaskLiveScreenEntry {
   need: TaskLiveScreenNeed | null;
 }
 
-/**
- * The task's devices grouped by the plugin that provides them. The picture and
- * every control belong to that plugin's own page, so an entry is usable only
- * with the same plugin here. A computer with two copies of one plugin lists a
- * device twice: copies this computer cannot show are left out as long as one
- * it can show exists, and otherwise a single entry asks for the plugin.
- */
 export function taskLiveScreenEntries(
   screens: readonly RemoteLiveScreen[],
   installed: readonly InstalledGhost[],
@@ -56,8 +42,6 @@ export function taskLiveScreenEntries(
     if (!screen.pluginIdentity) continue;
     let entry = entries.find((item) => item.plugin === screen.plugin);
     if (!entry) {
-      // The same plugin here: same id from the same source. Its install key
-      // may differ between two computers (an older install keeps its place).
       const identity = parsePluginStoragePart(screen.pluginIdentity ?? '');
       const ghost =
         (identity &&
@@ -99,18 +83,12 @@ export function taskLiveScreenEntries(
   return [...groups.values()];
 }
 
-/** Whether this computer can draw another computer's device with this plugin copy. */
 const canShowRemote = (ghost: InstalledGhost) => ghost.enabled && ghost.manifest.taskView?.remote === true;
 
-/**
- * Install, turn on, or check for a compatible update here. Missing remote support
- * is not evidence that an update exists. Main still asks for permission as usual.
- */
 function useEntrySetup(sessionId: string) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const { run, isBusy } = usePluginInPlace();
-  // The title-bar entries stay mounted across tasks: a late result belongs to the task it was asked from.
   const shownSession = useRef(sessionId);
   shownSession.current = sessionId;
   const copy = useCallback(
@@ -132,6 +110,7 @@ function useEntrySetup(sessionId: string) {
       void run(
         {
           ghostId: identity.ghostId,
+          installSource: 'live_screen_guide',
           namespace: identity.namespace,
           update: entry.need === 'unsupported',
           requireRemoteTaskView: true,
@@ -156,16 +135,10 @@ function useEntrySetup(sessionId: string) {
   return { copy, setUp, busy };
 }
 
-/** What was already opened or asked for, per task, for as long as this window lives. */
 const handled = new Map<string, Set<string>>();
 const HANDLED_TASKS = 200;
 const entryKey = (entry: TaskLiveScreenEntry) => `${entry.plugin}|${entry.need ?? 'ready'}`;
 
-/**
- * Asks waiting above the task's composer. They stay until the user acts on or
- * closes them, or the device goes away, instead of passing by at the top of
- * the window.
- */
 const shown = new Map<string, Set<string>>();
 const notices = new Map<string, readonly TaskLiveScreenEntry[]>();
 const noticeListeners = new Set<() => void>();
@@ -191,15 +164,6 @@ function subscribeNotices(listener: () => void): () => void {
   return () => noticeListeners.delete(listener);
 }
 
-/**
- * A device of this task appeared on its computer. With the plugin usable here,
- * its task page opens in the sidebar, as the plugin does for a task on this
- * computer; without it, an ask above the task's composer says what to install
- * (or turn on), or explains missing support and can check for an update. Once per appearance: coming back
- * to the task or closing the tab does not repeat it until the device goes away
- * and returns, or until the plugin becomes usable. An unread list says nothing
- * either way.
- */
 export function useAutoOpenTaskLiveScreens(
   sessionId: string | null,
   { screens, loaded }: TaskLiveScreens,
@@ -234,7 +198,6 @@ export function useAutoOpenTaskLiveScreens(
     }
     publishNotices(sessionId, entries);
   }, [sessionId, entries, loaded]);
-  // Leaving the task takes its asks off screen; coming back shows the ones still open.
   useEffect(() => {
     if (!sessionId) return;
     return () => publishNotices(sessionId, NO_NOTICES);
@@ -242,7 +205,6 @@ export function useAutoOpenTaskLiveScreens(
   return entries;
 }
 
-/** Test seam: forget what was already opened or asked for. */
 export function resetAutoOpenedTaskLiveScreens(): void {
   handled.clear();
   shown.clear();
@@ -250,14 +212,6 @@ export function resetAutoOpenedTaskLiveScreens(): void {
   for (const listener of noticeListeners) listener();
 }
 
-/**
- * 当前任务在同账号另一台电脑上、且那台电脑的插件为这个任务开着设备（例如模拟器）时，
- * 放在远程桌面入口旁的入口：每个提供设备的插件一个按钮。画面和操作都在该插件自己的
- * 任务页里（与任务在本机时同一个页面），所以这台电脑也要装着同一个插件：装好了，点按钮
- * 在右侧栏打开（或切到）它的任务页；没装、没开启或不支持远程查看，说明原因并提供对应操作。
- *
- * 与 TaskRemoteDesktopButton 共用 28px 胶囊按钮与摆位（由 MainLayout 决定）。
- */
 export function TaskLiveScreenButtons({
   sessionId,
   entries,
@@ -318,10 +272,6 @@ const DeviceIcon = ({ screen }: { screen: RemoteLiveScreen | undefined }) => {
   return <Icon size={16} />;
 };
 
-/**
- * Above the task's composer, with the task's other asks: what this computer
- * still needs to show a device of this task, and the button that does it here.
- */
 export function TaskLiveScreenNotices({
   sessionId,
   className,

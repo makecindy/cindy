@@ -1,5 +1,3 @@
-// A separate client process using Desktop's production HTTP/event adapters.
-// No Electron window, credentials, input replay or task runtime is constructed.
 import { createHostClient, startHostEventBridge } from '../../../desktop/src/main/host-delegation.ts';
 
 const config = JSON.parse(process.argv[2]);

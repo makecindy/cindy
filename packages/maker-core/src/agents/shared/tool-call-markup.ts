@@ -1,12 +1,9 @@
-// Parser and bounded Markdown-aware buffering adapted from zcinta0514, PR #6545
-// (b7406cd8e47576fc7b3ddb6fb088adec425338d3), Apache-2.0.
 function isEscaped(text: string, at: number): boolean {
   let slashes = 0;
   while (at > 0 && text[--at] === '\\') slashes++;
   return slashes % 2 === 1;
 }
 
-/** Conservative Markdown protection; an unfinished code span is kept verbatim too. */
 function literalMask(text: string): Uint8Array {
   const mask = new Uint8Array(text.length);
   let fence: { char: string; length: number; indent: number } | undefined;
@@ -14,7 +11,6 @@ function literalMask(text: string): Uint8Array {
   for (const match of text.matchAll(/[^\n]+(?:\n|$)|\n/g)) {
     const line = match[0];
     const at = match.index;
-    // Leaving a list container ends its fence; do not mask following root output.
     if (fence?.indent && line.trim() && !line.startsWith(' '.repeat(fence.indent))) fence = undefined;
     if (fence) {
       const fenceChar = fence.char;
@@ -26,7 +22,6 @@ function literalMask(text: string): Uint8Array {
     }
     if (/^\s*$/.test(line)) quote = false;
     if (/^ {0,3}>/.test(line)) quote = true;
-    // Markdown permits paragraph continuation without another '>' marker.
     if (quote) {
       mask.fill(1, at, at + line.length);
       continue;
@@ -56,7 +51,6 @@ function literalMask(text: string): Uint8Array {
 }
 
 
-/** No execution is authorized by this parser. It only projects model output. */
 export interface StructuredToolCall { name: string; input?: string; arguments?: unknown; aliases?: readonly string[] }
 export interface ToolMarkupBlock { start: number; end: number; calls: StructuredToolCall[]; grammar: string }
 const OPENERS = ['<tool_call>', '<|DSML|', '<||DSML||', '<｜DSML｜', '<｜｜DSML｜｜', '<invoke ', '<tool_calls>'];
@@ -139,8 +133,6 @@ const grammars = [
 export function scanToolCallMarkup(text: string): ToolMarkupBlock[] {
   if (text.length > 128 * 1024 || !OPENERS.some(s => text.includes(s))) return [];
   const mask = literalMask(text);
-  // A complete nested invoke is not a complete response when its enclosing
-  // wrapper is unfinished or unknown. Only root blocks may be interpreted.
   const nested = new Uint8Array(text.length);
   const stack: { name: string; start: number }[] = [];
   for (const tag of text.matchAll(/<(\/?)((?:[|｜]{1,2}DSML[|｜]{1,2}\s*)?[A-Za-z_]+)\b[^>]*>/g)) {
@@ -165,7 +157,6 @@ export function scanToolCallMarkup(text: string): ToolMarkupBlock[] {
       if (blocks.length >= MAX_CALLS) break;
     }
   }
-  // Wrapper grammars own their nested invoke blocks; never reconcile a child twice.
   return blocks.sort((a, b) => a.start - b.start || b.end - a.end)
     .filter((block, i, all) => !all.slice(0, i).some(other => other.start <= block.start && other.end >= block.end));
 }
@@ -187,10 +178,6 @@ export function reconcileToolCallMarkup(text: string, calls: readonly Structured
   let out = '', offset = 0, unexecuted = false;
   for (const block of blocks) {
     out += text.slice(offset, block.start);
-    // One real invocation cannot prove two invocations inside the same batch.
-    // Matching is local to the block: separate content/reasoning echoes may
-    // still describe the same response-owned call. Augmenting paths also handle
-    // overlapping authorized aliases without depending on their order.
     const owners = new Map<number, number>();
     const assign = (index: number, visited: Set<number>): boolean => {
       for (let actual = 0; actual < calls.length; actual++) {
@@ -208,7 +195,6 @@ export function reconcileToolCallMarkup(text: string, calls: readonly Structured
         shortfall ||= calls.some(actual => matches(block.calls[index], actual));
       }
     }
-    // A different real call is not proof this unmatched block was intended to run.
     const missing = calls.length === 0 || shortfall;
     unexecuted ||= missing;
     if (!duplicate && !(missing && suppressUnexecuted)) out += text.slice(block.start, block.end);
@@ -220,7 +206,6 @@ export function reconcileSerializedToolCalls(text: string, calls: readonly Struc
   return reconcileToolCallMarkup(text, calls).text;
 }
 
-/** Per-response, per-channel bounded hold; normal deltas are not delayed. */
 export class SerializedToolCallEcho {
   private prefix = '';
   private held = '';
@@ -252,8 +237,6 @@ export class SerializedToolCallEcho {
         }
       } else this.held += pending;
       if (this.held.startsWith('<tool_call>') && /^[A-Za-z0-9_.:-]+\s+[^<\s]/.test(this.held.slice(11).trimStart())) {
-        // Only the explanatory opener is known to be prose. A later real block
-        // (or split opener) must still enter the normal bounded hold.
         if (++rescans > MAX_CALLS) { this.prefix += visible; return visible + this.drain(); }
         visible += this.held.slice(0, 11);
         pending = this.held.slice(11);

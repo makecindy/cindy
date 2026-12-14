@@ -1,20 +1,9 @@
-/*
- * 测试价值
- * - 生产入口：Desktop Host IPC proxy → 回环 HTTP → 通用 route → git-worktree 生产绑定、真实 git 仓库、
- *   真实 worktree 注册表/资料目录与临时 SQLite。
- * - 依据／缺口：6A 首轮复审发现 hold 下 Git 读会写仓库、资料读会恢复 .bak 并建目录、路径只做语法校验、
- *   注册表跨账号共享、取消后仍派发 Git；复审又发现 status 比较内容、递归子模块以及 merge-tree（自定义
- *   merge driver、renormalize）会运行可写仓库的外部程序。这里逐项给出可复现的反例。
- * - 最小失败输入：ahead/behind 各 1 的合成仓库、只有 worktrees.json.bak 的资料根、项目外的目录与
- *   symlink、另一位账号绑定的注册项、取消中的 check-ref-format、同长度改动的 filter 文件、只在子模块
- *   配置 filter 的已检出子模块、开启 merge.renormalize 或配置自定义 merge driver 且双方都改了同一文件的分叉。
- * - tier：进程内联调，临时目录/临时 SQLite/真实回环，无窗口、无真实资料。
- */
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import childProcess, { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -48,11 +37,6 @@ function gitIn(cwd) {
   return (...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 }
 
-/**
- * Prepend a fake Git for one test. The shim reports a chosen version, can simulate an old Git
- * that ignores GIT_NO_LAZY_FETCH, and can fail the first config probe. POSIX only: execFile
- * cannot launch a .cmd fixture on Windows.
- */
 function installGitShim(root, options = {}) {
   const realGit = execFileSync('which', ['git'], { encoding: 'utf8' })
     .split(String.fromCharCode(10))
@@ -100,7 +84,6 @@ function sha256(file) {
   return createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 }
 
-/** Loose objects and packs: the two places a merge-tree preflight would have written. */
 function objectFingerprint(repo) {
   const objects = path.join(repo, '.git', 'objects');
   const loose = [];
@@ -156,7 +139,7 @@ async function hostHarness(context, prefix) {
   const invoke = (name, args, signal) => proxy.invoke(findHostIpcEntry(name), args,
     { id: 'doc', signal: signal ?? new AbortController().signal });
   return {
-    t, root, profile, db, lifecycle, logs, invoke,
+    t, root, profile, db, lifecycle, logs, invoke, route,
     setHeld: value => { held = value; },
     setDbOwner: userId => setCurrentDbClient(client, userId),
     insertSession: (id, workingDir, remoteHostId = null) => db.prepare(
@@ -172,23 +155,23 @@ test('host Git reads never modify the repository or the profile', { timeout: 30_
   fs.mkdirSync(repo);
   const git = gitIn(repo);
   git('init', '-b', 'main');
+  git('config', 'maintenance.autoDetach', 'false');
   git('config', 'user.email', 'fixture@example.invalid');
   git('config', 'user.name', 'Fixture');
   git('config', 'core.fsmonitor', 'true');
   const monitor = await readOnlyGitExec(['config', '--get', 'core.fsmonitor'], repo);
-  assert.equal(monitor.stdout.trim(), 'false');
+  const builtinMonitor = await readOnlyGitExec(['config', '--get', 'core.useBuiltinFSMonitor'], repo);
+  assert.equal(monitor.stdout.trim(), '');
+  assert.equal(builtinMonitor.stdout.trim(), 'false');
   assert.equal(git('config', '--get', 'core.fsmonitor').trim(), 'true');
   git('config', '--unset', 'core.fsmonitor');
   fs.writeFileSync(path.join(repo, 'README.md'), 'fixture\n');
   git('add', 'README.md');
   git('commit', '-m', 'initial');
   const base = git('rev-parse', 'HEAD').trim();
-  // A local commit and an unrelated remote commit make the status diverged, which is the branch
-  // that used to run merge-tree --write-tree and refresh the index.
   fs.writeFileSync(path.join(repo, 'local.txt'), 'local\n');
   git('add', 'local.txt');
   git('commit', '-m', 'local');
-  // The remote commit adds a different file, so the merged tree is new and merge-tree must write it.
   const blob = execGit(repo, ['hash-object', '-w', '--stdin'], 'remote\\n').trim();
   const remoteIndex = path.join(root, 'remote-index');
   const remoteEnv = { ...process.env, GIT_INDEX_FILE: remoteIndex };
@@ -215,8 +198,6 @@ test('host Git reads never modify the repository or the profile', { timeout: 30_
   const tempAfter = fs.readdirSync(os.tmpdir()).filter(name => name.startsWith('cindy-readonly-objects-'));
   assert.deepEqual(tempAfter.filter(name => !tempBefore.has(name)), [], 'temporary object stores are removed');
 
-  // A profile that only has a backup still answers: the value comes from the backup without
-  // restoring it, and the read creates no directory.
   const meta = { sessionId: 'session-a', name: 'linked', path: path.join(repo, '.cindy-worktrees', 'linked'),
     baseRepo: repo, branch: 'cindy/linked', sourceBranch: 'main', createdAt: '2026-12-06T00:00:00.000Z' };
   fs.writeFileSync(path.join(harness.profile, 'worktrees.json.bak'),
@@ -225,24 +206,19 @@ test('host Git reads never modify the repository or the profile', { timeout: 30_
   assert.equal(fs.existsSync(path.join(harness.profile, 'worktrees.json')), false, 'a read must not restore the backup');
   assert.equal(fs.existsSync(path.join(harness.profile, 'worktrees.json.bak')), true);
 
-  // Registry reads are projected onto the current account.
   const outside = path.join(root, 'outside');
   fs.mkdirSync(outside);
-  // Another account works in its own project outside this one, and every writer stamps the owner.
   const other = { ...meta, sessionId: 'other-session', name: 'other', baseRepo: outside,
     path: path.join(outside, '.cindy-worktrees', 'other') };
   const stampedOther = { ...meta, sessionId: 'stamped-other', name: 'stamped-other',
     ownerStamp: { dataOwnerId: 'synthetic-b' } };
   harness.insertSession('stamped-other', repo);
-  // Same repository as this account's project, but another account created it: the path must not
-  // attribute it back to us.
   const otherSameRepo = { ...meta, sessionId: 'other-same-repo', name: 'shared-repo',
     path: path.join(repo, '.cindy-worktrees', 'shared-repo') };
   const stampedThis = { ...meta, sessionId: 'stamped-this', name: 'stamped-this',
     ownerStamp: { dataOwnerId: 'synthetic-a' } };
   const precreatedInScope = { ...meta, sessionId: 'precreated-in-scope', name: 'precreated',
     path: path.join(repo, '.cindy-worktrees', 'precreated'), ownerStamp: { dataOwnerId: 'synthetic-a' } };
-  // A stamped record belongs to its owner even when the project is new to this account.
   const precreatedOutside = { ...precreatedInScope, sessionId: 'precreated-outside', baseRepo: outside,
     path: path.join(outside, 'precreated') };
   const unattributable = { sessionId: 'ghost', name: 'ghost', path: path.join(repo, '.cindy-worktrees', 'ghost'),
@@ -268,7 +244,6 @@ test('host Git reads never modify the repository or the profile', { timeout: 30_
   assert.equal(stampedVisible.ownerStamp?.dataOwnerId, 'synthetic-a');
   assert.equal(await harness.invoke('worktree:get-for-session', ['ghost']), null);
 
-  // Path admission resolves symlinks physically and refuses anything outside the owner's projects.
   const escape = path.join(repo, '.cindy-worktrees', 'escape');
   fs.mkdirSync(path.dirname(escape), { recursive: true });
   fs.symlinkSync(outside, escape);
@@ -276,7 +251,6 @@ test('host Git reads never modify the repository or the profile', { timeout: 30_
     await assert.rejects(harness.invoke('git-context:get', [candidate]), { code: 'PERMISSION_DENIED' },
       candidate);
   }
-  // A sibling whose name merely starts with the project's name is not inside the project.
   const sibling = repo + '-escape';
   fs.mkdirSync(sibling);
   await assert.rejects(harness.invoke('git-context:get', [sibling]), { code: 'PERMISSION_DENIED' }, sibling);
@@ -284,11 +258,9 @@ test('host Git reads never modify the repository or the profile', { timeout: 30_
     harness.invoke('worktree:branch-sync-status', [{ baseRepo: outside, branch: 'main' }]),
     { code: 'PERMISSION_DENIED' },
   );
-  // Caller-supplied fallbacks are not authorization: the session row still decides the directory.
   const forSession = await harness.invoke('git-context:get-for-session',
     [{ sessionId: 'session-a', workingDir: outside, worktreePath: outside }]);
   assert.equal(forSession.workdir, repo);
-  // A real linked worktree inside the project stays readable.
   const linked = path.join(repo, '.cindy-worktrees', 'real');
   git('worktree', 'add', '-b', 'cindy/real', linked, 'main');
   harness.insertSession('linked-session', linked);
@@ -299,16 +271,15 @@ test('host Git reads never modify the repository or the profile', { timeout: 30_
   assert.deepEqual(harness.logs.filter(event => event.outcome === 'result_mismatch'), []);
 });
 
-// An empty driver name (`[filter ""]` selected by `filter=`) is valid Git config and runs too.
 for (const driver of ['probe', '']) test(`the dirty-state read never runs a clean filter that writes into the repository (driver ${JSON.stringify(driver)})`, { timeout: 30_000 }, async context => {
   const harness = await hostHarness(context, 'cindy-git-filter-');
   const repo = path.join(harness.root, 'repo');
   fs.mkdirSync(repo);
   const git = gitIn(repo);
   git('init', '-b', 'main');
+  git('config', 'maintenance.autoDetach', 'false');
   git('config', 'user.email', 'fixture@example.invalid');
   git('config', 'user.name', 'Fixture');
-  // Like Git LFS, the clean filter stores the content in the repository and outputs a pointer.
   git('config', `filter.${driver}.clean`, 'git hash-object -w --stdin');
   git('config', `filter.${driver}.required`, 'true');
   fs.writeFileSync(path.join(repo, '.gitattributes'), `*.bin filter=${driver}\n`);
@@ -317,7 +288,6 @@ for (const driver of ['probe', '']) test(`the dirty-state read never runs a clea
   git('add', '.gitattributes', 'data.bin');
   git('commit', '-m', 'initial');
   harness.insertSession('session-a', repo);
-  // Same size, older mtime: Git must compare content, which is where it would run the filter.
   fs.writeFileSync(tracked, 'two\n');
   fs.utimesSync(tracked, new Date(2_000_000_000), new Date(2_000_000_000));
 
@@ -332,7 +302,6 @@ for (const driver of ['probe', '']) test(`the dirty-state read never runs a clea
   assert.equal(sha256(indexFile), before.index);
 });
 
-/** A filter or merge-driver command that leaves `marker` behind when Git runs it; no shell syntax. */
 function recordingFilter(marker) {
   return 'git config --file "' + marker.split(path.sep).join('/') + '" probe.ran true';
 }
@@ -361,7 +330,6 @@ test('a populated submodule with its own filter makes the dirty state unknown', 
   subGit('commit', '-m', 'sub');
   git('-c', 'advice.addEmbeddedRepo=false', 'add', 'sub');
   git('commit', '-m', 'add submodule');
-  // Only the submodule knows this driver, so the parent cannot list or override it.
   const marker = path.join(sub, '.git', 'filter-ran');
   subGit('config', 'filter.subonly.clean', recordingFilter(marker));
   harness.insertSession('session-a', repo);
@@ -390,7 +358,6 @@ test('a renormalizing diverged preflight never runs filter programs', { timeout:
   fs.writeFileSync(tracked, 'a\nb\nc\nd\ne\n');
   git('add', '.gitattributes', 'data.bin');
   git('commit', '-m', 'initial');
-  // Both sides edit the filtered file, so a renormalizing merge filters every version of it.
   git('checkout', '-b', 'remote');
   fs.writeFileSync(tracked, 'A\nb\nc\nd\ne\n');
   git('commit', '-am', 'remote');
@@ -400,7 +367,6 @@ test('a renormalizing diverged preflight never runs filter programs', { timeout:
   git('remote', 'add', 'origin', path.join(harness.root, 'unused-remote'));
   git('update-ref', 'refs/remotes/origin/main', 'remote');
   git('branch', '-D', 'remote');
-  // The filter runs with the temporary object store's environment, so it records to a file.
   const marker = path.join(repo, '.git', 'filter-ran');
   git('config', 'filter.probe.clean', recordingFilter(marker));
   git('config', 'merge.renormalize', 'true');
@@ -429,7 +395,6 @@ test('a diverged preflight never runs a custom merge driver', { timeout: 30_000 
   fs.writeFileSync(tracked, 'a\nb\nc\nd\ne\n');
   git('add', '.gitattributes', 'data.txt');
   git('commit', '-m', 'initial');
-  // Both sides edit the file, so merge-tree hands all three versions to the configured driver.
   git('checkout', '-b', 'remote');
   fs.writeFileSync(tracked, 'A\nb\nc\nd\ne\n');
   git('commit', '-am', 'remote');
@@ -453,7 +418,7 @@ test('a diverged preflight never runs a custom merge driver', { timeout: 30_000 
   assert.equal(status.divergedConflict, true, 'an unsafe preflight fails closed');
 });
 
-test('cancelling a browse request stops dispatching Git children', { timeout: 20_000, skip: process.platform === 'win32' && 'a .cmd Git fixture cannot be started by execFile without a shell' }, async context => {
+test('cancelling a browse request stops dispatching Git children', { timeout: 20_000 }, async context => {
   const harness = await hostHarness(context, 'cindy-git-cancel-');
   const { root } = harness;
   const repo = path.join(root, 'repo');
@@ -467,65 +432,56 @@ test('cancelling a browse request stops dispatching Git children', { timeout: 20
   git('commit', '-m', 'initial');
   harness.insertSession('session-a', repo);
 
-  // A Git shim records every dispatch; check-ref-format then stalls long enough to cancel.
-  const realGit = execFileSync(process.platform === 'win32' ? 'where' : 'which', ['git'], { encoding: 'utf8' })
-    .trim().split(/\r?\n/)[0];
-  const shimDir = path.join(root, 'shim');
-  fs.mkdirSync(shimDir);
-  const logFile = path.join(root, 'git-calls.log');
-  const probeStarted = logFile + '.started';
-  // A cross-platform fake Git: a Node script (shebang uses process.execPath, plus a .cmd shim on
-  // Windows) that records each dispatch and stalls on the first repository read.
-  const fakeGitScript = [
-    "const fs = require('node:fs');",
-    "const { spawnSync } = require('node:child_process');",
-    'const args = process.argv.slice(2);',
-    'fs.appendFileSync(process.env.GIT_CALL_LOG, args.join(" ") + "\\n");',
-    'if (args.join(" ").includes("--git-common-dir") || args.join(" ").includes("check-ref-format")) {',
-    "  fs.writeFileSync(process.env.GIT_CALL_LOG + '.started', '');",
-    '  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5000);',
-    '}',
-    'const result = spawnSync(process.env.GIT_REAL_BINARY, args, { stdio: "inherit" });',
-    'process.exit(result.status === null ? 1 : result.status);',
-    '',
-  ].join('\n');
-  const fakeGit = path.join(shimDir, 'git');
-  fs.writeFileSync(fakeGit, '#' + '!' + process.execPath + '\n' + fakeGitScript, { mode: 0o755 });
-  if (process.platform === 'win32') {
-    fs.writeFileSync(path.join(shimDir, 'git.cmd'),
-      '@"' + process.execPath + '" "' + fakeGit + '" %*\r\n');
-  }
-  const originalPath = process.env.PATH;
+  const probe = path.join(root, 'git-probe.cjs');
+  fs.writeFileSync(probe, [
+    "process.stdin.on('end', () => process.exit(0));",
+    'process.stdin.resume();',
+    "process.stdout.write('ready');",
+  ].join('\n'));
+
+  const handle = context.mock.method(harness.route, 'handle');
   const controller = new AbortController();
-  const watcher = fs.watch(root);
-  process.env.GIT_CALL_LOG = logFile;
-  process.env.GIT_REAL_BINARY = realGit;
-  process.env.PATH = shimDir + path.delimiter + (originalPath ?? '');
+  const started = Promise.withResolvers();
+  const launches = [];
+  const substituteGit = launch => (file, args, ...options) => {
+    if (file !== 'git') return launch(file, args, ...options);
+    const child = launch(process.execPath, [probe, ...args], ...options);
+    launches.push(child);
+    child.stdout.once('data', () => started.resolve(child));
+    return child;
+  };
+  const spawn = context.mock.method(childProcess, 'spawn', substituteGit(childProcess.spawn));
+  const execFile = context.mock.method(childProcess, 'execFile', substituteGit(childProcess.execFile));
+  syncBuiltinESMExports();
   try {
-    const probeSignal = AbortSignal.any([controller.signal, AbortSignal.timeout(8_000)]);
-    const waitForProbe = async () => {
-      while (!fs.existsSync(probeStarted)) await once(watcher, 'change', { signal: probeSignal });
-    };
     const pending = harness.invoke('worktree:branch-sync-status', [{ baseRepo: repo, branch: 'main' }], controller.signal);
-    await Promise.race([waitForProbe(), pending.then(() => assert.fail('Git probe did not stall'))]);
+    const child = await Promise.race([started.promise, pending.then(() => assert.fail('Git probe did not start'))]);
+    assert.equal(launches.length, 1);
+    assert.ok(child.spawnargs.includes('--git-common-dir'));
+    const [request] = handle.mock.calls[0].arguments;
+    const cancelled = Promise.all([
+      assert.rejects(pending),
+      once(request.signal, 'abort', { signal: context.signal }),
+      once(child, 'close', { signal: context.signal }),
+    ]);
     controller.abort(new Error('cancelled by the window'));
-    await assert.rejects(pending);
-    const callsAtCancel = fs.readFileSync(logFile, 'utf8').trim().split('\n');
-    // The cancelled client already rejected; wait past the shim's stall so a handler that kept
-    // the child alive would dispatch its next Git command. The shim sleeps for five seconds, so
-    // only a real wall-clock wait can distinguish "aborted" from "still running".
-    // real-wait: the fake Git intentionally stalls for five seconds to model a hung child
-    await new Promise(resolve => setTimeout(resolve, 6_000));
-    const callsAfter = fs.readFileSync(logFile, 'utf8').trim().split('\n');
-    assert.equal(callsAtCancel.length, 1, JSON.stringify(callsAtCancel));
-    assert.match(callsAtCancel[0], /--git-common-dir|check-ref-format/);
-    assert.deepEqual(callsAfter, callsAtCancel, 'no Git child is dispatched after cancellation');
+    const [, , [exitCode, signal]] = await cancelled;
+    if (process.platform === 'win32' && signal === null) {
+      assert.equal(exitCode, 1, 'taskkill must terminate the probe before its input is released');
+    } else {
+      assert.equal(exitCode, null, 'the running Git must be terminated before its input is released');
+      assert.ok(signal === 'SIGTERM' || signal === 'SIGKILL');
+    }
+    const reply = await handle.mock.calls[0].result;
+    assert.equal(reply.status, 499);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(launches.length, 1, 'no further Git child was dispatched before the Host handler finished');
   } finally {
     controller.abort();
-    watcher.close();
-    if (originalPath === undefined) delete process.env.PATH; else process.env.PATH = originalPath;
-    delete process.env.GIT_CALL_LOG;
-    delete process.env.GIT_REAL_BINARY;
+    for (const child of launches) child.stdin.destroy();
+    spawn.mock.restore();
+    execFile.mock.restore();
+    syncBuiltinESMExports();
   }
 });
 
@@ -543,8 +499,6 @@ test('a partial clone read never fetches objects', { timeout: 30_000 }, async co
   fs.writeFileSync(path.join(source, 'second.txt'), 'second\n');
   sourceGit('add', '.');
   sourceGit('commit', '-m', 'initial');
-  // file:// upload-pack refuses to filter unless the source allows it; without this the clone is
-  // a full clone and the test would not prove anything about lazy fetch.
   sourceGit('config', 'uploadpack.allowFilter', 'true');
   sourceGit('config', 'uploadpack.allowAnySHA1InWant', 'true');
   const clone = path.join(root, 'clone');
@@ -580,14 +534,12 @@ test('old Git treats a promisor-only clone as partial and never fetches objects'
     encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
   });
   const cloneGit = gitIn(clone);
-  // The reported shape: extensions.partialClone absent, remote.origin.promisor present.
   try { cloneGit('config', '--unset', 'extensions.partialClone'); } catch {}
   cloneGit('config', 'remote.origin.promisor', 'true');
   assert.throws(() => cloneGit('config', '--get', 'extensions.partialClone'));
   assert.equal(cloneGit('config', '--get', 'remote.origin.promisor').trim(), 'true');
   harness.insertSession('session-a', clone);
 
-  // 2.44.x is the last release line that silently ignores GIT_NO_LAZY_FETCH (added in 2.45.0).
   const shim = installGitShim(root, { version: '2.44.4', stripNoLazyFetch: true });
   try {
     const packDir = path.join(clone, '.git', 'objects', 'pack');
@@ -618,9 +570,7 @@ test('an unprovable partial-clone probe is unknown and is not cached as complete
   const marker = path.join(root, 'fail-once');
   const shim = installGitShim(root, { version: '2.41.0', failOnceMarker: marker });
   try {
-    // The probe fails: the answer is unknown, not "complete".
     await assert.rejects(() => assertReadOnlyGitReady(repo, {}), error => error instanceof ReadOnlyGitUnavailableError);
-    // A later probe must run again instead of trusting a cached negative.
     git('config', 'remote.origin.promisor', 'true');
     await assert.rejects(() => assertReadOnlyGitReady(repo, {}), error => error instanceof ReadOnlyGitUnavailableError);
   } finally {
@@ -650,12 +600,9 @@ test('a warmed complete-repository read is re-probed after a filtered fetch', { 
 
   const shim = installGitShim(root, { version: '2.41.0', stripNoLazyFetch: true });
   try {
-    // 1) A complete repository answers normally and, in the old implementation, cached "complete".
     const warm = await harness.invoke('worktree:branch-sync-status', [{ baseRepo: repo, branch: 'main' }]);
     assert.notEqual(warm.blocked, 'diverged', 'the warm read of a complete repository stays a real answer');
 
-    // 2) The same repository becomes a promisor clone: the fetch stores only commits, so the
-    //    commit main now points at has no trees in this repository.
     sourceGit('checkout', '-b', 'next');
     fs.writeFileSync(path.join(source, 'next.txt'), 'next\n');
     sourceGit('add', '.');
@@ -667,8 +614,6 @@ test('a warmed complete-repository read is re-probed after a filtered fetch', { 
     const packDir = path.join(repo, '.git', 'objects', 'pack');
     const packs = () => fs.readdirSync(packDir).sort().map(name => name + ':' + sha256(path.join(packDir, name)));
     const before = packs();
-    // 3) Under hold the cached "complete" answer must not be reused: the read is unknown and the
-    //    missing trees are never fetched into the user's repository.
     harness.setHeld(true);
     try {
       const status = await harness.invoke('worktree:branch-sync-status', [{ baseRepo: repo, branch: 'main' }]);
@@ -695,7 +640,6 @@ test('branch-sync-status refuses a repository whose common dir is outside the ac
   fs.writeFileSync(path.join(outside, 'README.md'), 'outside\n');
   outsideGit('add', '.');
   outsideGit('commit', '-m', 'initial');
-  // The in-scope directory is only a .git file pointing at another account's repository.
   const disguised = path.join(root, 'disguised');
   fs.mkdirSync(disguised);
   fs.writeFileSync(path.join(disguised, '.git'), 'gitdir: ' + path.join(outside, '.git') + '\n');
@@ -720,7 +664,6 @@ test('SSH sessions do not authorize local paths, and repository identity is veri
   const outside = path.join(root, 'remote-project');
   fs.mkdirSync(outside);
   gitIn(outside)('init', '-b', 'main');
-  // The agent runs on another machine: its workingDir is a remote path, not local scope.
   harness.insertSession('ssh-session', outside, 'remote-host-1');
   await assert.rejects(harness.invoke('git-context:get', [outside]), { code: 'PERMISSION_DENIED' });
   assert.deepEqual(await harness.invoke('git-context:get-for-session', [{ sessionId: 'ssh-session' }]),
@@ -730,7 +673,6 @@ test('SSH sessions do not authorize local paths, and repository identity is veri
 test('a repository path containing a colon still preflights diverged branches', { timeout: 30_000 }, async context => {
   const harness = await hostHarness(context, 'cindy-git-colon-');
   const { root } = harness;
-  // Windows forbids a colon in a file name, so the colon case only has meaning on POSIX.
   const repo = path.join(root, process.platform === 'win32' ? 'Packed-Colon' : 'Packed:Colon');
   fs.mkdirSync(repo);
   const git = gitIn(repo);
@@ -783,7 +725,6 @@ test('a missing object is reported as unknown instead of internal', { timeout: 3
   const remoteSha = git('commit-tree', tree, '-p', base, '-m', 'remote').trim();
   git('update-ref', 'refs/remotes/origin/main', remoteSha);
   git('remote', 'add', 'origin', path.join(root, 'unused'));
-  // The remote tree object disappears: merge-tree can no longer prove anything.
   const treePath = path.join(repo, '.git', 'objects', tree.slice(0, 2), tree.slice(2));
   fs.renameSync(treePath, treePath + '.gone');
   harness.insertSession('session-a', repo);
@@ -804,7 +745,6 @@ test('a .git file cannot hand this account another repository', { timeout: 20_00
   fs.writeFileSync(path.join(outside, 'README.md'), 'outside\n');
   outsideGit('add', '.');
   outsideGit('commit', '-m', 'outside');
-  // The authorized project folder is a plain directory whose .git file points at that repository.
   const project = path.join(root, 'project');
   fs.mkdirSync(project);
   fs.writeFileSync(path.join(project, '.git'), 'gitdir: ' + path.join(outside, '.git') + '\n');
@@ -834,8 +774,6 @@ test('Host reads resolve paths off the request thread', { timeout: 20_000 }, asy
     baseRepo: repo, branch: 'cindy/linked', sourceBranch: 'main', createdAt: '2026-12-06T00:00:00.000Z' };
   fs.writeFileSync(path.join(harness.profile, 'worktrees.json'), JSON.stringify({ worktrees: { 'session-a': meta } }));
 
-  // A hundred sessions on one project must not turn into hundreds of blocking syscalls on the
-  // Host thread: containment is decided by asynchronous realpath, so the sync form stays unused.
   for (let index = 0; index < 100; index += 1) harness.insertSession('bulk-' + index, repo);
   const syncCalls = [];
   const probes = [];
@@ -871,7 +809,7 @@ test('a differently cased spelling of an authorized path is accepted', { timeout
   git('commit', '-m', 'initial');
   harness.insertSession('session-a', repo);
   const upper = repo.toUpperCase();
-  if (!fs.existsSync(upper)) return; // A case-sensitive volume keeps the spellings distinct.
+  if (!fs.existsSync(upper)) return;
   const read = await harness.invoke('git-context:get', [upper]);
   assert.equal(read.head.branch, 'main');
 });

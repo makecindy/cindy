@@ -4,13 +4,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { dataOwnerStorageKey } from '../../dataOwnerPath.js';
 const context = vi.hoisted(() => ({ root: '', owner: 'first', generation: 1, pending: false,
-  connected: true, modelsPerAgent: 1, routeStamp: '1:0', catalogRevision: 1,
+  connected: true, modelsPerAgent: 1, routeStamp: '1:0', catalogRevision: 1, managedCloud: true,
   log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 vi.mock('electron', () => ({ app: { getPath: () => context.root } }));
 const prepareImDefaults = vi.hoisted(() => vi.fn<(channel?: string) => Promise<void>>(async () => {}));
 vi.mock('../../im/index.js', () => ({ prepareImDefaultSettingsChange: prepareImDefaults }));
-// Model preference axes are Host settings only on a managed cloud instance.
-vi.mock('../../instance-runtime/config.js', () => ({ getInstanceConfig: () => ({}) }));
+vi.mock('../../instance-runtime/config.js', () => ({ getInstanceConfig: () => context.managedCloud ? {} : null }));
+vi.mock('../managementRuntime.js', () => ({}));
+vi.mock('../snapshotRuntime.js', () => ({}));
 vi.mock('../../logger.js', () => ({ createLogger: () => context.log }));
 vi.mock('../../maker-host/logger-adapter.js', () => ({ desktopMakerLogger: { child: () => context.log } }));
 vi.mock('../../appSessionState.js', () => ({
@@ -21,8 +22,6 @@ vi.mock('../../appSessionState.js', () => ({
   dataOwnerStorageKey: (id: string) => `test-${id}`,
   ownerScopedUserDataPath: (...segments: string[]) => path.join(context.root, 'owners', `test-${context.owner}`, ...segments),
 }));
-// Native stores resolve the owner through the injected owner context that the real
-// appSessionState installs; it is mocked above, so keep the context on the same owner.
 vi.mock('../../ownerContext.js', () => ({
   configureOwnerContext: () => {},
   ownerScopedPath: (...segments: string[]) => path.join(context.root, 'owners', `test-${context.owner}`, ...segments),
@@ -60,7 +59,8 @@ vi.mock('../../ownerNamespaceMigration.js', () => ({ isLegacyOwnerNamespaceClaim
 import { configureHostSettingsApplication, getHostSettings, getHostSettingsOperation, updateHostSettings } from '../index.js';
 import { normalizeHostSettingsChange, type HostSettingsDomain, type HostSettingsUpdate } from '../../../shared/hostSettings.js';
 import { modelSettingsChoices, readModelSettings, validateModelSettingsChange, commitModelSettings } from '../additionalModels.js';
-import { settingsWebReadResultSchema } from '../../../shared/settingsWeb.js';
+import { settingsWebReadResultSchema, settingsWebResultSchema, type SettingsWebCommand } from '../../../shared/settingsWeb.js';
+import { createDesktopDeviceRemoteSettingsHandler } from '../deviceLinkRuntime.js';
 import { readModelContextLimit } from '../../maker-host/model-context-limit-store.js';
 import { readModelDisableOverrides } from '../../maker-host/model-disable-store.js';
 import { readSubagentModelSettings, writeSubagentModelSettingsPatch } from '../../maker-host/subagent-model-settings-store.js';
@@ -79,11 +79,9 @@ async function request(domain: HostSettingsDomain, values: Pick<HostSettingsUpda
   return { domain, expectedRevision: state.revision, operationId: state.operationId, ...values };
 }
 registerRuntimeSectionsForTest();
-beforeEach(() => { configureHostSettingsApplication({ models: { read: readModelSettings, validate: validateModelSettingsChange, commit: commitModelSettings }, databaseWarning() {} }); context.root = fs.mkdtempSync(path.join(os.tmpdir(), 'settings-models-')); configureUserDataDir(context.root); context.owner = 'first'; context.generation++; context.pending = false; context.connected = true; context.modelsPerAgent = 1; vi.clearAllMocks(); });
+beforeEach(() => { configureHostSettingsApplication({ models: { read: readModelSettings, validate: validateModelSettingsChange, commit: commitModelSettings }, databaseWarning() {} }); context.root = fs.mkdtempSync(path.join(os.tmpdir(), 'settings-models-')); configureUserDataDir(context.root); context.owner = 'first'; context.generation++; context.pending = false; context.connected = true; context.modelsPerAgent = 1; context.managedCloud = true; vi.clearAllMocks(); });
 afterEach(() => fs.rmSync(context.root, { recursive: true, force: true }));
 describe('model and IM settings native persistence', () => {
-  // A saved remote-Agent route is not representable in this wire version. Reading
-  // it as a local route would silently clear agentDeviceId on the next edit (unit).
   it('leaves saved cross-device IM routes untouched when the editor cannot represent them', async () => {
     const store = createHostImDefaultsStore();
     await store.commitAtomic({ set: { schemaVersion: 3, channels: { feishu: {
@@ -124,7 +122,6 @@ describe('model and IM settings native persistence', () => {
     expect((raw.raw.entries as Record<string, unknown>)[key]).toEqual(original);
     await expect(commitHostModelPrices([], undefined, { expectedRevision: before.revision })).rejects.toThrow();
   });
-  // Per-capability pins are retired: older controllers must not persist inert choices.
   it('rejects retired Plugin pins and preserves legacy data when changing concurrency', async () => {
     configureAdditionalNativeOperations({ plugins: nativePluginSettings } as never);
     const dir = path.join(context.root, 'owners', 'test-first'); fs.mkdirSync(dir, { recursive: true });
@@ -143,14 +140,39 @@ describe('model and IM settings native persistence', () => {
     }
     expect(fs.readdirSync(context.root)).toEqual([]);
   });
+  it('reads the two desktop model settings over Device Link without granting a save', async () => {
+    context.managedCloud = false;
+    configureHostSettingsApplication({ databaseWarning() {} });
+    const handler = createDesktopDeviceRemoteSettingsHandler();
+    const send = async (command: SettingsWebCommand) => settingsWebResultSchema.parse(
+      await handler.handle({ op: 'command', command }, 'controller', () => {}),
+    );
+    const settings = [
+      ['subagentModel', { claudeCode: route }],
+      ['auxiliaryModel', { models: ['fixture-pin'] }],
+    ] as const;
+    const result = await send({ kind: 'readBatch', domains: ['subagentModel', 'auxiliaryModel', 'modelVisibility', 'personalization', 'terminal'] });
+    if (!result.ok || !('entries' in result)) throw new Error('Expected a settings batch');
+    expect(result.entries.map(({ domain, result }) => [domain, result.ok && result.settings.status])).toEqual([
+      ['subagentModel', 'ready'], ['auxiliaryModel', 'ready'], ['modelVisibility', 'unavailable'],
+      ['personalization', 'unavailable'], ['terminal', 'ready'],
+    ]);
+    for (const [domain, set] of settings) {
+      const read = result.entries.find(entry => entry.domain === domain)?.result;
+      if (!read?.ok || read.settings.status !== 'ready') throw new Error(`Expected readable ${domain}`);
+      const { operationId, revision } = read.settings;
+      expect(await send({ kind: 'update', change: { domain, operationId, expectedRevision: revision, set } })).toMatchObject({
+        ok: true, receipt: { saved: false, code: 'UNREADABLE' },
+      });
+    }
+    expect(fs.readdirSync(context.root)).toEqual([]);
+  });
   it('updates and clears both halves of the native subagent route', async () => {
     expect(await updateHostSettings(caller, await request('subagentModel', { set: { claudeCode: route } }))).toMatchObject({ saved: true });
     expect(readSubagentModelSettings()).toMatchObject({ claudeCode: route.modelId, claudeCodeProviderId: route.providerId });
     await updateHostSettings(caller, await request('subagentModel', { clear: ['claudeCode'] }));
     expect(readSubagentModelSettings()).toMatchObject({ claudeCode: null, claudeCodeProviderId: null });
   });
-  // Smart subagent routing restarts Codex while the section applies it, which refreshes the model
-  // catalog. The write has landed by then; the save must not be reported as a conflict.
   it('reports a saved subagent change when applying it refreshed the model catalog', async () => {
     const section = runtimeSettingsSections().find(item => item.id === 'subagent-models')!;
     registerRuntimeSettingsSection({ ...section, update: async patch => { await section.update(patch); context.catalogRevision += 1; } });
@@ -183,7 +205,6 @@ describe('model and IM settings native persistence', () => {
       context.catalogRevision = 1;
     }
   });
-  // The instance's own settings window can save while a cloud save is still checking its model.
   it('keeps the model the instance window saved while an older cloud save was being checked', async () => {
     context.modelsPerAgent = 2;
     const input = await request('subagentModel', { set: { claudeCode: route } });
@@ -219,7 +240,6 @@ describe('model and IM settings native persistence', () => {
     expect(await updateHostSettings(caller, input)).toMatchObject({ saved: false, code: 'MODEL_UNAVAILABLE' });
     expect(readSubagentModelSettings().claudeCode).toBeNull();
   });
-  // There is no global teammate model chain editor.
   it('keeps the global teammate model chain read-only and still rejects duplicate routes on the wire', async () => {
     expect(await getHostSettings(caller, 'botModelChain')).toMatchObject({ status: 'unavailable', revision: null });
     const item = { harness: 'codex', providerId: route.providerId, model: route.modelId, effort: 'low', fastMode: false };
@@ -230,7 +250,6 @@ describe('model and IM settings native persistence', () => {
   it('preserves per-channel IM overrides and explicitly chosen defaults', async () => {
     await updateHostSettings(caller, await request('imFeishu', { set: { permissionMode: 'auto' } }));
     expect(await getHostSettings(caller, 'imFeishu')).toMatchObject({ customizedKeys: ['permissionMode'] });
-    // Permission-only saves keep older tasks as they are; a route change records them first.
     expect(prepareImDefaults).not.toHaveBeenCalled();
     await updateHostSettings(caller, await request('imSlack', { set: { codex: { ...route, effort: 'low' } } }));
     expect(prepareImDefaults).toHaveBeenCalledExactlyOnceWith('slack');
@@ -249,7 +268,6 @@ describe('model and IM settings native persistence', () => {
     expect(await updateHostSettings(caller, await request('imWechat', { set: { permissionMode: 'bypassPermissions' } }))).toMatchObject({ saved: false });
     expect(readImDefaultSettings('wechat').agentKind).toBe('claude-code');
   });
-  // The app has no vision bridge; the domain stays in the catalog for older clients.
   it('reports the removed vision bridge as unavailable and rejects writes', async () => {
     expect(await getHostSettings(caller, 'visionBridge')).toMatchObject({ status: 'unavailable', revision: null });
     await expect(validateModelSettingsChange('visionBridge', { set: { enabled: true }, clear: [] })).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
@@ -274,8 +292,6 @@ describe('model and IM settings native persistence', () => {
   });
 });
 
-// Native defaults use empty routes for automatic selection, and the real web response
-// validator must accept that read (unit); test the writer + real file as well.
 it.each([['imFeishu', 'feishu'], ['imWechat', 'wechat'], ['imWecom', 'wecom'], ['imDingtalk', 'dingtalk'], ['imDiscord', 'discord'], ['imTelegram', 'telegram']] as const)('round-trips %s automatic defaults without pinning a model or another channel', async (domain, channel) => {
   const before = await getHostSettings(caller, domain);
   expect(settingsWebReadResultSchema.safeParse({ ok: true, settings: { ...before, domain } }).success).toBe(true);
@@ -287,8 +303,6 @@ it.each([['imFeishu', 'feishu'], ['imWechat', 'wechat'], ['imWecom', 'wecom'], [
   expect(() => normalizeHostSettingsChange({ domain, set: { codex: { providerId: 'fixed-provider', modelId: '', effort: 'high' } } })).toThrow();
 });
 
-// 回归：Node Host host-settings v1 协议不含 acp 引擎；本地若已保存插件引擎默认，getHostSettings
-// 必须返回 unavailable 而不是把无效值写进 v1 schema 或静默覆盖。最小失败输入与 tier：unit。
 it('reports an IM domain as unavailable on host-settings v1 when a plugin engine route is saved', async () => {
   const { writeImDefaultSettingsPatch } = await import('../../im/defaultSettingsStore');
   writeImDefaultSettingsPatch(
@@ -336,7 +350,6 @@ it('preserves modelGroup on effort-only IM updates and clears modelGroup on defa
     value: { modelGroup: 'coding' },
   });
 
-  // Effort-only change on the same concrete route keeps modelGroup.
   expect(await updateHostSettings(caller, await request('imFeishu', {
     set: { codex: { providerId: route.providerId, modelId: route.modelId, effort: 'low' } },
   }))).toMatchObject({ saved: true });
@@ -345,7 +358,6 @@ it('preserves modelGroup on effort-only IM updates and clears modelGroup on defa
     value: { modelGroup: 'coding', codex: { effort: 'low' } },
   });
 
-  // Clearing default keys (even without explicitly naming modelGroup) clears modelGroup.
   const beforeReset = await getHostSettings(caller, 'imFeishu');
   expect(beforeReset.status).toBe('ready');
   const defaultKeys = Object.keys((beforeReset as { defaults: Record<string, unknown> }).defaults);

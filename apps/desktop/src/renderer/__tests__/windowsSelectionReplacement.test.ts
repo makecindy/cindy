@@ -14,7 +14,6 @@ const schema = new Schema({
   },
 });
 
-/** Minimal mutable EditorView facade for exercising DOM-event transactions. */
 function makeView(
   state: EditorState,
   composing = false,

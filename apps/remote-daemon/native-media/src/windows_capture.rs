@@ -16,7 +16,6 @@ pub struct WindowsDisplayInfo {
     pub primary: bool,
 }
 
-/// Validate physical Windows monitor coordinates (matches `windows-host/src/capture.rs`).
 pub fn validate_windows_monitor_rect(x: i32, y: i32, width: i32, height: i32) -> bool {
     (1..=16_384).contains(&width)
         && (1..=16_384).contains(&height)
@@ -24,7 +23,6 @@ pub fn validate_windows_monitor_rect(x: i32, y: i32, width: i32, height: i32) ->
         && y.unsigned_abs() <= 65_536
 }
 
-/// Compute scaled even dimensions (`>= 2`) bounded by `max_edge` for OpenH264.
 pub fn compute_scaled_even_dimensions(width: i32, height: i32, max_edge: i32) -> (i32, i32) {
     let clamped_max = max_edge.clamp(64, 4096);
     let longest = width.max(height).max(2) as f64;
@@ -34,8 +32,6 @@ pub fn compute_scaled_even_dimensions(width: i32, height: i32, max_edge: i32) ->
     (w, h)
 }
 
-/// Convert packed BGRA32 pixels into RGB24 while computing a fast 64-bit FNV-1a
-/// hash for zero-cost stationary-frame detection (aligned with PR #15068).
 pub fn bgra_to_rgb24_and_hash(bgra: &[u8]) -> (Vec<u8>, u64) {
     let pixels = bgra.len() / 4;
     let mut rgb = Vec::with_capacity(pixels * 3);
@@ -53,9 +49,6 @@ pub fn bgra_to_rgb24_and_hash(bgra: &[u8]) -> (Vec<u8>, u64) {
     (rgb, hash)
 }
 
-/// Composite a Windows cursor rendered over black and white backgrounds into
-/// straight-alpha RGBA suitable for PNG encoding (handles legacy AND/XOR masks
-/// as well as 32-bit alpha cursors, matching `windows-host/src/cursor.rs`).
 pub fn composite_cursor_bgra_to_rgba(black: &[u8], white: &[u8], width: usize) -> Vec<u8> {
     let mut premul_bgra = black.to_vec();
     let mut inverted = Vec::new();
@@ -84,7 +77,6 @@ pub fn composite_cursor_bgra_to_rgba(black: &[u8], white: &[u8], width: usize) -
         }
     }
 
-    // Un-premultiply BGRA -> straight-alpha RGBA for PNG.
     let mut rgba = Vec::with_capacity(premul_bgra.len());
     for px in premul_bgra.chunks_exact(4) {
         let a = px[3];
@@ -135,8 +127,6 @@ fn push_png_chunk(out: &mut Vec<u8>, chunk_type: &[u8; 4], data: &[u8]) {
     out.extend_from_slice(&checksum.to_be_bytes());
 }
 
-/// Pure-Rust RGBA8 PNG encoder (stored DEFLATE blocks) for small cursor images
-/// (`<= 256x256`) without adding external image/zlib crate dependencies.
 pub fn encode_rgba_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>> {
     if width == 0 || height == 0 || width > 256 || height > 256 {
         return Err(anyhow!("invalid cursor PNG dimensions: {width}x{height}"));
@@ -148,15 +138,14 @@ pub fn encode_rgba_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>> 
     let row_bytes = (width as usize) * 4;
     let mut raw = Vec::with_capacity((height as usize) * (row_bytes + 1));
     for y in 0..height as usize {
-        raw.push(0); // PNG filter type 0 (None)
+        raw.push(0);
         let start = y * row_bytes;
         raw.extend_from_slice(&rgba[start..start + row_bytes]);
     }
 
-    // Wrap raw scanlines in valid zlib (RFC 1950) with stored DEFLATE blocks (RFC 1951).
     let mut zlib = Vec::with_capacity(raw.len() + 32);
-    zlib.push(0x78); // CMF: deflate, 32K window
-    zlib.push(0x01); // FLG: no preset dict, FCHECK valid for 0x7801 (0x7801 % 31 == 0)
+    zlib.push(0x78);
+    zlib.push(0x01);
     let mut offset = 0;
     while offset < raw.len() {
         let remaining = raw.len() - offset;
@@ -176,11 +165,11 @@ pub fn encode_rgba_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>> 
     let mut ihdr = Vec::with_capacity(13);
     ihdr.extend_from_slice(&width.to_be_bytes());
     ihdr.extend_from_slice(&height.to_be_bytes());
-    ihdr.push(8); // bit depth
-    ihdr.push(6); // color type RGBA
-    ihdr.push(0); // compression
-    ihdr.push(0); // filter
-    ihdr.push(0); // interlace
+    ihdr.push(8);
+    ihdr.push(6);
+    ihdr.push(0);
+    ihdr.push(0);
+    ihdr.push(0);
     push_png_chunk(&mut png, b"IHDR", &ihdr);
     push_png_chunk(&mut png, b"IDAT", &zlib);
     push_png_chunk(&mut png, b"IEND", &[]);
@@ -824,7 +813,6 @@ mod tests {
 
     #[test]
     fn composites_cursor_and_encodes_valid_png_signature_and_dimensions() {
-        // 3x1 pixels: transparent, opaque BGRA(20,30,40), half-alpha BGRA(10,20,30)
         let black = [0, 0, 0, 0, 20, 30, 40, 0, 10, 20, 30, 0];
         let white = [255, 255, 255, 0, 20, 30, 40, 0, 137, 147, 157, 0];
         let rgba = composite_cursor_bgra_to_rgba(&black, &white, 3);

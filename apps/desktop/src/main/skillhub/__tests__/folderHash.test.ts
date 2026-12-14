@@ -1,21 +1,9 @@
-/**
- * skillhub/folderHash.test.ts — 跨平台 folderHash 算法测试 (F-pub-4)
- *
- * 验证：
- *   - 跨平台一致性（CRLF / LF 文件同算法，hash 不同 → 二进制流式读）
- *   - 高风险 / 平台噪声路径排除，普通点号 fixture 参与 hash
- *   - 大文件（1MB）流式读不爆内存
- *   - 排序一致性（子目录遍历顺序不影响最终 hash）
- */
-
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { computeFolderHash } from '../folderHash';
-
-// ── Fixture helpers ───────────────────────────────────────────────────────────
 
 function makeTmpDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'skillhash-test-'));
@@ -31,11 +19,8 @@ function rmDir(dir: string): void {
   try {
     fs.rmSync(dir, { recursive: true, force: true });
   } catch {
-    // best-effort cleanup
   }
 }
-
-// ── Test suite ─────────────────────────────────────────────────────────────────
 
 describe('computeFolderHash', () => {
   let tmpDir: string;
@@ -66,7 +51,6 @@ describe('computeFolderHash', () => {
   });
 
   it('LF and CRLF files produce different hashes (binary-accurate)', async () => {
-    // Binary stream, no line-ending normalization → LF ≠ CRLF
     const dirLf = path.join(tmpDir, 'lf');
     writeFile(dirLf, 'SKILL.md', Buffer.from('a\nb', 'utf8'));
 
@@ -159,7 +143,6 @@ describe('computeFolderHash', () => {
 
   it('handles large binary file (1MB) without crash', async () => {
     const dir = path.join(tmpDir, 'large');
-    // 1MB random-ish binary content
     const large = Buffer.alloc(1024 * 1024, 0xab);
     writeFile(dir, 'SKILL.md', Buffer.from('# big skill', 'utf8'));
     writeFile(dir, 'data.bin', large);
@@ -169,17 +152,11 @@ describe('computeFolderHash', () => {
   });
 
   it('normalizes to POSIX paths (cross-platform consistency)', async () => {
-    // The hash includes "relPath:fileHash" lines sorted lexicographically.
-    // On Windows, path.sep = '\\', but the hash algorithm replaces it with '/'.
-    // We can't directly test the OS separator switch in unit tests, but we can
-    // verify the sub-directory path appears correctly normalized in the output
-    // by computing a predictable fixture.
     const dir = path.join(tmpDir, 'posix');
     writeFile(dir, 'a/b.md', Buffer.from('nested', 'utf8'));
     writeFile(dir, 'SKILL.md', Buffer.from('root', 'utf8'));
 
     const hash = await computeFolderHash(dir);
-    // Re-compute manually using POSIX paths to verify correctness
     const bHash = crypto.createHash('sha256').update(Buffer.from('nested', 'utf8')).digest('hex');
     const skillHash = crypto.createHash('sha256').update(Buffer.from('root', 'utf8')).digest('hex');
     const lines = [`SKILL.md:${skillHash}`, `a/b.md:${bHash}`];
@@ -206,7 +183,6 @@ describe('computeFolderHash', () => {
 
     const hash = await computeFolderHash(dir);
     expect(hash).toMatch(/^[0-9a-f]{64}$/);
-    // Calling again should return the same hash
     const hash2 = await computeFolderHash(dir);
     expect(hash).toBe(hash2);
   });

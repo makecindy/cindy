@@ -37,18 +37,6 @@ import {
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import type { RemoteSession } from '@/session/types';
 
-/**
- * 测试价值
- * - 生产入口与可观察结果：Mobile 离线收件箱意图的按账号 AsyncStorage 持久化、写盘/撤销失败回滚、
- *   冷启动水合通知触发重放、remoteSessionStore.getHomeSessions() 乐观投影与 fail-closed 安全重放。
- * - Bug／规则依据：docs/product-rules/task-inbox.md「离线电脑任务的待同步处理」与
- *   docs/dev-rules/credentials-and-local-storage.md（按账号隔离、登出清空）。
- * - 现有覆盖缺口：既有 mobileHomeListCache / useSessionListActions 测试不覆盖离线收件箱队列、
- *   持久化失败回滚与重连 fail-closed 重放。
- * - 最小失败输入：写盘失败吞错导致 UI 假成功；离线完成在目标电脑自动化索引未就绪、IM 接管、
- *   共享任务活跃或 worktree 预检不可用时仍被静默归档；冷启动水合晚于首屏同步错过重放。
- * - tier：unit（node 环境 + 内存 AsyncStorage fake）。
- */
 function makeSession(overrides: Partial<RemoteSession> = {}): RemoteSession {
   return {
     id: 'sess-1',
@@ -88,7 +76,6 @@ describe('mobile offlineInboxIntents', () => {
     expect(remoteSessionStore.getHomeSessions()[0]?.status).toBe('archived');
     expect(remoteSessionStore.getSessions()[0]?.status).toBe('active');
 
-    // Simulate cold restart where hydration finishes after home list mounted
     __testing.reset();
     expect(remoteSessionStore.getHomeSessions()[0]?.status).toBe('active');
     const onChange = vi.fn();
@@ -99,12 +86,10 @@ describe('mobile offlineInboxIntents', () => {
     expect(getMobileOfflineInboxIntent('dev-1', 'sess-1')?.kind).toBe('complete');
     expect(remoteSessionStore.getHomeSessions()[0]?.status).toBe('archived');
 
-    // Different account must not read user-a's intents
     await hydrateMobileOfflineInboxIntents('user-b');
     expect(getMobileOfflineInboxIntent('dev-1', 'sess-1')).toBeUndefined();
     expect(remoteSessionStore.getHomeSessions()[0]?.status).toBe('active');
 
-    // Logout wipes persisted intents across accounts
     await clearAllMobileOfflineInboxIntents();
     expect([...storage.keys()]).toEqual([]);
   });
@@ -127,9 +112,6 @@ describe('mobile offlineInboxIntents', () => {
     expect(remoteSessionStore.getHomeSessions()[0]?.status).toBe('archived');
   });
 
-  // 2026-12-05 user decision: reading never settles a task. sess-5 is on a host without the handled
-  // time (read only, legacy); sess-6's host keeps it (inboxHandledAt: null), so its offline Done must
-  // also record the handled time or the task returns to Pending after reconnecting.
   it.each([
     { error: null, queued: false },
     { error: 'TIMEOUT', queued: true },
@@ -230,5 +212,77 @@ describe('mobile offlineInboxIntents', () => {
 
     expect(notifyRejected).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'sess-busy' }), 'running');
     expect(getMobileOfflineInboxIntentsForDevice('dev-1')).toEqual([]);
+  });
+
+  it('persists and replays captured completionToken on offline complete without adopting a newer desktop manual unread token', async () => {
+    const pinned = makeSession({
+      id: 'sess-pinned',
+      title: 'Pinned task',
+      pinnedAt: '2026-11-26T08:00:00.000Z',
+    });
+    const legacy = makeSession({
+      id: 'sess-legacy',
+      title: 'Legacy offline complete',
+      pinnedAt: '2026-11-26T08:00:00.000Z',
+    });
+    remoteSessionStore.setDeviceSessions('dev-1', 'Studio', [pinned, legacy]);
+    await queueMobileOfflineInboxComplete('user-a', 'dev-1', 'sess-pinned', pinned, {
+      expectedCompletionToken: 'turn-before-offline',
+    });
+    await queueMobileOfflineInboxComplete('user-a', 'dev-1', 'sess-legacy', legacy);
+
+    await hydrateMobileOfflineInboxIntents('user-a');
+    expect(getMobileOfflineInboxIntent('dev-1', 'sess-pinned')?.expectedCompletionToken).toBe(
+      'turn-before-offline',
+    );
+    expect(getMobileOfflineInboxIntent('dev-1', 'sess-legacy')?.expectedCompletionToken).toBeUndefined();
+
+    remoteSessionStore.applySessionActivity('dev-1', {
+      sessionId: 'sess-pinned',
+      phase: 'completed',
+      attention: true,
+      compactDetail: '',
+      completionToken: 'manual:desktop-new-1',
+      completionNotification: 'silent',
+    });
+    remoteSessionStore.applySessionActivity('dev-1', {
+      sessionId: 'sess-legacy',
+      phase: 'completed',
+      attention: true,
+      compactDetail: '',
+      completionToken: 'manual:desktop-new-2',
+      completionNotification: 'silent',
+    });
+
+    const received: Array<{ id: string; token?: string }> = [];
+    await replayMobileOfflineInboxIntentsForDevice({
+      userId: 'user-a',
+      deviceId: 'dev-1',
+      getIntents: getMobileOfflineInboxIntentsForDevice,
+      getCurrentIntent: getMobileOfflineInboxIntent,
+      removeIntent: removeMobileOfflineInboxIntent,
+      isStillCurrent: () => true,
+      getCachedFreshSession: (_dev, id) => (id === 'sess-pinned' ? pinned : legacy),
+      fetchFreshSession: async (_dev, id) => (id === 'sess-pinned' ? pinned : legacy),
+      isRunning: () => false,
+      checkActiveBoundAutomation: async () => 'active',
+      checkActiveOwnedSharedTask: async () => 'inactive',
+      preflightWorktree: async () => 'clean',
+      patchMeta: async (_dev, id) => (id === 'sess-pinned' ? pinned : legacy),
+      applyPatchedSession: () => undefined,
+      markAutomationTaskRead: async (_dev, session, token) => {
+        received.push({ id: session.id, token });
+      },
+      notifyRejected: vi.fn(),
+      notifySnoozeFailed: vi.fn(),
+      nowMs: () => Date.parse('2026-11-26T11:00:00.000Z'),
+    });
+
+    expect(received).toEqual(
+      expect.arrayContaining([
+        { id: 'sess-pinned', token: 'turn-before-offline' },
+        { id: 'sess-legacy', token: undefined },
+      ]),
+    );
   });
 });

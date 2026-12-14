@@ -5,9 +5,6 @@ const token = 'Ab0_-'.repeat(8) + 'xyz';
 const id = 'A_0-'.repeat(8);
 const page = `https://share.example.test/chat-invite/${id}`;
 
-// D1/D5/D9 wire boundary: IDs are references, never bearer tokens or request origins.
-// Existing tests covered the retired fragment page; these inputs exercise the real parsers.
-// unit tier; no network, accounts, persistence or module resets.
 describe('chat invitation links', () => {
   it('keeps accepting bare tokens and all three native app schemes', () => {
     expect(parseChatInvitationToken(token)).toBe(token);
@@ -42,8 +39,6 @@ describe('chat invitation links', () => {
   });
 });
 
-// Group public addresses (server contract docs/chat-server-public-addresses.md): the address is the only thing
-// a client takes from the link; preview/join go to the client's own Chat Server. Unit tier, pure parser.
 describe('group public address links', () => {
   const address = 'cindy-feedback';
   const link = `https://share.example.test/g/${address}`;
@@ -51,7 +46,6 @@ describe('group public address links', () => {
     for (const input of [link, `加入群聊：${link}`, `Join: ${link}.`, `「${link}」`, link.replace('share.example.test', 'share.example.cn'),
       link.replace('https://share.example.test', 'http://127.0.0.1:3350'),
       ...['cindy', 'cindycn', 'cindydev'].map(scheme => ` ${scheme}://public-group/${address}\n`)]) expect(parseGroupPublicAddress(input)).toBe(address);
-    // Invitation parsers and the address parser never accept each other's links.
     expect(parseChatInvitationShareId(link)).toBeNull();
     expect(parseGroupPublicAddress(page)).toBeNull();
   });

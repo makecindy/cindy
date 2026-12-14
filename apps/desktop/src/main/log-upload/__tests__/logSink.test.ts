@@ -1,12 +1,3 @@
-/**
- * 免签写入客户端的锁。
- *
- * 重点两条：
- *  - **URL / 载荷形状**：project 走子域、logstore 走路径、原始时间戳作为普通字段携带
- *    （不依赖服务端的 `__time__`，否则崩溃时间线会被上报时刻覆盖）。
- *  - **部分成功算失败**：调用方靠「确实传成功且非空」才清除待补传标记，部分成功当成功会让
- *    剩下的记录永远补不上。
- */
 import { describe, expect, it, vi } from 'vitest';
 
 import { MAX_BATCH_BYTES, MAX_LOGS_PER_BATCH } from '../limits';
@@ -122,12 +113,7 @@ describe('splitBatches', () => {
     expect(splitBatches([], META.uploadCode)).toEqual([]);
   });
 
-  /**
-   * 2026-08-04 review P2 的回归锁：原先按 `JSON.stringify(log).length`（UTF-16 码元数）算
-   * 预算，中文一个字符算 1 而实际 3 字节——**低估**，会让批在编码后超过服务端上限被整批拒收。
-   */
   it('⚠️ 中文正文按 UTF-8 字节算预算：编码后的真实 body 不超过上限', () => {
-    // 30 万个中文字符 ≈ 90 万 UTF-8 字节,但只有 30 万 UTF-16 码元 —— 按码元算会判成一批。
     const cjk = '中'.repeat(300 * 1024);
     const batches = splitBatches([record(1, cjk), record(2, cjk)], META.uploadCode);
     for (const batch of batches) {
@@ -142,7 +128,7 @@ describe('splitBatches', () => {
   });
 
   it('emoji（代理对）同样按字节算', () => {
-    const emoji = '🙂'.repeat(200 * 1024); // 2 码元 / 4 字节
+    const emoji = '🙂'.repeat(200 * 1024);
     const batches = splitBatches([record(1, emoji)], META.uploadCode);
     expect(batches).toHaveLength(1);
     expect(
@@ -163,7 +149,6 @@ describe('sendLogs', () => {
   });
 
   it('POST 到 track 端点，带 JSON content-type 与 API 版本头', async () => {
-    // 显式标注签名:否则 vi.fn 从无参实现推出 `[]` 参数元组,读 mock.calls 时无法断言。
     const fetchImpl = vi.fn<(input: string, init?: RequestInit) => Promise<Response>>(
       async () => okResponse(),
     );
@@ -183,25 +168,17 @@ describe('sendLogs', () => {
     expect(body.__source__).toBe('darwin-arm64');
   });
 
-  /**
-   * 2026-08-04 review P1 的回归锁：PutWebtracking 的两个必选头之一是 `x-log-bodyrawsize`
-   * （未压缩正文的字节数），缺它部分区域直接 400。且必须按 **UTF-8 字节**（不是 body.length
-   * 的 UTF-16 码元），否则中文正文会报小、和真实 body 对不上。
-   */
   it('⚠️ 带 x-log-bodyrawsize，且值 = body 的 UTF-8 字节数', async () => {
     const fetchImpl = vi.fn<(input: string, init?: RequestInit) => Promise<Response>>(
       async () => okResponse(),
     );
-    // 中文正文:UTF-8 字节数明显大于 UTF-16 码元数(body.length)。
     await sendLogs({ fetchImpl }, TARGET, META, [record(1, '中文日志正文占多字节')]);
 
     const init = fetchImpl.mock.calls[0][1]!;
     const headers = init.headers as Record<string, string>;
     const body = init.body as string;
     expect(headers['x-log-bodyrawsize']).toBe(String(Buffer.byteLength(body, 'utf8')));
-    // 不压缩就不发 compresstype(发了服务端会按压缩解,反而坏)。
     expect(headers['x-log-compresstype']).toBeUndefined();
-    // 证明确实按字节而非码元:两者对中文正文不相等。
     expect(Buffer.byteLength(body, 'utf8')).toBeGreaterThan(body.length);
     expect(headers['x-log-bodyrawsize']).not.toBe(String(body.length));
   });
@@ -222,7 +199,6 @@ describe('sendLogs', () => {
       sentRecords: MAX_LOGS_PER_BATCH,
       status: 403,
     });
-    // 第三批不该被发出去。
     expect(fetchImpl).toHaveBeenCalledTimes(2);
   });
 
@@ -238,20 +214,6 @@ describe('sendLogs', () => {
   });
 });
 
-/**
- * 测试价值（崩溃按锚点优先发批回归锁）
- * - 生产入口与可观察结果：经 `splitBatches` / `sendLogs` 构造并发送 SLS web-tracking 批次，
- *   验证崩溃上报第 1 批即送达崩溃现场且每批内部保持时间正序，中途失败仍判 `ok: false` 止步；
- *   手动无锚点路径与非法锚点／时间戳保持原有顺序不丢记录。
- * - Bug／规则依据：生产崩溃巡检（GLOBAL-5E3W-ZG6M / CN-PVNJ-RCKQ / GLOBAL-NFPC-VHPF 等）
- *   暴露旧实现按最旧时间正序发批导致 `crash-immediate` 退出前与 `crash-backfill` 中途失败时
- *   崩溃现场 0 条送达；同时锁住 `docs/dev-rules/log-upload-and-redaction.md` §1.3 部分成功仍判失败不变量。
- * - 现有覆盖缺口：相邻 `logSink.test.ts` 用例仅用 `reason: 'manual'`，未验证崩溃锚点优先发批、
- *   多锚点覆盖与末批仅 1 条崩溃记录时第 1 批是否带足崩溃现场。
- * - 最小失败输入：`MAX_LOGS_PER_BATCH * 2 + 1` 条时间正序日志（末条为崩溃现场），单锚点或双锚点，
- *   第 2 批返回 503；修复前第 1 批全是最早历史记录、崩溃现场 0 条。
- * - tier：unit（纯内存 `fetchImpl` fake，无 I/O 与真实等待，单文件 < 5s）。
- */
 describe('崩溃锚点优先发批', () => {
   function recordAt(tsMs: number, msg: string): UploadRecord {
     return {
@@ -282,7 +244,7 @@ describe('崩溃锚点优先发批', () => {
 
   it('单锚点（crash-immediate / meta.crashAtMs）：第 1 批即装满最靠近崩溃的 500 条且批内保持时间正序', async () => {
     const baseMs = Date.parse('2026-12-04T00:00:00.000Z');
-    const total = MAX_LOGS_PER_BATCH * 2 + 1; // 1001 条：旧逻辑末批仅 1 条、第 0 批全是 8h 前旧日志
+    const total = MAX_LOGS_PER_BATCH * 2 + 1;
     const records = Array.from({ length: total }, (_, i) =>
       recordAt(baseMs + i * 30_000, i === total - 1 ? 'CRASH-FATAL-LINE' : `rec-${i}`),
     );
@@ -302,7 +264,6 @@ describe('崩溃锚点优先发批', () => {
     const payloads = sentPayloads(fetchImpl);
     expect(payloads).toHaveLength(3);
 
-    // 第 1 批必须满载最靠近崩溃的 500 条（索引 501..1000），包含 CRASH-FATAL-LINE，且批内时间正序
     expect(payloads[0].logs).toHaveLength(MAX_LOGS_PER_BATCH);
     expect(payloads[0].logs[0].msg).toBe('rec-501');
     expect(payloads[0].logs[MAX_LOGS_PER_BATCH - 1].msg).toBe('CRASH-FATAL-LINE');
@@ -312,12 +273,10 @@ describe('崩溃锚点优先发批', () => {
       );
     }
 
-    // 第 2 批为次近的 500 条（索引 1..500），第 3 批为最远的 1 条（索引 0）
     expect(payloads[1].logs[0].msg).toBe('rec-1');
     expect(payloads[1].logs[MAX_LOGS_PER_BATCH - 1].msg).toBe('rec-500');
     expect(payloads[2].logs.map((l) => l.msg)).toEqual(['rec-0']);
 
-    // 每批 x-log-bodyrawsize 仍精确等于 UTF-8 字节数
     for (const p of payloads) {
       expect(p.headers['x-log-bodyrawsize']).toBe(String(Buffer.byteLength(p.rawBody, 'utf8')));
     }
@@ -325,7 +284,7 @@ describe('崩溃锚点优先发批', () => {
 
   it('多锚点（crash-backfill）：第 1 批同时优先送达各崩溃锚点现场，不因 meta.crashAtMs 只含最早一次而遗漏', async () => {
     const baseMs = Date.parse('2026-12-04T00:00:00.000Z');
-    const total = MAX_LOGS_PER_BATCH * 3; // 1500 条
+    const total = MAX_LOGS_PER_BATCH * 3;
     const crashAIdx = 250;
     const crashBIdx = 1250;
     const records = Array.from({ length: total }, (_, i) => {
@@ -352,7 +311,6 @@ describe('崩溃锚点优先发批', () => {
     const batch0Msgs = payloads[0].logs.map((l) => l.msg);
     expect(batch0Msgs).toContain('CRASH-A-SCENE');
     expect(batch0Msgs).toContain('CRASH-B-SCENE');
-    // 批内仍维持时间正序（A 在 B 之前）
     expect(batch0Msgs.indexOf('CRASH-A-SCENE')).toBeLessThan(batch0Msgs.indexOf('CRASH-B-SCENE'));
     for (let i = 1; i < payloads[0].logs.length; i += 1) {
       expect(Date.parse(payloads[0].logs[i].ts)).toBeGreaterThanOrEqual(
@@ -399,7 +357,6 @@ describe('崩溃锚点优先发批', () => {
       recordAt(baseMs + i * 1000, `rec-${i}`),
     );
 
-    // 无锚点（manual）与全非法锚点：严格保留输入顺序（最早批在前）
     const manualBatches = splitBatches(records, META.uploadCode);
     const invalidAnchorBatches = splitBatches(records, META.uploadCode, [
       Number.NaN,
@@ -409,7 +366,6 @@ describe('崩溃锚点优先发批', () => {
     expect(manualBatches[1][0].msg).toBe(`rec-${MAX_LOGS_PER_BATCH}`);
     expect(invalidAnchorBatches).toEqual(manualBatches);
 
-    // 混合无效 ts 记录：有效崩溃现场先发，无效 ts 排最后且不丢
     const mixed: UploadRecord[] = [
       { ts: 'not-a-timestamp', level: 'info', src: 'main', scope: 'lifecycle', msg: 'bad-ts-1' },
       ...Array.from({ length: MAX_LOGS_PER_BATCH }, (_, i) =>

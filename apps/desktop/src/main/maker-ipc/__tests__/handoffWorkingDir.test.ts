@@ -1,7 +1,3 @@
-/**
- * send_to_session create 的 working_dir 覆盖校验(#811):绝对路径 + 已存在目录,
- * 通过时返回规范化路径(trim + resolve),失败给出可行动错误文案。
- */
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -56,7 +52,7 @@ describe('validateHandoffWorkingDir', () => {
     try {
       symlinkSync(target, linkPath, 'dir');
     } catch {
-      return; // Windows 无特权时目录软链可能 EPERM,建不出夹具就跳过(守卫仍在)。
+      return;
     }
     expect(await validateHandoffWorkingDir(linkPath)).toEqual({
       ok: true,

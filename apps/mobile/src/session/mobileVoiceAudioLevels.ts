@@ -1,4 +1,3 @@
-/** Aggregate PCM levels only; never retain audio or use volume as proof of speech. */
 export class MobileVoiceAudioLevels {
   private samples = 0;
   private energy = 0;
@@ -18,7 +17,6 @@ export class MobileVoiceAudioLevels {
   }
 
   summary(): { capturedAudioMs: number; rmsDbfs?: number; peakDbfs?: number } {
-    // Undefined means no samples. Digital silence uses a finite -90 dBFS floor.
     const dbfs = (level: number): number => Math.round(20 * Math.log10(Math.max(1, level) / 32768));
     return {
       capturedAudioMs: Math.round(this.durationMs),

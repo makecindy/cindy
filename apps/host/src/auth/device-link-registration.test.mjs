@@ -6,15 +6,6 @@ import { PROTOCOL_VERSION } from '@cindy/device-link';
 
 import { restoreDeviceLinkRegistration } from './device-link-registration.mjs';
 
-/**
- * 测试价值
- * - 生产入口与可观察结果：restoreDeviceLinkRegistration（`cindy-host login` 登录成功后调用），对一个本机 WebSocket 中转说一次 hello。
- * - Bug／规则依据：2026-11-17 真机，从另一台电脑删掉 Host 后重新登录，Host 启动时用的是刷新出来的令牌，Device Link 一直回
- *   4410「设备已移除，请重新登录」，Host 再也回不来（Agent-Net 也按 Device Link 列表不认它）。服务端只认刚登录的令牌恢复登记。
- * - 现有覆盖缺口：登录只测到保存会话；没有任何地方用刚登录的令牌连 Device Link。
- * - 最小失败输入：中转回 hello-ack 时算恢复；中转用 4410 关掉时如实报「仍被移除」。
- * - tier：unit，本机回环 WebSocket，不连真实服务。
- */
 test('says hello once with the fresh sign-in token and reports whether Device Link took it back', async (t) => {
   const server = new WebSocketServer({ port: 0, host: '127.0.0.1' });
   t.after(() => new Promise((resolve) => server.close(resolve)));

@@ -3,7 +3,7 @@ import { useLayoutEffect, useState, type RefObject } from 'react';
 export type RecordingSamplesRef = RefObject<((pcm: ArrayBuffer) => void) | null>;
 
 const quiet = [0, 0, 0];
-const samplesPerBar = 640; // 40 ms at the capture stream's 16 kHz rate.
+const samplesPerBar = 640;
 
 export function ComposerRecordingBars({ samplesRef }: { samplesRef?: RecordingSamplesRef }) {
   const [levels, setLevels] = useState(quiet);
@@ -19,7 +19,6 @@ export function ComposerRecordingBars({ samplesRef }: { samplesRef?: RecordingSa
       for (const sample of new Int16Array(pcm)) {
         energy += sample * sample;
         if (++count < samplesPerBar) continue;
-        // Map RMS from -54 to -12 dBFS into the icon's visible range.
         const db = 10 * Math.log10(energy / (samplesPerBar * 32768 ** 2));
         const level = Math.max(0, Math.min(1, (db + 54) / 42));
         if (waitingForSound && level > 0) {

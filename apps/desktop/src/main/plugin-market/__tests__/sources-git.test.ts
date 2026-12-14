@@ -27,7 +27,6 @@ function destPath(): string {
   return path.join(root, 'clone');
 }
 
-/** 记录调用并按需造出克隆目录的假执行器。 */
 function fakeExecutor(
   handler?: (args: readonly string[], cwd?: string) => { stdout?: string; stderr?: string },
 ): { executor: GitExecutor; calls: Array<{ args: readonly string[]; cwd?: string }> } {
@@ -68,7 +67,6 @@ describe('cloneMarketplace', () => {
     );
     expect(calls[0]?.args).toEqual(expect.arrayContaining(['clone']));
     expect(calls[0]?.args).not.toContain('--branch');
-    // --detach 消歧:防 ref 与仓库内同名文件把 checkout 变成路径检出。
     expect(calls[1]?.args).toEqual(['checkout', '--detach', 'v1.2']);
   });
 
@@ -94,8 +92,6 @@ describe('cloneMarketplace', () => {
       destPath(),
       executor,
     );
-    // 必须 checkout 真实分支:`checkout HEAD` 会留下 detached HEAD,后续刷新的
-    // `git pull --ff-only` 稳定失败,每次刷新都退化成整仓重克隆。
     expect(calls.map((call) => call.args[0])).toContain('symbolic-ref');
     expect(calls.some((call) => call.args[0] === 'checkout' && call.args[1] === 'trunk')).toBe(true);
     expect(calls.some((call) => call.args[0] === 'checkout' && call.args[1] === 'HEAD')).toBe(false);
@@ -136,14 +132,10 @@ describe('fetchMarketplace', () => {
     const revision = await fetchMarketplace(dir, undefined, executor);
     expect(calls.map((call) => call.args[0])).toEqual(['pull', 'rev-parse', 'rev-parse']);
     expect(calls[0]?.args).toContain('--ff-only');
-    // The checked-out HEAD must be the fetched upstream commit (see the next case).
     expect(calls[2]?.args).toEqual(['rev-parse', '--verify', '@{u}^{commit}']);
     expect(revision).toBe('def456');
   });
 
-  // PR #12731 maintainer review (2026-11-25, item 2): when the upstream (or an insteadOf target) sits on an
-  // ancestor of the cached HEAD, pull --ff-only succeeds but keeps the newer local commit. The refresh must
-  // fail so the caller clones afresh instead of labelling that commit with the new repository.
   it('fails when the checked-out HEAD is not the fetched target', async () => {
     const { executor } = fakeExecutor((args) => ({ stdout: args.includes('--verify') ? 'ancestor\n' : 'def456\n' }));
     const dir = destPath();
@@ -159,7 +151,6 @@ describe('fetchMarketplace', () => {
     await fetchMarketplace(dir, 'v1.2', executor);
     expect(calls.map((call) => call.args[0])).toEqual(['fetch', 'reset', 'rev-parse', 'rev-parse']);
     expect(calls[1]?.args).toEqual(['reset', '--hard', 'FETCH_HEAD']);
-    // An annotated tag's FETCH_HEAD is the tag object: compare the peeled commit.
     expect(calls[3]?.args).toEqual(['rev-parse', '--verify', 'FETCH_HEAD^{commit}']);
   });
 });
@@ -192,9 +183,7 @@ describe('classifyGitFailure', () => {
     'fatal: could not read Username for https://github.com: terminal prompts disabled',
     'ERROR: Repository not found.',
     'git@github.com: Permission denied (publickey).',
-    // SSH 无权限的标准英文输出(LC_ALL=C 保证不被本地化文案绕过)
     'fatal: Could not read from remote repository.\nPlease make sure you have the correct access rights',
-    // 组织强制 SAML SSO、SSH key 未授权该组织
     "ERROR: The 'acme' organization has enabled or enforced SAML SSO.",
   ])('classifies %s as an auth failure', (message) => {
     expect(classifyGitFailure(new Error(message)).code).toBe('MARKET_CLONE_AUTH_FAILED');
@@ -214,14 +203,11 @@ describe('classifyGitFailure', () => {
   });
 
   it('redacts host paths and embedded credentials from the renderer-facing detail', () => {
-    // OpenSSH / credential helper / 杀毒钩子都会往 stderr 写宿主绝对路径;
-    // 用户名与宿主目录结构不该经 IPC 到达 Renderer(完整原文只留 main 日志)。
     const stderr = [
       'Warning: Identity file /Users/alice/.ssh/id_market not accessible.',
       'error: cannot run C:\\Users\\alice\\AppData\\git-credential.exe',
       'hint: see ~/.gitconfig for details',
       'fatal: could not read Username for https://bob:s3cr3t@github.com',
-      // 两段的短路径同样带用户名与目录结构,不能因为"段数不够"漏掉。
       'error: chdir /home/alice failed',
       'warning: cannot write /tmp/agent-sock',
     ].join('\n');
@@ -234,7 +220,6 @@ describe('classifyGitFailure', () => {
     expect(detail).not.toContain('s3cr3t');
     expect(detail).not.toContain('/home/');
     expect(detail).not.toContain('/tmp/');
-    // 仍要保留可引导的原因文本。
     expect(detail).toContain('Identity file');
     expect(detail).toContain('could not read Username');
   });
@@ -242,7 +227,6 @@ describe('classifyGitFailure', () => {
   it('keeps the repository URL readable while redacting host paths', () => {
     const stderr = 'fatal: repository https://github.com/org/repo.git not found (/home/bob/.gitconfig)';
     const detail = classifyGitFailure(Object.assign(new Error('boom'), { stderr })).message;
-    // 仓库地址是用户自己输入的,要留着给他定位问题;宿主路径必须抹掉。
     expect(detail).toContain('https://github.com/org/repo.git');
     expect(detail).not.toContain('/home/bob');
   });
@@ -257,22 +241,17 @@ describe('classifyGitFailure', () => {
   });
 
   it('masks single-segment userinfo token in URLs (insteadOf 重写场景)', () => {
-    // ~/.gitconfig 的 url.https://<token>@github.com/.insteadOf 会让 git 把
-    // 带 token 的 URL 回显到 stderr;user:pass 规则盖不住无冒号的单段 token。
     const stderr = "fatal: unable to access 'https://ghp_SUPERSECRET@github.com/o/r.git/'";
     const detail = classifyGitFailure(Object.assign(new Error('boom'), { stderr })).message;
     expect(detail).not.toContain('ghp_SUPERSECRET');
     expect(detail).toContain('***@');
-    // host 与路径保留给用户定位。
     expect(detail).toContain('github.com/o/r.git');
   });
 
   it('strips control/bidi chars remote can echo into stderr', () => {
-    // 自建 git 服务可在 remote: 文案里塞 U+202E 做错误区文案欺骗。
     const stderr = 'remote: denied ‮hctlibgtnetnoc‬\nfatal: unable to access repo';
     const detail = classifyGitFailure(Object.assign(new Error('boom'), { stderr })).message;
     expect(detail).not.toMatch(/[‪-‮⁦-⁩]/);
-    // 换行保留(可读性)。
     expect(detail).toContain('\n');
   });
 });

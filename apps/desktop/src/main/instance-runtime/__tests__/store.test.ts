@@ -28,8 +28,6 @@ afterEach(() => {
     fs.rmSync(root, { recursive: true, force: true });
 });
 
-// The instance store only runs on Linux; it requires 0700/0600, which Windows cannot
-// express. Linux CI keeps these cases.
 const posixModes = process.platform !== "win32";
 
 describe("safeStorage boundary and private file lifecycle", () => {

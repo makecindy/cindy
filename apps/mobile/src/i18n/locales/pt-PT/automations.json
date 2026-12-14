@@ -52,7 +52,10 @@
     "expandPrompt": "Mostrar tudo",
     "collapsePrompt": "Mostrar menos",
     "loadMoreRuns": "Carregar mais execuções",
-    "loadConfigError": "Não foi possível carregar a configuração completa. Tente novamente."
+    "loadConfigError": "Não foi possível carregar a configuração completa. Tente novamente.",
+    "groupDelivery": "Enviar para o grupo",
+    "groupSenderAssistant": "@{{appName}}",
+    "groupSenderBot": "Amigo"
   },
   "form": {
     "createTitle": "Nova automatização",

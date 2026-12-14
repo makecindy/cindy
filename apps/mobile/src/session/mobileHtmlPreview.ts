@@ -20,7 +20,6 @@ export interface MobileHtmlPreview {
   url: string;
   documents: string[];
   onDemand?: boolean;
-  /** One background check of the entry HTML; failures leave the current page intact. */
   updated?: Promise<MobileHtmlPreview | null>;
   close(): Promise<void>;
 }
@@ -34,7 +33,6 @@ type HtmlPreviewDeps = RemoteAbsFileFetchDeps & {
   deleteOssObject(key: string): void;
 };
 
-/** One meter per file; a fallback resets its byte count instead of inventing overall page progress. */
 function resourceProgress(name: string, signal: AbortSignal, listener?: ProgressListener) {
   const measure = createTransferProgressMeter();
   let last = -Infinity;
@@ -46,11 +44,10 @@ function resourceProgress(name: string, signal: AbortSignal, listener?: Progress
     if (total === lastTotal && loaded !== 0 && loaded !== total && now - last < 200) return;
     last = now;
     lastTotal = total;
-    try { listener({ ...progress, name }); } catch { /* Observation must not fail a download. */ }
+    try { listener({ ...progress, name }); } catch { }
   };
 }
 
-/** Copy into the existing preview directory before allowing WebKit to request the document. */
 async function materializeResource(deps: HtmlPreviewDeps, root: string, relative: string,
   dir: Directory, filename: string, signal: AbortSignal, onProgress?: ProgressListener, cache?: MobileHtmlPreviewCache) {
   const destination = new File(dir, filename);
@@ -120,15 +117,13 @@ function sweepInterruptedSnapshots() {
   sweptPreviousProcess = true;
   const parent = new Directory(Paths.cache, 'html-previews');
   if (!parent.exists) return;
-  // These random-name directories belong solely to this feature. Never sweep general app caches.
   for (const child of parent.list()) {
     if (child instanceof Directory && /^[a-f0-9]{48}$/.test(child.name)) {
-      try { child.delete(); } catch { /* A later OS cache eviction can reclaim it. */ }
+      try { child.delete(); } catch { }
     }
   }
 }
 
-/** Source identity stays in the transport; no device credentials enter the snapshot. */
 export async function prepareMobileHtmlPreview(absPath: string, deps: HtmlPreviewDeps,
   signal: AbortSignal, onProgress?: ProgressListener, preferCache = true): Promise<MobileHtmlPreview> {
   if (!native) throw new Error('HTML_PREVIEW_NATIVE_UNAVAILABLE');
@@ -167,8 +162,6 @@ export async function prepareMobileHtmlPreview(absPath: string, deps: HtmlPrevie
       if (lifetime.signal.aborted) { await next?.close(); return null; }
       return next ? { ...next, close } : null;
     });
-    // The original visit owns both immutable copies. Keeping the old server until
-    // exit avoids killing in-flight WebKit reads while React commits its replacement.
     return { ...preview, updated, close };
   } catch (error) { dispose(); throw error; }
 }
@@ -185,7 +178,6 @@ async function prepareLegacy(absPath: string, deps: HtmlPreviewDeps, signal: Abo
     const restored = await restoreLegacy(absPath, deps, signal, cache);
     if (restored) return restored;
   }
-  // SSH enumeration must keep the original session workdir so the desktop resolves the SSH endpoint.
   const prefix = deps.ssh ? root.slice(listingRoot.replace(/\/$/, '').length).replace(/^\//, '') : '';
   const caps = await withTransientRemoteRetry(async () => {
     assertHtmlSnapshotActive(signal);
@@ -218,7 +210,7 @@ async function prepareLegacy(absPath: string, deps: HtmlPreviewDeps, signal: Abo
   const close = () => {
     if (closing) return closing;
     closing = (async () => {
-      try { await server.stop(token); } finally { try { dir.delete(); } catch { /* OS cache reclamation is the fallback. */ } }
+      try { await server.stop(token); } finally { try { dir.delete(); } catch { } }
     })();
     return closing;
   };
@@ -240,7 +232,6 @@ async function prepareLegacy(absPath: string, deps: HtmlPreviewDeps, signal: Abo
           destination.writeSync(Uint8Array.from(atob(media.inlineBase64), (char) => char.charCodeAt(0)));
           if (destination.size !== file.size) throw new Error('PREVIEW_CHANGED');
         } else if (media.url.startsWith('file://')) {
-          // File.copy is async; releasing first deletes the staged direct-transfer source mid-copy.
           try { await new File(media.url).copy(destination); } finally { releasePeerMedia(media.url); }
           if (destination.size !== file.size) throw new Error('PREVIEW_CHANGED');
         } else {
@@ -266,7 +257,6 @@ async function prepareLegacy(absPath: string, deps: HtmlPreviewDeps, signal: Abo
         await cache?.store(file.relPath, destination, mime);
         assertHtmlSnapshotActive(signal);
         if (text !== undefined) {
-          // Reject invalid UTF-8 instead of publishing a corrupted page. No source text is truncated.
           destination.writeSync(withSnapshotHtmlCsp(text));
           if (file.relPath === entry) onEntryHtml?.(text);
         }
@@ -282,7 +272,6 @@ async function prepareLegacy(absPath: string, deps: HtmlPreviewDeps, signal: Abo
   } catch (error) { await close(); throw error; }
 }
 
-/** Unreadable or undecodable cache copies are misses in both native modes. */
 async function restoreCachedResource(cache: MobileHtmlPreviewCache, relative: string,
   destination: File, maxBytes?: number) {
   try {
@@ -296,12 +285,11 @@ async function restoreCachedResource(cache: MobileHtmlPreviewCache, relative: st
       return { size, mime, html };
     }
     return null;
-  } catch { /* Old transfer copies may predate HTML validation. Fetch a fresh copy. */ }
+  } catch { }
   try { destination.delete(); } catch {}
   return null;
 }
 
-/** Old native binaries can publish only the files restored before starting their server. */
 async function restoreLegacy(absPath: string, deps: HtmlPreviewDeps, signal: AbortSignal,
   cache: NonNullable<MobileHtmlPreviewCache>): Promise<MobileHtmlPreview | null> {
   const { entry } = htmlSnapshotLocation(absPath);
@@ -354,7 +342,6 @@ async function restoreLegacy(absPath: string, deps: HtmlPreviewDeps, signal: Abo
   } catch (error) { await close(); throw error; }
 }
 
-/** New native binaries fetch each requested resource; older binaries retain their existing snapshot API. */
 async function prepareOnDemand(absPath: string, deps: HtmlPreviewDeps,
   signal: AbortSignal, onProgress?: ProgressListener, cache?: MobileHtmlPreviewCache, preferCache = true,
   preparedEntry?: { file: File; mime: string }): Promise<MobileHtmlPreview> {
@@ -383,8 +370,6 @@ async function prepareOnDemand(absPath: string, deps: HtmlPreviewDeps,
       const update = materializeResource(deps, root, relative, dir, updatedName, signal, undefined, cache)
         .then((fresh) => {
           if (relative !== entry || signal.aborted || fresh.html === undefined || fresh.html === cached.html) return null;
-          // Reuse the bytes just downloaded; companion resources in the replacement
-          // use fresh reads instead of inheriting stale CSS/JS from the old document.
           return prepareOnDemand(absPath, deps, signal, undefined, cache, false,
             { file: new File(dir, updatedName), mime: fresh.mime });
         }).catch(() => null).finally(() => {
@@ -448,7 +433,6 @@ async function prepareOnDemand(absPath: string, deps: HtmlPreviewDeps,
           await server.resolveRequest!(token, event.id, '', '', status);
         }
       } finally {
-        // Accepted files remain available for subsequent requests until the preview closes.
         if (!accepted && destination) { try { destination.delete(); } catch {} }
       }
     }, controller.signal);
@@ -468,7 +452,6 @@ async function prepareOnDemand(absPath: string, deps: HtmlPreviewDeps,
     for (const request of requests.values()) request.abort();
     closing = (async () => {
       try { await server.stop(token); } finally {
-        // Downloads may settle after an abort. Drain the entry and all resources before cleanup.
         await Promise.allSettled([...pending]);
         try { dir.delete(); } catch {}
       }
@@ -479,8 +462,6 @@ async function prepareOnDemand(absPath: string, deps: HtmlPreviewDeps,
   signal.addEventListener('abort', abort, { once: true });
   try {
     assertHtmlSnapshotActive(signal);
-    // Keep weak-network waiting outside WebKit's document-request timeout. Only the
-    // entry is fetched eagerly; sibling resources retain the existing on-demand queue.
     const filename = String(sequence++);
     const preparation = preparedEntry ? (async () => {
       await preparedEntry.file.copy(new File(dir, filename));

@@ -179,9 +179,6 @@ it("lists remote catalogs and creates the schedule with the selected location", 
   });
 });
 
-// #13806, component unit: the native plugin draft had no notification switch
-// but always sent desktop=true. Exercise the Save action with a cloud peer
-// and ensure an expired owner scope cannot expose the peer's refusal.
 it.each([true, false])("uses the cloud notification default and fences a refused save (same owner: %s)", async sameOwner => {
   h.capabilities = { supportsScheduleDesktopNotification: false };
   h.invoke.mockImplementationOnce(async () => {
@@ -199,8 +196,6 @@ it.each([true, false])("uses the cloud notification default and fences a refused
   expect(host.textContent).not.toContain(sameOwner ? unconfirmed : refusal);
 });
 
-// Replay the actual Host Device Link messages at the same unwrapped error
-// boundary used by the draft, with the controller's Chinese strings.
 it.each([
   ['desktop-notifications', 'automationDesktopNotificationUnsupported'],
   ['agent-location', 'automationRemoteAgentLocationUnsupported'],
@@ -219,8 +214,6 @@ it.each([
   expect(h.invoke).toHaveBeenCalledTimes(2);
 });
 
-// The Save action receives uncontrolled peer errors. Empty or unrelated codes
-// must keep the draft in its unknown-result state instead of inventing a refusal.
 it.each([
   ["empty reason", "[INVALID_PARAMS]  "],
   ["other prefix", "[OTHER] The chosen folder does not exist"],
@@ -312,8 +305,6 @@ it("selects local and remote plugin engines and submits acp schedule inputs", as
     deviceId: "studio",
     deviceName: "Studio",
   }];
-  // Exercise the combined paths: the native picker must dismiss before the
-  // draft reopens, and engine selection must preserve the draft's pre-run check.
   const draftIntent = { ...intent, preRunPlugin: { pluginId: "p1", onFailure: "allow" } } as const;
   await renderDraft(draftIntent);
   expect(h.picker.unified.pluginEngines.engines).toHaveLength(2);

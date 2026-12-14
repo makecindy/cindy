@@ -1,8 +1,3 @@
-/**
- * Shared IPC validation helpers for desktop input-device settings (Work Louder,
- * gamepads, and future hardware adapters).
- */
-
 import {
   INPUT_DEVICE_BOT_DEVICE_ID_MAX_LENGTH,
   INPUT_DEVICE_BOT_ID_MAX_LENGTH,

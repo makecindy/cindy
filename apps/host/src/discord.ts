@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
+import type { ImControlScope } from './im-control.js';
 import { dataOwnerStorageKey } from '../../desktop/src/main/appSessionState.js';
 import { createSerializedConnectionLifecycle } from '../../desktop/src/main/im/connectionLifecycle.js';
 import { createPersonalDiscordChannelAccess } from '../../desktop/src/main/im/discord/channelAccessCore.js';
@@ -34,7 +35,7 @@ export interface HostDiscordPorts {
   resolveImageUrl: Options['resolveImageUrl'];
   attach(im: Discord): { drain(): Promise<void>; unregister(): void };
   onDisconnect?(): void;
-  /** Direct SDK HTTP calls to a loopback fixture. The real SDK opens the supplied Gateway URL. */
+  onStatusInvalidated?(): void;
   makeRequest?: MakeRequest;
 }
 
@@ -55,25 +56,31 @@ function requestDiscord(
     method: init.method, headers: new Headers(init.headers as HeadersInit), body: init.body as RequestInit['body'],
     signal: init.signal, redirect: 'error',
   }, assertCurrent, onProxyConnectRefused);
-  // The SDK uses the response's fetch-standard methods across undici versions.
   return response as ReturnType<MakeRequest>;
 }
 
 export function createHostDiscord(ports: HostDiscordPorts) {
   const log = createLogger('host:discord');
-  const assertCurrent = () => {
+  const assertOwner = () => {
     if (!ports.isCurrent()) throwIpcError('NOT_FOUND', 'Account changed');
+  };
+  const assertCurrent = () => {
+    assertOwner();
     ports.assertWritable();
   };
+  let released = false;
   const connection = createSerializedConnectionLifecycle({
-    startConnection: () => im.init(),
+    startConnection: () => { released = false; return im.init(); },
     beforeStopConnection: () => attached.drain(),
     stopConnection: () => im.dispose(),
     onStartError: () => log.warn('Discord connection could not start'),
   });
+  const assertStarted = () => {
+    if (!connection.isStarted()) throwIpcError('PRECONDITION_FAILED', 'Discord is paused');
+  };
   const assertRunning = () => {
     assertCurrent();
-    if (!connection.isStarted()) throwIpcError('PRECONDITION_FAILED', 'Discord is paused');
+    assertStarted();
   };
   const available = () => {
     try { assertRunning(); return true; } catch { return false; }
@@ -82,6 +89,7 @@ export function createHostDiscord(ports: HostDiscordPorts) {
     userDataDir: () => ports.profileDir,
     ownerStorageKey: () => available() ? dataOwnerStorageKey(ports.ownerId) : null,
     isAvailable: available,
+    readOnlyRecovery: true,
     encrypt: value => ports.credentials.encrypt(value),
     decrypt: value => ports.credentials.decrypt(value),
   });
@@ -90,8 +98,6 @@ export function createHostDiscord(ports: HostDiscordPorts) {
     log,
     { logReadErrorDetails: false },
   );
-  // Discord errors can include SDK request metadata. Only fixed messages leave
-  // the SDK/transport through Host logging and control responses.
   const safeLog: NonNullable<ImHost['createLogger']> = () => ({
     trace() {}, debug() {},
     info: () => log.info('Discord transport event'),
@@ -146,20 +152,27 @@ export function createHostDiscord(ports: HostDiscordPorts) {
     }),
   });
   const attached = ports.attach(im);
+  const unsubscribe = ports.onStatusInvalidated && im.onStatusChange(() => ports.onStatusInvalidated?.());
   let connectionId = randomUUID();
-  const mutate = <T>(action: () => Promise<T>) => connection.runWhileStarted(async () => {
+  const mutate = <T>(action: () => Promise<T>, assertDelivery?: (() => void) | null) => connection.runWhileStarted(async () => {
     assertRunning();
     const result = await action();
-    assertRunning();
+    if (assertDelivery === undefined) assertRunning();
+    else if (assertDelivery) {
+      assertOwner();
+      assertStarted();
+      assertDelivery();
+    }
     return result;
   });
-  const project = (state = im.getConfigState()) => {
+  const project = (state = im.getConfigState(), nativeClient?: boolean) => {
     const appId = validId(im.botContextId) ? im.botContextId : null;
     const status = state.status.kind === 'error'
       ? { kind: state.status.kind, reason: 'Discord connection failed' } : { kind: state.status.kind };
     return {
       status, appId, connectionId: appId ? connectionId : null,
       configured: Boolean(secrets.read(TOKEN_KEY)),
+      ...(nativeClient && { ownerUserId: validId(state.ownerUserId) ? state.ownerUserId : null }),
       ...(state.saveErrorStatus ? { saveErrorStatus: { kind: 'error', reason: 'Discord credentials were rejected' } } : {}),
     };
   };
@@ -170,7 +183,6 @@ export function createHostDiscord(ports: HostDiscordPorts) {
   };
   const listChannels = (expected: unknown): BotImDiscordChannelsPayload => {
     assertConnection(expected);
-    // Guild and channel names come from the platform and can contain arbitrary text.
     const token = secrets.read(TOKEN_KEY);
     const withoutToken = (value: string) => token ? value.replaceAll(token, '') : value;
     return {
@@ -182,13 +194,32 @@ export function createHostDiscord(ports: HostDiscordPorts) {
   };
 
   return {
+    regionalPersonal(check: () => void, busy: () => boolean) {
+      check();
+      const run = (action: () => Promise<unknown>) => connection.runWhileStarted(async () => {
+        check();
+        await action();
+        check();
+      });
+      return {
+        identity() { check(); return im.getStatus().kind === 'connected' ? im.botContextId || null : null; },
+        isBusy() { check(); return busy(); },
+        stop: () => run(async () => { released = true; await im.dispose(); }),
+        start: () => run(async () => {
+          if (!released) return im.reconnect(check);
+          try { await im.initChecked(check); } catch (error) { await im.dispose(); throw error; }
+          released = false;
+        }),
+        clear: () => run(() => im.disconnect(check)),
+      };
+    },
     start: () => connection.start(),
     pause() {
       connectionId = randomUUID();
       return connection.stop();
     },
     async close() {
-      try { await connection.stop(); } finally { attached.unregister(); }
+      try { await connection.stop(); } finally { unsubscribe?.(); attached.unregister(); }
     },
     async listAdoptable() {
       if (!available() || !secrets.read(TOKEN_KEY)) return { bots: [] };
@@ -204,32 +235,40 @@ export function createHostDiscord(ports: HostDiscordPorts) {
         return listChannels(expected);
       });
     },
-    async control(input: Record<string, unknown>) {
+    async control(input: Record<string, unknown>, scope?: ImControlScope) {
       assertRunning();
-      if (input.action === 'list') return project();
+      const state = () => project(im.getConfigState(), scope?.nativeClient);
+      if (input.action === 'list') return state();
+      if (input.action === 'channels') return im.getStatus().kind === 'connected'
+        ? { ...state(), ...listChannels(connectionId) } : { ...state(), guilds: [] };
+      if (input.action === 'channel-access') return im.getChannelAccess();
       return mutate(async () => {
+        const check = () => { assertRunning(); scope?.assertWritable(); };
+        check();
         switch (input.action) {
+          case 'set-channel-access':
+            return im.setChannelAccess(input.access);
           case 'connect': {
             if (!validToken(input.token) || !validId(input.ownerUserId))
               throwIpcError('INVALID_PARAMS', 'Invalid Discord credentials');
-            const result = await im.setConfig({ token: input.token, ownerUserId: input.ownerUserId });
+            const result = await im.setConfig({ token: input.token, ownerUserId: input.ownerUserId }, check, assertRunning);
             if (result.status.kind === 'connected' && !result.saveErrorStatus) connectionId = randomUUID();
-            return project(result);
+            return project(result, scope?.nativeClient);
           }
           case 'reconnect':
-            return project(await im.reconnect());
+            return project(await im.reconnect(check), scope?.nativeClient);
           case 'remove':
-            await im.disconnect();
-            assertCurrent();
+            await im.disconnect(check);
+            check();
             if (secrets.readResult?.(TOKEN_KEY).kind !== 'missing' || secrets.readResult?.(USER_KEY).kind !== 'missing')
               throwIpcError('PRECONDITION_FAILED', 'Discord credentials could not be removed');
             connectionId = randomUUID();
             ports.onDisconnect?.();
-            return project();
+            return state();
           default:
             throwIpcError('INVALID_PARAMS', 'Unknown Discord operation');
         }
-      });
+      }, input.action === 'connect' ? null : input.action === 'set-channel-access' ? scope?.assertDelivery : undefined);
     },
   };
 }

@@ -110,10 +110,8 @@ describe('reduceXboxGamepadFrame', () => {
     remapped.sticks.left.mode = 'custom';
     remapped.sticks.left.directions.up = { type: 'bot', botId: 'bot-disallowed-stick' };
 
-    // First frame while held never fires button edges.
     expect(reduceXboxGamepadFrame(null, press('a', 'rb'), remapped)).toEqual([]);
 
-    // Rising edge fires once per button kind.
     expect(reduceXboxGamepadFrame(XBOX_GAMEPAD_EMPTY_FRAME, press('a'), remapped)).toEqual([
       { type: 'bot', botId: 'bot-local' },
     ]);
@@ -130,11 +128,9 @@ describe('reduceXboxGamepadFrame', () => {
       { type: 'bot', botId: 'bot-stick-click' },
     ]);
 
-    // Holding does not repeat and releasing does not emit voice/scroll holds.
     expect(reduceXboxGamepadFrame(press('a'), press('a'), remapped)).toEqual([]);
     expect(xboxGamepadHoldReleases(press('a', 'rb'), remapped)).toEqual([]);
 
-    // Analog stick tilt directions never emit bot actions even if present in a raw layout.
     expect(reduceXboxGamepadFrame(XBOX_GAMEPAD_EMPTY_FRAME, axes({ ly: 1 }), remapped)).toEqual([]);
   });
 

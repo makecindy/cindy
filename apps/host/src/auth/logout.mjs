@@ -1,12 +1,3 @@
-/**
- * Host logout: revoke server-side and clear the shared local records.
- *
- * Same meaning as the Desktop action — one device identity, one account — so a
- * host logout also ends the Desktop session. Local records are still cleared if
- * the server call fails, because a rotated/invalid token is not a reason to keep
- * a dead session on disk.
- */
-
 import { parseAuthSessionRecord, accountVaultKey } from '@cindy/auth-client';
 import { removeLoggedOutVaultAccount } from '../../../desktop/src/main/authAccountLogoutPolicy.js';
 
@@ -39,12 +30,6 @@ function readLogoutVaultAndTombstones(store) {
   return vault;
 }
 
-/**
- * Resolve the logged-out account's ownerId/passportId from the saved vault by exact
- * `(realm, refreshToken)` match when `accountUser` is cleared (e.g. startup error state — §9.7).
- * Never falls back to `vault.activeAccountKey` before attempting `refresh()`: after a partial
- * rollback `activeAccountKey` may still name another account.
- */
 function resolveExactOwnerFromVaultForSession(vault, record) {
   for (const resource of Object.values(vault.resources ?? {})) {
     if (resource?.realm === record.realm && resource?.refreshToken === record.refreshToken && resource?.metadata?.membershipId) {
@@ -81,9 +66,6 @@ export async function logoutHostSession(deps) {
   let resolvedOwnerId = deps.ownerId;
   let resolvedPassportId = deps.passportId;
 
-  // Persist the same tombstone Desktop observes before removing compatibility
-  // records. Otherwise opening Desktop restores the supposedly signed-out user.
-  // In startup error state `deps.ownerId` may be absent; infer from exact token match (§9.7).
   if (record) {
     const vault = readLogoutVaultAndTombstones(deps.store);
     if (!resolvedOwnerId) {

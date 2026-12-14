@@ -79,12 +79,6 @@ it('keeps iOS confirmation native without a second custom modal', async () => {
   expect(host.querySelector('[role=dialog]')).toBeNull();
   expect(h.result).toHaveBeenCalledWith(true);
 });
-/* 测试价值（调度要求 J-2：插件页的提示改走这套两态提示）
- * - 生产入口与可观察结果：useSharedTaskConfirmation（Android 主题卡片、iOS 系统提示）；观察按钮、结果与回调时机。
- * - 依据：只告知的提示只有一个「知道了」，不出现取消；确认动作在同一次点按里先执行（插件页据此同步拿占用）。
- * - 缺口：系统 Alert 在 Android 不跟随应用的深浅色；长句当标题；确认后的占用晚一个微任务，被同帧另一入口抢先。
- * - 最小失败输入：无 cancelLabel 的请求；带 onConfirm 的确认。tier: unit。
- */
 it('shows a notice with one button only, on Android in the themed card and on iOS as the system alert', async () => {
   h.request = { title: 'Short title', message: 'The full explanation.', confirmLabel: 'Got it' };
   await click('open');
@@ -108,8 +102,6 @@ it('runs onConfirm in the tap that confirms, before the promise settles', async 
   expect(order).toEqual(['confirm', 'tap', 'settled']);
 });
 
-// Dispatcher M-2 (plugin page prompts use this card on Android): at the largest text sizes the text scrolls and the
-// buttons stay whole below it, outside the scroll area.
 it('keeps the buttons outside the scrolled text', async () => {
   h.request = { title: 'Short title', message: 'A long explanation. '.repeat(40), confirmLabel: 'Got it' };
   await click('open');
@@ -120,9 +112,6 @@ it('keeps the buttons outside the scrolled text', async () => {
   expect(actions.querySelector('[data-testid="sharedTask.confirmAccept"]')).not.toBeNull();
 });
 
-// Dispatcher Q-4 (Android sixth reshoot): a German notice at the largest text size on a short screen scrolled, and the
-// resting card showed only half a last line. More text than fits: a fade over the lower edge and a scroll thumb in a
-// token that stands out from the card in light and dark; both go once the end shows. Tier: unit/jsdom.
 it.each([false, true])('says the text scrolls with a fade and a visible thumb (dark=%s)', async (dark) => {
   h.dark = dark;
   await act(async () => root.render(<Harness />));
@@ -141,15 +130,11 @@ it.each([false, true])('says the text scrolls with a fade and a visible thumb (d
   expect(host.querySelector('[data-testid="sharedTask.confirmFade"]')).toBeNull();
 });
 
-// Dispatcher S-3 (Android seventh reshoot): the same thumb lay over content in the plugin record panel; this card uses it
-// too. While the text scrolls its right side keeps the thumb's width and a gap free; otherwise it keeps its full
-// width. Failed on 5983ba71dd (no right padding). Tier: unit/jsdom.
 it('keeps the scroll thumb off the text', async () => {
   await act(async () => root.render(<Harness />));
   await click('open');
   const flat = (style: any) => Object.assign({}, ...[style].flat(3).filter(Boolean));
   const copy = () => h.props.get('sharedTask.confirmCopy');
-  // Text that fits draws nothing extra: no gutter, no thumb, no fade (the card as before this round).
   await act(async () => copy().onLayout({ nativeEvent: { layout: { height: 200 } } }));
   await act(async () => copy().onContentSizeChange(300, 150));
   expect(flat(copy().contentContainerStyle).paddingRight).toBeUndefined();

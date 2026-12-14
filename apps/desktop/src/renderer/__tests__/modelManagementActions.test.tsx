@@ -1,7 +1,13 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { ProviderView } from '@cindy/model-providers';
+import {
+  __resetForTest as resetMemory,
+  clearProviderModelEffort,
+  setProviderModelEffort,
+  setProviderModelMemoryOwner,
+} from '../state/providerModelMemory';
+import type { CatalogModel, ProviderView } from '@cindy/model-providers';
 import { buildUnionRows, UnifiedModelList } from '../components/settings/UnifiedModelList';
 import {
   __resetForTest,
@@ -13,7 +19,13 @@ import {
 const writeFailure = vi.hoisted(() => vi.fn());
 const resolveModelPricePresentation = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/toast', () => ({ toast: { error: writeFailure } }));
-vi.mock('@/lib/modelPricePresentation', () => ({ resolveModelPricePresentation }));
+vi.mock('@/lib/modelPricePresentation', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/lib/modelPricePresentation')>();
+  return {
+    resolveModelPricePresentation: (input: Parameters<typeof actual.resolveModelPricePresentation>[0]) =>
+      input.providerId === 'byok-factory' ? actual.resolveModelPricePresentation(input) : resolveModelPricePresentation(input),
+  };
+});
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, values?: { price?: string }) => values?.price ? `${key} ${values.price}` : key, i18n: { resolvedLanguage: 'en' } }) }));
 vi.mock('../components/ui/confirm-dialog-provider', () => ({
@@ -85,6 +97,7 @@ beforeEach(async () => {
 });
 afterEach(() => {
   cleanup();
+  resetMemory();
   __resetForTest();
   resolveModelPricePresentation.mockReset();
   vi.restoreAllMocks();
@@ -112,7 +125,6 @@ it('search and arrangement never write preferences; bulk selection preserves adv
   });
   render(<UnifiedModelList provider={provider} />);
   fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Gemini 0' } });
-  // Arrangement is a Select field beside the Manage menu.
   Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() });
   fireEvent.keyDown(screen.getByRole('combobox', { name: 'settings.providers.models.manage.arrange' }), { key: 'ArrowDown' });
   fireEvent.click(
@@ -124,7 +136,6 @@ it('search and arrangement never write preferences; bulk selection preserves adv
   expect(enabled('codex')).toBe(true);
   expect(enabled('pi')).toBe(false);
   expect(enabled('pi', 1)).toBe(true);
-  // Clearing acts on all models in this source, even while a search is active.
   await command('hideAll');
   expect(enabled('codex')).toBe(false);
   expect(enabled('pi', 1)).toBe(false);
@@ -148,12 +159,85 @@ it('waits for the shared lock and reports asynchronous write failures', async ()
   } finally { vi.unstubAllGlobals(); }
 });
 
-// 测试价值
-// - 生产入口与可观察结果：真实渲染 UnifiedModelList，断言设置页模型行是否显示价格档和折扣徽标。
-// - Bug／规则依据：本 PR 修复的 displayPricing 展示回归，规则正本为 model-catalog-maintenance.md 的 Gateway 复杂价目展示。
-// - 现有覆盖缺口：DisplayPricingDetails 和 ModelAdvancedDrawer 覆盖详情入口，但没有覆盖列表行的 displayPricing 分支。
-// - 最小失败输入：一个带 displayPricing + currency 的对话模型和一个同样带字段的图像模型，二者共享可用 token 报价。
-// - tier：unit，使用现有 jsdom 渲染 harness，不启动 Electron 或外部服务。
+it('reflects saved effort, mixed engines and reset without reopening the list', () => {
+  setProviderModelMemoryOwner('management');
+  const model: CatalogModel = { ...models[0], efforts: ['low', 'medium', 'high'], defaultEffort: 'high' };
+  const list = render(<UnifiedModelList provider={{
+    ...provider, agents: ['codex', 'pi'], models: {
+      codex: [model], pi: [{ ...model, piApi: 'openai-responses' }],
+    },
+  }} />);
+  const effort = () => list.container.querySelector('[data-model-fact="effort"]')?.textContent;
+  expect(effort()).toBe('effortLevels.high');
+  act(() => setProviderModelEffort('codex', provider.id, model.id, 'medium'));
+  expect(effort()).toBe('effortLevels.high');
+  expect(list.container.querySelector('[data-model-fact="effort"]')?.getAttribute('title'))
+    .toBe('Codex · effortLevels.medium\nPi · effortLevels.high');
+  act(() => setProviderModelEffort('pi', provider.id, model.id, 'medium'));
+  expect(effort()).toBe('effortLevels.medium');
+  act(() => {
+    clearProviderModelEffort('codex', provider.id, model.id);
+    clearProviderModelEffort('pi', provider.id, model.id);
+  });
+  expect(effort()).toBe('effortLevels.high');
+});
+
+it('shows the primary engine effort when different saved levels map from the same choice', () => {
+  setProviderModelMemoryOwner('management');
+  const model: CatalogModel = { ...models[0], efforts: ['low', 'medium', 'high'], defaultEffort: 'high' };
+  setProviderModelEffort('codex', provider.id, model.id, 'medium');
+  setProviderModelEffort('pi', provider.id, model.id, 'high');
+  const { container } = render(<UnifiedModelList provider={{
+    ...provider, agents: ['codex', 'pi'], models: {
+      codex: [model], pi: [{ ...model, efforts: ['high', 'max'], piApi: 'openai-responses' }],
+    },
+  }} />);
+  const effort = container.querySelector('[data-model-fact="effort"]');
+  expect(effort?.textContent).toBe('effortLevels.high');
+  expect(effort?.getAttribute('title')).toBe('Codex · effortLevels.medium\nPi · effortLevels.high');
+});
+
+it('inherits an effort saved on one alias without reporting a difference within Pi', () => {
+  setProviderModelMemoryOwner('management');
+  const model: CatalogModel = {
+    ...models[0], id: 'deepseek-flash', name: 'DeepSeek V4.1 Flash', selectionAliasKey: 'deepseek-flash',
+    efforts: ['low', 'high'], defaultEffort: 'high', piApi: 'openai-completions',
+  };
+  const alias = { ...model, id: 'deepseek-v4-flash' };
+  const customProvider: ProviderView = {
+    ...provider, id: 'direct-ds', name: 'DeepSeek', source: 'user', agents: ['pi'], models: { pi: [model, alias] },
+  };
+  setProviderModelEffort('pi', customProvider.id, alias.id, 'low');
+  const { container } = render(<UnifiedModelList provider={customProvider} />);
+  const efforts = container.querySelectorAll('[data-model-fact="effort"]');
+  expect(efforts).toHaveLength(1);
+  expect(efforts[0].textContent).toBe('effortLevels.low');
+  expect(efforts[0].getAttribute('title')).toBeNull();
+});
+
+it('shows the effective window for the current connection and every chat engine in a merged row', () => {
+  const model = { ...models[0], contextWindow: 272_000 };
+  const view = (id: string, codex?: number, pi?: number): ProviderView => ({
+    ...provider, id, source: 'user', agents: ['codex', 'pi'],
+    models: {
+      codex: [{ ...model, contextWindowOverride: codex }],
+      pi: [{ ...model, piApi: 'openai-responses', contextWindowOverride: pi }],
+    },
+  });
+  const list = render(<UnifiedModelList provider={view('relay')} />);
+  const cell = () => list.container.querySelector('[data-model-fact="context"]')!;
+  expect(cell().textContent).toBe('272,000');
+  list.rerender(<UnifiedModelList provider={view('relay', 525_000, 525_000)} />);
+  expect(cell().textContent).toBe('525,000');
+  list.rerender(<UnifiedModelList provider={view('other')} />);
+  expect(cell().textContent).toBe('272,000');
+  list.rerender(<UnifiedModelList provider={view('relay', 525_000)} />);
+  expect(cell().textContent).toBe('—');
+  expect(cell().getAttribute('title')).toBe('525,000 / 272,000');
+  list.rerender(<UnifiedModelList provider={view('relay')} />);
+  expect(cell().textContent).toBe('272,000');
+});
+
 it('keeps chat pricing marks and hides them for display-priced media rows', () => {
   const displayPricing = { items: [{ label: 'Output', price: 1, unit: 'token', quantity: 1_000_000 }] };
   const chatModel = {
@@ -199,12 +283,42 @@ it('keeps chat pricing marks and hides them for display-priced media rows', () =
   }
 });
 
-// Unit: real standalone entries have empty modalities and no defaultEnabled;
-// classification-only fixtures missed the absent switch and persisted OFF state.
-// Rule (configuration-and-overrides.md「功能型模型只有启用开关」): these models never appear in the
-// model picker, so their one switch is access, not picker visibility. Turning it off must reach
-// the main-side disable store; writing only the renderer visibility map would leave the model
-// callable by every feature that does not read that map.
+it('shows subscription-reference estimates with reminder tooltip on coding plan rows while hiding built-in subscription price columns', () => {
+  const codingPlanProvider: ProviderView = {
+    ...provider,
+    id: 'kimi-code-plan',
+    source: 'user',
+    access: { kind: 'api' },
+    agents: ['claude-code'],
+    models: { 'claude-code': [models[0]], codex: [], pi: [] },
+  };
+  const builtinSubProvider: ProviderView = {
+    ...codingPlanProvider,
+    id: 'anthropic',
+    access: { kind: 'subscription', product: 'Claude.ai' },
+  };
+  resolveModelPricePresentation.mockReturnValue({
+    kind: 'priced',
+    current: {
+      inputPerMtok: 3,
+      outputPerMtok: 15,
+      currency: 'USD',
+      source: 'subscription-reference',
+    },
+  });
+  const rendered = render(<UnifiedModelList provider={codingPlanProvider} />);
+  const inputCell = rendered.container.querySelector('[data-model-fact="input-price"]')!;
+  const outputCell = rendered.container.querySelector('[data-model-fact="output-price"]')!;
+  expect(inputCell.textContent).toBe('$3');
+  expect(outputCell.textContent).toBe('$15');
+  expect(inputCell.getAttribute('title')).toBe('newChat.modelSelector.pricing.subscriptionEstimate');
+  expect(outputCell.getAttribute('title')).toBe('newChat.modelSelector.pricing.subscriptionEstimate');
+
+  rendered.rerender(<UnifiedModelList provider={builtinSubProvider} />);
+  expect(rendered.container.querySelector('[data-model-fact="input-price"]')).toBeNull();
+  expect(rendered.container.querySelector('[data-model-fact="output-price"]')).toBeNull();
+});
+
 it.each(['evaluation', 'rerank'] as const)('standalone %s models have one enable switch that writes access', async mode => {
   const entry = { id: `example-${mode}`, name: 'Standalone model', mode,
     availability: 'available' as const, modalities: { input: [], output: [] } };
@@ -218,7 +332,6 @@ it.each(['evaluation', 'rerank'] as const)('standalone %s models have one enable
   const row = buildUnionRows(view)[0];
   expect(window.electronAPI.maker.setModelDisable).toHaveBeenLastCalledWith(
     { kind: 'model', providerId: 'xd', modelIds: [entry.id], disabled: true });
-  // The row stays where it was with the switch off; the old visibility record is not the store.
   expect(screen.getByRole('switch', { name: entry.name }).getAttribute('aria-checked')).toBe('false');
   expect(isModelEnabled('claude-code', 'xd', row.byAgent['claude-code']!)).toBe(true);
   await act(async () => { fireEvent.click(screen.getByRole('switch', { name: entry.name })); });
@@ -227,10 +340,6 @@ it.each(['evaluation', 'rerank'] as const)('standalone %s models have one enable
   expect(screen.getByRole('switch', { name: entry.name }).getAttribute('aria-checked')).toBe('true');
 });
 
-// PR #11565 review: with only an OpenAI image API key and no chat sign-in, the image channel
-// works while `provider.connected` is false. The switch could turn such a model off but then
-// refused to turn it back on, because re-enabling was tied to the chat connection. Minimal
-// input: a ready media model on a provider whose chat side is not connected. Tier: component.
 it('a function-type model can be switched back on when only its media channel is connected', async () => {
   const entry = { id: 'gpt-image-2', name: 'Standalone model', mode: 'image_generation' as const,
     modalities: { input: [], output: ['image'] } };
@@ -249,9 +358,6 @@ it('a function-type model can be switched back on when only its media channel is
   expect(screen.getByRole('switch', { name: entry.name }).getAttribute('aria-checked')).toBe('true');
 });
 
-// Upgrade path: before the single switch, image/decision/rerank models reused the visibility
-// record and "not shown" meant "features cannot use it". Such a model must still read as off
-// after upgrading, and switching it on must clear that old record.
 it('a function-type model turned off by the old visibility record stays off until switched on', async () => {
   const entry = { id: 'example-legacy', name: 'Standalone model', mode: 'rerank' as const,
     availability: 'available' as const, modalities: { input: [], output: [] } };
@@ -265,4 +371,65 @@ it('a function-type model turned off by the old visibility record stays off unti
   await waitFor(() => expect(isModelEnabled('claude-code', 'xd', row.byAgent['claude-code']!)).toBe(true));
   expect(window.electronAPI.maker.setModelDisable).not.toHaveBeenCalled();
   expect(screen.getByRole('switch', { name: entry.name }).getAttribute('aria-checked')).toBe('true');
+});
+
+
+it('shows the directory facts for a plugin-only model and toggles only its model access', async () => {
+  const model: CatalogModel = {
+    id: 'byok-factory/sonnet', name: 'Factory Sonnet', mode: 'chat', icon: 'claude',
+    contextWindow: 200_000, currency: 'CNY', cost: { input: 5.6, output: 28 }, costDiscount: 0.6,
+    efforts: ['low', 'high', 'max'], defaultEffort: 'high',
+    byokPluginEngine: { wireProtocol: 'anthropic-messages' },
+  };
+  const view: ProviderView = {
+    ...provider, id: 'byok-factory', source: 'organization', agents: ['claude-code'],
+    models: { 'claude-code': [{ ...models[0], defaultEnabled: true }] },
+    byokPluginEngine: { market: 'organization', pluginId: 'c' + 'a'.repeat(24), ghostId: 'droid', name: 'Factory Droid' },
+    byokPluginModels: [model],
+  };
+  render(<UnifiedModelList provider={view} />);
+  const row = screen.getByText(model.name).parentElement!;
+  expect(row.querySelector('[aria-hidden="true"] svg')).not.toBeNull();
+  expect(row.querySelector('[data-price-tier]')).not.toBeNull();
+  expect(row.querySelector('[data-discount-badge]')?.textContent).toContain('60%');
+  for (const [fact, text] of [
+    ['context', '200,000'], ['input-price', '¥5.6'], ['output-price', '¥28'], ['effort', 'effortLevels.high'],
+  ]) {
+    expect(row.querySelector(`[data-model-fact="${fact}"]`)?.textContent).toBe(text);
+  }
+
+  const toggle = () => screen.getByRole('switch', { name: model.name });
+  expect(within(row).getByRole('switch', { name: model.name }).getAttribute('aria-checked')).toBe('true');
+  await command('hideAll');
+  expect(toggle().getAttribute('aria-checked')).toBe('true');
+  expect(window.electronAPI.maker.setModelDisable).not.toHaveBeenCalled();
+
+  await act(async () => { fireEvent.click(toggle()); });
+  expect(toggle().getAttribute('aria-checked')).toBe('false');
+  await act(async () => { fireEvent.click(toggle()); });
+  expect(toggle().getAttribute('aria-checked')).toBe('true');
+  expect(vi.mocked(window.electronAPI.maker.setModelDisable).mock.calls).toEqual([
+    [{ kind: 'model', providerId: view.id, modelIds: [model.id], disabled: true }],
+    [{ kind: 'model', providerId: view.id, modelIds: [model.id], disabled: false }],
+  ]);
+});
+
+
+it.each([false, true])('shows upstream access required for a plugin-only model (disabled: %s)', disabled => {
+  const model: CatalogModel = {
+    ...models[0], id: 'factory/sonnet', name: 'Factory Sonnet', mode: 'chat', disabled,
+    availability: 'requires_payment', upstreamAccess: { state: 'requires_application', reason: 'not_listed' },
+    byokPluginEngine: { wireProtocol: 'anthropic-messages' },
+  };
+  const view: ProviderView = {
+    ...provider, id: 'byok-factory', source: 'organization', agents: [], models: {},
+    byokPluginEngine: { market: 'organization', pluginId: 'c' + 'a'.repeat(24), ghostId: 'droid', name: 'Factory Droid' },
+    byokPluginModels: [model],
+  };
+  render(<UnifiedModelList provider={view} />);
+  const row = within(screen.getByText(model.name).parentElement!);
+  expect(row.getByText('settings.providers.models.upstreamApplicationRequired')).toBeTruthy();
+  expect(row.queryByText('settings.providers.models.paymentRequired')).toBeNull();
+  expect(row.queryByText('settings.providers.models.paymentUnlock')).toBeNull();
+  expect((row.getByRole('switch') as HTMLButtonElement).disabled).toBe(true);
 });

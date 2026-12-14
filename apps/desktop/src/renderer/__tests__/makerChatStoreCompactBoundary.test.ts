@@ -1,9 +1,3 @@
-/**
- * compact_boundary can arrive once from transcript replay and again from the
- * live stream. The renderer must treat a provider boundary id as idempotent so
- * the duplicate cannot finish work that started after the first boundary.
- */
-
 import { describe, expect, it } from 'vitest';
 
 import { EMPTY_SESSION_STATE, handleStreamEvent, type ChatMessage } from '@/lib/makerChatStore';

@@ -3,11 +3,6 @@ import { resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-/**
- * 顶部会话标题菜单(SessionContentHeader)与侧栏会话右键菜单(SessionItem / SessionCard)
- * 的条目一致性回归:三处必须使用同一组 sessionMenu.* 动作(产品要求各处菜单
- * 保持一致)。任何一边单独增删菜单项都会让本测试失败,提醒同步另一边。
- */
 const ccAgentDir = resolve(__dirname, '..', 'features', 'cc-agent');
 const headerSource = readFileSync(resolve(ccAgentDir, 'SessionContentHeader.tsx'), 'utf8');
 const sessionItemSource = readFileSync(resolve(ccAgentDir, 'sidebar', 'SessionItem.tsx'), 'utf8');

@@ -1,13 +1,3 @@
-/**
- * `agent-<date>.ndjson`（proxy 流）读侧的隐私锁。
- *
- * 这条流的危险性和 main 流不是一个量级：**proxy 自己就会把请求体与上游错误体写进日志上下文**，
- * 而 `logger.emit()` 用 `util.format(...args)` 把上下文对象渲染进 `msg`。所以「取整条 msg +
- * 正则兜底」等于把 prompt 原文一起带走（2026-08-04 review P1）。
- *
- * 现在的口径是**逐字段重建**：等级闸 + 标记截断 + 标量字段白名单。本文件锁的就是
- * 「名单外的东西没有出口」这件事，而不是「某几个正则能抹掉它」。
- */
 import { describe, expect, it } from 'vitest';
 
 import { __testing, parseAgentLogText } from '../agentLogReader';
@@ -21,7 +11,6 @@ const { rebuildProxyMsg, isProxyScope, parseNdjsonTimestamp, MAX_MARKER_CHARS } 
 
 const TS = new Date(2026, 7, 4, 10, 0, 0).getTime();
 
-/** 造一行 NDJSON，字段与 logger.writeAgentRecord 一致。 */
 function ndjson(over: Record<string, unknown> = {}): string {
   return JSON.stringify({
     ts: TS,
@@ -40,10 +29,6 @@ function parse(lines: string[]): ReturnType<typeof parseAgentLogText> {
   return parseAgentLogText(lines.join('\n'), { fromFileStart: true });
 }
 
-/**
- * proxy 真实会写的两条带 body 的记录，形状抄自
- * `packages/anthropic-compat-proxy/src/server.ts`（`util.format` 渲染后的样子）。
- */
 const PROMPT = '用户的私密对话正文 + 被读进上下文的文件内容';
 const INBOUND_WITH_BODY =
   "▶ inbound request from client { reqId: 'r-1', method: 'POST', " +
@@ -87,7 +72,6 @@ describe('字段白名单：名单外的键没有出口', () => {
     expect(msg).not.toContain(PROMPT);
     expect(msg).not.toContain('body');
     expect(msg).not.toContain('messages');
-    // 白名单里的标量照常带出 —— 这条流的价值就在状态码与错误类型。
     expect(msg).toContain('status=400');
     expect(msg).toContain('errorType=invalid_request_error');
     expect(msg).toContain('reqId=r-2');
@@ -127,7 +111,6 @@ describe('字段白名单：名单外的键没有出口', () => {
   });
 
   it('值的形状不匹配就当没有（不给写日志的人决定「这个值安全」）', () => {
-    // status 不是三位数字、reqId 带空格与中文:两条都不该带出。
     const msg = "x { status: 'unknown', reqId: 'r 4 中文' }";
     const out = parse([ndjson({ msg })]).records[0].msg;
     expect(out).not.toContain('status=');
@@ -173,7 +156,6 @@ describe('双闸：source 与 scope', () => {
     expect(isProxyScope('cc-proxy')).toBe(true);
     expect(isProxyScope('cc-proxy/req')).toBe(true);
     expect(isProxyScope('codex-proxy:upstream')).toBe(true);
-    // 前缀相同但不是同一个 scope —— 不能被 startsWith 蒙过去。
     expect(isProxyScope('cc-proxyish')).toBe(false);
     expect(isProxyScope('not-cc-proxy')).toBe(false);
   });
@@ -193,13 +175,7 @@ describe('parseNdjsonTimestamp', () => {
   });
 });
 
-/**
- * 2026-08-04 review P2 的回归锁：崩溃补传读超大 `agent-*.ndjson` 时用 `findOffsetAtOrBefore`
- * 定位，但它原先只认 main 记录头。喂 NDJSON 会一条时间戳都解不出 ⇒ 二分恒收敛到 0 ⇒ 读窗口
- * 错定在最旧记录、彻底错过崩溃现场。这里锁「NDJSON 解析器能定位、main 解析器不能」这对。
- */
 describe('findOffsetAtOrBefore：NDJSON 需要 NDJSON 时间戳解析器', () => {
-  /** 造一个 ~200KB 的 NDJSON 文件，时间戳从 base 起每行 +1s。 */
   function ndjsonFile(base: number, count: number): { file: RandomAccessFile; buf: Buffer } {
     const lines: string[] = [];
     for (let i = 0; i < count; i += 1) {
@@ -227,11 +203,10 @@ describe('findOffsetAtOrBefore：NDJSON 需要 NDJSON 时间戳解析器', () =>
   const BASE = new Date(2026, 7, 4, 0, 0, 0).getTime();
 
   it('NDJSON 解析器：定位到目标时刻附近，而不是文件开头', async () => {
-    const { file, buf } = ndjsonFile(BASE, 1000); // ~220KB
-    const target = BASE + 800 * 1000; // 第 800 行附近
+    const { file, buf } = ndjsonFile(BASE, 1000);
+    const target = BASE + 800 * 1000;
     const offset = await findOffsetAtOrBefore(file, target, parseNdjsonTimestamp);
 
-    // 落在文件中后段(不是 0),且该偏移处之后第一条记录的时间戳不晚于目标。
     expect(offset).toBeGreaterThan(buf.length / 2);
     const tail = buf.subarray(offset).toString('utf8');
     const firstFull = tail.slice(tail.indexOf('\n') + 1).split('\n')[0];

@@ -1,8 +1,6 @@
 import Foundation
 import Network
 
-/// Intentionally HTTP/1 GET/HEAD only: one bounded request per connection, no uploads or listing.
-/// Resources come from the legacy manifest or an on-demand callback on the supplied serial queue.
 final class HtmlSnapshotServer {
   enum Failure: Error { case invalid, stopped }
   private let listener: NWListener
@@ -86,7 +84,6 @@ final class HtmlSnapshotServer {
     let id = UUID()
     clients[id] = connection
     connection.start(queue: queue)
-    // Bound slow headers, remote resource preparation and stalled response readers.
     let timeout = DispatchWorkItem { [weak self] in self?.close(id) }
     clientTimeouts[id] = timeout
     queue.asyncAfter(deadline: .now() + (onRequest == nil ? 15 : 7200), execute: timeout)
@@ -168,9 +165,6 @@ final class HtmlSnapshotServer {
     serve(id, url, mime, first[0] == "HEAD")
   }
 
-  /// Keep an outstanding read after handing the resource to the async owner.
-  /// WebView cancellation closes the socket while the owner may still be waiting;
-  /// closing the request immediately lets the owner release its shared transfer.
   private func watchDisconnect(_ id: UUID) {
     clients[id]?.receive(minimumIncompleteLength: 1, maximumLength: 4096) { [weak self] _, _, ended, error in
       guard let self, self.clients[id] != nil else { return }
@@ -185,7 +179,6 @@ final class HtmlSnapshotServer {
       values.isRegularFile == true, values.isSymbolicLink != true, let size = values.fileSize,
       let file = try? FileHandle(forReadingFrom: url)
     else { send(id, status: 404); return }
-    // HTML was decoded and guarded before publication, and is now always UTF-8.
     let contentType = mime == "text/html" ? "text/html; charset=utf-8" : mime
     let head = responseHead(200, length: size, extra: "Content-Type: \(contentType)\r\n")
     clients[id]?.send(content: Data(head.utf8), completion: .contentProcessed { [weak self] error in

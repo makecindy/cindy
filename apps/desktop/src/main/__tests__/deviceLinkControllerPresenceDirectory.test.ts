@@ -75,8 +75,6 @@ function createHarness() {
 }
 
 describe('controller presence directory snapshot', () => {
-  // App routing, unit: cold directory seeding passes app to the same metadata
-  // cache used by live presence. Previous tests only retained platform.
   it('passes App identity through online and offline directory seeding', () => {
     const h = createHarness();
     h.apply([{ deviceId: 'friend', online: true, platform: 'darwin', app: 'cindy-friend' }]);
@@ -84,9 +82,6 @@ describe('controller presence directory snapshot', () => {
     h.apply([{ deviceId: 'friend', online: false, platform: 'darwin', app: 'cindy-friend' }]);
     expect(h.appByDevice.get('friend')).toBe('cindy-friend');
   });
-  // Unit: group RPC availability outlives transient relay loss only on a
-  // bounded, already-authenticated path. Only an online false bit is a fresh
-  // control-off; offline rows mask the flag and must keep verified availability.
   it.each([
     ['keeps a known usable group path', { online: false, remoteControlEnabled: true }, true, true,
       { directOnline: true, online: true, available: true }],
@@ -98,8 +93,6 @@ describe('controller presence directory snapshot', () => {
       { directOnline: true, online: true, available: true }],
     ['keeps a previously refused peer unavailable while offline', { online: false, remoteControlEnabled: false }, true, false,
       { directOnline: true, online: true, available: false }],
-    // An authenticated, reliable direct path was accepted while control was enabled;
-    // unknown in-memory availability is not an explicit refusal.
     ['treats an authenticated retained path as prior control evidence', { online: false, remoteControlEnabled: true }, true, undefined,
       { directOnline: true, online: true, available: true }],
     ['allows a freshly controllable peer to recover', { online: true, remoteControlEnabled: true }, false, false,
@@ -109,9 +102,6 @@ describe('controller presence directory snapshot', () => {
   });
 
 
-  // A stale REST directory may claim online only from the target's current,
-  // authenticated data path; unknown/false presence, explicit denial, local
-  // opt-out and incomplete link readiness stay conservative.
   it.each([
     ['healthy relay data path', { linkStatus: 'online' as const, linkReady: true, offlineDirect: false,
       presenceAvailable: true, revoked: false, locallyDisabled: false }, true],
@@ -133,14 +123,6 @@ describe('controller presence directory snapshot', () => {
     expect(isVerifiedControllerDataPath(proof)).toBe(expected);
   });
 
-  /**
-   * 测试价值
-   * - 生产入口与可观察结果：projectDirectDataDeviceIds；renderer 只收到普通 peer 且通过权限证明的目标。
-   * - Bug/规则依据：getDirectDataDeviceIds 仅 direct+linkReady 会把 explicit disabled/revoked 目标报告为 connected。
-   * - 现有覆盖缺口：既有表只测 isVerifiedControllerDataPath，未测 scoped peer 过滤和列表投影组合。
-   * - 最小失败输入：['verified','denied','share:guest']，available 仅 verified；旧实现会把 share:guest 透出。
-   * - tier：unit（纯函数）。
-   */
   it('reports direct readiness only for ordinary targets with a verified data path', () => {
     expect(projectDirectDataDeviceIds(['verified', 'denied', 'share:guest'], id => id === 'verified'))
       .toEqual(['verified']);
@@ -451,9 +433,6 @@ describe('controller presence directory snapshot', () => {
 });
 
 
-// Execute the actual Main presence-list adapter with injected module bindings.
-// This keeps the index.ts early return and callback wiring in the test instead
-// of reimplementing the adapter as a pure helper copy.
 function createPresenceListAdapter(status: 'connecting' | 'online' | 'stopped', tornDown = false) {
   clearControllerPlatforms();
   const source = ts.createSourceFile('index.ts', readFileSync(resolve(process.cwd(), 'src/main/device-link/index.ts'), 'utf8'), ts.ScriptTarget.Latest, true);
@@ -490,9 +469,6 @@ describe('Main presence-list control evidence', () => {
     deviceId, name: deviceId, online, remoteControlEnabled, platform: 'darwin', isSelf: false,
   });
 
-  // Mixed-version routing, unit: execute the real Main directory adapter.
-  // Existing cases only tested control evidence while connecting; a known
-  // Friend going offline then returning without app must not trigger Cindy sync.
   it('keeps Cindy-only online work off for a known App when later directory rows omit app', () => {
     const h = createPresenceListAdapter('online');
     const presenceRow = (deviceId: string, online: boolean, app?: string) => ({ deviceId, online, platform: 'darwin', app });

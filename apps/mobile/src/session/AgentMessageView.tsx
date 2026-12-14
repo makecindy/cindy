@@ -1,15 +1,7 @@
-/**
- * A message another agent sent into this task (Orca Lead / Worker reports), on the reply side:
- * one sender row (icon + role), a thin rail from the icon down the body, and the body in reply
- * Markdown. A body taller than about five lines folds with a soft fade until the sender row or the
- * chevron under it is tapped; a short one shows whole with no expand control. Same rules as
- * Desktop `AgentMessage` (docs/product-rules/message-source.md).
- */
 import { useCallback, type ReactNode } from 'react';
 import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { ArrowUpRight, Bot, ChevronDown, Crown, Forward, TriangleAlert, Zap } from 'lucide-react-native';
-import type { TFunction } from 'i18next';
 import type { MessageSender, MessageSenderDisplay } from '@cindy/maker-shared/message-sender';
 
 import { Text } from '@/components/AppText';
@@ -20,20 +12,13 @@ import { fontWeight, lineHeight, spacing, typeScale } from '@/theme/tokens';
 import { useWallpaper } from '@/theme/wallpaper';
 import { useFoldableExpandedState } from '@/session/expandedBlockMemory';
 import { useRowStateHook } from '@/session/listRowState';
+import { agentSenderName } from './messageSourceLabels';
+export { agentSenderName } from './messageSourceLabels';
 
-/** Lines of reply text a folded body keeps. */
 export const AGENT_MESSAGE_FOLDED_LINES = 5;
 const ROW_HEIGHT = 24;
-/** 44pt touch target around the 24pt sender row, without making the row taller. */
 const ROW_HIT_SLOP = { top: 10, bottom: 10, left: 4, right: 4 } as const;
 const GLYPH_BOX = 16;
-
-export function agentSenderName(sender: MessageSender, t: TFunction): string {
-  if (sender.kind === 'lead') return t('interaction.collab.sender.lead');
-  if (sender.kind === 'worker') return sender.role ?? t('interaction.collab.sender.worker');
-  if (sender.kind === 'workers') return t('interaction.collab.sender.workers', { count: sender.count });
-  return [sender.buddyName, sender.title].filter(Boolean).join(' · ') || t('interaction.collab.sender.task');
-}
 
 export function AgentMessageView({
   sender,
@@ -45,11 +30,8 @@ export function AgentMessageView({
 }: {
   sender: MessageSender;
   display: MessageSenderDisplay;
-  /** Stable per message: the expanded state survives list recycling and re-grouping. */
   blockKey: string;
-  /** The reply text's line height (follows the reading size). */
   bodyLineHeight: number;
-  /** Opens the sender's task; absent when the host gave no sender task. */
   onOpen?: () => void;
   renderBody: (text: string) => ReactNode;
 }) {
@@ -66,9 +48,6 @@ export function AgentMessageView({
   const foldable = expanded || overflowing;
   const cut = !expanded && overflowing;
   const failed = display.autoReport === 'failed';
-  // The body's natural height. A plain child View under the folded maxHeight is clamped to that height by Yoga
-  // on device, so it can never report more than the fold; a ScrollView's content container is unconstrained
-  // vertically and reports the real height through onContentSizeChange (iPhone acceptance, 2026-12-04).
   const onContentSizeChange = useCallback((_width: number, rawHeight: number) => {
     const height = Math.ceil(rawHeight);
     setMeasured((current) => current.key === blockKey && current.height === height ? current : { key: blockKey, height });
@@ -137,8 +116,6 @@ export function AgentMessageView({
         <View pointerEvents="none" style={[styles.rail, { backgroundColor: failed ? colors.statusError : colors.border }]}
           testID="message.agentMessage.rail" />
         <View style={styles.bodyFrame}>
-          {/* Never scrolls: it only clips the folded body and measures the whole one. Keyed by the message so a
-              recycled row remounts and reports its own content size even when the height happens to match. */}
           <ScrollView
             key={blockKey}
             scrollEnabled={false}

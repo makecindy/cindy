@@ -61,6 +61,7 @@ export const getAppShortcutCombos = (id: AppShortcutId) =>
 export const getAppShortcutOverrides = () => overrides;
 export const getAppShortcutGlobalFailures = (): AppShortcutId[] => [];
 export const getAppShortcutPlatform = () => 'darwin';
+export const getAppShortcutLinuxX11 = () => false;
 export const subscribeAppShortcuts = (cb: () => void) => {
   listeners.add(cb);
   return () => listeners.delete(cb);
@@ -88,7 +89,12 @@ export const useCCSessions = () => ({
 });
 
 export const useRemoteProjectSessions = () => [];
+export const useRemoteDevices = () => [];
+export const useRemoteBootstrapFailedDeviceIds = () => new Set<string>();
+export const useRemoteBootstrapLoadingDeviceIds = () => new Set<string>();
+export const requestRemoteSessionStatus = noop;
 export const getSessionDeviceId = () => undefined;
+export const isRemoteDeviceMarkedDisconnected = () => false;
 export const remoteProjectsStore = {
   getDeviceName: () => undefined,
   getDeviceSessions: () => [],

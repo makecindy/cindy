@@ -1,10 +1,8 @@
-/** 统一设置卡片结构：主标题、副标题、操作区和正文。 */
 import type { LucideIcon } from 'lucide-react';
 import type { ReactNode } from 'react';
 
 import { cn } from '@/lib/utils';
 
-/** 供需要自绘正文外壳的自动化卡片复用。 */
 export const BOT_SETTINGS_BLOCK_CLASS =
   'scroll-mt-6 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] p-5';
 
@@ -16,9 +14,7 @@ export function BotSettingsBlockHeading({
 }: {
   icon: LucideIcon;
   title: string;
-  /** 只在这一块还空着的时候传。有内容了就别传 —— 见文件头第 2 条。 */
   hint?: string | undefined;
-  /** 标题行右端的操作(刷新、新建…)。没有就不占位。 */
   action?: ReactNode;
 }) {
   return (

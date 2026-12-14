@@ -7,7 +7,6 @@ import type { PluginUiAttachmentResult } from '../../shared/pluginUi';
 import { ghostInstallApprovalToken, GHOST_HANDOFF_MAX_BYTES_PER_FILE } from '../../shared/ghost';
 import { readPluginUiEntries } from './PluginUiContributions';
 
-/** Runs only from a user's add event; no subscription or input listener exists. */
 export async function processPluginUiAttachment(file: AttachedFile, sessionId: string | null, signal: AbortSignal,
   readBytes: () => Promise<Uint8Array>, current: () => boolean): Promise<PluginUiAttachmentResult | null> {
   const entries = readPluginUiEntries('composer.attachment');
@@ -25,7 +24,6 @@ export async function processPluginUiAttachment(file: AttachedFile, sessionId: s
     try {
       const result = await window.electronAPI.maker.mcpApps(sessionId, { op: 'plugin-action', instanceId: entry.instanceId,
         id: entry.contribution.id, requestId, input: { attachment: { name: file.name, bytes, size: file.size, mimeType: file.mimeType } } }) as PluginUiAttachmentResult;
-      // Roster broadcasts recreate entries without changing the approved provider.
       if (signal.aborted || !current() || !readPluginUiEntries('composer.attachment').some(candidate =>
         candidate.instanceId === entry.instanceId && candidate.contribution.id === entry.contribution.id &&
         candidate.ghost.dir === entry.ghost.dir &&

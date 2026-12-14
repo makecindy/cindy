@@ -67,21 +67,15 @@ export default {
       const exportRoster = page.getByRole('button', { name: await ui.t('providerShare.manage.exportRoster') });
       if (ui.case !== 'owner-remote') await exportRoster.waitFor({ state: 'visible' });
       else assert.equal(await exportRoster.count(), 0);
-      // 2026-11-11: a duplicate account Fast card shrank into a line below the page title.
-      // Render the real page with a subscription group (previous fixture had no provider).
-      // UI tier: local account control stays in provider details; remote management keeps its account control.
       const fast = page.getByRole('switch', { name: await ui.t('subscriptionFastPolicy.label'), exact: true });
       assert.equal(await fast.count(), ui.case === 'owner-remote' ? 2 : 1);
       if (ui.case === 'owner-remote') {
-        // A switch inside the collapsed card still has a box, but cannot actually be hit.
         assert.equal(await fast.first().evaluate(element => {
           const box = element.getBoundingClientRect();
           const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
           return hit === element || element.contains(hit);
         }), true);
       }
-      // The owner page reads run limits (including idle reclaim) on mount. A missing fixture
-      // reply would turn that read into a forbidden operation and render an error.
       const idleMinutes = page.getByTestId('remote-agent-limit-idleMinutes');
       await idleMinutes.waitFor();
       assert.equal(await idleMinutes.inputValue(), '30');

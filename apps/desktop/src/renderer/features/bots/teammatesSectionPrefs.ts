@@ -4,10 +4,6 @@ import {
   writeSidebarOwnerStorage,
 } from '@/lib/sidebarOwnerStorage';
 
-/**
- * 侧栏「伙伴」段的收起状态,按账号存在本机。默认展开:只有用户点过收起才写入
- * override(`collapsed`);再次展开时写回 `expanded`,不复制默认值以外的状态。
- */
 const KEY = 'sidebar.teammatesSection.v1';
 
 export function readTeammatesSectionCollapsed(ownerId: string | null): boolean {
@@ -90,7 +86,6 @@ export function writePinnedBotGroups(
   pinnedById: Readonly<Record<string, number>>,
 ): boolean {
   if (!ownerId || !writeSidebarOwnerStorage(PINNED_BOT_GROUPS_KEY, ownerId, JSON.stringify(normalizePinnedGroups(pinnedById)))) return false;
-  // Other windows get the native storage event. Notify the sidebar in the writing window too.
   window.dispatchEvent(new StorageEvent('storage', { key: sidebarOwnerStorageKey(PINNED_BOT_GROUPS_KEY, ownerId) }));
   return true;
 }

@@ -1,13 +1,11 @@
-/**
- * Classify a failed `maker:schedule:run-now` call that may have been accepted.
- *
- * Writes are never replayed, and the Host keeps executing a run whose caller
- * disconnected. Only the Host can know the request arrived without answering, so
- * it reports RESULT_UNKNOWN (never a transport code) for that case. The run
- * record is the source of truth, and the window must not present it as a failure.
- */
 import { extractIpcError } from '../../../../shared/ipcError';
 
+const LINK_HANDSHAKE_TIMEOUT_RE = /\bno link-accept\b/i;
+
 export function isUnknownRunNowOutcome(error: unknown): boolean {
-  return extractIpcError(error)?.code === 'RESULT_UNKNOWN';
+  const ipc = extractIpcError(error);
+  if (!ipc) return false;
+  if (ipc.code === 'RESULT_UNKNOWN' || ipc.code === 'REMOTE_RESULT_UNKNOWN') return true;
+  if (ipc.code === 'DEVICE_LINK_TIMEOUT') return !LINK_HANDSHAKE_TIMEOUT_RE.test(ipc.message);
+  return false;
 }

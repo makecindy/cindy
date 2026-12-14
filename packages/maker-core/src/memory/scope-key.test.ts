@@ -1,12 +1,3 @@
-/**
- * buildMemoryScopeKey / memoryScopeDirName — Maker Memory 的 store 定位键与
- * 落盘目录名规则:
- *  - 本地会话原样用 workdir(既有存储目录不迁移,目录名走 sanitizeWorkdir);
- *  - SSH remote 会话用 `ssh:<hostId>:<workdir>` 复合键,目录名走碰撞安全的
- *    hash 形态 — 有损的 sanitizeWorkdir 会让 `ssh:prod:/repo` 与本地路径
- *    `/ssh/prod:/repo` 撞成同一目录 (review R4 P2)。
- */
-
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -28,7 +19,6 @@ describe('buildMemoryScopeKey', () => {
   });
 
   it('key 对 (hostId, workdir) 是单射 — 分隔符拼接歧义回归 (review R5 P2)', () => {
-    // 裸拼接时这两组会撞成同一个 `ssh:prod:/x:/repo`。
     const a = buildMemoryScopeKey('/x:/repo', 'prod');
     const b = buildMemoryScopeKey('/repo', 'prod:/x');
     expect(a).not.toBe(b);
@@ -70,12 +60,10 @@ describe('memoryScopeDirName', () => {
   });
 
   it('远端键的目录名对 sanitize 撞车免疫 (review R4 P2 回归)', () => {
-    // sanitizeWorkdir 有损:这两个 key 的 sanitize 结果相同, 目录名必须不同。
-    const remote = buildMemoryScopeKey('/repo', 'prod'); // ssh:prod:/repo
-    const localTrap = buildMemoryScopeKey('/ssh/prod:/repo'); // 本地路径
-    expect(sanitizeWorkdir(remote)).toBe(sanitizeWorkdir(localTrap)); // 前提成立
+    const remote = buildMemoryScopeKey('/repo', 'prod');
+    const localTrap = buildMemoryScopeKey('/ssh/prod:/repo');
+    expect(sanitizeWorkdir(remote)).toBe(sanitizeWorkdir(localTrap));
     expect(memoryScopeDirName(remote)).not.toBe(memoryScopeDirName(localTrap));
-    // hostId 含冒号 (SSH alias 未限制冒号) 也互不相撞。
     const tricky = buildMemoryScopeKey('/repo', 'prod:/x');
     expect(memoryScopeDirName(tricky)).not.toBe(memoryScopeDirName(remote));
   });
@@ -86,7 +74,6 @@ describe('memoryScopeDirName', () => {
     expect(dir.length).toBeLessThanOrEqual(64);
     expect(dir).toMatch(/^ssh-.*-[0-9a-f]{16}$/);
     expect(dir).not.toMatch(/[\\/:]/);
-    // 同 key 稳定 (目录名是持久事实, 不能随进程变)。
     expect(memoryScopeDirName(long)).toBe(dir);
   });
 });

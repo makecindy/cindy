@@ -1,8 +1,14 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { createFeishuIM } from '@cindy/im';
+import { createHostFeishuRegistrationSource } from './agent/im-personal-sources.js';
+import { hostOutbound } from './outbound.mjs';
 import path from 'node:path';
-import { createPersonalFeishuTransport } from '../../desktop/src/main/im/feishu/personalTransport.js';
+import type { ImControlScope } from './im-control.js';
+import type { createPersonalFeishuTransport } from '../../desktop/src/main/im/feishu/personalTransport.js';
 import { dataOwnerStorageKey } from '../../desktop/src/main/appSessionState.js';
 import { createOwnerScopedImSecretStore } from '../../desktop/src/main/im/ownerScopedSecretStore.js';
 import { createSerializedConnectionLifecycle } from '../../desktop/src/main/im/connectionLifecycle.js';
+import { personalFeishuReply } from '../../desktop/src/main/im/shared/botImConnectionStore.js';
 import { imChatMembersAllowed } from '../../desktop/src/main/im/shared/chatSettingsStore.js';
 import { createLogger } from '../../desktop/src/main/logger.js';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
@@ -23,7 +29,7 @@ export interface HostFeishuPorts {
   files: ImHost['files'];
   attach(im: Feishu): { drain(): Promise<void>; unregister(): void };
   onDisconnect?(): void;
-  /** Test seam replacing FeishuIM. The Host entry points and owner vault still run. */
+  onStatusInvalidated?(): void;
   createIm?: typeof createPersonalFeishuTransport;
 }
 
@@ -38,17 +44,18 @@ export function createHostFeishu(ports: HostFeishuPorts) {
     if (!ports.isCurrent()) return false;
     try { ports.assertWritable(); return true; } catch { return false; }
   };
-  const { secrets } = createOwnerScopedImSecretStore({
+  const createSecrets = (readOnlyRecovery: boolean) => createOwnerScopedImSecretStore({
+    readOnlyRecovery,
     userDataDir: () => ports.profileDir,
     ownerStorageKey: () => available() ? dataOwnerStorageKey(ports.ownerId) : null,
     isAvailable: available,
     encrypt: value => ports.credentials.encrypt(value),
     decrypt: value => ports.credentials.decrypt(value),
-  });
+  }).secrets;
+  const secrets = createSecrets(false);
+  const readStatusSecret = createSecrets(true).read;
   const safeLog: NonNullable<ImHost['createLogger']> = () => {
     const scoped = createLogger('host:feishu-transport');
-    // SDK and Open Platform errors may contain the app secret. Keep transport
-    // diagnostics in the owner log without forwarding arbitrary platform text.
     return {
       trace() {}, debug() {},
       info: () => scoped.info('Feishu transport event'),
@@ -57,22 +64,42 @@ export function createHostFeishu(ports: HostFeishuPorts) {
       fatal: () => scoped.error('Feishu transport failure'),
     };
   };
+  type Run = { check(): void; status(payload: unknown): void };
+  const runs = new AsyncLocalStorage<Run>();
+  const registration = createHostFeishuRegistrationSource();
   const host: ImHost = {
     secrets,
-    ipc: { throwIpcError, handle() {}, broadcast() {} },
+    ipc: { throwIpcError, handle: registration.handle, broadcast(channel, payload) {
+      const run = runs.getStore();
+      if (!run || channel !== 'feishuBot:registration-status') return;
+      try { run.check(); } catch { return; }
+      run.status(payload);
+    } },
     paths: { feishuMediaDir: path.join(ports.profileDir, 'cc-agent', 'feishu-media') },
     media: ports.media,
     files: ports.files,
-    // Personal credentials are entered with the CLI; app registration stays in
-    // the Desktop UI and this Host never uses its HTTP registration endpoint.
-    async httpPostForm() { throw new Error('Feishu app registration is unavailable in Host'); },
+    async httpPostForm(url, form) {
+      const run = runs.getStore();
+      if (!run) throwIpcError('PRECONDITION_FAILED', 'No active Feishu registration');
+      run.check();
+      const { response, release } = await hostOutbound.guardedOutboundFetch(url,
+        { method: 'POST', body: form, redirect: 'error' }, run.check, undefined, run.check);
+      try {
+        const body: unknown = await response.json();
+        run.check();
+        return { status: response.status, body };
+      } finally { await release(); }
+    },
     createLogger: safeLog,
   };
-  const im = (ports.createIm ?? createPersonalFeishuTransport)(host, {
+  const im = (ports.createIm ?? ((h, opts) => createFeishuIM(h, { ...opts, ipc: true, registerAsDefault: false, redactRestErrors: true })))(host, {
     shouldAnnounceLifecycle: () => ports.isCurrent(),
+    resultOnlyReplies: () => ports.isCurrent() && personalFeishuReply()?.progressCard === false,
+    reactionsEnabled: () => ports.isCurrent() && personalFeishuReply()?.reactions !== false,
     guests: chatId => imChatMembersAllowed('feishu', im.getBotAppId() ?? '', chatId, ports.ownerRoot),
   });
   const attached = ports.attach(im);
+  const unsubscribe = ports.onStatusInvalidated && im.onSettingsStateChange(ports.onStatusInvalidated);
   let initialized = false;
   const lifecycle = createSerializedConnectionLifecycle({
     async startConnection() {
@@ -83,35 +110,81 @@ export function createHostFeishu(ports: HostFeishuPorts) {
     stopConnection: () => im.pause(),
     onStartError: () => log.warn('Feishu connection could not start'),
   });
-  const assertCurrent = () => {
+  const assertOwner = () => {
     if (!ports.isCurrent()) throwIpcError('NOT_FOUND', 'Account changed');
+  };
+  const assertCurrent = () => {
+    assertOwner();
     ports.assertWritable();
   };
-  const mutate = <T>(action: () => Promise<T>) => lifecycle.runWhileStarted(async () => {
+  const mutate = <T>(action: () => Promise<T>, assertDelivery?: () => void) => lifecycle.runWhileStarted(async () => {
     assertCurrent();
     const result = await action();
-    assertCurrent();
+    assertOwner();
+    if (assertDelivery) assertDelivery();
+    else ports.assertWritable();
     return result;
   });
-  const project = () => {
+  const project = (nativeClient = false) => {
     const status = im.getStatus();
-    const appId = secrets.read('feishu_bot_app_id');
-    const appSecret = secrets.read('feishu_bot_app_secret');
-    const service = secrets.read('feishu_bot_service');
+    const appId = readStatusSecret('feishu_bot_app_id');
+    const appSecret = readStatusSecret('feishu_bot_app_secret');
+    const service = readStatusSecret('feishu_bot_service');
+    const ownerOpenId = im.getOwnerOpenId();
     return {
       status: { kind: status.kind, ...(status.kind === 'error' ? { code: 'FEISHU_CONNECTION_FAILED' } : {}) },
       appId: appSecret && storedAppId(appId) ? appId : null,
       service: service === 'lark' ? 'lark' as const : 'feishu' as const,
-      ownerConfigured: Boolean(im.getOwnerOpenId()),
+      ownerConfigured: Boolean(ownerOpenId),
+      ...(nativeClient ? { ownerOpenId: safeOwnerOpenId(ownerOpenId) ? ownerOpenId : null } : {}),
     };
   };
   return {
     isConnected: () => available() && im.getStatus().kind === 'connected',
+    regionalRegistration(check: () => void, status: Run['status']) {
+      check();
+      im.registerIpc();
+      const invoke = registration.registration();
+      if (!invoke) throwIpcError('PRECONDITION_FAILED', 'Feishu registration is unavailable');
+      return (channel: Parameters<typeof invoke>[0], payload: unknown) => lifecycle.runWhileStarted(async () => {
+        check();
+        const input = payload as { service?: unknown; runId?: unknown; assertWritable?: () => void } | null;
+        const validate = () => { check(); input?.assertWritable?.(); };
+        validate();
+        const result = await runs.run({ check: validate, status }, () =>
+          invoke(channel, { service: input?.service, runId: input?.runId, assertWritable: validate }));
+        check();
+        return result;
+      });
+    },
+    personalFeishuIm(check: () => void) {
+      check();
+      return {
+        getStatus() { check(); return im.getStatus(); },
+        getOwnerOpenId() { check(); return im.getOwnerOpenId(); },
+        getBotAppId() { check(); return im.getBotAppId(); },
+      };
+    },
+    regionalPersonal(check: () => void, busy: () => boolean) {
+      check();
+      const run = (action: () => Promise<unknown>) => lifecycle.runWhileStarted(async () => {
+        check();
+        await action();
+        check();
+      });
+      return {
+        identity() { check(); return im.getBotAppId() ?? readStatusSecret('feishu_bot_app_id'); },
+        isBusy() { check(); return busy(); },
+        stop: () => run(() => im.pause()),
+        start: () => run(() => im.reconnect(check)),
+        clear: () => run(() => im.clearCredentials(check)),
+      };
+    },
     start: () => lifecycle.start(),
     pause: () => lifecycle.stop(),
     async close() {
       try { await lifecycle.stop(); }
-      finally { await im.dispose().finally(() => attached.unregister()); }
+      finally { unsubscribe?.(); await im.dispose().finally(() => attached.unregister()); }
     },
     async listAdoptable() {
       const state = project();
@@ -119,10 +192,15 @@ export function createHostFeishu(ports: HostFeishuPorts) {
         ? [{ channel: 'feishu' as const, identity: state.appId, service: state.service }]
         : [] };
     },
-    async control(input: Record<string, unknown>) {
+    async control(input: Record<string, unknown>, scope?: ImControlScope) {
       assertCurrent();
-      if (input.action === 'list') return project();
+      if (input.action === 'list') return project(scope?.nativeClient);
       return mutate(async () => {
+        const assertWritable = () => {
+          assertCurrent();
+          scope?.assertWritable();
+        };
+        assertWritable();
         switch (input.action) {
           case 'connect': {
             const { appId, appSecret, service, ownerOpenId } = input;
@@ -131,22 +209,23 @@ export function createHostFeishu(ports: HostFeishuPorts) {
                 (ownerOpenId !== undefined && !safeOwnerOpenId(ownerOpenId))) {
               throwIpcError('INVALID_PARAMS', 'Invalid Feishu credentials');
             }
-            await im.saveCredentials({ appId, appSecret, service, ...(ownerOpenId ? { ownerOpenId } : {}) });
-            break;
+            const { verdict } = await im.saveCredentials({ appId, appSecret, service, ...(ownerOpenId ? { ownerOpenId } : {}) }, assertWritable);
+            return { ...project(), verdict };
           }
           case 'remove':
-            await im.clearCredentials();
-            assertCurrent();
+            await im.clearCredentials(assertWritable);
+            assertWritable();
             ports.onDisconnect?.();
             break;
-          case 'reconnect':
-            await im.reconnect();
-            break;
+          case 'reconnect': {
+            const { verdict } = await im.reconnect(assertWritable);
+            return { ...project(), verdict };
+          }
           default:
             throwIpcError('INVALID_PARAMS', 'Unknown Feishu operation');
         }
         return project();
-      });
+      }, input.action === 'connect' || input.action === 'reconnect' ? scope?.assertDelivery : undefined);
     },
   };
 }

@@ -63,14 +63,11 @@ describe('native e2e environment', () => {
       await expect(execution).rejects.toThrow('exit:1');
       expect(error).toHaveBeenCalledWith(expect.stringContaining('8082 is already in use'));
       expect(spawn).not.toHaveBeenCalled();
-      // A refused start must not wipe the running Metro's log.
       expect(prepareMetroLog).not.toHaveBeenCalled();
       expect(writeMetroOwner).not.toHaveBeenCalled();
       expect(clearMetroOwner).not.toHaveBeenCalled();
     } else if (mode === 'owner-write-fails') {
-      // Review #8560: without an owner record nothing can claim this Metro, so stop it and drop its log.
       await expect(execution).rejects.toThrow('exit:1');
-      // Review #8560: on Windows the child is only the pnpm/cmd wrapper, so stop the whole tree.
       expect(terminateMetro).toHaveBeenCalledWith(4242, { worktreeRoot: '/repo' });
       expect(removeMetroLog).toHaveBeenCalledWith('/tmp/cindy-metro-log-x/metro-8082.log');
       expect(exitCallbacks).toHaveLength(1);
@@ -80,14 +77,11 @@ describe('native e2e environment', () => {
       expect(spawn).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.objectContaining({
         env: expect.objectContaining({ CINDY_METRO_LOG_PATH: '/tmp/cindy-metro-log-x/metro-8082.log' }),
       }));
-      // logcheck finds the log only through the owner record of this launch.
       expect(writeMetroOwner).toHaveBeenCalledWith(8082, expect.objectContaining({ pid: 4242, metroLogPath: '/tmp/cindy-metro-log-x/metro-8082.log' }));
       for (const callback of exitCallbacks) callback();
       expect(clearMetroOwner).toHaveBeenCalledWith(8082, 4242);
-      // Review #8560: Ctrl-C reaches the launcher too; forward it so Metro's exit runs the cleanup above.
       signalHandlers.SIGINT?.();
       expect(child.kill).toHaveBeenCalledWith('SIGINT');
-      // Review #8560: the raw log may carry credentials, so it goes away with its Metro.
       expect(removeMetroLog).toHaveBeenCalledWith('/tmp/cindy-metro-log-x/metro-8082.log');
     }
     expect(portInUse).toHaveBeenCalledWith(8082);
@@ -99,7 +93,6 @@ describe('native e2e environment', () => {
       expect(flow).toContain('id: "files.row.about.txt"');
       expect(flow).toMatch(/- extendedWaitUntil:\s+visible:\s+id: "filePreview.sourceReady"\s+timeout: 10000/);
       expect(flow).not.toContain('filePreview.markdownRendered');
-      // The app defaults to a grid; select list view before looking for rows.
       const listView = flow.indexOf('id: "files.menu.view.list"');
       expect(listView).toBeGreaterThan(flow.indexOf('id: "files.titleMenuButton"'));
       expect(listView).toBeLessThan(flow.indexOf('id: "files.row.about.txt"'));
@@ -227,8 +220,6 @@ describe('native e2e environment', () => {
   });
 });
 
-// These execute existing developer entry points; the old shape-only checks could pass
-// while process environments, deferred switching, or recovery ownership were broken.
 function scriptBody(file: string, entry: string) {
   const source = readFileSync(resolve(process.cwd(), file), 'utf8');
   const start = source.indexOf(entry);

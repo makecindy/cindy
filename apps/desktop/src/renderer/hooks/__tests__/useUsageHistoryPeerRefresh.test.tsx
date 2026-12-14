@@ -3,6 +3,7 @@ import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { emitPatch } from '@/lib/sessionsBus';
+import { installHiddenAnimationGate } from '@/lib/hiddenAnimationGate';
 
 import { useUsageHistory } from '../useUsageHistory';
 
@@ -75,6 +76,64 @@ describe('useUsageHistory peer refresh', () => {
     expect(callsFor('all')).toBe(2);
   });
 
+  it('pauses peer polling while hidden and catches up only when the interval elapsed', async () => {
+    const setVisibility = (state: DocumentVisibilityState) => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: state });
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+    let emitHidden: ((hidden: boolean) => void) | undefined;
+    Object.assign(window.electronAPI, {
+      onWindowHiddenChange: (cb: (hidden: boolean) => void) => {
+        emitHidden = cb;
+        return () => {
+          emitHidden = undefined;
+        };
+      },
+    });
+    const disposeGate = installHiddenAnimationGate();
+    try {
+      const view = renderHook(() => useUsageHistory({ userId: 'peer-refresh-hidden', device: 'all' }));
+      await act(async () => {});
+      expect(callsFor('all')).toBe(1);
+
+      await act(async () => {
+        setVisibility('hidden');
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20_000);
+      });
+      expect(callsFor('all')).toBe(1);
+
+      await act(async () => {
+        setVisibility('visible');
+      });
+      expect(callsFor('all')).toBe(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(40_000);
+      });
+      expect(callsFor('all')).toBe(2);
+
+      await act(async () => {
+        emitHidden?.(true);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(120_000);
+      });
+      expect(callsFor('all')).toBe(2);
+
+      await act(async () => {
+        emitHidden?.(false);
+      });
+      expect(callsFor('all')).toBe(3);
+
+      view.unmount();
+    } finally {
+      disposeGate();
+      setVisibility('visible');
+    }
+  });
+
   it('does not poll the local-only scope', async () => {
     renderHook(() => useUsageHistory({ userId: 'peer-refresh-local' }));
     await act(async () => {});
@@ -126,8 +185,6 @@ describe('useUsageHistory peer refresh', () => {
   });
 });
 
-// L340 renderer tier: a window left at the prior generation must ignore the
-// actual usage subscription, including while the same account's new window updates.
 it('only the window at the settled generation refreshes on the turn receipt', async () => {
   const { setDataOwnerGeneration } = await import('../../contexts/dataOwnerGeneration');
   let notify: ((snapshot: unknown, owner?: unknown) => void) | undefined;
@@ -156,8 +213,6 @@ it('only the window at the settled generation refreshes on the turn receipt', as
   }
 });
 
-// Renderer tier: the first push can precede the AuthProvider commit in this window.
-// On the actual hook's generation update, pull the missed view once without polling.
 it('reads today and history when a window catches up with an earlier stamped push', async () => {
   const auth = await import('@/contexts/AuthContext');
   const { setDataOwnerGeneration } = await import('@/contexts/dataOwnerGeneration');

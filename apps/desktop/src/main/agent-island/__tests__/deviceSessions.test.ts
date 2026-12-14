@@ -39,8 +39,6 @@ function remote(
 }
 
 describe('Agent Island device sessions', () => {
-  // Unit, review #8848: local-only coverage misses remote transitions that do
-  // not replace the card identity. Equal-clock reminders must follow arrival order.
   it.each(['completed', 'error'] as const)('shows remote input after a local %s reminder in the same millisecond', (phase) => {
     const state = createAgentIslandState();
     state.subtleReminders = true;
@@ -51,8 +49,6 @@ describe('Agent Island device sessions', () => {
     expect(buildAgentIslandDisplayState(state, 1_000).compactReminder?.phase).toBe(phase);
 
     syncAgentIslandDeviceSessions(state, [remote('needs-interaction', { interactionKind: 'permission' })], 1_000);
-    // Rendering may happen after ingestion; requeuing the old terminal hint must
-    // not give it a later start clock and let it overtake the newer interaction.
     for (const now of [1_001, 3_999]) {
       expect(buildAgentIslandDisplayState(state, now).compactReminder)
         .toEqual({ phase: 'needs-interaction', until: 4_000 });
@@ -163,7 +159,6 @@ describe('Agent Island device sessions', () => {
     const waitingDisplay = buildAgentIslandDisplayState(state, 2_000);
     expect(waitingDisplay.mode).toBe('expanded');
     expect(waitingDisplay.displayPolicy).toBe('blocking');
-    // 远程审批不在本机执行,不给允许 / 拒绝按钮。
     expect(waitingDisplay.sessions[0]?.permissionAction).toBeNull();
 
     syncAgentIslandDeviceSessions(state, [remote('running')], 3_000);
@@ -196,7 +191,6 @@ describe('Agent Island device sessions', () => {
 
     const session = buildAgentIslandDisplayState(state, 2_000).sessions[0];
     expect(session?.compactDetail).toBe('Login is fixed and tests pass.');
-    // 摘要不带消息角色,不能冒充助手回复。
     expect(session?.activityLines.map((line) => [line.kind, line.text])).toEqual([
       ['status', 'Login is fixed and tests pass.'],
     ]);
@@ -225,8 +219,6 @@ describe('Agent Island device sessions', () => {
     ]);
   });
 
-  // Screenshot regression: a remote host had already flattened and shortened
-  // the rich fence. Exercise IPC parsing and native display projection together.
   it('hides flattened remote component operations during output and completion', () => {
     const state = createAgentIslandState();
     const detail = '```cindy-ui {"version":1,"seq":1,"op":"create","id":"device-preview-link","kind":"markdown","props":...';
@@ -285,7 +277,6 @@ describe('Agent Island device sessions', () => {
 
     expect(result.changed).toBe(true);
     expect(state.sessions.has('remote-2')).toBe(false);
-    // 换设备 = 新条目,不沿用旧设备的状态。
     expect(result.baselineSessionIds).toEqual(['remote-1']);
     expect(
       buildAgentIslandDisplayState(state, 2_000).sessions.map((session) => session.sessionId),

@@ -23,10 +23,6 @@ export function getSsoOrgHistory(): string[] {
   return readCurrentHistory();
 }
 
-/**
- * Re-reads localStorage before merging so another renderer's recent write is not
- * overwritten by a stale in-memory snapshot.
- */
 export function rememberSsoOrgIdentifier(identifier: string): string[] {
   const next = mergeSsoOrgIdentifier(readCurrentHistory(), identifier);
   volatileHistory = next;
@@ -34,7 +30,6 @@ export function rememberSsoOrgIdentifier(identifier: string): string[] {
     try {
       window.localStorage.setItem(STORAGE_KEY, serializeSsoOrgHistory(next));
     } catch {
-      // Keep the current renderer's memory useful when persistence is unavailable.
     }
   }
   return [...next];

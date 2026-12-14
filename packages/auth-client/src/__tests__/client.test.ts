@@ -25,7 +25,6 @@ function response(status: number, data: unknown): AuthFetchResponse {
   return { ok: status >= 200 && status < 300, status, json: async () => data };
 }
 
-/** 拼接出与真实密钥同形、内容无意义的夹具，避免密钥形态字面量进入仓库历史。 */
 const fakeSecret = (...parts: string[]) => parts.join("-");
 
 function client(fetch: AuthFetch = vi.fn(async () => response(200, {}))) {
@@ -88,15 +87,6 @@ describe("CindyAuthClient", () => {
     expect(onRequestError).not.toHaveBeenCalled();
   });
 
-  // #9574 Codex P2: correlation-id redaction must not rewrite AuthApiError.code.
-  // runLoginAction treats TOKEN_EXPIRED as a dead ticket and clears private
-  // state; folding it into AUTH_REQUEST_FAILED leaves that ticket in place.
-  // 测试价值
-  // - 生产入口与可观察结果：CindyAuthClient.refresh；非 429 的 error.code 原样成为 AuthApiError.code，被拒时变成 AUTH_REQUEST_FAILED
-  // - Bug／规则依据：PR #9574 Codex P2；authManager runLoginAction 依赖 TOKEN_EXPIRED
-  // - 现有覆盖缺口：相邻用例只覆盖 INVALID_PARAMS 透传，没有覆盖会被 Token 前缀误伤的码，也没有覆盖错误码上的密钥与手机号形态
-  // - 最小失败输入：401 + error.code=TOKEN_EXPIRED（修复前变成 AUTH_REQUEST_FAILED）；sk- 与纯数字手机号仍必须变成 AUTH_REQUEST_FAILED
-  // - tier：unit，进程内注入 fetch，不打网络
   it.each([
     {
       label: "keeps TOKEN_EXPIRED instead of treating the Token prefix as a credential",
@@ -127,7 +117,6 @@ describe("CindyAuthClient", () => {
     });
   });
 
-  // Native SyntaxError.message includes body excerpts even when no response object is logged.
   it.each([200, 400])("logs only the JSON error type for a malformed %s response", async (status) => {
     const onRequestError = vi.fn();
     const instance = new CindyAuthClient({
@@ -204,9 +193,6 @@ describe("CindyAuthClient", () => {
     }
   });
 
-  // #9356: RATE_LIMITED stays the client category. The server's own code and a
-  // correlation id must survive so a failed send can be matched later; a missing
-  // or unsafe id is recorded as absent instead of guessed.
   type RateLimitDiagnosticRow = {
     label: string;
     body: unknown;
@@ -250,8 +236,6 @@ describe("CindyAuthClient", () => {
       hasRetryAt: false,
     },
     {
-      // #9574: the charset whitelist alone accepts a bare phone number. That value
-      // must stay out of the error object the desktop log copies verbatim.
       label: "drops a digit-only phone number that the charset whitelist would keep",
       body: { error: { code: "RATE_LIMITED", message: "slow down" } },
       headers: { "x-request-id": "13800138000" },
@@ -260,9 +244,6 @@ describe("CindyAuthClient", () => {
       hasRetryAt: false,
     },
     {
-      // Spaced numbers and "Bearer ..." already fail the charset whitelist. These
-      // shapes pass it (digits, or a credential prefix plus the allowed charset)
-      // and must still drop.
       label: "drops a spaced-looking digit phone and an sk- key the charset whitelist accepts",
       body: { error: { code: "RATE_LIMITED", message: "slow down" } },
       headers: {
@@ -306,10 +287,6 @@ describe("CindyAuthClient", () => {
     }
   });
 
-  // #9574: HTTP 200 with `{}` fails the sent-body contract. The id was already
-  // read from the header and must ride along on INVALID_RESPONSE, same as a
-  // non-JSON body. A phone-shaped or key-shaped header still counts as absent,
-  // and the thrown error must not echo the response body.
   it.each([
     {
       label: "keeps a safe request id when the sent body is empty",
@@ -407,8 +384,6 @@ describe("CindyAuthClient", () => {
     await expect(client(fetch).getProviders()).resolves.toMatchObject({
       captcha: { provider: "turnstile", requiredFor: ["email_request_code"] },
     });
-    // 客户端预认短信发码动作；服务端以后仅需下发该值即可启用，无需客户端发版。
-    // 其他 append-only 未知动作仍忽略，不让整份 providers 解析失败。
     const extendedFetch = vi.fn(async () =>
       response(200, {
         region: "cn",
@@ -438,7 +413,6 @@ describe("CindyAuthClient", () => {
     expect(captchaRequiredActionForVerificationKind("phone")).toBe(
       "phone_request_code",
     );
-    // 旧 server 缺字段 → undefined(可选字段,不整份拒绝)
     const legacyFetch = vi.fn(async () =>
       response(200, {
         region: "cn",
@@ -496,16 +470,6 @@ describe("CindyAuthClient", () => {
     });
   });
 
-  /*
-   * 测试价值（注册确认 / 扫码登录 wire 契约）
-   * - 生产入口与可观察结果：CindyAuthClient 请求体与 URL、loginOutcomeSchema / qrLoginPollSchema 解析、
-   *   reduceAuthFlow 投影、二维码链接编解码；对应 auth-server signup_confirmation_v1 与 /api/auth/qr-login。
-   * - 规则依据：docs/dev-rules/protocol-compatibility.md §1（服务端先上线，老调用方不得收到新状态）。
-   * - 现有覆盖缺口：既有用例只覆盖四种登录结果，未覆盖能力声明与新结果。
-   * - 最小失败输入：未声明能力的 client 发出 capabilities；signup_required 被当成 INVALID_RESPONSE；
-   *   二维码篡改区域仍被接受。
-   * - tier：unit（纯内存 fetch fake）。
-   */
   it("declares signup confirmation only when the host opts in (legacy request shape unchanged)", async () => {
     const bodies: Array<Record<string, unknown>> = [];
     const fetch: AuthFetch = vi.fn(async (_url, init) => {
@@ -594,7 +558,6 @@ describe("CindyAuthClient", () => {
       kind: "handoff", region: "global", id, scanToken,
     }))).toEqual({ kind: "handoff", region: "global", id, scanToken });
 
-    // 官网兜底拉起使用的自定义 scheme 与 Universal Link 共享同一解码契约。
     const encodedParam = new URL(link).searchParams.get("cindy_login")!;
     for (const scheme of ["cindy", "cindycn", "cindydev"]) {
       expect(decodeQrLoginUrl(`${scheme}://qr-login?cindy_login=${encodedParam}`)).toEqual({
@@ -759,8 +722,6 @@ describe("CindyAuthClient", () => {
     );
   });
 
-  // 换绑联系方式的 wire 契约:四步都带 account token,请求体只带票据类型对应的字段;
-  // 旧服务端缺 id/changeable 时列表仍可解析(部署先后顺序不让设置页报错)。
   it("sends contact-change steps with the account token and parses legacy contact lists", async () => {
     const fetch = vi
       .fn()
@@ -1068,13 +1029,6 @@ describe("soleAutoStartSsoMethod", () => {
 });
 
 describe("discoverSsoOrgRealm", () => {
-  // 测试价值
-  // - 生产入口与可观察结果：discoverSsoOrgRealm + CindyAuthClient；显式企业入口可使用唯一有效区域。
-  // - Bug／规则依据：国内发现成功、国际区返回非 JSON 418 时被合成为 ORG_REALM_UNAVAILABLE。
-  // - 现有覆盖缺口：原用例要求另一侧明确未找到，没有覆盖显式入口与默认严格策略的区别。
-  // - 最小失败输入：cn 有可用 SSO 连接，global 返回非 JSON 418，allowPartialSuccess=true。
-  // - tier：unit，进程内注入 fetch；超时使用假时钟，不发网络请求。
-  // - 实测耗时：单文件 0.6 秒。
   const discovery = (region: "cn" | "global") => ({
     region,
     orgName: `${region} Corp`,
@@ -1278,8 +1232,6 @@ describe("auth session realm record", () => {
 });
 
 describe("reduceAuthFlow", () => {
-  // 测试价值：两端现有区域确认状态投影；补齐国内版→国际企业的反向用例及取消回原入口。
-  // 依据：显式企业标识跨区单命中仍须确认；原覆盖仅国际版→国内企业。tier：unit，纯状态投影。
   it.each(["cn", "global"] as const)("keeps a %s enterprise pending until confirmation, or returns to the build region on cancellation", (targetRegion) => {
     const providers = {
       region: targetRegion === "cn" ? ("global" as const) : ("cn" as const),
@@ -1376,8 +1328,6 @@ describe("reduceAuthFlow", () => {
   });
 });
 
-// #8694: the Passport recovery chain must retain 503 cooldowns for both JSON
-// and non-JSON bodies. Existing 429 tests do not cover the service-busy branch.
 describe("Passport recovery Retry-After", () => {
   it.each([false, true])(
     "preserves 503 cooldown (invalid JSON=%s)",

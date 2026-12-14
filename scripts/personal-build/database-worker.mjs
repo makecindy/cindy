@@ -1,5 +1,3 @@
-/** Bundled with the selected release's production migration runner and schema leases.
- * No Electron app, auth, models or network is initialized. Only explicit plan paths are opened. */
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -49,12 +47,9 @@ function statSnapshotPair(source) {
 }
 function removeSnapshotFiles(copy) {
   for (const candidate of [copy, `${copy}-wal`, `${copy}-shm`]) {
-    try { fs.rmSync(candidate, { force: true }); } catch { /* Best-effort cleanup before fallback. */ }
+    try { fs.rmSync(candidate, { force: true }); } catch { }
   }
 }
-/** Fast macOS APFS CoW copy with seqlock verification and WAL consolidation on the copy.
- * Returns false (after cleaning up partial files) on non-macOS, unsupported filesystems,
- * concurrent source modification, or integrity failure so the caller falls back to db.backup(). */
 export function cloneDatabaseSnapshot(source, copy, {
   Database,
   platform = process.platform,
@@ -162,7 +157,6 @@ export async function executeDatabasePlan(plan, action) {
   const target = action === 'rehearse' ? plan.rehearsalDir : plan.backupDir;
   try {
     if (action === 'apply') {
-      // Cooperate with all Desktop/Host readers before any database is opened writable.
       for (const entry of inventory) {
         const file = path.join(plan.dataDir, entry.name);
         const lease = await acquireSchemaMigrationWriterLease(file);
@@ -183,7 +177,6 @@ export async function executeDatabasePlan(plan, action) {
     check(path.dirname(target) === path.join(plan.dataDir, 'personal-upgrade-backups'), 'Backup must remain in the profile backup directory');
     check(!fs.existsSync(target), 'Backup destination already exists; inspect the previous attempt');
     fs.mkdirSync(target, { recursive: true, mode: 0o700 }); fs.chmodSync(target, 0o700);
-    // Back up EVERY database before migrating any of them. Never restore over live data.
     const backups = [];
     for (const { db, file, entry } of databases) {
       const copy = path.join(target, entry.name);

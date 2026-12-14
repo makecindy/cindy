@@ -6,12 +6,8 @@ import UIKit
 #else
 import AppKit
 #endif
-// The system context is read on the worker and only invalidated on Main for
-// cancellation; LocalAuthentication predates Swift Sendable annotations.
 @preconcurrency import LocalAuthentication
 
-/// Narrow bridge surface. Passwords can only enter through the native form or
-/// protected Keychain operation, and only encrypted packets leave this object.
 @MainActor
 public final class MobileCredentialClient {
   private struct Owner: Equatable { let realm: IdentityRealm; let membership: String; let authDevice: String }
@@ -62,8 +58,6 @@ public final class MobileCredentialClient {
     #else
     let front = NSWorkspace.shared.frontmostApplication
     if let pid = front?.processIdentifier, pid == getpid() || pid == getppid() { return .active }
-    // The system sheet may briefly own focus or leave no frontmost app as it closes.
-    // These states can wait for the viewer to return, never authorize a secret read.
     if front == nil || ["com.apple.SecurityAgent", "com.apple.LocalAuthentication.UIAgent",
       "com.apple.CoreServicesUIAgent"].contains(front?.bundleIdentifier ?? "") { return .inactive }
     return .background
@@ -107,7 +101,6 @@ public final class MobileCredentialClient {
     close()
     let vault = try localVault(), key = try settingsKey(realm: realm, membership: membership, authDevice: authDevice, target: target)
     if let value = try vault.settings(key) { try vault.forget(binding: value.binding) }
-    // Retain the non-secret preference and host pin; only the password is forgotten.
   }
   public func changeBiometric(realm: String, membership: String, authDevice: String, target: String,
     enabled: Bool, locale: String) async throws {
@@ -242,11 +235,8 @@ public final class MobileCredentialClient {
         guard let failure = error as? CredentialError,
           [.unavailable, .savedPasswordMissing, .savedReadDenied, .savedInteractionRequired, .savedReadFailed].contains(failure) else { throw error }
         try state.channel.requireConfirmed()
-        // An unavailable/invalidated vault falls back to native manual entry.
-        // Cancellation is never turned into another prompt.
       }
     }
-    // A failed Keychain read may have suspended while the user switched apps.
     try await awaitActive(epoch: epoch)
     guard session === state else { throw CredentialError.cancelled }
     #if os(iOS)
@@ -304,8 +294,6 @@ public final class MobileCredentialClient {
   public func close(handle: String) { if session?.handle == handle { close() } }
   public func reset() { close(); owner = nil; key = nil; vault = nil }
 
-  // Helpers own the authentication context and release it when evaluation/read
-  // finishes. Operation exclusion is separate from context ownership.
   private func readProtectedSecret(vault: CredentialVault, binding: CredentialBinding, reason: String) async throws -> Data {
     let context = LAContext(); authentication = context
     defer { context.invalidate(); if authentication === context { authentication = nil } }

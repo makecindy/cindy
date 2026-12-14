@@ -1,8 +1,3 @@
-/**
- * Pure, zero-Electron runtime queries over installed plugins shared by Desktop
- * (`cindy-brain/index.ts`) and Node Host (`apps/host/src/plugins/ghosts-ipc-service.ts`).
- */
-
 import {
   ghostPublishedModelText,
   parseGhostPublishedModels,
@@ -32,7 +27,6 @@ export interface GhostUiPromptSummary {
   version: string;
 }
 
-/** Pending UI capability prompts for enabled approved plugins with tool UI. */
 export function listGhostUiPrompts(
   ghosts: readonly InstalledGhost[],
   isSuppressed: (instanceId: string, version: string) => boolean,
@@ -50,7 +44,6 @@ export function listGhostUiPrompts(
     }));
 }
 
-/** Published route models for one plugin; invalid persisted data yields an empty list. */
 export function publishedRouteModelsForGhost(
   ghost: InstalledGhost,
   readPublishedModels: (instanceId: string) => unknown,
@@ -64,7 +57,6 @@ export function publishedRouteModelsForGhost(
   return parsed.ok ? parsed.models.filter((model) => model.target.type === 'route') : [];
 }
 
-/** Picker models for the new-task model selector (read-only over persisted published models). */
 export function listGhostPickerModels(
   ghosts: readonly InstalledGhost[],
   readPublishedModels: (instanceId: string) => unknown,
@@ -82,7 +74,6 @@ export function listGhostPickerModels(
   );
 }
 
-/** Control-point catalog visible to one plugin (read-only; excludes other plugins). */
 export function getGhostControlPointInfo(
   ghosts: readonly InstalledGhost[],
   ghostId: string,
@@ -98,7 +89,6 @@ export function getGhostControlPointInfo(
   }));
 }
 
-/** Enabled and approved plugins declaring a given control point. */
 export function listGhostControlPointCandidates(
   ghosts: readonly InstalledGhost[],
   point: GhostControlPointId,
@@ -111,7 +101,6 @@ export function listGhostControlPointCandidates(
     }));
 }
 
-/** Enabled plugins declaring routine event triggers, with their live listener state. */
 export function listGhostEventSourceCandidates(
   ghosts: readonly InstalledGhost[],
   readStatus: (pluginId: string) => GhostEventSourceCandidate['state'],

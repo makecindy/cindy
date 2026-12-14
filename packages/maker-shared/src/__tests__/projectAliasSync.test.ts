@@ -1,9 +1,4 @@
 import { describe, expect, it, vi } from 'vitest';
-// Regression: desktop project renames were never mirrored to controllers.
-// Production entry: createProjectAliasMirror + host identity parsing; the old project-order
-// tests did not cover alias deletion, identity separation or a rename during an in-flight read.
-// Minimal failure: an old read resolves after a changed notification; unit tier uses deferred
-// promises so it verifies the published name and account fencing without real timers or IO.
 import {
   cachedProjectAliases,
   createProjectAliasMirror,
@@ -366,43 +361,34 @@ describe('project alias mirror lifecycle', () => {
     expect(mirror.getSnapshot().get('dev-a')).toEqual(snapshot('After'));
   });
 
-  // Unit regression: back-to-back passive session-list refreshes previously re-fetched
-  // unchanged project aliases on every sessions:list RPC. Verify freshness TTL, failure/rejection
-  // non-caching, and invalidation/suspend bypass on the real mirror.
   it('skips passive refreshes within freshWindowMs while bypassing on invalidate, suspend, rejection or error', async () => {
     let clock = 1_000;
     const mirror = createProjectAliasMirror({ now: () => clock });
     const read = vi.fn().mockResolvedValue(snapshot('First'));
 
-    // Cold cache hydration does not satisfy freshWindowMs: first live read still runs.
     mirror.hydrate('dev-a', { aliases: [{ projectKey: 'local:/repo/app', alias: 'Cached' }], platform: 'darwin' });
     await mirror.refresh('dev-a', read, undefined, { freshWindowMs: 30_000 });
     expect(read).toHaveBeenCalledTimes(1);
 
-    // Passive refresh within TTL is skipped.
     clock += 10_000;
     await mirror.refresh('dev-a', read, undefined, { freshWindowMs: 30_000 });
     expect(read).toHaveBeenCalledTimes(1);
 
-    // Explicit invalidation bypasses TTL immediately.
     read.mockResolvedValueOnce(snapshot('Renamed'));
     await mirror.invalidate('dev-a', read);
     expect(read).toHaveBeenCalledTimes(2);
     expect(mirror.getSnapshot().get('dev-a')).toEqual(snapshot('Renamed'));
 
-    // After TTL elapses, passive refresh runs again.
     clock += 30_000;
     read.mockResolvedValueOnce(snapshot('Expired'));
     await mirror.refresh('dev-a', read, undefined, { freshWindowMs: 30_000 });
     expect(read).toHaveBeenCalledTimes(3);
 
-    // Suspend clears freshness immediately (reconnect / background resume).
     mirror.suspend('dev-a');
     read.mockRejectedValueOnce(new Error('temporary offline'));
     await mirror.refresh('dev-a', read, undefined, { freshWindowMs: 30_000 });
     expect(read).toHaveBeenCalledTimes(4);
 
-    // Failed or rejected reads must NOT mark the device fresh.
     read.mockResolvedValueOnce(snapshot('Rejected'));
     await mirror.refresh('dev-a', read, (value) => value === undefined, { freshWindowMs: 30_000 });
     expect(read).toHaveBeenCalledTimes(5);
@@ -413,7 +399,6 @@ describe('project alias mirror lifecycle', () => {
   });
 });
 
-// An icon-only update must invalidate the same mirror used by project names.
 it('publishes icon changes and restoration without renaming the project', async () => {
   const mirror = createProjectAliasMirror();
   const listener = vi.fn();
@@ -535,8 +520,6 @@ describe('resolveProjectSettingsNamePatch', () => {
   });
 });
 
-// Unit: Project-level Do-Not-Disturb (`mutedProjects`) must survive snapshot parsing,
-// deduping, cache round-trips, mirror invalidation, and cross-platform/worktree matching.
 describe('project notification mute protocol', () => {
   it('parses, deduplicates, and caches mutedProjects while ignoring invalid/controller keys', () => {
     const parsed = parseHostProjectAliasesSnapshot({
@@ -567,6 +550,7 @@ describe('project notification mute protocol', () => {
       platform: 'win32',
       aliases: [],
       mutedProjects: ['local:C:\\Repo\\App', 'remote:ssh-a:/srv/app'],
+      settingsVersion: 9,
     });
     const scoped = projectAliasesForSessionList(parsed!, [
       { workingDir: 'C:/Repo/App' },
@@ -576,6 +560,7 @@ describe('project notification mute protocol', () => {
       platform: 'win32',
       aliases: [],
       mutedProjects: ['local:c:/repo/app', 'remote:ssh-a:/srv/app'],
+      settingsVersion: 9,
     });
     expect(resolveProjectNotificationsMuted(scoped, 'local:c:/repo/app')).toBe(true);
     expect(resolveProjectNotificationsMuted(scoped, 'local:c:/repo/app/.worktrees/t1')).toBe(true);
@@ -607,5 +592,164 @@ describe('project notification mute protocol', () => {
     await mirror.invalidate('host', async () => base);
     expect(resolveProjectNotificationsMuted(mirror.getSnapshot().get('host'), 'local:/repo')).toBe(false);
     expect(listener).toHaveBeenCalledTimes(3);
+  });
+
+  it('persists session-referenced icons and settingsVersion in cold cache without settingsSupported or ownerStamp', () => {
+    const blobIcon = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+    const parsed = parseHostProjectAliasesSnapshot({
+      platform: 'darwin',
+      aliases: [],
+      settingsSupported: true,
+      settingsVersion: 10,
+      ownerStamp: { dataOwnerId: 'owner-1', ownerGeneration: 2 },
+      icons: {
+        'local:/repo/alpha': 'symbol:Rocket:blue',
+        'local:/repo/beta': blobIcon,
+        'local:/repo/unused': '🚀',
+        'remote:ssh-a:/srv/app': 'text:AP:teal',
+        'device:other:/nope': '🚀',
+        'local:/repo/bad': 'not-an-icon-string',
+      },
+    });
+    expect(parsed).not.toBeNull();
+    const scoped = projectAliasesForSessionList(parsed!, [
+      { workingDir: '/repo/alpha/.cindy-worktrees/branch' },
+      { workingDir: '/repo/beta' },
+      { workingDir: '/srv/app', remoteHostId: 'ssh-a' },
+    ]);
+    expect(scoped).toEqual({
+      platform: 'darwin',
+      aliases: [],
+      icons: {
+        'local:/repo/alpha': 'symbol:Rocket:blue',
+        'local:/repo/beta': blobIcon,
+        'remote:ssh-a:/srv/app': 'text:AP:teal',
+      },
+      settingsVersion: 10,
+    });
+    expect(scoped).not.toHaveProperty('settingsSupported');
+    expect(scoped).not.toHaveProperty('ownerStamp');
+    expect(cachedProjectAliases(scoped)).toEqual(scoped);
+    expect(cachedProjectAliases({
+      platform: 'darwin',
+      aliases: [],
+      icons: { 'local:/repo/bad': 'not-valid', 'device:x:/y': '🚀' },
+      settingsVersion: 0,
+    })).toBeUndefined();
+  });
+});
+
+describe('project import job schema parsing', () => {
+  it('parses valid jobs and filters malformed entries', async () => {
+    const { parseProjectImportJob, parseProjectImportJobs } = await import('../projectCreation');
+    const valid = {
+      id: 'imp-1',
+      name: 'Cindy',
+      repositoryUrl: 'https://github.com/makecindy/cindy.git',
+      directory: '/Users/dev/Projects/Cindy',
+      shallow: true,
+      icon: 'symbol:Rocket:blue',
+      status: 'cloning',
+      progress: {
+        phase: 'receiving',
+        percent: 42,
+        done: 420,
+        total: 1000,
+        bytes: 12_582_912,
+        bytesText: '12.00 MiB',
+        rateText: '3.20 MiB/s',
+      },
+      startedAt: 1000,
+      updatedAt: 2000,
+    };
+    expect(parseProjectImportJob(valid)).toEqual(valid);
+    expect(parseProjectImportJob({ ...valid, status: 'bogus' })).toBeNull();
+    expect(parseProjectImportJob({ ...valid, id: '' })).toBeNull();
+    expect(parseProjectImportJobs([valid, null, { id: 'bad' }])).toEqual([valid]);
+  });
+
+  it('preserves newer or terminal import job state when merging out-of-order replies', async () => {
+    const { mergeProjectImportJobState } = await import('../projectCreation');
+    const cloning = {
+      id: 'imp-1',
+      name: 'Cindy',
+      repositoryUrl: 'https://github.com/makecindy/cindy.git',
+      directory: '/Users/dev/Projects/Cindy',
+      icon: null,
+      status: 'cloning' as const,
+      progress: { phase: 'connecting' as const },
+      startedAt: 1000,
+      updatedAt: 1000,
+    };
+    const progress = {
+      ...cloning,
+      progress: { phase: 'receiving' as const, percent: 50 },
+      updatedAt: 1500,
+    };
+    const cancelling = { ...cloning, status: 'cancelling' as const, updatedAt: 1200 };
+    const failed = { ...cloning, status: 'failed' as const, errorCode: 'network_error' as const, updatedAt: 1000, finishedAt: 1000 };
+    const completed = { ...cloning, status: 'completed' as const, createdProjectKey: 'local:/Users/dev/Projects/Cindy', updatedAt: 1000, finishedAt: 1000 };
+
+    expect(mergeProjectImportJobState(undefined, cloning)).toBe(cloning);
+    expect(mergeProjectImportJobState(failed, cloning)).toBe(failed);
+    expect(mergeProjectImportJobState(completed, cloning)).toBe(completed);
+    expect(mergeProjectImportJobState(cancelling, cloning)).toBe(cancelling);
+    expect(mergeProjectImportJobState(progress, cloning)).toBe(progress);
+    expect(mergeProjectImportJobState(cloning, progress)).toBe(progress);
+    expect(mergeProjectImportJobState(cloning, failed)).toBe(failed);
+    expect(mergeProjectImportJobState(cloning, completed)).toBe(completed);
+  });
+
+  it('classifies clone errors only for repository imports and does not mislabel generic timeouts or edits', async () => {
+    const { classifyProjectSettingsSaveErrorKey } = await import('../projectCreation');
+
+    expect(
+      classifyProjectSettingsSaveErrorKey('Device link invoke timed out', {
+        create: false,
+        isRepositoryImport: false,
+      }),
+    ).toBe('failed');
+    expect(
+      classifyProjectSettingsSaveErrorKey('Choose an empty directory for cloning', {
+        create: false,
+        isRepositoryImport: false,
+      }),
+    ).toBe('failed');
+    expect(
+      classifyProjectSettingsSaveErrorKey('Request timed out', {
+        create: true,
+        isRepositoryImport: false,
+      }),
+    ).toBe('createFailed');
+    expect(
+      classifyProjectSettingsSaveErrorKey('Device link invoke timed out', {
+        create: true,
+        isRepositoryImport: true,
+      }),
+    ).toBe('createFailed');
+    expect(
+      classifyProjectSettingsSaveErrorKey('Repository clone timed out after 60 minutes.', {
+        create: true,
+        isRepositoryImport: true,
+      }),
+    ).toBe('importErrors.timeout');
+    expect(
+      classifyProjectSettingsSaveErrorKey('Git reported no clone progress for 5 minutes. The clone timed out.', {
+        create: true,
+        isRepositoryImport: true,
+      }),
+    ).toBe('importErrors.stalledTimeout');
+    expect(
+      classifyProjectSettingsSaveErrorKey('Too many repository imports are already running', {
+        create: true,
+        isRepositoryImport: true,
+      }),
+    ).toBe('importErrors.tooManyImports');
+    expect(
+      classifyProjectSettingsSaveErrorKey('Choose an empty directory for cloning', {
+        create: true,
+        isRepositoryImport: true,
+      }),
+    ).toBe('importErrors.directoryNotEmpty');
   });
 });

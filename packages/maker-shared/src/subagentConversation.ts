@@ -1,22 +1,3 @@
-/**
- * Transcript → conversation projection for the Subagent detail view.
- *
- * The durable transcript is a flat, chronological record. The detail view shows
- * it the way the main session shows a turn: user bubbles, assistant prose and
- * one foldable card per tool call. That means the two halves of a tool call
- * (`toolPhase: 'start'` / `'end'`) must be folded into a single item, and the
- * runtime noise (`role: 'system'`) must be routed out of the reading flow into
- * the technical-details section.
- *
- * Pairing rules, in priority order:
- *  1. `toolCallId` match — the harness-native id, the only reliable pairing key.
- *  2. Nearest still-open card with no id — older records and harnesses that do
- *     not emit ids at all still read as one card per call.
- *  3. Orphan `end` (no matching open card) renders as its own finished card
- *     rather than being dropped: a result with no visible start is still the
- *     only evidence the user has that the call happened.
- */
-
 import { formatCommandArguments, normalizeDisplayCommand } from './commandDisplay.js';
 import type {
   SubagentControlAction,
@@ -35,19 +16,16 @@ export interface SubagentToolItem {
   kind: 'tool';
   id: string;
   toolName?: string;
-  /** One-line human-readable summary, e.g. `read(/tmp/a.ts)`. */
   summary: string;
   inputJson?: string;
   result?: string;
   isError: boolean;
-  /** False while the matching `end` half has not arrived yet. */
   done: boolean;
   occurredAt: number;
 }
 
 export type SubagentConversationItem = SubagentMessageItem | SubagentToolItem;
 
-/** The name and input come from the harness, including older records with clipped JSON. */
 export function presentSubagentTool(item: Pick<SubagentToolItem, 'toolName' | 'summary' | 'inputJson'>) {
   const name = item.toolName?.toLowerCase();
   const command = name === 'exec' || name === 'bash';
@@ -58,22 +36,18 @@ export function presentSubagentTool(item: Pick<SubagentToolItem, 'toolName' | 's
     try {
       const value: unknown = JSON.parse(input);
       const record = value && typeof value === 'object' && !Array.isArray(value) ? value : null;
-      // Extra fields (cwd, timeout, etc.) are part of what was run and must stay visible.
       let args = value;
       if (record && Object.keys(record).length === 1 && 'command' in record) args = record.command;
       const shell = command ? formatCommandArguments(args) : null;
       input = shell ? normalizeDisplayCommand(shell) ?? shell : JSON.stringify(value, null, 2);
     } catch {
-      // A clipped or legacy input remains readable verbatim.
     }
   }
   return { summary, input, commandLabel };
 }
 
 export interface SubagentConversation {
-  /** Reading flow, in transcript order. */
   items: SubagentConversationItem[];
-  /** Runtime noise, kept out of the flow and shown under technical details. */
   system: SubagentTranscriptEntry[];
 }
 
@@ -131,11 +105,6 @@ export function buildSubagentConversation(
       continue;
     }
     if (entry.toolPhase !== 'start') {
-      // Legacy entry with no phase at all — an older device-link host still
-      // serializing the whole harness event into `content`. That text belongs
-      // behind the fold, not on the one-line truncated header: put it in the
-      // card body so the old record stays readable (the degradation promise in
-      // `subagentWorkspace.ts`), and let the card's fallback name label it.
       items.push({
         kind: 'tool',
         id: entry.id,
@@ -168,7 +137,6 @@ export function buildSubagentConversation(
   return { items, system };
 }
 
-/** Id of the last assistant item, used to gate the single hover action bar. */
 export function lastAssistantItemId(items: readonly SubagentConversationItem[]): string | null {
   for (let index = items.length - 1; index >= 0; index -= 1) {
     const item = items[index];

@@ -2,7 +2,6 @@ import { REMOTE_RESOURCE_GET_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL, type RemoteC
 import { BOT_GROUP_CHAT_PRIMITIVE, BOT_GROUP_REMOTE_COLLECTION_ID, BOT_GROUP_REMOTE_RESOURCE_KIND } from '@cindy/maker-shared/botGroupChat';
 import { teammateChatActivity } from '@cindy/maker-shared/teammate-status';
 
-// Synthetic, process-local data for the ordinary --mock sidebar entry. No account or writes.
 const now = Date.now();
 const ref = { collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, kind: BOT_GROUP_REMOTE_RESOURCE_KIND, id: 'visual-switch-group' };
 const name = '伙伴协作测试群';
@@ -28,8 +27,6 @@ const messages = Array.from({ length: 24 }, (_, index) => ({
 export function groupSwitchVisualFixture(channel: string, raw: unknown): unknown {
   const request = raw as { collectionId?: string; ref?: { collectionId?: string; id?: string } } | undefined;
   if (channel === REMOTE_RESOURCE_LIST_CHANNEL && request?.collectionId === ref.collectionId) {
-    // #10822: real roster rendering with the shared production reducer. No local
-    // execution Session exists; a terminal plan settles only its own failure.
     const alerts = ['stopped', 'failure', 'pending'].map((scene) => ({
       ref: { ...ref, id: `visual-alert-${scene}` }, revision: 'visual-alert-1', links: [],
       display: { title: { stopped: '已结束分工', failure: '另一执行失败', pending: '仍需回复' }[scene]!,

@@ -1,30 +1,9 @@
-// Linux OOM score helpers adjust child process OOM priority when supported.
 import fs from "node:fs";
-
-/**
- * On Linux, children spawned by a long-lived parent (e.g., the gateway) inherit
- * the parent's `oom_score_adj`. Under cgroup memory pressure the kernel tends
- * to pick the largest-RSS process as the OOM victim, which is usually the
- * gateway rather than its transient workers. See issue #70404.
- *
- * Since Linux 2.6.20 any unprivileged process may voluntarily *raise* its own
- * `oom_score_adj` without `CAP_SYS_RESOURCE`. We exploit that by wrapping the
- * child argv in a tiny `/bin/sh` shim that raises the score in the post-fork
- * child and then `exec`s the real command, so there is no extra long-lived
- * shell process and no change to the final process identity.
- *
- * Opt out per-process by setting `OPENCLAW_CHILD_OOM_SCORE_ADJ=0` (also
- * accepts `false`/`no`/`off`). Callers may also provide the key via
- * `params.env` for per-child overrides.
- */
 
 const CHILD_OOM_SCORE_ADJ_ENV_KEY = "OPENCLAW_CHILD_OOM_SCORE_ADJ";
 const OOM_SCORE_WRAP_SHELL = "/bin/sh";
 const OOM_SCORE_WRAP_SCRIPT = 'echo 1000 > /proc/self/oom_score_adj 2>/dev/null; exec "$0" "$@"';
 
-// Env keys that can cause /bin/sh (especially bash invoked as sh) to source
-// caller-influenced startup files before the final `exec`. Stripped when we
-// wrap so the shim can't become an env-controlled code-exec primitive.
 const SHELL_INIT_ENV_KEYS = ["BASH_ENV", "ENV", "CDPATH"] as const;
 
 function isDisabled(value: string | undefined): boolean {
@@ -82,9 +61,6 @@ function isWrapped(command: string, args: readonly string[]): boolean {
 }
 
 function canUseShellExecCommand(command: string): boolean {
-  // POSIX sh implementations such as dash do not support `exec --`. A command
-  // starting with "-" could be parsed as an exec option, so keep that rare
-  // shape on the original direct-spawn path instead of wrapping it.
   return !command.startsWith("-");
 }
 
@@ -128,11 +104,6 @@ export function wrapArgvForChildOomScoreRaise(
   return [spawn.command, ...spawn.args];
 }
 
-/**
- * Returns `baseEnv` with shell-init keys stripped when argv will be wrapped.
- * Unchanged (including `undefined`) when no wrap applies, so non-Linux and
- * opted-out paths keep exact inherited-env semantics.
- */
 export function hardenedEnvForChildOomWrap(
   baseEnv: NodeJS.ProcessEnv | undefined,
   options?: OomWrapOptions,

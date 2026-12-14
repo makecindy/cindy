@@ -8,12 +8,6 @@ export interface RailChromeActionsOwnerInput {
   rsbDetached: boolean;
 }
 
-/**
- * The rail ChromeActions hit hole belongs to the leftmost rendered pane. A
- * saved left-side layout alone is not enough: the right sidebar can be absent
- * while its route capability is resolving, detached, or collapsed. Maximized
- * right sidebars also own the hole because they become the only rendered pane.
- */
 export function rightSidebarOwnsRailChromeActions({
   hasRailChromeActions,
   rightSidebarSide,

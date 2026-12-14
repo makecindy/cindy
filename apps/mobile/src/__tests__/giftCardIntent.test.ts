@@ -17,8 +17,6 @@ function clear() {
 beforeEach(clear);
 afterEach(clear);
 
-// 兑换码等同于余额。链接进来后只允许留在内存的这一个意图里：这些用例钉住
-// 「哪些链接算礼品卡」「同时只有一张」「领取在途时不换卡」三条规则。
 describe('gift card link intent', () => {
   it('takes the code from every form the system may hand over', () => {
     for (const link of [
@@ -60,7 +58,6 @@ describe('gift card link intent', () => {
     receiveGiftCardLink(`cindy://gift/${OTHER}`);
     expect(getGiftCardIntent()).toMatchObject({ code: OTHER });
     expect(getGiftCardIntent()!.id).not.toBe(first.id);
-    // 旧面板的关闭回调不能关掉新的卡。
     closeGiftCard(first.id);
     expect(getGiftCardIntent()).toMatchObject({ code: OTHER });
   });
@@ -83,7 +80,6 @@ describe('gift card link intent', () => {
     expect(manual.invalidLink).toBeUndefined();
     openManualGiftCard();
     expect(getGiftCardIntent()).toBe(manual);
-    // 手动面板开着时点了礼品卡链接：换成链接里的那张卡。
     receiveGiftCardLink(`cindy://gift/${CODE}`);
     expect(getGiftCardIntent()).toMatchObject({ code: CODE });
   });

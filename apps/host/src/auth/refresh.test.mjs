@@ -14,8 +14,6 @@ import {
 import { serializeHostSession, readSessionDeviceId } from './device-identity.mjs';
 import { hostAccountVaultLock, HostRefreshDeferredError, HostSessionMissingError, refreshHostSession } from './refresh.mjs';
 
-// Field names are composed from parts so credential scanners do not flag test
-// fixtures whose values are obviously synthetic.
 const ACCESS = ['access', 'Token'].join('');
 const REFRESH = ['refresh', 'Token'].join('');
 const tokenPair = (access, rotated) => ({ [ACCESS]: access, [REFRESH]: rotated });
@@ -64,22 +62,11 @@ test('fails loudly without a stored session or without an access token', async (
     refresh: async () => tokenPair('', undefined) }), /no access token/);
 });
 
-/*
- * C (reviewer, 2026-11-17): the Host renews the account session as the desktop's runtime refresh
- * does, so a desktop and the Host, or two Hosts, can renew one login in turn. Before: the Host read
- * only the v1 record, signed out on any rejection, and wrote only the v1 record, so the other
- * process's next renewal, or a switch back to the account from the vault, signed out a valid login
- * (reproduced 2026-11-17, desktop authColdStartRecovery.test.ts). Gap: the cases above use a server
- * that never rejects. Minimal failure: two processes renew the same stored token. Tier: unit, one
- * in-memory store shared as the profile's credential files, a fake auth server, the real lock on a
- * temporary directory; no real account, profile or keychain.
- */
 const MEMBERSHIP = { id: 'member-a', passportId: 'passport-a', kind: 'personal', role: 'owner', displayName: 'Fixture',
   email: null, orgId: null, orgName: null };
 const KEY_A = accountVaultKey('global', 'member-a');
 const noWait = async () => {};
 
-/** One account on a fake auth server: only the latest refresh token works; each renewal rotates it. */
 function authServer(first = 'r0') {
   let current = first;
   let next = 0;
@@ -104,7 +91,6 @@ function vaultWith(token, extra = {}) {
     lastUsedAt: 1 } } });
 }
 
-/** The profile's records as the desktop leaves them: v1, the vault with account A active, the legacy token. */
 function profileStore(token = 'r0', { legacy = true, deviceId } = {}) {
   return memoryStore([
     [AUTH_SESSION_KEY, deviceId ? serializeHostSession('global', token, deviceId) : serializeAuthSessionRecord('global', token)],
@@ -129,7 +115,6 @@ test('two processes sharing one profile renew in turn, also at the same moment, 
   const server = authServer();
   const store = profileStore();
   const withVaultLock = tempLock(t);
-  // Process 2's request reaches the server only after process 1 has renewed and written.
   let releaseSecond;
   const firstDone = new Promise(resolve => { releaseSecond = resolve; });
   const renew = (refresh = token => server.refresh(token)) =>
@@ -152,7 +137,6 @@ test('a rejected token is renewed with the newer one another process already sto
     const store = profileStore();
     const refresh = async (token) => {
       if (token === 'r0') {
-        // Another process renewed first and stored its token in this one source.
         const newer = server.rotateElsewhere();
         if (source === 'session') store.write(AUTH_SESSION_KEY, serializeAuthSessionRecord('global', newer));
         if (source === 'vault') store.write(AUTH_ACCOUNT_VAULT_KEY, vaultWith(newer));
@@ -189,7 +173,6 @@ test('DEVICE_MISMATCH signs out this process only and keeps the stored credentia
 
 test('a definitive failure of a token the store no longer holds is dropped, not a sign-out', async () => {
   const store = profileStore('rejected', { legacy: false });
-  // Another process stores its renewal just after this renewal's last re-read of the stored sources.
   let rechecksDone = false;
   let sessionReads = 0;
   const read = store.read;
@@ -211,13 +194,11 @@ test('the renewal writes the vault, its v1 record with its Host device and the e
   assert.equal(readSessionDeviceId(store.records.get(AUTH_SESSION_KEY)), 'host-device');
   assert.equal(JSON.parse(store.records.get(AUTH_ACCOUNT_VAULT_KEY)).activeAccountKey, KEY_A);
 
-  // A Host-only profile (`cindy-host login` writes only the v1 record): no vault or legacy record is made.
   const hostOnly = memoryStore([[AUTH_SESSION_KEY, serializeAuthSessionRecord('global', 'r1')]]);
   await refreshHostSession({ store: hostOnly, refresh: token => server.refresh(token), withVaultLock: noLock, buildRegion: 'global' });
   assert.deepEqual([...hostOnly.records.keys()], [AUTH_SESSION_KEY]);
   assert.equal(stored(hostOnly).session, 'r2');
 
-  // The desktop signed out, then `cindy-host login`: the vault names no account, the v1 record is still kept.
   const signedOutVault = JSON.stringify({ version: 1, activeAccountKey: null, resources: {}, passports: {}, signedOutAt: 1 });
   const afterDesktopLogout = memoryStore([[AUTH_SESSION_KEY, serializeAuthSessionRecord('global', 'r2')],
     [AUTH_ACCOUNT_VAULT_KEY, signedOutVault]]);
@@ -233,7 +214,6 @@ test('a renewal that no longer holds its token when it writes writes nothing', a
     passports: {}, resources: { other: { realm: 'global', refreshToken: 'b-token', metadata: {}, lastUsedAt: 1 } } }), 'b-token'];
   const refresh = async (token) => {
     const pair = await server.refresh(token);
-    // While this request was out, the desktop switched to account B.
     [AUTH_SESSION_KEY, AUTH_ACCOUNT_VAULT_KEY, LEGACY_RESOURCE_REFRESH_TOKEN_KEY].forEach((key, i) => store.write(key, otherAccount[i]));
     return pair;
   };
@@ -255,7 +235,6 @@ test('a stored session that exists but cannot be read now is kept; only a missin
 test('a renewal whose replacements are used up while other apps keep rotating is retried later, not a sign-out', async () => {
   const store = profileStore('va');
   const before = new Map(store.records);
-  // A new app and an old one (it reads and writes only the legacy token) keep renewing first.
   const elsewhere = { va: [[LEGACY_RESOURCE_REFRESH_TOKEN_KEY, 'lb']], lb: [[LEGACY_RESOURCE_REFRESH_TOKEN_KEY, 'lc']],
     lc: [[AUTH_SESSION_KEY, serializeAuthSessionRecord('global', 'lc')], [LEGACY_RESOURCE_REFRESH_TOKEN_KEY, 'ld']] };
   const requests = [];
@@ -276,7 +255,6 @@ test('the write-back waits for the account-vault lock another process holds', as
   const server = authServer();
   const store = profileStore();
   let renewal;
-  // The other process (the desktop's transactAuthAccountVault) holds the same lock file.
   await hostAccountVaultLock(dir)(async () => {
     renewal = refreshHostSession({ store, refresh: token => server.refresh(token), withVaultLock: hostAccountVaultLock(dir), buildRegion: 'global' });
     await new Promise(resolve => setTimeout(resolve, 50));
@@ -288,7 +266,6 @@ test('the write-back waits for the account-vault lock another process holds', as
 });
 
 test('after `cindy-host login` left an older token of the account in the vault, a revoked login is still definitive', async () => {
-  // v1: the Host login's token; the vault: the desktop's older token of the same account. Both rejected.
   const store = profileStore('older-desktop-token', { legacy: false });
   store.write(AUTH_SESSION_KEY, serializeAuthSessionRecord('global', 'host-login-token'));
   const requests = [];

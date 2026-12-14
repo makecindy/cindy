@@ -1,15 +1,4 @@
-/**
- * Main-window host for the Migration Assistant and the get-started guide:
- * - answers another computer's read of this window's interface preferences (whitelist only);
- * - after a sign-in or local-mode entry made in this run, asks Main once whether to show the
- *   get-started guide and which path it takes (docs/product-rules/first-run-guide.md). A
- *   session restored at startup is not a sign-in and never opens the full guide (only checks a
- *   deferred returning-user offer when `pendingMigrationOffer` is set);
- * - degrades to a non-intrusive offer banner when the user has already started working;
- * - restores guide / checklist walkthrough continuity after a preference-apply page reload;
- * - renders the setup dialog, offer banner and walkthrough bar wherever opened from.
- */
-import { useEffect, useRef } from 'react';
+import { lazy, Suspense, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Laptop, ListChecks, X } from 'lucide-react';
 
@@ -22,8 +11,14 @@ import type { SetupMigrationReloadResume } from '../../../shared/setupMigration'
 import { openChecklistRoute } from './checklistTargets';
 import { readPortableRendererPrefs } from './rendererPrefs';
 import { startChecklistWalkthrough } from './SetupMigrationChecklist';
-import { SetupMigrationDialog } from './SetupMigrationDialog';
-import { SetupMigrationWalkthroughBar } from './SetupMigrationWalkthroughBar';
+const SetupMigrationDialog = lazy(() =>
+  import('./SetupMigrationDialog').then((module) => ({ default: module.SetupMigrationDialog })),
+);
+const SetupMigrationWalkthroughBar = lazy(() =>
+  import('./SetupMigrationWalkthroughBar').then((module) => ({
+    default: module.SetupMigrationWalkthroughBar,
+  })),
+);
 import {
   clearSetupMigrationOfferBanner,
   getSetupMigrationState,
@@ -36,15 +31,10 @@ import {
 } from './setupMigrationStore';
 
 const log = createLogger('setup-migration');
-/** Leave the first seconds after sign-in to the login hand-off and localDb ready gate. */
 const SIGN_IN_SETTLE_MS = 2000;
 
 const LEGACY_POLL_MS = 1000;
 
-/**
- * Resolves once the earlier-version data screen is no longer up (confirming, copying, or
- * showing that it failed). Main clears the failed screen without a push, so this polls.
- */
 async function legacyMigrationSettled(stillWanted: () => boolean): Promise<void> {
   const api = window.electronAPI?.legacyMigration;
   if (!api) return;
@@ -55,11 +45,6 @@ async function legacyMigrationSettled(stillWanted: () => boolean): Promise<void>
   }
 }
 
-/**
- * True when the user has already started interacting elsewhere (typing non-empty text,
- * opened another dialog, or navigated into Settings / a task) so popping a full modal would
- * interrupt them.
- */
 function isUserBusyInWindow(): boolean {
   if (typeof document === 'undefined') return false;
   if (document.querySelector('[role="dialog"]')) return true;
@@ -177,16 +162,34 @@ function SetupMigrationOfferBanner() {
   );
 }
 
+function SetupMigrationDialogHost() {
+  const { open } = useSetupMigrationDialog();
+  if (!open) return null;
+  return (
+    <Suspense fallback={null}>
+      <SetupMigrationDialog />
+    </Suspense>
+  );
+}
+
+function SetupMigrationWalkthroughBarHost() {
+  const active = useSetupMigrationWalkthrough() !== null;
+  if (!active) return null;
+  return (
+    <Suspense fallback={null}>
+      <SetupMigrationWalkthroughBar />
+    </Suspense>
+  );
+}
+
 export function SetupMigrationHost() {
   const { mode, dataOwnerId, dataOwnerGeneration, isAuthenticated, isInitializing } = useAuth();
-  // An account, or local mode: both are a person starting to use this computer.
   const signedInOwner =
     !isInitializing && ((mode === 'cloud' && isAuthenticated) || mode === 'local') ? dataOwnerId : null;
   const signedInOwnerRef = useRef(signedInOwner);
   useEffect(() => {
     signedInOwnerRef.current = signedInOwner;
   }, [signedInOwner]);
-  /** The startup auth decision has been seen; owners that appear after it started in this run. */
   const startupSeen = useRef(false);
   const askedOwners = useRef(new Set<string>());
   const checkedPendingOwners = useRef(new Set<string>());
@@ -210,7 +213,6 @@ export function SetupMigrationHost() {
     return unsubscribe;
   }, []);
 
-  // Restore guide / checklist walkthrough continuity after a preference-apply page reload.
   useEffect(() => {
     const api = window.electronAPI?.setupMigration;
     if (!signedInOwner || !api?.reloadResume) return;
@@ -256,9 +258,6 @@ export function SetupMigrationHost() {
     if (isInitializing) return;
     if (!startupSeen.current) {
       startupSeen.current = true;
-      // Restored at startup: this account signed in on this computer before.
-      // Never pop the full guide; only surface a gentle banner if a previous sign-in deferred
-      // a returning-user migration offer while all other desktops were unreachable.
       if (signedInOwner) {
         askedOwners.current.add(signedInOwner);
         if (!checkedPendingOwners.current.has(signedInOwner)) {
@@ -274,7 +273,6 @@ export function SetupMigrationHost() {
                 if (getSetupMigrationState().open || getFirstRunGuideState().open) return;
                 showSetupMigrationOfferBanner({ kind: 'returning-offer', persistent: true, guide });
               } catch {
-                // Best-effort deferred reminder.
               }
             })();
           }, SIGN_IN_SETTLE_MS);
@@ -284,24 +282,15 @@ export function SetupMigrationHost() {
       return;
     }
     if (!signedInOwner || askedOwners.current.has(signedInOwner)) return;
-    // Prewarm the read-only local session scan during the settle window so the
-    // get-started guide opens with warm scan results instead of waiting on slow disks.
     void window.electronAPI?.localDb?.sessionImport?.scan?.().catch(() => undefined);
     const timer = window.setTimeout(() => {
       askedOwners.current.add(signedInOwner);
       void (async () => {
         try {
-          // Earlier-version data is confirmed and copied before the app opens; the guide
-          // follows it instead of appearing on top of it.
           await legacyMigrationSettled(() => signedInOwnerRef.current === signedInOwner);
-          // Older preloads (and partial test shells) have no such call; Settings still opens it.
           const guide = await window.electronAPI?.setupMigration?.firstRunGuide?.();
-          // Main answers `show` only once, so honor it unless the account changed meanwhile.
           if (!guide?.show || signedInOwnerRef.current !== signedInOwner) return;
-          // Already in the assistant or the guide by hand: do not stack a second window.
           if (getSetupMigrationState().open || getFirstRunGuideState().open) return;
-          // If the person already started typing/working elsewhere, degrade to a subtle banner
-          // instead of hijacking focus with a modal.
           if (isUserBusyInWindow()) {
             showSetupMigrationOfferBanner({ kind: 'returning-offer', persistent: false, guide });
             return;
@@ -324,8 +313,8 @@ export function SetupMigrationHost() {
 
   return (
     <>
-      <SetupMigrationDialog />
-      <SetupMigrationWalkthroughBar />
+      <SetupMigrationDialogHost />
+      <SetupMigrationWalkthroughBarHost />
       <SetupMigrationOfferBanner />
     </>
   );

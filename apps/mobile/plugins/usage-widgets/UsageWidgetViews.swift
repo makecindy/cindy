@@ -1,12 +1,9 @@
 import SwiftUI
 import WidgetKit
 
-/// How a day's value is split: by model when the computer sends a model series (busiest
-/// first, the rest last), otherwise by harness like the Mac chart (Codex, Claude Code, Pi).
 struct UsageBreakdown {
   enum Metric { case money, tokens }
 
-  /// Series keys in stacking order, bottom to top.
   let keys: [Int]
   let metric: Metric
   private let models: [WidgetModel]?
@@ -56,7 +53,6 @@ struct UsageBreakdown {
     return isOther ? WidgetPalette.otherModel : WidgetPalette.model(key)
   }
 
-  /// Rank individual series first. The last model slot is already an aggregate from the host.
   func ranked(limit: Int, total: (Int) -> Double) -> [(key: Int, value: Double)] {
     let otherKey = models?.count
     var rows = keys.filter { $0 != otherKey }
@@ -79,7 +75,6 @@ struct UsageBreakdown {
   }
 }
 
-/// Monotone cubic through the points (no overshoot), like Swift Charts' `.monotone`.
 func monotonePath(_ points: [CGPoint], into path: inout Path, move: Bool) {
   let n = points.count
   guard n > 1 else { return }
@@ -105,7 +100,6 @@ func monotonePath(_ points: [CGPoint], into path: inout Path, move: Bool) {
   }
 }
 
-/// The month card's stacked area with the total line.
 struct StackedAreaChart: View {
   let daily: [WidgetDay]
   let breakdown: UsageBreakdown
@@ -152,7 +146,6 @@ struct StackedAreaChart: View {
   }
 }
 
-/// Daily stacked bars: today solid, earlier days at 60% (the usage-history emphasis rule).
 struct DailyBars: View {
   let daily: [WidgetDay]
   let gap: CGFloat
@@ -225,7 +218,6 @@ struct AverageLegend: View {
   }
 }
 
-/// Today's tokens as the headline: Barlow digits with a quiet "token" unit.
 struct TokenFigure: View {
   let tokens: Double
   let size: CGFloat
@@ -276,7 +268,6 @@ struct UsageWidgetView: View {
     let days = snapshot.usage.days
     let today = daily[daily.count - 1]
     let average = daily.reduce(0) { $0 + $1.totalTokens } / Double(daily.count)
-    // A snapshot that outlived its day shows its real date, never "today".
     let isCurrent = format.isToday(days[days.count - 1])
     let todayLabel = isCurrent ? format.s("today") : format.monthDay(days[days.count - 1])
     let accented = renderingMode == .accented
@@ -390,7 +381,6 @@ struct UsageWidgetView: View {
   }
 }
 
-/// The legend gives each model the full row so its version and variant fit alongside its usage.
 struct BreakdownSplit: View {
   let rows: [(key: Int, value: Double)]
   let total: Double

@@ -1,9 +1,7 @@
-/** Device/CLI authorization: the initiating Host polls; the controller only opens a URL. */
 export interface PluginDeviceOffer {
   kind: "device";
   authorizeUrl: string;
   state: string;
-  /** Private offer only; never card/message metadata. Requires deviceUserCode capability. */
   userCode?: string;
 }
 export interface PluginDeviceOpened {

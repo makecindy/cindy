@@ -72,7 +72,6 @@ describe('device sync key store', () => {
     const firstIdentity = firstStore.getIdentity();
     expect(secondStore.getIdentity()).toEqual(firstIdentity);
 
-    // 两边此时都持有同一旧缓存；后写者仍须保留前一实例刚写入的 pin。
     const peerB = generateDeviceSyncIdentity().publicKey;
     const peerC = generateDeviceSyncIdentity().publicKey;
     await Promise.all([

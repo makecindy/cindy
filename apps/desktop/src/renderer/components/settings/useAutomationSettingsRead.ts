@@ -6,10 +6,6 @@ const READ_TIMEOUT_MS = 10_000;
 const RETRY_DELAY_MS = 1_000;
 type ReadStatus = 'loading' | 'retrying' | 'error' | 'ready';
 
-/** Independent, bounded reads for the Automation panel's initial configuration.
- * IPC cannot be cancelled: obsolete attempts may finish, but never commit state.
- * Each load gets one automatic retry; leaving the panel clears its timers.
- */
 export function useAutomationSettingsRead<T>(name: string, load: () => Promise<T>) {
   const [state, setState] = useState<{
     owner: typeof load;
@@ -52,7 +48,6 @@ export function useAutomationSettingsRead<T>(name: string, load: () => Promise<T
         if (!isRetry) timer = setTimeout(() => run(true), RETRY_DELAY_MS);
       };
       timer = setTimeout(() => fail(new Error('SETTINGS_READ_TIMEOUT')), READ_TIMEOUT_MS);
-      // Capture synchronous bridge errors as well as rejected IPC promises.
       void Promise.resolve()
         .then(() => (cancelled ? null : load()))
         .then((value) => {
@@ -76,9 +71,6 @@ export function useAutomationSettingsRead<T>(name: string, load: () => Promise<T
     setRevision((current) => current + 1);
   }, [load]);
 
-  // Silent background re-read (e.g. on window focus) that preserves the current
-  // value while in flight, deduplicates overlapping calls, and yields to any
-  // explicit retry / setValue / unmount.
   const refresh = useCallback(() => {
     if (cancelRef.current?.owner !== load || inFlightRef.current) return;
     const gen = ++generationRef.current;
@@ -118,12 +110,8 @@ export function useAutomationSettingsRead<T>(name: string, load: () => Promise<T
     );
   }, [load, name]);
 
-  // A successful user action owns the value from here; an older initial read
-  // or scheduled retry must not revert it.
   const setValue = useCallback(
     (next: SetStateAction<T | null>) => {
-      // A previous project's save can settle after this hook has a new loader.
-      // It must neither cancel the current read nor publish the old ownership.
       if (cancelRef.current?.owner !== load) return;
       cancelRef.current.cancel();
       setState((current) =>

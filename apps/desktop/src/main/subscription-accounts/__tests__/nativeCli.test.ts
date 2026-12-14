@@ -1,6 +1,3 @@
-/** Standard tier: real native control transport with in-memory CLI pipes.
- * Protects profile separation, bounded subprocess lifetime and sanitized errors, without real credentials.
- */
 import { EventEmitter } from 'node:events';
 import { mkdtemp, writeFile, rename, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -53,7 +50,6 @@ import { isAccountServiceUnreachable } from '../accountServiceError.js';
 import { readClaudeCliPlanUsage, refreshClaudeCliLoginStatus, runClaudeCliLogin } from '../../maker-host/claude-native-cli.desktop.js';
 import { subscriptionUsageView } from '../usageView.js';
 
-// #12425, standard tier: the native reader previously discarded credits without a time window.
 it('retains an extra-usage-only reading without publishing a synthetic time window', async () => {
   vi.mocked(readClaudeCliPlanUsage).mockResolvedValueOnce({
     rateLimits: { extra_usage: { is_enabled: true, used_credits: 0 } },
@@ -84,8 +80,6 @@ const children: (EventEmitter & {
   kill: ReturnType<typeof vi.fn>;
 })[] = [];
 
-// Unit regression: account replacement during CLI startup must prevent the
-// reset request itself, not merely reject its already-consumed response.
 it('does not dispatch a reset after its credential guard expires during startup', async () => {
   await expect(codexAccountRpc('/second', 'account/rateLimitResetCredit/consume',
     { idempotencyKey: 'key' }, () => false)).rejects.toThrow('changed before dispatch');
@@ -93,7 +87,6 @@ it('does not dispatch a reset after its credential guard expires during startup'
   expect(methods).toEqual(['initialize', 'initialized']);
 });
 
-// Existing pooled accounts use synchronous proofs. Do not insert a new yield between proof and write.
 it('preserves synchronous guarded dispatch before the next microtask', async () => {
   let methodsAtNextMicrotask: string[] = [];
   await codexAccountRpc('/second', 'account/rateLimitResetCredit/consume', { idempotencyKey: 'key' }, () => {
@@ -105,8 +98,6 @@ it('preserves synchronous guarded dispatch before the next microtask', async () 
   expect(methodsAtNextMicrotask).toEqual(['initialize', 'initialized', 'account/rateLimitResetCredit/consume']);
 });
 
-// #10408, unit: filesystem/source checks are asynchronous. A Promise is not authorization;
-// inspect actual CLI writes, including connection termination while the proof is pending.
 it.each([true, false])('waits for an asynchronous dispatch proof (allowed: %s)', async (allowed) => {
   let decide!: (allowed: boolean) => void;
   let entered!: () => void;
@@ -205,8 +196,6 @@ beforeEach(() => {
   });
 });
 afterEach(() => vi.useRealTimers());
-// Standard: expiry and renewal belong to the selected native profile, never the
-// system default. Previous coverage exercised only Codex's RPC account reader.
 describe('Claude profile renewal', () => {
   it('reads the selected profile expiry and forwards a verified renewal request', async () => {
     vi.mocked(refreshClaudeCliLoginStatus).mockResolvedValueOnce({ loggedIn: true,
@@ -227,9 +216,6 @@ describe('Claude profile renewal', () => {
   });
 });
 describe('official Codex profiles', () => {
-  // #12390, standard: the automatic read used separate CLI startups for identity and
-  // quota. Exercise both writes on one control connection and replace auth between
-  // requests to verify that a connection carrying the earlier login cannot read quota.
   it.each([false, true])('uses one bounded probe and rejects a replaced credential (%s)', async replace => {
     const profile = await mkdtemp(path.join(tmpdir(), 'codex-reset-profile-'));
     const authFile = path.join(profile, 'auth.json');
@@ -262,15 +248,33 @@ describe('official Codex profiles', () => {
     }
   });
 
-  // #14236: this control connection also discovers models. Keep the ordinary catalog enabled there.
+  it('skips plugin catalogs for an identity-only probe of the selected Codex profile', async () => {
+    await expect(readNativeAccount('openai', '/fixture/second')).resolves.toMatchObject({
+      authenticated: true, identity: '/fixture/second@example.test', plan: 'plus', planType: 'plus',
+    });
+    expect(h.spawn).toHaveBeenCalledExactlyOnceWith(
+      h.binary, ['app-server', '--disable', 'plugins', '--disable', 'remote_plugin'],
+      expect.objectContaining({ env: { PATH: '/fixture/bin', CODEX_HOME: '/fixture/second' } }),
+    );
+    expect(children[0].stdin.write.mock.calls.map(([line]) => JSON.parse(line))).toEqual([
+      expect.objectContaining({ id: 1, method: 'initialize' }),
+      { method: 'initialized', params: {} },
+      { id: 2, method: 'account/read', params: { refreshToken: false } },
+    ]);
+    expect(children[0].kill).toHaveBeenCalledOnce();
+  });
+
+  it('keeps ordinary startup when account/read omits the refresh policy', async () => {
+    await codexAccountRpc('/fixture/second', 'account/read', {});
+    expect(h.spawn.mock.calls[0][1]).toEqual(['app-server']);
+  });
+
   it('returns the model list with the ordinary app-server startup', async () => {
     h.accountResult = { data: [{ id: 'fixture-model' }], nextCursor: null };
     await expect(codexAccountRpc('/fixture/second', 'model/list', {})).resolves.toEqual(h.accountResult);
     expect(h.spawn.mock.calls[0][1]).toEqual(['app-server']);
   });
 
-  // #10110 review, unit: legacy auth has no plan. Keep the plan returned by the
-  // selected profile's quota RPC; the old test fixtures only read account/read.
   it('preserves the selected profile plan alongside its sanitized Codex quota', async () => {
     h.accountResult = { rateLimits: { planType: 'pro', primary: {
       usedPercent: 20, windowDurationMins: 300, resetsAt: Date.now() / 1000 + 3600,
@@ -282,10 +286,6 @@ describe('official Codex profiles', () => {
     expect(h.spawn.mock.calls[0][2].env.CODEX_HOME).toBe('/fixture/legacy');
   });
 
-  // 2026-12-06 user report, unit: "use expiring quota first" never saw an account's banked reset cards.
-  // Production entry: readNativeAccountUsage on the account/rateLimits/read reply. Minimal input: one
-  // redeemed, one non-expiring and two available cards out of order. Only expiry times of available,
-  // expiring Codex cards survive (ascending); ids that could redeem a card never leave the reader.
   it('keeps only the expiry times of available expiring Codex reset cards', async () => {
     const card = (id: string, status: string, expiresAt: number | null) => ({
       id, resetType: 'codexRateLimits', status, grantedAt: 1_795_000_000, expiresAt, title: null, description: null,
@@ -304,8 +304,6 @@ describe('official Codex profiles', () => {
     expect(JSON.stringify(usage)).not.toContain('card-');
   });
 
-  // Upgrade 2026-11-11, standard: a revoked imported login cannot be resurrected
-  // by reading its still-present token file; successful reads keep the old native profile.
   it('honors the old connection revocation before reading its native account', async () => {
     expect(await readLegacyCodexProviderAccount('openai-old', '/fixture/imported')).toMatchObject({ authenticated: false, errorReason: 'oauth_expired' });
     expect(h.spawn).not.toHaveBeenCalled();
@@ -314,11 +312,6 @@ describe('official Codex profiles', () => {
     expect(h.spawn.mock.calls[0][2].env.CODEX_HOME).toBe('/fixture/imported');
   });
 
-  // 2026-11-18 personal restart, unit: an interrupted task's automatic resume failed with
-  // "requires login" because the account was read before custom providers reached the catalog.
-  // Entry: readLegacyCodexProviderAccount, whose rejection the pool caches for seconds as
-  // unavailable (runtime.test "re-reads a failed account snapshot"); a returned signed-out state
-  // is cached for 30 s as LOGIN_REQUIRED. Minimal input: catalog lookup reports provider_unavailable.
   it('reports a connection missing from the catalog as a failed read, not a signed-out account', async () => {
     h.oldReason = 'provider_unavailable';
     await expect(readLegacyCodexProviderAccount('openai-old', '/fixture/imported')).rejects.toThrow('not loaded');
@@ -335,8 +328,6 @@ describe('official Codex profiles', () => {
     await expect(loginLegacyCodexProviderAccount('openai-old', controller.signal)).rejects.toThrow('login_cancelled');
     expect(h.oldCancel).toHaveBeenCalledWith('openai-old');
   });
-  // #9517, unit: the real account reader must distinguish provider-managed
-  // authentication from a signed-out ChatGPT account; older tests only returned ChatGPT.
   it.each([
     { account: null, requiresOpenaiAuth: false, reason: 'codex_provider_managed_auth' },
     { account: null, requiresOpenaiAuth: true, reason: undefined },
@@ -370,6 +361,7 @@ describe('official Codex profiles', () => {
         readNativeCodexTokens(dir, true),
       ]);
       expect(h.spawn).toHaveBeenCalledTimes(1);
+      expect(h.spawn.mock.calls[0][1]).toEqual(['app-server']);
       expect(concurrent.accessToken).toBe(first.accessToken);
       expect(first.chatgptAccountId).toBe('fixture-account-a');
       expect(first.canDispatch()).toBe(true);
@@ -425,9 +417,6 @@ describe('official Codex profiles', () => {
     );
     expect(children[0].kill).toHaveBeenCalledTimes(1);
   });
-  // 2026-11-18 user report, unit: Codex answered `workspace routing discovery timed out` because
-  // chatgpt.com resolved to a wrong address. It surfaced as a generic failure, so a valid login
-  // looked lost. The earlier case only covers a non-network error. Classify, never forward text.
   it.each([
     { message: 'workspace routing discovery timed out', unreachable: true },
     { message: 'error sending request for url (https://chatgpt.com/backend-api/x)', unreachable: true },
@@ -440,8 +429,6 @@ describe('official Codex profiles', () => {
     expect((error as Error).message).toBe('Codex account request failed');
   });
 
-  // Same report: the browser login finished, then its confirming read hit the network failure and
-  // the whole sign-in was reported as failed. The caller re-reads and shows the account as unknown.
   it('does not fail a finished browser login when only the confirming read is unreachable', async () => {
     h.error = true;
     h.errorMessage = 'workspace routing discovery timed out';
@@ -469,10 +456,6 @@ describe('official Codex profiles', () => {
     expect(children.every((c) => c.kill.mock.calls.length === 1)).toBe(true);
   });
 
-  // Production 2026-12-01 (`profiling`/`cooker02`), unit: short-lived Codex `app-server`
-  // intermittently exits before replying to `account/rateLimits/read`. Previous tests
-  // only covered JSON-RPC error/timeout, not unexpected child `close` recovery and
-  // mutating-RPC non-retry boundaries.
   it('retries a read-only quota RPC once on unexpected app-server close and succeeds on attempt 2', async () => {
     vi.useFakeTimers();
     const baseSpawn = h.spawn.getMockImplementation()!;

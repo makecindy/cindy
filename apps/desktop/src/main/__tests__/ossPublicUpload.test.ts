@@ -1,9 +1,3 @@
-/**
- * ossPublicUpload.test.ts — OSS 预签名直传单元测试(规则 14:注入内存 fetch)。
- * 覆盖:presign → PUT 的请求组装(Bearer / headers 原样携带)、各阶段失败的
- * 结果映射(未登录 / presign 非 2xx / 响应畸形 / PUT 非 2xx / 网络异常)。
- */
-
 import { describe, it, expect, vi } from 'vitest';
 
 import { uploadPublicAsset, type PublicUploadDeps } from '../ossPublicUpload';

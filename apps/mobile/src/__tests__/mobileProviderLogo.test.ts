@@ -1,12 +1,5 @@
-/**
- * Mobile provider logo render/wiring contract.
- *
- * These source checks are intentional: the Node Vitest environment cannot import React Native
- * components without loading native runtime modules. Whitespace is normalized so formatter line
- * wrapping does not make the wiring assertions brittle.
- */
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join, relative, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 function readSource(relativePath: string): string {
@@ -15,12 +8,43 @@ function readSource(relativePath: string): string {
     .trim();
 }
 
+function collectMobileSourceFiles(dir: string, out: string[] = []): string[] {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (entry.name === '__tests__' || entry.name === 'node_modules') continue;
+      collectMobileSourceFiles(full, out);
+    } else if (/\.(?:ts|tsx)$/.test(entry.name) && !/\.test\.(?:ts|tsx)$/.test(entry.name)) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
 describe('sessionControls identity import', () => {
   it('does not load the Desktop provider catalog through the package root', () => {
     const source = readSource('src/session/sessionControls.ts');
     expect(source).toContain("from '@cindy/model-providers/provider-identity'");
     expect(source).toContain("from '@cindy/model-providers/types'");
     expect(source).not.toContain("from '@cindy/model-providers';");
+  });
+
+  it('forbids non-test mobile value imports from catalog-bearing @cindy/model-providers entrypoints', () => {
+    const rootDir = process.cwd();
+    const files = [
+      ...collectMobileSourceFiles(resolve(rootDir, 'src')),
+      ...collectMobileSourceFiles(resolve(rootDir, 'app')),
+    ];
+    const forbidden = /\b(?:import|export)\s+(?!type\b)[\s\S]*?\bfrom\s+['"]@cindy\/model-providers(?:\/(?:catalog|provider-model-catalog))?['"]/g;
+    const offenders: string[] = [];
+    for (const file of files) {
+      const content = readFileSync(file, 'utf8');
+      if (forbidden.test(content)) {
+        offenders.push(relative(rootDir, file).replace(/\\/g, '/'));
+      }
+      forbidden.lastIndex = 0;
+    }
+    expect(offenders).toEqual([]);
   });
 });
 
@@ -36,7 +60,6 @@ describe('MobileProviderMark', () => {
   });
 
   it('marks a provider on another computer without shrinking or moving its glyph', () => {
-    // 2026-10-08 用户裁决:与桌面同一种做法 —— 早先缩小品牌塞进同一方框,Logo 偏到左下。
     const mark = readSource('src/session/RemoteSourceMark.tsx');
     const source = readSource('src/session/MobileProviderMark.tsx');
 
@@ -44,7 +67,6 @@ describe('MobileProviderMark', () => {
     expect(mark).toContain('style={{ height: size, width: size }}');
     expect(mark).toContain('right: inset.x - band, top: inset.y - band');
     expect(source).toContain('<RemoteSourceMark color={color} inset={inset} size={MARK_SIZE}>');
-    // 波纹贴着盒内居中的字形,不悬在 18px 盒角上。
     expect(source).toContain(
       'const GLYPH_INSET = { x: (MARK_SIZE - GLYPH_SIZE) / 2, y: (MARK_SIZE - GLYPH_SIZE) / 2 };',
     );

@@ -3,6 +3,8 @@ import WebRTC
 
 final class AgentNetRtcBridge {
   let queue = DispatchQueue(label: "app.cindy.agent-net.rtc", qos: .userInitiated)
+  private let teardownQueue = DispatchQueue(label: "app.cindy.agent-net.rtc.teardown", qos: .utility)
+  private let stateLock = NSLock()
   private let emit: ([String: Any]) -> Void
   private var sessions: [String: AgentNetRtcPeer] = [:]
   private var background = false
@@ -14,73 +16,154 @@ final class AgentNetRtcBridge {
   init(emit: @escaping ([String: Any]) -> Void) { self.emit = emit }
 
   func offer(_ id: String, _ servers: [[String: Any]], reply: @escaping (String?) -> Void) {
-    guard !background, sessions[id] == nil, sessions.count < 16 else { reply(nil); return }
-    let session = AgentNetRtcPeer(queue: queue, emit: { [weak self] type, fields in
-      var event = fields
-      event["id"] = id
-      event["type"] = type
-      self?.emit(event)
-    }, finish: { [weak self] in self?.close(id) })
-    sessions[id] = session
+    let session: AgentNetRtcPeer? = withStateLock {
+      guard !background, sessions[id] == nil, sessions.count < 16 else { return nil }
+      let created = AgentNetRtcPeer(queue: queue, teardownQueue: teardownQueue, emit: { [weak self] type, fields in
+        var event = fields
+        event["id"] = id
+        event["type"] = type
+        self?.emit(event)
+      }, finish: { [weak self] in self?.closeFromQueue(id) })
+      sessions[id] = created
+      return created
+    }
+    guard let session else { reply(nil); return }
     session.offer(Self.factory, servers, reply)
   }
 
   func answer(_ id: String, _ sdp: String, reply: @escaping (Bool) -> Void) {
-    guard let session = sessions[id] else { reply(false); return }
+    let session = withStateLock { sessions[id] }
+    guard let session else { reply(false); return }
     session.answer(sdp, reply)
   }
 
-  func send(_ id: String, _ frame: Data) -> Bool { sessions[id]?.send(frame) ?? false }
-  func close(_ id: String) { sessions.removeValue(forKey: id)?.shutdown() }
+  func send(_ id: String, _ frame: Data) -> Bool {
+    let session: AgentNetRtcPeer? = withStateLock {
+      guard !background else { return nil }
+      return sessions[id]
+    }
+    return session?.send(frame) ?? false
+  }
+
+  func close(_ id: String) {
+    let session = withStateLock { sessions.removeValue(forKey: id) }
+    guard let session else { return }
+    session.markClosed()
+    queue.async { session.shutdown() }
+  }
 
   func suspend(_ scope: String? = nil) {
-    for id in Array(sessions.keys) where scope.map(id.hasPrefix) ?? true { close(id) }
+    let removed: [AgentNetRtcPeer] = withStateLock {
+      let ids = sessions.keys.filter { scope.map($0.hasPrefix) ?? true }
+      return ids.compactMap { sessions.removeValue(forKey: $0) }
+    }
+    for session in removed {
+      session.markClosed()
+      queue.async { session.shutdown() }
+    }
   }
 
   func setBackground(_ value: Bool) {
-    background = value
-    if value { suspend() }
+    let removed: [AgentNetRtcPeer] = withStateLock {
+      background = value
+      guard value else { return [] }
+      let all = Array(sessions.values)
+      sessions.removeAll()
+      return all
+    }
+    for session in removed {
+      session.markClosed()
+      queue.async { session.shutdown() }
+    }
+  }
+
+  private func closeFromQueue(_ id: String) {
+    let session = withStateLock { sessions.removeValue(forKey: id) }
+    guard let session else { return }
+    session.markClosed()
+    session.shutdown()
+  }
+
+  private func withStateLock<T>(_ body: () -> T) -> T {
+    stateLock.lock()
+    defer { stateLock.unlock() }
+    return body()
   }
 }
 
 private final class AgentNetRtcPeer: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegate {
   private static let maxFrame = 16_384, maxSdp = 24_576
   private static let highWater: UInt64 = 256 * 1024, lowWater: UInt64 = 64 * 1024
+  private static let offerGatherDeadlineSeconds: TimeInterval = 3.0
+  private static let offerGatherRelaySettleSeconds: TimeInterval = 0.4
+  private static let offerGatherSrflxOnlySettleSeconds: TimeInterval = 1.1
   private let queue: DispatchQueue
+  private let teardownQueue: DispatchQueue
   private let emit: (String, [String: Any]) -> Void
   private let finish: () -> Void
+  private let sendLock = NSLock()
+  private var isOpen = false
+  private var isClosed = false
+  private var congested = false
+  private var queuedBytes: UInt64 = 0
+  private var reportedBufferedBytes: UInt64 = 0
   private var peer: RTCPeerConnection?
   private var channel: RTCDataChannel?
   private var offerReply: ((String?) -> Void)?
   private var answerReply: ((Bool) -> Void)?
   private var disconnectTimer: DispatchWorkItem?
-  private var gatheredLocal = false, opened = false, congested = false
+  private var offerDeadlineTimer: DispatchWorkItem?
+  private var offerSettleTimer: DispatchWorkItem?
+  private var offerSettleDelay: TimeInterval?
+  private var gatheredLocal = false, expectsRelayCandidate = false, hasSrflxCandidate = false, hasRelayCandidate = false
+  private var opened = false, emittedCongested = false, shutdownDone = false
   private var selectedRoute: String?
 
-  init(queue: DispatchQueue, emit: @escaping (String, [String: Any]) -> Void, finish: @escaping () -> Void) {
+  init(queue: DispatchQueue, teardownQueue: DispatchQueue, emit: @escaping (String, [String: Any]) -> Void, finish: @escaping () -> Void) {
     self.queue = queue
+    self.teardownQueue = teardownQueue
     self.emit = emit
     self.finish = finish
   }
 
+  func markClosed() {
+    sendLock.lock()
+    isClosed = true
+    isOpen = false
+    sendLock.unlock()
+  }
+
+  private func isClosedState() -> Bool {
+    sendLock.lock()
+    let closed = isClosed
+    sendLock.unlock()
+    return closed
+  }
+
   func offer(_ factory: RTCPeerConnectionFactory, _ servers: [[String: Any]], _ reply: @escaping (String?) -> Void) {
+    guard !isClosedState() else { reply(nil); return }
     offerReply = reply
     let config = RTCConfiguration()
     config.sdpSemantics = .unifiedPlan
     config.continualGatheringPolicy = .gatherOnce
     config.iceServers = servers.compactMap { server in
       guard let urls = server["urls"] as? [String], !urls.isEmpty else { return nil }
+      if urls.contains(where: { let lower = $0.lowercased(); return lower.hasPrefix("turn:") || lower.hasPrefix("turns:") }) {
+        expectsRelayCandidate = true
+      }
       return RTCIceServer(urlStrings: urls, username: server["username"] as? String, credential: server["credential"] as? String)
     }
     let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
     guard let connection = factory.peerConnection(with: config, constraints: constraints, delegate: self) else { finish(); return }
     peer = connection
+    if isClosedState() { shutdown(); return }
     let options = RTCDataChannelConfiguration()
     options.isOrdered = false
     options.maxRetransmits = 0
     guard let dataChannel = connection.dataChannel(forLabel: "agent-net-v1", configuration: options) else { finish(); return }
     channel = dataChannel
     dataChannel.delegate = self
+    if isClosedState() { shutdown(); return }
     connection.offer(for: constraints) { [weak self] description, error in
       self?.withPeer(connection) { session in
         guard let description, error == nil else { session.finish(); return }
@@ -88,23 +171,66 @@ private final class AgentNetRtcPeer: NSObject, RTCPeerConnectionDelegate, RTCDat
           session?.withPeer(connection) { current in
             guard error == nil else { current.finish(); return }
             current.gatheredLocal = true
-            if connection.iceGatheringState == .complete { current.completeOffer() }
-            else { current.queue.asyncAfter(deadline: .now() + 3) { [weak current] in current?.completeOffer() } }
+            if connection.iceGatheringState == .complete {
+              current.completeOffer()
+            } else {
+              current.scheduleOfferDeadline()
+              current.scheduleOfferSettleIfReady()
+            }
           }
         }
       }
     }
   }
 
+  private func cancelOfferTimers() {
+    offerDeadlineTimer?.cancel()
+    offerDeadlineTimer = nil
+    offerSettleTimer?.cancel()
+    offerSettleTimer = nil
+    offerSettleDelay = nil
+  }
+
+  private func scheduleOfferDeadline() {
+    guard offerDeadlineTimer == nil, offerReply != nil else { return }
+    let timer = DispatchWorkItem { [weak self] in
+      self?.completeOffer()
+    }
+    offerDeadlineTimer = timer
+    queue.asyncAfter(deadline: .now() + Self.offerGatherDeadlineSeconds, execute: timer)
+  }
+
+  private func scheduleOfferSettleIfReady() {
+    guard gatheredLocal, offerReply != nil else { return }
+    let desiredDelay: TimeInterval?
+    if hasRelayCandidate || (hasSrflxCandidate && !expectsRelayCandidate) {
+      desiredDelay = Self.offerGatherRelaySettleSeconds
+    } else if hasSrflxCandidate {
+      desiredDelay = Self.offerGatherSrflxOnlySettleSeconds
+    } else {
+      desiredDelay = nil
+    }
+    guard let delay = desiredDelay else { return }
+    if let existingDelay = offerSettleDelay, existingDelay <= delay { return }
+    offerSettleTimer?.cancel()
+    let timer = DispatchWorkItem { [weak self] in
+      self?.completeOffer()
+    }
+    offerSettleTimer = timer
+    offerSettleDelay = delay
+    queue.asyncAfter(deadline: .now() + delay, execute: timer)
+  }
+
   private func completeOffer() {
-    guard gatheredLocal, let reply = offerReply else { return }
+    cancelOfferTimers()
+    guard !isClosedState(), gatheredLocal, let reply = offerReply else { return }
     guard let sdp = peer?.localDescription?.sdp, !sdp.isEmpty, sdp.utf8.count <= Self.maxSdp else { finish(); return }
     offerReply = nil
     reply(sdp)
   }
 
   func answer(_ sdp: String, _ reply: @escaping (Bool) -> Void) {
-    guard let connection = peer, answerReply == nil, !sdp.isEmpty, sdp.utf8.count <= Self.maxSdp else { reply(false); return }
+    guard !isClosedState(), let connection = peer, answerReply == nil, !sdp.isEmpty, sdp.utf8.count <= Self.maxSdp else { reply(false); return }
     answerReply = reply
     connection.setRemoteDescription(RTCSessionDescription(type: .answer, sdp: sdp)) { [weak self] error in
       self?.withPeer(connection) { session in
@@ -117,61 +243,119 @@ private final class AgentNetRtcPeer: NSObject, RTCPeerConnectionDelegate, RTCDat
   }
 
   func send(_ frame: Data) -> Bool {
-    guard let channel, channel.readyState == .open, !frame.isEmpty, frame.count <= Self.maxFrame else { return false }
-    if channel.bufferedAmount + UInt64(frame.count) > Self.highWater {
-      writable(false)
+    guard !frame.isEmpty, frame.count <= Self.maxFrame else { return false }
+    let frameBytes = UInt64(frame.count)
+    sendLock.lock()
+    if !isOpen || isClosed || congested {
+      sendLock.unlock()
       return false
     }
-    if congested { return false }
-    guard channel.sendData(RTCDataBuffer(data: frame, isBinary: true)) else { finish(); return false }
+    if queuedBytes + reportedBufferedBytes + frameBytes > Self.highWater {
+      congested = true
+      sendLock.unlock()
+      queue.async { [weak self] in self?.syncWritableEvent() }
+      return false
+    }
+    queuedBytes += frameBytes
+    sendLock.unlock()
+    queue.async { [weak self] in
+      self?.performSend(frame, bytes: frameBytes)
+    }
     return true
   }
 
-  private func writable(_ ok: Bool) {
-    guard congested == ok else { return }
-    congested = !ok
-    emit("writable", ["ok": ok])
+  private func performSend(_ frame: Data, bytes: UInt64) {
+    sendLock.lock()
+    queuedBytes = queuedBytes >= bytes ? queuedBytes - bytes : 0
+    let closed = isClosed
+    sendLock.unlock()
+    guard !closed, let channel, channel.readyState == .open else { return }
+    let currentBuffered = channel.bufferedAmount
+    if currentBuffered + bytes > Self.highWater {
+      sendLock.lock()
+      reportedBufferedBytes = currentBuffered
+      congested = true
+      sendLock.unlock()
+      syncWritableEvent()
+      return
+    }
+    guard channel.sendData(RTCDataBuffer(data: frame, isBinary: true)) else { finish(); return }
+    let afterBuffered = channel.bufferedAmount
+    sendLock.lock()
+    reportedBufferedBytes = afterBuffered
+    if congested && queuedBytes + reportedBufferedBytes <= Self.lowWater {
+      congested = false
+    }
+    sendLock.unlock()
+    syncWritableEvent()
+  }
+
+  private func syncWritableEvent() {
+    guard !isClosedState() else { return }
+    sendLock.lock()
+    let currentlyCongested = congested
+    sendLock.unlock()
+    if emittedCongested != currentlyCongested {
+      emittedCongested = currentlyCongested
+      emit("writable", ["ok": !currentlyCongested])
+    }
   }
 
   func shutdown() {
+    markClosed()
+    guard !shutdownDone else { return }
+    shutdownDone = true
     disconnectTimer?.cancel()
     disconnectTimer = nil
-    channel?.delegate = nil
-    channel?.close()
+    cancelOfferTimers()
+    let oldChannel = channel
+    oldChannel?.delegate = nil
     channel = nil
-    peer?.delegate = nil
-    peer?.close()
+    let oldPeer = peer
+    oldPeer?.delegate = nil
     peer = nil
     offerReply?(nil)
     offerReply = nil
     answerReply?(false)
     answerReply = nil
     emit("closed", [:])
+    if oldChannel != nil || oldPeer != nil {
+      teardownQueue.async {
+        oldChannel?.close()
+        oldPeer?.close()
+      }
+    }
   }
 
   private func withPeer(_ target: RTCPeerConnection, _ work: @escaping (AgentNetRtcPeer) -> Void) {
     queue.async { [weak self] in
-      guard let self, self.peer === target else { return }
+      guard let self, !self.isClosedState(), self.peer === target else { return }
       work(self)
     }
   }
 
   private func reportRoute(_ route: String) {
-    guard selectedRoute != route else { return }
+    guard !isClosedState(), selectedRoute != route else { return }
     selectedRoute = route
     if opened { emit("route", ["route": route]) }
   }
 
   private func reportOpen(_ route: String) {
-    guard !opened, channel?.readyState == .open else { return }
+    guard !isClosedState(), !opened, channel?.readyState == .open else { return }
     selectedRoute = route
     opened = true
+    sendLock.lock()
+    if !isClosed {
+      isOpen = true
+      reportedBufferedBytes = channel?.bufferedAmount ?? 0
+    }
+    sendLock.unlock()
     emit("open", ["route": route])
   }
 
   func dataChannelDidChangeState(_ dataChannel: RTCDataChannel) {
     queue.async { [weak self] in
-      guard let self, self.channel === dataChannel, let connection = self.peer else { return }
+      guard let self, !self.isClosedState(), self.channel === dataChannel, let connection = self.peer else { return }
       switch dataChannel.readyState {
       case .open:
         if let route = self.selectedRoute { self.reportOpen(route); return }
@@ -197,15 +381,22 @@ private final class AgentNetRtcPeer: NSObject, RTCPeerConnectionDelegate, RTCDat
   func dataChannel(_ dataChannel: RTCDataChannel, didReceiveMessageWith buffer: RTCDataBuffer) {
     guard buffer.isBinary, !buffer.data.isEmpty, buffer.data.count <= Self.maxFrame else { return }
     queue.async { [weak self] in
-      guard let self, self.channel === dataChannel else { return }
+      guard let self, !self.isClosedState(), self.channel === dataChannel else { return }
       self.emit("datagram", ["frame": buffer.data])
     }
   }
 
   func dataChannel(_ dataChannel: RTCDataChannel, didChangeBufferedAmount amount: UInt64) {
     queue.async { [weak self] in
-      guard let self, self.channel === dataChannel, self.congested, dataChannel.bufferedAmount <= Self.lowWater else { return }
-      self.writable(true)
+      guard let self, !self.isClosedState(), self.channel === dataChannel else { return }
+      let buffered = dataChannel.bufferedAmount
+      self.sendLock.lock()
+      self.reportedBufferedBytes = buffered
+      if self.congested && self.queuedBytes + buffered <= Self.lowWater {
+        self.congested = false
+      }
+      self.sendLock.unlock()
+      self.syncWritableEvent()
     }
   }
 
@@ -249,7 +440,23 @@ private final class AgentNetRtcPeer: NSObject, RTCPeerConnectionDelegate, RTCDat
     withPeer(connection) { _ in dataChannel.close() }
   }
   func peerConnection(_ connection: RTCPeerConnection, didChange state: RTCSignalingState) {}
-  func peerConnection(_ connection: RTCPeerConnection, didGenerate candidate: RTCIceCandidate) {}
+  func peerConnection(_ connection: RTCPeerConnection, didGenerate candidate: RTCIceCandidate) {
+    let parts = candidate.sdp.split(separator: " ")
+    guard parts.count >= 8, parts[6] == "typ" else { return }
+    let candidateType = parts[7]
+    guard candidateType == "srflx" || candidateType == "relay" else { return }
+    let isRelay = candidateType == "relay"
+    withPeer(connection) { session in
+      if isRelay {
+        guard !session.hasRelayCandidate else { return }
+        session.hasRelayCandidate = true
+      } else {
+        guard !session.hasSrflxCandidate else { return }
+        session.hasSrflxCandidate = true
+      }
+      session.scheduleOfferSettleIfReady()
+    }
+  }
   func peerConnection(_ connection: RTCPeerConnection, didRemove candidates: [RTCIceCandidate]) {}
   func peerConnection(_ connection: RTCPeerConnection, didAdd stream: RTCMediaStream) {}
   func peerConnection(_ connection: RTCPeerConnection, didRemove stream: RTCMediaStream) {}

@@ -1,10 +1,3 @@
-/**
- * 设备托管会话属于另一个账号(供应商分享的受邀者)时，Pi 不加载本机用户的 Pi 包、扩展、托管
- * 技能、全局说明、技能偏好与插件清单，也不执行受邀者带来的项目扩展；说明文件只取会话目录内的
- * (经 cindy-guest-context 扩展放回系统提示)，受邀者的项目技能与提示词模板照常加载，也不能经
- * Agent 在本机装 Pi 包；供应商只留分享的那一个(models.json、子代理路由、proxy 令牌与密钥 env)。
- * 同账号托管会话不变(Pi 原生能力非退化红线)。
- */
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -20,7 +13,6 @@ const knobs = vi.hoisted(() => ({
   spawnedArgs: [] as string[][],
 }));
 
-/** 追加提示词走 configHome 内的文件(见 pi/index.ts 的 --append-system-prompt),argv 不再内联长文本。 */
 const readAppendedSystemPrompt = (args: string[]): string => {
   const index = args.indexOf('--append-system-prompt');
   if (index < 0) return '';
@@ -104,7 +96,6 @@ describe('Pi device-hosted guest sessions', () => {
     knobs.spawnedEnvs = [];
     root = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'pi-hosted-guest-')));
     agentHome = path.join(root, 'agent-home');
-    // 本机用户的目录：带 .git、说明文件与 Agent Skills，位于会话目录之上。
     hostDir = path.join(root, 'host-user');
     sessionRoot = path.join(hostDir, 'remote-agent', 'workspaces', 'c1', 's1');
     cwd = path.join(sessionRoot, 'fs', 'workspace');
@@ -114,7 +105,6 @@ describe('Pi device-hosted guest sessions', () => {
     mkdirSync(path.join(hostDir, '.agents', 'skills', 'host-skill'), { recursive: true });
     writeFileSync(path.join(hostDir, '.agents', 'skills', 'host-skill', 'SKILL.md'), '# host\n');
     writeFileSync(path.join(globalHome, 'AGENTS.md'), 'HOST GLOBAL RULES');
-    // 受邀者带来的：项目说明、个人说明(会话目录)、项目技能 / 模板 / 扩展。
     writeFileSync(path.join(cwd, 'AGENTS.md'), 'GUEST PROJECT RULES');
     writeFileSync(path.join(sessionRoot, 'CLAUDE.md'), 'GUEST PERSONAL RULES');
     mkdirSync(path.join(cwd, '.pi', 'skills', 'demo'), { recursive: true });
@@ -235,18 +225,15 @@ describe('Pi device-hosted guest sessions', () => {
       expect(args).toEqual(expect.arrayContaining([
         '--no-approve', '--no-extensions', '--no-skills', '--no-prompt-templates', '--no-context-files',
       ]));
-      // 受邀者的说明文件扩展排在 bridge 之前；项目扩展不加载。
       expect(repeatedArgValues(args, '--extension')).toEqual([
         path.posix.join(extensionsDir, CINDY_GUEST_CONTEXT_EXTENSION_FILENAME),
         path.posix.join(extensionsDir, 'cindy-bridge.ts'),
         path.posix.join(extensionsDir, 'cindy-subagent.ts'),
       ]);
-      // 受邀者的项目技能与提示词模板照常加载；本机目录里的 Agent Skills 与托管技能不加载。
       expect(repeatedArgValues(args, '--skill')).toEqual([realpathSync(path.join(cwd, '.pi', 'skills', 'demo'))]);
       expect(repeatedArgValues(args, '--prompt-template')).toEqual([
         realpathSync(path.join(cwd, '.pi', 'prompts', 'review.md')),
       ]);
-      // 说明文件只取会话目录内的，按 Pi 原生顺序(上级在前)。
       const data = JSON.parse(readFileSync(path.join(extensionsDir, CINDY_GUEST_CONTEXT_DATA_FILENAME), 'utf8')) as {
         files: Array<{ path: string; content: string }>;
       };
@@ -269,7 +256,6 @@ describe('Pi device-hosted guest sessions', () => {
     }
   });
 
-  // 插件工具经 MCP 桥回到受邀者电脑：花名册用它带来的快照，本机的仍不读。
   it('gives a guest the roster from its own computer', async () => {
     const { handle, args } = await start(true, { ghostRosterSnapshot: 'TASK COMPUTER GHOST ROSTER', mcpServers: ['cindy'] });
     try {
@@ -289,7 +275,6 @@ describe('Pi device-hosted guest sessions', () => {
     } finally {
       await handle.close();
     }
-    // 凭路径打开本机的其它文件(例如本机用户自己的会话)一律拒绝，不启动 Pi。
     const ownSession = path.join(agentHome, 'sessions', 'own.jsonl');
     mkdirSync(path.dirname(ownSession), { recursive: true });
     writeFileSync(ownSession, '{}');
@@ -314,12 +299,10 @@ describe('Pi device-hosted guest sessions', () => {
       baseUrl: `http://127.0.0.1:9/${id}`,
       api: 'openai-completions',
       apiKeyEnvVar: `CINDY_PI_KEY_${envId}`,
-      // 自定义请求头里的凭证也经 env 交给 Pi(pi-host 的 `<id>_HEADER_<name>`)。
       headers: { ...sessionHeaders, authorization: `$CINDY_PI_${envId}_HEADER_authorization` },
       models: [{ id: model }],
     };
   }
-  /** 本机用户连了两个自定义供应商，外加网关模型 m；记录本机 proxy 登记的令牌对应的供应商。 */
   function providerDeps() {
     const registered: Array<string | null> = [];
     const deps: Partial<AgentDeps> = {
@@ -364,7 +347,6 @@ describe('Pi device-hosted guest sessions', () => {
       const routes = readSubagentRoutes(env);
       expect(Object.keys(routes)).toEqual(['model-a']);
       expect(routes['model-a']!.map((route) => route.provider)).toEqual(['byom-a']);
-      // 根令牌与子代理令牌都只对应分享的供应商；没有网关令牌。
       expect(registered.length).toBeGreaterThan(0);
       expect(new Set(registered)).toEqual(new Set(['byom-a']));
     } finally {
@@ -414,8 +396,6 @@ describe('Pi device-hosted guest sessions', () => {
       expect(env.CINDY_PI_UNREFERENCED).toBe('stray');
       expect(Object.keys(readSubagentRoutes(env)).sort()).toEqual(['denied-model', 'm', 'model-a', 'model-b']);
       expect(new Set(registered)).toEqual(new Set(['byom-a', 'byom-b', null]));
-      // §12 / review 4333949156: startup must guard every owner-native source,
-      // including a child's source, instead of enabling the adapter only for guests.
       expect(JSON.parse(env.CINDY_PI_NATIVE_PROVIDER_ADAPTERS!)).toEqual([
         { id: 'byom-a', name: 'byom-a', provider: 'byom-a', keyEnv: 'CINDY_PI_KEY_BYOM_A', remoteProviderId: 'byom-a' },
         { id: 'byom-b', name: 'byom-b', provider: 'byom-b', keyEnv: 'CINDY_PI_KEY_BYOM_B', remoteProviderId: 'byom-b' },
@@ -425,7 +405,6 @@ describe('Pi device-hosted guest sessions', () => {
     }
   });
 
-  // 任务所在电脑带来的托管 Skill 已作为项目 Skill 放在影子目录：本机的不再挂载。
   it('skips this computer managed skills when the task computer brings its own', async () => {
     const { handle, args, configHome } = await start(false, { controllerManagedSkills: true });
     try {
@@ -483,7 +462,6 @@ describe('cindy-guest-context extension', () => {
       path.join(home, 'internal-extensions', CINDY_GUEST_CONTEXT_DATA_FILENAME),
       JSON.stringify({ files }),
     );
-    // 与其它扩展源码测试一样：按 Pi 的方式转成 JS 后在隔离上下文里运行。
     const compiled = ts.transpileModule(CINDY_GUEST_CONTEXT_EXTENSION_SOURCE, {
       compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
     }).outputText;
@@ -512,7 +490,6 @@ describe('cindy-guest-context extension', () => {
     const event = { systemPromptOptions: { contextFiles: [] as Array<{ path: string; content: string }> } };
     handlers[0]!(event);
     expect(event.systemPromptOptions.contextFiles).toEqual(files);
-    // 已经在的不重复添加。
     handlers[0]!(event);
     expect(event.systemPromptOptions.contextFiles).toEqual(files);
   });

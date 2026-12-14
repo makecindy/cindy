@@ -1,45 +1,18 @@
-/**
- * Remote interactive lightweight terminal over Device Link (same-account devices).
- *
- * Security & compatibility:
- * - Same-account only: Desktop dispatch explicitly rejects shared-task guests and
- *   provider-share guests with CHANNEL_NOT_ALLOWED.
- * - Explicit host opt-in: requires both `remoteControlEnabled === true` and
- *   `remoteTerminalEnabled === true` (default false) on the target computer.
- * - Output is bounded on the host (coalesced pushes + per-session ring buffer)
- *   so fast output bursts cannot saturate the relay or mobile memory.
- * - Terminal payloads (input/output) must never be written to logs or log upload.
- * - Reuses existing Device Link invoke/invoke-result/push frames; official and
- *   self-hosted relays forward transparently with no relay changes needed.
- * - Older Desktop hosts without this channel return CHANNEL_NOT_ALLOWED; mobile
- *   prompts the user to update Cindy on that computer.
- */
-
 export const DL_REMOTE_TERMINAL_CHANNEL = 'device-link:remote-terminal:v1';
 export const DL_REMOTE_TERMINAL_EVENT_CHANNEL = 'device-link:remote-terminal:event';
 export const REMOTE_TERMINAL_PROTOCOL_VERSION = 1;
 
-/** Max raw UTF-8 bytes per single write invoke. */
 export const REMOTE_TERMINAL_MAX_INPUT_BYTES = 16 * 1024;
-/** Max UTF-8 bytes emitted in a single push frame. */
 export const REMOTE_TERMINAL_MAX_PUSH_BYTES = 8 * 1024;
-/** Max pending outbound bytes coalesced before dropping oldest frames. */
 export const REMOTE_TERMINAL_PENDING_MAX_BYTES = 32 * 1024;
-/** Max retained bytes in the per-session ring buffer for reconnect catch-up. */
 export const REMOTE_TERMINAL_RING_MAX_BYTES = 128 * 1024;
-/** Output coalescing flush interval on the host. */
 export const REMOTE_TERMINAL_FLUSH_INTERVAL_MS = 40;
-/** Keepalive heartbeat interval sent by the controller while the session is open. */
 export const REMOTE_TERMINAL_PING_INTERVAL_MS = 15_000;
-/** Watchdog idle timeout on the host when no ping/input/control arrives. */
 export const REMOTE_TERMINAL_IDLE_TIMEOUT_MS = 60_000;
-/** Invoke timeout budgets. */
 export const REMOTE_TERMINAL_OPEN_TIMEOUT_MS = 15_000;
 export const REMOTE_TERMINAL_OP_TIMEOUT_MS = 8_000;
-/** Concurrency caps on the host. */
 export const REMOTE_TERMINAL_MAX_SESSIONS_PER_CONTROLLER = 4;
 export const REMOTE_TERMINAL_MAX_SESSIONS_TOTAL = 8;
-/** PTY geometry bounds. */
 export const REMOTE_TERMINAL_MIN_COLS = 1;
 export const REMOTE_TERMINAL_MAX_COLS = 400;
 export const REMOTE_TERMINAL_MIN_ROWS = 1;
@@ -90,7 +63,6 @@ const VALID_CLOSE_REASONS: ReadonlySet<string> = new Set<RemoteTerminalCloseReas
   'closed',
 ]);
 
-/** Carried as `[CODE] message` inside ordinary IPC_ERROR invoke errors. */
 export type RemoteTerminalErrorCode =
   | 'REMOTE_TERMINAL_DISABLED'
   | 'REMOTE_TERMINAL_UNAVAILABLE'
@@ -194,7 +166,6 @@ export interface RemoteTerminalPingReply {
   ok: true;
   status: 'running' | 'exited';
   exit: RemoteTerminalExitInfo | null;
-  /** Latest monotonic output cursor on the host so controller can detect silent push gaps. */
   cursor?: number;
 }
 
@@ -203,11 +174,6 @@ export type RemoteTerminalPushEvent =
       type: 'data';
       seq: number;
       chunk: string;
-      /**
-       * When multiple ring chunks are coalesced into one push frame, carries the
-       * exact per-chunk monotonic `seq` boundaries so reconnect catch-up cannot
-       * duplicate an overlapping prefix.
-       */
       chunks?: RemoteTerminalOutputChunk[];
       truncated?: boolean;
       droppedBytes?: number;
@@ -215,7 +181,6 @@ export type RemoteTerminalPushEvent =
   | {
       type: 'exit';
       exit: RemoteTerminalExitInfo;
-      /** Final monotonic output cursor produced by the host before process exit. */
       cursor?: number;
     }
   | {
@@ -223,7 +188,6 @@ export type RemoteTerminalPushEvent =
       reason: RemoteTerminalCloseReason;
     };
 
-/** Expand a `data` push event into its exact `{ seq, data }` slices. */
 export function remoteTerminalPushDataChunks(
   ev: Extract<RemoteTerminalPushEvent, { type: 'data' }>,
 ): RemoteTerminalOutputChunk[] {
@@ -292,7 +256,6 @@ function parseExitInfo(value: unknown): RemoteTerminalExitInfo | null {
   return { code, signal };
 }
 
-/** Strict host-side validation of controller → host remote terminal invoke requests. */
 export function parseRemoteTerminalRequest(raw: unknown): RemoteTerminalRequest | null {
   if (!isPlainRecord(raw) || typeof raw.op !== 'string') return null;
   switch (raw.op) {
@@ -416,7 +379,6 @@ export function parseRemoteTerminalRequest(raw: unknown): RemoteTerminalRequest 
   }
 }
 
-/** Field-tolerant parser for `op: 'status'` reply. */
 export function parseRemoteTerminalStatusReply(raw: unknown): RemoteTerminalStatusReply | null {
   if (!isPlainRecord(raw) || typeof raw.enabled !== 'boolean') return null;
   return {
@@ -431,7 +393,6 @@ export function parseRemoteTerminalStatusReply(raw: unknown): RemoteTerminalStat
   };
 }
 
-/** Field-tolerant parser for `op: 'open'` / `op: 'restart'` reply. */
 export function parseRemoteTerminalOpenReply(raw: unknown): RemoteTerminalOpenReply | null {
   if (!isPlainRecord(raw)) return null;
   const sessionId = validSessionId(raw.sessionId);
@@ -468,7 +429,6 @@ export function parseRemoteTerminalOpenReply(raw: unknown): RemoteTerminalOpenRe
   };
 }
 
-/** Field-tolerant parser for `op: 'read'` reply. */
 export function parseRemoteTerminalReadReply(raw: unknown): RemoteTerminalReadReply | null {
   if (!isPlainRecord(raw)) return null;
   const sessionId = validSessionId(raw.sessionId);
@@ -511,7 +471,6 @@ export function parseRemoteTerminalReadReply(raw: unknown): RemoteTerminalReadRe
   };
 }
 
-/** Field-tolerant parser for `op: 'ping'` reply. */
 export function parseRemoteTerminalPingReply(raw: unknown): RemoteTerminalPingReply | null {
   if (!isPlainRecord(raw) || raw.ok !== true) return null;
   if (raw.status !== 'running' && raw.status !== 'exited') return null;
@@ -527,7 +486,6 @@ export function parseRemoteTerminalPingReply(raw: unknown): RemoteTerminalPingRe
   };
 }
 
-/** Validate host → controller push payload on `DL_REMOTE_TERMINAL_EVENT_CHANNEL`. */
 export function parseRemoteTerminalPushPayload(raw: unknown): RemoteTerminalPushPayload | null {
   if (!isPlainRecord(raw)) return null;
   const sessionId = validSessionId(raw.sessionId);

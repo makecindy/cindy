@@ -88,8 +88,6 @@ it('keeps SSH HTML on the remote preview path', async () => {
   expect(mocks.local).not.toHaveBeenCalled();
 });
 
-// Production opener + deferred IPC: repeated clicks used to allocate multiple
-// previews; cancellation must suppress a late result even if IPC already completed.
 it('coalesces clicks, cancels waiting, and permits a fresh open without late navigation', async () => {
   vi.useFakeTimers();
   try {

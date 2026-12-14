@@ -87,7 +87,6 @@ describe("RemoteKeyInput", () => {
     input.press("m", "ShiftLeft");
     input.release("m");
     expect(input.press(1, "KeyA")).toEqual([down("ShiftLeft"), down("KeyA")]);
-    // B arrives while A is still down: Shift is no longer wanted.
     expect(input.press(2, "KeyB")).toEqual([up("ShiftLeft"), down("KeyB")]);
     expect(input.release(1)).toEqual([up("KeyA")]);
     expect(input.release(2)).toEqual([up("KeyB")]);
@@ -106,7 +105,6 @@ describe("RemoteKeyInput", () => {
     input.press(1, "Tab");
     input.release(1);
     expect(input.resync()).toEqual([down("MetaLeft")]);
-    // Tab again still reaches the host with Command held.
     expect(input.press(2, "Tab")).toEqual([down("Tab")]);
   });
 
@@ -125,7 +123,6 @@ describe("RemoteKeyInput", () => {
     input.press(1, "KeyA");
     expect(input.suspend()).toEqual([up("KeyA"), up("ShiftLeft")]);
     expect(input.resync()).toEqual([down("ShiftLeft")]);
-    // Lifting the finger later must not send a stray key-up for a key the host already let go of.
     expect(input.release(1)).toEqual([]);
   });
 
@@ -163,7 +160,6 @@ describe("classic keyboard", () => {
 describe("retro deck", () => {
   const safe = { top: 6, bottom: 20, left: 0, right: 0 };
   it("fits the four classic trackpads to the keys and the space above the toolbar", () => {
-    // At Duo size a fixed 56pt cap left a tiny patch under five full rows.
     const duo = { width: 669, height: 476 };
     const insets = { top: 20, bottom: 34, left: 0, right: 0 };
     for (const skin of ["classic", "compact", "edge", "macii"] as const) {
@@ -171,7 +167,6 @@ describe("retro deck", () => {
       expect(deck.controlImage.width).toBeGreaterThan(deck.well.width / 4);
       expect(deck.controlImage.height).toBeGreaterThan(56);
 
-      // Showing the mouse buttons reserves another 80pt below the palmrest.
       const tight = retroDeckLayout(duo, skin, insets, 124);
       expect(tight.controlImage.width).toBeLessThan(deck.controlImage.width);
       expect(tight.controlImage.height).toBeLessThan(tight.control.height);

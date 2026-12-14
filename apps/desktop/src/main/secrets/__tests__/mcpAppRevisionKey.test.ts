@@ -85,7 +85,7 @@ describe('MCP App revision key vault', () => {
     const write = fs.writeFileSync;
     vi.spyOn(fs, 'writeFileSync').mockImplementationOnce((file, data, options) => {
       write(file, bytes, options);
-      write(file, data, options); // Same exclusive-create flags now produce EEXIST.
+      write(file, data, options);
     });
     expect(getMcpAppRevisionKey()).toBe(winner);
     expect(fs.readFileSync(keyPath(), 'utf8')).toBe(bytes);

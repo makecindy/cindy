@@ -289,7 +289,6 @@ describe('XboxGamepadSettings', () => {
         }),
       ).toBeNull();
 
-      // Switching Function to Open buddy opens the buddy picker without writing yet.
       await chooseSelectOption(
         within(dialog).getByRole('combobox', {
           name: 'settings.shortcuts.xboxGamepad.actions.choose',
@@ -298,7 +297,6 @@ describe('XboxGamepadSettings', () => {
       );
       expect(mocks.setSettings).not.toHaveBeenCalled();
 
-      // Closing Done without picking a buddy leaves existing bindings untouched.
       fireEvent.click(
         within(dialog).getByRole('button', {
           name: 'settings.shortcuts.xboxGamepad.layout.editor.done',
@@ -306,7 +304,6 @@ describe('XboxGamepadSettings', () => {
       );
       expect(mocks.setSettings).not.toHaveBeenCalled();
 
-      // Re-open, pick Open buddy, then pick the cross-computer buddy -> writes immediately.
       fireEvent.click(
         screen.getByRole('button', {
           name: new RegExp(`settings\\.shortcuts\\.xboxGamepad\\.familyControls\\.${family}\\.a`),
@@ -349,13 +346,11 @@ describe('XboxGamepadSettings', () => {
     );
 
     const dialog = screen.getByRole('dialog');
-    // Combobox order in custom left stick modal: [mode, up, right, down, left, ls].
     const actionSelects = within(dialog).getAllByRole('combobox', {
       name: 'settings.shortcuts.xboxGamepad.actions.choose',
     });
     expect(actionSelects).toHaveLength(5);
 
-    // First 4 are analog stick tilt directions -> must NOT contain Open buddy.
     fireEvent.keyDown(actionSelects[0]!, { key: 'Enter' });
     expect(
       screen.queryByRole('option', {
@@ -364,7 +359,6 @@ describe('XboxGamepadSettings', () => {
     ).toBeNull();
     fireEvent.keyDown(document.activeElement ?? actionSelects[0]!, { key: 'Escape' });
 
-    // Last one is stick click (ls) -> DOES allow Open buddy and persists to buttons.ls.
     await chooseSelectOption(
       actionSelects[4]!,
       'settings.shortcuts.workLouderCodex.actions.openBot',
@@ -396,7 +390,6 @@ describe('XboxGamepadSettings', () => {
 
     render(<XboxGamepadSettings family="xbox" onBack={vi.fn()} />);
 
-    // Accessible button label reflects resolved buddy status.
     expect(
       screen.getByRole('button', {
         name: /settings\.shortcuts\.workLouderCodex\.actions\.botPausedNamed:Sleepy/,

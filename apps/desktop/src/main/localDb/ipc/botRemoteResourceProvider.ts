@@ -16,6 +16,7 @@ import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent } from
 import {
   getBotRemoteResourceSource,
   listBotRemoteResourceSources,
+  updateBotProfile,
 } from './bots.js';
 import { RemoteResourceRegistryError, remoteResourceRegistry } from '../../device-link/remoteResourceRegistry.js';
 import { markBotReadPositions, readBotReadPosition } from '../../maker-ipc/botReadStateStore.js';
@@ -28,12 +29,6 @@ import {
   visibleBotRemoteResourceSources,
 } from './botRemoteResourceProjection.js';
 
-/**
- * A missing or hidden teammate is an ordinary absence. `readBotRemoteResourceSource`
- * reports that as `[NOT_FOUND]`; leaving it uncaught makes the registry wrap the
- * read as INTERNAL, so other devices show "the remote call did not complete".
- * The roster skips the same absence one companion at a time in `listBotRemoteResourceSources`.
- */
 async function readVisibleBotSource(botId: string): Promise<BotRemoteResourceSource | null> {
   try {
     const [source] = visibleBotRemoteResourceSources([await getBotRemoteResourceSource(botId)]);
@@ -44,10 +39,6 @@ async function readVisibleBotSource(botId: string): Promise<BotRemoteResourceSou
   }
 }
 
-/**
- * Every live session of each companion — its canonical conversation and live delegations — highest roster
- * priority first. Plugins' cindy.companions collects pending requests from all of them.
- */
 export async function rosterBotActivityCandidates(sources: readonly BotRemoteResourceSource[]) {
   const running = getAgentIslandService()?.getSessionActivitySnapshots() ?? [];
   const bySession = new Map(running.map(activity => [activity.sessionId, activity]));
@@ -68,7 +59,6 @@ export async function rosterBotActivityCandidates(sources: readonly BotRemoteRes
   ]));
 }
 
-/** The canonical conversation and live delegations share the local roster priority: the one session the roster shows. */
 export async function rosterBotActivities(sources: readonly BotRemoteResourceSource[]) {
   const candidates = await rosterBotActivityCandidates(sources);
   return new Map([...candidates].map(([id, activities]) => [id, activities[0]]));
@@ -76,7 +66,6 @@ export async function rosterBotActivities(sources: readonly BotRemoteResourceSou
 
 let registered = false;
 
-/** Register the Bot module through the same API future host modules use. */
 export function registerBotRemoteResourceProvider(management?: typeof botRemoteManagement): void {
   if (registered) return;
   remoteResourceRegistry.register({
@@ -98,7 +87,7 @@ export function registerBotRemoteResourceProvider(management?: typeof botRemoteM
           const item = botRemoteCollectionItemFromSource(source);
           const activity = activities.get(source.id);
           if (activity && activity.phase !== 'idle') {
-            item.display.teammateActivity = { phase: activity.phase };
+            item.display.teammateActivity = { ...item.display.teammateActivity, phase: activity.phase };
             item.revision += `:${activity.phase}`;
           }
           if (activity?.phase === 'running') {
@@ -115,8 +104,6 @@ export function registerBotRemoteResourceProvider(management?: typeof botRemoteM
     },
     async get(context, request) {
       if (request.ref.id.startsWith('todos:')) {
-        // Teammates no longer keep todos. An older computer still opens this page, so answer with
-        // an empty list rather than an error; new clients are never linked here.
         const source = await readVisibleBotSource(request.ref.id.slice(6));
         if (!source) throw new RemoteResourceRegistryError('NOT_FOUND', 'Buddy unavailable');
         return { ref: request.ref, revision: 'empty', display: { title: source.name }, links: [],
@@ -148,7 +135,7 @@ export function registerBotRemoteResourceProvider(management?: typeof botRemoteM
       if (!source) {
         throw new RemoteResourceRegistryError('NOT_FOUND', 'remote resource does not exist');
       }
-      const resource = management && request.client.primitives.includes('form') ? await management.get(context, source.id) : management && source.invitation ? await management.getInvitation(context, source.id) : botRemoteResourceFromSource(source);
+      const resource = management && request.client.primitives.includes('form') ? await management.get(context, source.id, request.client.primitives) : management && source.invitation ? await management.getInvitation(context, source.id) : botRemoteResourceFromSource(source);
       if (management && request.client.primitives.includes('form')) {
         for (const page of ['avatar', 'skills', 'connections', 'projects'] as const) {
           const block = resource.blocks?.find(block => block.id === page);
@@ -156,7 +143,6 @@ export function registerBotRemoteResourceProvider(management?: typeof botRemoteM
           if (block) block.data = data;
           else resource.blocks?.push({ id: page, primitive: 'list', fallbackMarkdown: '', data });
         }
-        // The `memory` block stays the toggle/USER.md form; saved entries are a separate list page.
         resource.blocks?.push({ id: 'memories', primitive: 'list', fallbackMarkdown: '', data: {
           entries: [{ id: 'memories', title: editorCopy.memories, resourceId: `settings:${source.id}/memory` }],
         } });
@@ -165,9 +151,6 @@ export function registerBotRemoteResourceProvider(management?: typeof botRemoteM
     },
     async invoke(context, request) {
       if (request.actionId === 'read') {
-        // The device showed this conversation up to `at` (host time, the reply it displayed).
-        // With `threadSessionId` it is one of the teammate's private-chat topics, which keep their
-        // own position and never move the main chat's.
         const scope = captureDataOwnerBroadcastScope();
         const botId = request.resourceRef?.id;
         const at = request.input?.at;
@@ -186,15 +169,31 @@ export function registerBotRemoteResourceProvider(management?: typeof botRemoteM
             eq(botSessionLinks.role, 'thread'), isNull(botSessionLinks.archivedAt),
           )).limit(1);
           if (!link || !isDataOwnerBroadcastScopeCurrent(scope)) throw new RemoteResourceRegistryError('NOT_FOUND', 'Topic unavailable');
-          // A topic reply's time is not in the roster row: never past this computer's clock.
           const key = `thread:${threadSessionId}`;
           markBotReadPositions({ [key]: Math.min(Math.floor(at), Date.now()) });
           return { effects: [], lastReadAt: readBotReadPosition(key) ?? 0 };
         }
-        // Never past what exists here: a clock-skewed or future report cannot pre-read replies.
         const latest = Math.max(source.lastMessageAt ?? 0, source.lastReplyAt ?? 0);
         if (latest > 0) markBotReadPositions({ [botId]: Math.min(Math.floor(at), latest) });
         return { effects: [], lastReadAt: readBotReadPosition(botId) ?? 0 };
+      }
+      if (request.actionId === 'pin') {
+        const scope = captureDataOwnerBroadcastScope();
+        const botId = request.resourceRef?.id;
+        const pinned = request.input?.pinned;
+        if (request.resourceRef?.collectionId !== TEAMMATES_REMOTE_COLLECTION_ID || request.resourceRef.kind !== BOT_REMOTE_RESOURCE_KIND
+          || typeof botId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(botId) || typeof pinned !== 'boolean') {
+          throw new RemoteResourceRegistryError('INVALID_PARAMS', 'Invalid pin request');
+        }
+        const source = await readVisibleBotSource(botId);
+        if (!source || !isDataOwnerBroadcastScopeCurrent(scope)) throw new RemoteResourceRegistryError('NOT_FOUND', 'Buddy unavailable');
+        let pinnedAt: number | null = source.pinnedAt ?? null;
+        if (Boolean(source.pinnedAt) !== pinned) {
+          const updated = await updateBotProfile({ id: botId, pinned });
+          if (!isDataOwnerBroadcastScopeCurrent(scope)) throw new RemoteResourceRegistryError('NOT_FOUND', 'Account changed');
+          pinnedAt = updated.pinnedAt ?? null;
+        }
+        return { effects: [{ kind: 'refresh-collection', collectionId: TEAMMATES_REMOTE_COLLECTION_ID }], pinned, pinnedAt };
       }
       if (management && request.actionId === BOT_SETTINGS_ACTION_ID) return management.settingsHost.invoke(context, request);
       if (management && request.actionId === 'open-agent-import' && request.resourceRef?.id === 'create') return {

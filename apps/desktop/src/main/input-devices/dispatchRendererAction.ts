@@ -1,15 +1,3 @@
-/**
- * Shared main-process dispatcher for hardware input-device renderer actions.
- *
- * All input devices (Work Louder, Xbox/PlayStation/Switch/Generic gamepads, and
- * future adapters) route "Open buddy" (`type: 'bot'`) through this single gate so
- * account-switch fencing, ownerStamp attachment, primary-window routing, and
- * window focusing stay identical across hardware.
- *
- * Security invariant: hardware `bot` actions only navigate to the buddy's main
- * chat; they never send messages, start voice recording, or bypass permissions.
- */
-
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import {
   WORKLOUDER_CODEX_ACTION_CHANNEL,

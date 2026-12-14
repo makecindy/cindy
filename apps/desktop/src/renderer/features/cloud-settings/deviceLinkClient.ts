@@ -1,10 +1,3 @@
-/**
- * Device Link adapter for remote device settings (`device-link:remote-settings:v1`).
- *
- * Implements the same `CloudSettingsClient` interface used by `CloudSettingsPanel`,
- * allowing any online, same-account controllable device (Mac, Windows, Linux desktop,
- * headless Host, or cloud host) to be configured directly over Device Link without CIS.
- */
 import {
   DEVICE_REMOTE_SETTINGS_CHANNEL,
   parseDeviceRemoteSettingsOpenReply,
@@ -130,8 +123,6 @@ export function createDeviceLinkSettingsClient(
         return project(opened);
       } catch (error) {
         if (error instanceof Error && error.message === 'CLOUD_SETTINGS_UNSUPPORTED') {
-          // Older Cindy without device-link:remote-settings:v1: stay connected with empty
-          // settings domains so Schedules / Plugins & Skills still work seamlessly.
           const fallback: DeviceRemoteSettingsOpenReply = {
             version: 1,
             runtimeId: 'legacy-device-link',

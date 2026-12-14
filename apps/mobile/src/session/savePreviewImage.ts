@@ -6,7 +6,6 @@ import { imageMimeForUriFallback, sniffImageMimeFromBase64 } from './imageAnnota
 import { extOfMime } from './remoteMediaDiskCache';
 import { copyRemoteFile } from './remoteMediaDiskCacheExpo';
 
-/** Export original bytes. Modern Android can add an owned photo without reading the library. */
 export async function savePreviewImage(source: string, mimeHint?: string, title?: string): Promise<boolean> {
   let destination: Directory | undefined;
   if (Number(Platform.Version) < 30) {
@@ -47,6 +46,6 @@ export async function savePreviewImage(source: string, mimeHint?: string, title?
     else await Asset.create(named.uri);
     return true;
   } finally {
-    try { staging.delete(); } catch { /* Android can reclaim the private cache. */ }
+    try { staging.delete(); } catch { }
   }
 }

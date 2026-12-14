@@ -1,11 +1,3 @@
-/**
- * providerModelSections 单测:守住手机 provider-aware 下拉的派生口径与桌面/IM 一致——
- * 只列已连接供应商、同 id 多来源各出一行、可见性按被控端 override + 目录 defaultEnabled
- * 过滤(旧被控端无 overrides → 不过滤降级)、activeSourceId 按当前模型收窄(共享
- * effectiveSourceIdForModel,桌面 0f75dd560 同口径;未传 selectedModelId 保持旧口径)、
- * effort reconcile 口径、resolveRowSelection 选行落点。
- * 纯逻辑,node env,不 import react-native。
- */
 import { describe, expect, it } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers/registry';
 import type { SectionModel } from '@cindy/model-providers/sections';
@@ -16,6 +8,7 @@ import {
   flattenProviderSections,
   isFastRestorable,
   isSelectedSourceDisconnected,
+  isSessionComposerSourceDisconnected,
   reconcileEffortForModel,
   resolveRowSelection,
   type ProviderModelRow,
@@ -77,10 +70,10 @@ describe('buildMobileModelSections', () => {
     const providers = [
       provider('openai', {
         codex: [
-          model('gpt-5.5'),                                  // 无 override,defaultEnabled 缺省 → 显示
-          model('gpt-5.4'),                                  // override=false → 隐藏
-          model('longtail', { defaultEnabled: false }),      // 无 override,defaultEnabled=false → 隐藏
-          model('revived', { defaultEnabled: false }),       // override=true 压过 defaultEnabled=false → 显示
+          model('gpt-5.5'),
+          model('gpt-5.4'),
+          model('longtail', { defaultEnabled: false }),
+          model('revived', { defaultEnabled: false }),
         ],
       }),
     ];
@@ -132,7 +125,6 @@ describe('buildMobileModelSections', () => {
     expect(
       buildMobileModelSections({ providers, agentKind: 'codex', selectedProviderId: 'xd' }).activeSourceId,
     ).toBe('xd');
-    // 选了未连接/不存在的来源，不回退另一个账号。
     expect(
       buildMobileModelSections({ providers, agentKind: 'codex', selectedProviderId: 'ghost' }).activeSourceId,
     ).toBeNull();
@@ -147,8 +139,6 @@ describe('buildMobileModelSections', () => {
   });
 
   it('activeSourceId:显式来源不提供该模型时不改用另一账号', () => {
-    // 会话粘着 providerId=anthropic(仍连接),但当前模型只有 xd 提供
-    // 不能将显式账号改为 xd。
     const providers = [
       provider('anthropic', { agents: ['claude-code'], cc: [model('claude-opus-4-8')] }),
       provider('xd', { agents: ['claude-code'], cc: [model('claude-opus-4-8'), model('claude-fable-5')] }),
@@ -161,7 +151,6 @@ describe('buildMobileModelSections', () => {
         selectedProviderId: 'anthropic',
       }).activeSourceId,
     ).toBeNull();
-    // 显式来源确实提供该模型 → 尊重显式选择。
     expect(
       buildMobileModelSections({
         providers,
@@ -173,8 +162,6 @@ describe('buildMobileModelSections', () => {
   });
 
   it('activeSourceId:没有任何已连接来源提供当前模型 → null(不拼不存在的路由)', () => {
-    // cc 会话选了 Opus,但只有 ChatGPT 订阅(openai)连接且它不提供 Opus
-    // —— 修复前兜底到 openai(「OpenAI 图标 + Opus」事故形态),修复后返回 null。
     const providers = [
       provider('openai', { agents: ['claude-code'], cc: [model('chatgpt/gpt-5.5')] }),
     ];
@@ -188,7 +175,6 @@ describe('buildMobileModelSections', () => {
   });
 
   it('失效的显式来源不会给另一个账号的同名模型可见性豁免', () => {
-    // anthropic 不提供这个模型，不能把 xd 的隐藏模型当作当前选择。
     const providers = [
       provider('anthropic', { agents: ['claude-code'], cc: [model('claude-opus-4-8')] }),
       provider('xd', { agents: ['claude-code'], cc: [model('claude-fable-5')] }),
@@ -243,6 +229,117 @@ describe('isSelectedSourceDisconnected', () => {
       loading: false,
       error: null,
     })).toBe(true);
+  });
+
+  it('never marks plugin engine provider IDs or unready catalogs as disconnected', () => {
+    expect(isSelectedSourceDisconnected({
+      providers: [],
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      modelId: 'gemini-4-neon',
+      agentKind: 'codex',
+      loading: false,
+      error: null,
+      ready: true,
+    })).toBe(false);
+    expect(isSelectedSourceDisconnected({
+      providers,
+      providerId: 'acp-plugin:example:harness@openai',
+      modelId: 'gpt-5.5',
+      agentKind: 'codex',
+      loading: false,
+      error: null,
+      ready: true,
+    })).toBe(false);
+    expect(isSelectedSourceDisconnected({
+      providers: [],
+      providerId: 'openai',
+      modelId: 'gpt-5.5',
+      agentKind: 'codex',
+      loading: false,
+      error: null,
+      ready: false,
+    })).toBe(false);
+  });
+});
+
+describe('isSessionComposerSourceDisconnected', () => {
+  const readyCatalog = {
+    providers: [provider('openai', { codex: [model('gpt-5.5')] })],
+    loading: false,
+    error: null,
+    ready: true,
+    unsupported: false,
+  };
+
+  it('does not mark an active or pending plugin engine session as disconnected', () => {
+    expect(isSessionComposerSourceDisconnected({
+      session: {
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        model: 'gemini-4-neon',
+      },
+      agentKind: 'claude-code',
+      catalog: { providers: [], loading: false, error: null, ready: true, unsupported: false },
+      pluginEngineActive: true,
+    })).toBe(false);
+
+    expect(isSessionComposerSourceDisconnected({
+      session: {
+        providerId: 'disconnected-byok',
+        model: 'gpt-5.5',
+      },
+      agentKind: 'codex',
+      catalog: readyCatalog,
+      pluginEngineActive: true,
+    })).toBe(false);
+  });
+
+  it('checks builtin provider availability when switching away from a plugin engine', () => {
+    expect(isSessionComposerSourceDisconnected({
+      session: { providerId: 'missing-provider', model: 'gpt-5.5' },
+      agentKind: 'codex',
+      catalog: readyCatalog,
+      pluginEngineActive: false,
+      agentSwitchPending: true,
+    })).toBe(true);
+
+    expect(isSessionComposerSourceDisconnected({
+      session: { providerId: 'openai', model: 'gpt-5.5' },
+      agentKind: 'codex',
+      catalog: readyCatalog,
+      pluginEngineActive: false,
+      agentSwitchPending: true,
+    })).toBe(false);
+  });
+
+  it('waits for ready, supported, error-free catalogs and preserves unchanged SSH Codex routes', () => {
+    expect(isSessionComposerSourceDisconnected({
+      session: { providerId: 'openai', model: 'gpt-5.5' },
+      agentKind: 'codex',
+      catalog: { providers: [], loading: false, error: null, ready: false, unsupported: false },
+      pluginEngineActive: false,
+    })).toBe(false);
+
+    expect(isSessionComposerSourceDisconnected({
+      session: { providerId: 'openai', model: 'gpt-5.5' },
+      agentKind: 'codex',
+      catalog: { providers: [], loading: false, error: null, ready: true, unsupported: true },
+      pluginEngineActive: false,
+    })).toBe(false);
+
+    expect(isSessionComposerSourceDisconnected({
+      session: { providerId: 'openai', model: 'gpt-5.5' },
+      agentKind: 'codex',
+      catalog: { providers: [], loading: false, error: 'remote-catalog-error', ready: false, unsupported: false },
+      pluginEngineActive: false,
+    })).toBe(false);
+
+    expect(isSessionComposerSourceDisconnected({
+      session: { providerId: 'openai', model: 'gpt-5.5', remoteHostId: 'ssh-devbox' },
+      agentKind: 'codex',
+      catalog: { providers: [], loading: false, error: null, ready: true, unsupported: false },
+      pluginEngineActive: false,
+      agentSwitchPending: false,
+    })).toBe(false);
   });
 });
 
@@ -305,7 +402,7 @@ describe('resolveRowSelection —— 选行落点(effort 优先级与桌面共�
       agentKind: 'codex',
       currentModelId: 'gpt-5.5',
       currentProviderId: 'openai',
-      currentEffort: 'xhigh', // openai 侧当前档,不能被 xd 行继承
+      currentEffort: 'xhigh',
       hasFastModeCap: true,
       memory: memoryWith(undefined),
     });
@@ -337,13 +434,9 @@ describe('resolveRowSelection —— 选行落点(effort 优先级与桌面共�
     };
     expect(resolveRowSelection({ ...base, hasFastModeCap: true, memory: memoryWith(undefined, true) }).fastMode).toBe(true);
     expect(resolveRowSelection({ ...base, hasFastModeCap: true, memory: memoryWith(undefined) }).fastMode).toBe(false);
-    // agent 级 gate 关掉 → 即便记忆为 true 也不带 fast。
     expect(resolveRowSelection({ ...base, hasFastModeCap: false, memory: memoryWith(undefined, true) }).fastMode).toBe(false);
   });
 
-  // PR #6559 P1, unit: selection output used by new/switch draft requests.
-  // Existing cases only restored booleans. Minimal failure: ultrafast memory
-  // after the target account withdraws that capability (Fast remains enabled).
   it('restores Ultrafast only while the target account and engine support it', () => {
     const p = provider('openai', { codex: [{ ...model('gpt-5.5'), supportsFastMode: true }] });
     const row: ProviderModelRow = {

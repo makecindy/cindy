@@ -1,11 +1,4 @@
 #!/usr/bin/env node
-/**
- * Explicit, isolated performance experiment; not a default unit test.
- * Run: node apps/desktop/scripts/conversation-search-benchmark.mjs [baseline-ref]
- * Uses real search functions/SQLite/FTS with synthetic data, no account or network.
- * Timings exclude fixture setup and metric serialization. JSON row bytes estimate
- * worker transfer volume; this in-process harness does not measure worker RPC/UI.
- */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -23,7 +16,7 @@ const require = createRequire(path.join(desktop, 'package.json'));
 const baseline = process.argv[2] ?? 'HEAD';
 const baselineSha = execFileSync('git', ['rev-parse', '--verify', `${baseline}^{commit}`], { cwd: root, encoding: 'utf8' }).trim();
 const localDb = path.join(desktop, 'src/main/localDb');
-const wideChars = 4096; // Each task has 4 KiB summary + 4 KiB codex plan.
+const wideChars = 4096;
 const samples = 5;
 const scratch = await mkdtemp(path.join(tmpdir(), 'cindy-search-benchmark-'));
 
@@ -43,7 +36,6 @@ async function loadSearch(version) {
     plugins: [{
       name: 'isolated-search-benchmark',
       setup(bundler) {
-        // External runtime packages resolve from this checkout, not the temp dir.
         bundler.onResolve({ filter: /^[^./]/ }, ({ path: specifier }) => {
           if (specifier.startsWith('@cindy/')) return;
           return { path: specifier.startsWith('node:') ? specifier : require.resolve(specifier), external: true };
@@ -177,8 +169,6 @@ try {
       try {
         const tracked = { before: connect(before, fixture), after: connect(after, fixture) };
         const request = { query: 'contentneedle', limit: 20, semanticMode: 'keyword' };
-        // Compare the full response, including ordering, companion ownership,
-        // previews, counts, poolCapped and vector diagnostics on the same data.
         for (const sortBy of ['relevance', 'activityAsc', 'activityDesc']) {
           for (const query of ['contentneedle', 'needle', 'ndl', 'Alias']) {
             const req = { ...request, query, sortBy };
@@ -187,7 +177,6 @@ try {
           }
         }
         const timings = { before: [], after: [] };
-        // Alternate order to reduce warm-cache / scheduler bias.
         for (let i = 0; i < samples; i++) {
           for (const version of i % 2 ? ['after', 'before'] : ['before', 'after']) {
             const start = performance.now();

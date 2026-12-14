@@ -1,13 +1,4 @@
 import { Button } from '@/components/ui/button';
-/**
- * ReviewVerdictDialog — WARN and BLOCK review result dialogs.
- *
- *   WARN:  ZsNls (Light) / 4kwHH (Dark)
- *   BLOCK: VIuO3 (Light) / cRUum (Dark)
- *
- * 480px wide; scrim and panel come from the shared modal-scrim / modal-panel.
- * All icons strictly grayscale per docs/design-rules/cindy-design-system.md / N12.
- */
 
 import * as Dialog from '@radix-ui/react-dialog';
 import { useTranslation } from 'react-i18next';
@@ -26,19 +17,12 @@ interface ReviewVerdictDialogProps {
   verdict: 'PASS' | 'WARN' | 'BLOCK';
   summary: string;
   issues: ReviewIssue[];
-  /** Optional title override for non-local-review results, such as hub scan results. */
   title?: string;
-  /** Optional subtitle fallback when summary is empty. */
   subtitle?: string;
-  /** Optional primary button label for PASS/BLOCK single-action variants. */
   primaryLabel?: string;
-  /** Called when user clicks "仍要发布" (WARN only). */
   onProceed?: () => void;
-  /** Called when user clicks "取消" (WARN) or "去修改" (BLOCK). */
   onCancel: () => void;
 }
-
-// ── Issue level icon — strictly grayscale ────────────────────────────────────
 
 function IssueLevelIcon({ level }: { level: ReviewIssue['level'] }) {
   if (level === 'BLOCK') {
@@ -47,7 +31,6 @@ function IssueLevelIcon({ level }: { level: ReviewIssue['level'] }) {
   if (level === 'WARN') {
     return <AlertTriangle size={14} className="mt-0.5 shrink-0 text-[var(--settings-theme-icon)]" />;
   }
-  // INFO — no icon, just a bullet dot
   return (
     <span
       aria-hidden
@@ -56,10 +39,6 @@ function IssueLevelIcon({ level }: { level: ReviewIssue['level'] }) {
   );
 }
 
-// ── Button helpers ────────────────────────────────────────────────────────────
-
-// Spec: WARN 主行动 "知晓警告并继续发布" 用次级灰底而非主黑(语义=非首选)
-// 规范沿用 PublishDialog button 尺寸 (h-8 / px-4 / text-sm)
 function GrayPillButton({
   children,
   onClick,
@@ -88,8 +67,6 @@ function WhitePillButton({
   );
 }
 
-// ── ReviewVerdictDialog ───────────────────────────────────────────────────────
-
 export function ReviewVerdictDialog({
   open,
   verdict,
@@ -102,9 +79,6 @@ export function ReviewVerdictDialog({
   onCancel,
 }: ReviewVerdictDialogProps) {
   const { t } = useTranslation();
-  // Design: CNtn8 WARN / vIcUa BLOCK
-  // WARN: icon-box #e5e5e5 filled, triangle-alert #262626; title "审核发现潜在问题"
-  // BLOCK: icon-box #262626 filled, X icon white; title "无法发布"
   const isPass = verdict === 'PASS';
   const isWarn = verdict === 'WARN';
   const title = titleOverride ?? (
@@ -139,9 +113,7 @@ export function ReviewVerdictDialog({
           style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
           aria-describedby={undefined}
         >
-          {/* Header: icon-box + title + subtitle — spec: padding [20,24,12,24], gap 12 */}
           <div className="flex items-start gap-3 px-6 pb-3 pt-5">
-            {/* Icon box — WARN: #e5e5e5 bg, BLOCK: #262626 bg */}
             <div className={cn(
               'flex h-9 w-9 shrink-0 items-center justify-center rounded-full',
               isWarn || isPass
@@ -157,12 +129,10 @@ export function ReviewVerdictDialog({
               )}
             </div>
             <div className="flex flex-col gap-1.5 pt-0.5">
-              {/* Spec: title 18px / 500 (与基准 dialog 一致) */}
               <Dialog.Title className="text-lg font-medium text-[var(--msg-assistant-text)]">
                 {title}
               </Dialog.Title>
               {(summary || subtitle) && (
-                /* Spec: subtitle 12px / normal */
                 <p className="text-xs leading-[1.5] text-[var(--cmd-palette-item-meta)]">
                   {summary || subtitle}
                 </p>
@@ -170,7 +140,6 @@ export function ReviewVerdictDialog({
             </div>
           </div>
 
-          {/* Issues list — px-4 py-0, gap-1.5 */}
           {issues.length > 0 && (
             <div className="flex flex-col gap-1.5 px-4 pb-1">
               {issues.map((issue, i) => (
@@ -198,7 +167,6 @@ export function ReviewVerdictDialog({
             </div>
           )}
 
-          {/* Action buttons — spec: padding 16, gap 8 */}
           <div className="flex items-center justify-end gap-2 p-4">
             {isWarn ? (
               <>
@@ -206,7 +174,6 @@ export function ReviewVerdictDialog({
                 <GrayPillButton onClick={() => onProceed?.()}>{t('skillhub.reviewVerdict.proceed')}</GrayPillButton>
               </>
             ) : (
-              // PASS / BLOCK — single primary action (Spec primary: #262626/#d4d4d4)
               <Button variant="cta" size="md" compact type="button" onClick={onCancel}>
                 {isPass
                   ? <CheckCircle size={14} className="shrink-0" />

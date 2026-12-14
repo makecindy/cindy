@@ -9,11 +9,8 @@ import path from 'node:path';
 
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 
-// Windows 上 git 子进程明显更慢；完整 workspace 并发测试时，hunk 的多步
-// stage/unstage/discard 编排会超过 30s，给真实 Git 集成用例留足余量。
 vi.setConfig({ testTimeout: 60_000 });
 
-// Windows 未开发者模式/无特权时创建文件 symlink 会 EPERM;探测一次,不可用则跳过 symlink 用例。
 const canSymlink = (() => {
   const probe = path.join(os.tmpdir(), `xdt-symlink-probe-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
   try {
@@ -43,6 +40,7 @@ import {
 } from '../ipc';
 import { readDiffs } from '../diffReader';
 import { runGit } from '../gitRunner';
+import { resolveReviewOpenTarget } from '../readCore';
 import { readStatus } from '../statusReader';
 import type { FileDiff, GitReviewDeps, ReviewDiffReadOptions, ReviewScope } from '../types';
 
@@ -79,7 +77,6 @@ const repoTemplate = new TestDirectoryTemplate('xdt-git-review-ipc-', async (dir
   await runGit(['config', 'user.email', 'test@xdt.local'], { cwd: dir });
   await runGit(['config', 'user.name', 'XDT Test'], { cwd: dir });
   await runGit(['config', 'commit.gpgsign', 'false'], { cwd: dir });
-  // 测试内容显式用 LF 断言;屏蔽全局 autocrlf=true(Windows 默认)对 checkout/apply 的换行改写。
   await runGit(['config', 'core.autocrlf', 'false'], { cwd: dir });
   await fs.writeFile(path.join(dir, 'seed.txt'), 'seed\n');
   await runGit(['add', 'seed.txt'], { cwd: dir });
@@ -237,6 +234,31 @@ describe('git-review scoped open file', () => {
       { resolveScope: vi.fn(async () => scope(repoPath)) },
       openPath,
     )).rejects.toThrow(/\[PRECONDITION_FAILED\].*does not exist/);
+    expect(openPath).not.toHaveBeenCalled();
+  });
+
+  it('refuses a disabled review scope before resolving any path', async () => {
+    const repoPath = await initRepo();
+    await fs.writeFile(path.join(repoPath, 'present.txt'), 'present\n');
+    const openPath = vi.fn(async () => '');
+    const disabled = { ...scope(repoPath), disabledReason: 'non-git', disabledMessage: 'Not a git repository' } as ReviewScope;
+
+    await expect(resolveReviewOpenTarget('s1', 'present.txt', { resolveScope: vi.fn(async () => disabled) }))
+      .rejects.toThrow(/\[PRECONDITION_FAILED\] No git repository is available for this session/);
+    await expect(openReviewFile('s1', 'present.txt', { resolveScope: vi.fn(async () => disabled) }, openPath))
+      .rejects.toThrow(/\[PRECONDITION_FAILED\]/);
+    expect(openPath).not.toHaveBeenCalled();
+  });
+
+  it('refuses a directory inside the repository as not a file', async () => {
+    const repoPath = await initRepo();
+    await fs.mkdir(path.join(repoPath, 'docs'));
+    const openPath = vi.fn(async () => '');
+
+    await expect(resolveReviewOpenTarget('s1', 'docs', { resolveScope: vi.fn(async () => scope(repoPath)) }))
+      .rejects.toThrow(/\[PRECONDITION_FAILED\] Path is not a file/);
+    await expect(openReviewFile('s1', 'docs', { resolveScope: vi.fn(async () => scope(repoPath)) }, openPath))
+      .rejects.toThrow(/\[PRECONDITION_FAILED\] Path is not a file/);
     expect(openPath).not.toHaveBeenCalled();
   });
 
@@ -446,9 +468,6 @@ describe('git-review hunk IPC roundtrip', () => {
   });
 });
 
-// SVN support request: the Git fixtures cannot represent a mixed-revision
-// working copy. Exercise the panel reads with an actual BASE and a nested cwd
-// in the isolated VCS integration tier. No repository server is needed.
 it('reviews SVN BASE edits in the selected subtree through panel and single-file reads', async ctx => {
   const exec = promisify(execFile);
   try {
@@ -475,8 +494,6 @@ it('reviews SVN BASE edits in the selected subtree through panel and single-file
   await svn('commit', '-m', 'seed');
   await fs.writeFile(path.join(sub, file), 'diff --git inside content\n');
   await fs.writeFile(path.join(wc, 'outside'), 'changed\n');
-  // #13714: the last tool call may have visited another valid Git repository.
-  // Neither the panel reads nor a stale Git write should target that repository.
   const unrelatedGit = await initRepo();
   const unrelatedFile = path.join(unrelatedGit, 'seed.txt');
   await fs.writeFile(unrelatedFile, 'pending Git edit\n');

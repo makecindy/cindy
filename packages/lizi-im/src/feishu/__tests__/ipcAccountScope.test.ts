@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
   writeCredentials: vi.fn(() => true),
   writeLifecycleAnnouncement: vi.fn(),
   setLifecycleAnnouncement: vi.fn(),
+  emitRendererStatus: vi.fn(),
   writeOwnerOpenId: vi.fn(() => true),
   clearAll: vi.fn(),
   clearOwner: vi.fn(),
@@ -36,6 +37,7 @@ vi.mock('../wsClient.js', () => ({
   clearOrphanRetriesForCredentialClear: vi.fn(),
   stop: mocks.stop,
   start: mocks.start,
+  emitRendererStatus: mocks.emitRendererStatus,
 }));
 
 vi.mock('../storage.js', () => ({
@@ -149,8 +151,6 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-// Unit regression: opening settings after a failure must retain its cause.
-// Existing tests cover account boundaries, not the get-state error snapshot.
 it('returns the connection failure reason when settings opens after the status event', async () => {
   mocks.getCurrentStatus.mockReturnValue('error');
   mocks.getCurrentError.mockReturnValue('connect ETIMEDOUT');
@@ -161,8 +161,6 @@ it('returns the connection failure reason when settings opens after the status e
 });
 
 describe('Feishu IPC account scope', () => {
-  // Unit: real settings IPC, with a refused storage result. The transport
-  // preference is allowed to change only after the new value is committed.
   it('leaves Feishu lifecycle behavior unchanged when the preference cannot be saved', async () => {
     const handle = handlers.get('feishuBot:set-lifecycle-announcement')!;
     mocks.writeLifecycleAnnouncement.mockReturnValueOnce(false).mockReturnValueOnce(true);
@@ -182,8 +180,6 @@ describe('Feishu IPC account scope', () => {
     });
     const begin = handlers.get('feishuBot:registration-begin');
 
-    // runId 必须回给 renderer: 它是"这一轮是第几次"的唯一凭据,
-    // renderer 据此丢弃旧轮次的收尾结果(否则旧授权会打断新授权)。
     const result = await Promise.resolve(begin?.({ service: 'lark' }));
     expect(result).toMatchObject({ ok: true, runId: expect.any(Number) });
 
@@ -206,7 +202,6 @@ describe('Feishu IPC account scope', () => {
     const second = (await begin?.({ service: 'feishu' })) as { runId: number };
     broadcasts.mockClear();
 
-    // 旧窗口只知道自己那一轮: 取消它不能作废当前轮次。
     await cancel?.({ runId: first.runId });
     const cancelled = () =>
       broadcasts.mock.calls
@@ -446,14 +441,12 @@ describe('Feishu IPC account scope', () => {
       ok: true,
     });
     await vi.advanceTimersByTimeAsync(1000);
-    // 保存已经排进连接生命周期队列, 但还没执行。
     await vi.waitFor(() => expect(accountRun).toHaveBeenCalled());
 
     cancelAppRegistration();
     gate.resolve();
     await vi.runAllTimersAsync();
 
-    // 被取消的授权不得落盘, 更不能把连接拉起来。
     expect(mocks.writeCredentials).not.toHaveBeenCalled();
     expect(mocks.start).not.toHaveBeenCalled();
     const statuses = broadcasts.mock.calls
@@ -489,7 +482,6 @@ describe('Feishu IPC account scope', () => {
     await vi.advanceTimersByTimeAsync(1000);
     await vi.runAllTimersAsync();
 
-    // 凭证没落盘时不能报成功, 否则界面会切到"已绑定"卡片。
     expect(mocks.start).not.toHaveBeenCalled();
     const terminal = broadcasts.mock.calls
       .filter(([channel]) => channel === 'feishuBot:registration-status')
@@ -538,12 +530,10 @@ describe('Feishu IPC account scope', () => {
     await vi.advanceTimersByTimeAsync(1000);
     await vi.waitFor(() => expect(mocks.start).toHaveBeenCalledOnce());
 
-    // 凭证已经写盘、连接还在握手: 用户这时取消授权。
     cancelAppRegistration();
     connecting.resolve('connected');
     await vi.runAllTimersAsync();
 
-    // 界面显示"已取消"时不能留下实际生效的机器人: 这一轮写下的凭证与连接要撤回。
     expect(mocks.stop).toHaveBeenCalledWith(
       expect.objectContaining({ reason: 'registration-cancelled' }),
     );
@@ -602,7 +592,6 @@ describe('Feishu IPC account scope', () => {
     await vi.advanceTimersByTimeAsync(1000);
     await vi.waitFor(() => expect(mocks.start).toHaveBeenCalledTimes(1));
 
-    // 旧一轮还在握手时取消, 并立刻重新扫码走完新一轮。
     cancelAppRegistration();
     await expect(Promise.resolve(begin?.({ service: 'feishu' }))).resolves.toMatchObject({
       ok: true,
@@ -615,11 +604,9 @@ describe('Feishu IPC account scope', () => {
     });
     const stopsAfterNewBinding = mocks.stop.mock.calls.length;
 
-    // 旧轮次这时才握手结束: 清理不能动新的凭证和连接。
     firstConnecting.resolve('connected');
     await vi.runAllTimersAsync();
 
-    // 旧轮次确实走到了清理路径(排队执行), 但因为绑定已换人而跳过。
     expect(accountRun).toHaveBeenCalledTimes(3);
     expect(mocks.readCredentials()).toMatchObject({ appId: 'cli_new' });
     expect(mocks.clearAll).not.toHaveBeenCalled();
@@ -670,6 +657,7 @@ describe('Feishu credential connection semantics', () => {
 
     expect(mocks.writeOwnerOpenId).toHaveBeenCalledWith('ou_registered_owner');
     expect(mocks.loadOwner).toHaveBeenCalledOnce();
+    expect(mocks.emitRendererStatus).toHaveBeenCalledOnce();
     expect(mocks.stop).not.toHaveBeenCalled();
     expect(mocks.start).not.toHaveBeenCalled();
   });
@@ -686,6 +674,7 @@ describe('Feishu credential connection semantics', () => {
     ).rejects.toThrow('[OWNER_PERSIST_FAILED]');
 
     expect(mocks.loadOwner).not.toHaveBeenCalled();
+    expect(mocks.emitRendererStatus).not.toHaveBeenCalled();
     expect(mocks.stop).not.toHaveBeenCalled();
     expect(mocks.start).not.toHaveBeenCalled();
   });

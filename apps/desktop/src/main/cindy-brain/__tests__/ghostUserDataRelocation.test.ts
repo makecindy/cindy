@@ -1,3 +1,4 @@
+import { PluginRetirement } from '../pluginRetirement.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -17,9 +18,12 @@ import { GhostManager } from '../GhostManager.js';
 import { createGhostInstallReceipt, GhostInstallReceiptStore, hashApprovedSkillContent, isValidGhostSourceStateArchiveId } from '../ghostInstallReceipt.js';
 import { runGhostSnapshotWorkerRequest } from '../ghostSnapshotWorkerProcess.js';
 import { relocateGhostUserDataResources, type GhostUserDataRelocationResources } from '../ghostUserDataRelocation.js';
+import { createMailDraftRecordStore, type MailDraftRecordDocument } from '../mailRecordStore.js';
 import { createToolResultRetention } from '../toolResultRetention.js';
 import * as runtimePreferences from '../../maker-host/runtime-plugin-settings.js';
 import { withGhostOauthMutationLock } from '../ghostOauthMutationLock.js';
+import { ghostUninstallPackageOptions, runGhostUninstallInApprovalLock } from '../ghostUninstallCore.js';
+import { throwIpcError } from '../../utils/ipcValidate.js';
 import { writeTestCindyPackage } from './cindyPackageFixture.js';
 
 const scope = vi.hoisted(() => ({ dir: '' }));
@@ -121,6 +125,8 @@ async function seedSourceResources() {
   }), { skillSourceDir: path.join(root, from) });
   fs.mkdirSync(path.join(scope.dir, 'ghost-kv'));
   fs.writeFileSync(path.join(scope.dir, 'ghost-kv', from + '.json'), JSON.stringify({ private: 'org' }));
+  fs.mkdirSync(path.join(scope.dir, 'ghost-mail-records'));
+  fs.writeFileSync(path.join(scope.dir, 'ghost-mail-records', from + '.json'), JSON.stringify({ version: 1, migratedFromKv: true, legacyKvCleaned: true, records: {} }));
   fs.mkdirSync(path.join(scope.dir, 'ghost-handoff', from, 'copy'), { recursive: true });
   cindy.writeGhostCindyInflightLimit(from, 3);
   errand.writePluginTaskConfig(from, { permissionMode: 'auto', workingDir: '/org-workspace' });
@@ -167,9 +173,10 @@ it('archives and restores source-owned data without changing logical UI placemen
   await tasks.insert(run);
   await tasks.insert({ ...task, id: 'other', pluginId: to });
   await relocateGhostUserDataResources(from, archive, resources);
-  // Chat file handoff copies move with the archived source, invisible to the new one.
   expect(fs.existsSync(path.join(scope.dir, 'ghost-handoff', archive, 'copy'))).toBe(true);
   expect(fs.existsSync(path.join(scope.dir, 'ghost-handoff', from))).toBe(false);
+  expect(fs.existsSync(path.join(scope.dir, 'ghost-mail-records', archive + '.json'))).toBe(true);
+  expect(fs.existsSync(path.join(scope.dir, 'ghost-mail-records', from + '.json'))).toBe(false);
   expect(await tasks.find(from, 'create', '', task.requestKey)).toBeUndefined();
   expect(await tasks.get(task.id)).toEqual({ ...task, pluginId: archive, revision: 1 });
   expect(await tasks.get(run.id)).toEqual({ ...run, pluginId: archive, revision: 1 });
@@ -188,10 +195,42 @@ it('archives and restores source-owned data without changing logical UI placemen
   expect(errand.readGhostErrandSessionId(from, 'draft')).toBe('org-keyed-session');
   expect(await cards.getGhostCard('org-card', db)).toMatchObject({ ghostId: from });
   expect(unread.readGhostUnread(from)).toMatchObject({ summary: 'org activity', at: 100 });
+  expect(fs.existsSync(path.join(scope.dir, 'ghost-mail-records', from + '.json'))).toBe(true);
+  expect(fs.existsSync(path.join(scope.dir, 'ghost-mail-records', archive + '.json'))).toBe(false);
 });
 
-// Integration contract: the real update journal decides when a companion grant
-// moves. A new source must get no grant, even if it reuses the instance key.
+it.each([true, false])('archives and restores mail records and their backup (primary present: %s)', async hasPrimary => {
+  const archive = '_ns__cindy-archive-00000000-0000-4000-8000-000000000002__helper';
+  const directory = resources.userDataPath('ghost-mail-records');
+  const primary = (part: string) => path.join(directory, part + '.json');
+  const backup = (part: string) => primary(part) + '.bak';
+  const key = '60000000-0000-4000-8000-000000000001';
+  const backupDocument: MailDraftRecordDocument = {
+    version: 1, migratedFromKv: true, legacyKvCleaned: true,
+    records: { [key]: { account: 'account', draftId: 'draft', callId: 'call', state: 'sent', continuePending: true } },
+  };
+  const primaryDocument = { ...backupDocument, records: {} };
+  const store = createMailDraftRecordStore({ getRootDir: () => directory });
+  fs.mkdirSync(directory, { recursive: true });
+  if (hasPrimary) store.write(from, primaryDocument);
+  fs.writeFileSync(backup(from), JSON.stringify(backupDocument));
+
+  const expectRelocated = (source: string, destination: string) => {
+    expect(store.readStrict(source)).toBeNull();
+    expect(fs.existsSync(backup(source))).toBe(false);
+    expect(fs.existsSync(primary(destination))).toBe(hasPrimary);
+    expect(JSON.parse(fs.readFileSync(backup(destination), 'utf8'))).toEqual(backupDocument);
+    expect(store.readStrict(destination)).toEqual(hasPrimary ? primaryDocument : backupDocument);
+  };
+
+  await relocateGhostUserDataResources(from, archive, resources);
+  expectRelocated(from, archive);
+  await relocateGhostUserDataResources(from, archive, resources);
+  expectRelocated(from, archive);
+  await relocateGhostUserDataResources(archive, from, resources);
+  expectRelocated(archive, from);
+});
+
 it('keeps companion grants on same-source updates and rotates them on source rollback', async () => {
   await seedSourceResources();
   const archive = 'arch_' + 'a'.repeat(32);
@@ -202,7 +241,13 @@ it('keeps companion grants on same-source updates and rotates them on source rol
   await runtimePreferences.setCompanionPayloadPlugin('buddy', from, true, () => {});
   await runtimePreferences.setCompanionPayloadPlugin('buddy', 'other-plugin', true, () => {});
   const readGrant = () => runtimePreferences.readCompanionPayloadGrants('buddy')[from];
+  const readDelegationGrant = () => runtimePreferences.readCompanionPayloadGrants('buddy', 'delegations')[from];
+  expect(readDelegationGrant()).toBeUndefined();
+  await runtimePreferences.setCompanionPayloadPlugin('buddy', from, true, () => {}, 'delegations');
   const originalGrant = readGrant();
+  const originalDelegationGrant = readDelegationGrant();
+  expect(originalDelegationGrant).toBeDefined();
+  expect(originalDelegationGrant).not.toBe(originalGrant);
   const otherGrant = runtimePreferences.readCompanionPayloadGrants('buddy')['other-plugin'];
   expect(originalGrant).toBeDefined();
   const expectedInstalledApproval = () =>
@@ -212,6 +257,7 @@ it('keeps companion grants on same-source updates and rotates them on source rol
     .toMatchObject({ ghost: { manifest: { version: '1.1.0' } } });
   expect(relocate).not.toHaveBeenCalled();
   expect(readGrant()).toBe(originalGrant);
+  expect(readDelegationGrant()).toBe(originalDelegationGrant);
 
   const retained = createToolResultRetention();
   const token = 'a'.repeat(16);
@@ -224,6 +270,7 @@ it('keeps companion grants on same-source updates and rotates them on source rol
   const failure = await manager.update(replacement, { namespace: 'acme', sourceStateArchiveId: archive,
     expectedInstalledApproval: expectedInstalledApproval(), beforePackageCommit: () => {
       expect(readGrant()).toBeUndefined();
+      expect(readDelegationGrant()).toBeUndefined();
       throw new Error('update failed before commit');
     } });
   expect(failure).toMatchObject({ rejection: { reason: 'update failed before commit' } });
@@ -232,11 +279,14 @@ it('keeps companion grants on same-source updates and rotates them on source rol
   const restoredGrant = readGrant();
   expect(restoredGrant).toBeDefined();
   expect(restoredGrant).not.toBe(originalGrant);
+  expect(readDelegationGrant()).toBeDefined();
+  expect(readDelegationGrant()).not.toBe(originalDelegationGrant);
   expect(await retained.companionReader(alias)?.isCurrent()).toBe(false);
 
   expect(await manager.update(replacement, { namespace: 'acme', sourceStateArchiveId: archive,
     expectedInstalledApproval: expectedInstalledApproval() })).toMatchObject({ ghost: { manifest: { version: '2.0.0' } } });
   expect(readGrant()).toBeUndefined();
+  expect(readDelegationGrant()).toBeUndefined();
   expect(runtimePreferences.readCompanionPayloadGrants('buddy')['other-plugin']).toBe(otherGrant);
 });
 
@@ -277,20 +327,64 @@ it('completes source replacement and another plugin uninstall without reversing 
   const updating = manager.update(packageFile, { namespace: 'acme', sourceStateArchiveId: archive,
     expectedInstalledApproval: ghostInstallApprovalToken(manager.list().find(ghost => ghost.manifest.id === from)?.approval) });
   await started;
-  const source = fs.readFileSync(new URL('../index.ts', import.meta.url), 'utf8');
-  const start = source.indexOf('    const uninstallTasks = pluginTaskUninstaller;');
-  const end = source.indexOf('    // Library(', start);
-  expect(start).toBeGreaterThan(0);
-  expect(end).toBeGreaterThan(start);
-  const code = ts.transpileModule(`return (async () => { ${source.slice(start, end)} })();`, {
+  const source = fs.readFileSync(new URL('../index.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const uninstall = source.indexOf('async function uninstallGhostAndCleanupLocked(');
+  const start = source.indexOf('    let packageRemoved = false;', uninstall);
+  const cleanup = source.indexOf("      reportRemoval?.({ kind: 'uninstall' });", start);
+  const cleanupStart = source.lastIndexOf('    try {', cleanup);
+  const cleanupEnd = source.indexOf('      try {\n        await getGhostLibrarySlot().disposeGhost(storagePart);', cleanup);
+  expect(uninstall).toBeGreaterThan(0);
+  expect(start).toBeGreaterThan(uninstall);
+  expect(cleanupStart).toBeGreaterThan(start);
+  expect(cleanup).toBeGreaterThan(cleanupStart);
+  expect(cleanupEnd).toBeGreaterThan(cleanup);
+  const code = ts.transpileModule(`return (async () => {
+    let releaseSync, releaseAdmission;
+    try {
+    ${source.slice(start, cleanupStart)}
+    ${source.slice(cleanup, cleanupEnd)}
+    if (removalFailure) throw removalFailure.error;
+    } finally { releaseAdmission?.(); releaseSync?.(); }
+  })();`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
-  const remove = new Function('pluginTaskUninstaller', 'storagePart', 'manager', 'relId', 'throwUninstallError', 'currentPluginUsageService', 'log', 'options', 'ghost', 'getPluginSessionCleanupKey', code);
   const detach = vi.fn(async () => {});
   const log = { warn: vi.fn() };
-  const removing = remove((id: string, callback: () => Promise<void>) => service.withUninstall(id, callback),
-    '_root__other', manager, '_ns/_root/other', (failure: { reason: string }) => { throw new Error(failure.reason); },
-    () => ({ detach }), log, {}, {}, () => undefined);
+  const noOp = () => undefined;
+  const dependencies = {
+    manager,
+    pluginRetirement: new PluginRetirement({ identity: id => {
+      const ghost = manager.findInstalledInstance(id);
+      return ghost?.approval.state === 'approved' ? { owner: 'fixture', revision: ghost.approval.revision } : null;
+    }, invalidate() {}, revoke: async () => {} }),
+    storagePart: '_root__other',
+    relId: '_ns/_root/other',
+    id: '_root__other',
+    assertConfirmedGhostUninstallOwner: noOp,
+    ghostUninstallPackageOptions,
+    runGhostUninstallInApprovalLock,
+    throwIpcError,
+    pluginTaskUninstaller: (id: string, callback: () => Promise<void>) => service.withUninstall(id, callback),
+    throwUninstallError: (failure: { reason: string }) => { throw new Error(failure.reason); },
+    currentPluginUsageService: () => ({ detach }),
+    log,
+    ghost: {},
+    options: undefined,
+    marketTarget: undefined,
+    withLedger: undefined,
+    reportRemoval: undefined,
+    getPluginSessionCleanupKey: noOp,
+    getBotAuthorizationService: noOp,
+    pluginDeviceSync: { beginMutation: () => noOp },
+    runtime: { stop: noOp },
+    stopPluginAppInstance: noOp,
+    getGhostNodeRuntimeBroker: () => ({ stopAndWait: noOp }),
+    getGhostAgentSlot: () => ({ clearGhost: noOp }),
+    getGhostErrandSlot: () => ({ clearGhost: noOp }),
+    getGhostSubscriptionGateway: () => ({ dropGhost: noOp }),
+  };
+  const remove = new Function(...Object.keys(dependencies), code);
+  const removing = remove(...Object.values(dependencies));
   await new Promise<void>(resolve => setImmediate(resolve));
   finish();
   const [updated] = await Promise.all([updating, removing]);

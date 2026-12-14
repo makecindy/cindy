@@ -163,7 +163,6 @@ export function WorkLouderCodexEntry({
 }: WorkLouderCodexEntryProps) {
   const { t } = useTranslation();
   const enabled = state?.settings.deviceEnabled ?? false;
-  // 单独出现时自成一张卡片；配件列表里由外层卡片包住
   const row = (
     <SettingsRow
       onClick={onOpen}
@@ -210,7 +209,6 @@ interface ProgrammableKeyEditorDraft {
   action: WorkLouderCodexAction | null;
   botTarget: WorkLouderBotTarget | null;
   customTaskAction: WorkLouderCodexAction | null;
-  /** Distinguishes untouched custom task slot from explicitly clearing it to null. */
   customTaskActionEdited: boolean;
   buddyOrderSnapshot: WorkLouderBotOrderSnapshot;
 }
@@ -510,7 +508,6 @@ export function WorkLouderCodexSettings({
       layout.merges = addWorkLouderMerge(workLouderLayoutMerges(layout), origin, direction);
       layout.separateMicrophoneKeys = workLouderMicrophoneKeysSeparate(layout.merges);
       if (cover) {
-        // Clear the covered slot so splitting later restores a clean blank key instead of resurrecting a stale binding.
         layout.slots[cover] = { keycapId: 'EMPT1', action: null };
         if (cover === 'ACT10') {
           layout.slots.ACT10_ACT11 = { ...layout.slots.ACT10 };
@@ -786,8 +783,6 @@ export function WorkLouderCodexSettings({
             </div>
           </SettingsCard>
 
-          {/* Task keys follow one shared order unless set to "custom"; individual key
-              roles (task, action, or buddy) are configured directly on the board above. */}
           <SettingsSection title={t('settings.shortcuts.workLouderCodex.agentKeys.title')}>
             <SettingsCard>
               <SettingsRow
@@ -829,7 +824,6 @@ export function WorkLouderCodexSettings({
             </SettingsCard>
           </SettingsSection>
 
-          {/* Unified single-dialog editor for all programmable keys (task, action, or buddy). */}
           <WorkLouderCodexKeycapPicker
             open={keyEditor !== null}
             slot={keyEditor?.key ?? null}
@@ -1197,7 +1191,6 @@ export function WorkLouderCodexSettings({
             </SettingsCard>
           </SettingsSection>
 
-          {/* Both keyboards share the same Codex service and machine-local guard. */}
           <SettingsSection title={t('settings.shortcuts.workLouderCodex.codexGuard.title')}>
             <SettingsCard>
               <SettingsRow
@@ -1368,27 +1361,15 @@ function ConnectionStatus({
   );
 }
 
-/**
- * Icon for the Codex Micro entry row: the device's own silhouette rather than a
- * generic keyboard. Round controls in the top corners, six task keys, a row of
- * command keys, and the double-width microphone — the same shape as the board
- * on the detail page, reduced to what still reads at 20px.
- *
- * Drawn as SVG so the 4.5-unit keys stay crisp, and in `currentColor` so it
- * picks up the chip's text colour in both themes.
- */
 function CodexMicroGlyph() {
-  // Four columns of 4.5 with 1 between them, inset half a unit.
   const track = [0.5, 6, 11.5, 17];
   return (
     <svg width={20} height={20} viewBox="0 0 22 22" fill="none" aria-hidden="true">
-      {/* Row 1 — encoder, two task keys, analog stick. */}
       <circle cx={2.75} cy={2.75} r={2.25} fill="currentColor" opacity={0.55} />
       <rect x={6} y={0.5} width={4.5} height={4.5} rx={1} fill="currentColor" opacity={0.95} />
       <rect x={11.5} y={0.5} width={4.5} height={4.5} rx={1} fill="currentColor" opacity={0.95} />
       <circle cx={19.25} cy={2.75} r={2.25} fill="currentColor" opacity={0.55} />
 
-      {/* Row 2 — the remaining four task keys, the brightest caps on the board. */}
       {track.map((x) => (
         <rect
           key={`task-${x}`}
@@ -1402,7 +1383,6 @@ function CodexMicroGlyph() {
         />
       ))}
 
-      {/* Row 3 — the four command keys. */}
       {track.map((x) => (
         <rect
           key={`command-${x}`}
@@ -1416,7 +1396,6 @@ function CodexMicroGlyph() {
         />
       ))}
 
-      {/* Row 4 — status lights, the double-width microphone key, Codex. */}
       <circle cx={2.75} cy={19.25} r={1} fill="currentColor" opacity={0.45} />
       <rect x={6} y={17} width={10} height={4.5} rx={1} fill="currentColor" opacity={0.45} />
       <rect x={17} y={17} width={4.5} height={4.5} rx={1} fill="currentColor" opacity={0.45} />
@@ -1474,10 +1453,6 @@ function workLouderCodexSettingsMatchRestoreDefaults(
   );
 }
 
-/**
- * Human-readable name for whatever a key is bound to, for the hover tooltip.
- * Returns null when the binding has no name worth showing on its own.
- */
 function actionLabel(
   action: WorkLouderCodexAction | null,
   t: ReturnType<typeof useTranslation>['t'],

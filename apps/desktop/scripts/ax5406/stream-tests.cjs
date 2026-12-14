@@ -1,4 +1,3 @@
-// Actual MessageStream, incremental synthetic chunks; no model/backend call.
 const fs = require('node:fs');
 const path = require('node:path');
 module.exports = async (win, output, config) => {
@@ -94,7 +93,6 @@ module.exports = async (win, output, config) => {
     await chunks(0,120,30);await wait(250);
     const followed=await snap(label+'-follow');
     if(followed.distance>2)failures.push(label+': streaming lost tail follow');
-    // Continue generating while a real wheel input takes over.
     await setPhase(label+'-takeover');
     const streaming=chunks(120,160,30);
     await wait(250);
@@ -131,8 +129,6 @@ module.exports = async (win, output, config) => {
     if(/-follow$|-resume$|-finish$/.test(name)&&p.maxBottomDistance>2){
       const detail=`${name}: transient tail gap ${p.maxBottomDistance}px`;
       geometryWarnings.push(detail);
-      // A task between DOM commit and ResizeObserver is not a painted frame.
-      // Without the native-paint probe keep the original conservative failure.
       if(config.streamProbe!=='on')failures.push(detail);
     }
   }

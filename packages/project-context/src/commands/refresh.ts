@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import chalk from 'chalk';
 import { findRepoRoot } from '../git.js';
-import { loadConfig, migrateLegacyContextRoot, resolvePaths } from '../config.js';
+import { loadConfig, migrateLegacyContextRoot, resolvePaths, resolveReadOnlyPaths } from '../config.js';
 import { readKnowledgeFile, writeKnowledgeFile } from '../knowledge.js';
 import { readManifest, rebuildManifestFromDisk, writeManifest } from '../manifest.js';
 import { makeAdapter } from '../adapters/factory.js';
@@ -16,16 +16,6 @@ export interface RefreshOptions {
   checkOnly?: boolean;
   force?: boolean;
   cwd?: string;
-  /**
-   * Number of modules to refresh concurrently. Default 1 (sequential). Each
-   * worker spawns its own LLM agent process — set with care:
-   *   - too high → may trip Anthropic RPM/TPM limits, exhaust local memory
-   *     (~200MB per claude headless process), and saturate disk IO from
-   *     concurrent Read/Glob/Grep over the same repo
-   *   - sensible range: 2–4 for desktop dev, 4–6 on a beefy CI runner
-   * writeManifest + writeToc still run once at the end (after all workers
-   * finish), so no manifest/TOC write contention.
-   */
   parallel?: number;
 }
 
@@ -54,8 +44,8 @@ Avoid:
 export async function runRefresh(options: RefreshOptions): Promise<RefreshResult> {
   const cwd = options.cwd ?? process.cwd();
   const repoRoot = await findRepoRoot(cwd);
-  migrateLegacyContextRoot(repoRoot);
-  const paths = resolvePaths(repoRoot);
+  if (!options.checkOnly) migrateLegacyContextRoot(repoRoot);
+  const paths = options.checkOnly ? resolveReadOnlyPaths(repoRoot) : resolvePaths(repoRoot);
 
   if (!fs.existsSync(paths.contextDir)) {
     throw new Error(
@@ -75,9 +65,8 @@ export async function runRefresh(options: RefreshOptions): Promise<RefreshResult
     return { refreshed: [], skipped: [], failed: [] };
   }
 
-  // Lock against concurrent refresh/update.
-  const lockHandle = tryAcquireLock(paths.lockPath);
-  if (!lockHandle) {
+  const lockHandle = options.checkOnly ? null : tryAcquireLock(paths.lockPath);
+  if (options.checkOnly ? fs.existsSync(paths.lockPath) : lockHandle === null) {
     console.log(chalk.dim('refresh: another instance is running (lock held). Skipping.'));
     return { refreshed: [], skipped: [], failed: [] };
   }
@@ -87,7 +76,6 @@ export async function runRefresh(options: RefreshOptions): Promise<RefreshResult
   if (options.checkOnly) {
     console.log(chalk.dim('  (check-only: no LLM calls, no files written)'));
     for (const t of targets) console.log(`    ? ${t.id}${t.stale ? chalk.yellow(' [stale]') : ''}`);
-    releaseLock(paths.lockPath, lockHandle);
     return {
       refreshed: [],
       skipped: targets.map((t) => ({ id: t.id, reason: 'check-only' })),
@@ -126,7 +114,6 @@ export async function runRefresh(options: RefreshOptions): Promise<RefreshResult
       knowledge.frontmatter.stale = false;
       knowledge.frontmatter.stale_reason = null;
       knowledge.frontmatter.last_synced_at = new Date().toISOString();
-      // last_synced_commit kept as-is — refresh is structural, not commit-driven.
       writeKnowledgeFile(filePath, knowledge.frontmatter, newBody);
       refreshed.push(entry.id);
       const tookMs = Date.now() - startedAt;
@@ -137,7 +124,6 @@ export async function runRefresh(options: RefreshOptions): Promise<RefreshResult
       failed.push({ id: entry.id, error: msg });
       completed += 1;
       console.log(chalk.red(`  [${completed}/${targets.length}] ${entry.id}  failed: ${msg.split('\n')[0]}`));
-      // Mark stale so the next attempt knows this needs another try.
       knowledge.frontmatter.stale = true;
       knowledge.frontmatter.stale_reason = `refresh failed: ${msg.split('\n')[0]}`;
       writeKnowledgeFile(filePath, knowledge.frontmatter, knowledge.body);
@@ -156,7 +142,6 @@ export async function runRefresh(options: RefreshOptions): Promise<RefreshResult
     releaseLock(paths.lockPath, lockHandle);
   }
 
-  // Summary.
   console.log('');
   console.log(
     `  ${chalk.green(`refreshed: ${refreshed.length}`)}, ` +
@@ -185,7 +170,6 @@ function pickTargets(entries: ManifestEntry[], options: RefreshOptions): Manifes
   }
   if (options.all) return entries;
   if (options.stale) return entries.filter((e) => e.stale);
-  // ids path
   const idSet = new Set(options.ids ?? []);
   const matched = entries.filter((e) => idSet.has(e.id));
   const missing = [...idSet].filter((id) => !matched.find((e) => e.id === id));
@@ -219,13 +203,6 @@ function buildContextHint(entry: ManifestEntry): string {
   ].join('\n');
 }
 
-/**
- * Run `worker(item)` over `items` with at most `concurrency` in-flight at once.
- * Errors from individual workers are NOT thrown — `refreshOne` already catches
- * its own errors and records them into refreshed/failed/skipped, so this just
- * needs to keep the pool full and wait for completion. Order of completion is
- * non-deterministic across workers (intentional: see [start]/[N/total] logs).
- */
 async function runWithConcurrency<T>(
   items: T[],
   worker: (item: T) => Promise<void>,
@@ -261,11 +238,9 @@ function releaseLock(lockPath: string, handle: number | null): void {
   try {
     fs.closeSync(handle);
   } catch {
-    /* ignore */
   }
   try {
     fs.unlinkSync(lockPath);
   } catch {
-    /* ignore */
   }
 }

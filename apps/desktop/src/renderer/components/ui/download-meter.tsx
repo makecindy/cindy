@@ -4,23 +4,9 @@ import { cn } from '@/lib/utils';
 import type { DownloadProgress } from '../../../shared/downloadProgress';
 import { modernLocaleOf, type SupportedLocale } from '../../../shared/locale';
 
-/**
- * The standard download/install progress for every Desktop surface (DESIGN.md §4
- * 「Download progress」). Feed it the shared `DownloadProgress` built in Main by
- * `createDownloadProgressReporter`; do not draw another bar or format bytes locally.
- *
- *   label ................................ 42%
- *   ███████████████░░░░░░░░░░░░░░░░░░░░░░░░░
- *   12.3 MB / 29 MB              1.2 MB/s · 14s left
- *
- * The second line explains every non-transfer state (retrying and why, verifying,
- * installing, paused), so a bar that stops moving never looks frozen. Actions such as
- * cancel or pause stay with the surface.
- */
 export interface DownloadMeterProps {
   label: string;
   progress: DownloadProgress;
-  /** Failure text. Shown in place of the status line; the bar turns to the error color. */
   error?: string | null;
 }
 
@@ -39,13 +25,11 @@ export function formatDownloadSpeed(bytesPerSecond?: number | null): string {
   return formatted ? `${formatted}/s` : '';
 }
 
-/** Whole percent for labels; only a finished transfer reads 100%. */
 export function downloadPercentLabel(percent: number | null): number | null {
   if (percent === null || !Number.isFinite(percent)) return null;
   return percent >= 100 ? 100 : Math.min(99, Math.max(0, Math.round(percent)));
 }
 
-/** "14s", "3m 20s", "25m", "1h 5m" in the reader's language. */
 export function formatDownloadEta(seconds: number, locale: string): string {
   const total = Math.max(1, Math.round(seconds));
   const parts: Array<[number, 'hour' | 'minute' | 'second']> =
@@ -70,7 +54,6 @@ export function formatDownloadEta(seconds: number, locale: string): string {
     .join(' ');
 }
 
-/** The status line and the figures beside it, shared by the bar and the ring. */
 function useDownloadText(progress: DownloadProgress, error?: string | null) {
   const { t, i18n } = useTranslation();
   const transferring = progress.phase === 'downloading';
@@ -160,33 +143,15 @@ export function DownloadMeter({ label, progress, error }: DownloadMeterProps) {
 const RING_STROKE = 2.5;
 
 export interface DownloadRingProps {
-  /** What is being downloaded or installed; read by screen readers, not drawn. */
   label: string;
   progress: DownloadProgress;
-  /** Outer diameter in px. 20 matches the app's other ring (ContextCapacityRing). */
   size?: 16 | 20 | 24;
-  /**
-   * Words beside the ring. Defaults to the step ("Downloading…", "Installing…"); a surface passes
-   * its own for states the downloader cannot name, such as waiting for a confirmation or "Updated".
-   */
   status?: string;
-  /** Say why a retry is happening instead of the short "Retrying…"; for surfaces with room. */
   explainRetry?: boolean;
-  /**
-   * More about the state than the words beside the ring have room for, such as why it failed.
-   * Shown on hover and read by screen readers.
-   */
   note?: string;
-  /** Text size and color of the words, when the surface needs a different tier. */
   className?: string;
 }
 
-/**
- * The compact form of the standard progress, for a slot the size of a button (DESIGN.md §4
- * 「Download progress」). The ring carries how much has arrived and the words carry the step; no
- * figures are drawn. Exact bytes, speed and time left stay available to screen readers through
- * `aria-valuetext`. It never spins: a ring that stops moving is explained by its words.
- */
 export function DownloadRing({
   label,
   progress,
@@ -200,7 +165,6 @@ export function DownloadRing({
   const text = useDownloadText(progress);
   const failed = progress.phase === 'failed';
   const done = progress.phase === 'completed';
-  // Once every byte has arrived the ring is full; checking and installing are named by the words.
   const arrived = done || progress.phase === 'verifying' || progress.phase === 'installing';
   const fraction = arrived ? 1 : Math.min(1, Math.max(0, (progress.percent ?? 0) / 100));
   const percent = downloadPercentLabel(arrived ? 100 : progress.percent);

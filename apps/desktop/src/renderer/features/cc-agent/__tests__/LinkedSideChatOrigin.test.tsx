@@ -50,8 +50,6 @@ describe('linked side chat origin', () => {
   });
   afterEach(cleanup);
 
-  // Unit: an unhydrated bucket is not a closed tab. The action reacts to the
-  // parent bucket and retains the resolved execution device on explicit clicks.
   it('waits for tab hydration and tracks open and closed tabs on the original device', async () => {
     await act(async () => render(<LinkedSideChatOrigin childId="child" parentId="parent" deviceId="host" parentAccessAvailable />));
     expect(screen.getByText('chat.sideChat.originNamed Original task')).toBeTruthy();
@@ -75,8 +73,6 @@ describe('linked side chat origin', () => {
     expect(mocks.reopen).toHaveBeenCalledExactlyOnceWith('parent', 'child', 'host', mocks.navigate);
   });
 
-  // Unit: a deletion push arriving before the detail response prevents a stale
-  // name or a return link from appearing. A shared view must not read the parent.
   it('keeps the origin generic when a newer deletion or missing access prevents return', async () => {
     let complete!: (result: unknown) => void;
     mocks.read.mockReturnValueOnce(new Promise(resolve => { complete = resolve; }));

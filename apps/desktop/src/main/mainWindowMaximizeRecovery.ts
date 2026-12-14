@@ -1,16 +1,5 @@
 import fs from 'node:fs';
 
-/**
- * electron-window-state drops `isMaximized` together with the saved bounds
- * whenever the saved rectangle is not inside any currently attached display.
- * That happens on Windows when the app is relaunched (e.g. idle auto-update)
- * while the laptop lid is closed or the monitor is asleep: the only display
- * Windows reports is a placeholder that neither contains the saved bounds nor
- * has the real scale factor, so the window comes back small and rendered at 1x.
- *
- * Read the persisted flag from the raw file so the caller can maximize
- * regardless of that bounds validation.
- */
 export function readPersistedWindowMaximized(
   filePath: string,
   readFileSync: (path: string, encoding: 'utf8') => string = fs.readFileSync,
@@ -99,13 +88,6 @@ export interface MaximizeRecoveryNativeWindow extends MaximizeRecoveryWindow {
   };
 }
 
-/**
- * Marks restore gestures that do not go through Cindy's custom window-control IPC.
- * Electron exposes manual movement/resizing separately from programmatic bounds
- * changes. Also observe title-area input and Win+Down when delivered to webContents.
- * WM_SYSCOMMAND restore intent is handled by installWindowsTransparentTitleBar,
- * which owns that message hook. Together these preserve the user's restore choice.
- */
 export function installMainWindowNativeRestoreIntent(
   win: MaximizeRecoveryNativeWindow,
   notifyUserUnmaximizeIntent: (source?: MaximizeRecoveryUserIntentSource) => void,
@@ -149,9 +131,6 @@ export function installMainWindowNativeRestoreIntent(
   win.webContents.on('before-input-event', onBeforeInputEvent);
 
   return (): void => {
-    // The caller unhooks from the window's 'closed' event, when the native window is already
-    // gone: its listeners died with it, and calling into it throws
-    // "Object has been destroyed" (seen as an uncaughtException during update relaunch).
     if (win.isDestroyed()) return;
     win.removeListener('will-move', onWillMove);
     win.removeListener('will-resize', onWillResize);
@@ -161,35 +140,21 @@ export function installMainWindowNativeRestoreIntent(
 }
 
 export interface MaximizeRecoveryOptions {
-  /** Whether the window should currently be kept maximized (persisted state). */
   armed: boolean;
   log?: { info: (...args: unknown[]) => void };
   now?: () => number;
   setTimer?: (callback: () => void, ms: number) => unknown;
   clearTimer?: (handle: unknown) => void;
-  /** Delay before re-applying maximize, so the OS finishes its own re-layout first. */
   settleMs?: number;
-  /**
-   * An `unmaximize` this close to a display change is attributed to the OS and
-   * keeps recovery armed; anything further away is treated as the user's choice.
-   */
   graceMs?: number;
-  /** How long a native input signal may be paired with an actual unmaximize. */
   userIntentMs?: number;
 }
 
 export interface MainWindowMaximizeRecoveryController {
-  /** Stop listening for display and window state changes. */
   dispose(): void;
-  /** Record a possible user restore; it only disarms once unmaximize is observed. */
   notifyUserUnmaximizeIntent(source?: MaximizeRecoveryUserIntentSource): void;
 }
 
-/**
- * Keeps the main window maximized across display topology / DPI changes while
- * the user's last choice was "maximized"; the user's own maximize / unmaximize
- * re-arms / disarms it. Returns a disposer; also tears down on window close.
- */
 export function installMainWindowMaximizeRecovery(
   win: MaximizeRecoveryWindow,
   screen: MaximizeRecoveryScreen,
@@ -236,9 +201,6 @@ export function installMainWindowMaximizeRecovery(
     if (disposed) return;
     const at = now();
     if (source === 'after-unmaximize') {
-      // Manual move/resize can be reported immediately after `unmaximize`.
-      // Only these concrete native transitions may confirm a late signal;
-      // title-bar clicks and key events must never pair with an older OS event.
       if (
         lastUnmaximizeAtMs !== null &&
         at - lastUnmaximizeAtMs >= 0 &&
@@ -255,8 +217,6 @@ export function installMainWindowMaximizeRecovery(
       at - lastUnmaximizeAtMs >= 0 &&
       at - lastUnmaximizeAtMs <= userIntentMs
     ) {
-      // A click or key event that arrives after an OS transition is not proof
-      // that it caused that transition, so do not retain it as pending intent.
       return;
     }
     pendingUserUnmaximizeAtMs = at;
@@ -279,8 +239,6 @@ export function installMainWindowMaximizeRecovery(
   const reapply = (): void => {
     reapplyTimer = null;
     if (disposed || !armed || win.isDestroyed()) return;
-    // A hidden window (closed to tray) must not be surfaced, and a minimized
-    // or fullscreen one reflects a deliberate state we should not override.
     if (!win.isVisible() || win.isMinimized() || win.isFullScreen()) return;
     if (win.isMaximized()) {
       pendingRecovery = false;
@@ -300,12 +258,7 @@ export function installMainWindowMaximizeRecovery(
   const onDisplayChange = (): void => {
     if (disposed) return;
     const at = now();
-    // An unmaximize immediately before this change belongs to the OS re-layout.
     clearDisarm();
-    // A native restore signal from before the current display generation must
-    // not confirm the OS unmaximize caused by this new display re-layout. Keep
-    // signals created after the last display event so a burst of display/DPI
-    // notifications cannot discard the same user gesture before unmaximize.
     if (
       pendingUserUnmaximizeAtMs !== null &&
       (lastDisplayChangeAtMs === null ||
@@ -348,15 +301,10 @@ export function installMainWindowMaximizeRecovery(
     }
     pendingUserUnmaximizeAtMs = null;
     if (lastDisplayChangeAtMs !== null && at - lastDisplayChangeAtMs <= graceMs) {
-      // Windows can emit the OS unmaximize after the first settle timer has
-      // already observed a still-maximized window. Keep the recovery request
-      // alive and retry after this late transition.
       pendingRecovery = true;
       scheduleReapply();
       return;
     }
-    // Decide after the grace period: a display change arriving right after
-    // means the OS restored the window, not the user.
     clearDisarm();
     disarmTimer = setTimer(() => {
       disarmTimer = null;

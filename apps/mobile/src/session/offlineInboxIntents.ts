@@ -1,9 +1,3 @@
-/**
- * Persistent per-account queue and reconnect replayer for offline inbox actions on Mobile.
- * Uses AsyncStorage keyed by userId with a logout writeEpoch guard (same pattern as
- * mobileHomeListCache.ts) and shares all projection/replay rules via @cindy/maker-shared.
- */
-
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useSyncExternalStore } from 'react';
 import {
@@ -138,7 +132,6 @@ export async function hydrateMobileOfflineInboxIntents(userId: string): Promise<
     const parsed = JSON.parse(raw) as { intents?: unknown };
     replaceIntents([...intentsByKey.values(), ...normalizeOfflineInboxIntents(parsed?.intents)]);
   } catch {
-    // Corrupt local storage drops cleanly without blocking inbox usage.
   }
 }
 
@@ -264,8 +257,9 @@ export async function queueMobileOfflineInboxComplete(
   deviceId: string,
   sessionId: string,
   rawHostSession: OfflineInboxSessionSnapshot,
+  options?: { expectedCompletionToken?: string },
 ): Promise<void> {
-  const intent = createOfflineCompleteIntent(deviceId, sessionId, rawHostSession);
+  const intent = createOfflineCompleteIntent(deviceId, sessionId, rawHostSession, undefined, options);
   await upsertMobileOfflineInboxIntent(userId, intent);
 }
 
@@ -283,24 +277,25 @@ export interface MobileOfflineInboxReplayDeps {
   getCachedFreshSession(deviceId: string, sessionId: string): RemoteSession | undefined;
   fetchFreshSession(deviceId: string, sessionId: string): Promise<RemoteSession | null>;
   isRunning(sessionId: string): boolean;
-  /** Authoritatively query the target host for active bound automation status. */
   checkActiveBoundAutomation(
     deviceId: string,
     session: RemoteSession,
   ): Promise<MobileAutomationCheckResult>;
-  /** Authoritatively query the target host for active owned shared-task status. */
   checkActiveOwnedSharedTask(
     deviceId: string,
     sessionId: string,
   ): Promise<MobileSharedTaskCheckResult>;
-  /** Authoritatively query the target host for worktree removal preflight status. */
   preflightWorktree(
     deviceId: string,
     sessionId: string,
   ): Promise<MobileWorktreePreflightResult>;
   patchMeta(deviceId: string, sessionId: string, patch: Record<string, unknown>): Promise<RemoteSession>;
   applyPatchedSession(deviceId: string, sessionId: string, patch: Partial<RemoteSession>): void;
-  markAutomationTaskRead(deviceId: string, session: RemoteSession): Promise<void>;
+  markAutomationTaskRead(
+    deviceId: string,
+    session: RemoteSession,
+    expectedCompletionToken?: string,
+  ): Promise<void>;
   notifyRejected(intent: OfflineInboxIntent, reason: OfflineInboxReplayRejectReason): void;
   notifySnoozeFailed(intent: OfflineInboxIntent): void;
   nowMs?: () => number;
@@ -318,11 +313,6 @@ function isTransientReplayError(err: unknown): boolean {
   return isOfflineInboxTransientError(err);
 }
 
-/**
- * Replay queued offline inbox intents for a reconnected device on Mobile.
- * Serialized per device; transient errors keep the intent queued for the next sync.
- * Destructive `complete` replay fails closed on every host precondition check.
- */
 export function replayMobileOfflineInboxIntentsForDevice(
   deps: MobileOfflineInboxReplayDeps,
 ): Promise<void> {
@@ -333,7 +323,6 @@ export function replayMobileOfflineInboxIntentsForDevice(
     try {
       await deps.removeIntent(userId, deviceId, sessionId);
     } catch {
-      // Do not abort replay of other intents if clearing local storage fails.
     }
   };
   const run = (async () => {
@@ -349,8 +338,6 @@ export function replayMobileOfflineInboxIntentsForDevice(
     for (const intent of intents) {
       if (!isIntentCurrent(intent)) continue;
 
-      // For destructive `complete`, always fetch the authoritative single session from the target
-      // host so `imAttached`, status, and activity anchors reflect real-time host state.
       let freshSession: RemoteSession | null =
         intent.kind === 'snooze'
           ? (deps.getCachedFreshSession(deviceId, intent.sessionId) ?? null)
@@ -415,11 +402,9 @@ export function replayMobileOfflineInboxIntentsForDevice(
         continue;
       }
 
-      // decision.action === 'apply-complete'
       if (!freshSession) continue;
-      // Pinned tasks settle without archiving (task-inbox.md): mark read and preserve pin/worktree.
       const automationStatus =
-        freshSession.pinnedAt != null
+        freshSession.imInboxBound || freshSession.pinnedAt != null
           ? 'active'
           : await deps.checkActiveBoundAutomation(deviceId, freshSession);
       if (!isIntentCurrent(intent)) continue;
@@ -431,9 +416,9 @@ export function replayMobileOfflineInboxIntentsForDevice(
       }
       if (automationStatus === 'active') {
         try {
-          await deps.markAutomationTaskRead(deviceId, freshSession);
-          // Reading never settles a task: record the Done on a host that keeps the handled time
-          // (an older host reports no field and still settles on read).
+          await (intent.expectedCompletionToken
+            ? deps.markAutomationTaskRead(deviceId, freshSession, intent.expectedCompletionToken)
+            : deps.markAutomationTaskRead(deviceId, freshSession));
           if (freshSession.inboxHandledAt !== undefined && isIntentCurrent(intent)) {
             const updated = await deps.patchMeta(deviceId, intent.sessionId, {
               inboxHandled: freshSession.lastActivityAt ?? freshSession.userSendAt ?? null,

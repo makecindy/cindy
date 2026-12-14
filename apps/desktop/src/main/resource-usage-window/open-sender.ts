@@ -1,6 +1,5 @@
 import type { BrowserWindow, WebContents } from 'electron';
 
-/** 只允许完整应用窗口打开资源用量：主窗口或已登记的会话副窗口。 */
 export function isResourceUsageOpenSender(params: {
   sender: WebContents;
   mainWindow: BrowserWindow | null;

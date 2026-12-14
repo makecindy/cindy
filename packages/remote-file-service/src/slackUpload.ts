@@ -3,7 +3,6 @@ import type { BigIntStats } from 'node:fs';
 import path from 'node:path';
 import mime from 'mime';
 
-/** The byte POST transport. The desktop injects its proxy-aware fetch; the default is the runtime's fetch. */
 export type SlackUploadFetch = (input: string, init: RequestInit) => Promise<Response>;
 
 export interface SlackFileSnapshot {
@@ -30,7 +29,6 @@ export async function inspectSlackFile(root: string, file: string): Promise<Slac
   return (await identify(root, file)).snapshot;
 }
 
-/** Called on the file owner. The remote RPC never returns bytes or the private URL. */
 export async function postSlackFile(
   root: string,
   file: string,

@@ -1,8 +1,3 @@
-// ensure-agent-binaries 纯辅助函数的单测。
-//
-// 这些 helper 是整个 de-LFS 改动的正确性核心：必须拒绝 LFS pointer / 过小占位，
-// 才能保证按需下载逻辑不会把半成品当成"已就位"而跳过。用 node 内置 test runner，
-// 不依赖 vitest / 任何 deps，可直接 `node --test scripts/__tests__/`。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -26,9 +21,6 @@ import {
 } from '../ensure-agent-binaries.mjs';
 import { verifyDirDistManifest, writeDirDistManifest } from '../../tools/shared/dir-dist-manifest.mjs';
 
-// 测试价值：生产 ensureCodexPackageLauncher 为已验证包补入口并保持清单有效；
-// 回归 Codex shell 被旧系统 CLI 抢占。原覆盖只验证下载/复用，未覆盖包内入口。
-// 最小输入是有效但缺入口的包；node unit，POSIX 另执行一次脚本检查 argv 不变。
 test('Codex launcher preserves the manifest, updates managed files and leaves upstream files alone', (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'codex launcher space-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -164,21 +156,14 @@ test('readInstalledVersion: trims content, null on missing/empty', () => {
 });
 
 test('isValidBinary: rejects missing, LFS pointer, and tiny placeholder', () => {
-  // missing
   assert.equal(isValidBinary(path.join(os.tmpdir(), 'nope-xyz', 'claude')), false);
-  // LFS pointer (starts with the spec header) — must be rejected even though it is a real file
   assert.equal(isValidBinary(tmpFile('claude', LFS_POINTER)), false);
-  // tiny placeholder (< 1024 bytes)
   assert.equal(isValidBinary(tmpFile('claude', 'x'.repeat(100))), false);
 });
 
 test('isValidBinary: accepts a non-pointer file >= 1024 bytes', () => {
   assert.equal(isValidBinary(tmpFile('claude', Buffer.alloc(2048, 1))), true);
 });
-
-// ── dirDist(目录分发)安装清单 ────────────────────────────────────────────────
-// codex review 回归:pi 缺 theme/ 等旁侧资产时 RPC 启动即崩,skip 判定只验主执行
-// 文件会把残缺目录当"已就位"打进安装包 → 就位判定必须整目录对清单校验。
 
 test('isValidDirDist: requires the manifest and every sidecar asset, not just the main binary', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ensure-dirdist-'));
@@ -188,13 +173,11 @@ test('isValidDirDist: requires the manifest and every sidecar asset, not just th
   fs.writeFileSync(path.join(dir, 'theme', 'default.json'), '{"accent":"pi"}');
   fs.writeFileSync(path.join(dir, '.version'), '0.82.1\n');
 
-  // 主执行文件合法但无清单(旧安装/半成品)→ 不算就位
   assert.equal(isValidDirDist(dir, binPath), false);
 
   assert.equal(writeDirDistManifest(dir) >= 2, true);
   assert.equal(isValidDirDist(dir, binPath), true);
 
-  // 旁侧资产被删 → 清单校验失败,重新进入下载/promote
   fs.rmSync(path.join(dir, 'theme'), { recursive: true, force: true });
   assert.equal(isValidDirDist(dir, binPath), false);
 });
@@ -222,40 +205,34 @@ test('verifyDirDistManifest: rejects size drift, empty manifests, and malformed 
   writeDirDistManifest(dir);
   assert.equal(verifyDirDistManifest(dir), true);
 
-  // 同长度内容被替换/损坏(字节数不变)→ 现按 sha256 拒绝(供应链加固 P1)
   writeDirDistManifest(dir);
   assert.equal(verifyDirDistManifest(dir), true);
-  fs.writeFileSync(path.join(dir, 'photon.wasm'), Buffer.alloc(512, 9)); // 同长度、不同内容
+  fs.writeFileSync(path.join(dir, 'photon.wasm'), Buffer.alloc(512, 9));
   assert.equal(verifyDirDistManifest(dir), false);
 
-  // 旧版本写的 size-only 清单(无 sha256)→ 一律不可信,拒绝(自愈重下)
-  fs.writeFileSync(path.join(dir, 'photon.wasm'), Buffer.alloc(512, 2)); // 复原内容
+  fs.writeFileSync(path.join(dir, 'photon.wasm'), Buffer.alloc(512, 2));
   fs.writeFileSync(
     path.join(dir, '.manifest'),
     JSON.stringify({ files: [{ path: 'photon.wasm', size: 512 }] }),
   );
   assert.equal(verifyDirDistManifest(dir), false);
 
-  // 字节数漂移(截断/损坏)→ 拒绝
   writeDirDistManifest(dir);
   fs.writeFileSync(path.join(dir, 'photon.wasm'), Buffer.alloc(8, 2));
   assert.equal(verifyDirDistManifest(dir), false);
 
-  // 清单之外的多余文件(旧构建残留 / 本地污染)→ 拒绝(不能作为未验证资产打进安装包)
-  fs.writeFileSync(path.join(dir, 'photon.wasm'), Buffer.alloc(512, 2)); // 复原
+  fs.writeFileSync(path.join(dir, 'photon.wasm'), Buffer.alloc(512, 2));
   writeDirDistManifest(dir);
   assert.equal(verifyDirDistManifest(dir), true);
   fs.writeFileSync(path.join(dir, 'stray-residue.bin'), Buffer.alloc(16, 3));
   assert.equal(verifyDirDistManifest(dir), false);
   fs.rmSync(path.join(dir, 'stray-residue.bin'));
-  assert.equal(verifyDirDistManifest(dir), true); // 移除多余文件后恢复
-  // 嵌套子目录里的多余文件同样拒绝
+  assert.equal(verifyDirDistManifest(dir), true);
   fs.mkdirSync(path.join(dir, 'nested'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'nested', 'extra.json'), '{}');
   assert.equal(verifyDirDistManifest(dir), false);
   fs.rmSync(path.join(dir, 'nested'), { recursive: true, force: true });
 
-  // 空清单 / 非法结构 → 拒绝
   fs.writeFileSync(path.join(dir, '.manifest'), JSON.stringify({ files: [] }));
   assert.equal(verifyDirDistManifest(dir), false);
   fs.writeFileSync(path.join(dir, '.manifest'), '{"files":"nope"}');
@@ -263,8 +240,6 @@ test('verifyDirDistManifest: rejects size drift, empty manifests, and malformed 
   fs.writeFileSync(path.join(dir, '.manifest'), 'not json');
   assert.equal(verifyDirDistManifest(dir), false);
 });
-
-// ── 兄弟 worktree 本地复用 ────────────────────────────────────────────────────
 
 function tmpDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));

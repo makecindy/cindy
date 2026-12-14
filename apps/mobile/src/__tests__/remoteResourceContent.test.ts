@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { getRemoteResource, invokeRemoteResourceAction, listRemoteCollection, loadRemoteResourceManifest, MOBILE_REMOTE_RESOURCE_PRIMITIVES } from '../device-link/remoteResources';
+import { getRemoteResource, invokeRemoteResourceAction, listRemoteCollection, loadRemoteResourceManifest, MAX_REMOTE_ICON_DATA_URL_CHARS, MOBILE_REMOTE_RESOURCE_PRIMITIVES, normalizeRemoteCollectionItems } from '../device-link/remoteResources';
 import { BOT_GROUP_EXECUTION_PRIMITIVE, BOT_GROUP_READ_ONLY_PRIMITIVE, BOT_GROUP_REMOTE_COLLECTION_ID } from '@cindy/maker-shared/botGroupChat';
 import { normalizeRemoteActions, normalizeRemoteBlocks } from '../device-link/remoteResourceContent';
 import type { RemoteInvoke } from '../device-link/mobileMakerTransport';
@@ -59,5 +59,28 @@ describe('resource content through the actual mobile API boundary', () => {
   it('retains empty select choices and localized confirmations without inventing defaults', () => {
     const value = { ...action, confirmation: { title: { fallback: 'Remove', translations: { 'zh-CN': '删除' } } }, fields: [{ id: 'model', label: 'Model', kind: 'select', options: [{ value: '', label: 'None' }] }] };
     expect(normalizeRemoteActions([value])).toEqual([value]);
+  });
+  it('retains plugin avatars and plugin-identities icons between 256k chars and 768 KiB while dropping values above 768 KiB', async () => {
+    const legacyLargeIcon = `data:image/png;base64,${'A'.repeat(290_120)}`;
+    const tooLargeIcon = `data:image/png;base64,${'A'.repeat(MAX_REMOTE_ICON_DATA_URL_CHARS)}`;
+    const items = normalizeRemoteCollectionItems({
+      items: [
+        { ref: { collectionId: 'plugins', kind: 'plugin', id: 'pstack' }, revision: '1', links: [], display: { title: 'pstack', avatar: { kind: 'asset', value: legacyLargeIcon, fallbackText: 'p' } } },
+        { ref: { collectionId: 'plugins', kind: 'plugin', id: 'huge' }, revision: '1', links: [], display: { title: 'huge', avatar: { kind: 'asset', value: tooLargeIcon, fallbackText: 'h' } } },
+      ],
+    }, 'plugins');
+    expect(items[0]?.display.avatar?.value).toBe(legacyLargeIcon);
+    expect(items[1]?.display.avatar).toBeUndefined();
+
+    const identityRef = { collectionId: 'plugin-identities', kind: 'plugin', id: '["s","pstack"]' };
+    const invoke = vi.fn(async () => ({
+      ref: identityRef,
+      display: { title: 'pstack' },
+      revision: '1',
+      links: [],
+      blocks: [{ id: 'icon', primitive: 'image', fallbackMarkdown: '', data: { url: legacyLargeIcon } }],
+    })) as RemoteInvoke;
+    const identity = await getRemoteResource(invoke, { deviceId: 'host', deviceName: 'Mac' }, identityRef, 'en');
+    expect((identity.blocks?.[0]?.data as { url?: string } | undefined)?.url).toBe(legacyLargeIcon);
   });
 });

@@ -1,7 +1,5 @@
 import type { DataOwnerPushStamp } from './dataOwnerPush';
 
-/** Device-neutral input actions and capability cards for hardware adapters. */
-
 export const INPUT_DEVICE_COMMAND_IDS = [
   'composer.toggleFastMode',
   'approval.approve',
@@ -84,15 +82,8 @@ export interface InputDevicePublishedTask {
   id: string;
   title: string | null;
   pinnedAt: number | null;
-  /** Last time the user sent a message, in unix ms. Null if they never have. */
   userSendAt: number | null;
-  /** 0-based order among currently visible sidebar rows. Absent when hidden. */
   sidebarOrder?: number;
-  /**
-   * False when this row is only a visible projection (for example an archived
-   * task in the current sidebar filter) and must not occupy last-sent /
-   * priority / custom catalogs.
-   */
   catalogEligible?: boolean;
 }
 
@@ -100,11 +91,6 @@ export function isInputDeviceCommandId(value: unknown): value is InputDeviceComm
   return typeof value === 'string' && (INPUT_DEVICE_COMMAND_IDS as readonly string[]).includes(value);
 }
 
-/**
- * Shared validator for hardware "Open buddy" bindings.
- * Accepts `{ type: 'bot', botId }` (local/cloud buddy) or `{ type: 'bot', botId, deviceId }`
- * (cross-computer buddy), rejecting unknown keys and empty/overlong identifiers.
- */
 export function isInputDeviceBotAction(value: unknown): value is InputDeviceBotAction {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const record = value as Record<string, unknown>;
@@ -127,7 +113,6 @@ export function isInputDeviceBotAction(value: unknown): value is InputDeviceBotA
   );
 }
 
-/** Returns a clean, cloned `InputDeviceBotAction`, or `null` when malformed. */
 export function normalizeInputDeviceBotAction(value: unknown): InputDeviceBotAction | null {
   if (!isInputDeviceBotAction(value)) return null;
   return value.deviceId !== undefined

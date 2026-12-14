@@ -11,9 +11,6 @@ return function resolveDesktopModelContextProviderId(
 ): string | null {
   const source = resolveModelContextProviderId(catalog, agent, providerId, modelId);
   if (source || providerId) return source;
-  // Implicit Claude sessions use the gateway whenever a gateway key exists; only without one
-  // do they fall back to the local Claude Code login (same order as the Claude auth adapter).
-  // Codex's ordinary implicit models instead inherit subscription-first spawn credentials.
   const defaultSource = agent === 'claude-code'
     ? gatewayDefaultRouteDecision(agent, ports.readGatewayKey()) ? 'xd'
       : ports.hasClaudeNativeLogin() ? 'anthropic' : null

@@ -18,7 +18,6 @@ export interface PluginUsageAck {
   rejected: { eventId: string; code: string }[];
 }
 
-/** Acknowledgements only apply to this exact batch. Missing IDs remain pending. */
 export function parsePluginUsageAck(
   value: unknown,
   expectedIds: readonly string[],
@@ -83,26 +82,69 @@ export type PluginUsageSource = typeof PLUGIN_USAGE_SOURCES[number];
 export interface PluginUsageBucketV2 extends PluginUsageBucket {
   kind: PluginUsageKind;
   source: PluginUsageSource;
+  failedCount?: number;
 }
 
 export interface PluginUsageCapabilities {
   schemaVersion: 1;
   bucketFormat?: typeof PLUGIN_USAGE_BUCKET_FORMAT_V2;
   authorUsageSchemaVersion?: 1;
+  operationsSchemaVersion?: 1;
+  failedCountSchemaVersion?: 1;
 }
 
 export function parsePluginUsageCapabilities(value: unknown): PluginUsageCapabilities | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const { schemaVersion, bucketFormat, authorUsageSchemaVersion } = value as Record<string, unknown>;
-  if (schemaVersion !== 1 ||
-      (bucketFormat !== undefined && bucketFormat !== PLUGIN_USAGE_BUCKET_FORMAT_V2) ||
-      (authorUsageSchemaVersion !== undefined && authorUsageSchemaVersion !== 1) ||
-      (bucketFormat === undefined && authorUsageSchemaVersion === undefined)) return undefined;
+  const { schemaVersion, bucketFormat, authorUsageSchemaVersion, operationsSchemaVersion, failedCountSchemaVersion } = value as Record<string, unknown>;
+  if (schemaVersion !== 1 || (bucketFormat !== PLUGIN_USAGE_BUCKET_FORMAT_V2 &&
+      authorUsageSchemaVersion !== 1 && operationsSchemaVersion !== 1 && failedCountSchemaVersion !== 1)) return undefined;
   return {
     schemaVersion,
-    ...(bucketFormat ? { bucketFormat } : {}),
-    ...(authorUsageSchemaVersion ? { authorUsageSchemaVersion } : {}),
+    ...(bucketFormat === PLUGIN_USAGE_BUCKET_FORMAT_V2 ? { bucketFormat } : {}),
+    ...(authorUsageSchemaVersion === 1 ? { authorUsageSchemaVersion } : {}),
+    ...(operationsSchemaVersion === 1 ? { operationsSchemaVersion } : {}),
+    ...(failedCountSchemaVersion === 1 ? { failedCountSchemaVersion } : {}),
   };
+}
+
+export const PLUGIN_USAGE_OPERATIONS_FORMAT = "usage-operations-v1";
+export const PLUGIN_INSTALL_SOURCES = [
+  "market_home_recommendation", "market_list", "market_search", "market_detail_related",
+  "task_scene_recommendation", "composer_plugin_suggestion", "composer_skill_setup",
+  "official_model_setup", "gemini_subscription_setup", "computer_use_guide", "live_screen_guide",
+  "schedule_recovery_guide", "retired_feature_replacement", "market_share", "agent_recommendation",
+  "remote_management", "migration_restore", "default_install", "organization_assignment",
+  "update", "reinstall", "source_replacement", "market_detail", "unknown",
+] as const;
+export type PluginInstallSource = typeof PLUGIN_INSTALL_SOURCES[number];
+export const PLUGIN_USAGE_OPERATION_KINDS = ["install", "uninstall", "disable", "enabled"] as const;
+
+export type PluginUsageOperationFact =
+  | { kind: "install"; installSource: PluginInstallSource }
+  | { kind: Exclude<typeof PLUGIN_USAGE_OPERATION_KINDS[number], "install">; installSource?: never };
+export type PluginUsageOperationInput = { eventId: string; pluginId: string; releaseId: string; day: string } &
+  PluginUsageOperationFact;
+export const PLUGIN_USAGE_OPERATION_REJECTION_CODES = [
+  "INVALID_EVENT", "EVENT_ID_CONFLICT", "PLUGIN_NOT_VISIBLE", "RELEASE_NOT_DELIVERED", "OCCURRED_AT_OUT_OF_RANGE",
+] as const;
+export interface PluginUsageOperationsAck extends Omit<PluginUsageAck, "rejected"> {
+  format: typeof PLUGIN_USAGE_OPERATIONS_FORMAT;
+  rejected: { eventId: string; code: typeof PLUGIN_USAGE_OPERATION_REJECTION_CODES[number] }[];
+}
+
+export function parsePluginUsageOperationsAck(
+  value: unknown, events: readonly { eventId: string }[],
+): PluginUsageOperationsAck {
+  const raw = object(value, "operationsAck");
+  if (raw.format !== PLUGIN_USAGE_OPERATIONS_FORMAT)
+    throw new PluginProtocolError("Invalid plugin usage operations format");
+  const ack = parsePluginUsageAck(raw, events.map(event => event.eventId));
+  const rejected = ack.rejected.map(row => {
+    const code = PLUGIN_USAGE_OPERATION_REJECTION_CODES.find(code => code === row.code);
+    if (!code) throw new PluginProtocolError("Invalid plugin usage operation rejection");
+    return { ...row, code };
+  });
+  return { format: PLUGIN_USAGE_OPERATIONS_FORMAT, ...ack, rejected };
 }
 
 export interface PluginUsageBucketAck {
@@ -188,7 +230,6 @@ function readAverageCount(value: unknown, counts: PluginDailyDeviceCount[]): Plu
     if (row.state === "unavailable" && !("value" in row)) return { state: "unavailable" };
   } else if (counts.every(count => count.state === "exact")) {
     const total = counts.reduce((sum, count) => sum + BigInt(count.value), 0n);
-    // Positive values, one decimal digit, rounded half up over seven UTC days.
     const tenths = (10n * total + 3n) / 7n;
     if (row.state === "exact" && row.value === `${tenths / 10n}.${tenths % 10n}`)
       return { state: "exact", value: row.value };

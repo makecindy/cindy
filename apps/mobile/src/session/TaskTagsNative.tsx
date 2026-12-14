@@ -8,7 +8,6 @@ export interface NativeTagSwatchProps {
   size: number;
 }
 
-/** SwiftUI-only renderers; other platforms keep the React Native tag panel. */
 export function NativeTagSwatch(_props: NativeTagSwatchProps) {
   return null;
 }

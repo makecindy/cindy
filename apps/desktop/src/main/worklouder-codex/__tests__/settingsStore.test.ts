@@ -119,8 +119,6 @@ describe('Work Louder Codex settings store', () => {
     });
   });
 
-  // Unit, hardware binding contract. The existing patch round-trip only covers scalar settings.
-  // Verifies both local and cross-computer (deviceId) bot bindings round-trip and malformed deviceId drops cleanly.
   it('round-trips companion bindings for both models alongside legacy task and command actions', () => {
     electronMock.userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'worklouder-settings-'));
     const bot = { type: 'bot', botId: 'bot_stable' } as const;

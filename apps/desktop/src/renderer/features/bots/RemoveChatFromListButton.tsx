@@ -7,7 +7,6 @@ import { toast } from '@/lib/toast';
 import { chatErrorKey } from './chatError';
 import { refreshBotGroups } from './botGroupStore';
 
-/** A historical membership may remove its list entry even when the snapshot is forbidden. */
 export function RemoveChatFromListButton({ groupId, onRemoved }: { groupId: string; onRemoved(): void }) {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();

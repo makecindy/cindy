@@ -1,8 +1,3 @@
-/**
- * outboundMediaCompress.test.ts — outboundMedia 与出方向压缩的接线:
- * base64 / xdt-image:// 来源压缩后走 uploadBuffer,普通磁盘路径保持字节精确不压,
- * 压缩不可用时回退原上传路径。压缩模块整体 mock,只验路由与参数。
- */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const uploadLocalFile = vi.hoisted(() => vi.fn());
@@ -17,7 +12,6 @@ const mayCompressOutboundImage = vi.hoisted(() => vi.fn());
 vi.mock('../outboundImageCompress', () => ({
   compressOutboundImage,
   mayCompressOutboundImage,
-  // 常量随真实实现口径 mock(整模块 mock 后必须显式提供,否则 import 得 undefined 让护栏恒假)
   OUTBOUND_IMAGE_INPUT_MAX_BYTES: 48 * 1024 * 1024,
 }));
 
@@ -51,17 +45,13 @@ beforeEach(() => {
     contentType: 'image/jpeg',
     sha256: SHA256,
   });
-  // 与真实实现同口径:png/jpeg 可能压,其它 mime 直通不读盘。
   mayCompressOutboundImage.mockImplementation(
     (mime: string | undefined) => mime === 'image/png' || mime === 'image/jpeg',
   );
-  // 默认输入体量在护栏内(48MB 上限见 OUTBOUND_IMAGE_INPUT_MAX_BYTES)。
   statFile.mockResolvedValue({ size: 1024 });
 });
 
 describe('base64 来源', () => {
-  // Unit regression: old coverage checked upload bytes, not the retained offline copy.
-  // A compressed send must retain the same bytes/ref before handing off its message.
   it('retains the actual compressed upload for offline history before returning', async () => {
     const bytes = Buffer.from([9, 9]);
     compressOutboundImage.mockResolvedValue({ bytes, contentType: 'image/jpeg', ext: 'jpg' });
@@ -95,8 +85,78 @@ describe('base64 来源', () => {
       ext: 'jpg',
       contentType: 'image/jpeg',
     });
-    const block = (out[1] as { content: Array<{ path?: string }> }).content[0];
+    const block = (out[1] as { content: Array<{ path?: string; mimeType?: string }> }).content[0];
     expect(isAttachmentOssRef(block.path!)).toBe(true);
+    expect(block.mimeType).toBe('image/jpeg');
+  });
+
+  it('PNG 转为 JPEG 后同步更新消息块、队列附件、持久内容与草稿附件的 mimeType', async () => {
+    const compressedBytes = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+    compressOutboundImage.mockResolvedValue({
+      bytes: compressedBytes,
+      contentType: 'image/jpeg',
+      ext: 'jpg',
+    });
+    resolveSafe.mockReturnValue({ absPath: '/cache/shot.png', mimeType: 'image/png' });
+    readFile.mockResolvedValue(Buffer.alloc(64, 5));
+
+    const sendOut = await rewriteOutboundMedia('maker:send', [
+      'sess',
+      {
+        type: 'user',
+        content: [{ type: 'image', path: 'xdt-image://s/shot.png', mimeType: 'image/png' }],
+      },
+      undefined,
+      {
+        persistUserMessage: {
+          clientId: 'c1',
+          content: JSON.stringify({
+            text: '',
+            images: [{ url: 'xdt-image://s/shot.png', mimeType: 'image/png' }],
+            files: [],
+          }),
+        },
+      },
+    ]);
+    const sendBlock = (sendOut[1] as { content: Array<{ path: string; mimeType?: string }> }).content[0];
+    expect(sendBlock.mimeType).toBe('image/jpeg');
+    const sendPersisted = JSON.parse(
+      (sendOut[3] as { persistUserMessage: { content: string } }).persistUserMessage.content,
+    ) as { images: Array<{ url: string; mimeType?: string }> };
+    expect(sendPersisted.images[0]).toMatchObject({ url: sendBlock.path, mimeType: 'image/jpeg' });
+
+    const queueOut = await rewriteOutboundMedia('maker:input:enqueue', [
+      'sess',
+      {
+        text: '',
+        files: [
+          {
+            id: '1',
+            name: 'shot.png',
+            category: 'image',
+            mimeType: 'image/png',
+            url: 'xdt-image://s/shot.png',
+          },
+        ],
+        persistedContent: JSON.stringify({
+          text: '',
+          images: [{ url: 'xdt-image://s/shot.png', mimeType: 'image/png' }],
+          files: [],
+        }),
+      },
+    ]);
+    const queued = queueOut[1] as {
+      files: Array<{ url: string; mimeType?: string }>;
+      persistedContent: string;
+    };
+    expect(queued.files[0].mimeType).toBe('image/jpeg');
+    const queuedPersisted = JSON.parse(queued.persistedContent) as {
+      images: Array<{ url: string; mimeType?: string }>;
+    };
+    expect(queuedPersisted.images[0]).toMatchObject({
+      url: queued.files[0].url,
+      mimeType: 'image/jpeg',
+    });
   });
 
   it('压缩回退(null)→ uploadBuffer 收到原字节与原 mime', async () => {

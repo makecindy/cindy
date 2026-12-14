@@ -1,6 +1,5 @@
 import { defineSettings, type SettingsSearchModule } from './settingsSearchTypes';
 
-/** Search entries owned by NotificationSection. */
 export const notificationSettings = defineSettings({
   notificationsSessionDoneLabel: {
     id: 'settings.notifications.sessionDoneLabel',

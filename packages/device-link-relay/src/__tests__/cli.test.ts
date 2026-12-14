@@ -1,10 +1,3 @@
-/**
- * #10562: production CLI must separate public ACME from its loopback API.
- * The existing certificate tests do not execute CLI argument wiring. Stop at the
- * listener boundary so unit tests never contact a CA or bind a public socket.
- * Minimal input: serve --host 127.0.0.1 --acme-identifier relay.invalid.
- * Separate fixture: CLI has process side effects unlike CertificateManager tests.
- */
 import { afterEach, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   listen: vi.fn(async (_options: unknown) => { throw new Error('test-stop-before-CA'); }),
@@ -19,8 +12,6 @@ it.each([
   ['127.0.0.1', 'relay.invalid', [], '0.0.0.0'],
   ['127.0.0.1', 'relay.invalid', ['--acme-http-host', '127.0.0.1'], '127.0.0.1'],
   ['127.0.0.1', 'relay.invalid', ['--acme-http-host', '::'], '::'],
-  // Existing IPv6 CLI invocations omit the new flag; loopback APIs must still
-  // allow public challenges in the address family of the host or identifier.
   ['::', 'relay.invalid', [], '::'],
   ['::1', 'relay.invalid', [], '::'],
   ['127.0.0.1', '2001:db8::1', [], '::'],

@@ -3,10 +3,6 @@ import type { Session } from '@cindy/maker-core';
 import type { PersistSessionStreamEventDeps } from '../sessionEventStream.js';
 import type { PreparedSessionEvent } from '../sessionEventPreparation.js';
 
-// #12110: the desktop session entry builds its event dependencies with
-// Object.create(...) and defines a few hooks as own properties. Everything else
-// (log, orcaTeamServiceForEvents) stays on the prototype, so the persistence
-// boundary must pass those two through explicitly instead of spreading deps.
 const mocks = vi.hoisted(() => ({
   persistSubagentTaskUpdate: vi.fn(),
   broadcastSubagentRunsChanged: vi.fn(),
@@ -72,8 +68,6 @@ describe('session event persistence dependencies', () => {
       { sessionId: 'session-1', error: 'DB_TRANSPORT_OUTCOME_UNKNOWN' });
   });
 
-  // Unit: plugin forwarding must distinguish finished foreground progress from a draft,
-  // a subagent's text and a final answer even when all have identical content.
   it('marks only finished progress belonging to the current plugin input', () => {
     const deps = { log: { warn: vi.fn() }, orcaTeamServiceForEvents: null };
     const event = { type: 'text', source: 'codex',
@@ -109,15 +103,11 @@ describe('session event persistence dependencies', () => {
     expect(captureWorkerText).toHaveBeenCalledWith('session-1', 'worker report', { isFinal: true });
   });
 
-  // Unit: verify sessionEventStream wires deferred plugin progress candidate tracking and
-  // boundary promotion for live Claude Code (no stopReason) and ACP sessions without leaking
-  // background, subagent, or non-plugin events.
   it('wires deferred plugin progress tracking and promotion for Claude Code and ACP', () => {
     const deps = { log: { warn: vi.fn() }, orcaTeamServiceForEvents: null };
     const input = 'plugin-task:run';
     mocks.onAssistantTextEvent.mockReturnValue('persist-1');
 
-    // Claude Code live stream (no stopReason): registers candidate on text, promotes on tool_use
     const ccSession = { id: 'session-cc', remoteHostId: null, agentKind: 'claude-code' } as unknown as Session;
     persistSessionStreamEvent(deps, ccSession, {
       event: { type: 'text', source: 'claude-code', data: { text: 'working', isFinal: true } },
@@ -134,7 +124,6 @@ describe('session event persistence dependencies', () => {
     } as unknown as PreparedSessionEvent);
     expect(mocks.promotePluginProgress).toHaveBeenCalledWith('session-cc', input);
 
-    // ACP session: promotes on thinking, ignores acpInputPatch and background tool_use
     vi.clearAllMocks();
     mocks.onAssistantTextEvent.mockReturnValue('persist-2');
     const acpSession = { id: 'session-acp', remoteHostId: null, agentKind: 'acp' } as unknown as Session;

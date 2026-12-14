@@ -1,9 +1,3 @@
-/**
- * geminiImageClient.test.ts — Gemini generateContent 图像通道的纯函数单测(fetch mock)。
- * 锁住:目录 id → upstream id 剥前缀、aspectRatio 直传、inlineData 响应适配、
- * 安全拦截/key 无效的人话话术、ready 语义、beforeDispatch 派发前重查。
- */
-
 import { describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs/promises';
 
@@ -23,8 +17,6 @@ function fetchMock(status = 200, body = okBody()) {
 }
 
 describe('geminiImageClient', () => {
-  // #8673 / unit: generationConfig and other native fields must survive both
-  // serializers; prior coverage only reached Cindy's convenience aliases.
   it('keeps native nested configuration alongside generated prompt and image parts', async () => {
     const doFetch = fetchMock();
     const channel = createGeminiImageChannel({ getApiKey: () => 'invalid-test-key', fetchImplementation: doFetch as typeof fetch });

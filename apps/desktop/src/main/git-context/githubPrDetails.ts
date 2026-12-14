@@ -26,7 +26,6 @@ const FIELDS = {
   threads: `id isResolved isOutdated path line startLine diffSide resolvedBy { login } comments(first:100) { nodes { ${COMMENT} diffHunk originalCommit { oid } pullRequestReview { id } } ${PAGE} }`,
 };
 
-/** One normal observation reads all four connections; pagination remains explicit. */
 export async function readGithubFirstPages(
   transport: GithubReadTransport,
   scope: string,
@@ -34,6 +33,7 @@ export async function readGithubFirstPages(
   pr: PrStatusQuery,
   head: string,
   refresh = false,
+  signal?: AbortSignal,
 ) {
   const data = (await transport.read(scope, token, '/graphql', {
     body: {
@@ -48,6 +48,7 @@ export async function readGithubFirstPages(
       variables: { owner: pr.owner, repo: pr.repo, number: pr.prNumber, head },
     },
     refresh,
+    signal,
   })) as {
     data?: {
       repository?: {
@@ -72,7 +73,6 @@ export async function readGithubFirstPages(
   };
 }
 
-/** Fully follows outer and nested connections; hitting the bounded budget is explicit. */
 export async function readGithubDetails(params: {
   transport: GithubReadTransport;
   scope: string;
@@ -85,8 +85,9 @@ export async function readGithubDetails(params: {
   view?: 'panel';
   seed?: Connection;
   seedObservedAt?: number;
+  signal?: AbortSignal;
 }): Promise<GithubDetails> {
-  const { transport, scope, token, pr, kind, head, base, refresh, view } = params;
+  const { transport, scope, token, pr, kind, head, base, refresh, view, signal } = params;
   let observed_at = params.seedObservedAt ?? Number.POSITIVE_INFINITY;
   const items: GithubFact[] = [];
   const errors: string[] = [];
@@ -95,6 +96,7 @@ export async function readGithubDetails(params: {
     const response = (await transport.read(scope, token, '/graphql', {
       body: { query, variables: vars },
       refresh,
+      signal,
     })) as { data?: Record<string, unknown>; errors?: unknown[] };
     observed_at = Math.min(observed_at, transport.observedAt(response));
     if (response.errors?.length || !response.data) throw new Error('GITHUB_GRAPHQL_UNAVAILABLE');
@@ -127,7 +129,7 @@ export async function readGithubDetails(params: {
           scope,
           token,
           `/repos/${pr.owner}/${pr.repo}/rules/branches/${encodeURIComponent(base)}?per_page=100&page=${page}`,
-          { ttl: 300_000, refresh },
+          { ttl: 300_000, refresh, signal },
         )) as GithubFact[];
         if (!Array.isArray(batch)) throw new Error('INVALID_GITHUB_RESPONSE');
         observed_at = Math.min(observed_at, transport.observedAt(batch));

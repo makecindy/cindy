@@ -69,8 +69,6 @@ export function probeGlmFlash(
   });
 }
 
-// One Settings refresh can enumerate several runtimes sequentially. Share its
-// result only within that gesture, owner, connection and effective WS credentials.
 export function createGlmFlashProbeBatch(probe = probeGlmFlash) {
   const batches = new Map<string, { result: Promise<GlmFlashAccess>; current: () => boolean; expires: number }>();
   return (headers: Record<string, string>, current: () => boolean, batch?: string) => {

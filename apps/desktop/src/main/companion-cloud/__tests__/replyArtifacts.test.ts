@@ -76,7 +76,6 @@ describe('replyArtifactAttachments', () => {
     await fs.writeFile(path.join(root, 'src', 'keys', 'service-account.json'), '{}');
     await fs.writeFile(path.join(root, 'src', 'index.ts'), 'export {}');
     await fs.writeFile(path.join(root, 'documents', 'chart.png'), 'png');
-    // A link to a configuration file by an allowed name does not make it a delivery either.
     await fs.symlink(path.join(root, 'config', 'production.yml'), path.join(root, 'documents', 'looks-fine.pdf'));
     const text = '见 config/production.yml、src/keys/service-account.json、src/index.ts、documents/report.docx、[图](documents/chart.png)、documents/looks-fine.pdf';
     const files = await replyArtifactAttachments({ id: 'm1' }, text, 's1', deps());
@@ -129,7 +128,6 @@ describe('images made by tools during the turn', () => {
     expect(toolResultImageUrls(JSON.stringify(result))).toEqual([url('a'), url('b')]);
     expect(toolResultImageUrls(JSON.stringify(JSON.stringify(result)))).toEqual([url('a'), url('b')]);
     expect(toolResultImageUrls(JSON.stringify({ ...result, _xdt_render_image: false }))).toEqual([]);
-    // The host's own ledger of produced media counts when the tool named no image field, also inside the ghost_call envelope.
     const ledger = { xdt_media_produced: [url('c'), `cindy-media://blobs/${'d'.repeat(64)}.mp4`, 'https://example.com/x.png'] };
     expect(toolResultImageUrls(JSON.stringify(ledger))).toEqual([url('c')]);
     expect(toolResultImageUrls(JSON.stringify({ ok: true, result: ledger }))).toEqual([url('c')]);
@@ -148,7 +146,6 @@ describe('images made by tools during the turn', () => {
     });
     expect(asked).toEqual([['s1', { id: 'm1', createdAt: 100 }]]);
     expect(files.map(file => [file.url, file.category])).toEqual([[url('b'), 'image'], [url('a'), 'image']]);
-    // A failure to look costs the reply nothing else.
     const plain = await replyArtifactAttachments({ id: 'm2', createdAt: 100 }, `看看 ${url('b')}`, 's1', {
       roots: async () => [], maxBytes: 1000, blob: async () => ({ mimeType: 'image/png', size: 1 }),
       turnImages: async () => { throw new Error('boom'); },

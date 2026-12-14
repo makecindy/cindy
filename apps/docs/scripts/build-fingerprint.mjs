@@ -1,4 +1,3 @@
-// CI calls this before dependency installation, including on unchanged hourly checks.
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';

@@ -14,6 +14,10 @@ export default {
   cases: {
     default: { about: 'Archive and Delete remain visible before scrolling a short menu' },
     context: { about: 'The same footer is visible when opening with a right click' },
+    project: {
+      about: 'A project task reaches its project settings from a group just above Archive and Delete',
+      data: { project: true },
+    },
   },
   async check(page, ui) {
     const trigger = page.getByRole('button', { name: 'Fixture task', exact: true });
@@ -23,7 +27,6 @@ export default {
     const remove = page.getByRole('menuitem', { name: await ui.t('ccAgent.sidebar.sessionMenu.delete'), exact: true });
     const pin = page.getByRole('menuitem', { name: await ui.t('ccAgent.sidebar.sessionMenu.pin'), exact: true });
     await ui.capture('initial');
-    // Measure before Playwright can scroll an offscreen target into view.
     for (const target of [remove, pin]) {
       const box = await target.boundingBox();
       const bounds = await menu.boundingBox();
@@ -48,5 +51,20 @@ export default {
     await page.getByRole('menu').nth(1).waitFor();
     await page.keyboard.press('Escape');
 
+    if (ui.case !== 'project') return;
+    const settingsLabel = await ui.t('projectSettings.title');
+    const deleteLabel = await ui.t('ccAgent.sidebar.sessionMenu.delete');
+    if (!(await menu.isVisible())) await trigger.click();
+    await menu.waitFor();
+    const items = await menu.getByRole('menuitem').allTextContents();
+    assert.equal(items.indexOf(settingsLabel), items.length - 3, `Project settings sits directly above the footer: ${JSON.stringify(items)}`);
+    assert.equal(items.at(-1), deleteLabel);
+    const settings = page.getByRole('menuitem', { name: settingsLabel, exact: true });
+    await settings.focus();
+    await ui.capture('project-menu');
+    await settings.click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByText(settingsLabel).first().waitFor();
+    await ui.capture('project-settings');
   },
 };

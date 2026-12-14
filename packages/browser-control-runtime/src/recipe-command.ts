@@ -1,5 +1,3 @@
-// Only the primitives needed by bundled adapters. Navigation, tabs and file
-// uploads use the normal runtime routes and their existing policy checks.
 const METHODS = new Set([
   "Accessibility.enable",
   "Accessibility.getFullAXTree",

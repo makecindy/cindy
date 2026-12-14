@@ -111,19 +111,14 @@ describe('MarketSourceStore', () => {
     const filePath = path.join(root, 'sources.v1.json');
     const store = new MarketSourceStore(filePath);
     store.add(config());
-    // 模拟 Windows 备份交换与回滚都失败:主文件缺失,.bak 是唯一有效快照。
     fs.renameSync(filePath, `${filePath}.bak`);
 
-    // 读取入口必须恢复 .bak;否则读成空来源表,后续写入会覆盖唯一快照,
-    // 用户添加过的自定义市场来源全部丢失。
     expect(store.list().map((item) => item.name)).toEqual(['openai/plugins']);
     store.add(config({ name: 'other/hub' }));
     expect(store.list().map((item) => item.name).sort()).toEqual(['openai/plugins', 'other/hub']);
   });
 
   it('marketSourceKey never collides across distinct sources', () => {
-    // 拼接式指纹(join/定界符)存在可构造碰撞,而这个 key 承担账本所有权判定:
-    // 碰撞 = 两个不同来源被判成同一个,同名异源防线随之失效。
     const keys = [
       marketSourceKey({ type: 'git', url: 'u', sparsePaths: ['a,b', 'c'] }),
       marketSourceKey({ type: 'git', url: 'u', sparsePaths: ['a', 'b,c'] }),
@@ -145,23 +140,18 @@ describe('MarketSourceStore', () => {
   });
 
   it('sourcesEqual 不被 sparsePaths 的分隔符碰撞骗过', () => {
-    // 旧写法 `sparsePaths.join('\n')` 会把这两个**不同**的来源判成同一个:
-    // ['a\nb'] 与 ['a','b'] 的 join 结果字面相同。身份判据必须让数组边界
-    // 不可伪造(与 marketSourceKey 同一实现)。
     expect(
       sourcesEqual(
         { type: 'git', url: 'u', sparsePaths: ['a\nb'] },
         { type: 'git', url: 'u', sparsePaths: ['a', 'b'] },
       ),
     ).toBe(false);
-    // 同样不能被顺序变化骗过(顺序不同 = 不同的稀疏检出集合声明)。
     expect(
       sourcesEqual(
         { type: 'git', url: 'u', sparsePaths: ['a', 'b'] },
         { type: 'git', url: 'u', sparsePaths: ['b', 'a'] },
       ),
     ).toBe(false);
-    // 真正相同的仍判相同。
     expect(
       sourcesEqual(
         { type: 'git', url: 'u', sparsePaths: ['a', 'b'] },

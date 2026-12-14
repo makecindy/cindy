@@ -27,7 +27,6 @@ export function pluginAppTool(_instance: string, tool: GhostToolDecl, ui: GhostU
     },
   };
 }
-/** Ordinary MCP server, exclusively in Main. Views speak the unmodified MCP Apps protocol. */
 export function createPluginAppTransport(options: {
   instance: string;
   revision: string;

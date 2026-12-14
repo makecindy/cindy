@@ -1,6 +1,5 @@
 import type { DownloadProgress } from './downloadProgress';
 
-/** Device-local Pi runtime management. No paths or download URLs cross IPC. */
 export type PiKernelSource = 'official' | 'upstream';
 export type PiKernelPhase = 'lookup' | 'download' | 'verify' | 'activate';
 export interface PiKernelRelease {
@@ -16,7 +15,8 @@ export interface PiKernelCheck {
 }
 export interface PiKernelState {
   currentVersion: string | null;
-  /** A saved selection can be unusable while the management surface remains recoverable. */
+  selectedVersion?: string;
+  nextVersion?: string;
   error?: 'selection-invalid';
   restartRequired: boolean;
   official: PiKernelCheck;
@@ -24,12 +24,10 @@ export interface PiKernelState {
   operation: {
     source: PiKernelSource;
     phase: PiKernelPhase;
-    /** Standard progress while `phase` is 'download'; numbers only, no paths or URLs. */
     download?: DownloadProgress;
   } | null;
 }
 export interface PiKernelInstallRequest {
   source: PiKernelSource;
-  /** The exact version shown when the user chose to install. */
   version: string;
 }

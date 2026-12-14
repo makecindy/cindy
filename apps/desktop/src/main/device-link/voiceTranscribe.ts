@@ -1,9 +1,3 @@
-/**
- * voiceTranscribe.ts — 被控端处理手机录音转写(device-link:voice:transcribe)。
- *
- * 手机端只负责录音并把音频上传到 device-link OSS 中转区;真正的 ASR provider、
- * API key 和模型选择都留在被控桌面端,与桌面语音输入同一信任边界。
- */
 import {
   downloadToBuffer,
   removeRemote,

@@ -60,34 +60,25 @@ describe('NDJSONDecoder', () => {
     const decoder = new NDJSONDecoder();
     decoder.push('{"type":"notif');
     decoder.reset();
-    // After reset, feeding what would have completed the line now appears corrupt.
     const onCorruptLine = vi.fn();
     const fresh = new NDJSONDecoder({ onCorruptLine });
     fresh.push('ication","method":"x","params":{}}\n');
-    // The fresh decoder sees this as corrupt because it starts mid-token.
     expect(onCorruptLine).toHaveBeenCalled();
   });
 
   it('handles UTF-8 multibyte chunks split mid-character via Buffer concat', () => {
     const decoder = new NDJSONDecoder();
-    // '远端' = E8 BF 9C E7 AB AF in UTF-8 (6 bytes). Split inside the first char.
-    // Note: decoder receives string OR buffer; Buffer.toString handles multi-byte on full chunks.
-    // We test that two valid chunks (each whole utf8) concatenate fine.
     const msg = JSON.stringify({
       type: 'notification',
       method: 'evt',
       params: { text: '远端测试' },
     });
     const buf = Buffer.from(msg + '\n', 'utf8');
-    // Split into two arbitrary halves — but on byte boundary, both might be invalid utf8.
-    // Real socket data is rarely split mid-utf8 (TCP-level), but we ensure we don't crash.
     const half = Math.floor(buf.length / 2);
     const a = buf.subarray(0, half);
     const b = buf.subarray(half);
     decoder.push(a);
     const out = decoder.push(b);
-    // Either we successfully decoded the full message OR it gracefully ignored
-    // a corrupt slice — neither should throw.
     expect(Array.isArray(out)).toBe(true);
   });
 });

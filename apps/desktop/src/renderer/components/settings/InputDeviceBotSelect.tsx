@@ -317,8 +317,6 @@ export function resolveInputDeviceBotBinding(
   const cloudHomeDeviceId = cloudActor?.homeDeviceId ?? null;
   const isLocalRecovery = localCompanionNeedsRecovery(catalog.cloud, target.botId);
 
-  // Follow the latest cloud home across local->remote, remote->remote (B->C),
-  // and local-copy-needs-recovery states, matching resolveHardwareBotNavigationTarget.
   if (
     cloudHomeDeviceId &&
     (cloudHomeDeviceId !== catalog.cloud.selfDeviceId || isLocalRecovery)
@@ -338,8 +336,6 @@ export function resolveInputDeviceBotBinding(
     }
   }
 
-  // A remote binding whose cloud home moved back to this computer (and does not need recovery)
-  // matches its local profile.
   if (
     target.deviceId &&
     !isLocalRecovery &&
@@ -373,7 +369,6 @@ export function resolveInputDeviceBotBinding(
     };
   }
 
-  // Local paused or error buddies still open their conversation view when pressed (matches sidebar).
   const resolvesLocally =
     !isLocalRecovery &&
     (!target.deviceId ||
@@ -397,7 +392,6 @@ export function resolveInputDeviceBotBinding(
     }
   }
 
-  // Preserve the original buddy's name whenever a local archived profile, cloud actor, or cached remote row knows it.
   const knownLocal = catalog.profiles.find((profile) => profile.id === target.botId);
   const knownRemote = catalog.remoteBots.find(
     (bot) => bot.id === target.botId && (!target.deviceId || bot.deviceId === target.deviceId),
@@ -420,14 +414,6 @@ export function resolveInputDeviceBotBinding(
   };
 }
 
-/**
- * Shared React hook for all desktop input-device settings pages (Work Louder,
- * Xbox/PlayStation/Switch/Generic gamepads, and future accessories).
- *
- * Returns both the live buddy catalog (used for diagram badges/tooltips) and an
- * optional snapshot-stabilized editor catalog (so opening a control modal keeps
- * dropdown ordering steady while background activity updates).
- */
 export function useInputDeviceBotCatalog(
   orderSnapshot?: InputDeviceBotOrderSnapshot | null,
 ): {
@@ -542,7 +528,6 @@ export function InputDeviceBotSelect({
   onChange(target: InputDeviceBotTarget): void;
   onRetryLoad?(): void;
   className?: string;
-  /** Optional settings-search id for pages opted into `data-setting-id` indexing. */
   settingId?: string;
 }) {
   const { t } = useTranslation();
@@ -672,7 +657,6 @@ export function InputDeviceBotStatusNotice({
 }: {
   botTarget: InputDeviceBotTarget | null;
   catalog: InputDeviceBotCatalog;
-  /** Optional device-specific unavailable guidance (defaults to Work Louder wording). */
   unavailableText?: string;
 }) {
   const { t } = useTranslation();

@@ -34,6 +34,7 @@ import { SheetModal } from './SheetModal';
 import { SheetSurface } from './SheetSurface';
 import type { ContextSheetSnap } from './contextSheetModel';
 import type { MobileBranchSyncState } from './useMobileBranchSync';
+import { displayWorktreeBranch, worktreeBranchGroups } from './worktreeBranchGroups';
 import { formatMobileCheckoutError, type MobileCheckoutController } from './useMobileCheckout';
 
 export interface WorktreeBranchSheetProps {
@@ -44,12 +45,11 @@ export interface WorktreeBranchSheetProps {
   snap: ContextSheetSnap;
   onSnapChange: (snap: ContextSheetSnap) => void;
   bottomInset: number;
-  /** True = selecting source branch for a new worktree; False = switching main repo checkout. */
   worktreeEnabled: boolean;
-  /** Whether the controlled host supports switching the main repository branch via `worktree:checkout`. */
   supportsCheckout?: boolean;
   activeBranch: string;
   remoteDefaultBranch?: string;
+  remoteBranches?: readonly string[];
   branches: readonly string[];
   loading: boolean;
   failed: boolean;
@@ -60,10 +60,6 @@ export interface WorktreeBranchSheetProps {
   onRetryBranches: () => void;
   onSelectBranch: (branch: string) => void;
   onUseWorktree?: () => void;
-}
-
-function displayBranchName(branch: string, remoteDefaultBranch?: string): string {
-  return branch === remoteDefaultBranch ? branch.replace(/^refs\/remotes\//, '') : branch;
 }
 
 function localBranchForOccupiedCheck(branch: string): string {
@@ -84,6 +80,7 @@ export function WorktreeBranchSheet({
   supportsCheckout = true,
   activeBranch,
   remoteDefaultBranch,
+  remoteBranches: fetchedBranches,
   branches,
   loading,
   failed,
@@ -100,25 +97,9 @@ export function WorktreeBranchSheet({
   const styles = useThemedStyles(makeStyles);
   const [query, setQuery] = useState('');
 
-  const allBranches = useMemo(
-    () => (remoteDefaultBranch ? [remoteDefaultBranch, ...branches] : [...branches]),
-    [branches, remoteDefaultBranch],
-  );
-  const normalizedQuery = query.trim().toLowerCase();
-  const visibleBranches = useMemo(() => {
-    if (!normalizedQuery) return allBranches;
-    return allBranches.filter((b) =>
-      displayBranchName(b, remoteDefaultBranch).toLowerCase().includes(normalizedQuery),
-    );
-  }, [allBranches, normalizedQuery, remoteDefaultBranch]);
-
-  const remoteBranches = useMemo(
-    () => (remoteDefaultBranch ? visibleBranches.filter((b) => b === remoteDefaultBranch) : []),
-    [remoteDefaultBranch, visibleBranches],
-  );
-  const localBranches = useMemo(
-    () => visibleBranches.filter((b) => b !== remoteDefaultBranch),
-    [remoteDefaultBranch, visibleBranches],
+  const { count, hasRemote, remoteBranches, localBranches } = useMemo(
+    () => worktreeBranchGroups(branches, remoteDefaultBranch, fetchedBranches, query),
+    [branches, remoteDefaultBranch, fetchedBranches, query],
   );
 
   const checkoutStatus = !worktreeEnabled ? checkout.status : undefined;
@@ -178,7 +159,6 @@ export function WorktreeBranchSheet({
         title={title}
       >
         <View style={styles.container}>
-          {/* Selected branch sync status + one-tap pull */}
           {showSyncCard ? (
             <View style={styles.syncCard} testID="newSession.worktreeBranchSyncCard">
               <View style={styles.syncInfo}>
@@ -189,7 +169,7 @@ export function WorktreeBranchSheet({
                     strokeWidth={iconStroke.regular}
                   />
                   <Text style={styles.syncBranchName} numberOfLines={1}>
-                    {displayBranchName(activeBranch, remoteDefaultBranch)}
+                    {displayWorktreeBranch(activeBranch)}
                   </Text>
                 </View>
                 <Text
@@ -236,7 +216,6 @@ export function WorktreeBranchSheet({
             </View>
           ) : null}
 
-          {/* Checkout feedback notice (e.g. switched with undo button) */}
           {!worktreeEnabled && checkout.notice ? (
             <View style={styles.noticeCard} testID="newSession.checkoutNotice">
               <View style={styles.noticeIconWrap}>
@@ -267,7 +246,6 @@ export function WorktreeBranchSheet({
             </View>
           ) : null}
 
-          {/* Checkout error / block banner */}
           {!worktreeEnabled && checkoutBannerError ? (
             <ErrorNotice
               message={checkoutBannerError}
@@ -275,7 +253,6 @@ export function WorktreeBranchSheet({
             />
           ) : null}
 
-          {/* Checkout saved stashes recovery */}
           {!worktreeEnabled && checkoutStatus?.stashes.length ? (
             <View style={styles.noticeStack}>
               {checkoutStatus.stashes.map((stash) => (
@@ -304,7 +281,6 @@ export function WorktreeBranchSheet({
             </View>
           ) : null}
 
-          {/* Running / idle sessions checkout notice with one-tap "Use worktree" escape hatch */}
           {!worktreeEnabled && checkoutRunningBlocked ? (
             <View style={styles.noticeCard} testID="newSession.checkoutRunningNotice">
               <View style={styles.noticeIconWrap}>
@@ -380,8 +356,7 @@ export function WorktreeBranchSheet({
             </View>
           ) : null}
 
-          {/* Branch search filter — shown only when the list is long enough to benefit from search */}
-          {!loading && !failed && (allBranches.length > 6 || query.length > 0) ? (
+          {!loading && !failed && (count > 6 || query.length > 0) ? (
             <View style={styles.searchBar}>
               <Search color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
               <TextInput
@@ -409,13 +384,12 @@ export function WorktreeBranchSheet({
             </View>
           ) : null}
 
-          {/* Branch list states */}
           {loading ? (
             <View style={styles.statusRow}>
               <ActivityIndicator color={colors.textSecondary} size="small" />
               <Text style={styles.statusText}>{t('session.new.worktreeBranchesLoading')}</Text>
             </View>
-          ) : failed || allBranches.length === 0 ? (
+          ) : failed || count === 0 ? (
             <Pressable
               accessibilityLabel={t('session.new.worktreeBranchesRetry')}
               accessibilityRole="button"
@@ -425,7 +399,7 @@ export function WorktreeBranchSheet({
             >
               <Text style={styles.statusText}>{t('session.new.worktreeBranchesRetry')}</Text>
             </Pressable>
-          ) : visibleBranches.length === 0 ? (
+          ) : remoteBranches.length + localBranches.length === 0 ? (
             <View style={styles.statusRow}>
               <Text style={styles.statusText}>{t('session.branchSync.noMatch')}</Text>
             </View>
@@ -435,7 +409,7 @@ export function WorktreeBranchSheet({
                 <View style={styles.group}>
                   <Text style={styles.groupLabel}>{t('session.branchSync.remoteGroup')}</Text>
                   {remoteBranches.map((branch) => {
-                    const label = displayBranchName(branch, remoteDefaultBranch);
+                    const label = displayWorktreeBranch(branch);
                     const selected = branch === activeBranch;
                     const occupied = !worktreeEnabled && !selected && occupiedSet.has(localBranchForOccupiedCheck(branch));
                     const rowDisabled = Boolean(disabled || checkout.busy || (!selected && (optionBlocked || occupied)));
@@ -462,7 +436,7 @@ export function WorktreeBranchSheet({
 
               {localBranches.length > 0 ? (
                 <View style={styles.group}>
-                  {remoteDefaultBranch ? (
+                  {hasRemote ? (
                     <Text style={styles.groupLabel}>{t('session.branchSync.localGroup')}</Text>
                   ) : null}
                   {localBranches.map((branch) => {

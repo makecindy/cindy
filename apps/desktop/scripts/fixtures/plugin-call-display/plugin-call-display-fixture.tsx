@@ -8,7 +8,6 @@ import {
   mentionDirectiveSegments,
 } from '../../../src/renderer/cindy-brain/ghostCommand';
 import type { ChatMessage, HistoryChatMessage } from '../../../src/renderer/lib/makerChatStore';
-// Original plugin artwork, copied unchanged from the plugin source assets.
 import feishuIcon from './assets/feishu.png';
 import githubIcon from './assets/github.png';
 

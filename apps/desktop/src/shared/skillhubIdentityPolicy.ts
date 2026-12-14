@@ -12,7 +12,6 @@ export interface SkillhubIdentityPolicy {
   readOnlyReason: 'signed-out' | null;
 }
 
-/** UI projection only; authorization and organization-specific policy remain server-owned. */
 export function deriveSkillhubIdentityPolicy(
   identity: SkillhubIdentity | null | undefined,
 ): SkillhubIdentityPolicy {

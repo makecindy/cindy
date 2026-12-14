@@ -21,10 +21,6 @@ export interface GhostPreviewNavigationDeps {
   logger: GhostPreviewNavigationLogger;
 }
 
-/**
- * Owner-aware preview continuation. The ledger lookup may finish after an
- * account commit, so the captured owner is checked both before and after it.
- */
 export async function runGhostPreviewNavigation(
   params: GhostPreviewNavigationParams,
   deps: GhostPreviewNavigationDeps,

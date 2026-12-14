@@ -119,8 +119,6 @@ describe('gamepad helper demand', () => {
     expect(mocks.host.start).toHaveBeenCalledTimes(1);
   });
 
-  // Regression (Linux parity): Linux must start the native gamepad host instead
-  // of marking every family unavailable. Tier: unit (stubbed platform + host).
   it('starts the gamepad host on Linux instead of marking families unavailable', async () => {
     vi.stubGlobal('process', { ...process, platform: 'linux' });
     mocks.settings.xbox.deviceEnabled = true;
@@ -221,7 +219,6 @@ describe('gamepad helper demand', () => {
         triggers: { lt: 0, rt: 0 },
       });
 
-      // Seed baseline frame, then press A -> should dispatch bot action with ownerStamp + focus.
       mocks.onMessage?.(frame(false));
       mocks.onMessage?.(frame(true));
 
@@ -233,7 +230,6 @@ describe('gamepad helper demand', () => {
       });
       expect(mocks.focusMainWindow).toHaveBeenCalledTimes(1);
 
-      // During account switch boundary, subsequent bot presses must be dropped.
       mocks.mainWindowSend.mockClear();
       mocks.focusMainWindow.mockClear();
       mocks.boundaryPending = true;
@@ -242,7 +238,6 @@ describe('gamepad helper demand', () => {
       expect(mocks.mainWindowSend).not.toHaveBeenCalled();
       expect(mocks.focusMainWindow).not.toHaveBeenCalled();
 
-      // Disconnect resets edge tracking so reconnecting mid-hold cannot misfire.
       mocks.boundaryPending = false;
       mocks.onMessage?.({ kind: 'presence', family, present: false });
       mocks.onMessage?.(frame(true));

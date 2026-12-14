@@ -3,7 +3,6 @@ import { WORKER_PREFS_OWNER_SCOPE_KEY_CHANNEL } from '../shared/workerPrefsOwner
 
 const scopes = new Map<string, string>();
 
-/** One bounded main-process hash lookup per account and preload lifetime. */
 export function workerPrefsOwnerScopeKey(ownerId: string): string {
   if (typeof ownerId !== 'string' || !ownerId || ownerId.length > 256) throw new Error('Invalid owner id');
   const cached = scopes.get(ownerId);

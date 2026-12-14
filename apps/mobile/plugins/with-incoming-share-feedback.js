@@ -2,8 +2,6 @@ const fs = require("node:fs");
 const path = require("node:path");
 const strings = require("./incoming-share-strings.json");
 
-// Runs after the file-ownership patch. Keep the upstream launch strategy, but
-// never finish the extension before knowing whether it opened the containing app.
 function patchShareFeedback(source) {
   const replace = (from, to, count = 1) => {
     if (source.split(from).length - 1 !== count) {
@@ -17,14 +15,11 @@ function patchShareFeedback(source) {
     "  private var shareStarted = false",
     "  private var shareStarted = false\n  private var shareClosed = false\n  private var openResultHandled = false\n  private var cancellingShare = false\n  private var savedSnapshot: Data? = nil",
   );
-  // Alerts need a presenter that is already on screen (including very fast failures).
   replace("viewWillAppear", "viewDidAppear", 3);
   replace(
     "    handleShare()\n    super.viewDidAppear(animated)",
     "    super.viewDidAppear(animated)\n    handleShare()",
   );
-  // Reception has no editable post or send action. A regular UIKit controller
-  // avoids flashing SLComposeServiceViewController's misleading Post editor.
   replace("import Social\n", "");
   replace("class ShareIntoViewController: SLComposeServiceViewController {", "class ShareIntoViewController: UIViewController {");
   replace(`  override func didSelectPost() {

@@ -11,8 +11,6 @@ import {
 
 const themeState = vi.hoisted(() => ({ mode: "light" as "light" | "dark" }));
 
-// User request 2026-10-29. Unit: no existing test renders the real mobile provider
-// mark. The regression is source-host identity combined with theme color.
 vi.mock("expo-image", () => ({
   Image: ({ source, onError }: { source: { uri: string }; onError: () => void }) =>
     createElement("img", { src: source.uri, alt: "", onError }),
@@ -37,17 +35,17 @@ vi.mock("@/theme", () => ({
   useTheme: () => ({ mode: themeState.mode, colors: { textSecondary: "currentColor" } }),
   useThemedStyles: (factory: any) => factory({ textSecondary: "currentColor" }),
 }));
+vi.mock("lucide-react-native", () => ({
+  Sparkles: ({ color, strokeWidth }: any) =>
+    createElement("i", { "data-lucide": "Sparkles", "data-color": color, "data-stroke": strokeWidth }),
+}));
 vi.mock("@/session/RemoteSourceMark", () => ({
   RemoteSourceMark: ({ children }: any) =>
     createElement("div", { "data-remote": true }, children),
 }));
 
-// Static artwork assertions use React’s server renderer.
 const firstPath = (markup: string) => markup.match(/<path d="([^"]+)"/)?.[1];
 
-// Unit: expo-image ignores color-scheme queries in uploaded SVGs. The existing
-// artwork tests cover built-in palettes only. Even one dark query used to reach
-// the decoder unchanged, so inspect the SVG passed by the real provider mark.
 it("resolves exact color-scheme blocks in place when the App theme changes", () => {
   const base = ".mark{fill:red}";
   const dark = '.mark{fill:cyan}/* } */.other{font-family:"}"}';
@@ -84,7 +82,6 @@ it("resolves exact color-scheme blocks in place when the App theme changes", () 
   }
 });
 
-// Unit: provider ID alone cannot distinguish personal and XD organization.
 it("uses the original XD paths with the supplied theme color and keeps the remote badge", () => {
   const xd = render(
     <MobileProviderMark
@@ -141,8 +138,6 @@ it("preserves explicit model brands instead of overriding them with the organiza
   expect(firstPath(fallback)).toBe(firstPath(cindy));
 });
 
-// Unit: the real Mobile mark must switch palette and keep distinct SVG paint
-// servers when multiple providers are visible; prior tests covered monochrome only.
 it("renders independent spectrum marks and follows the active light/dark theme", () => {
   const pair = <>
     <MobileProviderMark name="Enterprise" providerId="byok-test" logoKind="openai-spectrum" remote />
@@ -162,8 +157,6 @@ it("renders independent spectrum marks and follows the active light/dark theme",
   themeState.mode = "light";
 });
 
-// Unit: the real picker mark needs to replace a failed native image with the
-// existing brand, retaining the remote indicator and resetting for a new image.
 it("falls back to the same remote spectrum mark when expo-image reports an error", () => {
   const container = document.createElement("div");
   const root = createRoot(container);
@@ -192,7 +185,6 @@ it("falls back to the same remote spectrum mark when expo-image reports an error
   }
 });
 
-// 2026-12-01：Cindy AI 厂商二级菜单补齐小米、Meta、阶跃星辰图标（与桌面共享 PROVIDER_LOGO_PATHS）。
 it("renders vector SVG marks for Xiaomi MiMo, Meta, and StepFun brands", () => {
   for (const [logoKind, name] of [
     ["xiaomimimo", "Xiaomi"],
@@ -205,4 +197,18 @@ it("renders vector SVG marks for Xiaomi MiMo, Meta, and StepFun brands", () => {
     expect(firstPath(modelMarkup)).toBe(firstPath(providerMarkup));
     expect(providerMarkup).not.toContain("<span");
   }
+});
+
+it("uses the desktop Sparkles mark for unbranded smart routes instead of a monogram", () => {
+  const route = render(<MobileProviderMark providerId="sroute:mix" name="混合路由" remote />);
+  expect(route).toContain('data-lucide="Sparkles"');
+  expect(route).toContain('data-stroke="2.2"');
+  expect(route).toContain('data-remote="true"');
+  expect(route).not.toContain("<span");
+  const branded = render(<MobileProviderMark providerId="sroute:claude" name="Claude" logoKind="anthropic" />);
+  expect(branded).not.toContain("data-lucide");
+  expect(firstPath(branded)).toBeTruthy();
+  const plain = render(<MobileProviderMark providerId="byok-x" name="Enterprise" />);
+  expect(plain).not.toContain("data-lucide");
+  expect(plain).toContain("<span");
 });

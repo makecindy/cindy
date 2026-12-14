@@ -7,6 +7,7 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
+import { isQueueEffectivelyPaused } from '@cindy/maker-shared/queue';
 import { RefreshCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
@@ -36,7 +37,6 @@ import { useBotSettingsTarget } from '../useBotSettingsTarget';
 import { CompanionVoiceOverrideSettings } from './CompanionVoiceOverrideSettings';
 import { RealtimeVoiceSettings } from './RealtimeVoiceSettings';
 
-/** Stands in for the preview service when samples cannot be played from this window. */
 const PREVIEW_UNAVAILABLE = {
   preview: () => Promise.reject(new Error('preview_unavailable')),
   readPreview: () => Promise.reject(new Error('preview_unavailable')),
@@ -47,13 +47,10 @@ type Props = {
   botId: string;
   sessionId?: string;
   beforeLeaveRef?: { current: (() => Promise<boolean>) | null };
-  /** Opens this computer's provider settings; absent for a teammate on another computer. */
   onOpenProviders?(): void;
-  /** Opens app-wide global Voice settings (`/settings?tab=voice-input`). */
   onOpenGlobalVoiceSettings?(): void;
 };
 
-/** Per-companion settings. Opening this page never starts ASR or submits a message. */
 export function CompanionVoiceSettings(props: Props) {
   const { t } = useTranslation();
   const target = useBotSettingsTarget();
@@ -74,7 +71,7 @@ export function CompanionVoiceSettings(props: Props) {
     session.pendingRenameSessionsConfirm ||
     session.pendingGhostGrantConfirm ||
     session.pendingRemoteDesktopConfirmation ||
-    session.queuePaused,
+    isQueueEffectivelyPaused(session),
   );
   const preview = useMemo(
     () =>
@@ -138,8 +135,6 @@ function SpeechSettings(props: Props & { realtimeLeaveRef: NonNullable<Props['be
   const [catalogError, setCatalogError] = useState(false);
   const [preference, setPreference] = useState<VoiceConversationSelection | null>(null);
   const [voice, setVoice] = useState<string>();
-  // Only an explicit model switch may fill an empty voice from its catalog.
-  // Opening, refreshing or resetting settings must not save inferred defaults.
   const [autoSelectVoice, setAutoSelectVoice] = useState(false);
   const [speed, setSpeed] = useState<number>();
   const [speedNotice, setSpeedNotice] = useState<number>();
@@ -166,8 +161,6 @@ function SpeechSettings(props: Props & { realtimeLeaveRef: NonNullable<Props['be
   const speedLabel = (value: number) =>
     t('bots.voiceMode.speedValue', { speed: value.toFixed(2).replace(/0$/, '') });
   const validModel = !!selectedModel;
-  // Keep the saved current value readable, without offering other hidden routes
-  // or silently choosing one when there is no saved preference.
   const pickerModels = models.filter((model) => model.pickerVisible !== false || model === selectedModel);
   const refreshVersion = useRef(0);
   const preferenceVersion = useRef(0);
@@ -176,7 +169,6 @@ function SpeechSettings(props: Props & { realtimeLeaveRef: NonNullable<Props['be
     setLoading(true);
     setCatalogError(false);
     try {
-      // A Gateway refresh failure must not hide usable local BYOK connections.
       if (fetchCatalog) await voiceApi.refreshCatalog?.().catch(() => undefined);
       const next = await voiceApi.models();
       if (version === refreshVersion.current) setModels(next);
@@ -224,7 +216,6 @@ function SpeechSettings(props: Props & { realtimeLeaveRef: NonNullable<Props['be
       void preview.stop();
     };
   }, [preview, loadPreference, refresh]);
-  // A running call holds the voice lease. Its settings stay editable for the next call.
   const previewBlocked = props.previewBlocked || props.hidden;
   useEffect(() => {
     if (props.previewBlocked || props.hidden) void preview.stop();
@@ -272,7 +263,6 @@ function SpeechSettings(props: Props & { realtimeLeaveRef: NonNullable<Props['be
       const pending = operation
         .then((result) => {
           if (version !== preferenceVersion.current) return false;
-          // A playback-only change must not erase an unfinished model/voice draft.
           if (next !== undefined) {
             setPreference(result.selection);
             setVoice(undefined);
@@ -310,8 +300,6 @@ function SpeechSettings(props: Props & { realtimeLeaveRef: NonNullable<Props['be
       if (version !== preferenceVersion.current) return true;
       const speechWrite = speechWriteAtLeave ?? pendingSave.current;
       if (speechWrite && !(await speechWrite)) return false;
-      // Flush a valid manual ID before the drawer/page unmounts. Incomplete
-      // choices stay a local draft and never overwrite the last usable route.
       if (ready && dirty.current && selection && protocol) return persist(selection);
       return true;
     };
@@ -333,7 +321,6 @@ function SpeechSettings(props: Props & { realtimeLeaveRef: NonNullable<Props['be
       providerId: model.providerId,
       agent: model.agent,
       modelId: model.id,
-      // Voice compatibility is model-specific, even within the same connection/protocol.
       voice: model.defaultVoice ?? '',
     });
     void preview.stop();
@@ -349,8 +336,6 @@ function SpeechSettings(props: Props & { realtimeLeaveRef: NonNullable<Props['be
       void persist(next);
   };
 
-  // Keep unavailable controls out of the empty state, including while its first
-  // catalog request is pending. This only changes presentation, not saved preferences.
   if (pickerModels.length === 0) {
     return (
       <div className="space-y-4">
@@ -588,7 +573,6 @@ function SpeechSettings(props: Props & { realtimeLeaveRef: NonNullable<Props['be
         </SpeechVoicePicker>
       ) : null}
       {!voiceApi.previewApi ? (
-        // Samples play through the speakers of the computer the page runs on.
         <p className="text-12 text-[var(--text-secondary)]">
           {t('bots.remoteSettings.finishOnHost', { device: target.deviceName })}
         </p>

@@ -51,12 +51,6 @@ export function digitalTriggerPressed(previous: boolean, value: number): boolean
   return value >= TRIGGER_PRESS;
 }
 
-/**
- * Turns one gamepad snapshot into Cindy hardware actions using the saved layout.
- *
- * The first frame after listen starts never fires button edges, so enabling
- * the adapter mid-hold cannot submit or start voice by accident.
- */
 export function reduceXboxGamepadFrame(
   previous: XboxGamepadFrame | null,
   next: XboxGamepadFrame,

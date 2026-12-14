@@ -1,32 +1,4 @@
 #!/usr/bin/env node
-/**
- * dev-embed-search — chat 嵌入语义检索的 dev 烟测 CLI。
- *
- * 用法:
- *   pnpm dev:embed:search <query> [--top N] [--workdir <path>] [--from <iso>] [--to <iso>]
- *                                 [--user-id <id>] [--db <path>]
- *
- * 例:
- *   pnpm dev:embed:search "测试一下记忆"
- *   pnpm dev:embed:search "Phase 1.2 实现" --top 5
- *   pnpm dev:embed:search "embedding" --workdir "/Users/me/projects/cindy"
- *
- * 数据来源:
- *   - 嵌入: XD Gateway /v1/embeddings (model=voyage/voyage-4, 直接 HTTP, 不走 EmbeddingClient
- *     的 LRU 缓存 — CLI 调用频率低, 每次 query 都打一次 fresh API 是 ok 的)
- *   - 数据库: <userData>/cindy-<userId>.db (与 desktop dev 同一份文件; WAL 模式
- *     下并发读取安全, 不影响 desktop 实时写入)
- *   - vec extension: apps/desktop/native/sqlite-vec/<platform-arch>/vec0.<dylib|dll>
- *
- * 环境变量:
- *   ANTHROPIC_API_KEY  必填; 与 desktop 使用的同一个 LiteLLM bearer token
- *   XDT_USER_ID        可选; 显式指定 user_id (跳过 db glob)
- *
- * 安全:
- *   - 仅 SELECT, 全程不写库; readonly: false 但脚本里不发任何写语句 (WAL 兼容性需要
- *     非 readonly 才能读 -wal/-shm)
- *   - 不修改 desktop 任何运行时态
- */
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -41,8 +13,6 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
-
-// ── arg parsing ─────────────────────────────────────────────────────────────
 
 function parseArgs(argv) {
   const out = {
@@ -113,7 +83,6 @@ Options:
 `);
 }
 
-// 用 RegExp 切断 CodeQL 对 env 值的 taint 追踪链
 const _bearerScrubRe = (() => {
   const key = process.env.ANTHROPIC_API_KEY;
   if (!key || key.length < 6) return null;
@@ -123,18 +92,10 @@ const _bearerScrubRe = (() => {
 function fail(msg) {
   const s = String(msg ?? '');
   const safe = _bearerScrubRe ? s.replace(_bearerScrubRe, '***') : s;
-  console.error(`[dev-embed-search] ERROR: ${safe}`); // lgtm[js/clear-text-logging]
+  console.error(`[dev-embed-search] ERROR: ${safe}`);
   process.exit(1);
 }
 
-// ── userData / db path 定位 ─────────────────────────────────────────────────
-
-/**
- * Electron app.getPath('userData') 在不同平台的等价路径 — 与
- * apps/desktop/src/main/localDb/index.ts 中 dbPath() 的拼接逻辑一致。
- * userData 子目录名由 shared/desktop-dev-region.mjs 镜像区域映射；本脚本
- * 复用该路径函数，默认 Global → CindyGlobal，避免辅助工具读错 profile。
- */
 const DB_FILE_PREFIX = 'cindy';
 
 function userDataDir(region) {
@@ -162,7 +123,6 @@ function resolveDbPath(args) {
     if (!fs.existsSync(file)) fail(`db not found for userId=${args.userId}: ${file}`);
     return file;
   }
-  // glob 匹配 cindy-*.db (排除 -wal/-shm)
   const entries = fs
     .readdirSync(dir)
     .filter((f) => new RegExp(`^${DB_FILE_PREFIX}-[^/\\\\]+\\.db$`).test(f) && !f.endsWith('-wal') && !f.endsWith('-shm'));
@@ -178,8 +138,6 @@ function resolveDbPath(args) {
   }
   return path.join(dir, entries[0]);
 }
-
-// ── sqlite-vec extension 路径 ────────────────────────────────────────────────
 
 function resolveVec0Path() {
   const platDir = `${process.platform}-${process.arch}`;
@@ -198,8 +156,6 @@ function resolveVec0Path() {
   }
   return p;
 }
-
-// ── XD Gateway embed call (内联, 不走 EmbeddingClient 的 LRU) ──────────────────
 
 const MODEL_ID = 'voyage/voyage-4';
 
@@ -232,8 +188,6 @@ async function embedQuery(text) {
   return vec;
 }
 
-// ── main ─────────────────────────────────────────────────────────────────────
-
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   const dbPath = resolveDbPath(args);
@@ -250,8 +204,6 @@ async function main() {
     fail(`expected 1024-dim embedding, got ${queryVec.length}`);
   }
 
-  // 用 require() 加载 better-sqlite3 (CommonJS native 模块, ESM import 不支持
-  // postinstall 的 .node binding 自动解析)。
   const { createRequire } = await import('node:module');
   const require = createRequire(import.meta.url);
   let Database;
@@ -272,7 +224,6 @@ async function main() {
     fail(`sqlite-vec extension load failed: ${err instanceof Error ? err.message : String(err)}`);
   }
 
-  // 时间过滤 (ISO → ms)
   const fromMs = args.from ? Date.parse(args.from) : null;
   const toMs = args.to ? Date.parse(args.to) : null;
   if (args.from && !Number.isFinite(fromMs)) fail(`invalid --from: ${args.from}`);
@@ -294,12 +245,7 @@ async function main() {
   }
   whereExtra.push(`m.rewind_at IS NULL`);
 
-  // 多检索一些 (top * 5), 因为 vec MATCH 可能命中已被 rewind / 已删 session 的孤儿 rowid,
-  // post-filter 后取前 N。
   const overFetch = Math.max(args.top * 5, args.top + 20);
-  // sqlite-vec 要求 LIMIT/'k=?' 直接挂在纯 vec0 查询上(不能跟 JOIN/额外 WHERE 同层,
-  // 否则报 "A LIMIT or 'k = ?' constraint is required on vec0 knn queries.")。
-  // 故纯 KNN 放进 CTE(LIMIT=overFetch), 外层再 JOIN + 过滤 + 截 top。
   const sql = `
     WITH knn AS (
       SELECT rowid, distance
@@ -364,10 +310,6 @@ async function main() {
   }
 }
 
-/**
- * 从 messages.content (raw JSON 字符串) 提取一个 80 字符的预览。
- * 与 chat-history-embedder.extractEmbedText 类似, 但只取头部、不做长度限制。
- */
 function previewSnippet(role, contentRaw) {
   let parsed;
   try {

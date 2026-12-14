@@ -2,7 +2,6 @@ import * as Notifications from 'expo-notifications';
 import { setAndroidPushAvailability } from './androidPushAvailability';
 import type { NativeNotificationsApi } from './nativeNotifications.types';
 
-// FCM and the independent background connection share the native message-ID store.
 async function prepareChannel() {
   await Notifications.setNotificationChannelAsync('chat-messages', {
     name: 'Cindy', importance: Notifications.AndroidImportance.HIGH,
@@ -10,7 +9,6 @@ async function prepareChannel() {
     showBadge: true,
   });
 }
-// A missing/unreachable Google service must not keep settings and the registration queue waiting.
 let tokenRequest: ReturnType<typeof Notifications.getDevicePushTokenAsync> | undefined;
 function deviceToken() {
   if (tokenRequest) return tokenRequest;

@@ -31,14 +31,12 @@ export {
 import { inspectSettingsJson } from '../maker-host/inspect-settings-json.js';
 import { validateOptionalSettingsFields } from '../maker-host/settings-inspection.js';
 
-/** Saved transport choices only. No ensure-file, credentials, connection discovery or refiner overlay. */
 export function inspectVoiceInputModelSelection(ownerRoot: string, env?: NodeJS.ProcessEnv) {
   const selectedEnv = env ?? {
     XDT_VOICE_INPUT_SERVICE_MODE: process.env.XDT_VOICE_INPUT_SERVICE_MODE,
     XDT_VOICE_INPUT_ASR_PROVIDER: process.env.XDT_VOICE_INPUT_ASR_PROVIDER,
     XDT_VOICE_INPUT_ASR_PROVIDER_CHAIN: process.env.XDT_VOICE_INPUT_ASR_PROVIDER_CHAIN,
   };
-  // Only configuration keys are passed to resolution; legacy warning hooks remain silent.
   const safeEnv: NodeJS.ProcessEnv = {};
   for (const key of ['XDT_VOICE_INPUT_SERVICE_MODE', 'XDT_VOICE_INPUT_ASR_PROVIDER',
     'XDT_VOICE_INPUT_ASR_PROVIDER_CHAIN', 'XDT_UTILITY_MODEL_PROVIDER', 'XDT_UTILITY_MODEL',
@@ -62,23 +60,10 @@ const CONFIG_FILE_NAME = 'voice-input-models.json';
 
 export type VoiceInputProviderChainSource = 'default' | 'configured';
 
-/**
- * Which credential plane powers voice dictation.
- * - 'cindy': the managed Cindy voice service (login-token → one-shot tickets).
- * - 'byok': the user's own credentials (gateway key / Codex login / env keys),
- *   restoring the pre-managed-migration direct-dial behavior.
- * The persisted file keeps '' for "follow the product default" (currently
- * 'cindy') so future default changes reach users who never customized it.
- */
 export type VoiceInputServiceMode = 'cindy' | 'byok';
 
 export const DEFAULT_VOICE_INPUT_SERVICE_MODE: VoiceInputServiceMode = 'cindy';
 
-/**
- * Account-free sessions must always use the user's own credential plane.
- * Keep the persisted preference untouched so returning to a cloud account
- * restores the user's previous managed/BYOK choice.
- */
 export function effectiveVoiceInputServiceMode(
   configuredMode: VoiceInputServiceMode,
   canUseCindyAccountServices: boolean,
@@ -97,10 +82,6 @@ export function voiceInputAsrChainForServiceMode(
       ? [selection.asrProvider]
       : [...selection.asrProviderChain];
   }
-  // "Cindy 默认" follows the product-owned chain. A model saved for the BYOK
-  // picker must not pin the managed route, so switching back to the default
-  // keeps following our recommendation. An explicitly configured chain
-  // (voice-input-models.json or env) is still an operator override.
   return selection.asrProviderChainSource === 'configured'
     ? [...selection.asrProviderChain]
     : [...DEFAULT_VOICE_INPUT_ASR_PROVIDER_CHAIN];
@@ -108,22 +89,13 @@ export function voiceInputAsrChainForServiceMode(
 
 export type VoiceInputModelSelectionValues = {
   serviceMode: VoiceInputServiceMode;
-  /** True when serviceMode came from an explicit file/env override (vs the product default). */
   serviceModeConfigured: boolean;
   asrProvider: VoiceInputProviderKind;
   refinerProvider: VoiceInputRefinerProviderKind;
   refinerModel?: string;
-  /**
-   * Effective ASR fallback chain, highest priority first, deduped, always
-   * starting with `asrProvider`. Built from the explicit chain config
-   * (`asrProviderChain` file field / XDT_VOICE_INPUT_ASR_PROVIDER_CHAIN env,
-   * comma separated) when present, otherwise from the built-in default chain.
-   */
   asrProviderChain: VoiceInputProviderKind[];
   asrProviderChainSource: VoiceInputProviderChainSource;
-  /** User-owned realtime ASR transport metadata. The API key is never stored here. */
   customAsr?: VoiceInputCustomAsrConfig;
-  /** Effective refiner fallback chain; same resolution rules as asrProviderChain. */
   refinerProviderChain: VoiceInputRefinerProviderKind[];
   refinerProviderChainSource: VoiceInputProviderChainSource;
 };
@@ -138,11 +110,6 @@ export type VoiceInputModelSelectionPatch = {
   customAsr?: VoiceInputCustomAsrConfig | null;
   refinerProvider?: VoiceInputRefinerProviderKind | null;
   refinerModel?: string | null;
-  /**
-   * Explicit BYOK refiner fallback tail (providers tried after the primary).
-   * `null` clears the override — with no configured tail the primary runs
-   * alone. Managed mode ignores this entirely (server-side failover).
-   */
   refinerProviderChain?: VoiceInputRefinerProviderKind[] | null;
 };
 
@@ -216,10 +183,6 @@ export function resolveVoiceInputModelSelectionValues(
       ?? splitCommaList(env.XDT_UTILITY_MODEL_PROVIDER_CHAIN)
       ?? splitCommaList(env.XDT_VOICE_INPUT_REFINER_PROVIDER_CHAIN),
     head: refinerProvider.value,
-    // BYOK refiner fallback is explicit opt-in (product decision 2026-07-23):
-    // without a configured chain the head runs alone, mirroring the reality
-    // that most BYOK users hold a single credential plane. Managed mode does
-    // not read this chain at all — voice-server owns model failover there.
     defaultChain: EMPTY_REFINER_DEFAULT_CHAIN,
     resolveAlias: resolveVoiceInputRefinerProviderKindAlias,
   });
@@ -247,12 +210,6 @@ export function resolveVoiceInputModelSelectionValues(
   };
 }
 
-/**
- * Builds the effective fallback chain: the user-selected primary provider is
- * always the head; the rest comes from the explicit chain config when present,
- * otherwise from the built-in default chain. Unknown entries are dropped with
- * a warning instead of failing the whole selection.
- */
 function resolveProviderChain<K extends string>(input: {
   field: 'asrProviderChain' | 'refinerProviderChain';
   rawEntries: string[] | undefined;
@@ -284,9 +241,6 @@ function resolveProviderChain<K extends string>(input: {
 function readDefaultVoiceInputModelSelectionEnv(): NodeJS.ProcessEnv {
   return {
     ...process.env,
-    // Electron main is bundled by Vite. vite.main.config.ts injects XDT_*
-    // values by replacing direct process.env.XDT_* reads, so keep these
-    // explicit instead of only passing the process.env object through.
     XDT_VOICE_INPUT_SERVICE_MODE: process.env.XDT_VOICE_INPUT_SERVICE_MODE,
     XDT_VOICE_INPUT_ASR_PROVIDER: process.env.XDT_VOICE_INPUT_ASR_PROVIDER,
     XDT_UTILITY_MODEL_PROVIDER: process.env.XDT_UTILITY_MODEL_PROVIDER,
@@ -307,10 +261,6 @@ function overlayAuxiliaryRefinerChain(
   return {
     ...selection,
     refinerProvider: mapped[0] ?? DEFAULT_VOICE_INPUT_REFINER_PROVIDER_KIND,
-    // The legacy voice-input file may still contain a custom `refinerModel`.
-    // Once the shared auxiliary chain is active, every model (including exact
-    // catalog pins) comes from that chain; retaining this field would let the
-    // old model override the new chain head in resolveVoiceInputRefinerChainProfiles.
     refinerModel: undefined,
     refinerProviderChain: mapped,
     refinerProviderChainSource: chain.source === 'custom' ? 'configured' : 'default',
@@ -371,8 +321,6 @@ export function voiceInputModelSelectionSignature(config: VoiceInputModelSelecti
   });
 }
 
-// '' (or absent) means "follow the product default"; unknown non-empty values
-// fall back to the default with a warning instead of failing the selection.
 function resolveServiceMode(value: string): {
   value: VoiceInputServiceMode;
   configured: boolean;
@@ -494,10 +442,6 @@ function readConfigMtimeMs(configPath: string): number {
 }
 
 function defaultRuntimeConfigFile(): RawVoiceInputModelSelectionFile {
-  // Empty strings / arrays intentionally mean "use the app default / env
-  // fallback". Keeping the generated file sparse avoids freezing future
-  // default model changes for users who never explicitly customize voice
-  // input models.
   return {
     serviceMode: '',
     asrProvider: '',
@@ -531,9 +475,6 @@ function readConfigString(raw: RawVoiceInputModelSelectionFile | null | undefine
   return normalized ? normalized : undefined;
 }
 
-// Chain fields accept a JSON string array; an empty / missing array means
-// "use the built-in default chain". Non-string entries are dropped here and
-// unknown provider names are dropped (with a warning) during resolution.
 function readConfigStringList(
   raw: RawVoiceInputModelSelectionFile | null | undefined,
   key: 'asrProviderChain' | 'refinerProviderChain' | 'utilityModelProviderChain',

@@ -15,12 +15,10 @@ import {
 } from '@/theme';
 
 const COPY_FEEDBACK_MS = 1500;
-// The visible button stays compact; hitSlop expands it to the 44pt touch target.
 const COPY_BUTTON_HIT_SLOP = 6;
 
 type CopyState = CopyMessageStatus | 'idle' | 'copying';
 
-/** Whole-block copy complements native selection, which cannot cross table cells. */
 export function MarkdownBlockCopyButton({ text, kind = 'code' }: { text: string; kind?: 'code' | 'table' }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
@@ -108,7 +106,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     justifyContent: 'center',
     width: spacing.xxl,
   },
-  // Keep the action outside the scrollable grid and clear of header/cell text.
   tableButton: {
     alignSelf: 'flex-end',
     position: 'relative',

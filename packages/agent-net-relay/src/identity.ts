@@ -15,7 +15,6 @@ export interface Identity {
 }
 export const sha256 = (bytes: string | Uint8Array) => createHash('sha256').update(bytes).digest('base64url');
 export const publicBytes = (key: KeyObject): string => createPublicKey(key).export({ format: 'jwk' }).x!;
-/** Stable keys across shared-vault readers; the input is a random secret, never a password. */
 export function identityFromSeed(context: string, seed: string, deviceId: string): Identity {
   const bytes = Buffer.from(seed, 'base64url');
   if (bytes.length !== 32 || bytes.toString('base64url') !== seed || !ID_PATTERN.test(deviceId)) throw new Error('INVALID_IDENTITY_SEED');
@@ -41,10 +40,6 @@ const MAX_VERIFIED_CERT_CACHE = 512;
 const MAX_VERIFIED_DELEGATION_CACHE = 256;
 const SIGNATURE_PATTERN = /^[A-Za-z0-9_-]{86}$/;
 
-/** Bounded LRU caches for pure Ed25519 key material and content-addressed verified signatures.
- * Time/shape policy checks (`certificatePolicyValid` / `delegationPolicyValid`) always run live
- * before any cache lookup, and only positive cryptographic results are cached, so expired,
- * not-yet-valid, or tampered inputs always fail immediately without evicting valid entries. */
 const publicKeyCache = new Map<string, KeyObject>();
 const verifiedCertCache = new Map<string, true>();
 const verifiedDelegationCache = new Map<string, true>();
@@ -118,7 +113,6 @@ export function createRequestProof(identity: Pick<Identity, 'signingPrivateKey'>
 export function verifyRequestProof(signingKey: string, value: unknown, method: string, path: string, body: string | Uint8Array, now: number): value is RequestProof {
   return verifyRequestDigestProof(signingKey, value, method, path, sha256(body), now);
 }
-/** Authenticates a declared digest before buffering a bounded binary upload. The receiver must then compare the actual bytes. */
 export function verifyRequestDigestProof(signingKey: string, value: unknown, method: string, path: string, digest: string, now: number): value is RequestProof {
   if (!value || typeof value !== 'object') return false;
   const p = value as RequestProof;
@@ -195,8 +189,6 @@ export function verifyDelegation(root: string, value: unknown, now = Date.now())
   setLru(verifiedDelegationCache, MAX_VERIFIED_DELEGATION_CACHE, cacheKey, true);
   return true;
 }
-/** A guest account asks a shared self-hosted relay for its own private network.
- * The pairing secret stays in the share link, so the relay cannot swap the root. */
 export interface TenantJoinRequest {
   requestId: string;
   inviteCode: string;
@@ -220,7 +212,6 @@ export function createTenantJoinRequest(input: { root: KeyObject; identity: Pick
     bootstrap: { networkId: input.networkId, name: input.name, rootPublicKey: publicBytes(input.root), ownerCertificate },
     accountName: input.accountName, deviceName: input.deviceName }, input.pairingSecret);
 }
-/** For a host that already keeps its root and owner certificate (its bootstrap) in secure storage. */
 export function signTenantJoinRequest(plain: Omit<TenantJoinRequest, 'pairingProof'>, pairingSecret: string): TenantJoinRequest {
   const request = { ...plain, pairingProof: createHmac('sha256', pairingSecret).update(tenantJoinPayload(plain)).digest('base64url') };
   if (!verifyTenantJoinRequest(request)) throw new Error('INVALID_TENANT_JOIN_REQUEST');
@@ -243,7 +234,6 @@ export function verifyTenantPairingProof(request: TenantJoinRequest, secret: str
   const received = Buffer.from(request.pairingProof, 'base64url');
   return received.length === expected.length && timingSafeEqual(received, expected);
 }
-/** Both sides show this short code; the relay owner compares it before approving. */
 export function tenantVerifyCode(request: Pick<TenantJoinRequest, 'pairingProof'>): string {
   return String(createHash('sha256').update(request.pairingProof).digest().readUInt32BE(0) % 10_000).padStart(4, '0');
 }

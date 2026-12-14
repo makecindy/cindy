@@ -1,9 +1,6 @@
 import fs from 'node:fs';
 import Module, { createRequire } from 'node:module';
 
-// Bootstrap the child with the parent's simulated boot generation. Keep real
-// filesystem/process leases without repeatedly launching OS probes per child.
-// Install this one dependency before loading the production lease module once.
 const fixtureRequire = createRequire(__filename);
 const bootModulePath = fixtureRequire.resolve('../../schemaMigrationBootIdentity');
 const bootModule = new Module(bootModulePath);

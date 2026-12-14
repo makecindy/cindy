@@ -16,7 +16,6 @@ import { formatRemoteError } from '@/device-link/remoteStatus';
 import { inputProjectionErrorI18nKey } from './inputProjectionError';
 import { remoteActionErrorI18nKey } from './agentErrorI18n';
 
-/** UI state only. Host receipts own creation and deduplication across lost responses. */
 export function useForkRecovery(input: {
   scope: string; storageScope: string; sessionId: string; maker: MobileMakerTransport;
   setPickerOpen(open: boolean): void;
@@ -36,8 +35,6 @@ export function useForkRecovery(input: {
   const selection = useRef<{ scope: string; clientId: string; draft?: MobileMessageDraft;
     owner: ReturnType<typeof getMobileAuthOwner> } | undefined>(undefined);
   const pickedTarget = useRef<ForkTarget | undefined>(undefined);
-  // Keep the returned API referentially stable so SessionScreenContent's onForkMessage
-  // callback does not churn on streaming flushes and re-render every memoized row.
   return useMemo(() => {
     const run = async (clientId: string, draft?: MobileMessageDraft, target?: ForkTarget, checkOnly = false) => {
       const captured = current.current;
@@ -58,7 +55,7 @@ export function useForkRecovery(input: {
         if (!isCurrent()) return;
         try {
           if (JSON.parse(await AsyncStorage.getItem(storageKey) ?? 'null')?.requestId === finished.requestId) await AsyncStorage.removeItem(storageKey);
-        } catch { /* Ignore corrupt storage while releasing a terminal request. */ }
+        } catch { }
         if (!isCurrent()) return;
         if (request.current?.value.requestId === finished.requestId) request.current = undefined;
       };
@@ -138,7 +135,7 @@ export function useForkRecovery(input: {
           captured.onComplete(receipt.session, draft, receipt.outcome);
           try {
             await forget(value);
-          } catch { /* The host commit is authoritative; a retained ID remains safe to query. */ }
+          } catch { }
         } else if (receipt.state === 'failed' || receipt.state === 'not-sent') {
           await forget(value);
           if (!isCurrent()) return;
@@ -167,7 +164,6 @@ export function useForkRecovery(input: {
         current.current.setPickerOpen(false);
         return true;
       },
-      // Native sheets must finish dismissing before an Alert is presented on iOS.
       pickerClosed() {
         const pending = selection.current;
         const target = pickedTarget.current;

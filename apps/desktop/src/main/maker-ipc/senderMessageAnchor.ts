@@ -45,18 +45,11 @@ function startsWithSyntheticTrigger(content: string | null): boolean {
         return true;
       }
     } catch {
-      // Plain text that happens to start with '{' is not a JSON envelope.
     }
   }
   return false;
 }
 
-/**
- * Whether a stored message row can serve as a visible jump anchor on both Desktop and Mobile.
- * Hidden synthetic triggers, answered async-question echoes, auto-resume envelopes, internal
- * bot coordination turns, private bot prose and subagent rows render null or stay hidden, so
- * anchoring to them would fail to scroll/highlight.
- */
 export function isVisibleSenderAnchorRow(row: SenderAnchorMessageRow): boolean {
   const clientId = sanitizeSourceMessageClientId(row.clientId);
   if (!clientId) return false;
@@ -83,11 +76,6 @@ export interface ResolveSenderMessageAnchorInput {
   readRecentMessages(): Promise<readonly SenderAnchorMessageRow[]>;
 }
 
-/**
- * Resolve the sender conversation turn's visible message clientId so clicking a message source
- * navigates not only to the sending task, but directly to the conversation segment where this
- * message was sent. Purely a UI navigation hint — never a permission or authority signal.
- */
 export async function resolveSenderMessageAnchor(
   input: ResolveSenderMessageAnchorInput,
 ): Promise<string | undefined> {
@@ -125,28 +113,17 @@ type SenderAnchorCandidateReader = (
 
 let registeredCandidateReader: SenderAnchorCandidateReader | null = null;
 
-/**
- * Register the live turn-input candidate reader (Desktop main / Node Host).
- * Keeps `readSessionSenderMessageAnchor` usable via static imports without circular deps.
- */
 export function setSessionSenderAnchorCandidateReader(
   reader: SenderAnchorCandidateReader | null,
 ): void {
   registeredCandidateReader = reader;
 }
 
-/**
- * Shared Desktop + Node Host DB helper to resolve the visible anchor message clientId in a
- * sender session. Respects `sessions.clearedAt` and `messages.rewindAt` (matching
- * `local-db:messages:around-client-id`), and degrades cleanly to undefined on read errors.
- */
 export async function readSessionSenderMessageAnchor(
   db: DbClient['drizzle'] | null | undefined,
   sessionId: string | undefined,
   options?: {
-    /** Trusted anchor that bypasses local DB lookup (e.g. remote Worker inputClientId or review card). */
     explicitClientId?: string | null;
-    /** Local candidates validated against DB visibility; falls back to registered live-turn reader when omitted. */
     candidateClientIds?: ReadonlyArray<string | null | undefined>;
     capturedTurnOnly?: boolean;
   },

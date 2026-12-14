@@ -14,7 +14,7 @@ it('throttles byte updates but preserves initial, phase, fallback and final even
   report(10, 100);
   vi.advanceTimersByTime(100);
   report(50, 100);
-  report(0, 100); // Direct attempt discarded, even within the same 100 ms window.
+  report(0, 100);
   report(0, 100, 'upload');
   report(100, 100, 'upload');
   report(0, 0, 'extract');

@@ -1,6 +1,3 @@
-/** The pipe is held only by Cindy. EOF after SIGKILL/crash kills this owned
- * process group, including router model children. No persisted PID is trusted.
- * Arguments are positional, never interpolated into shell source. */
 export const LLAMACPP_OWNER_GUARD = `
 exec 3<&0
 "$@" 3<&- </dev/null &

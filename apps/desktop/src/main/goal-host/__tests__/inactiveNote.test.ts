@@ -64,14 +64,12 @@ describe('goal inactive note', () => {
       goal('paused'),
       goal('blocked'),
       goal('budgetLimited'),
-      // 没有重置时刻的 usageLimited 不会自动恢复,停着等手动 resume。
       goal('usageLimited'),
     ]) {
       expect(
         shouldPrependGoalInactiveNote({ goal: g, latestAssistantText: REPLY_WITH_VERDICT }),
       ).toBe(true);
     }
-    // active 正在续跑;带重置时刻的 usageLimited 会到点自动恢复,都不能说"不会自动继续"。
     for (const g of [goal('active'), goal('usageLimited', 1_800_000_000_000)]) {
       expect(
         shouldPrependGoalInactiveNote({ goal: g, latestAssistantText: REPLY_WITH_VERDICT }),

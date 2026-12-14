@@ -1,4 +1,3 @@
-/** Trusted, runtime-validated request shape for starting the macOS permission guide. */
 export interface ComputerPermissionGrantRequest {
   showGuide: boolean;
   openedPaneUrl?: string;
@@ -9,7 +8,6 @@ export const MAC_ACCESSIBILITY_SETTINGS_URL =
 export const MAC_SCREEN_RECORDING_SETTINGS_URL =
   'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture';
 
-/** Only the two static System Settings targets used by the Computer Use UI are allowed. */
 export function isComputerPermissionPaneUrl(value: unknown): value is string {
   return (
     value === MAC_ACCESSIBILITY_SETTINGS_URL
@@ -17,10 +15,6 @@ export function isComputerPermissionPaneUrl(value: unknown): value is string {
   );
 }
 
-/**
- * Parse the untrusted Renderer payload without accepting permission snapshots
- * or other fields that Main must derive itself.
- */
 export function parseComputerPermissionGrantRequest(
   value: unknown,
 ): ComputerPermissionGrantRequest | null {

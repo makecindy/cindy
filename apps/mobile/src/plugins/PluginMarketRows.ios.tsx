@@ -9,23 +9,19 @@ import {
 import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { iconSize, spacing, useTheme } from "@/theme";
+import { PluginMarketCategoryTags } from "./PluginMarketCategoryTags";
 import { PluginMarketIcon } from "./PluginMarketIcon";
 import { pluginMarketOrigin } from "./pluginMarketCatalog";
 import type { ManagedMarketItem } from "./pluginManagementTypes";
 import type { PluginMarketRowsProps } from "./PluginMarketRows";
 
-/** Market rows for the native plugin List: header, states, rows and the paging footer. */
 export function PluginMarketRows({ market, onConnectComputer }: PluginMarketRowsProps) {
   const { t } = useTranslation();
   const { colors } = useTheme();
   const device = market.target?.deviceName ?? "";
-  // Every row has the same text column and the same few source labels: measure them once. A label that would take more
-  // than 40% of the column (German "Benutzerdefiniert", or any language at a large text size) moves under the name,
-  // so the name keeps a reasonable width (SwiftUI has no wrapping row).
   const [columnWidth, setColumnWidth] = useState(0);
   const [labelWidths, setLabelWidths] = useState<Record<string, number>>({});
   const labelBelow = (label: string) => columnWidth > 0 && (labelWidths[label] ?? 0) > columnWidth * 0.4;
-  // Standalone text actions keep a 44×44pt hit target (ios-native-design §5), whatever their label size.
   const textButton = (label: string, onPress: () => void, testID?: string) => (
     <Button testID={testID} onPress={onPress} modifiers={[buttonStyle("borderless"), accessibilityLabel(label)]}>
       <HStack modifiers={[frame({ minWidth: 44, minHeight: 44 }), contentShape(shapes.rectangle())]}>
@@ -106,8 +102,6 @@ export function PluginMarketRows({ market, onConnectComputer }: PluginMarketRows
     const state = market.rowState(item);
     if (state.kind === "waiting" || state.kind === "installing") {
       const progress = t(state.kind === "waiting" ? "plugins.market.waiting" : "plugins.market.installing");
-      // The status is written under the name (see `line`), as on Android, so the name keeps its width in narrow
-      // columns (iPad sidebar) and at large sizes; the spinner keeps the spoken label.
       return (
         <HStack spacing={spacing.xs} testID={`plugins.market.progress.${item.pluginId}`}
           modifiers={[accessibilityLabel(progress)]}>
@@ -154,9 +148,7 @@ export function PluginMarketRows({ market, onConnectComputer }: PluginMarketRows
               })] : [])]}>
               {(() => {
                 const label = origin ? t("plugins.market.filter." + origin) : "";
-                // Names may take two lines at any size (as on Android), so "Demo Repo…" no longer cuts a short name.
                 const name = <Text modifiers={[font({ textStyle: "body" }), lineLimit(2)]}>{item.name}</Text>;
-                // The source label never wraps or truncates; when it would squeeze the name it goes under it.
                 const badge = origin ? (
                   <Text testID={`plugins.market.badge.${item.pluginId}`}
                     modifiers={[font({ textStyle: "caption2", weight: "semibold" }), foregroundStyle(colors.textSecondary),
@@ -174,9 +166,6 @@ export function PluginMarketRows({ market, onConnectComputer }: PluginMarketRows
                   : <HStack testID={`plugins.market.titleRow.${item.pluginId}`} spacing={6}>{name}{badge}</HStack>;
               })()}
               {line ? (
-                // A description keeps two lines; a status line (what to do now) shows in full, however many lines it
-                // takes (dispatcher M-5, P-4: German "… am Computer installieren" needs four lines at 1.3× beside
-                // the Install button on a small phone, and three cut it).
                 <Text testID={`plugins.market.line.${item.pluginId}`} modifiers={[font({ textStyle: state.kind === "idle" ? "subheadline" : "footnote" }),
                   foregroundStyle(colors.textSecondary), ...(state.kind === "idle" ? [lineLimit(2)] : []),
                   fixedSize({ horizontal: false, vertical: true })]}>{line}</Text>
@@ -192,6 +181,11 @@ export function PluginMarketRows({ market, onConnectComputer }: PluginMarketRows
   return (
     <>
       {header}
+      {ready && market.showCategories ? <VStack alignment="leading" modifiers={quiet}>
+        <RNHostView matchContents={{ vertical: true }}>
+          <PluginMarketCategoryTags value={market.category} onChange={market.setCategory} />
+        </RNHostView>
+      </VStack> : null}
       {status}
       {ready && market.notices.stale ? <VStack alignment="leading" modifiers={quiet}>{note(t("plugins.market.readFailed"), "plugins.market.stale")}</VStack> : null}
       {ready && market.notices.unavailable ? <VStack alignment="leading" modifiers={quiet}>{note(t("plugins.market.unavailable"))}</VStack> : null}
@@ -205,7 +199,6 @@ export function PluginMarketRows({ market, onConnectComputer }: PluginMarketRows
       {ready && !market.items.length && !market.hasMore && !market.loadingMore && !market.notices.unavailable
         ? <VStack alignment="leading" modifiers={quiet}>{note(t("plugins.noResults"), "plugins.market.empty")}</VStack> : null}
       {ready && (market.hasMore || market.loadingMore || market.refreshing) ? (
-        // A new key per page length re-arms onAppear when the footer stays on screen.
         <HStack key={`more-${market.items.length}`} modifiers={[...quiet, frame({ maxWidth: Infinity, minHeight: 44 }),
           onAppear(market.loadMore)]}>
           <Spacer />

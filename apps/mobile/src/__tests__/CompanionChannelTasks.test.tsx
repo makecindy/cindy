@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
-// Regression: IM records were inaccessible on both mobile presentations. Exercise the
-// shared record picker with the real request envelope; opening must not reset a lane. Unit tier.
 import { act, createElement, useEffect } from 'react';
 import { createRoot } from 'react-dom/client';
-import { afterEach, expect, it, vi } from 'vitest';
+import { createInstance } from 'i18next';
+import { afterEach, beforeAll, expect, it, vi } from 'vitest';
+import devices from '@/i18n/locales/en/devices.json';
 import { CompanionChannelTasks } from '@/session/CompanionChannelTasks';
 const h = vi.hoisted(() => ({ requests: [] as any[], supported: true, fail: false, rejectCaps: null as unknown }));
 const invoke = vi.fn(async (device: string, channel: string, args: any[]) => {
@@ -25,13 +25,19 @@ vi.mock('react-native', () => ({ View: ({ children }: any) => createElement('div
 }));
 vi.mock('@/components/AppText', () => ({ Text: 'span' }));
 vi.mock('@/components/MobilePrimitives', () => ({ MainWindowActionButton: ({ action }: any) => createElement('button', { disabled: action.disabled, onClick: action.onPress }, action.label) }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+const i18n = createInstance();
+beforeAll(async () => {
+  await i18n.init({ lng: 'en', resources: { en: { translation: { devices } } }, interpolation: { escapeValue: false } });
+});
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: i18n.t }) }));
 vi.mock('@/theme', async () => { const tokens = await import('@/theme/tokens'); return { ...tokens, useThemedStyles: (make: any) => make(tokens.lightColors) }; });
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const host = document.createElement('div');
 let root = createRoot(host);
 const open = vi.fn();
-const render = (online = true) => act(async () => root.render(<CompanionChannelTasks deviceId="studio" botId="bot" online={online} onOpenTask={open} />));
+const deviceName = 'Design & QA';
+const upgradeHint = devices.companionProfile.hostUpgrade.replace('{{deviceName}}', deviceName);
+const render = (online = true) => act(async () => root.render(<CompanionChannelTasks deviceId="studio" deviceName={deviceName} botId="bot" online={online} onOpenTask={open} />));
 afterEach(() => { act(() => root.unmount()); root = createRoot(host); h.requests = []; h.supported = true; h.fail = false; h.rejectCaps = null; vi.clearAllMocks(); });
 it('opens the exact channel task and only reads the selected connection on its computer', async () => {
   await render();
@@ -46,16 +52,14 @@ it('opens the exact channel task and only reads the selected connection on its c
   expect(h.requests.every(row => ['caps', 'channels.im.list', 'channels.im.listLanes'].includes(row.request.input.op))).toBe(true);
 });
 it('explains offline, unsupported hosts and logical failures instead of an empty picker', async () => {
-  await render(false); expect(host.textContent).toContain('devices.resources.hostOffline');
+  await render(false); expect(host.textContent).toContain(devices.resources.hostOffline);
   expect(h.requests).toHaveLength(0);
-  h.supported = false; await render(); expect(host.textContent).toContain('devices.companionProfile.hostUpgrade');
-  h.fail = true; await act(async () => root.unmount()); root = createRoot(host); await render(); expect(host.textContent).toContain('devices.companionProfile.readFailed');
+  h.supported = false; await render(); expect(host.textContent).toContain(upgradeHint);
+  h.fail = true; await act(async () => root.unmount()); root = createRoot(host); await render(); expect(host.textContent).toContain(devices.companionProfile.readFailed);
   const attempts = h.requests.length;
   await act(async () => host.querySelector('button')!.click()); expect(h.requests.length).toBeGreaterThan(attempts);
 });
 
-// Review #7105: the real query catch previously erased UNSUPPORTED_CAPABILITY.
-// Empty ops did not exercise rejected transport promises. One rejected caps read is the failure input; unit tier.
 it.each([
   Object.assign(new Error("Unknown buddy action"), { code: 'UNSUPPORTED_CAPABILITY' }),
   new Error('[UNSUPPORTED_CAPABILITY] Unknown teammate action'),
@@ -63,18 +67,19 @@ it.each([
 ])('shows the upgrade hint when the host rejects the settings capability (%s)', async error => {
   h.rejectCaps = error;
   await render();
-  expect(host.textContent).toContain('devices.companionProfile.hostUpgrade');
-  expect(host.textContent).not.toContain('devices.companionProfile.readFailed');
+  expect(host.textContent).toContain(upgradeHint);
+  expect(host.textContent).toContain(deviceName);
+  expect(host.textContent).not.toContain(devices.companionProfile.readFailed);
   expect(host.querySelector('button')).toBeNull();
   expect(h.requests.map(row => row.request.input.op)).toEqual(['caps']);
 });
 it('keeps a transient rejected read retryable and recovers after retry', async () => {
   h.rejectCaps = Object.assign(new Error('Host timeout'), { code: 'INVOKE_TIMEOUT' });
   await render();
-  expect(host.textContent).toContain('devices.companionProfile.readFailed');
-  expect(host.textContent).not.toContain('devices.companionProfile.hostUpgrade');
+  expect(host.textContent).toContain(devices.companionProfile.readFailed);
+  expect(host.textContent).not.toContain(upgradeHint);
   h.rejectCaps = null;
   await act(async () => host.querySelector('button')!.click());
-  expect(host.textContent).not.toContain('devices.companionProfile.readFailed');
+  expect(host.textContent).not.toContain(devices.companionProfile.readFailed);
   expect(host.querySelectorAll('button')).toHaveLength(1);
 });

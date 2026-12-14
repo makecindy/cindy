@@ -1,8 +1,10 @@
 import { addAbortListener } from 'node:events';
 import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import readline from 'node:readline';
 import type Database from 'better-sqlite3';
 import { brandUserDataDirName } from '@cindy/maker-shared/brand-identity';
 import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
@@ -10,7 +12,13 @@ import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
 import type { DbClient } from '../localDb/client/DbClient.js';
 import { getCurrentDbClientSnapshot, getDbClient, type CurrentDbClientSnapshot } from '../localDb/client/current.js';
 
-import { analyzeSkillUsageTranscript, hashSkillContent, type SkillUsageAgentKind } from './usageAnalyzer';
+import {
+  analyzeSkillUsageTranscript,
+  createSkillUsageTranscriptAnalyzer,
+  hashSkillContent,
+  type SkillUsageAgentKind,
+  type SkillUsageAnalysisResult,
+} from './usageAnalyzer';
 import {
   deleteSkillUsageRecordsBefore,
   deleteSkillUsageRecordsBeforeWithClient,
@@ -106,7 +114,6 @@ const MAX_DISCOVERED_TRANSCRIPT_FILES = 100_000;
 const TRANSCRIPT_STAT_CONCURRENCY = 32;
 const ANALYZER_VERSION_META_KEY = 'skill_usage_analyzer_version';
 const MIN_BACKGROUND_REFRESH_INTERVAL_MS = 15_000;
-// 解析规则变化时递增。新版完整构建完成前，UI 继续读取旧 active 版本。
 const ANALYZER_VERSION = '6';
 interface SkillUsageRefreshState {
   promise: Promise<void> | null;
@@ -236,8 +243,6 @@ function getRefreshState(database: SkillUsageDatabase): SkillUsageRefreshState {
   return state;
 }
 
-// Only reads may detach on cancellation. An entered SQLite write must settle
-// before the refresh promise releases the next generation.
 async function readWhileRefreshing<T>(read: () => Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return read();
   signal.throwIfAborted();
@@ -256,21 +261,49 @@ async function readWhileRefreshing<T>(read: () => Promise<T>, signal?: AbortSign
   }
 }
 
+async function analyzeSkillUsageTranscriptFromFile(
+  source: TranscriptSource,
+  signal?: AbortSignal,
+): Promise<SkillUsageAnalysisResult> {
+  signal?.throwIfAborted();
+  const analyzer = createSkillUsageTranscriptAnalyzer({
+    agentKind: source.agentKind,
+    sessionId: source.sessionId,
+    sdkSessionId: source.sdkSessionId,
+    rawFilePath: source.rawFilePath,
+  });
+  const stream = createReadStream(source.rawFilePath, { encoding: 'utf-8' });
+  const lines = readline.createInterface({ input: stream, crlfDelay: Infinity });
+  const abort = signal
+    ? addAbortListener(signal, () => {
+        lines.close();
+        stream.destroy();
+      })
+    : undefined;
+  try {
+    for await (const line of lines) {
+      signal?.throwIfAborted();
+      analyzer.pushLine(line);
+    }
+    signal?.throwIfAborted();
+    return analyzer.finish();
+  } finally {
+    abort?.[Symbol.dispose]();
+    lines.close();
+    stream.destroy();
+  }
+}
+
 async function runLocalSkillUsageAnalyticsRefresh(
   database: SkillUsageDatabase,
   options: SkillUsageRefreshOptions = {},
 ): Promise<boolean> {
-  // In-process DbClient resolves getRawDb() dynamically. Keep the refresh tied
-  // to the owner/epoch it started with so an account switch cannot redirect a
-  // later write, cleanup, or promotion into the next owner's database.
   const snapshot = captureRefreshSnapshot(database);
   const { signal } = options;
   const canWrite = () => !signal?.aborted && isRefreshDatabaseStable(snapshot) && (options.canWrite?.() ?? true);
   if (!canWrite()) return false;
   const activeBeforeRefresh = await readWhileRefreshing(() => readActiveAnalyzerVersion(database), signal);
   if (!canWrite()) return false;
-  // Pin the active version before publishing the first row, without touching
-  // SQLite during discovery or while a cancellable transcript read is pending.
   let versionInitialized = false;
   async function initializeVersion() {
     if (versionInitialized || !canWrite()) return;
@@ -288,8 +321,7 @@ async function runLocalSkillUsageAnalyticsRefresh(
     options.statSource ?? statSource,
   ), signal);
   if (!canWrite()) return false;
-  const readTranscriptFile = options.readTranscriptFile ?? ((file: string, readSignal?: AbortSignal) =>
-    fs.readFile(file, { encoding: 'utf-8', signal: readSignal }));
+  const readTranscriptFile = options.readTranscriptFile;
   const sourceBatchSize = Math.max(1, options.maxSourcesPerRefresh ?? MAX_SOURCES_PER_REFRESH);
   const sources = mergeTranscriptSources(discovery.sources, cachedRecent.sources, platform);
   const cachedSourceStats = await readWhileRefreshing(() => readCachedSourceStats(database, sources.map(source => source.rawFilePath)), signal);
@@ -301,14 +333,15 @@ async function runLocalSkillUsageAnalyticsRefresh(
     for (const source of batch) {
       if (!canWrite()) return false;
       try {
-        const text = await readWhileRefreshing(() => readTranscriptFile(source.rawFilePath, signal), signal);
-        const analysis = analyzeSkillUsageTranscript({
-          agentKind: source.agentKind,
-          sessionId: source.sessionId,
-          sdkSessionId: source.sdkSessionId,
-          rawFilePath: source.rawFilePath,
-          lines: text.split(/\r?\n/),
-        });
+        const analysis = readTranscriptFile
+          ? analyzeSkillUsageTranscript({
+              agentKind: source.agentKind,
+              sessionId: source.sessionId,
+              sdkSessionId: source.sdkSessionId,
+              rawFilePath: source.rawFilePath,
+              lines: (await readWhileRefreshing(() => readTranscriptFile(source.rawFilePath, signal), signal)).split(/\r?\n/),
+            })
+          : await readWhileRefreshing(() => analyzeSkillUsageTranscriptFromFile(source, signal), signal);
         if (!versionInitialized) await initializeVersion();
         if (!canWrite()) return false;
         await persistSkillUsageAnalysisInDatabase(database, {
@@ -548,15 +581,12 @@ function resolveTranscriptDiscoveryContext(options: TranscriptDiscoveryOptions):
   };
 }
 
-// 生产调用链 options 为空时会落到这里(不经 app.getPath),目录名必须与
-// Electron userData 实际目录一致——从 brand-identity 派生,改名时自动跟随。
 function defaultXdtUserDataDir(
   platform: NodeJS.Platform,
   homeDir: string,
   appDataDir: string,
   env: NodeJS.ProcessEnv,
 ): string {
-  // 按现有区域目录映射取值(global=CindyGlobal,cn=Cindy，同机双装分库)。
   const dirName = brandUserDataDirName(CURRENT_CINDY_REGION);
   if (platform === 'darwin') return path.join(homeDir, 'Library', 'Application Support', dirName);
   if (platform === 'win32') return path.join(appDataDir, dirName);

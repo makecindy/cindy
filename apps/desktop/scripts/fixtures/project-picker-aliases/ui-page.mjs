@@ -1,7 +1,4 @@
 import sharp from 'sharp';
-// UI integration regression: ProjectIcon in the real picker must clip opaque white
-// image corners. Previous automatic-image coverage only checked that an img existed.
-// A white square with a dark rounded tile is the minimal input from the reported bug.
 const avatarData = 'data:image/png;base64,' + (await sharp(Buffer.from(
   '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><path fill="white" d="M0 0h64v64H0z"/><rect width="64" height="64" rx="16" fill="#101015"/></svg>',
 )).png().toBuffer()).toString('base64');

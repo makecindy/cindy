@@ -1,10 +1,3 @@
-/**
- * model-route-guard.test.ts —— 停用轴在 main 会话路由边界的三态裁决矩阵。
- * 纯函数直测(规则 14);register.ts 的 bootstrapSession / SET_MODEL / agent-switch
- * 只是薄接线。语义:pass = 不涉停用;reroute = 隐式默认落点被停用但有启用替代拷贝
- * (调用方以显式来源落地);reject = 显式点名停用来源 / 全部已连接拷贝停用。
- */
-
 import { describe, expect, it } from 'vitest';
 
 import { buildRegistry, type Catalog, type CatalogModel, type Provider } from '@cindy/model-providers';
@@ -67,7 +60,6 @@ function provider(
   };
 }
 
-// xd 是 claude-code 的原生默认来源(nativeDefaultSourceId 口径),anthropic 是替代拷贝。
 const CATALOG: Catalog = {
   providers: [
     provider('xd', [model('claude-opus-5')]),
@@ -95,7 +87,6 @@ describe('checkModelRoute', () => {
       reason: 'explicit-source-disabled',
     });
     expect(checkModelRoute(v, 'claude-code', 'claude-opus-5', 'anthropic')).toEqual({ kind: 'pass' });
-    // 已删除的连接不得借用同模型的其它账号，无论默认来源是否启用。
     expect(checkModelRoute(v, 'claude-code', 'claude-opus-5', 'nonexistent')).toEqual({
       kind: 'reject',
       reason: 'explicit-source-unavailable',
@@ -107,7 +98,6 @@ describe('checkModelRoute', () => {
   });
 
   it('显式来源不提供该模型但别家有 ⇒ reroute，不再把陈旧 provider 留到运行时炸', () => {
-    // 复刻现场：手机把 opencode-go 的 hy4-flash-free 记成了 minimax 来源。
     const catalog = {
       providers: [
         provider('minimax', [model('MiniMax-M3.1-Flash')], 'builtin', 'pi'),
@@ -120,7 +110,6 @@ describe('checkModelRoute', () => {
       providerId: 'opencode-go',
       reason: 'stale-explicit-provider',
     });
-    // 显式点名用户自建来源时仍不静默换源。
     const userCatalog = {
       providers: [
         provider('minimax', [model('MiniMax-M3.1-Flash')], 'user', 'pi'),
@@ -135,7 +124,6 @@ describe('checkModelRoute', () => {
   });
 
   it('内置旧来源只有用户自建替代 ⇒ reject，不静默换到用户来源', () => {
-    // 点名内置来源 = 明确费用归属；即使模型只存在于自建连接，也不能替用户换源。
     const catalog = {
       providers: [
         provider('minimax', [model('MiniMax-M3.1-Flash')], 'builtin', 'pi'),
@@ -206,8 +194,6 @@ describe('checkModelRoute', () => {
   });
 
   it('隐式来源:原生默认落点(xd)被停用且替代拷贝已连接启用 ⇒ reroute 到替代来源', () => {
-    // 实际路由层对隐式来源走原生默认、不查停用标志 —— 仅放行等于继续用停用拷贝
-    // 付费,必须显式改路由(PR #744 review 第三轮)。
     const v = views({ disabledModels: { 'xd:claude-opus-5': true } });
     expect(checkModelRoute(v, 'claude-code', 'claude-opus-5', null)).toEqual({
       kind: 'reroute',
@@ -285,8 +271,6 @@ describe('checkModelRoute', () => {
   });
 
   it('能力模型(图像/视频等分组)⇒ reject capability-model(隐式与显式点名同判)', () => {
-    // 老控制端可经 allowlisted 通道直接点名图像模型当对话模型 —— 选择器的硬排除
-    // 帮不上,必须在同一边界拒绝(PR #744 review 第四轮)。
     const catalog = {
       providers: [provider('xd', [model('seedream-5', { group: 'image' })])],
     } as Catalog;
@@ -377,10 +361,6 @@ describe('checkModelRoute', () => {
   });
 
   it('隐式来源:原生默认拷贝是能力模型而他源有聊天拷贝 ⇒ reroute;显式点名非聊天拷贝仍 reject(2026-07 review 第 26 轮)', () => {
-    // xd(原生默认)把 shared-id 标为图像生成,openai 的拷贝是 chat。UI 的发送检查
-    // (chatEligibleSourcesForModel)因 openai 判定"能发",守卫若 reject 会与 UI 口径
-    // 打架;若 pass 实际路由层又会把请求发进 xd 的图像端点 —— 必须与停用轴同构,
-    // 显式改道到聊天拷贝。
     const catalog = {
       providers: [
         provider('xd', [model('shared-id', { mode: 'image_generation' })]),
@@ -392,18 +372,14 @@ describe('checkModelRoute', () => {
       kind: 'reroute',
       providerId: 'openai',
     });
-    // 显式点名非聊天拷贝:点名是"花谁的钱"的明确表达,不静默换源,照旧 reject。
     expect(checkModelRoute(v, 'claude-code', 'shared-id', 'xd')).toEqual({
       kind: 'reject',
       reason: 'capability-model',
     });
-    // 显式选聊天拷贝所在来源:放行。
     expect(checkModelRoute(v, 'claude-code', 'shared-id', 'openai')).toEqual({ kind: 'pass' });
   });
 
   it('能力模型分类按将要路由的拷贝判:未连接来源的对话拷贝不构成豁免', () => {
-    // 同 id 在 xd 是图像模型、在用户自定义 mycorp 是对话模型,但 mycorp 未连接:
-    // 实际路由永远不会落到未连接拷贝,隐式与点名 xd 都必须拒(PR #744 review 第六轮)。
     const catalog = {
       providers: [
         provider('xd', [model('gpt-image-2', { group: 'image' })]),
@@ -434,9 +410,6 @@ describe('checkModelRoute', () => {
       kind: 'reject',
       reason: 'capability-model',
     });
-    // 隐式:原生默认落点是 xd(能力拷贝),但用户家有已连接的对话拷贝 —— 与停用轴
-    // 同构显式改道,不 reject(UI 的发送检查因 mycorp 判"能发",拒会口径打架;
-    // 2026-07 review 第 26 轮)。
     expect(checkModelRoute(v, 'claude-code', 'gpt-image-2', null)).toEqual({
       kind: 'reroute',
       providerId: 'mycorp',
@@ -455,7 +428,6 @@ describe('checkModelRoute', () => {
         null,
       ),
     ).toEqual({ kind: 'reject', reason: 'model-disabled' });
-    // suspended 默认落点 + 启用替代 ⇒ reroute。
     expect(
       checkModelRoute(views({ disabledProviders: { xd: true } }), 'claude-code', 'claude-opus-5', null),
     ).toEqual({ kind: 'reroute', providerId: 'anthropic' });
@@ -480,7 +452,6 @@ describe('resolveLenientRoute(自动化直建会话的宽松降级)', () => {
   });
 
   it('显式来源被停用但模型仍可路由 ⇒ 丢弃来源保模型(degraded)', () => {
-    // anthropic 被点名且停用;xd(隐式默认)未停用 ⇒ 丢显式来源,隐式默认接住。
     expect(
       resolveLenientRoute(
         views({ disabledModels: { 'anthropic:claude-opus-5': true } }),
@@ -489,8 +460,6 @@ describe('resolveLenientRoute(自动化直建会话的宽松降级)', () => {
         'anthropic',
       ),
     ).toEqual({ model: 'claude-opus-5', providerId: null, degraded: true });
-    // 显式来源停用 + 隐式默认(xd)也停用但 anthropic…此例换:显式 xd 停用、隐式默认
-    // 落 xd 也停用、替代 anthropic 启用 ⇒ 丢显式来源后 reroute 到替代。
     expect(
       resolveLenientRoute(
         views({ disabledModels: { 'xd:claude-opus-5': true } }),
@@ -502,7 +471,6 @@ describe('resolveLenientRoute(自动化直建会话的宽松降级)', () => {
   });
 
   it('R23:仅换来源(reroute / 丢弃显式来源)也按落地拷贝 reconcile effort', () => {
-    // effort 支持是 per-(来源, 模型) 的:xd 拷贝到 max,anthropic 拷贝只到 high。
     const catalog: Catalog = {
       providers: [
         provider('xd', [
@@ -513,7 +481,6 @@ describe('resolveLenientRoute(自动化直建会话的宽松降级)', () => {
         ]),
       ],
     } as Catalog;
-    // 隐式默认(xd)停用 ⇒ reroute 到 anthropic:desiredEffort=max 落地拷贝不支持 ⇒ 取默认档。
     const rerouted = buildRegistry(
       catalog,
       { xd: true, anthropic: true },
@@ -523,11 +490,9 @@ describe('resolveLenientRoute(自动化直建会话的宽松降级)', () => {
     expect(
       resolveLenientRoute(rerouted, 'claude-code', 'claude-opus-5', null, { desiredEffort: 'max' }),
     ).toEqual({ model: 'claude-opus-5', providerId: 'anthropic', degraded: false, effort: 'high' });
-    // 落地拷贝仍支持 desiredEffort ⇒ 保留原档。
     expect(
       resolveLenientRoute(rerouted, 'claude-code', 'claude-opus-5', null, { desiredEffort: 'medium' }),
     ).toEqual({ model: 'claude-opus-5', providerId: 'anthropic', degraded: false, effort: 'medium' });
-    // 丢弃停用显式来源落隐式默认(xd 拷贝支持 max)⇒ effort 保留。
     const dropped = buildRegistry(
       catalog,
       { xd: true, anthropic: true },
@@ -559,7 +524,6 @@ describe('resolveLenientRoute(自动化直建会话的宽松降级)', () => {
   });
 
   it('④ 换模型:入口默认兜底同走裁决;默认也死时退到目录第一份启用对话模型;全停 ⇒ undefined', () => {
-    // xd 只有 opus;anthropic 有 opus + haiku。
     const catalog = {
       providers: [
         provider('xd', [model('claude-opus-5')]),
@@ -570,21 +534,16 @@ describe('resolveLenientRoute(自动化直建会话的宽松降级)', () => {
       buildRegistry(catalog, { xd: true, anthropic: true }, {}, access);
     const opusDead = { disabledModels: { 'xd:claude-opus-5': true, 'anthropic:claude-opus-5': true } };
 
-    // 入口默认(haiku)启用 ⇒ 兜底走它(经裁决,隐式路由可用则不强制显式来源)。
     expect(
       resolveLenientRoute(mk(opusDead), 'claude-code', 'claude-opus-5', null, {
         fallbackModel: 'claude-haiku-4-5',
       }),
     ).toEqual({ model: 'claude-haiku-4-5', providerId: null, degraded: true });
 
-    // 不带入口默认 ⇒ 直接退到目录第一份启用对话模型(显式带上来源,防同 id 隐式
-    // 默认又落回停用拷贝)。
     expect(
       resolveLenientRoute(mk(opusDead), 'claude-code', 'claude-opus-5', null),
     ).toEqual({ model: 'claude-haiku-4-5', providerId: 'anthropic', degraded: true });
 
-    // 入口默认自己也被停用、目录再无启用对话模型 ⇒ model undefined(调用方失败收口),
-    // 绝不把未经裁决的模型漏回去(PR #744 review 第六轮)。
     const allDead = {
       disabledModels: {
         'xd:claude-opus-5': true,
@@ -600,7 +559,6 @@ describe('resolveLenientRoute(自动化直建会话的宽松降级)', () => {
   });
 
   it('④ 换模型时按解析条目 reconcile effort:超出支持集取默认档,仍支持则保留', () => {
-    // haiku 支持 low/high、默认 low;保存档 max 超出支持集。
     const catalog = {
       providers: [
         provider('xd', [model('claude-opus-5')]),
@@ -625,7 +583,6 @@ describe('resolveLenientRoute(自动化直建会话的宽松降级)', () => {
     expect(
       resolveLenientRoute(v, 'claude-code', 'claude-opus-5', null, { desiredEffort: 'high' }),
     ).toMatchObject({ model: 'claude-haiku-4-5', effort: 'high' });
-    // 模型未换(pass)时不产出 effort:调用方保持自己的保存档。
     expect(
       resolveLenientRoute(views(), 'claude-code', 'claude-opus-5', null, { desiredEffort: 'max' }),
     ).toEqual({ model: 'claude-opus-5', providerId: null, degraded: false });

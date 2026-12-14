@@ -7,7 +7,7 @@ import { parseJson, safeJson } from './botProfileWriterCore.js';
 
 export async function reconcileBotProfileFolderCore(
   botId: string,
-  owner: { client: ReturnType<typeof getDbClient>; userDataDir: string; assertCurrent(): void },
+  owner: { client: ReturnType<typeof getDbClient>; userDataDir: string; assertCurrent(): void; assertWritable?: () => void },
   legacyUserDataDir: string,
   warn: (message: string, fields: Record<string, unknown>) => void,
 ): Promise<{ from: number; to: number } | null> {
@@ -42,10 +42,9 @@ export async function reconcileBotProfileFolderCore(
         };
       },
       readFolder: (id) => { owner.assertCurrent(); return readBotProfileFolder(userDataDir, id); },
-      // 播种顺带把技能从旧目录搬进来 —— 存量伙伴第一次走到这里时一并完成。
       seedFolder: async (id, seed) => {
         owner.assertCurrent();
-        await migrateBotProfileFolder(userDataDir, id, seed, legacyUserDataDir);
+        await migrateBotProfileFolder(userDataDir, id, seed, legacyUserDataDir, owner.assertWritable);
       },
       deriveVersion: async (input) => {
         owner.assertCurrent();
@@ -56,12 +55,13 @@ export async function reconcileBotProfileFolderCore(
           profileContentChanged: true,
           expectedCurrentVersion: input.expectedCurrentVersion,
           now: Date.now(),
-        });
+        }, undefined, owner.assertWritable);
         derived = { from: input.expectedCurrentVersion, to: result.currentVersion };
       },
     });
   } catch (cause) {
     owner.assertCurrent();
+    owner.assertWritable?.();
     warn('reconcile bot profile folder failed', { botId, error: String(cause) });
   }
   owner.assertCurrent();

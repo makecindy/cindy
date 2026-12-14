@@ -5,12 +5,6 @@ export interface AccountProviderReadinessArmBinding {
   resumeIncompleteIfOwnerMatches(currentOwnerId: string | null): Promise<boolean>;
 }
 
-/**
- * Process-local handle for the latest owner-db start() closure.
- * Real account switches must clear() during teardown so a stale closure cannot
- * start discovery for the next owner. Same-owner generation rollover keeps the
- * binding and must not call start() — adopt the settled barrier instead.
- */
 export function createAccountProviderReadinessArmBinding(): AccountProviderReadinessArmBinding {
   let bound: { ownerId: string; start: () => void; resume?: () => Promise<void> } | null =
     null;
@@ -48,7 +42,6 @@ export function shouldFirePendingReadinessStart(opts: {
   );
 }
 
-/** Keep the one-shot pending start across a same-owner Ghost repair window. */
 export function shouldKeepPendingReadinessStart(opts: {
   pendingOwnerId: string | null;
   currentOwnerId: string | null;

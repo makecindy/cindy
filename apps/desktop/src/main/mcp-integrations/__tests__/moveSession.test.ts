@@ -105,8 +105,6 @@ describe('moveSession host', () => {
       workingDir,
     });
 
-  // #6399, unit: host account tests do not cover replacement of the requesting
-  // input. Exercise the real MCP adapter at both existing mutation checkpoints.
   it.each(['lock', 'commit'])('does not move after input revocation at %s', async (phase) => {
     let current = true;
     const decision = await admitTaskAction(
@@ -141,7 +139,6 @@ describe('moveSession host', () => {
   });
 
   it('uses the shared update path for moving projects and preserves cwd when removing grouping', async () => {
-    // recent_workdirs stores logical project identities with forward slashes on all platforms.
     expect(await run(directory)).toMatchObject({
       ok: true,
       workingDir: directory.replaceAll('\\', '/'),
@@ -265,7 +262,6 @@ describe('moveSession host', () => {
     'keeps Bot-owned tasks in their managed workspace (project=%s)',
     async (project) => {
       const workingDir = project ? directory : null;
-      // Source-only records and legacy linked records share the same restriction.
       h.query
         .mockResolvedValueOnce([{ id: 'caller' }])
         .mockResolvedValueOnce([{ id: 'target', status: 'active', source: 'bot' }]);
@@ -275,7 +271,6 @@ describe('moveSession host', () => {
       });
       expect(await run(workingDir)).toMatchObject({ errorCode: 'UNSUPPORTED_CAPABILITY' });
       expect(h.saved).not.toHaveBeenCalled();
-      // A normal delegated task is not a Bot-owned task; parent linkage does not restrict moving it.
       h.botLinks = [];
       h.query.mockResolvedValue([{ id: 'target', status: 'active', parentSessionId: 'bot-task' }]);
       expect(await run(workingDir)).toMatchObject({ ok: true });
@@ -323,7 +318,6 @@ describe('moveSession host', () => {
   });
 });
 
-// Project creation is not exercised by alias CRUD/task moves; avoid its platform adapters.
 vi.mock('../../projectCreation.js', () => ({ projectCreationRoot: async () => '/Projects', prepareNewProject: vi.fn() }));
 
 vi.mock('../../projectDirectoryStore.js', () => ({ readProjectDirectories: () => ({}) }));

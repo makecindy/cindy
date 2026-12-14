@@ -1,14 +1,3 @@
-/**
- * xdt-helper/hold_queued_message.ts —— 把队列停点挂到一条排队消息上 / 解掉自己的停点。
- *
- * 停点与插话(steer)是同一层能力:都在决定「哪些消息什么时候派发」。挂上停点后,
- * 它之前的消息照常执行,到它为止不再自动发送,等用户决定。至多一个停点,挂新的会
- * 顶掉旧的(含用户手设的)。可操作范围与 steer/update 同口径「只能动自己的」:
- * worker 队列里只能挂在自己发的条目上。
- *
- * 解除只能作用于调用方自己的队列:worker 队列上的停点是用户按下去的手,由用户自己抬。
- */
-
 import { z } from 'zod';
 
 import type { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
@@ -22,13 +11,11 @@ export interface HoldQueuedMessageDeps {
   };
   holdWorkerQueuedMessage: (params: {
     callerLeadSessionId: string;
-    /** 省略即操作调用方自己的输入队列。 */
     workerRef?: string;
     queuedMessageId: string;
   }) => Promise<
     ControlResult<
       {
-        /** 操作调用方自身队列时为 null。 */
         workerId: string | null;
         queuedMessageId: string;
       },

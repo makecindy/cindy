@@ -1,14 +1,3 @@
-/**
- * verbAggregator.test.ts
- * ---------------------------------------------------------------------------
- * Unit tests for cc-agent-compact-blocks M1 — verb mapping, aggregation,
- * truncation, and summary formatting.
- *
- * formatSummary 已 i18n 化(issue #450):测试用真实 en locale JSON 实现一个
- * 最小 t(带 _one/_other 复数解析),既验证组合逻辑(顺序 / 分隔符 / 截断),
- * 也顺带钉住 en 文案与旧版输出完全一致。
- */
-
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -27,7 +16,6 @@ const enLocale = JSON.parse(
   readFileSync(resolve(__dirname, '..', 'i18n', 'locales', 'en', 'common.json'), 'utf8'),
 ) as Record<string, unknown>;
 
-/** 最小 en t:嵌套 key 解析 + i18next 风格 _one/_other 复数 + {{count}} 插值。 */
 const enT = ((key: string, opts?: { count?: number }) => {
   const lookup = (k: string): unknown =>
     k.split('.').reduce<unknown>(
@@ -126,21 +114,20 @@ describe('aggregateVerbs', () => {
   });
 
   it('orders by ORDER, not arrival order', () => {
-    // Bash arrives before Edit, but ORDER puts edited (1st) before ran (2nd).
     const s = aggregateVerbs([tc('Bash', 0), tc('Edit', 1)]);
     expect(s.verbs.map((v) => v.verb)).toEqual(['edited', 'ran']);
   });
 
   it('truncates to top 5 verbs and reports the remainder', () => {
     const calls = [
-      tc('Edit', 0),     // edited
-      tc('Bash', 1),     // ran
-      tc('Read', 2),     // read
-      tc('TodoWrite', 3), // updated
-      tc('Write', 4),    // created
-      tc('Glob', 5),     // searched
-      tc('WebFetch', 6), // fetched
-      tc('CustomTool', 7), // used
+      tc('Edit', 0),
+      tc('Bash', 1),
+      tc('Read', 2),
+      tc('TodoWrite', 3),
+      tc('Write', 4),
+      tc('Glob', 5),
+      tc('WebFetch', 6),
+      tc('CustomTool', 7),
     ];
     const s = aggregateVerbs(calls);
     expect(s.verbs.length).toBe(5);
@@ -197,7 +184,6 @@ describe('formatSummary', () => {
   });
 
   it('uses lowercase for non-leading verbs', () => {
-    // Sanity: leading is capitalized, followups lowercase.
     const s = aggregateVerbs([tc('Edit', 0), tc('Bash', 1)]);
     expect(formatSummary(s, enT)).toBe('Edited a file and ran a command');
   });

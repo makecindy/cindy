@@ -53,6 +53,7 @@ import {
   __testing,
 } from '../auxiliary-model-settings-store.js';
 
+import { setHostClientMode } from '../../host-client-mode.js';
 import {
   captureAuxiliaryHealthObserver, getAuxiliaryModelHealthSnapshot, dismissAuxiliaryModelNotice, observeAuxiliarySettingsReads,
 } from '../auxiliary-model-health.js';
@@ -116,8 +117,6 @@ describe('auxiliary-model-settings-store', () => {
     expect(readJson(settingsPath())).toEqual({ models: [TITLE_PIN, PROMPT_PIN] });
   });
 
-  // File integration, PR #12303: external edits bypass the save IPC. Reads of
-  // the same list keep a dismissal; a reordered or restored chain starts anew.
   it('tracks the observed effective file across dismissals and late completions', () => {
     observeAuxiliarySettingsReads();
     const models = [TITLE_PIN, PROMPT_PIN];
@@ -125,7 +124,6 @@ describe('auxiliary-model-settings-store', () => {
       const file = settingsPath();
       const tmp = file + '.tmp';
       writeJson(tmp, value);
-      // Same timestamp and possibly the same byte length: the rename changes file identity.
       const timestamp = new Date('2000-01-01T00:00:00Z');
       utimesSync(tmp, timestamp, timestamp);
       renameSync(tmp, file);
@@ -175,8 +173,6 @@ describe('auxiliary-model-settings-store', () => {
     expect(() => readFileSync(settingsPath())).toThrow();
   });
 
-  // The Desktop binding deletes such a file; the Node Host keeps it (preserveUnreadableFile in
-  // auxiliaryModelSettingsStoreCore.ts). Both then read the automatic chain.
   it('deletes an unreadable or oversized settings file and reads automatic', () => {
     writeFileSync(settingsPath(), '{"models": [', 'utf8');
     expect(readAuxiliaryModelSettings()).toEqual({ models: [] });
@@ -239,13 +235,32 @@ describe('auxiliary-model-settings-store', () => {
     expect(readJson(settingsPath())).toEqual({ models: [TITLE_PIN, PROMPT_PIN] });
   });
 
+  it('reads legacy pins without migrating them in a Host client', async () => {
+    writeJson(settingsPath(), {
+      sessionTitleModel: TITLE_PIN,
+      promptRecommendationModel: PROMPT_PIN,
+    });
+    writeJson(ownerVoicePath(), { refinerProvider: 'openai', refinerModel: 'gpt-5.4-mini' });
+    const before = [settingsPath(), ownerVoicePath()].map(file => readFileSync(file, 'utf8'));
+    setHostClientMode(true);
+    try {
+      expect(readAuxiliaryModelSettings()).toEqual({ models: [TITLE_PIN, PROMPT_PIN] });
+      await __testing.flushLegacyMigration();
+      expect([settingsPath(), ownerVoicePath()].map(file => readFileSync(file, 'utf8'))).toEqual(before);
+      expect(existsSync(migrationStatePath())).toBe(false);
+    } finally {
+      setHostClientMode(false);
+    }
+    readAuxiliaryModelSettings();
+    await __testing.flushLegacyMigration();
+    expect(readJson(settingsPath())).toEqual({ models: [TITLE_PIN, PROMPT_PIN] });
+  });
+
   it('rechecks shared-userData exclusivity after waiting for the migration lock', async () => {
     writeJson(settingsPath(), {
       sessionTitleModel: TITLE_PIN,
       promptRecommendationModel: PROMPT_PIN,
     });
-    // First check passes, but another shared instance appears before the
-    // updateAtomic callback obtains its lock.
     h.exclusiveReads = [true, false];
 
     expect(readAuxiliaryModelSettings()).toEqual({ models: [TITLE_PIN, PROMPT_PIN] });

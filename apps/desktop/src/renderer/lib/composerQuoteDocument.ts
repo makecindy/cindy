@@ -1,12 +1,3 @@
-/**
- * Pure Tiptap JSON helpers for inline chat quotes.
- *
- * Quotes are inline atoms inside ordinary paragraphs so users can type a reply
- * directly beside each compact quote chip. Their document order still remains
- * explicit and survives session switches, fork, rewind, and send.
- * Keeping these transforms free of React/Tiptap runtime objects makes the
- * draft store deterministic and directly testable.
- */
 import type { JSONContent } from '@tiptap/core';
 import type { AgentInputReference } from '../../shared/agentInputQueue';
 import { parseChatQuoteSegments, type ChatQuote, type ChatQuoteSegment } from '@/lib/chatQuotes';
@@ -25,11 +16,8 @@ export interface ComposerQuoteAttrs {
 export interface ComposerSerializedBlock {
   kind: 'text' | 'quote';
   text: string;
-  /** Structured reference offsets relative to this block's text. */
   agentReferences?: AgentInputReference[];
-  /** Ranges are relative to this block's text. */
   pastedTextRanges?: PastedTextRange[];
-  /** Ranges are relative to this block's text. */
   slashCommandRanges?: SlashCommandRange[];
 }
 
@@ -97,7 +85,6 @@ function normalizeTopLevelQuoteNodes(document: JSONContent | null | undefined): 
 
   for (const node of source) {
     if (node.type === COMPOSER_QUOTE_NODE_TYPE) {
-      // Compatibility with documents produced by the first block-card preview.
       pendingQuotes.push(node);
       continue;
     }
@@ -113,7 +100,6 @@ function normalizeTopLevelQuoteNodes(document: JSONContent | null | undefined): 
   return normalized;
 }
 
-/** Append a quote to the final paragraph so the caret can continue beside it. */
 export function appendQuoteToComposerDocument(
   document: JSONContent | null | undefined,
   quote: ChatQuote,
@@ -128,10 +114,6 @@ export function appendQuoteToComposerDocument(
   return { type: 'doc', content };
 }
 
-/**
- * One-way compatibility lift for drafts created by the former separate quote
- * array. Historical quotes preceded the whole body, so preserve that order.
- */
 export function prependLegacyQuotesToComposerDocument(
   document: JSONContent | null | undefined,
   quotes: readonly ChatQuote[],
@@ -150,7 +132,6 @@ export function prependLegacyQuotesToComposerDocument(
   return { type: 'doc', content: body };
 }
 
-/** Restore an encoded sent message into the same inline composer order. */
 export function quoteSegmentsToComposerDocument(
   segments: readonly ChatQuoteSegment[],
 ): JSONContent | null {
@@ -174,9 +155,6 @@ export function quoteSegmentsToComposerDocument(
     if (!segment.text) continue;
     hasContent = true;
     if (isPureLineBreakText(segment.text)) {
-      // parseChatQuoteSegments 用纯换行 text island 表达「两个 quote 块之间
-      // 超出 Markdown 结构分隔的真实空行」。用 hardBreak 留在同一段内，
-      // 避免 split 产生尾部空 paragraph，并让再次序列化能精确恢复数量。
       inlineContent.push(
         ...Array.from({ length: segment.text.length }, () => ({ type: 'hardBreak' })),
       );
@@ -197,7 +175,6 @@ export function quoteSegmentsToComposerDocument(
   return { type: 'doc', content };
 }
 
-/** Restore an ↑/↓ history row without exposing private quote marker text. */
 export function composerHistoryEntryToDocument(entry: ComposerHistoryEntry): JSONContent {
   if (entry.quotesEncoded === true) {
     const quotedDocument = quoteSegmentsToComposerDocument(parseChatQuoteSegments(entry.content));
@@ -209,16 +186,10 @@ export function composerHistoryEntryToDocument(entry: ComposerHistoryEntry): JSO
   });
 }
 
-/**
- * Composer semantic blocks → wire text. Quote 两侧通常各有一个 Markdown
- * 空行；两个 quote 之间的纯换行 text island 已经表示额外回车，只需共享
- * 一份结构分隔，不能在它两侧各补一次导致空行膨胀。
- */
 export function serializeComposerContentBlocks(blocks: readonly ComposerSerializedBlock[]): string {
   return serializeComposerContentBlocksWithRanges(blocks).text;
 }
 
-/** Serialize blocks and project block-relative presentation ranges into wire offsets. */
 export function serializeComposerContentBlocksWithRanges(
   blocks: readonly ComposerSerializedBlock[],
   options: { preserveTrailingWhitespace?: boolean } = {},

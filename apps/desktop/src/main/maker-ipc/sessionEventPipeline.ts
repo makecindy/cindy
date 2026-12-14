@@ -3,7 +3,7 @@ import { beginLocalCapacityBooking } from '../usage/subscriptionCapacityQuota.js
 import { isTerminalTurnErrorEvent } from './sessionTurnActivityTracker.js';
 import { observePluginEngineEvent } from '../maker-host/claude-session-background-activity.js';
 import { observeBotLearningEvent } from './botLearningFeedback.js';
-import { projectQuietScheduledOutput } from '../scheduler-host/silent-output.js';
+import { projectQuietScheduledOutput, projectScheduledGroupOutput } from '../scheduler-host/silent-output.js';
 import type { AgentEvent, Session } from '@cindy/maker-core';
 import { prepareSessionEvent, type PrepareSessionEventDeps } from './sessionEventPreparation.js';
 import {
@@ -37,12 +37,22 @@ export type SessionEventDependencies = PrepareSessionEventDeps &
   RecordSessionClaudeTurnUsageDeps &
   RecordSessionCodexTurnUsageDeps &
   RecordSessionPiTurnUsageDeps & {
-    /** 按供应商记「本机」用量(远程与分享页的按使用方用量)。不提供 = 不记。 */
     readonly recordProviderPartyUsage?: (session: Session, event: AgentEvent) => void;
   };
 
-/** Synchronous delivery boundary. Accepted asynchronous writes retain their original turn. */
 export function handleSessionEvent(
+  deps: SessionEventDependencies,
+  session: Session,
+  event: AgentEvent,
+  admitUsage?: () => boolean,
+  observeUnbilledUsage?: () => void,
+): void {
+  const handle = (projected: AgentEvent) => handleProjectedEvent(deps, session, projected, admitUsage, observeUnbilledUsage);
+  const projected = projectScheduledGroupOutput(event, handle);
+  if (projected) handle(projected);
+}
+
+function handleProjectedEvent(
   deps: SessionEventDependencies,
   session: Session,
   event: AgentEvent,
@@ -57,15 +67,10 @@ export function handleSessionEvent(
   if (projected !== prepared.event) {
     prepared.event = projected;
     prepared.attributedEvent = project(prepared.attributedEvent) ?? prepared.attributedEvent;
-    // Project the already-redacted event independently; never copy raw fields back into it.
     prepared.broadcastEvent = project(prepared.broadcastEvent) ?? prepared.broadcastEvent;
   }
   observeBotLearningEvent(session, prepared.attributedEvent);
   const stream = persistSessionStreamEvent(deps, session, prepared);
-  // The existing durable row push carries ACP input patches to all clients. Broadcasting a
-  // second tool_use on the live stream would add a second card on older controllers.
-  // Still feed plugin-engine background-activity tracking so late daemon/service flags
-  // (`IsDaemon: true`, `pnpm dev`) on `tool_call_update` retract previously opened ids.
   if (stream.persistedOnly) {
     if (session.agentKind === 'acp') observePluginEngineEvent(session.id, prepared.event);
     return;

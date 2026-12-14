@@ -15,11 +15,6 @@ import {
 import { deleteSecureItem, getSecureItem, setSecureItem } from './secureStorage';
 
 export const MOBILE_ACCOUNT_VAULT_KEY = 'cindy.mobile.auth.accounts.v1';
-/**
- * Refreshing a login reads and rewrites the vault and the active session together.
- * Both stay readable on a locked phone so an answer given from a notification can
- * renew the login in the background; one without the other fails the refresh early.
- */
 export const LOGIN_CREDENTIAL_STORAGE = { whileLocked: true } as const;
 
 export interface MobileStoredResourceSession {
@@ -154,8 +149,6 @@ export function parseMobileAccountVault(raw: string | null): MobileAccountVault 
   try {
     return parseMobileAccountVaultRecord(raw, { allowInvalidChildren: true });
   } catch {
-    // Read-only projections may fall back, but mutations use the strict parser
-    // below so malformed encrypted content can never be overwritten.
     return emptyMobileAccountVault();
   }
 }
@@ -176,26 +169,17 @@ export function transactMobileAccountVault<T>(
   options: { recoverInvalidForExplicitLogin?: boolean } = {},
 ): Promise<T> {
   return enqueueMobileVaultOperation(async () => {
-    // A SecureStore read failure is not an empty vault. Propagate it so a
-    // transient keychain error can never turn the next mutation into a write
-    // that erases every saved credential.
     const raw = await getSecureItem(MOBILE_ACCOUNT_VAULT_KEY);
     let vault: MobileAccountVault;
     try {
       vault = parseMobileAccountVaultRecord(raw);
     } catch (error) {
       if (!options.recoverInvalidForExplicitLogin) throw error;
-      // A completed explicit login supplies a newly verified Resource session,
-      // so it is the only mutation allowed to recover malformed content. Keep
-      // every valid child we can parse; malformed top-level JSON starts fresh.
       vault = parseMobileAccountVault(raw);
     }
     const result = await operation(vault);
     await writeMobileAccountVault(vault);
     try {
-      // Keep the vault queue owned until every related durable write and
-      // cancellation check has committed. A failure restores the exact prior
-      // encrypted record before another mutation can observe partial state.
       await afterPersist(result);
     } catch (error) {
       if (raw === null) await deleteSecureItem(MOBILE_ACCOUNT_VAULT_KEY);
@@ -212,13 +196,6 @@ export interface ReconciledMobileAuthState {
   refreshCandidates: AuthSessionRecord[];
 }
 
-/**
- * Reconcile the compatibility session with the active Resource record before
- * refresh. A missing projection is repaired from the vault, but divergent
- * generations are both returned: rollback builds can rotate only the legacy
- * projection, while an interrupted new-build commit can leave the vault newer.
- * Only a definitive server response can identify the stale generation.
- */
 export function reconcileMobileActiveAuthSession(input: {
   readPersistedSession: () => Promise<AuthSessionRecord | null>;
   writePersistedSession: (
@@ -279,9 +256,6 @@ export async function clearMobileAccountVault(
   afterPersist: () => void | Promise<void> = () => undefined,
 ): Promise<void> {
   await enqueueMobileVaultOperation(async () => {
-    // Explicit logout is the one mutation allowed to replace malformed vault
-    // contents. Preserve the opaque record for rollback, but do not require it
-    // to parse before publishing the fail-closed signed-out owner.
     const raw = await getSecureItem(MOBILE_ACCOUNT_VAULT_KEY);
     const vault = emptyMobileAccountVault();
     vault.signedOutAt = Date.now();
@@ -375,13 +349,6 @@ export type MobileResourceSessionReplacementResult =
   | 'stale'
   | 'missing';
 
-/**
- * Commit a runtime refresh only while it still owns that Resource generation.
- * A non-active compatibility account keeps its rotated replacement without
- * reclaiming `activeAccountKey`; only an active result publishes the
- * compatibility session in `afterPersist`. A missing entry may be recreated
- * after a proved refresh unless a logout-all tombstone forbids every write.
- */
 export async function commitMobileRuntimeResourceSession(input: {
   expectedRefreshToken: string;
   compatibilityRefreshTokens?: readonly string[];
@@ -428,10 +395,6 @@ export async function commitMobileRuntimeResourceSession(input: {
         vault.activeAccountKey = key;
         return 'active';
       }
-      // A compatibility candidate can belong to a saved but non-active
-      // account after an interrupted switch. Preserve its rotated token while
-      // leaving the vault's active owner untouched; the caller must continue
-      // until another candidate commits as active.
       return 'inactive';
     },
     async (result) => {
@@ -440,7 +403,6 @@ export async function commitMobileRuntimeResourceSession(input: {
   );
 }
 
-/** Store a rotated Resource token only while its consumed generation is current. */
 export async function replaceMobileResourceSessionIfCurrent(input: {
   accountKey: string;
   expectedRefreshToken: string;
@@ -473,7 +435,6 @@ export type MobileResourceSessionRemovalResult =
   | 'stale'
   | 'missing';
 
-/** Delete only the Resource token generation that a request proved unusable. */
 export async function removeMobileResourceSessionIfCurrent(input: {
   accountKey: string;
   expectedRefreshToken: string;
@@ -595,11 +556,6 @@ export async function commitMobileSavedAccountActivation(
   );
 }
 
-/**
- * Store a rotated Passport only while the vault still contains the token that
- * started the request. Logout and concurrent refreshes therefore win over a
- * late response instead of having their newer state overwritten.
- */
 export async function replaceMobilePassportSessionIfCurrent(input: {
   realm: AuthRegion;
   passportId: string;
@@ -685,7 +641,6 @@ export async function removeMobilePassportSession(
   });
 }
 
-/** Delete only the rejected Passport generation, never a concurrent replacement. */
 export async function removeMobilePassportSessionIfCurrent(
   realm: AuthRegion,
   passportId: string,

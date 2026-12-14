@@ -29,7 +29,6 @@ function session(partial: Partial<Session>): Session {
     fastMode: false,
     clearedAt: null,
     pinnedAt: null,
-    // 显式传 null 时保留 null（测试回落逻辑）；仅在字段缺省时默认到 updatedAt。
     userSendAt: 'userSendAt' in partial ? (partial.userSendAt ?? null) : updatedAt,
     status: partial.status ?? 'active',
     agentKind: partial.agentKind ?? 'cc',
@@ -59,8 +58,40 @@ function project(
 }
 
 describe('sidebar project sorting', () => {
-  // #7469, unit: grouping reuse must survive both production sorting stages.
-  // Existing ordering assertions did not catch needless project replacement.
+  it('sorts creation times once per task plus the first task per project without reusing stale dates', () => {
+    let reads = 0;
+    const projects = [3, 1, 5, 2, 4].map((day) => project({
+      workingDir: '/' + day, displayName: String(day),
+      sessions: Array.from({ length: 10 }, (_, index) => {
+        const row = session({ id: day + '-' + index });
+        let value = new Date(Date.UTC(2026, 0, day, index)).toISOString();
+        Object.defineProperty(row, 'createdAt', {
+          get: () => { reads++; return value; },
+          set: (next: string) => { value = next; },
+        });
+        return row;
+      }),
+    }));
+    const sorted = sortProjectsForSidebar(projects, 'created', []);
+    expect(sorted.map((p) => p.displayName)).toEqual(['5', '4', '3', '2', '1']);
+    const taskCount = projects.reduce((sum, p) => sum + p.sessions.length, 0);
+    expect(reads).toBeLessThanOrEqual(taskCount + projects.length);
+    expect(projects[1].sessions[0].id).toBe('1-0');
+    projects[1].sessions[0].createdAt = '2030-01-01T00:00:00Z';
+    expect(sortProjectsForSidebar(projects, 'created', [])[0].displayName).toBe('1');
+  });
+
+  it('preserves the zero-time tie break for empty projects, invalid and pre-epoch dates', () => {
+    const empty = project({ workingDir: '/empty', displayName: 'empty' });
+    const invalid = project({
+      workingDir: '/invalid', displayName: 'invalid', sessions: [session({ id: 'b', createdAt: 'invalid' })],
+    });
+    const early = project({
+      workingDir: '/early', displayName: 'early', sessions: [session({ id: 'a', createdAt: '1960-01-01T00:00:00Z' })],
+    });
+    expect(sortProjectsForSidebar([invalid, early, empty], 'created', [])).toEqual([empty, early, invalid]);
+  });
+
   it('retains an unchanged project through sidebar and main-list sorting but applies a changed order', () => {
     const older = session({ id: 'older', updatedAt: '2026-01-01T00:00:00Z' });
     const newer = session({ id: 'newer', updatedAt: '2026-01-02T00:00:00Z' });
@@ -115,12 +146,7 @@ describe('sidebar project sorting', () => {
     expect(sorted.map((p) => p.workingDir)).toEqual(['d:/école/beta', 'd:/école/alpha']);
   });
 
-  // 排序时钟 = userSendAt ?? updatedAt(以用户最近一次按下发送为主键)。原先经
-  // sortSessionsForSidebar(…, 'time') 间接验证;'time'(最早优先)2026-08-12 用户
-  // 裁决删除后,直接对时钟函数断言——不变量本身没变,只是不再借道那个档位。
   it('uses userSendAt as the sort clock, ignoring later updatedAt bumps', () => {
-    // laterSend.updatedAt 有意设得比 earlierSend 更新(模拟 agent 回复 / scheduler
-    // fire 只 bump updatedAt),验证这类改动不影响排序时钟。
     const earlierSend = session({
       id: 'earlier-send',
       userSendAt: '2026-01-05T00:00:00.000Z',
@@ -137,7 +163,6 @@ describe('sidebar project sorting', () => {
   });
 
   it('falls back to updatedAt when userSendAt is null', () => {
-    // userSendAt == null（scheduler fire / 从未发送的会话）回落到 updatedAt。
     const noSend = session({
       id: 'no-send',
       userSendAt: null,
@@ -153,7 +178,6 @@ describe('sidebar project sorting', () => {
     expect(sessionActivityMs(noSend)).toBeLessThan(sessionActivityMs(withSend));
   });
 
-  // 时间档位删除后,会话顺序由调用方(mainListModel / 上游查询)决定,本函数不再重排。
   it('keeps the incoming session order for every remaining sort mode', () => {
     const a = session({ id: 'a', userSendAt: '2026-01-10T00:00:00.000Z' });
     const b = session({ id: 'b', userSendAt: '2026-01-05T00:00:00.000Z' });
@@ -198,9 +222,6 @@ function projectKeys(projects: readonly { projectKey: string }[]): string[] {
   return projects.map((item) => item.projectKey);
 }
 
-// PR #6983 拆分：原面板缺少同一项目内 priority 状态排序覆盖。
-// 生产入口 sortProjectsForSidebar；最小失败输入是较新空闲任务 + 较旧运行任务。
-// unit tier；同时覆盖状态结束后的重排、手动项目顺序与输入不可变。
 it('sorts project-panel children by priority without changing manual project order', () => {
   const idle = session({ id: 'idle', userSendAt: '2026-03-01T00:00:00Z' });
   const running = session({ id: 'running', userSendAt: '2026-01-01T00:00:00Z' });

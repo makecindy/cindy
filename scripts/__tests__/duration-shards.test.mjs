@@ -1,13 +1,9 @@
-// Desktop CI shards are cut by measured cost (apps/desktop/src/test/vitest/timingSequencer.ts).
-// engineering-conventions.md §3 requires the union of all shards to equal the full unit tier;
-// each shard job computes the split on its own, so the result must not depend on input order.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { assignByDuration, medianWeight } from '../shared/duration-shards.mjs';
 
 const files = Array.from({ length: 41 }, (_, index) => ({
 	key: `standard:src/file-${String(index).padStart(2, '0')}.test.ts`,
-	// Repeated weights exercise the key tie-break.
 	weight: [7, 3, 3, 120, 1, 45, 3][index % 7],
 }));
 
@@ -28,9 +24,7 @@ test('balances measured cost rather than file count', () => {
 	const loads = assignByDuration(skewed, 2)
 		.map((bin) => bin.reduce((sum, file) => sum + file.weight, 0))
 		.sort((left, right) => left - right);
-	// A count split would pair the slow file with 49 fast ones (149 vs 50).
 	assert.deepEqual(loads, [99, 100]);
-	// Files without a measurement take the median; no data at all still yields a weight.
 	assert.equal(medianWeight([5, 1, 3]), 3);
 	assert.equal(medianWeight([]), 1);
 });

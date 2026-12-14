@@ -15,7 +15,6 @@ import { runSourceGit } from '../sourceGit';
 const FORK_URL = 'https://github.com/octo/cindy.git';
 const TOKEN = 'gho_fake-token-for-tests';
 
-/** Official repository, the user's fork (a bare clone) and the managed personal checkout. */
 async function fixture() {
   const userData = await mkdtemp(path.join(os.tmpdir(), 'cindy-personal-remote-'));
   const source = makeSourceCheckoutPath(userData);
@@ -29,7 +28,6 @@ async function fixture() {
   };
   const raw = (args: string[], cwd: string, extra: NodeJS.ProcessEnv = {}) =>
     runSourceGit({ ...env, ...extra }, args, cwd, AbortSignal.timeout(30_000));
-  // The controller only knows GitHub URLs; route them to the local bare fork.
   const git = async (args: string[], cwd: string, options?: PersonalRemoteGitOptions) => {
     const output = await runSourceGit(
       personalGitEnv(env, options),
@@ -86,7 +84,6 @@ async function fixture() {
     findPersonalFork: async () => undefined,
     isBuilt: () => false,
     sourceSettled: () => true,
-    // The official commit the personal branch was created from, as Settings reports it.
     officialBase: async () =>
       (
         await raw(['merge-base', 'refs/heads/cindy-personal', 'refs/remotes/origin/main'], source)
@@ -120,14 +117,12 @@ it('uploads, fast-forwards and never overwrites a fork that another computer adv
     await h.controller.settled();
     expect(h.record()).toMatchObject({ repository: 'octo/cindy', sync: 'synced' });
     expect(await h.tip(h.fork)).toBe(await h.tip(h.source));
-    // The official base is published next to it for other computers.
     expect(await h.tip(h.fork, 'refs/heads/cindy-personal-base')).toBe(
       await h.tip(h.source, 'refs/remotes/origin/main'),
     );
     expect(await h.tip(h.source, 'refs/remotes/personal/cindy-personal')).toBe(
       await h.tip(h.source),
     );
-    // The remote URL carries no credential and the local config holds no token.
     expect((await h.raw(['config', '--get', 'remote.personal.url'], h.source)).trim()).toBe(h.fork);
     expect(await h.raw(['config', '--list', '--local'], h.source)).not.toContain(TOKEN);
 
@@ -138,7 +133,6 @@ it('uploads, fast-forwards and never overwrites a fork that another computer adv
     expect(h.record().sync).toBe('synced');
     expect(await h.tip(h.fork)).toBe(await h.tip(h.source));
 
-    // Another computer pushes a newer personal version to the same fork.
     const other = path.join(h.userData, 'other');
     await h.raw(['clone', '--branch', 'cindy-personal', h.fork, other], h.userData);
     await writeFile(path.join(other, 'other.txt'), 'from another computer\n');
@@ -148,7 +142,6 @@ it('uploads, fast-forwards and never overwrites a fork that another computer adv
     const local = await h.tip(h.source);
     h.controller.sync();
     await h.controller.settled();
-    // This computer's changes are all in the newer upload: retrieve it, never overwrite it.
     expect(h.record()).toMatchObject({ sync: 'retrieved', syncedCommit: remote });
     expect(await h.tip(h.fork)).toBe(remote);
     expect(await h.tip(h.source)).toBe(remote);
@@ -185,7 +178,6 @@ it('commits legacy uncommitted personal files before uploading and can disconnec
         exitCode: 1,
       },
     );
-    // The fork itself is untouched.
     expect(await h.tip(h.fork)).toBe(await h.tip(h.source));
   } finally {
     await h.clean();
@@ -199,7 +191,6 @@ it('replaces its own upload after an official update rewrote the history, withou
     await h.controller.settled();
     const uploaded = await h.tip(h.fork);
 
-    // A repository hook that records the environment it sees whenever Git runs it.
     const marker = path.join(h.userData, 'hook-env');
     const hook = path.join(h.source, '.git', 'hooks', 'reference-transaction');
     await writeFile(hook, `#!/bin/sh\nenv >> "${marker.split(path.sep).join('/')}"\n`);
@@ -208,7 +199,6 @@ it('replaces its own upload after an official update rewrote the history, withou
     const hooksWork = existsSync(marker);
     await rm(marker, { force: true });
 
-    // Official update: the personal commit is replayed onto a newer official base.
     const official = path.join(h.userData, 'official');
     await writeFile(path.join(official, 'app.txt'), 'official update\n');
     await h.commit(official, 'official update');
@@ -238,7 +228,6 @@ it('replaces its own upload after an official update rewrote the history, withou
     expect(await h.tip(h.source, `refs/cindy-make/backups/personal-remote/${uploaded}`)).toBe(
       uploaded,
     );
-    // Local ref updates may run hooks; commands that carry the credential never do.
     expect(hooksWork).toBe(true);
     const seen = existsSync(marker) ? await readFile(marker, 'utf8') : '';
     expect(seen).not.toContain('extraheader');
@@ -252,7 +241,6 @@ it('replaces its own upload that contained a feature integration merge after an 
   const h = await fixture();
   const identity = ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid'];
   try {
-    // A completed task is integrated into the personal version as a real --no-ff merge.
     const base = await h.tip(h.source);
     await h.raw(['checkout', '-b', 'cindy-make/task'], h.source);
     await writeFile(path.join(h.source, 'feature.txt'), 'task change\n');
@@ -267,7 +255,6 @@ it('replaces its own upload that contained a feature integration merge after an 
     const uploaded = await h.tip(h.fork);
     expect(h.record()).toMatchObject({ sync: 'synced', syncedCommit: uploaded });
 
-    // The official update replays personal commits linearly; the merge commit disappears.
     const official = path.join(h.userData, 'official');
     await writeFile(path.join(official, 'app.txt'), 'official update\n');
     await h.commit(official, 'official update');
@@ -307,7 +294,6 @@ it('starts a new computer from the personal version another computer saved', asy
     await h.controller.settled();
     const saved = await h.tip(h.fork);
 
-    // A second computer prepares a fresh official checkout and connects the same account.
     const otherData = path.join(h.userData, 'second-computer');
     const otherSource = makeSourceCheckoutPath(otherData);
     await mkdir(path.dirname(otherSource), { recursive: true });
@@ -362,7 +348,6 @@ it('combines new changes from two computers and keeps a conflicting pair untouch
     const other = path.join(h.userData, 'other');
     await h.raw(['clone', '--branch', 'cindy-personal', h.fork, other], h.userData);
 
-    // Each computer adds a different change on the same official base.
     await writeFile(path.join(other, 'other.txt'), 'from another computer\n');
     await h.commit(other, 'another computer');
     await h.raw(['push', 'origin', 'cindy-personal'], other);
@@ -376,7 +361,6 @@ it('combines new changes from two computers and keeps a conflicting pair untouch
     const combined = await h.tip(h.source);
     expect(h.record()).toMatchObject({ sync: 'retrieved', syncedCommit: combined });
     expect(await h.tip(h.fork)).toBe(combined);
-    // The combined version builds on the fork's version and keeps both changes and the author.
     expect((await h.raw(['rev-parse', `${combined}^`], h.source)).trim()).toBe(remote);
     expect((await h.raw(['show', `${combined}:other.txt`], h.source)).trim()).toBe(
       'from another computer',
@@ -392,7 +376,6 @@ it('combines new changes from two computers and keeps a conflicting pair untouch
       local,
     );
 
-    // Both computers now edit the same line: nothing moves and both sides are reported.
     await h.raw(['pull', '--ff-only', 'origin', 'cindy-personal'], other);
     await writeFile(path.join(other, 'personal.txt'), 'edited over there\n');
     await h.commit(other, 'conflicting change over there');
@@ -403,7 +386,6 @@ it('combines new changes from two computers and keeps a conflicting pair untouch
     const ours = await h.tip(h.source);
     h.controller.sync();
     await h.controller.settled();
-    // Overlapping edits wait for the user to start a combine; nothing is chosen for them.
     expect(h.record().sync).toBe('needsMerge');
     expect(await h.tip(h.source)).toBe(ours);
     expect(await h.tip(h.fork)).toBe(theirs);

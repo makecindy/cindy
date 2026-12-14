@@ -18,17 +18,6 @@ import {
 import type { ChatMessage } from '../lib/makerChatStore';
 import type { Session } from '../lib/ccAgent.types';
 
-/**
- * 测试价值
- * - 生产入口与可观察结果：覆盖 Tooltip 全局事件合并与延迟挂载 Content、useSidebarMaterial
- *   忽略子元素冒泡 transition/animation、reconcileSessionListIdentity 保留未变行引用、以及
- *   markdownImageTargets / replyGalleryImages 不缓存纯文本正文、>256 条图回复不发生顺序扫描抖动且随窗口裁剪回收。
- * - Bug／规则依据：CN-YXE4-43QR / CN-ZZ97-CDC4（Tooltip 245ms、getAnimations 312ms、
- *   高频侧栏重渲染与 1.6GB 渲染内存）。
- * - 现有覆盖缺口：相邻单测仅验证交互语义，未锁住上述渲染性能与内存不变量。
- * - 最小失败输入：40 个受控 TooltipRoot 的 window.blur 监听计数、子元素 transitionrun
- *   事件、2 条会话仅改 1 条、以及 300 条无图正文进入缓存；tier: unit (jsdom)。
- */
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
@@ -86,7 +75,6 @@ describe('renderer performance regressions', () => {
     const triggerNode = screen.getByRole('button', { name: 'Action' });
     expect(screen.queryByText('Deferred tip label')).toBeNull();
 
-    // Toggling delay on Tip inside a parent Provider must not flip tree shape or remount trigger.
     rerender(view(false, 0));
     expect(screen.getByRole('button', { name: 'Action' })).toBe(triggerNode);
 
@@ -134,7 +122,6 @@ describe('renderer performance regressions', () => {
       expect(rafSpy).not.toHaveBeenCalled();
       expect(getAnimations).not.toHaveBeenCalled();
 
-      // An event targeting the sidebar shell itself still schedules tracking.
       act(() => {
         sidebar.dispatchEvent(new Event('transitionrun', { bubbles: true }));
       });
@@ -176,7 +163,6 @@ describe('renderer performance regressions', () => {
       ownershipPending: false,
     };
 
-    // Plain prose replies never enter either cache.
     for (let i = 0; i < 300; i += 1) {
       const prose = `Assistant reply ${i}: ${'x'.repeat(2048)}`;
       expect(extractCachedRenderedMarkdownImageTargets(prose, mdCache, `m-${i}`)).toEqual([]);
@@ -185,9 +171,6 @@ describe('renderer performance regressions', () => {
     expect(mdCache.size).toBe(0);
     expect(galleryCache.size).toBe(0);
 
-    // Loading >256 image-bearing replies must keep every loaded reply cached
-    // across sequential scans (no LRU thrashing) and prune evicted entries once
-    // messages leave the loaded window.
     const loadedMessages: ChatMessage[] = Array.from({ length: 280 }, (_, i) => ({
       id: `id-${i}`,
       clientId: `img-${i}`,
@@ -223,11 +206,9 @@ describe('renderer performance regressions', () => {
     const firstGalleryEntry = galleryCache.get('img-0');
     expect(firstGalleryEntry).toBeDefined();
 
-    // A second full sequential scan hits the exact cached entries without thrashing.
     collectTaskImageGallery(renderItems, () => [], replyOptions);
     expect(galleryCache.get('img-0')).toBe(firstGalleryEntry);
 
-    // Once older messages are trimmed from the loaded window, stale cache entries are evicted.
     const trimmedMessages = loadedMessages.slice(100);
     const trimmedItems = renderItems.slice(100);
     buildMessageStreamRenderProjection({

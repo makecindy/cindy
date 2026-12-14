@@ -1,4 +1,3 @@
-/** Public import projection. Source paths, credentials and configuration stay on the owning host. */
 export type CompanionImportSourceKind = 'hermes' | 'openclaw' | 'grok-bot';
 export type CompanionImportCategory = 'personality' | 'memory' | 'skills' | 'bots' | 'connections' | 'automations';
 export type CompanionImportBotPlatform = 'telegram' | 'discord' | 'feishu' | 'wecom' | 'dingtalk';
@@ -27,16 +26,11 @@ export interface CompanionImportEntry {
   name: string;
   description?: string;
   selected: boolean;
-  /** Source was paused: importing it must never enable it. */
   enabled?: boolean;
   dependsOn?: string[];
-  /** Alternative entries that supply different values for the same variable. */
   exclusiveWith?: string[];
-  /** An explicit compatibility problem, never silently discarded configuration. */
   issues?: string[];
-  /** `bots` only: messaging platform of the source bot. */
   platform?: CompanionImportBotPlatform;
-  /** `bots` only: inferred owner id on that platform; alternatives differ only by owner. */
   owner?: string;
 }
 
@@ -46,30 +40,24 @@ export interface CompanionImportPreview {
   name: string;
   avatarImageBase64?: string;
   entries: CompanionImportEntry[];
-  /** Host understands compact immutable preview-index ranges. */
   selectionRanges?: true;
-  /** Host accepts bounded selection uploads through the existing import action. */
   selectionChunks?: true;
 }
 
 export interface CompanionImportSelection {
   previewId: string;
-  /** Stable across retries and remote reconnects. */
   requestId: string;
   name: string;
   avatarImageBase64?: string;
   entryIds: string[];
-  /** Inclusive preview-index ranges, only when advertised; mutually exclusive with entryIds. */
   entryRanges?: Array<[number, number]>;
   takeover: boolean;
-  /** Save first; connection checks and source handover continue from the teammate chat. */
   deferSetup?: boolean;
 }
 
 export type CompanionImportSubmission = CompanionImportSelection | {
   selectionChunk: { id: string; offset: number; total: number; text: string };
 };
-// Even worst-case JSON escaping stays below the existing 64 KiB action budget.
 export const COMPANION_IMPORT_SELECTION_CHUNK_LENGTH = 8 * 1024;
 export function* companionImportSubmissions(selection: CompanionImportSelection, chunked = false): Generator<CompanionImportSubmission> {
   if (!chunked) { yield selection; return; }
@@ -84,7 +72,6 @@ export interface CompanionImportCheck {
   entryId: string;
   status: 'copied' | 'verified' | 'needs-attention' | 'taken-over' | 'paused';
   message?: string;
-  /** Fully written parts before an item failure; absent for old receipts. */
   progress?: { saved: number; total: number };
 }
 
@@ -94,9 +81,7 @@ export interface CompanionImportResult {
   canonicalSessionId?: string;
   status: 'running' | 'complete' | 'needs-attention';
   checks: CompanionImportCheck[];
-  /** The companion and selected content have finished their save pass. */
   saved?: boolean;
-  /** Saved definitions/content, independently of later authorization and activation. */
   savedEntryIds?: string[];
 }
 
@@ -113,7 +98,6 @@ export interface CompanionImportApi {
 
 export const companionImportCategories: CompanionImportCategory[] = ['personality', 'memory', 'skills', 'bots', 'connections', 'automations'];
 
-/** Preserve exact choices while keeping large selections below the existing action budget. */
 export function compactCompanionImportSelection(preview: CompanionImportPreview, selected: string[]): Pick<CompanionImportSelection, 'entryIds' | 'entryRanges'> {
   if (!preview.selectionRanges || selected.length < 200) return { entryIds: selected };
   const ids = new Set(selected);
@@ -128,14 +112,12 @@ export function compactCompanionImportSelection(preview: CompanionImportPreview,
     ? { entryIds: [], entryRanges: ranges } : { entryIds: selected };
 }
 
-/** An alternative already chosen within this category also satisfies its group checkbox. */
 export function areCompanionImportEntriesSelected(entries: CompanionImportEntry[], selected: string[]): boolean {
   const all = new Set(selected);
   const selectedHere = new Set(entries.filter(entry => all.has(entry.id)).map(entry => entry.id));
   return entries.every(entry => selectedHere.has(entry.id) || entry.exclusiveWith?.some(id => selectedHere.has(id)));
 }
 
-/** Reuse the existing checkboxes; bulk selection never guesses a credential account. */
 export function toggleCompanionImportEntries(entries: CompanionImportEntry[], current: string[], ids: string[], checked: boolean): string[] {
   const requested = new Set(ids);
   if (!checked) return current.filter(id => !requested.has(id));
@@ -166,23 +148,12 @@ export function companionImportIssueKey(code?: string): string {
   return 'itemAttention';
 }
 
-/** Additive read capability; older hosts continue returning the original projection. */
 export const COMPANION_IMPORT_CHUNK_PRIMITIVE = 'companion-import-chunks-v1';
 export const COMPANION_IMPORT_CHUNK_LENGTH = 256 * 1024;
 export const COMPANION_IMPORT_READ_MAX_LENGTH = 128 * 1024 * 1024;
-/**
- * Additive preview capability: the controller renders the `bots` category, and importing a
- * bot stops it in the source agent before the teammate connects it. Controllers without it
- * keep receiving those bots under `connections`, with no source stop.
- */
 export const COMPANION_IMPORT_BOTS_PRIMITIVE = 'companion-import-bots-v1';
-/**
- * Additive source capability: the controller accepts `grok-bot` sources returned by `sources`.
- * Older controllers without this primitive only receive `hermes` and `openclaw` sources.
- */
 export const COMPANION_IMPORT_GROK_BOT_PRIMITIVE = 'companion-import-grok-bot-v1';
 
-/** Transport-neutral client: Desktop and Mobile use their existing Remote Resource adapters. */
 export function remoteCompanionImportApi(
   read: (id: string) => Promise<unknown>,
   invoke: (sourceId: string, selection: CompanionImportSubmission) => Promise<unknown>,
@@ -215,9 +186,6 @@ export function remoteCompanionImportApi(
       part = await readData(`chunk:${token}:${offset}`);
     }
     const serialized = pieces.join('');
-    // Release transport chunks before materializing the full projection. Keeping
-    // pieces alive through JSON.parse retains three copies of a large preview
-    // (chunks, joined text and objects) on the controlling phone at once.
     pieces.length = 0;
     part = {};
     const result: unknown = JSON.parse(serialized);
@@ -256,7 +224,6 @@ export function remoteCompanionImportApi(
   };
 }
 
-/** Stable public reason categories, shared by Desktop/Mobile. Never display raw exceptions. */
 export function companionImportReasonKey(code?: string): string {
   const keys: Record<string, string> = {
     SOURCE_DATABASE_DRIVER_UNAVAILABLE: 'databaseDriver', SOURCE_DATABASE_UNAVAILABLE: 'databaseUnavailable',
@@ -274,12 +241,9 @@ export function companionImportReasonKey(code?: string): string {
     SOURCE_COMMAND_UNAVAILABLE: 'sourceCommand',
     SOURCE_EXPORT_INVALID: 'grokBotExportInvalid',
     SOURCE_EXPORT_CONTAINS_SECRETS: 'grokBotExportSecrets',
-    // 导入的 Telegram / Discord 机器人没能直接变成伙伴的消息平台连接(凭证仍保留给自动化投递)。
     IMPORT_IM_BOT_OWNER_MISSING: 'imBotOwnerMissing', IMPORT_IM_BOT_GATEWAY_RUNNING: 'imBotGatewayRunning',
     IMPORT_IM_BOT_IN_USE: 'imBotInUse', IMPORT_IM_BOT_CONNECT_FAILED: 'imBotConnectFailed',
-    // 原 Agent 里的机器人没能确认停下,没有接给伙伴。
     IMPORT_IM_BOT_SOURCE_STOP_UNCONFIRMED: 'imBotSourceStopUnconfirmed',
-    // 预览后原来位置上的机器人换了，没有停用它。
     IMPORT_IM_BOT_SOURCE_CHANGED: 'imBotSourceChanged',
   };
   return code && keys[code] || 'itemFailed';

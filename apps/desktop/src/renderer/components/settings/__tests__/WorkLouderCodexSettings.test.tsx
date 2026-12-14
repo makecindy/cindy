@@ -43,7 +43,6 @@ const mocks = vi.hoisted(() => ({
       distance?: number;
     }) => void
   >,
-  /** Which rule the six task keys follow; drives whether they are clickable. */
   agentSource: 'sidebar' as string,
   customAgentKeys: null as ReturnType<typeof createWorkLouderCodexDefaultSettings>['customAgentKeys'] | null,
   profiles: [] as Array<{
@@ -480,7 +479,6 @@ describe('WorkLouderCodexSettings', () => {
   it('sets all six task keys at once, since they follow one shared rule', async () => {
     render(<WorkLouderCodexSettings onBack={vi.fn()} />);
 
-    // One control for the set, not one per key.
     await chooseSelectOption(
       'settings.shortcuts.workLouderCodex.agentKeys.source.label',
       'settings.shortcuts.workLouderCodex.agentKeys.source.options.last-sent',
@@ -506,7 +504,6 @@ describe('WorkLouderCodexSettings', () => {
     mocks.agentSource = 'custom';
     render(<WorkLouderCodexSettings onBack={vi.fn()} />);
 
-    // Now each key is its own target, and its editor writes only that slot on Save.
     fireEvent.click(screen.getByRole('button', { name: /AG02/ }));
     await chooseSelectOption('settings.shortcuts.workLouderCodex.actions.choose', 'New Task');
     expect(mocks.setSettings).not.toHaveBeenCalled();
@@ -519,9 +516,6 @@ describe('WorkLouderCodexSettings', () => {
     });
   });
 
-  // Unit, the unified programmable key editor. Verifies single-dialog keyboard role traversal
-  // without focus steal or premature writes, disabled Save until buddy picked, rename/paused/unavailable
-  // handling, 2U merge disabling task role & clearing covered bindings, and local/remote grouping + snapshot order.
   it('switches roles in one dialog with keyboard focus intact, commits on Save, and handles rename/paused/unavailable', async () => {
     mocks.profiles = [{ id: 'bot_stable', name: 'Sample Buddy', enabled: true }];
     const { rerender } = render(<WorkLouderCodexSettings onBack={vi.fn()} />);
@@ -564,7 +558,6 @@ describe('WorkLouderCodexSettings', () => {
     expect(lastPatch?.layout?.slots.AG02?.action).toEqual({ type: 'bot', botId: 'bot_stable' });
     mocks.layout = lastPatch.layout!;
 
-    // Reopen and verify live rename, paused name retention, and unavailable error + role release.
     mocks.profiles = [{ id: 'bot_stable', name: 'Renamed Buddy', enabled: true }];
     rerender(<WorkLouderCodexSettings onBack={vi.fn()} />);
     fireEvent.click(screen.getByRole('button', { name: /AG02/ }));
@@ -586,7 +579,6 @@ describe('WorkLouderCodexSettings', () => {
       }) as HTMLButtonElement).disabled,
     ).toBe(true);
 
-    // Release the unavailable buddy key by switching back to Task key and saving.
     fireEvent.click(
       screen.getByRole('radio', { name: 'settings.shortcuts.workLouderCodex.agentKeys.role.task' }),
     );
@@ -600,8 +592,6 @@ describe('WorkLouderCodexSettings', () => {
     expect(releasedPatch?.layout?.slots.AG02?.action).toBeNull();
   });
 
-  // Unit, 2U merge boundaries and buddy catalog states. Verifies merged keys cannot switch to task role,
-  // merging over a buddy key clears the covered slot, and grouped/snapshot/loading/error/empty states work.
   it('enforces 2U merge buddy rules and grouped/stable/loading/error/empty buddy states', async () => {
     const defaults = createWorkLouderCodexDefaultSettings();
     mocks.layout = {
@@ -635,7 +625,6 @@ describe('WorkLouderCodexSettings', () => {
     mocks.devices = [{ deviceId: 'mac-studio', name: 'Mac Studio' }];
     const { rerender } = render(<WorkLouderCodexSettings onBack={vi.fn()} />);
 
-    // 1. Default 2U MIC key disables Task key role.
     fireEvent.click(screen.getByRole('button', { name: /^MIC/ }));
     expect(
       (screen.getByRole('radio', {
@@ -646,7 +635,6 @@ describe('WorkLouderCodexSettings', () => {
       screen.getByRole('button', { name: 'settings.shortcuts.workLouderCodex.layout.editor.cancel' }),
     );
 
-    // 2. Merging AG00 right over buddy key AG01 clears AG01 so splitting never resurrects it.
     fireEvent.click(screen.getByRole('button', { name: /AG00/ }));
     fireEvent.click(
       screen.getByRole('button', { name: 'settings.shortcuts.workLouderCodex.layout.merge.right' }),
@@ -659,13 +647,11 @@ describe('WorkLouderCodexSettings', () => {
       screen.getByRole('button', { name: 'settings.shortcuts.workLouderCodex.layout.editor.cancel' }),
     );
 
-    // 3. Duplicate local names disambiguated, snapshot-on-open freezes order, remote deviceId saved.
     fireEvent.click(screen.getByRole('button', { name: /AG02/ }));
     fireEvent.click(
       screen.getByRole('radio', { name: 'settings.shortcuts.workLouderCodex.agentKeys.role.bot' }),
     );
     const selectName = 'settings.shortcuts.workLouderCodex.actions.chooseBot';
-    // Background message updates bot_local_b activity while dialog is open; order stays frozen.
     mocks.profiles = [
       { id: 'bot_local_b', name: 'Twin', enabled: true, pinnedAt: 999, createdAt: 20, lastMessageAt: 999 },
       { id: 'bot_local_a', name: 'Twin', enabled: true, pinnedAt: 100, createdAt: 10, lastMessageAt: 100 },
@@ -689,7 +675,6 @@ describe('WorkLouderCodexSettings', () => {
       deviceId: 'mac-studio',
     });
 
-    // 4. Loading, error + retry, and empty states.
     mocks.profiles = [];
     mocks.remoteBots = [];
     mocks.profileLoadState = 'pending';
@@ -723,7 +708,6 @@ describe('WorkLouderCodexSettings', () => {
         name: /settings\.shortcuts\.workLouderCodex\.layout\.keyboard\.analogStick/,
       }),
     );
-    // One select per direction; the first is "up".
     const [up] = screen.getAllByRole('combobox', {
       name: 'settings.shortcuts.workLouderCodex.actions.choose',
     });
@@ -1078,9 +1062,6 @@ describe('WorkLouderCodexSettings', () => {
     });
   });
 
-  // Unit, modal entry consistency across both Work Louder models. Verifies all programmable
-  // keys (task, action, buddy, 2U) share the baseline "Edit key" title without visible slot IDs
-  // and consistent Cancel/Save footer, while non-key controls (analog/encoder) keep Done.
   it.each(['codex-micro', 'creator-micro-2'] as const)(
     'uses baseline Edit key title without slot IDs and consistent footer buttons per entry category for %s',
     (model) => {
@@ -1111,13 +1092,11 @@ describe('WorkLouderCodexSettings', () => {
         );
       };
 
-      // Task key, buddy key, action key, and (on Codex) 2U merged MIC key.
       assertKeyEntry(/^AG00/);
       assertKeyEntry(/^AG02/);
       assertKeyEntry(model === 'codex-micro' ? /^FAST/ : /Toggle Fast Mode/);
       if (model === 'codex-micro') assertKeyEntry(/^MIC/);
 
-      // Non-key hardware parts keep baseline WorkLouderCodexPartEditor title + single Done button.
       for (const [partButton, expectedTitle] of [
         [
           /settings\.shortcuts\.workLouderCodex\.layout\.keyboard\.analogStick/,
@@ -1225,16 +1204,13 @@ describe('WorkLouderCodexSettings', () => {
       t: t as never,
     });
 
-    // Multiple pinned buddies sort by activity (matching sidebar sortBotRoster), not pinnedAt order.
     expect(catalog.localVisible.map((entry) => entry.target.botId)).toEqual([
       'pin-more-active',
       'pin-older-active',
     ]);
-    // Online remote buddy omits redundant second-line device description.
     expect(catalog.remoteVisible).toHaveLength(1);
     expect(catalog.remoteVisible[0]?.label).toBe('VisiblePal · Mac Studio');
     expect(catalog.remoteVisible[0]?.description).toBeUndefined();
-    // Hidden remote buddy stays selectable in the Hidden group and resolves as available (not unavailable).
     expect(catalog.remoteHidden).toHaveLength(1);
     expect(catalog.remoteHidden[0]?.label).toBe('HiddenPal · Mac Studio');
     expect(catalog.remoteHidden[0]?.description).toBe(
@@ -1304,7 +1280,6 @@ describe('WorkLouderCodexSettings', () => {
 
     render(<WorkLouderCodexSettings onBack={vi.fn()} />);
 
-    // Open AG00 (currently a buddy key) and switch back to Task key without touching the custom action dropdown.
     fireEvent.click(screen.getByRole('button', { name: /^AG00/ }));
     fireEvent.click(
       screen.getByRole('radio', { name: 'settings.shortcuts.workLouderCodex.agentKeys.role.task' }),
@@ -1322,7 +1297,6 @@ describe('WorkLouderCodexSettings', () => {
     expect(firstPatch).toHaveProperty('layout');
     expect(firstPatch).not.toHaveProperty('customAgentKeys');
 
-    // Re-open AG00, switch to Task key, and actively select "New task" (null) -> must persist null.
     mocks.setSettings.mockClear();
     fireEvent.click(screen.getByRole('button', { name: /^AG00/ }));
     fireEvent.click(
@@ -1435,7 +1409,6 @@ describe('WorkLouderCodexSettings', () => {
       t: t as never,
     });
 
-    // Remote B -> Remote C migration follows latest homeDeviceId.
     const migratedBC = resolveWorkLouderBotBinding(
       { botId: 'cloud-bc', deviceId: 'mac-b' },
       catalog,
@@ -1448,14 +1421,12 @@ describe('WorkLouderCodexSettings', () => {
       target: { botId: 'cloud-bc', deviceId: 'mac-c' },
     });
 
-    // Local A -> Remote C migration follows latest homeDeviceId.
     expect(resolveWorkLouderBotBinding({ botId: 'cloud-bc' }, catalog, t as never)).toMatchObject({
       status: 'available',
       selectable: true,
       target: { botId: 'cloud-bc', deviceId: 'mac-c' },
     });
 
-    // Remote B -> Local A (active) and Remote B -> Local A (paused).
     expect(
       resolveWorkLouderBotBinding({ botId: 'cloud-back-local', deviceId: 'mac-b' }, catalog, t as never),
     ).toMatchObject({
@@ -1470,7 +1441,6 @@ describe('WorkLouderCodexSettings', () => {
       label: 'settings.shortcuts.workLouderCodex.actions.botPausedNamed:CloudPaused',
     });
 
-    // Local copy needing recovery resolves through the self-device remote recovery entry (both local & stale remote bindings).
     expect(
       resolveWorkLouderBotBinding({ botId: 'cloud-recovery' }, catalog, t as never),
     ).toMatchObject({
@@ -1486,7 +1456,6 @@ describe('WorkLouderCodexSettings', () => {
       target: { botId: 'cloud-recovery', deviceId: 'mac-a' },
     });
 
-    // In WorkLouderCodexSettings, a B->C migrated binding keeps Save enabled and upgrades deviceId to mac-c.
     mocks.cloud = cloud;
     mocks.profiles = profiles;
     mocks.remoteBots = remoteBots;

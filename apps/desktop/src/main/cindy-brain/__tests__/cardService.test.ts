@@ -1,10 +1,3 @@
-/**
- * cardService.test.ts — 意识聊天卡片供片服务单测(纯 DI,假时钟,无 Electron)。
- * 覆盖:接受链路(persist + broadcast + hasCard)、未注册/冒名/无卡槽拒、
- * 限速(首版免罚)、height clamp、finalize 宽限窗内外、sanitize 失败拒、
- * persist 失败不阻断推送。
- */
-
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -88,7 +81,6 @@ describe('GhostCardService relocation', () => {
     advance(300_000);
     svc.registerCall('tool', { ...target, toolUseId: null });
     expect(svc.reopenForTool('gh', 'old', 'tool', target)).toBe(true);
-    // Naming another card, or claiming without the reopening call, is refused and leaves the card as it was.
     expect(svc.handleCardUpdate('gh', update('old', 'moved', { supersededBy: 'other', sourceCallId: 'tool' })).reason).toBe('bad-superseded-by');
     expect(svc.handleCardUpdate('gh', update('old', 'moved', { supersededBy: 'tool' })).reason).toBe('bad-superseded-by');
     expect(svc.handleCardUpdate('gh', update('old', 'moved', { supersededBy: 'tool', sourceCallId: 'tool' })).accepted).toBe(true);
@@ -224,7 +216,6 @@ describe('GhostCardService', () => {
     expect(svc.handleCardUpdate('g1', { type: 'card-update', callId: 'c1', html: 1 }).reason).toBe(
       'bad-html',
     );
-    // v:2 = 交互卡,是合法形态(手册教作者发它);v:3 及其它非法版本才拒。
     expect(svc.handleCardUpdate('g1', update('c1', '<p>x</p>', { v: 2 })).accepted).toBe(true);
     expect(svc.handleCardUpdate('g1', update('c1', '<p>x</p>', { v: 3 })).reason).toBe(
       'bad-version',
@@ -261,7 +252,6 @@ describe('GhostCardService', () => {
       expect.objectContaining({ height: GHOST_CARD_HEIGHT_MAX }),
     );
     advance(1500);
-    // A one-line card keeps its own height instead of being padded out to a large floor.
     svc.handleCardUpdate('g1', update('c1', '<p>x</p>', { height: 44 }));
     expect(broadcast).toHaveBeenLastCalledWith(expect.objectContaining({ height: 44 }));
     advance(1500);
@@ -277,7 +267,7 @@ describe('GhostCardService', () => {
     expect(svc.finalizeCall('c1')).toBe(false);
     advance(5000);
     expect(svc.handleCardUpdate('g1', update('c1')).accepted).toBe(true);
-    advance(6000); // settle 后 11s
+    advance(6000);
     expect(svc.handleCardUpdate('g1', update('c1')).reason).toBe('too-late');
   });
 
@@ -285,9 +275,9 @@ describe('GhostCardService', () => {
     const { svc, advance } = makeService();
     svc.registerCall('c1', { ghostId: 'g1', toolUseId: null, sessionId: 's1' });
     svc.finalizeCall('c1');
-    advance(11_000); // 过 GRACE_MS
+    advance(11_000);
     expect(svc.handleCardUpdate('g1', update('c1')).reason).toBe('too-late');
-    svc.reopenForAction('c1', { ghostId: 'g1', sessionId: 's1' }); // dispatcher 在 card-action 时调
+    svc.reopenForAction('c1', { ghostId: 'g1', sessionId: 's1' });
     expect(svc.handleCardUpdate('g1', update('c1')).accepted).toBe(true);
   });
 
@@ -303,7 +293,6 @@ describe('GhostCardService', () => {
 
   it('reopenForAction 重建被清扫条目:用持久归属续会话,落该 sessionId', async () => {
     const { svc, persist } = makeService();
-    // 从未 registerCall(模拟 settle 久 / 重启后内存条目已被清扫)
     svc.reopenForAction('gone', { ghostId: 'g9', sessionId: 'sess-x' });
     expect(svc.handleCardUpdate('g9', update('gone')).accepted).toBe(true);
     await Promise.resolve();
@@ -334,18 +323,15 @@ describe('GhostCardService', () => {
   it('onActivity:重开态或显式 state 上报,未声明 state 的普通供片不报', () => {
     const onActivity = vi.fn();
     const { svc, advance } = makeService({ onActivity });
-    // 普通 tool-call 供片(无 state):不报(会话本就有真实 turn 运行态)。
     svc.registerCall('c1', { ghostId: 'g1', toolUseId: null, sessionId: 's1' });
     expect(svc.handleCardUpdate('g1', update('c1')).accepted).toBe(true);
     expect(onActivity).not.toHaveBeenCalled();
-    // 普通 tool-call 供片但显式声明 working(生成类常驻过程卡):报。
     advance(1500);
     expect(svc.handleCardUpdate('g1', update('c1', '<p>x</p>', { state: 'working' })).accepted).toBe(true);
     expect(onActivity).toHaveBeenCalledWith({
       callId: 'c1', ghostId: 'g1', sessionId: 's1', state: 'working',
     });
     onActivity.mockClear();
-    // 重开态(衍生卡位):每版被接受的更新都报,state 原样带出。
     svc.reopenForAction('c1::sp1', { ghostId: 'g1', sessionId: 's1' });
     expect(svc.handleCardUpdate('g1', update('c1::sp1', '<p>x</p>', { state: 'working' })).accepted).toBe(true);
     expect(onActivity).toHaveBeenCalledWith({
@@ -356,7 +342,6 @@ describe('GhostCardService', () => {
     expect(onActivity).toHaveBeenLastCalledWith({
       callId: 'c1::sp1', ghostId: 'g1', sessionId: 's1', state: 'done',
     });
-    // 被拒的更新(限速)不报。
     onActivity.mockClear();
     expect(svc.handleCardUpdate('g1', update('c1::sp1')).reason).toBe('rate-limited');
     expect(onActivity).not.toHaveBeenCalled();
@@ -365,16 +350,12 @@ describe('GhostCardService', () => {
   it('working 跨调用窗口:settle 过宽限后仍可供片,done 关窗,30 分钟封顶', () => {
     const { svc, advance } = makeService();
     svc.registerCall('c1', { ghostId: 'g1', toolUseId: null, sessionId: 's1' });
-    // 提交调用期间发 working 过程卡 → 开窗。
     expect(svc.handleCardUpdate('g1', update('c1', '<p>x</p>', { state: 'working' })).accepted).toBe(true);
     svc.finalizeCall('c1');
-    advance(60_000); // 远超 10s 宽限
-    // 窗口内跨调用刷进度:放行。
+    advance(60_000);
     expect(svc.handleCardUpdate('g1', update('c1', '<p>35%</p>', { state: 'working' })).accepted).toBe(true);
     advance(60_000);
-    // done 关窗(终态卡本身放行)……
     expect(svc.handleCardUpdate('g1', update('c1', '<p>ok</p>', { state: 'done' })).accepted).toBe(true);
-    // ……之后回到 settle 宽限语义:settledAt 早已过期,再更新判 too-late。
     advance(1500);
     expect(svc.handleCardUpdate('g1', update('c1')).reason).toBe('too-late');
   });
@@ -384,7 +365,6 @@ describe('GhostCardService', () => {
     svc.registerCall('c1', { ghostId: 'g1', toolUseId: null, sessionId: 's1' });
     expect(svc.handleCardUpdate('g1', update('c1', '<p>x</p>', { state: 'working' })).accepted).toBe(true);
     svc.finalizeCall('c1');
-    // 连续 working 也不能滑动续命:超封顶后拒。
     advance(30 * 60_000 + 1000);
     const r = svc.handleCardUpdate('g1', update('c1', '<p>y</p>', { state: 'working' }));
     expect(r.accepted).toBe(false);
@@ -453,7 +433,6 @@ describe('withCardToken(令牌注入纯函数)', () => {
       sessionId: 's1',
       remoteHostId: 'ssh-host-1',
     });
-    // tool 供 networkSlot 判断是否自动带 MCP Apps 手册头。
     expect(svc.inFlightCallInfoOf('c1')).toEqual({
       ghostId: 'g1',
       sessionId: 's1',
@@ -463,11 +442,9 @@ describe('withCardToken(令牌注入纯函数)', () => {
       channel: 'session',
       tool: 'open_view',
     });
-    // 交卷后:宽限窗内 callInfoOf 仍可查(卡片供片语义),但在途凭证必须失效。
     svc.finalizeCall('c1');
     expect(svc.callInfoOf('c1')).not.toBeNull();
     expect(svc.inFlightCallInfoOf('c1')).toBeNull();
-    // 重开态(card-action 换卡窗口)同样不是工具调用在途,不发凭证。
     svc.reopenForAction('c1', { ghostId: 'g1', sessionId: 's1' });
     expect(svc.inFlightCallInfoOf('c1')).toBeNull();
     expect(svc.inFlightCallInfoOf('nope')).toBeNull();
@@ -476,24 +453,17 @@ describe('withCardToken(令牌注入纯函数)', () => {
   it('脚本通道条目:callInfoOf 带出 scriptWorkdir;供片拒绝;finalize 即失在途资格', () => {
     const { svc, broadcast, advance } = makeService();
     svc.registerCall('c1', { ghostId: 'g1', toolUseId: null, sessionId: null, scriptWorkdir: 'D:\\proj', channel: 'script' });
-    // fs 槽 workdir 档凭 scriptWorkdir 定位脚本通道的写入根。
     expect(svc.callInfoOf('c1')).toEqual({ ghostId: 'g1', sessionId: null, scriptWorkdir: 'D:\\proj' });
-    // 在途期间严格查询命中(带 scriptWorkdir);交卷后立即失效——不等宽限窗、
-    // 不等懒清扫(目录授权上下文用完即废,review M1)。
     expect(svc.inFlightCallInfoOf('c1')).toEqual({ ghostId: 'g1', sessionId: null, remoteHostId: undefined, scriptWorkdir: 'D:\\proj', scriptWritePath: null, channel: 'script' });
     svc.finalizeCall('c1');
-    expect(svc.callInfoOf('c1')).not.toBeNull(); // 宽限窗:卡片供片语义保留
-    expect(svc.inFlightCallInfoOf('c1')).toBeNull(); // 目录授权:交卷即失效
-    // 脚本通道无 sessionId/toolUseId 锚点:供片拒,broadcast 不发生。
+    expect(svc.callInfoOf('c1')).not.toBeNull();
+    expect(svc.inFlightCallInfoOf('c1')).toBeNull();
     const r = svc.handleCardUpdate('g1', update('c1'));
     expect(r.accepted).toBe(false);
     expect(r.reason).toBe('script-call-no-card');
     expect(broadcast).not.toHaveBeenCalled();
-    // 拒卡后账本无卡:report-height / card-action 等邻近入口无卡可锚,
-    // 脚本条目不会经旁路入口被开出卡片面(review)。
     expect(svc.hasCard('c1')).toBe(false);
-    // 条目最终随「宽限窗过期 + 下一次写操作触发懒清扫」回收(账本卫生)。
-    advance(31_000); // > SWEEP_MIN_INTERVAL_MS(30s) 且 > GRACE_MS(10s)
+    advance(31_000);
     svc.registerCall('c2', { ghostId: 'g1', toolUseId: null, sessionId: null, scriptWorkdir: 'D:\\proj', channel: 'script' });
     expect(svc.callInfoOf('c1')).toBeNull();
   });

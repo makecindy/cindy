@@ -71,11 +71,6 @@ async function withLanguage<T>(language: string, run: () => T | Promise<T>): Pro
   }
 }
 
-/**
- * fileChange 多文件短语必须整句取词:ja 语序是「N ファイルを更新」、ko 是
- * 「파일 N개 업데이트」,按「动词 + 文件数」拼接会拼出不成句的
- * 「更新 2 ファイル」/「업데이트 파일 2개」。
- */
 describe('多文件 fileChange 短语按语言整句取词', () => {
   const expected: Record<string, string> = {
     en: 'Updated 2 files',

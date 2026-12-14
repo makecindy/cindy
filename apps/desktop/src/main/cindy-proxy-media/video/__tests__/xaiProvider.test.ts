@@ -1,9 +1,3 @@
-/**
- * xAI video provider contract: SuperGrok OAuth stays in Main, Cindy's normalized
- * video params map to the async xAI API, and account switches fail closed across
- * submit/poll/download.
- */
-
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -45,8 +39,6 @@ describe('xAI video provider · capabilities', () => {
       modelAliases: [XAI_VIDEO_CATALOG_MODEL_ID, 'xai/grok-imagine-video-1.5'] })).toThrow('分别注册');
   });
 
-  // #11243 / unit: verify the serialized first/last frame request through
-  // submit, not just the advertised image count; classic inputs stay rejected.
   it('submits both frame pins for 1.5 and never silently drops the last image', async () => {
     const fetchImplementation = vi.fn<typeof fetch>(async () => Response.json({ request_id: 'frames-task' }));
     const alias = 'xai/grok-imagine-video-1.5';

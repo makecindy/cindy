@@ -17,7 +17,6 @@ import duneSphere from '@/assets/wallpapers/thumbnails/dune-sphere.webp';
 import oceanClouds from '@/assets/wallpapers/thumbnails/ocean-clouds.webp';
 import roseQuartz from '@/assets/wallpapers/thumbnails/rose-quartz.webp';
 
-/** All official originals use the main-process downloader; only previews are bundled. */
 export function isCdnWallpaper(id: WallpaperId): id is keyof typeof wallpaperManifest {
   return (
     Object.hasOwn(wallpaperManifest, id) &&
@@ -32,7 +31,6 @@ export function isSceneWallpaper(id: WallpaperId): boolean {
   );
 }
 
-/** Decorative artwork; the application applies a theme-derived readability veil. */
 const BUILTIN_WALLPAPER_BACKGROUNDS: Partial<Record<WallpaperId, string>> = {
   'cindy-window': `url("${cindyWindow}")`,
   'cindy-studio': `url("${cindyStudio}")`,

@@ -1,10 +1,3 @@
-/**
- * useSessionTokens — 订阅当前 session 的"终身累计 token"。
- *
- * Codex 订阅模式没有 per-session USD 实报，tooltip 使用 token 累计辅助解释
- * 每条消息的价值估算。数据来源与 useSessionSpend 同形：session 初值 + main 推送。
- */
-
 import { useEffect, useState } from 'react';
 import { isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
 

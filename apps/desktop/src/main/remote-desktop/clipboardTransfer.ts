@@ -7,7 +7,6 @@ import {
   type RemoteClipboardContent,
 } from '@cindy/device-link';
 
-/** One bounded transfer per controller, released after 60s idle. Payloads never reach disk/logs. */
 export class ClipboardTransfer {
   private value: {
     id: string;
@@ -98,12 +97,10 @@ export class ClipboardTransfer {
     }
     if (request.action === 'read' && value.direction === 'copy') {
       if (request.offset >= value.length) throw new Error('INVALID_REQUEST');
-      this.timer?.refresh(); // Slow links may need more than a minute for a complete item.
+      this.timer?.refresh();
       return { data: value.data.slice(request.offset, request.offset + CLIPBOARD_CHUNK_CHARS) };
     }
     if (request.action === 'write' && value.direction === 'paste') {
-      // A lost peer acknowledgement may replay this staging chunk over WSS.
-      // Only byte-identical, fully written ranges are idempotent; commit stays single-use.
       if (request.offset < value.data.length && request.offset + request.data.length <= value.data.length &&
         value.data.slice(request.offset, request.offset + request.data.length) === request.data) {
         this.timer?.refresh();
@@ -119,7 +116,7 @@ export class ClipboardTransfer {
       return { ok: true };
     }
     if (request.action === 'commit' && value.direction === 'paste') {
-      this.reset(); // Consume before any side effect: a repeated commit cannot paste twice.
+      this.reset();
       if (value.data.length !== value.length) throw new Error('INVALID_REQUEST');
       const content = parseClipboardContent(value.data);
       const receipt = await (value.sync

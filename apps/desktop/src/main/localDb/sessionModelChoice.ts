@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { sanitizeModelGroupSelection, type ModelGroupDeferredChoice, type ModelGroupSelection } from '../../shared/modelGroups.js';
 import { sanitizeModelGroupDeferredChoice, sanitizeTaskEffortLevel, type AppliedModelGroupBinding } from '../model-groups/sessionBindings.js';
-import { sanitizePendingRemoteModelChoice } from '../maker-ipc/pendingRemoteModelChoice.js';
+import { sanitizePendingManualModelChoice } from '../maker-ipc/pendingRemoteModelChoice.js';
 import type { PendingAgentSwitchIntent } from '../maker-ipc/sessionAgentSwitchHandler.js';
 import type { ScheduledBaselinePermissionMode } from '../../shared/scheduledModelBaseline.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -39,7 +39,7 @@ export function parseSessionModelChoice(raw: string | null): StoredSessionModelC
     if (data?.schema !== 1 || typeof data.revision !== 'string') return null;
     const { kind, revision } = data;
     if (kind === 'manual') {
-      const intent = sanitizePendingRemoteModelChoice(data.intent);
+      const intent = sanitizePendingManualModelChoice(data.intent);
       return intent ? { raw, revision, choice: { kind, intent } } : null;
     }
     if (kind === 'route') {
@@ -71,20 +71,14 @@ function expectedChoiceClause(expected?: string | null) {
     : expected === undefined ? undefined : eq(sessions.pendingModelChoice, expected);
 }
 
-/** Landing a choice changes the runtime, so it only happens on an active task. */
 export function sessionChoicePredicate(sessionId: string, expected?: string | null) {
   return and(eq(sessions.id, sessionId), eq(sessions.status, 'active'), expectedChoiceClause(expected));
 }
 
-/**
- * A choice the user stages for the next send also belongs to an archived task: that send
- * restores the task before it applies the choice. Deleted tasks never keep one.
- */
 function stagedSessionChoicePredicate(sessionId: string, expected?: string | null) {
   return and(eq(sessions.id, sessionId), inArray(sessions.status, ['active', 'archived']), expectedChoiceClause(expected));
 }
 
-// This value and its matching predicate go into the same UPDATE as the runtime route.
 export function landedModelChoice(commit: SessionModelChoiceCommit): string {
   const current = parseSessionModelChoice(commit.expected);
   assertModelChoiceCurrent(current !== null && current.choice.kind !== 'applied');
@@ -113,16 +107,15 @@ export async function finalizeAppliedSessionModelChoice(
   store: Pick<ReturnType<typeof createSessionModelChoiceStore>, 'read' | 'clear'>,
   sessionId: string,
   applyBinding: (binding: SessionModelChoiceCommit['binding']) => void,
+  knownChoice?: StoredSessionModelChoice,
 ): Promise<void> {
-  const record = await store.read(sessionId);
+  const record = knownChoice ?? await store.read(sessionId);
   if (record?.choice.kind !== 'applied') return;
   applyBinding(record.choice.binding);
-  await store.clear(sessionId, record.raw);
+  assertModelChoiceCurrent(await store.clear(sessionId, record.raw));
 }
 
 export function createSessionModelChoiceStore(db: () => Pick<DbClient, 'drizzle'>) {
-  // Only on a failed update: a missing task or a task that must be restored first is not
-  // "the selection changed", and reporting it as a Harness switch misleads the user.
   const assertUpdated = async (sessionId: string, updated: boolean, landing: boolean) => {
     if (updated) return;
     const [row] = await db().drizzle.select({ status: sessions.status }).from(sessions)
@@ -139,8 +132,8 @@ export function createSessionModelChoiceStore(db: () => Pick<DbClient, 'drizzle'
         .where(stagedSessionChoicePredicate(sessionId)).limit(1);
       return parseSessionModelChoice(row?.raw ?? null);
     },
-    async write(sessionId: string, choice: SessionModelChoice, expected?: string) {
-      const intent = choice.kind === 'manual' ? sanitizePendingRemoteModelChoice(choice.intent) : undefined;
+    async write(sessionId: string, choice: SessionModelChoice, expected?: string | null) {
+      const intent = choice.kind === 'manual' ? sanitizePendingManualModelChoice(choice.intent) : undefined;
       if (choice.kind === 'manual' && !intent) throwIpcError('INVALID_PARAMS', 'Invalid pending model choice');
       const raw = encode(intent ? { kind: 'manual', intent } : choice);
       invalidateSessionGetFlight(sessionId);

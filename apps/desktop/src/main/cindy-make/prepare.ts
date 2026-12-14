@@ -9,9 +9,6 @@ import { makeToolCatalog } from './toolCatalog.js';
 import { installMakeTool } from './toolInstaller.js';
 import type { MakeToolchainEnvironment } from './toolchainEnvironment.js';
 
-/** Native Make's first stage: check, provision missing portable tools, automatically recheck.
- * OS-level compiler/Git prerequisites stay visible for system installation; no admin shell runs.
- */
 export async function prepareCindyMakeEnvironment(
   runId: string,
   env: MakeToolchainEnvironment,
@@ -22,7 +19,6 @@ export async function prepareCindyMakeEnvironment(
 ): Promise<MakeDoctorReport> {
   let report: MakeDoctorReport;
   const receive = (snapshot: MakeDoctorReport) => {
-    // A completed diagnostic pass is not the end of preparation.
     report = { ...snapshot, mode: 'prepare', status: 'running' };
     onProgress(report);
   };
@@ -42,9 +38,7 @@ export async function prepareCindyMakeEnvironment(
   if (canInstall && !signal.aborted) {
     for (const artifact of makeToolCatalog(env.platform, env.arch)) {
       if (signal.aborted) break;
-      // Recheck after each dependency install: e.g. pnpm may simply have lacked Node.
       if (report.checks.find((row) => row.id === artifact.id)?.status === 'passed') continue;
-      // LFS cannot be used or verified until system Git is installed.
       if (
         artifact.id === 'gitLfs' &&
         report.checks.find((row) => row.id === 'git')?.status !== 'passed'

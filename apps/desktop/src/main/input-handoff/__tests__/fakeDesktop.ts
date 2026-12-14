@@ -7,16 +7,10 @@ const node = (ref: string, role: string, extra: Partial<NativeAxNode> = {}): Nat
 
 export type FakeStage = 'choose' | 'account' | 'password' | 'consent' | 'done';
 
-/**
- * A generic sign-in: pick a method (buttons only) → account name in the app →
- * password on the browser's sign-in page → consent (buttons only) → back in the app.
- * Only the account and password steps have anything for the owner to type.
- */
 export function fakeDesktop(options: {
   pictures?: boolean;
   live?: boolean;
   start?: FakeStage;
-  /** The app turns the account down: pressing Next leaves the form as it was. */
   rejects?: boolean;
 } = {}) {
   let stage: FakeStage = options.start ?? 'account';
@@ -31,7 +25,6 @@ export function fakeDesktop(options: {
     frontmost: inBrowser() || switched ? 20 : 10,
     apps: [
       { ...app, windows: [{ index: 0, title: stage === 'done' ? 'Example' : 'Sign in', frame: [0, 0, 800, 600], focused: true, minimized: false }] },
-      // The browser was already open; the app opening the sign-in page turns its window into that page.
       { ...browser, windows: [{ index: 0, title: stage === 'choose' || stage === 'account' ? 'New Tab' : 'Sign in - Example', frame: [0, 0, 800, 600], focused: true, minimized: false }] },
       { pid: 1, app: 'Cindy', bundleId: 'host', windows: [{ index: 0, title: 'Cindy', frame: [0, 0, 1, 1], focused: true, minimized: false }] },
     ],
@@ -94,7 +87,6 @@ export function fakeDesktop(options: {
             return { jpeg: Buffer.from(`picture-of-${stage}`), width: 800, height: 600, area: frame, windowFrame: frame };
           },
           focusedField: async () => ({ editable: false, secure: false }),
-          // A tap on the main button (bottom right of the picture) moves on like pressing it.
           pointer: async (request: PointerRequest) => {
             pointers.push(request);
             if (request.kind === 'tap' && request.point[0] > 400) {
@@ -120,11 +112,9 @@ export function fakeDesktop(options: {
     pointers,
     raised,
     stage: () => stage,
-    /** The owner, at the computer, switches to the browser they already had open. */
     switchToBrowser: () => {
       switched = true;
     },
-    /** The owner (in the live view) or the agent moved the screen on, outside the card. */
     advanceOutside: (next: FakeStage) => {
       stage = next;
     },

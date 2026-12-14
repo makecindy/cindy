@@ -4,8 +4,6 @@ import { withProviderResponseDiagnostics } from '../authProviderResponse';
 import { mapLoginProvidersLoadFailure } from '../authStartupGate';
 import { loginPreparingErrorState } from '../../shared/authIpc';
 
-// #10617: real client + host adapter, unit tier. Existing JSON failures did not
-// exercise a proxy HTML response, its safe log or HTTP presentation metadata.
 function setup(body: string, status = 418, headers: Record<string, string> = {}) {
   const report = vi.fn();
   const fetch = vi.fn(async () => new Response(body, { status, headers }));
@@ -40,8 +38,6 @@ describe('public providers response diagnostics', () => {
     expect(report.mock.calls[0][0].bodyPrefix).not.toMatch(/[\r\n]/);
   });
 
-  // Review #10627: output truncation did not bound synchronous redaction work.
-  // One character above the diagnostic budget must omit the whole unsafe value.
   it('omits oversized diagnostics while preserving the responder and HTTP failure', async () => {
     const body = '<html>password=private-secret'.padEnd(16 * 1024 + 1, 'x');
     const { client, report, fetch } = setup(body, 418, { server: 'edge-proxy', via: '1.1 gateway' });

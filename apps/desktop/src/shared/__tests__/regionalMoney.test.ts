@@ -139,8 +139,6 @@ describe('regional money', () => {
     });
   });
 
-  // 单测：展示侧跨币种双向换算覆盖 USD↔CNY、同币种透传与零金额不误标 fixed-fx；
-  // 没有服务端汇率时用兜底值。
   it('converts display money bidirectionally without tainting same-currency or zero amounts', () => {
     expect(convertMoneyForDisplay(usdMoney(10), 'USD')).toEqual(usdMoney(10));
     expect(convertMoneyForDisplay(cnyActual(0), 'USD')).toEqual({
@@ -167,24 +165,17 @@ describe('regional money', () => {
     expect(toUsd.amount).toBeCloseTo(67 / FALLBACK_USD_TO_CNY_RATE);
   });
 
-  // 单测：依据是「汇率由服务端每日下发、不写死」。覆盖缺口：此前换算只用固定 6.7。
-  // 最小失败输入：采用 7.25 后 10 USD 仍按 67 CNY 换算。tier: unit。
   it('converts with the latest server-provided rate and ignores an older one', () => {
     expect(applyUsdCnyRate({ rate: 7.25, publishedAt: '2026-12-05T00:00:00Z' })).toBe(true);
     expect(convertMoneyForDisplay(usdMoney(10), 'CNY').amount).toBeCloseTo(72.5);
     expect(convertMoneyForDisplay(cnyActual(72.5), 'USD').amount).toBeCloseTo(10);
-    // 磁盘里更早的值不能覆盖本次目录刚下发的新值。
     expect(applyUsdCnyRate({ rate: 6.9, publishedAt: '2026-12-01T00:00:00Z' })).toBe(false);
     expect(convertMoneyForDisplay(usdMoney(10), 'CNY').amount).toBeCloseTo(72.5);
-    // 明显错位的值（反向汇率）不采用。
     expect(applyUsdCnyRate({ rate: 0.14, publishedAt: '2026-12-06T00:00:00Z' })).toBe(false);
-    // 远在未来的发布时间只能是数据错误：采用后会被落盘并挡住之后所有正常汇率。
     expect(applyUsdCnyRate({ rate: 7.3, publishedAt: '2999-01-01T00:00:00Z' })).toBe(false);
     expect(convertMoneyForDisplay(usdMoney(10), 'CNY').amount).toBeCloseTo(72.5);
   });
 
-  // 单测：依据是「海外按美元、混合合计换成美元、单币种保留原币」的产品决定（2026-12-05）。
-  // 最小失败输入：同时有 USD 与 CNY 时仍返回账号结算币种 CNY。tier: unit。
   it('keeps a single currency and shows mixed USD/CNY totals in USD', () => {
     expect(aggregateDisplayCurrency([], 'CNY')).toBe('CNY');
     expect(aggregateDisplayCurrency(['CNY', 'CNY'], 'USD')).toBe('CNY');

@@ -1,5 +1,3 @@
-//! 自研核心和真实 KCP 的对比表。
-
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -37,7 +35,6 @@ const SEEDS: u64 = 16;
 
 fn measure<P: Peer>(make: impl Fn() -> P, link: &LinkProfile, back: &LinkProfile) -> Summary {
     let payload = 8 * 1024 * 1024u64;
-    // 给足 10 分钟：KCP 重传间隔能退避到 60 秒，不能因为判据严就算它失败。
     let workload = Workload { a_to_b_bytes: payload, write_chunk: 4096, stall_limit_us: 600_000_000, ..Workload::default() };
     let runs: Vec<_> = (1..=SEEDS).map(|seed| run(make(), make(), link.clone(), back.clone(), &workload, seed)).collect();
     let unfinished = runs.iter().filter(|outcome| !outcome.finished).count();
@@ -53,7 +50,6 @@ fn measure<P: Peer>(make: impl Fn() -> P, link: &LinkProfile, back: &LinkProfile
     for seed in 1..=SEEDS {
         let report = run_interactive(make(), make(), link.clone(), back.clone(), 2_000, 200, 20_000, seed);
         undelivered += report.sent - report.delivered;
-        // 最后一条发出 30 秒后还没到的算没送达，延迟按无穷大计入分位数。
         latency.samples_us.extend(std::iter::repeat_n(u64::MAX, report.sent - report.delivered));
         latency.wire_bytes += report.wire_bytes;
         latency.samples_us.extend(report.samples_us);
@@ -79,7 +75,6 @@ fn print_row(name: &str, s: &Summary) {
     );
 }
 
-/// 内存直连、不模拟网络，测单核每秒能处理多少数据：这是实现本身的 CPU 成本。
 fn cpu_bench<P: Peer>(mut a: P, mut b: P, megabytes: u64, drop_every: u64) -> f64 {
     let total = megabytes * 1024 * 1024;
     let chunk = vec![7u8; 16 * 1024];
@@ -133,10 +128,8 @@ fn core_for_cpu() -> CorePeer {
     peer
 }
 
-/// 每个场景的各个实现互不相关，按 CPU 核数并行跑。虚拟时钟下结果和串行完全一样。
 fn measure_all(rows: &[Scenario], window: u32) -> Vec<Vec<Summary>> {
     let core_config = Config { send_window: window, recv_window: window, send_buffer_bytes: 4 << 20, ..core_config() };
-    // KCP 代码与网络模型都未变时，设 AGENT_NET_KCP=none 只跑自己，再和同模型的完整对照比。
     let variants: &[KcpVariant] = if std::env::var("AGENT_NET_KCP").is_ok_and(|value| value == "none") { &[] } else { &KcpVariant::ALL };
     let implementations = 1 + variants.len();
     let jobs = rows.len() * implementations;
@@ -168,16 +161,12 @@ fn measure_all(rows: &[Scenario], window: u32) -> Vec<Vec<Summary>> {
     (0..rows.len()).map(|_| results.by_ref().take(implementations).collect()).collect()
 }
 
-/// 差距在 1% 以内算打平：8 个种子的平均值本身就有这么大的波动。
 fn compare_table(title: &str, window: u32) {
     println!("{title}");
     let mut wins = [0u32; 5];
     let mut ties = [0u32; 5];
     let mut losses = Vec::new();
-    // 和每种配置单独比时，agent-net 的胜、平、负项数。
     let mut versus = vec![[0u32; 3]; KcpVariant::ALL.len()];
-    // 调参期间设 AGENT_NET_TUNING=1，留出场景连跑都不跑，避免看到结果后下意识往那边调。
-    // AGENT_NET_FILTER 只跑名字含这些子串的场景，用逗号分开。
     let tuning = std::env::var_os("AGENT_NET_TUNING").is_some();
     let filters: Vec<String> = std::env::var("AGENT_NET_FILTER").map(|value| value.split(',').map(str::to_owned).collect()).unwrap_or_default();
     let rows: Vec<_> = scenarios()
@@ -241,8 +230,6 @@ fn compare_table(title: &str, window: u32) {
 pub fn main() {
     println!("agent-net 策略 {:?}；每场景 {SEEDS} 个种子", core_config().recovery_policy);
     println!("网络模型 {}", agent_net_sim::NETWORK_MODEL);
-    // 对比用虚拟时钟，机器忙不影响结果；CPU 测速不行，要单独在空闲时跑。
-    // AGENT_NET_WINDOWS=1024 只跑一种窗口；AGENT_NET_NO_CPU=1 跳过 CPU 测速。
     let windows = std::env::var("AGENT_NET_WINDOWS").unwrap_or_else(|_| "128,1024".into());
     if std::env::var_os("AGENT_NET_CPU_ONLY").is_none() {
         if windows.split(',').any(|window| window == "128") {

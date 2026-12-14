@@ -1,7 +1,3 @@
-/** Synthetic before/after comparison of history projection; no app/profile access.
- * Run at repo root: node apps/desktop/scripts/benchmark-history-projection.mjs [baseline-ref]
- * Timing belongs here rather than in unit tests. Report medians, not pass/fail thresholds.
- */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -35,7 +31,6 @@ async function bundle(label) {
 
 async function compare(name, before, after) {
   assert.deepEqual(await before(), await after(), `${name}: output differs`);
-  // Alternate order to reduce warmup/order effects. These are diagnostic timings.
   const samples = { before: [], after: [] };
   for (let round = 0; round < 9; round++) {
     for (const label of round % 2 ? ['after', 'before'] : ['before', 'after']) {

@@ -1,11 +1,3 @@
-/**
- * UsageDeviceSelect — 用量历史的设备范围选择: 所有设备 (默认, 合并) / 本机 / 其它电脑。
- *
- * 选项与状态说明由 main 返回的 payload.devices 驱动 (见 main/usage/peerUsageSync.ts)。
- * 其它电脑的数据来自最近一次成功读取, 每项下方注明「数据截至」或读不到的原因,
- * 让用户知道合计里包含到哪一刻。外观沿用同页时间范围选择器。
- */
-
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { SelectParts as Select, SELECT_WIDTHS } from '@/components/ui/select';
@@ -18,20 +10,14 @@ export const USAGE_DEVICE_ALL = 'all';
 export const USAGE_DEVICE_LOCAL = 'local';
 
 export interface UsageDeviceOption {
-  /** 传给 useUsageHistory 的 device 值。 */
   value: string;
   device: UsageHistoryDevice | null;
 }
 
-/**
- * 其它电脑只列出读到过用量的那些 (有「数据截至」): 从未读到的电脑对合计没有贡献,
- * 列出来只是一排「暂无数据」噪音 (所有者 2026-09-26 裁决)。
- */
 function hasPeerData(device: UsageHistoryDevice): boolean {
   return !device.isSelf && device.syncedAt !== null;
 }
 
-/** 本机排第一, 其它电脑按名称排序; 手机不参与 (main 侧已过滤)。 */
 export function buildUsageDeviceOptions(
   devices: readonly UsageHistoryDevice[],
 ): UsageDeviceOption[] {
@@ -44,12 +30,10 @@ export function buildUsageDeviceOptions(
   ];
 }
 
-/** 至少有一台其它电脑时才值得显示选择器。 */
 export function hasPeerUsageDevices(devices: readonly UsageHistoryDevice[] | undefined): boolean {
   return Boolean(devices?.some(hasPeerData));
 }
 
-/** 合并范围里有设备读不到最新数据 (离线、未授权、需要更新、失败)。 */
 export function hasIncompleteUsageDevices(
   devices: readonly UsageHistoryDevice[] | undefined,
 ): boolean {
@@ -112,8 +96,6 @@ export function UsageDeviceSelect({
 
   return (
     <Select.Root value={value} onValueChange={onValueChange}>
-      {/* Shared Select trigger (secondary Button, 36px pill) at the 220px width preset;
-          SelectParts keeps the two-line options the shared Select does not render. */}
       <Select.Trigger data-settings-search-action="Choose which devices the usage history covers" asChild>
         <Button data-settings-search-action="Choose which devices the usage history covers"
           pressFeedback={false}
@@ -143,7 +125,6 @@ export function UsageDeviceSelect({
               const sub = detail(option.device);
               return (
                 <Select.Item key={option.value} value={option.value} className={itemClassName}>
-                  {/* DESIGN §4:面板与触发器等宽;长设备名截断,状态说明在面板内换行。 */}
                   <span className="flex min-w-0 flex-col">
                     <span className="truncate">
                       <Select.ItemText>{label(option)}</Select.ItemText>

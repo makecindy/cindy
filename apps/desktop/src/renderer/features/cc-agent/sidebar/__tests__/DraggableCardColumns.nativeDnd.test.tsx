@@ -59,8 +59,6 @@ afterEach(() => {
 });
 
 describe('DraggableCardColumns native drop disposition', () => {
-  // #11289 review: cancel a live native cross-column drag before React applies
-  // the new order. Completed-drop tests do not cover a mode change mid-drag.
   it('restores the card before a sort-mode change moves it to another column', () => {
     const onReorder = vi.fn();
     const renderColumns = (items: string[], disabled = false) => (
@@ -85,7 +83,6 @@ describe('DraggableCardColumns native drop disposition', () => {
     sortableMock.MockSortable.dragged = moved;
     callback<() => void>(instance.options, 'onStart')();
     second.append(moved);
-    // Sortable's native path handles dragend on the dragged card.
     moved.addEventListener('dragend', () => {
       callback<(event: SortableEvent) => void>(instance.options, 'onEnd')({
         item: moved, from: first, to: second, oldIndex: 0, newIndex: 2, newDraggableIndex: 2,
@@ -93,7 +90,6 @@ describe('DraggableCardColumns native drop disposition', () => {
       sortableMock.MockSortable.active = null;
       sortableMock.MockSortable.dragged = null;
     }, { once: true });
-    // An internal hover/drop target must not turn programmatic cancellation into a save.
     moved.dispatchEvent(new Event('drop', { bubbles: true }));
     cancelActiveSortable('[data-sortable-scope="pinned"]');
 
@@ -105,8 +101,6 @@ describe('DraggableCardColumns native drop disposition', () => {
     expect(columnIds(second)).toEqual(['a', 'c']);
   });
 
-  // 用户回归：卡片多列不能在自动排序时提交拖拽。旧测试只区分内外部落点；
-  // 最小输入为两列卡片，在 disabled 状态收到内部 drop，再恢复手动拖拽；unit。
   it('rejects reordering while disabled and permits it after re-enabling', () => {
     const onReorder = vi.fn();
     const props = {

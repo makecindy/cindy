@@ -133,9 +133,7 @@ export function WorkLouderCodexActionSelect({
   emptyLabel: string;
   allowTasks?: boolean;
   allowKeycaps?: boolean;
-  /** Only physical keys can hold-to-talk; stick, encoder, and task editors omit it. */
   allowVoice?: boolean;
-  /** Analog stick directions and encoder gestures explicitly forbid bot bindings. */
   allowBot?: boolean;
   botCatalog?: WorkLouderBotCatalog;
   onChange(action: WorkLouderCodexAction | null): void;
@@ -147,14 +145,12 @@ export function WorkLouderCodexActionSelect({
     {
       options: [
         { value: 'none', label: emptyLabel },
-        // Hold-to-talk voice on a physical key — how blank-cap boards bind it.
         ...(allowVoice
           ? [{ value: 'voice', label: t('settings.shortcuts.workLouderCodex.actions.voice') }]
           : []),
       ],
     },
   ];
-  // Preserve display/unbinding if a legacy saved custom task slot already holds a bot action.
   if (allowBot && effectiveAction?.type === 'bot') {
     const resolved = botCatalog
       ? resolveWorkLouderBotBinding(

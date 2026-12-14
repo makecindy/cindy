@@ -1,7 +1,5 @@
 import { execFileSync } from 'node:child_process';
 
-// Test-owned subprocesses only. Chrome starts a separate process group, so killing
-// just the probe's group is insufficient: discover descendants before orphaning them.
 export function terminateTestProcess(child) {
   if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
   if (process.platform === 'win32') {
@@ -20,7 +18,6 @@ export function terminateTestProcess(child) {
       for (const [pid, parent] of rows) if (parent === owned[index] && !owned.includes(pid)) owned.push(pid);
     }
     for (const pid of owned.reverse()) {
-      // Also includes children spawned into an owned group after the snapshot.
       kill(-pid, 'SIGKILL');
       kill(pid, 'SIGKILL');
     }

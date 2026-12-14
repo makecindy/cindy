@@ -4,7 +4,6 @@ import { formatFileLocation } from '../lib/fileLocation';
 import { splitLocalLineSuffix } from '../lib/markdownTarget';
 
 describe('file reference clipboard locations', () => {
-  // These are logical paths belonging to the source machine, not the test host.
   it.each([
     ['/repo', '/repo/src/example.ts', 42, undefined, 'src/example.ts:42'],
     ['/repo/', '/repo/./src/example.ts', 42, 7, 'src/example.ts:42:7'],

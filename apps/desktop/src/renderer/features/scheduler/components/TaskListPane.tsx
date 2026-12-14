@@ -1,85 +1,193 @@
-/**
- * TaskListPane — 左侧任务列表面板
- * ---------------------------------------------------------------------------
- * 设计稿：右侧 1px Board 边，顶部 status 筛选 popover + 数量徽标，
- * 然后是可滚动的 cell 列表。
- *
- * 宽度：默认 300，由父级通过 useHorizontalResize 控制（拖拽 + 持久化），
- *      sidebar 同款 4px hit-area handle，hover 出 1px 高亮线，双击重置。
- *
- * 排序、过滤、selectedId 都在 SchedulerPage 处理；本组件只负责渲染。
- */
-
-import { useCallback, useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight, ExternalLink, RefreshCw, SquarePen } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import {
+  CheckCheck,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  ExternalLink,
+  RefreshCw,
+  Search,
+  SquarePen,
+  X,
+} from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
+import { Spinner } from '@/components/ui/spinner';
 import { normalizeWorkingDir } from '@/features/cc-agent/lib/projectGrouping';
+import { DeviceIcon } from '@/features/remote-device/DeviceIcon';
 import { useProjectLabel } from '../hooks/useProjectLabel';
-import type { Schedule, SchedulerRuntimeSnapshot } from '@cindy/maker-scheduler';
+import type { SchedulerRuntimeSnapshot } from '@cindy/maker-scheduler';
 
 import { TaskListCell } from './TaskListCell';
-import { TaskListFilterPopover, type StatusFilter } from './TaskListFilterPopover';
+import { STATUS_VALUES, type StatusFilter } from '../lib/statusFilter';
+import {
+  LOCAL_SCHEDULE_DEVICE,
+  type ScopedSchedule,
+} from '../lib/schedulerTransport';
 
 const COLLAPSE_KEY = 'xdt:scheduler.collapsedProjects';
+const DEVICE_COLLAPSE_KEY = 'xdt:scheduler.collapsedDevices';
 const OTHER_GROUP_KEY = 'other';
 const DIALOGUE_GROUP_KEY = 'dialogue';
 
+export interface TaskListDeviceSection {
+  sectionKey: string;
+  deviceId: string | null;
+  name: string;
+  platform: string | null;
+  online: boolean;
+  loading: boolean;
+  loadedOnce: boolean;
+  error: string | null;
+  items: ScopedSchedule[];
+}
+
 interface Props {
-  schedules: Schedule[];
-  selectedId: string | null;
+  items: ScopedSchedule[];
+  showDeviceHeaders?: boolean;
+  deviceSections?: readonly TaskListDeviceSection[];
+  selectedKey: string | null;
   unreadRunCounts: ReadonlyMap<string, number>;
-  onSelect: (s: Schedule) => void;
-  /** 当前 status 筛选值；默认 'active'。 */
+  onSelect: (item: ScopedSchedule) => void;
   statusFilter: StatusFilter;
-  /** Status 筛选变化回调。 */
   onStatusFilterChange: (v: StatusFilter) => void;
-  /** Cell 右键菜单的动作回调，转发给 TaskListCell。 */
-  onTogglePause: (s: Schedule) => void | Promise<void>;
-  onDelete: (s: Schedule) => void | Promise<void>;
-  onRename?: (s: Schedule, newName: string) => void | Promise<void>;
-  onPromoteToProject?: (s: Schedule) => void | Promise<void>;
-  onEditProjectSchedule?: (s: Schedule) => void | Promise<void>;
-  onCloneToUser?: (s: Schedule) => void | Promise<void>;
-  onRemoveProjectSchedule?: (s: Schedule) => void | Promise<void>;
-  /** Cell 行悬浮时露出的「立即运行」按钮回调。 */
-  onRunNow?: (s: Schedule) => void | Promise<void>;
-  /** 页面级 runNow busy 守卫集合；has(s.id) === true 时对应行按钮禁用。 */
-  runNowBusyIds?: ReadonlySet<string>;
-  /** Scheduler 运行时快照；用于标识真实被并发闸门扣住的到期任务。 */
-  runtimeSnapshot: SchedulerRuntimeSnapshot | null;
-  /** Project-level action: open .cindy/automations/schedules.json. */
-  onOpenProjectConfig: (workingDir: string) => void | Promise<void>;
-  /** Project-level action: reconcile this workingDir's automation config. */
-  onReloadProject: (workingDir: string) => void | Promise<void>;
-  /** Project-level action: create a new project automation in this workingDir. */
-  onCreateProjectSchedule: (workingDir: string) => void;
-  /** 当前宽度（px），由父级 useHorizontalResize 维护。 */
+  searchQuery: string;
+  onSearchQueryChange: (q: string) => void;
+  searchInputRef?: RefObject<HTMLInputElement | null>;
+  onMarkAllRead?: () => void | Promise<void>;
+  markingAllRead?: boolean;
+  onTogglePause: (item: ScopedSchedule) => void | Promise<void>;
+  onDuplicate?: (item: ScopedSchedule) => void | Promise<void>;
+  onDelete: (item: ScopedSchedule) => void | Promise<void>;
+  onRename?: (item: ScopedSchedule, newName: string) => void | Promise<void>;
+  onPromoteToProject?: (item: ScopedSchedule) => void | Promise<void>;
+  onEditProjectSchedule?: (item: ScopedSchedule) => void | Promise<void>;
+  onCloneToUser?: (item: ScopedSchedule) => void | Promise<void>;
+  onRemoveProjectSchedule?: (item: ScopedSchedule) => void | Promise<void>;
+  onRunNow?: (item: ScopedSchedule) => void | Promise<void>;
+  runNowBusyKeys?: ReadonlySet<string>;
+  runtimeSnapshotsByDevice: ReadonlyMap<string, SchedulerRuntimeSnapshot>;
+  onOpenProjectConfig: (workingDir: string, deviceId: string | null) => void | Promise<void>;
+  onReloadProject: (workingDir: string, deviceId: string | null) => void | Promise<void>;
+  onCreateProjectSchedule: (workingDir: string, deviceId: string | null) => void;
+  onRetryDevice?: (deviceId: string) => void;
+  offlineBannerDeviceName?: string | null;
   width: number;
-  /** Pointer down on resize handle，开始拖拽。 */
   onResizeStart: (e: React.PointerEvent) => void;
-  /** Double click on resize handle，重置默认宽度。 */
   onResizeReset: () => void;
-  /** Number of paused PR follow-up automations in the current scope (even if hidden by statusFilter). */
   pausedPrCount?: number;
-  /** True while batch resume or merged-PR cleanup is running. */
   pausedPrBusy?: boolean;
-  /** Resume all paused PR follow-up automations in the current scope. */
   onResumeAllPausedPrs?: () => void | Promise<void>;
-  /** Check live GitHub/GitLab status for paused PR automations and clean up merged/closed ones. */
   onCleanMergedPausedPrs?: () => void | Promise<void>;
 }
 
+interface ProjectGroup {
+  collapseKey: string;
+  workingDir: string;
+  rawWorkingDir: string | null;
+  displayName: string;
+  items: ScopedSchedule[];
+  hasProjectSchedules: boolean;
+  deviceId: string | null;
+  deviceOnline: boolean;
+}
+
+function buildProjectGroups(
+  items: readonly ScopedSchedule[],
+  deviceId: string | null,
+  deviceOnline: boolean,
+  projectLabel: (workingDir: string) => string,
+  t: (key: string) => string,
+): ProjectGroup[] {
+  const grouped = new Map<string, ScopedSchedule[]>();
+  for (const item of items) {
+    const s = item.schedule;
+    const key =
+      s.workspaceKind === 'dialogue'
+        ? DIALOGUE_GROUP_KEY
+        : normalizeScheduleWorkingDir(s.workingDir, deviceId);
+    const bucket = grouped.get(key);
+    if (bucket) bucket.push(item);
+    else grouped.set(key, [item]);
+  }
+
+  return [...grouped.entries()]
+    .map(([key, bucketItems]) => ({
+      collapseKey: deviceId ? `${deviceId}::${key}` : key,
+      workingDir: key,
+      rawWorkingDir: bucketItems[0]?.schedule.workingDir ?? null,
+      displayName:
+        key === DIALOGUE_GROUP_KEY
+          ? t('newChat.folderPicker.dialogue')
+          : key === OTHER_GROUP_KEY
+            ? t('scheduler.list.section.otherGroup')
+            : projectLabel(bucketItems[0].schedule.workingDir ?? key),
+      items: sortWithinGroup(bucketItems),
+      hasProjectSchedules: bucketItems.some((item) => item.schedule.source === 'project'),
+      deviceId,
+      deviceOnline,
+    }))
+    .sort((a, b) => {
+      if (a.workingDir === OTHER_GROUP_KEY) return 1;
+      if (b.workingDir === OTHER_GROUP_KEY) return -1;
+      if (a.workingDir === DIALOGUE_GROUP_KEY) return 1;
+      if (b.workingDir === DIALOGUE_GROUP_KEY) return -1;
+      return 0;
+    });
+}
+
+const IDENTITY_LABEL = (v: string) => v;
+
+export function flattenVisualScheduleKeys(
+  items: readonly ScopedSchedule[],
+  showDeviceHeaders: boolean,
+  deviceSections?: readonly TaskListDeviceSection[],
+): string[] {
+  if (showDeviceHeaders && deviceSections) {
+    const keys: string[] = [];
+    for (const section of deviceSections) {
+      const groups = buildProjectGroups(
+        section.items,
+        section.deviceId,
+        section.online,
+        IDENTITY_LABEL,
+        IDENTITY_LABEL,
+      );
+      for (const group of groups) {
+        for (const item of group.items) keys.push(item.key);
+      }
+    }
+    return keys;
+  }
+  const first = items[0];
+  const groups = buildProjectGroups(
+    items,
+    first?.deviceId ?? null,
+    first?.deviceOnline ?? true,
+    IDENTITY_LABEL,
+    IDENTITY_LABEL,
+  );
+  return groups.flatMap((group) => group.items.map((item) => item.key));
+}
+
 export function TaskListPane({
-  schedules,
-  selectedId,
+  items,
+  showDeviceHeaders = false,
+  deviceSections,
+  selectedKey,
   unreadRunCounts,
   onSelect,
   statusFilter,
   onStatusFilterChange,
+  searchQuery,
+  onSearchQueryChange,
+  searchInputRef,
+  onMarkAllRead,
+  markingAllRead = false,
   onTogglePause,
+  onDuplicate,
   onDelete,
   onRename,
   onPromoteToProject,
@@ -87,11 +195,13 @@ export function TaskListPane({
   onCloneToUser,
   onRemoveProjectSchedule,
   onRunNow,
-  runNowBusyIds,
-  runtimeSnapshot,
+  runNowBusyKeys,
+  runtimeSnapshotsByDevice,
   onOpenProjectConfig,
   onReloadProject,
   onCreateProjectSchedule,
+  onRetryDevice,
+  offlineBannerDeviceName,
   width,
   onResizeStart,
   onResizeReset,
@@ -101,61 +211,248 @@ export function TaskListPane({
   onCleanMergedPausedPrs,
 }: Props) {
   const { t } = useTranslation();
-  const [collapsed, toggleCollapsed] = useCollapsedProjects();
+  const [collapsed, toggleCollapsed, expandProject] = useCollapsedSet(COLLAPSE_KEY);
+  const [collapsedDevices, toggleCollapsedDevice, expandDevice] =
+    useCollapsedSet(DEVICE_COLLAPSE_KEY);
   const projectLabel = useProjectLabel();
-  const waitingScheduleIds = useMemo(
-    () => new Set(runtimeSnapshot?.waitingSchedules.map((waiting) => waiting.scheduleId) ?? []),
-    [runtimeSnapshot],
-  );
-  // 已触发但 prompt 还排在目标会话队列里等派发的任务（引擎 phase 'queued'）。
-  // 它们不占执行槽，副标题也要与"没抢到槽"区分开。
-  const queuedScheduleIds = useMemo(
-    () =>
-      new Set(
-        (runtimeSnapshot?.inFlightRuns ?? [])
-          .filter((run) => run.phase === 'queued')
-          .map((run) => run.scheduleId),
-      ),
-    [runtimeSnapshot],
-  );
-  // 连续被顺延的任务（原因见 lastReason）：不占执行槽，也没有运行记录，
-  // 单独投影到副标题，避免长时间顺延时界面看起来像正常静默等待下次触发。
-  const deferredByScheduleId = useMemo(
-    () => new Map((runtimeSnapshot?.deferredSchedules ?? []).map((item) => [item.scheduleId, item])),
-    [runtimeSnapshot],
-  );
-  const groups = useMemo(() => {
-    const grouped = new Map<string, Schedule[]>();
-    for (const schedule of schedules) {
-      const key =
-        schedule.workspaceKind === 'dialogue'
-          ? DIALOGUE_GROUP_KEY
-          : normalizeScheduleWorkingDir(schedule.workingDir);
-      const bucket = grouped.get(key);
-      if (bucket) bucket.push(schedule);
-      else grouped.set(key, [schedule]);
-    }
+  const listScrollRef = useRef<HTMLDivElement>(null);
 
-    return [...grouped.entries()]
-      .map(([key, items]) => ({
-        workingDir: key,
-        displayName:
-          key === DIALOGUE_GROUP_KEY
-            ? t('newChat.folderPicker.dialogue')
-            : key === OTHER_GROUP_KEY
-              ? t('scheduler.list.section.otherGroup')
-              : projectLabel(items[0].workingDir ?? key),
-        schedules: sortWithinGroup(items),
-        hasProjectSchedules: items.some((s) => s.source === 'project'),
-      }))
-      .sort((a, b) => {
-        if (a.workingDir === OTHER_GROUP_KEY) return 1;
-        if (b.workingDir === OTHER_GROUP_KEY) return -1;
-        if (a.workingDir === DIALOGUE_GROUP_KEY) return 1;
-        if (b.workingDir === DIALOGUE_GROUP_KEY) return -1;
-        return 0;
-      });
-  }, [schedules, t, projectLabel]);
+  const totalUnread = useMemo(
+    () => items.reduce((sum, item) => sum + (unreadRunCounts.get(item.key) ?? 0), 0),
+    [items, unreadRunCounts],
+  );
+
+  useEffect(() => {
+    if (!selectedKey) return;
+    const selectedItem = items.find((item) => item.key === selectedKey);
+    if (!selectedItem) return;
+    const s = selectedItem.schedule;
+    const workingDirKey =
+      s.workspaceKind === 'dialogue'
+        ? DIALOGUE_GROUP_KEY
+        : normalizeScheduleWorkingDir(s.workingDir, selectedItem.deviceId);
+    const collapseKey = selectedItem.deviceId
+      ? `${selectedItem.deviceId}::${workingDirKey}`
+      : workingDirKey;
+    expandProject(collapseKey);
+    if (showDeviceHeaders) {
+      expandDevice(selectedItem.deviceId ?? LOCAL_SCHEDULE_DEVICE);
+    }
+    const rafId = requestAnimationFrame(() => {
+      const container = listScrollRef.current;
+      if (!container) return;
+      const el = container.querySelector(`[data-schedule-key="${CSS.escape(selectedKey)}"]`);
+      if (el instanceof HTMLElement && typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({ block: 'nearest' });
+      }
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, [expandDevice, expandProject, items, selectedKey, showDeviceHeaders]);
+
+  const runtimeLookups = useMemo(() => {
+    const waitingByDevice = new Map<string, Set<string>>();
+    const queuedByDevice = new Map<string, Set<string>>();
+    const deferredByDevice = new Map<
+      string,
+      Map<string, { count: number; firstAt: number; lastReason?: string }>
+    >();
+    for (const [deviceKey, snapshot] of runtimeSnapshotsByDevice.entries()) {
+      waitingByDevice.set(
+        deviceKey,
+        new Set(snapshot.waitingSchedules.map((w) => w.scheduleId)),
+      );
+      queuedByDevice.set(
+        deviceKey,
+        new Set(
+          (snapshot.inFlightRuns ?? [])
+            .filter((run) => run.phase === 'queued')
+            .map((run) => run.scheduleId),
+        ),
+      );
+      deferredByDevice.set(
+        deviceKey,
+        new Map((snapshot.deferredSchedules ?? []).map((d) => [d.scheduleId, d])),
+      );
+    }
+    return { waitingByDevice, queuedByDevice, deferredByDevice };
+  }, [runtimeSnapshotsByDevice]);
+
+  const singleDeviceGroups = useMemo(() => {
+    if (showDeviceHeaders) return [];
+    const first = items[0];
+    return buildProjectGroups(
+      items,
+      first?.deviceId ?? null,
+      first?.deviceOnline ?? true,
+      projectLabel,
+      t,
+    );
+  }, [items, projectLabel, showDeviceHeaders, t]);
+
+  const renderProjectGroups = (groups: readonly ProjectGroup[]) =>
+    groups.map((group) => {
+      const isCollapsed = collapsed.has(group.collapseKey);
+      const isRealProject =
+        group.workingDir !== OTHER_GROUP_KEY && group.workingDir !== DIALOGUE_GROUP_KEY;
+      const targetWorkingDir = group.rawWorkingDir ?? group.workingDir;
+      const isRemoteGroup = Boolean(group.deviceId);
+      const canMutateGroup = group.deviceOnline;
+      return (
+        <div key={group.collapseKey} className="mb-1.5 flex flex-col">
+          <div
+            className={cn(
+              'group/proj flex h-6 items-center gap-1 rounded-lg px-1.5',
+              'cursor-pointer text-11 font-medium text-[var(--text-tertiary)] transition-colors',
+              'hover:bg-[var(--surface-hover)] hover:text-[var(--text-secondary)]',
+            )}
+            onClick={() => toggleCollapsed(group.collapseKey)}
+          >
+            {isCollapsed ? (
+              <ChevronRight size={11} strokeWidth={2} className="shrink-0 opacity-75" />
+            ) : (
+              <ChevronDown size={11} strokeWidth={2} className="shrink-0 opacity-75" />
+            )}
+            <span className="min-w-0 flex-1 truncate">{group.displayName}</span>
+            {isCollapsed && (
+              <span className="shrink-0 pr-0.5 text-11 tabular-nums text-[var(--text-tertiary)]">
+                {group.items.length}
+              </span>
+            )}
+            {!isCollapsed && isRealProject && (
+              <span
+                className={cn(
+                  'flex shrink-0 items-center gap-0.5',
+                  'opacity-0 transition-opacity duration-[var(--motion-fast)]',
+                  'group-hover/proj:opacity-100 focus-within:opacity-100',
+                )}
+              >
+                {canMutateGroup && (
+                  <button
+                    type="button"
+                    aria-label={t('scheduler.list.section.createProjectAria')}
+                    title={t('scheduler.list.section.createProject')}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onCreateProjectSchedule(targetWorkingDir, group.deviceId);
+                    }}
+                    className="flex size-5 items-center justify-center rounded-lg text-[var(--text-tertiary)] hover:bg-[var(--confirm-btn-secondary-hover)] hover:text-[var(--msg-assistant-text)]"
+                  >
+                    <SquarePen size={12} strokeWidth={2} />
+                  </button>
+                )}
+                {group.hasProjectSchedules && (
+                  <>
+                    <button
+                      type="button"
+                      aria-label={
+                        isRemoteGroup
+                          ? t('scheduler.list.section.copyConfigPathAria')
+                          : t('scheduler.list.section.openConfigAria')
+                      }
+                      title={
+                        isRemoteGroup
+                          ? t('scheduler.list.section.copyConfigPath')
+                          : t('scheduler.list.section.openConfig')
+                      }
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void onOpenProjectConfig(targetWorkingDir, group.deviceId);
+                      }}
+                      className="flex size-5 items-center justify-center rounded-lg text-[var(--text-tertiary)] hover:bg-[var(--confirm-btn-secondary-hover)] hover:text-[var(--msg-assistant-text)]"
+                    >
+                      {isRemoteGroup ? (
+                        <Copy size={11} strokeWidth={2} />
+                      ) : (
+                        <ExternalLink size={11} strokeWidth={2} />
+                      )}
+                    </button>
+                    {canMutateGroup && (
+                      <button
+                        type="button"
+                        aria-label={t('scheduler.list.section.reloadAria')}
+                        title={t('scheduler.list.section.reload')}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void onReloadProject(targetWorkingDir, group.deviceId);
+                        }}
+                        className="flex size-5 items-center justify-center rounded-lg text-[var(--text-tertiary)] hover:bg-[var(--confirm-btn-secondary-hover)] hover:text-[var(--msg-assistant-text)]"
+                      >
+                        <RefreshCw size={11} strokeWidth={2} />
+                      </button>
+                    )}
+                  </>
+                )}
+              </span>
+            )}
+          </div>
+          {!isCollapsed && (
+            <ul className="flex flex-col gap-0.5 pt-0.5">
+              {group.items.map((item) => {
+                const s = item.schedule;
+                const deviceKey = item.deviceId ?? LOCAL_SCHEDULE_DEVICE;
+                const snapshot = runtimeSnapshotsByDevice.get(deviceKey);
+                const waitingSet = runtimeLookups.waitingByDevice.get(deviceKey);
+                const queuedSet = runtimeLookups.queuedByDevice.get(deviceKey);
+                const deferredMap = runtimeLookups.deferredByDevice.get(deviceKey);
+                const canMutate = item.deviceOnline;
+                return (
+                  <li key={item.key} data-schedule-key={item.key}>
+                    <TaskListCell
+                      schedule={s}
+                      selected={item.key === selectedKey}
+                      unreadCount={unreadRunCounts.get(item.key) ?? 0}
+                      onSelect={() => onSelect(item)}
+                      onTogglePause={canMutate ? () => onTogglePause(item) : undefined}
+                      onDuplicate={onDuplicate ? () => onDuplicate(item) : undefined}
+                      onDelete={
+                        canMutate && s.source !== 'project' ? () => onDelete(item) : undefined
+                      }
+                      onRename={
+                        canMutate && s.source !== 'project' && onRename
+                          ? (_s, newName) => onRename(item, newName)
+                          : undefined
+                      }
+                      onPromoteToProject={
+                        canMutate && s.source !== 'project' && onPromoteToProject
+                          ? () => onPromoteToProject(item)
+                          : undefined
+                      }
+                      onEditProjectSchedule={
+                        canMutate && s.source === 'project' && onEditProjectSchedule
+                          ? () => onEditProjectSchedule(item)
+                          : undefined
+                      }
+                      onCloneToUser={
+                        canMutate && s.source === 'project' && onCloneToUser
+                          ? () => onCloneToUser(item)
+                          : undefined
+                      }
+                      onRemoveProjectSchedule={
+                        canMutate && s.source === 'project' && onRemoveProjectSchedule
+                          ? () => onRemoveProjectSchedule(item)
+                          : undefined
+                      }
+                      onRunNow={canMutate && onRunNow ? () => onRunNow(item) : undefined}
+                      runBusy={runNowBusyKeys?.has(item.key) ?? false}
+                      waitingForResources={
+                        waitingSet?.has(s.id) && snapshot
+                          ? {
+                              inFlight: snapshot.slotsInUse,
+                              maxConcurrentRuns: snapshot.maxConcurrentRuns,
+                            }
+                          : undefined
+                      }
+                      queuedForSession={queuedSet?.has(s.id) ?? false}
+                      deferredForSession={deferredMap?.get(s.id)}
+                    />
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      );
+    });
 
   return (
     <aside
@@ -165,10 +462,99 @@ export function TaskListPane({
         'border-r border-[var(--cmd-palette-border)]',
       )}
     >
-      <div className="flex shrink-0 items-center justify-between px-2.5 pb-2 pt-3.5">
-        <TaskListFilterPopover value={statusFilter} onChange={onStatusFilterChange} />
-        <span className="text-11 text-[var(--settings-section-desc)]">{schedules.length}</span>
+      <div className="flex shrink-0 flex-col gap-2 px-3 pb-1.5 pt-2.5">
+        <div
+          className={cn(
+            'flex h-[30px] items-center gap-1.5 rounded-lg border border-transparent px-2.5',
+            'bg-[var(--chat-input-chip-bg)]/70 text-[var(--text-tertiary)] transition-colors',
+            'focus-within:border-[var(--chat-input-border-focus)] focus-within:bg-[var(--surface-elevated)] focus-within:text-[var(--text-secondary)]',
+          )}
+        >
+          <Search size={13} strokeWidth={2} className="shrink-0" aria-hidden />
+          <input
+            ref={searchInputRef}
+            type="text"
+            value={searchQuery}
+            onChange={(e) => onSearchQueryChange(e.target.value)}
+            placeholder={t('scheduler.list.searchPlaceholder')}
+            aria-label={t('scheduler.list.searchAria')}
+            className="min-w-0 flex-1 bg-transparent text-12 text-[var(--msg-assistant-text)] outline-none placeholder:text-[var(--text-placeholder)]"
+          />
+          {searchQuery ? (
+            <button
+              type="button"
+              onClick={() => onSearchQueryChange('')}
+              aria-label={t('scheduler.list.clearSearchAria')}
+              className="flex size-4 shrink-0 items-center justify-center rounded text-[var(--text-tertiary)] hover:text-[var(--msg-assistant-text)]"
+            >
+              <X size={12} strokeWidth={2} aria-hidden />
+            </button>
+          ) : (
+            <kbd
+              aria-hidden
+              className="shrink-0 rounded border border-[var(--border-default)] px-1 font-mono text-10 leading-[1.6] text-[var(--text-tertiary)]"
+            >
+              /
+            </kbd>
+          )}
+        </div>
+        <div className="flex items-center justify-between gap-2 border-b border-[var(--cmd-palette-border)] px-0.5">
+          <div role="tablist" aria-label={t('scheduler.list.filterStatusHeading')} className="flex items-center gap-3.5">
+            {STATUS_VALUES.map((val) => {
+              const active = statusFilter === val;
+              return (
+                <button
+                  key={val}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => onStatusFilterChange(val)}
+                  className={cn(
+                    'relative pb-1.5 pt-0.5 text-12 font-medium transition-colors',
+                    active
+                      ? 'text-[var(--msg-assistant-text)]'
+                      : 'text-[var(--text-tertiary)] hover:text-[var(--text-secondary)]',
+                  )}
+                >
+                  {t(`scheduler.list.status.${val}`)}
+                  {active && (
+                    <span
+                      aria-hidden
+                      className="absolute inset-x-0 -bottom-px h-[1.5px] rounded-full bg-[var(--msg-assistant-text)]"
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+          <div className="flex items-center gap-1.5 pb-1">
+            {totalUnread > 0 && onMarkAllRead && (
+              <button
+                type="button"
+                disabled={markingAllRead}
+                onClick={() => void onMarkAllRead()}
+                title={t('scheduler.list.markAllReadTitle')}
+                className={cn(
+                  'inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-11 text-[var(--text-tertiary)] transition-colors',
+                  'hover:bg-[var(--surface-hover)] hover:text-[var(--msg-assistant-text)]',
+                  'disabled:pointer-events-none disabled:opacity-50',
+                )}
+              >
+                <CheckCheck size={12} strokeWidth={2} aria-hidden />
+                <span>{t('scheduler.list.markAllRead')}</span>
+              </button>
+            )}
+            <span className="text-11 tabular-nums text-[var(--text-tertiary)]">
+              {items.length}
+            </span>
+          </div>
+        </div>
       </div>
+      {offlineBannerDeviceName && (
+        <div className="mx-3 mb-2 shrink-0 rounded-lg border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2.5 py-1.5 text-11 text-[var(--text-secondary)]">
+          {t('scheduler.list.deviceOfflineCached', { device: offlineBannerDeviceName })}
+        </div>
+      )}
       {pausedPrCount > 0 && (onResumeAllPausedPrs || onCleanMergedPausedPrs) && (
         <div className="mx-3 mb-2 flex shrink-0 flex-col gap-1.5 rounded-lg border border-[var(--cmd-palette-border)] bg-[var(--chat-input-chip-bg)] px-2.5 py-2">
           <div className="flex items-center justify-between gap-2">
@@ -214,128 +600,114 @@ export function TaskListPane({
           </div>
         </div>
       )}
-      <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-3 pb-4">
-        {groups.map((group) => {
-          const isCollapsed = collapsed.has(group.workingDir);
-          return (
-            <div key={group.workingDir} className="flex flex-col">
-              <div
+      <div ref={listScrollRef} className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-3 pb-4">
+        {showDeviceHeaders && deviceSections ? (
+          deviceSections.map((section, idx) => {
+            const isDeviceCollapsed = collapsedDevices.has(section.sectionKey);
+            const groups = buildProjectGroups(
+              section.items,
+              section.deviceId,
+              section.online,
+              projectLabel,
+              t,
+            );
+            return (
+              <section
+                key={section.sectionKey}
                 className={cn(
-                  'flex h-8 items-center gap-1.5 rounded-lg px-1.5',
-                  'cursor-pointer text-xs font-medium text-[var(--msg-assistant-text)] transition-colors',
-                  'hover:bg-[var(--surface-hover)]',
+                  'flex flex-col gap-1',
+                  idx > 0 && 'mt-2 border-t border-[var(--border-default)] pt-2',
                 )}
-                onClick={() => toggleCollapsed(group.workingDir)}
               >
-                {isCollapsed ? (
-                  <ChevronRight
+                <div
+                  className={cn(
+                    'flex h-7 items-center gap-1.5 rounded-lg px-1.5',
+                    'cursor-pointer text-11 font-medium text-[var(--text-secondary)] transition-colors',
+                    'hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]',
+                  )}
+                  onClick={() => toggleCollapsedDevice(section.sectionKey)}
+                >
+                  {isDeviceCollapsed ? (
+                    <ChevronRight size={11} strokeWidth={2} className="shrink-0 opacity-70" />
+                  ) : (
+                    <ChevronDown size={11} strokeWidth={2} className="shrink-0 opacity-70" />
+                  )}
+                  <DeviceIcon
+                    deviceId={section.deviceId}
+                    platform={section.platform}
+                    name={section.name}
                     size={12}
-                    strokeWidth={2}
-                    className="shrink-0 text-[var(--cmd-palette-item-meta)]"
                   />
-                ) : (
-                  <ChevronDown
-                    size={12}
-                    strokeWidth={2}
-                    className="shrink-0 text-[var(--cmd-palette-item-meta)]"
-                  />
-                )}
-                <span className="min-w-0 flex-1 truncate">{group.displayName}</span>
-                {!isCollapsed &&
-                  group.workingDir !== OTHER_GROUP_KEY &&
-                  group.workingDir !== DIALOGUE_GROUP_KEY && (
+                  <span className="min-w-0 flex-1 truncate">{section.name}</span>
+                  {section.deviceId && section.online && !section.error && (
+                    <span
+                      aria-hidden
+                      className="size-1.5 shrink-0 rounded-full bg-[var(--remote-status-ready)]"
+                    />
+                  )}
+                  {section.deviceId && !section.online ? (
+                    <span className="shrink-0 text-11 text-[var(--text-tertiary)]">
+                      {t('scheduler.devicePicker.offline')}
+                    </span>
+                  ) : section.loading && !section.loadedOnce ? (
+                    <Spinner size={11} className="shrink-0 text-[var(--text-tertiary)]" />
+                  ) : section.error && !section.loadedOnce ? (
                     <button
                       type="button"
-                      aria-label={t('scheduler.list.section.createProjectAria')}
-                      title={t('scheduler.list.section.createProject')}
                       onClick={(e) => {
                         e.stopPropagation();
-                        onCreateProjectSchedule(group.workingDir);
+                        if (section.deviceId) onRetryDevice?.(section.deviceId);
                       }}
-                      className="flex h-6 w-6 items-center justify-center rounded-lg text-[var(--cmd-palette-item-meta)] hover:bg-[var(--confirm-btn-secondary-hover)] hover:text-[var(--msg-assistant-text)]"
+                      className="shrink-0 rounded px-1 text-11 text-[var(--text-secondary)] underline-offset-2 hover:text-[var(--text-primary)] hover:underline"
                     >
-                      <SquarePen size={14} strokeWidth={2} />
+                      {t('scheduler.devicePicker.retry')}
                     </button>
+                  ) : (
+                    <span className="shrink-0 text-11 tabular-nums text-[var(--text-tertiary)]">
+                      {section.items.length}
+                    </span>
                   )}
-                {group.hasProjectSchedules &&
-                  !isCollapsed &&
-                  group.workingDir !== OTHER_GROUP_KEY &&
-                  group.workingDir !== DIALOGUE_GROUP_KEY && (
-                    <>
-                      <button
-                        type="button"
-                        aria-label={t('scheduler.list.section.openConfigAria')}
-                        title={t('scheduler.list.section.openConfig')}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void onOpenProjectConfig(group.workingDir);
-                        }}
-                        className="flex h-6 w-6 items-center justify-center rounded-lg text-[var(--cmd-palette-item-meta)] hover:bg-[var(--confirm-btn-secondary-hover)] hover:text-[var(--msg-assistant-text)]"
-                      >
-                        <ExternalLink size={12} strokeWidth={2} />
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={t('scheduler.list.section.reloadAria')}
-                        title={t('scheduler.list.section.reload')}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void onReloadProject(group.workingDir);
-                        }}
-                        className="flex h-6 w-6 items-center justify-center rounded-lg text-[var(--cmd-palette-item-meta)] hover:bg-[var(--confirm-btn-secondary-hover)] hover:text-[var(--msg-assistant-text)]"
-                      >
-                        <RefreshCw size={12} strokeWidth={2} />
-                      </button>
-                    </>
-                  )}
-              </div>
-              {!isCollapsed && (
-                <ul className="flex flex-col gap-1 pt-1 pl-4">
-                  {group.schedules.map((s) => (
-                    <li key={s.id}>
-                      <TaskListCell
-                        schedule={s}
-                        selected={s.id === selectedId}
-                        unreadCount={unreadRunCounts.get(s.id) ?? 0}
-                        onSelect={onSelect}
-                        onTogglePause={onTogglePause}
-                        onDelete={s.source === 'project' ? undefined : onDelete}
-                        onRename={s.source === 'project' ? undefined : onRename}
-                        onPromoteToProject={s.source === 'project' ? undefined : onPromoteToProject}
-                        onEditProjectSchedule={
-                          s.source === 'project' ? onEditProjectSchedule : undefined
-                        }
-                        onCloneToUser={s.source === 'project' ? onCloneToUser : undefined}
-                        onRemoveProjectSchedule={
-                          s.source === 'project' ? onRemoveProjectSchedule : undefined
-                        }
-                        onRunNow={onRunNow}
-                        runBusy={runNowBusyIds?.has(s.id) ?? false}
-                        waitingForResources={
-                          waitingScheduleIds.has(s.id) && runtimeSnapshot
-                            ? {
-                                // 分子用 slotsInUse 而不是 inFlight:后者含排队中的纯
-                                // 等待项,拿它显示会出现"8/8 满负荷"却没人在跑的错觉。
-                                inFlight: runtimeSnapshot.slotsInUse,
-                                maxConcurrentRuns: runtimeSnapshot.maxConcurrentRuns,
-                              }
-                            : undefined
-                        }
-                        queuedForSession={queuedScheduleIds.has(s.id)}
-                        deferredForSession={deferredByScheduleId.get(s.id)}
-                      />
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          );
-        })}
+                </div>
+                {!isDeviceCollapsed && (
+                  <>
+                    {section.error && !section.loadedOnce ? (
+                      <p className="px-2 py-1 text-11 text-[var(--text-tertiary)]">
+                        {t('scheduler.devicePicker.deviceLoadFailed')}
+                      </p>
+                    ) : groups.length > 0 ? (
+                      renderProjectGroups(groups)
+                    ) : section.loadedOnce ? (
+                      <p className="px-2 py-1 text-11 text-[var(--text-tertiary)]">
+                        {t('scheduler.devicePicker.deviceEmptyInFilter')}
+                      </p>
+                    ) : null}
+                  </>
+                )}
+              </section>
+            );
+          })
+        ) : singleDeviceGroups.length === 0 ? (
+          <div className="flex flex-col items-center gap-2 px-4 py-10 text-center text-12 text-[var(--text-tertiary)]">
+            <span>
+              {searchQuery.trim()
+                ? t('scheduler.list.noSearchResults')
+                : t('scheduler.devicePicker.deviceEmptyInFilter')}
+            </span>
+            {searchQuery.trim() && (
+              <button
+                type="button"
+                onClick={() => onSearchQueryChange('')}
+                className="rounded px-2 py-0.5 text-11 text-[var(--text-secondary)] underline-offset-2 hover:text-[var(--msg-assistant-text)] hover:underline"
+              >
+                {t('scheduler.list.clearSearch')}
+              </button>
+            )}
+          </div>
+        ) : (
+          renderProjectGroups(singleDeviceGroups)
+        )}
       </div>
 
-      {/* Resize handle — 4px hit-area，hover 出 1px Stone 高亮线（与主侧边栏同款）。
-          aside 自身的 border-r 已提供常态 1px Board 分隔线，handle 仅在 hover 时叠一根更深的线
-          来提示"可拖拽"。双击回默认宽度。 */}
       <div
         role="separator"
         aria-orientation="vertical"
@@ -350,47 +722,70 @@ export function TaskListPane({
   );
 }
 
-function useCollapsedProjects(): [Set<string>, (key: string) => void] {
+function useCollapsedSet(
+  storageKey: string,
+): [Set<string>, (key: string) => void, (key: string) => void] {
   const [collapsed, setCollapsed] = useState<Set<string>>(() => {
     try {
-      const raw = window.localStorage.getItem(COLLAPSE_KEY);
+      const raw = window.localStorage.getItem(storageKey);
       const parsed = raw ? JSON.parse(raw) : [];
       return new Set(Array.isArray(parsed) ? parsed.filter((v) => typeof v === 'string') : []);
     } catch {
       return new Set();
     }
   });
-  const toggle = useCallback((key: string) => {
-    setCollapsed((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      try {
-        window.localStorage.setItem(COLLAPSE_KEY, JSON.stringify([...next]));
-      } catch {
-        /* ignore quota / disabled storage */
-      }
-      return next;
-    });
-  }, []);
-  return [collapsed, toggle];
+  const toggle = useCallback(
+    (key: string) => {
+      setCollapsed((prev) => {
+        const next = new Set(prev);
+        if (next.has(key)) next.delete(key);
+        else next.add(key);
+        try {
+          window.localStorage.setItem(storageKey, JSON.stringify([...next]));
+        } catch {
+        }
+        return next;
+      });
+    },
+    [storageKey],
+  );
+  const expand = useCallback(
+    (key: string) => {
+      setCollapsed((prev) => {
+        if (!prev.has(key)) return prev;
+        const next = new Set(prev);
+        next.delete(key);
+        try {
+          window.localStorage.setItem(storageKey, JSON.stringify([...next]));
+        } catch {
+        }
+        return next;
+      });
+    },
+    [storageKey],
+  );
+  return [collapsed, toggle, expand];
 }
 
-function normalizeScheduleWorkingDir(workingDir: string | null | undefined): string {
+function normalizeScheduleWorkingDir(
+  workingDir: string | null | undefined,
+  deviceId: string | null,
+): string {
   const normalized = normalizeWorkingDir(workingDir);
   if (!normalized) return OTHER_GROUP_KEY;
-  return window.electronAPI.platform === 'win32' ? normalized.toLowerCase() : normalized;
+  return !deviceId && window.electronAPI.platform === 'win32'
+    ? normalized.toLowerCase()
+    : normalized;
 }
 
-function sortWithinGroup(items: Schedule[]): Schedule[] {
+function sortWithinGroup(items: ScopedSchedule[]): ScopedSchedule[] {
   return [...items].sort((a, b) => {
-    const sourceA = a.source === 'project' ? 0 : 1;
-    const sourceB = b.source === 'project' ? 0 : 1;
+    const sourceA = a.schedule.source === 'project' ? 0 : 1;
+    const sourceB = b.schedule.source === 'project' ? 0 : 1;
     if (sourceA !== sourceB) return sourceA - sourceB;
-    const firedA = a.lastFiredAt ?? 0;
-    const firedB = b.lastFiredAt ?? 0;
+    const firedA = a.schedule.lastFiredAt ?? 0;
+    const firedB = b.schedule.lastFiredAt ?? 0;
     if (firedA !== firedB) return firedB - firedA;
-    return b.updatedAt - a.updatedAt;
+    return b.schedule.updatedAt - a.schedule.updatedAt;
   });
 }
-

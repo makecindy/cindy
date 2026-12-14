@@ -1,5 +1,3 @@
-// Real Electron + loopback WebSockets + production INFO writer/collector.
-// Faults affect only this process and unique temporary userData. No cloud upload.
 import { createRequire } from 'node:module';
 import { mkdtemp, writeFile, readFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';

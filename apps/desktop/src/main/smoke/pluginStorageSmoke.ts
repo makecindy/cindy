@@ -13,7 +13,7 @@ import { getGhostManager } from '../cindy-brain/index.js';
 import { resetClientEndpointsForTest } from '../clientEndpointsService.js';
 import type { PluginMarketApi } from '../plugin-market/api.js';
 import { PluginMarketLedger } from '../plugin-market/ledger.js';
-import { PluginMarketService } from '../plugin-market/service.js';
+import { PluginMarketService } from '../plugin-market/service.desktop.js';
 import { MarketSourceStore } from '../plugin-market/sources/store.js';
 
 const GHOST_ID = 'cindy-smoke-storage';
@@ -56,10 +56,6 @@ function pluginSummary(): VisiblePluginSummary {
   };
 }
 
-/**
- * Packaged-process black-box fixture for the plugin storage startup boundary.
- * This function is called only by the explicit `--smoke-plugin-storage` path.
- */
 export async function runPluginStorageSmoke(ownerId: string): Promise<PluginStorageSmokeResult> {
   const manager = getGhostManager();
   const initialSignedOutCount = manager.list().length;
@@ -107,7 +103,6 @@ export async function runPluginStorageSmoke(ownerId: string): Promise<PluginStor
   commitActiveAppSession('cloud', ownerId);
   const ownerGhost = manager.list().find((ghost) => ghost.manifest.id === GHOST_ID) ?? null;
 
-  // A passive snapshot must not translate temporary absence into an uninstall.
   fs.renameSync(ghostDir, path.join(ownerRoot, 'cindy-brain', `.${GHOST_ID}-hidden`));
   resetClientEndpointsForTest(endpointFixture());
   const api = {

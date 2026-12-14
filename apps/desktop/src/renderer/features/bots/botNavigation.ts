@@ -4,24 +4,12 @@ import type { BotProfile } from './botStore';
 import { canonicalBotSession } from './botSessionOwners';
 import { localCompanionNeedsRecovery, withoutShadowedBots } from './companionCloudPresentation';
 
-/**
- * Route state for a sidebar open that skipped `/bots/:botId`. If the session
- * gate's fresh read disagrees with the roster, it hands back to that page so the
- * main-chat validation and repair still run.
- */
 export const BOT_DIRECT_ENTRY_STATE = { botDirectEntry: true } as const;
 
 export function isBotDirectEntryState(state: unknown): boolean {
   return !!state && typeof state === 'object' && (state as { botDirectEntry?: unknown }).botDirectEntry === true;
 }
 
-/**
- * Where a sidebar click on a local companion goes. The roster only projects
- * links whose Session row still exists, with that row's status, so an active
- * profile with an active main chat opens the chat directly. Anything else
- * (missing, deleted or archived main chat, inactive profile, pending invitation)
- * keeps the `/bots/:botId` hand-off, which validates and repairs.
- */
 export function botOpenRoute(bot: BotProfile): { to: string; state?: typeof BOT_DIRECT_ENTRY_STATE } {
   const botRoute = `/bots/${encodeURIComponent(bot.id)}`;
   const main = canonicalBotSession(bot);
@@ -30,7 +18,6 @@ export function botOpenRoute(bot: BotProfile): { to: string; state?: typeof BOT_
   return { to: `${botRoute}/session/${encodeURIComponent(main.id)}`, state: BOT_DIRECT_ENTRY_STATE };
 }
 
-/** Keyboard bindings name the profile, so list order, title and task order are immaterial. */
 export function companionShortcutRoute(bots: readonly BotProfile[], botId: string) {
   const bot = bots.find(profile => profile.id === botId);
   if (!bot) return null;
@@ -38,7 +25,6 @@ export function companionShortcutRoute(bots: readonly BotProfile[], botId: strin
   return route.state ? { to: route.to, state: { ...route.state, companionShortcut: true } } : null;
 }
 
-/** Navigation is by stable profile ID, never by the display name or portrait. */
 export function botEntryTarget(bots: readonly BotProfile[], lastBotId?: string): BotProfile | null {
   const available = bots.filter(bot => bot.status !== 'archived' && bot.status !== 'deleting');
   const remembered = available.find(bot => bot.id === lastBotId);
@@ -49,16 +35,6 @@ export function botEntryTarget(bots: readonly BotProfile[], lastBotId?: string):
     ?? null;
 }
 
-/**
- * 打开一个伙伴默认就是打开 TA 的对话，但有两种时候不能抢跑：
- *
- * - `settingsOpen`：用户要看的是设置页，不是对话。
- * - `addRequested`：URL 上还带着老的 `?add=1`（阵容还是模态那阵子的深链）。
- *   这一帧正在被重定向到 `/bots/roster`，此时再去建/跳主任务，用户会先被扔进
- *   一个对话再被拽走。
- *
- * 阵容页面化之后不再有「模态开着」这一态，所以 `addOpen` 不复存在。
- */
 export function shouldDeferCanonicalBotSessionNavigation(input: {
   settingsOpen: boolean;
   addRequested: boolean;
@@ -66,33 +42,18 @@ export function shouldDeferCanonicalBotSessionNavigation(input: {
   return input.settingsOpen || input.addRequested;
 }
 
-/** Hardware binds ready profiles from the local roster, including legacy profiles. */
 export function canBindBotConversation(bot: BotProfile): boolean {
   return bot.enabled
     && (bot.status === undefined || bot.status === 'active')
     && (!bot.invitation || bot.invitation.stage === 'ready' || !!bot.canonicalSessionId);
 }
 
-/**
- * Hardware key presses match sidebar clicks for local buddies: paused or error
- * buddies still open their conversation view so the user can read history or
- * resume them; archived, deleting, or unfinished-invitation profiles cannot open.
- */
 export function canOpenHardwareBotConversation(bot: BotProfile): boolean {
   return bot.status !== 'archived'
     && bot.status !== 'deleting'
     && (!bot.invitation || bot.invitation.stage === 'ready' || !!bot.canonicalSessionId);
 }
 
-/**
- * Resolve where a Work Louder "Open buddy" press navigates.
- *
- * - Explicit remote device bindings route through `/bots/remote/:deviceId/:botId`
- *   (unless the device was revoked, or a cloud buddy moved home back here).
- * - Cloud buddies whose home moved to another computer or whose local copy needs
- *   recovery follow `/bots/remote/:homeDeviceId/:botId` instead of failing locally.
- * - Local buddies open through `botOpenRoute` (including paused/error buddies).
- */
 export function resolveHardwareBotNavigationTarget(
   action: { botId: string; deviceId?: string },
   input: {
@@ -175,12 +136,6 @@ function sleep(delayMs: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, delayMs));
 }
 
-/**
- * Bot creation can race the account-owned local DB during the first renderer
- * boot. Retry only those short-lived readiness failures, and bound every IPC
- * attempt so a cancelled page cannot leave its navigation gate locked forever.
- * The main-side CAS makes repeated null-expected creates idempotent.
- */
 export function isRetryableBotCanonicalSessionCreateError(error: unknown): boolean {
   const ipcError = extractIpcError(error);
   const message = [

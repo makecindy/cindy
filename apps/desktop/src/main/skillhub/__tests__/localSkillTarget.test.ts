@@ -62,7 +62,6 @@ describe('local Skill removal targets', () => {
     fs.mkdirSync(path.dirname(alias), { recursive: true });
     fs.symlinkSync(source, alias, process.platform === 'win32' ? 'junction' : 'dir');
     expect(inspectLocalSkillTarget(source, [alias])).toMatchObject({ operationPath: alias, linkOnly: true });
-    // Ownership is established only when this group also discovers the direct entry.
     expect(inspectLocalSkillTarget(source, [alias, source])).toMatchObject({
       operationPath: fs.realpathSync.native(source), linkOnly: false,
     });
@@ -95,6 +94,27 @@ describe('local Skill removal targets', () => {
       .toMatchObject({ operationPath: fs.realpathSync.native(source), linkOnly: false });
   });
 
+  it('keeps a discovered alias pending when its link is temporarily unreadable', () => {
+    const source = directory('.agents', 'skills', 'pending-alias');
+    const alias = path.join(root, '.claude', 'skills', 'nickname');
+    fs.mkdirSync(path.dirname(alias), { recursive: true });
+    fs.symlinkSync(source, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    const native = fs.realpathSync.native;
+    let injected = 0;
+    const realpath = vi.spyOn(fs.realpathSync, 'native').mockImplementation(((...args: Parameters<typeof native>) => {
+      if (args[0] === alias && !injected) {
+        injected++;
+        throw Object.assign(new Error('fixture read contention'), { code: 'EBUSY' });
+      }
+      return Reflect.apply(native, fs.realpathSync, args);
+    }) as typeof native);
+    try {
+      const target = inspectLocalSkillTarget(source, [source, alias]);
+      expect(target?.aliases).toEqual([source]);
+      expect(target?.pendingAliases).toEqual([alias]);
+    } finally { realpath.mockRestore(); }
+  });
+
   it('detects replacement of a directory after the confirmation snapshot', () => {
     const dir = directory('.claude', 'skills', 'replace');
     const target = inspectLocalSkillTarget(dir, [dir])!;
@@ -103,9 +123,6 @@ describe('local Skill removal targets', () => {
     expect(isLocalSkillTargetCurrent(target)).toBe(false);
   });
 
-  // Windows file IDs can exceed Number.MAX_SAFE_INTEGER. Keep the real-filesystem
-  // replacement test above; inject colliding IDs here so this regression is
-  // deterministic on every filesystem, for both the entry and its physical target.
   it.each(['lstatSync', 'statSync'] as const)('detects replacement when %s file IDs collide as Numbers', (method) => {
     const dir = fs.realpathSync.native(directory('.claude', 'skills', `precision-${method}`));
     const original = fs[method];

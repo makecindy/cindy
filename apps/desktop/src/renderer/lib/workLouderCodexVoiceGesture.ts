@@ -20,19 +20,6 @@ type Press = {
 const isIdleLike = (state: VoiceInputState): boolean =>
   state === 'idle' || state === 'done' || state === 'error';
 
-/**
- * Bridges a Work Louder press/release pair to the composer's microphone
- * semantics:
- *
- * - a short press starts and stays recording;
- * - a later short press stops;
- * - a long press stops when released.
- *
- * `start` is asynchronous. A long-release (or a click-to-stop made while
- * startup is still in flight) is therefore remembered and applied after the
- * start promise settles. This is intentionally independent from React so the
- * event stream can survive renderer rerenders while a key is held.
- */
 export function createWorkLouderCodexVoiceGesture(options: WorkLouderCodexVoiceGestureOptions): {
   handle(action: WorkLouderPushToTalkAction): void;
   cancelHeldPress(): void;
@@ -82,10 +69,6 @@ export function createWorkLouderCodexVoiceGesture(options: WorkLouderCodexVoiceG
       .then(() => {
         if (disposed || startPromise !== currentStart || !stopAfterStart) return;
         stopAfterStart = false;
-        // `useVoiceInput.start()` flips its internal state synchronously, but
-        // ChatInput's mirrored state ref updates on the next React effect. Do
-        // not wait for that render: `stop()` has its own authoritative ref and
-        // already coordinates a stop that lands at the end of startup.
         requestStopAfterStart();
       })
       .catch(() => {
@@ -106,9 +89,6 @@ export function createWorkLouderCodexVoiceGesture(options: WorkLouderCodexVoiceG
     }
     if (!isIdleLike(state)) return;
 
-    // A second click can arrive before the first asynchronous start has
-    // resolved. Treat it as the composer's click-to-stop gesture rather than
-    // starting a second run.
     if (startPromise) {
       press = { stopOnRelease: true, longPress: false, timer: null };
       return;

@@ -1,10 +1,3 @@
-/**
- * dev-only IPC: `dev:sqlite-vec:status`
- *
- * 仅在非 packaged 模式（`app.isPackaged === false`）下注册，供开发调试用。
- * 不在 preload 暴露，renderer 无法通过 contextBridge 访问。
- */
-
 import { ipcMain, app } from 'electron';
 import { getSqliteVecState } from '../../sqliteVecLoader';
 

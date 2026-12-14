@@ -1,14 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * AuxiliaryModelSectionView 渲染测试(云实例设置复用的展示部分)。
- *
- * 回归目标:
- *   1. 三个槽位只用注入的 options,且已被其它槽位选中的不重复出现;
- *   2. 进入「自定义」只调 setDrafting,不落库;草稿槽位按注入 options 种 Cindy AI 默认链;
- *   3. 改槽位 / 恢复默认走注入的 persistModels;
- *   4. signInHint 为 true 时显示提示且不种 Cindy AI 默认链。
- */
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -27,7 +18,6 @@ vi.mock('@/components/ui/tooltip', () => ({
 
 vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn() } }));
 
-// View 必须不读本机鉴权与模型可见性;调用即失败。
 vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => {
     throw new Error('AuxiliaryModelSectionView must not read local auth');

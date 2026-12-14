@@ -143,7 +143,6 @@ describe('historical task reference schemas (isolated SQLite)', () => {
   it.each(['initialize', 'replace'])('blocks when another process starts to %s a skipped database', (change) => {
     const empty = path.join(root, 'cindy-before-current.db');
     fs.writeFileSync(empty, '');
-    // Change the earlier source while the scanner is reading SQLite rows.
     current.function('change_source', () => {
       if (change === 'replace') {
         fs.writeFileSync(empty + '.new', '');

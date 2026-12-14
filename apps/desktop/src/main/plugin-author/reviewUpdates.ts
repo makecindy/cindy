@@ -1,10 +1,3 @@
-/**
- * Review results of organization plugins for the unread dots (#1541).
- *
- * Driven by the author change signal (`GET /api/personal/plugins/changes`): the author list is
- * re-read only when `changedAt` or `eventCount` moves; the list is never polled on its own. Results share the public read
- * markers under the `org:` prefix, so reading state stays per account on this computer.
- */
 import {
   ORGANIZATION_REVIEW_ID_PREFIX,
   organizationReviewDecision,
@@ -14,7 +7,6 @@ import {
 import type { PluginReviewUpdate } from '../../shared/pluginContributions.js';
 import type { PluginAuthorApi } from './api.js';
 
-/** Bounds a runaway list; each batch is already up to 20 pages of 100. */
 const MAX_LIST_BATCHES = 5;
 
 export type OrganizationDecision = Omit<PluginReviewUpdate, 'unread'>;
@@ -25,11 +17,6 @@ interface Cache {
   entries: Map<string, OrganizationDecision>;
 }
 
-/**
- * The latest review event of one plugin as the server reports it (#1593): an approval, a return
- * or an administrator delisting. Pending, cancelled and author actions are not events and leave
- * no dot.
- */
 export function organizationDecision(plugin: PersonalPluginSummary): OrganizationDecision | null {
   const decision = organizationReviewDecision(plugin);
   if (!decision) return null;
@@ -50,8 +37,6 @@ export function createOrganizationReviewUpdates(deps: {
   ownerKey: () => string | null;
 }) {
   let cache: Cache | null = null;
-  // Several windows check at once; like the public results, one account shares one read
-  // (Greptile review on #12469).
   let inFlight: { owner: string; task: Promise<OrganizationDecision[]> } | null = null;
 
   async function read(): Promise<OrganizationDecision[]> {
@@ -90,7 +75,6 @@ export function createOrganizationReviewUpdates(deps: {
 
   return {
     read,
-    /** Whether `key` is the current result of this organization plugin (guards read markers). */
     isCurrent(pluginId: string, key: string): boolean {
       return cache?.owner === deps.ownerKey() && cache?.entries.get(pluginId)?.key === key;
     },
@@ -107,11 +91,6 @@ export function createOrganizationReviewUpdates(deps: {
         cache = { ...cache, token: { ...cache.token, readUpdatedAt } };
       }
     },
-    /**
-     * The last change signal read for the current owner. It moves on any author-visible change
-     * (a new plugin, becoming a maintainer, a submission), not only on review results, so the team
-     * list can follow it without polling the list itself.
-     */
     changeToken(): string | null {
       return cache && cache.owner === deps.ownerKey()
         ? JSON.stringify([cache.token.changedAt, cache.token.eventCount]) : null;

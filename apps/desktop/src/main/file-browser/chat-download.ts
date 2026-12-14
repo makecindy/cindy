@@ -1,16 +1,3 @@
-/**
- * chat-download — 远程任务聊天里文件 / 文件夹的「下载到本地」(`maker:chat-file:download`)。
- * ---------------------------------------------------------------------------
- * 统一落到系统「下载」文件夹,重名时自动加编号,返回最终路径供 renderer 在文件
- * 管理器中定位:
- *   - 文件:复用 chat-file.ts 的取回链路(含断线历史副本兜底),再从缓存复制出来;
- *   - 文件夹 + device:被控端打包并分段推送(dir-export.ts),本端收齐后解包;
- *     旧被控端不声明 `dirExport` 能力 → REMOTE_UNSUPPORTED(提示更新,不退回逐个文件);
- *   - 文件夹 + ssh:远端 `tar` 直接流过 SSH exec 通道,本端边收边解包。
- * 文件与文件夹都先落到「下载」文件夹里的隐藏暂存目录,完整成功后先以排他方式占住
- * 最终名字再改名进去,失败即清掉暂存——不留半截内容,并发下载同名项也不会互相覆盖。
- */
-
 import { constants, createReadStream, promises as fsp } from 'node:fs';
 import path from 'node:path';
 import { Transform, type Readable } from 'node:stream';
@@ -44,13 +31,11 @@ export type ChatDownloadResult =
 
 export interface SshTarStream {
   stream: Readable;
-  /** 远端 tar 退出码(通道异常为 null)。 */
   done: Promise<number | null>;
   stderr(): string;
   kill(): void;
 }
 
-/** 发起方已消失(窗口关闭 / 渲染进程崩溃):停止轮询与传输,不再落盘。 */
 function throwIfAborted(signal?: AbortSignal): void {
   if (signal?.aborted) throw new Error('DOWNLOAD_CANCELLED');
 }
@@ -63,7 +48,6 @@ export interface ChatDownloadDeps extends Pick<ChatFileDeps, 'sshStat' | 'sshSta
     signal?: AbortSignal,
   ): Promise<ChatFileFetchResult>;
   deviceOp<T>(deviceId: string, args: Record<string, unknown>): Promise<T>;
-  /** 取一段被控端推来的引用(直连收件箱移出 / OSS 下载后删除)到 destination。 */
   receivePart(
     deviceId: string,
     part: MigrationFileRef,
@@ -71,9 +55,7 @@ export interface ChatDownloadDeps extends Pick<ChatFileDeps, 'sshStat' | 'sshSta
     onProgress: (bytes: number) => void,
     signal?: AbortSignal,
   ): Promise<void>;
-  /** 放弃一段不会再取的引用(直连收件箱删除 / OSS 对象删除),best-effort。 */
   discardPart(deviceId: string, part: MigrationFileRef): Promise<void>;
-  /** 在 SSH 远端以 `absDir` 为根打 tar 并流回。 */
   sshTar(hostId: string, absDir: string): Promise<SshTarStream>;
   pollMs?: number;
 }
@@ -98,18 +80,12 @@ function splitParentAndBase(absPath: string): { parent: string; base: string } |
   return { parent, base };
 }
 
-/** 第 n 个重名在扩展名前插 " (n)"(`Game.app` → `Game (1).app`)。 */
 function candidateName(name: string, n: number): string {
   if (n === 0) return name;
   const ext = path.extname(name);
   return `${name.slice(0, name.length - ext.length)} (${n})${ext}`;
 }
 
-/**
- * 把暂存内容改名为「下载」文件夹里的最终名字。先排他创建同名占位(文件 `wx` / 目录
- * mkdir)原子占住名字,再 rename 覆盖占位:并发下载或其他程序同时建同名项时只会
- * 让出编号,不会覆盖已有内容。
- */
 async function placeEntry(
   source: string,
   dir: string,
@@ -126,7 +102,6 @@ async function placeEntry(
       throw err;
     }
     try {
-      // Windows 不允许 rename 覆盖目录:撤掉占位再改名(窗口极短)。
       if (directory && process.platform === 'win32') await fsp.rmdir(target);
       await fsp.rename(source, target);
       return target;
@@ -182,7 +157,6 @@ async function downloadDeviceDirectory(
     { op: 'exportDirStart', workdir, relPath },
   );
   if (!start?.ok || !start.transferId) throw new Error(start?.message ?? 'exportDirStart failed');
-  // 被控端已推来的分段:下载失败时逐个放弃,不让直连分段在收件箱里滞留。
   const known = new Map<string, MigrationFileRef>();
   const taken = new Set<string>();
   const remember = (parts: unknown) => {
@@ -226,7 +200,6 @@ async function downloadDeviceDirectory(
   }
 }
 
-/** 轮询被控端导出到 done;每次回包里已推送的分段交给 remember。 */
 async function waitDirExport(
   deviceId: string,
   workdir: string,
@@ -238,14 +211,12 @@ async function waitDirExport(
 ): Promise<DirExportStatus> {
   for (let transient = 0; ;) {
     await new Promise((r) => setTimeout(r, deps.pollMs ?? POLL_MS));
-    // 停止轮询后,被控端 2 分钟内自行中止打包 / 推送。
     throwIfAborted(signal);
     let status: (DirExportStatus & { ok: boolean }) | undefined;
     try {
       status = await deps.deviceOp(deviceId, { op: 'exportDirStatus', workdir, transferId });
       transient = 0;
     } catch (err) {
-      // relay 瞬断只影响「问进度」,被控端的打包与推送照常进行。
       if (isTransientDeviceExportStatusError(err) && ++transient <= MAX_TRANSIENT_POLL_FAILURES)
         continue;
       throw err;
@@ -290,16 +261,12 @@ async function downloadSshDirectory(
   }
   const code = await tar.done;
   if (code === 0) return skipped;
-  // 没有退出码 = 通道异常关闭(断线等):流可能恰好停在条目边界、解包不报错,但内容
-  // 缺了未知部分,一律失败。tar 读不了个别文件时仍写出其余内容并以非零退出码结束,
-  // 只要收到过内容就按「部分跳过」处理;一个字节都没有(目录不存在、没装 tar)才算失败。
   if (code === null || received === 0) {
     throw new Error(`remote tar failed (${code}): ${tar.stderr()}`);
   }
   return skipped + 1;
 }
 
-/** 下载主编排。所有失败都折叠成结构化 code,不 throw。 */
 export async function downloadChatEntry(
   args: ChatFileFetchArgs,
   onProgress: ChatDownloadProgress,
@@ -317,7 +284,6 @@ export async function downloadChatEntry(
   ) {
     return { ok: false, code: 'BAD_ARGS' };
   }
-  // 引用的正好是工作目录本身时按目录下载(toWorkdirRel 对根返回 null)。
   const isRoot = isWorkdirRoot(workdir, absPath);
   const nestedSsh = origin.kind === 'device' && Boolean(origin.ssh);
   if (isRoot && nestedSsh) return { ok: false, code: 'REMOTE_UNSUPPORTED' };
@@ -335,7 +301,6 @@ export async function downloadChatEntry(
           : await deps.deviceStat(origin.deviceId, workdir, relPath);
       isDirectory = stat.type === 'directory';
     } catch (err) {
-      // workdir 内 symlink 指向 workdir 外目录:SSH 走 statAbs 校验黑名单后再打包。
       if (origin.kind === 'ssh' && isSymlinkEscapeError(err) && deps.sshStatAbs && sshPathLike) {
         try {
           const absStat = await deps.sshStatAbs(origin.remoteHostId, absPath);
@@ -349,7 +314,6 @@ export async function downloadChatEntry(
           }
         }
       }
-      // 不存在 / 链路断:交给文件取回链路给出 NOT_FOUND 或历史副本兜底。
     }
   } else if (!isRoot && !nestedSsh) {
     if (origin.kind === 'ssh' && deps.sshStatAbs && sshPathLike) {
@@ -375,7 +339,6 @@ export async function downloadChatEntry(
             deviceDirRelPath = '';
           }
         } catch {
-          // 可能是文件 / 不存在 / 链路断:交给文件取回链路处理。
         }
       }
     }

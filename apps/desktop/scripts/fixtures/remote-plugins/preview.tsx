@@ -1,5 +1,4 @@
 import { ghostConsentPermissionItems } from '../../../src/shared/ghostInstallConsent';
-/** Visual fixture only. Uses the actual components; never reads production accounts or invokes a real computer. */
 import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
@@ -195,7 +194,6 @@ const defaultApi: any = new Proxy(async () => null, {
         onControlTargetChanged: () => () => {},
         onRemotePush: () => () => {},
         pickPluginPackage: async (device: string) => {
-          // Test substitute for the native file picker and peer transfer; never opens a real file.
           const accepted = await nativeFixtureConfirm({ name: 'fixture.cindy' });
           return accepted ? { attachment: 'fixture-package-' + device } : null;
         },

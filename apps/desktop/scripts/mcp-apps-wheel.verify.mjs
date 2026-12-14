@@ -1,10 +1,3 @@
-/**
- * U10 regression, explicit Electron tier (§3.2): a 3000px App with no inner
- * overflow must pass real wheel input to chat; a 6000px App scrolls inside, then
- * chains to chat at its boundary. jsdom cannot exercise Chromium/OOPIF scrolling.
- * --compare REF uses that clean Git tree's production source/styles, not dirty
- * worktree versions; fixture and installed dependencies are held constant.
- */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';

@@ -19,6 +19,7 @@ vi.mock('../worktree/gitExec', () => ({
 
 import {
   acquireWorktreeRuntimeLease,
+  reapAbandonedWorktreeRuntimeLeases,
   recordWorktreeRuntimeLeaseChild,
   reclaimOrphanedWorktreeRuntimeLeases,
   releaseWorktreeRuntimeLease,
@@ -29,7 +30,6 @@ import { physicalWorktreeKey, withWorktreeResourceLock } from '../worktree/resou
 import { createLinkedWorktreeMetadata } from './fixtures/linkedWorktree';
 import { seedLegacySharedRuntimeLease } from './fixtures/legacySharedRuntimeLease';
 
-// Registrations in identity tests start after boot, so only process identity decides.
 const t0 = Date.now();
 
 describe('worktree runtime evidence and physical locks', () => {
@@ -38,7 +38,6 @@ describe('worktree runtime evidence and physical locks', () => {
   const seedLegacyLease = () => seedLegacySharedRuntimeLease(path.join(state.root, 'app-data'), worktree, gitLock);
   const hasGitLock = () => fs.stat(gitLock).then(() => true, () => false);
   const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
-  // The lease heartbeat interval is module-wide and starts with the first lease any test holds.
   beforeAll(() => { vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] }); });
   afterAll(() => { vi.useRealTimers(); });
   beforeEach(async () => {
@@ -168,8 +167,6 @@ describe('worktree runtime evidence and physical locks', () => {
     const file = gitLock;
     if (change === 'edited') await fs.writeFile(file, 'keep my checkout');
     else {
-      // Keep the old inode alive so a replacement containing identical bytes
-      // cannot be confused with the marker this acquisition actually owns.
       await fs.rename(file, `${file}.previous`);
       await fs.writeFile(file, lease.keepSentinel!.content);
     }
@@ -227,7 +224,6 @@ describe('worktree runtime evidence and physical locks', () => {
     await retryPendingWorktreeRuntimeLeaseReleases();
     expect(await hasGitLock()).toBe(true);
     expect(await fs.stat(crashed.file!)).toBeDefined();
-    // Only confirmed source I/O teardown authorizes the remaining release.
     await releaseWorktreeRuntimeLease(crashed);
     expect(await hasGitLock()).toBe(false);
   });
@@ -258,7 +254,6 @@ describe('worktree runtime evidence and physical locks', () => {
     const marker = lease.keepSentinel!;
     const oldFile = path.join(worktree, '.worktree-keep');
     await fs.rename(marker.file!, oldFile);
-    // Older receipts carried identity and content, with no explicit marker path.
     const keepSentinel = { identity: marker.identity, content: marker.content };
     await fs.writeFile(`${lease.file}.release`, JSON.stringify({
       version: 1, file: lease.file, path: lease.physicalPath, keepSentinel,
@@ -447,7 +442,6 @@ describe('worktree runtime evidence and physical locks', () => {
       const lease = (await acquireWorktreeRuntimeLease('one', worktree))!;
       vi.spyOn(process, 'kill').mockReturnValue(true);
       const protectedPath = new Set([await physicalWorktreeKey(worktree)]);
-      // A corrected clock can make a live owner's lease look older than this boot.
       await ownedBy(lease, 4242, hourMs);
       expect(await readWorktreeRuntimePaths()).toEqual(protectedPath);
       await ownedBy(lease, 4242, hourMs + 1_000);
@@ -457,7 +451,6 @@ describe('worktree runtime evidence and physical locks', () => {
       await ownedBy(lease, 4242, hourMs + 2_000);
       readIdentity.mockResolvedValueOnce({ startedAtMs: Date.now(), executablePath: path.join(state.root, 'wechat-pad.exe') });
       expect(await readWorktreeRuntimePaths()).toEqual(new Set());
-      // Leases are never adopted, so a later Node or Electron process with the PID is not the owner either.
       await ownedBy(lease, 4242, hourMs + 3_000);
       readIdentity.mockResolvedValueOnce({ startedAtMs: Date.now(), executablePath: path.join(state.root, 'node.exe') });
       expect(await readWorktreeRuntimePaths()).toEqual(new Set());
@@ -467,7 +460,6 @@ describe('worktree runtime evidence and physical locks', () => {
       vi.spyOn(os, 'uptime').mockReturnValue(30 * 24 * 60 * 60);
       const lease = (await acquireWorktreeRuntimeLease('one', worktree))!;
       vi.spyOn(process, 'kill').mockReturnValue(true);
-      // The owner was born by a fast clock, so its OS birth is later than every heartbeat since.
       const owner = { startedAtMs: Date.now() + hourMs, executablePath: path.join(state.root, 'Cindy.exe') };
       await ownedBy(lease, 4242, 2 * hourMs, { processIdentity: owner });
       readIdentity.mockResolvedValueOnce(owner);
@@ -485,7 +477,6 @@ describe('worktree runtime evidence and physical locks', () => {
       await ownedBy(lease, 4242, 25 * hourMs, { heartbeatMs: undefined });
       expect(await readWorktreeRuntimePaths()).toEqual(new Set());
 
-      // A lease with this process's PID that it does not hold was left by an earlier process.
       const stray = path.join(path.dirname(lease.file), `${process.pid}-${'a'.repeat(64)}.json`);
       await fs.writeFile(stray, JSON.stringify({ version: 1, pid: process.pid, path: await physicalWorktreeKey(worktree), heartbeatMs: 300_000 }));
       await ownedBy({ file: stray }, process.pid, 2 * hourMs);
@@ -497,7 +488,6 @@ describe('worktree runtime evidence and physical locks', () => {
       const old = new Date(Date.now() - 2 * hourMs);
       await fs.utimes(lease.file, old, old);
       await vi.advanceTimersByTimeAsync(5 * 60_000);
-      // Heartbeat writes are asynchronous; a rounded old mtime is not evidence of a refresh.
       await vi.waitFor(async () => {
         expect((await fs.stat(lease.file)).mtimeMs).toBeGreaterThan(Date.now() - 60_000);
       });
@@ -516,13 +506,39 @@ describe('worktree runtime evidence and physical locks', () => {
       expect(await readWorktreeRuntimePaths()).toEqual(new Set([await physicalWorktreeKey(worktree)]));
     });
 
+    it('reaps abandoned dead-owner leases for a target worktree while preserving fresh, child-held, unrelated, and uncertain-registry leases', async () => {
+      vi.spyOn(os, 'uptime').mockReturnValue(30 * 24 * 60 * 60);
+      const otherWorktree = path.join(path.dirname(worktree), 'other-wt');
+      await fs.mkdir(otherWorktree, { recursive: true });
+      const abandoned = (await acquireWorktreeRuntimeLease('abandoned', worktree))!;
+      const fresh = (await acquireWorktreeRuntimeLease('fresh', worktree))!;
+      const liveChild = (await acquireWorktreeRuntimeLease('child', worktree))!;
+      const unrelated = (await acquireWorktreeRuntimeLease('unrelated', otherWorktree))!;
+      await ownedBy(abandoned, 4242, 2 * hourMs);
+      await ownedBy(fresh, 4242, 5 * 60_000);
+      await ownedBy(liveChild, 4242, 2 * hourMs, { childPid: 4343 });
+      await ownedBy(unrelated, 4242, 2 * hourMs);
+      exitedOwner((pid) => pid === 4343);
+
+      await expect(reapAbandonedWorktreeRuntimeLeases(worktree)).resolves.toBe(1);
+      await expect(fs.stat(abandoned.file)).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(fs.stat(fresh.file)).resolves.toBeDefined();
+      await expect(fs.stat(liveChild.file)).resolves.toBeDefined();
+      await expect(fs.stat(unrelated.file)).resolves.toBeDefined();
+
+      const blocked = (await acquireWorktreeRuntimeLease('blocked', worktree))!;
+      await ownedBy(blocked, 4242, 2 * hourMs);
+      await fs.writeFile(path.join(state.root, '.dev-instances', '4343.json'), '{');
+      await expect(reapAbandonedWorktreeRuntimeLeases(worktree)).resolves.toBe(0);
+      await expect(fs.stat(blocked.file)).resolves.toBeDefined();
+    });
+
     it('falls back to the boot time for an unsupported instance only when its identity is unavailable', async () => {
       vi.spyOn(os, 'uptime').mockReturnValue(60);
       await fs.writeFile(path.join(state.root, '.dev-instances', '4242.json'),
         JSON.stringify({ pid: 4242, startedAtMs: Date.now() - hourMs, state: 'failed' }));
       vi.spyOn(process, 'kill').mockReturnValue(true);
       expect(await readWorktreeRuntimePaths()).toEqual(new Set());
-      // A runtime born before the registration is that instance, whatever the boot estimate says.
       readIdentity.mockResolvedValueOnce({ startedAtMs: Date.now() - 2 * hourMs, executablePath: path.join(state.root, 'Cindy.exe') });
       expect(await readWorktreeRuntimePaths()).toBeNull();
     });

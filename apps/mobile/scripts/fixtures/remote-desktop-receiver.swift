@@ -1,5 +1,3 @@
-// Test-only framework doubles. SDP/ICE completions are explicitly controlled;
-// production Timer and DispatchQueue behavior is exercised using the run loop.
 final class UIApplication {
   enum State { case active, background }
   static let shared = UIApplication()
@@ -77,7 +75,6 @@ final class RTCRtpCodecCapability {
 final class RTCRtpCapabilities { var codecs: [RTCRtpCodecCapability] = [] }
 let kRTCMediaStreamTrackKindVideo = "video"
 extension RTCPeerConnectionFactory {
-  // A VP8-first engine order, as in browsers; the viewer must still offer H.264 first.
   static let capabilities = [RTCRtpCodecCapability("VP8"), RTCRtpCodecCapability("rtx"),
     RTCRtpCodecCapability("H264", ["packetization-mode": "0"]), RTCRtpCodecCapability("H264", ["packetization-mode": "1"]),
     RTCRtpCodecCapability("VP9"), RTCRtpCodecCapability("red")]
@@ -150,8 +147,6 @@ struct ReceiverTests {
       receiver.receive(message(receiver, "iceConfig"))
       return (receiver, RTCPeerConnectionFactory.latest)
     }
-    // The native receiver consumes the selected group through its existing array bridge.
-    // Two selected nodes, including turns TCP, must reach the actual receiver's RTCConfiguration.
     let bridge = RemoteDesktopReceiver(epoch: "lease", audio: false, trickle: true, net: [:])
     bridge.receive(message(bridge, "iceConfig", ["iceServers": [
       ["urls": ["turn:first.test:3478"], "username": "unit", "credential": "placeholder"],
@@ -170,10 +165,7 @@ struct ReceiverTests {
     ]))
     assert(RTCPeerConnectionFactory.latestConfig!.iceTransportPolicy == .relay)
     relayBridge.stop()
-    // A replacement attempt must reject SDP and ICE from its predecessor.
     let (old, oldPeer) = start()
-    // Hosts answer in offer order: hardware-decoded H.264 (mode 1 first) leads, and every
-    // other codec keeps its relative order so hosts without H.264 negotiate as before.
     assert(oldPeer.transceivers[.video]!.codecPreferences.map { "\($0.name)\($0.parameters["packetization-mode"] ?? "")" }
       == ["H2641", "H2640", "VP8", "rtx", "VP9", "red"])
     assert(oldPeer.transceivers[.audio]!.codecPreferences.isEmpty)
@@ -188,7 +180,6 @@ struct ReceiverTests {
     oldPeer.offerCallback?(RTCSessionDescription(type: .offer, sdp: "late"), nil)
     drain()
     assert(events.isEmpty && oldPeer.localDescription == nil)
-    // Late answer completion and disconnect timer cannot revive stopped media.
     current.receive(message(current, "answer", ["sdp": "answer"]))
     current.peerConnection(peer, didChange: RTCPeerConnectionState.disconnected)
     drain()
@@ -207,7 +198,6 @@ struct ReceiverTests {
     assert(icePeer.candidateCallbacks.isEmpty)
     ice.receive(message(ice, "ice", ["exchangeId": exchange + 1, "candidates": [candidate], "next": 1]))
     assert(icePeer.candidateCallbacks.isEmpty)
-    // Expo's untyped dictionaries carry Double for all JS numbers.
     ice.receive(message(ice, "ice", ["exchangeId": Double(exchange), "candidates": [candidate], "next": Double(1)]))
     assert(icePeer.candidateCallbacks.count == 1)
     ice.stop(); let iceCount = iceEvents.count
@@ -235,8 +225,6 @@ struct ReceiverTests {
     assert(!numeric.sendInput(["sequence": 1.5, "events": [["type": "move"]]]))
     numeric.stop()
 
-    // The native wait must cover a configuration that arrives after the old
-    // 3.5-second fallback, while independent receivers remain usable.
     let slowConfig = RemoteDesktopReceiver(epoch: "slow", audio: false, trickle: true, net: ["iceConfigMs": 8_000.0])
     let beforeConfig = RTCPeerConnectionFactory.latest
     slowConfig.begin(fallbackServers: [])
@@ -246,7 +234,6 @@ struct ReceiverTests {
     assert(RTCPeerConnectionFactory.latest !== beforeConfig)
     slowConfig.stop()
 
-    // A decoder frame already queued when stop occurs must not announce readiness.
     let (frames, framePeer) = start()
     let transceiver = RTCRtpTransceiver()
     let track = RTCVideoTrack()
@@ -261,7 +248,6 @@ struct ReceiverTests {
     frames.stop(); drain()
     assert(rendered == 1 && track.sink == nil)
 
-    // Challenges require BOTH actual PiP and current authorization; stop clears it.
     let (view, viewPeer) = start()
     var presenting = false; var authorized = false
     view.isPresenting = { presenting }; view.isPresentationAuthorized = { authorized }
@@ -279,7 +265,6 @@ struct ReceiverTests {
     assert(viewPeer.channel.sent.count == 1)
     UIApplication.shared.applicationState = .active
 
-    // Recovery cancels the disconnect deadline; an unrecovered disconnect fails once.
     let (recovered, recoveredPeer) = start()
     recovered.peerConnection(recoveredPeer, didChange: RTCPeerConnectionState.disconnected)
     recoveredPeer.connectionState = .connected
@@ -291,8 +276,6 @@ struct ReceiverTests {
     failed.peerConnection(failedPeer, didChange: RTCPeerConnectionState.disconnected); drain(0.08)
     assert(failures == 1 && failedPeer.closes == 1)
     failed.stop(); assert(failedPeer.closes == 1)
-    // Native integration (§3.2), real receiver timer + SDK report double.
-    // Unlike the lifecycle fixture above this covers the emitted network values.
     let (measured, measuredPeer) = start()
     measuredPeer.connectionState = .connected
     var samples: [[String: Any]] = []
@@ -305,7 +288,6 @@ struct ReceiverTests {
       transport.values = ["selectedCandidatePairId": "pair"]
       let pair = RTCStatistics(); pair.id = "pair"; pair.type = "candidate-pair"
       measuredPeer.statsReport.statistics = ["stream": rtp, "transport": transport, "pair": pair]
-      // real-wait: validate the production one-second receiver timer and callback queue.
       drain(1.04)
     }
     sample(1_000_000, 13, 0, -2)
@@ -319,6 +301,89 @@ struct ReceiverTests {
     sample(4_500_000, 16, 101, -2)
     assert(samples.last?["decodedFps"] == nil && samples.last?["packetLossPercent"] == nil)
     measured.stop()
+
+    let filtered = RemoteDesktopReceiver(epoch: "lease", audio: false, trickle: true, net: ["pollMs": 20.0], diagnostics: true)
+    var filteredEvents: [[String: Any]] = []
+    filtered.emit = { filteredEvents.append($0) }
+    filtered.receive(message(filtered, "iceConfig", [
+      "iceTransportPolicy": "all",
+      "iceServers": [["urls": ["turn:first.test:3478"], "username": "unit", "credential": "placeholder"]],
+    ]))
+    let filteredPeer = RTCPeerConnectionFactory.latest!
+    let skippedCandidates = [
+      "candidate:1 1 udp 2122260223 169.254.49.51 60254 typ host generation 0",
+      "candidate:2 1 tcp 1518280447 169.254.182.221 9 typ host tcptype active",
+      "candidate:3 1 udp 2122260223 fe80::b6:9199:a91:9a4c 51234 typ host",
+      "candidate:4 1 udp 2122260223 FEBF::1%en15 51234 typ host",
+      "candidate:5 1 udp 2122260223 ::ffff:169.254.10.2 51234 typ host",
+    ]
+    let keptCandidates = [
+      "candidate:10 1 udp 2122063615 192.168.68.59 62232 typ host generation 0",
+      "candidate:11 1 udp 2121801471 100.82.251.65 57013 typ host generation 0",
+      "candidate:12 1 udp 2122199807 fd7a:115c:a1e0::1601:bdb5 38403 typ host",
+      "candidate:13 1 udp 2122260223 240e:3b7:1::10 5353 typ host",
+      "candidate:14 1 udp 1685855999 169.254.1.2 5000 typ srflx raddr 192.168.68.59 rport 5000",
+      "candidate:15 1 udp 41885439 101.132.33.83 54321 typ relay raddr 169.254.49.51 rport 60254",
+      "candidate:16 1 udp 2122260223 169.254.300.1 5000 typ host",
+      "candidate:17 1 udp 2122260223 fec0::1 5000 typ host",
+    ]
+    for sdp in skippedCandidates + keptCandidates {
+      filtered.peerConnection(filteredPeer, didGenerate: RTCIceCandidate(sdp: sdp, sdpMLineIndex: 0, sdpMid: "0"))
+    }
+    for i in 0..<125 {
+      filtered.peerConnection(
+        filteredPeer,
+        didGenerate: RTCIceCandidate(
+          sdp: "candidate:\(100 + i) 1 udp 2122063615 192.168.68.96 \(20000 + i) typ host",
+          sdpMLineIndex: 0,
+          sdpMid: "0"
+        )
+      )
+    }
+    drain()
+    assert(filteredPeer.closes == 0)
+    assert(!filteredEvents.contains { $0["type"] as? String == "fallback" })
+    filtered.receive(message(filtered, "answer", ["sdp": "answer"]))
+    filteredPeer.answerCallback?(nil); drain()
+    var sentCandidates: [[String: Any]] = []
+    for _ in 0..<10 {
+      guard let iceReq = filteredEvents.last(where: { $0["type"] as? String == "ice" }),
+            let id = iceReq["exchangeId"] as? Int,
+            let batch = iceReq["candidates"] as? [[String: Any]] else { break }
+      sentCandidates.append(contentsOf: batch)
+      let prevCount = filteredEvents.count
+      filtered.receive(message(filtered, "ice", ["exchangeId": Double(id), "candidates": [], "next": Double(0)]))
+      drain(0.05)
+      if batch.isEmpty || filteredEvents.count == prevCount { break }
+    }
+    assert(sentCandidates.count == 128)
+    let sentSdps = sentCandidates.compactMap { $0["candidate"] as? String }
+    for skipped in skippedCandidates { assert(!sentSdps.contains(skipped)) }
+    for kept in keptCandidates { assert(sentSdps.contains(kept)) }
+    let diagEvents = filteredEvents.filter { $0["type"] as? String == "rtcDiagnostic" }
+    let appliedDiag = diagEvents.first { $0["stage"] as? String == "config-applied" }!
+    assert(appliedDiag["transportPolicy"] as? String == "all")
+    let latestDiag = diagEvents.last!
+    assert(latestDiag["local_link_local"] as? Int == skippedCandidates.count)
+    assert(latestDiag["local_capped"] as? Int == 5)
+    filteredPeer.connectionState = .connected
+    let transportStat = RTCStatistics(); transportStat.type = "transport"; transportStat.id = "t"
+    transportStat.values = ["selectedCandidatePairId": "p"]
+    let pairStat = RTCStatistics(); pairStat.type = "candidate-pair"; pairStat.id = "p"
+    pairStat.values = ["localCandidateId": "lc", "remoteCandidateId": "rc", "currentRoundTripTime": 0.042]
+    let localCand = RTCStatistics(); localCand.type = "local-candidate"; localCand.id = "lc"
+    localCand.values = ["candidateType": "relay", "networkType": "cellular", "protocol": "udp", "relayProtocol": "udp"]
+    let remoteCand = RTCStatistics(); remoteCand.type = "remote-candidate"; remoteCand.id = "rc"
+    remoteCand.values = ["candidateType": "prflx"]
+    filteredPeer.statsReport.statistics = ["t": transportStat, "p": pairStat, "lc": localCand, "rc": remoteCand]
+    drain(1.04)
+    let pairDiag = filteredEvents.last { $0["type"] as? String == "rtcDiagnostic" && $0["stage"] as? String == "selected-pair" }!
+    assert(pairDiag["localKind"] as? String == "relay")
+    assert(pairDiag["remoteKind"] as? String == "prflx")
+    assert(pairDiag["localNetwork"] as? String == "cellular")
+    assert(pairDiag["protocol"] as? String == "udp")
+    assert(pairDiag["relayProtocol"] as? String == "udp")
+    filtered.stop()
     print("Receiver lifecycle and network sampling tests passed")
   }
 }

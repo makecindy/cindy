@@ -1,10 +1,3 @@
-/**
- * collabEntryPolicy 单测:协同入口的**单一判定口径**。
- *
- * 存在的理由(issue #1170):新建草稿与已创建会话曾各自写一份 eligible 判据,于是同一个
- * device-link 项目在草稿里没有协同开关、发出第一条消息进会话页后开关又冒出来。判据分叉
- * 没有任何编译/测试信号,所以这里把五类场景钉死,并另有一条守卫防止两个调用点再各写一份。
- */
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
@@ -13,7 +6,6 @@ import { describe, expect, it } from 'vitest';
 import { resolveCollabEntryPolicy } from '@/features/cc-agent/collabEntryPolicy';
 
 const R = resolve(__dirname, '..');
-// Windows checkout(core.autocrlf)下源码是 CRLF;统一归一成 LF。
 const read = (rel: string) => readFileSync(resolve(R, rel), 'utf8').replace(/\r\n/g, '\n');
 
 describe('resolveCollabEntryPolicy 五类场景', () => {
@@ -42,22 +34,16 @@ describe('resolveCollabEntryPolicy 五类场景', () => {
     });
     expect(scope.eligible).toBe(true);
     expect(scope.policyDeviceId).toBe('dev-1');
-    // device-link 的项目级配置在被控端**真实存在**,不能跳过 —— 跳过就退化成只看
-    // 用户级,项目里单独关掉 collab 的设置会被无视。
     expect(scope.skipProjectQuery).toBe(false);
   });
 
   it('对话模式:可挂入口;已有目录交给 Main 区分托管目录与显式真实目录', () => {
-    // 已创建 dialogue 的 workingDir 可能是 app 托管目录,也可能是显式真实目录。
-    // Renderer 不持有受信任的 root,所以统一把目录交给 Main 查询:前者无项目配置时自然
-    // 回落全局,后者必须尊重项目覆盖,避免入口放行后才撞授权拒绝。
     expect(
       resolveCollabEntryPolicy({
         workspaceKind: 'dialogue',
         workingDir: '/Users/me/Library/.../dialogues/2026-07-31/s1',
       }),
     ).toEqual({ eligible: true, skipProjectQuery: false });
-    // 草稿还没创建 session,自然没有 main 分配的运行目录,入口同样应出现。
     expect(
       resolveCollabEntryPolicy({ workspaceKind: 'dialogue', workingDir: null }),
     ).toEqual({ eligible: true, skipProjectQuery: true });
@@ -136,7 +122,6 @@ describe('resolveCollabEntryPolicy 五类场景', () => {
       remoteHostId: 'host-1',
       deviceLinkDeviceId: 'dev-1',
     });
-    // 隧道到被控端执行查询,并在被控端那侧也跳过项目级(路径属于再远一层的 SSH 主机)。
     expect(scope).toEqual({ eligible: true, policyDeviceId: 'dev-1', skipProjectQuery: true });
   });
 
@@ -162,8 +147,6 @@ describe('drift 守卫:两个入口共用同一份判定', () => {
       expect(src, f).toContain('resolveCollabEntryPolicy({');
       expect(src, f).toContain('collabEntry.eligible');
       expect(src, f).toContain('workspaceKind: collabWorkspaceKind');
-      // 内联判据的两个历史形态:草稿的 `effectiveDeviceLinkDeviceId == null`(把
-      // device-link 整个排除掉)与会话页的 `orcaRole !== 'worker'` 链。
       expect(src, f).not.toContain('effectiveDeviceLinkDeviceId == null');
       expect(src, f).not.toContain("orcaRole !== 'worker'");
     }

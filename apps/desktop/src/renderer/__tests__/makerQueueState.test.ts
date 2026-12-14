@@ -164,7 +164,6 @@ describe('makerQueueState', () => {
   });
 
   it('treats a projection-applied stop point as not drainable', () => {
-    // 停点来自 main 的 projection(held 字段), renderer 不得把它当成可派发的队首。
     const held = { ...queued('held'), held: true as const };
 
     expect(getDrainableQueueHead(state({ pendingQueue: [held, queued('after')] }))).toBeNull();
@@ -398,6 +397,27 @@ describe('isQueuePausedWithPending', () => {
         state({
           queuePaused: true,
           pendingQueue: [queued('remote-exec-bg:job-1'), queued('question-reply:answered:q1')],
+        }),
+      ),
+    ).toBe(false);
+  });
+
+  it('is true when execution-pause holds visible pending messages even with queuePaused=false', () => {
+    expect(
+      isQueuePausedWithPending(
+        state({
+          queuePaused: false,
+          queueInteractionLocks: ['execution-pause'],
+          pendingQueue: [queued('a')],
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      isQueuePausedWithPending(
+        state({
+          queuePaused: false,
+          queueInteractionLocks: ['execution-pause'],
+          pendingQueue: [],
         }),
       ),
     ).toBe(false);

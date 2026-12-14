@@ -22,8 +22,6 @@ async function resolveStoredHistoryAttachment(args: ReadSessionAttachmentArgs): 
   return source && !isDepositExcludedFileName(source.name) ? source : null;
 }
 
-/** Shared attachment read and transfer. The plugin branch uses existing media grants
- * and handoff storage; paths remain exclusively within these Host services. */
 export async function readDesktopHistoryAttachment(args: ReadSessionAttachmentArgs, context: LiziMcpSessionContext | undefined) {
   if (args.session_id.includes('::')) return { ok: false as const, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Remote attachment reads are not supported.' };
   const db = getDbClient(), owner = getActiveDataOwnerPushStamp();
@@ -66,8 +64,6 @@ export async function readDesktopHistoryAttachment(args: ReadSessionAttachmentAr
             const bytes = Buffer.alloc(Math.max(0, Math.min(length, opened.info.size - offset)));
             const { bytesRead } = await opened.file.read(bytes, 0, bytes.byteLength, offset);
             if (bytesRead !== bytes.byteLength || (await opened.file.stat()).size !== opened.info.size) return null;
-            // The receipt's digest identifies the imported copy. Callers verify
-            // the assembled file against it; each page reads only its range.
             return { bytes, name: opened.info.name, mimeType: opened.info.mimeType, size: opened.info.size, sha256: opened.info.sha256 };
           } finally { await opened.file.close(); }
         },

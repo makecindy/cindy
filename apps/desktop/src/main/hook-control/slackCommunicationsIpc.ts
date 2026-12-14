@@ -1,7 +1,6 @@
 import type { HookControlManager } from './manager.js';
 import { requireObject, throwIpcError } from '../utils/ipcValidate.js';
 
-/** Main validates both the input and workspace ownership before requesting a change. */
 export async function setSlackCommunicationsFromIpc(
   manager: Pick<HookControlManager, 'snapshot' | 'setSlackCommunications'>,
   payload: unknown,

@@ -1,4 +1,3 @@
-// Unit: automatic fallback and persisted explicit opt-out were missing from the old switch.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const state = vi.hoisted(() => ({ stored: null as string | null, paused: false, region: 'global', country: 'US', timeZone: 'America/New_York' }));
 const native = vi.hoisted(() => ({ stop: vi.fn(), resume: vi.fn(async () => { state.paused = false; }), isPaused: vi.fn(async () => state.paused) }));
@@ -29,7 +28,6 @@ describe('automatic Android notification delivery', () => {
     expect(await readChatBackgroundEnabled()).toBe(true);
     sdk.getDevicePushTokenAsync.mockResolvedValue({ type: 'android', data: 'token' });
     await notifications.getDevicePushTokenAsync();
-    // A token alone is insufficient; only successful server registration changes the hint.
     expect(readAndroidPushAvailability()).toBe('unknown');
     setAndroidPushAvailability('available');
     expect(await readChatBackgroundEnabled()).toBe(false);

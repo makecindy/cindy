@@ -1,13 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：generateModelWorktreeName（worktree:generate-name 的主体）返回的名字
- *   直接成为 `.cindy-worktrees/<name>` 目录与 `cindy/<name>` 分支；null 表示沿用随机名。
- * - 规则依据：worktree 名必须满足 validateWorktreeName（git ref / Windows / POSIX 路径安全，≤20）；
- *   取名是可选增强，模型失败或超出预算时不得阻塞创建。
- * - 现有覆盖缺口：新入口，此前只有随机名。
- * - 最小失败输入：带引号与 `cindy/` 前缀的大写回复、超长回复、闲聊句、失败与不返回的模型。
- * - tier：unit（注入假的模型调用，无网络、无 Git）。
- */
 import { describe, expect, it } from 'vitest';
 
 import { generateModelWorktreeName, type ModelWorktreeNameRequestText } from '../modelName';

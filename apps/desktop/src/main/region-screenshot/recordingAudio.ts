@@ -9,13 +9,13 @@ import { RECORDING_AUDIO, type RecordingAudioOptions, type RecordingAudioError }
 
 const hosts = new Map<number, RecordingAudioHost>();
 const SAMPLE_RATE = 48_000;
-const FRAMES_PER_MS = SAMPLE_RATE / 1000; // 48 stereo frames per ms.
-const BYTES_PER_FRAME = 8; // Stereo float32 at 48 kHz.
-const MAX_PCM_BYTES = 38400; // 100 ms, stereo float32 at 48 kHz; never retain history.
-const MAX_PCM_FRAMES = MAX_PCM_BYTES / BYTES_PER_FRAME; // 4800 frames = 100 ms.
-const MAX_MIX_LEAD_BYTES = 9600; // 25 ms tolerance before flushing an unmatched stream.
-const MAX_MIX_LEAD_FRAMES = MAX_MIX_LEAD_BYTES / BYTES_PER_FRAME; // 1200 frames = 25 ms.
-const MAX_MIX_DRIFT_FRAMES = MAX_MIX_LEAD_FRAMES; // 25 ms jitter tolerance before re-anchoring.
+const FRAMES_PER_MS = SAMPLE_RATE / 1000;
+const BYTES_PER_FRAME = 8;
+const MAX_PCM_BYTES = 38400;
+const MAX_PCM_FRAMES = MAX_PCM_BYTES / BYTES_PER_FRAME;
+const MAX_MIX_LEAD_BYTES = 9600;
+const MAX_MIX_LEAD_FRAMES = MAX_MIX_LEAD_BYTES / BYTES_PER_FRAME;
+const MAX_MIX_DRIFT_FRAMES = MAX_MIX_LEAD_FRAMES;
 const PIPEWIRE_BIN = '/usr/bin/pw-record';
 const PIPEWIRE_READY_TIMEOUT_MS = 5000;
 let registered = false;
@@ -44,21 +44,16 @@ const readPwRecordHelp = () =>
       error ? reject(error) : resolve(stdout),
     );
   });
-/** Newer PipeWire needs --raw to write bare PCM to stdout. PipeWire 1.0
- * (Ubuntu 24.04) has no such option and already writes bare PCM for '-'.
- * Probed once, asynchronously, before the first spawn (no sync I/O on IPC). */
 export async function pwRecordRawArgs(help: () => Promise<string> = readPwRecordHelp): Promise<string[]> {
   if (rawFlag) return rawFlag;
   try {
     rawFlag = /(^|\s)--raw\b/m.test(await help()) ? ['--raw'] : [];
   } catch {
-    // Keep the long-standing flag when the probe itself fails.
     rawFlag = ['--raw'];
   }
   return rawFlag;
 }
 
-/** Test seam. */
 export function resetPwRecordRawArgsForTesting(): void {
   rawFlag = undefined;
 }
@@ -92,7 +87,6 @@ function appendBounded(
   return joined.subarray(discard);
 }
 
-/** Preserve ordinary levels linearly while smoothly limiting summed peaks within [-1, 1]. */
 function softLimitSample(value: number): number {
   const abs = Math.abs(value);
   if (abs <= 0.89) return value;
@@ -204,19 +198,6 @@ function renderMixedSpan(
   return out;
 }
 
-/**
- * Aligns Linux PipeWire system audio and Electron microphone AudioWorklet PCM
- * onto a single shared monotonic 48 kHz capture timeline (matching the shared
- * AudioContext real-time clock on Windows and macOS):
- * - First chunk of `len` frames at `nowFrame` anchors to `[nowFrame - len, nowFrame)`.
- * - Subsequent chunks stay sample-contiguous at `nextFrame` within ±25 ms jitter;
- *   larger positive drift re-anchors forward to live time after a stall, and larger
- *   negative drift snaps back to live time (never before `emittedUntilFrame`).
- * - Any samples strictly before `emittedUntilFrame` are clipped/discarded on push
- *   so already-emitted solo spans are never mixed with late-arriving audio.
- * - `read()` emits up to `min(latestEnd, max(bothReadyEnd, holdbackEnd))` capped at
- *   100 ms (`38400` bytes).
- */
 export class TimelineAudioMixer {
   private originMs: number | null = null;
   private lastNowMs: number | null = null;
@@ -362,8 +343,6 @@ export function registerRecordingAudioIpc(): void {
   });
 }
 
-/** Owns only this local recording's audio. Destroying the capture process revokes
- * even uncooperative media streams; the reusable screenshot UI never gets one. */
 export class RecordingAudioHost {
   readonly window: DesktopCaptureWindow | null;
   readonly windowOptions: RecordingAudioOptions;
@@ -475,12 +454,9 @@ export class RecordingAudioHost {
           this.resolveReady = resolve;
           this.rejectReady = reject;
         });
-        // Permission prompts can remain open; cancellation still destroys the owner.
         windowTimer = setTimeout(() => this.fail('audioFailed'), 60_000);
         const starting = window.start();
         const completed = Promise.all([starting, ready]).then(() => {});
-        // Window construction can fail before there is an owner to register.
-        // Observe both promises even if the synchronous setup below then fails.
         void completed.catch(() => {});
         const owner = window.contents;
         if (!owner) throw new Error('audioFailed');
@@ -493,8 +469,6 @@ export class RecordingAudioHost {
             void enumerateDesktopSources(() => desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } }), 5000)
               .then(sources => {
                 const source = sources.find(item => item.display_id === String(this.displayId));
-                // Only the isolated capture process receives a video source. Its
-                // video is immediately stopped; no uncropped pixels leave it.
                 callback(!this.stopped && !owner.isDestroyed() && window.contents === owner && source
                   ? { video: source, audio: 'loopback' } : {});
               }, () => callback({}));

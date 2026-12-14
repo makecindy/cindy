@@ -41,8 +41,6 @@ describe("local diagnostic privacy boundary", () => {
       },
     });
   });
-  // P0-3 / unit: run failed snapshots through the recorder and reload a tampered journal.
-  // Earlier cases never carried a failure code or distinguished it from arbitrary error text.
   it("preserves only a classified failure on the way into and out of the recovery journal", async () => {
     const cases: [unknown, string][] = [
       ...["INVOKE_TIMEOUT", "PEER_RESET", "LINK_NOT_OPEN", "NOT_CONNECTED", "BACKPRESSURE", "DEVICE_OFFLINE", "ACCESS_REVOKED", "REMOTE_DISABLED"]
@@ -80,9 +78,6 @@ describe("local diagnostic privacy boundary", () => {
       expect(projectDiagnostic(["recovery phase", { outcome, errorCode: "SYNC_ABORTED" }])?.fields).not.toHaveProperty("errorCode");
     }
   });
-  // Rule: the journal keeps known names, enums and bounded numbers only (diagnosticEvents header).
-  // A JS error is the one event whose raw input is an Error, so its message, stack text and any
-  // extra field must be dropped while the class name and bundle positions survive a reload.
   it("keeps a JS error's class and bundle positions, never its text", () => {
     const projected = projectDiagnostic(
       [

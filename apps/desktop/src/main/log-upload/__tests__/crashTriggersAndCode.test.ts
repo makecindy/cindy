@@ -1,12 +1,3 @@
-/**
- * 崩溃判定与上传编号的锁。
- *
- * 崩溃判定的两条要点：
- *  - 「可恢复异常不算崩溃、渲染进程崩溃算」这条判据必须与 `lifecycle` 的 reason 口径一致
- *    ——所以这里同时对 `lifecycle.isFatalShutdownReason` 做等价性断言，两处判据漂移会红。
- *  - 尸检只认「无任何退出记录」两类；`crash-exit` / `shutdown-incomplete` 在崩溃当时已由
- *    lifecycle 写过标记，重复补会造成同一次崩溃上报两遍。
- */
 import { describe, expect, it } from 'vitest';
 
 import { isFatalShutdownReason } from '../../lifecycle';
@@ -99,10 +90,8 @@ describe('selectBackfillGrouping', () => {
   const mk = (token: string, crashAtMs: number) => ({ marker: { token, crashAtMs } });
 
   it('⚠️ token 与 crashAtMs 取自同一个「最早」标记，不受 claimAll 的 readdir 顺序影响', () => {
-    // readdir 顺序把较晚那次排在最前(claimed[0]),但最早崩溃是 t-early。
     const claimed = [mk('t-late', 2_000), mk('t-early', 1_000), mk('t-mid', 1_500)];
     const g = selectBackfillGrouping(claimed);
-    // 修复前:crashToken 会取 claimed[0] = 't-late',与 crashAtMs=1_000 来自不同崩溃。
     expect(g).toEqual({ crashToken: 't-early', crashAtMs: 1_000 });
   });
 
@@ -127,7 +116,6 @@ describe('selectBackfillGrouping', () => {
 });
 
 describe('generateUploadCode', () => {
-  /** 固定字节序列的随机源，验证映射而不是碰运气。 */
   function fixedBytes(values: number[]): (size: number) => Uint8Array {
     let cursor = 0;
     return (size: number) => {
@@ -140,7 +128,6 @@ describe('generateUploadCode', () => {
     };
   }
 
-  // 同一随机输入在不同区域必须得到不同编号；旧用例只检查无前缀短码，无法保护跨区检索。
   it.each([
     ['cn', 'CN-2345-6789'],
     ['global', 'GLOBAL-2345-6789'],
@@ -152,7 +139,7 @@ describe('generateUploadCode', () => {
   });
 
   it.each([
-    ['2345-6789', true], // 历史上传编号继续有效。
+    ['2345-6789', true],
     ['OTHER-2345-6789', false],
     ['CN-GLOBAL-2345-6789', false],
     ['CN-2345-678', false],
@@ -179,7 +166,6 @@ describe('generateUploadCode', () => {
   });
 
   it('丢弃越界字节后仍能凑满长度（rejection sampling 不会死循环）', () => {
-    // 255 一定越界(limit = floor(256/30)*30 = 240),混入大量越界字节。
     const code = generateUploadCode(fixedBytes([255, 255, 255, 5]), 'global');
     expect(isFormattedUploadCode(code)).toBe(true);
   });
