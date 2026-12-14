@@ -2616,7 +2616,16 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         }
         if (['ghosts:changed', 'ghosts:runtime-changed', 'ghosts:card-updated', 'ghosts:notify', PLUGIN_ENGINES_CHANGED_CHANNEL].includes(event.channel))
           emit(event.channel, event.payload);
-        if (pluginManagement && event.channel === 'ghosts:changed')
+        if (
+          (pluginManagement || deps.composerPlugins)
+          && (
+            event.channel === 'ghosts:changed'
+            || (
+              event.channel === 'ghosts:workdir-prefs-changed'
+              && (!event.ownerStamp || (scope.ownerStamp && matchesHostIpcOwnerStamp(event.ownerStamp, scope.ownerStamp)))
+            )
+          )
+        )
           emit(REMOTE_RESOURCE_CHANGED_CHANNEL, { collectionId: PLUGIN_COLLECTION });
         break;
       case 'interaction_request':

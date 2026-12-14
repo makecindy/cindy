@@ -9,7 +9,9 @@ import {
   MODEL_FAVORITES_APPLY,
   MODEL_FAVORITES_CHANGED,
   MODEL_FAVORITES_GET,
+  PLUGIN_COLLECTION,
   PROTOCOL_VERSION,
+  REMOTE_RESOURCE_CHANGED_CHANNEL,
 } from '@cindy/device-link';
 import { RICH_ANSWER_CALL_CHANNEL } from '@cindy/maker-shared/rich-answer';
 import { CLAUDE_QUOTA_STATE_READ } from '../../desktop/src/shared/claudeQuotaState.ts';
@@ -23,6 +25,7 @@ import {
   SUBSCRIPTION_ACCOUNTS_CHANGED,
   SUBSCRIPTION_ACCOUNTS_CHANNEL,
 } from '../../desktop/src/shared/subscriptionAccounts.ts';
+import { getActiveDataOwnerPushStamp } from '../../desktop/src/main/appSessionState.ts';
 import { configureAppDataDir } from '../../desktop/src/main/userDataPath.ts';
 import { openOwnerDatabase } from '../../desktop/src/main/localDb/startupCore.ts';
 import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
@@ -150,6 +153,7 @@ const consumedResets = [];
 const catalogInvokes = [];
 let modelSourceRevoked = false;
 let relay;
+let eventHub;
 let host;
 let controller;
 const pushes = [];
@@ -174,7 +178,7 @@ const sampleProjectDir = path.join(root, 'project-alpha');
 
 before(async () => {
   relay = await startClassicDeviceLinkRelay({ devices: ['host', 'desktop'] });
-  const hub = createEventHub();
+  eventHub = createEventHub();
   host = createHostDeviceLink({
     profileDir: root,
     worktree: createHostWorktreeLifecycle(root),
@@ -183,8 +187,8 @@ before(async () => {
     getToken: async () => 'synthetic-host',
     canRegister: () => true,
     invoke: async () => ({ status: 200, body: {} }),
-    subscribe: hub.subscribe,
-    publish: hub.publish,
+    subscribe: eventHub.subscribe,
+    publish: eventHub.publish,
     sessionInTurn: () => false,
     isBusyForProjectArchive: () => false,
     onProjectTaskStatus: () => {},
@@ -799,6 +803,27 @@ test('ghosts:composer-list, maker:plugins:list, and maker:answer-plugin-call:v1 
   });
   assert.equal(badAnswer.ok, false);
   assert.match(badAnswer.error.message, /\[INVALID_PARAMS\]/);
+});
+
+test('ghosts:workdir-prefs-changed invalidates remote plugins collection for matching owner only', async () => {
+  const isPluginsInvalidation = (push) =>
+    push.channel === REMOTE_RESOURCE_CHANGED_CHANNEL && push.payload?.collectionId === PLUGIN_COLLECTION;
+  const countBefore = pushes.filter(isPluginsInvalidation).length;
+
+  eventHub.publish({
+    type: 'plugin_push',
+    channel: 'ghosts:workdir-prefs-changed',
+    payload: { workdirKey: sampleProjectDir, disabled: ['art'] },
+    ownerStamp: { dataOwnerId: 'other-owner', ownerGeneration: 999 },
+  });
+  eventHub.publish({
+    type: 'plugin_push',
+    channel: 'ghosts:workdir-prefs-changed',
+    payload: { workdirKey: sampleProjectDir, disabled: ['art'] },
+    ownerStamp: getActiveDataOwnerPushStamp(),
+  });
+  await waitFor(() => pushes.filter(isPluginsInvalidation).length > countBefore);
+  assert.equal(pushes.filter(isPluginsInvalidation).length, countBefore + 1);
 });
 
 test('coexistence plan A: read-only channels stay allowed while held, codex-rate-limits writes zero SQLite, and every write channel is refused', async () => {

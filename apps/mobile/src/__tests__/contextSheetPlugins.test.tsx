@@ -171,14 +171,31 @@ it('invalidates the cached catalog on plugins push while open, while closed, and
   expect(host.textContent).toContain('Global Fresh'); expect(host.textContent).not.toContain('Global Stale');
 });
 
-it('evicts cached entries on device eviction and retries automatically on reconnect after failure', async () => {
+it('evicts cached entries without auto-reloading on device eviction and recovers on reconnect or explicit retry', async () => {
   await renderPalette();
-  state.maker.listComposerPlugins.mockRejectedValueOnce(new Error('ACCESS_REVOKED'));
+  expect(state.openLink).toHaveBeenCalledTimes(1);
+  expect(state.maker.listComposerPlugins).toHaveBeenCalledTimes(1);
+
   await act(async () => { evictComposerPluginCacheForDevice('host'); });
-  expect(host.textContent).not.toContain('Art'); expect(host.textContent).toContain('pluginsReload');
+  expect(host.textContent).not.toContain('Art');
+  expect(host.textContent).toContain('pluginsReload');
+  expect(state.openLink).toHaveBeenCalledTimes(1);
+  expect(state.maker.listComposerPlugins).toHaveBeenCalledTimes(1);
+
+  state.openLink.mockImplementationOnce(async () => {
+    evictComposerPluginCacheForDevice('host');
+    throw new Error('ACCESS_REVOKED');
+  });
+  await act(async () => (host.querySelector('[data-testid="plugins.retry"]') as HTMLButtonElement).click());
+  expect(host.textContent).toContain('pluginsReload');
+  expect(state.openLink).toHaveBeenCalledTimes(2);
+  expect(state.maker.listComposerPlugins).toHaveBeenCalledTimes(1);
+
   state.maker.listComposerPlugins.mockResolvedValueOnce([art]);
   state.epoch++; await renderPalette();
-  expect(host.textContent).toContain('Art'); expect(state.maker.listComposerPlugins).toHaveBeenCalledTimes(3);
+  expect(host.textContent).toContain('Art');
+  expect(state.openLink).toHaveBeenCalledTimes(3);
+  expect(state.maker.listComposerPlugins).toHaveBeenCalledTimes(2);
 });
 
 it('deduplicates concurrent in-flight loads when rapidly toggling the palette', async () => {

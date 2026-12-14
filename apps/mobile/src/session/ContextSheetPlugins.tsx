@@ -106,6 +106,8 @@ function useComposerPluginCatalog({ deviceId, workingDir, enabled }: PluginCatal
   enabledRef.current = enabled;
   const deviceIdRef = useRef(deviceId);
   deviceIdRef.current = deviceId;
+  const scopeRef = useRef(scope);
+  scopeRef.current = scope;
   const [refresh, setRefresh] = useState({ count: 0, force: false });
   const [result, setResult] = useState<{ scope: string; plugins: ComposerPlugin[]; loading: boolean; failed: boolean }>();
   const reload = useCallback(() => setRefresh((value) => ({ count: value.count + 1, force: true })), []);
@@ -114,7 +116,11 @@ function useComposerPluginCatalog({ deviceId, workingDir, enabled }: PluginCatal
     const listener = (event: ComposerPluginCatalogInvalidationEvent) => {
       if (event.kind === 'clear-all') { setResult(undefined); return; }
       if (event.deviceId && event.deviceId !== deviceIdRef.current) return;
-      if (event.kind === 'evict' || !enabledRef.current) setResult(undefined);
+      if (event.kind === 'evict') {
+        setResult(enabledRef.current ? { scope: scopeRef.current, plugins: [], loading: false, failed: true } : undefined);
+        return;
+      }
+      if (!enabledRef.current) setResult(undefined);
       if (enabledRef.current && deviceIdRef.current) setRefresh((value) => ({ count: value.count + 1, force: true }));
     };
     activeCatalogListeners.add(listener);
