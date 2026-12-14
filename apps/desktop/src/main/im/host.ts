@@ -136,7 +136,7 @@ const host: IMHost = {
     get: (...args) => integrationCacheGet(...args),
     pin: hash => pinBlob(hash),
     resolveImage: resolveManagedImageAbsPath,
-    fetchPublicImage: (url, maxBytes) => fetchPublicImageBytes(url, maxBytes),
+    fetchPublicImage: (url, maxBytes, options) => fetchPublicImageBytes(url, maxBytes, undefined, options),
   }),
   files: inboundFileStaging,
   secrets: ownerScopedImSecrets,
