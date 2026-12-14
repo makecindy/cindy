@@ -61,12 +61,6 @@ export interface RemoteResourceDisplay {
   lastReplyAt?: number;
   lastReadAt?: number;
   inboxSnooze?: { snoozedUntil: string | null; snoozedAt: string | null; userSendAt: string | null };
-  /**
-   * Roster pin: the row lives at the top of the host roster. A host that sends `pinned` accepts
-   * the row's `pin` action with `input: { pinned: boolean }`, updating this host-owned record so
-   * every other controller sees the same order. `pinnedAt` (host Unix ms) keeps multiple pinned
-   * rows in stable pin order across computers and groups. Older hosts omit both fields.
-   */
   pinned?: boolean;
   pinnedAt?: number;
   avatar?: RemoteResourceAvatar;

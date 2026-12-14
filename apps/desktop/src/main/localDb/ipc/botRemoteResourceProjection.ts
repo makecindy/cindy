@@ -125,7 +125,6 @@ export function botRemoteCollectionItemFromSource(
       lastReplyAt: source.lastReplyAt ?? 0,
       ...(source.lastReadAt !== undefined ? { lastReadAt: source.lastReadAt } : {}),
       ...(source.inboxSnooze ? { inboxSnooze: source.inboxSnooze } : {}),
-      // Presence of `pinned` tells controllers this host accepts the row's `pin` action.
       pinned: Boolean(source.pinnedAt),
       ...(source.pinnedAt ? { pinnedAt: source.pinnedAt } : {}),
       ...(source.description ? { subtitle: source.description } : {}),

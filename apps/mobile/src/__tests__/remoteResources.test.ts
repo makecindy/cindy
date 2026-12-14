@@ -525,8 +525,6 @@ it('skips recently validated targets during home collection discovery while prob
   ]);
 });
 
-// Protocol (teammate-roster-pin.md): preserve optional boolean pinned and valid pinnedAt,
-// omitting both for older hosts and dropping malformed values.
 it('normalizes optional teammate pinned and pinnedAt display fields', () => {
   const row = (display: Record<string, unknown>) => normalizeRemoteCollectionItems({
     items: [{ ref: { collectionId: 'teammates', kind: 'bot', id: 'bot' }, display: { title: 'Cindy', ...display }, links: [], revision: '1' }],

@@ -55,13 +55,9 @@ interface TeammateRowOptions {
   expandedTasksByKey?: Readonly<Record<string, boolean>>;
   onToggleTeammateTasks?(teammateKey: string, currentExpanded: boolean): void;
   onOpenTask?(session: RemoteSession): void;
-  /** Shared swipe-row mutex for the Home list. */
   swipeRegistry?: SwipeRowRegistry;
-  /** Pin state resolver for both teammates and groups. */
   isPinned?(entry: TeammateListEntry): boolean;
-  /** Whether a row can currently be pinned/unpinned (e.g. false for offline host-authoritative rows). */
   canPin?(entry: TeammateListEntry): boolean;
-  /** Toggle pin via swipe, long-press context menu, or accessibility action. */
   onTogglePin?(entry: TeammateListEntry): void;
 }
 
@@ -90,7 +86,6 @@ export function teammateRowState(row: HostedRemoteCollectionItem, input: {
 
 const UNPINNED: TeammatePinState = { pinned: false, pinnedAt: 0 };
 
-/** Teammates and group chats, pinned first (newest pin first), then mixed by latest activity. */
 export function useTeammateEntries(
   items: readonly HostedRemoteCollectionItem[],
   groups: readonly HostedRemoteCollectionItem[] | undefined,
@@ -117,8 +112,6 @@ export function useTeammateRowRenderer({
   const activeSelection = useHomeActiveSelection();
   const subscribed = useRosterActivities(provided ? NO_ROWS : items);
   const activities = provided ?? subscribed;
-  // Resource refreshes replace objects and navigation closures even when the row
-  // looks identical. Keep presses current without invalidating every visible row.
   const selection = useRef({ items, onSelect, onTogglePin });
   useLayoutEffect(() => { selection.current = { items, onSelect, onTogglePin }; }, [items, onSelect, onTogglePin]);
   const findBotRow = (key: string) => {
@@ -351,7 +344,6 @@ const TeammateRow = memo(function TeammateRow({ rowKey, deviceId, botId, title, 
   const closeOpenSwipeRow = useCallback(() => {
     swipeRegistry?.closeOpenRow();
   }, [swipeRegistry]);
-  // Cached replies stay readable offline, followed by the description or invitation.
   const summary = preview || subtitle.replace(/\s+/g, ' ').trim() || t('devices.companions.startChat');
   const workingCopy = generating ? t(`devices.companions.working.${readWorkingPhase(phase) ?? 'processing'}`) : '';
   const connection = quiet ? '' : connected === false ? t('devices.resources.hostOffline')

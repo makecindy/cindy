@@ -27,7 +27,6 @@ export interface SwipeableCompanionRowProps {
   children: ReactNode;
 }
 
-/** Wraps a teammate or group chat row so swiping right reveals the shared orange pin action. */
 export const SwipeableCompanionRow = memo(function SwipeableCompanionRow({
   rowKey,
   pinned,

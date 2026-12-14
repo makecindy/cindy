@@ -178,8 +178,6 @@ export function registerBotRemoteResourceProvider(management?: typeof botRemoteM
         return { effects: [], lastReadAt: readBotReadPosition(botId) ?? 0 };
       }
       if (request.actionId === 'pin') {
-        // The controller pinned or unpinned this row. One write to the host's own roster record,
-        // so every other computer and phone re-reads the same order.
         const scope = captureDataOwnerBroadcastScope();
         const botId = request.resourceRef?.id;
         const pinned = request.input?.pinned;

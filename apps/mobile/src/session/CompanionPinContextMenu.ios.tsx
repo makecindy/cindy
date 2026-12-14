@@ -7,11 +7,6 @@ import { useTheme } from '@/theme';
 import { useDisclosurePrepare } from './listDisclosureTransition';
 import type { CompanionPinContextMenuProps } from './CompanionPinContextMenu';
 
-/**
- * Native iOS SwiftUI ContextMenu anchored to a companion/group row or avatar strip cell.
- * Uses SwiftUI `.contextMenu` rather than `@react-native-menu/menu` (`UIButton`), so normal
- * taps and horizontal swipe/scroll gestures pass directly through to the React Native child.
- */
 export function CompanionPinContextMenu({
   pinned,
   enabled,

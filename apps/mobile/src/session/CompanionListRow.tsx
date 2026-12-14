@@ -30,9 +30,7 @@ export function CompanionListRow({
   avatar: ReactNode;
   title: string;
   titleBadge?: ReactNode;
-  /** Pinned rows show the shared muted pin icon at the trailing end of the preview line. */
   pinned?: boolean;
-  /** Computer name, only when two rows share a name. */
   device?: string;
   trailing: CompanionRowTrailing;
   trailingAction?: ReactNode;
@@ -51,7 +49,6 @@ export function CompanionListRow({
   accessibilityActions?: readonly AccessibilityActionInfo[];
   onAccessibilityAction?(event: AccessibilityActionEvent): void;
   onPress(): void;
-  /** Row options (the shared long-press gesture of this list). */
   onLongPress?(): void;
   testID?: string;
 }) {

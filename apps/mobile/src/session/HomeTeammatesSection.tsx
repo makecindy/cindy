@@ -343,8 +343,6 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
       taskTeammateKey(row.item.ref.id, row.host.deviceId, effectiveCloudIds, effectiveCindyIds),
     [effectiveCloudIds, effectiveCindyIds],
   );
-  // The store answer is the account's choice; the local copy flips inside the disclosure window
-  // and never carries over to another account.
   const [local, setLocal] = useState<{ owner: string; collapsed: boolean } | null>(null);
   const [nestedExpandState, setNestedExpandState] = useState<{ owner: string; map: Record<string, boolean> }>({
     owner: '',

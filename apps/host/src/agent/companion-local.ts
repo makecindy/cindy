@@ -314,7 +314,7 @@ export function createHostCompanionLocal(ports: HostCompanionLocalPorts) {
       const now = Date.now();
       const nextPinnedAt = pinned ? now : null;
       await owner.client.drizzle.update(botProfiles)
-        .set({ pinnedAt: nextPinnedAt, updatedAt: now })
+        .set({ pinnedAt: nextPinnedAt })
         .where(eq(botProfiles.id, botId));
       check();
       ports.onChanged(botId);

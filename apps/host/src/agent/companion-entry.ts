@@ -130,7 +130,6 @@ export function createHostCompanionEntry(ports: {
     options: { confirmName?: string; keepLocalProject?: boolean },
     assertAccess: () => void,
   ): Promise<{ cleanupPending: boolean }>;
-  /** Roster pin written from a controller; the same host record the Desktop sidebar toggles. */
   setPinned?(botId: string, pinned: boolean, assertAccess: () => void): Promise<number | null>;
 }): RemoteResourceProvider & {
   verifyLocalHome(botId: string): Promise<HostCompanionHome | null>;

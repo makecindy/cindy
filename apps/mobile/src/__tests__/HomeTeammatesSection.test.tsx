@@ -189,11 +189,12 @@ vi.mock('@/session/TeammateList', async () => {
 vi.mock('@/session/useTeammateNavigation', () => ({ useTeammateNavigation: () => ({
   owner: h.owner, teammatesCollapsed: h.collapsed, showCollapsedTeammateAvatars: h.showAvatars, lastTeammate: null,
   setTeammatesCollapsed: h.setTeammatesCollapsed, openTeammate: h.openTeammate, openCreatedTeammate: async () => {} }) }));
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { wallpaperRaisedFill, wallpaperReadingFill } from '@/theme/wallpaper';
 import { palettes } from '@/theme/tokens';
 import { HomeActiveSelectionContext } from '@/session/HomeActiveSelectionContext';
 import { HomeTeammatesSection } from '../session/HomeTeammatesSection';
-import { __testing as pinStoreTesting } from '../session/teammatePinStore';
+import { __testing as pinStoreTesting, setMobileBotGroupPinned } from '../session/teammatePinStore';
 import { getHomeViewSession } from '../session/homeViewSession';
 import { CONNECTION_NOTICE_DELAY_MS } from '../components/connectionNoticeDelay';
 
@@ -767,8 +768,6 @@ it.each(['light', 'dark'] as const)('highlights only the active companion or gro
   }
 });
 
-// Unit: users can pin/unpin both private buddy chats (host-authoritative and legacy fallback)
-// and group chats via swipe or long-press options (including avatar strip), with failure rollback.
 it('pins and unpins private chats and groups in mixed order, handles host errors, and supports avatar strip long-press', async () => {
   const hostBot = {
     key: 'host:bot-host',
@@ -795,15 +794,12 @@ it('pins and unpins private chats and groups in mixed order, handles host errors
   const rowOrder = () => [...node.querySelectorAll<HTMLElement>('[data-testid^="entry."]')].map((el) => el.getAttribute('data-testid'));
 
   await render(0);
-  // Initially ordered by activity timestamp: Legacy (300), Nova (100), Launch (50).
   expect(rowOrder()).toEqual(['entry.bot.bot-old', 'entry.bot.bot-host', 'entry.group.grp-1']);
 
-  // Pin group via swipe action: moves above newer unpinned private chats and marks pinned.
   await act(async () => byId('swipePin.group.grp-1')!.click());
   expect(rowOrder()).toEqual(['entry.group.grp-1', 'entry.bot.bot-old', 'entry.bot.bot-host']);
   expect(byId('entry.group.grp-1')?.getAttribute('data-pinned')).toBe('true');
 
-  // Pin host-capable private chat: writes host `pin` action and moves to top.
   await act(async () => byId('swipePin.bot.bot-host')!.click());
   expect(h.openLink).toHaveBeenCalledWith('host');
   expect(h.invoke).toHaveBeenCalledWith('host', 'maker:remote-resources:invoke', [expect.objectContaining({
@@ -814,13 +810,11 @@ it('pins and unpins private chats and groups in mixed order, handles host errors
   })]);
   expect(byId('entry.bot.bot-host')?.getAttribute('data-pinned')).toBe('true');
 
-  // Unpin host-capable private chat failing on the host rolls back to the prior confirmed pinned state and alerts.
   h.invoke.mockRejectedValueOnce(new Error('NETWORK_DOWN'));
   await act(async () => byId('swipePin.bot.bot-host')!.click());
   expect(h.alert).toHaveBeenCalledWith('devices.companions.pinFailed');
   expect(byId('entry.bot.bot-host')?.getAttribute('data-pinned')).toBe('true');
 
-  // A newer host revision from another device clears the confirmed optimistic pin and applies host truth.
   const hostBotUnpinned = {
     ...hostBot,
     item: { ...hostBot.item, revision: '2', display: { ...hostBot.item.display, pinned: false } },
@@ -829,12 +823,10 @@ it('pins and unpins private chats and groups in mixed order, handles host errors
   await render(0);
   expect(byId('entry.bot.bot-host')?.getAttribute('data-pinned')).toBe('false');
 
-  // Legacy computer without display.pinned falls back cleanly to local per-account pin.
   await act(async () => byId('swipePin.bot.bot-old')!.click());
   expect(byId('entry.bot.bot-old')?.getAttribute('data-pinned')).toBe('true');
   expect(rowOrder()[0]).toBe('entry.bot.bot-old');
 
-  // Offline host-capable buddy omits pin controls while still opening its conversation on tap.
   roster.isOnline = () => false;
   await render(0);
   expect(byId('swipePin.bot.bot-host')).toBeNull();
@@ -842,7 +834,6 @@ it('pins and unpins private chats and groups in mixed order, handles host errors
   await act(async () => hostButton.click());
   expect(h.openTeammate).toHaveBeenCalledWith(hostBotUnpinned);
 
-  // Avatar strip mode opens a lightweight anchored context menu on long-press (never a bottom sheet).
   roster.isOnline = () => true;
   await render(0, { viewMode: 'icons' });
   const groupAvatar = byId('home.teammatesStrip.group..grp-1')!;
@@ -853,4 +844,53 @@ it('pins and unpins private chats and groups in mixed order, handles host errors
   await act(async () => stripUnpin.click());
   await render(0, { viewMode: 'list' });
   expect(byId('entry.group.grp-1')?.getAttribute('data-pinned')).toBe('false');
+});
+
+it('rolls back concurrent failed local pins per key and preserves oversized stored pin maps on write', async () => {
+  const groupA = {
+    key: 'chat:grp-a',
+    host: { deviceId: '', deviceName: '' },
+    item: { ref: { collectionId: 'bot-groups', kind: 'bot-group', id: 'grp-a' }, revision: '1', links: [],
+      display: { title: 'Alpha', timestamp: 20 } },
+  };
+  const groupB = {
+    key: 'chat:grp-b',
+    host: { deviceId: '', deviceName: '' },
+    item: { ref: { collectionId: 'bot-groups', kind: 'bot-group', id: 'grp-b' }, revision: '1', links: [],
+      display: { title: 'Beta', timestamp: 10 } },
+  };
+  roster.error = null;
+  roster.items = [];
+  groups.items = [groupA, groupB];
+  await render(0);
+
+  vi.mocked(AsyncStorage.setItem)
+    .mockRejectedValueOnce(new Error('DISK_FULL_A'))
+    .mockRejectedValueOnce(new Error('DISK_FULL_B'));
+  await act(async () => {
+    const first = setMobileBotGroupPinned('owner', 'grp-a', true, 1_000);
+    const second = setMobileBotGroupPinned('owner', 'grp-b', true, 2_000);
+    expect(await Promise.all([first, second])).toEqual([false, false]);
+  });
+  expect(byId('entry.group.grp-a')?.getAttribute('data-pinned')).toBe('false');
+  expect(byId('entry.group.grp-b')?.getAttribute('data-pinned')).toBe('false');
+
+  const oversizedGroups: Record<string, number> = {};
+  for (let i = 0; i < 200; i += 1) {
+    oversizedGroups[`${'g'.repeat(400)}-${i}`] = 1_000 + i;
+  }
+  const oversizedRaw = JSON.stringify({ groups: oversizedGroups, bots: {} });
+  expect(oversizedRaw.length).toBeGreaterThan(pinStoreTesting.maxWriteChars);
+  const storageKey = `${pinStoreTesting.storagePrefix}${encodeURIComponent('owner')}`;
+  h.disk.set(storageKey, oversizedRaw);
+
+  await act(async () => {
+    expect(await setMobileBotGroupPinned('owner', 'grp-a', true, 5_000)).toBe(true);
+  });
+  const savedRaw = h.disk.get(storageKey) ?? '';
+  expect(savedRaw.length).toBeLessThanOrEqual(pinStoreTesting.maxWriteChars);
+  const saved = JSON.parse(savedRaw) as { groups: Record<string, number> };
+  expect(saved.groups['grp-a']).toBe(5_000);
+  expect(saved.groups[`${'g'.repeat(400)}-199`]).toBe(1_199);
+  expect(Object.keys(saved.groups).length).toBeGreaterThan(100);
 });

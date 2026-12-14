@@ -204,7 +204,6 @@ it('reads a private-chat topic on its own position, only for the teammate\'s own
   expect(readState.positions['bot-1']).toBe(mainBefore);
 });
 
-// Protocol (teammate-roster-pin.md): mobile writes buddy pin state to the host's own record.
 it('writes host buddy pin state idempotently and rejects invalid params, hidden rows, or account switches', async () => {
   const source: BotRemoteResourceSource = {
     id: 'bot-1', name: 'Sora', description: '', avatar: '', avatarColor: 'teal', status: 'active',
@@ -228,7 +227,6 @@ it('writes host buddy pin state idempotently and rejects invalid params, hidden 
     pinnedAt: 1_725_000_009_000,
   });
   expect(db.update).toHaveBeenCalledTimes(1);
-  // Repeating the same state returns idempotently without a second write.
   await expect(pin({ pinned: true })).resolves.toEqual({
     effects: [{ kind: 'refresh-collection', collectionId: 'teammates' }],
     pinned: true,

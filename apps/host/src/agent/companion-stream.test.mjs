@@ -666,8 +666,6 @@ test('companion-entry lists from the last roster while one refresh runs, and wai
   }
 });
 
-// Protocol (teammate-roster-pin.md): Host companion-entry handles `pin` through invokeSettingsAction,
-// checks access/params, writes once idempotently, and returns refresh-collection + pinnedAt.
 test('companion-entry handles roster pin action idempotently and enforces access and param validation', async t => {
   const Database = (await import('better-sqlite3')).default;
   const { drizzle } = await import('drizzle-orm/better-sqlite3');
@@ -743,19 +741,17 @@ test('companion-entry handles roster pin action idempotently and enforces access
   });
   assert.equal(pinWrites, 1);
 
-  // Repeating pinned: true is idempotent and performs no second write.
   const second = await entry.invokeSettingsAction(context, {
     client, collectionId: 'teammates', actionId: 'pin', resourceRef: ref, input: { pinned: true },
   }, () => {});
   assert.equal(second.pinned, true);
   assert.equal(pinWrites, 1);
 
-  // List exposes pinned and pinnedAt.
   const listed = await entry.list(context, { client, collectionId: 'teammates' });
   assert.equal(listed.items[0]?.display.pinned, true);
   assert.equal(listed.items[0]?.display.pinnedAt, 1_725_000_010_000);
+  assert.equal(sqlite.prepare('SELECT updated_at AS updatedAt FROM bot_profiles WHERE id = ?').get('bot-1').updatedAt, 100);
 
-  // Invalid params and denied access are rejected.
   await assert.rejects(
     entry.invokeSettingsAction(context, {
       client, collectionId: 'teammates', actionId: 'pin', resourceRef: ref, input: { pinned: 'bad' },

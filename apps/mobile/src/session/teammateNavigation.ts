@@ -73,7 +73,6 @@ export function homeDismissCount(routes: readonly { name: string; params?: unkno
   }
   return null;
 }
-/** True when the host computer sent the `pinned` capability field and accepts the `pin` action. */
 export function hostSupportsTeammatePin(row: HostedRemoteCollectionItem): boolean {
   return row.item.ref.kind === 'bot' && typeof row.item.display.pinned === 'boolean';
 }

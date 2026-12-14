@@ -1,16 +1,11 @@
-/**
- * Account-scoped local pin timestamps for the Mobile Home teammates section:
- * - `groups`: group chat pins (mirrors Desktop's `sidebar.pinnedBotGroups.v1` until Chat Server stores pins).
- * - `bots`: fallback pins for older computers that omit `display.pinned` and offline cloud-only rows;
- *   as soon as a computer advertises `display.pinned`, the host record takes authority and overrides this fallback.
- */
 import { useCallback, useEffect, useSyncExternalStore } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { startBoundedStartupRead } from './mobileHomeStartup';
 
 const STORAGE_PREFIX = 'cindy.mobile.home.teammate-pins.v1.';
 const MAX_KEYS_PER_BUCKET = 500;
-const MAX_RAW_CHARS = 65_536;
+const MAX_WRITE_CHARS = 65_536;
+const MAX_READ_CHARS = 1_048_576;
 
 export interface TeammateLocalPins {
   groups: Readonly<Record<string, number>>;
@@ -21,9 +16,14 @@ interface Snapshot extends TeammateLocalPins {
   hydrated: boolean;
 }
 
+interface PendingEdit {
+  value: number | null;
+  token: number;
+}
+
 interface PendingEdits {
-  groups: Map<string, number | null>;
-  bots: Map<string, number | null>;
+  groups: Map<string, PendingEdit>;
+  bots: Map<string, PendingEdit>;
 }
 
 interface Entry {
@@ -38,6 +38,7 @@ const INITIAL: Snapshot = { hydrated: false, groups: EMPTY_MAP, bots: EMPTY_MAP 
 const entries = new Map<string, Entry>();
 const listeners = new Set<() => void>();
 let writeChain: Promise<void> = Promise.resolve();
+let nextEditToken = 0;
 
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
@@ -79,13 +80,38 @@ function normalizeStoredPins(value: unknown): TeammateLocalPins {
   };
 }
 
-function applyEdits(base: Readonly<Record<string, number>>, edits: Map<string, number | null>): Record<string, number> {
+function applyEdits(base: Readonly<Record<string, number>>, edits: Map<string, PendingEdit>): Record<string, number> {
   const next = Object.assign(emptyPinMap(), base);
-  for (const [key, value] of edits) {
-    if (value === null) delete next[key];
-    else next[key] = value;
+  for (const [key, edit] of edits) {
+    if (edit.value === null) delete next[key];
+    else next[key] = edit.value;
   }
   return normalizePinMap(next);
+}
+
+function serializeBoundedPins(groups: Record<string, number>, bots: Record<string, number>): {
+  groups: Record<string, number>;
+  bots: Record<string, number>;
+  raw: string;
+} {
+  let raw = JSON.stringify({ groups, bots });
+  if (raw.length <= MAX_WRITE_CHARS) return { groups, bots, raw };
+  const combined: Array<{ bucket: 'groups' | 'bots'; key: string; timestamp: number }> = [
+    ...Object.entries(groups).map(([key, timestamp]) => ({ bucket: 'groups' as const, key, timestamp })),
+    ...Object.entries(bots).map(([key, timestamp]) => ({ bucket: 'bots' as const, key, timestamp })),
+  ].sort((a, b) => b.timestamp - a.timestamp || a.key.localeCompare(b.key));
+  const boundedGroups = emptyPinMap();
+  const boundedBots = emptyPinMap();
+  let usedChars = '{"groups":{},"bots":{}}'.length;
+  for (const item of combined) {
+    const target = item.bucket === 'groups' ? boundedGroups : boundedBots;
+    const entryChars = (Object.keys(target).length > 0 ? 1 : 0) + JSON.stringify(item.key).length + 1 + String(item.timestamp).length;
+    if (usedChars + entryChars > MAX_WRITE_CHARS) continue;
+    target[item.key] = item.timestamp;
+    usedChars += entryChars;
+  }
+  raw = JSON.stringify({ groups: boundedGroups, bots: boundedBots });
+  return { groups: boundedGroups, bots: boundedBots, raw };
 }
 
 function storageKey(owner: string): string {
@@ -95,7 +121,7 @@ function storageKey(owner: string): string {
 async function readStoredPins(owner: string): Promise<TeammateLocalPins> {
   if (!owner) return { groups: emptyPinMap(), bots: emptyPinMap() };
   const raw = await AsyncStorage.getItem(storageKey(owner));
-  if (!raw || raw.length > MAX_RAW_CHARS) return { groups: emptyPinMap(), bots: emptyPinMap() };
+  if (!raw || raw.length > MAX_READ_CHARS) return { groups: emptyPinMap(), bots: emptyPinMap() };
   try {
     return normalizeStoredPins(JSON.parse(raw));
   } catch {
@@ -150,7 +176,8 @@ async function mutatePin(
 ): Promise<boolean> {
   if (!owner || !key) return false;
   const entry = entryFor(owner);
-  const previousSnapshot = entry.snapshot;
+  const hadPreviousValue = key in entry.snapshot[bucket];
+  const previousValue = entry.snapshot[bucket][key];
   const hadPreviousEdit = entry.edits[bucket].has(key);
   const previousEdit = entry.edits[bucket].get(key);
   const timestamp = pinned
@@ -161,11 +188,11 @@ async function mutatePin(
     : !(key in entry.snapshot[bucket]);
   if (entry.snapshot.hydrated && alreadyMatches) return true;
 
-  // Apply optimistically so the list reorders on the same frame.
+  const token = ++nextEditToken;
   const optimisticBucket = Object.assign(emptyPinMap(), entry.snapshot[bucket]);
   if (timestamp === null) delete optimisticBucket[key];
   else optimisticBucket[key] = timestamp;
-  entry.edits[bucket].set(key, timestamp);
+  entry.edits[bucket].set(key, { value: timestamp, token });
   entry.snapshot = {
     ...entry.snapshot,
     [bucket]: normalizePinMap(optimisticBucket),
@@ -174,29 +201,36 @@ async function mutatePin(
 
   const run = writeChain.then(async (): Promise<boolean> => {
     const stored = await readStoredPins(owner);
+    const editMap = new Map<string, PendingEdit>([[key, { value: timestamp, token }]]);
     const nextGroups = bucket === 'groups'
-      ? applyEdits(stored.groups, new Map([[key, timestamp]]))
+      ? applyEdits(stored.groups, editMap)
       : normalizePinMap(stored.groups);
     const nextBots = bucket === 'bots'
-      ? applyEdits(stored.bots, new Map([[key, timestamp]]))
+      ? applyEdits(stored.bots, editMap)
       : normalizePinMap(stored.bots);
-    await AsyncStorage.setItem(storageKey(owner), JSON.stringify({ groups: nextGroups, bots: nextBots }));
-    if (entry.edits[bucket].get(key) === timestamp) {
+    const bounded = serializeBoundedPins(nextGroups, nextBots);
+    await AsyncStorage.setItem(storageKey(owner), bounded.raw);
+    if (entry.edits[bucket].get(key)?.token === token) {
       entry.edits[bucket].delete(key);
     }
     entry.snapshot = {
       hydrated: true,
-      groups: applyEdits(nextGroups, entry.edits.groups),
-      bots: applyEdits(nextBots, entry.edits.bots),
+      groups: applyEdits(bounded.groups, entry.edits.groups),
+      bots: applyEdits(bounded.bots, entry.edits.bots),
     };
     notify();
     return true;
   }).catch(() => {
-    // Roll back only if no newer edit superseded this key.
-    if (entry.edits[bucket].get(key) === timestamp) {
-      if (hadPreviousEdit) entry.edits[bucket].set(key, previousEdit ?? null);
+    if (entry.edits[bucket].get(key)?.token === token) {
+      if (hadPreviousEdit && previousEdit) entry.edits[bucket].set(key, previousEdit);
       else entry.edits[bucket].delete(key);
-      entry.snapshot = previousSnapshot;
+      const rolledBackBucket = Object.assign(emptyPinMap(), entry.snapshot[bucket]);
+      if (hadPreviousValue && previousValue !== undefined) rolledBackBucket[key] = previousValue;
+      else delete rolledBackBucket[key];
+      entry.snapshot = {
+        ...entry.snapshot,
+        [bucket]: normalizePinMap(rolledBackBucket),
+      };
       notify();
     }
     return false;
@@ -259,9 +293,11 @@ export function useTeammateLocalPins(owner: string) {
 
 export const __testing = {
   storagePrefix: STORAGE_PREFIX,
+  maxWriteChars: MAX_WRITE_CHARS,
   reset() {
     entries.clear();
     writeChain = Promise.resolve();
+    nextEditToken = 0;
     notify();
   },
 };

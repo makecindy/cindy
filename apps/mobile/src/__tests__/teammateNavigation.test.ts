@@ -201,8 +201,6 @@ it('does not reuse an existing nested thread as a top-level sidebar conversation
   expect(existingDrawerConversationState(state, { pathname: '/companions/groups/[groupId]', params })).toBeNull();
 });
 
-// Unit: pinned private chats and groups sort above unpinned items in stable pinnedAt desc order,
-// independent of message activity timestamps.
 describe('mobile teammate and group pin ordering and persistence', () => {
   it('orders pinned rows by pinnedAt descending regardless of newer message activity', () => {
     const pinnedOlder: HostedRemoteCollectionItem = {

@@ -126,7 +126,6 @@ describe('bot remote resource projection', () => {
     expect(ordered.map((item) => item.id)).toEqual(['pinned-latest', 'pinned-first', 'recent', 'old']);
   });
 
-  // Protocol (teammate-roster-pin.md): display.pinned signals pin capability and pinnedAt keeps multi-pin order stable.
   it('projects pinned capability and pinnedAt timestamp and revises the row when pin changes', () => {
     const unpinned = botRemoteCollectionItemFromSource(source);
     const pinned = botRemoteCollectionItemFromSource({ ...source, pinnedAt: 1_725_000_005_000 });

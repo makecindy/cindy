@@ -10,23 +10,13 @@ export interface CompanionPinContextMenuProps {
   pinned: boolean;
   enabled: boolean;
   onTogglePin?(): void;
-  /** Runs right before opening the menu or executing its action (e.g. closing an open swipe row). */
   onBeforeOpen?(): void;
-  /** Sizing hint for native hosts: full-width list row vs compact strip cell. */
   layout?: 'row' | 'cell';
-  /** Menu anchor testID on platforms that render a menu container. */
   testID?: string;
   style?: StyleProp<ViewStyle>;
-  /**
-   * - On iOS (`CompanionPinContextMenu.ios.tsx`): SwiftUI `.contextMenu` intercepts long-press natively,
-   *   so `onLongPress` stays undefined while taps and horizontal swipes pass directly to the child.
-   * - On Android (and non-iOS fallback): controlled `AnchoredPullDownMenu` preserves the child's
-   *   own Pressable, swipe/scroll gestures, and accessibility traits, opening via `onLongPress`.
-   */
   children: (bind: { onLongPress?: () => void }) => ReactNode;
 }
 
-/** Lightweight long-press context menu anchored to a companion/group row or avatar strip cell. */
 export function CompanionPinContextMenu({
   pinned,
   enabled,

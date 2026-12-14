@@ -370,8 +370,6 @@ it.each(['light', 'dark'] as const)('highlights only the active bot or group row
   expect(node.querySelector<HTMLElement>('[data-testid="group.g1"]')!.getAttribute('data-active')).toBe('true');
 });
 
-// Unit: pinned teammate rows display the pin icon, include pinned in a11y label,
-// and forward both swipe-pin and long-press anchored context menu actions.
 it('renders the pin mark and routes swipe-pin and long-press context menu on teammate rows', async () => {
   const pinnedItem = {
     ...item,
