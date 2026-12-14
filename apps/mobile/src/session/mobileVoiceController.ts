@@ -599,11 +599,15 @@ export function createMobileVoiceControllerSession(
             controller.appendAudio(chunk.pcm16, trace);
             if (firstLiveChunk && currentRunPhase() === 'running' && !asrStartError) {
               const playStartCue = enableStartCue ? chunk.playStartCue : undefined;
-              if (playStartCue || options.onReadyForStartCue) notifyReadyForStartCue();
+              if (!playStartCue && options.onReadyForStartCue) notifyReadyForStartCue();
               if (playStartCue && currentRunPhase() === 'running') {
                 if (!tryMobileVoiceDiagnostics(() => {
-                  cueStartedAt = Date.now();
-                  void playStartCue().then(played => {
+                  void playStartCue(() => {
+                    if (currentRunPhase() !== 'running' || asrStartError) return false;
+                    cueStartedAt = Date.now();
+                    notifyReadyForStartCue();
+                    return true;
+                  }).then(played => {
                     if (!played) cueStartedAt = undefined;
                   }, () => { cueStartedAt = undefined; });
                 })) cueStartedAt = undefined;

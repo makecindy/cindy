@@ -12,7 +12,7 @@ export type MobileRealtimeAudioChunk = {
   trace: AudioTrace;
   timestampSource?: 'hardware' | 'delivery';
   drained?: boolean;
-  playStartCue?: () => Promise<boolean>;
+  playStartCue?: (onPlaybackRequested?: () => boolean | void) => Promise<boolean>;
 };
 
 type NativeAudioChunkEvent = {
@@ -216,6 +216,9 @@ export async function startMobileRealtimeAudio(
   throw new UnavailabilityError('Cindy mobile voice input', 'realtime microphone PCM capture');
 }
 
+const START_CUE_ROUTE_WAIT_MS = 200;
+const START_CUE_INPUT_PORT_TYPES = new Set(['BluetoothHFP', 'BluetoothLE', 'CarAudio']);
+
 async function startCustomNativeRealtimeAudio(
   binding: RealtimeAudioNativeBinding,
   options: {
@@ -234,6 +237,23 @@ async function startCustomNativeRealtimeAudio(
   let activeCaptureId = String(++nextCaptureId);
   const enableStartCue = options.enableStartCue === true && typeof binding.module.playDictationStartCue === 'function';
   let startCueRequested = false;
+  let startCueRouteAllowed: boolean | undefined;
+  let finishStartCueRouteWait: ((allowed: boolean) => void) | undefined;
+  const settleStartCueRoute = (allowed: boolean): void => {
+    startCueRouteAllowed = allowed;
+    finishStartCueRouteWait?.(allowed);
+  };
+  const readStartCueRoute = (input: Awaited<ReturnType<NativeRealtimeAudioModule['start']>>): void => {
+    if (!enableStartCue) return;
+    let allowed = false;
+    tryMobileVoiceDiagnostics(() => {
+      const ports = input?.inputPortTypes;
+      const route = input?.routeInputs;
+      allowed = (Array.isArray(ports) && ports.some(port => START_CUE_INPUT_PORT_TYPES.has(port)))
+        || (Array.isArray(route) && route.some(port => START_CUE_INPUT_PORT_TYPES.has(port?.portType)));
+    });
+    settleStartCueRoute(allowed);
+  };
   const sessionCaptureIds = new Set([activeCaptureId]);
   let lastChunkIndex = -1;
   let currentCaptureDeliveredChunk = false;
@@ -255,9 +275,20 @@ async function startCustomNativeRealtimeAudio(
     currentCaptureDeliveredChunk = true;
     clearFirstChunkTimer();
     const captureId = activeCaptureId;
-    const playStartCue = enableStartCue && !drained && !startCueRequested ? async () => {
+    const playStartCue = enableStartCue && !drained && !startCueRequested && startCueRouteAllowed !== false ? async (onPlaybackRequested?: () => boolean | void) => {
       if (stoppingRequested || activeCaptureId !== captureId || startCueRequested) return false;
       startCueRequested = true;
+      const deadline = performance.now() + START_CUE_ROUTE_WAIT_MS;
+      const allowed = startCueRouteAllowed ?? await new Promise<boolean>(resolve => {
+        const timer = setTimeout(() => finishStartCueRouteWait?.(false), START_CUE_ROUTE_WAIT_MS);
+        finishStartCueRouteWait = result => {
+          clearTimeout(timer);
+          finishStartCueRouteWait = undefined;
+          resolve(result);
+        };
+      });
+      if (!allowed || performance.now() > deadline || stoppingRequested || activeCaptureId !== captureId) return false;
+      if (onPlaybackRequested?.() === false) return false;
       return await binding.module.playDictationStartCue?.(captureId) ?? false;
     } : undefined;
     const accepted = options.onChunk({
@@ -277,6 +308,7 @@ async function startCustomNativeRealtimeAudio(
   };
   const stopCapture = (stopRequestedAt?: number, drain = true): Promise<void> => {
     stoppingRequested = true;
+    settleStartCueRoute(false);
     clearFirstChunkTimer();
     stopping ??= (async () => {
       const stoppedAt = stopRequestedAt ?? Date.now();
@@ -366,6 +398,7 @@ async function startCustomNativeRealtimeAudio(
           }
           if (stoppingRequested) return;
           activeCaptureId = String(++nextCaptureId);
+          startCueRouteAllowed = undefined;
           sessionCaptureIds.add(activeCaptureId);
           lastChunkIndex = -1;
           currentCaptureDeliveredChunk = false;
@@ -376,6 +409,7 @@ async function startCustomNativeRealtimeAudio(
             ...(enableStartCue ? { enableStartCue } : {}),
           });
           if (stoppingRequested) return;
+          readStartCueRoute(restarted);
           logCaptureInput(restarted);
           if (!currentCaptureDeliveredChunk) {
             scheduleFirstChunkWatchdog(CUSTOM_NATIVE_FIRST_CHUNK_FINAL_TIMEOUT_MS);
@@ -423,10 +457,12 @@ async function startCustomNativeRealtimeAudio(
     if (stoppingRequested) {
       return (stopRequestedAt) => stopCapture(stopRequestedAt);
     }
+    readStartCueRoute(input);
     logCaptureInput(input);
     scheduleFirstChunkWatchdog(CUSTOM_NATIVE_FIRST_CHUNK_RECOVERY_MS);
   } catch (error) {
     stoppingRequested = true;
+    settleStartCueRoute(false);
     clearFirstChunkTimer();
     try {
       subscriptions.splice(0).forEach((subscription) => subscription.remove());

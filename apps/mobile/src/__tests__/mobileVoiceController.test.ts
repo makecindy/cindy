@@ -415,6 +415,7 @@ describe('mobileVoiceController', () => {
     synced.settings!.playInteractionSound = enabled;
     const asr = new GatedStartAsrProvider();
     const playStartCue = vi.fn(async () => true);
+    const onStateChanged = vi.fn();
     type StartAudio = NonNullable<Parameters<typeof createMobileVoiceControllerSession>[0]['startAudio']>;
     let deliver!: Parameters<StartAudio>[0]['onChunk'];
     let captureOpened!: () => void;
@@ -426,7 +427,7 @@ describe('mobileVoiceController', () => {
         captureOpened();
         return async () => undefined;
       },
-      onDraftChanged: vi.fn(),
+      onDraftChanged: vi.fn(), onStateChanged,
     });
     const starting = session.start();
     await opened;
@@ -443,6 +444,7 @@ describe('mobileVoiceController', () => {
     asr.resolveStart();
     await starting;
     expect(asr.appended).toHaveLength(2);
+    expect(onStateChanged.mock.calls.filter(([state]) => state === 'listening')).toHaveLength(1);
     expect(asr.appended[0]).toBe(pcm);
     expect(asr.appended[1]).toBe(pcm);
     await session.cancel();
@@ -467,7 +469,7 @@ describe('mobileVoiceController', () => {
       });
       await session.start();
       deliver({
-        pcm16: new Int16Array(160).buffer, playStartCue: async () => true,
+        pcm16: new Int16Array(160).buffer, playStartCue: async onRequested => { onRequested?.(); return true; },
         trace: { capturedAt: now - 10, convertedAt: now, chunkIndex: 0, sampleRate: 16_000, durationMs: 10 },
       });
       const capturedAt = now + (inWindow ? 200 : 390);
