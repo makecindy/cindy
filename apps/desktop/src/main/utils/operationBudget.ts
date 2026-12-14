@@ -12,7 +12,9 @@ export interface OperationGitCommandSummary {
   gitTotalMs: number;
   lastGitCommand?: string;
   lastGitCommandMs?: number;
-  lastGitOutcome?: 'ok' | 'error' | 'timed-out' | 'aborted';
+  lastGitOutcome?: 'ok' | 'error' | 'timed-out' | 'aborted' | 'in-flight';
+  activeGitCommand?: string;
+  activeGitCommandMs?: number;
   gitSubcommands: Record<string, { count: number; totalMs: number }>;
 }
 
@@ -137,10 +139,27 @@ export class OperationBudget {
   private lastGitCommand?: string;
   private lastGitCommandMs?: number;
   private lastGitOutcome?: 'ok' | 'error' | 'timed-out' | 'aborted';
+  private nextGitCommandId = 0;
+  private readonly activeGitCommands = new Map<number, { command: string; startedAtMs: number }>();
   private readonly gitSubcommands = new Map<string, { count: number; totalMs: number }>();
 
   constructor(readonly timeoutMs: number) {
     this.deadlineAtMs = performance.now() + timeoutMs;
+  }
+
+  beginGitCommand(
+    gitCommand: string,
+  ): (outcome: 'ok' | 'error' | 'timed-out' | 'aborted') => void {
+    const id = ++this.nextGitCommandId;
+    const startedAtMs = performance.now();
+    this.activeGitCommands.set(id, { command: gitCommand, startedAtMs });
+    let finished = false;
+    return (outcome) => {
+      if (finished) return;
+      finished = true;
+      this.activeGitCommands.delete(id);
+      this.recordGitCommand(gitCommand, performance.now() - startedAtMs, outcome);
+    };
   }
 
   recordGitCommand(
@@ -166,17 +185,42 @@ export class OperationBudget {
   }
 
   getGitCommandSummary(): OperationGitCommandSummary | undefined {
-    if (this.gitCommandCount === 0) return undefined;
+    if (this.gitCommandCount === 0 && this.activeGitCommands.size === 0) return undefined;
+    const now = performance.now();
     const gitSubcommands: Record<string, { count: number; totalMs: number }> = {};
     for (const [cmd, stats] of this.gitSubcommands) {
       gitSubcommands[cmd] = { count: stats.count, totalMs: stats.totalMs };
     }
+    let activeTotalMs = 0;
+    let latestActive: { command: string; elapsedMs: number } | undefined;
+    for (const active of this.activeGitCommands.values()) {
+      const elapsedMs = Math.max(0, Math.round(now - active.startedAtMs));
+      activeTotalMs += elapsedMs;
+      latestActive = { command: active.command, elapsedMs };
+      const existing = gitSubcommands[active.command];
+      if (existing) {
+        existing.count += 1;
+        existing.totalMs += elapsedMs;
+      } else if (Object.keys(gitSubcommands).length < MAX_RECORDED_GIT_SUBCOMMANDS) {
+        gitSubcommands[active.command] = { count: 1, totalMs: elapsedMs };
+      }
+    }
     return {
-      gitCommandCount: this.gitCommandCount,
-      gitTotalMs: this.gitTotalMs,
-      ...(this.lastGitCommand ? { lastGitCommand: this.lastGitCommand } : {}),
-      ...(this.lastGitCommandMs !== undefined ? { lastGitCommandMs: this.lastGitCommandMs } : {}),
-      ...(this.lastGitOutcome ? { lastGitOutcome: this.lastGitOutcome } : {}),
+      gitCommandCount: this.gitCommandCount + this.activeGitCommands.size,
+      gitTotalMs: this.gitTotalMs + activeTotalMs,
+      ...(latestActive
+        ? {
+            lastGitCommand: latestActive.command,
+            lastGitCommandMs: latestActive.elapsedMs,
+            lastGitOutcome: 'in-flight' as const,
+            activeGitCommand: latestActive.command,
+            activeGitCommandMs: latestActive.elapsedMs,
+          }
+        : {
+            ...(this.lastGitCommand ? { lastGitCommand: this.lastGitCommand } : {}),
+            ...(this.lastGitCommandMs !== undefined ? { lastGitCommandMs: this.lastGitCommandMs } : {}),
+            ...(this.lastGitOutcome ? { lastGitOutcome: this.lastGitOutcome } : {}),
+          }),
       gitSubcommands,
     };
   }

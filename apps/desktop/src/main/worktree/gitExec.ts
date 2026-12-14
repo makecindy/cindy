@@ -387,8 +387,8 @@ function execFileOnce(
     const timeoutMs = remaining === undefined ? opts?.timeoutMs
       : Math.min(remaining, opts?.timeoutMs && opts.timeoutMs > 0 ? opts.timeoutMs : remaining);
     const lowPriority = opts?.lowPriority ?? isLowPriorityGitScope();
-    const startedAtMs = performance.now();
     const subcommand = allowlistedGitSubcommand(args);
+    const finishGitCommand = budget?.beginGitCommand(subcommand);
     const diagnostic = beginExecFileDiagnostic('worktree.git', { gitArgs: args, lowPriority });
     let settled = false;
     let timedOut = false;
@@ -421,9 +421,7 @@ function execFileOnce(
     };
     const rejectWithGitError = (error: GitExecError) =>
       settle(() => {
-        budget?.recordGitCommand(
-          subcommand,
-          performance.now() - startedAtMs,
+        finishGitCommand?.(
           error.timedOut ? 'timed-out' : error.aborted ? 'aborted' : 'error',
         );
         if (error.exitCode === null) {
@@ -445,7 +443,7 @@ function execFileOnce(
       });
     const resolveWithResult = (result: GitExecResult) =>
       settle(() => {
-        budget?.recordGitCommand(subcommand, performance.now() - startedAtMs, 'ok');
+        finishGitCommand?.('ok');
         recordGitProcessObserved();
         diagnostic.succeed();
         resolve(result);
@@ -658,6 +656,8 @@ function execFileOnce(
       timedOut = true;
       const rootPid = child.pid;
       let killSettled = false;
+      let killTreeTerminated = false;
+      let win32PreKillSnapshotCaptured = false;
       let win32RootCreated: string | undefined;
       const win32TrackedKeys = new Set<string>();
       const win32KnownPids = new Set<number>(rootPid != null ? [rootPid] : []);
@@ -699,9 +699,11 @@ function execFileOnce(
       const buildQuarantineToken = (): GitDirectoryQuarantineToken | undefined => {
         if (rootPid == null) return undefined;
         if (process.platform === 'win32') {
+          if (!win32PreKillSnapshotCaptured) return undefined;
           return {
             confirmProcessTreeExited: async () => {
               if (!stdioReleased || !killSettled) return false;
+              if (win32TrackedKeys.size === 0 && !killTreeTerminated) return false;
               if (win32RootCreated === undefined && pidMayBeAliveForGit(rootPid)) return false;
               const table = await queryWin32ProcessTable();
               if (table === null) return false;
@@ -730,21 +732,24 @@ function execFileOnce(
           const preKillTable =
             rootPid != null ? await queryWin32ProcessTable(WIN32_SNAPSHOT_TIMEOUT_MS) : null;
           if (preKillTable === null || rootPid == null) {
-            killProcessTree(child.pid, child, () => {
+            killProcessTree(child.pid, child, (terminated) => {
               killSettled = true;
+              killTreeTerminated = terminated === true;
               if (settled) return;
               if (stdioReleased) finishCleanup(false);
               else onStdioReleased = () => finishCleanup(false);
             });
             return;
           }
+          win32PreKillSnapshotCaptured = true;
           absorbWin32(preKillTable);
           const settleWhenStdioAlsoReleased = () => {
             if (stdioReleased) finishCleanup(true);
             else onStdioReleased = () => finishCleanup(true);
           };
-          killProcessTree(child.pid, child, () => {
+          killProcessTree(child.pid, child, (terminated) => {
             killSettled = true;
+            killTreeTerminated = terminated === true;
             if (settled) return;
             const pollOnce = () => {
               void queryWin32ProcessTable().then((t) => {

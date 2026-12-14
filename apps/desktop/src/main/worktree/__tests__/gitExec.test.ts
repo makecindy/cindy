@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { OperationBudget } from '../../utils/operationBudget';
+import { OperationBudget, operationWait } from '../../utils/operationBudget';
 import { enqueueGitRepoWrite } from '../../git-snapshot/gitRepoWriteQueue';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -294,15 +294,18 @@ describe('gitExec timeoutMs', () => {
     expect(write).toHaveBeenCalledOnce();
   });
 
-  it('recovers a quarantined Windows repository once timed-out descendants exit and repo revalidation passes', async () => {
+  it('recovers a quarantined Windows repository once timed-out descendants captured pre-kill exit and repo revalidation passes', async () => {
     setPlatform('win32');
     const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-win-quarantine-'));
     fs.mkdirSync(path.join(repo, '.git'));
     try {
       const state = installExecFileMock();
-      state.psHangUntilTimeout = true;
+      state.psTable = [
+        { ProcessId: 4242, ParentProcessId: 1, CreationDate: '/Date(0)/' },
+        { ProcessId: 5001, ParentProcessId: 4242, CreationDate: '/Date(1)/' },
+      ];
       mocks.killProcessTree.mockImplementation(
-        (_pid: number, _child: unknown, onSettled?: () => void) => onSettled?.(),
+        (_pid: number, _child: unknown, onSettled?: (terminated: boolean) => void) => onSettled?.(false),
       );
       const killSpy = vi.spyOn(process, 'kill').mockImplementation(((pid: number, signal?: string | number) => {
         if (pid === 4242 && signal === 0) {
@@ -314,12 +317,10 @@ describe('gitExec timeoutMs', () => {
       const budget = new OperationBudget(50);
       const pending = budget.run(() => enqueueGitRepoWrite(repo, () => gitExec(['status'], repo)));
       probe(pending);
-      await vi.advanceTimersByTimeAsync(1_050);
-      state.gitCb!(new Error('killed'), '', '');
+      await vi.advanceTimersByTimeAsync(3_050);
       await expect(pending).rejects.toThrow('deadline');
 
-      state.psHangUntilTimeout = false;
-      state.psTable = [{ ProcessId: 5001, ParentProcessId: 4242, CreationDate: '/Date(1)/' }];
+      state.gitCb!(new Error('killed'), '', '');
       const write = vi.fn(async () => 'recovered');
       await expect(enqueueGitRepoWrite(repo, write)).rejects.toThrow('cleanup unconfirmed');
       expect(write).not.toHaveBeenCalled();
@@ -354,6 +355,108 @@ describe('gitExec timeoutMs', () => {
     } finally {
       fs.rmSync(repo, { recursive: true, force: true });
     }
+  });
+
+  it('keeps a Windows repository fail-closed when the pre-kill process-table snapshot fails and killProcessTree does not confirm termination', async () => {
+    setPlatform('win32');
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-win-no-snapshot-'));
+    fs.mkdirSync(path.join(repo, '.git'));
+    try {
+      const state = installExecFileMock();
+      state.psHangUntilTimeout = true;
+      mocks.killProcessTree.mockImplementation(
+        (_pid: number, _child: unknown, onSettled?: (terminated: boolean) => void) => onSettled?.(false),
+      );
+      const killSpy = vi.spyOn(process, 'kill').mockImplementation(((pid: number, signal?: string | number) => {
+        if (pid === 4242 && signal === 0) {
+          throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' });
+        }
+        return true;
+      }) as typeof process.kill);
+
+      const budget = new OperationBudget(50);
+      const pending = budget.run(() => enqueueGitRepoWrite(repo, () => gitExec(['status'], repo)));
+      probe(pending);
+      await vi.advanceTimersByTimeAsync(1_050);
+      state.gitCb!(new Error('killed'), '', '');
+      await expect(pending).rejects.toThrow('deadline');
+
+      state.psHangUntilTimeout = false;
+      state.psTable = [];
+      const baseExecFile = mocks.execFile.getMockImplementation()!;
+      mocks.execFile.mockImplementation(
+        (file: string, args: string[], opts: unknown, cb?: ExecCb) => {
+          if (file === 'git' && args.includes('rev-parse')) {
+            const probeChild = new EventEmitter() as FakeChild;
+            probeChild.stdout = new EventEmitter();
+            probeChild.stderr = new EventEmitter();
+            queueMicrotask(() => cb!(null, '.git\n.git\n', ''));
+            return probeChild;
+          }
+          return baseExecFile(file, args, opts, cb);
+        },
+      );
+      const write = vi.fn(async () => 'should-not-run');
+      await expect(enqueueGitRepoWrite(repo, write)).rejects.toThrow('cleanup unconfirmed');
+      expect(write).not.toHaveBeenCalled();
+      killSpy.mockRestore();
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  it('reports the currently stalled git subcommand on OperationBudget timeout before process-tree cleanup completes', async () => {
+    setPlatform('linux');
+    const state = installExecFileMock();
+    const { group } = installProcessKillMock();
+    const budget = new OperationBudget(50);
+    let summaryAtTimeout: ReturnType<OperationBudget['getGitCommandSummary']>;
+
+    const runPromise = budget.run(async () => {
+      const first = gitExec(['status', '--porcelain'], '/timeout-diag-repo');
+      await flushMicrotasks();
+      state.gitCb!(null, '', '');
+      await first;
+
+      const hung = gitExec(['add', '-A'], '/timeout-diag-repo');
+      try {
+        await operationWait(hung);
+      } catch (error) {
+        summaryAtTimeout = budget.getGitCommandSummary();
+        throw error;
+      }
+    });
+    probe(runPromise);
+
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(50);
+    expect(summaryAtTimeout).toMatchObject({
+      gitCommandCount: 2,
+      lastGitCommand: 'add',
+      lastGitOutcome: 'in-flight',
+      activeGitCommand: 'add',
+      activeGitCommandMs: expect.any(Number),
+      gitSubcommands: {
+        status: { count: 1, totalMs: expect.any(Number) },
+        add: { count: 1, totalMs: expect.any(Number) },
+      },
+    });
+
+    group.alive = false;
+    await vi.advanceTimersByTimeAsync(100);
+    await expect(runPromise).rejects.toThrow('deadline');
+
+    const summaryAfterDrain = budget.getGitCommandSummary();
+    expect(summaryAfterDrain).toMatchObject({
+      gitCommandCount: 2,
+      lastGitCommand: 'add',
+      lastGitOutcome: 'aborted',
+      gitSubcommands: {
+        status: { count: 1, totalMs: expect.any(Number) },
+        add: { count: 1, totalMs: expect.any(Number) },
+      },
+    });
+    expect(summaryAfterDrain?.activeGitCommand).toBeUndefined();
   });
 
   it('recovers a quarantined POSIX repository after a watchdog-expired process group later exits', async () => {

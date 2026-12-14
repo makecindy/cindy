@@ -125,6 +125,8 @@ interface SnapshotStageTimings {
   resolveSessionMs?: number;
   queueWaitMs?: number;
   revalidateMs?: number;
+  runMs?: number;
+  drainMs?: number;
   queuedBehindActive?: boolean;
   metadataWaitMs?: number;
   savepointMs?: number;
@@ -144,6 +146,8 @@ function buildSnapshotDiagnosticMeta(
     ...(trace.queueWaitMs !== undefined ? { queueWaitMs: trace.queueWaitMs } : {}),
     ...(trace.queuedBehindActive !== undefined ? { queuedBehindActive: trace.queuedBehindActive } : {}),
     ...(trace.revalidateMs !== undefined ? { revalidateMs: trace.revalidateMs } : {}),
+    ...(trace.runMs !== undefined ? { runMs: trace.runMs } : {}),
+    ...(trace.drainMs !== undefined ? { drainMs: trace.drainMs } : {}),
     ...(trace.metadataWaitMs !== undefined ? { metadataWaitMs: trace.metadataWaitMs } : {}),
     ...(trace.savepointMs !== undefined ? { savepointMs: trace.savepointMs } : {}),
     ...(trace.markerMs !== undefined ? { markerMs: trace.markerMs } : {}),
@@ -153,15 +157,16 @@ function buildSnapshotDiagnosticMeta(
 
 function applyQueueTiming(
   trace: SnapshotStageTimings,
-  timing: Pick<GitRepoWriteQueueTiming, 'queueWaitMs' | 'revalidateMs' | 'queuedBehindActive'> & {
-    failedStage?: GitRepoWriteQueueTiming['failedStage'];
-  },
+  timing: Pick<GitRepoWriteQueueTiming, 'queueWaitMs' | 'revalidateMs' | 'queuedBehindActive'> &
+    Partial<Pick<GitRepoWriteQueueTiming, 'runMs' | 'drainMs' | 'failedStage'>>,
 ): void {
   trace.queueWaitMs = timing.queueWaitMs;
   trace.revalidateMs = timing.revalidateMs;
   trace.queuedBehindActive = timing.queuedBehindActive;
-  if (timing.failedStage === 'revalidate') {
-    trace.stage = 'revalidate';
+  if (timing.runMs !== undefined) trace.runMs = timing.runMs;
+  if (timing.drainMs !== undefined) trace.drainMs = timing.drainMs;
+  if (timing.failedStage === 'revalidate' || timing.failedStage === 'drain') {
+    trace.stage = timing.failedStage;
   }
 }
 
