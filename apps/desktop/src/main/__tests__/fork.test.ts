@@ -1389,9 +1389,14 @@ describe('forkSessionAtMessage', () => {
       }
       insertMessage('interrupted-question', 'user', 2000);
       for (let i = 0; i < 17; i += 1) {
-        insertMessage(`interrupted-progress-${i}`, 'assistant', 2150, { assistantPhase: 'commentary', samplingAttemptPending: true });
+        insertMessage(`interrupted-progress-${i}`, 'assistant', 2150, {
+          assistantPhase: 'commentary', samplingAttemptPending: { runtimeId: 'former-runtime' },
+        });
       }
       insertMessage('steer', 'user', 2200);
+      insertMessage('unconfirmed-answer', 'assistant', 2350, {
+        assistantPhase: 'final_answer', samplingAttemptPending: { runtimeId: 'former-runtime' },
+      });
       insertMessage('route-card', 'assistant', 2450, { pluginModelRoute: { name: 'Switched route' } });
       insertMessage('running-question', 'user', 3000);
       insertMessage('running-progress', 'assistant', 3100, { assistantPhase: 'commentary' });

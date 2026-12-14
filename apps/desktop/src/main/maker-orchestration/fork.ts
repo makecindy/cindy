@@ -83,10 +83,10 @@ async function findCodexSideChatAnchor(db: DbClient['drizzle'], eligible: SQL | 
     const anchor = rows.find(row => {
       if (!row.clientId || isSyntheticCodexAssistantRow(row)) return false;
       const meta = parseAgentMetaRecord(row.agentMeta);
-      return meta?.failedSamplingAttempt !== true && (
-        meta?.turnCompleted === true ||
-        (meta?.turnCompleted !== false && meta?.assistantPhase !== 'commentary' && meta?.samplingAttemptPending !== true)
-      );
+      const pending = meta?.samplingAttemptPending;
+      if (meta?.failedSamplingAttempt || (pending !== undefined && pending !== false)) return false;
+      return meta?.turnCompleted === true ||
+        (meta?.turnCompleted !== false && meta?.assistantPhase !== 'commentary');
     });
     if (anchor || rows.length < pageSize) return anchor;
     before = rows.at(-1);
