@@ -188,7 +188,43 @@ describe('quotaWindowsExhaustedReason and accountQuotaUnavailableReason', () => 
     })).toBeUndefined();
 
     const liveNow = Date.now();
-    const fullyExhaustedPlugin = {
+    const geminiOnlyExhausted = {
+      ...pluginAccount,
+      usage: {
+        plugin: {
+          updatedAt: liveNow - 1_000,
+          windows: [
+            { label: 'Gemini Models · 5h', remainingPercent: 0, resetsAt: liveNow + 2 * 3_600_000, windowMinutes: 300, models: ['gemini-4-neon'] },
+          ],
+        },
+      },
+    } as SubscriptionAccountView;
+    const pluginOptions: SourceOption[] = [{
+      key: modelGroupSourceKey({ providerId: 'acp-plugin:antigravity:agy' }),
+      providerId: 'acp-plugin:antigravity:agy',
+      label: 'Antigravity',
+      usable: true,
+      pool: { providerId: 'acp-plugin:antigravity:agy', kind: 'plugin', configured: true, strategy: 'auto', accounts: [geminiOnlyExhausted] },
+    } as unknown as SourceOption];
+    expect(wholeSourceStatus(pluginOptions, { providerId: 'acp-plugin:antigravity:agy' }, t, true)).toBeNull();
+    expect(candidateStatus(
+      ROUTE,
+      { agentKind: 'acp', providerId: 'acp-plugin:antigravity:agy', model: 'claude-opus-4-6' },
+      pluginOptions,
+      new Map(),
+      t,
+      true,
+    )).toBeUndefined();
+    expect(candidateStatus(
+      ROUTE,
+      { agentKind: 'acp', providerId: 'acp-plugin:antigravity:agy', model: 'gemini-4-neon' },
+      pluginOptions,
+      new Map(),
+      t,
+      true,
+    )).toMatch(/^modelGroups\.settings\.quotaReset/);
+
+    const bothPoolsExhausted = {
       ...pluginAccount,
       usage: {
         plugin: {
@@ -200,14 +236,129 @@ describe('quotaWindowsExhaustedReason and accountQuotaUnavailableReason', () => 
         },
       },
     } as SubscriptionAccountView;
-    const pluginOptions: SourceOption[] = [{
+    const bothPoolOptions: SourceOption[] = [{
       key: modelGroupSourceKey({ providerId: 'acp-plugin:antigravity:agy' }),
       providerId: 'acp-plugin:antigravity:agy',
-      label: 'Google Gemini',
+      label: 'Antigravity',
       usable: true,
-      pool: { providerId: 'acp-plugin:antigravity:agy', kind: 'plugin', configured: true, strategy: 'auto', accounts: [fullyExhaustedPlugin] },
+      pool: { providerId: 'acp-plugin:antigravity:agy', kind: 'plugin', configured: true, strategy: 'auto', accounts: [bothPoolsExhausted] },
     } as unknown as SourceOption];
-    expect(wholeSourceStatus(pluginOptions, { providerId: 'acp-plugin:antigravity:agy' }, t, true)).toMatch(/^modelGroups\.settings\.quotaReset/);
+    expect(candidateStatus(
+      ROUTE,
+      { agentKind: 'acp', providerId: 'acp-plugin:antigravity:agy', model: 'claude-opus-4-6' },
+      bothPoolOptions,
+      new Map(),
+      t,
+      true,
+    )).toBe(quotaResetText(liveNow + 5 * 3_600_000, t));
+    expect(candidateStatus(
+      ROUTE,
+      { agentKind: 'acp', providerId: 'acp-plugin:antigravity:agy', model: 'gemini-4-neon' },
+      bothPoolOptions,
+      new Map(),
+      t,
+      true,
+    )).toBe(quotaResetText(liveNow + 2 * 3_600_000, t));
+
+    const accountWideExhaustedPlugin = {
+      ...pluginAccount,
+      usage: {
+        plugin: {
+          updatedAt: liveNow - 1_000,
+          windows: [
+            { label: '5h', remainingPercent: 0, resetsAt: liveNow + 2 * 3_600_000, windowMinutes: 300 },
+          ],
+        },
+      },
+    } as SubscriptionAccountView;
+    const accountWideOptions: SourceOption[] = [{
+      key: modelGroupSourceKey({ providerId: 'acp-plugin:demo:engine' }),
+      providerId: 'acp-plugin:demo:engine',
+      label: 'Demo Plugin',
+      usable: true,
+      pool: { providerId: 'acp-plugin:demo:engine', kind: 'plugin', configured: true, strategy: 'auto', accounts: [accountWideExhaustedPlugin] },
+    } as unknown as SourceOption];
+    expect(wholeSourceStatus(accountWideOptions, { providerId: 'acp-plugin:demo:engine' }, t, true)).toMatch(/^modelGroups\.settings\.quotaReset/);
+
+    const partialMultiModelPlugin = {
+      ...pluginAccount,
+      usage: {
+        plugin: {
+          updatedAt: now - 1_000,
+          windows: [
+            { label: 'Gemini Models · 5h', remainingPercent: 0, resetsAt: in2h, windowMinutes: 300, models: ['gemini-3.1-pro-high'] },
+          ],
+        },
+      },
+    } as SubscriptionAccountView;
+    expect(accountQuotaUnavailableReason(partialMultiModelPlugin, t, {
+      nowMs: now,
+      locale: 'en',
+      models: [{ id: 'gemini-3.1-pro-high' }, { id: 'gemini-3-flash' }],
+      fallbackModels: [{ id: 'gemini-3.1-pro-high' }],
+      matchOptions: { strictModelMatch: true, knownMultiPool: true },
+    })).toBeUndefined();
+    expect(accountQuotaUnavailableReason(partialMultiModelPlugin, t, {
+      nowMs: now,
+      locale: 'en',
+      models: [{ id: 'gemini-3-flash' }, { id: 'gemini-3.1-pro-high' }],
+      fallbackModels: [{ id: 'gemini-3.1-pro-high' }],
+      matchOptions: { strictModelMatch: true, knownMultiPool: true },
+    })).toBeUndefined();
+    expect(accountQuotaUnavailableReason(partialMultiModelPlugin, t, {
+      nowMs: now,
+      locale: 'en',
+      models: [{ id: 'gemini' }],
+      fallbackModels: [{ id: 'gemini-3.1-pro-high' }],
+      matchOptions: { strictModelMatch: true, knownMultiPool: true },
+    })).toBe('modelGroups.settings.quotaResetTime|11:00');
+
+    const bothExhaustedPlugin = {
+      ...pluginAccount,
+      usage: {
+        plugin: {
+          updatedAt: now - 1_000,
+          windows: [
+            { label: 'Gemini Models · 5h', remainingPercent: 0, resetsAt: in2h, windowMinutes: 300, models: ['gemini-3.1-pro-high'] },
+            { label: 'Gemini Models · 5h', remainingPercent: 0, resetsAt: in5h, windowMinutes: 300, models: ['gemini-3-flash'] },
+          ],
+        },
+      },
+    } as SubscriptionAccountView;
+    expect(accountQuotaUnavailableReason(bothExhaustedPlugin, t, {
+      nowMs: now,
+      locale: 'en',
+      models: [{ id: 'gemini-3.1-pro-high' }, { id: 'gemini-3-flash' }],
+      matchOptions: { strictModelMatch: true, knownMultiPool: true },
+    })).toBe('modelGroups.settings.quotaResetTime|11:00');
+
+    expect(accountQuotaUnavailableReason(pluginAccount, t, {
+      nowMs: now,
+      locale: 'en',
+      models: [{ id: 'default', displayName: 'Default' }],
+    })).toBeUndefined();
+
+    const multiGroupLabelPlugin = {
+      ...pluginAccount,
+      usage: {
+        plugin: {
+          updatedAt: now - 1_000,
+          windows: [
+            { label: 'Alpha · 5h', remainingPercent: 0, resetsAt: in2h, windowMinutes: 300 },
+            { label: 'Beta · 5h', remainingPercent: 80, resetsAt: in5h, windowMinutes: 300 },
+          ],
+        },
+      },
+    } as SubscriptionAccountView;
+    expect(accountQuotaUnavailableReason(multiGroupLabelPlugin, t, {
+      nowMs: now,
+      locale: 'en',
+      models: [{ id: 'gamma-1' }],
+    })).toBeUndefined();
+
+    expect(quotaWindowsExhaustedReason([
+      { kind: 'session', label: null, remainingPercent: 0.4, resetsAtMs: in2h, windowMinutes: 300, groupKey: '' },
+    ], t, now, 'en')).toBeUndefined();
 
     const remoteOptions: SourceOption[] = [{
       key: modelGroupSourceKey({ providerId: 'openai', agentDeviceId: 'mac-2' }),

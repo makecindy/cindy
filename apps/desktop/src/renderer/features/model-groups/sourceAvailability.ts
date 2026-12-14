@@ -1,4 +1,5 @@
 import i18next, { type TFunction } from 'i18next';
+import { isAntigravityEngine, isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import { modelGroupCandidateBaseKey, modelGroupCandidateKey, modelGroupSourceKey,
   type ModelGroupCandidate, type ModelGroupRoute, type ModelGroupSource, type ModelGroupTraceEntry } from '../../../shared/modelGroups';
 import { matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
@@ -50,25 +51,25 @@ function pluginWindowGroupKey(window: PluginQuotaWindow): string {
     || quotaWindowGroupKey({ label: window.label });
 }
 
-function exhaustedPoolsResetMs<T extends { remainingPercent: number; resetsAtMs?: number | null }>(
+function exhaustedPoolsState<T extends { remainingPercent: number; resetsAtMs?: number | null }>(
   windows: readonly T[],
   isShort: (window: T) => boolean,
   keyOf: (window: T) => string,
   nowMs: number,
-): number | null {
+): { exhausted: boolean; resetAtMs: number | null } {
   const selected = selectBestQuotaWindowPool(windows, isShort, keyOf, 'highest');
-  if (!selected || selected.usableNowPercent > 0) return null;
+  if (!selected || selected.usableNowPercent > 0) return { exhausted: false, resetAtMs: null };
   let earliest: number | null = null;
   for (const pool of selected.allPools) {
     const exhausted = pool.windows.filter((window) => window.remainingPercent <= 0);
-    if (exhausted.length === 0) return null;
+    if (exhausted.length === 0) return { exhausted: false, resetAtMs: null };
     const reset = accountUsageLimitFromExhaustedResets(
       exhausted.map((window) => window.resetsAtMs ?? null),
       nowMs,
     ).resetAtMs;
     if (reset !== null && (earliest === null || reset < earliest)) earliest = reset;
   }
-  return earliest;
+  return { exhausted: true, resetAtMs: earliest };
 }
 
 function sharePoolGroupKey(window: QuotaPoolWindow): string {
@@ -79,29 +80,36 @@ function sharePoolGroupKey(window: QuotaPoolWindow): string {
   return '';
 }
 
-export function quotaWindowsExhaustedResetMs(
+export function quotaWindowsExhaustedState(
   windows: readonly QuotaPoolWindow[],
   nowMs = Date.now(),
-): number | null {
+): { exhausted: boolean; resetAtMs: number | null } {
   const live = windows.filter((window) => typeof window.remainingPercent === 'number'
     && Number.isFinite(window.remainingPercent)
     && (window.resetsAtMs == null || window.resetsAtMs > nowMs));
-  if (live.length === 0) return null;
+  if (live.length === 0) return { exhausted: false, resetAtMs: null };
   const isShort = (window: QuotaPoolWindow) => isShortQuotaWindow({ kind: window.kind, windowMinutes: window.windowMinutes ?? 0 });
   if (live.every((window) => window.groupKey === '')) {
-    return exhaustedPoolsResetMs(live, isShort, () => '', nowMs);
+    return exhaustedPoolsState(live, isShort, () => '', nowMs);
   }
   const general = live.filter((window) => window.kind !== 'scoped' && !sharePoolGroupKey(window));
   const effective = general.length > 0 && live.some((window) => window.kind === 'scoped')
     ? general
     : live;
   const singlePool = new Set(effective.map(sharePoolGroupKey).filter(Boolean)).size <= 1;
-  return exhaustedPoolsResetMs(
+  return exhaustedPoolsState(
     effective,
     isShort,
     (window) => (singlePool ? '' : sharePoolGroupKey(window)),
     nowMs,
   );
+}
+
+export function quotaWindowsExhaustedResetMs(
+  windows: readonly QuotaPoolWindow[],
+  nowMs = Date.now(),
+): number | null {
+  return quotaWindowsExhaustedState(windows, nowMs).resetAtMs;
 }
 
 export function quotaWindowsExhaustedReason(
@@ -130,38 +138,53 @@ export function accountQuotaExhaustedResetMs(
   if (!account || account.apiKey) return null;
   if (options.allowLocalCredits && creditsBackupOf(account) !== null) return null;
   const now = options.nowMs ?? Date.now();
-  const models = options.models?.length ? options.models : undefined;
+  const normalizedModels = options.models?.map(normalizedQuotaModel).filter((model): model is PluginQuotaModelRef => Boolean(model));
+  const models = normalizedModels?.length ? normalizedModels : undefined;
+  const normalizedFallbacks = options.fallbackModels?.map(normalizedQuotaModel).filter((model): model is PluginQuotaModelRef => Boolean(model));
   if (account.usage?.plugin?.windows?.length) {
     const reported = account.usage.plugin.windows;
-    const selectFor = (list: readonly PluginQuotaModelRef[]) => {
-      const matched = new Set<PluginQuotaWindow>();
-      for (const model of list) {
-        const result = selectPluginWindowsForModel(reported, model, now, {
-          strictModelMatch: options.matchOptions?.strictModelMatch ?? false,
-          includeExpired: false,
-          ...(options.matchOptions?.knownMultiPool ? { knownMultiPool: true } : {}),
-        });
-        for (const window of result.windows) matched.add(window);
-      }
-      return [...matched];
-    };
-    let matched = models ? selectFor(models) : [...reported];
-    if (matched.length === 0 && options.fallbackModels?.length) {
-      matched = selectFor(options.fallbackModels);
-    }
-    const live = matched
+    const isShort = (window: PluginQuotaWindow) => isShortQuotaWindow({ windowMinutes: effectivePluginWindowMinutes(window) ?? 0 });
+    const toLive = (windows: readonly PluginQuotaWindow[]) => windows
       .filter((window) => typeof window.remainingPercent === 'number'
         && Number.isFinite(window.remainingPercent)
         && (window.resetsAt === undefined || window.resetsAt > now))
       .map((window) => ({ ...window, resetsAtMs: window.resetsAt ?? null }));
+
+    if (models) {
+      const evaluate = (list: readonly PluginQuotaModelRef[]) => {
+        const perModel = list.map((model) => toLive(selectPluginWindowsForModel(reported, model, now, {
+          strictModelMatch: options.matchOptions?.strictModelMatch ?? true,
+          includeExpired: false,
+          ...(options.matchOptions?.knownMultiPool ? { knownMultiPool: true } : {}),
+        }).windows));
+        const anyMatched = perModel.some((live) => live.length > 0);
+        if (!anyMatched || perModel.some((live) => live.length === 0)) {
+          return { anyMatched, resetAtMs: null as number | null };
+        }
+        let earliest: number | null = null;
+        for (const live of perModel) {
+          const state = exhaustedPoolsState(live, isShort, () => '', now);
+          if (!state.exhausted) return { anyMatched: true, resetAtMs: null as number | null };
+          if (state.resetAtMs !== null && (earliest === null || state.resetAtMs < earliest)) earliest = state.resetAtMs;
+        }
+        return { anyMatched: true, resetAtMs: earliest };
+      };
+      const primary = evaluate(models);
+      if (primary.anyMatched || !normalizedFallbacks?.length) return primary.resetAtMs;
+      return evaluate(normalizedFallbacks).resetAtMs;
+    }
+
+    const accountWide = reported.filter((window) => !Array.isArray(window.models)
+      && (!options.matchOptions?.knownMultiPool || !parsePluginQuotaWindowLabel(window.label).groupName));
+    const live = toLive(accountWide);
     if (live.length === 0) return null;
-    const singlePool = (models?.length === 1) || new Set(live.map(pluginWindowGroupKey).filter(Boolean)).size <= 1;
-    return exhaustedPoolsResetMs(
+    const singlePool = new Set(live.map(pluginWindowGroupKey).filter(Boolean)).size <= 1;
+    return exhaustedPoolsState(
       live,
-      (window) => isShortQuotaWindow({ windowMinutes: effectivePluginWindowMinutes(window) ?? 0 }),
+      isShort,
       (window) => (singlePool ? '' : pluginWindowGroupKey(window)),
       now,
-    );
+    ).resetAtMs;
   }
   if (account.status !== 'limited') return null;
   if (account.usage?.codex) {
@@ -259,7 +282,31 @@ export function remoteSourceCreditsStatus(
   return creditsStatusOf(singleRemoteCreditsAccount(option.provider, option.remotePool), model);
 }
 
-export function wholeSourceStatus(options: readonly SourceOption[], source: ModelGroupSource, t: TFunction, localProvidersLoaded: boolean, agent?: ModelGroupCandidate['agentKind']): Availability {
+function isAntigravityOption(
+  source: Pick<ModelGroupSource, 'providerId'>,
+  option?: SourceOption,
+  parent?: SourceOption,
+): boolean {
+  if (isAntigravityProviderId(source.providerId, option?.label ?? parent?.label)) return true;
+  const engine = option?.pluginEngine ?? parent?.pluginEngine;
+  return engine ? isAntigravityEngine(engine) : false;
+}
+
+function normalizedQuotaModel(model?: PluginQuotaModelRef | null): PluginQuotaModelRef | undefined {
+  if (!model) return undefined;
+  const id = model.id?.trim() ?? '';
+  if (id && id !== 'default') return { ...model, id };
+  return !id && model.displayName?.trim() ? model : undefined;
+}
+
+export function wholeSourceStatus(
+  options: readonly SourceOption[],
+  source: ModelGroupSource,
+  t: TFunction,
+  localProvidersLoaded: boolean,
+  agent?: ModelGroupCandidate['agentKind'],
+  model?: PluginQuotaModelRef | null,
+): Availability {
   const { option, parent, pool, account } = poolAccountOf(options, source);
   if (option?.retained || parent?.retained) return undefined;
   if (!source.agentDeviceId && (
@@ -283,14 +330,24 @@ export function wholeSourceStatus(options: readonly SourceOption[], source: Mode
     return t('modelGroups.settings.notConnected');
   }
   if (account && !account.apiKey && !runsOnLocalCredits(options, source)) {
-    const exhausted = accountQuotaUnavailableReason(account, t, { allowLocalCredits: !source.agentDeviceId });
+    const knownMultiPool = isAntigravityOption(source, option, parent);
+    const matchOptions: PluginWindowMatchOptions | undefined = knownMultiPool
+      ? { strictModelMatch: true, knownMultiPool: true }
+      : undefined;
+    const scopedModel = normalizedQuotaModel(model);
+    const exhausted = accountQuotaUnavailableReason(account, t, {
+      allowLocalCredits: !source.agentDeviceId,
+      ...(scopedModel ? { models: [scopedModel] } : {}),
+      matchOptions,
+    });
     if (exhausted) return exhausted;
   }
   return option?.usable ? null : undefined;
 }
 
 export function candidateStatus(route: ModelGroupRoute, candidate: ModelGroupCandidate, options: readonly SourceOption[], traces: RouteTraces, t: TFunction, localProvidersLoaded: boolean): Availability {
-  const whole = wholeSourceStatus(options, candidate, t, localProvidersLoaded, candidate.agentKind);
+  const model = candidate.model && candidate.model !== 'default' ? { id: candidate.model } : undefined;
+  const whole = wholeSourceStatus(options, candidate, t, localProvidersLoaded, candidate.agentKind, model);
   if (whole) return whole;
   const key = modelGroupCandidateKey(candidate);
   const entries = traces.get(route.id)?.filter(entry => candidate.accountId ? modelGroupCandidateKey(entry) === key

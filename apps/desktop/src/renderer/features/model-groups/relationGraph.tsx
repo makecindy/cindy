@@ -2,6 +2,7 @@ import {
   accountQuotaExhaustedResetMs,
   quotaResetText,
   quotaWindowsExhaustedResetMs,
+  quotaWindowsExhaustedState,
   type RouteTraces,
 } from './sourceAvailability';
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
@@ -638,6 +639,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       const models = scope.geminiOnly
         ? geminiModelsFromWindows(account.usage?.plugin?.windows)
         : scope.models;
+      if (scope.geminiOnly && (!models || models.length === 0)) return { resetAtMs: null };
       const fallbackModels = scope.geminiFallback ? geminiModelsFromWindows(account.usage?.plugin?.windows) : undefined;
       const resetAtMs = accountQuotaExhaustedResetMs(account, {
         nowMs: now,
@@ -755,6 +757,50 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         multiPoolAggregation: effectiveModels.length > 0 ? ('tightest' as const) : ('highest' as const),
       };
     };
+    const shareAccountExhaustedResetMs = (
+      account: ShareQuotaView['accounts'][number],
+      scope?: EdgeQuotaScope,
+      knownMultiPool = false,
+    ): number | null => {
+      const evaluateModels = (list: readonly PluginQuotaModelRef[]) => {
+        const perModel = list.map((model) => readShareQuota(account, [model]).poolWindows);
+        const anyMatched = perModel.some((windows) => windows.length > 0);
+        if (!anyMatched || perModel.some((windows) => windows.length === 0)) {
+          return { anyMatched, resetAtMs: null as number | null };
+        }
+        let earliest: number | null = null;
+        for (const windows of perModel) {
+          const state = quotaWindowsExhaustedState(windows, now);
+          if (!state.exhausted) return { anyMatched: true, resetAtMs: null as number | null };
+          if (state.resetAtMs !== null && (earliest === null || state.resetAtMs < earliest)) earliest = state.resetAtMs;
+        }
+        return { anyMatched: true, resetAtMs: earliest };
+      };
+      if (scope?.geminiOnly) {
+        const geminiModels = geminiModelsFromWindows(account.windows);
+        return geminiModels.length > 0 ? evaluateModels(geminiModels).resetAtMs : null;
+      }
+      const rawModels = scope?.models?.length ? scope.models : scopedModel ? [scopedModel] : [];
+      const models = rawModels.filter((model) => {
+        const id = model.id?.trim() ?? '';
+        return id ? id !== 'default' : Boolean(model.displayName?.trim());
+      });
+      if (models.length > 0) {
+        const primary = evaluateModels(models);
+        if (primary.anyMatched || !scope?.geminiFallback) return primary.resetAtMs;
+        const fallback = geminiModelsFromWindows(account.windows);
+        return fallback.length > 0 ? evaluateModels(fallback).resetAtMs : null;
+      }
+      if (scope?.geminiFallback) {
+        const fallback = geminiModelsFromWindows(account.windows);
+        return fallback.length > 0 ? evaluateModels(fallback).resetAtMs : null;
+      }
+      const rawWindows = readShareQuota(account, []).poolWindows;
+      const unscopedWindows = rawWindows.filter((window) => !Array.isArray(window.models)
+        && window.kind !== 'scoped'
+        && (!knownMultiPool || !parsePluginQuotaWindowLabel(window.label ?? '').groupName));
+      return quotaWindowsExhaustedResetMs(unscopedWindows, now);
+    };
     const scopedAccountCard = (account: SubscriptionAccountView, cardOptions: Parameters<typeof accountUsageCard>[1], options?: PluginWindowMatchOptions): UsageCardAccount | null => {
       const model = cardOptions.model;
       if (!model || !options?.knownMultiPool || !account.usage?.plugin) return accountUsageCard(account, cardOptions);
@@ -830,20 +876,13 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
     ): Landing => {
       const view = shareQuota.get(shareId);
       if (!view || view.accounts.length < 2) return { drawn: false, read: false };
-      const readForScope = (account: ShareQuotaView['accounts'][number]) => (
-        scope?.geminiOnly
-          ? readShareQuota(account, geminiModelsFromWindows(account.windows))
-          : scope?.models?.length || scope?.geminiFallback
-            ? readShareQuota(account, scope.models ?? [], scope.geminiFallback)
-            : null
-      );
+      const knownMultiPool = isAntigravitySource(candidate, providerLabel);
       let read = false;
       view.accounts.slice(0, SHARE_ACCOUNT_CELLS).forEach((account, index) => {
         const label = t('providerShare.insights.account', { number: index + 1 });
         const shareMemberId = `${candidate.agentDeviceId}\u0000${candidate.providerId}\u0000#${index}`;
         const reading = readShareQuota(account, scopedModel ? [scopedModel] : []);
-        const edgeReading = readForScope(account) ?? reading;
-        const resetAtMs = quotaWindowsExhaustedResetMs(edgeReading.poolWindows, now);
+        const resetAtMs = shareAccountExhaustedResetMs(account, scope, knownMultiPool);
         const unavailable = resetAtMs === null ? undefined : quotaResetText(resetAtMs, t, now, locale);
         const member: QuotaPoolMemberInput = {
           id: shareMemberId,
@@ -865,10 +904,9 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         if (node.left != null) read = true;
       });
       if (view.accounts.length > SHARE_ACCOUNT_CELLS) {
-        const hasOtherAvailable = view.accounts.slice(SHARE_ACCOUNT_CELLS).some((account) => {
-          const edgeReading = readForScope(account) ?? readShareQuota(account, scopedModel ? [scopedModel] : []);
-          return quotaWindowsExhaustedResetMs(edgeReading.poolWindows, now) === null;
-        });
+        const hasOtherAvailable = view.accounts.slice(SHARE_ACCOUNT_CELLS).some(
+          (account) => shareAccountExhaustedResetMs(account, scope, knownMultiPool) === null,
+        );
         if (hasOtherAvailable) hasHiddenAvailableShare.add(from);
       }
       return { drawn: true, read };
@@ -1356,7 +1394,11 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         if (left != null || only.windows.length > 0) {
           node.usageCard = shareAccountUsageCard(reading.account, { title: node.detail ? `${node.name} · ${node.detail}` : node.name, t });
         }
-        const resetAtMs = quotaWindowsExhaustedResetMs(matchedWindows, now);
+        const resetAtMs = shareAccountExhaustedResetMs(
+          only,
+          { ...(models.length > 0 ? { models } : {}), ...(node.geminiScope ? { geminiFallback: true } : {}) },
+          isAntigravitySource(candidate, node.name),
+        );
         if (resetAtMs !== null) markIncomingUnavailable(node.id, quotaResetText(resetAtMs, t, now, locale), resetAtMs);
         continue;
       }

@@ -1487,4 +1487,137 @@ describe('ModelGroupsOverview exhausted share and remote account edges', () => {
       bounds.mockRestore();
     }
   });
+
+  it('keeps multi-model remote and shared Gemini accounts solid when one model is 0% and another model quota is missing', async () => {
+    const AGY = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const SHARE_ID = '44444444-4444-4444-8444-444444444444';
+    const SHARE = `share:${SHARE_ID}`;
+    const now = Date.now();
+    const proReset = now + 2 * 3_600_000;
+    const invoke = vi.fn(async () => ({
+      providerId: AGY,
+      configured: true,
+      strategy: 'expiring',
+      accounts: [{
+        id: 'remote-partial',
+        identity: 'remote-partial@gmail.com',
+        accountKey: 'plugin:agy:remote-partial',
+        paused: false,
+        limit: 4,
+        weight: 1,
+        directory: 'remote-partial',
+        status: 'ready',
+        running: 0,
+        usage: {
+          plugin: {
+            updatedAt: now - 1_000,
+            windows: [
+              { label: 'Gemini Models · 5h', remainingPercent: 0, resetsAt: proReset, windowMinutes: 300, models: ['gemini-3.1-pro-high'] },
+            ],
+          },
+        },
+      }],
+    }));
+    const providerShare = {
+      command: vi.fn(async () => ({
+        status: { quota: 'ready' },
+        quota: {
+          group: true,
+          accounts: [
+            {
+              state: 'ready' as const,
+              updatedAt: now - 1_000,
+              balance: null,
+              windows: [
+                { kind: 'session' as const, label: 'Gemini Models · 5h', remainingPercent: 0, resetsAt: proReset, windowMinutes: 300, models: ['gemini-3.1-pro-high'] },
+              ],
+            },
+            {
+              state: 'ready' as const,
+              updatedAt: now - 1_000,
+              balance: null,
+              windows: [
+                { kind: 'session' as const, label: 'Gemini Models · 5h', remainingPercent: 0, resetsAt: proReset, windowMinutes: 300, models: ['gemini-3.1-pro-high'] },
+                { kind: 'session' as const, label: 'Gemini Models · 5h', remainingPercent: 0.4, resetsAt: proReset, windowMinutes: 300, models: ['gemini-3-flash'] },
+              ],
+            },
+          ],
+        },
+      })),
+    };
+    Object.assign(window, { electronAPI: {
+      modelGroups: { resolve: vi.fn().mockResolvedValue(null), decisions: vi.fn().mockResolvedValue([]) },
+      deviceLink: { invoke, onRemotePush: () => () => {}, onPresenceChanged: () => () => {} },
+      providerShare,
+    } });
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    const { bounds, lineTo } = bindLineTracker();
+    const routed = {
+      routes: [
+        {
+          id: 'child:pro',
+          name: 'Gemini 3.1 Pro',
+          strategy: 'order',
+          parent: { id: 'auto:google-gemini', name: 'Google Gemini' },
+          candidates: [
+            { agentKind: 'acp', providerId: AGY, model: 'gemini-3.1-pro-high', agentDeviceId: 'mac-remote' },
+            { agentKind: 'acp', providerId: AGY, model: 'gemini-3.1-pro-high', agentDeviceId: SHARE },
+          ],
+        },
+        {
+          id: 'child:flash',
+          name: 'Gemini 3 Flash',
+          strategy: 'order',
+          parent: { id: 'auto:google-gemini', name: 'Google Gemini' },
+          candidates: [
+            { agentKind: 'acp', providerId: AGY, model: 'gemini-3-flash', agentDeviceId: 'mac-remote' },
+            { agentKind: 'acp', providerId: AGY, model: 'gemini-3-flash', agentDeviceId: SHARE },
+          ],
+        },
+      ],
+      sourceRoutes: [{
+        id: 'auto:google-gemini',
+        name: 'Google Gemini',
+        auto: true,
+        strategy: 'order',
+        sources: [
+          { providerId: AGY, agentDeviceId: 'mac-remote' },
+          { providerId: AGY, agentDeviceId: SHARE },
+        ],
+      }],
+    } as unknown as ModelGroupsConfig;
+    const findNode = (container: HTMLElement, id: string) =>
+      [...container.querySelectorAll('[data-model-group-node]')].find((el) => el.getAttribute('data-model-group-node') === id) ?? null;
+
+    try {
+      const view = render(<ModelGroupsOverview config={routed} onOpenRoute={vi.fn()} />);
+      const remoteAccId = `account:mac-remote\u0000${AGY}\u0000remote-partial`;
+      const shareAcc0Id = `account:${SHARE}\u0000${AGY}\u0000#0`;
+      const shareAcc1Id = `account:${SHARE}\u0000${AGY}\u0000#1`;
+      await waitFor(() => expect(findNode(view.container, remoteAccId)).not.toBeNull());
+      await waitFor(() => expect(findNode(view.container, shareAcc1Id)).not.toBeNull());
+
+      const routeNode = findNode(view.container, 'route:auto:google-gemini')!;
+      const sourceNodes = [...view.container.querySelectorAll('[data-model-group-column="sources"] [data-model-group-node]')];
+      expect(sourceNodes).toHaveLength(2);
+      for (const sourceNode of sourceNodes) {
+        expect(lineTo(view.container, routeNode, sourceNode)?.getAttribute('stroke-dasharray')).toBeNull();
+        expect(sourceNode.className).not.toContain('opacity-60');
+      }
+      const remoteAccount = findNode(view.container, remoteAccId)!;
+      const remoteSource = sourceNodes.find((node) => lineTo(view.container, node, remoteAccount))!;
+      expect(lineTo(view.container, remoteSource, remoteAccount)?.getAttribute('stroke-dasharray')).toBeNull();
+      expect(remoteAccount.className).not.toContain('opacity-60');
+
+      const shareAcc0 = findNode(view.container, shareAcc0Id)!;
+      const shareAcc1 = findNode(view.container, shareAcc1Id)!;
+      const shareSource = sourceNodes.find((node) => lineTo(view.container, node, shareAcc0))!;
+      expect(lineTo(view.container, shareSource, shareAcc0)?.getAttribute('stroke-dasharray')).toBeNull();
+      expect(shareAcc0.className).not.toContain('opacity-60');
+      expect(lineTo(view.container, shareSource, shareAcc1)?.getAttribute('stroke-dasharray')).toBeNull();
+      expect(shareAcc1.className).not.toContain('opacity-60');
+    } finally {
+      bounds.mockRestore();
+    }
+  });
 });
