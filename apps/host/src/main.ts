@@ -1089,9 +1089,27 @@ async function performAuthRefresh(): Promise<boolean> {
 let invalidation: Promise<void> | null = null;
 function invalidateHostSession(_reason: string): Promise<void> {
   if (invalidation) return invalidation;
+  if (authClosed) return Promise.resolve();
+  const targetEpoch = authRefreshEpoch;
+  const targetGeneration = getActiveAppSession().generation;
+  const targetActive = () => !authClosed
+    && authRefreshEpoch === targetEpoch
+    && getActiveAppSession().generation === targetGeneration;
   let release = () => {};
+  let applied = false;
+  const finishInvalidation = () => {
+    if (!applied) return;
+    applied = false;
+    commitVolatileAppSession('signed-out', null, true);
+    release();
+    runtime.state = 'uninitialized'; runtime.owner = null; runtime.storage = 'unopened';
+    runtime.detail = 'Sign-in expired. Stop the Host, sign in again, then start it.';
+    eventHub.clear();
+  };
   invalidation = runOwnerBoundary(ownerBoundary, {
+    shouldRun: targetActive,
     beforeDispose: async () => {
+      applied = true;
       server.freezeOwnerRequests();
       authClosed = true;
       endAuthRefreshes();
@@ -1109,14 +1127,14 @@ function invalidateHostSession(_reason: string): Promise<void> {
       await pluginGateway?.host.reset();
       await requestsDrained;
     },
-    dispose: disposeOwnerRuntime,
+    dispose: async () => {
+      try { await disposeOwnerRuntime(); }
+      finally { finishInvalidation(); }
+    },
   }).then(({ errors }) => { if (errors.length) throw errors[0]; }).finally(() => {
-    commitVolatileAppSession('signed-out', null, true);
-    release();
-    runtime.state = 'uninitialized'; runtime.owner = null; runtime.storage = 'unopened';
-    runtime.detail = 'Sign-in expired. Stop the Host, sign in again, then start it.';
-    eventHub.clear();
-  }).finally(() => { invalidation = null; });
+    finishInvalidation();
+    invalidation = null;
+  });
   return invalidation;
 }
 const serverApi = createHostServerApi({
@@ -1418,6 +1436,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   const providerSecrets = providerConfig.builtinStore;
   const modelKeyWriter = providerConfig.builtinApiKeyWriter(ownerId);
   modelAccess = createHostModelAccess({ ownerId, region: (account.realm ?? resolveHostRegion()) as 'cn' | 'global',
+    cloudAuthenticated: !localOwner,
     readKey: () => providerSecrets.get('xd'),
     writeKey: value => {
       const check = modelOperation.current();
@@ -4893,7 +4912,6 @@ const localModeCutover = localAdmission ? createLocalModeCutover({
     remoteDaemonBridge = null;
     await deviceLink?.sshAccessSignedOut().catch(() => undefined);
     await authRefreshFlight;
-    if (invalidation) await invalidation.catch(() => undefined);
     await disposeOwnerRuntime();
   },
   async prepare(target, _directory, check) {
@@ -4911,8 +4929,10 @@ const localModeCutover = localAdmission ? createLocalModeCutover({
         keyringApplication: process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined }),
       resolveAccountUser: async (expectedOwner, realm) => {
         if (shuttingDown) return null;
+        authClosed = true;
+        endAuthRefreshes();
         await authRefreshFlight;
-        if (invalidation) await invalidation.catch(() => undefined);
+        if (shuttingDown) return null;
         authClosed = false;
         account = { authenticated: false, realm };
         return resolveAccountUser(expectedOwner);
