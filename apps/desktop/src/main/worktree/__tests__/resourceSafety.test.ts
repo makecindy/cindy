@@ -64,7 +64,7 @@ describe('detectWorktreeGitLock', () => {
       }
 
       expect(unsafePaths).toEqual([]);
-      expect(outcomes).toEqual([null, null, null]);
+      expect(outcomes).toEqual([null, null, null, null]);
     } finally {
       lstatSpy.mockRestore();
       realpathSpy.mockRestore();
