@@ -85,7 +85,7 @@ export function projectThreadRows(rows: readonly ServerThreadRow[], members: Mem
     const root = row.root;
     if (!root || root.deleted) continue;
     const rootView = p.messageView(root, members);
-    const rootPlainText = threadPreviewText(root);
+    const rootPlainText = root.title?.trim() || threadPreviewText(root);
     const rootFallback = !rootPlainText ? describeBotGroupThreadRootFallback(root) : null;
     const rootCreatedAt = Date.parse(root.createdAt);
     const latestReply = row.latestReply;

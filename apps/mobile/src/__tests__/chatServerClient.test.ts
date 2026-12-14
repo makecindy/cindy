@@ -1952,6 +1952,35 @@ it('projects group thread summaries with participation and persistent @mention t
     rootKind: 'task',
     rootText: '修复 Windows 提示',
   });
+
+  const zeroTopic = {
+    ...message(27),
+    id: id(27),
+    seq: '27',
+    authorId: id(10),
+    author: { kind: 'human', name: 'Me' },
+    title: 'Alpha Topic',
+    replyCount: 0,
+    content: [{ type: 'text', text: 'Zero-reply body' }],
+  };
+  const standardZeroSnap = { ...snapshot(), messages: [zeroTopic], reads: [] };
+  expect(chatGroupView({ snapshot: standardZeroSnap, messages: [zeroTopic], before: null }, id(10)).threads).toEqual([]);
+  const topicZeroSnap = {
+    ...snapshot(),
+    room: { ...snapshot().room, chat_mode: 'topic' as const },
+    messages: [zeroTopic],
+    reads: [{ thread_key: zeroTopic.id, read_seq: zeroTopic.seq, following: true }],
+  };
+  expect(chatGroupView({ snapshot: topicZeroSnap, messages: [zeroTopic], before: null }, id(10)).threads).toEqual([
+    expect.objectContaining({
+      rootId: zeroTopic.id,
+      rootText: 'Alpha Topic',
+      replyCount: 0,
+      following: true,
+      participated: true,
+      lastReply: null,
+    }),
+  ]);
 });
 
 it('backfills historical threads from older pages and snapshot reads on mobile', async () => {
