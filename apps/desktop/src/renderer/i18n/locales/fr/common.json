@@ -1,10 +1,13 @@
 {
   "profileHandover": {
-    "WRITER_RESTART_REQUIRED": "Quittez complètement l’ancienne version de Cindy. Si le transfert reste impossible, redémarrez l’ordinateur puis réessayez.",
+    "WRITER_RESTART_REQUIRED": "Le transfert a été enregistré. Redémarrez votre ordinateur une fois, puis lancez le service en arrière-plan de Cindy. Si vous avez déjà redémarré, envoyez le code ci-dessous au support.",
     "WRITER_UPGRADE_REQUIRED": "Mettez Cindy à jour, puis rouvrez-le pour utiliser ce profil.",
     "HOST_PROFILE_ADOPTED": "Ce profil utilise désormais le service d’arrière-plan de Cindy. Fermez l’ancienne application et ouvrez le client Cindy à jour.",
-    "WRITER_STILL_RUNNING": "Un autre processus Cindy utilise ce profil. Quittez-le complètement, puis réessayez.",
-    "HANDOVER_UNVERIFIED": "Cindy n’a pas pu vérifier le transfert. Fermez l’ancienne application et vérifiez l’emplacement du profil avant de réessayer."
+    "WRITER_STILL_RUNNING": "Une ancienne version ou une autre instance de Cindy utilise encore ce profil. Quittez-la complètement, y compris dans la zone de notification, puis réessayez.",
+    "HANDOVER_UNVERIFIED": "Cindy n’a pas pu vérifier le dossier du profil ou le service en arrière-plan. Conservez les fichiers, vérifiez leur emplacement et envoyez le code ci-dessous au support.",
+    "HOST_OFFLINE": "Le service en arrière-plan de Cindy est inaccessible. Lancez-le sur cet ordinateur, puis ouvrez Cindy.",
+    "HOST_BUSY": "Le service en arrière-plan de Cindy démarre ou est occupé. Réessayez dans un instant. Si le problème persiste, envoyez le code ci-dessous au support.",
+    "HANDOVER_PENDING": "Le transfert du profil est inachevé. Lancez la même version du service en arrière-plan de Cindy ou une version plus récente pour continuer. Ne revenez pas à une version antérieure et ne supprimez aucun fichier manuellement."
   },
   "antigravityVerification": {
     "title": "Validez votre compte Google",
@@ -285,6 +288,7 @@
     "moved": "Tâche déplacée",
     "failed": "Impossible de déplacer la tâche. Arrêtez-la, vérifiez le répertoire de destination et réessayez.",
     "otherComputers": "Continuer sur un autre ordinateur",
+    "remoteAgentUnavailable": "L’Agent s’exécute sur un autre ordinateur ; la tâche complète ne peut pas encore être déplacée.",
     "toComputer": "{{name}}…",
     "running": {
       "wait": "Déplacer à la fin de ce tour",
@@ -377,6 +381,7 @@
       "MIGRATION_TASK_RUNNING": "La tâche est de nouveau en cours d'exécution. Réessayez de la déplacer à la fin de ce tour.",
       "MIGRATION_SHARED_DIRECTORY_BUSY": "Une autre tâche utilise ce répertoire. Arrêtez-la avant de réessayer.",
       "MIGRATION_TASK_UNSUPPORTED": "Le type ou l’état actuel de cette tâche ne permet pas de la déplacer vers un autre ordinateur.",
+      "MIGRATION_REMOTE_AGENT_UNSUPPORTED": "L’Agent s’exécute sur un autre ordinateur ; la tâche complète ne peut pas encore être déplacée.",
       "MIGRATION_NO_MEMORY": "L’historique de la tâche est trop volumineux pour être déplacé.",
       "MIGRATION_INCOMPLETE_CONTEXT": "L’historique complet de la tâche est indisponible. Le déplacement a été arrêté pour ne pas perdre de contexte.",
       "MIGRATION_EXTERNAL_LINK": "Le projet contient des liens hors de ce répertoire ou des chaînes de liens non prises en charge. Les fichiers source n'ont pas été modifiés.",
@@ -17495,6 +17500,11 @@
       "retryRemoteModels": "Recharger les modèles",
       "remoteEmpty": "Aucun modèle disponible sur cet appareil",
       "effortLabel": "Effort de raisonnement",
+      "effortStatus": {
+        "unknown": "Cette connexion n’a pas fourni de niveaux d’effort.",
+        "fixed": "Fixe",
+        "none": "Aucun niveau réglable"
+      },
       "thinking": "Réflexion",
       "edit": "Modifier",
       "options": "Options",

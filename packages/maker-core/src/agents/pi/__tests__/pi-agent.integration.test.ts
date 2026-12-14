@@ -23,6 +23,7 @@ import { PiRpcProcess } from '../rpc-client.js';
 import * as sessionJsonlScan from '../session-jsonl-scan.js';
 import { providerCatalogForPi, providerModelGenerationRecord, providerPresetModelRecord, BUNDLED_CATALOG } from '@cindy/model-providers';
 import { assembleSystemPromptSections, MODEL_REQUEST_CONTROL, TASK_SYSTEM_PROMPT, TurnPermissionPolicyUnsupportedError, type AgentDeps, type AgentSessionHandle, type ModelRequestInput } from '../../base-agent.js';
+import { MODEL_REQUEST_USAGE, type ModelRequestIdentity } from '../../shared/tool-lifecycle.js';
 import type { AgentEvent } from '../../../types/events.js';
 import type { Logger } from '../../../interfaces/logger.js';
 
@@ -618,6 +619,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     let handle: AgentSessionHandle | undefined;
     let selections = 0;
     let payloads = 0;
+    const identities: ModelRequestIdentity[] = [];
     try {
       scriptedResponses.push(anthropicToolUseBody('read', { path: fixtureFile }), anthropicStreamBody('controlled', 'pi-test-small-model'));
       handle = await new PiAgent(buildDeps()).startSession({ sessionId: 'request-control', workingDir,
@@ -634,17 +636,24 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
               return { route: { providerId: 'xd', model: selections === 1 ? 'pi-test-model' : 'pi-test-small-model' } };
             }
             payloads++;
+            expect(input.requestIdentity).toMatchObject({ requestId: expect.any(String), requestStartedAt: expect.any(Number) });
+            identities.push(input.requestIdentity!);
             return { request: { ...input.request, max_tokens: 1234,
               messages: [...input.request!.messages as unknown[], { role: 'user', content: 'Plugin reference material' }] } };
           },
         } : undefined);
-        expect((await done)?.data).toMatchObject({ status: 'completed' });
+        const result = (await done)?.data;
+        expect(result).toMatchObject({ status: 'completed' });
+        const { usage } = result as { usage: { segments: Array<{ [MODEL_REQUEST_USAGE]?: ModelRequestIdentity }> } };
+        expect(usage.segments.map(row => row[MODEL_REQUEST_USAGE])).toEqual(selected ? identities : [undefined]);
       };
       await send(true);
       expect(selections).toBe(2);
       expect(payloads).toBe(2);
+      expect(new Set(identities.map(item => item.requestId)).size).toBe(2);
       await send(false);
       const bodies = seenRequests.slice(before).map(row => JSON.parse(row.body));
+      for (const { requestId } of identities) expect(JSON.stringify(bodies)).not.toContain(requestId);
       expect(bodies.map(body => body.model)).toEqual(['pi-test-model', 'pi-test-small-model', 'pi-test-model']);
       expect(JSON.stringify(bodies[1].messages)).toContain('"type":"tool_result"');
       const routerIdentity = '<model>\nYou are powered by the model Selected task routing (id: selected-task, provider: cindy-runtime-router).\n</model>';
@@ -889,7 +898,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     }
   });
 
-  it('preserves paid request usage across a real native 502 retry', { timeout: 60_000 }, async () => {
+  it.each([false, true])('preserves paid request usage across a real native 502 retry (control=%s)', { timeout: 60_000 }, async controlled => {
     const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-usage-retry-'));
     const fixtureFile = path.join(workingDir, 'fixture.txt');
     writeFileSync(fixtureFile, 'fixture');
@@ -908,11 +917,25 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
           if (event.type === 'done') break;
         }
       })();
-      await handle.send({ type: 'user', content: 'Read fixture.txt and reply.' });
+      const payloads: ModelRequestIdentity[] = [];
+      await handle.send({ type: 'user', content: 'Read fixture.txt and reply.' }, controlled ? {
+        [MODEL_REQUEST_CONTROL]: async input => {
+          if (input.phase === 'payload') payloads.push(input.requestIdentity!);
+          return {};
+        },
+      } : undefined);
       await collected;
       expect(seenRequests.length - startRequests).toBe(3);
-      const usage = (events.find(e => e.type === 'done')!.data as { usage: { inputTokens: number; settlementId: string } }).usage;
+      const usage = (events.find(e => e.type === 'done')!.data as { usage: {
+        inputTokens: number; settlementId: string; segments: { inputTokens: number; [MODEL_REQUEST_USAGE]?: ModelRequestIdentity }[];
+      } }).usage;
       expect(usage.inputTokens).toBe(84);
+      const paid = usage.segments.filter(row => row.inputTokens > 0);
+      if (controlled) {
+        expect(payloads.length).toBeGreaterThanOrEqual(2);
+        expect(payloads[0].requestId).not.toBe(payloads.at(-1)!.requestId);
+      }
+      expect(paid.map(row => row[MODEL_REQUEST_USAGE])).toEqual([payloads[0], payloads.at(-1)]);
       const live = events.filter(e => e.type === 'account_usage');
       expect(live.length).toBeGreaterThanOrEqual(2);
       expect(live.every(e => (e.data as { usage: { settlementId: string } }).usage.settlementId === usage.settlementId)).toBe(true);
