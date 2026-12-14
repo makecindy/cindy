@@ -1335,7 +1335,7 @@ export function ModelAdvancedDrawer({
                               />
                             ) : <CapabilityValue state={false} label={t('settings.providers.models.advanced.unsupported')} />}
                           </Row>
-                          {hint && <p className="text-12 leading-5 text-[var(--text-secondary)]">{hint}</p>}
+                          {hint && <p className="text-12 leading-[1.667] text-[var(--text-secondary)]">{hint}</p>}
                         </>
                       );
                     })()}
