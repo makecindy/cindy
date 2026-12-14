@@ -23,7 +23,7 @@ export default {
     'src/renderer/features/bots/companionCloudStore': { partial: 'const snapshot={enabled:false,actors:[],demotedBotIds:[]}; export const useCompanionCloud=()=>snapshot;' },
     'src/renderer/features/bots/botGroupStore': { partial: `export const useBotGroupList=()=>({groups:${data}.groups||[],loaded:true});` },
     'src/renderer/features/device-link/useDeviceLinkDeviceList': { partial: 'export const useDeviceLinkDeviceList=()=>[]; export const useDeviceLinkDeviceListRequestState=()=>({status:"ready",error:null});' },
-    'src/renderer/state/agentIslandActivity': { partial: `export const useAgentIslandActivityMap=()=>new Map(${data}.activities||[]);` },
+    'src/renderer/state/agentIslandActivity': { partial: `export const useAgentIslandActivityMap=()=>new Map(${data}.activities||[]); const picked=new Map(); export const useAgentIslandActivitiesFor=(ids)=>{const all=new Map(${data}.activities||[]); const next=new Map(ids.filter((id)=>all.has(id)).map((id)=>[id,all.get(id)])); const key=ids.join('|'); const prev=picked.get(key); if(prev&&prev.size===next.size&&[...next].every(([id,activity])=>prev.get(id)===activity)) return prev; picked.set(key,next); return next;};` },
     'src/renderer/features/bots/BotCreateMenu': 'export const BotCreateMenu=()=>null;',
     'src/renderer/features/bots/BotDeleteDialog': 'export const BotDeleteDialog=()=>null;',
   },

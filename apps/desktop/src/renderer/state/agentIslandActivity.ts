@@ -158,6 +158,33 @@ export function useAgentIslandActivitySelection<T>(
   return useSyncExternalStore(subscribe, readSelection, readSelection);
 }
 
+function sameActivityEntries(
+  left: ReadonlyMap<string, AgentIslandSessionActivity>,
+  right: ReadonlyMap<string, AgentIslandSessionActivity>,
+): boolean {
+  if (left.size !== right.size) return false;
+  for (const [sessionId, activity] of left) {
+    if (right.get(sessionId) !== activity) return false;
+  }
+  return true;
+}
+
+export function useAgentIslandActivitiesFor(
+  sessionIds: readonly string[],
+): ReadonlyMap<string, AgentIslandSessionActivity> {
+  const key = sessionIds.join('\n');
+  const select = useCallback((activities: ReadonlyMap<string, AgentIslandSessionActivity>) => {
+    const picked = new Map<string, AgentIslandSessionActivity>();
+    if (!key) return picked;
+    for (const sessionId of key.split('\n')) {
+      const activity = activities.get(sessionId);
+      if (activity) picked.set(sessionId, activity);
+    }
+    return picked;
+  }, [key]);
+  return useAgentIslandActivitySelection(select, sameActivityEntries);
+}
+
 function getActivityMap(): ReadonlyMap<string, AgentIslandSessionActivity> {
   return activityMap;
 }

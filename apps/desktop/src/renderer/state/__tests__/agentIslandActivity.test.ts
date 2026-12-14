@@ -108,6 +108,45 @@ describe('isSessionCompletionHeldByAgentIsland', () => {
     expect(result.current).toEqual([]);
   });
 
+  it('rerenders a scoped activity consumer only when its own sessions change', async () => {
+    const { renderHook, act } = await import('@testing-library/react');
+    const store = await import('../agentIslandActivity');
+    let renders = 0;
+    const { result, rerender } = renderHook(
+      (ids: readonly string[]) => {
+        renders++;
+        return store.useAgentIslandActivitiesFor(ids);
+      },
+      { initialProps: ['mine', 'lane'] as readonly string[] },
+    );
+    const empty = result.current;
+    expect(empty.size).toBe(0);
+
+    act(() => pushActivity?.([activity('other', 'running')]));
+    act(() => pushActivity?.([{ ...activity('other', 'running'), compactDetail: 'next step' }]));
+    expect(renders).toBe(1);
+    expect(result.current).toBe(empty);
+
+    act(() => pushActivity?.([activity('other', 'running'), activity('mine', 'running')]));
+    expect(renders).toBe(2);
+    const running = result.current;
+    expect([...running.keys()]).toEqual(['mine']);
+
+    act(() => pushActivity?.([{ ...activity('other', 'running'), compactDetail: 'later' }, activity('mine', 'running')]));
+    expect(renders).toBe(2);
+    expect(result.current).toBe(running);
+
+    rerender(['mine', 'lane']);
+    expect(result.current).toBe(running);
+
+    act(() => pushActivity?.([activity('mine', 'running'), activity('lane', 'needs-interaction')]));
+    expect([...result.current.keys()].sort()).toEqual(['lane', 'mine']);
+    expect(result.current.get('mine')).toBe(running.get('mine'));
+
+    rerender(['lane']);
+    expect([...result.current.keys()]).toEqual(['lane']);
+  });
+
   it('keeps actionable waiting/error activity map stable across running updates and updates on waiting/error transitions', async () => {
     const { renderHook, act } = await import('@testing-library/react');
     const store = await import('../agentIslandActivity');
