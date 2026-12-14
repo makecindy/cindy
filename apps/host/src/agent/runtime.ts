@@ -753,6 +753,8 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     getRejectedCodexDownshiftModel: undefined,
     getObservedCodexUpstreamCapacity: undefined,
     subscribeCodexUpstreamCapacity: undefined,
+    getObservedCodexOutboundRequestMetrics: undefined,
+    clearObservedCodexOutboundRequestMetrics: undefined,
     getCodexSubagentIdentity: undefined, armCodexHttpRecovery: undefined, registerCodexChildThreadForParent: undefined,
     registerCodexReviewerRouteContext: undefined,
   } satisfies { [K in keyof AgentDeps]?: undefined };

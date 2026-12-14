@@ -303,6 +303,14 @@ export interface CodexUpstreamCapacitySignal {
   observedAt: number;
 }
 
+export interface CodexOutboundRequestMetrics {
+  requestBytes: number;
+  imageCount: number;
+  imageBytes: number;
+  estimatedContextTokens?: number;
+  observedAt: number;
+}
+
 export interface CodexExtraSpawnConfig {
   contextProviderModels?: readonly string[];
   extraArgs: string[];
@@ -956,6 +964,17 @@ export interface AgentDeps {
     sessionId: string,
     listener: (event: { threadId: string; signal: CodexUpstreamCapacitySignal }) => void,
   ) => () => void;
+
+  getObservedCodexOutboundRequestMetrics?: (
+    sessionId: string,
+    threadId: string,
+    turnId?: string | null,
+  ) => CodexOutboundRequestMetrics | undefined;
+
+  clearObservedCodexOutboundRequestMetrics?: (
+    sessionId: string,
+    threadId: string,
+  ) => void;
 
   registerCodexReviewerRouteContext?: (args: {
     sessionId: string;

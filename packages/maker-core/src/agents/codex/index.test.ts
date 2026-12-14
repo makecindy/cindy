@@ -34962,6 +34962,205 @@ describe('CodexAgent reconnect-stall watchdog', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it('appends outbound request size summary and hint on codex_reconnect_stalled, omits unavailable context tokens, and clears per turn/close', async () => {
+    vi.useFakeTimers();
+    try {
+      let currentMetrics: {
+        requestBytes: number;
+        imageCount: number;
+        imageBytes: number;
+        estimatedContextTokens?: number;
+        observedAt: number;
+      } | undefined;
+      const getObservedCodexOutboundRequestMetrics = vi.fn(() => currentMetrics);
+      const clearObservedCodexOutboundRequestMetrics = vi.fn(() => {
+        currentMetrics = undefined;
+      });
+      const agent = new CodexAgent(createDeps({}, {
+        getObservedCodexOutboundRequestMetrics,
+        clearObservedCodexOutboundRequestMetrics,
+      }));
+      const { handle, handlers, seen } = await startReconnectTurn(agent, 'session-request-size-16618');
+
+      expect(clearObservedCodexOutboundRequestMetrics).toHaveBeenCalledWith(
+        'session-request-size-16618',
+        'start-thread-id',
+      );
+      currentMetrics = {
+        requestBytes: 11_010_048,
+        imageCount: 3,
+        imageBytes: 10_276_045,
+        observedAt: Date.now(),
+      };
+      handlers.error?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        willRetry: true,
+        error: {
+          message: 'Reconnecting... 2/5',
+          codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 502 } },
+        },
+      } as never);
+      await vi.advanceTimersByTimeAsync(RECONNECT_STALL_MS + 1);
+
+      const firstTerminal = seen.find(
+        e => e.type === 'error' && (e.data as { reason?: string }).reason === 'codex_reconnect_stalled',
+      );
+      expect(firstTerminal).toBeDefined();
+      const firstData = firstTerminal!.data as {
+        message: string;
+        idleMs: number;
+        errorStatus?: number;
+        outboundRequestMetrics?: Record<string, unknown>;
+      };
+      expect(firstData.idleMs).toBe(120_000);
+      expect(firstData.errorStatus).toBe(502);
+      expect(firstData.outboundRequestMetrics).toEqual({
+        requestBytes: 11_010_048,
+        imageCount: 3,
+        imageBytes: 10_276_045,
+      });
+      expect(firstData.message).toContain('Last outbound request: 10.5 MB (images: 3, 9.8 MB).');
+      expect(firstData.message).toContain('You can try reducing historical images or shortening the conversation context.');
+      expect(firstData.message).not.toContain('tokens');
+      expect(firstData.message).toMatch(/\(HTTP 502\)$/);
+
+      const afterFirst = seen.length;
+      const clearCountBeforeSecond = clearObservedCodexOutboundRequestMetrics.mock.calls.length;
+      await handle.send({ type: 'user', content: 'turn 2 without new request metrics' });
+      expect(clearObservedCodexOutboundRequestMetrics.mock.calls.length).toBeGreaterThan(clearCountBeforeSecond);
+      handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-2' } } as never);
+      handlers.error?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-2',
+        willRetry: true,
+        error: { message: 'Reconnecting... 1/5' },
+      } as never);
+      await vi.advanceTimersByTimeAsync(RECONNECT_STALL_MS + 1);
+
+      const secondTerminal = seen.slice(afterFirst).find(
+        e => e.type === 'error' && (e.data as { reason?: string }).reason === 'codex_reconnect_stalled',
+      );
+      expect(secondTerminal).toBeDefined();
+      expect((secondTerminal!.data as { message: string }).message).not.toContain('Last outbound request:');
+      expect(secondTerminal!.data).not.toHaveProperty('outboundRequestMetrics');
+
+      const clearCountBeforeClose = clearObservedCodexOutboundRequestMetrics.mock.calls.length;
+      await handle.close();
+      expect(clearObservedCodexOutboundRequestMetrics.mock.calls.length).toBeGreaterThan(clearCountBeforeClose);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('includes approximate context tokens on codex_reconnect_stalled only when reliably available and leaves capacity stalls unchanged', async () => {
+    vi.useFakeTimers();
+    try {
+      let currentMetrics: {
+        requestBytes: number;
+        imageCount: number;
+        imageBytes: number;
+        estimatedContextTokens?: number;
+        observedAt: number;
+      } | undefined;
+      const agent = new CodexAgent(createDeps({}, {
+        getObservedCodexOutboundRequestMetrics: () => currentMetrics,
+        clearObservedCodexOutboundRequestMetrics: () => {
+          currentMetrics = undefined;
+        },
+      }));
+      const { handle, handlers, seen } = await startReconnectTurn(agent, 'session-request-size-tokens');
+
+      handlers.tokenUsageUpdated?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        tokenUsage: {
+          last: { inputTokens: 132_000, cachedInputTokens: 0, outputTokens: 120, reasoningOutputTokens: 0, totalTokens: 132_120 },
+          total: { inputTokens: 132_000, cachedInputTokens: 0, outputTokens: 120, reasoningOutputTokens: 0, totalTokens: 132_120 },
+        },
+      } as never);
+      currentMetrics = {
+        requestBytes: 10_485_760,
+        imageCount: 2,
+        imageBytes: 8_388_608,
+        observedAt: Date.now(),
+      };
+      emitReconnect(handlers, 1);
+      await vi.advanceTimersByTimeAsync(RECONNECT_STALL_MS + 1);
+
+      const stalled = seen.find(
+        e => e.type === 'error' && (e.data as { reason?: string }).reason === 'codex_reconnect_stalled',
+      );
+      expect(stalled).toBeDefined();
+      const stalledData = stalled!.data as {
+        message: string;
+        outboundRequestMetrics?: Record<string, unknown>;
+      };
+      expect(stalledData.outboundRequestMetrics).toEqual({
+        requestBytes: 10_485_760,
+        imageCount: 2,
+        imageBytes: 8_388_608,
+        estimatedContextTokens: 132_000,
+      });
+      expect(stalledData.message).toContain('Last outbound request: 10 MB (images: 2, 8 MB; context: ~132k tokens).');
+
+      const beforeCapacity = seen.length;
+      await handle.send({ type: 'user', content: 'turn 2 hits capacity overload' });
+      handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-2' } } as never);
+      currentMetrics = {
+        requestBytes: 12_582_912,
+        imageCount: 4,
+        imageBytes: 10_485_760,
+        estimatedContextTokens: 150_000,
+        observedAt: Date.now(),
+      };
+      handlers.error?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-2',
+        willRetry: true,
+        error: {
+          message: 'Reconnecting... 1/5 (server_is_overloaded)',
+          codexErrorInfo: 'serverOverloaded',
+        },
+      } as never);
+      await vi.advanceTimersByTimeAsync(45_001);
+
+      const overload = seen.slice(beforeCapacity).find(
+        e => e.type === 'error' && (e.data as { reason?: string }).reason === 'upstream-overload'
+          && (e.data as { isTerminal?: boolean }).isTerminal === true,
+      );
+      expect(overload).toBeDefined();
+      expect((overload!.data as { message: string }).message).not.toContain('Last outbound request:');
+      expect(overload!.data).not.toHaveProperty('outboundRequestMetrics');
+
+      const staleObservedAt = Date.now() - 5_000;
+      const beforeStale = seen.length;
+      const staleAgent = new CodexAgent(createDeps({}, {
+        getObservedCodexOutboundRequestMetrics: () => ({
+          requestBytes: 5_242_880,
+          imageCount: 1,
+          imageBytes: 4_194_304,
+          estimatedContextTokens: 99_000,
+          observedAt: staleObservedAt,
+        }),
+      }));
+      const staleTurn = await startReconnectTurn(staleAgent, 'session-stale-metrics');
+      emitReconnect(staleTurn.handlers, 1);
+      await vi.advanceTimersByTimeAsync(RECONNECT_STALL_MS + 1);
+      const staleTerminal = staleTurn.seen.find(
+        e => e.type === 'error' && (e.data as { reason?: string }).reason === 'codex_reconnect_stalled',
+      );
+      expect(staleTerminal).toBeDefined();
+      expect((staleTerminal!.data as { message: string }).message).not.toContain('Last outbound request:');
+      expect(staleTerminal!.data).not.toHaveProperty('outboundRequestMetrics');
+      await staleTurn.handle.close();
+      expect(seen.length).toBeGreaterThanOrEqual(beforeStale);
+      await handle.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each([false, true])('clears gateway diagnosis on real progress (late success: %s)', async lateSuccess => {
     vi.useFakeTimers();
     try {

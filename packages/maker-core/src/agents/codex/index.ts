@@ -52,6 +52,7 @@ import {
   type RemoteRuntimeAxes,
   type AgentDeps,
   type CodexDownshiftModelRejection,
+  type CodexOutboundRequestMetrics,
   type CodexUpstreamCapacitySignal,
   type CodexExtraSpawnConfig,
   type StartSessionOptions,
@@ -992,6 +993,75 @@ const CODEX_RECONNECT_STALL_TIMEOUT_MS = RETRY_ESCALATION_MAX_ELAPSED_MS;
 const CODEX_CAPACITY_STALL_TIMEOUT_MS = 30_000;
 const CODEX_CAPACITY_LONG_BACKOFF_GRACE_MS = 1_500;
 const CODEX_CAPACITY_ERROR_MESSAGE = 'Selected model is at capacity. Please try a different model.';
+
+type SanitizedCodexOutboundRequestMetrics = {
+  requestBytes: number;
+  imageCount: number;
+  imageBytes: number;
+  estimatedContextTokens?: number;
+};
+
+function formatCodexDiagnosticBytes(bytes: number): string {
+  const safe = Math.max(0, Math.round(bytes));
+  if (safe < 1024) return `${safe} B`;
+  if (safe < 1024 * 1024) {
+    return `${(safe / 1024).toFixed(1).replace(/\.0+$/, '')} KB`;
+  }
+  return `${(safe / (1024 * 1024)).toFixed(2).replace(/\.0+$/, '').replace(/(\.\d*?[1-9])0+$/, '$1')} MB`;
+}
+
+function formatCodexApproxContextTokens(tokens: number): string {
+  const safe = Math.round(tokens);
+  if (safe >= 1000) {
+    const decimals = safe >= 100_000 ? 0 : 1;
+    return `~${(safe / 1000).toFixed(decimals).replace(/\.0+$/, '')}k tokens`;
+  }
+  return `~${safe} tokens`;
+}
+
+function sanitizeCodexOutboundRequestMetrics(
+  metrics: CodexOutboundRequestMetrics | undefined,
+  fallbackContextTokens?: number,
+): SanitizedCodexOutboundRequestMetrics | undefined {
+  if (
+    !metrics
+    || !Number.isFinite(metrics.requestBytes) || metrics.requestBytes <= 0
+    || !Number.isFinite(metrics.imageCount) || metrics.imageCount < 0
+    || !Number.isFinite(metrics.imageBytes) || metrics.imageBytes < 0
+  ) {
+    return undefined;
+  }
+  const rawTokens =
+    typeof metrics.estimatedContextTokens === 'number'
+    && Number.isFinite(metrics.estimatedContextTokens)
+    && metrics.estimatedContextTokens > 0
+      ? metrics.estimatedContextTokens
+      : typeof fallbackContextTokens === 'number'
+        && Number.isFinite(fallbackContextTokens)
+        && fallbackContextTokens > 0
+        ? fallbackContextTokens
+        : undefined;
+  return {
+    requestBytes: Math.round(metrics.requestBytes),
+    imageCount: Math.round(metrics.imageCount),
+    imageBytes: Math.round(metrics.imageBytes),
+    ...(rawTokens !== undefined ? { estimatedContextTokens: Math.round(rawTokens) } : {}),
+  };
+}
+
+function formatCodexOutboundRequestSummary(metrics: SanitizedCodexOutboundRequestMetrics): string {
+  const details = [
+    `images: ${metrics.imageCount}, ${formatCodexDiagnosticBytes(metrics.imageBytes)}`,
+    ...(metrics.estimatedContextTokens !== undefined
+      ? [`context: ${formatCodexApproxContextTokens(metrics.estimatedContextTokens)}`]
+      : []),
+  ];
+  return (
+    `Last outbound request: ${formatCodexDiagnosticBytes(metrics.requestBytes)} ` +
+    `(${details.join('; ')}). ` +
+    'You can try reducing historical images or shortening the conversation context.'
+  );
+}
 
 const CODEX_HTTPS_FALLBACK_WARNING_PREFIX = 'Falling back from WebSockets to HTTPS transport';
 
@@ -4717,6 +4787,7 @@ assertRouteCurrent();
       startedAtMs: number;
     }>();
     let turnStartSeq = 0;
+    let lastTurnRequestMetricsBaselineAt = 0;
     let sendGeneration = 0;
     let reviewGeneration: number | undefined;
     let threadProcess: object | undefined;
@@ -4728,6 +4799,9 @@ assertRouteCurrent();
       serviceTier?: ServiceTier | null,
     ): number => {
       const seq = ++turnStartSeq;
+      const startedAtMs = Date.now();
+      lastTurnRequestMetricsBaselineAt = startedAtMs;
+      clearObservedOutboundRequestMetrics();
       inFlightStarts.set(seq, {
         usageRoute: activeUsageRoute(),
         quarantined: false,
@@ -4736,7 +4810,7 @@ assertRouteCurrent();
         ...(activeTurnModel ? { model: activeTurnModel } : {}),
         ...(serviceTier !== undefined ? { serviceTier } : {}),
         sendGen: ownerSendGen,
-        startedAtMs: Date.now(),
+        startedAtMs,
       });
       isTurnStartPending = true;
       return seq;
@@ -4760,6 +4834,17 @@ assertRouteCurrent();
     const observedUpstreamServerError = (errorThread: string, turnId: string): boolean =>
       !opts.remoteHostId && errorThread === threadId
       && this.deps.hasCodexUpstreamServerError?.(sid, errorThread, turnId) === true;
+
+    const readObservedOutboundRequestMetrics = (turnId?: string | null): CodexOutboundRequestMetrics | undefined =>
+      !opts.remoteHostId && sid && threadId
+        ? this.deps.getObservedCodexOutboundRequestMetrics?.(sid, threadId, turnId)
+        : undefined;
+
+    const clearObservedOutboundRequestMetrics = (): void => {
+      if (!opts.remoteHostId && sid && threadId) {
+        try { this.deps.clearObservedCodexOutboundRequestMetrics?.(sid, threadId); } catch { return; }
+      }
+    };
 
     const observedRequestBudgetExceeded = (
       errorThread: string, turnId: string, error: Parameters<typeof classifyCodexError>[0],
@@ -9067,14 +9152,33 @@ assertRouteCurrent();
           });
           return;
         }
+        const stalledTurnId = reconnectStallTurnId ?? currentTurnId;
+        const stalledTurnStartedAt =
+          (stalledTurnId ? turnOriginByTurnId.get(stalledTurnId)?.startedAtMs : undefined)
+          ?? lastTurnRequestMetricsBaselineAt;
+        const rawOutboundMetrics = readObservedOutboundRequestMetrics(stalledTurnId);
+        const freshOutboundMetrics =
+          rawOutboundMetrics
+          && Number.isFinite(rawOutboundMetrics.observedAt)
+          && (stalledTurnStartedAt <= 0 || rawOutboundMetrics.observedAt >= stalledTurnStartedAt)
+            ? rawOutboundMetrics
+            : undefined;
+        const outboundRequestMetrics = sanitizeCodexOutboundRequestMetrics(
+          freshOutboundMetrics,
+          usageTracker.snapshot().contextTokens,
+        );
         const attemptDetail = reconnectStallAttempt
           ? ` Last reconnect attempt: ${reconnectStallAttempt.attempt}/${reconnectStallAttempt.maxAttempts}.`
+          : '';
+        const requestSizeDetail = outboundRequestMetrics
+          ? ` ${formatCodexOutboundRequestSummary(outboundRequestMetrics)}`
           : '';
         const stalledMessage =
           `The model connection has been retrying for ${Math.round(CODEX_RECONNECT_STALL_TIMEOUT_MS / 1000)}s ` +
           `without making progress. The turn was interrupted automatically.${attemptDetail} ` +
           `Pending tool calls at interruption: ${pendingToolItemIds.size}.` +
-          (pendingToolItemIds.size > 0 ? ' There were unconfirmed tool results when the connection stalled.' : '');
+          (pendingToolItemIds.size > 0 ? ' There were unconfirmed tool results when the connection stalled.' : '') +
+          requestSizeDetail;
         const emitStalled = (reason: string, message: string): void => {
           if (
             !isReconnectStallCurrent() ||
@@ -9090,6 +9194,7 @@ assertRouteCurrent();
             message: reconnectStallErrorStatus === undefined
               ? message : `${message} (HTTP ${reconnectStallErrorStatus})`,
             errorStatus: reconnectStallErrorStatus,
+            ...(outboundRequestMetrics ? { outboundRequestMetrics } : {}),
           });
         };
         emitStalled('codex_reconnect_stalled', stalledMessage);
@@ -9279,6 +9384,7 @@ assertRouteCurrent();
       allowPendingTurnStart?: boolean;
       modelRejectionError?: Parameters<typeof finishCodexSamplingTurn>[4];
       errorStatus?: number;
+      outboundRequestMetrics?: SanitizedCodexOutboundRequestMetrics;
     }): void {
       if (closed) return;
       const pendingTurnId =
@@ -9307,6 +9413,7 @@ assertRouteCurrent();
         turnId,
         lastEventType: upstreamIdleLastEventType,
         msSinceLastEvent: msSinceLast,
+        ...(opts?.outboundRequestMetrics ? { outboundRequestMetrics: opts.outboundRequestMetrics } : {}),
       });
       if (turnId) terminalErroredTurnIds.add(turnId);
       const timeoutData = {
@@ -9317,6 +9424,9 @@ assertRouteCurrent();
             reconnectMaxAttempts: reconnectStallAttempt.maxAttempts,
           }),
           pendingToolCount: pendingToolItemIds.size,
+          ...(opts?.outboundRequestMetrics ? {
+            outboundRequestMetrics: opts.outboundRequestMetrics,
+          } : {}),
         } : {}),
         ...(opts?.errorStatus !== undefined ? { errorStatus: opts.errorStatus } : {}),
         ...(opts?.codexErrorInfo ? { codexErrorInfo: opts.codexErrorInfo } : {}),
@@ -13166,6 +13276,7 @@ assertRouteCurrent();
       clearReconnectStall();
       try { unsubscribeUpstreamCapacity?.(); } catch { }
       unsubscribeUpstreamCapacity = null;
+      clearObservedOutboundRequestMetrics();
       resetUpstreamIdleForTurnEnd();
       unregisterCodexMcpContext(threadId);
       unregisterDescendantCodexMcpContexts();

@@ -11877,3 +11877,254 @@ it('observes a compressed 200 SSE capacity error through the listening Codex pro
     mockState.realStripTransforms = false;
   }
 });
+
+it('measures sanitized outbound /responses request metrics without leaking prompt, URL, or image content', async () => {
+  const { measureCodexOutboundRequestMetrics } = await import('../codex-proxy-host.js');
+  const pngA = `data:image/png;base64,${'A'.repeat(400)}`;
+  const jpegB = `data:image/jpeg;base64,${'B'.repeat(800)}`;
+  const pdfC = `data:application/pdf;base64,${'C'.repeat(600)}`;
+  const payload = Buffer.from(JSON.stringify({
+    model: 'gpt-5.4',
+    input: [
+      {
+        type: 'message',
+        role: 'user',
+        content: [
+          { type: 'input_text', text: 'TOP_SECRET_PROMPT {"type":"input_image","image_url":"data:image/png;base64,AAAA"}' },
+          { type: 'input_image', image_url: pngA },
+          { type: 'input_image', image_url: 'https://private.invalid/secret.png?token=abc' },
+          { type: 'input_file', file_data: pdfC },
+        ],
+      },
+      {
+        type: 'function_call_output',
+        call_id: 'call_view_image',
+        output: [
+          { type: 'input_image', image_url: jpegB },
+        ],
+      },
+    ],
+  }), 'utf8');
+
+  const metrics = measureCodexOutboundRequestMetrics(payload, 1_700_000_000_000);
+  expect(metrics).toEqual({
+    requestBytes: payload.length,
+    imageCount: 2,
+    imageBytes: Buffer.byteLength(pngA, 'utf8') + Buffer.byteLength(jpegB, 'utf8'),
+    observedAt: 1_700_000_000_000,
+  });
+  expect(JSON.stringify(metrics)).not.toMatch(/TOP_SECRET_PROMPT|private\.invalid|token=abc|AAAA|BBBB|CCCC/);
+
+  const textOnly = Buffer.from(JSON.stringify({
+    model: 'gpt-5.4',
+    input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'plain text' }] }],
+  }), 'utf8');
+  expect(measureCodexOutboundRequestMetrics(textOnly, 1_700_000_000_001)).toEqual({
+    requestBytes: textOnly.length,
+    imageCount: 0,
+    imageBytes: 0,
+    observedAt: 1_700_000_000_001,
+  });
+});
+
+it('tracks post-size-control outbound /responses metrics strictly per session/turn and clears on turn/close', async () => {
+  const host = await freshCodexProxyHost(true);
+  const actual = await vi.importActual<typeof import('@cindy/anthropic-compat-proxy')>('@cindy/anthropic-compat-proxy');
+  const upstreamBodies: Buffer[] = [];
+  const upstream = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', chunk => chunks.push(Buffer.from(chunk)));
+    req.on('end', () => {
+      upstreamBodies.push(Buffer.concat(chunks));
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.end('data: {"type":"response.completed","response":{"id":"resp-1"}}\n\n');
+    });
+  });
+  await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
+  const upstreamUrl = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+  const shrunkImage = `data:image/png;base64,${'D'.repeat(200)}`;
+  mockState.createAnthropicCompatProxy.mockImplementation((opts: Parameters<typeof actual.createAnthropicCompatProxy>[0]) =>
+    actual.createAnthropicCompatProxy({
+      ...opts,
+      upstream: upstreamUrl,
+      resolveOutboundProxy: () => null,
+      routingTransform: async (body, ctx) => ({ ...await opts.routingTransform?.(body, ctx), upstreamOverride: upstreamUrl }),
+      requestSizeController: {
+        format: () => 'responses',
+        control: async (body) => {
+          const parsed = JSON.parse(body.toString('utf8')) as { input?: Array<{ content?: Array<{ type?: string; image_url?: string }> }> };
+          const content = parsed.input?.[0]?.content;
+          if (content && content.length > 1) {
+            content.splice(1, content.length - 1, { type: 'input_image', image_url: shrunkImage });
+            const next = Buffer.from(JSON.stringify(parsed), 'utf8');
+            return {
+              body: next,
+              parsedBody: parsed,
+              changed: true,
+              originalBytes: body.length,
+              bytes: next.length,
+              removedImages: 1,
+              imageCount: 1,
+              reason: 'test-size-control',
+            };
+          }
+          return null;
+        },
+      },
+    }));
+  try {
+    await host.ensureCodexProxyReady();
+    host.registerComposed('session-a', 'thread-a', '');
+    host.registerComposed('session-b', 'thread-b', '');
+
+    const rawImage1 = `data:image/png;base64,${'X'.repeat(4_000)}`;
+    const rawImage2 = `data:image/png;base64,${'Y'.repeat(4_000)}`;
+    const turn1Headers = {
+      'content-type': 'application/json',
+      'thread-id': 'thread-a',
+      'x-codex-turn-metadata': JSON.stringify({ thread_id: 'thread-a', turn_id: 'turn-1', request_kind: 'turn' }),
+    };
+    const res1 = await fetch(host.getCodexProxyEndpoint() + '/v1/responses', {
+      method: 'POST',
+      headers: turn1Headers,
+      body: JSON.stringify({
+        model: 'gpt-5.4',
+        input: [{
+          type: 'message',
+          role: 'user',
+          content: [
+            { type: 'input_text', text: 'check screenshots' },
+            { type: 'input_image', image_url: rawImage1 },
+            { type: 'input_image', image_url: rawImage2 },
+          ],
+        }],
+      }),
+    });
+    expect(res1.status).toBe(200);
+    await res1.text();
+    expect(upstreamBodies).toHaveLength(1);
+
+    const turn1Metrics = host.getObservedCodexOutboundRequestMetrics('session-a', 'thread-a', 'turn-1');
+    expect(turn1Metrics).toMatchObject({
+      requestBytes: upstreamBodies[0]!.length,
+      imageCount: 1,
+      imageBytes: Buffer.byteLength(shrunkImage, 'utf8'),
+    });
+    expect(host.getObservedCodexOutboundRequestMetrics('session-b', 'thread-a', 'turn-1')).toBeUndefined();
+    expect(host.getObservedCodexOutboundRequestMetrics('session-a', 'thread-a', 'turn-2')).toBeUndefined();
+
+    const subagentRes = await fetch(host.getCodexProxyEndpoint() + '/v1/responses', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'thread-id': 'thread-a',
+        'x-openai-subagent': '1',
+      },
+      body: JSON.stringify({ model: 'gpt-5.4', input: [] }),
+    });
+    expect(subagentRes.status).toBe(200);
+    await subagentRes.text();
+    expect(host.getObservedCodexOutboundRequestMetrics('session-a', 'thread-a', 'turn-1')).toEqual(turn1Metrics);
+
+    host.clearObservedCodexOutboundRequestMetrics('session-b', 'thread-a');
+    expect(host.getObservedCodexOutboundRequestMetrics('session-a', 'thread-a', 'turn-1')).toEqual(turn1Metrics);
+
+    host.clearObservedCodexOutboundRequestMetrics('session-a', 'thread-a');
+    expect(host.getObservedCodexOutboundRequestMetrics('session-a', 'thread-a', 'turn-1')).toBeUndefined();
+
+    const turn2Res = await fetch(host.getCodexProxyEndpoint() + '/v1/responses', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'thread-id': 'thread-a',
+        'x-codex-turn-metadata': JSON.stringify({ thread_id: 'thread-a', turn_id: 'turn-2', request_kind: 'turn' }),
+      },
+      body: JSON.stringify({
+        model: 'gpt-5.4',
+        input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'text only' }] }],
+      }),
+    });
+    expect(turn2Res.status).toBe(200);
+    await turn2Res.text();
+    expect(host.getObservedCodexOutboundRequestMetrics('session-a', 'thread-a', 'turn-2')).toMatchObject({
+      imageCount: 0,
+      imageBytes: 0,
+    });
+
+    host.unregister('session-a');
+    expect(host.getObservedCodexOutboundRequestMetrics('session-a', 'thread-a', 'turn-2')).toBeUndefined();
+  } finally {
+    host.unregister('session-a');
+    host.unregister('session-b');
+    await host.disposeCodexProxy();
+    upstream.closeAllConnections();
+    await new Promise<void>(resolve => upstream.close(() => resolve()));
+    mockState.realStripTransforms = false;
+  }
+});
+
+it('tracks outbound WebSocket /responses metrics, ignores response.cancel and non-turn requests, and clears on dispose', async () => {
+  const host = await freshCodexProxyHost();
+  mockState.createAnthropicCompatProxy.mockResolvedValueOnce({ url: 'http://127.0.0.1:43211', dispose: vi.fn() });
+  await host.ensureCodexProxyReady();
+  host.registerComposed('ws-session', 'ws-thread', '');
+  const proxy = mockState.createAnthropicCompatProxy.mock.calls[0]![0];
+  const makeClientWsFrame = (text: string) => {
+    const body = Buffer.from(text, 'utf8');
+    const mask = Buffer.from([1, 2, 3, 4]);
+    const masked = Buffer.alloc(body.length);
+    for (let i = 0; i < body.length; i += 1) masked[i] = body[i]! ^ mask[i & 3]!;
+    if (body.length < 126) {
+      return Buffer.concat([Buffer.from([0x81, 0x80 | body.length]), mask, masked]);
+    }
+    const hdr = Buffer.alloc(4);
+    hdr[0] = 0x81;
+    hdr[1] = 0x80 | 126;
+    hdr.writeUInt16BE(body.length, 2);
+    return Buffer.concat([hdr, mask, masked]);
+  };
+  try {
+    const wsHeaders = { 'thread-id': 'ws-thread' };
+    const wsTransforms = proxy.webSocketTransforms({ url: '/v1/responses', headers: wsHeaders });
+    wsTransforms.inbound.resume();
+    wsTransforms.outbound.resume();
+    const inlineImg = `data:image/png;base64,${'E'.repeat(300)}`;
+    const wsReqJson = JSON.stringify({
+      type: 'response.create',
+      model: 'gpt-5.4',
+      input: [{ type: 'message', role: 'user', content: [{ type: 'input_image', image_url: inlineImg }] }],
+    });
+    wsTransforms.outbound.write(makeClientWsFrame(wsReqJson));
+    await vi.waitFor(() =>
+      expect(host.getObservedCodexOutboundRequestMetrics('ws-session', 'ws-thread', 'turn-ws')).toBeDefined());
+    const wsMetrics = host.getObservedCodexOutboundRequestMetrics('ws-session', 'ws-thread', 'turn-ws');
+    expect(wsMetrics).toMatchObject({
+      requestBytes: Buffer.byteLength(wsReqJson, 'utf8'),
+      imageCount: 1,
+      imageBytes: Buffer.byteLength(inlineImg, 'utf8'),
+    });
+
+    wsTransforms.outbound.write(makeClientWsFrame(JSON.stringify({ type: 'response.cancel', response_id: 'resp-1' })));
+    await new Promise(resolve => setImmediate(resolve));
+    expect(host.getObservedCodexOutboundRequestMetrics('ws-session', 'ws-thread', 'turn-ws')).toEqual(wsMetrics);
+
+    const guard = proxy.requestGuard({ method: 'POST', url: '/v1/responses', headers: wsHeaders });
+    guard?.transformBody(Buffer.from(JSON.stringify({ model: 'gpt-5.4', input: [] }), 'utf8'), {
+      reqId: 1,
+      method: 'POST',
+      url: '/v1/responses',
+      headers: {
+        'thread-id': 'ws-thread',
+        'x-codex-turn-metadata': JSON.stringify({ thread_id: 'ws-thread', turn_id: 'turn-title', request_kind: 'title' }),
+      },
+      upstreamBase: 'https://example.test',
+    });
+    expect(host.getObservedCodexOutboundRequestMetrics('ws-session', 'ws-thread', 'turn-ws')).toEqual(wsMetrics);
+
+    await host.disposeCodexProxy();
+    expect(host.getObservedCodexOutboundRequestMetrics('ws-session', 'ws-thread', 'turn-ws')).toBeUndefined();
+  } finally {
+    host.unregister('ws-session');
+    await host.disposeCodexProxy();
+  }
+});

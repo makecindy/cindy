@@ -42,6 +42,7 @@ import { bearerAccessTokenFromHeaders } from './chatgpt-bridge-auth-invalidation
 import {
   isCodexModelUnavailableError,
   type CodexDownshiftModelRejection,
+  type CodexOutboundRequestMetrics,
   type CodexUpstreamCapacitySignal,
 } from '@cindy/maker-core';
 import { isAppSessionBoundaryPending } from '../appSessionState.js';
@@ -64,6 +65,7 @@ import {
   createXaiModelInputRecoveryRule,
   createXaiModelInputSanitizeTransform,
   countInlineRequestImages,
+  hasRequestMediaMarkers,
   createVllmResponsesCompatibilityRule,
   sanitizeXaiModelInputBody,
   sanitizeXaiModelInputFromBody,
@@ -373,6 +375,127 @@ export function extractCodexUpstreamCapacitySignal(
   };
 }
 
+const MAX_OUTBOUND_IMAGE_WALK_NODES = 16_384;
+
+function isStrictBase64Range(value: string, start: number): boolean {
+  const len = value.length;
+  if (start >= len) return false;
+  let end = len;
+  if (end > start && value.charCodeAt(end - 1) === 0x3d) {
+    end -= 1;
+    if (end > start && value.charCodeAt(end - 1) === 0x3d) end -= 1;
+  }
+  if (end <= start) return false;
+  for (let i = start; i < end; i += 1) {
+    const code = value.charCodeAt(i);
+    const valid =
+      (code >= 0x41 && code <= 0x5a)
+      || (code >= 0x61 && code <= 0x7a)
+      || (code >= 0x30 && code <= 0x39)
+      || code === 0x2b
+      || code === 0x2f;
+    if (!valid) return false;
+  }
+  return true;
+}
+
+function measureInlineImageDataUrlBytes(value: string): number | null {
+  if (value.length < 19 || value.length > 256 * 1024 * 1024) return null;
+  const head = value.slice(0, 128).toLowerCase();
+  if (!head.startsWith('data:image/')) return null;
+  const comma = head.indexOf(',');
+  if (comma <= 11) return null;
+  const meta = head.slice(5, comma);
+  const semicolon = meta.indexOf(';');
+  if (semicolon <= 6) return null;
+  if (!meta.slice(semicolon).split(';').includes('base64')) return null;
+  if (!isStrictBase64Range(value, comma + 1)) return null;
+  return Buffer.byteLength(value, 'utf8');
+}
+
+function parseOutboundMetricsJson(raw: string): Record<string, unknown> | null {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return isPlainObject(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function measureCodexOutboundRequestMetrics(
+  body: Buffer | string,
+  observedAt = Date.now(),
+  parsedBody?: unknown,
+): CodexOutboundRequestMetrics | null {
+  const requestBytes = Buffer.isBuffer(body) ? body.length : Buffer.byteLength(body, 'utf8');
+  if (!Number.isFinite(requestBytes) || requestBytes <= 0) return null;
+  if (parsedBody === undefined && Buffer.isBuffer(body) && !hasRequestMediaMarkers(body)) {
+    return { requestBytes, imageCount: 0, imageBytes: 0, observedAt };
+  }
+  const parsed = parsedBody !== undefined
+    ? parsedBody
+    : parseOutboundMetricsJson(Buffer.isBuffer(body) ? body.toString('utf8') : body);
+  if (!isPlainObject(parsed)) {
+    return { requestBytes, imageCount: 0, imageBytes: 0, observedAt };
+  }
+  let imageCount = 0;
+  let imageBytes = 0;
+  const stack: unknown[] = [];
+  if (Array.isArray(parsed.input)) stack.push(parsed.input);
+  if (Array.isArray(parsed.messages)) stack.push(parsed.messages);
+  let visited = 0;
+  while (stack.length > 0 && visited < MAX_OUTBOUND_IMAGE_WALK_NODES) {
+    visited += 1;
+    const node = stack.pop();
+    if (Array.isArray(node)) {
+      for (let i = node.length - 1; i >= 0; i -= 1) {
+        stack.push(node[i]);
+      }
+      continue;
+    }
+    if (!isPlainObject(node)) continue;
+    const nodeType = typeof node.type === 'string' ? node.type : '';
+    if (nodeType === 'input_image' || nodeType === 'image_url') {
+      const rawUrl = typeof node.image_url === 'string'
+        ? node.image_url
+        : isPlainObject(node.image_url) && typeof node.image_url.url === 'string'
+          ? node.image_url.url
+          : '';
+      const bytes = measureInlineImageDataUrlBytes(rawUrl);
+      if (bytes !== null) {
+        imageCount += 1;
+        imageBytes += bytes;
+      }
+      continue;
+    }
+    if (nodeType === 'input_file') {
+      const rawFile = typeof node.file_data === 'string' ? node.file_data : '';
+      const bytes = measureInlineImageDataUrlBytes(rawFile);
+      if (bytes !== null) {
+        imageCount += 1;
+        imageBytes += bytes;
+      }
+      continue;
+    }
+    if (nodeType === 'image' && isPlainObject(node.source)) {
+      if (
+        node.source.type === 'base64'
+        && typeof node.source.media_type === 'string'
+        && node.source.media_type.toLowerCase().startsWith('image/')
+        && typeof node.source.data === 'string'
+        && isStrictBase64Range(node.source.data, 0)
+      ) {
+        imageCount += 1;
+        imageBytes += Buffer.byteLength(node.source.data, 'utf8');
+      }
+      continue;
+    }
+    if (Array.isArray(node.output)) stack.push(node.output);
+    if (Array.isArray(node.content)) stack.push(node.content);
+  }
+  return { requestBytes, imageCount, imageBytes, observedAt };
+}
+
 export function createCodexProxyHost(ports: CodexProxyHostPorts) {
 const imagePreprocessor = createInlineImagePreprocessor();
 const { bearerKeyFromHeaders, reportCindyGatewayKeyRejected, createAttachmentRecovery, createRequestSizeController, restrictSubscriptionRequest, withSubscriptionFastRequestPolicy, peekGrokAccessToken, isClaudeSubscriptionProviderId, isXaiSubscriptionProviderId, buildCodexGatewayBaseUrl, CODEX_OAUTH_UPSTREAM, claudeUpstreamEndpoint, isOpenAiSubscriptionProviderId, createXaiProxyAuthInvalidationObserver, resolveDesktopOutboundProxy, outboundFetch, readSilentEncryptedRetrySettings, recordXaiRateLimitSnapshot, CODEX_IMAGE_GENERATION_ACTOR_HEADER, codexCustomProviderRoutesSignature, findCodexAppliedCustomProviderRoute, isCodexCustomProviderNamespacePath, parseCodexCustomProviderPath, relativeProviderRequestPath, setAppliedCustomProviderRoutes } = ports;
@@ -464,6 +587,13 @@ const downshiftByThread = new Map<string, DownshiftRequest>();
 const downshiftByRequestHeaders = new WeakMap<RequestTransformCtx['headers'], DownshiftRequest>();
 const capacityRequestByThread = new Map<string, WeakRef<object>>();
 const upstreamCapacityByThread = new Map<string, CodexUpstreamCapacitySignal>();
+interface RecordedOutboundRequestMetrics {
+  sessionId: string;
+  turnId: string | null;
+  metrics: CodexOutboundRequestMetrics;
+}
+const outboundRequestMetricsByThread = new Map<string, RecordedOutboundRequestMetrics>();
+const outboundRequestMetricsByTurn = new Map<string, Map<string, RecordedOutboundRequestMetrics>>();
 const MAX_WS_FALLBACK_SESSIONS = 512;
 const wsAccessFallbackBySession = new Set<string>();
 const hostedWebSocketSessionIds = new Set<string>();
@@ -517,6 +647,82 @@ function subscribeCodexUpstreamCapacity(
     current.delete(listener);
     if (current.size === 0) upstreamCapacityListenersBySession.delete(sessionId);
   };
+}
+
+function recordObservedOutboundRequestMetrics(
+  headers: Readonly<Record<string, string>>,
+  body: Buffer | string,
+  parsedBody?: unknown,
+): void {
+  try {
+    if (
+      headerValue(headers, 'x-openai-subagent')
+      || guardianParentThreadIdFromHeaders(headers)
+      || subagentRouteFromHeaders(headers)
+    ) {
+      return;
+    }
+    const threadId = selectedThreadIdFromHeaders(headers);
+    if (!threadId || threadId === 'unknown') return;
+    const sessionId = threadToSession.get(threadId);
+    if (!sessionId || sessionToThread.get(sessionId) !== threadId) return;
+    const metadata = parseJsonObject(headerValue(headers, 'x-codex-turn-metadata'));
+    if (metadata) {
+      if (typeof metadata.thread_id === 'string' && metadata.thread_id !== threadId) return;
+      if (typeof metadata.request_kind === 'string' && metadata.request_kind !== 'turn') return;
+    }
+    const turnId =
+      metadata?.thread_id === threadId
+      && metadata.request_kind === 'turn'
+      && typeof metadata.turn_id === 'string'
+      && metadata.turn_id.trim()
+        ? metadata.turn_id.trim()
+        : null;
+    const metrics = measureCodexOutboundRequestMetrics(body, Date.now(), parsedBody);
+    if (!metrics) return;
+    const recorded: RecordedOutboundRequestMetrics = { sessionId, turnId, metrics };
+    outboundRequestMetricsByThread.set(threadId, recorded);
+    if (turnId) {
+      const recent = outboundRequestMetricsByTurn.get(threadId) ?? new Map<string, RecordedOutboundRequestMetrics>();
+      recent.delete(turnId);
+      recent.set(turnId, recorded);
+      if (recent.size > MAX_RECENT_RESPONSE_TURNS) {
+        const oldest = recent.keys().next();
+        if (!oldest.done) recent.delete(oldest.value);
+      }
+      outboundRequestMetricsByTurn.set(threadId, recent);
+    }
+  } catch {
+    return;
+  }
+}
+
+function getObservedCodexOutboundRequestMetrics(
+  sessionId: string,
+  threadId: string,
+  turnId?: string | null,
+): CodexOutboundRequestMetrics | undefined {
+  if (!sessionId || !threadId || sessionToThread.get(sessionId) !== threadId) return undefined;
+  const normalizedTurnId = typeof turnId === 'string' ? turnId.trim() : '';
+  if (normalizedTurnId) {
+    const byTurn = outboundRequestMetricsByTurn.get(threadId)?.get(normalizedTurnId);
+    if (byTurn && byTurn.sessionId === sessionId) return { ...byTurn.metrics };
+    const latest = outboundRequestMetricsByThread.get(threadId);
+    if (!latest || latest.sessionId !== sessionId) return undefined;
+    if (latest.turnId !== null && latest.turnId !== normalizedTurnId) return undefined;
+    return { ...latest.metrics };
+  }
+  const latest = outboundRequestMetricsByThread.get(threadId);
+  return latest && latest.sessionId === sessionId ? { ...latest.metrics } : undefined;
+}
+
+function clearObservedCodexOutboundRequestMetrics(
+  sessionId: string,
+  threadId: string,
+): void {
+  if (!sessionId || !threadId || sessionToThread.get(sessionId) !== threadId) return;
+  outboundRequestMetricsByThread.delete(threadId);
+  outboundRequestMetricsByTurn.delete(threadId);
 }
 
 const CODEX_USAGE_WS_INSPECT_MAX_BYTES = 4 * 1024 * 1024;
@@ -1749,6 +1955,10 @@ function createChatBridgeDecision(
           authMode: route.routing.authStrategy === 'oauth-token' || route.routing.authStrategy === 'provider-oauth-header' ? 'oauth' : 'api-key',
         }) ?? body;
       }
+      if (ctx?.headers && ctx.method === 'POST' && /\/responses\/?(?:\?.*)?$/.test(ctx.url)) {
+        const serialized = body === parsedBody ? rawBody : Buffer.from(JSON.stringify(body), 'utf8');
+        recordObservedOutboundRequestMetrics(ctx.headers, serialized, body);
+      }
       if (standard && isPlainObject(body)) {
         const copilotOAuth = needsCopilotOAuthDefaults(selected, route.routing);
         const providerHeaders = Object.fromEntries(Object.entries(headers).filter(([name]) =>
@@ -2055,6 +2265,10 @@ function createAnthropicBridgeDecision(
         upstreamBase,
         headers: ctx?.headers,
       });
+      if (ctx?.headers && ctx.method === 'POST' && /\/responses\/?(?:\?.*)?$/.test(ctx.url)) {
+        const serialized = body === parsedBody ? rawBody : Buffer.from(JSON.stringify(body), 'utf8');
+        recordObservedOutboundRequestMetrics(ctx.headers, serialized, body);
+      }
       return handler.handle({ parsedBody: body, ctx, res });
     },
   };
@@ -4399,6 +4613,9 @@ async function createCodexProxyHandle(
             pendingGuestUsageRecorders.push({ record: recorder });
           }
         }
+        if (!isPlainObject(body) || !isWebSocketCancelFrame(body)) {
+          recordObservedOutboundRequestMetrics(ctx.headers, fitted);
+        }
         return fitted;
       },
       (message) => {
@@ -4486,7 +4703,13 @@ async function createCodexProxyHandle(
       const textOnly = codexTextOnlyRequestGuard(isCodexTextOnly(selectedThreadIdFromHeaders(ctx.headers)), ctx, isChatGptUpstreamBase);
       if (ctx.method !== 'POST' || !/\/responses\/?(?:\?.*)?$/.test(ctx.url)) return textOnly;
       return {
-        transformBody: (body, route) => textOnly?.transformBody(body, route) ?? body,
+        transformBody: (body, route) => {
+          const guarded = textOnly?.transformBody(body, route) ?? body;
+          if (route && guarded.length <= CODEX_PROXY_MAX_REQUEST_BODY_BYTES) {
+            recordObservedOutboundRequestMetrics(route.headers, guarded);
+          }
+          return guarded;
+        },
         response: headers => chainResponseTransforms(
           textOnly?.response(headers),
           createCodexCollaborationMarkerTransform({
@@ -5091,6 +5314,8 @@ function clearSessionThreads(sessionId: string): string[] {
       downshiftByThread.delete(threadId);
       capacityRequestByThread.delete(threadId);
       upstreamCapacityByThread.delete(threadId);
+      outboundRequestMetricsByThread.delete(threadId);
+      outboundRequestMetricsByTurn.delete(threadId);
       registry.delete(threadId);
       subagentRouteByParentThread.delete(threadId);
       subagentRouteByThread.delete(threadId);
@@ -5130,6 +5355,8 @@ function clearSessionThreads(sessionId: string): string[] {
   downshiftByThread.clear();
   capacityRequestByThread.clear();
   upstreamCapacityByThread.clear();
+  outboundRequestMetricsByThread.clear();
+  outboundRequestMetricsByTurn.clear();
   wsAccessFallbackBySession.clear();
   hostedWebSocketSessionIds.clear();
   upstreamCapacityListenersBySession.clear();
@@ -5198,5 +5425,5 @@ function clearSessionThreads(sessionId: string): string[] {
   }));
   clearCodexTextOnlyPolicies();
 }
-return { setCodexAppliedCustomProviderRoutes, getCodexBudgetRequestId, hasCodexUpstreamServerError, getRejectedCodexDownshiftModel, getObservedCodexUpstreamCapacity, subscribeCodexUpstreamCapacity, armCodexHttpRecovery, setCodexProxyAuthInjection, clearCodexProxyAuthInjection, getCodexProxyAuthInjectionState, getCodexProxyAuthInjection, setCodexSubagentOAuthReader, setCodexProxyGatewayKeyReader, getObservedCodexSubagentIdentity, chatBridgeSystemMessagePolicyForRoute, chatBridgeCapabilitiesForRoute, resolveXaiCodexCatalogModel, createCrossProviderCompactionCompatTransform, decideCodexRoute, createCodexGuestRoutingGuard, createModelRoutingTransform, getCodexThreadUpstreamOrigin, resetCodexThreadUpstreamForTest, withCodexUpstreamRecording, ensureCodexProxyReady, ensureCodexControlPlaneProxyReady, isCodexControlPlaneProxyHandleReady, getCodexControlPlaneProxyEndpoint, ensureCodexCustomContextProxyReady, isCodexCustomContextProxyHandleReady, getCodexCustomContextProxyEndpoint, releaseCodexCustomContextProxy, getCodexProxyEndpoint, registerComposed, registerReviewerRouteContext, registerChildThread, unregister, isCodexProxyHandleReady, disposeCodexProxy };
+return { setCodexAppliedCustomProviderRoutes, getCodexBudgetRequestId, hasCodexUpstreamServerError, getRejectedCodexDownshiftModel, getObservedCodexUpstreamCapacity, subscribeCodexUpstreamCapacity, getObservedCodexOutboundRequestMetrics, clearObservedCodexOutboundRequestMetrics, armCodexHttpRecovery, setCodexProxyAuthInjection, clearCodexProxyAuthInjection, getCodexProxyAuthInjectionState, getCodexProxyAuthInjection, setCodexSubagentOAuthReader, setCodexProxyGatewayKeyReader, getObservedCodexSubagentIdentity, chatBridgeSystemMessagePolicyForRoute, chatBridgeCapabilitiesForRoute, resolveXaiCodexCatalogModel, createCrossProviderCompactionCompatTransform, decideCodexRoute, createCodexGuestRoutingGuard, createModelRoutingTransform, getCodexThreadUpstreamOrigin, resetCodexThreadUpstreamForTest, withCodexUpstreamRecording, ensureCodexProxyReady, ensureCodexControlPlaneProxyReady, isCodexControlPlaneProxyHandleReady, getCodexControlPlaneProxyEndpoint, ensureCodexCustomContextProxyReady, isCodexCustomContextProxyHandleReady, getCodexCustomContextProxyEndpoint, releaseCodexCustomContextProxy, getCodexProxyEndpoint, registerComposed, registerReviewerRouteContext, registerChildThread, unregister, isCodexProxyHandleReady, disposeCodexProxy };
 }
