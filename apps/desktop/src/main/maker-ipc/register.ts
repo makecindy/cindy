@@ -58,7 +58,7 @@ import {
   readBuiltInSkillDescriptorsInRequestScope,
   runWithManagedSkillsRequestScope,
 } from '../maker-host/managed-skills.js';
-import { canSwitchSubscriptionAccount, captureLocalAccountSwitchGuard, isLocalSubscriptionMultiAccountTurn, prepareSubscriptionAccountFailover, readSubscriptionAccountSwitch, type AccountFailoverDeps } from '../subscription-accounts/failover.js';
+import { canSwitchSubscriptionAccount, captureLocalAccountSwitchGuard, isLocalSubscriptionMultiAccountTurn, maySwitchOrphanedCodexAccount, prepareSubscriptionAccountFailover, readSubscriptionAccountSwitch, type AccountFailoverDeps } from '../subscription-accounts/failover.js';
 import { isLocalAccountPoolTurn, readPoolExecutionRoute, readSessionSubscriptionAccountBinding } from '../subscription-accounts/session.js';
 import { readTaskPoolAccount } from '../subscription-accounts/taskAccount.js';
 import { accountIdValid, readAccountBinding } from '../subscription-accounts/store.js';
@@ -13774,6 +13774,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     isLocalAccountPoolTurn,
     isLocalSubscriptionMultiAccountTurn,
+    maySwitchOrphanedCodexAccount: id => maySwitchOrphanedCodexAccount(id, sessionBindings.getSession(id)),
     prepareLocalAccountPool: prepareLegacyOpenAiPool,
     isMigratedLocalAccountGroup: migratedLocalAccountGroup,
     router: getProviderGroupRouter(),

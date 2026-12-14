@@ -1,5 +1,6 @@
 import type { AgentKind } from '@cindy/model-providers';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
+import { getSessionProvider } from '../maker-host/session-provider-store.js';
 import { readAccountBinding, readPool } from './store.js';
 import { accountProviderId, providerAccounts } from './placement.js';
 import { apiKeyPoolAllowsAutoSwitch, apiKeyPoolMembers, hasApiKeyPoolWithMultipleMembers } from './apiKeyMembers.js';
@@ -101,16 +102,11 @@ export function isLocalSubscriptionMultiAccountTurn(sessionId: string): boolean 
 
 type ResolveHistoryHome = (threadId: string) => Promise<string | undefined>;
 
-async function readOrphanedCodexSwitch(
-  sessionId: string,
-  row: AccountFailoverSession,
-  readSession: AccountFailoverDeps['readSession'],
-  resolveHome: ResolveHistoryHome | undefined,
-  owner: string,
-): Promise<string | null> {
-  if (row.agentKind !== 'codex' || row.providerId !== 'openai' || !row.sdkSessionId || !row.model) return null;
-  const currentOwner = () => owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending();
-  if (!currentOwner() || !readPool('openai') || !apiKeyPoolAllowsAutoSwitch('openai')) return null;
+function localCodexSwitchSource(sessionId: string, row: AccountFailoverSession) {
+  if (row.status === 'deleted' || row.remoteHostId || row.agentDeviceId || row.agentKind !== 'codex'
+    || row.providerId !== 'openai' || !row.sdkSessionId || !row.model || isAppSessionBoundaryPending()) return null;
+  const pool = readPool('openai');
+  if (!pool || !apiKeyPoolAllowsAutoSwitch('openai')) return null;
   const taskBinding = () => readAccountBinding(`task:${sessionId}`, 'openai');
   const nativeBinding = () => readAccountBinding(`native:${row.sdkSessionId}`, 'openai');
   const taskId = taskBinding()?.accountId;
@@ -118,9 +114,40 @@ async function readOrphanedCodexSwitch(
   if (taskId && nativeId && taskId !== nativeId) return null;
   const original = readTaskPoolAccount(sessionId, row);
   if (!original && (taskId || nativeId)) return null;
+  const unchanged = () => taskBinding()?.accountId === taskId && nativeBinding()?.accountId === nativeId;
+  return { pool, original, unchanged, threadId: row.sdkSessionId, model: row.model };
+}
+
+export function maySwitchOrphanedCodexAccount(
+  sessionId: string,
+  live: Omit<AccountFailoverSession, 'status' | 'providerId'> | null | undefined,
+): boolean {
+  if (!live) return false;
+  const source = localCodexSwitchSource(sessionId, {
+    status: 'active', providerId: getSessionProvider(sessionId), agentKind: live.agentKind, model: live.model,
+    sdkSessionId: live.sdkSessionId, remoteHostId: live.remoteHostId, agentDeviceId: live.agentDeviceId,
+  });
+  if (!source) return false;
+  const oldId = source.original?.accountId ?? 'default';
+  return isOrphanedCodexAccount(sessionId, oldId)
+    && providerAccounts('openai', source.pool.accounts).some(account => !account.paused && account.id !== oldId);
+}
+
+async function readOrphanedCodexSwitch(
+  sessionId: string,
+  row: AccountFailoverSession,
+  readSession: AccountFailoverDeps['readSession'],
+  resolveHome: ResolveHistoryHome | undefined,
+  owner: string,
+): Promise<string | null> {
+  const currentOwner = () => owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending();
+  if (!currentOwner()) return null;
+  const source = localCodexSwitchSource(sessionId, row);
+  if (!source) return null;
+  const { original, threadId, model, unchanged } = source;
   let historyAccountId: string | undefined;
   if (!original && resolveHome) {
-    const home = await resolveHome(row.sdkSessionId);
+    const home = await resolveHome(threadId);
     if (!home || !currentOwner()) return null;
     historyAccountId = codexSubscriptionAccountForHistoryHome(home, sessionId);
   }
@@ -128,13 +155,13 @@ async function readOrphanedCodexSwitch(
   if (!id) return null;
   const eligible = () => {
     if (!currentOwner() || !isOrphanedCodexAccount(sessionId, id) || !apiKeyPoolAllowsAutoSwitch('openai')) return false;
-    if (taskBinding()?.accountId !== taskId || nativeBinding()?.accountId !== nativeId) return false;
+    if (!unchanged()) return false;
     const task = readTaskPoolAccount(sessionId, row);
     return original ? task?.accountId === id && task.providerId === 'openai' : !task;
   };
   if (!eligible() || await readModelGroupRoutedAccount(sessionId, 'openai') || !eligible()
-    || !subscriptionRouteAllowsModel('openai', row.model)) return null;
-  await acquireSubscriptionAccount('openai', row.model, [], false, {
+    || !subscriptionRouteAllowsModel('openai', model)) return null;
+  await acquireSubscriptionAccount('openai', model, [], false, {
     agent: 'codex', exclude: new Set([id]), resuming: false, planQuotaOnly: true, dryRun: true,
   });
   if (!eligible()) return null;

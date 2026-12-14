@@ -201,6 +201,7 @@ export interface ProviderGroupServiceDeps {
   releaseExternalAutomaticRecovery?(sessionId: string): void;
   isLocalAccountPoolTurn?(sessionId: string): boolean;
   isLocalSubscriptionMultiAccountTurn?(sessionId: string): boolean;
+  maySwitchOrphanedCodexAccount?(sessionId: string): boolean;
   fallback(sessionId: string, signals: InterruptedTurnErrorSignals, token: number, options?: UsageLimitRecoveryOptions): void;
   readResetAt(signals: InterruptedTurnErrorSignals): number | null;
   now(): number;
@@ -2043,7 +2044,9 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
       const localAccountFailure = (decision.cause === 'usage-limit' || decision.cause === 'auth' || decision.cause === 'overload')
         && (deps.isLocalAccountPoolTurn?.(sessionId) === true
           || deps.isLocalSubscriptionMultiAccountTurn?.(sessionId) === true);
-      if (!binding) return localAccountFailure || deps.guestSwitch?.hasOffer(sessionId) === true
+      if (!binding) return localAccountFailure
+        || (decision.cause === 'usage-limit' && !!deps.readAccountSwitch && deps.maySwitchOrphanedCodexAccount?.(sessionId) === true)
+        || deps.guestSwitch?.hasOffer(sessionId) === true
         || !!deps.directGuestSession?.(sessionId);
       if (binding.groupDeviceId) return deps.remote !== undefined;
       const config = deps.readGroup(binding.providerId);
