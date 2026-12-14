@@ -59,6 +59,7 @@ import {
   type RemoteAgentTeardownReason,
   PROVIDER_SHARE_GUEST_RUNNING_FIELD,
   CONTROLLER_CAPABILITY_PHONE_DIAGNOSTICS_V1,
+  PLUGIN_PUBLISH_CONFIRM_CAPABILITY,
   CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1,
   isListMessagePush,
   mapMessageBodies,
@@ -2906,7 +2907,25 @@ function forwardProviderGroupChange(
   }
 }
 
-function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerStamp): void {
+function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerStamp): boolean | void {
+  if ((channel === MAKER_PUSH.INTERACTION_REQUEST || channel === MAKER_PUSH.INTERACTION_DISMISSED)
+      && payload && typeof payload === 'object' && 'publisherConfirmation' in payload) {
+    const { publisherConfirmation, ...event } = payload as { publisherConfirmation: unknown; sessionId?: string };
+    const owner = broadcastTap.captureDataOwnerBroadcastScope();
+    if (!activeClient || publisherConfirmation !== true || !event.sessionId || !ownerStamp ||
+        !makerEventBatchOwnerStampEquals(ownerStamp, owner.ownerStamp) || !broadcastTap.isDataOwnerBroadcastScopeCurrent(owner)) return;
+    const settings = readDeviceLinkSettings();
+    let forwarded = false;
+    for (const dst of acceptedLinkControllers.keys()) {
+      if (isCatalogPeerAllowed(dst, settings) && subscriptions.controllerHasTopic(dst, `session:${event.sessionId}`)
+          && subscriptions.controllerSupports(dst, PLUGIN_PUBLISH_CONFIRM_CAPABILITY)
+          && captureInboundController(dst)() && canUsePeerDataPath(activeClient, dst)) {
+        sendPushBestEffortAuthorized(dst, channel, event, ownerStamp);
+        forwarded = true;
+      }
+    }
+    return forwarded;
+  }
   if ((channel === MAKER_PUSH.INTERACTION_REQUEST || channel === MAKER_PUSH.INTERACTION_DISMISSED)
       && payload && typeof payload === 'object' && 'phoneDiagnosticTarget' in payload) {
     const { phoneDiagnosticTarget: dst, ...outgoing } = payload as {
@@ -3512,6 +3531,7 @@ function deactivateAllControllers(
     ...subscriptions.getControllerIds(),
     ...topicSubscriptionControllers,
     ...acceptedLinkControllers.keys(),
+    ...linkAcceptRetryTimers.keys(),
     ...controllerConnectionEpochByDevice.keys(),
     ...controllerLinkGenerationByDevice.keys(),
     ...reportedControllerNameByDevice.keys(),
@@ -3634,6 +3654,8 @@ const linkAcceptRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const pendingSharedTaskOpens = new Map<string, object>();
 const REVOKED_LINK_OPEN_REJECT_INTERVAL_MS = 30_000;
 const revokedLinkOpenRejectAt = new Map<string, number>();
+const DISABLED_LINK_OPEN_REJECT_INTERVAL_MS = 5_000;
+const disabledLinkOpenRejectAt = new Map<string, number>();
 
 function cancelLinkAcceptRetry(src: string, preservePendingOpen = false): void {
   if (!preservePendingOpen) pendingSharedTaskOpens.delete(src);
@@ -3662,9 +3684,12 @@ function scheduleLinkAcceptRetry(
     return;
   }
   cancelLinkAcceptRetry(src);
+  const scheduledEpoch = connectionOf(client, src).getConnectionEpoch();
   const timer = setTimeout(() => {
     linkAcceptRetryTimers.delete(src);
-    if (activeClient !== client || connectionOf(client, src).getStatus() !== 'online') return;
+    if (activeClient !== client) return;
+    const connection = connectionOf(client, src);
+    if (connection.getStatus() !== 'online' || connection.getConnectionEpoch() !== scheduledEpoch) return;
     handleLinkOpen(client, src, requestId, payload, failedAttempts);
   }, LINK_ACCEPT_RETRY_DELAYS_MS[failedAttempts - 1]);
   (timer as unknown as { unref?: () => void }).unref?.();
@@ -3690,10 +3715,13 @@ function handleLinkOpen(
         connection.getConnectionEpoch() === epoch && connection.getStatus() === 'online';
       void (providerShareAccess?.ensureKnown(src) ?? Promise.resolve()).then(() => {
         if (current()) handleLinkOpen(client, src, requestId, payload, acceptAttempt, true);
+        else if (pendingSharedTaskOpens.get(src) === attempt) pendingSharedTaskOpens.delete(src);
       }).catch(() => {
         if (current()) {
           pendingSharedTaskOpens.delete(src);
           client.closeLink(src, 'transport-timeout', 'inbound');
+        } else if (pendingSharedTaskOpens.get(src) === attempt) {
+          pendingSharedTaskOpens.delete(src);
         }
       });
       return;
@@ -3730,11 +3758,15 @@ function handleLinkOpen(
       void refreshSharedTaskPeer(src).then(() => {
         if (current()) {
           handleLinkOpen(client, src, requestId, payload, acceptAttempt, true);
+        } else if (pendingSharedTaskOpens.get(src) === attempt) {
+          pendingSharedTaskOpens.delete(src);
         }
       }).catch(() => {
         if (current()) {
           pendingSharedTaskOpens.delete(src);
           client.closeLink(src, 'transport-timeout', 'inbound');
+        } else if (pendingSharedTaskOpens.get(src) === attempt) {
+          pendingSharedTaskOpens.delete(src);
         }
       });
       return;
@@ -3767,9 +3799,26 @@ function handleLinkOpen(
   }
   if (!readDeviceLinkSettings().remoteControlEnabled) {
     syncRemoteControlAccessGeneration();
-    log.warn(`link-open from ${shortId(src)} rejected: remote control disabled locally`);
+    const hasOutboundLink = typeof client.hasActiveOutboundLink === 'function'
+      ? client.hasActiveOutboundLink(src)
+      : Boolean(client.isLinkReady?.(src) || client.needsLinkRecovery?.(src) || client.hasPendingRequestsTo?.(src));
+    const now = performance.now();
+    const last = disabledLinkOpenRejectAt.get(src);
+    if (last === undefined || now - last >= DISABLED_LINK_OPEN_REJECT_INTERVAL_MS) {
+      log.warn(`link-open from ${shortId(src)} rejected: remote control disabled locally`);
+      disabledLinkOpenRejectAt.delete(src);
+      if (disabledLinkOpenRejectAt.size >= 256) {
+        const oldest = disabledLinkOpenRejectAt.keys().next().value;
+        if (oldest !== undefined) disabledLinkOpenRejectAt.delete(oldest);
+      }
+      disabledLinkOpenRejectAt.set(src, now);
+      if (!hasOutboundLink) {
+        client.closeLink(src, 'toggle-off', 'inbound', requestId);
+      }
+    }
     return;
   }
+  disabledLinkOpenRejectAt.delete(src);
   if (isControllerRevoked(src)) {
     noteControllerAccessDenied(src);
     purgeRevokedController(src);
@@ -7314,6 +7363,7 @@ const __testing = {
     clearAllMakerEventBatchStages();
     cancelAllLinkAcceptRetries();
     revokedLinkOpenRejectAt.clear();
+    disabledLinkOpenRejectAt.clear();
     setBroadcastTapListener(null);
     presenceOfflineCheck = null;
     remoteReviewInputGuard = null;

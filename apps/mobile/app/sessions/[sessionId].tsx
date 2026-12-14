@@ -690,6 +690,7 @@ import {
   releaseQueueEditLockAfter,
   type QueueEditLockOwner,
 } from '@/session/queueEditLifecycle';
+import { createRemoteQueueEditLock } from '@/session/remoteQueueEditLock';
 import {
   findErrorTailClientId,
   findRetryableDismissedErrorTailClientId,
@@ -728,6 +729,7 @@ import {
   VoiceMicWaveCaret,
   resolveMobileComposerVoiceButtonPlacement,
 } from '@/session/MobileComposerInputRow';
+import { ChatSnowcap, ChatSnowfall } from '@/session/ChatSnow';
 import { ComposerFrame, nativeComposerFrameAvailable } from '@/session/ComposerFrame';
 import { VoiceRecordingPillContent, useMobileVoiceRecordingTimer } from '@/session/VoiceRecordingPill';
 import { VoicePillWidthFrame } from '@/session/voicePillWidthMotion';
@@ -7528,7 +7530,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         const currentLockOwner = queueEditLockOwnerRef.current;
         const lockOwner = currentLockOwner?.clientId === editingQueueItem.clientId
           ? currentLockOwner
-          : acquireQueueEditLock(null, editingQueueItem.clientId, setQueueEditLock);
+          : acquireQueueEditLock(null, editingQueueItem.clientId, makeQueueEditLockCallback());
         queueEditLockOwnerRef.current = null;
         queueEditSaveOwnerRef.current = lockOwner;
         let lockReady = false;
@@ -7601,7 +7603,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             queueEditSaveOwnerRef.current = null;
             queueEditLockOwnerRef.current = lockReady
               ? lockOwner
-              : acquireQueueEditLock(null, editingQueueItem.clientId, setQueueEditLock);
+              : acquireQueueEditLock(null, editingQueueItem.clientId, lockOwner.callback);
           }
           throw err;
         } finally {
@@ -8475,18 +8477,18 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }));
   }, [maker, queueAvailabilityReason, queueBusy, runQueueAction, sessionId]);
 
-  const setQueueEditLock = useCallback((clientId: string, locked: boolean) => {
-    const projectionEpochAtRequestStart =
-      remoteSessionStore.captureInputProjectionAuthorityEpoch(sessionId);
-    return maker.input.setEditLock(sessionId, clientId, locked)
-      .then((projection) => applyProjectionIfCurrent(projection, projectionEpochAtRequestStart))
-      .catch((err) => {
-        if (queueEditingRef.current?.clientId === clientId) {
+  const makeQueueEditLockCallback = useCallback(() => {
+    const callback = createRemoteQueueEditLock({
+      owner: outboxOwner, deviceId, sessionId, input: maker.input, editLockId: createOutboxClientId(),
+      onError: (clientId, err) => {
+        const current = queueEditLockOwnerRef.current ?? queueEditSaveOwnerRef.current;
+        if (current?.callback === callback && queueEditingRef.current?.clientId === clientId) {
           setError(formatRemoteError(err));
         }
-        throw err;
-      });
-  }, [applyProjectionIfCurrent, maker, sessionId]);
+      },
+    });
+    return callback;
+  }, [deviceId, maker, outboxOwner, sessionId]);
 
   const removeQueueItem = useCallback((clientId: string) => {
     const before = remoteSessionStore.getInputProjection(sessionId);
@@ -8841,11 +8843,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     queueEditLockOwnerRef.current = acquireQueueEditLock(
       queueEditLockOwnerRef.current,
       item.clientId,
-      setQueueEditLock,
+      makeQueueEditLockCallback(),
     );
     composerInputRef.current?.applyDocumentAndSetSelectionToEnd(textState.document);
   }, [applyComposerDocument, discardQueueEditTransientAttachments, pendingUploads.length,
-    queueAvailabilityReason, queueBusy, setQueueEditLock, t, voiceDictationMarks, voiceDictationScope]);
+    queueAvailabilityReason, queueBusy, makeQueueEditLockCallback, t, voiceDictationMarks, voiceDictationScope]);
 
   const reconnectWaitingComputer = useWaitingComputerRecovery(
     deviceId, waitingSend?.clientId, readDeviceList, recoverWaitingPeer,
@@ -13600,6 +13602,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           />
           {composerAnnotations.host}
         <View style={styles.sessionMainLayer} testID="session.mainLayer">
+          <ChatSnowfall />
           {isSharedTaskAccessRevoked ? (
             <ScrollView contentContainerStyle={{ paddingTop: messageListTopOverlayHeight + spacing.lg, paddingHorizontal: spacing.lg }}>
               <SharedTaskEndedState onReturnToTasks={() => router.replace('/devices')} />
@@ -15850,6 +15853,7 @@ function SessionComposerInput({
                       testID="session.detachedAttachment"
                     >
                       {controls.detachedAttachment}
+                      <ChatSnowcap button />
                     </ComposerFrame>
                   ) : null}
                   <ComposerFrame
@@ -15958,6 +15962,7 @@ function SessionComposerInput({
                       />
                     </View>
                   </ComposerFrame>
+                  <ChatSnowcap inset={split && !composerCardActive && controls.detachedAttachment ? composerDock.pillHeight + spacing.sm : 0} />
                 </View>
               </Reanimated.View>
     </>

@@ -10,6 +10,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, readonly) BOOL overflowed;
 @property(nonatomic, readonly) BOOL voiceProcessingActive;
 @property(nonatomic, assign) BOOL captureMuted;
+@property(nonatomic, assign) BOOL dictationStartCueEnabled;
 @property(nonatomic, copy, nullable) void (^onPlaybackLevel)(NSString *itemId, double level, double playedMs);
 @property(nonatomic, copy, nullable) void (^onPlaybackFinished)(NSString *itemId, double playedMs);
 
@@ -29,6 +30,7 @@ NS_ASSUME_NONNULL_BEGIN
                    sampleRate:(double)sampleRate
                          done:(BOOL)done;
 - (NSDictionary *)stopPlayback;
+- (BOOL)playDictationStartCue;
 - (void)playCueKind:(NSString *)kind;
 - (void)stop;
 @end

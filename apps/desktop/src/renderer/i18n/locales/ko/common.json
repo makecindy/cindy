@@ -1546,6 +1546,7 @@
     "REMOTE_PROVIDER_UNSUPPORTED": "이 제공자는 SSH 원격 세션을 지원하지 않습니다. 다른 소스를 선택하세요",
     "REMOTE_NATIVE_OAUTH_UNAVAILABLE": "원격 작업에서는 Claude 구독을 사용할 수 없습니다. 게이트웨이 또는 API 키 모델을 선택하세요",
     "DEVICE_LINK_DEVICE_UNRESPONSIVE": "대상 기기가 지금 응답하지 않습니다. 네트워크가 느리거나 기기가 바쁠 수 있습니다. Cindy가 자동으로 계속 확인하니 연결이 회복되면 다시 시도하세요.",
+    "DB_SCAN_TIMEOUT": "데이터베이스 검사 시간이 초과되었습니다. 잠시 후 다시 시도하세요.",
     "INTERNAL": "작업에 실패했습니다. 잠시 후 다시 시도하세요.",
     "SSH_CONFIG_CONCURRENT_MODIFICATION": "디스크의 SSH 구성이 변경되었습니다. 다시 불러온 후 재시도하세요.",
     "SSH_CONFIG_RELOAD_REQUIRED": "SSH 설정은 저장되었지만 Cindy에서 새로 고치지 못했습니다. SSH 설정을 다시 불러오세요.",
@@ -3665,7 +3666,13 @@
           "recordingFailed": "단축키 기록을 시작할 수 없습니다: {{error}}",
           "listenerUnavailable": "단축키 감지를 시작할 수 없습니다. Cindy를 재시작한 후 다시 시도하세요",
           "pendingInputMonitoring": "단축키를 저장했습니다. 단축키 감지 권한을 허용하면 적용됩니다"
-        }
+        },
+        "waylandPortalUnavailable": "이 Wayland 데스크톱은 GlobalShortcuts 포털을 제공하지 않아 전역 음성 단축키를 사용할 수 없습니다. 로그인 시 X11 (Xorg) 데스크톱을 선택하거나 앱 내 음성 입력 버튼을 사용하세요.",
+        "waylandPortalAvailable": "시스템 GlobalShortcuts 포털을 통해 길게 눌러 말할 수 있습니다. Wayland에서는 인식된 텍스트가 클립보드에 복사되므로 Ctrl+V로 붙여넣으세요.",
+        "waylandPortalAppIdRequired": "시스템이 Cindy를 식별하지 못해 GlobalShortcuts로 전역 음성 단축키를 등록할 수 없습니다. 앱 메뉴에서 설치된 Cindy를 실행하거나 앱 내 음성 입력 버튼을 사용하세요.",
+        "waylandPortalHelperDependencyMissing": "Wayland의 전역 음성 단축키에는 PyGObject가 필요하지만 이 시스템에 설치되어 있지 않습니다. 설치 후 Cindy를 다시 시작하거나(Ubuntu/Debian: sudo apt install python3-gi, Arch: sudo pacman -S python-gobject, Fedora: sudo dnf install python3-gobject) 앱 내 음성 입력 버튼을 사용하세요.",
+        "waylandPortalBound": "바인딩됨",
+        "waylandPortalHyprlandHint": "Hyprland에 등록되었습니다. Hyprland 설정에서 키를 {{shortcutId}}에 바인딩하세요. 예: {{legacyBind}} 또는 Hyprland 0.56 Lua: {{luaBind}}."
       },
       "permissions": {
         "granted": "허용됨",
@@ -4870,6 +4877,12 @@
           "noPricing": "이 경로의 가격 데이터가 없습니다",
           "perMtok": "/ 100만 tokens",
           "discount": "할인",
+          "reasoningToggle": "자동 · 생각 켜기/끄기",
+          "reasoningManual": "수동 · {{levels}}",
+          "reasoningOmit": "지정 안 함",
+          "reasoningUnknownHint": "단계 정보가 없습니다. 서비스가 지원하는 경우에만 직접 선택하세요.",
+          "reasoningManualHint": "이 모델에만 적용되며 서비스에서 해당 단계를 지원해야 합니다.",
+          "reasoningOmitHint": "추론 강도를 전송하지 않고 서비스 기본값을 사용합니다.",
           "defaultEffort": "기본 추론 강도",
           "defaultEffortHint": "새 작업의 초기 추론 강도입니다. 작업 안에서도 변경할 수 있습니다.",
           "contextLimit": "컨텍스트 상한",
@@ -6551,6 +6564,9 @@
     "collaboration": {
       "loading": "협업 설정을 불러오는 중…",
       "title": "협업",
+      "remoteWorkerModel": "원격 Worker 기본 모델",
+      "remoteWorkerModelHint": "이 컴퓨터에서 다른 컴퓨터로 보내는 Worker는 AI가 작업을 배정할 때도 기본적으로 이 모델과 추론 강도를 사용합니다. 제공자는 실행할 컴퓨터에서 선택합니다.",
+      "remoteWorkerModelUnavailable": "선택한 컴퓨터에서 기본 모델 또는 추론 강도를 지원하지 않습니다. 다시 선택하세요.",
       "workerSoftLimit": "Worker 소프트 제한",
       "workerSoftLimitHint": "Worker 수가 이 기준에 도달하면 소프트 경고를 표시합니다.",
       "workerHardLimit": "Worker 하드 제한",
@@ -9773,7 +9789,10 @@
       "resetAllConfirm": {
         "heading": "모든 단축키를 기본값으로 재설정할까요?",
         "message": "사용자 지정한 {{count}}개의 단축키가 기본 조합으로 복원됩니다."
-      }
+      },
+      "waylandPortalConfigure": "시스템 단축키 설정",
+      "waylandUnsupportedBadge": "지원되지 않음",
+      "waylandScreenshotUnavailable": "영역 스크린샷은 아직 Wayland에서 지원되지 않습니다. 사용하려면 로그인 시 X11 (Xorg) 데스크톱을 선택하세요."
     },
     "ghosts": {
       "title": "플러그인",
@@ -11033,9 +11052,6 @@
         "cancel": "취소",
         "action": "리뷰 쓰기",
         "distribution": "평점 분포",
-        "open": "플러그인 평가",
-        "collapse": "리뷰 닫기",
-        "choosePlugin": "평가할 플러그인 선택",
         "loading": "리뷰 불러오는 중…",
         "loadFailed": "리뷰를 불러오거나 저장할 수 없습니다.",
         "notInstalled": "이 플러그인을 설치하면 평가할 수 있습니다.",
@@ -15061,7 +15077,8 @@
       "useAvatar": "이 사진 사용",
       "liveAvatars": "라이브 아바타",
       "liveBlackCat": "미니멀 검은 고양이",
-      "liveBlackCatHint": "대화 상태에 따라 실시간 반응"
+      "liveBlackCatHint": "대화 상태에 따라 실시간 반응",
+      "remoteCreateUnsupported": "{{device}}의 Cindy 버전에서는 원격으로 동반자를 만들 수 없습니다. Cindy를 업데이트한 뒤 다시 시도하세요."
     },
     "import": {
       "title": "동반자 가져오기",
@@ -15287,7 +15304,16 @@
         "offline": "클라우드에 연결할 수 없어요. 잠시 후 다시 시도해 주세요",
         "stillClearing": "클라우드 내용을 아직 삭제하는 중이에요. 끝난 뒤 동기화를 켜 주세요",
         "failed": "{{name}}의 클라우드 동기화를 바꾸지 못했어요. 잠시 후 다시 시도해 주세요"
-      }
+      },
+      "requestRemoteControl": "원격 제어 요청",
+      "requestRemoteControlPurpose": "다른 컴퓨터에서 동반자 {{name}}에 연결",
+      "requestRemoteControlPending": "“{{device}}”에 요청을 보냈습니다. 해당 컴퓨터에서 승인을 기다리는 중…",
+      "requestRemoteControlEnabled": "“{{device}}”에서 원격 제어가 켜졌습니다. 다시 연결하는 중…",
+      "requestRemoteControlDeclined": "“{{device}}”에서 원격 제어 요청을 거절했습니다.",
+      "requestRemoteControlExpired": "“{{device}}”의 승인 창 시간이 초과되었습니다.",
+      "requestRemoteControlBusy": "“{{device}}”가 다른 요청을 처리 중이거나 최근에 요청을 받았습니다. 잠시 후 다시 시도하세요.",
+      "requestRemoteControlNoResponse": "“{{device}}”에서 응답이 없습니다. 연결할 수 없거나 구버전 Cindy일 수 있습니다.",
+      "requestRemoteControlUnavailable": "“{{device}}”에 요청을 보낼 수 없습니다. 온라인 상태인지 확인하세요."
     },
     "market": {
       "heading": "동반자 찾기",
@@ -15790,6 +15816,42 @@
       "metaSource": "출처",
       "metaWorkspace": "작업 공간",
       "metaGoal": "목표"
+    },
+    "configSync": {
+      "title": "“{{name}}” 설정 복사",
+      "description": "메인 컴퓨터를 옮기지 않고 페르소나, 프로필, 개인 스킬 및 기능 설정만 다른 컴퓨터로 복사합니다.",
+      "syncToComputer": "다른 컴퓨터로 설정 복사…",
+      "copyToThisComputer": "이 컴퓨터로 설정 복사…",
+      "copyHereShort": "이 컴퓨터로 설정 복사",
+      "settingsLocalRow": "다른 컴퓨터로 설정 복사",
+      "settingsRemoteRow": "이 컴퓨터로 설정 복사",
+      "targetComputer": "대상 컴퓨터",
+      "noTargetComputer": "원격 제어가 켜진 다른 온라인 컴퓨터가 없습니다.",
+      "modeLabel": "대상 방식",
+      "modeCreate": "새 독립 동반자 만들기",
+      "modeUpdate": "기존 동반자 설정 덮어쓰기",
+      "newBuddyName": "새 동반자 이름",
+      "targetBuddy": "대상 동반자",
+      "confirmOverwrite": "“{{name}}”의 소개, 페르소나, 아바타, 개인 스킬 및 기능 설정을 덮어씁니다(대화 기록, 기억, 작업 폴더, 모델, 권한, 채널 연결은 유지됩니다).",
+      "scopeIncluded": "복사 항목: 페르소나, 소개, 사용자 배경, 아바타, 개인 스킬, 기능 설정.",
+      "scopeExcluded": "복사 제외: 대화 기록, 기억, 작업 폴더, 메신저 연결, 자격 증명 및 비밀 키. 모델과 권한은 대상 컴퓨터 기본값을 따릅니다.",
+      "submitCreate": "새 동반자로 복사",
+      "submitUpdate": "설정 덮어쓰기",
+      "created": "{{device}}에 새 동반자 “{{name}}”을(를) 만들었습니다.",
+      "updated": "{{device}}의 “{{name}}” 설정을 업데이트했습니다.",
+      "openBuddy": "동반자 열기",
+      "missingCapabilitiesNotice": "대상 컴퓨터에 설치되지 않은 참조 기능 {{count}}개가 있습니다({{items}}).",
+      "partialSkillsNotice": "개인 스킬 {{count}}개를 복사하지 못했습니다.",
+      "errors": {
+        "snapshotMissing": "클라우드에 “{{name}}”의 동기화된 설정 스냅샷이 없습니다. 메인 컴퓨터를 온라인으로 동기화하거나 원격 제어를 켠 뒤 다시 시도하세요.",
+        "remoteUnsupported": "{{device}}의 Cindy 버전이 낮아 설정을 복사할 수 없습니다. 업데이트 후 다시 시도하세요.",
+        "remoteOffline": "{{device}}이(가) 오프라인입니다. 온라인 상태에서 다시 시도하세요.",
+        "remoteControlOff": "{{device}}에서 원격 제어가 꺼져 있습니다.",
+        "remoteModelUnavailable": "{{device}}에서 사용 가능한 기본 모델을 설정한 뒤 다시 시도하세요.",
+        "cindyBlocked": "기본 Cindy 정체성은 다른 컴퓨터로 복사할 수 없습니다.",
+        "failed": "“{{name}}” 설정을 {{device}}(으)로 복사하지 못했습니다. 다시 시도하세요.",
+        "partialRemoteCreate": "「{{device}}」에 「{{createdName}}」을(를) 만들었지만 설정 적용에 실패했습니다. 아래에서 확인한 뒤 업데이트를 다시 시도하세요."
+      }
     }
   },
   "common": {
@@ -18274,7 +18336,9 @@
       "inputFailed": "입력 실패",
       "transcriptKept": "인식된 텍스트는 유지됨",
       "permissionRequired": "권한 필요",
-      "error": "음성 입력 실패"
+      "error": "음성 입력 실패",
+      "copiedToClipboard": "클립보드에 복사됨",
+      "clipboardUnconfirmed": "직접 복사 필요"
     },
     "hint": "단축키를 다시 눌러 입력",
     "placeholder": "말씀해 주세요…",
@@ -18285,7 +18349,9 @@
       "unconfirmed": "자동 입력 성공 여부를 확인할 수 없습니다. 필요한 경우 인식된 텍스트를 복사하세요.",
       "permission": "현재 앱에 음성 입력을 자동으로 넣으려면 손쉬운 사용 권한이 필요합니다. 권한을 허용한 뒤 다시 시도하세요.",
       "appNotAllowed": "{{app}}이(가) 현재 앱을 제어하도록 허용되지 않아 자동 입력하지 못했습니다. System & App Protection Override에서 {{app}}에 이 앱을 추가하거나, 텍스트를 복사해 직접 붙여넣으세요.",
-      "failed": "자동 입력에 실패했습니다. 인식된 텍스트를 복사한 뒤 수동으로 입력하세요."
+      "failed": "자동 입력에 실패했습니다. 인식된 텍스트를 복사한 뒤 수동으로 입력하세요.",
+      "copiedToClipboard": "현재 앱에 붙여넣으려면 Ctrl+V를 누르세요.",
+      "clipboardUnconfirmed": "시스템 클립보드가 업데이트되었는지 확인할 수 없습니다. 복사를 클릭해 텍스트를 직접 복사하세요."
     },
     "permissionPrompts": {
       "microphone": {
@@ -18401,6 +18467,7 @@
       "retryFailed": "전달할 수 없습니다. 이미지를 생성한 컴퓨터가 온라인인지 확인해 주세요."
     },
     "failedSamplingAttempt": "완료되지 않은 답변입니다. 내용은 참고용으로만 확인해 주세요.",
+    "loadFollowingMessages": "이후 메시지 불러오기",
     "jumpToBottom": "맨 아래로 이동",
     "prevMessageJump": "이전 질문으로 이동: {{preview}}",
     "sessionLoading": "작업 불러오는 중",
@@ -18684,6 +18751,8 @@
       "gatewayQuotaExhausted": "Cindy AI 잔액이 부족합니다. 충전한 후 계속하세요.",
       "viewBalance": "잔액 보기",
       "pluginEngineSignIn": "로그인",
+      "pluginLoginRequired": "{{pluginName}}에 로그인해야 합니다. 플러그인 설정에서 로그인한 후 다시 시도하세요.",
+      "openPluginSettings": "플러그인 설정 열기",
       "viewBalanceTitle": "「사용량 및 결제」를 열어 잔액을 확인하고 충전",
       "credentialSwitchBusy": "다른 Codex 작업이 실행 중이어서 이 작업에서 선택한 제공자로 아직 전환할 수 없습니다(공유 Codex 프로세스 재시작 필요). 다른 작업이 끝난 후 ‘다시 시도’를 눌러 주세요.",
       "accountBoundaryPending": "Cindy가 계정 상태를 전환하는 중이라 아직 이 작업을 시작할 수 없습니다. 잠시 후 ‘다시 시도’를 눌러 주세요. 계속 표시되면 Cindy를 다시 시작해 주세요.",
@@ -21555,6 +21624,8 @@
       "infoGit": "병합 또는 푸시되었고 로컬 변경이 없는 유휴 worktree만 정리하며 진행 중인 작업은 보호합니다.",
       "infoMacOsNote": "macOS APFS에서는 공유 블록 때문에 상한 추정치로 표시됩니다.",
       "loadingTip": "worktree 용량 확인 중…",
+      "notMeasured": "측정 안 됨",
+      "lastMeasured": "마지막 측정 {{time}}",
       "diskLowSummary": "디스크 여유 {{free}}({{percent}}%)",
       "shortDirty": "저장되지 않은 변경 {{count}}건",
       "shortUnpushed": "업로드되지 않은 커밋 {{count}}건",
@@ -21909,6 +21980,7 @@
       "boundPluginEngineSelectionLocationRecovery": "선택한 플러그인 엔진 위치에서는 이 자동화를 실행할 수 없습니다. 자동화 모델 설정에서 지원되는 컴퓨터의 엔진을 선택하세요.",
       "boundPluginEngineTaskLocationRecovery": "연결된 작업의 플러그인 엔진 위치에서는 이 자동화를 실행할 수 없습니다. 작업의 엔진을 지원되는 컴퓨터로 옮기거나 지원되는 작업을 연결하세요.",
       "boundPluginEngineModelRecovery": "자동화의 모델 설정이 연결된 작업의 플러그인 엔진과 맞지 않습니다. 자동화가 작업의 모델을 따르도록 설정하세요.",
+      "sleepCatchUp": "절전 해제 후 실행 (원래 예정 시간: {{time}})",
       "queueWaitTimeoutRecovery": "대기 시간이 초과되어 프롬프트가 전송되지 않았습니다. 대상 작업이 유휴 상태가 되면 {{action}}을 선택하여 실행하세요.",
       "prHookStatusOnlyRecovery": "이번에는 PR 상태만 확인했으며 사전 확인 스크립트는 실행하지 않았습니다. 선택한 변경이 발생할 때 실행됩니다. 매번 실행하려면 트리거 조건을 새 활동으로 변경하세요.",
       "automationHost": {
@@ -27467,6 +27539,7 @@
       "quotaOf": "한도: {{name}}",
       "managedBy": "“{{name}}”에서 계속 관리 중",
       "detach": "관리 해제",
+      "bindingUnconfirmed": "스마트 라우팅 설정을 확인하지 못했습니다. 이 작업의 모델을 확인하세요.",
       "detached": "스마트 라우팅 관리를 해제했습니다. 현재 모델을 유지합니다.",
       "autoTab": "스마트 모델",
       "routeDefault": "경로 기본",
