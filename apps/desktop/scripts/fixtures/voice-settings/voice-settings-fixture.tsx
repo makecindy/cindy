@@ -53,6 +53,7 @@ mountPage({
     };
     if (ctx.data.noPreference) preference.selection = null;
     return {
+      ...(ctx.data.uiSize ? { appearanceSettings: { getSync: () => ({ uiSize: ctx.data.uiSize }) } } : {}),
       onAuthStateChange: () => () => {},
       voiceInput: { onPowerStateChange: () => () => {} },
       maker: { refreshBuiltinProviderModels: async () => {} },

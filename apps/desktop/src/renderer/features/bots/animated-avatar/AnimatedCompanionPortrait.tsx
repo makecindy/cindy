@@ -83,5 +83,13 @@ export function AnimatedCompanionPortrait({
     previousState.current = state;
   }, [binding, state]);
 
-  return <span ref={hostRef} aria-hidden className={cn('block', className)} data-companion-portrait-state={state} />;
+  return (
+    <span
+      ref={hostRef}
+      aria-hidden
+      className={cn('block', className)}
+      style={{ contain: 'layout paint style' }}
+      data-companion-portrait-state={state}
+    />
+  );
 }

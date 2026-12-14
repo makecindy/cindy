@@ -10,7 +10,7 @@
 
 - candidate 含打包 runId（十进制字符串）、attempt（正整数）、commit（完整提交）、region（cn 或 global）、host（Host 归档摘要），以及可选的 target（`win32-x64` 或 `win32-arm64`，省略时默认按 `win32-x64` 解析；验收 ARM64 候选时必须显式填写 `target: "win32-arm64"`）。setup、update 分别为安装包与更新 ZIP 摘要。hostFiles 按相对路径记录独立发行索引中 cindy-host.cmd、bin/host.mjs、bin/node.exe 的摘要。version 为安装登记版本，key 为产品的安装登记 GUID。
 - entries 列出每个 PE 的 area、path、role、sha256；policy 按必签角色给出允许的 subject 和 fingerprint。安装主程序、卸载器与 Setup 在各自根目录，分别使用 desktop、uninstaller、setup 角色。
-- 从已核实的来源取得 `windows-managed-stop-<target>-<region>/windows-lifecycle.json`（如 `windows-managed-stop-win32-x64-cn/windows-lifecycle.json` 或 `windows-managed-stop-win32-arm64-cn/windows-lifecycle.json`）。lifecycle 为其独立摘要，artifactId 是该工件的十进制 ID 字符串。驱动用 GitHub 的工件及指定 attempt 的 Windows 作业时间复核归属；取不到来源时返回待验。producer 由发行负责人根据实际上传工件的运行和尝试填写，与 candidate 的全部字段逐项配对（包含 `target`；验收 ARM64 时 `candidate` 与 `producer` 均须填写 `target: "win32-arm64"`）。旧回执本身没有 attempt；无法从发布记录证明尝试时不要签发索引。
+- 从已核实的来源取得停机回执：`win32-x64` 沿用 `windows-managed-stop-<region>/windows-lifecycle.json`（如 `windows-managed-stop-cn/windows-lifecycle.json`），`win32-arm64` 使用 `windows-managed-stop-win32-arm64-<region>/windows-lifecycle.json`（如 `windows-managed-stop-win32-arm64-cn/windows-lifecycle.json`）。lifecycle 为其独立摘要，artifactId 是该工件的十进制 ID 字符串。驱动用 GitHub 的工件及指定 attempt 的 Windows 作业时间（或 GitLab 签名产出的 producer 摘要）复核归属；取不到来源时返回待验。producer 由发行负责人根据实际上传工件的运行和尝试填写，与 candidate 的全部字段逐项配对（包含 `target`；验收 ARM64 时 `candidate` 与 `producer` 均须填写 `target: "win32-arm64"`）。旧回执本身没有 attempt；无法从发布记录证明尝试时不要签发索引。
 - 可选 observations.json 是独立验收人在本次专用用户取到的脱敏回执。文件绑定本次 runId（UUID）、host 和 setup 摘要。独立复核后用 CINDY_QUALIFICATION_OBSERVATION_SHA256 提供摘要。切勿从本次待验输入自行认领摘要。无观察时保留待验。
 
 ## 执行与中断恢复

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   acquireCompanionPortraitHub,
@@ -14,7 +14,43 @@ import {
 const URL_REFERENCE = /url\(#([^)"']+)\)/g;
 const HREF_REFERENCE = /href="#([^"]+)"/g;
 
-const OWNER_KEYS = ['surface:first', 'surface:second', 'surface:lease', 'cloud:cindy', 'cloud:cindy#session:chat-a', 'cloud:cindy#session:chat-b'];
+const OWNER_KEYS = [
+  'surface:first',
+  'surface:second',
+  'surface:lease',
+  'surface:shared-a',
+  'surface:shared-b',
+  'surface:hidden',
+  'surface:focus',
+  'surface:throttle',
+  'surface:pointer',
+  'cloud:cindy',
+  'cloud:cindy#session:chat-a',
+  'cloud:cindy#session:chat-b',
+];
+
+function installManualRaf() {
+  let nextId = 1;
+  const callbacks = new Map<number, FrameRequestCallback>();
+  const requestSpy = vi.spyOn(globalThis, 'requestAnimationFrame').mockImplementation((cb: FrameRequestCallback) => {
+    const id = nextId++;
+    callbacks.set(id, cb);
+    return id;
+  });
+  const cancelSpy = vi.spyOn(globalThis, 'cancelAnimationFrame').mockImplementation((id: number) => {
+    callbacks.delete(id);
+  });
+  return {
+    pendingCount: () => callbacks.size,
+    requestCount: () => requestSpy.mock.calls.length,
+    cancelCount: () => cancelSpy.mock.calls.length,
+    step(now: number) {
+      const entries = Array.from(callbacks.entries());
+      callbacks.clear();
+      for (const [, cb] of entries) cb(now);
+    },
+  };
+}
 
 function idsIn(node: Element): string[] {
   return Array.from(node.querySelectorAll('[id]'), (element) => element.id);
@@ -29,6 +65,7 @@ function referencesIn(node: Element): string[] {
 
 afterEach(() => {
   for (const ownerKey of OWNER_KEYS) releaseCompanionPortraitHub(ownerKey);
+  vi.restoreAllMocks();
   document.body.replaceChildren();
 });
 
@@ -127,5 +164,145 @@ describe('companion portrait hub leases', () => {
     sessionSlot.unmount();
     expect(partnerHub.getState(partnerId)).toBe('coding');
     partnerSlot.unmount();
+  });
+
+  it('drives multiple hubs from one shared rAF loop and cancels immediately when empty', async () => {
+    const raf = installManualRaf();
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const sdk = await loadCompanionPortraitSdk();
+    const partnerId = portraitPartnerId(sdk, 0);
+    if (!partnerId) throw new Error('missing partner');
+
+    const firstHub = acquireCompanionPortraitHub(sdk, 'surface:shared-a');
+    const secondHub = acquireCompanionPortraitHub(sdk, 'surface:shared-b');
+    const firstHost = document.createElement('span');
+    const secondHost = document.createElement('span');
+    document.body.append(firstHost, secondHost);
+
+    const first = firstHub.mount(firstHost, partnerId, { mode: 'live' });
+    const second = secondHub.mount(secondHost, partnerId, { mode: 'live' });
+    expect(raf.pendingCount()).toBe(1);
+    expect(raf.requestCount()).toBe(1);
+
+    first.unmount();
+    expect(raf.pendingCount()).toBe(1);
+    second.unmount();
+    expect(raf.pendingCount()).toBe(0);
+    expect(raf.cancelCount()).toBe(1);
+  });
+
+  it('cancels rAF while document.hidden is true and resumes on visibilitychange', async () => {
+    const raf = installManualRaf();
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    let hidden = false;
+    vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);
+    const sdk = await loadCompanionPortraitSdk();
+    const partnerId = portraitPartnerId(sdk, 0);
+    if (!partnerId) throw new Error('missing partner');
+
+    const hub = acquireCompanionPortraitHub(sdk, 'surface:hidden');
+    const host = document.createElement('span');
+    document.body.append(host);
+    const handle = hub.mount(host, partnerId, { mode: 'live' });
+    expect(raf.pendingCount()).toBe(1);
+
+    hidden = true;
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(raf.pendingCount()).toBe(0);
+
+    hidden = false;
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(raf.pendingCount()).toBe(1);
+
+    handle.unmount();
+  });
+
+  it('pauses idle hubs when unfocused while keeping active hubs ticking', async () => {
+    const raf = installManualRaf();
+    let focused = true;
+    vi.spyOn(document, 'hasFocus').mockImplementation(() => focused);
+    const sdk = await loadCompanionPortraitSdk();
+    const partnerId = portraitPartnerId(sdk, 0);
+    if (!partnerId) throw new Error('missing partner');
+
+    const hub = acquireCompanionPortraitHub(sdk, 'surface:focus');
+    const host = document.createElement('span');
+    document.body.append(host);
+    const handle = hub.mount(host, partnerId, { mode: 'live' });
+    expect(raf.pendingCount()).toBe(1);
+
+    focused = false;
+    window.dispatchEvent(new Event('blur'));
+    expect(raf.pendingCount()).toBe(0);
+
+    hub.setState(partnerId, 'coding', { poke: false });
+    expect(raf.pendingCount()).toBe(1);
+
+    hub.setState(partnerId, 'idle', { poke: false });
+    expect(raf.pendingCount()).toBe(0);
+
+    focused = true;
+    window.dispatchEvent(new Event('focus'));
+    expect(raf.pendingCount()).toBe(1);
+
+    handle.unmount();
+  });
+
+  it('throttles SVG frame updates and skips redundant DOM attribute writes', async () => {
+    const raf = installManualRaf();
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const sdk = await loadCompanionPortraitSdk();
+    const partnerId = portraitPartnerId(sdk, 0);
+    if (!partnerId) throw new Error('missing partner');
+
+    const hub = acquireCompanionPortraitHub(sdk, 'surface:throttle');
+    const host = document.createElement('span');
+    document.body.append(host);
+    const handle = hub.mount(host, partnerId, { mode: 'live' });
+
+    const root = host.querySelector('.c3-root') as Element;
+    const eyesHappy = host.querySelector('.c3-eyes-happy') as Element;
+    const fx = host.querySelector('.fx-layer') as Element;
+    const rootSetAttr = vi.spyOn(root, 'setAttribute');
+    const happySetAttr = vi.spyOn(eyesHappy, 'setAttribute');
+    const fxInnerHtml = vi.spyOn(fx, 'innerHTML', 'set');
+
+    raf.step(100);
+    raf.step(116);
+    raf.step(132);
+    raf.step(166);
+    expect(rootSetAttr).not.toHaveBeenCalled();
+
+    raf.step(200);
+    expect(rootSetAttr).toHaveBeenCalledTimes(1);
+    expect(happySetAttr).not.toHaveBeenCalled();
+    expect(fxInnerHtml).not.toHaveBeenCalled();
+
+    hub.setState(partnerId, 'coding', { poke: false });
+    raf.step(216);
+    expect(rootSetAttr).toHaveBeenCalledTimes(2);
+    raf.step(232);
+    expect(rootSetAttr).toHaveBeenCalledTimes(2);
+    raf.step(266);
+    expect(rootSetAttr).toHaveBeenCalledTimes(3);
+    expect(happySetAttr).not.toHaveBeenCalled();
+    expect(fxInnerHtml).not.toHaveBeenCalled();
+
+    handle.unmount();
+  });
+
+  it('attaches no pointermove listener when parallax is disabled and toggles on setParallax', async () => {
+    const addSpy = vi.spyOn(window, 'addEventListener');
+    const removeSpy = vi.spyOn(window, 'removeEventListener');
+    const sdk = await loadCompanionPortraitSdk();
+
+    const hub = acquireCompanionPortraitHub(sdk, 'surface:pointer');
+    expect(addSpy.mock.calls.filter(([event]) => event === 'pointermove')).toHaveLength(0);
+
+    hub.setParallax(true);
+    expect(addSpy.mock.calls.filter(([event]) => event === 'pointermove')).toHaveLength(1);
+
+    hub.setParallax(false);
+    expect(removeSpy.mock.calls.filter(([event]) => event === 'pointermove')).toHaveLength(1);
   });
 });

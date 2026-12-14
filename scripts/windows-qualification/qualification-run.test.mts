@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { windowsInstallKey } from '../../apps/desktop/src/main/windowsInstallationVersion.ts';
 import { digest } from './package-checks.ts';
 import { once } from 'node:events';
@@ -9,13 +10,15 @@ import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
-import { authResults, finish, guard, installation, managedStopArtifactName, overall, pair, verifyUpload, type Candidate, type Lifecycle, type QualificationTarget, type Snapshot, type State } from './run-contract.ts';
+import { authResults, finish, guard, installation, managedStopArtifactName, overall, pair, verifyProducer, verifyUpload, type Candidate, type Lifecycle, type ProducerRecord, type QualificationTarget, type Snapshot, type State } from './run-contract.ts';
 import { execute, files, inventory, lockRow, observedAuth, removePlanned } from './qualification-run.mts';
 const candidate: Candidate = { runId:'42', attempt:2, commit:'c'.repeat(40), region:'cn', host:'a'.repeat(64), target:'win32-x64' };
 const makeReceipt = (c: Candidate, target: string): Lifecycle => ({ ...c, status:'passed', target, sha256:c.host, endpointsWithdrawn:2,
   originalSessionRead:true, unrelatedSurvived:true, timeline:['sealed-h0','sealed-h1'].map(stage => ({
     stage,detail:{ eof:true,lost:[0,0,0],members:['1/1','2/2','3/3','4/4'] } })) });
 test('生命周期只接受同轮、同区、同架构、同一归档及两个完整封存', () => {
+  assert.equal(managedStopArtifactName('win32-x64', 'cn'), 'windows-managed-stop-cn');
+  assert.equal(managedStopArtifactName('win32-arm64', 'cn'), 'windows-managed-stop-win32-arm64-cn');
   for (const [target, otherTarget, label] of [
     ['win32-x64', 'win32-arm64', 'windows-2022'],
     ['win32-arm64', 'win32-x64', 'windows-11-arm'],
@@ -26,10 +29,20 @@ test('生命周期只接受同轮、同区、同架构、同一归档及两个�
     const job = {run_attempt:2,labels:[label],started_at:'2026-01-01T00:00Z',completed_at:'2026-01-01T01:00Z'};
     const artifact = {name:managedStopArtifactName(target, current.region),created_at:'2026-01-01T00:30Z',workflow_run:{id:42,head_sha:current.commit}};
     verifyUpload(current,artifact,[job]);
-    assert.throws(() => verifyUpload(current,{...artifact,name:'windows-managed-stop-cn'},[job]));
+    assert.throws(() => verifyUpload(current,{...artifact,name:'windows-managed-stop-win32-x64-cn'},[job]));
     assert.throws(() => verifyUpload(current,{...artifact,name:managedStopArtifactName(otherTarget, current.region)},[job]));
     assert.throws(() => verifyUpload(current,artifact,[{...job,run_attempt:1}]));
     assert.throws(() => verifyUpload(current,{...artifact,created_at:'2026-01-02T00:30Z'},[job]));
+    const lifecycleDigest = 'd'.repeat(64);
+    const producer: ProducerRecord = {
+      provider: 'gitlab', project: 'smash/cindy-build', pipelineId: current.runId, jobId: '99',
+      artifactName: managedStopArtifactName(target, current.region), candidate: current, lifecycle: lifecycleDigest,
+    };
+    const pin = createHash('sha256').update(JSON.stringify(producer, null, 2) + '\n').digest('hex');
+    verifyProducer(producer, current, lifecycleDigest, pin);
+    const wrongProducer: ProducerRecord = { ...producer, artifactName: managedStopArtifactName(otherTarget, current.region) };
+    const wrongPin = createHash('sha256').update(JSON.stringify(wrongProducer, null, 2) + '\n').digest('hex');
+    assert.throws(() => verifyProducer(wrongProducer, current, lifecycleDigest, wrongPin));
     for (const change of [{attempt:1},{runId:'41'},{region:'global'},{host:'b'.repeat(64)},{target:otherTarget}])
       assert.throws(() => pair(current,{...current,...change},receipt));
     for (const change of [{sha256:'b'.repeat(64)},{target:'linux-x64'},{target:otherTarget},{commit:'c'},{timeline:receipt.timeline.slice(1)},
@@ -237,7 +250,8 @@ test('工作流运行两组合同并同步双架构产物契约',async () => {
   assert.match(workflow,/\$_.DriveType -eq 'Fixed' -and \$_.FileSystemType -eq 'NTFS'.*\$_.UniqueId -ne \$first.UniqueId/);
   assert.match(workflow,/\$env:CINDY_QUALIFICATION_SECOND_VOLUME = \$scratch/);
   const doc = await read('../../docs/testing/windows-package-qualification.md');
-  assert.match(doc,/windows-managed-stop-<target>-<region>\/windows-lifecycle\.json/);
+  assert.match(doc,/windows-managed-stop-<region>\/windows-lifecycle\.json/);
+  assert.match(doc,/windows-managed-stop-win32-arm64-<region>\/windows-lifecycle\.json/);
   assert.match(doc,/target: "win32-arm64"/);
   assert.doesNotMatch(doc,/windows-managed-stop-区域/);
 });
