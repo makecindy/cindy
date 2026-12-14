@@ -3171,9 +3171,14 @@ export class Workspace {
       if (this.companions.open) this.companions.readRoom();
       else this.refreshCompanions().catch(() => {});
     }
-    if (!this.session || this.state.relay !== 'online' || !this.state.linked || !this.state.task || !this.ready || this.foregroundRead) return;
-    const v = this.version;
-    this.foregroundRead = this.attachTask(v, false).catch(e => { if (v === this.version) this.report(e); }).finally(() => { this.foregroundRead = null; });
+    const version = this.version;
+    if (!this.session || this.state.relay !== 'online' || !this.state.linked || !this.state.task ||
+        !this.ready || this.foregroundRead?.version === version) return;
+    const read = { version };
+    this.foregroundRead = read;
+    void this.attachTask(version, false)
+      .catch(error => { if (version === this.version) this.report(error); })
+      .finally(() => { if (this.foregroundRead === read) this.foregroundRead = null; });
   }
   async publishSelfName(name) {
     this.nameRevision++;

@@ -875,6 +875,101 @@ test('open a long task, expand its Host range on demand and accept a recommendat
   assert.equal(view.messages.some(row => row.title.startsWith('Inside')), false);
 });
 
+async function foregroundRecoveryWorkspace(t, holdSecondHostRead = false) {
+  globalThis.harmonyPorts = {};
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64'));
+  const app = new Workspace(() => {});
+  const owner = 'resume-owner', host = 'resume-computer', first = 'resume-task-a', second = 'resume-task-b';
+  const reads = new Map();
+  const waitA = Promise.withResolvers(), waitB = Promise.withResolvers();
+  t.after(() => { waitA.resolve(); waitB.resolve(); app.resetTask(); delete globalThis.harmonyPorts; });
+  const running = new Set();
+  app.cache = { read: async () => undefined, write: async () => {} };
+  app.session = { id: owner };
+  app.show({ account: owner, device: host, relay: 'online', linked: true, tasks: [{ id: first }, { id: second }] });
+  app.client = { async invoke(id, { channel, args }, _timeout, options) {
+    options.beforeDispatch();
+    assert.equal(id, host);
+    let result;
+    switch (channel) {
+      case 'local-db:sessions:get': {
+        const task = args[0];
+        const count = (reads.get(task) || 0) + 1;
+        reads.set(task, count);
+        if (count === 2 && task === first) await waitA.promise;
+        if (count === 2 && task === second && holdSecondHostRead) await waitB.promise;
+        result = { id: task, agentKind: 'codex', workspaceKind: 'dialogue', remoteHostId: 'fixture', status: 'active', model: 'model-' + task };
+        break;
+      }
+      case 'maker:list-active':
+        result = [...running].map(task => ({ sessionId: task, isTurnRunning: true }));
+        break;
+      case 'maker:get-pending-interactions': case 'local-db:messages:list': result = []; break;
+      case 'maker:input:get-projection': result = { inputDeliveryVersion: 1, pendingQueue: [] }; break;
+      case 'device-link:subscribe': case 'device-link:unsubscribe': case 'maker:goal:get-status': break;
+      default: assert.fail('Unexpected channel ' + channel);
+    }
+    return { ok: true, result };
+  } };
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  async function resume() {
+    app.background();
+    app.foreground();
+    await tick();
+  }
+  await app.openTask(first);
+  await resume();
+  assert.equal(reads.get(first), 2);
+  await app.back();
+  await app.openTask(second);
+  assert.equal(app.state.running, false);
+  running.add(second);
+  return { app, second, reads, waitA, waitB, resume, tick };
+}
+
+test('Harmony foreground recovery refreshes the new task even while a previous task is waiting on its computer', async t => {
+  const { app, second, reads, waitA, resume, tick } = await foregroundRecoveryWorkspace(t);
+  await resume();
+  const refreshedBeforeOldReply = [reads.get(second), app.state.running];
+  waitA.resolve();
+  await tick();
+  assert.deepEqual(refreshedBeforeOldReply, [2, true]);
+  assert.equal(app.state.task, second);
+  assert.equal(app.state.model, 'model-' + second);
+  assert.equal(app.state.error, '');
+  assert.equal(app.state.running, true);
+});
+
+test('Harmony foreground recovery does not allow an old completion to clear the current task’s pending refresh', async t => {
+  const { app, second, reads, waitA, waitB, resume, tick } = await foregroundRecoveryWorkspace(t, true);
+  await resume();
+  const firstRefreshCount = reads.get(second);
+  waitA.resolve();
+  await tick();
+  await resume();
+  const secondRefreshCount = reads.get(second);
+  waitB.resolve();
+  await tick();
+  assert.deepEqual([firstRefreshCount, secondRefreshCount], [2, 2]);
+  assert.equal(app.state.task, second);
+  assert.equal(app.state.model, 'model-' + second);
+  assert.equal(app.state.error, '');
+  assert.equal(app.state.running, true);
+});
+
+test('Harmony foreground recovery still sends only one in-flight refresh per task generation', async t => {
+  const { app, second, reads, waitA, waitB, resume, tick } = await foregroundRecoveryWorkspace(t, true);
+  waitA.resolve();
+  await tick();
+  await resume();
+  await resume();
+  assert.equal(reads.get(second), 2);
+  waitB.resolve();
+  await tick();
+  assert.equal(app.state.model, 'model-' + second);
+  assert.equal(app.state.running, true);
+});
+
 test('a task desktop drops queued input after release and retires its original lease on navigation', async () => {
   globalThis.harmonyPorts = {};
   const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#desktop-input');
