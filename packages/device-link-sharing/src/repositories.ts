@@ -27,6 +27,9 @@ function replace<T>(rows: T[], value: T, matches: (row: T) => boolean): void {
   const at = rows.findIndex(matches);
   if (at < 0) rows.push(structuredClone(value)); else rows[at] = structuredClone(value);
 }
+function isOpenTask(task: StoredSharedTask): boolean {
+  return task.status === 'active' || task.status === 'suspended';
+}
 export function createSharingRepositories(storage: SharingStorage, creationNetworkId?: string): {
   tasks: SharedTaskRepository; providers: ProviderShareRepository;
 } {
@@ -36,7 +39,7 @@ export function createSharingRepositories(storage: SharingStorage, creationNetwo
     s.bindings.push({ kind, resourceId, networkId: creationNetworkId });
   };
   const tasks: SharedTaskRepository = {
-    async listActivePage(after, limit) { return storage.read().tasks.filter(t => t.status === 'active' && (!after || t.sharedTaskId > after))
+    async listActivePage(after, limit) { return storage.read().tasks.filter(t => isOpenTask(t) && (!after || t.sharedTaskId > after))
       .sort((a,b) => a.sharedTaskId.localeCompare(b.sharedTaskId)).slice(0, limit); },
     async find(id) { return storage.read().tasks.find(t => t.sharedTaskId === id) ?? null; },
     async findInvitation(digest) { return storage.read().invitations.find(i => i.digest === digest) ?? null; },
@@ -44,10 +47,10 @@ export function createSharingRepositories(storage: SharingStorage, creationNetwo
       || t.guests.some(g => g.accountId === actor.accountId && g.status === 'joined')); },
     transaction(owner, work, guestAccountId) { return storage.transaction(async s => work({
       async get(id) { return s.tasks.find(t => t.sharedTaskId === id && t.ownerAccountId === owner) ?? null; },
-      async listActive() { return s.tasks.filter(t => t.ownerAccountId === owner && t.status === 'active'); },
+      async listActive() { return s.tasks.filter(t => t.ownerAccountId === owner && isOpenTask(t)); },
       async countJoinedActive() {
         if (guestAccountId === undefined) throw new AppError('PERMISSION_DENIED', 403, 'Guest account required');
-        return s.tasks.filter(t => t.status === 'active' && t.guests.some(g => g.accountId === guestAccountId && g.status === 'joined')).length;
+        return s.tasks.filter(t => isOpenTask(t) && t.guests.some(g => g.accountId === guestAccountId && g.status === 'joined')).length;
       },
       async save(task) {
         if (task.ownerAccountId !== owner) throw new AppError('PERMISSION_DENIED', 403, 'Owner mismatch');
