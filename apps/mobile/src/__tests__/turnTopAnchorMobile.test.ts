@@ -2140,6 +2140,56 @@ function productionHarness(options: {
       h.callbacks.getTailFollower().reset();
     });
 
+    it.each(['drag', 'momentum'])('retires focused ownership after manually following through %s', (delivery) => {
+      vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
+      vi.stubGlobal('cancelAnimationFrame', vi.fn());
+      const h = productionHarness({ realTailFollower: true });
+      h.listDataRef.current = [makeMessageItem('selected', 'assistant', 'Earlier message'), makeWorkGroupItem('a')];
+      h.scrollMetricsRef.current = { contentHeight: 1200, viewportHeight: 800, offsetY: 0 };
+      h.renderFocus('selected', 'focus-1');
+      h.runFocusAndSendEffects('selected', 'focus-1');
+      h.callbacks.handleScrollBeginDrag(h.scrollEvent(0, 1200));
+      if (delivery === 'momentum') {
+        h.callbacks.handleScrollEndDrag(h.scrollEvent(0, 1200));
+        h.callbacks.handleMomentumScrollBegin();
+      }
+      h.callbacks.handleScroll(h.scrollEvent(400, 1200));
+      if (delivery === 'momentum') h.callbacks.handleMomentumScrollEnd(h.scrollEvent(400, 1200));
+      else h.callbacks.handleScrollEndDrag(h.scrollEvent(400, 1200));
+      expect(h.nearBottomRef.current).toBe(true);
+      h.renderFocus('selected', 'focus-1');
+      h.callbacks.releaseTurnTopAnchor(false, 'a');
+      h.callbacks.handleContentSize(400, 460);
+      h.callbacks.handleScroll(h.scrollEvent(0, 460));
+      h.callbacks.clearProgrammaticScroll();
+      h.mockListRef.current.scrollToOffset.mockClear();
+      h.callbacks.releaseTurnTopAnchor(true, 'a');
+      h.callbacks.handleContentSize(400, 700);
+      h.callbacks.handleListLayout({ nativeEvent: { layout: { height: 450 } } });
+      expect(h.mockListRef.current.scrollToOffset).toHaveBeenLastCalledWith({ animated: false, offset: 250 });
+      expect(h.focusedItemKeyRef.current).toBeNull();
+      h.callbacks.handleContentSize(400, 1800);
+      expect(h.mockListRef.current.scrollToOffset).toHaveBeenCalledTimes(1);
+      expect(h.nearBottomRef.current).toBe(false);
+      h.renderFocus('selected', 'focus-2');
+      expect(h.focusedItemKeyRef.current).toBe('selected');
+      h.callbacks.getTailFollower().reset();
+    });
+
+    it('preserves focused ownership during a programmatic native scroll toward the tail', () => {
+      vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
+      vi.stubGlobal('cancelAnimationFrame', vi.fn());
+      const h = productionHarness({ realTailFollower: true });
+      h.listDataRef.current = [makeMessageItem('selected', 'assistant', 'Earlier message'), makeWorkGroupItem('a')];
+      h.scrollMetricsRef.current = { contentHeight: 1200, viewportHeight: 800, offsetY: 0 };
+      h.renderFocus('selected', 'focus-1');
+      h.runFocusAndSendEffects('selected', 'focus-1');
+      h.callbacks.handleScroll(h.scrollEvent(400, 1200));
+      expect(h.focusedItemKeyRef.current).toBe('selected');
+      expect(h.nearBottomRef.current).toBe(false);
+      h.callbacks.getTailFollower().reset();
+    });
+
     it.each(['jump', 'follow-request'])('restores keyboard correction after explicit %s overrides a focused message', (entry) => {
       vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
       vi.stubGlobal('cancelAnimationFrame', vi.fn());

@@ -2838,6 +2838,7 @@ export function MessageRenderer({
       if (!wasNearBottom && nearBottom && (scrollDelta > 0 || repinnedByViewportExpand)) {
         userScrollForOlderRef.current = false;
         if (scrollDelta > 0 && !repinnedByViewportExpand) {
+          focusedItemKeyRef.current = null;
           if (typeof explicitBottomOverrideKeyRef !== 'undefined' && typeof anchoredTurnTopKeyRef !== 'undefined') {
             const currentItems = typeof listDataRef !== 'undefined'
               ? listDataRef.current
