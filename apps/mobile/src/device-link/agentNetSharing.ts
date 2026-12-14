@@ -39,6 +39,7 @@ interface State {
   business: Map<string, { api: AgentNetSharingClient; signer: MobileAgentNetEngine }>;
   ownedPrivateTasks: Map<string, OwnedPrivateTask>;
   ordinaryOwnedTaskSources: { sequence: number; tasks: Map<string, OrdinaryOwnedTaskSource> };
+  closedOrdinaryOwnedTaskSources: Map<string, OrdinaryOwnedTaskSource & { sequence: number }>;
   listSequence: number;
   live: Map<string, Live>; pins: Map<string, () => void>; connections: Map<string, DeviceLinkClient>;
   transportBackoff: Map<string, { failures: number; retryAt: number; parked?: boolean }>;
@@ -66,6 +67,9 @@ const hash = (text: string) => bytesToHex(sha256(utf8(text)));
 const id = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value);
 const routeKey = (r: Pick<Route, 'kind' | 'resourceId'>) => r.kind + ':' + r.resourceId;
 const originKey = (r: Pick<Route, 'server' | 'networkId' | 'rootPublicKey'> & { v?: 2 | 3 }) => JSON.stringify([r.v ?? 2, r.server, r.networkId, r.rootPublicKey]);
+const sameOrdinaryOwnedTaskSource = (a: OrdinaryOwnedTaskSource | undefined, b: OrdinaryOwnedTaskSource) =>
+  !!a && originKey(a.origin) === originKey(b.origin) && a.ownerAccountId === b.ownerAccountId
+  && a.hostDeviceId === b.hostDeviceId && a.sessionId === b.sessionId;
 export function setMobileAgentNetPrivateSharingSupport(base: string, root: string, supported: boolean): void {
   privateSharingRelay = supported ? { base, root } : null;
 }
@@ -184,7 +188,7 @@ async function stateFor(context: MobileSharingContext): Promise<State> {
     if (!seed) { seed = toBase64Url(getRandomBytes(32)); await setSecureItem(identityKey, seed, { thisDeviceOnly: true }); guard(); }
     if (!/^[A-Za-z0-9_-]{43}$/.test(seed)) throw new Error('AGENT_NET_SHARING_SEED_UNREADABLE');
     const state: State = { key, context, book, storage, seed, guard, business: new Map(), ownedPrivateTasks: new Map(),
-      ordinaryOwnedTaskSources: { sequence: 0, tasks: new Map() }, listSequence: 0,
+      ordinaryOwnedTaskSources: { sequence: 0, tasks: new Map() }, closedOrdinaryOwnedTaskSources: new Map(), listSequence: 0,
       live: new Map(), pins: new Map(), connections: new Map(), transportBackoff: new Map(), unlistedGuestRoutes: new Set(), livePending: new Map(), writes: Promise.resolve() };
     guard(); current = state; return state;
   })();
@@ -256,7 +260,18 @@ export async function requestMobileAgentNetSharedTask(path: string, options: Sha
     const ordinaryOwnedTaskSources = new Map<string, OrdinaryOwnedTaskSource>();
     const publishOrdinaryOwnedTaskSources = () => {
       state.guard();
-      if (sequence > state.ordinaryOwnedTaskSources.sequence) state.ordinaryOwnedTaskSources = { sequence, tasks: ordinaryOwnedTaskSources };
+      if (sequence > state.ordinaryOwnedTaskSources.sequence) {
+        for (const [closedId, closed] of state.closedOrdinaryOwnedTaskSources) {
+          if (sequence > closed.sequence) {
+            state.closedOrdinaryOwnedTaskSources.delete(closedId);
+            continue;
+          }
+          if (sameOrdinaryOwnedTaskSource(ordinaryOwnedTaskSources.get(closedId), closed)) {
+            ordinaryOwnedTaskSources.delete(closedId);
+          }
+        }
+        state.ordinaryOwnedTaskSources = { sequence, tasks: ordinaryOwnedTaskSources };
+      }
     };
     await syncOrigins(state);
     const member = currentMobileAgentNetIdentity()?.api;
@@ -393,14 +408,37 @@ export async function requestMobileAgentNetSharedTask(path: string, options: Sha
   }
   const match = /^\/api\/device-link\/shared-tasks\/([^/]+)/.exec(path);
   const resourceId = match && decodeURIComponent(match[1]);
-  const ordinary = resourceId && options.method === 'GET' && match?.[0] === path
+  const isOrdinaryDetail = options.method === 'GET' && match?.[0] === path;
+  const isOrdinaryClose = options.method === 'POST' && !!match && path === match[0] + '/close';
+  const ordinary = resourceId && (isOrdinaryDetail || isOrdinaryClose)
     ? state.ordinaryOwnedTaskSources.tasks.get(resourceId) : undefined;
-  if (ordinary) {
-    const detail = await (await business(state, ordinary.origin)).request<SharedTaskIdentity>(path, options);
+  if (resourceId && ordinary) {
+    const client = await business(state, ordinary.origin);
+    if (isOrdinaryClose) {
+      state.guard();
+      if (ordinary.ownerAccountId !== getMobileAuthOwner().accountId
+        || !sameOrdinaryOwnedTaskSource(state.ordinaryOwnedTaskSources.tasks.get(resourceId), ordinary))
+        throw new Error('AGENT_NET_SHARING_ROUTE_CONFLICT');
+      const closed = await client.request<{ sharedTaskId?: unknown; status?: unknown }>(path, options);
+      state.guard();
+      const latest = state.ordinaryOwnedTaskSources.tasks.get(resourceId);
+      if (closed?.sharedTaskId !== resourceId || closed.status !== 'closed'
+        || (latest && !sameOrdinaryOwnedTaskSource(latest, ordinary)))
+        throw new Error('AGENT_NET_SHARING_ROUTE_CONFLICT');
+      const closedSequence = ++state.listSequence;
+      state.closedOrdinaryOwnedTaskSources.delete(resourceId);
+      state.closedOrdinaryOwnedTaskSources.set(resourceId, { ...ordinary, sequence: closedSequence });
+      for (const key of state.closedOrdinaryOwnedTaskSources.keys()) {
+        if (state.closedOrdinaryOwnedTaskSources.size <= 10_000) break;
+        state.closedOrdinaryOwnedTaskSources.delete(key);
+      }
+      if (latest) state.ordinaryOwnedTaskSources.tasks.delete(resourceId);
+      return closed;
+    }
+    const detail = await client.request<SharedTaskIdentity>(path, options);
     state.guard();
-    const latest = resourceId && state.ordinaryOwnedTaskSources.tasks.get(resourceId);
-    if (!latest || originKey(latest.origin) !== originKey(ordinary.origin)
-      || latest.ownerAccountId !== ordinary.ownerAccountId || latest.hostDeviceId !== ordinary.hostDeviceId || latest.sessionId !== ordinary.sessionId
+    const latest = state.ordinaryOwnedTaskSources.tasks.get(resourceId);
+    if (!sameOrdinaryOwnedTaskSource(latest, ordinary)
       || detail?.sharedTaskId !== resourceId || detail.ownerAccountId !== ordinary.ownerAccountId
       || detail.hostDeviceId !== ordinary.hostDeviceId || detail.sessionId !== ordinary.sessionId)
       throw new Error('AGENT_NET_SHARING_ROUTE_CONFLICT');
