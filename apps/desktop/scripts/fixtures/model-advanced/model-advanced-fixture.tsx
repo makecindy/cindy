@@ -23,6 +23,7 @@ const priceView = (target: ModelPriceOverrideTarget) => {
 let imageInput: boolean | null = null;
 let finishOldImageSave: (() => void) | null = null;
 const authChanges = subscription('authChanged');
+const priceLoadFinished = subscription('priceLoadFinished');
 let compactionPct: number | null = null;
 let contextLimit: number | null = null;
 const contextView = (isClaude = false) => isClaude
@@ -53,14 +54,21 @@ const pluginOnlyModels: CatalogModel[] = [
   { ...byokModel, id: 'claude-haiku-droid', name: 'Haiku · Droid', cost: { input: 0, output: 0 } },
 ];
 
-function byokProvider(): ProviderView {
+function byokProvider(showListFacts: boolean): ProviderView {
+  const boundModels = [byokModel, ...pluginOnlyModels].map(model => ({ ...model,
+    ...(showListFacts && model.id === pluginOnlyModels[0]?.id ? {
+      cost: { input: 5.6, output: 28 }, costDiscount: 0.6,
+      efforts: ['low', 'medium', 'high', 'xhigh', 'max'] as CatalogModel['efforts'], defaultEffort: 'high' as const,
+    } : {}),
+    byokPluginEngine: { wireProtocol: 'anthropic-messages' as const },
+  }));
   return {
     id: 'byok-acme', name: 'Acme BYOK', source: 'organization', connected: true, auth: { method: 'apiKey' },
     agents: ['claude-code'],
     models: { 'claude-code': [byokModel] },
     routing: { 'claude-code': { wireProtocol: 'anthropic-messages', upstream: 'https://example.invalid', authStrategy: 'api-key-header' } },
     byokPluginEngine: { market: 'organization', pluginId: 'c' + 'a'.repeat(24), ghostId: 'droid', name: 'Factory Droid' },
-    byokPluginModels: [byokModel, ...pluginOnlyModels].map(model => ({ ...model, byokPluginEngine: { wireProtocol: 'anthropic-messages' } })),
+    byokPluginModels: boundModels,
     byokPluginInstallState: 'installed',
   };
 }
@@ -83,6 +91,7 @@ function droidEngine(pluginOnly: boolean): PluginEngineView {
 void mountPage({
   host: ctx => {
     if (ctx.case === 'owner-repair') setDataOwnerGeneration('fixture-owner', 1);
+    let hasLoadedPrice = false;
     return {
       onAuthStateChange: (listener: (state: unknown) => void) => authChanges(state => {
         setDataOwnerGeneration('fixture-owner', 2);
@@ -97,7 +106,27 @@ void mountPage({
       maker: {
     listPluginEngines: async () => ctx.case.startsWith('byok-') ? [droidEngine(ctx.case === 'byok-plugin-only')] : [],
     onPluginEnginesChanged: subscription('pluginEnginesChanged'),
-    getModelPriceOverride: async (target: ModelPriceOverrideTarget) => priceView(target),
+    setModelDisable: async () => ({ ok: true }),
+    getModelPriceOverride: async (target: ModelPriceOverrideTarget) => {
+      const previousPriceLoaded = hasLoadedPrice;
+      hasLoadedPrice = true;
+      const quote = priceView(target);
+      if (ctx.case !== 'pricing-switch') return quote;
+      if (previousPriceLoaded) {
+        await new Promise<void>(resolve => {
+          const unsubscribe = priceLoadFinished(() => {
+            unsubscribe();
+            resolve();
+          });
+        });
+      }
+      return {
+        ...quote,
+        effective: { ...quote.effective, inputPerMtok: previousPriceLoaded ? 2.4 : 1.2 },
+        allowedCurrencies: ['USD', 'CNY'],
+        registryUpdatedAt: '2026-12-12',
+      };
+    },
     setModelPriceOverride: async (target: ModelPriceOverrideTarget, desired: ModelPriceOverrideDesiredQuote) => {
       priceOverride = desired;
       return priceView(target);
@@ -137,7 +166,7 @@ void mountPage({
   },
   render: ctx => {
     if (ctx.case.startsWith('byok-')) {
-      const provider = byokProvider();
+      const provider = byokProvider(ctx.case === 'byok-plugin-only-list');
       return <MemoryRouter><ConfirmDialogProvider>
         <UnifiedModelList provider={provider} />
       </ConfirmDialogProvider></MemoryRouter>;

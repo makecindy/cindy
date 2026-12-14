@@ -41,6 +41,10 @@ const pickLog = createLogger('model-groups:pick');
 const REMOTE_CATALOG_TTL_MS = 60_000;
 const LOCAL_CATALOG_TTL_MS = 1_000;
 
+function orderedRemoteCatalog<T>(entries: Map<string, T>): Map<string, T> {
+  return new Map([...entries].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
+}
+
 export interface ModelGroupRunningSession {
   id: string;
   agentDeviceId?: string | null;
@@ -213,7 +217,11 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
         }
       }
       const provisional = locations.length === 0 && (!prev || prev.provisional);
-      remoteCatalogs = { scope, at: now(), provisional, value: nextProviders, pluginEngines: nextPlugins };
+      remoteCatalogs = {
+        scope, at: now(), provisional,
+        value: orderedRemoteCatalog(nextProviders),
+        pluginEngines: orderedRemoteCatalog(nextPlugins),
+      };
       publishCatalog();
     }).catch(() => {
     }).finally(() => {

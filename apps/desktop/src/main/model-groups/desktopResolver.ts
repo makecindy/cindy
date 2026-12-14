@@ -23,7 +23,7 @@ import { readWorkerAgentLocations } from '../maker-ipc/workerAgentLocations.js';
 import { pluginEngineUsageWindows, subscriptionAccountUsageWindows } from '../menubar/collect.js';
 import { isDisplayOnlyQuota, type MenubarSubscriptionInput, type MenubarWindowInput, type QuotaRoutingPoolAccount } from '../menubar/snapshot.js';
 import { readProviderGroupBinding } from '../provider-group/bindings.desktop.js';
-import { coolingScope } from '../provider-group/cooling.js';
+import { activePoolCooldowns } from '../provider-group/cooling.js';
 import { isOpenAiGroupAccountUnavailable } from '../provider-group/localOpenAiAccounts.js';
 import { getProviderGroupRemoteGroups, getProviderGroupRouter } from '../provider-group/runtime.js';
 import { fiveHourTightFor } from '../provider-group/scheduler.js';
@@ -136,17 +136,11 @@ function evaluatePoolQuota(
   const usable = accounts.filter((account) => !account.paused && (account.status === 'ready' || account.status === 'limited'));
   if (usable.length === 0) return { available: false, windows: null };
   const normalizedModel = source.agentKind === 'acp' ? source.model : source.model.replace(/^chatgpt\//, '');
-  const modelScope = coolingScope(normalizedModel);
   const evaluated = usable.map((account) => {
     const applicable = filterPoolWindowsForModel(toModelGroupWindows(account.windows), source, now);
     const state = applicable.length > 0 ? quotaWindowsScheduleState(applicable, now) : null;
-    const accountWideCool = account.coolingScopes?.[''];
-    const modelCool = modelScope ? account.coolingScopes?.[modelScope] : undefined;
-    const coolingUntil = Math.max(
-      typeof accountWideCool === 'number' && accountWideCool > now ? accountWideCool : 0,
-      typeof modelCool === 'number' && modelCool > now ? modelCool : 0,
-    );
-    const hasAccountLimitDetails = (source.agentKind === 'acp' && accountWideCool !== undefined)
+    const coolingUntil = Math.max(0, ...activePoolCooldowns(account.coolingScopes, normalizedModel, now).map(item => item.retryAt));
+    const hasAccountLimitDetails = (source.agentKind === 'acp' && account.coolingScopes?.[''] !== undefined)
       || account.windows.some(window => window.models === undefined && window.usedPercent >= 100
         && (source.agentKind === 'acp' || window.kind !== 'scoped'));
     const statusLimited = account.status === 'limited' && !(statusFromSnapshot && hasAccountLimitDetails);
