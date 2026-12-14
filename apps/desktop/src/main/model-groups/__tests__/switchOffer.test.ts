@@ -44,6 +44,7 @@ import {
   MODEL_GROUP_SESSION_BINDINGS_MAX,
   modelGroupBindingMatchesTarget,
   projectModelGroupSessionBinding,
+  projectModelGroupSessionListBinding,
   readModelGroupSessionBinding,
   readActiveModelGroupBindingForDispatch,
   readModelGroupBindingForDispatch,
@@ -1125,6 +1126,55 @@ describe('model group session bindings', () => {
       readTaskAccount: () => undefined,
       ...params, current: { ...current, providerId: 'outside' }, pending: current,
     })?.currentAccountId).toBeUndefined();
+  });
+
+  it('projects the still-effective selection and account while a route choice is deferred', () => {
+    const current = { agentKind: 'codex' as const, providerId: 'acct-a', model: 'gpt' };
+    const currentRoute = { ...route('order'), parent: { id: 'auto:openai', name: 'OpenAI' } };
+    const binding = {
+      selection: { type: 'route' as const, id: currentRoute.id },
+      pickedKey: modelGroupCandidateKey({ ...current, accountId: 'old' }),
+      at: 5,
+    };
+    const deferredRoute = { type: 'route' as const, id: 'deferred' };
+    const params = {
+      current, binding, deferredRoute,
+      config: { routes: [currentRoute, { ...currentRoute, id: deferredRoute.id, parent: { id: 'auto:other', name: 'Other' } }] },
+      readTaskAccount: () => 'default',
+    };
+    expect(projectModelGroupSessionBinding(params)).toMatchObject({
+      selection: deferredRoute, currentSelection: binding.selection, currentAccountId: 'default', pendingSwitch: true,
+    });
+    expect(projectModelGroupSessionListBinding(params)).toMatchObject({
+      modelGroupBinding: { selection: deferredRoute, parentId: 'auto:other' },
+      modelGroupCurrentBinding: { currentSelection: binding.selection, parentId: 'auto:openai' },
+    });
+    expect(projectModelGroupSessionListBinding({ ...params, binding: null }).modelGroupCurrentBinding).toBeNull();
+  });
+
+  it('keeps the effective route for the task list while a direct source choice is pending', () => {
+    const current = { agentKind: 'codex' as const, providerId: 'acct-a', model: 'gpt' };
+    const pending = { ...current, providerId: 'acct-b', pickedKey: null };
+    const sourceRoute = { ...route('order'), parent: { id: 'auto:openai', name: 'OpenAI' } };
+    const selection = { type: 'route' as const, id: sourceRoute.id };
+    const params = {
+      binding: { selection, pickedKey: modelGroupCandidateKey({ ...current, accountId: 'old' }), at: 5 },
+      current, config: { routes: [sourceRoute] }, readTaskAccount: () => 'default',
+    };
+    const view = {
+      modelGroupBinding: null,
+      modelGroupCurrentBinding: { currentSelection: selection, parentId: 'auto:openai', currentAccountId: 'default' },
+    };
+
+    expect(projectModelGroupSessionBinding({ ...params, pending })).toBeNull();
+    expect(projectModelGroupSessionListBinding({ ...params, pending })).toEqual(view);
+    expect(projectModelGroupSessionListBinding({ ...params, deferredManual: true })).toEqual(view);
+    expect(projectModelGroupSessionListBinding({ ...params, current: pending, pending })).toEqual({
+      modelGroupBinding: null, modelGroupCurrentBinding: null,
+    });
+    expect(projectModelGroupSessionListBinding({ ...params, pending: null })).toMatchObject({
+      modelGroupBinding: { selection }, modelGroupCurrentBinding: null,
+    });
   });
 
   it('uses pending switch target to project managed state across ACP and smart-route transitions', () => {

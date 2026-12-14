@@ -794,7 +794,11 @@ export function SourceRouteDetail(props: SourceRouteDetailProps) {
 }
 
 function SourceRouteDetailWithTasks(props: SourceRouteDetailProps & { taskRouteIndex: ProviderTaskRouteIndex }) {
-  const { usages, total } = useRouteProviderTasks(props.route, props.taskRouteIndex);
+  const { options, taskRouteIndex } = props;
+  const index = useMemo(() => ({
+    ...taskRouteIndex, sourceLabels: new Map(options.map(option => [option.key, option.label])),
+  }), [options, taskRouteIndex]);
+  const { usages, total } = useRouteProviderTasks(props.route, index);
   return <SourceRouteDetailBody {...props} tasksBySource={usages} routeTasks={total} />;
 }
 

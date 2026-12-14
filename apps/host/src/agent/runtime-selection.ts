@@ -321,11 +321,12 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     pinExclusiveSessionProvider: (agent, model, providerId) =>
       pinExclusiveSessionProviderWithProviders(() => deps.listProviderViews(), agent, model, providerId),
   }));
-  const projectModelGroupBinding = deps.modelGroups
-    ? (
-        sessionId: string,
-        target: { agentKind?: string | null; providerId?: string | null; model?: string | null; agentDeviceId?: string | null },
-      ) => deps.modelGroups!.projectBinding(sessionId, target)
+  const { modelGroups } = deps;
+  const projectModelGroupBinding: Parameters<typeof createSessionRuntimeProjection>[0]['projectModelGroupBinding'] = modelGroups
+    ? (sessionId, target) => ({
+        modelGroupBinding: modelGroups.projectBinding(sessionId, target),
+        modelGroupCurrentBinding: null,
+      })
     : undefined;
   const { broadcastSessionRuntimeProjection: publishProjection, projectScheduledPreferences } = createSessionRuntimeProjection(explicitPorts<Parameters<typeof createSessionRuntimeProjection>[0]>({
     broadcastSessionPatched,
@@ -339,7 +340,10 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     projectScheduledPreferences,
     runtimePluginsSelected: id => !!readRuntimePluginSettings(id),
     pendingWorkerQuestion: undefined,
-    projectModelGroupBinding,
+    projectModelGroupBinding: (sessionId, target) => {
+      const binding = projectModelGroupBinding?.(sessionId, target);
+      return binding?.modelGroupBinding ? binding : undefined;
+    },
   }));
   const sessionRuntimeCleanup = createSessionRuntimeCleanup(explicitPorts<Parameters<typeof createSessionRuntimeCleanup>[0]>({
     forgetPendingModelSelection: (sessionId) => pendingSwitches.forget(sessionId),
