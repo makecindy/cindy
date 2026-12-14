@@ -449,6 +449,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
   const agentSwitchDeps: MakerSessionAgentSwitchHandlerDeps = explicitPorts<MakerSessionAgentSwitchHandlerDeps>({
     resolveProviderGroupTarget: undefined,
     clearProviderGroupBinding: undefined,
+    assertStoredLocalModelAvailable: undefined,
     assertAgentDeviceRouteUsable: undefined,
     describeAgentDevice: undefined,
     cancelPendingRemoteStart: undefined,

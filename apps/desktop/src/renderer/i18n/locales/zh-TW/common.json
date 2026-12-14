@@ -17247,6 +17247,11 @@
       "retryRemoteModels": "重新讀取模型",
       "remoteEmpty": "這臺裝置沒有可用模型",
       "effortLabel": "推理強度",
+      "effortStatus": {
+        "unknown": "此連線未提供檔位資訊",
+        "fixed": "固定",
+        "none": "沒有可切換的檔位"
+      },
       "thinking": "思考",
       "edit": "編輯",
       "options": "選項",

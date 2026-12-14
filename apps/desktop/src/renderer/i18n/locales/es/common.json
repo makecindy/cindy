@@ -17495,6 +17495,11 @@
       "retryRemoteModels": "Volver a cargar modelos",
       "remoteEmpty": "Este dispositivo no tiene modelos disponibles",
       "effortLabel": "Intensidad de razonamiento",
+      "effortStatus": {
+        "unknown": "Esta conexión no proporcionó niveles de intensidad.",
+        "fixed": "Fijo",
+        "none": "Sin niveles ajustables"
+      },
       "thinking": "Pensamiento",
       "edit": "Editar",
       "options": "Opciones",

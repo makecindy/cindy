@@ -17248,6 +17248,11 @@
       "retryRemoteModels": "모델 다시 불러오기",
       "remoteEmpty": "이 기기에 사용 가능한 모델이 없습니다",
       "effortLabel": "추론 강도",
+      "effortStatus": {
+        "unknown": "이 연결에서는 강도 단계 정보를 제공하지 않았습니다",
+        "fixed": "고정",
+        "none": "조절 가능한 단계 없음"
+      },
       "thinking": "사고",
       "edit": "편집",
       "options": "옵션",
