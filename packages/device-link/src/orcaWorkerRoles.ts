@@ -28,19 +28,17 @@ export interface OrcaWorkerPermissionPreference {
   override: OrcaWorkerRolePermission | null;
   canSkipFullAccessConfirmation?: true;
   followsLeadPermissionDefault?: true;
-  supportsRolePermissionReset?: true;
 }
 
 export function parseOrcaWorkerPermissionPreference(value: unknown): OrcaWorkerPermissionPreference | null {
   if (!value || typeof value !== 'object') return null;
-  const { defaultMode, override, canSkipFullAccessConfirmation, followsLeadPermissionDefault, supportsRolePermissionReset } = value as Partial<OrcaWorkerPermissionPreference>;
+  const { defaultMode, override, canSkipFullAccessConfirmation, followsLeadPermissionDefault } = value as Partial<OrcaWorkerPermissionPreference>;
   const valid = (mode: unknown) => mode === 'auto' || mode === 'bypassPermissions';
   if (!valid(defaultMode) || (override !== null && !valid(override))) return null;
   return {
     defaultMode, override,
     ...(canSkipFullAccessConfirmation === true ? { canSkipFullAccessConfirmation } : {}),
     ...(followsLeadPermissionDefault === true ? { followsLeadPermissionDefault } : {}),
-    ...(supportsRolePermissionReset === true ? { supportsRolePermissionReset } : {}),
   };
 }
 

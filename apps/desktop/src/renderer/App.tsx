@@ -312,7 +312,7 @@ export function App() {
       if (Date.now() >= resetRequest.expiresAt) return;
       applyingReset = true;
       try {
-        restoreWorkerPermissionModePreference(ownerStamp.dataOwnerId, resetRequest.confirmedFullAccess, resetRequest.role);
+        restoreWorkerPermissionModePreference(ownerStamp.dataOwnerId, resetRequest.confirmedFullAccess);
       } finally {
         applyingReset = false;
       }

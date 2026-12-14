@@ -256,7 +256,6 @@ export function restoreWorkerDraft(
   values: Partial<WorkerDraftValues> & Pick<WorkerDraftValues, 'modelSelectionChosen' | 'restoredModelSelection'>;
   modelValues: Partial<WorkerDraftValues>;
   hasRoleModel: boolean;
-  hasRolePermission: boolean;
   appliedLeadModel: boolean;
 } {
   const role = selectedRole === undefined ? listedWorkerRoles(roles)[0] ?? null : selectedRole;
@@ -281,8 +280,6 @@ export function restoreWorkerDraft(
     : leadModel ? workerDraftFromLeadModel(leadModel, context) : fallbackModel;
   const rememberedMode = context.leadDeviceId && prefsFromHost
     ? stored.workerPermissionMode : workerPermissionOverride(stored, context.dataOwnerId);
-  const rememberedRolePermission = context.executionDeviceId
-    ? roleMemory?.permissionByHost?.[context.modelSelectionScope] : roleMemory?.permission;
   return {
     values: {
       ...modelValues,
@@ -290,16 +287,13 @@ export function restoreWorkerDraft(
       restoredModelSelection: !!savedModel,
       selectedRole: role,
       customRole: '',
-      permissionChosen: false,
-      restorePermissionDefault: false,
       initialTask: context.defaultTaskFor(role, roles),
       selectedWorkerPermissionMode: context.leadDefaultsFullAccess
         ? 'bypassPermissions'
-        : rememberedRolePermission ?? resolveOrcaWorkerPermissionMode(rememberedMode),
+        : roleMemory?.permission ?? resolveOrcaWorkerPermissionMode(rememberedMode),
     },
     modelValues,
     hasRoleModel: !!roleModel,
-    hasRolePermission: !!rememberedRolePermission,
     appliedLeadModel: !savedModel && !!leadModel,
   };
 }

@@ -1,7 +1,6 @@
 import { DEFAULT_ORCA_WORKER_PERMISSION_MODE, type OrcaWorkerPermissionMode } from '../../shared/orca-worker-permission-mode.js';
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
-import { normalizeOrcaWorkerRole } from '@cindy/maker-shared/orca-team';
 
 export const WORKER_PREFS_RENDERER_TIMEOUT_MS = 2_000;
 
@@ -20,8 +19,7 @@ export function assertWorkerPermissionReset(
 }
 
 export function describeWorkerPermissionPreference(override: OrcaWorkerPermissionMode | null) {
-  return { defaultMode: DEFAULT_ORCA_WORKER_PERMISSION_MODE, override, canSkipFullAccessConfirmation: true as const,
-    followsLeadPermissionDefault: true as const, supportsRolePermissionReset: true as const };
+  return { defaultMode: DEFAULT_ORCA_WORKER_PERMISSION_MODE, override, canSkipFullAccessConfirmation: true as const, followsLeadPermissionDefault: true as const };
 }
 
 export type WorkerPermissionResetResult = 'applied' | 'unconfirmed' | 'timed-out';
@@ -31,7 +29,7 @@ interface DesktopWorkerPermissionPreferenceDeps<TEvent> {
   getActiveOwner(): DataOwnerPushStamp;
   isBoundaryPending(): boolean;
   readOverride(owner: DataOwnerPushStamp): OrcaWorkerPermissionMode | null | undefined;
-  resetOverride(owner: DataOwnerPushStamp, confirmedFullAccess: boolean, role?: string): Promise<WorkerPermissionResetResult>;
+  resetOverride(owner: DataOwnerPushStamp, confirmedFullAccess: boolean): Promise<WorkerPermissionResetResult>;
 }
 
 export function createDesktopWorkerPermissionPreferenceHandler<TEvent>(deps: DesktopWorkerPermissionPreferenceDeps<TEvent>) {
@@ -71,15 +69,10 @@ export function createDesktopWorkerPermissionPreferenceHandler<TEvent>(deps: Des
       if (raw === undefined) return describeWorkerPermissionPreference(override);
 
       const confirmedFullAccess = readWorkerPermissionResetConfirmation(raw);
-      const requestedRole = (raw as { role?: unknown }).role;
-      const role = typeof requestedRole === 'string' ? normalizeOrcaWorkerRole(requestedRole) : undefined;
-      if (requestedRole !== undefined && !role?.ok) throwIpcError('INVALID_PARAMS', 'Invalid Worker role');
-      assertWorkerPermissionReset(confirmedFullAccess, role?.ok ? null : override);
-      const result = role?.ok
-        ? await deps.resetOverride(owner, confirmedFullAccess, role.value)
-        : await deps.resetOverride(owner, confirmedFullAccess);
+      assertWorkerPermissionReset(confirmedFullAccess, override);
+      const result = await deps.resetOverride(owner, confirmedFullAccess);
       assertCurrent();
-      if (result !== 'applied' && (role?.ok || result !== 'timed-out' || deps.readOverride(owner) !== null)) {
+      if (result !== 'applied' && (result !== 'timed-out' || deps.readOverride(owner) !== null)) {
         throwIpcError('PRECONDITION_FAILED', 'Worker permission preference was not cleared');
       }
       return describeWorkerPermissionPreference(null);

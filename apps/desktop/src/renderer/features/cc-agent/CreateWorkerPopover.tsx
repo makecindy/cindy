@@ -84,7 +84,6 @@ import {
   DEFAULT_WORKER_CREATION_PREFS,
   EMPTY_WORKER_ROLE_PREFS,
   MAX_REMEMBERED_WORKER_TASK_LENGTH,
-  clearWorkerRolePermission,
   forgetWorkerRole,
   fromRemoteWorkerDefaults,
   fromRemoteWorkerRoles,
@@ -570,6 +569,9 @@ function CreateWorkerPopoverForm({
   const permissionScope = useMemo(() => ({ leadDeviceId, owner }), [leadDeviceId, owner]);
   const currentPermissionScope = useRef(permissionScope);
   currentPermissionScope.current = permissionScope;
+  const appendPermissionTarget = useMemo(() => ({ selectedRole, executionDeviceId }), [selectedRole, executionDeviceId]);
+  const currentAppendPermissionTarget = useRef(appendPermissionTarget);
+  currentAppendPermissionTarget.current = appendPermissionTarget;
   const permissionFormOpen = useRef(open);
   permissionFormOpen.current = open;
   const permissionReadRevision = useRef(0);
@@ -583,6 +585,10 @@ function CreateWorkerPopoverForm({
   const prefs = teamMember?.context.prefs ?? localPrefs;
   const permissionState = teamMember ? teamMember.context.permission
     : permissionPreference?.scope === permissionScope ? permissionPreference.value : null;
+  const permissionRoles = leadDeviceId && remoteRoles?.deviceId === leadDeviceId
+    ? remoteRoles.prefs : readWorkerRolePrefs(prefs, owner.dataOwnerId);
+  const rememberedRoleMode = selectedRole !== null && permissionRoles
+    ? workerRoleMemory(permissionRoles, selectedRole)?.permission : undefined;
   const leadFullAccess = isFullAccessLeadPermissionMode(leadPermissionMode);
   const [singlePrefsRestored, setPrefsRestored] = useState(false);
   const prefsRestored = !!teamMember || singlePrefsRestored;
@@ -609,10 +615,6 @@ function CreateWorkerPopoverForm({
     ? workerModelSelectionScope(dataOwnerId, targetDeviceId === controllerDeviceId ? 'local' : targetDeviceId)
     : modelSelectionScope;
   const executionModelScope = scopeForExecution(executionDeviceId);
-  const permissionRoles = executionDeviceId ? readWorkerRolePrefs(readWorkerCreationPrefs(), dataOwnerId)
-    : leadDeviceId && remoteRoles?.deviceId === leadDeviceId ? remoteRoles.prefs : readWorkerRolePrefs(prefs, dataOwnerId);
-  const permissionMemory = selectedRole !== null && permissionRoles ? workerRoleMemory(permissionRoles, selectedRole) : undefined;
-  const rememberedRoleMode = executionDeviceId ? permissionMemory?.permissionByHost?.[executionModelScope] : permissionMemory?.permission;
   const executionRunsHere = !!leadDeviceId && !!executionDeviceId && executionDeviceId === controllerDeviceId;
   const executionDirectoryPathAllowed = !executionRunsHere || !isSidebarWindow();
   const remoteDirMode = executionDirectoryPathAllowed ? requestedRemoteDirMode : 'dialogue';
@@ -795,12 +797,11 @@ function CreateWorkerPopoverForm({
   const defaultPermission = leadDefaultsFullAccess ? 'bypassPermissions'
     : (editingAppendMember ? permissionState?.override : undefined)
       ?? permissionState?.defaultMode ?? DEFAULT_ORCA_WORKER_PERMISSION_MODE;
-  const usesLegacyRemotePermission = !!leadDeviceId && !executionDeviceId && permissionState?.supportsRolePermissionReset !== true;
   const followingPermission = !permissionChosen && (
     leadDefaultsFullAccess ||
-    draft.restorePermissionDefault ||
-    ((!rememberedRoleMode || usesLegacyRemotePermission) && (permissionState?.override === null ||
-      (!leadDeviceId && !permissionState && workerPermissionOverride(prefs, owner.dataOwnerId) === null)))
+    (editingAppendMember && draft.restorePermissionDefault) ||
+    permissionState?.override === null ||
+    (!leadDeviceId && !permissionState && !rememberedRoleMode && workerPermissionOverride(prefs, owner.dataOwnerId) === null)
   );
   const effectivePermission: OrcaWorkerPermissionMode = followingPermission
     ? defaultPermission
@@ -1143,7 +1144,7 @@ function CreateWorkerPopoverForm({
     applyLeadModelDefaultRef.current(currentLead, leadAgentDeviceIdRef.current);
   }, [executionDeviceId, leadModelKey, open, prefsRestored]);
 
-  const permissionRequest = useCallback(async (request?: { kind: 'reset'; confirmedFullAccess: boolean; role?: string }) => {
+  const permissionRequest = useCallback(async (request?: { kind: 'reset'; confirmedFullAccess: boolean }) => {
     const api = window.electronAPI;
     const value = leadDeviceId
       ? await api.deviceLink.invoke(leadDeviceId, ORCA_WORKER_PERMISSION_PREFERENCE, request ? [request] : [])
@@ -1230,10 +1231,6 @@ function CreateWorkerPopoverForm({
           agentDeviceId: next ? null : leadAgentDeviceIdRef.current,
           providerSource: next || (leadDeviceId && !hostPrefs) ? null : prefs[agent].providerId,
         }),
-        ...(restored.hasRolePermission && !useCompanionDefaults ? {
-          permissionChosen: false, restorePermissionDefault: false,
-          selectedWorkerPermissionMode: restored.values.selectedWorkerPermissionMode,
-        } : {}),
         executionDeviceId: next,
         selectedBotKey: selectedBotKey?.startsWith(expectedPrefix) ? selectedBotKey : null,
         remoteDirMode: 'dialogue',
@@ -1675,14 +1672,14 @@ function CreateWorkerPopoverForm({
     selectedBotKey, selectedRole, setDraft, setModelSelectionStatus, patchDraft]);
   const draftForRoleChange = (current: WorkerDraftValues, next: string | null, prefillTask: boolean): WorkerDraftValues => {
     const restored = roleDraftFor(next, current.executionDeviceId);
+    const permission = next === null ? undefined : workerRoleMemory(rolePrefs, next)?.permission;
     return {
       ...current,
       ...(restored.hasRoleModel && !current.selectedBotKey ? {
         ...restored.modelValues, modelSelectionChosen: true, restoredModelSelection: true,
       } : {}),
-      ...(restored.hasRolePermission ? {
-        permissionChosen: false, restorePermissionDefault: false,
-        selectedWorkerPermissionMode: restored.values.selectedWorkerPermissionMode ?? current.selectedWorkerPermissionMode,
+      ...(permission && supportsWorkerPermissionModeSelection && !leadDefaultsFullAccess ? {
+        permissionChosen: true, selectedWorkerPermissionMode: permission,
       } : {}),
       selectedRole: next,
       customRole: '',
@@ -1832,10 +1829,10 @@ function CreateWorkerPopoverForm({
       patchDraft({
         permissionChosen: true,
         selectedWorkerPermissionMode: nextMode,
-        restorePermissionDefault: false,
+        ...(editingAppendMember ? { restorePermissionDefault: false } : {}),
       });
     },
-    [patchDraft],
+    [editingAppendMember, patchDraft],
   );
   const restoreDefaultPermission = async () => {
     if (!permissionState || followingPermission || resettingPermission) return;
@@ -1843,7 +1840,7 @@ function CreateWorkerPopoverForm({
     setPermissionResetError(null);
     setResettingPermission(true);
     try {
-      const full = defaultPermission === 'bypassPermissions';
+      const full = (editingAppendMember ? defaultPermission : permissionState.defaultMode) === 'bypassPermissions';
       if (full && !await confirmDialog({
         title: t('newChat.chatInput.fullAccessConfirmation.title'),
         description: t('newChat.chatInput.fullAccessConfirmation.description'),
@@ -1857,26 +1854,19 @@ function CreateWorkerPopoverForm({
       if (!isCurrent() || !permissionFormOpen.current) return;
       interactedRef.current = true;
       if (editingAppendMember) {
+        if (currentAppendPermissionTarget.current !== appendPermissionTarget) return;
         patchDraft({ permissionChosen: false, restorePermissionDefault: true });
         return;
       }
       permissionReadRevision.current += 1;
-      const clearHostRole = (!leadDeviceId || (!executionDeviceId && !usesLegacyRemotePermission))
-        && !!(permissionMemory?.permission || permissionMemory?.permissionByHost);
-      const value = permissionState.override === null && !clearHostRole ? permissionState
-        : await permissionRequest({ kind: 'reset', confirmedFullAccess: full, ...(clearHostRole ? { role: activeRole } : {}) });
+      const value = permissionState.override === null ? permissionState
+        : await permissionRequest({ kind: 'reset', confirmedFullAccess: full });
       if (!isCurrent()) return;
       if (value?.override !== null) throw new Error('Worker permission reset was not confirmed');
       permissionReadRevision.current += 1;
-      if (!leadDeviceId || executionDeviceId) {
-        const latest = readWorkerCreationPrefs();
-        const cleared = clearWorkerRolePermission(latest, dataOwnerId, activeRole);
-        if (cleared !== latest) writeWorkerCreationPrefs(cleared);
-        setPrefs(cleared);
-      } else if (clearHostRole) setRemoteRolesRequest((current) => current + 1);
       if (teamMember) teamMember.context.updatePermission(value);
       else setPermissionPreference({ scope: permissionScope, value });
-      patchDraft({ permissionChosen: false, restorePermissionDefault: true });
+      patchDraft({ permissionChosen: false });
     } catch (error) {
       if (isCurrent()) {
         setPermissionResetError(isOrcaWorkerPrefsWindowUnavailable(error)
@@ -1914,6 +1904,8 @@ function CreateWorkerPopoverForm({
       starterTaskKey && submittedTask === t(starterTaskKey) ? undefined : submittedTask;
     const keepRememberedTask = (editingTeamMember || !!appendTeamId)
       && (!rememberedTask?.trim() || rememberedTask.length > MAX_REMEMBERED_WORKER_TASK_LENGTH);
+    const permissionToRemember = editingAppendMember || (editingTeamMember && keepRememberedTask)
+      ? undefined : rememberedPermission;
     const persistSubmittedMemory = (
       rememberedRoute: WorkerSavedModelRoute | undefined,
       builtInLegacy?: { submitProviderId: string | null },
@@ -1939,21 +1931,19 @@ function CreateWorkerPopoverForm({
               },
         } : {}),
       });
-      const latestWithSubmission = (latest: WorkerCreationPrefs) => {
-        if (editingTeamMember || executionDeviceId) return latest;
-        const updated = withSubmission(latest);
-        return rememberedPermission
-          ? withWorkerPermissionOverride(updated, dataOwnerId, rememberedPermission)
+      const latestWithSubmission = (latest: WorkerCreationPrefs, rememberPermission: boolean) => {
+        const updated = editingTeamMember || executionDeviceId ? latest : withSubmission(latest);
+        return rememberPermission && permissionToRemember
+          ? withWorkerPermissionOverride(updated, dataOwnerId, permissionToRemember)
           : updated;
       };
       if (!leadDeviceId || executionDeviceId) {
         const latest = readWorkerCreationPrefs();
-        const nextPrefsWithRole = rememberWorkerRoleSubmission(latestWithSubmission(latest), dataOwnerId, {
+        const nextPrefsWithRole = rememberWorkerRoleSubmission(latestWithSubmission(latest, !leadDeviceId), dataOwnerId, {
           role: activeRole,
           task: rememberedTask,
           preserveTask: keepRememberedTask || !!leadDeviceId,
-          ...(rememberedPermission ? { permission: rememberedPermission } : {}),
-          ...(executionDeviceId ? { permissionScope: executionModelScope } : {}),
+          ...(!leadDeviceId && permissionToRemember ? { permission: permissionToRemember } : {}),
           ...(rememberedRoute
             ? { model: { scope: executionModelScope, selection: rememberedRoute } }
             : {}),
@@ -1962,15 +1952,14 @@ function CreateWorkerPopoverForm({
         writeWorkerCreationPrefs(nextPrefsWithRole);
       }
       if (leadDeviceId) {
-        if (executionDeviceId && keepRememberedTask) return;
+        if (executionDeviceId && keepRememberedTask && !permissionToRemember) return;
         const hostRoute = executionDeviceId ? undefined : rememberedRoute;
-        const hostPermission = executionDeviceId ? undefined : rememberedPermission;
         const currentRoles = remoteRolesRef.current;
         const memoryHome = currentRoles?.deviceId === leadDeviceId ? currentRoles.memory : 'none';
         if (keepRememberedTask && memoryHome === 'none') return;
         const rememberHere = () => {
           if (!isDataOwnerGenerationCurrent(owner)) return;
-          const merged = latestWithSubmission(readWorkerCreationPrefs());
+          const merged = latestWithSubmission(readWorkerCreationPrefs(), true);
           setPrefs(merged);
           writeWorkerCreationPrefs(merged);
         };
@@ -2003,7 +1992,7 @@ function CreateWorkerPopoverForm({
               ? { agent: prefs.lastAgent, route: null, pluginEngine: wirePluginEngine, modelGroup: null }
               : wireModelGroup
                 ? { agent: prefs.lastAgent, route: null, pluginEngine: null, modelGroup: wireModelGroup }
-                : hostPermission
+                : permissionToRemember
                   ? { agent: prefs.lastAgent }
                   : undefined;
           const previousTask = submittedTasks?.get(activeRole)
@@ -2014,11 +2003,11 @@ function CreateWorkerPopoverForm({
             kind: 'remember',
             role: activeRole,
             ...(task?.trim() ? { task } : {}),
-            ...(hostPermission ? { permission: hostPermission } : {}),
+            ...(permissionToRemember ? { permission: permissionToRemember } : {}),
             ...(wirePluginEngine ? { pluginEngine: wirePluginEngine } : {}),
             ...(wireBuiltInModel ? { model: wireBuiltInModel } : {}),
             ...(wireModelGroup ? { modelGroup: wireModelGroup } : {}),
-            ...(!editingTeamMember && !executionDeviceId && choice ? { choice } : {}),
+            ...(!editingTeamMember && choice ? { choice } : permissionToRemember ? { choice: { agent: prefs.lastAgent } } : {}),
           };
           void Promise.resolve()
             .then(() => {
@@ -2340,7 +2329,7 @@ function CreateWorkerPopoverForm({
   const permissionField: WorkerFormFieldsProps['permission'] = remoteWorkerPermissionModeUnsupported ? null : {
       effectivePermission,
       resettingPermission,
-      permissionState: permissionState && { defaultMode: defaultPermission },
+      permissionState: editingAppendMember && permissionState ? { defaultMode: defaultPermission } : permissionState,
       followingPermission,
       restoreDefaultPermission,
       updateWorkerPermissionMode,

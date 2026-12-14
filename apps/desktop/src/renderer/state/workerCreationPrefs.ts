@@ -175,7 +175,6 @@ export interface WorkerCreationPrefs {
 export interface WorkerRoleMemory {
   task?: string;
   permission?: OrcaWorkerPermissionMode;
-  permissionByHost?: Record<string, OrcaWorkerPermissionMode>;
   modelSelectionByHost?: Record<string, WorkerSavedModelRoute>;
 }
 
@@ -268,26 +267,11 @@ export function workerRoleMemory(
   return Object.prototype.hasOwnProperty.call(roles.memory, role) ? roles.memory[role] : undefined;
 }
 
-export function clearWorkerRolePermission(prefs: WorkerCreationPrefs, ownerId: string | null, role: string): WorkerCreationPrefs {
-  const roles = readWorkerRolePrefs(prefs, ownerId);
-  const memory = workerRoleMemory(roles, role);
-  if (!memory || (!memory.permission && !memory.permissionByHost)) return prefs;
-  const { permission: _permission, permissionByHost: _permissionByHost, ...remaining } = memory;
-  return {
-    ...prefs,
-    rolesByOwner: {
-      ...prefs.rolesByOwner,
-      [workerRoleOwnerKey(ownerId)]: { ...roles, memory: { ...roles.memory, [role]: remaining } },
-    },
-  };
-}
-
 export interface WorkerRoleSubmission {
   role: string;
   task?: string;
   preserveTask?: boolean;
   permission?: OrcaWorkerPermissionMode;
-  permissionScope?: string;
   model?: { scope: string; selection: WorkerSavedModelRoute };
 }
 
@@ -308,10 +292,7 @@ export function rememberWorkerRoleSubmission(
     for (const item of dropped) memory.delete(item);
   }
   const previous = memory.get(role.value);
-  const permission = (submission.permissionScope ? undefined : submission.permission) ?? previous?.permission;
-  const permissionByHost = submission.permissionScope && submission.permission
-    ? { ...previous?.permissionByHost, [submission.permissionScope]: submission.permission }
-    : previous?.permissionByHost;
+  const permission = submission.permission ?? previous?.permission;
   const modelSelectionByHost = submission.model
     ? { ...previous?.modelSelectionByHost, [submission.model.scope]: submission.model.selection }
     : previous?.modelSelectionByHost;
@@ -324,7 +305,6 @@ export function rememberWorkerRoleSubmission(
   memory.set(role.value, {
     ...(task !== undefined ? { task } : {}),
     ...(permission ? { permission } : {}),
-    ...(permissionByHost ? { permissionByHost } : {}),
     ...(modelSelectionByHost ? { modelSelectionByHost } : {}),
   });
   return {
@@ -584,8 +564,7 @@ function migrateStoredScopesReady<T extends Partial<WorkerCreationPrefs>>(
       ? Object.fromEntries(Object.entries(role.memory).map(([name, entry]) => {
         if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return [name, entry];
         const item = entry as Record<string, unknown>;
-        return [name, { ...item, modelSelectionByHost: rekey(item.modelSelectionByHost, 'model'),
-          permissionByHost: rekey(item.permissionByHost, 'model') }];
+        return [name, { ...item, modelSelectionByHost: rekey(item.modelSelectionByHost, 'model') }];
       }))
       : role.memory;
     return [key, { ...role, memory }];
@@ -674,11 +653,8 @@ function readRolesByOwner(value: unknown): { rolesByOwner?: Record<string, Worke
       : {};
     roles.memory = Object.fromEntries(Object.entries(rawMemory).flatMap(([role, entry]) => {
       if (!listed.includes(role) || !entry || typeof entry !== 'object' || Array.isArray(entry)) return [];
-      const stored = entry as { task?: unknown; permission?: unknown; permissionByHost?: unknown; modelSelectionByHost?: unknown };
+      const stored = entry as { task?: unknown; permission?: unknown; modelSelectionByHost?: unknown };
       const selections = readModelSelections(stored.modelSelectionByHost);
-      const scopedPermission = stored.permissionByHost && typeof stored.permissionByHost === 'object' && !Array.isArray(stored.permissionByHost)
-        ? Object.entries(stored.permissionByHost).filter((entry): entry is [string, OrcaWorkerPermissionMode] =>
-          isOrcaWorkerPermissionMode(entry[1])) : [];
       const remembered: WorkerRoleMemory = {
         ...(typeof stored.task === 'string'
           && stored.task.trim() !== ''
@@ -686,7 +662,6 @@ function readRolesByOwner(value: unknown): { rolesByOwner?: Record<string, Worke
           ? { task: stored.task }
           : {}),
         ...(isOrcaWorkerPermissionMode(stored.permission) ? { permission: stored.permission } : {}),
-        ...(scopedPermission.length ? { permissionByHost: Object.fromEntries(scopedPermission) } : {}),
         ...(Object.keys(selections).length > 0 ? { modelSelectionByHost: selections } : {}),
       };
       return [[role, remembered]];
@@ -762,13 +737,13 @@ export function setWorkerPermissionModePreference(mode: OrcaWorkerPermissionMode
   writeWorkerCreationPrefs(withWorkerPermissionOverride(prefs, ownerId, mode));
 }
 
-export function restoreWorkerPermissionModePreference(ownerId: string | null, confirmedFullAccess: boolean, role?: string): void {
+export function restoreWorkerPermissionModePreference(ownerId: string | null, confirmedFullAccess: boolean): void {
   const prefs = readWorkerCreationPrefs();
   const override = workerPermissionOverride(prefs, ownerId);
+  if (override === null) return;
   if (DEFAULT_ORCA_WORKER_PERMISSION_MODE === 'bypassPermissions' &&
-    !confirmedFullAccess && (role || override !== 'bypassPermissions')) return;
-  const next = role ? clearWorkerRolePermission(prefs, ownerId, role) : prefs;
-  if (override !== null || next !== prefs) writeWorkerCreationPrefs(withWorkerPermissionOverride(next, ownerId, null));
+    !confirmedFullAccess && override !== 'bypassPermissions') return;
+  writeWorkerCreationPrefs(withWorkerPermissionOverride(prefs, ownerId, null));
 }
 
 export function subscribeWorkerCreationPrefs(listener: () => void): () => void {

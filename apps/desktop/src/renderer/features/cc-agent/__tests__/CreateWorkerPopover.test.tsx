@@ -24,6 +24,7 @@ import {
   readWorkerCreationPrefs,
   readWorkerRolePrefs,
   rememberWorkerRoleSubmission,
+  restoreWorkerPermissionModePreference,
   setWorkerPermissionModePreference,
   toRemoteWorkerRoles,
   workerPermissionOverride,
@@ -495,6 +496,7 @@ describe('CreateWorkerPopover', () => {
   });
 
   it('audit storage: reads pre-upgrade role data and rewrites new fields according to this version', () => {
+    vi.stubEnv('ORCA_REVIEW_OLD_VERSION', '1');
     const roleKey = workerRoleOwnerKey(null);
     const scope = workerModelSelectionScope(null, 'mac-mini');
     const local = workerModelSelectionScope(null, 'local');
@@ -611,6 +613,56 @@ describe('CreateWorkerPopover', () => {
     fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
     await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
     expect(readWorkerCreationPrefs().modelSelectionByHost?.[workerModelSelectionScope(null, 'local')]).toBeUndefined();
+  });
+
+  it('recheck scope: applies remembered Auto for the chosen role on a legacy task computer', async () => {
+    vi.stubEnv('DEV', false);
+    vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '0');
+    const owner = 'orca-review-legacy-remote';
+    setDataOwnerGeneration(owner);
+    onTestFinished(() => setDataOwnerGeneration(null));
+    mocks.capabilitiesByAgent.codex = {
+      availableModels: [model('codex/gpt-5.5')], supportsOrcaWorkerPermissionMode: true,
+    };
+    mocks.capabilitiesByAgent['claude-code'] = {
+      availableModels: [model('claude-opus-4-7')], supportsOrcaWorkerPermissionMode: true,
+    };
+    Object.assign(window.electronAPI, { deviceLink: { invoke: async (_device: string, channel: string) => {
+      if (channel === 'maker:worker-roles:get') return { roles: [{ role: 'reviewer' }, { role: 'developer', permission: 'auto' }] };
+      if (channel === 'maker:worker-permission-preference') return { defaultMode: 'bypassPermissions', override: null };
+      return undefined;
+    } } });
+    const onCreate = vi.fn();
+    render(<CreateWorkerPopover open deviceId="legacy-lead" leadSessionId="lead" projectSelectionEnabled={false}
+      leadModel={{ agent: 'codex', model: 'codex/gpt-5.5' }} onClose={vi.fn()} onCreate={onCreate} />);
+    await act(async () => {});
+    fireEvent.click(screen.getByRole('radio', { name: 'orca.createWorker.templates.developer.name' }));
+    expect.soft(screen.getByTestId('permission-selector').dataset.mode).toBe('auto');
+    fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
+    expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ workerPermissionMode: 'auto' }));
+  });
+
+  it('recheck scope: retains explicit Auto with a Full access Lead when the target role also remembers Auto', async () => {
+    vi.stubEnv('DEV', false);
+    vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '0');
+    const account = 'orca-review-lead-full';
+    setDataOwnerGeneration(account);
+    onTestFinished(() => setDataOwnerGeneration(null));
+    writeWorkerCreationPrefs(rememberWorkerRoleSubmission(DEFAULT_WORKER_CREATION_PREFS, account, {
+      role: 'developer', permission: 'auto',
+    }));
+    const onCreate = vi.fn();
+    render(<CreateWorkerPopover open leadPermissionMode="bypassPermissions" onClose={vi.fn()} onCreate={onCreate} />);
+    const desired = screen.getByRole('radio', { name: 'orca.createWorker.templates.developer.name' });
+    if (desired.getAttribute('aria-checked') === 'true') {
+      fireEvent.click(screen.getByRole('radio', { name: 'orca.createWorker.templates.reviewer.name' }));
+    }
+    fireEvent.click(screen.getByTestId('permission-selector'));
+    expect(screen.getByTestId('permission-selector').dataset.mode).toBe('auto');
+    fireEvent.click(desired);
+    expect.soft(screen.getByTestId('permission-selector').dataset.mode).toBe('auto');
+    fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
+    expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ workerPermissionMode: 'auto' }));
   });
 
   it.each([
@@ -3551,7 +3603,7 @@ describe('CreateWorkerPopover', () => {
       const roles = Promise.withResolvers<unknown>();
       const invoke = vi.fn(async (_device: string, channel: string, _args: unknown[]) => {
         if (channel === 'maker:worker-roles:get') return roles.promise;
-        if (channel === 'maker:worker-permission-preference') return { defaultMode: 'auto', override: null, supportsRolePermissionReset: true };
+        if (channel === 'maker:worker-permission-preference') return { defaultMode: 'auto', override: null };
         return { ok: true };
       });
       useRemote(invoke);
@@ -3577,7 +3629,7 @@ describe('CreateWorkerPopover', () => {
       expect(selector.dataset.currentProvider).toBe('xd');
       expect(selector.dataset.effort).toBe('low');
       expect(task().value).toBe(instruction);
-      expect(screen.getByTestId('permission-selector').dataset.mode).toBe('bypassPermissions');
+      expect(screen.getByTestId('permission-selector').dataset.mode).toBe('auto');
       expect(invoke.mock.calls.filter(([, channel]) => channel === 'maker:worker-roles:get')).toHaveLength(1);
     });
 
@@ -4233,11 +4285,10 @@ describe('CreateWorkerPopover', () => {
     expect(workerPermissionOverride(saved, owner)).toBe(workerPermissionOverride(originalPreferences, owner));
     expect(readWorkerRolePrefs(saved, owner).memory).toMatchObject({
       developer: {},
-      reviewer: inherited ? { task: 'Review the release notes' }
-        : { task: 'Review the release notes', permission: 'bypassPermissions' },
+      reviewer: { task: 'Review the release notes' },
     });
     expect(readWorkerRolePrefs(saved, owner).memory.developer?.permission).toBeUndefined();
-    if (inherited) expect(readWorkerRolePrefs(saved, owner).memory.reviewer?.permission).toBeUndefined();
+    expect(readWorkerRolePrefs(saved, owner).memory.reviewer?.permission).toBeUndefined();
   });
 
   it('keeps the default permission snapshot when appending across computers', async () => {
@@ -4428,7 +4479,7 @@ describe('CreateWorkerPopover', () => {
     if (!submit) expect(saved).toEqual(originalPreferences);
     expect(workerPermissionOverride(saved, owner)).toBe('auto');
     const permissions = readWorkerRolePrefs(saved, owner).memory;
-    expect(permissions.developer?.permission).toBe(submit && explicitFullAccess ? 'bypassPermissions' : undefined);
+    expect(permissions.developer?.permission).toBeUndefined();
     expect(permissions.reviewer?.permission).toBeUndefined();
     expect(writes()).toEqual([]);
     expect(onCreate).not.toHaveBeenCalled();
@@ -5914,6 +5965,44 @@ describe('CreateWorkerPopover execution device', () => {
     })));
   });
 
+  it('recheck scope: resetting Mac mini keeps the same role permissions on other computers and the local permission', async () => {
+    vi.stubEnv('DEV', false);
+    vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '0');
+    const owner = 'orca-review-scoped-reset';
+    setDataOwnerGeneration(owner);
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+      setDataOwnerGeneration(null);
+    });
+    writeWorkerCreationPrefs({
+      ...DEFAULT_WORKER_CREATION_PREFS,
+      workerPermissionMode: 'auto',
+      rolesByOwner: { [workerRoleOwnerKey(owner)]: { recentRoles: ['reviewer'], removedBuiltinRoles: [], memory: {
+        reviewer: { task: 'Review the rollout', permission: 'auto' },
+        tester: { permission: 'auto' },
+      } } },
+    });
+    const preference = vi.fn(async (request?: { kind: 'reset'; confirmedFullAccess: boolean }) => {
+      if (request) restoreWorkerPermissionModePreference(owner, request.confirmedFullAccess);
+      return { defaultMode: 'bypassPermissions', override: workerPermissionOverride(readWorkerCreationPrefs(), owner) };
+    });
+    Object.assign(window.electronAPI, { workerPermissionPreference: preference });
+    render(<CreateWorkerPopover open leadSessionId="lead" projectSelectionEnabled={false} executionDevicesEnabled
+      onClose={vi.fn()} onCreate={vi.fn()} />);
+    await openMoreSettings();
+    const picker = await screen.findByRole('combobox', { name: 'orca.createWorker.executionDeviceLabel' });
+    fireEvent.keyDown(picker, { key: 'ArrowDown' });
+    fireEvent.click(await screen.findByRole('option', { name: /Mac mini/ }));
+    expect(screen.getByTestId('permission-selector').dataset.mode).toBe('auto');
+    fireEvent.click(await screen.findByRole('button', { name: 'orca.createWorker.permissionRestoreDefault' }));
+    await waitFor(() => expect(screen.getByTestId('permission-selector').dataset.mode).toBe('bypassPermissions'));
+    expect(preference).toHaveBeenCalledWith({ kind: 'reset', confirmedFullAccess: true });
+    expect(workerPermissionOverride(readWorkerCreationPrefs(), owner)).toBeNull();
+    const roles = readWorkerRolePrefs(readWorkerCreationPrefs(), owner).memory;
+    expect(roles.tester).toEqual({ permission: 'auto' });
+    expect(roles.reviewer).toEqual({ task: 'Review the rollout', permission: 'auto' });
+  });
+
   it('restores each role on the selected computer without crossing the local role defaults', async () => {
     const localModel = model('codex/gpt-5.5', ['low', 'high'], 'high');
     const remoteModel = model('gpt-5.5', ['low', 'high'], 'high');
@@ -5926,7 +6015,7 @@ describe('CreateWorkerPopover execution device', () => {
       ...DEFAULT_WORKER_CREATION_PREFS,
       rolesByOwner: {
         [workerRoleOwnerKey(null)]: { recentRoles: ['developer'], removedBuiltinRoles: [], memory: {
-          developer: { permission: 'auto', permissionByHost: { [scope]: 'bypassPermissions' }, modelSelectionByHost: {
+          developer: { permission: 'auto', modelSelectionByHost: {
             [workerModelSelectionScope(null, 'local')]: { agent: 'codex', agentDeviceId: null, model: localModel.id,
               providerId: null, effort: 'high', fast: false },
             [scope]: { agent: 'codex', agentDeviceId: null, model: remoteModel.id,
@@ -5948,13 +6037,13 @@ describe('CreateWorkerPopover execution device', () => {
     await waitFor(() => expect(selector().dataset.currentProvider).toBe('openai'));
     expect(selector().firstChild?.textContent).toBe(remoteModel.id);
     expect(selector().dataset.effort).toBe('low');
-    expect(screen.getByTestId('permission-selector').dataset.mode).toBe('bypassPermissions');
+    expect(screen.getByTestId('permission-selector').dataset.mode).toBe('auto');
     fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
     await waitFor(() => expect(onCreate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       executionDeviceId: 'mac-mini', role: 'developer', model: remoteModel.id, providerId: 'openai',
-      effort: 'low', workerPermissionMode: 'bypassPermissions',
+      effort: 'low', workerPermissionMode: 'auto',
     })));
-    expect(workerPermissionOverride(readWorkerCreationPrefs(), null)).toBeNull();
+    expect(workerPermissionOverride(readWorkerCreationPrefs(), null)).toBe('auto');
   });
 
   it('lists a selected computer’s recent projects once per opening and submits the selected native path', async () => {

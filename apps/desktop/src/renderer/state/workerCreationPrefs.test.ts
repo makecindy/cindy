@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
 import { dataOwnerStorageKey } from '../../main/dataOwnerPath';
-import { parseOrcaWorkerRoles, parseOrcaWorkerRolesMutation } from '@cindy/device-link';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { resolveActivePluginEngine, type PluginEngineChoice } from '@/lib/pluginEngineSelection';
 import {
@@ -81,33 +80,6 @@ it('keeps two accounts isolated without storing either raw account id', () => {
   expect(saved).not.toContain(ownerB);
 });
 
-it('adds a computer permission without changing legacy role settings or the device-link payload', () => {
-  const owner = 'fixture-owner';
-  const local = workerModelSelectionScope(owner, 'local');
-  const remote = workerModelSelectionScope(owner, 'device-studio');
-  const previous = rememberWorkerRoleSubmission(DEFAULT_WORKER_CREATION_PREFS, owner, {
-    role: 'tester', task: 'Check this release', permission: 'auto', model: { scope: local, selection: route },
-  });
-  window.localStorage.setItem('workerCreationPrefs', JSON.stringify(previous));
-  const upgraded = readWorkerCreationPrefs();
-  const legacyRole = { task: 'Check this release', permission: 'auto', modelSelectionByHost: { [local]: route } };
-  expect(readWorkerRolePrefs(upgraded, owner).memory.tester).toEqual(legacyRole);
-  writeWorkerCreationPrefs(rememberWorkerRoleSubmission(upgraded, owner, {
-    role: 'tester', preserveTask: true, permission: 'bypassPermissions', permissionScope: remote,
-  }));
-  const saved = readWorkerCreationPrefs();
-  expect(readWorkerRolePrefs(saved, owner).memory.tester).toEqual({
-    ...legacyRole, permissionByHost: { [remote]: 'bypassPermissions' },
-  });
-  const wire = parseOrcaWorkerRoles(JSON.parse(JSON.stringify(toRemoteWorkerRoles(saved, owner))));
-  expect(wire).toEqual(toRemoteWorkerRoles(previous, owner));
-  expect(fromRemoteWorkerRoles(wire, local).memory.tester).toEqual(legacyRole);
-  const mutation = parseOrcaWorkerRolesMutation({ kind: 'remember', role: 'tester', task: 'Check this release', permission: 'auto', model: route });
-  expect(readWorkerRolePrefs(applyWorkerRolesMutation(saved, owner, mutation), owner).memory.tester).toEqual({
-    ...legacyRole, permissionByHost: { [remote]: 'bypassPermissions' },
-  });
-});
-
 it('preserves another owner’s preference, role and route when clearing the current override', () => {
   const ownerA = 'fixture-owner-a';
   const ownerB = 'fixture-owner-b';
@@ -135,30 +107,6 @@ it('rechecks the stored permission at the point of reset', () => {
   setWorkerPermissionModePreference('bypassPermissions', owner);
   restoreWorkerPermissionModePreference(owner, false);
   expect(workerPermissionOverride(readWorkerCreationPrefs(), owner)).toBeNull();
-});
-
-it('clears the selected role and computer permissions after confirmation while preserving other preferences', () => {
-  const owner = 'reset-role-owner';
-  const local = workerModelSelectionScope(owner, 'local');
-  const remote = workerModelSelectionScope(owner, 'studio');
-  const initial = rememberWorkerRoleSubmission(DEFAULT_WORKER_CREATION_PREFS, owner, {
-    role: 'reviewer', task: 'Review this change', permission: 'auto', model: { scope: local, selection: route },
-  });
-  const scoped = rememberWorkerRoleSubmission(initial, owner, {
-    role: 'reviewer', preserveTask: true, permission: 'auto', permissionScope: remote,
-  });
-  writeWorkerCreationPrefs(rememberWorkerRoleSubmission(scoped, owner, { role: 'tester', permission: 'auto' }));
-  setWorkerPermissionModePreference('auto', owner);
-  const before = readWorkerCreationPrefs();
-  restoreWorkerPermissionModePreference(owner, false, 'reviewer');
-  expect(readWorkerCreationPrefs()).toEqual(before);
-  restoreWorkerPermissionModePreference(owner, true, 'reviewer');
-  const after = readWorkerCreationPrefs();
-  expect(workerPermissionOverride(after, owner)).toBeNull();
-  expect(readWorkerRolePrefs(after, owner).memory).toEqual({
-    reviewer: { task: 'Review this change', modelSelectionByHost: { [local]: route } },
-    tester: { permission: 'auto' },
-  });
 });
 
 it.each(['missing', 'throwing'] as const)('leaves legacy preferences untouched when scope derivation is %s', mode => {

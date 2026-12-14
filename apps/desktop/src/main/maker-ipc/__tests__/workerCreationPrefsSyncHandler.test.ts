@@ -187,19 +187,6 @@ describe('worker permission preference invoke', () => {
     expect(app.resetOverride).toHaveBeenCalledWith(owner, false);
     await expect(app.handler.handle({}, undefined)).resolves.toMatchObject({ override: 'bypassPermissions' });
   });
-
-  it('requires confirmation and validates the role when clearing saved role permissions', async () => {
-    const app = setup();
-    app.setOverride(null);
-    await expect(app.handler.handle({}, { kind: 'reset', confirmedFullAccess: false, role: 'reviewer' }))
-      .rejects.toThrow('PERMISSION_DENIED');
-    await expect(app.handler.handle({}, { kind: 'reset', confirmedFullAccess: true, role: '' }))
-      .rejects.toThrow('INVALID_PARAMS');
-    expect(app.resetOverride).not.toHaveBeenCalled();
-    await expect(app.handler.handle({}, { kind: 'reset', confirmedFullAccess: true, role: 'reviewer' }))
-      .rejects.toThrow('PRECONDITION_FAILED');
-    expect(app.resetOverride).toHaveBeenCalledWith(owner, true, 'reviewer');
-  });
 });
 
 

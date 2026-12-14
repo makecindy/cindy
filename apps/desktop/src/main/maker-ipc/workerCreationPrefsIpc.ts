@@ -48,7 +48,7 @@ export function registerWorkerCreationPrefsIpc(): void {
     getActiveOwner: getActiveDataOwnerPushStamp,
     isBoundaryPending: isAppSessionBoundaryPending,
     readOverride: getWorkerPermissionOverrideMirror,
-    resetOverride: (ownerStamp, confirmedFullAccess, role) => {
+    resetOverride: (ownerStamp, confirmedFullAccess) => {
       if (pendingWorkerPermissionReset) return Promise.resolve('unconfirmed');
       return new Promise(resolve => {
         const id = randomUUID();
@@ -64,7 +64,7 @@ export function registerWorkerCreationPrefsIpc(): void {
         const timeout = setTimeout(() => finish('timed-out'), WORKER_PREFS_RENDERER_TIMEOUT_MS);
         pendingWorkerPermissionReset = { id, finish };
         if (!sendWorkerPrefsMutation(MAKER_PUSH.WORKER_CREATION_PREFS_APPLY, {
-          workerPermissionMode: null, ownerStamp, resetRequest: { id, confirmedFullAccess, expiresAt, ...(role ? { role } : {}) },
+          workerPermissionMode: null, ownerStamp, resetRequest: { id, confirmedFullAccess, expiresAt },
         })) {
           clearPending();
           throwIpcError('PRECONDITION_FAILED', ORCA_WORKER_PREFS_WINDOW_UNAVAILABLE);
