@@ -2508,6 +2508,18 @@
           "hideMascot": "隱藏貓咪",
           "closeAll": "關閉所有",
           "openSettings": "前往外觀設定"
+        },
+        "catSkin": {
+          "label": "小貓皮膚",
+          "hint": "從「貓貓衣櫥」匯出皮膚包，再在這裡匯入。匯入失敗會保留目前皮膚。",
+          "default": "預設黑貓",
+          "custom": "自製皮膚",
+          "import": "匯入皮膚包",
+          "reset": "恢復預設",
+          "imported": "已換上「{{name}}」",
+          "invalid": "皮膚包無效，已保留目前皮膚",
+          "tooLarge": "皮膚包太大，上限 256 KB",
+          "saveFailed": "皮膚已換上，但沒能儲存，重新啟動後會恢復"
         }
       },
       "appIcon": {

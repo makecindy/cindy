@@ -2508,6 +2508,18 @@
           "hideMascot": "隐藏猫咪",
           "closeAll": "关闭所有",
           "openSettings": "前往外观设置"
+        },
+        "catSkin": {
+          "label": "小猫皮肤",
+          "hint": "从「猫猫衣橱」导出皮肤包，再在这里导入。导入失败会保留当前皮肤。",
+          "default": "默认黑猫",
+          "custom": "自制皮肤",
+          "import": "导入皮肤包",
+          "reset": "恢复默认",
+          "imported": "已换上「{{name}}」",
+          "invalid": "皮肤包无效，已保留当前皮肤",
+          "tooLarge": "皮肤包太大，上限 256 KB",
+          "saveFailed": "皮肤已换上，但没能保存，重启后会恢复"
         }
       },
       "appIcon": {

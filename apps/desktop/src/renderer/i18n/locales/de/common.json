@@ -2546,6 +2546,18 @@
           "hideMascot": "Katze ausblenden",
           "closeAll": "Alles ausschalten",
           "openSettings": "Zu den Darstellungseinstellungen"
+        },
+        "catSkin": {
+          "label": "Katzen-Skin",
+          "hint": "Exportiere einen Skin aus „Cat Wardrobe“ und importiere ihn hier. Bei einem Fehler bleibt der aktuelle Skin erhalten.",
+          "default": "Standard-schwarze Katze",
+          "custom": "Eigener Skin",
+          "import": "Skin importieren",
+          "reset": "Standard wiederherstellen",
+          "imported": "„{{name}}“ wird jetzt getragen",
+          "invalid": "Ungültiges Skin-Paket. Der aktuelle Skin bleibt erhalten.",
+          "tooLarge": "Skin-Paket zu groß (max. 256 KB).",
+          "saveFailed": "Der Skin wurde angewendet, konnte aber nicht gespeichert werden; nach einem Neustart wird er zurückgesetzt."
         }
       },
       "appIcon": {

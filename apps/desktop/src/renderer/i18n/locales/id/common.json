@@ -2543,6 +2543,18 @@
           "hideMascot": "Sembunyikan kucing",
           "closeAll": "Matikan semua",
           "openSettings": "Buka pengaturan tampilan"
+        },
+        "catSkin": {
+          "label": "Skin kucing",
+          "hint": "Ekspor skin dari «Cat Wardrobe», lalu impor di sini. Jika gagal, skin saat ini tetap dipakai.",
+          "default": "Kucing hitam bawaan",
+          "custom": "Skin khusus",
+          "import": "Impor skin",
+          "reset": "Kembalikan bawaan",
+          "imported": "Sekarang memakai «{{name}}»",
+          "invalid": "Paket skin tidak valid. Skin saat ini tetap dipakai.",
+          "tooLarge": "Paket skin terlalu besar (maks. 256 KB).",
+          "saveFailed": "Skin diterapkan tetapi tidak dapat disimpan; akan kembali setelah mulai ulang."
         }
       },
       "appIcon": {

@@ -2594,6 +2594,18 @@
           "hideMascot": "Ocultar gato",
           "closeAll": "Desativar tudo",
           "openSettings": "Abrir definições de aspeto"
+        },
+        "catSkin": {
+          "label": "Aparência do gato",
+          "hint": "Exporte uma aparência do «Cat Wardrobe» e importe-a aqui. Se falhar, a aparência atual é mantida.",
+          "default": "Gato preto predefinido",
+          "custom": "Aparência personalizada",
+          "import": "Importar aparência",
+          "reset": "Restaurar predefinição",
+          "imported": "A usar «{{name}}»",
+          "invalid": "Pacote de aparência inválido. A aparência atual foi mantida.",
+          "tooLarge": "Pacote demasiado grande (máx. 256 KB).",
+          "saveFailed": "A aparência foi aplicada, mas não foi possível guardar; será reposta ao reiniciar."
         }
       },
       "appIcon": {

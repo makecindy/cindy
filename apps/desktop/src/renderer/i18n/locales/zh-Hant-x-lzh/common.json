@@ -2508,6 +2508,18 @@
           "hideMascot": "隱節慶之貓",
           "closeAll": "悉關之效",
           "openSettings": "往外觀之設"
+        },
+        "catSkin": {
+          "label": "小貓皮膚",
+          "hint": "自「貓貓衣櫥」匯出皮膚包，再於此匯入。匯入不成，仍留舊皮。",
+          "default": "素黑貓",
+          "custom": "自製皮膚",
+          "import": "匯入皮膚包",
+          "reset": "復原",
+          "imported": "已換「{{name}}」",
+          "invalid": "皮膚包無效，仍留舊皮。",
+          "tooLarge": "皮膚包過大，限 256 KB。",
+          "saveFailed": "皮膚已換，然未能存，重啟即復。"
         }
       },
       "appIcon": {

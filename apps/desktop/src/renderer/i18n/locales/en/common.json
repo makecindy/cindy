@@ -2546,6 +2546,18 @@
           "hideMascot": "Hide cat",
           "closeAll": "Turn everything off",
           "openSettings": "Open appearance settings"
+        },
+        "catSkin": {
+          "label": "Cat skin",
+          "hint": "Export a skin from Cat Wardrobe, then import it here. A failed import keeps the current skin.",
+          "default": "Default black cat",
+          "custom": "Custom skin",
+          "import": "Import skin",
+          "reset": "Reset to default",
+          "imported": "Now wearing “{{name}}”",
+          "invalid": "Invalid skin pack. The current skin was kept.",
+          "tooLarge": "Skin pack is too large (256 KB max).",
+          "saveFailed": "The skin is applied but could not be saved; it will reset after restart."
         }
       },
       "appIcon": {
