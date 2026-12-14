@@ -1,4 +1,5 @@
 export interface DbTransport {
+  recordCorruption?(error: CorruptionEvent): void;
   send<R = unknown>(op: string, args?: unknown, transferList?: unknown[], preSend?: () => void): Promise<R>;
 
   on(event: 'log', cb: (payload: LogEvent) => void): void;

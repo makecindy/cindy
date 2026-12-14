@@ -6,7 +6,7 @@ import { createLogger } from '../../logger.js';
 import { ensureReady, getDrizzle, getRawDb } from '../index.js';
 import type * as schema from '../schema.js';
 import { DbErrorBoundary } from './DbErrorBoundary.js';
-import type { DbTransport } from './DbTransport.js';
+import type { CorruptionEvent, DbTransport } from './DbTransport.js';
 import { UtilityProcessTransport } from './UtilityProcessTransport.js';
 import { WorkerThreadTransport } from './WorkerThreadTransport.js';
 import { createDrizzleProxy } from './drizzleProxy.js';
@@ -47,7 +47,14 @@ async function sendGuardedGoalEdit(
   }
 }
 
+export interface DbMaintenanceReader {
+  dbPath: string;
+  signal: AbortSignal;
+  reportCorruption(error: CorruptionEvent): void;
+}
+
 export interface DbClient {
+  maintenanceReader?(): DbMaintenanceReader;
   withMemberDatabase?<T>(operation: (db: Database.Database) => T): T;
   readLocalWorktreeReferences?(): Promise<LocalWorktreeReference[]>;
   query<T = unknown>(sql: string, params?: unknown[]): Promise<T[]>;
@@ -96,6 +103,7 @@ export async function createDbClient(opts: CreateDbClientOptions = {}): Promise<
   const boundary = new DbErrorBoundary({ onCorruption: opts.onCorruption });
   const transportOptions = { ...opts, onCorruption: (error: Error) => boundary.observeError(error) };
   let transport = createTransport(kind, transportOptions);
+  const lifetime = new AbortController();
   let disposed = false;
   let unavailableError: Error | null = null;
   const bindTransportEvents = (): void => {
@@ -128,6 +136,18 @@ export async function createDbClient(opts: CreateDbClientOptions = {}): Promise<
   rebindTerminationHandler();
 
   const client: DbClient = {
+    maintenanceReader() {
+      if (disposed || unavailableError || !opts.dbPath) throw new Error('Maintenance database unavailable');
+      boundary.assertAvailable();
+      return {
+        dbPath: opts.dbPath,
+        signal: lifetime.signal,
+        reportCorruption: error => {
+          transport.recordCorruption?.(error);
+          boundary.observeError(error);
+        },
+      };
+    },
     withMemberDatabase: operation => {
       if (disposed || unavailableError || !opts.dbPath) throw new Error('Member database unavailable');
       boundary.assertAvailable();
@@ -173,6 +193,7 @@ export async function createDbClient(opts: CreateDbClientOptions = {}): Promise<
     dispose: async () => {
       if (disposed) return;
       disposed = true;
+      lifetime.abort();
       invalidateAgentSwitchAttributionCache(clientRef?.drizzle);
       invalidateSessionGetFlight();
       await boundary.wrap('dispose', () => transport.close());

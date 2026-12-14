@@ -5,7 +5,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { DbClient } from '../../client/DbClient';
-import { archiveCutoffForAge, createDbMaintenanceCommands } from '../maintenance';
+import { archiveCutoffForAge, createDbMaintenanceCommands, type LocalDbMaintenanceIpcDeps } from '../maintenance';
 import {
   readDbSlimmingRequest,
   writeDbSlimmingRequest,
@@ -28,7 +28,7 @@ afterEach(() => {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
-function createHarness() {
+function createHarness(scanDatabase?: LocalDbMaintenanceIpcDeps['scanDatabase']) {
   let owner = { ownerId: 'owner-1', scopeKey: 'scope-1' };
   let dbClientOwnerId: string | null = owner.ownerId;
   let canSchedule = true;
@@ -44,11 +44,14 @@ function createHarness() {
   const confirmWithoutBackup = vi.fn(async () => true);
   const revealFile = vi.fn(async () => true);
   const relaunch = vi.fn();
+  const reader = { dbPath: dbFilePath, signal: new AbortController().signal, reportCorruption: vi.fn() };
+  const client = { queryOne, maintenanceReader: () => reader } as unknown as DbClient;
   const handlers = createDbMaintenanceCommands({
     captureOwner: () => ({ ...owner }),
     isOwnerCurrent: (snapshot) =>
       snapshot.ownerId === owner.ownerId && snapshot.scopeKey === owner.scopeKey,
-    getDbClient: () => ({ queryOne } as unknown as DbClient),
+    getDbClient: () => client,
+    scanDatabase,
     getDbClientOwnerId: () => dbClientOwnerId,
     getCurrentDbPath: () => dbFilePath,
     getUserDataDir: () => tmpDir,
@@ -61,6 +64,8 @@ function createHarness() {
   });
   return {
     handlers,
+    reader,
+    client,
     confirmActiveTaskCleanup,
     confirmWithoutBackup,
     queryOne,
@@ -79,6 +84,57 @@ function createHarness() {
 }
 
 describe('local database maintenance IPC', () => {
+  const counts = {
+    activeTaskCount: 0, deletedTaskCount: 2, archivedTaskCount: 1,
+    messageCount: 9, estimatedMessageBytes: 2048,
+  };
+
+  it('runs the desktop preview only on the captured read-only database', async () => {
+    const scanDatabase = vi.fn(async () => counts);
+    const { handlers, reader, queryOne } = createHarness(scanDatabase);
+    const scan = await handlers.scan({ archiveAgeMonths: 3 });
+    expect(scan).toMatchObject(counts);
+    expect(scanDatabase).toHaveBeenCalledWith({
+      dbFilePath, archivedBeforeMs: scan.archivedBeforeMs, includeActiveTasks: false,
+    }, reader);
+    expect(queryOne).not.toHaveBeenCalled();
+  });
+
+  it.each(['account', 'file', 'database'])('refuses a preview after a change of %s', async change => {
+    const harness = createHarness(async () => {
+      if (change === 'account') harness.setOwner({ ownerId: 'owner-2', scopeKey: 'scope-2' });
+      if (change === 'file') {
+        fs.renameSync(dbFilePath, dbFilePath + '.previous');
+        fs.writeFileSync(dbFilePath, 'replacement');
+      }
+      if (change === 'database') harness.reader.dbPath += '.other';
+      return counts;
+    });
+    await expect(harness.handlers.scan({ archiveAgeMonths: 1 })).rejects.toThrow('[PRECONDITION_FAILED]');
+    expect(harness.queryOne).not.toHaveBeenCalled();
+  });
+
+  it('never sends a mismatched path to the scan process or falls back after a failure', async () => {
+    const scanDatabase = vi.fn().mockRejectedValue(new Error('scan unavailable'));
+    const { handlers, reader, queryOne } = createHarness(scanDatabase);
+    reader.dbPath += '.other';
+    await expect(handlers.scan({ archiveAgeMonths: 3 })).rejects.toThrow('[PRECONDITION_FAILED]');
+    expect(scanDatabase).not.toHaveBeenCalled();
+    reader.dbPath = dbFilePath;
+    await expect(handlers.scan({ archiveAgeMonths: 3 })).rejects.toThrow('scan unavailable');
+    expect(queryOne).not.toHaveBeenCalled();
+  });
+
+  it('does not grant a preview for a missing file or a quarantined client', async () => {
+    const scanDatabase = vi.fn(async () => counts);
+    const { client, handlers } = createHarness(scanDatabase);
+    fs.renameSync(dbFilePath, dbFilePath + '.previous');
+    await expect(handlers.scan({ archiveAgeMonths: 3 })).rejects.toThrow('[DB_SCAN_READ_FAILED]');
+    Object.assign(client, { corruptionError: new Error('private details') });
+    await expect(handlers.scan({ archiveAgeMonths: 3 })).rejects.toThrow('[DB_SCAN_CORRUPT]');
+    expect(scanDatabase).not.toHaveBeenCalled();
+  });
+
   it('accepts only the fixed 7 day, 1 month, 3 month, and 6 month archive thresholds', async () => {
     const { handlers, queryOne } = createHarness();
 

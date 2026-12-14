@@ -871,6 +871,7 @@ function DatabaseSlimmingSection({
   const busyRef = useRef(false);
   const activeTasksConfirmationPendingRef = useRef(false);
   const interactionLockReleaseRef = useRef<(() => void) | null>(null);
+  const scanErrorToastRef = useRef<string | null>(null);
 
   const applyWarningSettings = (
     settings: Awaited<ReturnType<typeof window.electronAPI.localDb.databaseSizeWarning.getSettings>>,
@@ -1040,6 +1041,10 @@ function DatabaseSlimmingSection({
   const handleScan = async () => {
     if (busyRef.current) return;
     busyRef.current = true;
+    if (scanErrorToastRef.current) {
+      toast.dismiss(scanErrorToastRef.current);
+      scanErrorToastRef.current = null;
+    }
     acquireInteractionLock();
     setReportOpen(false);
     setScanLoading(true);
@@ -1053,7 +1058,7 @@ function DatabaseSlimmingSection({
       setReportOpen(true);
       completed = true;
     } catch (error) {
-      toast.error(
+      scanErrorToastRef.current = toast.error(
         t(
           mapIpcErrorToI18nKey(error, {
             fallback: 'settings.about.storage.dbSlimmingScanFailed',

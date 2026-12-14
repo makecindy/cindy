@@ -600,6 +600,7 @@ import { markCloudLoginWindow } from './cloud-settings-client/login-window-regis
 import { cloudInstancesEnabled, cloudWindowArguments } from './cloud-settings-client/enabled.js';
 import { cloudLoginWindowLifecycle, registerCloudSettingsClientIpc } from './cloud-settings-client/runtime.js';
 import { createDbMaintenanceCommands } from './localDb/ipc/maintenance';
+import { createDbSlimmingScanner } from './localDb/dbSlimmingScanWorker';
 import {
   createDialogueWorkspaceHandlers,
   checkDialogueDirectoryWritable,
@@ -9926,6 +9927,7 @@ const registerIpcHandlers = () => {
     }
 
     const localDbMaintenanceHandlers = createDbMaintenanceCommands({
+      scanDatabase: createDbSlimmingScanner(),
       captureOwner: () => {
         const ownerId = getActiveAppSession().dataOwnerId;
         if (!ownerId || isAppSessionBoundaryPending()) return null;

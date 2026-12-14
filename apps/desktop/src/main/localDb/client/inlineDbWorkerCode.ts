@@ -2763,7 +2763,9 @@ parentPort.on('message', async (req) => {
   const startedAt = performance.timeOrigin + performance.now();
   const timing = () => ({ startedAt, finishedAt: performance.timeOrigin + performance.now() });
   try {
-    if (corruptionError && req.op !== 'closeDb') throw createCorruptDbUnavailableError(corruptionError);
+    if (req.op !== 'closeDb' && (corruptionError || (workerData?.corruptionFlag && Atomics.load(workerData.corruptionFlag, 0)))) {
+      throw createCorruptDbUnavailableError(corruptionError);
+    }
     startDbRequest(req.startState);
     const result = req.memberAdmission ? requireReadyDb().transaction(() => {
       admitWorkerTransaction(req.memberAdmission, () => parentPort.postMessage({memberAdmission: req.id}));

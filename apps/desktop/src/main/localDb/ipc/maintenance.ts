@@ -15,7 +15,13 @@ import {
   DB_SLIMMING_ARCHIVE_AGE_OPTIONS,
 } from '../../../shared/localDbMaintenance';
 import { throwIpcError } from '../../utils/ipcValidate';
-import type { DbClient } from '../client/DbClient';
+import type { DbClient, DbMaintenanceReader } from '../client/DbClient';
+import {
+  DB_SLIMMING_SCAN_SQL,
+  dbSlimmingScanParams,
+  type DbSlimmingScanCounts,
+  type DbSlimmingScanRequest,
+} from '../dbSlimmingScan.js';
 import {
   dbSlimmingTemporaryBytesRequired,
   dbVolumeFreeBytes,
@@ -52,18 +58,19 @@ interface DirectoryGrant {
   expiresAt: number;
 }
 
-interface ScanAggregateRow {
-  activeTaskCount: number | null;
-  deletedTaskCount: number | null;
-  archivedTaskCount: number | null;
-  messageCount: number;
-  estimatedMessageBytes: number | null;
+function databaseFileIdentity(dbFilePath: string): string {
+  try {
+    const stat = fs.statSync(dbFilePath, { bigint: true });
+    if (stat.isFile()) return `${stat.dev}:${stat.ino}`;
+  } catch {}
+  throwIpcError('DB_SCAN_READ_FAILED', 'database file is unavailable');
 }
 
 export interface LocalDbMaintenanceIpcDeps {
   captureOwner(): OwnerSnapshot | null;
   isOwnerCurrent(snapshot: OwnerSnapshot): boolean;
   getDbClient(): DbClient;
+  scanDatabase?(input: DbSlimmingScanRequest, reader: DbMaintenanceReader): Promise<DbSlimmingScanCounts>;
   getDbClientOwnerId(): string | null;
   getCurrentDbPath(): string | null;
   getUserDataDir(): string;
@@ -128,40 +135,28 @@ export function createDbMaintenanceCommands(deps: LocalDbMaintenanceIpcDeps) {
       const owner = captureReadyOwner();
       const scannedAt = Date.now();
       const archivedBeforeMs = archiveCutoffForAge(scannedAt, archiveAgeMonths);
-      const row = await deps.getDbClient().queryOne<ScanAggregateRow>(
-        `WITH target_sessions AS (
-           SELECT id, status
-             FROM sessions
-            WHERE ((status = 'deleted' AND updated_at <= ?)
-               OR (status = 'archived' AND updated_at <= ?)
-               OR (? = 1 AND status = 'active' AND updated_at <= ?))
-              AND EXISTS (SELECT 1 FROM messages WHERE messages.session_id = sessions.id)
-         )
-         SELECT
-           (SELECT COUNT(*) FROM target_sessions WHERE status = 'active') AS activeTaskCount,
-           (SELECT COUNT(*) FROM target_sessions WHERE status = 'deleted') AS deletedTaskCount,
-           (SELECT COUNT(*) FROM target_sessions WHERE status = 'archived') AS archivedTaskCount,
-           (SELECT COUNT(*)
-              FROM messages message
-              JOIN target_sessions target ON target.id = message.session_id) AS messageCount,
-           (SELECT COALESCE(SUM(
-                     length(CAST(message.id AS BLOB)) +
-                     length(CAST(message.client_id AS BLOB)) +
-                     length(CAST(message.role AS BLOB)) +
-                     length(CAST(message.content AS BLOB)) +
-                     COALESCE(length(CAST(message.tool_use_id AS BLOB)), 0) +
-                     COALESCE(length(CAST(message.agent_meta AS BLOB)), 0) +
-                     COALESCE(length(CAST(message.agent_kind AS BLOB)), 0)
-                   ), 0)
-              FROM messages message
-              JOIN target_sessions target ON target.id = message.session_id) AS estimatedMessageBytes`,
-        [archivedBeforeMs, archivedBeforeMs, includeActiveTasks ? 1 : 0, archivedBeforeMs],
-      );
-      assertOwnerCurrent(owner);
+      const client = deps.getDbClient();
+      if (client.corruptionError) throwIpcError('DB_SCAN_CORRUPT', 'database access stopped');
       const dbFilePath = deps.getCurrentDbPath();
-      if (!dbFilePath || !fs.existsSync(dbFilePath)) {
-        throwIpcError('PRECONDITION_FAILED', 'database path is unavailable');
+      if (!dbFilePath) throwIpcError('PRECONDITION_FAILED', 'database path is unavailable');
+      const file = databaseFileIdentity(dbFilePath);
+      const request = { dbFilePath, archivedBeforeMs, includeActiveTasks };
+      const reader = deps.scanDatabase ? client.maintenanceReader?.() : undefined;
+      let row: DbSlimmingScanCounts | undefined;
+      if (deps.scanDatabase) {
+        if (!reader || reader.dbPath !== dbFilePath || reader.signal.aborted) {
+          throwIpcError('PRECONDITION_FAILED', 'database reader is unavailable');
+        }
+        row = await deps.scanDatabase(request, reader);
+      } else {
+        row = await client.queryOne<DbSlimmingScanCounts>(DB_SLIMMING_SCAN_SQL, dbSlimmingScanParams(request));
       }
+      assertOwnerCurrent(owner);
+      if (deps.getCurrentDbPath() !== dbFilePath || databaseFileIdentity(dbFilePath) !== file ||
+        (reader && (reader.signal.aborted || reader.dbPath !== dbFilePath || deps.getDbClient() !== client))) {
+        throwIpcError('PRECONDITION_FAILED', 'database changed during scan');
+      }
+      if (client.corruptionError) throwIpcError('DB_SCAN_CORRUPT', 'database access stopped');
       const databaseBytes = estimateDbFilesBytes(dbFilePath);
       const scanId = randomUUID();
       const result: DbSlimmingScanResult = {

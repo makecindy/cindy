@@ -1,6 +1,9 @@
 import fs from 'node:fs';
+import Database from 'better-sqlite3';
 
 import { runDbSlimmingMaintenance } from './dbSlimmingMaintenance';
+import { readDbSlimmingScan } from './dbSlimmingScan';
+import { resolveBetterSqliteNativeBinding } from './betterSqliteFactory';
 import type {
   DbSlimmingProcessCommand,
   DbSlimmingProcessInput,
@@ -79,7 +82,19 @@ processPort.on('message', (event) => {
     resolve?.();
     return;
   }
-  if (command?.type !== 'start' || started || !command.input) return;
+  if (started) return;
+  if (command?.type === 'scan' && command.input) {
+    started = true;
+    try {
+      const counts = readDbSlimmingScan(command.input, Database, resolveBetterSqliteNativeBinding());
+      post({ type: 'scan-result', counts });
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      post({ type: 'scan-error', code: typeof code === 'string' && /^SQLITE_[A-Z_]+$/.test(code) ? code : 'READ_FAILED' });
+    }
+    return;
+  }
+  if (command?.type !== 'start' || !command.input) return;
   started = true;
   void run(command.input);
 });
