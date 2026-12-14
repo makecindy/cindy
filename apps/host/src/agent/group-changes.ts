@@ -11,7 +11,7 @@ const MAX_CONNECTION_ROOM_SCOPES = 15;
 const MAX_TARGETED_CHANGES = 32;
 
 interface RoomInterest { until: number; cursor: string; reset: boolean; execution?: symbol }
-interface ChatChange { type: string; entityId?: unknown; data?: unknown }
+export interface ChatChange { type: string; operationId?: unknown; entityId?: unknown; data?: unknown }
 
 export interface HostGroupExecutionFeed {
   changes(roomId: string | null, batch: readonly ChatChange[]): void;
@@ -58,7 +58,21 @@ export function createHostGroupChanges(ports: {
     until > Date.now() || (until > 0 && ports.hasViewer?.(groupId) === true);
   const desktopViewing = () => !!desktopView && (desktopView.until > Date.now() || ports.hasDesktopViewer?.() === true);
   const viewing = () => desktopViewing() || live(listUntil) || [...rooms].some(([id, room]) => live(room.until, id));
-  const interested = () => !!executor || viewing();
+  const grants = new Set<{
+    room?: string; cursor?: string; ready(): void; invalidate(change?: ChatChange): void;
+  }>();
+  const interested = () => grants.size > 0 || !!executor || viewing();
+  function invalidate(room: string | null, batch?: readonly ChatChange[]) {
+    for (const grant of grants) {
+      if (room && room !== grant.room) continue;
+      if (!batch) { grant.cursor = undefined; grant.invalidate(); grant.ready(); }
+      else for (const change of batch) {
+        if (change.type === 'actor.changed' || (grant.room && (room || !change.entityId || change.entityId === grant.room)
+          && /^(?:membership|member|conversation|bot[.-]access|access)\./.test(change.type) && change.type !== 'conversation.list.changed'))
+          grant.invalidate(change);
+      }
+    }
+  }
   const roomLive = (id: string, room: RoomInterest) => !!room.execution || live(room.until, id);
 
   function after(run: () => void, ms: number) {
@@ -94,6 +108,7 @@ export function createHostGroupChanges(ports: {
 
   function desiredRoomScopes(): Map<string, string> {
     const wanted = new Map([...rooms].filter(([id, room]) => roomLive(id, room)).map(([id, room]) => [id, room.cursor]));
+    for (const { room, cursor } of grants) if (room && cursor && !wanted.has(room)) wanted.set(room, cursor);
     if (desktopView && desktopViewing()) {
       for (const [id, cursor] of desktopView.cursors) {
         if (wanted.size >= MAX_CONNECTION_ROOM_SCOPES) break;
@@ -122,6 +137,7 @@ export function createHostGroupChanges(ports: {
         const [id, cursor] = add;
         subscribedRooms.add(id);
         send(socket, { type: 'subscribe', scope: `conversation:${id}`, after: cursor });
+        for (const grant of grants) if (grant.room === id) grant.ready();
       } else return;
       nextScopeAt = Date.now() + SCOPE_SPACING_MS;
       scheduleScopes();
@@ -131,6 +147,7 @@ export function createHostGroupChanges(ports: {
     const old = lifetime;
     lifetime = undefined;
     old?.abort();
+    invalidate(null);
   }
   function resetConnection() {
     generation++;
@@ -165,7 +182,7 @@ export function createHostGroupChanges(ports: {
     }
     const until = Math.min(listUntil || Infinity, desktopView?.until ?? Infinity,
       ...[...rooms.values()].map(room => room.until || Infinity));
-    if (!Number.isFinite(until) && !executor) {
+    if (!Number.isFinite(until) && !executor && !grants.size) {
       if (socket || retry || connecting) resetConnection();
       return;
     }
@@ -272,6 +289,7 @@ export function createHostGroupChanges(ports: {
             return;
           }
           if (event.type === 'scope_error') {
+            invalidate(roomId);
             const code = event.error?.code;
             const head = event.error?.details?.head;
             const next = code === 'CURSOR_AHEAD' ? '0'
@@ -300,6 +318,7 @@ export function createHostGroupChanges(ports: {
           if (event.type !== 'changes') return;
           if (typeof event.cursor !== 'string' || !/^\d+$/.test(event.cursor) || !Array.isArray(event.changes)
             || event.changes.some((row: { type?: unknown } | null) => typeof row?.type !== 'string')) { terminate(); return; }
+          invalidate(roomId, event.changes);
           if (!roomId || rooms.has(roomId)) executor?.listener.changes(roomId, event.changes);
           retryDelay = RECONNECT_MIN_MS;
           if (roomId) {
@@ -346,6 +365,34 @@ export function createHostGroupChanges(ports: {
   }
 
   return {
+    retainGrant(room: string | undefined, invalidate: (change?: ChatChange) => void) {
+      const connection = this.captureConnectionLifetime();
+      if (!connection || !actorId) throw Error('CHAT_CONNECTION_RETIRED');
+      const pending = Promise.withResolvers<void>();
+      const grant = { room, cursor: undefined as string | undefined, ready: () => pending.resolve(), invalidate };
+      grants.add(grant);
+      return {
+        connection, self: actorId,
+        async subscribe(cursor: string) {
+          connection.assertCurrent();
+          if (!room) return;
+          const reserved = new Set([...grants].filter(g => g.cursor).map(g => g.room));
+          if (typeof cursor !== 'string' || !/^\d+$/.test(cursor) ||
+            reserved.add(room).size > MAX_CONNECTION_ROOM_SCOPES - MAX_ROOM_SCOPES)
+            throw Error('CHAT_SCOPE_UNAVAILABLE');
+          grant.cursor = cursor;
+          if (subscribedRooms.has(room)) return;
+          scheduleScopes();
+          await pending.promise;
+          connection.assertCurrent();
+        },
+        release() {
+          if (!grants.delete(grant)) return;
+          pending.resolve();
+          expireInterests();
+        },
+      };
+    },
     captureConnectionLifetime() {
       const signal = lifetime?.signal;
       const ws = socket;
