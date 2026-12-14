@@ -60,7 +60,7 @@ export function PluginMascotPopover({ anchor, candidates, open, onOpenChange }: 
   return <Popover open={open} onOpenChange={onOpenChange}>
     <PopoverAnchor virtualRef={virtualRef} />
     <PopoverContent ref={content} side="top" align="start" sideOffset={12} collisionPadding={12} updatePositionStrategy="always"
-      aria-label={label} className={`flex w-[min(24rem,calc(100vw-1.5rem))] max-h-[var(--radix-popover-content-available-height)] flex-col overflow-hidden rounded-2xl p-0 ${entry ? 'h-[min(25rem,var(--radix-popover-content-available-height))]' : ''}`}
+      aria-label={label} className={`flex w-[min(24rem,calc(100vw-1.5rem))] max-h-[var(--radix-popover-content-available-height)] flex-col overflow-hidden p-0 ${entry ? 'h-[min(25rem,var(--radix-popover-content-available-height))]' : ''}`}
       onEscapeKeyDown={event => {
         const modal = content.current?.querySelector<HTMLDialogElement>('dialog:modal');
         if (!modal) return;
