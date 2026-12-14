@@ -40,6 +40,9 @@ vi.mock('@react-native-async-storage/async-storage', () => ({
     },
   },
 }));
+vi.mock('expo-application', () => ({
+  nativeBuildVersion: '2026121401',
+}));
 vi.mock('expo-crypto', () => ({
   getRandomBytes: (size: number) => new Uint8Array(size).fill(3),
   randomUUID: () => 'uuid',
@@ -63,11 +66,6 @@ vi.mock('@/update/canaryChannelStore', () => ({
   subscribeCanaryChannel: () => () => undefined,
 }));
 
-async function settle(): Promise<void> {
-  for (let index = 0; index < 30; index += 1) await Promise.resolve();
-  await new Promise((resolve) => setTimeout(resolve, 0));
-}
-
 describe('mobile structured diagnostics wiring', () => {
   beforeEach(() => {
     vi.stubEnv('EXPO_PUBLIC_CINDY_LOG_UPLOAD_TARGET', JSON.stringify({
@@ -85,18 +83,25 @@ describe('mobile structured diagnostics wiring', () => {
     const saved = '{"v":1,"entries":[{"id":"e1","buildVersion":"1.20.0","clientSessionId":"old","accountScope":"acct-1","event":{"ts":1,"level":"error","category":"runtime-error","message":"uncaught error"}}]}';
     env.store.set(DIAGNOSTIC_QUEUE_STORAGE_KEY, saved);
     const stop = wiring.startMobileStructuredDiagnostics();
-    await settle();
-    expect(env.store.get(DIAGNOSTIC_QUEUE_STORAGE_KEY)).toBe(saved);
-    env.resolveTestFlight(true);
-    await settle();
-    wiring.setMobileDiagnosticsAuthScope('acct-1');
-    events.recordJsErrorDiagnostic('uncaught', { name: 'TypeError' });
-    await settle();
-    const persisted = JSON.parse(env.store.get(DIAGNOSTIC_QUEUE_STORAGE_KEY) ?? '{"entries":[]}') as { entries: Array<{ id: string }> };
-    expect(persisted.entries.map((entry) => entry.id)).toContain('e1');
-    expect(persisted.entries.length).toBe(2);
-    expect(env.appStateListeners.size).toBe(2);
-    stop();
+    try {
+      await vi.dynamicImportSettled();
+      expect(env.store.get(DIAGNOSTIC_QUEUE_STORAGE_KEY)).toBe(saved);
+      env.resolveTestFlight(true);
+      await vi.waitFor(() => expect(env.appStateListeners.size).toBe(2));
+      wiring.setMobileDiagnosticsAuthScope('acct-1');
+      events.recordJsErrorDiagnostic('uncaught', { name: 'TypeError' });
+      await vi.waitFor(() => {
+        const persisted = JSON.parse(env.store.get(DIAGNOSTIC_QUEUE_STORAGE_KEY) ?? '{"entries":[]}') as {
+          entries: Array<{ id: string; buildVersion: string }>;
+        };
+        expect(persisted.entries.map((entry) => entry.id)).toContain('e1');
+        expect(persisted.entries).toHaveLength(2);
+        const recorded = persisted.entries.find((entry) => entry.id !== 'e1');
+        expect(recorded?.buildVersion).toBe('1.20.0 (2026121401)');
+      });
+    } finally {
+      stop();
+    }
     expect(env.removeAppState).toHaveBeenCalledTimes(1);
     expect(env.networkRemove).toHaveBeenCalledTimes(1);
     expect(env.appStateListeners.size).toBe(1);

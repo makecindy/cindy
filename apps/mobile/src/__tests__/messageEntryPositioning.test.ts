@@ -3,6 +3,12 @@ import { resolve } from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { shouldRestoreMobileReadingPosition } from '@/session/messageReadingPosition';
+import {
+  MOBILE_ANCHOR_VERIFY_TOLERANCE,
+  mobileMessageListEffectiveContentHeight,
+  mobileMessageListEndOffset,
+} from '@/session/messageScroll';
+import { spacing } from '@/theme/tokens';
 
 const source = ts.createSourceFile('MessageRenderer.tsx', readFileSync(
   resolve(process.cwd(), 'src/session/MessageRenderer.tsx'), 'utf8',
@@ -174,6 +180,16 @@ it('reconciles late attachment, composer and keyboard measurements through the p
     });
     const bindings = {
       scrollMetricsRef: metrics, nearBottomRef: nearBottom, readingOlderRef: readingOlder,
+      focusedItemKeyRef: ref<string | null>(null),
+      disclosureResizePendingRef: ref(new Map<string, boolean>()),
+      disclosureFollowSuspendedRef: ref(false),
+      disclosureViewportRef: ref(null), listRef: ref(null),
+      processViewport: { inspecting: ref(false) },
+      clearProgrammaticScroll: vi.fn(), setIsAwayFromBottom: vi.fn(),
+      scrollToOffsetProgrammatically: (offset: number) => correct(offset),
+      isUserControllingScroll: () => false,
+      MOBILE_ANCHOR_VERIFY_TOLERANCE, mobileMessageListEndOffset,
+      mobileMessageListEffectiveContentHeight, Platform: { OS: 'ios' }, spacing,
       isDraggingRef: ref(false),
       pendingViewportExpandPreviousHeightRef: ref(0),
       historyPrependTransactionRef: ref(null),
@@ -183,7 +199,9 @@ it('reconciles late attachment, composer and keyboard measurements through the p
       refreshReadingPositionAfterResize: vi.fn(),
       getTailFollower: () => follower, runStickToLatestVerify: () => follower.reconcile(),
     };
+    Object.assign(bindings, { normalizeMessageScrollMetrics: callback('const contentHeight = mobileMessageListEffectiveContentHeight', bindings) });
     const resize = callback('contentHeight: height', bindings);
+    Object.assign(bindings, { reconcileDisclosureViewportShrink: callback('const endOffset = mobileMessageListEndOffset(metrics)', bindings) });
     const layout = callback('const viewportHeight = event.nativeEvent.layout.height', bindings);
     resize(390, 1800);
     expect(correct).toHaveBeenLastCalledWith(956);

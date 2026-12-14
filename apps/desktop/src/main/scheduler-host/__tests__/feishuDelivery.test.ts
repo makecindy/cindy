@@ -9,13 +9,15 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { beginChannelToolScope } from '../../im/shared/channelToolScope';
 import { registerOfficialBoundTasks, registerScheduledOfficial, type ScheduledFeishuChannel } from '../../hook-control/taskCards';
 import { FeishuApiError, type FeishuIM } from '@cindy/im';
+import { RepeatedScheduledFeishuPermissionError } from '@cindy/maker-shared/feishu-card-setup';
 import type { FeishuToolTransport } from '../../im/shared/channelToolScope';
 import { attachPersonalCards, hasScheduledCardDelivery, runFeishuCard } from '../../im/feishu/personalCards';
 import { bindFeishuCardInput, receiveTaskCard } from '../../im/feishu/taskCards';
-import { authorizeSavedSchedule, beginScheduledFeishuDelivery, captureFeishuPlanOwner, confirmFeishuDelivery, feishuDeliveryPreview, localFeishuDeliveryStatus, scheduledFeishuTarget } from '../feishuDelivery';
+import { authorizeSavedSchedule, beginScheduledFeishuDelivery, captureFeishuPlanOwner, confirmFeishuDelivery, createFeishuPermissionReminders, feishuDeliveryPreview, localFeishuDeliveryStatus, scheduledFeishuTarget } from '../feishuDelivery';
 import { deliverySummary, readRunDeliveries } from '../feishuDeliveryStore';
 
 let dir: string;
+let ownerScope: string | undefined;
 let runId = 'first';
 let personal = false;
 let personalBinding: string | null;
@@ -26,11 +28,13 @@ let detach: (() => void) | undefined;
 const session = { id: 'task', instanceId: 'instance', getCurrentTurnOrigin: () => ({ kind: 'scheduler', runId }) };
 vi.mock('../../im/shared/runtimePorts.js', () => ({ readImRuntimePorts: () => ({ maker: () => ({ getSession: () => session }) }) }));
 vi.mock('../../appSessionState.js', () => ({
-  isAppSessionBoundaryPending: () => false, activeOwnerScopeKey: () => dir,
+  isAppSessionBoundaryPending: () => false, activeOwnerScopeKey: () => ownerScope ?? dir,
   ownerScopedUserDataPath: (part: string) => path.join(dir, part),
 }));
 const db = { client: { drizzle: { select: (columns: Record<string, unknown>) => {
   const rows = 'dir' in columns ? [{ status: 'active', dir: '/test', target: 'task', personal: personalBinding, revision: 1, updatedAt: 1 }]
+    : 'nativeCreatedAt' in columns ? [{ source: 'feishu', nativeAppId: 'app', nativeLane: 'g/oc_group/omt_topic',
+      nativeCreatedAt: 100, attachedAt: null, companionRoute: null }]
     : 'target' in columns ? [{ target: 'task' }] : 'name' in columns && groupName ? [{ name: groupName }] : 'status' in columns ? [{ status: 'active' }] : [];
   const query = { from: () => 'id' in columns ? Promise.resolve(planIds.map(id => ({ id }))) : query,
     leftJoin: () => query, where: () => query, orderBy: () => query, limit: () => Promise.resolve(rows) };
@@ -48,6 +52,7 @@ const apply = vi.fn();
 beforeEach(async () => {
   configureImText(createMainI18n(() => ['zh-CN']));
   dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-scheduled-feishu-'));
+  ownerScope = undefined;
   generation = 1; runId = 'first'; personal = false; personalBinding = null; groupName = '测试群'; online = true; planIds = ['plan'];
   send.mockReset().mockResolvedValue(undefined); apply.mockReset().mockResolvedValue(undefined);
   registerOfficialBoundTasks(id => !personal && id === 'task');
@@ -217,7 +222,8 @@ it.each([
   ['CARD_SEND_UNKNOWN', '送达状态未知'], ['INVALID_ARGS', '参数'], ['BINDING_MISMATCH', '绑定已变更'],
   ['BOUND_SCOPE_UNAVAILABLE', '对话已不可用'], ['NOT_CHAT_MEMBER', '查询群成员'], ['RATE_LIMITED', '太频繁'],
   ['IDEMPOTENCY_CONFLICT', '内容发生变化'], ['CARD_UNAVAILABLE', '送达状态未知'],
-  ['FEISHU_300301', '300301'], ['CARD_PERMISSION_MISSING_ORG_APP', '企业自建机器人'],
+  ['CARD_GROUP_PERMISSION_MISSING_ORG_APP', '99991672'], ['CARD_GROUP_PERMISSION_MISSING_STORE_APP', '99991672'],
+  ['FEISHU_99991672', '99991672'], ['FEISHU_300301', '300301'], ['CARD_PERMISSION_MISSING_ORG_APP', '企业自建机器人'],
 ])('keeps a card failure visible even when the final text arrives: %s', async (code, reason) => {
   const owner = ownerTurn(true);
   try { await captureFeishuPlanOwner(host)!(schedule); } finally { owner(); }
@@ -315,14 +321,20 @@ it('preserves an unreadable grant file and leaves the scheduled result on the de
 });
 
 
-it.each([false, true])('distinguishes a refused personal group preflight from an earlier unresolved send (replay=%s)', async (replay) => {
+it.each([
+  { replay: false, denySend: false },
+  { replay: true, denySend: false },
+  { replay: true, denySend: true },
+])('distinguishes personal permissions from an earlier unresolved send (%j)', async ({ replay, denySend }) => {
   const appId = 'cli_0123456789abcdef';
-  const refusal = new FeishuApiError({ code: 99991672, httpStatus: 400, msg: 'denied' });
+  const candidates = ['im:chat:readonly', 'im:chat', 'im:chat.group_info:readonly', 'im:chat.members:read'];
+  const refusal = new FeishuApiError({ code: 99991672, httpStatus: 400, msg: 'denied', missingPermissions: candidates });
   const native = vi.fn<FeishuToolTransport['callApi']>().mockRejectedValue(refusal);
   if (replay) {
     native.mockResolvedValueOnce({ data: { is_in_chat: true } })
       .mockResolvedValueOnce({ data: { card_id: 'entity' } })
       .mockRejectedValueOnce(new Error('CARD_SEND_UNKNOWN'));
+    if (denySend) native.mockResolvedValueOnce({ data: { is_in_chat: true } });
   }
   personal = true;
   detach = attachPersonalCards({
@@ -348,12 +360,103 @@ it.each([false, true])('distinguishes a refused personal group preflight from an
       await expect(runFeishuCard(card, host)).rejects.toThrow('CARD_DELIVERY_UNKNOWN');
       expect(readRunDeliveries()(runId)).toMatchObject({ card: 'UNKNOWN', pending: expect.any(Object) });
     } else {
-      await expect(runFeishuCard(card, host)).rejects.toMatchObject({ message: 'FEISHU_99991672', service: 'feishu', appId });
+      await expect(runFeishuCard(card, host)).rejects.toMatchObject({ message: 'FEISHU_99991672', service: 'feishu', appId, permissions: candidates });
       expect(readRunDeliveries()(runId)).toEqual({ card: 'FEISHU_99991672' });
       await expect(current.finish('result')).resolves.toContain('99991672');
     }
-    expect(native).toHaveBeenCalledExactlyOnceWith({ method: 'GET', path: '/open-apis/im/v1/chats/group/members/is_in_chat' });
+    expect(native).toHaveBeenNthCalledWith(1, { method: 'GET', path: '/open-apis/im/v1/chats/group/members/is_in_chat' });
+    if (denySend) {
+      expect(native).toHaveBeenCalledTimes(2);
+      expect(native).toHaveBeenNthCalledWith(2, expect.objectContaining({ method: 'POST', path: '/open-apis/im/v1/messages' }));
+    } else {
+      expect(native).toHaveBeenCalledTimes(1);
+    }
   } finally { current.release(); }
+});
+
+it('limits scheduled personal permission instructions per account, binding and error while recording every run', async () => {
+  const appId = 'cli_0123456789abcdef';
+  const groupError = 'FEISHU_99991672';
+  const cardError = 'CARD_PERMISSION_MISSING_PERSONAL_APP';
+  const groupCandidates = ['im:chat', 'im:chat.group_info:readonly', 'im:chat.members:read', 'im:chat:readonly'];
+  let missingPermissions = ['cardkit:card:write'];
+  let denied: 'group' | 'card' | null = 'card';
+  const refusal = () => new FeishuApiError({ code: 99991672, httpStatus: 403, msg: 'Feishu permission denied', missingPermissions });
+  const native = vi.fn<FeishuToolTransport['callApi']>(async ({ path }) => {
+    if (path.endsWith('/is_in_chat')) {
+      if (denied === 'group') throw refusal();
+      return { data: { is_in_chat: true } };
+    }
+    if (path === '/open-apis/cardkit/v1/cards') {
+      if (denied === 'card') throw refusal();
+      return { data: { card_id: 'entity' } };
+    }
+    return { data: { message_id: 'sent', chat_id: 'oc_group' } };
+  });
+  personal = true;
+  detach = attachPersonalCards({
+    getBotAppId: () => appId, getCardSetupApp: () => ({ service: 'feishu', appId }),
+    getOwnerOpenId: () => 'owner', getStatus: () => ({ kind: 'connected' }),
+    cardBindingGeneration: () => String(generation), onStatusChange: () => () => {}, onTaskCardAction: () => () => {},
+    callApi: native,
+  } as unknown as FeishuIM, 'personal-test', undefined, id => id === 'task' ? 'g/oc_group' : undefined);
+
+  let nextRun = 0;
+  async function fire(expected: string, withSetup = true) {
+    runId = `permission-${++nextRun}`;
+    const delivery = await begin();
+    try {
+      const result = runFeishuCard(card, host);
+      if (expected === 'sent') {
+        await expect(result).resolves.toMatchObject({ revision: 1 });
+      } else {
+        await expect(result).rejects.toHaveProperty('message', expected);
+        if (withSetup) await expect(result).rejects.toMatchObject({ service: 'feishu', appId, permissions: missingPermissions });
+        else await expect(result).rejects.toBeInstanceOf(RepeatedScheduledFeishuPermissionError);
+      }
+      expect(readRunDeliveries()(runId)).toEqual({ card: expected });
+    } finally { delivery.release(); }
+  }
+
+  await fire(cardError);
+  missingPermissions = ['cardkit:card:write', 'im:message:send_as_bot'];
+  await fire(cardError, false);
+  missingPermissions = [];
+  await fire(cardError, false);
+  denied = 'group';
+  missingPermissions = groupCandidates;
+  await fire(groupError);
+  missingPermissions = [];
+  await fire(groupError, false);
+  generation++;
+  await fire(groupError);
+  ownerScope = dir + '/other-account';
+  await fire(groupError);
+  denied = 'card';
+  await fire(cardError);
+  denied = null;
+  await fire('sent');
+  denied = 'group';
+  await fire(groupError);
+  denied = 'card';
+  await fire(cardError);
+});
+
+it('reopens each scheduled permission reminder after its own 24-hour window', () => {
+  const hour = 60 * 60 * 1000;
+  let time = 0;
+  const reminders = createFeishuPermissionReminders(() => time);
+  const binding = 'app-binding';
+  const cardError = 'CARD_PERMISSION_MISSING_PERSONAL_APP';
+  const groupError = 'FEISHU_99991672';
+
+  expect(reminders.isRepeat(binding, cardError)).toBe(false);
+  time = 23 * hour;
+  expect(reminders.isRepeat(binding, cardError)).toBe(true);
+  expect(reminders.isRepeat(binding, groupError)).toBe(false);
+  time = 24 * hour;
+  expect(reminders.isRepeat(binding, cardError)).toBe(false);
+  expect(reminders.isRepeat(binding, groupError)).toBe(true);
 });
 
 it('sends a desktop-bound plan to the personal topic and refuses to widen the target when the anchor disappears', async () => {
@@ -362,7 +465,10 @@ it('sends a desktop-bound plan to the personal topic and refuses to widen the ta
     if (args.path === '/open-apis/cardkit/v1/cards') return { data: { card_id: 'entity' } };
     return { data: { message_id: 'sent' } };
   });
-  const resolveGroupTopicReplyAnchor = vi.fn<FeishuIM['resolveGroupTopicReplyAnchor']>().mockResolvedValue('om_anchor');
+  const resolveGroupTopicReplyAnchor = vi.fn<FeishuIM['resolveGroupTopicReplyAnchor']>(
+    async (_lane, _assertCurrent, readBindingCreatedAt) =>
+      (await readBindingCreatedAt?.()) === 100 ? 'om_anchor' : undefined,
+  );
   personal = true;
   registerScheduledOfficial(() => undefined);
   detach = attachPersonalCards({
@@ -385,7 +491,7 @@ it('sends a desktop-bound plan to the personal topic and refuses to widen the ta
       .resolves.toMatchObject({ status: 'accepted' });
     expect(submit.mock.calls.map(([sessionId]) => sessionId)).toEqual(['task']);
   } finally { current.release(); unbind(); }
-  expect(resolveGroupTopicReplyAnchor).toHaveBeenCalledExactlyOnceWith('g/oc_group/omt_topic', expect.any(Function));
+  expect(resolveGroupTopicReplyAnchor).toHaveBeenCalledExactlyOnceWith('g/oc_group/omt_topic', expect.any(Function), expect.any(Function));
   const posts = native.mock.calls.map(([call]) => call).filter(call => call.path.endsWith('/reply'));
   expect(posts.map(call => call.data)).toMatchObject([
     { msg_type: 'interactive', reply_in_thread: true },
@@ -393,12 +499,13 @@ it('sends a desktop-bound plan to the personal topic and refuses to widen the ta
   expect(posts.every(call => call.path === '/open-apis/im/v1/messages/om_anchor/reply')).toBe(true);
   runId = 'another';
   native.mockClear();
-  resolveGroupTopicReplyAnchor.mockResolvedValue(undefined);
+  resolveGroupTopicReplyAnchor.mockClear().mockResolvedValue(undefined);
   const missing = await begin();
   try {
     await expect(runFeishuCard(card, host)).rejects.toThrow('CARD_SCHEDULE_TOPIC_UNAVAILABLE');
     expect(await missing.finish('fallback')).toContain('原飞书对话已不可用');
     expect(readRunDeliveries()(runId)).toEqual({ card: 'BOUND_SCOPE_UNAVAILABLE' });
   } finally { missing.release(); }
+  expect(resolveGroupTopicReplyAnchor).toHaveBeenCalledExactlyOnceWith('g/oc_group/omt_topic', expect.any(Function), expect.any(Function));
   expect(native).toHaveBeenCalledExactlyOnceWith({ method: 'GET', path: '/open-apis/im/v1/chats/oc_group/members/is_in_chat' });
 });

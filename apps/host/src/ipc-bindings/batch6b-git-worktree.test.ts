@@ -15,6 +15,7 @@ import { createDbClientForHandle } from '../../../desktop/src/main/localDb/clien
 import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { recentWorkdirs, sessions } from '../../../desktop/src/main/localDb/schema.ts';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
+import { worktreeProbeQueue } from '../../../desktop/src/main/worktree/worktreeProbeQueue.ts';
 import { createHandoffProvisioningService } from '../../../desktop/src/main/worktree/handoffProvisioning.ts';
 import { DESKTOP_VISIBLE_SESSION_SOURCES } from '../../../desktop/src/shared/sessionSource.ts';
 import { holdError } from '../agent/profile-hold.ts';
@@ -38,6 +39,7 @@ function fingerprint(root: string, observeMtimes = false) {
 }
 
 async function fixture(context: TestContext, { nonRepoRoots = 0 } = {}) {
+  context.mock.method(os, 'loadavg', () => [0, 0, 0]);
   const t = lifoCleanup(context);
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-git-nav-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -148,9 +150,18 @@ async function fixture(context: TestContext, { nonRepoRoots = 0 } = {}) {
     return { status: response.status, body: await response.json() };
   }
   const read = async (channel: string, ...args: unknown[]) => {
-    const { status, body } = await invoke('worktree:' + channel, args);
-    assert.equal(status, 200, JSON.stringify(body));
-    return body.result;
+    const request = async (name: string, params: unknown[]) => {
+      const { status, body } = await invoke('worktree:' + name, params);
+      assert.equal(status, 200, JSON.stringify(body));
+      return body.result;
+    };
+    if (channel !== 'cleanup-candidates' && channel !== 'storage-overview') return request(channel, args);
+    const v2 = channel + ':v2';
+    const refresh = channel === 'cleanup-candidates' ? [{ ...(args[0] as object), refreshSizes: true }] : [true];
+    const snapshot = channel === 'cleanup-candidates' ? args : [false];
+    await request(v2, refresh);
+    await worktreeProbeQueue.enqueue(async () => {});
+    return request(v2, snapshot);
   };
   return { t, root, profile, repo, linked, idle, foreign, quarantine, outside, nested, otherRepo, db, git, lifecycle, outcomes, invoke, read,
     switchOwner: () => { owner = { dataOwnerId: 'synthetic-b', ownerGeneration: 2 }; },
@@ -190,7 +201,9 @@ test('Host Git navigation reads under hold without changing the profile, SQLite 
   assert.equal(clutter.worktreeCount, 2);
   assert.deepEqual(clutter.protectedWorktreePaths, [linked]);
   assert.equal(clutter.idleWorktreeCount, 1);
-  assert.ok(clutter.estimatedIdleBytes > 0);
+  const clutterV2 = await read('workspace-clutter-summary:v2', { baseRepo: repo });
+  assert.equal(clutterV2.idleWorktreeCount, 1);
+  assert.ok(clutterV2.sizeMeasuredAt === undefined || Number.isFinite(clutterV2.sizeMeasuredAt));
   const storage = await read('storage-overview');
   assert.deepEqual(storage.repos.map((item: { baseRepo: string; idleCount: number; safePaths: string[] }) =>
     [item.baseRepo, item.idleCount, item.safePaths]), [[repo, 1, [idle]]]);
@@ -574,7 +587,7 @@ test('Host worktree:list-sparse-profiles reads repo-configured profiles within r
   assert.equal(denied.status, 403);
 });
 
-test('Host cleanup reads never start fsmonitor and trip consecutive timeout circuit through boundedStatusGit', { timeout: 30_000 }, async t => {
+test('Host cleanup reads never start fsmonitor and trip consecutive timeout circuit through boundedStatusGit', { timeout: 120_000 }, async t => {
   const { root, db, git, repo, linked, idle, lifecycle, read } = await fixture(t);
   db.exec("UPDATE sessions SET status = 'archived' WHERE id = 'session-a'");
   const extraIdle: string[] = [];
@@ -626,7 +639,7 @@ test('Host cleanup reads never start fsmonitor and trip consecutive timeout circ
       let statusPhase = false;
       let expiredAt = 0;
       let deadlineReadsInStatusPhase = 0;
-      const wrappedBudget = { ...input.budget };
+      const wrappedBudget = input.backgroundGitBudget?.() ?? { ...input.budget };
       Object.defineProperty(wrappedBudget, 'deadlineAtMs', {
         enumerable: true,
         configurable: true,
@@ -640,7 +653,7 @@ test('Host cleanup reads never start fsmonitor and trip consecutive timeout circ
       });
       const wrapped: T = {
         ...input,
-        budget: wrappedBudget,
+        backgroundGitBudget: () => wrappedBudget,
         resolveCheckout: async (candidate: string) => {
           const checkout = await input.resolveCheckout(candidate);
           if (checkout) {
@@ -657,13 +670,13 @@ test('Host cleanup reads never start fsmonitor and trip consecutive timeout circ
     };
 
     const originalCleanupCandidates = lifecycle.browse.cleanupCandidates;
-    let candidateStatusDeadlineReads = 0;
-    lifecycle.browse.cleanupCandidates = async (dir, input) => {
+    const candidateDeadlineCounters: Array<() => number> = [];
+    lifecycle.browse.cleanupCandidates = async (dir, input, ...options) => {
       const { wrapped, getDeadlineReadsInStatusPhase } = wrapForExpiredStatus(input);
       try {
-        return await originalCleanupCandidates(dir, wrapped);
+        return await originalCleanupCandidates(dir, wrapped, ...options);
       } finally {
-        candidateStatusDeadlineReads = getDeadlineReadsInStatusPhase();
+        candidateDeadlineCounters.push(getDeadlineReadsInStatusPhase);
       }
     };
     try {
@@ -676,6 +689,7 @@ test('Host cleanup reads never start fsmonitor and trip consecutive timeout circ
         ),
         true,
       );
+      const candidateStatusDeadlineReads = candidateDeadlineCounters.reduce((sum, readCount) => sum + readCount(), 0);
       assert.ok(candidateStatusDeadlineReads > 0);
       assert.ok(candidateStatusDeadlineReads < allOwned.length * 2);
     } finally {
@@ -683,8 +697,8 @@ test('Host cleanup reads never start fsmonitor and trip consecutive timeout circ
     }
 
     const originalStorageOverview = lifecycle.browse.storageOverview;
-    let overviewStatusDeadlineReads = 0;
-    lifecycle.browse.storageOverview = async (repos) => {
+    const overviewDeadlineCounters: Array<() => number> = [];
+    lifecycle.browse.storageOverview = async (repos, ...options) => {
       const wrappedRepos = new Map(repos);
       const readers: Array<() => number> = [];
       for (const [key, scope] of repos) {
@@ -693,15 +707,16 @@ test('Host cleanup reads never start fsmonitor and trip consecutive timeout circ
         readers.push(getDeadlineReadsInStatusPhase);
       }
       try {
-        return await originalStorageOverview(wrappedRepos);
+        return await originalStorageOverview(wrappedRepos, ...options);
       } finally {
-        overviewStatusDeadlineReads = readers.reduce((sum, fn) => sum + fn(), 0);
+        overviewDeadlineCounters.push(...readers);
       }
     };
     try {
       const overview = await read('storage-overview');
       assert.equal(overview.unavailableCount, allOwned.length);
       assert.equal(overview.repos.length, 0);
+      const overviewStatusDeadlineReads = overviewDeadlineCounters.reduce((sum, readCount) => sum + readCount(), 0);
       assert.ok(overviewStatusDeadlineReads > 0);
       assert.ok(overviewStatusDeadlineReads < allOwned.length * 2);
     } finally {

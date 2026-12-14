@@ -1,10 +1,11 @@
 import { isWallpaperActive, useWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
 import type { ResolveChatServerMedia } from '@/chat/chatServerClient';
 import { canPostNewBotGroupTopic, canStopBotGroupSpeaker } from '@cindy/maker-shared/botGroupChat';
-import { canMentionAllInBotGroup, chatGroupOwnedCompanionLabels, interleaveBotGroupWork } from '@cindy/maker-shared/botGroupPresentation';
+import { canMentionAllInBotGroup, interleaveBotGroupWork } from '@cindy/maker-shared/botGroupPresentation';
 import type { BotGroupWorkRow } from './BotGroupWorkArea';
 import { ComposerPullThroughScrollView, useComposerPullThroughBridge } from './composerPullThrough';
 import { DockKeyboardBottomSpacer } from './ComposerDockKeyboardFollow';
+import { ChatSnowfall } from './ChatSnow';
 import { LegendList, type LegendListProps, type LegendListRef } from '@legendapp/list/react-native';
 import { mobileHistoryTopOffsetAdjustment } from './messageHistoryAnchor';
 import { ProcessDisclosureViewport, useProcessDisclosureViewport } from './useProcessDisclosureViewport';
@@ -30,6 +31,7 @@ import { BotGroupUnreadWindow, mergeBotGroupReadingFailures, mergeReadingMessage
 import { useSyncExternalStore, createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode, type RefObject } from 'react';
 import {
   ActivityIndicator,
+  Animated,
   Keyboard,
   KeyboardAvoidingView,
   BackHandler,
@@ -41,6 +43,7 @@ import {
   type NativeScrollEvent,
   type NativeSyntheticEvent,
 } from 'react-native';
+import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
 import { showConfirm } from '@/platform/chrome';
 import { AtSign, ChevronDown, ChevronRight, ChevronUp, MessageSquare, MessagesSquare, X } from 'lucide-react-native';
 import { NativeChromeBackButton } from '@/platform/chrome/NativeChromeBackButton';
@@ -146,6 +149,7 @@ import {
   KNOWN_BOT_GROUP_ALL_BOTS_LABELS,
   KNOWN_BOT_GROUP_ALL_LABELS,
   LEGACY_BOT_GROUP_ALL_BOTS_LABELS,
+  botGroupMemberMentionLabels,
   botGroupMentionDisplayName,
   type BotGroupMentionContext,
   type BotGroupMentionPoint,
@@ -173,6 +177,8 @@ import type { ResolveRemoteMediaFn } from './remoteMedia';
 import { useBotGroupChat } from './useBotGroupChat';
 import { useBotGroupRemoteMedia } from './useBotGroupRemoteMedia';
 import { botGroupRoute } from './botGroupNavigation';
+import { unpinMobileBotGroup } from './teammatePinStore';
+import { homeNavigationOwner } from './useHomeMode';
 import { incomingShareGroupDestination } from './incomingShare';
 import { BotGroupThreadEntry, BotGroupThreadFollow, BotGroupThreadShare, BotGroupThreadPosted } from './BotGroupThreadViews';
 import { toggleReaction, useOptimisticReactions } from '@/chat/optimisticReactions';
@@ -366,8 +372,10 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     setJumpTargetState(id);
     if (id) setJumpPass(pass => pass + 1);
   }, []);
-  const [highlight, setHighlight] = useState<{ id: string; mention: boolean } | null>(null);
+  const [highlight, setHighlight] = useState<{ id: string; mention: boolean; nonce: number } | null>(null);
+  const highlightNonceRef = useRef(0);
   const highlightId = highlight?.id ?? '';
+  const highlightNonce = highlight?.nonce ?? 0;
   const highlightIsMention = highlight?.mention ?? false;
   const locatingMention = useRef(false);
   const mentionPositionLocked = useRef(false);
@@ -503,13 +511,14 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   const freshMentions = mask.mentions.filter(mention => !dismissedMentions.has(mention.messageId));
   const mentionBatch = JSON.stringify(freshMentions.map(mention => mention.messageId).sort());
   const hintActive = focused && foreground && !threadRootId;
+  const persistMentionHint = group?.chatMode === 'topic' && group.conversationKind !== 'direct';
   const mentionVisit = useRef({ scope: mentionScope, active: false, generation: 0, batch: mentionBatch });
   if (mentionVisit.current.scope === mentionScope) mentionVisit.current.batch = mentionBatch;
   const dismissMentionBatch = () => mobileMentionDismissals.dismiss(mentionScope, JSON.parse(mentionBatch) as string[]);
   useEffect(() => {
     const visit = { scope: mentionScope, active: hintActive, generation: mentionVisit.current.generation + 1, batch: mentionBatch };
     mentionVisit.current = visit;
-    if (!hintActive) return;
+    if (!hintActive || persistMentionHint) return;
     return () => {
       const leaving = JSON.parse(visit.batch) as string[];
       queueMicrotask(() => {
@@ -518,12 +527,12 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
         }
       });
     };
-  }, [mentionScope, hintActive]);
+  }, [mentionScope, hintActive, persistMentionHint]);
   useEffect(() => {
-    if (!hintActive || mentionBatch === '[]') return;
+    if (!hintActive || persistMentionHint || mentionBatch === '[]') return;
     const timer = setTimeout(() => mobileMentionDismissals.dismiss(mentionScope, JSON.parse(mentionBatch) as string[]), GROUP_MENTION_HINT_MS);
     return () => clearTimeout(timer);
-  }, [mentionScope, hintActive, mentionBatch]);
+  }, [mentionScope, hintActive, persistMentionHint, mentionBatch]);
   const [diagram, setDiagram] = useState<{ owner: string; messageId: string; sourceMessageId: string; sourceContent: string; payload: MessagePayload } | null>(null);
   const openDiagram = useCallback((source: string, message: BotGroupMessageView) => setDiagram({
     owner: viewportOwner, messageId: message.id, sourceMessageId: message.threadShare?.messageId ?? message.id,
@@ -882,7 +891,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       && readingModeRef.current === readingMode;
     const complete = () => {
       if (!active() || restoring !== null) return;
-      setHighlight({ id, mention: isMention });
+      setHighlight({ id, mention: isMention, nonce: ++highlightNonceRef.current });
       resumeMentionReading(intent);
     };
     if (isMention && node && list) {
@@ -1130,10 +1139,12 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     if (hidePending.current) return;
     hidePending.current = true;
     const captured = currentHideScope;
+    const pinOwner = homeNavigationOwner(user);
     try {
       if (!await showConfirm({ title: t('groupChat.lifecycle.hide'), message: t('groupChat.lifecycle.hideNote'),
         cancelLabel: t('devices.common.cancel'), confirmLabel: t('groupChat.lifecycle.hide'), destructive: true }) || hideScope.current !== captured) return;
       await chat.act('hide');
+      if (pinOwner) void unpinMobileBotGroup(pinOwner, groupId);
       leaveCurrentChat(captured);
     } catch (error) { if (hideScope.current === captured) presentNativeInformationalAlert(botGroupActionErrorText(t, error, 'groupChat.lifecycle.failed')); }
     finally { hidePending.current = false; }
@@ -1363,6 +1374,10 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   const actionableThreads = useMemo(
     () => (canBrowseThreads ? (group?.threads ?? []).filter(thread => isBotGroupThreadActionable(thread) && !mask.mentions.some(mention => mention.threadRootId === thread.rootId)) : []),
     [canBrowseThreads, group?.threads, mask.mentions],
+  );
+  const threadListMessages = useMemo(
+    () => threadsOpen && separate && latestGroup ? mergeReadingMessages(page.messages, latestGroup.messages) : group?.messages,
+    [threadsOpen, separate, latestGroup, page.messages, group?.messages],
   );
   const hasUnreadThreads = canBrowseThreads && hasActionableGroupThreads(group?.threads);
   const openThreadsIndex = (filter?: BotGroupThreadFilter) => {
@@ -1705,7 +1720,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       unreadBoundary,
       olderError,
       highlightId,
-      highlightIsMention,
+      highlightNonce,
       retainMentionId: personalLocate.current === jumpTarget ? jumpTarget : highlightIsMention ? highlightId : undefined,
       onLocateMessage: locateMessage,
       onPendingAction: pendingAction,
@@ -1910,6 +1925,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     paddingRight: panePersistent ? 0 : insets.right,
   };
   return <RichContentContext.Provider value={richContent}><View style={[styles.flex, screenInsets]} testID="botGroup.screen">
+    <ChatSnowfall />
     {threadRootId ? <Stack.Screen options={{ gestureEnabled: previousIsGroup }} /> : null}
     {nativeHeader || systemBack ? null : <Stack.Screen options={{ headerShown: false }} />}
     {floatingHeader ? <>
@@ -1948,6 +1964,9 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
         threadReadSignature={group?.threadReadSignature}
         threadMutationSignature={group?.threadMutationSignature}
         threads={group?.threads ?? []}
+        round={chat.state.kind === 'ready' ? chat.state.group.round : undefined}
+        selfActorId={group?.selfActorId}
+        messages={threadListMessages}
         filter={threadListFilter}
         onFilterChange={setThreadListFilter}
         syncing={chat.threadsSyncing}
@@ -2133,19 +2152,56 @@ function BotGroupTimelineCell({ id, itemKey, bottomSpacing = spacing.xl, childre
   }}>{children}</View></GroupCellOriginal.Provider>;
 }
 
-function GroupMessageOriginal({ children, highlighted, continued = false, style, testID, messageId }: {
-  children: ReactNode; highlighted?: boolean; continued?: boolean; style?: import('react-native').StyleProp<import('react-native').ViewStyle>;
+function GroupMessageLocateHighlight({ messageId, continued, nonce }: { messageId: string; continued: boolean; nonce: number }) {
+  const styles = useThemedStyles(makeStyles);
+  const { colors, mode } = useTheme();
+  const reduceMotion = useReduceMotionEnabled();
+  const opacity = useRef(new Animated.Value(reduceMotion ? 1 : 0)).current;
+  useEffect(() => {
+    if (reduceMotion) {
+      opacity.setValue(1);
+      return;
+    }
+    opacity.setValue(0);
+    const fadeIn = Animated.timing(opacity, { toValue: 1, duration: 200, useNativeDriver: true });
+    let fadeOut: Animated.CompositeAnimation | null = null;
+    fadeIn.start();
+    const holdTimer = setTimeout(() => {
+      fadeOut = Animated.timing(opacity, { toValue: 0, duration: 640, useNativeDriver: true });
+      fadeOut.start();
+    }, 1360);
+    return () => {
+      clearTimeout(holdTimer);
+      fadeIn.stop();
+      fadeOut?.stop();
+    };
+  }, [opacity, reduceMotion, nonce]);
+  return (
+    <Animated.View
+      pointerEvents="none"
+      testID={`botGroup.highlight.${messageId}`}
+      style={[
+        styles.locatedMessageHighlight,
+        {
+          backgroundColor: `${colors.botUnread}${mode === 'dark' ? '29' : '1C'}`,
+          opacity,
+        },
+        continued && { left: BOT_GROUP_MESSAGE_AVATAR_SIZE + REPLY_AVATAR_GAP - spacing.sm },
+      ]}
+    />
+  );
+}
+
+function GroupMessageOriginal({ children, highlighted, highlightNonce = 0, continued = false, style, testID, messageId }: {
+  children: ReactNode; highlighted?: boolean; highlightNonce?: number; continued?: boolean; style?: import('react-native').StyleProp<import('react-native').ViewStyle>;
   testID?: string; messageId: string;
 }) {
-  const styles = useThemedStyles(makeStyles);
   const register = useContext(GroupCellOriginal);
   const ref = useRef<NativeMessageView>(null);
   const measure = useCallback(() => { if (ref.current) register?.(ref.current); }, [register]);
   useLayoutEffect(measure, [measure]);
   return <View ref={ref} collapsable={false} style={style} testID={testID ?? `botGroup.original.${messageId}`} onLayout={measure}>
-    {highlighted && <View pointerEvents="none" testID={`botGroup.highlight.${messageId}`} style={[
-      styles.locatedMention, continued && { left: BOT_GROUP_MESSAGE_AVATAR_SIZE + REPLY_AVATAR_GAP },
-    ]} />}
+    {highlighted && <GroupMessageLocateHighlight messageId={messageId} continued={continued} nonce={highlightNonce} />}
     {children}
   </View>;
 }
@@ -2214,7 +2270,7 @@ function BotGroupVirtualList({ data, extraData, renderItem, keyExtractor, bottom
 
 export const BotGroupTimeline = memo(function BotGroupTimeline({
   group, workRows = [], deviceId, online, identityFor, resolveMedia, resolveServerMedia, loadOlder, loadingOlder, continuing, planPending, onContinue, onPlanAction, onEditStep,
-  onMessageLayout, onOriginalLayout, onLocateMessage, highlightId, highlightIsMention = false, retainMentionId, onReply, onOpenThread, threadRootId, pending = EMPTY_PENDING, onPendingAction, onOpenDiagram, onChooseComputer, active = true,
+  onMessageLayout, onOriginalLayout, onLocateMessage, highlightId, highlightNonce = 0, retainMentionId, onReply, onOpenThread, threadRootId, pending = EMPTY_PENDING, onPendingAction, onOpenDiagram, onChooseComputer, active = true,
   onOpenTopic, onRevealShare, onShare, onDeleteMessage, onReact, onLoadReactors, sharedReplies, readBefore, unreadBoundary, earlierRead = false, olderError, onRetrySource, onShareImage, selectedImages, imageShareBusy, onMentionMember, onInspectFailures,
 }: {
   group: BotGroupRemoteChatData;
@@ -2237,7 +2293,7 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
   onOriginalLayout?: GroupOriginalLayout;
   onLocateMessage?: (id: string) => void;
   highlightId?: string;
-  highlightIsMention?: boolean;
+  highlightNonce?: number;
   retainMentionId?: string;
   onReply?: (message: BotGroupMessageView) => void;
   onMentionMember?: (botId: string) => void;
@@ -2337,8 +2393,7 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
       ],
     };
   }, [allLabel, allBotsLabel, activeLocale]);
-  const mentionLabels = useMemo(() => [...broadcastLabels.all, ...broadcastLabels.bots, ...group.members.flatMap(member =>
-    [member.name, botGroupMentionDisplayName(member), member.nickname || member.displayName || member.name, ...chatGroupOwnedCompanionLabels(member)])], [broadcastLabels, group.members]);
+  const mentionLabels = useMemo(() => [...broadcastLabels.all, ...broadcastLabels.bots, ...group.members.flatMap(botGroupMemberMentionLabels)], [broadcastLabels, group.members]);
   const [mentioned, setMentioned] = useState<{ groupId: string; botId: string; anchor: BotGroupMentionPoint } | null>(null);
   const onMentionPress = useCallback<BotGroupMentionContext['onPress']>((member, anchor) => {
     if (anchor) setMentioned({ groupId: group.id, botId: member.botId, anchor });
@@ -2399,7 +2454,7 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
       now: timelineDay,
     },
   ), [displayMessages, firstNewId, threadRootId, timelineDay]);
-  const listExtraData = useMemo(() => ({ firstNewId, highlightId, highlightIsMention, expandedJoinedIds, timelineDay }), [firstNewId, highlightId, highlightIsMention, expandedJoinedIds, timelineDay]);
+  const listExtraData = useMemo(() => ({ firstNewId, highlightId, highlightNonce, expandedJoinedIds, timelineDay }), [firstNewId, highlightId, highlightNonce, expandedJoinedIds, timelineDay]);
   const threadBoundary = <View style={styles.threadBoundary} testID="botGroup.thread.separator">
     <View style={styles.threadMeta}>
       <Text style={styles.threadCaption}>{root?.replyCount !== undefined ? t('groupChat.thread.replyCount', { count: root.replyCount }) : t('groupChat.thread.replies')}</Text>
@@ -2536,7 +2591,8 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
       ) : undefined;
       const itemNode = (
         <BotGroupTimelineItem onChooseComputer={group.assistantComputers && !group.assistantDeviceId ? onChooseComputer : undefined} groupId={group.id} historyRevision={group.historyRevision}
-          highlighted={highlightIsMention && message.id === highlightId}
+          highlighted={message.id === highlightId}
+          highlightNonce={message.id === highlightId ? highlightNonce : 0}
           topicCardMode={topicCardMode}
           onOpenTopicCard={topicCardMode && !selectedImages && !queued && onOpenThread ? () => onOpenThread(message) : undefined}
           footer={messageFooter}
@@ -2607,7 +2663,7 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
   const renderEntry = ({ item, index }: { item: GroupTimelineEntry; index: number }) => {
     const message = item.kind === 'message';
     return <View testID={message ? undefined : 'botGroup.work'}
-      style={[message && styles.item, message && !highlightIsMention && item.value.id === highlightId && styles.locatedMessage]}>
+      style={message ? styles.item : undefined}>
       {message ? renderMessage(item, index) : item.value.node}
     </View>;
   };
@@ -2709,7 +2765,7 @@ function MobileTopicCardBody({ children }: { children: ReactNode }) {
 }
 
 function BotGroupTimelineItem({
-  groupId, historyRevision, message, footer, shareThreadHeader, onLongPressMessage, highlighted = false, topic = false, isRoot = false, topicCardMode = false, onOpenTopicCard, onRetrySource, continued = false, inlineDate = false, repeatsOwnMinute, timelineDay, dateLabels, quoteDisplay, onLocateQuote, member, members, deviceId, online, identityFor, mentionLabels, mentionContext, resolveMedia, resolveServerMedia, canContinue, continuing, onContinue,
+  groupId, historyRevision, message, footer, shareThreadHeader, onLongPressMessage, highlighted = false, highlightNonce = 0, topic = false, isRoot = false, topicCardMode = false, onOpenTopicCard, onRetrySource, continued = false, inlineDate = false, repeatsOwnMinute, timelineDay, dateLabels, quoteDisplay, onLocateQuote, member, members, deviceId, online, identityFor, mentionLabels, mentionContext, resolveMedia, resolveServerMedia, canContinue, continuing, onContinue,
   plan, planMessages, runningSince, planActionable, planReassignable, planPending, onPlanAction, onEditStep, onPlanAutoContinue, onOpenDiagram, onChooseComputer, onMentionMember, assistantEnabled, interactive = true, active = true,
   joinedNames, joinedExpanded = false, onToggleJoinedExpanded,
 }: {
@@ -2718,6 +2774,7 @@ function BotGroupTimelineItem({
   groupId: string;
   historyRevision?: string;
   highlighted?: boolean;
+  highlightNonce?: number;
   onOpenDiagram?: (source: string) => void;
   onMentionMember?: (botId: string) => void;
   interactive?: boolean;
@@ -2872,7 +2929,7 @@ function BotGroupTimelineItem({
   if (!topicCard && (!message.threadShare || authoredShare) && message.kind === 'message' && message.authorKind === 'user' && message.isSelf !== false) {
     const bubble = !!messageTitle || !!quoteDisplay || !!shareThreadHeader || content.trim().length > 0 || attachments.length === 0;
     const compact = !messageTitle && !quoteDisplay && !shareThreadHeader && content.length <= COMPACT_BUBBLE_MAX_CHARS && !content.includes('\n');
-    return <GroupMessageOriginal highlighted={highlighted} style={styles.userRow} testID="botGroup.message.user" messageId={message.id}>
+    return <GroupMessageOriginal highlighted={highlighted} highlightNonce={highlightNonce} style={styles.userRow} testID="botGroup.message.user" messageId={message.id}>
       <View style={styles.userColumn}>
         {headerTime && (inlineDate || !repeatsOwnMinute) ? <Text numberOfLines={1} style={styles.messageTime} testID="botGroup.selfInlineTime">{headerTime}</Text> : null}
         <BotGroupPressableMessage
@@ -2918,13 +2975,13 @@ function BotGroupTimelineItem({
           }))}
           actionable={planActionable} reassignable={planReassignable} pending={planPending}
           onStart={() => onPlanAction('start')} onDismiss={() => onPlanAction('dismiss')} onEditStep={onEditStep} onAutoContinueChange={onPlanAutoContinue} /> : null;
-  if (message.kind === 'plan' && plan?.kind === 'talk') return <View style={styles.botRow} testID="botGroup.message.plan">
+  if (message.kind === 'plan' && plan?.kind === 'talk') return <GroupMessageOriginal highlighted={highlighted} highlightNonce={highlightNonce} style={styles.botRow} testID="botGroup.message.plan" messageId={message.id}>
     <View style={styles.avatarSpacer} />
     <View style={styles.botColumn}>
       {inlineDate && headerTime ? <Text numberOfLines={1} style={styles.messageTime}>{headerTime}</Text> : null}
       {planCard}
     </View>
-  </View>;
+  </GroupMessageOriginal>;
   const isPlanCard = message.kind === 'plan';
   const isOtherHuman = !isPlanCard && message.authorKind === 'user' && message.isSelf === false;
   const organizer = isPlanCard ? members.find(candidate => candidate.botId === plan?.organizerBotId) : undefined;
@@ -2941,7 +2998,7 @@ function BotGroupTimelineItem({
   </BotGroupAuthorAvatar>;
   if (isPlanCard || message.maskAttribution) continued = false;
   if (isPlanCard) {
-    return <View style={[styles.botRow, continued && styles.botRowContinued]} testID="botGroup.message.plan">
+    return <GroupMessageOriginal highlighted={highlighted} highlightNonce={highlightNonce} style={[styles.botRow, continued && styles.botRowContinued]} testID="botGroup.message.plan" messageId={message.id}>
       {authorAvatar}
       <View style={styles.botColumn}>
         <View style={[styles.authorRow, topic && styles.topicAuthorRow]}>
@@ -2954,15 +3011,21 @@ function BotGroupTimelineItem({
           deviceId={member?.homeDeviceId || deviceId || ''} /> : null}
         {planCard}
       </View>
-    </View>;
+    </GroupMessageOriginal>;
   }
   if (topicCard) {
     const replyCount = message.replyCount ?? 0;
-    return <GroupMessageOriginal highlighted={highlighted} style={styles.topicCardRow} testID="botGroup.topicCard" messageId={message.id}>
+    const isSelfTopic = message.authorKind === 'user' && message.isSelf !== false;
+    const topicUnreadCount = message.threadUnread?.count ?? 0;
+    const topicUnreadMentioned = message.threadUnread?.mentioned === true;
+    return <GroupMessageOriginal highlighted={highlighted} highlightNonce={highlightNonce} style={styles.topicCardRow} testID="botGroup.topicCard" messageId={message.id}>
       {authorAvatar}
       <View style={styles.topicCardColumn}>
         <View style={styles.authorRow}>
           <Text numberOfLines={1} style={styles.authorName}>{authorDisplayName || author.name}</Text>
+          {isSelfTopic ? <View style={styles.departmentPill} testID="botGroup.topicCard.selfTag">
+            <Text numberOfLines={1} style={styles.departmentText}>{t('groupChat.mask.catchup.me')}</Text>
+          </View> : null}
           {isOtherHuman && member?.external === true ? <BotGroupExternalBadge /> : null}
           {isOtherHuman && member?.department ? <View style={styles.departmentPill} testID="botGroup.author.department">
             <Text numberOfLines={1} style={styles.departmentText}>{member.department}</Text>
@@ -3013,6 +3076,17 @@ function BotGroupTimelineItem({
               <Text style={replyCount > 0 ? styles.topicCardFooterCount : styles.topicCardFooterLabel}>
                 {replyCount > 0 ? t('groupChat.thread.replies', { count: replyCount }) : t('groupChat.topicCard.replyTopic')}
               </Text>
+              {replyCount > 0 && topicUnreadMentioned ? (
+                <View style={styles.topicCardUnreadPill} testID="botGroup.topicCard.unreadMention">
+                  <View style={styles.topicCardUnreadDot} />
+                  <Text style={styles.topicCardUnreadText}>{t('groupChat.thread.mentioned')}</Text>
+                </View>
+              ) : null}
+              {replyCount > 0 && topicUnreadCount > 0 ? (
+                <View style={styles.topicCardUnreadPill} testID="botGroup.topicCard.unreadCount">
+                  <Text style={styles.topicCardUnreadText}>{t('groupChat.thread.newReplies', { count: topicUnreadCount })}</Text>
+                </View>
+              ) : null}
             </View>
             {replyCount > 0 ? <View style={styles.topicCardFooterRight}>
               <Text style={styles.topicCardFooterAction}>{t('groupChat.topicCard.replyTopic')}</Text>
@@ -3024,7 +3098,7 @@ function BotGroupTimelineItem({
     </GroupMessageOriginal>;
   }
   return <View style={[styles.botBlock, continued && styles.botRowContinued]} testID="botGroup.message.bot">
-    <GroupMessageOriginal highlighted={highlighted} continued={continued} style={styles.botRow} messageId={message.id}>
+    <GroupMessageOriginal highlighted={highlighted} highlightNonce={highlightNonce} continued={continued} style={styles.botRow} messageId={message.id}>
       {continued ? <View style={styles.avatarSpacer} /> : authorAvatar}
       <View style={styles.botColumn}>
         <BotGroupPressableMessage
@@ -3142,8 +3216,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   mentionHintText: { color: colors.textPrimary, fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, flexShrink: 1 },
   mentionHintDot: { width: 6, height: 6, backgroundColor: colors.botUnread, borderRadius: radius.pill },
   mentionHintClose: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
-  locatedMessage: { backgroundColor: colors.surfaceElevated, borderRadius: radius.container },
-  locatedMention: { position: 'absolute', top: -4, bottom: -4, left: 0, right: 0, backgroundColor: colors.surfaceElevated, borderRadius: radius.container, boxShadow: [{ offsetX: 0, offsetY: 0, blurRadius: spacing.md, color: colors.homeDrawerShadow }] },
+  locatedMessageHighlight: { position: 'absolute', top: -4, bottom: -4, left: -spacing.sm, right: -spacing.sm, borderRadius: radius.container },
   replyDraft: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm,
     backgroundColor: colors.surfaceElevated, borderColor: colors.border, borderWidth: StyleSheet.hairlineWidth,
     borderRadius: radius.container, marginHorizontal: spacing.md, marginBottom: spacing.xs,
@@ -3220,11 +3293,14 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   topicCardReactions: { paddingHorizontal: spacing.md },
   topicCardFooter: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 44, paddingHorizontal: spacing.md, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
   topicCardFooterPressed: { backgroundColor: colors.surfaceChip },
-  topicCardFooterLeft: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, flexShrink: 1 },
+  topicCardFooterLeft: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: spacing.xs, flexShrink: 1 },
   topicCardFooterRight: { flexDirection: 'row', alignItems: 'center', gap: 2, flexShrink: 0 },
   topicCardFooterCount: { color: colors.textPrimary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.semibold, fontVariant: ['tabular-nums'] },
   topicCardFooterLabel: { color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
   topicCardFooterAction: { color: colors.textTertiary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
+  topicCardUnreadPill: { flexDirection: 'row', alignItems: 'center', gap: 4, borderRadius: radius.pill, paddingHorizontal: spacing.xs + 2, paddingVertical: 1, backgroundColor: colors.surfaceChip },
+  topicCardUnreadDot: { width: 6, height: 6, borderRadius: radius.pill, backgroundColor: colors.botUnread },
+  topicCardUnreadText: { color: colors.textPrimary, fontSize: typeScale.micro, lineHeight: lineHeight.micro, fontWeight: fontWeight.medium, fontVariant: ['tabular-nums'] },
   userBubble: { ...messageBubbleBase, ...userMessageBubble(colors) },
   userBubbleCompact: compactMessageBubble,
   botBlock: { gap: spacing.xs },
