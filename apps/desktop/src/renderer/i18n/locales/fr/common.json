@@ -18638,6 +18638,7 @@
       "retryFailed": "La transmission est toujours impossible. Vérifiez que l'ordinateur source est en ligne."
     },
     "failedSamplingAttempt": "Cette réponse n'a pas abouti. Son contenu est fourni à titre indicatif uniquement.",
+    "loadFollowingMessages": "Charger les messages suivants",
     "jumpToBottom": "Aller en bas",
     "prevMessageJump": "Aller au prompt précédent : {{preview}}",
     "sessionLoading": "Chargement de la tâche",

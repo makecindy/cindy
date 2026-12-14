@@ -18638,6 +18638,7 @@
       "retryFailed": "A entrega continua indisponível. Verifique se o computador de origem está online."
     },
     "failedSamplingAttempt": "Esta resposta não foi concluída. O seu conteúdo serve apenas de referência.",
+    "loadFollowingMessages": "Carregar mensagens seguintes",
     "jumpToBottom": "Ir para o fim",
     "prevMessageJump": "Ir para o pedido anterior: {{preview}}",
     "sessionLoading": "A carregar tarefa",

@@ -18396,6 +18396,7 @@
       "retryFailed": "暫不能交付，請確認生圖之機在線。"
     },
     "failedSamplingAttempt": "此答未竟，所言僅供參酌。",
+    "loadFollowingMessages": "續載後文",
     "jumpToBottom": "至底",
     "prevMessageJump": "至上一問：{{preview}}",
     "askUserQuestion": {

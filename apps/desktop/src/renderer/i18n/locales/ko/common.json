@@ -18404,6 +18404,7 @@
       "retryFailed": "전달할 수 없습니다. 이미지를 생성한 컴퓨터가 온라인인지 확인해 주세요."
     },
     "failedSamplingAttempt": "완료되지 않은 답변입니다. 내용은 참고용으로만 확인해 주세요.",
+    "loadFollowingMessages": "이후 메시지 불러오기",
     "jumpToBottom": "맨 아래로 이동",
     "prevMessageJump": "이전 질문으로 이동: {{preview}}",
     "sessionLoading": "작업 불러오는 중",

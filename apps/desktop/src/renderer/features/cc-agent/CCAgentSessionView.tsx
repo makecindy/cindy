@@ -1,3 +1,5 @@
+import { extendSessionHistoryLocation, locateSessionHistoryHit, type SessionHistoryLocation } from './lib/sessionHistoryLocation';
+import { SessionHistorySearch } from './SessionHistorySearch';
 import { manualQueueMergeRunLengths } from '../../../shared/manualQueueMerge';
 import { SessionRightSidebarRegistration } from './SessionRightSidebarRegistration';
 import { WinterSnow } from '@/components/xmas/WinterDecor';
@@ -1615,11 +1617,61 @@ function CCAgentSessionContent({
     workerRouteChecked,
   ]);
 
+  const sideChatCreatedAt = session?.source === 'side-chat' || session?.sideChatPromoted ? session.createdAt : undefined;
+  const searchBoundary = sideChatCreatedAt ? Date.parse(sideChatCreatedAt) : undefined;
+  const isBotSearch = Boolean(botChatIdentity);
+  const searchGeneration = useRef(0);
+  const [readingLocation, setReadingLocation] = useState<SessionHistoryLocation | null>(null);
+  const readingRef = useRef<SessionHistoryLocation | null>(null);
+  const changeReadingLocation = useCallback((next: SessionHistoryLocation | null) => {
+    if (readingRef.current !== next) readingRef.current?.section.setActive(false);
+    readingRef.current = next;
+    setReadingLocation(next);
+  }, []);
+  useLayoutEffect(() => {
+    changeReadingLocation(null);
+    return () => {
+      searchGeneration.current++;
+      readingRef.current?.section.setActive(false);
+      readingRef.current = null;
+    };
+  }, [sessionId, session?.clearedAt, searchBoundary, isBotSearch, changeReadingLocation]);
+  const resumeTimeline = useCallback(async (anchor?: ChatMessage) => {
+    const reading = readingRef.current;
+    if (!reading) return;
+    const generation = ++searchGeneration.current;
+    const current = () => generation === searchGeneration.current && reading === readingRef.current;
+    if (anchor?.createdAt) {
+      const outcome = await extendSessionHistoryLocation(reading, anchor, current);
+      if (!current() || outcome === 'extended') return;
+      if (!outcome) throw new Error('History sections no longer overlap');
+      requestFocusMessage(anchor.clientId);
+    } else {
+      const latest = makerChatStore.getSnapshot(reading.sessionId).messages.at(-1);
+      if (latest) requestFocusMessage(latest.clientId);
+      else setFocusedMessageTarget(null);
+    }
+    changeReadingLocation(null);
+  }, [changeReadingLocation, requestFocusMessage]);
   useEffect(() => {
     if (!sessionId) return;
     let cancelled = false;
-    const unsubscribe = subscribeChatTaskFocus((focusSessionId, clientId) => {
+    const unsubscribe = subscribeChatTaskFocus((focusSessionId, clientId, source) => {
       if (cancelled || focusSessionId !== sessionId) return;
+      const generation = ++searchGeneration.current;
+      const current = () => !cancelled && generation === searchGeneration.current;
+      if (source === 'history-search') {
+        void locateSessionHistoryHit(sessionId, clientId, searchBoundary, isBotSearch, readingRef.current, current)
+          .then(result => {
+            if (!current()) return;
+            if (!result) throw new Error('Search hit unavailable');
+            changeReadingLocation(result.location);
+            requestFocusMessage(clientId);
+          })
+          .catch(() => { if (current()) toast.error(t('ccAgent.search.jumpFailed')); });
+        return;
+      }
+      changeReadingLocation(null);
       if (hasChatTaskFocusTarget(makerChatStore.getSnapshot(sessionId), clientId)) {
         requestFocusMessage(clientId);
         return;
@@ -1627,7 +1679,7 @@ function CCAgentSessionContent({
       void makerChatStore
         .loadAroundMessageClientId(sessionId, clientId, { radius: 60 })
         .then((message) => {
-          if (cancelled) return;
+          if (!current()) return;
           if (message || hasChatTaskFocusTarget(makerChatStore.getSnapshot(sessionId), clientId)) {
             requestFocusMessage(message?.clientId ?? clientId);
             return;
@@ -1635,7 +1687,7 @@ function CCAgentSessionContent({
           toast.error(t('ccAgent.search.jumpFailed'));
         })
         .catch((err) => {
-          if (cancelled) return;
+          if (!current()) return;
           if (hasChatTaskFocusTarget(makerChatStore.getSnapshot(sessionId), clientId)) {
             requestFocusMessage(clientId);
             return;
@@ -1648,7 +1700,7 @@ function CCAgentSessionContent({
       cancelled = true;
       unsubscribe();
     };
-  }, [requestFocusMessage, sessionId, t]);
+  }, [requestFocusMessage, sessionId, t, searchBoundary, isBotSearch, changeReadingLocation]);
 
   useEffect(() => {
     if (!ownsWindowRoute || !session || !sessionId || isOrcaMode || isCompactRail) return;
@@ -6457,7 +6509,6 @@ function CCAgentSessionContent({
     shareSelectionStore.exitIfNotSession(sessionId);
   }, [sessionId]);
 
-  const sideChatCreatedAt = session?.source === 'side-chat' || session?.sideChatPromoted ? session.createdAt : undefined;
   const firstMessagePreview = creationPreview?.message ?? (worktreeCreation?.status === 'creating' ? worktreeCreation.message : undefined);
   const sideChatMessages = useMemo(
     () => computeSideChatVisibleMessages(
@@ -6816,6 +6867,8 @@ function CCAgentSessionContent({
     <BotChatQuoteProvider value={botChatQuote}>
     <MessageReadAloudContext.Provider value={messageReadAloud.value}>
     <SessionMessageStream
+      readingLocation={readingLocation?.sessionId === sessionId ? readingLocation : null}
+      onResumeTimeline={resumeTimeline}
       liveSessionId={confirmedSessionId}
       liveChatRealtime={chatRealtime}
       sideChatCreatedAt={sideChatCreatedAt}
@@ -7881,6 +7934,12 @@ function CCAgentSessionContent({
       ref={containerRef}
       className={cn('relative h-full w-full', isCompact && 'chat-rail-compact')}
     >
+      {viewVisible && paneFocused && sessionId && navigationMode !== 'sidebar-embedded' && (
+        <SessionHistorySearch key={sessionId} sessionId={sessionId}
+          fromMsInclusive={sideChatCreatedAt ? Date.parse(sideChatCreatedAt) : undefined}
+          historyRevision={isStreaming ? undefined : timelineMessages}
+          botConversation={Boolean(botChatIdentity)} />
+      )}
       <SessionNavigationModeProvider
         mode={navigationMode}
         onSessionNavigate={onSessionNavigate}

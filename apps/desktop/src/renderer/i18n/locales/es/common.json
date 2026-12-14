@@ -18638,6 +18638,7 @@
       "retryFailed": "La entrega aún no está disponible. Comprueba que la computadora de origen esté en línea."
     },
     "failedSamplingAttempt": "Esta respuesta no se completó. Su contenido es solo de referencia.",
+    "loadFollowingMessages": "Cargar mensajes posteriores",
     "jumpToBottom": "Saltar al fondo",
     "prevMessageJump": "Ir al prompt anterior: {{preview}}",
     "sessionLoading": "Cargando tarea",
