@@ -494,6 +494,7 @@ export interface OrcaWorkerCreationDeps {
     role: string;
     workingDir?: string;
     worktree?: WorkerOwnedWorktree;
+    recovered?: boolean;
     assertLease?: () => void;
     companion?: OrcaRemoteWorkerCompanionSummary;
   }): Promise<void | { recovered: true }>;
@@ -1053,7 +1054,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
           label,
           role,
           ...(opened.workingDir ? { workingDir: opened.workingDir } : {}),
-          ...(opened.worktree ? { worktree: opened.worktree, assertLease: params.assertLease } : {}),
+          ...(opened.worktree ? { worktree: opened.worktree, recovered: opened.recovered, assertLease: params.assertLease } : {}),
           ...(opened.companion ? { companion: opened.companion } : {}),
         });
         if (registration?.recovered) recovered = true;

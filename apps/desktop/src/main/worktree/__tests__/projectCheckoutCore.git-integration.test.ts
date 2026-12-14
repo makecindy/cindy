@@ -1,8 +1,12 @@
 import Database from 'better-sqlite3';
-import { getTableColumns } from 'drizzle-orm';
+import { getTableColumns, getTableName } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { createOrcaLifecycleService, type OrcaLifecycleDeps } from '../../maker-ipc/orcaLifecycleService';
+import { buildOrcaLeadSessionSnapshot, createOrcaWorkerCreationService, type OrcaWorkerCreationDeps } from '../../maker-ipc/orcaWorkerCreationService';
+import { createOrcaRemoteWorkers } from '../../maker-ipc/orcaRemoteWorkers';
+import { getActiveTeamByLead } from '../../localDb/orcaTeamStore';
 import type { OpenOwnedWorker } from '../../maker-ipc/orcaRemoteWorkerWorktreeCore.js';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
@@ -28,6 +32,7 @@ import { prepareProjectCheckout } from '../projectCheckoutCore';
 import { createWorktree, removeWorktreeForSession, restoreReservation } from '../WorktreeManager';
 import { configureWorktreeManagerPorts } from '../WorktreeManagerPorts';
 import { getForRead } from '../worktreeStore';
+import { readRecycleRecord } from '../recycleJournal';
 
 vi.mock('../liveSessionRefs', async (load) => ({
   ...await load<typeof import('../liveSessionRefs')>(),
@@ -529,6 +534,7 @@ it('preserves a registered checkout and moved branch when recovery runs after th
 async function withOwnedWorkerReceiver<T>(
   run: (receiver: ReturnType<typeof createOwnedWorkerReceiverHandler>, db: Database.Database, isRunning: () => boolean,
     setRuntime: (id: string, running: boolean) => void) => Promise<T>,
+  beforeStart?: () => void,
 ): Promise<T> {
   const sqlite = new Database(':memory:');
   const columns = Object.values(getTableColumns(schema.sessions)).map(({ name }) =>
@@ -548,6 +554,7 @@ async function withOwnedWorkerReceiver<T>(
       recycle: (meta, options, check) => createScopedDesktopRecycler(check).recycleManagedWorktree(meta, options),
       async start(request, checkout, check, insert) {
         check();
+        beforeStart?.();
         const row = sessionCreateToRow(request.sessionId, {
           title: request.title, agentKind: 'codex', model: 'test-model',
           workingDir: checkout.path, workspaceKind: 'project',
@@ -672,9 +679,117 @@ it('does not replay a READY receipt for a missing checkout or a lost runtime', a
     await expect(receiver(open)).resolves.toMatchObject({ state: 'pending' });
     expect(isRunning()).toBe(false);
     setRuntime(identity.sessionId, true);
-    await expect(receiver(open)).resolves.toMatchObject({ state: 'pending' });
+    await expect(receiver(open)).resolves.toMatchObject({ state: 'ready' });
     expect(sqlite.prepare('SELECT COUNT(*) FROM sessions').pluck().get()).toBe(1);
   });
+}, 30_000);
+
+it('reattaches the original Lead member with no database writes or first task after the target loses its runtime', async () => {
+  const source = await reserve();
+  await withOwnedWorkerReceiver(async (receiver, sqlite, _isRunning, setRuntime) => {
+    const identity = { sessionId: 'restart-recover', workerId: 'worker-recover', teamId: 'team-recover', leadSessionId: 'lead' };
+    const opened = await receiver({
+      ...identity, action: 'open', agentKind: 'codex', permissionMode: 'auto', workingDir: source.repo,
+      title: 'Worker', lead: { leadSessionId: 'lead', leadTitle: 'Lead', workerLabel: 'dev' },
+    });
+    if (opened.state !== 'ready') throw new Error('Expected completed checkout');
+    setRuntime(identity.sessionId, false);
+    await expect(receiver({ ...identity, action: 'status' })).resolves.toMatchObject({ state: 'pending' });
+
+    for (const table of [schema.orcaTeams, schema.orcaWorkers]) {
+      const columns = Object.values(getTableColumns(table)).map(({ name }) => name === 'id' ? 'id TEXT PRIMARY KEY' : '"' + name + '"');
+      sqlite.exec('CREATE TABLE ' + getTableName(table) + ' (' + columns.join(', ') + ')');
+    }
+    const proxySessionId = 'attached-proxy';
+    const deviceId = 'worker-desktop';
+    sqlite.prepare("INSERT INTO sessions (id,status) VALUES (?,'active')").run(proxySessionId);
+    sqlite.prepare("INSERT INTO orca_teams (id,lead_session_id,status) VALUES (?,?,'active')").run(identity.teamId, identity.leadSessionId);
+    sqlite.prepare(`INSERT INTO orca_workers
+      (id,team_id,session_id,execution_device_id,remote_session_id,label,worktree_branch,status)
+      VALUES (?,?,?,?,?,'dev',?,'idle')`).run(identity.workerId, identity.teamId, proxySessionId, deviceId, identity.sessionId, opened.branch);
+    const before = sqlite.prepare('SELECT total_changes()').pluck().get();
+
+    const ledger = createOwnedWorkerLedger(captureDesktopOwnedWorkerAccount().file, guard);
+    ledger.update(draft => {
+      draft.lead[identity.sessionId] = {
+        ...identity, deviceId, proxySessionId, label: 'dev', phase: 'opening', signature: 'original-request', ready: opened,
+      };
+    }, guard);
+    const invoke = vi.fn(async (_device, request, check) => {
+      check();
+      return { ok: true as const, result: await receiver(request) };
+    });
+    const workers = createOrcaRemoteWorkers({
+      ownedWorktrees: { ledger: () => ledger, captureWrite: () => guard, withLeadLock: withSendToSessionLock, invoke },
+      remoteInvoke: vi.fn(async () => { throw new Error('Reattachment must not need the execution computer'); }),
+      listDevices: async () => ({ devices: [] }),
+      getTeamService: () => null, notifyBlockedInput: vi.fn(), broadcastOrcaWorkerChanged: vi.fn(),
+      readLeadTitle: async () => 'Lead', log: { info: vi.fn(), warn: vi.fn() },
+    });
+    const creationPorts = {
+      getActiveTeamByLead, getLeadSessionRow: async () => buildOrcaLeadSessionSnapshot({
+        id: identity.leadSessionId, agentKind: 'codex', workingDir: source.repo, permissionMode: 'auto',
+        workspaceKind: 'project', model: 'test-model', effort: null,
+      }),
+      readCollaborationSettings: async () => ({ workerSoftLimit: 5, workerHardLimit: 10 }),
+      findPendingOwnedWorker: workers.findPendingOwnedWorker, admitRemoteWorktreeCreation: () => guard,
+      openRemoteWorker: workers.openRemoteWorker, recordRemoteWorker: workers.recordRemoteWorker, discardRemoteWorker: workers.discardRemoteWorker,
+    } satisfies Pick<OrcaWorkerCreationDeps, 'getActiveTeamByLead' | 'getLeadSessionRow' | 'readCollaborationSettings' |
+      'findPendingOwnedWorker' | 'admitRemoteWorktreeCreation' | 'openRemoteWorker' | 'recordRemoteWorker' | 'discardRemoteWorker'>;
+    const creation = createOrcaWorkerCreationService(creationPorts as unknown as OrcaWorkerCreationDeps);
+    const dispatchWorkerTask = vi.fn<OrcaLifecycleDeps['dispatchWorkerTask']>();
+    const lifecyclePorts = {
+      getActiveTeamByLead, getWorkerPermissionMode: () => 'auto',
+      createWorkerInTeam: (params, check) => creation.createWorker(params, check),
+      dispatchWorkerTask,
+    } satisfies Pick<OrcaLifecycleDeps, 'getActiveTeamByLead' | 'getWorkerPermissionMode' | 'createWorkerInTeam' | 'dispatchWorkerTask'>;
+    const lifecycle = createOrcaLifecycleService(lifecyclePorts as unknown as OrcaLifecycleDeps);
+
+    await expect(lifecycle.createWorker({
+      leadSessionId: identity.leadSessionId, role: 'developer', label: 'dev', agent: 'codex',
+      executionDeviceId: deviceId, workingDir: source.repo, worktree: {}, initialTask: 'Review the project',
+    })).resolves.toMatchObject({ ok: true, recovered: true, workerSessionId: proxySessionId, workerId: identity.workerId });
+    expect(ledger.read().lead[identity.sessionId]?.phase).toBe('attached');
+    expect(sqlite.prepare('SELECT total_changes()').pluck().get()).toBe(before);
+    expect(invoke).not.toHaveBeenCalled();
+    expect(dispatchWorkerTask).not.toHaveBeenCalled();
+  });
+}, 30_000);
+
+it.each(['archive', 'abandon'] as const)('preserves a directory substituted at the same path before %s', async action => {
+  const source = await reserve();
+  const failStart = action === 'abandon' ? () => { throw new Error('Start interrupted'); } : undefined;
+  await withOwnedWorkerReceiver(async (receiver, sqlite) => {
+    const identity = { sessionId: 'substituted-' + action, workerId: 'worker', teamId: 'team', leadSessionId: 'lead' };
+    const request = {
+      ...identity, action: 'open', agentKind: 'codex', permissionMode: 'auto', workingDir: source.repo,
+      title: 'Worker', lead: { leadSessionId: 'lead', leadTitle: 'Lead', workerLabel: 'dev' },
+    };
+    if (failStart) await expect(receiver(request)).rejects.toThrow('Start interrupted');
+    else await expect(receiver(request)).resolves.toMatchObject({ state: 'ready' });
+    const meta = getForRead(identity.sessionId)!;
+    const moved = meta.path + '-original';
+    await fs.rename(meta.path, moved);
+    await fs.mkdir(meta.path);
+    await fs.writeFile(path.join(meta.path, 'foreign.txt'), 'preserve replacement bytes');
+    const refs = git(source.repo, 'for-each-ref', 'refs/cindy/worktree-recovery/');
+    await expect(receiver({ ...identity, action })).resolves.toEqual({
+      ...identity, state: 'pending', reason: 'checkout-identity-unconfirmed',
+    });
+    expect(await fs.readdir(meta.path)).toEqual(['foreign.txt']);
+    expect(await fs.readFile(path.join(meta.path, 'foreign.txt'), 'utf8')).toBe('preserve replacement bytes');
+    expect(await fs.readFile(path.join(moved, 'project.txt'), 'utf8')).toBe('original');
+    expect(await readRecycleRecord(meta.path, identity.sessionId)).toBeNull();
+    expect(git(source.repo, 'for-each-ref', 'refs/cindy/worktree-recovery/')).toBe(refs);
+    expect(sqlite.prepare('SELECT status FROM sessions WHERE id=?').pluck().get(identity.sessionId))
+      .toBe(action === 'archive' ? 'active' : undefined);
+    if (action === 'abandon') {
+      await fs.rm(meta.path, { recursive: true });
+      await fs.rename(moved, meta.path);
+      await expect(receiver({ ...identity, action })).resolves.toEqual({ ...identity, state: 'abandoned' });
+      await expect(fs.stat(meta.path)).rejects.toMatchObject({ code: 'ENOENT' });
+    }
+  }, failStart);
 }, 30_000);
 
 it('protects a prepared Worker checkout when its ledger cannot be read', async () => {
@@ -702,7 +817,7 @@ it('protects a prepared Worker checkout when its ledger cannot be read', async (
 
 it('archives the real execution task, restores dirty data, and detaches it from its Lead', async () => {
   const source = await reserve();
-  await withOwnedWorkerReceiver(async (receiver, sqlite, isRunning) => {
+  await withOwnedWorkerReceiver(async (receiver, sqlite, isRunning, setRuntime) => {
     const identity = { sessionId: 'end-to-end-owned', workerId: 'worker', teamId: 'team', leadSessionId: 'lead' };
     const reply = await receiver({
       ...identity, action: 'open', agentKind: 'codex', permissionMode: 'auto', workingDir: source.repo,
@@ -711,8 +826,11 @@ it('archives the real execution task, restores dirty data, and detaches it from 
     expect(reply.state).toBe('ready');
     if (reply.state !== 'ready') throw new Error('Expected Worker worktree');
     const actual = reply.worker.workingDir;
+    const originalLink = sqlite.prepare('SELECT orca_remote_lead FROM sessions WHERE id=?').pluck().get(identity.sessionId);
     await fs.writeFile(path.join(actual, 'project.txt'), 'unsaved edit');
     await fs.writeFile(path.join(actual, 'untracked.txt'), 'new file');
+    setRuntime(identity.sessionId, false);
+    expect(isRunning()).toBe(false);
 
     expect(await receiver({ ...identity, action: 'archive' })).toEqual({ ...identity, state: 'archived' });
     expect(isRunning()).toBe(false);
@@ -727,7 +845,11 @@ it('archives the real execution task, restores dirty data, and detaches it from 
     });
     expect(await fs.readFile(path.join(actual, 'project.txt'), 'utf8')).toBe('unsaved edit');
     expect(await fs.readFile(path.join(actual, 'untracked.txt'), 'utf8')).toBe('new file');
+    const ledger = createOwnedWorkerLedger(captureDesktopOwnedWorkerAccount().file, guard);
+    ledger.update(draft => { draft.target[identity.sessionId] = { ...draft.target[identity.sessionId]!, phase: 'archiving' }; }, guard);
+    sqlite.prepare('UPDATE sessions SET orca_remote_lead=? WHERE id=?').run(originalLink, identity.sessionId);
     expect(await receiver({ ...identity, action: 'archive' })).toEqual({ ...identity, state: 'archived' });
+    expect(sqlite.prepare('SELECT orca_remote_lead FROM sessions WHERE id=?').pluck().get(identity.sessionId)).toBeNull();
     expect(await fs.readFile(path.join(actual, 'untracked.txt'), 'utf8')).toBe('new file');
   });
 }, 30_000);

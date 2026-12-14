@@ -22,7 +22,7 @@ import type { ManagedRecycleOptions } from '../worktree/recycleMaintenanceCore.j
 import type { WorktreeMeta } from '../worktree/types.js';
 import { withWorktreeRestoreMutation } from '../worktree/restoreLock.js';
 import { resolveWorkerWorktreeSourceSelection } from './orcaWorkerWorktreeCore.js';
-import { createOwnedWorkerLedger, createOwnedWorkerReceiver, isOwnedWorkerRecoveryKey, ownedWorkerRecoveryKey, type OpenOwnedWorker, type TargetOwnedWorker } from './orcaRemoteWorkerWorktreeCore.js';
+import { createOwnedWorkerLedger, createOwnedWorkerReceiver, isOwnedWorkerRecoveryKey, ownedWorkerRecoveryKey, type OpenOwnedWorker, type OwnedWorkerCheckoutIdentity, type TargetOwnedWorker } from './orcaRemoteWorkerWorktreeCore.js';
 import type { OpenedSessionRow } from '../localDb/sessionOpening.js';
 
 export function captureDesktopOwnedWorkerAccount(requireWriter = true) {
@@ -101,6 +101,28 @@ async function readWorkerProject(workingDir: string, check: () => void) {
   return { repo, repoStamp, gitStamp, recheck };
 }
 
+function matchesCheckoutIdentity(directory: string, identity: OwnedWorkerCheckoutIdentity | undefined): boolean {
+  if (!identity) return false;
+  try {
+    return realpathSync(directory) === directory && directoryStamp(directory) === identity.directory &&
+      gitEntryStamp(directory) === identity.gitEntry && realpathSync(identity.commonDir) === identity.commonDir &&
+      directoryStamp(identity.commonDir) === identity.commonDirectory;
+  } catch {
+    return false;
+  }
+}
+
+function sameCheckoutIdentity(current: OwnedWorkerCheckoutIdentity | undefined, expected: OwnedWorkerCheckoutIdentity | undefined): boolean {
+  return !!current && !!expected && current.directory === expected.directory && current.gitEntry === expected.gitEntry &&
+    current.commonDir === expected.commonDir && current.commonDirectory === expected.commonDirectory;
+}
+
+class CheckoutIdentityUnconfirmed extends Error {
+  constructor(message = 'The original Worker checkout could not be verified') {
+    super('[PRECONDITION_FAILED] ' + message);
+  }
+}
+
 async function readCheckoutIdentity(meta: WorktreeMeta, expected: NonNullable<TargetOwnedWorker['project']>, check: () => void) {
   if (validateWorktreeName(meta.name)) return null;
   const checkout = path.join(expected.baseRepo, MANAGED_WORKTREE_DIR_NAME, meta.name);
@@ -119,14 +141,13 @@ async function readCheckoutIdentity(meta: WorktreeMeta, expected: NonNullable<Ta
     if (realpathSync(root) !== checkout || (!meta.multibox && actualCommon !== commonPath) ||
         realpathSync(commonPath) !== commonPath || directoryStamp(commonPath) !== commonStamp ||
         directoryStamp(expected.baseRepo) !== expected.repoStamp || gitEntryStamp(expected.baseRepo) !== gitMarker) return null;
-    const readIdentity = () => JSON.stringify([
-      directoryStamp(checkout), gitEntryStamp(checkout), realpathSync(common), directoryStamp(common),
-    ]);
-    const key = readIdentity();
-    return { key, recheck: () => {
-      if (realpathSync(meta.path) !== checkout || readIdentity() !== key)
-        throw new Error('[PRECONDITION_FAILED] Worker checkout changed');
-    } };
+    const identity: OwnedWorkerCheckoutIdentity = {
+      directory: directoryStamp(checkout),
+      gitEntry: gitEntryStamp(checkout),
+      commonDir: actualCommon,
+      commonDirectory: directoryStamp(actualCommon),
+    };
+    return { checkout, identity };
   } catch {
     check();
     return null;
@@ -145,7 +166,6 @@ export function createOwnedWorkerReceiverHandler(ports: {
   isRuntimeAlive(sessionId: string): boolean;
   publishArchive(sessionId: string): void;
 }) {
-  const runtimeCheckouts = new WeakMap<object, { generation: string; key: string }>();
   return async (raw: unknown) => {
     const context = ports.caller();
     if (!context) {
@@ -157,7 +177,12 @@ export function createOwnedWorkerReceiverHandler(ports: {
     let checkProject = () => {};
     const access = () => { permission(); account.check(); };
     let checkoutIdentity: Awaited<ReturnType<typeof readCheckoutIdentity>>;
-    const write = () => { access(); checkProject(); checkoutIdentity?.recheck(); };
+    const write = () => {
+      access();
+      checkProject();
+      if (checkoutIdentity && !matchesCheckoutIdentity(checkoutIdentity.checkout, checkoutIdentity.identity))
+        throw new CheckoutIdentityUnconfirmed();
+    };
     const incomingProject = request.action === 'open' ? await (async () => {
       await context.assertProject(request.workingDir);
       access();
@@ -175,7 +200,7 @@ export function createOwnedWorkerReceiverHandler(ports: {
         || meta.recoveryKey !== ownedWorkerRecoveryKey(entry.controllerId, entry)
         || (entry.checkout && (meta.generation !== entry.checkout.generation || meta.path !== entry.checkout.path
           || meta.branch !== entry.checkout.branch)))) {
-        throw new Error('[PRECONDITION_FAILED] Worker worktree registration changed');
+        throw new CheckoutIdentityUnconfirmed('Worker worktree registration changed');
       }
       return meta;
     };
@@ -238,15 +263,14 @@ export function createOwnedWorkerReceiverHandler(ports: {
       async inspect(entry) {
         const row = await read(entry.sessionId);
         access();
+        if (entry.phase === 'archiving' && (!row || row.remoteLead === null || row.status !== 'active') && await removed(entry)) return 'terminal';
         const meta = metaFor(entry);
         if (row) {
-          if (entry.phase === 'archiving' && row.remoteLead === null && await removed(entry)) return 'terminal';
           if (!linked(entry, row)) return 'changed';
           if (row.status !== 'active') return 'terminal';
           const runtime = ports.runtimeIdentity(entry.sessionId);
-          const known = runtime && runtimeCheckouts.get(runtime);
-          if (!known || !entry.checkout || known.generation !== entry.checkout.generation ||
-              !meta || !entry.project || meta.backgroundCheckoutPending || meta.pendingCommit || meta.pendingSessionTransfer)
+          if (!runtime || !entry.checkout?.diskIdentity || !meta || !entry.project ||
+              meta.backgroundCheckoutPending || meta.pendingCommit || meta.pendingSessionTransfer)
             return 'unavailable';
           const materialized = await readCheckoutIdentity(meta, entry.project, access);
           access();
@@ -257,15 +281,17 @@ export function createOwnedWorkerReceiverHandler(ports: {
                 project.gitStamp !== entry.project.gitStamp) return 'unavailable';
             try { project.recheck(); } catch { return 'unavailable'; }
           }
-          return materialized?.key === known.key && ports.runtimeIdentity(entry.sessionId) === runtime ? 'bound' : 'unavailable';
+          return sameCheckoutIdentity(materialized?.identity, entry.checkout.diskIdentity) &&
+            ports.runtimeIdentity(entry.sessionId) === runtime ? 'bound' : 'unavailable';
         }
         if (ports.isRuntimeAlive(entry.sessionId)) return 'changed';
         return meta ? 'checkout' : 'none';
       },
       async create(entry, project) {
         const existing = metaFor(entry);
-        if (existing && (existing.sourceBranch !== project.commit || existing.baseRepo !== project.baseRepo))
-          throw new Error('[PRECONDITION_FAILED] Worker checkout baseline changed');
+        if (existing && (existing.sourceBranch !== project.commit || existing.baseRepo !== project.baseRepo ||
+            !matchesCheckoutIdentity(existing.path, entry.checkout?.diskIdentity)))
+          throw new CheckoutIdentityUnconfirmed();
         const result = await createWorktree({
           sessionId: entry.sessionId, name: '', baseRepo: project.baseRepo, sourceBranch: project.commit,
           recoveryKey: ownedWorkerRecoveryKey(entry.controllerId, entry),
@@ -279,7 +305,7 @@ export function createOwnedWorkerReceiverHandler(ports: {
         checkoutIdentity = await readCheckoutIdentity(meta, project, write);
         if (!checkoutIdentity) throw new Error('[PRECONDITION_FAILED] Worker checkout did not reach READY');
         write();
-        return { branch: meta.branch, generation: meta.generation, path: meta.path };
+        return { branch: meta.branch, generation: meta.generation, path: meta.path, diskIdentity: checkoutIdentity.identity };
       },
       async start(entry, request) {
         const worker = await ports.start(request, entry.checkout!, write, row => persist(db => {
@@ -287,70 +313,120 @@ export function createOwnedWorkerReceiverHandler(ports: {
           db.insert(sessions).values({ ...row, worktreePath: entry.checkout!.path }).run();
         }));
         write();
-        const runtime = ports.runtimeIdentity(entry.sessionId);
-        if (!runtime || !checkoutIdentity) throw new Error('[PRECONDITION_FAILED] Worker runtime did not start');
-        runtimeCheckouts.set(runtime, { generation: entry.checkout!.generation, key: checkoutIdentity.key });
+        if (!ports.runtimeIdentity(entry.sessionId)) throw new Error('[PRECONDITION_FAILED] Worker runtime did not start');
         return worker;
       },
       async settle(entry, action) {
         const row = await read(entry.sessionId);
         access();
-        const meta = metaFor(entry);
-        if (!row) {
-          if (!meta) return !entry.checkout;
-          if (action === 'archive' && entry.ready) return false;
-          const result = await discardPrecreatedWorktreeByRecoveryKey(entry.sessionId,
-            ownedWorkerRecoveryKey(entry.controllerId, entry), {
-              ownerId: account.id, assertWriteAllowed: access,
-              canRemove: async () => !(await read(entry.sessionId)) && !ports.isRuntimeAlive(entry.sessionId),
-            });
-          access();
-          return result.status === 'absent' || result.status === 'discarded';
+        const checkout = entry.checkout;
+        const completed = (!row || row.remoteLead === null || row.status !== 'active') && await removed(entry);
+        if (completed && (!row || row.remoteLead === null)) return 'settled';
+        let meta: WorktreeMeta | null;
+        try { meta = completed ? null : metaFor(entry); }
+        catch (error) {
+          if (error instanceof CheckoutIdentityUnconfirmed) return 'identity-unconfirmed';
+          throw error;
         }
-        if (row.remoteLead === null) return removed(entry);
-        if (!linked(entry, row) || !entry.checkout) return false;
-        const lead = parseOrcaRemoteLead(row.remoteLead)!;
-        if (row.status === 'active') {
-          await ports.stop(entry.sessionId, access);
+        if (!row && !meta && !checkout) return 'settled';
+        if (row && !linked(entry, row)) return 'pending';
+        if (!checkout || (!completed && (!meta || !checkout.diskIdentity || !entry.project))) return 'identity-unconfirmed';
+
+        const checkRemoval = (allowMissing: boolean) => {
           access();
-          if (ports.isRuntimeAlive(entry.sessionId)) return false;
-          persist(db => {
-            const updated = db.update(sessions).set({
-              status: 'archived', updatedAt: Date.now(), archivedAt: Date.now(),
-              orcaRemoteLead: serializeOrcaRemoteLead({ ...lead, releasedAt: Date.now(), runtimeClosed: true }),
-            }).where(and(eq(sessions.id, entry.sessionId), eq(sessions.orcaRemoteLead, row.remoteLead!),
-              eq(sessions.status, 'active'), eq(sessions.worktreePath, entry.checkout!.path))).run();
-            if (!updated.changes) throw new Error('[PRECONDITION_FAILED] Worker session changed during archive');
-          });
-          cleanupSessionRuntimeForTerminalStatus(entry.sessionId, 'archived');
-          invalidateSessionGetFlight(entry.sessionId);
-          ports.publishArchive(entry.sessionId);
-        }
-        const canRemove = async () => {
-          access();
-          const latest = await read(entry.sessionId);
-          access();
-          return !!latest && latest.status !== 'active' && !ports.isRuntimeAlive(entry.sessionId)
-            && latest.remoteLead !== null && parseOrcaRemoteLead(latest.remoteLead)?.runtimeClosed === true;
+          const current = metaFor(entry);
+          const original = lstatSync(checkout.path, { bigint: true, throwIfNoEntry: false });
+          const quarantine = !row && current?.quarantinePath;
+          const quarantined = quarantine && lstatSync(quarantine, { bigint: true, throwIfNoEntry: false });
+          if (original && quarantined) throw new CheckoutIdentityUnconfirmed();
+          const directory = original ? checkout.path : quarantined && quarantine;
+          if (directory) {
+            if (path.dirname(directory) !== path.dirname(checkout.path) ||
+                !matchesCheckoutIdentity(directory, checkout.diskIdentity)) throw new CheckoutIdentityUnconfirmed();
+          } else if (!allowMissing) {
+            throw new CheckoutIdentityUnconfirmed();
+          }
         };
-        return withWorktreeRestoreMutation(entry.sessionId, async () => {
-          const reclaimed = meta && await withWorktreeGitAdmission(access, () =>
-            ports.recycle(meta, { canRemove, isSessionRuntimeAlive: ports.isRuntimeAlive }, access));
-          if (!reclaimed && !(await removed(entry))) return false;
-          access();
-          const archived = await read(entry.sessionId);
-          access();
-          if (!archived || archived.status !== 'archived' || !linked(entry, archived)) return false;
-          persist(db => {
-            const result = db.update(sessions).set({ orcaRemoteLead: null }).where(and(
-              eq(sessions.id, entry.sessionId), eq(sessions.status, 'archived'), eq(sessions.orcaRemoteLead, archived.remoteLead!),
-            )).run();
-            if (!result.changes) throw new Error('[PRECONDITION_FAILED] Archived Worker session changed');
+        let removalAdmitted = false;
+        const writable = () => checkRemoval(removalAdmitted);
+        try {
+          if (!row) {
+            const materialized = await readCheckoutIdentity(meta!, entry.project!, access);
+            if (!sameCheckoutIdentity(materialized?.identity, checkout.diskIdentity)) return 'identity-unconfirmed';
+            if (action === 'archive' && entry.ready) return 'pending';
+            checkRemoval(false);
+            const result = await withWorktreeGitAdmission(writable, () => discardPrecreatedWorktreeByRecoveryKey(
+              entry.sessionId, ownedWorkerRecoveryKey(entry.controllerId, entry), {
+                ownerId: account.id, assertWriteAllowed: writable,
+                canRemove: async () => {
+                  const available = !(await read(entry.sessionId)) && !ports.isRuntimeAlive(entry.sessionId);
+                  checkRemoval(false);
+                  if (available) removalAdmitted = true;
+                  return available;
+                },
+              },
+            ));
+            access();
+            if (result.status === 'preserved') checkRemoval(false);
+            return result.status === 'absent' || result.status === 'discarded' ? 'settled' : 'pending';
+          }
+
+          return await withWorktreeRestoreMutation(entry.sessionId, async () => {
+            const alreadyRemoved = row.status !== 'active' && await removed(entry);
+            if (!alreadyRemoved) {
+              if (!meta || !entry.project) return 'identity-unconfirmed';
+              const materialized = await readCheckoutIdentity(meta, entry.project, access);
+              if (!sameCheckoutIdentity(materialized?.identity, checkout.diskIdentity)) return 'identity-unconfirmed';
+              if (row.status === 'active') {
+                await ports.stop(entry.sessionId, access);
+                checkRemoval(false);
+                if (ports.isRuntimeAlive(entry.sessionId)) return 'pending';
+                persist(db => {
+                  checkRemoval(false);
+                  const updated = db.update(sessions).set({
+                    status: 'archived', updatedAt: Date.now(), archivedAt: Date.now(),
+                    orcaRemoteLead: serializeOrcaRemoteLead({ ...parseOrcaRemoteLead(row.remoteLead)!, releasedAt: Date.now(), runtimeClosed: true }),
+                  }).where(and(eq(sessions.id, entry.sessionId), eq(sessions.orcaRemoteLead, row.remoteLead!),
+                    eq(sessions.status, 'active'), eq(sessions.worktreePath, checkout.path))).run();
+                  if (!updated.changes) throw new Error('[PRECONDITION_FAILED] Worker session changed during archive');
+                });
+                cleanupSessionRuntimeForTerminalStatus(entry.sessionId, 'archived');
+                invalidateSessionGetFlight(entry.sessionId);
+                ports.publishArchive(entry.sessionId);
+              }
+              const canRemove = async () => {
+                const latest = await read(entry.sessionId);
+                checkRemoval(false);
+                const available = latest?.status === 'archived' && linked(entry, latest) && !ports.isRuntimeAlive(entry.sessionId)
+                  && parseOrcaRemoteLead(latest.remoteLead)?.runtimeClosed === true;
+                if (available) removalAdmitted = true;
+                return available;
+              };
+              checkRemoval(false);
+              const reclaimed = await withWorktreeGitAdmission(writable, () =>
+                ports.recycle(meta, { canRemove, isSessionRuntimeAlive: ports.isRuntimeAlive }, writable));
+              if (!reclaimed && !(await removed(entry))) {
+                checkRemoval(false);
+                return 'pending';
+              }
+            }
+            const archived = await read(entry.sessionId);
+            access();
+            if (!archived || archived.status !== 'archived' || !linked(entry, archived)) return 'pending';
+            persist(db => {
+              const result = db.update(sessions).set({ orcaRemoteLead: null }).where(and(
+                eq(sessions.id, entry.sessionId), eq(sessions.status, 'archived'), eq(sessions.orcaRemoteLead, archived.remoteLead!),
+              )).run();
+              if (!result.changes) throw new Error('[PRECONDITION_FAILED] Archived Worker session changed');
+            });
+            invalidateSessionGetFlight(entry.sessionId);
+            ports.publishArchive(entry.sessionId);
+            return 'settled';
           });
-          invalidateSessionGetFlight(entry.sessionId);
-          ports.publishArchive(entry.sessionId);
-          return true;
-        });
+        } catch (error) {
+          if (error instanceof CheckoutIdentityUnconfirmed) return 'identity-unconfirmed';
+          throw error;
+        }
       },
     });
     return receiver(context.controllerDeviceId, request);

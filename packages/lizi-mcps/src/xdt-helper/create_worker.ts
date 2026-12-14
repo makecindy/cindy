@@ -92,6 +92,7 @@ export interface CreateWorkerSuccessData {
   executionDeviceId?: string;
   workerId: string;
   workerSessionId: string;
+  recovered?: boolean;
   workingDir?: string;
   worktree?: { path: string; branch: string };
   softLimitExceeded?: boolean;
@@ -450,6 +451,7 @@ export function workerCreationRoutePayload(result: CreateWorkerSuccessData, requ
       ...(result.resolved.remoteHostId ? { remote_host_id: result.resolved.remoteHostId } : {}),
       effort: result.resolved.effort, fast: result.resolved.fastMode } : {}),
     ...(result.executionDeviceId ? { execution_device_id: result.executionDeviceId } : {}),
+    ...(result.recovered && result.executionDeviceId ? { execution_availability: 'unknown' as const } : {}),
     ...(result.defaults ? { defaults: { source: result.defaults.source,
       ...(result.defaults.fallbackReason ? { fallback_reason: result.defaults.fallbackReason } : {}) } } : {}),
   };

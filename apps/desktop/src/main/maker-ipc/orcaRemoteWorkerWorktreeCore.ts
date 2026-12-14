@@ -20,10 +20,18 @@ export interface OwnedWorkerProject {
   gitStamp: string;
 }
 
+export interface OwnedWorkerCheckoutIdentity {
+  directory: string;
+  gitEntry: string;
+  commonDir: string;
+  commonDirectory: string;
+}
+
 export interface OwnedWorkerCheckout {
   branch: string;
   generation: string;
   path: string;
+  diskIdentity?: OwnedWorkerCheckoutIdentity;
 }
 
 type Ready = Extract<OrcaRemoteWorkerWorktreeResult, { state: 'ready' }>;
@@ -143,7 +151,7 @@ interface TargetWorktreePorts {
   inspect(entry: TargetOwnedWorker): Promise<'none' | 'checkout' | 'bound' | 'unavailable' | 'terminal' | 'changed'>;
   create(entry: TargetOwnedWorker, project: OwnedWorkerProject, check: () => void): Promise<OwnedWorkerCheckout>;
   start(entry: TargetOwnedWorker, request: OpenOwnedWorker, check: () => void): Promise<OrcaRemoteWorkerOpenResult>;
-  settle(entry: TargetOwnedWorker, action: 'archive' | 'abandon', check: () => void): Promise<boolean>;
+  settle(entry: TargetOwnedWorker, action: 'archive' | 'abandon', check: () => void): Promise<'settled' | 'pending' | 'identity-unconfirmed'>;
 }
 
 function changed(): never {
@@ -163,7 +171,9 @@ export function createOwnedWorkerReceiver(ports: TargetWorktreePorts) {
       let entry = ports.ledger.read().target[identity.sessionId];
       if (entry && (!sameOwnedWorker(entry, identity) || entry.controllerId !== controllerId)) changed();
       if (entry?.phase === 'archived' || entry?.phase === 'abandoned') return { ...replyIdentity, state: entry.phase };
-      const inspection = await ports.inspect(entry ?? { ...identity, phase: 'opening' });
+      const inspection = entry && (request.action === 'archive' || request.action === 'abandon')
+        ? undefined
+        : await ports.inspect(entry ?? { ...identity, phase: 'opening' });
       check();
       if (request.action === 'status') {
         if (!entry && inspection === 'none') return { ...replyIdentity, state: 'missing' };
@@ -205,7 +215,9 @@ export function createOwnedWorkerReceiver(ports: TargetWorktreePorts) {
       try {
         const settling: TargetOwnedWorker = { ...(entry ?? identity), phase: 'archiving' };
         ports.ledger.update(draft => { draft.target[identity.sessionId] = settling; }, check);
-        if (!(await ports.settle(settling, request.action, check))) return { ...replyIdentity, state: 'pending' };
+        const result = await ports.settle(settling, request.action, check);
+        if (result !== 'settled') return { ...replyIdentity, state: 'pending',
+          ...(result === 'identity-unconfirmed' ? { reason: 'checkout-identity-unconfirmed' as const } : {}) };
         check();
         const state = request.action === 'archive' ? 'archived' : 'abandoned';
         ports.ledger.update(draft => { draft.target[identity.sessionId] = { ...settling, phase: state }; }, check);

@@ -2083,13 +2083,15 @@ describe('remote Worker-owned worktrees', () => {
     }
   });
 
-  it('replays a DB-committed Worker by its original IDs and only reads the target', async () => {
+  it('reattaches a DB-committed Worker even when the target is no longer ready', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orca-reattach-'));
     try {
       const file = path.join(root, 'ledger.json');
+      let runtimeAvailable = true;
       const invoke: NonNullable<Parameters<typeof createOrcaRemoteWorkers>[0]['ownedWorktrees']>['invoke'] =
         vi.fn(async (_device, request, preSend) => {
           preSend();
+          if (!runtimeAvailable) return ok({ ...request, state: 'pending' });
           return ok({ ...request, state: 'ready', branch: 'cindy/owned', generation: 'original',
             worker: { sessionId: request.sessionId, agentKind: 'codex', model: 'test-model', workingDir: '/checkout' } });
         });
@@ -2101,19 +2103,17 @@ describe('remote Worker-owned worktrees', () => {
       const opened = await first.workers.openRemoteWorker(request);
       if (!opened.ok) throw new Error(opened.message);
       expect(ports.ledger().read().lead[opened.remoteSessionId]?.phase).toBe('opening');
+      runtimeAvailable = false;
       store.readOwnedRemoteWorkerRegistration.mockResolvedValue('attached');
       const afterRestart = setup({ ownedWorktrees: ports });
       const recovered = await afterRestart.workers.openRemoteWorker(request);
       expect(recovered).toMatchObject({ ok: true, recovered: true, proxySessionId: opened.proxySessionId });
       if (!recovered.ok || !recovered.worktree) throw new Error('Expected worktree recovery');
       await afterRestart.workers.recordRemoteWorker({
-        ...request, ...recovered, worktree: recovered.worktree, label: request.label, role: request.role,
+        ...request, ...recovered, worktree: recovered.worktree, recovered: true, label: request.label, role: request.role,
       });
       expect(store.addRemoteWorker).not.toHaveBeenCalled();
-      expect(invoke).toHaveBeenLastCalledWith('mac-mini', expect.objectContaining({
-        action: 'status', sessionId: opened.remoteSessionId, workerId: request.workerId,
-      }), expect.any(Function));
-      expect(invoke).toHaveBeenCalledTimes(2);
+      expect(invoke).toHaveBeenCalledTimes(1);
       expect(ports.ledger().read().lead[opened.remoteSessionId]?.phase).toBe('attached');
     } finally {
       fs.rmSync(root, { recursive: true, force: true });

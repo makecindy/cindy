@@ -242,7 +242,8 @@ export type OrcaRemoteWorkerWorktreeRequest =
   | (OrcaRemoteWorkerWorktreeIdentity & { action: 'status' | 'archive' | 'abandon' });
 
 export type OrcaRemoteWorkerWorktreeResult = OrcaRemoteWorkerWorktreeIdentity & (
-  | { state: 'missing' | 'pending' | 'archived' | 'abandoned' }
+  | { state: 'missing' | 'archived' | 'abandoned' }
+  | { state: 'pending'; reason?: 'checkout-identity-unconfirmed' }
   | { state: 'ready'; worker: OrcaRemoteWorkerOpenResult; branch: string; generation: string }
 );
 
