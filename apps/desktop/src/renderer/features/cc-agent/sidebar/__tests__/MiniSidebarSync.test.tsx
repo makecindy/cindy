@@ -64,6 +64,7 @@ vi.mock('../../lib/orcaLeadWorkerAttention', () => ({
 vi.mock('@/features/device-link/remoteSessionActivityStore', () => ({
   subscribeRemoteSessionActivity: () => () => {},
   getRemoteSessionActivityRevision: () => stores.remote.size,
+  getRemoteSessionPhaseRevision: () => stores.remote.size,
   useRemoteSessionActivityRevision: () => stores.remote.size,
   getRemoteSessionActivity: (id: string, device: string) => stores.remote.get(miniKey(id, device)),
 }));

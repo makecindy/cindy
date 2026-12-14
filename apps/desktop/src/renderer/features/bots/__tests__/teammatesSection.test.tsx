@@ -326,6 +326,28 @@ describe('one Cindy entry across devices', () => {
     description: '', preview: `${deviceName} preview`, activityAt: 1, sessionId: `${deviceId}-chat`, online: true, ...extra,
   });
 
+  it.each(['local', 'remote'] as const)('offers desktop handoff only for a %s black cat with a chat', async owner => {
+    Object.assign(window.electronAPI, { catMiniSwitch: vi.fn(async () => false) });
+    const project = (avatar: string) => {
+      const profile = { id: 'mate', name: 'Mate', avatar };
+      if (owner === 'local') mocks.profiles = [{ ...bot(profile), avatar }];
+      else mocks.remoteBots = [remote('desk', 'Desk', profile)];
+    };
+    project('🧭');
+    const view = await renderSidebar();
+    fireEvent.contextMenu(screen.getByText('Mate'));
+    const open = await screen.findByRole('menuitem', { name: 'ccAgent.sidebar.sessionMenu.openInNewWindow' });
+    expect(screen.queryByTestId('bot-menu-desktop-cat')).toBeNull();
+    fireEvent.keyDown(open, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+    project(LIVE_BLACK_CAT_AVATAR);
+    view.rerender(<TeammatesSection />);
+    const key = owner === 'local' ? [null, 'mate-chat'] : ['desk', 'desk-chat'];
+    expect(view.container.querySelector('[data-mini-cat-key]')?.getAttribute('data-mini-cat-key')).toBe(JSON.stringify(key));
+    fireEvent.contextMenu(screen.getByText('Mate'));
+    expect(await screen.findByTestId('bot-menu-desktop-cat')).toBeTruthy();
+  });
+
   it.each(['local', 'remote', 'multi-device'] as const)('holds the %s sidebar cat on an unanswered canonical choice', async owner => {
     const id = owner === 'multi-device' ? 'cindy-default' : 'mate';
     const project = (hasPendingChoice: boolean) => {

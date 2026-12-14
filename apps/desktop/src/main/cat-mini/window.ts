@@ -100,7 +100,7 @@ export function installCatMini(owner: () => BrowserWindow | null) {
     return (anchor ? screen.getDisplayNearestPoint(anchor) : screen.getPrimaryDisplay()).workArea;
   }
   function computeListenOffset(): { dx: number; dy: number } | null {
-    if (!composerClient || !win || win.isDestroyed()) return null;
+    if (!composerClient || !win || win.isDestroyed() || isLocalPrivacyScreenActive()) return null;
     const main = owner();
     if (!main || main.isDestroyed() || !main.isVisible() || main.isMinimized()) return null;
     const content = main.getContentBounds();
@@ -441,7 +441,7 @@ export function installCatMini(owner: () => BrowserWindow | null) {
       petX,
       dark,
       theme,
-      catKey,
+      catKey: available ? catKey : null,
       listenOffset: available ? computeListenOffset() : null,
       available,
       tasks: available ? sidebar : [],
@@ -537,7 +537,10 @@ export function installCatMini(owner: () => BrowserWindow | null) {
       pushListenOffset();
     },
   );
-  const stopPrivacy = onLocalPrivacyScreenChange(publish);
+  const stopPrivacy = onLocalPrivacyScreenChange((active) => {
+    if (active && listening) relayListening(null);
+    publish();
+  });
   ipcMain.handle(MINI_SWITCH, (event, action) => {
     if (event.sender !== owner()?.webContents || !isTrustedAppRendererEvent(event))
       throwIpcError('PERMISSION_DENIED', t('deviceLinkSendScope.invalid'));

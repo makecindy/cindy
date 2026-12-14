@@ -201,8 +201,7 @@ function Mini() {
     setHover(false);
     setKeyboardTools(false);
     if (f.direction === 'home') {
-      setMode((m) => (m === 'record' ? m : 'rest'));
-      choose(false);
+      reset();
     }
     const run = { id: f.id, raf: 0 };
     flightRun.current = run;
@@ -588,18 +587,19 @@ function Mini() {
   }
   async function send(to: Recipient, bytes?: ArrayBuffer) {
     if (sending.current) return;
+    const ticket = generation.current;
     sending.current = true;
     setBusy(true);
     setNotice('');
     try {
       if (bytes) await api.voice(to.owner, to.id, bytes);
       else await api.send(to.owner, to.id, draft.trim());
-      if (ready.current && stamp.current === to.owner) {
+      if (ready.current && ticket === generation.current && stamp.current === to.owner) {
         reset();
         setNotice(t('desktopCat.sent', { name: to.name }));
       }
     } catch (error) {
-      if (ready.current && stamp.current === to.owner) {
+      if (ready.current && ticket === generation.current && stamp.current === to.owner) {
         setNotice(miniSendErrorText(error, !!bytes));
         if (bytes) setRetry(bytes);
       }
@@ -630,6 +630,7 @@ function Mini() {
     }
   }
   async function record() {
+    if (busy || sending.current) return;
     const to = pick(recipient);
     if (!to) return;
     const ticket = ++generation.current;
@@ -647,14 +648,10 @@ function Mini() {
       if (ticket !== generation.current || !ready.current) return;
       setBusy(false);
       clock.current = setTimeout(() => void finish(to), 120_000);
-    } catch (e) {
+    } catch {
       if (ticket === generation.current && ready.current) {
         reset();
-        setNotice(
-          e instanceof DOMException && e.name === 'NotFoundError'
-            ? t('desktopCat.micFailed')
-            : t('desktopCat.micFailed'),
-        );
+        setNotice(t('desktopCat.micFailed'));
       }
     } finally {
       if (ticket === generation.current && ready.current) setBusy(false);

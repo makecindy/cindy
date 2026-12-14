@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import i18next from 'i18next';
 import zh from '../i18n/locales/zh-CN/common.json';
+import { beginVoiceNote } from '../cat-mini-voice';
 import { beforeAll as setUpLocale } from 'vitest';
 setUpLocale(async () => {
   await i18next.init({
@@ -171,6 +172,52 @@ describe('desktop cat composer sends to the companion the player sees', () => {
       fireEvent.submit(field.closest('form')!);
     });
     await waitFor(() => expect(send).toHaveBeenCalledWith(7, REMOTE_KEY, '中文输入'));
+  });
+
+  it.each(['success', 'failure'])('discards a late %s after privacy clears the view', async outcome => {
+    let finish!: () => void;
+    send.mockImplementationOnce(() => new Promise((resolve, reject) => {
+      finish = () => outcome === 'success'
+        ? resolve(REMOTE_KEY)
+        : reject(new Error('[DELIVERY_FAILED] 远端伙伴离线'));
+    }));
+    const field = await openComposer();
+    await act(async () => {
+      fireEvent.change(field, { target: { value: '私密草稿' } });
+    });
+    await act(async () => { fireEvent.submit(field.closest('form')!); });
+    await act(async () => {
+      for (const publish of viewListeners) publish({ ...view, available: false, tasks: [], catKey: null });
+    });
+    expect(field.value).toBe('');
+    expect(document.querySelector('main')?.dataset.mode).toBe('rest');
+    await act(async () => { finish(); });
+    expect(screen.queryByRole('status')).toBeNull();
+    await act(async () => {
+      for (const publish of viewListeners) publish(view);
+    });
+  });
+
+  it('stops the microphone and clears the recipient when privacy turns on', async () => {
+    const capture = { cancel: vi.fn(), finish: vi.fn() };
+    vi.mocked(beginVoiceNote).mockResolvedValueOnce(capture);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: zh.desktopCat.tools, hidden: true }));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: zh.desktopCat.record, hidden: true }));
+    });
+    expect(document.querySelector('main')?.dataset.mode).toBe('record');
+    await act(async () => {
+      for (const publish of viewListeners) publish({ ...view, available: false, tasks: [], catKey: null });
+    });
+    expect(capture.cancel).toHaveBeenCalledTimes(1);
+    expect(capture.finish).not.toHaveBeenCalled();
+    expect(document.querySelector('main')?.dataset.mode).toBe('rest');
+    expect(document.body.textContent).not.toContain('远端伙伴');
+    await act(async () => {
+      for (const publish of viewListeners) publish(view);
+    });
   });
 
   it('shows why a send failed and keeps the draft', async () => {
