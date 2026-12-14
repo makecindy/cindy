@@ -53,6 +53,6 @@ describe('inactive session list subscriptions', () => {
     );
     expect(runningHook).toContain('usePausableRemoteSessionStoreSnapshot(');
     expect(runningHook).toContain('() => remoteSessionStore.isSessionRunning(sessionId)');
-    expect(runningHook).toContain('remoteSessionStore.subscribeHomeStatus');
+    expect(runningHook).toContain('remoteSessionStore.subscribeSessionRunning(sessionId, cb)');
   });
 });

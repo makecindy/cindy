@@ -1,0 +1,76 @@
+.winter-send-art[data-winter-glyph='wreath'],
+.ws-wreath-ribbons {
+  --winter-wreath-sway-duration: 880ms;
+  --winter-wreath-bow-delay: 50ms;
+  --winter-wreath-flight-min: 880ms;
+  --winter-wreath-flight-span: 260ms;
+  --winter-wreath-flight-delay: 40ms;
+}
+
+.winter-send-art[data-winter-glyph='wreath'] > .ws-wreath {
+  inset: -1px;
+}
+
+.composer-send[data-wreath-held] { opacity: 1; background: transparent; }
+.composer-send[data-wreath-held] > span:not(.winter-send-art) { visibility: hidden; }
+.composer-send[data-wreath-held] > .winter-send-art { opacity: 1; transform: none; transition: none; }
+.composer-send[data-wreath-held] :is(.ws-wreath, .ws-bow) { animation: none; }
+
+.ws-wreath-ribbons {
+  position: fixed;
+  width: 0;
+  height: 0;
+  overflow: visible;
+  pointer-events: none;
+  z-index: var(--z-page-float, 20);
+  --ws-red: #de4c4a;
+  --ws-deep-red: #c93b42;
+  --ws-gold: #e8af38;
+  --ws-bright-gold: #f2c04c;
+  --ws-green: #4ba167;
+  --ws-deep-green: #3c8b57;
+  --ws-star-fill: #f3bd42;
+  --ws-star-stroke: #d48e1c;
+  --ws-dot-fill: #eaad30;
+}
+
+.dark .ws-wreath-ribbons {
+  --ws-red: #ec5b59;
+  --ws-deep-red: #d9464e;
+  --ws-gold: #f5c662;
+  --ws-bright-gold: #fbdc88;
+  --ws-green: #5bbb7c;
+  --ws-deep-green: #47a368;
+  --ws-star-fill: #fce296;
+  --ws-star-stroke: #e8a734;
+  --ws-dot-fill: #fcdf8e;
+}
+
+.ws-wreath-ribbons > i {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: block;
+  opacity: 0;
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+.ws-wreath-ribbons > i > svg { display: block; width: 100%; height: 100%; overflow: visible; fill: currentColor; }
+.ws-wreath-ribbons .ws-ribbon { width: 9px; height: 9px; margin: -4.5px 0 0 -4.5px; }
+.ws-wreath-ribbons .ws-star { width: 6px; height: 6px; margin: -3px 0 0 -3px; color: var(--ws-star-fill); }
+.ws-wreath-ribbons .ws-star path { stroke: var(--ws-star-stroke); stroke-width: .24; stroke-linejoin: round; }
+.ws-wreath-ribbons .ws-confetti { width: 4.2px; height: 2.4px; margin: -1.2px 0 0 -2.1px; background: currentColor; }
+.ws-wreath-ribbons .ws-dot { width: 2.4px; height: 2.4px; margin: -1.2px 0 0 -1.2px; border-radius: 50%; background: currentColor; color: var(--ws-dot-fill); }
+.ws-wreath-ribbons .red { color: var(--ws-red); }
+.ws-wreath-ribbons .deep-red { color: var(--ws-deep-red); }
+.ws-wreath-ribbons .gold { color: var(--ws-gold); }
+.ws-wreath-ribbons .bright-gold { color: var(--ws-bright-gold); }
+.ws-wreath-ribbons .green { color: var(--ws-green); }
+.ws-wreath-ribbons .deep-green { color: var(--ws-deep-green); }
+
+@media (prefers-reduced-motion: no-preference) {
+  .composer-send:not(:disabled, [data-wreath-held]) > .winter-send-art[data-winter-glyph='wreath'] {
+    transform-origin: 50% 62%;
+    transition: opacity 115ms ease-out, transform 210ms cubic-bezier(.22, 1.5, .36, 1);
+  }
+}

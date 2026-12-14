@@ -43,7 +43,9 @@ const h = vi.hoisted(() => ({
   unarchiveSession: vi.fn(async () => undefined),
   bindingState: vi.fn<() => Promise<'attached' | 'unbound'>>(async () => 'unbound'),
   clearSessionAttention: vi.fn(),
+  clearSystemSessionAttention: vi.fn(),
   clearSessionAttentionMany: vi.fn(),
+  releaseManualUnreadHold: vi.fn(),
   runningSnapshot: new Map<string, Record<string, unknown>>(),
   prRefs: [] as SessionPrRef[],
   schedules: [] as Schedule[],
@@ -174,12 +176,17 @@ vi.mock('@/lib/makerChatStore', () => ({
   },
 }));
 vi.mock('@/lib/sessionAttentionStore', () => ({
+  getSessionAttentionKind: (sessionId: string) => h.attention.get(sessionId),
   getSessionAttentionKinds: () => h.attention,
   subscribeSessionAttention: () => () => {},
   useSessionAttentionKinds: () => h.attention,
   useSessionAttentionKind: (sessionId: string) => h.attention.get(sessionId),
   clearSessionAttention: (...args: unknown[]) => h.clearSessionAttention(...args),
+  clearSystemSessionAttention: (...args: unknown[]) => h.clearSystemSessionAttention(...args),
   clearSessionAttentionMany: (...args: unknown[]) => h.clearSessionAttentionMany(...args),
+  markSessionUnread: vi.fn(() => true),
+  registerActiveViewedSession: vi.fn(() => () => undefined),
+  releaseManualUnreadHold: (...args: unknown[]) => h.releaseManualUnreadHold(...args),
 }));
 vi.mock('@/state/agentIslandActivity', () => ({
   useAgentIslandActivityMap: () => h.islandMap,
@@ -505,6 +512,66 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
     expect(rows('archived')).toHaveLength(5);
     expect(rows('outputs')).toHaveLength(5);
     expect(group('outputs').parentElement?.lastElementChild).toBe(group('outputs'));
+  });
+
+  it('remembers each manually folded section when reopening the companion sidebar', () => {
+    setDataOwnerGeneration('collapse-fixture-owner');
+    h.sessions = [
+      makeSession({ id: 'active-task', title: 'Active task', userSendAt: '2026-12-06T09:30:00Z' }),
+      makeSession({ id: 'archived-task', title: 'Archived task', status: 'archived', userSendAt: '2026-12-06T09:20:00Z' }),
+    ];
+    h.prRefs = [{
+      id: 'output-pr',
+      sessionId: 'active-task',
+      owner: 'example',
+      repo: 'cindy',
+      prNumber: 1,
+      url: 'https://github.com/example/cindy/pull/1',
+      firstSeenAt: 1,
+      lastSeenAt: 1,
+    }];
+    const openSidebar = () => render(
+      <UnavailableWorktreeProvider>
+        <BotGlanceTabBody state={{ botId: 'bot-1', botName: 'Cindy' }} ctx={ctx} />
+      </UnavailableWorktreeProvider>,
+    );
+    const sectionToggle = (testId: string) => within(screen.getByTestId(testId))
+      .getByRole('button', { name: /^(bots\.workspace\.done|bots\.automations\.title|bots\.glance\.(outputs|recentTasks))/ });
+    const foldedSections = ['bot-glance-section-archived', 'bot-glance-automations', 'bot-glance-section-outputs'];
+    const [completed] = foldedSections;
+
+    try {
+      const sidebar = openSidebar();
+      for (const section of foldedSections) {
+        expect(sectionToggle(section).getAttribute('aria-expanded')).toBe('true');
+        fireEvent.click(sectionToggle(section));
+      }
+      sidebar.unmount();
+
+      const reopened = openSidebar();
+      for (const section of foldedSections) {
+        expect(sectionToggle(section).getAttribute('aria-expanded')).toBe('false');
+      }
+      expect(sectionToggle('bot-glance-section-active').getAttribute('aria-expanded')).toBe('true');
+      fireEvent.click(sectionToggle(completed));
+
+      act(() => setDataOwnerGeneration('collapse-other-owner'));
+      for (const section of foldedSections) {
+        expect(sectionToggle(section).getAttribute('aria-expanded')).toBe('true');
+      }
+      reopened.unmount();
+
+      setDataOwnerGeneration('collapse-fixture-owner');
+      openSidebar();
+      expect(sectionToggle(completed).getAttribute('aria-expanded')).toBe('true');
+      for (const section of foldedSections.slice(1)) {
+        expect(sectionToggle(section).getAttribute('aria-expanded')).toBe('false');
+      }
+    } finally {
+      cleanup();
+      setDataOwnerGeneration(null);
+      localStorage.clear();
+    }
   });
 
   it.each(['text', 'list'] as const)('renders native %s Inbox rows with projected status and both navigation actions', async (mode) => {
@@ -1968,6 +2035,69 @@ describe('BotSidebarNestedTasks', () => {
     );
 
     expect(grouped.get('group-live')?.map((s) => s.id)).toEqual(['group-cindy-ws']);
+  });
+
+  it('releases manual unread hold and passes deviceId when clicking mark-read in nested task menu', () => {
+    const remoteTask = makeSession({
+      id: 'shared-nested',
+      title: 'Remote unread task',
+      deviceLinkDeviceId: 'dev-a',
+      deviceLinkConnectionStatus: 'connected',
+    });
+    const peerTask = makeSession({
+      id: 'shared-nested',
+      title: 'Peer task on another device',
+      deviceLinkDeviceId: 'dev-b',
+      deviceLinkConnectionStatus: 'connected',
+    });
+    const summary = classifyBotWorkspaceTasks(
+      [remoteTask, peerTask],
+      new Set(),
+      new Map(),
+      new Map(),
+      (sessionId, deviceId) =>
+        sessionId === 'shared-nested' && deviceId === 'dev-a'
+          ? {
+              sessionId,
+              phase: 'completed',
+              attention: true,
+              compactDetail: '',
+              completionToken: 'manual:nested-1',
+            }
+          : null,
+      undefined,
+      Infinity,
+    );
+    expect(summary.allTasks.find((item) => item.session.deviceLinkDeviceId === 'dev-a')?.unreadDone).toBe(true);
+    expect(summary.allTasks.find((item) => item.session.deviceLinkDeviceId === 'dev-b')?.unreadDone).toBe(false);
+
+    h.clearSessionAttention.mockReturnValue(true);
+    render(
+      <BotSidebarNestedTasks
+        bot={{ id: 'bot-1', name: 'Cindy', sessionId: 'root-s1' }}
+        partnerRoute="/bots/bot-1/session/root-s1"
+        partnerSelected
+        cloudHome={false}
+        summary={summary}
+        expanded
+        activeTaskId="shared-nested"
+        now={Date.now()}
+        onCompleteTask={vi.fn()}
+      />,
+    );
+
+    const rows = screen.getAllByTestId('bot-nested-task-row');
+    fireEvent.contextMenu(rows[0]);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'agentIsland.native.markRead' }));
+
+    expect(h.releaseManualUnreadHold).toHaveBeenCalledWith('shared-nested', 'dev-a');
+    expect(h.clearSessionAttention).toHaveBeenCalledWith('shared-nested', {
+      intent: 'passive',
+      deviceId: 'dev-a',
+    });
+    expect(h.releaseManualUnreadHold.mock.invocationCallOrder[0]).toBeLessThan(
+      h.clearSessionAttention.mock.invocationCallOrder[0],
+    );
   });
 });
 

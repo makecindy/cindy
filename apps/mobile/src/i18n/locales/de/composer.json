@@ -15,7 +15,6 @@
     "removeFailed": "Fehlgeschlagenen Anhang {{name}} entfernen",
     "cancelUpload": "Hochladen von {{name}} abbrechen",
     "uploadFailed": "{{name}} · Hochladen fehlgeschlagen",
-    "uploadInProgressHint": "Hochladen läuft. Wenn du diese Unterhaltung verlässt, die App wechselst oder den Bildschirm sperrst, wird das Hochladen unterbrochen.",
     "collapsedBadge": "{{count}} Anhänge, zum Aufklappen tippen",
     "imageNotAnnotatable": "Dieses Bild kann nicht mit Anmerkungen versehen oder weitergeleitet werden.",
     "downloadOriginalFailed": "Das Originalbild konnte nicht heruntergeladen werden. Versuch es später erneut (HTTP {{status}}).",

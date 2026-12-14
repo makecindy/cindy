@@ -329,6 +329,7 @@ describe('remote project draft catalog ownership', () => {
       const env = {
         sendInFlightRef: { current: false },
         directoryRecoveryRef: { current: null },
+        pendingImportRef: { current: null },
         dataOwnerId: 'owner-switch',
         recordRecentDeviceUsage: vi.fn(),
         draft: state,

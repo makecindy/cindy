@@ -18,6 +18,7 @@ import {
   MAX_TRANSPORT_WEBSOCKET_BUFFERED_BYTES,
   PROTOCOL_VERSION,
   SSH_ACCESS_CHANNEL,
+  SSH_TUNNEL_CHANNEL,
   isTransportSkipPayload,
   parseTransportPayload,
   providerShareGuestPeer,
@@ -37,6 +38,11 @@ const state = vi.hoisted(() => ({
     disabledControlDeviceIds: [] as string[],
   },
   sshTarget: null as null | { handleRemote: ReturnType<typeof vi.fn> },
+  sshTunnel: null as null | {
+    handle: ReturnType<typeof vi.fn>;
+    controllerGone: ReturnType<typeof vi.fn>;
+    closeAll: ReturnType<typeof vi.fn>;
+  },
   remoteTerminal: null as null | {
     handleInvoke: ReturnType<typeof vi.fn>;
     controllerGone: ReturnType<typeof vi.fn>;
@@ -62,7 +68,10 @@ vi.mock('../settings-store.desktop', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../settings-store.desktop')>()),
   readDeviceLinkSettings: () => state.settings,
 }));
-vi.mock('../../ssh-access/sshAccessTarget.desktop', () => ({ currentSshAccessTarget: () => state.sshTarget }));
+vi.mock('../../ssh-access/sshAccessTarget.desktop', () => ({
+  currentSshAccessTarget: () => state.sshTarget,
+  currentSshTunnelTarget: () => state.sshTunnel,
+}));
 vi.mock('../../terminal/remoteTerminalService.desktop', () => ({
   getDesktopRemoteTerminalService: () => state.remoteTerminal,
 }));
@@ -87,6 +96,7 @@ import {
 import { clearControllerPlatforms, setControllerPlatform } from '../controllerPlatform';
 import { setSharedTaskDispatchHost } from '../sharedTaskDispatch';
 import { SshAccessTargetError } from '../../ssh-access/sshAccessTargetCore';
+import { SshTunnelError } from '../../ssh-access/sshTunnelTarget';
 
 const CHANNEL = 'cloud:provider-settings:v1';
 const GUEST = providerShareGuestPeer('share-1', 'member-1', 'laptop');
@@ -103,6 +113,7 @@ beforeEach(() => {
     disabledControlDeviceIds: [],
   };
   state.sshTarget = { handleRemote: vi.fn(async () => ({ version: 1, enabled: true })) };
+  state.sshTunnel = { handle: vi.fn(async () => ({ seq: 0 })), controllerGone: vi.fn(), closeAll: vi.fn() };
   state.remoteTerminal = {
     handleInvoke: vi.fn(async () => ({ version: 1, enabled: true })),
     controllerGone: vi.fn(),
@@ -228,6 +239,48 @@ describe('SSH access channel admission', () => {
     await expect(call('laptop')).resolves.toEqual({ ok: false, error: { code: 'IPC_ERROR', message: '[SSH_ACCESS_KEY_IN_USE] ssh access request failed' } });
     target.handleRemote.mockRejectedValueOnce(new Error('EACCES: /home/ubuntu/.ssh/authorized_keys'));
     await expect(call('laptop')).resolves.toEqual({ ok: false, error: { code: 'IPC_ERROR', message: '[SSH_ACCESS_UNAVAILABLE] ssh access request failed' } });
+  });
+});
+
+describe('SSH tunnel channel admission', () => {
+  const WRITE = { action: 'write', tunnelId: 'tunnel_0123456789abcdef', seq: 0, data: 'AA==' };
+  const call = (src: string, request: unknown = WRITE) =>
+    runInvoke(src, { channel: SSH_TUNNEL_CHANNEL, args: [request] });
+
+  it('passes a same-account desktop\'s tunnel request on under its own device id', async () => {
+    setControllerPlatform('laptop', 'darwin');
+    await expect(call('laptop')).resolves.toEqual({ ok: true, result: { seq: 0 } });
+    expect(state.sshTunnel!.handle).toHaveBeenCalledWith('laptop', WRITE);
+  });
+
+  it('refuses guests, phones, remote control turned off and revoked devices before the tunnel sees them', async () => {
+    state.access = { shareId: 'share-1', memberId: 'member-1', providerId: 'anthropic' };
+    await expect(call(GUEST)).resolves.toMatchObject({ ok: false, error: { code: 'CHANNEL_NOT_ALLOWED' } });
+    setControllerPlatform('phone', 'android');
+    await expect(call('phone')).resolves.toMatchObject({ ok: false, error: { code: 'CHANNEL_NOT_ALLOWED' } });
+    state.settings.revokedControllers = ['laptop'];
+    await expect(call('laptop')).resolves.toMatchObject({ ok: false, error: { code: 'ACCESS_REVOKED' } });
+    state.settings.remoteControlEnabled = false;
+    await expect(call('studio')).resolves.toMatchObject({ ok: false, error: { code: 'REMOTE_DISABLED' } });
+    expect(state.sshTunnel!.handle).not.toHaveBeenCalled();
+  });
+
+  it('answers SSH_TUNNEL_UNAVAILABLE without a tunnel target and keeps only tunnel codes from its errors', async () => {
+    const tunnel = state.sshTunnel!;
+    state.sshTunnel = null;
+    await expect(call('laptop')).resolves.toEqual({
+      ok: false, error: { code: 'IPC_ERROR', message: '[SSH_TUNNEL_UNAVAILABLE] ssh tunnel is not available on this computer' },
+    });
+    state.sshTunnel = tunnel;
+    tunnel.handle.mockRejectedValueOnce(new SshTunnelError('SSH_TUNNEL_LIMIT', 'four open'));
+    await expect(call('laptop')).resolves.toEqual({ ok: false, error: { code: 'IPC_ERROR', message: '[SSH_TUNNEL_LIMIT] ssh tunnel request failed' } });
+    tunnel.handle.mockRejectedValueOnce(new Error('connect ECONNREFUSED 127.0.0.1:22'));
+    await expect(call('laptop')).resolves.toEqual({ ok: false, error: { code: 'IPC_ERROR', message: '[SSH_TUNNEL_UNAVAILABLE] ssh tunnel request failed' } });
+  });
+
+  it('closes a revoked device\'s tunnels', () => {
+    purgeRevokedController('laptop');
+    expect(state.sshTunnel!.controllerGone).toHaveBeenCalledWith('laptop');
   });
 });
 

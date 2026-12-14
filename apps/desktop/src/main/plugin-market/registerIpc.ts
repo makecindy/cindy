@@ -31,7 +31,7 @@ import {
   getPluginMarketService as service,
   type PluginIdleUpgradeRuntimeConfig,
   type PluginMarketSnapshotOptions,
-} from './service.js';
+} from './service.desktop.js';
 import type { PluginMarketRateLimitEvent } from './rateLimit.js';
 
 import { preparePluginShare } from './sharing.js';

@@ -10,6 +10,7 @@ import {
   subscribeOrcaWorkerChanged,
 } from '@/lib/makerTransport';
 import { isActiveWorkerStatus, type OrcaWorkerStatus } from '../../../../shared/orca-worker-status';
+import { isOrcaWorkerPermissionMode, type OrcaWorkerPermissionMode } from '../../../../shared/orca-worker-permission-mode';
 
 const log = createLogger('workerProjectionStore');
 
@@ -25,12 +26,14 @@ export interface WorkerInfo {
   teamId?: string;
   leadSessionId?: string;
   sessionId: string;
+  workingDir?: string;
   role: string;
   bot?: WorkerBotIdentity;
   agent: 'claude-code' | 'codex' | 'pi' | 'acp';
   providerId?: string;
   modelGroupRouteName?: string;
   model: string;
+  permissionMode?: OrcaWorkerPermissionMode;
   effort: string | null;
   label: string | null;
   status: OrcaWorkerStatus;
@@ -216,11 +219,15 @@ function mapWorkerRecord(raw: Record<string, unknown>): WorkerInfo {
   const identity = readOrcaWorkerModelIdentity(raw.modelIdentity);
   const model = identity ?? session;
   const bot = mapWorkerBot(raw.bot);
+  const executionDevice = mapExecutionDevice(raw.executionDevice);
+  const permissionMode = !raw.executionDevice && isOrcaWorkerPermissionMode(session?.permissionMode)
+    ? session.permissionMode : undefined;
   return {
     workerId: raw.id as string,
     ...(typeof raw.teamId === 'string' && raw.teamId ? { teamId: raw.teamId } : {}),
     ...(typeof raw.leadSessionId === 'string' && raw.leadSessionId ? { leadSessionId: raw.leadSessionId } : {}),
     sessionId: raw.sessionId as string,
+    ...(typeof session?.workingDir === 'string' && session.workingDir ? { workingDir: session.workingDir } : {}),
     role: (raw.role as string) ?? 'developer',
     ...(bot ? { bot } : {}),
     agent:
@@ -233,6 +240,7 @@ function mapWorkerRecord(raw: Record<string, unknown>): WorkerInfo {
     ...(typeof model?.modelGroupRouteName === 'string' && model.modelGroupRouteName
       ? { modelGroupRouteName: model.modelGroupRouteName } : {}),
     model: (model?.model as string) ?? 'claude-sonnet-4-6',
+    ...(permissionMode ? { permissionMode } : {}),
     effort: (model?.effort as string | null) ?? null,
     label: (raw.label as string | null) ?? null,
     status: (raw.status as WorkerInfo['status']) ?? 'idle',
@@ -241,9 +249,7 @@ function mapWorkerRecord(raw: Record<string, unknown>): WorkerInfo {
     ...(typeof model?.agentDeviceId === 'string' && model.agentDeviceId
       ? { agentDeviceId: model.agentDeviceId }
       : {}),
-    ...(mapExecutionDevice(raw.executionDevice)
-      ? { executionDevice: mapExecutionDevice(raw.executionDevice) }
-      : {}),
+    ...(executionDevice ? { executionDevice } : {}),
   };
 }
 
@@ -288,6 +294,7 @@ function sameWorkerInfo(a: WorkerInfo, b: WorkerInfo): boolean {
     a.providerId === b.providerId &&
     a.modelGroupRouteName === b.modelGroupRouteName &&
     a.model === b.model &&
+    a.permissionMode === b.permissionMode &&
     a.effort === b.effort &&
     a.label === b.label &&
     a.status === b.status &&

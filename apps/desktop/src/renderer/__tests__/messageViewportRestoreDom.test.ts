@@ -306,10 +306,14 @@ describe('MessageStream follow-latest lifecycle', () => {
       ));
     };
     vi.stubGlobal('electronAPI', { onSelectionContextMenuAddToChat: () => () => {} });
+    const contentObservers = new Set<() => void>();
     vi.stubGlobal('ResizeObserver', class {
-      observe() {}
+      constructor(readonly notify: () => void) {}
+      observe(element: Element) {
+        if (element.parentElement?.hasAttribute('data-scroll-container')) contentObservers.add(this.notify);
+      }
       unobserve() {}
-      disconnect() {}
+      disconnect() { contentObservers.delete(this.notify); }
     });
     vi.stubGlobal('matchMedia', (query: string) => ({
       matches: query === '(prefers-reduced-motion: reduce)', addEventListener() {}, removeEventListener() {},
@@ -336,19 +340,25 @@ describe('MessageStream follow-latest lifecycle', () => {
       const scrollContainer = container.querySelector<HTMLElement>('[data-scroll-container]')!;
       viewport = scrollContainer;
       const viewportHeight = 400;
-      const contentHeight = 2000;
+      const content = scrollContainer.firstElementChild as HTMLElement;
+      let contentHeight = 2000;
       let scrollTop = 0;
       Object.defineProperties(scrollContainer, {
         clientHeight: { value: viewportHeight },
-        scrollHeight: { value: contentHeight },
+        scrollHeight: { get: () => Math.max(contentHeight, parseFloat(content.style.minHeight) || 0) },
         scrollTop: {
-          get: () => scrollTop,
-          set: (top: number) => { scrollTop = Math.max(0, Math.min(top, contentHeight - viewportHeight)); },
+          get: () => Math.min(scrollTop, scrollContainer.scrollHeight - viewportHeight),
+          set: (top: number) => { scrollTop = Math.max(0, Math.min(top, scrollContainer.scrollHeight - viewportHeight)); },
         },
         scrollTo: { value: ({ top }: { top: number }) => { scrollContainer.scrollTop = top; } },
       });
       scrollContainer.getBoundingClientRect = () => new DOMRect(0, 0, 600, 400);
-      return { root, viewport: scrollContainer, renderStream, dispose };
+      const resizeContent = (height: number) => {
+        scrollTop = scrollContainer.scrollTop;
+        contentHeight = height;
+      };
+      const notifyResize = () => act(() => { for (const notify of contentObservers) notify(); });
+      return { root, viewport: scrollContainer, renderStream, dispose, resizeContent, notifyResize };
     } catch (error) {
       dispose();
       throw error;
@@ -472,6 +482,45 @@ describe('MessageStream follow-latest lifecycle', () => {
     } finally {
       view.dispose();
       lookup.mockRestore();
+    }
+  });
+
+  it.each(['End', 'wheel'])('releases the collapsed work spacer on %s after a late scroll at the tail', (intent) => {
+    const view = mountStream(`collapse-follow-${intent}`, undefined, undefined, [
+      recent,
+      { clientId: 'thought', role: 'thinking', content: 'Working' },
+      { clientId: 'answer', role: 'assistant', content: 'Done', turnCompleted: true },
+    ]);
+    const { viewport } = view;
+    try {
+      const header = viewport.querySelector<HTMLButtonElement>('button[data-scroll-disclosure-header]')!;
+      const content = viewport.firstElementChild as HTMLElement;
+      const follow = () => intent === 'End'
+        ? fireEvent.keyDown(header, { key: 'End' })
+        : fireEvent.wheel(viewport, { deltaY: 120 });
+      viewport.scrollTop = viewport.scrollHeight - viewport.clientHeight - 48;
+      fireEvent.wheel(viewport, { deltaY: -48 });
+      fireEvent.scroll(viewport);
+      fireEvent.click(header);
+      follow();
+      expect(content.style.minHeight).not.toBe('');
+
+      viewport.scrollTop = viewport.scrollHeight;
+      fireEvent.click(header);
+      fireEvent.scroll(viewport);
+      expect(header.getAttribute('aria-expanded')).toBe('false');
+      expect(content.style.minHeight).not.toBe('');
+      const collapsedHeight = viewport.scrollHeight - 260;
+      view.resizeContent(collapsedHeight);
+      follow();
+      expect(content.style.minHeight).toBe('');
+      expect(viewport.scrollTop).toBe(collapsedHeight - viewport.clientHeight);
+      view.resizeContent(collapsedHeight + 2 * viewport.clientHeight);
+      fireEvent.scroll(viewport);
+      view.notifyResize();
+      expect(viewport.scrollTop).toBe(viewport.scrollHeight - viewport.clientHeight);
+    } finally {
+      view.dispose();
     }
   });
 

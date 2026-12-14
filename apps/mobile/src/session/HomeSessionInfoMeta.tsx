@@ -25,6 +25,7 @@ import {
   type HomeTaskInfoField,
 } from './homeDisplaySettings';
 import {
+  expireHomeSessionPr,
   guardPrReads,
   homeSessionPrCacheKey,
   hydrateHomeSessionPr,
@@ -33,6 +34,7 @@ import {
   readHomeSessionPr,
   refreshHomeSessionPr,
   subscribeHomeSessionPr,
+  subscribeHomeSessionPrInvalidation,
   type HomeSessionPrInfo,
 } from './homeSessionPrStore';
 import { createHomeSessionPrScheduler } from './homeSessionPrScheduler';
@@ -205,24 +207,80 @@ export function useHomeSessionPr(
   );
   useEffect(() => {
     if (!key || !deviceId || !online) return;
+    let disposed = false;
+    let cancelPending: (() => void) | undefined;
     let retry: ReturnType<typeof setTimeout> | undefined;
+    let retryDeadline = Number.POSITIVE_INFINITY;
+    let retryEventful = false;
+    let retryReuseRecent = false;
+    let retryForce = false;
     const invoke = guardPrReads(link.invoke, linkGeneration);
-    const refresh = (eventful = false, periodic = false, reuseRecentStatuses = false) => {
-      if (AppState.currentState !== 'active' || (!foreground && !isActive())) return;
-      const retryIn = refreshHomeSessionPr(key, (previous, load) => loadHomeSessionPr(invoke, deviceId, sessionId, previous, includeRelated, load?.reuseStatuses, periodic), {
-        eventful,
-        now: Date.now(),
+    const canRead = () => !disposed && AppState.currentState === 'active' && (foreground || isActive());
+    const refresh = (eventful = false, periodic = false, reuseRecentStatuses = false, force = false) => {
+      if (!canRead()) return;
+      const now = Date.now();
+      let started = false;
+      const retryIn = refreshHomeSessionPr(key, (previous, load) => {
+        started = true;
+        const pending = loadHomeSessionPr(
+          invoke,
+          deviceId,
+          sessionId,
+          previous,
+          includeRelated,
+          load?.reuseStatuses,
+          periodic,
+          foreground ? undefined : { batchGenerationKey: linkGeneration(deviceId), shouldContinue: canRead },
+        );
+        cancelPending = pending?.cancel;
+        return pending;
+      }, {
+        eventful: eventful || force,
+        now,
         persist: userId ? { deviceId, related: includeRelated, scope, sessionId, userId } : undefined,
         refreshKey,
-        ...(reuseRecentStatuses ? { reuseRecentStatuses: true } : {}),
+        ...(reuseRecentStatuses && !force ? { reuseRecentStatuses: true } : {}),
+        ...(force ? { bypassMinRefetch: true } : {}),
       });
-      if (retryIn > 0 && retry === undefined) {
-        retry = setTimeout(() => {
+      if (retryIn > 0) {
+        const nextEventful = eventful || force;
+        retryEventful = retryEventful || nextEventful;
+        retryForce = retryForce || force;
+        retryReuseRecent = retryForce ? false : (retry === undefined ? reuseRecentStatuses : retryReuseRecent && reuseRecentStatuses);
+        const deadline = now + retryIn;
+        if (retry === undefined || deadline < retryDeadline) {
+          if (retry !== undefined) clearTimeout(retry);
+          retryDeadline = deadline;
+          retry = setTimeout(() => {
+            const scheduledEventful = retryEventful;
+            const scheduledReuseRecent = retryReuseRecent;
+            const scheduledForce = retryForce;
+            retryEventful = false;
+            retryReuseRecent = false;
+            retryForce = false;
+            retryDeadline = Number.POSITIVE_INFINITY;
+            retry = undefined;
+            refresh(scheduledEventful, false, scheduledReuseRecent, scheduledForce);
+          }, retryIn);
+        }
+      } else if (started) {
+        if (retry !== undefined) {
+          clearTimeout(retry);
           retry = undefined;
-          refresh(eventful, false, reuseRecentStatuses);
-        }, retryIn);
+        }
+        retryDeadline = Number.POSITIVE_INFINITY;
+        retryEventful = false;
+        retryReuseRecent = false;
+        retryForce = false;
       }
     };
+    const stopInvalidation = subscribeHomeSessionPrInvalidation(key, () => {
+      if (canRead()) {
+        refresh(true, false, false, true);
+      } else {
+        expireHomeSessionPr(key);
+      }
+    });
     refresh();
     const stopSchedule = subscribeHomeSessionPrSchedule({
       onPeriodic: () => refresh(false, true),
@@ -230,8 +288,11 @@ export function useHomeSessionPr(
     });
     const stopResume = onResume(() => refresh(true, false, true));
     return () => {
+      disposed = true;
+      cancelPending?.();
       stopSchedule();
       if (retry !== undefined) clearTimeout(retry);
+      stopInvalidation();
       stopResume();
     };
   }, [connectionEpoch, deviceId, foreground, includeRelated, isActive, key, link.invoke, onResume, online, refreshKey, scope, sessionId, userId]);

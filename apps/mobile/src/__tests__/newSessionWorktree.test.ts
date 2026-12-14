@@ -1,3 +1,4 @@
+import { onDemandWorktreeRequest } from '@cindy/maker-shared/worktree-paths';
 import { describe, expect, it, vi } from 'vitest';
 import type { MobileWorktreeDetectCwdResult } from '@/device-link/mobileMakerTransport';
 import { worktreeBranchGroups } from '@/session/worktreeBranchGroups';
@@ -5,6 +6,7 @@ import { parseReleasedMobileWorktreeCreateResult } from './releasedMobileWorktre
 import {
   applyWorktreePreferenceOnHost,
   buildWorktreeCreateRequest,
+  canSelectOnDemandWorktree,
   classifyWorktreePreferenceSeed,
   fallbackWorktreeName,
   formatWorktreeCreateFailure,
@@ -393,6 +395,28 @@ describe('initialWorktreeProbeEligibility(#4046 完全断网时探测起始态)'
       eligibility: offline,
       preferenceSaving: false,
     })).toBe(true);
+  });
+});
+
+describe('on-demand worktree selection', () => {
+  const eligibility = { status: 'eligible' as const, baseRepo: '/project', sourceBranch: 'main' };
+
+  it('offers the mode only for eligible local engines on an updated Host', () => {
+    expect(canSelectOnDemandWorktree(eligibility, true, false)).toBe(true);
+    expect(canSelectOnDemandWorktree(eligibility, undefined, false)).toBe(false);
+    expect(canSelectOnDemandWorktree(eligibility, true, true)).toBe(false);
+    expect(canSelectOnDemandWorktree({ status: 'probing' }, true, false)).toBe(false);
+    expect(canSelectOnDemandWorktree({ status: 'ineligible', reason: 'alreadyInWorktree' }, true, false)).toBe(false);
+  });
+
+  it('keeps the selected branch and uses immediate isolation for remote engines or plugins', () => {
+    const props = { sessionId: 's', eligibility, sourceBranch: 'release', suggestedName: 'topic', recoveryKey: 'k' };
+    const eager = buildWorktreeCreateRequest(props);
+    expect(buildWorktreeCreateRequest({ ...props, ...onDemandWorktreeRequest(true, 'acp') })).toEqual(eager);
+    expect(buildWorktreeCreateRequest({ ...props, ...onDemandWorktreeRequest(true, 'pi', 'other') })).toEqual(eager);
+    expect(buildWorktreeCreateRequest({ ...props, ...onDemandWorktreeRequest(true, 'cc') })).toEqual({
+      ...eager, sourceBranch: 'release', agentKind: 'claude-code', onDemand: true,
+    });
   });
 });
 

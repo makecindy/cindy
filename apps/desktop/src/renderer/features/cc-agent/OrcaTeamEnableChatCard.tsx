@@ -63,7 +63,7 @@ function MemberStatus({ member, progress, assignmentReceipt }: {
 
 function retryableFailures(run: TeamEnableRun) {
   return run.queue.getSnapshot().members
-    .filter(({ id, progress }) => progress.status === 'not-created' && run.queue.canRetry(id))
+    .filter(({ id, progress }) => (run.single || progress.status === 'not-created') && run.queue.canRetry(id))
     .map(({ id }) => id);
 }
 
@@ -79,9 +79,13 @@ function TeamCreationCard({ run }: { run: TeamEnableRun }) {
   const ready = snapshot.members.filter(({ progress }) => progress.status === 'created').length;
   const total = snapshot.members.length;
   const allReady = ready === total;
-  const title = t(running ? 'orca.teamChatCard.creating' : allReady ? 'orca.teamChatCard.finished'
-    : ready > 0 ? 'orca.teamChatCard.partial' : 'orca.teamChatCard.incomplete');
+  const status = running ? 'creating' : allReady ? 'finished' : ready > 0 ? 'partial' : 'incomplete';
+  const title = t(run.appendTeam || run.single ? `orca.teamChatCard.append.${status}` : `orca.teamChatCard.${status}`);
   const canRetry = viewId !== null && retryableFailures(run).length > 0;
+  const leadComputer = run.canvas?.lead.computer;
+  const leadComputerName = leadComputer && !leadComputer.nameIsFallback ? leadComputer.name : undefined;
+  const defaultDevice = leadComputerName || t(run.leadDeviceId || leadComputer?.isCurrent === false
+    ? 'orca.teamChatCard.taskComputer' : 'orca.createWorker.thisComputer');
 
   return (
     <section className="w-full rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-4 pb-3 pt-3.5" aria-label={title}>
@@ -102,7 +106,7 @@ function TeamCreationCard({ run }: { run: TeamEnableRun }) {
           const { form, displayName, modelLabel, pluginEngineName } = member;
           const assignmentReceipt = index === 0 ? firstAssignmentReceipt
             : progress.status === 'created' ? assignmentReceipts.get(progress.workerSessionId) : undefined;
-          const device = form.executionDeviceName ?? t('orca.createWorker.thisComputer');
+          const device = form.executionDeviceName ?? defaultDevice;
           const model = modelLabel || form.model;
           const followsCompanion = !!form.botId && !form.model;
           const customConnection = !!form.modelGroup && !form.providerId;
