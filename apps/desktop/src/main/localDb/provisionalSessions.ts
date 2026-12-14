@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { and, count, eq, isNull } from 'drizzle-orm';
+import { and, eq, isNull, notExists } from 'drizzle-orm';
 
 import { createLogger } from '../logger.js';
 import { getCurrentDbClientSnapshot, getDbClient } from './client/current.js';
@@ -146,23 +146,16 @@ export async function deleteUnsentSessionRow(
   sessionId: string,
   db = getDbClient().drizzle,
 ): Promise<{ workspaceKind: string | null; workingDir: string | null } | null> {
-  const [row] = await db
-    .select({
-      workspaceKind: sessions.workspaceKind,
-      workingDir: sessions.workingDir,
-      userSendAt: sessions.userSendAt,
-    })
-    .from(sessions)
-    .where(eq(sessions.id, sessionId))
-    .limit(1);
-  if (!row || row.userSendAt != null) return null;
-  const [messageCount] = await db
-    .select({ n: count() })
+  const existingMessage = db
+    .select({ sessionId: messages.sessionId })
     .from(messages)
     .where(eq(messages.sessionId, sessionId));
-  if ((messageCount?.n ?? 0) > 0) return null;
-  await db.delete(sessions).where(and(eq(sessions.id, sessionId), isNull(sessions.userSendAt)));
-  return { workspaceKind: row.workspaceKind ?? null, workingDir: row.workingDir ?? null };
+  const [deleted] = await db
+    .delete(sessions)
+    .where(and(eq(sessions.id, sessionId), isNull(sessions.userSendAt), notExists(existingMessage)))
+    .returning({ workspaceKind: sessions.workspaceKind, workingDir: sessions.workingDir })
+    .all();
+  return deleted ?? null;
 }
 
 export function removeEmptyDialogueDir(sessionId: string, managedDir: string | undefined): void {
