@@ -1,3 +1,4 @@
+import { rememberWorkerSubmission, workerSubmittedTask } from './workerSubmissionMemory';
 import { readDraftWorkerProjectContext, type DraftWorkerLeadProject } from './draftWorkerProject';
 import {
   useWorkerProjectSelection,
@@ -13,7 +14,6 @@ import {
   isSharedTaskPeer,
   parseOrcaWorkerRoles,
   parseOrcaWorkerPermissionPreference,
-  type OrcaWorkerChoice,
   type OrcaWorkerPermissionPreference,
   type OrcaWorkerRolesMutation,
 } from '@cindy/device-link';
@@ -83,28 +83,19 @@ import {
 import {
   DEFAULT_WORKER_CREATION_PREFS,
   EMPTY_WORKER_ROLE_PREFS,
-  MAX_REMEMBERED_WORKER_TASK_LENGTH,
   forgetWorkerRole,
   fromRemoteWorkerDefaults,
   fromRemoteWorkerRoles,
-  isWorkerBuiltInModelSelection,
-  isWorkerModelGroupSelection,
-  isWorkerPluginEngineSelection,
   leadModelDefaultFromSession,
   listedWorkerRoles,
   readWorkerCreationPrefs,
   workerModelSelectionScope,
   readWorkerRolePrefs,
-  rememberWorkerRoleSubmission,
   workerRoleMemory,
   workerPermissionOverride,
-  withWorkerPermissionOverride,
   writeWorkerCreationPrefs,
   type WorkerCreationPrefs,
   type WorkerLeadModelDefault,
-  type WorkerModelGroupSelection,
-  type WorkerModelSelection,
-  type WorkerPluginEngineSelection,
   type WorkerRolePrefs,
   type WorkerSavedModelRoute,
 } from '@/state/workerCreationPrefs';
@@ -273,7 +264,6 @@ interface PreparedTeamMember {
   workerPermissionMode?: OrcaWorkerPermissionMode;
   sharedDefaultPermission?: OrcaWorkerPermissionMode;
   makeRequest: (initialTask: string) => CreateWorkerForm;
-  remember: (initialTask: string) => void;
   fingerprint: string;
 }
 
@@ -614,7 +604,6 @@ function CreateWorkerPopoverForm({
   const scopeForExecution = (targetDeviceId: string | null) => targetDeviceId
     ? workerModelSelectionScope(dataOwnerId, targetDeviceId === controllerDeviceId ? 'local' : targetDeviceId)
     : modelSelectionScope;
-  const executionModelScope = scopeForExecution(executionDeviceId);
   const executionRunsHere = !!leadDeviceId && !!executionDeviceId && executionDeviceId === controllerDeviceId;
   const executionDirectoryPathAllowed = !executionRunsHere || !isSidebarWindow();
   const remoteDirMode = executionDirectoryPathAllowed ? requestedRemoteDirMode : 'dialogue';
@@ -1898,155 +1887,48 @@ function CreateWorkerPopoverForm({
   const submitProviderId = activePluginEngine ? null : narrowProviderSource(providerSource, model);
 
   const rememberSubmission = (submittedTask: string) => {
-    if (!isDataOwnerGenerationCurrent(owner)) return;
-    const starterTaskKey = workerStarterTaskKey(activeRole);
-    const rememberedTask =
-      starterTaskKey && submittedTask === t(starterTaskKey) ? undefined : submittedTask;
-    const keepRememberedTask = (editingTeamMember || !!appendTeamId)
-      && (!rememberedTask?.trim() || rememberedTask.length > MAX_REMEMBERED_WORKER_TASK_LENGTH);
-    const persistSubmittedMemory = (
-      rememberedRoute: WorkerSavedModelRoute | undefined,
-      builtInLegacy?: { submitProviderId: string | null },
-    ) => {
-      if (selectedCompanion || companionLaunchContext) return;
-      const withSubmission = (base: WorkerCreationPrefs): WorkerCreationPrefs => ({
-        ...base,
-        ...(rememberedRoute ? {
-          modelSelectionByHost: {
-            ...base.modelSelectionByHost,
-            [modelSelectionScope]: rememberedRoute,
-          },
-        } : {}),
-        ...(builtInLegacy ? {
-          lastAgent: agent,
-          [agent]: deviceId
-            ? base[agent]
-            : {
-                model,
-                effort,
-                fast,
-                providerId: builtInLegacy.submitProviderId,
-              },
-        } : {}),
-      });
-      const latestWithSubmission = (latest: WorkerCreationPrefs, rememberPermission: boolean) => {
-        const updated = editingTeamMember || executionDeviceId ? latest : withSubmission(latest);
-        return !editingTeamMember && rememberPermission && rememberedPermission
-          ? withWorkerPermissionOverride(updated, dataOwnerId, rememberedPermission)
-          : updated;
-      };
-      if (!leadDeviceId || executionDeviceId) {
-        const latest = readWorkerCreationPrefs();
-        const nextPrefsWithRole = rememberWorkerRoleSubmission(latestWithSubmission(latest, !leadDeviceId), dataOwnerId, {
-          role: activeRole,
-          task: rememberedTask,
-          preserveTask: keepRememberedTask || !!leadDeviceId,
-          ...(!leadDeviceId && rememberedPermission ? { permission: rememberedPermission } : {}),
-          ...(rememberedRoute
-            ? { model: { scope: executionModelScope, selection: rememberedRoute } }
-            : {}),
-        });
-        setPrefs(nextPrefsWithRole);
-        writeWorkerCreationPrefs(nextPrefsWithRole);
-      }
-      if (leadDeviceId && !keepRememberedTask) {
-        const hostRoute = executionDeviceId ? undefined : rememberedRoute;
-        const currentRoles = remoteRolesRef.current;
-        const memoryHome = currentRoles?.deviceId === leadDeviceId ? currentRoles.memory : 'none';
-        const rememberHere = () => {
-          if (!isDataOwnerGenerationCurrent(owner)) return;
-          const merged = latestWithSubmission(readWorkerCreationPrefs(), true);
-          setPrefs(merged);
-          writeWorkerCreationPrefs(merged);
-        };
-        if (memoryHome === 'controller') rememberHere();
-        else {
-          const wirePluginEngine = hostRoute && isWorkerPluginEngineSelection(hostRoute)
-            ? {
-                providerId: hostRoute.providerId,
-                model: hostRoute.model,
-                agentDeviceId: hostRoute.agentDeviceId,
-                ...(hostRoute.effort ? { effort: hostRoute.effort } : {}),
-                ...(hostRoute.modelGroup ? { modelGroup: hostRoute.modelGroup } : {}),
-              }
-            : undefined;
-          const wireBuiltInModel = hostRoute && isWorkerBuiltInModelSelection(hostRoute)
-            ? hostRoute
-            : undefined;
-          const wireModelGroup = hostRoute && isWorkerModelGroupSelection(hostRoute)
-            ? hostRoute.modelGroup
-            : undefined;
-          const choice: OrcaWorkerChoice | undefined = builtInLegacy
-            ? {
-                agent,
-                ...(agentDeviceId === null && !executionDevice
-                  ? { agentModel: { model, effort, fast, providerId: builtInLegacy.submitProviderId } }
-                  : {}),
-                ...(wireBuiltInModel ? { route: wireBuiltInModel } : {}),
-              }
-            : wirePluginEngine
-              ? { agent: prefs.lastAgent, route: null, pluginEngine: wirePluginEngine, modelGroup: null }
-              : wireModelGroup
-                ? { agent: prefs.lastAgent, route: null, pluginEngine: null, modelGroup: wireModelGroup }
-                : rememberedPermission
-                  ? { agent: prefs.lastAgent }
-                  : undefined;
-          const mutation: OrcaWorkerRolesMutation = {
-            kind: 'remember',
-            role: activeRole,
-            ...(rememberedTask?.trim() ? { task: rememberedTask } : {}),
-            ...(rememberedPermission ? { permission: rememberedPermission } : {}),
-            ...(wirePluginEngine ? { pluginEngine: wirePluginEngine } : {}),
-            ...(wireBuiltInModel ? { model: wireBuiltInModel } : {}),
-            ...(wireModelGroup ? { modelGroup: wireModelGroup } : {}),
-            ...(!editingTeamMember && choice ? { choice } : {}),
-          };
-          void Promise.resolve()
-            .then(() => {
-              if (isDataOwnerGenerationCurrent(owner)) {
-                return window.electronAPI.deviceLink.invoke(leadDeviceId, ORCA_WORKER_ROLES_APPLY, [mutation]);
-              }
-            })
-            .catch((error) => {
-              if (memoryHome === 'none' && extractIpcError(error)?.code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED') {
-                rememberHere();
-              }
-            });
-        }
-      }
-    };
+    if (selectedCompanion || companionLaunchContext) return;
     const rememberModel = !sshRemote && modelSelectionChosenRef.current;
-    if (activePluginEngine) {
-      const rememberedPluginRoute: WorkerPluginEngineSelection | undefined = rememberModel
-        ? {
-            agent: 'acp',
-            providerId: activePluginEngine.engine.providerId,
-            model: activePluginEngine.modelId,
-            ...(activePluginEngine.effort ? { effort: activePluginEngine.effort } : {}),
-            agentDeviceId: activePluginEngine.engine.deviceId ?? null,
-            ...(attachedSourceRoute && modelGroupsAllowed ? { modelGroup: attachedSourceRoute } : {}),
-          }
-        : undefined;
-      persistSubmittedMemory(rememberedPluginRoute);
-    } else if (customModelGroup) {
-      const rememberedGroupRoute: WorkerModelGroupSelection | undefined = rememberModel
-        ? { kind: 'model-group', modelGroup: customModelGroup }
-        : undefined;
-      persistSubmittedMemory(rememberedGroupRoute);
-    } else {
-      const rememberedBuiltInRoute: WorkerModelSelection | undefined = rememberModel
-        ? {
-            agent,
-            agentDeviceId,
-            model,
-            effort,
-            fast,
-            providerId: submitProviderId,
-            ...(attachedSourceRoute && modelGroupsAllowed ? { modelGroup: attachedSourceRoute } : {}),
-          }
-        : undefined;
-      persistSubmittedMemory(rememberedBuiltInRoute, { submitProviderId });
+    const builtIn = { agent, model, effort, fast, providerId: submitProviderId };
+    let route: WorkerSavedModelRoute | undefined;
+    if (rememberModel) {
+      if (activePluginEngine) {
+        route = {
+          agent: 'acp',
+          providerId: activePluginEngine.engine.providerId,
+          model: activePluginEngine.modelId,
+          ...(activePluginEngine.effort ? { effort: activePluginEngine.effort } : {}),
+          agentDeviceId: activePluginEngine.engine.deviceId ?? null,
+          ...(attachedSourceRoute && modelGroupsAllowed ? { modelGroup: attachedSourceRoute } : {}),
+        };
+      } else if (customModelGroup) {
+        route = { kind: 'model-group', modelGroup: customModelGroup };
+      } else {
+        route = {
+          ...builtIn,
+          agentDeviceId,
+          ...(attachedSourceRoute && modelGroupsAllowed ? { modelGroup: attachedSourceRoute } : {}),
+        };
+      }
     }
+    const currentRoles = remoteRolesRef.current;
+    void rememberWorkerSubmission({
+      owner,
+      role: activeRole,
+      ...workerSubmittedTask(activeRole, submittedTask, t, !!appendTeamId),
+      permission: rememberedPermission,
+      route,
+      leadDeviceId,
+      executionDeviceId,
+      memoryHome: currentRoles && currentRoles.deviceId === leadDeviceId ? currentRoles.memory : 'none',
+      lastAgent: prefs.lastAgent,
+      globalModel: {
+        builtIn: activePluginEngine || customModelGroup ? undefined : builtIn,
+        rememberBuiltInHere: !deviceId,
+        sendBuiltInToHost: agentDeviceId === null && !executionDevice,
+      },
+      onLocalWrite: setPrefs,
+    });
   };
 
   const makeWorkerRequest = (submittedTask: string) => {
@@ -2107,7 +1989,6 @@ function CreateWorkerPopoverForm({
         workerPermissionMode: rememberedPermission,
         sharedDefaultPermission,
         makeRequest: makeWorkerRequest,
-        remember: rememberSubmission,
         fingerprint: JSON.stringify([makeWorkerRequest(initialTask), explicitLocalWorkingDir, sharedDefaultPermission]),
       } : null,
     });
@@ -2722,9 +2603,6 @@ function CreateWorkerPopoverForm({
               if (isNewTaskTeam && teamDraftScope) updateTeamMemory(memory => ({
                 ...memory, draft: confirmedDraft, confirmedDraft,
               }));
-              for (const { entry, values } of prepared) {
-                entry?.remember(values.initialTask);
-              }
             }
           }}
         />

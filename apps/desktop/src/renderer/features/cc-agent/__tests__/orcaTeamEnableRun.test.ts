@@ -1,12 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { readWorkerCreationPrefs, readWorkerRolePrefs, workerPermissionOverride } from '@/state/workerCreationPrefs';
+import { dataOwnerStorageKey } from '../../../../main/dataOwnerPath';
 import { dispatchDeferredUiAssignment } from '../deferredUiAssignment';
+import { readNewTaskTeamDraft } from '../newTaskTeamDraft';
 import { requestCreateOrcaMember, type OrcaMemberCreationResult } from '../orcaMemberCreation';
 import type { OrcaActiveTeamCreationState } from '../orcaMemberCreationQueue';
 import { isTeamEnableRunBlocking, orcaTeamEnableRuns } from '../orcaTeamEnableRun';
 import * as creationState from '../orcaMemberCreationState';
 import { startNewTaskTeam } from '../startNewTaskTeam';
-import type { CreateWorkerForm } from '../workerFormDraft';
+import { createWorkerDraft, type CreateWorkerForm } from '../workerFormDraft';
 import type { WorkerTeamDraft } from '../workerTeamDraft';
 
 const form: CreateWorkerForm = {
@@ -49,6 +52,51 @@ afterEach(() => {
 });
 
 describe('Orca team enable progress', () => {
+  it('remembers the last confirmed permission in receipt order when starting a saved team', async () => {
+    const createWorker = hostCreation();
+    const leadId = 'new-task-saved-permissions';
+    const owner = 'saved-team-owner';
+    setDataOwnerGeneration(owner);
+    const storage = new Map<string, string>();
+    Object.assign(window, {
+      localStorage: { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => storage.set(key, value) },
+      dispatchEvent: vi.fn(),
+    });
+    Object.assign(window.electronAPI, {
+      workerPrefsOwnerScopeKey: dataOwnerStorageKey,
+      maker: { enableOrca: vi.fn(async () => firstCreated(leadId)) },
+    });
+    vi.spyOn(creationState, 'readOrcaActiveTeamCreationState')
+      .mockResolvedValueOnce(noTeam)
+      .mockResolvedValue(teamWithFirst());
+    const tester = Promise.withResolvers<Awaited<ReturnType<typeof createWorker>>>();
+    const developer = Promise.withResolvers<Awaited<ReturnType<typeof createWorker>>>();
+    createWorker.mockImplementationOnce(() => tester.promise).mockImplementationOnce(() => developer.promise);
+    const planned = [
+      { id: 'first', form: { ...form, workerPermissionMode: 'auto' } },
+      { id: 'tester', form: { ...form, role: 'tester', workerPermissionMode: 'bypassPermissions' } },
+      { id: 'developer', form: { ...form, role: 'developer', workerPermissionMode: 'auto' } },
+    ];
+    const team = readNewTaskTeamDraft(JSON.parse(JSON.stringify({
+      version: 1, members: planned, draft: {
+        ...draft, members: planned.map(({ id, form }) => ({ id, values: { ...createWorkerDraft(false), selectedRole: form.role } })),
+      },
+    })))!;
+    expect(workerPermissionOverride(readWorkerCreationPrefs(), owner)).toBeNull();
+    await startNewTaskTeam(leadId, team, 'First note to Lead');
+    await vi.waitFor(() => expect(createWorker).toHaveBeenCalledTimes(2));
+    expect(readWorkerRolePrefs(readWorkerCreationPrefs(), owner).memory).toEqual({ reviewer: { permission: 'auto' } });
+    developer.resolve({ workerId: 'developer', workerSessionId: 'developer-session', dispatched: false });
+    await vi.waitFor(() => expect(readWorkerRolePrefs(readWorkerCreationPrefs(), owner).memory.developer?.permission).toBe('auto'));
+    tester.resolve({ workerId: 'tester', workerSessionId: 'tester-session', dispatched: false });
+    await orcaTeamEnableRuns.getSnapshot().runs[0].queue.start();
+    const saved = readWorkerCreationPrefs();
+    expect(readWorkerRolePrefs(saved, owner).memory).toEqual({
+      reviewer: { permission: 'auto' }, tester: { permission: 'bypassPermissions' }, developer: { permission: 'auto' },
+    });
+    expect(workerPermissionOverride(saved, owner)).toBe('bypassPermissions');
+  });
+
   it('uses the first Worker to enable a new task, then appends through the existing queue', async () => {
     const createWorker = hostCreation();
     const leadId = 'new-task';

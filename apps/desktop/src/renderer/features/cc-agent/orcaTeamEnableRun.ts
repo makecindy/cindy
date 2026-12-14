@@ -11,6 +11,7 @@ import type { TFunction } from 'i18next';
 import { existingWorkerTeamIdentities, planWorkerTeamNames } from './workerLabel';
 import { isActiveWorkerStatus } from '../../../shared/orca-worker-status';
 import { formatWorkerModelName } from './workerModelName';
+import { createTeamSubmissionRecorder } from './workerSubmissionMemory';
 
 export interface TeamEnableMember extends OrcaQueuedMember {
   readonly displayName: string;
@@ -202,6 +203,8 @@ export const orcaTeamEnableRuns = {
       ? new Map(draft.members.map(member => [member.id, JSON.stringify(member.values)]))
       : null;
     const deviceId = createsCompanionLead ? undefined : (input.leadDeviceId ?? getStickySessionDeviceId(input.leadSessionId));
+    const rememberMember = input.single ? undefined : createTeamSubmissionRecorder(owner, deviceId);
+    const valuesByMember = new Map(draft.members.map(({ id, values }) => [id, values]));
     const queue = createOrcaMemberCreationQueue(input);
     const run = {
       id: crypto.randomUUID(), sourceSessionId: input.leadSessionId, single: input.single,
@@ -259,6 +262,13 @@ export const orcaTeamEnableRuns = {
       const previous = observed;
       const changed = current.leadSessionId !== previous.leadSessionId || current.status !== previous.status;
       observed = current;
+      if (rememberMember) {
+        for (const [index, { id, progress }] of current.members.entries()) {
+          if (progress.status === 'created' && previous.members[index].progress.status !== 'created') {
+            rememberMember(input.members[index].form, valuesByMember.get(id));
+          }
+        }
+      }
       if (appendDraftScope && submittedAppendMembers && current.status === 'finished' && (previous.status !== 'finished'
         || current.reconciliation !== previous.reconciliation)) {
         const reconciled = new Set(current.reconciliation?.map(({ memberId }) => memberId));

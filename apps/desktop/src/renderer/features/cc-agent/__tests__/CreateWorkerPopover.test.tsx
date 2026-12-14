@@ -263,6 +263,8 @@ function model(id: string, efforts = ['high'], defaultEffort = 'high') {
   return { id, efforts, defaultEffort, supportsFastMode: true };
 }
 
+vi.mock('@/i18n', () => ({ default: { t: (key: string) => key } }));
+
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string, values?: Record<string, unknown>) =>
     key === 'orca.teamView.fillInitialTask' ? `${key} ${values?.task}`
@@ -804,6 +806,35 @@ describe('CreateWorkerPopover', () => {
     });
   }
 
+  function submitTeamWithReceipts({ appendTeamId, leadDeviceId, rejectRole }: {
+    appendTeamId?: string; leadDeviceId?: string; rejectRole?: string;
+  } = {}) {
+    const leadSessionId = crypto.randomUUID();
+    const teamId = appendTeamId ?? 'new-team';
+    let activeTeamId = appendTeamId ?? null;
+    const workers: Array<{ workerId: string; sessionId: string; label: string; status: 'idle' }> = [];
+    const create = async ({ form, label }: { form: CreateWorkerForm; label: string }): Promise<OrcaMemberCreationResult> => {
+      if (form.role === rejectRole) return {
+        status: 'not-created', leadSessionId, error: { code: 'OTHER', cause: new Error('Worker rejected') },
+      };
+      const workerId = `worker-${label}`;
+      const workerSessionId = `session-${label}`;
+      workers.push({ workerId, sessionId: workerSessionId, label, status: 'idle' });
+      activeTeamId = teamId;
+      return { status: 'created', leadSessionId, workerId, workerSessionId, label, dispatched: false };
+    };
+    let run: ReturnType<typeof orcaTeamEnableRuns.start>;
+    const submit = vi.fn<NonNullable<CreateWorkerPopoverProps['teamEnable']>['onSubmit']>((members, draft, canvas) => {
+      run = orcaTeamEnableRuns.start({
+        leadSessionId, leadDeviceId, members, append: create,
+        readActiveTeamState: async () => ({ teamId: activeTeamId, hardLimit: 5, workers }),
+        ...(appendTeamId ? { expectedTeamId: appendTeamId } : { enableFirst: create }),
+      }, draft, undefined, { canvas, appendTeam: appendTeamId ? { id: appendTeamId, existingMembers: [] } : undefined });
+      return Boolean(run);
+    });
+    return { submit, finish: async () => act(async () => { await run!.queue.start(); }) };
+  }
+
   it.each([
     ['', 'Review the release checklist'],
     ['Review the migration', 'Review the migration'],
@@ -813,7 +844,7 @@ describe('CreateWorkerPopover', () => {
     writeWorkerCreationPrefs(applyWorkerRolesMutation(readWorkerCreationPrefs(), owner, {
       kind: 'remember', role: 'reviewer', task: 'Review the release checklist',
     }));
-    const submit = vi.fn(() => true);
+    const { submit, finish } = submitTeamWithReceipts();
     const editDraft: WorkerTeamDraft = {
       members: [{
         id: 'reviewer', values: { ...createWorkerDraft(false), selectedRole: 'reviewer', initialTask },
@@ -830,6 +861,7 @@ describe('CreateWorkerPopover', () => {
     expect(submit).toHaveBeenCalledExactlyOnceWith([
       expect.objectContaining({ form: expect.objectContaining({ role: 'reviewer', initialTask }) }),
     ], expect.anything(), expect.anything());
+    await finish();
     expect(readWorkerRolePrefs(readWorkerCreationPrefs(), owner).memory.reviewer?.task).toBe(rememberedTask);
   });
 
@@ -991,7 +1023,7 @@ describe('CreateWorkerPopover', () => {
       writeWorkerCreationPrefs(applyWorkerRolesMutation(readWorkerCreationPrefs(), owner, {
         kind: 'remember', role: 'reviewer', task: remembered,
       }));
-      const submit = vi.fn(() => true);
+      const { submit, finish } = submitTeamWithReceipts();
       const team = render(<CreateWorkerPopover open onClose={vi.fn()} onCreate={vi.fn()}
         teamEnable={{ leadName: 'Lead', newTask: {}, onSubmit: submit }} />);
       fireEvent.click(screen.getByRole('radio', { name: 'orca.teamMode.team' }));
@@ -1007,6 +1039,7 @@ describe('CreateWorkerPopover', () => {
       expect(submit).toHaveBeenCalledExactlyOnceWith([
         expect.objectContaining({ form: expect.objectContaining({ role: 'reviewer', initialTask }) }),
       ], expect.anything(), expect.anything());
+      await finish();
       const expected = scenario === 'edited' ? initialTask : remembered;
       expect(readWorkerRolePrefs(readWorkerCreationPrefs(), owner).memory.reviewer?.task).toBe(expected);
       team.unmount();
@@ -1017,7 +1050,66 @@ describe('CreateWorkerPopover', () => {
     },
   );
 
-  it.each(['new team', 'append'] as const)('remembers each role permission for single creation after a %s submission', async scenario => {
+  it('fifth review: retains prior prefs when the accepted new team fails to create its first member', async () => {
+    const owner = 'fifth-review-first-rejected';
+    setUpNewTaskFavorites(owner);
+    const initial = readWorkerCreationPrefs();
+    const response = Promise.withResolvers<OrcaMemberCreationResult>();
+    const enableFirst = vi.fn(() => response.promise);
+    const user = userEvent.setup();
+    const onSubmit = vi.fn<NonNullable<CreateWorkerPopoverProps['teamEnable']>['onSubmit']>((members, draft) =>
+      Boolean(orcaTeamEnableRuns.start({ leadSessionId: 'fifth-review-queue-fails', members, enableFirst,
+        readActiveTeamState: async () => ({ teamId: null, hardLimit: 5, workers: [] }),
+        append: async () => ({ status: 'not-created', leadSessionId: 'fifth-review-queue-fails',
+          error: { code: 'OTHER', cause: new Error('Host rejected Worker') } }),
+      }, draft, undefined, {})));
+    render(<CreateWorkerPopover open onClose={vi.fn()} onCreate={vi.fn()} projectSelectionEnabled={false}
+      teamEnable={{ leadName: 'Lead', newTask: {}, onSubmit }} />);
+    fireEvent.click(screen.getByRole('radio', { name: 'orca.teamMode.team' }));
+    const add = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.addMember' });
+    await waitFor(() => expect(add.disabled).toBe(false));
+    if (add.getAttribute('aria-expanded') !== 'true') fireEvent.click(add);
+    const reviewer = await screen.findByRole('radio', { name: 'orca.createWorker.templates.reviewer.name' });
+    fireEvent.click(reviewer);
+    await user.click(screen.getByTestId('permission-selector'));
+    expect(screen.getByTestId('permission-selector').dataset.mode).toBe('auto');
+    const submit = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.newTaskTeam.writeToLead' });
+    await waitFor(() => expect(submit.disabled).toBe(false));
+    fireEvent.click(submit);
+    await waitFor(() => expect(enableFirst).toHaveBeenCalledOnce());
+    await act(async () => response.resolve({
+      status: 'not-created', leadSessionId: 'fifth-review-queue-fails', error: { code: 'OTHER', cause: new Error('Host rejected Worker') },
+    }));
+    expect(readWorkerCreationPrefs()).toEqual(initial);
+  });
+
+  it('does not remember permissions from an abandoned new-task team draft', async () => {
+    setUpNewTaskFavorites('abandoned-team-permissions');
+    const originalPreferences = readWorkerCreationPrefs();
+    const saveDraft = vi.fn(() => true);
+    const team = render(<CreateWorkerPopover open onClose={vi.fn()} onCreate={vi.fn()}
+      teamEnable={{ leadName: 'Lead', newTask: {}, onSubmit: saveDraft }} />);
+    fireEvent.click(screen.getByRole('radio', { name: 'orca.teamMode.team' }));
+    const picker = within(await screen.findByRole('dialog', { name: 'orca.teamView.addMember' }));
+    fireEvent.click(picker.getByRole('radio', { name: 'orca.createWorker.templates.reviewer.name' }));
+    fireEvent.click(screen.getByTestId('permission-selector'));
+    expect(screen.getByTestId('permission-selector').dataset.mode).toBe('auto');
+
+    const send = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.newTaskTeam.writeToLead' });
+    await waitFor(() => expect(send.disabled).toBe(false));
+    fireEvent.click(send);
+    expect(saveDraft).toHaveBeenCalledExactlyOnceWith([
+      expect.objectContaining({ form: expect.objectContaining({ role: 'reviewer', workerPermissionMode: 'auto' }) }),
+    ], expect.anything(), expect.anything());
+    team.unmount();
+    expect(readWorkerCreationPrefs()).toEqual(originalPreferences);
+  });
+
+  it.each([
+    { scenario: 'new team', rejectDeveloper: false },
+    { scenario: 'append', rejectDeveloper: false },
+    { scenario: 'append', rejectDeveloper: true },
+  ])('remembers only created roles after $scenario (developer rejected: $rejectDeveloper)', async ({ scenario, rejectDeveloper }) => {
     const owner = 'shared-role-permissions';
     const previousTask = 'Review the release checklist';
     setUpNewTaskFavorites(owner);
@@ -1025,8 +1117,15 @@ describe('CreateWorkerPopover', () => {
       role: 'reviewer', task: previousTask,
     }));
     const originalPreferences = readWorkerCreationPrefs();
+    expect(workerPermissionOverride(originalPreferences, owner)).toBeNull();
+    Object.assign(window.electronAPI, { workerPermissionPreference: async () => ({
+      defaultMode: 'bypassPermissions', override: workerPermissionOverride(readWorkerCreationPrefs(), owner),
+    }) });
     const append = scenario === 'append';
-    const submit = vi.fn(() => true);
+    const { submit, finish } = submitTeamWithReceipts({
+      appendTeamId: append ? 'permission-team' : undefined,
+      rejectRole: rejectDeveloper ? 'developer' : undefined,
+    });
     const team = render(<CreateWorkerPopover open onClose={vi.fn()} onCreate={vi.fn()}
       leadSessionId={append ? 'lead' : undefined} projectSelectionEnabled={false}
       appendTeam={append ? { id: 'permission-team', existingMembers: [] } : undefined}
@@ -1069,15 +1168,18 @@ describe('CreateWorkerPopover', () => {
         role: 'developer', workerPermissionMode: 'bypassPermissions',
       }) }),
     ], expect.anything(), expect.anything());
+    expect(readWorkerCreationPrefs()).toEqual(originalPreferences);
+    await finish();
     const saved = readWorkerCreationPrefs();
     expect(readWorkerRolePrefs(saved, owner).memory).toMatchObject({
       reviewer: { permission: 'auto', task: previousTask },
-      developer: { permission: 'bypassPermissions' },
     });
-    expect(workerPermissionOverride(saved, owner)).toBe(workerPermissionOverride(originalPreferences, owner));
+    expect(readWorkerRolePrefs(saved, owner).memory.developer?.permission).toBe(rejectDeveloper ? undefined : 'bypassPermissions');
+    expect(workerPermissionOverride(saved, owner)).toBe(rejectDeveloper ? 'auto' : 'bypassPermissions');
     team.unmount();
 
     render(<CreateWorkerPopover open onClose={vi.fn()} onCreate={vi.fn()} />);
+    await waitFor(() => expect(permission().dataset.mode).toBe(rejectDeveloper ? 'auto' : 'bypassPermissions'));
     fireEvent.click(screen.getByRole('radio', { name: 'orca.createWorker.templates.reviewer.name' }));
     expect(permission().dataset.mode).toBe('auto');
     expect(task().value).toBe(previousTask);
@@ -1118,7 +1220,7 @@ describe('CreateWorkerPopover', () => {
     const fallback = { ...globalBeforeTeam, lastAgent: 'pi' as const };
     writeWorkerCreationPrefs({ ...fallback, rolesByOwner });
     const append = scenario === 'append';
-    const submit = vi.fn(() => true);
+    const { submit, finish } = submitTeamWithReceipts({ appendTeamId: append ? 'shared-role-team' : undefined });
     const team = render(<CreateWorkerPopover open onClose={vi.fn()} onCreate={vi.fn()}
       leadSessionId={append ? 'lead' : undefined} leadModel={leadModel} projectSelectionEnabled={false}
       appendTeam={append ? { id: 'shared-role-team', existingMembers: [] } : undefined}
@@ -1144,6 +1246,7 @@ describe('CreateWorkerPopover', () => {
         role: 'developer', model: claude.id, providerId: 'anthropic', effort: 'high', initialTask: '',
       }) }),
     ], expect.anything(), expect.anything());
+    await finish();
     const { rolesByOwner: rolesAfterTeam, ...globalAfterTeam } = readWorkerCreationPrefs();
     expect(globalAfterTeam).toEqual(fallback);
     expect(rolesAfterTeam).not.toEqual(rolesByOwner);
@@ -3637,7 +3740,7 @@ describe('CreateWorkerPopover', () => {
         return { ok: true };
       });
       useRemote(invoke);
-      const onSubmit = vi.fn(() => true);
+      const { submit: onSubmit, finish } = submitTeamWithReceipts({ appendTeamId: 'remote-permission-team', leadDeviceId: 'device-a' });
       const editDraft: WorkerTeamDraft = {
         members: [{ id: 'reviewer', values: {
           ...createWorkerDraft(false), selectedRole: 'reviewer', initialTask,
@@ -3654,12 +3757,13 @@ describe('CreateWorkerPopover', () => {
       expect(onSubmit).toHaveBeenCalledExactlyOnceWith([
         expect.objectContaining({ form: expect.objectContaining({ role: 'reviewer', initialTask, workerPermissionMode: 'auto' }) }),
       ], expect.anything(), expect.anything());
-      const writes = invoke.mock.calls.filter(([, channel]) => channel === 'maker:worker-roles:apply');
-      expect(writes).toHaveLength(initialTask ? 1 : 0);
+      await finish();
+      await waitFor(() => expect(invoke.mock.calls.filter(([, channel]) => channel === 'maker:worker-roles:apply'))
+        .toHaveLength(initialTask ? 1 : 0));
       expect(readWorkerRolePrefs(hostPrefs, owner).memory.reviewer).toEqual(initialTask
         ? { task: initialTask, permission: 'auto' }
         : { task: previousTask });
-      expect(workerPermissionOverride(hostPrefs, owner)).toBeNull();
+      expect(workerPermissionOverride(hostPrefs, owner)).toBe(initialTask ? 'auto' : null);
     });
 
     it('third review: does not overwrite a newer Host task when appending a member without instructions', async () => {
@@ -3680,7 +3784,7 @@ describe('CreateWorkerPopover', () => {
         return { ok: true };
       });
       useRemote(invoke);
-      const onSubmit = vi.fn(() => true);
+      const { submit: onSubmit, finish } = submitTeamWithReceipts({ appendTeamId: 'third-review-remote-team', leadDeviceId: 'device-a' });
       const editDraft: WorkerTeamDraft = {
         members: [{ id: 'reviewer', values: { ...createWorkerDraft(false), selectedRole: 'reviewer' } }],
         customRoles: [], pinnedDevices: [],
@@ -3696,6 +3800,7 @@ describe('CreateWorkerPopover', () => {
       expect(onSubmit).toHaveBeenCalledExactlyOnceWith([
         expect.objectContaining({ form: expect.objectContaining({ role: 'reviewer', initialTask: '' }) }),
       ], expect.anything(), expect.anything());
+      await finish();
       expect(readWorkerRolePrefs(hostPrefs, owner).memory.reviewer?.task).toBe('Review the new rollout checklist');
     });
 
@@ -3707,7 +3812,7 @@ describe('CreateWorkerPopover', () => {
         return { ok: true };
       });
       useRemote(invoke);
-      const onSubmit = vi.fn(() => true);
+      const { submit: onSubmit, finish } = submitTeamWithReceipts({ appendTeamId: 'remote-role-team', leadDeviceId: 'device-a' });
       const editDraft: WorkerTeamDraft = {
         members: [{ id: 'reviewer', values: { ...createWorkerDraft(false), selectedRole: 'reviewer' } }],
         customRoles: [],
@@ -3730,6 +3835,7 @@ describe('CreateWorkerPopover', () => {
       expect(onSubmit).toHaveBeenCalledExactlyOnceWith([
         expect.objectContaining({ form: expect.objectContaining({ role: 'reviewer', initialTask: '' }) }),
       ], expect.anything(), expect.anything());
+      await finish();
       expect(invoke.mock.calls.filter(([, channel]) => channel === 'maker:worker-roles:get')).toHaveLength(1);
       expect(invoke.mock.calls.filter(([, channel]) => channel === 'maker:worker-roles:apply')).toEqual([]);
     });
@@ -4377,7 +4483,7 @@ describe('CreateWorkerPopover', () => {
         listWorkersByLeads: async () => ({ lead: [] }),
       } },
     });
-    const onSubmit = vi.fn<NonNullable<CreateWorkerPopoverProps['teamEnable']>['onSubmit']>(() => true);
+    const { submit: onSubmit, finish } = submitTeamWithReceipts({ appendTeamId: 'team' });
     const onCreate = vi.fn();
     const user = userEvent.setup();
     render(<CreateWorkerPopover open openInSingleMode leadSessionId="lead"
@@ -4422,8 +4528,10 @@ describe('CreateWorkerPopover', () => {
     }
     expect(mocks.confirm).not.toHaveBeenCalled();
     expect(onCreate).not.toHaveBeenCalled();
+    await finish();
     const saved = readWorkerCreationPrefs();
-    expect(workerPermissionOverride(saved, owner)).toBe(workerPermissionOverride(originalPreferences, owner));
+    expect(workerPermissionOverride(saved, owner)).toBe(inherited
+      ? workerPermissionOverride(originalPreferences, owner) : 'bypassPermissions');
     expect(readWorkerRolePrefs(saved, owner).memory).toMatchObject({
       developer: {},
       reviewer: { task: 'Review the release notes' },
@@ -4586,7 +4694,7 @@ describe('CreateWorkerPopover', () => {
       } },
     });
     const onCreate = vi.fn();
-    const onSubmit = vi.fn<NonNullable<CreateWorkerPopoverProps['teamEnable']>['onSubmit']>(() => true);
+    const { submit: onSubmit, finish } = submitTeamWithReceipts({ appendTeamId: 'reset-team' });
     const user = userEvent.setup();
     render(<CreateWorkerPopover open leadSessionId="lead" onClose={onClose} onCreate={onCreate}
       leadPermissionMode={leadMode} projectSelectionEnabled={false}
@@ -4611,6 +4719,7 @@ describe('CreateWorkerPopover', () => {
     await waitFor(() => expect(append.disabled).toBe(false));
     if (submit) {
       await user.click(append);
+      await finish();
     } else {
       await user.keyboard('{Escape}');
       expect(onClose).toHaveBeenCalledOnce();
@@ -4618,7 +4727,7 @@ describe('CreateWorkerPopover', () => {
     expect(mocks.confirm).toHaveBeenCalledTimes(leadMode === 'bypassPermissions' ? 1 : 0);
     const saved = readWorkerCreationPrefs();
     if (!submit) expect(saved).toEqual(originalPreferences);
-    expect(workerPermissionOverride(saved, owner)).toBe('auto');
+    expect(workerPermissionOverride(saved, owner)).toBe(submit && explicitFullAccess ? 'bypassPermissions' : 'auto');
     const permissions = readWorkerRolePrefs(saved, owner).memory;
     expect(permissions.developer?.permission).toBe(submit && explicitFullAccess ? 'bypassPermissions' : undefined);
     expect(permissions.reviewer?.permission).toBeUndefined();
