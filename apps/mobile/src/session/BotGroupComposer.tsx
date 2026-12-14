@@ -163,8 +163,10 @@ export function BotGroupComposer({
     setTitle(value);
   };
   const showTopicTitleControls = topicMode && !topic;
+  const foldedTopicSelection = useRef<{ start: number; end: number } | null>(null);
   useEffect(() => {
     if (!showTopicTitleControls) {
+      foldedTopicSelection.current = null;
       updateTitle('');
       setTopicComposerOpen(false);
     }
@@ -522,6 +524,15 @@ export function BotGroupComposer({
           accessibilityLabel={t('groupChat.composer.newTopic')}
           disabled={!online || !hasMembers}
           onPress={draftEditAction(() => {
+            const saved = foldedTopicSelection.current;
+            foldedTopicSelection.current = null;
+            const length = textRef.current.length;
+            if (saved && length > 0) {
+              const selection = { start: Math.min(saved.start, length), end: Math.min(saved.end, length) };
+              selectionRef.current = selection;
+              setCaret(selection.end);
+              setForcedSelection(selection);
+            }
             setTopicComposerOpen(true);
             setFocused(true);
           })}
@@ -640,6 +651,8 @@ export function BotGroupComposer({
             hitSlop={CONTROL_HIT_SLOP}
             disabled={sending}
             onPress={draftEditAction(() => {
+              // Folding unmounts the native input but keeps its draft.
+              foldedTopicSelection.current = selectionRef.current;
               setTopicComposerOpen(false);
               setFocused(false);
               Keyboard.dismiss();
