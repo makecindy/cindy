@@ -14,6 +14,7 @@ sources:
   - "apps/mobile/src/session/ChatSnow.tsx"
   - "apps/mobile/app/sessions/new.tsx"
   - "apps/mobile/app/sessions/[sessionId].tsx"
+  - "apps/mobile/src/session/BotGroupChatScreen.tsx"
   - "apps/mobile/src/auth/**"
   - "apps/mobile/src/device-link/DeviceIconEditorSheet.tsx"
   - "apps/mobile/src/session/HomeSurface.tsx"
@@ -43,4 +44,4 @@ If the task has linked pull requests (PRs), tap the rings above the message fiel
 
 ## Snow in chats on iPhone and iPad
 
-On iPhone or iPad, open **Settings** → **Appearance** and turn on **Snow in chats**. Snow falls above the message field in new sessions, direct chats, and group chats, with a small drift on its upper edge. With iOS Reduce Motion enabled, only the drift appears. Turn the switch off to remove both effects.
+On iPhone or iPad, open **Settings** → **Appearance** and turn on **Snow in chats**. Snow falls across the chat area in new sessions, direct chats, and group chats, with a small drift on the message field's upper edge. With iOS Reduce Motion enabled, only the drift appears. Turn the switch off to remove both effects.

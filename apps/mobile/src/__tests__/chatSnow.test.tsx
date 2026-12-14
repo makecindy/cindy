@@ -16,7 +16,8 @@ const h = vi.hoisted(() => ({
   getItem: vi.fn(),
   setItem: vi.fn(),
   removeItem: vi.fn(),
-  layoutCallbacks: [] as Array<(width: number) => void>,
+  timingDurations: [] as number[],
+  layoutCallbacks: [] as Array<(layout: { width: number; height: number }) => void>,
 }));
 
 vi.mock('@react-native-async-storage/async-storage', () => ({
@@ -59,6 +60,9 @@ vi.mock('react-native', () => {
     constructor(value: number) {
       this.value = value;
     }
+    setValue(next: number) {
+      this.value = next;
+    }
     interpolate() {
       return this;
     }
@@ -71,7 +75,10 @@ vi.mock('react-native', () => {
       View: ({ style }: { style?: unknown }) => createElement('span', { 'data-flake': 'true', 'data-style': JSON.stringify(style) }),
       add: () => animatedNode(),
       modulo: () => animatedNode(),
-      timing: () => ({ start: vi.fn(), stop: vi.fn() }),
+      timing: (_value: unknown, config: { duration: number }) => {
+        h.timingDurations.push(config.duration);
+        return { start: vi.fn(), stop: vi.fn() };
+      },
       loop: () => ({ start: vi.fn(), stop: vi.fn() }),
     },
     Easing: { linear: (v: number) => v },
@@ -91,14 +98,14 @@ vi.mock('react-native', () => {
       testID,
     }: {
       children?: ReactNode;
-      onLayout?: (event: { nativeEvent: { layout: { width: number } } }) => void;
+      onLayout?: (event: { nativeEvent: { layout: { width: number; height: number } } }) => void;
       pointerEvents?: string;
       accessibilityElementsHidden?: boolean;
       importantForAccessibility?: string;
       style?: unknown;
       testID?: string;
     }) => {
-      if (onLayout) h.layoutCallbacks.push(width => onLayout({ nativeEvent: { layout: { width } } }));
+      if (onLayout) h.layoutCallbacks.push(layout => onLayout({ nativeEvent: { layout } }));
       return createElement('div', {
         'data-testid': testID,
         'data-pointer-events': pointerEvents,
@@ -174,13 +181,18 @@ vi.mock('@/theme/wallpaper', () => ({
 }));
 vi.mock('@/utils/useGuardedPush', () => ({ useGuardedPush: () => vi.fn() }));
 
-import { ChatSnow } from '@/session/ChatSnow';
+import {
+  ChatSnowcap,
+  ChatSnowfall,
+  computeSnowfallFlakeCount,
+  computeSnowflakeDuration,
+} from '@/session/ChatSnow';
 import { __testing as chatSnowTesting, setChatSnowEnabled, useChatSnowEnabled } from '@/theme/chatSnowPreference';
 import AppearanceSettingsScreen from '../../app/settings/appearance';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-describe('chatSnowPreference and ChatSnow', () => {
+describe('chatSnowPreference, ChatSnowfall, and ChatSnowcap', () => {
   let container: HTMLDivElement;
   let root: Root;
 
@@ -192,6 +204,7 @@ describe('chatSnowPreference and ChatSnow', () => {
     h.mode = 'light';
     h.alert.mockReset();
     h.storage.clear();
+    h.timingDurations = [];
     h.layoutCallbacks = [];
     h.getItem.mockReset().mockImplementation(async (key: string) => h.storage.get(key) ?? null);
     h.setItem.mockReset().mockImplementation(async (key: string, value: string) => {
@@ -231,6 +244,79 @@ describe('chatSnowPreference and ChatSnow', () => {
     await flush();
     expect(container.querySelector('[data-testid="probe"]')?.textContent).toBe('true');
     expect(h.getItem).toHaveBeenCalledTimes(2);
+  });
+
+  it('hydrates saved state on retry after both initial read and optimistic write fail and roll back', async () => {
+    h.storage.set('cindy.mobile.chat-snow.v1', 'true');
+    let failInitialRead!: (reason: Error) => void;
+    h.getItem.mockImplementationOnce(() => new Promise<string | null>((_resolve, reject) => {
+      failInitialRead = reject;
+    }));
+    h.setItem.mockRejectedValueOnce(new Error('storage offline'));
+
+    function Probe() {
+      return createElement('output', { 'data-testid': 'probe' }, String(useChatSnowEnabled()));
+    }
+
+    act(() => root.render(createElement(Probe, { key: 'initial' })));
+    let failedWrite!: Promise<void>;
+    act(() => {
+      failedWrite = setChatSnowEnabled(true);
+    });
+    expect(container.querySelector('[data-testid="probe"]')?.textContent).toBe('true');
+
+    await act(async () => {
+      failInitialRead(new Error('read offline'));
+      await expect(failedWrite).rejects.toThrow('storage offline');
+    });
+    expect(container.querySelector('[data-testid="probe"]')?.textContent).toBe('false');
+
+    act(() => root.render(createElement(Probe, { key: 'recovered' })));
+    await flush();
+    expect(container.querySelector('[data-testid="probe"]')?.textContent).toBe('true');
+    expect(h.getItem).toHaveBeenCalledTimes(2);
+  });
+
+  it('ignores a stale read that resolves after a newer write already committed', async () => {
+    h.getItem.mockRejectedValueOnce(new Error('initial read failed'));
+    h.getItem.mockRejectedValueOnce(new Error('write-time read failed'));
+    let releaseStaleRead!: (value: string | null) => void;
+    h.getItem.mockImplementationOnce(() => new Promise<string | null>(resolve => {
+      releaseStaleRead = resolve;
+    }));
+    let releaseWrite!: () => void;
+    h.setItem.mockImplementationOnce((key: string, value: string) => new Promise<void>(resolve => {
+      releaseWrite = () => {
+        h.storage.set(key, value);
+        resolve();
+      };
+    }));
+
+    function Probe() {
+      return createElement('output', { 'data-testid': 'probe' }, String(useChatSnowEnabled()));
+    }
+
+    act(() => root.render(createElement(Probe, { key: 'a' })));
+    await flush();
+
+    let commitWrite!: Promise<void>;
+    act(() => {
+      commitWrite = setChatSnowEnabled(true);
+    });
+    await flush();
+
+    act(() => root.render(createElement(Probe, { key: 'b' })));
+    await flush();
+    await act(async () => {
+      releaseWrite();
+      await commitWrite;
+    });
+    await act(async () => {
+      releaseStaleRead(null);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container.querySelector('[data-testid="probe"]')?.textContent).toBe('true');
   });
 
   it('rolls back on write failure and serializes rapid toggles without inverting state', async () => {
@@ -295,52 +381,100 @@ describe('chatSnowPreference and ChatSnow', () => {
     expect(container.querySelector('[data-testid="settings.appearance.chatSnow"]')?.getAttribute('data-value')).toBe('false');
   });
 
-  it('gates ChatSnow on iOS, focus, reduced motion, and softens dark-mode snowcap contrast', async () => {
+  it('scales ChatSnowfall across full chat height and gates on iOS, focus, and looping animation', async () => {
     h.storage.set('cindy.mobile.chat-snow.v1', 'true');
 
     h.platform = 'android';
-    act(() => root.render(createElement(ChatSnow)));
+    act(() => root.render(createElement(ChatSnowfall)));
     await flush();
-    expect(container.querySelector('[data-testid="chatSnow"]')).toBeNull();
+    expect(container.querySelector('[data-testid="chatSnowfall"]')).toBeNull();
     expect(h.getItem).not.toHaveBeenCalled();
 
     h.platform = 'ios';
     h.mode = 'dark';
-    act(() => root.render(createElement(ChatSnow, { inset: 48 })));
+    act(() => root.render(createElement(ChatSnowfall)));
     await flush();
-    const layer = container.querySelector('[data-testid="chatSnow"]');
-    expect(layer).not.toBeNull();
-    expect(layer?.getAttribute('data-pointer-events')).toBe('none');
-    expect(layer?.getAttribute('data-a11y-hidden')).toBe('true');
-    expect(layer?.getAttribute('data-important-a11y')).toBe('no-hide-descendants');
-    expect(layer?.getAttribute('data-style')).toContain('"left":60');
+    const field = container.querySelector('[data-testid="chatSnowfall"]');
+    expect(field).not.toBeNull();
+    expect(field?.getAttribute('data-pointer-events')).toBe('none');
+    expect(field?.getAttribute('data-a11y-hidden')).toBe('true');
+    expect(field?.getAttribute('data-important-a11y')).toBe('no-hide-descendants');
+    expect(field?.getAttribute('data-style')).toContain('"overflow":"hidden"');
+    expect(field?.getAttribute('data-style')).toContain('"top":0');
+    expect(field?.getAttribute('data-style')).toContain('"bottom":0');
 
     act(() => {
-      h.layoutCallbacks[h.layoutCallbacks.length - 1]?.(350);
+      h.layoutCallbacks[h.layoutCallbacks.length - 1]?.({ width: 400, height: 800 });
     });
-    expect(container.querySelectorAll('[data-flake="true"]').length).toBe(10);
-    const fillPath = container.querySelector('svg path');
+    const expectedPhoneCount = computeSnowfallFlakeCount(400, 800);
+    expect(container.querySelectorAll('[data-flake="true"]').length).toBe(expectedPhoneCount);
+    const shortDuration = computeSnowflakeDuration(0, 400, 2.5);
+    const tallDuration = computeSnowflakeDuration(0, 1000, 2.5);
+    expect(tallDuration).toBeGreaterThan(shortDuration);
+    expect(h.timingDurations.length).toBe(expectedPhoneCount);
+
+    h.timingDurations = [];
+    act(() => {
+      h.layoutCallbacks[h.layoutCallbacks.length - 1]?.({ width: 880, height: 1100 });
+    });
+    expect(container.querySelectorAll('[data-flake="true"]').length).toBe(computeSnowfallFlakeCount(880, 1100));
+    expect(Math.max(...h.timingDurations)).toBeGreaterThan(computeSnowflakeDuration(0, 800, 2.5));
+
+    h.animating = false;
+    act(() => root.render(createElement(ChatSnowfall)));
+    expect(container.querySelectorAll('[data-flake="true"]').length).toBe(0);
+
+    h.focused = false;
+    act(() => root.render(createElement(ChatSnowfall)));
+    expect(container.querySelector('[data-testid="chatSnowfall"]')).toBeNull();
+  });
+
+  it('renders ChatSnowcap perched with inset, softened dark contrast, and static reduced-motion fallback', async () => {
+    h.storage.set('cindy.mobile.chat-snow.v1', 'true');
+
+    h.platform = 'android';
+    act(() => root.render(createElement(ChatSnowcap, { inset: 48 })));
+    await flush();
+    expect(container.querySelector('[data-testid="chatSnowcap"]')).toBeNull();
+    expect(h.getItem).not.toHaveBeenCalled();
+
+    h.platform = 'ios';
+    h.mode = 'dark';
+    h.animating = false;
+    act(() => root.render(createElement(ChatSnowcap, { inset: 48 })));
+    await flush();
+    const cap = container.querySelector('[data-testid="chatSnowcap"]');
+    expect(cap).not.toBeNull();
+    expect(cap?.getAttribute('data-pointer-events')).toBe('none');
+    expect(cap?.getAttribute('data-a11y-hidden')).toBe('true');
+    expect(cap?.getAttribute('data-important-a11y')).toBe('no-hide-descendants');
+    expect(cap?.getAttribute('data-style')).toContain('"left":60');
+
+    const fillPath = container.querySelector('svg[data-snowcap="true"] path');
     expect(fillPath?.getAttribute('data-fill')).toBe(darkColors.textPrimary);
     expect(Number(fillPath?.getAttribute('data-fill-opacity'))).toBeLessThan(0.6);
 
-    h.animating = false;
-    act(() => root.render(createElement(ChatSnow, { inset: 48 })));
-    expect(container.querySelectorAll('[data-flake="true"]').length).toBe(0);
-    expect(container.querySelector('svg[data-snowcap="true"]')).not.toBeNull();
-
     h.focused = false;
-    act(() => root.render(createElement(ChatSnow, { inset: 48 })));
-    expect(container.querySelector('[data-testid="chatSnow"]')).toBeNull();
+    act(() => root.render(createElement(ChatSnowcap, { inset: 48 })));
+    expect(container.querySelector('[data-testid="chatSnowcap"]')).toBeNull();
   });
 
-  it('mounts ChatSnow on new session, direct session, and group chat composers', () => {
+  it('mounts ChatSnowfall in all three chat panes and ChatSnowcap on all three composers', () => {
+    for (const file of [
+      'app/sessions/new.tsx',
+      'app/sessions/[sessionId].tsx',
+      'src/session/BotGroupChatScreen.tsx',
+    ]) {
+      const source = readFileSync(resolve(process.cwd(), file), 'utf8');
+      expect(source).toContain('<ChatSnowfall');
+    }
     for (const file of [
       'app/sessions/new.tsx',
       'app/sessions/[sessionId].tsx',
       'src/session/BotGroupComposer.tsx',
     ]) {
       const source = readFileSync(resolve(process.cwd(), file), 'utf8');
-      expect(source).toContain('<ChatSnow');
+      expect(source).toContain('<ChatSnowcap');
     }
   });
 });

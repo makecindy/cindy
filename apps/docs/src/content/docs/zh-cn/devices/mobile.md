@@ -14,6 +14,7 @@ sources:
   - "apps/mobile/src/session/ChatSnow.tsx"
   - "apps/mobile/app/sessions/new.tsx"
   - "apps/mobile/app/sessions/[sessionId].tsx"
+  - "apps/mobile/src/session/BotGroupChatScreen.tsx"
   - "apps/mobile/src/auth/**"
   - "apps/mobile/src/device-link/DeviceIconEditorSheet.tsx"
   - "apps/mobile/src/session/HomeSurface.tsx"
@@ -43,4 +44,4 @@ verifiedRevision: 9248f60a951ec211e09830e934e34220f3e37b23
 
 ## 在 iPhone 和 iPad 的对话里开启飘雪
 
-在 iPhone 或 iPad 上打开 **设置** → **外观**，开启 **对话飘雪**。新建任务、单聊和群聊的输入框上方会飘雪，输入框上沿会显示一层积雪。开启 iOS 的「减弱动态效果」时，只显示静态积雪。关闭「对话飘雪」即可去除这两种效果。
+在 iPhone 或 iPad 上打开 **设置** → **外观**，开启 **对话飘雪**。新建任务、单聊和群聊的对话区会飘雪，输入框上沿会显示一层积雪。开启 iOS 的「减弱动态效果」时，只显示静态积雪。关闭「对话飘雪」即可去除这两种效果。
