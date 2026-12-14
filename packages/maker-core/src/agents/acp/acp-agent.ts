@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { Effort } from '../../types/common.js';
 import { NotSupportedError, type Capabilities } from '../../types/capabilities.js';
 import {
@@ -228,6 +228,7 @@ export class AcpAgent extends BaseAgent {
   private readonly acpDeps: AcpAgentDeps;
   private readonly contextSnapshots = new Map<string, RetainedContextSnapshot>();
   private readonly pendingLegacyBriefings = new Map<string, symbol>();
+  private readonly sessionModels = new Map<string, string>();
 
   constructor(deps: AcpAgentDeps) {
     super({ ...deps, binaryPath: deps.binaryPath || ACP_PLUGIN_BINARY_PLACEHOLDER });
@@ -237,6 +238,7 @@ export class AcpAgent extends BaseAgent {
   override async dispose(): Promise<void> {
     this.contextSnapshots.clear();
     this.pendingLegacyBriefings.clear();
+    this.sessionModels.clear();
   }
 
   override async listAgentSkills(opts: ListAgentSkillsOptions): Promise<ListAgentSkillsResult> {
@@ -515,6 +517,37 @@ export class AcpAgent extends BaseAgent {
     const libraryRoot = reviewMode || hosted ? undefined : opts[LIBRARY_READ_ROOT];
     const account = opts[NATIVE_SUBSCRIPTION_ACCOUNT];
     const accountDir = account && !account.defaultProfile && account.configDir ? account.configDir : undefined;
+    const modelStore = !reviewMode ? this.acpDeps.contextWatermarkStore : undefined;
+    const modelScope = createHash('sha256')
+      .update(JSON.stringify([harnessKey, hostProviderId ?? '', accountDir ?? '', Boolean(hosted?.guest)]))
+      .digest('hex');
+    const modelStoreKey = (nativeId: string) => (hosted?.guest ? `guest:${nativeId}` : nativeId);
+    const memModelKey = (nativeId: string) => JSON.stringify([modelScope, nativeId]);
+    const readStoredModel = (nativeId: string): string | undefined => {
+      const cached = this.sessionModels.get(memModelKey(nativeId));
+      if (cached) return cached;
+      const stored = modelStore?.read(modelStoreKey(nativeId));
+      if (stored?.selectedModel && (!stored.selectedModelScope || stored.selectedModelScope === modelScope)) {
+        return stored.selectedModel;
+      }
+      return undefined;
+    };
+    const resumedModel = !reviewMode && opts.resumeSessionId ? readStoredModel(opts.resumeSessionId) : undefined;
+    const recordSelectedModel = (nativeId: string, model: string): void => {
+      const trimmed = model.trim();
+      if (!trimmed) return;
+      retainContextEntry(this.sessionModels, memModelKey(nativeId), trimmed);
+      if (!modelStore) return;
+      const key = modelStoreKey(nativeId);
+      const existing = modelStore.read(key);
+      modelStore.write(key, {
+        peakContextTokens: existing?.peakContextTokens ?? 0,
+        contextWindow: existing?.contextWindow ?? 0,
+        briefingRefreshPending: existing?.briefingRefreshPending ?? false,
+        selectedModel: trimmed,
+        selectedModelScope: modelScope,
+      });
+    };
     const connectOptions: AcpEndpointConnectOptions = {
       ...(hosted ? { remoteWorkspace: true } : {}),
       ...(hosted?.guest ? { guestWorkspace: true } : {}),
@@ -597,6 +630,8 @@ export class AcpAgent extends BaseAgent {
             initialOrcaRole && liveVendorOptions.orcaRole === initialOrcaRole ? opts.pluginEngineBriefing : undefined,
           ...(!reviewMode && opts.resumeSessionId ? { resumeSessionId: opts.resumeSessionId } : {}),
           ...(opts.model ? { model: opts.model } : {}),
+          ...(resumedModel ? { resumedModel } : {}),
+          ...(!reviewMode ? { onSelectedModelChange: recordSelectedModel } : {}),
           ...(!reviewMode && (opts.botRuntimeProfile || hosted) ? { requireSelectedModel: true } : {}),
           ...(opts.effort ? { effort: opts.effort } : {}),
           ...(reviewMode ? { permissionMode: 'ask' as const } : opts.permissionMode ? { permissionMode: opts.permissionMode } : {}),
@@ -630,7 +665,15 @@ export class AcpAgent extends BaseAgent {
           ...(refreshDurableBriefing ? { refreshDurableBriefing } : {}),
           ...(initialContextWatermark ? { initialContextWatermark } : {}),
           ...(watermarkStore
-            ? { onContextWatermarkChange: (nativeId: string, state) => watermarkStore.write(nativeId, state) }
+            ? {
+                onContextWatermarkChange: (nativeId: string, state) => {
+                  const selectedModel = readStoredModel(nativeId);
+                  watermarkStore.write(nativeId, {
+                    ...state,
+                    ...(selectedModel ? { selectedModel, selectedModelScope: modelScope } : {}),
+                  });
+                },
+              }
             : {}),
           bindOrcaDiscoveryBriefing: !reviewMode && !hosted && !opts.botRuntimeProfile && !opts[LOCAL_AGENT_CLIENT] &&
             !opts.pluginEngineBriefing && !liveVendorOptions.orcaRemoteWorker ? opts.bindPluginEngineOrcaDiscoveryBriefing : undefined,
@@ -670,8 +713,14 @@ export class AcpAgent extends BaseAgent {
       if (observeDetails) session.observeReportedModelDetails(observeDetails);
       this.acpDeps.observeResumeSupport?.(harnessKey, session.canResumeAfterClose());
       if (!hostProviderId) {
-        this.acpDeps.onSessionCapabilities?.(harnessKey, session.capabilities);
-        session.onCapabilitiesChange((capabilities) => this.acpDeps.onSessionCapabilities?.(harnessKey, capabilities));
+        if (!session.capabilities.availableModelsUnknown) {
+          this.acpDeps.onSessionCapabilities?.(harnessKey, session.capabilities);
+        }
+        session.onCapabilitiesChange((capabilities) => {
+          if (!capabilities.availableModelsUnknown) {
+            this.acpDeps.onSessionCapabilities?.(harnessKey, capabilities);
+          }
+        });
       }
       return session;
     } catch (error) {

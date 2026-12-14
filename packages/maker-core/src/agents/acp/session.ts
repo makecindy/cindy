@@ -199,6 +199,8 @@ export interface AcpContextWatermarkState {
   peakContextTokens: number;
   contextWindow: number;
   briefingRefreshPending: boolean;
+  selectedModel?: string;
+  selectedModelScope?: string;
 }
 
 export interface AcpContextWatermarkStore {
@@ -269,6 +271,8 @@ export interface OpenAcpSessionOptions {
   dynamicBriefing?: string;
   compactionDynamicBriefing?: string;
   model?: string;
+  resumedModel?: string;
+  onSelectedModelChange?: (nativeSessionId: string, model: string) => void;
   requireSelectedModel?: boolean;
   effort?: Effort;
   permissionMode?: PermissionMode;
@@ -665,6 +669,7 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
       opts.reviewMode ? false : opts.planMode,
     );
     if (connection.closed) throw new AcpConnectionClosedError(connection.closed);
+    session.finalizeInitialSelection(opts.model);
     if (snapshot) snapshotSource?.onApplied(sessionId, snapshot);
     return session;
   } catch (error) {
@@ -954,6 +959,10 @@ export class AcpSession {
   private readonly onPromptSent?: OpenAcpSessionOptions['onPromptSent'];
   private readonly requireSelectedModel: boolean;
   private readonly initialModel: string;
+  private lastAppliedModel: string | undefined;
+  private readonly onSelectedModelChange?: OpenAcpSessionOptions['onSelectedModelChange'];
+  private initialSelectionComplete = false;
+  private initialModelApplied = false;
   private capabilitiesSnapshot: Capabilities;
   private steeringOffered: boolean;
   private permissionMode: 'ask' | 'bypassPermissions' = 'ask';
@@ -1029,6 +1038,9 @@ export class AcpSession {
     this.rememberNonPlanMode();
     this.requireSelectedModel = init.options.requireSelectedModel === true;
     this.initialModel = this.model;
+    this.onSelectedModelChange = this.reviewMode ? undefined : init.options.onSelectedModelChange;
+    const restoredModel = init.resumeOutcome !== 'new' ? init.options.resumedModel?.trim() : undefined;
+    this.lastAppliedModel = this.model || (restoredModel || undefined);
     this.reportedSelection = this.contextSelection();
     this.steeringOffered = init.init.steering;
     this.capabilitiesSnapshot = this.buildCapabilities();
@@ -1482,9 +1494,16 @@ export class AcpSession {
   }
 
   private async selectModel(model: string): Promise<void> {
+    const requested = model;
     const option = findModelOption(this.configOptions);
     if (this.requireSelectedModel && model === 'default' && !option?.options.some(entry => entry.value === model)) {
-      if (!option || !this.initialModel) return;
+      if (!option) {
+        if (this.resumeOutcome !== 'new' && this.lastAppliedModel && this.lastAppliedModel !== 'default') {
+          throw new NotSupportedError('switchModel', { supported: false, reason: 'sdk-missing' });
+        }
+        return;
+      }
+      if (!this.initialModel) return;
       model = this.initialModel;
     }
     if (!option) throw new NotSupportedError('switchModel', { supported: false, reason: 'sdk-missing' });
@@ -1498,6 +1517,17 @@ export class AcpSession {
       this.autoReviewConfirmUndeliveredNotice.reset();
     }
     if (this.requireSelectedModel && this.model !== model) throw new Error(`The agent did not select model "${model}"`);
+    if (this.initialSelectionComplete) {
+      const currentOption = findModelOption(this.configOptions);
+      const effectiveSelection =
+        requested === 'default' && !currentOption?.options.some((entry) => entry.value === 'default')
+          ? 'default'
+          : this.model;
+      if (effectiveSelection && effectiveSelection !== this.lastAppliedModel) {
+        this.lastAppliedModel = effectiveSelection;
+        this.publishSelectedModel();
+      }
+    }
   }
 
   async setEffort(effort: Effort): Promise<void> {
@@ -1881,10 +1911,12 @@ export class AcpSession {
     permissionMode?: PermissionMode,
     planMode?: boolean,
   ): Promise<void> {
+    this.initialModelApplied = false;
     const requestedModel = model?.trim();
     if (requestedModel && requestedModel !== this.model) {
       try {
         await this.setModel(requestedModel);
+        this.initialModelApplied = true;
       } catch (error) {
         const mapped = authAware(error, this.initializeResult);
         if (mapped instanceof AcpAuthRequiredError || mapped instanceof AcpAccountError
@@ -1896,12 +1928,14 @@ export class AcpSession {
           if (
             this.resumeOutcome !== 'new' &&
             !modelOption &&
+            this.lastAppliedModel === requestedModel &&
             error instanceof NotSupportedError &&
             error.capability === 'switchModel' &&
             error.status.reason === 'sdk-missing'
           ) {
             this.logger?.warn('acp: resumed session omitted model option; keeping resumed session model', {
               requestedModel,
+              resumedModel: this.lastAppliedModel,
               resumeOutcome: this.resumeOutcome,
               requireSelectedModel: this.requireSelectedModel,
               error: String(error),
@@ -1910,6 +1944,7 @@ export class AcpSession {
             this.logger?.warn('acp: required initial model selection failed', {
               requestedModel,
               currentModel: this.model,
+              resumedModel: this.lastAppliedModel ?? '',
               hasModelOption: Boolean(modelOption),
               resumeOutcome: this.resumeOutcome,
               requireSelectedModel: this.requireSelectedModel,
@@ -1931,6 +1966,8 @@ export class AcpSession {
           this.logger?.warn('acp: stored model not applied; keeping the agent default', { error: String(error) });
         }
       }
+    } else if (requestedModel) {
+      this.initialModelApplied = true;
     }
     if (effort && effort !== this.getEffort()) {
       try {
@@ -1954,6 +1991,31 @@ export class AcpSession {
       } catch (error) {
         this.logger?.debug('acp: stored plan mode not applied', { error: String(error) });
       }
+    }
+  }
+
+  finalizeInitialSelection(requestedModel?: string): void {
+    this.initialSelectionComplete = true;
+    const trimmed = requestedModel?.trim();
+    const modelOption = findModelOption(this.configOptions);
+    const appliedDefault =
+      trimmed === 'default' &&
+      !modelOption?.options.some((entry) => entry.value === 'default') &&
+      (this.resumeOutcome === 'new' ||
+        (this.initialModelApplied && (!this.lastAppliedModel || this.lastAppliedModel === 'default')));
+    const effectiveSelection = appliedDefault ? 'default' : this.model;
+    if (effectiveSelection) {
+      this.lastAppliedModel = effectiveSelection;
+      this.publishSelectedModel();
+    }
+  }
+
+  private publishSelectedModel(): void {
+    if (this.reviewMode || !this.onSelectedModelChange || !this.lastAppliedModel) return;
+    try {
+      this.onSelectedModelChange(this.id, this.lastAppliedModel);
+    } catch (error) {
+      this.logger?.warn('acp: selected model observer failed', { error: String(error) });
     }
   }
 
@@ -3781,8 +3843,15 @@ export class AcpSession {
               this.replaceConfigOptions(result.configOptions);
               return;
             }
+            const prevModel = this.model;
             this.configOptions = this.configOptions.map((option) => option.id === configId ? { ...option, currentValue: value } : option);
-            this.generationTiming.setModel(this.model);
+            if (this.model !== prevModel) {
+              this.generationTiming.setModel(this.model);
+              if (this.initialSelectionComplete && this.model && this.model !== this.lastAppliedModel) {
+                this.lastAppliedModel = this.model;
+                this.publishSelectedModel();
+              }
+            }
             this.refreshCapabilities();
           },
         },
@@ -3802,6 +3871,10 @@ export class AcpSession {
     }
     if (this.model !== prevModel) {
       this.generationTiming.setModel(this.model);
+      if (this.initialSelectionComplete && this.model && this.model !== this.lastAppliedModel) {
+        this.lastAppliedModel = this.model;
+        this.publishSelectedModel();
+      }
     }
     this.refreshCapabilities();
   }
@@ -3819,12 +3892,17 @@ export class AcpSession {
     const capabilities = buildAcpCapabilities(
       { ...this.initializeResult, steering: this.steeringOffered }, this.configOptions, this.agentCommands,
     );
+    const modelOption = findModelOption(this.configOptions);
+    const unknownModelCatalog = this.resumeOutcome !== 'new' && (!modelOption || modelOption.options.length === 0);
     const byokEfforts = this.byokModelEffort?.read().efforts;
-    if (!byokEfforts) return capabilities;
+    if (!byokEfforts && !unknownModelCatalog) return capabilities;
     return {
       ...capabilities,
-      effort: byokEfforts.length ? { supported: true } : { supported: false, reason: 'sdk-missing' },
-      effortLevels: byokEfforts.map(id => ({ id, displayName: id })),
+      ...(unknownModelCatalog ? { availableModelsUnknown: true } : {}),
+      ...(byokEfforts ? {
+        effort: byokEfforts.length ? { supported: true } : { supported: false, reason: 'sdk-missing' },
+        effortLevels: byokEfforts.map(id => ({ id, displayName: id })),
+      } : {}),
     };
   }
 

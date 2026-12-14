@@ -47,6 +47,7 @@ const pluginEngineAuthAdapter: AuthAdapter = {
 };
 
 function rememberCapabilities(key: string, capabilities: Capabilities): void {
+  if (capabilities.availableModelsUnknown) return;
   rememberPluginHarnessModels(key, capabilities.availableModels);
 }
 

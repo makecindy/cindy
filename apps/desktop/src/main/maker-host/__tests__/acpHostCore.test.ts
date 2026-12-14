@@ -28,6 +28,7 @@ import {
 import type { PluginHarnessModelProxyHandle } from '../pluginHarnessModelProxy.js';
 import { createPluginEngineRemoteUse } from '../pluginEngineRemoteUseCore.js';
 import {
+  getCachedPluginHarnessModels,
   getPluginEngineResumeSupport,
   resetPluginHarnessModelCacheForTests,
 } from '../pluginEngineModelCache.js';
@@ -556,5 +557,91 @@ describe('plugin engine turn tracking', () => {
     await standalone.send({ type: 'user', content: 'hi' });
     await standalone.close();
     expect(onActivity).toHaveBeenCalledWith('_root__cindy-antigravity-acp:agy', undefined);
+  });
+
+  it('preserves cached plugin harness models when onSessionCapabilities reports an unknown model catalog', () => {
+    resetPluginHarnessModelCacheForTests();
+    const key = '_root__engine-plugin:agy';
+    buildAcpAgentCore({
+      logger: { child: () => ({}) } as never,
+      appVersion: '0.0.0',
+      preparePiExtraSpawnConfig: vi.fn() as never,
+      spawnHarness: vi.fn() as never,
+    });
+    const onCaps = capturedDeps[0].onSessionCapabilities;
+    expect(onCaps).toBeTypeOf('function');
+    try {
+      onCaps?.(key, {
+        availableModels: [
+          { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', contextWindow: 0, efforts: [], defaultEffort: null },
+        ],
+      } as never);
+      expect(getCachedPluginHarnessModels(key)).toEqual([
+        { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' },
+      ]);
+
+      onCaps?.(key, {
+        availableModels: [],
+        availableModelsUnknown: true,
+      } as never);
+      expect(getCachedPluginHarnessModels(key)).toEqual([
+        { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' },
+      ]);
+
+      onCaps?.(key, {
+        availableModels: [
+          { id: 'gemini-4-pro', displayName: 'Gemini 4 Pro', contextWindow: 0, efforts: [], defaultEffort: null },
+        ],
+      } as never);
+      expect(getCachedPluginHarnessModels(key)).toEqual([
+        { id: 'gemini-4-pro', displayName: 'Gemini 4 Pro' },
+      ]);
+    } finally {
+      onCaps?.(key, { availableModels: [] } as never);
+      resetPluginHarnessModelCacheForTests();
+    }
+  });
+
+  it('persists selectedModel and selectedModelScope immediately across watermark store reloads', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'cindy-acp-selected-model-'));
+    const file = path.join(dir, 'plugin-engine-briefing-watermarks.json');
+    try {
+      resetPluginEngineContextWatermarkStoreForTests();
+      const store = createPluginEngineContextWatermarkStore({ resolveFilePath: () => file });
+      store.write('sess-model', {
+        peakContextTokens: 0,
+        contextWindow: 0,
+        briefingRefreshPending: false,
+        selectedModel: 'gemini-4-neon',
+        selectedModelScope: 'scope-a',
+      });
+      resetPluginEngineContextWatermarkStoreForTests();
+      expect(store.read('sess-model')).toEqual({
+        peakContextTokens: 0,
+        contextWindow: 0,
+        briefingRefreshPending: false,
+        selectedModel: 'gemini-4-neon',
+        selectedModelScope: 'scope-a',
+      });
+
+      store.write('sess-model', {
+        peakContextTokens: 0,
+        contextWindow: 0,
+        briefingRefreshPending: false,
+        selectedModel: 'gemini-4-pro',
+        selectedModelScope: 'scope-a',
+      });
+      resetPluginEngineContextWatermarkStoreForTests();
+      expect(store.read('sess-model')).toEqual({
+        peakContextTokens: 0,
+        contextWindow: 0,
+        briefingRefreshPending: false,
+        selectedModel: 'gemini-4-pro',
+        selectedModelScope: 'scope-a',
+      });
+    } finally {
+      resetPluginEngineContextWatermarkStoreForTests();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

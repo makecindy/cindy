@@ -27,6 +27,7 @@ import {
   AcpNetworkError,
   AcpResumeUnavailableError,
   openAcpSession,
+  type AcpContextWatermarkState,
   type AcpSession,
   type OpenAcpSessionOptions,
 } from './session.js';
@@ -8219,7 +8220,14 @@ describe('ACP resume with requireSelectedModel when model configOption is omitte
     return logger;
   }
 
-  function makeEngine(agent: ReturnType<typeof createFakeAgent>, logger = makeTestLogger()) {
+  function makeEngine(
+    connect: () => FakeAgent['transport'],
+    options?: {
+      logger?: ReturnType<typeof makeTestLogger>;
+      contextWatermarkStore?: AcpAgentDeps['contextWatermarkStore'];
+      onSessionCapabilities?: AcpAgentDeps['onSessionCapabilities'];
+    },
+  ) {
     return new AcpAgent({
       auth: {
         getState: async () => ({ authenticated: true }),
@@ -8229,12 +8237,42 @@ describe('ACP resume with requireSelectedModel when model configOption is omitte
       },
       runtimeConfig: {},
       binaryPath: '',
-      logger,
+      logger: options?.logger ?? makeTestLogger(),
       mcpProviders: [],
       clientInfo: { name: 'cindy-test', version: '0.0.0' },
-      endpoints: { connect: async () => agent.transport },
+      endpoints: { connect: async () => connect() },
+      ...(options?.contextWatermarkStore ? { contextWatermarkStore: options.contextWatermarkStore } : {}),
+      ...(options?.onSessionCapabilities ? { onSessionCapabilities: options.onSessionCapabilities } : {}),
     });
   }
+
+  function makePersistedWatermarkStore() {
+    const entries = new Map<string, AcpContextWatermarkState>();
+    return {
+      entries,
+      store: {
+        read: (id: string) => {
+          const found = entries.get(id);
+          return found ? { ...found } : undefined;
+        },
+        write: (id: string, state: AcpContextWatermarkState) => {
+          entries.set(id, { ...state });
+        },
+      },
+    };
+  }
+
+  const offeredModelsOption = (currentValue = 'gemini-4-neon') => ({
+    id: 'model',
+    name: 'Model',
+    category: 'model',
+    type: 'select',
+    currentValue,
+    options: [
+      { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+      { value: 'gemini-4-pro', name: 'Gemini 4 Pro' },
+    ],
+  });
 
   it.each([
     {
@@ -8278,22 +8316,51 @@ describe('ACP resume with requireSelectedModel when model configOption is omitte
       result: {},
       extra: { deviceHosted },
     },
-  ])('keeps the resumed session model with a warning for $name and still fails closed on explicit setModel', async ({
+    {
+      name: 'guest hosted session/resume returning {}',
+      method: 'session/resume' as const,
+      expectedOutcome: 'resumed' as const,
+      caps: { mcpCapabilities: { http: true }, sessionCapabilities: { resume: {} } },
+      result: {},
+      extra: { deviceHosted: { ...deviceHosted, guest: true } },
+    },
+  ])('keeps the resumed session model with a warning for $name when matching the last-applied selection and still fails closed on explicit setModel', async ({
     method,
     expectedOutcome,
     caps,
     result,
     extra,
   }) => {
+    const wm = makePersistedWatermarkStore();
+    const initialFake = createFakeAgent({
+      agentCapabilities: caps,
+      configOptions: [offeredModelsOption('gemini-4-neon')],
+      handlers: {
+        'session/new': () => ({ sessionId: 'old-agy-1', configOptions: [offeredModelsOption('gemini-4-neon')] }),
+      },
+    });
+    const firstEngine = makeEngine(() => initialFake.transport, { contextWatermarkStore: wm.store });
+    const firstHandle = await firstEngine.startSession({
+      workingDir: '/w',
+      model: 'gemini-4-neon',
+      effort: 'high',
+      providerId: 'acp-plugin:agy:agy',
+      ...extra,
+    });
+    await firstHandle.close();
+
     const logger = makeTestLogger();
     const fake = createFakeAgent({
       agentCapabilities: caps,
       configOptions: [],
       handlers: { [method]: () => result },
     });
-    const engine = makeEngine(fake, logger);
+    const restartedEngine = makeEngine(() => fake.transport, {
+      logger,
+      contextWatermarkStore: wm.store,
+    });
 
-    const handle = await engine.startSession({
+    const handle = await restartedEngine.startSession({
       workingDir: '/w',
       model: 'gemini-4-neon',
       effort: 'high',
@@ -8307,6 +8374,7 @@ describe('ACP resume with requireSelectedModel when model configOption is omitte
         'acp: resumed session omitted model option; keeping resumed session model',
         expect.objectContaining({
           requestedModel: 'gemini-4-neon',
+          resumedModel: 'gemini-4-neon',
           resumeOutcome: expectedOutcome,
           requireSelectedModel: true,
         }),
@@ -8330,10 +8398,460 @@ describe('ACP resume with requireSelectedModel when model configOption is omitte
     }
   });
 
+  it('rejects a cold model change when resume omits the model configOption and preserves the recorded model', async () => {
+    const wm = makePersistedWatermarkStore();
+    const initialFake = createFakeAgent({
+      agentCapabilities: { sessionCapabilities: { resume: {} } },
+      configOptions: [offeredModelsOption('gemini-4-neon')],
+      handlers: {
+        'session/new': () => ({ sessionId: 'old-agy-cold', configOptions: [offeredModelsOption('gemini-4-neon')] }),
+      },
+    });
+    const firstEngine = makeEngine(() => initialFake.transport, { contextWatermarkStore: wm.store });
+    const firstHandle = await firstEngine.startSession({
+      workingDir: '/w',
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:agy:agy',
+      botRuntimeProfile,
+    });
+    await firstHandle.close();
+
+    const logger = makeTestLogger();
+    const resumeFake = createFakeAgent({
+      agentCapabilities: { sessionCapabilities: { resume: {} } },
+      configOptions: [],
+      handlers: { 'session/resume': () => ({}) },
+    });
+    const restartedEngine = makeEngine(() => resumeFake.transport, {
+      logger,
+      contextWatermarkStore: wm.store,
+    });
+
+    const changedFailure = await restartedEngine.startSession({
+      workingDir: '/w',
+      model: 'gemini-4-pro',
+      providerId: 'acp-plugin:agy:agy',
+      resumeSessionId: 'old-agy-cold',
+      botRuntimeProfile,
+    }).catch((error: unknown) => error);
+
+    expect(changedFailure).toBeInstanceOf(AgentStartupStoppedError);
+    const cause = (changedFailure as AgentStartupStoppedError).cause;
+    expect(cause).toBeInstanceOf(NotSupportedError);
+    expect((cause as NotSupportedError).capability).toBe('switchModel');
+    expect((cause as NotSupportedError).status).toMatchObject({
+      supported: false,
+      reason: 'sdk-missing',
+    });
+    expect(resumeFake.prompts).toHaveLength(0);
+    expect(resumeFake.closedByClient).toBe(true);
+
+    const defaultSwitchFake = createFakeAgent({
+      agentCapabilities: { sessionCapabilities: { resume: {} } },
+      configOptions: [],
+      handlers: { 'session/resume': () => ({}) },
+    });
+    const defaultFailure = await makeEngine(() => defaultSwitchFake.transport, {
+      contextWatermarkStore: wm.store,
+    }).startSession({
+      workingDir: '/w',
+      model: 'default',
+      providerId: 'acp-plugin:agy:agy',
+      resumeSessionId: 'old-agy-cold',
+      botRuntimeProfile,
+    }).catch((error: unknown) => error);
+    expect(defaultFailure).toBeInstanceOf(AgentStartupStoppedError);
+    expect((defaultFailure as AgentStartupStoppedError).cause).toBeInstanceOf(NotSupportedError);
+    expect(defaultSwitchFake.closedByClient).toBe(true);
+
+    const unchangedFake = createFakeAgent({
+      agentCapabilities: { sessionCapabilities: { resume: {} } },
+      configOptions: [],
+      handlers: { 'session/resume': () => ({}) },
+    });
+    const unchangedHandle = await makeEngine(() => unchangedFake.transport, {
+      contextWatermarkStore: wm.store,
+    }).startSession({
+      workingDir: '/w',
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:agy:agy',
+      resumeSessionId: 'old-agy-cold',
+      botRuntimeProfile,
+    });
+    await unchangedHandle.close();
+  });
+
+  it('fails closed when resuming with omitted model configOption and no matching recorded selection or different scope', async () => {
+    const wm = makePersistedWatermarkStore();
+    const unseenFake = createFakeAgent({
+      agentCapabilities: { sessionCapabilities: { resume: {} } },
+      configOptions: [],
+      handlers: { 'session/resume': () => ({}) },
+    });
+    const unseenFailure = await makeEngine(() => unseenFake.transport, {
+      contextWatermarkStore: wm.store,
+    }).startSession({
+      workingDir: '/w',
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:agy:agy',
+      resumeSessionId: 'never-recorded',
+      botRuntimeProfile,
+    }).catch((error: unknown) => error);
+    expect(unseenFailure).toBeInstanceOf(AgentStartupStoppedError);
+    expect((unseenFailure as AgentStartupStoppedError).cause).toBeInstanceOf(NotSupportedError);
+    expect(unseenFake.closedByClient).toBe(true);
+
+    const harnessAFake = createFakeAgent({
+      agentCapabilities: { sessionCapabilities: { resume: {} } },
+      configOptions: [offeredModelsOption('gemini-4-neon')],
+      handlers: {
+        'session/new': () => ({ sessionId: 'shared-native-id', configOptions: [offeredModelsOption('gemini-4-neon')] }),
+      },
+    });
+    const harnessAHandle = await makeEngine(() => harnessAFake.transport, {
+      contextWatermarkStore: wm.store,
+    }).startSession({
+      workingDir: '/w',
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:agy:agy',
+      botRuntimeProfile,
+    });
+    await harnessAHandle.close();
+
+    const harnessBFake = createFakeAgent({
+      agentCapabilities: { sessionCapabilities: { resume: {} } },
+      configOptions: [],
+      handlers: { 'session/resume': () => ({}) },
+    });
+    const crossScopeFailure = await makeEngine(() => harnessBFake.transport, {
+      contextWatermarkStore: wm.store,
+    }).startSession({
+      workingDir: '/w',
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:other:other',
+      resumeSessionId: 'shared-native-id',
+      botRuntimeProfile,
+    }).catch((error: unknown) => error);
+    expect(crossScopeFailure).toBeInstanceOf(AgentStartupStoppedError);
+    expect((crossScopeFailure as AgentStartupStoppedError).cause).toBeInstanceOf(NotSupportedError);
+    expect(harnessBFake.closedByClient).toBe(true);
+  });
+
+  it('tracks live setModel and watermark updates so resumed omitted-model checks reflect the latest applied model', async () => {
+    const wm = makePersistedWatermarkStore();
+    const initialFake = createFakeAgent({
+      agentCapabilities: { sessionCapabilities: { resume: {} } },
+      configOptions: [offeredModelsOption('gemini-4-neon')],
+      handlers: {
+        'session/new': () => ({ sessionId: 'old-agy-switched', configOptions: [offeredModelsOption('gemini-4-neon')] }),
+        'session/set_config_option': ({ value }) => ({
+          configOptions: [offeredModelsOption(String(value))],
+        }),
+      },
+    });
+    const firstHandle = await makeEngine(() => initialFake.transport, {
+      contextWatermarkStore: wm.store,
+    }).startSession({
+      workingDir: '/w',
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:agy:agy',
+      botRuntimeProfile,
+    });
+    await firstHandle.setModel!('gemini-4-pro');
+    initialFake.update({ sessionUpdate: 'usage_update', size: 1_000_000, used: 520_000 }, 'old-agy-switched');
+    initialFake.update({ sessionUpdate: 'usage_update', size: 1_000_000, used: 20_000 }, 'old-agy-switched');
+    await firstHandle.close();
+
+    const oldModelFake = createFakeAgent({
+      agentCapabilities: { sessionCapabilities: { resume: {} } },
+      configOptions: [],
+      handlers: { 'session/resume': () => ({}) },
+    });
+    const oldModelFailure = await makeEngine(() => oldModelFake.transport, {
+      contextWatermarkStore: wm.store,
+    }).startSession({
+      workingDir: '/w',
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:agy:agy',
+      resumeSessionId: 'old-agy-switched',
+      botRuntimeProfile,
+    }).catch((error: unknown) => error);
+    expect(oldModelFailure).toBeInstanceOf(AgentStartupStoppedError);
+    expect((oldModelFailure as AgentStartupStoppedError).cause).toBeInstanceOf(NotSupportedError);
+
+    const newModelFake = createFakeAgent({
+      agentCapabilities: { sessionCapabilities: { resume: {} } },
+      configOptions: [],
+      handlers: { 'session/resume': () => ({}) },
+    });
+    const resumedHandle = await makeEngine(() => newModelFake.transport, {
+      contextWatermarkStore: wm.store,
+    }).startSession({
+      workingDir: '/w',
+      model: 'gemini-4-pro',
+      providerId: 'acp-plugin:agy:agy',
+      resumeSessionId: 'old-agy-switched',
+      botRuntimeProfile,
+    });
+    await resumedHandle.close();
+  });
+
+  it('applies a cold model change when resume returns a model configOption and updates the recorded selection', async () => {
+    const wm = makePersistedWatermarkStore();
+    const initialFake = createFakeAgent({
+      agentCapabilities: { sessionCapabilities: { resume: {} } },
+      configOptions: [offeredModelsOption('gemini-4-neon')],
+      handlers: {
+        'session/new': () => ({ sessionId: 'old-agy-upgrade', configOptions: [offeredModelsOption('gemini-4-neon')] }),
+      },
+    });
+    const firstHandle = await makeEngine(() => initialFake.transport, {
+      contextWatermarkStore: wm.store,
+    }).startSession({
+      workingDir: '/w',
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:agy:agy',
+      botRuntimeProfile,
+    });
+    await firstHandle.close();
+
+    const resumeWithModelsFake = createFakeAgent({
+      agentCapabilities: { sessionCapabilities: { resume: {} } },
+      handlers: {
+        'session/resume': () => ({ configOptions: [offeredModelsOption('gemini-4-neon')] }),
+        'session/set_config_option': ({ value }) => ({
+          configOptions: [offeredModelsOption(String(value))],
+        }),
+      },
+    });
+    const upgradedHandle = await makeEngine(() => resumeWithModelsFake.transport, {
+      contextWatermarkStore: wm.store,
+    }).startSession({
+      workingDir: '/w',
+      model: 'gemini-4-pro',
+      providerId: 'acp-plugin:agy:agy',
+      resumeSessionId: 'old-agy-upgrade',
+      botRuntimeProfile,
+    });
+    expect(upgradedHandle.model).toBe('gemini-4-pro');
+    await upgradedHandle.close();
+
+    const staleFake = createFakeAgent({
+      agentCapabilities: { sessionCapabilities: { resume: {} } },
+      configOptions: [],
+      handlers: { 'session/resume': () => ({}) },
+    });
+    const staleFailure = await makeEngine(() => staleFake.transport, {
+      contextWatermarkStore: wm.store,
+    }).startSession({
+      workingDir: '/w',
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:agy:agy',
+      resumeSessionId: 'old-agy-upgrade',
+      botRuntimeProfile,
+    }).catch((error: unknown) => error);
+    expect(staleFailure).toBeInstanceOf(AgentStartupStoppedError);
+    expect((staleFailure as AgentStartupStoppedError).cause).toBeInstanceOf(NotSupportedError);
+
+    const matchingFake = createFakeAgent({
+      agentCapabilities: { sessionCapabilities: { resume: {} } },
+      configOptions: [],
+      handlers: { 'session/resume': () => ({}) },
+    });
+    const matchingHandle = await makeEngine(() => matchingFake.transport, {
+      contextWatermarkStore: wm.store,
+    }).startSession({
+      workingDir: '/w',
+      model: 'gemini-4-pro',
+      providerId: 'acp-plugin:agy:agy',
+      resumeSessionId: 'old-agy-upgrade',
+      botRuntimeProfile,
+    });
+    await matchingHandle.close();
+  });
+
+  it.each([
+    {
+      name: 'omitted model configOption',
+      resumeResult: () => ({}),
+    },
+    {
+      name: 'reported non-default model configOption',
+      resumeResult: () => ({ configOptions: [offeredModelsOption('gemini-4-pro')] }),
+    },
+  ])('does not overwrite recorded model with default when a non-required local resume falls back ($name)', async ({
+    resumeResult,
+  }) => {
+    const wm = makePersistedWatermarkStore();
+    const initialFake = createFakeAgent({
+      agentCapabilities: { sessionCapabilities: { resume: {} } },
+      configOptions: [offeredModelsOption('gemini-4-pro')],
+      handlers: {
+        'session/new': () => ({ sessionId: 'old-agy-local-default', configOptions: [offeredModelsOption('gemini-4-pro')] }),
+      },
+    });
+    const firstHandle = await makeEngine(() => initialFake.transport, {
+      contextWatermarkStore: wm.store,
+    }).startSession({
+      workingDir: '/w',
+      model: 'gemini-4-pro',
+      providerId: 'acp-plugin:agy:agy',
+    });
+    await firstHandle.close();
+    expect(wm.store.read('old-agy-local-default')?.selectedModel).toBe('gemini-4-pro');
+
+    const localResumeFake = createFakeAgent({
+      agentCapabilities: { sessionCapabilities: { resume: {} } },
+      configOptions: [],
+      handlers: { 'session/resume': resumeResult },
+    });
+    const localResumeHandle = await makeEngine(() => localResumeFake.transport, {
+      contextWatermarkStore: wm.store,
+    }).startSession({
+      workingDir: '/w',
+      model: 'default',
+      providerId: 'acp-plugin:agy:agy',
+      resumeSessionId: 'old-agy-local-default',
+    });
+    await localResumeHandle.close();
+    expect(wm.store.read('old-agy-local-default')?.selectedModel).toBe('gemini-4-pro');
+
+    const hostedDefaultFake = createFakeAgent({
+      agentCapabilities: { mcpCapabilities: { http: true }, sessionCapabilities: { resume: {} } },
+      configOptions: [],
+      handlers: { 'session/resume': () => ({}) },
+    });
+    const defaultFailure = await makeEngine(() => hostedDefaultFake.transport, {
+      contextWatermarkStore: wm.store,
+    }).startSession({
+      workingDir: '/w',
+      model: 'default',
+      providerId: 'acp-plugin:agy:agy',
+      resumeSessionId: 'old-agy-local-default',
+      deviceHosted,
+    }).catch((error: unknown) => error);
+    expect(defaultFailure).toBeInstanceOf(AgentStartupStoppedError);
+    expect((defaultFailure as AgentStartupStoppedError).cause).toBeInstanceOf(NotSupportedError);
+    expect(hostedDefaultFake.closedByClient).toBe(true);
+
+    const hostedProFake = createFakeAgent({
+      agentCapabilities: { mcpCapabilities: { http: true }, sessionCapabilities: { resume: {} } },
+      configOptions: [],
+      handlers: { 'session/resume': () => ({}) },
+    });
+    const hostedProHandle = await makeEngine(() => hostedProFake.transport, {
+      contextWatermarkStore: wm.store,
+    }).startSession({
+      workingDir: '/w',
+      model: 'gemini-4-pro',
+      providerId: 'acp-plugin:agy:agy',
+      resumeSessionId: 'old-agy-local-default',
+      deviceHosted,
+    });
+    await hostedProHandle.close();
+  });
+
+  it('marks resumed omitted model catalog unknown and skips onSessionCapabilities until a model option is reported', async () => {
+    const wm = makePersistedWatermarkStore();
+    const published: Array<[string, readonly string[], boolean | undefined]> = [];
+    const onSessionCapabilities: AcpAgentDeps['onSessionCapabilities'] = (key, capabilities) => {
+      published.push([
+        key,
+        capabilities.availableModels.map((model) => model.id),
+        capabilities.availableModelsUnknown,
+      ]);
+    };
+
+    const initialFake = createFakeAgent({
+      agentCapabilities: { sessionCapabilities: { resume: {} } },
+      configOptions: [offeredModelsOption('gemini-4-neon')],
+      handlers: {
+        'session/new': () => ({ sessionId: 'old-agy-catalog', configOptions: [offeredModelsOption('gemini-4-neon')] }),
+      },
+    });
+    const firstHandle = await makeEngine(() => initialFake.transport, {
+      contextWatermarkStore: wm.store,
+      onSessionCapabilities,
+    }).startSession({
+      workingDir: '/w',
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:agy:agy',
+      botRuntimeProfile,
+    });
+    await firstHandle.close();
+    expect(published).toEqual([
+      ['agy:agy', ['gemini-4-neon', 'gemini-4-pro'], undefined],
+    ]);
+
+    const resumeFake = createFakeAgent({
+      agentCapabilities: { sessionCapabilities: { resume: {} } },
+      configOptions: [],
+      handlers: { 'session/resume': () => ({}) },
+    });
+    const resumedHandle = await makeEngine(() => resumeFake.transport, {
+      contextWatermarkStore: wm.store,
+      onSessionCapabilities,
+    }).startSession({
+      workingDir: '/w',
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:agy:agy',
+      resumeSessionId: 'old-agy-catalog',
+      botRuntimeProfile,
+    });
+    try {
+      expect(resumedHandle.negotiatedCapabilities?.availableModels).toEqual([]);
+      expect(resumedHandle.negotiatedCapabilities?.availableModelsUnknown).toBe(true);
+      expect(published).toHaveLength(1);
+
+      resumeFake.update({
+        sessionUpdate: 'available_commands_update',
+        availableCommands: [{ name: 'compact', description: 'Compact context' }],
+      }, 'old-agy-catalog');
+      resumeFake.update({
+        sessionUpdate: 'config_option_update',
+        configOptions: [{
+          id: 'mode',
+          name: 'Mode',
+          category: 'mode',
+          type: 'select',
+          currentValue: 'ask',
+          options: [{ value: 'ask', name: 'Ask' }],
+        }],
+      }, 'old-agy-catalog');
+      await vi.waitFor(() => expect(resumedHandle.negotiatedCapabilities?.manualCompact?.supported).toBe(true));
+      expect(resumedHandle.negotiatedCapabilities?.availableModelsUnknown).toBe(true);
+      expect(published).toHaveLength(1);
+
+      resumeFake.update({
+        sessionUpdate: 'config_option_update',
+        configOptions: [{
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          type: 'select',
+          currentValue: 'gemini-4-neon',
+          options: [
+            { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+            { value: 'gemini-4-ultra', name: 'Gemini 4 Ultra' },
+          ],
+        }],
+      }, 'old-agy-catalog');
+      await vi.waitFor(() => expect(published).toHaveLength(2));
+      expect(resumedHandle.negotiatedCapabilities?.availableModelsUnknown).toBeUndefined();
+      expect(published[1]).toEqual([
+        'agy:agy',
+        ['gemini-4-neon', 'gemini-4-ultra'],
+        undefined,
+      ]);
+    } finally {
+      await resumedHandle.close();
+    }
+  });
+
   it('still fails closed on session/new omitting model configOption when requireSelectedModel is true', async () => {
     const logger = makeTestLogger();
     const fake = createFakeAgent({ configOptions: [] });
-    const engine = makeEngine(fake, logger);
+    const engine = makeEngine(() => fake.transport, { logger });
 
     const failure = await engine.startSession({
       workingDir: '/w',
@@ -8394,7 +8912,7 @@ describe('ACP resume with requireSelectedModel when model configOption is omitte
         }),
       },
     });
-    const engine = makeEngine(fake, logger);
+    const engine = makeEngine(() => fake.transport, { logger });
 
     const failure = await engine.startSession({
       workingDir: '/w',

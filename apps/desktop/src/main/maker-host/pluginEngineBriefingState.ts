@@ -5,6 +5,8 @@ import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFil
 const WATERMARKS_FILE = 'plugin-engine-briefing-watermarks.json';
 const MAX_ENTRIES = 512;
 const MAX_SESSION_ID_LENGTH = 256;
+const MAX_MODEL_LENGTH = 256;
+const MAX_SCOPE_LENGTH = 128;
 const MAX_TOKENS = 10_000_000;
 const FLUSH_MIN_PEAK_TOKENS = 25_000;
 const FLUSH_DELTA_TOKENS = 25_000;
@@ -12,6 +14,8 @@ const FLUSH_DELTA_TOKENS = 25_000;
 interface StoredEntry extends AcpContextWatermarkState {
   flushedPeakTokens: number;
   flushedPending: boolean;
+  flushedModel: string | undefined;
+  flushedModelScope: string | undefined;
 }
 
 const entries = new Map<string, StoredEntry>();
@@ -31,14 +35,31 @@ function sanitizeTokens(value: unknown): number {
   return Math.min(MAX_TOKENS, Math.floor(value));
 }
 
+function sanitizeBoundedString(value: unknown, maxLength: number): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > maxLength) return undefined;
+  return trimmed;
+}
+
 function sanitizeState(raw: unknown): AcpContextWatermarkState | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const rec = raw as Record<string, unknown>;
   const peakContextTokens = sanitizeTokens(rec.peakContextTokens);
   const contextWindow = sanitizeTokens(rec.contextWindow);
   const briefingRefreshPending = rec.briefingRefreshPending === true;
-  if (peakContextTokens === 0 && contextWindow === 0 && !briefingRefreshPending) return null;
-  return { peakContextTokens, contextWindow, briefingRefreshPending };
+  const selectedModel = sanitizeBoundedString(rec.selectedModel, MAX_MODEL_LENGTH);
+  const selectedModelScope = selectedModel
+    ? sanitizeBoundedString(rec.selectedModelScope, MAX_SCOPE_LENGTH)
+    : undefined;
+  if (peakContextTokens === 0 && contextWindow === 0 && !briefingRefreshPending && !selectedModel) return null;
+  return {
+    peakContextTokens,
+    contextWindow,
+    briefingRefreshPending,
+    ...(selectedModel ? { selectedModel } : {}),
+    ...(selectedModelScope ? { selectedModelScope } : {}),
+  };
 }
 
 function load(resolveFilePath: () => string | null): boolean {
@@ -61,6 +82,8 @@ function load(resolveFilePath: () => string | null): boolean {
         ...state,
         flushedPeakTokens: state.peakContextTokens,
         flushedPending: state.briefingRefreshPending,
+        flushedModel: state.selectedModel,
+        flushedModelScope: state.selectedModelScope,
       });
     }
   } catch {
@@ -78,12 +101,16 @@ function save(): void {
         peakContextTokens: entry.peakContextTokens,
         contextWindow: entry.contextWindow,
         briefingRefreshPending: entry.briefingRefreshPending,
+        ...(entry.selectedModel ? { selectedModel: entry.selectedModel } : {}),
+        ...(entry.selectedModelScope ? { selectedModelScope: entry.selectedModelScope } : {}),
       };
     }
     atomicWriteFileSync(loadedFile, JSON.stringify({ version: 1, sessions }));
     for (const entry of entries.values()) {
       entry.flushedPeakTokens = entry.peakContextTokens;
       entry.flushedPending = entry.briefingRefreshPending;
+      entry.flushedModel = entry.selectedModel;
+      entry.flushedModelScope = entry.selectedModelScope;
     }
   } catch {
   }
@@ -91,7 +118,10 @@ function save(): void {
 
 function shouldFlush(previous: StoredEntry | undefined, next: AcpContextWatermarkState): boolean {
   if (!previous) {
-    return next.briefingRefreshPending || next.peakContextTokens >= FLUSH_MIN_PEAK_TOKENS;
+    return Boolean(next.selectedModel) || next.briefingRefreshPending || next.peakContextTokens >= FLUSH_MIN_PEAK_TOKENS;
+  }
+  if (previous.flushedModel !== next.selectedModel || previous.flushedModelScope !== next.selectedModelScope) {
+    return true;
   }
   if (previous.flushedPending !== next.briefingRefreshPending) return true;
   if (next.peakContextTokens < previous.flushedPeakTokens) return true;
@@ -113,6 +143,8 @@ export function createPluginEngineContextWatermarkStore(options?: {
         peakContextTokens: found.peakContextTokens,
         contextWindow: found.contextWindow,
         briefingRefreshPending: found.briefingRefreshPending,
+        ...(found.selectedModel ? { selectedModel: found.selectedModel } : {}),
+        ...(found.selectedModelScope ? { selectedModelScope: found.selectedModelScope } : {}),
       };
     },
     write(nativeSessionId: string, rawState: AcpContextWatermarkState): void {
@@ -127,6 +159,8 @@ export function createPluginEngineContextWatermarkStore(options?: {
         ...next,
         flushedPeakTokens: previous?.flushedPeakTokens ?? 0,
         flushedPending: previous?.flushedPending ?? false,
+        flushedModel: previous?.flushedModel,
+        flushedModelScope: previous?.flushedModelScope,
       });
       if (entries.size > MAX_ENTRIES) {
         const oldest = entries.keys().next().value;
