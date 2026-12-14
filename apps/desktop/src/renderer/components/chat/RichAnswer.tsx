@@ -544,7 +544,11 @@ function RichAnswerDocument({
         return (
           <TrackbarRow
             label={label}
-            value={<output className="min-w-0 text-right tabular-nums">{range.value}{richString(node, 'suffix')}</output>}
+            value={
+              <output className="w-[min(10ch,30cqi)] min-w-0 text-right tabular-nums">
+                {range.value}{richString(node, 'suffix')}
+              </output>
+            }
           >
             <Slider
               data-chat-copy-exclude
