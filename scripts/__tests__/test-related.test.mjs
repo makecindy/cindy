@@ -202,6 +202,16 @@ test("a source without its own suite still schedules its tested consumers", () =
 	]);
 });
 
+test("a test-only edit in a workspace without its own suite does not expand consumers", () => {
+	const plan = planRelatedUnitTests({
+		changedFiles: ["packages/project-context/src/__mocks__/entry.ts"],
+		workspaces,
+		packageJsonByCwd,
+	});
+	assert.equal(plan.mode, "skip");
+	assert.deepEqual(plan.runs, []);
+});
+
 test("planRelatedUnitTests does not fan out dependents for a test-only change", () => {
 	const plan = planRelatedUnitTests({
 		changedFiles: ["packages/maker-core/src/foo.test.ts"],
