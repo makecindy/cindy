@@ -1338,6 +1338,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     };
 
     const result = await rehydrateDeviceLinkPeer(plan, {
+      hasTopic: (deviceId, topic) => registryRef.current.hasTopic(deviceId, topic),
       isCancelled: () => (
         backgroundReleaseInFlightRef.current
         || client !== clientRef.current
@@ -3556,7 +3557,6 @@ async function rebuildSessionSnapshot(
     ? null
     : remoteSessionStore.captureUnenteredSessionMessageAuthority(sessionId);
   const snapshotScope = { deviceId, sessionId, connectionEpoch, subscriptionIdentity: opts?.subscriptionIdentity };
-  const pendingSnapshotAtRequestStart = remoteSessionStore.getPendingInteractions(sessionId);
   const applyHistory = (value: RemoteMessage[], moreBeyondWindow: boolean) => {
     if (!isCurrent()) return false;
     if (Array.isArray(value)) {
@@ -3575,14 +3575,6 @@ async function rebuildSessionSnapshot(
       ) {
         return remoteSessionStore.setLatestMessageWindow(sessionId, value, windowOptions);
       }
-    }
-    return false;
-  };
-  const applyPending = (value: PendingInteraction[]) => {
-    if (!isCurrent()) return false;
-    if (Array.isArray(value)) {
-      remoteSessionStore.setPendingInteractions(sessionId, value, { finalizeStreaming: true, deviceId });
-      return true;
     }
     return false;
   };
@@ -3657,17 +3649,23 @@ async function rebuildSessionSnapshot(
   };
   const [history, pending, projection, goal] = await Promise.all([
     measured('history', readHistory(), (applied) => applied),
-    measured('pending', runSessionPendingInteractionsSnapshotSingleFlight(
-      snapshotScope,
-      pendingSnapshotAtRequestStart,
-      () => sendInvokeWithAccessHandling<PendingInteraction[]>(
-        client,
-        deviceId,
-        'maker:get-pending-interactions',
-        [sessionId],
-        sendOpts,
+    measured('pending', remoteSessionStore.syncPendingInteractions(
+      sessionId,
+      deviceId,
+      (version) => runSessionPendingInteractionsSnapshotSingleFlight(
+        snapshotScope,
+        version,
+        () => sendInvokeWithAccessHandling<PendingInteraction[]>(
+          client,
+          deviceId,
+          'maker:get-pending-interactions',
+          [sessionId],
+          sendOpts,
+        ),
       ),
-    ), applyPending),
+      isCurrent,
+      { finalizeStreaming: true },
+    ), (applied) => applied),
     measured('projection', runSessionProjectionSnapshotSingleFlight(
       snapshotScope,
       projectionEpochAtRequestStart,

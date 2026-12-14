@@ -1836,7 +1836,7 @@ import {
   isModelGroupSessionDetachedForDispatch,
   markModelGroupSessionTaskEffort,
   peekModelGroupSessionBinding,
-  projectModelGroupSessionBinding,
+  projectModelGroupSessionListBinding,
   readActiveModelGroupBindingForDispatch,
   readModelGroupSessionBinding,
   subscribeModelGroupSessionBindings,
@@ -8866,12 +8866,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (getDeviceLinkInvokeContext()?.sharedTask) return undefined;
     const saved = parseSessionModelChoice(target.pendingModelChoice ?? null)?.choice;
     const empty = { modelGroupBinding: null, modelGroupCurrentBinding: null };
-    const localManual = saved?.kind === 'manual' && saved.intent.targetAgentDeviceId === null;
-    if ((saved?.kind === 'manual' && !localManual) || (saved?.kind === 'applied' && !saved.binding)) return empty;
+    if (saved?.kind === 'applied' && !saved.binding) return empty;
     const entry = saved?.kind === 'applied' && saved.binding
       ? { ...saved.binding, at: 0 } : peekModelGroupSessionBinding(sessionId);
     try {
-      const binding = projectModelGroupSessionBinding({
+      return projectModelGroupSessionListBinding({
+        deferredManual: saved?.kind === 'manual',
         binding: entry,
         deferredRoute: saved?.kind === 'route' ? saved.selection : undefined,
         deferredEffort: saved?.kind === 'route' ? saved.options.effort : undefined,
@@ -8879,12 +8879,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         config: readModelGroupsConfigForSelected(),
         current: target,
         readTaskAccount: (providerId) => readDesktopModelGroupTaskAccount(sessionId, providerId),
-        pending: localManual ? null : readPendingModelGroupTarget?.(sessionId) ?? null,
-        ...(localManual ? { includeAlignment: false } : {}),
+        pending: readPendingModelGroupTarget?.(sessionId) ?? null,
       });
-      return localManual && binding
-        ? { ...empty, modelGroupCurrentBinding: { currentSelection: binding.selection, parentId: binding.parentId } }
-        : { ...empty, modelGroupBinding: binding };
     } catch {
       return empty;
     }
@@ -23525,7 +23521,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await gitSnapshotCoordinator?.onTurnStart(sessionId, signal);
     },
     onModelDispatched: recordDispatchedModelHolder = withModelGroupStartSettlement(createTurnModelAttribution({
-      captureModelChoice, pluginTokenAttribution,
+      captureModelChoice, pluginTokenAttribution, getLocalDeviceId: getDeviceId,
       maker, getSessionProvider, captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent,
       enqueueDurableWrite, patchMessageAgentMeta, createDbMessage, log,
     })),

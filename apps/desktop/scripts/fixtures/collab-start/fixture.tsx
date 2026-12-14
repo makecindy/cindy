@@ -24,6 +24,7 @@ import type { OrcaActiveTeamCreationState, OrcaMemberCreationQueueSnapshot } fro
 import { OrcaLeadComposerTeam } from '../../../src/renderer/features/cc-agent/OrcaLeadComposerTeam';
 import { useWorkerProjection, useWorkerProjectionOwner } from '../../../src/renderer/features/cc-agent/hooks/workerProjectionStore';
 import { OrcaWorkerPanel } from '../../../src/renderer/features/cc-agent/OrcaWorkerPanel';
+import { isOrcaTeamModeEnabled } from '../../../src/renderer/features/cc-agent/orcaTeamMode';
 import type { WorkerTeamCanvas, WorkerTeamDraft } from '../../../src/renderer/features/cc-agent/workerTeamDraft';
 import { ORCA_WORKER_PROJECT_REJECTION_MESSAGES } from '../../../src/shared/orca-worker-project';
 import { startNewTaskTeam } from '../../../src/renderer/features/cc-agent/startNewTaskTeam';
@@ -482,9 +483,10 @@ const capabilities = {
 void mountPage({
   route: '/',
   host: (ctx) => {
-    const teamEntry = ctx.page === 'orca-team-enable';
+    const workerNames = ctx.case === 'worker-role-names';
+    const teamEntry = ctx.page === 'orca-team-enable' || workerNames;
     const draftProjects = ctx.page === 'orca-new-task-worker-project';
-    const appendEntry = teamEntry && ctx.case.startsWith('append-');
+    const appendEntry = workerNames || (teamEntry && ctx.case.startsWith('append-'));
     if (appendEntry && (!ctx.case.startsWith('append-composer') || ctx.case === 'append-composer-open')) {
       const url = new URL(window.location.href);
       url.searchParams.set('sidebarWindow', '1');
@@ -499,7 +501,14 @@ void mountPage({
         return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
       } });
     }
-    const appendWorkers = [...appendExistingWorkers];
+    const appendWorkers = workerNames ? [{
+      ...appendExistingWorkers[0],
+      label: 'developer-2',
+      executionDevice: {
+        deviceId: 'studio', remoteSessionId: 'studio-developer', deviceName: 'Mac Studio',
+        reachable: false, workingDir: '/projects/cindy',
+      },
+    }, appendExistingWorkers[1]] : [...appendExistingWorkers];
     const pausedAppend = Promise.withResolvers<void>();
     let rejectReviewer = teamEntry && (ctx.case === 'partial' || ctx.case.startsWith('append-partial'));
     let rejectDeveloper = ctx.case === 'append-permission-retry';
@@ -569,7 +578,7 @@ void mountPage({
             }
           : forbid('maker.enableOrca'),
       },
-      ...(ctx.case === 'new-task' || ctx.case.startsWith('append-composer') ? { voiceInput: {
+      ...(workerNames || ctx.case === 'new-task' || ctx.case.startsWith('append-composer') ? { voiceInput: {
         getDataSnapshot: () => ({ settings: { ...getDefaultVoiceInputSettings('darwin'), playInteractionSound: false } }),
         onDataChanged: subscription('voice'),
         onEvent: subscription('voiceSession'),
@@ -687,6 +696,11 @@ void mountPage({
     };
   },
   render: (ctx) => {
+    if (ctx.case === 'worker-role-names') {
+      return <div data-fixture-team-mode={String(isOrcaTeamModeEnabled())}>
+        <LeadComposerTeamFixture sidebarOpen />
+      </div>;
+    }
     if (ctx.page === 'orca-team-enable' && ctx.case.startsWith('append-composer')) {
       return <LeadComposerTeamFixture sidebarOpen={ctx.case === 'append-composer-open'} />;
     }

@@ -60,6 +60,8 @@ export interface ModelGroupSessionBindingView {
   isSourceRoute?: boolean;
   autoSwitch: boolean;
   pendingSwitch?: boolean;
+  currentSelection?: ModelGroupSelection;
+  pendingAccountId?: string;
   alignmentTarget?: Pick<ModelGroupResolvedRoute, 'agentKind' | 'providerId' | 'model' | 'accountId'>;
   currentAccountId?: string;
   taskEffort?: true;
@@ -70,7 +72,11 @@ export interface ModelGroupSessionBindingView {
 
 export interface ModelGroupSessionListBindingView {
   modelGroupBinding: ModelGroupSessionBindingView | null;
-  modelGroupCurrentBinding?: { currentSelection: ModelGroupSelection; parentId?: string } | null;
+  modelGroupCurrentBinding: {
+    currentSelection: ModelGroupSelection;
+    parentId?: string;
+    currentAccountId?: string;
+  } | null;
 }
 
 export interface ModelGroupAlignmentPlanView {

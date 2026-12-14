@@ -17,14 +17,13 @@ import type { Effort } from '@/lib/userPreferences.types';
 
 import { PriceFreeBadge, PriceTierMarks, type UnifiedRowPriceDisplay } from './priceTierMarks';
 
-import { RouteSourceMark } from '@/components/icons/RouteSourceMark';
 import { isSourceRouteProviderId } from '@/features/model-groups/sourceRouteProviders';
 import { ModelSourceDetails } from './ModelSourceDetails';
 import { RowQuickConfigButton } from './EffortQuickMenu';
 import type { EffortScrubOutcome, EffortWriteResult } from './useEffortScrubGesture';
 
 import { agentOptionOf } from './agentOptions';
-import { ModelIconMark } from './ModelSelector';
+import { ModelIconMark, SourceRouteModelMark } from './ModelIconMark';
 import { anchorKey, type BoundPluginDisplayEntry, type UnifiedAnchor, type UnifiedRowConfig } from './unifiedModelSelection';
 
 export type { UnifiedRowPriceDisplay } from './priceTierMarks';
@@ -129,8 +128,9 @@ export function UnifiedModelRow({
   const description = localizedModelDescription({ id: entry.modelId, group: entry.group }, t);
   const provider = providers.find((item) => item.id === entry.providerId);
   const wireModelId = config?.wireModelId ?? entry.modelId;
-  const showModelId = (!config || isCustomRoutedProvider(provider)) && wireModelId !== displayName;
-  const source = config ? entry.capabilities[config.agent]?.discoveredSource : undefined;
+  const isSourceRoute = isSourceRouteProviderId(entry.providerId);
+  const showModelId = !isSourceRoute && (!config || isCustomRoutedProvider(provider)) && wireModelId !== displayName;
+  const source = !isSourceRoute && config ? entry.capabilities[config.agent]?.discoveredSource : undefined;
   const supplier = modelSupplierLabel(source);
   const duplicateSupplier = hasDuplicateSupplier(provider, supplier);
   const supplierLabel = duplicateSupplier ? `${supplier} (${source!.providerId})` : supplier;
@@ -405,19 +405,8 @@ export function UnifiedModelRow({
       <div className="flex min-w-0 items-center gap-2">
         <span className="flex h-[18px] w-[18px] shrink-0 items-center justify-center">
           {!measurementOnly && (
-            isSourceRouteProviderId(entry.providerId) ? (
-              <RouteSourceMark markSize={14} className="text-[var(--text-secondary)]">
-                <ModelIconMark
-                  {...(entry.icon !== undefined ? { icon: entry.icon } : {})}
-                  providerId={entry.providerId}
-                  {...(provider?.name !== undefined ? { name: provider.name } : {})}
-                  {...(provider?.routing !== undefined ? { routing: provider.routing } : {})}
-                  {...(provider?.logoKind !== undefined ? { logoKind: provider.logoKind } : {})}
-                  customIcon={provider?.customIcon}
-                  colorClass="text-current"
-                  withMargin={false}
-                />
-              </RouteSourceMark>
+            isSourceRoute ? (
+              <SourceRouteModelMark modelId={entry.modelId} className="text-[var(--text-secondary)]" />
             ) : (
               <ModelIconMark
                 {...(entry.icon !== undefined ? { icon: entry.icon } : {})}

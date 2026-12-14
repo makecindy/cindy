@@ -190,12 +190,12 @@ describe('session-level origin persistence and privacy boundaries', () => {
         leadTitle: 'Secret team',
         workerLabel: 'worker-a',
       },
+      modelGroupCurrentBinding: { currentSelection: { type: 'route', id: 'private-route' } },
       modelGroupBinding: {
         selection: { type: 'route', id: 'private-route' },
         routeName: 'Private Pool',
         autoSwitch: true,
       },
-      modelGroupCurrentBinding: { currentSelection: { type: 'route', id: 'private-route' } },
       runtimeLastRouteChange: {
         at: '2026-11-28T10:00:00.000Z',
         by: 'model-group',
@@ -218,8 +218,12 @@ describe('session-level origin persistence and privacy boundaries', () => {
     });
     expect(redactSharedGuestPush('local-db:sessions:patched', {
       sessionId: 'shared-1',
-      patch: { createdBySession: row.createdBySession, modelGroupBinding: row.modelGroupBinding,
-        modelGroupCurrentBinding: row.modelGroupCurrentBinding, runtimeLastRouteChange: row.runtimeLastRouteChange },
+      patch: {
+        createdBySession: row.createdBySession,
+        modelGroupBinding: row.modelGroupBinding,
+        modelGroupCurrentBinding: row.modelGroupCurrentBinding,
+        runtimeLastRouteChange: row.runtimeLastRouteChange,
+      },
     })).toEqual({ sessionId: 'shared-1', patch: { createdBySession: null } });
   });
 
