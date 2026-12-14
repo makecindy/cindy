@@ -333,18 +333,37 @@ function safeAppendTranscript(state, record, flushNow) {
   return true;
 }
 
-function appendUsageSegment(state, childId, segment) {
-  if (state.usageSegmentsTruncated) return;
-  const line = JSON.stringify({ childId: childId, segment: segment }) + '\n';
-  const bytes = Buffer.byteLength(line, 'utf8');
-  if (state.usageSegmentsBytes + bytes > MAX_USAGE_SEGMENTS_BYTES) {
-    state.usageSegmentsTruncated = true;
-    return;
+function enqueueUsageSegment(state, childId, segment) {
+  state.pendingUsageSegments.push({ childId: childId, segment: segment });
+}
+
+function flushPendingUsageSegments(state) {
+  if (state.pendingUsageSegments.length === 0) return true;
+  if (state.usageSegmentsTruncated) return false;
+  const linesToWrite = [];
+  let bytesToWrite = 0;
+  let fitCount = 0;
+  for (const entry of state.pendingUsageSegments) {
+    const line = JSON.stringify(entry) + '\n';
+    const bytes = Buffer.byteLength(line, 'utf8');
+    if (state.usageSegmentsBytes + bytesToWrite + bytes > MAX_USAGE_SEGMENTS_BYTES) {
+      state.usageSegmentsTruncated = true;
+      break;
+    }
+    linesToWrite.push(line);
+    bytesToWrite += bytes;
+    fitCount += 1;
   }
-  try {
-    fs.appendFileSync(state.usageSegmentsPath, line, { encoding: 'utf8', mode: 0o600 });
-    state.usageSegmentsBytes += bytes;
-  } catch (_) {}
+  if (fitCount > 0) {
+    try {
+      fs.appendFileSync(state.usageSegmentsPath, linesToWrite.join(''), { encoding: 'utf8', mode: 0o600 });
+      state.usageSegmentsBytes += bytesToWrite;
+      state.pendingUsageSegments.splice(0, fitCount);
+    } catch (_) {
+      return false;
+    }
+  }
+  return state.pendingUsageSegments.length === 0 && !state.usageSegmentsTruncated;
 }
 
 function main() {
@@ -465,6 +484,7 @@ function main() {
     usageSegmentsPath: usageSegmentsPath,
     usageSegmentsBytes: 0,
     usageSegmentsTruncated: false,
+    pendingUsageSegments: [],
     state: 'queued',
     stopRequested: false,
     timedOut: false,
@@ -524,10 +544,13 @@ function main() {
       toolUses += task.toolUses;
     }
     const includeLargeFields = state.terminal === true;
-    const usageSegments = includeLargeFields
+    const includeUsageSegmentsInline = includeLargeFields
+      || state.pendingUsageSegments.length > 0
+      || state.usageSegmentsTruncated;
+    const usageSegments = includeUsageSegmentsInline
       ? tasks.flatMap(function (task) { return task.usageSegments; })
       : undefined;
-    const usageSegmentCount = includeLargeFields
+    const usageSegmentCount = includeUsageSegmentsInline
       ? undefined
       : tasks.reduce(function (sum, task) { return sum + task.usageSegments.length; }, 0);
     return {
@@ -574,8 +597,8 @@ function main() {
           observedThinking: task.observedThinking,
           toolUses: task.toolUses,
           usage: task.usage,
-          usageSegments: includeLargeFields ? task.usageSegments : undefined,
-          usageSegmentCount: includeLargeFields ? undefined : task.usageSegments.length,
+          usageSegments: includeUsageSegmentsInline ? task.usageSegments : undefined,
+          usageSegmentCount: includeUsageSegmentsInline ? undefined : task.usageSegments.length,
           // Intermediate commentary is useful progress, not a final result.
           // Publish its readiness separately so controls never infer it from text.
           output: includeLargeFields
@@ -627,10 +650,12 @@ function main() {
         outputWriteFailed = true;
       }
     }
+    const usageSegmentsSynced = flushPendingUsageSegments(state);
+    const sidecarRetryNeeded = outputWriteFailed || (!usageSegmentsSynced && !state.usageSegmentsTruncated);
     const snapshot = statusPayload();
     const dirtyKey = JSON.stringify(Object.assign({}, snapshot, { updatedAt: 0 }));
     if (dirtyKey === state.lastFlushedStatusKey) {
-      if (outputWriteFailed) scheduleStatus();
+      if (sidecarRetryNeeded) scheduleStatus();
       return;
     }
     let failed = false;
@@ -642,7 +667,7 @@ function main() {
     }
     if (!failed) {
       state.lastFlushedStatusKey = dirtyKey;
-      if (outputWriteFailed) scheduleStatus();
+      if (sidecarRetryNeeded) scheduleStatus();
     }
   }
 
@@ -1265,7 +1290,7 @@ function main() {
             cost: requestUsage.cost,
           };
           task.usageSegments.push(nextSegment);
-          appendUsageSegment(state, task.childId, nextSegment);
+          enqueueUsageSegment(state, task.childId, nextSegment);
           scheduleStatus();
           return;
         }
