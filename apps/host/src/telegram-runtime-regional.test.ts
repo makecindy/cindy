@@ -15,6 +15,8 @@ import { createCredentialStore } from './credentials/store.mjs';
 import { hostOutbound } from './outbound.mjs';
 import { hostRuntimeLayout } from './runtime-layout.mjs';
 import { createHostTelegramRuntime, regionalInboundFiles } from './telegram-runtime.js';
+import { createHostDiscord } from './discord.js';
+import { createDiscordPlatformFixture } from './test-support/discord-platform.mjs';
 
 test('regional attachment revocation before creation or the first write leaves no data', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'regional-staging-'));
@@ -218,4 +220,87 @@ test('personal registration stays on the original instance and all captured reso
   await assert.rejects(media.getCachedImage('telegram', 'missing'), /retired/);
   await assert.rejects(files.stage({ integration: 'telegram', buffer: Buffer.alloc(1), fileName: 'stale' }), /retired/);
   await assert.rejects(resources.reportDeliveryFailure('session', 'failure', check), /retired/);
+});
+
+async function regionalDiscord(t: import('node:test').TestContext, beforeReady?: () => Promise<void>) {
+  const profileDir = await fs.mkdtemp(path.join(os.tmpdir(), 'regional-discord-'));
+  const platform = await createDiscordPlatformFixture({ beforeReady });
+  let im: Parameters<Parameters<typeof createHostDiscord>[0]['attach']>[0] | undefined;
+  const host = createHostDiscord({
+    profileDir, ownerRoot: path.join(profileDir, 'owner'), ownerId: 'regional-discord-fixture',
+    credentials: await createCredentialStore({ userDataDir: profileDir, codec: {
+      encrypt: value => Buffer.from(value).toString('base64'), decrypt: value => Buffer.from(value, 'base64').toString(),
+    } }),
+    isCurrent: () => true, assertWritable() {}, media: {} as never, files: {} as never, resolveImageUrl: url => url,
+    attach(transport) { im = transport; return { async drain() {}, unregister() {} }; },
+    makeRequest: platform.makeRequest as never,
+  });
+  t.after(async () => {
+    try { await host.close(); }
+    finally { await platform.close(); await fs.rm(profileDir, { recursive: true, force: true }); }
+  });
+  const status = (kind: string) => new Promise<void>(resolve => {
+    if (im!.getStatus().kind === kind) return resolve();
+    const off = im!.onStatusChange(next => {
+      if (next.kind !== kind) return;
+      off();
+      resolve();
+    });
+  });
+  const closed = async () => {
+    for (let round = 0; platform.connected && round < 200; round++) {
+      // real-wait: the platform fixture exposes only its server-side socket count, with no close event to await.
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.equal(platform.connected, 0);
+  };
+  host.start();
+  await host.control({ action: 'connect', token: platform.token, ownerUserId: platform.ownerUserId });
+  await status('connected');
+  assert.equal(platform.opens, 1);
+  const retired = { now: false };
+  const personal = host.regionalPersonal(() => { if (retired.now) throw new Error('Regional resources retired'); }, () => false);
+  return { platform, personal, retired, status, closed, im: () => im! };
+}
+
+test('a stopped personal Discord bot comes back online when the regional handoff starts it again', { timeout: 30_000 }, async t => {
+  const { platform, personal, status, closed } = await regionalDiscord(t);
+  assert.equal(personal.identity(), platform.appId);
+  await personal.stop();
+  await closed();
+  assert.equal(personal.identity(), null);
+  await personal.start();
+  await status('connected');
+  assert.equal(platform.opens, 2);
+  assert.equal(platform.connected, 1);
+  assert.equal(personal.identity(), platform.appId);
+  await personal.stop();
+  await personal.start();
+  await status('connected');
+  assert.equal(platform.opens, 3);
+});
+
+test('a retired regional check refuses to restart the stopped Discord bot', { timeout: 30_000 }, async t => {
+  const { platform, personal, retired, closed, im } = await regionalDiscord(t);
+  await personal.stop();
+  await closed();
+  retired.now = true;
+  await assert.rejects(personal.start(), /retired/);
+  assert.equal(platform.opens, 1);
+  assert.equal(platform.connected, 0);
+  assert.equal(im().getStatus().kind, 'idle');
+});
+
+test('a regional check that retires during the Discord handshake refuses the restart and leaves no live gateway', { timeout: 30_000 }, async t => {
+  const armed = { now: false };
+  let fixture: Awaited<ReturnType<typeof regionalDiscord>> | undefined;
+  fixture = await regionalDiscord(t, async () => { if (armed.now) fixture!.retired.now = true; });
+  const { platform, personal, closed, im } = fixture;
+  await personal.stop();
+  await closed();
+  armed.now = true;
+  await assert.rejects(personal.start(), /retired/);
+  await closed();
+  assert.equal(im().getStatus().kind, 'idle');
+  assert.throws(() => personal.identity(), /retired/);
 });
