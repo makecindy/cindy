@@ -11,6 +11,7 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { readSshConfigDetailed, type ExecOpts } from '@cindy/maker-remote-ssh';
 import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
 import { hostIpcFingerprint, type HostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
+import { resolvePosixShell } from '../../../../../scripts/lib/posix-shell.mjs';
 import { commitVolatileAppSession, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../../desktop/src/main/appSessionState.js';
 import { createDbClientForHandle } from '../../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../../desktop/src/main/localDb/client/current.js';
@@ -33,6 +34,25 @@ const entry: HostIpcEntry = {
 };
 const remoteHostId = 'saved';
 const branch = { kind: 'branch', branch: 'main', shortSha: null };
+
+const windows = process.platform === 'win32';
+
+function remoteFixturePath(local: string) {
+  return windows ? local.replace(/\\/g, '/').replace(/^([a-z]):/i, (_, drive: string) => '/' + drive.toLowerCase()) : local;
+}
+
+const windowsGitLoopback = [
+  'git() {',
+  '  if [[ "${*: -3}" == "rev-parse --path-format=absolute --git-common-dir" ]]; then',
+  '    local common',
+  '    common=$(command git "$@") || return',
+  "    common=${common%$'\\r'}",
+  '    cygpath -u -- "$common"',
+  '  else',
+  '    command git "$@"',
+  '  fi',
+  '}',
+].join('\n');
 
 async function fixture(t: TestContext) {
   const root = fs.realpathSync.native(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'draft-')));
@@ -78,16 +98,19 @@ async function fixture(t: TestContext) {
   const save = (workingDir: string, projectDir: string | null = null) =>
     db.prepare("INSERT INTO sessions VALUES (?, ?, ?, ?, 'project', NULL, 'active', 1, 1)")
       .run(randomUUID(), workingDir, projectDir, remoteHostId);
+  const shell = windows ? resolvePosixShell('bash') : '/bin/sh';
+  assert.ok(shell, 'Git for Windows Bash is required for SSH loopback tests');
   const env = {
-    PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: root, USERPROFILE: root,
+    PATH: windows
+      ? [path.resolve(path.dirname(shell), '../usr/bin'), process.env.PATH].join(path.delimiter)
+      : process.env.PATH ?? '/usr/bin:/bin',
+    SystemRoot: process.env.SystemRoot, HOME: remoteFixturePath(root), USERPROFILE: root,
+    TEMP: root, TMP: root, LANG: windows ? 'C.UTF-8' : 'C',
     GIT_NO_LAZY_FETCH: '1', GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0', GIT_ALLOW_PROTOCOL: 'file',
   };
   const git = (...args: string[]) => execFileSync('git', ['-c', 'commit.gpgsign=false',
     '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', ...args], { cwd: repo, env, encoding: 'utf8' });
-  const shell = process.platform === 'win32'
-    ? path.resolve(git('--exec-path').trim(), '../../../bin/bash.exe') : '/bin/sh';
-  const workingDir = process.platform === 'win32'
-    ? execFileSync(shell, ['-c', 'pwd'], { cwd: repo, env, encoding: 'utf8' }).trim() : repo;
+  const workingDir = remoteFixturePath(repo);
   const draft = { remoteHostId, workingDir };
   const configFiles = { user: path.join(ssh, 'config'), managed: path.join(ssh, 'cindy.conf') };
   fs.writeFileSync(configFiles.user, 'Host saved\n  HostName example.invalid\n  User fixture\n');
@@ -114,7 +137,8 @@ async function fixture(t: TestContext) {
     await state.before?.();
     opts.beforeDispatch?.();
     state.calls++;
-    const stdout = execFileSync(shell, ['-c', command], { cwd: root, encoding: 'utf8', env, maxBuffer: 1024 });
+    const input = (windows ? windowsGitLoopback + '\n' : '') + command + '\n';
+    const stdout = execFileSync(shell, ['-s'], { input, cwd: root, encoding: 'utf8', env, maxBuffer: 1024 });
     state.after?.();
     if (state.lose) throw new Error('Response unavailable');
     return { stdout, stderr: '', exitCode: 0, signal: null };
