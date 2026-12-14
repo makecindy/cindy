@@ -706,6 +706,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
       liveTasks={message.liveTasks?.length ? message.liveTasks : message.liveTask ? [message.liveTask] : undefined}
       process={message.process}
       groupId={props.reactionGroupId}
+      inset={!thread}
     />
   ) : null;
 
@@ -1079,6 +1080,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
                       members={members}
                       actionable={props.planActionable ?? false}
                       reassignable={props.planReassignable ?? false}
+                      inset={!thread}
                       pending={props.planPending ?? null}
                       runningSince={props.planRunningSince ?? null}
                       doneAt={props.planDoneAt}
@@ -1103,7 +1105,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
                     ) : null}
                     {!share && message.task ? (
                       <BotGroupTaskCard task={message.task} owned={botGroupTaskOwned(message.authorBotId, members)}
-                        botId={message.authorBotId} />
+                        botId={message.authorBotId} inset={!thread} />
                     ) : null}
                     {!share && <BotGroupMessageAttachments attachments={message.attachments ?? []} align="start" onRetryAttachment={retryAttachment} />}
                     <BotGroupHandoffFiles files={message.files ?? []} workDir={props.plan?.workDir ?? null} />
