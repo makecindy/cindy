@@ -4934,6 +4934,7 @@ function applyInputProjection(
       agentMeta: Record<string, unknown> | null;
     } | null;
   } = { payload: null };
+  const beforeProjection = sessions.get(projection.sessionId);
   setState(projection.sessionId, (s) => {
     const persistedMessageIds = new Set(
       s.messages.filter((message) => !message.isPendingPersist).map((message) => message.clientId),
@@ -5146,6 +5147,7 @@ function applyInputProjection(
       ...(authRetryProjectionError ? { _authRetryPersistOnProjectionError: undefined } : {}),
     };
   }, { fromInputProjection: true });
+  logAutoResumeHandoffBanner(projection.sessionId, beforeProjection, sessions.get(projection.sessionId));
   if (deferredPersistFromProjection.payload) {
     persistTurnErrorDeferredTracked(
       projection.sessionId,
@@ -7696,8 +7698,86 @@ function dispatchStreamEventPayload(
     resolvedContent,
   } as CCAgentStreamEvent;
   supersedeInputProjectionOnTerminalEvent(sessionId, streamEvent);
+  const beforeError = event.type === 'error' ? sessions.get(sessionId) : undefined;
   setState(sessionId, (s) => handleStreamEvent(s, streamEvent), { deferNotification });
+  if (event.type === 'error') logErrorBannerOutcome(sessionId, event.data, beforeError, sessions.get(sessionId));
   scheduleWakeBridgeReconciliation(sessionId);
+}
+
+type ErrorBannerSuppression = 'ignored' | 'retrying' | 'auto-resume' | 'planned-upgrade';
+
+function hasAutoResumePendingCard(state: SessionChatState): boolean {
+  return state.messages.some((message) => message.clientId === AUTO_RESUME_PENDING_CLIENT_ID);
+}
+
+function errorBannerSuppression(
+  data: unknown,
+  before: SessionChatState | undefined,
+  after: SessionChatState | undefined,
+): ErrorBannerSuppression | null {
+  if (!after || after === before) return 'ignored';
+  if (!isTerminalErrorData(data)) return 'retrying';
+  if (after.error !== null) return null;
+  return hasAutoResumePendingCard(after) ? 'auto-resume' : 'planned-upgrade';
+}
+
+function logErrorBannerSurfaced(
+  sessionId: string,
+  fields: { sdkError: string | null; message: string; autoResumeExhausted?: true },
+  state: SessionChatState | undefined,
+): void {
+  bannerErrLog.error(
+    'SDK error surfaced to user',
+    JSON.stringify({
+      sessionId,
+      sdkError: fields.sdkError,
+      message: fields.message,
+      sdkSessionId: state?.sdkSessionId ?? null,
+      model: state?.lastAgentMeta?.model ?? null,
+      ...(fields.autoResumeExhausted ? { autoResumeExhausted: true } : {}),
+    }),
+  );
+}
+
+function logErrorBannerOutcome(
+  sessionId: string,
+  data: unknown,
+  before: SessionChatState | undefined,
+  after: SessionChatState | undefined,
+): void {
+  const errData = (data as { message?: string; sdkError?: string } | null) ?? {};
+  const message = redactSensitiveText(errData.message ?? '');
+  const sdkError = errData.sdkError ?? null;
+  const suppression = errorBannerSuppression(data, before, after);
+  if (suppression === null) {
+    logErrorBannerSurfaced(sessionId, { sdkError, message }, after);
+    return;
+  }
+  bannerErrLog.info(
+    'SDK error suppressed (no banner shown)',
+    JSON.stringify({
+      sessionId,
+      sdkError,
+      message,
+      isTerminal: isTerminalErrorData(data),
+      suppressed: true,
+      reason: suppression,
+    }),
+  );
+}
+
+function logAutoResumeHandoffBanner(
+  sessionId: string,
+  before: SessionChatState | undefined,
+  after: SessionChatState | undefined,
+): void {
+  if (!before || !after || after.error === null || after.error === before.error) return;
+  if (!hasAutoResumePendingCard(before) || hasAutoResumePendingCard(after)) return;
+  logErrorBannerSurfaced(
+    sessionId,
+    { sdkError: null, message: redactSensitiveText(after.error), autoResumeExhausted: true },
+    after,
+  );
 }
 
 function clearTextDeltaFlushTimer(): void {
@@ -8383,7 +8463,9 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
                 data: event.data,
               } as CCAgentStreamEvent;
               supersedeInputProjectionOnTerminalEvent(sessionId, terminalErrorEvent);
+              const beforeError = sessions.get(sessionId);
               setState(sessionId, (s) => handleStreamEvent(s, terminalErrorEvent));
+              logErrorBannerOutcome(sessionId, event.data, beforeError, sessions.get(sessionId));
               if (
                 isCindyGatewayProxyTokenInvalid ||
                 (preSnap.remoteHostId && preSnap.agentKind === 'claude-code')
@@ -8476,23 +8558,6 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
           : s,
       );
       queueMicrotask(_trimMessagesIfNeeded);
-    }
-
-    if (event.type === 'error') {
-      const errData = (event.data as { message?: string; sdkError?: string }) ?? {};
-      const errMsg = redactSensitiveText(errData.message ?? '');
-      const sdkError = errData.sdkError ?? null;
-      const snap = getOrCreateState(sessionId);
-      bannerErrLog.error(
-        'SDK error surfaced to user',
-        JSON.stringify({
-          sessionId,
-          sdkError,
-          message: errMsg,
-          sdkSessionId: snap.sdkSessionId ?? null,
-          model: snap.lastAgentMeta?.model ?? null,
-        }),
-      );
     }
   };
   bindIpc(
