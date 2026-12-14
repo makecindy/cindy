@@ -1,3 +1,4 @@
+import { releaseImPortsWhenUnowned } from '../accountBoundary.js';
 import type { Maker } from '@cindy/maker-core';
 import type { ProviderView } from '@cindy/model-providers';
 import type * as sessionControl from '../../maker-ipc/register.js';
@@ -78,9 +79,18 @@ export interface ImRuntimePorts {
 
 let current: ImRuntimePorts | null = null;
 
-export function bindImRuntimePorts(ports: ImRuntimePorts): () => void {
+export function bindImRuntimePorts(ports: ImRuntimePorts, account?: { key: string; onUnbind(): void }): () => void {
   current = ports;
-  return () => { if (current === ports) current = null; };
+  const release = () => {
+    if (current !== ports) return;
+    current = null;
+    account?.onUnbind();
+  };
+  return () => {
+    if (current !== ports) return;
+    if (account) releaseImPortsWhenUnowned(account.key, release);
+    else release();
+  };
 }
 
 export function readImRuntimePorts(): ImRuntimePorts {
