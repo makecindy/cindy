@@ -10,6 +10,7 @@ import { CHROME_STDERR_HINT_MAX_CHARS } from '../_generated/extension/src/browse
 import { readChromeVersion, type ChromeVersion } from '../_generated/extension/src/browser/chrome.diagnostics.js';
 import { resolveBrowserConfig, resolveProfile } from '../_generated/extension/src/browser/config.js';
 import { ensureOutputDirectory } from '../_generated/extension/src/browser/output-directories.js';
+import { monitorChromeStartup } from '../shim/chrome-startup.js';
 
 vi.mock('node:child_process', async (original) => ({
   ...await original<typeof import('node:child_process')>(),
@@ -171,6 +172,22 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   vi.mocked(fs.readlinkSync).mockReset().mockImplementation(() => { throw new Error('no singleton lock'); });
+});
+
+it('keeps waiting for Windows Chrome discovery after the launcher exits cleanly', async () => {
+  const proc = new FakeChrome();
+  const startup = monitorChromeStartup(proc as unknown as ChildProcess);
+  const discovery = Promise.withResolvers<string>();
+  try {
+    const ready = startup.wait(discovery.promise);
+    proc.exitCode = 0;
+    proc.emit('exit', 0, null);
+    discovery.resolve('CDP ready');
+    await expect(ready).resolves.toBe('CDP ready');
+  } finally {
+    startup.dispose();
+    proc.stderr.destroy();
+  }
 });
 
 describe('managed Chrome startup failures', () => {
