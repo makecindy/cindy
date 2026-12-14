@@ -1,4 +1,5 @@
 import { linuxCutoverPaths } from './linuxCutoverBinding.js';
+import { pendingManagedRetirement, requestManagedRetirement } from './profileHandoverLauncher.js';
 import { authenticatedClientSingleton, retireDesktopTransports } from './host-cutover-launch.js';
 import { captureProjectRoot, type ProjectRootIdentity } from '@cindy/maker-core/at-resources';
 import {
@@ -829,6 +830,7 @@ import { abortAllProjectImports, hasActiveProjectImports } from './projectImport
 import { configureProjectDirectoryProbe } from './projectDirectoryValidation.js';
 import {
   initDeviceLinkService,
+  buildDesktopRemoteDaemonEdgeConfig,
   getDeviceLinkStatus,
   getDeviceLinkConnectionIssue,
   setDeviceLinkDelegatedToDaemon,
@@ -858,7 +860,10 @@ import {
 } from './device-link';
 import { findReceivedShare, getReceivedShares } from './device-link/providerShareGuest.js';
 import { getPeerAccessRevision, isAccessRevokedByPeer, getSelfDeviceId, getPeerControlState, hasOfflineDirectPath } from './device-link/index.js';
-import { readDeviceLinkSettings } from './device-link/settings-store.desktop.js';
+import { onDeviceLinkSettingChanged, readDeviceLinkSettings, writeDeviceLinkSetting } from './device-link/settings-store.desktop.js';
+import { agentNetIdentityRefused, agentNetReenrollmentApprovalRequired, agentNetSelectionKey } from './device-link/agentNetRuntime.js';
+import { createDesktopTurnProvisioner } from './remote-daemon-bridge/desktopTurn.js';
+import { consumeDesktopStop, startDesktopStandby } from './remote-daemon-bridge/standby.js';
 import {
   ensureAndAttachIndependentRemoteDaemon,
   isIndependentRemoteDaemonOptIn,
@@ -1459,6 +1464,7 @@ import {
   isAppSessionBoundaryPending,
   onAppSessionInvalidated,
   onAppSessionStable,
+  getPersistedAppSessionMode,
   ownerScopedUserDataPath,
   setAppSessionCommitBoundaryHook,
 } from './appSessionState.js';
@@ -3284,6 +3290,8 @@ function clearAccountBoundaryAbortMark(): void {
   accountBoundaryAbortedMidTeardown = null;
 }
 
+let desktopTurn: ReturnType<typeof createDesktopTurnProvisioner> | undefined;
+
 async function teardownAuthAccountBoundary(reason: string): Promise<void> {
   remoteDesktopViewerWindows.reset();
   deviceTerminalWindows.reset();
@@ -3335,6 +3343,7 @@ async function teardownAuthAccountBoundary(reason: string): Promise<void> {
     authBoundaryLog.error(`resetGoalController on ${reason} failed (non-fatal):`, err);
   }
   try {
+    await desktopTurn?.revoke();
     suspendInputDeviceTaskSlots();
     try {
       await withAuthBoundaryTimeout(
@@ -7434,6 +7443,13 @@ const registerIpcHandlers = () => {
         .finally(() => { if (!hostClientMode) authCredentialRecovery.request(); });
       const markAuthMilestone = (s: authManager.AuthState) => {
         if (s.isAuthenticated) markStartupMilestone('auth-initialized');
+        if (!hostClientMode && s.canEnterApp && s.dataOwnerId && process.env.CINDY_MANAGED_HANDOVER === '1') {
+          setImmediate(() => {
+            const owner = getActiveAppSession();
+            if (app.hasSingleInstanceLock() && !isAppSessionBoundaryPending() && !s.ownerBoundaryPending &&
+                owner.dataOwnerId === s.dataOwnerId && requestManagedRetirement(owner)) app.quit();
+          });
+        }
         if (s.canEnterApp || !pendingCompletion) companyReporting?.refresh();
       };
       syncHostMirrorOwner?.(state);
@@ -10988,6 +11004,10 @@ async function initializeReadyDesktop(): Promise<void> {
     return result?.ok ? result.groups : [];
   });
   registerRemoteResourcesIpc();
+  const disableDesktop = () => writeDeviceLinkSetting('remoteDesktopEnabled', false);
+  if (app.isPackaged && !getInstanceConfig()) {
+    await consumeDesktopStop(app.getPath('userData'), disableDesktop);
+  }
   initDeviceLinkService({
     taskActivity: getAgentIslandService() ?? undefined,
     onOnline: isIndependentRemoteDaemonOptIn() ? maybeResumeRemoteDesktopViewer : undefined,
@@ -11019,6 +11039,48 @@ async function initializeReadyDesktop(): Promise<void> {
       onEdgeStateChanged: updateRemoteDaemonEdgeState,
       onDelegationChanged: setDeviceLinkDelegatedToDaemon,
     });
+  } else if (app.isPackaged && !getInstanceConfig() && !process.env.CINDY_USER_DATA_DIR &&
+      !process.argv.some(arg => arg === '--user-data-dir' || arg.startsWith('--user-data-dir='))) {
+    const exeDir = path.dirname(app.getPath('exe'));
+    let restoringSession = getPersistedAppSessionMode() === 'cloud';
+    desktopTurn = createDesktopTurnProvisioner(app.getPath('userData'));
+    const stop = startDesktopStandby({
+      profile: app.getPath('userData'),
+      installDir: process.platform === 'darwin' ? path.resolve(exeDir, '../..') : exeDir,
+      serviceName: CURRENT_CINDY_REGION === 'cn' ? 'cindycn' : 'cindy',
+      scope: () => {
+        const auth = authManager.getAuthState();
+        if (agentNetIdentityRefused() || agentNetReenrollmentApprovalRequired() ||
+            getDeviceLinkConnectionIssue()?.kind === 'device-removed') return null;
+        const pending = !auth.isAuthenticated || !auth.dataOwnerId || auth.ownerBoundaryPending || isAppSessionBoundaryPending();
+        if (restoringSession && pending && getPersistedAppSessionMode() === 'cloud') return undefined;
+        restoringSession = false;
+        if (pending) return null;
+        return JSON.stringify([auth.dataOwnerId, auth.deviceId, authManager.getActiveAuthRealm(), agentNetSelectionKey()]);
+      },
+      settings: () => {
+        const { remoteControlEnabled, remoteDesktopEnabled, revokedControllers } = readDeviceLinkSettings();
+        return { remoteControlEnabled, remoteDesktopEnabled, revokedControllers };
+      },
+      config: () => buildDesktopRemoteDaemonEdgeConfig(false, true),
+      provisionTurn: desktopTurn.provision,
+      revokeTurn: desktopTurn.revoke,
+      disableDesktop,
+      loadIce: peer => loadDesktopVideoIceConfig(peer.startsWith('web:') ? undefined : peer),
+      onActivity: syncControlledOverlay,
+      onChange: changed => {
+        const unregister = [
+          onDeviceLinkSettingChanged(key => {
+            if (key === 'remoteDesktopEnabled' || key === 'remoteControlEnabled' ||
+                key === 'revokedControllers' || key.startsWith('agentNet')) changed();
+          }),
+          authManager.onAuthStateChange(changed),
+          onAppSessionInvalidated(changed), onAppSessionStable(changed),
+        ];
+        return () => unregister.forEach(off => off());
+      },
+    });
+    onQuit('remote-desktop-service', stop);
   }
   const instance = getInstanceConfig();
   if (instance) {
@@ -11382,11 +11444,14 @@ onQuit('lsp-pool', shutdownLspServerPool, 'async');
 onQuit('orca-idle-watcher', () => stopOrcaIdleWatcher(), 'sync');
 onQuit('pi-idle-release-watcher', () => stopPiIdleReleaseWatcher(), 'sync');
 onQuit('im', () => {
-  if (!app.isPackaged || !['darwin', 'linux'].includes(process.platform) || !process.argv.includes('--handover-to-host') ||
+  const proceed = pendingManagedRetirement(app.getPath('userData'), getActiveAppSession());
+  if (!proceed && process.env.CINDY_MANAGED_HANDOVER === '1') return stopImConnection('quit');
+  if (!app.isPackaged || (!proceed && (!['darwin', 'linux'].includes(process.platform) || !process.argv.includes('--handover-to-host'))) ||
       process.env.CINDY_HOST_API) return stopImConnection('quit');
   return retireDesktopTransports(app.getPath('userData'), getActiveAppSession,
     () => app.hasSingleInstanceLock() && !isAppSessionBoundaryPending(), () => stopImConnection('profile-handover'),
-    process.platform === 'linux' ? linuxCutoverPaths(app.getPath('appData'), CURRENT_CINDY_REGION) : undefined);
+    process.platform === 'linux' ? linuxCutoverPaths(app.getPath('appData'), CURRENT_CINDY_REGION) : undefined,
+    !!proceed).then(proceed);
 }, 'async');
 onQuit(
   'pi-subagent-final-sweep',

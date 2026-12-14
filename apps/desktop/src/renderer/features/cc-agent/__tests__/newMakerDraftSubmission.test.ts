@@ -6,7 +6,8 @@ import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { worktreeCreationStore } from '@/lib/worktreeCreationStore';
 import { shouldApplyControlledDraftMirror } from '../draftModelPending';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { resetDesktopRemoteOutboxForTest } from '@/lib/desktopRemoteOutbox';
 import { Schema } from '@tiptap/pm/model';
 import { EditorState } from '@tiptap/pm/state';
 import {
@@ -90,6 +91,8 @@ const remoteProjectsStore = vi.hoisted(() => ({
 }));
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({ getSessionDeviceId: vi.fn(), remoteProjectsStore }));
 vi.mock('@/lib/sessionStartingStore', () => ({ markSessionStarting: vi.fn() }));
+
+beforeEach(() => resetDesktopRemoteOutboxForTest());
 
 const source = ts.createSourceFile('NewMakerDraftRoute.tsx', readFileSync(
   resolve(__dirname, '../NewMakerDraftRoute.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -300,12 +303,14 @@ function provider(id = providerId, efforts: PiReasoningEffort[] = []): ProviderV
 }
 
 async function submit(options: {
+  bindingConfirmed?: boolean;
   entry?: 'send' | 'goal';
   slashCatalog?: UnifiedCommand[];
   hostClientMode?: boolean;
   directoryFails?: boolean;
   selectedSlashCommand?: UnifiedCommand;
   createFailure?: boolean;
+  outboxWriteFailure?: boolean;
   goalRejected?: boolean;
   sourceBranch?: string;
   defaultSourceBranch?: string;
@@ -503,6 +508,7 @@ async function submit(options: {
   });
   vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {}, removeItem: () => {} });
   vi.stubGlobal('window', { electronAPI: {
+    remoteOutbox: { list: async () => [], upsert: async () => { if (options.outboxWriteFailure) throw new Error('ENOSPC'); }, remove: async () => {}, removeSession: async () => {} },
     hostClientMode: options.hostClientMode,
     worktreeDetectCwd: detectCwd,
     deviceLink: { invoke: invokeRemote },
@@ -608,8 +614,8 @@ async function submit(options: {
     routeTaskEffortRef: { current: options.routeTaskEffort ?? null },
     setRouteTaskEffort: vi.fn(),
     isBelowReserveUnavailable, isExcludedDraftFallback, modelGroupOwnerDevice, resolveDraftModelGroup: vi.fn(async () => options.resolveDraftModelGroupImpl ? options.resolveDraftModelGroupImpl() : (options.modelGroupRoute ?? null)), writeModelGroupRouteNote: noop,
-    bindModelGroupSession: vi.fn(), commitModelGroupDecision: vi.fn(), modelGroupLocationName: () => '', keptModelNameForGroupNote: () => '', i18n: { language: 'en' },
-    bindDeviceModelGroupSession: vi.fn(async () => undefined), commitDeviceModelGroupDecision: vi.fn(),
+    bindModelGroupSession: vi.fn(async () => options.bindingConfirmed ?? true), commitModelGroupDecision: vi.fn(), modelGroupLocationName: () => '', keptModelNameForGroupNote: () => '', i18n: { language: 'en' },
+    bindDeviceModelGroupSession: vi.fn(async () => options.bindingConfirmed ?? true), commitDeviceModelGroupDecision: vi.fn(),
     writeDeviceModelGroupRouteNote: vi.fn(), buildModelGroupRouteNote: vi.fn(() => ({ pluginName: 'g', outcome: 'routed', modelName: 'm', source: 'model-group' })),
     activePluginModel: options.pluginRoute ? { pluginId: 'router', pluginName: 'Router', id: 'auto', name: 'Auto' } : null,
     activePluginEngine: options.activePluginEngine ?? null,
@@ -737,8 +743,8 @@ async function submit(options: {
       invoke: (channel: string, args: unknown[]) => Promise<{ sessionId: string }>; createArgs: unknown;
     }) => (await invoke('maker:create-session', [createArgs])).sessionId,
     getDraft: () => ({}), flushDraft: noop, patchDraft: vi.fn(), remoteCreationRetryId: () => undefined, rememberRemoteCreationRetry: noop, updateRemoteCreationAttachments: noop, updateRemoteCreationPrecreatedWorktree, createRemoteSessionForPreview,
-    previewRemoteCreation: (...args: Parameters<typeof previewRemoteCreation>) => {
-      previewRemoteCreation(...args);
+    previewRemoteCreation: async (...args: Parameters<typeof previewRemoteCreation>) => {
+      await previewRemoteCreation(...args);
       options.onPreview?.(args[0], args[1], { ...args[2], createdAt: args[0].nowIso });
     },
     commitRemoteSessionHandoff: () => {}, rememberRecoverableHandoff: vi.fn(),
@@ -1340,6 +1346,21 @@ describe('homepage submission to Main admission and first-message handoff', () =
     if (entry === 'send') expect(result.sendMessage).toHaveBeenCalledTimes(1);
     else expect(result.setGoal).toHaveBeenCalledTimes(1);
   });
+  it('retains the new-task draft and attachments when local outbox persistence fails', async () => {
+    const navigate = vi.fn();
+    const preview = vi.fn();
+    const file: AttachedFile = { id: 'retained-file', name: 'note.txt', path: '/fixture/note.txt', ext: '.txt', size: 1, category: 'file', mimeType: 'text/plain' };
+    const result = await submit({ deviceId: 'host', providers: [provider(providerId, ['medium'])],
+      outboxWriteFailure: true, navigate, onPreview: preview, files: [file] });
+    expect(result.clearDraft).not.toHaveBeenCalled();
+    expect(result.environment.attachmentState.clearFiles).not.toHaveBeenCalled();
+    expect(navigate).not.toHaveBeenCalled();
+    expect(preview).not.toHaveBeenCalled();
+    expect(result.sendMessage).not.toHaveBeenCalled();
+    expect(result.invokeRemote.mock.calls.some((call) => call[1] === 'maker:create-session')).toBe(false);
+    expect(result.toastError).toHaveBeenCalled();
+  });
+
   it('opens one task while create and attachments are pending, then sends the displayed message into it', async () => {
     let finishCreate!: (result: { sessionId: string; workDir: string }) => void;
     let finishCopy!: (files: AttachedFile[]) => void;
@@ -2087,6 +2108,25 @@ describe('homepage submission to Main admission and first-message handoff', () =
     expect(result.errors).toEqual([]);
     expect(result.ipcCreate.mock.calls[0][0]).toMatchObject({ agentDeviceId: 'share:fixture', providerId });
   });
+  it.each(['send', 'goal'] as const)('reports an unconfirmed route without repeating or recording the %s', async entry => {
+    for (const deviceId of [undefined, 'host']) {
+      const result = await submit({
+        entry, deviceId, bindingConfirmed: false, providers: [provider(providerId, ['medium'])],
+        modelGroupRoute: {
+          outcome: 'routed', groupName: 'Fixture', modelName: modelId, sourceName: 'Local',
+          route: { agentKind: 'pi', model: modelId, providerId }, why: 'order', quota: null, trace: [], decisionId: 'decision',
+        },
+      });
+      expect(result.errors).toEqual([]);
+      expect(result.toastWarning).toHaveBeenCalledWith('modelGroups.picker.bindingUnconfirmed');
+      expect(result.environment.commitModelGroupDecision).not.toHaveBeenCalled();
+      expect(result.environment.commitDeviceModelGroupDecision).not.toHaveBeenCalled();
+      expect(result.environment.writeDeviceModelGroupRouteNote).not.toHaveBeenCalled();
+      if (!deviceId) expect(entry === 'send' ? result.sendMessage : result.setGoal).toHaveBeenCalledOnce();
+      else expect(result.invokeRemote.mock.calls.filter(([, channel]) => channel === 'maker:create-session')).toHaveLength(1);
+    }
+  });
+
   it('binds a local model group before dispatch and commits its decision after acceptance', async () => {
     const route = { agentKind: 'pi' as const, model: modelId, providerId };
     const result = await submit({ entry: 'send', modelGroupRoute: {
@@ -3002,7 +3042,8 @@ describe('homepage submission to Main admission and first-message handoff', () =
     expect(result.errors).toEqual([]);
     const env = result.environment;
     expect(env.resolveDraftModelGroup).toHaveBeenCalledWith({ type: 'route', id: 'r1' }, expect.objectContaining({ draftDeviceId: 'host' }));
-    expect(env.bindDeviceModelGroupSession).toHaveBeenCalledWith('host', expect.any(String), { type: 'route', id: 'r1' }, modelGroupRoute);
+    expect(env.bindDeviceModelGroupSession).toHaveBeenCalledWith('host', expect.any(String), { type: 'route', id: 'r1' }, modelGroupRoute.route);
+    expect(env.commitDeviceModelGroupDecision).toHaveBeenCalledExactlyOnceWith('host', modelGroupRoute);
     expect(env.writeDeviceModelGroupRouteNote).toHaveBeenCalledWith('host', expect.any(String), expect.objectContaining({ source: 'model-group' }));
     expect(env.bindModelGroupSession).not.toHaveBeenCalled();
     expect(env.commitModelGroupDecision).not.toHaveBeenCalled();

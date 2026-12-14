@@ -915,7 +915,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
         <div ref={scrollRef} data-group-mention-viewport="" onCopy={copyChatSelection}
           onPointerDownCapture={event => {
             if (!(event.target as HTMLElement).closest('input,textarea,[contenteditable="true"]')) setMentionReading(true);
-          }} className="min-h-0 flex-1 overflow-y-auto px-5 pb-4 pt-3"
+          }} className="min-h-0 flex-1 overflow-y-auto px-5 pb-5 pt-3"
           onClickCapture={processScroll.onClickCapture}
           onWheel={event => { mentionPositionLocked.current = false; if (!(event.target as HTMLElement).closest('input,textarea,[contenteditable="true"]')) setMentionReading(true); navigateTimeline(() => processScroll.onWheel(event)); }}
           onKeyDown={event => { if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key) && !(event.target as HTMLElement).closest('input,textarea,[contenteditable="true"]')) { mentionPositionLocked.current = false; setMentionReading(true); } navigateTimeline(() => processScroll.onKeyDown(event)); }}

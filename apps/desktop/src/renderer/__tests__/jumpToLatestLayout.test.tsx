@@ -223,7 +223,7 @@ it('does not let a composer-owned tray draft block jump-to-bottom', async () => 
   }
 });
 
-it('keeps the historical window when force-follow would unmount an annotation preview', async () => {
+it.each([true, false])('force-follow resumes the timeline only if the annotation guard allows it (blocked=%s)', async (blocked) => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   vi.useFakeTimers();
   const host = document.body.appendChild(document.createElement('div'));
@@ -231,14 +231,23 @@ it('keeps the historical window when force-follow would unmount an annotation pr
   let forceFollow: () => void = () => {};
   const setFirstVisibleItemKey = vi.fn();
   const pinToBottom = vi.fn();
-  const clearHistoryWindowAnchor = vi.fn(() => false);
+  const clearHistoryWindowAnchor = vi.fn(() => !blocked);
+  const onResumeTimeline = vi.fn();
   try {
     function Fixture() {
       const [firstKey, setWindowKey] = useState<string | null>('old-history');
       const bindings = {
         prevFollowLatestRequestKeyRef: { current: null },
         followLatestRequestKey: 1,
-        clearHistoryWindowAnchor,
+        clearHistoryWindowAnchor: () => {
+          if (!clearHistoryWindowAnchor()) return false;
+          setWindowKey(null);
+          return true;
+        },
+        section: {},
+        onResumeTimeline,
+        explicitBottomOverrideKeyRef: { current: null },
+        latestTurnReplyKeyRef: { current: null },
         cancelFocusJump: vi.fn(),
         chipJumpGenerationRef: { current: null }, finishChipJump: vi.fn(),
         setHighlightMessageClientId: vi.fn(),
@@ -262,10 +271,11 @@ it('keeps the historical window when force-follow would unmount an annotation pr
     }
     await act(async () => root.render(<Fixture />));
     await act(async () => forceFollow());
-    expect(host.firstElementChild?.getAttribute('data-window')).toBe('old-history');
+    expect(host.firstElementChild?.getAttribute('data-window')).toBe(blocked ? 'old-history' : 'latest');
     expect(clearHistoryWindowAnchor).toHaveBeenCalledTimes(1);
     expect(setFirstVisibleItemKey).not.toHaveBeenCalled();
-    expect(pinToBottom).not.toHaveBeenCalled();
+    expect(onResumeTimeline).toHaveBeenCalledTimes(blocked ? 0 : 1);
+    expect(pinToBottom).toHaveBeenCalledTimes(blocked ? 0 : 1);
   } finally {
     await act(async () => root.unmount());
     host.remove();
