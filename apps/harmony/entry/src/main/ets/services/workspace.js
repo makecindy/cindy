@@ -46,6 +46,18 @@ const sortHomeDevices = rows => rows.slice().sort((a, b) =>
 const companionDisplayDefaults = { companionsCollapsed: false, showCollapsedCompanionAvatars: true };
 const hostView = { ...taskView, device: '', tasks: [], linked: false, moreTasks: false };
 
+function taskRuntimePreferences(row) {
+  const intent = row.agentSwitchIntent;
+  return {
+    agent: intent?.targetAgentKind || row.agentKind || '',
+    model: intent?.model || row.model || '',
+    provider: intent ? (intent.providerId || '') : (row.providerId || ''),
+    agentDeviceId: intent ? (intent.agentDeviceId || '') : (row.agentDeviceId || ''),
+    effort: intent ? (intent.effort || '') : (row.effort || ''),
+    fastMode: intent ? (intent.fastMode || false) : (row.fastMode || false),
+  };
+}
+
 function displayName(uri, limit = 80) {
   try { return decodeURIComponent(uri.split(/[?#]/)[0].split('/').pop()).replace(/[\u0000-\u001f]/g, '').slice(0, limit); }
   catch { return ''; }
@@ -1464,7 +1476,7 @@ export class Workspace {
       if (!this.timeline && canProject && !this.companion && !this.botSession) this.timeline = new TaskTimeline(this, version, id);
       const tools = !this.companion && row.orcaRole !== 'worker' && !isSharedTaskPeer(this.state.device);
       const directory = tools ? row.workingDir : undefined;
-      this.show({ sideAvailable:!!this.taskActions().sideAllowed(), canMove:tools && !row.remoteHostId && row.status === 'active' && !['bot','review'].includes(row.source), planEnabled: !!row.planModeEnabled || row.permissionMode === 'plan', sideParent: row.source === 'side-chat' ? row.parentSessionId : undefined, extraDirs: Array.isArray(row.extraDirs) ? row.extraDirs : [], taskDirectory: directory, taskTools: tools, dialogue: row.workspaceKind === 'dialogue', canEditHistory: !!row.workingDir && !row.agentDeviceId && !row.agentSwitchIntent, agent: row.agentKind || '', model: row.model || '', provider: row.providerId || '', agentDeviceId: row.agentDeviceId || '', effort: row.effort || '', fastMode: row.fastMode || false, permission: row.permissionMode || '' });
+      this.show({ sideAvailable:!!this.taskActions().sideAllowed(), canMove:tools && !row.remoteHostId && row.status === 'active' && !['bot','review'].includes(row.source), planEnabled: !!row.planModeEnabled || row.permissionMode === 'plan', sideParent: row.source === 'side-chat' ? row.parentSessionId : undefined, extraDirs: Array.isArray(row.extraDirs) ? row.extraDirs : [], taskDirectory: directory, taskTools: tools, dialogue: row.workspaceKind === 'dialogue', canEditHistory: !!row.workingDir && !row.agentDeviceId && !row.agentSwitchIntent, ...taskRuntimePreferences(row), permission: row.permissionMode || '' });
       this.show({collabActive:row.orcaRole === 'lead'});
       if (tools && !this.botSession) this.taskActions().goal('read','').catch(() => {});
       this.turnStart = row.activeTurnStartedAt > (row.lastTurnEndedAt || 0) ? row.activeTurnStartedAt : undefined;
@@ -1542,6 +1554,10 @@ export class Workspace {
       }
       if (payload.patch && 'orcaRole' in payload.patch) prefs.collabActive = this.taskRow?.orcaRole === 'lead';
       if (payload.patch && 'fastMode' in payload.patch) prefs.fastMode = payload.patch.fastMode || false;
+      if (this.taskRow && payload.patch && ('agentSwitchIntent' in payload.patch ||
+          (this.taskRow.agentSwitchIntent && ['agent','model','provider','agentDeviceId','effort','fastMode'].some(key => key in prefs)))) {
+        Object.assign(prefs, taskRuntimePreferences(this.taskRow));
+      }
       if (Object.keys(prefs).length) this.show(prefs);
       const start = payload.patch?.activeTurnStartedAt;
       const end = payload.patch?.lastTurnEndedAt;
@@ -2537,16 +2553,7 @@ export class Workspace {
   async readTaskPreferences(task, v) {
     const row = await this.invoke('local-db:sessions:get', [task], v);
     if (row?.id !== task || this.state.task !== task) throw feedbackError('action_unavailable');
-    const intent = row.agentSwitchIntent;
-    this.show({
-      agent: intent?.targetAgentKind || row.agentKind || '',
-      model: intent?.model || row.model || '',
-      provider: intent ? (intent.providerId || '') : (row.providerId || ''),
-      agentDeviceId: intent ? (intent.agentDeviceId || '') : (row.agentDeviceId || ''),
-      effort: intent ? (intent.effort || '') : (row.effort || ''),
-      fastMode: intent ? (intent.fastMode || false) : (row.fastMode || false),
-      permission: row.permissionMode || '',
-    });
+    this.show({ ...taskRuntimePreferences(row), permission: row.permissionMode || '' });
     return row;
   }
 
