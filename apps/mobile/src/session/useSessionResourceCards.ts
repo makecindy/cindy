@@ -67,6 +67,7 @@ export function useSessionResourceCards(
   ]);
   const scope = JSON.stringify([binding, connectionEpoch, status]);
   const current = useRef(scope);
+  const visit = useRef(0);
   current.current = scope;
   const refresh = useRef<() => void>(() => undefined);
   const [state, setState] = useState<Snapshot>();
@@ -194,6 +195,7 @@ export function useSessionResourceCards(
       });
       const app = AppState.addEventListener('change', (next) => {
         generation += 1;
+        if (next === 'background') visit.current += 1;
         if (next === 'active') schedule(true, true);
         else
           setState((previous) =>
@@ -246,22 +248,29 @@ export function useSessionResourceCards(
       focused.current = true;
       return () => {
         focused.current = false;
+        visit.current += 1;
       };
     }, [scope]),
   );
+  const isCurrentCard = (resource: RemoteResource) =>
+    focused.current &&
+    AppState.currentState === 'active' &&
+    current.current === scope &&
+    latest.current.fresh &&
+    latest.current.visible?.resources.includes(resource);
   const act = async (resource: RemoteResource, actionId: string) => {
     const action = resource.actions?.find(
       (item) => item.id === actionId && !item.disabled,
     );
     if (
-      !fresh ||
-      current.current !== scope ||
+      !isCurrentCard(resource) ||
       request.current?.binding === binding ||
-      !action ||
-      !visible?.resources.includes(resource)
+      !action
     )
       return;
     const token = { binding };
+    const startedIn = visit.current;
+    let dispatched = false;
     request.current = token;
     setPending({ binding, id: actionId });
     try {
@@ -294,6 +303,8 @@ export function useSessionResourceCards(
         );
         if (
           !accepted ||
+          visit.current !== startedIn ||
+          request.current !== token ||
           !focused.current ||
           current.current !== scope ||
           AppState.currentState !== 'active' ||
@@ -316,6 +327,7 @@ export function useSessionResourceCards(
         )
           return;
       }
+      dispatched = true;
       await invokeRemoteResourceAction(
         invoke,
         { deviceId, deviceName },
@@ -329,6 +341,7 @@ export function useSessionResourceCards(
     } catch (error) {
       if (
         current.current === scope &&
+        visit.current === startedIn &&
         focused.current &&
         AppState.currentState === 'active'
       )
@@ -338,7 +351,7 @@ export function useSessionResourceCards(
         request.current = null;
         setPending(undefined);
       }
-      if (current.current === scope) refresh.current();
+      if (current.current === scope && (dispatched || visit.current === startedIn)) refresh.current();
     }
   };
   return {
@@ -349,9 +362,7 @@ export function useSessionResourceCards(
     act,
     openLink: (resource: RemoteResource, link: RemoteResourceLink) => {
       if (
-        !fresh ||
-        current.current !== scope ||
-        !visible?.resources.includes(resource) ||
+        !isCurrentCard(resource) ||
         !resource.links.includes(link) ||
         link.target.kind !== 'session'
       )
