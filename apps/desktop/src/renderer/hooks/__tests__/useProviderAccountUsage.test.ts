@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import type { ProviderAccountUsageResult } from '../../../shared/providerAccountUsage';
 import { useProviderAccountUsage } from '../useProviderAccountUsage';
@@ -257,6 +258,32 @@ it('reads only the selected remote Kimi account and rejects malformed remote quo
   hook.rerender({ device: 'share:guest' });
   expect(hook.result.current.supported).toBe(false);
   expect(invoke).toHaveBeenCalledTimes(2);
+});
+
+it('keeps a shared-task host quota unavailable without asking the host or this computer', async () => {
+  const invoke = vi.fn().mockResolvedValue(kimiReady);
+  const onRemotePush = vi.fn(() => () => {});
+  const onProvidersChanged = vi.fn(() => () => {});
+  Object.assign(window.electronAPI, { deviceLink: { invoke, onRemotePush } });
+  Object.assign(window.electronAPI.maker, { onProvidersChanged });
+  const remoteProvider = { ...kimiProvider, routing: { pi: {} }, kimiCodingUsageAgents: ['pi'] } as unknown as ProviderView;
+  const hook = renderHook(({ device }) => useProviderAccountUsage(remoteProvider, 'pi', device), {
+    initialProps: { device: sharedTaskHostPeer('shared-task', 'host-device') },
+  });
+  await act(async () => {});
+  expect(hook.result.current.result).toEqual({ status: 'unavailable', error: 'unknown' });
+  await act(async () => { hook.result.current.refresh(); });
+  await act(async () => { vi.advanceTimersByTime(180_000); });
+  expect(hook.result.current.result).toEqual({ status: 'unavailable', error: 'unknown' });
+  expect(hook.result.current.busy).toBe(false);
+  expect(invoke).not.toHaveBeenCalled();
+  expect(fetchUsage).not.toHaveBeenCalled();
+  expect(onRemotePush).not.toHaveBeenCalled();
+  expect(onProvidersChanged).not.toHaveBeenCalled();
+  hook.rerender({ device: 'mac-a' });
+  await act(async () => {});
+  expect(invoke).toHaveBeenCalledWith('mac-a', 'maker:usage:kimi-coding', [{ providerId: 'kimi-test', agent: 'pi', forceRefresh: false }]);
+  expect(onRemotePush).toHaveBeenCalled();
 });
 
 it('reads OpenCode Go quota from the selected computer on its own allowlisted channel', async () => {
