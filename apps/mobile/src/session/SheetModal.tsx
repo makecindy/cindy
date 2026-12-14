@@ -38,7 +38,18 @@ export interface SheetModalProps {
 export function SheetModal(props: SheetModalProps) {
   const geometry = useAdaptiveWindow();
   const { floating } = modalLayout(geometry, 0);
-  if (Platform.OS === 'android' && props.nativePresentation && !floating && geometry.regions.length === 0) {
+  const requested = Platform.OS === 'android' && !!props.nativePresentation;
+  const presentation = useRef<{ visible: boolean; requested: boolean; native: boolean } | null>(null);
+  const previous = presentation.current;
+  const native = !props.visible && previous
+    ? previous.native
+    : requested && geometry.regions.length === 0 && (previous?.visible && previous.requested ? previous.native : !floating);
+  useLayoutEffect(() => {
+    if (props.visible || presentation.current?.visible) {
+      presentation.current = { visible: props.visible, requested, native };
+    }
+  }, [props.visible, requested, native]);
+  if (native) {
     return <NativeBottomSheet visible={props.visible} onClose={props.onBackdropPress} onClosed={props.onClosed}>{props.children}</NativeBottomSheet>;
   }
   return <CompatibleSheetModal {...props} />;
