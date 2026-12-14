@@ -1460,6 +1460,31 @@ it('keeps manual project order while creation-time tasks stay stable inside each
 });
 
 describe('per-sort numeric keys', () => {
+  it.each(['recency', 'created'] as const)('reads group %s keys at most once per sort and refreshes on the next sort', (sortBy) => {
+    let reads = 0;
+    const field = sortBy === 'created' ? 'createdAt' : 'updatedAt';
+    const projects = [3, 1, 5, 2, 4].map((day) => project(String(day),
+      Array.from({ length: 10 }, (_, index) => {
+        const row = session({ updatedAt: new Date(Date.UTC(2026, 0, day, index)).toISOString() });
+        let value = row.updatedAt;
+        Object.defineProperty(row, field, {
+          get: () => { reads++; return value; },
+          set: (next: string) => { value = next; },
+        });
+        return row;
+      }),
+    ));
+    const sort = () => labels(buildMainListEntries({
+      projects, dialogues: [], groupBy: 'project', groupDialogue: false, sortBy, manualProjectOrder: [],
+    }));
+    reads = 0;
+    expect(sort()).toEqual(['p:5', 'p:4', 'p:3', 'p:2', 'p:1']);
+    const taskCount = projects.reduce((sum, p) => sum + p.sessions.length, 0);
+    expect(reads).toBeLessThanOrEqual(2 * taskCount);
+    projects[1].sessions[0][field] = '2030-01-01T00:00:00Z';
+    expect(sort()[0]).toBe('p:1');
+  });
+
   it('reads each activity key a bounded number of times and observes later in-place updates', () => {
     let reads = 0;
     const rows = Array.from({ length: 100 }, (_, i) => {

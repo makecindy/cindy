@@ -127,6 +127,18 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Verify HarmonyOS client contracts
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || 'HEAD^' }}
+        run: |
+          if ! git diff --quiet "$BASE_REF" HEAD -- apps/harmony apps/mobile/src apps/desktop/src/shared \
+            apps/desktop/src/main/cindy-media packages config docs/legal/notices docs/legal/vendor \
+            scripts/generate-third-party-notices.mjs scripts/refresh-harmony-asset-licenses.py \
+            package.json pnpm-lock.yaml pnpm-workspace.yaml .github/workflows/ci.yml; then
+            npm ci --prefix apps/harmony/tools --workspaces=false
+            node --test apps/harmony/tools/*.test.mjs
+          fi
+
       - name: Verify managed voice prompt compatibility
         env:
           BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || 'HEAD^' }}
@@ -744,14 +756,14 @@ jobs:
   host-regressions:
     needs: changes
     if: needs.changes.outputs.host == 'true'
-    name: Host regressions (${{ matrix.os }}, ${{ matrix.shard }}/4)
+    name: Host regressions (${{ matrix.os }}, ${{ matrix.shard }}/6)
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6]
     steps:
       - name: Checkout client
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -817,11 +829,11 @@ jobs:
           path: ${{ runner.temp }}/pnpm-cache/lockfile-verified.jsonl
           key: ${{ steps.pnpm-verification.outputs.cache-primary-key }}
       - name: Run Host regressions
-        run: pnpm --filter @cindy/host test:shard ${{ matrix.shard }}/4
+        run: pnpm --filter @cindy/host test:shard ${{ matrix.shard }}/6
       # Split acceptance work between shards. Each step still runs once on every
       # OS for which it was enabled before sharding.
       - name: Run Host companion integration
-        if: matrix.shard == 2
+        if: matrix.shard == 5
         run: pnpm --filter @cindy/host test:companion-integration
       # Most acceptance scripts in apps/host/scripts need native engines or a browser and
       # are not run here. Load each one's imports without running it, so a shared desktop
@@ -829,7 +841,7 @@ jobs:
       # Module import graph is platform independent: running once on Linux saves ~5 min of
       # macOS + Windows runner time per PR without reducing coverage.
       - name: Load Host acceptance scripts (imports only)
-        if: matrix.os == 'ubuntu-latest' && matrix.shard == 4
+        if: matrix.os == 'ubuntu-latest' && matrix.shard == 6
         working-directory: apps/host
         run: node scripts/check-e2e-imports.mjs
       # These acceptances use isolated profiles with no real account or vendor calls.
@@ -838,7 +850,7 @@ jobs:
         working-directory: apps/host
         run: node --import tsx --import ./src/loaders/register-raw.mjs scripts/provider-config.e2e.mjs
       - name: Host acceptance - scheduler runtime
-        if: matrix.shard == 3
+        if: matrix.shard == 6
         run: pnpm --filter @cindy/host test:scheduler
       - name: Host acceptance - IPC route
         if: matrix.shard == 4

@@ -600,6 +600,7 @@ export interface OrcaTeamService {
     commit?: (markWorkerDone: boolean) => Promise<boolean>,
   ): Promise<void>;
   hasPendingWorkerReports(leadSessionId: string): boolean;
+  hasPendingWorkerReport(workerSessionId: string): boolean;
   restoreWorkerPendingReport(sessionId: string, input: { workerId: string; leadSessionId: string }): void;
   handleWorkerTurnStarted(sessionId: string): Promise<void>;
   handleWorkerRejectedInput(params: {
@@ -2385,6 +2386,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       });
     },
     hasPendingWorkerReports,
+    hasPendingWorkerReport: (workerSessionId) => autoBridge.get(workerSessionId)?.pending === true,
     restoreWorkerPendingReport(sessionId, input) {
       if (autoBridge.has(sessionId)) return;
       const state = setPending(sessionId, input);

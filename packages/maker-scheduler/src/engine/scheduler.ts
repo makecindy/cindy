@@ -118,6 +118,7 @@ const SCRIPT_CAPABILITY_SET: ReadonlySet<ScriptCapability> = new Set(SCRIPT_CAPA
 
 export interface RunNowOptions {
   deferToCaller?: boolean;
+  returnOnAccept?: boolean;
   internalRoutine?: true;
   canDispatch?: () => boolean;
   expectedSchedule?: ScheduleMutationGuard;
@@ -1473,7 +1474,7 @@ export class Scheduler extends EventEmitter {
     await this.executePreparedDispatch(schedule, runId, firedAt, { kind: 'timed', plannedFireAt, scheduledIntervalMs }, assertFireContext);
   }
 
-  private async executePreparedDispatch(schedule: Schedule, runId: string, firedAt: number, dispatch: PreparedDispatch, assertFireContext?: () => void): Promise<DispatchResult> {
+  private async executePreparedDispatch(schedule: Schedule, runId: string, firedAt: number, dispatch: PreparedDispatch, assertFireContext?: () => void, onDetached?: () => void): Promise<DispatchResult> {
     const timed = dispatch.kind === 'timed';
     const options = timed ? undefined : dispatch.options;
     const recovery = timed ? undefined : dispatch.recovery;
@@ -1504,6 +1505,41 @@ export class Scheduler extends EventEmitter {
       runId,
       ...(schedule.silentWhenIdle ? { silent: true } : {}),
     });
+
+    if (!timed && options?.returnOnAccept && !recovery) {
+      let background: Promise<DispatchResult>;
+      try {
+        background = this.runInBackground(() =>
+          this.runAcceptedDispatch(schedule, runId, firedAt, dispatch, controller, assertFireContext),
+        );
+      } catch (err) {
+        this.unregisterInflight(schedule.id, runId);
+        this.silencedRuns.delete(runId);
+        this.quietFailedRuns.delete(runId);
+        throw err;
+      }
+      onDetached?.();
+      void background
+        .catch((err) => {
+          this.logger?.warn?.('schedule detached runNow failed', {
+            scheduleId: schedule.id,
+            runId,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        })
+        .finally(() => {
+          this.finishInflightAttempt(runId);
+        });
+      return { runId };
+    }
+
+    return this.runAcceptedDispatch(schedule, runId, firedAt, dispatch, controller, assertFireContext);
+  }
+
+  private async runAcceptedDispatch(schedule: Schedule, runId: string, firedAt: number, dispatch: PreparedDispatch, controller: AbortController, assertFireContext?: () => void): Promise<DispatchResult> {
+    const timed = dispatch.kind === 'timed';
+    const options = timed ? undefined : dispatch.options;
+    const recovery = timed ? undefined : dispatch.recovery;
 
     let sessionId: string | undefined;
     let resultText: string | undefined;
@@ -2149,10 +2185,13 @@ export class Scheduler extends EventEmitter {
       ...(precheckOnly ? { precheckOnly: true } : {}),
       ...(manualAdmissionBypass ? { bypassExecutionSlotGate: true } : {}),
     });
+    let detached = false;
     try {
-      return await this.runNowInner(id, runId, options, undefined, this.runner, assertFireContext, loaded);
+      return await this.runNowInner(id, runId, options, undefined, this.runner, assertFireContext, loaded, () => {
+        detached = true;
+      });
     } finally {
-      this.finishInflightAttempt(runId);
+      if (!detached) this.finishInflightAttempt(runId);
     }
   }
 
@@ -2199,7 +2238,7 @@ export class Scheduler extends EventEmitter {
     }
   }
 
-  private async runNowInner(id: string, runId: string, options?: RunNowOptions, recovery?: ScheduleRun, runner: ScheduleRunner = this.runner, assertFireContext = this.captureFireContext?.(), loaded?: Schedule | null): Promise<{ runId: string; deferred?: boolean; silenced?: boolean }> {
+  private async runNowInner(id: string, runId: string, options?: RunNowOptions, recovery?: ScheduleRun, runner: ScheduleRunner = this.runner, assertFireContext = this.captureFireContext?.(), loaded?: Schedule | null, onDetached?: () => void): Promise<{ runId: string; deferred?: boolean; silenced?: boolean }> {
     let continuationAccepted = false;
     try {
     const schedule = loaded === undefined ? await this.storage.get(id) : loaded;
@@ -2245,7 +2284,7 @@ export class Scheduler extends EventEmitter {
       onTurnAccepted: () => { continuationAccepted = true; },
       isTurnAccepted: () => continuationAccepted,
       expectedScheduleRevision, expectedUpdatedAt, hadInMemoryBackoffAtStart, persistentResetGenAtStart,
-    }, assertFireContext);
+    }, assertFireContext, onDetached);
     } catch (error) {
       if (recovery && !continuationAccepted && this.inflightAttempts.has(runId) && !this.abandonedRuns.has(runId)) {
         await this.storage.updateRun(runId, {

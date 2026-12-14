@@ -15,11 +15,16 @@ type DeviceChannel = 'desktop-cmd:run' | typeof templateCreateChannel | 'maker:w
 export interface OperationSource {
   readonly connection: object;
   assertCurrent(): void;
+  assertDeliveryCurrent?(): void;
+}
+
+export interface OperationAdmission extends DomainAdmissionLease {
+  assertDeliveryCurrent?(): void;
 }
 
 export interface OperationAuthority extends HostTaskWriteAdmissionDeps {
   profileDir: string;
-  admission(): DomainAdmissionLease | null;
+  admission(): OperationAdmission | null;
   document(request: HostIpcHandlerContext): OperationSource | null;
   controller(peer: string): OperationSource | null;
 }
@@ -33,21 +38,28 @@ function captureScope(ports: OperationAuthority, source: OperationSource, verify
   if (!owner.dataOwnerId || !source.connection) denied();
   const hold = ports.profileHoldGeneration();
   const profile = ports.profileDir;
-  const lease = captureDomainAdmission(profile, ports.admission());
-  const deliver = () => {
+  const admission = ports.admission();
+  const lease = captureDomainAdmission(profile, admission);
+  const sourceDelivery: Check = typeof source.assertDeliveryCurrent === 'function'
+    ? () => source.assertDeliveryCurrent!() : () => source.assertCurrent();
+  const leaseDelivery: Check = typeof admission?.assertDeliveryCurrent === 'function'
+    ? () => admission.assertDeliveryCurrent!() : lease;
+  const scoped = (sourceCheck: Check, leaseCheck: Check) => () => {
     verify();
-    source.assertCurrent();
+    sourceCheck();
     assertHostTaskOwner(ports, owner);
     if (profile !== ports.profileDir) denied();
-    lease();
+    leaseCheck();
   };
+  const admit = scoped(() => source.assertCurrent(), lease);
+  const deliver = scoped(sourceDelivery, leaseDelivery);
   const check = () => {
-    deliver();
+    admit();
     ports.assertWritable();
     if (ports.profileHoldGeneration() !== hold) denied();
   };
   check();
-  return { owner, connection: source.connection, deliver, check };
+  return { owner, connection: source.connection, admit, deliver, check };
 }
 
 export function current(check: Check) {
@@ -114,7 +126,7 @@ export function createDeviceOperationOrigin(ports: OperationAuthority) {
         scope.check();
         assertProjectRootSync(directory);
       };
-      return runDeviceCommand(raw, scope.deliver, async cwd => {
+      return runDeviceCommand(raw, scope.admit, async cwd => {
         assertAtSpawn();
         return { allowed: cwd === directory.path, workingDir: directory.canonical };
       }, command => {
@@ -127,7 +139,7 @@ export function createDeviceOperationOrigin(ports: OperationAuthority) {
       raw: unknown, signal: AbortSignal, registerReply: (check: () => boolean) => void,
     ) {
       const scope = captureDevice(ports, templateCreateChannel);
-      const peer = captureTemplatePeer(scope.peer, () => current(scope.deliver),
+      const peer = captureTemplatePeer(scope.peer, () => current(scope.admit),
         () => !signal.aborted, () => String(scope.owner.ownerGeneration));
       const assembly = assembleScheduleTemplate({
         scheduler, profileDir: ports.profileDir,

@@ -13,6 +13,7 @@ import type {
   WorktreeRepoStorageOverview,
   WorktreeStorageOverviewResponse,
 } from '../../shared/worktreeWorkspaceClutter';
+import { isHostClientMode } from '../host-client-mode.js';
 import { getCurrentDbClientSnapshot, getDbClient } from '../localDb/client/current';
 import type { LocalWorktreeReference } from '../localDb/worker/worktreeReferences';
 import { createLogger } from '../logger';
@@ -1930,7 +1931,7 @@ export function scheduleIdleWorktreeAutoCleanupAfterPolicyChange(delayMs = 15_00
     clearTimeout(autoCleanupDebounceTimer);
     autoCleanupDebounceTimer = null;
   }
-  if (!getWorktreeAutoCleanupPolicy().enabled) return;
+  if (isHostClientMode() || !getWorktreeAutoCleanupPolicy().enabled) return;
   autoCleanupDebounceTimer = setTimeout(() => {
     autoCleanupDebounceTimer = null;
     void runIdleWorktreeAutoCleanupIfEnabled().catch(() => undefined);
@@ -1941,6 +1942,7 @@ export function scheduleIdleWorktreeAutoCleanupAfterPolicyChange(delayMs = 15_00
 export async function runIdleWorktreeAutoCleanupIfEnabled(
   deps?: IdleCleanupDeps,
 ): Promise<number> {
+  if (isHostClientMode()) return 0;
   const initialPolicy = getWorktreeAutoCleanupPolicy();
   if (!initialPolicy.enabled) return 0;
   if (autoCleanupInFlight) return autoCleanupInFlight;

@@ -974,6 +974,22 @@ export function createHostOrca(ports: HostOrcaPorts) {
     isRemoteWorker: id => remoteWorkers.runtime.isRemote(id),
   };
 
+  type WorkerPreferenceMode = Awaited<ReturnType<typeof permissions.read>>;
+  const workerPreference = {
+    read: () => permissions.read(),
+    async reset(assertWrite: () => void, validate?: (mode: WorkerPreferenceMode) => void) {
+      const check = captureAuthority(assertWrite);
+      const generation = ports.input.profileHoldGeneration();
+      await permissions.reset(check, validate);
+      if (!current()) throwIpcError('PRECONDITION_FAILED', 'Worker preference owner changed');
+      permissionGeneration = -1;
+      if (ports.input.profileHoldGeneration() !== generation) return;
+      try { check(); } catch { return; }
+      permissionMode = DEFAULT_ORCA_WORKER_PERMISSION_MODE;
+      permissionGeneration = generation;
+    },
+  };
+
   function register(registry: IpcHandlerRegistry) {
     registry.handle('maker:worker:project-context', (_e, id, directory) => projectContext(id, directory));
     registry.handle(MAKER_INVOKE.MARK_ORCA_ROLE, (_e, id, role) => markMemberRole(id, role));
@@ -985,8 +1001,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
         return describeWorkerPermissionPreference(override);
       }
       const confirmed = readWorkerPermissionResetConfirmation(raw);
-      await permissions.reset(assertCurrent, confirmed ? undefined : override => assertWorkerPermissionReset(false, override));
-      if (current()) permissionMode = DEFAULT_ORCA_WORKER_PERMISSION_MODE;
+      await workerPreference.reset(assertCurrent, confirmed ? undefined : override => assertWorkerPermissionReset(false, override));
       assertCurrent();
       return describeWorkerPermissionPreference(null);
     });
@@ -1115,7 +1130,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
     memberPorts: { ...memberPorts, disableOrca: endTeam }, captureMemberRequest,
     publishWorkerChanged,
     projectContext, markMemberRole, updateMember, initialize, register, team, createWorker, dispatcher, workerReportQueue, admitLead, assertWorkerOptions, switchFocus, endTeam,
-    remoteWorkers, seedWorkerPermissionMode,
+    remoteWorkers, seedWorkerPermissionMode, workerPreference,
     workerRolesOwnerId: owner?.userId ?? null,
     workerRoles: {
       read: check => permissions.workerRoles.read(captureAuthority(check)),

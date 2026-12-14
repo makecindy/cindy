@@ -1,10 +1,13 @@
 {
   "profileHandover": {
-    "WRITER_RESTART_REQUIRED": "Beende die ältere Version von Cindy vollständig. Falls die Übergabe weiterhin nicht gelingt, starte den Computer neu und versuche es erneut.",
+    "WRITER_RESTART_REQUIRED": "Die Übergabe wurde erfasst. Starte den Computer einmal neu und starte dann den Cindy-Hintergrunddienst. Falls du schon neu gestartet hast, sende den Code unten an den Support.",
     "WRITER_UPGRADE_REQUIRED": "Aktualisiere Cindy und öffne dieses Profil danach erneut.",
     "HOST_PROFILE_ADOPTED": "Dieses Profil nutzt jetzt den Cindy-Hintergrunddienst. Schließe die ältere App und öffne den aktualisierten Cindy-Client.",
-    "WRITER_STILL_RUNNING": "Ein anderer Cindy-Prozess verwendet dieses Profil. Beende ihn vollständig und versuche es erneut.",
-    "HANDOVER_UNVERIFIED": "Cindy konnte die Übergabe nicht bestätigen. Schließe die ältere App und prüfe den Profilordner, bevor du es erneut versuchst."
+    "WRITER_STILL_RUNNING": "Eine ältere oder weitere Instanz von Cindy nutzt dieses Profil noch. Beende sie vollständig, auch im Infobereich, und versuche es erneut.",
+    "HANDOVER_UNVERIFIED": "Cindy konnte den Profilordner oder den Hintergrunddienst nicht verifizieren. Behalte die Dateien, prüfe den Profilpfad und sende den Code unten an den Support.",
+    "HOST_OFFLINE": "Der Cindy-Hintergrunddienst ist nicht erreichbar. Starte ihn auf diesem Computer und öffne dann Cindy.",
+    "HOST_BUSY": "Der Cindy-Hintergrunddienst startet gerade oder ist beschäftigt. Versuche es später erneut. Bleibt die Antwort aus, sende den Code unten an den Support.",
+    "HANDOVER_PENDING": "Die Profilübergabe ist unvollständig. Starte dieselbe oder eine neuere Version des Cindy-Hintergrunddienstes, um fortzufahren. Verwende keine ältere Version und lösche keine Dateien manuell."
   },
   "antigravityVerification": {
     "title": "Google-Konto bestätigen",
@@ -283,6 +286,7 @@
     "moved": "Aufgabe verschoben",
     "failed": "Die Aufgabe konnte nicht verschoben werden. Stoppe sie, prüfe das Zielverzeichnis und versuche es erneut.",
     "otherComputers": "Auf einem anderen Computer fortsetzen",
+    "remoteAgentUnavailable": "Der Agent läuft auf einem anderen Computer, daher lässt sich die vollständige Aufgabe noch nicht verschieben.",
     "toComputer": "{{name}}…",
     "running": {
       "wait": "Nach dieser Runde verschieben",
@@ -372,6 +376,7 @@
       "MIGRATION_TASK_RUNNING": "Die Aufgabe läuft wieder. Verschiebe sie, wenn diese Runde endet.",
       "MIGRATION_SHARED_DIRECTORY_BUSY": "Eine andere Aufgabe verwendet dieses Verzeichnis. Stoppe sie, bevor du es erneut versuchst.",
       "MIGRATION_TASK_UNSUPPORTED": "Typ oder aktueller Zustand dieser Aufgabe erlauben kein Verschieben auf einen anderen Computer.",
+      "MIGRATION_REMOTE_AGENT_UNSUPPORTED": "Der Agent läuft auf einem anderen Computer, daher lässt sich die vollständige Aufgabe noch nicht verschieben.",
       "MIGRATION_NO_MEMORY": "Der Verlauf der Aufgabe ist zu groß zum Verschieben.",
       "MIGRATION_INCOMPLETE_CONTEXT": "Der vollständige Verlauf ist nicht verfügbar. Das Verschieben wurde gestoppt, um keinen Kontext zu verlieren.",
       "MIGRATION_EXTERNAL_LINK": "Das Projekt enthält Links außerhalb dieses Verzeichnisses oder nicht unterstützte Linkketten. Die Quelldateien bleiben unverändert.",
@@ -4252,6 +4257,8 @@
         "close": "Schließen",
         "title": "Aufgaben mit {{provider}}",
         "routeTitle": "Aufgaben in dieser Route mit {{provider}}",
+        "routeTotalTitle": "Aufgaben in der Route {{provider}}",
+        "otherRouteSources": "Andere Quellen",
         "total_one": "{{count}} insgesamt",
         "total_other": "{{count}} insgesamt",
         "menu": "Aufgaben in Nutzung",
@@ -5604,8 +5611,27 @@
         "begin": "Bot autorisieren",
         "retry": "Erneut autorisieren",
         "connecting": "Bot wird verbunden…",
-        "cardActionHint": "Ein per QR-Code erstellter Bot abonniert nur Nachrichtenereignisse. Für Kartenbuttons musst du das Kartenaktion-Ereignis in der Open Platform ergänzen.",
-        "cardActionHintAction": "Open Platform öffnen ↗"
+        "cardActionHint": "Zum Senden von Karten sind Kartenberechtigungen nötig. Für Kartenschaltflächen ist zusätzlich ein Karten-Callback erforderlich.",
+        "cardActionHintAction": "{{service}}-Entwicklerkonsole öffnen"
+      },
+      "cardSetup": {
+        "permission": "Berechtigungen verwalten",
+        "guide": "Berechtigungen einrichten",
+        "importHint": "Öffne in der Berechtigungsverwaltung den Sammelimport und wähle Importieren. Füge das JSON ein und beantrage die benötigten Berechtigungen.",
+        "copyJson": "Berechtigungs-JSON kopieren",
+        "copied": "Berechtigungs-JSON kopiert",
+        "copyFailed": "Berechtigungs-JSON konnte nicht kopiert werden",
+        "scope0": "Direktnachrichten lesen",
+        "scope1": "Gruppen-Erwähnungen empfangen",
+        "scope2": "Nachrichten als Bot senden",
+        "scope3": "Karten erstellen und aktualisieren",
+        "scope4": "Vor dem Senden von Karten die Gruppenmitgliedschaft prüfen",
+        "historyHint": "Beantrage den Gruppenverlauf separat. Meist ist eine Freigabe durch die Administration nötig.",
+        "historyLink": "Zugriff auf den Gruppenverlauf beantragen",
+        "callbackHint": "Speichere die Bot-Zugangsdaten, wähle in den Callback-Einstellungen eine dauerhafte Verbindung und füge den Karten-Callback hinzu.",
+        "callback": "Karten-Callbacks einrichten",
+        "version": "Versionen verwalten",
+        "releaseHint": "Veröffentliche nach Anleitung der Konsole eine neue Version und warte bei Bedarf auf die Freigabe."
       }
     },
     "wechatBot": {
@@ -6756,9 +6782,9 @@
         "title": "Browserautomatisierung",
         "description": "Ein eigener Browser für Agents – getrennt von deinem alltäglichen Chrome",
         "toggleAria": "Browserautomatisierung umschalten",
-        "toggleHint": "Die Browser-Einstellung dieses Projekts gilt ab dem Start oder Neustart seiner Agent-Sitzungen.",
+        "toggleHint": "Die Browser-Einstellung dieses Projekts gilt für neue Agent-Sitzungen und wird automatisch mit unterstützten laufenden Sitzungen synchronisiert (beschäftigte Sitzungen übernehmen sie im Leerlauf oder in der nächsten Runde).",
         "userDefaultScopeHint": "Hier änderst du den Standard auf diesem Computer. Um die Einstellung eines Remote-Projekts zu ändern, öffne die Einstellungen auf dem Computer, auf dem das Projekt ausgeführt wird.",
-        "userDefaultToggleHint": "Wenn du den Browser-Standard änderst, wird der lokale Codex automatisch aktualisiert, sobald er nichts mehr ausführt. Deine Aufgaben und der Chatverlauf bleiben erhalten. Codex lädt alle Einstellungen für integrierte Werkzeuge neu. Projekteinstellungen haben Vorrang. Pi und andere Agents übernehmen den Browser-Standard beim nächsten Start oder Neustart.",
+        "userDefaultToggleHint": "Wenn du den Browser-Standard änderst, wird der lokale Codex automatisch aktualisiert, sobald er nichts mehr ausführt. Deine Aufgaben und der Chatverlauf bleiben erhalten. Codex lädt alle Einstellungen für integrierte Werkzeuge neu. Projekteinstellungen haben Vorrang. Pi und andere unterstützte Agents synchronisieren den Browser-Standard im Leerlauf oder in der nächsten Runde ebenfalls automatisch.",
         "noProjectHint": "Öffne die Einstellungen in einer Projektaufgabe, um die Browserautomatisierung für dieses Projekt umzuschalten.",
         "detected": "{{browser}} erkannt",
         "snapDetected": "Snap-Version von {{browser}} erkannt. Die Snap-Sandbox verhindert, dass der eigenständige Browser auf Cindys Profilverzeichnis zugreift; wechsle zum Seitenleisten-Browser oder installiere ein natives Paket (z. B. Google Chrome .deb).",
@@ -7049,7 +7075,7 @@
       "description": "Lege Standardwerte für Werkzeuge fest oder passe sie für ein Projekt an. Projekteinstellungen haben Vorrang.",
       "empty": "Keine Tools verfügbar.",
       "toggleAria": "Tool {{name}} umschalten",
-      "toggleHint": "Neue oder neu gestartete Agent-Sitzungen übernehmen diese Werkzeugeinstellungen.",
+      "toggleHint": "Neue Agent-Sitzungen und unterstützte laufende Sitzungen synchronisieren diese Werkzeugeinstellungen automatisch.",
       "loadFailed": "Tool-Liste konnte nicht geladen werden",
       "scopePicker": {
         "ariaLabel": "Geltungsbereich der Einstellungen für integrierte Tools wechseln",
@@ -7065,8 +7091,8 @@
         "productTooltip": "Von den Cindy-Produktstandards übernommen"
       },
       "toast": {
-        "enabled": "{{name}} aktiviert — gilt ab der nächsten Sitzung",
-        "disabled": "{{name}} deaktiviert — gilt ab der nächsten Sitzung",
+        "enabled": "{{name}} aktiviert — gilt automatisch für neue und unterstützte laufende Agent-Sitzungen",
+        "disabled": "{{name}} deaktiviert — gilt automatisch für neue und unterstützte laufende Agent-Sitzungen",
         "toggleFailed": "Tool konnte nicht umgeschaltet werden",
         "cannotModifyEssential": "{{name}} ist ein unverzichtbares Tool und kann nicht deaktiviert werden."
       },
@@ -11424,7 +11450,7 @@
       "dialog": {
         "createTitle": "MCP-Server hinzufügen",
         "editTitle": "MCP-Server bearbeiten",
-        "desc": "Nur Remote-MCP über http / sse. Neue Agent-Sitzungen können ihn nach dem Speichern aufrufen; laufende Agent-Sitzungen bleiben unverändert.",
+        "desc": "Nur Remote-MCP über http / sse. Nach dem Speichern nutzen neue Agent-Sitzungen ihn, und unterstützte laufende Sitzungen synchronisieren ihn automatisch im Leerlauf oder in der nächsten Runde.",
         "embeddedGuide": "Dein Assistent hat dieses Formular geöffnet, um MCP für die aktuelle Aufgabe einzurichten. Prüfe die vorausgefüllten Angaben anhand der Anleitung des Anbieters, ergänze fehlende Angaben und speichere die Konfiguration.",
         "teammateDesc": "Nur Remote-MCP über http / sse. Nach dem Speichern fügt dein Freund ihn seinen Werkzeugen hinzu und kann ihn ab der nächsten Nachricht in diesem Chat nutzen; eine neue Aufgabe ist nicht nötig."
       },
@@ -11458,7 +11484,7 @@
       },
       "deleteConfirm": {
         "title": "„{{name}}“ löschen?",
-        "message": "Neue Agent-Sitzungen laden diesen MCP nicht mehr.",
+        "message": "Nach dem Löschen laden neue Agent-Sitzungen diesen MCP nicht mehr, und unterstützte laufende Sitzungen synchronisieren die Entfernung im Leerlauf oder in der nächsten Runde.",
         "confirm": "Löschen"
       },
       "duplicates": {
@@ -17313,6 +17339,11 @@
       "retryRemoteModels": "Modelle neu laden",
       "remoteEmpty": "Auf diesem Gerät sind keine Modelle verfügbar",
       "effortLabel": "Denkintensität",
+      "effortStatus": {
+        "unknown": "Diese Verbindung stellt keine Stufeninformationen bereit.",
+        "fixed": "Fest",
+        "none": "Keine wählbaren Stufen"
+      },
       "thinking": "Nachdenken",
       "edit": "Bearbeiten",
       "options": "Optionen",
@@ -24206,7 +24237,7 @@
   },
   "orca": {
     "teamMode": {
-      "label": "Zusammenarbeitsmodus",
+      "label": "Art der Mitgliedererstellung",
       "single": "Einzeln",
       "team": "Team",
       "newHint": "Neu: mehrere Mitglieder auf verschiedene Computer verteilen",
@@ -24226,7 +24257,7 @@
       "teamCount_other": "Team · {{count}} Mitglieder"
     },
     "teamProgress": {
-      "configurationUnavailable": "Das ausgewählte Modell oder die Einstellungen für die Zusammenarbeit sind nicht verfügbar.",
+      "configurationUnavailable": "Modell oder Mitgliedseinstellungen sind nicht mehr verfügbar. Wähle sie erneut aus.",
       "title": "Erstellungsfortschritt",
       "summary": "{{created}} / {{total}} bereit",
       "headingCreating": "Wird erstellt {{created}} / {{total}}",
@@ -24271,8 +24302,8 @@
       "partial": "Ein Teil des Teams ist bereit",
       "incomplete": "Teamerstellung unvollständig",
       "count": "{{ready}} / {{total}} bereit",
-      "readyWaiting": "Bereit · Wartet",
-      "readyWorking": "Bereit · Arbeit begonnen",
+      "readyWaiting": "Bereit · Wartet auf eine Aufgabe",
+      "readyWorking": "Bereit · Erste Aufgabe gesendet",
       "readyQueued": "Bereit · Erste Aufgabe in der Warteschlange",
       "failed": "Nicht erstellt: {{reason}}",
       "unconfirmed": "Nicht bestätigt: {{reason}}",
@@ -24282,7 +24313,13 @@
       "leadMemberUpdates": "Der Lead wird über Änderungen im Team informiert und kann die vollständige Mitgliederliste einsehen",
       "viewProgress": "Fortschritt ansehen",
       "retryFailed": "Fehlgeschlagene Mitglieder erneut erstellen",
-      "taskComputer": "Computer, auf dem die Aufgabe läuft"
+      "taskComputer": "Computer, auf dem die Aufgabe läuft",
+      "append": {
+        "creating": "Mitglieder werden hinzugefügt",
+        "finished": "Mitglieder hinzugefügt",
+        "partial": "Einige Mitglieder wurden hinzugefügt",
+        "incomplete": "Hinzufügen der Mitglieder nicht abgeschlossen"
+      }
     },
     "teamView": {
       "appendTitle": "Mitglieder hinzufügen",
@@ -24295,12 +24332,8 @@
       "appendMembers_other": "{{count}} Mitglieder hinzufügen",
       "localComputerDescription": "Lokal · Dieser Computer",
       "leadAssignsWork": "Lead weist alle Aufgaben zu",
-      "anotherComputerHint": "Wähle einen Computer für ein weiteres Mitglied",
-      "onlyThisComputer": "Nur dieser Computer ist verfügbar. Alle Mitglieder werden hier ausgeführt.",
-      "alreadyOnTeam": "Bereits im Team",
-      "appendTitle": "Mitglieder zum Team hinzufügen",
-      "appendMembers_one": "{{count}} Mitglied hinzufügen",
-      "appendMembers_other": "{{count}} Mitglieder hinzufügen",
+      "anotherComputerHint": "Computer für neues Mitglied wählen",
+      "onlyThisComputer": "Nur ein Computer ist verfügbar. Alle Mitglieder arbeiten auf diesem Computer.",
       "emptyTeam": "Noch keine Mitglieder",
       "taskDirectory": "Aufgabenverzeichnis",
       "followLeadProject": "Lead folgen",
@@ -24317,7 +24350,7 @@
         "new": "Neues gespeichertes Team",
         "saveNew": "Als neues Team speichern",
         "empty": "Noch keine gespeicherten Teams.",
-        "unavailable": "Auf diesem Computer lassen sich keine Teams speichern.",
+        "unavailable": "Auf dem Computer der Aufgabe lassen sich keine Teams speichern.",
         "customized": "Angepasst",
         "save": "Team speichern",
         "saved": "Team gespeichert",
@@ -24338,7 +24371,7 @@
           "directoryUnchecked": "Der Ordner wurde noch nicht geprüft. Wende das gespeicherte Team erneut an, sobald der Computer online ist.",
           "worktree": "Wähle einen verfügbaren Worktree-Branch."
         },
-        "blank": "Leere Zusammenstellung",
+        "blank": "Leeres Team",
         "modified": "Ungespeichert",
         "restore": "Gespeichertes Team wiederherstellen",
         "removeConfirmTitle": "Gespeichertes Team entfernen?",
@@ -24366,12 +24399,12 @@
       "removeComputer": "Computer {{name}} entfernen",
       "anotherComputer": "Anderen Computer verwenden",
       "memberSettings": "Mitgliedseinstellungen",
-      "planner": "Teamplanung",
       "engineAndModel": "Engine und Modell",
       "permission": "Berechtigungen",
       "memberPermissionLabel": "Berechtigung: {{mode}}",
       "removeSelectedMember": "Dieses Mitglied entfernen",
       "selectMember": "Mitglied zum Bearbeiten auswählen",
+      "addMemberToEdit": "Füge ein neues Mitglied hinzu, um seine Einstellungen zu bearbeiten",
       "selectMemberHint": "Hier kannst du Aufgabe, Modell, Berechtigungen, Projekt und Computer ändern. Ein Klick in einen freien Bereich hebt die Auswahl auf.",
       "startsImmediately": "Startet sofort",
       "companionUnavailable": "Begleiter nicht verfügbar",
@@ -24380,11 +24413,16 @@
       "limitsUnavailable": "Die Teamgrenze ist nicht verfügbar.",
       "applyHardLimit": "Dies würde das Limit von {{count}} Mitgliedern überschreiten. Füge sie einzeln hinzu, wenn noch Platz ist, oder archiviere bestehende Mitglieder.",
       "hardLimit": "Teamgrenze erreicht ({{count}}).",
+      "hardLimitWithResolution": "Das Team hat {{active}} Mitglieder. Das Limit liegt bei {{limit}}. Archiviere ein Mitglied oder erhöhe das Limit in den Einstellungen.",
+      "reachesHardLimit": "Mit diesen Mitgliedern erreichst du das Limit von {{count}}.",
+      "overHardLimit": "Du kannst noch {{available}} hinzufügen. Entferne {{excess}} aus diesem Entwurf. Archiviere ein Mitglied oder erhöhe das Limit in den Einstellungen.",
+      "submitDeviceOffline": "{{name}} ist offline",
+      "submitDeviceNeedsUpdate": "{{name}} benötigt ein Update",
       "lead": "Lead · {{name}}",
       "changeRole": "Rolle von {{name}} ändern",
       "start_one": "Zusammenarbeit starten · {{count}} Mitglied",
       "start_other": "Zusammenarbeit starten · {{count}} Mitglieder",
-      "close": "Teamplanung schließen"
+      "close": "Teamfenster schließen"
     },
     "createWorker": {
       "title": "Neuen Worker erstellen",
@@ -24436,7 +24474,7 @@
       "moreSettings": "Weitere Einstellungen",
       "executionDeviceLabel": "Ausführen auf",
       "thisComputer": "Lokal",
-      "leadComputer": "Computer des Leads",
+      "leadComputer": "Computer der Aufgabe",
       "deviceOnline": "Online",
       "deviceNeedsUpdate": "Update erforderlich",
       "executionDeviceHint": "Es werden nur Computer dieses Kontos angezeigt, die online sind und auf denen die Fernsteuerung aktiviert ist.",
@@ -24475,7 +24513,7 @@
       "copyIdentifier": "Worker-ID kopieren",
       "identifierCopied": "Worker-ID kopiert",
       "identifierCopyFailed": "Worker-ID konnte nicht kopiert werden.",
-      "deviceLabel": "Ausführungsgerät",
+      "deviceLabel": "Ausführen auf",
       "modelLabel": "Modell",
       "statusAwaiting": "Handlungsbedarf",
       "status": {
@@ -24676,6 +24714,7 @@
       "set": "Ziel festgelegt — wird verfolgt",
       "cleared": "Ziel entfernt"
     },
+    "wakeByMessage": "Dieser Client kann das Ziel nicht direkt wecken. Sende eine Nachricht, um fortzufahren.",
     "wake": "Ziel wecken",
     "networkResumeNotice": "Netzwerk wiederhergestellt — Ziel wird fortgesetzt"
   },
@@ -27481,6 +27520,61 @@
     "packageReadyHint": "Cindy-Plugin- oder Theme-Paket, bereit zur Installation."
   },
   "modelGroups": {
+    "alignment": {
+      "entry_one": "Aufgaben mit möglichem Wechsel: {{count}} · Anzeigen",
+      "entry_other": "Aufgaben mit möglichem Wechsel: {{count}} · Anzeigen",
+      "title_one": "Aufgaben an neue Einstellungen anpassen ({{count}})",
+      "title_other": "Aufgaben an neue Einstellungen anpassen ({{count}})",
+      "applyDescription": "Nach dem Anwenden wechselt jede Aufgabe mit ihrer nächsten Nachricht die Quelle. Abgelaufene Caches und kürzere Gespräche haben Vorrang. Laufende Aufgaben bleiben unverändert.",
+      "plannedTarget": "Nach dem Anwenden → {{target}}",
+      "pendingEntry_one": "Wechsel ausstehend: {{count}} · Anzeigen",
+      "pendingEntry_other": "Wechsel ausstehend: {{count}} · Anzeigen",
+      "otherComputers_other": "Ohne {{count}} Aufgaben auf anderen Computern",
+      "otherComputers_one": "Ohne {{count}} Aufgabe auf einem anderen Computer",
+      "pendingTitle": "Ausstehende Quellenwechsel",
+      "pendingDescription_one": "{{count}} Wechsel ausstehend · Beim nächsten Senden",
+      "pendingDescription_other": "{{count}} Wechsel ausstehend · Beim nächsten Senden",
+      "error": "Angleichung nicht aktualisiert. Prüfe den aktuellen Vorschlag und versuche es erneut.",
+      "apply": "Angleichung anwenden",
+      "cancel": "Abbrechen",
+      "undo": "Angleichung rückgängig",
+      "close": "Schließen",
+      "moveList": "Zu verschiebende Aufgaben",
+      "pendingList": "Aufgaben mit ausstehendem Wechsel",
+      "waiting": "Wartet auf die nächste Nachricht",
+      "taskCount_one": "{{count}} Aufgabe",
+      "taskCount_other": "{{count}} Aufgaben",
+      "unchanged": "Unverändert: {{count}} ({{reasons}})",
+      "older_one": "Ältere Aufgaben bleiben unverändert: {{count}}.",
+      "older_other": "Ältere Aufgaben bleiben unverändert: {{count}}.",
+      "sourceUnknown": "Quelle nicht verfügbar",
+      "reason": {
+        "cache-expired": "Cache abgelaufen",
+        "shorter": "Kürzeres Gespräch",
+        "account-only": "Nur Kontowechsel",
+        "recently-aligned": "Kürzlich verschoben"
+      },
+      "stay": {
+        "context": "Zielfenster zu klein",
+        "unavailable": "Ziel nicht verfügbar",
+        "engine": "Andere Engine",
+        "running": "Läuft",
+        "at-target": "Schon bei der Zielquelle",
+        "pending": "Wechsel bereits geplant",
+        "unassigned": "Nicht zugewiesen",
+        "not-needed": "Kein Wechsel nötig"
+      },
+      "unchangedCount": {
+        "context": "{{count}}: Zielfenster zu klein",
+        "unavailable": "{{count}}: Ziel nicht verfügbar",
+        "engine": "{{count}}: Andere Engine",
+        "running": "{{count}}: Läuft",
+        "at-target": "{{count}}: Schon bei der Zielquelle",
+        "pending": "{{count}}: Wechsel bereits geplant",
+        "unassigned": "{{count}}: Nicht zugewiesen",
+        "not-needed": "{{count}}: Kein Wechsel nötig"
+      }
+    },
     "hideAccounts": "Kontodaten ausblenden",
     "hiddenAccountsHint": "Kontodaten sind ausgeblendet. Schalte die Option aus, um Routen zu bearbeiten.",
     "privateRoute": "Route {{index}}",
@@ -27535,6 +27629,8 @@
       "chooseUnavailable": "„{{name}}“ hat gerade keine nutzbare Quelle und wurde nicht ausgewählt.",
       "mergedLabel_one": "{{name}} · Route ({{count}} Quelle)",
       "mergedLabel_other": "{{name}} · Route ({{count}} Quellen)",
+      "sourceCount_one": "{{name}} · {{count}} Quelle",
+      "sourceCount_other": "{{name}} · {{count}} Quellen",
       "routeDecides": "Die Route „{{name}}“ bestimmt, welche Quelle diese Aufgabe nutzt",
       "quotaOf": "Kontingent: {{name}}",
       "managedBy": "Verwaltet von „{{name}}“",
@@ -27797,6 +27893,7 @@
       "deviceLoading": "Einstellungen dieses Computers werden gelesen …"
     },
     "turnSwitch": {
+      "alignment": "Verteilung der Route angepasst, von {{from}} zu {{to}} gewechselt",
       "preflightUnavailable": "Aktuelle Quelle nicht verfügbar oder Kontingent erschöpft; vor dem Senden gewechselt",
       "sourceDisabled": "Du hast {{source}} im Smarten Routing ausgeschaltet; automatisch zu einer anderen Quelle gewechselt",
       "sourceDisabledCredits": "Du hast {{source}} im Smarten Routing ausgeschaltet; automatisch zu einer anderen Quelle gewechselt. Dabei werden Credits verwendet",

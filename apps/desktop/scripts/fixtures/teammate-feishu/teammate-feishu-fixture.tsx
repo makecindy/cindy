@@ -9,7 +9,11 @@ mountPage({
     const connections = ctx.data.imessage ? [{ id: 'aabbccddeeff', botId: 'fixture-cindy', channel: 'imessage',
       createdAt: 1, status: { kind: 'connected', appId: 'fixture' }, identity: { username: null, ownerUserId: null },
       ...(ctx.data.denied ? { health: { uncertainInputs: 0, uncertainSends: 1, automationDenied: true } } : {}),
-      ...(ctx.data.groupEdit ? { botContextId: 'fixture' } : {}) }] : [];
+      ...(ctx.data.groupEdit ? { botContextId: 'fixture' } : {}) }] : ctx.data.connected ? [{
+        id: 'feishu-local', botId: 'fixture-cindy', channel: 'feishu', service: 'lark', createdAt: 1,
+        status: { kind: 'connected', appId: 'cli_0123456789abcdef' },
+        botContextId: 'cli_0123456789abcdef', identity: { username: null, ownerUserId: null },
+      }] : [];
     return {
     botImConnection: {
       list: async () => ({ connections }),

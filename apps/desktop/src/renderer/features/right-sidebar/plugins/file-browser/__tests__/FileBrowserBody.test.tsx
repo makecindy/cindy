@@ -88,6 +88,41 @@ it('reopens the saved directory even when its tree was collapsed before handoff'
   reopened.unmount();
 });
 
+it.each([
+  { form: 'NFD', filename: '资料 (cafe\u0301).TXT', query: 'CAFÉ' },
+  { form: 'NFC', filename: '资料 (café).TXT', query: 'CAFE\u0301' },
+])('filters the current directory across Unicode forms and opens the original $form path', async ({ form, filename, query }) => {
+  const plain = '资料 (cafe).TXT';
+  const entries = [plain, filename].map(name => ({ name, relPath: name, type: 'file', size: 4, mtimeMs: 1 }));
+  const readFile = vi.fn(async () => ({
+    ok: true, data: { relPath: filename, content: 'text', size: 4, mtimeMs: 1, truncated: false },
+  }));
+  vi.stubGlobal('electronAPI', {
+    fileBrowser: { listDir: async () => entries, readFile, onEvent: () => () => {}, startWatch: vi.fn(), stopWatch: vi.fn() },
+    search: { onEvent: () => () => {} },
+  });
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(600);
+  const save = vi.fn();
+  let view: ReturnType<typeof mountBrowser> | undefined;
+  try {
+    view = mountBrowser(`/unicode-${form}`, { selectedFilePath: null }, save);
+    await view.findByText(filename);
+    const input = view.getByPlaceholderText(i18n.t('ccAgent.workdirBrowse.filterDirectory'));
+    fireEvent.change(input, { target: { value: 'cafe' } });
+    expect(view.queryByText(filename)).toBeNull();
+    expect(view.getByText(plain)).toBeTruthy();
+    fireEvent.change(input, { target: { value: query } });
+    expect(view.queryByText(plain)).toBeNull();
+    fireEvent.click(view.getByText(filename));
+    await waitFor(() => expect(readFile).toHaveBeenCalledWith(expect.objectContaining({ relPath: filename })));
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ selectedFilePath: filename }));
+  } finally {
+    view?.unmount();
+    height.mockRestore();
+  }
+});
+
 it('restores the selected HTML view after the preview must be recreated', async () => {
   vi.stubGlobal('electronAPI', {
     fileBrowser: {

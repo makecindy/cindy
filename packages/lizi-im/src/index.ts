@@ -70,6 +70,7 @@ export { FeishuIM, createFeishuIM } from './feishu/index.js';
 export { startFeishuTurnCarrier } from './feishu/streamingText.js';
 export type { FeishuStreamingDeps, FeishuTurnCarrier } from './feishu/streamingText.js';
 export type { FeishuIMOptions } from './feishu/index.js';
+export type { FeishuHttpInstance, FeishuRequestGuard } from './feishu/restHttp.js';
 export {
   requestAppRegistration as requestFeishuAppRegistration,
   pollAppRegistration as pollFeishuAppRegistration,
@@ -173,7 +174,7 @@ export type {
   TelegramMessageLifecycle,
   TelegramMessageLifecyclePhase,
 } from './telegram/messageLifecycle.js';
-export { WecomIM, createWecomIM } from './wecom/index.js';
+export { WecomIM, createWecomIM, createDefaultWecomWSClient } from './wecom/index.js';
 export type { WecomConfigState, WecomIMOptions } from './wecom/index.js';
 export {
   requestWecomAppRegistration,
@@ -216,7 +217,7 @@ export {
   decodeMessageId as decodeTelegramMessageId,
 } from './telegram/codec.js';
 
-export { DingTalkIM, createDingTalkIM } from './dingtalk/index.js';
+export { DingTalkIM, createDingTalkIM, createDefaultDingTalkStreamClient } from './dingtalk/index.js';
 export type {
   DingTalkIMOptions,
   DingTalkPublicState,
