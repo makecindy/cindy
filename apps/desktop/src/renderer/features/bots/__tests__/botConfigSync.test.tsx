@@ -360,6 +360,67 @@ describe('syncBotConfigAcrossDevices', () => {
     });
   });
 
+  it('preserves requested capability IDs when target catalog is unreadable instead of silently clearing them', async () => {
+    const partitioned = partitionCapabilitiesForTarget(
+      {
+        skills: ['sql-helper', 'missing-skill'],
+        mcpServers: ['mcp-1', 'mcp-2'],
+        toolsets: ['charts', 'rare-toolset'],
+      },
+      null,
+      { filterUnavailableForUpdate: true },
+    );
+    expect(partitioned.applicableSkills).toEqual(['sql-helper', 'missing-skill']);
+    expect(partitioned.applicableCapabilities.mcpServers).toEqual(['mcp-1', 'mcp-2']);
+    expect(partitioned.applicableCapabilities.toolsets).toEqual(['charts', 'rare-toolset']);
+
+    mocks.hostDeclaresBotSettings.mockResolvedValueOnce(true);
+    mocks.readBotSettingsCaps.mockResolvedValueOnce({
+      version: 1,
+      ops: ['profile.update', 'skills.save', 'skills.setEnabled'],
+    });
+    mocks.createRemoteBuddy.mockResolvedValueOnce('bot_remote_no_catalog');
+    mocks.invokeBotSettings.mockResolvedValue({});
+
+    await syncBotConfigAcrossDevices({
+      source: { kind: 'local', bot: makeLocalBot() },
+      target: { kind: 'remote', deviceId: 'desk-b', deviceName: 'Studio Mac', mode: 'create', name: 'Analyst' },
+      locale: 'en',
+      localProfiles: mocks.localProfiles,
+    });
+
+    const updateCall = mocks.invokeBotSettings.mock.calls.find(([, op]) => op === 'profile.update');
+    expect(updateCall?.[3].patch.skills).toEqual(['sql-helper', 'missing-skill']);
+    expect(updateCall?.[3].patch.capabilities.mcpServers).toEqual(['mcp-1', 'mcp-2']);
+    expect(updateCall?.[3].patch.capabilities.toolsets).toEqual(['charts', 'rare-toolset']);
+  });
+
+  it('fails explicitly when remote catalog fails and remote profile.update rejects unavailable additions', async () => {
+    mocks.hostDeclaresBotSettings.mockResolvedValueOnce(true);
+    mocks.readBotSettingsCaps.mockResolvedValueOnce({
+      version: 1,
+      ops: ['profile.update', 'capabilities.catalog'],
+    });
+    mocks.createRemoteBuddy.mockResolvedValueOnce('bot_remote_reject');
+    mocks.invokeBotSettings.mockImplementation(async (_device, op) => {
+      if (op === 'capabilities.catalog') throw new Error('Catalog timeout');
+      if (op === 'profile.update') {
+        const error = new Error('PRECONDITION_FAILED: capability unavailable');
+        throw error;
+      }
+      return {};
+    });
+
+    await expect(
+      syncBotConfigAcrossDevices({
+        source: { kind: 'local', bot: makeLocalBot() },
+        target: { kind: 'remote', deviceId: 'desk-b', deviceName: 'Studio Mac', mode: 'create', name: 'Analyst' },
+        locale: 'en',
+        localProfiles: mocks.localProfiles,
+      }),
+    ).rejects.toMatchObject({ code: 'FAILED' });
+  });
+
   it('refuses to copy default Cindy identity', async () => {
     await expect(
       syncBotConfigAcrossDevices({

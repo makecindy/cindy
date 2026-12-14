@@ -385,7 +385,7 @@ function BotConfigSyncDialogContent({
                         />
                       </div>
                       {selectedTargetBot ? (
-                        <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-[var(--border-default)] bg-[var(--surface)] px-3.5 py-2.5 text-12 leading-5 text-[var(--text-secondary)]">
+                        <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-[var(--border-default)] bg-[var(--surface)] px-3.5 py-2.5 text-12 leading-[1.667] text-[var(--text-secondary)]">
                           <Checkbox
                             checked={overwriteConfirmed}
                             disabled={busy}
@@ -398,7 +398,7 @@ function BotConfigSyncDialogContent({
                     </div>
                   )}
 
-                  <div className="rounded-xl border border-[var(--border-default)] bg-[var(--surface)] px-3.5 py-2.5 text-12 leading-5 text-[var(--text-secondary)]">
+                  <div className="rounded-xl border border-[var(--border-default)] bg-[var(--surface)] px-3.5 py-2.5 text-12 leading-[1.667] text-[var(--text-secondary)]">
                     <p>{t('bots.configSync.scopeIncluded')}</p>
                     <p className="mt-1 text-[var(--text-tertiary)]">{t('bots.configSync.scopeExcluded')}</p>
                   </div>

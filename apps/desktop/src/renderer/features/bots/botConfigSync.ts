@@ -202,8 +202,7 @@ export function partitionCapabilitiesForTarget(
     existing: Set<string>,
   ): string[] | undefined => {
     if (!list) return undefined;
-    if (!options.filterUnavailableForUpdate) return [...list];
-    if (!available) return list.filter((id) => existing.has(id));
+    if (!options.filterUnavailableForUpdate || !available) return [...list];
     return list.filter((id) => available.has(id) || existing.has(id));
   };
 
