@@ -1,0 +1,109 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import {
+  hasSyncedComposerDraft,
+  readSyncedComposerDraft,
+  resetSyncedComposerDraftStoreForTest,
+  writeSyncedComposerDraft,
+} from '@/session/syncedComposerDraftStore';
+
+const disk = vi.hoisted(() => new Map<string, string>());
+vi.mock('@react-native-async-storage/async-storage', () => ({
+  default: {
+    getItem: vi.fn(async (key: string) => disk.get(key) ?? null),
+    setItem: vi.fn(async (key: string, value: string) => { disk.set(key, value); }),
+    removeItem: vi.fn(async (key: string) => { disk.delete(key); }),
+  },
+}));
+
+function save(sessionKey: string, deviceId = 'phone') {
+  writeSyncedComposerDraft(deviceId, sessionKey, {
+    deviceId, sessionKey, text: 'draft', attachments: [], revision: 1, updatedAt: 1000,
+  }, { immediate: true });
+}
+
+async function reload() {
+  await vi.advanceTimersByTimeAsync(0);
+  resetSyncedComposerDraftStoreForTest();
+}
+
+describe('synced draft presence after a cold load', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    disk.clear();
+    setMobileAuthOwner('first');
+  });
+
+  afterEach(() => {
+    resetSyncedComposerDraftStoreForTest();
+    vi.clearAllMocks();
+    vi.useRealTimers();
+  });
+
+  it('finds drafts from concurrent saves without first knowing the device', async () => {
+    save('one');
+    save('two', 'laptop');
+    save('three');
+    await reload();
+    expect(await hasSyncedComposerDraft('one')).toBe(true);
+    expect(await hasSyncedComposerDraft('two')).toBe(true);
+    expect(await hasSyncedComposerDraft('three')).toBe(true);
+    expect(await hasSyncedComposerDraft('missing')).toBe(false);
+  });
+
+  it('keeps a new draft discoverable when another session is cleared at the same time', async () => {
+    save('old');
+    await reload();
+    save('new');
+    writeSyncedComposerDraft('phone', 'old', null);
+    await reload();
+    expect(await hasSyncedComposerDraft('old')).toBe(false);
+    expect(await hasSyncedComposerDraft('new')).toBe(true);
+  });
+
+  it('orders a later removal after a delayed index write without blocking another account', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    vi.mocked(AsyncStorage.setItem)
+      .mockImplementationOnce(async (key, value) => { disk.set(key, value); })
+      .mockImplementationOnce(async (key, value) => { await gate; disk.set(key, value); });
+    save('gone');
+    await vi.advanceTimersByTimeAsync(0);
+    writeSyncedComposerDraft('phone', 'gone', null);
+    save('kept');
+    setMobileAuthOwner('second');
+    save('separate');
+    await reload();
+    expect(await hasSyncedComposerDraft('separate')).toBe(true);
+    expect(await hasSyncedComposerDraft('kept')).toBe(false);
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    setMobileAuthOwner('first');
+    expect(await hasSyncedComposerDraft('kept')).toBe(true);
+    expect(await hasSyncedComposerDraft('gone')).toBe(false);
+    expect(await hasSyncedComposerDraft('separate')).toBe(false);
+  });
+
+  it('batches overlapping index changes and records the last state of a repeated member', async () => {
+    const sessions = Array.from({ length: 100 }, (_, i) => `burst-${i}`);
+    for (const id of sessions) save(id);
+    writeSyncedComposerDraft('phone', 'burst-9', null);
+    writeSyncedComposerDraft('phone', 'burst-8', null);
+    save('burst-8');
+    await reload();
+    expect(vi.mocked(AsyncStorage.getItem).mock.calls.length).toBeLessThanOrEqual(2);
+    expect(vi.mocked(AsyncStorage.setItem).mock.calls.length).toBeLessThanOrEqual(103);
+    const present = await Promise.all(sessions.map((id) => hasSyncedComposerDraft(id)));
+    expect(present).toEqual(sessions.map((id) => id !== 'burst-9'));
+  });
+
+  it('continues updating the index after a failed read', async () => {
+    vi.mocked(AsyncStorage.getItem).mockRejectedValueOnce(new Error('busy'));
+    save('initial');
+    save('following');
+    await reload();
+    expect(await hasSyncedComposerDraft('following')).toBe(true);
+    expect((await readSyncedComposerDraft('phone', 'initial'))?.text).toBe('draft');
+  });
+});

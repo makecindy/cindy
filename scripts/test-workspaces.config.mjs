@@ -130,6 +130,7 @@ const desktopGuardInclude = [
   'src/main/mcp-integrations/__tests__/sharedTaskDispatchWiring.guard.test.ts',
   'src/main/plugin-market/__tests__/installManifestRead.guard.test.ts',
   'src/main/__tests__/usageCorePortWiring.guard.test.ts',
+  'src/main/__tests__/windowsBadgeSkiaIsolation.guard.test.ts',
   'src/main/cindy-brain/__tests__/nodeRuntimePackaging.test.ts',
   'src/renderer/components/settings/__tests__/settingsSearchCatalog.guard.test.ts',
   'src/renderer/components/settings/__tests__/providersPageElectronApi.guard.test.ts',

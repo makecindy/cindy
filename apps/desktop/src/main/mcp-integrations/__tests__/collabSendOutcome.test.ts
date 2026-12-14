@@ -243,7 +243,7 @@ it('runs background commands only from the current local task through Desktop pr
     await db.exec("CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT DEFAULT 'active', cleared_at INTEGER)");
     await db.exec('CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY REFERENCES sessions(id), payload TEXT NOT NULL, updated_at INTEGER NOT NULL)');
     await db.exec('CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, agent_meta TEXT, rewind_at INTEGER, created_at INTEGER, UNIQUE(session_id, client_id))');
-    for (const migration of ['0179_task_inbox_ingress.sql', '0181_task_inbox_wait.sql', '0182_task_inbox_execution_terminals.sql']) {
+    for (const migration of ['0180_task_inbox_ingress.sql', '0182_task_inbox_wait.sql', '0183_task_inbox_execution_terminals.sql']) {
       for (const sql of fs.readFileSync(new URL(`../../../../drizzle/${migration}`, import.meta.url), 'utf8').split('--> statement-breakpoint')) {
         if (sql.trim()) await db.exec(sql);
       }
@@ -317,7 +317,7 @@ it('recovers generic wait wakes on Desktop provider startup and dispatches new m
     await db.exec("CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT DEFAULT 'active', cleared_at INTEGER)");
     await db.exec('CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY REFERENCES sessions(id), payload TEXT NOT NULL, updated_at INTEGER NOT NULL)');
     await db.exec('CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, agent_meta TEXT, rewind_at INTEGER, created_at INTEGER, UNIQUE(session_id, client_id))');
-    for (const migration of ['0179_task_inbox_ingress.sql', '0181_task_inbox_wait.sql', '0182_task_inbox_execution_terminals.sql']) {
+    for (const migration of ['0180_task_inbox_ingress.sql', '0182_task_inbox_wait.sql', '0183_task_inbox_execution_terminals.sql']) {
       for (const sql of fs.readFileSync(new URL(`../../../../drizzle/${migration}`, import.meta.url), 'utf8').split('--> statement-breakpoint')) {
         if (sql.trim()) await db.exec(sql);
       }
