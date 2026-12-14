@@ -409,6 +409,13 @@ export class SharedTaskHost {
     }
     return null;
   }
+  private trackCloseWrite(sharedTaskId: string, write: Promise<void>): void {
+    this.closeWrites.set(sharedTaskId, write);
+    void write.then(() => {
+      if (this.closeWrites.get(sharedTaskId) === write) this.closeWrites.delete(sharedTaskId);
+    }, () => {});
+  }
+
   private async closeUnaccepted(sharedTaskId: string): Promise<void> {
     const identity = await this.resolveOwnedIdentity(sharedTaskId);
     this.assertCurrent();
@@ -420,7 +427,7 @@ export class SharedTaskHost {
       if (entry.detail) entry.detail = Object.freeze({ ...entry.detail, status: 'closed' });
     }
     const persisted = this.options.journal.close(identity);
-    this.closeWrites.set(sharedTaskId, persisted);
+    this.trackCloseWrite(sharedTaskId, persisted);
     this.options.revoke(sharedTaskId);
     this.options.changed(sharedTaskId);
     await persisted;
@@ -436,7 +443,7 @@ export class SharedTaskHost {
     entry.access.close();
     if (entry.detail) entry.detail = Object.freeze({ ...entry.detail, status: 'closed' });
     const persisted = this.options.journal.close(entry.identity);
-    this.closeWrites.set(sharedTaskId, persisted);
+    this.trackCloseWrite(sharedTaskId, persisted);
     const closing = persisted.then(async () => {
       this.assertCurrent();
       await this.options.api.close(sharedTaskId);
@@ -499,6 +506,10 @@ export class SharedTaskHost {
       const previous = this.taskClosures.get(sessionId);
       if (previous) closing = Promise.all([previous, closing]).then((lists) => [...new Set(lists.flat())]);
       this.taskClosures.set(sessionId, closing);
+      const trackedClosing = closing;
+      void trackedClosing.then(() => {
+        if (this.taskClosures.get(sessionId) === trackedClosing) this.taskClosures.delete(sessionId);
+      }, () => {});
     }
     return closing;
   }
@@ -529,7 +540,7 @@ export class SharedTaskHost {
     }
     for (const [id, identity] of identities) {
       const write = this.options.journal.close(identity);
-      this.closeWrites.set(id, write);
+      this.trackCloseWrite(id, write);
       await write;
     }
     return [...identities.keys()];
