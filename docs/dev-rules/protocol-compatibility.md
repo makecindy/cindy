@@ -57,6 +57,8 @@ try {
 
 ## 本机应用使用远程 ACP 插件引擎
 
+- ACP 会话命令名单（2026-11-22）：`t: 'state'` 可选追加 `pluginEngineCommandNames`，只在运行端句柄提供每会话命令名单（`getPluginEngineCommandNames`，当前为 ACP `available_commands_update` 广播的名字清单）时发送。它复用既有 `maker:remote-agent:v1` NDJSON 状态行，不新增 `op`、方法、能力协商、IPC allowlist 或 relay 解析。新控制端从 `started.state` 与后续状态行读取同一字段，由代理句柄的 `getPluginEngineCommandNames` 透出，供发送／steer 守卫（`defusePluginEngineWireEnvelope`）识别引擎自有命令；新控制端连旧运行端时字段缺省即空名单，旧控制端把未知状态键作为不透明状态忽略。host 仍仅在现有状态快照变化时发送（当前最长间隔 2 秒）；供应商组和自建中转透明转发原状态行，无需同步改动。回归覆盖 host 快照与 proxy 的初始／增量状态（`hostLifecycle.test.ts`、`plumbing.test.ts`）。
+
 - 远程 ACP 的 Skill 列表和斜杠展开共用启动授权。控制端从伙伴配置推导 `options.acpSkillsAllowed: true`，新宿主仅接受布尔值 `true`。旧控制端缺少此字段时，宿主关闭这两项能力。隔离伙伴首次启动和重连时，若宿主声明 `pluginEngineHostedSkills`，还须声明 `pluginEngineSkillPolicy` 才能开任务。
 
 - `maker:remote-agent:v1` 沿用原有版本和 `open` 请求结构。同账号控制端要同时确认 `caps.pluginEngineLocalApplication === true`，以及 `maker:list-plugin-engines` 或 `maker:model-catalog:read` 返回的对应 `providerId` 项有 `hostToolsOnly === true`。旧宿主或旧插件缺少字段时，该引擎不出现在本机应用候选项里。普通远程任务继续使用原有发现条件。
