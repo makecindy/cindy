@@ -546,6 +546,78 @@ describe('CommandPaletteDialog and ShortcutCheatSheetDialog', () => {
     expect(screen.getByRole('tablist').querySelector('.tabular-nums')).toBeNull();
   });
 
+  it('matches each task once per query and skips task matching in prefix modes', () => {
+    render(
+      <MemoryRouter>
+        <CommandPaletteDialog open mode="all" activeSessionId={null} onClose={vi.fn()} />
+      </MemoryRouter>,
+    );
+    const input = screen.getByRole<HTMLInputElement>('textbox');
+    const lower = vi.spyOn(String.prototype, 'toLowerCase');
+    const searchCalls = (label: string) => lower.mock.contexts.filter((context) => {
+      const text = String(context);
+      return text.startsWith(label + ' ') && text.includes('/Users/dev/project-alpha');
+    }).length;
+
+    try {
+      fireEvent.change(input, { target: { value: 'login' } });
+      const activeCalls = searchCalls('Fix login redirect');
+      expect(activeCalls).toBeGreaterThan(0);
+      expect(activeCalls).toBe(searchCalls('Login cleanup notes'));
+      expect(optionLabels()).toContain('Fix login redirect');
+
+      for (const value of ['>login', '@login']) {
+        lower.mockClear();
+        fireEvent.change(input, { target: { value } });
+        expect(searchCalls('Fix login redirect')).toBe(0);
+        expect(searchCalls('Login cleanup notes')).toBe(0);
+        expect(screen.queryByRole('tablist')).toBeNull();
+      }
+    } finally {
+      lower.mockRestore();
+    }
+  });
+
+  it('counts all matching tasks even when each status tab displays only its first page', () => {
+    const savedSessions = mocks.sessions;
+    mocks.sessions = ['active', 'archived'].flatMap((status) =>
+      Array.from({ length: 56 }, (_, index) => ({
+        id: status + '-' + index,
+        title: 'Unique signal ' + status + ' ' + index,
+        status,
+        _count: { messages: 1 },
+        workingDir: '/tmp/palette-cap-test',
+        updatedAt: new Date(Date.UTC(2026, 11, 14, 0, index)).toISOString(),
+      })),
+    );
+    try {
+      render(
+        <MemoryRouter>
+          <CommandPaletteDialog open mode="all" activeSessionId={null} onClose={vi.fn()} />
+        </MemoryRouter>,
+      );
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'unique signal' } });
+      const exactCounts = () => [...screen.getByRole('tablist').querySelectorAll('.tabular-nums')].map(
+        (count) => count.textContent,
+      );
+      const activeOrder = Array.from({ length: 12 }, (_, index) => 'Unique signal active ' + (55 - index));
+      const archivedOrder = Array.from({ length: 50 }, (_, index) => 'Unique signal archived ' + (55 - index));
+      expect(exactCounts()).toEqual(['56', '56', '112']);
+      expect(optionLabels()).toEqual(activeOrder);
+
+      fireEvent.click(statusTab(/filterStatus\.archived/));
+      expect(optionLabels()).toEqual(archivedOrder);
+      expect(exactCounts()).toEqual(['56', '56', '112']);
+
+      fireEvent.click(statusTab(/filterStatus\.all/));
+      expect(optionLabels()).toEqual(Array.from({ length: 6 }, (_, index) => [
+        'Unique signal active ' + (55 - index), 'Unique signal archived ' + (55 - index),
+      ]).flat());
+    } finally {
+      mocks.sessions = savedSessions;
+    }
+  });
+
   it('mixes archived tasks into all, keeps archived tab to tasks only, and locates only the project when opening one', async () => {
     mocks.remoteSessions = [REMOTE_ACTIVE_SESSION, REMOTE_ARCHIVED_SESSION];
     const onClose = vi.fn();
