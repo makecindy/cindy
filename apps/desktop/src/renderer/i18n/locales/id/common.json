@@ -6764,9 +6764,9 @@
         "title": "Otomasi browser",
         "description": "Browser khusus untuk Agent, terpisah dari Chrome yang kamu pakai sehari-hari",
         "toggleAria": "Alihkan otomasi browser",
-        "toggleHint": "Hanya berlaku untuk sesi Agent baru",
+        "toggleHint": "Tugas di proyek ini yang mendukung pembaruan langsung memakai pengaturan browser baru mulai giliran berikutnya.",
         "userDefaultScopeHint": "Ini mengubah setelan default di komputer ini. Untuk mengubah setelan proyek jarak jauh, buka Pengaturan di komputer tempat proyek berjalan.",
-        "userDefaultToggleHint": "Mengubah default Browser akan menyegarkan Codex lokal secara otomatis saat sedang menganggur. Tugas dan riwayat obrolanmu tetap. Codex memuat ulang semua pengaturan alat bawaan, dengan penggantian tingkat proyek sebagai prioritas. Pi dan Agent lain memakai default Browser saat mulai atau dimulai ulang berikutnya.",
+        "userDefaultToggleHint": "Saat default browser berubah, Codex lokal diperbarui setelah tidak lagi sibuk. Tugas dan riwayat obrolan tetap tersimpan. Pengaturan proyek diutamakan.",
         "noProjectHint": "Buka Pengaturan dari tugas proyek untuk mengaktifkan atau menonaktifkan otomasi browser bagi proyek itu.",
         "detected": "Terdeteksi {{browser}}",
         "snapDetected": "Terdeteksi {{browser}} versi Snap. Sandbox Snap membatasi browser mandiri untuk mengakses direktori profil khusus Cindy; beralihlah ke browser Sidebar atau pasang versi native (misalnya paket Google Chrome .deb).",
@@ -7057,7 +7057,7 @@
       "description": "Atur default untuk sesi Agent baru, atau timpa untuk proyek tertentu. Setelan proyek diprioritaskan.",
       "empty": "Belum ada alat yang tersedia.",
       "toggleAria": "Alihkan alat {{name}}",
-      "toggleHint": "Perubahan hanya berlaku untuk sesi Agent baru atau yang dimulai ulang; sesi Agent yang sedang berjalan tidak terpengaruh.",
+      "toggleHint": "Tugas lokal yang mendukung pembaruan langsung memakai pengaturan baru mulai giliran berikutnya.",
       "loadFailed": "Gagal memuat daftar alat",
       "scopePicker": {
         "ariaLabel": "Ganti cakupan setelan alat bawaan",
@@ -7073,8 +7073,8 @@
         "productTooltip": "Mengikuti default produk Cindy"
       },
       "toast": {
-        "enabled": "{{name}} diaktifkan, berlaku pada sesi Agent berikutnya",
-        "disabled": "{{name}} dinonaktifkan, berlaku pada sesi Agent berikutnya",
+        "enabled": "{{name}} diaktifkan",
+        "disabled": "{{name}} dinonaktifkan",
         "toggleFailed": "Gagal mengalihkan alat",
         "cannotModifyEssential": "{{name}} adalah alat wajib dan tidak bisa dimatikan."
       },
@@ -11431,7 +11431,7 @@
       "dialog": {
         "createTitle": "Tambah server MCP",
         "editTitle": "Ubah server MCP",
-        "desc": "Hanya MCP http / sse jarak jauh. Setelah disimpan, Sesi Agent yang baru dibuat atau dimulai ulang bisa memakainya; Sesi Agent yang sedang berjalan tidak terpengaruh.",
+        "desc": "Hanya server MCP jarak jauh melalui HTTP atau SSE yang didukung. Setelah disimpan, tugas lokal yang mendukung pembaruan langsung memakai konfigurasi baru mulai giliran berikutnya.",
         "embeddedGuide": "Asistenmu membuka formulir ini untuk menyiapkan MCP bagi tugas saat ini. Ikuti petunjuk penyedia layanan untuk memeriksa detail yang sudah terisi, lengkapi yang kosong, lalu simpan konfigurasinya.",
         "teammateDesc": "Hanya MCP http / sse jarak jauh. Setelah disimpan, rekanmu menambahkannya ke alat miliknya dan bisa memakainya mulai pesan berikutnya di obrolan ini, tanpa perlu membuat tugas baru."
       },
@@ -11465,7 +11465,7 @@
       },
       "deleteConfirm": {
         "title": "Hapus “{{name}}”?",
-        "message": "Sesi Agent yang baru dibuat atau dimulai ulang tidak akan memuat MCP ini lagi.",
+        "message": "Setelah dihapus, tugas lokal yang mendukung pembaruan langsung tidak lagi memuat server MCP ini mulai giliran berikutnya.",
         "confirm": "Hapus"
       },
       "duplicates": {

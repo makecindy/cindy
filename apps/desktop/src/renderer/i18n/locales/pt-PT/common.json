@@ -6858,9 +6858,9 @@
         "title": "Automatização do navegador",
         "description": "Um navegador dedicado aos Agents — separado do Chrome que usa diariamente",
         "toggleAria": "Ativar/desativar automatização do navegador",
-        "toggleHint": "A definição do navegador deste projeto aplica-se ao iniciar ou reiniciar as suas sessões do Agent.",
+        "toggleHint": "As tarefas deste projeto compatíveis com atualizações em tempo real usam as novas definições do navegador a partir da próxima ronda.",
         "userDefaultScopeHint": "Esta opção altera a predefinição neste computador. Para alterar a definição de um projeto remoto, abre as Definições no computador onde o projeto é executado.",
-        "userDefaultToggleHint": "Ao alterar a predefinição do navegador, o Codex local é atualizado automaticamente quando fica inativo. As suas tarefas e o histórico de conversas são preservados. O Codex volta a carregar as definições de todas as ferramentas integradas e dá prioridade às do projeto. O Pi e os restantes Agents aplicam a predefinição do navegador da próxima vez que iniciarem ou reiniciarem.",
+        "userDefaultToggleHint": "Ao alterar a predefinição do navegador, o Codex local é atualizado quando fica inativo. As tarefas e o histórico de conversas são preservados. As definições do projeto têm prioridade.",
         "noProjectHint": "Abra as Definições a partir de uma tarefa de projeto para ativar ou desativar a automatização do navegador nesse projeto.",
         "detected": "{{browser}} detetado",
         "snapDetected": "{{browser}} empacotado via Snap detetado. A sandbox do Snap impede o navegador autónomo de aceder ao diretório de perfil do Cindy; mude para o navegador da barra lateral ou instale um pacote nativo (como o Google Chrome .deb).",
@@ -7151,7 +7151,7 @@
       "description": "Defina as predefinições das ferramentas ou personalize-as para um projeto. As definições do projeto têm prioridade.",
       "empty": "Nenhuma ferramenta disponível.",
       "toggleAria": "Ativar ou desativar a ferramenta {{name}}",
-      "toggleHint": "As sessões do Agent novas ou reiniciadas usam estas definições de ferramentas.",
+      "toggleHint": "As tarefas locais compatíveis com atualizações em tempo real usam as novas definições a partir da próxima ronda.",
       "loadFailed": "Falha ao carregar a lista de ferramentas",
       "scopePicker": {
         "ariaLabel": "Alterar o âmbito das definições de ferramentas integradas",
@@ -7167,8 +7167,8 @@
         "productTooltip": "Herdado das predefinições do produto Cindy"
       },
       "toast": {
-        "enabled": "{{name}} ativada — entra em vigor na próxima sessão",
-        "disabled": "{{name}} desativada — entra em vigor na próxima sessão",
+        "enabled": "{{name}} ativada",
+        "disabled": "{{name}} desativada",
         "toggleFailed": "Falha ao ativar ou desativar a ferramenta",
         "cannotModifyEssential": "{{name}} é uma ferramenta essencial e não pode ser desativada."
       },
@@ -11549,7 +11549,7 @@
       "dialog": {
         "createTitle": "Adicionar servidor MCP",
         "editTitle": "Editar servidor MCP",
-        "desc": "Apenas MCP remoto http / sse. As novas sessões do Agent podem utilizá-lo após guardar; as sessões do Agent em curso não são afetadas.",
+        "desc": "Apenas são aceites servidores MCP remotos por HTTP ou SSE. Depois de guardar, as tarefas locais compatíveis com atualizações em tempo real usam a nova configuração a partir da próxima ronda.",
         "embeddedGuide": "O teu assistente abriu este formulário para configurar o MCP para a tarefa atual. Segue as instruções do fornecedor do serviço para verificar os dados já preenchidos, completar o que falta e guardar a configuração.",
         "teammateDesc": "Apenas MCP remoto http / sse. Depois de guardar, o seu amigo adiciona-o às ferramentas dele e pode utilizá-lo a partir da próxima mensagem desta conversa, sem precisar de uma nova tarefa."
       },
@@ -11583,7 +11583,7 @@
       },
       "deleteConfirm": {
         "title": "Eliminar «{{name}}»?",
-        "message": "As novas sessões do Agent deixarão de carregar este MCP.",
+        "message": "Após a eliminação, as tarefas locais compatíveis com atualizações em tempo real deixam de carregar este servidor MCP a partir da próxima ronda.",
         "confirm": "Eliminar"
       },
       "duplicates": {
