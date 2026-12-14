@@ -2661,6 +2661,18 @@ export function MessageRenderer({
     reopeningAnchorRef.current = null;
   }, []);
 
+  const reconcileDisclosureViewportShrink = useCallback((previous: MessageScrollMetrics, next: MessageScrollMetrics) => {
+    if (disclosureResizePendingRef.current.size === 0 || !nearBottomRef.current
+      || inlineEditorCountRef.current > 0 || focusedItemKeyRef.current || readingOlderRef.current
+      || isUserControllingScroll() || !Number.isFinite(next.viewportHeight) || next.viewportHeight <= 0
+      || previous.viewportHeight <= next.viewportHeight || next.contentHeight <= next.viewportHeight
+      || next.contentHeight > previous.contentHeight + MOBILE_ANCHOR_VERIFY_TOLERANCE) return;
+    const endOffset = mobileMessageListEndOffset(next);
+    if (Math.abs(next.offsetY - endOffset) > MOBILE_ANCHOR_VERIFY_TOLERANCE) {
+      scrollToOffsetProgrammatically(endOffset, false);
+    }
+  }, [isUserControllingScroll, scrollToOffsetProgrammatically]);
+
   const handleScroll = useCallback((
     event: NativeSyntheticEvent<NativeScrollEvent>,
     isFinalDragSample = false,
@@ -2705,6 +2717,7 @@ export function MessageRenderer({
       }
     }
     if (!historyActiveRef.current) return;
+    if (!isDragSample) reconcileDisclosureViewportShrink(previous, metrics);
     if (entryBookmarkRef.current && !readingOlderRef.current && !programmaticScrollInFlightRef.current
       && Date.now() >= mvcpSettleAtRef.current
       && metrics.viewportHeight > 0 && metrics.viewportHeight === previousViewportHeight
@@ -2831,6 +2844,7 @@ export function MessageRenderer({
     saveCurrentReadingPosition();
   }, [
     isUserControllingScroll,
+    reconcileDisclosureViewportShrink,
     runStickToLatestVerify,
     captureCurrentHistoryAnchor,
     saveCurrentReadingPosition,
@@ -3058,16 +3072,7 @@ export function MessageRenderer({
     if (!Number.isFinite(viewportHeight) || viewportHeight <= 0) return;
     const previous = scrollMetricsRef.current;
     scrollMetricsRef.current = { ...previous, viewportHeight };
-    if (disclosureResizePendingRef.current.size > 0 && nearBottomRef.current
-      && inlineEditorCountRef.current === 0
-      && !focusedItemKeyRef.current
-      && previous.viewportHeight > viewportHeight && previous.contentHeight > viewportHeight
-      && !readingOlderRef.current && !isUserControllingScroll()) {
-      const endOffset = mobileMessageListEndOffset(scrollMetricsRef.current);
-      if (Math.abs(previous.offsetY - endOffset) > MOBILE_ANCHOR_VERIFY_TOLERANCE) {
-        scrollToOffsetProgrammatically(endOffset, false);
-      }
-    }
+    reconcileDisclosureViewportShrink(previous, scrollMetricsRef.current);
     if (isDraggingRef.current && !nearBottomRef.current
       && shouldRepinMobileFollowOnViewportExpand({
         previousViewportHeight: previous.viewportHeight,
@@ -3126,7 +3131,7 @@ export function MessageRenderer({
     processViewport.inspecting,
     refreshReadingPositionAfterResize,
     runStickToLatestVerify,
-    scrollToOffsetProgrammatically,
+    reconcileDisclosureViewportShrink,
     setHasNewMessages,
     setIsAwayFromBottom,
   ]);

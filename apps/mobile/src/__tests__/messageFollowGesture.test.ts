@@ -21,7 +21,7 @@ const renderer = source.statements.find((node): node is ts.FunctionDeclaration =
 const callbackNames = [
   'markProgrammaticScroll', 'clearProgrammaticScroll', 'markMobileMvcpSettle',
   'isUserControllingScroll', 'revealPositionedHistory', 'getTailFollower', 'scrollToEndProgrammatically', 'runStickToLatestVerify',
-  'repinAfterViewportExpand', 'checkTurnTopAnchor',
+  'repinAfterViewportExpand', 'checkTurnTopAnchor', 'reconcileDisclosureViewportShrink',
   'scrollToOffsetProgrammatically', 'scrollToIndexProgrammatically',
   'saveCurrentReadingPosition', 'refreshReadingPositionAfterResize', 'takeOverEntryPosition',
   'scrollToBottom', 'handleScroll', 'handleHistoryTouchStart', 'maybeTriggerHistoryTouch',

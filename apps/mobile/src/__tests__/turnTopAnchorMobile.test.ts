@@ -641,7 +641,7 @@ const renderer = source.statements.find((node): node is ts.FunctionDeclaration =
 const callbackNames = [
   'markProgrammaticScroll', 'clearProgrammaticScroll', 'markMobileMvcpSettle',
   'isUserControllingScroll', 'revealPositionedHistory', 'getTailFollower', 'scrollToEndProgrammatically', 'runStickToLatestVerify',
-  'repinAfterViewportExpand',
+  'repinAfterViewportExpand', 'reconcileDisclosureViewportShrink',
   'scrollToOffsetProgrammatically', 'scrollToIndexProgrammatically',
   'scrollToBottom', 'handleJumpToBottom', 'handleFollowLatestRequest', 'checkTurnTopAnchor', 'releaseTurnTopAnchor', 'handleScroll',
   'maybeTriggerHistoryTouch',
@@ -1866,7 +1866,7 @@ function productionHarness(options: {
       h.callbacks.getTailFollower().reset();
     });
 
-    it('keeps the bottom visible after a keyboard resize without losing deferred disclosure inspection', () => {
+    it.each(['layout-first', 'scroll-first'])('keeps the bottom visible after a %s keyboard resize without losing deferred disclosure inspection', (order) => {
       vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
       vi.stubGlobal('cancelAnimationFrame', vi.fn());
       const h = productionHarness({ realTailFollower: true });
@@ -1875,6 +1875,9 @@ function productionHarness(options: {
 
       h.callbacks.releaseTurnTopAnchor();
       h.callbacks.handleContentSize(400, 700);
+      if (order === 'scroll-first') h.callbacks.handleScroll({ nativeEvent: {
+        contentSize: { height: 700 }, contentOffset: { y: 0 }, layoutMeasurement: { height: 450 },
+      } });
       h.callbacks.handleListLayout({ nativeEvent: { layout: { height: 450 } } });
       expect(h.mockListRef.current.scrollToOffset).toHaveBeenLastCalledWith({ animated: false, offset: 250 });
       expect(h.nearBottomRef.current).toBe(true);
@@ -1884,6 +1887,43 @@ function productionHarness(options: {
       expect(h.mockListRef.current.scrollToOffset).toHaveBeenCalledTimes(1);
       expect(h.nearBottomRef.current).toBe(false);
       expect(h.setIsAwayFromBottom).toHaveBeenLastCalledWith(true);
+      h.callbacks.getTailFollower().reset();
+    });
+
+    it.each(['focus', 'editor', 'history', 'drag', 'touch'])('does not correct a scroll-first viewport shrink while %s owns it', (owner) => {
+      vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
+      vi.stubGlobal('cancelAnimationFrame', vi.fn());
+      const h = productionHarness({ realTailFollower: true });
+      h.listDataRef.current = [makeWorkGroupItem('a')];
+      h.scrollMetricsRef.current = { contentHeight: 700, viewportHeight: 800, offsetY: 0 };
+      h.callbacks.releaseTurnTopAnchor(true, 'a');
+      if (owner === 'focus') h.focusedItemKeyRef.current = 'selected';
+      if (owner === 'editor') h.inlineEditorCountRef.current = 1;
+      if (owner === 'history') h.readingOlderRef.current = true;
+      if (owner === 'drag') h.isDraggingRef.current = true;
+      if (owner === 'touch') h.historyTouchStartYRef.current = 100;
+      h.callbacks.handleScroll({ nativeEvent: {
+        contentSize: { height: 700 }, contentOffset: { y: 0 }, layoutMeasurement: { height: 450 },
+      } });
+      h.callbacks.handleListLayout({ nativeEvent: { layout: { height: 450 } } });
+      expect(h.mockListRef.current.scrollToOffset).not.toHaveBeenCalled();
+      h.callbacks.getTailFollower().reset();
+    });
+
+    it('does not tail-seek when native content growth accompanies the shrinking viewport', () => {
+      vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
+      vi.stubGlobal('cancelAnimationFrame', vi.fn());
+      const h = productionHarness({ realTailFollower: true });
+      h.listDataRef.current = [makeWorkGroupItem('a')];
+      h.scrollMetricsRef.current = { contentHeight: 700, viewportHeight: 800, offsetY: 0 };
+      h.callbacks.releaseTurnTopAnchor(true, 'a');
+      h.callbacks.handleScroll({ nativeEvent: {
+        contentSize: { height: 1800 }, contentOffset: { y: 0 }, layoutMeasurement: { height: 450 },
+      } });
+      h.callbacks.handleListLayout({ nativeEvent: { layout: { height: 450 } } });
+      h.callbacks.handleContentSize(400, 1800);
+      expect(h.mockListRef.current.scrollToOffset).not.toHaveBeenCalled();
+      expect(h.nearBottomRef.current).toBe(false);
       h.callbacks.getTailFollower().reset();
     });
 
