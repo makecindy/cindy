@@ -117,7 +117,7 @@ export class WorktreeProbeCache<T> {
   }
 }
 
-const macTaskPolicy = path.join('/usr', 'bin', 'taskpolicy');
+const macTaskPolicy = path.join('/usr', 'sbin', 'taskpolicy');
 const macNice = path.join('/usr', 'bin', 'nice');
 let hasTaskPolicy: boolean | undefined;
 
