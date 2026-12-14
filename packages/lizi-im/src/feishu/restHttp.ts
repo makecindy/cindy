@@ -144,6 +144,7 @@ export function createFeishuRestHttp(
 
 const tenantTokenPath = '/open-apis/auth/v3/tenant_access_token/internal';
 const messagePath = '/open-apis/im/v1/messages';
+const messageDetailPath = /^\/open-apis\/im\/v1\/messages\/[^/]+$/;
 const replyPath = /^\/open-apis\/im\/v1\/messages\/[^/]+\/reply$/;
 
 function isFeishuTenantTokenRejection(body: unknown): boolean {
@@ -188,7 +189,8 @@ export function createFeishuTenantRest(
     const method = opts.method?.toUpperCase();
     const history = path === messagePath && method === 'GET';
     const send = method === 'POST' && (path === messagePath || replyPath.test(path));
-    const used = (history || send) && cached && opts.headers?.Authorization === 'Bearer ' + cached.value
+    const detail = method === 'GET' && messageDetailPath.test(path);
+    const used = (history || send || detail) && cached && opts.headers?.Authorization === 'Bearer ' + cached.value
       ? cached : undefined;
 
     async function onRejection<R>(original: () => R): Promise<R> {

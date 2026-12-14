@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { createFeishuIM } from '../index.js';
 import { runInScope } from '../moduleScope.js';
 import { bindClient, openThread } from '../outbound.js';
+import { rememberTopicRoot } from '../storage.js';
 
 it('keeps the App Secret and bearer out of SDK logs and errors returned by the Host transport', async () => {
   const secret = 'synthetic_rest_app_secret_canary';
@@ -234,6 +235,44 @@ it('retries a rejected token only at the next legacy topic delivery', async () =
     expect(lookup).toHaveBeenNthCalledWith(2, {
       container_id_type: 'thread', container_id: 'omt_topic', page_size: 1,
     });
+  } finally {
+    await im.dispose();
+  }
+});
+
+it.each([200, 401])('discards a rejected topic detail token for the next delivery (HTTP %s)', async status => {
+  const im = createRestTestIM(true, vi.fn(), new Map());
+  const lane = 'g/oc_fixture/omt_topic';
+  const message = { message_id: 'om_root', thread_id: 'omt_topic', chat_id: 'oc_fixture' };
+  const used: string[] = [];
+  let exchanges = 0;
+  defaultHttpInstance.defaults.adapter = async config => {
+    const url = new URL(config.url!);
+    const ok = (data: object) => ({ config, data, status: 200, statusText: 'OK', headers: {} });
+    if (url.pathname.endsWith('/tenant_access_token/internal'))
+      return ok({ code: 0, tenant_access_token: 'fixture-token-' + ++exchanges, expire: 3600 });
+    expect(config.method).toBe('get');
+    expect(url.pathname).toBe('/open-apis/im/v1/messages/om_root');
+    const bearer = String(config.headers.get('Authorization'));
+    used.push(bearer);
+    if (bearer === 'Bearer fixture-token-1') {
+      const data = { code: 99991663 };
+      if (status === 200) return ok(data);
+      throw Object.assign(new Error('token rejected'), { response: { status, data } });
+    }
+    return ok({ code: 0, data: { items: [message] } });
+  };
+  try {
+    runInScope(im.scope, () => {
+      bindClient(credentials);
+      rememberTopicRoot(lane, message.message_id);
+    });
+    await expect(im.resolveGroupTopicReplyAnchor(lane)).resolves.toBeUndefined();
+    expect(used).toEqual(['Bearer fixture-token-1']);
+    expect(exchanges).toBe(1);
+    await expect(im.resolveGroupTopicReplyAnchor(lane)).resolves.toBe(message.message_id);
+    expect(used).toEqual(['Bearer fixture-token-1', 'Bearer fixture-token-2']);
+    expect(exchanges).toBe(2);
   } finally {
     await im.dispose();
   }
