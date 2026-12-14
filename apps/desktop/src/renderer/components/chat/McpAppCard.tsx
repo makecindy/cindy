@@ -27,7 +27,7 @@ import { Spinner } from '@/components/ui/spinner';
 import { isWindowHidden } from '@/lib/hiddenAnimationGate';
 import { findMcpAppBackdropColor } from './mcpAppBackdrop';
 import { createMcpAppIframeShell, type McpAppSandboxShell } from './mcpAppIframeShell';
-import { bindMcpAppCardRetention } from './mcpAppCardRetention';
+import { bindMcpAppCardRetention, createMcpAppCardVisibilityDelivery } from './mcpAppCardRetention';
 import {
   mcpAppSandboxCommand,
   mcpAppSandboxNotice,
@@ -448,6 +448,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       window.electronAPI.maker.mcpApps(id, deviceId ? { ...input, deviceId }
         : localPlugin && input.op === 'wait-for-view-slot' ? { ...input, yieldRetainedPluginView: true }
         : closeRetainedWindow && input.op === 'teardown' ? { ...input, retentionRelease: true } : input);
+    const visibilityDelivery = retentionV2 ? createMcpAppCardVisibilityDelivery(invoke) : undefined;
     const fail = (error: unknown) => {
       if (!disposed) {
         logAppFailure(error, phase, sessionId, clientId);
@@ -462,7 +463,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       }
     };
     const controller = new McpAppController(
-      invoke,
+      visibilityDelivery?.invoke ?? invoke,
       sessionId,
       clientId,
       message => shell?.postProxyRpc(message),
@@ -670,9 +671,10 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
           onProxyReady: resourceUrl => controller.sandboxReady(resourceUrl),
           onProxyRpc: message => controller.receive(message),
         });
-        if (retentionV2) {
+        if (visibilityDelivery) {
           displayRetention = bindMcpAppCardRetention({
             controller, viewId: localViewId, owner: draftOwner, setRetained,
+            deliverVisibility: visibilityDelivery.deliver,
             isVisible: () => visibleRef.current,
             pauseWindow: paused => shell?.send({ type: mcpAppSandboxCommand.windowPaused, paused }),
             waitForRelease: entry => window.electronAPI.maker.mcpApps(sessionId, {
@@ -741,7 +743,11 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
 
   useLayoutEffect(() => {
     const controller = controllerRef.current;
-    if (retentionV2 || !controller || deviceId !== undefined || !enabled) return;
+    if (retentionV2) {
+      retentionDisplay.current?.commitVisibility(visible);
+      return;
+    }
+    if (!controller || deviceId !== undefined || !enabled) return;
     if (retained && !visible) {
       const entry = retainedLocalViews.get(retentionKey);
       const release = (retentionEnded?: true) => {

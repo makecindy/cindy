@@ -1069,6 +1069,97 @@ it.each(['unmount', 'failure-retry', 'disconnected', 'rejected-move', 'no-move-a
   },
 );
 
+function realRetentionCard(retentionV2: boolean, deliverVisibility: (input: { op: string }) => Promise<unknown> = async () => ({})) {
+  state.realController = true;
+  vi.useFakeTimers();
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+  vi.stubGlobal('matchMedia', () => ({ matches: false }));
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private callback: (entries: Array<{ isIntersecting: boolean }>) => void) {}
+    observe(element: Element) { state.intersections.set(element, this.callback); }
+    disconnect() {}
+  });
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  const mcpApps = vi.fn(async (_session: string, input: { op: string }) => {
+    if (input.op === 'open') return { viewId: 'retention-view', transport: 'sandbox', prefersBorder: true };
+    if (input.op === 'wait-for-retention-release') return new Promise(() => {});
+    if (input.op === 'suspend' || input.op === 'resume') return deliverVisibility(input);
+    return {};
+  });
+  vi.stubGlobal('electronAPI', {
+    mcpAppRetentionV2: retentionV2, maker: { mcpApps },
+    onWindowHiddenChange: (listener: (hidden: boolean) => void) => {
+      state.windowHiddenListeners.add(listener);
+      return () => state.windowHiddenListeners.delete(listener);
+    },
+  });
+  const container = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(container);
+  return {
+    container,
+    async open() {
+      await act(async () => root.render(<McpAppCard sessionId="retention-task" clientId="form" title="Form" plugin={{ name: 'Form' }} />));
+      await act(async () => [...state.intersections.values()][0]([{ isIntersecting: true }]));
+      const frame = container.querySelector('iframe')!;
+      await act(async () => {
+        for (const method of ['initialized', 'sandbox-result-delivered', 'size-changed']) {
+          window.dispatchEvent(new MessageEvent('message', {
+            origin: 'cindy-mcp-app://retention-view', source: frame.contentWindow,
+            data: { jsonrpc: '2.0', method: `ui/notifications/${method}`, params: { height: 420 } },
+          }));
+        }
+      });
+      expect(frame.style.opacity).toBe('1');
+      return frame;
+    },
+    windowVisibility: (...hidden: boolean[]) => act(async () => {
+      for (const value of hidden) state.windowHiddenListeners.forEach(listener => listener(value));
+    }),
+    operations: () => mcpApps.mock.calls.map(([, input]) => input.op),
+    async dispose() { await act(async () => root.unmount()); container.remove(); },
+  };
+}
+
+it.each([false, true])('does not send visibility changes for hide and restore in one commit (v2=%s)', async retentionV2 => {
+  const card = realRetentionCard(retentionV2);
+  try {
+    const frame = await card.open();
+    const post = vi.spyOn(frame.contentWindow!, 'postMessage');
+    await card.windowVisibility(true, false);
+    expect(card.operations()).not.toContain('suspend');
+    expect(card.operations()).not.toContain('resume');
+    expect(card.operations()).not.toContain('wait-for-retention-release');
+    expect(post).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'cindy:sandbox-window-paused' }), expect.any(String));
+    expect(card.container.querySelector('iframe')).toBe(frame);
+  } finally { await card.dispose(); }
+});
+
+it.each([false, true])('settles the second retention from its own suspend after a stale resume times out (second suspend fails=%s)', async fails => {
+  const resume = Promise.withResolvers<void>();
+  let suspends = 0;
+  const card = realRetentionCard(true, async ({ op }) => {
+    if (op === 'resume') return resume.promise;
+    if (++suspends === 2 && fails) throw new Error('Current suspend failed');
+  });
+  try {
+    const frame = await card.open();
+    const post = vi.spyOn(frame.contentWindow!, 'postMessage');
+    const visibilityCalls = () => card.operations().filter(op => op === 'suspend' || op === 'resume');
+    await card.windowVisibility(true);
+    await card.windowVisibility(false);
+    await card.windowVisibility(true);
+    expect(visibilityCalls()).toEqual(['suspend', 'resume']);
+    await act(async () => resume.reject(new Error('IPC_TIMEOUT')));
+    expect(visibilityCalls()).toEqual(['suspend', 'resume', 'suspend']);
+    expect(card.operations().filter(op => op === 'wait-for-retention-release')).toHaveLength(fails ? 1 : 2);
+    expect(card.operations().filter(op => op === 'teardown')).toHaveLength(fails ? 1 : 0);
+    expect(card.container.querySelector('iframe')).toBe(fails ? null : frame);
+    expect(post).not.toHaveBeenCalledWith({ type: 'cindy:sandbox-window-paused', paused: false }, expect.any(String));
+    expect(post).not.toHaveBeenCalledWith({ type: 'cindy:sandbox-close-retained' }, expect.any(String));
+  } finally { await card.dispose(); }
+});
+
 it.each(['legacy first', 'View first', 'legacy crash', 'hide and restore', 'window close', 'plugin revocation', 'account switch'])('isolates a mixed plugin’s surfaces when closing %s', async ending => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');

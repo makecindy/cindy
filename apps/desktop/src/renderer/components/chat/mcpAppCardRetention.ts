@@ -6,14 +6,42 @@ import {
   type McpAppRetentionTag,
   type McpAppRetentionVisibility,
 } from '@/mcpAppRetentionScheduler';
-import type { McpAppController } from '@cindy/maker-shared/mcp-app-controller';
+import type { AppInvoker, McpAppController } from '@cindy/maker-shared/mcp-app-controller';
 import type { McpAppRetentionEntry } from '../../../shared/mcpAppRetention';
 
 const closeByMount = new WeakMap<object, McpAppRetentionClose>();
 let windowScheduler: McpAppRetentionScheduler | undefined;
 
+export function createMcpAppCardVisibilityDelivery(invoke: AppInvoker) {
+  let pending = Promise.resolve();
+  let recordFailure: ((error: unknown) => void) | undefined;
+
+  return {
+    invoke(id: Parameters<AppInvoker>[0], input: Parameters<AppInvoker>[1]) {
+      const fail = input.op === 'suspend' || input.op === 'resume' ? recordFailure : undefined;
+      if (!fail) return invoke(id, input);
+      return Promise.resolve().then(() => invoke(id, input)).catch(fail);
+    },
+    deliver(transition: () => Promise<void>): Promise<void> {
+      const result = pending.then(async () => {
+        const outcome: { failure?: { error: unknown } } = {};
+        recordFailure = error => { outcome.failure = { error }; };
+        try {
+          await transition();
+          if (outcome.failure) throw outcome.failure.error;
+        } finally {
+          recordFailure = undefined;
+        }
+      });
+      pending = result.catch(() => {});
+      return result;
+    },
+  };
+}
+
 export function bindMcpAppCardRetention(options: {
   controller: McpAppController;
+  deliverVisibility(transition: () => Promise<void>): Promise<void>;
   viewId: string;
   owner: DataOwnerGeneration;
   isVisible(): boolean;
@@ -29,6 +57,8 @@ export function bindMcpAppCardRetention(options: {
   const owner = JSON.stringify([options.owner.dataOwnerId, options.owner.generation]);
   let generation = 0;
   let active: McpAppRetentionTag | undefined;
+  let pendingSuspend: (() => void) | undefined;
+  let committedTransition = 0;
   let needsResume = false;
   const isCurrentMount = () => closeByMount.has(mount) && options.controller.document?.viewId === options.viewId &&
     isDataOwnerGenerationCurrent(options.owner);
@@ -36,6 +66,7 @@ export function bindMcpAppCardRetention(options: {
   closeByMount.set(mount, (tag, kind) => {
     if (!active || tag.generation !== active.generation || !isCurrentMount()) return;
     active = undefined;
+    pendingSuspend = undefined;
     if (kind === 'retained') options.onRetainedClose();
     options.setRetained(false);
   });
@@ -43,14 +74,18 @@ export function bindMcpAppCardRetention(options: {
   function cancel() {
     const tag = active;
     active = undefined;
+    pendingSuspend = undefined;
     if (tag) scheduler.cancelRetention(tag);
   }
 
   async function suspend(tag: McpAppRetentionTag, entry: McpAppRetentionEntry, windowHidden: boolean, localPlugin: boolean) {
     const current = () => active === tag && isCurrentMount();
+    if (!current()) return;
     if (windowHidden) options.pauseWindow(true);
     try {
-      await options.controller.suspend(windowHidden);
+      await options.deliverVisibility(async () => {
+        if (isCurrentMount()) await options.controller.suspend(windowHidden);
+      });
       if (!localPlugin || !current()) return;
       const evicted = await options.waitForRelease(entry);
       if (evicted === true && current()) scheduler.finishRetention(tag, 'host-eviction');
@@ -60,10 +95,12 @@ export function bindMcpAppCardRetention(options: {
   }
 
   async function resume() {
-    const resumeGeneration = generation;
-    const current = () => resumeGeneration === generation && isCurrentMount() && options.isVisible();
+    const transition = committedTransition;
+    const current = () => transition === committedTransition && isCurrentMount() && options.isVisible();
     try {
-      await options.controller.resume();
+      await options.deliverVisibility(async () => {
+        if (isCurrentMount()) await options.controller.resume();
+      });
     } catch {
       if (current()) options.onResumeFailed();
       return;
@@ -80,21 +117,33 @@ export function bindMcpAppCardRetention(options: {
       if (options.isVisible()) {
         cancel();
         options.setRetained(false);
-        if (needsResume) {
-          needsResume = false;
-          void resume();
-        }
         return;
       }
       const tag = active ?? { owner, caller: 'renderer:window', viewId: options.viewId, mount, generation: ++generation };
       active = tag;
       const { entry, suspend: pause } = scheduler.observe(tag, visibility, lastInteractionAt);
       if (active !== tag) return;
-      if (!entry) active = undefined;
+      if (!entry) {
+        active = undefined;
+        pendingSuspend = undefined;
+      }
       options.setRetained(!!entry);
       if (entry && pause !== undefined) {
+        pendingSuspend = () => { void suspend(tag, entry, pause, visibility.localPlugin); };
+      }
+    },
+    commitVisibility(visible: boolean) {
+      if (!isCurrentMount()) return;
+      if (visible && needsResume) {
+        committedTransition++;
+        needsResume = false;
+        void resume();
+      } else if (!visible && pendingSuspend) {
+        const start = pendingSuspend;
+        pendingSuspend = undefined;
+        committedTransition++;
         needsResume = true;
-        void suspend(tag, entry, pause, visibility.localPlugin);
+        start();
       }
     },
     hiddenActivity() {
