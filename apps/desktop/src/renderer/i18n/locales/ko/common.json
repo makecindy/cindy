@@ -21541,6 +21541,48 @@
       "imagePreview": {
         "loadFailed": "이미지를 불러올 수 없습니다",
         "viewLarge": "크게 보기"
+      },
+      "changes": {
+        "title": "변경 사항",
+        "toggle": "변경 사항 보기",
+        "toggleWithCount_other": "변경 사항 보기 (파일 {{count}}개 변경됨)",
+        "exit": "변경 사항 보기 종료",
+        "filterPlaceholder": "변경 사항 필터",
+        "filterEmpty": "일치하는 변경 사항 없음",
+        "groupChanges": "변경 사항",
+        "groupStaged": "스테이지됨",
+        "status": {
+          "modified": "수정됨",
+          "added": "추가됨",
+          "deleted": "삭제됨",
+          "untracked": "추적 안 됨",
+          "renamed": "이름 변경됨",
+          "copied": "복사됨",
+          "typechange": "유형 변경됨",
+          "unmerged": "충돌 있음",
+          "unknown": "변경됨"
+        },
+        "emptyTitle": "변경 사항 없음",
+        "emptyDesc": "이 폴더에는 커밋되지 않은 변경 사항이 없습니다.",
+        "loading": "변경 사항 읽는 중…",
+        "errorTitle": "변경 사항 읽기 실패",
+        "refreshError": "새로고침 실패. 이전 목록을 표시합니다.",
+        "selectFile": "차이를 볼 변경된 파일을 선택하세요",
+        "diffLoading": "차이 읽는 중…",
+        "diffError": "차이 읽기 실패: {{message}}",
+        "diffGone": "이 파일에는 더 이상 변경 사항이 없습니다",
+        "sideOriginal": "변경 전",
+        "sideModified": "변경 후",
+        "viewModeAria": "차이 보기 방식",
+        "viewMode": {
+          "split": "분할",
+          "unified": "통합"
+        },
+        "wordWrap": "자동 줄 바꿈",
+        "openFile": "파일 열기",
+        "closeTab": "변경 사항 보기 닫기",
+        "scopeDriftTitle": "작업이 마지막으로 다른 폴더에서 진행됐어요",
+        "scopeDriftDesc": "최근 변경은 여기가 아니라 아래 폴더에 있습니다:"
       }
     },
     "search": {

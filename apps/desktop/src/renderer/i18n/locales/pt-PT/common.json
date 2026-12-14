@@ -21934,7 +21934,51 @@
         "loadFailed": "Falha ao carregar a imagem",
         "viewLarge": "Ver em tamanho real"
       },
-      "activeSessionCount_many": "{{count}} tarefas ativas"
+      "activeSessionCount_many": "{{count}} tarefas ativas",
+      "changes": {
+        "title": "Alterações",
+        "toggle": "Ver alterações",
+        "toggleWithCount_one": "Ver alterações ({{count}} ficheiro alterado)",
+        "toggleWithCount_many": "Ver alterações ({{count}} ficheiros alterados)",
+        "toggleWithCount_other": "Ver alterações ({{count}} ficheiros alterados)",
+        "exit": "Sair das alterações",
+        "filterPlaceholder": "Filtrar alterações",
+        "filterEmpty": "Nenhuma alteração correspondente",
+        "groupChanges": "Alterações",
+        "groupStaged": "Preparadas",
+        "status": {
+          "modified": "Modificado",
+          "added": "Adicionado",
+          "deleted": "Eliminado",
+          "untracked": "Não controlado",
+          "renamed": "Nome alterado",
+          "copied": "Copiado",
+          "typechange": "Tipo alterado",
+          "unmerged": "Conflito",
+          "unknown": "Alterado"
+        },
+        "emptyTitle": "Sem alterações",
+        "emptyDesc": "Esta pasta não tem alterações por confirmar.",
+        "loading": "A ler alterações…",
+        "errorTitle": "Falha ao ler alterações",
+        "refreshError": "Falha ao atualizar. A mostrar a lista anterior.",
+        "selectFile": "Selecione um ficheiro alterado para ver as diferenças",
+        "diffLoading": "A ler diferenças…",
+        "diffError": "Falha ao ler a diferença: {{message}}",
+        "diffGone": "Este ficheiro já não tem alterações",
+        "sideOriginal": "Antes",
+        "sideModified": "Depois",
+        "viewModeAria": "Esquema das diferenças",
+        "viewMode": {
+          "split": "Lado a lado",
+          "unified": "Unificado"
+        },
+        "wordWrap": "Quebra automática de linha",
+        "openFile": "Abrir ficheiro",
+        "closeTab": "Fechar vista de alterações",
+        "scopeDriftTitle": "A tarefa trabalhou pela última vez noutra pasta",
+        "scopeDriftDesc": "As últimas alterações não estão aqui, mas em:"
+      }
     },
     "search": {
       "open": "Pesquisar",

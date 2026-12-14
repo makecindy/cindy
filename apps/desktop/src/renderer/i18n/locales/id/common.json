@@ -21640,6 +21640,48 @@
       "imagePreview": {
         "loadFailed": "Gagal memuat gambar",
         "viewLarge": "Lihat ukuran penuh"
+      },
+      "changes": {
+        "title": "Perubahan",
+        "toggle": "Lihat perubahan",
+        "toggleWithCount_other": "Lihat perubahan ({{count}} berkas berubah)",
+        "exit": "Keluar dari tampilan perubahan",
+        "filterPlaceholder": "Saring perubahan",
+        "filterEmpty": "Tidak ada perubahan yang cocok",
+        "groupChanges": "Perubahan",
+        "groupStaged": "Staged",
+        "status": {
+          "modified": "Diubah",
+          "added": "Ditambahkan",
+          "deleted": "Dihapus",
+          "untracked": "Belum dilacak",
+          "renamed": "Diganti nama",
+          "copied": "Disalin",
+          "typechange": "Tipe diubah",
+          "unmerged": "Berkonflik",
+          "unknown": "Berubah"
+        },
+        "emptyTitle": "Belum ada perubahan",
+        "emptyDesc": "Folder ini tidak punya perubahan yang belum di-commit.",
+        "loading": "Membaca perubahan…",
+        "errorTitle": "Gagal membaca perubahan",
+        "refreshError": "Gagal memuat ulang. Menampilkan daftar sebelumnya.",
+        "selectFile": "Pilih berkas yang berubah untuk melihat diff-nya",
+        "diffLoading": "Membaca diff…",
+        "diffError": "Gagal membaca diff: {{message}}",
+        "diffGone": "Berkas ini sudah tidak memiliki perubahan",
+        "sideOriginal": "Sebelum",
+        "sideModified": "Sesudah",
+        "viewModeAria": "Tata letak diff",
+        "viewMode": {
+          "split": "Split",
+          "unified": "Unified"
+        },
+        "wordWrap": "Word wrap",
+        "openFile": "Buka berkas",
+        "closeTab": "Tutup tampilan perubahan",
+        "scopeDriftTitle": "Tugas terakhir bekerja di folder lain",
+        "scopeDriftDesc": "Perubahan terakhir tidak ada di sini, melainkan di:"
       }
     },
     "search": {

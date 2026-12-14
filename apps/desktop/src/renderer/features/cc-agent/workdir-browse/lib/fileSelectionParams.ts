@@ -1,8 +1,10 @@
+import { exitChangesView } from '../changes/changesParams';
+
 export function buildNormalFileSelectionParams(
   prev: URLSearchParams,
   relPath: string,
 ): URLSearchParams {
-  const next = new URLSearchParams(prev);
+  const next = exitChangesView(prev);
   next.set('file', relPath);
   next.delete('search');
   next.delete('line');

@@ -21675,6 +21675,49 @@
       "imagePreview": {
         "loadFailed": "Failed to load image",
         "viewLarge": "View full size"
+      },
+      "changes": {
+        "title": "Changes",
+        "toggle": "View changes",
+        "toggleWithCount_one": "View changes ({{count}} changed file)",
+        "toggleWithCount_other": "View changes ({{count}} changed files)",
+        "exit": "Exit changes",
+        "filterPlaceholder": "Filter changes",
+        "filterEmpty": "No matching changes",
+        "groupChanges": "Changes",
+        "groupStaged": "Staged",
+        "status": {
+          "modified": "Modified",
+          "added": "Added",
+          "deleted": "Deleted",
+          "untracked": "Untracked",
+          "renamed": "Renamed",
+          "copied": "Copied",
+          "typechange": "Type changed",
+          "unmerged": "Conflict",
+          "unknown": "Changed"
+        },
+        "emptyTitle": "No changes",
+        "emptyDesc": "This folder has no uncommitted changes.",
+        "loading": "Reading changes…",
+        "errorTitle": "Couldn’t read changes",
+        "refreshError": "Refresh failed. Showing the previous list.",
+        "selectFile": "Select a changed file to see its diff",
+        "diffLoading": "Reading diff…",
+        "diffError": "Couldn’t read the diff: {{message}}",
+        "diffGone": "This file no longer has changes",
+        "sideOriginal": "Before",
+        "sideModified": "After",
+        "viewModeAria": "Diff layout",
+        "viewMode": {
+          "split": "Side by side",
+          "unified": "Inline"
+        },
+        "wordWrap": "Word wrap",
+        "openFile": "Open file",
+        "closeTab": "Close changes view",
+        "scopeDriftTitle": "The session last worked in another folder",
+        "scopeDriftDesc": "Its latest changes are not here but in:"
       }
     },
     "search": {

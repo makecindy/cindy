@@ -46,6 +46,17 @@ import { toOsAbsolutePath } from './lib/fileMeta';
 import { SearchPanel } from './search/SearchPanel';
 import { registerProjectSearchEscape } from './search/projectSearchEscape';
 import { useProjectSearch } from './search/hooks/useProjectSearch';
+import { ChangesPanel } from './changes/ChangesPanel';
+import { ChangesToggleButton } from './changes/ChangesToggleButton';
+import {
+  clearChangeSelection,
+  enterChangesView,
+  exitChangesView,
+  isChangesView,
+  readChangeSelection,
+  selectChange,
+  type ChangeSelection,
+} from './changes/changesParams';
 
 const log = createLogger('cc-agent.workdir-browse.sidebar');
 
@@ -154,6 +165,9 @@ export function WorkdirBrowseSidebar({
   );
 
   const selectedPath = searchParams.get('file');
+  const changesActive = isChangesView(searchParams);
+  const changesVisible = changesActive && mode !== 'search';
+  const changeSelection = readChangeSelection(searchParams);
 
   useEffect(() => {
     if (lastRestoredWorkdirRef.current === workdir) return;
@@ -230,6 +244,38 @@ export function WorkdirBrowseSidebar({
   const handleToggleSearchMode = useCallback(() => {
     setMode((m) => (m === 'search' ? 'tree' : 'search'));
   }, []);
+
+  const handleToggleChanges = useCallback(async () => {
+    if (!(await confirmSwitchAway(currentSelectedFile, null))) return;
+    setSearchParams((prev) => enterChangesView(prev), { replace: true });
+  }, [confirmSwitchAway, currentSelectedFile, setSearchParams]);
+
+  const handleExitChanges = useCallback(() => {
+    setSearchParams((prev) => exitChangesView(prev), { replace: true });
+  }, [setSearchParams]);
+
+  const changesToggleRef = useRef<HTMLButtonElement | null>(null);
+  const changesWereActive = useRef(false);
+  useEffect(() => {
+    if (changesActive) {
+      changesWereActive.current = true;
+      return;
+    }
+    if (!changesWereActive.current) return;
+    changesWereActive.current = false;
+    if (document.activeElement === null || document.activeElement === document.body) {
+      changesToggleRef.current?.focus();
+    }
+  }, [changesActive]);
+
+  const handleChangeSelect = useCallback(
+    (selection: ChangeSelection | null) => {
+      setSearchParams((prev) => (selection ? selectChange(prev, selection) : clearChangeSelection(prev)), {
+        replace: true,
+      });
+    },
+    [setSearchParams],
+  );
 
   const handleCollapseAll = useCallback(() => {
     tree.collapseAll();
@@ -519,9 +565,13 @@ export function WorkdirBrowseSidebar({
       </div>
 
       <div className="flex items-center justify-between pt-2 pb-1 pl-6 pr-3">
-        {mode === 'search' ? (
+        {changesActive || mode === 'search' ? (
           <div className="flex min-w-0 items-center gap-2">
-            <span className="text-sm font-medium text-foreground">{t('ccAgent.workdirBrowse.searchPanel.headingSearch')}</span>
+            <span className="text-sm font-medium text-foreground">
+              {changesVisible
+                ? t('ccAgent.workdirBrowse.changes.title')
+                : t('ccAgent.workdirBrowse.searchPanel.headingSearch')}
+            </span>
             <span className="min-w-0 truncate text-11 text-sidebar-muted">
               {displayName}
             </span>
@@ -576,17 +626,26 @@ export function WorkdirBrowseSidebar({
         )}
         <div className="flex shrink-0 items-center gap-1.5">
           <FileTreeHeaderActions
-            mode={mode}
+            mode={changesVisible ? 'changes' : mode}
             onToggleSearch={handleToggleSearchMode}
             onCollapseAll={handleCollapseAll}
             onRefresh={handleRefresh}
             ignoredDirsUnsupported={tree.showIgnoredDirsSupported === false}
+            changesToggle={
+              <ChangesToggleButton
+                sessionId={sessionId}
+                deviceId={deviceId}
+                onToggle={() => void handleToggleChanges()}
+                buttonRef={changesToggleRef}
+              />
+            }
+            onExitChanges={handleExitChanges}
           />
         </div>
       </div>
 
       <div className="min-h-0 flex-1">
-        <div className={cn('flex h-full flex-col', mode !== 'tree' && 'hidden')}>
+        <div className={cn('flex h-full flex-col', (changesActive || mode !== 'tree') && 'hidden')}>
           <FileFilterInput value={filterQuery} onChange={setFilterQuery} />
           {filterQuery ? (
             <FilterResultList
@@ -620,6 +679,17 @@ export function WorkdirBrowseSidebar({
               renamingPath={renamingPath}
               onRenameSubmit={handleRenameSubmit}
               onRenameCancel={handleRenameCancel}
+            />
+          )}
+        </div>
+        <div className={cn('h-full', changesVisible ? 'block' : 'hidden')}>
+          {changesActive && (
+            <ChangesPanel
+              sessionId={sessionId}
+              deviceId={deviceId}
+              workdir={workdir}
+              selection={changeSelection}
+              onSelect={handleChangeSelect}
             />
           )}
         </div>

@@ -21677,6 +21677,49 @@
       "imagePreview": {
         "loadFailed": "Bild konnte nicht geladen werden",
         "viewLarge": "In voller Größe anzeigen"
+      },
+      "changes": {
+        "title": "Änderungen",
+        "toggle": "Änderungen anzeigen",
+        "toggleWithCount_one": "Änderungen anzeigen ({{count}} geänderte Datei)",
+        "toggleWithCount_other": "Änderungen anzeigen ({{count}} geänderte Dateien)",
+        "exit": "Änderungsansicht schließen",
+        "filterPlaceholder": "Änderungen filtern",
+        "filterEmpty": "Keine passenden Änderungen",
+        "groupChanges": "Änderungen",
+        "groupStaged": "Gestagt",
+        "status": {
+          "modified": "Geändert",
+          "added": "Hinzugefügt",
+          "deleted": "Gelöscht",
+          "untracked": "Nicht versioniert",
+          "renamed": "Umbenannt",
+          "copied": "Kopiert",
+          "typechange": "Typ geändert",
+          "unmerged": "Konflikt",
+          "unknown": "Geändert"
+        },
+        "emptyTitle": "Keine Änderungen",
+        "emptyDesc": "Dieser Ordner enthält keine nicht committeten Änderungen.",
+        "loading": "Änderungen werden gelesen…",
+        "errorTitle": "Änderungen konnten nicht gelesen werden",
+        "refreshError": "Aktualisierung fehlgeschlagen. Die vorherige Liste wird angezeigt.",
+        "selectFile": "Wähle eine geänderte Datei, um ihren Diff anzuzeigen",
+        "diffLoading": "Diff wird gelesen…",
+        "diffError": "Diff konnte nicht gelesen werden: {{message}}",
+        "diffGone": "Diese Datei hat keine Änderungen mehr",
+        "sideOriginal": "Vorher",
+        "sideModified": "Nachher",
+        "viewModeAria": "Diff-Anordnung",
+        "viewMode": {
+          "split": "Nebeneinander",
+          "unified": "Vereinigt"
+        },
+        "wordWrap": "Zeilenumbruch",
+        "openFile": "Datei öffnen",
+        "closeTab": "Änderungsansicht schließen",
+        "scopeDriftTitle": "Die Aufgabe hat zuletzt in einem anderen Ordner gearbeitet",
+        "scopeDriftDesc": "Die letzten Änderungen liegen nicht hier, sondern in:"
       }
     },
     "search": {

@@ -89,9 +89,12 @@ describe('workdir browse remote safety', () => {
 
   it('routes remote sessions through the remote file-service instead of local fs', () => {
     expect(routeSource).toContain('const remoteHostId = deviceId ? null : currentSession?.remoteHostId ?? null');
-    expect(routeSource).toContain('useFileContent(browsableWorkdir, selectedPath, remoteHostId, deviceId)');
+    expect(routeSource).toContain('useFileContent(browsableWorkdir, changesActive ? null : selectedPath, remoteHostId, deviceId)');
     expect(routeSource).toContain('remoteHostId={remoteHostId}');
     expect(routeSource).toContain('deviceId={deviceId}');
+    expect(routeSource).toMatch(
+      /useReviewFileDiff\(\s*sessionId \?\? null,\s*changeSelection,\s*0,\s*deviceId,\s*browsableWorkdir,\s*changesActive,?\s*\)/,
+    );
     const treeCall = sidebarBrowseSource.match(/useFileTree\(\{[^}]*\}/)?.[0] ?? '';
     expect(treeCall).toContain('workdir');
     expect(treeCall).toContain('remoteHostId');
