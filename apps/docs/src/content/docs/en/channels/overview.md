@@ -31,7 +31,7 @@ Save the connection, then send the bot a direct message such as “Reply: connec
 
 ## Enable cards for a custom Feishu or Lark bot
 
-Open **Enable card permissions** from the connection card in Settings or the companion’s Channels page. In the developer console, enable **Create and Update Cards**. To use card buttons, open **Configure card callbacks**, select a persistent connection, and add the card interaction callback. Follow the console instructions under **Manage versions** to publish a new version and wait for approval if required.
+Open **Manage permissions** and expand the **Permission setup guide** on the connection card in Settings or the companion’s Channels page. Copy the recommended JSON, paste it under Batch import/export scopes → Import, and apply for the scopes you need. Request group message history separately if you use it. For card buttons, open **Configure card callbacks**, select a persistent connection, and add `card.action.trigger`. Follow the console instructions under **Manage versions** to publish a new version.
 
 ## What if an engine cannot confirm permissions in a Telegram group?
 

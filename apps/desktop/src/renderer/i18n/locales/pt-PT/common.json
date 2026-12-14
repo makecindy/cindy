@@ -4315,6 +4315,8 @@
         "close": "Fechar",
         "title": "Tarefas que utilizam {{provider}}",
         "routeTitle": "Tarefas nesta rota que utilizam {{provider}}",
+        "routeTotalTitle": "Tarefas da rota {{provider}}",
+        "otherRouteSources": "Outras fontes",
         "total_many": "Total de {{count}}",
         "total_one": "Total de {{count}}",
         "total_other": "Total de {{count}}",
@@ -5685,11 +5687,23 @@
         "cardActionHintAction": "Abrir a consola de programador do {{service}}"
       },
       "cardSetup": {
-        "permission": "Ativar permissão de cartões",
+        "permission": "Gerir permissões",
+        "guide": "Configurar permissões",
+        "importHint": "Em Permissões, escolha a importação em lote e selecione Importar. Cole o JSON e peça as permissões necessárias.",
+        "copyJson": "Copiar JSON de permissões",
+        "copied": "JSON de permissões copiado",
+        "copyFailed": "Não foi possível copiar o JSON de permissões",
+        "scope0": "Ler mensagens diretas",
+        "scope1": "Receber menções em grupos",
+        "scope2": "Enviar mensagens como bot",
+        "scope3": "Criar e atualizar cartões",
+        "scope4": "Verificar os membros do grupo antes de enviar cartões",
+        "historyHint": "Peça o histórico do grupo separadamente. Geralmente é necessária a aprovação de um administrador.",
+        "historyLink": "Pedir acesso ao histórico do grupo",
+        "callbackHint": "Guarde as credenciais do bot, escolha uma ligação persistente nas definições de callback e adicione o callback de interação com cartões.",
         "callback": "Configurar callbacks de cartões",
         "version": "Gerir versões",
-        "releaseHint": "Siga as instruções da consola para publicar uma nova versão e aguarde a aprovação, se necessário.",
-        "permissionStep": "Para enviar cartões, ative a permissão para criar e atualizar cartões (cardkit:card:write)."
+        "releaseHint": "Siga as instruções da consola para publicar uma nova versão e aguarde a aprovação, se necessário."
       }
     },
     "wechatBot": {
@@ -24587,7 +24601,7 @@
       "appendMembers_other": "Adicionar {{count}} membros",
       "localComputerDescription": "Local · Este computador",
       "leadAssignsWork": "Lead atribui todo o trabalho",
-      "anotherComputerHint": "Escolhe um computador para adicionar um membro",
+      "anotherComputerHint": "Escolhe onde adicionar um membro",
       "onlyThisComputer": "Só há um computador disponível. Todos os membros são executados nele.",
       "emptyTeam": "Ainda não há membros",
       "taskDirectory": "Diretório da tarefa",

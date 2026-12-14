@@ -4199,6 +4199,8 @@
         "close": "闔",
         "title": "方用 {{provider}} 之差事",
         "routeTitle": "此路由中方用 {{provider}} 之差事",
+        "routeTotalTitle": "「{{provider}}」之路由諸務",
+        "otherRouteSources": "其餘來源",
         "total_other": "凡 {{count}} 件",
         "menu": "在用之差事",
         "activeGroup_other": "方動 <qty>{{count}}</qty>",
@@ -5546,11 +5548,23 @@
         "cardActionHintAction": "啟 {{service}} 開發者後台"
       },
       "cardSetup": {
-        "permission": "開卡片權限",
+        "permission": "權限管理",
+        "guide": "設權限之法",
+        "importHint": "於「權限管理」擇「批次匯入／匯出權限」→「匯入」，貼入 JSON，再點「申請開通」。",
+        "copyJson": "複製權限 JSON",
+        "copied": "權限 JSON 已複製",
+        "copyFailed": "未能複製權限 JSON",
+        "scope0": "讀取私聊訊息",
+        "scope1": "接收群聊 @ 訊息",
+        "scope2": "以機器人身分發訊",
+        "scope3": "建立與更新卡片",
+        "scope4": "群中發卡前核驗成員",
+        "historyHint": "讀群聊舊訊須另行申請，通常待管理員審允。",
+        "historyLink": "申請讀群聊舊訊",
+        "callbackHint": "存機器人憑證後，於回呼設定擇長連線，新增卡片互動回傳。",
         "callback": "設卡片回呼",
         "version": "理版本",
-        "releaseHint": "依後台之示發布新版，須審則俟其通過。",
-        "permissionStep": "發卡還須開「建立與更新卡片」（cardkit:card:write）權限。"
+        "releaseHint": "依後台之示發布新版，須審則俟其通過。"
       }
     },
     "wechatBot": {
@@ -24166,7 +24180,7 @@
       "appendMembers_other": "增 {{count}} 人",
       "localComputerDescription": "本機 · 此機",
       "leadAssignsWork": "皆由 Lead 分事",
-      "anotherComputerHint": "擇一機以增員",
+      "anotherComputerHint": "擇機增員",
       "onlyThisComputer": "今惟一機可用，諸員皆運行於其上",
       "emptyTeam": "尚無成員",
       "taskDirectory": "任務目錄",

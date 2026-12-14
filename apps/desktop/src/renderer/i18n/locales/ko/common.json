@@ -4199,6 +4199,8 @@
         "close": "닫기",
         "title": "{{provider}} 사용 중인 작업",
         "routeTitle": "이 경로에서 {{provider}} 사용 중인 작업",
+        "routeTotalTitle": "{{provider}} 라우트의 작업",
+        "otherRouteSources": "기타 소스",
         "total_other": "총 {{count}}개",
         "menu": "사용 중인 작업",
         "activeGroup_other": "활성 <qty>{{count}}</qty>개",
@@ -5546,11 +5548,23 @@
         "cardActionHintAction": "{{service}} 개발자 콘솔 열기"
       },
       "cardSetup": {
-        "permission": "카드 권한 활성화",
+        "permission": "권한 관리",
+        "guide": "권한 설정 가이드",
+        "importHint": "권한 관리에서 일괄 가져오기/내보내기 → 가져오기를 선택하세요. JSON을 붙여넣고 필요한 권한을 신청하세요.",
+        "copyJson": "권한 JSON 복사",
+        "copied": "권한 JSON을 복사했어요",
+        "copyFailed": "권한 JSON을 복사할 수 없어요",
+        "scope0": "개인 메시지 읽기",
+        "scope1": "그룹 멘션 받기",
+        "scope2": "봇으로 메시지 보내기",
+        "scope3": "카드 만들기 및 업데이트",
+        "scope4": "카드 전송 전에 그룹 멤버 확인",
+        "historyHint": "그룹 기록은 별도로 신청하세요. 일반적으로 관리자 승인이 필요해요.",
+        "historyLink": "그룹 기록 읽기 권한 신청",
+        "callbackHint": "봇 인증 정보를 저장한 뒤 콜백 설정에서 지속 연결을 선택하고 카드 상호작용 콜백을 추가하세요.",
         "callback": "카드 콜백 설정",
         "version": "버전 관리",
-        "releaseHint": "콘솔 안내에 따라 새 버전을 게시하고, 심사가 필요한 경우 승인을 기다리세요.",
-        "permissionStep": "카드를 보내려면 카드 만들기 및 업데이트 권한(cardkit:card:write)도 활성화하세요."
+        "releaseHint": "콘솔 안내에 따라 새 버전을 게시하고, 심사가 필요한 경우 승인을 기다리세요."
       }
     },
     "wechatBot": {
@@ -24166,7 +24180,7 @@
       "appendMembers_other": "{{count}}명 추가",
       "localComputerDescription": "로컬 · 이 컴퓨터",
       "leadAssignsWork": "모든 작업은 Lead가 배정합니다",
-      "anotherComputerHint": "컴퓨터를 선택하여 멤버 추가",
+      "anotherComputerHint": "컴퓨터를 선택해 구성원 추가",
       "onlyThisComputer": "사용할 수 있는 컴퓨터가 한 대뿐입니다. 모든 멤버가 같은 컴퓨터에서 실행됩니다.",
       "emptyTeam": "아직 멤버가 없습니다",
       "taskDirectory": "작업 디렉터리",

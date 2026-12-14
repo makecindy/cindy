@@ -4199,6 +4199,8 @@
         "close": "關閉",
         "title": "正在使用 {{provider}} 的任務",
         "routeTitle": "這條路由裡正在用 {{provider}} 的任務",
+        "routeTotalTitle": "「{{provider}}」路由的任務",
+        "otherRouteSources": "其他來源",
         "total_other": "共 {{count}} 個",
         "menu": "正在使用的任務",
         "activeGroup_other": "活躍中 <qty>{{count}}</qty>",
@@ -5546,11 +5548,23 @@
         "cardActionHintAction": "開啟 {{service}} 開發者後台"
       },
       "cardSetup": {
-        "permission": "開通卡片權限",
+        "permission": "權限管理",
+        "guide": "權限設定指南",
+        "importHint": "在「權限管理」選擇「批次匯入／匯出權限」→「匯入」，貼上 JSON，再點選「申請開通」。",
+        "copyJson": "複製權限 JSON",
+        "copied": "已複製權限 JSON",
+        "copyFailed": "無法複製權限 JSON",
+        "scope0": "讀取私聊訊息",
+        "scope1": "接收群聊 @ 訊息",
+        "scope2": "以機器人身分傳送訊息",
+        "scope3": "建立與更新卡片",
+        "scope4": "在群組傳送卡片前確認成員",
+        "historyHint": "讀取群聊記錄須另外申請，通常需要管理員核准。",
+        "historyLink": "申請讀取群聊記錄",
+        "callbackHint": "儲存機器人憑證後，在回呼設定中選擇長連線並新增卡片互動回傳。",
         "callback": "設定卡片回呼",
         "version": "管理版本",
-        "releaseHint": "依後台提示發布新版本，如需審核請等待通過。",
-        "permissionStep": "傳送卡片還需開通「建立與更新卡片」（cardkit:card:write）權限。"
+        "releaseHint": "依後台提示發布新版本，如需審核請等待通過。"
       }
     },
     "wechatBot": {
@@ -24166,7 +24180,7 @@
       "appendMembers_other": "新增 {{count}} 人",
       "localComputerDescription": "本機 · 這台電腦",
       "leadAssignsWork": "都由 Lead 分派工作",
-      "anotherComputerHint": "選一台電腦來加入成員",
+      "anotherComputerHint": "選擇電腦新增成員",
       "onlyThisComputer": "只有一台電腦可用，成員都在同一台電腦上執行",
       "emptyTeam": "尚無成員",
       "taskDirectory": "任務目錄",

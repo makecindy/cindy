@@ -190,7 +190,7 @@ function normalizeStderrLine(line: string): string {
 }
 
 const NORMALIZE_ORPHAN_OUTPUT_RE =
-  /^Orphan (?:function call|custom tool call|tool search) output for call id:\s*\S+/;
+  /^Orphan (?:function call|custom tool call|tool search) output for call id:\s*\S+$/;
 
 const DELETE_FAILURE_RE = /^fail to delete session(?::\s*|$)/i;
 const ALREADY_CLOSED_SESSION_RE =
@@ -199,13 +199,20 @@ const CLOSED_CONNECTION_RE = /^(?:connection refused|channel closed|broken pipe|
 const SERVICE_CLOSE_RE = /^(?:fail to close sink|failed to close session)(?::\s*|$)/i;
 const CLOSED_SERVICE_RE = /^(?:channel closed|broken pipe)(?: \(os error \d+\))?$/i;
 
+function hasNoExtraTracingFields(event: RustTracingEvent): boolean {
+  const keys = Object.keys(event.fields);
+  return event.format === 'text'
+    ? keys.length === 0
+    : keys.length === 1 && keys[0] === 'message';
+}
+
 function isBenignCodexStderrNoise(event: RustTracingEvent, closing: boolean): boolean {
   const { target, message } = event;
+  if (target === 'codex_core::context_manager::normalize' || target === 'codex_core::util') {
+    return hasNoExtraTracingFields(event) && NORMALIZE_ORPHAN_OUTPUT_RE.test(message);
+  }
   const details = [readRustTracingField(event, 'e'), readRustTracingField(event, 'error')]
     .filter((value) => value !== undefined);
-  if (target === 'codex_core::context_manager::normalize') {
-    return details.length === 0 && NORMALIZE_ORPHAN_OUTPUT_RE.test(message);
-  }
 
   if (target === 'rmcp::transport::streamable_http_client') {
     const failure = DELETE_FAILURE_RE.exec(message);

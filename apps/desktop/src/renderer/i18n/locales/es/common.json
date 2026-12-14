@@ -4315,6 +4315,8 @@
         "close": "Cerrar",
         "title": "Tareas que usan {{provider}}",
         "routeTitle": "Tareas de esta ruta que usan {{provider}}",
+        "routeTotalTitle": "Tareas de la ruta {{provider}}",
+        "otherRouteSources": "Otras fuentes",
         "total_many": "{{count}} en total",
         "total_one": "{{count}} en total",
         "total_other": "{{count}} en total",
@@ -5685,11 +5687,23 @@
         "cardActionHintAction": "Abrir la consola de desarrollo de {{service}}"
       },
       "cardSetup": {
-        "permission": "Habilitar permisos de tarjetas",
+        "permission": "Gestionar permisos",
+        "guide": "Configurar permisos",
+        "importHint": "En Permisos, elige la importación masiva y pulsa Importar. Pega el JSON y solicita los permisos que necesites.",
+        "copyJson": "Copiar JSON de permisos",
+        "copied": "JSON de permisos copiado",
+        "copyFailed": "No se pudo copiar el JSON de permisos",
+        "scope0": "Leer mensajes directos",
+        "scope1": "Recibir menciones de grupo",
+        "scope2": "Enviar mensajes como bot",
+        "scope3": "Crear y actualizar tarjetas",
+        "scope4": "Comprobar los miembros del grupo antes de enviar tarjetas",
+        "historyHint": "Solicita el historial del grupo por separado. Normalmente requiere la aprobación de un administrador.",
+        "historyLink": "Solicitar acceso al historial del grupo",
+        "callbackHint": "Guarda las credenciales del bot, selecciona una conexión persistente en los ajustes de callbacks y añade el callback de interacción con tarjetas.",
         "callback": "Configurar callbacks de tarjetas",
         "version": "Gestionar versiones",
-        "releaseHint": "Sigue las instrucciones de la consola para publicar una versión nueva y espera la aprobación si se solicita.",
-        "permissionStep": "Para enviar tarjetas, habilita el permiso para crear y actualizar tarjetas (cardkit:card:write)."
+        "releaseHint": "Sigue las instrucciones de la consola para publicar una versión nueva y espera la aprobación si se solicita."
       }
     },
     "wechatBot": {
@@ -24587,7 +24601,7 @@
       "appendMembers_other": "Añadir {{count}} miembros",
       "localComputerDescription": "Local · Este equipo",
       "leadAssignsWork": "Lead asigna todo el trabajo",
-      "anotherComputerHint": "Elige un equipo para añadir un miembro",
+      "anotherComputerHint": "Elige dónde añadir un miembro",
       "onlyThisComputer": "Solo hay un ordenador disponible. Todos los miembros se ejecutan en él.",
       "emptyTeam": "Todavía no hay miembros",
       "taskDirectory": "Directorio de la tarea",

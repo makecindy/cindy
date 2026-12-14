@@ -15,10 +15,8 @@ import { createIntegrationCache } from '../../desktop/src/main/cindy-media/integ
 import { createTaskImageDelivery } from '../../desktop/src/main/cindy-media/taskImageDeliveryCore.js';
 import { pinBlob } from '../../desktop/src/main/cindy-media/ledger.js';
 import { createImageCacheStore } from '../../desktop/src/main/imageCacheStore.js';
-import {
-  activateImAccountBoundary, captureImAccountGeneration, deactivateImAccountBoundary,
-  waitForImAccountGenerationIdle,
-} from '../../desktop/src/main/im/accountBoundary.js';
+import { waitForImAccountGenerationIdle } from '../../desktop/src/main/im/accountBoundary.js';
+import { holdImAccountBoundary, imAccountBoundaryKey } from './agent/wave4/imAccountBoundaryOwners.js';
 import { bindingStore } from '../../desktop/src/main/im/binding.js';
 import { createHostOwnerImDefaultSettingsStore } from '../../desktop/src/main/im/defaultSettingsStoreCore.js';
 import { createImUserMessagePersistence } from '../../desktop/src/main/im/messagePersistenceCore.js';
@@ -183,7 +181,10 @@ export async function initializeHostTelegramRuntime(
 
 export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts) {
   const { input, selection, maker, owner } = ports;
+  const stamp = getActiveDataOwnerPushStamp();
+  let boundary: ReturnType<typeof holdImAccountBoundary> | undefined;
   const assertCurrent = () => {
+    boundary?.assertCurrent();
     if (!ports.isCurrent()) throwIpcError('NOT_FOUND', 'Account changed');
     ports.assertWritable();
   };
@@ -255,6 +256,7 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
     ...ports.feishuCompanions, owner, root: ports.ownerRoot, maker, check: assertCurrent, created: ports.sessionCreated,
     patch: (id, fields) => ports.publish({ type: 'session_changed', sessionId: id, patch: fields }),
   });
+  const accountKey = imAccountBoundaryKey(ports.profileDir, stamp);
   const unbindCardInput = bindFeishuCardInput(async (id, clientId, text, check, botId, guestScope, reply) => {
     const home = botId ? await ports.feishuCompanions?.cardHome(botId) : null;
     if (home === 'elsewhere') throw new Error('CARD_HOME_MOVED');
@@ -347,7 +349,7 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
     translate: key => t(key),
     sessionCreated: id => ports.sessionCreated(id),
     sessionPatched: (sessionId, patch) => ports.publish({ type: 'session_changed', sessionId, patch }),
-  });
+  }, { key: accountKey, onUnbind: () => bindingStore.resetRuntime() });
   const log = createLogger('host:telegram-runtime');
   let official: ReturnType<typeof createHostOfficialTelegramRuntime> | null = null;
   if (ports.official) {
@@ -364,6 +366,7 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
     }
   }
   const officialProjection = createOfficialConnectionProjection(official, ports.profileDir, assertCurrent, () => input.profileHoldGeneration());
+  let closed = false;
   let officialPause: Promise<void> | null = null;
   let closingGeneration: number | null = null;
   let feishu: ReturnType<typeof createHostFeishu> | null = null;
@@ -385,8 +388,10 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
   const stopIngress = () => {
     officialProjection.stop();
     bindingWrites.stop();
-    closingGeneration ??= captureImAccountGeneration();
-    deactivateImAccountBoundary();
+    if (boundary) {
+      closingGeneration = boundary.release();
+      boundary = undefined;
+    }
     officialPause ??= official?.pause().catch(() => log.warn('Official Telegram could not drain')) ?? null;
   };
   try {
@@ -419,7 +424,7 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
             if (closingGeneration !== null) await waitForImAccountGenerationIdle(closingGeneration);
             await orchestrator.disposeAllSessions();
           },
-          unregister() { orchestrator.unregister(); bindingStore.resetRuntime(); unbind(); unbindCardInput(); },
+          unregister() { orchestrator.unregister(); unbind(); unbindCardInput(); },
         };
       },
     });
@@ -541,15 +546,24 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
         return ports.official?.isCurrent() ? official?.status() : undefined;
       },
       start() {
+        if (closed) return Promise.resolve();
         return bindingWrites.start(() => {
-          activateImAccountBoundary();
-          telegram.start();
-          feishu?.start();
-          discord?.start();
-          officialPause = null;
-          official?.start();
-          officialProjection.start();
-          bindingChanges.refresh();
+          const current = getActiveDataOwnerPushStamp();
+          if (closed || stamp.dataOwnerId !== ports.ownerId || current.dataOwnerId !== stamp.dataOwnerId ||
+              current.ownerGeneration !== stamp.ownerGeneration) return bindingWrites.stop();
+          try {
+            boundary = holdImAccountBoundary(ports.profileDir, stamp);
+            telegram.start();
+            feishu?.start();
+            discord?.start();
+            officialPause = null;
+            official?.start();
+            officialProjection.start();
+            bindingChanges.refresh();
+          } catch (error) {
+            stopIngress();
+            throw error;
+          }
         });
       },
       stopIngress,
@@ -559,6 +573,7 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
         closingGeneration = null;
       },
       async close() {
+        closed = true;
         stopIngress();
         bindingChanges.close();
         await officialPause;
@@ -569,7 +584,6 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
   } catch (error) {
     try { official?.close(); } catch { log.warn('Official Telegram could not close'); }
     unbind(); unbindCardInput();
-    bindingStore.resetRuntime();
     throw error;
   }
 }

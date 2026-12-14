@@ -8,7 +8,7 @@ import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildMessageContentLayout } from '@/session/messageContentLayout';
 import { MessageListItemInViewportContext } from '@/session/messageListVisibility';
-import { useMessageHistoryPositioning } from '@/session/messageHistoryActivity';
+import { MessageHistoryPositioning, useMessageHistoryPositioning } from '@/session/messageHistoryActivity';
 import { attachmentImageDisplaySize, attachmentTileLayout, mediaThumbnailPhase, shouldAutoResolveMediaThumbnail } from '@/session/mediaThumbnail';
 import { isDesktopLocalMediaUrl, mediaLoadFailureKey } from '@/session/remoteMedia';
 import { AttachmentImageFrame, AttachmentImageRow } from '@/session/AttachmentImageRow';
@@ -150,6 +150,38 @@ describe('image frame continuity', () => {
     expect(second).toHaveBeenCalledExactlyOnceWith({ ...media, thumbnail: true }, expect.objectContaining({ forceRefresh: true }));
     expect(f.host.querySelector('[data-image]')?.getAttribute('data-image')).toBe('file:///refreshed.png');
     expect(f.frame()).toEqual(frame);
+  });
+
+  it.each(['original', 'replacement'])('defers a retained image decode failure to the returning owner with the %s source', async (source) => {
+    const f = fixture();
+    const first = vi.fn(async () => ({ url: 'file:///bad.png', previewable: true }));
+    const next = vi.fn(async () => ({ url: 'file:///fresh.png', previewable: true }));
+    const show = (active: boolean, name: string, resolver: typeof first) => act(async () => f.render(
+      <MessageHistoryPositioning.Provider value={active}>
+        <MessageListItemInViewportContext.Provider value={active}>
+          <f.MediaPreview layout={f.layout} label="image" variant="attachment" onResolveRemoteMedia={resolver}
+            media={{ kind: 'image', url: `cindy-media://blobs/${name}.png`, previewable: false }} />
+        </MessageListItemInViewportContext.Provider>
+      </MessageHistoryPositioning.Provider>,
+    ));
+    await show(true, 'original', first);
+    const decode = f.handlers.get('file:///bad.png')!;
+    await show(false, 'original', first);
+    await act(async () => decode.onError());
+    expect(first).toHaveBeenCalledOnce();
+    await show(true, source, next);
+    await act(async () => decode.onError());
+    expect(first).toHaveBeenCalledOnce();
+    expect(next).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ url: `cindy-media://blobs/${source}.png`, thumbnail: true }),
+      expect.objectContaining({ forceRefresh: source === 'original' }),
+    );
+    expect(f.host.querySelector('[data-image]')?.getAttribute('data-image')).toBe('file:///fresh.png');
+    if (source === 'original') {
+      await act(async () => f.handlers.get('file:///fresh.png')!.onError());
+      expect(next).toHaveBeenCalledOnce();
+      expect(f.host.querySelector('[data-testid="message.mediaThumbFallback"]')).not.toBeNull();
+    }
   });
 
   it('keeps the displayed image and its single forced retry across viewport changes, then defers a hidden replacement', async () => {
