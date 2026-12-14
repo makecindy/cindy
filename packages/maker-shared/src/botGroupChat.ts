@@ -611,6 +611,20 @@ function botGroupMentionReadSignature(signature: string | undefined): string {
   return hashIdx >= 0 ? signature.slice(hashIdx + 1) : '';
 }
 
+export function botGroupThreadMentionReads(signature: string | undefined, threads: readonly BotGroupThreadSummary[]) {
+  const ids = botGroupMentionReadSignature(signature);
+  if (!ids) return undefined;
+  const read = new Set(ids.split(','));
+  const unread = new Map<string, BotGroupThreadMentionSummary>();
+  for (const thread of threads) {
+    const mention = thread.lastMention;
+    if (thread.unread.mentioned && thread.unread.count > 0 && mention && !read.has(mention.messageId)) {
+      unread.set(thread.rootId, mention);
+    }
+  }
+  return { read, unread };
+}
+
 export function botGroupFollowedRootIds(signature: string | undefined): Set<string> {
   const parsed = parseThreadReadSignature(signature);
   const followed = new Set<string>();
