@@ -9,6 +9,10 @@ export const MANAGED_PROFILE = 'Cindy';
 
 export const REAL_MANAGED_PROFILE = 'Cindy-real';
 
+export function customManagedProfileName(profileId: string): string {
+  return `Cindy-custom-${profileId}`;
+}
+
 const DEFAULT_PROFILE_COLOR = '#00D9C5';
 
 const MANAGED_DRIVER = 'openclaw' as const;
@@ -18,9 +22,11 @@ export const MANAGED_CDP_PORT = 18800;
 export function managedBrowserGuardIdentity(input: {
   runtimeDir: string;
   useRealProfile: boolean;
+  customProfileId?: string;
   cdpPort?: number;
 }): { cdpHttpUrl: string; managedUserDataDir: string } {
-  const profile = input.useRealProfile ? REAL_MANAGED_PROFILE : MANAGED_PROFILE;
+  const profile = input.customProfileId ? customManagedProfileName(input.customProfileId)
+    : input.useRealProfile ? REAL_MANAGED_PROFILE : MANAGED_PROFILE;
   const cdpPort = input.cdpPort ?? MANAGED_CDP_PORT;
   return {
     cdpHttpUrl: `http://127.0.0.1:${cdpPort}`,
@@ -35,6 +41,7 @@ export interface ManagedBrowserConfigOptions {
   proxyAllowedHostnames?: readonly string[];
   useRealProfile?: boolean;
   executablePath?: string;
+  customBrowser?: { executablePath: string; profileId: string };
   cdpPort?: number;
 }
 
@@ -103,9 +110,11 @@ function proxyServerToPacDirective(proxyServer: string): string {
 export function buildManagedConfig(options: ManagedBrowserConfigOptions = {}): BrowserRuntimeConfig {
   const route = parseBrowserProxyServer(options.proxyServer, options.proxyAllowedHostnames);
   const proxyServer = route.mode === 'proxied' ? route.server : undefined;
-  const useRealProfile = options.useRealProfile === true;
-  const defaultProfile = useRealProfile ? REAL_MANAGED_PROFILE : MANAGED_PROFILE;
-  const executablePath = options.executablePath;
+  const custom = options.customBrowser;
+  const useRealProfile = !custom && options.useRealProfile === true;
+  const defaultProfile = custom ? customManagedProfileName(custom.profileId)
+    : useRealProfile ? REAL_MANAGED_PROFILE : MANAGED_PROFILE;
+  const executablePath = custom?.executablePath ?? options.executablePath;
   const cdpPort = options.cdpPort ?? MANAGED_CDP_PORT;
   return {
     browser: {
@@ -113,10 +122,11 @@ export function buildManagedConfig(options: ManagedBrowserConfigOptions = {}): B
       defaultProfile,
       headless: options.headless ?? false,
       ...(executablePath ? { executablePath } : {}),
+      ...(custom ? { spawnWithoutShell: true } : {}),
       extraArgs: [
         ...(options.useMockKeychain ? ['--use-mock-keychain'] : []),
         '--restore-last-session',
-        ...(useRealProfile ? ['--allow-browser-signin=false'] : []),
+        ...(useRealProfile || custom ? ['--allow-browser-signin=false'] : []),
         ...(proxyServer ? buildProxyLaunchArgs(proxyServer, route.allowedHostnames) : []),
       ],
       ssrfPolicy: route.mode === 'proxied'

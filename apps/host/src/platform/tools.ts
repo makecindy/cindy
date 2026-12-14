@@ -48,6 +48,7 @@ export function createHostPlatformTools(options: {
     openPath: async () => { throw new Error('UNSUPPORTED_CAPABILITY: Host has no folder window'); } });
   const browser = createBrowserRuntime({ tempDir: () => os.tmpdir(), settings, managedLaunch: options.managedLaunch, recipes: { ...loader, ...writer },
     secretIo: options.secretIo,
+    customBrowserStore: null,
     createEmbeddedBackend: options.createEmbeddedBackend ?? (options.client ? (() => {
       const executorKey = randomUUID();
       const lifetime = new AbortController();

@@ -10,6 +10,7 @@ import { CHROME_STDERR_HINT_MAX_CHARS } from '../_generated/extension/src/browse
 import { readChromeVersion, type ChromeVersion } from '../_generated/extension/src/browser/chrome.diagnostics.js';
 import { resolveBrowserConfig, resolveProfile } from '../_generated/extension/src/browser/config.js';
 import { ensureOutputDirectory } from '../_generated/extension/src/browser/output-directories.js';
+import { runWithManagedLaunchGuard } from '../shim/managed-launch-guard.js';
 
 vi.mock('node:child_process', async (original) => ({
   ...await original<typeof import('node:child_process')>(),
@@ -73,10 +74,11 @@ class FakeChrome extends EventEmitter {
 }
 let children: FakeChrome[];
 
-function launch(executablePath?: string, profileExecutablePath?: string, headless = true) {
+function launch(executablePath?: string, profileExecutablePath?: string, headless = true, spawnWithoutShell = false) {
   const resolved = resolveBrowserConfig({
     headless,
     executablePath,
+    spawnWithoutShell,
     defaultProfile: 'Cindy',
     profiles: { Cindy: { cdpPort: 18800, color: '#00D9C5', executablePath: profileExecutablePath } },
   });
@@ -399,6 +401,29 @@ describe('managed Chrome startup failures', () => {
     await expect(scope === 'global' ? launch(linuxChrome) : launch(undefined, linuxChrome))
       .rejects.toMatchObject({ exitCode: 127 });
     expect(spawn).toHaveBeenCalledTimes(1);
+  });
+
+  it('spawns a locally approved application directly for bootstrap and launch on Linux', async () => {
+    useLinux();
+    preferencesExist = false;
+    plans = ['bootstrap', 'ready'];
+    const launching = launch(linuxChrome, undefined, true, true);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(launching).resolves.toMatchObject({ exe: { path: linuxChrome } });
+    expect(vi.mocked(spawn).mock.calls.map(([command]) => command)).toEqual([linuxChrome, linuxChrome]);
+  });
+
+  it('does not launch the selected app after admission is revoked during bootstrap', async () => {
+    useLinux();
+    preferencesExist = false;
+    plans = ['bootstrap', 'ready'];
+    const denied = new Error('profile hold applied');
+    const refusal = expect(runWithManagedLaunchGuard(() => {
+      if (children.length > 0) throw denied;
+    }, () => launch(linuxChrome, undefined, true, true))).rejects.toMatchObject({ cause: denied });
+    await vi.advanceTimersByTimeAsync(1_000);
+    await refusal;
+    expect(vi.mocked(spawn).mock.calls.map(([command]) => command)).toEqual([linuxChrome]);
   });
 
   it('does not interpret an unwrapped application exit 127 as a shell exec failure', async () => {

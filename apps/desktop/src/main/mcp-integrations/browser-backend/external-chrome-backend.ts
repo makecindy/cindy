@@ -96,7 +96,7 @@ export class ExternalChromeBackend implements BrowserBackend {
   private runtimeRoute: BrowserProxyRoute = { mode: 'direct' };
   private runtimeOwnsNextLaunch = false;
   private routeBlockedByUnprovenLiveness = false;
-  private quiescing = false;
+  private quiescing: 'switch' | 'shutdown' | undefined;
   private readonly linkHandoff: Pick<ExternalLinkHandoff, 'ensure' | 'dispose'> | undefined;
   private tabOpensInFlight = 0;
   private lastTabOpenEndedAt = Number.NEGATIVE_INFINITY;
@@ -175,11 +175,16 @@ export class ExternalChromeBackend implements BrowserBackend {
   }
 
   beginQuiescence(): void {
-    this.quiescing = true;
+    this.quiescing = 'shutdown';
   }
 
-  async dispose(): Promise<void> {
-    this.quiescing = true;
+  dispose(): Promise<void> {
+    this.beginQuiescence();
+    return this.deactivate();
+  }
+
+  async deactivate(): Promise<void> {
+    this.quiescing ??= 'switch';
     this.linkHandoff?.dispose();
     return this.enqueue(async () => {
       try {
@@ -197,6 +202,7 @@ export class ExternalChromeBackend implements BrowserBackend {
       } finally {
         this.linkHandoff?.dispose();
         this.runtime.dispose?.();
+        if (this.quiescing === 'switch') this.quiescing = undefined;
       }
     });
   }
