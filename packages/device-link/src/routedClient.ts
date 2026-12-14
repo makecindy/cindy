@@ -147,20 +147,29 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     return !this.extraScopedConnections().includes(connection);
   }
 
-  private syncCrossAccount(): void {
+  private pendingConnectReason: string | undefined;
+  private pendingConnectOpts: Parameters<DeviceLinkClient['connectNow']>[1];
+
+  private syncCrossAccount(reason = this.pendingConnectReason, opts = this.pendingConnectOpts): void {
     const legacyActive = !!this.legacy && this.started && !!this.legacyOptions?.active();
     if (legacyActive !== this.legacyRunning) {
       this.legacyRunning = legacyActive;
-      if (legacyActive) this.legacy?.start();
-      else { this.legacy?.stop(); this.legacyRoutes.clear(); this.legacyOutboundPeers.clear(); this.legacyPrefersPrimary.clear(); this.legacyReplies.clear(); }
+      if (legacyActive) {
+        if (reason !== undefined || opts !== undefined) this.legacy?.connectNow(reason, opts);
+        else this.legacy?.start();
+      } else {
+        this.legacy?.stop(); this.legacyRoutes.clear(); this.legacyOutboundPeers.clear(); this.legacyPrefersPrimary.clear(); this.legacyReplies.clear();
+      }
     }
     const connection = this.crossAccount;
     if (!connection) return;
     const next = this.started && this.crossAccountActive() && !(this.legacyRunning && this.crossAccountUsesLegacy());
     if (next === this.crossAccountRunning) return;
     this.crossAccountRunning = next;
-    if (next) connection.start();
-    else connection.stop();
+    if (next) {
+      if (reason !== undefined || opts !== undefined) connection.connectNow(reason, opts);
+      else connection.start();
+    } else connection.stop();
   }
 
   private routed(peer: string): DeviceLinkClient | null {
@@ -242,9 +251,23 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
   override connectNow(reason?: string, opts?: Parameters<DeviceLinkClient['connectNow']>[1]): void {
     const wasStarted = this.started;
     this.started = true;
-    super.connectNow(reason, opts);
-    this.syncCrossAccount();
-    if (!wasStarted) for (const connection of this.extraScopedConnections()) connection.start();
+    const previousReason = this.pendingConnectReason;
+    const previousOpts = this.pendingConnectOpts;
+    this.pendingConnectReason = reason;
+    this.pendingConnectOpts = opts;
+    try {
+      super.connectNow(reason, opts);
+      this.syncCrossAccount(reason, opts);
+      if (!wasStarted) {
+        for (const connection of this.extraScopedConnections()) {
+          if (reason !== undefined || opts !== undefined) connection.connectNow(reason, opts);
+          else connection.start();
+        }
+      }
+    } finally {
+      this.pendingConnectReason = previousReason;
+      this.pendingConnectOpts = previousOpts;
+    }
   }
 
   override notifyNetworkChanged(options?: { urgent?: boolean }): void {
@@ -633,5 +656,12 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     super.scrubUnauthorizedPending();
     this.crossAccount?.scrubUnauthorizedPending();
     this.legacy?.scrubUnauthorizedPending();
+  }
+
+  override retireSupersededInboundPeer(dst: string): void {
+    super.retireSupersededInboundPeer(dst);
+    this.crossAccount?.retireSupersededInboundPeer(dst);
+    this.legacy?.retireSupersededInboundPeer(dst);
+    for (const connection of this.extraScopedConnections()) connection.retireSupersededInboundPeer(dst);
   }
 }

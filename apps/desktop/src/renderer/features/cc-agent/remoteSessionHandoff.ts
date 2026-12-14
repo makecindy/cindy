@@ -10,6 +10,7 @@ import {
 } from './remotePrecreatedWorktree';
 import { buildUserMessageAttachmentPayload } from '@/lib/messageAttachmentPayload';
 import type { AttachedFile, MentionedResource } from '@/lib/fileTypes';
+import type { Session } from '@/lib/ccAgent.types';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import { isTransientRemoteError } from '@cindy/maker-shared/device-link-contract';
@@ -25,6 +26,7 @@ import {
   saveDraft as saveComposerDraft,
 } from '@/lib/composerDraftStore';
 import { plainTextToComposerDocument } from '@/lib/composerListDocument';
+import { remoteWorktreeProjectKey } from '@cindy/maker-shared/worktree-paths';
 import { resolveTaskWorktreeName } from '@/lib/worktreeModelNaming';
 import { patchDraft, setProjectWorktreePreference } from '@/state/newMakerDraft';
 import {
@@ -47,6 +49,19 @@ import type {
 } from '../../../main/maker-host/remoteOutboxStoreCore';
 
 import { buildProvisionalRemoteSession, type DeviceLinkCreateArgs } from './deviceLinkCreateArgs';
+import {
+  getModelDisplayNameCacheGeneration,
+  recordModelDisplayName,
+} from '@/state/modelDisplayNameCache';
+import {
+  findModelGroupRoute,
+  modelGroupAutoSwitchOn,
+  modelGroupSelectionForOwner,
+  type ModelGroupResolveResult,
+  type ModelGroupsConfig,
+  type ModelGroupSelection,
+  type ModelGroupSessionBindingView,
+} from '../../../shared/modelGroups';
 
 const log = createLogger('remoteSessionHandoff');
 
@@ -62,6 +77,52 @@ export interface RemoteSessionHandoffParams {
   worktree?: DesktopRemoteOutboxWorktreeIntent;
   mentions?: MentionedResource[];
   collabOptions?: Record<string, unknown>;
+  modelDisplayName?: string;
+  catalogDeviceId?: string;
+  modelGroupBinding?: Session['modelGroupBinding'];
+  modelGroupPreview?: {
+    selection: ModelGroupSelection;
+    config: ModelGroupsConfig;
+    routeResult: ModelGroupResolveResult;
+    taskEffortLevel?: string | null;
+  };
+}
+
+function resolveProvisionalModelGroupBinding(
+  p: Pick<RemoteSessionHandoffParams, 'modelGroupBinding' | 'modelGroupPreview'>,
+): ModelGroupSessionBindingView | undefined {
+  if (p.modelGroupBinding) return p.modelGroupBinding;
+  const preview = p.modelGroupPreview;
+  if (!preview || preview.routeResult.outcome !== 'routed') return undefined;
+  const route = findModelGroupRoute(preview.config, preview.selection);
+  return {
+    selection: modelGroupSelectionForOwner(preview.selection),
+    routeName: route?.parent?.name ?? route?.name ?? preview.routeResult.groupName,
+    ...(route?.parent
+      ? { parentId: route.parent.id, parentName: route.parent.name, isSourceRoute: true as const }
+      : {}),
+    autoSwitch: route ? modelGroupAutoSwitchOn(route) : false,
+    ...(preview.routeResult.route.accountId ? { currentAccountId: preview.routeResult.route.accountId } : {}),
+    ...(preview.taskEffortLevel
+      ? { taskEffort: true as const, taskEffortLevel: preview.taskEffortLevel }
+      : {}),
+  };
+}
+
+function seedRemoteCreationModelDisplayName(p: RemoteSessionHandoffParams): void {
+  if (!p.modelDisplayName || p.createArgs.agentKind === 'acp' || !p.createArgs.model) return;
+  const cacheGeneration = getModelDisplayNameCacheGeneration();
+  const targetDeviceId = p.catalogDeviceId ?? p.deviceId;
+  recordModelDisplayName(
+    {
+      deviceId: targetDeviceId,
+      providerId: p.createArgs.providerId ?? null,
+      agentKind: p.createArgs.agentKind,
+      modelId: p.createArgs.model,
+    },
+    p.modelDisplayName,
+    cacheGeneration,
+  );
 }
 
 export function commitRemoteSessionHandoff(p: RemoteSessionHandoffParams): void {
@@ -71,10 +132,16 @@ export function commitRemoteSessionHandoff(p: RemoteSessionHandoffParams): void 
   const existing = remoteProjectsStore.getDeviceSessions(p.deviceId).some(row => row.id === p.remoteSessionId);
   if (existing) return;
   if (p.workDir) {
+    const previewRow = remoteProjectsStore.getCreationPreview(p.remoteSessionId)?.row;
+    const modelGroupBinding = resolveProvisionalModelGroupBinding(p) ?? previewRow?.modelGroupBinding;
     const row = buildProvisionalRemoteSession({
-      sessionId: p.remoteSessionId, workDir: p.workDir, args: p.createArgs, nowIso: p.nowIso,
+      sessionId: p.remoteSessionId,
+      workDir: p.workDir,
+      args: p.createArgs,
+      nowIso: p.nowIso,
+      ...(modelGroupBinding ? { modelGroupBinding } : {}),
     });
-    const projectDir = remoteProjectsStore.getCreationPreview(p.remoteSessionId)?.row.projectDir;
+    const projectDir = previewRow?.projectDir;
     remoteProjectsStore.mergeDeviceSessions(p.deviceId, p.deviceName, [projectDir ? { ...row, projectDir } : row]);
   }
   void refreshRemoteDeviceSessions(p.deviceId, p.deviceName)
@@ -121,10 +188,18 @@ export function previewRemoteCreation(p: RemoteSessionHandoffParams, title: stri
     ...(p.worktree ? { worktree: p.worktree } : {}),
     ...(p.collabOptions ? { collabOptions: p.collabOptions } : {}),
   });
+  seedRemoteCreationModelDisplayName(p);
+  const modelGroupBinding = resolveProvisionalModelGroupBinding(p);
   const preview = buildTaskCreationPreview(p.remoteSessionId, p.workDir, p.createArgs, p.nowIso, title, message, files);
   remoteProjectsStore.setCreationPreview({
     ...preview,
-    row: { ...preview.row, deviceLinkDeviceId: p.deviceId, deviceLinkDeviceName: p.deviceName, deviceLinkConnectionStatus: 'connected' },
+    row: {
+      ...preview.row,
+      ...(modelGroupBinding ? { modelGroupBinding } : {}),
+      deviceLinkDeviceId: p.deviceId,
+      deviceLinkDeviceName: p.deviceName,
+      deviceLinkConnectionStatus: 'connected',
+    },
   });
 }
 
@@ -398,6 +473,7 @@ export async function resumePersistedRemoteCreation(
               baseRepo: record.worktree.baseRepo,
               name: record.worktree.name ?? '',
               sourceBranch: record.worktree.sourceBranch ?? 'HEAD',
+              ...(record.worktree.onDemand ? { onDemand: true, agentKind: record.worktree.agentKind } : {}),
               ...(record.worktree.sparseProfile ? { sparseProfile: record.worktree.sparseProfile } : {}),
               resolveName: async (name) => {
                 try {
@@ -564,7 +640,12 @@ export async function resumePersistedRemoteCreation(
       clearDraftAndNotify(record.sessionId, { reason: 'sent' });
       const restoreWorkingDir = record.worktree?.workingDir ?? effectiveCreateArgs.workingDir ?? '';
       if (record.worktree?.enabled && restoreWorkingDir) {
-        setProjectWorktreePreference(restoreWorkingDir, true);
+        const mode = record.worktree.onDemand ? 'on-demand' : undefined;
+        setProjectWorktreePreference(restoreWorkingDir, true, mode);
+        const remoteKey = record.deviceId
+          ? remoteWorktreeProjectKey(record.deviceId, record.worktree.baseRepo || restoreWorkingDir)
+          : null;
+        if (remoteKey) setProjectWorktreePreference(remoteKey, true, mode);
       }
       patchDraft({
         workingDir: restoreWorkingDir,

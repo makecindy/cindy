@@ -582,6 +582,12 @@ describe('model group failure handling', () => {
     ['a statusless content block', { reason: 'turn-failed', message: 'content_policy_violation' }, 'safety-refusal'],
     ['a misalignment policy block', { codexErrorInfo: 'misalignmentPolicyViolation', errorStatus: 403 }, 'safety-refusal'],
     ['a provider safety refusal reason', { reason: 'provider-safety-refusal', errorStatus: 403, message: 'Output blocked by content filtering policy' }, 'safety-refusal'],
+    ['a Claude safety refusal with an invalid request tag', { reason: 'provider-safety-refusal', sdkError: 'invalid_request', message: 'This request was flagged for possible cybersecurity risk.' }, 'safety-refusal'],
+    ['an ordinary invalid request', { reason: 'turn-failed', sdkError: 'invalid_request', message: 'Invalid request parameters' }, null],
+    ['an ordinary invalid request error', { reason: 'turn-failed', sdkError: 'invalid_request_error' }, null],
+    ['a context length error alongside a refusal', { reason: 'provider-safety-refusal', sdkError: 'context_length_exceeded' }, null],
+    ['a tool loop alongside a refusal', { reason: 'provider-safety-refusal', sdkError: 'invalid_request', toolLoop: true }, null],
+    ['an output limit alongside a refusal', { reason: 'provider-safety-refusal', sdkError: 'invalid_request', outputLimit: true }, null],
     ['a rejected approval', { reason: 'acp-request-failed', message: 'User denied permission' }, null],
     ['a transient ACP upstream entity-not-found 404 without status', { reason: 'acp-request-failed', message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.' }, 'transient'],
     ['a transient ACP upstream entity-not-found 404 with status', { reason: 'acp-request-failed', errorStatus: 404, message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.' }, 'transient'],
@@ -781,6 +787,8 @@ describe('model group failure handling', () => {
 
   it.each([
     { codexErrorInfo: 'misalignmentPolicyViolation', errorStatus: 403, message: 'Forbidden' },
+    { reason: 'provider-safety-refusal', sdkError: 'invalid_request', message: 'This request was flagged for possible cybersecurity risk.' },
+    { reason: 'provider-safety-refusal', sdkError: 'invalid_request_error', errorStatus: 400, message: 'Output blocked by content filtering policy' },
     { reason: 'provider-safety-refusal', errorStatus: 403, message: 'Output blocked by content filtering policy' },
     { errorStatus: 403, message: '{"error":{"code":"safety_violation","message":"Blocked"}}' },
   ])('switches immediately to a different model on safety refusal for auto-switch Smart Routing while keeping bot pool and disabled routes off (%j)', async (signals) => {

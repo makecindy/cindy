@@ -1,4 +1,3 @@
-import crypto from 'node:crypto';
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import fs from 'node:fs';
 import fsPromises from 'node:fs/promises';
@@ -424,13 +423,17 @@ export class LinuxCaptureSession {
   private cancelPending: ((err?: Error) => void) | null = null;
 
   private lastJpeg = '';
-  private lastJpegDigest = '';
+  private lastPushedJpeg = '';
   private lastCursor: RemoteDesktopCursor | null = null;
+  private lastPushedCursor: RemoteDesktopCursor | null | undefined = undefined;
   private lastCursorJson = '';
 
   private pumpLease: string | null = null;
   private pumpGeneration = 0;
   private pumpTimer: ReturnType<typeof setTimeout> | null = null;
+  private pumpStep: (() => Promise<void>) | null = null;
+  private pumpStepping = false;
+  private pumpDrainUnsub: (() => void) | null = null;
   private pumpHidden = false;
   private pumpBackground = false;
   private pumpForceKeyframe = true;
@@ -599,50 +602,75 @@ export class LinuxCaptureSession {
     this.pumpHidden = false;
     this.pumpBackground = false;
     this.pumpForceKeyframe = true;
-    this.lastJpegDigest = '';
+    this.lastPushedJpeg = '';
+    this.lastPushedCursor = undefined;
     this.lastCursorJson = '';
 
     const cursorOverlay = context?.cursorOverlay === true;
     const pumpGeneration = this.pumpGeneration;
     const isCurrentPump = () => this.pumpLease === lease && this.pumpGeneration === pumpGeneration;
+    let waitingForDrain = false;
 
     const step = async () => {
-      if (!isCurrentPump()) return;
-      const fps = this.targetFpsFor(settings);
-      const durationMs = Math.max(16, Math.round(1000 / fps));
+      if (!isCurrentPump() || this.pumpHidden || this.pumpStepping) return;
+      this.pumpStepping = true;
+      try {
+        const fps = this.targetFpsFor(settings);
+        const durationMs = Math.max(16, Math.round(1000 / fps));
 
-      if (this.pumpHidden) {
-        this.scheduleNext(step, 100);
-        return;
-      }
-
-      const startedAt = Date.now();
-      const frame = await this.readFrame(display, cursorOverlay, settings).catch(() => null);
-      if (!isCurrentPump()) return;
-
-      if (frame && !this.pumpHidden) {
-        const jpeg = typeof frame === 'string' ? frame : frame.jpeg;
-        const cursor = typeof frame === 'string' ? undefined : frame.cursor;
-        const digest = crypto.createHash('sha256').update(jpeg).digest('base64');
-        const cursorJson = cursor !== undefined ? JSON.stringify(cursor) : '';
-        const frameChanged = this.pumpForceKeyframe || digest !== this.lastJpegDigest;
-
-        if (frameChanged) {
-          if (sink.pushJpegFrame(lease, jpeg, durationMs, cursor)) {
-            this.pumpForceKeyframe = false;
-            this.lastJpegDigest = digest;
-            this.lastCursorJson = cursorJson;
-          }
-        } else if (cursor !== undefined && cursorJson !== this.lastCursorJson) {
-          if (sink.updateCursor(lease, cursor)) this.lastCursorJson = cursorJson;
+        if (sink.canAcceptVideoUpdate && !sink.canAcceptVideoUpdate()) {
+          waitingForDrain = true;
+          this.scheduleNext(step, sink.onVideoDrain ? Math.max(durationMs, 100) : Math.min(durationMs, 33));
+          return;
         }
-      }
+        waitingForDrain = false;
 
-      const elapsed = Date.now() - startedAt;
-      if (!isCurrentPump()) return;
-      const delay = frame ? Math.max(4, durationMs - elapsed) : 250;
-      this.scheduleNext(step, delay);
+        const startedAt = Date.now();
+        const frame = await this.readFrame(display, cursorOverlay, settings).catch(() => null);
+        if (!isCurrentPump() || this.pumpHidden) return;
+
+        if (frame) {
+          const jpeg = typeof frame === 'string' ? frame : frame.jpeg;
+          const cursor = typeof frame === 'string' ? undefined : frame.cursor;
+          const frameChanged = this.pumpForceKeyframe || jpeg !== this.lastPushedJpeg;
+
+          if (frameChanged) {
+            if (sink.pushJpegFrame(lease, jpeg, durationMs, cursor)) {
+              this.pumpForceKeyframe = false;
+              this.lastPushedJpeg = jpeg;
+              this.lastPushedCursor = cursor;
+              this.lastCursorJson = cursor !== undefined ? JSON.stringify(cursor) : '';
+            }
+          } else if (cursor !== undefined && cursor !== this.lastPushedCursor) {
+            const cursorJson = JSON.stringify(cursor);
+            if (cursorJson !== this.lastCursorJson) {
+              if (sink.updateCursor(lease, cursor)) {
+                this.lastPushedCursor = cursor;
+                this.lastCursorJson = cursorJson;
+              }
+            } else {
+              this.lastPushedCursor = cursor;
+            }
+          }
+        }
+
+        const elapsed = Date.now() - startedAt;
+        if (!isCurrentPump() || this.pumpHidden) return;
+        const delay = frame ? Math.max(4, durationMs - elapsed) : 250;
+        this.scheduleNext(step, delay);
+      } finally {
+        if (isCurrentPump()) this.pumpStepping = false;
+      }
     };
+
+    this.pumpStep = step;
+    if (sink.onVideoDrain) {
+      this.pumpDrainUnsub = sink.onVideoDrain(() => {
+        if (!waitingForDrain || !isCurrentPump() || this.pumpHidden) return;
+        waitingForDrain = false;
+        this.scheduleNext(step, 0);
+      });
+    }
 
     void step();
   }
@@ -659,9 +687,18 @@ export class LinuxCaptureSession {
 
   setHidden(lease: string, hidden: boolean): void {
     if (this.pumpLease !== lease) return;
+    const wasHidden = this.pumpHidden;
     this.pumpHidden = hidden;
-    if (!hidden) {
-      this.pumpForceKeyframe = true;
+    if (hidden) {
+      if (this.pumpTimer) {
+        clearTimeout(this.pumpTimer);
+        this.pumpTimer = null;
+      }
+      return;
+    }
+    this.pumpForceKeyframe = true;
+    if (wasHidden && this.pumpStep && !this.pumpStepping && !this.pumpTimer) {
+      this.scheduleNext(this.pumpStep, 0);
     }
   }
 
@@ -690,7 +727,26 @@ export class LinuxCaptureSession {
         child.stdin.destroy();
       } catch {
       }
-      child.kill('SIGTERM');
+      try {
+        child.kill('SIGTERM');
+      } catch {
+      }
+      const killTimer = setTimeout(() => {
+        if (child.exitCode === null && child.signalCode === null) {
+          try {
+            child.kill('SIGKILL');
+          } catch {
+          }
+        }
+      }, 3_000);
+      killTimer.unref?.();
+      const clearKillTimer = () => {
+        clearTimeout(killTimer);
+        child.off('exit', clearKillTimer);
+        child.off('error', clearKillTimer);
+      };
+      child.once('exit', clearKillTimer);
+      child.once('error', clearKillTimer);
     }
   }
 
@@ -698,11 +754,16 @@ export class LinuxCaptureSession {
     if (lease && this.pumpLease && this.pumpLease !== lease) return;
     this.pumpGeneration += 1;
     this.pumpLease = null;
+    this.pumpStep = null;
+    this.pumpStepping = false;
+    this.pumpDrainUnsub?.();
+    this.pumpDrainUnsub = null;
     if (this.pumpTimer) {
       clearTimeout(this.pumpTimer);
       this.pumpTimer = null;
     }
-    this.lastJpegDigest = '';
+    this.lastPushedJpeg = '';
+    this.lastPushedCursor = undefined;
     this.lastCursorJson = '';
     this.stopChild();
   }

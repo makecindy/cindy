@@ -8,10 +8,15 @@ import {
   doesMobileReplyOverflowViewport,
   evaluateMobileTurnTopAnchor,
   findMobileLatestTurnReply,
+  findMobileTurnQuestionLead,
   shouldResetTurnTopOverride,
   visibleMarkdownTextForHeightEstimate,
   type MobileTurnReplyLike,
 } from '@/session/messageScroll';
+import {
+  __test_internals as expandedBlockMemoryTest,
+  isFoldableBlockExpanded,
+} from '@/session/expandedBlockMemory';
 import type { MobileMessageItem, MobileMessageRenderItem } from '@/session/messageRenderModel';
 import type { NormalizedRemoteMessage } from '@/session/messageNormalize';
 
@@ -642,7 +647,7 @@ const callbackNames = [
   'handleScrollBeginDrag', 'handleScrollEndDrag',
   'handleHistoryTouchStart', 'handleHistoryTouchEnd',
   'handleMomentumScrollBegin', 'handleMomentumScrollEnd',
-  'handleContentSize', 'reconcileReopeningAnchor',
+  'handleContentSize', 'handleListLayout', 'reconcileReopeningAnchor',
 ] as const;
 type CallbackName = typeof callbackNames[number];
 const declarations = renderer!.body!.statements.filter((node) => (
@@ -665,6 +670,7 @@ function productionHarness(options: {
   topOverlayHeight?: number;
   bottomOverlayHeight?: number;
   viewportHeight?: number;
+  positionAtIndex?: (index: number) => number | undefined;
 } = {}) {
   const ref = <T>(current: T) => ({ current });
   const viewportHeight = options.viewportHeight ?? 800;
@@ -685,6 +691,7 @@ function productionHarness(options: {
 
   const nearBottomRef = ref(true);
   const anchoredTurnTopKeyRef = ref<string | null>(null);
+  const anchoredTurnTopTargetIndexRef = ref<number | null>(null);
   const focusedItemKeyRef = ref<string | null>(null);
   const explicitBottomOverrideKeyRef = ref<string | null>(null);
   const replyBaselineContentHeightRef = ref<{ key: string; height: number } | null>(null);
@@ -731,10 +738,11 @@ function productionHarness(options: {
 
   const mockListRef = ref({
     getState: () => ({
-      scrollLength: viewportHeight,
+      scrollLength: scrollMetricsRef.current.viewportHeight,
       scroll: scrollMetricsRef.current.offsetY,
       data: listDataRef.current,
       sizeAtIndex: () => 100,
+      ...(options.positionAtIndex ? { positionAtIndex: options.positionAtIndex } : {}),
     }),
     scrollToEnd: vi.fn((_opts?: { animated?: boolean }) => {
       scrollMetricsRef.current.offsetY = scrollMetricsRef.current.contentHeight - scrollMetricsRef.current.viewportHeight;
@@ -760,6 +768,8 @@ function productionHarness(options: {
     scrollMetricsRef,
     nearBottomRef,
     anchoredTurnTopKeyRef,
+    anchoredTurnTopTargetIndexRef,
+    expandedBlockMemory: { isFoldableBlockExpanded },
     focusedItemKeyRef,
     explicitBottomOverrideKeyRef,
     replyBaselineContentHeightRef,
@@ -891,7 +901,7 @@ function productionHarness(options: {
 
       expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledTimes(1);
       expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledWith(expect.objectContaining({
-        index: 1,
+        index: 0,
         viewPosition: 0,
         viewOffset: 112,
         animated: false,
@@ -1071,6 +1081,12 @@ function productionHarness(options: {
       h.callbacks.handleContentSize(400, 1600);
       expect(h.anchoredTurnTopKeyRef.current).toBe('a-final');
       expect(h.nearBottomRef.current).toBe(false);
+      expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledWith(expect.objectContaining({
+        index: 2,
+        viewPosition: 0,
+        viewOffset: 112,
+        animated: false,
+      }));
     });
 
     it('preserves reply override on followLatestRequestKey and does not bounce back up to old answer top', () => {
@@ -1348,6 +1364,348 @@ function productionHarness(options: {
       const cindyUi = '```cindy-ui\n{"seq":1,"op":"create","id":"t1","kind":"markdown","props":{"text":"' + 'Line of text\\n'.repeat(50) + '"}}\n```';
       const visible = visibleMarkdownTextForHeightEstimate(cindyUi);
       expect(visible.split('\n').length).toBeGreaterThan(40);
+    });
+
+    it('anchors to the question across a compact collapsed work_group so question and reply opening both stay visible', () => {
+      const h = productionHarness({ topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800 });
+      const longBody = Array.from({ length: 30 }, (_, i) => `Result line ${i + 1}`).join('\n');
+      h.listDataRef.current = [
+        makeMessageItem('u1', 'user', 'Check the build logs'),
+        makeWorkGroupItem('wg1'),
+        makeMessageItem('a1', 'assistant', longBody),
+      ];
+      h.scrollMetricsRef.current.contentHeight = 900;
+      h.scrollMetricsRef.current.offsetY = 100;
+
+      h.callbacks.handleContentSize(400, 1700);
+      expect(h.anchoredTurnTopKeyRef.current).toBe('a1');
+      expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledWith(expect.objectContaining({
+        index: 0,
+        viewPosition: 0,
+        viewOffset: 112,
+        animated: false,
+      }));
+    });
+
+    it('falls back to anchoring the reply opening when the user question itself is too tall', () => {
+      const h = productionHarness({ topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800 });
+      const hugeQuestion = Array.from({ length: 30 }, (_, i) => `Pasted log line ${i + 1}`).join('\n');
+      const longBody = Array.from({ length: 30 }, (_, i) => `Reply paragraph ${i + 1}`).join('\n');
+      h.listDataRef.current = [
+        makeMessageItem('u1', 'user', hugeQuestion),
+        makeMessageItem('a1', 'assistant', longBody),
+      ];
+      h.scrollMetricsRef.current.contentHeight = 900;
+      h.scrollMetricsRef.current.offsetY = 100;
+
+      h.callbacks.handleContentSize(400, 2200);
+      expect(h.anchoredTurnTopKeyRef.current).toBe('a1');
+      expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledWith(expect.objectContaining({
+        index: 1,
+        viewPosition: 0,
+        viewOffset: 112,
+        animated: false,
+      }));
+    });
+
+    it('anchors to the reply directly when no user question precedes the reply', () => {
+      const h = productionHarness({ topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800 });
+      const longGreeting = Array.from({ length: 30 }, (_, i) => `Welcome line ${i + 1}`).join('\n');
+      h.listDataRef.current = [
+        makeMessageItem('a0', 'assistant', longGreeting),
+      ];
+      h.scrollMetricsRef.current.contentHeight = 900;
+      h.scrollMetricsRef.current.offsetY = 100;
+
+      h.callbacks.handleContentSize(400, 1600);
+      expect(h.anchoredTurnTopKeyRef.current).toBe('a0');
+      expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledWith(expect.objectContaining({
+        index: 0,
+        viewPosition: 0,
+        viewOffset: 112,
+        animated: false,
+      }));
+    });
+
+    it('findMobileTurnQuestionLead ignores synthetic triggers and completed prior turns', () => {
+      const synthItems: MobileMessageRenderItem[] = [
+        makeMessageItem('u-synth', 'user', 'trigger', { isSyntheticTrigger: true }),
+        makeMessageItem('a1', 'assistant', 'Automated response'),
+      ];
+      expect(findMobileTurnQuestionLead(synthItems, 1)).toBeNull();
+
+      const bgItems: MobileMessageRenderItem[] = [
+        makeMessageItem('u1', 'user', 'Run task'),
+        makeMessageItem('a1', 'assistant', 'Done', { turnCompleted: true }),
+        makeMessageItem('a2', 'assistant', 'Follow-up delivery'),
+      ];
+      expect(findMobileTurnQuestionLead(bgItems, 2)).toBeNull();
+
+      const imageQuestion = makeMessageItem('u-img', 'user', 'What is this?', {
+        attachments: [{ id: '1' }, { id: '2' }, { id: '3' }, { id: '4' }] as any,
+      } as any);
+      const lead = findMobileTurnQuestionLead([imageQuestion, makeMessageItem('a1', 'assistant', 'Answer')], 1);
+      expect(lead?.questionKey).toBe('u-img');
+      expect(lead?.questionIndex).toBe(0);
+      expect(lead!.leadHeightPx).toBeGreaterThan(140);
+      expect(lead!.leadHeightPx).toBeLessThan(260);
+    });
+
+    it('estimates pending_send text and thumbs/files accurately and falls back to reply top when tall', () => {
+      const makePendingSend = (key: string, text: string, thumbsCount = 0, fileCount = 0): MobileMessageRenderItem => ({
+        type: 'pending_send',
+        key,
+        clientId: key,
+        text,
+        sentInlineTokens: [],
+        phase: 'accepted',
+        queueIndex: null,
+        thumbs: Array.from({ length: thumbsCount }, (_, i) => ({ uri: `file://thumb-${i}.png` } as any)),
+        fileCount,
+        attachmentCount: thumbsCount + fileCount,
+        uploadedCount: thumbsCount + fileCount,
+      } as any);
+
+      const longBody = Array.from({ length: 30 }, (_, i) => `Reply line ${i + 1}`).join('\n');
+
+      const shortPending = makePendingSend('ps-short', 'Quick question');
+      const shortLead = findMobileTurnQuestionLead([shortPending, makeMessageItem('a1', 'assistant', longBody)], 1);
+      expect(shortLead?.questionKey).toBe('ps-short');
+      expect(shortLead!.leadHeightPx).toBeLessThan(120);
+
+      const tallPendingText = Array.from({ length: 24 }, (_, i) => `Pasted pending line ${i + 1}`).join('\n');
+      const tallPending = makePendingSend('ps-tall', tallPendingText);
+      const tallLead = findMobileTurnQuestionLead([tallPending, makeMessageItem('a1', 'assistant', longBody)], 1);
+      expect(tallLead!.leadHeightPx).toBeGreaterThan(600);
+
+      const thumbsPending = makePendingSend('ps-thumbs', 'Look at these images', 4, 2);
+      const thumbsLead = findMobileTurnQuestionLead([thumbsPending, makeMessageItem('a1', 'assistant', longBody)], 1);
+      expect(thumbsLead!.leadHeightPx).toBeGreaterThan(220);
+      expect(thumbsLead!.leadHeightPx).toBeLessThan(320);
+
+      const thumbsH = productionHarness({ topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800 });
+      thumbsH.listDataRef.current = [thumbsPending, makeMessageItem('a1', 'assistant', longBody)];
+      thumbsH.scrollMetricsRef.current.contentHeight = 900;
+      thumbsH.scrollMetricsRef.current.offsetY = 100;
+      thumbsH.callbacks.handleContentSize(400, 1800);
+      expect(thumbsH.mockListRef.current.scrollToIndex).toHaveBeenCalledWith(expect.objectContaining({
+        index: 0,
+        viewPosition: 0,
+        viewOffset: 112,
+        animated: false,
+      }));
+
+      const h = productionHarness({ topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800 });
+      h.listDataRef.current = [tallPending, makeMessageItem('a1', 'assistant', longBody)];
+      h.scrollMetricsRef.current.contentHeight = 900;
+      h.scrollMetricsRef.current.offsetY = 100;
+      h.callbacks.handleContentSize(400, 2200);
+      expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledWith(expect.objectContaining({
+        index: 1,
+        viewPosition: 0,
+        viewOffset: 112,
+        animated: false,
+      }));
+    });
+
+    it('falls back to reply top for expanded work_group when unmeasured or measured oversized, and allows compact measured expanded group', () => {
+      expandedBlockMemoryTest.reset();
+      const longBody = Array.from({ length: 30 }, (_, i) => `Final line ${i + 1}`).join('\n');
+      const expandedWork = {
+        ...makeWorkGroupItem('wg-expanded'),
+        deferred: { expanded: true },
+        children: Array.from({ length: 20 }, (_, i) => makeThinkingItem(`th-${i}`, `step ${i}`)),
+      } as MobileMessageRenderItem;
+
+      const unmeasuredH = productionHarness({ topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800 });
+      unmeasuredH.listDataRef.current = [
+        makeMessageItem('u1', 'user', 'Short question'),
+        expandedWork,
+        makeMessageItem('a1', 'assistant', longBody),
+      ];
+      unmeasuredH.callbacks.handleContentSize(400, 2200);
+      expect(unmeasuredH.mockListRef.current.scrollToIndex).toHaveBeenCalledWith(expect.objectContaining({
+        index: 2,
+        viewPosition: 0,
+        viewOffset: 112,
+        animated: false,
+      }));
+
+      const rememberedWork = makeWorkGroupItem('wg-remembered');
+      expandedBlockMemoryTest.setExpanded('wg-remembered', true);
+      try {
+        const rememberedH = productionHarness({ topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800 });
+        rememberedH.listDataRef.current = [
+          makeMessageItem('u1', 'user', 'Short question'),
+          rememberedWork,
+          makeMessageItem('a1', 'assistant', longBody),
+        ];
+        rememberedH.callbacks.handleContentSize(400, 2200);
+        expect(rememberedH.mockListRef.current.scrollToIndex).toHaveBeenCalledWith(expect.objectContaining({
+          index: 2,
+          viewPosition: 0,
+          viewOffset: 112,
+          animated: false,
+        }));
+      } finally {
+        expandedBlockMemoryTest.reset();
+      }
+
+      const measuredOversizedH = productionHarness({
+        topOverlayHeight: 96,
+        bottomOverlayHeight: 132,
+        viewportHeight: 800,
+        positionAtIndex: (idx) => (idx === 0 ? 100 : idx === 2 ? 1000 : 180),
+      });
+      measuredOversizedH.listDataRef.current = [
+        makeMessageItem('u1', 'user', 'Short question'),
+        expandedWork,
+        makeMessageItem('a1', 'assistant', longBody),
+      ];
+      measuredOversizedH.callbacks.handleContentSize(400, 2400);
+      expect(measuredOversizedH.mockListRef.current.scrollToIndex).toHaveBeenCalledWith(expect.objectContaining({
+        index: 2,
+        viewPosition: 0,
+        viewOffset: 112,
+        animated: false,
+      }));
+
+      const compactExpandedWork = {
+        ...makeWorkGroupItem('wg-compact-expanded'),
+        deferred: { expanded: true },
+        children: [makeThinkingItem('th-only', 'quick check')],
+      } as MobileMessageRenderItem;
+      const measuredCompactH = productionHarness({
+        topOverlayHeight: 96,
+        bottomOverlayHeight: 132,
+        viewportHeight: 800,
+        positionAtIndex: (idx) => (idx === 0 ? 100 : idx === 2 ? 260 : 170),
+      });
+      measuredCompactH.listDataRef.current = [
+        makeMessageItem('u1', 'user', 'Short question'),
+        compactExpandedWork,
+        makeMessageItem('a1', 'assistant', longBody),
+      ];
+      measuredCompactH.callbacks.handleContentSize(400, 2000);
+      expect(measuredCompactH.mockListRef.current.scrollToIndex).toHaveBeenCalledWith(expect.objectContaining({
+        index: 0,
+        viewPosition: 0,
+        viewOffset: 112,
+        animated: false,
+      }));
+    });
+
+    it('re-scrolls from question anchor to reply opening when viewport shrinks on rotation', () => {
+      const h = productionHarness({ topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800 });
+      const mediumQuestion = Array.from({ length: 10 }, (_, i) => `Question detail line ${i + 1}`).join('\n');
+      const longBody = Array.from({ length: 30 }, (_, i) => `Answer paragraph ${i + 1}`).join('\n');
+      h.listDataRef.current = [
+        makeMessageItem('u1', 'user', mediumQuestion),
+        makeMessageItem('a1', 'assistant', longBody),
+      ];
+      h.scrollMetricsRef.current.contentHeight = 900;
+      h.scrollMetricsRef.current.offsetY = 100;
+
+      h.callbacks.handleContentSize(400, 2000);
+      expect(h.anchoredTurnTopKeyRef.current).toBe('a1');
+      expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledTimes(1);
+      expect(h.mockListRef.current.scrollToIndex).toHaveBeenLastCalledWith(expect.objectContaining({
+        index: 0,
+        viewPosition: 0,
+        viewOffset: 112,
+        animated: false,
+      }));
+
+      h.callbacks.handleListLayout({ nativeEvent: { layout: { height: 480 } } } as any);
+      expect(h.anchoredTurnTopKeyRef.current).toBe('a1');
+      expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledTimes(2);
+      expect(h.mockListRef.current.scrollToIndex).toHaveBeenLastCalledWith(expect.objectContaining({
+        index: 1,
+        viewPosition: 0,
+        viewOffset: 112,
+        animated: false,
+      }));
+    });
+
+    it('restores bottom follow when viewport shrink drops question anchor and the reply itself still fits', () => {
+      const h = productionHarness({ topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800 });
+      const mediumQuestion = Array.from({ length: 15 }, (_, i) => `Q${i + 1}`).join('\n');
+      const shortReply = Array.from({ length: 6 }, (_, i) => `Reply ${i + 1}`).join('\n');
+      h.listDataRef.current = [
+        makeMessageItem('u1', 'user', mediumQuestion),
+        makeMessageItem('a1', 'assistant', shortReply),
+      ];
+      h.scrollMetricsRef.current.contentHeight = 900;
+      h.scrollMetricsRef.current.offsetY = 100;
+
+      h.callbacks.handleContentSize(400, 1200);
+      expect(h.anchoredTurnTopKeyRef.current).toBe('a1');
+      expect(h.nearBottomRef.current).toBe(false);
+      expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledTimes(1);
+      expect(h.mockListRef.current.scrollToIndex).toHaveBeenLastCalledWith(expect.objectContaining({
+        index: 0,
+      }));
+
+      h.callbacks.handleListLayout({ nativeEvent: { layout: { height: 540 } } } as any);
+      expect(h.anchoredTurnTopKeyRef.current).toBeNull();
+      expect(h.nearBottomRef.current).toBe(true);
+      expect(h.setIsAwayFromBottom).toHaveBeenLastCalledWith(false);
+      expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledTimes(1);
+    });
+
+    it('honors authoritative measured height for an auto-collapsed long mobile question', () => {
+      const h = productionHarness({
+        topOverlayHeight: 96,
+        bottomOverlayHeight: 132,
+        viewportHeight: 800,
+        positionAtIndex: (idx) => (idx === 0 ? 100 : idx === 1 ? 420 : undefined),
+      });
+      const collapsedLongQuestion = Array.from({ length: 30 }, (_, i) => `Long question line ${i + 1}`).join('\n');
+      const longBody = Array.from({ length: 30 }, (_, i) => `Answer paragraph ${i + 1}`).join('\n');
+      h.listDataRef.current = [
+        makeMessageItem('u1', 'user', collapsedLongQuestion),
+        makeMessageItem('a1', 'assistant', longBody),
+      ];
+      h.scrollMetricsRef.current.contentHeight = 900;
+      h.scrollMetricsRef.current.offsetY = 100;
+
+      h.callbacks.handleContentSize(400, 1800);
+      expect(h.anchoredTurnTopKeyRef.current).toBe('a1');
+      expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledWith(expect.objectContaining({
+        index: 0,
+        viewPosition: 0,
+        viewOffset: 112,
+        animated: false,
+      }));
+    });
+
+    it('treats a collapsed streaming work_group as a compact preview rather than fully expanded', () => {
+      const longBody = Array.from({ length: 30 }, (_, i) => `Streamed final line ${i + 1}`).join('\n');
+      const streamingCollapsedWork = {
+        ...makeWorkGroupItem('wg-streaming-collapsed'),
+        isStreaming: true,
+        children: Array.from({ length: 20 }, (_, i) => makeThinkingItem(`th-s-${i}`, `step ${i}`)),
+      } as MobileMessageRenderItem;
+
+      const h = productionHarness({
+        topOverlayHeight: 96,
+        bottomOverlayHeight: 132,
+        viewportHeight: 800,
+        positionAtIndex: (idx) => (idx === 0 ? 100 : idx === 2 ? 260 : 160),
+      });
+      h.listDataRef.current = [
+        makeMessageItem('u1', 'user', 'Short question'),
+        streamingCollapsedWork,
+        makeMessageItem('a1', 'assistant', longBody),
+      ];
+      h.callbacks.handleContentSize(400, 2000);
+      expect(h.anchoredTurnTopKeyRef.current).toBe('a1');
+      expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledWith(expect.objectContaining({
+        index: 0,
+        viewPosition: 0,
+        viewOffset: 112,
+        animated: false,
+      }));
     });
   });
 });

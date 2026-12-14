@@ -13,6 +13,7 @@ import type {
   WorktreeRepoStorageOverview,
   WorktreeStorageOverviewResponse,
 } from '../../shared/worktreeWorkspaceClutter';
+import { isHostClientMode } from '../host-client-mode.js';
 import { getCurrentDbClientSnapshot, getDbClient } from '../localDb/client/current';
 import type { LocalWorktreeReference } from '../localDb/worker/worktreeReferences';
 import { createLogger } from '../logger';
@@ -586,6 +587,12 @@ async function readWorktreeStatMtimeMs(wtPath: string): Promise<number> {
   } catch {
   }
   return latestMs;
+}
+
+export async function hasIdleWorktreeHistory(worktreePath: string, days: number, now: number): Promise<boolean> {
+  const lastTouched = await readWorktreeStatMtimeMs(worktreePath);
+  if (!lastTouched || now - lastTouched < days * MS_PER_DAY) return false;
+  return await computeIdleDays(worktreePath, gitExec, now, lastTouched) >= days;
 }
 
 async function computeIdleDays(
@@ -1288,7 +1295,8 @@ async function cleanupWorktrees(
         const metaKey = normalizePathKey(await safeRealpath(meta.path, realpathFn));
         if (metaKey === targetKey) matching.push(meta);
       }
-    } catch {
+    } catch (error) {
+      if (automatic) throw error;
     }
     return matching;
   };
@@ -1444,6 +1452,9 @@ async function cleanupWorktrees(
           }
 
           const matchingStoreRecords = await findMatchingStoreRecords(targetKey);
+          if (automatic && matchingStoreRecords.some(meta => meta.pendingCommit !== undefined)) {
+            return { path: fresh.path, name: fresh.name, ok: false, reclaimedBytes: 0, skippedReason: 'active-session' };
+          }
 
           if (!force && !freshMissingGitLink && await readCleanupDirtyFiles(fresh.path, exec, checkActiveGitOp, true)) {
             return { path: fresh.path, name: fresh.name, ok: false, reclaimedBytes: 0, skippedReason: 'dirty' };
@@ -1920,7 +1931,7 @@ export function scheduleIdleWorktreeAutoCleanupAfterPolicyChange(delayMs = 15_00
     clearTimeout(autoCleanupDebounceTimer);
     autoCleanupDebounceTimer = null;
   }
-  if (!getWorktreeAutoCleanupPolicy().enabled) return;
+  if (isHostClientMode() || !getWorktreeAutoCleanupPolicy().enabled) return;
   autoCleanupDebounceTimer = setTimeout(() => {
     autoCleanupDebounceTimer = null;
     void runIdleWorktreeAutoCleanupIfEnabled().catch(() => undefined);
@@ -1931,6 +1942,7 @@ export function scheduleIdleWorktreeAutoCleanupAfterPolicyChange(delayMs = 15_00
 export async function runIdleWorktreeAutoCleanupIfEnabled(
   deps?: IdleCleanupDeps,
 ): Promise<number> {
+  if (isHostClientMode()) return 0;
   const initialPolicy = getWorktreeAutoCleanupPolicy();
   if (!initialPolicy.enabled) return 0;
   if (autoCleanupInFlight) return autoCleanupInFlight;

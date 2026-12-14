@@ -18,3 +18,15 @@ export function readQueueMove(session: unknown, client: unknown, targetIndex: un
   if (typeof client !== 'string' || !client.length) throwIpcError('INVALID_PARAMS', 'clientId required');
   return { sessionId: session, clientId: client, index };
 }
+
+export function readQueueMerge(session: unknown, ids: unknown) {
+  if (typeof session !== 'string' || !session.length) throwIpcError('INVALID_PARAMS', 'sessionId required');
+  if (!Array.isArray(ids) || ids.length < 2) throwIpcError('INVALID_PARAMS', 'Expected adjacent queue items');
+  const seen = new Set<string>();
+  for (let index = 0; index < ids.length; index++) {
+    const id = ids[index];
+    if (!Object.hasOwn(ids, index) || typeof id !== 'string' || !id || seen.has(id)) throwIpcError('INVALID_PARAMS', 'Expected distinct client IDs');
+    seen.add(id);
+  }
+  return { sessionId: session, clientIds: [...seen] };
+}
