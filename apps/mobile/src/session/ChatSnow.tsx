@@ -1,7 +1,8 @@
 import { requireNativeView, requireOptionalNativeModule } from 'expo';
 import { useIsFocused } from 'expo-router';
 import { Image, Platform, StyleSheet, View } from 'react-native';
-import snowRim from '../../assets/snow-rim-six.png';
+import snowRim from '../../assets/chat-snow-rim.png';
+import snowButton from '../../assets/chat-snow-button.png';
 import { useLoopingAnimation } from '@/hooks/useLoopingAnimation';
 import { useTheme } from '@/theme';
 import { supportsChatSnow, useChatSnowActive } from '@/theme/chatSnowPreference';
@@ -11,10 +12,6 @@ type SnowProps = { scene: SnowScene; ice: string; dark: boolean; style: object; 
 
 const NativeSnow = supportsChatSnow(Platform.OS) && requireOptionalNativeModule('CindyChatSnow')
   ? requireNativeView<SnowProps>('CindyChatSnow') : null;
-
-const PLATES = 6;
-const RIM_HEIGHT = 10;
-const BUTTON_HEIGHT = 8;
 
 export function ChatSnowfall() {
   return supportsChatSnow(Platform.OS) && NativeSnow ? <FocusedSnow scene="field" /> : null;
@@ -46,12 +43,10 @@ function SnowDecoration({ scene, inset }: { scene: SnowScene; inset: number }) {
       testID={field ? 'chatSnowfall' : button ? 'chatSnowButton' : 'chatSnowcap'}
     >
       {animating && NativeSnow ? <NativeSnow scene={scene} dark={dark} ice={colors.inputCaret}
-        pointerEvents="none" style={field ? styles.field : styles.landing} /> : null}
+        pointerEvents="none" style={field ? styles.field : button ? styles.buttonLanding : styles.landing} /> : null}
       {!field && (
-        <View style={button ? styles.buttonCrop : styles.rimCrop} pointerEvents="none">
-          <Image source={snowRim} resizeMode="stretch" accessible={false} fadeDuration={0}
-            style={[styles.atlas, { height: PLATES * (button ? BUTTON_HEIGHT : RIM_HEIGHT), opacity: dark ? 0.79 : 1 }]} />
-        </View>
+        <Image source={button ? snowButton : snowRim} resizeMode="stretch" accessible={false} fadeDuration={0}
+          style={button ? styles.buttonSnow : styles.rimSnow} />
       )}
     </View>
   );
@@ -60,9 +55,9 @@ function SnowDecoration({ scene, inset }: { scene: SnowScene; inset: number }) {
 const styles = StyleSheet.create({
   field: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, overflow: 'hidden' },
   cap: { position: 'absolute', top: -11, height: 20, right: 12 },
-  button: { position: 'absolute', top: -11, height: 20, left: 0, right: 0 },
-  rimCrop: { position: 'absolute', overflow: 'hidden', top: 3, left: 5, right: 5, height: RIM_HEIGHT },
-  buttonCrop: { position: 'absolute', overflow: 'hidden', top: 5, left: 14, right: 14, height: BUTTON_HEIGHT },
-  atlas: { position: 'absolute', bottom: 0, width: '100%' },
+  button: { position: 'absolute', top: 0, bottom: 0, left: 0, right: 0 },
+  buttonSnow: { position: 'absolute', top: '-20%', width: '100%', height: '100%' },
+  rimSnow: { position: 'absolute', top: 0, left: 9, right: 9, width: undefined, height: 12 },
+  buttonLanding: { position: 'absolute', height: 100, top: -94, left: 0, right: 0 },
   landing: { position: 'absolute', height: 100, bottom: 1, left: 0, right: 0 },
 });

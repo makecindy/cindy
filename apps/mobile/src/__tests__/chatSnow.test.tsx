@@ -275,11 +275,6 @@ describe('chatSnowPreference, ChatSnowfall, and ChatSnowcap', () => {
     expect(container.querySelector('[data-scene], img')).toBeNull();
   });
 
-  it('uses the unchanged desktop snow atlas', () => {
-    const atlas = (file: string) => readFileSync(resolve(process.cwd(), file));
-    expect(atlas('assets/snow-rim-six.png').equals(atlas('../desktop/src/renderer/components/xmas/assets/snow-rim-six.png'))).toBe(true);
-  });
-
   it('retries initial storage read after a transient failure and hydrates saved state', async () => {
     h.storage.set('cindy.mobile.chat-snow.v1', 'true');
     h.getItem.mockRejectedValueOnce(new Error('storage busy'));
@@ -469,7 +464,7 @@ describe('chatSnowPreference, ChatSnowfall, and ChatSnowcap', () => {
     expect(container.querySelector('[data-testid="chatSnowfall"]')).toBeNull();
   });
 
-  it('renders ChatSnowcap perched with inset, softened dark contrast, and static reduced-motion fallback', async () => {
+  it('renders ChatSnowcap perched with inset, opaque desktop texture, and static reduced-motion fallback', async () => {
     h.storage.set('cindy.mobile.chat-snow.v1', 'true');
 
     h.platform = 'android';
@@ -491,8 +486,8 @@ describe('chatSnowPreference, ChatSnowfall, and ChatSnowcap', () => {
     expect(cap?.getAttribute('data-style')).toContain('"left":60');
 
     const image = cap?.querySelector('img');
-    expect(image?.getAttribute('src')).toContain('snow-rim-six.png');
-    expect(image?.getAttribute('data-style')).toContain('"opacity":0.79');
+    expect(image?.getAttribute('src')).toContain('chat-snow-rim.png');
+    expect(image?.getAttribute('data-style')).not.toContain('opacity');
     expect(container.querySelector('svg')).toBeNull();
 
     h.focused = false;
@@ -517,6 +512,10 @@ describe('chatSnowPreference, ChatSnowfall, and ChatSnowcap', () => {
     h.animating = false;
     render(true);
     expect(container.querySelectorAll('img')).toHaveLength(2);
+    const arc = container.querySelector(button + ' img');
+    expect(arc?.getAttribute('src')).toContain('chat-snow-button.png');
+    expect(arc?.getAttribute('data-style')).toContain('"top":"-20%"');
+    expect(arc?.getAttribute('data-style')).not.toContain('opacity');
     expect(container.querySelector('[data-scene]')).toBeNull();
     render(false);
     expect(container.querySelector(button)).toBeNull();
