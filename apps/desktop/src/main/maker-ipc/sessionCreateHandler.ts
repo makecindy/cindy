@@ -34,14 +34,15 @@ function normalizeDiagnosticId(value: unknown): string | null {
 function inferCreateSessionRouteSource(
   o: MakerSessionCreateOpts,
   agentDeviceId: string | null,
+  modelGroupBound = false,
 ): CreateSessionLogRouteSource {
-  if (typeof o.modelGroup === 'string' && o.modelGroup.trim() !== '') return 'model-group';
+  if (modelGroupBound || (typeof o.modelGroup === 'string' && o.modelGroup.trim() !== '')) return 'model-group';
   if (o.agentKind === 'acp') return 'plugin-engine';
   if (agentDeviceId !== null) return 'remote-agent-device';
   return 'direct';
 }
 
-function buildCreateSessionLogFields(
+export function buildCreateSessionLogFields(
   o: MakerSessionCreateOpts,
   extra: {
     workDir: string;
@@ -49,6 +50,7 @@ function buildCreateSessionLogFields(
     usedOrcaInstructions: boolean;
     usedProjectContext: boolean;
     deferredRuntimeStart?: boolean;
+    modelGroupBound?: boolean;
   },
 ): Record<string, unknown> {
   const providerId = normalizeDiagnosticId(o.providerId);
@@ -58,7 +60,7 @@ function buildCreateSessionLogFields(
     model: o.model,
     providerId,
     agentDeviceId,
-    routeSource: inferCreateSessionRouteSource(o, agentDeviceId),
+    routeSource: inferCreateSessionRouteSource(o, agentDeviceId, extra.modelGroupBound === true),
     fastMode: o.fastMode ?? 'default',
     workDir: extra.workDir,
     providedId: extra.providedId,
@@ -103,6 +105,7 @@ export interface MakerSessionCreateHandlerDeps<
   withSessionLock?: <T>(sessionId: string, task: () => Promise<T>) => Promise<T>;
   sendWorkerReadyMessage(session: TSession): void;
   broadcastSessionCreated(sessionId: string): void;
+  isModelGroupBound?: (sessionId: string) => boolean;
   logCreateSession(fields: Record<string, unknown>): void;
   warnStderr(agentKind: EngineKind, line: string): void;
 }
@@ -136,6 +139,7 @@ export function registerMakerSessionCreateHandler<TSession extends MakerSessionC
               usedOrcaInstructions: false,
               usedProjectContext: false,
               deferredRuntimeStart: true,
+              modelGroupBound: deps.isModelGroupBound?.(prepared.sessionId) === true,
             }),
           );
           deps.markKnownNonOrcaIfApplicable(prepared.sessionId, o);
@@ -178,6 +182,7 @@ export function registerMakerSessionCreateHandler<TSession extends MakerSessionC
             providedId: !!o.id,
             usedOrcaInstructions: didInjectOrcaInstructions,
             usedProjectContext: didInjectProjectContext,
+            modelGroupBound: deps.isModelGroupBound?.(session.id) === true,
           }),
         );
 

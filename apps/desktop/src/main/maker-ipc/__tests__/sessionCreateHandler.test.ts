@@ -474,6 +474,59 @@ describe('maker session CREATE_SESSION IPC handler', () => {
       }),
     );
   });
+
+  it('infers model-group provenance from an existing session model-group binding when modelGroup is not passed on opts', async () => {
+    const harness = new IpcHarness();
+    const deps = createDeps({
+      bootstrapSession: vi.fn(async (opts: { id?: string }) => ({
+        session: createSessionStub({ id: opts.id ?? 'bound-session' }),
+        didInjectOrcaInstructions: false,
+        didInjectProjectContext: true,
+      })),
+      isModelGroupBound: vi.fn((sessionId: string) => sessionId === 'bound-session' || sessionId === 'bound-deferred'),
+      prepareSession: vi.fn(async (opts) => ({
+        sessionId: opts.id ?? 'bound-deferred',
+        agentKind: opts.agentKind,
+        workDir: opts.workingDir,
+        session: { id: opts.id ?? 'bound-deferred', workingDir: opts.workingDir },
+      })),
+    });
+    registerMakerSessionCreateHandler(harness, deps);
+
+    await harness.invoke(MAKER_INVOKE.CREATE_SESSION, {
+      id: 'bound-session',
+      agentKind: 'codex',
+      workingDir: '/repo',
+      model: 'gpt-5.4',
+      providerId: 'openai',
+      agentDeviceId: 'studio-1',
+    });
+    expect(deps.logCreateSession).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        providerId: 'openai',
+        agentDeviceId: 'studio-1',
+        routeSource: 'model-group',
+      }),
+    );
+
+    await harness.invoke(MAKER_INVOKE.CREATE_SESSION, {
+      id: 'bound-deferred',
+      agentKind: 'codex',
+      workspaceKind: 'dialogue',
+      workingDir: '/dialogue',
+      model: 'gpt-5.4',
+      providerId: 'openai',
+      deferRuntimeStart: true,
+    });
+    expect(deps.logCreateSession).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        providerId: 'openai',
+        agentDeviceId: null,
+        routeSource: 'model-group',
+        deferredRuntimeStart: true,
+      }),
+    );
+  });
 });
 
 it('a late terminal cancellation snapshot cannot cancel a replacement or sibling creation', async () => {
