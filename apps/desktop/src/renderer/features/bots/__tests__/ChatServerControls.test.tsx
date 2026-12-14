@@ -2091,19 +2091,19 @@ describe('chat interaction controls', () => {
       await screen.findByText('Arrived reply');
     });
 
-    it('hydrates cached thread replies immediately via cacheOnly while the authoritative read is still pending', async () => {
+    it('hydrates cached thread replies immediately via cachedThread while the authoritative read is still pending', async () => {
       let resolveAuthoritative!: (value: unknown) => void;
       const rootMessage: BotGroupMessageView = { ...message, id: 'cache-root', content: 'Cached root', replyCount: 1 };
       const cachedReply: BotGroupMessageView = { ...message, id: 'cache-reply-1', sequence: 2, threadRootId: 'cache-root', content: 'Cached reply instant' };
       const freshReply: BotGroupMessageView = { ...message, id: 'cache-reply-2', sequence: 3, threadRootId: 'cache-root', content: 'Fresh reply arrived' };
-      mocks.thread.mockImplementation((input: { cacheOnly?: boolean }) => {
-        if (input.cacheOnly) {
-          return Promise.resolve({ ok: true, historyRevision: 'rev-cache-only', root: rootMessage, replies: [cachedReply], hasMore: false });
-        }
-        return new Promise(resolve => { resolveAuthoritative = resolve; });
-      });
+      const cachedThread = vi.fn().mockResolvedValue({ ok: true, historyRevision: 'rev-cache-only', root: rootMessage, replies: [cachedReply], hasMore: false });
+      window.electronAPI.maker.chatServer.cachedThread = cachedThread;
+      onTestFinished(() => { delete window.electronAPI.maker.chatServer.cachedThread; });
+      mocks.thread.mockImplementation(() => new Promise(resolve => { resolveAuthoritative = resolve; }));
       render(<ChatThreadPanel group={{ ...group, id: 'room-cache-only', historyRevision: 'rev-cache-only', messages: [rootMessage] }} rootId="cache-root" onClose={vi.fn()} />);
       await screen.findByText('Cached reply instant');
+      expect(cachedThread).toHaveBeenCalledOnce();
+      expect(mocks.thread).toHaveBeenCalledOnce();
       expect(screen.queryByTestId('bot-group-thread-skeleton')).toBeNull();
       await act(async () => {
         resolveAuthoritative({ ok: true, historyRevision: 'rev-cache-only', root: rootMessage, replies: [cachedReply, freshReply], hasMore: false });

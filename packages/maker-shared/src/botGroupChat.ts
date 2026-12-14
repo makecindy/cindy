@@ -1512,6 +1512,7 @@ export interface ChatServerApi {
     readBefore?: number;
     following?: boolean;
   }>>;
+  cachedThread?(input: { groupId: string; rootId: string; before?: number; sourceMessageIds?: string[] }): ReturnType<ChatServerApi['thread']>;
   listThreads?(input: {
     groupId: string;
     scope?: 'mine' | 'all';

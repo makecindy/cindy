@@ -602,13 +602,14 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
       }
       refreshRef.current();
     });
-    if (!initial && !hasReadRef.current && repliesRef.current.length === 0 && groupRef.current.historyRevision) {
+    const readCached = api().cachedThread;
+    if (readCached && !initial && !hasReadRef.current && repliesRef.current.length === 0 && groupRef.current.historyRevision) {
       const owner = getDataOwnerGeneration();
       const epoch = historyEpochRef.current;
       const save = followSave(followKey);
       const followWrites = save.writes;
       const readAttachmentSeq = attachmentSeqRef.current;
-      void api().thread({ groupId: group.id, rootId, sourceMessageIds: [], markRead: false, cacheOnly: true }).then(result => {
+      void readCached({ groupId: group.id, rootId, sourceMessageIds: [] }).then(result => {
         if (!result.ok || !aliveRef.current || !isDataOwnerGenerationCurrent(owner)
           || epoch !== historyEpochRef.current || latestReadRef.current > 0) return;
         const nextRoot = applyBufferedAttachments([result.root], readAttachmentSeq)[0]!;

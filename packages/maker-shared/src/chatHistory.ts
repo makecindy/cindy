@@ -516,15 +516,13 @@ export function createChatHistory(input: {
     message: <M extends ChatHistoryMessage>(room: string, id: string): Promise<M> => serial(room, async () => {
       let state = await ensure(room);
       if (state.staleAggregates?.includes(id)) state = await refreshAggregates(room, state, [id]);
-      if (needsMessageFetch(state, id)) {
+      if (!state.lookups?.includes(id) || !state.messages[id] || state.staleLookups?.includes(id)) {
         const message = await input.api<M>(`/conversations/${room}/messages/${encodeURIComponent(id)}`);
         if (message?.id !== id || !isCursor(message.seq)) throw new Error('CHAT_RESPONSE_INVALID');
         merge(state, message);
         state.lookups = [...(state.lookups ?? []).filter(value => value !== id), id].slice(-100);
         state.staleLookups = state.staleLookups?.filter(value => value !== id);
         await save(room, state);
-      } else if (!state.lookups?.includes(id)) {
-        state.lookups = [...(state.lookups ?? []).filter(value => value !== id), id].slice(-100);
       }
       return state.messages[id] as M;
     }),
@@ -533,7 +531,7 @@ export function createChatHistory(input: {
       const wanted = [...new Set(ids)];
       const aggregates = wanted.filter(id => state.staleAggregates?.includes(id));
       if (aggregates.length) state = await refreshAggregates(room, state, aggregates);
-      const missing = wanted.filter(id => needsMessageFetch(state, id));
+      const missing = wanted.filter(id => !state.lookups?.includes(id) || !state.messages[id] || state.staleLookups?.includes(id));
       const failed = new Map<string, unknown>();
       const found = new Map<string, M>();
       let next = 0;
