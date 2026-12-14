@@ -10,9 +10,13 @@ function parseTarget(raw: string | null): BotPendingTaskOpenTarget | null {
 }
 
 let memoryFallback: BotPendingTaskOpenTarget | null = null;
+let storageWriteFailed = false;
 const listeners = new Set<() => void>();
 
 export function getBotPendingTaskOpenTarget(): BotPendingTaskOpenTarget {
+  if (storageWriteFailed && memoryFallback !== null) {
+    return memoryFallback;
+  }
   try {
     const parsed = parseTarget(localStorage.getItem(BOT_PENDING_TASK_OPEN_TARGET_STORAGE_KEY));
     memoryFallback = parsed ?? DEFAULT_BOT_PENDING_TASK_OPEN_TARGET;
@@ -30,7 +34,9 @@ export function setBotPendingTaskOpenTarget(next: BotPendingTaskOpenTarget): voi
     } else {
       localStorage.setItem(BOT_PENDING_TASK_OPEN_TARGET_STORAGE_KEY, next);
     }
+    storageWriteFailed = false;
   } catch {
+    storageWriteFailed = true;
     memoryFallback = next;
   }
   listeners.forEach((listener) => listener());
@@ -51,6 +57,7 @@ export function useBotPendingTaskOpenTargetPreference(): {
     const sync = () => setLocal(getBotPendingTaskOpenTarget());
     const onStorage = (event: StorageEvent) => {
       if (event.key !== null && event.key !== BOT_PENDING_TASK_OPEN_TARGET_STORAGE_KEY) return;
+      storageWriteFailed = false;
       memoryFallback = parseTarget(event.newValue) ?? DEFAULT_BOT_PENDING_TASK_OPEN_TARGET;
       sync();
     };
@@ -71,5 +78,6 @@ export function useBotPendingTaskOpenTargetPreference(): {
 
 export function _resetBotPendingTaskOpenTargetPreferenceForTests(): void {
   memoryFallback = null;
+  storageWriteFailed = false;
   listeners.clear();
 }
