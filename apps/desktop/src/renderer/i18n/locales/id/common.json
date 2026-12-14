@@ -27478,6 +27478,54 @@
     "packageReadyHint": "Paket plugin atau tema Cindy, siap dipasang."
   },
   "modelGroups": {
+    "alignment": {
+      "entry_other": "Tugas yang dapat disesuaikan dengan pengaturan baru: {{count}} · Lihat",
+      "title_other": "Sesuaikan tugas dengan pengaturan baru ({{count}})",
+      "applyDescription": "Setelah diterapkan, setiap tugas berganti sumber pada pesan berikutnya. Tugas dengan cache kedaluwarsa dan percakapan lebih pendek didahulukan. Tugas yang sedang berjalan tetap di sumber semula.",
+      "plannedTarget": "Setelah diterapkan → {{target}}",
+      "pendingEntry_other": "Menunggu perpindahan: {{count}} · Lihat",
+      "otherComputers_other": "Di luar {{count}} tugas di komputer lain",
+      "pendingTitle": "Perpindahan sumber tertunda",
+      "pendingDescription_other": "Menunggu perpindahan: {{count}} · Beralih saat pesan berikutnya",
+      "error": "Penyelarasan tidak dapat diperbarui. Tinjau rencana terbaru lalu coba lagi.",
+      "apply": "Terapkan penyelarasan",
+      "cancel": "Batal",
+      "undo": "Urungkan penyelarasan",
+      "close": "Tutup",
+      "moveList": "Tugas yang akan dipindahkan",
+      "pendingList": "Tugas yang menunggu perpindahan",
+      "waiting": "Menunggu pesan berikutnya",
+      "taskCount_other": "{{count}} tugas",
+      "unchanged": "Tetap di sumber awal: {{count}} ({{reasons}})",
+      "older_other": "Tugas lama yang tidak disesuaikan: {{count}}.",
+      "sourceUnknown": "Sumber tidak tersedia",
+      "reason": {
+        "cache-expired": "Cache kedaluwarsa",
+        "shorter": "Percakapan lebih pendek",
+        "account-only": "Hanya ganti akun",
+        "recently-aligned": "Baru dipindahkan"
+      },
+      "stay": {
+        "context": "Jendela tujuan terlalu kecil",
+        "unavailable": "Tujuan tidak tersedia",
+        "engine": "Mesin berbeda",
+        "running": "Sedang berjalan",
+        "at-target": "Sudah di sumber tujuan",
+        "pending": "Perpindahan sudah direncanakan",
+        "unassigned": "Belum ditetapkan",
+        "not-needed": "Tidak perlu dipindahkan"
+      },
+      "unchangedCount": {
+        "context": "{{count}}: Jendela tujuan terlalu kecil",
+        "unavailable": "{{count}}: Tujuan tidak tersedia",
+        "engine": "{{count}}: Mesin berbeda",
+        "running": "{{count}}: Sedang berjalan",
+        "at-target": "{{count}}: Sudah di sumber tujuan",
+        "pending": "{{count}}: Perpindahan sudah direncanakan",
+        "unassigned": "{{count}}: Belum ditetapkan",
+        "not-needed": "{{count}}: Tidak perlu dipindahkan"
+      }
+    },
     "hideAccounts": "Sembunyikan info akun",
     "hiddenAccountsHint": "Info akun disembunyikan. Nonaktifkan opsi ini untuk mengedit rute.",
     "privateRoute": "Rute {{index}}",
@@ -27796,6 +27844,7 @@
       "deviceLoading": "Membaca pengaturan komputer itu…"
     },
     "turnSwitch": {
+      "alignment": "Beralih dari {{from}} ke {{to}} untuk menyesuaikan rasio rute",
       "preflightUnavailable": "Sumber saat ini tidak tersedia atau kuota habis; berganti sebelum mengirim",
       "sourceDisabled": "Kamu mematikan {{source}} di Perutean pintar; sumber diganti otomatis",
       "sourceDisabledCredits": "Kamu mematikan {{source}} di Perutean pintar; sumber diganti otomatis. Kali ini credits digunakan",
