@@ -277,6 +277,28 @@ export function GroupThreadTabBody({
     [confirm, groupId, reload, t],
   );
 
+  const handleToggleLockTopic = useCallback(
+    async (message: BotGroupMessageView) => {
+      if (!groupId) return;
+      const owner = getDataOwnerGeneration();
+      try {
+        const result = await window.electronAPI?.maker?.chatServer?.manage?.({
+          groupId,
+          action: { type: 'lockTopic', messageId: message.id, locked: !message.locked },
+        });
+        if (!isDataOwnerGenerationCurrent(owner)) return;
+        if (!result?.ok) {
+          toast.error(t(result?.errorCode ? chatErrorKey(result.errorCode) : 'bots.groupChat.timeline.lockTopicFailed'));
+          return;
+        }
+        void reload();
+      } catch {
+        if (isDataOwnerGenerationCurrent(owner)) toast.error(t('bots.groupChat.timeline.lockTopicFailed'));
+      }
+    },
+    [groupId, reload, t],
+  );
+
   const handleRootResolved = useCallback(
     (root: BotGroupMessageView) => {
       const nextTitle = formatTopicTabTitle(root.title || root.content);
@@ -339,6 +361,7 @@ export function GroupThreadTabBody({
         sharedReplies={sharedReplies}
         onRevealShare={handleRevealShare}
         onDeleteMessage={(messageId) => void handleDeleteMessage(messageId)}
+        onToggleLockTopic={(message) => void handleToggleLockTopic(message)}
         onViewSession={isSidebarTabWindow() ? handleViewSession : undefined}
         onClose={handleClose}
         onRootResolved={handleRootResolved}

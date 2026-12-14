@@ -14371,7 +14371,11 @@
         "removeTopicTitle": "Quitar título de tema",
         "topicPostManagersOnly": "Solo el propietario y los administradores pueden crear nuevos temas. Abre un tema existente para participar.",
         "newTopic": "Nuevo tema",
-        "closeNewTopic": "Cerrar cuadro de tema"
+        "closeNewTopic": "Cerrar cuadro de tema",
+        "slowmodeActive": "Modo lento: 1 mensaje cada {{duration}}",
+        "slowmodeTopicActive": "Modo lento: 1 tema nuevo cada {{duration}}",
+        "slowmodeCooldown": "Modo lento · espera {{duration}} para enviar",
+        "slowmodeTopicCooldown": "Modo lento · espera {{duration}} para crear un tema"
       },
       "outbox": {
         "sending": "Enviando…",
@@ -14414,7 +14418,14 @@
         "deleteMessage": "Eliminar",
         "deleteMessageTitle": "¿Eliminar este mensaje?",
         "deleteMessageHint": "Este mensaje se eliminará para todos los miembros del grupo.",
-        "deleteMessageFailed": "No se pudo eliminar el mensaje."
+        "deleteMessageFailed": "No se pudo eliminar el mensaje.",
+        "lockTopic": "Bloquear tema",
+        "unlockTopic": "Desbloquear tema",
+        "lockTopicFailed": "No se pudo actualizar el bloqueo del tema.",
+        "chatModeSwitchedToTopic": "El modo de temas comienza aquí",
+        "chatModeSwitchedToStandard": "El chat estándar continúa aquí",
+        "chatModeSwitchedToTopicBy": "{{name}} activó el modo de temas · los mensajes nuevos aparecen como temas",
+        "chatModeSwitchedToStandardBy": "{{name}} cambió al chat estándar"
       },
       "notice": {
         "memberJoined": "{{name}} se unió al grupo",
@@ -14548,7 +14559,10 @@
         "topicPostForbidden": "Solo el propietario y los administradores pueden crear nuevos temas.",
         "threadShareForbidden": "En modo temas no se pueden compartir respuestas al canal principal.",
         "topicRootDeleted": "Este tema fue eliminado. No se admiten nuevas respuestas.",
-        "messageDeleteForbidden": "No tienes permiso para eliminar este mensaje."
+        "messageDeleteForbidden": "No tienes permiso para eliminar este mensaje.",
+        "slowmodeLimited": "El modo lento está activo. Espera a que termine la pausa para enviar.",
+        "topicLocked": "Este tema está bloqueado y no admite más respuestas.",
+        "topicLockForbidden": "Solo el propietario o los administradores pueden bloquear o desbloquear temas."
       },
       "organizer": "Organizador",
       "plan": {
@@ -15048,7 +15062,17 @@
           "transferLeaveLabel": "Nuevo propietario del grupo",
           "transferLeaveConfirm": "Transferir y salir",
           "transferLeaveRowHint": "Elige nuevo propietario y sal en un paso",
-          "hideQuiet": "Solo ocultar de mi lista"
+          "hideQuiet": "Solo ocultar de mi lista",
+          "slowmodeOff": "Desactivado",
+          "slowmodeSeconds": "{{count}} s",
+          "slowmodeMinutes": "{{count}} min",
+          "slowmodeHours": "{{count}} h",
+          "messageSlowmode": "Modo lento de mensajes",
+          "messageSlowmodeHint": "Espera mínima entre mensajes para miembros. El propietario, los administradores y los amigos están exentos.",
+          "topicPostSlowmode": "Intervalo de temas nuevos",
+          "topicPostSlowmodeHint": "Espera mínima entre temas nuevos para miembros. El propietario, los administradores y los amigos están exentos.",
+          "topicReplySlowmode": "Intervalo de respuestas en temas",
+          "topicReplySlowmodeHint": "Espera mínima entre respuestas en temas para miembros. El propietario, los administradores y los amigos están exentos."
         },
         "replyCount_many": "{{count}} responde",
         "reactorsUnavailable_many": "Nombres no disponibles para {{count}} miembros más",
@@ -15114,7 +15138,9 @@
       "topicCard": {
         "replyTopic": "Responder al tema",
         "expand": "Expandir",
-        "collapse": "Contraer"
+        "collapse": "Contraer",
+        "lockedBadge": "Bloqueado",
+        "viewTopic": "Ver tema"
       }
     },
     "joined": {

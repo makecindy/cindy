@@ -1,4 +1,4 @@
-import { canStopBotGroupSpeaker } from '@cindy/maker-shared/botGroupChat';
+import { activeBotGroupSlowmodeSeconds, canStopBotGroupSpeaker } from '@cindy/maker-shared/botGroupChat';
 import { canMentionBotGroupMember, chatGroupOwnedCompanionLabels, interleaveBotGroupWork } from '@cindy/maker-shared/botGroupPresentation';
 import { useSplitPaneFocus } from '../cc-agent/splitPaneFocus';
 import { canResumeGroupMentionReading, claimGroupMentionPaneReading, invalidateGroupMentionReadingIntent, useGroupMentionPaneFocus, useGroupMentionReadingPreviewGuard } from './useGroupMentionPaneFocus';
@@ -8,7 +8,7 @@ import { copyChatSelection } from '@/components/chat/chatSelectionClipboard';
 import { usePluginUiMessageCandidates } from '@/cindy-brain/PluginUiContributions';
 import { useProcessDisclosureScroll } from './useProcessDisclosureScroll';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { ArrowLeft, Bell, BellRing, CornerDownRight, MessageSquareShare, Trash2 } from 'lucide-react';
+import { ArrowLeft, Bell, BellRing, CornerDownRight, Lock, MessageSquareShare, Trash2, Unlock } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
@@ -161,7 +161,7 @@ export function animateThreadPanel(panel: HTMLElement, direction: 'open' | 'clos
   });
 }
 
-export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onStop, stopping = false, quoteSources = group.messages, focus: externalFocus, sharedReplies, onPostPending, onRevealShare, onDeleteMessage, onViewSession, onOpenBotChat, canOpenBotChat, onBack, onClose, resize, embedded = false, visible = true, onRootResolved }: {
+export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onStop, stopping = false, quoteSources = group.messages, focus: externalFocus, sharedReplies, onPostPending, onRevealShare, onDeleteMessage, onToggleLockTopic, onViewSession, onOpenBotChat, canOpenBotChat, onBack, onClose, resize, embedded = false, visible = true, onRootResolved }: {
   speakers?: BotGroupLiveSpeaker[];
   onStop?: (scope?: 'all') => void;
   stopping?: boolean;
@@ -172,6 +172,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   onPostPending?: (source: BotGroupMessageView) => (messageId: string | null) => void;
   onRevealShare?: (messageId: string) => boolean;
   onDeleteMessage?: (messageId: string) => Promise<void> | void;
+  onToggleLockTopic?: (message: BotGroupMessageView) => Promise<void> | void;
   onViewSession?: (sessionId: string, deviceId?: string) => void;
   onOpenBotChat?: (member: BotGroupMemberView) => void;
   canOpenBotChat?: (member: BotGroupMemberView | null | undefined) => boolean;
@@ -890,6 +891,26 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   const canStopMine = executionSpeakers.some(speaker => canStopBotGroupSpeaker(group, { ...speaker, botId: speaker.member.botId })) && group.round.canStop !== false;
   const autoOpenSpeaker = botGroupAutoOpenSpeaker(executionSpeakers);
   const stopSpeaker = [...executionSpeakers].reverse().find(speaker => group && canStopBotGroupSpeaker(group, { ...speaker, botId: speaker.member.botId }));
+  const selfMember = members.find(member => member.isSelf === true);
+  const replySlowmodeSeconds = activeBotGroupSlowmodeSeconds({
+    supportsSlowmode: group.supportsSlowmode,
+    chatMode: group.chatMode,
+    threadRootId: rootId,
+    slowmodeSeconds: group.slowmodeSeconds,
+    topicPostSlowmodeSeconds: group.topicPostSlowmodeSeconds,
+    viewerRole: selfMember?.role ?? null,
+    viewerActorKind: selfMember?.actorKind ?? null,
+  });
+  const replySelfLastSentAt = useMemo(() => {
+    let latest = 0;
+    for (const reply of realReplies) {
+      if (!reply.deleted && reply.isSelf && reply.kind === 'message' && reply.createdAt > latest) {
+        latest = reply.createdAt;
+      }
+    }
+    return latest || null;
+  }, [realReplies]);
+  const canToggleLock = Boolean(root && !root.deleted && root.canLock && onToggleLockTopic && !readOnly);
   return <ThreadPanel inlineActions={false} embedded={embedded} onFocusCapture={event => {
     if ((event.target as HTMLElement | null)?.closest('input,textarea,[contenteditable="true"]')) pauseMentionReading();
   }} panelRef={panelRef} resize={resize} onClose={onClose}
@@ -902,15 +923,29 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
         </Button>
       </Tip>
     ) : undefined}
-    actions={following !== undefined ? (
-      <Tip text={t(key(following ? 'thread.unfollowTip' : 'thread.followTip'))}>
-        <Button variant="secondary" tone="quiet" size="sm" aria-pressed={following} data-thread-follow=""
-          className={cn('gap-1.5 px-2.5', following ? 'text-[var(--text-primary)]' : 'text-[var(--text-secondary)]')}
-          onClick={() => void toggleFollowing()}>
-          {following ? <BellRing size={14} aria-hidden /> : <Bell size={14} aria-hidden />}
-          {t(key(following ? 'thread.following' : 'thread.follow'))}
-        </Button>
-      </Tip>
+    actions={(canToggleLock || following !== undefined) ? (
+      <div className="flex items-center gap-1">
+        {canToggleLock && root ? (
+          <Tip text={t(root.locked ? 'bots.groupChat.timeline.unlockTopic' : 'bots.groupChat.timeline.lockTopic')}>
+            <Button variant="secondary" tone="quiet" size="sm" data-testid="bot-group-thread-lock-toggle"
+              className="gap-1.5 px-2.5 text-[var(--text-secondary)]"
+              onClick={() => void onToggleLockTopic!(root)}>
+              {root.locked ? <Unlock size={14} aria-hidden /> : <Lock size={14} aria-hidden />}
+              {t(root.locked ? 'bots.groupChat.timeline.unlockTopic' : 'bots.groupChat.timeline.lockTopic')}
+            </Button>
+          </Tip>
+        ) : null}
+        {following !== undefined ? (
+          <Tip text={t(key(following ? 'thread.unfollowTip' : 'thread.followTip'))}>
+            <Button variant="secondary" tone="quiet" size="sm" aria-pressed={following} data-thread-follow=""
+              className={cn('gap-1.5 px-2.5', following ? 'text-[var(--text-primary)]' : 'text-[var(--text-secondary)]')}
+              onClick={() => void toggleFollowing()}>
+              {following ? <BellRing size={14} aria-hidden /> : <Bell size={14} aria-hidden />}
+              {t(key(following ? 'thread.following' : 'thread.follow'))}
+            </Button>
+          </Tip>
+        ) : null}
+      </div>
     ) : undefined}>
         <div ref={scrollRef} data-group-mention-viewport="" onCopy={copyChatSelection}
           onPointerDownCapture={event => {
@@ -1020,6 +1055,22 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
             <p role="status" className="border-t border-[var(--border-default)] px-4 py-3 text-center text-13 text-[var(--text-tertiary)]">
               {t('bots.groupChat.errors.topicRootDeleted')}
             </p>
+          ) : root?.locked ? (
+            <div
+              role="status"
+              data-testid="bot-group-thread-locked-notice"
+              className="flex items-center justify-center gap-3 border-t border-[var(--border-default)] px-4 py-3 text-13 text-[var(--text-secondary)]"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <Lock size={14} aria-hidden className="shrink-0 text-[var(--text-tertiary)]" />
+                <span>{t('bots.groupChat.errors.topicLocked')}</span>
+              </span>
+              {canToggleLock && root ? (
+                <Button variant="secondary" size="sm" compact type="button" onClick={() => void onToggleLockTopic!(root)}>
+                  {t('bots.groupChat.timeline.unlockTopic')}
+                </Button>
+              ) : null}
+            </div>
           ) : (
             <BotGroupComposer ref={composerRef} assistantEnabled={group.assistantEnabled} allowMentionAll={canMentionAllInBotGroup(group)} allowMentionAllBots={group.supportsMentionAudiences === true && group.allowMentionAllBots === true}
               mode="thread"
@@ -1030,6 +1081,9 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
               members={members}
               running={false}
               disabled={readOnly}
+              slowmodeSeconds={replySlowmodeSeconds}
+              slowmodeScope="message"
+              slowmodeSelfLastSentAt={replySelfLastSentAt}
               footerStart={topicMode ? undefined : sending => (
                 <label className={cn('inline-flex min-h-7 min-w-0 select-none items-center gap-2 text-13 text-[var(--text-secondary)] transition-colors duration-[var(--motion-fast)]',
                   sending || readOnly ? 'opacity-50' : 'cursor-pointer hover:text-[var(--text-primary)]')}>

@@ -14232,7 +14232,11 @@
         "removeTopicTitle": "Hapus judul topik",
         "topicPostManagersOnly": "Hanya pemilik grup dan admin yang dapat membuat topik baru. Buka topik yang ada untuk ikut berdiskusi.",
         "newTopic": "Topik baru",
-        "closeNewTopic": "Tutup kolom topik"
+        "closeNewTopic": "Tutup kolom topik",
+        "slowmodeActive": "Mode lambat: 1 pesan setiap {{duration}}",
+        "slowmodeTopicActive": "Mode lambat: 1 topik baru setiap {{duration}}",
+        "slowmodeCooldown": "Mode lambat · tunggu {{duration}} untuk mengirim",
+        "slowmodeTopicCooldown": "Mode lambat · tunggu {{duration}} untuk membuat topik"
       },
       "outbox": {
         "sending": "Mengirim…",
@@ -14274,7 +14278,14 @@
         "deleteMessage": "Hapus",
         "deleteMessageTitle": "Hapus pesan ini?",
         "deleteMessageHint": "Pesan ini akan dihapus untuk semua anggota grup.",
-        "deleteMessageFailed": "Gagal menghapus pesan."
+        "deleteMessageFailed": "Gagal menghapus pesan.",
+        "lockTopic": "Kunci topik",
+        "unlockTopic": "Buka kunci topik",
+        "lockTopicFailed": "Gagal memperbarui status kunci topik.",
+        "chatModeSwitchedToTopic": "Mode topik dimulai di sini",
+        "chatModeSwitchedToStandard": "Obrolan standar dilanjutkan di sini",
+        "chatModeSwitchedToTopicBy": "{{name}} mengaktifkan mode topik · pesan baru tampil sebagai topik",
+        "chatModeSwitchedToStandardBy": "{{name}} beralih ke obrolan standar"
       },
       "notice": {
         "memberJoined": "{{name}} bergabung ke obrolan grup",
@@ -14408,7 +14419,10 @@
         "topicPostForbidden": "Hanya pemilik grup dan admin yang dapat membuat topik baru.",
         "threadShareForbidden": "Dalam mode topik, balasan tidak dapat dibagikan ke linimasa utama.",
         "topicRootDeleted": "Topik ini telah dihapus. Balasan baru dinonaktifkan.",
-        "messageDeleteForbidden": "Anda tidak memiliki izin untuk menghapus pesan ini."
+        "messageDeleteForbidden": "Anda tidak memiliki izin untuk menghapus pesan ini.",
+        "slowmodeLimited": "Mode lambat aktif. Tunggu jeda selesai sebelum mengirim lagi.",
+        "topicLocked": "Topik ini dikunci dan tidak menerima balasan baru.",
+        "topicLockForbidden": "Hanya pemilik grup atau admin yang dapat mengunci atau membuka topik."
       },
       "organizer": "Koordinator",
       "plan": {
@@ -14902,7 +14916,17 @@
           "transferLeaveLabel": "Pemilik grup baru",
           "transferLeaveConfirm": "Alihkan dan keluar",
           "transferLeaveRowHint": "Pilih pemilik baru dan keluar dalam satu langkah",
-          "hideQuiet": "Hanya sembunyikan dari daftarku"
+          "hideQuiet": "Hanya sembunyikan dari daftarku",
+          "slowmodeOff": "Nonaktif",
+          "slowmodeSeconds": "{{count}} dtk",
+          "slowmodeMinutes": "{{count}} mnt",
+          "slowmodeHours": "{{count}} jam",
+          "messageSlowmode": "Mode lambat pesan",
+          "messageSlowmodeHint": "Jeda minimum antar pesan bagi anggota. Pemilik grup, admin, dan rekan tidak dibatasi.",
+          "topicPostSlowmode": "Jeda topik baru",
+          "topicPostSlowmodeHint": "Jeda minimum untuk membuat topik baru bagi anggota. Pemilik grup, admin, dan rekan tidak dibatasi.",
+          "topicReplySlowmode": "Jeda balasan topik",
+          "topicReplySlowmodeHint": "Jeda minimum antar balasan di dalam topik. Pemilik grup, admin, dan rekan tidak dibatasi."
         },
         "edit": {
           "bannerTitle": "Edit pesan",
@@ -14964,7 +14988,9 @@
       "topicCard": {
         "replyTopic": "Balas topik",
         "expand": "Luaskan",
-        "collapse": "Ciutkan"
+        "collapse": "Ciutkan",
+        "lockedBadge": "Dikunci",
+        "viewTopic": "Lihat topik"
       }
     },
     "joined": {

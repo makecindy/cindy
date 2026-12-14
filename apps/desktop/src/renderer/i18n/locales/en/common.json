@@ -14247,7 +14247,11 @@
         "removeTopicTitle": "Remove topic title",
         "topicPostManagersOnly": "Only the group owner and admins can start new topics. Open any existing topic to join the discussion.",
         "newTopic": "New topic",
-        "closeNewTopic": "Close topic composer"
+        "closeNewTopic": "Close topic composer",
+        "slowmodeActive": "Slowmode: 1 message every {{duration}}",
+        "slowmodeTopicActive": "Slowmode: 1 new topic every {{duration}}",
+        "slowmodeCooldown": "Slowmode · wait {{duration}} to send",
+        "slowmodeTopicCooldown": "Slowmode · wait {{duration}} to start a topic"
       },
       "outbox": {
         "sending": "Sending…",
@@ -14289,7 +14293,14 @@
         "deleteMessage": "Delete",
         "deleteMessageTitle": "Delete this message?",
         "deleteMessageHint": "This removes the message for everyone in the group.",
-        "deleteMessageFailed": "Could not delete the message."
+        "deleteMessageFailed": "Could not delete the message.",
+        "lockTopic": "Lock topic",
+        "unlockTopic": "Unlock topic",
+        "lockTopicFailed": "Could not update topic lock status.",
+        "chatModeSwitchedToTopic": "Topic mode starts here",
+        "chatModeSwitchedToStandard": "Standard chat resumes here",
+        "chatModeSwitchedToTopicBy": "{{name}} turned on topic mode · new messages appear as topics",
+        "chatModeSwitchedToStandardBy": "{{name}} switched to standard chat"
       },
       "notice": {
         "memberJoined": "{{name}} joined the group",
@@ -14423,7 +14434,10 @@
         "topicPostForbidden": "Only the group owner and admins can start new topics.",
         "threadShareForbidden": "Topic replies cannot be shared to the main timeline in topic mode.",
         "topicRootDeleted": "This topic was deleted. New replies are disabled.",
-        "messageDeleteForbidden": "You cannot delete this message."
+        "messageDeleteForbidden": "You cannot delete this message.",
+        "slowmodeLimited": "Slowmode is active. Wait for the cooldown before sending again.",
+        "topicLocked": "This topic is locked and no longer accepts replies.",
+        "topicLockForbidden": "Only the group owner or admins can lock or unlock topics."
       },
       "organizer": "Organizer",
       "plan": {
@@ -14917,7 +14931,17 @@
           "transferLeaveLabel": "New group owner",
           "transferLeaveConfirm": "Transfer and leave",
           "transferLeaveRowHint": "Pick a new group owner and leave in one step",
-          "hideQuiet": "Hide from my list only"
+          "hideQuiet": "Hide from my list only",
+          "slowmodeOff": "Off",
+          "slowmodeSeconds": "{{count}}s",
+          "slowmodeMinutes": "{{count}}m",
+          "slowmodeHours": "{{count}}h",
+          "messageSlowmode": "Message slowmode",
+          "messageSlowmodeHint": "Minimum wait between messages for members. Group owners, admins, and buddies are exempt.",
+          "topicPostSlowmode": "New topic slowmode",
+          "topicPostSlowmodeHint": "Minimum wait between starting new topics for members. Group owners, admins, and buddies are exempt.",
+          "topicReplySlowmode": "Topic reply slowmode",
+          "topicReplySlowmodeHint": "Minimum wait between replies inside topics for members. Group owners, admins, and buddies are exempt."
         },
         "edit": {
           "bannerTitle": "Edit message",
@@ -14979,7 +15003,9 @@
       "topicCard": {
         "replyTopic": "Reply to topic",
         "expand": "Expand",
-        "collapse": "Collapse"
+        "collapse": "Collapse",
+        "lockedBadge": "Locked",
+        "viewTopic": "View topic"
       }
     },
     "joined": {
