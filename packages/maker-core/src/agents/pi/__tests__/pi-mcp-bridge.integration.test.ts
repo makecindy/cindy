@@ -284,7 +284,7 @@ function scriptedAnthropicTurn(requestBody: string): string {
     const turns: Array<{ name: string; input: Record<string, unknown> }> = [
       { name: 'cindy_mcp_list_tools', input: {} },
       { name: 'cindy_mcp_list_tools', input: { server: 'cindy_workspace', tool: 'status' } },
-      { name: 'cindy_mcp_call_tool', input: { server: 'cindy_workspace', tool: 'status', args: {} } },
+      { name: 'cindy_mcp_call_tool', input: { server: 'cindy_workspace', tool: 'status' } },
       { name: 'cindy_mcp_list_tools', input: { server: 'cindy_workspace', tool: 'sum' } },
       {
         name: 'cindy_mcp_call_tool',
@@ -394,6 +394,17 @@ function scriptedAnthropicTurn(requestBody: string): string {
     }
     return anthropicTextTurn(toolResultCount + 1, 'blind call was gated safely');
   }
+  if (requestBody.includes('reject omitted MCP args')) {
+    const target = { server: 'cindy_echo', tool: 'echo' };
+    const calls = [
+      { name: 'cindy_mcp_list_tools', input: target },
+      { name: 'cindy_mcp_call_tool', input: target },
+      { name: 'cindy_mcp_call_tool', input: { ...target, args: { text: '记忆\n"quoted"' } } },
+    ];
+    const call = calls[toolResultCount];
+    return call ? anthropicToolTurn(toolResultCount + 1, call.name, call.input)
+      : anthropicTextTurn(4, 'Arguments corrected');
+  }
   if (requestBody.includes('invalid args then correct')) {
     if (toolResultCount === 0) return anthropicToolTurn(1, 'cindy_mcp_list_tools', {});
     if (toolResultCount === 1) {
@@ -453,6 +464,7 @@ describe.skipIf(!piAvailable)('PiAgent × cindy-bridge (real pi + MCP bridge + p
   const botMemoryCalls: Array<Record<string, unknown>> = [];
   const seenMcpUrls: string[] = [];
   const seenRemoteHeaders: Array<{ authorization?: string; apiKey?: string }> = [];
+  const echoWireCalls: Array<{ name: string; arguments: unknown }> = [];
   const paginatedListCursors: Array<string | undefined> = [];
   const timedOutPaginationCursors: Array<string | undefined> = [];
   const modelRequestBodies: string[] = [];
@@ -859,7 +871,10 @@ describe.skipIf(!piAvailable)('PiAgent × cindy-bridge (real pi + MCP bridge + p
       await server.connect(transport);
       const body = await readBody(req);
       const parsed = body ? JSON.parse(body) : undefined;
-      if (isPlugins && parsed?.method === 'tools/call') pluginWireCalls.push(parsed.params);
+      if (parsed?.method === 'tools/call') {
+        if (parsed.params.name === 'echo') echoWireCalls.push(parsed.params);
+        if (isPlugins) pluginWireCalls.push(parsed.params);
+      }
       await transport.handleRequest(req, res, parsed);
     });
     await new Promise<void>((r) => mcpHttp.listen(0, '127.0.0.1', r));
@@ -1677,6 +1692,28 @@ describe.skipIf(!piAvailable)('PiAgent × cindy-bridge (real pi + MCP bridge + p
       expect(finalText).toContain('CONTACT[Ada]');
     },
   );
+
+  it('rejects omitted required arguments before approval or HTTP and lets Pi correct the call', { timeout: 90_000 }, async () => {
+    echoCalls.length = 0;
+    echoWireCalls.length = 0;
+    const approvals: Array<{ toolName: string; input: unknown }> = [];
+    const { events, requests } = await runOneTurn('ask', async request => {
+      if (request.kind === 'permission') approvals.push({ toolName: request.toolName, input: request.input });
+      return { kind: 'permission', behavior: 'allow' };
+    }, 'remote', 'reject omitted MCP args', false, 'mcp-itest-omitted-args');
+    const args = { text: '记忆\n"quoted"' };
+    expect(approvals).toEqual([{ toolName: 'mcp__cindy_echo__echo', input: args }]);
+    expect(echoWireCalls).toEqual([{ name: 'echo', arguments: args }]);
+    expect(echoCalls).toEqual([args]);
+    const errors = events.filter(event => event.type === 'tool_result_full')
+      .map(event => event.data as { isError?: boolean; fullText: string }).filter(result => result.isError);
+    expect(errors).toHaveLength(1);
+    expect(errors[0].fullText).toContain('declares required parameters');
+    expect(errors[0].fullText).toContain('inside args');
+    expect(latestToolResultContent(requests.at(-1)!)).toContain('ECHO[' + args.text + ']');
+    expect(requests.every(request => JSON.stringify(request.tools) === JSON.stringify(requests[0].tools))).toBe(true);
+    expect(requests.every(request => JSON.stringify(request.system) === JSON.stringify(requests[0].system))).toBe(true);
+  });
 
   it(
     'invalid MCP args preserve validation feedback and the inspected schema so Pi can correct the call',
