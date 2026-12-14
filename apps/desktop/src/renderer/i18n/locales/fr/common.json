@@ -28285,6 +28285,8 @@
     "useExistingFolder": "Utiliser le dossier existant",
     "createNamedFolder": "Créer {{name}}",
     "checkLocationFailed": "Impossible de vérifier cet emplacement. Réessayez.",
+    "chooseImportParent": "Choisir le dossier parent",
+    "thisImport": "Sélectionné pour cet import",
     "automaticMain": "Emplacement prévu. Si le dossier existe déjà, Cindy ajoute -2, -3, etc. à son nom.",
     "source_local": "Dossier local",
     "sourceShort_local": "Dossier local",

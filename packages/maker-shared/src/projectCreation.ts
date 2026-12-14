@@ -144,6 +144,7 @@ export interface ProjectImportJob {
   repositoryUrl: string;
   directory: string;
   explicitDirectory?: string;
+  importParent?: string;
   directories?: readonly import("./projectDirectories.js").ProjectDirectory[];
   notificationsMuted?: boolean;
   shallow?: boolean;
@@ -257,6 +258,7 @@ export function parseProjectImportJob(raw: unknown): ProjectImportJob | null {
     startedAt: record.startedAt,
     updatedAt: record.updatedAt,
   };
+  if (typeof record.importParent === "string" && record.importParent.length > 0 && record.importParent.length <= 4096) job.importParent = record.importParent;
   if (typeof record.explicitDirectory === "string" && record.explicitDirectory.length > 0 && record.explicitDirectory.length <= 4096) {
     job.explicitDirectory = record.explicitDirectory;
   }

@@ -28285,6 +28285,8 @@
     "useExistingFolder": "Utilizar pasta existente",
     "createNamedFolder": "Criar {{name}}",
     "checkLocationFailed": "Não foi possível verificar a localização. Tente novamente.",
+    "chooseImportParent": "Escolher pasta principal",
+    "thisImport": "Selecionada para esta importação",
     "automaticMain": "Localização prevista. Se a pasta já existir, a Cindy acrescenta -2, -3 e assim sucessivamente ao nome.",
     "source_local": "Pasta local",
     "sourceShort_local": "Pasta local",

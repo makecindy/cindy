@@ -27787,6 +27787,8 @@
     "useExistingFolder": "既存のフォルダを使用",
     "createNamedFolder": "{{name}} を作成",
     "checkLocationFailed": "保存先を確認できませんでした。もう一度お試しください。",
+    "chooseImportParent": "親フォルダーを選択",
+    "thisImport": "今回のインポートで選択",
     "automaticMain": "作成予定の場所。同名のフォルダがある場合、末尾に -2、-3 などの番号が付きます。",
     "source_local": "ローカルフォルダ",
     "sourceShort_local": "ローカルフォルダ",

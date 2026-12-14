@@ -3,7 +3,7 @@ vi.mock('../projectCreation.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../projectCreation.js')>();
   return {
     ...actual,
-    projectCreationRoot: async () => '/Projects',
+    projectCreationRoot: async () => '/Projects', projectCreationRootDetails: async () => ({ path: '/Projects', source: 'default' }),
     prepareNewProject: vi.fn(async () => ({ directory: '/Projects/Created', cleanup: vi.fn() })),
     reserveNewProject: vi.fn(async () => ({
       directory: '/Projects/Created',

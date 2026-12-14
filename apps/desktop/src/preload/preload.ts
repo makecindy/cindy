@@ -4353,6 +4353,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       success: boolean;
       path: string | null;
     }> => ipcRenderer.invoke('dialog:show-open-directory', params ?? {}),
+    previewProjectImport: (params: { parent: string; name: string; projectGrantScope: string }): Promise<string> =>
+      ipcRenderer.invoke('dialog:preview-project-import', params),
     authorizeRecentWritableDirectory: (params: {
       directory: string;
       writableGrantScope: string;

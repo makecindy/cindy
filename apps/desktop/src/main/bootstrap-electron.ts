@@ -816,6 +816,7 @@ import { loadPackagedWindowsShellNative, loadWindowsTaskbarNative } from './wind
 import { createWindowsDeepLinkHandoff, deepLinkRequestData } from './windowsDeepLinkHandoff';
 import { setWindowsWindowDarkMode } from './windowsWindowDarkMode';
 import {
+  consumeWritableDirectoryPickerGrants,
   issueWritableDirectoryPickerGrant,
   issueWritableDirectoryRecentGrant,
   WritableDirectoryPickerGrantError,
@@ -8381,6 +8382,24 @@ const registerIpcHandlers = () => {
       return { success: true, path: displayedPath };
     },
   );
+
+  ipcMain.handle('dialog:preview-project-import', async (event, input) => {
+    assertTrustedAppRendererEvent(event);
+    const owner = projectWindowOwnerStamp();
+    const scopeId = projectDirectoryGrantScope(owner, input?.projectGrantScope);
+    if (typeof input.parent !== 'string' || !input.parent || input.parent.length > 4096)
+      throwIpcError('INVALID_PARAMS', 'Invalid project parent');
+    await consumeWritableDirectoryPickerGrants({
+      senderId: event.sender.id, scopeId, requestedDirs: [input.parent], previousDirs: [],
+      projectPaths: [input.parent], checkOnly: true,
+    });
+    const { inspectProjectFolder } = await import('./projectCreation.js');
+    const folder = await inspectProjectFolder(input.name, input.parent);
+    const current = projectWindowOwnerStamp();
+    if (isAppSessionBoundaryPending() || owner.dataOwnerId !== current.dataOwnerId || owner.ownerGeneration !== current.ownerGeneration)
+      throwIpcError('PRECONDITION_FAILED', 'Project account changed');
+    return folder.availablePath;
+  });
 
   const recentWritableDirectoryLog = createLogger('writable-directory:recent-grant');
   ipcMain.handle('dialog:authorize-recent-writable-directory', async (event, input: unknown) => {

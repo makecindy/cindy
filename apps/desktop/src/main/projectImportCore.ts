@@ -273,6 +273,7 @@ export async function verifyProjectImportRetryAuthorization(input: {
   importId: string;
   owner: DataOwnerPushStamp;
   repositoryUrl: string;
+  importParent?: string;
   requested: readonly ProjectDirectory[];
   projectPaths: readonly string[];
 }): Promise<boolean> {
@@ -282,6 +283,7 @@ export async function verifyProjectImportRetryAuthorization(input: {
     !sameOwner(entry.owner, input.owner) ||
     entry.job.status !== 'failed' ||
     entry.job.repositoryUrl !== input.repositoryUrl ||
+    entry.job.importParent !== input.importParent ||
     entry.authorizedDirectories.length === 0
   ) {
     return false;
@@ -357,6 +359,7 @@ export interface StartAsyncProjectImportInput {
   icon?: string | null;
   pendingIconDraft?: string | null;
   explicitDirectory?: string;
+  importParent?: string;
   directories?: readonly ProjectDirectory[];
   authorizedDirectories?: readonly AuthorizedProjectImportDirectory[];
   notificationsMuted?: boolean;
@@ -419,6 +422,7 @@ export function startAsyncProjectImport(input: StartAsyncProjectImportInput): Pr
     icon: input.icon ?? null,
     repositoryUrl: reserved.repository.url,
     directory: reserved.directory,
+    ...(input.importParent ? { importParent: input.importParent } : {}),
     ...(input.explicitDirectory ? { explicitDirectory: input.explicitDirectory } : {}),
     ...(input.directories?.length ? { directories: input.directories } : {}),
     ...(input.notificationsMuted !== undefined

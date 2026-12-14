@@ -27948,6 +27948,8 @@
     "useExistingFolder": "Use existing folder",
     "createNamedFolder": "Create {{name}}",
     "checkLocationFailed": "Couldn’t check the folder name. Try again.",
+    "chooseImportParent": "Choose parent folder",
+    "thisImport": "Selected for this import",
     "automaticMain": "Expected location. If the folder already exists, Cindy adds -2, -3, and so on.",
     "source_local": "Local folder",
     "sourceShort_local": "Local folder",

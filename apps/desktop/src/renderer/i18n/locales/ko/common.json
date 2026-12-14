@@ -27787,6 +27787,8 @@
     "useExistingFolder": "기존 폴더 사용",
     "createNamedFolder": "{{name}} 만들기",
     "checkLocationFailed": "위치를 확인할 수 없습니다. 다시 시도하세요.",
+    "chooseImportParent": "상위 폴더 선택",
+    "thisImport": "이번 가져오기에 선택됨",
     "automaticMain": "예상 위치입니다. 같은 이름의 폴더가 있으면 이름 뒤에 -2, -3 등의 번호가 붙습니다.",
     "source_local": "로컬 폴더",
     "sourceShort_local": "로컬 폴더",
