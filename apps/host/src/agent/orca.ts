@@ -55,7 +55,8 @@ import {
   acpLeadBriefings, appendOrcaDiscoveryPrompt, applyLeadVendorOptions, prepareAcpRoleBriefingForStart,
   preparePersistedOrcaSessionStart, synthesizeOrcaVendorOptionsFromDb,
 } from '../../../desktop/src/main/maker-ipc/orcaSessionStartOptions.js';
-import { buildLocalProviderRoutingContext } from '../../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
+import { readHostModelVisibility } from '../ipc-bindings/model-visibility.js';
+import { buildLocalProviderRoutingContext, visibleDiscoveryProviders } from '../../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
 import {
   captureOrcaDeliveryBaselines, createOrcaTeamService, evaluateOrcaDeliveryScope, findFocusTargetWorker,
   type OrcaTeamServiceDeps,
@@ -644,7 +645,8 @@ export function createHostOrca(ports: HostOrcaPorts) {
     createWorkerWorktree,
     discardWorkerWorktree,
     getAvailableModels: kind => maker().getCapabilities(kind).availableModels,
-    getProviderRoutingContext: async () => buildLocalProviderRoutingContext(await ports.readProviderViews()),
+    getProviderRoutingContext: async () => buildLocalProviderRoutingContext(await ports.readProviderViews(), undefined,
+      async views => visibleDiscoveryProviders(views, readHostModelVisibility)),
     isSelfDeviceId: id => id === 'local' || id === ports.selfDeviceId(),
     readClaudeApiKey: ports.readClaudeApiKey,
     reserveWorkerCreation: input => store.reserveWorkerCreation(input, controllerAuthority.getStore()),

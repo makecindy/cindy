@@ -612,11 +612,8 @@ export class AppServerClient {
     let msg: IncomingMessage;
     try {
       msg = JSON.parse(line) as IncomingMessage;
-    } catch (e) {
-      this.logger.warn('invalid JSON line', {
-        message: (e as Error).message,
-        preview: line.slice(0, 200),
-      });
+    } catch {
+      this.logger.warn('invalid JSON line', { length: line.length });
       return;
     }
 
@@ -641,7 +638,7 @@ export class AppServerClient {
       void this.dispatchNotification(msg.method, (msg as { params?: unknown }).params);
       return;
     }
-    this.logger.warn('unrecognized incoming message', { preview: line.slice(0, 200) });
+    this.logger.warn('unrecognized incoming message', { length: line.length });
   }
 
   private handleOversizedLine(line: string): void {

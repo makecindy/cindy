@@ -528,6 +528,15 @@ it.each(['telegram', 'wechat'])('explains review quota to %s and strips the fall
 });
 
 describe('subscriptionAccountErrorNotice (#16251)', () => {
+  it('points a plugin-managed engine to its own settings and preserves the managed account guidance', () => {
+    const err = new Error('LAZY_CREATE_FAILED: The agent needs you to sign in before it can start a session');
+    const engine = { name: 'Example Worker' };
+    expect(subscriptionAccountErrorNotice(err, engine)).toBe('Example Worker 需要登录。请在插件设置中完成登录后重试。');
+    expect(subscriptionAccountErrorNotice(err, {
+      ...engine, accounts: { methods: [{ id: 'browser', label: 'Browser', kind: 'browser' }] },
+    })).toBe(subscriptionAccountErrorNotice(err));
+  });
+
   it('localizes SUBSCRIPTION_ACCOUNT_LIMITED with future resetAtMs and redacts arbitrary trailing text', () => {
     const resetAtMs = Date.now() + 7_200_000;
     const err = new Error(

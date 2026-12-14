@@ -845,7 +845,8 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
   ): Promise<boolean> {
     const owner = opts?.owner;
     if (!(opts?.ownerStillActive?.() ?? true)) return false;
-    if (!(await readManagedOllamaProvider())) return false;
+    const current = await readManagedOllamaProvider();
+    if (!current) return false;
     const named = tags.filter((tag) => {
       if (!isOllamaModelName(tag.name)) return false;
       const held = unclaimedOwner(tag.name);
@@ -854,7 +855,10 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
     });
     const entries = [];
     for (const tag of named) {
-      entries.push(await describePulledModel(tag.name));
+      const entry = await describePulledModel(tag.name);
+      if (!entry.showFailed || !current.runtimes.pi?.models.some(model => ollamaModelRefsEqual(model.id, tag.name))) {
+        entries.push(entry);
+      }
     }
     const retainCanonicalIds = new Set([
       ...named.map((tag) => canonicalOllamaModelRef(tag.name)),
@@ -881,21 +885,26 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
     const probed = await probeStatus();
     let contextLength: number | undefined;
     let capabilities: string[] | undefined;
+    let showFailed = false;
+    let thinking: Awaited<ReturnType<typeof fetchOllamaShow>>['thinking'];
     let requires: string | undefined;
     try {
       const show = await fetchOllamaShow(fetchImpl, name);
       contextLength = show.contextLength;
       capabilities = show.capabilities;
+      thinking = show.thinking;
       requires = show.requires;
     } catch {
+      showFailed = true;
     }
     const curated = findCuratedOllamaModel(name, deps.getLocalCatalog?.());
     const model = isCuratedQwen38Tag(name)
       ? toQwenRuntimeModel(name, contextLength)
-      : toPlainRuntimeModel(name, contextLength);
+      : toPlainRuntimeModel(name, contextLength, thinking);
     if (curated) model.name = curated.name;
     return {
       model,
+      showFailed,
       agents: resolveManagedOllamaAgents({
         version: probed.version,
         capabilities,
