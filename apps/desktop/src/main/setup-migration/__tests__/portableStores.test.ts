@@ -44,6 +44,22 @@ afterEach(() => {
 });
 
 describe('portable store device-bound filters', () => {
+  it('migrates the remote Worker model as the only customized collaboration setting to a fresh profile', async () => {
+    freshUserData();
+    const { writeCollaborationSetting, collaborationPortableSettings, readCollaborationSettings } =
+      await import('../../maker-host/collaboration-settings-store.js');
+    const remoteWorkerModel = { agent: 'claude-code', model: 'qwen/qwen3.7-max', effort: 'medium' } as const;
+    writeCollaborationSetting('remoteWorkerModel', remoteWorkerModel);
+    const values = collaborationPortableSettings.readCustomized();
+    expect(values).toEqual({ remoteWorkerModel });
+
+    const target = freshUserData();
+    expect(collaborationPortableSettings.readCustomized()).toEqual({});
+    expect(await collaborationPortableSettings.applyPatch(() => values)).toBe(true);
+    expect(JSON.parse(fs.readFileSync(path.join(target, 'collaboration-settings.json'), 'utf8'))).toEqual(values);
+    expect(readCollaborationSettings().remoteWorkerModel).toEqual(remoteWorkerModel);
+  });
+
   it('strips remote:* source ids from menubarPortableSettings while keeping local ids', async () => {
     freshUserData();
     const { writeMenubarSettings, menubarPortableSettings } = await import('../../menubar/settingsStore.js');
