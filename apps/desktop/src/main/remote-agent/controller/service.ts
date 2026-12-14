@@ -62,6 +62,7 @@ import {
 import { isGitRepo, mcpTargets, prepareRemoteMemorySnapshot } from './localEnvironment.js';
 import { RemoteAgentPoller, RemoteAgentRunClient, RemoteAgentRemoteError, remoteAgentInvoker } from './runClient';
 import { decideProviderGroupFailure, ProviderGroupUsageLimitError } from '../../provider-group/failurePolicy.js';
+import { readProviderGroupBinding } from '../../provider-group/bindings.desktop.js';
 import { registerPendingRemoteStart, startRemoteAgentSession, type PreparedRemoteMcp } from './startRemote';
 import type { RemoteExecBackgroundContinuation } from './backgroundJobWakeup';
 import { authorizeSharedTaskExecutor, authorizeSharedTaskHistory, sharedTaskLeaseDeadline,
@@ -777,6 +778,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       throw new Error('[REMOTE_AGENT_HISTORY_UNAVAILABLE] The original remote conversation moved to another device.');
     }
     const handle = await startRemoteAgentSession(input.agentKind, opts, {
+      readProviderGroupBinding: id => readProviderGroupBinding(id),
       startupSignal: attempt.signal,
       ...(pinned ? { requiredNativeSessionId: pinned.nativeId } : {}),
       assertStartupCurrent: requireCurrent,
@@ -846,6 +848,9 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         onReadRestored: (runId: string) => deps.onRemoteReadRestored?.(sessionId, runId),
       }),
       recoverSharedReconnect: shared && target === input.deviceId,
+      sendDiagnosticHop: shared
+        ? (selectedDirectRoute ? 'local-to-executor' : 'local-to-host')
+        : undefined,
       canRecoverAuthorization: () => canRecoverAuthorization?.() ?? false,
       reconnectAuthorization: (isCurrent, options) => reconnectAuthorization?.(isCurrent, options) ?? Promise.resolve(),
       onTaskGrantRenewable: (renewable) => { grantRenewable = renewable; },

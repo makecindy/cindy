@@ -34,3 +34,4 @@ export {
 
 export * from './VoiceConversationInput';
 export * from './conversationActivity';
+export * from './voiceInputEndCue';

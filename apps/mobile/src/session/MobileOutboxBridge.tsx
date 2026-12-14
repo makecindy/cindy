@@ -437,7 +437,7 @@ export function MobileOutboxBridge() {
       validateResource: async (r, ref) => {
         await latest.current.link.openLink(r.deviceId);
         guard();
-        await validateOutboxResourceBinding(invokeOwned(r), r.deviceId, r.item.sessionId, ref, i18n.language);
+        await validateOutboxResourceBinding(invokeOwned(r), r.deviceId, r.item.sessionId, ref, i18n.language, r.thread);
         guard();
       },
       accepted: async (record) => {
@@ -575,7 +575,10 @@ export function MobileOutboxBridge() {
         if (isCurrent()) Alert.alert(i18n.t("session.outbox.restoreFailed"));
       });
     const off = subscribeNewSessionCreationTasks(run, "delivery");
-    const offSessions = remoteSessionStore.subscribe(run);
+    const offSessions = remoteSessionStore.subscribe(() => {
+      if (mobileDurableOutbox.getSnapshot().length === 0 && messageLeases.leases.size === 0) return;
+      run();
+    });
     let prevUnresponsive = new Set(unresponsiveDevicesStore.getSnapshot());
     const offUnresponsive = unresponsiveDevicesStore.subscribe(() => {
       const nextUnresponsive = unresponsiveDevicesStore.getSnapshot();

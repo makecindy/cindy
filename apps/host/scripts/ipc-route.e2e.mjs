@@ -118,6 +118,7 @@ try {
     return fetch(url, init);
   };
   const sessionActionArgs = new Map([
+    ['maker:input:merge', ['e2e-session', ['e2e-first', 'e2e-second'], {}]],
     ['local-db:sessions:dismiss-pending-alerts', [['e2e-session']]],
     ['local-db:sessions:touchUserSend', ['e2e-session']],
   ]);
@@ -170,7 +171,8 @@ try {
         currentOwner = signedOut();
       }
     } else {
-      await assert.rejects(pinnedProxy.invoke(entry, ['e2e-session']), { code: 'PRECONDITION_FAILED' }, entry.channel);
+      const invokeArgs = entry.channel === 'maker:input:set-expanded' ? ['e2e-session', true] : ['e2e-session'];
+      await assert.rejects(pinnedProxy.invoke(entry, invokeArgs), { code: 'PRECONDITION_FAILED' }, entry.channel);
     }
   }
   const upgradedScheduleChannels = new Set([

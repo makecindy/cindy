@@ -1,20 +1,20 @@
-import esCommon from "./locales/es";
-import frCommon from "./locales/fr";
-import deCommon from "./locales/de";
-import ptPTCommon from "./locales/pt-PT";
-import ptBRCommon from "./locales/pt-BR";
-import idCommon from "./locales/id";
-import lzhCommon from "./locales/zh-Hant-x-lzh";
-import lzhHansCommon from "./locales/zh-Hans-x-lzh";
+import { common as esCommon } from "./locales/es";
+import { common as frCommon } from "./locales/fr";
+import { common as deCommon } from "./locales/de";
+import { common as ptPTCommon } from "./locales/pt-PT";
+import { common as ptBRCommon } from "./locales/pt-BR";
+import { common as idCommon } from "./locales/id";
+import { common as lzhCommon } from "./locales/zh-Hant-x-lzh";
+import { common as lzhHansCommon } from "./locales/zh-Hans-x-lzh";
 import i18n, { type Resource } from "i18next";
 import { initReactI18next } from "react-i18next";
 import { BRAND_NAME } from "@cindy/maker-shared/branding";
 
-import enCommon from "./locales/en";
-import zhCNCommon from "./locales/zh-CN";
-import zhTWCommon from "./locales/zh-TW";
-import jaCommon from "./locales/ja";
-import koCommon from "./locales/ko";
+import { common as enCommon } from "./locales/en";
+import { common as zhCNCommon } from "./locales/zh-CN";
+import { common as zhTWCommon } from "./locales/zh-TW";
+import { common as jaCommon } from "./locales/ja";
+import { common as koCommon } from "./locales/ko";
 import {
   DEFAULT_LOCALE,
   isSupportedLocale,

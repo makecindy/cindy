@@ -22,7 +22,7 @@ export const LATEST_VISIBLE_PREVIEW_FILTER_SQL = `m.role IN ('user', 'assistant'
     AND (m.role != 'assistant' OR m.content NOT IN ${EMPTY_ASSISTANT_CONTENT_SQL})
     AND (m.role != 'user' OR m.agent_meta IS NULL OR CASE WHEN json_valid(m.agent_meta) THEN json_extract(m.agent_meta, '$.autoResume') END IS NOT 1)`;
 
-const LATEST_VISIBLE_PREVIEW_FROM_SQL = `FROM messages m
+export const LATEST_VISIBLE_PREVIEW_FROM_SQL = `FROM messages m
       WHERE m.session_id = sessions.id
         AND ${LATEST_VISIBLE_PREVIEW_FILTER_SQL}
         AND (sessions.cleared_at IS NULL OR m.created_at > sessions.cleared_at)

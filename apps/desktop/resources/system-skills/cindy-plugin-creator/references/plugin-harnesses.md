@@ -436,7 +436,9 @@ Cindy 在 ACP 握手中声明可选的 `clientCapabilities.subagents: {}`。引�
 
 BYOK 任务复用 [宿主模型路由（§4.6.4）](#464-提供任务执行引擎harnesses) 的环境变量：`CINDY_HOST_MODEL_PROXY_URL`、`CINDY_HOST_MODEL_PROXY_TOKEN`、`CINDY_HOST_MODEL_PROTOCOL`、`CINDY_HOST_MODEL_ID`，以及有已确认值时才设置的 `CINDY_HOST_MODEL_CONTEXT_WINDOW` 和 `CINDY_HOST_MODEL_MAX_OUTPUT_TOKENS`。Anthropic Messages 发送到 `POST <CINDY_HOST_MODEL_PROXY_URL>/messages`（即 `/v1/messages`），换模型关闭旧代理和引擎，下次发送时用新路由续接。不要记录或落盘代理口令；如果包装进程自己做 CLI 回环代理，不要再把宿主口令和地址继承给 CLI 子进程。包装进程退出、会话关闭、插件停用/卸载/换版/换源、切换账号或组织、模型不可用或 BYOK 凭证撤销后，口令失效；最长保留 24 小时。
 
-BYOK 只接受 `POST /v1/messages`，保留查询参数，按本次授权直接改写 `model` 并重新编码 JSON，其它请求内容不变。回环口令可通过 `Authorization: Bearer` 或 `x-api-key` 提交；同名鉴权头不得重复，同时发送两种时都必须是当前口令。仍拒绝 `Origin` 或 `Upgrade`。出站替换凭证，移除 Cookie、逐跳请求头（含 `Connection` 点名字段）和转发来源标记，强制 `Accept-Encoding: identity`，重算 `Host` 和 `Content-Length`；其它请求头照常转发。
+**思考强度**：企业目录明确绑定这个引擎时，Cindy 可在 `session/new`、`session/load`、`session/resume` 和每次 `session/prompt` 附带 `_meta.cindy.byokModelEffort`。例如 `{ "efforts": ["low", "high", "max"], "effort": "high" }` 说明此模型允许这三个档位，本任务当前使用 `high`。档位取自企业目录，未指定当前档位时 `effort` 为 `null`，无有效档位时省略整个扩展。插件可以忽略它，也可以用当前档位生成自己的请求。Cindy 不要求回执，也不通过 `session/set_config_option` 设置该档位。普通 ACP 模型继续使用插件自己声明的思考强度。
+
+BYOK 只接受 `POST /v1/messages`，保留查询参数，按本次授权直接改写 `model` 并重新编码 JSON。企业目录绑定的任务若有当前档位，代理仅在请求缺少 `output_config.effort` 时补上；插件已经提供的值和其他参数保留。任务切档后，下一条请求使用新值。回环口令可通过 `Authorization: Bearer` 或 `x-api-key` 提交；同名鉴权头不得重复，同时发送两种时都必须是当前口令。仍拒绝 `Origin` 或 `Upgrade`。出站替换凭证，移除 Cookie、逐跳请求头（含 `Connection` 点名字段）和转发来源标记，强制 `Accept-Encoding: identity`，重算 `Host` 和 `Content-Length`；其它请求头照常转发。
 
 上游响应保留状态码和响应头（包括 `request-id`、限流头和 `Retry-After`），但移除逐跳头和 `Set-Cookie`，并修正与实际回包不一致的长度和编码。上游 HTTP 错误体和 SSE 错误事件原样转发，仅将回显的本次上游密钥替换为 `[REDACTED]`。HTTP 错误体和 SSE 只接受未压缩（包括 `identity`）或宿主可确认解压的单层 `gzip`、`x-gzip`、`deflate`、`br`。媒体类型冲突或无法解析时，不转发上游正文。HTTP 错误体在未声明字符集或使用 UTF-8 / US-ASCII 时才整段检查；超过 64 KiB 或无法确认密钥已抹掉时，保留上游状态码并返回通用错误。无法检查的 SSE 流不转发；可以检查的流只扫描完整错误事件，不扫描正常模型输出。Cindy 自己生成的错误仍以 Anthropic 格式返回。下列是企业 BYOK 专有的附加错误码与文案：
 

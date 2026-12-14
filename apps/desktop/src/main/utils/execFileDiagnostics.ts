@@ -22,7 +22,28 @@ export interface ExecFileDiagnosticSpan {
   fail(error: unknown, options?: { failureLevel?: DiagnosticFailureLevel }): void;
 }
 
+const gitCommands = new Set([
+  '--version', 'add', 'branch', 'cat-file', 'check-ref-format', 'checkout', 'commit-tree',
+  'config', 'diff', 'diff-index', 'fetch', 'for-each-ref', 'log', 'ls-files', 'ls-tree',
+  'merge-base', 'merge-tree', 'multi-pack-index', 'multibox', 'read-tree', 'rebase', 'remote',
+  'reset', 'rev-list', 'rev-parse', 'show', 'show-ref', 'sparse-checkout', 'stash', 'status',
+  'switch', 'symbolic-ref', 'update-index', 'update-ref', 'worktree', 'write-tree',
+]);
+
+function gitCommand(args: readonly string[]): string {
+  let i = 0;
+  while (i < args.length) {
+    const arg = args[i++];
+    if (arg === '-c' || arg === '-C') i++;
+    else if (arg === '--no-optional-locks' || arg === '--literal-pathspecs' || arg === '--no-pager') continue;
+    else return gitCommands.has(arg) ? arg : 'other';
+  }
+  return 'other';
+}
+
 interface ExecFileDiagnosticSpanOptions {
+  gitArgs?: readonly string[];
+  lowPriority?: boolean;
   failureLevel?: DiagnosticFailureLevel;
   now?: () => number;
 }
@@ -73,6 +94,9 @@ export function beginExecFileDiagnostic(
         callId,
         source,
         durationMs: elapsedMs(startedAt, now()),
+        ...(source === 'worktree.git' && options.gitArgs
+          ? { gitCommand: gitCommand(options.gitArgs), lowPriority: !!options.lowPriority }
+          : {}),
         ...safeErrorMetadata(error),
       };
       if (level === 'info') {
@@ -127,6 +151,9 @@ export function execFileWithDiagnostics(
 function safeErrorMetadata(error: unknown): Record<string, string | number | boolean> {
   if (!error || typeof error !== 'object') return { errorType: typeof error };
   const errno = error as NodeJS.ErrnoException & {
+    timedOut?: unknown;
+    aborted?: unknown;
+    cleanupUnconfirmed?: unknown;
     killed?: unknown;
     signal?: unknown;
   };
@@ -136,6 +163,9 @@ function safeErrorMetadata(error: unknown): Record<string, string | number | boo
       : {}),
     ...(safeSyscall(errno.syscall) ? { syscall: safeSyscall(errno.syscall)! } : {}),
     ...(typeof errno.signal === 'string' ? { signal: errno.signal } : {}),
+    ...(errno.timedOut === true ? { timedOut: true } : {}),
+    ...(errno.aborted === true ? { aborted: true } : {}),
+    ...(errno.cleanupUnconfirmed === true ? { cleanupUnconfirmed: true } : {}),
     ...(typeof errno.killed === 'boolean' ? { killed: errno.killed } : {}),
   };
 }
