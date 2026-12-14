@@ -46,6 +46,7 @@ const mirror = (selectedRoute: CompanionModelRoute = route, requestId?: string) 
   selectedRoute.harness === 'acp' && selectedRoute.providerId
     ? {
         selectedRoute: route,
+        ...(selectedRoute.modelGroup ? { selectedModelGroup: { type: 'route' as const, id: selectedRoute.modelGroup } } : {}),
         selectedPluginEngine: {
           providerId: selectedRoute.providerId,
           modelId: selectedRoute.model,
@@ -352,6 +353,26 @@ it('excludes disabled catalog models and validates explicit Fast requests', asyn
 describe('model-group route validation for teammates', () => {
   const picked = { harness: 'pi' as const, providerId: 'xd', model: 'group-live', effort: 'high', fastMode: false as const };
   const grouped = { ...route, modelGroup: 'buddy-group' };
+
+  it.each(['direct', 'merged'] as const)('saves an ACP custom route using a %s source as the app default', async (source) => {
+    const candidate = { agentKind: 'acp', providerId: 'acp-plugin:agy:agy', model: 'gemini-4-neon' };
+    host.modelGroups.mockReturnValue({ routes: [{
+      id: 'gemini-route', name: 'Gemini route', strategy: 'order', effort: 'high',
+      candidates: [{ ...candidate, ...(source === 'merged' ? { merged: { id: 'auto:antigravity', model: candidate.model } } : {}) }],
+    }, ...(source === 'merged' ? [{
+      id: 'auto:antigravity::gemini-4-neon', name: 'Gemini 4 Neon',
+      parent: { id: 'auto:antigravity', name: 'Google Gemini', model: candidate.model },
+      strategy: 'order', candidates: [candidate],
+    }] : [])] });
+    const preview = { harness: 'acp' as const, providerId: candidate.providerId, model: candidate.model, effort: 'high', fastMode: false };
+    configureTaskModelGroupPreview(async () => preview);
+    const expected = { ...preview, modelGroup: 'gemini-route' };
+    const inspection = await inspectAppDefaultModel({ includeCustomRoutes: true });
+    expect(inspection.available[0]).toMatchObject({ id: 'model-group:gemini-route', route: expected });
+    configureAppDefaultModelSelection((selection) => mirror(selection.route, selection.requestId));
+    expect((await changeAppDefaultModel('model-group:gemini-route')).current).toMatchObject(expected);
+    expect((await inspectAppDefaultModel()).current).toMatchObject(expected);
+  });
 
   it.each([
     { name: 'disconnected saved fallback with usable group', fallbackState: 'disconnected' as const, preview: async () => picked, expected: { ...picked, modelGroup: 'buddy-group' } },

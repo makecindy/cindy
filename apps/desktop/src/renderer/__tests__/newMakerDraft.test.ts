@@ -2286,6 +2286,40 @@ describe('Bot default model write-through', () => {
     expect(reloaded.appDefaultModelRouteForDraft(reloaded.getDraft())).toEqual(route);
   });
 
+  it.each([undefined, 'share:gemini'])('preserves an ACP custom default through reload with source %s', async (agentDeviceId) => {
+    const { store, selection } = await setup();
+    const route = {
+      harness: 'acp' as const, providerId: 'acp-plugin:agy:agy', model: 'gemini-4-neon',
+      effort: 'high', fastMode: false, modelGroup: 'gemini-route',
+      ...(agentDeviceId ? { agentDeviceId } : {}),
+    };
+    expect(store.applyAppDefaultModelSelection({ ...selection, route })).toBe(true);
+    expect(store.getDraft().modelGroup).toEqual({ type: 'route', id: 'gemini-route' });
+    expect(store.isDraftSourcePinned(store.getDraft())).toBe(false);
+    expect(store.appDefaultModelRouteForDraft(store.getDraftForPreferenceSync())).toEqual(route);
+    const providerMemory = await import('@/state/providerModelMemory');
+    const deviceMemory = await import('@/state/agentDeviceModelMemory');
+    const mirror = await import('@/state/appDefaultModelMirror');
+    const cache = await import('../../main/maker-host/newMakerDefaultsCache');
+    providerMemory.setProviderModelMemoryOwner('bot-owner');
+    deviceMemory.setAgentDeviceModelMemoryOwner('bot-owner');
+    const ownerStamp = selection.ownerStamp;
+    const mirrored = mirror.buildNewMakerDraftMirrorPayload({ ownerStamp });
+    expect(mirrored?.payload.selectedAppDefaultRoute).toEqual(route);
+    expect(cache.syncNewMakerDraftCache(mirrored!.payload, ownerStamp, 'bot-owner:8', false)).toBe(true);
+    expect(cache.getSelectedAppDefaultRoute('bot-owner:8')).toEqual(route);
+    const reloaded = await reloadModule();
+    reloaded.setNewMakerDraftOwner('bot-owner');
+    expect(reloaded.appDefaultModelRouteForDraft(reloaded.getDraft())).toEqual(route);
+    expect(reloaded.isDraftSourcePinned(reloaded.getDraft())).toBe(false);
+    expect(reloaded.applyAppDefaultModelSelection({ ...selection, route, expectedRoute: route })).toBe(true);
+    const { modelGroup: _, ...concrete } = route;
+    expect(reloaded.applyAppDefaultModelSelection({ ...selection, route: concrete, expectedRoute: route })).toBe(true);
+    expect(reloaded.getDraft().modelGroup).toBeNull();
+    expect(reloaded.isDraftSourcePinned(reloaded.getDraft())).toBe(true);
+    expect(reloaded.appDefaultModelRouteForDraft(reloaded.getDraft())).toEqual(concrete);
+  });
+
   it('preserves root local sourcePinned after selecting a remote custom route, reloading, and clearing the unpaired remote device', async () => {
     const { store, selection } = await setup();
     store.patchDraft({ sourcePinned: true });

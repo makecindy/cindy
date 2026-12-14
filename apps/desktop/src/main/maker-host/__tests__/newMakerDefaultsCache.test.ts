@@ -748,6 +748,16 @@ it('reads a shared ACP app default without a separate plugin draft', () => {
   });
 });
 
+it('retains a custom route in the legacy ACP default mirror', () => {
+  setNewMakerDraftCache({
+    selectedPluginEngine: { providerId: 'acp-plugin:agy:agy', modelId: 'gemini-4-neon' },
+    selectedModelGroup: { type: 'route', id: 'gemini-route' },
+    lastByVendor: {}, effortByModel: {}, fastModeByModel: {},
+  }, 'acp-owner');
+  expect(getSelectedAppDefaultRoute('acp-owner')).toMatchObject({ harness: 'acp', modelGroup: 'gemini-route' });
+  expect(getSelectedAppDefaultRoute('other-owner')).toBeUndefined();
+});
+
 it('keeps local built-in fallback isolated from remote app default even when providerId and model match across computers', () => {
   const owner = { dataOwnerId: 'D', ownerGeneration: 5 };
   const localFallback = { harness: 'codex' as const, providerId: 'openai', model: 'gpt-5.4', effort: 'low', fastMode: false };

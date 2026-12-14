@@ -552,7 +552,6 @@ async function customRouteModelChoices(
       efforts: [],
       supportsFastMode: false,
       supportsUltrafastMode: false,
-      ...(route.harness === 'acp' ? { teammateOnly: true as const } : {}),
     };
   }));
   return results.filter((entry): entry is CustomRouteAppModelChoice => entry !== null);
@@ -594,7 +593,6 @@ export async function inspectAppDefaultModel(options: {
   const state = await readLocalSelection({ includeLocations: options.includeLocations });
   const customChoices = options.includeCustomRoutes
     ? (await customRouteModelChoices(state.inputs.providers, state.assertOwner))
-      .filter((entry) => !entry.teammateOnly && entry.route.harness !== 'acp')
     : [];
   state.assertOwner();
   return {
@@ -816,9 +814,9 @@ export async function changeAppDefaultModel(
   let choice: AppDefaultModelChoice | undefined = state.available.find(item => item.id === id);
   if (!choice && isCustomRouteId && 'inputs' in state) {
     const custom = (await customRouteModelChoices(state.inputs.providers, state.assertOwner))
-      .find((item) => item.id === id && !item.teammateOnly && item.route.harness !== 'acp');
+      .find((item) => item.id === id);
     await assertCaller();
-    if (custom && custom.route.harness !== 'acp') {
+    if (custom) {
       choice = custom;
     }
   }
