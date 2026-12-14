@@ -54,7 +54,7 @@ import { capturePluginOauthPeer } from '../plugin-oauth/runtime.js';
 import { projectPluginPublishingSource, projectPluginInstallationSource, projectPluginDefaultSidebarPlacement, projectPluginOrganizationAdopted } from './pluginPublishingSource.js';
 import { readMobilePreview } from './mobilePreview.js';
 import { createMailReader, mailReaderRemoteProvider } from './mailReader.js';
-import { resolveForgeInstallTarget, ghostInstallTargetContext } from './ghostInstallTarget.js';
+import { resolveForgeInstallTarget, resolveLegacyForgeUpdateTarget, ghostInstallTargetContext } from './ghostInstallTarget.js';
 import { assertRemoteBotInvocationAllowed } from '../device-link/remoteBotSessionBoundary.js';
 import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { MobileTaskSettings } from './mobileTaskSettings.js';
@@ -885,7 +885,7 @@ import {
   connectionTokenRequestFor,
   type IssuedConnectionToken,
 } from './connectionTokenProvider.js';
-import { GhostFsSlot } from './fsSlot.js';
+import { GHOST_FS_WATCH_IGNORE_PATTERNS, GhostFsSlot } from './fsSlot.js';
 import { HostStorageService } from './storageService.js';
 import { createHostStorageProviders } from './storageProviders.js';
 import { GhostLibrarySlot, registerLibraryQuit } from './librarySlot.js';
@@ -934,6 +934,7 @@ import {
   capturePluginUsageOperationReporter,
   currentPluginUsageService,
   initializePluginUsageForegroundAdmission,
+  notePluginRosterInstallation,
   invalidatePluginUsageEnabledSample,
   sampleEnabledPluginsOnForegroundInput,
   shouldSamplePluginUsageForegroundInput,
@@ -1123,6 +1124,7 @@ import { ghostSetupNavigationForAction } from './ghostSetupNavigation.js';
 import { assessPluginSetup, pluginSetupProbes, pluginOauthReauthSuggestion } from './pluginSetupService.js';
 import { resolveGatewayConnection } from '../model-access/gatewayConnection.js';
 import { createPluginMediaRequester } from '../model-access/pluginMediaRequest.js';
+import { getVideoSettlementObserver } from '../usage/gatewayVideoSettlementObservation.js';
 import { isModelAccessReady, isModelAccessTransientlyUnavailable } from '../model-access/readiness.js';
 import {
   fetchMediaInvocationGuide,
@@ -6702,6 +6704,7 @@ export function getGhostCindySlot(): GhostCindySlot {
       getOwnerScopeKey: () => activeOwnerScopeKey(),
       isOwnerBoundaryPending: () => isGhostBoundaryPending(),
       dispatchMediaRequest: createPluginMediaRequester({
+        getSettlementObserver: getVideoSettlementObserver,
         getConnection: () => resolveGatewayConnection('xd'),
         allowsModel: (model, operation) => {
           const models = getXdGatewayModels();
@@ -6746,7 +6749,7 @@ export function getGhostCindySlot(): GhostCindySlot {
         const downloadContext = session ? createMediaDownloadContext(session, () =>
           maker?.getSession(session.id) === session && session.getTurnGeneration() === turnGeneration) : undefined;
         const result = await invokeLegacyMedia(input, {
-          callCore: (operation, context) => callCindyMedia(operation, context, sessionId, value => { response = value; }),
+          callCore: (operation, context) => callCindyMedia(operation, context, sessionId, value => { response = value; }, getVideoSettlementObserver()),
           downloadContext,
           assertCurrent, timeoutMs: (source ? source.expectedSeconds * 3 : 600) * 1000,
         }).catch(humanizeImageChannelError).finally(() => downloadContext?.dispose?.());
@@ -7699,7 +7702,7 @@ export function getGhostFsSlot(): GhostFsSlot {
       watchDirectory: async (root, changed, failed) => {
         const { watcherHostClient } = await import('../watcher-host/index.js');
         if (watcherHostClient.isDegraded) throw new Error('FILE_WATCH_UNAVAILABLE');
-        const subscription = await watcherHostClient.subscribe(root, [], events => {
+        const subscription = await watcherHostClient.subscribe(root, [...GHOST_FS_WATCH_IGNORE_PATTERNS], events => {
           for (const event of events) {
             const relative = path.relative(root, event.path).split(path.sep).join('/');
             changed({ type: event.type, path: relative });
@@ -8489,8 +8492,14 @@ function throwUninstallError(rejection: UninstallRejection): never {
 
 export const installAndDock = createDesktopGhostPackageInstaller({
   captureCommitNotification: () => {
-    const ownerId = getActiveAppSession().dataOwnerId;
-    return ghost => notifyHostRosterChanged('install', [installedGhostStoragePart(ghost)], ownerId);
+    const { dataOwnerId, generation } = getActiveAppSession();
+    return (ghost, fresh) => {
+      const instanceKey = installedGhostStoragePart(ghost);
+      notifyHostRosterChanged('install', [instanceKey], dataOwnerId);
+      const current = getActiveAppSession();
+      if (fresh && current.dataOwnerId === dataOwnerId && current.generation === generation)
+        return notePluginRosterInstallation(instanceKey);
+    };
   },
   reject: rejection => throwInstallError(rejection),
   rememberAddition: instanceKey => recordGhostAdded(instanceKey),
@@ -8587,6 +8596,7 @@ async function updateLocalGhostPackageLocked(
   expectedSourceChanged?: boolean,
   manifestSource?: 'stored-release',
   beforeStart?: (ghost: InstalledGhost) => void,
+  expectedLegacyForgePackageSha256?: string,
 ): Promise<InstalledGhost> {
   if (isCurrent?.() === false) {
     throwIpcError(
@@ -8613,6 +8623,9 @@ async function updateLocalGhostPackageLocked(
   );
   if (expectedSourceChanged !== undefined && sourceChanged !== expectedSourceChanged)
     throwIpcError('PRECONDITION_FAILED', '插件来源在确认后已变化，请重新选择');
+  if (expectedLegacyForgePackageSha256 !== undefined && (sourceChanged || marketRecord !== null)) {
+    throwIpcError('PRECONDITION_FAILED', '旧 Forge 插件来源已变化，请重新检查');
+  }
   if (sourceChanged) assertGhostRelocationIdle(instanceId);
   rejectUnauthorizedTokenBroker(inspected.canonicalManifest, authorizationOverrides);
   const { updateReleased, releaseSync } = trackUpdateRelease(pluginDeviceSync.beginMutation(instanceId));
@@ -8672,6 +8685,7 @@ async function updateLocalGhostPackageLocked(
           ...approval,
           expectedInstalledApproval,
           expectedInstalledInstanceId: instanceId,
+          ...(expectedLegacyForgePackageSha256 !== undefined ? { expectedLegacyForgePackageSha256 } : {}),
           installOrigin: installOrigin ?? 'manual',
           ...archiveUpdateOption,
           ...deliveryNamespaceFields(previousGhost),
@@ -8876,7 +8890,11 @@ export async function installOrUpdateLocalGhostPackageFromForge(
   const membershipKind = user?.membershipKind ?? 'personal';
   const installOrigin = forgeInstallOriginForMembership(membershipKind);
   const currentNamespace = membershipKind === 'org' && user?.orgSlug && isValidPluginNamespace(user.orgSlug) ? user.orgSlug : null;
-  const target = resolveForgeInstallTarget(manager.list(), inspected.manifest.id, currentNamespace, expected);
+  const readLegacySource = (ghost: InstalledGhost) => readLocalGhostUpdateSource(manager, ghost, inspected, 'agent-forge');
+  const legacyForge = resolveLegacyForgeUpdateTarget(manager, inspected.manifest.id, expected, readLegacySource);
+  const target = legacyForge
+    ? { namespace: LOCAL_PLUGIN_NAMESPACE, installed: legacyForge.ghost }
+    : resolveForgeInstallTarget(manager.list(), inspected.manifest.id, currentNamespace, expected);
   const forgeNamespace = target.namespace;
   const existingForForge = target.installed;
   const receiverApproval = existingForForge ? ghostInstallApprovalToken(existingForForge.approval) : null;
@@ -8900,7 +8918,9 @@ export async function installOrUpdateLocalGhostPackageFromForge(
     inspected.manifest,
     inspected.packageSha256,
   );
-  const confirmFacts = forgeOidcInstallConfirmFacts(inspected.manifest, forgeNamespace === null ? 'personal' : membershipKind, forgeNamespace === LOCAL_PLUGIN_NAMESPACE ? 'local' : 'other');
+  const confirmFacts = legacyForge
+    ? forgeOidcInstallConfirmFacts(inspected.manifest, membershipKind, 'other')
+    : forgeOidcInstallConfirmFacts(inspected.manifest, forgeNamespace === null ? 'personal' : membershipKind, forgeNamespace === LOCAL_PLUGIN_NAMESPACE ? 'local' : 'other');
   const oidcConfirm = await confirmForgeOidcInstall(
     confirmFacts,
     (facts) => ensureForgeOidcInstallConfirmBridge().request(facts),
@@ -8930,7 +8950,11 @@ export async function installOrUpdateLocalGhostPackageFromForge(
     }
     const releaseMutation = beginGhostMutation(expected.mutationOwner);
     try {
-      const installed = findInstalledGhostForDeliveryTarget(
+      const currentLegacy = legacyForge ? resolveLegacyForgeUpdateTarget(manager, inspected.manifest.id, expected, readLegacySource) : null;
+      if (legacyForge && currentLegacy?.packageSha256 !== legacyForge.packageSha256) {
+        throwIpcError('PRECONDITION_FAILED', '旧 Forge 插件实例已变化，请重新检查');
+      }
+      const installed = currentLegacy ? currentLegacy.ghost : findInstalledGhostForDeliveryTarget(
         manager.list(),
         { ghostId: inspected.manifest.id, namespace: forgeNamespace },
       );
@@ -8940,7 +8964,7 @@ export async function installOrUpdateLocalGhostPackageFromForge(
       }
       const debugConfirmed = oidcConfirm === 'debug-confirmed';
       const recordDebugConfirmation = (ghost: InstalledGhost) =>
-        syncForgeDebugIdentityConfirmation(ghost, forgeNamespace, debugConfirmed);
+        syncForgeDebugIdentityConfirmation(ghost, legacyForge ? null : forgeNamespace, debugConfirmed);
       if (!installed) {
         const ghost = await installAndDock(manager, cindyFilePath, {
           ghostId: inspected.manifest.id,
@@ -8973,6 +8997,7 @@ export async function installOrUpdateLocalGhostPackageFromForge(
         updateSource?.sourceChanged,
         undefined,
         recordDebugConfirmation,
+        legacyForge?.packageSha256,
       );
       return {
         ghost,

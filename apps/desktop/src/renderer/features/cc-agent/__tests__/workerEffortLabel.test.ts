@@ -14,7 +14,12 @@ import { RolePillDropdown, WorkerListToolbar } from '../RolePillDropdown';
 
 vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: () => {} },
-  useTranslation: () => ({ t: (key: string) => key === 'effortLevels.xhigh' ? 'Extra high' : key }),
+  useTranslation: () => ({
+    t: (key: string) => {
+      if (key === 'orca.createWorker.templates.developer.name') return '开发';
+      return key === 'effortLevels.xhigh' ? 'Extra high' : key;
+    },
+  }),
 }));
 
 vi.mock('@/hooks/useAppShortcut', () => ({
@@ -92,18 +97,18 @@ describe('RolePillDropdown worker effort label', () => {
       vi.useFakeTimers();
       try {
         const hover = Object.assign(new MouseEvent('pointerover', { bubbles: true }), { pointerType: 'mouse' });
-        fireEvent(screen.getByRole('button', { name: 'developer' }), hover);
+        fireEvent(screen.getByRole('button', { name: '开发' }), hover);
         act(() => vi.advanceTimersByTime(250));
       } finally {
         vi.useRealTimers();
       }
     } else {
-      fireEvent.click(screen.getByRole('button', { name: 'developer' }));
+      fireEvent.click(screen.getByRole('button', { name: '开发' }));
     }
 
     const entry = surface === 'detail card'
-      ? await screen.findByRole('dialog', { name: 'developer' })
-      : screen.getByRole('button', { name: /^developer\s*(?:Mac mini|gpt-5\.6-sol)/ });
+      ? await screen.findByRole('dialog', { name: '开发' })
+      : screen.getByRole('button', { name: /^开发\s*(?:Mac mini|gpt-5\.6-sol)/ });
     const rendered = within(entry);
     if (kind === 'local') {
       expect(rendered.queryByText('Mac mini')).toBeNull();
@@ -141,9 +146,9 @@ describe('RolePillDropdown worker effort label', () => {
       agentDeviceId: mode === 'managed' || mode === 'remote' ? 'mac-mini' : undefined,
       modelGroupRouteName: mode === 'managed' ? 'QA route' : undefined,
     }));
-    const row = screen.getByRole('button', { name: /^developer\s*gpt-5\.6-sol/ });
+    const row = screen.getByRole('button', { name: /^开发\s*gpt-5\.6-sol/ });
     const source = row.querySelector('[data-worker-source-mark]')!;
-    const triggerSource = screen.getByRole('button', { name: 'developer' }).querySelector('[data-worker-source-mark]')!;
+    const triggerSource = screen.getByRole('button', { name: '开发' }).querySelector('[data-worker-source-mark]')!;
     const reference = render(createElement(OpenAIMark, { size: 13 }));
     const expectedPath = reference.container.querySelector('svg path')?.getAttribute('d');
     await waitFor(() => {
@@ -166,7 +171,7 @@ describe('RolePillDropdown worker effort label', () => {
   it.each([null, 'unknown'])('shows the model without a fallback effort for %s', (effort) => {
     const current = worker({ effort });
     renderDropdown(current);
-    const row = screen.getByRole('button', { name: /^developer\s*gpt-5\.6-sol\s*Codex$/ });
+    const row = screen.getByRole('button', { name: /^开发\s*gpt-5\.6-sol\s*Codex$/ });
     expect(within(row).getByText('gpt-5.6-sol')).toBeTruthy();
     expect(within(row).queryByLabelText(/^effort /)).toBeNull();
   });
@@ -174,7 +179,7 @@ describe('RolePillDropdown worker effort label', () => {
   it('keeps the full model and effort available to assistive technology in the list', () => {
     renderDropdown(worker({ model: 'custom-provider/an-unreasonably-long-model-identifier-that-would-overflow' }));
     expect(screen.getByRole('button', {
-      name: /^developer\s*an-unreasonably-long-model-identifier-that-would-overflow\s*Codex\s*Extra high$/,
+      name: /^开发\s*an-unreasonably-long-model-identifier-that-would-overflow\s*Codex\s*Extra high$/,
     })).toBeTruthy();
   });
 });
@@ -188,5 +193,5 @@ function renderDropdown(current: WorkerInfo) {
     onSwitchFocus: vi.fn(),
     onArchiveWorker: vi.fn(),
   }));
-  fireEvent.click(screen.getByRole('button', { name: 'developer' }));
+  fireEvent.click(screen.getByRole('button', { name: '开发' }));
 }

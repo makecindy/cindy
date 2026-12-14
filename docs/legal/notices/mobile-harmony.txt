@@ -372,9 +372,9 @@ For these and/or other purposes and motivations, and without any expectation of 
 For more information, please see <https://creativecommons.org/publicdomain/zero/1.0>.
 
 ------------------------------------------------------------------------------
-KaTeX WOFF2 fonts 0.16.47
+KaTeX WOFF2 fonts 0.18.10
 License: OFL-1.1
-Source: https://registry.npmjs.org/katex/-/katex-0.16.47.tgz
+Source: https://registry.npmjs.org/katex/-/katex-0.18.10.tgz
 ------------------------------------------------------------------------------
 Copyright (c) 2009-2010, Design Science, Inc. (<www.mathjax.org>)
 Copyright (c) 2014-2018 Khan Academy (<www.khanacademy.org>),
@@ -620,7 +620,7 @@ SECTION 2: npm packages (79 packages)
 - internmap@2.0.3 — ISC — https://registry.npmjs.org/internmap/-/internmap-2.0.3.tgz
 - js-yaml@4.1.1 — MIT — https://registry.npmjs.org/js-yaml/-/js-yaml-4.1.1.tgz
 - katex@0.16.45 — MIT — https://registry.npmjs.org/katex/-/katex-0.16.45.tgz
-- katex@0.16.47 — MIT — https://registry.npmjs.org/katex/-/katex-0.16.47.tgz
+- katex@0.18.10 — MIT — https://registry.npmjs.org/katex/-/katex-0.18.10.tgz
 - khroma@2.1.0 — MIT — https://registry.npmjs.org/khroma/-/khroma-2.1.0.tgz
 - langium@4.2.0 — MIT — https://registry.npmjs.org/langium/-/langium-4.2.0.tgz
 - layout-base@1.0.2 — MIT — https://registry.npmjs.org/layout-base/-/layout-base-1.0.2.tgz
@@ -2204,7 +2204,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[34] Applies to: npm:katex@0.16.45, npm:katex@0.16.47
+[34] Applies to: npm:katex@0.16.45, npm:katex@0.18.10
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 

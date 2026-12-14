@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-mobile-harmony",
-  "documentNamespace": "https://cindy.app/spdx/mobile-harmony/77332c2526ea8d80bed90082754175d017cb4c605e62d2a31c5b36bd3deae5d5",
+  "documentNamespace": "https://cindy.app/spdx/mobile-harmony/ce126d1dab99ee5aa2ff1435437983059308496cac4458e06bc04d059c437908",
   "creationInfo": {
-    "created": "2026-12-02T13:35:02Z",
+    "created": "2026-12-12T06:34:58Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -23,9 +23,9 @@
     },
     {
       "name": "KaTeX WOFF2 fonts",
-      "SPDXID": "SPDXRef-Package-a95fa4c65a9b05ae",
-      "versionInfo": "0.16.47",
-      "downloadLocation": "https://registry.npmjs.org/katex/-/katex-0.16.47.tgz",
+      "SPDXID": "SPDXRef-Package-4e5b18a832529971",
+      "versionInfo": "0.18.10",
+      "downloadLocation": "https://registry.npmjs.org/katex/-/katex-0.18.10.tgz",
       "filesAnalyzed": false,
       "licenseConcluded": "OFL-1.1",
       "licenseDeclared": "OFL-1.1",
@@ -1069,9 +1069,9 @@
     },
     {
       "name": "katex",
-      "SPDXID": "SPDXRef-Package-449725bc466fd161",
-      "versionInfo": "0.16.47",
-      "downloadLocation": "https://registry.npmjs.org/katex/-/katex-0.16.47.tgz",
+      "SPDXID": "SPDXRef-Package-3ad9302e89546cb3",
+      "versionInfo": "0.18.10",
+      "downloadLocation": "https://registry.npmjs.org/katex/-/katex-0.18.10.tgz",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
       "licenseDeclared": "MIT",
@@ -1080,7 +1080,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/katex@0.16.47"
+          "referenceLocator": "pkg:npm/katex@0.18.10"
         }
       ]
     },
@@ -1434,7 +1434,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-a95fa4c65a9b05ae"
+      "relatedSpdxElement": "SPDXRef-Package-4e5b18a832529971"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -1754,7 +1754,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-449725bc466fd161"
+      "relatedSpdxElement": "SPDXRef-Package-3ad9302e89546cb3"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",

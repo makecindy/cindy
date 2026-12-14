@@ -4,6 +4,9 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers';
+import { PROVIDER_LOGO_PATHS } from '@cindy/model-providers/branding';
+import { SourceRouteModelMark } from '../components/new-chat/ModelIconMark';
+import { OPENAI_MARK_PATH } from '../../shared/brandMarkPaths';
 import type { ModelGroupsConfig } from '../../shared/modelGroups';
 import { ToastContainer } from '../components/ui/toast/ToastContainer';
 import { followedAccountSourceProvider } from '../components/new-chat/sourceSwitch';
@@ -17,6 +20,8 @@ vi.mock('react-i18next', async (importOriginal) => ({
     t: (key: string, options?: Record<string, string>) => {
       const translations: Record<string, string> = {
         'settings.providers.anthropic.title': 'Anthropic',
+        'settings.providers.tasksInUse.smartRouting': '智能路由',
+        'modelGroups.picker.sourceCount': `${options?.name} · ${options?.count} 个来源`,
         'settings.providers.xd.title': 'Cindy AI',
         'settings.providers.xd.accountTier.free': '免费版',
         'newChat.modelSelector.trigger.placeholder': '选择模型',
@@ -1204,6 +1209,63 @@ describe('ModelSelector composer pill 引擎小标', () => {
       },
     ];
   };
+
+  it.each([
+    { first: 'byok', sources: ['byok', 'openai'] },
+    { first: 'openai', sources: ['openai', 'byok'] },
+    { first: 'byok', sources: ['byok'] },
+    { first: 'openai', sources: ['openai'] },
+  ])('shows the catalog identity and source count for a route starting with $first ($sources)', async ({ first, sources }) => {
+    const model = 'gpt-6.3-astra';
+    const wireModel = (providerId: string) => providerId === 'byok' ? `byok/${model}` : model;
+    const providers = ['openai', 'byok'].map((providerId) => ({
+      id: providerId, name: providerId === 'byok' ? 'BYOK fixture' : 'Subscription fixture',
+      source: providerId === 'byok' ? 'user' : 'builtin', agents: ['codex'], connected: true,
+      auth: { method: 'api-key' }, logoKind: 'google', routing: { codex: {} },
+      models: { codex: [{ id: wireModel(providerId), name: model, contextWindow: 200000, efforts: ['high'], defaultEffort: 'high' }] },
+    }));
+    providersRef.providers = providers;
+    const parent = { id: 'auto:openai', name: 'OpenAI', model };
+    const selection = { type: 'route', id: 'src:astra' } as const;
+    const config: ModelGroupsConfig = {
+      sourceRoutes: [{ id: parent.id, name: parent.name, strategy: 'order', auto: true,
+        sources: sources.map((providerId) => ({ providerId })) }],
+      routes: [{ id: selection.id, name: model, strategy: 'order', parent,
+        candidates: sources.map((providerId) => ({ agentKind: 'codex', providerId, model: wireModel(providerId) })) }],
+    };
+    const onPickMerged = vi.fn();
+    renderSelector({
+      modelId: wireModel(first), vendorKey: 'codex', currentProviderId: first, unifiedPanel: true, onUnifiedSelect: vi.fn(),
+      modelGroups: { config, active: selection, onSelect: vi.fn(), onPickMerged },
+    });
+    const brandMark = (element: HTMLElement) =>
+      element.querySelector(`[data-route-source-mark] path[d="${OPENAI_MARK_PATH}"]`);
+    expect(triggerOf().textContent).toContain('GPT-6.3 Astra');
+    expect(brandMark(triggerOf())).not.toBeNull();
+    await openDropdown();
+    const row = screen.getAllByRole('option').find((item) =>
+      item.getAttribute('data-unified-anchor')?.includes('sroute:auto:openai'));
+    expect(row).toBeDefined();
+    expect(within(row!).getByText('GPT-6.3 Astra')).toBeTruthy();
+    expect(within(row!).getByText(`智能路由 · ${sources.length} 个来源`)).toBeTruthy();
+    expect(within(row!).queryByText(model)).toBeNull();
+    expect(brandMark(row!)).not.toBeNull();
+    expect(providers.find((provider) => provider.id === first)?.models.codex[0].name).toBe(model);
+  });
+
+  it.each(['MiniMax-M4', 'byok/MiniMax-M4'])('uses the catalog brand for route model %s', (modelId) => {
+    const { container } = render(<SourceRouteModelMark modelId={modelId} />);
+    const mark = container.querySelector('[data-route-source-mark]');
+    expect(mark?.querySelector('path[fill="currentColor"]')?.getAttribute('d')).toBe(PROVIDER_LOGO_PATHS.minimax);
+    expect(mark?.querySelectorAll('svg')).toHaveLength(2);
+  });
+
+  it('keeps the route badge for a model without a catalog brand', () => {
+    const { container } = render(<SourceRouteModelMark modelId="custom/no-brand-model" />);
+    const mark = container.querySelector('[data-route-source-mark]');
+    expect(mark?.querySelector('svg.lucide-box')).not.toBeNull();
+    expect(mark?.querySelectorAll('svg')).toHaveLength(2);
+  });
 
   it('传 engineMarkVendor 时用小标取代 harness 名字文本', () => {
     renderSelector({

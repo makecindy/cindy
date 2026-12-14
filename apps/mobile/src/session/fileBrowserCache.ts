@@ -271,16 +271,55 @@ export function storeCachedPreviewText(
   }
 }
 
-const exportUrlMemory = new Map<string, { url: string; expiresAtMs: number }>();
+export interface CachedExportUrlEntry {
+  url: string;
+  mimeType?: string;
+  expiresAt?: string;
+}
+
+export interface CachedExportUpload {
+  ossKey: string;
+  mimeType: string;
+  size: number;
+}
+
+const exportUrlMemory = new Map<string, { url: string; mimeType?: string; expiresAt?: string; expiresAtMs: number }>();
 const EXPORT_URL_EXPIRY_MARGIN_MS = 60_000;
+const exportUploadMemory = new Map<string, CachedExportUpload & { cachedAtMs: number }>();
+const EXPORT_UPLOAD_TTL_MS = 10 * 60 * 1000;
+const EXPORT_UPLOAD_MAX_ENTRIES = 64;
 
 function exportUrlKey(
   deviceId: string,
   workdir: string,
   relPath: string,
   mtimeMs: number,
+  videoCompat = "",
 ): string {
-  return `${deviceId} ${workdir} ${relPath} ${mtimeMs}`;
+  return videoCompat
+    ? `${deviceId} ${workdir} ${relPath} ${mtimeMs} ${videoCompat}`
+    : `${deviceId} ${workdir} ${relPath} ${mtimeMs}`;
+}
+
+export function getCachedExportEntry(
+  deviceId: string,
+  workdir: string,
+  relPath: string,
+  mtimeMs: number,
+  videoCompat = "",
+): CachedExportUrlEntry | null {
+  const key = exportUrlKey(deviceId, workdir, relPath, mtimeMs, videoCompat);
+  const cached = exportUrlMemory.get(key);
+  if (!cached) return null;
+  if (Date.now() > cached.expiresAtMs - EXPORT_URL_EXPIRY_MARGIN_MS) {
+    exportUrlMemory.delete(key);
+    return null;
+  }
+  return {
+    url: cached.url,
+    ...(cached.mimeType ? { mimeType: cached.mimeType } : {}),
+    ...(cached.expiresAt ? { expiresAt: cached.expiresAt } : {}),
+  };
 }
 
 export function getCachedExportUrl(
@@ -288,15 +327,9 @@ export function getCachedExportUrl(
   workdir: string,
   relPath: string,
   mtimeMs: number,
+  videoCompat = "",
 ): string | null {
-  const key = exportUrlKey(deviceId, workdir, relPath, mtimeMs);
-  const cached = exportUrlMemory.get(key);
-  if (!cached) return null;
-  if (Date.now() > cached.expiresAtMs - EXPORT_URL_EXPIRY_MARGIN_MS) {
-    exportUrlMemory.delete(key);
-    return null;
-  }
-  return cached.url;
+  return getCachedExportEntry(deviceId, workdir, relPath, mtimeMs, videoCompat)?.url ?? null;
 }
 
 export function storeCachedExportUrl(
@@ -306,13 +339,72 @@ export function storeCachedExportUrl(
   mtimeMs: number,
   url: string,
   expiresAt: string | undefined,
+  videoCompat = "",
+  mimeType?: string,
 ): void {
   const expiresAtMs = expiresAt ? Date.parse(expiresAt) : NaN;
   if (!Number.isFinite(expiresAtMs)) return;
-  exportUrlMemory.set(exportUrlKey(deviceId, workdir, relPath, mtimeMs), {
+  exportUrlMemory.set(exportUrlKey(deviceId, workdir, relPath, mtimeMs, videoCompat), {
     url,
+    ...(mimeType ? { mimeType } : {}),
+    ...(expiresAt ? { expiresAt } : {}),
     expiresAtMs,
   });
+}
+
+export function getCachedExportUpload(
+  deviceId: string,
+  workdir: string,
+  relPath: string,
+  mtimeMs: number,
+  videoCompat = "",
+): CachedExportUpload | null {
+  const key = exportUrlKey(deviceId, workdir, relPath, mtimeMs, videoCompat);
+  const cached = exportUploadMemory.get(key);
+  if (!cached) return null;
+  if (Date.now() - cached.cachedAtMs >= EXPORT_UPLOAD_TTL_MS) {
+    exportUploadMemory.delete(key);
+    return null;
+  }
+  return { ossKey: cached.ossKey, mimeType: cached.mimeType, size: cached.size };
+}
+
+export function storeCachedExportUpload(
+  deviceId: string,
+  workdir: string,
+  relPath: string,
+  mtimeMs: number,
+  upload: CachedExportUpload,
+  videoCompat = "",
+): void {
+  const key = exportUrlKey(deviceId, workdir, relPath, mtimeMs, videoCompat);
+  exportUploadMemory.delete(key);
+  exportUploadMemory.set(key, { ...upload, cachedAtMs: Date.now() });
+  while (exportUploadMemory.size > EXPORT_UPLOAD_MAX_ENTRIES) {
+    const oldest = exportUploadMemory.keys().next().value;
+    if (oldest === undefined) break;
+    exportUploadMemory.delete(oldest);
+  }
+}
+
+export function clearCachedExportUrl(
+  deviceId: string,
+  workdir: string,
+  relPath: string,
+  mtimeMs: number,
+  videoCompat = "",
+): void {
+  exportUrlMemory.delete(exportUrlKey(deviceId, workdir, relPath, mtimeMs, videoCompat));
+}
+
+export function clearCachedExportUpload(
+  deviceId: string,
+  workdir: string,
+  relPath: string,
+  mtimeMs: number,
+  videoCompat = "",
+): void {
+  exportUploadMemory.delete(exportUrlKey(deviceId, workdir, relPath, mtimeMs, videoCompat));
 }
 
 type FileNameIndex = Pick<FileBrowserListAllFilesResult, "files" | "truncated">;
@@ -393,5 +485,7 @@ export const __testing = {
   listingMemory,
   snippetMemory,
   previewTextMemory,
+  exportUrlMemory,
+  exportUploadMemory,
   touchPersistIndex,
 };

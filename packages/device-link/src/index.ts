@@ -94,6 +94,7 @@ export * from "./companionCloud.js";
 export * from "./machineStatus.js";
 export * from "./agentNetSwitch.js";
 export * from "./sshAccess.js";
+export * from "./sshTunnel.js";
 export * from "./peerAppUpdate.js";
 export * from "./deviceRemoteSettings.js";
 export * from "./wol.js";

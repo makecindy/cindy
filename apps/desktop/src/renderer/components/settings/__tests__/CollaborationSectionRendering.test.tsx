@@ -23,7 +23,7 @@ type Wire = {
 const DEFAULT_WIRE: Wire = {
   workerSoftLimit: 5,
   workerHardLimit: 8,
-  workerIdleReleaseMinutes: 0,
+  workerIdleReleaseMinutes: 30,
   isCustomized: false,
 };
 
@@ -69,12 +69,31 @@ describe('CollaborationSection', () => {
     await waitFor(() => {
       expect(screen.getByText('settings.collaboration.title')).toBeTruthy();
     });
-    expect(limitInputs().map((i) => i.value)).toEqual(['5', '8', '0']);
+    expect(limitInputs().map((i) => i.value)).toEqual(['5', '8', '30']);
     for (const input of limitInputs()) {
       expect(input.className).toContain('text-[var(--settings-input-text)]');
       expect(input.className).toContain('border-[var(--settings-input-border)]');
       expect(input.className).toContain('focus:border-[var(--settings-input-border-focus)]');
     }
+  });
+
+  it('falls back to the shared defaults, releasing idle Workers after 30 minutes, when settings cannot be read', async () => {
+    const api = installElectronApi(DEFAULT_WIRE);
+    api.getCollaborationSettings.mockRejectedValueOnce(new Error('unavailable'));
+    render(<CollaborationSection />);
+
+    await waitFor(() => {
+      expect(limitInputs().map((i) => i.value)).toEqual(['5', '8', '30']);
+    });
+  });
+
+  it('shows an explicitly saved zero so the user keeps auto-release off', async () => {
+    installElectronApi({ ...DEFAULT_WIRE, workerIdleReleaseMinutes: 0, isCustomized: true });
+    render(<CollaborationSection />);
+
+    await waitFor(() => {
+      expect(limitInputs().map((i) => i.value)).toEqual(['5', '8', '0']);
+    });
   });
 
   it('writes the soft limit on change without waiting for blur', async () => {

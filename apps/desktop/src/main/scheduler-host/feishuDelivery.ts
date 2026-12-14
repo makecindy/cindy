@@ -7,6 +7,7 @@ import { imText } from '../im/shared/imText.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { and, desc, eq, gte, isNull, sql } from 'drizzle-orm';
 import type { Schedule } from '@cindy/maker-scheduler';
+import { ScheduledFeishuGroupPermissionError } from '@cindy/maker-shared/feishu-card-setup';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { botProfiles, botSessionLinks, imBindings, messages, schedules, sessions } from '../localDb/schema.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
@@ -284,6 +285,7 @@ export async function beginScheduledFeishuDelivery(schedule: Schedule, runId: st
         report.card = cardOutcome();
       }
       await record();
+      if (replay && err instanceof ScheduledFeishuGroupPermissionError) throw new Error('CARD_DELIVERY_UNKNOWN');
       throw err;
     } finally { cardInFlight = false; }
   } });

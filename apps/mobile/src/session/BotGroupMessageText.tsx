@@ -33,6 +33,7 @@ import type { MessagePayload } from './messagePayload';
 import { ChatFilePathContext } from './chatFilePathContext';
 import { SessionQuickSendProvider, useSessionQuickSend } from './SessionQuickSendContext';
 import { MessageListVisibilityContext, useMessageListItemVisible } from './messageListVisibility';
+import { presentNativeActionMenu } from './nativeModalPresentation';
 
 type Styles = ReturnType<typeof makeStyles>;
 type BodyOptions = {
@@ -335,21 +336,27 @@ export function BotGroupMarkdownText({ content, authorKind, mentionContext, rich
     const copyLabel = tr('interaction.inputHandoff.qr.copyLink');
     const cancelLabel = tr('session.common.cancel');
     const previewTitle = url.length > 96 ? `${url.slice(0, 95)}…` : url;
-    if (Platform.OS === 'ios' && ActionSheetIOS?.showActionSheetWithOptions) {
-      ActionSheetIOS.showActionSheetWithOptions(
-        { title: previewTitle, options: [openLabel, copyLabel, cancelLabel], cancelButtonIndex: 2 },
-        (buttonIndex) => {
-          if (buttonIndex === 0) void Linking.openURL(url).catch(() => undefined);
-          else if (buttonIndex === 1) void copyMessageText(url);
-        },
-      );
-      return;
-    }
-    Alert.alert(previewTitle, undefined, [
-      { text: openLabel, onPress: () => { void Linking.openURL(url).catch(() => undefined); } },
-      { text: copyLabel, onPress: () => { void copyMessageText(url); } },
-      { text: cancelLabel, style: 'cancel' },
-    ]);
+    const present = (dismiss: () => void) => {
+      const select = (buttonIndex: number) => {
+        dismiss();
+        if (buttonIndex === 0) void Linking.openURL(url).catch(() => undefined);
+        else if (buttonIndex === 1) void copyMessageText(url);
+      };
+      if (Platform.OS === 'ios' && ActionSheetIOS?.showActionSheetWithOptions) {
+        ActionSheetIOS.showActionSheetWithOptions(
+          { title: previewTitle, options: [openLabel, copyLabel, cancelLabel], cancelButtonIndex: 2 },
+          select,
+        );
+        return;
+      }
+      Alert.alert(previewTitle, undefined, [
+        { text: openLabel, onPress: () => select(0) },
+        { text: copyLabel, onPress: () => select(1) },
+        { text: cancelLabel, style: 'cancel', onPress: () => select(2) },
+      ], { onDismiss: dismiss });
+    };
+    if (Platform.OS === 'ios' || Platform.OS === 'android') presentNativeActionMenu(present);
+    else present(() => {});
   }, []);
   const touch = useMentionTouchContext(content.includes('@') ? mentionContext : undefined);
   const width = useWindowWidth();

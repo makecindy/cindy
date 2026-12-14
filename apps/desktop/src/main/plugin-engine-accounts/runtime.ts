@@ -83,6 +83,7 @@ import {
 } from './paths.js';
 import {
   DEFAULT_PLUGIN_ENGINE_ACCOUNT,
+  deletePluginEngineBindings,
   effectivePluginEnginePool,
   hasPluginEngineAccountBinding,
   readPluginEngineBinding,
@@ -533,6 +534,18 @@ export function readSessionBoundPluginEngineAccount(sessionId: string, providerI
   const ref = resolvePluginEngineProvider(providerId);
   if (!ref) return undefined;
   return readPluginEngineBinding(ref.engineKey, `task:${sessionId}`)?.accountId;
+}
+
+export async function clearSessionPluginEngineAccount(
+  sessionId: string,
+  providerId: string,
+): Promise<boolean> {
+  const ref = resolvePluginEngineProvider(providerId);
+  if (!ref) return false;
+  const key = `task:${sessionId}`;
+  if (!readPluginEngineBinding(ref.engineKey, key)) return false;
+  await deletePluginEngineBindings(ref.engineKey, [key]);
+  return true;
 }
 
 function dirOf(ref: { ghostId: string; harnessId: string }, accountId: string): string | undefined {

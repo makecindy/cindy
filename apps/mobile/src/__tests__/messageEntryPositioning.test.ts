@@ -175,6 +175,7 @@ it('reconciles late attachment, composer and keyboard measurements through the p
     const bindings = {
       scrollMetricsRef: metrics, nearBottomRef: nearBottom, readingOlderRef: readingOlder,
       isDraggingRef: ref(false),
+      pendingViewportExpandPreviousHeightRef: ref(0),
       historyPrependTransactionRef: ref(null),
       acknowledgeCompanionReadRef: ref(vi.fn()),
       messageListVisibility: { viewportChanged() {} },

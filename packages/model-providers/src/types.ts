@@ -5,7 +5,7 @@ import type { ModelRegistry } from "./modelAccessBean.js";
 export type AgentKind = "claude-code" | "codex" | "pi";
 
 export type Effort =
-  "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
+  "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "persistent";
 
 export const PI_REASONING_EFFORTS = [
   "minimal",
@@ -232,6 +232,7 @@ export interface CatalogModel {
   defaultEnabled?: boolean;
   newSessionDefault?: AgentKind[];
   supportsImageInput?: boolean;
+  supportsAudioInput?: boolean;
   disabled?: boolean;
 }
 
@@ -303,6 +304,7 @@ export interface ProviderRuntimeModelConfig extends ModelMetadata {
   contextWindow?: number;
   defaultEnabled?: boolean;
   supportsImageInput?: boolean;
+  supportsAudioInput?: boolean;
   reasoning?: boolean;
   reasoningEfforts?: PiReasoningEffort[];
   reasoningDefaultEffort?: PiReasoningEffort;

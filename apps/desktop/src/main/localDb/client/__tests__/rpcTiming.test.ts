@@ -1,6 +1,6 @@
 import type { EventEmitter } from 'node:events';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { LogEvent, RpcRequest } from '../DbTransport';
+import { DB_TRANSPORT_NOT_SENT, DB_TRANSPORT_OUTCOME_UNKNOWN, type LogEvent, type RpcRequest } from '../DbTransport';
 const h = vi.hoisted(() => ({ worker: null as (EventEmitter & { sent: RpcRequest[] }) | null }));
 vi.mock('node:worker_threads', async () => {
   const { EventEmitter } = await import('node:events');
@@ -8,11 +8,67 @@ vi.mock('node:worker_threads', async () => {
     sent: RpcRequest[] = [];
     constructor() { super(); h.worker = this; }
     postMessage(req: RpcRequest) { this.sent.push(req); }
-    async terminate() { return 0; }
+    async terminate() { this.emit('exit', 0); return 0; }
   } };
 });
 import { WorkerThreadTransport } from '../WorkerThreadTransport';
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+function replyToLatest(result?: unknown) {
+  const worker = h.worker!;
+  worker.emit('message', { id: worker.sent.at(-1)!.id, ok: true, result });
+}
+
+it.each(['reply', 'timeout', 'preSend'])('skips expired queued writes and admits fresh work on %s', async (trigger) => {
+  vi.useFakeTimers({ now: 0 });
+  const transport = new WorkerThreadTransport({ useInlineWorker: true, maxInFlightRpcs: 1, rpcTimeoutMs: 100 });
+  const first = transport.send('query');
+  const preSend = vi.fn(() => { vi.setSystemTime(105); });
+  const expired = transport.send('exec', {}, undefined, preSend);
+  vi.advanceTimersByTime(20);
+  const fresh = transport.send('queryOne');
+  if (trigger === 'timeout') {
+    vi.advanceTimersByTime(80);
+  } else {
+    vi.setSystemTime(trigger === 'reply' ? 105 : 95);
+    replyToLatest('done');
+  }
+  expect(h.worker!.sent.map(request => request.op)).toEqual(['query', 'queryOne']);
+  await expect(expired).rejects.toMatchObject({
+    code: DB_TRANSPORT_NOT_SENT, message: expect.stringContaining('RPC queue timeout'),
+  });
+  if (trigger === 'timeout') await expect(first).rejects.toMatchObject({ code: DB_TRANSPORT_OUTCOME_UNKNOWN });
+  else await expect(first).resolves.toBe('done');
+  expect(preSend).toHaveBeenCalledTimes(trigger === 'preSend' ? 1 : 0);
+  replyToLatest('fresh');
+  await expect(fresh).resolves.toBe('fresh');
+  const closing = transport.close();
+  replyToLatest();
+  await closing;
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('renews the queued budget after sleep even when a reply precedes the queue timer', async () => {
+  vi.useFakeTimers({ now: 0 });
+  const transport = new WorkerThreadTransport({ useInlineWorker: true, maxInFlightRpcs: 1, rpcTimeoutMs: 100 });
+  const first = transport.send('query');
+  const queued = transport.send('exec');
+  vi.setSystemTime(5_101);
+  replyToLatest();
+  await first;
+  expect(h.worker!.sent.map(request => request.op)).toEqual(['query', 'exec']);
+  vi.advanceTimersByTime(99);
+  replyToLatest('saved');
+  await expect(queued).resolves.toBe('saved');
+  const closing = transport.close();
+  replyToLatest();
+  await closing;
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 it('separates transport queue, worker wait, execution and main delivery without logging private arguments', async () => {
   let now = 0;
   vi.spyOn(performance, 'now').mockImplementation(() => now);
@@ -23,11 +79,11 @@ it('separates transport queue, worker wait, execution and main delivery without 
   const second = transport.send('rawAll', { sql: 'SECRET_SQL' });
   const epoch = performance.timeOrigin;
   now = 400;
-  h.worker!.emit('message', { id: 1, ok: true, result: [], timing: { startedAt: epoch + 100, finishedAt: epoch + 300 } });
+  h.worker!.emit('message', { id: h.worker!.sent[0]!.id, ok: true, result: [], timing: { startedAt: epoch + 100, finishedAt: epoch + 300 } });
   await first;
   expect(h.worker!.sent).toHaveLength(2);
   now = 600;
-  h.worker!.emit('message', { id: 2, ok: false, error: { code: 'TEST', message: 'SECRET_ERROR' },
+  h.worker!.emit('message', { id: h.worker!.sent[1]!.id, ok: false, error: { code: 'TEST', message: 'SECRET_ERROR' },
     timing: { startedAt: epoch + 450, finishedAt: epoch + 550 } });
   await expect(second).rejects.toThrow('SECRET_ERROR');
   expect(logs.map((e) => e.payload)).toEqual([
@@ -38,9 +94,9 @@ it('separates transport queue, worker wait, execution and main delivery without 
   transport.on('log', () => { throw new Error('broken debug sink'); });
   const third = transport.send('rawAll', {});
   now = 900;
-  expect(() => h.worker!.emit('message', { id: 3, ok: true, result: [] })).not.toThrow();
+  expect(() => replyToLatest([])).not.toThrow();
   await expect(third).resolves.toEqual([]);
   const closing = transport.close();
-  h.worker!.emit('message', { id: 4, ok: true, result: undefined });
+  replyToLatest();
   await closing;
 });
