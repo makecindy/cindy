@@ -4,7 +4,6 @@ import { getDbClient } from './client/current.js';
 import { sessions } from './schema.js';
 import {
   LATEST_VISIBLE_PREVIEW_FILTER_SQL,
-  SESSION_LIST_MESSAGE_COUNT_CAP,
   SESSION_LIST_PROJECTION_BACKFILL_SQL,
 } from './sessionListProjection.sql.js';
 
@@ -26,19 +25,7 @@ export type SessionListProjectionBackfillItem = {
 export function serializeSessionListProjectionBackfill(
   items: readonly SessionListProjectionBackfillItem[],
 ): string {
-  return JSON.stringify(
-    items.map((item) => ({
-      id: item.id,
-      preview: item.preview ?? null,
-      role: item.role ?? null,
-      count:
-        item.count === undefined
-          ? null
-          : Math.min(Math.max(0, Math.floor(item.count)), SESSION_LIST_MESSAGE_COUNT_CAP),
-      hasPreview: item.preview !== undefined ? 1 : 0,
-      hasCount: item.count !== undefined ? 1 : 0,
-    })),
-  );
+  return JSON.stringify(items.map(({ id }) => ({ id })));
 }
 
 export async function persistSessionListPreview(
