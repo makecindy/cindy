@@ -7524,7 +7524,7 @@ describe('repeatable environment notes are sent only when they change', () => {
     await transaction.sendToAgentAccepted('session-1', 'retry', undefined, {
       persistUserMessage: {
         clientId: 'next', content: 'retry', autoResume: true,
-        automaticReplaySourceClientId: 'visible', automaticReplayAttemptClientId: 'failed',
+        automaticReplaySourceClientId: 'visible', handoffRetryClientId: 'failed',
       },
     });
     expect(prepareUnhealthySession).toHaveBeenCalledWith('session-1', expect.objectContaining({ userClientId: 'visible' }));

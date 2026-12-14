@@ -12,11 +12,16 @@ export function visibleReplayClientId(item: AgentInputQueuedMessage): string {
   return isAutomaticInputReplay(item) ? item.replayOf?.visibleClientId ?? item.retrySourceClientId! : item.clientId;
 }
 
+export function recoveryReplaySource(item: AgentInputQueuedMessage) {
+  return item.replayOf?.pendingDispatch ? item.replayOf
+    : { clientId: item.clientId, visibleClientId: visibleReplayClientId(item) };
+}
+
 export function replayIdentity(item: AgentInputQueuedMessage, automatic: boolean) {
   return {
     retrySourceClientId: item.retrySourceClientId ?? item.supersedesUserClientId ?? item.clientId,
     supersedesUserClientId: automatic ? undefined : item.clientId,
-    replayOf: { clientId: item.clientId, visibleClientId: visibleReplayClientId(item) },
+    replayOf: { ...recoveryReplaySource(item), pendingDispatch: true as const },
   };
 }
 

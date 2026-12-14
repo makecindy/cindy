@@ -7143,6 +7143,37 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(h.onDispatchedUserTurn.mock.calls[2]?.[1]?.retrySourceClientId).toBe('q-first');
   });
 
+  it('matches a pending handoff until dispatch without changing which retry row is superseded', async () => {
+    const h = createHarness();
+    const sid = 'account-undispatched';
+    h.setHasAssistantProgressAfter(async () => false);
+    h.coordinator.enqueue(sid, makeItem('original', 'retry me'));
+    await flush();
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', 'initial failure');
+    await flush();
+    let previous = 'original';
+    for (const outcome of ['reject', 'throw', 'accept']) {
+      if (outcome !== 'accept') h.sendToAgent.mockImplementationOnce(async (id, _msg, _create, opts) => {
+        await persistQueuedUserMessage(id, opts);
+        if (outcome === 'throw') throw new Error('provider unavailable');
+        return sessionDispatchFailure('SEND/retry');
+      });
+      await h.coordinator.retryLastError(sid);
+      await flush();
+      const opts = h.sendToAgent.mock.lastCall![3];
+      expect(opts.retryUserClientId).toBe(previous);
+      expect(opts.persistUserMessage?.handoffRetryClientId).toBe('original');
+      previous = opts.persistUserMessage!.clientId;
+      expect(h.coordinator.accountSelectionReplay(sid, outcome === 'accept' ? previous : undefined))
+        .toMatchObject({ retryClientId: 'original', sourceClientIds: ['original'] });
+    }
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', 'new failure after dispatch');
+    await flush();
+    expect(h.coordinator.accountSelectionReplay(sid)).toEqual({ retryClientId: previous, sourceClientIds: [previous] });
+  });
+
   it('does not supersede when the retry dispatch fails before the clone is persisted', async () => {
     const h = createHarness();
     const sid = 'retry-supersede-persist-fail';
@@ -9923,7 +9954,7 @@ describe('AgentInputCoordinator send transaction', () => {
       const opts = h.sendToAgent.mock.lastCall![3];
       expect(h.coordinator.accountSelectionReplay(sid, opts.persistUserMessage!.clientId)).toEqual(expected);
       if (automatic) expect(opts.persistUserMessage).toMatchObject({
-        automaticReplayAttemptClientId: failed, automaticReplaySourceClientId: visible[0],
+        handoffRetryClientId: failed, automaticReplaySourceClientId: visible[0],
       });
       else expect(opts.retryUserClientId).toBe(failed);
       expect(h.onDispatchedUserTurn.mock.calls.map(([, item]) => item.retrySourceClientId)).toEqual(['a', 'b']);

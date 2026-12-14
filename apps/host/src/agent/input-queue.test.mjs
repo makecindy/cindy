@@ -5962,7 +5962,7 @@ test('context recovery assembly: a steer in flight when the replay is accepted i
   assert.deepEqual(replayed.sent, [`${r.marker('assembled-steer').handoff}\n\nlong task`, 'steer:also this']);
 });
 
-test('context recovery assembly: account selection leaves the failed turn for one explicit retry', { timeout: 30_000 }, async t => {
+for (const failure of ['none', 'reject', 'throw']) test(`context recovery assembly: account retry sends the failed input once after persistence (${failure})`, { timeout: 30_000 }, async t => {
   const r = await assembledRecovery(t, { isContextRecoveryOpen: () => false });
   const id = 'account-retry';
   const first = await r.overflow(id, 'retry this input');
@@ -5972,10 +5972,40 @@ test('context recovery assembly: account selection leaves the failed turn for on
     { accountSelection: true, replay: queue.accountSelectionReplay(id) });
   assert.equal(queue.projection(id).recovery?.item.clientId, id + '-input');
   assert.match(await r.handoffs.peek(id), /retry this input/);
+  if (failure !== 'none') {
+    const create = maker.createSession.bind(maker);
+    let remaining = 2;
+    maker.createSession = async opts => {
+      const session = await create(opts);
+      const send = session.send.bind(session);
+      session.send = async (message, options) => {
+        if (!remaining) return send(message, options);
+        remaining--;
+        options.onTurnReserved?.(++session.generation);
+        await options.beforeProviderStart?.();
+        await options.onAccepted?.(options.signal);
+        if (failure === 'throw') throw new Error('provider did not start');
+        return { accepted: false, reason: 'cancelled-before-dispatch' };
+      };
+      return session;
+    };
+    for (let i = 0; i < 2; i++) {
+      const previous = queue.projection(id).recovery.item.clientId;
+      await queue.retryLastError(id);
+      await waitFor(() => queue.projection(id).recovery?.kind === 'active-turn'
+        && queue.projection(id).recovery.item.clientId !== previous);
+      assert.equal(r.marker(id).consumed, false);
+      assert.equal(r.rows(id, 'user').length, i + 2);
+      r.handoffs.clear(id);
+      assert.match(await r.handoffs.peek(id, 'unrelated'), /retry this input/);
+    }
+  }
   await queue.retryLastError(id);
   await waitFor(() => maker.getSession(id) && maker.getSession(id) !== first && maker.getSession(id).sent.length);
   assert.equal(maker.getSession(id).sent.length, 1);
   assert.equal(maker.getSession(id).sent[0].split('retry this input').length, 2);
+  await waitFor(() => r.marker(id).consumed);
+  assert.equal(await r.handoffs.peek(id), null);
 });
 
 test('context recovery assembly: onRebuilt changes nothing once the runtime is closing, the task is closed or the owner changed', { timeout: 30_000 }, async t => {

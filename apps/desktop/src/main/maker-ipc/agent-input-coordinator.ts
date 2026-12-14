@@ -111,6 +111,7 @@ import {
   canRecoverDirectSessionOrigin,
   isAutomaticInputReplay,
   isIndependentSchedulerOrigin,
+  recoveryReplaySource,
   replayIdentity,
   restoreTrustedDesktopQueuedOrigin,
   revokeTrustedDesktopQueuedOrigin,
@@ -359,7 +360,7 @@ export interface AgentInputSendOpts {
     expectedInputGeneration?: number;
     autoResume?: boolean;
     automaticReplaySourceClientId?: string;
-    automaticReplayAttemptClientId?: string;
+    handoffRetryClientId?: string;
     autoResumeInfo?: AutoResumeInfo;
     recoveryCheckpoint?: RecoveryCheckpoint;
     origin?: AgentInputQueuedMessage['origin'];
@@ -1596,16 +1597,14 @@ export class AgentInputCoordinator {
       if (recovery?.kind !== 'active-turn') return;
       const head = recovery.item;
       const followers = this.persistedBatchFollowers.get(head)?.followers ?? [];
-      return {
-        retryClientId: head.clientId,
-        sourceClientIds: [head, ...followers].map(visibleReplayClientId),
-      };
+      const sources = [head, ...followers].map(recoveryReplaySource);
+      return { retryClientId: sources[0]!.clientId, sourceClientIds: sources.map(source => source.visibleClientId) };
     }
     const active = state?.activeTurn;
     const head = active?.item;
     if (!head || head.clientId !== sendingClientId) return;
-    const retryClientId = isAutomaticInputReplay(head)
-      ? head.replayOf?.clientId ?? head.retrySourceClientId : head.supersedesUserClientId;
+    const retryClientId = head.replayOf?.clientId ?? (isAutomaticInputReplay(head)
+      ? head.retrySourceClientId : head.supersedesUserClientId);
     if (!retryClientId) return;
     const sourceClientIds = (active?.batchItems ?? [head]).map(item =>
       item.replayOf?.visibleClientId ?? item.supersedesUserClientId ?? visibleReplayClientId(item));
@@ -6765,10 +6764,8 @@ export class AgentInputCoordinator {
           expectedClearBoundaryMs: active.clearBoundaryMs,
           expectedInputGeneration: active.generation,
           ...(item.autoResume ? { autoResume: true } : {}),
-          ...(isAutomaticInputReplay(item) ? {
-            automaticReplaySourceClientId: visibleReplayClientId(item),
-            automaticReplayAttemptClientId: item.replayOf?.clientId,
-          } : {}),
+          ...(item.replayOf ? { handoffRetryClientId: item.replayOf.clientId } : {}),
+          ...(isAutomaticInputReplay(item) ? { automaticReplaySourceClientId: visibleReplayClientId(item) } : {}),
           ...(item.autoResumeInfo ? { autoResumeInfo: item.autoResumeInfo } : {}),
           ...(item.recoveryCheckpoint ? { recoveryCheckpoint: item.recoveryCheckpoint } : {}),
           ...(item.origin ? { origin: item.origin } : {}),
@@ -6986,6 +6983,7 @@ export class AgentInputCoordinator {
         return;
       }
       for (const item of items) {
+        if (item.replayOf) delete item.replayOf.pendingDispatch;
         this.failedQueueHeads.delete(item);
         this.orcaBatchDispatch.delete(item);
         this.safetyRefusalRetryMeta.delete(item);
