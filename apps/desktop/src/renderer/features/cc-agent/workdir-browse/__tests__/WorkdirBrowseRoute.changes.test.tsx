@@ -12,6 +12,7 @@ const state = vi.hoisted(() => ({
   tabsBarProps: null as Record<string, unknown> | null,
   diffViewProps: null as Record<string, unknown> | null,
   fileBodyMounts: 0,
+  shortcuts: [] as Array<{ id: string; handler: (event: KeyboardEvent) => boolean; enabled: boolean }>,
   diffState: { data: null as unknown, loading: false, error: null as string | null, errorCode: null as string | null },
   useReviewFileDiff: vi.fn(),
   storeAddTab: vi.fn(),
@@ -101,6 +102,11 @@ vi.mock('../changes/ChangeDiffView', async (importOriginal) => ({
   },
 }));
 vi.mock('../changes/DiffTools', () => ({ DiffTools: () => <div data-testid="diff-tools" /> }));
+vi.mock('@/hooks/useAppShortcut', () => ({
+  useAppShortcut: (id: string, handler: (event: KeyboardEvent) => boolean, options?: { enabled?: boolean }) => {
+    state.shortcuts.push({ id, handler, enabled: options?.enabled ?? true });
+  },
+}));
 
 import { WorkdirBrowseRoute } from '../WorkdirBrowseRoute';
 
@@ -154,6 +160,7 @@ beforeEach(() => {
   state.tabsBarProps = null;
   state.diffViewProps = null;
   state.fileBodyMounts = 0;
+  state.shortcuts = [];
   state.diffState = { data: null, loading: false, error: null, errorCode: null };
   state.useReviewFileDiff.mockClear();
   state.storeAddTab.mockReset();
@@ -253,6 +260,26 @@ describe('WorkdirBrowseRoute changes view', () => {
     view.rerender(<WorkdirBrowseRoute />);
     expect(state.tabsBarProps?.pinnedTab).toMatchObject({ label: 'b.ts', statusLetter: 'M' });
     expect(screen.getByTestId('diff-tools')).toBeTruthy();
+  });
+
+  it('keeps the project search shortcut registered while the file body is swapped out', () => {
+    state.params = new URLSearchParams('view=changes&change=unstaged%3Ab.ts');
+    render(<WorkdirBrowseRoute />);
+    const registered = state.shortcuts.filter((entry) => entry.id === 'search-in-project');
+    expect(registered).toHaveLength(1);
+    expect(registered[0]?.enabled).toBe(true);
+    const dispatch = vi.spyOn(window, 'dispatchEvent');
+    expect(registered[0]?.handler(new KeyboardEvent('keydown'))).toBe(true);
+    expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: 'workdir-open-project-search' }));
+    dispatch.mockRestore();
+  });
+
+  it('leaves the project search shortcut to the file body outside the changes view', () => {
+    state.params = new URLSearchParams('file=a.ts');
+    render(<WorkdirBrowseRoute />);
+    const registered = state.shortcuts.filter((entry) => entry.id === 'search-in-project');
+    expect(registered).toHaveLength(1);
+    expect(registered[0]?.enabled).toBe(false);
   });
 
   it('closing the pinned tab returns to the previously open file', () => {

@@ -5,6 +5,7 @@ import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
+import { useAppShortcut } from '@/hooks/useAppShortcut';
 import { useCCSessions } from '@/hooks/useCCSessions';
 import { InteractionPromptSlot } from '@/components/interaction-portal';
 import { createLogger } from '@/lib/logger';
@@ -159,6 +160,14 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
     changesActive,
   );
   const changeDiff = changesActive ? (visibleChangeDiffState(changeDiffState, changeSelection).data?.diff ?? null) : null;
+  useAppShortcut(
+    'search-in-project',
+    () => {
+      window.dispatchEvent(new CustomEvent('workdir-open-project-search'));
+      return true;
+    },
+    { enabled: changesActive, stopImmediate: true },
+  );
   const changesPrefs = useChangesViewPrefs();
   const changeStatusLabel = useChangeStatusLabel();
   const rail = useChatRailResize();
