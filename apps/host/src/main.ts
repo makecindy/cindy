@@ -2705,7 +2705,7 @@ const inputQueue = createInputQueue({
         }),
       }),
       discard: (directory, check) => lifecycle().discardPrecreatedWorktree(id, directory, {
-        canRemove: async () => { check(); return true; },
+        canRemove: async () => { await check(); return true; },
       }),
       activated: patch => {
         inputQueue.updateQueuedWorkingDir(id, patch.workingDir);

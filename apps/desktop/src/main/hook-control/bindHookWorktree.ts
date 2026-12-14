@@ -3,9 +3,9 @@ import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { sessions } from '../localDb/schema.js';
 
 export async function bindHookWorktree(
-  id: string, from: string, project: string, destination: string, assertCurrent: () => void,
+  id: string, from: string, project: string, destination: string, assertCurrent: () => void | Promise<void>,
 ): Promise<void> {
-  assertCurrent();
+  await assertCurrent();
   const owner = getCurrentDbClientSnapshot();
   if (!owner) throw new Error('Project account unavailable');
   const changed = await owner.client.drizzle.update(sessions)

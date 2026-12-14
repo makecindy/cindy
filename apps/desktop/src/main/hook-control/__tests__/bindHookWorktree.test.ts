@@ -18,7 +18,7 @@ describe('project query promotion', () => {
   });
   afterEach(() => sqlite.close());
 
-  const promote = (check = () => {}) => bindHookWorktree('a', '/scratch', '/project', '/checkout', check);
+  const promote = (check: () => void | Promise<void> = () => {}) => bindHookWorktree('a', '/scratch', '/project', '/checkout', check);
   const read = () => sqlite.prepare('SELECT * FROM sessions').get();
 
   it('moves both path fields exactly once, keeping the project and dropping the prior runtime id', async () => {
@@ -37,6 +37,7 @@ describe('project query promotion', () => {
 
   it('does not touch the row when the dispatch scope expired', async () => {
     await expect(promote(() => { throw new Error('cancelled'); })).rejects.toThrow('cancelled');
+    await expect(promote(async () => { throw new Error('async cancelled'); })).rejects.toThrow('async cancelled');
     expect(read()).toMatchObject({ working_dir: '/scratch', sdk_session_id: 'old' });
   });
 

@@ -1,16 +1,30 @@
 import Database from 'better-sqlite3';
-import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createDrizzleProxy } from '../../localDb/client/drizzleProxy.js';
 import { promoteProjectQuery } from '../promoteProjectQuery.js';
 import { registerPersistedInboxBinding } from '../inboxBinding.js';
 
 let sqlite: Database.Database;
-let owner: { client: { drizzle: ReturnType<typeof drizzle> } } | undefined;
+let owner: { client: { drizzle: ReturnType<typeof createDrizzleProxy> } } | undefined;
 const prepare = vi.hoisted(() => vi.fn());
 vi.mock('../../localDb/client/current.js', () => ({ getCurrentDbClientSnapshot: () => owner }));
 vi.mock('../../localDb/agentHandoffHistory.js', () => ({ listMessagesForAgentHandoff: async () => [{ text: 'previous' }] }));
 vi.mock('../../maker-ipc/agentHandoff.js', () => ({ buildHandoffText: () => 'previous' }));
 vi.mock('../../maker-ipc/handoffWorktree.js', () => ({ prepareHandoffWorktree: prepare }));
+
+function createWorkerBackedDrizzle(db: Database.Database) {
+  return createDrizzleProxy({
+    send: async (method, payload) => {
+      const { sql, params = [] } = payload as { sql: string; params?: unknown[] };
+      const stmt = db.prepare(sql);
+      if (method === 'rawGet') return stmt.raw().get(...params) as never;
+      if (method === 'rawAll') return stmt.raw().all(...params) as never;
+      if (method === 'queryOne') return stmt.get(...params) as never;
+      if (method === 'run') return stmt.run(...params) as never;
+      throw new Error(`Unexpected worker db method: ${method}`);
+    },
+  });
+}
 
 const from = '/scratch/2026-12-12/a';
 const to = '/project/.cindy-worktrees/isolated';
@@ -21,7 +35,9 @@ function fixture(warm = true, workDir = from) {
   const close = vi.fn(async () => { session = undefined; return 'closed'; });
   const pending = { readGeneration: () => 1, set: vi.fn() };
   const activated = vi.fn();
-  const discard = vi.fn(async () => {});
+  const discard = vi.fn(async (_directory: string, check: () => void | Promise<void>) => {
+    await check();
+  });
   const controller = new AbortController();
   const run = (assertCurrent?: () => void) => promoteProjectQuery('a', controller.signal, {
     assertCurrent,
@@ -34,7 +50,7 @@ function fixture(warm = true, workDir = from) {
 describe('regular task input after an IM project query', () => {
   beforeEach(() => {
     sqlite = new Database(':memory:');
-    owner = { client: { drizzle: drizzle(sqlite) } };
+    owner = { client: { drizzle: createWorkerBackedDrizzle(sqlite) } };
     sqlite.exec(`CREATE TABLE sessions (id TEXT PRIMARY KEY, working_dir TEXT, project_dir TEXT,
       remote_host_id TEXT, worktree_path TEXT, sdk_session_id TEXT, updated_at INTEGER, status TEXT,
       source TEXT, workspace_kind TEXT, orca_role TEXT, orca_remote_lead TEXT, im_channel TEXT, im_bot_context_id TEXT,
@@ -146,5 +162,25 @@ describe('regular task input after an IM project query', () => {
     await expect(h.run()).rejects.toThrow('Failed');
     expect(read()).toMatchObject({ working_dir: from, worktree_path: null });
     await expect(h.run()).resolves.toBe(to);
+  });
+
+  it('awaits async cleanup guard read and refuses discard when checkout is already bound', async () => {
+    const h = fixture();
+    const guardErrors: string[] = [];
+    h.discard.mockImplementationOnce(async (_directory: string, check: () => void | Promise<void>) => {
+      try {
+        await check();
+      } catch (err) {
+        guardErrors.push(err instanceof Error ? err.message : String(err));
+        throw err;
+      }
+    });
+    prepare.mockImplementationOnce(async () => {
+      sqlite.prepare('UPDATE sessions SET working_dir = ?, worktree_path = ? WHERE id = ?').run(to, to, 'a');
+      return { ok: true, sessionId: 'a', meta: { path: to } };
+    });
+    await expect(h.run()).rejects.toThrow('Project authorization changed');
+    expect(h.discard).toHaveBeenCalledOnce();
+    expect(guardErrors).toEqual(['The checkout is already in use']);
   });
 });
