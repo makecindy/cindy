@@ -17248,6 +17248,11 @@
       "retryRemoteModels": "モデルを再読み込み",
       "remoteEmpty": "このデバイスには利用可能なモデルがありません",
       "effortLabel": "推論強度",
+      "effortStatus": {
+        "unknown": "この接続では強度段階の情報が提供されていません",
+        "fixed": "固定",
+        "none": "切替可能な段階なし"
+      },
       "thinking": "思考",
       "edit": "編集",
       "options": "オプション",

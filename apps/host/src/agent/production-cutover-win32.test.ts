@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, open, rm } from 'node:fs/promises';
+import { mkdtemp, open, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
 import { randomUUID } from 'node:crypto';
 import { acquireWindowsPackagedInstanceBarrier } from '../../../desktop/src/main/windowsPackagedInstanceBarrier.js';
+import { captureCutoverStartup } from './production-cutover.js';
 
 const profileHolderScript = `
 $ErrorActionPreference = 'Stop'
@@ -22,6 +23,18 @@ try {
   $file.Dispose()
 }
 `;
+
+test('Windows startup without the release gate never accepts a Desktop witness', {
+  skip: process.platform !== 'win32',
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'windows-gate-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  assert.equal(await captureCutoverStartup(root), undefined);
+  await assert.rejects(captureCutoverStartup(root, true), { code: 'HANDOVER_UNVERIFIED' });
+  await writeFile(join(root, 'handover-reboot.sqlite'), 'not a valid receipt');
+  await assert.rejects(captureCutoverStartup(root), { code: 'HANDOVER_UNVERIFIED' });
+  await assert.rejects(captureCutoverStartup(root, true), { code: 'HANDOVER_UNVERIFIED' });
+});
 
 test('a packaged startup mutex excludes a second launcher while a generation owns its profile handle', {
   skip: process.platform !== 'win32', timeout: 30_000,

@@ -17316,6 +17316,11 @@
       "retryRemoteModels": "Muat ulang model",
       "remoteEmpty": "Perangkat ini tidak punya model yang tersedia",
       "effortLabel": "Tingkat penalaran",
+      "effortStatus": {
+        "unknown": "Koneksi ini tidak menyediakan informasi tingkat penalaran.",
+        "fixed": "Tetap",
+        "none": "Tidak ada tingkat yang dapat diubah"
+      },
       "thinking": "Berpikir",
       "edit": "Ubah",
       "options": "Opsi",

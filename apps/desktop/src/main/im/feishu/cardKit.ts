@@ -77,8 +77,7 @@ export async function applyCardKit(
     try {
       return await im.callApi(args);
     } catch (err) {
-      if (args.method !== 'GET' && err instanceof FeishuApiError &&
-          err.code === 99991672 && err.missingPermissions.length > 0) {
+      if (args.method !== 'GET' && err instanceof FeishuApiError && err.code === 99991672) {
         const current = im.getCardSetupApp?.();
         const verified = app && current?.appId === app.appId && current.service === app.service ? app : undefined;
         throw new PersonalFeishuCardPermissionError(verified?.service, verified?.appId, err.missingPermissions);

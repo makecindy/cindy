@@ -15,7 +15,7 @@ import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../shared/dataOwn
 import { GHOST_COMPOSER_LIST_CHANNEL } from '../shared/ghostComposer.js';
 import { hostFailureIpcError } from '../shared/ipcError.js';
 import { guardIpcRegistration, type IpcChannelUsage } from './ipcChannelUsage';
-import { HostEventAuthorizationError, startHostEventStream, type HostConnectionState } from '@cindy/maker-shared/host-event-stream';
+import { HostEventAuthorizationError, startHostEventStream, type HostConnectionState, type HostWallpaperStream } from '@cindy/maker-shared/host-event-stream';
 
 export interface HostDelegationConfig {
   readonly baseUrl: string;
@@ -715,6 +715,7 @@ export interface HostEventBridgeInput {
   readonly onScheduleEvent?: (event: unknown, ownerStamp?: unknown) => void;
   readonly onError?: (error: unknown) => void;
   readonly onConnectionState?: (state: HostConnectionState) => void;
+  readonly onWallpaperProgressReady?: (stream: HostWallpaperStream) => void;
   readonly onModelConnection?: (stream?: ModelPageConnection) => void;
   readonly onGitWatchStream?: (stream?: { id: string; owner: HostIpcOwnerStamp; signal: AbortSignal; client: HostClient }) => void;
   readonly beforeEvents?: (signal: AbortSignal, instanceId?: string) => Promise<void>;
@@ -750,13 +751,17 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
     projectSearch: !!input.onProjectSearch,
     confirmations: true,
     nativeSkillProgress: true,
+    wallpaperProgress: input.onWallpaperProgressReady && input.onModelConnection && input.owner ? {
+      connection: () => modelConnection, owner: input.owner.bind(input), onReady: input.onWallpaperProgressReady.bind(input),
+    } : undefined,
     open: async (query, signal) => {
       subscribedOwner = undefined;
       const instance = await eventInstance(signal);
       subscribedInstance = instance;
       if (input.owner) await input.beforeEvents?.(signal, instance);
       signal.throwIfAborted();
-      const owner = input.owner?.();
+      const activeOwner = input.owner?.();
+      const owner = activeOwner && input.onWallpaperProgressReady ? { ...activeOwner } : activeOwner;
       subscribedOwner = owner;
       modelDisconnect = new AbortController();
       modelConnection = owner && instance && input.onModelConnection ? { id: randomUUID(), instance, owner,

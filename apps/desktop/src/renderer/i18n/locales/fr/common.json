@@ -17495,6 +17495,11 @@
       "retryRemoteModels": "Recharger les modèles",
       "remoteEmpty": "Aucun modèle disponible sur cet appareil",
       "effortLabel": "Effort de raisonnement",
+      "effortStatus": {
+        "unknown": "Cette connexion n’a pas fourni de niveaux d’effort.",
+        "fixed": "Fixe",
+        "none": "Aucun niveau réglable"
+      },
       "thinking": "Réflexion",
       "edit": "Modifier",
       "options": "Options",
