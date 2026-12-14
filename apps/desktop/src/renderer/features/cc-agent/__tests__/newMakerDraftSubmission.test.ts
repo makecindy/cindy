@@ -396,6 +396,7 @@ async function submit(options: {
   localModelIssueText?: string;
   activeModelGroup?: { type: 'route'; id: string; deviceId?: string } | null;
   activePluginEngine?: ActivePluginEngine | null;
+  draftPluginEngine?: PluginEngineSelection;
   dlPluginEngine?: PluginEngineSelection | null;
   workingDir?: string;
   finishPluginCheckout?: (request: { name: string; sourceBranch: string }) => Promise<void>;
@@ -614,6 +615,8 @@ async function submit(options: {
     activePluginModel: options.pluginRoute ? { pluginId: 'router', pluginName: 'Router', id: 'auto', name: 'Auto' } : null,
     activePluginEngine: options.activePluginEngine ?? null,
     dlPluginEngine: options.dlPluginEngine ?? null,
+    draft: { pluginEngine: options.draftPluginEngine ?? null },
+    pluginEnginesAllowed: !options.deviceId && !options.remoteHostId,
     dlModelGroup: options.deviceId ? options.activeModelGroup ?? null : null,
     setRemoteDraftPluginEngine: vi.fn(),
     setRemoteDraftModelGroup: vi.fn(),
@@ -4677,6 +4680,45 @@ describe('local plugin engine merged source route submission', () => {
     expect(result.environment.bindModelGroupSession).toHaveBeenCalledWith('created', selection, fallback);
     expect(result.ipcCreate).toHaveBeenCalledWith(expect.objectContaining(fallback));
     expect(result.sendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { deviceId: undefined, outcome: 'unavailable' },
+    { deviceId: 'engine-computer', outcome: 'unavailable' },
+    { deviceId: 'share:revoked', outcome: 'unavailable' },
+    { deviceId: 'share:revoked', outcome: 'missing' },
+    { deviceId: 'share:revoked', outcome: null },
+  ] as const)('keeps the draft when offline preview $deviceId has no route replacement ($outcome)', async ({ deviceId, outcome }) => {
+    const selection = { type: 'route' as const, id: 'custom:gemini' };
+    const config: ModelGroupsConfig = { routes: [{
+      id: selection.id, name: 'Custom Gemini', strategy: 'order', candidates: [{
+        agentKind: 'acp', providerId: syntheticPluginEngine.engine.providerId,
+        model: syntheticPluginEngine.modelId, ...(deviceId ? { agentDeviceId: deviceId } : {}),
+      }],
+    }] };
+    const result = await submit({
+      activeModelGroup: restoredGroup(config, selection), sourceRoutes: config,
+      rememberedPluginEngineDeviceId: deviceId, providers: [provider()],
+      ...(!deviceId ? { draftPluginEngine: { providerId: syntheticPluginEngine.engine.providerId, modelId: syntheticPluginEngine.modelId } } : {}),
+      modelGroupRoute: outcome ? { outcome, groupName: 'Custom Gemini', trace: [] } : undefined,
+    });
+    expect(result.environment.resolveDraftModelGroup).toHaveBeenCalledWith(selection, expect.anything());
+    expect(result.ipcCreate).not.toHaveBeenCalled();
+    expect(result.sendMessage).not.toHaveBeenCalled();
+    expect(result.clearDraft).not.toHaveBeenCalled();
+    expect(result.environment.bindModelGroupSession).not.toHaveBeenCalled();
+    expect(result.toastError).toHaveBeenCalledWith('newChat.modelSelector.source.emptyTitle');
+  });
+
+  it('ignores a local ACP default preview after switching to a controlled builtin route', async () => {
+    const result = await submit({
+      deviceId: 'task-computer',
+      draftPluginEngine: { providerId: syntheticPluginEngine.engine.providerId, modelId: syntheticPluginEngine.modelId },
+      modelGroupRoute: { outcome: 'missing', groupName: 'Controlled route', trace: [] },
+    });
+    expect(result.errors).toEqual([]);
+    expect(result.toastError).not.toHaveBeenCalled();
+    expect(result.invokeRemote).toHaveBeenCalledWith('task-computer', 'maker:create-session', [expect.objectContaining({ agentKind: 'pi' })]);
   });
 
   it.each(['hidden', 'parent', 'missing', 'remote', 'pinned'] as const)('does not restore a %s route over an unavailable ACP selection', (kind) => {

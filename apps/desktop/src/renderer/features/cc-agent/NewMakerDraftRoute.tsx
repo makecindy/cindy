@@ -6746,7 +6746,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             return;
           }
           if (modelGroupAtSend && !routedTo && !effectiveRemoteHostId && (
-            (modelGroupOwner && modelGroupRoute?.outcome === 'unavailable')
+            rememberedPluginEngineDeviceId || dlPluginEngine || (pluginEnginesAllowed && draft.pluginEngine)
+            || (modelGroupOwner && modelGroupRoute?.outcome === 'unavailable')
             || (!modelGroupOwner && isExcludedDraftFallback(providers, { ...sendBaseRoute, agentDeviceId: catalogDeviceId }, modelGroupRoute))
           )) {
             toast.error(t('newChat.modelSelector.source.emptyTitle'));
@@ -8176,6 +8177,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       localAlternate,
       rememberedPluginEngineDeviceId,
       sendWithPluginEngine,
+      draft.pluginEngine,
+      pluginEnginesAllowed,
       sourceRoutesImplicit,
       modelGroupsConfig,
       activePluginModel,
