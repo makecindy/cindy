@@ -146,17 +146,29 @@ export async function runDbSlimmingMaintenance(
     let resumedDisplacedRollback = false;
     try {
       if (displacedRollbackVerified === true || hasDisplacedStaging(paths.work)) {
-        await verifyInterruptedDisplacedRollback(options.dbFilePath, paths, pending, options.log);
-        if (request.phase !== 'rollback-completed' || displacedRollbackVerified !== true) {
-          request = {
+        let verifiedRollbackPersisted =
+          request.phase === 'rollback-completed' && displacedRollbackVerified === true;
+        const persistVerifiedRollback = (): void => {
+          if (verifiedRollbackPersisted) return;
+          const nextRequest: RecoveryRequest = {
             ...request,
             phase: 'rollback-completed',
             rollbackFailureReason: request.rollbackFailureReason ?? 'cleanup-failed',
             originalDatabaseRestored: true,
             displacedRollbackVerified: true,
           };
-          writeDbSlimmingRequest(options.userDataDir, request);
-        }
+          writeDbSlimmingRequest(options.userDataDir, nextRequest);
+          request = nextRequest;
+          verifiedRollbackPersisted = true;
+        };
+        await verifyInterruptedDisplacedRollback(
+          options.dbFilePath,
+          paths,
+          pending,
+          options.log,
+          persistVerifiedRollback,
+        );
+        persistVerifiedRollback();
         resumedDisplacedRollback = true;
       }
     } catch (probeError) {
@@ -1111,6 +1123,7 @@ async function verifyInterruptedDisplacedRollback(
   paths: MaintenancePaths,
   request: RecoveryRequest,
   log: DbSlimmingMaintenanceLog,
+  persistVerifiedRollback: () => void,
 ): Promise<void> {
   if (request.phase === 'committed') throw new Error('committed cleanup has unexpected displaced recovery files');
   const displaced = displacedStagingBase(paths.work);
@@ -1136,7 +1149,7 @@ async function verifyInterruptedDisplacedRollback(
     const source = paths.defaultDirectoryBackup ? paths.backupFinal : paths.rollback;
     if (!source) throw new Error('missing live database has no rollback source');
     await verifyDisplacedCopy(displaced, source, paths.work, expectedReplacementDigest);
-    restoreOriginalDatabase(dbFilePath, paths, log);
+    restoreOriginalDatabase(dbFilePath, paths, log, persistVerifiedRollback);
     return;
   }
 
@@ -1163,6 +1176,7 @@ async function verifyInterruptedDisplacedRollback(
     if (!backup || pathExistsNoFollow(backup)) throw new Error('interrupted rollback has competing backup files');
     assertNoPendingDatabaseSidecars(backup, 'database backup');
     assertStandaloneDatabaseSnapshot(paths.backupPrevious, 'previous database backup');
+    persistVerifiedRollback();
     renameWithRetry(paths.backupPrevious, backup);
   }
 }

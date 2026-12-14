@@ -1851,6 +1851,249 @@ describe('runDbSlimmingMaintenance', () => {
     },
   );
 
+  it.each(['swap-prepared', 'replacement-installed'] as const)(
+    'checkpoints verified rollback before restoring previous backup when live database is already restored (%s)',
+    async (phase) => {
+      createMarkerDatabase(dbFilePath, 'original live');
+      const backupFinal = `${dbFilePath}.slimming-backup`;
+      const previous = `${backupFinal}.${REQUEST_ID}.previous`;
+      const displaced = `${dbFilePath}.slimming-${REQUEST_ID}.work.displaced`;
+      createMarkerDatabase(previous, 'older backup');
+      createMarkerDatabase(displaced, 'compacted replacement');
+
+      const pending = request({
+        phase,
+        backupEnabled: true,
+        beforeBytes: estimateDbFilesBytes(dbFilePath),
+        replacementDigest: sha256File(displaced),
+      });
+      writeDbSlimmingRequest(tmpDir, pending);
+
+      const originalWriteFileSync = fs.writeFileSync.bind(fs);
+      let injected = false;
+      const writeSpy = vi.spyOn(fs, 'writeFileSync').mockImplementation((file, data, options) => {
+        if (!injected && typeof file === 'number' && String(data).includes('"displacedRollbackVerified":true')) {
+          injected = true;
+          throw Object.assign(new Error('rollback checkpoint unavailable'), { code: 'EACCES' });
+        }
+        return originalWriteFileSync(file, data, options);
+      });
+
+      const first = await runDbSlimmingMaintenance({
+        userDataDir: tmpDir,
+        dbFilePath,
+        request: pending,
+        now: () => 3_000,
+        log,
+      });
+      writeSpy.mockRestore();
+
+      expect(injected).toBe(true);
+      expect(first.originalDatabaseReady).toBe(false);
+      expect(fs.existsSync(backupFinal)).toBe(false);
+      expect(readMarker(previous)).toBe('older backup');
+      expect(readMarker(dbFilePath)).toBe('original live');
+      expect(readMarker(displaced)).toBe('compacted replacement');
+      expect(readDbSlimmingRequest(tmpDir)).toEqual(pending);
+
+      const retry = await runPendingDbSlimmingAtStartup({
+        userDataDir: tmpDir,
+        dbFilePath,
+        ownerId: pending.ownerId,
+        leaseKind: 'writer',
+        loadVectorExtension: () => false,
+        runMaintenance: runDbSlimmingMaintenance,
+        now: () => 4_000,
+        log,
+      });
+
+      expect(retry).toMatchObject({
+        handled: true,
+        originalDatabaseReady: true,
+        result: { status: 'failed', reason: 'cleanup-failed', originalDatabaseRestored: true },
+      });
+      expect(readMarker(dbFilePath)).toBe('original live');
+      expect(readMarker(backupFinal)).toBe('older backup');
+      expect(fs.existsSync(previous)).toBe(false);
+      expect(fs.existsSync(displaced)).toBe(false);
+      expect(readDbSlimmingRequest(tmpDir)).toBeNull();
+    },
+  );
+
+  it.each(['swap-prepared', 'replacement-installed'] as const)(
+    'checkpoints verified rollback before restoring previous backup in missing-live recovery (%s)',
+    async (phase) => {
+      const backupFinal = `${dbFilePath}.slimming-backup`;
+      const previous = `${backupFinal}.${REQUEST_ID}.previous`;
+      const displaced = `${dbFilePath}.slimming-${REQUEST_ID}.work.displaced`;
+      createMarkerDatabase(backupFinal, 'original live');
+      createMarkerDatabase(previous, 'older backup');
+      createMarkerDatabase(displaced, 'compacted replacement');
+
+      const pending = request({
+        phase,
+        backupEnabled: true,
+        beforeBytes: estimateDbFilesBytes(backupFinal),
+        replacementDigest: sha256File(displaced),
+      });
+      writeDbSlimmingRequest(tmpDir, pending);
+
+      const originalWriteFileSync = fs.writeFileSync.bind(fs);
+      let injected = false;
+      const writeSpy = vi.spyOn(fs, 'writeFileSync').mockImplementation((file, data, options) => {
+        if (!injected && typeof file === 'number' && String(data).includes('"displacedRollbackVerified":true')) {
+          injected = true;
+          throw Object.assign(new Error('rollback checkpoint unavailable'), { code: 'EACCES' });
+        }
+        return originalWriteFileSync(file, data, options);
+      });
+
+      const first = await runDbSlimmingMaintenance({
+        userDataDir: tmpDir,
+        dbFilePath,
+        request: pending,
+        now: () => 3_000,
+        log,
+      });
+      writeSpy.mockRestore();
+
+      expect(injected).toBe(true);
+      expect(first.originalDatabaseReady).toBe(false);
+      expect(fs.existsSync(dbFilePath)).toBe(false);
+      expect(readMarker(backupFinal)).toBe('original live');
+      expect(readMarker(previous)).toBe('older backup');
+      expect(readMarker(displaced)).toBe('compacted replacement');
+      expect(readDbSlimmingRequest(tmpDir)).toEqual(pending);
+
+      const retry = await runPendingDbSlimmingAtStartup({
+        userDataDir: tmpDir,
+        dbFilePath,
+        ownerId: pending.ownerId,
+        leaseKind: 'writer',
+        loadVectorExtension: () => false,
+        runMaintenance: runDbSlimmingMaintenance,
+        now: () => 4_000,
+        log,
+      });
+
+      expect(retry).toMatchObject({
+        handled: true,
+        originalDatabaseReady: true,
+        result: { status: 'failed', reason: 'cleanup-failed', originalDatabaseRestored: true },
+      });
+      expect(readMarker(dbFilePath)).toBe('original live');
+      expect(readMarker(backupFinal)).toBe('older backup');
+      expect(fs.existsSync(previous)).toBe(false);
+      expect(fs.existsSync(displaced)).toBe(false);
+      expect(readDbSlimmingRequest(tmpDir)).toBeNull();
+    },
+  );
+
+  it.each([true, false] as const)(
+    'resumes cleanly after crash immediately following previous-backup rename (liveExists=%s)',
+    async (liveExists) => {
+      const backupFinal = `${dbFilePath}.slimming-backup`;
+      const previous = `${backupFinal}.${REQUEST_ID}.previous`;
+      const displaced = `${dbFilePath}.slimming-${REQUEST_ID}.work.displaced`;
+      if (liveExists) createMarkerDatabase(dbFilePath, 'original live');
+      else createMarkerDatabase(backupFinal, 'original live');
+      createMarkerDatabase(previous, 'older backup');
+      createMarkerDatabase(displaced, 'compacted replacement');
+
+      const pending = request({
+        phase: 'replacement-installed',
+        backupEnabled: true,
+        beforeBytes: estimateDbFilesBytes(liveExists ? dbFilePath : backupFinal),
+        replacementDigest: sha256File(displaced),
+      });
+      writeDbSlimmingRequest(tmpDir, pending);
+
+      const originalRenameSync = fs.renameSync.bind(fs);
+      let checkpointAtRename: DbSlimmingRequestRecord | null = null;
+      const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+        if (String(from) === previous && String(to) === backupFinal) {
+          checkpointAtRename = readDbSlimmingRequest(tmpDir);
+          originalRenameSync(from, to);
+          throw Object.assign(new Error('crash right after previous backup restore'), { code: 'EIO' });
+        }
+        return originalRenameSync(from, to);
+      });
+
+      const crashed = await runDbSlimmingMaintenance({
+        userDataDir: tmpDir,
+        dbFilePath,
+        request: pending,
+        now: () => 3_000,
+        log,
+      });
+      renameSpy.mockRestore();
+
+      expect(crashed.originalDatabaseReady).toBe(false);
+      expect(checkpointAtRename).toMatchObject({
+        phase: 'rollback-completed',
+        displacedRollbackVerified: true,
+      });
+      expect(readMarker(dbFilePath)).toBe('original live');
+      expect(readMarker(backupFinal)).toBe('older backup');
+      expect(fs.existsSync(previous)).toBe(false);
+      expect(readMarker(displaced)).toBe('compacted replacement');
+
+      const resumed = await runPendingDbSlimmingAtStartup({
+        userDataDir: tmpDir,
+        dbFilePath,
+        ownerId: pending.ownerId,
+        leaseKind: 'writer',
+        loadVectorExtension: () => false,
+        runMaintenance: runDbSlimmingMaintenance,
+        now: () => 4_000,
+        log,
+      });
+
+      expect(resumed).toMatchObject({
+        handled: true,
+        originalDatabaseReady: true,
+        result: { status: 'failed', reason: 'cleanup-failed', originalDatabaseRestored: true },
+      });
+      expect(readMarker(dbFilePath)).toBe('original live');
+      expect(readMarker(backupFinal)).toBe('older backup');
+      expect(fs.existsSync(displaced)).toBe(false);
+      expect(readDbSlimmingRequest(tmpDir)).toBeNull();
+    },
+  );
+
+  it('fails closed without persisting displacedRollbackVerified when previous backup is corrupt', async () => {
+    createMarkerDatabase(dbFilePath, 'original live');
+    const backupFinal = `${dbFilePath}.slimming-backup`;
+    const previous = `${backupFinal}.${REQUEST_ID}.previous`;
+    const displaced = `${dbFilePath}.slimming-${REQUEST_ID}.work.displaced`;
+    fs.writeFileSync(previous, 'not a sqlite database');
+    createMarkerDatabase(displaced, 'compacted replacement');
+
+    const pending = request({
+      phase: 'replacement-installed',
+      backupEnabled: true,
+      beforeBytes: estimateDbFilesBytes(dbFilePath),
+      replacementDigest: sha256File(displaced),
+    });
+    writeDbSlimmingRequest(tmpDir, pending);
+
+    const outcome = await runDbSlimmingMaintenance({
+      userDataDir: tmpDir,
+      dbFilePath,
+      request: pending,
+      now: () => 3_000,
+      log,
+    });
+
+    expect(outcome).toMatchObject({
+      originalDatabaseReady: false,
+      result: { status: 'failed', reason: 'recovery-failed', originalDatabaseRestored: false },
+    });
+    expect(fs.existsSync(backupFinal)).toBe(false);
+    expect(fs.existsSync(previous)).toBe(true);
+    expect(readDbSlimmingRequest(tmpDir)).toEqual(pending);
+  });
+
   it('recovers a replacement-installed request with distinct compacted work.displaced matching replacementDigest (case-insensitive)', async () => {
     createMarkerDatabase(dbFilePath, 'original live database');
     const displaced = `${dbFilePath}.slimming-${REQUEST_ID}.work.displaced`;
