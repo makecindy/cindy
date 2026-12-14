@@ -178,6 +178,8 @@ export const DESKTOP_MODULE_SETTERS: Readonly<Record<string, DesktopModuleSetter
   'apps/desktop/src/main/model-groups/startBridge.ts#registerModelGroupStartBridge': { status: 'bound', where: 'apps/host/src/agent/model-groups.ts' },
   'apps/desktop/src/main/model-groups/store.ts#setModelGroupSourceCatalog': { status: 'internal', reason: 'Called by model-groups/runtimeCore.ts publishCatalog whenever the Host refreshes local provider views' },
   'apps/desktop/src/main/ownerContext.ts#configureOwnerContext': { status: 'bound', where: 'apps/host/src/agent/claude-auth.mjs' },
+  'apps/desktop/src/main/process-monitor/agent-scan.ts#registerPiUserDataMarkers': { status: 'bound', where: 'apps/host/src/main.ts' },
+  'apps/desktop/src/main/process-monitor/agent-scan.ts#registerUserDataMarkers': { status: 'bound', where: 'apps/host/src/main.ts' },
   'apps/desktop/src/main/process-monitor/codex-process-registry.ts#registerAgentProcess': { status: 'bound', where: 'apps/host/src/agent/runtime.ts' },
   'apps/desktop/src/main/process-monitor/codex-process-registry.ts#registerCodexProcessRole': { status: 'bound', where: 'apps/host/src/agent/runtime.ts' },
   'apps/desktop/src/main/projectAutomaticIcon.ts#configureProjectIconRuntime': { status: 'bound', where: 'apps/host/src/project-icon.ts#bindHostProjectIconRuntime', reason: 'Only fetch, the Host outbound transport (outbound.mjs); readRemote stays unset, remote workdirs are refused on the Host (send-preflight.ts)' },
