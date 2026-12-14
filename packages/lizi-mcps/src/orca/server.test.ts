@@ -3,6 +3,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { describe, expect, it } from 'vitest';
 
 import { createOrcaMcpServer, type OrcaMcpDeps, type OrcaMcpSessionCtx } from './server.js';
+import { createWorkerBatchStore } from '../xdt-helper/create_workers.js';
 
 const BASE = {
   ok: true as const,
@@ -93,5 +94,161 @@ describe('cindy_orca.read_report', () => {
     ]);
     await client.close();
     await server.close();
+  });
+});
+
+async function flushTurn(): Promise<void> {
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+}
+
+describe('cindy_orca.create_workers batchConcurrency forwarding', () => {
+  it('forwards batchConcurrency through createOrcaMcpServer for explicit worker batches', async () => {
+    let active = 0;
+    let maxActive = 0;
+    const started: string[] = [];
+    const gates: Array<() => void> = [];
+    const createWorker: OrcaMcpDeps['createWorker'] = async (params) => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      started.push(params.label);
+      await new Promise<void>((resolve) => {
+        gates.push(() => {
+          active -= 1;
+          resolve();
+        });
+      });
+      return {
+        ok: true,
+        workerId: `w-${params.label}`,
+        workerSessionId: `s-${params.label}`,
+        workingDir: '/tmp',
+      };
+    };
+    const server = createOrcaMcpServer({
+      batchConcurrency: 1,
+      createWorker,
+    } as unknown as OrcaMcpDeps, {
+      agentKind: 'claude-code',
+      workingDir: '/tmp',
+      sessionId: 'lead-1',
+    } as OrcaMcpSessionCtx);
+    const [clientTx, serverTx] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'orca-test-client', version: '0.0.0' });
+    await Promise.all([server.connect(serverTx), client.connect(clientTx)]);
+    try {
+      const pending = client.callTool({
+        name: 'create_workers',
+        arguments: {
+          workers: [
+            { role: 'A', label: 'a' },
+            { role: 'B', label: 'b' },
+            { role: 'C', label: 'c' },
+          ],
+        },
+      });
+      await flushTurn();
+      expect(gates).toHaveLength(1);
+      gates[0]!();
+      await flushTurn();
+      expect(gates).toHaveLength(2);
+      gates[1]!();
+      await flushTurn();
+      expect(gates).toHaveLength(3);
+      gates[2]!();
+      const payload = payloadOf(await pending);
+      expect(payload.ok).toBe(true);
+      expect(maxActive).toBe(1);
+      expect(started).toEqual(['a', 'b', 'c']);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it('forwards batchConcurrency through createOrcaMcpServer for saved-team batches', async () => {
+    let active = 0;
+    let maxActive = 0;
+    const started: string[] = [];
+    const gates: Array<() => void> = [];
+    const ownerToken = {};
+    const approveSavedTeamBatch: NonNullable<OrcaMcpDeps['approveSavedTeamBatch']> = async ({ workers }) => ({
+      ok: true,
+      confirmedUpgrade: false,
+      permissionByLabel: new Map(workers.map((worker) => [worker.label, 'auto' as const])),
+    });
+    const createWorker: OrcaMcpDeps['createWorker'] = async (params) => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      started.push(params.label);
+      await new Promise<void>((resolve) => {
+        gates.push(() => {
+          active -= 1;
+          resolve();
+        });
+      });
+      return {
+        ok: true,
+        workerId: `w-${params.label}`,
+        workerSessionId: `s-${params.label}`,
+        workingDir: '/tmp',
+      };
+    };
+    const server = createOrcaMcpServer({
+      batchConcurrency: 1,
+      getWorkerBatchStore: createWorkerBatchStore(() => ownerToken),
+      savedTeams: async () => ({
+        ok: true,
+        activeTeamId: 'team-1',
+        labels: [],
+        teams: [{
+          id: 'saved-1',
+          name: 'Saved Team',
+          revision: 1,
+          members: [
+            { id: 'm1', role: 'alpha', agent: 'claude-code' },
+            { id: 'm2', role: 'beta', agent: 'claude-code' },
+            { id: 'm3', role: 'gamma', agent: 'claude-code' },
+          ],
+          createdAt: '2026-12-01T00:00:00.000Z',
+          updatedAt: '2026-12-01T00:00:00.000Z',
+        }],
+        assertCurrent: () => {},
+        assertReplayCurrent: () => {},
+        checkRevision: async () => true,
+        isTeamCurrent: async () => true,
+      }),
+      approveSavedTeamBatch,
+      createWorker,
+    } as unknown as OrcaMcpDeps, {
+      agentKind: 'claude-code',
+      workingDir: '/tmp',
+      sessionId: 'lead-1',
+    } as OrcaMcpSessionCtx);
+    const [clientTx, serverTx] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'orca-test-client', version: '0.0.0' });
+    await Promise.all([server.connect(serverTx), client.connect(clientTx)]);
+    try {
+      const pending = client.callTool({
+        name: 'create_workers',
+        arguments: { saved_team_id: 'saved-1', expected_revision: 1 },
+      });
+      await flushTurn();
+      expect(gates).toHaveLength(1);
+      gates[0]!();
+      await flushTurn();
+      expect(gates).toHaveLength(2);
+      gates[1]!();
+      await flushTurn();
+      expect(gates).toHaveLength(3);
+      gates[2]!();
+      const payload = payloadOf(await pending);
+      expect(payload.ok).toBe(true);
+      expect(maxActive).toBe(1);
+      expect(started).toEqual(['alpha', 'beta', 'gamma']);
+    } finally {
+      await client.close();
+      await server.close();
+    }
   });
 });

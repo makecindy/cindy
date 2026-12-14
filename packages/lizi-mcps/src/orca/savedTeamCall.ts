@@ -80,6 +80,7 @@ export function createSavedTeamCaller(deps: OrcaMcpDeps, lookup: SavedTeamLookup
           sessionId: lead, createWorker: deps.createWorker,
           getWorkerBatchStore: () => store,
           requiresActiveBatchTurn: deps.requiresActiveBatchTurn,
+          batchConcurrency: deps.batchConcurrency,
           captureRosterReceipt: deps.captureRosterReceipt,
         }, lead, workers, { batchId, isTeamCurrent: teamIsCurrent, teamReceipt });
 

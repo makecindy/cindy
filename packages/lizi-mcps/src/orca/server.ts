@@ -473,6 +473,7 @@ export function createOrcaMcpServer(
     captureRosterReceipt: deps.captureRosterReceipt,
     getWorkerBatchStore: deps.getWorkerBatchStore,
     requiresActiveBatchTurn: deps.requiresActiveBatchTurn,
+    batchConcurrency: deps.batchConcurrency,
     sessionId: ctx.sessionId,
     getSessionContext,
     createWorker: deps.createWorker,
