@@ -1,3 +1,4 @@
+import { PluginRetirement } from '../pluginRetirement.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -21,6 +22,8 @@ import { createMailDraftRecordStore, type MailDraftRecordDocument } from '../mai
 import { createToolResultRetention } from '../toolResultRetention.js';
 import * as runtimePreferences from '../../maker-host/runtime-plugin-settings.js';
 import { withGhostOauthMutationLock } from '../ghostOauthMutationLock.js';
+import { ghostUninstallPackageOptions, runGhostUninstallInApprovalLock } from '../ghostUninstallCore.js';
+import { throwIpcError } from '../../utils/ipcValidate.js';
 import { writeTestCindyPackage } from './cindyPackageFixture.js';
 
 const scope = vi.hoisted(() => ({ dir: '' }));
@@ -238,7 +241,13 @@ it('keeps companion grants on same-source updates and rotates them on source rol
   await runtimePreferences.setCompanionPayloadPlugin('buddy', from, true, () => {});
   await runtimePreferences.setCompanionPayloadPlugin('buddy', 'other-plugin', true, () => {});
   const readGrant = () => runtimePreferences.readCompanionPayloadGrants('buddy')[from];
+  const readDelegationGrant = () => runtimePreferences.readCompanionPayloadGrants('buddy', 'delegations')[from];
+  expect(readDelegationGrant()).toBeUndefined();
+  await runtimePreferences.setCompanionPayloadPlugin('buddy', from, true, () => {}, 'delegations');
   const originalGrant = readGrant();
+  const originalDelegationGrant = readDelegationGrant();
+  expect(originalDelegationGrant).toBeDefined();
+  expect(originalDelegationGrant).not.toBe(originalGrant);
   const otherGrant = runtimePreferences.readCompanionPayloadGrants('buddy')['other-plugin'];
   expect(originalGrant).toBeDefined();
   const expectedInstalledApproval = () =>
@@ -248,6 +257,7 @@ it('keeps companion grants on same-source updates and rotates them on source rol
     .toMatchObject({ ghost: { manifest: { version: '1.1.0' } } });
   expect(relocate).not.toHaveBeenCalled();
   expect(readGrant()).toBe(originalGrant);
+  expect(readDelegationGrant()).toBe(originalDelegationGrant);
 
   const retained = createToolResultRetention();
   const token = 'a'.repeat(16);
@@ -260,6 +270,7 @@ it('keeps companion grants on same-source updates and rotates them on source rol
   const failure = await manager.update(replacement, { namespace: 'acme', sourceStateArchiveId: archive,
     expectedInstalledApproval: expectedInstalledApproval(), beforePackageCommit: () => {
       expect(readGrant()).toBeUndefined();
+      expect(readDelegationGrant()).toBeUndefined();
       throw new Error('update failed before commit');
     } });
   expect(failure).toMatchObject({ rejection: { reason: 'update failed before commit' } });
@@ -268,11 +279,14 @@ it('keeps companion grants on same-source updates and rotates them on source rol
   const restoredGrant = readGrant();
   expect(restoredGrant).toBeDefined();
   expect(restoredGrant).not.toBe(originalGrant);
+  expect(readDelegationGrant()).toBeDefined();
+  expect(readDelegationGrant()).not.toBe(originalDelegationGrant);
   expect(await retained.companionReader(alias)?.isCurrent()).toBe(false);
 
   expect(await manager.update(replacement, { namespace: 'acme', sourceStateArchiveId: archive,
     expectedInstalledApproval: expectedInstalledApproval() })).toMatchObject({ ghost: { manifest: { version: '2.0.0' } } });
   expect(readGrant()).toBeUndefined();
+  expect(readDelegationGrant()).toBeUndefined();
   expect(runtimePreferences.readCompanionPayloadGrants('buddy')['other-plugin']).toBe(otherGrant);
 });
 
@@ -313,25 +327,64 @@ it('completes source replacement and another plugin uninstall without reversing 
   const updating = manager.update(packageFile, { namespace: 'acme', sourceStateArchiveId: archive,
     expectedInstalledApproval: ghostInstallApprovalToken(manager.list().find(ghost => ghost.manifest.id === from)?.approval) });
   await started;
-  const source = fs.readFileSync(new URL('../index.ts', import.meta.url), 'utf8');
-  const start = source.indexOf('    const uninstallTasks = pluginTaskUninstaller;');
-  const libraryDispose = source.indexOf(
-    'await getGhostLibrarySlot().disposeGhost(storagePart);',
-    start,
-  );
-  const end = source.lastIndexOf('    try {', libraryDispose);
-  expect(start).toBeGreaterThan(0);
-  expect(libraryDispose).toBeGreaterThan(start);
-  expect(end).toBeGreaterThan(start);
-  const code = ts.transpileModule(`return (async () => { ${source.slice(start, end)} })();`, {
+  const source = fs.readFileSync(new URL('../index.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const uninstall = source.indexOf('async function uninstallGhostAndCleanupLocked(');
+  const start = source.indexOf('    let packageRemoved = false;', uninstall);
+  const cleanup = source.indexOf("      reportRemoval?.({ kind: 'uninstall' });", start);
+  const cleanupStart = source.lastIndexOf('    try {', cleanup);
+  const cleanupEnd = source.indexOf('      try {\n        await getGhostLibrarySlot().disposeGhost(storagePart);', cleanup);
+  expect(uninstall).toBeGreaterThan(0);
+  expect(start).toBeGreaterThan(uninstall);
+  expect(cleanupStart).toBeGreaterThan(start);
+  expect(cleanup).toBeGreaterThan(cleanupStart);
+  expect(cleanupEnd).toBeGreaterThan(cleanup);
+  const code = ts.transpileModule(`return (async () => {
+    let releaseSync, releaseAdmission;
+    try {
+    ${source.slice(start, cleanupStart)}
+    ${source.slice(cleanup, cleanupEnd)}
+    if (removalFailure) throw removalFailure.error;
+    } finally { releaseAdmission?.(); releaseSync?.(); }
+  })();`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
-  const remove = new Function('pluginTaskUninstaller', 'storagePart', 'manager', 'relId', 'throwUninstallError', 'currentPluginUsageService', 'log', 'options', 'ghost', 'getPluginSessionCleanupKey', 'reportRemoval', code);
   const detach = vi.fn(async () => {});
   const log = { warn: vi.fn() };
-  const removing = remove((id: string, callback: () => Promise<void>) => service.withUninstall(id, callback),
-    '_root__other', manager, '_ns/_root/other', (failure: { reason: string }) => { throw new Error(failure.reason); },
-    () => ({ detach }), log, {}, {}, () => undefined, undefined);
+  const noOp = () => undefined;
+  const dependencies = {
+    manager,
+    pluginRetirement: new PluginRetirement({ identity: id => {
+      const ghost = manager.findInstalledInstance(id);
+      return ghost?.approval.state === 'approved' ? { owner: 'fixture', revision: ghost.approval.revision } : null;
+    }, invalidate() {}, revoke: async () => {} }),
+    storagePart: '_root__other',
+    relId: '_ns/_root/other',
+    id: '_root__other',
+    assertConfirmedGhostUninstallOwner: noOp,
+    ghostUninstallPackageOptions,
+    runGhostUninstallInApprovalLock,
+    throwIpcError,
+    pluginTaskUninstaller: (id: string, callback: () => Promise<void>) => service.withUninstall(id, callback),
+    throwUninstallError: (failure: { reason: string }) => { throw new Error(failure.reason); },
+    currentPluginUsageService: () => ({ detach }),
+    log,
+    ghost: {},
+    options: undefined,
+    marketTarget: undefined,
+    withLedger: undefined,
+    reportRemoval: undefined,
+    getPluginSessionCleanupKey: noOp,
+    getBotAuthorizationService: noOp,
+    pluginDeviceSync: { beginMutation: () => noOp },
+    runtime: { stop: noOp },
+    stopPluginAppInstance: noOp,
+    getGhostNodeRuntimeBroker: () => ({ stopAndWait: noOp }),
+    getGhostAgentSlot: () => ({ clearGhost: noOp }),
+    getGhostErrandSlot: () => ({ clearGhost: noOp }),
+    getGhostSubscriptionGateway: () => ({ dropGhost: noOp }),
+  };
+  const remove = new Function(...Object.keys(dependencies), code);
+  const removing = remove(...Object.values(dependencies));
   await new Promise<void>(resolve => setImmediate(resolve));
   finish();
   const [updated] = await Promise.all([updating, removing]);

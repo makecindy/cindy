@@ -416,7 +416,7 @@ export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition<Built
     rebindable: true,
     platforms: ['darwin'],
     yieldsToUserBindings: true,
-    getDefaultCombos: () => [combo('KeyL', { ctrl: true, shift: true })],
+    getDefaultCombos: () => [combo('KeyL', { ctrl: true, meta: true })],
   },
   {
     id: 'cycle-permission-mode',

@@ -39,6 +39,7 @@ export interface ProviderGroupRuntimePorts {
   readSubscriptionPoolModelAvailability: SubscriptionRuntime['readSubscriptionPoolModelAvailability'];
   getReceivedShares: ReceivedShares['getReceivedShares'];
   providerShareAccessEpoch: ReceivedShares['providerShareAccessEpoch'];
+  captureCatalogAccess: NonNullable<ProviderGroupDirectoryDeps['captureCatalogAccess']> | null;
   listLocalProviders(): Promise<ProviderView[]>;
   pluginGroups: PluginGroupLocalPorts | null;
   localDeviceName(): string;
@@ -200,6 +201,7 @@ export function createProviderGroupRuntime(ports: ProviderGroupRuntimePorts): Pr
     };
     const usage = createProviderGroupUsageReader({
       parseSnapshot: providerGroupUsageSnapshot,
+      cacheLocal: true,
       readLocal: async (providerId) => {
         const pooled = await readPoolQuota(providerId);
         return pooled !== undefined ? pooled?.claudeUsage ?? null : claudeUsageReader?.(providerId) ?? null;
@@ -304,6 +306,7 @@ export function createProviderGroupRuntime(ports: ProviderGroupRuntimePorts): Pr
       localDeviceName: () => ports.localDeviceName(),
       localAppVersion: () => ports.localAppVersion(),
       listDevices: () => ports.listDevices(),
+      captureCatalogAccess: ports.captureCatalogAccess ?? undefined,
       readDeviceProviders: async (agentDeviceId, options) => rememberPools(agentDeviceId,
         await readDeviceProviderViews(ports.remoteBackgroundInvoke, agentDeviceId,
           { groupMember: true, live: options?.live, ownFreshness: true })),
@@ -379,14 +382,15 @@ export function createProviderGroupRuntime(ports: ProviderGroupRuntimePorts): Pr
       directory,
       readPoolScheduling: async (member, model, options) => {
         if (!isCurrent() || !hasPool(member.providerId, member.agentDeviceId ?? '') || member.kind === 'share') return null;
-        const route = JSON.stringify(['scheduling-v1', model, options.remote, options.ownComputer === true, options.capability]);
+        const route = JSON.stringify(['scheduling-v1', model, options.remote, options.ownComputer === true, options.capability, options.reservePercent]);
         return readPoolRequest(member.agentDeviceId ?? '', member.providerId, route, async () => {
           if (member.kind === 'local') return ports.readSubscriptionPoolScheduling(member.providerId, model, options);
           if (!member.agentDeviceId) return null;
           if (poolScheduling.get(JSON.stringify([member.agentDeviceId, member.providerId]))?.() !== true) return null;
           const result = await ports.remoteBackgroundInvoke(member.agentDeviceId, 'maker:subscription-pool:quota',
             [member.providerId, model, { scheduling: 1, ownComputer: options.ownComputer === true,
-              ...(options.capability ? { capability: options.capability } : {}) }], {
+              ...(options.capability ? { capability: options.capability } : {}),
+              ...(options.reservePercent ? { reservePercent: options.reservePercent } : {}) }], {
               preSend: () => { if (!isCurrent()) throw new Error('provider group account changed'); },
             });
           if (!isCurrent() || !result.ok) return null;

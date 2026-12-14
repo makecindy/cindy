@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -10,6 +11,7 @@ import { promisify } from 'node:util';
 import { chromium } from 'playwright-core';
 import { scanProcessTable } from '../../../scripts/desktop-whoami.mjs';
 import { defaultIsolatedUserDataDir } from '../../../scripts/restart-desktop-remote.mjs';
+import { resolvePnpmInvocation, usablePnpmExecPath } from '../../../scripts/shared/pnpm-invocation.mjs';
 
 const run = promisify(execFile);
 const root = fileURLToPath(new URL('../../..', import.meta.url));
@@ -187,10 +189,19 @@ async function launchDesktop(port, sandbox, evidenceDir) {
     'XDT_DEVICE_ID_OVERRIDE', 'CINDY_HOST_API', 'XDT_LOGIN_SCENARIO']) delete env[key];
   const args = ['restart:desktop:remote', '--', `--region=${region}`, `--isolated=${sandbox}`,
     '--isolated-auth', '--mock', '--passive', '--refuse-running'];
+  const invocation = resolvePnpmInvocation(args, {
+    npmExecPath: usablePnpmExecPath(process.env.npm_execpath, existsSync),
+  });
   let receipt;
   try {
-    receipt = await run(process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm', args,
-      { cwd: root, env, timeout: 300_000, maxBuffer: 8 * 1024 * 1024, shell: process.platform === 'win32' });
+    receipt = await run(invocation.command, invocation.args, {
+      cwd: root,
+      env: invocation.env ? { ...env, ...invocation.env } : env,
+      timeout: 300_000,
+      maxBuffer: 8 * 1024 * 1024,
+      shell: invocation.shell,
+      ...(invocation.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+    });
   } catch (error) {
     await writeFile(path.join(evidenceDir, 'launch.log'), `${error.stdout ?? ''}\n${error.stderr ?? ''}`);
     if (/refuses occupied checkout/.test(error.stderr ?? '')) {

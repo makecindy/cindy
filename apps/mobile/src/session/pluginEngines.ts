@@ -31,12 +31,29 @@ import type { MobileAgentCapabilities, MobileChoiceOption, MobileModelOption } f
 
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent, subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import type { RemoteInvoke } from '@/device-link/mobileMakerTransport';
+import { unresponsiveDevicesStore } from '@/device-link/unresponsiveDevicesStore';
 import { isProviderShareAgentDeviceId } from './providerShareAgentDevice';
 import type { RemoteAgentCatalog } from './remoteAgentCatalogs';
 import type { MobileModelFavorite } from './unifiedMobileModels';
 
-export const PLUGIN_ENGINE_AGENT_KIND = 'acp' as const;
-export const PLUGIN_ENGINE_PROVIDER_PREFIX = 'acp-plugin:';
+import {
+  PLUGIN_ENGINE_AGENT_KIND,
+  PLUGIN_ENGINE_PROVIDER_PREFIX,
+  isPluginEngineProviderId,
+  isPluginEngineSessionKind,
+  pluginEngineHostProviderIdFromProviderId,
+  pluginEngineHostRoutedProviderId,
+  pluginEngineKeyFromProviderId,
+} from './pluginEngineIdentity';
+export {
+  PLUGIN_ENGINE_AGENT_KIND,
+  PLUGIN_ENGINE_PROVIDER_PREFIX,
+  isPluginEngineProviderId,
+  isPluginEngineSessionKind,
+  pluginEngineHostProviderIdFromProviderId,
+  pluginEngineHostRoutedProviderId,
+  pluginEngineKeyFromProviderId,
+} from './pluginEngineIdentity';
 export const PLUGIN_ENGINE_DEFAULT_MODEL = 'default';
 export const PLUGIN_ENGINE_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
 export type PluginEngineEffort = (typeof PLUGIN_ENGINE_EFFORTS)[number];
@@ -67,7 +84,7 @@ export interface MobilePluginEngine {
   favoriteSource?: ProviderShareFavoriteSource;
   accountProviderOf?: string;
   hostModelRouting?: {
-    protocols: ('openai-responses' | 'openai-chat' | 'anthropic-messages')[];
+    protocols: ('openai-responses' | 'openai-chat' | 'anthropic-messages' | 'google-generative-ai')[];
     providers?: string[];
   };
   hostModelRoutingDeclared?: true;
@@ -128,49 +145,6 @@ export function isPluginEngineFavoriteProviderId(providerId: unknown): boolean {
 
 export function isPluginEngineEffort(value: unknown): value is PluginEngineEffort {
   return typeof value === 'string' && (PLUGIN_ENGINE_EFFORTS as readonly string[]).includes(value);
-}
-
-// eslint-disable-next-line no-control-regex
-const HOST_PROVIDER_ID_RE = /^[^\s\u0000-\u001f\u007f@]{1,128}$/;
-
-export function pluginEngineHostRoutedProviderId(key: string, hostProviderId: string): string {
-  return `${PLUGIN_ENGINE_PROVIDER_PREFIX}${key}@${hostProviderId}`;
-}
-
-export function pluginEngineKeyFromProviderId(providerId: string | null | undefined): string | null {
-  if (!providerId || !providerId.startsWith(PLUGIN_ENGINE_PROVIDER_PREFIX)) return null;
-  const raw = providerId.slice(PLUGIN_ENGINE_PROVIDER_PREFIX.length);
-  const at = raw.indexOf('@');
-  if (at >= 0) {
-    const base = raw.slice(0, at);
-    const hostProvider = raw.slice(at + 1);
-    if (!HOST_PROVIDER_ID_RE.test(hostProvider)) return null;
-    const separator = base.lastIndexOf(':');
-    if (separator <= 0 || separator >= base.length - 1) return null;
-    const harness = base.slice(separator + 1);
-    return harness.includes('~') ? null : base;
-  }
-  const separator = raw.lastIndexOf(':');
-  if (separator <= 0 || separator >= raw.length - 1) return null;
-  return raw;
-}
-
-export function pluginEngineHostProviderIdFromProviderId(providerId: string | null | undefined): string | null {
-  if (!providerId || !providerId.startsWith(PLUGIN_ENGINE_PROVIDER_PREFIX)) return null;
-  const raw = providerId.slice(PLUGIN_ENGINE_PROVIDER_PREFIX.length);
-  const at = raw.indexOf('@');
-  if (at <= 0) return null;
-  const base = raw.slice(0, at);
-  const hostProvider = raw.slice(at + 1);
-  if (!HOST_PROVIDER_ID_RE.test(hostProvider)) return null;
-  const separator = base.lastIndexOf(':');
-  if (separator <= 0 || separator >= base.length - 1) return null;
-  const harness = base.slice(separator + 1);
-  return harness.includes('~') ? null : hostProvider;
-}
-
-export function isPluginEngineProviderId(providerId: unknown): providerId is string {
-  return typeof providerId === 'string' && pluginEngineKeyFromProviderId(providerId) !== null;
 }
 
 export function isPureHostRoutedPluginEngine(
@@ -261,10 +235,6 @@ export function resolveHostRoutedPluginHarnessModelId(
     if (matches(cap)) return cap?.wireModelId ?? entry.modelId;
   }
   return fallbackModelId ?? entry.modelId;
-}
-
-export function isPluginEngineSessionKind(agentKind: unknown): boolean {
-  return agentKind === PLUGIN_ENGINE_AGENT_KIND;
 }
 
 const MAX_ENGINES = 32;
@@ -358,8 +328,8 @@ export function normalizePluginEngines(raw: unknown): MobilePluginEngine[] {
       ? item.hostModelRouting as Record<string, unknown>
       : null;
     const validProtocols = Array.isArray(rawRouting?.protocols)
-      ? rawRouting.protocols.filter((p): p is 'openai-responses' | 'openai-chat' | 'anthropic-messages' =>
-          p === 'openai-responses' || p === 'openai-chat' || p === 'anthropic-messages')
+      ? rawRouting.protocols.filter((p): p is 'openai-responses' | 'openai-chat' | 'anthropic-messages' | 'google-generative-ai' =>
+          p === 'openai-responses' || p === 'openai-chat' || p === 'anthropic-messages' || p === 'google-generative-ai')
       : [];
     const validProviders = Array.isArray(rawRouting?.providers)
       ? rawRouting.providers.filter((s): s is string => typeof s === 'string' && /^[a-z0-9][a-z0-9-]{0,31}$/.test(s))
@@ -1033,7 +1003,8 @@ const cache = new Map<string, CacheEntry>();
 const inFlight = new Map<string, Promise<void>>();
 const deviceInvalidationGen = new Map<string, number>();
 const deviceLoadedGen = new Map<string, number>();
-const rereadAfterInFlight = new Set<string>();
+const rereadAfterInFlight = new Map<string, PluginEngineReader | undefined>();
+const lastAppliedReconnectEpoch = new Map<string, number>();
 const controlledCache = new Map<string, CacheEntry>();
 const controlledInFlight = new Map<string, Promise<void>>();
 const controlledLastReadAt = new Map<string, number>();
@@ -1715,6 +1686,7 @@ export function clearPluginEngineCache(): void {
   deviceInvalidationGen.clear();
   deviceLoadedGen.clear();
   rereadAfterInFlight.clear();
+  lastAppliedReconnectEpoch.clear();
   controlledInFlight.clear();
   controlledLastReadAt.clear();
   controlledSourceInvalidationGen.clear();
@@ -1743,7 +1715,9 @@ export function clearPluginEngineCache(): void {
 export function invalidatePluginEnginesCache(deviceId: string): void {
   if (!deviceId) return;
   deviceInvalidationGen.set(deviceId, (deviceInvalidationGen.get(deviceId) ?? 0) + 1);
-  if (inFlight.has(deviceId)) rereadAfterInFlight.add(deviceId);
+  if (inFlight.has(deviceId) && !rereadAfterInFlight.has(deviceId)) {
+    rereadAfterInFlight.set(deviceId, undefined);
+  }
   let pendingHosts = pendingAffectedHostsBySource.get(deviceId);
   if (!pendingHosts) {
     pendingHosts = new Set<string>();
@@ -1872,20 +1846,20 @@ export function loadPluginEngines(
       if (inFlight.get(deviceId) === run) {
         inFlight.delete(deviceId);
         const checkActive = options?.isActive ?? (() => hasActiveDeviceReader(deviceId));
-        if (
-          rereadAfterInFlight.delete(deviceId)
-          && isMobileAuthOwnerCurrent(owner)
-          && checkActive()
-        ) {
-          scheduleTrailingRead(`device:${deviceId}`, () => {
-            if (
-              isMobileAuthOwnerCurrent(owner)
-              && checkActive()
-              && isPluginEngineCacheStale(deviceId)
-            ) {
-              void loadPluginEngines(deviceId, reader, options);
-            }
-          });
+        if (rereadAfterInFlight.has(deviceId)) {
+          const trailingReader = rereadAfterInFlight.get(deviceId) ?? reader;
+          rereadAfterInFlight.delete(deviceId);
+          if (isMobileAuthOwnerCurrent(owner) && checkActive()) {
+            scheduleTrailingRead(`device:${deviceId}`, () => {
+              if (
+                isMobileAuthOwnerCurrent(owner)
+                && checkActive()
+                && isPluginEngineCacheStale(deviceId)
+              ) {
+                void loadPluginEngines(deviceId, trailingReader, options);
+              }
+            });
+          }
         }
       }
     });
@@ -1966,20 +1940,39 @@ export function usePluginEngines(
   deviceId: string | null | undefined,
   enabled: boolean,
   pushRefreshActive: boolean,
+  connectionEpoch?: number,
 ): { engines: readonly MobilePluginEngine[]; refresh(): void } {
   useSyncExternalStore(subscribe, getVersion, getVersion);
   const currentInvalidationVersion = usePluginEngineInvalidationVersion(deviceId);
   const appForeground = useMobileAppForeground();
   const active = enabled && !!deviceId && !!reader;
   const visible = active && pushRefreshActive && appForeground;
+  const lastFetchedConnectionRef = useRef<{ deviceId: string; epoch: number | undefined } | null>(null);
   useEffect(() => {
     if (!visible) return;
     return retainActivePluginEngineReader(deviceId!);
   }, [visible, deviceId]);
   useEffect(() => {
-    if (!visible || (cache.get(deviceId!)?.supported === true && !isPluginEngineCacheStale(deviceId!))) return;
+    if (!visible) return;
+    const prev = lastFetchedConnectionRef.current;
+    const reconnected =
+      prev !== null
+      && prev.deviceId === deviceId
+      && prev.epoch !== undefined
+      && connectionEpoch !== undefined
+      && prev.epoch !== connectionEpoch;
+    lastFetchedConnectionRef.current = { deviceId: deviceId!, epoch: connectionEpoch };
+    if (reconnected && connectionEpoch !== undefined && lastAppliedReconnectEpoch.get(deviceId!) !== connectionEpoch) {
+      lastAppliedReconnectEpoch.set(deviceId!, connectionEpoch);
+      deviceInvalidationGen.set(deviceId!, (deviceInvalidationGen.get(deviceId!) ?? 0) + 1);
+      if (inFlight.has(deviceId!)) {
+        rereadAfterInFlight.set(deviceId!, reader!);
+        return;
+      }
+    }
+    if (!reconnected && cache.get(deviceId!)?.supported === true && !isPluginEngineCacheStale(deviceId!)) return;
     void loadPluginEngines(deviceId!, reader!, { isActive: () => hasActiveDeviceReader(deviceId!) });
-  }, [visible, deviceId, reader, currentInvalidationVersion]);
+  }, [visible, deviceId, reader, currentInvalidationVersion, connectionEpoch]);
   const refresh = useCallback(() => {
     if (visible) {
       refreshPluginEnginesForPicker(deviceId!, reader!, Date.now(), {
@@ -1989,6 +1982,8 @@ export function usePluginEngines(
   }, [visible, deviceId, reader]);
   return { engines: active ? getCachedPluginEngines(deviceId) : EMPTY_ENGINES, refresh };
 }
+
+export const CONTROLLED_PLUGIN_ENGINE_FETCH_CONCURRENCY = 2;
 
 export function useControlledRemotePluginEngines(input: {
   controlledDeviceId: string | null | undefined;
@@ -2013,7 +2008,26 @@ export function useControlledRemotePluginEngines(input: {
   const visible = active && input.pushRefreshActive !== false && appForeground;
   const discoverAll = input.discoverAll === true;
   const keepKey = (input.keepDeviceIds ?? []).filter(Boolean).join('\n');
-  const [locationsSettled, setLocationsSettled] = useState(false);
+  const expectedSettledKey = `${controlledBackoffResetEpoch}\u0000${controlledDeviceId}\u0000${currentInvalidationVersion}\u0000${keepKey}\u0000${discoverAll ? '1' : '0'}`;
+  const expectedSettledKeyRef = useRef(expectedSettledKey);
+  expectedSettledKeyRef.current = expectedSettledKey;
+  const [settledKey, setSettledKey] = useState<string | null>(null);
+  const allTargetsCached = useMemo(() => {
+    if (!active) return true;
+    if (discoverAll && !controlledLocationsCache.has(controlledDeviceId)) return false;
+    const locations = discoverAll ? (controlledLocationsCache.get(controlledDeviceId) ?? []) : [];
+    const keepIds = keepKey ? keepKey.split('\n') : [];
+    const targetIds = new Set<string>();
+    for (const loc of locations) targetIds.add(loc.agentDeviceId);
+    for (const id of keepIds) {
+      if (id && id !== controlledDeviceId) targetIds.add(id);
+    }
+    for (const id of targetIds) {
+      if (!controlledCache.has(controlledPluginEngineCacheKey(controlledDeviceId, id))) return false;
+    }
+    return true;
+  }, [active, controlledDeviceId, discoverAll, keepKey, snapshotVersion]);
+  const locationsSettled = allTargetsCached || settledKey === expectedSettledKey;
   const remoteCatalogsRef = useRef(input.remoteCatalogs);
   remoteCatalogsRef.current = input.remoteCatalogs;
 
@@ -2031,6 +2045,7 @@ export function useControlledRemotePluginEngines(input: {
     const invoke = input.invoke;
     const keepIds = keepKey ? keepKey.split('\n') : [];
     const loadSources = async () => {
+      const settledAtStart = expectedSettledKeyRef.current;
       const shouldReadLocations = discoverAll
         && (!onlyStale || !controlledLocationsCache.has(controlledDeviceId) || isControlledLocationsCacheStale(controlledDeviceId));
       const locations = shouldReadLocations
@@ -2057,17 +2072,32 @@ export function useControlledRemotePluginEngines(input: {
           !controlledCache.has(controlledPluginEngineCacheKey(controlledDeviceId, loc.agentDeviceId))
           || isControlledPluginEngineCacheStale(controlledDeviceId, loc.agentDeviceId))
         : [...targets.values()];
-      await Promise.all(
-        toRead.map((loc) =>
-          loadControlledPluginEngines(controlledDeviceId, loc.agentDeviceId, invoke, {
+      const keepSet = new Set(keepIds);
+      const readPriority = (loc: ControlledPluginEngineLocation): number => {
+        if (keepSet.has(loc.agentDeviceId)) return 0;
+        if (unresponsiveDevicesStore.has(loc.agentDeviceId)) return 2;
+        return 1;
+      };
+      toRead.sort((a, b) => readPriority(a) - readPriority(b));
+      let cursor = 0;
+      const worker = async () => {
+        while (!isActive || isActive()) {
+          const index = cursor++;
+          if (index >= toRead.length) return;
+          const loc = toRead[index]!;
+          await loadControlledPluginEngines(controlledDeviceId, loc.agentDeviceId, invoke, {
             force,
             deviceName: loc.name,
             favoriteSource: loc.favoriteSource,
             isActive,
-          }),
-        ),
-      );
-      if (!isActive || isActive()) setLocationsSettled(true);
+          });
+        }
+      };
+      const workerCount = Math.min(CONTROLLED_PLUGIN_ENGINE_FETCH_CONCURRENCY, toRead.length);
+      await Promise.all(Array.from({ length: workerCount }, () => worker()));
+      if ((!isActive || isActive()) && expectedSettledKeyRef.current === settledAtStart) {
+        setSettledKey(settledAtStart);
+      }
     };
     void loadSources();
   }, [active, controlledDeviceId, discoverAll, input.invoke, keepKey]);

@@ -1,5 +1,8 @@
 import { EventEmitter } from 'node:events';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 type Listener = (...args: unknown[]) => unknown;
 const ipc = vi.hoisted(() => {
@@ -28,13 +31,17 @@ vi.mock('../../security/trustedAppRenderer.js', async () => {
 import { HOST_IPC_FAMILIES, hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
 import { claimProxiedChannels } from '../../host-delegation';
 import { createHostIpcProxy, registerHostIpcProxies } from '../../host-ipc-proxy';
+import { createHostClientOpenFile, GIT_REVIEW_OPEN_TARGET } from '../hostClientOpenFile';
 import { GIT_REVIEW_HOST_CLIENT_UNSUPPORTED, GIT_REVIEW_INVOKE, registerGitReviewIpc } from '../ipc';
 
-const READS = HOST_IPC_FAMILIES['git-review'];
+const FAMILY = HOST_IPC_FAMILIES['git-review'];
+const READS = FAMILY.filter(entry => entry.channel !== GIT_REVIEW_OPEN_TARGET);
+const OPEN_TARGET = FAMILY.find(entry => entry.channel === GIT_REVIEW_OPEN_TARGET)!;
 const ALL_CHANNELS = Object.values(GIT_REVIEW_INVOKE).sort();
 const OWNER = { dataOwnerId: 'owner-1', ownerGeneration: 1 };
+const OFFER_ALL = () => new Map(FAMILY.map(entry => [entry.channel, hostIpcFingerprint(entry)]));
 
-function fakeHost(offered: ReadonlyMap<string, string>) {
+function fakeHost(offered: ReadonlyMap<string, string>, answer?: (path: string) => unknown) {
   const calls: Array<{ path: string; contract: string | undefined; body: { args: unknown[] } }> = [];
   const fetch = vi.fn(async (url: string, init: { headers: Record<string, string>; body: string }) => {
     const path = new URL(url).pathname;
@@ -45,7 +52,7 @@ function fakeHost(offered: ReadonlyMap<string, string>) {
     }
     if (path === '/api/auth/state') return reply({ ...OWNER, canEnterApp: true });
     calls.push({ path, contract: init.headers['x-cindy-ipc-contract'], body: JSON.parse(init.body) });
-    return reply({ ok: true, result: { forwarded: path } });
+    return reply({ ok: true, result: answer ? answer(path) : { forwarded: path } });
   });
   const proxy = createHostIpcProxy({
     baseUrl: 'http://127.0.0.1:1', token: 'tok', instanceId: 'host-a', fetch: fetch as unknown as typeof globalThis.fetch,
@@ -56,22 +63,36 @@ function fakeHost(offered: ReadonlyMap<string, string>) {
   return { calls, proxy };
 }
 
-function attachClientMode(offered: ReadonlyMap<string, string>) {
-  const host = fakeHost(offered);
+function attachClientMode(
+  offered: ReadonlyMap<string, string>,
+  open?: { answer: (path: string) => unknown; openPath: (target: string) => Promise<string>; readOwner?: () => typeof OWNER; windowGone?: () => boolean;
+    isFile?: (target: string) => Promise<boolean>; },
+) {
+  const host = fakeHost(offered, open?.answer);
   const admit = () => {};
   const routes = registerHostIpcProxies({
     ipcMain: ipc.ipcMain as never,
-    entries: READS,
+    entries: FAMILY,
     proxy: host.proxy,
     admit: { 'trusted-app-renderer': admit, 'trusted-main-shell-renderer': admit, 'trusted-main-window-main-frame': admit },
   });
   claimProxiedChannels(ipc.ipcMain, () => {}, routes);
-  registerGitReviewIpc({ hostClientMode: true });
+  registerGitReviewIpc({
+    hostClientMode: true,
+    hostOpenFile: open && createHostClientOpenFile({
+      proxy: () => host.proxy,
+      readOwner: open.readOwner ?? (() => OWNER),
+      boundaryPending: () => false,
+      windowOf: () => ({ isDestroyed: () => open.windowGone?.() ?? false }),
+      openPath: open.openPath,
+      isFile: open.isFile,
+    }),
+  });
   return host;
 }
 
 function trustedSender() {
-  const sender = new EventEmitter();
+  const sender = Object.assign(new EventEmitter(), { isDestroyed: () => false });
   trust.senders.add(sender);
   return sender;
 }
@@ -87,18 +108,21 @@ beforeEach(() => {
 });
 
 describe('git review in Host client mode', () => {
-  it('declares exactly the eight panel reads and leaves the twelve other channels to the local gate', () => {
+  it('declares the eight panel reads plus open-target, opens files locally and leaves eleven channels to the local gate', () => {
     expect(READS.map(entry => entry.channel).sort()).toEqual([
       GIT_REVIEW_INVOKE.BRANCH_DIFF, GIT_REVIEW_INVOKE.COMMIT_DIFF, GIT_REVIEW_INVOKE.COMMITS, GIT_REVIEW_INVOKE.FILE_DIFF,
       GIT_REVIEW_INVOKE.GET, GIT_REVIEW_INVOKE.IMAGE_PREVIEW, GIT_REVIEW_INVOKE.MARKDOWN_PREVIEW, GIT_REVIEW_INVOKE.SUMMARY,
     ]);
-    expect([...READS.map(entry => entry.channel), ...GIT_REVIEW_HOST_CLIENT_UNSUPPORTED].sort()).toEqual(ALL_CHANNELS);
-    expect(GIT_REVIEW_HOST_CLIENT_UNSUPPORTED).toHaveLength(12);
+    expect(OPEN_TARGET).toMatchObject({ access: 'read', audience: ['local'], sender: 'trusted-app-renderer', timeoutMs: 15_000 });
+    expect([...READS.map(entry => entry.channel), GIT_REVIEW_INVOKE.OPEN_FILE, ...GIT_REVIEW_HOST_CLIENT_UNSUPPORTED].sort())
+      .toEqual(ALL_CHANNELS);
+    expect(GIT_REVIEW_HOST_CLIENT_UNSUPPORTED).toHaveLength(11);
   });
 
   it('forwards every read to a Host that offers the family and never runs the local reader', async () => {
     const host = attachClientMode(new Map(READS.map(entry => [entry.channel, hostIpcFingerprint(entry)])));
-    expect([...ipc.handlers.keys()].filter(channel => channel.startsWith('git-review:')).sort()).toEqual(ALL_CHANNELS);
+    expect([...ipc.handlers.keys()].filter(channel => channel.startsWith('git-review:')).sort())
+      .toEqual([...ALL_CHANNELS, GIT_REVIEW_OPEN_TARGET].sort());
     for (const entry of READS) {
       await expect(invoke(entry.channel, { sessionId: 'session-1' })).resolves.toEqual({ forwarded: expect.any(String) });
     }
@@ -114,7 +138,7 @@ describe('git review in Host client mode', () => {
     expect(host.calls).toEqual([]);
   });
 
-  it('refuses the open-file, stage, discard, commit and push channels before any git or database work', async () => {
+  it('refuses the stage, discard, commit and push channels before any git or database work', async () => {
     const host = attachClientMode(new Map(READS.map(entry => [entry.channel, hostIpcFingerprint(entry)])));
     for (const channel of GIT_REVIEW_HOST_CLIENT_UNSUPPORTED) {
       await expect(invoke(channel, { sessionId: 'session-1', message: 'x', targets: [] }))
@@ -123,7 +147,7 @@ describe('git review in Host client mode', () => {
     expect(host.calls).toEqual([]);
   });
 
-  it('rejects the twelve refused channels from an untrusted frame with the shared sender check', async () => {
+  it('rejects the eleven refused channels from an untrusted frame with the shared sender check', async () => {
     const host = attachClientMode(new Map(READS.map(entry => [entry.channel, hostIpcFingerprint(entry)])));
     for (const channel of GIT_REVIEW_HOST_CLIENT_UNSUPPORTED) {
       const untrusted = new EventEmitter();
@@ -139,5 +163,109 @@ describe('git review in Host client mode', () => {
     expect([...ipc.handlers.keys()].filter(channel => channel.startsWith('git-review:')).sort()).toEqual(ALL_CHANNELS);
     await expect(invoke(GIT_REVIEW_INVOKE.GET, {})).rejects.toThrow(/\[INVALID_PARAMS\]/);
     await expect(invoke(GIT_REVIEW_INVOKE.STAGE_FILE, {})).rejects.toThrow(/\[INVALID_PARAMS\]/);
+    await expect(invoke(GIT_REVIEW_INVOKE.OPEN_FILE, {})).rejects.toThrow(/\[INVALID_PARAMS\]/);
+  });
+});
+
+describe('git review open-file in Host client mode', () => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-open-file-')));
+  const file = path.join(dir, 'guide.md');
+  fs.writeFileSync(file, '# guide\n');
+  fs.mkdirSync(path.join(dir, 'docs'), { recursive: true });
+  afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const request = { sessionId: 'session-1', path: 'guide.md' };
+  const targetAt = (targetReal: unknown) => (hostPath: string) =>
+    hostPath.includes('open-target') ? { targetReal } : { forwarded: hostPath };
+
+  it('asks the Host for the real path, then opens that local file once', async () => {
+    const openPath = vi.fn(async () => '');
+    const host = attachClientMode(OFFER_ALL(), { answer: targetAt(file), openPath });
+    await expect(invoke(GIT_REVIEW_INVOKE.OPEN_FILE, request)).resolves.toBeUndefined();
+    expect(openPath).toHaveBeenCalledTimes(1);
+    expect(openPath).toHaveBeenCalledWith(file);
+    expect(host.calls).toEqual([{ path: expect.stringContaining('open-target'), contract: hostIpcFingerprint(OPEN_TARGET), body: { args: [request], owner: expect.any(Object) } }]);
+  });
+
+  it('refuses an untrusted frame before any Host request or open', async () => {
+    const openPath = vi.fn(async () => '');
+    const host = attachClientMode(OFFER_ALL(), { answer: targetAt(file), openPath });
+    await expect(invoke(GIT_REVIEW_INVOKE.OPEN_FILE, request, Object.assign(new EventEmitter(), { isDestroyed: () => false })))
+      .rejects.toThrow(/^\[PERMISSION_DENIED\]/);
+    expect(host.calls).toEqual([]);
+    expect(openPath).not.toHaveBeenCalled();
+  });
+
+  it('opens nothing when the account changes or the window closes while the Host answers', async () => {
+    const openPath = vi.fn(async () => '');
+    let owner = OWNER;
+    attachClientMode(OFFER_ALL(), {
+      answer: hostPath => { owner = { ...OWNER, ownerGeneration: 2 }; return targetAt(file)(hostPath); },
+      openPath, readOwner: () => owner,
+    });
+    await expect(invoke(GIT_REVIEW_INVOKE.OPEN_FILE, request)).rejects.toThrow(/^\[OWNER_CHANGED\]/);
+    let gone = false;
+    attachClientMode(OFFER_ALL(), { answer: hostPath => { gone = true; return targetAt(file)(hostPath); }, openPath, windowGone: () => gone });
+    await expect(invoke(GIT_REVIEW_INVOKE.OPEN_FILE, request)).rejects.toThrow(/^\[PRECONDITION_FAILED\] Open file request expired/);
+    expect(openPath).not.toHaveBeenCalled();
+  });
+
+  const canSymlink = (() => {
+    try {
+      fs.symlinkSync(file, path.join(dir, 'probe-link'), 'file');
+      fs.unlinkSync(path.join(dir, 'probe-link'));
+      return true;
+    } catch {
+      return false;
+    }
+  })();
+
+  it.skipIf(!canSymlink)('opens nothing when the Host answer is a symlink to a local file', async () => {
+    const link = path.join(dir, 'guide-link.md');
+    fs.symlinkSync(file, link, 'file');
+    const openPath = vi.fn(async () => '');
+    attachClientMode(OFFER_ALL(), { answer: targetAt(link), openPath });
+    await expect(invoke(GIT_REVIEW_INVOKE.OPEN_FILE, request)).rejects.toThrow(/^\[PRECONDITION_FAILED\] Path is not a file/);
+    expect(openPath).not.toHaveBeenCalled();
+  });
+
+  it('opens nothing when the account changes while the local file check runs', async () => {
+    const openPath = vi.fn(async () => '');
+    let owner = OWNER;
+    const isFile = vi.fn(async () => { owner = { ...OWNER, ownerGeneration: 2 }; return true; });
+    attachClientMode(OFFER_ALL(), { answer: targetAt(file), openPath, readOwner: () => owner, isFile });
+    await expect(invoke(GIT_REVIEW_INVOKE.OPEN_FILE, request)).rejects.toThrow(/^\[OWNER_CHANGED\]/);
+    expect(isFile).toHaveBeenCalledWith(file);
+    expect(openPath).not.toHaveBeenCalled();
+  });
+
+  it('opens nothing when the Host answer is not an absolute path to a local file', async () => {
+    const openPath = vi.fn(async () => '');
+    for (const [targetReal, error] of [
+      [path.join(dir, 'docs'), /^\[PRECONDITION_FAILED\] Path is not a file/],
+      [path.join(dir, 'missing.md'), /^\[PRECONDITION_FAILED\] Path is not a file/],
+      ['guide.md', /^\[INTERNAL\]/],
+      [null, /^\[INTERNAL\]/],
+    ] as const) {
+      attachClientMode(OFFER_ALL(), { answer: targetAt(targetReal), openPath });
+      await expect(invoke(GIT_REVIEW_INVOKE.OPEN_FILE, request), String(targetReal)).rejects.toThrow(error);
+    }
+    expect(openPath).not.toHaveBeenCalled();
+  });
+
+  it('reports UNSUPPORTED_CAPABILITY from a Host without open-target, and a failed open as INTERNAL', async () => {
+    const openPath = vi.fn(async () => 'No application is associated with this file');
+    const old = attachClientMode(new Map(READS.map(entry => [entry.channel, hostIpcFingerprint(entry)])), { answer: targetAt(file), openPath });
+    await expect(invoke(GIT_REVIEW_INVOKE.OPEN_FILE, request)).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(old.calls).toEqual([]);
+    expect(openPath).not.toHaveBeenCalled();
+    attachClientMode(OFFER_ALL(), { answer: targetAt(file), openPath });
+    await expect(invoke(GIT_REVIEW_INVOKE.OPEN_FILE, request)).rejects.toThrow('[INTERNAL] No application is associated with this file');
+    expect(openPath).toHaveBeenCalledWith(file);
+  });
+
+  it('still refuses open-file when Desktop has no Host open path wired', async () => {
+    const host = attachClientMode(OFFER_ALL());
+    await expect(invoke(GIT_REVIEW_INVOKE.OPEN_FILE, request)).rejects.toThrow(/^\[UNSUPPORTED_CAPABILITY\]/);
+    expect(host.calls).toEqual([]);
   });
 });

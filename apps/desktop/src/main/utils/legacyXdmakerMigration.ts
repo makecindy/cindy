@@ -14,9 +14,10 @@ export interface MigrationResult {
 
 const migrating = new Map<string, Promise<MigrationResult>>();
 
-export async function migrateLegacyXdmakerDir(rootDir: string): Promise<MigrationResult> {
+export async function migrateLegacyXdmakerDir(rootDir: string, bind?: (file: string) => string): Promise<MigrationResult> {
   if (!rootDir) return { complete: true };
   const key = path.resolve(rootDir);
+  if (bind) return doMigrate(key, bind);
   const existing = migrating.get(key);
   if (existing) return existing;
 
@@ -25,42 +26,42 @@ export async function migrateLegacyXdmakerDir(rootDir: string): Promise<Migratio
   return promise;
 }
 
-async function mergeDir(src: string, dst: string): Promise<void> {
-  const entries = await fs.readdir(src);
+async function mergeDir(src: string, dst: string, bind: (file: string) => string): Promise<void> {
+  const entries = await fs.readdir(bind(src));
   for (const entry of entries) {
     const from = path.join(src, entry);
     const to = path.join(dst, entry);
-    const toStat = await fs.stat(to).catch(() => null);
+    const toStat = await fs.lstat(bind(to)).catch(() => null);
     if (!toStat) {
-      await fs.rename(from, to);
-    } else if (toStat.isDirectory() && (await fs.stat(from)).isDirectory()) {
-      await mergeDir(from, to);
+      await fs.rename(bind(from), bind(to));
+    } else if (toStat.isDirectory() && (await fs.lstat(bind(from))).isDirectory()) {
+      await mergeDir(from, to, bind);
     }
   }
-  if ((await fs.readdir(src)).length === 0) await fs.rmdir(src);
+  if ((await fs.readdir(bind(src))).length === 0) await fs.rmdir(bind(src));
 }
 
-async function doMigrate(key: string): Promise<MigrationResult> {
+async function doMigrate(key: string, bind = (file: string) => file): Promise<MigrationResult> {
   const oldRoot = path.join(key, LEGACY_DIR_NAME);
   const newRoot = path.join(key, CINDY_DIR_NAME);
   try {
-    const oldStat = await fs.stat(oldRoot).catch(() => null);
+    const oldStat = await fs.lstat(bind(oldRoot)).catch(() => null);
     if (!oldStat?.isDirectory()) return { complete: true };
 
     const newExists = await fs
-      .stat(newRoot)
+      .lstat(bind(newRoot))
       .then(() => true)
       .catch(() => false);
     if (!newExists) {
-      await fs.rename(oldRoot, newRoot);
+      await fs.rename(bind(oldRoot), bind(newRoot));
       log.info('migrated legacy .xdmaker dir to .cindy', { rootDir: key });
       return { complete: true };
     }
 
-    await mergeDir(oldRoot, newRoot);
+    await mergeDir(oldRoot, newRoot, bind);
 
     const oldExists = await fs
-      .stat(oldRoot)
+      .lstat(bind(oldRoot))
       .then(() => true)
       .catch(() => false);
     if (!oldExists) {
@@ -69,7 +70,7 @@ async function doMigrate(key: string): Promise<MigrationResult> {
     }
 
     migrating.delete(key);
-    const leftover = await fs.readdir(oldRoot);
+    const leftover = await fs.readdir(bind(oldRoot));
     log.warn('legacy .xdmaker dir left non-empty after merge (file conflicts in .cindy)', {
       rootDir: key,
       leftover,

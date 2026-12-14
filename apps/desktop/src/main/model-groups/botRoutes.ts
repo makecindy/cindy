@@ -1,7 +1,7 @@
 import type { BotModelRoute } from '../../shared/botModelChain.js';
 import { modelRouteLocationKey } from '@cindy/maker-shared/model-route';
 import { expandMergedSources, modelGroupCandidateEffort, type ModelGroupCandidate, type ModelGroupRoute, type ModelGroupsConfig } from '../../shared/modelGroups.js';
-import { modelGroupRouteFor } from './routeFor.js';
+import { modelGroupRouteFor } from '../../shared/modelGroupRouteFor.js';
 
 const harnessOf = (kind: ModelGroupCandidate['agentKind']): BotModelRoute['harness'] => (kind === 'cc' ? 'claude' : kind);
 

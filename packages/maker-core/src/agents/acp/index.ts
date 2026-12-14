@@ -1,6 +1,7 @@
 export {
   ACP_ELICITATION_CREATE_METHOD,
   ACP_PROTOCOL_VERSION,
+  ACP_SET_MCP_SERVERS_METHOD,
   readAcpCindyRequestUsage,
   type AcpAuthMethod,
   type AcpCindyRequestUsage,
@@ -49,6 +50,7 @@ export {
   type AcpContextWatermarkState,
   type AcpContextWatermarkStore,
   type AcpDurableBriefingRefreshResult,
+  type AcpMcpSyncResolution,
   type AcpResumeOutcome,
   type AcpReportedModelDetails,
   type OpenAcpSessionOptions,

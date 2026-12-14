@@ -76,6 +76,7 @@ export const DEFAULT_MEMORY_CONFIG: MemoryConfig = {
 };
 
 export type MemoryErrorCode =
+  | 'invalid-scope'
   | 'invalid-type'
   | 'invalid-slug'
   | 'invalid-frontmatter'

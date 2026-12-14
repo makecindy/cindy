@@ -60,13 +60,24 @@ it('places the routed group chat beside a persistent sidebar and keeps it mounte
   expect(wide.persistent).toBe(true);
   expect(Number(pane().getAttribute('data-margin-left'))).toBe(wide.detail.x);
   expect(Number(pane().getAttribute('data-margin-right'))).toBe(1000 - wide.detail.x - wide.detail.width);
-  expect(state.drawer).toMatchObject({ persistent: true, open: true, width: wide.sidebarWidth });
+  expect(state.drawer).toMatchObject({
+    persistent: true,
+    open: true,
+    width: wide.sidebarWidth,
+    currentGroupId: 'g1',
+    currentDeviceId: 'mac',
+  });
   expect(state.drawer.onSelectSession).toBeUndefined();
   expect(state.drawer.topInset).toBeUndefined();
 
   state.width = 430; state.drawer = null; render();
   expect(pane().getAttribute('data-margin-left')).toBe('0');
   expect(state.drawer).toMatchObject({ persistent: false, open: false });
+  expect(state.drawer.retainedHeight).toBeUndefined();
+
+  state.width = 669; state.drawer = null; render();
+  expect(state.drawer).toMatchObject({ persistent: false, open: false });
+  expect(state.drawer.retainedHeight).toBeGreaterThan(0);
 
   state.width = 1000; render();
   expect(Number(pane().getAttribute('data-margin-left'))).toBe(wide.detail.x);

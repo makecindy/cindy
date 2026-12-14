@@ -100,3 +100,26 @@ it('renders nothing when reads are empty or malformed', async () => {
   expect(host.querySelector('[data-memory-reads-footer]')).toBeNull();
   await act(async () => root.unmount());
 });
+
+it('keeps remote read receipts plain text without an inspector provider', async () => {
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  await act(async () =>
+    root.render(
+      <MemoryRouter initialEntries={['/session/remote']}>
+        <MemoryReadsFooter
+          reads={[
+            { key: 'user_pref.md', title: 'Global Pref', scope: 'user' },
+            { key: 'other_rule.md', title: 'Other Project' },
+          ]}
+          surface="task"
+          remoteDeviceId="mac-studio"
+        />
+      </MemoryRouter>,
+    ),
+  );
+
+  await act(async () => (host.querySelector('[data-memory-reads-toggle]') as HTMLButtonElement).click());
+  expect(host.querySelectorAll('[data-memory-reads-list] button')).toHaveLength(0);
+  await act(async () => root.unmount());
+});

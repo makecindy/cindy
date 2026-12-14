@@ -5,6 +5,7 @@
 
 （序号连续、journal/snapshot 对齐、schema drift、companion CJS/基名对齐、历史冻结、持久 DDL 禁连接级 UDF、新 migration 零注释、Main 业务禁同步 `prepare()` 均已由 `db:validate` 与 `check:engineering-guards` 强制。）
 
+- **迁移失败后的数据保全**：迁移前保留在线备份。拿到业务库写锁后复核起始版本，将整批迁移及首次标签初始化放在同一 SQLite 事务中。启动失败只回滚本连接的事务，保留原库、WAL 与诊断备份；用迁移前快照在线覆盖原库会抹去其他进程已经提交的消息。下次启动从实际版本重新规划。
 - **Schema 变更克制**：SQLite migration 入 `main` 永久冻结。仅当同时满足「真实生产读写闭环 + 无法由内存/派生/现有结构替代 + 收益大于跨版本维护成本 + 未明确要求改库时已先确认」才允许改表。
 - **持久 DDL 禁用连接级 UDF**：校验覆盖 `.sql` 文件及 companion 中直接传给 `db.exec`/`db.prepare` 的字符串或普通模板的静态 SQL；括号和类型包装不改变校验结果。请把 DDL 关键字和函数调用写在静态部分，不要用运行时片段或标签模板生成。一次性回填和 TEMP 对象不受 UDF 限制。
 - **新增迁移零注释**：同时检查 companion 的 TS 注释和上述静态 SQL 注释；Drizzle 分隔标记只在 `.sql` 文件中放行，历史迁移不受零注释检查。

@@ -400,11 +400,13 @@ function recoveryDesktop(relay: RecoveryRelay, id: string) {
   const noOp = () => {};
   const context = createContext({
     client, ports: {}, subscriptions: registry, isProviderSharePeer, isSharedTaskPeer,
+    viewPackagesEnabled: () => false,
     cancelLinkAcceptRetry: noOp, readDeviceLinkSettings: () => ({ remoteControlEnabled: true }),
     isControllerRevoked: () => false, resolveControllerName: (_peer: string, name: string) => name,
     noteControllerAccessAllowed: noOp,
     MAX_CONTROLLER_CAPABILITIES: 32, MAX_CONTROLLER_CAPABILITY_LEN: 80,
     topicSubscriptionControllers: new Set(), acceptedLinkControllers: new Map(),
+    disabledLinkOpenRejectAt: new Map<string, number>(),
     DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, DEVICE_LINK_CAPABILITY_GITHUB_READ_V1,
     DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
     CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1: deviceLink.CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1,

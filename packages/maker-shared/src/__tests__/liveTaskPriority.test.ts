@@ -23,6 +23,16 @@ describe('liveTaskPriorityRank', () => {
 });
 
 describe('task inbox lifecycle', () => {
+  it('lists a handled IM conversation under done until new activity, with no lifecycle change', () => {
+    const row = { status: 'active', imInboxBound: true, lastActivityAt: new Date(1).toISOString(), inboxHandledAt: new Date(2).toISOString() };
+    const signals = { running: false, waiting: false };
+    expect(taskInboxSection(row, signals, 3)).toBe('archived');
+    expect(taskInboxSection({ ...row, lastActivityAt: new Date(3).toISOString() }, signals, 3)).toBe('inbox');
+    expect(taskInboxSection({ ...row, imInboxBound: undefined }, signals, 3)).toBe('inbox');
+    expect(taskInboxSection({ ...row, inboxHandledAt: undefined }, signals, 3)).toBe('inbox');
+    expect(taskInboxSection(row, { ...signals, waiting: true }, 3)).toBe('inbox');
+    expect(taskInboxSection(row, { ...signals, running: true }, 3)).toBe('working');
+  });
   const now = Date.parse('2026-11-12T08:00:00Z');
   const task = { status: 'active', snoozedAt: new Date(now).toISOString(), snoozedUntil: new Date(now + 3600000).toISOString() };
   const idle = { running: false, waiting: false };
@@ -71,12 +81,12 @@ it('lists a teammate task only while it needs the user or runs', () => {
   expect(taskInboxSection({ status: 'archived' }, teammate, now)).toBe('archived');
 });
 
-it('keeps only a teammate\'s own conversations and project tasks with the teammate', () => {
+it('keeps background teammate work out of Pending without excluding ordinary tasks in that workspace', () => {
   const project = '/Users/me/Library/Application Support/Cindy/owners/o1/bots/bot_mia/workspace';
   expect(isTeammateOwnInboxTask({ source: 'bot', companion: { role: 'channel' } })).toBe(true);
   expect(isTeammateOwnInboxTask({ source: 'bot', companion: { role: 'group' } })).toBe(true);
   expect(isTeammateOwnInboxTask({ source: 'scheduler', workingDir: project })).toBe(true);
-  expect(isTeammateOwnInboxTask({ source: 'desktop', projectDir: project, workingDir: '/tmp/elsewhere' })).toBe(true);
+  expect(isTeammateOwnInboxTask({ source: 'desktop', projectDir: project, workingDir: '/tmp/elsewhere' })).toBe(false);
   expect(isTeammateOwnInboxTask({ source: 'desktop', workingDir: '/Users/me/code/app' })).toBe(false);
   expect(isTeammateOwnInboxTask({ source: 'desktop', workingDir: '/Users/me/code/app/.cindy-worktrees/calm-ada' })).toBe(false);
   const now = Date.now();

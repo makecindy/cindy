@@ -1213,6 +1213,35 @@ describe('buildMainListEntries — 排序口径', () => {
 });
 
 describe('splitEntriesByDevice — 拆段后按本段重排', () => {
+  it('keeps saved Windows UNC custom positions in mixed and per-device lists when a key changes spelling', () => {
+    const makeProject = (workingDir: string) => ({
+      ...project(workingDir, []),
+      scope: 'remote' as const,
+      deviceLinkDeviceId: 'win',
+      projectKey: 'device:win:' + workingDir,
+      isPersistentRemote: true,
+    });
+    const repo = makeProject('//SERVER/SHARE/Repo');
+    const other = makeProject('//server/share/Other');
+    const options = {
+      projectOrder: 'custom' as const,
+      sortBy: 'recency' as const,
+      manualProjectOrder: ['device:win://server/share/Repo', other.projectKey],
+      projectKeyScope: {
+        localPlatform: 'darwin',
+        remotePlatforms: new Map([['win', { platform: 'win32' }]]),
+      },
+    };
+    const mixed = buildMainListEntries({
+      ...options, projects: [other, repo], dialogues: [], unclassified: [],
+      groupBy: 'project', groupDialogue: true, groupAutomation: true,
+    });
+    const expected = ['p://SERVER/SHARE/Repo', 'p://server/share/Other'];
+    expect(labels(mixed)).toEqual(expected);
+    const sections = splitEntriesByDevice([...mixed].reverse(), ['win'], options);
+    expect(labels(sections[0].entries)).toEqual(expected);
+  });
+
   it('retains online empty devices in device order and removes them after going offline', () => {
     const devices = new Map([
       ['online', { online: true }],
@@ -1431,6 +1460,31 @@ it('keeps manual project order while creation-time tasks stay stable inside each
 });
 
 describe('per-sort numeric keys', () => {
+  it.each(['recency', 'created'] as const)('reads group %s keys at most once per sort and refreshes on the next sort', (sortBy) => {
+    let reads = 0;
+    const field = sortBy === 'created' ? 'createdAt' : 'updatedAt';
+    const projects = [3, 1, 5, 2, 4].map((day) => project(String(day),
+      Array.from({ length: 10 }, (_, index) => {
+        const row = session({ updatedAt: new Date(Date.UTC(2026, 0, day, index)).toISOString() });
+        let value = row.updatedAt;
+        Object.defineProperty(row, field, {
+          get: () => { reads++; return value; },
+          set: (next: string) => { value = next; },
+        });
+        return row;
+      }),
+    ));
+    const sort = () => labels(buildMainListEntries({
+      projects, dialogues: [], groupBy: 'project', groupDialogue: false, sortBy, manualProjectOrder: [],
+    }));
+    reads = 0;
+    expect(sort()).toEqual(['p:5', 'p:4', 'p:3', 'p:2', 'p:1']);
+    const taskCount = projects.reduce((sum, p) => sum + p.sessions.length, 0);
+    expect(reads).toBeLessThanOrEqual(2 * taskCount);
+    projects[1].sessions[0][field] = '2030-01-01T00:00:00Z';
+    expect(sort()[0]).toBe('p:1');
+  });
+
   it('reads each activity key a bounded number of times and observes later in-place updates', () => {
     let reads = 0;
     const rows = Array.from({ length: 100 }, (_, i) => {
@@ -1704,6 +1758,25 @@ describe('properties from fix history', () => {
 });
 
 describe('IM sidebar group (groupIm)', () => {
+  it('preserves a cloud project row when its only task is moved into the IM section', () => {
+    const task = session({ id: 'cloud-im', source: 'desktop', imChannel: 'slack',
+      deviceLinkDeviceId: 'cloud', updatedAt: '2026-12-03T08:00:00Z' });
+    const cloud = {
+      ...project('Cloud workspace', [task]),
+      projectKey: 'device:cloud:/workspace',
+      scope: 'remote' as const,
+      deviceLinkDeviceId: 'cloud',
+      isPersistentRemote: true,
+    };
+    const entries = buildMainListEntries({
+      projects: [cloud], dialogues: [], groupBy: 'project', groupDialogue: true,
+      groupIm: true, sortBy: 'recency', manualProjectOrder: [],
+    });
+    expect(entries.find(entry => entry.kind === 'project')).toMatchObject({
+      project: { projectKey: cloud.projectKey, sessions: [] },
+    });
+  });
+
   it('groups IM sessions from projects and dialogues while leaving desktop, ordinary plugin, and bot groups intact', () => {
     const wechatPlugin = session({ id: 'im-plugin', title: 'WeChat group', source: 'plugin', imChannel: 'wechat', updatedAt: '2026-12-03T10:00:00Z' });
     const officialX = session({ id: 'im-x', title: 'X mention', source: 'x', updatedAt: '2026-12-03T09:00:00Z' });

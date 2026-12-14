@@ -3,7 +3,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import path from 'node:path';
 import { McpAppsHost, type McpAppResourceBinding } from '../host.js';
 import { handleMcpAppOperation } from '../operations.js';
-import type { AppConnection, AppServerConfig } from '../connection.js';
+import { sharedPluginConnectionCount, type AppConnection, type AppServerConfig } from '../connection.js';
 import { RESOURCE_MIME_TYPE } from '@modelcontextprotocol/ext-apps/server';
 import { pluginAppResult } from '../pluginCards.js';
 import { PluginAppFiles } from '../pluginFiles.js';
@@ -104,7 +104,9 @@ describe('plugin virtual App server', () => {
         assetPage: () => sessionId === 'task' ? { file: 'ui/planner.html', assetRoot: 'ui' } : undefined,
         assertCurrent() {} } };
     const authorizeTool = vi.fn(async () => { throw new Error('Agent approval must not run'); });
-    const host = new McpAppsHost({ owner: () => owner, config: () => undefined,
+    const host = new McpAppsHost({
+      localPluginEnvironment: () => undefined,
+      owner: () => owner, config: () => undefined,
       readCard: vi.fn(), writeCard: vi.fn(), sendMessage: vi.fn(), authorizeTool,
       pluginFiles: { describe: async () => null, read: async () => new Response(null, { status: 404 }) },
       connection: () => ({ tools: async () => (await client.listTools()).tools, getClient: async () => client,
@@ -159,7 +161,9 @@ describe('plugin virtual App server', () => {
     const config: AppServerConfig = { id: 'plugin-source', url: '', transport: 'in-process',
       plugin: { instance: 'demo', revision: 'v1' } as AppServerConfig['plugin'] };
     const authorizeTool = vi.fn(async () => { throw new Error('Agent approval must not run'); });
-    const host = new McpAppsHost({ owner: () => owner, config: () => undefined,
+    const host = new McpAppsHost({
+      localPluginEnvironment: () => undefined,
+      owner: () => owner, config: () => undefined,
       connection: () => ({ tools: async () => (await client.listTools()).tools, getClient: async () => client }) as AppConnection,
       authorizeTool, readCard: vi.fn(), writeCard: vi.fn(), sendMessage: vi.fn() });
     const args = { attachment: { name: 'input.pdf', size: 5, mimeType: 'application/pdf' } };
@@ -169,6 +173,62 @@ describe('plugin virtual App server', () => {
     expect(grants[0]).toMatchObject({ sessionId, attachmentBytes: new Uint8Array(5) });
     expect(authorizeTool).not.toHaveBeenCalled();
     await host.reset();
+  });
+  it('registers sharedPluginConnection opened via callPluginAction so revokePluginConnections closes and evicts it', async () => {
+    const owner = {};
+    const config: AppServerConfig = {
+      id: 'plugin-action-reclaim',
+      url: '',
+      transport: 'in-process',
+      plugin: {
+        instance: 'demo-reclaim',
+        revision: 'v1',
+        packageSha256: 'sha',
+        directory: '/tmp/demo',
+        title: 'Demo',
+        trust: 'approved',
+        assetPage: () => undefined,
+        browserFeatures: () => undefined,
+        domains: [],
+        assertCurrent() {},
+        createTransport: () =>
+          createPluginAppTransport({
+            instance: 'demo-reclaim',
+            revision: 'v1',
+            tools,
+            ui,
+            hosts: ['api.example.com'],
+            assertCurrent() {},
+            readHtml: () => '<html></html>',
+            call: async (_grant, args) => ({ content: [{ type: 'text', text: JSON.stringify(args) }] }),
+          }),
+      },
+    };
+    const host = new McpAppsHost({
+      localPluginEnvironment: () => undefined,
+      owner: () => owner,
+      config: () => undefined,
+      authorizeTool: vi.fn(async () => {}),
+      readCard: vi.fn(),
+      writeCard: vi.fn(),
+      sendMessage: vi.fn(),
+    });
+    try {
+      const result = await host.callPluginAction(
+        'renderer:1',
+        'task',
+        { config, id: 'parse', title: 'Parse', assertCurrent() {} },
+        'save',
+        { ok: true },
+        new AbortController().signal,
+      );
+      expect(JSON.parse((result.content[0] as { text: string }).text)).toEqual({ ok: true });
+      expect(sharedPluginConnectionCount(owner)).toBe(1);
+      await host.revokePluginConnections('demo-reclaim');
+      expect(sharedPluginConnectionCount(owner)).toBe(0);
+    } finally {
+      await host.reset();
+    }
   });
   it('projects shared pages and visibility into standard MCP tools and resource metadata', async () => {
     const { client } = await fixture();

@@ -5,6 +5,7 @@
   "openInstallFailedBody": "请手动复制安装地址在 Safari 中打开。",
   "bundleAvailableBody": "发现新版本，需要下载安装整包更新。",
   "testFlightAvailableBody": "发现新的 TestFlight 测试版本（{{version}}），请前往 TestFlight 更新。",
+  "testFlightNativeAvailableBody": "发现新的 TestFlight 测试版本（{{version}}），包含原生更新，建议前往 TestFlight 更新。",
   "releaseNotes": "\n更新内容：\n{{notes}}",
   "forcedTitle": "需要更新",
   "goUpdate": "去更新",
@@ -51,5 +52,12 @@
     "loadFailedTitle": "无法加载更新日志",
     "loadFailedBody": "请检查网络后重试。",
     "retry": "重试"
+  },
+  "testFlight": {
+    "drawerTitle": "TestFlight 新版本",
+    "nativeUpdateSubtitle": "{{version}} · 含原生更新",
+    "viewAction": "查看",
+    "dismiss": "收起更新提示",
+    "updateAvailableBadge": "有新版"
   }
 }

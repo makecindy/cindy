@@ -3,15 +3,41 @@ import assert from 'node:assert/strict';
 export default {
   name: 'privacy-screen-permission',
   entry: './fixture.tsx',
-  viewport: { width: 640, height: 600 },
-  real: 'AwayFromComputerSection and its preview failure, permission action and focus recheck.',
+  viewport: { width: 640, height: 1000 },
+  real: 'AwayFromComputerSection: its switch, the rows it reveals, the permission action and focus recheck.',
   notCovered: 'The OS permission decision and the input helper are simulated.',
-  cases: { default: { about: 'The running Cindy copy is denied access on macOS 27.3.' } },
+  cases: {
+    off: { about: 'Follow system selected: three choices for when you leave, each with one line; nothing else in the section.' },
+    default: { about: 'Choosing the privacy screen while this Cindy copy lacks access on macOS 27.3 reveals the permission notice, delay and shortcut under it; Try it now appears once access is granted.' },
+    shortcut: { about: 'Privacy screen chosen with access granted: Try it now, delay and the shortcut row with ⌃⌘L and the Touch ID and ⌃⌘Q note nested under it.' },
+  },
   async check(page, ui) {
-    await page.getByRole('button', { name: await ui.t('settings.windowBehavior.awayGuard.preview') }).click();
+    const shortcutLabel = await ui.t('settings.windowBehavior.awayGuard.shortcut.label');
+    const preview = page.getByRole('button', { name: await ui.t('settings.windowBehavior.awayGuard.preview') });
+    if (ui.case === 'shortcut') {
+      await page.getByText(shortcutLabel).waitFor();
+      await page.getByText(await ui.t('settings.windowBehavior.awayGuard.shortcut.hint')).waitFor();
+      await page.getByRole('button', { name: await ui.t('settings.windowBehavior.awayGuard.shortcut.change') }).waitFor();
+      await preview.waitFor();
+      assert.equal(await page.getByRole('alert').count(), 0);
+      await ui.capture('shortcut-row');
+      return;
+    }
+    const toggle = page.getByRole('radio', { name: await ui.t('settings.windowBehavior.awayGuard.label') });
+    await toggle.waitFor();
+    assert.equal(await page.getByText(shortcutLabel).count(), 0);
+    assert.equal(await preview.count(), 0);
+    assert.equal(await page.getByRole('alert').count(), 0);
+    assert.equal(await page.getByRole('radio', { name: await ui.t('settings.awayFromComputer.mode.system.label') }).getAttribute('aria-checked'), 'true');
+    await ui.capture('off');
+    if (ui.case === 'off') return;
+    await toggle.click();
+    assert.equal(await toggle.getAttribute('aria-checked'), 'true');
     const alert = page.getByRole('alert');
     await alert.getByText(await ui.t('settings.windowBehavior.awayGuard.permissionMissing')).waitFor();
     assert.match(await alert.innerText(), /\/Applications\/Cindy Personal\.app/);
+    await page.getByText(shortcutLabel).waitFor();
+    assert.equal(await preview.count(), 0);
     await ui.capture('permission-denied');
     await alert.getByRole('button', { name: await ui.t('regionScreenshot.permission.openSettings') }).click();
     await page.waitForFunction(() => document.documentElement.dataset.openedPermission === 'accessibility');
@@ -20,5 +46,6 @@ export default {
     await ui.emit('systemGrant');
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));
     await alert.waitFor({ state: 'hidden' });
+    await preview.waitFor();
   },
 };

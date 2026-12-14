@@ -2129,7 +2129,21 @@ export function createComputerMcpServer(
   function isTextEntryStep(name: ComputerMcpToolName, parsedData: Record<string, unknown>): boolean {
     return name === 'type_text'
       || name === 'set_value'
-      || (name === 'press_key' && isPrintableKeyPress(parsedData));
+      || (name === 'press_key' && isPrintableKeyPress(parsedData))
+      || isPasteShortcut(name, parsedData);
+  }
+
+  function isPasteShortcut(name: ComputerMcpToolName, parsedData: Record<string, unknown>): boolean {
+    const strings = (value: unknown) => Array.isArray(value)
+      ? value.filter((item): item is string => typeof item === 'string')
+      : [];
+    const keys = name === 'hotkey'
+      ? strings(parsedData.keys)
+      : name === 'press_key' && typeof parsedData.key === 'string'
+        ? [parsedData.key, ...strings(parsedData.modifiers)]
+        : [];
+    const chord = new Set(normalizedHotkeyChord(keys).split('+'));
+    return (chord.has('v') && (chord.has('cmd') || chord.has('ctrl'))) || (chord.has('insert') && chord.has('shift'));
   }
 
   function isPrintableKeyPress(parsedData: Record<string, unknown>): boolean {
@@ -2256,8 +2270,15 @@ function withoutDuplicateElements(name: string, data: unknown): unknown {
   const markdown = (data as { tree_markdown?: unknown }).tree_markdown;
   if (typeof markdown !== 'string' || markdown.trim().length === 0) return data;
   if (!('elements' in data)) return data;
-  const { elements: _elements, ...rest } = data as Record<string, unknown>;
-  return rest;
+  const { elements, ...rest } = data as Record<string, unknown>;
+  if (!Array.isArray(elements)) return rest;
+  const links: Array<{ element_index: number; url: string }> = [];
+  for (const element of elements) {
+    if (Number.isInteger(element?.element_index) && typeof element.url === 'string' && element.url.length > 0) {
+      links.push({ element_index: element.element_index, url: element.url });
+    }
+  }
+  return links.length ? { ...rest, links } : rest;
 }
 
 function withAttachedReadAdvice(data: unknown, attached: 'observation' | 'postcheck' | undefined): unknown {

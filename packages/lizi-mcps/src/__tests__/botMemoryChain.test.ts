@@ -555,6 +555,53 @@ describe('Cindy 记忆工具:账号级与项目两份之间的路由', () => {
     ]);
   });
 
+  it.each([
+    ['user', 'project', USER_MEMORY_SCOPE_KEY],
+    ['project', 'user', buildBotMemoryScopeKey(BOT_ID)],
+  ] as const)('protects %s-only memory when %s is explicitly selected', async (available, unavailable, key) => {
+    await session.cleanup();
+    session = await connectBotSession({ agentKind: 'codex', sessionId: 'single-scope', memoryScopeKey: key });
+    const existing = entry('feedback', 'keep');
+    expect(data(await call('memory_write', existing))).toMatchObject({ scope: available });
+    const filename = 'feedback_keep.md';
+    const store = await manager.getStore(key);
+    const before = await store.read(filename);
+    for (const [name, args] of [
+      ['memory_write', entry('feedback', 'new')],
+      ['memory_write', { ...existing, mode: 'update', body: 'changed' }],
+      ['memory_write', { ...existing, mode: 'append', body: 'changed' }],
+      ['memory_delete', { filename }],
+      ['memory_consolidate', { sources: [filename], target: entry('feedback', 'new') }],
+    ] as const) {
+      expect(await call(name, { ...args, scope: unavailable })).toMatchObject({ ok: false, code: 'INVALID_PARAMS' });
+      expect(await store.read(filename)).toEqual(before);
+      expect((await store.list()).map(item => item.filename)).toEqual([filename]);
+    }
+    expect(data(await call('memory_consolidate', { sources: [filename], target: entry('feedback', 'new') })))
+      .toMatchObject({ scope: available, deletedSources: [filename] });
+  });
+
+  it.each(['user', 'project'])('preflights every source before merging into %s', async (scope) => {
+    for (const side of ['user', 'project']) {
+      await call('memory_write', entry('feedback', 'shared', { scope: side, body: side }));
+    }
+    await call('memory_write', entry('feedback', 'unique', { scope }));
+    await call('memory_write', entry('feedback', 'target', { scope }));
+    const stores = await Promise.all([manager.getStore(USER_MEMORY_SCOPE_KEY), manager.getStore(PROJECT_DIR)]);
+    const snapshot = () => Promise.all(stores.map(async store => Promise.all(
+      (await store.list()).map(row => store.read(row.filename)),
+    )));
+    const before = await snapshot();
+    expect(await call('memory_consolidate', {
+      scope, sources: ['feedback_unique.md', 'feedback_shared.md'], target: entry('feedback', 'target', { body: 'changed' }),
+    })).toMatchObject({ ok: false, code: 'INVALID_PARAMS' });
+    expect(await snapshot()).toEqual(before);
+    expect(await call('memory_consolidate', {
+      scope, sources: ['feedback_unique.md', 'feedback_missing.md'], target: entry('feedback', 'target'),
+    })).toMatchObject({ ok: false, code: 'NOT_FOUND' });
+    expect(await snapshot()).toEqual(before);
+  });
+
   it('updates and consolidates indexed filenames and aliases in their existing scope', async () => {
     await call('memory_write', entry('feedback', 'style', { scope: 'user' }));
     for (const name of ['style', 'feedback_style', 'feedback_style.md']) {

@@ -800,21 +800,43 @@ impl Drop for Worker {
         }
     }
 }
-struct InputChild(std::process::Child);
+struct InputChild {
+    child: std::process::Child,
+    stdout: io::BufReader<std::process::ChildStdout>,
+}
+impl InputChild {
+    fn spawn(binary: &std::path::Path) -> Result<Self> {
+        use std::os::windows::process::CommandExt;
+        let mut child = std::process::Command::new(binary)
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()?;
+        let stdout = io::BufReader::new(child.stdout.take().ok_or_else(error)?);
+        Ok(Self { child, stdout })
+    }
+    fn read_line(&mut self, line: &mut String) -> Result<usize> {
+        self.stdout.read_line(line)
+    }
+    fn write_all(&mut self, bytes: &[u8]) -> Result<()> {
+        self.child.stdin.as_mut().ok_or_else(error)?.write_all(bytes)
+    }
+}
 impl Drop for InputChild {
     fn drop(&mut self) {
-        if let Some(mut input) = self.0.stdin.take() {
+        if let Some(mut input) = self.child.stdin.take() {
             let _ = input.write_all(b"[{\"kind\":\"release\"}]\n");
         }
         let until = Instant::now() + Duration::from_millis(500);
         while Instant::now() < until {
-            if self.0.try_wait().ok().flatten().is_some() {
+            if self.child.try_wait().ok().flatten().is_some() {
                 return;
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 pub fn worker(name: &str) -> Result<()> {
@@ -843,18 +865,9 @@ pub fn worker(name: &str) -> Result<()> {
         return denied();
     }
     let binary = std::env::current_exe()?.with_file_name("cindy-windows-desktop-input.exe");
-    use std::os::windows::process::CommandExt;
-    let mut child = InputChild(
-        std::process::Command::new(binary)
-            .creation_flags(CREATE_NO_WINDOW)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .spawn()?,
-    );
-    let mut reader = io::BufReader::new(child.0.stdout.take().ok_or_else(error)?);
+    let mut child = InputChild::spawn(&binary)?;
     let mut line = String::new();
-    reader.read_line(&mut line)?;
+    child.read_line(&mut line)?;
     if line != "ready\n" {
         return denied();
     }
@@ -865,9 +878,9 @@ pub fn worker(name: &str) -> Result<()> {
         if events.len() > 64 {
             return denied();
         }
-        child.0.stdin.as_mut().ok_or_else(error)?.write_all(&line)?;
+        child.write_all(&line)?;
         let mut acknowledgement = String::new();
-        reader.read_line(&mut acknowledgement)?;
+        child.read_line(&mut acknowledgement)?;
         if acknowledgement != "ok\n" {
             return denied();
         }

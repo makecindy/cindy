@@ -82,9 +82,9 @@ export function createPluginGroupSessionRouting(ports: Ports) {
     if (pick.kind === 'unavailable') throw providerGroupUnavailableError(pick);
     const route = routeOf(pick.member);
     const current = await ports.readRow(sessionId);
-    if (ports.ownerScope() !== owner || JSON.stringify(current) !== JSON.stringify(initial)
-      || JSON.stringify(ports.readBinding(sessionId)) !== JSON.stringify(prior)
-      || await ports.hasHistory(sessionId)) throw new Error('provider group: superseded by user action');
+    const history = await ports.hasHistory(sessionId);
+    if (history || ports.ownerScope() !== owner || JSON.stringify(current) !== JSON.stringify(initial)
+      || JSON.stringify(ports.readBinding(sessionId)) !== JSON.stringify(prior)) throw new Error('provider group: superseded by user action');
     await ports.writeBinding(sessionId, { providerId: groupProviderId, memberKey: pick.member.key });
     try {
       if (ports.ownerScope() !== owner) throw new Error('provider group: superseded by account change');

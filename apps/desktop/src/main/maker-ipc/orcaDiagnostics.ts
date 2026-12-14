@@ -1,4 +1,5 @@
 import type { OrcaExecutionDirectory } from './orcaRemoteWorkers.js';
+import type { OrcaRemoteWorkerDefault } from '@cindy/maker-shared/orca-team';
 import type { EngineKind } from '@cindy/maker-core';
 import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
@@ -200,6 +201,7 @@ export async function getOrcaWorkspaceInfoReadOnly(
   deps: OrcaDiagnosticsDeps,
   leadSessionId: string,
   listExecutionDirectory?: () => Promise<OrcaExecutionDirectory>,
+  remoteWorkerModel?: OrcaRemoteWorkerDefault,
 ): Promise<{
   ok: true;
   workflow: {
@@ -211,6 +213,7 @@ export async function getOrcaWorkspaceInfoReadOnly(
   worker_count: number;
   workers: OrcaWorkerSummary[];
   executionDirectoryAuthoritative?: true;
+  remote_worker_default?: OrcaRemoteWorkerDefault;
   execution_devices?: Array<{ device_id: string; name: string; platform: string | null; supported: boolean }>;
 }> {
   const active = await deps.readActiveTeam(leadSessionId);
@@ -229,6 +232,7 @@ export async function getOrcaWorkspaceInfoReadOnly(
     worker_count: workers.length,
     workers,
     ...(directory?.authoritative ? { executionDirectoryAuthoritative: true } : {}),
+    ...(remoteWorkerModel ? { remote_worker_default: remoteWorkerModel } : {}),
     ...(directory ? { execution_devices: directory.devices.map(device => ({
       device_id: device.deviceId,
       name: device.name,

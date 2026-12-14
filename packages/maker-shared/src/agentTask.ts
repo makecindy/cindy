@@ -14,6 +14,7 @@ export const MAPPED_REMOTE_TRANSIENT_ERROR_MARKERS = [
   'NOT_CONNECTED',
   'DEVICE_OFFLINE',
   'DEVICE_LINK_TIMEOUT',
+  'DEVICE_LINK_BUSY',
 ] as const;
 
 const RAW_REMOTE_STOP_UNREACHABLE_CODES = ['INVOKE_TIMEOUT', 'BACKPRESSURE', 'LINK_NOT_OPEN', 'PEER_RESET'] as const;
@@ -23,7 +24,6 @@ export function remoteSubagentStopFailureKind(error: unknown): 'unsupported' | '
   const record = error && typeof error === 'object' ? error as { code?: unknown; message?: unknown } : null;
   if (RAW_REMOTE_STOP_UNREACHABLE_CODES.some(code => record?.code === code)) return 'unreachable';
   const message = error instanceof Error ? error.message : String(error);
-  if (record?.code === 'DEVICE_LINK_BUSY' || /\[DEVICE_LINK_BUSY\]/.test(message)) return 'unreachable';
   if (record?.code === 'REMOTE_DISABLED' || record?.code === 'UNSUPPORTED_CAPABILITY'
     || message.includes('REMOTE_DISABLED') || message.includes('CHANNEL_NOT_ALLOWED')) return null;
   return MAPPED_REMOTE_TRANSIENT_ERROR_MARKERS

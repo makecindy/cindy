@@ -53,6 +53,22 @@ describe('plugin delivery contract', () => {
     organizationId: null, defaultInstall: false,
     currentRelease: { id: 'release-1', version: '1.0.0', sha256: 'a'.repeat(64), sizeBytes: 42,
       publishedAt: '2026-07-19T00:00:00.000Z', icon: null } };
+  it('keeps the organization-adopted mark only when it is true on a public plugin', () => {
+    const page = (plugin: Record<string, unknown>) => ({ schemaVersion: 2, plugins: [plugin], nextCursor: null });
+    expect(parseListPluginsResponse(page(candidate)).plugins[0]).not.toHaveProperty('organizationAdopted');
+    expect(parseListPluginsResponse(page({ ...candidate, organizationAdopted: true })).plugins[0]).toMatchObject({
+      scope: 'public', organizationId: null, organizationAdopted: true,
+    });
+    for (const value of [false, 'true', 1, null, {}]) {
+      expect(parseListPluginsResponse(page({ ...candidate, organizationAdopted: value })).plugins[0]).not.toHaveProperty('organizationAdopted');
+    }
+    const organization = { ...candidate, publisherKind: undefined, scope: 'organization', namespace: 'acme', organizationId: 'org-1' };
+    expect(parseListPluginsResponse(page({ ...organization, organizationAdopted: true })).plugins[0]).not.toHaveProperty('organizationAdopted');
+    const resolved = parsePluginResolveResponse({ schemaVersion: 2, removals: [],
+      results: [{ key: 'a', status: 'available', matchesQuery: true, plugin: { ...candidate, organizationAdopted: true } }] },
+      [{ key: 'a', pluginId }]);
+    expect(resolved.results[0]).toMatchObject({ status: 'available', plugin: { organizationAdopted: true } });
+  });
   it('validates the optional official model filter acknowledgement', () => {
     const page = { schemaVersion: 2, plugins: [candidate], nextCursor: null, counts: null };
     expect(parsePluginCatalogPage(page)).not.toHaveProperty('filterApplied');
@@ -71,6 +87,16 @@ describe('plugin delivery contract', () => {
       expect(() => parsePluginCatalogPage({ ...page, counts: { ...counts, ...change } })).toThrow();
     expect(() => parsePluginCatalogPage({ ...page, removals: [] })).toThrow();
     expect(() => parsePluginCatalogPage({ ...page, counts: { ...page.counts, all: 1 } })).toThrow();
+  });
+  it('reads the separate count of marketplace plugins an organization added as a subset of public', () => {
+    const page = { schemaVersion: 2, plugins: [candidate], nextCursor: null,
+      counts: { all: 4, public: 3, organization: 1, personal: 0 } };
+    expect(parsePluginCatalogPage(page).counts).not.toHaveProperty('organizationAdopted');
+    for (const organizationAdopted of [0, 3])
+      expect(parsePluginCatalogPage({ ...page, counts: { ...page.counts, organizationAdopted } }).counts)
+        .toEqual({ ...page.counts, organizationAdopted });
+    for (const organizationAdopted of [-1, 1.5, '1', null, 4])
+      expect(() => parsePluginCatalogPage({ ...page, counts: { ...page.counts, organizationAdopted } })).toThrow();
   });
   it('reads all eligible public recommendations only with public publisher opt-in', () => {
     const response = { schemaVersion: 2, windowStart: '2026-11-08T08:35:00.000Z', windowEnd: '2026-11-09T08:35:00.000Z', plugins: [candidate] };
@@ -380,7 +406,7 @@ describe('plugin delivery contract', () => {
     expect(response.plugin.currentRelease.manifest.slots).toEqual(['tool', 'vendor-runtime']);
   });
 
-  it('allows oidc-token only in organization Plugin details', () => {
+  it('allows oidc-token in organization and public Plugin details, never personal', () => {
     const plugin = {
       id: pluginId,
       ghostId: oidcManifest.id,
@@ -404,14 +430,32 @@ describe('plugin delivery contract', () => {
         plugin: { ...plugin, scope: 'organization', organizationId: 'org-1' },
       }).plugin.scope,
     ).toBe('organization');
-    for (const scope of ['public', 'personal'] as const) {
-      expect(() =>
+    const publicDetail = parseGetPluginResponse({
+      schemaVersion: PLUGIN_API_SCHEMA_VERSION,
+      plugin: { ...plugin, scope: 'public', organizationId: null },
+    }).plugin;
+    expect(publicDetail.scope).toBe('public');
+    expect(publicDetail).not.toHaveProperty('organizationAdopted');
+    expect(
+      parseGetPluginResponse({
+        schemaVersion: PLUGIN_API_SCHEMA_VERSION,
+        plugin: { ...plugin, scope: 'public', organizationId: null, organizationAdopted: true },
+      }).plugin,
+    ).toMatchObject({ scope: 'public', organizationAdopted: true });
+    for (const organizationAdopted of [false, 1, 'true', null]) {
+      expect(
         parseGetPluginResponse({
           schemaVersion: PLUGIN_API_SCHEMA_VERSION,
-          plugin: { ...plugin, scope, organizationId: null },
-        }),
-      ).toThrow(/currentRelease\.manifest.*oidc-token.*organization scope/);
+          plugin: { ...plugin, scope: 'public', organizationId: null, organizationAdopted },
+        }).plugin,
+      ).not.toHaveProperty('organizationAdopted');
     }
+    expect(() =>
+      parseGetPluginResponse({
+        schemaVersion: PLUGIN_API_SCHEMA_VERSION,
+        plugin: { ...plugin, scope: 'personal', organizationId: null },
+      }),
+    ).toThrow(/currentRelease\.manifest.*oidc-token.*personal scope/);
   });
 
   it('keeps availability separate from default installation', () => {

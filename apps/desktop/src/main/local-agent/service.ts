@@ -16,7 +16,6 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
 import {
   formatLocalAgentConnectionCode,
-  type LocalAgentConnection,
   type LocalAgentDeveloperConnection,
   type LocalAgentInstanceInfo,
 } from '../../shared/localAgent.js';
@@ -32,6 +31,7 @@ import { localAgentMessage } from './messages.js';
 import { createLocalAgentGroupRouteResolver } from './groupRoute.js';
 import { listProviderGroups } from '../provider-group/store.js';
 
+import { createLocalAgentSettingsCore } from './settingsCore.js';
 import { confirmLocalAgent, cancelLocalAgentConfirmations } from './confirmation.js';
 
 const log = createLogger('local-agent');
@@ -319,89 +319,10 @@ async function settingsOperation<T>(action: () => Promise<T>): Promise<T> {
   }
 }
 
-export async function localAgentConnections(
-  assertCaller = () => {},
-): Promise<LocalAgentConnection[]> {
-  return settingsOperation(async () => {
-    if (!current && startupFailure) throw startupFailure;
-    const server = current ? await current : undefined;
-    assertCaller();
-    return server?.connections() ?? [];
-  });
-}
-
-export async function revokeLocalAgentConnections(
-  connectionId?: unknown,
-  assertCaller = () => {},
-): Promise<boolean> {
-  if (
-    connectionId !== undefined &&
-    (typeof connectionId !== 'string' || !connectionId || connectionId.length > 128)
-  ) {
-    throwIpcError('INVALID_PARAMS', t('localAgent.invalidConnection'));
-  }
-  return settingsOperation(async () => {
-    const owner = activeOwnerScopeKey();
-    const pendingServer = current;
-    const server = pendingServer ? await pendingServer : undefined;
-    assertCaller();
-    if (owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) return false;
-    if (!server) return false;
-    const selected =
-      connectionId === undefined
-        ? undefined
-        : server.connections().find((connection) => connection.id === connectionId);
-    if (connectionId !== undefined && !selected) return false;
-    const approved = await confirmLocalAgent({
-      title: t('localAgent.title'),
-      message: selected
-        ? t('localAgent.revokeOneMessage').replaceAll('{{app}}', () => selected.name)
-        : t('localAgent.revokeMessage'),
-      detail: selected ? t('localAgent.revokeOneDetail') : t('localAgent.revokeDetail'),
-      cancelText: t('localAgent.cancel'),
-      confirmText: t('localAgent.revoke'),
-    });
-    assertCaller();
-    if (
-      !approved ||
-      owner !== activeOwnerScopeKey() ||
-      isAppSessionBoundaryPending() ||
-      current !== pendingServer
-    )
-      return false;
-    if (selected) return server.revoke(selected.id);
-    await server.revokeAll();
-    return true;
-  });
-}
-
-export async function setLocalAgentCreateVisibleSessions(
-  connectionId: unknown,
-  enabled: unknown,
-  assertCaller = () => {},
-): Promise<boolean> {
-  if (
-    typeof connectionId !== 'string' ||
-    !connectionId ||
-    connectionId.length > 128 ||
-    typeof enabled !== 'boolean'
-  )
-    throwIpcError('INVALID_PARAMS', t('localAgent.invalidConnection'));
-  return settingsOperation(async () => {
-    const owner = activeOwnerScopeKey();
-    const pendingServer = current;
-    const server = pendingServer ? await pendingServer : undefined;
-    assertCaller();
-    if (
-      !server ||
-      current !== pendingServer ||
-      owner !== activeOwnerScopeKey() ||
-      isAppSessionBoundaryPending()
-    )
-      return false;
-    return server.setCreateVisibleSessions(connectionId, enabled);
-  });
-}
+export const { localAgentConnections, revokeLocalAgentConnections, setLocalAgentCreateVisibleSessions } = createLocalAgentSettingsCore({
+  current: () => current, startupFailure: () => startupFailure, owner: activeOwnerScopeKey,
+  boundaryPending: isAppSessionBoundaryPending, confirm: confirmLocalAgent, operation: settingsOperation, t,
+});
 
 export async function disposeLocalAgentHost(): Promise<void> {
   installEpoch += 1;

@@ -1,8 +1,11 @@
+import { promises as fs } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { BrowserControlRuntime } from '@cindy/browser-control-runtime';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { createBrowserMcpServer } from './server.js';
 import { INLINE_IMAGE_TARGET_BYTES, type BrowserMcpDeps } from '../types.js';
@@ -2459,7 +2462,7 @@ describe('browser · batch, cdp and target-tailored rules', () => {
   it('returns only the active target\'s rules and says so when the target changes afterwards', async () => {
     let backend: 'external' | 'user-browser' | undefined;
     const h = await scripted(() => ({ data: { backend } }), { getBackendKind: () => backend as 'external' });
-    const rules = async () => JSON.parse(((await h.client.callTool({ name: 'list_tools', arguments: { category: 'browser' } }))
+    const rules = async () => JSON.parse(((await h.client.callTool({ name: 'list_tools', arguments: { topic: 'all' } }))
       .content as Array<{ text: string }>)[0].text).rules['browser-workflow'] as string;
     try {
       const all = await rules();
@@ -2479,5 +2482,601 @@ describe('browser · batch, cdp and target-tailored rules', () => {
       expect(own).not.toContain('proxyAllowedHostnames');
       expect((await h.invoke({ action: 'status' })).body.rulesHint).toBeUndefined();
     } finally { await h.cleanup(); }
+  });
+
+  const listTools = async (client: Awaited<ReturnType<typeof scripted>>['client'], args: Record<string, unknown>) => {
+    const r = await client.callTool({ name: 'list_tools', arguments: args });
+    const text = (r.content as Array<{ text: string }>)[0].text;
+    return { isError: r.isError === true, bytes: Buffer.byteLength(text), body: JSON.parse(text) };
+  };
+
+  it.each([undefined, 'external', 'rsb-webview', 'user-browser'] as const)(
+    'answers list_tools in one call with the browser tool, core rules and topics under 4 KB (%s)', async (backend) => {
+      const h = await scripted(() => undefined, backend ? { getBackendKind: () => backend } : {});
+      try {
+        for (const args of [{}, { category: 'browser' }, { name: 'browser' }]) {
+          const { isError, bytes, body } = await listTools(h.client, args);
+          expect(isError).toBe(false);
+          expect(bytes).toBeLessThan(4096);
+          expect(body).not.toHaveProperty('categories');
+          expect(body.tools.map((tool: { name: string }) => tool.name)).toEqual(['browser']);
+          expect(body.rules['browser-workflow']).toContain('batch');
+          expect(body.rules['browser-workflow']).toContain('scroll');
+          expect(body.rules['browser-workflow']).not.toContain('<!--');
+          expect(Object.keys(body.topics)).toEqual(expect.arrayContaining(['recipes', 'login', 'proxy', 'upload', 'network', 'backends']));
+        }
+        expect(h.calls).toEqual([]);
+      } finally { await h.cleanup(); }
+    },
+  );
+
+  it('serves every listed topic on demand, tailored to the active browser', async () => {
+    let backend: 'external' | 'user-browser' = 'external';
+    const h = await scripted(() => undefined, { getBackendKind: () => backend });
+    try {
+      const { body: index } = await listTools(h.client, {});
+      for (const topic of Object.keys(index.topics)) {
+        const { body } = await listTools(h.client, { topic });
+        expect(body).toMatchObject({ ok: true, topic });
+        expect(body.rules['browser-workflow'].trim().length).toBeGreaterThan(80);
+        expect(body.rules['browser-workflow']).not.toContain('<!--');
+      }
+      expect((await listTools(h.client, { topic: 'proxy' })).body.rules['browser-workflow']).toContain('proxyAllowedHostnames');
+      backend = 'user-browser';
+      const proxy = (await listTools(h.client, { topic: 'proxy' })).body.rules['browser-workflow'];
+      expect(proxy).not.toContain('proxyAllowedHostnames');
+      expect(proxy).toContain('external');
+      expect((await listTools(h.client, { topic: 'upload' })).body.rules['browser-workflow']).toContain('1 GB');
+      const unknown = await listTools(h.client, { name: 'navigate' });
+      expect(unknown.isError).toBe(true);
+      expect(unknown.body).toMatchObject({ ok: false, errorCode: 'UNKNOWN_TOOL', data: { available: ['browser'] } });
+    } finally { await h.cleanup(); }
+  });
+
+  it('moves a flat extract selector and limit into the spec instead of silently returning one record', async () => {
+    const h = await scripted(() => ({ data: { result: { ok: true, count: 0, records: [] } } }));
+    const sent = () => (h.calls.at(-1)!.request as { domRead: { extract: unknown } }).domRead.extract;
+    try {
+      expect((await h.invoke({ action: 'extract', targetId: 't1', selector: 'article', limit: 14, fields: { title: 'h2' } })).isError).toBe(false);
+      expect(sent()).toEqual({ fields: { title: 'h2' }, from: 'article', limit: 14, multiple: true });
+      await h.invoke({ action: 'extract', targetId: 't1', itemSelector: 'li', list: true, fields: { name: 'a' } });
+      expect(sent()).toEqual({ fields: { name: 'a' }, from: 'li', multiple: true });
+      await h.invoke({ action: 'extract', targetId: 't1', selector: 'main', limit: 3, extract: { fields: { name: 'a' } } });
+      expect(sent()).toEqual({ fields: { name: 'a' }, from: 'main', limit: 3, multiple: true });
+      await h.invoke({ action: 'extract', targetId: 't1', selector: 'main', fields: { name: 'a' } });
+      expect(sent()).toEqual({ fields: { name: 'a' }, from: 'main' });
+    } finally { await h.cleanup(); }
+  });
+
+  it.each([
+    ['from', 'from', { from: 'aside' }],
+    ['selector', 'from', { selector: 'aside' }],
+    ['itemSelector', 'from', { itemSelector: 'li' }],
+    ['limit', 'limit', { limit: 3 }],
+    ['fields', 'fields', { fields: { name: 'p' } }],
+    ['multiple', 'multiple', { multiple: false }],
+    ['list', 'multiple', { list: false }],
+  ] as const)('points out duplicate extract parameter %s without dispatching', async (key, field, flat) => {
+    const h = await scripted(() => undefined);
+    try {
+      const conflict = await h.invoke({ action: 'extract', targetId: 't1', ...flat,
+        extract: { from: 'main', fields: { name: 'a' }, limit: 5, multiple: true } });
+      expect(conflict.isError).toBe(true);
+      expect(conflict.body).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS', data: {
+        validation_errors: [{ path: ['extract', field], message: `外层 ${key} 与已指定的 extract.${field} 冲突,请只保留一处` }],
+      } });
+      expect(h.calls).toHaveLength(0);
+    } finally { await h.cleanup(); }
+  });
+
+  it('rejects conflicting flat extract aliases in a batch before any step dispatches', async () => {
+    const h = await scripted(() => undefined);
+    try {
+      const conflict = await h.invoke({ action: 'batch', targetId: 't1', steps: [
+        { action: 'tabs' }, { action: 'extract', from: 'main', itemSelector: 'li', fields: { name: 'a' } },
+      ] });
+      expect(conflict.isError).toBe(true);
+      expect(conflict.body.message).toContain('steps[1]');
+      expect(conflict.body.message).toContain('itemSelector 与已指定的 extract.from 冲突');
+      expect(conflict.body.message).toContain('整批未执行');
+      expect(h.calls).toHaveLength(0);
+    } finally { await h.cleanup(); }
+  });
+
+  it('accepts snapshot options inside afterSnapshot and forwards them to the post-action snapshot', async () => {
+    const h = await scripted(() => undefined);
+    try {
+      const { isError } = await h.invoke({ action: 'act', targetId: 't1', request: { kind: 'click', ref: 'e1' },
+        afterSnapshot: { compact: false, refs: 'role', limit: 50, selector: 'main' } });
+      expect(isError).toBe(false);
+      expect(h.calls.find((request) => request.action === 'snapshot')).toMatchObject({ compact: false, refs: 'role', limit: 50, selector: 'main' });
+    } finally { await h.cleanup(); }
+  });
+
+  it('hands an outer batch afterSnapshot to a last step that supports it, and explains when it cannot', async () => {
+    const h = await scripted(() => undefined);
+    try {
+      const { isError, body } = await h.invoke({ action: 'batch', targetId: 't1', afterSnapshot: { maxChars: 500 }, steps: [
+        { action: 'act', request: { kind: 'type', ref: 'e1', text: 'Ada' } },
+        { action: 'act', request: { kind: 'click', ref: 'e2' } },
+      ] });
+      expect(isError).toBe(false);
+      expect(body.steps[1].afterSnapshot).toMatchObject({ ok: true });
+      expect(h.calls.filter((request) => request.action === 'snapshot')).toEqual([expect.objectContaining({ targetId: 't1', maxChars: 500 })]);
+      for (const steps of [
+        [{ action: 'act', request: { kind: 'click', ref: 'e2' } }, { action: 'extract', extract: { fields: { t: 'h1' } } }],
+        [{ action: 'act', request: { kind: 'click', ref: 'e2' }, afterSnapshot: {} }],
+      ]) {
+        const before = h.calls.length;
+        const refused = await h.invoke({ action: 'batch', targetId: 't1', afterSnapshot: {}, steps });
+        expect(refused.isError).toBe(true);
+        expect(refused.body.message).toContain('最后一步');
+        expect(h.calls).toHaveLength(before);
+      }
+    } finally { await h.cleanup(); }
+  });
+
+  it('accepts expression for evaluate and list_tabs for tabs instead of rejecting the call', async () => {
+    const h = await scripted(() => ({ data: { tabs: [] } }));
+    try {
+      expect((await h.invoke({ action: 'act', targetId: 't1', request: { kind: 'evaluate', expression: 'document.title' } })).isError).toBe(false);
+      expect(h.calls[0]).toMatchObject({ action: 'act', request: { kind: 'evaluate', fn: 'document.title' } });
+      expect((h.calls[0].request as Record<string, unknown>).expression).toBeUndefined();
+      for (const action of ['list_tabs', 'list']) {
+        const { isError, body } = await h.invoke({ action });
+        expect(isError).toBe(false);
+        expect(body.action).toBe('tabs');
+      }
+    } finally { await h.cleanup(); }
+  });
+
+  it('accepts all tabs aliases in a batch without requiring a target tab', async () => {
+    const h = await scripted(() => ({ data: { tabs: [] } }));
+    try {
+      const { isError, body } = await h.invoke({ action: 'batch', steps: [
+        { action: 'list' }, { action: 'list_tabs' }, { action: 'listTabs' },
+      ] });
+      expect(isError).toBe(false);
+      expect(body.completed).toBe(3);
+      expect(body.steps.map((step: { action: string }) => step.action)).toEqual(['tabs', 'tabs', 'tabs']);
+      expect(h.calls.map(call => call.action)).toEqual(['tabs', 'tabs', 'tabs']);
+    } finally { await h.cleanup(); }
+  });
+
+  it('sends a script-free scroll to the browser and rejects ambiguous or empty distances before dispatch', async () => {
+    const h = await scripted(() => undefined, { backendCapabilities: () => ({ evaluate: false }) });
+    try {
+      const { isError } = await h.invoke({ action: 'act', targetId: 't1', request: { kind: 'scroll', direction: 'up', pixels: 300, ref: 'e4' } });
+      expect(isError).toBe(false);
+      expect(h.calls[0]).toMatchObject({ action: 'act', targetId: 't1', request: { kind: 'scroll', direction: 'up', pixels: 300, ref: 'e4' } });
+      for (const args of [
+        { request: { kind: 'scroll', direction: 'down', deltaY: 100 } },
+        { request: { kind: 'scroll', deltaX: 0, deltaY: 0 } },
+        { request: { kind: 'scroll', deltaY: 20_001 } },
+        { request: { kind: 'scroll', query: { role: 'list' } } },
+        { request: { kind: 'scroll' }, frame: 'f1' },
+      ]) {
+        const refused = await h.invoke({ action: 'act', targetId: 't1', ...args });
+        expect(refused.isError).toBe(true);
+        expect(JSON.stringify(refused.body)).toMatch(/scroll|deltaY/);
+      }
+      expect(h.calls).toHaveLength(1);
+    } finally { await h.cleanup(); }
+  });
+
+  it('reports the failed step error code at the top of a batch result', async () => {
+    const h = await scripted((request) => (request.request as { kind?: string } | undefined)?.kind === 'click'
+      ? { ok: false, errorCode: 'BROWSER_RUNTIME_ACTION_FAILED', message: 'STALE_REF: take a new snapshot', data: { error: 'STALE_REF' } }
+      : undefined);
+    try {
+      const { body } = await h.invoke({ action: 'batch', targetId: 't1', steps: [
+        { action: 'act', request: { kind: 'type', ref: 'e1', text: 'Ada' } },
+        { action: 'act', request: { kind: 'click', ref: 'e2' } },
+      ] });
+      expect(body).toMatchObject({ ok: false, errorCode: 'BROWSER_RUNTIME_ACTION_FAILED', failedStep: 1 });
+      expect(body.steps[1].data.error).toBe('STALE_REF');
+    } finally { await h.cleanup(); }
+  });
+
+  it('keeps the browser error code and reason when every read fails', async () => {
+    const failure = { ok: false, errorCode: 'BROWSER_RUNTIME_ACTION_FAILED', message: 'ADDRESS_UNVERIFIED: See reason.',
+      data: { error: 'ADDRESS_UNVERIFIED', reason: 'the tab now shows another address' } };
+    const opened = await scripted((request) => request.action === 'open' ? failure : undefined);
+    try {
+      const { isError, body } = await opened.invoke({ action: 'read', url: 'https://a.test/' });
+      expect(isError).toBe(true);
+      expect(body).toMatchObject({ ok: false, errorCode: 'BROWSER_RUNTIME_ACTION_FAILED',
+        data: { error: 'ADDRESS_UNVERIFIED', reason: 'the tab now shows another address' } });
+      expect(body.pages[0]).toMatchObject({ ok: false, errorCode: 'BROWSER_RUNTIME_ACTION_FAILED', error: 'ADDRESS_UNVERIFIED',
+        reason: 'the tab now shows another address' });
+    } finally { await opened.cleanup(); }
+    const reading = await scripted((request) => {
+      if (!isPageText(request)) return undefined;
+      const spec = (request.request as { domRead: { text: { maxChars?: number } } }).domRead.text;
+      return spec.maxChars === 200 ? pageText('https://a.test/', 'complete', 'Probe text') : failure;
+    });
+    try {
+      const { isError, body } = await reading.invoke({ action: 'read', targetId: 't1' });
+      expect(isError).toBe(true);
+      expect(body).toMatchObject({ ok: false, errorCode: 'BROWSER_RUNTIME_ACTION_FAILED', data: { error: 'ADDRESS_UNVERIFIED' } });
+      expect(body.pages[0]).toMatchObject({ ok: false, targetId: 't1', error: 'ADDRESS_UNVERIFIED', reason: 'the tab now shows another address' });
+    } finally { await reading.cleanup(); }
+  });
+});
+
+describe('browser action: render (stateless offscreen screenshot)', () => {
+  async function invokeRaw(
+    h: Awaited<ReturnType<typeof makeHarness>>,
+    args: Record<string, unknown>,
+  ) {
+    const res = await h.client.callTool({ name: 'call_tool', arguments: { name: 'browser', args } });
+    const blocks = res.content as Array<
+      | { type: 'text'; text: string }
+      | { type: 'image'; data: string; mimeType: string }
+    >;
+    const textBlock = blocks.find((b): b is { type: 'text'; text: string } => b.type === 'text');
+    const images = blocks.filter(
+      (b): b is { type: 'image'; data: string; mimeType: string } => b.type === 'image',
+    );
+    return {
+      isError: res.isError === true,
+      body: textBlock ? JSON.parse(textBlock.text) : null,
+      images,
+    };
+  }
+
+  it('inlines local assets from htmlPath, works regardless of user-browser backend, and never invokes getRuntime', async () => {
+    const workdir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-browser-render-'));
+    try {
+      await fs.writeFile(path.join(workdir, 'theme.css'), 'body { color: #111; }', 'utf8');
+      await fs.writeFile(
+        path.join(workdir, 'index.html'),
+        '<!doctype html><html><head><link rel="stylesheet" href="./theme.css"></head><body><h1>Hi</h1><img src="https://cdn.example.test/x.png"></body></html>',
+        'utf8',
+      );
+
+      let capturedInput: unknown;
+      const h = await makeHarness({
+        getBackendKind: () => 'user-browser',
+        getRuntime: () => {
+          throw new Error('render must never call getRuntime()');
+        },
+        getSessionContext: () => ({ agentKind: 'claude-code', workingDir: workdir }),
+        renderHtmlScreenshot: async (input) => {
+          capturedInput = input;
+          return {
+            shots: [
+              {
+                buffer: Buffer.from('png-ok'),
+                mimeType: 'image/png',
+                width: 1280,
+                height: 800,
+                deviceScaleFactor: 1,
+              },
+            ],
+            fontsReady: true,
+            blockedRequests: 1,
+          };
+        },
+      });
+      try {
+        const res = await invokeRaw(h, { action: 'render', htmlPath: 'index.html' });
+        expect(res.isError).toBe(false);
+        expect(res.body).toMatchObject({
+          ok: true,
+          action: 'render',
+          fontsReady: true,
+          blockedRequests: 1,
+          shots: [{ index: 0, mimeType: 'image/png', width: 1280, height: 800, deviceScaleFactor: 1 }],
+        });
+        expect(res.body.warning).toContain('拦截了 1 条');
+        expect(res.images).toHaveLength(1);
+        expect(Buffer.from(res.images[0]!.data, 'base64').toString('utf8')).toBe('png-ok');
+
+        const sent = capturedInput as { source: { kind: string; htmlBytes: Buffer } };
+        expect(sent.source.kind).toBe('html');
+        const html = sent.source.htmlBytes.toString('utf8');
+        expect(html).toContain(
+          `data:text/css;base64,${Buffer.from('body { color: #111; }', 'utf8').toString('base64')}`,
+        );
+        expect(html).toContain('https://cdn.example.test/x.png');
+      } finally {
+        await h.cleanup();
+      }
+    } finally {
+      await fs.rm(workdir, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects non-loopback/file/credentialed URLs, htmlPath traversal, and file:// references inside HTML', async () => {
+    const workdir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-browser-render-sec-'));
+    try {
+      await fs.writeFile(
+        path.join(workdir, 'bad.html'),
+        '<html><body><img src="file:///etc/passwd"></body></html>',
+        'utf8',
+      );
+      let renderCalled = 0;
+      const h = await makeHarness({
+        getSessionContext: () => ({ agentKind: 'claude-code', workingDir: workdir }),
+        renderHtmlScreenshot: async () => {
+          renderCalled += 1;
+          return {
+            shots: [{ buffer: Buffer.from('ok'), mimeType: 'image/png', width: 100, height: 100, deviceScaleFactor: 1 }],
+            fontsReady: true,
+            blockedRequests: 0,
+          };
+        },
+      });
+      try {
+        for (const args of [
+          { action: 'render', url: 'https://example.com/' },
+          { action: 'render', url: 'file:///tmp/page.html' },
+          { action: 'render', url: 'http://user:pass@127.0.0.1:3000/' },
+          { action: 'render', url: 'http://192.168.1.5:3000/' },
+          { action: 'render', htmlPath: '../outside.html' },
+          { action: 'render', htmlPath: 'bad.html' },
+          { action: 'render', html: '<img src="file:///etc/passwd">' },
+          { action: 'render', html: '<p>a</p>', url: 'http://127.0.0.1:3000/' },
+          { action: 'render' },
+        ]) {
+          const res = await invokeRaw(h, args);
+          expect(res.isError).toBe(true);
+        }
+        expect(renderCalled).toBe(0);
+
+        for (const url of ['http://127.0.0.1:3000/', 'http://localhost:5173/app', 'http://[::1]:8080/']) {
+          const res = await invokeRaw(h, { action: 'render', url });
+          expect(res.isError).toBe(false);
+        }
+        expect(renderCalled).toBe(3);
+      } finally {
+        await h.cleanup();
+      }
+    } finally {
+      await fs.rm(workdir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['file', 'inline with workdir', 'inline without workdir'] as const)(
+    'rejects external script sources before rendering %s HTML and suggests a loopback preview',
+    async (inputKind) => {
+      const workdir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-browser-render-script-'));
+      const renderHtmlScreenshot = vi.fn(async () => {
+        throw new Error('must reject external scripts before invoking the renderer');
+      });
+      const h = await makeHarness({
+        getSessionContext: inputKind === 'inline without workdir'
+          ? undefined
+          : () => ({ agentKind: 'claude-code', workingDir: workdir }),
+        renderHtmlScreenshot,
+      });
+      try {
+        for (const html of [
+          '<ScRiPt type="module"\nSrC = ./app.js></ScRiPt>',
+          '<script defer src="https://cdn.example.test/app.js"></script>',
+        ]) {
+          if (inputKind === 'file') await fs.writeFile(path.join(workdir, 'index.html'), html);
+          const res = await invokeRaw(h, {
+            action: 'render',
+            ...(inputKind === 'file' ? { htmlPath: 'index.html' } : { html }),
+          });
+          expect(res.isError).toBe(true);
+          expect(res.images).toHaveLength(0);
+          expect(res.body).toMatchObject({ errorCode: 'PATH_NOT_ALLOWED' });
+          expect(res.body.message).toContain('<script src>');
+          expect(res.body.message).toContain('本机 HTTP 预览');
+          expect(res.body.message).toContain('http://127.0.0.1:');
+          expect(res.body.message).toContain('url');
+        }
+        expect(renderHtmlScreenshot).not.toHaveBeenCalled();
+      } finally {
+        await h.cleanup();
+        await fs.rm(workdir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('passes inline scripts and inert script-like markup through to the renderer', async () => {
+    const html = [
+      '<!-- <script src="comment.js"></script> -->',
+      '<template><script src="template.js"></script></template>',
+      '<textarea><script src="text.js"></script></textarea>',
+      '<script data-note="src=example.js > inline">const markup = \'<script src="string.js">\';</script>',
+    ].join('');
+    const h = await makeHarness({
+      renderHtmlScreenshot: async (input) => {
+        expect(input.source.kind).toBe('html');
+        if (input.source.kind === 'html') expect(Buffer.from(input.source.htmlBytes).toString('utf8')).toBe(html);
+        return {
+          shots: [{ buffer: Buffer.from('ok'), mimeType: 'image/png', width: 100, height: 100, deviceScaleFactor: 1 }],
+          fontsReady: true,
+          blockedRequests: 0,
+        };
+      },
+    });
+    try {
+      expect((await invokeRaw(h, { action: 'render', html })).isError).toBe(false);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it('supports multi-shot outPath writes, duplicate/extension checks, and inline compression while saving uncompressed bytes', async () => {
+    const workdir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-browser-render-out-')));
+    try {
+      const writes = new Map<string, Buffer>();
+      const bigBytes = Buffer.alloc(INLINE_IMAGE_TARGET_BYTES + 2048, 0x41);
+      const h = await makeHarness({
+        getSessionContext: () => ({ agentKind: 'claude-code', workingDir: workdir }),
+        writeRenderOutput: async ({ path: absPath, data }) => {
+          await fs.mkdir(path.dirname(absPath), { recursive: true });
+          await fs.writeFile(absPath, data);
+          writes.set(absPath, Buffer.from(data));
+        },
+        compressInlineImage: async (_buf, _mime) => ({
+          buffer: Buffer.from('small-jpeg'),
+          mime: 'image/jpeg',
+        }),
+        renderHtmlScreenshot: async (input) => ({
+          shots: input.shots.map((spec) => ({
+            ...(spec.name ? { name: spec.name } : {}),
+            buffer: spec.type === 'png' ? bigBytes : Buffer.from('jpg-ok'),
+            mimeType: spec.type === 'jpeg' ? 'image/jpeg' : 'image/png',
+            width: Math.round(spec.viewport.width * spec.deviceScaleFactor),
+            height: Math.round(spec.viewport.height * spec.deviceScaleFactor),
+            deviceScaleFactor: spec.deviceScaleFactor,
+          })),
+          fontsReady: true,
+          blockedRequests: 0,
+        }),
+      });
+      try {
+        expect(
+          (await invokeRaw(h, { action: 'render', html: '<p>x</p>', type: 'jpeg', outPath: 'a.png' })).isError,
+        ).toBe(true);
+        expect(
+          (await invokeRaw(h, {
+            action: 'render',
+            html: '<p>x</p>',
+            shots: [{ outPath: 'same.png' }, { outPath: 'same.png' }],
+          })).isError,
+        ).toBe(true);
+
+        const ok = await invokeRaw(h, {
+          action: 'render',
+          html: '<p>hi</p>',
+          shots: [
+            { name: 'desktop', viewport: { width: 1280, height: 800 }, outPath: 'shots/desktop.png' },
+            { name: 'mobile', viewport: { width: 390, height: 844 }, type: 'jpeg', outPath: 'shots/mobile.jpg' },
+          ],
+        });
+        expect(ok.isError).toBe(false);
+        expect(ok.images).toHaveLength(2);
+        expect(ok.images[0]).toMatchObject({ mimeType: 'image/jpeg' });
+        expect(ok.body.shots[0]).toMatchObject({
+          name: 'desktop',
+          mimeType: 'image/jpeg',
+          originalBytes: bigBytes.byteLength,
+        });
+        const desktopAbs = path.join(workdir, 'shots', 'desktop.png');
+        expect(writes.get(desktopAbs)?.byteLength).toBe(bigBytes.byteLength);
+
+        const noOverwrite = await invokeRaw(h, {
+          action: 'render',
+          html: '<p>hi</p>',
+          outPath: 'shots/desktop.png',
+        });
+        expect(noOverwrite.isError).toBe(true);
+      } finally {
+        await h.cleanup();
+      }
+    } finally {
+      await fs.rm(workdir, { recursive: true, force: true });
+    }
+  });
+
+  it('validates all inline shots before writing any outPath and reports earlier savedShots on write failure', async () => {
+    const workdir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-browser-render-atomic-')));
+    try {
+      const writes: string[] = [];
+      const bigBytes = Buffer.alloc(INLINE_IMAGE_TARGET_BYTES + 2048, 0x42);
+      let secondShotOversized = true;
+      let failSecondWrite = false;
+
+      const h = await makeHarness({
+        getSessionContext: () => ({ agentKind: 'claude-code', workingDir: workdir }),
+        writeRenderOutput: async ({ path: absPath, data }) => {
+          if (failSecondWrite && writes.length === 1) {
+            throw new Error('disk full');
+          }
+          await fs.mkdir(path.dirname(absPath), { recursive: true });
+          await fs.writeFile(absPath, data);
+          writes.push(absPath);
+        },
+        renderHtmlScreenshot: async () => ({
+          shots: [
+            { buffer: Buffer.from('first-ok'), mimeType: 'image/png', width: 400, height: 300, deviceScaleFactor: 1 },
+            {
+              buffer: secondShotOversized ? bigBytes : Buffer.from('second-ok'),
+              mimeType: 'image/png',
+              width: 400,
+              height: 300,
+              deviceScaleFactor: 1,
+            },
+          ],
+          fontsReady: true,
+          blockedRequests: 0,
+        }),
+      });
+      try {
+        const failed = await invokeRaw(h, {
+          action: 'render',
+          html: '<p>hi</p>',
+          shots: [{ outPath: 'a.png' }, { outPath: 'b.png' }],
+        });
+        expect(failed.isError).toBe(true);
+        expect(failed.body.errorCode).toBe('BROWSER_SCREENSHOT_COMPRESSION_UNAVAILABLE');
+        expect(writes).toEqual([]);
+
+        secondShotOversized = false;
+        const retried = await invokeRaw(h, {
+          action: 'render',
+          html: '<p>hi</p>',
+          shots: [{ outPath: 'a.png' }, { outPath: 'b.png' }],
+        });
+        expect(retried.isError).toBe(false);
+        expect(writes).toHaveLength(2);
+
+        writes.length = 0;
+        failSecondWrite = true;
+        const writeErr = await invokeRaw(h, {
+          action: 'render',
+          html: '<p>hi</p>',
+          shots: [{ outPath: 'c.png' }, { outPath: 'd.png' }],
+        });
+        expect(writeErr.isError).toBe(true);
+        expect(writeErr.body.errorCode).toBe('BROWSER_RENDER_FAILED');
+        expect(writeErr.body.savedShots).toEqual([
+          expect.objectContaining({
+            index: 0,
+            saved: expect.objectContaining({ relativePath: 'c.png' }),
+          }),
+        ]);
+      } finally {
+        await h.cleanup();
+      }
+    } finally {
+      await fs.rm(workdir, { recursive: true, force: true });
+    }
+  });
+
+  it('forbids render inside batch, rejects render-only args on other actions, and advertises render in guidance', async () => {
+    const h = await makeHarness();
+    try {
+      const tools = await h.client.listTools();
+      const callToolDesc = tools.tools.find((t) => t.name === 'call_tool')?.description ?? '';
+      expect(callToolDesc).toContain('action:"render"');
+
+      const rules = JSON.parse(
+        ((await h.client.callTool({ name: 'list_tools', arguments: { category: 'browser' } }))
+          .content as Array<{ text: string }>)[0]!.text,
+      ).rules['browser-workflow'] as string;
+      expect(rules).toContain('action: "render"');
+
+      const batchRes = await invokeRaw(h, {
+        action: 'batch',
+        steps: [{ action: 'render', html: '<p>x</p>' }],
+      });
+      expect(batchRes.isError).toBe(true);
+
+      const leaked = await invokeRaw(h, {
+        action: 'status',
+        htmlPath: 'index.html',
+      });
+      expect(leaked.isError).toBe(true);
+    } finally {
+      await h.cleanup();
+    }
   });
 });

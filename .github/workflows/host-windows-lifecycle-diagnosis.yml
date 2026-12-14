@@ -1,0 +1,84 @@
+name: Diagnose historical Windows Host lifecycle
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    env:
+      XDT_SKIP_AGENT_BIN_INSTALL: '1'
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      LANG: zh_CN.UTF-8
+      TSX_DISABLE_CACHE: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 5cb79e5dc213d4b669ddd4d15c5430f2a9775208
+          path: baseline
+          persist-credentials: false
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86
+        with:
+          package_json_file: baseline/package.json
+          run_install: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version-file: baseline/.nvmrc
+      - run: pnpm install --frozen-lockfile
+        working-directory: baseline
+      - run: pnpm install --frozen-lockfile
+        working-directory: candidate
+      - name: Run original, observed and current source lifecycles
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $results = @{}
+          $env:LIFECYCLE_DIAG = Join-Path $env:RUNNER_TEMP 'historical-lifecycle.jsonl'
+          foreach ($variant in 'original', 'observed', 'candidate') {
+            $repo = if ($variant -eq 'candidate') { 'candidate' } else { 'baseline' }
+            $env:HOME = $env:USERPROFILE = (New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP "home $variant")).FullName
+            $env:APPDATA = (New-Item -ItemType Directory (Join-Path $env:HOME 'Roaming')).FullName
+            $env:LOCALAPPDATA = (New-Item -ItemType Directory (Join-Path $env:HOME 'Local')).FullName
+            $env:CINDY_HOST_APP_DATA_DIR = $env:APPDATA
+            $env:HTTP_PROXY = $env:HTTPS_PROXY = 'http://127.0.0.1:9'
+            $env:NO_PROXY = 'localhost,127.0.0.1'
+            $env:NODE_USE_ENV_PROXY = '1'
+            $env:XDT_DISABLE_MODELS_FETCH = '1'
+            if ($variant -eq 'observed') {
+              node --experimental-strip-types candidate/apps/host/scripts/host-package-diagnosis-check.ts baseline
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              node --experimental-strip-types candidate/apps/host/scripts/host-package-lifecycle-diagnosis.ts baseline
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+            Push-Location "$repo/apps/host"
+            try {
+              node --import tsx scripts/lifecycle.e2e.mjs *> (Join-Path $env:RUNNER_TEMP "$variant.log")
+              $results[$variant] = $LASTEXITCODE
+            } finally { Pop-Location }
+          }
+          $results.evidence = 'incomplete'
+          if (Test-Path $env:LIFECYCLE_DIAG) {
+            try { $events = @(Get-Content $env:LIFECYCLE_DIAG | ForEach-Object { $_ | ConvertFrom-Json -ErrorAction Stop }) }
+            catch { $events = @() }
+            $slots = @($events | Where-Object { $_.kind -in 'stop-result','stop-error','stop-not-called' } | ForEach-Object slot)
+            if ('watchdog-armed' -in $events.kind -and 'watchdog-cleared' -in $events.kind -and
+                ('body-ok' -in $events.kind -or 'body-first-error' -in $events.kind) -and
+                'foreground' -in $slots -and 'background-body' -in $slots -and 'finally' -in $slots) { $results.evidence = 'complete' }
+          }
+          $results.os = [Environment]::OSVersion.VersionString
+          $results | ConvertTo-Json | Set-Content (Join-Path $env:RUNNER_TEMP 'historical-results.json')
+          if ($results.candidate -ne 0 -or $results.evidence -ne 'complete') { exit 1 }
+          exit 0
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-lifecycle-diagnosis
+          path: |
+            ${{ runner.temp }}/historical-lifecycle.jsonl
+            ${{ runner.temp }}/historical-results.json
+          if-no-files-found: error
+          retention-days: 7

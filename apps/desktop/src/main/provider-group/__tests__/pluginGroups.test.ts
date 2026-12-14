@@ -220,15 +220,16 @@ describe('plugin engine group task routes', () => {
       row.sdkSessionId = null;
       error = false;
     });
+    const hasHistory = vi.fn(async (_id: string) => history);
     const routing = createPluginGroupSessionRouting({
       ...f, readGroup: () => config, readBinding: () => binding, writeBinding, readRow: async () => ({ ...row }),
-      persistRoute, hasHistory: async () => history, isReleased: () => false,
+      persistRoute, hasHistory, isReleased: () => false,
       canSwitchAccount: async () => accountAvailable, hasExplicitRemoteAccountExhaustion: async () => false,
       readStopError: async () => error ? { id: 'error-1', providerId: row.providerId, signals } : null,
       isRunning: () => false, switchRoute, ownerScope: () => owner,
     });
     const input = { sessionId: 'new-task', providerId: rootId, model, excluded: false };
-    return { ...f, routing, input, writeBinding, persistRoute, switchRoute,
+    return { ...f, routing, input, writeBinding, persistRoute, switchRoute, hasHistory,
       row: () => row, binding: () => binding,
       setRow: (patch: Partial<PluginGroupSessionRow>) => { row = { ...row, ...patch }; },
       setHistory: () => { history = true; }, swapSessionOwner: () => { owner = 'next'; },
@@ -279,6 +280,17 @@ describe('plugin engine group task routes', () => {
     const f = sessionFixture();
     f.setHistory();
     expect(await f.routing.beforeStart(f.input)).toBeNull();
+    expect(f.writeBinding).not.toHaveBeenCalled();
+    expect(f.persistRoute).not.toHaveBeenCalled();
+  });
+
+  it('does not save a group binding into the next account when it switches during the last history check', async () => {
+    const f = sessionFixture();
+    f.hasHistory.mockImplementation(async () => {
+      if (f.hasHistory.mock.calls.length === 3) f.swapSessionOwner();
+      return false;
+    });
+    await expect(f.routing.beforeStart(f.input)).rejects.toThrow('superseded');
     expect(f.writeBinding).not.toHaveBeenCalled();
     expect(f.persistRoute).not.toHaveBeenCalled();
   });

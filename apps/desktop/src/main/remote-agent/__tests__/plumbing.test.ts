@@ -45,6 +45,12 @@ import { hostedContextWindowBudget } from '../host/hostedStartOptions';
 
 let root: string;
 
+it('requires a literal hosted ACP Skill grant from the controller', () => {
+  for (const value of [undefined, false, 'true', 1, {}]) {
+    expect(decodeStartOptions({ model: 'm', acpSkillsAllowed: value }).acpSkillsAllowed).toBeUndefined();
+  }
+});
+
 it('roundtrips the project memory locator without requiring it from older senders', () => {
   const input = { model: 'm', workingDir: '/project', makerMemoryEnabled: true,
     makerMemoryProjectDir: '/project/.cindy/memory', makerMemoryIndexSnapshot: '' };
@@ -97,6 +103,15 @@ beforeEach(() => {
 
 afterEach(() => {
   fs.rmSync(root, { recursive: true, force: true });
+});
+
+it('round-trips a validated optional reserve in hosted start options', () => {
+  const wire = encodeStartOptions({ workingDir: '/repo', model: 'claude-opus', subscriptionReservePercent: 10 });
+  expect(decodeStartOptions(wire).subscriptionReservePercent).toBe(10);
+  for (const invalid of [0, '10', 5.5, 100]) {
+    expect(decodeStartOptions({ ...wire, subscriptionReservePercent: invalid }).subscriptionReservePercent).toBeUndefined();
+  }
+  expect(decodeStartOptions({ model: 'claude-opus' }).subscriptionReservePercent).toBeUndefined();
 });
 
 describe('event log', () => {

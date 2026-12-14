@@ -8,7 +8,7 @@ import { retainComposerAttachmentFile } from './durableOutboxFiles';
 import * as ImagePicker from 'expo-image-picker';
 import { formatRemoteError, isAutoRecoveringRemoteError } from '@/device-link/remoteStatus';
 import { i18n } from '@/i18n';
-import { attachmentUploadFailureKey } from '@/session/attachmentUploadFailure';
+import { attachmentFailureDiagnostic, attachmentUploadFailureKey } from '@/session/attachmentUploadFailure';
 import { pickDeferredLibraryPhotos } from '@/session/deferredPhotoLibrary';
 import {
   MOBILE_MAX_ATTACHMENTS,
@@ -40,6 +40,7 @@ import {
   getSentAttachmentThumbUri,
 } from '@/session/sentAttachmentThumbStore';
 import type { RemoteSerializedAttachment } from '@/session/types';
+import { recordMediaUploadFailureDiagnostic } from '@/debug/structuredDiagnosticEvents';
 
 export interface UseMobileLocalAttachmentsOptions {
   upload?: MobileLocalAttachmentUploadDeps['upload'];
@@ -54,6 +55,7 @@ export interface UseMobileLocalAttachmentsOptions {
   ) => void;
   onError: (message: string | null, context?: { uploadLocalId?: string }) => void;
   onPicked?: () => void;
+  onPickerSettled?: () => void;
 }
 
 const PASTE_PLACEHOLDER_TIMEOUT_MS = 60_000;
@@ -260,6 +262,16 @@ export function useMobileLocalAttachments(
         optionsRef.current.attachmentScopeKey !== candidateScopeKey
         || candidate.attachmentScopeGeneration !== attachmentScopeGenerationRef.current
       )) return;
+      const diagnostic = attachmentFailureDiagnostic(err, (key) => i18n.t(key));
+      if (diagnostic.report) {
+        recordMediaUploadFailureDiagnostic({
+          error: diagnostic.error,
+          uploadKind: candidate.kind,
+          mimeType: candidate.mimeType,
+          sizeBytes: candidate.size,
+          stage: 'composer',
+        });
+      }
       const failureKey = attachmentUploadFailureKey(err);
       optionsRef.current.onError(
         failureKey ? i18n.t(failureKey) : formatRemoteError(err),
@@ -372,6 +384,11 @@ export function useMobileLocalAttachments(
     return claimed;
   };
 
+  const endPick = () => {
+    pickerBusyRef.current = false;
+    if (!disposedRef.current && isAttachmentScopeActive()) optionsRef.current.onPickerSettled?.();
+  };
+
   const addImages = async (source: 'library' | 'camera'): Promise<void> => {
     const begun = beginPick();
     if (!begun) return;
@@ -452,7 +469,7 @@ export function useMobileLocalAttachments(
       if (isAttachmentScopeActive()) optionsRef.current.onError(formatRemoteError(err));
     } finally {
       void deletePickerCacheCopies(unclaimedPickerUris, 'ImagePicker');
-      pickerBusyRef.current = false;
+      endPick();
     }
   };
 
@@ -497,7 +514,7 @@ export function useMobileLocalAttachments(
       if (isAttachmentScopeActive()) optionsRef.current.onError(formatRemoteError(err));
     } finally {
       void deletePickerCacheCopies(unclaimedPickerUris, 'DocumentPicker');
-      pickerBusyRef.current = false;
+      endPick();
     }
   };
 

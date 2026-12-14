@@ -25,7 +25,15 @@ import { useTranslation } from 'react-i18next';
 import { useSyncExternalStore } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { getAppShortcutLinuxX11 } from '@/lib/appShortcutStore';
+import {
+  getAppShortcutLinuxX11,
+  getWaylandGlobalShortcutsStatus,
+  subscribeAppShortcuts,
+} from '@/lib/appShortcutStore';
+import {
+  EMPTY_WAYLAND_GLOBAL_SHORTCUTS_STATUS,
+  type WaylandGlobalShortcutsStatus,
+} from '../../../shared/waylandGlobalShortcuts';
 import { TAB_IDS, isSettingsTab } from '@/lib/tabLabels';
 import type { SettingsTab } from '@/lib/tabLabels';
 import { SettingsSidebar } from './SettingsSidebar';
@@ -52,7 +60,7 @@ import { ComposerSendShortcutSection } from './ComposerSendShortcutSection';
 import { DefaultNewTaskWorkingDirSection } from './DefaultNewTaskWorkingDirSection';
 import { LanguageSection } from './LanguageSection';
 import { LogoutSection } from './LogoutSection';
-import { ImBotSection, isImBotSettingsGroup, type ImBotSettingsGroup } from './ImBotSection';
+import { ImBotSection, isImBotSettingsApp, isImBotSettingsGroup, type ImBotSettingsApp, type ImBotSettingsGroup } from './ImBotSection';
 import { TerminalShellSection } from './TerminalShellSection';
 import { LinkOpenSection } from './LinkOpenSection';
 import { TipsSection } from './TipsSection';
@@ -252,10 +260,21 @@ function SettingsViewContent() {
   const activeImBotGroup: ImBotSettingsGroup | null = isImBotSettingsGroup(activeImGroupRaw)
     ? activeImGroupRaw
     : null;
+  const activeImAppRaw = activeTab === 'im-bot' ? searchParams.get('imApp') : null;
+  const imBotTargetApp: ImBotSettingsApp | null = isImBotSettingsApp(activeImAppRaw)
+    ? activeImAppRaw
+    : null;
   const imBotTargetGroup: ImBotSettingsGroup | null =
     activeTab === 'im-bot'
       ? (activeImBotGroup ?? (searchParams.get('tab') === 'feishu-bot' ? 'personal' : null))
       : null;
+  const consumeImBotTarget = useCallback(() => {
+    if (!searchParams.has('imApp') && !searchParams.has('imGroup')) return;
+    const next = new URLSearchParams(searchParams);
+    next.delete('imApp');
+    next.delete('imGroup');
+    startTransition(() => setSearchParams(next, { replace: true }));
+  }, [searchParams, setSearchParams]);
   const contentScrollRef = useRef<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
     if (contentScrollRef.current) contentScrollRef.current.scrollTop = 0;
@@ -277,6 +296,7 @@ function SettingsViewContent() {
         next.delete('ghost');
         next.delete('panel');
         next.delete('imGroup');
+        next.delete('imApp');
         next.delete('section');
         next.delete('plugin');
         next.delete('pluginView');
@@ -284,6 +304,7 @@ function SettingsViewContent() {
         next.delete('wizard');
         next.delete('intent');
         next.delete('route');
+        next.delete('buddyDevice');
         if (tab === 'general') {
           next.delete('tab');
         } else {
@@ -328,7 +349,7 @@ function SettingsViewContent() {
       const pluginResult = pluginSearchDocuments.find(document => document.entry.id === sectionId);
       if (tab === 'ghosts' && pluginResult) { selectPluginPage(pluginResult.page, sectionId); return; }
       const next = new URLSearchParams(searchParams);
-      for (const key of ['openPanel', ...MEMORY_ENTRIES_PARAMS, 'ghost', 'panel', 'imGroup', 'connect', 'wizard', 'intent', 'route', 'plugin', 'pluginView']) {
+      for (const key of ['openPanel', ...MEMORY_ENTRIES_PARAMS, 'ghost', 'panel', 'imGroup', 'imApp', 'connect', 'wizard', 'intent', 'route', 'plugin', 'pluginView']) {
         next.delete(key);
       }
       if (tab === 'general') next.delete('tab');
@@ -397,6 +418,17 @@ function SettingsViewContent() {
       ),
     [canAccessBilling, canAccessUsage, isMac],
   );
+  const waylandGlobalShortcutsJson = useSyncExternalStore(subscribeAppShortcuts, () =>
+    JSON.stringify(
+      typeof getWaylandGlobalShortcutsStatus === 'function'
+        ? getWaylandGlobalShortcutsStatus()
+        : EMPTY_WAYLAND_GLOBAL_SHORTCUTS_STATUS,
+    ),
+  );
+  const waylandGlobalShortcuts = useMemo(
+    () => JSON.parse(waylandGlobalShortcutsJson) as WaylandGlobalShortcutsStatus,
+    [waylandGlobalShortcutsJson],
+  );
   const searchContext = useMemo<SettingsSearchContext>(() => ({
     locale,
     wallpaperMotionAvailable,
@@ -411,6 +443,13 @@ function SettingsViewContent() {
     linuxTrayCardAvailable: linuxTrayCard.available,
     voiceRefinementEnabled,
     voiceGlobalShortcutSupported: window.electronAPI?.voiceInput?.supportsGlobalShortcut,
+    waylandGlobalShortcuts: {
+      isWayland: waylandGlobalShortcuts.isWayland,
+      portalAvailable: waylandGlobalShortcuts.portalAvailable,
+      ...(waylandGlobalShortcuts.unavailableReason
+        ? { unavailableReason: waylandGlobalShortcuts.unavailableReason }
+        : {}),
+    },
     speakerFilter: speakerFilterStatus ? {
       supported: speakerFilterStatus.supported, enrolled: speakerFilterStatus.enrolled,
     } : undefined,
@@ -427,7 +466,7 @@ function SettingsViewContent() {
     } : undefined,
     canAccessCloudInstances,
     managedCloudInstance,
-  }), [locale, wallpaperMotionAvailable, mode, user?.membershipKind, linuxTrayCard.available, voiceModelSelection.ready, voiceModelSelection.selection, voiceRefinementEnabled, speakerFilterStatus?.supported, speakerFilterStatus?.enrolled, agentIslandEnabled, agentIslandSupported, agentIslandSoundEnabled, agentIslandLiveActivitySupported, agentIslandLiveActivity, canAccessCloudInstances]);
+  }), [locale, wallpaperMotionAvailable, mode, user?.membershipKind, linuxTrayCard.available, waylandGlobalShortcuts.isWayland, waylandGlobalShortcuts.portalAvailable, waylandGlobalShortcuts.unavailableReason, voiceModelSelection.ready, voiceModelSelection.selection, voiceRefinementEnabled, speakerFilterStatus?.supported, speakerFilterStatus?.enrolled, agentIslandEnabled, agentIslandSupported, agentIslandSoundEnabled, agentIslandLiveActivitySupported, agentIslandLiveActivity, canAccessCloudInstances]);
   const requestedEntry = selectedPluginPage
     ? pluginSearchDocuments.find(document => document.page.id === selectedPluginPage.id && document.entry.id === rawSection)?.entry ?? null
     : resolveSettingsSearchEntry(activeTab, searchParams.get('section'));
@@ -823,7 +862,11 @@ function SettingsViewContent() {
             {activeTab === 'im-bot' && (
               <div role="tabpanel" id={imBotSettings.imBot.targetId} aria-labelledby="settings-tab-im-bot">
                 <section aria-label={t(imBotSettings.imBot.sectionKey)}>
-                  <ImBotSection targetGroup={imBotTargetGroup} />
+                  <ImBotSection
+                    targetGroup={imBotTargetGroup}
+                    targetApp={imBotTargetApp}
+                    onConsumeTarget={consumeImBotTarget}
+                  />
                 </section>
               </div>
             )}

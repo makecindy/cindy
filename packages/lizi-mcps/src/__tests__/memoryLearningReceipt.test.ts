@@ -54,18 +54,25 @@ it('captures ownership before storage, emits only successful write and consolida
 it('emits a receipt for a write to another project, without claiming it is the task\'s own project', async () => {
   const receipt = vi.fn();
   const beginWrite = vi.fn(() => receipt);
-  const store = {
+  const makeStore = (source: string) => ({
     write: async () => ({ ok: true, filename: 'feedback_test.md' }),
-    consolidate: async () => ({ ok: true, filename: 'feedback_test.md', deletedSources: [] }),
-    read: async () => ({}), list: async () => [], resolveFilename: async () => 'feedback_test.md',
-  };
+    consolidate: async () => ({ ok: true, filename: 'feedback_test.md', deletedSources: [source] }),
+    read: async (filename: string) => {
+      if (filename !== source) throw new MemoryError('not-found', filename);
+      return { filename };
+    },
+    list: async () => [],
+    resolveFilename: async () => 'feedback_test.md',
+  });
+  const account = makeStore('feedback_account.md');
+  const project = makeStore('feedback_project.md');
   const deps = {
     beginWrite,
     workdir: '/task',
     getSessionContext: () => ({ sessionId: 'origin', workingDir: '/task', memoryScopeKey: '/task' }),
     getManager: () => ({
       isEnabled: () => true,
-      getStore: async () => store,
+      getStore: async (key: string) => key === 'user:account' ? account : project,
       memoryScopesFor: (scopeKey: string) => ({ user: 'user:account', project: scopeKey }),
       listScopes: async () => [{ scopeKey: '/other', kind: 'project', count: 1 }],
     }),
@@ -76,8 +83,8 @@ it('emits a receipt for a write to another project, without claiming it is the t
   const args = { type: 'feedback', name: 'test', title: 'Preference', description: 'A stable preference', body: 'Details' };
 
   expect((await registry.call('memory_write', { ...args, project: '/other' })).isError).not.toBe(true);
-  expect((await registry.call('memory_consolidate', { sources: ['feedback_old.md'], target: args, scope: 'project', project: '/other' })).isError).not.toBe(true);
-  expect((await registry.call('memory_consolidate', { sources: ['feedback_old.md'], target: args, scope: 'user', project: '/other' })).isError).not.toBe(true);
+  expect((await registry.call('memory_consolidate', { sources: ['feedback_project.md'], target: args, scope: 'project', project: '/other' })).isError).not.toBe(true);
+  expect((await registry.call('memory_consolidate', { sources: ['feedback_account.md'], target: args, scope: 'user', project: '/other' })).isError).not.toBe(true);
   expect((await registry.call('memory_write', args)).isError).not.toBe(true);
 
   expect(receipt.mock.calls.map(([sent]) => sent)).toEqual([

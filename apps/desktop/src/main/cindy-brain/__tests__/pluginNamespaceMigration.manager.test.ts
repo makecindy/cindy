@@ -7,6 +7,7 @@ import { ghostInstallApprovalToken, type InstalledGhost } from '../../../shared/
 import { PluginMarketLedger } from '../../plugin-market/ledger.js';
 import { StableOwnerPostCommitCoordinator } from '../../stableOwnerPostCommit.js';
 import { GhostManager, CINDY_OFFICIAL_GHOST_TRUST, type GhostManagerOptions } from '../GhostManager.js';
+import { resolveCachedGhostRepoRoot, type GhostRepoRootCacheEntry } from '../repoRoot.js';
 import { fingerprintDirContent } from '../builtinGhostProvisioner.js';
 import { resolveGhostFirstPartyPrivilege } from '../ghostFirstPartyPrivilege.js';
 import {
@@ -183,6 +184,56 @@ async function stampLegacyOrganizationInstall(id = 'hello', withSkill = false): 
   manager.list();
   await manager.commitPendingNamespace(id, 'acme', 'market-organization');
 }
+
+it('keeps the cold owner legacy root intact during handoff lookup', () => {
+  let owner = 'a', cache: GhostRepoRootCacheEntry | null = null;
+  const lookup = new GhostManager({ getOwnerContextKey: () => owner,
+    getRootDirForRead: () => cache?.ownerScopeKey === owner ? cache.rootDir : null,
+    getRootDir: () => {
+      cache = resolveCachedGhostRepoRoot(cache, owner, { userDataDir: path.join(workDir, owner),
+        exists: fs.existsSync, rename: fs.renameSync, log: { info() {}, warn() {} } });
+      return cache.rootDir;
+    } });
+  owner = 'b';
+  const root = path.join(workDir, owner), legacy = path.join(root, 'brain');
+  fs.mkdirSync(legacy, { recursive: true });
+  fs.writeFileSync(path.join(legacy, 'sentinel'), 'legacy');
+  const snapshot = () => [root, ...fs.readdirSync(root, { recursive: true, encoding: 'utf8' }).sort()
+    .map(rel => path.join(root, rel))].map(p => {
+    const stat = fs.lstatSync(p, { bigint: true });
+    return [p, stat.ino, stat.mtimeNs, stat.isFile() && fs.readFileSync(p)];
+  });
+  const before = snapshot();
+  expect(lookup.readHandoffStorageKey('art', () => true)).toBeNull();
+  expect(snapshot()).toEqual(before);
+});
+
+it('proves the exact handoff installation before checking session visibility', async () => {
+  await stampLegacyOrganizationInstall();
+  const fresh = await manager.install(await makeCindy('hello', true), { namespace: 'other' });
+  if ('rejection' in fresh) throw new Error(JSON.stringify(fresh.rejection));
+  const visible = (item: InstalledGhost['manifest']) => !!item.skill;
+  expect(manager.readHandoffStorageKey('hello', visible)).toBeNull();
+  const key = installedGhostStoragePart(fresh.ghost);
+  expect(manager.readHandoffStorageKey(key, visible)).toBe(key);
+  const other = await manager.install(await makeCindy('helper'), { namespace: 'acme' });
+  if ('rejection' in other) throw new Error(JSON.stringify(other.rejection));
+  const otherKey = installedGhostStoragePart(other.ghost);
+  await manager.setEnabled(otherKey, false);
+  expect(manager.readHandoffStorageKey('helper', () => true)).toBe(otherKey);
+  const original = fs.lstatSync;
+  const read = vi.spyOn(fs, 'lstatSync').mockImplementation((file, options) => {
+    if (String(file) === path.join(rootDir, '_ns', 'other')) throw Object.assign(new Error('denied'), { code: 'EACCES' });
+    return original(file, options as never);
+  });
+  try {
+    manager.listReadOnly();
+    expect(manager.isInstallationScanComplete()).toBe(false);
+    expect(manager.readHandoffStorageKey('hello', () => true)).toBe('hello');
+    expect(manager.readHandoffStorageKey(otherKey, () => true)).toBe(otherKey);
+    expect(manager.readHandoffStorageKey('helper', () => true)).toBeNull();
+  } finally { read.mockRestore(); }
+});
 
 describe('GhostManager namespace migration census', () => {
   it.each(['market', 'missing', 'forge-stamped', 'write-failed', 'binding-before-lock', 'binding-before-commit'])('handles an orphan pending record without inventing migration eligibility (evidence=%s)', async (evidence) => {

@@ -1,3 +1,4 @@
+import type { FilePeerVideoCompat } from '@cindy/device-link';
 import { i18n } from '@/i18n';
 import {
   isResolvedRemoteMediaFresh,
@@ -8,10 +9,12 @@ export interface RemoteMediaRequest {
   kind: 'image' | 'video' | 'audio' | 'file';
   url: string;
   thumbnail?: boolean;
+  videoCompat?: FilePeerVideoCompat;
 }
 
 function requestKeyOf(media: RemoteMediaRequest): string {
-  return media.thumbnail ? `thumb\u0000${media.url}` : media.url;
+  const prefix = `${media.thumbnail ? 'thumb\u0000' : ''}${media.videoCompat ? `compat=${media.videoCompat}\u0000` : ''}`;
+  return prefix + media.url;
 }
 
 export interface RemoteMediaResolveHooks {
@@ -279,13 +282,14 @@ export function createRemoteMediaResolveQueue(
             if (followIdx >= 0) {
               current.forcedFollowUp?.splice(followIdx, 1);
               waiter.reject(abortError());
+              return;
             }
-            return;
+            if (media.kind !== 'image' || !media.thumbnail) return;
           }
           const idx = current.waiters.indexOf(waiter);
           if (idx >= 0) current.waiters.splice(idx, 1);
           waiter.reject(abortError());
-          if (current.waiters.length === 0) {
+          if (!current.inFlight && current.waiters.length === 0) {
             entries.delete(key);
             const orderIdx = pendingOrder.indexOf(key);
             if (orderIdx >= 0) pendingOrder.splice(orderIdx, 1);

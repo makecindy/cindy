@@ -1,3 +1,4 @@
+import { sessionErrorAttentionCutoffMs } from '@cindy/maker-shared/session-activity';
 import { and, desc, eq, gt, isNull, sql, type SQL } from 'drizzle-orm';
 import type { DbClient } from './client/DbClient';
 import { getDbClient } from './client/current';
@@ -52,11 +53,22 @@ export function undismissedSidebarError() {
     THEN json_extract(${messages.content}, '$.dismissed') IS NOT 1 ELSE 1 END`;
 }
 
+export function sidebarErrorOccurredAfter(cutoff: number) {
+  return sql`(CASE WHEN json_valid(${messages.content}) THEN
+    CASE WHEN json_type(${messages.content}, '$.occurredAtMs') IN ('integer', 'real')
+        AND json_extract(${messages.content}, '$.occurredAtMs') > 0
+      THEN json_extract(${messages.content}, '$.occurredAtMs')
+      ELSE ${messages.createdAt} END
+    ELSE ${messages.createdAt} END) > ${cutoff}`;
+}
+
 export async function readSidebarErrorTailIds(
   db: DbClient['drizzle'],
   boundaries: ReadonlyArray<readonly [sessionId: string, clearedAt: number | null]>,
+  nowMs: number = Date.now(),
 ): Promise<Set<string>> {
   if (boundaries.length === 0) return new Set();
+  const cutoff = sessionErrorAttentionCutoffMs(nowMs);
   const requested = sql`json_each(${JSON.stringify(Object.fromEntries(boundaries))}) AS requested`;
   const rows = await db.select({ id: messages.sessionId })
     .from(requested)
@@ -66,6 +78,7 @@ export async function readSidebarErrorTailIds(
         AND tail.created_at > COALESCE(requested.value, 0)
       ORDER BY tail.created_at DESC, tail.rowid DESC LIMIT 1
     )`)
-    .where(sql`CASE WHEN ${messages.role} = 'error' THEN ${undismissedSidebarError()} ELSE 0 END`);
+    .where(sql`CASE WHEN ${messages.role} = 'error'
+      THEN (${sidebarErrorOccurredAfter(cutoff)}) AND (${undismissedSidebarError()}) ELSE 0 END`);
   return new Set(rows.map(row => row.id));
 }

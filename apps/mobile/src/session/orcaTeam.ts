@@ -12,7 +12,8 @@ import {
   isDeviceUnresponsiveRemoteError,
   isTransientRemoteError,
 } from '@cindy/maker-shared/device-link-contract';
-import { isLocalOnlyProviderForAgent, isSubscriptionDirectRoute } from '@cindy/model-providers';
+import { isSubscriptionDirectRoute } from '@cindy/model-providers/classification';
+import { isLocalOnlyProviderForAgent } from '@cindy/model-providers/provider-identity';
 import {
   chatEligibleSourcesForModel,
   effectiveSourceIdForModel,
@@ -40,7 +41,7 @@ export interface OrcaWorkerFormValue {
   modelSelectionExplicit?: boolean;
   modelGroup?: { id: string; name: string; effort?: string };
   agent: OrcaWorkerFormAgentKind;
-  model: { id: string; providerId: string | null; effort: string | null; fast: boolean | 'ultrafast' } | null;
+  model: { id: string; providerId: string | null; effort: string | null; fast: boolean | 'ultrafast'; fromRemoteDefault?: boolean } | null;
   permissionMode: OrcaWorkerPermissionMode;
   followPermissionDefault?: boolean;
   initialTask: string;
@@ -122,7 +123,7 @@ export function narrowOrcaWorkerProvider(
   leadAgentDeviceId?: string | null,
 ): OrcaWorkerFormValue {
   const model = form.model;
-  if (!model || !providers || form.agent === 'acp' || orcaWorkerAgentElsewhere(form, leadAgentDeviceId)) return form;
+  if (!model || !providers || model.fromRemoteDefault || form.agent === 'acp' || orcaWorkerAgentElsewhere(form, leadAgentDeviceId)) return form;
   const views = [...providers];
   const providerId = model.providerId
     && chatEligibleSourcesForModel(views, model.id, form.agent).some((candidate) => candidate.id === model.providerId)
