@@ -1,0 +1,131 @@
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+
+import { MODEL_GROUPS_IPC } from '../../../shared/modelGroups.js';
+import { setBroadcastTapListener, tapWindowBroadcast } from '../../device-link/broadcast-tap.js';
+import { createModelGroupsChannel } from '../../instance-runtime/modelGroupsChannel.js';
+import { desktopModelGroupHandlers, registerModelGroupsIpc } from '../ipc.js';
+import { writeModelGroupsConfig } from '../store.js';
+
+const harness = vi.hoisted(() => ({
+  handles: new Map<string, (event: unknown, raw: unknown) => unknown>(),
+  directory: '',
+  owner: { dataOwnerId: 'account-a', ownerGeneration: 1 },
+  assertTrusted: vi.fn(),
+}));
+
+vi.mock('electron', () => ({
+  ipcMain: { handle: (channel: string, call: (event: unknown, raw: unknown) => unknown) => harness.handles.set(channel, call) },
+}));
+vi.mock('../../appSessionState.js', () => ({
+  activeOwnerScopeKey: () => JSON.stringify(harness.owner),
+  getActiveDataOwnerPushStamp: () => harness.owner,
+  isAppSessionBoundaryPending: () => false,
+}));
+vi.mock('../../app-settings/models.js', () => ({
+  broadcastModelSettingsChanged: () => tapWindowBroadcast('maker:provider:changed', {}),
+}));
+vi.mock('../../ownerContext.js', () => ({
+  ownerScopedPath: (leaf: string) => join(harness.directory, harness.owner.dataOwnerId, leaf),
+}));
+vi.mock('../../security/trustedAppRenderer.js', () => ({
+  assertTrustedAppRendererEvent: harness.assertTrusted,
+}));
+vi.mock('../desktopResolver.js', () => ({
+  desktopModelGroupRuntime: {
+    refreshAutoModelGroupRoutes: async () => undefined,
+    autoModelPriorities: async () => undefined,
+  },
+  readDesktopModelGroupTaskAccount: vi.fn(),
+  warmDesktopAutoUsageProfile: vi.fn(),
+}));
+vi.mock('../switchOfferCore.js', () => ({ applyModelGroupSwitchOffer: vi.fn() }));
+vi.mock('../../localDb/client/current.js', () => ({ getDbClient: vi.fn() }));
+vi.mock('../../localDb/ipc/messages.js', () => ({ createMessage: vi.fn() }));
+vi.mock('../../localDb/schema.js', () => ({ messages: {} }));
+vi.mock('../../localDb/sessionDispatchSnapshot.js', () => ({
+  getSessionRowSnapshot: vi.fn(),
+  getSessionRowSnapshotStrict: vi.fn(),
+}));
+vi.mock('../../plugin-engine-accounts/runtime.js', () => ({ bindSessionPluginEngineAccount: vi.fn() }));
+vi.mock('../../provider-group/bindings.desktop.js', () => ({ markProviderGroupReleased: vi.fn() }));
+vi.mock('../../provider-group/store.js', () => ({ readProviderGroup: vi.fn() }));
+vi.mock('../../subscription-accounts/runtime.js', () => ({ bindSessionSubscriptionAccount: vi.fn() }));
+vi.mock('../store.js', async (importOriginal) => {
+  const store = await importOriginal<typeof import('../store.js')>();
+  return { ...store, writeModelGroupsConfig: vi.fn(store.writeModelGroupsConfig) };
+});
+
+const ROUTE = { id: 'route', name: 'Old route', strategy: 'order' as const, candidates: [{ agentKind: 'codex' as const, providerId: 'openai', model: 'gpt' }] };
+const UPDATE = { routes: [{ ...ROUTE, name: 'Renamed route' }] };
+const EVENT = { sender: { id: 1 } };
+const notify = vi.fn();
+const realWrite = vi.mocked(writeModelGroupsConfig).getMockImplementation()!;
+const saveLocally = (update: unknown) => harness.handles.get(MODEL_GROUPS_IPC.SET)!(EVENT, update);
+const readStoredName = () => JSON.parse(readFileSync(join(harness.directory, 'account-a', 'model-groups.json'), 'utf8')).routes[0].name;
+
+beforeEach(() => {
+  harness.directory = mkdtempSync(join(tmpdir(), 'model-groups-ipc-'));
+  harness.owner = { dataOwnerId: 'account-a', ownerGeneration: 1 };
+  harness.handles.clear();
+  harness.assertTrusted.mockReset();
+  notify.mockReset();
+  vi.mocked(writeModelGroupsConfig).mockReset().mockImplementation(realWrite);
+  setBroadcastTapListener(notify);
+  registerModelGroupsIpc();
+});
+
+afterEach(() => {
+  setBroadcastTapListener(null);
+  rmSync(harness.directory, { recursive: true, force: true });
+});
+
+it('publishes one account-scoped notification after local smart routing is on disk', () => {
+  notify.mockImplementation(() => { expect(readStoredName()).toBe('Renamed route'); });
+  expect(saveLocally(UPDATE)).toMatchObject(UPDATE);
+  expect(harness.assertTrusted).toHaveBeenCalledExactlyOnceWith(EVENT);
+  expect(notify).toHaveBeenCalledExactlyOnceWith('maker:provider:changed', {}, harness.owner);
+});
+
+it('does not notify when local smart routing cannot be written', () => {
+  vi.mocked(writeModelGroupsConfig).mockImplementationOnce(() => { throw new Error('write failed'); });
+  expect(() => saveLocally(UPDATE)).toThrow('write failed');
+  expect(notify).not.toHaveBeenCalled();
+});
+
+it.each([
+  { dataOwnerId: 'account-b', ownerGeneration: 1 },
+  { dataOwnerId: 'account-a', ownerGeneration: 2 },
+])('does not notify after the local writer loses its owner scope (%j)', (nextOwner) => {
+  vi.mocked(writeModelGroupsConfig).mockImplementationOnce((...args) => {
+    const saved = realWrite(...args);
+    harness.owner = nextOwner;
+    return saved;
+  });
+  expect(saveLocally(UPDATE)).toMatchObject(UPDATE);
+  expect(readStoredName()).toBe('Renamed route');
+  expect(notify).not.toHaveBeenCalled();
+});
+
+it('keeps remote smart routing saves on the existing single notification path', async () => {
+  realWrite({ routes: [ROUTE] });
+  const channel = createModelGroupsChannel({
+    isInstanceOwner: () => true,
+    owner: () => harness.owner,
+    read: desktopModelGroupHandlers.readForSettings,
+    save: desktopModelGroupHandlers.saveForSettings,
+    changed: () => tapWindowBroadcast('maker:provider:changed', {}),
+  });
+  const before = await channel.handle('controller', { op: 'read' });
+  expect(before.status).toBe('ready');
+  if (before.status !== 'ready') throw new Error('fixture state is not readable');
+  const saved = await channel.handle('controller', {
+    op: 'save', ownerGeneration: before.ownerGeneration, revision: before.revision, update: UPDATE,
+  });
+  expect(saved).toMatchObject({ config: UPDATE });
+  expect(readStoredName()).toBe('Renamed route');
+  expect(writeModelGroupsConfig).not.toHaveBeenCalled();
+  expect(notify).toHaveBeenCalledExactlyOnceWith('maker:provider:changed', {}, harness.owner);
+});
