@@ -551,13 +551,21 @@ async function submit(options: {
       success: true, commands: options.slashCatalog?.filter(c => c.kind === 'agent-builtin') ?? [],
     }),
   } } });
+  const createSessionErrorRef = { current: null as unknown };
+  const createSessionErrorHandledRef = { current: false };
   const createSession = vi.fn(async (body) => {
+    createSessionErrorRef.current = null;
+    createSessionErrorHandledRef.current = false;
     try {
       const result = await createSessionViaIpc(body);
       if (options.switchOwnerDuringCreate) currentOwner = false;
       return result;
     }
-    catch (error) { errors.push(error); return null; }
+    catch (error) {
+      createSessionErrorRef.current = error;
+      errors.push(error);
+      return null;
+    }
   });
   const sendMessage = vi.fn<typeof makerChatStore.sendMessage>(async (_id, _text, model, effort) => {
     if (!options.activePluginEngine) {
@@ -684,7 +692,7 @@ async function submit(options: {
     chatInitialProviderId: selectedProviderId, chatInitialPermissionMode: options.submittedPermissionMode ?? 'default',
     effectiveSourceId: selectedProviderId,
     sendInFlightRef: { current: false }, directoryRecoveryRef: { current: { isSelecting: () => false } },
-    createSessionErrorHandledRef: { current: false },
+    createSessionErrorRef, createSessionErrorHandledRef,
     effectiveCollab: effectiveCollab ?? { enabled: !!options.worktreeSkillsAfterCollab },
     collabPolicy: options.collabPolicy ?? { enabled: true }, collabPolicyEligible: true,
     usesDeviceCatalog: !!options.agentDeviceId || !!options.deviceId, deviceLinkInitial: null,
@@ -738,7 +746,7 @@ async function submit(options: {
     localDraftSessionIdRef: { current: 'draft-id' },
     optimisticFirstMessageTitle: () => options.titlePreview ?? null, autoTitleLabels: {},
     remoteProjectsStore,
-    createSession, rememberCreatedWorkspace: vi.fn(), beginPendingCreatedWorkspace: vi.fn(() => null), endPendingCreatedTaskWorkspace: vi.fn(), toastCreateSessionFailed: noop, carryDraftFavoriteAnchorToSession: noop,
+    createSession, rememberCreatedWorkspace: vi.fn(), beginPendingCreatedWorkspace: vi.fn(() => null), endPendingCreatedTaskWorkspace: vi.fn(), carryDraftFavoriteAnchorToSession: noop,
     clearPendingLocalWorkdirModelRestore: vi.fn(),
     makerChatStore: { setSessionRuntime: noop, sendMessage, autoNameSession: noop },
     buildTaskCreationPreview, buildUserMessageAttachmentPayload, createSessionRow: createSession,
@@ -875,6 +883,7 @@ async function submit(options: {
     }),
     draftInitialModel: selection.model,
     draftInitialEffort: selection.effort,
+    toastCreateSessionFailed: runInNewContext(executable('toastCreateSessionFailed'), environment),
   });
   Object.assign(environment, {
     sendWithPluginEngine: runInNewContext(executable('sendWithPluginEngine'), environment),
@@ -899,6 +908,7 @@ describe('draft remote creation failures', () => {
   const fallback = 'ccAgent.draft.createSessionFailed';
   const accessGuidance = 'chat.remoteError.REMOTE_AGENT_ACCESS_DENIED';
   const ipcPrefix = "Error invoking remote method 'device-link:invoke': Error: ";
+  const localIpcPrefix = "Error invoking remote method 'local-db:sessions:create': Error: ";
   const relayRejection = 'relay rejected reliable link (REMOTE_DISABLED)';
   const historicalDiagnostics = [
     '[REMOTE_AGENT_ACCESS_DENIED] prior access refusal',
@@ -983,6 +993,61 @@ describe('draft remote creation failures', () => {
     ]);
     expect(markup).toContain('role="alert"');
     expect(markup).toContain('>ccAgent.draft.directoryRecovery.edit</button>');
+  });
+
+  it.each([
+    ['DEVICE_LINK_REMOTE_DISABLED', 'prior remote control refusal'],
+    ['DEVICE_LINK_NOT_CONNECTED', relayRejection],
+  ])('does not treat an IPC-normalized historical %s as a local ACP creation refusal', async (code, detail) => {
+    const error = new Error(`${localIpcPrefix}Log from previous request: Error: [${code}] ${detail}`);
+    expect(isDraftRemoteAccessDenied(error)).toBe(false);
+    const result = await submit({
+      activePluginEngine: syntheticPluginEngine,
+      workingDir: '',
+      createLocal: async () => { throw error; },
+    });
+    expect(result.ipcCreate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ agentKind: 'acp' }));
+    expect(result.invokeRemote).not.toHaveBeenCalled();
+    expect(result.sendMessage).not.toHaveBeenCalled();
+    expect(result.errors[0]).toMatchObject({ code, message: detail });
+    expect(result.toastError).toHaveBeenCalledExactlyOnceWith(fallback);
+  });
+
+  it.each([
+    {
+      name: 'an explicit Agent refusal with an UNKNOWN normalized code',
+      error: new Error(localIpcPrefix + '[REMOTE_AGENT_ACCESS_DENIED] Access was denied'),
+      code: 'UNKNOWN',
+      toast: accessGuidance,
+    },
+    {
+      name: 'a current structured device refusal',
+      error: Object.assign(new Error('Remote control was disabled'), { code: 'DEVICE_LINK_REMOTE_DISABLED' }),
+      code: 'DEVICE_LINK_REMOTE_DISABLED',
+      toast: accessGuidance,
+    },
+    {
+      name: 'a historical Agent diagnostic',
+      error: new Error(localIpcPrefix + 'Log from previous request: Error: [REMOTE_AGENT_ACCESS_DENIED] Access was denied'),
+      code: 'UNKNOWN',
+      toast: fallback,
+    },
+  ])('uses the shared Agent creation toast for $name through local IPC', async ({ error, code, toast }) => {
+    const result = await submit({
+      activePluginEngine: {
+        ...syntheticPluginEngine,
+        engine: { ...syntheticPluginEngine.engine, deviceId: 'share:fixture' },
+      },
+      workingDir: '',
+      createLocal: async () => { throw error; },
+    });
+    expect(result.ipcCreate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      agentKind: 'acp', agentDeviceId: 'share:fixture',
+    }));
+    expect(result.invokeRemote).not.toHaveBeenCalled();
+    expect(result.sendMessage).not.toHaveBeenCalled();
+    expect(result.errors[0]).toMatchObject({ code, message: error.message });
+    expect(result.toastError).toHaveBeenCalledExactlyOnceWith(toast);
   });
 
   it.each([accessGuidance, undefined])('renders the preview failure alert with message %s', (failureMessage) => {
