@@ -154,12 +154,20 @@ export default {
       width: node.getBoundingClientRect().width, height: node.getBoundingClientRect().height,
     }));
     if (ui.case === 'async-image-compose') {
-      await page.getByTestId('ask-user-image-strip').waitFor();
-      assert.equal(await page.getByAltText('layout-a.png').count(), 1);
-      assert.equal(await page.getByAltText('layout-b.png').count(), 1);
-      await page.getByRole('button', { name: 'Remove layout-a.png' }).click();
-      assert.equal(await page.getByAltText('layout-a.png').count(), 0);
-      assert.equal(await page.getByAltText('layout-b.png').count(), 1);
+      const strip = page.getByTestId('ask-user-image-strip');
+      const firstThumbnail = strip.getByAltText('layout-a.png', { exact: true });
+      const remainingThumbnail = strip.getByAltText('layout-b.png', { exact: true });
+      const remainingHoverPreview = page.locator('img[alt="layout-b.png"]:not([data-testid="ask-user-image-strip"] img)');
+      await strip.waitFor();
+      assert.equal(await firstThumbnail.count(), 1);
+      assert.equal(await remainingThumbnail.count(), 1);
+      assert.equal(await remainingHoverPreview.count(), 0);
+      await strip.getByRole('button', { name: 'Remove layout-a.png', exact: true }).click();
+      assert.equal(await page.getByAltText('layout-a.png', { exact: true }).count(), 0);
+      await remainingThumbnail.hover();
+      await remainingHoverPreview.waitFor({ state: 'visible' });
+      assert.equal(await remainingHoverPreview.count(), 1);
+      assert.equal(await remainingThumbnail.count(), 1);
       await page.getByRole('button', { name: await ui.t('chat.askUserQuestion.submit'), exact: true }).click();
       await page.getByTestId('mcp-form-receipt').waitFor();
       const parsed = JSON.parse(await page.getByTestId('mcp-form-receipt').textContent());

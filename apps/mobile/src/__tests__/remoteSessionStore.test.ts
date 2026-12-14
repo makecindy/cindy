@@ -3,7 +3,8 @@ import { MAKER_EVENT_BATCH_CHANNEL, SESSION_SYNC_CHANNEL } from '@cindy/device-l
 import { clampLiveRowCreatedAt } from '@/session/messagePaging';
 import { MOBILE_TOOL_INPUT_PROJECTION_THRESHOLD_BYTES } from '@/session/messageToolPayloadProjection';
 import { remoteRetryLabelKey } from '@/session/autoResumePresentation';
-import { remoteSessionStore, resolveSessionWriteDevices, sessionPendingWrites } from '@/session/remoteSessionStore';
+import { remoteSessionStore, resolveSessionWriteDevices, sessionMetaWriteGuard, sessionPendingWrites } from '@/session/remoteSessionStore';
+import { SESSION_MODEL_SELECTION_FIELDS } from '@/session/sessionModelSwitchControl';
 import { buildMobileSessionMessageDeepLink, parseSessionDeepLinkUrl, resolveSessionLinkDeviceId } from '@/session/sessionLinks';
 import { sessionMenuCopyLink } from '@/session/sessionMenu';
 import type { InputProjection, PendingInteraction, RemoteMessage, RemoteSession } from '@/session/types';
@@ -4859,6 +4860,89 @@ describe('remoteSessionStore', () => {
     expect(remoteSessionStore.getPendingInteractions('s1')).toHaveLength(0);
   });
 
+  it('reconciles untouched requests while preserving a push and a dismissal not yet in the store', async () => {
+    const question = pending('ask_user_question', 'new');
+    const missed = pending('permission', 'missed');
+    remoteSessionStore.setPendingInteractions('s1', [pending('plan_review', 'stale')]);
+    const sync = remoteSessionStore.syncPendingInteractions('s1', 'd1',
+      async () => [missed, pending('permission', 'gone')], () => true);
+    remoteSessionStore.applyRemotePush('d1', 'maker:interaction-request', { sessionId: 's1', ...question });
+    remoteSessionStore.applyRemotePush('d1', 'maker:interaction-dismissed', { sessionId: 's1', requestId: 'gone' });
+    await expect(sync).resolves.toBe(true);
+    expect(remoteSessionStore.getPendingInteractions('s1')).toEqual([missed, question]);
+    expect(remoteSessionStore.hasAuthoritativePendingInteractions('s1')).toBe(true);
+  });
+
+  it('invalidates a shared read even if a dismissal leaves the empty list unchanged', async () => {
+    const versions: object[] = [];
+    const read = Promise.withResolvers<PendingInteraction[]>();
+    const old = remoteSessionStore.syncPendingInteractions('s1', 'd1', version => {
+      versions.push(version);
+      return read.promise;
+    }, () => true);
+    remoteSessionStore.applyRemotePush('d1', 'maker:interaction-dismissed', { sessionId: 's1', requestId: 'gone' });
+    await remoteSessionStore.syncPendingInteractions('s1', 'd1', async version => {
+      versions.push(version);
+      return [];
+    }, () => true);
+    expect(versions[1]).not.toBe(versions[0]);
+    read.resolve([pending('permission', 'gone'), pending('permission', 'old')]);
+    await expect(old).resolves.toBe(false);
+    expect(remoteSessionStore.getPendingInteractions('s1')).toEqual([]);
+  });
+
+  it('respects higher revisions and does not expire an optimistic dismissal on an earlier read', async () => {
+    const setup = (revision: number) => ({ request: { kind: 'plugin_setup', requestId: 'setup', revision } });
+    const old = pending('permission', 'old');
+    remoteSessionStore.setPendingInteractions('s1', [old]);
+    const sync = remoteSessionStore.syncPendingInteractions('s1', 'd1', async () => [setup(3)], () => true);
+    remoteSessionStore.applyInteractionRequest('s1', setup(2));
+    remoteSessionStore.beginOptimisticInteractionDismiss('s1', 'old');
+    remoteSessionStore.settleOptimisticInteractionDismiss('s1', 'old', { kind: 'confirmed' });
+    await sync;
+    remoteSessionStore.applyInteractionRequest('s1', old);
+    expect(remoteSessionStore.getPendingInteractions('s1')).toEqual([setup(3)]);
+    await remoteSessionStore.syncPendingInteractions('s1', 'd1', async () => [], () => true);
+    remoteSessionStore.applyInteractionRequest('s1', old);
+    expect(remoteSessionStore.getPendingInteractions('s1')).toEqual([old]);
+  });
+
+  it('isolates other sessions and rejects a late snapshot from a displaced device', async () => {
+    const question = pending('ask_user_question', 'q');
+    const wrong = remoteSessionStore.syncPendingInteractions('s1', 'd1', async () => [], () => true);
+    const other = remoteSessionStore.syncPendingInteractions('s2', 'd1', async () => [question], () => true);
+    remoteSessionStore.applyRemotePush('d2', 'maker:interaction-request', { sessionId: 's1', ...question });
+    await expect(wrong).resolves.toBe(false);
+    await expect(other).resolves.toBe(true);
+    expect(remoteSessionStore.getPendingInteractions('s1', 'd2')).toEqual([question]);
+    expect(remoteSessionStore.getPendingInteractions('s1', 'd1')).toEqual([]);
+    expect(remoteSessionStore.getPendingInteractions('s2', 'd1')).toEqual([question]);
+  });
+
+  it('discards results after reset or loss of the calling scope', async () => {
+    const read = async () => [pending('permission', 'old')];
+    const old = remoteSessionStore.syncPendingInteractions('s1', 'd1', read, () => true);
+    remoteSessionStore.clear();
+    const stale = remoteSessionStore.syncPendingInteractions('s1', 'd1', read, () => false);
+    await expect(Promise.all([old, stale])).resolves.toEqual([false, false]);
+    expect(remoteSessionStore.hasAuthoritativePendingInteractions('s1')).toBe(false);
+  });
+
+  it('keeps a protected draft out of the raw list when its question was withdrawn during a read', async () => {
+    const question = { request: { kind: 'ask_user_question', requestId: 'q', delivery: 'async' } };
+    remoteSessionStore.setPendingInteractions('s1', [question]);
+    remoteSessionStore.protectAsyncQuestion('s1', question);
+    const sync = remoteSessionStore.syncPendingInteractions('s1', 'd1', async () => [question], () => true);
+    remoteSessionStore.applyRemotePush('d1', 'maker:interaction-dismissed', {
+      sessionId: 's1', requestId: 'q', reason: 'question_withdrawn', withdrawalReason: 'done',
+    });
+    await sync;
+    expect(remoteSessionStore.getPendingInteractions('s1')).toEqual([]);
+    expect(remoteSessionStore.getVisiblePendingInteractions('s1')).toMatchObject([
+      { retainedDraft: true, request: { requestId: 'q', withdrawalReason: 'done' } },
+    ]);
+  });
+
   it('keeps pending interactions sorted by desktop priority and preserves invalid requests', () => {
     remoteSessionStore.setPendingInteractions('s1', [
       pending('issue_confirm', 'issue-1'),
@@ -8163,6 +8247,139 @@ describe('optimistic session attention suppression & maker:list-active Turn 2 sa
     }
   });
 
+  it('prevents an in-flight pre-switch getSession snapshot from reverting a newly committed model after pending writes release', () => {
+    const oldBinding: NonNullable<RemoteSession['modelGroupBinding']> = {
+      selection: { type: 'route', id: 'grp-old' },
+      routeName: 'Smart',
+      autoSwitch: true,
+    };
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [
+      session('s-switch-race', {
+        title: 'Before',
+        model: 'old-model',
+        providerId: 'old-provider',
+        effort: 'low',
+        fastMode: false,
+        modelGroupBinding: oldBinding,
+      }),
+    ]);
+
+    const readFence = sessionMetaWriteGuard.captureSnapshot('s-switch-race', SESSION_MODEL_SELECTION_FIELDS);
+    const listEpochBeforeSwitch = remoteSessionStore.captureDeviceSessionListMutationEpoch('dev-1');
+
+    const releasePending = sessionPendingWrites.track('s-switch-race', ['model', 'providerId', 'effort', 'fastMode', 'modelGroupBinding']);
+    const writeGuard = sessionMetaWriteGuard.begin('s-switch-race', ['model', 'providerId', 'effort', 'fastMode', 'modelGroupBinding']);
+    remoteSessionStore.noteLocalSessionMutation('dev-1');
+    remoteSessionStore.applySessionPatch('dev-1', 's-switch-race', {
+      model: 'new-model',
+      providerId: 'new-provider',
+      effort: 'high',
+      fastMode: true,
+      modelGroupBinding: null,
+    });
+
+    const overlappingReadFence = sessionMetaWriteGuard.captureSnapshot('s-switch-race', SESSION_MODEL_SELECTION_FIELDS);
+    const listEpochDuringWrite = remoteSessionStore.captureDeviceSessionListMutationEpoch('dev-1');
+
+    writeGuard.markSettled();
+    remoteSessionStore.noteLocalSessionMutation('dev-1');
+    releasePending();
+
+    expect(writeGuard.isLatest()).toBe(true);
+    expect(remoteSessionStore.isDeviceSessionListMutationEpochCurrent('dev-1', listEpochBeforeSwitch)).toBe(false);
+    expect(remoteSessionStore.isDeviceSessionListMutationEpochCurrent('dev-1', listEpochDuringWrite)).toBe(false);
+
+    remoteSessionStore.upsertDeviceSession(
+      'dev-1',
+      'Mac',
+      session('s-switch-race', {
+        title: 'Fresh Title From Stale Read',
+        model: 'old-model',
+        providerId: 'old-provider',
+        effort: 'low',
+        fastMode: false,
+        modelGroupBinding: oldBinding,
+      }),
+      { preserveFields: readFence.staleFields() },
+    );
+
+    remoteSessionStore.upsertDeviceSession(
+      'dev-1',
+      'Mac',
+      session('s-switch-race', {
+        title: 'Title From Mid-Write Read',
+        model: 'old-model',
+        providerId: 'old-provider',
+        effort: 'low',
+        fastMode: false,
+        modelGroupBinding: oldBinding,
+      }),
+      { preserveFields: overlappingReadFence.staleFields() },
+    );
+
+    expect(remoteSessionStore.getSessions().find((item) => item.id === 's-switch-race')).toMatchObject({
+      title: 'Title From Mid-Write Read',
+      model: 'new-model',
+      providerId: 'new-provider',
+      effort: 'high',
+      fastMode: true,
+      modelGroupBinding: null,
+    });
+
+    const freshReadFence = sessionMetaWriteGuard.captureSnapshot('s-switch-race', SESSION_MODEL_SELECTION_FIELDS);
+    const listEpochAfterSettle = remoteSessionStore.captureDeviceSessionListMutationEpoch('dev-1');
+    expect(freshReadFence.staleFields()).toEqual([]);
+    expect(remoteSessionStore.isDeviceSessionListMutationEpochCurrent('dev-1', listEpochAfterSettle)).toBe(true);
+    remoteSessionStore.upsertDeviceSession(
+      'dev-1',
+      'Mac',
+      session('s-switch-race', {
+        title: 'Latest Title',
+        model: 'newer-host-model',
+        providerId: 'anthropic',
+        effort: 'max',
+        fastMode: false,
+        modelGroupBinding: null,
+      }),
+      { preserveFields: freshReadFence.staleFields() },
+    );
+    expect(remoteSessionStore.getSessions().find((item) => item.id === 's-switch-race')).toMatchObject({
+      title: 'Latest Title',
+      model: 'newer-host-model',
+      providerId: 'anthropic',
+      effort: 'max',
+      fastMode: false,
+    });
+  });
+
+  it('filters pluginEngineSwitchIntent derived from agentSwitchIntent push while pluginEngineSwitchIntent write is pending', () => {
+    const optimisticPluginIntent = {
+      providerId: 'acp-plugin:demo',
+      model: 'demo-2',
+      agentDeviceId: null,
+    };
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [
+      session('s-acp-patch', {
+        agentSwitchIntent: null,
+        pluginEngineSwitchIntent: null,
+      }),
+    ]);
+
+    const release = sessionPendingWrites.track('s-acp-patch', ['pluginEngineSwitchIntent']);
+    remoteSessionStore.applySessionPatch('dev-1', 's-acp-patch', {
+      pluginEngineSwitchIntent: optimisticPluginIntent,
+    });
+
+    remoteSessionStore.applyRemotePush('dev-1', 'local-db:sessions:patched', {
+      sessionId: 's-acp-patch',
+      patch: { agentSwitchIntent: null },
+    });
+
+    expect(remoteSessionStore.getSessions().find((item) => item.id === 's-acp-patch')?.pluginEngineSwitchIntent)
+      .toEqual(optimisticPluginIntent);
+    release();
+  });
+
   it('canonicalizes a retired transport deviceId in cached companion home targets and honors legacy history pins', () => {
     setMobileAuthOwner('alice-relink', 'global');
     const owner = getMobileAuthOwner();
@@ -8278,5 +8495,49 @@ describe('optimistic session attention suppression & maker:list-active Turn 2 sa
     ], true);
     expect(remoteSessionStore.resolveCanonicalDeviceId('retired-mac-id')).toBe('retired-mac-id');
     expect(remoteSessionStore.resolveCanonicalDeviceId('new-online-mac', 'Studio Mac')).toBe('new-online-mac');
+  });
+
+  it('ignores unknown historical completed activity replays and coalesces burst terminal activity emits', () => {
+    vi.useFakeTimers();
+    try {
+      const notify = vi.fn();
+      const homeNotify = vi.fn();
+      const off = remoteSessionStore.subscribe(notify);
+      const offHome = remoteSessionStore.subscribeHomeStatus(homeNotify);
+      try {
+        remoteSessionStore.applySessionActivity('mac-1', {
+          sessionId: 'unknown-historical-session',
+          phase: 'completed',
+          attention: false,
+        });
+        expect(notify).toHaveBeenCalledTimes(0);
+        expect(homeNotify).toHaveBeenCalledTimes(0);
+
+        for (let i = 0; i < 40; i += 1) {
+          remoteSessionStore.applySessionActivity('mac-1', {
+            sessionId: `burst-${i}`,
+            phase: 'completed',
+            attention: true,
+          });
+        }
+        expect(notify.mock.calls.length).toBeLessThanOrEqual(3);
+        expect(homeNotify.mock.calls.length).toBeLessThanOrEqual(3);
+
+        vi.advanceTimersByTime(120);
+        expect(remoteSessionStore.getSessionLiveActivity('burst-39')?.phase).toBe('completed');
+        const beforeNeedsInteraction = notify.mock.calls.length;
+        remoteSessionStore.applySessionActivity('mac-1', {
+          sessionId: 'urgent-session',
+          phase: 'needs-interaction',
+          attention: true,
+        });
+        expect(notify.mock.calls.length).toBe(beforeNeedsInteraction + 1);
+      } finally {
+        off();
+        offHome();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

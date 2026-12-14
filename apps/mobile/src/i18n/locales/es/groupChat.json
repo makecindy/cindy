@@ -385,6 +385,8 @@
       "saving": "Guardando…",
       "saveFailed": "No se pudieron guardar las notificaciones. Inténtalo de nuevo."
     },
+    "botReplyInThread": "Respuestas de bots en hilos",
+    "botReplyInThreadHint": "Cindy del grupo y los amigos responden en el hilo del mensaje original. Los hilos existentes no cambian.",
     "topicModeSection": "Modo temas",
     "topicMode": "Modo temas",
     "topicModeHint": "Organiza el canal principal en temas. Las respuestas permanecen dentro de cada tema y no pueden compartirse en el canal principal.",
@@ -567,6 +569,7 @@
   "mask": {
     "toolAccess": "Acceso a herramientas",
     "catchup": {
+      "mentionedYou": "Te mencionaron",
       "title": "Menciones de mí",
       "me": "Yo",
       "markAll": "Marcar todo como leído",

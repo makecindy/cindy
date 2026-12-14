@@ -1,3 +1,4 @@
+import type { SavedTeamWorkerCreation } from '../orca/savedTeamCreation.js';
 import type { OrcaRosterReceipt } from '../orca/rosterReceipt.js';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { normalizeOrcaWorkerLabel } from '@cindy/maker-shared/orca-team';
@@ -36,7 +37,12 @@ type CreateWorkerErrorCode =
   | 'REMOTE_WORKDIR_NOT_DIRECTORY'
   | 'REMOTE_WORKDIR_INVALID'
   | 'REMOTE_WORKDIR_UNAVAILABLE'
-  | 'DELIVERY_UNKNOWN';
+  | 'DELIVERY_UNKNOWN'
+  | 'USER_CANCELLED'
+  | 'CONFIRM_TIMEOUT'
+  | 'PERMISSION_DENIED'
+  | 'TEAM_ENDED_SKIPPED'
+  | 'CONFLICT';
 
 export const LOCAL_AGENT_DEVICE = 'local';
 
@@ -123,6 +129,7 @@ export interface CreateWorkerDeps extends OrcaRosterReceipt {
     initialTask?: string;
     initialTaskImages?: string[];
     retryRejectedInitialTask?: boolean;
+    savedTeam?: SavedTeamWorkerCreation;
   }) => Promise<CreateWorkerControlResult>;
 }
 

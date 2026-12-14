@@ -2374,6 +2374,44 @@ describe('AppServerHost oversized notifications', () => {
     await host.shutdown();
   });
 
+  it('omits a timestamped oversized file change once and keeps both threads live', async () => {
+    const { transport, host, handlers, subscription } = await startWithSubscriber();
+    const other = { itemOmitted: vi.fn(), turnCompleted: vi.fn(), hostForcedRetire: vi.fn() };
+    const second = host.subscribeThread('other-thread', other);
+
+    transport.emit({
+      method: 'item/started',
+      params: {
+        item: { id: 'patch-1', type: 'fileChange', changes: [{ path: 'data.json', diff: bulk }] },
+        threadId: 'root-thread',
+        turnId: 'turn-1',
+        startedAtMs: 50,
+      },
+      emittedAtMs: 60,
+    });
+    for (const [threadId, id] of [['other-thread', 'turn-2'], ['root-thread', 'turn-1']]) {
+      transport.emit({ method: 'turn/completed', params: { threadId, turn: { id, status: 'completed' } } });
+    }
+
+    expect(handlers.itemOmitted).toHaveBeenCalledExactlyOnceWith({
+      threadId: 'root-thread',
+      turnId: 'turn-1',
+      phase: 'started',
+      item: { id: 'patch-1', type: 'fileChange' },
+    });
+    expect(other.itemOmitted).not.toHaveBeenCalled();
+    expect(other.turnCompleted).toHaveBeenCalledExactlyOnceWith({
+      threadId: 'other-thread', turn: { id: 'turn-2', status: 'completed' },
+    });
+    expect(handlers.turnCompleted).toHaveBeenCalledTimes(1);
+    expect(handlers.hostForcedRetire).not.toHaveBeenCalled();
+    expect(other.hostForcedRetire).not.toHaveBeenCalled();
+
+    await second.release();
+    await subscription.release();
+    await host.shutdown();
+  });
+
   it('still retires the host when an oversized item cannot be routed to its turn', async () => {
     const { transport, handlers } = await startWithSubscriber();
 
@@ -2438,5 +2476,126 @@ describe('AppServerHost oversized notifications', () => {
     expect(handlers.hostForcedRetire.mock.calls[0]?.[0]).toMatchObject({
       reason: expect.stringContaining('exceeds maxLineBytes'),
     });
+  });
+});
+
+describe('AppServerHost bounded notification buffer and coalesced expiry timers', () => {
+  it('caps per-thread notifications while preserving thread/started and cancels its single timer on subscribe', async () => {
+    vi.useFakeTimers();
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout');
+    try {
+      const transport = new DelayedTransport(0);
+      const host = new AppServerHost({
+        createTransport: () => transport,
+        logger,
+        clientInfo: { name: 'cindy-test', title: 'Cindy Test', version: '0.1.0' },
+        notificationBufferTtlMs: 10_000,
+        maxBufferedNotificationsPerThread: 4,
+      });
+
+      const hostAny = host as unknown as {
+        bufferNotification(threadId: string, method: string, params: unknown): void;
+      };
+      hostAny.bufferNotification('t-cap', 'thread/started', { thread: { id: 't-cap' } });
+      for (let i = 0; i < 10; i += 1) {
+        hostAny.bufferNotification('t-cap', 'item/agentMessage/delta', {
+          threadId: 't-cap',
+          delta: `d${i}`,
+        });
+      }
+
+      expect(setTimeoutSpy).toHaveBeenCalledTimes(1);
+
+      const started = vi.fn();
+      const deltas: string[] = [];
+      const sub = host.subscribeThread('t-cap', {
+        threadStarted: started,
+        agentMessageDelta: (p) => deltas.push(p.delta),
+      });
+
+      expect(clearTimeoutSpy).toHaveBeenCalledTimes(1);
+      expect(started).toHaveBeenCalledTimes(1);
+      expect(deltas).toEqual(['d7', 'd8', 'd9']);
+
+      await sub.release();
+      await host.shutdown();
+    } finally {
+      setTimeoutSpy.mockRestore();
+      clearTimeoutSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('evicts oldest buffered threads beyond maxBufferedThreads and clears all timers on shutdown', async () => {
+    vi.useFakeTimers();
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout');
+    try {
+      const host = new AppServerHost({
+        createTransport: () => new HangingTransport(),
+        logger,
+        clientInfo: { name: 'cindy-test', title: 'Cindy Test', version: '0.1.0' },
+        notificationBufferTtlMs: 10_000,
+        maxBufferedThreads: 2,
+      });
+
+      const hostAny = host as unknown as {
+        bufferNotification(threadId: string, method: string, params: unknown): void;
+      };
+      hostAny.bufferNotification('orphan-1', 'item/agentMessage/delta', { threadId: 'orphan-1', delta: 'a' });
+      hostAny.bufferNotification('orphan-2', 'item/agentMessage/delta', { threadId: 'orphan-2', delta: 'b' });
+      hostAny.bufferNotification('orphan-3', 'item/agentMessage/delta', { threadId: 'orphan-3', delta: 'c' });
+
+      expect(setTimeoutSpy).toHaveBeenCalledTimes(3);
+      expect(clearTimeoutSpy).toHaveBeenCalledTimes(1);
+
+      const received1: string[] = [];
+      const sub1 = host.subscribeThread('orphan-1', {
+        agentMessageDelta: (p) => received1.push(p.delta),
+      });
+      expect(received1).toEqual([]);
+      await sub1.release();
+
+      await host.shutdown();
+      expect(clearTimeoutSpy).toHaveBeenCalledTimes(3);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      setTimeoutSpy.mockRestore();
+      clearTimeoutSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('expires staggered buffered notifications incrementally with a single coalesced timer per thread', async () => {
+    vi.useFakeTimers();
+    try {
+      const host = new AppServerHost({
+        createTransport: () => new HangingTransport(),
+        logger,
+        clientInfo: { name: 'cindy-test', title: 'Cindy Test', version: '0.1.0' },
+        notificationBufferTtlMs: 1_000,
+      });
+
+      const hostAny = host as unknown as {
+        bufferNotification(threadId: string, method: string, params: unknown): void;
+      };
+      hostAny.bufferNotification('t-ttl', 'item/agentMessage/delta', { threadId: 't-ttl', delta: 'old' });
+      await vi.advanceTimersByTimeAsync(600);
+      hostAny.bufferNotification('t-ttl', 'item/agentMessage/delta', { threadId: 't-ttl', delta: 'fresh' });
+      await vi.advanceTimersByTimeAsync(500);
+
+      const deltas: string[] = [];
+      const sub = host.subscribeThread('t-ttl', {
+        agentMessageDelta: (p) => deltas.push(p.delta),
+      });
+      expect(deltas).toEqual(['fresh']);
+      expect(vi.getTimerCount()).toBe(0);
+
+      await sub.release();
+      await host.shutdown();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

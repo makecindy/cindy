@@ -8,9 +8,10 @@ import {
 import { HOST_SETTINGS_DOMAINS, type SettingsOwnerStamp } from '../../shared/hostSettings.js';
 import { settingsWebCommandSchema, type SettingsWebCommand, type SettingsWebResult } from '../../shared/settingsWeb.js';
 import type { DeviceRemoteSettingsRemoteHandler } from '../device-link/dispatch.js';
+import { readModelSettings } from './additionalModels.js';
 import type { HostSettingsCaller } from './index.js';
 import { executeDeviceManagement } from './managementRuntime.js';
-import { assertSettingsOwner, currentSettingsOwner } from './personalization.js';
+import { assertSettingsOwner, currentSettingsOwner, isManagedCloudInstance } from './personalization.js';
 import { executeHostSettingsCoreCommand } from './webRuntime.js';
 
 export interface DeviceRemoteSettingsPorts {
@@ -111,7 +112,11 @@ export function createDesktopDeviceRemoteSettingsHandler(): DeviceRemoteSettings
     cpuCores: () => os.cpus().length,
     currentOwner: currentSettingsOwner,
     assertOwner: assertSettingsOwner,
-    executeCore: executeHostSettingsCoreCommand,
+    executeCore: isManagedCloudInstance()
+      ? executeHostSettingsCoreCommand
+      : (caller, command, assertCurrent) => executeHostSettingsCoreCommand(
+        { ...caller, readDesktopModel: readModelSettings }, command, assertCurrent,
+      ),
     executeManage: (controllerDeviceId, command, assertCurrent) =>
       executeDeviceManagement(controllerDeviceId, command, assertCurrent),
   });
