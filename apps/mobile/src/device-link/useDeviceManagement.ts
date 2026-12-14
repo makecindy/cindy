@@ -6,7 +6,7 @@ import { formatRemoteError } from '@/device-link/remoteStatus';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
 import { removeDeletedHomeDevice } from '@/session/mobileHomeListCache';
-import { clearDeletedHomeDeviceSelection } from '@/session/homeViewPreferenceStore';
+import { clearHomeDeviceSelection } from '@/session/homeViewPreferenceStore';
 import { i18n } from '@/i18n';
 import {
   getMobileAuthOwner,
@@ -284,7 +284,7 @@ export function useDeviceManagement(accountFetch: ApiFetch, focused: boolean, vi
         remoteSessionStore.removeDeviceFromDirectory(target.deviceId);
         clearHome = Promise.all([
           removeDeletedHomeDevice(owner.accountId, target.deviceId),
-          clearDeletedHomeDeviceSelection(owner.accountKey, target.deviceId, isAccountDirectoryCurrent),
+          clearHomeDeviceSelection(owner.accountKey, target.deviceId, isAccountDirectoryCurrent),
         ]);
       }
       remoteSessionStore.setDeviceIdentity(

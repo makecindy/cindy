@@ -289,7 +289,8 @@ it.each([false, true])('clears only the confirmed deletion scope (encryptedOnly=
   const accountId = `device-management-encrypted-${encryptedOnly}`;
   const selectedDevice = { deviceId: device.deviceId, name: device.name };
   setMobileAuthOwner(accountId);
-  await saveHomeViewPreferences({ selectedDevice, selectedDeviceOwner: getMobileAuthOwner().accountKey });
+  const selectedDeviceOwner = getMobileAuthOwner().accountKey;
+  await saveHomeViewPreferences({ selectedDevice, selectedDeviceOwner });
   await render();
   act(() => state.openDelete(device));
   const removal = deferred<{ deviceId: string; deleted: boolean }>();
@@ -323,7 +324,7 @@ it.each([false, true])('clears only the confirmed deletion scope (encryptedOnly=
   expect(mocks.removeDevice).toHaveBeenCalledWith(device.deviceId);
   expect(mocks.removeDeviceFromDirectory.mock.calls).toEqual(encryptedOnly ? [] : [[device.deviceId]]);
   expect(mocks.clearRevoked).toHaveBeenCalledWith(device.deviceId);
-  expect((await readHomeViewPreferences(accountId)).selectedDevice).toEqual(encryptedOnly ? selectedDevice : null);
+  expect((await readHomeViewPreferences(accountId, selectedDeviceOwner)).selectedDevice).toEqual(encryptedOnly ? selectedDevice : null);
 });
 
 it('keeps an authorized offline device in the home cache when a pre-delete write finishes late', async () => {
@@ -436,26 +437,32 @@ it('keeps a newer Home choice when the earlier deletion receipt arrives', async 
     removal.resolve({ deviceId: device.deviceId, deleted: true });
     expect(await request).toBe(true);
   });
-  expect((await readHomeViewPreferences(accountId)).selectedDevice).toEqual(selectedDevice);
+  expect((await readHomeViewPreferences(accountId, selectedDeviceOwner)).selectedDevice).toEqual(selectedDevice);
 });
 
-it('keeps another account’s stored choice even if its device ID matches the deletion', async () => {
+it('restores a deleted device ID only for the other account that selected it', async () => {
   setMobileAuthOwner('previous-home-account');
+  const previousOwner = getMobileAuthOwner();
   const selectedDevice = { deviceId: device.deviceId, name: device.name };
-  await saveHomeViewPreferences({ selectedDevice, selectedDeviceOwner: getMobileAuthOwner().accountKey });
+  await saveHomeViewPreferences({ selectedDevice, selectedDeviceOwner: previousOwner.accountKey });
   setMobileAuthOwner('current-home-account');
+  const currentOwner = getMobileAuthOwner();
   await render();
   act(() => state.openDelete(device));
   apiFetch.mockResolvedValueOnce({ deviceId: device.deviceId, deleted: true });
   await act(async () => expect(await state.confirmDelete()).toBe(true));
-  expect((await readHomeViewPreferences('previous-home-account')).selectedDevice).toEqual(selectedDevice);
+  expect((await readHomeViewPreferences(currentOwner.accountId, currentOwner.accountKey)).selectedDevice).toBeNull();
+
+  setMobileAuthOwner(previousOwner.accountId);
+  expect((await readHomeViewPreferences(previousOwner.accountId, previousOwner.accountKey)).selectedDevice).toEqual(selectedDevice);
 });
 
 it('keeps the Home choice if the device route changes while reading preferences', async () => {
   const accountId = 'change-route-during-home-preference-read';
   const selectedDevice = { deviceId: device.deviceId, name: device.name };
   setMobileAuthOwner(accountId);
-  await saveHomeViewPreferences({ selectedDevice, selectedDeviceOwner: getMobileAuthOwner().accountKey });
+  const selectedDeviceOwner = getMobileAuthOwner().accountKey;
+  await saveHomeViewPreferences({ selectedDevice, selectedDeviceOwner });
   await render();
   const storageRead = vi.mocked(AsyncStorage.getItem);
   const read = storageRead.getMockImplementation()!;
@@ -470,7 +477,7 @@ it('keeps the Home choice if the device route changes while reading preferences'
   } finally {
     storageRead.mockImplementation(read);
   }
-  expect((await readHomeViewPreferences(accountId)).selectedDevice).toEqual(selectedDevice);
+  expect((await readHomeViewPreferences(accountId, selectedDeviceOwner)).selectedDevice).toEqual(selectedDevice);
 });
 
 it('keeps device records and access state when deletion fails, including an online race', async () => {

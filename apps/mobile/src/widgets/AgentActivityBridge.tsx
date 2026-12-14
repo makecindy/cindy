@@ -4,6 +4,7 @@ import * as Linking from "expo-linking";
 import { useTranslation } from "react-i18next";
 import { taskSnoozeUntil } from "@cindy/maker-shared/live-task-priority";
 import { useAuth } from "@/auth/AuthContext";
+import { getMobileAuthOwner } from "@/auth/authOwnerGeneration";
 import { getActiveMobileSessionRealm } from "@/config/env";
 import { useDeviceLink } from "@/device-link/DeviceLinkContext";
 import {
@@ -88,6 +89,8 @@ export function AgentActivityBridge() {
       });
       return;
     }
+    const owner = getMobileAuthOwner();
+    const deviceOwnerKey = owner.accountId === accountId ? owner.accountKey : "";
     let cancelled = false;
     let requestSeq = 0;
     let retryOnActive = false;
@@ -104,7 +107,7 @@ export function AgentActivityBridge() {
     const load = () => {
       const seq = ++requestSeq;
       retryOnActive = false;
-      void readHomeViewPreferences(preferenceOwner).then(
+      void readHomeViewPreferences(preferenceOwner, deviceOwnerKey).then(
         (preferences) => {
           if (seq === requestSeq) apply(preferences);
         },
@@ -118,7 +121,7 @@ export function AgentActivityBridge() {
     const unsubscribe = subscribeHomeViewPreferences(preferenceOwner, (preferences) => {
       requestSeq++;
       apply(preferences);
-    });
+    }, deviceOwnerKey);
     const appStateListener = AppState.addEventListener("change", (state) => {
       if (state === "active" && retryOnActive) load();
     });

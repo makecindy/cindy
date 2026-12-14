@@ -8,6 +8,7 @@ import { useOrcaQuestionRows } from './orcaQuestionRows';
 import { ProjectPickerIcon } from './ProjectPickerIcon';
 import { ProjectSettingsSheet } from './ProjectSettingsSheet';
 import { matchesPluginSessionSource, type PluginSessionFilter } from '@cindy/maker-shared/mcp-apps';
+import { getMobileAgentNetPreferences } from '@/device-link/agentNetPreferences';
 import { useProjectArchiveAction } from './useProjectArchiveAction';
 import { useStableHomeSections, type HomeDisplayOrder } from './homeStableOrder';
 import { playHaptic } from '@/platform/haptics';
@@ -29,6 +30,7 @@ import { readTeammateTasks } from './readTeammateTasks';
 import { deviceDisplayName } from '@/device-link/deviceName';
 import { MountOnFirstOpen } from './MountOnFirstOpen';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
+import { getSelfHostedRelayRouteGeneration } from '@/device-link/selfHostedRelayRouting';
 import { TaskTagDots } from '@/session/TaskTags';
 import { ResidentHomeList, useResidentHomeList } from './ResidentHomeList';
 import { HomeNewTaskButton } from './HomeNewTaskButton';
@@ -355,6 +357,7 @@ import {
   type HomeSection,
 } from '@/session/homeSections';
 import {
+  clearHomeDeviceSelection,
   readHomeCollapsePreferences,
   readHomeViewPreferences,
   saveHomeCollapsePreferences,
@@ -711,6 +714,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const auth = useAuth();
   const { accountGeneration, deviceId: selfDeviceId, user } = auth;
   const homeCacheUserId = user?.id ?? '';
+  const homeAuthOwner = useMemo(() => getMobileAuthOwner(), [accountGeneration]);
   const homeDeviceDeletions = useSyncExternalStore(
     subscribeHomeDeviceDeletions,
     () => getHomeDeviceDeletions(homeCacheUserId),
@@ -1055,14 +1059,13 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   }, [rawDeviceConnectionStates, unresponsiveDevices]);
   const [scheduleIndex, setScheduleIndex] = useState<Map<string, RemoteSessionScheduleInfo>>(() => new Map());
   scheduleIndexRef.current = scheduleIndex;
-  const filterOwner = useMemo(() => getMobileAuthOwner(), [accountGeneration]);
   const ownedSharedSessions = useMemo(() => indexOwnedSharedHomeSessions(ownedSharedTasks), [ownedSharedTasks]);
   useLayoutEffect(() => {
-    if (Platform.OS !== 'ios' || filterOwner.accountId !== user?.id) return;
-    publishHomeTaskFilterMetadata(filterOwner, HOME_LIST_SUBSCRIPTION_OWNER, screenFocused && active, {
+    if (Platform.OS !== 'ios' || homeAuthOwner.accountId !== user?.id) return;
+    publishHomeTaskFilterMetadata(homeAuthOwner, HOME_LIST_SUBSCRIPTION_OWNER, screenFocused && active, {
       ownedSharedSessions,
     });
-  }, [filterOwner, user?.id, HOME_LIST_SUBSCRIPTION_OWNER, screenFocused, active, ownedSharedSessions]);
+  }, [homeAuthOwner, user?.id, HOME_LIST_SUBSCRIPTION_OWNER, screenFocused, active, ownedSharedSessions]);
   const scheduleMirrorInvalidations = useRemoteScheduleMirrorInvalidations();
 
   useLayoutEffect(() => {
@@ -2020,7 +2023,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     const expectedAccountGeneration = homeAccountGenerationRef.current;
     let cancelled = false;
     const read = startBoundedStartupRead<HomeViewPreferences | null>(
-      readHomeViewPreferences(preferenceOwnerRef.current),
+      readHomeViewPreferences(preferenceOwnerRef.current, homeAuthOwner.accountKey),
       null,
     );
     const collapseRead = startBoundedStartupRead<HomeCollapsePreferences | null>(
@@ -2056,7 +2059,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       setProjectOrder(preferences.projectOrder);
       setManualProjectOrder(preferences.manualProjectOrder);
       setTaskListMode(preferences.taskListMode ?? 'tasks');
-      if (preferences.selectedDevice) {
+      if (preferences.selectedDevice && homeAuthOwner.accountId === homeCacheUserId
+        && isMobileAuthOwnerCurrent(homeAuthOwner)) {
         setSelectedDeviceId(preferences.selectedDevice.deviceId);
         setRestoredDeviceName(preferences.selectedDevice.name);
         restoredSelectionUnvalidatedRef.current = true;
@@ -3351,9 +3355,16 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   );
   const initialHomeLoading = (!initialHomeSettled || homeListScopePending || indexedSearch.status === 'searching') && !connectionError;
   const initialHomeError = !!connectionError;
+  const selectionRelayRoute = getSelfHostedRelayRouteGeneration();
+  const selectionAgentNetGeneration = getMobileAgentNetPreferences().generation;
   useEffect(() => {
-    if (!selectedDeviceDeleted && (!initialHomeSettled || !selectedDeviceId)) return;
-    if (selectedDeviceDeleted && viewSession.read<string | null>('selectedDeviceId', null) !== storedSelectedDeviceId) return;
+    if (!storedSelectedDeviceId || (!selectedDeviceDeleted && !initialHomeSettled)) return;
+    if (viewSession.read<string | null>('selectedDeviceId', null) !== storedSelectedDeviceId) return;
+    const isSelectionScopeCurrent = () => homeAuthOwner.accountId === homeCacheUserId
+      && isMobileAuthOwnerCurrent(homeAuthOwner)
+      && selectionRelayRoute === getSelfHostedRelayRouteGeneration()
+      && selectionAgentNetGeneration === getMobileAgentNetPreferences().generation;
+    if (!isSelectionScopeCurrent()) return;
     const missing = selectedDeviceDeleted || home.selectedDeviceId === null;
     let restoredUnavailable = false;
     if (!missing && restoredSelectionUnvalidatedRef.current) {
@@ -3364,9 +3375,11 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     if (!missing && !restoredUnavailable) return;
     setSelectedDeviceId(null);
     setRestoredDeviceName(null);
-    if (!selectedDeviceDeleted) void saveHomeViewPreferences({ selectedDevice: null });
-  }, [home.deviceFilters, home.selectedDeviceId, initialHomeSettled, saveHomeViewPreferences,
-    selectedDeviceDeleted, selectedDeviceId, storedSelectedDeviceId, viewSession]);
+    if (!selectedDeviceDeleted) {
+      void clearHomeDeviceSelection(homeAuthOwner.accountKey, storedSelectedDeviceId, isSelectionScopeCurrent);
+    }
+  }, [home.deviceFilters, home.selectedDeviceId, homeAuthOwner, homeCacheUserId, initialHomeSettled,
+    selectedDeviceDeleted, selectedDeviceId, selectionAgentNetGeneration, selectionRelayRoute, storedSelectedDeviceId, viewSession]);
   const activeConnectionIssue = status !== 'online' && isBlockingConnectionIssue(connectionIssue)
     ? connectionIssue
     : null;
