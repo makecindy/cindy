@@ -2718,9 +2718,7 @@ const inputQueue = createInputQueue({
           ...opts, awaitFullCheckout: true, deferDbSync: true, assertWriteAllowed,
         }),
       }),
-      discard: (directory, check) => lifecycle().discardPrecreatedWorktree(id, directory, {
-        canRemove: async () => { check(); return true; },
-      }),
+      discard: (directory, guards) => lifecycle().discardPrecreatedWorktree(id, directory, guards),
       activated: patch => {
         inputQueue.updateQueuedWorkingDir(id, patch.workingDir);
         eventHub.publish({ type: 'session_changed', action: 'update', sessionId: id, patch });

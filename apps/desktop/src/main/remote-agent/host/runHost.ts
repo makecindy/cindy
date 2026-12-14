@@ -131,6 +131,7 @@ import {
 import {
   isRemoteExecMcpUnreadyError,
   startupMcpErrorMessage,
+  startupMcpFailureFields,
   skippedStartupMcpServerCount,
   unreadyStartupMcpServers,
 } from '../execMcpHandshake';
@@ -2306,9 +2307,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         if (unready.length) {
           deps.log?.warn('remote agent: plugin engine started without its MCP tools connected; rejecting run', {
             runId: run.id,
-            ...(applicationMcp ? {} : { execReady: !unready.includes('cindy_exec') }),
-            unreadyServers: unready.length,
-            attemptedServers: Object.keys(handshakes).length,
+            side: 'host',
+            resumeRequested: !!payload.options.resumeSessionId,
+            ...startupMcpFailureFields(handshakes, unready, applicationMcp),
           });
           await closeStartupHandle(run, handle);
           throw new Error(startupMcpErrorMessage(unready, applicationMcp));
