@@ -17,6 +17,8 @@ import {
   readAgentInputReferences,
   type AgentSendToSessionHint,
 } from '@cindy/maker-shared/agent-input-projection';
+import { isBotGroupClientId } from '@cindy/maker-shared/botGroupChat';
+import { isContinuationMessage } from '@cindy/maker-shared/synthetic-trigger';
 
 import {
   assessModelSwitchContext,
@@ -214,9 +216,135 @@ export function shouldRebuildForContextPressure(
   return tokens >= window;
 }
 
+function stripSyntheticTriggerPrefixFromText(text: string): string {
+  return text.startsWith(SYNTHETIC_TRIGGER_PREFIX)
+    ? text.slice(SYNTHETIC_TRIGGER_PREFIX.length)
+    : text;
+}
+
+function isHiddenExternalDispatchOrigin(
+  agentMeta: Record<string, unknown> | null | undefined,
+): boolean {
+  if (!agentMeta) return false;
+  if (agentMeta.hookSource || agentMeta.imSource) return true;
+  const origin = agentMeta.origin;
+  if (!origin || typeof origin !== 'object' || Array.isArray(origin)) return false;
+  const kind = (origin as { kind?: unknown }).kind;
+  return typeof kind === 'string' && kind.length > 0 && kind !== 'desktop';
+}
+
+function isEligibleHiddenDispatchUser(
+  message: OverflowSourceMessage,
+  plainText: string,
+): boolean {
+  if (message.role !== 'user') return false;
+  if (isContinuationMessage({ ...message, content: plainText })) return false;
+  const body = stripSyntheticTriggerPrefixFromText(plainText).trim();
+  if (!body || /^continue\.?$/i.test(body)) return false;
+  if (isBotGroupClientId(message.clientId)) return true;
+  return isHiddenExternalDispatchOrigin(message.agentMeta);
+}
+
 function isSyntheticUser(message: OverflowSourceMessage): boolean {
   if (message.role !== 'user') return false;
-  return extractPlainText(message.content).startsWith(SYNTHETIC_TRIGGER_PREFIX);
+  const text = extractPlainText(message.content);
+  if (!text.startsWith(SYNTHETIC_TRIGGER_PREFIX)) return false;
+  return !isEligibleHiddenDispatchUser(message, text);
+}
+
+function stripSyntheticTriggerPrefixFromWire(
+  wire: OverflowReplayWireMessage,
+): OverflowReplayWireMessage {
+  if (typeof wire === 'string') {
+    return { type: 'user', content: stripSyntheticTriggerPrefixFromText(wire) };
+  }
+  if (typeof wire.content === 'string') {
+    return { type: 'user', content: stripSyntheticTriggerPrefixFromText(wire.content) };
+  }
+  let stripped = false;
+  return {
+    type: 'user',
+    content: wire.content.map((block) => {
+      if (!stripped && block.type === 'text' && typeof block.text === 'string') {
+        stripped = true;
+        return { ...block, text: stripSyntheticTriggerPrefixFromText(block.text) };
+      }
+      return block;
+    }),
+  };
+}
+
+function stripSyntheticTriggerPrefixFromStructured(content: unknown): unknown {
+  if (Array.isArray(content)) {
+    let stripped = false;
+    return content.map((block) => {
+      if (!stripped && block && typeof block === 'object') {
+        const rec = block as Record<string, unknown>;
+        if (rec.type === 'text' && typeof rec.text === 'string') {
+          stripped = true;
+          return { ...rec, text: stripSyntheticTriggerPrefixFromText(rec.text) };
+        }
+      }
+      return block;
+    });
+  }
+  if (content && typeof content === 'object') {
+    const rec = content as Record<string, unknown>;
+    if (typeof rec.text === 'string') {
+      return { ...rec, text: stripSyntheticTriggerPrefixFromText(rec.text) };
+    }
+  }
+  return content;
+}
+
+function hiddenPersistedContentToWire(content: unknown): OverflowReplayWireMessage {
+  if (typeof content === 'string') {
+    if (content.startsWith(SYNTHETIC_TRIGGER_PREFIX)) {
+      return { type: 'user', content: stripSyntheticTriggerPrefixFromText(content) };
+    }
+    const trimmed = content.trim();
+    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+      try {
+        return hiddenPersistedContentToWire(JSON.parse(content));
+      } catch {
+        return { type: 'user', content: stripSyntheticTriggerPrefixFromText(content) };
+      }
+    }
+    return { type: 'user', content };
+  }
+  return stripSyntheticTriggerPrefixFromWire(
+    persistedUserContentToWireMessage(stripSyntheticTriggerPrefixFromStructured(content)),
+  );
+}
+
+function resolveHiddenDispatchReplayWire(
+  sourceUser: OverflowSourceMessage,
+): OverflowReplayWireMessage {
+  const persistedWire = hiddenPersistedContentToWire(sourceUser.content);
+  const rawAgentWire = sourceUser.agentMeta?.agentFacingWireContent;
+  if (rawAgentWire === undefined) return persistedWire;
+  const agentWire = stripSyntheticTriggerPrefixFromWire(
+    persistedUserContentToWireMessage(rawAgentWire),
+  );
+  if (!isBotGroupClientId(sourceUser.clientId)) return agentWire;
+  const persistedText = extractPlainText(
+    typeof persistedWire === 'string' ? persistedWire : persistedWire.content,
+  );
+  if (!persistedText.trim()) return agentWire;
+  const persistedBlocks = typeof persistedWire !== 'string' && Array.isArray(persistedWire.content)
+    ? persistedWire.content.filter((block) => block.type !== 'text')
+    : [];
+  const agentBlocks = typeof agentWire !== 'string' && Array.isArray(agentWire.content)
+    ? agentWire.content.filter((block) => block.type !== 'text')
+    : [];
+  const attachments = persistedBlocks.length > 0 ? persistedBlocks : agentBlocks;
+  if (attachments.length === 0) {
+    return { type: 'user', content: persistedText };
+  }
+  return {
+    type: 'user',
+    content: [{ type: 'text', text: persistedText }, ...attachments],
+  };
 }
 
 function hasTurnSideEffects(messagesAfterUser: OverflowSourceMessage[]): boolean {
@@ -309,13 +437,16 @@ export function planContextOverflowRollover(
   if (!continueFromHistory && hasTurnSideEffects(messages.slice(lastUserIndex + 1))) {
     return { action: 'stop', reason: 'has-side-effects' };
   }
+  const hiddenDispatch = extractPlainText(sourceUser.content).startsWith(SYNTHETIC_TRIGGER_PREFIX);
   return {
     action: 'rebuild',
     sourceUserClientId: sourceUser.clientId,
     sourceUserContent: sourceUser.content,
-    ...(sourceUser.agentMeta?.agentFacingWireContent !== undefined
-      ? { sourceUserAgentFacingWireContent: sourceUser.agentMeta.agentFacingWireContent }
-      : {}),
+    ...(hiddenDispatch
+      ? { sourceUserAgentFacingWireContent: resolveHiddenDispatchReplayWire(sourceUser) }
+      : sourceUser.agentMeta?.agentFacingWireContent !== undefined
+        ? { sourceUserAgentFacingWireContent: sourceUser.agentMeta.agentFacingWireContent }
+        : {}),
     ...(sourceUser.agentMeta ? { sourceUserAgentMeta: sourceUser.agentMeta } : {}),
     skipGenericReplay: isExternalDispatchOwner(sourceUser.agentMeta),
     handoffMessages: continueFromHistory

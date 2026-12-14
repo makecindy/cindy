@@ -3,6 +3,16 @@ import { replayContextRecoveryWithPorts, type ReplayContextRecoveryPorts } from 
 import { normalizeUserMessage } from '../normalizeAttachments.desktop.js';
 import { describe, expect, it, vi } from 'vitest';
 import { CODEX_COMPACTION_MODEL_UNAVAILABLE_REASON, CODEX_HISTORY_OVERSIZED_REASON, CONTEXT_OVERFLOW_REASON, UNSUPPORTED_REQUEST_OPTION_REASON } from '@cindy/maker-core';
+import { BOT_GROUP_CLIENT_ID } from '@cindy/maker-shared/botGroupChat';
+import {
+  BOT_AUTHORIZATION_RESUME_CLIENT_ID_PREFIX,
+  CONTINUE_AFTER_APP_EXIT_PROMPT,
+  CONTINUE_AFTER_ERROR_PROMPT,
+  CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT,
+  INPUT_HANDOFF_RESULT_CLIENT_ID_PREFIX,
+  REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX,
+  UI_ACTION_TRIGGER_PREFIX,
+} from '@cindy/maker-shared/synthetic-trigger';
 
 import {
   CODEX_HISTORY_CONTINUE_MESSAGE,
@@ -291,6 +301,187 @@ describe('planContextOverflowRollover', () => {
       action: 'stop',
       reason: 'already-rolled',
     });
+  });
+
+  it('anchors hidden group-lane member turns and strips the UI trigger prefix for replay', () => {
+    const turn1 = BOT_GROUP_CLIENT_ID.memberTurn('group-1', 'exec-1:1', 'bot-b');
+    const turn2 = BOT_GROUP_CLIENT_ID.memberTurn('group-1', 'exec-2:1', 'bot-b');
+    const plan = planContextOverflowRollover([
+      msg('user', `${UI_ACTION_TRIGGER_PREFIX}Earlier group request`, turn1, 1),
+      msg('assistant', 'Earlier reply', 'a1', 2),
+      msg('user', `${UI_ACTION_TRIGGER_PREFIX}Group request: 只回复收到`, turn2, 3),
+    ]);
+    expect(plan).toMatchObject({
+      action: 'rebuild',
+      sourceUserClientId: turn2,
+      sourceUserContent: `${UI_ACTION_TRIGGER_PREFIX}Group request: 只回复收到`,
+      sourceUserAgentFacingWireContent: { type: 'user', content: 'Group request: 只回复收到' },
+      skipGenericReplay: false,
+    });
+    if (plan.action !== 'rebuild') throw new Error('expected rebuild');
+    expect(plan.handoffMessages.map((item) => item.clientId)).toEqual([turn1, 'a1']);
+  });
+
+  it('restores the full persisted group recovery prompt and preserves attachments on incremental group turns', () => {
+    const planStepId = BOT_GROUP_CLIENT_ID.planStep('group-1', 'plan-1', 1, 'turn-2');
+    const fullRecoveryPrompt = 'Group recovery context + currentRequest: 只回复收到';
+    const hostAttachmentPlan = planContextOverflowRollover([
+      {
+        ...msg('user', `${UI_ACTION_TRIGGER_PREFIX}${fullRecoveryPrompt}`, planStepId, 1),
+        agentMeta: {
+          agentFacingWireContent: {
+            type: 'user',
+            content: [
+              { type: 'text', text: 'Incremental delta prompt only' },
+              { type: 'image', path: 'cindy-media://blobs/pic.png' },
+            ],
+          },
+        },
+      },
+    ]);
+    expect(hostAttachmentPlan).toMatchObject({
+      action: 'rebuild',
+      sourceUserClientId: planStepId,
+      skipGenericReplay: false,
+      sourceUserAgentFacingWireContent: {
+        type: 'user',
+        content: [
+          { type: 'text', text: fullRecoveryPrompt },
+          { type: 'image', path: 'cindy-media://blobs/pic.png' },
+        ],
+      },
+    });
+
+    const jsonPersistedPlan = planContextOverflowRollover([
+      msg(
+        'user',
+        JSON.stringify({
+          text: `${UI_ACTION_TRIGGER_PREFIX}${fullRecoveryPrompt}`,
+          images: [{ url: 'cindy-media://blobs/envelope.png' }],
+          files: [{ path: '/tmp/notes.md' }],
+        }),
+        planStepId,
+        2,
+      ),
+    ]);
+    expect(jsonPersistedPlan).toMatchObject({
+      action: 'rebuild',
+      sourceUserClientId: planStepId,
+      skipGenericReplay: false,
+      sourceUserAgentFacingWireContent: {
+        type: 'user',
+        content: [
+          { type: 'text', text: fullRecoveryPrompt },
+          { type: 'image', path: 'cindy-media://blobs/envelope.png' },
+          { type: 'file', path: '/tmp/notes.md' },
+        ],
+      },
+    });
+
+    const jsonBodyPlan = planContextOverflowRollover([
+      msg('user', `${UI_ACTION_TRIGGER_PREFIX}{"currentRequest":{"text":"只回复收到"}}`, planStepId, 3),
+    ]);
+    expect(jsonBodyPlan).toMatchObject({
+      action: 'rebuild',
+      sourceUserClientId: planStepId,
+      skipGenericReplay: false,
+      sourceUserAgentFacingWireContent: {
+        type: 'user',
+        content: '{"currentRequest":{"text":"只回复收到"}}',
+      },
+    });
+  });
+
+  it('keeps side-effect and already-rolled guards intact for hidden group-lane turns', () => {
+    const turnId = BOT_GROUP_CLIENT_ID.memberTurn('group-1', 'exec-3:1', 'bot-b');
+    expect(
+      planContextOverflowRollover([
+        msg('user', `${UI_ACTION_TRIGGER_PREFIX}Group request: run check`, turnId, 1),
+        msg('tool_use', { toolName: 'Bash', input: { command: 'ls' } }, 't1', 2),
+      ]),
+    ).toEqual({ action: 'stop', reason: 'has-side-effects' });
+    expect(
+      planContextOverflowRollover(
+        [msg('user', `${UI_ACTION_TRIGGER_PREFIX}Group request: run check`, turnId, 1)],
+        turnId,
+      ),
+    ).toEqual({ action: 'stop', reason: 'already-rolled' });
+  });
+
+  it('anchors hidden external-dispatch triggers with skipGenericReplay preserved', () => {
+    const scheduled = planContextOverflowRollover([
+      {
+        ...msg('user', `${UI_ACTION_TRIGGER_PREFIX}检查今日待审核 PR`, 'sched-1', 1),
+        agentMeta: {
+          origin: { kind: 'scheduler', scheduleId: 'sch-1', scheduleName: 'PR 巡检' },
+          autoReviewUserText: { kind: 'scheduled-continuation' },
+        },
+      },
+    ]);
+    expect(scheduled).toMatchObject({
+      action: 'rebuild',
+      sourceUserClientId: 'sched-1',
+      sourceUserAgentFacingWireContent: { type: 'user', content: '检查今日待审核 PR' },
+      skipGenericReplay: true,
+    });
+
+    const reviewFollowUp = planContextOverflowRollover([
+      {
+        ...msg('user', `${UI_ACTION_TRIGGER_PREFIX}Review completed`, 'review-follow-up:run-1', 1),
+        agentMeta: {
+          origin: { kind: 'session', senderSessionId: 'rev-1' },
+          agentFacingWireContent: { type: 'user', content: 'Review completed' },
+        },
+      },
+    ]);
+    expect(reviewFollowUp).toMatchObject({
+      action: 'rebuild',
+      sourceUserClientId: 'review-follow-up:run-1',
+      sourceUserAgentFacingWireContent: { type: 'user', content: 'Review completed' },
+      skipGenericReplay: true,
+    });
+
+    const imTrigger = planContextOverflowRollover([
+      {
+        ...msg('user', `${UI_ACTION_TRIGGER_PREFIX}IM hidden dispatch`, 'im-1', 1),
+        agentMeta: { imSource: { im: 'feishu' } },
+      },
+    ]);
+    expect(imTrigger).toMatchObject({
+      action: 'rebuild',
+      sourceUserClientId: 'im-1',
+      skipGenericReplay: true,
+    });
+  });
+
+  it.each([
+    ['bare continue', msg('user', `${UI_ACTION_TRIGGER_PREFIX} Continue.`, 'c-1')],
+    ['lowercase continue', msg('user', `${UI_ACTION_TRIGGER_PREFIX} continue`, 'c-2')],
+    ['app exit continuation', msg('user', CONTINUE_AFTER_APP_EXIT_PROMPT, 'c-3')],
+    ['error continuation', msg('user', CONTINUE_AFTER_ERROR_PROMPT, 'c-4')],
+    ['remote run ended continuation', msg('user', CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT, 'c-5')],
+    ['empty trigger body', msg('user', `${UI_ACTION_TRIGGER_PREFIX}   `, BOT_GROUP_CLIENT_ID.memberTurn('g', 'e', 'b'))],
+    ['background wakeup', msg('user', `${UI_ACTION_TRIGGER_PREFIX}Background command bg_1 exited.`, `${REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX}bg-1`)],
+    ['input handoff result', msg('user', `${UI_ACTION_TRIGGER_PREFIX}[Input handoff ended] status=succeeded steps=1`, `${INPUT_HANDOFF_RESULT_CLIENT_ID_PREFIX}h-1`)],
+    ['bot authorization resume', msg('user', `${UI_ACTION_TRIGGER_PREFIX}Authorization completed`, `${BOT_AUTHORIZATION_RESUME_CLIENT_ID_PREFIX}auth-1`)],
+    ['desktop UI trigger', { ...msg('user', `${UI_ACTION_TRIGGER_PREFIX} regenerate`, 'ui-1'), agentMeta: { origin: { kind: 'desktop' } } }],
+    ['random-id welcome/chat-only trigger', msg('user', `${UI_ACTION_TRIGGER_PREFIX}Say hello.`, 'cuid-random-1')],
+    ['continuation prompt with group clientId', msg('user', CONTINUE_AFTER_ERROR_PROMPT, BOT_GROUP_CLIENT_ID.memberTurn('g', 'e', 'b'))],
+    ['continue trigger with scheduler origin', { ...msg('user', `${UI_ACTION_TRIGGER_PREFIX} Continue.`, 's-cont'), agentMeta: { origin: { kind: 'scheduler', scheduleId: 'sch-1' } } }],
+    ['autoResume group trigger', { ...msg('user', `${UI_ACTION_TRIGGER_PREFIX}Group request: retry`, BOT_GROUP_CLIENT_ID.memberTurn('g', 'e', 'b')), agentMeta: { autoResume: true } }],
+    ['autoResume external trigger', { ...msg('user', `${UI_ACTION_TRIGGER_PREFIX}Scheduled retry`, 's-auto'), agentMeta: { autoResume: true, origin: { kind: 'scheduler', scheduleId: 'sch-1' } } }],
+  ])('rejects pure synthetic or non-dispatch trigger (%s) with no-user', (_label, trigger) => {
+    expect(planContextOverflowRollover([trigger])).toEqual({ action: 'stop', reason: 'no-user' });
+  });
+
+  it('never borrows an earlier user message when a rejected continuation trigger overflows', () => {
+    expect(
+      planContextOverflowRollover([
+        msg('user', 'earlier user request', 'u-old', 1),
+        msg('user', CONTINUE_AFTER_ERROR_PROMPT, 'c-resume', 2),
+        msg('error', { reason: CONTEXT_OVERFLOW_REASON, message: 'prompt is too long' }, 'e1', 3),
+      ]),
+    ).toEqual({ action: 'stop', reason: 'has-side-effects' });
   });
 });
 
@@ -2112,6 +2303,159 @@ describe('createContextOverflowRollover', () => {
     expect(deps.commitRebuild).toHaveBeenCalled();
     expect(deps.replayUserMessage).not.toHaveBeenCalled();
     expect(deps.onRebuilt).not.toHaveBeenCalled();
+  });
+
+  it('recovers a Claude group-lane hidden trigger on prompt-too-long overflow and replays cleanly once', async () => {
+    const turn1 = BOT_GROUP_CLIENT_ID.memberTurn('group-1', 'exec-1:1', 'bot-b');
+    const turn2 = BOT_GROUP_CLIENT_ID.memberTurn('group-1', 'exec-2:1', 'bot-b');
+    const fullRecoveryPrompt = 'Group request: 伙伴 A 点名伙伴 B 只回复收到';
+    const deps = makeDeps([
+      msg('user', `${UI_ACTION_TRIGGER_PREFIX}Earlier group prompt`, turn1, 1),
+      msg('assistant', 'Earlier group reply', 'a1', 2),
+      {
+        ...msg('user', `${UI_ACTION_TRIGGER_PREFIX}${fullRecoveryPrompt}`, turn2, 3),
+        agentMeta: {
+          agentFacingWireContent: { type: 'user', content: 'Incremental delta prompt' },
+        },
+      },
+    ], 'cc');
+    deps.getSessionRow.mockResolvedValue({
+      ...await deps.getSessionRow(),
+      source: 'bot',
+      botRole: 'group',
+      agentKind: 'cc',
+      model: 'claude-sonnet-4-6',
+      providerId: 'xd',
+    });
+    const findLatestRebuildMeta = vi.fn<ContextOverflowRolloverDeps['findLatestRebuildMeta']>(
+      async () => null,
+    );
+    const rollover = createContextOverflowRollover({ ...deps, findLatestRebuildMeta });
+    rollover.claim('s1');
+    await expect(
+      rollover.tryRecover('s1', { message: 'API Error: 400 prompt is too long' }),
+    ).resolves.toBe(true);
+    expect(deps.closeSession).toHaveBeenCalledWith('s1');
+    expect(deps.commitRebuild).toHaveBeenCalledWith(
+      's1',
+      expect.stringContaining('Earlier group reply'),
+      expect.objectContaining({
+        reason: 'context-overflow',
+        sourceUserClientId: turn2,
+      }),
+      expect.any(AbortSignal),
+    );
+    expect(deps.setPendingHandoff).toHaveBeenCalledTimes(1);
+    expect(deps.replayUserMessage).toHaveBeenCalledWith(
+      's1',
+      `${UI_ACTION_TRIGGER_PREFIX}${fullRecoveryPrompt}`,
+      { type: 'user', content: fullRecoveryPrompt },
+      { signal: expect.any(AbortSignal) },
+    );
+    expect(deps.onRebuilt).toHaveBeenCalledWith('s1');
+
+    findLatestRebuildMeta.mockResolvedValue({
+      reason: 'context-overflow',
+      sourceUserClientId: turn2,
+    });
+    rollover.claim('s1');
+    await expect(
+      rollover.tryRecover('s1', { message: 'API Error: 400 prompt is too long' }),
+    ).resolves.toBe(false);
+    expect(deps.commitRebuild).toHaveBeenCalledTimes(1);
+    expect(deps.replayUserMessage).toHaveBeenCalledTimes(1);
+
+    const sideEffectDeps = makeDeps([
+      msg('user', `${UI_ACTION_TRIGGER_PREFIX}${fullRecoveryPrompt}`, turn2, 3),
+      msg('tool_use', { toolName: 'Edit', input: { file_path: '/repo/a.ts' } }, 't1', 4),
+    ], 'cc');
+    sideEffectDeps.getSessionRow.mockResolvedValue({
+      ...await sideEffectDeps.getSessionRow(),
+      source: 'bot',
+      botRole: 'group',
+      agentKind: 'cc',
+    });
+    const sideEffectRollover = createContextOverflowRollover(sideEffectDeps);
+    sideEffectRollover.claim('s1');
+    await expect(
+      sideEffectRollover.tryRecover('s1', { message: 'API Error: 400 prompt is too long' }),
+    ).resolves.toBe(false);
+    expect(sideEffectDeps.commitRebuild).not.toHaveBeenCalled();
+    expect(sideEffectDeps.replayUserMessage).not.toHaveBeenCalled();
+  });
+
+  it('rebuilds hidden bot scheduler triggers without generic replay so the scheduler owner retries', async () => {
+    const deps = makeDeps([
+      {
+        ...msg('user', `${UI_ACTION_TRIGGER_PREFIX}Daily PR digest`, 'bot-sched-1', 1),
+        agentMeta: {
+          origin: { kind: 'scheduler', scheduleId: 'sch-bot', scheduleName: 'PR Digest' },
+          autoReviewUserText: { kind: 'scheduled-continuation' },
+        },
+      },
+    ], 'cc');
+    deps.getSessionRow.mockResolvedValue({
+      ...await deps.getSessionRow(),
+      source: 'bot',
+      botRole: 'routine',
+      agentKind: 'cc',
+    });
+    const rollover = createContextOverflowRollover(deps);
+    rollover.claim('s1');
+    await expect(
+      rollover.tryRecover('s1', { reason: CONTEXT_OVERFLOW_REASON, message: 'prompt is too long' }),
+    ).resolves.toBe(true);
+    expect(deps.commitRebuild).toHaveBeenCalledWith(
+      's1',
+      expect.any(String),
+      expect.objectContaining({ sourceUserClientId: 'bot-sched-1' }),
+      expect.any(AbortSignal),
+    );
+    expect(deps.setPendingHandoff).toHaveBeenCalledTimes(1);
+    expect(deps.replayUserMessage).not.toHaveBeenCalled();
+    expect(deps.onRebuilt).not.toHaveBeenCalled();
+  });
+
+  it('does not recover a pure synthetic continuation trigger on overflow', async () => {
+    const deps = makeDeps([msg('user', CONTINUE_AFTER_ERROR_PROMPT, 'c-err', 1)], 'cc');
+    const rollover = createContextOverflowRollover(deps);
+    rollover.claim('s1');
+    await expect(
+      rollover.tryRecover('s1', { reason: CONTEXT_OVERFLOW_REASON, message: 'prompt is too long' }),
+    ).resolves.toBe(false);
+    expect(deps.commitRebuild).not.toHaveBeenCalled();
+    expect(deps.replayUserMessage).not.toHaveBeenCalled();
+  });
+
+  it('rebuilds an unhealthy group lane before the next turn when only hidden group triggers exist', async () => {
+    const turn1 = BOT_GROUP_CLIENT_ID.memberTurn('group-1', 'exec-1:1', 'bot-b');
+    const turn2 = BOT_GROUP_CLIENT_ID.memberTurn('group-1', 'exec-2:1', 'bot-b');
+    const deps = makeDeps([
+      msg('user', `${UI_ACTION_TRIGGER_PREFIX}Earlier group prompt`, turn1, 1),
+      msg('assistant', 'Earlier group reply', 'a1', 2),
+      msg('user', `${UI_ACTION_TRIGGER_PREFIX}Overflowed group prompt`, turn2, 3),
+      msg('error', { reason: CONTEXT_OVERFLOW_REASON, message: 'prompt is too long' }, 'e1', 4),
+    ], 'cc');
+    deps.getSessionRow.mockResolvedValue({
+      ...await deps.getSessionRow(),
+      source: 'bot',
+      botRole: 'group',
+      agentKind: 'cc',
+      contextTokens: 199_000,
+    });
+    const rollover = createContextOverflowRollover(deps);
+    await expect(rollover.prepareUnhealthySession('s1')).resolves.toBe(true);
+    expect(deps.commitRebuild).toHaveBeenCalledWith(
+      's1',
+      expect.stringContaining('Earlier group reply'),
+      expect.objectContaining({
+        reason: 'context-overflow',
+        sourceUserClientId: turn2,
+      }),
+      expect.any(AbortSignal),
+    );
+    expect(deps.setPendingHandoff).toHaveBeenCalledTimes(1);
+    expect(deps.replayUserMessage).not.toHaveBeenCalled();
   });
 
   it.each([
