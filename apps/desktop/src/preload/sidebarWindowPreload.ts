@@ -1,5 +1,6 @@
 import { createAccessibilitySupportBridge } from './accessibilitySupport';
 import { HOST_CLIENT_MODE_ARGUMENT } from '../shared/windowSlashCommands';
+import { MCP_APP_RETENTION_V2_ARGUMENT } from '../shared/mcpAppRetentionFlag';
 import { invokeOpenPath } from './openPath';
 import {
   MAIN_CONFIRMATION_ANSWER_CHANNEL,
@@ -115,6 +116,7 @@ const fanOutFullscreenChange = (cb: (isFullscreen: boolean) => void): (() => voi
 
 contextBridge.exposeInMainWorld('electronAPI', {
   hostClientMode: process.argv.includes(HOST_CLIENT_MODE_ARGUMENT),
+  mcpAppRetentionV2: process.argv.includes(MCP_APP_RETENTION_V2_ARGUMENT),
   platform: process.platform,
   mainConfirmation: {
     onRequest: (listener: (request: MainConfirmationRequest) => void): (() => void) =>

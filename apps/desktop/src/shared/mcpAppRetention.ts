@@ -104,6 +104,7 @@ function decideHostRetention(pool: Pool, view: RetentionView, input: {
 }
 
 type WindowRetentionInput = Parameters<typeof decideWindowRetention>[2];
+export type McpAppRetentionVisibility = Readonly<Omit<WindowRetentionInput, 'now'>>;
 type HostRetentionInput = Parameters<typeof decideHostRetention>[2];
 type RetentionInput = { layer: 'window' } & WindowRetentionInput | { layer: 'host' } & HostRetentionInput;
 
