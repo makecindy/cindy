@@ -633,6 +633,26 @@ describe('nextAfterStartFailure', () => {
     const context = await h.service.assignBeforeStart({ sessionId: 's1', agentKind: 'claude-code', model: MODEL });
     expect(await h.service.nextAfterStartFailure(context!, new Error('working directory is missing'))).toBeNull();
   });
+
+  it('retries on the same computer with a sibling account before cooling the member on start quota failure', async () => {
+    const readAccountSwitch = vi.fn(async () => 'local#anthropic:default');
+    const h = harness({ members: [LOCAL] });
+    const now = Date.parse('2026-11-12T13:00:00Z');
+    h.advance(now - h.deps.now());
+    h.deps.readResetAt.mockImplementation(signals => readTurnUsageResetAt(signals, now, { localTimeZoneTrusted: false }));
+    const service = createProviderGroupService({ ...h.deps, readAccountSwitch });
+    const context = await service.assignBeforeStart({ sessionId: 's1', agentKind: 'claude-code', model: MODEL });
+    const error = new Error(
+      `[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset\nresetAtMs=${now + 3_600_000}`,
+    );
+    const next = await service.nextAfterStartFailure(context!, error);
+    expect(next?.member.key).toBe(LOCAL.key);
+    expect(h.router.coolingUntil('anthropic', LOCAL.key, MODEL)).toBeNull();
+    expect(readAccountSwitch).toHaveBeenCalledOnce();
+    const again = await service.nextAfterStartFailure(next!, error);
+    expect(again).toBeNull();
+    expect(h.router.coolingUntil('anthropic', LOCAL.key, MODEL)).toBe(now + 3_600_000);
+  });
 });
 
 describe('onTurnError (automatic switch)', () => {
@@ -677,6 +697,27 @@ describe('onTurnError (automatic switch)', () => {
     await flush();
     expect(h.deps.switchAgentLocation).toHaveBeenCalledTimes(1);
     expect(h.deps.fallback).toHaveBeenCalledWith('s1', { sdkError: 'rate_limit' }, 2);
+  });
+
+  it('passes the earliest other member reset to fallback when all provider-group computers are usage-limited', async () => {
+    const h = harness({ members: [LOCAL, MINI] });
+    const now = Date.parse('2026-11-12T13:00:00Z');
+    h.advance(now - h.deps.now());
+    const miniReset = now + 37 * 60_000;
+    const localReset = now + 3 * 86_400_000;
+    h.deps.readResetAt.mockImplementation(signals => readTurnUsageResetAt(signals, now, { localTimeZoneTrusted: false }));
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: 'local', at: now });
+    h.deps.switchAgentLocation.mockRejectedValueOnce(
+      new Error(`[SUBSCRIPTION_ACCOUNT_LIMITED] waiting\nresetAtMs=${miniReset}`),
+    );
+    h.service.onTurnError('s1', { sdkError: 'rate_limit', usageResetAt: localReset }, 7);
+    await flush();
+    expect(h.deps.fallback).toHaveBeenCalledWith(
+      's1',
+      { sdkError: 'rate_limit', usageResetAt: localReset },
+      7,
+      { groupResetAtMs: miniReset },
+    );
   });
 
   it('does not switch for failures any computer would hit, or when auto switch is off', async () => {
@@ -2483,6 +2524,107 @@ describe('local multi-account pool failover', () => {
     expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
     expect(h.deps.continueSession).toHaveBeenCalledOnce();
     expect(h.router.coolingUntil('anthropic', 'local', MODEL)).toBeNull();
+  });
+
+  it.each([
+    ['usage-limit', { sdkError: 'rate_limit', message: "You've hit your 5-hour limit · resets 1:30pm" }],
+    ['auth', { sdkError: 'authentication_failed', message: 'OAuth token expired' }],
+  ] as const)(
+    'immediately switches to a sibling account in a pure-subscription local pool on mid-turn %s',
+    async (_cause, signals) => {
+      const h = harness({ row: { providerId: 'anthropic', agentKind: 'claude-code', model: MODEL } });
+      const readAccountSwitch = vi.fn(async () => 'local#anthropic:default');
+      const commitExternalAutomaticRecovery = vi.fn();
+      const notHandled = vi.fn(() => true);
+      const accountsExhausted = vi.fn(() => true);
+      const fallback = vi.fn();
+      const service = createProviderGroupService({
+        ...h.deps,
+        readGroup: () => null,
+        readAccountSwitch,
+        isLocalAccountPoolTurn: () => false,
+        isLocalSubscriptionMultiAccountTurn: () => true,
+        commitExternalAutomaticRecovery,
+      });
+      expect(service.mayHandleTurnError('s1', signals)).toBe(true);
+      await service.onTurnError('s1', signals, 7, { notHandled, accountsExhausted, fallback });
+      expect(readAccountSwitch).toHaveBeenCalledWith('s1');
+      expect(h.deps.continueSession).toHaveBeenCalledWith('s1', 99, expect.objectContaining({ attempt: 1 }));
+      expect(h.deps.continueSession.mock.calls[0]).toHaveLength(3);
+      expect(notHandled).not.toHaveBeenCalled();
+      expect(accountsExhausted).not.toHaveBeenCalled();
+      expect(fallback).not.toHaveBeenCalled();
+      expect(h.deps.fallback).not.toHaveBeenCalled();
+      expect(commitExternalAutomaticRecovery).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('hands a pure-subscription local pool usage-limit back to quota wait when no sibling account is available', async () => {
+    const h = harness({ row: { providerId: 'anthropic', agentKind: 'claude-code', model: MODEL } });
+    const readAccountSwitch = vi.fn(async () => null);
+    const notHandled = vi.fn(() => true);
+    const beforeFallback = vi.fn();
+    const fallback = vi.fn();
+    const service = createProviderGroupService({
+      ...h.deps,
+      readGroup: () => null,
+      readAccountSwitch,
+      isLocalAccountPoolTurn: () => false,
+      isLocalSubscriptionMultiAccountTurn: () => true,
+    });
+    const signals = { sdkError: 'rate_limit', message: "You've hit your 5-hour limit · resets 1:30pm" };
+    expect(service.mayHandleTurnError('s1', signals)).toBe(true);
+    await service.onTurnError('s1', signals, 7, { notHandled, beforeFallback, fallback });
+    expect(readAccountSwitch).toHaveBeenCalledWith('s1');
+    expect(h.deps.continueSession).not.toHaveBeenCalled();
+    expect(notHandled).not.toHaveBeenCalled();
+    expect(beforeFallback).toHaveBeenCalledOnce();
+    expect(fallback).toHaveBeenCalledWith(7, { accountSwitchChecked: true });
+    expect(h.deps.fallback).not.toHaveBeenCalled();
+  });
+
+  it('releases recovery budget and transfers to Smart Routing on pure-subscription usage-limit when no sibling can take over', async () => {
+    const h = harness({ row: { providerId: 'anthropic', agentKind: 'claude-code', model: MODEL } });
+    const order: string[] = [];
+    const readAccountSwitch = vi.fn(async () => null);
+    const releaseExternalAutomaticRecovery = vi.fn(() => { order.push('release'); });
+    const commitExternalAutomaticRecovery = vi.fn();
+    const accountsExhausted = vi.fn(() => { order.push('transfer'); return true; });
+    const beforeFallback = vi.fn();
+    const fallback = vi.fn();
+    const service = createProviderGroupService({
+      ...h.deps,
+      readGroup: () => null,
+      readAccountSwitch,
+      isLocalAccountPoolTurn: () => false,
+      isLocalSubscriptionMultiAccountTurn: () => true,
+      releaseExternalAutomaticRecovery,
+      commitExternalAutomaticRecovery,
+    });
+    const signals = { sdkError: 'rate_limit', message: "You've hit your 5-hour limit · resets 1:30pm" };
+    await service.onTurnError('s1', signals, 7, { accountsExhausted, beforeFallback, fallback });
+    expect(readAccountSwitch).toHaveBeenCalledWith('s1');
+    expect(accountsExhausted).toHaveBeenCalledWith(7);
+    expect(order).toEqual(['release', 'transfer']);
+    expect(commitExternalAutomaticRecovery).not.toHaveBeenCalled();
+    expect(beforeFallback).not.toHaveBeenCalled();
+    expect(fallback).not.toHaveBeenCalled();
+    expect(h.deps.continueSession).not.toHaveBeenCalled();
+  });
+
+  it('does not claim mid-turn usage-limit recovery for a single-account local subscription turn', () => {
+    const h = harness({ row: { providerId: 'anthropic', agentKind: 'claude-code', model: MODEL } });
+    const service = createProviderGroupService({
+      ...h.deps,
+      readGroup: () => null,
+      readAccountSwitch: vi.fn(async () => 'local#anthropic:default'),
+      isLocalAccountPoolTurn: () => false,
+      isLocalSubscriptionMultiAccountTurn: () => false,
+    });
+    expect(service.mayHandleTurnError('s1', {
+      sdkError: 'rate_limit',
+      message: "You've hit your 5-hour limit · resets 1:30pm",
+    })).toBe(false);
   });
 });
 

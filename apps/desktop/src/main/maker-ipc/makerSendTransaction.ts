@@ -6,6 +6,7 @@ import { getSessionRuntimeGeneration, sessionRuntimeGenerationMatches } from './
 import { QUEUED_TURN_BATCH, QUEUED_TURN_BATCH_ATTEMPT, type QueuedTurnBatchAttempt } from './queuedTurnBatch.js';
 import { QUEUED_MESSAGE_PROJECTION, type QueuedMessageProjection } from './queuedMessageProjection.js';
 import { CodexAccountReadDeferred } from '../subscription-accounts/accountServiceError.js';
+import { PluginEngineAccountModelUnavailableError } from '../plugin-engine-accounts/accountSelectionFailure.js';
 import { messageContainsImage } from '../model-groups/applyTurnRouting.js';
 import { acceptedAttachmentReplay, type ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
 import { isIndependentSchedulerOrigin, TRUSTED_DESKTOP_QUEUE_ORIGIN, type TrustedDesktopQueueOriginReceipt } from './queuedInputOrigin.js';
@@ -723,6 +724,13 @@ function byokRelayRevokedStartup(error: unknown, code: 'LAZY_CREATE_FAILED' | 'R
   }
 }
 
+function startupFailureMessage(error: unknown, fallback: string): string {
+  if (error instanceof PluginEngineAccountModelUnavailableError) {
+    return `[MODEL_SELECTION_UNAVAILABLE] ${error.message}`;
+  }
+  return error instanceof Error ? error.message : fallback;
+}
+
 function stoppedSubscriptionAdmission(error: unknown) {
   if (!(error instanceof AgentStartupStoppedError) || !(error.cause instanceof Error)) return;
   if (error.cause.message.startsWith('[SUBSCRIPTION_ACCOUNT_LIMITED]')) return 'subscription-account-limited';
@@ -1033,7 +1041,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         result: toCompatibleMakerSendResult(
           createHostSendFailure(
             'REHYDRATE_FAILED',
-            err instanceof Error ? err.message : 'rehydrate failed',
+            startupFailureMessage(err, 'rehydrate failed'),
             replayScope ? { startupReplayScope: replayScope } : undefined,
           ),
         ),
@@ -1176,7 +1184,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         result: toCompatibleMakerSendResult(
           createHostSendFailure(
             'LAZY_CREATE_FAILED',
-            err instanceof Error ? err.message : 'lazy create failed',
+            startupFailureMessage(err, 'lazy create failed'),
             replayScope || remoteAgentDeviceId
               ? {
                   ...(replayScope ? { startupReplayScope: replayScope } : {}),

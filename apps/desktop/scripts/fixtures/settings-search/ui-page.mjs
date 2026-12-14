@@ -384,13 +384,6 @@ export default {
         for (const control of await classical.all()) assert.equal(await control.getAttribute('data-setting-id'), 'general.classicalLanguage');
       }
     }
-    if (ui.data.customAuxiliary) {
-      for (const slot of ['preferred', 'fallback1', 'fallback2']) {
-        const trigger = panel.locator('button[data-setting-id="settings.auxiliaryModels.' + slot + '.label"]');
-        assert.equal(await trigger.count(), 1);
-        assert.equal(await trigger.getAttribute('aria-haspopup'), 'listbox');
-      }
-    }
     for (let i = 0; i < 20; i++) {
       const disclosure = panel.locator('button[aria-expanded="false"]:not([aria-haspopup]):not([role="combobox"]):not([data-state])').first();
       if (!await disclosure.count()) break;
@@ -424,5 +417,19 @@ export default {
     assert.equal(await panel.getAttribute('id'), 'settings-panel-' + ui.data.tab);
     assert.ok(await target.isVisible());
     await ui.capture('search-target');
+    if (ui.data.customAuxiliary) {
+      const preferred = 'settings.auxiliaryModels.preferred.label';
+      await search.fill(await ui.t(preferred));
+      await page.locator('[id="settings-search-result-' + preferred + '"]').click();
+      await panel.locator('#settings-panel-model-groups #settings-search-target-personalization-auxiliary-models.settings-search-target-highlight').waitFor();
+      assert.equal(await panel.getAttribute('id'), 'settings-panel-providers');
+      for (const slot of ['preferred', 'fallback1', 'fallback2']) {
+        const trigger = panel.locator('button[data-setting-id="settings.auxiliaryModels.' + slot + '.label"]');
+        await trigger.waitFor();
+        assert.equal(await trigger.count(), 1);
+        assert.equal(await trigger.getAttribute('aria-haspopup'), 'listbox');
+      }
+      await ui.capture('auxiliary-search-target');
+    }
   },
 };

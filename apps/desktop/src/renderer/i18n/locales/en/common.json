@@ -1,10 +1,13 @@
 {
   "profileHandover": {
-    "WRITER_RESTART_REQUIRED": "Quit the older version of Cindy. If the handover still cannot finish, restart the computer and try again.",
+    "WRITER_RESTART_REQUIRED": "The handover was recorded. Restart your computer once, then start the Cindy background service. If you already restarted, send the code below to support instead of restarting again.",
     "WRITER_UPGRADE_REQUIRED": "Update Cindy, then open it again to use this profile.",
     "HOST_PROFILE_ADOPTED": "This profile now uses the Cindy background service. Close the older app and open the updated Cindy client.",
-    "WRITER_STILL_RUNNING": "Another Cindy process is using this profile. Quit it completely and try again.",
-    "HANDOVER_UNVERIFIED": "Cindy could not verify the handover. Close the older app and check the profile location before trying again."
+    "WRITER_STILL_RUNNING": "An older version or another instance of Cindy is still using this profile. Quit it completely, including any tray icon, then try again.",
+    "HANDOVER_UNVERIFIED": "Cindy could not verify the profile folder or background service. Keep the files, check the profile location and send the code below to support.",
+    "HOST_OFFLINE": "Cindy could not connect to its background service. Start the service on this computer, then open Cindy.",
+    "HOST_BUSY": "The Cindy background service is starting or busy. Try again shortly. If it still does not respond, send the code below to support.",
+    "HANDOVER_PENDING": "Profile handover is incomplete. Start the same or a newer version of the Cindy background service to resume. Do not downgrade or manually delete files."
   },
   "antigravityVerification": {
     "title": "Verify your Google account",
@@ -283,6 +286,7 @@
     "moved": "Session moved",
     "failed": "Could not move the session. Stop it, check the destination directory and retry.",
     "otherComputers": "Continue on another computer",
+    "remoteAgentUnavailable": "Its Agent runs on another computer, so the full session can’t move yet.",
     "toComputer": "{{name}}…",
     "running": {
       "wait": "Move when this turn ends",
@@ -372,6 +376,7 @@
       "MIGRATION_TASK_RUNNING": "The session started running again. Try moving it once this turn ends.",
       "MIGRATION_SHARED_DIRECTORY_BUSY": "Another session is using this directory. Stop it before retrying.",
       "MIGRATION_TASK_UNSUPPORTED": "This session’s type or current state doesn’t support moving to another computer.",
+      "MIGRATION_REMOTE_AGENT_UNSUPPORTED": "Its Agent runs on another computer, so the full session can’t move yet.",
       "MIGRATION_NO_MEMORY": "The session history is too large to move.",
       "MIGRATION_INCOMPLETE_CONTEXT": "The complete session history is unavailable. The move stopped to avoid losing context.",
       "MIGRATION_EXTERNAL_LINK": "The project contains links outside this directory or unsupported link chains. Source files are unchanged.",
@@ -4252,6 +4257,8 @@
         "close": "Close",
         "title": "Sessions using {{provider}}",
         "routeTitle": "Sessions in this route using {{provider}}",
+        "routeTotalTitle": "Sessions in the {{provider}} route",
+        "otherRouteSources": "Other sources",
         "total_one": "{{count}} total",
         "total_other": "{{count}} total",
         "menu": "Sessions in use",
@@ -5603,8 +5610,27 @@
         "begin": "Authorize bot",
         "retry": "Authorize again",
         "connecting": "Connecting your bot…",
-        "cardActionHint": "A bot created by scanning only subscribes to message events. Add the card action event in the open platform to use card buttons.",
-        "cardActionHintAction": "Open the open platform ↗"
+        "cardActionHint": "Sending cards requires card permissions. Using card buttons also requires a card callback.",
+        "cardActionHintAction": "Open the {{service}} Developer Console"
+      },
+      "cardSetup": {
+        "permission": "Manage permissions",
+        "guide": "Permission setup guide",
+        "importHint": "In Permissions & Scopes, select Batch import/export scopes → Import. Paste the JSON, then apply for the scopes you need.",
+        "copyJson": "Copy permission JSON",
+        "copied": "Permission JSON copied",
+        "copyFailed": "Couldn’t copy permission JSON",
+        "scope0": "Read direct messages",
+        "scope1": "Receive group @mentions",
+        "scope2": "Send messages as the bot",
+        "scope3": "Create and update cards",
+        "scope4": "Check group membership before sending cards",
+        "historyHint": "Request group message history separately. It usually requires admin approval.",
+        "historyLink": "Request group message history",
+        "callbackHint": "Save the bot credentials, then select a persistent connection in callback settings and add the card interaction callback.",
+        "callback": "Configure card callbacks",
+        "version": "Manage versions",
+        "releaseHint": "Follow the console instructions to publish a new version and wait for approval if required."
       }
     },
     "wechatBot": {
@@ -15389,6 +15415,13 @@
       "remove": "Remove",
       "removeAria": "Remove {{platform}}",
       "empty": "Add a bot you already have, or connect personal WeChat below, and {{name}} will reply there.",
+      "feishuReply": {
+        "reactions": "Emoji reactions",
+        "reactionsHint": "Automatically react to incoming messages with an emoji.",
+        "progressCard": "Progress card",
+        "progressCardHint": "Turn off to skip progress cards and get the result in a new message when it’s ready.",
+        "saveFailed": "Couldn’t save. Try again."
+      },
       "externalNote": "After binding, Telegram and Feishu/Lark accept private messages only from the owner. Groups follow each platform’s participation settings and {{name}}’s tool permissions. Separate sessions share files and memory.",
       "sharedMemoryNote": "{{name}} uses information from here and from other conversations together. To keep memories separate, use another buddy.",
       "groups": {
@@ -16075,6 +16108,7 @@
             },
             "preparingImage": "🎨 Developing your image, one moment~",
             "preparingFile": "📦 Packing up your file, on its way~",
+            "answerBelow": "Reply below 👇",
             "fileSentOne": "🎉 Your file is here!",
             "filesSent_other": "🎉 All {{count}} files delivered~",
             "filesSent_one": "🎉 {{count}} file delivered~",
@@ -17338,6 +17372,11 @@
       "retryRemoteModels": "Reload models",
       "remoteEmpty": "This device has no available models",
       "effortLabel": "Reasoning Effort",
+      "effortStatus": {
+        "unknown": "This connection didn’t provide effort levels.",
+        "fixed": "Fixed",
+        "none": "No adjustable levels"
+      },
       "thinking": "Thinking",
       "edit": "Edit",
       "options": "Options",
@@ -18690,6 +18729,9 @@
       "turnCost": "Cost this turn",
       "turnCostEstimated": "Token value this turn (API-price equivalent)",
       "turnCostEstimatedValue": "Worth {{cost}}",
+      "videoSettlementPending": "Video settlement pending",
+      "videoSettlementCharged": "Video charge {{cost}}",
+      "videoSettlementComplete": "Video settled",
       "turnTokens": "{{tokens}} tokens",
       "userTurnCostDetailsTitle": "Request details",
       "relative": {
@@ -24228,7 +24270,7 @@
   },
   "orca": {
     "teamMode": {
-      "label": "Collaboration mode",
+      "label": "Member creation mode",
       "single": "Single",
       "team": "Team",
       "newHint": "New: plan multiple members across computers",
@@ -24248,7 +24290,7 @@
       "teamCount_other": "Team · {{count}} members"
     },
     "teamProgress": {
-      "configurationUnavailable": "The selected model or collaboration settings are unavailable.",
+      "configurationUnavailable": "The model or member settings are no longer available. Choose them again.",
       "title": "Creation progress",
       "summary": "{{created}} / {{total}} ready",
       "headingCreating": "Creating {{created}} / {{total}}",
@@ -24271,8 +24313,8 @@
       "status": {
         "pending": "Queued",
         "creating": "Creating",
-        "created": "Created",
-        "not-created": "Not created",
+        "created": "Ready",
+        "not-created": "Creation failed",
         "uncertain": "Uncertain",
         "not-started": "Not started"
       },
@@ -24293,10 +24335,10 @@
       "partial": "Part of the team is ready",
       "incomplete": "Team creation incomplete",
       "count": "{{ready}} / {{total}} ready",
-      "readyWaiting": "Ready · Standing by",
-      "readyWorking": "Ready · Work started",
+      "readyWaiting": "Ready · Waiting for an assignment",
+      "readyWorking": "Ready · First assignment sent",
       "readyQueued": "Ready · First instruction queued",
-      "failed": "Not created: {{reason}}",
+      "failed": "Creation failed: {{reason}}",
       "unconfirmed": "Unconfirmed: {{reason}}",
       "notStarted": "Not started: {{reason}}",
       "branchUnavailable": "Branch unavailable",
@@ -24304,7 +24346,13 @@
       "leadMemberUpdates": "Lead will receive member updates and can view the full list",
       "viewProgress": "View progress",
       "retryFailed": "Retry failed members",
-      "taskComputer": "Computer running this session"
+      "taskComputer": "Computer running this session",
+      "append": {
+        "creating": "Adding members",
+        "finished": "Members added",
+        "partial": "Some members were added",
+        "incomplete": "Adding members did not finish"
+      }
     },
     "teamView": {
       "appendTitle": "Add team members",
@@ -24317,12 +24365,8 @@
       "appendMembers_other": "Add {{count}} members",
       "localComputerDescription": "Local · This computer",
       "leadAssignsWork": "Lead assigns all work",
-      "anotherComputerHint": "Choose a computer for another member",
-      "onlyThisComputer": "Only this computer is available. All members run here.",
-      "alreadyOnTeam": "Already on team",
-      "appendTitle": "Add team members",
-      "appendMembers_one": "Add {{count}} member",
-      "appendMembers_other": "Add {{count}} members",
+      "anotherComputerHint": "Choose a computer to add a member",
+      "onlyThisComputer": "Only one computer is available. All members run on it.",
       "emptyTeam": "No members yet",
       "taskDirectory": "Session folder",
       "followLeadProject": "Follow Lead",
@@ -24339,7 +24383,7 @@
         "new": "New saved team",
         "saveNew": "Save as a new team",
         "empty": "No saved teams yet.",
-        "unavailable": "This computer can’t save teams.",
+        "unavailable": "Teams can’t be saved on the computer running this session.",
         "customized": "Customized",
         "save": "Save team",
         "saved": "Team saved",
@@ -24360,7 +24404,7 @@
           "directoryUnchecked": "This folder still needs to be checked. Apply the saved team again when the computer is online.",
           "worktree": "Choose an available worktree branch."
         },
-        "blank": "Blank setup",
+        "blank": "Blank team",
         "modified": "Unsaved",
         "restore": "Restore saved team",
         "removeConfirmTitle": "Remove saved team?",
@@ -24388,12 +24432,12 @@
       "removeComputer": "Remove computer {{name}}",
       "anotherComputer": "Use another computer",
       "memberSettings": "Member settings",
-      "planner": "Team setup",
       "engineAndModel": "Engine and model",
       "permission": "Permissions",
       "memberPermissionLabel": "Permission: {{mode}}",
       "removeSelectedMember": "Remove this member",
       "selectMember": "Select a member to edit",
+      "addMemberToEdit": "Add a new member to edit their settings",
       "selectMemberHint": "Edit the initial instructions, model, permissions, project, and computer here. Click an empty area on the canvas to clear the selection.",
       "startsImmediately": "Starts immediately",
       "companionUnavailable": "Buddy unavailable",
@@ -24402,11 +24446,16 @@
       "limitsUnavailable": "Team limits are unavailable.",
       "applyHardLimit": "Applying this would exceed the {{count}}-member limit. Add members individually if there is room, or archive existing members to free up space.",
       "hardLimit": "Team limit reached ({{count}}).",
+      "hardLimitWithResolution": "The team has {{active}} members; the limit is {{limit}}. Archive a member or raise the limit in Settings.",
+      "reachesHardLimit": "Adding these members will reach the {{count}}-member limit.",
+      "overHardLimit": "You can add {{available}} more. Remove {{excess}} from this draft. Archive an existing member or raise the limit in Settings.",
+      "submitDeviceOffline": "{{name}} is offline",
+      "submitDeviceNeedsUpdate": "{{name}} needs an update",
       "lead": "Lead · {{name}}",
       "changeRole": "Change role for {{name}}",
       "start_one": "Start Collaboration · {{count}} member",
       "start_other": "Start Collaboration · {{count}} members",
-      "close": "Close team planner"
+      "close": "Close team window"
     },
     "createWorker": {
       "title": "Create new worker",
@@ -24458,7 +24507,7 @@
       "moreSettings": "More Settings",
       "executionDeviceLabel": "Run on",
       "thisComputer": "Local",
-      "leadComputer": "Lead's computer",
+      "leadComputer": "Computer running this session",
       "deviceOnline": "Online",
       "deviceNeedsUpdate": "Needs update",
       "executionDeviceHint": "Only computers on this account that are online and have remote control enabled are listed.",
@@ -24497,7 +24546,7 @@
       "copyIdentifier": "Copy Worker ID",
       "identifierCopied": "Worker ID copied",
       "identifierCopyFailed": "Couldn’t copy the Worker ID.",
-      "deviceLabel": "Execution device",
+      "deviceLabel": "Runs on",
       "modelLabel": "Model",
       "statusAwaiting": "Needs action",
       "status": {
@@ -27557,6 +27606,8 @@
       "chooseUnavailable": "“{{name}}” has no source that can be used right now, so it was not selected.",
       "mergedLabel_one": "{{name}} · route ({{count}} source)",
       "mergedLabel_other": "{{name}} · route ({{count}} sources)",
+      "sourceCount_one": "{{name}} · {{count}} source",
+      "sourceCount_other": "{{name}} · {{count}} sources",
       "routeDecides": "The route “{{name}}” decides which source this session uses",
       "quotaOf": "Quota: {{name}}",
       "managedBy": "Managed by “{{name}}”",

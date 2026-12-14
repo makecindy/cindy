@@ -1,10 +1,13 @@
 {
   "profileHandover": {
-    "WRITER_RESTART_REQUIRED": "Tutup sepenuhnya Cindy versi lama. Jika serah terima masih belum selesai, mulai ulang komputer lalu coba lagi.",
+    "WRITER_RESTART_REQUIRED": "Serah terima telah dicatat. Mulai ulang komputer sekali, lalu jalankan layanan latar belakang Cindy. Jika sudah memulai ulang, kirim kode di bawah ke tim dukungan.",
     "WRITER_UPGRADE_REQUIRED": "Perbarui Cindy, lalu buka kembali untuk menggunakan profil ini.",
     "HOST_PROFILE_ADOPTED": "Profil ini sekarang menggunakan layanan latar belakang Cindy. Tutup aplikasi lama dan buka klien Cindy yang sudah diperbarui.",
-    "WRITER_STILL_RUNNING": "Proses Cindy lain sedang menggunakan profil ini. Tutup sepenuhnya, lalu coba lagi.",
-    "HANDOVER_UNVERIFIED": "Cindy tidak dapat memverifikasi serah terima. Tutup aplikasi lama dan periksa lokasi profil sebelum mencoba lagi."
+    "WRITER_STILL_RUNNING": "Versi lama atau proses Cindy lain masih menggunakan profil ini. Tutup sepenuhnya, termasuk dari baki sistem, lalu coba lagi.",
+    "HANDOVER_UNVERIFIED": "Cindy tidak dapat memverifikasi folder profil atau layanan latar belakang. Simpan berkas, periksa lokasi profil, lalu kirim kode di bawah ke tim dukungan.",
+    "HOST_OFFLINE": "Layanan latar belakang Cindy tidak terhubung. Jalankan layanan di komputer ini, lalu buka Cindy.",
+    "HOST_BUSY": "Layanan latar belakang Cindy sedang dimulai atau sibuk. Coba lagi sebentar lagi. Jika tetap tidak merespons, kirim kode di bawah ke tim dukungan.",
+    "HANDOVER_PENDING": "Serah terima profil belum selesai. Jalankan layanan latar belakang Cindy dengan versi yang sama atau lebih baru untuk melanjutkan. Jangan kembali ke versi lama atau menghapus berkas secara manual."
   },
   "antigravityVerification": {
     "title": "Verifikasi akun Google-mu",
@@ -283,6 +286,7 @@
     "moved": "Tugas sudah dipindahkan",
     "failed": "Tugas tidak bisa dipindahkan. Hentikan tugasnya, periksa direktori tujuan, lalu coba lagi.",
     "otherComputers": "Lanjutkan di komputer lain",
+    "remoteAgentUnavailable": "Agent berjalan di komputer lain, jadi tugas lengkap belum bisa dipindahkan.",
     "toComputer": "{{name}}…",
     "running": {
       "wait": "Pindahkan setelah giliran ini selesai",
@@ -372,6 +376,7 @@
       "MIGRATION_TASK_RUNNING": "Tugas mulai berjalan lagi. Pindahkan setelah giliran ini selesai.",
       "MIGRATION_SHARED_DIRECTORY_BUSY": "Tugas lain sedang memakai direktori ini. Hentikan dulu lalu coba lagi.",
       "MIGRATION_TASK_UNSUPPORTED": "Jenis atau status tugas ini saat ini tidak mendukung pemindahan ke komputer lain.",
+      "MIGRATION_REMOTE_AGENT_UNSUPPORTED": "Agent berjalan di komputer lain, jadi tugas lengkap belum bisa dipindahkan.",
       "MIGRATION_NO_MEMORY": "Riwayat tugas terlalu besar untuk dipindahkan.",
       "MIGRATION_INCOMPLETE_CONTEXT": "Riwayat tugas lengkap tidak tersedia. Pemindahan dihentikan agar konteks tidak hilang.",
       "MIGRATION_EXTERNAL_LINK": "Proyek berisi tautan ke luar direktori atau rantai tautan yang belum didukung; berkas sumber tidak diubah.",
@@ -4245,6 +4250,8 @@
         "close": "Tutup",
         "title": "Tugas yang menggunakan {{provider}}",
         "routeTitle": "Tugas di rute ini yang menggunakan {{provider}}",
+        "routeTotalTitle": "Tugas di rute {{provider}}",
+        "otherRouteSources": "Sumber lain",
         "total_other": "Total {{count}}",
         "menu": "Tugas yang menggunakan",
         "activeGroup_other": "Aktif (<qty>{{count}}</qty>)",
@@ -5589,8 +5596,27 @@
         "begin": "Otorisasi Bot",
         "retry": "Otorisasi lagi",
         "connecting": "Menghubungkan Bot-mu…",
-        "cardActionHint": "Bot yang dibuat lewat pemindaian hanya berlangganan event pesan. Tambahkan event tindakan kartu di platform terbuka untuk memakai tombol kartu.",
-        "cardActionHintAction": "Buka platform terbuka ↗"
+        "cardActionHint": "Pengiriman kartu memerlukan izin kartu. Tombol kartu juga memerlukan pengaturan callback.",
+        "cardActionHintAction": "Buka Konsol Pengembang {{service}}"
+      },
+      "cardSetup": {
+        "permission": "Kelola izin",
+        "guide": "Panduan pengaturan izin",
+        "importHint": "Di menu Izin, pilih impor massal lalu Impor. Tempel JSON dan ajukan izin yang dibutuhkan.",
+        "copyJson": "Salin JSON izin",
+        "copied": "JSON izin disalin",
+        "copyFailed": "JSON izin tidak dapat disalin",
+        "scope0": "Baca pesan langsung",
+        "scope1": "Terima sebutan di grup",
+        "scope2": "Kirim pesan sebagai bot",
+        "scope3": "Buat dan perbarui kartu",
+        "scope4": "Periksa keanggotaan grup sebelum mengirim kartu",
+        "historyHint": "Ajukan riwayat grup secara terpisah. Biasanya diperlukan persetujuan admin.",
+        "historyLink": "Ajukan akses riwayat grup",
+        "callbackHint": "Simpan kredensial bot, pilih koneksi persisten di pengaturan callback, lalu tambahkan callback interaksi kartu.",
+        "callback": "Atur callback kartu",
+        "version": "Kelola versi",
+        "releaseHint": "Ikuti petunjuk konsol untuk menerbitkan versi baru dan tunggu persetujuan jika diperlukan."
       }
     },
     "wechatBot": {
@@ -15373,6 +15399,13 @@
       "remove": "Hapus",
       "removeAria": "Hapus {{platform}}",
       "empty": "Tambahkan bot yang sudah kamu punya ke platform, atau sambungkan WeChat pribadi di bawah, dan {{name}} akan membalas di sana.",
+      "feishuReply": {
+        "reactions": "Reaksi emoji",
+        "reactionsHint": "Otomatis tanggapi pesan masuk dengan emoji.",
+        "progressCard": "Kartu progres",
+        "progressCardHint": "Nonaktifkan untuk menyembunyikan progres dan menerima hasil dalam pesan baru setelah tugas selesai.",
+        "saveFailed": "Gagal menyimpan. Coba lagi."
+      },
       "externalNote": "Setelah terhubung, Telegram dan Feishu/Lark hanya menerima pesan pribadi dari pemiliknya. Grup mengikuti pengaturan partisipasi tiap platform, dengan izin alat milik {{name}}. Tugas terpisah berbagi berkas dan memori.",
       "sharedMemoryNote": "{{name}} memakai informasi dari sini dan dari percakapan lain secara bersamaan. Untuk memisahkan memori, gunakan Rekan lain.",
       "groups": {
@@ -16059,6 +16092,7 @@
             },
             "preparingImage": "🎨 Gambar sedang dicetak, tunggu sebentar ~",
             "preparingFile": "📦 Berkas sedang dikemas, segera terkirim ~",
+            "answerBelow": "Balasan di bawah 👇",
             "fileSentOne": "🎉 Berkas sudah terkirim, silakan diperiksa!",
             "filesSent_other": "🎉 Semua {{count}} berkas sudah terkirim ~",
             "filesSent_one": "🎉 {{count}} file terkirim~",
@@ -17322,6 +17356,11 @@
       "retryRemoteModels": "Muat ulang model",
       "remoteEmpty": "Perangkat ini tidak punya model yang tersedia",
       "effortLabel": "Tingkat penalaran",
+      "effortStatus": {
+        "unknown": "Koneksi ini tidak menyediakan informasi tingkat penalaran.",
+        "fixed": "Tetap",
+        "none": "Tidak ada tingkat yang dapat diubah"
+      },
       "thinking": "Berpikir",
       "edit": "Ubah",
       "options": "Opsi",
@@ -18674,6 +18713,9 @@
       "turnCost": "Biaya giliran ini",
       "turnCostEstimated": "Nilai token giliran ini (setara harga API)",
       "turnCostEstimatedValue": "Senilai {{cost}}",
+      "videoSettlementPending": "Penyelesaian biaya video tertunda",
+      "videoSettlementCharged": "Biaya video {{cost}}",
+      "videoSettlementComplete": "Biaya video diselesaikan",
       "turnTokens": "{{tokens}} token",
       "userTurnCostDetailsTitle": "Detail giliran ini",
       "relative": {
@@ -24192,7 +24234,7 @@
   },
   "orca": {
     "teamMode": {
-      "label": "Mode kolaborasi",
+      "label": "Mode pembuatan anggota",
       "single": "Tunggal",
       "team": "Tim",
       "newHint": "Baru: atur beberapa anggota di berbagai komputer",
@@ -24211,7 +24253,7 @@
       "firstMessageSent": "Pesan pertama telah dikirim ke Lead."
     },
     "teamProgress": {
-      "configurationUnavailable": "Model yang dipilih atau pengaturan kolaborasi tidak tersedia.",
+      "configurationUnavailable": "Model atau pengaturan anggota tidak lagi tersedia. Pilih kembali.",
       "title": "Progres pembuatan",
       "summary": "{{created}} / {{total}} siap",
       "headingCreating": "Membuat {{created}} / {{total}}",
@@ -24256,8 +24298,8 @@
       "partial": "Sebagian tim sudah siap",
       "incomplete": "Pembuatan tim belum selesai",
       "count": "{{ready}} / {{total}} siap",
-      "readyWaiting": "Siap · Menunggu",
-      "readyWorking": "Siap · Mulai bekerja",
+      "readyWaiting": "Siap · Menunggu tugas",
+      "readyWorking": "Siap · Tugas pertama sudah dikirim",
       "readyQueued": "Siap · Tugas pertama masuk antrean",
       "failed": "Gagal dibuat: {{reason}}",
       "unconfirmed": "Belum dikonfirmasi: {{reason}}",
@@ -24267,7 +24309,13 @@
       "leadMemberUpdates": "Lead akan menerima pemberitahuan tentang perubahan anggota dan dapat melihat daftar lengkapnya",
       "viewProgress": "Lihat progres",
       "retryFailed": "Coba lagi untuk anggota yang gagal dibuat",
-      "taskComputer": "Komputer yang menjalankan tugas"
+      "taskComputer": "Komputer yang menjalankan tugas",
+      "append": {
+        "creating": "Menambahkan anggota",
+        "finished": "Anggota ditambahkan",
+        "partial": "Sebagian anggota ditambahkan",
+        "incomplete": "Penambahan anggota belum selesai"
+      }
     },
     "teamView": {
       "appendTitle": "Tambahkan anggota tim",
@@ -24277,11 +24325,8 @@
       "appendMembers_other": "Tambahkan {{count}} anggota",
       "localComputerDescription": "Lokal · Komputer ini",
       "leadAssignsWork": "Lead menetapkan semua pekerjaan",
-      "anotherComputerHint": "Pilih komputer untuk menambahkan anggota",
-      "onlyThisComputer": "Hanya komputer ini yang tersedia. Semua anggota berjalan di sini.",
-      "alreadyOnTeam": "Sudah di tim",
-      "appendTitle": "Tambahkan anggota tim",
-      "appendMembers_other": "Tambahkan {{count}} anggota",
+      "anotherComputerHint": "Pilih komputer untuk menambah anggota",
+      "onlyThisComputer": "Hanya ada satu komputer yang tersedia. Semua anggota berjalan di komputer itu.",
       "emptyTeam": "Belum ada anggota",
       "taskDirectory": "Direktori tugas",
       "followLeadProject": "Ikuti Lead",
@@ -24298,7 +24343,7 @@
         "new": "Tim tersimpan baru",
         "saveNew": "Simpan sebagai tim baru",
         "empty": "Belum ada tim tersimpan.",
-        "unavailable": "Komputer ini belum dapat menyimpan tim.",
+        "unavailable": "Tim tidak dapat disimpan di komputer yang menjalankan tugas.",
         "customized": "Disesuaikan",
         "save": "Simpan tim",
         "saved": "Tim sudah disimpan",
@@ -24319,7 +24364,7 @@
           "directoryUnchecked": "Folder ini masih perlu diperiksa. Terapkan lagi tim tersimpan saat komputer online.",
           "worktree": "Pilih cabang worktree yang tersedia."
         },
-        "blank": "Susunan kosong",
+        "blank": "Tim kosong",
         "modified": "Belum disimpan",
         "restore": "Pulihkan tim tersimpan",
         "removeConfirmTitle": "Hapus tim tersimpan?",
@@ -24347,12 +24392,12 @@
       "removeComputer": "Hapus komputer {{name}}",
       "anotherComputer": "Gunakan komputer lain",
       "memberSettings": "Pengaturan anggota",
-      "planner": "Pengaturan tim",
       "engineAndModel": "Mesin dan model",
       "permission": "Izin",
       "memberPermissionLabel": "Izin: {{mode}}",
       "removeSelectedMember": "Hapus anggota ini",
       "selectMember": "Pilih anggota untuk diedit",
+      "addMemberToEdit": "Tambahkan anggota baru untuk mengedit pengaturannya",
       "selectMemberHint": "Ubah tugas, model, izin, proyek, dan komputer di sini. Klik area kosong di kanvas untuk membatalkan pilihan.",
       "startsImmediately": "Mulai segera",
       "companionUnavailable": "Rekan tidak tersedia",
@@ -24361,11 +24406,16 @@
       "limitsUnavailable": "Batas anggota tim tidak tersedia.",
       "applyHardLimit": "Menerapkan ini akan melebihi batas {{count}} anggota. Tambahkan satu per satu jika masih ada tempat, atau arsipkan anggota yang ada.",
       "hardLimit": "Batas tim tercapai ({{count}}).",
+      "hardLimitWithResolution": "Tim memiliki {{active}} anggota dengan batas {{limit}} anggota. Arsipkan anggota atau naikkan batas di Pengaturan.",
+      "reachesHardLimit": "Penambahan ini akan mencapai batas {{count}} anggota.",
+      "overHardLimit": "Anda dapat menambahkan {{available}} lagi. Kurangi {{excess}} dari draf ini. Arsipkan anggota atau naikkan batas di Pengaturan.",
+      "submitDeviceOffline": "{{name}} sedang offline",
+      "submitDeviceNeedsUpdate": "{{name}} perlu diperbarui",
       "lead": "Lead · {{name}}",
       "changeRole": "Ubah peran {{name}}",
       "start_one": "Mulai Kolaborasi · {{count}} anggota",
       "start_other": "Mulai Kolaborasi · {{count}} anggota",
-      "close": "Tutup perencana tim"
+      "close": "Tutup jendela tim"
     },
     "createWorker": {
       "title": "Buat Worker baru",
@@ -24417,7 +24467,7 @@
       "moreSettings": "Pengaturan lainnya",
       "executionDeviceLabel": "Dijalankan di",
       "thisComputer": "Komputer ini",
-      "leadComputer": "Komputer Lead",
+      "leadComputer": "Komputer untuk tugas",
       "deviceOnline": "Online",
       "deviceNeedsUpdate": "Perlu pembaruan",
       "executionDeviceHint": "Hanya menampilkan komputer dengan akun sama yang online dan mengaktifkan kontrol jarak jauh.",
@@ -24456,7 +24506,7 @@
       "copyIdentifier": "Salin ID Worker",
       "identifierCopied": "ID Worker disalin",
       "identifierCopyFailed": "Tidak bisa menyalin ID Worker.",
-      "deviceLabel": "Perangkat eksekusi",
+      "deviceLabel": "Dijalankan di",
       "modelLabel": "Model",
       "statusAwaiting": "Perlu tindakan",
       "status": {
@@ -27516,6 +27566,8 @@
       "chooseUnavailable": "“{{name}}” tidak punya sumber yang bisa dipakai saat ini, jadi tidak dipilih.",
       "mergedLabel_one": "{{name}} · rute ({{count}} sumber)",
       "mergedLabel_other": "{{name}} · route ({{count}} sources)",
+      "sourceCount_one": "{{name}} · {{count}} sumber",
+      "sourceCount_other": "{{name}} · {{count}} sumber",
       "routeDecides": "Rute “{{name}}” menentukan sumber yang dipakai tugas ini",
       "quotaOf": "Kuota: {{name}}",
       "managedBy": "Dikelola oleh “{{name}}”",

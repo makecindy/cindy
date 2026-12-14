@@ -1303,6 +1303,7 @@ it('keeps a restored follow-up unconfirmed across link expiry and settles only p
   type Item = Parameters<AgentInputCoordinator['enqueue']>[1];
   let snapshot: Item[] = [];
   const queueDeps: AgentInputCoordinatorDeps = {
+    closeSessionForRebuild: async () => {},
     isTurnRunning: () => true, hasPendingInteraction: () => false, getAgentKind: () => 'codex',
     getSdkSessionId: async () => undefined, createUserMessage: vi.fn(), touchUserSend: async () => {},
     sendToAgent: vi.fn(), steerToAgent: vi.fn(), abortSession: vi.fn(), emitProjection: vi.fn(),
@@ -2108,6 +2109,7 @@ describe('plugin ordinary task receipts', () => {
     let settlement: Promise<void> | undefined;
     let original!: Item;
     const deps: AgentInputCoordinatorDeps = {
+      closeSessionForRebuild: async () => {},
       isTurnRunning: () => busy, hasPendingInteraction: () => false, getAgentKind: () => 'codex',
       getSdkSessionId: async () => undefined, createUserMessage: vi.fn(), touchUserSend: async () => {},
       steerToAgent: vi.fn(), abortSession: vi.fn(), emitProjection: vi.fn(),

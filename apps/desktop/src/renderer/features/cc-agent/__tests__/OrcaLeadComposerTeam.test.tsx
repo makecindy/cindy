@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   background: vi.fn(),
   runs: [] as { leadSessionId: string; blocking: boolean }[],
   createSingle: vi.fn(),
+  archive: vi.fn(),
   dialog: null as CreateWorkerPopoverProps | null,
 }));
 
@@ -74,6 +75,7 @@ describe('Orca Lead composer team entry', () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
   });
 
   it('only offers the chip to an operable Lead with the internal switch on', () => {
@@ -135,6 +137,107 @@ describe('Orca Lead composer team entry', () => {
     await act(async () => getLeadWorkerCreationDialog('lead', null)?.());
     expect(mocks.view).toHaveBeenCalledExactlyOnceWith(run, expect.any(String));
     expect(mocks.refresh).not.toHaveBeenCalled();
+    expect(mocks.start).not.toHaveBeenCalled();
+  });
+
+  it('refreshes the existing cards and capacity after archiving a member on another computer', async () => {
+    const other = { ...existing, workerId: 'other', sessionId: 'other-session',
+      executionDevice: { deviceId: 'studio', deviceName: 'Studio', remoteSessionId: 'remote-worker' } };
+    const refreshed = Promise.withResolvers<{ status: 'applied'; workers: Partial<WorkerInfo>[]; hardLimit: number }>();
+    mocks.refresh.mockResolvedValueOnce({ status: 'applied', workers: [existing, other], hardLimit: 2 })
+      .mockReturnValueOnce(refreshed.promise);
+    mocks.archive.mockResolvedValue(undefined);
+    vi.stubGlobal('electronAPI', { localDb: { orcaWorkflows: { archiveWorker: mocks.archive } } });
+    render(team());
+    fireEvent.click(screen.getByRole('button'));
+    await screen.findByRole('dialog');
+    const submit = mocks.dialog!.teamEnable!.onSubmit;
+    const draft = { members: [], pinnedDevices: [], customRoles: [] };
+    const canvas = { lead: { name: 'Lead' }, devices: [], members: {} };
+    const confirm = vi.fn().mockResolvedValue(true);
+
+    let archived!: Promise<void>;
+    await act(async () => { archived = mocks.dialog!.appendMemberArchive!.request('other', confirm); });
+    expect(confirm).toHaveBeenCalledWith(expect.objectContaining({
+      description: expect.stringContaining('orca.rolePill.archiveRemoteWorkerConfirmDesc'),
+    }));
+    expect(mocks.archive).toHaveBeenCalledExactlyOnceWith('lead', 'other');
+    expect(mocks.dialog?.appendMemberArchive?.pending).toBe(true);
+    expect(submit([], draft, canvas)).toBe(false);
+    expect(mocks.start).not.toHaveBeenCalled();
+
+    await act(async () => {
+      refreshed.resolve({ status: 'applied', workers: [existing], hardLimit: 2 });
+      await archived;
+    });
+    expect(mocks.refresh).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect(mocks.dialog?.appendTeam?.existingMembers.map(member => member.id)).toEqual(['worker']);
+    expect(mocks.dialog?.appendTeamLimits).toMatchObject({ activeCount: 1, hardLimit: 2 });
+    expect(mocks.dialog?.teamModeLockReason).toBeUndefined();
+    expect(submit([], draft, canvas)).toBe(false);
+    mocks.dialog!.teamEnable!.onSubmit([], draft, canvas);
+    expect(mocks.start).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ expectedTeamId: 'team' }), draft, undefined, expect.any(Object));
+  });
+
+  it('blocks single-worker creation while an archive is pending', async () => {
+    const other = { ...existing, workerId: 'other', sessionId: 'other-session' };
+    const archive = Promise.withResolvers<void>();
+    mocks.refresh.mockResolvedValueOnce({ status: 'applied', workers: [existing, other], hardLimit: 3 })
+      .mockResolvedValueOnce({ status: 'applied', workers: [other], hardLimit: 3 });
+    mocks.archive.mockReturnValueOnce(archive.promise);
+    vi.stubGlobal('electronAPI', { localDb: { orcaWorkflows: { archiveWorker: mocks.archive } } });
+    render(team());
+    fireEvent.click(screen.getByRole('button'));
+    await screen.findByRole('dialog');
+    const member = {
+      id: 'new-worker', displayName: 'tester',
+      form: { role: 'tester', agent: 'codex', model: 'gpt-5.4', providerId: null, initialTask: '' },
+    } as const;
+    const draft = { members: [], pinnedDevices: [], customRoles: [] };
+    const confirm = vi.fn().mockResolvedValue(true);
+
+    let archived!: Promise<void>;
+    await act(async () => { archived = mocks.dialog!.appendMemberArchive!.request('worker', confirm); });
+    expect(mocks.archive).toHaveBeenCalledExactlyOnceWith('lead', 'worker');
+    expect(mocks.dialog?.appendMemberArchive?.pending).toBe(true);
+    expect(mocks.dialog!.onSingleSubmit!(member, draft)).toBe(false);
+    expect(mocks.start).not.toHaveBeenCalled();
+
+    await act(async () => {
+      archive.resolve();
+      await archived;
+    });
+    expect(mocks.dialog?.appendTeamLimits).toMatchObject({ activeCount: 1, hardLimit: 3 });
+    mocks.start.mockReturnValueOnce({ id: 'single-run' });
+    await act(async () => {
+      expect(mocks.dialog!.onSingleSubmit!(member, draft)).toBe(true);
+    });
+    expect(mocks.start).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ expectedTeamId: 'team', members: [member], single: true }),
+      draft, expect.any(Function), expect.objectContaining({ viewId: undefined }),
+    );
+  });
+
+  it.each(['ended', 'replaced'])('closes the append panel when archiving the last member leaves the team %s', async (outcome) => {
+    const replacement = { ...existing, workerId: 'replacement', sessionId: 'replacement-session', teamId: 'new-team' };
+    mocks.refresh.mockResolvedValueOnce({ status: 'applied', workers: [existing], hardLimit: 3 })
+      .mockResolvedValueOnce({ status: 'applied', workers: outcome === 'ended' ? [] : [replacement], hardLimit: 3 });
+    mocks.archive.mockResolvedValue(undefined);
+    vi.stubGlobal('electronAPI', { localDb: { orcaWorkflows: { archiveWorker: mocks.archive } } });
+    render(team());
+    fireEvent.click(screen.getByRole('button'));
+    await screen.findByRole('dialog');
+    const submit = mocks.dialog!.teamEnable!.onSubmit;
+    const confirm = vi.fn().mockResolvedValue(true);
+    await act(async () => mocks.dialog!.appendMemberArchive!.request('worker', confirm));
+    expect(confirm).toHaveBeenCalledWith(expect.objectContaining({
+      description: expect.stringContaining('newChat.collaboration.archiveWorkerConfirmDesc'),
+    }));
+    expect(mocks.archive).toHaveBeenCalledExactlyOnceWith('lead', 'worker');
+    expect(mocks.refresh).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(submit([], { members: [], pinnedDevices: [], customRoles: [] }, { lead: { name: 'Lead' }, devices: [], members: {} })).toBe(false);
     expect(mocks.start).not.toHaveBeenCalled();
   });
 

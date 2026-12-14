@@ -77,6 +77,7 @@ export interface BotImConnectionRecord {
   groupActivation?: Record<string, 'always'>;
   iMessageGroupRoutes?: Record<string, { botId: string; revision: string; authorization: string; replyMode: 'always' | 'mention' }>;
   discordChannelAccess?: BotImDiscordChannelAccess;
+  feishuReply?: FeishuReplySettings;
   archivedTaskRows?: Record<string, number>;
   archivedTaskActivity?: Record<string, BotImTaskArchiveActivity>;
 }
@@ -145,7 +146,18 @@ export interface BotImConnectionView extends BotImConnectionRecord {
   };
 }
 
+export type FeishuReplySetting = 'progressCard' | 'reactions';
+export type FeishuReplySettings = Partial<Record<FeishuReplySetting, false>>;
+export interface FeishuReplySettingInput {
+  id: string;
+  setting: FeishuReplySetting;
+  enabled: boolean;
+}
+
+export const PERSONAL_FEISHU_CONNECTION_ID = 'personal';
+
 export interface BotImConnectionListPayload {
+  personalFeishuReply?: FeishuReplySettings;
   connections: BotImConnectionView[];
   pluginConnections?: BotImPluginConnectionView[];
   pluginPairingCandidates?: Record<string, BotImPluginPairingCandidate[]>;

@@ -2859,6 +2859,7 @@ interface ElectronAPI {
       chatId: string;
       mode: import('../shared/botImConnection').BotImGroupActivationMode;
     }) => Promise<import('../shared/botImConnection').BotImConnectionGroupsPayload>;
+    setFeishuReplySetting?: (payload: import('../shared/botImConnection').FeishuReplySettingInput) => Promise<import('../shared/botImConnection').BotImConnectionListPayload>;
     /** Discord 连接的服务器频道白名单（可选：旧电脑没有）；默认空 = 不开放。 */
     listDiscordChannels?: (payload: {
       id: string;
@@ -3423,7 +3424,7 @@ interface ElectronAPI {
       workdir: string;
       absPath: string;
       modifiedWindow?: { startMs: number; endMs: number | null };
-    }) => Promise<{ verdict: 'file' | 'directory' | 'nonfile' | 'forbidden' | 'unknown' }>;
+    }) => Promise<import('../shared/chatFileStat').ChatFileStatResult>;
     /** SSH 会话的 `~` / `~/...` 展开与存在性判定(经远端 statAbs)。 */
     chatResolveHome?: (params: {
       origin: { kind: 'ssh'; remoteHostId: string };

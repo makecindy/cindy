@@ -1,10 +1,13 @@
 {
   "profileHandover": {
-    "WRITER_RESTART_REQUIRED": "请彻底退出旧版 Cindy。若仍不能交接，请重启电脑后再试。",
+    "WRITER_RESTART_REQUIRED": "交接已记。请重启电脑一次，再启 Cindy 后台服务。若已重启，勿再重启，请以下码告客服。",
     "WRITER_UPGRADE_REQUIRED": "请更新 Cindy，再重开此配置。",
     "HOST_PROFILE_ADOPTED": "此配置已转由 Cindy 后台服务承载。请关闭旧版桌面，开启新版 Cindy 客户端。",
-    "WRITER_STILL_RUNNING": "另有 Cindy 进程正占用此配置。请彻底退出后再试。",
-    "HANDOVER_UNVERIFIED": "无法核实交接。请关闭旧版 Cindy，核对配置所在目录后再试。"
+    "WRITER_STILL_RUNNING": "旧版或他处 Cindy 尚用此配置。请尽退之，再试。",
+    "HANDOVER_UNVERIFIED": "配置所在或后台服务身份未明。请留原件，核其所在，以下码告客服。",
+    "HOST_OFFLINE": "未接 Cindy 后台服务。请先启本机后台服务，再开 Cindy。",
+    "HOST_BUSY": "Cindy 后台服务初启或正忙。请稍候再试，若仍未应，以下码告客服。",
+    "HANDOVER_PENDING": "配置交接未竟。请启同版或新版 Cindy 后台服务以续之。勿退旧版，勿自行删档。"
   },
   "antigravityVerification": {
     "title": "验 Google 账户",
@@ -283,6 +286,7 @@
     "moved": "差事已移",
     "failed": "不能移差事。请止差事，察目标目录而后再试。",
     "otherComputers": "于他机续之",
+    "remoteAgentUnavailable": "Agent 行于他机，暂不可移全差事。",
     "toComputer": "{{name}}…",
     "running": {
       "wait": "待此轮毕而后移",
@@ -372,6 +376,7 @@
       "MIGRATION_TASK_RUNNING": "差事复行矣，请待此轮毕而后移。",
       "MIGRATION_SHARED_DIRECTORY_BUSY": "他差事方用此目录，请止之而后再试。",
       "MIGRATION_TASK_UNSUPPORTED": "此差事之类或今之状，暂不可移至他机。",
+      "MIGRATION_REMOTE_AGENT_UNSUPPORTED": "Agent 行于他机，暂不可移全差事。",
       "MIGRATION_NO_MEMORY": "差事之史过巨，不可移。",
       "MIGRATION_INCOMPLETE_CONTEXT": "不得完整差事之史，已止移以免失上下文。",
       "MIGRATION_EXTERNAL_LINK": "案中有链接指向目录之外，或有尚不支持之链接链；来源文件未改。",
@@ -4199,6 +4204,8 @@
         "close": "阖",
         "title": "方用 {{provider}} 之差事",
         "routeTitle": "此路由中方用 {{provider}} 之差事",
+        "routeTotalTitle": "「{{provider}}」之路由诸务",
+        "otherRouteSources": "其余来源",
         "total_other": "凡 {{count}} 件",
         "menu": "在用之差事",
         "activeGroup_other": "方动 <qty>{{count}}</qty>",
@@ -5542,8 +5549,27 @@
         "begin": "开始授权",
         "retry": "重新授权",
         "connecting": "正连接机器人…",
-        "cardActionHint": "扫码所建之机器人默认只订阅消息事件，卡片按钮须另于开放平台添事件订阅",
-        "cardActionHintAction": "启开放平台 ↗"
+        "cardActionHint": "发卡须有卡片权限，用钮还须设卡片回调。",
+        "cardActionHintAction": "启{{service}}开发者后台"
+      },
+      "cardSetup": {
+        "permission": "权限管理",
+        "guide": "设权限之法",
+        "importHint": "于「权限管理」择「批量导入/导出权限」→「导入」，贴入 JSON，再点「申请开通」。",
+        "copyJson": "复制权限 JSON",
+        "copied": "权限 JSON 已复制",
+        "copyFailed": "未能复制权限 JSON",
+        "scope0": "读取私聊消息",
+        "scope1": "接收群聊 @ 消息",
+        "scope2": "以机器人身份发消息",
+        "scope3": "创建与更新卡片",
+        "scope4": "群中发卡前核验成员",
+        "historyHint": "读群聊旧讯须另行申请，通常待管理员审允。",
+        "historyLink": "申请读群聊旧讯",
+        "callbackHint": "存机器人凭证后，于回调配置择长连接，添加卡片回传交互。",
+        "callback": "设卡片回调",
+        "version": "理版本",
+        "releaseHint": "依后台之示发布新版，须审则俟其通过。"
       }
     },
     "wechatBot": {
@@ -15329,6 +15355,13 @@
       "remove": "除",
       "removeAria": "除 {{platform}}",
       "empty": "增君已有之机器人，或于下方接个人微信，{{name}} 即于彼处回复。",
+      "feishuReply": {
+        "reactions": "表情回应",
+        "reactionsHint": "收讯即以表情应之。",
+        "progressCard": "工作进度卡",
+        "progressCardHint": "关之则不示进度，事毕另发新讯以告其果。",
+        "saveFailed": "未能存之，请再试。"
+      },
       "externalNote": "Telegram 与飞书/Lark 既绑定，私讯惟受已系用户。群讯依各平台参与之设，工具循 {{name}} 之权柄。差事虽分，资料与记忆共用。",
       "sharedMemoryNote": "{{name}} 将合用此处与他处言谈之信息。欲隔记忆，请换一同伴。",
       "groups": {
@@ -15997,6 +16030,7 @@
             },
             "preparingImage": "🎨 方冲其图，少待~",
             "preparingFile": "📦 方封其卷，旋即送达~",
+            "answerBelow": "答在其下 👇",
             "fileSentOne": "🎉 卷已送达，请查收！",
             "filesSent_other": "🎉 {{count}} 卷皆已送达~",
             "emptyReply": "_(未有所答)_",
@@ -17253,6 +17287,11 @@
       "retryRemoteModels": "重读模型",
       "remoteEmpty": "此设备无可用模型",
       "effortLabel": "思之深浅",
+      "effortStatus": {
+        "unknown": "此连未载档位之讯",
+        "fixed": "定",
+        "none": "无档可易"
+      },
       "thinking": "思",
       "edit": "修",
       "options": "诸选",
@@ -18585,6 +18624,9 @@
       "turnCost": "本轮所耗",
       "turnCostEstimated": "本轮 token 之值(依 API 单价折算)",
       "turnCostEstimatedValue": "值 {{cost}}",
+      "videoSettlementPending": "视频结算中",
+      "videoSettlementCharged": "视频实扣 {{cost}}",
+      "videoSettlementComplete": "视频已结算",
       "turnTokens": "{{tokens}} tokens",
       "userTurnCostDetailsTitle": "本轮细目",
       "relative": {
@@ -24092,7 +24134,7 @@
   },
   "orca": {
     "teamMode": {
-      "label": "协同之式",
+      "label": "建员之法",
       "single": "单人",
       "team": "团队",
       "newHint": "新用：一举布众员于数机",
@@ -24111,7 +24153,7 @@
       "firstMessageSent": "首言已呈 Lead。"
     },
     "teamProgress": {
-      "configurationUnavailable": "所选模型或协同设定已不可用。",
+      "configurationUnavailable": "模型或成员之设已不可用，请另择。",
       "title": "创建进度",
       "summary": "{{created}} / {{total}} 已就绪",
       "headingCreating": "正建 {{created}} / {{total}}",
@@ -24156,8 +24198,8 @@
       "partial": "团队已置数员",
       "incomplete": "团队未置毕",
       "count": "{{ready}} / {{total}} 员已置",
-      "readyWaiting": "已置 · 候命",
-      "readyWorking": "已置 · 已任事",
+      "readyWaiting": "已置 · 待授事",
+      "readyWorking": "已置 · 首务已发",
       "readyQueued": "已置 · 首务已列次",
       "failed": "未置：{{reason}}",
       "unconfirmed": "待核：{{reason}}",
@@ -24167,7 +24209,13 @@
       "leadMemberUpdates": "Lead 此后得悉成员之变，亦可阅全册",
       "viewProgress": "观进度",
       "retryFailed": "再试未置之员",
-      "taskComputer": "任务所在之机"
+      "taskComputer": "任务所在之机",
+      "append": {
+        "creating": "方增员",
+        "finished": "员已增",
+        "partial": "部分员已增",
+        "incomplete": "增员未毕"
+      }
     },
     "teamView": {
       "appendTitle": "为团队增员",
@@ -24177,11 +24225,8 @@
       "appendMembers_other": "增 {{count}} 人",
       "localComputerDescription": "本机 · 此机",
       "leadAssignsWork": "皆由 Lead 分事",
-      "anotherComputerHint": "择一机以增员",
-      "onlyThisComputer": "今惟此机可用，诸员皆在此运行",
-      "alreadyOnTeam": "已在团队",
-      "appendTitle": "为团队增员",
-      "appendMembers_other": "增 {{count}} 人",
+      "anotherComputerHint": "择机增员",
+      "onlyThisComputer": "今惟一机可用，诸员皆运行于其上",
       "emptyTeam": "尚无成员",
       "taskDirectory": "任务目录",
       "followLeadProject": "从 Lead",
@@ -24194,11 +24239,11 @@
       "addMemberHint": "择一职即增其员，细目于右改之。",
       "favorites": {
         "title": "常用团队",
-        "navigation": "常用团队与通用范式",
+        "navigation": "常用团队与范式",
         "new": "新常用团队",
         "saveNew": "另存为新常用团队",
         "empty": "尚无常用团队。",
-        "unavailable": "此任事之机暂不可存常用团队。",
+        "unavailable": "差事所在之机暂不可存常用团队。",
         "customized": "已自定",
         "save": "存为常用团队",
         "saved": "已存为常用团队",
@@ -24219,7 +24264,7 @@
           "directoryUnchecked": "此目录尚未核验。电脑联线后，请再用此常用团队。",
           "worktree": "请选择可用之 worktree 分支。"
         },
-        "blank": "空白编排",
+        "blank": "空白团队",
         "modified": "有改未存",
         "restore": "复所存团队之旧",
         "removeConfirmTitle": "移常用团队乎？",
@@ -24231,7 +24276,7 @@
         "saveOptions": "存录选项",
         "saveAsNew": "另存为新常用团队"
       },
-      "templates": "通用范式",
+      "templates": "范式",
       "modifiedTemplate": "已改",
       "developmentReview": "营造与审阅",
       "developmentTest": "营造与试验",
@@ -24247,12 +24292,12 @@
       "removeComputer": "撤机 {{name}}",
       "anotherComputer": "另择一机",
       "memberSettings": "成员之设",
-      "planner": "团队编排",
       "engineAndModel": "引擎与模型",
       "permission": "权限",
       "memberPermissionLabel": "权限：{{mode}}",
       "removeSelectedMember": "移除此成员",
       "selectMember": "择一员以设之",
+      "addMemberToEdit": "添新员，乃可设之",
       "selectMemberHint": "于此改其任事、模型、权限、项目及所用之机。点空处，可释所选。",
       "startsImmediately": "即行",
       "companionUnavailable": "同伴暂不可用",
@@ -24261,11 +24306,16 @@
       "limitsUnavailable": "暂不可知人数之限。",
       "applyHardLimit": "用之将逾 {{count}} 人之限。有余额则逐一增之，或先归档旧员以腾其位。",
       "hardLimit": "已至 {{count}} 员之限。",
+      "hardLimitWithResolution": "今有 {{active}} 员，以 {{limit}} 员为限。可归档一员，或于设置中调高其限。",
+      "reachesHardLimit": "既添，则至 {{count}} 员之限。",
+      "overHardLimit": "尚可添 {{available}} 员，请减 {{excess}} 员。可归档一员，或于设置中调高其限。",
+      "submitDeviceOffline": "{{name}} 已离线",
+      "submitDeviceNeedsUpdate": "{{name}} 须更新",
       "lead": "Lead · {{name}}",
       "changeRole": "更 {{name}} 之职",
       "start_one": "启协作 · {{count}} 员",
       "start_other": "启协作 · {{count}} 员",
-      "close": "闭团队编排"
+      "close": "闭团队之窗"
     },
     "createWorker": {
       "title": "立新 Worker",
@@ -24317,7 +24367,7 @@
       "moreSettings": "其余规制",
       "executionDeviceLabel": "行于何机",
       "thisComputer": "此机",
-      "leadComputer": "Lead 所在之机",
+      "leadComputer": "差事所在之机",
       "deviceOnline": "在线",
       "deviceNeedsUpdate": "版旧须更",
       "executionDeviceHint": "唯列同名籍、在线且已启远程控制之机。",
@@ -24356,7 +24406,7 @@
       "copyIdentifier": "录 Worker 识别码",
       "identifierCopied": "已录 Worker 识别码",
       "identifierCopyFailed": "未能录 Worker 识别码。",
-      "deviceLabel": "执行之装置",
+      "deviceLabel": "运行之机",
       "modelLabel": "模型",
       "statusAwaiting": "待处置",
       "status": {
@@ -27398,6 +27448,7 @@
       "selectedRouteUnavailable": "所择路由暂无可用之源，消息未发。",
       "chooseUnavailable": "「{{name}}」今无可用之源，未取之。",
       "mergedLabel_other": "{{name}} · 路（{{count}} 源）",
+      "sourceCount_other": "{{name}} · {{count}} 源",
       "routeDecides": "此番用何源，由路「{{name}}」定之",
       "quotaOf": "额度：{{name}}",
       "managedBy": "今由「{{name}}」常管",

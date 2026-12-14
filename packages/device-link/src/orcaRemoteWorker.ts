@@ -65,6 +65,7 @@ export interface OrcaRemoteWorkerCaps {
   workerBridge?: true;
   archiveReasons?: true;
   agentDevice?: boolean;
+  modelCatalogSnapshot?: true;
   modelGroup?: true;
   pluginEngines?: true;
   companionWorker?: true;
@@ -110,6 +111,8 @@ export function parseOrcaRemoteWorkerBridgeRequest(raw: unknown): OrcaRemoteWork
 }
 
 export interface OrcaRemoteWorkerModelsRequest {
+  snapshotOnly?: true;
+  omitLocations?: true;
   agent?: OrcaRemoteWorkerAgentKind;
   agentDeviceId?: string | null;
 }
@@ -260,7 +263,13 @@ export function parseOrcaRemoteWorkerModelsRequest(raw: unknown): OrcaRemoteWork
   if (raw.agent !== undefined && !ORCA_REMOTE_WORKER_AGENT_KINDS.includes(raw.agent as OrcaRemoteWorkerAgentKind)) {
     throw new Error('[INVALID_PARAMS] invalid Agent kind');
   }
+  if ((raw.snapshotOnly !== undefined && raw.snapshotOnly !== true)
+    || (raw.omitLocations !== undefined && raw.omitLocations !== true)) {
+    throw new Error('[INVALID_PARAMS] invalid model discovery options');
+  }
   return {
+    ...(raw.snapshotOnly === true ? { snapshotOnly: true } : {}),
+    ...(raw.omitLocations === true ? { omitLocations: true } : {}),
     ...(raw.agent !== undefined ? { agent: raw.agent as OrcaRemoteWorkerAgentKind } : {}),
     ...(raw.agentDeviceId !== undefined ? { agentDeviceId: parseAgentDeviceId(raw.agentDeviceId) } : {}),
   };

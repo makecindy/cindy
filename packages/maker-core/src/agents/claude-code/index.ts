@@ -69,6 +69,7 @@ import {
   type StartSessionOptions,
   type OneShotOptions,
   type RefreshLocalModelsOptions,
+  assertModelRefreshCurrent,
   type SendOptions,
   type TurnPermissionPolicy,
   type TurnContinuationCancellationReason,
@@ -185,7 +186,7 @@ import {
 } from './claude-projects-fs.js';
 import { normalizeClaudeSessionJsonlToolIds } from './jsonl-tool-id-normalize.js';
 import { isClaudeResumeSessionNotFound } from './invalid-resume.js';
-import { translateSdkMessage, newRuntimeState, type TurnState, type RuntimeState } from './translator.js';
+import { translateSdkMessage, newRuntimeState, tagClaudeUsageSegment, type TurnState, type RuntimeState } from './translator.js';
 import { resetClaudeGenerationTiming } from './generation-timing.js';
 import { classifyBackgroundCommand, type BackgroundCommandKind } from './background-command-kind.js';
 import type { Effort, PermissionMode } from '../../types/common.js';
@@ -953,6 +954,7 @@ export class ClaudeCodeAgent extends BaseAgent {
 
   override async refreshLocalModels(options?: RefreshLocalModelsOptions): Promise<boolean> {
     const nativeSubscriptionAccount = options?.[NATIVE_SUBSCRIPTION_ACCOUNT];
+    assertModelRefreshCurrent(options);
     nativeSubscriptionAccount?.assertCurrent();
     const deliver = options?.onSupportedModels ?? supportedModelsListener;
     if (!deliver) return false;
@@ -961,16 +963,21 @@ export class ClaudeCodeAgent extends BaseAgent {
     let q: Query | null = null;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const abortController = new AbortController();
+    const cancel = () => abortController.abort(options?.signal?.reason);
+    options?.signal?.addEventListener('abort', cancel, { once: true });
     const idleInput = createAsyncQueue<never>();
     try {
       const authState = await this.deps.auth.getState({ credentialMode: 'oauth-bearer', nativeSubscriptionAccount });
+      assertModelRefreshCurrent(options);
       if (!authState.authenticated) return false;
       probeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-claude-models-'));
+      assertModelRefreshCurrent(options);
       const override = await findWorkspaceSettingsOverride(probeDir);
       if (override) {
         log.warn('probe skipped', { reason: workspaceSettingsOverrideMessage(override) });
         return false;
       }
+      assertModelRefreshCurrent(options);
       const env = await buildClaudeEnv(this.deps.auth, this.deps.runtimeConfig, {
         credentialMode: 'oauth-bearer',
         nativeSubscriptionAccount,
@@ -978,6 +985,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         subagentModel: null,
       });
       const probeTokenFile = claudeLongLivedTokenFile(env.CLAUDE_CONFIG_DIR);
+      assertModelRefreshCurrent(options);
       q = sdkQuery({
         prompt: idleInput as unknown as Parameters<typeof sdkQuery>[0]['prompt'],
         options: {
@@ -1000,6 +1008,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           );
         }),
       ]);
+      assertModelRefreshCurrent(options);
       if (!Array.isArray(models)) return false;
       deliver(models);
       return true;
@@ -1008,6 +1017,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       if (options?.throwOnError) throw error;
       return false;
     } finally {
+      options?.signal?.removeEventListener('abort', cancel);
       if (timer) clearTimeout(timer);
       idleInput.end();
       try {
@@ -4170,7 +4180,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           cache_creation_input_tokens: turnTotals.cacheCreate,
         },
         requestUsage: usageTracker.getRequestMetering(),
-        usageSegments: turnUsageSegments,
+        usageSegments: turnUsageSegments.map(segment => tagClaudeUsageSegment(segment, turnState, undefined, true)),
         usageSegmentsComplete: turnUsageSegments.every((seg) => seg.complete === true),
       };
     }
