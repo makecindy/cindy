@@ -1,6 +1,6 @@
 import { personalizationDetailsSettings } from './PersonalizationDetails.settings-search';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Select } from '@/components/ui/select';
 import { SettingsCard, SettingsField, SettingsSection } from '@/components/ui/settings-rows';
 import { useTranslation } from 'react-i18next';
@@ -15,6 +15,10 @@ export function TerminalShellSection() {
   const [pref, setPref] = useState<ShellId | null>(null);
   const [shells, setShells] = useState<AvailableShell[] | null>(null);
   const [resetting, setResetting] = useState(false);
+  const resetPending = useRef(false);
+  const savedPref = useRef<ShellId | null>(null);
+  const writeRevision = useRef(0);
+  const writes = useRef<Promise<void>>(Promise.resolve());
 
   useEffect(() => {
     let cancelled = false;
@@ -27,6 +31,7 @@ export function TerminalShellSection() {
 
     void Promise.all([prefRequest, shellsRequest]).then(([nextPref, nextShells]) => {
       if (cancelled) return;
+      savedPref.current = nextPref;
       setPref(nextPref);
       setShells(nextShells);
     });
@@ -41,33 +46,43 @@ export function TerminalShellSection() {
 
   const isCustomized = pref != null && pref !== 'auto';
 
-  const onChange = useCallback(
-    (value: ShellId) => {
-      const prev = pref;
-      setPref(value);
-      void window.electronAPI.terminal.setDefaultShellPref(value).catch((err) => {
-        setPref(prev);
-        toast.error(err instanceof Error ? err.message : String(err));
-      });
-    },
-    [pref],
-  );
+  const save = useCallback((value: ShellId, reset = false) => {
+    const revision = ++writeRevision.current;
+    setPref(value);
+    const terminal = window.electronAPI.terminal;
+    const pending = writes.current.then(async () => {
+      try {
+        await terminal.setDefaultShellPref(value);
+        savedPref.current = value;
+        if (reset) toast.success(t('settings.defaults.restored'));
+      } catch (err) {
+        if (writeRevision.current !== revision) return;
+        setPref(savedPref.current);
+        toast.error(
+          err instanceof Error ? err.message
+            : reset ? t('settings.defaults.restoreFailed') : String(err),
+        );
+      }
+    });
+    writes.current = pending;
+    return pending;
+  }, [t]);
+
+  const onChange = useCallback((value: ShellId) => {
+    if (!resetPending.current) void save(value);
+  }, [save]);
 
   const onReset = useCallback(async () => {
-    if (resetting) return;
+    if (resetPending.current) return;
+    resetPending.current = true;
     setResetting(true);
-    const prev = pref;
-    setPref('auto');
     try {
-      await window.electronAPI.terminal.setDefaultShellPref('auto');
-      toast.success(t('settings.defaults.restored'));
-    } catch (err) {
-      setPref(prev);
-      toast.error(err instanceof Error ? err.message : t('settings.defaults.restoreFailed'));
+      await save('auto', true);
     } finally {
+      resetPending.current = false;
       setResetting(false);
     }
-  }, [resetting, pref, t]);
+  }, [save]);
 
   if (pref === null || shells === null) return null;
 

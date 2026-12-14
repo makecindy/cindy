@@ -18,10 +18,6 @@ vi.mock('@/lib/toast', () => ({
   toast: { error: vi.fn(), success: vi.fn() },
 }));
 
-vi.mock('../DefaultOverrideControls', () => ({
-  DefaultOverrideControls: () => null,
-}));
-
 import { TerminalShellSection } from '../TerminalShellSection';
 
 interface Deferred<T> {
@@ -167,6 +163,82 @@ describe('TerminalShellSection', () => {
 
     await waitFor(() => expect(api.setDefaultShellPref).toHaveBeenCalledWith('bash'));
     expect(screen.getByRole('combobox').textContent).toContain('Bash');
+  });
+
+  it('keeps a newer choice visible when the previous shell save fails first', async () => {
+    const first = deferred<void>();
+    const second = deferred<void>();
+    const api = installTerminalApi({
+      pref: Promise.resolve('auto'),
+      shells: Promise.resolve([shell('bash', 'Bash'), shell('fish', 'Fish')]),
+    });
+    api.setDefaultShellPref.mockImplementationOnce(() => first.promise)
+      .mockImplementationOnce(() => second.promise);
+    render(<TerminalShellSection />);
+    await screen.findByRole('combobox');
+
+    await openSelect();
+    fireEvent.click(screen.getByRole('option', { name: 'Bash' }));
+    await waitFor(() => expect(api.setDefaultShellPref).toHaveBeenCalledWith('bash'));
+    await openSelect();
+    fireEvent.click(screen.getByRole('option', { name: 'Fish' }));
+    expect(screen.getByRole('combobox').textContent).toContain('Fish');
+
+    await act(async () => first.reject(new Error('First save failed')));
+    expect(screen.getByRole('combobox').textContent).toContain('Fish');
+    expect(api.setDefaultShellPref.mock.calls).toEqual([['bash'], ['fish']]);
+    await act(async () => second.resolve(undefined));
+    expect(screen.getByRole('combobox').textContent).toContain('Fish');
+  });
+
+  it('rolls back to the last confirmed shell when two queued choices fail', async () => {
+    const first = deferred<void>();
+    const second = deferred<void>();
+    const api = installTerminalApi({
+      pref: Promise.resolve('zsh'),
+      shells: Promise.resolve([shell('zsh', 'Zsh'), shell('bash', 'Bash'), shell('fish', 'Fish')]),
+    });
+    api.setDefaultShellPref.mockImplementationOnce(() => first.promise)
+      .mockImplementationOnce(() => second.promise);
+    render(<TerminalShellSection />);
+    await screen.findByRole('combobox');
+
+    await openSelect();
+    fireEvent.click(screen.getByRole('option', { name: 'Bash' }));
+    await waitFor(() => expect(api.setDefaultShellPref).toHaveBeenCalledWith('bash'));
+    await openSelect();
+    fireEvent.click(screen.getByRole('option', { name: 'Fish' }));
+    await act(async () => first.reject(new Error('Bash save failed')));
+    await act(async () => second.reject(new Error('Fish save failed')));
+
+    expect(screen.getByRole('combobox').textContent).toContain('Zsh');
+  });
+
+  it('queues restoring Auto behind an older save and does not roll the reset back', async () => {
+    const first = deferred<void>();
+    const restored = deferred<void>();
+    const api = installTerminalApi({
+      pref: Promise.resolve('zsh'),
+      shells: Promise.resolve([shell('zsh', 'Zsh'), shell('bash', 'Bash')]),
+    });
+    api.setDefaultShellPref.mockImplementationOnce(() => first.promise)
+      .mockImplementationOnce(() => restored.promise);
+    render(<TerminalShellSection />);
+    await screen.findByRole('combobox');
+    await openSelect();
+    fireEvent.click(screen.getByRole('option', { name: 'Bash' }));
+    await waitFor(() => expect(api.setDefaultShellPref).toHaveBeenCalledWith('bash'));
+
+    fireEvent.click(screen.getByRole('button', { name: 'settings.defaults.restore' }));
+    expect(screen.getByRole('combobox').textContent).toContain('settings.terminalShell.auto');
+    expect(screen.getByRole('combobox').hasAttribute('disabled')).toBe(true);
+
+    await act(async () => first.reject(new Error('Earlier save failed')));
+    expect(screen.getByRole('combobox').textContent).toContain('settings.terminalShell.auto');
+    expect(api.setDefaultShellPref.mock.calls).toEqual([['bash'], ['auto']]);
+    await act(async () => restored.resolve(undefined));
+    expect(screen.getByRole('combobox').textContent).toContain('settings.terminalShell.auto');
+    expect(screen.getByRole('combobox').hasAttribute('disabled')).toBe(false);
   });
 
   it('ignores prefetched results after unmount', async () => {
