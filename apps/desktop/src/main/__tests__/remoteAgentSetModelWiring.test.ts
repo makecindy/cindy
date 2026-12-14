@@ -93,10 +93,11 @@ describe('agent-device model selection wiring', () => {
   it("lists the other computer's models for Orca leads whose agent runs there", () => {
     const start = source.indexOf('listAvailableModels: async (');
     expect(start).toBeGreaterThan(0);
-    const body = source.slice(start, source.indexOf('const providerRouting = await getProviderRoutingContext();', start));
+    const body = source.slice(start, source.indexOf('await waitForModelVisibilityMirror();', start));
     expect(body).toContain('readLeadProviderGroupEntry(callerSessionId, null).providerGroupEntry');
     expect(body).toMatch(/const leadAgentDeviceId = leadGroupEntry\s+\? leadGroupEntry\.agentDeviceId\s+: callerSessionId \? await readSessionAgentDeviceId\(callerSessionId\) : null;/);
     expect(body).toMatch(/requestedAgentDeviceId === undefined\s+\? leadAgentDeviceId/);
+    expect(body).toContain('readDeviceProviderViews(remoteBackgroundInvoke, agentDeviceId, { visibleOnly: true })');
     expect(body).toContain('deviceAvailableModels(views, a)');
     expect(body).toContain('return agentDeviceCatalogFailure(err);');
   });
