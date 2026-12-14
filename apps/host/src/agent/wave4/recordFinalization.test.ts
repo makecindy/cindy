@@ -1,5 +1,15 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { set as registerWorktree, getForRead } from '../../../../desktop/src/main/worktree/worktreeStore.js';
+import { readRecycleRecord } from '../../../../desktop/src/main/worktree/recycleJournal.js';
+import { bindHostedSessionProvider, getHostedSessionSignal } from '../../../../desktop/src/main/maker-host/session-provider-store.js';
+import { createSessionRuntimeCleanup } from '../../../../desktop/src/main/maker-ipc/sessionRuntimeProjection.js';
+import { bindHostSessionRuntimeHooks } from '../runtime-selection.js';
+import { createHostWorktreeLifecycle } from '../worktree-lifecycle.js';
+import { startHostSharedTasks } from '../../assembly/shared-tasks-stage5.js';
+import { createDeviceLinkSettingsStore } from '../../../../desktop/src/main/device-link/settings-store.js';
+import { createRecordFinalization, type RecordFinalizationSources } from './recordFinalization.js';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -18,6 +28,7 @@ import { hostRuntimeLayout } from '../../runtime-layout.mjs';
 import { lifoCleanup } from '../../test-support/cleanup.mjs';
 import { admitHostProfile } from '../handover-admission.js';
 import { configureHostOwner } from '../claude-auth.mjs';
+import { createHostOrca } from '../orca.js';
 import { bindTaskRestoreRetention } from '../task-restore.js';
 import { createRecordEffects } from './recordEffects.js';
 import { createSessionRecordExecutionRuntime,
@@ -92,10 +103,12 @@ async function fixture(context: TestContext) {
   const capture = createSessionRecordExecutionRuntime(ports);
   const controller = new AbortController();
   const replies: (() => boolean)[] = [];
-  function attach() {
-    const binding = capture(key, {
+  function attach<K extends Parameters<ReturnType<typeof createRecordFinalization>>[0] = typeof key>(
+    channel: K = key as K, open: ReturnType<typeof createRecordFinalization> = capture,
+  ) {
+    const binding = open(channel, {
       document: {}, origin: 'document', signal: controller.signal, sharedTask: false, registerReplyCheck: check => replies.push(check),
-      assertAuthorized(channel) { assert.equal(channel, key); if (!state.connected) throw new Error('disconnected'); },
+      assertAuthorized(actual) { assert.equal(actual, channel); if (!state.connected) throw new Error('disconnected'); },
     });
     const operations = assembleAccountRecordOperations(current, () => ({
       records: { ...binding.records, assertTopicWriter: unexpected, ensureTopic: unexpected, listTopics: unexpected,
@@ -104,13 +117,13 @@ async function fixture(context: TestContext) {
       shares: { prepareUnlock: unexpected, cancel: unexpected, commit: unexpected, observeCommitted: unexpected },
       outbox: { now: Date.now, assertMediaAvailable: unexpected, withMediaLock: unexpected },
     }));
-    return operations.attach(binding.caller)[key];
+    return operations.attach(binding.caller)[channel];
   }
   function cold<T>(read: (db: DatabaseSync) => T): T {
     const db = new DatabaseSync(file, { readOnly: true });
     try { return read(db); } finally { db.close(); }
   }
-  return { raw, client, state, events, effects, attach, replies, cold, controller, release: gate.release,
+  return { root, ownerId, hub, ports, profile, accountDirectory, raw, client, state, events, effects, attach, replies, cold, controller, release: gate.release,
     hold() { state.held = true; state.generation++; },
     switchOwner: () => configureHostOwner({ userDataDir: profile, ownerId: 'other' }),
     reinstall: () => setCurrentDbClient(client, ownerId) };
@@ -184,4 +197,170 @@ test('a hold before admission leaves the session unchanged and loss after commit
       assert.deepEqual(f.effects, []);
     });
   }
+});
+
+test('a linked team keeps the lead until its SQLite settlement succeeds and two retries clear it once', async t => {
+  const f = await fixture(t);
+  const original = getCurrentDbClientSnapshot();
+  const orca = createHostOrca({
+    profileDir: f.profile, ownerDir: f.accountDirectory, getMaker: () => undefined,
+    current: () => getCurrentDbClientSnapshot() === original,
+    input: { assertOrcaDispatchAllowed: () => f.ports.current()!.lease!.assertCurrent(), profileHoldGeneration: () => f.state.generation },
+    selection: { pendingSwitches: new Map() }, selfDeviceId: () => 'host', publish: () => {}, t: (key: string) => key,
+  } as unknown as Parameters<typeof createHostOrca>[0]);
+  try {
+    f.ports.linkedCleanup = () => async (id, check) => {
+      await check();
+      await orca.endTeam(id, () => f.ports.current()!.lease!.assertCurrent());
+    };
+    f.raw.exec(`UPDATE sessions SET source='side-chat',side_chat_promoted=1,parent_session_id='s',orca_role='lead' WHERE id='plain';
+      UPDATE sessions SET orca_role='lead' WHERE id='unused';
+      CREATE TABLE role_writes(id TEXT,pending INTEGER);
+      CREATE TRIGGER roles AFTER UPDATE OF orca_role ON sessions BEGIN INSERT INTO role_writes VALUES(new.id,new.side_chat_close_pending); END;
+      CREATE TRIGGER refuse_finish BEFORE UPDATE OF side_chat_close_pending ON sessions
+        WHEN new.id='plain' AND old.side_chat_close_pending=1 AND new.side_chat_close_pending=0
+        BEGIN SELECT RAISE(ABORT,'refused settlement'); END`);
+    const close = () => f.attach()('plain', { status: 'archived', archiveSideChatParentId: 's' });
+    await assert.rejects(close(), /refused settlement/);
+    const row = () => f.cold(db => ({ ...db.prepare("SELECT status,side_chat_close_pending,orca_role FROM sessions WHERE id='plain'").get() }));
+    assert.deepEqual(row(), { status: 'archived', side_chat_close_pending: 1, orca_role: 'lead' });
+    assert.equal(f.raw.prepare('SELECT count(*) FROM role_writes').pluck().get(), 0);
+    f.raw.exec('DROP TRIGGER refuse_finish');
+    await Promise.all([close(), close()]);
+    assert.deepEqual(row(), { status: 'archived', side_chat_close_pending: 0, orca_role: null });
+    assert.deepEqual(f.raw.prepare("SELECT pending FROM role_writes WHERE id='plain'").pluck().all(), [0]);
+    await orca.endTeam('unused');
+    assert.equal(f.raw.prepare("SELECT orca_role FROM sessions WHERE id='unused'").pluck().get(), null);
+    assert.equal(f.raw.prepare("SELECT count(*) FROM role_writes WHERE id='unused'").pluck().get(), 1);
+  } finally {
+    await orca.close();
+  }
+});
+
+test('a writer held immediately after commit leaves the new provider binding intact', async t => {
+  const f = await fixture(t);
+  let broadcasts = 0;
+  const unbind = bindHostSessionRuntimeHooks({
+    sessionRuntimeProjector: () => ({}),
+    sessionRuntimeCleanup: createSessionRuntimeCleanup({
+      cancelPendingRemoteStart() {}, discardWorkingDirectoryRecovery() {}, clearDeferredCredentialSelection() {},
+      broadcastSessionRuntimeProjection: async () => { broadcasts++; }, log: { debug() {} },
+    }),
+  });
+  let binding: ReturnType<typeof bindHostedSessionProvider> | undefined;
+  let signal: AbortSignal | undefined;
+  try {
+    f.state.afterCommit = () => {
+      f.state.afterCommit = () => {};
+      f.hold();
+      binding = bindHostedSessionProvider('s', 'provider', () => true);
+      signal = getHostedSessionSignal('s');
+    };
+    await f.attach()('s', { title: 'after', status: 'archived' });
+    assert.equal(f.cold(db => db.prepare("SELECT status FROM sessions WHERE id='s'").get()?.status), 'archived');
+    assert.equal(f.replies.at(-1)!(), true);
+    assert.equal(signal?.aborted, false);
+    assert.equal(broadcasts, 0);
+  } finally { unbind(); binding?.release(); }
+});
+
+test('committed task finalization reconciles shared access, checkouts, tool results and deleted children', async t => {
+  const f = await fixture(t);
+  const owner = f.ports.current()!;
+  const snapshots = [{ sharedTaskId: 'share', sessionId: 's', ownerAccountId: f.ownerId, hostDeviceId: 'device',
+    status: 'active', revision: 1, title: 'Shared', guests: [] }];
+  const closed: string[] = [];
+  const callback: string[] = [];
+  const shared = await startHostSharedTasks({
+    profile: f.profile, owner: f.ownerId, deviceId: 'device', admission: owner.lease!, db: f.client,
+    assertOwner() { assert.equal(getCurrentDbClientSnapshot()?.client, f.client); },
+    settings: createDeviceLinkSettingsStore({ getUserDataDir: () => f.profile, preserveUnreadable: true, withAvailabilityPolicyMutation: async (_scope, run) => run() }),
+    credentials: { encrypt: unexpected, decrypt: unexpected },
+    network: { realm: 'global', serverRoot: 'https://fixture.invalid', member: () => null, service: () => null,
+      allowLegacy: () => true, encryptedActive: () => false, app: 'cindy', displayName: () => 'Test',
+      identityCard: unexpected, createWebSocket: unexpected, fetch: unexpected, async legacyRequest(url) {
+        if (url.endsWith('/shared-tasks')) return { sharedTasks: snapshots };
+        if (url.endsWith('/share')) return snapshots[0];
+        if (url.endsWith('/share/close')) return { sharedTaskId: 'share', status: 'closed' };
+        return unexpected();
+      } },
+    async connect(check) {
+      check(f.ownerId, 'device', 'global');
+      return { owner: f.ownerId, realm: 'global', generation: () => 1, deviceId: () => 'device', hasCapability: () => true,
+        close: async () => {}, scoped: { open: unexpected, session: unexpected, close: unexpected } };
+    },
+    queue: () => undefined, interaction: () => undefined, revoke: id => closed.push(id), changed() {}, refreshFailed: unexpected,
+  });
+  try {
+    fs.writeFileSync(path.join(f.profile, 'ghost-skill-projection-boundary.json'), JSON.stringify({
+      version: 1, phase: 'stable', ownerId: f.ownerId, transitionId: 'record-test', updatedAt: Date.now(),
+    }));
+    const worktrees = createHostWorktreeLifecycle(f.profile);
+    const sources: RecordFinalizationSources = {
+      busy: () => false, current: f.ports.current, worktrees, shared,
+      orca: { endTeam: unexpected }, closeRuntime: unexpected, publish: f.hub.publish,
+      markManuallyRenamed: id => callback.push('title:' + id), pinned: id => callback.push('pinned:' + id),
+      async drainHistories() {}, async clearAttention(id) { callback.push('attention:' + id); },
+      async softDelete(id, check) { check(); callback.push('deleted:' + id); },
+    };
+    const open = createRecordFinalization(sources);
+    const patch = () => f.attach(key, open);
+    const archive = () => f.attach('local-db:sessions:project-archive', open);
+    const discard = () => f.attach('local-db:sessions:discard-unused', open);
+    const git = (...args: string[]) => execFileSync('git', ['-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false',
+      '-c', 'core.safecrlf=false', '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', ...args], { cwd: f.root, stdio: 'pipe' });
+    git('init', '-b', 'main');
+    fs.writeFileSync(path.join(f.root, 'base.txt'), 'original');
+    git('add', 'base.txt');
+    git('commit', '-m', 'fixture');
+    async function checkout(id: string) {
+      const directory = path.join(f.root, '.cindy-worktrees', id);
+      git('worktree', 'add', '-b', 'cindy/' + id, directory, 'main');
+      await registerWorktree(id, { sessionId: id, generation: 'first-' + id, name: id, baseRepo: f.root, path: directory,
+        sourceBranch: 'main', branch: 'cindy/' + id, createdAt: new Date().toISOString(), ownerStamp: { dataOwnerId: f.ownerId } },
+      undefined, { syncDb: false });
+      f.raw.prepare('UPDATE sessions SET worktree_path=? WHERE id=?').run(directory, id);
+      return directory;
+    }
+    const kept = await checkout('plain');
+    const action = { directory: f.root, operation: 'apply', action: 'archiveOnRemoval', sessionId: 'plain' } as const;
+    sources.busy = id => id === 'plain';
+    assert.equal(await archive()(action), 'running');
+    sources.busy = () => false;
+    assert.equal(await archive()(action), 'updated');
+    assert.equal((await readRecycleRecord(kept))?.retryPolicy?.state, 'kept');
+    assert.equal(fs.readFileSync(path.join(kept, 'base.txt'), 'utf8'), 'original');
+    const replaced = await checkout('archived');
+    f.raw.exec("UPDATE sessions SET status='active' WHERE id='archived'");
+    f.state.afterCommit = () => {
+      f.state.afterCommit = () => {};
+      fs.renameSync(replaced, replaced + '-original');
+      fs.mkdirSync(replaced);
+      fs.writeFileSync(path.join(replaced, 'successor.txt'), 'successor');
+    };
+    await patch()('archived', { title: 'renamed', status: 'archived' });
+    assert.equal(f.cold(db => db.prepare("SELECT status FROM sessions WHERE id='archived'").get()?.status), 'archived');
+    assert.equal(f.events.filter(e => e.sessionId === 'archived' && e.status === 'archived').length, 1);
+    assert.equal(getForRead('archived')?.generation, 'first-archived');
+    assert.equal(fs.readFileSync(path.join(replaced + '-original', 'base.txt'), 'utf8'), 'original');
+    assert.equal(fs.readFileSync(path.join(replaced, 'successor.txt'), 'utf8'), 'successor');
+    assert.equal(await readRecycleRecord(replaced), null);
+    const gone = await checkout('unused');
+    await discard()('unused');
+    assert.equal(fs.existsSync(gone), false, JSON.stringify(await readRecycleRecord(gone)));
+    assert.equal(getForRead('unused'), null);
+    await patch()('s', { title: 'new title', pinnedAt: new Date().toISOString() });
+    assert.ok(callback.includes('title:s') && callback.includes('pinned:s'));
+    f.raw.exec("INSERT INTO sessions(id,title,status,source,parent_session_id,created_at,updated_at) VALUES('child','child','active','side-chat','s',1,1)");
+    f.raw.exec("INSERT INTO messages(id,client_id,session_id,role,content,created_at) VALUES('tool','tool','s','tool_result','tool-output',1)");
+    await assert.rejects(discard()('s'));
+    await patch()('s', { status: 'archived' });
+    assert.equal(f.cold(db => db.prepare("SELECT json_extract(content,'$.type') AS kind FROM messages WHERE client_id='tool'").get()?.kind), 'tool_result_compacted');
+    await patch()('s', { status: 'deleted' });
+    assert.deepEqual(callback.filter(x => x.startsWith('attention:')), ['attention:unused', 'attention:s', 'attention:child']);
+    assert.deepEqual(callback.filter(x => x.startsWith('deleted:')), ['deleted:unused', 'deleted:s', 'deleted:child']);
+    assert.equal(f.events.filter(e => e.sessionId === 'child' && e.status === 'deleted').length, 1);
+    assert.equal(f.cold(db => db.prepare("SELECT terminal FROM shared_task_events WHERE shared_task_id='share' AND kind='local-close'").get()?.terminal), 1);
+    assert.ok(closed.includes('share'));
+  } finally { await shared.stop(); }
 });
