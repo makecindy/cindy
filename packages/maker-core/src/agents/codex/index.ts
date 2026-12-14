@@ -6453,12 +6453,30 @@ assertRouteCurrent();
       if (!registerSubagentSpawnLineage(item, rootTurnId)) return null;
       return subagentLiveCards.noteSpawnItem(item, undefined, phase);
     };
+    let mcpRecoveryAbort: AbortController | undefined;
+    let unsubscribeUpstreamCapacity: (() => void) | null = null;
+    let unsubscribeReconnectAwake: (() => void) | undefined;
+    let reconnectStallTimer: ReturnType<typeof setTimeout> | null = null;
+    let reconnectStallTurnId: string | null = null;
+    let reconnectStallTurnGeneration = 0;
+    let reconnectStallErrorStatus: number | undefined;
+    let reconnectStallAttempt: ReconnectAttempt | null = null;
+    let reconnectStallCapacitySignal: CodexUpstreamCapacitySignal | null = null;
+    let reconnectStallCapacityNoticeEmitted = false;
+    let reconnectStallTimeoutBudgetMs = CODEX_RECONNECT_STALL_TIMEOUT_MS;
+    let reconnectStallRemainingMs = 0;
+    let reconnectStallSliceStartedAt = 0;
     const terminateHandleAfterThreadCleanupFailure = (reason: string): void => {
       if (closed) return;
       closed = true;
+      mcpRecoveryAbort?.abort();
+      finishManualCompact(new Error(reason));
       cancelInteractionContinuation(reason);
       translatorRt.samplingSegments.clear();
       resetCodexGenerationTiming(translatorRt);
+      clearReconnectStall();
+      try { unsubscribeUpstreamCapacity?.(); } catch { }
+      unsubscribeUpstreamCapacity = null;
       resetUpstreamIdleForTurnEnd();
       unregisterCodexMcpContext(threadId);
       unregisterDescendantCodexMcpContexts();
@@ -6677,6 +6695,8 @@ assertRouteCurrent();
           && await retireCapturedHostAfterThreadCleanupFailure('Codex unpublished task cleanup failed')) return true;
         throw error;
       } finally {
+        try { unsubscribeUpstreamCapacity?.(); } catch { }
+        unsubscribeUpstreamCapacity = null;
         if (registeredRootCodexThreadId) unregisterCodexMcpContext(registeredRootCodexThreadId);
         unregisterDescendantCodexMcpContexts();
         closeCodexMcpInstance();
@@ -7225,7 +7245,6 @@ assertRouteCurrent();
     let mcpRecoveryAttempts = 0;
     let mcpRecoveryNotBefore = 0;
     let orcaProbeNotBefore = 0;
-    let mcpRecoveryAbort: AbortController | undefined;
     let mcpRecoveryPending: Promise<void> | null = null;
     let reportedHelperState: string | undefined;
     const expectedGatewayNames = ['cindy_helper', 'cindy', 'cindy_orca'];
@@ -8813,21 +8832,9 @@ assertRouteCurrent();
     let upstreamIdleLastEventAt = 0;
     const reconnectSleepGate = this.deps.codexReconnectSleepGate?.(opts);
     const reconnectWatchdogNow = reconnectSleepGate?.now ?? Date.now;
-    let unsubscribeReconnectAwake: (() => void) | undefined;
-    let reconnectStallTimer: ReturnType<typeof setTimeout> | null = null;
-    let reconnectStallTurnId: string | null = null;
-    let reconnectStallTurnGeneration = 0;
-    let reconnectStallErrorStatus: number | undefined;
-    let reconnectStallAttempt: ReconnectAttempt | null = null;
-    let reconnectStallCapacitySignal: CodexUpstreamCapacitySignal | null = null;
     let upstreamCapacityIgnoredThrough = 0;
-    let reconnectStallCapacityNoticeEmitted = false;
-    let reconnectStallTimeoutBudgetMs = CODEX_RECONNECT_STALL_TIMEOUT_MS;
-    let unsubscribeUpstreamCapacity: (() => void) | null = null;
     let reconnectStallCleanupTurnId: string | null = null;
     let reconnectStallDeferredTurnCompletion: TurnCompletedParams | null = null;
-    let reconnectStallRemainingMs = 0;
-    let reconnectStallSliceStartedAt = 0;
     let upstreamIdleRemainingMs = 0;
     let upstreamIdleSliceStartedAt = 0;
     let watchdogActivityVersion = 0;
@@ -12111,7 +12118,16 @@ assertRouteCurrent();
       hostForcedRetire: ({ reason }) => {
         sessionHostForceRetired = true;
         subscriptionInvalidatedByTransport = false;
+        mcpRecoveryAbort?.abort();
+        finishManualCompact(new Error(`app-server force-retired: ${reason}`));
+        cancelInteractionContinuation('app_server_force_retired', true);
+        translatorRt.samplingSegments.clear();
         resetCodexGenerationTiming(translatorRt);
+        clearReconnectStall();
+        try { unsubscribeUpstreamCapacity?.(); } catch { }
+        unsubscribeUpstreamCapacity = null;
+        unregisterCodexMcpContext(threadId);
+        unregisterDescendantCodexMcpContexts();
         if (!hosted && !opts[LOCAL_AGENT_CLIENT]) closeCodexMcpInstance();
 
         const hadPendingWork =
@@ -12128,6 +12144,18 @@ assertRouteCurrent();
           pendingToolCount: pendingToolItemIds.size,
         });
         if (!hadPendingWork) {
+          activeToolContexts.clear();
+          approvalDenials.clear();
+          completedActiveToolTurns.clear();
+          capabilitySelectionTextByTurnId.clear();
+          capabilitySelectionTextByThreadId.clear();
+          descendantParentThreadByThreadId.clear();
+          rootTurnIdByDescendantThreadId.clear();
+          terminalDescendantTurnIds.clear();
+          descendantUsageStateByThread.clear();
+          subagentLiveCards.clear();
+          stopActiveRolloutPlanFallback();
+          resetUpstreamIdleForTurnEnd();
           log.info('idle Codex session invalidated by forced host retirement', { threadId });
           eventQueue.end();
           return;
