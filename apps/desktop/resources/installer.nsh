@@ -104,6 +104,9 @@
 !macroend
 
 !macro cindyRemoveDesktopStandby PROFILE TASK
+  ${If} $installMode == "all"
+    SetShellVarContext current
+  ${EndIf}
   ${If} ${FileExists} "$APPDATA\${PROFILE}\remote-desktop-service\state\grant.json"
     Delete "$APPDATA\${PROFILE}\remote-desktop-service\state\grant.json"
     Push $0
@@ -116,6 +119,9 @@
       }"`
     Pop $0
     Pop $0
+  ${EndIf}
+  ${If} $installMode == "all"
+    SetShellVarContext all
   ${EndIf}
 !macroend
 
