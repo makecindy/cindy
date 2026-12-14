@@ -19,6 +19,7 @@ export function JumpToBottomChip({
     <div
       aria-live="polite"
       aria-atomic="true"
+      aria-hidden={!visible}
       style={{ bottom: bottomOffset }}
       className={cn(
         'absolute left-1/2 z-page-top w-max max-w-[calc(100%-1rem)] -translate-x-1/2',
@@ -30,6 +31,7 @@ export function JumpToBottomChip({
     >
       <button
         type="button"
+        disabled={!visible}
         aria-label={t('chat.jumpToBottom')}
         title={t('chat.jumpToBottom')}
         onClick={onClick}
