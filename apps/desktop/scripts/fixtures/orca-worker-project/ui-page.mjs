@@ -249,7 +249,9 @@ async function checkModelIdentity(page, ui) {
   await measurePill(scroller.getByRole('button', { name: /^Unknown source/ }), null);
   await ui.capture('source-pills');
   await managed.hover();
-  const card = page.getByRole('dialog', { name: 'researcher', exact: true });
+  const card = page.getByRole('dialog', {
+    name: ui.role === 'before' ? 'researcher' : 'researcher #researcher', exact: true,
+  });
   await card.getByText(await t('status.running')).waitFor();
   await card.getByText('Codex', { exact: true }).waitFor();
   assert.equal(await card.locator('[data-route-source-mark]').count(), 1);
@@ -312,15 +314,24 @@ async function checkModelIdentity(page, ui) {
   pillChecks.forEach(checkPill => checkPill());
 }
 
+async function fixtureWorkerRoleName(ui, role) {
+  return ui.role === 'before' ? role : ui.t(`orca.createWorker.templates.${role}.name`);
+}
+
 async function checkAttention(page, ui) {
   const tone = ui.case.split('-').at(-1);
   const compact = ui.case.includes('-narrow-');
   const label = await ui.t(`orca.rolePill.${{ error: 'errorBadgeAria', awaiting: 'awaitingBadgeAria', done: 'unread' }[tone]}`);
-  const archiveName = await ui.t('orca.rolePill.archiveWorkerAria', { name: 'reviewer' });
+  const reviewerName = await fixtureWorkerRoleName(ui, 'reviewer');
+  const reviewerPrefix = reviewerName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const reviewerTabName = new RegExp(`^${reviewerPrefix}`);
+  const reviewerRowName = new RegExp(`^${reviewerPrefix}.*gpt-6`);
+  const archiveName = await ui.t('orca.rolePill.archiveWorkerAria', { name: reviewerName });
+  const editName = await ui.t('orca.rolePill.editWorkerAria', { name: reviewerName });
   const layoutName = await ui.t('orca.rolePill.layoutMenuLabel');
   const tabs = page.getByTestId('attention-tabs');
   const dropdown = page.getByTestId('attention-dropdown');
-  const tab = tabs.getByRole('button', { name: /^reviewer/ });
+  const tab = tabs.getByRole('button', { name: reviewerTabName });
   const trigger = dropdown.getByRole('button', { name: /^frontend/ });
   const signal = (owner) => owner.getByRole('img', { name: label, exact: true });
   const dot = (owner) => signal(owner).locator('[aria-hidden=true]');
@@ -346,7 +357,7 @@ async function checkAttention(page, ui) {
   }
   await ui.capture('tabs-and-collapsed');
   await tab.hover();
-  const card = page.getByRole('dialog', { name: 'reviewer' });
+  const card = page.getByRole('dialog', { name: reviewerName, exact: true });
   await signal(card).waitFor();
   assert.equal(await signal(card).textContent(), '');
   const cardDot = await dot(card).boundingBox();
@@ -369,7 +380,7 @@ async function checkAttention(page, ui) {
   await card.waitFor({ state: 'hidden' });
 
   async function checkRows(panel) {
-    const reviewer = panel.getByRole('button', { name: /^reviewer.*gpt-6/ });
+    const reviewer = panel.getByRole('button', { name: reviewerRowName });
     await assertDot(reviewer, label, tone);
     await reviewer.scrollIntoViewIfNeeded();
     const box = await reviewer.boundingBox();
@@ -381,7 +392,7 @@ async function checkAttention(page, ui) {
       const ordinary = panel.getByRole('button', { name: /^frontend.*gpt-5/ });
       assert.deepEqual(await reviewer.evaluate(readChrome), await ordinary.evaluate(readChrome));
       const ordinaryRole = await ordinary.getByText('frontend', { exact: true }).boundingBox();
-      const errorRole = await reviewer.getByText('reviewer', { exact: true }).boundingBox();
+      const errorRole = await reviewer.getByText(reviewerName, { exact: true }).boundingBox();
       assert.ok(closeTo(errorRole.x, ordinaryRole.x));
       assert.equal(await antenna.evaluate((path) => {
         const sample = document.createElement('span');
@@ -393,9 +404,7 @@ async function checkAttention(page, ui) {
       }), true);
     }
     const button = reviewer.locator('..').getByRole('button', { name: archiveName, exact: true });
-    const edit = reviewer.locator('..').getByRole('button', {
-      name: await ui.t('orca.rolePill.editWorkerAria', { name: 'reviewer' }), exact: true,
-    });
+    const edit = reviewer.locator('..').getByRole('button', { name: editName, exact: true });
     const metadata = reviewer.locator('[data-worker-metadata]');
     const beforeMetadata = await metadata.boundingBox();
     const check = reviewer.locator('svg.lucide-check');
@@ -414,7 +423,7 @@ async function checkAttention(page, ui) {
     assert.equal(hovered.height, box.height);
     assert.equal(hovered.width, box.width);
     if (compact) {
-      const title = await reviewer.getByText('reviewer', { exact: true }).boundingBox();
+      const title = await reviewer.getByText(reviewerName, { exact: true }).boundingBox();
       const editBox = await edit.boundingBox();
       const centerY = actionBox.y + actionBox.height / 2;
       assert.ok(title.x + title.width <= editBox.x
@@ -446,14 +455,14 @@ async function checkAttention(page, ui) {
   await checkRows(dropdown);
   await ui.capture('dropdown-list');
   if (tone !== 'done') {
-    await dropdown.getByRole('button', { name: /^reviewer.*gpt-6/ }).click();
-    const selectedTrigger = dropdown.getByRole('button', { name: /^reviewer/ });
+    await dropdown.getByRole('button', { name: reviewerRowName }).click();
+    const selectedTrigger = dropdown.getByRole('button', { name: reviewerTabName });
     if (tone === 'error') {
       await page.mouse.move(0, 0);
       await assertColors(selectedTrigger, { backgroundColor: '--surface-elevated', borderLeftColor: '--border-default' });
     }
     await selectedTrigger.click();
-    const selected = dropdown.getByRole('button', { name: /^reviewer.*gpt-6/ });
+    const selected = dropdown.getByRole('button', { name: reviewerRowName });
     assert.equal(await selected.getAttribute('aria-current'), 'true');
     assert.ok((await dot(selected).boundingBox()).x < (await selected.locator('svg.lucide-check').boundingBox()).x);
     if (compact) await checkRows(dropdown);
@@ -508,14 +517,15 @@ async function checkWorkerInformation(page, ui) {
   const narrow = ui.case.endsWith('narrow');
   const unread = await t('unread');
   const researcher2 = tabs.nth(1);
+  const researcher2Name = ui.role === 'before' ? 'researcher' : 'researcher #researcher-2';
 
   if (!narrow) {
     const pill = await researcher2.boundingBox();
     const dot = await researcher2.getByRole('img', { name: unread }).locator('[aria-hidden=true]').first().boundingBox();
     assert.ok(pill && dot && closeTo(dot.y + dot.height / 2 - pill.y - pill.height / 2, 0));
     await researcher2.hover();
-    const card = page.getByRole('dialog', { name: 'researcher', exact: true });
-    await card.getByText('#researcher-2').waitFor();
+    const card = page.getByRole('dialog', { name: researcher2Name, exact: true });
+    await card.getByText('#researcher-2', { exact: true }).waitFor();
     await card.getByText('xd-litellm', { exact: true }).waitFor();
     const done = await t('status.done');
     assert.equal((await card.getByText(done, { exact: true }).locator('..').textContent()).trim(), done);
@@ -728,7 +738,7 @@ async function checkWorkerInformation(page, ui) {
     const copyLabel = await t('copyIdentifier');
     const tabArchiveLabel = await ui.t('orca.rolePill.archiveWorkerAria', { name: 'researcher #researcher-2' });
     const tabArchive = scroller.getByRole('button', { name: tabArchiveLabel, exact: true });
-    const details = page.getByRole('dialog', { name: 'researcher', exact: true });
+    const details = page.getByRole('dialog', { name: researcher2Name, exact: true });
     const identifier = details.getByText('#researcher-2', { exact: true });
     const copy = details.getByRole('button', { name: copyLabel, exact: true });
 
@@ -872,6 +882,8 @@ async function checkWorkerPalette(page, ui) {
   const panel = page.getByTestId('palette-panel');
   const pill = (name) => panel.getByRole('button', { name, exact: true });
   const mark = (name) => pill(name).locator('[data-worker-source-mark]');
+  const tester = await fixtureWorkerRoleName(ui, 'tester');
+  const developer = await fixtureWorkerRoleName(ui, 'developer');
   const opposite = ui.theme === 'dark' ? 'light' : 'dark';
   const checks = [];
   async function spectrum(name, scheme) {
@@ -890,15 +902,15 @@ async function checkWorkerPalette(page, ui) {
     checks.push(() => assert.ok(pixel.every((channel, i) => Math.abs(channel - expected[i]) <= 1),
       `Expected ${scheme} SVG pixel #${expected.toString('hex')}, got #${pixel.toString('hex')}`));
   }
-  await pill('tester').waitFor();
-  await spectrum('tester', opposite);
-  await spectrum('developer', ui.theme);
+  await pill(tester).waitFor();
+  await spectrum(tester, opposite);
+  await spectrum(developer, ui.theme);
   await upload(ui.theme);
   await ui.capture('selected-spectrum');
   await pill('upload').click();
   await page.mouse.move(0, 0);
   await upload(opposite);
-  await spectrum('tester', ui.theme);
+  await spectrum(tester, ui.theme);
   await ui.capture('selected-upload');
   await pill('plain').click();
   await page.mouse.move(0, 0);
@@ -906,10 +918,10 @@ async function checkWorkerPalette(page, ui) {
   const fill = await mark('plain').locator('svg > path').first().getAttribute('fill');
   checks.push(() => assert.equal(fill, 'currentColor'));
   await ui.capture('selected-plain');
-  await pill('tester').click();
+  await pill(tester).click();
   await page.getByRole('button', { name: 'Translucent selection' }).click();
   await page.mouse.move(0, 0);
-  await spectrum('tester', ui.theme);
+  await spectrum(tester, ui.theme);
   await ui.capture('selected-translucent');
   checks.forEach(check => check());
 }

@@ -4,6 +4,7 @@ import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContri
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
+import { createTwoFilesPatch } from 'diff';
 import { i18n } from '../i18n';
 
 const ghostFixtures = vi.hoisted(() => ({ ghosts: [] as unknown[] }));
@@ -51,7 +52,7 @@ import { AgentActionsBlock } from '@/components/chat/AgentActionsBlock';
 import { FilePreviewLightboxProvider } from '@/components/chat/FilePreviewLightboxHost';
 import { WorkGroupBlock } from '@/components/chat/WorkGroupBlock';
 import { __test_internals as expandMemory } from '@/hooks/useExpandedBlockMemory';
-import type { ChatMessage } from '@/lib/makerChatStore';
+import { makerChatStore, type ChatMessage } from '@/lib/makerChatStore';
 
 afterEach(cleanup);
 beforeEach(() => {
@@ -198,6 +199,85 @@ describe('document tool result presentation', () => {
 
   it('does not rewrite non-document tool results', () => {
     expect(humanizeDocumentToolResult('Bash', '{"ok":false}')).toBeNull();
+  });
+});
+
+describe('ACP edit result preview', () => {
+  const sessionId = 'local-edit';
+  const message: ChatMessage = { ...mkTool('edit', 'Edit main.ts', { path: 'main.ts' }), acp: { kind: 'edit' } };
+  const patch = (path: string) => createTwoFilesPatch(path, path, 'before\n', 'after\n');
+  const rawDiff = patch('main.ts');
+  const result: ChatMessage = {
+    clientId: 'result', role: 'tool_result', toolUseId: message.toolUseId, content: rawDiff,
+  };
+
+  function openEdit(
+    messages: ChatMessage[],
+    toolResult = rawDiff,
+    timelineState: 'completed' | 'error' | 'running' = 'completed',
+    localConfirmed = true,
+  ) {
+    const snapshot = makerChatStore.getSnapshot(sessionId);
+    const spy = vi.spyOn(makerChatStore, 'getSnapshot').mockReturnValue({ ...snapshot, messages });
+    try {
+      render(createElement(ChatSessionFileProvider, {
+        value: { sessionId, workingDir: '/repo', origin: { kind: 'local' }, localConfirmed },
+        children: createElement(AgentActionRow, {
+          pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES, message, toolResult, timelineState,
+        }),
+      }));
+      fireEvent.click(screen.getByRole('button'));
+      return document.body.textContent;
+    } finally {
+      spy.mockRestore();
+    }
+  }
+
+  it('opens only the completed edit for this file and tool call', () => {
+    const text = openEdit([message, result]);
+    expect(text).toContain('"kind":"diff"');
+    expect(text).toContain('"filePath":"main.ts"');
+    expect(text).toContain(JSON.stringify(rawDiff));
+  });
+
+  it('preserves missing newline markers in the preview', () => {
+    const content = createTwoFilesPatch('main.ts', 'main.ts', 'before', 'after');
+    expect(openEdit([message, { ...result, content }], content)).toContain(JSON.stringify(content));
+  });
+
+  it.each([
+    ['different file', patch('other.ts')],
+    ['invalid marker', createTwoFilesPatch('main.ts', 'main.ts', 'a', 'b').replace('No newline at end of file', 'other')],
+    ['many short lines', createTwoFilesPatch('main.ts', 'main.ts', '', 'x\n'.repeat(601))],
+    ['truncation', rawDiff.slice(0, rawDiff.indexOf('+after'))],
+    ['multiple patches', rawDiff + patch('other.ts')],
+    ['trailing text', rawDiff + 'done\n'],
+    ['no change', createTwoFilesPatch('main.ts', 'main.ts', 'same', 'same')],
+    ['large result', createTwoFilesPatch('main.ts', 'main.ts', '', 'x'.repeat(40_000))],
+  ])('keeps the original inline result for %s', (_, content) => {
+    const text = openEdit([message, { ...result, content }], content);
+    expect(text).not.toContain('"kind":"diff"');
+    expect(text).toContain(content.split('\n')[0]);
+  });
+
+  it.each([
+    [message, { ...result, toolUseId: 'other' }],
+    [message, { ...message, clientId: 'another' }, result],
+    [message, result, { ...result, clientId: 'duplicate' }],
+    [message, { ...result, content: 'different result' }],
+    [message, { ...result, errorReason: 'failed' }],
+    [message, { ...result, payloadCompacted: true as const }],
+    [message, { ...result, remoteContentTruncated: true }],
+  ])('does not attribute unrelated or ambiguous results to the edit (%#)', (...rows) => {
+    expect(openEdit(rows)).not.toContain('"kind":"diff"');
+  });
+
+  it.each(['error', 'running'] as const)('keeps the details of a %s step inline', (state) => {
+    expect(openEdit([message, result], rawDiff, state)).not.toContain('"kind":"diff"');
+  });
+
+  it('waits for a confirmed local session', () => {
+    expect(openEdit([message, result], rawDiff, 'completed', false)).not.toContain('"kind":"diff"');
   });
 });
 

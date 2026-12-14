@@ -63,6 +63,24 @@ afterEach(() => {
 });
 
 describe('Orca member creation queue', () => {
+  it.each([false, true])('asks the host to recover a stranded team only when its roster is empty (has workers: %s)', async hasWorkers => {
+    const enableFirst = writes();
+    const append = writes();
+    const queue = createOrcaMemberCreationQueue({
+      leadSessionId, single: true, members: members(undefined), enableFirst, append,
+      readActiveTeamState: async () => state({ workers: hasWorkers ? [worker(created('existing'))] : [] }),
+    });
+    const result = await queue.start();
+    expect(append).not.toHaveBeenCalled();
+    if (hasWorkers) {
+      expect(enableFirst).not.toHaveBeenCalled();
+      expect(result.members[0].progress).toEqual({ status: 'not-started', reason: 'team-changed' });
+    } else {
+      expect(enableFirst).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ leadSessionId, label: 'tester' }));
+      expect(result.members[0].progress).toMatchObject({ status: 'created' });
+    }
+  });
+
   it('allocates the whole batch before starting and appends to the actual companion Lead after the first receipt', async () => {
     const first = gatedWrite();
     const actualLead = 'new-companion-lead';

@@ -99,6 +99,12 @@ export async function readProjectInfo(previewName?: unknown): Promise<HostProjec
   };
 }
 
+interface ProjectInfoWriteOptions {
+  authorizedCreation?: string;
+  onCommitted?: (createdProjectKey: string) => void;
+  onPreserveDirectory?: () => void;
+}
+
 export async function updateProjectInfo(
   input: unknown,
   authorization?: ProjectInfoAuthorization,
@@ -111,6 +117,39 @@ async function writeProjectInfo(
   authorization?: ProjectInfoAuthorization,
   authorizedCreation?: string,
 ): Promise<HostProjectAliasesSnapshot> {
+  const result = await writeProjectInfoCore(input, authorization, { authorizedCreation }, true);
+  return result.snapshot!;
+}
+
+async function commitAsyncProjectImportInfo(
+  input: unknown,
+  authorization: ProjectInfoAuthorization,
+  authorizedCreation: string,
+  callbacks?: {
+    onCommitted?: (createdProjectKey: string) => void;
+    onPreserveDirectory?: () => void;
+  },
+): Promise<{ createdProjectKey?: string }> {
+  const result = await writeProjectInfoCore(
+    input,
+    authorization,
+    {
+      authorizedCreation,
+      onCommitted: callbacks?.onCommitted,
+      onPreserveDirectory: callbacks?.onPreserveDirectory,
+    },
+    false,
+  );
+  return { createdProjectKey: result.createdProjectKey };
+}
+
+async function writeProjectInfoCore(
+  input: unknown,
+  authorization?: ProjectInfoAuthorization,
+  options: ProjectInfoWriteOptions = {},
+  includeSnapshot = true,
+): Promise<{ createdProjectKey?: string; snapshot?: HostProjectAliasesSnapshot }> {
+  const { authorizedCreation, onCommitted, onPreserveDirectory } = options;
   const body = requireObject(input, 'input');
   const owner = getActiveDataOwnerPushStamp();
   const assertCurrent = () => {
@@ -364,11 +403,12 @@ async function writeProjectInfo(
           assertBackgroundCurrent: () => {
             backgroundAssert?.();
           },
-          finalize: () =>
-            writeProjectInfo(
+          finalize: (callbacks) =>
+            commitAsyncProjectImportInfo(
               { ...finalizeRest, projectKey: `local:${reserved.directory}` },
               backgroundAuth,
               `local:${reserved.directory}`,
+              callbacks,
             ),
         });
       } catch (error) {
@@ -377,8 +417,10 @@ async function writeProjectInfo(
       }
       assertCurrent();
       return {
-        ...(await readProjectInfo()),
-        importJob,
+        snapshot: {
+          ...(await readProjectInfo()),
+          importJob,
+        },
       };
     }
     const prepared = await prepareNewProject(
@@ -407,10 +449,11 @@ async function writeProjectInfo(
       replaceImportId: _replaceImportId,
       ...rest
     } = body;
-    return writeProjectInfo(
+    return writeProjectInfoCore(
       { ...rest, projectKey: `local:${prepared.directory}` },
       authorization,
-      `local:${prepared.directory}`,
+      { authorizedCreation: `local:${prepared.directory}`, onCommitted, onPreserveDirectory },
+      includeSnapshot,
     );
   }
   const currentDirectories = () =>
@@ -481,7 +524,7 @@ async function writeProjectInfo(
       assertCurrent();
       const previousMuted = isProjectKeyMutedSync(projectKey);
       let nameWritten = false;
-      let registered = false;
+      let registrationCommitted = false;
       let directoriesWritten = false;
       let iconWritten = false;
       let mutedWritten = false;
@@ -527,38 +570,51 @@ async function writeProjectInfo(
             ))
           )
             throwIpcError('INVALID_PARAMS', 'Could not register project directory');
-          registered = true;
+          registrationCommitted = true;
           assertCurrent();
           await restoreLocalProjectVisibility(projectKey.slice(6), owner, assertCurrent);
         }
       } catch (error) {
-        assertCurrent();
-        if (body.create && nameWritten)
-          await core.upsertProjectAlias(projectKey, previousName, process.platform, {
-            client: getDbClient(),
-            assertCurrent,
-            ...(preSend && { preSend }),
-          });
-        if (registered && !previouslyRegistered)
-          await removeRecentWorkdir(projectKey.slice(6), process.platform, ...dispatchGuard);
-        if (directoriesWritten)
-          await setProjectDirectories(projectKey, previousDirectories, assertCurrent, previousIdentities);
-        if (iconWritten) await setProjectIcon(projectKey, previousIcon, assertCurrent);
-        if (mutedWritten) await setProjectNotificationsMuted(projectKey, previousMuted, assertCurrent);
-        if ('icon' in changes)
-          await releasePreviousProjectImages(projectKey, previousIcon, assertCurrent, ...dispatchGuard).catch(
-            () => {},
-          );
+        try {
+          assertCurrent();
+          if (body.create && nameWritten)
+            await core.upsertProjectAlias(projectKey, previousName, process.platform, {
+              client: getDbClient(),
+              assertCurrent,
+              ...(preSend && { preSend }),
+            });
+          if (registrationCommitted && !previouslyRegistered) {
+            await removeRecentWorkdir(projectKey.slice(6), process.platform, ...dispatchGuard);
+            registrationCommitted = false;
+          }
+          if (directoriesWritten)
+            await setProjectDirectories(projectKey, previousDirectories, assertCurrent, previousIdentities);
+          if (iconWritten) await setProjectIcon(projectKey, previousIcon, assertCurrent);
+          if (mutedWritten) await setProjectNotificationsMuted(projectKey, previousMuted, assertCurrent);
+          if ('icon' in changes)
+            await releasePreviousProjectImages(projectKey, previousIcon, assertCurrent, ...dispatchGuard).catch(
+              () => {},
+            );
+        } finally {
+          if (registrationCommitted) onPreserveDirectory?.();
+        }
         throw error;
       }
+      if (registrationCommitted) onCommitted?.(projectKey);
       if ('icon' in changes)
         await releasePreviousProjectImages(projectKey, icon, assertCurrent, ...dispatchGuard).catch(() => {});
     },
   );
+  if (!includeSnapshot) {
+    return { ...(body.create ? { createdProjectKey: projectKey } : {}) };
+  }
   assertCurrent();
   return {
-    ...(await readProjectInfo()),
     ...(body.create ? { createdProjectKey: projectKey } : {}),
+    snapshot: {
+      ...(await readProjectInfo()),
+      ...(body.create ? { createdProjectKey: projectKey } : {}),
+    },
   };
 }
 

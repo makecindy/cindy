@@ -248,6 +248,27 @@ describe('official Codex profiles', () => {
     }
   });
 
+  it('skips plugin catalogs for an identity-only probe of the selected Codex profile', async () => {
+    await expect(readNativeAccount('openai', '/fixture/second')).resolves.toMatchObject({
+      authenticated: true, identity: '/fixture/second@example.test', plan: 'plus', planType: 'plus',
+    });
+    expect(h.spawn).toHaveBeenCalledExactlyOnceWith(
+      h.binary, ['app-server', '--disable', 'plugins', '--disable', 'remote_plugin'],
+      expect.objectContaining({ env: { PATH: '/fixture/bin', CODEX_HOME: '/fixture/second' } }),
+    );
+    expect(children[0].stdin.write.mock.calls.map(([line]) => JSON.parse(line))).toEqual([
+      expect.objectContaining({ id: 1, method: 'initialize' }),
+      { method: 'initialized', params: {} },
+      { id: 2, method: 'account/read', params: { refreshToken: false } },
+    ]);
+    expect(children[0].kill).toHaveBeenCalledOnce();
+  });
+
+  it('keeps ordinary startup when account/read omits the refresh policy', async () => {
+    await codexAccountRpc('/fixture/second', 'account/read', {});
+    expect(h.spawn.mock.calls[0][1]).toEqual(['app-server']);
+  });
+
   it('returns the model list with the ordinary app-server startup', async () => {
     h.accountResult = { data: [{ id: 'fixture-model' }], nextCursor: null };
     await expect(codexAccountRpc('/fixture/second', 'model/list', {})).resolves.toEqual(h.accountResult);
@@ -340,6 +361,7 @@ describe('official Codex profiles', () => {
         readNativeCodexTokens(dir, true),
       ]);
       expect(h.spawn).toHaveBeenCalledTimes(1);
+      expect(h.spawn.mock.calls[0][1]).toEqual(['app-server']);
       expect(concurrent.accessToken).toBe(first.accessToken);
       expect(first.chatgptAccountId).toBe('fixture-account-a');
       expect(first.canDispatch()).toBe(true);

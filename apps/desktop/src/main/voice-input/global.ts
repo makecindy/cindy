@@ -56,6 +56,7 @@ import {
   isVoiceInputBareFunctionKeyShortcut,
   supportsFocusedVoiceInputShortcut,
   supportsGlobalVoiceShortcut,
+  voiceInputShortcutNeedsLinuxX11NativeListener,
   voiceInputShortcutNeedsMacNativeListener,
   voiceInputShortcutNeedsWindowsNativeListener,
   voiceInputAccelerator,
@@ -70,6 +71,7 @@ import {
 } from './MacModifierShortcutListener.js';
 import { LinuxShortcutPress } from './LinuxShortcutPress.js';
 import { WindowsFunctionKeyShortcutListener } from './WindowsFunctionKeyShortcutListener.js';
+import { LinuxX11FunctionKeyShortcutListener } from './LinuxX11FunctionKeyShortcutListener.js';
 import {
   computeOverlayPositionRatio,
   isBoundsCenterOnDisplay,
@@ -152,6 +154,7 @@ const linuxShortcutPress = new LinuxShortcutPress(
 );
 
 function abandonNativeShortcutAfterRestartLimit(): void {
+  const hadAccelerator = Boolean(registeredAccelerator);
   if (registeredAccelerator) {
     globalShortcut.unregister(registeredAccelerator);
     registeredAccelerator = null;
@@ -159,6 +162,7 @@ function abandonNativeShortcutAfterRestartLimit(): void {
   registeredShortcut = null;
   registeredNativeShortcutLabel = null;
   registeredNativeShortcutKey = null;
+  if (hadAccelerator) notifyVoiceShortcutRegistrationChanged();
   notifyPendingShortcutRecoveryFailed();
 }
 
@@ -185,11 +189,17 @@ const windowsFunctionKeyShortcutListener = new WindowsFunctionKeyShortcutListene
   onRestartLimitReached: abandonNativeShortcutAfterRestartLimit,
 });
 
+const linuxX11FunctionKeyShortcutListener = new LinuxX11FunctionKeyShortcutListener({
+  onTrigger: handleNativeGlobalShortcutPhase,
+  onRestartLimitReached: abandonNativeShortcutAfterRestartLimit,
+});
+
 export function releaseActiveGlobalVoiceInputShortcut(): void {
   linuxShortcutPress.stop();
   registeredMacHotKey?.releaseActiveTrigger();
   macModifierShortcutListener.releaseActiveTrigger();
   windowsFunctionKeyShortcutListener.releaseActiveTrigger();
+  linuxX11FunctionKeyShortcutListener.releaseActiveTrigger();
 }
 
 export function triggerGlobalVoiceInputFromHardware(phase: GlobalVoiceInputShortcutPhase): void {
@@ -1264,6 +1274,7 @@ export function registerGlobalVoiceInputIpc(deps: GlobalVoiceInputIpcDeps): void
     registeredMacHotKey = null;
     macModifierShortcutListener.stop();
     windowsFunctionKeyShortcutListener.stop();
+    linuxX11FunctionKeyShortcutListener.stop();
     windowsTextInsertionClient.shutdown();
     linuxShortcutPress.stop();
     linuxTextInsertionClient.shutdown();
@@ -1286,20 +1297,25 @@ function stopNativeShortcutListenerPreservingCapture(): void {
 
 const WINDOWS_NATIVE_LISTENER_FAILURE_MESSAGE =
   'Could not start the Windows voice input shortcut listener.';
+const LINUX_X11_NATIVE_LISTENER_FAILURE_MESSAGE =
+  'Could not start the Linux X11 voice input shortcut listener.';
 
-type WindowsNativeListenerStartResult =
-  { ok: true } | { ok: false; error: string; superseded?: true };
+type NativeFunctionKeyListenerStartResult =
+  | { ok: true }
+  | { ok: false; error: string; superseded?: true };
 
-async function startWindowsNativeListener(
-  start: () => Promise<WindowsNativeListenerStartResult>,
-): Promise<WindowsNativeListenerStartResult> {
+async function startNativeFunctionKeyListener(
+  start: () => Promise<NativeFunctionKeyListenerStartResult>,
+  label: string,
+  fallbackMessage: string,
+): Promise<NativeFunctionKeyListenerStartResult> {
   try {
     return await start();
   } catch (error) {
-    log.warn('Windows native shortcut listener threw while starting', {
+    log.warn(`${label} threw while starting`, {
       error: stringifyError(error),
     });
-    return { ok: false, error: WINDOWS_NATIVE_LISTENER_FAILURE_MESSAGE };
+    return { ok: false, error: fallbackMessage };
   }
 }
 
@@ -1338,6 +1354,7 @@ async function applyVoiceInputGlobalShortcut(
     registeredNativeShortcutKey = null;
     stopNativeShortcutListenerPreservingCapture();
     windowsFunctionKeyShortcutListener.stop();
+    linuxX11FunctionKeyShortcutListener.stop();
     destroyOverlayWindow();
     log.info('global shortcut disabled');
     return { ok: true };
@@ -1422,6 +1439,7 @@ async function applyVoiceInputGlobalShortcut(
     registeredMacHotKey?.stop();
     registeredMacHotKey = null;
     windowsFunctionKeyShortcutListener.stop();
+    linuxX11FunctionKeyShortcutListener.stop();
     registeredShortcut = shortcut;
     registeredNativeShortcutLabel = getNativeShortcutLogLabel(shortcut);
     registeredNativeShortcutKey = nativeShortcutKey;
@@ -1466,8 +1484,10 @@ async function applyVoiceInputGlobalShortcut(
       return { ok: true };
     }
     const previousShortcut = registeredShortcut;
-    const result = await startWindowsNativeListener(() =>
-      windowsFunctionKeyShortcutListener.setShortcut(shortcut),
+    const result = await startNativeFunctionKeyListener(
+      () => windowsFunctionKeyShortcutListener.setShortcut(shortcut),
+      'Windows native shortcut listener',
+      WINDOWS_NATIVE_LISTENER_FAILURE_MESSAGE,
     );
     if (!result.ok && result.superseded) {
       if (reservedNewAccelerator) globalShortcut.unregister(reservationAccelerator);
@@ -1479,8 +1499,10 @@ async function applyVoiceInputGlobalShortcut(
         previousShortcut &&
         voiceInputShortcutNeedsWindowsNativeListener(previousShortcut, process.platform)
       ) {
-        const restored = await startWindowsNativeListener(() =>
-          windowsFunctionKeyShortcutListener.setShortcut(previousShortcut),
+        const restored = await startNativeFunctionKeyListener(
+          () => windowsFunctionKeyShortcutListener.setShortcut(previousShortcut),
+          'Windows native shortcut listener',
+          WINDOWS_NATIVE_LISTENER_FAILURE_MESSAGE,
         );
         if (restored.ok && stableVoiceInputShortcutKey(previousShortcut) === nativeShortcutKey) {
           registeredShortcut = shortcut;
@@ -1507,6 +1529,7 @@ async function applyVoiceInputGlobalShortcut(
     registeredNativeShortcutLabel = getNativeShortcutLogLabel(shortcut);
     registeredNativeShortcutKey = nativeShortcutKey;
     stopNativeShortcutListenerPreservingCapture();
+    linuxX11FunctionKeyShortcutListener.stop();
     log.info('Windows native global shortcut registered', { code: shortcut.code });
     void prewarmVoiceInputProvider();
     setTimeout(() => prewarmGlobalVoiceInputOverlay(), 1500);
@@ -1541,14 +1564,147 @@ async function applyVoiceInputGlobalShortcut(
     return { ok: true };
   }
 
-  if (registeredAccelerator === accelerator) {
+  if (voiceInputShortcutNeedsLinuxX11NativeListener(shortcut, process.platform, process.env)) {
+    const nativeShortcutKey = stableVoiceInputShortcutKey(shortcut);
+    const reservationAccelerator = accelerator;
+    const hadSamePlainAccelerator =
+      registeredAccelerator === reservationAccelerator && registeredNativeShortcutKey === null;
+    const reservedNewAccelerator =
+      registeredAccelerator !== reservationAccelerator || hadSamePlainAccelerator;
+    if (hadSamePlainAccelerator) {
+      globalShortcut.unregister(reservationAccelerator);
+    }
+    if (
+      reservedNewAccelerator &&
+      !globalShortcut.register(reservationAccelerator, () => {
+      })
+    ) {
+      if (hadSamePlainAccelerator) {
+        if (!globalShortcut.register(reservationAccelerator, () => linuxShortcutPress.trigger(reservationAccelerator))) {
+          registeredAccelerator = null;
+          registeredShortcut = null;
+        }
+      }
+      log.warn('Linux X11 global shortcut reservation failed', { accelerator: reservationAccelerator });
+      return {
+        ok: false,
+        error: `Global shortcut is already in use: ${reservationAccelerator}`,
+      };
+    }
+    if (
+      registeredNativeShortcutKey === nativeShortcutKey &&
+      linuxX11FunctionKeyShortcutListener.isReady()
+    ) {
+      if (reservedNewAccelerator) {
+        if (registeredAccelerator && registeredAccelerator !== reservationAccelerator) {
+          globalShortcut.unregister(registeredAccelerator);
+        }
+        registeredAccelerator = reservationAccelerator;
+      }
+      return { ok: true };
+    }
+    const previousShortcut = registeredShortcut;
+    const previousAccelerator = registeredAccelerator;
+    const result = await startNativeFunctionKeyListener(
+      () => linuxX11FunctionKeyShortcutListener.setShortcut(shortcut),
+      'Linux X11 native shortcut listener',
+      LINUX_X11_NATIVE_LISTENER_FAILURE_MESSAGE,
+    );
+    if (!result.ok && result.superseded) {
+      if (reservedNewAccelerator) {
+        globalShortcut.unregister(reservationAccelerator);
+        if (hadSamePlainAccelerator) {
+          if (!globalShortcut.register(reservationAccelerator, () => linuxShortcutPress.trigger(reservationAccelerator))) {
+            registeredAccelerator = null;
+            registeredShortcut = null;
+          }
+        }
+      }
+      return { ok: false, error: result.error, errorCode: 'superseded' };
+    }
+    if (!result.ok) {
+      const previousWasLinuxNative = Boolean(
+        previousShortcut &&
+          voiceInputShortcutNeedsLinuxX11NativeListener(previousShortcut, process.platform, process.env),
+      );
+      if (previousWasLinuxNative && previousShortcut) {
+        const restored = await startNativeFunctionKeyListener(
+          () => linuxX11FunctionKeyShortcutListener.setShortcut(previousShortcut),
+          'Linux X11 native shortcut listener',
+          LINUX_X11_NATIVE_LISTENER_FAILURE_MESSAGE,
+        );
+        if (restored.ok && stableVoiceInputShortcutKey(previousShortcut) === nativeShortcutKey) {
+          if (previousAccelerator && previousAccelerator !== reservationAccelerator) {
+            globalShortcut.unregister(previousAccelerator);
+          }
+          registeredAccelerator = reservationAccelerator;
+          registeredShortcut = shortcut;
+          registeredNativeShortcutLabel = getNativeShortcutLogLabel(shortcut);
+          registeredNativeShortcutKey = nativeShortcutKey;
+          return { ok: true };
+        }
+        if (!restored.ok) {
+          if (previousAccelerator) {
+            globalShortcut.unregister(previousAccelerator);
+          }
+          registeredAccelerator = null;
+          registeredShortcut = null;
+          registeredNativeShortcutLabel = null;
+          registeredNativeShortcutKey = null;
+        }
+      }
+      if (reservedNewAccelerator) {
+        globalShortcut.unregister(reservationAccelerator);
+        if (hadSamePlainAccelerator) {
+          if (!globalShortcut.register(reservationAccelerator, () => linuxShortcutPress.trigger(reservationAccelerator))) {
+            registeredAccelerator = null;
+            registeredShortcut = null;
+          }
+        }
+      }
+      log.warn('Linux X11 native global shortcut registration failed', {
+        code: shortcut.code,
+        error: result.error,
+      });
+      return {
+        ok: false,
+        error: LINUX_X11_NATIVE_LISTENER_FAILURE_MESSAGE,
+        errorCode: 'failed',
+      };
+    }
+    if (previousAccelerator && previousAccelerator !== reservationAccelerator) {
+      globalShortcut.unregister(previousAccelerator);
+    }
+    linuxShortcutPress.stop();
+    registeredAccelerator = reservationAccelerator;
+    registeredShortcut = shortcut;
+    registeredNativeShortcutLabel = getNativeShortcutLogLabel(shortcut);
+    registeredNativeShortcutKey = nativeShortcutKey;
+    stopNativeShortcutListenerPreservingCapture();
+    windowsFunctionKeyShortcutListener.stop();
+    log.info('Linux X11 native global shortcut registered', { code: shortcut.code });
+    void prewarmVoiceInputProvider();
+    setTimeout(() => prewarmGlobalVoiceInputOverlay(), 1500);
     return { ok: true };
+  }
+
+  if (registeredAccelerator === accelerator && registeredNativeShortcutKey === null) {
+    return { ok: true };
+  }
+  const replacingSameNativeReservation =
+    registeredAccelerator === accelerator && registeredNativeShortcutKey !== null;
+  if (replacingSameNativeReservation) {
+    globalShortcut.unregister(accelerator);
   }
   const onShortcut = process.platform === 'linux'
     ? () => linuxShortcutPress.trigger(accelerator)
     : handleGlobalVoiceInputShortcut;
   const ok = globalShortcut.register(accelerator, onShortcut);
   if (!ok) {
+    if (replacingSameNativeReservation) {
+      globalShortcut.register(accelerator, () => {
+      });
+    }
     log.warn('global shortcut registration failed', { accelerator });
     return { ok: false, error: `Global shortcut is already in use: ${accelerator}` };
   }
@@ -1563,6 +1719,7 @@ async function applyVoiceInputGlobalShortcut(
   registeredNativeShortcutKey = null;
   stopNativeShortcutListenerPreservingCapture();
   windowsFunctionKeyShortcutListener.stop();
+  linuxX11FunctionKeyShortcutListener.stop();
   log.info('global shortcut registered', { accelerator });
   void prewarmVoiceInputProvider();
   setTimeout(() => prewarmGlobalVoiceInputOverlay(), 1500);
@@ -3324,7 +3481,7 @@ function pasteContextText(context: MacPasteContext | null | undefined): Record<s
 }
 
 async function resolveOverlayPasteTarget(): Promise<MacPasteTarget | null> {
-  if (process.platform !== 'darwin') return null;
+  if (process.platform !== 'darwin' && process.platform !== 'linux') return null;
   if (overlayPasteTarget) {
     log.debug(PASTE_DEBUG_TAG, 'resolve target from cache', {
       target: describePasteTarget(overlayPasteTarget),

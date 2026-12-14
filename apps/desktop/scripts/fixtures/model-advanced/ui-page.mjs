@@ -5,6 +5,7 @@ export default {
   notCovered:'Account entitlement, live model calls and persistent quote storage; quote API, host context result and speed availability use fixtures',
   cases:{
     'byok-bound':{about:'BYOK model with a built-in engine and an available enterprise-bound plugin engine'},
+    'byok-plugin-only-list':{about:'Plugin-only BYOK list facts, discount and the shared model access switch'},
     'byok-plugin-only':{about:'Plugin-only BYOK model with an unavailable local engine and a settings action'},
     pricing:{about:'Inline API price editing through the unchanged quote API'},
     'pricing-narrow':{about:'Inline API prices at phone width', viewport:{width:320,height:800}},
@@ -24,6 +25,34 @@ export default {
     'owner-repair':{about:'Same-owner generation change recovers an in-flight image capability save'},
   },
   async check(page,ui) {
+    if (ui.case === 'byok-plugin-only-list') {
+      if (ui.role === 'before') return;
+      const name = 'Sonnet 5.5 · Droid';
+      const toggle = checked => page.getByRole('switch', { name, checked, exact: true });
+      const configure = page.getByRole('button', { name: await ui.t('settings.providers.models.advanced.openAria', { name }), exact: true });
+      const dialog = page.getByRole('dialog');
+      const row = page.getByText(name, { exact: true }).locator('..');
+      await row.locator('[data-discount-badge]').getByText('↓60%').waitFor();
+      if (ui.viewport.width >= 960) {
+        for (const [fact, value] of [
+          ['context', '200,000'], ['input-price', '¥5.6'], ['output-price', '¥28'], ['effort', await ui.t('effortLevels.high')],
+        ]) {
+          await row.locator(`[data-model-fact="${fact}"]`).getByText(value, { exact: true }).waitFor();
+        }
+      }
+      await toggle(true).click();
+      await toggle(false).waitFor();
+      await configure.click();
+      await dialog.getByRole('button', { name: await ui.t('settings.providers.models.enableModel'), exact: true }).click();
+      await toggle(true).waitFor();
+      await configure.click();
+      await dialog.getByRole('button', { name: await ui.t('settings.providers.models.disableModel'), exact: true }).click();
+      await toggle(false).waitFor();
+      await toggle(false).click();
+      await toggle(true).waitFor();
+      await page.mouse.move(0, 0);
+      return;
+    }
     if (ui.case.startsWith('byok-')) {
       await page.getByRole('button', { name: await ui.t('settings.providers.models.advanced.openAria', { name: ui.case === 'byok-plugin-only' ? 'Sonnet 5.5 · Droid' : 'Sonnet 5.5' }) }).click();
       const dialog = page.getByRole('dialog');
