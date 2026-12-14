@@ -5,6 +5,7 @@ import path from 'node:path';
 import type { IMAttachment, IMHostFileStaging } from '@cindy/im';
 
 import { loadAllQueueSnapshotPayloads } from '../../localDb/agentInputQueueSnapshots.js';
+import { isDbClientNotReadyError } from '../../localDb/client/current.js';
 import { createLogger } from '../../logger';
 import { ownerScopedUserDataPath as ownerScopedImUserDataPath } from '../../appSessionState.js';
 
@@ -87,7 +88,14 @@ async function sweepStaleStaging(dir: string, now: number, assertWritable?: () =
       try {
         const stat = await fs.lstat(candidate);
         if (stat.isFile() && now - stat.mtimeMs > STAGING_MAX_AGE_MS) {
-          retained ??= await (retainedRead ??= inboxFiles());
+          if (!retained) {
+            try {
+              retained = await (retainedRead ??= inboxFiles());
+            } catch (error) {
+              if (!isDbClientNotReadyError(error)) return;
+              retained = new Set();
+            }
+          }
           if (isWithin(imAttachmentsRoot(), dir) && !retained.has(candidate)) {
             assertWritable?.();
             await fs.rm(candidate, { force: true });
