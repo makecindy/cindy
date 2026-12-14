@@ -7,7 +7,7 @@ import { createLogger } from '../logger';
 
 const log = createLogger('backup');
 
-const ISO_BACKUP_PATTERN = /\.bak\.\d{4}-\d{2}-\d{2}T/;
+const ISO_BACKUP_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}(?:-\d{3})?Z?$/;
 const CLEAN_BACKUP_SUFFIX = '.bak.clean';
 const NUKE_BACKUP_INFIX = '.bak.nuke-';
 
@@ -65,9 +65,18 @@ export function cleanupFailedBackupArtifacts(backupPath: string): void {
   }
 }
 
+function isNonEmptyBackupFile(filePath: string): boolean {
+  try {
+    const stat = fs.lstatSync(filePath);
+    return stat.isFile() && stat.size > 0;
+  } catch {
+    return false;
+  }
+}
+
 export function listIsoBackups(dbFilePath: string): string[] {
   const dir = path.dirname(dbFilePath);
-  const base = path.basename(dbFilePath);
+  const prefix = `${path.basename(dbFilePath)}.bak.`;
   let entries: string[];
   try {
     entries = fs.readdirSync(dir);
@@ -75,8 +84,9 @@ export function listIsoBackups(dbFilePath: string): string[] {
     return [];
   }
   return entries
-    .filter((f) => f.startsWith(`${base}.bak.`) && ISO_BACKUP_PATTERN.test(f))
+    .filter((f) => f.startsWith(prefix) && ISO_BACKUP_TIMESTAMP.test(f.slice(prefix.length)))
     .map((f) => path.join(dir, f))
+    .filter(isNonEmptyBackupFile)
     .sort();
 }
 
@@ -191,7 +201,7 @@ export interface RestoreResult {
 
 export function tryRestoreWithFallback(dbFilePath: string): RestoreResult | null {
   const cleanPath = getCleanBackupPath(dbFilePath);
-  if (fs.existsSync(cleanPath)) {
+  if (isNonEmptyBackupFile(cleanPath)) {
     if (tryRestoreFrom(cleanPath, dbFilePath)) {
       return { source: 'clean', mtime: fs.statSync(cleanPath).mtime };
     }
