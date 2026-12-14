@@ -1,4 +1,5 @@
 import type { AgentKind } from '@cindy/model-providers';
+import type { PROVIDER_QUOTA_REF } from '../../shared/providerAccountUsage.js';
 import { usageEngineKey } from '../../shared/usagePluginEngine.js';
 
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
@@ -82,10 +83,12 @@ export interface MenubarWindowInput {
   label?: string | null;
   displayLabel?: string | null;
   models?: readonly string[];
+  claudeScopeId?: string;
   usedPercent: number;
   observedAtMs?: number | null;
   resetsAtMs: number | null;
   expiresAtMs?: number;
+  bucketRef?: string;
   allowance?: { remaining: number; total: number; unit: 'credits' | 'tokens' };
   windowMinutes: number;
 }
@@ -101,12 +104,18 @@ export interface MenubarCurrencyBalance {
   amount: number;
 }
 
+export interface CodexCreditReading {
+  remaining: number | null;
+  unlimited: boolean;
+}
+
 export interface MenubarSubscriptionInput {
   kind: 'subscription';
   id: string;
   providerId: string;
   family: MenubarFamily;
   routingAgent?: AgentKind;
+  [PROVIDER_QUOTA_REF]?: string;
   logoSvg: string;
   brand: string;
   label?: string | null;
@@ -119,6 +128,7 @@ export interface MenubarSubscriptionInput {
   localPoolAccountId?: string;
   quotaReadStatus?: 'stale';
   codexBuckets?: Readonly<Record<string, MenubarCodexBucketInput>>;
+  limitResetAtMs?: number | null;
   balances?: readonly MenubarCurrencyBalance[];
   quotaFacts?: {
     unlimited?: boolean;
@@ -153,6 +163,10 @@ export interface QuotaRoutingPoolAccount {
   paused: boolean;
   status: QuotaRoutingPoolAccountStatus;
   windows: MenubarWindowInput[];
+  codexBuckets?: MenubarSubscriptionInput['codexBuckets'];
+  codexCredits?: CodexCreditReading;
+  limitResetAtMs?: number | null;
+  updatedAtMs?: number | null;
   balances?: readonly MenubarCurrencyBalance[];
   coolingScopes?: Record<string, number>;
   routingModelIds?: string[];
@@ -294,7 +308,7 @@ const ROOMY_CELL_LIMIT = 4;
 const POOL_ACCOUNT_LIMIT = 6;
 const POOL_MIN_MEMBERS = 3;
 const POOL_LISTED_LOW = 2;
-const DAILY_SOFT_LIMIT_FACTOR = 4.5;
+export const DAILY_SOFT_LIMIT_FACTOR = 4.5;
 const FAMILY_ORDER: Record<MenubarFamily, number> = { claude: 0, codex: 1, grok: 2, kimi: 3, 'opencode-go': 4, 'command-code': 5, 'stepfun-plan': 5, 'mimo-token-plan': 5, copilot: 5, 'qianfan-personal': 5, 'bailian-personal': 5, 'bailian-coding': 5, zhipu: 5, plugin: 6, shared: 7 };
 const FAMILY_COLORS: Record<MenubarFamily, MenubarColor[]> = {
   claude: ['claude', 'claude2', 'claude3'],
@@ -341,7 +355,9 @@ function isShortWindowBlocked({ limit, cycleLimit }: Pick<SubscriptionState, 'li
     && isShortQuotaWindow(limit.window);
 }
 
-function windowState(window: MenubarWindowInput, nowMs: number): WindowState {
+function windowState(input: MenubarWindowInput, nowMs: number): WindowState {
+  const window = input.expiresAtMs !== undefined && input.resetsAtMs !== null && input.expiresAtMs < input.resetsAtMs
+    ? { ...input, resetsAtMs: null } : input;
   const span = Math.max(1, window.windowMinutes) * 60_000;
   const leftMs = window.resetsAtMs === null ? span : Math.max(0, window.resetsAtMs - nowMs);
   const elapsed = Math.min(1, Math.max(0, 1 - leftMs / span));
@@ -1600,10 +1616,9 @@ class Builder {
     const whenLevel = unusedAtReset ? panelLevel(resetTimeLevel(cycleLimit.leftMs, true)) : 'normal';
     const isExpiring = !source.shared && unusedAtReset && whenLevel !== 'normal'
       && cycleLimit.window.resetsAtMs !== null && cycleLimit.window.resetsAtMs > this.input.nowMs;
-    const resetsAtMs = seenAtMs !== null || limit.window.expiresAtMs !== undefined
-      ? null : (limit.window.resetsAtMs ?? fallbackCycleResetMs);
-    const recoveryResetMs = seenAtMs !== null || limit.window.expiresAtMs !== undefined
-      ? null : (limit.window.resetsAtMs ?? cycleLimit.window.resetsAtMs);
+    const expiryOnly = limit.window.resetsAtMs === null && limit.window.expiresAtMs !== undefined;
+    const resetsAtMs = seenAtMs !== null || expiryOnly ? null : (limit.window.resetsAtMs ?? fallbackCycleResetMs);
+    const recoveryResetMs = seenAtMs !== null || expiryOnly ? null : (limit.window.resetsAtMs ?? cycleLimit.window.resetsAtMs);
     const cycleFill = reserve ? undefined : this.recoveryFillAt((modelOverride ?? state).counted, limit, cycleLimit, recoveryResetMs);
     return {
       ...base,
@@ -1868,7 +1883,7 @@ class Builder {
     }
     const facts: MenubarFact[] = [];
     for (const window of limits) {
-      if (window.window.expiresAtMs !== undefined) {
+      if (window.window.resetsAtMs === null && window.window.expiresAtMs !== undefined) {
         facts.push({
           label: this.windowLabel(window.window),
           value: this.expiryLabel(window.window.expiresAtMs),
@@ -1910,7 +1925,7 @@ class Builder {
         sub: source.creditsUnlimited || credits > 0 ? this.t('fact.creditsUsedAfter') : this.t('fact.noCredits'),
       });
     }
-    const allowance = limit.window.allowance;
+    const allowance = source.family === 'stepfun-plan' ? undefined : limit.window.allowance;
     const format = new Intl.NumberFormat(this.input.locale, { maximumFractionDigits: 2 });
     const allowanceCaption = allowance
       ? this.t(allowance.unit === 'credits' ? 'detail.allowanceCredits' : 'detail.allowanceTokens', {

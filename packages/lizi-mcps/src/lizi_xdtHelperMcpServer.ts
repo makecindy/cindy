@@ -1,3 +1,5 @@
+import { setTimeout as delay } from 'node:timers/promises';
+import { taskModelOptions } from './xdt-helper/taskModelOptions.js';
 import { InvalidArgsFeedback } from './shared/invalidArgs.js';
 import { registerListAvailableModelsTool, type ListAvailableModelsDeps } from './xdt-helper/list_available_models.js';
 import { registerPiRuntimeTools, type PiRuntimeCallbacks } from './xdt-helper/pi_runtime.js';
@@ -161,7 +163,10 @@ const D_LIST_TOOLS =
 const D_CALL_TOOL =
   '调用 list_tools 或 get_capabilities 为当前任务返回的具体工具；args 为 JSON 对象。查设置可先 list_tools({query:需求})；不执行任意命令。';
 
+const TASK_DISCOVERY = '新建普通任务可用 list_tools({name:"send_to_session"})（可带 device 和 provider_device_id）查看 create_options，每个 select 可与 message 合入 args。';
 const LIST_TOOLS_INPUT = {
+  provider_device_id: z.string().trim().min(1).max(128).optional().describe('新建普通任务的供应商位置，省略为任务电脑本机。'),
+  device: z.string().trim().min(1).max(128).optional().describe('查询新建普通任务的模型时指定目标电脑，省略为本机。'),
   query: z.string().trim().min(1).max(200).optional().describe('自然语言查 Cindy 控制能力，直接返回下一步调用。'),
   key: z.string().min(1).max(160).optional().describe('搜索返回的能力 key，读取具体说明。'),
   name: z.string().min(1).max(160).optional().describe('已发现工具名，只读返回完整参数 schema。'),
@@ -292,12 +297,15 @@ function registerListToolsEntry(
   allowedSurface: () => Promise<HelperSurfaceAllow>,
   sessionCtx: XdtHelperMcpSessionCtx,
   sendToSessionScope: string,
+  taskOptions: (device?: string, provider?: string) => Promise<Record<string, unknown>>,
 ): void {
   server.tool(
     'list_tools',
     D_LIST_TOOLS,
     LIST_TOOLS_INPUT,
-    async ({ category, query, key, name }) => {
+    async ({ category, query, key, name, device, provider_device_id }) => {
+      if ((device || provider_device_id) && name !== 'send_to_session' && category !== 'handoff')
+        return errorPayload('INVALID_ARGS', 'device 和 provider_device_id 适用于 name=send_to_session 或 category=handoff。');
       const allowed = await allowedSurface();
       if ([query, key, name, category].filter(value => value !== undefined).length > 1)
         return errorPayload('INVALID_ARGS', 'query、key、name、category 只能选一种查询。');
@@ -310,7 +318,8 @@ function registerListToolsEntry(
         const tool = registry.get(name);
         if (!tool || tool.hidden || !toolAllowed(allowed, tool)) return errorPayload('CAPABILITY_NOT_AVAILABLE', '工具未注册或不属于当前任务。');
         return { content: [{ type: 'text' as const, text: JSON.stringify({ ok: true, tool: {
-          name: tool.name, description: tool.description, inputSchema: z.toJSONSchema(z.strictObject(tool.inputShape)),
+          name: tool.name, ...(name === 'send_to_session' ? await taskOptions(device, provider_device_id) : {}),
+          description: tool.description, inputSchema: z.toJSONSchema(z.strictObject(tool.inputShape)),
         } }) }] };
       }
       if (category) {
@@ -320,6 +329,7 @@ function registerListToolsEntry(
             .filter((tool) => toolAllowed(allowed, tool)),
           cindyAvailableForSession(sessionCtx),
         );
+        const options = tools.some(t => t.name === 'send_to_session') ? await taskOptions(device, provider_device_id) : {};
         if (tools.length === 0 && allowed.categories && !allowed.categories.has(category)) {
           return errorPayload('CAPABILITY_NOT_AVAILABLE', '这个类目不属于当前任务的能力面。');
         }
@@ -332,6 +342,7 @@ function registerListToolsEntry(
                 category,
                 tools: tools.map((t) => ({
                   name: t.name,
+                  ...(t.name === 'send_to_session' ? options : {}),
                   description: t.description,
                   ...(t.category === 'settings' || t.category === 'bots' || t.category === 'skills' || t.category === 'auth' ? {
                     inputSchema: z.toJSONSchema(z.strictObject(registry.get(t.name)!.inputShape)),
@@ -519,6 +530,9 @@ export interface XdtHelperMcpDeps {
   sendToSession?: SendToSessionCallback;
   supportsFileHandoff?: boolean;
   sessionUrl?: (sessionId: string) => string;
+  isLocalTaskDevice?: (device: string) => boolean;
+  taskModelSnapshot?: (context: import('./types.js').LiziMcpSessionContext, device: string, provider: string) =>
+    ReturnType<ListAvailableModelsDeps['listAvailableModels']>;
   listAvailableModels?: ListAvailableModelsDeps['listAvailableModels'];
   sendToRemoteSession?: SendToRemoteSessionCallback;
   sendToSharedTask?: SendToSessionDeps['sendToSharedTask'];
@@ -569,6 +583,7 @@ export interface XdtHelperMcpDeps {
 }
 
 export interface XdtHelperMcpSessionCtx {
+  sessionInstanceId?: string;
   agentKind: 'claude-code' | 'codex' | 'pi';
   workingDir: string;
   remoteHostId?: string;
@@ -587,6 +602,7 @@ function createXdtHelperCore(
   registry: XdtHelperToolRegistry;
   allowedSurface: () => Promise<HelperSurfaceAllow>;
   discoverySurface: () => Promise<HelperSurfaceAllow>;
+  taskOptions: (device?: string, provider?: string) => Promise<Record<string, unknown>>;
   call: HostToolRuntime['call'];
 } {
   const registry = new XdtHelperToolRegistry(new InvalidArgsFeedback(() => resolveLiziMcpSessionContext(sessionCtx)));
@@ -618,6 +634,39 @@ function createXdtHelperCore(
       : allowed;
   };
 
+  const taskOptions = async (requestedDevice = 'local', requestedProvider = 'local'): Promise<Record<string, unknown>> => {
+    const device = deps.isLocalTaskDevice?.(requestedDevice) ? 'local' : requestedDevice;
+    const provider = device === 'local' && deps.isLocalTaskDevice?.(requestedProvider) ? 'local' : requestedProvider;
+    const read = deps.taskModelSnapshot;
+    const context = resolveLiziMcpSessionContext(sessionCtx);
+    const { sessionId } = context;
+    if (!read || !sessionId || context.hostCaller || context.remoteHostId || (device !== 'local' && !deps.sendToRemoteSession)) return {};
+    const visible = async () => {
+      const allowed = await discoverySurface();
+      const current = resolveLiziMcpSessionContext(sessionCtx);
+      return current.sessionId === sessionId && current.sessionInstanceId === context.sessionInstanceId && !current.hostCaller && !current.remoteHostId &&
+        ['send_to_session', 'list_available_models'].every(name => {
+          const tool = registry.get(name);
+          return tool && !tool.hidden && toolAllowed(allowed, tool);
+        });
+    };
+    const timeout = new AbortController();
+    try {
+      if (!await visible()) return {};
+      const result = await Promise.race([
+        withToolCallAuthority(deps.authorizeCall, { sessionId, server: 'cindy_helper', tool: 'list_available_models', args: { device, provider_device_id: provider } },
+          () => read(context, device, provider)),
+        delay(device === 'local' && provider === 'local' ? 800 : 3000, undefined, { signal: timeout.signal }),
+      ]);
+      if (result && !('content' in result) && result.ok && await visible()) return taskModelOptions(result, device, provider);
+    } catch {
+      return {};
+    } finally {
+      timeout.abort();
+    }
+    return {};
+  };
+
   if (deps.terminal) registerTerminalTools(registry, deps.terminal, () => resolveLiziMcpSessionContext(sessionCtx));
   if (deps.files) registerFileTools(registry, deps.files, () => resolveLiziMcpSessionContext(sessionCtx));
   if (deps.storage) registerStorageTools(registry, deps.storage, () => resolveLiziMcpSessionContext(sessionCtx));
@@ -629,7 +678,7 @@ function createXdtHelperCore(
   registerGetCapabilitiesTool(registry, deps.runtimeCapabilities
     ? (query) => deps.runtimeCapabilities!(resolveLiziMcpSessionContext(sessionCtx), query)
     : undefined, deps.productHelpDocs, createControlReader({
-      registry,
+      registry, taskOptions,
       allowedNames: async () => { const allow = await discoverySurface(); return new Set(registry.list().filter(tool => toolAllowed(allow, tool)).map(tool => tool.name)); },
       local: () => !resolveLiziMcpSessionContext(sessionCtx).remoteHostId,
       scopeKey: () => { const ctx = resolveLiziMcpSessionContext(sessionCtx); return `${ctx.sessionId ?? ''}:${ctx.getSessionContext?.()?.sessionInstanceId ?? ''}:${ctx.agentKind ?? ''}`; },
@@ -938,7 +987,7 @@ function createXdtHelperCore(
   }, allowedSurface);
   const invoke: typeof call = (name, args, signal) => name === 'send_to_session' && deps.withInputAttempt
     ? deps.withInputAttempt(() => call(name, args, signal)) : call(name, args, signal);
-  return { registry, allowedSurface, discoverySurface, call: invoke };
+  return { registry, allowedSurface, discoverySurface, taskOptions, call: invoke };
 }
 
 function buildXdtHelperHostTools(
@@ -973,10 +1022,10 @@ export function createXdtHelperMcpServer(
     name: 'cindy_helper',
     version: '1.0.0',
   });
-  const { registry, allowedSurface, discoverySurface, call } = createXdtHelperCore(deps, sessionCtx);
+  const { registry, allowedSurface, discoverySurface, taskOptions, call } = createXdtHelperCore(deps, sessionCtx);
   const sendToSessionScope = sessionDeliveryScope(!!deps.sendToRemoteSession, !!deps.sendToSharedTask);
   const sendToSession = registry.get('send_to_session');
-  registerListToolsEntry(server, registry, discoverySurface, sessionCtx, sendToSessionScope);
+  registerListToolsEntry(server, registry, discoverySurface, sessionCtx, sendToSessionScope, taskOptions);
   registerCallToolEntry(server, call);
 
   const pi = sessionCtx.agentKind === 'pi';
@@ -1085,9 +1134,11 @@ export function createXdtHelperMcpServer(
     });
   };
 
+  const callListing = (allowed: HelperSurfaceAllow) => directListing('call_tool',
+    sendToSession && toolAllowed(allowed, sendToSession) ? TASK_DISCOVERY + D_CALL_TOOL : D_CALL_TOOL, CALL_TOOL_INPUT, true);
   if (!pi) {
     const listToolsWithSendDiscovery = `发消息给另一个任务会话（含伙伴主对话，${sendToSessionScope}）时，` +
-      '先用 list_tools({name:"send_to_session"}) 查参数，再用 call_tool 传 target_session_id 和 message。' +
+      '可用 list_tools({name:"send_to_session"}) 查参数和新建模型选项，再用 call_tool 传 target_session_id 和 message。' +
       D_LIST_TOOLS;
     const directTools = registry.list('bots').map((summary) => registry.get(summary.name)!);
     for (const definition of directTools) {
@@ -1121,7 +1172,7 @@ export function createXdtHelperMcpServer(
     server.server.setRequestHandler(ListToolsRequestSchema, async () => {
       const allowed = await allowedSurface();
       const entries = sendToSession && toolAllowed(allowed, sendToSession)
-        ? [{ ...entryTools[0], description: listToolsWithSendDiscovery }, entryTools[1]]
+        ? [{ ...entryTools[0], description: listToolsWithSendDiscovery }, callListing(allowed)]
         : entryTools;
       return { tools: [
         ...entries,
@@ -1135,7 +1186,7 @@ export function createXdtHelperMcpServer(
   } else {
     server.server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [
       directListing('list_tools', D_LIST_TOOLS, LIST_TOOLS_INPUT, true),
-      directListing('call_tool', D_CALL_TOOL, CALL_TOOL_INPUT, true),
+      directListing('call_tool', '新建普通任务时，list_tools 按工具名或 handoff 类目返回当前可用的 create_options。' + D_CALL_TOOL, CALL_TOOL_INPUT, true),
       ...(await ownerInteractionListing()),
       ...(await asyncQuestionListing()),
       ...(await machineListing()),

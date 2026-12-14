@@ -32,10 +32,12 @@ interface LifecycleRuntime extends BotRuntimeAuthority, Pick<BotLifecycleCorePor
   detachConnections: Detach;
   clearAssignments: Detach;
   prepareImportDeletion: Detach;
-  retireCompanion(id: string, check: Check): Promise<void>;
+  retireCompanion(id: string, check: Check, options?: { keepLocalProject?: boolean }): Promise<void>;
   deleteProjectSchedules(dir: string, check: Check): Promise<void>;
+  migrateProjectSchedules?(from: string, to: string, check: Check): Promise<unknown>;
   finishEnvironmentRemoval(root: string, botId: string, check: Check): Promise<void>;
   removeRecentProject(dir: string, check: Check): Promise<void>;
+  notifyRecentProjectChanged?(dir: string, check: Check): void | Promise<void>;
   removeWallpaper(id: string, check: Check): Promise<void>;
 }
 
@@ -49,6 +51,7 @@ export function createHostBotLifecycleResources(ports: LifecycleRuntime): Record
       const action = requireString(input.action, 'action');
       if (action !== 'pause' && action !== 'resume' && action !== 'restart' && action !== 'delete')
         throwIpcError('INVALID_PARAMS', 'Unknown companion action');
+      const keepLocalProject = action === 'delete' && input.keepLocalProject === true;
       const client = request.database?.client;
       if (!client) throwIpcError('PRECONDITION_FAILED', 'Companion database unavailable');
       const root = request.userDataDir;
@@ -75,9 +78,10 @@ export function createHostBotLifecycleResources(ports: LifecycleRuntime): Record
         if (!deleted || lstatSync(home, { bigint: true, throwIfNoEntry: false })) {
           request.checkPath(home);
           const node = entry();
-          if (initial?.dev !== node?.dev || initial?.ino !== node?.ino)
+          const promotedGone = keepLocalProject && !node;
+          if (!promotedGone && (initial?.dev !== node?.dev || initial?.ino !== node?.ino))
             throwIpcError('PRECONDITION_FAILED', 'Companion workspace replaced');
-          workspace.assertCurrent();
+          if (!promotedGone) workspace.assertCurrent();
         }
       };
       const rollback: Compensate[] = [];
@@ -91,6 +95,10 @@ export function createHostBotLifecycleResources(ports: LifecycleRuntime): Record
           check();
           await ports.closeTask(id, check);
         },
+        withTaskInputSuspended: (ids, work) => ports.withTaskInputSuspended(ids, work),
+        ...(ports.migrateProjectSchedules ? {
+          migrateProjectSchedules: (from, to, assertCurrent) => ports.migrateProjectSchedules!(from, to, assertCurrent),
+        } : {}),
         restartRuntime: (id, assertCurrent) => ports.restartRuntime(id, assertCurrent),
         async onBeforeDelete(id) {
           for (const detach of [ports.detachConnections, ports.clearAssignments, ports.prepareImportDeletion]) {
@@ -98,27 +106,43 @@ export function createHostBotLifecycleResources(ports: LifecycleRuntime): Record
             rollback.push(await detach.call(ports, id, check));
           }
         },
-        async deleteProfileAndDetachSessions(id, sessionIds, keepTaskHistory, projectSessionIds = []) {
+        async deleteProfileAndDetachSessions(id, sessionIds, keepTaskHistory, projectSessionIds = [], options) {
           const ids = [...new Set([...sessionIds, ...projectSessionIds])];
           check();
           await ports.withTaskInputSuspended(ids, () => withSessionRouteLocks(ids, async () => {
             check();
-            const result = await commitBotProfileDeletion({ botId: id, sessionIds, keepTaskHistory, projectSessionIds, assertCurrent: check });
+            const result = await commitBotProfileDeletion({
+              botId: id,
+              sessionIds,
+              keepTaskHistory,
+              projectSessionIds,
+              ...(options?.preserveProjectSessions ? { preserveProjectSessions: true } : {}),
+              ...(options?.oldProjectDir ? { oldProjectDir: options.oldProjectDir } : {}),
+              ...(options?.retainedProjectDir ? { retainedProjectDir: options.retainedProjectDir } : {}),
+              assertCurrent: check,
+            });
             deleted = true;
             request.assertDelivery();
             for (const state of result.sessionStates) cleanupSessionRuntimeForTerminalStatus(state.id, state.status);
             ports.tasksChanged(result.sessionStates);
           }));
         },
-        async onDeleted(id, assertOwner) {
+        async onDeleted(id, assertOwner, context) {
           assertOwner();
-          await ports.retireCompanion(id, assertOwner);
+          if (!context?.skipCloudRetire) {
+            await ports.retireCompanion(id, assertOwner, { keepLocalProject: context?.keepLocalProject === true });
+          }
           assertOwner();
-          await ports.deleteProjectSchedules(logical, assertOwner);
+          if (!context?.keepLocalProject) {
+            await ports.deleteProjectSchedules(logical, assertOwner);
+          }
           assertOwner();
           await ports.finishEnvironmentRemoval(root, id, assertOwner);
         },
         removeRecentProject: dir => ports.removeRecentProject(dir, check),
+        ...(ports.notifyRecentProjectChanged ? {
+          notifyRecentProjectChanged: dir => ports.notifyRecentProjectChanged!(dir, check),
+        } : {}),
         removeWallpaper: id => ports.removeWallpaper(id, check),
         broadcastBotLifecycleChanged: payload => ports.broadcastBotLifecycleChanged(payload),
         broadcastBotRemoteResourceChanged: id => { request.assertDelivery(); ports.broadcastBotRemoteResourceChanged(id); },
@@ -127,6 +151,7 @@ export function createHostBotLifecycleResources(ports: LifecycleRuntime): Record
       try {
         const result = await core.run({
           botId, action, keepTaskHistory: input.keepTaskHistory === true,
+          keepLocalProject,
           confirmName: typeof input.confirmName === 'string' ? input.confirmName : undefined,
           worktreeDisposition: input.worktreeDisposition === 'retain' || input.worktreeDisposition === 'recycle'
             ? input.worktreeDisposition : undefined,

@@ -20,6 +20,7 @@ import { readInterruptedTurnAutoResumeSettings } from '../../maker-host/interrup
 import { readXdGatewayApiKey } from './apiKey.js';
 import { createImCompanionRouteDeps } from './imBotBindingRuntime.js';
 import { broadcastSessionCreated, broadcastSessionPatched } from './sessionBroadcast.js';
+import { regionalClientGate } from '../regionalClientHandoff.js';
 import { bindImRuntimePorts } from './runtimePorts.js';
 import { PLUGIN_ENGINES_INVOKE, parseOfferedPluginEngines } from '../../../shared/pluginEngines.js';
 import { readImRemoteProviderRoute } from '../remoteProviderRoute.js';
@@ -30,6 +31,7 @@ import { readAutoReviewHistoryPage } from '../../localDb/ipc/messages.js';
 
 export function bindDesktopImRuntime(): void {
   bindImRuntimePorts({
+    runInbound: regionalClientGate.runInbound,
     maker: () => getMaker(),
     createSession: options => sessionControl.bootstrapImSession(options),
     listProviders: allowSideEffects => getDesktopProviderService().listProviders({ allowSideEffects }),

@@ -75,6 +75,8 @@ import {
   isBestEffortTeardownInvoke,
   PLUGIN_COLLECTION,
   PLUGIN_ENGINES_CHANGED_CHANNEL,
+  PR_REFS_CHANGED_CHANNEL,
+  PR_STATUS_CHANGED_CHANNEL,
   PROVIDER_GROUP_CHANGED_CHANNEL,
   PROTOCOL_VERSION,
   REMOTE_RESOURCE_CHANGED_CHANNEL,
@@ -105,7 +107,22 @@ import {
 } from '@cindy/device-link';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { isMobilePlatform } from '@cindy/maker-shared/device-list';
-import { PROJECT_ALIASES_GET_CHANNEL, PROJECT_ALIASES_CHANGED_CHANNEL } from '@cindy/maker-shared/project-alias-sync';
+import { parsePrRefsChangedPayload, parsePushedPrStatusResult } from '@cindy/maker-shared';
+import {
+  acceptMobilePrPushOwnerStamp,
+  applyHomeSessionPrStatus,
+  notifyHomeSessionPrInvalidation,
+  resetMobilePrPushOwnerFence,
+} from '@/session/homeSessionPrStore';
+import {
+  PROJECT_ALIASES_GET_CHANNEL,
+  PROJECT_ALIASES_CHANGED_CHANNEL,
+  PROJECT_IMPORTS_CHANGED_CHANNEL,
+} from '@cindy/maker-shared/project-alias-sync';
+import {
+  applyMobileProjectImportsSnapshot,
+  removeMobileDeviceProjectImports,
+} from '@/session/projectImportStore';
 import {
   acceptRemoteProjectAliasesChanged,
   refreshRemoteProjectAliases,
@@ -498,6 +515,13 @@ export function subscribeRemoteProjectAliasesChanged(listener: (deviceId: string
   remoteProjectAliasesChangedListeners.add(listener);
   return () => { remoteProjectAliasesChangedListeners.delete(listener); };
 }
+const remoteProjectImportsChangedListeners = new Set<(deviceId: string, payload: unknown) => void>();
+export function subscribeRemoteProjectImportsChanged(
+  listener: (deviceId: string, payload: unknown) => void,
+): () => void {
+  remoteProjectImportsChangedListeners.add(listener);
+  return () => { remoteProjectImportsChangedListeners.delete(listener); };
+}
 export function subscribeRemoteFavoritesChanged(listener: (deviceId: string) => void): () => void {
   remoteFavoritesChangedListeners.add(listener);
   return () => { remoteFavoritesChangedListeners.delete(listener); };
@@ -665,10 +689,13 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
   }, [agentNetPreferences.ready]);
   const [directBridge] = useState(() => createDirectRuntimeBridge());
   const sharedTaskApi = useSharedTaskApi();
-  const currentDataOwnerIdRef = useRef<string | null>(auth.user?.id ?? null);
-  currentDataOwnerIdRef.current = auth.user?.id ?? null;
+  const currentDataOwnerIdRef = useRef<string | null>(auth.isAuthenticated ? auth.user?.id ?? null : null);
+  currentDataOwnerIdRef.current = auth.isAuthenticated ? auth.user?.id ?? null : null;
+  const currentAccountGenerationRef = useRef<number>(auth.accountGeneration);
+  currentAccountGenerationRef.current = auth.accountGeneration;
   useLayoutEffect(() => {
     setRemoteProjectAliasesAccount(auth.isAuthenticated ? auth.user?.id ?? null : null, auth.accountGeneration);
+    resetMobilePrPushOwnerFence();
   }, [auth.accountGeneration, auth.isAuthenticated, auth.user?.id]);
   const clientRef = useRef<PeerLinks | null>(null);
   const routedRef = useRef<RoutedDeviceLinkClient | null>(null);
@@ -1311,6 +1338,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     };
 
     const result = await rehydrateDeviceLinkPeer(plan, {
+      hasTopic: (deviceId, topic) => registryRef.current.hasTopic(deviceId, topic),
       isCancelled: () => (
         backgroundReleaseInFlightRef.current
         || client !== clientRef.current
@@ -1992,6 +2020,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         restorePendingReplyLinks(client, false, connection);
         for (const deviceId of connectionPeerIds(connection)) {
           resetRemoteProjectOrderPushFence(deviceId);
+        resetMobilePrPushOwnerFence(deviceId);
           suspendRemoteProjectAliases(deviceId);
           void rehydrate(deviceId);
         }
@@ -2074,6 +2103,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       restorePendingReplyLinks(client, false, routed);
       for (const deviceId of connectionPeerIds(routed)) {
         resetRemoteProjectOrderPushFence(deviceId);
+        resetMobilePrPushOwnerFence(deviceId);
         suspendRemoteProjectAliases(deviceId);
         void rehydrate(deviceId);
       }
@@ -2173,7 +2203,9 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       const wipeTimers = presenceWipeTimersRef.current;
       if (!presence.available) {
         peerRecoverySchedulerRef.current?.cancel(snap.deviceId);
-        clearDeviceResponsivenessTrackingFor(snap.deviceId);
+        if (explicitControlOff) {
+          clearDeviceResponsivenessTrackingFor(snap.deviceId);
+        }
         remoteSubscribedTopicsRef.current.delete(snap.deviceId);
         remoteSessionStore.setOrcaWorkerActivityHost(snap.deviceId, false);
         if (explicitControlOff) {
@@ -2198,6 +2230,12 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       remoteScheduleEventStore.clearDeviceMirrorInvalidation(snap.deviceId);
       invalidateOfflineScheduleIndexFailureFor(snap.deviceId);
       if (presence.recovered) {
+        if (unresponsiveDevicesStore.has(snap.deviceId)) {
+          expediteDeviceResponsivenessProbe(snap.deviceId, {
+            preserveBackoff: true,
+            minIntervalMs: 30_000,
+          });
+        }
         resetControlledPluginEnginesBackoff(snap.deviceId);
         if (!getCachedDeviceProviders(snap.deviceId)
           && getCachedDeviceProviders(snap.deviceId, { allowRetainedDisplay: true })) {
@@ -2269,9 +2307,11 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       }
       return routeFrameMeasured(env, {
       connectionEpochFor,
+      accountGeneration: currentAccountGenerationRef.current,
       currentDataOwnerId: currentDataOwnerIdRef.current,
       onAccessRevoked: (deviceId) => {
         forgetMobilePrReadSupportForDevice(deviceId);
+        resetMobilePrPushOwnerFence(deviceId);
         sessionUpgrade?.cancelPeer(deviceId);
         clearOnePresenceWipeTimer(presenceWipeTimersRef.current, deviceId);
         peerReconnectWaits.notify(deviceId);
@@ -2283,6 +2323,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         }
         catalogRefresh.cancel(deviceId);
         removeRemoteProjectAliases(deviceId);
+        removeMobileDeviceProjectImports(deviceId);
         remoteSubscribedTopicsRef.current.delete(deviceId);
         forcedPeerRecoveryIntentRef.current.cancel(deviceId);
         peerRecoverySchedulerRef.current?.cancel(deviceId);
@@ -2302,6 +2343,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         if (reason === 'transport-timeout') catalogRefresh.suspend(deviceId);
         else catalogRefresh.cancel(deviceId);
         resetRemoteProjectOrderPushFence(deviceId);
+        resetMobilePrPushOwnerFence(deviceId);
         suspendRemoteProjectAliases(deviceId);
         markPluginResultCardCacheStaleForDevice(deviceId);
         updateRehydrateSuppressionOnLinkClose(
@@ -2501,8 +2543,13 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
           }
         }
         for (const deviceId of unresponsiveDevicesStore.getSnapshot()) {
-          if (resumingFromBackground || sessionLinks?.available(deviceId)) {
-            expediteDeviceResponsivenessProbe(deviceId);
+          if (sessionLinks?.available(deviceId)) {
+            expediteDeviceResponsivenessProbe(deviceId, { preserveBackoff: true });
+          } else if (resumingFromBackground) {
+            expediteDeviceResponsivenessProbe(deviceId, {
+              preserveBackoff: true,
+              minIntervalMs: 30_000,
+            });
           }
         }
         restorePendingReplyLinks(client, resumingFromBackground);
@@ -3035,7 +3082,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     const retained = clientRef.current?.connectionFor(deviceId).peekOfflineDirectPath(deviceId) === true
       && !revokedDevicesStore.has(deviceId) && presenceAvailableByDeviceRef.current.get(deviceId) !== false;
     return retained ? { ...state, status: 'online', connectionIssue: null, signalingStatus: state.status, usingRetainedDirect: true } : state;
-  }, [connectionEpochFor, status, connectionIssue, presenceVersion]);
+  }, [connectionEpochFor, status, connectionIssue, availabilityVersion]);
 
   const getSubscriptionIdentity = useCallback(
     (deviceId: string, topics: readonly Topic[]) =>
@@ -3132,25 +3179,62 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
   const [stateStore] = useState<DeviceLinkStateStore>(() => createDeviceLinkStateStore({
     status,
     connectionEpoch,
+    connectionIssue,
+    sharedTaskAvailable,
+    sharedTaskConnection,
+    availabilityVersion,
+    presenceVersion,
+    rosterVersion,
+    recoveringDeviceIds,
+    providerShareCatalogVersions,
+    lastPresenceSnapshot,
+    lastPresenceBatch,
     getConnectionState,
     getPresenceAvailability,
+    getPresenceSnapshots,
+    getDevicePresenceEpoch,
+    getConnectionEpoch: connectionEpochFor,
   }));
   useLayoutEffect(() => {
     stateStore.publish({
       status,
       connectionEpoch,
+      connectionIssue,
+      sharedTaskAvailable,
+      sharedTaskConnection,
+      availabilityVersion,
+      presenceVersion,
+      rosterVersion,
+      recoveringDeviceIds,
+      providerShareCatalogVersions,
+      lastPresenceSnapshot,
+      lastPresenceBatch,
       getConnectionState,
       getPresenceAvailability,
+      getPresenceSnapshots,
+      getDevicePresenceEpoch,
+      getConnectionEpoch: connectionEpochFor,
     });
   }, [
     stateStore,
     status,
     connectionEpoch,
+    connectionIssue,
+    sharedTaskAvailable,
+    sharedTaskConnection,
     crossAccountState,
     getConnectionState,
     getPresenceAvailability,
+    getPresenceSnapshots,
+    getDevicePresenceEpoch,
+    connectionEpochFor,
     availabilityVersion,
     presenceVersion,
+    rosterVersion,
+    recoveringDeviceIds,
+    providerShareCatalogVersions,
+    lastPresenceSnapshot,
+    lastPresenceBatch,
   ]);
 
   const retainedDirectActive = [...new Set([...registryRef.current.deviceIds(),
@@ -3176,12 +3260,25 @@ function VisualMockDeviceLinkProvider({ children }: { children: ReactNode }) {
       ? createDeviceLinkStateStore({
         status: value.status,
         connectionEpoch: value.connectionEpoch,
+        connectionIssue: value.connectionIssue,
+        sharedTaskAvailable: value.sharedTaskAvailable,
+        sharedTaskConnection: value.sharedTaskConnection,
+        availabilityVersion: value.availabilityVersion,
+        presenceVersion: value.presenceVersion,
+        rosterVersion: value.rosterVersion,
+        recoveringDeviceIds: value.recoveringDeviceIds,
+        providerShareCatalogVersions: value.providerShareCatalogVersions,
+        lastPresenceSnapshot: value.lastPresenceSnapshot,
+        lastPresenceBatch: value.lastPresenceBatch,
         getConnectionState: value.getConnectionState ?? (() => ({
           status: value.status,
           connectionEpoch: value.connectionEpoch,
           connectionIssue: value.connectionIssue,
         })),
         getPresenceAvailability: value.getPresenceAvailability,
+        getPresenceSnapshots: value.getPresenceSnapshots,
+        getDevicePresenceEpoch: value.getDevicePresenceEpoch,
+        getConnectionEpoch: value.getConnectionEpoch,
       })
       : null
   ), [value]);
@@ -3204,6 +3301,7 @@ function VisualMockDeviceLinkProvider({ children }: { children: ReactNode }) {
 
 type RouteFrameHandlers = {
   connectionEpochFor?: (deviceId: string) => number;
+  accountGeneration?: number;
   currentDataOwnerId?: string | null;
   onAccessRevoked?: (deviceId: string) => void;
   onLinkClosed?: (deviceId: string, reason?: string) => void;
@@ -3296,6 +3394,14 @@ export function routeFrame(env: Envelope, handlers: RouteFrameHandlers = {}): vo
     for (const listener of remoteProjectAliasesChangedListeners) listener(env.src);
     return;
   }
+  if (push.channel === PROJECT_IMPORTS_CHANGED_CHANNEL) {
+    if (!isScopedPeer(env.src)) {
+      const payload = push.payload as { jobs?: unknown } | undefined;
+      applyMobileProjectImportsSnapshot(env.src, payload?.jobs ?? []);
+      for (const listener of remoteProjectImportsChangedListeners) listener(env.src, push.payload);
+    }
+    return;
+  }
   if (push.channel === 'maker:provider:changed') {
     handlers.onProviderChanged?.(env.src);
     return;
@@ -3334,6 +3440,32 @@ export function routeFrame(env: Envelope, handlers: RouteFrameHandlers = {}): vo
   }
   if (push.channel === 'maker:bot-delegation:changed' || push.channel === 'maker:bot-direct-message:changed') {
     for (const listener of remoteBotChangedListeners) listener(env.src, push.channel, push.payload);
+    return;
+  }
+  if (push.channel === PR_STATUS_CHANGED_CHANNEL) {
+    if (
+      !isScopedPeer(env.src)
+      && handlers.accountGeneration !== undefined
+      && acceptMobilePrPushOwnerStamp(env.src, push.ownerStamp, handlers.currentDataOwnerId)
+    ) {
+      const parsed = parsePushedPrStatusResult(push.payload);
+      if (parsed) {
+        applyHomeSessionPrStatus(String(handlers.accountGeneration), env.src, parsed);
+      }
+    }
+    return;
+  }
+  if (push.channel === PR_REFS_CHANGED_CHANNEL) {
+    if (
+      !isScopedPeer(env.src)
+      && handlers.accountGeneration !== undefined
+      && acceptMobilePrPushOwnerStamp(env.src, push.ownerStamp, handlers.currentDataOwnerId)
+    ) {
+      const parsed = parsePrRefsChangedPayload(push.payload);
+      if (parsed) {
+        notifyHomeSessionPrInvalidation(String(handlers.accountGeneration), env.src, parsed.sessionId);
+      }
+    }
     return;
   }
   if (push.channel === REMOTE_RESOURCE_CHANGED_CHANNEL) {
@@ -3425,7 +3557,6 @@ async function rebuildSessionSnapshot(
     ? null
     : remoteSessionStore.captureUnenteredSessionMessageAuthority(sessionId);
   const snapshotScope = { deviceId, sessionId, connectionEpoch, subscriptionIdentity: opts?.subscriptionIdentity };
-  const pendingSnapshotAtRequestStart = remoteSessionStore.getPendingInteractions(sessionId);
   const applyHistory = (value: RemoteMessage[], moreBeyondWindow: boolean) => {
     if (!isCurrent()) return false;
     if (Array.isArray(value)) {
@@ -3444,14 +3575,6 @@ async function rebuildSessionSnapshot(
       ) {
         return remoteSessionStore.setLatestMessageWindow(sessionId, value, windowOptions);
       }
-    }
-    return false;
-  };
-  const applyPending = (value: PendingInteraction[]) => {
-    if (!isCurrent()) return false;
-    if (Array.isArray(value)) {
-      remoteSessionStore.setPendingInteractions(sessionId, value, { finalizeStreaming: true, deviceId });
-      return true;
     }
     return false;
   };
@@ -3526,17 +3649,23 @@ async function rebuildSessionSnapshot(
   };
   const [history, pending, projection, goal] = await Promise.all([
     measured('history', readHistory(), (applied) => applied),
-    measured('pending', runSessionPendingInteractionsSnapshotSingleFlight(
-      snapshotScope,
-      pendingSnapshotAtRequestStart,
-      () => sendInvokeWithAccessHandling<PendingInteraction[]>(
-        client,
-        deviceId,
-        'maker:get-pending-interactions',
-        [sessionId],
-        sendOpts,
+    measured('pending', remoteSessionStore.syncPendingInteractions(
+      sessionId,
+      deviceId,
+      (version) => runSessionPendingInteractionsSnapshotSingleFlight(
+        snapshotScope,
+        version,
+        () => sendInvokeWithAccessHandling<PendingInteraction[]>(
+          client,
+          deviceId,
+          'maker:get-pending-interactions',
+          [sessionId],
+          sendOpts,
+        ),
       ),
-    ), applyPending),
+      isCurrent,
+      { finalizeStreaming: true },
+    ), (applied) => applied),
     measured('projection', runSessionProjectionSnapshotSingleFlight(
       snapshotScope,
       projectionEpochAtRequestStart,
@@ -3825,6 +3954,7 @@ function wipeUnavailableDeviceMirror(deviceId: string): void {
   evictTaskTagCatalog(deviceId);
   resetRemoteProjectOrderPushFence(deviceId);
   removeRemoteProjectAliases(deviceId);
+  removeMobileDeviceProjectImports(deviceId);
   invalidateScheduleIndexForDevice(deviceId);
   remoteSessionStore.removeDevice(deviceId);
   remoteScheduleEventStore.clearDevice(deviceId);

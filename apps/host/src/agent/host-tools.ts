@@ -75,6 +75,7 @@ interface Options {
   readProviderAccountUsage(providerId?: string): Promise<ProviderAccountQuotaResult>;
   invokeRemoteSubscriptionUsage?(device: string, channel: string, args: unknown[], preSend: () => void): ReturnType<ChatHistoryReaderDeps['invokeRemote']>;
   orca?: OrcaMcpDeps;
+  taskModels?: NonNullable<XdtHelperMcpDeps['listAvailableModels']>;
   taskActions?: Omit<Parameters<typeof createDesktopTaskActionAuthorizer>[0], 'getSession' | 'confirm'>;
   sessionControl?: ReturnType<typeof createHostSessionControl>;
   turnNotification?: TurnNotificationCallbacks;
@@ -274,6 +275,8 @@ export function createHostToolService(options: Options) {
         read: (context, providerId, device) => readAccountUsage('usage', context, providerId, device),
         readProviderAccounts: (context, providerId, device) => readAccountUsage('provider-account-usage', context, providerId, device),
       },
+      ...(options.taskModels ? { listAvailableModels: params => withAccountDataAccess(params.callerSessionId,
+        () => options.taskModels!(params)) } : {}),
       ...(options.hibernateTaskWorktree ? { hibernateTaskWorktree: options.hibernateTaskWorktree } : {}),
       ...(options.groupTasks ? { sendToSession: options.groupTasks } : {}),
       ...(options.groupChat

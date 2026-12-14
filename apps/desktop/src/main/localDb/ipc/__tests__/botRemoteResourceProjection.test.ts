@@ -26,6 +26,13 @@ const source = {
 };
 
 describe('bot remote resource projection', () => {
+  it('projects a cloud image avatar without changing its URL for desktop consumers', () => {
+    const avatar = 'https://avatars.example.invalid/cloud.png';
+    expect(botRemoteCollectionItemFromSource({ ...source, avatar }).display.avatar).toMatchObject({
+      kind: 'image', value: avatar, fallbackText: 'S',
+    });
+  });
+
   it('projects user-facing primitives and a standard session link', () => {
     expect(botRemoteCollectionItemFromSource(source)).toMatchObject({
       ref: { collectionId: 'teammates', kind: 'bot', id: 'bot-1' },

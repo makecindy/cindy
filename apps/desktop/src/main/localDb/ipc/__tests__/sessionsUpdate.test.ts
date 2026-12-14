@@ -214,7 +214,7 @@ import {
   createSessionRuntimeProjector,
   createUpdateScheduledPreference,
 } from '../../../maker-ipc/sessionRuntimeProjection.js';
-import { projectModelGroupSessionBinding } from '../../../model-groups/sessionBindings.js';
+import { projectModelGroupSessionListBinding } from '../../../model-groups/sessionBindings.js';
 import { readAgentSwitchSessionRow } from '../../../maker-ipc/agentSwitchDepsCore.js';
 import { acceptSessionRuntimeMutation, clearSessionRuntimeControlState } from '../../../maker-ipc/sessionRuntimeControl.js';
 
@@ -3263,9 +3263,10 @@ describe('task snooze persistence', () => {
       pendingSwitch: true as const,
     };
     let currentBinding: typeof activeBinding | null = activeBinding;
+    let modelGroupCurrentBinding: { currentSelection: typeof activeBinding.selection } | null = null;
     const projectModelGroupBinding = vi.fn(
       (_id: string, _target: { agentKind?: string | null; providerId?: string | null; model?: string | null; agentDeviceId?: string | null }) =>
-        currentBinding,
+        ({ modelGroupBinding: currentBinding, modelGroupCurrentBinding }),
     );
     const projection = createSessionRuntimeProjection({
       broadcastSessionPatched,
@@ -3274,14 +3275,14 @@ describe('task snooze persistence', () => {
     const projector = createSessionRuntimeProjector({
       projectScheduledPreferences: projection.projectScheduledPreferences,
       runtimePluginsSelected: () => false,
-      projectModelGroupBinding: (id, target) => projectModelGroupBinding(id, target) ?? undefined,
+      projectModelGroupBinding,
     });
     setSessionRuntimeProjector(projector);
     try {
       await projection.broadcastSessionRuntimeProjection(sessionId);
       expect(h.tapWindowBroadcast).toHaveBeenLastCalledWith('local-db:sessions:patched', {
         sessionId,
-        patch: { modelGroupBinding: activeBinding },
+        patch: { modelGroupBinding: activeBinding, modelGroupCurrentBinding: null },
       });
       const row = await sessionQueries.selectSessionWithCount(getDbClient().drizzle, sessionId);
       const mapped = sessionToCamel(row!);
@@ -3290,10 +3291,19 @@ describe('task snooze persistence', () => {
       expect(mapped.modelGroupBinding).toEqual(activeBinding);
 
       currentBinding = null;
+      modelGroupCurrentBinding = { currentSelection: activeBinding.selection };
       await projection.broadcastSessionRuntimeProjection(sessionId);
       expect(h.tapWindowBroadcast).toHaveBeenLastCalledWith('local-db:sessions:patched', {
         sessionId,
-        patch: { modelGroupBinding: null },
+        patch: { modelGroupBinding: null, modelGroupCurrentBinding },
+      });
+      expect(sessionToCamel(row!).modelGroupCurrentBinding).toEqual(modelGroupCurrentBinding);
+
+      modelGroupCurrentBinding = null;
+      await projection.broadcastSessionRuntimeProjection(sessionId);
+      expect(h.tapWindowBroadcast).toHaveBeenLastCalledWith('local-db:sessions:patched', {
+        sessionId,
+        patch: { modelGroupBinding: null, modelGroupCurrentBinding: null },
       });
     } finally {
       setSessionRuntimeProjector(null);
@@ -3424,7 +3434,7 @@ describe('task snooze persistence', () => {
       projectScheduledPreferences: projection.projectScheduledPreferences,
       runtimePluginsSelected: () => false,
       projectModelGroupBinding: (_id, current) =>
-        projectModelGroupSessionBinding({ binding: bindingEntry, config, current, readTaskAccount: () => undefined }) ?? undefined,
+        projectModelGroupSessionListBinding({ binding: bindingEntry, config, current, readTaskAccount: () => undefined }),
     });
     setSessionRuntimeProjector(projector);
     try {

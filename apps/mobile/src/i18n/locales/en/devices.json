@@ -294,9 +294,12 @@
         "never": "Never online",
         "unknown": "Last online time unknown",
         "justNow": "Online just now",
-        "minutesAgo": "Online {{count}} minutes ago",
-        "hoursAgo": "Online {{count}} hours ago",
-        "daysAgo": "Online {{count}} days ago",
+        "minutesAgo_one": "Online {{count}} minute ago",
+        "minutesAgo_other": "Online {{count}} minutes ago",
+        "hoursAgo_one": "Online {{count}} hour ago",
+        "hoursAgo_other": "Online {{count}} hours ago",
+        "daysAgo_one": "Online {{count}} day ago",
+        "daysAgo_other": "Online {{count}} days ago",
         "onDate": "Last online {{date}}"
       }
     },
@@ -1145,7 +1148,10 @@
       "discord": "Discord"
     },
     "voice": "Voice Call",
-    "wallpaper": "Wallpaper"
+    "wallpaper": "Wallpaper",
+    "keepLocalProject": "Keep local project folder and automations",
+    "deleteDescriptionPurge": "Removes {{name}}, disconnects group chats and external IM channels, and clears its local folder, automations, chat history, and worktrees. This cannot be undone.",
+    "deleteDescriptionKeepProject": "Removes {{name}} and disconnects group chats and external IM channels, while keeping its local folder, files, and automations as a regular project."
   },
   "companionImport": {
     "title": "Import a buddy",
@@ -1282,7 +1288,12 @@
     "switchConflict": "{{name}}’s main computer has already changed, so it wasn’t moved",
     "homeOutdated": "The main computer “{{device}}” runs an older Cindy. Update it, or change the main computer there",
     "homeUnreachable": "Can’t reach “{{device}}”. It must be online with “Allow same-account devices to control this machine” turned on",
-    "sendUnreachable": "Your message hasn’t reached the main computer “{{device}}”; it may be offline. You can continue on another computer."
+    "sendUnreachable": "Your message hasn’t reached the main computer “{{device}}”; it may be offline. You can continue on another computer.",
+    "deleteAction": "Delete Buddy",
+    "deleteTitle": "Delete “{{name}}”?",
+    "deleteConfirm": "Delete Buddy",
+    "deleteDescriptionPurge": "Immediately removes {{name}} and disconnects group chats and external IM channels. When the original computer comes back online, it will silently clear the local folder, automations, chat history, and worktrees.",
+    "deleteDescriptionKeepProject": "Immediately removes {{name}} and disconnects group chats and external IM channels. When the original computer comes back online, it will silently keep the local folder, files, and automations as a regular project."
   },
   "sessionImport": {
     "entry": "Import from Other Tools",

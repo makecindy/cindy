@@ -630,7 +630,7 @@ export function installBrowserGuestHandlers(
     }
     return {
       action: 'allow',
-      outlivesOpener: false,
+      outlivesOpener: true,
       overrideBrowserWindowOptions: {
         show: false,
         autoHideMenuBar: true,

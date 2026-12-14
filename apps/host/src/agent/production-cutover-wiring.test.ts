@@ -410,6 +410,7 @@ test('first admission consumes a scoped Desktop close receipt and a clean shutdo
   assert.equal(hasCutoverWitness(root), false);
   await retireDesktopTransports(root, owner, () => true, async () => {});
   const initial = (await captureCutoverStartup(root))!;
+  assert.ok(!('linux' in initial));
   const witness = join(root, 'handover-reboot.sqlite');
   const foreign = join(root, 'other-file');
   linkSync(witness, foreign);
@@ -468,6 +469,7 @@ test('a surviving reparented child prevents the first lease until the child has 
   t.after(() => rmSync(profile, { recursive: true, force: true }));
   await retireDesktopTransports(profile, () => ({ dataOwnerId: 'local-v1', generation: 1 }), () => true, async () => {});
   const snapshot = (await captureCutoverStartup(profile, true))!;
+  assert.ok(!('linux' in snapshot));
   const barrier = async () => ({ signal: new AbortController().signal, assertCurrent() {}, async release() {} });
   const earlier = (await openProductionCutover(profile, snapshot, barrier))!;
   try { await assert.rejects(admitHostProfile(profile, profile, earlier.cutover), { code: 'WRITER_RESTART_REQUIRED' }); }
@@ -490,7 +492,9 @@ test('a surviving reparented child prevents the first lease until the child has 
     snapshot.quietSinceBoot = true;
     snapshot.boot = { ...snapshot.boot, boot: 'fixture-next' };
     const inventory = async () => {
-      const rows = (await captureCutoverStartup(profile, true))!.before;
+      const sample = (await captureCutoverStartup(profile, true))!;
+      assert.ok(!('linux' in sample));
+      const rows = sample.before;
       return new Map([...rows].filter(([id]) => id === pid));
     };
     assert.equal((await inventory()).get(pid)?.parent, 1);

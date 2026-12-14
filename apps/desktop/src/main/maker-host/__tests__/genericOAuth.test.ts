@@ -1175,6 +1175,7 @@ describe('explicit provider metadata fields', () => {
           defaultEffort: null,
           supportsFastMode: false,
           supportsImageInput: false,
+          supportsAudioInput: true,
         },
       },
     ]);
