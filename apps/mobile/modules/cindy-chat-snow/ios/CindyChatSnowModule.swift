@@ -24,21 +24,35 @@ final class ChatSnowView: ExpoView {
   var ice: UIColor? { didSet { if ice != oldValue { invalidateSnow() } } }
   private var extent = CGSize.zero
   private let snow = CALayer()
+  private var observers: [NSObjectProtocol] = []
 
   required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
     isUserInteractionEnabled = false
     clipsToBounds = true
     layer.addSublayer(snow)
-    let center = NotificationCenter.default
-    for name in [UIApplication.willResignActiveNotification, UIAccessibility.reduceMotionStatusDidChangeNotification,
-                 Notification.Name.NSProcessInfoPowerStateDidChange, ProcessInfo.thermalStateDidChangeNotification] {
-      center.addObserver(self, selector: #selector(invalidateSnow), name: name, object: nil)
-    }
-    center.addObserver(self, selector: #selector(setNeedsLayout), name: UIApplication.didBecomeActiveNotification, object: nil)
   }
 
-  @objc private func invalidateSnow() {
+  deinit {
+    for token in observers { NotificationCenter.default.removeObserver(token) }
+  }
+
+  private func observeConditions() {
+    let center = NotificationCenter.default
+    _ = ProcessInfo.processInfo.thermalState
+    let names = [UIApplication.willResignActiveNotification, UIApplication.didBecomeActiveNotification,
+                 UIAccessibility.reduceMotionStatusDidChangeNotification,
+                 Notification.Name.NSProcessInfoPowerStateDidChange, ProcessInfo.thermalStateDidChangeNotification]
+    observers = names.map { name in
+      center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+        guard let self, self.window != nil else { return }
+        self.invalidateSnow()
+      }
+    }
+  }
+
+  private func invalidateSnow() {
+    dispatchPrecondition(condition: .onQueue(.main))
     snow.sublayers = nil
     extent = .zero
     setNeedsLayout()
@@ -46,7 +60,10 @@ final class ChatSnowView: ExpoView {
 
   override func didMoveToWindow() {
     super.didMoveToWindow()
-    if window == nil { invalidateSnow() } else { setNeedsLayout() }
+    for token in observers { NotificationCenter.default.removeObserver(token) }
+    observers.removeAll()
+    if window != nil { observeConditions() }
+    invalidateSnow()
   }
 
   override func layoutSubviews() {
