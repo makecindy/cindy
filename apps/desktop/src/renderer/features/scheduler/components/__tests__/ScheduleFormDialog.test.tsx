@@ -33,6 +33,7 @@ const state = vi.hoisted(() => ({
   modelGroupIds: [] as string[],
   pluginEngineShares: [] as { deviceId: string; name: string }[],
   pluginEngineCatalogues: new Map<string, unknown[] | null>(),
+  galleryTemplates: [] as ScheduleTemplate[],
 }));
 vi.mock('@/features/provider-share/useProviderShareAgentDevices', () => ({
   useProviderShareAgentDevices: () => ({
@@ -88,7 +89,14 @@ vi.mock('@radix-ui/react-dialog', () => {
   return { Root: Pass, Portal: Pass, Overlay: () => null, Content: Pass, Title: Pass, Description: Pass, Close: Pass };
 });
 vi.mock('@/components/ui/tooltip', () => ({ Tip: ({ children }: { children?: ReactNode }) => children }));
-vi.mock('../TemplateGallery', () => ({ TemplateGallery: () => null }));
+vi.mock('../TemplateGallery', () => ({
+  TemplateGallery: ({ onSelect }: { onSelect: (template: ScheduleTemplate) => void }) =>
+    state.galleryTemplates.map((template) => (
+      <button key={template.id} type="button" onClick={() => onSelect(template)}>
+        {template.name}
+      </button>
+    )),
+}));
 vi.mock('../WebhookAccountManager', () => ({ WebhookAccountManager: () => null }));
 vi.mock('../TemplateParamForm', () => ({ TemplateParamForm: () => null }));
 vi.mock('../BoundSessionCard', () => ({ BoundSessionCard: () => null }));
@@ -165,6 +173,7 @@ beforeEach(() => {
   state.modelGroupIds = [];
   state.pluginEngineShares = [];
   state.pluginEngineCatalogues = new Map();
+  state.galleryTemplates = [];
   localStorage.clear();
   vi.stubGlobal('electronAPI', { localDb: { bots: {
     list: vi.fn(async () => { throw new Error('full roster unavailable'); }),
@@ -923,6 +932,35 @@ it('clears an implicit default when no runtime is available, but preserves an ex
   expect(JSON.parse(screen.getByTestId('model-selection').getAttribute('data-selection')!)).toMatchObject({
     modelValue: 'remote-only', effortValue: 'ultra', agentDeviceId: 'studio',
   });
+});
+
+it.each([true, false])('combines a relative-interval draft with a template (has Cron: %s)', async (hasCron) => {
+  const onSubmit = vi.fn(async () => {});
+  const template: ScheduleTemplate = {
+    id: 'weekday',
+    name: 'Review template',
+    prompt: 'Review the mock data',
+    description: '',
+    category: 'office-docs',
+    source: 'builtin',
+    agentKind: 'codex',
+    model: 'shared',
+    providerId: 'source',
+    ...(hasCron ? { cronExpr: '0 9 * * 1-5', timezone: 'UTC', recurring: true } : {}),
+  };
+  state.galleryTemplates = [template];
+  render(<ScheduleFormDialog open initial={null}
+    initialValues={{ name: 'Relative draft', prompt: 'Check tasks', cronExpr: '*/5 * * * *', intervalMs: 300_000 }}
+    onOpenChange={() => {}} onSubmit={onSubmit} />);
+
+  fireEvent.click(screen.getByRole('radio', { name: 'scheduler.template.useTemplate' }));
+  fireEvent.click(screen.getByRole('button', { name: template.name }));
+  fireEvent.click(screen.getByRole('button', { name: 'scheduler.editor.promptDialog.createAria' }));
+
+  await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+    cronExpr: hasCron ? '0 9 * * 1-5' : '*/5 * * * *',
+    intervalMs: hasCron ? undefined : 300_000,
+  }), false));
 });
 
 it.each([false, true])('uses a visible route for a model-less template (user hidden=%s)', async (userHidden) => {

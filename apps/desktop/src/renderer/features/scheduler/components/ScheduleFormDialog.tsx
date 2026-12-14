@@ -734,7 +734,10 @@ export function ScheduleFormDialog({
     setSelectedTemplate(template);
     if (template.name) setField('name', template.name);
     if (template.prompt !== undefined) setField('prompt', template.prompt);
-    if (template.cronExpr) setField('cronExpr', template.cronExpr);
+    if (template.cronExpr) {
+      setField('cronExpr', template.cronExpr);
+      setField('intervalMs', undefined);
+    }
     if (template.timezone) setField('timezone', template.timezone);
     if (template.recurring !== undefined) {
       setField('recurring', template.recurring);
