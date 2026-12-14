@@ -33,6 +33,7 @@ import {
   removeMobileOfflineInboxIntent,
   replayMobileOfflineInboxIntentsForDevice,
   subscribeMobileOfflineInboxIntents,
+  upsertMobileOfflineInboxIntent,
 } from '@/session/offlineInboxIntents';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import type { RemoteSession } from '@/session/types';
@@ -92,6 +93,59 @@ describe('mobile offlineInboxIntents', () => {
 
     await clearAllMobileOfflineInboxIntents();
     expect([...storage.keys()]).toEqual([]);
+  });
+
+  it.each(['undo', 'replace'] as const)('does not restore an older offline inbox action during %s', async (kind) => {
+    const raw = makeSession();
+    const other = makeSession({ id: 'sess-other' });
+    remoteSessionStore.setDeviceSessions('dev-1', 'Studio', [raw, other]);
+    await queueMobileOfflineInboxComplete('user-a', 'dev-1', raw.id, raw);
+    await queueMobileOfflineInboxComplete('user-a', 'dev-1', other.id, other);
+    expect(remoteSessionStore.getHomeSessions().find(({ id }) => id === raw.id)?.status).toBe('archived');
+
+    const previous = getMobileOfflineInboxIntent('dev-1', raw.id)!;
+    let releaseRead!: () => void;
+    asyncStorageMock.getItem.mockImplementationOnce((key) => {
+      const snapshot = storage.get(key) ?? null;
+      return new Promise((resolve) => { releaseRead = () => resolve(snapshot); });
+    });
+    const hydrating = hydrateMobileOfflineInboxIntents('user-a');
+    await vi.waitFor(() => expect(releaseRead).toBeTypeOf('function'));
+    const save = kind === 'undo'
+      ? removeMobileOfflineInboxIntent('user-a', 'dev-1', raw.id)
+      : upsertMobileOfflineInboxIntent('user-a', {
+        ...previous, kind: 'snooze', snoozedUntil: '9999-12-31T23:59:59.999Z',
+      });
+    expect(getMobileOfflineInboxIntent('dev-1', raw.id)?.kind).toBe(kind === 'undo' ? undefined : 'snooze');
+    await save;
+    releaseRead();
+    await hydrating;
+
+    expect(getMobileOfflineInboxIntent('dev-1', raw.id)?.kind).toBe(kind === 'undo' ? undefined : 'snooze');
+    expect(remoteSessionStore.getHomeSessions().find(({ id }) => id === raw.id)?.status).toBe('active');
+    expect(getMobileOfflineInboxIntent('dev-1', other.id)?.kind).toBe('complete');
+    expect(remoteSessionStore.getHomeSessions().find(({ id }) => id === other.id)?.status).toBe('archived');
+  });
+
+  it('waits for an already queued undo before reloading the persisted inbox', async () => {
+    const raw = makeSession();
+    await queueMobileOfflineInboxComplete('user-a', 'dev-1', raw.id, raw);
+    let releaseRemove!: () => void;
+    asyncStorageMock.removeItem.mockImplementationOnce((key) => new Promise((resolve) => {
+      releaseRemove = () => { storage.delete(key); resolve(); };
+    }));
+    const undo = removeMobileOfflineInboxIntent('user-a', 'dev-1', raw.id);
+    await vi.waitFor(() => expect(releaseRemove).toBeTypeOf('function'));
+
+    const hydrating = hydrateMobileOfflineInboxIntents('user-a');
+    await Promise.resolve();
+    const readBeforeUndo = asyncStorageMock.getItem.mock.calls.length;
+    releaseRemove();
+    await Promise.all([undo, hydrating]);
+
+    expect(readBeforeUndo).toBe(0);
+    expect(asyncStorageMock.getItem).toHaveBeenCalledOnce();
+    expect(getMobileOfflineInboxIntent('dev-1', raw.id)).toBeUndefined();
   });
 
   it('rolls back optimistic UI state and rejects when AsyncStorage write or undo fails', async () => {

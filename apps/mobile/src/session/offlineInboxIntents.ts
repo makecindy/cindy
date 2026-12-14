@@ -125,12 +125,20 @@ export async function hydrateMobileOfflineInboxIntents(userId: string): Promise<
   }
   if (!trimmed) return;
   const epoch = writeEpoch;
+  const readSeq = writeSeq;
+  const sameOwner = () => epoch === writeEpoch && activeUserId === trimmed;
+  // Drain writes already queued; new user actions must not wait on this read.
+  await persistQueue;
+  if (!sameOwner()) return;
   const raw = await AsyncStorage.getItem(storageKeyForUser(trimmed)).catch(() => null);
-  if (epoch !== writeEpoch || activeUserId !== trimmed) return;
-  if (!raw) return;
+  if (!raw || !sameOwner()) return;
   try {
     const parsed = JSON.parse(raw) as { intents?: unknown };
-    replaceIntents([...intentsByKey.values(), ...normalizeOfflineInboxIntents(parsed?.intents)]);
+    const restored = normalizeOfflineInboxIntents(parsed?.intents).filter(({ deviceId, sessionId }) => {
+      // A user action during the read owns this key, even when it removed the row.
+      return (keyWriteSeq.get(offlineInboxIntentKey(deviceId, sessionId)) ?? 0) <= readSeq;
+    });
+    replaceIntents([...intentsByKey.values(), ...restored]);
   } catch {
   }
 }
