@@ -53,7 +53,7 @@ export type RevokeReceipt =
   | { status: 'pending_reconcile'; reason: 'cleanup_failed' }
   | { status: 'failed'; reason: 'marker_failed' | 'disconnected' | 'stale_connection' | 'unconfirmed' };
 
-type Revocation = { generation: string; targets: string[]; environment: string | null; pending: boolean };
+type Revocation = { completed?: string[]; generation: string; targets: string[]; environment: string | null; pending: boolean };
 
 function fingerprint(value: unknown): string {
   const data = JSON.stringify(value, (_, item) => item && typeof item === 'object' && !Array.isArray(item)
@@ -185,6 +185,7 @@ export class RemoteDaemonEdgeManager {
   private configGeneration = 0;
   private persisted: string | undefined;
   private readonly unconfirmedWrites = new Set<string>();
+  private get proof() { return path.join(this.daemon.store.paths.stateDir, 'edge-revocation-proof.json'); }
   private get journal() { return path.join(this.daemon.store.paths.stateDir, 'edge-revocation.json'); }
   private edgeGeneration = 0;
   private revokedControllersSnapshot: string[];
@@ -832,59 +833,90 @@ export class RemoteDaemonEdgeManager {
     }
   }
 
-  private readRevocation(): Revocation | undefined {
-    const stat = fs.lstatSync(this.journal, { throwIfNoEntry: false });
+  private readRecord(file: string): Revocation | undefined {
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
     if (!stat) return;
-    if (!stat.isFile() || stat.nlink !== 1 || stat.size > 8192) throw new Error('INVALID_REVOCATION');
-    const record: Revocation = JSON.parse(fs.readFileSync(this.journal, 'utf8'));
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size > 16384) throw new Error('INVALID_REVOCATION');
+    const record: Revocation = JSON.parse(fs.readFileSync(file, 'utf8'));
     const digest = (v: unknown) => typeof v === 'string' && /^[a-f0-9]{64}$/.test(v);
     if (!digest(record.generation) || typeof record.pending !== 'boolean' ||
+        (record.completed !== undefined && (!Array.isArray(record.completed) || record.completed.length > 64 || !record.completed.every(digest))) ||
         !Array.isArray(record.targets) || !record.targets.every(digest) ||
         !(record.environment === null || digest(record.environment))) throw new Error('INVALID_REVOCATION');
     return record;
   }
 
-  private publish(record: Revocation | null) {
+  private publish(file: string, record: Revocation | null) {
     if (record) {
-      const tmp = this.journal + '.' + randomUUID();
+      const tmp = file + '.' + randomUUID();
       const fd = fs.openSync(tmp, 'wx', 0o600);
       try {
         try { fs.writeFileSync(fd, JSON.stringify(record)); fs.fsyncSync(fd); }
         finally { fs.closeSync(fd); }
-        fs.renameSync(tmp, this.journal);
+        fs.renameSync(tmp, file);
       } catch (error) {
         fs.rmSync(tmp, { force: true });
         throw error;
       }
-    } else fs.unlinkSync(this.journal);
+    } else fs.unlinkSync(file);
     if (process.platform !== 'win32') {
-      const dir = fs.openSync(path.dirname(this.journal), 'r');
+      const dir = fs.openSync(path.dirname(file), 'r');
       try { fs.fsyncSync(dir); } finally { fs.closeSync(dir); }
     }
   }
 
+  private readRevocation(): Revocation | undefined {
+    const proof = this.readRecord(this.proof);
+    const marker = this.readRecord(this.journal);
+    if (proof?.pending) return proof;
+    if (marker?.pending) return marker;
+    return proof ?? marker;
+  }
+
+  async reconcileRequest(id: string): Promise<RevokeReceipt> {
+    try {
+      const record = this.readRevocation();
+      if (record?.completed?.includes(id)) return { status: 'confirmed' };
+      if (!record || record.generation !== id) return { status: 'failed', reason: 'unconfirmed' };
+      if (record.pending) await this.withConfigLock(() => this.reconcile(record));
+      return { status: 'confirmed' };
+    } catch {
+      return { status: 'failed', reason: 'unconfirmed' };
+    }
+  }
+
   private async reconcile(record: Revocation) {
-    const current = () => !this.disposed && this.readRevocation()?.generation === record.generation;
+    const current = () => {
+      const latest = this.readRevocation();
+      return !this.disposed && latest?.pending && latest.generation === record.generation;
+    };
+    if (!current()) {
+      if (this.readRecord(this.proof)?.completed?.includes(record.generation)) return;
+      throw new Error('REVOCATION_CHANGED');
+    }
     if (this.credentialStore) {
       const stored = await this.credentialStore.read();
       if (!current()) throw new Error('REVOCATION_CHANGED');
-      if (!stored || record.targets.includes(fingerprint(stored))) {
+      if (stored ? record.targets.includes(fingerprint(stored)) : !record.targets.length) {
         await this.credentialStore.clear();
         if (await this.credentialStore.read()) throw new Error('REVOCATION_UNCONFIRMED');
-      } else if (!record.targets.length) throw new Error('REVOCATION_UNIDENTIFIED');
+      } else if (stored && !record.targets.length) throw new Error('REVOCATION_UNIDENTIFIED');
     } else if (record.targets.length) throw new Error('REVOCATION_STORE_UNAVAILABLE');
     if (!current()) throw new Error('REVOCATION_CHANGED');
     this.unconfirmedWrites.clear();
     this.persisted = undefined;
-    this.publish(record.environment ? { ...record, targets: [], pending: false } : null);
+    const completed = [...new Set([...(record.completed ?? []), record.generation])].slice(-64);
+    const done = { generation: record.generation, environment: record.environment, targets: [], pending: false, completed };
+    this.publish(this.proof, done);
+    if (this.readRecord(this.journal)) this.publish(this.journal, record.environment ? done : null);
   }
 
-  revoke(reason: RemoteDaemonEdgeRevokeReason, connection = this.daemon.instanceId): Promise<RevokeReceipt> {
-    return this.requestCleanup(reason, false, connection);
+  revoke(reason: RemoteDaemonEdgeRevokeReason, connection = this.daemon.instanceId, revision?: number): Promise<RevokeReceipt> {
+    return this.requestCleanup(reason, false, revision === undefined ? undefined : fingerprint([connection, revision]));
   }
 
   private async requestCleanup(reason: RemoteDaemonEdgeRevokeReason, locked: boolean,
-    connection = this.daemon.instanceId): Promise<RevokeReceipt> {
+    id = fingerprint([this.daemon.instanceId, randomUUID()])): Promise<RevokeReceipt> {
     if (this.disposed) return { status: 'failed', reason: 'disconnected' };
     const generation = ++this.configGeneration;
     const config = this.activeConfig;
@@ -901,9 +933,17 @@ export class RemoteDaemonEdgeManager {
       const prior = this.readRevocation();
       const env = this.environmentConfig();
       const targets = [...new Set([...(prior?.targets ?? []), this.persisted, ...this.unconfirmedWrites].filter((v): v is string => !!v))];
-      record = { generation: fingerprint([this.daemon.instanceId, connection, generation, randomUUID()]), targets,
+      if (prior?.pending && prior.generation !== id) return { status: 'failed', reason: 'unconfirmed' };
+      record = prior?.pending ? prior : { generation: id, targets, completed: prior?.completed ?? [],
         environment: env ? this.environmentIdentity(env) : prior?.environment ?? null, pending: true };
-      this.publish(record);
+      if (!prior?.pending) {
+        try { this.publish(this.journal, record); }
+        catch {
+          this.publish(this.proof, record);
+          this.daemon.setEdgeIssue('revocation-unresolved');
+          return { status: 'pending_reconcile', reason: 'cleanup_failed' };
+        }
+      }
     } catch {
       this.daemon.setEdgeIssue('revocation-marker-failed');
       await remote;

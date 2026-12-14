@@ -1062,7 +1062,11 @@
     "mrCount_one": "{{count}} 個 MR",
     "prMrCount_one": "{{count}} 個 PR",
     "mrCount_other": "{{count}} 個 MR",
-    "prMrCount_other": "{{count}} 個 PR"
+    "prMrCount_other": "{{count}} 個 PR",
+    "pin": "置頂",
+    "unpin": "取消置頂",
+    "pinned": "已置頂",
+    "pinFailed": "未能變更夥伴的置頂狀態"
   },
   "companionProfile": {
     "avatar": "頭像",
