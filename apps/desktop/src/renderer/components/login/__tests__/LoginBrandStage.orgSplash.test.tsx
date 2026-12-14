@@ -77,7 +77,8 @@ describe('LoginBrandStage custom enterprise splash', () => {
       expect(hero.getAttribute('src')).toBe('sample.png');
       expect(hero.style.borderRadius).toBe('50%');
       fireEvent.error(hero);
-      expect(hero.getAttribute('src')).not.toBe('sample.png');
+      expect(hero.getAttribute('src')).toContain('hero.webp');
+      expect(hero.getAttribute('srcset')).toContain('hero@2x.webp');
     } finally { current.mockRestore(); }
   });
 

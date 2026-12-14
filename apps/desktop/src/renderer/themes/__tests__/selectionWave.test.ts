@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { hasMixedSelectionContext, selectionStrokes, watchSelectionWave } from '../selectionWave';
 
 describe('selection strokes', () => {
@@ -31,57 +31,115 @@ it('keeps native decoration when a selected subtree clips its own text', () => {
   root.remove();
 });
 
-it('redraws after the text panel resizes and releases its observers when disabled', () => {
-  const root = document.createElement('p');
-  root.textContent = 'selection';
-  document.body.append(root);
-  const range = document.createRange();
-  range.selectNodeContents(root);
-  let right = 80;
-  Object.defineProperty(range, 'getClientRects', {
-    value: () => [{ left: 4, top: 6, bottom: 20, right }],
-  });
+describe('selection overlay', () => {
   const selection = document.getSelection()!;
-  selection.removeAllRanges();
-  selection.addRange(range);
-  let onResize: (() => void) | undefined;
-  let pending: FrameRequestCallback | undefined;
+  let stop: () => void;
+  let root: HTMLElement;
+  let resize: () => void;
+  let paint: FrameRequestCallback;
   const disconnect = vi.fn();
-  vi.stubGlobal('ResizeObserver', class {
-    constructor(cb: () => void) { onResize = cb; }
-    observe() {}
-    disconnect = disconnect;
-  });
-  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {} }));
-  vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => { pending = cb; return 1; });
-  vi.stubGlobal('cancelAnimationFrame', vi.fn());
-  const stop = watchSelectionWave({ style: 'wavy-underline' }, 'currentColor');
-  try {
-    root.style.overflow = 'visible';
-    // jsdom has no layout. Give the ancestor clip the dimensions of the panel.
-    for (const el of [root, document.body]) {
-      el.style.overflowX = el.style.overflowY = 'visible';
-      el.style.writingMode = 'horizontal-tb';
-    }
-    pending!(0);
-    const overlay = document.querySelector('svg.z-raised');
-    expect(overlay).not.toBeNull();
-    const path = overlay!.querySelector('path')!;
-    const before = path.getAttribute('d');
-    right = 48;
-    onResize!();
-    pending!(16);
-    expect(path.getAttribute('d')).not.toBe(before);
-    stop();
-    expect(disconnect).toHaveBeenCalled();
-    expect(overlay!.isConnected).toBe(false);
-  } finally {
+
+  function mount() {
+    root = document.createElement('p');
+    root.textContent = 'selection';
+    document.body.append(root);
+    const range = document.createRange();
+    range.selectNodeContents(root);
+    const rects = vi.fn(() => [new DOMRect(4, 6, 96, 14)]);
+    Object.defineProperty(range, 'getClientRects', { value: rects });
+    selection.addRange(range);
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(cb: () => void) { resize = cb; }
+      observe() {}
+      disconnect = disconnect;
+    });
+    vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {} }));
+    vi.stubGlobal('requestAnimationFrame', vi.fn((cb: FrameRequestCallback) => { paint = cb; return 1; }));
+    vi.stubGlobal('cancelAnimationFrame', vi.fn());
+    const bounds = vi.spyOn(SVGElement.prototype, 'getBoundingClientRect')
+      .mockReturnValue(new DOMRect(0, 0, 200, 100));
+    stop = watchSelectionWave({ style: 'wavy-underline' }, 'currentColor');
+    return { rects, bounds };
+  }
+
+  afterEach(() => {
     stop();
     selection.removeAllRanges();
-    document.body.style.removeProperty('overflow-x');
-    document.body.style.removeProperty('overflow-y');
-    document.body.style.removeProperty('writing-mode');
     root.remove();
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
-  }
+  });
+
+  it('coalesces panel resizes and releases the token-layered overlay when disabled', () => {
+    const { rects } = mount();
+    paint(0);
+    const overlay = document.querySelector<SVGSVGElement>('svg.z-raised')!;
+    expect(overlay.style.zIndex).toBe('');
+    expect(overlay.style.pointerEvents).toBe('none');
+    const path = overlay.querySelector('path')!;
+    const before = path.getAttribute('d');
+    rects.mockReturnValue([new DOMRect(12, 6, 36, 14)]);
+    resize();
+    resize();
+    expect(requestAnimationFrame).toHaveBeenCalledTimes(2);
+    paint(16);
+    expect(path.getAttribute('d')).not.toBe(before);
+    expect(rects).toHaveBeenCalledTimes(2);
+    stop();
+    expect(disconnect).toHaveBeenCalled();
+    expect(overlay.isConnected).toBe(false);
+    expect(document.documentElement.dataset.themeSelectionWave).toBeUndefined();
+  });
+
+  it('stays in the app stacking context beneath in-app popovers and body portals', () => {
+    mount();
+    const host = document.createElement('div');
+    host.id = 'root';
+    document.body.append(host);
+    host.append(root);
+    const range = selection.getRangeAt(0);
+    range.selectNodeContents(root);
+    try {
+      paint(0);
+      expect(host.querySelector(':scope > svg.z-raised')).not.toBeNull();
+      expect(document.querySelector('body > svg.z-raised')).toBeNull();
+    } finally {
+      host.remove();
+    }
+  });
+
+  it('clips the entire stroke and pressure tip to the scaled client area, excluding borders and scrollbars', () => {
+    mount();
+    root.style.overflowX = root.style.overflowY = 'auto';
+    vi.spyOn(root, 'getBoundingClientRect').mockReturnValue(new DOMRect(16, 2, 100, 40));
+    for (const [key, value] of Object.entries({
+      offsetWidth: 50, offsetHeight: 20, clientLeft: 2, clientTop: 4, clientWidth: 30, clientHeight: 5,
+    })) Object.defineProperty(root, key, { value });
+    paint(0);
+    const overlay = document.querySelector<SVGSVGElement>('svg.z-raised')!;
+    expect(overlay.style.clipPath).toBe('inset(10% 60% 80% 10%)');
+    expect(overlay.querySelector('path')!.getAttribute('d')).toMatch(/^M20\.0 .*L80\.0 /);
+  });
+
+  it('maps viewport coordinates to the zoomed overlay and repaints on ancestor style changes', async () => {
+    const { bounds } = mount();
+    paint(0);
+    const overlay = document.querySelector('svg.z-raised')!;
+    expect(overlay.getAttribute('viewBox')).toBe('0 0 200 100');
+    bounds.mockReturnValue(new DOMRect(10, 5, 250, 125));
+    root.style.transform = 'scale(1.25)';
+    await Promise.resolve();
+    expect(requestAnimationFrame).toHaveBeenCalledTimes(2);
+    paint(16);
+    expect(overlay.getAttribute('viewBox')).toBe('10 5 250 125');
+    expect(overlay.getAttribute('preserveAspectRatio')).toBe('none');
+  });
+
+  it.each(['menu', 'dialog'])('retains native selection inside a %s', role => {
+    mount();
+    root.setAttribute('role', role);
+    paint(0);
+    expect(document.querySelector('svg.z-raised')).toBeNull();
+    expect(document.documentElement.dataset.themeSelectionWave).toBeUndefined();
+  });
 });
