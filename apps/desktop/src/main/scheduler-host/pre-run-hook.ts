@@ -99,7 +99,6 @@ function localAccountHome(envHome: string | undefined): string | undefined {
     const home = os.userInfo().homedir;
     if (path.isAbsolute(home) && home === path.resolve(home) && home !== '/' && !home.includes(path.delimiter)) return home;
   } catch {
-    // Account lookup can fail. Never substitute a hook-provided HOME for the account directory.
   }
   return undefined;
 }
