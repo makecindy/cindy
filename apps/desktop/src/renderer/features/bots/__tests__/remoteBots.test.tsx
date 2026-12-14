@@ -767,6 +767,50 @@ it('commits a revocation while the device directory is unavailable', async () =>
   } finally { vi.useRealTimers(); }
 });
 
+it.each(['main', 'secondary'] as const)('handles a revocation while the first read snapshot is loading in the %s window', async (windowRole) => {
+  stopReads();
+  resetBotReadStateForTests();
+  h.devices = null;
+  if (windowRole === 'secondary') window.history.replaceState({}, '', '/?secondaryWindow=1');
+  const key = `cindy.remoteBots.v1.${h.owner}`;
+  window.localStorage.setItem(key, JSON.stringify(['a', 'b'].map(deviceId => ({
+    id: 'same-bot', deviceId, deviceName: deviceId, name: 'Writer',
+    avatar: '', avatarColor: '', description: '', preview: '', activityAt: 100,
+  }))));
+  const storedDevices = () => JSON.parse(window.localStorage.getItem(key) ?? '[]').map((bot: { deviceId: string }) => bot.deviceId);
+  const setItem = vi.spyOn(Storage.prototype, 'setItem');
+  const readState = reads.bridge.botReadState;
+  let releaseSnapshot!: () => void;
+  const held = new Promise<void>(resolve => { releaseSnapshot = resolve; });
+  const read = vi.spyOn(reads.bridge, 'botReadState').mockImplementationOnce(async request => {
+    await held;
+    return readState(request);
+  });
+
+  vi.useFakeTimers();
+  try {
+    stopReads = startBotReadStateSync();
+    const { result, unmount } = renderHook(useRoster);
+    await act(async () => {});
+    expect(read.mock.calls[0]?.[0].action).toBe('snapshot');
+    expect(getBotReadStateSyncStatus().phase).toBe('loading');
+    expect(result.current.map(bot => bot.deviceId)).toEqual(['a', 'b']);
+
+    act(() => revokedDevicesStore.markRevoked('a'));
+    expect(result.current.map(bot => bot.deviceId)).toEqual(['b']);
+    expect(storedDevices()).toEqual(['a', 'b']);
+    expect(setItem).not.toHaveBeenCalled();
+
+    await act(async () => { releaseSnapshot(); await readStateSettled(); });
+    unmount();
+    expect({ devices: storedDevices(), writes: setItem.mock.calls.filter(([written]) => written === key).length })
+      .toEqual(windowRole === 'main' ? { devices: ['b'], writes: 1 } : { devices: ['a', 'b'], writes: 0 });
+  } finally {
+    releaseSnapshot();
+    vi.useRealTimers();
+  }
+});
+
 it.each(['switch', 'logout', 'new generation'] as const)('cancels a queued roster cache write on %s', async (boundary) => {
   const previous = h.owner;
   h.devices = [host('a')];

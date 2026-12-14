@@ -26,6 +26,7 @@ let owner: string | null = null;
 let snapshot: RemoteBot[] = [];
 let cindyIds = new Set<string>();
 let cacheWriteTimer: ReturnType<typeof setTimeout> | undefined;
+let pendingImmediateWriteOwner: DataOwnerGeneration | undefined;
 let lastSaved: string | undefined;
 const listeners = new Set<() => void>();
 const publish = (next: RemoteBot[]) => {
@@ -50,11 +51,18 @@ function queueCacheWrite(dataOwner: DataOwnerGeneration, immediate = false): voi
   cancelCacheWrite();
   if (isSecondaryWindow()) return;
   const key = CACHE_PREFIX + targetOwner;
+  const writeImmediately = immediate || (pendingImmediateWriteOwner !== undefined
+    && isDataOwnerGenerationCurrent(pendingImmediateWriteOwner));
   const write = () => {
     cacheWriteTimer = undefined;
     if (owner !== targetOwner || !isDataOwnerGenerationCurrent(dataOwner) || isSecondaryWindow()) return;
     const status = getBotReadStateSyncStatus();
-    if (status.phase !== 'ready' || status.corruptSources.includes(key)) return;
+    if (status.phase !== 'ready') {
+      if (writeImmediately) pendingImmediateWriteOwner = dataOwner;
+      return;
+    }
+    pendingImmediateWriteOwner = undefined;
+    if (status.corruptSources.includes(key)) return;
     try {
       const value = JSON.stringify(snapshot
         .filter(bot => !revokedDevicesStore.has(bot.deviceId))
@@ -69,7 +77,7 @@ function queueCacheWrite(dataOwner: DataOwnerGeneration, immediate = false): voi
       lastSaved = value;
     } catch { }
   };
-  if (immediate) write();
+  if (writeImmediately) write();
   else cacheWriteTimer = setTimeout(write, CACHE_WRITE_DELAY_MS);
 }
 
@@ -136,6 +144,7 @@ export function useRemoteBotSync(): void {
     const updateRoster = (next: RemoteBot[], immediate = false) => publishRoster(next, dataOwner, immediate);
     if (owner !== nextOwner) {
       cancelCacheWrite();
+      pendingImmediateWriteOwner = undefined;
       owner = nextOwner;
       lastSaved = undefined;
       cindyIds = new Set();
