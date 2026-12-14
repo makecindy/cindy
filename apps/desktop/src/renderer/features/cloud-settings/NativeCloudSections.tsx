@@ -67,6 +67,7 @@ import type {
 type Props = {
   tab: CloudSettingsTab;
   active?: boolean;
+  modelsReadOnly?: boolean;
   deviceId: string;
   name: string;
   states: Partial<Record<CloudSettingsDomain, CloudSettingsState>>;
@@ -578,7 +579,7 @@ export function NativeCloudSections(props: Props) {
               state={s('subagentModel')}
               deviceId={deviceId}
               disabled={disabled}
-              attempt={confirmSave}
+              attempt={props.modelsReadOnly ? undefined : confirmSave}
             />,
           )}
         {unreadableHere(['auxiliaryModel'], 'settings-search-target-personalization-auxiliary-models')}
@@ -589,7 +590,7 @@ export function NativeCloudSections(props: Props) {
               headingStatus={keptStatus(['auxiliaryModel'])}
               state={s('auxiliaryModel')}
               disabled={disabled}
-              attempt={confirmSave}
+              attempt={props.modelsReadOnly ? undefined : confirmSave}
             />,
           )}
         {unreadableHere(['terminal'], 'settings-search-target-personalization-terminal-shell')}
