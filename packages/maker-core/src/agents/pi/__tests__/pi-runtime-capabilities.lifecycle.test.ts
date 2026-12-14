@@ -407,6 +407,24 @@ describe('Pi runtime capability lifecycle', () => {
     await Promise.all([first.close(), second.close()]);
   });
 
+  it('checks the final rewind dispatch after the message lookup and before fork', async () => {
+    const handle = await new PiAgent(deps()).startSession({ sessionId: 's1', workingDir: cwd, model: 'm' });
+    const commands = () => captured.instances.flatMap(instance => instance.requests.map(request => request.type))
+      .filter(type => type === 'get_fork_messages' || type === 'fork');
+    try {
+      const rewind = (guard: () => void) => handle.commitRewindFiles!('', '', { tailTurnsToDrop: 1 }, guard);
+      await expect(rewind(() => {
+        expect(commands()).toEqual(['get_fork_messages']);
+        throw Error('writer changed');
+      })).rejects.toThrow('writer changed');
+      expect(commands()).toEqual(['get_fork_messages']);
+      const guard = vi.fn();
+      await rewind(guard);
+      expect(guard).toHaveBeenCalledTimes(1);
+      expect(commands()).toEqual(['get_fork_messages', 'get_fork_messages', 'fork']);
+    } finally { await handle.close(); }
+  });
+
   it('clears the old catalog immediately when rewind changes runtime identity', async () => {
     captured.catalogs.s1 = catalog('skill:before-failed-rewind');
     const failedHandle = await new PiAgent(deps()).startSession({ sessionId: 's1', workingDir: cwd, model: 'm' });

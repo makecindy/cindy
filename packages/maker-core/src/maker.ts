@@ -1,3 +1,4 @@
+import { withProjectCheckout } from './agents/shared/project-checkout.js';
 import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -142,6 +143,7 @@ interface SessionCreationObserver {
 }
 
 export interface CreateSessionOptions extends StartSessionOptions {
+  creationSource?: 'scheduler';
   preserveStartupStoppedError?: boolean;
   hostStartupPreferences?: SessionStartupPreferences;
   agentKind: EngineKind;
@@ -679,7 +681,7 @@ export class Maker {
     });
 
     const startedAt = Date.now();
-    const { preserveStartupStoppedError, ...startOpts }: CreateSessionOptions = { ...opts };
+    const { preserveStartupStoppedError, creationSource, ...startOpts }: CreateSessionOptions = { ...opts };
     const notifyStartFailed = async (
       stage: SessionStartFailureContext['stage'],
       error: unknown,
@@ -726,20 +728,25 @@ export class Maker {
         throw error;
       }
     }
-    if (this.lifecycleHooks.onBeforeStart) {
+    const runBeforeStartHook = async (workingDir: string, remoteHostId: string | undefined, signal?: AbortSignal) => {
+      if (!this.lifecycleHooks.onBeforeStart) return;
       try {
         await this.lifecycleHooks.onBeforeStart({
           agentKind: opts.agentKind,
-          workingDir: startOpts.workingDir,
-          ...(opts.remoteHostId ? { remoteHostId: opts.remoteHostId } : {}),
+          workingDir,
+          ...(remoteHostId ? { remoteHostId } : {}),
         });
       } catch (err) {
+        signal?.throwIfAborted();
         this.logger.warn('lifecycleHooks.onBeforeStart threw; continuing session startup', {
           sessionId: id,
-          workingDir: startOpts.workingDir,
+          workingDir,
           error: String(err),
         });
       }
+    };
+    if (this.lifecycleHooks.onBeforeStart && !startOpts.imProjectQuery?.snapshot) {
+      await runBeforeStartHook(startOpts.workingDir, opts.remoteHostId);
     }
     if (opts.agentKind === 'codex' && this.voidedCodexHistoryMarkers.delete(id)) {
       startOpts.codexHistoryHasProductPrompt = false;
@@ -764,6 +771,7 @@ export class Maker {
     const sessionInstanceId = generateSessionId();
     let codexThreadClaim: CodexThreadClaimLease | null = null;
     let handle: AgentSessionHandle;
+    let registerSessionForCheckout: ((session: Session) => void) | undefined;
     let agentStartAttempted = false;
     const nativeOwner: NativeSessionOwner = {
       agentKind: opts.agentKind, providerId: startOpts.providerId, sdkSessionId: startOpts.resumeSessionId,
@@ -785,6 +793,10 @@ export class Maker {
       signal?.throwIfAborted();
       if (nativeOwner.agentKind !== 'acp' && nativeOwner.providerId?.startsWith('acp-plugin:')) {
         throw new Error('A plugin provider requires its own engine');
+      }
+      if (startOpts.imProjectQuery && (!startOpts.readOnlyTools || startOpts.reviewMode || startOpts.botRuntimeProfile ||
+        startOpts[LOCAL_AGENT_CLIENT])) {
+        throw new AgentStartupStoppedError(new Error('Project queries require an isolated read-only runtime'));
       }
       if (startOpts.readOnlyTools && (startOpts.agentDeviceId || startOpts.remoteHostId || startOpts.deviceHosted
         || opts.agentKind === 'acp')) {
@@ -827,15 +839,50 @@ export class Maker {
             onInvalidResumeSession,
           },
         });
-      } else handle = await (agent ?? this.requireAgent(opts.agentKind)).startSession({
-        ...startOpts,
-        sessionId: id,
-        sessionInstanceId,
-        isNewMakerTask: opts.agentKind === 'pi'
-          ? async () => !opts.id || (await this.storage.get(id)) === null
-          : undefined,
-        onInvalidResumeSession,
-      });
+      } else {
+        const engine = agent ?? this.requireAgent(opts.agentKind);
+        const launch: StartSessionOptions = {
+          ...startOpts,
+          sessionId: id,
+          sessionInstanceId,
+          isNewMakerTask: opts.agentKind === 'pi'
+            ? async () => !opts.id || (await this.storage.get(id)) === null
+            : undefined,
+          onInvalidResumeSession,
+        };
+        const query = startOpts.imProjectQuery;
+        let sessionForCheckout: Session | undefined;
+        if (query?.snapshot) {
+          registerSessionForCheckout = (session) => { sessionForCheckout = session; };
+          const startReadOnly = (previous?: AgentSessionHandle, changes?: Partial<StartSessionOptions>) => engine.startSession({
+            ...launch,
+            ...(previous?.model ? { model: previous.model } : {}),
+            ...changes,
+            extraDirs: [],
+            writableDirs: [],
+            ...(previous ? {
+              resumeSessionId: previous.id && !previous.id.startsWith('<') ? previous.id : launch.resumeSessionId,
+              isNewMakerTask: previous.id && !previous.id.startsWith('<') ? undefined : launch.isNewMakerTask,
+            } : {}),
+          });
+          const initial = await startReadOnly();
+          handle = withProjectCheckout(initial, query, async (previous, activationSignal, changes) => {
+            await runBeforeStartHook(launch.workingDir, launch.remoteHostId, activationSignal);
+            activationSignal.throwIfAborted();
+            return engine.startSession({
+              ...launch, model: previous.model || launch.model, ...changes, readOnlyTools: undefined, imProjectQuery: undefined,
+              resumeSessionId: previous.id && !previous.id.startsWith('<') ? previous.id : undefined,
+              isNewMakerTask: undefined,
+            });
+          }, this.lifecycleHooks.beforeTurn
+            ? async (continuationSignal) => {
+                if (sessionForCheckout) await this.lifecycleHooks.beforeTurn!(sessionForCheckout, continuationSignal);
+              }
+            : undefined, startReadOnly);
+        } else {
+          handle = await engine.startSession(launch);
+        }
+      }
       handle = withFastModePolicy(handle, startOpts.fastModePolicy);
     } catch (error) {
       codexThreadClaim?.release();
@@ -973,6 +1020,7 @@ export class Maker {
           permissionMode: opts[LOCAL_AGENT_CLIENT] ? 'ask' : opts.permissionMode,
           fastMode: opts.fastMode,
           ...(typeof opts.planMode === 'boolean' ? { planMode: opts.planMode } : {}),
+          ...(creationSource === 'scheduler' ? { creationSource } : {}),
           reviewMode: opts.reviewMode,
           parentSessionId: opts.parentSessionId,
           remoteHostId: opts.remoteHostId,
@@ -1111,6 +1159,7 @@ export class Maker {
       sessionInstanceId,
       agentKind: meta.agentKind,
       workDir: startOpts.workingDir,
+      imProjectQuery: startOpts.imProjectQuery,
       projectDir: meta.projectDir,
       workspaceKind: meta.workspaceKind,
       handle,
@@ -1141,6 +1190,7 @@ export class Maker {
       isHostShuttingDown: () => this.shutdownStarted,
       startupUserPromptGeneration: localUserPromptGeneration,
     });
+    registerSessionForCheckout?.(session);
 
     const deferredSdkSessionCommit: DeferredSdkSessionCommit | undefined =
       opts.agentKind === 'claude-code' && startOpts.agentDeviceId ? {} : undefined;

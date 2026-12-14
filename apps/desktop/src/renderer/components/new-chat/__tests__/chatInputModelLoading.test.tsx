@@ -26,6 +26,7 @@ import {
 import { NEW_MAKER_DRAFT_KEY, remoteNewMakerDraftKey } from '@/features/cc-agent/newMakerDraftKeys';
 import { stripDraftProjectMentions } from '@/features/cc-agent/lib/draftProjectMentions';
 import { peekComposerSubmitRequest, requestComposerSubmit, takeComposerSubmitRequest } from '@/lib/composerActionsBus';
+import { hasPendingAgentSwitchOperation } from '@/lib/agentSwitchCoordinator';
 import { buildCreateOptsForCurrentSession, makerChatStore } from '@/lib/makerChatStore';
 import { getToastSnapshot, toast } from '@/lib/toast';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -50,6 +51,7 @@ const h = vi.hoisted(() => ({ t: (key: string, _options?: Record<string, unknown
   cancel: vi.fn().mockResolvedValue(undefined),
   setModel: vi.fn(), selectModel: undefined as ModelSelectorProps['onModelChange'] | undefined, selectEffort: undefined as string | null | undefined, selectEffortChange: undefined as ModelSelectorProps['onEffortChange'] | undefined, selectPermissionMode: undefined as undefined | ((mode: string) => Promise<void> | void), remoteProviders: [] as ProviderView[],
   setThinkingEnabled: vi.fn(), selectThinking: undefined as undefined | ((enabled: boolean) => void | boolean | Promise<void | boolean>), thinkingValue: undefined as boolean | undefined,
+  selectProvider: undefined as ModelSelectorProps['onProviderChange'],
   selectFast: undefined as ModelSelectorProps['onFastModeChange'],
   switchSessionAgent: vi.fn(),
   localProviders: [] as ProviderView[],
@@ -112,6 +114,7 @@ vi.mock('../ModelSelector', async (original) => {
     const { modelId, onModelChange, onEffortChange, disabled, effort, sshCodex, onThinkingChange, thinkingEnabled } = props;
     h.sshCodex = sshCodex;
     h.selectModel = onModelChange;
+    h.selectProvider = props.onProviderChange;
     h.selectEffort = effort;
     h.selectEffortChange = onEffortChange;
     h.selectThinking = onThinkingChange;
@@ -162,7 +165,7 @@ vi.mock('@/voice-input/useVoiceInput', () => ({ useVoiceInput: (editor: Editor |
   h.editor = editor;
   return { state: h.processing ?? (h.listening ? 'listening' : 'idle'), isListening: h.listening, isBusy: h.listening || h.processing !== null, draftText: h.voiceDraftText, start: vi.fn(), stop: h.stop, cancel: h.cancel };
 } }));
-vi.mock('@/hooks/useProviders', () => ({ useProviders: () => ({ providers: h.localProviders, loading: false }) }));
+vi.mock('@/hooks/useProviders', () => ({ useProviders: () => ({ providers: h.localProviders, providerOrder: [], loading: false }) }));
 vi.mock('@/hooks/useDeviceProviders', () => ({
   useDeviceProviders: () => ({ providers: h.deviceProviders, loading: false, unsupported: false }),
   prefetchDeviceProviders: vi.fn(),
@@ -215,6 +218,28 @@ const props = {
   vendorKey: 'codex' as const, deviceLinkDeviceId: 'test-host', attachmentState: attachments,
   hideRuntimeControls: true, showFolderPicker: false, disableAutofocus: true,
 };
+
+it('opens the IM takeover recovery picker without exposing a composer or sending a message', async () => {
+  const onSend = vi.fn();
+  const closed = vi.fn();
+  const sessionId = 'takeover-model-recovery';
+  h.localProviders = [sshNativeCodexProvider([sshModel('gpt-6-astra')])];
+  h.renderRealModelSelector = true;
+  try {
+    const view = render(<ChatInput {...props} sessionId={sessionId} initialModel="gpt-6-astra"
+      initialProviderId="openai" deviceLinkDeviceId={null} hideRuntimeControls={false}
+      modelPickerOnly modelPickerRequest={1} onModelPickerIdleClose={closed} onSend={onSend} />);
+    const trigger = view.container.querySelector<HTMLButtonElement>('button[aria-haspopup="listbox"]')!;
+    await waitFor(() => expect(trigger?.getAttribute('aria-expanded')).toBe('true'));
+    expect(view.container.querySelector('[data-chat-input-root], [contenteditable="true"]')).toBeNull();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    await waitFor(() => expect(closed).toHaveBeenCalledTimes(1));
+    expect(onSend).not.toHaveBeenCalled();
+  } finally {
+    cleanup();
+    h.renderRealModelSelector = false;
+  }
+});
 
 it.each(['reopen', 'browser comment', 'confirmed edit', 'rejected edit', 'remote push'] as const)(
   'keeps the staged copy out of the mounted editor and ordinary saves: %s', async action => {
@@ -3241,3 +3266,84 @@ describe('permission mode shortcut feedback', () => {
     }
   });
 });
+
+function mockSwitchTransport(invoke: (device: string, channel: string) => Promise<unknown>) {
+  const link = new Proxy(api.deviceLink, {
+    get: (target, key) => key === 'invoke' ? invoke : Reflect.get(target, key),
+  });
+  window.electronAPI = new Proxy(api, {
+    get: (target, key) => key === 'deviceLink' ? link : Reflect.get(target, key),
+  });
+}
+
+it.each(['current', 'legacy', 'baseline', 'current-source', 'legacy-source'])(
+  'does not send an unconfirmed model while switching via %s',
+  async (mode) => {
+    const reply = Promise.withResolvers<unknown>();
+    const started = vi.fn();
+    mockSwitchTransport(async (_, channel) => {
+      if (channel === 'maker:set-model' || channel === 'maker:switch-session-agent') {
+        started(channel);
+        return reply.promise;
+      }
+      return null;
+    });
+    h.remoteProviders = [sshNativeCodexProvider([sshModel('old'), sshModel('next')])];
+    h.deviceCapabilities = {
+      supportsSessionAgentSwitch: !mode.startsWith('legacy'), supportsSessionAgentSwitchCas: true,
+    } as AgentCapabilities;
+    const onSend = vi.fn().mockResolvedValue(true);
+    const id = 'immediate-send-' + mode;
+    let change: Promise<unknown> | undefined;
+    try {
+      render(<ChatInput {...props} sessionId={id} sessionOrcaRole={null} initialModel="old"
+        initialProviderId="openai" initialEffort="low" hideRuntimeControls={false} onSend={onSend} />);
+      await waitFor(() => expect(h.editor).not.toBeNull());
+      await act(async () => { h.editor!.commands.setContent('<p>send</p>'); });
+      if (mode !== 'baseline') {
+        act(() => {
+          change = Promise.resolve(mode.endsWith('-source')
+            ? h.selectProvider!('openai', 'next', 'low', false) : h.selectModel!('next'));
+        });
+        await waitFor(() => expect(started).toHaveBeenCalledWith(
+          mode.startsWith('legacy') ? 'maker:set-model' : 'maker:switch-session-agent',
+        ));
+      }
+      const send = screen.getByRole('button', { name: 'newChat.sendButton.send' });
+      await act(async () => { fireEvent.click(send); });
+      expect(onSend.mock.calls.map(call => call[1])).toEqual(mode === 'baseline' ? ['old'] : []);
+    } finally {
+      h.deviceCapabilities = null;
+      await act(async () => {
+        reply.resolve({ switched: false, deferred: false, sameEngineSuperseded: true, superseded: true });
+        await change;
+      });
+    }
+    expect(hasPendingAgentSwitchOperation(id)).toBe(false);
+  },
+);
+
+it.each(['equal', 'clear', 'cancel', 'other-session', 'unrelated', 'fresh'])(
+  'respects newer intent pushes during session restoration (%s)',
+  async (event) => {
+    const sessionId = 'restore-intent-' + event;
+    const intent = { targetAgentKind: 'codex', model: 'current', providerId: 'openai' };
+    const read = Promise.withResolvers<unknown>();
+    const pending = vi.fn(() => read.promise);
+    mockSwitchTransport(async (_, channel) => channel === 'maker:get-session-agent-switch-intent' ? pending() : null);
+    if (event === 'equal') makerChatStore.mirrorSessionFields(sessionId, { agentSwitchIntent: intent });
+    render(<ChatInput {...props} sessionId={sessionId} sessionOrcaRole={null} initialModel="old" initialProviderId="openai" onSend={vi.fn()} />);
+    await waitFor(() => expect(pending).toHaveBeenCalled());
+    await act(async () => {
+      if (event === 'equal') makerChatStore.mirrorSessionFields(sessionId, { agentSwitchIntent: intent });
+      if (event === 'clear') makerChatStore.mirrorSessionFields(sessionId, { agentSwitchIntent: null });
+      if (event === 'cancel') makerChatStore.mirrorSessionFields(sessionId, { agentSwitchIntentCanceled: true });
+      if (event === 'unrelated') makerChatStore.mirrorSessionFields(sessionId, { fastMode: false });
+      if (event === 'other-session') makerChatStore.mirrorSessionFields('other', { agentSwitchIntentCanceled: true });
+      read.resolve({ ...intent, model: 'remote' });
+      await read.promise;
+    });
+    const expected = event === 'equal' ? 'current' : event === 'cancel' || event === 'clear' ? null : 'remote';
+    expect(makerChatStore.getAgentSwitchIntent(sessionId)?.model ?? null).toBe(expected);
+  },
+);

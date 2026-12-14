@@ -55,9 +55,6 @@ export async function setUserPrompt(next: string, expected: string, isCurrent: (
     if ((localStorage.getItem(key) ?? '') !== expected) return 'conflict' as const;
     localStorage.setItem(key, next);
     if (localStorage.getItem(key) !== next) throw new Error('USER_PROMPT_NOT_SAVED');
-    if (next !== expected) {
-      void window.electronAPI?.userPromptRuntime?.mutated().catch(() => {});
-    }
     subscribers.forEach((cb) => cb(next));
     return 'saved' as const;
   });

@@ -1,5 +1,7 @@
 import fs from 'node:fs/promises';
+import { lstatSync, renameSync, rmdirSync, type BigIntStats } from 'node:fs';
 import path from 'node:path';
+import { pinDirectory } from './utils/pinnedDirectory.js';
 import { captureDirectory } from './cindy-files/localFileActionsCore.js';
 import type { ControlResult } from '@cindy/mcps';
 import { isIpcErrorCode } from '../shared/ipc-errors.js';
@@ -41,55 +43,74 @@ export function suggestProjectFolderName(title: string | null): string {
   return name && !WINDOWS_RESERVED_NAME.test(name) ? name : '';
 }
 
-async function moveEntry(from: string, to: string, check: () => void): Promise<void> {
+interface MovedEntry {
+  from: string;
+  to: string;
+  identity: BigIntStats;
+  copied: boolean;
+}
+
+function checkEntry(file: string, identity: BigIntStats) {
+  const entry = lstatSync(file, { bigint: true });
+  if (!identity.ino || entry.dev !== identity.dev || entry.ino !== identity.ino || entry.birthtimeNs !== identity.birthtimeNs)
+    throwIpcError('PRECONDITION_FAILED', 'Task entry changed.');
+}
+
+async function copyAcrossVolumes(from: string, to: string, check: () => void) {
   check();
-  try {
-    await fs.rename(from, to);
-    return;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error;
-  }
-  try {
-    check();
-    await fs.cp(from, to, {
-      filter: () => { check(); return true; },
-      recursive: true,
-      errorOnExist: true,
-      force: false,
-      preserveTimestamps: true,
-      verbatimSymlinks: true,
-    });
-  } catch (error) {
-    check();
-    await fs.rm(to, { recursive: true, force: true });
-    throw error;
-  }
-  check();
-  await fs.rm(from, { recursive: true, force: true }).catch((error: NodeJS.ErrnoException) => {
-    log.warn('moved entry left a source copy behind', { code: error.code });
+  await fs.cp(from, to, {
+    filter: () => { check(); return true; },
+    recursive: true,
+    errorOnExist: true,
+    force: false,
+    preserveTimestamps: true,
+    verbatimSymlinks: true,
   });
 }
 
-async function restoreEntries(from: string, to: string, names: readonly string[], check: () => void): Promise<void> {
-  for (const name of [...names].reverse()) {
-    await moveEntry(path.join(from, name), path.join(to, name), check).catch((error: NodeJS.ErrnoException) => {
-      log.warn('could not move an entry back after a failed project creation', { code: error.code });
-    });
-  }
-}
-
-async function moveEntries(source: string, target: string, check: () => void): Promise<string[]> {
-  const moved: string[] = [];
+async function moveEntry(from: string, to: string, check: () => void): Promise<MovedEntry> {
+  check();
+  const identity = lstatSync(from, { bigint: true });
   try {
-    for (const name of await fs.readdir(source)) {
-      await moveEntry(path.join(source, name), path.join(target, name), check);
-      moved.push(name);
-    }
+    await fs.rename(from, to);
+    return { from, to, identity, copied: false };
   } catch (error) {
-    await restoreEntries(target, source, moved, check);
+    if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error;
+  }
+  const checkSource = () => { check(); checkEntry(from, identity); };
+  try {
+    await copyAcrossVolumes(from, to, checkSource);
+  } catch (error) {
+    checkSource();
+    await fs.rm(to, { recursive: true, force: true });
     throw error;
   }
-  return moved;
+  checkSource();
+  const copy = lstatSync(to, { bigint: true });
+  await fs.rm(from, { recursive: true, force: true }).catch((error: NodeJS.ErrnoException) => {
+    log.warn('moved entry left a source copy behind', { code: error.code });
+  });
+  return { from, to, identity: copy, copied: true };
+}
+
+async function restoreEntries(moved: MovedEntry[], check: () => void) {
+  for (const { from, to, identity, copied } of moved.reverse()) {
+    try {
+      const verify = () => { check(); checkEntry(to, identity); };
+      verify();
+      if (lstatSync(from, { bigint: true, throwIfNoEntry: false }))
+        throwIpcError('ALREADY_EXISTS', 'Task entry already exists.');
+      if (copied) {
+        await copyAcrossVolumes(to, from, verify);
+        verify();
+        await fs.rm(to, { recursive: true });
+      } else {
+        renameSync(to, from);
+      }
+    } catch (error) {
+      log.warn('could not move an entry back after a failed project creation', { code: (error as NodeJS.ErrnoException).code });
+    }
+  }
 }
 
 function unwrap<T extends object>(result: ControlResult<T, string>): T {
@@ -110,7 +131,9 @@ export interface CreateProjectFromTaskDeps {
   assertMovable(sessionId: string): Promise<void>;
   isManagedDialogueWorkspace(workingDir: string): boolean;
   validateProjectDirectory(directory: string): Promise<ControlResult<{ workingDir: string }, string>>;
-  registerProject(sessionId: string, directory: string, check?: () => void): Promise<ControlResult<{ workingDir: string }, string>>;
+  registerProject(sessionId: string, directory: string, check?: () => void): Promise<
+    ControlResult<{ workingDir: string }, string> & { writeDispatched?: boolean }
+  >;
   hideProject(directory: string, check?: () => void): Promise<void>;
   moveTask(sessionId: string, directory: string, check?: () => void): Promise<ControlResult<CreateProjectFromTaskResult['session'], string>>;
 }
@@ -128,7 +151,8 @@ export async function createProjectFromTask(
   const name = validateProjectFolderName(input.name);
   const parent = captureDirectory(input.parentDir);
   let pinned = parent, child: typeof parent | undefined, sourceIdentity: typeof parent | undefined;
-  const check = () => { scope?.assertCurrent(); parent.check(); pinned.check(); child?.check(); sourceIdentity?.check(); };
+  const checkDirectories = () => { parent.check(); pinned.check(); child?.check(); sourceIdentity?.check(); };
+  const check = () => { scope?.assertCurrent(); checkDirectories(); };
   check();
   return deps.withTaskLock(input.sessionId, async () => {
     check();
@@ -153,23 +177,42 @@ export async function createProjectFromTask(
       if (code === 'ENOENT') throwIpcError('PRECONDITION_FAILED', 'The project location is unavailable.');
       throw error;
     }
-    check();
+    checkDirectories();
     child = captureDirectory(target);
-    let moved: string[] = [];
+    const moved: MovedEntry[] = [];
+    let taskPin: ReturnType<typeof pinDirectory> | undefined;
+    let projectPin: ReturnType<typeof pinDirectory> | undefined;
+    let registrationUnconfirmed = false;
     let registered: string | null = null;
     let movingTask = false;
     try {
+      check();
       const { workingDir } = unwrap(await deps.validateProjectDirectory(target));
       check();
-      if (source) moved = await moveEntries(source, target, check);
+      if (sourceIdentity) {
+        lstatSync(sourceIdentity.physical, { bigint: true });
+        taskPin = pinDirectory(sourceIdentity.physical, sourceIdentity.physical, { allowChildChanges: true });
+        projectPin = pinDirectory(pinned.physical, child.physical, { allowChildChanges: true });
+        check();
+        for (const name of await fs.readdir(taskPin.path)) {
+          const entry = await moveEntry(path.join(taskPin.path, name), path.join(projectPin.path, name), check);
+          moved.push(entry);
+          check();
+          checkEntry(entry.to, entry.identity);
+        }
+      }
       check();
-      registered = unwrap(await deps.registerProject(input.sessionId, workingDir, ...(scope ? [check] : []))).workingDir;
+      registrationUnconfirmed = true;
+      const result = await deps.registerProject(input.sessionId, workingDir, ...(scope ? [check] : []));
+      registrationUnconfirmed = !result.ok && (result.writeDispatched ?? !!scope);
+      registered = unwrap(result).workingDir;
       check();
       movingTask = true;
       const { workingDir: cwd, projectDir } = unwrap(await deps.moveTask(input.sessionId, registered, ...(scope ? [check] : [])));
       scope?.assertDelivery();
       return { workingDir: registered, session: { workingDir: cwd, projectDir }, movedEntries: moved.length };
     } catch (error) {
+      if (registrationUnconfirmed) throw error;
       if (movingTask && registered) {
         scope?.assertDelivery();
         const directory = registered;
@@ -186,17 +229,23 @@ export async function createProjectFromTask(
           throw error;
         }
       }
-      check();
-      if (source) await restoreEntries(target, source, moved, check);
-      check();
+      const checkRecovery = registered ? check : checkDirectories;
+      checkRecovery();
+      await restoreEntries(moved, checkRecovery);
       if (registered) {
+        check();
         await deps.hideProject(registered, ...(scope ? [check] : [])).catch((hideError: unknown) => {
           log.warn('could not remove the project after a failed creation', { error: String(hideError) });
         });
       }
-      check();
-      await fs.rmdir(target).catch(() => undefined);
+      projectPin?.close();
+      projectPin = undefined;
+      checkRecovery();
+      try { rmdirSync(child.physical); } catch {}
       throw error;
+    } finally {
+      projectPin?.close();
+      taskPin?.close();
     }
   });
 }

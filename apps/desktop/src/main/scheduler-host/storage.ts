@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { currentTemplateWrite, assertTemplateDelivery } from '../maker-ipc/scheduleTemplateCreateCore.js';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
@@ -63,6 +64,7 @@ import {
   latestUnresolvedFailureId,
   mergedPrFollowEndedRunSql,
   publicSchedule,
+  quietPrecheckFailureSql,
   recentUnreadRunIds,
   unreadTerminalRunWhere,
 } from './scheduleUnread.js';
@@ -457,6 +459,13 @@ function canSwitchRunPluginEngine() {
   )`.mapWith(Boolean);
 }
 
+type CommittedScheduleRead = (read: (db: SchedulerDrizzleDb) => Promise<Schedule | null>) => Promise<Schedule | null>;
+const projectInsertRead = new AsyncLocalStorage<CommittedScheduleRead>();
+
+export function withCommittedProjectScheduleRead<T>(read: CommittedScheduleRead, work: () => T): T {
+  return projectInsertRead.run(read, work);
+}
+
 export class DrizzleScheduleStorage implements ScheduleStorage {
   constructor(
     private readonly getDb: () => SchedulerDrizzleDb,
@@ -573,7 +582,10 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
   }
 
   async get(id: string): Promise<Schedule | null> {
-    const db = this.getDb();
+    return this.readSchedule(this.getDb(), id);
+  }
+
+  private async readSchedule(db: SchedulerDrizzleDb, id: string): Promise<Schedule | null> {
     const [row] = await db.select({ ...getTableColumns(schedules), targetAgentKind: sessions.agentKind,
       targetSource: sessions.source, targetStatus: sessions.status }).from(schedules)
       .leftJoin(sessions, eq(schedules.targetSessionId, sessions.id)).where(eq(schedules.id, id)).limit(1);
@@ -619,7 +631,8 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     assertTemplateDelivery();
     await commitReplyOrigin?.();
     assertTemplateDelivery();
-    const inserted = await this.get(s.id);
+    const read = s.source === 'project' ? projectInsertRead.getStore() : undefined;
+    const inserted = read ? await read(db => this.readSchedule(db, s.id)) : await this.get(s.id);
     assertTemplateDelivery();
     if (!inserted) {
       throw new Error(`DrizzleScheduleStorage: insert verify failed for id=${s.id}`);
@@ -1104,6 +1117,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
         firedAt: scheduleRuns.firedAt,
         finishedAt: scheduleRuns.finishedAt,
         failureRecovered: failureRecoveredSql('schedule_runs'),
+        preRunTransientQuiet: quietPrecheckFailureSql('schedule_runs'),
         failureKind: failureKindSql('schedule_runs'),
         errorMsg: scheduleRuns.errorMsg,
         preRunBlocked: sql<number | null>`CASE WHEN json_valid(schedule_runs.pre_run_hook_result)
@@ -1129,6 +1143,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
         readAt: scheduleRuns.readAt,
         firedAt: scheduleRuns.firedAt,
         failureRecovered: failureRecoveredSql('schedule_runs'),
+        preRunTransientQuiet: quietPrecheckFailureSql('schedule_runs'),
       };
       const activeLatestRows = await db
         .select(compactProjection)
@@ -1215,6 +1230,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
           ...(row.readAt != null ? { readAt: row.readAt } : {}),
           ...(row.firedAt != null ? { firedAt: row.firedAt } : {}),
           ...(recovered ? { failureRecovered: true } : {}),
+          ...(row.preRunTransientQuiet === 1 ? { preRunTransientQuiet: true as const } : {}),
           ...(isFailure && !recovered ? {
             ...(row.finishedAt != null ? { finishedAt: row.finishedAt } : {}),
             ...(row.failureKind ? { failureKind: row.failureKind } : {}),
@@ -1244,6 +1260,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
           ...(row.readAt != null ? { readAt: row.readAt } : {}),
           ...(row.firedAt != null ? { firedAt: row.firedAt } : {}),
           ...(recovered ? { failureRecovered: true } : {}),
+          ...(row.preRunTransientQuiet === 1 ? { preRunTransientQuiet: true as const } : {}),
         };
       };
       const mapped: Array<ScheduleSidebarIndexRun | null> = [
@@ -1274,13 +1291,12 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
         finishedAt: scheduleRuns.finishedAt,
         canSwitchPluginEngine: canSwitchRunPluginEngine(),
         failureRecovered: failureRecoveredSql('schedule_runs'),
+        preRunTransientQuiet: quietPrecheckFailureSql('schedule_runs'),
         failureKind: failureKindSql('schedule_runs'),
         errorMsg: scheduleRuns.errorMsg,
         preRunBlocked: sql<number | null>`CASE WHEN json_valid(schedule_runs.pre_run_hook_result)
           THEN json_extract(schedule_runs.pre_run_hook_result, '$.decision') = 'block'
             AND json_extract(schedule_runs.pre_run_hook_result, '$.status') IN ('failed', 'timed_out') END`,
-        preRunTransientQuiet: sql<number | null>`CASE WHEN json_valid(schedule_runs.pre_run_hook_result)
-          THEN json_extract(schedule_runs.pre_run_hook_result, '$.transientQuiet') = 1 END`,
         precheckContext: sql<string | null>`CASE WHEN json_valid(schedule_runs.pre_run_hook_result)
           THEN CASE WHEN json_type(schedule_runs.pre_run_hook_result, '$.precheckContext') = 'object'
           THEN json_extract(schedule_runs.pre_run_hook_result, '$.precheckContext') END END`,

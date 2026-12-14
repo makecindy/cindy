@@ -66,7 +66,18 @@ function handle(id: string) {
     }),
   };
 }
-async function fixture(options: { opening?: (id: string) => void; released?: (id: string) => void; visible?: boolean; access?: 'none' | 'full'; engine?: 'claude-code' | 'pi' | 'codex'; route?: { deviceId: string; providerId: string }; resolveRoute?: LocalAgentRouteResolver; resume?: string; trackLoad?: Parameters<typeof openLocalAgentRuntime>[6] } = {}) {
+async function fixture(options: {
+  opening?: (id: string) => void;
+  released?: (id: string) => void;
+  visible?: boolean;
+  access?: 'none' | 'full';
+  engine?: 'claude-code' | 'pi' | 'codex';
+  route?: { deviceId: string; providerId: string };
+  resolveRoute?: LocalAgentRouteResolver;
+  resume?: string;
+  ephemeral?: boolean;
+  trackLoad?: Parameters<typeof openLocalAgentRuntime>[6];
+} = {}) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-local-runtime-'));
   cleanups.push(() => fs.rm(directory, { recursive: true, force: true }));
   const first = handle('first');
@@ -104,6 +115,7 @@ async function fixture(options: { opening?: (id: string) => void; released?: (id
       access: options.access ?? 'none',
       tools: [],
       resume: options.resume,
+      ephemeral: options.ephemeral,
       ...(options.visible ? { visibleSession: { title: 'TapTap', clientId: 'com.taptap.pc' } } : {}),
     },
     {
@@ -127,6 +139,80 @@ async function inputFiles(directory: string) {
 const message = { parts: [{ type: 'text', text: 'hello' }], effort: 'high' };
 
 describe('local client runtime lifecycle', () => {
+  it('removes only the ephemeral local Codex history after a late replacement stops', async () => {
+    const f = await fixture({ ephemeral: true, engine: 'codex' });
+    const [, initial] = f.maker.startLocalAgentSession.mock.calls[0];
+    const root = path.join(f.directory, 'clients', 'grant-a');
+    const storage = initial[LOCAL_AGENT_CLIENT].storageDirectory;
+    expect(initial).toMatchObject({ providerId: 'provider', model: 'model', resumeSessionId: undefined });
+    expect(initial[LOCAL_AGENT_CLIENT].hostToolsOnly).toBe(true);
+    expect(path.dirname(path.dirname(storage))).toBe(root);
+    const history = path.join(storage, 'native-history');
+    const durable = path.join(root, 'codex', 'native-history');
+    await fs.mkdir(history, { recursive: true });
+    await fs.mkdir(durable, { recursive: true });
+    const entered = deferred(), resume = deferred(), replacement = handle('replacement');
+    f.maker.startLocalAgentSession.mockImplementationOnce(async (_, options) => {
+      entered.resolve();
+      await resume.promise;
+      expect(options[LOCAL_AGENT_CLIENT].storageDirectory).toBe(storage);
+      await fs.writeFile(path.join(history, 'last-input'), 'turn');
+      return replacement;
+    });
+    await f.runtime.call('instructions', { instructions: 'new context' });
+    const sending = expect(f.runtime.call('send', message)).rejects.toMatchObject({ code: 'SESSION_UNAVAILABLE' });
+    await entered.promise;
+    const closing = f.runtime.close();
+    resume.resolve();
+    await Promise.all([sending, closing]);
+    expect(replacement.close).toHaveBeenCalledOnce();
+    expect(replacement.send).not.toHaveBeenCalled();
+    expect(getSessionProvider(initial.sessionId)).toBeNull();
+    expect(await fs.readdir(root)).toEqual(['codex']);
+    expect(await fs.readdir(durable)).toEqual([]);
+  });
+
+  it('releases a hidden ephemeral engine when setup fails after launch', async () => {
+    const status = vi.fn();
+    let launchedId = '';
+    await expect(fixture({
+      ephemeral: true,
+      engine: 'codex',
+      trackLoad: (id, _route, session) => {
+        launchedId = id;
+        session.onStatusChange(status);
+        throw new Error('registration failed');
+      },
+    })).rejects.toThrow('registration failed');
+    expect(status).toHaveBeenCalledWith('closed');
+    expect(getSessionProvider(launchedId)).toBeNull();
+  });
+
+  it('keeps visible ephemeral tasks available for Cindy handoff', async () => {
+    const f = await fixture({ ephemeral: true, visible: true, engine: 'codex' });
+    const id = f.runtime.visibleSessionId!;
+    expect(f.host.open.mock.calls[0][0]).toMatchObject({
+      [LOCAL_AGENT_CLIENT]: { storageDirectory: path.join(f.directory, 'clients', 'grant-a', 'codex') },
+    });
+    expect(localAppToolPolicy(id)).toBe('client-only');
+    await takeOverLocalAgentVisibleSession(id);
+    expect(f.host.close).toHaveBeenCalledWith(id, f.first);
+    expect(localAppToolPolicy(id)).toBeNull();
+  });
+
+  it.each(['codex', 'pi', 'claude-code'] as const)('keeps the original %s model and client-only policy on a share', async engine => {
+    const f = await fixture({ engine, ephemeral: true, route: { deviceId: 'share:fixture', providerId: 'shared' } });
+    const [kind, options] = f.maker.startLocalAgentSession.mock.calls[0];
+    expect(kind).toBe(engine);
+    expect(options).toMatchObject({ providerId: 'shared', model: 'model', resumeSessionId: undefined });
+    expect(options[LOCAL_AGENT_CLIENT]).toMatchObject({
+      agentDeviceId: 'share:fixture', hostToolsOnly: true,
+      storageDirectory: path.join(f.directory, 'clients', 'grant-a', engine),
+    });
+    const permission = f.first.setInteractionListener.mock.calls[0][0];
+    expect(await permission({ kind: 'permission', toolName: 'read' })).toMatchObject({ behavior: 'deny' });
+  });
+
   it('routes the first hidden Codex turn through its selected provider until close', async () => {
     const upstream = 'https://local-agent.example.invalid/v1';
     setCustomProviders([buildUserProvider({

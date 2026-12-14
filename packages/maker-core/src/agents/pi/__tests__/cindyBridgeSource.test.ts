@@ -30,6 +30,58 @@ import {
 } from '../cindy-bridge-source.js';
 import { formatPermissionDenial } from '../../shared/auto-review-decision.js';
 
+it('only exposes a signal to request an isolated worktree in the IM project query bridge', async () => {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const start = source.indexOf('const imWorktreeToken =');
+  const end = source.indexOf("pi.on('before_provider_request'", start);
+  expect(start).toBeGreaterThan(-1);
+  expect(end).toBeGreaterThan(start);
+  const compiled = ts.transpileModule(source.slice(start, end), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const registerTool = vi.fn();
+  const on = vi.fn();
+  const setActiveTools = vi.fn();
+  const env = { CINDY_PI_TURN_TOOL_POLICY: 'instance', CINDY_PI_IM_PROJECT_QUERY: '', CINDY_PI_IM_QUERY_TOOLS: '' };
+  const context = {
+    registerCindyPlanTool: vi.fn(), registerCindyQuestionTool: vi.fn(), localHostToolsOnly: false,
+    process: { env }, guestToolGate: null, toolsDisabledForTurn: () => false,
+    currentPermissionState: () => ({ reviewOnly: true }),
+    pi: { on, registerTool, setActiveTools, getActiveTools: () => ['read'] },
+  };
+  runInNewContext(compiled, { ...context });
+  expect(registerTool).not.toHaveBeenCalled();
+  env.CINDY_PI_IM_PROJECT_QUERY = '1';
+  runInNewContext(compiled, { ...context });
+  expect(registerTool).toHaveBeenCalledOnce();
+  on.mock.calls[0]![1]();
+  expect(setActiveTools).toHaveBeenCalledWith(['read', 'cindy_request_worktree']);
+  const tool = registerTool.mock.calls[0]![0];
+  const notify = vi.fn();
+  const call = (args: unknown) => tool.execute('id', args, undefined, undefined, { ui: { notify } });
+  await expect(call({ path: 'extra' })).rejects.toThrow('unavailable');
+  expect(notify).not.toHaveBeenCalled();
+  await call({});
+  expect(notify).toHaveBeenCalledWith('cindy:request-worktree:instance', 'info');
+  env.CINDY_PI_IM_QUERY_TOOLS = '1';
+  runInNewContext(compiled, { ...context });
+  const query = registerTool.mock.calls[1]![0];
+  expect(query.name).toBe('cindy_project_query');
+  const input = vi.fn(async () => JSON.stringify({ text: 'history' }));
+  const args = { operation: 'group_history', arguments_json: '{"query":"update"}' };
+  await expect(query.execute('id', args, undefined, undefined, { ui: { input } })).resolves.toMatchObject({
+    content: [{ type: 'text', text: 'history' }],
+  });
+  expect(input).toHaveBeenCalledWith('cindy:project-query:instance', JSON.stringify(args));
+  expect(context.registerCindyPlanTool).not.toHaveBeenCalled();
+  expect(context.registerCindyQuestionTool).not.toHaveBeenCalled();
+  registerTool.mockClear();
+  runInNewContext(compiled, { ...context, currentPermissionState: () => ({ reviewOnly: false }) });
+  expect(registerTool).not.toHaveBeenCalled();
+  expect(context.registerCindyPlanTool).toHaveBeenCalledWith(context.pi);
+  expect(context.registerCindyQuestionTool).toHaveBeenCalledWith(context.pi);
+});
+
 it('strips Fast control paths from shell environments without mutating the runner environment', () => {
   const source = CINDY_BRIDGE_EXTENSION_SOURCE;
   const start = source.indexOf('const SECRET_ENV_NAMES =');
