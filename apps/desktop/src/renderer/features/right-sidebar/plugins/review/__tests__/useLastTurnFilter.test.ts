@@ -82,12 +82,12 @@ const mkChangeSet = (
   deletions: 1,
 });
 
-function truncatedSet() {
+function truncatedSet(id = 'large', cwd = '/repo/pkg') {
   const files = Array.from({ length: 55 }, (_, i) => ({
     id: String(i), path: 'file-' + i, oldPath: i === 54 ? 'original' : null,
     status: i === 54 ? 'renamed' as const : 'modified' as const, additions: 1, deletions: 0,
   }));
-  const full = mkChangeSet('large', 'u1', '/repo/pkg', files);
+  const full = mkChangeSet(id, 'u1', cwd, files);
   const summary = { ...full, files: files.slice(0, 50) };
   return { summary, detail: { ...summary, diffs: files } };
 }
@@ -371,6 +371,31 @@ describe('useLastTurnFilter subscriptions', () => {
     await waitFor(() => expect(view.result.current.paths.has('pkg/file-54')).toBe(true));
     expect(view.result.current.partial).toBe(false);
     expect(chat.retryList).not.toHaveBeenCalled();
+  });
+
+  it('retains resolved paths while retrying only the missing set in the same turn', async () => {
+    const first = truncatedSet();
+    const second = truncatedSet('second', '/repo/other');
+    chat.snapshot = { messages: [msg({ role: 'user', clientId: 'u1' })] };
+    chat.changeSets = [first.summary, second.summary];
+    let finish!: (details: unknown) => void;
+    chat.getTurnChangeSets
+      .mockResolvedValueOnce([first.detail])
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    const view = renderHook(() => useLastTurnFilter('session-1', '/repo'));
+    await waitFor(() => expect(view.result.current.partial).toBe(true));
+    expect(view.result.current.paths.has('pkg/file-54')).toBe(true);
+
+    act(() => view.result.current.refresh());
+    expect(view.result.current.loading).toBe(true);
+    expect(view.result.current.paths.has('pkg/file-54')).toBe(true);
+    expect(view.result.current.paths.has('pkg/original')).toBe(true);
+    await act(async () => finish([second.detail]));
+    expect(view.result.current.partial).toBe(false);
+    expect(view.result.current.paths.has('other/file-54')).toBe(true);
+    expect(view.result.current.paths.has('pkg/file-54')).toBe(true);
+    expect(chat.getTurnChangeSets.mock.calls.map(([, ids]) => ids)).toEqual([['large'], ['second'], ['second']]);
   });
 
   it('drops late details after a new turn and stops reading remaining summaries', async () => {

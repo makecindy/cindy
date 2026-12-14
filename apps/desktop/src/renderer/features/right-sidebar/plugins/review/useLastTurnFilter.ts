@@ -65,61 +65,64 @@ export function useLastTurnFilter(
         if (summary.fileCount > summary.files.length) missing.push(summary.id);
       }
     }
-    return { paths, truncated: missing.join('\0') };
+    return { paths, truncated: missing.sort().join('\0') };
   }, [snapshot, changeSets, repoRoot, activeSession]);
 
-  const [retry, setRetry] = useState(0);
   const owner = getDataOwnerGeneration();
   const request = useMemo(
     () => activeSession && repoRoot && truncated
-      ? { sessionId: activeSession, repoRoot, deviceId, owner, ids: truncated.split('\0'), retry }
+      ? { sessionId: activeSession, repoRoot, deviceId, owner, ids: truncated.split('\0') }
       : null,
-    [activeSession, repoRoot, deviceId, owner, truncated, retry],
+    [activeSession, repoRoot, deviceId, owner, truncated],
   );
   const [result, setResult] = useState<{
     request: NonNullable<typeof request>;
     extra: Set<string>;
-    partial: boolean;
+    failed: string[];
+    loading: boolean;
   } | null>(null);
+  const loaded = result?.request === request ? result : null;
+  const loading = Boolean(request && (!loaded || loaded.loading));
   useEffect(() => {
-    if (!request) return;
+    if (!request || !loading) return;
     let cancelled = false;
     const current = () => !cancelled && isDataOwnerGenerationCurrent(request.owner);
     async function load() {
       if (!request) return;
-      const extra = new Set<string>();
-      let partial = false;
-      for (const id of request.ids) {
+      const extra = new Set(loaded?.extra);
+      const failed: string[] = [];
+      for (const id of loaded?.failed ?? request.ids) {
         if (!current()) return;
         try {
           const [detail] = await turnChangeReadApiFor(request.deviceId)
             .getTurnChangeSets(request.sessionId, [id]);
           if (!detail || detail.id !== id || detail.sessionId !== request.sessionId) {
-            partial = true;
+            failed.push(id);
             continue;
           }
           addFilePaths(extra, detail.diffs, detail.cwd, request.repoRoot);
-          if (detail.diffs.length < detail.fileCount) partial = true;
+          if (detail.diffs.length < detail.fileCount) failed.push(id);
         } catch {
-          partial = true;
+          failed.push(id);
         }
       }
-      if (current()) setResult({ request, extra, partial });
+      if (current()) setResult({ request, extra, failed, loading: false });
     }
     void load();
     return () => { cancelled = true; };
-  }, [request]);
+  }, [request, loaded, loading]);
 
-  const loaded = result?.request === request ? result : null;
   const merged = useMemo(() => loaded ? new Set([...paths, ...loaded.extra]) : paths, [paths, loaded]);
   const refresh = useCallback(() => {
     if (status === 'failed') retryList();
-    if (loaded?.partial) setRetry((value) => value + 1);
+    if (loaded?.failed.length && !loaded.loading) {
+      setResult((current) => current === loaded ? { ...loaded, loading: true } : current);
+    }
   }, [status, retryList, loaded]);
   return {
     paths: merged,
-    loading: status === 'loading' || Boolean(request && !loaded),
-    partial: status === 'failed' || Boolean(loaded?.partial),
+    loading: status === 'loading' || loading,
+    partial: status === 'failed' || Boolean(loaded?.failed.length),
     refresh,
   };
 }
