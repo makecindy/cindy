@@ -1231,6 +1231,24 @@ describe('TeammatesSection rows', () => {
     expect(screen.getByTestId('bot-delete-dialog').textContent).toBe('PR steward');
   });
 
+  it.each([true, false])('keeps the buddy-set copy action scoped to online buddies (online: %s)', async (online) => {
+    mocks.remoteBots = [{
+      id: 'remote-editor', deviceId: 'remote-device', deviceName: 'Other Mac',
+      name: 'Remote editor', avatar: '🧭', avatarColor: 'violet', description: '', preview: 'Remote draft',
+      activityAt: 1, sessionId: 'remote-editor-session', online,
+    }];
+    mocks.buddySets = { version: 1, sets: [{
+      buddySetId: 'copy-buddies', name: 'Writers', buddyIds: ['remote-device:remote-editor'],
+    }] };
+
+    await renderSidebar();
+    const row = screen.getByText('Remote editor');
+    expect(row.closest('[data-buddy-set-id="copy-buddies"]')).not.toBeNull();
+    fireEvent.contextMenu(row);
+    expect(await screen.findByRole('menuitem', { name: 'bots.list.hide' })).toBeTruthy();
+    expect(Boolean(screen.queryByRole('menuitem', { name: 'bots.configSync.copyToThisComputer' }))).toBe(online);
+  });
+
   it('shows a single unread point for unread Bots regardless of count', async () => {
     mocks.profiles = [
       bot({ id: 'bot-read', name: 'Read', lastMessagePreview: 'Nothing new' }),

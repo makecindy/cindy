@@ -52,6 +52,7 @@ const ENTRY_PURPOSES: Record<string, string[]> = {
   'components/settings/ImChatSettingsSection.tsx': ['im-config'],
   'components/settings/ImDefaultSettingsSection.tsx': ['im-config'],
   'components/settings/ModelGroupsSection.tsx': ['route-source'],
+  'components/settings/RemoteWorkerModelField.tsx': ['task-config'],
   'components/settings/SubagentModelSection.tsx': ['model-only'],
   'features/bots/ChatGroupBotControls.tsx': ['im-config'],
   'features/bots/BotModelChainEditor.tsx': ['task-config'],

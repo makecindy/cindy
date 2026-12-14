@@ -367,7 +367,8 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
       }),
     listAvailableModels: params => fromLead(params.callerSessionId!, () => listModels(params, false)),
     getWorkspaceInfo: ({ leadSessionId }) => fromLead(leadSessionId,
-      () => getOrcaWorkspaceInfoReadOnly(diagnostics, leadSessionId, orca.remoteWorkers.listExecutionDirectory)),
+      async () => getOrcaWorkspaceInfoReadOnly(diagnostics, leadSessionId, orca.remoteWorkers.listExecutionDirectory,
+        (await orca.readSettings()).remoteWorkerModel)),
     getWorkerStatus: ({ leadSessionId, workerId }) =>
       fromLead(leadSessionId, () => getOrcaWorkerDiagnosticStatusReadOnly(diagnostics, leadSessionId, workerId)),
     readWorker: ({ leadSessionId, workerId }) =>

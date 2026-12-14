@@ -98,6 +98,55 @@ describe('Worker running on another device (execution device)', () => {
     ...overrides,
   });
 
+  it('applies the Lead computer default to remote AI assignments without reading local Worker memory', async () => {
+    const choice = { agent: 'codex', model: 'remote-only', effort: 'high' } as const;
+    const { deps, service } = remoteDeps({
+      readCollaborationSettings: () => ({ workerSoftLimit: 3, workerHardLimit: 5, remoteWorkerModel: choice }),
+      getCreationSelection: vi.fn(),
+    });
+    const request = { leadSessionId: 'lead-1', role: 'developer', label: 'build', useCreationPrefs: true, executionDeviceId: 'other' };
+    expect(await service.createWorker(request)).toMatchObject({
+      ok: true, resolved: choice, defaults: { source: 'remote-default' },
+    });
+    expect(deps.openRemoteWorker).toHaveBeenCalledWith(expect.objectContaining({ deviceId: 'other', ...choice }));
+    expect(deps.getCreationSelection).not.toHaveBeenCalled();
+    expect(deps.getProviderRoutingContext).not.toHaveBeenCalled();
+  });
+
+  it('keeps the execution computer policy until a remote default is set and never retries a rejected default', async () => {
+    const request = { leadSessionId: 'lead-1', role: 'developer', label: 'build',
+      executionDeviceId: 'other', useCreationPrefs: true, agent: 'codex' as const };
+    const original = remoteDeps();
+    expect(await original.service.createWorker(request)).toMatchObject({
+      ok: true, defaults: { source: 'original-policy' }, resolved: { model: 'device-default-model', effort: null },
+    });
+    const rejection = { ok: false, errorCode: 'INVALID_PARAMS', message: 'effort unavailable' } as const;
+    const { service, deps } = remoteDeps({
+      readCollaborationSettings: () => ({ workerSoftLimit: 3, workerHardLimit: 5,
+        remoteWorkerModel: { agent: 'codex', model: 'remote-only', effort: 'high' } }),
+      openRemoteWorker: vi.fn(async () => rejection),
+    });
+    expect(await service.createWorker(request)).toEqual(rejection);
+    expect(deps.openRemoteWorker).toHaveBeenCalledOnce();
+    expect(deps.bootstrapSession).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [{ agent: 'codex', effort: 'low' }, { agent: 'codex', model: 'remote-only', effort: 'low' }],
+    [{ agent: 'codex', model: 'remote-only' }, { agent: 'codex', model: 'remote-only', effort: 'high' }],
+    [{ agent: 'pi', model: 'specific' }, { agent: 'pi', model: 'specific', effort: null }],
+    [{ agent: 'codex', model: 'saved', useCreationPrefs: false }, { model: 'saved', effort: null }],
+    [{ agent: 'codex', botId: 'companion' }, { model: 'device-default-model', effort: null }],
+    [{ modelGroup: 'team-route' }, { model: 'device-default-model', effort: null }],
+  ] as const)('respects remote overrides %j', async (overrides, expected) => {
+    const { service } = remoteDeps({
+      readCollaborationSettings: () => ({ workerSoftLimit: 3, workerHardLimit: 5,
+        remoteWorkerModel: { agent: 'codex', model: 'remote-only', effort: 'high' } }),
+    });
+    expect(await service.createWorker({ leadSessionId: 'lead-1', role: 'developer', label: 'build',
+      executionDeviceId: 'other', useCreationPrefs: true, ...overrides })).toMatchObject({ ok: true, resolved: expected });
+  });
+
   it('creates the task on the device, records a proxy worker and skips local model admission', async () => {
     const { deps, service } = remoteDeps();
     const result = await service.createWorker({
@@ -4003,7 +4052,11 @@ describe('Worker tool defaults follow the submitted panel route atomically', () 
     expect(await service.createWorker(request)).toMatchObject({ ok: true, defaults: { source: 'memory' }, resolved: { model: 'no-effort', effort: null } });
   });
   it.each([{}, { agent: 'codex' as const }, { model: 'gpt-5.4' }])('restores the entire route for %j', async explicit => {
-    const { service, deps } = createDeps({ getCreationSelection: () => saved });
+    const { service, deps } = createDeps({
+      getCreationSelection: () => saved,
+      readCollaborationSettings: () => ({ workerSoftLimit: 3, workerHardLimit: 5,
+        remoteWorkerModel: { agent: 'pi', model: 'remote-only', effort: 'low' } }),
+    });
     const result = await service.createWorker({ ...request, ...explicit });
     expect(result).toMatchObject({ ok: true, defaults: { source: 'memory' }, resolved: {
       agent: 'codex', model: 'gpt-5.4', providerId: 'xd', agentDeviceId: null, effort: 'high', fastMode: true,
