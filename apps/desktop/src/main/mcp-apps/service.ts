@@ -17,6 +17,7 @@ import type { AppServerConfig } from './connection.js';
 import type { createMessage } from '../localDb/ipc/messages.js';
 
 export interface McpAppsServicePorts {
+  retentionV2?: McpAppsHostDeps['retentionV2'];
   currentOwner(): CurrentDbClientSnapshot | undefined;
   readAppServer(id: string): AppServerConfig | undefined;
   getMcpAppRevisionKey(): string;
@@ -186,6 +187,7 @@ export function createMcpAppsService(ports: McpAppsServicePorts) {
     }
   };
   const host = new McpAppsHost({
+    retentionV2: ports.retentionV2,
     downloadFile: ports.downloadFile,
     composerDrag: ports.composerDrag ? async sessionId => !(await assertSession(sessionId)).session.remoteHostId : undefined,
     localPluginEnvironment: caller => ports.localPluginEnvironment(caller),
