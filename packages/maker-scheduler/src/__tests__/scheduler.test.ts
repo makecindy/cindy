@@ -5041,6 +5041,32 @@ describe('Scheduler', () => {
     }
   });
 
+  it.each(['success', 'skipped', 'failed'] as const)('keeps the sleep note with the original %s outcome', async status => {
+    const output = '[QUEUE_WAIT_TIMEOUT] Original output';
+    const runnerImpl = vi.fn(async (_schedule: Schedule, ctx: FireContext) => {
+      expect((await local.storage.listRuns(_schedule.id))[0]).toMatchObject({ status: 'running', resultText: expect.stringContaining('Catch-up after sleep.') });
+      expect(ctx.sleepCatchUpPlannedAt).toBe(local.clock.now() - 180_000);
+      if (status === 'failed') throw new Error('pre-run hook timed out after 180000ms');
+      return { sessionId: '', resultText: output, skipped: status === 'skipped' };
+    });
+    const local = makeHarness({ canTick: due => due ? 'sleep-catch-up' : true, runnerImpl });
+    await local.scheduler.start();
+    try {
+      const schedule = await local.scheduler.create(baseInput);
+      const plannedAt = schedule.nextFireAt!;
+      local.clock.setTo(plannedAt + 180_000);
+      await local.scheduler.tick();
+      expect(runnerImpl).toHaveBeenCalledOnce();
+      const [run] = await local.storage.listRuns(schedule.id);
+      const note = `Catch-up after sleep. Originally scheduled for ${new Date(plannedAt).toISOString().slice(0, 19).replace('T', ' ')} UTC.`;
+      expect(run.status).toBe(status);
+      expect(run.resultText).toBe(status === 'failed' ? note : output + '\n\n' + note);
+      expect(run.errorMsg).toBe(status === 'failed' ? 'pre-run hook timed out after 180000ms' : undefined);
+    } finally {
+      await local.scheduler.stop();
+    }
+  });
+
   it('holds missed automatic ticks and coalesces recurring occurrences into one run on wake', async () => {
     let held = true;
     const local = makeHarness({ canTick: () => !held });
@@ -5065,7 +5091,7 @@ describe('Scheduler', () => {
 
   it('catches up one unexpired one-shot after an automatic hold and still honors an explicit deadline', async () => {
     let held = true;
-    const local = makeHarness({ canTick: () => !held });
+    const local = makeHarness({ canTick: due => held ? false : due ? 'sleep-catch-up' : true });
     await local.scheduler.start();
     try {
       const once = { ...baseInput, recurring: false, intervalMs: 60_000 };
@@ -5079,6 +5105,11 @@ describe('Scheduler', () => {
       await local.scheduler.tick();
       await local.scheduler.tick();
       expect(local.fireCalls.map(call => call.schedule.id)).toEqual([missed.id]);
+      expect(local.fireCalls[0].ctx.sleepCatchUpPlannedAt).toBe(missed.nextFireAt);
+      expect(await local.storage.listRuns(missed.id)).toMatchObject([{
+        status: 'success',
+        resultText: `Catch-up after sleep. Originally scheduled for ${new Date(missed.nextFireAt!).toISOString().slice(0, 19).replace('T', ' ')} UTC.`,
+      }]);
       expect(await local.storage.get(missed.id)).toMatchObject({ status: 'expired', nextFireAt: undefined });
       expect(await local.storage.get(expired.id)).toMatchObject({ status: 'expired', nextFireAt: undefined });
       expect(await local.storage.listRuns(expired.id)).toHaveLength(0);

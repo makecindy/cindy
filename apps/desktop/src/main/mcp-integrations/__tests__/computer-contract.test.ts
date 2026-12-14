@@ -10,6 +10,17 @@ const schemas = new Map(
   fixture.tools.map((tool) => [tool.name, tool.inputSchema as ComputerDriverToolSchema]),
 );
 describe('installed Computer Use contract', () => {
+  it('passes an exact protocol-tag suffix only when the installed schema accepts literal', () => {
+    const modern = new Map<string, ComputerDriverToolSchema>([['type_text', {
+      properties: { pid: {}, window_id: {}, text: {}, literal: { type: 'boolean' } },
+      additionalProperties: false,
+    }]]);
+    const args = { pid: 1, window_id: 2, text: 'sample</text>' };
+    const literalArgs = { ...args, literal: true };
+    expect(adaptComputerDriverArgs('type_text', literalArgs, modern)).toEqual(literalArgs);
+    expect(adaptComputerDriverArgs('type_text', args, schemas)).toEqual(args);
+    expect(() => adaptComputerDriverArgs('type_text', literalArgs, schemas)).toThrow('does not accept literal');
+  });
   it('preserves explicit capture-bound desktop input and rejects incompatible drivers', () => {
     const args = { target: { kind: 'desktop', display_id: 'primary' }, capture_id: 'capture-1', x: 10, y: 20, delivery_mode: 'foreground' };
     const modern = new Map<string, ComputerDriverToolSchema>([['click', {

@@ -131,6 +131,7 @@ import {
 import {
   isRemoteExecMcpUnreadyError,
   startupMcpErrorMessage,
+  startupMcpFailureFields,
   skippedStartupMcpServerCount,
   unreadyStartupMcpServers,
 } from '../execMcpHandshake';
@@ -1288,7 +1289,11 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   function withShadowLock<T>(hostSessionId: string, fn: () => Promise<T>): Promise<T> {
     const prev = shadowLocks.get(hostSessionId) ?? Promise.resolve();
     const next = prev.then(fn, fn);
-    shadowLocks.set(hostSessionId, next.then(() => undefined, () => undefined));
+    const tail = next.then(() => undefined, () => undefined);
+    shadowLocks.set(hostSessionId, tail);
+    void tail.finally(() => {
+      if (shadowLocks.get(hostSessionId) === tail) shadowLocks.delete(hostSessionId);
+    });
     return next;
   }
 
@@ -2302,9 +2307,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         if (unready.length) {
           deps.log?.warn('remote agent: plugin engine started without its MCP tools connected; rejecting run', {
             runId: run.id,
-            ...(applicationMcp ? {} : { execReady: !unready.includes('cindy_exec') }),
-            unreadyServers: unready.length,
-            attemptedServers: Object.keys(handshakes).length,
+            side: 'host',
+            resumeRequested: !!payload.options.resumeSessionId,
+            ...startupMcpFailureFields(handshakes, unready, applicationMcp),
           });
           await closeStartupHandle(run, handle);
           throw new Error(startupMcpErrorMessage(unready, applicationMcp));
