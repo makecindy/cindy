@@ -5716,6 +5716,13 @@ function startDeviceLink(): void {
       if (!active) throwIpcError('PRECONDITION_FAILED', 'Buddy service is unavailable');
       return active.deleteHere(...args);
     },
+    async setPinned(botId, pinned, assertAccess) {
+      const local = companionAssembly?.local();
+      if (!local) throwIpcError('PRECONDITION_FAILED', 'Buddy service is unavailable');
+      const pinnedAt = await local.setPinned(botId, pinned, assertAccess);
+      eventHub.publish({ type: 'companion_roster_changed' });
+      return pinnedAt;
+    },
     profileHoldGeneration: inputQueue.profileHoldGeneration,
     profileHeld: inputQueue.isHeldForDesktop,
     request(route, signal) {
