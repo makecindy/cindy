@@ -3263,7 +3263,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           return connId ? { ...waiting.approval, connId } : undefined;
         },
         holdsRemote: () => run.heldAt !== undefined && now() - run.heldAt < REMOTE_HOLD_FRESH_MS,
-      }, randomUUID, deps.log);
+      }, randomUUID, deps.log, 'host-to-executor');
       run.relay = backend;
       run.terminalOwnership = new RemoteTurnTerminalOwnership();
       try {

@@ -322,7 +322,8 @@ vi.mock('@/platform/chrome/NativePullDownMenu', () => ({
 }));
 vi.mock('@/components/AppText', () => ({
   MAX_FONT_SIZE_MULTIPLIER: 1.5,
-  Text: ({ children, testID, onPress, onLongPress, onTouchStart, style, accessibilityRole }: any) => el('span', {
+  Text: ({ children, testID, onPress, onLongPress, onTouchStart, style, accessibilityRole, accessibilityLabel }: any) => el('span', {
+    'aria-label': accessibilityLabel,
     'data-testid': testID,
     role: accessibilityRole,
     onClick: onPress,
@@ -5200,6 +5201,23 @@ describe('main group timeline unread divider', () => {
   const inReadingTimeline = (testId: string) =>
     [...node.querySelectorAll('[data-testid="botGroup.timeline"]')].at(-1)?.querySelector(`[data-testid="${testId}"]`) ?? null;
 
+  it('shows a running thread from the latest snapshot while reading an earlier unread window', async () => {
+    const history = Array.from({ length: 50 }, (_, i) => message('old' + i, 201 + i, { serverSequence: String(201 + i) }));
+    Object.assign(h.chat, { server: true, verified: true, threadMeta: { shares: {}, readSeq: '200' },
+      loadReadingPage: vi.fn().mockResolvedValue({ messages: history, plans: [], next: '250' }) });
+    await render(group({
+      serverBacked: true, hasMoreBefore: true,
+      messages: [message('new-topic', 1101, { serverSequence: '1101', isSelf: true, content: 'Latest topic' })],
+      round: { status: 'running', canContinue: false, speakers: [
+        { botId: 'abu', sessionId: null, activity: 'reply', executionStatus: 'running', threadRootId: 'new-topic' },
+      ] },
+    }), 'ready', undefined, '');
+    expect(inReadingTimeline('botGroup.row.old0')).not.toBeNull();
+    expect(inReadingTimeline('botGroup.row.new-topic')).toBeNull();
+    await click('botGroup.threadsButton');
+    expect(byId('botGroup.threadIndex.row.new-topic')?.querySelector('i[data-testid="spinner"]')).toBeTruthy();
+  });
+
   it('starts at unread and keeps the latest page after a delayed forward read completes', async () => {
     const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
       message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
@@ -5571,6 +5589,46 @@ describe('main group timeline unread divider', () => {
   });
 });
 
+it('refreshes a running topic before its first reply without leaking main group activity into other rows', async () => {
+  h.chat.server = true;
+  const topic = {
+    rootId: 'first', rootText: 'First reply', rootAuthorName: 'Jo', rootAuthorBotId: null,
+    replyCount: 0, participated: true, unread: { count: 0, mentioned: false }, lastReply: null,
+  };
+  const reply = { ...topic, replyCount: 1, lastReply: { authorName: 'Jo', text: 'release.pdf', createdAt: 100 } };
+  const listThreads = vi.fn().mockResolvedValueOnce({ threads: [], hasMore: false, nextBefore: null })
+    .mockResolvedValue({ threads: [reply], hasMore: false, nextBefore: null });
+  h.chat.listThreads = listThreads;
+  const speaker = { botId: 'abu', sessionId: null, activity: 'reply', executionStatus: 'running' } as const;
+  const show = (finished: boolean) => render(group({
+    serverBacked: true, supportsGroupThreadIndex: true,
+    messages: [message('first', 1, { isSelf: true, authorKind: 'user', authorName: 'Jo', content: 'First reply', replyCount: finished ? 1 : 0 })],
+    threads: [
+      ...(finished ? [reply] : []),
+      { ...topic, rootId: 'other', rootText: 'Other topic' },
+    ],
+    round: { status: 'running', canContinue: false, speakers: [
+      { ...speaker, threadRootId: null },
+      ...(finished ? [] : [{ ...speaker, threadRootId: 'first' }]),
+    ] },
+  }), 'ready', undefined, '');
+  await show(false);
+  await click('botGroup.threadsButton');
+  expect(byId('botGroup.threadIndex.row.first')?.querySelector('i[data-testid="spinner"]')).toBeTruthy();
+  expect(byId('botGroup.threadIndex.row.other')?.querySelector('i[data-testid="spinner"]')).toBeNull();
+  expect(byId('botGroup.threadIndex.sheet')?.textContent).toContain('groupChat.task.live.running');
+  expect(listThreads).toHaveBeenCalledTimes(1);
+  vi.useFakeTimers();
+  await show(true);
+  expect(byId('botGroup.threadIndex.row.first')?.querySelector('i[data-testid="spinner"]')).toBeNull();
+  expect(listThreads).toHaveBeenCalledTimes(1);
+  expect(byId('botGroup.threadIndex.sheet')?.textContent).toContain('Jo · release.pdf');
+  await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+  expect(listThreads).toHaveBeenCalledTimes(2);
+  expect(all('botGroup.threadIndex.row.first')).toHaveLength(1);
+  expect(byId('botGroup.threadIndex.sheet')?.textContent).toContain('Jo · release.pdf');
+});
+
 it('opens the in-group thread index sheet, filters tabs and search, and jumps to the mention message', async () => {
   h.chat.server = true;
   const threads = [
@@ -5618,7 +5676,10 @@ it('opens the in-group thread index sheet, filters tabs and search, and jumps to
   expect(byId('botGroup.threadIndex.row.root-mention')).not.toBeNull();
   expect(byId('botGroup.threadIndex.row.root-other')).toBeNull();
 
+  expect(byId('botGroup.threadIndex.sheet')?.textContent).toContain('Alice · @Me please verify');
+  expect(byId('botGroup.threadIndex.sheet')?.textContent).not.toContain('Bob · Updated notes');
   await click('botGroup.threadIndex.filter.all');
+  expect(byId('botGroup.threadIndex.sheet')?.textContent).toContain('Bob · Updated notes');
   expect(byId('botGroup.threadIndex.row.root-other')).not.toBeNull();
   expect(byId('botGroup.threadIndex.ref.issue.root-other')).not.toBeNull();
   expect(byId('botGroup.threadIndex.ref.pr.root-other')).not.toBeNull();
@@ -5885,7 +5946,7 @@ it('reconciles cross-device read clears and unfollows on mobile page-2 threads v
   await click('botGroup.threadIndex.loadMore');
   expect(byId('botGroup.threadIndex.row.root-m-p2')).not.toBeNull();
   expect(byId('botGroup.threadIndex.row.root-m-p2-follow')).not.toBeNull();
-  expect(byId('botGroup.threadIndex.sheet')?.textContent).toContain('groupChat.thread.newReplies');
+  expect(byId('botGroup.threadIndex.row.root-m-p2')?.querySelector('[aria-label="groupChat.thread.newReplies(count=2)"]')?.textContent).toBe('2');
 
   vi.useFakeTimers();
   try {
@@ -5905,7 +5966,7 @@ it('reconciles cross-device read clears and unfollows on mobile page-2 threads v
     });
     expect(byId('botGroup.threadIndex.row.root-m-p2')).not.toBeNull();
     expect(byId('botGroup.threadIndex.row.root-m-p2-follow')).toBeNull();
-    expect(byId('botGroup.threadIndex.sheet')?.textContent).not.toContain('groupChat.thread.newReplies');
+    expect(byId('botGroup.threadIndex.sheet')?.querySelector('[aria-label^="groupChat.thread.newReplies"]')).toBeNull();
 
     const newFollowRow = {
       rootId: 'root-m-new-follow',
@@ -6069,7 +6130,8 @@ it('preserves earlier unread mobile thread mentions and caps automatic 429 live 
   await click('botGroup.threadsButton');
   expect(byId('botGroup.threadIndex.row.root-mob-mention')).not.toBeNull();
   expect(byId('botGroup.threadIndex.sheet')?.textContent).toContain('groupChat.thread.mentioned');
-  expect(byId('botGroup.threadIndex.sheet')?.textContent).toContain('groupChat.thread.newReplies');
+  expect(byId('botGroup.threadIndex.row.root-mob-mention')?.querySelector('[aria-label="groupChat.thread.newReplies(count=1)"]')?.textContent).toBe('1');
+  expect(byId('botGroup.threadIndex.sheet')?.textContent).not.toContain('@Me latest');
 
   vi.useFakeTimers();
   try {
