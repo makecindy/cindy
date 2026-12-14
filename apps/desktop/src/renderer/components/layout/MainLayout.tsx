@@ -1211,7 +1211,7 @@ export function MainLayout() {
         : {};
     applyDeclaredRightSidebarState(rightSidebarSessionId, declared);
     setRightTabsRestored(true);
-  }, [applyDeclaredRightSidebarState, location.pathname, rightSidebarSessionId, rsbDetached, rsbWindow.loaded, userReveal]);
+  }, [applyDeclaredRightSidebarState, location.pathname, location.search, rightSidebarSessionId, rsbDetached, rsbWindow.loaded, userReveal]);
 
   useEffect(() => {
     return onRequestRightSidebarVisibility((visibility, opts) => {
