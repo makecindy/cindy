@@ -4,6 +4,7 @@ import {
   quotaWindowsExhaustedResetMs,
   quotaWindowsExhaustedState,
   type RouteTraces,
+  type SourceAvailabilityContext,
 } from './sourceAvailability';
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { TFunction } from 'i18next';
@@ -536,8 +537,8 @@ export interface RelationGraphInput {
   t: TFunction;
   locale: string | undefined;
   availability?: {
-    candidate(route: ModelGroupRoute, candidate: ModelGroupCandidate): string | null | undefined;
-    source(source: ModelGroupSource): string | null | undefined;
+    candidate(route: ModelGroupRoute, candidate: ModelGroupCandidate, context: SourceAvailabilityContext): string | null | undefined;
+    source(source: ModelGroupSource, context: SourceAvailabilityContext): string | null | undefined;
   };
   scopedModel?: PluginQuotaModelRef | null;
 }
@@ -564,9 +565,10 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
     const accountPools = [...input.pools.values(), ...input.remotePools.values()];
     const resolveCodexQuota = verifiedCodexQuota(accountPools);
     const resolvePluginQuota = verifiedPluginQuota(accountPools);
+    const resolveAccount = (account: SubscriptionAccountView) => resolvePluginQuota(resolveCodexQuota(account));
     const normalizePools = (source: ReadonlyMap<string, SubscriptionPoolView>) => new Map(
       Array.from(source, ([key, pool]) => [key, {
-        ...pool, accounts: pool.accounts.map((account) => resolvePluginQuota(resolveCodexQuota(account))),
+        ...pool, accounts: pool.accounts.map(resolveAccount),
       }] as const),
     );
     const pools = normalizePools(input.pools);
@@ -600,8 +602,11 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       geminiFallback?: boolean;
       geminiOnly?: boolean;
     };
+    const nativeMemberModels = new Map<string, Set<string>>();
     const scopeForNode = (node?: MapNode): EdgeQuotaScope => {
       if (!node) return scopedModel ? { models: [scopedModel] } : {};
+      const nativeModels = nativeMemberModels.get(node.id);
+      if (nativeModels?.size) return { models: [...nativeModels].map((id) => ({ id })) };
       if (node.quotaModels?.length) {
         return { models: node.quotaModels, ...(node.geminiScope ? { geminiFallback: true } : {}) };
       }
@@ -675,7 +680,8 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         const routeOff = allOff || only?.get(account.id) === true;
         const paused = routeOff || account.paused;
         const fromAvailability = !routeOff && input.availability
-          ? input.availability.source({ providerId, accountId: account.id }) ?? (account.paused ? t('settings.remoteControl.v2.providers.status.paused') : undefined)
+          ? input.availability.source({ providerId, accountId: account.id }, { resolveAccount, models: scope?.models })
+            ?? (account.paused ? t('settings.remoteControl.v2.providers.status.paused') : undefined)
           : undefined;
         const quota = !paused ? accountEdgeUnavailable(account, providerId, providerName, undefined, scope) : { resetAtMs: null };
         const reason = fromAvailability ?? quota.reason;
@@ -1086,7 +1092,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         const merged = candidate.merged && owners.has(candidate.merged.id) ? candidate.merged : null;
         const to = merged ? reference({ ...candidate, merged }) : source(candidate);
         if (!placed.has(to)) placed.set(to, placed.size);
-        list.push({ from: id, to, off: candidate.off, unavailable: candidate.off ? undefined : input.availability?.candidate(route, candidate) || undefined });
+        list.push({ from: id, to, off: candidate.off, unavailable: candidate.off ? undefined : input.availability?.candidate(route, candidate, { resolveAccount }) || undefined });
       }
       return { id, kind: 'route', name: route.name, open: () => onOpenRoute(route.id), openLabel: t('modelGroups.overview.openRoute', { name: route.name }) };
     });
@@ -1149,6 +1155,18 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
           memberAccounts.set(memberId, picked);
         }
         const cellCandidates = routeCandidates.filter(inCell);
+        const nativeSource = whole.agentKind !== 'acp' && !pluginEngineKeyFromProviderId(whole.providerId)
+          && !providerShareIdOfAgentDeviceId(whole.agentDeviceId);
+        const nativeModels = nativeSource
+          ? scopedModel ? [scopedModel] : cellCandidates.filter((item) => !item.off).map((item) => ({ id: item.model }))
+          : undefined;
+        if (!scopedModel && nativeModels?.length) {
+          const models = nativeMemberModels.get(memberId) ?? new Set<string>();
+          for (const model of nativeModels) {
+            if (model.id && model.id !== 'default') models.add(model.id);
+          }
+          nativeMemberModels.set(memberId, models);
+        }
         const metered = cellCandidates.length > 0 && cellCandidates.every(isMetered);
         const existing = members.get(key);
         if (existing) {
@@ -1193,7 +1211,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
             ...(geminiScoped ? { geminiScope: true } : {}),
           });
         }
-        list.push({ from: id, to: members.get(key)!.id, off: off.has(sourceKey), unavailable: off.has(sourceKey) ? undefined : input.availability?.source(candidate) || undefined });
+        list.push({ from: id, to: memberId, off: off.has(sourceKey), unavailable: off.has(sourceKey) ? undefined : input.availability?.source(candidate, { resolveAccount, models: nativeModels }) || undefined });
       }
       const first = routeCandidates.find((item) => !sameOnly.has(memberKey(item))) ?? routeCandidates[0];
       providerNodes.push({

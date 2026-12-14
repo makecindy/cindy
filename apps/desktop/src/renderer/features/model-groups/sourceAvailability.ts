@@ -131,6 +131,11 @@ export interface AccountQuotaUnavailableOptions {
   allowLocalCredits?: boolean;
 }
 
+export interface SourceAvailabilityContext {
+  models?: readonly PluginQuotaModelRef[];
+  resolveAccount?: (account: SubscriptionAccountView) => SubscriptionAccountView;
+}
+
 export function accountQuotaExhaustedResetMs(
   account: Pick<SubscriptionAccountView, 'apiKey' | 'paused' | 'status' | 'usage'> | undefined,
   options: Omit<AccountQuotaUnavailableOptions, 'locale'> = {},
@@ -305,7 +310,7 @@ export function wholeSourceStatus(
   t: TFunction,
   localProvidersLoaded: boolean,
   agent?: ModelGroupCandidate['agentKind'],
-  model?: PluginQuotaModelRef | null,
+  context?: SourceAvailabilityContext,
 ): Availability {
   const { option, parent, pool, account } = poolAccountOf(options, source);
   if (option?.retained || parent?.retained) return undefined;
@@ -334,10 +339,9 @@ export function wholeSourceStatus(
     const matchOptions: PluginWindowMatchOptions | undefined = knownMultiPool
       ? { strictModelMatch: true, knownMultiPool: true }
       : undefined;
-    const scopedModel = normalizedQuotaModel(model);
-    const exhausted = accountQuotaUnavailableReason(account, t, {
+    const exhausted = accountQuotaUnavailableReason(context?.resolveAccount?.(account) ?? account, t, {
       allowLocalCredits: !source.agentDeviceId,
-      ...(scopedModel ? { models: [scopedModel] } : {}),
+      models: context?.models,
       matchOptions,
     });
     if (exhausted) return exhausted;
@@ -345,9 +349,19 @@ export function wholeSourceStatus(
   return option?.usable ? null : undefined;
 }
 
-export function candidateStatus(route: ModelGroupRoute, candidate: ModelGroupCandidate, options: readonly SourceOption[], traces: RouteTraces, t: TFunction, localProvidersLoaded: boolean): Availability {
-  const model = candidate.model && candidate.model !== 'default' ? { id: candidate.model } : undefined;
-  const whole = wholeSourceStatus(options, candidate, t, localProvidersLoaded, candidate.agentKind, model);
+export function candidateStatus(
+  route: ModelGroupRoute,
+  candidate: ModelGroupCandidate,
+  options: readonly SourceOption[],
+  traces: RouteTraces,
+  t: TFunction,
+  localProvidersLoaded: boolean,
+  context?: SourceAvailabilityContext,
+): Availability {
+  const whole = wholeSourceStatus(options, candidate, t, localProvidersLoaded, candidate.agentKind, {
+    ...context,
+    models: [{ id: candidate.model }],
+  });
   if (whole) return whole;
   const key = modelGroupCandidateKey(candidate);
   const entries = traces.get(route.id)?.filter(entry => candidate.accountId ? modelGroupCandidateKey(entry) === key
