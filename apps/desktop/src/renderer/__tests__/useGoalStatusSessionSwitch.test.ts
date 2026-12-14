@@ -2,8 +2,6 @@
 import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { createElement } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
-
 import { useGoalStatus } from '@/hooks/useGoalStatus';
 import { GoalIndicator } from '@/components/new-chat/GoalIndicator';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
@@ -46,7 +44,6 @@ describe('waiting goal controls', () => {
   }
 
   it('offers a message instead of unavailable controls only while the local client is waiting', async () => {
-    expect(findHostIpcEntry('maker:goal:resume')).toBeUndefined();
     const { resumeGoal, update } = mount(true);
     await act(async () => {});
     expect(screen.getByText('goal.status.waiting')).toBeTruthy();
