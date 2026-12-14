@@ -861,6 +861,7 @@ import {
   isOrphanedTeamInit,
   linkBotToCollabSession,
   listWorkersByLead,
+  listWorkersByTeamIncludingArchived,
   markTeamEnded as markStoredTeamEnded,
   markWorkersStatusByTeam,
   markWorkerIdleIfStatus,
@@ -10646,11 +10647,28 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return row ?? null;
   }
 
+  async function readLatestOrcaTeamByLeadReadOnly(leadSessionId: string) {
+    const db = getDbClient().drizzle;
+    const [row] = await db
+      .select({
+        id: orcaTeams.id,
+        leadSessionId: orcaTeams.leadSessionId,
+        status: orcaTeams.status,
+      })
+      .from(orcaTeams)
+      .where(eq(orcaTeams.leadSessionId, leadSessionId))
+      .orderBy(desc(orcaTeams.updatedAt), desc(orcaTeams.createdAt))
+      .limit(1);
+    return row ?? null;
+  }
+
   function createOrcaDiagnosticsDeps() {
     return withRemoteWorkerDiagnostics({
       getWorkerWorktree: getWorkerOwnedWorktree,
       readActiveTeam: readActiveOrcaTeamByLeadReadOnly,
+      readLatestTeam: readLatestOrcaTeamByLeadReadOnly,
       listWorkersByLead,
+      listWorkersByTeamIncludingArchived,
       getSessionStatus: orcaSessionStatus,
       readSessionActivity: readCanonicalSessionActivity,
       getWorkerFlowStatus: async (sessionId: string) => {
@@ -18791,7 +18809,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         .where(and(eq(messages.sessionId, sessionId), isNull(messages.rewindAt), eq(messages.role, 'error'), sql`json_extract(${safeMeta}, '$.parentUuid') IS NULL`))
         .orderBy(desc(messages.createdAt), desc(sql`rowid`)).limit(1)
       : [];
-    const flow = await createOrcaDiagnosticsDeps().getWorkerFlowStatus(sessionId);
+    const flow = row?.status === 'archived'
+      ? { isWorking: false, willQueue: false, queuedCount: 0, queuePaused: false }
+      : await createOrcaDiagnosticsDeps().getWorkerFlowStatus(sessionId);
     if (epoch !== getCurrentDbClientSnapshot()) throw new PluginTaskError('PERMISSION_DENIED', 'Account changed');
     const evidence = {status, working:flow.isWorking, queued:flow.queuedCount, paused:flow.queuePaused, startedAt:row?.activeTurnStartedAt ?? null, endedAt:row?.lastTurnEndedAt ?? null, clearedAt:row?.clearedAt, anchor, errorAnchor, taskInput};
     const completedAt = pluginWorkerCompletedAt(evidence);
@@ -18990,11 +19010,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         });
       }
       case 'getTeam': {
+        const includeArchived = request.includeArchived === true;
         return getPluginTaskTeam(pluginId, request.taskId, {
           getCurrentDbClientSnapshot,
           getTask: service.get,
           inputQueue: inputCoordinator,
-          readWorkspace: (taskId) => getOrcaWorkspaceInfoReadOnly(createOrcaDiagnosticsDeps(), taskId),
+          readWorkspace: (taskId) => getOrcaWorkspaceInfoReadOnly(createOrcaDiagnosticsDeps(), taskId, undefined, { includeArchived }),
           readWorkerCompletion: readPluginWorkerCompletion,
           getSession: (taskId) => maker.getSession(taskId),
           readCapacity: (occupiedSlots) => workerCapacitySnapshot(readCollaborationSettings(), occupiedSlots),
