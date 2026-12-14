@@ -8,6 +8,7 @@ import {
   BROWSER_COMMENT_ELEMENT_SELECTED_CHANNEL,
   BROWSER_COMMENT_ENTER_MODE_CHANNEL,
   BROWSER_COMMENT_EXIT_MODE_CHANNEL,
+  BROWSER_COMMENT_MODE_EXITED_CHANNEL,
   BROWSER_COMMENT_PREPARE_SCREENSHOT_CHANNEL,
   type BrowserCommentCommandEnvelope,
   type BrowserCommentCommandResult,
@@ -105,6 +106,31 @@ describe('browserCommentPreload command protocol', () => {
     });
   });
 
+  it('lets a focused guest exit selection once on plain Escape only', async () => {
+    const target = document.createElement('button');
+    document.body.appendChild(target);
+    target.focus();
+    dispatchCommand(BROWSER_COMMENT_ENTER_MODE_CHANNEL, {
+      requestId: 'enter-escape',
+      payload: { markerNumber: 1 },
+    });
+    await expectCommandResult('enter-escape', true);
+    ipcMocks.sendToHost.mockClear();
+    const escape = (extra: KeyboardEventInit = {}) =>
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true, ...extra });
+    const consumed = escape();
+    consumed.preventDefault();
+    target.dispatchEvent(consumed);
+    for (const extra of [{ shiftKey: true }, { repeat: true }, { isComposing: true }, { keyCode: 229 }]) {
+      expect(target.dispatchEvent(escape(extra))).toBe(true);
+    }
+    expect(ipcMocks.sendToHost).not.toHaveBeenCalled();
+    expect(target.dispatchEvent(escape())).toBe(false);
+    expect(latestOverlayShadow?.host.isConnected).toBe(false);
+    expect(target.dispatchEvent(escape())).toBe(true);
+    expect(ipcMocks.sendToHost.mock.calls).toEqual([[BROWSER_COMMENT_MODE_EXITED_CHANNEL]]);
+  });
+
   it('rejects malformed enter commands instead of silently entering a divergent state', async () => {
     dispatchCommand(BROWSER_COMMENT_ENTER_MODE_CHANNEL, {
       requestId: 'enter-invalid',
@@ -152,6 +178,10 @@ describe('browserCommentPreload command protocol', () => {
         expect.objectContaining({ markerNumber: 1 }),
       );
     });
+
+    const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    expect(target.dispatchEvent(escape)).toBe(true);
+    expect(ipcMocks.sendToHost).not.toHaveBeenCalledWith(BROWSER_COMMENT_MODE_EXITED_CHANNEL);
 
     dispatchCommand(BROWSER_COMMENT_PREPARE_SCREENSHOT_CHANNEL, {
       requestId: 'prepare-pending',

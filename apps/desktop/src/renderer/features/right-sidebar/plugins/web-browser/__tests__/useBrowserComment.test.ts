@@ -12,6 +12,7 @@ import {
   BROWSER_COMMENT_ELEMENT_SELECTED_CHANNEL,
   BROWSER_COMMENT_ENTER_MODE_CHANNEL,
   BROWSER_COMMENT_EXIT_MODE_CHANNEL,
+  BROWSER_COMMENT_MODE_EXITED_CHANNEL,
   BROWSER_COMMENT_PREPARE_SCREENSHOT_CHANNEL,
   type BrowserCommentCommandEnvelope,
   type BrowserCommentCommandResult,
@@ -695,6 +696,28 @@ describe('useBrowserComment', () => {
       textEdit: null,
     });
     expect(toastMocks.success).toHaveBeenCalledWith('rightSidebar.browser.commentAdded');
+  });
+
+  it('keeps a committed comment when guest Escape arrives before its acknowledgement', async () => {
+    const webview = makeWebview();
+    let result: UseBrowserCommentResult | null = null;
+    render(createElement(HookProbe, {
+      webview: webview.value,
+      onResult: (next) => { result = next; },
+    }));
+    await enterSelecting(webview, () => result!);
+    act(() => webview.dispatchIpc(BROWSER_COMMENT_ELEMENT_SELECTED_CHANNEL, TARGET));
+    act(() => result!.submit('Already added'));
+    await acknowledgeLastCommand(webview);
+    expect(lastCommand(webview).command).toBe(BROWSER_COMMENT_COMMIT_PENDING_CHANNEL);
+    act(() => webview.dispatchIpc(BROWSER_COMMENT_MODE_EXITED_CHANNEL));
+    await acknowledgeLastCommand(webview);
+    expect(result!.mode).toBe('off');
+    expect(result!.pendingTarget).toBeNull();
+    expect(draftMocks.append).toHaveBeenCalledOnce();
+    expect(draftMocks.append.mock.calls[0]?.[1]).toMatchObject({ comment: 'Already added' });
+    expect(toastMocks.success).toHaveBeenCalledOnce();
+    expect(toastMocks.error).not.toHaveBeenCalled();
   });
 
   it('keeps an already-written comment and exits cleanly when guest commit fails', async () => {

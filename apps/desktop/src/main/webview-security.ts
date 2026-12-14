@@ -308,6 +308,7 @@ const GUEST_KEY_ALIASES_BY_CODE: Partial<Record<string, readonly string[]>> = {
 };
 
 const GUEST_FORWARDED_APP_SHORTCUTS: ReadonlyArray<AppShortcutId> = [
+  'browser-toggle-comment',
   'command-palette',
   'command-palette-commands',
   'toggle-sidebar',
@@ -342,6 +343,7 @@ export function resolveGuestShortcutAction(
   bindings: ReadonlyMap<AppShortcutId, readonly AppShortcutCombo[]>,
 ): RsbGuestShortcutAction | null {
   for (const entry of GUEST_SHORTCUT_ACTIONS) {
+    if (entry.id === 'browser-toggle-comment' && (input.isAutoRepeat || input.isComposing)) continue;
     if (bindings.get(entry.id)?.some((c) => matchesGuestShortcutInput(input, c))) {
       return entry.action;
     }
@@ -614,9 +616,12 @@ export function installDeferredPopupRouter(
   });
 }
 
+type CanToggleBrowserComment = (host: WebContents, guest: WebContents) => boolean;
+
 export function installBrowserGuestHandlers(
   hostContents: WebContents,
   guestContents: WebContents,
+  canToggleComment?: CanToggleBrowserComment,
 ): void {
   installNativeTrackpad(hostContents, guestContents);
   const ownerWindow =
@@ -675,11 +680,13 @@ export function installBrowserGuestHandlers(
     const bindings = getAppShortcutStore().getEffectiveMap(voiceCombo ? [voiceCombo] : []);
     const action = resolveGuestShortcutAction(input, bindings);
     if (!action) return;
+    const toggleComment = action.kind === 'app-shortcut' && action.shortcutId === 'browser-toggle-comment';
+    if (toggleComment && (hostContents.isDestroyed() || !canToggleComment?.(hostContents, guestContents))) return;
     event.preventDefault();
     interruptBrowserGuestNavigationGesture(guestContents);
     let target: WebContents | null = null;
     try {
-      target = popupHostResolver?.(hostContents) ?? null;
+      target = toggleComment ? hostContents : popupHostResolver?.(hostContents) ?? null;
     } catch {
       target = null;
     }
@@ -809,7 +816,7 @@ export function installBrowserVideoReferrer(browserSession: Session): void {
   browserVideoReferrers.add(browserSession);
 }
 
-export function installWebviewHardener(): void {
+export function installWebviewHardener(canToggleComment?: CanToggleBrowserComment): void {
   app.on('web-contents-created', (_event, contents) => {
     let pendingGhostAttach: ReturnType<typeof authorizeGhostWebviewAttach> = null;
     let pendingGhostScope: string | undefined;
@@ -924,7 +931,7 @@ export function installWebviewHardener(): void {
         );
         return;
       }
-      installBrowserGuestHandlers(contents, guestContents);
+      installBrowserGuestHandlers(contents, guestContents, canToggleComment);
     });
   });
 }

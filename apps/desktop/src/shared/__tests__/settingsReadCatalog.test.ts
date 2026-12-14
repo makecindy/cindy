@@ -43,12 +43,15 @@ describe('settings read catalog independent coverage anchors', () => {
     }
     expectIds(SUBAGENT_MODEL_CARD_KEYS.map(key => `subagentModel.${key}`));
   });
-  it('classifies 60 published shortcuts and the native-only away shortcut without extending v2', () => {
+  it('classifies 60 published shortcuts and the native-only shortcuts without extending v2', () => {
+    const nativeOnly = ['away-guard', 'browser-toggle-comment'];
     expect(SETTINGS_READ_SHORTCUT_IDS).toHaveLength(60);
-    expect([...SETTINGS_READ_SHORTCUT_IDS, 'away-guard'].sort()).toEqual(APP_SHORTCUT_DEFINITIONS.map(def => def.id).sort());
-    expect(APP_SHORTCUT_DEFINITIONS).toHaveLength(61);
-    expect(SETTINGS_READ_FIELD_IDS).not.toContain('shortcuts.away-guard');
-    expect(additionalSettingsSchemas.shortcuts.safeParse({ entries: [{ id: 'away-guard', code: 'KeyL', ctrl: true, shift: true, meta: false, alt: false }] }).success).toBe(false);
+    expect([...SETTINGS_READ_SHORTCUT_IDS, ...nativeOnly].sort()).toEqual(APP_SHORTCUT_DEFINITIONS.map(def => def.id).sort());
+    expect(APP_SHORTCUT_DEFINITIONS).toHaveLength(62);
+    for (const id of nativeOnly) {
+      expect(SETTINGS_READ_FIELD_IDS).not.toContain(`shortcuts.${id}`);
+      expect(additionalSettingsSchemas.shortcuts.safeParse({ entries: [{ id, code: 'KeyL', ctrl: true, shift: true, meta: false, alt: false }] }).success).toBe(false);
+    }
     for (const id of SETTINGS_READ_SHORTCUT_IDS) {
       const shortcut = APP_SHORTCUT_DEFINITIONS.find(def => def.id === id)!;
       const field = SETTINGS_READ_CATALOG[`shortcuts.${id}`];

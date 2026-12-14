@@ -214,6 +214,7 @@ export const BrowserChrome = forwardRef<BrowserChromeHandle, BrowserChromeProps>
     const backShortcut = useAppShortcutDisplay('browser-back');
     const forwardShortcut = useAppShortcutDisplay('browser-forward');
     const reloadShortcut = useAppShortcutDisplay('browser-reload');
+    const commentShortcut = useAppShortcutDisplay('browser-toggle-comment');
     const focusUrlShortcut = useAppShortcutDisplay('browser-focus-url');
 
     return (
@@ -308,7 +309,12 @@ export const BrowserChrome = forwardRef<BrowserChromeHandle, BrowserChromeProps>
             visible={visible}
             icon={MessageSquarePlus}
             active={commentActive}
-            onClick={onToggleComment}
+            onClick={(event) => {
+              if (editing) cancelEdit();
+              event.currentTarget.focus({ preventScroll: true });
+              onToggleComment();
+            }}
+            tooltipShortcut={commentShortcut}
             tooltip={
               commentActive
                 ? t('rightSidebar.browser.exitCommentMode')
@@ -408,7 +414,7 @@ function ChromeIconButton({
   disabled?: boolean;
   active?: boolean;
   spinning?: boolean;
-  onClick: () => void;
+  onClick: React.MouseEventHandler<HTMLButtonElement>;
   tooltip: string;
   tooltipShortcut?: string;
   disabledTooltip?: string;

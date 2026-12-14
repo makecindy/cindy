@@ -7,8 +7,34 @@ export default {
   real: 'KeyboardShortcutsSection, shortcut registry and renderer store, buttons and tooltips',
   notCovered: 'Main process persistence, OS shortcut registration and physical accessories',
   stubs: { 'src/renderer/features/bots/botStore': './companion-roster.ts' },
-  cases: { companions: { about: 'Bind two synthetic Buddies and cancel a collision with Ctrl+1' }, default: { about: 'Align an unbound row with a bound neighbor and round-trip the binding', data: {} } },
+  cases: {
+    companions: { about: 'Bind two synthetic Buddies and cancel a collision with Ctrl+1' },
+    'page-comment': { about: 'Assign and remove a shortcut for browser page comments' },
+    default: { about: 'Align an unbound row with a bound neighbor and round-trip the binding', data: {} },
+  },
   async check(page, ui) {
+    if (ui.case === 'page-comment') {
+      if (ui.role === 'before') return;
+      const group = page.locator('#settings-shortcuts-group-browser');
+      await group.locator('button[aria-expanded="false"]').click();
+      const row = group.locator('#settings-shortcut-browser-toggle-comment');
+      const name = await ui.t('settings.shortcuts.items.browser-toggle-comment.label');
+      const edit = row.getByRole('button', { name: await ui.t('settings.shortcuts.editAria', { name }) });
+      const remove = row.getByRole('button', { name: await ui.t('settings.shortcuts.deleteAria', { name }) });
+      const unbound = await ui.t('settings.shortcuts.clickToSet');
+      assert.equal(await edit.innerText(), unbound);
+      assert.equal(await remove.count(), 0);
+      await ui.capture('unbound', { locator: group });
+      await edit.click();
+      await page.keyboard.press('Control+Alt+Shift+M');
+      assert.ok(await remove.isEnabled());
+      assert.match(await edit.innerText(), /M$/);
+      await ui.capture('bound', { locator: group });
+      await remove.click();
+      await remove.waitFor({ state: 'detached' });
+      assert.equal(await edit.innerText(), unbound);
+      return;
+    }
     if (ui.case === 'companions') {
       if (ui.role === 'before') return;
       const record = async (name, combo) => {

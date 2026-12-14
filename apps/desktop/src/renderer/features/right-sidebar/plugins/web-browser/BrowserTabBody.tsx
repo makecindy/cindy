@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Gauge, RotateCw, X } from 'lucide-react';
 
@@ -9,6 +9,7 @@ import { SwipeNavigationIndicator } from '@/components/layout/SwipeNavigationInd
 
 import { normalizePersistableFavicon } from '../../../../../shared/faviconPersistence';
 import { useAppShortcut } from '@/hooks/useAppShortcut';
+import { isAppInteractionLocked } from '@/lib/appInteractionLock';
 import { createLogger } from '@/lib/logger';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { toast } from '@/lib/toast';
@@ -209,8 +210,9 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
     handleNavigate(url);
   }
 
-  const browserShortcutGuard = (e: KeyboardEvent): boolean => {
-    const target = e.target as HTMLElement | null;
+  const browserShortcutGuard = useCallback((e: KeyboardEvent): boolean => {
+    const target = e.target;
+    if (target && !(target instanceof Element)) return false;
     if (target && !rootRef.current?.contains(target) && !wrapperRef.current?.contains(target))
       return false;
     if (
@@ -221,7 +223,7 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
       return false;
     }
     return true;
-  };
+  }, []);
   useAppShortcut(
     'browser-focus-url',
     (e) => {
@@ -318,6 +320,41 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
     goForward: browser.goForward,
   });
   const commentSupported = !isSidebarWindow() && Boolean(sessionId) && Boolean(browser.webview);
+  const selectingComment = comment.mode === 'starting' || comment.mode === 'selecting';
+  const commentKeysEnabled =
+    tabVisible && commentSupported && !showBookmarks && !browser.crash && !chromeOverlayOpen;
+  useAppShortcut(
+    'browser-toggle-comment',
+    (event) => {
+      if (event.defaultPrevented || event.keyCode === 229 || !browserShortcutGuard(event)) return false;
+      if (!event.target && document.activeElement !== browser.webview) return false;
+      comment.toggle();
+      return true;
+    },
+    { enabled: commentKeysEnabled && (comment.mode === 'off' || selectingComment) },
+  );
+
+  const toggleComment = comment.toggle;
+  useLayoutEffect(() => {
+    if (!commentKeysEnabled || !selectingComment) return;
+    const onEscape = (event: KeyboardEvent) => {
+      if (
+        event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+        event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+        document.body.dataset.appShortcutRecording === '1' || isAppInteractionLocked()
+      ) return;
+      const focusReleased = event.target === document.body && document.activeElement === document.body;
+      if (!focusReleased && !browserShortcutGuard(event)) return;
+      if (document.querySelector(
+        '[data-lightbox-layer], [data-morph-side], [role="dialog"][aria-modal="true"], [role="alertdialog"], [data-radix-popper-content-wrapper] :is([role="menu"], [role="dialog"], [role="listbox"])',
+      )) return;
+      event.preventDefault();
+      event.stopPropagation();
+      toggleComment();
+    };
+    window.addEventListener('keydown', onEscape, true);
+    return () => window.removeEventListener('keydown', onEscape, true);
+  }, [browserShortcutGuard, commentKeysEnabled, selectingComment, toggleComment]);
 
   const handleRecover = useCallback(() => {
     if (browser.crash?.reason === 'unresponsive' || browser.crash?.reason === 'navigation-loop') {
