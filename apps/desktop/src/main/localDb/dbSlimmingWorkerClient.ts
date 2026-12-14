@@ -144,6 +144,7 @@ export function runDbSlimmingScanInWorker(
     const finish = (result: ScanAggregateRow | Error): void => {
       if (outcome) return;
       outcome = result;
+      if (result instanceof Error) reject(result);
       clearTimeout(timer);
       terminationTimer = setTimeout(() => {
         reject(result instanceof Error ? result : new Error('database scan process did not exit'));

@@ -5,6 +5,7 @@ import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import { createLogger } from '../../logger.js';
 import { ensureReady, getDrizzle, getRawDb } from '../index.js';
 import type * as schema from '../schema.js';
+import { isSqliteCorruption } from './sqliteCorruption.js';
 import { DbErrorBoundary } from './DbErrorBoundary.js';
 import type { DbTransport } from './DbTransport.js';
 import { UtilityProcessTransport } from './UtilityProcessTransport.js';
@@ -129,7 +130,16 @@ export async function createDbClient(opts: CreateDbClientOptions = {}): Promise<
   rebindTerminationHandler();
 
   const client: DbClient = {
-    withMaintenanceRead: operation => withTransport('maintenanceScan', operation),
+    withMaintenanceRead: operation => withTransport('maintenanceScan', async () => {
+      try {
+        return await operation();
+      } catch (error) {
+        if (transport instanceof WorkerThreadTransport && isSqliteCorruption(error)) {
+          transport.recordCorruption({ code: 'SQLITE_CORRUPT', message: 'database scan detected corruption' });
+        }
+        throw error;
+      }
+    }),
     withMemberDatabase: operation => {
       if (disposed || unavailableError || !opts.dbPath) throw new Error('Member database unavailable');
       boundary.assertAvailable();
