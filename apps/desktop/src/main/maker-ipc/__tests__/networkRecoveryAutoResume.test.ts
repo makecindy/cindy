@@ -30,6 +30,7 @@ import { AgentInputCoordinator, markManualSchedulerContinuation } from '../agent
 import { isStartupResumableBotSession } from '../automaticContinueEligibility.js';
 import { readHostAutoContinueInterruption } from '../../localDb/sessionInterruptionBoot.js';
 import { createSleepAware, isLocalSleepExecution } from '../../sleepAware.js';
+import * as sendDiagnostics from '../../remote-agent/sendDiagnostics.js';
 import type { SchedulerQueuedPromptRequest } from '../schedulerQueueBridge.js';
 import {
   NETWORK_RECOVERY_AUTO_RESUME_REASON,
@@ -582,6 +583,45 @@ describe('NetworkRecoveryAutoResume', () => {
     expect(h.deps.isEligible).toHaveBeenLastCalledWith('shared', token);
     expect(h.deps.continueSession).toHaveBeenCalledOnce();
     expect(h.deps.probeConnectivity).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('observes the recovery checks without changing attempts when diagnostics fail=%s', async fail => {
+    let peer: string | null = null;
+    const resolveRemoteDevicePeer = vi.fn(() => peer);
+    const isRemoteDeviceReachable = vi.fn((target: string) => target === 'current-peer');
+    const recorded = sendDiagnostics.recordSendDiagnostic;
+    const failedEvents = new Set<string>();
+    const observed = vi.spyOn(sendDiagnostics, 'recordSendDiagnostic').mockImplementation((event, category, fields) => {
+      recorded(event, `recovery-test:${fail}:${category}`, () => {
+        if (!fail) return fields();
+        failedEvents.add(event);
+        throw new Error('diagnostic fields unavailable');
+      });
+    });
+    try {
+      const h = createHarness({
+        getAgentDeviceId: async () => 'share:provider-a',
+        resolveRemoteDevicePeer, isRemoteDeviceReachable,
+      });
+      expect(await h.service.onRecoverableError('shared', { code: 'REMOTE_AGENT_DEVICE_UNREACHABLE' }, h.nextToken())).toBe(true);
+      const delay = NETWORK_RECOVERY_PROBE_BACKOFF_MS[0];
+      await h.advanceBy(delay);
+      expect(isRemoteDeviceReachable).not.toHaveBeenCalled();
+      peer = 'offline-peer';
+      await h.advanceBy(delay);
+      expect(isRemoteDeviceReachable).toHaveBeenCalledExactlyOnceWith('offline-peer');
+      peer = 'current-peer';
+      await h.advanceBy(delay);
+      expect(resolveRemoteDevicePeer).toHaveBeenCalledTimes(4);
+      expect(isRemoteDeviceReachable.mock.calls).toEqual([['offline-peer'], ['current-peer'], ['current-peer']]);
+      expect(h.deps.continueSession).toHaveBeenCalledOnce();
+      expect(h.deps.probeConnectivity).not.toHaveBeenCalled();
+      expect(observed.mock.calls.filter(([event]) => event === 'network recovery check').map(([, , fields]) => fields().outcome))
+        .toEqual(['directory-unavailable', 'target-unreachable', 'ready', 'ready']);
+      expect([...failedEvents]).toEqual(fail ? ['network recovery armed', 'network recovery check'] : []);
+    } finally {
+      observed.mockRestore();
+    }
   });
 
   it('rechecks the share route before dispatching a wait detected by the periodic check', async () => {
