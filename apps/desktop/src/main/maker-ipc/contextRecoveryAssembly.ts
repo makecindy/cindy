@@ -1,3 +1,4 @@
+import { verifiedOwnerRequestText } from '@cindy/maker-shared/auto-review-intent';
 import { ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
 import { handoffPreviewText } from './agentHandoff.js';
 import type { ClaimedOversizedInput, ContextOverflowRolloverDeps } from './contextOverflowRollover.js';
@@ -280,12 +281,79 @@ export async function replayContextRecoveryWithPorts(ports: ReplayContextRecover
         const writableDirs = await ports.readSessionWritableDirsFromDb(sessionId).catch(() => []);
         if (writableDirs.length > 0) createOpts.writableDirs = writableDirs;
       }
-      const recoveryIntent = recovery?.continueFromHistory
-        ? ports.restoreAutoReviewUserIntent(await ports.readAutoReviewHistory(sessionId), {
+      const resolvePreservedAutoReview = async (): Promise<Record<symbol, unknown> | undefined> => {
+        if (!recovery) return undefined;
+        if (recovery.continueFromHistory) {
+          const hasExplicitReceipt =
+            Object.hasOwn(recovery, 'sourceAutoReviewUserText') &&
+            recovery.sourceAutoReviewUserText !== undefined;
+          if (hasExplicitReceipt && typeof recovery.sourceAutoReviewUserText === 'string') {
+            const authoredText = recovery.sourceAutoReviewUserText;
+            const intent =
+              authoredText.trim().length === 0
+                ? ''
+                : ports.restoreAutoReviewUserIntent(await ports.readAutoReviewHistory(sessionId), {
+                    clientId: recovery.sourceUserClientId,
+                    content: recovery.sourceUserContent,
+                    authoredText,
+                  });
+            return {
+              [ports.AUTO_REVIEW_SOURCE_CONTENT]: authoredText,
+              [ports.AUTO_REVIEW_USER_INTENT]: intent,
+            };
+          }
+          const intent = ports.restoreAutoReviewUserIntent(await ports.readAutoReviewHistory(sessionId), {
             clientId: recovery.sourceUserClientId,
             content: recovery.sourceUserContent,
-          })
-        : undefined;
+          });
+          return {
+            [ports.AUTO_REVIEW_SOURCE_CONTENT]: ports.readAutoReviewUserText(recovery.sourceUserContent) ?? '',
+            [ports.AUTO_REVIEW_USER_INTENT]: intent,
+          };
+        }
+        if (!Object.hasOwn(recovery, 'sourceAutoReviewUserText')) return undefined;
+        const receipt = recovery.sourceAutoReviewUserText;
+        const meta = recovery.sourceUserAgentMeta;
+        if (typeof receipt === 'string') {
+          const intent =
+            receipt.trim().length === 0
+              ? ''
+              : ports.restoreAutoReviewUserIntent(await ports.readAutoReviewHistory(sessionId), {
+                  clientId: recovery.sourceUserClientId ?? '',
+                  content: recovery.sourceUserContent,
+                  authoredText: receipt,
+                });
+          return {
+            [ports.AUTO_REVIEW_SOURCE_CONTENT]: receipt,
+            [ports.AUTO_REVIEW_USER_INTENT]: intent,
+          };
+        }
+        if (receipt && typeof receipt === 'object' && !Array.isArray(receipt)) {
+          const kind = (receipt as { kind?: unknown }).kind;
+          const verified =
+            !meta?.sourcePlugin && !meta?.sharedTaskAuthor
+              ? verifiedOwnerRequestText(receipt)
+              : undefined;
+          if (kind === 'delegated-continuation') {
+            return {
+              [ports.AUTO_REVIEW_SOURCE_CONTENT]: '',
+              [ports.AUTO_REVIEW_USER_INTENT]:
+                verified ?? ports.restoreAutoReviewUserIntent(await ports.readAutoReviewHistory(sessionId)),
+            };
+          }
+          if (kind === 'agent-request') {
+            return {
+              [ports.AUTO_REVIEW_SOURCE_CONTENT]: '',
+              [ports.AUTO_REVIEW_USER_INTENT]: verified ?? '',
+            };
+          }
+        }
+        return {
+          [ports.AUTO_REVIEW_SOURCE_CONTENT]: '',
+          [ports.AUTO_REVIEW_USER_INTENT]: '',
+        };
+      };
+      const preservedAutoReview = await resolvePreservedAutoReview();
       if (recovery?.continueFromHistory) {
         const current = await ports.readContextRecoverySession(sessionId);
         if (!current || !ports.canContinueContextRecovery(current) || current.status !== 'active'
@@ -304,9 +372,8 @@ export async function replayContextRecoveryWithPorts(ports: ReplayContextRecover
             [ports.PI_CACHE_RECOVERY_EXPECTATION]: recovery.piCacheCompatibility,
             ...(recovery.piCacheCompatibility ? { retryUserClientId: recovery.sourceUserClientId } : {}),
             [ports.INHERITED_CAPABILITY_SELECTION]: recovery.sourceCapabilitySelectionText,
-            [ports.AUTO_REVIEW_SOURCE_CONTENT]: ports.readAutoReviewUserText(recovery.sourceUserContent) ?? '',
-            [ports.AUTO_REVIEW_USER_INTENT]: recoveryIntent,
           }),
+          ...(preservedAutoReview ?? {}),
         },
       );
       const result = row.remoteHostId ? await sendReplay()

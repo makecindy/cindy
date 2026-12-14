@@ -37,7 +37,8 @@ import { cleanupSessionTempAttachments, normalizeUserMessage } from '../normaliz
 import { channelTurnReservation, withChannelTurnSource, HOST_WAKE_ROUTE, captureHostWakeRoute, createChannelTurnObserver, noteAppSteer, onChannelTurn } from '../channelTurnSignal';
 import { withSharedSessionResumeRecovery, type SharedSessionResumeRecoveryDeps } from '../sharedSessionResumeRecovery.js';
 import { createAgentHandoffPendingRegistry } from '../agentHandoff.js';
-import { CONTINUE_AFTER_ERROR_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
+import { CONTINUE_AFTER_ERROR_PROMPT, UI_ACTION_TRIGGER_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
+import { BOT_GROUP_CLIENT_ID } from '@cindy/maker-shared/botGroupChat';
 import { ROUTINE_TRIGGER_DATA_LEAD } from '../../../shared/botAutonomy.js';
 import {
   AcpAgent,
@@ -8015,5 +8016,164 @@ describe('Orca roster notes at new turn dispatch', () => {
     expect(prepareCleanSafetyRebuild).toHaveBeenCalledWith('session-1', {
       onlyIfTrailingRefusal: true,
     });
+  });
+
+  it('promotes a queued incremental bot-group prompt to full recovery persistedContent when pre-send preparation replaces the native session', async () => {
+    const clientId = BOT_GROUP_CLIENT_ID.memberTurn('group-1', 'exec-2:1', 'bot-b');
+    const incrementalPrompt =
+      'The group history in this turn is incremental: unchanged earlier messages remain in context.\nCurrent: please proceed.';
+    const fullRecoveryPrompt =
+      'Thread root: keep API v1 backward compatible.\nEarlier request: audit auth middleware.\nCurrent: please proceed.';
+    const persistedContent = `${UI_ACTION_TRIGGER_PREFIX}${fullRecoveryPrompt}`;
+    const attachment = { type: 'file', path: '/tmp/group-spec.md' };
+    const queueSuffix = '\n\n(1 more message queued behind this turn)';
+
+    let live: MakerSendTransactionSession | undefined = createSession({ id: 'group-lane-1' });
+    const fresh = createSession({ id: 'group-lane-1' });
+    let pendingHandoff: string | null = null;
+    const { deps } = createDeps({
+      getSession: () => live,
+      bootstrapSession: vi.fn(async () => {
+        live = fresh;
+        return { session: fresh, didInjectOrcaInstructions: false, didInjectProjectContext: false };
+      }),
+      prepareUnhealthySession: vi.fn(async () => {
+        live = undefined;
+        pendingHandoff = '[Context handoff] Earlier assistant reply';
+        return true;
+      }),
+      peekPendingHandoff: vi.fn(async () => pendingHandoff),
+      consumePendingHandoff: vi.fn(async () => {
+        pendingHandoff = null;
+      }),
+    });
+    const transaction = createMakerSendTransaction(deps);
+
+    const incrementalWire = {
+      type: 'user' as const,
+      content: [{ type: 'text', text: incrementalPrompt }, attachment],
+    };
+    const result = await transaction.sendToAgentAccepted(
+      'group-lane-1',
+      {
+        type: 'user',
+        content: [{ type: 'text', text: `${incrementalPrompt}${queueSuffix}` }, attachment],
+      },
+      { agentKind: 'claude-code', workingDir: '/repo', model: 'test-model' },
+      {
+        [AUTO_REVIEW_SOURCE_CONTENT]: 'please proceed.',
+        persistUserMessage: {
+          clientId,
+          content: persistedContent,
+          agentFacingWireContent: incrementalWire,
+          delivery: 'turn',
+          [AUTO_REVIEW_SOURCE_CONTENT]: 'please proceed.',
+        },
+      },
+    );
+
+    expect(result).toMatchObject({ accepted: true });
+    expect(fresh.send).toHaveBeenCalledOnce();
+    const [sentWire, sentOpts] = vi.mocked(fresh.send).mock.calls[0]!;
+    expect(sentWire).toEqual({
+      type: 'user',
+      content: [
+        expect.objectContaining({
+          type: 'text',
+          text: expect.stringContaining('[Context handoff] Earlier assistant reply'),
+        }),
+        expect.objectContaining({
+          type: 'text',
+          text: `${fullRecoveryPrompt}${queueSuffix}`,
+        }),
+        attachment,
+      ],
+    });
+    const sentText = JSON.stringify(sentWire);
+    expect(sentText).toContain('Thread root: keep API v1 backward compatible.');
+    expect(sentText).toContain('Earlier request: audit auth middleware.');
+    expect(sentText).toContain(queueSuffix.trim());
+    expect(sentText).not.toContain('The group history in this turn is incremental');
+    expect(sentText).not.toContain(UI_ACTION_TRIGGER_PREFIX);
+    expect(sentOpts?.[AUTO_REVIEW_SOURCE_CONTENT]).toBe('please proceed.');
+    expect(deps.createDbMessage).toHaveBeenCalledWith(
+      'group-lane-1',
+      expect.objectContaining({
+        clientId,
+        content: persistedContent,
+        agentMeta: expect.objectContaining({
+          autoReviewUserText: 'please proceed.',
+          agentFacingWireContent: {
+            type: 'user',
+            content: [{ type: 'text', text: fullRecoveryPrompt }, attachment],
+          },
+        }),
+      }),
+      undefined,
+    );
+  });
+
+  it('promotes queued incremental bot-group input when an earlier rebuild left a pending handoff, and keeps incremental input when no rebuild occurred', async () => {
+    const clientId = BOT_GROUP_CLIENT_ID.memberTurn('group-1', 'exec-3:1', 'bot-b');
+    const incrementalPrompt = 'The group history in this turn is incremental.\nCurrent: continue.';
+    const fullRecoveryPrompt = 'Thread root: preserve schema.\nCurrent: continue.';
+    const persistedContent = `${UI_ACTION_TRIGGER_PREFIX}${fullRecoveryPrompt}`;
+
+    const pendingSession = createSession({ id: 'group-lane-pending' });
+    const { deps: pendingDeps } = createDeps(
+      {
+        prepareUnhealthySession: vi.fn(async () => false),
+        peekPendingHandoff: vi.fn(async () => '[Context handoff] Prior rebuild summary'),
+        consumePendingHandoff: vi.fn(async () => {}),
+      },
+      pendingSession,
+    );
+    await createMakerSendTransaction(pendingDeps).sendToAgentAccepted(
+      'group-lane-pending',
+      incrementalPrompt,
+      undefined,
+      {
+        [AUTO_REVIEW_SOURCE_CONTENT]: '',
+        persistUserMessage: {
+          clientId,
+          content: persistedContent,
+          agentFacingWireContent: incrementalPrompt,
+          delivery: 'turn',
+          [AUTO_REVIEW_SOURCE_CONTENT]: '',
+        },
+      },
+    );
+    const pendingSent = JSON.stringify(vi.mocked(pendingSession.send).mock.calls[0]?.[0]);
+    expect(pendingSent).toContain('Thread root: preserve schema.');
+    expect(pendingSent).not.toContain('The group history in this turn is incremental.');
+    expect(vi.mocked(pendingSession.send).mock.calls[0]?.[1]?.[AUTO_REVIEW_SOURCE_CONTENT]).toBe('');
+    expect(pendingDeps.peekPendingHandoff).toHaveBeenCalledOnce();
+
+    const steadySession = createSession({ id: 'group-lane-steady' });
+    const { deps: steadyDeps } = createDeps(
+      {
+        prepareUnhealthySession: vi.fn(async () => false),
+        peekPendingHandoff: vi.fn(async () => null),
+      },
+      steadySession,
+    );
+    await createMakerSendTransaction(steadyDeps).sendToAgentAccepted(
+      'group-lane-steady',
+      incrementalPrompt,
+      undefined,
+      {
+        [AUTO_REVIEW_SOURCE_CONTENT]: 'continue.',
+        persistUserMessage: {
+          clientId,
+          content: persistedContent,
+          agentFacingWireContent: incrementalPrompt,
+          delivery: 'turn',
+          [AUTO_REVIEW_SOURCE_CONTENT]: 'continue.',
+        },
+      },
+    );
+    const steadySent = JSON.stringify(vi.mocked(steadySession.send).mock.calls[0]?.[0]);
+    expect(steadySent).toContain('The group history in this turn is incremental.');
+    expect(steadySent).not.toContain('Thread root: preserve schema.');
   });
 });

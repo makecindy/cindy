@@ -77,7 +77,9 @@ import {
   type HandoffWireMessage,
 } from './agentHandoff.js';
 import { buildVoiceDictationInputNote, type MessageSourceDevice, type MessageSourceHostDevice } from '@cindy/maker-shared/message-source';
-import { CONTINUE_AFTER_ERROR_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
+import { isBotGroupClientId } from '@cindy/maker-shared/botGroupChat';
+import { CONTINUE_AFTER_ERROR_PROMPT, UI_ACTION_TRIGGER_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
+import { promoteBotGroupWireToFullRecovery } from './contextOverflowRollover.js';
 import { RuntimePluginControlError } from '../cindy-brain/runtimeControl.js';
 import { appendRuntimePluginContext, runtimePluginInputText } from './runtimePlugins.js';
 import {
@@ -1376,11 +1378,12 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       }
       let retryHandoff: { full: string; forRetry: string } | undefined;
       const retrySource = requestedSendOpts.persistUserMessage?.automaticReplaySourceClientId;
+      let preparedUnhealthy = false;
       try {
-        await deps.prepareUnhealthySession?.(sessionId, retrySource ? {
+        preparedUnhealthy = (await deps.prepareUnhealthySession?.(sessionId, retrySource ? {
           userClientId: retrySource,
           onHandoff: (full, forRetry) => { retryHandoff = { full, forRetry }; },
-        } : undefined);
+        } : undefined)) === true;
       } catch (error) {
         if (!(error instanceof SharedMemoryScrubBlockedError)) throw error;
         return toCompatibleMakerSendResult(createHostSendFailure('SEND_FAILED', error.message));
@@ -1458,6 +1461,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           undefined,
           retryHandoff,
           true,
+          false,
+          preparedUnhealthy,
         );
       }
       await deps.ensureRemoteReadyForSessionStart({ session: sess, createOpts });
@@ -1583,7 +1588,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         }
       }
 
-      return dispatch(sess, message, requestedSendOpts, sessionId, createOpts, dispatchProductTurn, undefined, retryHandoff);
+      return dispatch(sess, message, requestedSendOpts, sessionId, createOpts, dispatchProductTurn, undefined, retryHandoff, false, false, preparedUnhealthy);
     },
   };
 
@@ -1598,6 +1603,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
     retryHandoff?: { full: string; forRetry: string },
     closingRetry = false,
     alreadyPersistedUserMessage = false,
+    rebuiltNativeSession = false,
   ): Promise<DesktopMakerSendResult> {
       const retryGeneration = requestedSendOpts[LOCAL_ACP_STARTUP_RETRY_GENERATION];
       const retryCurrent = () => sessionRuntimeGenerationMatches(sessionId, retryGeneration);
@@ -1661,6 +1667,47 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             ...requestedSendOpts.persistUserMessage, agentFacingWireContent: projected.agentFacingWireContent,
           } } : {}),
         };
+      }
+      const persistForPromotion = (outgoingSendOpts as MakerSendOptions | undefined)?.persistUserMessage;
+      const isHiddenBotGroupInput = Boolean(
+        persistForPromotion &&
+        typeof persistForPromotion.clientId === 'string' &&
+        isBotGroupClientId(persistForPromotion.clientId) &&
+        extractPlainText(persistForPromotion.content).startsWith(UI_ACTION_TRIGGER_PREFIX),
+      );
+      let preloadedPendingHandoff: string | null | undefined;
+      if (isHiddenBotGroupInput && persistForPromotion) {
+        if (!rebuiltNativeSession && deps.peekPendingHandoff) {
+          preloadedPendingHandoff = (await deps.peekPendingHandoff(
+            sessionId,
+            persistForPromotion.automaticReplaySourceClientId ?? requestedSendOpts.retryUserClientId,
+          )) ?? null;
+        }
+        if (rebuiltNativeSession || Boolean(preloadedPendingHandoff)) {
+          const promotedMessage = promoteBotGroupWireToFullRecovery(
+            outgoingMessage,
+            persistForPromotion.content,
+            persistForPromotion.agentFacingWireContent,
+          );
+          if (promotedMessage !== null) {
+            outgoingMessage = promotedMessage;
+            if (persistForPromotion.agentFacingWireContent !== undefined) {
+              const promotedAgentWire = promoteBotGroupWireToFullRecovery(
+                persistForPromotion.agentFacingWireContent,
+                persistForPromotion.content,
+              );
+              if (promotedAgentWire !== null) {
+                outgoingSendOpts = {
+                  ...(outgoingSendOpts as MakerSendOptions),
+                  persistUserMessage: {
+                    ...persistForPromotion,
+                    agentFacingWireContent: promotedAgentWire,
+                  },
+                };
+              }
+            }
+          }
+        }
       }
       let cleanupAfterAcceptance: (() => void) | undefined;
       let cleanupBeforeAcceptance: (() => void | Promise<void>) | undefined;
@@ -1732,10 +1779,12 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         ? prependNoteToWireUserMessage(normalized as HandoffWireMessage, workdirRecoveryNote)
         : normalized;
       const fullPendingHandoff = !isPureControlSlashCommand(normalized as HandoffWireMessage)
-        ? (await deps.peekPendingHandoff?.(
-            sessionId,
-            requestedSendOpts.persistUserMessage?.automaticReplaySourceClientId ?? requestedSendOpts.retryUserClientId,
-          )) ?? null
+        ? (preloadedPendingHandoff !== undefined
+            ? preloadedPendingHandoff
+            : (await deps.peekPendingHandoff?.(
+                sessionId,
+                requestedSendOpts.persistUserMessage?.automaticReplaySourceClientId ?? requestedSendOpts.retryUserClientId,
+              )) ?? null)
         : null;
       const pendingHandoff = retryHandoff?.full && fullPendingHandoff?.endsWith(retryHandoff.full)
         ? fullPendingHandoff.slice(0, -retryHandoff.full.length) + retryHandoff.forRetry
@@ -2602,6 +2651,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
               retryHandoff,
               true,
               userMessagePersisted,
+              rebuiltNativeSession,
             );
           }
         }

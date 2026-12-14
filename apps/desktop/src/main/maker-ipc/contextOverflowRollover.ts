@@ -317,6 +317,72 @@ function hiddenPersistedContentToWire(content: unknown): OverflowReplayWireMessa
   );
 }
 
+export function promoteBotGroupWireToFullRecovery(
+  currentWire: unknown,
+  persistedContent: unknown,
+  baseWire?: unknown,
+): unknown | null {
+  const persistedWire = hiddenPersistedContentToWire(persistedContent);
+  const persistedText = extractPlainText(
+    typeof persistedWire === 'string' ? persistedWire : persistedWire.content,
+  );
+  if (!persistedText.trim()) return null;
+  const persistedAttachments =
+    typeof persistedWire !== 'string' && Array.isArray(persistedWire.content)
+      ? persistedWire.content.filter((block) => block.type !== 'text')
+      : [];
+  const baseText =
+    baseWire === undefined
+      ? ''
+      : typeof baseWire === 'string'
+        ? baseWire
+        : baseWire && typeof baseWire === 'object' && 'content' in baseWire
+          ? extractPlainText((baseWire as { content?: unknown }).content)
+          : '';
+  const replaceLeadingText = (original: string): string =>
+    baseText && original.startsWith(baseText)
+      ? `${persistedText}${original.slice(baseText.length)}`
+      : persistedText;
+  if (typeof currentWire === 'string') {
+    const promoted = replaceLeadingText(currentWire);
+    if (persistedAttachments.length === 0) return promoted;
+    return {
+      type: 'user',
+      content: [{ type: 'text', text: promoted }, ...persistedAttachments],
+    };
+  }
+  if (isOverflowReplayWireMessage(currentWire) && typeof currentWire !== 'string') {
+    if (typeof currentWire.content === 'string') {
+      const promoted = replaceLeadingText(currentWire.content);
+      if (persistedAttachments.length === 0) {
+        return { ...currentWire, content: promoted };
+      }
+      return {
+        ...currentWire,
+        content: [{ type: 'text', text: promoted }, ...persistedAttachments],
+      };
+    }
+    let replaced = false;
+    const mapped = currentWire.content.map((block) => {
+      if (!replaced && block.type === 'text' && typeof block.text === 'string') {
+        replaced = true;
+        return { ...block, text: replaceLeadingText(block.text) };
+      }
+      return block;
+    });
+    const nextBlocks = replaced ? mapped : [{ type: 'text', text: persistedText }, ...mapped];
+    const hasNonTextBlock = nextBlocks.some((block) => block.type !== 'text');
+    return {
+      ...currentWire,
+      content:
+        !hasNonTextBlock && persistedAttachments.length > 0
+          ? [...nextBlocks, ...persistedAttachments]
+          : nextBlocks,
+    };
+  }
+  return persistedWire;
+}
+
 function resolveHiddenDispatchReplayWire(
   sourceUser: OverflowSourceMessage,
 ): OverflowReplayWireMessage {
@@ -632,13 +698,22 @@ export interface ContextOverflowRolloverDeps {
     sessionId: string,
     content: unknown,
     agentFacingWireContent?: unknown,
-    recovery?: { signal?: AbortSignal; continueFromHistory?: false } | {
+    recovery?: {
+      signal?: AbortSignal;
+      continueFromHistory?: false;
+      sourceUserClientId?: string;
+      sourceUserContent?: unknown;
+      sourceAutoReviewUserText?: unknown;
+      sourceUserAgentMeta?: Record<string, unknown> | null;
+    } | {
       signal?: AbortSignal;
       continueFromHistory: true;
       piCacheCompatibility?: PiCacheCompatibility;
       sourceUserContent: unknown;
       sourceUserClientId: string;
       sourceCapabilitySelectionText: string;
+      sourceAutoReviewUserText?: unknown;
+      sourceUserAgentMeta?: Record<string, unknown> | null;
     },
   ): Promise<{ accepted: boolean }>;
   getRecoveryAbortSignal?(sessionId: string, skippedInput?: ClaimedOversizedInput): AbortSignal;
@@ -909,6 +984,10 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
           plan.sourceUserAgentFacingWireContent ?? plan.sourceUserContent,
         );
         const sourceText = typeof sourceWire === 'string' ? sourceWire : sourceWire.content;
+        const hasSavedAutoReviewReceipt =
+          plan.sourceUserAgentMeta != null &&
+          Object.hasOwn(plan.sourceUserAgentMeta, 'autoReviewUserText') &&
+          plan.sourceUserAgentMeta.autoReviewUserText !== undefined;
         const replay = await deps.replayUserMessage(
           sessionId,
           plan.sourceUserContent,
@@ -921,6 +1000,12 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
             sourceUserClientId: plan.sourceUserClientId,
             sourceCapabilitySelectionText:
               typeof sourceText === 'string' ? sourceText : extractPlainText(sourceText),
+            ...(hasSavedAutoReviewReceipt
+              ? {
+                  sourceAutoReviewUserText: plan.sourceUserAgentMeta!.autoReviewUserText,
+                  sourceUserAgentMeta: plan.sourceUserAgentMeta,
+                }
+              : {}),
           },
         );
         signal?.throwIfAborted();
@@ -1024,6 +1109,14 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
         return true;
       }
       if (checkExternalOwner && deps.hasExternalRecoveryOwner?.(sessionId)) return false;
+      const hasSavedAutoReviewReceipt =
+        plan.sourceUserAgentMeta != null &&
+        Object.hasOwn(plan.sourceUserAgentMeta, 'autoReviewUserText') &&
+        plan.sourceUserAgentMeta.autoReviewUserText !== undefined;
+      const preserveAuthorization =
+        hasSavedAutoReviewReceipt ||
+        isBotGroupClientId(plan.sourceUserClientId) ||
+        extractPlainText(plan.sourceUserContent).startsWith(SYNTHETIC_TRIGGER_PREFIX);
       const replay = await deps.replayUserMessage(
         sessionId,
         oversized ? CODEX_HISTORY_CONTINUE_MESSAGE : plan.sourceUserContent,
@@ -1034,6 +1127,20 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
           sourceUserContent: plan.sourceUserContent,
           sourceUserClientId: plan.sourceUserClientId,
           sourceCapabilitySelectionText: typeof sourceText === 'string' ? sourceText : extractPlainText(sourceText),
+          ...(hasSavedAutoReviewReceipt
+            ? {
+                sourceAutoReviewUserText: plan.sourceUserAgentMeta!.autoReviewUserText,
+                sourceUserAgentMeta: plan.sourceUserAgentMeta,
+              }
+            : {}),
+        } : preserveAuthorization ? {
+          signal,
+          sourceUserClientId: plan.sourceUserClientId,
+          sourceUserContent: plan.sourceUserContent,
+          sourceAutoReviewUserText: hasSavedAutoReviewReceipt
+            ? plan.sourceUserAgentMeta!.autoReviewUserText
+            : '',
+          ...(plan.sourceUserAgentMeta ? { sourceUserAgentMeta: plan.sourceUserAgentMeta } : {}),
         } : { signal },
       );
       signal?.throwIfAborted();
