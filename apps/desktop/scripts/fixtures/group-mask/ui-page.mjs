@@ -123,7 +123,20 @@ export default {
     if (ui.case === 'mention-history') {
       await page.locator('[data-bot-group-composer] [contenteditable], [data-bot-group-composer] textarea').last().focus();
       await mentionButton.click();
-      await page.locator('[data-mention-message=older-mention]').waitFor();
+      const longMention = page.locator('[data-mention-message=older-mention]');
+      await longMention.waitFor();
+      const longMetrics = await longMention.evaluate(button => {
+        const rect = button.getBoundingClientRect();
+        return {
+          height: rect.height,
+          anyRowFocused: Boolean(document.activeElement?.closest('[data-mention-message]')),
+          text: button.textContent ?? '',
+        };
+      });
+      assert.equal(longMetrics.anyRowFocused, false, 'opening the @ popover must not auto-focus any mention row button');
+      assert.ok(longMetrics.height <= 64, `long markdown mention preview must stay clamped to 2 lines (got ${longMetrics.height}px)`);
+      assert.equal(longMetrics.text.includes('**'), false, 'mention preview should strip markdown bold markers');
+      assert.equal(longMetrics.text.includes('file:///'), false, 'mention preview should strip markdown link URLs');
       await ui.capture('unread-mention-list');
       await page.locator('[data-mention-message=older-mention]').click();
       await page.getByRole('dialog').waitFor({ state: 'hidden' });

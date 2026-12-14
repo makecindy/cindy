@@ -369,6 +369,7 @@ export class AcpAgent extends BaseAgent {
       bridgeDisposed = true;
       disposeExtraBridge(extra);
     };
+    try {
     const initialMcpProviderFingerprints = !hosted && !reviewMode && !application
       ? collectAcpProviderFingerprints(liveVendorOptions)
       : undefined;
@@ -666,7 +667,6 @@ export class AcpAgent extends BaseAgent {
       }
     };
 
-    try {
       const session = await open();
       if (observeDetails) session.observeReportedModelDetails(observeDetails);
       this.acpDeps.observeResumeSupport?.(harnessKey, session.canResumeAfterClose());
