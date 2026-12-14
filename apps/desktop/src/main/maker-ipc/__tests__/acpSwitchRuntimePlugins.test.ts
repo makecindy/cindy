@@ -1000,4 +1000,186 @@ describe('ACP switch runtime plugin preparation and failure observability (#1791
     expect(applyRoute).not.toHaveBeenCalled();
     expect(skippedTurn).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { initial: 'allow' as const, updated: 'block' as const },
+    { initial: 'skip-optimization' as const, updated: 'block' as const },
+    { initial: 'allow' as const, updated: 'skip' as const },
+    { initial: 'skip-optimization' as const, updated: 'skip' as const },
+  ])(
+    're-evaluates will-model-request policy after managedAcpRequestSupported resolves false when policy escalates from $initial to $updated',
+    async ({ initial, updated }) => {
+      let settings: RuntimePluginSettings = {
+        'will-model-request': [{ pluginId: 'guard', onFailure: initial }],
+      };
+      const skipped = vi.fn();
+      const control = createRuntimePluginControl({
+        readSettings: () => settings,
+        captureOwner: () => () => true,
+        screen: vi.fn(async () => ({ action: 'allow' as const })),
+      });
+      let resolveProbe!: (supported: boolean) => void;
+      let markProbeStarted!: () => void;
+      const probeStarted = new Promise<void>(resolve => { markProbeStarted = resolve; });
+      const service = createTaskRuntimePlugins({
+        control,
+        readSettings: () => settings,
+        readRoute: async () => null,
+        managedAcpRequestSupported: () => {
+          markProbeStarted();
+          return new Promise<boolean>(resolve => { resolveProbe = resolve; });
+        },
+        routeAvailable: vi.fn(),
+        applyRoute: vi.fn(),
+        changed: vi.fn(),
+        skipped,
+      });
+
+      const pending = service.prepare(`acp-probe-race-${initial}-${updated}`, 'hello');
+      await probeStarted;
+      settings = { 'will-model-request': [{ pluginId: 'guard', onFailure: updated }] };
+      resolveProbe(false);
+
+      await expect(pending).rejects.toMatchObject({
+        action: updated,
+        pluginId: 'guard',
+        failure: true,
+        reason: 'unsupported-engine',
+      });
+      expect(skipped).not.toHaveBeenCalled();
+    },
+  );
+
+  it('re-evaluates will-model-request settings after managedAcpRequestSupported for removal, downgrade, managed true, and blocks sendToAgentAccepted end-to-end', async () => {
+    let settings: RuntimePluginSettings = {
+      'will-model-request': [{ pluginId: 'optimizer', onFailure: 'allow' }],
+    };
+    const skipped = vi.fn();
+    const control = createRuntimePluginControl({
+      readSettings: () => settings,
+      captureOwner: () => () => true,
+      screen: vi.fn(async () => ({ action: 'allow' as const })),
+    });
+
+    let resolveRemovedProbe!: (supported: boolean) => void;
+    let markRemovedStarted!: () => void;
+    const removedStarted = new Promise<void>(resolve => { markRemovedStarted = resolve; });
+    const removedService = createTaskRuntimePlugins({
+      control,
+      readSettings: () => settings,
+      readRoute: async () => null,
+      managedAcpRequestSupported: () => {
+        markRemovedStarted();
+        return new Promise<boolean>(resolve => { resolveRemovedProbe = resolve; });
+      },
+      routeAvailable: vi.fn(),
+      applyRoute: vi.fn(),
+      changed: vi.fn(),
+      skipped,
+    });
+    const removedPending = removedService.prepare('acp-probe-removed', 'hello');
+    await removedStarted;
+    settings = {};
+    resolveRemovedProbe(false);
+    await expect(removedPending).resolves.toEqual({});
+    expect(skipped).not.toHaveBeenCalled();
+
+    settings = { 'will-model-request': [{ pluginId: 'guard', onFailure: 'allow' }] };
+    let resolveManagedProbe!: (supported: boolean) => void;
+    let markManagedStarted!: () => void;
+    const managedStarted = new Promise<void>(resolve => { markManagedStarted = resolve; });
+    const managedService = createTaskRuntimePlugins({
+      control,
+      readSettings: () => settings,
+      readRoute: async () => null,
+      managedAcpRequestSupported: () => {
+        markManagedStarted();
+        return new Promise<boolean>(resolve => { resolveManagedProbe = resolve; });
+      },
+      routeAvailable: vi.fn(),
+      applyRoute: vi.fn(),
+      changed: vi.fn(),
+      skipped,
+    });
+    const managedPending = managedService.prepare('acp-probe-managed', 'hello');
+    await managedStarted;
+    settings = { 'will-model-request': [{ pluginId: 'guard', onFailure: 'block' }] };
+    resolveManagedProbe(true);
+    await expect(managedPending).resolves.toEqual({});
+    expect(skipped).not.toHaveBeenCalled();
+
+    settings = { 'will-model-request': [{ pluginId: 'guard', onFailure: 'block' }] };
+    let resolveRouteErrProbe!: (supported: boolean) => void;
+    let markRouteErrStarted!: () => void;
+    const routeErrStarted = new Promise<void>(resolve => { markRouteErrStarted = resolve; });
+    const routeErrService = createTaskRuntimePlugins({
+      control,
+      readSettings: () => settings,
+      readRoute: async () => { throw new Error('route lookup failed'); },
+      managedAcpRequestSupported: () => {
+        markRouteErrStarted();
+        return new Promise<boolean>(resolve => { resolveRouteErrProbe = resolve; });
+      },
+      routeAvailable: vi.fn(),
+      applyRoute: vi.fn(),
+      changed: vi.fn(),
+      skipped,
+    });
+    const routeErrPending = routeErrService.prepare('acp-route-err-policy-change', 'hello');
+    await routeErrStarted;
+    settings = { 'will-model-request': [{ pluginId: 'guard', onFailure: 'skip' }] };
+    resolveRouteErrProbe(false);
+    await expect(routeErrPending).rejects.toMatchObject({
+      action: 'skip',
+      pluginId: 'guard',
+      failure: true,
+      reason: 'unsupported-engine',
+    });
+
+    const sessionId = 'acp-e2e-probe-escalation';
+    useRuntimePluginPrefsFile({
+      [sessionId]: { 'will-model-request': [{ pluginId: 'guard', onFailure: 'allow' }] },
+    });
+    const liveSession = createMockSession({ id: sessionId, agentKind: 'acp' });
+    const log = { info: vi.fn(), warn: vi.fn() };
+    const runtimePluginControl = createRuntimePluginControl({
+      readSettings: runtimePreferences.readRuntimePluginSettings,
+      captureOwner: () => () => true,
+      screen: vi.fn(async () => ({ action: 'allow' as const })),
+    });
+    let resolveE2eProbe!: (supported: boolean) => void;
+    let markE2eStarted!: () => void;
+    const e2eStarted = new Promise<void>(resolve => { markE2eStarted = resolve; });
+    const prepareRuntimeTurn = createPrepareTaskRuntimePluginTurn({
+      maker: { getSession: vi.fn(() => liveSession) } as never,
+      runtimePluginControl,
+      readSessionRuntimeProfiles: vi.fn(async () => null),
+      isPluginModelRouteAvailableNow: vi.fn(async () => true),
+      applyRoute: vi.fn(async () => {}),
+      managedAcpRequestSupported: () => {
+        markE2eStarted();
+        return new Promise<boolean>(resolve => { resolveE2eProbe = resolve; });
+      },
+      log,
+    });
+    const { deps } = createTransactionDeps({ log, prepareRuntimeTurn }, liveSession);
+    const sendPending = createMakerSendTransaction(deps).sendToAgentAccepted(sessionId, 'hello');
+    await e2eStarted;
+    await runtimePreferences.writeRuntimePluginSettings(sessionId, {
+      'will-model-request': [{ pluginId: 'guard', onFailure: 'block' }],
+    });
+    resolveE2eProbe(false);
+
+    const outcome = await sendPending;
+    expect(outcome).toMatchObject({
+      accepted: false,
+      reason: 'PLUGIN_TURN_BLOCKED',
+      outcome: {
+        kind: 'host-send',
+        code: 'PLUGIN_TURN_BLOCKED',
+        message: 'The selected runtime plugin stopped this reply. (unsupported-engine)',
+      },
+    });
+    expect(liveSession.send).not.toHaveBeenCalled();
+  });
 });

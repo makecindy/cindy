@@ -182,23 +182,30 @@ export function createTaskRuntimePlugins(deps: {
           }
         };
         const noticeSkippedRequestControl = () => {
-          for (const { pluginId } of ordinaryTargets ?? []) deps.skipped?.(sessionId, pluginId, 'unsupported-engine');
+          for (const { pluginId } of deps.readSettings(sessionId)?.['will-model-request'] ?? []) {
+            deps.skipped?.(sessionId, pluginId, 'unsupported-engine');
+          }
         };
         const isManagedAcpRequestSupported = async () =>
           deps.managedAcpRequestSupported ? await deps.managedAcpRequestSupported(sessionId).catch(() => false) : false;
         let routeLookupFailed = false;
         const selected = await deps.readRoute(sessionId).catch(async () => {
           routeLookupFailed = true;
-          const failure = requiredControlFailure();
-          if (failure && !await isManagedAcpRequestSupported()) throw failure;
+          if (requiredControlFailure() && !await isManagedAcpRequestSupported()) {
+            const failure = requiredControlFailure();
+            if (failure) throw failure;
+          }
           return undefined;
         });
         if (!selected) {
           if (!routeLookupFailed) {
-            const failure = requiredControlFailure();
-            const managedAcpSupported = (failure || ordinaryTargets?.length) ? await isManagedAcpRequestSupported() : false;
-            if (failure && !managedAcpSupported) throw failure;
-            if (!managedAcpSupported) noticeSkippedRequestControl();
+            const currentTargets = deps.readSettings(sessionId)?.['will-model-request'];
+            const managedAcpSupported = currentTargets?.length ? await isManagedAcpRequestSupported() : false;
+            if (!managedAcpSupported) {
+              const failure = requiredControlFailure();
+              if (failure) throw failure;
+              noticeSkippedRequestControl();
+            }
           }
           return {};
         }
