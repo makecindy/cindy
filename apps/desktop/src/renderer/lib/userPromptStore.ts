@@ -45,22 +45,26 @@ function storageKey(): string {
   return `${STORAGE_KEY_PREFIX}.${activeOwnerId ?? 'signed-out'}`;
 }
 
+function claimLegacyPrompt(ownerKey: string, allowLegacy: boolean): string | null {
+  const scopedKey = `${STORAGE_KEY_PREFIX}.${ownerKey}`;
+  const scoped = localStorage.getItem(scopedKey);
+  if (scoped !== null) return scoped;
+  if (!allowLegacy) return null;
+  const legacyValue = localStorage.getItem(LEGACY_STORAGE_KEY);
+  if (legacyValue === null) return null;
+  localStorage.setItem(scopedKey, legacyValue);
+  localStorage.removeItem(LEGACY_STORAGE_KEY);
+  return legacyValue;
+}
+
 export function readLegacyUserPrompt(): string | null {
   if (!isPromptOwnerCurrent()) throw new Error('PERSONALIZATION_OWNER_CHANGED');
-  const scoped = localStorage.getItem(storageKey());
-  if (scoped !== null) return scoped;
-  if (activeOwnerId) return localStorage.getItem(LEGACY_STORAGE_KEY);
-  return null;
+  return claimLegacyPrompt(activeOwnerId ?? 'signed-out', activeOwnerId !== null);
 }
 
 function migrateLegacyPrompt(ownerId: string): void {
   try {
-    const scopedKey = `${STORAGE_KEY_PREFIX}.${ownerId}`;
-    if (localStorage.getItem(scopedKey) !== null) return;
-    const legacyValue = localStorage.getItem(LEGACY_STORAGE_KEY);
-    if (legacyValue === null) return;
-    localStorage.setItem(scopedKey, legacyValue);
-    localStorage.removeItem(LEGACY_STORAGE_KEY);
+    claimLegacyPrompt(ownerId, true);
   } catch {
   }
 }
