@@ -5227,6 +5227,7 @@ describe('Chat Server result delivery and refresh', () => {
     queued.retrySourceClientId = `bot-group:${roomId}:${execution.id}:${execution.epoch}:local-bot`;
     let snapshot: AgentInputQueuedMessage[] = [];
     const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
       sendToAgent: vi.fn(), steerToAgent: vi.fn(), abortSession: vi.fn(),
       isTurnRunning: () => true, hasPendingInteraction: () => false,
       getAgentKind: () => 'codex', getSdkSessionId: async () => undefined,
@@ -8082,6 +8083,20 @@ describe('Chat Server result delivery and refresh', () => {
       expect(Object.values(result.group.threadShareUpdates!).every(share => share.status === 'available')).toBe(true);
     });
 
+    it('targets the remaining unread thread mention without changing the latest reply', async () => {
+      const earlier = { ...replies[0], mentions: [selfId] };
+      const later = { ...replies[2], mentions: [selfId] };
+      fixture.handle.mockImplementation((route, method, body) => route.endsWith('/snapshot')
+        ? { body: { room: room(roomId), members, messages: [later, earlier, root], cursor: '4',
+          reads: [{ thread_key: rootId, read_seq: '1' }], mentionReadIds: [later.id] } }
+        : threadResponse(route, method, body));
+      const result = await service.getGroup(roomId);
+      if (!result.ok) throw new Error('Expected group');
+      expect(result.group.threads?.[0]).toMatchObject({
+        unread: { mentioned: true }, lastMention: { messageId: earlier.id }, lastReply: { authorName: 'Alice' },
+      });
+    });
+
     it('counts replies from others after the read position, names an @mention, and shows nothing without read state', async () => {
       const mentioning = { ...replies[2], mentions: [selfId] };
       const withReads = (reads?: Array<{ thread_key: string; read_seq: string }>) => fixture.handle.mockImplementation((route, method, body) =>
@@ -9539,6 +9554,48 @@ describe('Chat Server directed sends', () => {
     expect(await service.chatServer!.reply(input)).toMatchObject({ ok: true });
     expect(posts()).toHaveLength(2);
     expect(posts()[1]![2]).toEqual(first);
+  });
+
+  it.each([true, false])('revalidates companion reaction eligibility on the auth retry (revoked=%s)', async revoked => {
+    const profile = { id: 'local-bot', displayName: 'Bot', status: 'active' };
+    fixture.profiles = [profile];
+    fixture.token = 'isolated-test-token';
+    const requestStart = fixture.requests.length;
+    const reactionRoute = `/conversations/${roomId}/messages/${rootId}/reactions`;
+    const reactionPosts = () => fixture.handle.mock.calls.filter(([route, method]) =>
+      route === reactionRoute && method === 'POST');
+    const response = fixture.handle.getMockImplementation()!;
+    fixture.handle.mockImplementation((route, method, body) =>
+      route === reactionRoute && method === 'POST' && fixture.token === 'isolated-test-token'
+        ? { status: 401, body: { error: { code: 'TOKEN_EXPIRED' } } }
+        : route === reactionRoute && method === 'POST'
+          ? { body: {} }
+          : response(route, method, body));
+    fixture.refresh.mockImplementation(async () => {
+      if (revoked) profile.status = 'archived';
+      fixture.token = 'renewed-test-token';
+      return true;
+    });
+    try {
+      const outcome = await service.agentTools!.setReaction({
+        groupId: roomId,
+        messageId: rootId,
+        emoji: '👀',
+        present: true,
+        asBotId: profile.id,
+      });
+      expect(fixture.refresh).toHaveBeenCalledOnce();
+      expect(outcome).toMatchObject(revoked
+        ? { ok: false, errorCode: 'BOT_UNAVAILABLE' }
+        : { ok: true, actor_id: botId, emoji: '👀', present: true });
+      expect(reactionPosts()).toHaveLength(revoked ? 1 : 2);
+      const reactionWire = fixture.requests.slice(requestStart).filter(r => r.url.endsWith(reactionRoute));
+      expect(reactionWire).toHaveLength(revoked ? 1 : 2);
+      expect(reactionWire.every(r => r.actor === botId)).toBe(true);
+    } finally {
+      fixture.token = 'isolated-test-token';
+      fixture.refresh.mockReset().mockResolvedValue(true);
+    }
   });
 
   it.each([true, false])('revalidates companion eligibility on the auth retry (revoked=%s)', async revoked => {

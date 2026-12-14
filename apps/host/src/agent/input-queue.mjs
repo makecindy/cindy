@@ -532,6 +532,7 @@ export function createInputQueue(deps) {
       });
     }
     const turnNotificationRegistry = createTurnNotificationRegistry({
+      pendingQueue: id => coordinator.getQueueControlSnapshot(id).pendingQueue,
       isProjectKeyMuted: isProjectKeyMutedSync,
     });
     setTurnSilenceProbe(sessionId => turnNotificationRegistry.isSilenced(sessionId));
@@ -568,7 +569,7 @@ export function createInputQueue(deps) {
         return orcaTerminal ? autoResume.autoResumeBookkeeping.stashOrcaSuppressedTerminal(id, orcaTerminal) : false;
       },
       assertCurrent, isCurrent,
-      prepareUnhealthySession: async id => {
+      prepareUnhealthySession: async (id, _retry, freshInputClientId) => {
         assertCurrent();
         const refresh = companionResourceRefreshes.get(id);
         if (refresh) {
@@ -577,7 +578,7 @@ export function createInputQueue(deps) {
           assertCurrent();
           if (refreshed && companionResourceRefreshes.get(id) === refresh) companionResourceRefreshes.delete(id);
         }
-        const rebuilt = await rollover?.prepareUnhealthySession(id);
+        const rebuilt = await rollover?.prepareUnhealthySession(id, freshInputClientId);
         assertCurrent();
         return rebuilt;
       },
@@ -676,6 +677,15 @@ export function createInputQueue(deps) {
       hasPendingInteraction: id => (deps.interactions?.pending(id)?.length ?? 0) > 0,
       hasPendingCredentialSwitch: id => deps.hasPendingCredentialSwitchEntry?.(id) === true,
       readClaudeMinutes: deps.readClaudeIdleMinutes,
+      readOrcaWorkerIdleMinutes: () => profileHold || closing || ownerStopping || !deps.readOrcaWorkerIdleMinutes
+        ? 0 : deps.readOrcaWorkerIdleMinutes(),
+      hasPendingOrcaWorkerReport: id => deps.hasPendingOrcaWorkerReport?.(id) === true,
+      assertOrcaWriteAllowed() {
+        refuseWhileHeld();
+        assertCurrent();
+        if (closing || ownerStopping) throwIpcError('PRECONDITION_FAILED', 'The service is stopping');
+      },
+      publishOrcaWorkerChanged: leadSessionId => deps.publishOrcaWorkerChanged?.(leadSessionId),
       ...(deps.idleReleaseClock ? { clock: deps.idleReleaseClock } : {}),
     }) : null;
     const scheduleBridge = createSchedulerQueueBridge({

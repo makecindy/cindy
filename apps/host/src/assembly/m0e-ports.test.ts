@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readdirSync } from 'node:fs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -81,7 +82,7 @@ test('a key grant checks the same key at commit and preserves the prior file on 
 test('a device write requires the incoming controller and a reconnect cannot revive its catalog or write authority', async t => {
   let epoch = 0;
   const link = {
-    captureRemoteAgentAccess: () => allow,
+    captureRemoteAgentAccess: () => Object.assign(() => {}, { assertDeliveryCurrent: allow }),
     captureOrcaCatalogAuthority: () => {
       const captured = epoch;
       return (peer: string) => () => peer === 'peer' && captured === epoch;
@@ -98,18 +99,43 @@ test('a device write requires the incoming controller and a reconnect cannot rev
     return authorized;
   });
   assert.throws(device.check);
+  assert.throws(device.assertDeliveryCurrent);
   runDeviceLinkInvokeContext(origin, () => {
     epoch++;
     assert.throws(device.check);
+    assert.throws(device.assertDeliveryCurrent);
     assert.equal(device.catalogCurrent(), false);
     assert.equal(capture()!.catalogCurrent(), true);
+  });
+});
+
+test('device delivery survives a hold but rechecks the original device and runtime', async t => {
+  let paired = true;
+  const link = {
+    captureRemoteAgentAccess: () => Object.assign(() => {}, {
+      assertDeliveryCurrent() { assert.ok(paired, 'Device revoked'); },
+    }),
+    captureOrcaCatalogAuthority: () => () => () => true,
+  };
+  const { live, ready, state } = await fixture(t, { device: () => link });
+  live.beginStartup()(ready);
+  runDeviceLinkInvokeContext({ controllerDeviceId: 'peer', channel: 'fixture' }, () => {
+    const grant = live.ports.captureDeviceAuthority('peer', 'write', allow)!;
+    state.hold++;
+    assert.throws(grant.check);
+    grant.assertDeliveryCurrent();
+    paired = false;
+    assert.throws(grant.assertDeliveryCurrent, /Device revoked/);
+    paired = true;
+    live.retire();
+    assert.throws(grant.assertDeliveryCurrent, /Host service retired/);
   });
 });
 
 test('memory reads and optimistic edits reach the captured store and reset rechecks its separate authority', async t => {
   const logger = { trace: allow, debug: allow, info: allow, warn: allow, error: allow, fatal: allow, child: () => logger };
   let manager: MakerMemoryManager | null = null;
-  const { live, ready, root, onCleanup } = await fixture(t, { memory: () => manager });
+  const { live, ready, root, onCleanup, state } = await fixture(t, { memory: () => manager });
   manager = new MakerMemoryManager({ basePath: root, initialEnabled: true, agents: {}, logger, sqliteFactory: name => new Database(name) });
   const original = manager;
   onCleanup(() => original.dispose());
@@ -125,8 +151,20 @@ test('memory reads and optimistic edits reach the captured store and reset reche
   await memory.update(saved.filename, record.frontmatter.updatedAt, { title: 'Edit', description: 'test', body: 'changed' });
   await assert.rejects(memory.resetAll());
   assert.equal((await memory.read(saved.filename))?.body.trim(), 'changed');
+  let swapped = false;
+  const racing = live.ports.captureMakerMemory(project, (op, directory) => {
+    if (!swapped && op === 'update' && directory && readdirSync(directory).some(file =>
+      file.startsWith(saved.filename + '.') && file.endsWith('.tmp'))) {
+      swapped = true;
+      state.hold++;
+    }
+  })!;
+  const revision = (await racing.read(saved.filename))!.frontmatter.updatedAt;
+  await assert.rejects(racing.update(saved.filename, revision, { title: 'Late', description: 'test', body: 'stale' }));
+  assert.equal(swapped, true);
+  assert.equal((await store.read(saved.filename)).body.trim(), 'changed');
   canReset = true;
-  assert.equal((await memory.resetAll()).removedCount, 1);
+  assert.equal((await live.ports.captureMakerMemory(project, allow)!.resetAll()).removedCount, 1);
   manager = null;
   await assert.rejects(memory.read(saved.filename));
 });
@@ -179,4 +217,48 @@ test('worktree maintenance reads live protection and retains the directory on un
   assert.equal(isProtected('session'), true);
   live.retire();
   assert.equal(live.ports.captureWorktreeProtection(), null);
+});
+
+test('device receipts keep the original connection and fall back to write admission on older guards', async t => {
+  let connected = true;
+  let supportsDelivery = true;
+  const link = {
+    captureRemoteAgentAccess: () => supportsDelivery ? Object.assign(() => {}, { assertDeliveryCurrent: () => assert.ok(connected) }) : allow,
+    captureOrcaCatalogAuthority: () => () => () => true,
+  };
+  const { live, state, ready } = await fixture(t, { device: () => link as unknown as NonNullable<ReturnType<Sources['device']>> });
+  live.beginStartup()(ready);
+  const current = live.ports.captureDeviceAuthority('peer', 'read', allow)!;
+  supportsDelivery = false;
+  const legacy = live.ports.captureDeviceAuthority('peer', 'read', allow)!;
+  state.hold++;
+  assert.throws(current.check);
+  current.assertDeliveryCurrent();
+  assert.throws(legacy.assertDeliveryCurrent);
+  connected = false;
+  assert.throws(current.assertDeliveryCurrent);
+});
+
+test('plugin dispatch and its original receipt share the commit marker across hold and retirement', async t => {
+  let afterCommit = allow;
+  const gateway: NonNullable<ReturnType<Sources['gateway']>> = {
+    async answerPluginCall(_caller, _session, _request, guard) {
+      const receipt = guard!.receipt!;
+      receipt.assertTarget('instance', 'revision');
+      receipt.committed = true;
+      afterCommit();
+      receipt.assertDeliveryCurrent!();
+      return { ok: true, result: {} };
+    },
+  };
+  const { live, state, ready } = await fixture(t, { gateway: () => gateway, pluginRevision: () => 'revision' });
+  live.beginStartup()(ready);
+  const receipt = { committed: false, assertTarget: allow, assertDeliveryCurrent: allow };
+  const send = () => live.ports.capturePluginAnswer('window', 'session', { plugin: 'plugin', tool: 'tool', args: {} },
+    Object.assign(() => {}, { receipt }))!();
+  afterCommit = () => { state.hold++; };
+  assert.equal((await send()).ok, true);
+  assert.equal(receipt.committed, true);
+  afterCommit = () => { state.owner++; };
+  await assert.rejects(send());
 });
