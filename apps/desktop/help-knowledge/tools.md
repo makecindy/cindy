@@ -1,13 +1,14 @@
 ---
 id: tools
-title: Tools and automation settings
-summary: Settings > Tools turns built-in agent tools (Collab Mode, SSH commands, Document Toolkit, Slack, Feishu Bot, Personal WeChat, Browser) on or off per project and adds custom MCP servers; Settings > Automation controls browser, computer, and Android automation.
+title: Built-in tools and custom MCP servers
+summary: Settings > Tools turns built-in agent tools (Collab Mode, SSH commands, Document Toolkit, Slack, Feishu Bot, Personal WeChat, Browser) on or off per project and adds custom MCP servers.
+tab: builtin-tools
 ---
-In **Settings > Tools**, you can switch built-in tools on or off and manage your own MCP servers. **Settings > Automation** controls access to a browser, this computer, or an Android phone.
+In **Settings > Tools**, you can switch built-in tools on or off and manage your own MCP servers. For browser, computer, or Android controls, see **Settings > Automation** (the computer-use help topic).
 
 **Settings > Tools > Built-in Tools:**
 
-- New sessions use the current settings. Supported running sessions automatically sync built-in tool changes when idle or on the next turn. You can keep working in the same session without restarting it.
+- New sessions use the current settings. Supported running sessions automatically sync built-in tool changes when idle or on the next turn. Only sessions without automatic updates need a new session to pick up the changes.
 - Each row is a tool the agents can call, with an on/off switch:
   - **Collab Mode** — lets a session start a team of worker agents (see the collaboration topic). Turning it off only affects new sessions and doesn't stop workers that are already running.
   - **SSH commands** — run commands on remote computers through the SSH hosts you've configured (see the remote topic).
@@ -26,21 +27,6 @@ In **Settings > Tools**, you can switch built-in tools on or off and manage your
 - HTTP / Streamable HTTP servers work with both Claude and Codex; **SSE works with Claude only**. Codex only supports Bearer-token authentication, so custom headers apply to Claude.
 - Use the edit or delete button on a server's row to change or remove it. New sessions load saved servers right away and skip deleted ones. Supported running sessions automatically sync additions, edits, and removals when idle or on the next turn. You can stay in the same session.
 - Local (command-line) MCP servers can't be added here — only remote endpoints.
-
-**Settings > Automation:**
-
-- **Browser automation** (on by default) — gives agents a dedicated browser, separate from your everyday one.
-  - **Automation browser target**: **Standalone external browser** (the default — a separate Chrome window with its own "Cindy" profile, so it never touches your normal tabs, bookmarks, or sign-ins) or **Sidebar embedded browser** (the agent works in browser tabs in the right sidebar). The two keep separate sign-ins. If the embedded browser loses its connection, use **Reconnect Browser** / **Recover Browser**.
-  - With the external browser, click **Open agent browser** to sign in to sites once; the agent keeps that session afterward. If no browser is found, **Download Chrome**.
-  - **Use my browser logins** (external browser only) — lets the agent open sites with your signed-in Chrome, Edge, or Brave accounts. Cindy asks you to confirm first; on macOS it also needs **Full Disk Access**. Turning it off deletes the copied logins.
-  - This switch applies to the project of the session you came from (or to new-session defaults if there isn't one).
-- **Computer automation** (off by default) — lets agents see windows, read the UI, click, and type in local apps. It's powered by the open-source **CUA Driver**, which Cindy installs the first time you turn it on.
-  - On macOS it needs **Accessibility** and **Screen Recording** for CuaDriver; Cindy walks you through granting them (**Grant**, **Recheck**). macOS may still ask for extra confirmation for a specific app or action later — approve those only when you've just started a computer-use task.
-    On macOS 27.3 and later, review **CuaDriver** in **System & App Protection Override** and grant Screen Recording separately. Review the access macOS describes before deciding. If you choose specific apps, the Agent can operate only those; for any other app it stops and tells you which one to allow. Apps set to **Ask First** show a macOS prompt the first time the Agent reaches them.
-  - Windows needs no extra permission; keep the target app visible on the active desktop. On Linux, the desktop session must allow window inspection and input automation.
-  - **Check for updates** / **Update** keeps the driver current (you may need to re-grant permissions after an update).
-- **Android automation** (off by default) — lets agents inspect and operate a connected Android phone over ADB. Cindy prepares ADB for you. To connect: use a data-capable USB cable, enable **Developer options** and **USB debugging** on the phone, keep it unlocked, allow the debugging prompt, then click **Recheck**. Pick a default **Device** (or **Auto**) and, if needed, a custom ADB path.
-- Computer and Android automation apply to the whole computer (not per project) and only to sessions started afterward.
 
 **Notes:**
 

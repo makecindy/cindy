@@ -33,6 +33,8 @@ const ALLOWED_TABS = new Set<HelpTabId>([
   'im-bot',
   'about',
   'ghosts',
+  'builtin-tools',
+  'computer-use',
   'remote-control',
 ]);
 

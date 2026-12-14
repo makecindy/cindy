@@ -85,6 +85,8 @@ describe('HELP_KNOWLEDGE invariants', () => {
     'im-bot',
     'about',
     'ghosts',
+    'builtin-tools',
+    'computer-use',
     'remote-control',
   ]);
 
@@ -117,12 +119,21 @@ describe('HELP_KNOWLEDGE invariants', () => {
   });
 
   it('explains automatic tool updates for supported running sessions, including MCP removal', () => {
-    const tools = HELP_KNOWLEDGE.find((d) => d.id === 'tools')!.content;
+    const topic = HELP_KNOWLEDGE.find((d) => d.id === 'tools')!;
+    expect(topic.tab).toBe('builtin-tools');
+    const tools = topic.content;
     const [builtIn, external] = tools.split('**Settings > Tools > External tools (custom MCP):**');
 
     expect(builtIn).toMatch(/supported running sessions.*when idle or on the next turn/i);
     expect(external).toMatch(/supported running sessions.*(?:remov|delet).*when idle or on the next turn/i);
     expect(tools).not.toMatch(/new or restarted|sessions already running aren't affected|then start a new session/i);
+  });
+
+  it('routes device automation help to its own settings page', () => {
+    const automation = HELP_KNOWLEDGE.find((d) => d.id === 'computer-use');
+    expect(automation?.tab).toBe('computer-use');
+    expect(automation?.content).toContain('**Settings > Automation:**');
+    expect(automation?.content).toContain('**Android automation**');
   });
 
   it('collaboration guidance includes Pi as a lead and worker, locally or over SSH (round 42)', () => {

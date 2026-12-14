@@ -19,6 +19,8 @@ const ALLOWED_TABS = new Set([
   'im-bot',
   'about',
   'ghosts',
+  'builtin-tools',
+  'computer-use',
   'remote-control',
 ]);
 
