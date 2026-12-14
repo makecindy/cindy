@@ -585,6 +585,76 @@ const createdBy = (sessionId: string) => ({ ok: true, delegations: [
   { requestingBotId: sessionId === 'canonical' ? 'same-bot' : 'second-bot', childSessionId: `${sessionId}-child` }] });
 const taskTargets = () => h.invoke.mock.calls.filter(call => call[1] === 'maker:bot-delegations:list').map(call => call[2][0]);
 
+const rosterWithBots = (count: number) => ({
+  collectionId: 'teammates',
+  items: Array.from({ length: count }, (_, i) => {
+    const number = String(i).padStart(3, '0');
+    return {
+      ref: { collectionId: 'teammates', kind: 'bot', id: `bot-${number}` },
+      display: { title: `Fixture ${number}`, lastReplyAt: 100 },
+      links: [{ rel: 'conversation', target: { kind: 'session', sessionId: `session-${number}` } }],
+    };
+  }),
+});
+
+it('does not write the roster cache for read acknowledgements', async () => {
+  h.devices = [host('a')];
+  h.invoke.mockImplementation(async (_device, channel) => channel === REMOTE_RESOURCE_LIST_CHANNEL
+    ? rosterWithBots(8) : { ok: true, delegations: [] });
+  const key = `cindy.remoteBots.v1.${h.owner}`;
+  const setItem = vi.spyOn(Storage.prototype, 'setItem');
+  vi.useFakeTimers();
+  try {
+    const { result } = renderHook(useRoster);
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    const saved = window.localStorage.getItem(key)!;
+    expect(JSON.parse(saved)).toHaveLength(8);
+    setItem.mockClear();
+    for (let at = 200; at < 210; at++) {
+      await act(async () => { markRemoteBotRead('a', 'bot-000', at); });
+      expect(result.current[0].readAt).toBe(at);
+    }
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    const writes = setItem.mock.calls.filter(([written]) => written === key);
+    expect({ writes: writes.length, bytes: writes.reduce((total, [, value]) => total + Buffer.byteLength(value), 0) })
+      .toEqual({ writes: 0, bytes: 0 });
+    expect(window.localStorage.getItem(key)).toBe(saved);
+  } finally { vi.useRealTimers(); }
+});
+
+it('batches 64 delegation results in the roster cache while publishing progress immediately', async () => {
+  h.devices = [host('a')];
+  const roster = rosterWithBots(64);
+  const attribution = (suffix: string) => ({ ok: true, delegations: [{ requestingBotId: `bot-${suffix}`, childSessionId: `child-${suffix}` }] });
+  let first!: (result: unknown) => void;
+  let second!: (result: unknown) => void;
+  h.invoke.mockImplementation(async (_device, channel, [session]) => {
+    if (channel === REMOTE_RESOURCE_LIST_CHANNEL) return roster;
+    if (session === 'session-000') return new Promise(resolve => { first = resolve; });
+    if (session === 'session-001') return new Promise(resolve => { second = resolve; });
+    return attribution(String(session).slice(-3));
+  });
+  const key = `cindy.remoteBots.v1.${h.owner}`;
+  const setItem = vi.spyOn(Storage.prototype, 'setItem');
+  vi.useFakeTimers();
+  try {
+    const { result } = renderHook(useRoster);
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    setItem.mockClear();
+    await act(async () => { first(attribution('000')); });
+    expect(result.current[0].delegatedSessionIds).toEqual(['child-000']);
+    expect(result.current[1].delegatedSessionIds).toBeUndefined();
+    await act(async () => { second(attribution('001')); });
+    expect(result.current.filter(bot => bot.delegatedSessionIds?.length === 1)).toHaveLength(64);
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    const saved = window.localStorage.getItem(key)!;
+    expect(JSON.parse(saved)[63].delegatedSessionIds).toEqual(['child-063']);
+    const writes = setItem.mock.calls.filter(([written]) => written === key);
+    expect({ writes: writes.length, bytes: writes.reduce((total, [, value]) => total + Buffer.byteLength(value), 0) })
+      .toEqual({ writes: 1, bytes: Buffer.byteLength(saved) });
+  } finally { vi.useRealTimers(); }
+});
+
 it('a superseded round timing out late cannot pause the round that replaced it', async () => {
   h.devices = [host('a')];
   let finishRoster!: (value: unknown) => void;

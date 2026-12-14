@@ -1,7 +1,7 @@
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import fs, { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const state = vi.hoisted(() => ({ root: '', boundaryPending: false, owner: { dataOwnerId: 'a', generation: 1 }, pin: vi.fn(), add: vi.fn(), remove: vi.fn() }));
 vi.mock('../../appSessionState.js', () => ({
   ownerScopedUserDataPath: (...parts: string[]) => path.join(state.root, state.owner.dataOwnerId, ...parts),
@@ -27,6 +27,66 @@ beforeEach(() => {
   state.pin.mockReset().mockResolvedValue(undefined); state.add.mockReset().mockResolvedValue('ref'); state.remove.mockReset().mockResolvedValue(1);
 });
 afterEach(() => rmSync(state.root, { recursive: true, force: true }));
+
+function historyGroup(id: string, content: string): BotGroupDetail {
+  return {
+    id, name: 'Room fixture', replyMode: 'all', speakingMode: 'auto', organizerBotId: null,
+    projectDir: null, lastMessage: null, speakingBotIds: [], planningBotId: null, openPlan: null, createdAt: 1, updatedAt: 1,
+    messages: [{ id: 'message-fixture', groupId: id, role: 'user', content, createdAt: 1, attachments: [] }] as BotGroupDetail['messages'],
+    members: [], plans: [], hasMoreBefore: false, round: { status: 'idle', speakers: [], canContinue: false },
+  };
+}
+
+describe('room history cache', () => {
+  let writes: number[];
+
+  beforeEach(() => {
+    writes = [];
+    vi.useFakeTimers();
+    const rename = fs.renameSync;
+    vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      const bytes = typeof from === 'string' && from.startsWith(state.root + path.sep) && from.endsWith('.tmp')
+        ? fs.statSync(from, { bigint: true }).size : undefined;
+      rename(from, to);
+      if (bytes !== undefined) writes.push(Number(bytes));
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it('does not replace the cache file on six identical saves', () => {
+    const history = chatLocalHistory('https://chat.example', () => true);
+    const room = 'same-room';
+    const group = historyGroup(room, '中'.repeat(349_000));
+    history.save(room, group);
+    vi.advanceTimersByTime(500);
+    expect(writes).toEqual([Buffer.byteLength(JSON.stringify({ version: 1, group }))]);
+    writes.length = 0;
+    for (let i = 0; i < 6; i++) {
+      const copy = structuredClone(group);
+      history.save(room, copy);
+      expect(history.read(room)).toBe(copy);
+    }
+    vi.advanceTimersByTime(500);
+    expect({ writes: writes.length, bytes: writes.reduce((total, bytes) => total + bytes, 0) }).toEqual({ writes: 0, bytes: 0 });
+  });
+
+  it('coalesces a burst of eight saves while every snapshot is immediately readable', () => {
+    const history = chatLocalHistory('https://chat.example', () => true);
+    const groups = Array.from({ length: 8 }, (_, i) => historyGroup('burst', `revision-${i}`));
+    for (const group of groups) {
+      history.save(group.id, group);
+      expect(history.read(group.id)).toBe(group);
+    }
+    vi.advanceTimersByTime(500);
+    expect(chatLocalHistory('https://chat.example', () => true).read('burst')).toEqual(groups.at(-1));
+    expect({ writes: writes.length, bytes: writes.reduce((total, bytes) => total + bytes, 0) })
+      .toEqual({ writes: 1, bytes: Buffer.byteLength(JSON.stringify({ version: 1, group: groups.at(-1) })) });
+  });
+});
 
 it('fences warm room history on forget and owner changes', () => {
   const owner = state.owner;
