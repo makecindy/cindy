@@ -31,3 +31,33 @@ export function foldDesktopLayout(g: WindowGeometry, keyboardBottom: number, pan
   const media = { ...split.first, height: Math.max(1, Math.min(split.first.height, mediaBottom - split.first.y)) };
   return { media, controls };
 }
+
+export function foldDesktopPanelBounds(g: WindowGeometry, landscape: boolean, toolbar: { width: number; height: number }) {
+  const split = windowDivision(g);
+  if (!split) return;
+  const { first, second } = split;
+  if (split.axis === 'vertical') {
+    const edge = g.width - (landscape ? toolbar.width : g.insets.right);
+    const rightEnd = Math.min(edge, second.x + second.width);
+    const rightWidth = rightEnd - second.x;
+    const leftEnd = Math.min(edge, first.x + first.width);
+    const leftWidth = leftEnd - first.x;
+    const useLeft = rightWidth < 280 && leftWidth > rightWidth;
+    const right = edge - (useLeft ? leftEnd : rightEnd);
+    const width = Math.max(0, useLeft ? leftWidth : rightWidth);
+    return landscape
+      ? { right, minWidth: Math.min(280, width), maxWidth: Math.min(360, width) }
+      : { right, left: (useLeft ? first.x : second.x) - first.x };
+  }
+
+  const edge = g.height - (landscape ? 0 : toolbar.height);
+  const bottomEnd = foldDesktopRegion(g)
+    ? second.y + second.height - toolbar.height
+    : Math.min(edge, second.y + second.height);
+  const topEnd = Math.min(edge, first.y + first.height);
+  const useTop = bottomEnd - second.y < 160 && topEnd - first.y > bottomEnd - second.y;
+  const top = useTop ? first.y : second.y;
+  const end = useTop ? topEnd : bottomEnd;
+  const bottom = edge - end;
+  return landscape ? { top, bottom } : { maxHeight: Math.max(0, end - top), bottom };
+}

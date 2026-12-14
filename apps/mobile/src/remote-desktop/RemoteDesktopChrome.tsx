@@ -29,6 +29,7 @@ import {
   useThemedStyles,
   type ThemeColors,
 } from "@/theme";
+import type { foldDesktopPanelBounds } from "./foldDesktopLayout";
 
 export function RemoteDesktopToolbar({
   landscape,
@@ -161,6 +162,7 @@ export interface RemoteDesktopDeviceButton {
 }
 
 export function RemoteDesktopPanel({
+  foldBounds,
   landscape,
   topInset,
   title,
@@ -174,6 +176,7 @@ export function RemoteDesktopPanel({
 }: {
   landscape: boolean;
   topInset: number;
+  foldBounds?: ReturnType<typeof foldDesktopPanelBounds>;
   toolbarOnLeft?: boolean;
   toolbarActionCount?: number;
   railAnchor?: { top: number; right: number };
@@ -208,6 +211,7 @@ export function RemoteDesktopPanel({
           styles.panel,
           landscape ? styles.sidePanel : styles.bottomPanel,
           { top: landscape ? topInset : undefined },
+          foldBounds,
         ]}
       >
         <View style={styles.panelHeader}>

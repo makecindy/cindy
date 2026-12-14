@@ -3,6 +3,7 @@ import { deviceDisplayName } from "@/device-link/deviceName";
 import {
   foldDesktopHardware,
   foldDesktopLayout,
+  foldDesktopPanelBounds,
   foldDesktopRegion,
 } from "./foldDesktopLayout";
 import { useAdaptiveWindow } from "@/platform/AdaptiveWindowContext";
@@ -4439,6 +4440,11 @@ export function RemoteDesktopSession({
               ]}
             >
               <RemoteDesktopPanel
+                foldBounds={
+                  Platform.OS === "android"
+                    ? foldDesktopPanelBounds(geometry, landscape, toolbarSize)
+                    : undefined
+                }
                 railAnchor={
                   systemSideRail
                     ? {
