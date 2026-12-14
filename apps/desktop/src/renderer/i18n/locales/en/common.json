@@ -1,10 +1,13 @@
 {
   "profileHandover": {
-    "WRITER_RESTART_REQUIRED": "Quit the older version of Cindy. If the handover still cannot finish, restart the computer and try again.",
+    "WRITER_RESTART_REQUIRED": "The handover was recorded. Restart your computer once, then start the Cindy background service. If you already restarted, send the code below to support instead of restarting again.",
     "WRITER_UPGRADE_REQUIRED": "Update Cindy, then open it again to use this profile.",
     "HOST_PROFILE_ADOPTED": "This profile now uses the Cindy background service. Close the older app and open the updated Cindy client.",
-    "WRITER_STILL_RUNNING": "Another Cindy process is using this profile. Quit it completely and try again.",
-    "HANDOVER_UNVERIFIED": "Cindy could not verify the handover. Close the older app and check the profile location before trying again."
+    "WRITER_STILL_RUNNING": "An older version or another instance of Cindy is still using this profile. Quit it completely, including any tray icon, then try again.",
+    "HANDOVER_UNVERIFIED": "Cindy could not verify the profile folder or background service. Keep the files, check the profile location and send the code below to support.",
+    "HOST_OFFLINE": "Cindy could not connect to its background service. Start the service on this computer, then open Cindy.",
+    "HOST_BUSY": "The Cindy background service is starting or busy. Try again shortly. If it still does not respond, send the code below to support.",
+    "HANDOVER_PENDING": "Profile handover is incomplete. Start the same or a newer version of the Cindy background service to resume. Do not downgrade or manually delete files."
   },
   "antigravityVerification": {
     "title": "Verify your Google account",
