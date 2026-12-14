@@ -18,11 +18,26 @@ export function buildTaskError(projection) {
   const retryable = !requiresAgentErrorConfigurationChange(rawError);
   return { rawError, ...(reason ? { reason } : {}), retryable, hasRetryText };
 }
+function readQueueSnapshotVersion(projection) {
+  const snapshot = projection?.queueSnapshot;
+  if (typeof snapshot?.host !== 'string' || !snapshot.host ||
+      !Number.isSafeInteger(snapshot.sequence) || snapshot.sequence < 0) return undefined;
+  return { host: snapshot.host, sequence: snapshot.sequence };
+}
+
+export function canApplyQueueCommandResult(ws, projection, epoch) {
+  const current = ws.queueSnapshotVersion;
+  const received = readQueueSnapshotVersion(projection);
+  if (current && received && current.host === received.host) return received.sequence > current.sequence;
+  return epoch === ws.queueEpoch;
+}
+
 export function queueProjection(ws,projection) {
   if (!projection || typeof projection !== 'object') return;
   const patch = { taskError: buildTaskError(projection) };
   if (Array.isArray(projection.pendingQueue)) {
     ws.queueEpoch = (ws.queueEpoch || 0) + 1;
+    ws.queueSnapshotVersion = readQueueSnapshotVersion(projection);
     ws.queuedItems = projection.pendingQueue;
     ws.queuePaused = projection.queuePaused === true;
     const locks = {steeringQueueClientIds:list(projection.steeringQueueClientIds),queueEditLocks:list(projection.queueEditLocks),
