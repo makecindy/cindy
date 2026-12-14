@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { botGroupErrorVariant } from '@cindy/maker-shared/botGroupPresentation';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { onWebContentsEvent } from '../webContentsEventHubCore.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
 import type { CommitChatSendReceipt } from './chatSendJournal.js';
 import type { BotGroupSendInput, BotGroupSendResult } from '../../shared/botGroupChat.js';
@@ -408,8 +409,10 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
     watching.add(sender);
     const release = () => releaseSender(sender);
     const navigate = (_event: unknown, _url: string, _inPlace: boolean, mainFrame: boolean) => { if (mainFrame) release(); };
-    sender.on('destroyed', release); sender.on('render-process-gone', release); sender.on('did-navigate', release);
-    sender.on('did-start-navigation', navigate);
+    onWebContentsEvent(sender, 'destroyed', release);
+    onWebContentsEvent(sender, 'render-process-gone', release);
+    onWebContentsEvent(sender, 'did-navigate', release);
+    onWebContentsEvent(sender, 'did-start-navigation', navigate);
   }
   function validate(state: Account, sender: Sender, execution: BotGroupOutboxExecution) {
     const key = keyOf(execution.groupId, execution.clientId);

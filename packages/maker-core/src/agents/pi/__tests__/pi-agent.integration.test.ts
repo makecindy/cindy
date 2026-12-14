@@ -3365,6 +3365,57 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     }
   });
 
+  it.each(['snapshot', 'review'] as const)('limits real Pi project tools in %s requests', { timeout: 60_000 }, async mode => {
+    const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-project-tools-'));
+    const snapshot = { commit: 'a'.repeat(40), read: vi.fn(async () => 'pinned-readme'), activate: vi.fn() };
+    const imProjectQuery = { requested: false, invoke: vi.fn(), snapshot };
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await new PiAgent(buildDeps()).startSession({
+        sessionId: `pi-project-tools-${mode}`, workingDir, model: 'pi-test-model', readOnlyTools: true, imProjectQuery,
+        ...(mode === 'review' ? { reviewMode: true } : {}),
+      });
+      const turn = async (toolsDisabled: boolean, ...responses: string[]) => {
+        const start = seenRequests.length;
+        scriptedResponses.push(...responses, anthropicStreamBody('Done.'));
+        const done = (async () => {
+          for await (const event of handle!.events()) if (event.type === 'done') return;
+        })();
+        await handle!.send({ type: 'user', content: 'Check the project.' }, { toolsDisabled });
+        await done;
+        return seenRequests.slice(start).map(request => JSON.parse(request.body));
+      };
+      const readTools = ['read', 'grep', 'find', 'ls'];
+      const names = (request: { tools: Array<{ name: string }> }) => request.tools.map(tool => tool.name).sort();
+      if (mode === 'review') {
+        const [request] = await turn(false);
+        expect(names(request)).toEqual(readTools.sort());
+        return;
+      }
+      const query = { operation: 'snapshot_read', arguments_json: '{"path":"README.md"}' };
+      const blocked = await turn(true, anthropicToolUseBody('cindy_project_query', query, { toolCallId: 'blocked_query' }),
+        anthropicToolUseBody('cindy_request_worktree', {}, { toolCallId: 'blocked_request' }));
+      expect(blocked).toHaveLength(3);
+      expect(JSON.stringify(blocked[2].messages).match(/Tools are disabled for this host-owned text-only turn/g)).toHaveLength(2);
+      expect(snapshot.read).not.toHaveBeenCalled();
+      expect(imProjectQuery.requested).toBe(false);
+
+      const [request, result] = await turn(false, anthropicToolUseBody('cindy_project_query', query));
+      expect(names(request)).toEqual([...readTools, 'cindy_project_query', 'cindy_request_worktree'].sort());
+      expect(snapshot.read).toHaveBeenCalledOnce();
+      expect(snapshot.read).toHaveBeenCalledWith('snapshot_read', { path: 'README.md' });
+      expect(JSON.stringify(result.messages)).toContain('pinned-readme');
+      expect(imProjectQuery.requested).toBe(false);
+      await turn(false, anthropicToolUseBody('cindy_request_worktree', {}, { toolCallId: 'request_worktree' }));
+      expect(imProjectQuery.requested).toBe(true);
+      expect(snapshot.activate).not.toHaveBeenCalled();
+    } finally {
+      scriptedResponses.length = 0;
+      await handle?.close();
+      rmSync(workingDir, { recursive: true, force: true });
+    }
+  });
+
   it.each(['ask', 'auto', 'bypassPermissions'] as const)(
     'host text-only turn blocks tools in %s and restores the next ordinary turn',
     { timeout: 60_000 },

@@ -467,7 +467,15 @@ type VoiceInputGlobalResult =
   | {
       ok: false;
       error: string;
-      errorCode?: 'empty' | 'unavailable' | 'unconfirmed' | 'permission' | 'appNotAllowed' | 'failed' | 'superseded';
+      errorCode?:
+        | 'empty'
+        | 'unavailable'
+        | 'unconfirmed'
+        | 'permission'
+        | 'appNotAllowed'
+        | 'copiedToClipboard'
+        | 'failed'
+        | 'superseded';
     };
 type VoiceInputSettingsUpdateResult =
   | {
@@ -1524,7 +1532,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
       platform: string;
       linuxX11?: boolean;
       globalFailures?: unknown;
+      waylandGlobalShortcuts?: unknown;
     } => ipcRenderer.sendSync('app-shortcuts:get'),
+    configureWaylandGlobalShortcuts: (): Promise<{
+      ok: boolean;
+      cancelled?: boolean;
+      status: unknown;
+    }> => ipcRenderer.invoke('app-shortcuts:configure-wayland-global'),
     setOverride: (id: string, combo: unknown): Promise<{ overrides: Record<string, unknown> }> =>
       ipcRenderer.invoke('app-shortcuts:set-override', id, combo),
     clearOverride: (id: string): Promise<{ overrides: Record<string, unknown> }> =>
@@ -5580,6 +5594,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     onRemoteControlConsentDismissed: remoteControlConsentSubscriptions.onDismissed,
     answerRemoteControlConsent: (requestId: string, confirmed: boolean): Promise<boolean> =>
       ipcRenderer.invoke(DEVICE_LINK_INVOKE.REMOTE_CONTROL_CONSENT_ANSWER, requestId, confirmed),
+    requestRemoteControlConsent: (
+      deviceId: string,
+      purpose: string,
+    ): Promise<import('../shared/deviceLinkIpc').RemoteControlConsentResult> =>
+      ipcRenderer.invoke(DEVICE_LINK_INVOKE.REQUEST_REMOTE_CONTROL_CONSENT, deviceId, purpose),
     onRemoteTerminalEnabledChanged: fanOutDeviceLinkRemoteTerminalEnabledChanged,
     onOwnershipChanged: fanOutDeviceLinkOwnershipChanged,
     onIdentityConflict: fanOutDeviceLinkIdentityConflict,
@@ -5947,12 +5966,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
   worktreeBranchSyncStatus: (req: import('../shared/worktreeBranchSync').BranchSyncRequest): Promise<import('../shared/worktreeBranchSync').BranchSyncStatus> => ipcRenderer.invoke('worktree:branch-sync-status', req),
   worktreeSyncBranch: (req: import('../shared/worktreeBranchSync').BranchSyncRequest): Promise<import('../shared/worktreeBranchSync').BranchSyncReply> => ipcRenderer.invoke('worktree:sync-branch', req),
   worktreeWorkspaceClutterSummary: (req: import('../shared/worktreeWorkspaceClutter').WorkspaceClutterRequest): Promise<import('../shared/worktreeWorkspaceClutter').WorkspaceClutterSummary> => ipcRenderer.invoke('worktree:workspace-clutter-summary', req),
+  worktreeWorkspaceClutterSummaryV2: (req: import('../shared/worktreeWorkspaceClutter').WorkspaceClutterRequest): Promise<import('../shared/worktreeWorkspaceClutter').WorkspaceClutterSummary> => ipcRenderer.invoke('worktree:workspace-clutter-summary:v2', req),
   worktreeCleanupCandidates: (req: import('../shared/worktreeWorkspaceClutter').WorktreeCleanupCandidatesRequest): Promise<import('../shared/worktreeWorkspaceClutter').WorktreeCleanupCandidatesResponse> => ipcRenderer.invoke('worktree:cleanup-candidates', req),
+  worktreeCleanupCandidatesV2: (req: import('../shared/worktreeWorkspaceClutter').WorktreeCleanupCandidatesRequest & { refreshSizes?: boolean; sizesStale?: boolean; cacheOnly?: boolean }): Promise<import('../shared/worktreeWorkspaceClutter').WorktreeCleanupCandidatesResponse> => ipcRenderer.invoke('worktree:cleanup-candidates:v2', req),
   worktreeOpenMultiboxUi: (req: import('../shared/worktreeWorkspaceClutter').WorktreeOpenMultiboxUiRequest): Promise<import('../shared/worktreeWorkspaceClutter').WorktreeOpenMultiboxUiResult> => ipcRenderer.invoke('worktree:open-multibox-ui', req),
   worktreeCleanupIdle: (req: import('../shared/worktreeWorkspaceClutter').WorktreeDirectCleanupRequest): Promise<import('../shared/worktreeWorkspaceClutter').WorktreeDirectCleanupResult> => ipcRenderer.invoke('worktree:cleanup-idle', req),
   worktreeGetAutoCleanupPolicy: (): Promise<import('../shared/worktreeWorkspaceClutter').WorktreeAutoCleanupPolicy> => ipcRenderer.invoke('worktree:get-auto-cleanup-policy'),
   worktreeSetAutoCleanupPolicy: (patch: import('../shared/worktreeWorkspaceClutter').WorktreeAutoCleanupPolicyPatch): Promise<import('../shared/worktreeWorkspaceClutter').WorktreeAutoCleanupPolicy> => ipcRenderer.invoke('worktree:set-auto-cleanup-policy', patch),
   worktreeStorageOverview: (): Promise<import('../shared/worktreeWorkspaceClutter').WorktreeStorageOverviewResponse> => ipcRenderer.invoke('worktree:storage-overview'),
+  worktreeStorageOverviewV2: (refreshSizes: boolean, cacheOnly?: boolean): Promise<import('../shared/worktreeWorkspaceClutter').WorktreeStorageOverviewResponse> => ipcRenderer.invoke('worktree:storage-overview:v2', refreshSizes, ...(cacheOnly === true ? [true] : [])),
   worktreeListBranches: (req: { baseRepo: string }): Promise<unknown> =>
     ipcRenderer.invoke('worktree:list-branches', req),
   worktreeListSparseProfiles: (req: {
@@ -6877,7 +6899,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('maker:collaboration-settings:get'),
       listExecutionDevices: (): Promise<unknown> =>
         ipcRenderer.invoke('maker:orca:execution-devices'),
-      setCollaborationSetting: (key: string, value: number): Promise<unknown> =>
+      setCollaborationSetting: (key: string, value: number | import('@cindy/maker-shared/orca-team').OrcaRemoteWorkerDefault | null): Promise<unknown> =>
         ipcRenderer.invoke('maker:collaboration-settings:set', { key, value }),
       resetCollaborationSettings: (): Promise<unknown> =>
         ipcRenderer.invoke('maker:collaboration-settings:reset'),
@@ -7197,6 +7219,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('maker:companion-cloud:transcript', botId, before),
     getCompanionHomeChoices: (botId: string): Promise<import('../shared/companionCloud').CompanionHomeChoices> =>
       ipcRenderer.invoke('maker:companion-cloud:home-choices', botId),
+    getCompanionProfileSnapshot: (
+      botId: string,
+    ): Promise<import('../shared/companionCloud').CompanionProfileConfigResult> =>
+      ipcRenderer.invoke('maker:companion-cloud:profile-snapshot', botId),
     setCompanionCloudSync: (
       botId: string,
       enabled: boolean,
@@ -7573,6 +7599,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
       target: import('../shared/modelImageInputOverride').ModelImageInputTarget,
     ): Promise<import('../shared/modelImageInputOverride').ModelImageInputView> =>
       ipcRenderer.invoke('maker:model-image-input:get', target),
+    setModelReasoningOverride: (
+      target: import('../shared/modelContextLimit').ModelContextLimitTarget,
+      value: import('../shared/modelReasoningOverride').ReasoningOverride | null,
+      owner: import('../shared/modelImageInputOverride').ModelImageInputOwner,
+    ): Promise<{ ok: true }> =>
+      ipcRenderer.invoke('maker:model-reasoning:set', target, value, owner),
     setModelImageInputOverride: (
       target: import('../shared/modelImageInputOverride').ModelImageInputTarget,
       value: boolean | null,

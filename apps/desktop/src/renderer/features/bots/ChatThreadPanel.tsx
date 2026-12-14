@@ -12,7 +12,6 @@ import { ArrowLeft, Bell, BellRing, CornerDownRight, MessageSquareShare, Trash2 
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
-import { flashThreadTarget } from './BotGroupThreadViews';
 import { useGroupMask, useGroupMentionHistory } from './groupMaskPresentation';
 import { Button } from '@/components/ui/button';
 import { ErrorNotice } from '@/components/ui/error-notice';
@@ -640,11 +639,14 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
     stickToBottomRef.current = false;
     const personalMention = focus?.personalMention || mentionHistory?.unreadMentions.some(entry => entry.messageId === messageId && entry.threadRootId === rootId);
     mentionPositionLocked.current = Boolean(personalMention);
+    if (!scrollRef.current || !locateGroupMessage(scrollRef.current, target, { align: personalMention ? 'nearest' : 'center' })) {
+      mentionPositionLocked.current = false;
+      return false;
+    }
     if (personalMention) {
-      if (!scrollRef.current || !locateGroupMessage(scrollRef.current, target)) { mentionPositionLocked.current = false; return false; }
       if (!canResumeGroupMentionReading(focus?.readingIntent)) return true;
       claimGroupMentionPaneReading(target);
-    } else flashThreadTarget(target);
+    }
     setMentionReading(true);
     return true;
   }, [focus?.personalMention, focus?.readingIntent, mentionHistory, rootId]);
@@ -915,7 +917,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
         <div ref={scrollRef} data-group-mention-viewport="" onCopy={copyChatSelection}
           onPointerDownCapture={event => {
             if (!(event.target as HTMLElement).closest('input,textarea,[contenteditable="true"]')) setMentionReading(true);
-          }} className="min-h-0 flex-1 overflow-y-auto px-5 pb-4 pt-3"
+          }} className="min-h-0 flex-1 overflow-y-auto px-5 pb-5 pt-3"
           onClickCapture={processScroll.onClickCapture}
           onWheel={event => { mentionPositionLocked.current = false; if (!(event.target as HTMLElement).closest('input,textarea,[contenteditable="true"]')) setMentionReading(true); navigateTimeline(() => processScroll.onWheel(event)); }}
           onKeyDown={event => { if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key) && !(event.target as HTMLElement).closest('input,textarea,[contenteditable="true"]')) { mentionPositionLocked.current = false; setMentionReading(true); } navigateTimeline(() => processScroll.onKeyDown(event)); }}
