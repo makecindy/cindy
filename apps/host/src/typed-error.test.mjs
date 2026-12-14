@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AdmissionError } from '@cindy/maker-core/handover-gate';
+import { AdmissionError as StandaloneAdmissionError } from '@cindy/maker-core/handover-error';
 import { findHostIpcEntry, HOST_IPC_ENTRIES, hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
 import { createHostIpcRoute } from './ipc-route.mjs';
 import { parseTypedError, typedErrorStatus } from './typed-error.mjs';
@@ -14,6 +15,7 @@ const WRITE_OTHERS = HOST_IPC_ENTRIES.map(entry => entry.channel).filter(channel
 const OWNER = { dataOwnerId: 'owner-1', ownerGeneration: 1 };
 
 test('AdmissionError classifies to 409 PRECONDITION_FAILED while spoofed or untyped errors remain null', () => {
+  assert.strictEqual(AdmissionError, StandaloneAdmissionError);
   const codes = [
     'HANDOVER_UNVERIFIED',
     'WRITER_STILL_RUNNING',
@@ -23,6 +25,8 @@ test('AdmissionError classifies to 409 PRECONDITION_FAILED while spoofed or unty
   ];
   for (const code of codes) {
     const error = new AdmissionError(code);
+    assert.equal(error.name, 'AdmissionError');
+    assert.equal(error.code, code);
     const parsed = parseTypedError(error);
     assert.deepEqual(parsed, { code: 'PRECONDITION_FAILED', message: error.message });
     assert.equal(typedErrorStatus(parsed.code), 409);

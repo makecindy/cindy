@@ -146,7 +146,9 @@ describe('RolePillDropdown worker effort label', () => {
       agentDeviceId: mode === 'managed' || mode === 'remote' ? 'mac-mini' : undefined,
       modelGroupRouteName: mode === 'managed' ? 'QA route' : undefined,
     }));
-    const row = screen.getByRole('button', { name: /^开发\s*gpt-5\.6-sol/ });
+    const modelName = mode === 'managed' ? 'QA route' : 'GPT';
+    const row = await screen.findByRole('button', { name: new RegExp(`^开发\\s*${modelName}`) });
+    expect(within(row).getByText(modelName, { selector: '[data-worker-model-name]' })).toBeTruthy();
     const source = row.querySelector('[data-worker-source-mark]')!;
     const triggerSource = screen.getByRole('button', { name: '开发' }).querySelector('[data-worker-source-mark]')!;
     const reference = render(createElement(OpenAIMark, { size: 13 }));
@@ -179,7 +181,7 @@ describe('RolePillDropdown worker effort label', () => {
   it('keeps the full model and effort available to assistive technology in the list', () => {
     renderDropdown(worker({ model: 'custom-provider/an-unreasonably-long-model-identifier-that-would-overflow' }));
     expect(screen.getByRole('button', {
-      name: /^开发\s*an-unreasonably-long-model-identifier-that-would-overflow\s*Codex\s*Extra high$/,
+      name: /^开发\s*custom-provider\/an-unreasonably-long-model-identifier-that-would-overflow\s*Codex\s*Extra high$/,
     })).toBeTruthy();
   });
 });

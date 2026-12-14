@@ -370,7 +370,8 @@ import { useRunningIndicatorPreference } from '@/hooks/useRunningIndicatorPrefer
 import * as sessionService from '@/lib/sessionService';
 import { emitRefresh } from '@/lib/sessionsBus';
 import type { Session } from '@/lib/ccAgent.types';
-import { isSecondaryWindow } from '@/lib/secondaryWindow';
+import { isSecondaryWindow, useIsSecondaryWindowWaitingForAssignment } from '@/lib/secondaryWindow';
+import { useRemoteSubagentPoll } from '@/features/right-sidebar/plugins/subagents/remoteSubagentPoll';
 import { toast } from '@/lib/toast';
 import {
   buildCreateOptsForCurrentSession,
@@ -413,6 +414,7 @@ import {
   useWorktreeCreation,
   worktreeCreationStore,
 } from '@/lib/worktreeCreationStore';
+import { resolveCreationStatusFooterMode } from './lib/creationStatusFooter';
 import {
   composerWorkingDirPath,
   formatWorktreeChipText,
@@ -993,6 +995,51 @@ export function CCAgentSessionView(props: CCAgentSessionViewProps) {
   );
 }
 
+function useSubagentRunsPresent(
+  sessionId: string | undefined,
+  remoteDeviceId: string | undefined,
+  awaitingCreation: boolean,
+  ownsWindowRoute: boolean,
+  visible: boolean,
+) {
+  const waiting = useIsSecondaryWindowWaitingForAssignment();
+  const viewVisible = visible && !waiting;
+  const poll = useRemoteSubagentPoll(waiting ? undefined : remoteDeviceId, sessionId);
+  const [sessionOwningSubagentRuns, setSessionOwningSubagentRuns] = useState<string | null>(null);
+  const subagentRunsPresent = Boolean(sessionId) && sessionOwningSubagentRuns === sessionId;
+
+  useEffect(() => {
+    if (awaitingCreation || !ownsWindowRoute || !viewVisible || !sessionId) return;
+    const requestOwner = getDataOwnerGeneration();
+    return startSubagentTabDiscovery({
+      sessionId,
+      deviceId: remoteDeviceId ?? null,
+      listLocal: () => window.electronAPI.localDb.subagentRuns.list({ sessionId }),
+      remotePoll: poll.current,
+      listRemote: async (deviceId, scheduling) =>
+        (await window.electronAPI.deviceLink.invoke(deviceId, 'local-db:subagent-runs:list', [
+          { sessionId },
+        ], scheduling)) as SubagentRunsListResponse,
+      subscribeLocalChanges: (onChanged) =>
+        window.electronAPI.localDb.subagentRuns.onChanged((payload, ownerStamp) => {
+          if (!isCurrentSubagentRunsChange(payload, ownerStamp, sessionId)) return;
+          onChanged();
+        }),
+      subscribeRemoteChanges: (onChanged) =>
+        window.electronAPI.deviceLink.onRemotePush((push, localOwnerStamp) => {
+          if (push.deviceId !== remoteDeviceId || push.channel !== 'local-db:subagent-runs:changed') return;
+          if ((push.payload as { sessionId?: unknown } | null)?.sessionId !== sessionId) return;
+          if (!isDeviceLinkRemotePushCurrent(push, localOwnerStamp)) return;
+          onChanged();
+        }),
+      registerTab: () => openSubagentsTab(sessionId, SUBAGENT_TAB_REGISTER_ONLY),
+      isRequestOwnerCurrent: () => isDataOwnerGenerationCurrent(requestOwner),
+      onPresenceChange: (present) => setSessionOwningSubagentRuns(present ? sessionId : null),
+    });
+  }, [awaitingCreation, ownsWindowRoute, remoteDeviceId, sessionId, viewVisible]);
+  return subagentRunsPresent;
+}
+
 function CCAgentSessionContent({
   messageStreamHeader,
   sessionIdProp,
@@ -1249,6 +1296,11 @@ function CCAgentSessionContent({
   );
 
   const worktreeCreation = useWorktreeCreation(sessionId);
+  const creationStatusFooterMode = resolveCreationStatusFooterMode({
+    showCreationStatusFooter,
+    localCreationPreviewKind: localCreationPreview?.kind,
+    worktreeCreation,
+  });
   const officialWorktree = useWorktreeForSession(sessionId);
   const liveWorktree = useTaskInfoWorktree(
     session ?? {
@@ -1330,37 +1382,9 @@ function CCAgentSessionContent({
     enabled: !awaitingCreation && rightSidebarDeviceLinkDeviceId !== undefined,
   });
 
-  const [sessionOwningSubagentRuns, setSessionOwningSubagentRuns] = useState<string | null>(null);
-  const subagentRunsPresent = Boolean(sessionId) && sessionOwningSubagentRuns === sessionId;
-
-  useEffect(() => {
-    if (awaitingCreation || !ownsWindowRoute || !viewVisible || !sessionId) return;
-    const requestOwner = getDataOwnerGeneration();
-    return startSubagentTabDiscovery({
-      sessionId,
-      deviceId: remoteDeviceId ?? null,
-      listLocal: () => window.electronAPI.localDb.subagentRuns.list({ sessionId }),
-      listRemote: async (deviceId) =>
-        (await window.electronAPI.deviceLink.invoke(deviceId, 'local-db:subagent-runs:list', [
-          { sessionId },
-        ])) as SubagentRunsListResponse,
-      subscribeLocalChanges: (onChanged) =>
-        window.electronAPI.localDb.subagentRuns.onChanged((payload, ownerStamp) => {
-          if (!isCurrentSubagentRunsChange(payload, ownerStamp, sessionId)) return;
-          onChanged();
-        }),
-      subscribeRemoteChanges: (onChanged) =>
-        window.electronAPI.deviceLink.onRemotePush((push, localOwnerStamp) => {
-          if (push.deviceId !== remoteDeviceId || push.channel !== 'local-db:subagent-runs:changed') return;
-          if ((push.payload as { sessionId?: unknown } | null)?.sessionId !== sessionId) return;
-          if (!isDeviceLinkRemotePushCurrent(push, localOwnerStamp)) return;
-          onChanged();
-        }),
-      registerTab: () => openSubagentsTab(sessionId, SUBAGENT_TAB_REGISTER_ONLY),
-      isRequestOwnerCurrent: () => isDataOwnerGenerationCurrent(requestOwner),
-      onPresenceChange: (present) => setSessionOwningSubagentRuns(present ? sessionId : null),
-    });
-  }, [awaitingCreation, ownsWindowRoute, remoteDeviceId, sessionId, viewVisible]);
+  const subagentRunsPresent = useSubagentRunsPresent(
+    sessionId, remoteDeviceId, awaitingCreation, ownsWindowRoute, viewVisible,
+  );
 
   useEffect(() => {
     if (!viewVisible || !remoteDeviceId || !sessionId || !remoteProjectsStore.getCreationPreview(sessionId)) return;
@@ -1392,7 +1416,7 @@ function CCAgentSessionContent({
   const remoteModelMemoryScopeKey = remoteDeviceId && sessionId ? `session:${sessionId}` : null;
 
   useEffect(() => {
-    if (!remoteDeviceId || !remoteModelMemoryScopeKey) return;
+    if (!remoteDeviceId || !remoteModelMemoryScopeKey || isSharedTaskPeer(remoteDeviceId)) return;
     const deviceId = remoteDeviceId;
     const scopeKey = remoteModelMemoryScopeKey;
     const agent = dbToMakerAgentKind(session?.agentKind);
@@ -7628,15 +7652,15 @@ function CCAgentSessionContent({
                       && !hasPluginStatusbar && !showTrailingPluginStatusbar && 'invisible',
                   )}
                 >
-                  {showCreationStatusFooter ? (
+                  {creationStatusFooterMode === 'preview-status' ? (
                     <span role="status" className="inline-flex items-center gap-1.5 text-12 text-muted-foreground">
                       <Spinner size={12} />
                       {localCreationPreview?.kind === 'worktree'
                         ? t('ccAgent.layout.worktreeCreating')
                         : t('goal.newGoalDialog.starting')}
                     </span>
-                  ) : worktreeCreation?.status === 'creating' ? (
-                    <div className="flex min-w-0 items-center gap-1.5">
+                  ) : creationStatusFooterMode === 'worktree-progress' && worktreeCreation?.status === 'creating' ? (
+                    <div role="status" className="flex min-w-0 items-center gap-1.5">
                       <Spinner size={12} className="text-[var(--workingdir-icon)]" />
                       <span className="block min-w-0 truncate text-12 font-medium leading-none text-[var(--workingdir-text)]">
                         {t('ccAgent.layout.worktreeCreating', '正在创建 worktree')}
