@@ -101,7 +101,8 @@ export function BotGroupTopicCardFooter({ message, members, onOpen }: {
   const replies = message.threadPreview?.replies ?? [];
   const latestAt = replies.at(-1)?.createdAt;
   const unreadCount = message.threadUnread?.count ?? 0;
-  const lastReplyAt = !unreadCount && latestAt !== undefined ? latestAt : undefined;
+  const unreadMentioned = message.threadUnread?.mentioned === true;
+  const lastReplyAt = !unreadCount && !unreadMentioned && latestAt !== undefined ? latestAt : undefined;
   const lastReplyIso = lastReplyAt !== undefined ? new Date(lastReplyAt).toISOString() : undefined;
   const repliers = message.threadPreview?.responders ?? replies.filter((reply, index) =>
     replies.findIndex(other => (other.authorBotId ?? other.authorName) === (reply.authorBotId ?? reply.authorName)) === index).slice(-3);
@@ -142,8 +143,20 @@ export function BotGroupTopicCardFooter({ message, members, onOpen }: {
             <span className="shrink-0 font-medium tabular-nums text-[var(--text-primary)]">
               {t('bots.groupChat.server.replyCount', { count })}
             </span>
+            {unreadMentioned ? (
+              <span
+                data-testid="bot-group-topic-unread-mention"
+                className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--surface-chip)] px-1.5 py-0.5 text-11 font-medium text-[var(--text-primary)]"
+              >
+                <span aria-hidden className="size-1.5 rounded-full bg-[var(--bot-unread-bg)]" />
+                {t('bots.groupChat.server.thread.mentionedYou')}
+              </span>
+            ) : null}
             {unreadCount > 0 ? (
-              <span className="inline-flex shrink-0 items-center rounded-full bg-[var(--surface-chip)] px-1.5 py-0.5 text-11 font-medium tabular-nums text-[var(--text-primary)]">
+              <span
+                data-testid="bot-group-topic-unread-count"
+                className="inline-flex shrink-0 items-center rounded-full bg-[var(--surface-chip)] px-1.5 py-0.5 text-11 font-medium tabular-nums text-[var(--text-primary)]"
+              >
                 {t('bots.groupChat.server.thread.newReplies', { count: unreadCount })}
               </span>
             ) : null}
