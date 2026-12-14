@@ -86,7 +86,7 @@ export function cardBindingGeneration(create: boolean): string | null {
 type TopicRoots = {
   binding: string | null;
   legacyBefore?: number;
-  roots: Record<string, string | { replyTo: string } | null>;
+  roots: Record<string, string | { replyTo: string } | { unavailable: true } | null>;
 };
 
 function clearCardBinding(): void {
@@ -143,36 +143,36 @@ export function readTopicAnchor(lane: string): { id: string; isRoot: boolean } |
   try {
     const record = readTopicRoots();
     const anchor = record && record.binding === cardBindingGeneration(false) ? record.roots[lane] : undefined;
-    if (anchor === null) return null;
     if (isFeishuMessageId(anchor)) return { id: anchor, isRoot: true };
-    if (anchor && typeof anchor === 'object' && isFeishuMessageId(anchor.replyTo))
-      return { id: anchor.replyTo, isRoot: false };
+    if (anchor && typeof anchor === 'object') {
+      if ('unavailable' in anchor && anchor.unavailable === true) return null;
+      if ('replyTo' in anchor && isFeishuMessageId(anchor.replyTo)) return { id: anchor.replyTo, isRoot: false };
+    }
   } catch {
     return undefined;
   }
 }
 
-export function claimLegacyTopicLookup(lane: string, createdAt: number): string | undefined {
+export function legacyTopicLookupBinding(lane: string, createdAt: number): string | undefined {
   if (!getScope().host?.secrets) return;
   try {
     const record = readTopicRoots();
     if (!record?.legacyBefore || createdAt >= record.legacyBefore) return;
     const binding = cardBindingGeneration(true);
-    if (!binding) return;
-    const roots = record.binding === binding ? record.roots : {};
-    if (Object.hasOwn(roots, lane)) return;
-    if (writeTopicRoots({ ...record, binding, roots: { ...roots, [lane]: null } })) return binding;
+    if (binding && (record.binding !== binding || record.roots[lane] == null)) return binding;
   } catch {
     return undefined;
   }
 }
 
-export function saveLegacyTopicReply(lane: string, binding: string, replyTo: string): boolean {
+export function completeLegacyTopicLookup(lane: string, binding: string, replyTo?: string): boolean {
   try {
     const record = readTopicRoots();
-    if (record?.binding !== binding || cardBindingGeneration(false) !== binding) return false;
-    if (record.roots[lane] !== null) return Boolean(readTopicAnchor(lane));
-    return writeTopicRoots({ ...record, roots: { ...record.roots, [lane]: { replyTo } } });
+    if (!record || cardBindingGeneration(false) !== binding) return false;
+    const roots = record.binding === binding ? record.roots : {};
+    if (roots[lane] != null) return Boolean(readTopicAnchor(lane));
+    const result = replyTo ? { replyTo } : { unavailable: true } as const;
+    return writeTopicRoots({ ...record, binding, roots: { ...roots, [lane]: result } });
   } catch {
     return false;
   }

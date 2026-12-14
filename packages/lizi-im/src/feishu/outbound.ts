@@ -18,7 +18,9 @@ import * as ownerGuard from './ownerGuard.js';
 import { parseIncoming } from './incomingContent.js';
 import type { AttachmentRef } from './incomingContent.js';
 import { messages as transportMessages } from './messages.js';
-import { claimLegacyTopicLookup, initializeTopicRoots, readTopicAnchor, rememberTopicRoot, saveLegacyTopicReply } from './storage.js';
+import {
+  completeLegacyTopicLookup, initializeTopicRoots, legacyTopicLookupBinding, readTopicAnchor, rememberTopicRoot,
+} from './storage.js';
 import type {
   IMMessageEvent,
   InteractiveCardSpec,
@@ -319,6 +321,7 @@ function createOutState() {
     lastBoundCreds: null as BotCredentials | null,
     accountEpoch: 0,
     laneAnchors: new Map<string, LaneAnchorState>(),
+    legacyTopicLookups: new Set<string>(),
     threadReplyUnsupported: new Set<string>(),
     patchableOpeners: new Map<string, string>(),
     openerTriggers: new Map<string, string>(),
@@ -784,6 +787,8 @@ export async function sendNotification(userId: string, markdown: string): Promis
   return createMessage({ kind: 'open_id', id: userId }, 'interactive', JSON.stringify(buildInteractiveCardV1({ body: markdown, buttons: [] })));
 }
 
+const FEISHU_MESSAGE_DELETED_CODE = 230110;
+
 interface GroupTopicMessage {
   message_id?: string;
   chat_id?: string;
@@ -812,21 +817,43 @@ export async function resolveGroupTopicReplyAnchor(
     const createdAt = await readBindingCreatedAt?.();
     await current();
     if (createdAt === undefined) return;
-    const binding = claimLegacyTopicLookup(userId, createdAt);
+    const binding = legacyTopicLookupBinding(userId, createdAt);
     if (!binding) return;
-    const signal = AbortSignal.timeout(3000);
-    const request = {
-      method: 'GET', url: 'open-apis/im/v1/messages',
-      params: { container_id_type: 'thread', container_id: lane.threadId, page_size: 1 },
-      signal, retryHistoryToken: false,
-    };
-    const result = await client.request<{ code?: number; data?: { items?: GroupTopicMessage[] } }>(request)
-      .catch(() => undefined);
-    await current();
-    const item = result?.data?.items?.[0];
-    if (signal.aborted || result?.code !== 0 || !item || item.deleted ||
-        item.chat_id !== lane.chatId || item.thread_id !== lane.threadId || !isFeishuMessageId(item.message_id)) return;
-    if (saveLegacyTopicReply(userId, binding, item.message_id)) return item.message_id;
+    const key = JSON.stringify([binding, userId]);
+    const lookups = S().legacyTopicLookups;
+    if (lookups.has(key)) return;
+    lookups.add(key);
+    try {
+      const signal = AbortSignal.timeout(3000);
+      const request = {
+        method: 'GET', url: 'open-apis/im/v1/messages',
+        params: { container_id_type: 'thread', container_id: lane.threadId, page_size: 1 },
+        signal, retryHistoryToken: false,
+      };
+      const result = await client.request<{
+        code?: number; data?: { items?: GroupTopicMessage[]; has_more?: boolean };
+      }>(request).catch((error: unknown) => ({ code: thrownBusinessCode(error), data: undefined }));
+      await current();
+      if (signal.aborted) return;
+      if (result?.code === FEISHU_MESSAGE_DELETED_CODE) {
+        completeLegacyTopicLookup(userId, binding);
+        return;
+      }
+      if (result?.code !== 0) return;
+      const item = result.data?.items?.[0];
+      if (!item) {
+        if (result.data?.has_more === false) completeLegacyTopicLookup(userId, binding);
+        return;
+      }
+      if (item.chat_id !== lane.chatId || item.thread_id !== lane.threadId || !isFeishuMessageId(item.message_id)) return;
+      if (item.deleted) {
+        if (item.root_id === item.message_id || result.data?.has_more === false) completeLegacyTopicLookup(userId, binding);
+        return;
+      }
+      if (completeLegacyTopicLookup(userId, binding, item.message_id)) return item.message_id;
+    } finally {
+      lookups.delete(key);
+    }
     return;
   }
   const signal = AbortSignal.timeout(3000);

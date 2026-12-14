@@ -171,7 +171,7 @@ it.each([
   }
 });
 
-it('does not refresh and repeat the one-time legacy topic lookup on token rejection', async () => {
+it('retries a rejected token only at the next legacy topic delivery', async () => {
   const im = createRestTestIM(true, vi.fn(), new Map());
   im.enableScheduledTopicUpgrade();
   const lookup = vi.fn();
@@ -182,14 +182,17 @@ it('does not refresh and repeat the one-time legacy topic lookup on token reject
       return ok({ code: 0, tenant_access_token: 'fixture-token', expire: 3600 });
     expect(url.pathname).toBe('/open-apis/im/v1/messages');
     lookup(config.params);
-    return ok({ code: 99991663 });
+    if (lookup.mock.calls.length === 1) return ok({ code: 99991663 });
+    return ok({ code: 0, data: { items: [{ message_id: 'om_reply', thread_id: 'omt_topic', chat_id: 'oc_fixture' }] } });
   };
   try {
     runInScope(im.scope, () => bindClient(credentials));
     const resolve = () => im.resolveGroupTopicReplyAnchor('g/oc_fixture/omt_topic', undefined, async () => 1);
     await expect(resolve()).resolves.toBeUndefined();
-    await expect(resolve()).resolves.toBeUndefined();
-    expect(lookup).toHaveBeenCalledExactlyOnceWith({
+    expect(lookup).toHaveBeenCalledTimes(1);
+    await expect(resolve()).resolves.toBe('om_reply');
+    expect(lookup).toHaveBeenCalledTimes(2);
+    expect(lookup).toHaveBeenNthCalledWith(2, {
       container_id_type: 'thread', container_id: 'omt_topic', page_size: 1,
     });
   } finally {

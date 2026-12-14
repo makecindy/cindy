@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const larkMocks = vi.hoisted(() => {
-  const request = vi.fn<(...args: unknown[]) => Promise<{ code: number; data?: { items?: unknown[] } }>>(async () => ({ code: 0 }));
+  const request = vi.fn<(...args: unknown[]) => Promise<{ code: number; data?: { items?: unknown[]; has_more?: boolean } }>>(async () => ({ code: 0 }));
   const list = vi.fn<() => Promise<{ code: number; data: { has_more?: boolean; page_token?: string; items: Array<{
     message_id: string; thread_id: string; chat_id: string; deleted?: boolean; create_time?: string;
     msg_type?: string; body?: { content: string };
@@ -1220,17 +1220,75 @@ describe('verified group topic anchors', () => {
     });
   });
 
-  it('stops scheduled delivery after a denied legacy lookup and does not retry after restart', async () => {
-    const opts = { verifyGroupTopic: () => {}, readTopicBindingCreatedAt: async () => 1 };
-    larkMocks.request.mockRejectedValueOnce(new Error('missing history permission'));
-    await expect(start(lane, 'scheduled text', opts)).rejects.toThrow('CARD_SCHEDULE_TOPIC_UNAVAILABLE');
-    await runInScope(createFeishuScope({ host }), async () => {
-      outbound.bindClient(creds);
+  it.each(['permission denied', 'network error'] as const)(
+    'retries a legacy lookup in the next delivery after %s and saves the recovered position',
+    async failure => {
+      const opts = { verifyGroupTopic: () => {}, readTopicBindingCreatedAt: async () => 1 };
+      if (failure === 'permission denied') larkMocks.request.mockResolvedValueOnce({ code: 230027 });
+      else larkMocks.request.mockRejectedValueOnce(new Error(failure));
       await expect(start(lane, 'scheduled text', opts)).rejects.toThrow('CARD_SCHEDULE_TOPIC_UNAVAILABLE');
+      expect(larkMocks.request).toHaveBeenCalledTimes(1);
+      expect(larkMocks.reply).not.toHaveBeenCalled();
+      expect(larkMocks.create).not.toHaveBeenCalled();
+
+      const reply = { ...anchor, root_id: 'om_root' };
+      await runInScope(createFeishuScope({ host }), async () => {
+        outbound.bindClient(creds);
+        larkMocks.request.mockClear().mockResolvedValueOnce({ code: 0, data: { items: [reply] } });
+        await expect(outbound.resolveGroupTopicReplyAnchor(lane, undefined, opts.readTopicBindingCreatedAt))
+          .resolves.toBe(anchor.message_id);
+        expect(larkMocks.request).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          url: 'open-apis/im/v1/messages',
+        }));
+
+        larkMocks.request.mockClear().mockResolvedValueOnce({ code: 0, data: { items: [reply] } });
+        await expect(outbound.resolveGroupTopicReplyAnchor(lane, undefined, opts.readTopicBindingCreatedAt))
+          .resolves.toBe(anchor.message_id);
+        expect(larkMocks.request).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          url: 'open-apis/im/v1/messages/om_anchor',
+        }));
+      });
+    },
+  );
+
+  it.each(['empty topic', 'deleted root', 'deleted error'] as const)(
+    'remembers %s as definitive across restart without sending or looking up again',
+    async outcome => {
+      const opts = { verifyGroupTopic: () => {}, readTopicBindingCreatedAt: async () => 1 };
+      if (outcome === 'deleted error') {
+        larkMocks.request.mockRejectedValueOnce({ response: { data: { code: 230110 } } });
+      } else {
+        const items = outcome === 'deleted root' ? [{ ...anchor, deleted: true, root_id: anchor.message_id }] : [];
+        larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items, has_more: false } });
+      }
+      await expect(start(lane, 'scheduled text', opts)).rejects.toThrow('CARD_SCHEDULE_TOPIC_UNAVAILABLE');
+      await runInScope(createFeishuScope({ host }), async () => {
+        outbound.bindClient(creds);
+        await expect(start(lane, 'scheduled text', opts)).rejects.toThrow('CARD_SCHEDULE_TOPIC_UNAVAILABLE');
+      });
+      expect(larkMocks.request).toHaveBeenCalledTimes(1);
+      expect(larkMocks.reply).not.toHaveBeenCalled();
+      expect(larkMocks.create).not.toHaveBeenCalled();
+    },
+  );
+
+  it('keeps concurrent first deliveries from reading the same legacy topic twice', async () => {
+    const requested = Promise.withResolvers<void>();
+    const response = Promise.withResolvers<{ code: number; data: { items: unknown[] } }>();
+    larkMocks.request.mockImplementationOnce(() => {
+      requested.resolve();
+      return response.promise;
     });
-    expect(larkMocks.request).toHaveBeenCalledTimes(1);
-    expect(larkMocks.reply).not.toHaveBeenCalled();
-    expect(larkMocks.create).not.toHaveBeenCalled();
+    const lookup = () => outbound.resolveGroupTopicReplyAnchor(lane, undefined, async () => 1);
+    const first = lookup();
+    await requested.promise;
+    try {
+      await expect(lookup()).resolves.toBeUndefined();
+      expect(larkMocks.request).toHaveBeenCalledTimes(1);
+    } finally {
+      response.resolve({ code: 0, data: { items: [anchor] } });
+      await expect(first).resolves.toBe(anchor.message_id);
+    }
   });
 
   it('does not read history for a new binding even when its root is missing', async () => {
