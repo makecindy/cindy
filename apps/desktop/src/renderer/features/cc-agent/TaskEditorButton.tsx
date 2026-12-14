@@ -40,7 +40,7 @@ export function TaskEditorButton({ ownerId, directory, remote }: Props) {
         aria-label={label}
         disabled={opening}
         onClick={() => void open()}
-        className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--text-secondary)] transition-colors hover:bg-[var(--button-secondary-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:cursor-wait"
+        className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--text-secondary)] transition-colors hover:bg-[var(--button-secondary-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:cursor-wait"
       >
         <SquareCode size={14} />
       </button>
