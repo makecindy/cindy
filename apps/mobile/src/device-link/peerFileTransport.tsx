@@ -295,8 +295,11 @@ export function PeerFileTransport() {
         },
       };
       pending.current.set(key, entry);
+      const preSend = () => {
+        if (done) throw new Error("FILE_PEER_CANCELLED");
+      };
       const read = (offset: number, maxBytes: number) => link.invoke<unknown>(stream.device, FILE_PEER_CHANNEL,
-        [{ action: "stream-read", connection: stream.remote, ticket, offset, maxBytes }]).then((result) => {
+        [{ action: "stream-read", connection: stream.remote, ticket, offset, maxBytes }], { preSend }).then((result) => {
         if (typeof result !== "string") throw new Error("FILE_PEER_BLOCK");
         return result;
       });

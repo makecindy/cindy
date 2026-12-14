@@ -2,6 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { AgentNetSessionLinks, type SessionHandle } from "@cindy/agent-net/portable";
 import { PeerFileTransport } from "@/device-link/peerFileTransport";
 import { DirectLinkTransport } from "@/device-link/DirectLinkTransport";
 import { createDirectRuntimeBridge } from "@cindy/device-link";
@@ -612,6 +613,71 @@ it.each([
     for (const release of pendingReads.splice(0)) release();
     off();
   }
+});
+
+it.each([
+  ["direct", 3, 4],
+  ["relay", 5, 2],
+] as const)("drops a queued %s stream-read after cancellation but still sends close", async (path, occupied, windowSize) => {
+  const off = installPeerStreamTransport(() => true, () => path);
+  const controller = new AbortController();
+  const sent: number[] = [];
+  const close = vi.fn();
+  const releaseSlots: (() => void)[] = [];
+  let releaseReads!: () => void;
+  const replies = new Promise<void>((resolve) => { releaseReads = resolve; });
+  const session: SessionHandle = {
+    bufferedAmount: 0, closedReason: null,
+    open: vi.fn(), accept: vi.fn(), reject: vi.fn(), close: vi.fn(), presence: vi.fn(),
+    respond: vi.fn(), push: vi.fn(), dispose: vi.fn(), cancelRequest: vi.fn(),
+    async request(channel, [arg]) {
+      const request = arg as { action: string; offset: number; maxBytes: number };
+      if (channel === "file-browser:remote-op") {
+        await new Promise<void>((resolve) => { releaseSlots.push(resolve); });
+      } else if (request.action === "stream-read") {
+        sent.push(request.offset);
+        await replies;
+        return { ok: true, result: { ok: true, result: Buffer.alloc(request.maxBytes).toString("base64") } };
+      } else if (request.action === "close") close();
+      return { ok: true, result: { ok: true, result: "" } };
+    },
+  };
+  const links = new AgentNetSessionLinks({
+    session: () => session, connectionEpoch: () => 1, selfDeviceId: () => "mobile",
+    log: { debug() {}, info() {}, warn() {}, error() {} },
+  });
+  const blockers = Array.from({ length: occupied }, () =>
+    links.invoke("device", { channel: "file-browser:remote-op", args: [{ op: "readFile" }] }));
+  state.rpc.mockImplementation(async (device, channel, [request], options) => {
+    if (request.action === "caps") return { version: 1, streaming: true, streamTransport: true };
+    if (request.action === "stream-open") return { connection: "cccccccc-cccc-cccc-cccc-cccccccccccc" };
+    if (request.action === "open") return { ticket: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", size: 1024 ** 2, mimeType: "video/mp4" };
+    const response = await links.invoke(device, { channel, args: [request] }, undefined, options);
+    if (!response.ok) throw new Error(response.error.message);
+    return response.result;
+  });
+  try {
+    const download = state.download("device", "cindy-file://unit/queued.mp4", controller.signal);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(state.rpc.mock.calls.filter(([, , [r]]) => r.action === "stream-read")).toHaveLength(windowSize);
+    expect(sent).toHaveLength(windowSize - 1);
+    controller.abort();
+    await expect(download).rejects.toThrow("FILE_PEER_CANCELLED");
+    expect(releaseSlots).toHaveLength(occupied);
+    releaseSlots.shift()!();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent).toHaveLength(windowSize - 1);
+    expect(close).toHaveBeenCalled();
+    expect(offers()).toHaveLength(0);
+  } finally {
+    releaseReads();
+    for (const release of releaseSlots) release();
+    await Promise.all(blockers);
+    await vi.advanceTimersByTimeAsync(0);
+    links.stop();
+    off();
+  }
+  expect(state.written).toEqual([]);
 });
 
 it("adjusts mobile stream-read pipelining dynamically when route switches between direct and relay", async () => {
