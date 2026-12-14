@@ -34,6 +34,11 @@ function createPortableAccelerateFixture(options: {
   directReadBodyTimeoutMs?: number;
   directUploadTimeoutMs?: number;
   directUploadPrimaryCutoffMs?: (bytes: number) => number;
+  directUpload?: (
+    target: { method: string; url: string; headers: Record<string, string> },
+    body: Uint8Array,
+    options: { timeoutMs: number; signal?: AbortSignal },
+  ) => Promise<{ status: number }>;
 } = {}) {
   const identity = generateIdentity('mobile');
   const { bootstrap } = createPrivateNetwork('MobileNet', identity);
@@ -145,6 +150,7 @@ function createPortableAccelerateFixture(options: {
       directReadBodyTimeoutMs: options.directReadBodyTimeoutMs,
       directUploadTimeoutMs: options.directUploadTimeoutMs,
       directUploadPrimaryCutoffMs: options.directUploadPrimaryCutoffMs,
+      directUpload: options.directUpload,
     },
   );
   return { api, stored, calls, relayedReads: () => relayedReads };
@@ -509,6 +515,37 @@ describe('mobile PortableAgentNetClient direct media acceleration and nativeMedi
     ]);
   });
 
+  it('passes standalone ArrayBuffer chunks directly to fetch without copying while slicing subarray views safely', async () => {
+    const receivedBodies: Array<{ kind: 'primary' | 'accelerate'; body: unknown }> = [];
+    let failPrimary = true;
+    const f = createPortableAccelerateFixture({
+      onStorage: (kind, _url, init) => {
+        receivedBodies.push({ kind, body: init.body });
+        if (kind === 'primary' && failPrimary) {
+          failPrimary = false;
+          return new Response('ServiceUnavailable', { status: 503 });
+        }
+        return undefined;
+      },
+    });
+    const created = await f.api.createMedia('peer', 9);
+    const standalone = new Uint8Array([104, 101, 108, 108, 111]);
+    await expect(f.api.putMediaChunk(created.id, 0, standalone)).resolves.toEqual({ received: 5, complete: false });
+    expect(receivedBodies).toHaveLength(2);
+    expect(receivedBodies[0]!.body).toBe(standalone);
+    expect(receivedBodies[1]!.body).toBe(standalone);
+
+    const backing = new Uint8Array([0, 0, 119, 111, 114, 108, 0, 0]);
+    const view = backing.subarray(2, 6);
+    await expect(f.api.putMediaChunk(created.id, 5, view)).resolves.toEqual({ received: 9, complete: true });
+    const thirdBody = receivedBodies[2]!.body as Uint8Array;
+    expect(thirdBody).not.toBe(view);
+    expect(thirdBody.byteOffset).toBe(0);
+    expect(thirdBody.byteLength).toBe(4);
+    expect(thirdBody.buffer.byteLength).toBe(4);
+    expect(f.stored.get('obj-1')?.toString('utf8')).toBe('helloworl');
+  });
+
   it('uses accelerate on packet 1 for mobile upload and download when server hints preferAccelerate, returns to primary when hint clears, and suppresses broken accelerate', async () => {
     let now = 500_000;
     let preferHint = true;
@@ -574,5 +611,28 @@ describe('mobile PortableAgentNetClient direct media acceleration and nativeMedi
     const created5 = await f.api.createMedia('peer', 5);
     await expect(f.api.putMediaChunk(created5.id, 0, Buffer.from('hello'))).resolves.toEqual({ received: 5, complete: true });
     expect(f.calls.filter(c => c.includes('storage'))).toEqual(['POST storage-acc.example.test/obj-1']);
+  });
+
+  it('delegates direct uploads to options.directUpload and preserves accelerate fallback on retryable status', async () => {
+    const seenUrls: string[] = [];
+    const f = createPortableAccelerateFixture({
+      directUpload: async (target, body) => {
+        seenUrls.push(target.url);
+        if (target.url.includes('storage.example.test')) {
+          return { status: 503 };
+        }
+        const id = new URL(target.url).pathname.slice(1);
+        const existing = f.stored.get(id) ?? Buffer.alloc(0);
+        f.stored.set(id, Buffer.concat([existing, Buffer.from(body)]));
+        return { status: 200 };
+      },
+    });
+    const created = await f.api.createMedia('peer', 5);
+    await expect(f.api.putMediaChunk(created.id, 0, Buffer.from('hello'))).resolves.toEqual({ received: 5, complete: true });
+    expect(seenUrls).toEqual([
+      'https://storage.example.test/obj-1?position=0',
+      'https://storage-acc.example.test/obj-1?position=0',
+    ]);
+    expect(f.stored.get('obj-1')?.toString('utf8')).toBe('hello');
   });
 });

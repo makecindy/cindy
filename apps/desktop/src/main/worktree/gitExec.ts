@@ -1,5 +1,6 @@
 import { execFile, spawn, type ChildProcess, type ExecFileOptions } from 'node:child_process';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { assertGitDirectoryReady, currentOperationBudget, quarantineGitDirectory } from '../utils/operationBudget';
@@ -18,15 +19,44 @@ import {
   getGitAvailableEpoch,
   recordGitProcessObserved,
 } from './gitAvailabilityState';
+import { listWin32ProcessesNative } from '../utils/win32NativeProbe';
 
 export { getGitAvailableEpoch };
 
 const log = createLogger('gitExec');
 
-const worktreeAdmission = new AsyncLocalStorage<() => void>();
+type GitScope = { assertCurrent(): void; bindCwd?: (directory: string) => string };
+type GitAdmission = GitScope & { committedRead?: GitScope; readingResult?: boolean };
+const worktreeAdmission = new AsyncLocalStorage<GitAdmission>();
 
-export function withWorktreeGitAdmission<T>(assertCurrent: () => void, run: () => Promise<T>): Promise<T> {
-  return worktreeAdmission.run(assertCurrent, run);
+export function withWorktreeGitAdmission<T>(
+  assertCurrent: () => void, run: () => Promise<T>, bindCwd?: GitAdmission['bindCwd'], committedRead?: GitScope,
+): Promise<T> {
+  return worktreeAdmission.run({ assertCurrent, bindCwd, committedRead }, run);
+}
+
+export async function readCommittedGitResult<T>(read: (readOnly: boolean) => Promise<T>): Promise<T> {
+  const admission = worktreeAdmission.getStore();
+  const scope = admission?.committedRead;
+  if (!admission || !scope) return read(false);
+  scope.assertCurrent();
+  let writable = true;
+  try { admission.assertCurrent(); } catch { writable = false; }
+  if (writable) {
+    try {
+      const result = await read(false);
+      scope.assertCurrent();
+      return result;
+    } catch (error) {
+      let stillWritable = true;
+      try { admission.assertCurrent(); } catch { stillWritable = false; }
+      if (stillWritable) throw error;
+    }
+  }
+  scope.assertCurrent();
+  const result = await worktreeAdmission.run({ ...scope, readingResult: true }, () => read(true));
+  scope.assertCurrent();
+  return result;
 }
 
 export interface GitExecResult {
@@ -74,6 +104,7 @@ export class GitExecError extends Error {
 export interface GitExecOpts {
   disableAutoMaintenance?: boolean;
   disableFsMonitor?: boolean;
+  reuseBuiltinFsMonitor?: boolean;
   repairSafeDirectory?: boolean;
   extraEnv?: Record<string, string>;
   timeoutMs?: number;
@@ -117,6 +148,18 @@ interface Win32ProcRow {
 async function queryWin32ProcessTable(
   timeoutMs: number = WIN32_PS_QUERY_TIMEOUT_MS,
 ): Promise<Win32ProcRow[] | null> {
+  const nativeRows = listWin32ProcessesNative({
+    includeMemory: false,
+    includeCommandLine: false,
+    includeExecutablePath: false,
+  });
+  if (nativeRows !== null) {
+    return nativeRows.map((row) => ({
+      pid: row.pid,
+      ppid: row.ppid,
+      created: row.creationTimeTicks ?? '',
+    }));
+  }
   try {
     const { stdout } = await execFileWithDiagnostics({
       source: 'worktree.git.process-table',
@@ -236,7 +279,8 @@ function execFileOnce(
     const remaining = remainingDeadlineMs(opts?.deadlineAtMs, args);
     const timeoutMs = remaining === undefined ? opts?.timeoutMs
       : Math.min(remaining, opts?.timeoutMs && opts.timeoutMs > 0 ? opts.timeoutMs : remaining);
-    const diagnostic = beginExecFileDiagnostic('worktree.git');
+    const lowPriority = opts?.lowPriority ?? isLowPriorityGitScope();
+    const diagnostic = beginExecFileDiagnostic('worktree.git', { gitArgs: args, lowPriority });
     let settled = false;
     let timedOut = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -294,6 +338,17 @@ function execFileOnce(
 
     let child: ChildProcess;
     try {
+      const bind = worktreeAdmission.getStore()?.bindCwd;
+      if (bind && (cwd || !(args.length === 1 && args[0] === '--version'))) {
+        if (!cwd) throw new Error('Missing authorized Git directory');
+        const bound = bind(cwd);
+        const opened = statSync(bound, { bigint: true });
+        const named = statSync(cwd, { bigint: true });
+        if (!opened.isDirectory() || !opened.ino || named.dev !== opened.dev || named.ino !== opened.ino) {
+          throw new Error('Git directory identity changed');
+        }
+        spawnOptions.cwd = bound;
+      }
       const posixUmask = opts?.posixUmask;
       if (posixUmask !== undefined && (process.platform === 'win32'
         || !Number.isInteger(posixUmask) || posixUmask < 0 || posixUmask > 0o777)) {
@@ -352,7 +407,7 @@ function execFileOnce(
         },
       );
       if (child.pid !== undefined) {
-        if (opts?.lowPriority ?? isLowPriorityGitScope()) {
+        if (lowPriority) {
           try {
             os.setPriority(child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL);
           } catch {
@@ -665,7 +720,8 @@ export async function gitExec(
   cwd?: string,
   opts?: GitExecOpts,
 ): Promise<GitExecResult> {
-  const assertCurrent = worktreeAdmission.getStore();
+  const admission = worktreeAdmission.getStore();
+  const assertCurrent = admission?.assertCurrent;
   if (assertCurrent) {
     const assertBeforeSpawn = opts?.assertBeforeSpawn;
     opts = {
@@ -673,7 +729,8 @@ export async function gitExec(
       assertBeforeSpawn: () => { assertBeforeSpawn?.(); assertCurrent(); },
       repairSafeDirectory: false,
       disableAutoMaintenance: true,
-      extraEnv: { ...opts?.extraEnv, GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' },
+      ...(admission?.readingResult && { disableFsMonitor: true, reuseBuiltinFsMonitor: false }),
+      extraEnv: { ...opts?.extraEnv, ...(admission?.readingResult && { GIT_OPTIONAL_LOCKS: '0' }), GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' },
     };
   }
   const operation = currentOperationBudget();
@@ -692,6 +749,8 @@ export async function gitExec(
   }
   if (opts?.disableFsMonitor) {
     prefixArgs.push('-c', 'core.fsmonitor=', '-c', 'core.useBuiltinFSMonitor=false');
+  } else if (opts?.reuseBuiltinFsMonitor) {
+    prefixArgs.push('-c', 'core.fsmonitor=true');
   }
   const command = prefixArgs.length > 0 ? [...prefixArgs, ...args] : args;
   const execute = () => execFileOnce(command, cwd, opts);

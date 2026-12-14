@@ -67,7 +67,8 @@ export type CompanionCloudFailureCode =
   | 'PAUSED'
   | 'TARGET_OUTDATED'
   | 'SKILL_TARGET_OUTDATED'
-  | 'PROFILE_SNAPSHOT_MISSING';
+  | 'PROFILE_SNAPSHOT_MISSING'
+  | 'MODEL_UNAVAILABLE';
 
 export type CompanionCloudActionResult =
   | { ok: true }
@@ -84,6 +85,12 @@ export type CompanionProfileRepairRequest = { action: 'read' }
   | { action: 'save'; token: string; values: Partial<Record<BotProfileSourceFailure['field'], string>> };
 export type CompanionProfileRepairResult = { ok: true; draft?: CompanionProfileRepairDraft }
   | Extract<CompanionCloudActionResult, { ok: false }>;
+
+export type CompanionDeletionDisposition = 'purge' | 'keep_project';
+
+export interface CompanionDeleteOptions {
+  keepLocalProject?: boolean;
+}
 
 export interface CompanionTakeOverOptions {
   allowMissingProfile?: boolean;
@@ -113,10 +120,6 @@ export interface CompanionCindyCopy {
   name: string;
   homeDeviceId: string | null;
 }
-
-export type CompanionMergeResult =
-  | { ok: true; merged: number; messages: number; memories: number; skills: number; renamed: string[] }
-  | { ok: false; code: CompanionCloudFailureCode };
 
 export interface CompanionTransferTarget {
   deviceId: string;

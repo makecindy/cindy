@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import net from 'node:net';
 
-import type { ReviewRunOwnerLiveness } from '../../shared/reviewRun.js';
+import type { ReviewRunOwner, ReviewRunOwnerLiveness } from '../../shared/reviewRun.js';
 
 const LOOPBACK_HOST = '127.0.0.1';
 const PROBE_PREFIX = 'cindy-review-owner-v1:';
@@ -57,6 +57,14 @@ export async function startReviewOwnerLiveness(): Promise<ReviewOwnerLivenessHan
         });
       }),
   };
+}
+
+let liveOwner: Promise<ReviewRunOwner> | undefined;
+
+export function getLiveReviewOwner() {
+  return liveOwner ??= startReviewOwnerLiveness().then(({ identity }) => ({
+    instanceId: randomUUID(), processId: process.pid, liveness: identity,
+  })).catch(error => { liveOwner = undefined; throw error; });
 }
 
 const ENDED_CONNECT_ERROR_CODES = new Set([

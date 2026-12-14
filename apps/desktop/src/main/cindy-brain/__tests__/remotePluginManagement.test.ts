@@ -1036,6 +1036,28 @@ describe('remote plugin management receipt boundaries', () => {
     expect((await f.invoke('begin', input, undefined, target)).phase).toBe('succeeded');
     expect(f.deps.uninstall).toHaveBeenCalledTimes(1);
   });
+  it('passes the fingerprinted approval token from the snapshot to uninstall', async () => {
+    const f = fixture();
+    const fingerprint = 'a'.repeat(64);
+    f.ghosts[0].approval = { state: 'invalid', fingerprint };
+    const target = installedGhostStoragePart(f.ghosts[0]);
+    await f.invoke('begin', {
+      operationId: 'fingerprinted', kind: 'uninstall', expectedInstalledApproval: 'invalid:' + fingerprint,
+    }, undefined, target);
+    await flush();
+    expect(f.deps.uninstall).toHaveBeenCalledExactlyOnceWith(
+      target, 'invalid', expect.any(Function), fingerprint,
+    );
+  });
+  it('rejects a stale fingerprinted approval token before uninstalling', async () => {
+    const f = fixture();
+    f.ghosts[0].approval = { state: 'invalid', fingerprint: 'b'.repeat(64) };
+    const target = installedGhostStoragePart(f.ghosts[0]);
+    await expect(f.invoke('begin', {
+      operationId: 'stale-fingerprint', kind: 'uninstall', expectedInstalledApproval: 'invalid:' + 'a'.repeat(64),
+    }, undefined, target)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(f.deps.uninstall).not.toHaveBeenCalled();
+  });
   it('keeps a committed receipt across reconnect but invalidates it on owner change or revocation', async () => {
     const f = fixture();
     await f.begin('disable', 'done');

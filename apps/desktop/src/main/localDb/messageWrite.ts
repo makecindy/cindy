@@ -78,6 +78,7 @@ export async function writeMessageRow(
     expectedClearBoundaryMs: guarded ? (expected ?? null) : undefined,
     ...(opts?.requireNoUserMessage ? { requireNoUserMessage: true } : {}),
   };
+  opts?.assertCommit?.();
   try {
     const insert: MessageInsertArgs = {
       ...insertArgs,

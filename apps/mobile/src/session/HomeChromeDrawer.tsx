@@ -52,6 +52,13 @@ import {
 } from "@/theme/tokens";
 
 import { PluginMenuUnreadDot } from '@/plugins/PluginMenuUnreadDot';
+import type { TestFlightUpdateTarget } from '@/update/testFlightUpdate';
+import {
+  shouldShowTestFlightDrawerCard,
+  useTestFlightUpdateState,
+} from '@/update/testFlightUpdateStore';
+import { TestFlightSettingsUpdateDot } from '@/update/TestFlightUpdateIndicators';
+import { TestFlightUpdateDrawerCard } from '@/update/TestFlightUpdateDrawerCard';
 import { confirmLogout } from './confirmLogout';
 
 const DRAWER_CLOSE_DISTANCE_RATIO = 1 / 3;
@@ -71,6 +78,7 @@ export function HomeChromeDrawer({
   onOpenDevices,
   onOpenPlugins,
   onOpenSettings,
+  onOpenTestFlightUpdate,
   onLogout,
   hasRunningTasks = false,
   loggingOut = false,
@@ -88,6 +96,7 @@ export function HomeChromeDrawer({
   onOpenDevices(): void;
   onOpenPlugins?(): void;
   onOpenSettings(): void;
+  onOpenTestFlightUpdate?(target: TestFlightUpdateTarget): void;
   onLogout(): void;
   hasRunningTasks?: boolean;
   loggingOut?: boolean;
@@ -263,6 +272,13 @@ export function HomeChromeDrawer({
   const openSettingsImmediately = useCallback(() => {
     onOpenSettings();
   }, [onOpenSettings]);
+  const handleOpenTestFlightUpdate = useCallback(
+    (target: TestFlightUpdateTarget) => {
+      onOpenTestFlightUpdate?.(target);
+    },
+    [onOpenTestFlightUpdate],
+  );
+  const showTestFlightCard = shouldShowTestFlightDrawerCard(useTestFlightUpdateState());
 
   const accountName = user?.name.trim() || user?.email?.trim() || t('settings.header.notSignedIn');
   const isOrg = user?.membershipKind === 'org';
@@ -395,6 +411,7 @@ export function HomeChromeDrawer({
               <Text numberOfLines={1} style={styles.menuLabel}>
                 {t("devices.list.menu.settings")}
               </Text>
+              <TestFlightSettingsUpdateDot />
             </Pressable>
 
             <Pressable
@@ -435,7 +452,12 @@ export function HomeChromeDrawer({
                 </>
               )}
             </Pressable>
-            {footer ? <View style={{ marginTop: 'auto', padding: spacing.lg }}>{footer}</View> : null}
+            {showTestFlightCard || footer ? (
+              <View style={styles.footerStack}>
+                <TestFlightUpdateDrawerCard onOpen={handleOpenTestFlightUpdate} />
+                {footer}
+              </View>
+            ) : null}
             </ScrollView>
           </View>
         </Animated.View>
@@ -574,6 +596,11 @@ const makeStyles = (colors: ThemeColors) =>
     },
     dangerMenuLabel: {
       color: colors.destructive,
+    },
+    footerStack: {
+      gap: spacing.sm,
+      marginTop: 'auto',
+      padding: spacing.lg,
     },
     pressed: mobileInteractionStyles.pressed,
   });

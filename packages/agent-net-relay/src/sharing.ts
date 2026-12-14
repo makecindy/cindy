@@ -4,16 +4,19 @@ import { createSharingRepositories, type LinkedProviderShare, type SharingStorag
 import { createSharedTaskService } from '@cindy/device-link-sharing/shared-tasks';
 import { createProviderShareService, type ProviderShareServiceOptions } from '@cindy/device-link-sharing/provider-shares';
 import { createHash, randomUUID } from 'node:crypto';
-import { ID_PATTERN, KEY_PATTERN, MAX_GRANT_LIFETIME_MS, type Delegation, type DelegationRequest, type DeviceCertificate } from '@cindy/agent-net-protocol';
+import { ID_PATTERN, KEY_PATTERN, MAX_GRANT_LIFETIME_MS, MAX_PROVIDER_SHARE_MEMBERSHIPS, type Delegation, type DelegationRequest, type DeviceCertificate,
+  type ProviderShareMembership } from '@cindy/agent-net-protocol';
 import { verifyRequestProof } from './identity.js';
 
 export interface SharingActor { accountId: string; deviceId: string; networkId: string; }
+export type SharingAccountActor = Pick<SharingActor, 'accountId' | 'deviceId'>;
 export interface SharingAuthenticationContext {
   rootPublicKey(networkId: string): string;
   remember(account: string, device: string, nonce: string): void | Promise<void>;
 }
 export interface AgentNetSharingOptions {
   authenticate(req: IncomingMessage, body: Buffer, context: SharingAuthenticationContext): Promise<SharingActor>;
+  authenticateAccount?(req: IncomingMessage, body: Buffer, context: Pick<SharingAuthenticationContext, 'remember'>): Promise<SharingAccountActor>;
   providers: Omit<ProviderShareServiceOptions, 'hostStatus' | 'now'>;
   linkedProviderShares?: boolean;
 }
@@ -28,7 +31,7 @@ export function sameAccount(member: { subject: string; tenant?: boolean }, accou
 }
 export interface SharingHost {
   storage: SharingStorage;
-  synchronize?(req: IncomingMessage, networkId: string): Promise<void>;
+  synchronize?(req: IncomingMessage, networkIds: readonly string[]): Promise<void>;
   member(req: IncomingMessage, bytes: Buffer): Promise<{ networkId: string; deviceId: string; subject: string; tenant?: boolean }>;
   hostStatus(deviceId: string, networkId: string): { online: boolean; capabilities: readonly string[] } | Promise<{ online: boolean; capabilities: readonly string[] }>;
   changed(networkIds: readonly string[]): void;
@@ -36,7 +39,7 @@ export interface SharingHost {
   saveRequest(request: DelegationRequest, admit?: (pending: readonly DelegationRequest[]) => boolean, bySubject?: boolean): Promise<void>;
   grant(request: DelegationRequest): { rootPublicKey: string; certificate: DeviceCertificate; delegation?: Delegation; revoked?: boolean };
   remember(account: string, device: string, nonce: string): void | Promise<void>;
-  admit?(actor: SharingActor): void;
+  admit?(actor: SharingAccountActor): void;
   rootPublicKey(networkId: string): string;
   now(): number;
   grants?(networkId: string): Delegation[];
@@ -169,15 +172,39 @@ export function createAgentNetSharing(options: AgentNetSharingOptions, host: Sha
     return !!share?.members.some(m => m.status === 'active' && m.memberId === d.scope!.memberId
       && m.guestKey === d.scope!.guestSubject && m.version === d.scope!.memberVersion && m.deviceIds.includes(d.guestDeviceId));
   }
+  async function memberships(req: IncomingMessage, actor: SharingAccountActor): Promise<{ memberships: ProviderShareMembership[] }> {
+    if (!actor || typeof actor.accountId !== 'string' || typeof actor.deviceId !== 'string' || !actor.accountId || !actor.deviceId)
+      throw new AppError('UNAUTHORIZED', 401, 'Verified account/device identity required');
+    host.admit?.(actor);
+    const state = host.storage.read();
+    const networks = new Map(state.bindings.filter(b => b.kind === 'provider-share').map(b => [b.resourceId, b.networkId]));
+    const rootOf = (networkId: string) => { try { return host.rootPublicKey(networkId); } catch { return undefined; } };
+    const received = (await createSharingRepositories(host.storage).providers.listReceived(actor.accountId)).flatMap(share => {
+      const networkId = networks.get(share.shareId);
+      return networkId === undefined ? [] : [{ shareId: share.shareId, networkId }];
+    });
+    const unknown = [...new Set(received.map(row => row.networkId))].filter(networkId => rootOf(networkId) === undefined);
+    if (unknown.length) await host.synchronize?.(req, unknown);
+    const rows = received.flatMap(row => {
+      const rootPublicKey = rootOf(row.networkId);
+      return rootPublicKey === undefined ? [] : [{ ...row, rootPublicKey }];
+    });
+    return { memberships: rows.slice(0, MAX_PROVIDER_SHARE_MEMBERSHIPS) };
+  }
   async function handle(req: IncomingMessage, bytes: Buffer): Promise<unknown> {
     const path = new URL(req.url ?? '/', 'http://localhost').pathname.replace(/^\/api\/agent-net\/(?:private-sharing|sharing)/, '');
     const method = req.method ?? 'GET';
+    if (path === '/provider-shares/memberships' && options.authenticateAccount) {
+      if (method !== 'GET') throw notFound();
+      if (bytes.length) throw invalidParams('Unexpected body');
+      return memberships(req, await options.authenticateAccount(req, bytes, { remember: host.remember }));
+    }
     const actor = await options.authenticate(req, bytes, { rootPublicKey: host.rootPublicKey, remember: host.remember });
     if (!actor || typeof actor.accountId !== 'string' || typeof actor.deviceId !== 'string'
       || !actor.accountId || !actor.deviceId || typeof actor.networkId !== 'string' || !ID_PATTERN.test(actor.networkId))
       throw new AppError('UNAUTHORIZED', 401, 'Verified network/device identity required');
     host.admit?.(actor);
-    await host.synchronize?.(req, actor.networkId);
+    await host.synchronize?.(req, [actor.networkId]);
     let input: Record<string, unknown> = {};
     if (bytes.length) {
       try { input = JSON.parse(bytes.toString('utf8')); } catch { throw invalidParams('Invalid JSON'); }

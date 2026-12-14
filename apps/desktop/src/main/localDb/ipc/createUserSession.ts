@@ -1,5 +1,5 @@
 import { isAbsolute } from 'node:path';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { getCurrentDbClientSnapshot } from '../client/current.js';
 import { sessions } from '../schema.js';
 import { projectForNewTask } from '../../mcp-integrations/projectManagementCore.js';
@@ -38,6 +38,7 @@ function getInflightLocalPluginWorktreeCreates(owner: object): Set<string> {
 }
 
 export interface UserSessionCreatePorts {
+  review?: { parentId: string; operationId: string; token: string };
   expectedWorkspaceKind?: 'dialogue' | 'project';
   assertCurrent?: () => void;
   assertBeforeInsert?: () => void;
@@ -229,8 +230,10 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
     try {
       ({ row: insertRow } = await openSession({ id, now, assertCurrent: assertOwner, assertWritable: ports.assertBeforeInsert ? assertOwner : undefined,
         body: { ...createBody, ...membership, workspaceKind, workingDir },
+        ...(ports.review ? { source: 'review' as const,
+          finalize: () => ({ permissionMode: 'ask' as const, parentSessionId: ports.review!.parentId }) } : {}),
         ...(ports.ignoreLocalDraftDefaults ? { ignoreLocalDraftDefaults: true } : {}),
-        ...(provisional || worktreeRequest ? { deferGitInit: true } : {}),
+        ...(ports.review || provisional || worktreeRequest ? { deferGitInit: true } : {}),
       }, async (prepared, assertCurrent) => {
         if (worktreeRequest && worktrees) {
           const request = worktreeRequest;
@@ -292,7 +295,18 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
         const insert = async () => {
           assertCurrent();
           ports.assertBeforeInsert?.();
-          await db.insert(sessions).values(prepared).run();
+          const review = ports.review;
+          if (review) {
+            db.transaction(t => {
+              const owned = t.get(sql`SELECT 1 FROM review_start_receipts r JOIN messages m
+                ON m.session_id=r.source_session_id AND m.client_id='review:source-lease:v1' AND m.content=r.original_token
+                WHERE r.source_session_id=${review.parentId} AND r.operation_id=${review.operationId}
+                AND r.owner_scope=${owner!.userId} AND r.original_token=${review.token}
+                AND r.child_id=${id} AND r.phase='card-created'`);
+              if (!owned) throwIpcError('PRECONDITION_FAILED', 'Reviewer reservation changed');
+              t.insert(sessions).values(prepared).run();
+            }, { behavior: 'immediate' });
+          } else await db.insert(sessions).values(prepared).run();
           ports.didInsert?.();
         };
         if (resource) await withWorktreeMutation([resource], insert);
@@ -310,7 +324,7 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
       return sessionToCamel({ ...row, messageCount: 0 });
     }
     if (
-      insertRow.workspaceKind === 'project' &&
+      !ports.review && insertRow.workspaceKind === 'project' &&
       insertRow.workingDir &&
       !insertRow.remoteHostId &&
       isRetainableProjectSession(insertRow)

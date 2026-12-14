@@ -50,6 +50,7 @@ import {
   assertTrustedAppRendererEvent,
   guardTrustedAppRendererIpcOnEvent,
 } from '../security/trustedAppRenderer.js';
+import { isIpcError } from '../../shared/ipc-errors.js';
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
 import { voiceCallCoordinator } from './callCoordinator.js';
 import type {
@@ -92,6 +93,20 @@ import { classifyVoiceExit, isVoiceSessionBindingValid } from './semanticExit.js
 import { runVoiceConductorBenchmark } from './benchmark/index.js';
 
 const log = createLogger('voice-conversation');
+const voiceIpcReasons = new Set([
+  'busy', 'call_ended', 'call_binding_changed', 'call_context_unavailable', 'call_model_unavailable',
+  'call_owner_changed', 'call_profile_unavailable', 'call_record_unavailable', 'changing_account',
+  'connection_changed', 'dev_only', 'input_ended', 'invalid_companion', 'invalid_handoff',
+  'invalid_realtime_model', 'invalid_reply', 'invalid_session', 'model_unavailable', 'playback_only',
+  'preview_ended', 'quota_exceeded', 'realtime_guide_outdated', 'realtime_unavailable',
+  'remote_host_offline', 'remote_model_unavailable', 'remote_unsupported_host', 'speech_model_required',
+  'VOICE_PREFERENCE_CHANGED',
+]);
+
+function voiceIpcFailureReason(error: unknown): string {
+  if (error instanceof SpeechError || isIpcError(error)) return error.code;
+  return error instanceof Error && voiceIpcReasons.has(error.message) ? error.message : 'unknown';
+}
 
 export interface VoiceSettingsHostApi {
   selfPreference(botId: string): Promise<ReturnType<typeof selfVoicePreference>>;
@@ -247,8 +262,8 @@ export function registerVoiceConversationIpc(deps: {
     if (bot.hiddenAt !== null || bot.canonicalSessionId !== sessionId)
       throw new Error('invalid_companion');
   };
-  const assertSession = async (sessionId: string) => {
-    if (!(await isVoiceSessionBindingValid(sessionId))) {
+  const assertSession = async (sessionId: string, allowProviderShare?: boolean) => {
+    if (!(await isVoiceSessionBindingValid(sessionId, allowProviderShare))) {
       throw new Error('invalid_session');
     }
   };
@@ -458,7 +473,7 @@ export function registerVoiceConversationIpc(deps: {
       try {
         return await action(event, ...args);
       } catch (error) {
-        log.warn('IPC operation failed', { operation: name });
+        log.warn('IPC operation failed', { operation: name, reason: voiceIpcFailureReason(error) });
         if (error instanceof SpeechError && error.code === 'timeout')
           throwIpcError('VOICE_SPEECH_TIMEOUT', 'Speech response timed out.');
         if (error instanceof Error && error.message === 'realtime_guide_outdated')

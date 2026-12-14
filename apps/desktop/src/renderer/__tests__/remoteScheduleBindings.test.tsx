@@ -46,6 +46,9 @@ import { useActiveFollowUpSessions, useSessionBoundSchedules } from '@/features/
 import { ScheduleBindingBadge } from '@/features/cc-agent/sidebar/ScheduleBindingBadge';
 import {
   remoteProjectsStore,
+  useRemoteScheduleIndex,
+  useRemoteUnreadScheduleRows,
+  useRemoteFailedScheduleRows,
   useRemoteSessionScheduleInfo,
 } from '@/features/device-link/remoteProjectsStore';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -343,6 +346,97 @@ it('marks an Orca Lead as following when its active local or remote Worker has a
     cleanup();
     setCurrentAuthDeviceId(null);
   }
+});
+
+it('leaves the schedule index untouched on session updates and drops the right rows on device removal', () => {
+  const rows = [{ id: 'task', status: 'active', title: 'before' } as Session];
+  const schedule = (device: string) => ({
+    scheduleId: device, scheduleName: device, hasUnreadRun: true, unreadRunIds: [device],
+    hasUnreadFailedRun: true, unreadFailedRunIds: [device], latestUnreadFailedRunId: device,
+  });
+  const indexes = ['A', 'B'].map(device => {
+    remoteProjectsStore.setDeviceSessions(device, device, rows);
+    const index = new Map([['task', schedule(device)]]);
+    const read = remoteProjectsStore.beginDeviceScheduleIndexRead(device);
+    read.commit(index);
+    read.release();
+    return index;
+  });
+  function Snapshot() {
+    const merged = useRemoteScheduleIndex();
+    const unread = useRemoteUnreadScheduleRows();
+    const failed = useRemoteFailedScheduleRows();
+    return <div data-testid="remote-index">{merged.get('task')?.scheduleId ?? 'empty'}-{unread.size}-{failed.size}</div>;
+  }
+  render(<Snapshot />);
+  expect(screen.getByTestId('remote-index').textContent).toBe('B-2-2');
+  const scans = indexes.map(index => vi.spyOn(index, Symbol.iterator));
+  try {
+    act(() => {
+      remoteProjectsStore.applyPatch('A', 'task', { title: 'patched' });
+      remoteProjectsStore.setDeviceSessions('B', 'B', [{ ...rows[0], title: 'snapshot' }]);
+    });
+    expect(remoteProjectsStore.getVisibleMergedRemoteSessions().map(row => row.title)).toEqual(['patched', 'snapshot']);
+    for (const scan of scans) expect(scan).not.toHaveBeenCalled();
+  } finally {
+    for (const scan of scans) scan.mockRestore();
+  }
+  act(() => remoteProjectsStore.removeDevice('B'));
+  expect(screen.getByTestId('remote-index').textContent).toBe('A-1-1');
+  act(() => remoteProjectsStore.clear());
+  expect(screen.getByTestId('remote-index').textContent).toBe('empty-0-0');
+});
+
+it('updates schedule timing and read state without rescanning other devices or replacing a shadowed row', () => {
+  setDataOwnerGeneration('schedule-test', 1);
+  const store = remoteProjectsStore;
+  const schedule = (id: string) => ({
+    scheduleId: id, scheduleName: id, nextFireAt: 10,
+    hasUnreadRun: true, unreadRunIds: [id], hasUnreadFailedRun: true, unreadFailedRunIds: [id],
+  });
+  const a = new Map([['shared', schedule('a')], ['other', schedule('other')]]);
+  const b = new Map([['shared', schedule('b')]]);
+  for (const [device, index] of [['A', a], ['B', b]] as const) {
+    seed(device);
+    const read = store.beginDeviceScheduleIndexRead(device);
+    read.commit(index);
+    read.release();
+  }
+  const renders = vi.fn();
+  function Merged() {
+    const rows = useRemoteScheduleIndex();
+    renders();
+    return <span>{Array.from(rows.values(), row => row.scheduleId + '-' + row.nextFireAt).join(',')}</span>;
+  }
+  function Badges() {
+    const unread = useRemoteUnreadScheduleRows();
+    const failed = useRemoteFailedScheduleRows();
+    return <span>{[...unread].join(',')} / {[...failed].join(',')}</span>;
+  }
+  render(<><Merged /><Badges /></>);
+  const initial = renders.mock.calls.length;
+  const scan = vi.spyOn(b, Symbol.iterator);
+  try {
+    act(() => {
+      store.patchDeviceScheduleTiming('A', { scheduleId: 'a', nextFireAt: 20 });
+      store.markScheduleRunsReadOptimistically('A', ['a'], { pendingReplay: true });
+    });
+    expect(store.getSessionScheduleInfo('shared', 'A')).toMatchObject({ nextFireAt: 20, hasUnreadRun: false });
+    expect(screen.getByText('b-10,other-10')).toBeTruthy();
+    expect(screen.getByText('A:other,B:shared / A:other,B:shared')).toBeTruthy();
+    act(() => store.revertScheduleRunRead('A', 'a'));
+    expect(screen.getByText('A:shared,A:other,B:shared / A:shared,A:other,B:shared')).toBeTruthy();
+    expect(renders).toHaveBeenCalledTimes(initial);
+    const refreshed = store.beginDeviceScheduleIndexRead('A');
+    act(() => { refreshed.commit(new Map([['other', schedule('other')], ['shared', schedule('a')]])); });
+    refreshed.release();
+    expect(screen.getByText('other-10,b-10')).toBeTruthy();
+    expect(scan).not.toHaveBeenCalled();
+  } finally {
+    scan.mockRestore();
+  }
+  act(() => store.removeDevice('B'));
+  expect(screen.getByText('other-10,a-10')).toBeTruthy();
 });
 
 it('keeps useRemoteSessionScheduleInfo snapshot referentially stable after optimistic schedule run reads', () => {

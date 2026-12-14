@@ -168,12 +168,16 @@ port.on('message', (message) => {
     snapshot();
   }
   if (message.type === 'network-changed') socket.networkChanged();
+  if (message.type === 'refresh-local-candidates') socket.refreshLocalCandidates();
   if (message.type === 'set-stun-servers' && Array.isArray(message.servers)) {
     socket.setStunServers(message.servers.filter((value: unknown): value is string => typeof value === 'string'));
   }
   if (message.type === 'duplicate-identity-cooldown') socket.setDuplicateIdentityCooldown(message.active === true);
   if (message.type === 'relay-stalled') {
     socket.relayStalled(typeof message.deviceId === 'string' ? message.deviceId : undefined);
+  }
+  if (message.type === 'direct-stalled' && typeof message.deviceId === 'string') {
+    socket.directStalled(message.deviceId);
   }
   if (message.type === 'refresh-directory') void socket.refreshDirectory().catch(() => undefined);
   if (message.type === 'relay-restart') socket.restartRelay();

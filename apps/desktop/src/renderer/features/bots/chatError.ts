@@ -56,7 +56,11 @@ export function chatErrorKey(code: string) {
   if (['GROUP_DISSOLVED', 'CONVERSATION_DISSOLVED'].includes(code)) return 'bots.groupChat.lifecycle.dissolved';
   if (code === 'LAST_OWNER') return key('settings.lastOwner');
   if (code === 'REVISION_CONFLICT') return key('settings.conflict');
-  if (['FORBIDDEN', 'ROLE_REQUIRED', 'OWNER_REQUIRED', 'HUMAN_OWNER_REQUIRED', 'BOT_OWNER_NOT_IN_GROUP', 'ACTOR_NOT_OWNED', 'IDENTITY_DOMAIN_MISMATCH'].includes(code)) return key('notAllowed');
+  if (code === 'MESSAGE_DELETED') return key('edit.deleted');
+  if (code === 'MESSAGE_NOT_EDITABLE' || code === 'SYSTEM_MESSAGE_READ_ONLY') return key('edit.notEditable');
+  if (code === 'MESSAGE_TOO_LONG') return key('edit.tooLong');
+  if (code === 'EMPTY_MESSAGE') return key('edit.empty');
+  if (['FORBIDDEN', 'ROLE_REQUIRED', 'OWNER_REQUIRED', 'HUMAN_OWNER_REQUIRED', 'BOT_OWNER_NOT_IN_GROUP', 'ACTOR_NOT_OWNED', 'IDENTITY_DOMAIN_MISMATCH', 'AUTHOR_REQUIRED'].includes(code)) return key('notAllowed');
   if (['AUTH_REQUIRED', 'OWNER_CHANGED', 'INVALID_TOKEN', 'TOKEN_EXPIRED'].includes(code)) return key('loginRequired');
   return key('requestFailed');
 }

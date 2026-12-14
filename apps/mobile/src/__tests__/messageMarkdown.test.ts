@@ -13,6 +13,7 @@ import {
   MOBILE_MARKDOWN_IMAGE_ALT_CHIP_MAX_UTF16_LENGTH,
   mobileMarkdownInlineImageSize,
   parseMobileMarkdown,
+  svgFenceBlocksAsCode,
   parseMobileMarkdownDocument,
   parseMobileMarkdownIncremental,
   parseMobileMarkdownInlines,
@@ -359,6 +360,34 @@ describe('messageMarkdown', () => {
         text: 'graph TD\nA --> B',
       },
     ]);
+  });
+
+  it('upgrades a closed svg fence to an svg block and keeps an open one as code', () => {
+    const body = '<svg viewBox="0 0 10 10"><rect width="10" height="10"/></svg>';
+    expect(parseMobileMarkdown(['```svg', body, '```'].join('\n'))).toEqual([
+      { type: 'svg', key: 'svg:0:0', language: 'svg', text: body },
+    ]);
+    const open = parseMobileMarkdown(['```svg', body].join('\n'));
+    expect(open).toHaveLength(1);
+    expect(open[0]).toMatchObject({ type: 'code', language: 'svg', text: body });
+    expect(parseMobileMarkdown(['```xml', body, '```'].join('\n'))[0]).toMatchObject({ type: 'code' });
+    expect(parseMobileMarkdown(body).some((block) => block.type === 'svg')).toBe(false);
+  });
+
+  it('turns svg blocks back into the code blocks they were before, including inside carousels', () => {
+    const body = '<svg viewBox="0 0 10 10"><rect width="10" height="10"/></svg>';
+    const blocks = parseMobileMarkdown(['Intro', '', '```SVG', body, '```', '', '```js', 'x', '```'].join('\n'));
+    expect(svgFenceBlocksAsCode(blocks)).toEqual([
+      blocks[0],
+      { type: 'code', key: 'code:2:1', language: 'SVG', text: body },
+      blocks[2],
+    ]);
+    const plain = parseMobileMarkdown('just text');
+    expect(svgFenceBlocksAsCode(plain)).toBe(plain);
+    const [carousel] = parseMobileMarkdown(['```carousel', '```svg', body, '```', '---', 'two', '```'].join('\n'));
+    expect(carousel.type).toBe('carousel');
+    const [mapped] = svgFenceBlocksAsCode([carousel]);
+    expect(mapped.type === 'carousel' && mapped.slides[0][0]).toMatchObject({ type: 'code', language: 'svg', text: body });
   });
 
   it('parses headings, blockquotes and task list items', () => {

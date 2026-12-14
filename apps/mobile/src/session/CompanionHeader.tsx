@@ -14,6 +14,7 @@ import { CompanionProfileSheet } from './CompanionProfileSheet';
 import { useTeammateNavigation } from './useTeammateNavigation';
 import { CloudHomeSwitchSheet } from './CloudHomeSwitchSheet';
 import { useCloudCompanionHome } from '@/chat/useCloudCompanion';
+import { deviceDisplayName, knownMobileDeviceName } from '@/device-link/deviceName';
 import { useRouter } from 'expo-router';
 
 const PRESENCE_DOT = 6;
@@ -53,7 +54,18 @@ function CompanionHeaderContent({ nativeHeader, resource, deviceId, deviceName, 
   const pending = useRef<(() => void) | null>(null);
   const name = resolveRemoteText(resource.display.title, i18n.language);
   const afterProfile = (action: () => void) => { pending.current = action; setProfile(false); };
+  const resolvedDeviceName = knownMobileDeviceName(deviceId, deviceName)
+    ?? knownMobileDeviceName(deviceId, cloud.deviceNames?.get(deviceId));
+  const displayDeviceName = resolvedDeviceName ?? deviceDisplayName(deviceId);
   const connection = online || homed ? '' : t('devices.resources.hostOffline');
+  const location = homed
+    ? (resolvedDeviceName ? t('devices.cloudCompanion.runsOn', { device: resolvedDeviceName }) : '')
+    : displayDeviceName;
+  const subtitleText = [connection, location].filter(Boolean).join(' · ');
+  const subtitle = homed && !subtitleText ? null : <View style={styles.subtitleRow}>
+    {homed ? null : <View style={[styles.presence, online ? styles.presenceOn : styles.presenceOff]} testID="companion.header.presence" />}
+    <ChatIdentitySubtitle>{subtitleText}</ChatIdentitySubtitle>
+  </View>;
   return <>
     <ChatIdentityHeader testIDPrefix="companion" routeOwnsBackdrop nativeHeader={nativeHeader}
       mark={<>
@@ -61,11 +73,8 @@ function CompanionHeaderContent({ nativeHeader, resource, deviceId, deviceName, 
         <CompanionPresenceRing active={working} width={1.5} />
       </>}
       title={name}
-      subtitle={<View style={styles.subtitleRow}>
-        {homed ? null : <View style={[styles.presence, online ? styles.presenceOn : styles.presenceOff]} testID="companion.header.presence" />}
-        <ChatIdentitySubtitle>{[connection, homed ? t('devices.cloudCompanion.runsOn', { device: deviceName }) : deviceName].filter(Boolean).join(' · ')}</ChatIdentitySubtitle>
-      </View>}
-      identityLabel={[name, deviceName, connection].filter(Boolean).join(', ')}
+      subtitle={subtitle}
+      identityLabel={[name, resolvedDeviceName ?? (homed ? '' : displayDeviceName), connection].filter(Boolean).join(', ')}
       identityHint={t('devices.glance.open', { name })}
       accessory={<HomeHeaderGlassButton testID="companion.glance.open" accessibilityLabel={t('devices.glance.open', { name })}
         onPress={() => { Keyboard.dismiss(); setGlance(true); }}>
@@ -76,18 +85,18 @@ function CompanionHeaderContent({ nativeHeader, resource, deviceId, deviceName, 
       onOpenSettings={() => { setInitialPage('home'); setProfile(true); }}
       settingsLabel={t('devices.companionProfile.settingsTitle')} />
     <CompanionGlanceSheet visible={glance} onClose={() => setGlance(false)} name={name} avatar={resource.display.avatar} botId={resource.ref.id}
-      deviceId={deviceId} deviceName={deviceName} sessionId={sessionId} online={online} cloudHome={homed}
+      deviceId={deviceId} deviceName={displayDeviceName} sessionId={sessionId} online={online} cloudHome={homed}
       onOpenTask={(taskId, taskDeviceId) => router.push({ pathname: '/sessions/[sessionId]', params: { sessionId: taskId, deviceId: taskDeviceId ?? deviceId } })}
       onOpenCindy={hosted => void navigation.openTeammate(hosted, { replace: true })}
       onSwitchHome={() => setHomeSheet(true)} />
     <CompanionProfileSheet initialPage={initialPage} visible={profile} onClose={() => setProfile(false)} onClosed={() => { const action = pending.current; pending.current = null; action?.(); }}
-      resource={resource} collectionId={resource.ref.collectionId} deviceId={deviceId} deviceName={deviceName} online={online}
+      resource={resource} collectionId={resource.ref.collectionId} deviceId={deviceId} deviceName={displayDeviceName} online={online}
       isCloudCompanion={isCloudCompanion}
       beginDeletion={beginDeletion} onDeleted={() => navigation.returnHome()}
       onOpenSearch={() => afterProfile(onSearch)}
       {...(homed && online ? { onOpenHome: () => afterProfile(() => setHomeSheet(true)) } : {})} />
     {homed ? <CloudHomeSwitchSheet visible={homeSheet} onClose={() => setHomeSheet(false)} botId={resource.ref.id} name={name}
-      homeDeviceId={deviceId} homeName={deviceName} readHome={() => cloud.readHome(resource.ref.id)}
+      homeDeviceId={deviceId} homeName={resolvedDeviceName ?? ''} readHome={() => cloud.readHome(resource.ref.id)}
       onMoved={() => { setHomeSheet(false); navigation.returnHome(); }} /> : null}
   </>;
 }

@@ -134,6 +134,11 @@ export {
   SHELL_DESKTOP_INPUT_DENIAL_CODE,
   SHELL_DESKTOP_INPUT_DENIAL_REASON,
 } from './shared/desktop-input-shell.js';
+export {
+  isMacosHeadlessChromeBundleCommand,
+  SHELL_MACOS_HEADLESS_CHROME_DENIAL_CODE,
+  SHELL_MACOS_HEADLESS_CHROME_DENIAL_REASON,
+} from './shared/macos-headless-chrome-shell.js';
 export type { CredentialCommandOptions, GitRead, ReviewableAction } from './shared/auto-review.js';
 export { classifyShellCommand, reviewAction, shellCommandReadsCredentials } from './shared/auto-review.js';
 export type {

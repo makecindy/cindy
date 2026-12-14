@@ -22,4 +22,6 @@ export const MAKER_SESSION_LIFECYCLE_IPC: readonly HostIpcEntry[] = [
     result: { type: 'string', nullable: true } },
   { channel: 'maker:resolve-session-workspace-kind', contractVersion: 1, audience: ['local'], sender: 'trusted-main-window-main-frame',
     access: 'read', params: [text], result: { type: 'string', enum: ['project', 'dialogue'] } },
+  { channel: 'maker:review:start', contractVersion: 1, audience: ['local'], nativeOnly: true,
+    sender: 'trusted-main-window-main-frame', access: 'write', params: [{ type: 'record', values: { type: 'json' } }], result: { type: 'json' } },
 ];

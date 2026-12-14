@@ -873,4 +873,3 @@ test('loopback server configures keepAliveTimeout above synchronous helper pause
   assert.ok(server.keepAliveTimeout >= 65_000);
   assert.ok(server.headersTimeout > server.keepAliveTimeout);
 });
-

@@ -46,6 +46,7 @@ export interface PeerChannel {
   path?(): 'direct' | 'relay' | null;
   pathMetrics?(mode?: 'passive'): PeerPathMetrics;
   setPathPreference?(preference: PathPreference): void;
+  directStalled?(): void;
   directAddress?(): { address: string; port: number } | null;
   onPathChange?(handler: (path: 'direct' | 'relay' | null) => void): void;
   onAdopted?(): void;
@@ -204,6 +205,7 @@ export interface Transport {
   connect(entry: RosterEntry): Promise<PeerChannel>;
   close(): Promise<void>;
   networkChanged?(): void;
+  refreshLocalCandidates?(): void;
   setStunServers?(servers: readonly string[]): void;
   relayStalled?(peerId?: string): void;
   admissionChanged?(): void;

@@ -54,8 +54,8 @@ export default {
       return;
     }
     if (ui.case.startsWith('recovery-')) {
-      const accounts = page.getByTestId('subscription-accounts');
-      await accounts.getByText('alex@example.com', { exact: true }).waitFor();
+      const visibleAccount = page.getByTestId('subscription-accounts').getByText('alex@example.com', { exact: true }).filter({ visible: true });
+      await visibleAccount.waitFor();
       await ui.capture('01-local-connected');
       await page.evaluate(() => {
         const f = window.providerSourcesFixture;
@@ -77,11 +77,22 @@ export default {
       await actions.getByRole('button', { name: await ui.t('subscriptionAccounts.login'), exact: true }).waitFor();
       await ui.capture('04-local-reconnect-visible');
       const signIn = actions.getByRole('button', { name: await ui.t('subscriptionAccounts.login'), exact: true });
-      await signIn.click();
-      await page.waitForFunction(() => window.providerSourcesFixture.subscriptionControl.pending);
-      const commands = await page.evaluate(() => window.providerSourcesFixture.subscriptionControl.commands);
-      assert.ok(commands.some(c => c.action === 'login' && c.accountId === 'default'));
-      assert.equal(commands.some(c => ['add', 'connect', 'create'].includes(c.action)), false);
+      const openAiTitle = page.getByTestId('provider-detail-metadata').getByText(await ui.t('settings.providers.openai.title'), { exact: true });
+      const startLogin = async attempt => {
+        await openAiTitle.waitFor();
+        await signIn.click();
+        await page.waitForFunction(() => window.providerSourcesFixture.subscriptionControl.pending);
+        const commands = await page.evaluate(() => window.providerSourcesFixture.subscriptionControl.commands);
+        const logins = commands.filter(c => c.action === 'login');
+        assert.equal(logins.length, attempt);
+        const login = logins.at(-1);
+        assert.equal(login.providerId, 'openai');
+        assert.equal(login.accountId, 'default');
+        assert.ok(typeof login.loginKey === 'string' && login.loginKey.length > 0);
+        assert.equal(commands.some(c => ['add', 'connect', 'create'].includes(c.action)), false);
+        return login.loginKey;
+      };
+      const loginKey = await startLogin(1);
       const cancel = actions.getByRole('button', { name: await ui.t('settings.providers.button.cancel'), exact: true });
       await cancel.waitFor();
       await actions.getByText(await ui.t('settings.providers.pill.connecting'), { exact: true }).waitFor();
@@ -92,7 +103,9 @@ export default {
           await page.getByRole('button', { name: /^Anthropic/ }).first().click();
         } else await cancel.click();
         await page.waitForFunction(() => !window.providerSourcesFixture.subscriptionControl.pending);
-        assert.ok(await page.evaluate(() => window.providerSourcesFixture.subscriptionControl.commands.some(c => c.action === 'cancel')));
+        const cancellations = await page.evaluate(() => window.providerSourcesFixture.subscriptionControl.commands.filter(c => c.action === 'cancel'));
+        assert.ok(cancellations.length > 0);
+        assert.ok(cancellations.every(c => c.providerId === 'openai' && c.loginKey === loginKey), 'cancellation must target the active login');
       } else {
         await page.keyboard.press('Escape');
         await page.evaluate(ok => window.providerSourcesFixture.subscriptionControl.finish(ok), ui.case === 'recovery-success');
@@ -105,11 +118,13 @@ export default {
       else assert.equal(await page.getByText(await ui.t('subscriptionAccounts.failed'), { exact: true }).count(), 0);
       if (ui.case !== 'recovery-success') {
         await ui.capture('07-after-cancel-or-failure');
-        await signIn.click();
-        await page.waitForFunction(() => window.providerSourcesFixture.subscriptionControl.pending);
+        assert.notEqual(await startLogin(2), loginKey, 'retry must use a new login key');
         await page.evaluate(() => window.providerSourcesFixture.subscriptionControl.finish(true));
       }
-      await accounts.getByText('alex@example.com', { exact: true }).waitFor();
+      await actions.getByRole('button', { name: await ui.t('settings.providers.button.disconnect'), exact: true }).waitFor();
+      await actions.getByText(await ui.t('settings.providers.pill.connected'), { exact: true }).waitFor();
+      await openAiTitle.waitFor();
+      await visibleAccount.waitFor();
       assert.doesNotMatch(await row.textContent() ?? '', /MBP-M5/);
       const recovered = await page.evaluate(() => window.electronAPI.subscriptionAccounts.command({ action: 'read', providerId: 'openai' }));
       assert.deepEqual(recovered.accounts.map(a => a.id), ['default']);
