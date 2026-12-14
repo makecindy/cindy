@@ -5439,6 +5439,135 @@ test('provider-picker-v1 fetches available catalog without retainedModel and loa
   assert.deepEqual([app.state.provider, app.state.model], ['openai', 'gpt-5.4']);
 });
 
+const runtimePreferenceTuple = state => [state.agent, state.model, state.provider, state.agentDeviceId, state.effort, state.fastMode];
+const storedRunningSelection = ['codex', 'current-model', 'current-provider', 'current-device', 'high', true];
+const deferredSelection = ['claude-code', 'next-model', '', '', 'low', false];
+
+async function taskPreferenceRecoveryWorkspace(t) {
+  globalThis.harmonyPorts = {};
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#pending-runtime-preferences');
+  const app = new Workspace(() => {});
+  t.after(() => { app.resetTask(); delete globalThis.harmonyPorts; });
+  const task = 'model-selection-task', other = 'other-model-task', host = 'model-selection-host';
+  let row = {
+    id: task, agentKind: 'codex', workspaceKind: 'dialogue', remoteHostId: 'fixture', status: 'active',
+    model: 'current-model', providerId: 'current-provider', agentDeviceId: 'current-device', effort: 'high', fastMode: true, workingDir: '/fixture',
+  };
+  const requests = [], enqueues = [];
+  let holdRead;
+  const pending = {
+    targetAgentKind: 'claude-code', model: 'next-model', providerId: null, agentDeviceId: null, effort: 'low', fastMode: false,
+  };
+  app.cache = { read: async () => undefined, write: async () => {} };
+  app.session = { id: 'model-selection-owner' };
+  app.show({ account: 'Owner', device: host, relay: 'online', linked: true, tasks: [{ id: task }, { id: other }] });
+  app.client = { async invoke(id, { channel, args }, _timeout, options) {
+    options.beforeDispatch();
+    assert.equal(id, host);
+    requests.push(channel);
+    let result;
+    switch (channel) {
+      case 'local-db:sessions:get': {
+        result = args[0] === task ? structuredClone(row) : { ...row, id: other, model: 'other-model', agentSwitchIntent: null };
+        if (holdRead && args[0] === task) {
+          const pendingRead = holdRead;
+          holdRead = undefined;
+          await pendingRead.promise;
+        }
+        break;
+      }
+      case 'maker:switch-session-agent':
+        assert.deepEqual(args, [task, pending.targetAgentKind, pending.model, pending.providerId, pending.effort, pending.fastMode]);
+        row = { ...row, agentSwitchIntent: pending };
+        result = { deferred: true };
+        break;
+      case 'maker:list-active': result = [{ sessionId: task, isTurnRunning: true }]; break;
+      case 'maker:get-pending-interactions': case 'local-db:messages:list': result = []; break;
+      case 'maker:input:get-projection': result = { inputDeliveryVersion: 1, pendingQueue: [] }; break;
+      case 'maker:input:enqueue': enqueues.push(args); break;
+      case 'device-link:subscribe': case 'device-link:unsubscribe': case 'maker:goal:get-status': break;
+      default: assert.fail('Unexpected channel ' + channel);
+    }
+    return { ok: true, result };
+  } };
+  function notify(patch) {
+    row = { ...row, ...patch };
+    app.push('local-db:sessions:patched', { sessionId: task, patch });
+  }
+  await app.openTask(task);
+  return { app, task, other, pending, notify, requests, enqueues,
+    holdNextRead: () => { holdRead = Promise.withResolvers(); return holdRead.resolve; } };
+}
+
+test('Harmony pending task model selection stays visible when reopening an active task', async t => {
+  const { app, task, pending, requests } = await taskPreferenceRecoveryWorkspace(t);
+  assert.deepEqual(runtimePreferenceTuple(app.state), storedRunningSelection);
+  assert.equal(app.state.running, true);
+  await app.switchSessionAgent(task, pending.targetAgentKind, pending.model, pending.providerId, pending.effort, pending.fastMode, null, app.version);
+  assert.deepEqual(runtimePreferenceTuple(app.state), deferredSelection);
+  await app.back();
+  await app.openTask(task);
+  assert.equal(app.state.running, true);
+  assert.deepEqual(runtimePreferenceTuple(app.state), deferredSelection);
+  assert.equal(requests.filter(channel => channel === 'maker:switch-session-agent').length, 1);
+});
+
+test('Harmony pending task model selection interprets host push and preserves it until cleared', async t => {
+  const { app, pending, notify, requests } = await taskPreferenceRecoveryWorkspace(t);
+  assert.deepEqual(runtimePreferenceTuple(app.state), storedRunningSelection);
+  notify({ agentSwitchIntent: pending });
+  const scheduled = runtimePreferenceTuple(app.state);
+  notify({ model: 'updated-running-model' });
+  const whilePending = runtimePreferenceTuple(app.state);
+  notify({ agentSwitchIntent: null });
+  const afterClear = runtimePreferenceTuple(app.state);
+  assert.deepEqual(scheduled, deferredSelection);
+  assert.deepEqual(whilePending, deferredSelection);
+  assert.deepEqual(afterClear, ['codex', 'updated-running-model', ...storedRunningSelection.slice(2)]);
+  assert.equal(requests.filter(channel => channel === 'local-db:sessions:get').length, 1);
+});
+
+test('Harmony pending task model selection keeps immediate host preferences when there is no pending switch', async t => {
+  const { app, notify } = await taskPreferenceRecoveryWorkspace(t);
+  notify({ model: 'updated-running-model', effort: '', fastMode: false });
+  assert.deepEqual(runtimePreferenceTuple(app.state), ['codex', 'updated-running-model', 'current-provider', 'current-device', '', false]);
+});
+
+test('Harmony pending task model selection never applies the previous task’s delayed preference receipt', async t => {
+  const { app, task, other, pending, notify, holdNextRead } = await taskPreferenceRecoveryWorkspace(t);
+  notify({ agentSwitchIntent: pending });
+  const release = holdNextRead();
+  t.after(release);
+  const ignored = assert.rejects(app.readTaskPreferences(task, app.version), /任务连接已变更/);
+  await app.back();
+  await app.openTask(other);
+  release();
+  await ignored;
+  assert.equal(app.state.task, other);
+  assert.deepEqual(runtimePreferenceTuple(app.state), ['codex', 'other-model', ...storedRunningSelection.slice(2)]);
+});
+
+test('Harmony pending task model selection preserves next-model send validation and the existing enqueue contract', async t => {
+  const { app, task, pending, notify, requests, enqueues } = await taskPreferenceRecoveryWorkspace(t);
+  notify({ agentSwitchIntent: pending });
+  app.modelVisibilityOverrides = { 'claude-code:offering:next-model': false };
+  await assert.rejects(app.send('keep the existing queue'), { code: 'MODEL_HIDDEN_RESELECT' });
+  assert.equal(enqueues.length, 0);
+  app.modelVisibilityOverrides = {
+    'claude-code:offering:next-model': true,
+    'codex:current-provider:current-model': false,
+  };
+  await app.send('keep the existing queue');
+  assert.equal(enqueues.length, 1);
+  const [sentTask, item, options] = enqueues[0];
+  assert.equal(sentTask, task);
+  assert.equal(item.text, 'keep the existing queue');
+  assert.deepEqual([item.createOpts.agentKind, item.model, item.createOpts.providerId, item.createOpts.agentDeviceId,
+    item.effort, item.createOpts.fastMode], storedRunningSelection);
+  assert.equal(typeof options.sendAtMs, 'number');
+  assert.equal(requests.includes('maker:switch-session-agent'), false);
+});
+
 test('unified model picker aligns cross-engine switching, plugin engines, model groups, remote catalogs, favorites, pricing, quotas and hidden send guard', async t => {
   globalThis.harmonyPorts = {};
   t.after(() => { delete globalThis.harmonyPorts; });
