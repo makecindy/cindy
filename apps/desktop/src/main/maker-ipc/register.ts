@@ -27378,7 +27378,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     async (_e, sessionId: unknown, clientId: unknown, locked: unknown, opts?: unknown) => {
       const sid = requireSessionId(sessionId);
       await assertRemoteInputControlBoundary(sid, isDeviceLinkInvoke(), opts);
-      return inputCoordinator.setEditLock(sid, requireClientId(clientId), locked === true);
+      return inputCoordinator.setEditLock(sid, requireClientId(clientId), locked === true, opts);
     },
   );
 
