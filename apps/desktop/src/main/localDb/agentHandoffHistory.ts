@@ -7,14 +7,10 @@ import { messages, orcaTeams, orcaWorkers, sessions } from './schema.js';
 const messageRowid = sql<number>`rowid`;
 type HistoryDb = ReturnType<typeof getDbClient>['drizzle'];
 const { isSharedGuest } = createAutoReviewIntentProjection();
-const hasSharedTaskAuthor = sql`json_type(${messages.agentMeta}, '$.sharedTaskAuthor') IS NOT NULL`;
-const isVisibleGuestMetadata = sql`CASE WHEN json_valid(${messages.agentMeta}) THEN
-  ${hasSharedTaskAuthor}
-  AND coalesce(json_extract(${messages.agentMeta}, '$.voiceCall'), 0) IN (0, '')
-  AND coalesce(json_type(${messages.agentMeta}, '$.contextRebuild'), 'null') NOT IN ('object', 'array')
-  AND coalesce(json_type(${messages.agentMeta}, '$.sessionImport'), 'null') NOT IN ('object', 'array')
-  AND coalesce(json_type(${messages.agentMeta}, '$.taskMove'), 'null') NOT IN ('object', 'array')
-  ELSE 0 END`;
+
+function hasSharedTaskAuthor() {
+  return sql`json_type(${messages.agentMeta}, '$.sharedTaskAuthor') IS NOT NULL`;
+}
 
 function isStructuredPersistedUserContent(value: unknown): boolean {
   if (Array.isArray(value)) {
@@ -164,6 +160,13 @@ function visibleHistoryScope(
 export async function readLatestVisibleLeadGuest(db: HistoryDb, sessionId: string) {
   const [session] = await readHistorySession(db, sessionId);
   if (!session) throw new Error('Orca Lead session is missing');
+  const isVisibleGuestMetadata = sql`CASE WHEN json_valid(${messages.agentMeta}) THEN
+    ${hasSharedTaskAuthor()}
+    AND coalesce(json_extract(${messages.agentMeta}, '$.voiceCall'), 0) IN (0, '')
+    AND coalesce(json_type(${messages.agentMeta}, '$.contextRebuild'), 'null') NOT IN ('object', 'array')
+    AND coalesce(json_type(${messages.agentMeta}, '$.sessionImport'), 'null') NOT IN ('object', 'array')
+    AND coalesce(json_type(${messages.agentMeta}, '$.taskMove'), 'null') NOT IN ('object', 'array')
+    ELSE 0 END`;
   const [guest] = await db
     .select({ rowid: messageRowid, clientId: messages.clientId, createdAt: messages.createdAt })
     .from(messages)
@@ -197,7 +200,7 @@ async function readHistoryPage(
       ELSE ${messages.createdAt} END ELSE ${messages.createdAt} END`;
   const notScheduledExecution = sql`CASE WHEN ${messages.role} = 'user'
     AND json_valid(${messages.agentMeta}) THEN CASE
-      WHEN ${hasSharedTaskAuthor} THEN 1
+      WHEN ${hasSharedTaskAuthor()} THEN 1
       WHEN json_extract(${messages.agentMeta}, '$.autoReviewUserText.kind') IN ('scheduled-continuation', 'delegated-continuation')
       THEN 0 ELSE 1 END ELSE 1 END`;
   const scope = and(visibleHistoryScope(sessionId, sessRow, role), afterWatermark,
