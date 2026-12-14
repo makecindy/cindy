@@ -80,16 +80,19 @@ async function runAnnotationBurnSourcePlan(
 ): Promise<{ uri: string; width: number; height: number }> {
   const { ImageManipulator, SaveFormat } = await import('expo-image-manipulator');
   const context = ImageManipulator.manipulate(uri);
-  if (plan.resize) context.resize(plan.resize);
-  const rendered = await context.renderAsync();
   try {
-    const saved = await rendered.saveAsync({
-      compress: plan.compress,
-      format: plan.format === 'jpeg' ? SaveFormat.JPEG : SaveFormat.PNG,
-    });
-    return { uri: saved.uri, width: saved.width, height: saved.height };
+    if (plan.resize) context.resize(plan.resize);
+    const rendered = await context.renderAsync();
+    try {
+      const saved = await rendered.saveAsync({
+        compress: plan.compress,
+        format: plan.format === 'jpeg' ? SaveFormat.JPEG : SaveFormat.PNG,
+      });
+      return { uri: saved.uri, width: saved.width, height: saved.height };
+    } finally {
+      rendered.release();
+    }
   } finally {
-    rendered.release();
     context.release();
   }
 }
@@ -245,12 +248,18 @@ export function useComposerImageAnnotations(
   const materializeSource = useCallback(async (
     displayUri: string,
     mimeTypeHint: string | undefined,
+    unclaimedFiles: Set<string>,
   ): Promise<{ fileUri: string; mimeType: string; size: number }> => {
+    const reserveCopy = (mimeType: string) => {
+      const uri = `${srcDir}src-${nextFileTag()}.${extForMime(mimeType)}`;
+      unclaimedFiles.add(uri);
+      return uri;
+    };
     const dataMatch = parseBase64DataUrl(displayUri, /^data:(image\/[a-z0-9+.-]+);base64$/i);
     if (dataMatch) {
       const mimeType = dataMatch.header[1].toLowerCase();
       await ensureDir(srcDir);
-      const fileUri = `${srcDir}src-${nextFileTag()}.${extForMime(mimeType)}`;
+      const fileUri = reserveCopy(mimeType);
       await FileSystem.writeAsStringAsync(fileUri, dataMatch.payload, {
         encoding: FileSystem.EncodingType.Base64,
       });
@@ -261,13 +270,13 @@ export function useComposerImageAnnotations(
     if (displayUri.startsWith('file://')) {
       if (displayUri.startsWith(srcDir)) return finalizeSource(displayUri, mimeType);
       await ensureDir(srcDir);
-      const fileUri = `${srcDir}src-${nextFileTag()}.${extForMime(mimeType)}`;
+      const fileUri = reserveCopy(mimeType);
       await FileSystem.copyAsync({ from: displayUri, to: fileUri });
       return finalizeSource(fileUri, mimeType);
     }
     if (/^https?:\/\//i.test(displayUri)) {
       await ensureDir(srcDir);
-      const fileUri = `${srcDir}src-${nextFileTag()}.${extForMime(mimeType)}`;
+      const fileUri = reserveCopy(mimeType);
       const result = await FileSystem.downloadAsync(displayUri, fileUri);
       if (result.status < 200 || result.status >= 300) {
         throw new Error(t('composer.attachments.downloadOriginalFailed', { status: result.status }));
@@ -285,8 +294,7 @@ export function useComposerImageAnnotations(
     sizeHint?: AnnotationSourceSizeHint,
   ): Promise<void> => {
     const opts = optionsRef.current;
-    const createdFiles: string[] = [];
-    let handedToUpload = false;
+    const unclaimedFiles = new Set<string>();
     try {
       let replaceId = replaceAttachmentId;
       if (replaceId && hasPendingReplacement(replaceId)) {
@@ -307,8 +315,8 @@ export function useComposerImageAnnotations(
       const source = await materializeSource(
         sourceInputUri,
         replacedMeta?.sourceMimeType ?? mimeTypeHint,
+        unclaimedFiles,
       );
-      if (source.fileUri !== sourceInputUri) createdFiles.push(source.fileUri);
       const annotation = strokes.length > 0 || baseIsAnnotatedBurn
         ? {
           strokes: strokes.map((s) => ({ points: [...s.points] })),
@@ -342,10 +350,10 @@ export function useComposerImageAnnotations(
           ? annotationBurnedFileName(burned.mimeType, nextFileTag())
           : `image-${nextFileTag()}.${burned.mimeType === 'image/jpeg' ? 'jpg' : 'png'}`;
         const burnedUri = `${burnedDir}${name}`;
+        unclaimedFiles.add(burnedUri);
         await FileSystem.writeAsStringAsync(burnedUri, burned.base64, {
           encoding: FileSystem.EncodingType.Base64,
         });
-        createdFiles.push(burnedUri);
         const burnedInfo = await FileSystem.getInfoAsync(burnedUri).catch(() => null);
         candidate = {
           kind: 'image',
@@ -382,13 +390,18 @@ export function useComposerImageAnnotations(
         pendingUploadsRef.current.delete(registrationKey);
         deleteUnreferencedFiles(registration.files);
       };
-      handedToUpload = true;
-      opts.enqueueUploads([candidate], { token: opts.getAccessToken() });
+      for (const file of ownedFiles) unclaimedFiles.delete(file);
+      try {
+        opts.enqueueUploads([candidate], { token: opts.getAccessToken() });
+      } catch (error) {
+        candidate.onAbandoned();
+        throw error;
+      }
     } catch (err) {
       Alert.alert(t('composer.attachments.annotationSaveFailed'), err instanceof Error && err.message ? err.message : t('composer.attachments.tryAgain'));
       throw err;
     } finally {
-      if (!handedToUpload && createdFiles.length > 0) deleteUnreferencedFiles(createdFiles);
+      if (unclaimedFiles.size > 0) deleteUnreferencedFiles([...unclaimedFiles]);
     }
   }, [
     materializeSource,
