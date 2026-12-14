@@ -199,7 +199,8 @@ test('device authority stays bound to the first frame until delivery settles', a
       await assert.rejects(f.run(), /access expired/);
       assert.equal(closed, 0);
       f.queue();
-      const guard = f.send('reply', value)[3]!;
+      const guard = f.send('reply', value)[3];
+      if (!guard || !('isAuthorized' in guard)) throw new Error('expected outbound guard');
       assert.equal(guard.isAuthorized(), true);
       assert.equal(closed, 0);
       f.reconnect();
@@ -230,11 +231,13 @@ test('device authority stays bound to the first frame until delivery settles', a
     f.queue();
     const retried = f.send('busy', value);
     assert.equal(retried[2].ok, true);
-    assert.equal(retried[3]!.isAuthorized(), true);
+    const retriedGuard = retried[3];
+    if (!retriedGuard || !('isAuthorized' in retriedGuard)) throw new Error('expected outbound guard');
+    assert.equal(retriedGuard.isAuthorized(), true);
     assert.equal(closed, 0);
     f.acknowledge();
     assert.equal(closed, 1);
-    assert.equal(retried[3]!.isAuthorized(), false);
+    assert.equal(retriedGuard.isAuthorized(), false);
     await f.frame(invoke('stale'), async () => {
       value = await f.run();
       f.jam();

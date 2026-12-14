@@ -154,7 +154,7 @@ export function createDeviceHistoryQuery<T extends Transport>(
     const frame = store?.peer === peer && store.id === id ? store : retries.get(k)?.frame;
     if (!frame) return client.sendInvokeResult(peer, id, payload, guard, legacy);
     const reply = frame.reply;
-    const isAuthorized = () => !!reply?.completed && reply.current() && (!guard || guard.isAuthorized());
+    const isAuthorized = () => !!reply?.completed && reply.current() && (!guard || ('isAuthorized' in guard ? guard.isAuthorized() : !guard.authorizeSend || guard.authorizeSend()));
     try {
       if (!payload.ok && !reply?.claimed) {
         client.sendInvokeResult(peer, id, payload, guard, legacy);
