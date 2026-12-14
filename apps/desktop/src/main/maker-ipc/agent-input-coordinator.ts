@@ -96,6 +96,7 @@ import { HOST_STARTUP_ERROR_REASON, LOCAL_ACP_STARTUP_RETRY_GENERATION } from '.
 import { sessionRuntimeGenerationMatches } from './sessionRuntimeControl.js';
 import type { QueuedAttachmentReceipt } from './queuedAttachmentOwnership.js';
 import {
+  ACP_TRANSIENT_EXECUTOR_STEP_AUTO_RESUME_REASON,
   ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON,
   acpTransientRebuildMaxAttemptsForReason,
   autoResumeReasonForSignals,
@@ -9160,13 +9161,18 @@ export class AgentInputCoordinator {
       providerId: failure.providerId ?? item?.createOpts.providerId,
     };
     const reason = autoResumeReasonForSignals(enrichedFailure);
-    if (!isInterruptedTurnError(enrichedFailure) || acpTransientRebuildMaxAttemptsForReason(reason) === undefined) {
+    const isCatalogError = reason === ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON;
+    const isPoisonedAcpError =
+      isCatalogError || reason === ACP_TRANSIENT_EXECUTOR_STEP_AUTO_RESUME_REASON;
+    const validTransientFailure = isPoisonedAcpError
+      ? isInterruptedTurnError({ ...enrichedFailure, hasRecoverableSessionContext: true })
+      : isInterruptedTurnError(enrichedFailure);
+    if (!validTransientFailure || acpTransientRebuildMaxAttemptsForReason(reason) === undefined) {
       if (recovery) this.acpTransientRebuildRecoveries.set(recovery, { runtimeSession: null, excluded: true });
       return;
     }
     const runtimeSession = this.deps.getTurnSessionIdentity?.(sessionId) ?? null;
-    const isCatalogError = reason === ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON;
-    if (runtimeSession && isCatalogError) {
+    if (runtimeSession && isPoisonedAcpError) {
       this.poisonedAcpRuntimeSessions.add(runtimeSession);
     }
     if (!recovery) return;
