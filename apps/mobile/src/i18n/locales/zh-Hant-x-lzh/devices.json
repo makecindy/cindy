@@ -1062,7 +1062,11 @@
     "mrCount_one": "MR {{count}} 個",
     "prMrCount_one": "PR {{count}} 個",
     "mrCount_other": "MR {{count}} 個",
-    "prMrCount_other": "PR {{count}} 個"
+    "prMrCount_other": "PR {{count}} 個",
+    "pin": "置首",
+    "unpin": "罷置首",
+    "pinned": "已置首",
+    "pinFailed": "同伴置首未能更易"
   },
   "companionProfile": {
     "avatar": "肖像",
