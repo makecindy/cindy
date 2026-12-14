@@ -45,8 +45,17 @@ describe('waiting goal controls', () => {
     };
   }
 
+  it('restricts Host goal resume to trusted local native renderers', () => {
+    expect(findHostIpcEntry('maker:goal:resume')).toMatchObject({
+      audience: ['local'],
+      nativeOnly: true,
+      sender: 'trusted-app-renderer',
+      access: 'write',
+      params: [{ type: 'string', nonBlank: true }],
+    });
+  });
+
   it('offers a message instead of unavailable controls only while the local client is waiting', async () => {
-    expect(findHostIpcEntry('maker:goal:resume')).toBeUndefined();
     const { resumeGoal, update } = mount(true);
     await act(async () => {});
     expect(screen.getByText('goal.status.waiting')).toBeTruthy();
