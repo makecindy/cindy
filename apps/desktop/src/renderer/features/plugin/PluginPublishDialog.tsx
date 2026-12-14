@@ -130,10 +130,16 @@ export function PluginPublishDialog({
     location.key,
     installedRevision,
     submissionRevision,
+    target,
     pickerSelection,
     pickerItem?.version,
     open,
   ]);
+  useEffect(() => {
+    setPublicSubmitFailure(current =>
+      current && current.contextKey !== submitFailureContextKey ? null : current,
+    );
+  }, [submitFailureContextKey]);
   const activeSubmitFailure = publicSubmitFailure?.contextKey === submitFailureContextKey
     ? publicSubmitFailure.errorKey
     : null;
@@ -307,7 +313,10 @@ export function PluginPublishDialog({
                     selected: pickerSelection === local.id,
                     disabled: !open || submitBusy || !pickerReady || Boolean(unavailable),
                     unavailable,
-                    onSelect: () => setPickerSelection(local.id),
+                    onSelect: () => {
+                      if (pickerSelection !== local.id) setPublicSubmitFailure(null);
+                      setPickerSelection(local.id);
+                    },
                   });
                 })}
                 {emptyList(localPlugins.length)}

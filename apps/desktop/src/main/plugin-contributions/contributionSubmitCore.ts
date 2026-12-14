@@ -106,7 +106,13 @@ export async function executeContributionSubmit(value: Submission, ports: Submit
         previous.request.target.pluginId === null && operation.receipt?.pluginId === value.request.target.pluginId) &&
       previous.request.target.version === entry.summary.version;
     if (!samePackage) {
-      if (terminal(operation)) clearPendingCommit(entry.owner, previous.operationId);
+      if (terminal(operation)) {
+        clearPendingCommit(entry.owner, previous.operationId);
+        throwIpcError(
+          operation.status === 'succeeded' ? 'CONTRIBUTION_REVISION_STALE' : 'CONTRIBUTION_IDEMPOTENCY_CONFLICT',
+          'Previous submission for another package finished; refresh before submitting again',
+        );
+      }
       throwIpcError('CONTRIBUTION_PENDING_OTHER_PACKAGE', 'Previous submission belongs to another package');
     }
     value.request = previous.request;

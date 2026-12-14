@@ -137,7 +137,7 @@ describe('PluginPublishDialog public submission error feedback (#18561)', () => 
     expect(alert.textContent).toBe(`${copy}.submitFailed`);
   });
 
-  it('clears the inline submit alert when switching to another plugin or starting a new submission', async () => {
+  it('clears the inline submit alert permanently across A -> B -> A plugin switches and close -> reopen', async () => {
     const first = localPluginFixture('plugin-a', '1.0.0', 'Plugin A');
     const second = localPluginFixture('plugin-b', '2.0.0', 'Plugin B');
     const list = vi.fn().mockResolvedValue({ plugins: [] as MyPluginView[], nextCursor: null, queriedAt: at });
@@ -150,10 +150,10 @@ describe('PluginPublishDialog public submission error feedback (#18561)', () => 
       return false;
     });
 
-    render(
+    const renderDialog = (open: boolean) => (
       <MemoryRouter>
         <PluginPublishDialog
-          open
+          open={open}
           ownerKey="owner-a"
           initialInstanceId={first.id}
           onOpenChange={vi.fn()}
@@ -163,8 +163,10 @@ describe('PluginPublishDialog public submission error feedback (#18561)', () => 
           installedPluginCount={2}
           onSubmitUpdate={onSubmitUpdate}
         />
-      </MemoryRouter>,
+      </MemoryRouter>
     );
+
+    const { rerender } = render(renderDialog(true));
 
     const dialog = screen.getByRole('dialog');
     fireEvent.click(await within(dialog).findByRole('button', { name: `${copy}.submitVersion 1.0.0` }));
@@ -175,6 +177,23 @@ describe('PluginPublishDialog public submission error feedback (#18561)', () => 
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Plugin B · 2.0.0 · plugin-b' }));
     await waitFor(() => expect(within(dialog).queryByRole('alert')).toBeNull());
+    await within(dialog).findByRole('button', { name: `${copy}.submitVersion 2.0.0` });
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Plugin A · 1.0.0 · plugin-a' }));
+    await within(dialog).findByRole('button', { name: `${copy}.submitVersion 1.0.0` });
+    expect(within(dialog).queryByRole('alert')).toBeNull();
+
+    fireEvent.click(within(dialog).getByRole('button', { name: `${copy}.submitVersion 1.0.0` }));
+    await waitFor(() => expect(onSubmitUpdate).toHaveBeenCalledTimes(2));
+    expect((await within(dialog).findByRole('alert')).textContent).toBe(
+      `${copy}.errors.CONTRIBUTION_RESULT_UNCONFIRMED`,
+    );
+
+    rerender(renderDialog(false));
+    rerender(renderDialog(true));
+    const reopenedDialog = screen.getByRole('dialog');
+    await within(reopenedDialog).findByRole('button', { name: `${copy}.submitVersion 1.0.0` });
+    expect(within(reopenedDialog).queryByRole('alert')).toBeNull();
   });
 
   it('ignores a synchronous double-click and replaces submit alert with authoritative server state on refresh', async () => {
