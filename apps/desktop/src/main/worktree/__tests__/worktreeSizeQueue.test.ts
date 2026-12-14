@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { measureWorktreeSize, WorktreeSizeQueue } from '../worktreeSizeQueue';
+import { WorktreeProbeCache, WorktreeProbeQueue } from '../worktreeProbeQueue';
 
 const estimate = { bytes: 42, approximate: false };
 
@@ -65,6 +66,31 @@ describe('worktree size measurements', () => {
     expect(await queue.read('/a', '/a', 'background')).toBeNull();
     await vi.advanceTimersByTimeAsync(250);
     expect(measure).toHaveBeenCalledTimes(3);
+  });
+
+  it('shares the same slot between Git and disk measurements', async () => {
+    const scheduler = new WorktreeProbeQueue(() => false);
+    const sizes = new WorktreeSizeQueue({ identify: async () => 'identity', measure: async () => {
+      order.push('du');
+      return estimate;
+    }, queue: scheduler });
+    const git = new WorktreeProbeCache<number>(scheduler, 20 * 60_000, 60_000);
+    const order: string[] = [];
+    let releaseGit!: (value: number) => void;
+    const probe = vi.fn(() => new Promise<number>(resolve => {
+      order.push('git');
+      releaseGit = resolve;
+    }));
+    expect(git.read('/a', 'identity', probe)).toBeNull();
+    expect(await sizes.read('/a', '/a', 'manual')).toBeNull();
+    expect(git.read('/a', 'identity', probe, { refresh: true })).toBeNull();
+    await vi.advanceTimersByTimeAsync(250);
+    expect(order).toEqual(['git']);
+    releaseGit(0);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(order).toEqual(['git', 'du']);
+    expect(git.read('/a', 'identity', probe)).toBe(0);
+    expect(probe).toHaveBeenCalledTimes(1);
   });
 
   it('does not fall back to walking a directory after background du times out', async () => {

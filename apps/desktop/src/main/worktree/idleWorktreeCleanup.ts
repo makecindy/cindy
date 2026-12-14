@@ -455,6 +455,9 @@ interface WorktreeGitFacts {
   idleDays: number;
 }
 
+const UNAVAILABLE_GIT_FACTS: WorktreeGitFacts = {
+  dirtyFiles: null, merged: false, unpushedCommits: 0, idleDays: 0,
+};
 const GIT_PROBE_TTL_MS = 20 * 60_000;
 const GIT_PROBE_RETRY_MS = 60_000;
 const gitProbeCaches = new Map<string, WorktreeProbeCache<WorktreeGitFacts>>();
@@ -1048,19 +1051,20 @@ async function inspectCleanupCandidates(
           const stat = await fs.lstat(entry.physical, { bigint: true });
           return stat.isDirectory() && `${stat.dev}:${stat.ino}:${stat.birthtimeNs}` === identity;
         };
-        if (!(await sameDirectory()) || probeCircuit?.trySkip()) return null;
+        if (!(await sameDirectory())) return null;
+        if (probeCircuit?.trySkip()) return UNAVAILABLE_GIT_FACTS;
         const dirtyFiles = await readCleanupDirtyFiles(entry.physical, probeExec, checkActiveGitOp, managed, true, probeCircuit);
-        if (dirtyFiles === null) return { dirtyFiles, merged: false, unpushedCommits: 0, idleDays: 0 };
-        const { merged, unpushedCommits } = dirtyFiles > 0
-          ? { merged: false, unpushedCommits: 0 }
-          : await inspectMergeAndUnpushed(entry.physical, historyExec, await getDefaultRef());
+        if (dirtyFiles === null) return UNAVAILABLE_GIT_FACTS;
+        const { merged, unpushedCommits } = await inspectMergeAndUnpushed(entry.physical, historyExec, await getDefaultRef());
         const idleDays = await computeIdleDays(entry.physical, historyExec, deps?.now?.() ?? Date.now());
-        return await sameDirectory() ? { dirtyFiles, merged, unpushedCommits, idleDays } : null;
+        if (!(await sameDirectory())) return null;
+        if (probeCircuit?.tripped) return UNAVAILABLE_GIT_FACTS;
+        return { dirtyFiles, merged, unpushedCommits, idleDays };
       }, { refresh: options?.sizeMode === 'manual', wait: autoCleanupMinIdleDays !== undefined });
       const sizeEst = skipAllDiskSize ? null : await estimateDisk(entry.physical);
       const safe = facts && managed && facts.dirtyFiles === 0 && (facts.merged || facts.unpushedCommits === 0)
         && (autoCleanupMinIdleDays === undefined || facts.idleDays >= autoCleanupMinIdleDays);
-      if (facts?.dirtyFiles === null && deps?.protectUninspectable) {
+      if ((!facts || facts.dirtyFiles === null) && deps?.protectUninspectable) {
         return buildCandidate({ category: 'protected', sizeEst, protectedReason: 'check-unavailable' });
       }
       return buildCandidate({
@@ -1581,6 +1585,7 @@ async function cleanupWorktrees(
           }
 
           try {
+            deps?.assertWriteAllowed?.();
             if (freshMissingGitLink) {
               if (
                 automatic ||
@@ -2001,7 +2006,7 @@ export async function listWorktreeStorageOverview(
   return tracked;
 }
 
-let autoCleanupInFlight: Promise<number> | null = null;
+const autoCleanupInFlight = new Map<ReturnType<typeof getCurrentDbClientSnapshot>, Promise<number>>();
 let autoCleanupDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
 export function scheduleIdleWorktreeAutoCleanupAfterPolicyChange(delayMs = 15_000): void {
@@ -2023,7 +2028,13 @@ export async function runIdleWorktreeAutoCleanupIfEnabled(
   if (isHostClientMode()) return 0;
   const initialPolicy = getWorktreeAutoCleanupPolicy();
   if (!initialPolicy.enabled) return 0;
-  if (autoCleanupInFlight) return autoCleanupInFlight;
+  const owner = getCurrentDbClientSnapshot();
+  const existing = autoCleanupInFlight.get(owner);
+  if (existing) return existing;
+  const assertWriteAllowed = () => {
+    if (owner !== getCurrentDbClientSnapshot()) throw new Error('Worktree cleanup account changed');
+    deps?.assertWriteAllowed?.();
+  };
 
   const task = runWithLowPriorityGit(async () => {
     let totalRemoved = 0;
@@ -2033,12 +2044,12 @@ export async function runIdleWorktreeAutoCleanupIfEnabled(
         minIdleDays: initialPolicy.idleDays,
       });
       for (const repo of overview.repos) {
-        if (!getWorktreeAutoCleanupPolicy().enabled) break;
+        if (owner !== getCurrentDbClientSnapshot() || !getWorktreeAutoCleanupPolicy().enabled) break;
         if (repo.safePaths.length === 0) continue;
         try {
           const res = await cleanupWorktrees(
             { baseRepo: repo.baseRepo, paths: repo.safePaths },
-            deps,
+            { ...deps, assertWriteAllowed },
             true,
           );
           totalRemoved += res.removedCount;
@@ -2062,8 +2073,7 @@ export async function runIdleWorktreeAutoCleanupIfEnabled(
     return totalRemoved;
   });
 
-  autoCleanupInFlight = task.finally(() => {
-    autoCleanupInFlight = null;
-  });
-  return autoCleanupInFlight;
+  const pending = task.finally(() => { autoCleanupInFlight.delete(owner); });
+  autoCleanupInFlight.set(owner, pending);
+  return pending;
 }
