@@ -4245,6 +4245,8 @@
         "close": "Tutup",
         "title": "Tugas yang menggunakan {{provider}}",
         "routeTitle": "Tugas di rute ini yang menggunakan {{provider}}",
+        "routeTotalTitle": "Tugas di rute {{provider}}",
+        "otherRouteSources": "Sumber lain",
         "total_other": "Total {{count}}",
         "menu": "Tugas yang menggunakan",
         "activeGroup_other": "Aktif (<qty>{{count}}</qty>)",
@@ -5593,11 +5595,23 @@
         "cardActionHintAction": "Buka Konsol Pengembang {{service}}"
       },
       "cardSetup": {
-        "permission": "Aktifkan izin kartu",
+        "permission": "Kelola izin",
+        "guide": "Panduan pengaturan izin",
+        "importHint": "Di menu Izin, pilih impor massal lalu Impor. Tempel JSON dan ajukan izin yang dibutuhkan.",
+        "copyJson": "Salin JSON izin",
+        "copied": "JSON izin disalin",
+        "copyFailed": "JSON izin tidak dapat disalin",
+        "scope0": "Baca pesan langsung",
+        "scope1": "Terima sebutan di grup",
+        "scope2": "Kirim pesan sebagai bot",
+        "scope3": "Buat dan perbarui kartu",
+        "scope4": "Periksa keanggotaan grup sebelum mengirim kartu",
+        "historyHint": "Ajukan riwayat grup secara terpisah. Biasanya diperlukan persetujuan admin.",
+        "historyLink": "Ajukan akses riwayat grup",
+        "callbackHint": "Simpan kredensial bot, pilih koneksi persisten di pengaturan callback, lalu tambahkan callback interaksi kartu.",
         "callback": "Atur callback kartu",
         "version": "Kelola versi",
-        "releaseHint": "Ikuti petunjuk konsol untuk menerbitkan versi baru dan tunggu persetujuan jika diperlukan.",
-        "permissionStep": "Untuk mengirim kartu, aktifkan izin membuat dan memperbarui kartu (cardkit:card:write)."
+        "releaseHint": "Ikuti petunjuk konsol untuk menerbitkan versi baru dan tunggu persetujuan jika diperlukan."
       }
     },
     "wechatBot": {
@@ -24266,7 +24280,7 @@
       "appendMembers_other": "Tambahkan {{count}} anggota",
       "localComputerDescription": "Lokal · Komputer ini",
       "leadAssignsWork": "Lead menetapkan semua pekerjaan",
-      "anotherComputerHint": "Pilih komputer untuk menambahkan anggota",
+      "anotherComputerHint": "Pilih komputer untuk menambah anggota",
       "onlyThisComputer": "Hanya ada satu komputer yang tersedia. Semua anggota berjalan di komputer itu.",
       "emptyTeam": "Belum ada anggota",
       "taskDirectory": "Direktori tugas",

@@ -4199,6 +4199,8 @@
         "close": "关闭",
         "title": "正在使用 {{provider}} 的任务",
         "routeTitle": "这条路由里正在用 {{provider}} 的任务",
+        "routeTotalTitle": "「{{provider}}」路由的任务",
+        "otherRouteSources": "其他来源",
         "total_other": "共 {{count}} 个",
         "menu": "正在使用的任务",
         "activeGroup_other": "活跃中 <qty>{{count}}</qty>",
@@ -5546,11 +5548,23 @@
         "cardActionHintAction": "打开{{service}}开发者后台"
       },
       "cardSetup": {
-        "permission": "开通卡片权限",
+        "permission": "权限管理",
+        "guide": "权限配置指南",
+        "importHint": "在「权限管理」选择「批量导入/导出权限」→「导入」，粘贴 JSON，再点「申请开通」。",
+        "copyJson": "复制权限 JSON",
+        "copied": "权限 JSON 已复制",
+        "copyFailed": "复制权限 JSON 失败",
+        "scope0": "读取私聊消息",
+        "scope1": "接收群聊 @ 消息",
+        "scope2": "以机器人身份发消息",
+        "scope3": "创建与更新卡片",
+        "scope4": "群里发卡时核对群成员",
+        "historyHint": "读群历史需单独申请，通常需要管理员审批。",
+        "historyLink": "申请读取群历史",
+        "callbackHint": "保存机器人凭证后，在回调配置中选择长连接并添加卡片回传交互。",
         "callback": "配置卡片回调",
         "version": "管理版本",
-        "releaseHint": "按后台提示发布新版本，如需审核请等待通过。",
-        "permissionStep": "发送卡片还需开通「创建与更新卡片」（cardkit:card:write）权限。"
+        "releaseHint": "按后台提示发布新版本，如需审核请等待通过。"
       }
     },
     "wechatBot": {
@@ -24169,7 +24183,7 @@
       "appendMembers_other": "添加 {{count}} 人",
       "localComputerDescription": "本机 · 这台电脑",
       "leadAssignsWork": "都由 Lead 派活",
-      "anotherComputerHint": "点一台电脑，在上面添加成员",
+      "anotherComputerHint": "选择电脑添加成员",
       "onlyThisComputer": "只有一台电脑可用，成员都在同一台电脑上运行",
       "emptyTeam": "还没有成员",
       "taskDirectory": "任务目录",

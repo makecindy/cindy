@@ -328,9 +328,13 @@ export function createImOrchestrator(
     (sessionId) => turnRunner.vendorOptionsForSession(sessionId),
   );
   const slash = createSlashHandlers(adapter, repo, cards, turnRunner);
-  const attachMessageHandler = createMessageHandler(adapter, slash, turnRunner, chatChannel
-    ? { instanceKey, guestGate: createPersonalGuestGate(chatChannel, () => imText('imBot.text.shared.membersPaused')) }
-    : { instanceKey });
+  const attachMessageHandler = createMessageHandler(adapter, slash, turnRunner, {
+    instanceKey,
+    runInbound: runtime.runInbound,
+    ...(chatChannel
+      ? { guestGate: createPersonalGuestGate(chatChannel, () => imText('imBot.text.shared.membersPaused')) }
+      : {}),
+  });
 
   const offMessage = attachMessageHandler(adapter.im);
   let offCard: (() => void) | undefined;

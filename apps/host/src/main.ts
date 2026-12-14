@@ -331,7 +331,8 @@ import { createHostHistoryReader, dismissHostErrorMessage, readHostHistoryView, 
 import { requireString } from '../../desktop/src/main/utils/ipcValidate.js';
 import { reportLoginCommandFailure, runLoginCommand } from './login-cli.mjs';
 import { readOrCreateApiToken } from './api-token.mjs';
-import { CindyAuthClient } from '@cindy/auth-client';
+import { accountVaultKey, CindyAuthClient } from '@cindy/auth-client';
+import { readAuthAccountVaultFromStore, listSavedAccountsFromVault } from '../../desktop/src/main/authAccountVaultCore.js';
 import { hostAuthFetch } from './auth-fetch.mjs';
 import type { Effort, McpProvider, PermissionMode } from '@cindy/maker-core';
 import { isBotToolsetProviderAvailable } from '../../desktop/src/main/maker-host/botToolsetAvailability.js';
@@ -1200,10 +1201,14 @@ const listProviders = createProviderCatalog({
     const payload = await withModelsSyncOverallDeadline(serverApi(request.path, { ...request.options, redactErrorDetails: true }));
     const parsed = parseModelsSyncPayload(payload);
     if (!parsed.ok) throw new Error('HOST_MODEL_ACCESS_INVALID_RESPONSE');
-    applyUsdCnyRate(parsed.exchangeRate);
-    return parsed.models;
+    return { models: parsed.models, exchangeRate: parsed.exchangeRate };
   },
   readOwner: () => ({ ...getActiveAppSession(), pending: isAppSessionBoundaryPending() }),
+  readHoldGeneration: () => inputQueue.profileHoldGeneration(),
+  applyExchangeRate(rate) {
+    if (rate && typeof rate === 'object' && 'rate' in rate && 'publishedAt' in rate)
+      applyUsdCnyRate({ rate: rate.rate, publishedAt: rate.publishedAt });
+  },
   applyPricedModels: (models, ownerId, options) => { usagePricing.replaceGatewayModelPricing(models, ownerId, options); },
   trackModelsSync: sync => usagePricing.trackGatewayModelPricingSync(sync),
   isProfileHeld: () => inputQueue.isHeldForDesktop(),
@@ -2171,6 +2176,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     let officialEndpoints: ReturnType<typeof readAuthEndpoints> | undefined;
     const readOfficialEndpoints = () => officialEndpoints ??=
       readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global');
+    const officialLease = sessionControlAdmission?.current();
     telegram = await initializeHostTelegramRuntime({
       profileDir: dataDir, ownerId, credentials, owner: telegramOwner,
       ownerRoot: ownerScopedPath(dataDir, ownerId), maker: telegramGraph.maker, input: inputQueue,
@@ -2196,6 +2202,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       sessionCreated: sessionDraftPorts.emitSessionCreated,
       publish: event => eventHub.publish(event),
       ...(telegramStorage && officialIdentity && { official: {
+        admission: officialLease ?? undefined,
         isCurrent: officialCurrent,
         accountFingerprint: dataOwnerStorageKey(ownerId),
         getTelegramUrl: () => readOfficialEndpoints().telegramHookWsUrl ?? '',
@@ -2265,7 +2272,16 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       };
     });
   }
-  completeLiveStartup({ credentials, current: () => !authClosed && !shuttingDown && toolOwnerCurrent()
+  const accountEpoch = getActiveDataOwnerPushStamp().ownerGeneration;
+  const accountRealm = account.realm;
+  completeLiveStartup({ credentials, accountSnapshot: () => {
+    if (accountUser?.id !== ownerId || !account.authenticated || account.realm !== accountRealm ||
+      (accountRealm !== 'cn' && accountRealm !== 'global') || getActiveDataOwnerPushStamp().ownerGeneration !== accountEpoch)
+      throwIpcError('PRECONDITION_FAILED', 'Account changed');
+    return { owner: ownerId, generation: accountEpoch, realm: accountRealm, passportId: accountUser.passportId,
+      savedAccounts: listSavedAccountsFromVault(readAuthAccountVaultFromStore(credentials),
+        accountVaultKey(accountRealm, ownerId), !hostWriteRefusal() && !accountSwitcher.isBusy()) };
+  }, current: () => !authClosed && !shuttingDown && toolOwnerCurrent()
     && runtime.state === 'ready' && activeOwner === ownerId && !!originalDatabase && originalDatabase.userId === ownerId
     && originalDatabase.client === client && originalDatabase === getCurrentDbClientSnapshot() });
 }
@@ -3508,6 +3524,10 @@ const releaseMaintenanceOwner = onAppSessionInvalidated(() => { liveRuntime.reti
 const releaseMaintenanceHold = profileHolds.subscribe(retireMaintenance);
 const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiringServices = {
   ...liveRuntime.ports,
+  captureOfficialIm() {
+    const lease = sessionControlAdmission?.current();
+    return lease && telegram ? telegram.captureOfficialConnection(lease) : null;
+  },
   captureMaintenance: wiredMaintenance.capture,
   get pluginSkillProjection() {
     const captured = wiredMaintenance.capture();

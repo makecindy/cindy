@@ -59,7 +59,7 @@ import type { ChatReplyQuote } from '@cindy/maker-shared/chat-reply-quote';
 import { useMessageHistoryActive, useMessageHistoryPositioning } from './messageHistoryActivity';
 import { usePaneViewport } from '@/platform/AdaptiveWindowContext';
 import {
-  messageReadingPosition,
+  observeMessageReadingPosition,
   shouldRestoreMobileReadingPosition,
   subscribeMessageReadingPositionHydration,
   type MessageReadingPosition,
@@ -557,6 +557,8 @@ const STICKY_SHARE_CHECK_THROTTLE_MS = 150;
 const MOBILE_INITIAL_REVEAL_MAX_MS = 300;
 const WAITING_FOR_ENTRY_BOOKMARK = Symbol('waiting for reading bookmark');
 const noReadingPositionHydration = () => false;
+const noReadingPosition = () => null;
+const noReadingPositionSubscription = () => () => {};
 const MOBILE_PROGRAMMATIC_SCROLL_SETTLE_MS = 1000;
 const MOBILE_PROGRAMMATIC_ANIMATED_SCROLL_SETTLE_MS = 1400;
 const MAX_INITIAL_HISTORY_AUTOFILL_PAGES = 3;
@@ -897,8 +899,12 @@ export function MessageRenderer({
   historyPositioningRef.current = historyPositioning;
   const historyActiveRef = useRef(historyActive);
   historyActiveRef.current = historyActive;
-  const readingPosition = useMemo(() => scrollResetKey && bookmarkDeviceId
-    ? messageReadingPosition(bookmarkDeviceId, scrollResetKey) : null, [bookmarkDeviceId, scrollResetKey, accountGeneration]);
+  const readingPositionStore = useMemo(() => scrollResetKey && bookmarkDeviceId
+    ? observeMessageReadingPosition(bookmarkDeviceId, scrollResetKey) : null, [bookmarkDeviceId, scrollResetKey, accountGeneration]);
+  const readingPosition = useSyncExternalStore(
+    readingPositionStore?.subscribe ?? noReadingPositionSubscription,
+    readingPositionStore?.getSnapshot ?? noReadingPosition, noReadingPosition,
+  );
   const bookmarkHydrating = useSyncExternalStore(
     subscribeMessageReadingPositionHydration, readingPosition?.isHydrating ?? noReadingPositionHydration,
     noReadingPositionHydration,

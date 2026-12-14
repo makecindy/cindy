@@ -27,6 +27,7 @@ import { createMainI18n } from './i18n.js';
 import { desktopRuntimeKind } from './hostDelegationEnv.js';
 import { ensureSystemBinPathForMachineId } from './deviceId.js';
 import { initializeInstanceConfig } from './instance-runtime/config.js';
+import { configureIsolatedDevDeviceName } from './device-link/deviceName.js';
 import { isUnusedProfileDir, seedNewProfileDeviceLinkSettings } from './device-link/newProfileDefaults.js';
 import { configureLinuxPasswordStore } from './linuxPasswordStore.js';
 import { configureGpuRenderingPolicy } from './gpuRenderingPolicy.js';
@@ -279,6 +280,7 @@ async function startDesktop(): Promise<void> {
     process.env.XDT_DEVICE_ID_OVERRIDE = isolatedDeviceId;
     stderr.write(`[cindy] dev isolated deviceId → ${isolatedDeviceId}\n`);
   }
+  configureIsolatedDevDeviceName(devFlags.isolated ? devFlags.isolationName : undefined);
 
   const uiMockData = !app.isPackaged
     && process.env.XDT_UI_MOCK === '1'
