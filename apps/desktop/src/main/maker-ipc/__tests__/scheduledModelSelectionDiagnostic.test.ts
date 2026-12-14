@@ -70,11 +70,12 @@ describe('scheduled model selection diagnostic', () => {
     const signature = Buffer.alloc(32, 1).toString('base64url');
     const credential = [h, payload, signature].join('.');
     expect(credential.length).toBeLessThanOrEqual(96);
-    for (const alias of ['', 'm_', 'm-']) {
-      expect(formatScheduledModelSelectionFailure(alias + credential, 'source.alias.v1', 'switch-failed')).toBe(
+    for (const label of [credential, `m_${credential}`, `m-${credential}`, `m.${credential}`,
+      `m.${credential}.v1`, `m/${credential}`, `m:${credential}`, `m@${credential}`, `m~${credential}`]) {
+      expect(formatScheduledModelSelectionFailure(label, 'source.alias.v1', 'switch-failed')).toBe(
         `${prefix} (model: [redacted], source: source.alias.v1; reason: model switch failed)`,
       );
-      expect(formatScheduledModelSelectionFailure('model.alias.v1', alias + credential, 'switch-failed')).toBe(
+      expect(formatScheduledModelSelectionFailure('model.alias.v1', label, 'switch-failed')).toBe(
         `${prefix} (model: model.alias.v1, source: [redacted]; reason: model switch failed)`,
       );
     }

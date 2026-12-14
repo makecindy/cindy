@@ -39,7 +39,7 @@ const xaiAccountSelectionSource = /^xai~[a-z0-9][a-z0-9_-]*$/i;
 const catalogConfirmedSelections = new WeakSet<ScheduledModelSelection>();
 
 function isCompactJwt(value: string): boolean {
-  const segments = /^([A-Za-z0-9_-]+)\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*$/.exec(value);
+  const segments = /^([A-Za-z0-9_-]+)\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*(?=$|[^A-Za-z0-9_-])/.exec(value);
   if (!segments) return false;
   try {
     const header: unknown = JSON.parse(Buffer.from(segments[1]!, 'base64url').toString('utf8'));
@@ -60,7 +60,7 @@ function safeSelectionIdentifier(value: string): boolean {
   const normalized = value.toLowerCase();
   if (/(?:^|[^a-z0-9])(?:gh[pousr]_|github_pat_|xox[baprs]-|hf_[a-z0-9]{20,})/.test(normalized) ||
       containsDiagnosticCredential(value, normalized)) return false;
-  for (const boundary of value.matchAll(/[_-]/g)) {
+  for (const boundary of value.matchAll(/[._:/@~-]/g)) {
     const start = boundary.index + 1;
     if (containsDiagnosticCredential(value.slice(start), normalized.slice(start))) return false;
   }
