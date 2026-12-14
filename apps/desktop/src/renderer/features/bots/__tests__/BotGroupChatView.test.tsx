@@ -380,6 +380,11 @@ it.each([false, true])('renders a private task entry inside the personal reply (
   renderView();
   const bubble = await screen.findByTestId(topicMode ? 'bot-group-topic-card' : 'bot-group-self-bubble');
   expect(within(bubble).getByTestId('bot-group-task-entries').textContent).toBe('private-task');
+  if (topicMode) {
+    expect(screen.getByTestId('bot-group-topic-self-tag').textContent).toBe('bots.groupChat.mask.catchup.me');
+  } else {
+    expect(screen.queryByTestId('bot-group-topic-self-tag')).toBeNull();
+  }
 });
 
 it('refreshes the open group header when only the group photo changes', async () => {
