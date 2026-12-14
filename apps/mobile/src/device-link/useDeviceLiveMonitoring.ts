@@ -17,6 +17,7 @@ import {
   saveMobilePeerUpdatePolicy,
   type MobilePeerUpdatePolicyPatch,
   startMobilePeerUpdate,
+  suspendMobilePeerUpdateVerification,
   syncMobilePeerUpdateVersion,
   type PeerUpdateEntry,
   type StartPeerUpdateResult,
@@ -199,8 +200,10 @@ export function useSingleDeviceLiveMonitoring(
   const [refreshingStatus, setRefreshingStatus] = useState(false);
 
   const deviceId = device?.deviceId ?? '';
+  const peerAvailable = !deviceId || link.getPresenceAvailability?.(deviceId) !== false;
+  const peerEpoch = deviceId ? link.getDevicePresenceEpoch?.(deviceId) : undefined;
   const statusEligible = Boolean(device && device.online && canOpen && isDesktopDevicePlatform(device.platform));
-  const updateEligible = Boolean(device && canProbeMobilePeerUpdate(device, canOpen));
+  const updateEligible = Boolean(device && canProbeMobilePeerUpdate(device, canOpen) && peerAvailable);
   const statusEntry: MachineStatusEntry | undefined = deviceId && statusEligible ? statuses.get(deviceId) : undefined;
   const updateEntry: PeerUpdateEntry | undefined = deviceId && updateEligible && link.status === 'online'
     ? updates.get(deviceId) : undefined;
@@ -229,11 +232,13 @@ export function useSingleDeviceLiveMonitoring(
 
   useEffect(() => {
     if (!activeOnline || !updateEligible || !deviceId) return;
+    const isIOS = Platform.OS === 'ios';
     void probeMobilePeerUpdate(link.invoke, deviceId, {
-      force: Platform.OS === 'ios',
+      force: isIOS,
       observedVersion: device?.appVersion,
     });
-  }, [activeOnline, device?.appVersion, deviceId, link.connectionEpoch, link.invoke, updateEligible]);
+    return isIOS ? () => suspendMobilePeerUpdateVerification(deviceId) : undefined;
+  }, [activeOnline, device?.appVersion, deviceId, link.connectionEpoch, link.invoke, peerEpoch, updateEligible]);
 
   const refreshStatus = useCallback(async () => {
     if (!statusEligible || !deviceId || link.status !== 'online') return;
@@ -264,7 +269,8 @@ export function useSingleDeviceLiveMonitoring(
     const nextStatusEligible = Boolean(
       targetDevice && targetDevice.online && targetCanOpen && isDesktopDevicePlatform(targetDevice.platform),
     );
-    const nextUpdateEligible = Boolean(targetDevice && canProbeMobilePeerUpdate(targetDevice, targetCanOpen));
+    const nextUpdateEligible = Boolean(targetDevice && canProbeMobilePeerUpdate(targetDevice, targetCanOpen)
+      && link.getPresenceAvailability?.(targetDeviceId) !== false);
     await Promise.all([
       nextStatusEligible ? probeMachineStatus(link.invoke, targetDeviceId, { force: true }) : Promise.resolve(),
       nextUpdateEligible
@@ -274,7 +280,7 @@ export function useSingleDeviceLiveMonitoring(
           })
         : Promise.resolve(),
     ]);
-  }, [canOpen, device, deviceId, link.invoke]);
+  }, [canOpen, device, deviceId, link.getPresenceAvailability, link.invoke]);
 
   const startUpdate = useCallback(
     (
@@ -298,6 +304,7 @@ export function useSingleDeviceLiveMonitoring(
   return {
     statusEligible,
     updateEligible,
+    peerAvailable,
     statusEntry,
     updateEntry,
     updatePolicy: updateEligible && activeOnline ? policies.get(deviceId) : undefined,

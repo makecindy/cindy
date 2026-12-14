@@ -263,6 +263,15 @@ async function askPeerUpdate(
   }
 }
 
+export function suspendMobilePeerUpdateVerification(deviceId: string): void {
+  watchAbort.get(deviceId)?.();
+  dropInflightProbe(deviceId);
+  probedAt.delete(deviceId);
+  policies.delete(deviceId);
+  if (entries.get(deviceId)?.kind !== 'updating') setEntry(deviceId, null);
+  else publish();
+}
+
 export function syncMobilePeerUpdateVersion(deviceId: string, observedVersion: string | null | undefined): void {
   const clean = typeof observedVersion === 'string' ? observedVersion.trim() : '';
   if (!clean || observedVersions.get(deviceId) === clean) return;

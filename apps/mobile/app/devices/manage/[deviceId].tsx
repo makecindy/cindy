@@ -95,7 +95,7 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
   const { apiFetch } = useAuth();
   const focused = useIsFocused();
   const manager = useDeviceManagement(apiFetch, focused, 'management');
-  const { status: linkStatus } = useDeviceLink(deviceId);
+  const { status: linkStatus, getPresenceAvailability } = useDeviceLink(deviceId);
   const revoked = useRevokedDevices();
   const unresponsiveDevices = useUnresponsiveDevices();
   const deviceUnresponsive = !!deviceId && unresponsiveDevices.has(deviceId);
@@ -107,7 +107,11 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
   const push = useGuardedPush();
   const back = useCallback(() => goBackGuarded(router), [router]);
 
-  const device = manager.devices.find((item) => item.deviceId === deviceId);
+  const listedDevice = manager.devices.find((item) => item.deviceId === deviceId);
+  const peerOnline = getPresenceAvailability?.(deviceId);
+  const device = listedDevice && Platform.OS === 'ios' && peerOnline === true && !listedDevice.online
+    ? { ...listedDevice, online: true }
+    : listedDevice;
   const presentation = device
     ? toDeviceListItem(device, Date.now(), revoked)
     : null;
@@ -402,7 +406,7 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
           update={!device.isSelf && isDesktopDevicePlatform(device.platform) ? {
             entry: monitoring.updateEntry,
             feedback: updateFeedback,
-            blocked: !canOpen ? heroStatusText : linkStatus !== 'online'
+            blocked: !monitoring.peerAvailable ? t('devices.management.peerUpdate.computerOffline') : !canOpen ? heroStatusText : linkStatus !== 'online'
               ? t('devices.management.peerUpdate.checkFailed')
               : !monitoring.updateEligible ? t('devices.management.peerUpdate.unsupported') : null,
             onCheckAgain: onCheckUpdateAgain,
