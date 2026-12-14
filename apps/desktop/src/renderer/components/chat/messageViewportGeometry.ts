@@ -1,24 +1,3 @@
-function stripWordFadeStyleProps(raw: string | null): string {
-  if (!raw) return '';
-  return raw.replace(/--wf-[a-z-]+:\s*[^;]+;?/gi, '').replace(/\s+/g, '');
-}
-
-function isCompletedFade(record: MutationRecord): boolean {
-  if (record.type !== 'attributes' || !(record.target instanceof HTMLElement)
-    || !record.target.hasAttribute('data-wf-key')) return false;
-  const element = record.target;
-  if (record.attributeName === 'style') {
-    return stripWordFadeStyleProps(record.oldValue) === stripWordFadeStyleProps(element.getAttribute('style'));
-  }
-  if (record.attributeName === 'data-stream-marker') {
-    return element.tagName === 'LI' && record.oldValue !== null && !element.hasAttribute('data-stream-marker');
-  }
-  if (record.attributeName !== 'class' || element.tagName !== 'SPAN' || record.oldValue === null) return false;
-  const before = record.oldValue.split(/\s+/).filter(Boolean);
-  return before.includes('stream-word') &&
-    before.filter(name => name !== 'stream-word').join(' ') === Array.from(element.classList).join(' ');
-}
-
 export function findViewportRange(tops: readonly number[], bottoms: readonly number[], top: number, bottom: number) {
   let lo = 0, hi = bottoms.length;
   while (lo < hi) {
@@ -65,7 +44,6 @@ export class MessageViewportGeometry {
 
   mutations(records: MutationRecord[], items: HTMLElement) {
     for (const record of records) {
-      if (isCompletedFade(record)) continue;
       if (record.target === items) {
         if (record.type === 'childList') this.structure = true;
         else this.full = true;
