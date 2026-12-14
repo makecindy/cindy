@@ -696,6 +696,7 @@ describe('chat interaction controls', () => {
     expect(screen.getByTestId('group-attention-hint')).toBeTruthy();
     fireEvent.click(screen.getByTestId('bot-group-mentions-button'));
     expect(openList).toHaveBeenCalledOnce();
+    expect(document.activeElement).not.toBe(document.querySelector('[data-mention-message="main"]'));
     expect(screen.getByText('Please confirm')).toBeTruthy();
     const reply = screen.getByText('Waiting for the owner');
     const toggle = screen.getByRole('button', { name: 'bots.groupChat.mask.catchup.answered' });
@@ -719,6 +720,33 @@ describe('chat interaction controls', () => {
     expect(screen.getByTestId('bot-group-mentions-unread-dot')).toBeTruthy();
     reopened.rerender(<Tooltip.Provider><Inbox entries={[]} /></Tooltip.Provider>);
     expect(screen.queryByTestId('bot-group-mentions-unread-dot')).toBeNull();
+  });
+
+  it('renders long markdown mentions as clamped plain-text previews without auto-focusing the first row', () => {
+    const longMarkdown = [
+      '已完成「跨设备管理伙伴」补全（未修改 `cindy-server`）：',
+      '- **PR**: https://github.com/makecindy/cindy/pull/19355',
+      '---',
+      '### 4 项实现摘要',
+      '1. **支持建群** - [BotSessionContentHeader.tsx](file:///workspace/apps/desktop/src/renderer/features/bots/BotSessionContentHeader.tsx)',
+    ].join('\n');
+    render(
+      <GroupMentionHistoryButton
+        mentions={[{ messageId: 'long-md', threadRootId: 'root', authorName: 'Cindy', text: longMarkdown }]}
+        onOpen={vi.fn()}
+        onLocate={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByTestId('bot-group-mentions-button'));
+    const rowButton = document.querySelector<HTMLButtonElement>('[data-mention-message="long-md"]');
+    expect(rowButton).toBeTruthy();
+    expect(document.activeElement).not.toBe(rowButton);
+    expect(rowButton?.textContent).toContain('已完成「跨设备管理伙伴」补全（未修改 cindy-server）：');
+    expect(rowButton?.textContent).toContain('BotSessionContentHeader.tsx');
+    expect(rowButton?.textContent).not.toContain('**PR**');
+    expect(rowButton?.textContent).not.toContain('file:///');
+    const previewSpan = rowButton?.querySelector('span');
+    expect(previewSpan?.className).toContain('line-clamp-2');
   });
 
   it('keeps the mention hint persistent in topic mode until explicitly dismissed and renders mention/unread badges on topic cards', () => {
