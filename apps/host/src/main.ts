@@ -44,6 +44,7 @@ import { mapMembershipToAuthUser, type User as AccountUser } from '../../desktop
 import { resolveAccountUser as readHostAccountUser } from './auth/resolve-account-user.js';
 import { resolveSessionDevice } from './auth/device-identity.mjs';
 import { AUTH_SESSION_KEY } from '../../desktop/src/main/authCredentialKeys.js';
+import { createHostEdgeRetirement } from './agent/remote-daemon-revocation.js';
 import { createHostDeviceLink } from './device-link.js';
 import { REMOTE_DAEMON_UPSTREAM_SUPERSEDED } from '../../remote-daemon/src/protocol.js';
 import {
@@ -230,6 +231,7 @@ import { createHostSessionDirectories, createLegacyHostExtraDirs } from './assem
 import { createMaintenanceServices, type ReceiverPorts } from './assembly/maintenance-services.js';
 import { isValidGhostId } from '../../desktop/src/shared/ghost.js';
 import { installedGhostStoragePart, resolveInstalledGhost, resolvePluginInstanceQuery } from '../../desktop/src/shared/pluginIdentity.js';
+import { createWave4RuntimeOwners } from './agent/wave4/runtimeOwners.js';
 import { createLiveRuntimePorts, createModelOperationScope, createSessionControlAdmission, type SharedWiringServices } from './assembly/wiring/services.js';
 
 import { createProviderGroupStore } from '../../desktop/src/main/provider-group/storeCore.js';
@@ -454,6 +456,7 @@ import { hostReviewPdf } from './assembly/review/pdf.js';
 import { createHostAttachments } from './attachments.js';
 import { createSubagentReadService } from '../../desktop/src/main/localDb/ipc/subagentReadService.js';
 import { createHostPiSubagentControl } from './agent/pi-subagent-control.js';
+import { registerPiUserDataMarkers, registerUserDataMarkers } from '../../desktop/src/main/process-monitor/agent-scan.js';
 import { configureUserDataDir, configureAppDataDir, getAppDataDir, getUserDataDir } from '../../desktop/src/main/userDataPath.js';
 import { botProfiles, messages as messageTable, sessions as sessionTable } from '../../desktop/src/main/localDb/schema.js';
 import { describeHostOutboundProxy, describeOutboundProxyLine, startHostSystemProxySettings, stopHostSystemProxySettings } from './outbound-proxy.ts';
@@ -696,6 +699,8 @@ const PORT = Number(process.env.CINDY_HOST_PORT ?? '3456');
 if (!Number.isInteger(PORT) || PORT < 0 || PORT > 65535) throw new Error('CINDY_HOST_PORT must be a valid port');
 const profileDir = resolveHostDataDir();
 configureUserDataDir(profileDir);
+registerUserDataMarkers(profileDir);
+registerPiUserDataMarkers(profileDir);
 configureAppDataDir(resolveHostAppDataDir());
 refuseSkillProjectionOwnerCommit();
 bindHostUiText();
@@ -885,6 +890,21 @@ let remoteIdentityReady = false;
 let currentDeviceId: string | null = null;
 let deviceLink: ReturnType<typeof createHostDeviceLink> | null = null;
 let remoteDaemonBridge: AttachedHostRemoteDaemonBridge | null = null;
+const edgeRetirement = createHostEdgeRetirement(profileDir, message => hostLog.warn(message));
+let daemonEpoch = 0;
+let daemonOwner: string | null = null;
+let attachingDaemon: { epoch: number; restarting: AttachedHostRemoteDaemonBridge | null } | null = null;
+
+let retiringDaemon: ReturnType<typeof edgeRetirement.retire> | undefined;
+async function retireRemoteDaemon(reason: 'logout' | 'account-switch' | 'user') {
+  daemonEpoch++;
+  const bridge = remoteDaemonBridge;
+  remoteDaemonBridge = null;
+  daemonOwner = null;
+  if (!bridge) return retiringDaemon;
+  retiringDaemon = edgeRetirement.retire(bridge, reason);
+  try { return await retiringDaemon; } finally { retiringDaemon = undefined; }
+}
 
 async function syncHostRemoteDaemonEdgeConfig(): Promise<void> {
   const bridge = remoteDaemonBridge;
@@ -892,8 +912,8 @@ async function syncHostRemoteDaemonEdgeConfig(): Promise<void> {
   const owner = activeOwner;
   const deviceId = currentDeviceId;
   const isCurrent = () => bridge?.client.isConnected === true && bridge === remoteDaemonBridge &&
-    link === deviceLink && owner === activeOwner && deviceId === currentDeviceId &&
-    !shuttingDown && !isAppSessionBoundaryPending() && account.authenticated && remoteIdentityReady;
+    link === deviceLink && owner === activeOwner && owner === daemonOwner && deviceId === currentDeviceId &&
+    !shuttingDown && !authClosed && !isAppSessionBoundaryPending() && account.authenticated && remoteIdentityReady;
   if (!link || !isCurrent()) return;
   const config = await link.buildRemoteDaemonEdgeConfig().catch(() => null);
   if (config && isCurrent()) {
@@ -904,88 +924,111 @@ async function syncHostRemoteDaemonEdgeConfig(): Promise<void> {
 async function maybeAttachHostRemoteDaemon(restartingBridge: AttachedHostRemoteDaemonBridge | null = null): Promise<void> {
   if (!isHostRemoteDaemonOptIn() || !deviceLink) return;
   const activeDeviceLink = deviceLink;
-  const isCurrent = () => !shuttingDown && !isAppSessionBoundaryPending() &&
-    deviceLink === activeDeviceLink && remoteDaemonBridge === restartingBridge;
-  if (!isCurrent()) return;
-  let attached: AttachedHostRemoteDaemonBridge | null = null;
-  attached = await attachHostToRemoteDaemon({
-    hostVersion: layout.version,
-    capabilities: activeDeviceLink.sameAccountCapabilities(),
-    ...(restartingBridge ? { restart: { previousInstanceId: restartingBridge.instanceId, isCurrent } } : {}),
-    onInvoke: (src, channel, args) => activeDeviceLink.dispatchDaemonBusinessInvoke(src, channel, args),
-    onInboundLinkAccepted: (link) => {
-      if (attached && remoteDaemonBridge === attached && deviceLink === activeDeviceLink) {
-        activeDeviceLink.handleDaemonInboundLinkAccepted(link);
-      }
-    },
-    onInboundLinkClosed: (event) => {
-      if (attached && remoteDaemonBridge === attached && deviceLink === activeDeviceLink) {
-        activeDeviceLink.handleDaemonInboundLinkClosed(event);
-      }
-    },
-    loadDesktopVideoIce: async (peerDeviceId) => {
-      const owner = activeOwner;
-      const realm = (account.realm ?? resolveHostRegion()) as 'cn' | 'global';
-      const baseUrl = readAuthEndpoints(realm).deviceLinkApiBaseUrl;
-      const isAttached = () => attached !== null && remoteDaemonBridge === attached &&
-        deviceLink === activeDeviceLink && owner === activeOwner && account.authenticated &&
-        !shuttingDown && !isAppSessionBoundaryPending();
-      if (!baseUrl || !isAttached()) return { kind: 'stun' };
-      const ice = await resolveDesktopVideoIceConfig(() => serverApi(
-        peerDeviceId.startsWith('web:') ? REMOTE_DESKTOP_ICE_CONFIG_PATH : remoteDesktopVideoIcePath(peerDeviceId),
-        { baseUrl, timeoutMs: REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS, cache: 'no-store', redactErrorDetails: true },
-      ));
-      return isAttached() ? ice : { kind: 'stun' };
-    },
-    onEdgeStateChanged: (edge) => {
-      if (attached && remoteDaemonBridge === attached && deviceLink === activeDeviceLink) {
-        activeDeviceLink.setDaemonEdgeStatus({ connected: edge.connected, issue: edge.issue });
-      }
-    },
-    onDisconnected: (reason) => {
-      if (!attached || remoteDaemonBridge !== attached || deviceLink !== activeDeviceLink) return;
-      activeDeviceLink.setDaemonEdgeStatus({ connected: false, issue: null });
-      if (reason === 'daemon-shutdown') {
-        void maybeAttachHostRemoteDaemon(attached);
-      } else {
-        remoteDaemonBridge = null;
-        activeDeviceLink.setDelegatedToDaemon(reason === REMOTE_DAEMON_UPSTREAM_SUPERSEDED, null, null);
-      }
-    },
-  });
-  if (!isCurrent()) {
-    attached?.dispose();
-    return;
-  }
-  if (!attached) {
-    if (restartingBridge) {
-      remoteDaemonBridge = null;
-      activeDeviceLink.setDelegatedToDaemon(false, null, null);
+  const epoch = daemonEpoch;
+  const ownerAtAttach = activeOwner;
+  const live = () => !retiringDaemon && epoch === daemonEpoch && activeOwner === ownerAtAttach && !authClosed &&
+    !shuttingDown && !isAppSessionBoundaryPending() && deviceLink === activeDeviceLink;
+  const isCurrent = () => live() &&
+    remoteDaemonBridge === restartingBridge;
+  if (!isCurrent() || (attachingDaemon?.epoch === epoch && attachingDaemon.restarting === restartingBridge)) return;
+  const attempt = { epoch, restarting: restartingBridge };
+  attachingDaemon = attempt;
+  try {
+    let attached: AttachedHostRemoteDaemonBridge | null = null;
+    attached = await attachHostToRemoteDaemon({
+      hostVersion: layout.version,
+      capabilities: activeDeviceLink.sameAccountCapabilities(),
+      ...(restartingBridge ? { restart: { previousInstanceId: restartingBridge.instanceId, isCurrent } } : {}),
+      onInvoke: async (src, channel, args) => {
+        if (!attached || remoteDaemonBridge !== attached || !live()) throw new Error('DAEMON_OWNER_UNAVAILABLE');
+        return activeDeviceLink.dispatchDaemonBusinessInvoke(src, channel, args);
+      },
+      onInboundLinkAccepted: (link) => {
+        if (attached && remoteDaemonBridge === attached && live()) {
+          activeDeviceLink.handleDaemonInboundLinkAccepted(link);
+        }
+      },
+      onInboundLinkClosed: (event) => {
+        if (attached && remoteDaemonBridge === attached && live()) {
+          activeDeviceLink.handleDaemonInboundLinkClosed(event);
+        }
+      },
+      loadDesktopVideoIce: async (peerDeviceId) => {
+        const owner = activeOwner;
+        const realm = (account.realm ?? resolveHostRegion()) as 'cn' | 'global';
+        const baseUrl = readAuthEndpoints(realm).deviceLinkApiBaseUrl;
+        const isAttached = () => attached !== null && remoteDaemonBridge === attached &&
+          live() && owner === activeOwner && account.authenticated;
+        if (!baseUrl || !isAttached()) return { kind: 'stun' };
+        const ice = await resolveDesktopVideoIceConfig(() => serverApi(
+          peerDeviceId.startsWith('web:') ? REMOTE_DESKTOP_ICE_CONFIG_PATH : remoteDesktopVideoIcePath(peerDeviceId),
+          { baseUrl, timeoutMs: REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS, cache: 'no-store', redactErrorDetails: true },
+        ));
+        return isAttached() ? ice : { kind: 'stun' };
+      },
+      onEdgeStateChanged: (edge) => {
+        if (attached && remoteDaemonBridge === attached && live()) {
+          activeDeviceLink.setDaemonEdgeStatus({ connected: edge.connected, issue: edge.issue });
+        }
+      },
+      onDisconnected: (reason) => {
+        if (!attached || remoteDaemonBridge !== attached || deviceLink !== activeDeviceLink) return;
+        activeDeviceLink.setDaemonEdgeStatus({ connected: false, issue: null });
+        if (reason === 'daemon-shutdown') {
+          void maybeAttachHostRemoteDaemon(attached);
+        } else {
+          remoteDaemonBridge = null;
+          activeDeviceLink.setDelegatedToDaemon(reason === REMOTE_DAEMON_UPSTREAM_SUPERSEDED, null, null);
+        }
+      },
+    });
+    if (!isCurrent()) {
+      attached?.dispose();
+      return;
     }
-    return;
+    if (!attached) {
+      if (restartingBridge) {
+        remoteDaemonBridge = null;
+        activeDeviceLink.setDelegatedToDaemon(false, null, null);
+      }
+      return;
+    }
+    if (!await edgeRetirement.reconcile(attached, isCurrent) || !isCurrent() || !attached.client.isConnected) {
+      attached.dispose();
+      if (isCurrent()) {
+        remoteDaemonBridge = null;
+        activeDeviceLink.setDelegatedToDaemon(true, null, null);
+        activeDeviceLink.setDaemonEdgeStatus({ connected: false, issue: 'revocation-unresolved' });
+      }
+      return;
+    }
+    daemonOwner = ownerAtAttach;
+    remoteDaemonBridge = attached;
+    const currentBridge = attached;
+    const edge = attached.client.currentEdgeState;
+    if (edge) activeDeviceLink.setDaemonEdgeStatus({ connected: edge.connected, issue: edge.issue });
+    activeDeviceLink.setDelegatedToDaemon(
+      true,
+      (patch) => { if (live() && remoteDaemonBridge === currentBridge) currentBridge.syncSettings(patch); },
+      {
+        isOnline: () =>
+          live() && remoteDaemonBridge === currentBridge &&
+          currentBridge.client.isConnected &&
+          currentBridge.client.currentEdgeState?.connected === true,
+        getConnectionEpoch: () => currentBridge.client.currentConnectionEpoch,
+        getPeerLinkGeneration: (peer) => currentBridge.client.getInboundLinkGeneration(peer),
+        sendPush: (dst, channel, payload, guard, ownerStamp) =>
+          currentBridge.sendPush(dst, channel, payload, guard, ownerStamp),
+      },
+    );
+    for (const link of currentBridge.client.currentInboundLinks) {
+      activeDeviceLink.handleDaemonInboundLinkAccepted(link);
+    }
+    if (attachingDaemon === attempt) attachingDaemon = null;
+    await syncHostRemoteDaemonEdgeConfig();
+  } finally {
+    if (attachingDaemon === attempt) attachingDaemon = null;
   }
-  remoteDaemonBridge = attached;
-  const currentBridge = attached;
-  const edge = attached.client.currentEdgeState;
-  if (edge) activeDeviceLink.setDaemonEdgeStatus({ connected: edge.connected, issue: edge.issue });
-  activeDeviceLink.setDelegatedToDaemon(
-    true,
-    (patch) => currentBridge.syncSettings(patch),
-    {
-      isOnline: () =>
-        remoteDaemonBridge === currentBridge &&
-        currentBridge.client.isConnected &&
-        currentBridge.client.currentEdgeState?.connected === true,
-      getConnectionEpoch: () => currentBridge.client.currentConnectionEpoch,
-      getPeerLinkGeneration: (peer) => currentBridge.client.getInboundLinkGeneration(peer),
-      sendPush: (dst, channel, payload, guard, ownerStamp) =>
-        currentBridge.sendPush(dst, channel, payload, guard, ownerStamp),
-    },
-  );
-  for (const link of currentBridge.client.currentInboundLinks) {
-    activeDeviceLink.handleDaemonInboundLinkAccepted(link);
-  }
-  await syncHostRemoteDaemonEdgeConfig();
 }
 let telegram: Awaited<ReturnType<typeof createHostTelegramRuntime>> | null = null;
 registerPersistedInboxBinding(createPersistedInboxBinding(() => {
@@ -1115,6 +1158,7 @@ function invalidateHostSession(_reason: string): Promise<void> {
       authClosed = true;
       endAuthRefreshes();
       release = await beginHostOwnerHandoff();
+      await retireRemoteDaemon('logout');
       account = { authenticated: false, realm: account.realm, error: 'Sign in again with cindy-host login' };
       currentSessionToken = null;
       remoteIdentityReady = false;
@@ -1403,6 +1447,8 @@ async function ensureRuntime(ownerId: string): Promise<void> {
 
   const pluginOwner = activeOwnerScopeKey();
   const completeLiveStartup = liveRuntime.beginStartup();
+  const completeWave4Startup = await wave4.beginStartup();
+  const databaseEpoch = ownerDatabaseEpoch;
   const originalDatabase = getCurrentDbClientSnapshot();
   const credentials = await createCredentialStore({ userDataDir: dataDir,
     keyringApplication: process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined });
@@ -1449,11 +1495,11 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       modelKeyWriter.store('xd', value, () => { check(); modelKeyWriter.assertCurrent(); });
       return true;
     },
-    request: (route, method) => {
+    request: (route, method, signal) => {
       const baseUrl = readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').modelAccessApiBaseUrl;
       if (!baseUrl) throw new Error('Model access endpoint is unavailable');
       const beforeDispatch = modelOperation.current();
-      return serverApi(route, { baseUrl, method, redactErrorDetails: true, beforeDispatch,
+      return serverApi(route, { baseUrl, method, signal, redactErrorDetails: true, beforeDispatch,
         authAdmission: beforeDispatch && (() => { beforeDispatch(); return true; }) });
     },
     publish: status => {
@@ -1464,6 +1510,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     isProfileHeld: () => inputQueue.isHeldForDesktop(),
     profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
   });
+  const originalModelAccess = modelAccess;
   const webhookBase = readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').webhookApiBaseUrl;
   receiverPorts = webhookBase ? { ownerRoot: ownerScopedPath(dataDir, ownerId), credentials, logger: hostLog,
     options: { local: false, remote: {
@@ -2308,6 +2355,23 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   }
   const accountEpoch = getActiveDataOwnerPushStamp().ownerGeneration;
   const accountRealm = account.realm;
+  const originalRuntimeCurrent = () => isHostRuntimeLivenessOpen({ localOwner, authClosed, shuttingDown }) && toolOwnerCurrent()
+    && runtime.state === 'ready' && activeOwner === ownerId && !!originalDatabase && originalDatabase.userId === ownerId
+    && originalDatabase.client === client && originalDatabase === getCurrentDbClientSnapshot();
+  completeWave4Startup({
+    current: () => originalRuntimeCurrent() && account.realm === accountRealm && ownerDatabaseEpoch === databaseEpoch
+      && modelAccess === originalModelAccess,
+    rotate(scope) {
+      const assertBeforeCommit = () => {
+        scope.assertBeforeCommit();
+        if (modelAccess !== originalModelAccess) throwIpcError('PRECONDITION_FAILED', 'Model service retired');
+        modelKeyWriter.assertCurrent();
+      };
+      return modelOperation.run(assertBeforeCommit, () =>
+        originalModelAccess.rotateForOwner({ signal: scope.signal, assertBeforeCommit }, modelKeyWriter));
+    },
+    im: { official: captureOfficialIm },
+  });
   completeLiveStartup({ credentials, accountSnapshot: () => {
     if (accountUser?.id !== ownerId || !account.authenticated || account.realm !== accountRealm ||
       (accountRealm !== 'cn' && accountRealm !== 'global') || getActiveDataOwnerPushStamp().ownerGeneration !== accountEpoch)
@@ -2315,9 +2379,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     return { owner: ownerId, generation: accountEpoch, realm: accountRealm, passportId: accountUser.passportId,
       savedAccounts: listSavedAccountsFromVault(readAuthAccountVaultFromStore(credentials),
         accountVaultKey(accountRealm, ownerId), !hostWriteRefusal() && !accountSwitcher.isBusy()) };
-  }, current: () => isHostRuntimeLivenessOpen({ localOwner, authClosed, shuttingDown }) && toolOwnerCurrent()
-    && runtime.state === 'ready' && activeOwner === ownerId && !!originalDatabase && originalDatabase.userId === ownerId
-    && originalDatabase.client === client && originalDatabase === getCurrentDbClientSnapshot() });
+  }, current: originalRuntimeCurrent });
 }
 
 function projectWorktreeProtected(id: string) {
@@ -3025,7 +3087,7 @@ const declareStartupResume = (): void => {
 };
 
 const ownerBoundary = createOwnerBoundaryStop({ beginStop: () => {
-  liveRuntime.retire();
+  liveRuntime.retire(); stopWave4Ingress();
   retireMaintenance();
   hostConfirmations?.retireDocuments();
   migrationProgress.finish();
@@ -3553,15 +3615,28 @@ const wiredMaintenance = createMaintenanceServices({
   holdGeneration: inputQueue.profileHoldGeneration, assertWritable: assertHostIpcWritable,
   provisioning: () => hostWorktreeProvisioning, receiver: () => receiverPorts,
 });
+function captureOfficialIm() {
+  const lease = sessionControlAdmission?.current();
+  return lease && telegram ? telegram.captureOfficialConnection(lease) : null;
+}
+const wave4 = createWave4RuntimeOwners({
+  ...taskWriteAdmission, profileDir, instanceId,
+  admission: () => profileOccupancy.admission,
+  heldReason: hostWriteRefusal,
+  captureDocument: (req, lease) => hostConfirmations?.captureDocument(req, readSessionOwnerStamp, lease) ?? null,
+  orca: () => orca, maker: () => agentGraph?.maker ?? null,
+  git: { isTurnRunning: inputQueue.isTurnRunning,
+    getWorktree: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(profileDir) },
+});
+function stopWave4Ingress() {
+  void wave4.retire().catch(error => hostLog.warn('Owner runtime retirement failed', { error }));
+}
 const retireMaintenance = () => { void wiredMaintenance.retire().catch(error => hostLog.warn('receiver retirement failed', { error })); };
-const releaseMaintenanceOwner = onAppSessionInvalidated(() => { liveRuntime.retire(); retireMaintenance(); hostConfirmations?.retireDocuments(); });
+const releaseMaintenanceOwner = onAppSessionInvalidated(() => { liveRuntime.retire(); stopWave4Ingress(); retireMaintenance(); hostConfirmations?.retireDocuments(); });
 const releaseMaintenanceHold = profileHolds.subscribe(retireMaintenance);
 const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiringServices = {
   ...liveRuntime.ports,
-  captureOfficialIm() {
-    const lease = sessionControlAdmission?.current();
-    return lease && telegram ? telegram.captureOfficialConnection(lease) : null;
-  },
+  captureOfficialIm, captureWave4: wave4.capture, registerWave4Media: wave4.registerMedia,
   captureMaintenance: wiredMaintenance.capture,
   get pluginSkillProjection() {
     const captured = wiredMaintenance.capture();
@@ -4141,7 +4216,7 @@ const serverDeps = {
   logout: async () => {
     await startup;
     logoutInFlight = true;
-    liveRuntime.retire();
+    liveRuntime.retire(); stopWave4Ingress();
     authClosed = true;
     loginFlow.cancel();
     await accountSwitcher.waitForIdle();
@@ -4155,11 +4230,10 @@ const serverDeps = {
     try {
       const { result, errors } = await runOwnerBoundary(ownerBoundary, {
         beforeDispose: async () => {
-          await remoteDaemonBridge?.revokeEdgeAndWait('logout').catch(() => undefined);
-          remoteDaemonBridge?.dispose();
-          remoteDaemonBridge = null;
+          const receipt = await retireRemoteDaemon('logout');
           await deviceLink?.sshAccessSignedOut().catch(() => undefined);
-          return authRefreshFlight;
+          await authRefreshFlight;
+          if (receipt?.status === 'failed') throw new Error('Remote daemon revocation failed');
         },
         dispose: disposeOwnerRuntime,
         afterDispose: async () => {
@@ -4585,6 +4659,7 @@ let stopIdleImMaintenance: (() => void) | undefined;
 
 async function disposeOwnerRuntime(): Promise<void> {
   liveRuntime.retire();
+  await wave4.retire();
   currentProtection = null;
   stopIdleImMaintenance?.();
   stopIdleImMaintenance = undefined;
@@ -4803,6 +4878,7 @@ const accountSwitcher = createHostAccountSwitcher({
     } finally {
       releaseBoundary();
       if (!isAppSessionBoundaryPending() && runtime.state === 'ready') {
+        if (!remoteDaemonBridge && account.authenticated) void maybeAttachHostRemoteDaemon();
         hostLearn.recover();
         recoverNativeSkillUninstalls?.(getActiveDataOwnerPushStamp(), instanceId).catch(reportSkillRecoveryError);
         recoverSkillInstalls?.(getActiveDataOwnerPushStamp()).catch(reportSkillRecoveryError);
@@ -4811,9 +4887,7 @@ const accountSwitcher = createHostAccountSwitcher({
   },
   resumeOwnerRequests: () => server.resumeOwnerRequests(),
   beforeDispose: async () => {
-    await remoteDaemonBridge?.revokeEdgeAndWait('logout').catch(() => undefined);
-    remoteDaemonBridge?.dispose();
-    remoteDaemonBridge = null;
+    await retireRemoteDaemon('account-switch');
     await deviceLink?.sshAccessSignedOut().catch(() => undefined);
     const requestsDrained = server.pauseOwnerRequests();
     fileConfirmation.cleanupAll('session_closed');
@@ -4927,9 +5001,7 @@ const localModeCutover = localAdmission ? createLocalModeCutover({
     authClosed = true;
     endAuthRefreshes();
     loginFlow.cancel();
-    await remoteDaemonBridge?.revokeEdgeAndWait('logout').catch(() => undefined);
-    remoteDaemonBridge?.dispose();
-    remoteDaemonBridge = null;
+    await retireRemoteDaemon('account-switch');
     await deviceLink?.sshAccessSignedOut().catch(() => undefined);
     await authRefreshFlight;
     await disposeOwnerRuntime();
@@ -5680,6 +5752,13 @@ function startDeviceLink(): void {
       if (!active) throwIpcError('PRECONDITION_FAILED', 'Buddy service is unavailable');
       return active.deleteHere(...args);
     },
+    async setPinned(botId, pinned, assertAccess) {
+      const local = companionAssembly?.local();
+      if (!local) throwIpcError('PRECONDITION_FAILED', 'Buddy service is unavailable');
+      const pinnedAt = await local.setPinned(botId, pinned, assertAccess);
+      eventHub.publish({ type: 'companion_roster_changed' });
+      return pinnedAt;
+    },
     profileHoldGeneration: inputQueue.profileHoldGeneration,
     profileHeld: inputQueue.isHeldForDesktop,
     request(route, signal) {
@@ -6148,7 +6227,7 @@ server.listen(PORT, '127.0.0.1', async () => {
     if (state.authenticated) await refreshAuthSession();
   })().catch(async (error: unknown) => {
     const blocked = runtime.state === 'blocked';
-    try { await disposeOwnerRuntime(); }
+    try { await retireRemoteDaemon('logout'); await disposeOwnerRuntime(); }
     catch (cleanupError) { console.error('cindy-host startup cleanup failed:', cleanupError); }
     finally { commitVolatileAppSession('signed-out', null, true); }
     runtime.state = blocked ? 'blocked' : 'error';
@@ -6167,8 +6246,11 @@ const stopMemoryLog = startMemoryLog({
   intervalMs: 10 * 60_000,
 });
 let shuttingDown = false;
+let upgradeRequested = false;
 const stop = () => {
   if (shuttingDown) return;
+  const upgradeBridge = upgradeRequested && !authClosed && account.authenticated && remoteIdentityReady &&
+    !isAppSessionBoundaryPending() ? remoteDaemonBridge : null;
   shuttingDown = true;
   stopMemoryLog();
   authClosed = true;
@@ -6178,10 +6260,11 @@ const stop = () => {
   void finishHostShutdown(ownerBoundary, server, {
     handoff: () => beginHostOwnerHandoff().then(release => { releaseOwnerBoundary = release; }),
     prepare: async errors => {
-      if (remoteDaemonBridge) {
-        remoteDaemonBridge.prepareForHostUpgrade(layout.version);
-        remoteDaemonBridge.dispose();
+      if (upgradeBridge && remoteDaemonBridge === upgradeBridge &&
+          edgeRetirement.handoff(upgradeBridge, layout.version, daemonOwner, activeOwner)) {
         remoteDaemonBridge = null;
+      } else if ((await retireRemoteDaemon('user'))?.status === 'failed') {
+        errors.push(new Error('Remote daemon revocation failed'));
       }
       const settled = await Promise.allSettled([startup, authRefreshFlight, hostReviewPdf.dispose()]);
       errors.push(...settled.filter(result => result.status === 'rejected').map(result => result.reason));
@@ -6211,5 +6294,5 @@ const stop = () => {
 cutoverSignal?.addEventListener('abort', stop, { once: true });
 if (cutoverSignal?.aborted) stop();
 process.once('SIGINT', stop);
-process.once('SIGTERM', stop);
+process.once('SIGTERM', () => { upgradeRequested = true; stop(); });
 }
