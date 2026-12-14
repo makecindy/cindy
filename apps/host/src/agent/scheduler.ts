@@ -429,6 +429,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
               advancePersistentBinding: delivery.advancePersistentBinding,
             };
           },
+          didSystemSuspendSince: () => undefined,
           terminalErrorText,
           billingWaitMessage: () => i18n.t('scheduler.billingWait'),
           remotePiNotFoundHint: () => i18n.t('scheduler.remotePiNotFoundHint'),
@@ -481,6 +482,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           fireProviders.exit(() =>
             runOutsideDeviceLinkInvokeContext(work)))),
     canTick: () => !stopping && !ports.profileHold() && !ports.maintenance?.closed,
+    didSystemSuspendSince: () => undefined,
     wrapRunner: runner => {
       const assertOwner = captureScheduledOwnerGuard();
       const guarded = guardTeammateProject(runner);

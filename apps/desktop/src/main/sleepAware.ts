@@ -89,6 +89,8 @@ export function createSleepAware(deps: SleepAwareDeps) {
   let lastSampleAt = 0;
   let continuousSince = 0;
   let resumedAt = 0;
+  let lastSuspendAt: number | undefined;
+  let lastResumeAt: number | undefined;
   let observedSleepGap = false;
   let screenLocked = false;
   let recentInputSince: number | undefined;
@@ -269,20 +271,24 @@ export function createSleepAware(deps: SleepAwareDeps) {
 
   const stops = mode === 'off' ? [] : [
     deps.subscribe('suspend', () => {
-      resetSchedulerWait(deps.now(), false);
+      const at = deps.now();
+      lastSuspendAt = at;
+      resetSchedulerWait(at, false);
       observedSleepGap = false;
       recentInputSince = undefined;
       if (state === 'asleep') {
         closeAsleepSample();
-        continuousSince = lastSampleAt = deps.now();
+        continuousSince = lastSampleAt = at;
       } else {
         transition('asleep', 'suspend');
       }
     }),
     deps.subscribe('resume', () => {
-      if (schedulerWait && !schedulerWait.resumed) resetSchedulerWait(deps.now(), true);
+      const at = deps.now();
+      lastResumeAt = at;
+      if (schedulerWait && !schedulerWait.resumed) resetSchedulerWait(at, true);
       if (state !== 'asleep') return;
-      resumedAt = deps.now();
+      resumedAt = at;
       transition('waking', 'resume');
     }),
     deps.subscribe('unlock-screen', () => {
@@ -309,6 +315,14 @@ export function createSleepAware(deps: SleepAwareDeps) {
     getWakeAt: () => confirmedWake?.at,
     getSchedulerWake: () => schedulerWake,
     isSchedulerHeld: () => schedulerWait !== undefined,
+    didSystemSuspendSince(sinceMs: number): boolean | undefined {
+      if (mode === 'off') return undefined;
+      return (
+        state === 'asleep' ||
+        (lastSuspendAt !== undefined && lastSuspendAt >= sinceMs) ||
+        (lastResumeAt !== undefined && lastResumeAt >= sinceMs)
+      );
+    },
     workNow: () => (sleepStartedAt ?? deps.now()) - elapsedSleepMs,
     isHeld: () => mode === 'enforce' && state !== 'awake',
     subscribe(listener: (state: SleepState) => void) {
@@ -331,6 +345,8 @@ export function createSleepAware(deps: SleepAwareDeps) {
       listeners.clear();
       schedulerWait = undefined;
       schedulerWake = undefined;
+      lastSuspendAt = undefined;
+      lastResumeAt = undefined;
       state = 'awake';
     },
   };
@@ -352,6 +368,10 @@ export const observeSleepDecision: ObserveSleepDecision = (decision, fields) =>
 
 export function isSleepWorkHeld(): boolean {
   return activeSleepAware?.isHeld() ?? false;
+}
+
+export function didSystemSuspendSince(sinceMs: number): boolean | undefined {
+  return activeSleepAware?.didSystemSuspendSince(sinceMs);
 }
 
 export function subscribeSleepState(listener: (state: SleepState) => void): () => void {
