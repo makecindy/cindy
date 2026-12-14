@@ -108,6 +108,12 @@ it('accepts a startup-approved linked configured userData root and rejects unapp
     unlinkSync(linkedRoot);
     symlinkSync(alternate, linkedRoot, dirLinkType);
     expect(() => guard(validTarget, true)).toThrow('Resource root changed');
+    expect(() => captureBotResourceRoot(linkedRoot)).toThrow('Resource root changed');
+
+    unlinkSync(linkedRoot);
+    mkdirSync(linkedRoot, { recursive: true });
+    expect(() => guard(validTarget, true)).toThrow('Resource root changed');
+    expect(() => captureBotResourceRoot(linkedRoot)).toThrow('Resource root changed');
 
     const normalRoot = path.join(root, 'normal-userdata');
     mkdirSync(normalRoot, { recursive: true });

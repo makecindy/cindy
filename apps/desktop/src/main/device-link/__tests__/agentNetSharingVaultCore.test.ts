@@ -90,6 +90,14 @@ it('reads and publishes vaults when the configured userData root is a startup-ap
     fs.symlinkSync(outside, path.join(physical, 'escaped'), dirLinkType);
     expect(() => readSharingVault(linkedRoot, path.join(linkedRoot, 'escaped', 'agent-net', 'sharing-v2.enc'), 2, codec)).toThrow();
 
+    const replacementDir = path.join(profile, 'replacement-ordinary-dir');
+    fs.mkdirSync(replacementDir, { recursive: true });
+    fs.unlinkSync(linkedRoot);
+    fs.renameSync(replacementDir, linkedRoot);
+    expect(() => publishSharingVault(linkedRoot, file, doc, codec, () => {})).toThrow();
+    expect(() => readSharingVault(linkedRoot, file, 2, codec)).toThrow();
+    expect(fs.existsSync(file)).toBe(false);
+
     const normalRoot = path.join(profile, 'normal-userdata');
     fs.mkdirSync(normalRoot, { recursive: true });
     configureUserDataDir(normalRoot);

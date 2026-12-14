@@ -115,4 +115,45 @@ it('rejects substituting a normal userData root with a link and rejects retarget
   fs.symlinkSync(physicalB, linkedRoot, dirLinkType);
   expect(() => pinDirectory(linkedRoot, linkedRoot)).toThrow(pinFailure);
   expect(() => captureProfileDirectory(linkedRoot)).toThrow('Profile directory is unavailable');
+
+  const replacementDir = path.join(scratch, 'replacement-ordinary-dir');
+  fs.mkdirSync(replacementDir, { recursive: true });
+  fs.unlinkSync(linkedRoot);
+  fs.renameSync(replacementDir, linkedRoot);
+  expect(() => pinDirectory(linkedRoot, linkedRoot)).toThrow(pinFailure);
+  expect(() => captureProfileDirectory(linkedRoot)).toThrow('Profile directory is unavailable');
+});
+
+it('pins a startup-approved userData link targeting a filesystem or volume root and its descendants', async () => {
+  const volumeRoot = path.parse(scratch).root;
+  const nested = path.join(scratch, 'owners', 'A');
+  fs.mkdirSync(nested, { recursive: true });
+  fs.writeFileSync(path.join(nested, 'data.txt'), 'volume-root-ok');
+  const volumeLinkRoot = path.join(scratch, 'volume-link-userdata');
+  fs.symlinkSync(volumeRoot, volumeLinkRoot, dirLinkType);
+  try {
+    configureUserDataDir(volumeLinkRoot);
+    const volumeStat = fs.lstatSync(volumeRoot, { bigint: true });
+
+    const rootPin = pinDirectory(volumeLinkRoot, volumeLinkRoot, { allowChildChanges: true });
+    try {
+      expect(rootPin.stat.dev).toBe(volumeStat.dev);
+      expect(rootPin.stat.ino).toBe(volumeStat.ino);
+    } finally {
+      rootPin.close();
+    }
+
+    const viaVolumeLink = path.join(volumeLinkRoot, path.relative(volumeRoot, nested));
+    const childPin = pinDirectory(volumeLinkRoot, viaVolumeLink);
+    try {
+      expect(fs.readFileSync(path.join(childPin.path, 'data.txt'), 'utf8')).toBe('volume-root-ok');
+    } finally {
+      childPin.close();
+    }
+
+    const bytes = await readPinnedFile(volumeLinkRoot, path.join(viaVolumeLink, 'data.txt'), 1024);
+    expect(bytes.toString('utf8')).toBe('volume-root-ok');
+  } finally {
+    fs.unlinkSync(volumeLinkRoot);
+  }
 });

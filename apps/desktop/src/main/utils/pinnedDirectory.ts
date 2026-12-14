@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { resolveApprovedSymlinkedUserDataRoot } from '../userDataPath.js';
+import { resolveApprovedSymlinkedUserDataRoot } from './approvedSymlinkedUserDataRoot.js';
 
 interface WindowsPins {
   profileWindow(profile: string, pid: number): bigint;
@@ -65,10 +65,18 @@ function pinWindowsDirectory(
 ) {
   const volume = path.parse(directory).root;
   const segments = path.relative(volume, directory).split(path.sep).filter(Boolean);
+  const expectedPath = expectedRoot ? path.resolve(expectedRoot.path).toLowerCase() : undefined;
+  const includeVolumeRoot = segments.length === 0
+    || (expectedPath !== undefined && path.resolve(volume).toLowerCase() === expectedPath);
   const pins = nativePins();
   const chain: { name: string; pin: object }[] = [];
   const close = () => { while (chain.length) pins.close(chain.pop()!.pin); };
   try {
+    if (includeVolumeRoot) {
+      const leaf = !allowChildChanges && segments.length === 0;
+      const rootOpenPath = volume.startsWith('\\\\?\\') ? volume : path.toNamespacedPath(volume);
+      chain.push({ name: volume, pin: pins.open(rootOpenPath, leaf) });
+    }
     let current = volume;
     for (const [index, segment] of segments.entries()) {
       current = path.join(current, segment);
@@ -77,7 +85,6 @@ function pinWindowsDirectory(
       const pin = parent ? pins.open(segment, leaf, parent.pin) : pins.open(path.toNamespacedPath(current), leaf);
       chain.push({ name: current, pin });
     }
-    const expectedPath = expectedRoot ? path.resolve(expectedRoot.path).toLowerCase() : undefined;
     let matchedRoot = expectedPath === undefined;
     let stat: fs.BigIntStats | undefined;
     for (const entry of chain) {
@@ -98,8 +105,9 @@ function pinWindowsDirectory(
 }
 
 function resolvePhysicalRoot(root: string): { path: string; expectedStat?: fs.BigIntStats } {
-  const approved = resolveApprovedSymlinkedUserDataRoot(root);
-  if (approved) return { path: approved.physicalPath, expectedStat: approved.physicalStat };
+  const resolution = resolveApprovedSymlinkedUserDataRoot(root);
+  if (resolution.status === 'invalidated') changed();
+  if (resolution.status === 'approved') return { path: resolution.physicalPath, expectedStat: resolution.physicalStat };
   return { path: path.join(fs.realpathSync.native(path.dirname(root)), path.basename(root)) };
 }
 
@@ -107,13 +115,19 @@ export function pinDirectory(root: string, directory: string, options?: { allowC
   const relative = path.relative(root, directory);
   if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) changed();
   if (process.platform === 'win32') {
-    const approved = resolveApprovedSymlinkedUserDataRoot(root);
-    const target = approved ? path.join(approved.physicalPath, relative) : directory;
-    return pinWindowsDirectory(
+    const resolution = resolveApprovedSymlinkedUserDataRoot(root);
+    if (resolution.status === 'invalidated') changed();
+    const target = resolution.status === 'approved' ? path.join(resolution.physicalPath, relative) : directory;
+    const pinned = pinWindowsDirectory(
       target,
       options?.allowChildChanges === true,
-      approved ? { path: approved.physicalPath, stat: approved.physicalStat } : undefined,
+      resolution.status === 'approved' ? { path: resolution.physicalPath, stat: resolution.physicalStat } : undefined,
     );
+    if (resolution.status === 'approved' && resolveApprovedSymlinkedUserDataRoot(root).status !== 'approved') {
+      pinned.close();
+      changed();
+    }
+    return pinned;
   }
   if (process.platform !== 'linux' && process.platform !== 'darwin') changed();
   const descriptors: number[] = [];
@@ -134,7 +148,12 @@ export function pinDirectory(root: string, directory: string, options?: { allowC
       return anchor;
     }
     pinned = openDirectory(resolvedRoot.path);
-    if (resolvedRoot.expectedStat && !sameFile(fs.fstatSync(descriptors[0], { bigint: true }), resolvedRoot.expectedStat)) changed();
+    if (resolvedRoot.expectedStat) {
+      if (!sameFile(fs.fstatSync(descriptors[0], { bigint: true }), resolvedRoot.expectedStat)
+        || resolveApprovedSymlinkedUserDataRoot(root).status !== 'approved') {
+        changed();
+      }
+    }
     for (const segment of relative.split(path.sep).filter(Boolean)) pinned = openDirectory(path.join(pinned, segment));
     if (!descriptors.length) changed();
     return { path: pinned, stat: fs.fstatSync(descriptors[descriptors.length - 1], { bigint: true }), close };

@@ -1,28 +1,29 @@
 import { lstatSync, realpathSync } from 'node:fs';
 import path from 'node:path';
-import { resolveApprovedSymlinkedUserDataRoot } from '../userDataPath.js';
+import { resolveApprovedSymlinkedUserDataRoot } from '../utils/approvedSymlinkedUserDataRoot.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import type { createBotReadStateStorage } from './botReadStateStorage.js';
 
 export function captureBotResourceRoot(root: string) {
   if (!path.isAbsolute(root)) throwIpcError('PRECONDITION_FAILED', 'Invalid resource root');
-  const approvedSymlink = resolveApprovedSymlinkedUserDataRoot(root);
-  const physical = approvedSymlink ? approvedSymlink.physicalPath : realpathSync.native(root);
-  const initial = approvedSymlink ? approvedSymlink.linkStat : lstatSync(root, { bigint: true });
-  const initialPhysical = approvedSymlink ? approvedSymlink.physicalStat : initial;
-  const allowSymlinkRoot = approvedSymlink !== null;
+  const rootResolution = resolveApprovedSymlinkedUserDataRoot(root);
+  if (rootResolution.status === 'invalidated') throwIpcError('PRECONDITION_FAILED', 'Resource root changed');
+  const allowSymlinkRoot = rootResolution.status === 'approved';
+  const physical = allowSymlinkRoot ? rootResolution.physicalPath : realpathSync.native(root);
+  const initial = allowSymlinkRoot ? rootResolution.linkStat : lstatSync(root, { bigint: true });
+  const initialPhysical = allowSymlinkRoot ? rootResolution.physicalStat : initial;
   const directories = new Map<string, string>();
   return (target: string, file = false, lockRecord = false) => {
-    const current = lstatSync(root, { bigint: true });
+    const current = lstatSync(root, { bigint: true, throwIfNoEntry: false });
     const relative = path.relative(root, target);
-    const currentApproved = allowSymlinkRoot ? resolveApprovedSymlinkedUserDataRoot(root) : null;
-    const rootValid = allowSymlinkRoot
-      ? currentApproved !== null
-        && currentApproved.physicalPath === physical
-        && currentApproved.physicalStat.dev === initialPhysical.dev
-        && currentApproved.physicalStat.ino === initialPhysical.ino
-      : initial.isDirectory() && current.isDirectory() && realpathSync.native(root) === physical;
-    if (!rootValid || initial.dev !== current.dev || initial.ino !== current.ino
+    const currentResolution = allowSymlinkRoot ? resolveApprovedSymlinkedUserDataRoot(root) : null;
+    const rootValid = current !== undefined && (allowSymlinkRoot
+      ? currentResolution?.status === 'approved'
+        && currentResolution.physicalPath === physical
+        && currentResolution.physicalStat.dev === initialPhysical.dev
+        && currentResolution.physicalStat.ino === initialPhysical.ino
+      : initial.isDirectory() && current.isDirectory() && realpathSync.native(root) === physical);
+    if (!rootValid || !current || initial.dev !== current.dev || initial.ino !== current.ino
       || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative))
       throwIpcError('PRECONDITION_FAILED', 'Resource root changed');
     const physicalTarget = path.join(physical, relative);
