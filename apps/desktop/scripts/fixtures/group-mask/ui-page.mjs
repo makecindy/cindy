@@ -8,10 +8,11 @@ export default {
   real: 'BotGroupChatView, BotGroupComposer, ChatThreadPanel, BotGroupSettingsDrawer, ChatGroupSettings, GroupMaskControls and GroupMaskSettings',
   notCovered: 'Audio capture, native voice shortcuts, server identity, real agent replies, persistence, private digest delivery and cross-device presence. All events are isolated fixture data.',
   stubs: { 'src/renderer/voice-input/workletUrl': 'export const getVoiceInputWorkletUrl = () => "";' },
-  cases: Object.fromEntries(['default', 'thread', 'paused', 'scheduled', 'manual', 'off', 'offline', 'unbound', 'error', 'loading', 'mention-read-error', 'mention-history', 'header-icons', 'human-direct'].map(name => [name, { about: `Personal stand-in: ${name}`, data: { selfAvatar } }])),
+  cases: Object.fromEntries(['default', 'thread', 'paused', 'scheduled', 'manual', 'off', 'offline', 'unbound', 'error', 'loading', 'mention-read-error', 'mention-history', 'mention-visibility', 'header-icons', 'human-direct'].map(name => [name, { about: `Personal stand-in: ${name}`, data: { selfAvatar } }])),
   async ready(page) { await page.getByTestId('bot-group-content-header').waitFor(); },
   async check(page, ui) {
     if (ui.case === 'header-icons') {
+      await page.locator('[data-bot-group-composer] [contenteditable], [data-bot-group-composer] textarea').last().focus();
       const history = page.getByRole('button', { name: await ui.t('bots.groupChat.mask.catchup.title'), exact: true });
       const topics = page.getByTestId('bot-group-threads-button');
       const settings = page.getByRole('button', { name: await ui.t('bots.groupChat.settings.open'), exact: true });
@@ -53,42 +54,106 @@ export default {
       return;
     }
     assert.equal(await page.getByTestId('group-mask-status').count(), 0);
-    const inbox = page.getByTestId('group-attention-hint');
-    if (ui.case === 'mention-history') {
-      await inbox.click();
-      await page.getByRole('button', { name: await ui.t('bots.groupChat.mask.catchup.markAll'), exact: true }).click();
+    const inbox = page.getByTestId('group-mention-hint');
+    const mentionButton = page.getByTestId('bot-group-mentions-button');
+    const topDot = page.getByTestId('bot-group-mentions-unread-dot');
+    const intentionallyRead = async messageId => {
+      const original = page.locator(`[data-bot-group-message-id="${messageId}"]`);
+      await original.scrollIntoViewIfNeeded();
+      await original.locator('[data-group-locate-part]').last().click();
+    };
+    if (ui.case === 'mention-visibility') {
+      const unread = page.getByTestId('mention-unread-ids');
+      const expectUnread = async ids => {
+        if (ids) await unread.filter({ hasText: new RegExp(`^${ids}$`) }).waitFor();
+        else await page.waitForFunction(() => document.querySelector('[data-testid=mention-unread-ids]')?.textContent === '');
+        assert.equal(await unread.innerText(), ids);
+        await page.waitForFunction(expected => document.querySelector('[data-testid=mention-unread-ids]')?.getAttribute('data-server-unread') === expected, ids);
+      };
+      const toggle = page.getByTestId('mention-group-toggle');
+      await inbox.waitFor({ state: 'visible' });
+      await expectUnread('question,reply-2');
+      await ui.capture('initial-two-mentions');
+      await mentionButton.click();
+      await page.locator('[data-mention-reply=question]').click();
+      await expectUnread('question,reply-2');
+      await ui.capture('expanded-reply-no-read');
       await page.keyboard.press('Escape');
+      await page.getByTestId('group-mention-dismiss').click();
+      await inbox.waitFor({ state: 'hidden' });
+      await toggle.click();
+      await page.getByTestId('bot-group-content-header').waitFor({ state: 'detached' });
+      await toggle.click();
+      await page.getByTestId('bot-group-content-header').waitFor();
+      await expectUnread('question,reply-2');
+      await ui.capture('after-reenter');
+      assert.equal(await inbox.count(), 0, 'dismissal survives leaving and reentering with both mentions still unread');
+      assert.equal(await unread.getAttribute('data-read-batches'), '', 'dismissal does not send a read receipt');
+      await page.getByTestId('mention-new').click();
+      await inbox.waitFor({ state: 'visible' });
+      await expectUnread('question,reply-2,new-reply');
+      await ui.capture('new-mention');
+      await page.evaluate(() => window.__uiPage.emit('mention-window-hidden', true));
+      await intentionallyRead('question');
+      await ui.capture('background-original-visible');
+      assert.equal(await unread.innerText(), 'question,reply-2,new-reply', 'hidden window does not acknowledge the visible original');
+      await page.evaluate(() => window.__uiPage.emit('mention-window-hidden', false));
+      await expectUnread('reply-2,new-reply');
+      await ui.capture('main-original-visible');
+      await page.locator('[data-thread-preview=question]').click();
+      await page.locator('[data-bot-group-message-id=reply-2]').waitFor();
+      assert.equal(await unread.innerText(), 'reply-2,new-reply', 'offscreen reply and other topic are unchanged');
+      await intentionallyRead('reply-2');
+      await expectUnread('new-reply');
+      await ui.capture('thread-original-visible');
+      await page.getByTestId('bot-group-timeline').evaluate(element => { element.scrollTop = element.scrollHeight; });
+      await mentionButton.click();
+      await page.locator('[data-mention-message=new-reply]').click();
+      await page.locator('[data-bot-group-message-id=new-reply]').waitFor();
+      await expectUnread('');
+      assert.equal(await unread.getAttribute('data-read-batches'), 'question;reply-2;new-reply', 'only the three originals that were seen are acknowledged individually');
+      await ui.capture('located-other-topic');
       const title = await ui.t('bots.groupChat.mask.catchup.title');
       await page.getByRole('button', { name: title, exact: true }).click();
-      const original = page.locator('[role=dialog] [data-mention-message=question]');
-      await original.waitFor();
+      assert.equal(await page.locator('[role=dialog] [data-mention-message]').count(), 0, 'the @ list only shows unread originals');
+      assert.equal(await topDot.count(), 0);
       await ui.capture('read-mention-history');
-      await page.locator('[role=dialog] [data-mention-message=older-mention]').click();
-      const old = page.locator('[data-mention-original=older-mention]');
-      await old.waitFor();
-      assert.match(await old.innerText(), /发布安排已确认/);
-      await ui.capture('older-mention-original');
-      await page.getByRole('dialog').getByRole('button', { name: title, exact: true }).click();
-      await original.click();
+      return;
+    }
+    if (ui.case === 'mention-history') {
+      await page.locator('[data-bot-group-composer] [contenteditable], [data-bot-group-composer] textarea').last().focus();
+      await mentionButton.click();
+      await page.locator('[data-mention-message=older-mention]').waitFor();
+      await ui.capture('unread-mention-list');
+      await page.locator('[data-mention-message=older-mention]').click();
+      await page.getByRole('dialog').waitFor({ state: 'hidden' });
+      await mentionButton.click();
+      assert.equal(await page.locator('[data-mention-message=older-mention]').count(), 1, 'failed locating preserves the unread entry');
+      await ui.capture('failed-locate-unread-retained');
+      await page.locator('[data-mention-message=question]').click();
+      await page.waitForFunction(() => document.querySelector('[data-bot-group-message-id=question] [data-group-locate-highlight]')?.hidden === false);
+      await ui.capture('original-located');
       return;
     }
     if (ui.case === 'mention-read-error') {
-      await inbox.click();
-      await page.getByRole('button', { name: await ui.t('bots.groupChat.mask.catchup.markAll'), exact: true }).click();
+      await mentionButton.click();
+      await page.locator('[data-mention-message=question]').click();
+      await page.waitForFunction(() => document.querySelector('[data-bot-group-message-id=question] [data-group-locate-highlight]')?.hidden === false);
+      await page.waitForFunction(() => document.querySelector('[data-testid=mention-read-attempt]')?.textContent === 'failed');
+      await mentionButton.click();
       const alert = page.getByRole('alert', { name: '' }).filter({ hasText: await ui.t('bots.groupChat.mask.catchup.markReadFailed') });
       await alert.waitFor();
-      assert.equal(await inbox.getAttribute('data-count'), '1');
+      assert.equal(await topDot.count(), 1);
       await ui.capture('mention-read-error');
       await alert.getByRole('button', { name: await ui.t('commonUi.retry'), exact: true }).click();
       await alert.waitFor({ state: 'hidden' });
       assert.equal(await page.locator('[data-mention-message]').count(), 0);
       return;
     }
-    assert.equal(await inbox.getAttribute('data-count'), '2');
-    await inbox.click();
-    assert.equal(await page.locator('[data-mention-message]').count(), 2);
-    await page.locator('[data-mention-reply]').first().click();
-    assert.equal(await inbox.getAttribute('data-count'), '2', 'expanding a historical reply keeps the original unread');
+    await intentionallyRead('question');
+    await page.waitForFunction(() => document.querySelector('[data-testid=group-mention-hint]')?.getAttribute('data-count') === '1');
+    await mentionButton.click();
+    assert.equal(await page.locator('[data-mention-message]').count(), 1, 'the initially visible main original is already read');
     await ui.capture('mention-history');
     await page.keyboard.press('Escape');
     await page.getByRole('button', { name: await ui.t('bots.groupChat.settings.open'), exact: true }).click();
@@ -97,16 +162,16 @@ export default {
     assert.equal(await page.getByTestId('group-mask-settings').count(), 0);
     await ui.capture('member-settings');
     await page.getByRole('button', { name: await ui.t('bots.close'), exact: true }).click();
-    await page.locator('[data-thread-preview=question]').click();
-    const reply = page.getByRole('textbox', { name: await ui.t('bots.groupChat.server.replyPlaceholder'), exact: true });
-    await reply.fill('话题回复仍然可以编辑。');
-    assert.equal(await reply.inputValue(), '话题回复仍然可以编辑。');
-    assert.equal(await page.getByTestId('group-mask-status').count(), 0);
-    await inbox.click();
+    await mentionButton.click();
     await page.locator('[data-mention-message=reply-2]').click();
-    await page.locator('[data-testid=group-attention-hint][data-count="1"]').waitFor();
-    await inbox.click();
-    await page.getByRole('button', { name: await ui.t('bots.groupChat.mask.catchup.markAll'), exact: true }).click();
-    await page.locator('[data-testid=group-attention-hint][data-count="0"]').waitFor();
+    await page.locator('[data-bot-group-message-id=reply-2] [data-group-locate-highlight]:not([hidden])').waitFor();
+    const reply = page.getByRole('textbox', { name: await ui.t('bots.groupChat.server.replyPlaceholder'), exact: true });
+    await reply.click();
+    assert.equal(await reply.evaluate(input => input === document.activeElement), true, 'the topic composer keeps focus');
+    await page.keyboard.insertText('话题回复仍然可以编辑。');
+    assert.equal(await reply.inputValue(), '话题回复仍然可以编辑。', 'the first input after locating an @ is not discarded');
+    await ui.capture('thread-draft-after-mention-locate');
+    assert.equal(await page.getByTestId('group-mask-status').count(), 0);
+    await inbox.waitFor({ state: 'hidden' });
   },
 };

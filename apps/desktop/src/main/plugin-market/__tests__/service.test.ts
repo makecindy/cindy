@@ -305,7 +305,7 @@ import {
   organizationDefaultTakeoverEligibility,
   PluginMarketService,
   type PluginMarketInstallContext,
-} from '../service';
+} from '../service.desktop.js';
 
 const TEST_INSTALL_CONTEXT: PluginMarketInstallContext = {
   consent: { prompt: async () => true, initiator: 'user' },
@@ -9086,6 +9086,7 @@ describe('PluginMarketService install consent', () => {
     expect(prompt).toHaveBeenCalledWith(
       expect.objectContaining({ initiator: 'agent', origin: 'market', facts: expect.objectContaining({ kind: 'install' }) }),
     );
+    expect(prompt).toHaveBeenCalledWith(expect.objectContaining({ pluginScope: item.scope }));
     expect(runtime.install).toHaveBeenCalledWith(
       expect.stringMatching(/\.cindy$/),
       expect.objectContaining({ consent: { mode: 'confirmed', key: expect.any(String) } }),

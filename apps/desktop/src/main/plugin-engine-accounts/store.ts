@@ -162,6 +162,24 @@ export async function writePluginEngineBindings(
   });
 }
 
+export async function deletePluginEngineBindings(
+  engineKey: string,
+  keys: readonly string[],
+): Promise<void> {
+  await store.updateAtomic(({ value }) => {
+    const bindings = { ...value.bindings };
+    let changed = false;
+    for (const key of keys.filter(Boolean)) {
+      const fullKey = bindingKey(engineKey, key);
+      if (Object.hasOwn(bindings, fullKey)) {
+        delete bindings[fullKey];
+        changed = true;
+      }
+    }
+    return changed ? { bindings } : null;
+  });
+}
+
 export function hasPluginEngineAccountBinding(engineKey: string, accountId: string): boolean {
   store.invalidateIfChanged();
   const prefix = `${engineKey}|`;

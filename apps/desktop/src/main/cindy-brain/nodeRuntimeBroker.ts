@@ -52,6 +52,7 @@ import type { LocalUpdateProcessWait } from './pluginRetirement.js';
 const DEFAULT_IDLE_TIMEOUT_MS = 2 * 60_000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const DEFAULT_START_TIMEOUT_MS = 10_000;
+const CHILD_PROXY_PREPARE_TIMEOUT_MS = 5_000;
 const PROCESS_STOP_GRACE_MS = 2_000;
 const PROCESS_STOP_WAIT_TIMEOUT_MS = PROCESS_STOP_GRACE_MS + 1_000;
 const WORKER_START_ATTEMPTS = 3;
@@ -320,7 +321,20 @@ function harnessIdentity(ghost: InstalledGhost): string {
 }
 
 function nodeInstallIdentity(ghost: InstalledGhost): string {
-  return JSON.stringify([ghost.dir, ghostInstallApprovalToken(ghost.approval), ghost.manifest.version, ghost.manifest.node]);
+  const node = ghost.manifest.node;
+  const normalized = node?.secretBindings
+    ? {
+        ...node,
+        secretBindings: node.secretBindings.map((binding) => ({
+          oauthSecret: binding.oauthSecret,
+          key: binding.key,
+          methods: binding.methods,
+          entry: binding.entry,
+          url: binding.url,
+        })),
+      }
+    : node;
+  return JSON.stringify([ghost.dir, ghostInstallApprovalToken(ghost.approval), ghost.manifest.version, normalized]);
 }
 
 interface StartingChildProcEntry {
@@ -1129,7 +1143,18 @@ export class GhostNodeRuntimeBroker {
     for (const proc of [...(this.liveProcesses.get(ghostId) ?? [])]) proc.reconcileExit?.();
   }
 
-  private readonly childReservations = new Map<string, number>();
+  private readonly childReservations = new Map<WorkerEntry, number>();
+
+  private currentChildReservations(ghostId: string): number {
+    let total = 0;
+    for (const [entry, count] of this.childReservations) {
+      if (
+        GhostNodeRuntimeBroker.instanceId(entry.ghost) === ghostId
+        && this.workers.get(GhostNodeRuntimeBroker.keyOf(ghostId, entry.entryRel)) === entry
+      ) total += count;
+    }
+    return total;
+  }
 
   private replyToWorker(entry: WorkerEntry, message: GhostNodeChildToWorkerMessage): void {
     if (!this.ownerScopeUsable(GhostNodeRuntimeBroker.instanceId(entry.ghost), entry.ownerScopeSnapshot)) return;
@@ -1177,19 +1202,65 @@ export class GhostNodeRuntimeBroker {
       fail('子进程入口必须逐字命中 ghost.json 申报清单(node.entry / node.entries)');
       return;
     }
-    const reserved = this.childReservations.get(ghostId) ?? 0;
+    const reserved = this.currentChildReservations(ghostId);
     if (this.childCountOf(ghostId) + reserved >= GHOST_NODE_MAX_CHILDREN_PER_GHOST) {
       fail(`同时在世的子进程最多 ${GHOST_NODE_MAX_CHILDREN_PER_GHOST} 个`);
       return;
     }
-    this.childReservations.set(ghostId, reserved + 1);
+    this.childReservations.set(entry, (this.childReservations.get(entry) ?? 0) + 1);
+    this.clearIdleTimer(entry);
     try {
       await this.spawnChildReserved(entry, message, ghostId);
     } finally {
-      const left = (this.childReservations.get(ghostId) ?? 1) - 1;
-      if (left <= 0) this.childReservations.delete(ghostId);
-      else this.childReservations.set(ghostId, left);
+      const left = (this.childReservations.get(entry) ?? 1) - 1;
+      if (left <= 0) this.childReservations.delete(entry);
+      else this.childReservations.set(entry, left);
+      this.scheduleIdleStop(entry);
     }
+  }
+
+  private childEntryIsApprovedHarness(ghost: InstalledGhost | null, entryRel: string): boolean {
+    if (!ghost || !ghost.enabled || ghost.approval?.state !== 'approved') return false;
+    return approvedGhostHarnesses(ghost).some(
+      (harness) => harness.protocol === 'acp' && harness.entry === entryRel,
+    );
+  }
+
+  private async resolveChildHarnessProxy(ghostId: string, entryRel: string): Promise<string | undefined> {
+    if (!this.childEntryIsApprovedHarness(this.deps.getGhost(ghostId), entryRel)) return undefined;
+    try {
+      const pendingProxy = this.deps.prepareLocalHarnessProxy?.();
+      if (!pendingProxy) return undefined;
+      const harnessProxy = await this.boundProxyPrepare(pendingProxy);
+      if (!harnessProxy) return undefined;
+      const current = this.deps.getGhost(ghostId);
+      return this.childEntryIsApprovedHarness(current, entryRel) ? harnessProxy : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private boundProxyPrepare(promise: Promise<string | undefined>): Promise<string | undefined> {
+    return new Promise((resolve) => {
+      let settled = false;
+      const timer = this.setTimer(() => {
+        if (settled) return;
+        settled = true;
+        resolve(undefined);
+      }, CHILD_PROXY_PREPARE_TIMEOUT_MS);
+      timer.unref?.();
+      promise.then((value) => {
+        if (settled) return;
+        settled = true;
+        this.clearTimer(timer);
+        resolve(value);
+      }, () => {
+        if (settled) return;
+        settled = true;
+        this.clearTimer(timer);
+        resolve(undefined);
+      });
+    });
   }
 
   private async spawnChildReserved(
@@ -1213,6 +1284,19 @@ export class GhostNodeRuntimeBroker {
       return;
     }
 
+    const harnessProxy = await this.resolveChildHarnessProxy(ghostId, message.entry);
+    const current = this.deps.getGhost(ghostId);
+    if (
+      this.workers.get(GhostNodeRuntimeBroker.keyOf(ghostId, entry.entryRel)) !== entry
+      || this.stoppedGhosts.has(ghostId)
+      || !current
+      || nodeInstallIdentity(current) !== entry.installIdentity
+      || !this.ownerScopeUsable(ghostId, entry.ownerScopeSnapshot)
+      || (message.rpcId !== undefined && !this.isLiveBoundRpc(entry, message.rpcId))
+    ) {
+      fail('插件状态已变化，子进程不再启动');
+      return;
+    }
     let proc: NodeWorkerProcess;
     try {
       proc = this.deps.spawnChildProcess(
@@ -1221,6 +1305,7 @@ export class GhostNodeRuntimeBroker {
         ghostId,
         message.args ?? [],
         entry.ghost.manifest.node?.inheritEnv === true,
+        harnessProxy,
       );
     } catch (error) {
       fail(error instanceof Error ? error.message : '子进程启动失败');

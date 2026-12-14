@@ -1140,6 +1140,9 @@ export function UserMessage({
     <div
       {...(messageClientId ? { 'data-user-msg-id': messageClientId } : {})}
       data-selection-quote-scope=""
+      data-automation-summary={collapsedAutomationRequest && !automationExpanded && !simplifiedBotConversation
+        && !hasImages && !hasFiles && !historyNotice && !pendingIndicator && !sharedAuthorName
+        && !(dispatchRoute?.selected && messageDispatchRouteMismatch(dispatchRoute)) ? '' : undefined}
       className={cn(
         'flex w-full',
         orcaCommunication || hookSource || botLetter || collapsedAutomationRequest ? 'justify-start' : 'justify-end',
@@ -1205,6 +1208,7 @@ export function UserMessage({
           <UserAgentMessage
             sender={orcaSender}
             text={displayContent}
+            followUpEvent={automationOrigin?.kind === 'session' && automationOrigin.orcaFollowUpEvent}
             hostSessionId={sessionId}
             allowPrivilegedLinks={allowPrivilegedLinks}
             footer={historyNotice}

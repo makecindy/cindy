@@ -14,21 +14,74 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { spawn } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { createInterface } from 'node:readline';
 import { runInNewContext } from 'node:vm';
 
 import ts from 'typescript';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   CINDY_BRIDGE_EXTENSION_SOURCE,
   CINDY_PI_BASH_DEFAULT_TIMEOUT_SECONDS,
   CINDY_PI_BASH_MAX_TIMEOUT_SECONDS,
 } from '../cindy-bridge-source.js';
+import { CONTROL_MARKER_KEY_FILENAME } from '../control-request-marker.js';
 import { formatPermissionDenial } from '../../shared/auto-review-decision.js';
+
+it('only exposes a signal to request an isolated worktree in the IM project query bridge', async () => {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const start = source.indexOf('const imWorktreeToken =');
+  const end = source.indexOf("pi.on('before_provider_request'", start);
+  expect(start).toBeGreaterThan(-1);
+  expect(end).toBeGreaterThan(start);
+  const compiled = ts.transpileModule(source.slice(start, end), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const registerTool = vi.fn();
+  const on = vi.fn();
+  const setActiveTools = vi.fn();
+  const env = { CINDY_PI_TURN_TOOL_POLICY: 'instance', CINDY_PI_IM_PROJECT_QUERY: '', CINDY_PI_IM_QUERY_TOOLS: '' };
+  const context = {
+    registerCindyPlanTool: vi.fn(), registerCindyQuestionTool: vi.fn(), localHostToolsOnly: false,
+    process: { env }, guestToolGate: null, toolsDisabledForTurn: () => false,
+    currentPermissionState: () => ({ reviewOnly: true }),
+    pi: { on, registerTool, setActiveTools, getActiveTools: () => ['read'] },
+  };
+  runInNewContext(compiled, { ...context });
+  expect(registerTool).not.toHaveBeenCalled();
+  env.CINDY_PI_IM_PROJECT_QUERY = '1';
+  runInNewContext(compiled, { ...context });
+  expect(registerTool).toHaveBeenCalledOnce();
+  on.mock.calls[0]![1]();
+  expect(setActiveTools).toHaveBeenCalledWith(['read', 'cindy_request_worktree']);
+  const tool = registerTool.mock.calls[0]![0];
+  const notify = vi.fn();
+  const call = (args: unknown) => tool.execute('id', args, undefined, undefined, { ui: { notify } });
+  await expect(call({ path: 'extra' })).rejects.toThrow('unavailable');
+  expect(notify).not.toHaveBeenCalled();
+  await call({});
+  expect(notify).toHaveBeenCalledWith('cindy:request-worktree:instance', 'info');
+  env.CINDY_PI_IM_QUERY_TOOLS = '1';
+  runInNewContext(compiled, { ...context });
+  const query = registerTool.mock.calls[1]![0];
+  expect(query.name).toBe('cindy_project_query');
+  const input = vi.fn(async () => JSON.stringify({ text: 'history' }));
+  const args = { operation: 'group_history', arguments_json: '{"query":"update"}' };
+  await expect(query.execute('id', args, undefined, undefined, { ui: { input } })).resolves.toMatchObject({
+    content: [{ type: 'text', text: 'history' }],
+  });
+  expect(input).toHaveBeenCalledWith('cindy:project-query:instance', JSON.stringify(args));
+  expect(context.registerCindyPlanTool).not.toHaveBeenCalled();
+  expect(context.registerCindyQuestionTool).not.toHaveBeenCalled();
+  registerTool.mockClear();
+  runInNewContext(compiled, { ...context, currentPermissionState: () => ({ reviewOnly: false }) });
+  expect(registerTool).not.toHaveBeenCalled();
+  expect(context.registerCindyPlanTool).toHaveBeenCalledWith(context.pi);
+  expect(context.registerCindyQuestionTool).toHaveBeenCalledWith(context.pi);
+});
 
 it('strips Fast control paths from shell environments without mutating the runner environment', () => {
   const source = CINDY_BRIDGE_EXTENSION_SOURCE;
@@ -554,7 +607,74 @@ function loadPackageTool(): { execute: (...args: any[]) => Promise<any> } {
   return tool;
 }
 
+function loadSubagentControlEchoFinalizer(): unknown {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const start = source.indexOf('function createSubagentControlEchoFinalizer(');
+  const end = source.indexOf('export default async function cindyBridge');
+  const helpers = ts.transpileModule(source.slice(start, end), {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const create = new Function('SUBAGENT_RUN_DIR_ENV', 'createHmac', 'readFileSync', 'path',
+    `${helpers}; return createSubagentControlEchoFinalizer;`);
+  return create('CINDY_PI_SUBAGENT_RUN_DIR', createHmac, readFileSync, path)();
+}
+
+const SUBAGENT_RUN_DIR_ENV = 'CINDY_PI_SUBAGENT_RUN_DIR';
+const RUN_KEY = '0123456789abcdef0123456789abcdef';
+const ANOTHER_RUN_KEY = 'fedcba9876543210fedcba9876543210';
+const STEER_REQUEST_ID = '3f1a2b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b';
+const markerProof = (key: string, requestId: string) => createHmac('sha256', key).update(requestId).digest('hex').slice(0, 16);
+const steeredTail = (text: string, key: string) =>
+  text + `\n<<CINDY_CONTROL_REQUEST_ID:${STEER_REQUEST_ID}:${markerProof(key, STEER_REQUEST_ID)}>>`;
+
 describe('cindy-bridge extension source', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('finalizes a steered input only inside a subagent process, after the cache recovery hook', () => {
+    const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+    expect(source).toContain('CINDY_CONTROL_REQUEST_ID');
+    expect(source).toContain(`path.join(runDir, "${CONTROL_MARKER_KEY_FILENAME}")`);
+    const guarded = source.indexOf('if (finalizeSubagentControlEcho) {');
+    const hook = source.indexOf("pi.on('message_end'", guarded);
+    expect(guarded).toBeGreaterThan(source.lastIndexOf('installCindyCacheRecovery(pi)'));
+    expect(hook).toBeGreaterThan(guarded);
+    expect(source.indexOf('registerCindyNativeProviderAdapters(pi, cacheRecovery)')).toBeGreaterThan(hook);
+    expect(source.match(/pi\.on\('message_end'/g)).toHaveLength(1);
+  });
+
+  it('leaves a marker-shaped user message untouched outside a subagent process', () => {
+    vi.stubEnv(SUBAGENT_RUN_DIR_ENV, '');
+    expect(loadSubagentControlEchoFinalizer()).toBeUndefined();
+  });
+
+  it('leaves marker-shaped text untouched when the run has no key the child bridge can read', () => {
+    const runDir = mkdtempSync(path.join(tmpdir(), 'cindy-bridge-marker-keyless-'));
+    writeFileSync(path.join(runDir, CONTROL_MARKER_KEY_FILENAME), 'not-a-key', 'utf8');
+    vi.stubEnv(SUBAGENT_RUN_DIR_ENV, runDir);
+    const finalize = loadSubagentControlEchoFinalizer() as (message: unknown) => unknown;
+    const content = steeredTail('explain this marker', RUN_KEY);
+    const message = { role: 'user', content };
+    expect(finalize(message)).toBeUndefined();
+    expect(message).toEqual({ role: 'user', content });
+    rmSync(runDir, { recursive: true, force: true });
+  });
+
+  it('finalizes only a steered input proven by this run', () => {
+    const runDir = mkdtempSync(path.join(tmpdir(), 'cindy-bridge-marker-key-'));
+    writeFileSync(path.join(runDir, CONTROL_MARKER_KEY_FILENAME), RUN_KEY + '\n', { mode: 0o600 });
+    vi.stubEnv(SUBAGENT_RUN_DIR_ENV, runDir);
+    const finalize = loadSubagentControlEchoFinalizer() as (message: unknown) => unknown;
+    expect(finalize({ role: 'user', content: steeredTail('check the billing totals', RUN_KEY) }))
+      .toEqual({ role: 'user', content: 'check the billing totals', cindyControlRequestId: STEER_REQUEST_ID });
+    const foreign = { role: 'user', content: steeredTail('explain this marker', ANOTHER_RUN_KEY) };
+    expect(finalize(foreign)).toBeUndefined();
+    expect(foreign.content).toBe(steeredTail('explain this marker', ANOTHER_RUN_KEY));
+    expect(finalize({ role: 'assistant', content: steeredTail('check the billing totals', RUN_KEY) })).toBeUndefined();
+    rmSync(runDir, { recursive: true, force: true });
+  });
+
   it.each(['failed', 'timed-out', 'unknown', 'cancelled'] as const)(
     'keeps %s diagnostics in the final Pi tool error and permits a later retry', async (outcome) => {
       const tool = loadPackageTool();

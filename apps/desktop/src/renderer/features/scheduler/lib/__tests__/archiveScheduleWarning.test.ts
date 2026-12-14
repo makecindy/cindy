@@ -47,12 +47,14 @@ vi.mock('@/features/cc-agent/hooks/workerProjectionStore', () => ({
 }));
 
 import { setCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
+import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
+  ArchiveScheduleStateError,
+  archiveWithBoundSchedules,
   archiveConfirmDescription,
   archiveDeleteScheduleWarning,
   archiveScheduleWarningMany,
   COLD_SCHEDULE_LOAD_WAIT_MS,
-  deleteBoundSchedules,
   loadActiveBoundScheduleNames,
   loadActiveBoundSchedules,
   loadConfirmedActiveBoundScheduleNames,
@@ -387,8 +389,14 @@ describe('archiveConfirmDescription', () => {
   });
 });
 
-describe('loadActiveBoundSchedules and deleteBoundSchedules', () => {
+describe('loadActiveBoundSchedules and archiveWithBoundSchedules', () => {
   const deleteLocal = vi.fn();
+  const getLocal = vi.fn();
+  const pauseLocal = vi.fn();
+  const resumeLocal = vi.fn();
+  const selected = { id: 'local-1', name: 'Local 1', targetSessionId: 'task', deviceId: null, deletable: true };
+  const active = { ...selected, source: 'user', status: 'active', createdAt: 10, updatedAt: 10 };
+  const paused = { ...active, status: 'paused', updatedAt: 20 };
 
   beforeEach(() => {
     __resetBindingMemoForTest();
@@ -405,11 +413,14 @@ describe('loadActiveBoundSchedules and deleteBoundSchedules', () => {
     mocks.invoke.mockReset().mockResolvedValue([]);
     mocks.listWorkersByLead.mockReset().mockResolvedValue([]);
     deleteLocal.mockReset().mockResolvedValue(undefined);
+    getLocal.mockReset().mockResolvedValueOnce(active).mockResolvedValue(paused);
+    pauseLocal.mockReset().mockResolvedValue(paused);
+    resumeLocal.mockReset().mockResolvedValue(undefined);
     vi.stubGlobal('window', {
       electronAPI: {
         deviceLink: { invoke: mocks.invoke },
         localDb: { orcaWorkflows: { listWorkersByLead: mocks.listWorkersByLead } },
-        maker: { schedule: { delete: deleteLocal } },
+        maker: { schedule: { get: getLocal, pause: pauseLocal, resume: resumeLocal, delete: deleteLocal } },
       },
     });
   });
@@ -425,10 +436,10 @@ describe('loadActiveBoundSchedules and deleteBoundSchedules', () => {
     const result = await loadActiveBoundSchedules([{ id: 'task' }]);
 
     expect(result.get('task')).toEqual([
-      { id: 'u1', name: 'PR #1', deviceId: null, deletable: true },
-      { id: 'p1', name: 'Repo Lint', deviceId: null, deletable: false },
-      { id: 'b1', name: 'Bot Check', deviceId: null, deletable: false },
-      { id: 'x1', name: 'Unknown Local', deviceId: null, deletable: false },
+      { id: 'u1', name: 'PR #1', deviceId: null, targetSessionId: 'task', deletable: true },
+      { id: 'p1', name: 'Repo Lint', deviceId: null, targetSessionId: 'task', deletable: false },
+      { id: 'b1', name: 'Bot Check', deviceId: null, targetSessionId: 'task', deletable: false },
+      { id: 'x1', name: 'Unknown Local', deviceId: null, targetSessionId: 'task', deletable: false },
     ]);
   });
 
@@ -441,9 +452,9 @@ describe('loadActiveBoundSchedules and deleteBoundSchedules', () => {
 
     const fresh = await loadActiveBoundSchedules([{ id: 'r-task', deviceLinkDeviceId: 'mac-2' }]);
     expect(fresh.get('r-task')).toEqual([
-      { id: 'ru', name: 'Remote PR', deviceId: 'mac-2', deletable: true },
-      { id: 'rp', name: 'Remote Repo', deviceId: 'mac-2', deletable: false },
-      { id: 'rl', name: 'Legacy Remote', deviceId: 'mac-2', deletable: false },
+      { id: 'ru', name: 'Remote PR', deviceId: 'mac-2', targetSessionId: 'r-task', deletable: true },
+      { id: 'rp', name: 'Remote Repo', deviceId: 'mac-2', targetSessionId: 'r-task', deletable: false },
+      { id: 'rl', name: 'Legacy Remote', deviceId: 'mac-2', targetSessionId: 'r-task', deletable: false },
     ]);
 
     mocks.invoke.mockRejectedValueOnce(new Error('offline'));
@@ -455,36 +466,97 @@ describe('loadActiveBoundSchedules and deleteBoundSchedules', () => {
 
     const mirrored = await loadActiveBoundSchedules([{ id: 'r-task', deviceLinkDeviceId: 'mac-2' }]);
     expect(mirrored.get('r-task')).toEqual([
-      { id: 'mu', name: 'Mirrored User', deviceId: 'mac-2', deletable: true },
-      { id: 'mp', name: 'Mirrored Project', deviceId: 'mac-2', deletable: false },
-      { id: 'ml', name: 'Mirrored Legacy', deviceId: 'mac-2', deletable: false },
+      { id: 'mu', name: 'Mirrored User', deviceId: 'mac-2', targetSessionId: 'r-task', deletable: true },
+      { id: 'mp', name: 'Mirrored Project', deviceId: 'mac-2', targetSessionId: 'r-task', deletable: false },
+      { id: 'ml', name: 'Mirrored Legacy', deviceId: 'mac-2', targetSessionId: 'r-task', deletable: false },
     ]);
   });
 
   it('按本机/远程归属删除勾选自动化，跳过 project 项，幂等忽略已不存在，并汇总失败项', async () => {
-    deleteLocal
-      .mockResolvedValueOnce(undefined)
-      .mockRejectedValueOnce(new Error('Schedule not found: local-gone'));
-    mocks.invoke
-      .mockResolvedValueOnce(undefined)
-      .mockRejectedValueOnce(new Error('device offline'));
-
-    const outcome = await deleteBoundSchedules([
-      { id: 'local-1', name: 'Local 1', deviceId: null, deletable: true },
-      { id: 'local-gone', name: 'Already Gone', deviceId: null, deletable: true },
+    const remote = { ...selected, id: 'remote-1', deviceId: 'mac-2', targetSessionId: 'worker' };
+    const missing = { ...selected, id: 'local-gone' };
+    const remoteFail = { ...remote, id: 'remote-fail' };
+    getLocal.mockResolvedValueOnce({ ...active, ...missing })
+      .mockResolvedValueOnce(paused).mockResolvedValueOnce({ ...paused, ...missing });
+    pauseLocal.mockResolvedValueOnce(paused).mockResolvedValueOnce({ ...paused, ...missing });
+    deleteLocal.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('Schedule not found: local-gone'));
+    const remotePaused = new Set<string>();
+    mocks.invoke.mockImplementation(async (_deviceId: string, channel: string, [id]: [string]) => {
+      if (channel === 'maker:schedule:pause') remotePaused.add(id);
+      if (channel === 'maker:schedule:delete' && id === remoteFail.id) throw new Error('device offline');
+      return { ...(remotePaused.has(id) ? paused : active), ...remote, id };
+    });
+    const outcome = await archiveWithBoundSchedules([
+      selected, selected, missing,
       { id: 'proj-1', name: 'Repo Config', deviceId: null, deletable: false },
-      { id: 'remote-1', name: 'Remote OK', deviceId: 'mac-2', deletable: true },
-      { id: 'remote-fail', name: 'Remote Fail', deviceId: 'mac-2', deletable: true },
-    ]);
+      remote, remoteFail,
+    ], getDataOwnerGeneration(), async () => 'archived');
 
+    expect(pauseLocal).toHaveBeenCalledTimes(2);
     expect(deleteLocal).toHaveBeenCalledTimes(2);
     expect(deleteLocal).toHaveBeenNthCalledWith(1, 'local-1');
     expect(deleteLocal).toHaveBeenNthCalledWith(2, 'local-gone');
-    expect(mocks.invoke).toHaveBeenCalledTimes(2);
-    expect(mocks.invoke).toHaveBeenNthCalledWith(1, 'mac-2', 'maker:schedule:delete', ['remote-1']);
-    expect(mocks.invoke).toHaveBeenNthCalledWith(2, 'mac-2', 'maker:schedule:delete', ['remote-fail']);
-    expect(outcome.deleted.map((s) => s.id)).toEqual(['local-1', 'local-gone', 'remote-1']);
-    expect(outcome.failed.map((s) => s.id)).toEqual(['remote-fail']);
+    expect(mocks.invoke.mock.calls.filter(([, channel]) => channel === 'maker:schedule:delete')).toEqual([
+      ['mac-2', 'maker:schedule:delete', ['remote-1']],
+      ['mac-2', 'maker:schedule:delete', ['remote-fail']],
+    ]);
+    expect(outcome).toEqual({ value: 'archived', failed: [remoteFail] });
+    expect(resumeLocal).not.toHaveBeenCalled();
+  });
+
+  it('另一台设备无法暂停时，不写归档，按原先暂停的版本恢复已暂停项', async () => {
+    const write = vi.fn();
+    mocks.invoke.mockResolvedValueOnce(active).mockRejectedValueOnce(new Error('offline'));
+    await expect(archiveWithBoundSchedules(
+      [selected, { ...selected, deviceId: 'mac-2' }], getDataOwnerGeneration(), write,
+    )).rejects.toBeInstanceOf(ArchiveScheduleStateError);
+    expect(write).not.toHaveBeenCalled();
+    expect(resumeLocal).toHaveBeenCalledWith(selected.id, paused);
+    expect(deleteLocal).not.toHaveBeenCalled();
+  });
+
+  it.each([{ status: 'paused' }, { targetSessionId: 'another' }, { source: 'project' }])(
+    '确认期间自动化已改变时不暂停或删除 %o', async change => {
+      getLocal.mockReset().mockResolvedValue({ ...active, ...change });
+      const write = vi.fn();
+      await expect(archiveWithBoundSchedules([selected], getDataOwnerGeneration(), write))
+        .rejects.toBeInstanceOf(ArchiveScheduleStateError);
+      expect(write).not.toHaveBeenCalled();
+      expect(pauseLocal).not.toHaveBeenCalled();
+      expect(deleteLocal).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([{ status: 'active' }, { updatedAt: 21 }, { targetSessionId: 'another' }])(
+    '归档写入期间用户已改动的自动化不再删除 %o', async change => {
+      getLocal.mockResolvedValueOnce({ ...paused, ...change });
+      const outcome = await archiveWithBoundSchedules([selected], getDataOwnerGeneration(), async () => 'ok');
+      expect(outcome).toEqual({ value: 'ok', failed: [selected] });
+      expect(deleteLocal).not.toHaveBeenCalled();
+      expect(resumeLocal).not.toHaveBeenCalled();
+    },
+  );
+
+  it('账号切换后不在新账号下执行暂停、归档或删除', async () => {
+    const write = vi.fn();
+    getLocal.mockReset().mockImplementationOnce(async () => {
+      setDataOwnerGeneration(null);
+      return active;
+    });
+    await expect(archiveWithBoundSchedules([selected], getDataOwnerGeneration(), write))
+      .rejects.toBeInstanceOf(ArchiveScheduleStateError);
+    expect(pauseLocal).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+    expect(deleteLocal).not.toHaveBeenCalled();
+  });
+
+  it('归档失败后受保护的恢复失败时，不再强行恢复', async () => {
+    resumeLocal.mockRejectedValueOnce(new Error('Schedule changed'));
+    await expect(archiveWithBoundSchedules([selected], getDataOwnerGeneration(), async () => {
+      throw new Error('archive failed');
+    })).rejects.toBeInstanceOf(ArchiveScheduleStateError);
+    expect(resumeLocal).toHaveBeenCalledExactlyOnceWith(selected.id, paused);
+    expect(deleteLocal).not.toHaveBeenCalled();
   });
 
   it('archiveDeleteScheduleWarning 在空列表返回空串，非空时格式化自动化名称', () => {

@@ -327,10 +327,7 @@ export class PiRpcProcess {
   private recordEventFrameDiagnostics(event: PiRpcEvent): void {
     const type = sanitizeFrameLabel(event.type);
     if (type === 'agent_start' && this.eventFrameCounts.size > 0) {
-      this.logger.info('pi rpc turn frame histogram (no agent_settled)', {
-        frames: Object.fromEntries(this.eventFrameCounts),
-      });
-      this.eventFrameCounts.clear();
+      this.flushUnsettledFrameDiagnostics();
     }
     if (type === 'agent_start') {
       this.recentStderrKinds.length = 0;
@@ -380,23 +377,39 @@ export class PiRpcProcess {
         frames: Object.fromEntries(this.eventFrameCounts),
       });
       this.eventFrameCounts.clear();
+      this.assistantReplyAfterToolResultOpen = false;
+      this.recentStderrKinds.length = 0;
     }
+  }
+
+  private unsettledToolCallCount(): number {
+    return Math.max(
+      0,
+      (this.eventFrameCounts.get('tool_execution_start') ?? 0)
+        - (this.eventFrameCounts.get('tool_execution_end') ?? 0),
+    );
   }
 
   private describeUnsettledExit(): string | undefined {
     if (!this.eventFrameCounts.has('agent_start')) return undefined;
-    const reply = this.assistantReplyAfterToolResultOpen
-      ? 'A tool result was received. The following assistant reply was interrupted. '
-      : '';
-    return `${reply}Exit cause unknown. Pi stderr: ${this.recentStderrKinds.join(', ') || 'none observed'}`;
+    const phase = this.unsettledToolCallCount() > 0
+      ? 'Interrupted during tool execution before receiving a tool completion receipt (execution outcome unknown). '
+      : this.assistantReplyAfterToolResultOpen
+        ? 'A tool result was received. The following assistant reply was interrupted. '
+        : '';
+    return `${phase}Exit cause unknown. Pi stderr: ${this.recentStderrKinds.join(', ') || 'none observed'}`;
   }
 
   private flushUnsettledFrameDiagnostics(): void {
     if (this.eventFrameCounts.size === 0) return;
+    const unsettledToolCalls = this.unsettledToolCallCount();
     this.logger.info('pi rpc turn frame histogram (no agent_settled)', {
       frames: Object.fromEntries(this.eventFrameCounts),
+      ...(unsettledToolCalls > 0 ? { unsettledToolCalls } : {}),
     });
     this.eventFrameCounts.clear();
+    this.assistantReplyAfterToolResultOpen = false;
+    this.recentStderrKinds.length = 0;
   }
 
   private failOversizedPending(): void {

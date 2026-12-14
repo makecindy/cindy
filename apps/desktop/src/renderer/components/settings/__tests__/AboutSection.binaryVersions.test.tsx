@@ -258,6 +258,34 @@ describe('AboutSection agent binary versions', () => {
     expect(screen.getByRole('menuitem', { name: /harnessUpdateButton Codex.*1\.1\.0/ }).getAttribute('aria-disabled')).toBe('true');
   });
 
+  it('applies a hot-updated harness in place without opening a restart confirmation', async () => {
+    let codexVersion = '1.0.0';
+    getBinaryVersion.mockImplementation((kind: 'claude-code' | 'codex', options?: { checkLatest?: boolean }) => {
+      const local = { kind, binaryPath: `/${kind}/${codexVersion}`, version: kind === 'codex' ? codexVersion : '1.0.0', latestCheckFailed: false };
+      if (!options?.checkLatest || kind !== 'codex') return Promise.resolve({ ...local, latestVersion: null, updateAvailable: false });
+      return Promise.resolve({
+        ...local,
+        latestVersion: '1.1.0',
+        updateAvailable: codexVersion !== '1.1.0',
+      });
+    });
+    prepareHarnessUpdate.mockImplementationOnce(async () => {
+      codexVersion = '1.1.0';
+      return { ready: true, applied: true };
+    });
+
+    renderRows();
+    await screen.findByText('settings.about.harnessUpdateAvailable');
+    await openMenu('Codex');
+
+    fireEvent.click(screen.getByRole('menuitem', { name: /harnessUpdateButton Codex/ }));
+    await waitFor(() => expect(screen.getByText('1.1.0')).toBeTruthy());
+    expect(prepareHarnessUpdate).toHaveBeenCalledExactlyOnceWith('codex', '1.1.0');
+    expect(screen.queryByText('settings.about.harnessUpdateDescription Codex')).toBeNull();
+    expect(anyActivityBlockingRelaunch).not.toHaveBeenCalled();
+    expect(relaunchForHarnessUpdate).not.toHaveBeenCalled();
+  });
+
   it('requires confirmation and relaunches only for the confirmed harness', async () => {
     mockOnline({ codex: { ...CODEX_UPDATE, latestVersion: 'v1.1.0' } });
     relaunchForHarnessUpdate.mockResolvedValue({ accepted: true });
