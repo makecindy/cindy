@@ -265,6 +265,7 @@ import { isBlockingConnectionIssue, isOptimisticConnectionError, resolveConnecti
 import { QuietSyncIndicator } from '@/components/QuietSyncIndicator';
 import { runIndependentSnapshotReads } from '@/device-link/sessionSnapshotSingleFlight';
 import { revokedDevicesStore, useRevokedDevices } from '@/device-link/revokedDevicesStore';
+import { getSelfHostedRelayRouteGeneration } from '@/device-link/selfHostedRelayRouting';
 import { useUnresponsiveDevices } from '@/device-link/unresponsiveDevicesStore';
 import {
   applyRemoteScheduleTimingsToIndex,
@@ -371,6 +372,7 @@ import {
   scheduleHomeListSnapshotPersist,
 } from '@/session/mobileHomeListCache';
 import { startBoundedStartupRead } from '@/session/mobileHomeStartup';
+import { restoreHomeListAfterSync } from '@/session/homeListRestore';
 import {
   createHomeHydrateRerunTracker,
   diffHomeDeviceSyncScope,
@@ -785,6 +787,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const lastPresenceSnapshotProcessedRef = useRef<PresenceSnapshot | null>(null);
   const lastPresenceBatchProcessedRef = useRef<readonly PresenceSnapshot[] | null>(null);
   const lastSyncedAtRef = useRef<number | null>(null);
+  const homeCacheDirectoryRef = useRef<readonly DeviceView[]>([]);
   const [devices, setDevices] = useState<DeviceView[]>([]);
   const [directoryAuthoritative, setDirectoryAuthoritative] = useState(false);
   const [deviceRosterState, setDeviceRosterState] = useState<HomeDeviceRosterState>('none');
@@ -1072,6 +1075,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     lastPresenceSnapshotProcessedRef.current = null;
     lastPresenceBatchProcessedRef.current = null;
     lastSyncedAtRef.current = null;
+    homeCacheDirectoryRef.current = [];
     restoredSelectionUnvalidatedRef.current = false;
     retryingDeviceIdsRef.current.clear();
     projectOrderFetchFenceRef.current = createProjectOrderFetchFence();
@@ -1764,7 +1768,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       homeDeviceRosterPublisher.claim(accountGenerationAtStart, HOME_LIST_SUBSCRIPTION_OWNER);
       deviceRosterStateRef.current = nextRosterState;
       setDevices(serverDevices);
-      setDirectoryAuthoritative(directoryComplete && res.accountDirectory === true);
+      const authoritative = directoryComplete && res.accountDirectory === true;
+      homeCacheDirectoryRef.current = authoritative ? res.devices : [];
+      setDirectoryAuthoritative(authoritative);
       setDeviceRosterState(nextRosterState);
       setDeviceConnectionStates((current) => pruneHomeDeviceConnectionStates(
         current,
@@ -1929,17 +1935,33 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     };
     const offOfflineIntents = subscribeMobileOfflineInboxIntents(replayReadyDevices);
     void hydrateMobileOfflineInboxIntents(homeCacheUserId).then(replayReadyDevices);
+    const owner = getMobileAuthOwner();
+    const route = getSelfHostedRelayRouteGeneration();
+    const rosterVersionAtRead = rosterVersionRef.current;
     const read = startBoundedStartupRead(
       getCachedHomeListState(homeCacheUserId),
       { devices: [], displayOrder: null },
     );
     const applySnapshot = async (snapshot: Awaited<ReturnType<typeof getCachedHomeListState>>) => {
-      await syncInFlightRef.current;
+      while (syncInFlightRef.current && !cancelled) await syncInFlightRef.current;
       if (
         cancelled
         || homeAccountGenerationRef.current !== expectedAccountGeneration
-        || lastSyncedAtRef.current !== null
+        || owner.accountId !== homeCacheUserId || !isMobileAuthOwnerCurrent(owner)
+        || getSelfHostedRelayRouteGeneration() !== route
+        || rosterVersionRef.current !== rosterVersionAtRead
+        || observeDirectoryBudgetExpiry(directoryBudgetRef.current)
       ) return;
+      if (lastSyncedAtRef.current !== null) {
+        if (deviceRosterStateRef.current !== 'complete') return;
+        const policy = homeDeviceRosterPublisher.canPublish(
+          accountGeneration, HOME_LIST_SUBSCRIPTION_OWNER, deviceRosterStateRef.current, devicesRef.current.length,
+        );
+        if (!policy.publishIdentity) return;
+        restoreHomeListAfterSync(homeCacheUserId, snapshot, homeCacheDirectoryRef.current, devicesRef.current);
+        return;
+      }
+      if (deviceRosterStateRef.current === 'cleared') return;
       setDisplayOrderSeed(snapshot.displayOrder);
       for (const device of snapshot.devices) {
         if (device.projectAliases) hydrateRemoteProjectAliases(homeCacheUserId, device.deviceId, device.projectAliases);
@@ -1948,10 +1970,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     };
     void read.initial
       .then(async (initial) => {
-        await applySnapshot(initial.value);
-        if (initial.timedOut) void read.completion.then((late) => {
-          if (late.ok) void applySnapshot(late.value);
-        });
+        if (!initial.timedOut) return applySnapshot(initial.value);
+        void read.completion.then(late => late.ok ? applySnapshot(late.value) : undefined).catch(() => undefined);
       })
       .catch(() => undefined)
       .finally(() => {
@@ -1963,7 +1983,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       cancelled = true;
       offOfflineIntents();
     };
-  }, [accountGeneration, homeCacheUserId, triggerOfflineInboxReplayForDevice, updateDeviceConnectionState]);
+  }, [HOME_LIST_SUBSCRIPTION_OWNER, accountGeneration, homeCacheUserId, triggerOfflineInboxReplayForDevice, updateDeviceConnectionState]);
 
   useEffect(() => {
     let cancelled = false;
