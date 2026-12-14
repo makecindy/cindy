@@ -298,7 +298,7 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
         } : null, selection.modelAgentKind, selection.modelAgentDeviceId === undefined
           ? undefined : selection.modelAgentDeviceId || null, selection.providerId);
       },
-      notifyForcedFailure: async ({ scheduleId, runId, errorMsg }) => {
+      notifyForcedFailure: async ({ scheduleId, runId, errorMsg, autoPaused }) => {
         const schedule = await storage.get(scheduleId);
         if (!schedule) return;
         const run = (await storage.listRuns(scheduleId, 20)).find((r) => r.id === runId);
@@ -307,6 +307,7 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
           runId,
           errorMsg,
           run,
+          ...(autoPaused ? { autoPaused: true } : {}),
           now: Date.now(),
           notifier,
           touchUserSendInDb: runtime.touchUserSendInDb,
@@ -354,13 +355,18 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
   async function resumeInterruptedScheduleRun(
     sessionId: string,
     enqueuePrompt: SchedulerQueueDeps['enqueuePrompt'],
+    expectedRunId?: string,
   ) {
     const runner = _promptRunner;
     if (!_scheduler || !runner) return null;
     const continuation = withPluginAutomationHost({
       fire: (schedule, ctx) => runner.fireManualContinuation(schedule, ctx, enqueuePrompt),
     }, runtime.automationAccount);
-    return _scheduler.resumeInterruptedRun(sessionId, runtime.wrapInterruptedRunner?.(continuation) ?? continuation);
+    return _scheduler.resumeInterruptedRun(sessionId, runtime.wrapInterruptedRunner?.(continuation) ?? continuation, expectedRunId);
+  }
+
+  async function canPrecheckBusyPrWatch(schedule: Schedule): Promise<boolean> {
+    return await _promptRunner?.canPrecheckBusyPrWatch(schedule) ?? false;
   }
 
   function getSchedulerIfInitialized(): Scheduler | null {
@@ -411,5 +417,5 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
     _storage = null;
     _loader = null;
   }
-  return { startScheduler, resumeInterruptedScheduleRun, getSchedulerIfInitialized, getScheduler, getScheduleStorage, getScheduleStorageIfInitialized, getProjectAutomationLoader, resetScheduler };
+  return { startScheduler, resumeInterruptedScheduleRun, canPrecheckBusyPrWatch, getSchedulerIfInitialized, getScheduler, getScheduleStorage, getScheduleStorageIfInitialized, getProjectAutomationLoader, resetScheduler };
 }

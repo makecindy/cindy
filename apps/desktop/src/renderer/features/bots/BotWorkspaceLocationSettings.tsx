@@ -74,7 +74,14 @@ function badgeMetaForStatus(status: WorkspaceMigrationStatus): {
   Icon: LucideIcon;
   textClass: string;
 } {
-  if (status.phase === 'completed' && (status.currentTarget || !status.workspaceAvailable)) {
+  const cancelledWithAvailableTarget =
+    status.phase === 'cancelled' &&
+    Boolean(status.currentTarget) &&
+    status.workspaceAvailable;
+  if (
+    cancelledWithAvailableTarget ||
+    (status.phase === 'completed' && (status.currentTarget || !status.workspaceAvailable))
+  ) {
     return status.workspaceAvailable
       ? {
           key: 'bots.homeFolder.workspaceLocation.status.moved',

@@ -1,3 +1,8 @@
+import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
+import { runRegisteredProject } from './import-project-dispatch.js';
+import { readAtResourceRootGrants } from '../../../desktop/src/main/projectDirectoryStore.js';
+import { currentTemplateWrite, type TemplateAuthority } from '../../../desktop/src/main/maker-ipc/scheduleTemplateCreateCore.js';
+import { listRegisteredProjectPaths } from '../../../desktop/src/main/localDb/ipc/recentWorkdirsCore.js';
 import { requireString } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { localFeishuDeliveryStatus, scheduledFeishuTarget } from '../../../desktop/src/main/scheduler-host/feishuDelivery.js';
 import {
@@ -23,7 +28,7 @@ import { resolveTeammateScheduleModel } from '../../../desktop/src/main/schedule
 import { withTeammateHomeGuard, type TeammateProjectHomeCheck } from '../../../desktop/src/main/scheduler-host/teammateHomeGuard.js';
 import { FeishuScheduleStorage as DrizzleScheduleStorage } from '../../../desktop/src/main/scheduler-host/feishuScheduleStorage.js';
 import { projectForNewTask } from '../../../desktop/src/main/mcp-integrations/projectManagementCore.js';
-import { createScheduleGroupDeliveryWindowOperations, createScheduleOperations, rewrapSchedulerError, subscribeSchedulerEvents, type ScheduleServices } from '../../../desktop/src/main/maker-ipc/scheduleOperationsCore.js';
+import { createFromScheduleTemplate, createScheduleGroupDeliveryWindowOperations, createScheduleOperations, rewrapSchedulerError, subscribeSchedulerEvents, type ScheduleServices } from '../../../desktop/src/main/maker-ipc/scheduleOperationsCore.js';
 import { resolveSessionRuntimeAxes } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.js';
 import { resolveScheduledModelSelection, type ScheduledModelSelection } from '../../../desktop/src/main/maker-ipc/scheduledModelSelection.js';
 import { buildAiModelGroupDiscovery } from '../../../desktop/src/main/model-groups/aiDiscovery.js';
@@ -89,9 +94,11 @@ export interface HostSchedulerPorts extends TaskPorts {
   broadcastSessionPatched: ConstructorParameters<typeof DrizzleScheduleStorage>[1];
   publish(event: SchedulerEvent): void;
   logger: SchedulerHostStartDeps['logger'];
-  quietArchive: Omit<Parameters<typeof createHostQuietRunArchive>[0], 'assertOwner'>;
+  quietArchive: Omit<Parameters<typeof createHostQuietRunArchive>[0], 'assertOwner' | 'hasInflightScheduledRun'>;
   schedulerQueue(): NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['schedulerQueue']>;
   modelGroupStart: NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['modelGroupStart']>;
+  resolveBoundModelGroup: NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['resolveBoundModelGroup']>;
+  commitBoundModelGroupDecision: NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['commitBoundModelGroupDecision']>;
   applyPiModelSelectionUnderLock(assertWritable: () => void, ...args: Parameters<ApplyPiModelSelection>): ReturnType<ApplyPiModelSelection>;
   readAutoReviewHistory: NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['readAutoReviewHistory']>;
   prepareBoundTaskForSend?(sessionId: string, options: {
@@ -158,6 +165,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
   };
   let isRunSilenced = (_runId: string): boolean => false;
   let isRunQuietFailure = (_runId: string): boolean => false;
+  let hasInflightRunForSession = (_sessionId: string, _excludeRunId?: string): boolean => false;
   class ProfileHeldBeforeSession extends ScheduledFireDeferredError {}
   const i18n = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
   const { terminalErrorText } = createTurnRetryNotices(
@@ -231,7 +239,8 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         const local = schedule.notify.desktop
           ? { ...schedule, notify: { ...schedule.notify, desktop: false } }
           : schedule;
-        return guarded.fire(local, ctx);
+        if (isTeammateProjectPath(schedule.workingDir)) return guarded.fire(local, ctx);
+        return runRegisteredProject(host.getSchedulerIfInitialized(), runner, local, ctx) ?? runner.fire(local, ctx);
       },
     };
   }
@@ -239,7 +248,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     createStorage(db) {
       const assertOwner = captureScheduledOwnerGuard();
       const storage = new DrizzleScheduleStorage(
-        () => guardDrizzleWriteSession(db(), assertScheduleWriteAdmitted),
+        () => guardDrizzleWriteSession(db(), () => { assertScheduleWriteAdmitted(); currentTemplateWrite()?.(); }),
         (...args) => {
           try { assertOwner(); } catch { return; }
           ports.broadcastSessionPatched(...args);
@@ -249,6 +258,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         () => {
           assertOwner();
           assertScheduleFileCleanupAdmitted();
+          currentTemplateWrite()?.();
           const held = ports.profileHold();
           if (held) throw holdError(held);
         },
@@ -311,6 +321,8 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           ...deps,
           hookEnv: buildHostScheduleHookEnv,
           modelGroupStart: ports.modelGroupStart,
+          resolveBoundModelGroup: (request) => ports.resolveBoundModelGroup(request),
+          commitBoundModelGroupDecision: (decisionId) => ports.commitBoundModelGroupDecision(decisionId),
           ...(ports.recoverBoundModelGroup ? {
             recoverBoundModelGroup: (sessionId: string, modelGroupId: string, signal?: AbortSignal) => {
               assertFireWritable();
@@ -491,6 +503,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           ...ports.quietArchive,
           assertOwner,
           isProfileHeld: () => Boolean(ports.profileHold()),
+          hasInflightScheduledRun: (id, excludeRunId) => hasInflightRunForSession(id, excludeRunId),
           afterDeleteUnused: async id => {
             await releaseCancelledScheduledWorktree(id).catch(error => {
               ports.logger.warn?.('[scheduler-host] release unused scheduled worktree failed (non-fatal)', {
@@ -573,6 +586,8 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
   });
   isRunSilenced = runId => host.getSchedulerIfInitialized()?.isRunSilenced(runId) ?? false;
   isRunQuietFailure = runId => host.getSchedulerIfInitialized()?.isRunQuietFailure(runId) ?? false;
+  hasInflightRunForSession = (sessionId, excludeRunId) =>
+    host.getSchedulerIfInitialized()?.hasInflightRunForSession(sessionId, excludeRunId) ?? false;
 
   function getScheduler() {
     const scheduler = host.getScheduler();
@@ -730,6 +745,21 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
 
   return {
     operations,
+    createFromTemplate(raw: unknown, authority: TemplateAuthority) {
+      const scheduler = host.getSchedulerIfInitialized();
+      const hold = ports.profileHoldGeneration?.();
+      const check = () => {
+        authority.check();
+        assertActive();
+        if (!scheduler || scheduler !== host.getSchedulerIfInitialized() || ports.profileHoldGeneration?.() !== hold)
+          throwIpcError('PRECONDITION_FAILED', 'Scheduler authority changed');
+      };
+      return createFromScheduleTemplate(raw, { check, deliver: authority.deliver },
+        {
+          projects: listRegisteredProjectPaths, session: getSessionRowSnapshotStrict,
+          projectIdentity: dir => readAtResourceRootGrants([dir]).find(grant => !grant.attachmentScope)?.root,
+        }, createWithScheduler(true), supportsScheduleDesktopNotification);
+    },
     localOperations,
     localWriteOperations,
     supportsProjectAutomation(): boolean {
@@ -738,6 +768,10 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     deleteCompanionProjectSchedules(...args: Parameters<ReturnType<typeof host.getProjectAutomationLoader>['deleteProjectSchedules']>) {
       assertActive();
       return host.getProjectAutomationLoader().deleteProjectSchedules(...args);
+    },
+    migrateCompanionProjectSchedules(...args: Parameters<ReturnType<typeof host.getProjectAutomationLoader>['migrateProjectSchedules']>) {
+      assertActive();
+      return host.getProjectAutomationLoader().migrateProjectSchedules(...args);
     },
     companionAutomationLoader() {
       const loader = host.getProjectAutomationLoader();
@@ -781,6 +815,8 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     },
     beginStop() { stopping = true; },
     maintenanceActiveCount: () => host.getSchedulerIfInitialized()?.listInflightRunIds().length ?? null,
+    hasInflightRunForSession: (sessionId: string, excludeRunId?: string) =>
+      hasInflightRunForSession(sessionId, excludeRunId),
     hasRunningRuns(): Promise<boolean> {
       return readUpdateRelaunchScheduleBusy(host.getScheduleStorageIfInitialized());
     },

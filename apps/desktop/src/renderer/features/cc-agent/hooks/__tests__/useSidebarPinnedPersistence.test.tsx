@@ -136,7 +136,7 @@ it('restores separate sidebar filters across mode switches, resets and remounts'
     view.result.current.setHideAutomations(true);
   });
   const ordinary = { projects: ['local:/ordinary'], creators: ['teammate-a'], vendor: ['pi'], lastActivity: '30d', hideAutomations: true };
-  const defaults = { projects: 'all', creators: 'none', vendor: 'all', lastActivity: 'all', hideAutomations: false };
+  const defaults = { projects: 'all', creators: 'all', vendor: 'all', lastActivity: 'all', hideAutomations: false };
   const resetButStillHiding = { ...defaults, hideAutomations: true };
   act(() => mode.result.current.setMode('inbox'));
   expect(view.result.current).toMatchObject(defaults);
@@ -157,9 +157,9 @@ it('restores separate sidebar filters across mode switches, resets and remounts'
   act(() => mode.result.current.setMode('inbox'));
   expect(reopened.result.current).toMatchObject(inbox);
   act(() => reopened.result.current.resetContentFilters());
-  expect(reopened.result.current).toMatchObject(resetButStillHiding);
+  expect(reopened.result.current).toMatchObject({ ...resetButStillHiding, creators: 'none' });
   act(() => mode.result.current.setMode('tasks'));
-  expect(reopened.result.current).toMatchObject({ ...resetButStillHiding, creators: 'all' });
+  expect(reopened.result.current).toMatchObject(resetButStillHiding);
 });
 
 it.each(['tasks', 'inbox'] as const)('cleans each mode independently when starting in %s', (initialMode) => {

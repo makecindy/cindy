@@ -50,7 +50,7 @@ const recents = createOverrideSettingsFile<{ byOwner: Record<string, string[]> }
   logLoadedValue: false,
 });
 
-export async function rememberWorkerProject(directory: string, owner: string): Promise<void> {
+export async function rememberWorkerProject(directory: string, owner: string, assertWritable?: () => void): Promise<void> {
   await recents.updateAtomic(({ value }) => {
     const seen = new Set<string>();
     return {
@@ -66,7 +66,7 @@ export async function rememberWorkerProject(directory: string, owner: string): P
           .slice(0, 10),
       },
     };
-  });
+  }, { assertWritable });
 }
 
 const contextDependencies: WorkerProjectContextDependencies = {

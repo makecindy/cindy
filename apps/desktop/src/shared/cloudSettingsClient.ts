@@ -79,11 +79,6 @@ export interface CloudSettingsRendererApi {
   instanceClaim(input: {
     another?: true;
   }): Promise<import('./cloudInstanceControl').CloudInstanceView[]>;
-  instanceInitialize(input: { deviceId: string }): Promise<void>;
-  instanceLoginStart(input: { deviceId: string }): Promise<import('./cloudInstanceLogin').CloudInstanceLoginView>;
-  instanceLoginDispatch(input: z.infer<typeof import('./cloudInstanceLogin').cloudLoginDispatchSchema>): Promise<import('./cloudInstanceLogin').CloudInstanceLoginView>;
-  instanceLoginPoll(input: { handle: string }): Promise<import('./cloudInstanceLogin').CloudInstanceLoginView>;
-  instanceLoginClose(input: { handle: string }): Promise<void>;
   instanceRead(input: {
     deviceId: string;
   }): Promise<import('./cloudInstanceControl').CloudInstanceView>;

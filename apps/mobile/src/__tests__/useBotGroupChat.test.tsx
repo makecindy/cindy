@@ -21,8 +21,16 @@ vi.mock('expo-router', async () => { const { useEffect } = await import('react')
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'zh-CN' } }) }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ user: { id: 'owner' }, accountGeneration: h.accountGeneration }) }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => h.link }));
+vi.mock('@/session/remoteReadReplay', () => ({
+  getMobilePendingRemoteReadDevices: () => [],
+  publishMobileReplayedScheduleReads: vi.fn(),
+  replayMobilePendingRemoteReadsForDevice: vi.fn(async () => {}),
+  subscribeMobileRemoteReadsQueued: () => () => {},
+}));
+vi.mock('@/session/scheduleIndex', () => ({ invalidateScheduleIndexForDevice: vi.fn(), loadSharedSessionScheduleIndex: vi.fn() }));
 vi.mock('@/chat/useChatServer', () => ({ useChatServerGroup: () => ({ isListHidden: () => false, acceptListState: async () => {}, media: h.media }) }));
 vi.mock('@/auth/authOwnerGeneration', () => ({
+  subscribeMobileAuthOwner: () => () => {},
   getMobileAuthOwner: () => ({ accountId: 'owner', generation: h.accountGeneration }),
   isMobileAuthOwnerCurrent: (owner: { generation: number }) => owner.generation === h.accountGeneration,
 }));
@@ -40,6 +48,7 @@ vi.mock('@/session/remoteHistoryDiskCache', () => ({
 vi.mock('@/device-link/remoteStatus', async () => ({ formatRemoteError: (await import('@cindy/maker-shared/device-link-contract')).formatRemoteError }));
 
 import { useBotGroupChat } from '@/session/useBotGroupChat';
+import { useMobileRemoteReadRecovery } from '@/session/useMobileRemoteReadRecovery';
 import { localNetworkStore } from '@/device-link/localNetworkStatus';
 import { readConversationDisk } from '@/session/remoteHistoryDiskCache';
 import { botGroupViewTopic } from '@cindy/device-link';
@@ -59,6 +68,18 @@ let result: ReturnType<typeof useBotGroupChat>;
 function Probe() { result = useBotGroupChat(host, 'g1'); return null; }
 async function render() { root ??= createRoot(document.createElement('div')); await act(async () => root!.render(createElement(Probe))); }
 const reads = () => h.link.invoke.mock.calls.filter((call) => call[1] === 'maker:remote-resources:get');
+const readWrites = () => h.link.invoke.mock.calls.filter(call => call[1] === 'maker:remote-resources:invoke' && call[2][0].actionId === 'read');
+function RecoveryProbe() {
+  useMobileRemoteReadRecovery(h.link.invoke, readyGeneration, `${h.accountGeneration}:${h.link.connectionEpoch}`, h.link.openLink);
+  return null;
+}
+function readyGeneration(deviceId: string) {
+  return deviceId === 'mac' && h.link.getPresenceAvailability() ? `${h.accountGeneration}:${h.link.connectionEpoch}` : undefined;
+}
+async function renderRecovery() {
+  root ??= createRoot(document.createElement('div'));
+  await act(async () => root!.render(createElement(RecoveryProbe)));
+}
 async function push(payload: Parameters<typeof h.listeners extends Set<infer L> ? L : never>[1], deviceId = 'mac') {
   await act(async () => {
     h.listeners.forEach((listener) => listener(deviceId, payload));
@@ -262,6 +283,70 @@ it('forwards only the measured message to a read-capable host without a re-read 
   await act(async () => { await result.markRead!(['seen']); });
   const request = h.link.invoke.mock.calls.find(call => call[1] === 'maker:remote-resources:invoke')!;
   expect(request[2][0]).toMatchObject({ actionId: 'read', input: { messageId: 'seen' } });
+  expect(reads()).toHaveLength(1);
+});
+
+it.each(['receipt', 'local'])('replays a %s read after leaving the group without reopening it', async kind => {
+  const snapshot = resource('Room');
+  Object.assign(snapshot.blocks[0]!.data, {
+    supportsReadReceipts: kind === 'receipt', supportsLocalReadSync: kind === 'local',
+    messages: [{ id: 'seen', sequence: 1, kind: 'message', authorKind: 'user', content: 'seen', createdAt: 10 }],
+  });
+  let failed = true;
+  h.link.invoke.mockImplementation(async (_device, channel, _args, options) => {
+    options?.preSend?.();
+    if (channel === 'maker:remote-resources:get') return snapshot;
+    if (failed) throw new Error('[NOT_CONNECTED] disconnected');
+    return { effects: [] };
+  });
+  await render();
+  await act(async () => { await result.markRead!(['seen']); });
+  expect(readWrites()).toHaveLength(1);
+  act(() => root!.unmount()); root = undefined;
+  h.link.getPresenceAvailability.mockReturnValue(false);
+  await renderRecovery();
+  expect(readWrites()).toHaveLength(1);
+  failed = false;
+  h.link.getPresenceAvailability.mockReturnValue(true); h.link.connectionEpoch++;
+  await renderRecovery();
+  expect(readWrites()).toHaveLength(2);
+  expect(readWrites()[1]![2][0]).toMatchObject({ actionId: 'read', resourceRef: { id: 'g1' },
+    input: kind === 'local' ? { at: 10 } : { messageId: 'seen' } });
+  expect(reads()).toHaveLength(1);
+  h.link.connectionEpoch++;
+  await renderRecovery();
+  expect(readWrites()).toHaveLength(2);
+});
+
+it('reopens a restarted host link before replaying a read after leaving the group', async () => {
+  const snapshot = resource('Room');
+  Object.assign(snapshot.blocks[0]!.data, {
+    supportsReadReceipts: true,
+    messages: [{ id: 'seen', sequence: 1, kind: 'message', authorKind: 'user', content: 'seen', createdAt: 10 }],
+  });
+  let available = false;
+  let linked = true;
+  const sent: unknown[] = [];
+  h.link.openLink.mockImplementation(async () => { if (available) linked = true; });
+  h.link.invoke.mockImplementation(async (_device, channel, args, options) => {
+    options?.preSend?.();
+    if (channel === 'maker:remote-resources:get') return snapshot;
+    if (!available) throw new Error('[NOT_CONNECTED] host restarting');
+    if (!linked) throw new Error('[LINK_NOT_OPEN] host closed the link');
+    sent.push(args[0].input);
+    return { effects: [] };
+  });
+  await render();
+  await act(async () => { await result.markRead!(['seen']); });
+  act(() => root!.unmount()); root = undefined;
+  linked = false;
+  h.link.getPresenceAvailability.mockReturnValue(false);
+  await renderRecovery();
+  available = true;
+  h.link.getPresenceAvailability.mockReturnValue(true);
+  h.link.connectionEpoch++;
+  await renderRecovery();
+  expect(sent).toEqual([{ messageId: 'seen' }]);
   expect(reads()).toHaveLength(1);
 });
 

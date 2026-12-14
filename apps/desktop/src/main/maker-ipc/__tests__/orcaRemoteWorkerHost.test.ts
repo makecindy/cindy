@@ -465,6 +465,20 @@ describe('orca remote worker host', () => {
     await expect(foreign.release({ sessionId: 'w_remote_1' })).rejects.toThrow(/NOT_FOUND/);
   });
 
+  it('advertises and forwards snapshot parameters only when the catalog supports them', async () => {
+    const { deps } = setup();
+    const readModels = vi.fn(async () => ({ agentDeviceId: null, codex: [] }));
+    const legacy = createOrcaRemoteWorkerHost({ ...deps, readModels });
+    const request = { agentDeviceId: null, snapshotOnly: true, omitLocations: true };
+    expect(legacy.caps().modelCatalogSnapshot).toBeUndefined();
+    await expect(legacy.models(request)).rejects.toThrow(/UNSUPPORTED_CAPABILITY/);
+    expect(readModels).not.toHaveBeenCalled();
+    const host = createOrcaRemoteWorkerHost({ ...deps, readModels, supportsModelCatalogSnapshot: true });
+    expect(host.caps().modelCatalogSnapshot).toBe(true);
+    await host.models(request);
+    expect(readModels).toHaveBeenCalledExactlyOnceWith(request);
+  });
+
   it('registers the three device-link channels', async () => {
     const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
     const { host } = setup();
@@ -592,5 +606,39 @@ describe('orca remote worker host', () => {
       ),
     ).rejects.toThrow('bootstrap boom');
     expect(unlinkBotCollabSession).toHaveBeenCalledWith('w_fail');
+  });
+
+  it('propagates hidden flag to openSession and skips broadcastSessionCreated for hidden remote Workers', async () => {
+    const broadcastSessionCreated = vi.fn();
+    const openSession = vi.fn(async (input: { id?: string; hiddenAt?: number; body: Record<string, unknown> }, persist: (opened: Record<string, unknown>, assertCurrent: () => void) => Promise<void>) => {
+      const row = {
+        id: input.id ?? 'w_hidden_remote',
+        workingDir: String(input.body.workingDir ?? '/tmp/eval'),
+        model: String(input.body.model ?? 'gpt-5.5'),
+        agentKind: String(input.body.agentKind ?? 'codex'),
+        effort: String(input.body.effort ?? 'high'),
+        fastMode: Boolean(input.body.fastMode),
+        hiddenAt: input.hiddenAt ?? null,
+      };
+      await persist(row, () => {});
+      return { row };
+    });
+    const opener = createOrcaRemoteWorkerSessionOpener({
+      openSession: openSession as never,
+      insertSession: vi.fn(async () => {}),
+      bootstrapSession: vi.fn(async () => {}),
+      broadcastSessionCreated,
+    });
+
+    await opener(
+      { ...request, sessionId: 'w_hidden_remote', agentKind: 'codex', permissionMode: 'auto', hidden: true },
+      { leadDeviceId: 'dev-mac', leadDeviceName: 'Mac', leadSessionId: 'lead-hidden', leadTitle: 'Eval', workerLabel: 'eval-1' },
+    );
+
+    expect(openSession).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'w_hidden_remote', hiddenAt: expect.any(Number) }),
+      expect.any(Function),
+    );
+    expect(broadcastSessionCreated).not.toHaveBeenCalled();
   });
 });

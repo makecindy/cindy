@@ -1,16 +1,13 @@
-import { mergeCompanionHere } from './commandCore.js';
-export { companionMergeIds } from './commandCore.js';
 import {
   COMPANION_CLOUD_CAPS_CHANNEL, COMPANION_CLOUD_FLUSH_CHANNEL, COMPANION_CLOUD_HAND_OVER_CHANNEL,
-  COMPANION_CLOUD_MERGE_CHANNEL, COMPANION_CLOUD_TARGETS_CHANNEL, type CompanionCloudCaps, type CompanionCloudRemoteActionResult,
+  COMPANION_CLOUD_TARGETS_CHANNEL, type CompanionCloudCaps, type CompanionCloudRemoteActionResult,
 } from '@cindy/device-link';
 import type { CompanionSwitchOptions } from '../../shared/companionCloud.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import type { CompanionCloudRuntime } from './runtime.js';
 
 interface Registry { handle(channel: string, handler: (event: unknown, ...args: unknown[]) => unknown): void }
-export type CompanionCloudControl = Pick<CompanionCloudRuntime, 'transferTargets' | 'transfer' | 'flushHere'>
-  & Partial<Pick<CompanionCloudRuntime, 'mergeCindyHere'>>;
+export type CompanionCloudControl = Pick<CompanionCloudRuntime, 'transferTargets' | 'transfer' | 'flushHere'>;
 
 export const COMPANION_FAILURE_CODES = new Set<import('../../shared/companionCloud.js').CompanionCloudFailureCode>([
   'HOME_CONFLICT', 'OFFLINE', 'NOT_ENABLED', 'FAILED', 'TARGET_UNAVAILABLE', 'BUSY', 'LOCAL_CINDY_CONFLICT',
@@ -34,7 +31,6 @@ export function companionSwitchOptions(value: unknown): CompanionSwitchOptions |
 export function registerCompanionCloudControl(registry: Registry, ports: {
   caps(): CompanionCloudCaps;
   control(): CompanionCloudControl | null | undefined;
-  mergeSupported?: boolean;
   inactiveFailure?: Extract<CompanionCloudRemoteActionResult, { ok: false }>;
 }) {
   const inactiveFailure = ports.inactiveFailure ?? { ok: false, code: 'NOT_ENABLED' };
@@ -43,9 +39,6 @@ export function registerCompanionCloudControl(registry: Registry, ports: {
     if (botId !== undefined && (typeof botId !== 'string' || !botId.trim() || botId.length > 200))
       throwIpcError('INVALID_PARAMS', 'Invalid buddy id');
     return ports.control()?.transferTargets(botId as string | undefined) ?? [];
-  });
-  registry.handle(COMPANION_CLOUD_MERGE_CHANNEL, (_event, keepBotId, fromBotIds) => {
-    return mergeCompanionHere(ports, keepBotId, fromBotIds);
   });
   registry.handle(COMPANION_CLOUD_FLUSH_CHANNEL, (_event, botId) => {
     if (typeof botId !== 'string' || !botId.trim() || botId.length > 200) throwIpcError('INVALID_PARAMS', 'botId required');

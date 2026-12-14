@@ -1,6 +1,6 @@
 import { ConnectionPool } from '@cindy/maker-remote-ssh';
 import assert from 'node:assert/strict';
-import { realpathSync } from 'node:fs';
+import { realpathSync, statSync, statfsSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -48,7 +48,29 @@ async function fixture(t) {
     platform: { forgetInstalled() {}, reconcileCodexProxy: async () => ({ markerChanged: false, daemonRestarted: false }) },
   };
   const make = admission => createStage5RemoteSsh(directory, ports, () => trace.push('event'), admission);
-  return { api: make(lease), make, lease, ports, target, host, trace, retire: () => { current = false; } };
+  return { api: make(lease), make, lease, ports, target, host, trace, directory, retire: () => { current = false; } };
+}
+
+function diagnoseSshFixtureLocation(t, { homeDir, profileDir }) {
+  for (const [label, fixturePath] of [
+    ['ssh', path.join(homeDir, '.ssh')],
+    ['profile', profileDir],
+    ['lock', path.join(homeDir, '.cindy', '.locks')],
+  ]) {
+    const chain = [];
+    try {
+      for (let dir = realpathSync(fixturePath);;) {
+        const stat = statSync(dir, { bigint: true });
+        chain.push({ type: statfsSync(dir, { bigint: true }).type.toString(), directory: stat.isDirectory(), inodePresent: stat.ino !== 0n });
+        const parent = path.dirname(dir);
+        if (parent === dir) break;
+        dir = parent;
+      }
+    } catch (error) {
+      chain.push({ error: typeof error?.code === 'string' && /^E[A-Z0-9]+$/.test(error.code) ? error.code : 'unknown' });
+    }
+    t.diagnostic(`SSH fixture ${label}, leaf to root: ${JSON.stringify(chain)}`);
+  }
 }
 
 test('eight staged SSH operations reject absent admission before opening a connection or directory', async t => {
@@ -66,8 +88,11 @@ test('eight staged SSH operations reject absent admission before opening a conne
 });
 
 test('SSH settings and CC/Pi producers observe one snapshot and upgrade settlement', async t => {
-  const { api, trace } = await fixture(t);
-  const reloaded = await api.reload();
+  const { api, trace, directory } = await fixture(t);
+  const reloaded = await api.reload().catch(error => {
+    if (process.platform === 'darwin' && error?.reason === 'unavailable') diagnoseSshFixtureLocation(t, directory);
+    throw error;
+  });
   assert.equal(reloaded.hosts[0].config.hostname, 'fixture.invalid');
   assert.equal(reloaded.hosts[0].status, 'disconnected');
   assert.deepEqual(reloaded, await api.list());

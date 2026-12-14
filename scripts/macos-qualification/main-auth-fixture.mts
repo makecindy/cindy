@@ -1,3 +1,4 @@
+import { createIpcError } from '../../apps/desktop/src/shared/ipc-errors.ts';
 import { AuthRefreshBackoff } from '../../apps/desktop/src/main/authRefreshBackoff.ts';
 import { isDefinitiveRefreshError } from '../../apps/desktop/src/main/authRefreshError.ts';
 import { accessTokenRefreshDelayMs } from '../../apps/desktop/src/main/authTokenClaims.ts';
@@ -21,6 +22,7 @@ export function openRuntime(renew: () => Promise<{ sessionToken: string }>, init
   const currentDeviceId = 'fixture';
   const resolveAccountUser = async () => { currentSessionToken = (await renew()).sessionToken; return accountUser; };
   const noop = () => {}, adoptAccountRead = () => false, syncHostRemoteDaemonEdgeConfig = noop;
+  const retireRemoteDaemon = async (_reason: 'logout' | 'account-switch' | 'user') => undefined;
   const reasons: string[] = [];
   const ownerBoundary = { begin: () => noop }, disposeOwnerRuntime = noop, beginHostOwnerHandoff = () => noop;
   const server = { freezeOwnerRequests: noop, pauseOwnerRequests: noop }, fileConfirmation = { cleanupAll: noop };

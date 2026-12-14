@@ -150,3 +150,38 @@ test('desktop coexistence hold or scan failure refuses startup BEFORE refreshing
   assert.equal(resolveUserCalled, false, 'must fail closed on scan failure before refreshing shared credentials');
   assert.equal(reconcileCalled, false);
 });
+
+test('disconnected local startup retains the WAL commit and never consults cloud auth', async t => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const { ownerDatabasePath } = await import('../../../desktop/src/main/localDb/modelDefaultsProfile.ts');
+  const { acquireHostAdmission } = await import('@cindy/maker-core/handover-gate');
+  const { configureHostOwner } = await import('../agent/claude-auth.mjs');
+  const { getActiveAppSession } = await import('../../../desktop/src/main/appSessionState.ts');
+  const { projectHostAuthState } = await import('../auth-state.ts');
+  const profile = fs.realpathSync(setupProfileDir(t));
+  const occupancy = await acquireHostAdmission(profile, { verifyRetirement: async () => {}, fenceDatabases: async () => {} }, true);
+  const db = new DatabaseSync(ownerDatabasePath(profile, 'local-v1'));
+  try {
+    db.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE messages(text); INSERT INTO messages VALUES ('last offline write')");
+    const session = path.join(profile, 'app-session.json');
+    fs.writeFileSync(session, JSON.stringify({ activeMode: 'local' }));
+    const rejectCloud = () => assert.fail('offline mode contacted cloud auth');
+    const deps = { userDataDir: profile, localAdmission: occupancy.admission, readAdoptedSessionState: rejectCloud,
+      setAccountRealm: rejectCloud, resolveAccountUser: rejectCloud, scanDesktops: rejectCloud };
+    const result = await resolveHostStartupOwner(deps);
+    assert.deepEqual(result, { mode: 'local', ownerId: 'local-v1' });
+    configureHostOwner({ userDataDir: profile, ownerId: result.ownerId, mode: result.mode });
+    const active = getActiveAppSession();
+    const auth = projectHostAuthState({ account: { authenticated: false, realm: null }, accountUser: null,
+      owner: active.dataOwnerId, generation: active.generation, deviceId: null, mode: active.mode });
+    assert.deepEqual([auth.mode, auth.dataOwnerId, auth.canEnterApp, auth.isAuthenticated, auth.user], ['local', 'local-v1', true, false, null]);
+    const read = new DatabaseSync(ownerDatabasePath(profile, 'local-v1'), { readOnly: true });
+    try { assert.deepEqual(read.prepare('SELECT text FROM messages').all().map(row => row.text), ['last offline write']); }
+    finally { read.close(); }
+    fs.writeFileSync(session, JSON.stringify({ activeMode: 'signed-out' }));
+    assert.equal((await resolveHostStartupOwner({ ...deps, explicitOwner: 'local-v1' })).mode, 'signed-out');
+    const stale = projectHostAuthState({ mode: 'signed-out', account: { authenticated: true, realm: null },
+      accountUser: { id: 'old' }, owner: 'old', generation: 2, deviceId: null });
+    assert.deepEqual([stale.owner, stale.canEnterApp], [null, false]);
+  } finally { configureHostOwner({ userDataDir: profile, ownerId: null }); db.close(); occupancy.release(); }
+});

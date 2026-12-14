@@ -15,7 +15,6 @@
     "removeFailed": "실패한 첨부 파일 {{name}} 제거",
     "cancelUpload": "{{name}} 업로드 취소",
     "uploadFailed": "{{name}} · 업로드 실패",
-    "uploadInProgressHint": "업로드 중입니다. 이 대화를 나가거나 앱을 전환하거나 화면을 잠그면 업로드가 중단됩니다.",
     "collapsedBadge": "첨부 파일 {{count}}개, 눌러서 펼치기",
     "imageNotAnnotatable": "이 이미지는 주석이나 전달을 지원하지 않습니다.",
     "downloadOriginalFailed": "원본 이미지를 다운로드하지 못했습니다. 나중에 다시 시도하세요(HTTP {{status}}).",

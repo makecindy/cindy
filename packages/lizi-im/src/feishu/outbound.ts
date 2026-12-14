@@ -5,17 +5,22 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { open as openFile, type FileHandle } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import * as Lark from '@larksuiteoapi/node-sdk';
 
 import { getHost, getLog, getScope, scopeSlot } from './moduleScope.js';
-import { createFeishuTenantRest, createRedactedFeishuRestHttp, missingCardWritePermission } from './restHttp.js';
+import { createFeishuRestHttp, createFeishuTenantRest, missingFeishuPermissions } from './restHttp.js';
 import { buildInteractiveCardV1, buildMarkdownCardV2 } from './cards.js';
-import { decodeLaneUserId } from './codec.js';
+import { decodeLaneUserId, isFeishuMessageId, isFeishuTopicId } from './codec.js';
 import * as ownerGuard from './ownerGuard.js';
 import { parseIncoming } from './incomingContent.js';
 import type { AttachmentRef } from './incomingContent.js';
 import { messages as transportMessages } from './messages.js';
+import {
+  completeLegacyTopicLookup, initializeTopicRoots, legacyTopicLookupBinding, readTopicAnchor, rememberTopicRoot,
+} from './storage.js';
 import type {
   IMMessageEvent,
   InteractiveCardSpec,
@@ -316,6 +321,7 @@ function createOutState() {
     lastBoundCreds: null as BotCredentials | null,
     accountEpoch: 0,
     laneAnchors: new Map<string, LaneAnchorState>(),
+    legacyTopicLookups: new Set<string>(),
     threadReplyUnsupported: new Set<string>(),
     patchableOpeners: new Map<string, string>(),
     openerTriggers: new Map<string, string>(),
@@ -356,11 +362,12 @@ export function bindClient(c: BotCredentials): void {
   if (!sameBoundAccount(c)) clearAccountScopedOutboundState();
   S().lastBoundCreds = c;
   S().creds = c;
-  const redact = getScope().redactRestErrors;
-  const createHttp = () => {
-    const http = Lark.defaultHttpInstance as unknown as Lark.HttpInstance;
-    return redact ? createRedactedFeishuRestHttp(http) : http;
-  };
+  const scope = getScope();
+  const redact = scope.redactRestErrors;
+  const createHttp = () => createFeishuRestHttp(
+    Lark.defaultHttpInstance as unknown as Lark.HttpInstance,
+    { redactRestErrors: redact, requestGuard: scope.requestGuard },
+  );
   const rest = createFeishuTenantRest(createHttp, async () => {
     if (S().client !== client) return undefined;
     const token = await client.tokenManager.getTenantAccessToken({});
@@ -374,6 +381,7 @@ export function bindClient(c: BotCredentials): void {
     ...(redact && { logger: getLog() }),
   });
   S().client = client;
+  if (scope.scheduledTopicUpgrade) initializeTopicRoots();
 }
 
 export function unbindClient(): void {
@@ -392,7 +400,7 @@ interface LaneAnchorState {
 }
 
 
-export function pushReplyAnchor(laneUserId: string, messageId: string): void {
+export function pushReplyAnchor(laneUserId: string, messageId: string, topicRootId?: string): void {
   const state = S().laneAnchors.get(laneUserId) ?? {
     queue: [],
     held: null,
@@ -401,6 +409,7 @@ export function pushReplyAnchor(laneUserId: string, messageId: string): void {
   };
   state.queue.push(messageId);
   S().laneAnchors.set(laneUserId, state);
+  if (topicRootId) rememberTopicRoot(laneUserId, topicRootId);
 }
 
 export function pushPatchableOpener(
@@ -506,6 +515,11 @@ export function rearmAnchorToTrigger(laneUserId: string, expectedOpenerId: strin
   return true;
 }
 
+export type ReplyPin =
+  | { messageId: string; replyInThread: boolean }
+  | { chatId: string }
+  | { topicBefore: number };
+
 type SendTarget =
   | { kind: 'open_id'; id: string }
   | { kind: 'chat_id'; id: string }
@@ -528,22 +542,30 @@ function threadReplyAllowed(messageId: string): boolean {
   return !S().threadReplyUnsupported.has(messageId);
 }
 
-function resolveSendTarget(userId: string, opts?: { advanceRound?: boolean; threadTs?: string }): SendTarget | null {
+function resolveSendTarget(userId: string, opts?: { advanceRound?: boolean; threadTs?: string; replyTo?: ReplyPin }): SendTarget | null {
   if (userId.startsWith('feishu-topic:')) {
     return resolveSendTarget('', { ...opts, threadTs: userId });
   }
   const lane = decodeLaneUserId(userId);
-  if (!lane && opts?.threadTs) {
-    if (opts.threadTs.startsWith('feishu-topic:')) {
-      const match = /^feishu-topic:(om_[A-Za-z0-9_-]+):(omt_[A-Za-z0-9_-]+):(oc_[A-Za-z0-9_-]+)$/.exec(opts.threadTs);
-      if (!match) throw new Error('Invalid Feishu topic scope');
-      return { kind: 'reply', messageId: match[1]!, replyInThread: true, requireThread: true,
-        expectedThread: { threadId: match[2]!, chatId: match[3]! } };
+  if (opts?.threadTs?.startsWith('feishu-topic:')) {
+    const match = /^feishu-topic:(om_[A-Za-z0-9_-]+):(omt_[A-Za-z0-9_-]+):(oc_[A-Za-z0-9_-]+)$/.exec(opts.threadTs);
+    if (!match || (lane && (lane.threadId !== match[2] || lane.chatId !== match[3]))) {
+      throw new Error('Invalid Feishu topic scope');
     }
+    return { kind: 'reply', messageId: match[1]!, replyInThread: true, requireThread: true,
+      expectedThread: { threadId: match[2]!, chatId: match[3]! } };
+  }
+  if (!lane && opts?.threadTs) {
     if (!opts.threadTs.startsWith('om_')) throw new Error('Invalid Feishu reply message id');
     return replyTarget(opts.threadTs, true);
   }
   if (!lane) return { kind: 'open_id', id: userId };
+  if (opts?.replyTo) {
+    if ('topicBefore' in opts.replyTo) return null;
+    return 'chatId' in opts.replyTo
+      ? { kind: 'chat_id', id: opts.replyTo.chatId }
+      : replyTarget(opts.replyTo.messageId, opts.replyTo.replyInThread, Boolean(lane.threadId));
+  }
 
   const state = S().laneAnchors.get(userId) ?? {
     queue: [],
@@ -569,6 +591,33 @@ function resolveSendTarget(userId: string, opts?: { advanceRound?: boolean; thre
     return { kind: 'reply', messageId: state.held };
   }
   return { kind: 'chat_id', id: lane.chatId };
+}
+
+export function advanceRoundAnchor(userId: string): ReplyPin | null {
+  const lane = decodeLaneUserId(userId);
+  if (!lane) return null;
+  const state = S().laneAnchors.get(userId) ?? {
+    queue: [],
+    held: null,
+    quotedHeld: false,
+    inThreadReply: false,
+  };
+  S().laneAnchors.set(userId, state);
+  if (state.queue.length === 0) {
+    if (lane.threadId) {
+      return state.held ? { messageId: state.held, replyInThread: state.inThreadReply } : { topicBefore: Date.now() };
+    }
+    if (state.held && !state.quotedHeld) {
+      state.quotedHeld = true;
+      return { messageId: state.held, replyInThread: false };
+    }
+    return { chatId: lane.chatId };
+  }
+  state.held = state.queue.shift() ?? null;
+  delete state.heldOpenerTrigger;
+  state.quotedHeld = state.held !== null && !lane.threadId;
+  state.inThreadReply = false;
+  return state.held ? { messageId: state.held, replyInThread: false } : null;
 }
 
 const REPLY_IN_THREAD_UNSUPPORTED_CODE = 230072;
@@ -738,24 +787,118 @@ export async function sendNotification(userId: string, markdown: string): Promis
   return createMessage({ kind: 'open_id', id: userId }, 'interactive', JSON.stringify(buildInteractiveCardV1({ body: markdown, buttons: [] })));
 }
 
-async function requireSendTarget(userId: string, opts?: { advanceRound?: boolean; threadTs?: string }): Promise<SendTarget> {
+const FEISHU_MESSAGE_DELETED_CODE = 230110;
+
+interface GroupTopicMessage {
+  message_id?: string;
+  chat_id?: string;
+  thread_id?: string;
+  root_id?: string;
+  deleted?: boolean;
+}
+
+export async function resolveGroupTopicReplyAnchor(
+  userId: string, assertCurrent?: () => void | Promise<void>,
+  readBindingCreatedAt?: () => Promise<number | undefined>,
+): Promise<string | undefined> {
+  const lane = decodeLaneUserId(userId);
+  if (!lane || !isFeishuTopicId(lane.threadId)) return;
+  const anchor = readTopicAnchor(userId);
+  if (anchor === null || (!anchor && !readBindingCreatedAt)) return;
+  const client = ensureClient();
+  const epoch = S().accountEpoch;
+  const current = async () => {
+    if (client !== S().client || epoch !== S().accountEpoch) throw new Error('CARD_ROUTE_CHANGED');
+    await assertCurrent?.();
+    if (client !== S().client || epoch !== S().accountEpoch) throw new Error('CARD_ROUTE_CHANGED');
+  };
+  await current();
+  if (!anchor) {
+    const createdAt = await readBindingCreatedAt?.();
+    await current();
+    if (createdAt === undefined) return;
+    const binding = legacyTopicLookupBinding(userId, createdAt);
+    if (!binding) return;
+    const key = JSON.stringify([binding, userId]);
+    const lookups = S().legacyTopicLookups;
+    if (lookups.has(key)) return;
+    lookups.add(key);
+    try {
+      const signal = AbortSignal.timeout(3000);
+      const request = {
+        method: 'GET', url: 'open-apis/im/v1/messages',
+        params: { container_id_type: 'thread', container_id: lane.threadId, page_size: 1 },
+        signal, retryHistoryToken: false,
+      };
+      const result = await client.request<{
+        code?: number; data?: { items?: GroupTopicMessage[]; has_more?: boolean };
+      }>(request).catch((error: unknown) => ({ code: thrownBusinessCode(error), data: undefined }));
+      await current();
+      if (signal.aborted) return;
+      if (result?.code === FEISHU_MESSAGE_DELETED_CODE) {
+        completeLegacyTopicLookup(userId, binding);
+        return;
+      }
+      if (result?.code !== 0) return;
+      const item = result.data?.items?.[0];
+      if (!item) {
+        if (result.data?.has_more === false) completeLegacyTopicLookup(userId, binding);
+        return;
+      }
+      if (item.chat_id !== lane.chatId || item.thread_id !== lane.threadId || !isFeishuMessageId(item.message_id)) return;
+      if (item.deleted) {
+        if (item.root_id === item.message_id || result.data?.has_more === false) completeLegacyTopicLookup(userId, binding);
+        return;
+      }
+      if (completeLegacyTopicLookup(userId, binding, item.message_id)) return item.message_id;
+    } finally {
+      lookups.delete(key);
+    }
+    return;
+  }
+  const signal = AbortSignal.timeout(3000);
+  const res = await client.request<{ code?: number; data?: { items?: GroupTopicMessage[] } }>({
+    method: 'GET', url: 'open-apis/im/v1/messages/' + encodeURIComponent(anchor.id), signal,
+  }).catch(() => undefined);
+  await current();
+  if (signal.aborted || res?.code !== 0) return;
+  const item = res.data?.items?.[0];
+  if (item && !item.deleted && item.message_id === anchor.id && item.chat_id === lane.chatId &&
+    item.thread_id === lane.threadId && (!anchor.isRoot || !item.root_id || item.root_id === anchor.id)) return anchor.id;
+}
+
+async function requireSendTarget(userId: string, opts?: { advanceRound?: boolean; threadTs?: string; replyTo?: ReplyPin }): Promise<SendTarget> {
   let target = resolveSendTarget(userId, opts);
   const lane = decodeLaneUserId(userId);
   if (!target && lane?.threadId) {
     const epoch = S().accountEpoch;
-    const res = await ensureClient().im.v1.message.list({
-      params: { container_id_type: 'thread', container_id: lane.threadId,
-        sort_type: 'ByCreateTimeDesc', page_size: 50 },
-    });
-    if (epoch !== S().accountEpoch) throw new Error('Feishu account replaced during anchor recovery');
-    ensureClient();
-    if (res.code !== 0) throw new Error(`Feishu topic anchor lookup failed: ${res.code}`);
-    const anchor = res.data?.items?.find((item) =>
-      !item.deleted && item.message_id?.startsWith('om_') &&
-      item.thread_id === lane.threadId && item.chat_id === lane.chatId);
+    const pin = opts?.replyTo;
+    const cutoff = pin && 'topicBefore' in pin ? pin.topicBefore : undefined;
+    let pageToken: string | undefined;
+    let anchorId: string | undefined;
+    do {
+      const res = await ensureClient().im.v1.message.list({
+        params: { container_id_type: 'thread', container_id: lane.threadId,
+          sort_type: 'ByCreateTimeDesc', page_size: 50, ...(pageToken ? { page_token: pageToken } : {}) },
+      });
+      if (epoch !== S().accountEpoch) throw new Error('Feishu account replaced during anchor recovery');
+      ensureClient();
+      if (res.code !== 0) throw new Error(`Feishu topic anchor lookup failed: ${res.code}`);
+      anchorId = res.data?.items?.find((item) =>
+        !item.deleted && item.message_id?.startsWith('om_') &&
+        item.thread_id === lane.threadId && item.chat_id === lane.chatId &&
+        (cutoff === undefined || Number(item.create_time) <= cutoff))?.message_id;
+      if (cutoff === undefined) break;
+      if (anchorId) return replyTarget(anchorId, false, true);
+      const next = res.data?.page_token;
+      if (!res.data?.has_more || !next || next === pageToken) {
+        throw new Error(`[feishu/outbound] no reply anchor for topic lane ...${userId.slice(-8)} — message dropped`);
+      }
+      pageToken = next;
+    } while (pageToken);
     target = resolveSendTarget(userId, opts);
-    if (!target && anchor?.message_id) {
-      pushReplyAnchor(userId, anchor.message_id);
+    if (!target && anchorId) {
+      pushReplyAnchor(userId, anchorId);
       target = resolveSendTarget(userId, opts);
     }
   }
@@ -769,7 +912,7 @@ async function requireSendTarget(userId: string, opts?: { advanceRound?: boolean
 
 async function withSendTarget<T>(
   userId: string,
-  opts: { advanceRound?: boolean; threadTs?: string } | undefined,
+  opts: { advanceRound?: boolean; threadTs?: string; replyTo?: ReplyPin } | undefined,
   send: (target: SendTarget) => Promise<T>,
 ): Promise<T> {
   return runWithPinnedAccount({ client: ensureClient(), epoch: S().accountEpoch }, async () => {
@@ -808,6 +951,7 @@ export function isPinnedAccountCurrent(): boolean {
 }
 
 function ensureClient(): Lark.Client {
+  getScope().requestGuard?.assertCurrent();
   const pin = pinnedAccount.getStore();
   if (pin) {
     if (pin.epoch !== S().accountEpoch) {
@@ -1191,12 +1335,14 @@ export async function patchCardRaw(messageId: string, cardJson: unknown): Promis
 export async function sendCardRaw(
   userId: string,
   cardJson: unknown,
-  opts?: { threadTs?: string; advanceRound?: boolean },
+  opts?: { threadTs?: string; advanceRound?: boolean; replyTo?: ReplyPin; assertCurrent?: () => void },
 ): Promise<{ messageId: string }> {
   return withSendTarget(userId, { advanceRound: true, ...opts }, (target) => createMessage(
     target,
     'interactive',
     JSON.stringify(cardJson),
+    undefined,
+    opts?.assertCurrent,
   ));
 }
 
@@ -1596,7 +1742,269 @@ function normalizeWindowsHandlePath(raw: string): string | null {
   return /^[A-Za-z]:\\/.test(unprefixed) ? unprefixed : null;
 }
 
+type WindowsNativeHandle = number | bigint;
+type WindowsForeignType = string | object;
+type WindowsNativeCall = (...args: unknown[]) => WindowsNativeHandle;
+
+interface WindowsNativeLibrary {
+  func(signature: string): WindowsNativeCall;
+  func(name: string, result: WindowsForeignType, params: WindowsForeignType[]): WindowsNativeCall;
+}
+
+interface WindowsKoffiBinding {
+  load(name: string | null): WindowsNativeLibrary;
+  struct(fields: Record<string, WindowsForeignType>): object;
+  pointer(type: WindowsForeignType): object;
+  sizeof(type: WindowsForeignType): number;
+}
+
+interface WindowsHandleApi {
+  objectAttributesSize: number;
+  handleSize: number;
+  getOsfhandle: WindowsNativeCall;
+  getFinalPathNameByHandleW: WindowsNativeCall;
+  getFileInformationByHandle: WindowsNativeCall;
+  getFileInformationByHandleEx: WindowsNativeCall;
+  closeHandle: WindowsNativeCall;
+  ntCreateFile: WindowsNativeCall;
+}
+
+const WIN32_FILE_READ_ATTRIBUTES = 0x00000080;
+const WIN32_SYNCHRONIZE = 0x00100000;
+const WIN32_FILE_SHARE_ALL = 0x00000007;
+const WIN32_FILE_SHARE_READ_WRITE = 0x00000003;
+const WIN32_FILE_OPEN = 0x00000001;
+const WIN32_FILE_DIRECTORY_FILE = 0x00000001;
+const WIN32_FILE_NON_DIRECTORY_FILE = 0x00000040;
+const WIN32_FILE_SYNCHRONOUS_IO_NONALERT = 0x00000020;
+const WIN32_FILE_OPEN_REPARSE_POINT = 0x00200000;
+const WIN32_FILE_ATTRIBUTE_REPARSE_POINT = 0x00000400;
+const WIN32_FILE_ATTRIBUTE_TAG_INFO_CLASS = 9;
+const WIN32_FINAL_PATH_CAPACITY = 32_768;
+
+function loadWindowsHandleApi(): WindowsHandleApi | null {
+  try {
+    const filename = typeof __filename === 'string' ? __filename : fileURLToPath(import.meta.url);
+    const ffi = createRequire(filename)('koffi') as WindowsKoffiBinding;
+    const currentProcess = ffi.load(null);
+    const kernel32 = ffi.load('kernel32.dll');
+    const ntdll = ffi.load('ntdll.dll');
+    const unicodeString = ffi.struct({
+      Length: 'uint16_t',
+      MaximumLength: 'uint16_t',
+      Buffer: 'str16',
+    });
+    const objectAttributes = ffi.struct({
+      Length: 'uint32_t',
+      RootDirectory: 'intptr_t',
+      ObjectName: ffi.pointer(unicodeString),
+      Attributes: 'uint32_t',
+      SecurityDescriptor: 'void *',
+      SecurityQualityOfService: 'void *',
+    });
+    return {
+      objectAttributesSize: ffi.sizeof(objectAttributes),
+      handleSize: ffi.sizeof('intptr_t'),
+      getOsfhandle: currentProcess.func('intptr_t uv_get_osfhandle(int)'),
+      getFinalPathNameByHandleW: kernel32.func(
+        'uint32_t GetFinalPathNameByHandleW(intptr_t, void *, uint32_t, uint32_t)',
+      ),
+      getFileInformationByHandle: kernel32.func(
+        'int GetFileInformationByHandle(intptr_t, void *)',
+      ),
+      getFileInformationByHandleEx: kernel32.func(
+        'int GetFileInformationByHandleEx(intptr_t, int32_t, void *, uint32_t)',
+      ),
+      closeHandle: kernel32.func('int CloseHandle(intptr_t)'),
+      ntCreateFile: ntdll.func('NtCreateFile', 'int32_t', [
+        'void *',
+        'uint32_t',
+        ffi.pointer(objectAttributes),
+        'void *',
+        'void *',
+        'uint32_t',
+        'uint32_t',
+        'uint32_t',
+        'uint32_t',
+        'void *',
+        'uint32_t',
+      ]),
+    };
+  } catch {
+    return null;
+  }
+}
+
+let windowsHandleApiLoader: () => WindowsHandleApi | null = loadWindowsHandleApi;
+let cachedWindowsHandleApi: WindowsHandleApi | null | undefined;
+
+function getWindowsHandleApi(): WindowsHandleApi | null {
+  if (cachedWindowsHandleApi === undefined) {
+    cachedWindowsHandleApi = windowsHandleApiLoader();
+  }
+  return cachedWindowsHandleApi;
+}
+
+export function setWindowsHandleLoaderForTest(
+  loader: (() => WindowsHandleApi | null) | null,
+): void {
+  windowsHandleApiLoader = loader ?? loadWindowsHandleApi;
+  cachedWindowsHandleApi = undefined;
+}
+
+function isInvalidWindowsHandle(handle: WindowsNativeHandle): boolean {
+  const value = BigInt(handle);
+  return value === 0n || value === -1n || value === 0xffffffffffffffffn;
+}
+
+function readWindowsHandle(buffer: Buffer, handleSize: number): bigint {
+  return handleSize === 8 ? buffer.readBigInt64LE(0) : BigInt(buffer.readInt32LE(0));
+}
+
+function windowsHandlePathNative(api: WindowsHandleApi, fd: number): string | null {
+  if (!Number.isInteger(fd) || fd < 0) return null;
+  try {
+    const handle = api.getOsfhandle(fd);
+    if (isInvalidWindowsHandle(handle)) return null;
+    const buffer = Buffer.alloc(WIN32_FINAL_PATH_CAPACITY * 2);
+    const length = Number(
+      api.getFinalPathNameByHandleW(handle, buffer, WIN32_FINAL_PATH_CAPACITY, 0),
+    );
+    if (length === 0 || length >= WIN32_FINAL_PATH_CAPACITY) return null;
+    return normalizeWindowsHandlePath(buffer.toString('utf16le', 0, length * 2));
+  } catch {
+    return null;
+  }
+}
+
+function openWindowsRelativeHandle(
+  api: WindowsHandleApi,
+  parent: WindowsNativeHandle,
+  segment: string,
+  directory: boolean,
+): bigint | null {
+  const byteLength = Buffer.byteLength(segment, 'utf16le');
+  if (byteLength === 0 || byteLength + 2 > 0xffff) return null;
+  const output = Buffer.alloc(api.handleSize);
+  const ioStatus = Buffer.alloc(api.handleSize * 2);
+  const attributes = {
+    Length: api.objectAttributesSize,
+    RootDirectory: parent,
+    ObjectName: {
+      Length: byteLength,
+      MaximumLength: byteLength + 2,
+      Buffer: segment,
+    },
+    Attributes: 0,
+    SecurityDescriptor: null,
+    SecurityQualityOfService: null,
+  };
+  const options =
+    WIN32_FILE_SYNCHRONOUS_IO_NONALERT |
+    WIN32_FILE_OPEN_REPARSE_POINT |
+    (directory ? WIN32_FILE_DIRECTORY_FILE : WIN32_FILE_NON_DIRECTORY_FILE);
+  const status = Number(
+    api.ntCreateFile(
+      output,
+      WIN32_FILE_READ_ATTRIBUTES | WIN32_SYNCHRONIZE,
+      attributes,
+      ioStatus,
+      null,
+      0,
+      directory ? WIN32_FILE_SHARE_READ_WRITE : WIN32_FILE_SHARE_ALL,
+      WIN32_FILE_OPEN,
+      options,
+      null,
+      0,
+    ),
+  );
+  const opened = readWindowsHandle(output, api.handleSize);
+  if (status < 0 || isInvalidWindowsHandle(opened)) {
+    if (!isInvalidWindowsHandle(opened)) api.closeHandle(opened);
+    return null;
+  }
+  const tag = Buffer.alloc(8);
+  const hasTag = Number(
+    api.getFileInformationByHandleEx(opened, WIN32_FILE_ATTRIBUTE_TAG_INFO_CLASS, tag, tag.length),
+  );
+  if (!hasTag || (tag.readUInt32LE(0) & WIN32_FILE_ATTRIBUTE_REPARSE_POINT) !== 0) {
+    api.closeHandle(opened);
+    return null;
+  }
+  return opened;
+}
+
+function sameWindowsHandleFile(
+  api: WindowsHandleApi,
+  left: WindowsNativeHandle,
+  right: WindowsNativeHandle,
+): boolean {
+  const leftInfo = Buffer.alloc(52);
+  const rightInfo = Buffer.alloc(52);
+  if (
+    !Number(api.getFileInformationByHandle(left, leftInfo)) ||
+    !Number(api.getFileInformationByHandle(right, rightInfo))
+  ) {
+    return false;
+  }
+  const leftIndexHigh = leftInfo.readUInt32LE(44);
+  const leftIndexLow = leftInfo.readUInt32LE(48);
+  const rightIndexHigh = rightInfo.readUInt32LE(44);
+  const rightIndexLow = rightInfo.readUInt32LE(48);
+  if ((leftIndexHigh === 0 && leftIndexLow === 0) || (rightIndexHigh === 0 && rightIndexLow === 0)) {
+    return false;
+  }
+  return (
+    leftInfo.readUInt32LE(28) === rightInfo.readUInt32LE(28) &&
+    leftIndexHigh === rightIndexHigh &&
+    leftIndexLow === rightIndexLow
+  );
+}
+
+function windowsHandleContainmentNative(
+  api: WindowsHandleApi,
+  sourceFd: number,
+  rootFd: number,
+  segments: readonly string[],
+): boolean {
+  if (!Number.isInteger(sourceFd) || sourceFd < 0 || !Number.isInteger(rootFd) || rootFd < 0) {
+    return false;
+  }
+  const opened: bigint[] = [];
+  try {
+    const root = api.getOsfhandle(rootFd);
+    const source = api.getOsfhandle(sourceFd);
+    if (isInvalidWindowsHandle(root) || isInvalidWindowsHandle(source)) return false;
+    let parent: WindowsNativeHandle = root;
+    for (let index = 0; index < segments.length; index += 1) {
+      const next = openWindowsRelativeHandle(
+        api,
+        parent,
+        segments[index]!,
+        index < segments.length - 1,
+      );
+      if (next === null) return false;
+      opened.push(next);
+      parent = next;
+    }
+    return opened.length > 0 && sameWindowsHandleFile(api, opened[opened.length - 1]!, source);
+  } catch {
+    return false;
+  } finally {
+    for (let index = opened.length - 1; index >= 0; index -= 1) {
+      try {
+        api.closeHandle(opened[index]!);
+      } catch {
+      }
+    }
+  }
+}
+
 async function windowsHandlePath(fd: number): Promise<string | null> {
+  const nativeApi = getWindowsHandleApi();
+  if (nativeApi) {
+    return windowsHandlePathNative(nativeApi, fd);
+  }
   const powershell = windowsPowerShellPath();
   if (!powershell) return null;
   const output = await runHandlePathHelper(
@@ -1720,13 +2128,24 @@ function linuxHandleContainment(
   }
 }
 
+function validWindowsContainmentSegments(segments: readonly string[]): boolean {
+  return (
+    validContainmentSegments(segments) &&
+    segments.every((segment) => !segment.includes('\\') && !segment.includes(':'))
+  );
+}
+
 async function windowsHandleContainment(
   sourceFd: number,
   rootFd: number,
   segments: readonly string[],
 ): Promise<boolean> {
-  if (!validContainmentSegments(segments) || segments.some((segment) => segment.includes('\\'))) {
+  if (!validWindowsContainmentSegments(segments)) {
     return false;
+  }
+  const nativeApi = getWindowsHandleApi();
+  if (nativeApi) {
+    return windowsHandleContainmentNative(nativeApi, sourceFd, rootFd, segments);
   }
   const powershell = windowsPowerShellPath();
   if (!powershell) return false;
@@ -2141,14 +2560,15 @@ export class FeishuApiError extends Error {
   readonly code: number | undefined;
   readonly httpStatus: number | undefined;
   readonly apiMsg: string;
-  readonly missingCardWritePermission: boolean;
-  constructor(args: { code?: number; httpStatus?: number; msg: string; missingCardWritePermission?: boolean }) {
+  readonly missingPermissions: readonly string[];
+  permissionApp?: Pick<BotCredentials, 'service' | 'appId'>;
+  constructor(args: { code?: number; httpStatus?: number; msg: string; missingPermissions?: readonly string[] }) {
     super(`feishu api ${args.httpStatus ?? ''} code=${args.code ?? '?'} ${args.msg}`.replace(/\s+/g, ' ').trim());
     this.name = 'FeishuApiError';
     this.code = args.code;
     this.httpStatus = args.httpStatus;
     this.apiMsg = args.msg;
-    this.missingCardWritePermission = args.missingCardWritePermission === true;
+    this.missingPermissions = args.code === 99991672 ? args.missingPermissions ?? [] : [];
   }
 }
 
@@ -2158,9 +2578,9 @@ function toFeishuApiError(err: unknown): FeishuApiError {
   if (r && (typeof r.status === 'number' || r.data)) {
     return new FeishuApiError({
       code: typeof r.data?.code === 'number' ? r.data.code : undefined,
-      missingCardWritePermission: missingCardWritePermission(r.data),
+      missingPermissions: missingFeishuPermissions(r.data),
       httpStatus: typeof r.status === 'number' ? r.status : undefined,
-      msg: r.data?.msg ?? (err instanceof Error ? err.message : String(err)),
+      msg: r.data?.code === 99991672 ? 'Feishu permission denied' : r.data?.msg ?? (err instanceof Error ? err.message : String(err)),
     });
   }
   return new FeishuApiError({ msg: err instanceof Error ? err.message : String(err) });
@@ -2168,8 +2588,8 @@ function toFeishuApiError(err: unknown): FeishuApiError {
 
 function unwrapApiResponse<T extends { code?: number; msg?: string }>(res: T): T {
   if (typeof res?.code === 'number' && res.code !== 0) {
-    throw new FeishuApiError({ code: res.code, httpStatus: 200, msg: res.msg ?? 'rejected',
-      missingCardWritePermission: missingCardWritePermission(res) });
+    throw new FeishuApiError({ code: res.code, httpStatus: 200, msg: res.code === 99991672 ? 'Feishu permission denied' : res.msg ?? 'rejected',
+      missingPermissions: missingFeishuPermissions(res) });
   }
   return res;
 }
@@ -2193,7 +2613,12 @@ export async function callApi(args: {
     });
     return unwrapApiResponse((res ?? {}) as { code?: number; msg?: string }) as Record<string, unknown>;
   } catch (err) {
-    throw toFeishuApiError(err);
+    const failure = toFeishuApiError(err);
+    const creds = S().creds;
+    if (failure.missingPermissions.length && S().client === c && creds) {
+      failure.permissionApp = { service: creds.service, appId: creds.appId };
+    }
+    throw failure;
   }
 }
 

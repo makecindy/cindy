@@ -29,6 +29,9 @@ const fake = vi.hoisted(() => {
 
 const spies = vi.hoisted(() => ({
   assertTrusted: vi.fn(),
+  remoteInvoke: vi.fn(),
+  invalidated: vi.fn(),
+  scope: 'a:1',
   getRemoteFileBrowser: vi.fn(),
   getRemoteSshPool: vi.fn(),
   ensureRemoteHostReady: vi.fn(),
@@ -51,7 +54,7 @@ vi.mock('../../security/trustedAppRenderer.js', () => ({
   assertTrustedAppRendererEvent: (event: unknown) => spies.assertTrusted(event),
 }));
 vi.mock('../../maker-host/runtime-configs.js', () => ({ getRipgrepBinaryPath: () => '/nonexistent/rg' }));
-vi.mock('../../device-link/index.js', () => ({ remoteInvoke: vi.fn() }));
+vi.mock('../../device-link/index.js', () => ({ remoteInvoke: spies.remoteInvoke }));
 vi.mock('../../device-link/fileAccess', () => ({ readRemoteDeviceFile: vi.fn() }));
 vi.mock('../../device-link/mediaTransfer.desktop.js', () => ({ downloadToFile: vi.fn(), removeRemote: vi.fn() }));
 vi.mock('../../device-link/peerAttachmentStore.js', () => ({ discardPeerAttachment: vi.fn(), takePeerAttachment: vi.fn() }));
@@ -80,19 +83,14 @@ vi.mock('../remote-file-cache.js', () => ({
 vi.mock('../watcher.js', () => ({
   watcherManager: { start: spies.watcherStart, stop: spies.watcherStop },
 }));
-vi.mock('../chat-file.js', () => ({
-  fetchChatFile: vi.fn(),
-  resolveChatHomePath: vi.fn(),
-  statChatFile: vi.fn(),
-  buildDevicePathUrl: vi.fn(() => 'cindy-device-path://stub'),
-}));
 vi.mock('../chat-download.js', () => ({ downloadChatEntry: vi.fn() }));
 vi.mock('../chat-folder-transfer.js', () => ({ uploadChatFolder: vi.fn() }));
 vi.mock('../html-preview-ipc.js', () => ({ registerHtmlPreviewIpc: vi.fn() }));
 vi.mock('../html-preview-read.js', () => ({ statSshPreviewMetadata: vi.fn() }));
 vi.mock('../ssh-media.js', () => ({ makeSshAbsChunkExecutor: vi.fn(), makeSshChunkExecutor: vi.fn() }));
 vi.mock('../../appSessionState.js', () => ({
-  activeOwnerScopeKey: () => 'owner-a',
+  activeOwnerScopeKey: () => spies.scope,
+  onAppSessionInvalidated: (listener: () => void) => { spies.invalidated.mockImplementation(listener); },
   getActiveAppSession: () => ({ dataOwnerId: 'owner-a' }),
   isAppSessionBoundaryPending: () => false,
 }));
@@ -100,7 +98,7 @@ vi.mock('../../appSessionState.js', () => ({
 import { registerChatDisplayCacheIpc } from '../../maker-ipc/chatDisplayCacheIpc.js';
 import { MAKER_INVOKE } from '../../maker-ipc/channels.js';
 import { installUnsupportedMakerFallbacks } from '../../host-delegation.js';
-import { FILE_BROWSER_INVOKE, registerFileBrowserTreeIpc } from '../index.js';
+import { FILE_BROWSER_INVOKE, registerFileBrowserIpc, registerFileBrowserTreeIpc } from '../index.js';
 
 const TREE_CHANNELS = [
   FILE_BROWSER_INVOKE.FETCH_REMOTE,
@@ -141,6 +139,7 @@ function runClientBranch(consoleError = vi.fn()): boolean {
     registerChatDisplayCacheIpc,
     registerComputerUseIpc: vi.fn(),
     registerFileBrowserTreeIpc,
+    registerRemoteSshInstallCommandIpc: vi.fn(),
     isAppSessionBoundaryPending: () => false,
     projectWindowOwnerStamp: () => null,
   };
@@ -313,5 +312,75 @@ describe('file browser in host client mode', () => {
       .resolves.toEqual([{ name: 'r.txt' }]);
     expect(request).toHaveBeenCalledWith('build-box', 'listDir', expect.objectContaining({ workdir: '/srv/project' }));
     expect(spies.assertTrusted).not.toHaveBeenCalled();
+  });
+});
+
+describe('chat file stat IPC', () => {
+  const missing = { ok: false, error: { code: 'IPC_ERROR', message: '[REMOTE_WORKDIR_NOT_FOUND] gone' } };
+  const file = { ok: true, result: { type: 'file', size: 10, mtimeMs: 100 } };
+  const stat = (name: string, root = '/work', deviceId = 'a') => invoke(FILE_BROWSER_INVOKE.CHAT_FILE_STAT, {
+    origin: { kind: 'device', deviceId }, workdir: root, absPath: root + '/' + name,
+  });
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    spies.scope = 'a:1';
+    spies.remoteInvoke.mockReset().mockResolvedValue(missing);
+    registerFileBrowserIpc();
+  });
+
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('shares one guard rejection across 100 files without refreshing its deadline on hits', async () => {
+    const start = Date.now();
+    for (let i = 0; i < 100; i++) await stat(String(i));
+    expect(spies.remoteInvoke).toHaveBeenCalledTimes(1);
+    expect(spies.remoteInvoke).toHaveBeenCalledWith('a', 'file-browser:remote-op',
+      [{ op: 'stat', workdir: '/work', relPath: '0' }], expect.objectContaining({ background: true }));
+    vi.setSystemTime(start + 29_999);
+    await expect(stat('last', '/work/')).resolves.toEqual({ verdict: 'nonfile', workdirMissingUntil: start + 30_000 });
+    expect(spies.remoteInvoke).toHaveBeenCalledTimes(1);
+    spies.remoteInvoke.mockResolvedValue(file);
+    await expect(stat('other', '/Work')).resolves.toEqual({ verdict: 'file' });
+    await expect(stat('other', '/work', 'b')).resolves.toEqual({ verdict: 'file' });
+    vi.setSystemTime(start + 30_000);
+    await expect(stat('0')).resolves.toEqual({ verdict: 'file' });
+    expect(spies.remoteInvoke).toHaveBeenCalledTimes(4);
+  });
+
+  it('bounds missing roots and scopes them to the active generation', async () => {
+    spies.remoteInvoke.mockResolvedValue({ ok: false, error: {
+      code: 'IPC_ERROR', message: '[REMOTE_WORKDIR_NOT_DIRECTORY] invalid root',
+    } });
+    for (let i = 0; i < 129; i++) await stat('x', '/w' + i);
+    spies.remoteInvoke.mockResolvedValue(file);
+    await expect(stat('y', '/w0')).resolves.toEqual({ verdict: 'file' });
+    await expect(stat('y', '/w128')).resolves.toEqual({
+      verdict: 'unknown', workdirMissingUntil: Date.now() + 30_000,
+    });
+    spies.invalidated();
+    spies.scope = 'a:2';
+    await expect(stat('y', '/w128')).resolves.toEqual({ verdict: 'file' });
+  });
+
+  it('rejects a late reply after switching accounts without caching it', async () => {
+    spies.remoteInvoke.mockImplementationOnce(async () => {
+      spies.invalidated();
+      spies.scope = 'b:2';
+      return missing;
+    }).mockResolvedValue(file);
+    await expect(stat('first')).rejects.toThrow('OWNER_CHANGED');
+    await expect(stat('second')).resolves.toEqual({ verdict: 'file' });
+  });
+
+  it.each([
+    ['ENOENT: file not found', 'nonfile'],
+    ['[NOT_FOUND] REMOTE_WORKDIR_NOT_FOUND.txt', 'nonfile'],
+    ['[PERMISSION_DENIED] cannot read', 'forbidden'],
+    ['[REMOTE_WORKDIR_UNAVAILABLE] timeout', 'unknown'],
+  ])('does not cache %s for siblings', async (message, verdict) => {
+    spies.remoteInvoke.mockResolvedValueOnce({ ok: false, error: { code: 'IPC_ERROR', message } }).mockResolvedValue(file);
+    await expect(stat('first')).resolves.toEqual({ verdict });
+    await expect(stat('second')).resolves.toEqual({ verdict: 'file' });
   });
 });

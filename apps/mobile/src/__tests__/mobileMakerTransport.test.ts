@@ -491,6 +491,7 @@ describe("mobile maker transport", () => {
     expect(MOBILE_MAKER_CHANNELS).toEqual([
       "ghosts:composer-list",
       "maker:create-session",
+      "maker:session:create-and-enqueue",
       "maker:get-capabilities",
       "maker:provider:list",
       "local-db:sessions:get",
@@ -1304,9 +1305,11 @@ describe("mobile maker transport", () => {
     const { calls, maker } = harness();
 
     await maker.clearSessionAttention("s1", "explicit");
+    await maker.clearSessionAttention("s1", "explicit", "manual:tok-1");
 
     expect(calls.map((call) => [call.channel, call.args])).toEqual([
       ["notification:clear-session-attention", ["s1", "explicit"]],
+      ["notification:clear-session-attention", ["s1", "explicit", "manual:tok-1"]],
     ]);
   });
 

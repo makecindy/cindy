@@ -1,3 +1,4 @@
+import { isRemoteRunReadCheckpoint, type RemoteRunReadCheckpoint } from '../remote-agent/controller/readRecovery';
 import type {
   AgentInputNetworkRecoveryReason,
   AgentInputQueuedMessage,
@@ -5,6 +6,7 @@ import type {
 import { sanitizeQueuedMessageForPersistence } from '../../shared/agentInputQueue.js';
 import { isRestorableQueuedMessage } from '../localDb/agentInputQueueSnapshots.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
+import { readSavedChildTaskFailureKind, type ChildTaskTerminalFailureKind } from './childTaskFailureReceiptCore.js';
 
 export const NETWORK_RECOVERY_WAITS_FILENAME = 'network-recovery-waits.json';
 
@@ -12,6 +14,7 @@ export interface NetworkRecoverySnapshot {
   kind: 'active-turn' | 'queue-head';
   item: AgentInputQueuedMessage;
   error: string;
+  childTaskFailureKind?: ChildTaskTerminalFailureKind | null;
   errorReason?: string;
   sleepHeld?: boolean;
   batch?: { source: string; followers: AgentInputQueuedMessage[] };
@@ -27,7 +30,7 @@ function readRecoveryBatch(value: unknown): NetworkRecoverySnapshot['batch'] {
     batch.followers.length === 0 ||
     batch.followers.length > 16 ||
     !batch.followers.every(
-      (member) => isRestorableQueuedMessage(member) && !member.sharedTaskAuthor,
+      (member) => isRestorableQueuedMessage(member, 'network-recovery') && !member.sharedTaskAuthor,
     )
   ) {
     return undefined;
@@ -51,6 +54,8 @@ export interface SavedNetworkRecoveryWait extends NetworkRecoverySnapshot {
   savedAt: number;
   route: string;
   startupInterruptedAt?: number;
+  remoteRead?: RemoteRunReadCheckpoint;
+  endedRemoteRun?: RemoteRunReadCheckpoint;
   autoResumeStoppedAt?: number;
 }
 
@@ -106,14 +111,18 @@ export function createNetworkRecoveryStore(options: {
             (v.agentDeviceId !== undefined &&
               v.agentDeviceId !== null &&
               typeof v.agentDeviceId !== 'string') ||
-            !isRestorableQueuedMessage(v.item) ||
+            (v.remoteRead !== undefined && (!isRemoteRunReadCheckpoint(v.remoteRead)
+              || v.reason !== 'remote-device' || v.startupInterruptedAt === undefined)) ||
+            (v.endedRemoteRun !== undefined && !isRemoteRunReadCheckpoint(v.endedRemoteRun)) ||
+            !isRestorableQueuedMessage(v.item, 'network-recovery') ||
             (v.sleepHeld !== undefined && typeof v.sleepHeld !== 'boolean') ||
             v.item.sharedTaskAuthor
           ) {
             continue;
           }
-          const { batch: rawBatch, ...wait } = v;
+          const { batch: rawBatch, childTaskFailureKind: rawFailureKind, ...wait } = v;
           const batch = v.kind === 'active-turn' ? readRecoveryBatch(rawBatch) : undefined;
+          const childTaskFailureKind = readSavedChildTaskFailureKind(rawFailureKind);
           Object.defineProperty(waits, sid, {
             enumerable: true,
             configurable: true,
@@ -122,6 +131,7 @@ export function createNetworkRecoveryStore(options: {
               ...wait,
               item: sanitizeQueuedMessageForPersistence(v.item),
               ...(batch ? { batch } : {}),
+              ...(childTaskFailureKind !== undefined ? { childTaskFailureKind } : {}),
             },
           });
         }
@@ -163,17 +173,18 @@ export function createNetworkRecoveryStore(options: {
       );
       return saved;
     },
-    async take(sessionId: string, id: string): Promise<boolean> {
+    async take(sessionId: string, id: string, assertWritable?: () => void, stoppedAt?: number): Promise<boolean> {
       let taken = false;
       await track(
         file.updateAtomic((current) => {
           const waits = { ...current.value.waits };
-          if (waits[sessionId]?.id === id) {
-            delete waits[sessionId];
-            taken = true;
-          }
+          const stored = waits[sessionId];
+          if (stored?.id !== id) return null;
+          if (stoppedAt === undefined) delete waits[sessionId];
+          else waits[sessionId] = { ...stored, autoResumeStoppedAt: stoppedAt };
+          taken = true;
           return { waits };
-        }),
+        }, { assertWritable }),
       );
       return taken;
     },
