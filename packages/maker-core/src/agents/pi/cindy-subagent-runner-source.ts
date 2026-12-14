@@ -515,6 +515,9 @@ function main() {
     const usageSegments = includeLargeFields
       ? tasks.flatMap(function (task) { return task.usageSegments; })
       : undefined;
+    const usageSegmentCount = includeLargeFields
+      ? undefined
+      : tasks.reduce(function (sum, task) { return sum + task.usageSegments.length; }, 0);
     return {
       version: STATUS_VERSION,
       runId: config.runId,
@@ -542,6 +545,7 @@ function main() {
       totalTokens: usage.input + usage.output + usage.cacheRead + usage.cacheWrite,
       usage: usage,
       usageSegments: usageSegments,
+      usageSegmentCount: usageSegmentCount,
       transcriptPath: transcriptPath,
       resultPath: state.resultWritten ? resultPath : undefined,
       tasks: tasks.map(function (task) {
@@ -559,6 +563,7 @@ function main() {
           toolUses: task.toolUses,
           usage: task.usage,
           usageSegments: includeLargeFields ? task.usageSegments : undefined,
+          usageSegmentCount: includeLargeFields ? undefined : task.usageSegments.length,
           // Intermediate commentary is useful progress, not a final result.
           // Publish its readiness separately so controls never infer it from text.
           output: includeLargeFields

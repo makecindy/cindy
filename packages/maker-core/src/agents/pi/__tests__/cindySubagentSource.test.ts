@@ -574,6 +574,9 @@ describe('cindy-subagent extension source', () => {
       writeFileSync(path.join(runDir, 'usage-segments.jsonl'), `${JSON.stringify({
         childId: 'child-1',
         segment: { id: 'child-1:1', input: 5, output: 3, cacheRead: 0, cacheWrite: 0, cost: 0.001 },
+      })}\n${JSON.stringify({
+        childId: 'child-1',
+        segment: { id: 'child-1:2', input: 9, output: 4, cacheRead: 0, cacheWrite: 0, cost: 0.002 },
       })}\n`);
 
       const hydrated = hydrate(runDir, {
@@ -581,9 +584,10 @@ describe('cindy-subagent extension source', () => {
         runnerInstanceId: 'inst-1',
         state: 'running',
         updatedAt: 1000,
+        usageSegmentCount: 1,
         tasks: [
-          { childId: 'child-1', outputRef: 'child-1.txt' },
-          { childId: 'child-2', outputRef: '../bad.txt' },
+          { childId: 'child-1', outputRef: 'child-1.txt', usageSegmentCount: 1 },
+          { childId: 'child-2', outputRef: '../bad.txt', usageSegmentCount: 0 },
         ],
       }) as {
         updatedAt: number;
@@ -594,8 +598,8 @@ describe('cindy-subagent extension source', () => {
       expect(hydrated.updatedAt).toBe(9000);
       expect(hydrated.tasks[0]?.output).toBe('hydrated output');
       expect(hydrated.tasks[1]?.output).toBeUndefined();
-      expect(hydrated.usageSegments).toHaveLength(1);
-      expect(hydrated.tasks[0]?.usageSegments).toHaveLength(1);
+      expect(hydrated.usageSegments.map((seg) => seg.id)).toEqual(['child-1:1']);
+      expect(hydrated.tasks[0]?.usageSegments?.map((seg) => seg.id)).toEqual(['child-1:1']);
     } finally {
       rmSync(runDir, { recursive: true, force: true });
     }

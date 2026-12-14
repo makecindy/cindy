@@ -164,6 +164,7 @@ export interface PiSubagentTaskStatus {
     cost?: number;
   };
   usageSegments?: PiSubagentUsageSegmentStatus[];
+  usageSegmentCount?: number;
   output?: string;
   outputRef?: string;
   outputTruncated?: boolean;
@@ -210,6 +211,7 @@ export interface PiSubagentRunStatus {
     cost?: number;
   };
   usageSegments?: PiSubagentUsageSegmentStatus[];
+  usageSegmentCount?: number;
   transcriptPath?: string;
   resultPath?: string;
   tasks: PiSubagentTaskStatus[];
@@ -556,19 +558,28 @@ function parseStatus(value: unknown, expectedRunId: string): PiSubagentRunStatus
     const task = value as PiSubagentTaskStatus;
     if (!isState(task.status)) return null;
     const taskSegments = parseUsageSegments(task.usageSegments);
+    const usageSegmentCount = finiteNonNegative(task.usageSegmentCount)
+      ? Math.floor(task.usageSegmentCount)
+      : undefined;
     const outputRef = typeof task.outputRef === 'string' && isSafeOutputRef(task.outputRef)
       ? task.outputRef
       : undefined;
-    const { outputRef: _ignoredOutputRef, ...restTask } = task;
+    const { outputRef: _ignoredOutputRef, usageSegmentCount: _ignoredCount, ...restTask } = task;
     tasks.push({
       ...restTask,
       ...(outputRef ? { outputRef } : {}),
+      ...(usageSegmentCount !== undefined ? { usageSegmentCount } : {}),
       ...(taskSegments !== undefined ? { usageSegments: taskSegments } : {}),
     });
   }
   const usageSegments = parseUsageSegments(raw.usageSegments);
+  const usageSegmentCount = finiteNonNegative(raw.usageSegmentCount)
+    ? Math.floor(raw.usageSegmentCount)
+    : undefined;
+  const { usageSegmentCount: _ignoredRootCount, ...restStatus } = value as PiSubagentRunStatus;
   return {
-    ...(value as PiSubagentRunStatus),
+    ...restStatus,
+    ...(usageSegmentCount !== undefined ? { usageSegmentCount } : {}),
     ...(usageSegments !== undefined ? { usageSegments } : {}),
     tasks,
   };
@@ -707,11 +718,15 @@ async function readUsageSegmentsSidecar(runDir: string): Promise<{
 
 async function hydrateRunStatus(runDir: string, status: PiSubagentRunStatus): Promise<PiSubagentRunStatus> {
   const withHeartbeat = await hydrateRunHeartbeat(runDir, status);
+  const hasCounts = withHeartbeat.tasks.every((task) => typeof task.usageSegmentCount === 'number');
+  const allZeroCounts = hasCounts && withHeartbeat.tasks.every((task) => task.usageSegmentCount === 0);
   const needSidecarOutputs = withHeartbeat.tasks.some(
     (task) => typeof task.output !== 'string' && isSafeOutputRef(task.outputRef),
   );
-  const needSidecarSegments = withHeartbeat.usageSegments === undefined;
-  if (!needSidecarOutputs && !needSidecarSegments) return withHeartbeat;
+  const needSidecarSegments = withHeartbeat.usageSegments === undefined && !allZeroCounts;
+  const hasInternalFields = withHeartbeat.usageSegmentCount !== undefined
+    || withHeartbeat.tasks.some((task) => task.outputRef !== undefined || task.usageSegmentCount !== undefined);
+  if (!needSidecarOutputs && !needSidecarSegments && !hasInternalFields) return withHeartbeat;
 
   const [sidecarSegments, hydratedTasks]: [
     Awaited<ReturnType<typeof readUsageSegmentsSidecar>>,
@@ -727,18 +742,42 @@ async function hydrateRunStatus(runDir: string, status: PiSubagentRunStatus): Pr
       : Promise.resolve(withHeartbeat.tasks),
   ]);
 
+  const countsSatisfied = !hasCounts || (
+    sidecarSegments !== null
+    && hydratedTasks.every((task) => {
+      const expected = task.usageSegmentCount ?? 0;
+      if (expected === 0) return true;
+      return (sidecarSegments.byChild.get(task.childId)?.length ?? 0) >= expected;
+    })
+  );
+
+  const attachedAll: PiSubagentUsageSegmentStatus[] = [];
   const tasks = hydratedTasks.map((task): PiSubagentTaskStatus => {
-    const { outputRef: _drop, ...cleanTask } = task;
-    if (cleanTask.usageSegments !== undefined || !sidecarSegments) return cleanTask;
+    const { outputRef: _dropRef, usageSegmentCount, ...cleanTask } = task;
+    if (cleanTask.usageSegments !== undefined) return cleanTask;
+    if (!sidecarSegments || !countsSatisfied || allZeroCounts) return cleanTask;
     const childSegments = sidecarSegments.byChild.get(cleanTask.childId);
-    return childSegments ? { ...cleanTask, usageSegments: childSegments } : cleanTask;
+    if (!childSegments) return cleanTask;
+    const sliced = typeof usageSegmentCount === 'number'
+      ? childSegments.slice(0, usageSegmentCount)
+      : childSegments;
+    if (sliced.length === 0) return cleanTask;
+    attachedAll.push(...sliced);
+    return { ...cleanTask, usageSegments: sliced };
   });
 
+  const resolvedUsageSegments = withHeartbeat.usageSegments !== undefined
+    ? withHeartbeat.usageSegments
+    : !sidecarSegments || !countsSatisfied || allZeroCounts
+      ? undefined
+      : hasCounts
+        ? (attachedAll.length > 0 ? attachedAll : undefined)
+        : (sidecarSegments.all.length > 0 ? sidecarSegments.all : undefined);
+
+  const { usageSegmentCount: _dropRootCount, ...cleanStatus } = withHeartbeat;
   return {
-    ...withHeartbeat,
-    ...(withHeartbeat.usageSegments === undefined && sidecarSegments && sidecarSegments.all.length > 0
-      ? { usageSegments: sidecarSegments.all }
-      : {}),
+    ...cleanStatus,
+    ...(resolvedUsageSegments ? { usageSegments: resolvedUsageSegments } : {}),
     tasks,
   };
 }

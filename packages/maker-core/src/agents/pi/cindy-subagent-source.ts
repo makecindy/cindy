@@ -583,26 +583,50 @@ function hydrateDurableStatus(runDir, status) {
     if (text !== null) task.output = text;
   }
   if (!Array.isArray(status.usageSegments)) {
-    const rawSegments = readBoundedDurableText(join(runDir, 'usage-segments.jsonl'), 4 * 1024 * 1024);
-    if (rawSegments !== null) {
-      const all = [];
-      const byChild = new Map();
-      for (const line of rawSegments.split('\n')) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
-        let entry;
-        try { entry = JSON.parse(trimmed); } catch (err) { continue; }
-        if (!entry || typeof entry.childId !== 'string' || !entry.segment || typeof entry.segment !== 'object') continue;
-        all.push(entry.segment);
-        const list = byChild.get(entry.childId);
-        if (list) list.push(entry.segment);
-        else byChild.set(entry.childId, [entry.segment]);
-      }
-      if (all.length > 0) status.usageSegments = all;
-      for (const task of status.tasks) {
-        if (!task || Array.isArray(task.usageSegments)) continue;
-        const list = byChild.get(task.childId);
-        if (list) task.usageSegments = list;
+    const hasCounts = status.tasks.every(function (task) {
+      return task && typeof task.usageSegmentCount === 'number' && Number.isFinite(task.usageSegmentCount) && task.usageSegmentCount >= 0;
+    });
+    const allZeroCounts = hasCounts && status.tasks.every(function (task) { return Math.floor(task.usageSegmentCount) === 0; });
+    if (!allZeroCounts) {
+      const rawSegments = readBoundedDurableText(join(runDir, 'usage-segments.jsonl'), 4 * 1024 * 1024);
+      if (rawSegments !== null) {
+        const all = [];
+        const byChild = new Map();
+        for (const line of rawSegments.split('\n')) {
+          const trimmed = line.trim();
+          if (!trimmed) continue;
+          let entry;
+          try { entry = JSON.parse(trimmed); } catch (err) { continue; }
+          if (!entry || typeof entry.childId !== 'string' || !entry.segment || typeof entry.segment !== 'object') continue;
+          all.push(entry.segment);
+          const list = byChild.get(entry.childId);
+          if (list) list.push(entry.segment);
+          else byChild.set(entry.childId, [entry.segment]);
+        }
+        const countsSatisfied = !hasCounts || status.tasks.every(function (task) {
+          const expected = Math.floor(task.usageSegmentCount);
+          if (expected === 0) return true;
+          const list = byChild.get(task.childId);
+          return Array.isArray(list) && list.length >= expected;
+        });
+        if (countsSatisfied) {
+          const attachedAll = [];
+          for (const task of status.tasks) {
+            if (!task || Array.isArray(task.usageSegments)) continue;
+            const list = byChild.get(task.childId);
+            if (!list) continue;
+            const sliced = hasCounts ? list.slice(0, Math.floor(task.usageSegmentCount)) : list;
+            if (sliced.length > 0) {
+              task.usageSegments = sliced;
+              attachedAll.push.apply(attachedAll, sliced);
+            }
+          }
+          if (hasCounts) {
+            if (attachedAll.length > 0) status.usageSegments = attachedAll;
+          } else if (all.length > 0) {
+            status.usageSegments = all;
+          }
+        }
       }
     }
   }
