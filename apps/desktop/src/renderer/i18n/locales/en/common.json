@@ -1300,11 +1300,11 @@
     "windowsError": "Authorization was not completed. Try again on this computer.",
     "windowsErrorDetail": "Error code {{code}}",
     "permissionsTitle": "Remote desktop permissions",
-    "permissionsIntro": "On the Mac you want to connect to, allow screen recording to view the desktop. To use the keyboard and mouse, also allow Cindy to control apps. Cindy checks again automatically.",
+    "permissionsIntro": "On the Mac you want to connect to, allow screen recording to view the desktop. To use the keyboard and mouse, also allow {{app}} to control apps. Cindy checks again automatically.",
     "permissionsReady": "System permissions are ready. You can reconnect.",
     "screenRecording": "Screen recording",
     "accessibility": "Keyboard and mouse control",
-    "screenRecordingHelp": "Allow the running copy of Cindy under Screen Recording or Screen & System Audio Recording. Reopen Cindy if macOS asks.",
+    "screenRecordingHelp": "Allow the running copy of {{app}} under Screen Recording or Screen & System Audio Recording. Reopen {{app}} if macOS asks.",
     "accessibilityHelp": "In Privacy & Security, select the app named in the system prompt. If you see System & App Protection Override, choose the apps it may control. On earlier versions, enable Accessibility.",
     "permissionChecking": "Checking…",
     "permissionGranted": "Granted",
@@ -1324,6 +1324,7 @@
     "permissionHint": "On the computer, allow screen recording and accessibility in system settings, then reconnect. On macOS 27.3 or later, control access is in System & App Protection Override. On earlier versions, use Accessibility.",
     "inputUnsupported": "This computer’s current desktop environment does not support remote keyboard and mouse control in Cindy.",
     "controlUnavailable": "Remote keyboard and mouse control is temporarily unavailable. Reconnect to try again.",
+    "backgroundService": "Remote Desktop runs in the background, even after you quit Cindy. Turn this off to stop the service.",
     "beingControlled": "Your desktop is being controlled",
     "beingViewed": "Your desktop is being viewed",
     "controlledByDevice": "{{name}} is controlling your desktop",
@@ -6781,9 +6782,9 @@
         "title": "Browser automation",
         "description": "A dedicated browser for agents — separate from your everyday Chrome",
         "toggleAria": "Toggle browser automation",
-        "toggleHint": "This project’s Browser setting takes effect when its agent sessions start or restart.",
+        "toggleHint": "This project’s Browser setting applies to new agent sessions and automatically syncs to supported running sessions for this project (busy sessions apply it when idle or on the next turn).",
         "userDefaultScopeHint": "This changes the default on this computer. To change a remote project’s setting, open Settings on the computer where the project runs.",
-        "userDefaultToggleHint": "Changing the Browser default automatically refreshes local Codex when it is idle. Your sessions and chat history are kept. Codex reloads all built-in tool settings, with project overrides taking priority. Pi and other agents apply the Browser default the next time they start or restart.",
+        "userDefaultToggleHint": "Changing the Browser default automatically refreshes local Codex when it is idle. Your sessions and chat history are kept. Codex reloads all built-in tool settings, with project overrides taking priority. Pi and other supported agents also automatically sync the Browser default when idle or on the next turn.",
         "noProjectHint": "Open Settings from a project session to toggle browser automation for that project.",
         "detected": "Detected {{browser}}",
         "snapDetected": "Detected Snap-packaged {{browser}}. Snap’s sandbox prevents the standalone browser from accessing Cindy’s profile directory; switch to the sidebar browser or install a native package (such as Google Chrome .deb).",
@@ -7074,7 +7075,7 @@
       "description": "Set tool defaults or override them for a project. Project settings take priority.",
       "empty": "No tools available.",
       "toggleAria": "Toggle {{name}} tool",
-      "toggleHint": "New or restarted agent sessions pick up these tool settings.",
+      "toggleHint": "New agent sessions and supported running sessions automatically sync these tool settings.",
       "loadFailed": "Failed to load tool list",
       "scopePicker": {
         "ariaLabel": "Switch the scope of built-in tool settings",
@@ -7090,8 +7091,8 @@
         "productTooltip": "Inherited from Cindy product defaults"
       },
       "toast": {
-        "enabled": "{{name}} enabled — takes effect on next session",
-        "disabled": "{{name}} disabled — takes effect on next session",
+        "enabled": "{{name}} enabled — applies automatically to new and supported running agent sessions",
+        "disabled": "{{name}} disabled — applies automatically to new and supported running agent sessions",
         "toggleFailed": "Failed to toggle tool",
         "cannotModifyEssential": "{{name}} is an essential tool and cannot be disabled."
       },
@@ -11449,7 +11450,7 @@
       "dialog": {
         "createTitle": "Add MCP server",
         "editTitle": "Edit MCP server",
-        "desc": "Remote http / sse MCP only. New sessions can call it after saving; in-flight sessions are unaffected.",
+        "desc": "Remote http / sse MCP only. After saving, new agent sessions use it, and supported running sessions sync it automatically when idle or on the next turn.",
         "embeddedGuide": "Your assistant opened this form to set up MCP for the current session. Follow the service provider’s instructions to check any prefilled details, fill in what’s missing, and save the configuration.",
         "teammateDesc": "Remote http / sse MCP only. After saving, your buddy adds it to their tools and can use it from the next message in this chat, with no new session needed."
       },
@@ -11483,7 +11484,7 @@
       },
       "deleteConfirm": {
         "title": "Delete “{{name}}”?",
-        "message": "New sessions will no longer load this MCP.",
+        "message": "After deleting, new agent sessions will no longer load this MCP, and supported running sessions sync the removal when idle or on the next turn.",
         "confirm": "Delete"
       },
       "duplicates": {
@@ -24712,7 +24713,6 @@
       "set": "Goal set — working toward it",
       "cleared": "Goal cleared"
     },
-    "wakeByMessage": "This client can’t wake the goal directly. Send a message to continue.",
     "wake": "Wake goal",
     "networkResumeNotice": "Network restored — resuming the goal"
   },

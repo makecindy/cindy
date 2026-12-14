@@ -417,7 +417,12 @@ describe('ClaudeCodeAgent plan mode', () => {
     await fs.writeFile(file, 'export const name = "test";');
     const imProjectQuery = { requested: false };
     sdkMock.query.mockReturnValue(createFakeQuery());
-    const handle = await new ClaudeCodeAgent(createDeps()).startSession({
+    const cindyProvider = {
+      name: 'cindy',
+      isEnabled: () => true,
+      toClaudeSdkConfig: () => ({ type: 'sdk' as const, name: 'cindy', instance: {} }),
+    };
+    const handle = await new ClaudeCodeAgent(createDeps({ mcpProviders: [cindyProvider] })).startSession({
       sessionId: 'session-im-project', workingDir, projectDir, extraDirs: [projectDir],
       model: 'claude-opus-4-6', permissionMode: 'bypassPermissions', readOnlyTools: true, imProjectQuery,
     });
@@ -425,13 +430,30 @@ describe('ClaudeCodeAgent plan mode', () => {
       const options = sdkMock.query.mock.calls.at(-1)?.[0]?.options;
       expect(options.strictMcpConfig).toBe(true);
       const check = options.hooks.PreToolUse[0].hooks[0];
-      const use = (tool_name: string) => check({
-        hook_event_name: 'PreToolUse', tool_name, tool_input: { file_path: file },
+      const use = (tool_name: string, tool_input: Record<string, unknown> = { file_path: file }) => check({
+        hook_event_name: 'PreToolUse', tool_name, tool_input,
       });
       await expect(use('Read')).resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: 'allow' } });
       for (const tool of ['Write', 'Edit', 'Bash', 'mcp__other__cindy_request_worktree']) {
         await expect(use(tool)).resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } });
       }
+      await expect(use('mcp__cindy__ghost_info', { ghost_id: 'cindy-github' })).resolves.toEqual({
+        continue: true,
+        hookSpecificOutput: {
+          hookEventName: 'PreToolUse',
+          updatedInput: { ghost_id: 'cindy-github', namespace: null },
+        },
+      });
+      await expect(use('mcp__cindy__ghost_info', { ghost_id: 'cindy-contacts' })).resolves.toEqual({
+        continue: true,
+        hookSpecificOutput: {
+          hookEventName: 'PreToolUse',
+          updatedInput: { ghost_id: 'cindy-contacts', namespace: null },
+        },
+      });
+      await expect(use('mcp__cindy__ghost_info', { ghost_id: 'cindy-github', namespace: 'local' })).resolves.toMatchObject({
+        hookSpecificOutput: { permissionDecision: 'deny' },
+      });
       await expect(use('mcp__cindy_project__cindy_request_worktree')).resolves.toMatchObject({
         hookSpecificOutput: { permissionDecision: 'allow' },
       });

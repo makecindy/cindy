@@ -1197,6 +1197,7 @@ describe('buildPiNativeProvidersFromConfigs', () => {
       const rows = PROVIDER_MODEL_CATALOG.providers[id];
       const openCodeAdditions = id === 'opencode' ? [
         ['amazon-ergo-1.0', 'openai-completions'],
+        ['gpt-6.3-astra', 'openai-responses'],
         ['deepseek-v4.1-flash-ultra-fast', 'openai-completions'],
         ['tinsel-alpha-free', 'openai-responses'],
         ['muse-ember-1.1-free', 'openai-responses'],
