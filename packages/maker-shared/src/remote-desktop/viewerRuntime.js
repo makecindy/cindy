@@ -1572,6 +1572,23 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       };
     }
   });
+  let rawMovePointer = null;
+  function desktopMove(e) {
+    const local = desktopPoint(e);
+    const picture = shown ?? layout();
+    trackEdgePointer(local, picture);
+    if (!control) return;
+    if (!heldMouse.size && !insideDesktop(local, picture)) return;
+    const p = point(local, true, picture);
+    cx = p.x;
+    cy = p.y;
+    queue({ kind: "move", x: cx, y: cy });
+  }
+  listen(stage, "pointerrawupdate", (e) => {
+    if (deviceTouch || !config.desktop || desktopPan?.id === e.pointerId) return;
+    rawMovePointer = e.pointerId;
+    desktopMove(e);
+  });
   listen(stage, "pointermove", (e) => {
     if (deviceTouch) return deviceTouchInput(e);
     if (config.desktop) {
@@ -1585,15 +1602,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         pan(dx, dy);
         return;
       }
-      const local = desktopPoint(e);
-      const picture = shown ?? layout();
-      trackEdgePointer(local, picture);
-      if (!control) return;
-      if (!heldMouse.size && !insideDesktop(local, picture)) return;
-      const p = point(local, true, picture);
-      cx = p.x;
-      cy = p.y;
-      queue({ kind: "move", x: cx, y: cy });
+      if (rawMovePointer === e.pointerId) return;
+      desktopMove(e);
       return;
     }
     if (!pointers.has(e.pointerId)) return;

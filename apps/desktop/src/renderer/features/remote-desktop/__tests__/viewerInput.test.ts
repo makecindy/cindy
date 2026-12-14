@@ -161,6 +161,27 @@ it('pans a zoomed view with middle drag, preserves middle click and resets with 
   ]);
 });
 
+it('sends mouse moves from raw pointer updates without waiting for the next animation frame', () => {
+  pointer('pointerrawupdate', 300, 352);
+  pointer('pointermove', 300, 352);
+  vi.advanceTimersByTime(40);
+  pointer('pointerrawupdate', 700, 352);
+  vi.advanceTimersByTime(40);
+  const moves = events().filter((e) => e.kind === 'move');
+  expect(moves).toEqual([
+    { kind: 'move', x: 0.3, y: 0.5 },
+    { kind: 'move', x: 0.7, y: 0.5 },
+  ]);
+  messages = [];
+  pointer('pointermove', 900, 352);
+  vi.advanceTimersByTime(40);
+  expect(events()).toEqual([]);
+});
+it('keeps pointer moves as the move source where raw pointer updates never arrive', () => {
+  pointer('pointermove', 300, 352);
+  vi.advanceTimersByTime(40);
+  expect(events()).toContainEqual({ kind: 'move', x: 0.3, y: 0.5 });
+});
 it('uses the local pointer while retaining immediate remote input coordinates', () => {
   const cursor = {
     visible: true,
