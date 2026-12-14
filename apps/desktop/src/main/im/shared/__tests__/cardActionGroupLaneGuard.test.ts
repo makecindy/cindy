@@ -105,6 +105,7 @@ import { createMessageHandler } from '../messageHandler';
 import { createSlashHandlers } from '../slashCommands';
 import type { ImSessionRepo } from '../sessionRepo';
 import { createCardActionHandler } from '../cardActionHandler';
+import { enterControl, exitControl, isInControl } from '../controlState';
 import {
   activateImAccountBoundary,
   captureImAccountGeneration,
@@ -247,6 +248,53 @@ describe('飞书群卡片 lane 丢失时的 /ctr fail-closed', () => {
       'sess-target',
       expect.anything(),
     );
+  });
+});
+
+// #13839: 卡片被 fail-closed 收口时它已经不存在, 而消息门在 /ctr 锁存在期间吞掉该
+// 身份的每一条输入 —— 不放锁, 一次失败的选择就把整个对话锁死(只有重启进程解得开)。
+// 最小失败输入: 锁已进入 + 点一张认不出话题的群卡。tier: unit。
+describe('控制动作收尾后放掉 /ctr 锁', () => {
+  afterEach(() => {
+    exitControl('cli_abc', 'ou_owner');
+  });
+
+  it('拒绝建绑定后放锁, 用户还能在这个会话里继续说话', async () => {
+    const im = makeIm();
+    enterControl('cli_abc', 'ou_owner');
+
+    await press(im, { ...SESSION_PICK, senderId: 'ou_owner' });
+
+    expect(mocks.bindingAttach).not.toHaveBeenCalled();
+    expect(im.updateInteractiveCard).toHaveBeenCalledWith(
+      'om_picker',
+      expect.objectContaining({ body: feishuUi.cards.control.staleGroupCard }),
+    );
+    expect(isInControl('cli_abc', 'ou_owner')).toBe(false);
+  });
+
+  it('control:new 中途抛出(路由解析失败)也放锁, 接管没成不等于对话不能用', async () => {
+    const im = makeIm();
+    enterControl('cli_abc', 'ou_owner');
+    mocks.resolveLenientSessionRoute.mockRejectedValueOnce(new Error('route lookup failed'));
+
+    await press(im, { ...CONTROL_NEW, senderId: 'ou_owner' });
+
+    expect(mocks.createSession).not.toHaveBeenCalled();
+    expect(isInControl('cli_abc', 'ou_owner')).toBe(false);
+  });
+
+  // 边界(不是先红后绿证据): 放锁只包住终态动作。选工作区这一步还必须留着锁,
+  // 否则用户在选择过程中发的消息会漏进 agent —— 那是 /ctr「原子化」的承诺。
+  it('非终态的 control:pick 不放锁', async () => {
+    const im = makeIm();
+    enterControl('cli_abc', 'ou_owner');
+
+    await press(im, { ...SESSION_PICK, buttonId: 'control:pick', payload: {
+      botAppId: 'cli_abc', workingDir: '/tmp/proj', displayName: 'proj',
+    }, senderId: 'ou_owner' });
+
+    expect(isInControl('cli_abc', 'ou_owner')).toBe(true);
   });
 });
 

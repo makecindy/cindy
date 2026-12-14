@@ -20,7 +20,7 @@ vi.mock('../slashCommands', () => ({
 }));
 
 import { createMessageHandler, isStopCommand } from '../messageHandler';
-import { enterControl, exitControl } from '../controlState';
+import { enterControl, exitControl, isInControl } from '../controlState';
 import {
   activateImAccountBoundary,
   captureImAccountGeneration,
@@ -848,5 +848,55 @@ describe('messageHandler !stop routing', () => {
     expect(consumePendingOpenerCard).not.toHaveBeenCalled();
     expect(sendText).toHaveBeenCalledTimes(1);
     expect(runAgentTurn).not.toHaveBeenCalled();
+  });
+
+  // #13839: /ctr 流程进行期间消息门吞掉该身份的每一条输入, 唯独 `/exctr` 必须放行 ——
+  // 选择卡被收口或中途出错之后, 它是用户唯一能把自己带回正常对话的命令(锁只存在于
+  // 进程内存, 重启才解得开)。最小失败输入: 锁已进入 + 发一条 `/exctr`。tier: unit。
+  it('/exctr 穿过锁: 不放「还在选择中」提示, 交给 slash, 并放掉锁', async () => {
+    wire(false);
+    enterControl('bot-ctx', 'U123456789');
+
+    deliver(makeEvent({ text: '/exctr' }));
+    await flushMicrotasks();
+
+    await vi.waitFor(() => expect(handleSlashCommand).toHaveBeenCalledTimes(1));
+    expect(handleSlashCommand.mock.calls[0][0]).toBe('/exctr');
+    expect(sendMarkdownText).not.toHaveBeenCalledWith(
+      'U123456789',
+      slackUi.agent.controlInProgress,
+      expect.anything(),
+    );
+    expect(runAgentTurn).not.toHaveBeenCalled();
+    expect(isInControl('bot-ctx', 'U123456789')).toBe(false);
+  });
+
+  it('别名 /exitctr 同样放行', async () => {
+    wire(false);
+    enterControl('bot-ctx', 'U123456789');
+
+    deliver(makeEvent({ text: '/exitctr' }));
+    await flushMicrotasks();
+
+    await vi.waitFor(() => expect(handleSlashCommand).toHaveBeenCalledTimes(1));
+    expect(isInControl('bot-ctx', 'U123456789')).toBe(false);
+  });
+
+  // 边界: 放行只给 /exctr。别的输入照旧被吞 —— 否则 /ctr 的「原子流程」承诺没了。
+  it('其它输入照旧被吞, 锁不动', async () => {
+    wire(false);
+    enterControl('bot-ctx', 'U123456789');
+
+    deliver(makeEvent({ text: ' hi ' }));
+    await flushMicrotasks();
+
+    expect(sendMarkdownText).toHaveBeenCalledWith(
+      'U123456789',
+      slackUi.agent.controlInProgress,
+      expect.anything(),
+    );
+    expect(handleSlashCommand).not.toHaveBeenCalled();
+    expect(runAgentTurn).not.toHaveBeenCalled();
+    expect(isInControl('bot-ctx', 'U123456789')).toBe(true);
   });
 });
