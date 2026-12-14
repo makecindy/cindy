@@ -1620,4 +1620,186 @@ describe('ModelGroupsOverview exhausted share and remote account edges', () => {
       bounds.mockRestore();
     }
   });
+
+  it('keeps partially observed share sources solid for both multi-account and single-account snapshots', async () => {
+    const MULTI_ID = '55555555-5555-4555-8555-555555555555';
+    const SINGLE_ID = '66666666-6666-4666-8666-666666666666';
+    const MULTI = `share:${MULTI_ID}`;
+    const SINGLE = `share:${SINGLE_ID}`;
+    const now = Date.now();
+    const resetAt = now + 2 * 3_600_000;
+    const spent = {
+      state: 'ready' as const,
+      updatedAt: now - 1_000,
+      balance: null,
+      windows: [{ kind: 'session' as const, label: null, remainingPercent: 0, resetsAt: resetAt, windowMinutes: 300 }],
+    };
+    const providerShare = {
+      command: vi.fn(async ({ shareId }: { shareId: string }) => ({
+        status: { quota: 'ready' },
+        quota: shareId === MULTI_ID
+          ? { group: true, partial: true, accounts: [spent, spent] }
+          : { group: true, partial: true, accounts: [spent] },
+      })),
+    };
+    Object.assign(window, { electronAPI: {
+      modelGroups: { resolve: vi.fn().mockResolvedValue(null), decisions: vi.fn().mockResolvedValue([]) },
+      providerShare,
+    } });
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    const { bounds, lineTo } = bindLineTracker();
+    const routed = {
+      routes: [{
+        id: 'child:gpt',
+        name: 'GPT-5.4',
+        strategy: 'order',
+        parent: { id: 'auto:openai', name: 'OpenAI' },
+        candidates: [
+          { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4', agentDeviceId: MULTI },
+          { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4', agentDeviceId: SINGLE },
+        ],
+      }],
+      sourceRoutes: [{
+        id: 'auto:openai',
+        name: 'OpenAI',
+        auto: true,
+        strategy: 'order',
+        sources: [
+          { providerId: 'openai', agentDeviceId: MULTI },
+          { providerId: 'openai', agentDeviceId: SINGLE },
+        ],
+      }],
+    } as unknown as ModelGroupsConfig;
+    const findNode = (container: HTMLElement, id: string) =>
+      [...container.querySelectorAll('[data-model-group-node]')].find((el) => el.getAttribute('data-model-group-node') === id) ?? null;
+
+    try {
+      const view = render(<ModelGroupsOverview config={routed} onOpenRoute={vi.fn()} />);
+      const acc0Id = `account:${MULTI}\u0000openai\u0000#0`;
+      const acc1Id = `account:${MULTI}\u0000openai\u0000#1`;
+      await waitFor(() => expect(findNode(view.container, acc1Id)).not.toBeNull());
+      await waitFor(() => expect(providerShare.command).toHaveBeenCalledWith(expect.objectContaining({ shareId: SINGLE_ID })));
+
+      const routeNode = findNode(view.container, 'route:auto:openai')!;
+      const sourceNodes = [...view.container.querySelectorAll('[data-model-group-column="sources"] [data-model-group-node]')];
+      expect(sourceNodes).toHaveLength(2);
+      for (const sourceNode of sourceNodes) {
+        expect(lineTo(view.container, routeNode, sourceNode)?.getAttribute('stroke-dasharray')).toBeNull();
+        expect(sourceNode.className).not.toContain('opacity-60');
+      }
+      const acc0 = findNode(view.container, acc0Id)!;
+      const acc1 = findNode(view.container, acc1Id)!;
+      const multiSource = sourceNodes.find((node) => lineTo(view.container, node, acc0))!;
+      expect(lineTo(view.container, multiSource, acc0)?.getAttribute('stroke-dasharray')).toBe('3 3');
+      expect(acc0.className).toContain('opacity-60');
+      expect(lineTo(view.container, multiSource, acc1)?.getAttribute('stroke-dasharray')).toBe('3 3');
+      expect(acc1.className).toContain('opacity-60');
+    } finally {
+      bounds.mockRestore();
+    }
+  });
+
+  it('requires model-scoped evidence before dashing a model-scoped shared Codex candidate', async () => {
+    const SUMMARY_ID = '77777777-7777-4777-8777-777777777777';
+    const SCOPED_ID = '88888888-8888-4888-8888-888888888888';
+    const XAI_ID = '99999999-9999-4999-8999-999999999999';
+    const SUMMARY = `share:${SUMMARY_ID}`;
+    const SCOPED = `share:${SCOPED_ID}`;
+    const XAI = `share:${XAI_ID}`;
+    const now = Date.now();
+    const resetAt = now + 2 * 3_600_000;
+    const providerShare = {
+      command: vi.fn(async ({ shareId }: { shareId: string }) => ({
+        status: { quota: 'ready' },
+        quota: shareId === SUMMARY_ID
+          ? {
+              group: true,
+              partial: false,
+              accounts: [
+                {
+                  state: 'ready' as const,
+                  updatedAt: now - 1_000,
+                  balance: null,
+                  windows: [{ kind: 'session' as const, label: null, remainingPercent: 0, resetsAt: resetAt, windowMinutes: 300 }],
+                },
+                {
+                  state: 'ready' as const,
+                  updatedAt: now - 1_000,
+                  balance: null,
+                  windows: [{ kind: 'week' as const, label: null, remainingPercent: 0, resetsAt: resetAt, windowMinutes: 10_080 }],
+                },
+              ],
+            }
+          : shareId === XAI_ID
+            ? {
+                group: false,
+                partial: false,
+                accounts: [{
+                  state: 'ready' as const,
+                  updatedAt: now - 1_000,
+                  balance: null,
+                  windows: [{ kind: 'week' as const, label: null, remainingPercent: 0, resetsAt: resetAt, windowMinutes: 10_080 }],
+                }],
+              }
+            : {
+                group: false,
+                partial: false,
+                accounts: [{
+                  state: 'ready' as const,
+                  updatedAt: now - 1_000,
+                  balance: null,
+                  windows: [{ kind: 'session' as const, label: 'Spark', remainingPercent: 0, resetsAt: resetAt, windowMinutes: 300, models: ['gpt-5.3-codex-spark'] }],
+                }],
+              },
+      })),
+    };
+    Object.assign(window, { electronAPI: {
+      modelGroups: { resolve: vi.fn().mockResolvedValue(null), decisions: vi.fn().mockResolvedValue([]) },
+      providerShare,
+    } });
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    const { bounds, lineTo } = bindLineTracker();
+    const routed = {
+      routes: [{
+        id: 'r:spark',
+        name: 'Spark Route',
+        strategy: 'order',
+        candidates: [
+          { agentKind: 'pi', providerId: 'openai-a1b2c3d4', model: 'gpt-5.3-codex-spark', agentDeviceId: SUMMARY },
+          { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.3-codex-spark', agentDeviceId: SCOPED },
+          { agentKind: 'codex', providerId: 'xai', model: 'grok-4', agentDeviceId: XAI },
+        ],
+      }],
+    } as unknown as ModelGroupsConfig;
+    const findNode = (container: HTMLElement, id: string) =>
+      [...container.querySelectorAll('[data-model-group-node]')].find((el) => el.getAttribute('data-model-group-node') === id) ?? null;
+
+    try {
+      const view = render(<ModelGroupsOverview config={routed} onOpenRoute={vi.fn()} />);
+      const summaryAcc0Id = `account:${SUMMARY}\u0000openai-a1b2c3d4\u0000#0`;
+      const summaryAcc1Id = `account:${SUMMARY}\u0000openai-a1b2c3d4\u0000#1`;
+      await waitFor(() => expect(findNode(view.container, summaryAcc1Id)).not.toBeNull());
+
+      const routeNode = findNode(view.container, 'route:r:spark')!;
+      const sourceNodes = [...view.container.querySelectorAll('[data-model-group-column="sources"] [data-model-group-node]')];
+      expect(sourceNodes).toHaveLength(3);
+      const summaryAcc0 = findNode(view.container, summaryAcc0Id)!;
+      const summaryAcc1 = findNode(view.container, summaryAcc1Id)!;
+      const summarySource = sourceNodes.find((node) => lineTo(view.container, node, summaryAcc0))!;
+      const dashedSources = sourceNodes.filter((node) => node !== summarySource);
+      await waitFor(() => expect(dashedSources.every((node) => node.className.includes('opacity-60'))).toBe(true));
+
+      expect(lineTo(view.container, routeNode, summarySource)?.getAttribute('stroke-dasharray')).toBeNull();
+      expect(summarySource.className).not.toContain('opacity-60');
+      expect(lineTo(view.container, summarySource, summaryAcc0)?.getAttribute('stroke-dasharray')).toBeNull();
+      expect(summaryAcc0.className).not.toContain('opacity-60');
+      expect(lineTo(view.container, summarySource, summaryAcc1)?.getAttribute('stroke-dasharray')).toBeNull();
+      expect(summaryAcc1.className).not.toContain('opacity-60');
+      for (const dashedSource of dashedSources) {
+        expect(lineTo(view.container, routeNode, dashedSource)?.getAttribute('stroke-dasharray')).toBe('3 3');
+      }
+    } finally {
+      bounds.mockRestore();
+    }
+  });
 });

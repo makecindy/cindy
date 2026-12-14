@@ -11,6 +11,7 @@ import { Monitor, UserRound } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { isAntigravityEngine, isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import { earliestExpiringPerAccount, windowsRemainingPercent, type PluginWindowMatchOptions } from '@cindy/maker-shared/mixed-balance';
+import { isOpenAiSubscriptionProvider } from '@cindy/model-providers';
 import { modelBrand } from '@cindy/model-providers/model-brand';
 import {
   computeWeightedQuotaPool,
@@ -73,6 +74,7 @@ import {
   type ProviderGroupConfig,
   type ProviderGroupMember,
 } from '../../../shared/providerGroup';
+import { pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines';
 import { isPayAsYouGoProvider } from '../../../shared/providerQuotaSource';
 import { isProviderShareAgentDeviceId, providerShareIdOfAgentDeviceId } from '../../../shared/providerShare';
 import { isSubscriptionProvider, isUnusedDefaultAccount, type SubscriptionAccountView, type SubscriptionPoolView } from '../../../shared/subscriptionAccounts';
@@ -757,13 +759,50 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         multiPoolAggregation: effectiveModels.length > 0 ? ('tightest' as const) : ('highest' as const),
       };
     };
+    const isCodexShareSource = (candidate: CandidateRef): boolean => {
+      if (pluginEngineKeyFromProviderId(candidate.providerId)) return false;
+      if (candidate.providerId === 'openai' || /^openai-(?:sub-|[0-9a-f]{8}$)/.test(candidate.providerId)) return true;
+      if (candidate.providerId === 'xai' || candidate.providerId === 'anthropic') return false;
+      const provider = namesOf({
+        ...candidate,
+        agentKind: candidate.agentKind === 'acp' ? 'codex' : candidate.agentKind,
+      }).provider;
+      if (provider) {
+        if (
+          provider.auth?.native === 'xai'
+          || provider.auth?.native === 'claude'
+          || provider.subscriptionPool === 'anthropic'
+          || provider.subscriptionAccountPool === 'anthropic'
+        ) {
+          return false;
+        }
+        if (
+          isOpenAiSubscriptionProvider(provider)
+          || provider.subscriptionPool === 'openai'
+          || provider.subscriptionAccountPool === 'openai'
+        ) {
+          return true;
+        }
+      }
+      const probeModel = (candidate.model || scopedModel?.id || '').replace(/^chatgpt\//i, '');
+      return Boolean(probeModel && modelBrand({ id: probeModel })?.key === 'openai');
+    };
     const shareAccountExhaustedResetMs = (
       account: ShareQuotaView['accounts'][number],
       scope?: EdgeQuotaScope,
-      knownMultiPool = false,
+      options?: { knownMultiPool?: boolean; requireModelScoped?: boolean },
     ): number | null => {
+      const knownMultiPool = options?.knownMultiPool === true;
+      const requireModelScoped = options?.requireModelScoped === true;
       const evaluateModels = (list: readonly PluginQuotaModelRef[]) => {
-        const perModel = list.map((model) => readShareQuota(account, [model]).poolWindows);
+        const perModel = list.map((model) => {
+          const poolWindows = readShareQuota(account, [model]).poolWindows;
+          return requireModelScoped
+            ? poolWindows.filter((window) => Array.isArray(window.models)
+              || window.kind === 'scoped'
+              || Boolean(window.label?.trim()))
+            : poolWindows;
+        });
         const anyMatched = perModel.some((windows) => windows.length > 0);
         if (!anyMatched || perModel.some((windows) => windows.length === 0)) {
           return { anyMatched, resetAtMs: null as number | null };
@@ -876,13 +915,16 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
     ): Landing => {
       const view = shareQuota.get(shareId);
       if (!view || view.accounts.length < 2) return { drawn: false, read: false };
-      const knownMultiPool = isAntigravitySource(candidate, providerLabel);
+      const shareOptions = {
+        knownMultiPool: isAntigravitySource(candidate, providerLabel),
+        requireModelScoped: isCodexShareSource(candidate),
+      };
       let read = false;
       view.accounts.slice(0, SHARE_ACCOUNT_CELLS).forEach((account, index) => {
         const label = t('providerShare.insights.account', { number: index + 1 });
         const shareMemberId = `${candidate.agentDeviceId}\u0000${candidate.providerId}\u0000#${index}`;
         const reading = readShareQuota(account, scopedModel ? [scopedModel] : []);
-        const resetAtMs = shareAccountExhaustedResetMs(account, scope, knownMultiPool);
+        const resetAtMs = shareAccountExhaustedResetMs(account, scope, shareOptions);
         const unavailable = resetAtMs === null ? undefined : quotaResetText(resetAtMs, t, now, locale);
         const member: QuotaPoolMemberInput = {
           id: shareMemberId,
@@ -903,9 +945,11 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         if (resetAtMs !== null) recordEdgeReset(from, node.id, resetAtMs);
         if (node.left != null) read = true;
       });
-      if (view.accounts.length > SHARE_ACCOUNT_CELLS) {
+      if (view.partial) {
+        hasHiddenAvailableShare.add(from);
+      } else if (view.accounts.length > SHARE_ACCOUNT_CELLS) {
         const hasOtherAvailable = view.accounts.slice(SHARE_ACCOUNT_CELLS).some(
-          (account) => shareAccountExhaustedResetMs(account, scope, knownMultiPool) === null,
+          (account) => shareAccountExhaustedResetMs(account, scope, shareOptions) === null,
         );
         if (hasOtherAvailable) hasHiddenAvailableShare.add(from);
       }
@@ -1394,12 +1438,17 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         if (left != null || only.windows.length > 0) {
           node.usageCard = shareAccountUsageCard(reading.account, { title: node.detail ? `${node.name} · ${node.detail}` : node.name, t });
         }
-        const resetAtMs = shareAccountExhaustedResetMs(
-          only,
-          { ...(models.length > 0 ? { models } : {}), ...(node.geminiScope ? { geminiFallback: true } : {}) },
-          isAntigravitySource(candidate, node.name),
-        );
-        if (resetAtMs !== null) markIncomingUnavailable(node.id, quotaResetText(resetAtMs, t, now, locale), resetAtMs);
+        if (!view.partial) {
+          const resetAtMs = shareAccountExhaustedResetMs(
+            only,
+            { ...(models.length > 0 ? { models } : {}), ...(node.geminiScope ? { geminiFallback: true } : {}) },
+            {
+              knownMultiPool: isAntigravitySource(candidate, node.name),
+              requireModelScoped: isCodexShareSource(candidate),
+            },
+          );
+          if (resetAtMs !== null) markIncomingUnavailable(node.id, quotaResetText(resetAtMs, t, now, locale), resetAtMs);
+        }
         continue;
       }
       const pool = pools.get(candidate.providerId);
