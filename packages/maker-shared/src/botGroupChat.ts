@@ -1368,28 +1368,34 @@ export function isChatOnlyGroupLane(routeKey: string | null | undefined): boolea
   return /^group:[^:]+:access:chat:[1-9][0-9]*(?::mask:[^:]+)?(?::plan:[^:]+|:thread:[^:]+|:talk:[^:]+|:personal-digest)?$/.test(routeKey ?? '');
 }
 
-export function groupLaneGuestPolicy(routeKey: string | null | undefined): ChatLaneGuestPolicy | null {
-  const match = typeof routeKey === 'string'
-    ? /^group:[^:]+:access:tools:[1-9][0-9]*:policy:(ro|auto|full)(?::(?:plan|thread|talk):[^:]+|:personal-digest)?$/.exec(routeKey)
-    : null;
-  return match ? (match[1] as ChatLaneGuestPolicy) : null;
+export function createBotLanePermissionPolicy() {
+  function groupLaneGuestPolicy(routeKey: string | null | undefined): ChatLaneGuestPolicy | null {
+    const match = typeof routeKey === 'string'
+      ? /^group:[^:]+:access:tools:[1-9][0-9]*:policy:(ro|auto|full)(?::(?:plan|thread|talk):[^:]+|:personal-digest)?$/.exec(routeKey)
+      : null;
+    return match ? (match[1] as ChatLaneGuestPolicy) : null;
+  }
+
+  function effectiveBotLanePermissionMode<T extends string | undefined>(
+    baseMode: T,
+    role: string,
+    routeKey: string | null | undefined,
+  ): T | 'ask' | 'auto' {
+    if (role === 'channel' && routeKey?.startsWith('im:plugin:')) {
+      const pluginLane = /^im:plugin:[0-9a-f]{12}:(guest|owner):[0-9a-f]{64}(?::(ask|auto|bypassPermissions))?$/.exec(routeKey);
+      if (pluginLane?.[1] === 'guest' || pluginLane?.[2] === 'ask') return 'ask';
+      if (pluginLane?.[2] === 'auto' && baseMode === 'bypassPermissions') return 'auto';
+    }
+    const policy = role === 'group' ? groupLaneGuestPolicy(routeKey) : null;
+    if (policy === 'ro') return 'ask';
+    if (policy === 'auto' && baseMode === 'bypassPermissions') return 'auto';
+    return baseMode;
+  }
+
+  return { groupLaneGuestPolicy, effectiveBotLanePermissionMode };
 }
 
-export function effectiveBotLanePermissionMode<T extends string | undefined>(
-  baseMode: T,
-  role: string,
-  routeKey: string | null | undefined,
-): T | 'ask' | 'auto' {
-  if (role === 'channel' && routeKey?.startsWith('im:plugin:')) {
-    const pluginLane = /^im:plugin:[0-9a-f]{12}:(guest|owner):[0-9a-f]{64}(?::(ask|auto|bypassPermissions))?$/.exec(routeKey);
-    if (pluginLane?.[1] === 'guest' || pluginLane?.[2] === 'ask') return 'ask';
-    if (pluginLane?.[2] === 'auto' && baseMode === 'bypassPermissions') return 'auto';
-  }
-  const policy = role === 'group' ? groupLaneGuestPolicy(routeKey) : null;
-  if (policy === 'ro') return 'ask';
-  if (policy === 'auto' && baseMode === 'bypassPermissions') return 'auto';
-  return baseMode;
-}
+export const { groupLaneGuestPolicy, effectiveBotLanePermissionMode } = createBotLanePermissionPolicy();
 
 export function isReadOnlyProjectGroupLane(routeKey: string | null | undefined): boolean {
   return groupLaneGuestPolicy(routeKey) === 'ro';

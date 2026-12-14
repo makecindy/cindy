@@ -49,11 +49,25 @@ import {
 } from '../botGroupPresentation.js';
 import { buildBotGroupQuoteCard } from '../botGroupQuote.js';
 import { buildBotGroupLiveTaskCard } from '../botGroupTask.js';
+import { createBotLanePermissionPolicy } from '../botGroupChat.js';
 import {
   ambiguousBotGroupMentionLabels, BOT_GROUP_BROADCAST_MENTION_LABELS, resolveBotGroupMentions,
   splitBotGroupRelaySteps, stripLeadingBotGroupMentions,
 } from '../botGroupMentions.js';
 import { botGroupThreadMentionReads, botGroupDeletedThreadRootIds, botGroupMessageHeadline, botGroupThreadMutationSignature, botGroupThreadReadSignature, canDeleteBotGroupMessage, canPostNewBotGroupTopic, chatGroupTalkRouteKey, groupLaneOfRouteKey, isBotGroupThreadShareAllowed, isChatOnlyGroupLane, mergeBotGroupLiveThreadOverlay, mergeBotGroupServerThreadHeadPage, normalizeBotGroupTopicTitle, resolveBotGroupEffectiveThreadRootId, BOT_GROUP_RUNTIME_FAILURE_CODES, BOT_GROUP_TOPIC_TITLE_MAX_CHARS, readBotGroupExecutionFailure, type BotGroupErrorCode, type BotGroupExecutionFailureView, type BotGroupMemberView, type BotGroupMessageView, type BotGroupNoticeCode, type BotGroupOpenPlanSummary, type BotGroupPlanStepStatus, type BotGroupPlanView, type BotGroupSummary, type BotGroupThreadSummary } from '../botGroupChat.js';
+
+it('keeps plugin IM permissions in the policy used by the inline database worker', () => {
+  const { effectiveBotLanePermissionMode } = createBotLanePermissionPolicy();
+  const guest = `im:plugin:0123456789ab:guest:${'0'.repeat(64)}`;
+  const paired = `im:plugin:0123456789ab:owner:${'1'.repeat(64)}`;
+  expect(effectiveBotLanePermissionMode('bypassPermissions', 'channel', guest)).toBe('ask');
+  expect(effectiveBotLanePermissionMode('bypassPermissions', 'channel', `${paired}:ask`)).toBe('ask');
+  expect(effectiveBotLanePermissionMode('bypassPermissions', 'channel', `${paired}:auto`)).toBe('auto');
+  expect(effectiveBotLanePermissionMode('ask', 'channel', `${paired}:auto`)).toBe('ask');
+  expect(effectiveBotLanePermissionMode('bypassPermissions', 'channel', paired)).toBe('bypassPermissions');
+  expect(effectiveBotLanePermissionMode('bypassPermissions', 'group', 'group:sample:access:tools:1:policy:ro')).toBe('ask');
+  expect(effectiveBotLanePermissionMode('bypassPermissions', 'group', 'group:sample:access:tools:1:policy:auto')).toBe('auto');
+});
 
 it('labels eligible group computers from the directory without changing their routing IDs', () => {
   const computers = ['c', 'a', 'b'].map(id => ({ id, name: id }));
