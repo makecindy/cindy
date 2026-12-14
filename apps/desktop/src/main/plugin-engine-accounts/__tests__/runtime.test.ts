@@ -108,9 +108,10 @@ const pluginHarnesses = await import('../../cindy-brain/pluginHarnesses.js');
 const { parseSubscriptionAccountCommand } = await import('../../subscription-accounts/commands.js');
 const { withPluginEngineAccounts } = await import('../agent.js');
 const { canSwitchPluginEngineTaskAccount, preparePluginEngineAccountForSend } = await import('../failover.js');
-const { bindModelGroupSession, unbindModelGroupSession } = await import('../../model-groups/sessionBindings.js');
+const { bindModelGroupSession, readModelGroupRoutedAccount, unbindModelGroupSession } = await import('../../model-groups/sessionBindings.js');
+const { createModelGroupHandlers } = await import('../../model-groups/handlersCore.js');
 const { modelGroupCandidateKey } = await import('../../../shared/modelGroups.js');
-const { updatePluginEnginePool, readPluginEngineBinding, readPluginEnginePool, writePluginEngineBindings } = await import('../store.js');
+const { updatePluginEnginePool, readPluginEngineBinding, readPluginEnginePool, readStartedPluginEngineAccount, writePluginEngineBindings } = await import('../store.js');
 const { getSubscriptionCapacityStore, pluginCapacityAccountKey, observePluginEngineCapacityQuota } = await import('../../usage/subscriptionCapacityQuota.js');
 
 const ENGINE = 'dsh-plugin:dsh';
@@ -933,6 +934,74 @@ describe('plugin engine account pool', () => {
       ...pool, accounts: pool.accounts.map(account => account.id === moved ? { ...account, paused: true } : account),
     }));
     await expect(preparePluginEngineAccountForSend('t1', deps)).rejects.toThrow('No subscription account is available');
+  });
+
+  it('only trusts matching task and native accounts within the requested provider', async () => {
+    const read = (providerId = PROVIDER, native = 'original') => readStartedPluginEngineAccount('late', providerId, native);
+    const keys = ['task:late', 'native:original'];
+    await writePluginEngineBindings(ENGINE, ['task:late'], A);
+    expect(read()).toBeUndefined();
+    await writePluginEngineBindings(ENGINE, ['native:original'], B);
+    expect(read()).toBeUndefined();
+    await writePluginEngineBindings(ENGINE, ['native:original'], A);
+    expect(read()).toBe(A);
+    expect(read(`${PROVIDER}@other`)).toBeUndefined();
+    expect(read(PROVIDER, '<pending>')).toBeUndefined();
+    const separate = `${PROVIDER}~other123`;
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool, providers: { other123: { strategy: 'order' } }, placement: { [A]: 'other123' },
+    }));
+    expect(read()).toBeUndefined();
+    expect(read(separate)).toBeUndefined();
+    await writePluginEngineBindings(ENGINE, keys, A, separate);
+    expect(read(separate)).toBe(A);
+    expect(read()).toBeUndefined();
+    await writePluginEngineBindings(ENGINE, ['native:original'], A, PROVIDER);
+    expect(read(separate)).toBeUndefined();
+  });
+
+  it('resumes the account that started the plugin when a phone binds the original route after creation', async () => {
+    const sessionId = 'late-phone-bind';
+    const route = { agentKind: 'acp' as const, providerId: PROVIDER, model: 'dsh-v1', accountId: A };
+    h.status.set(A, { state: 'signed-out' });
+    const started: string[] = [];
+    const agent = withPluginEngineAccounts({
+      kind: 'acp',
+      async startSession(options: StartSessionOptions) {
+        started.push(path.basename(options[NATIVE_SUBSCRIPTION_ACCOUNT]!.configDir));
+        return { id: 'native-b', close: async () => {} };
+      },
+    } as unknown as BaseAgent);
+    const options = { sessionId, providerId: PROVIDER, model: route.model, workingDir: '/w' } as StartSessionOptions;
+    const handle = await agent.startSession(options);
+    expect(started).toEqual([B]);
+    const pinLocalSource = vi.fn(async (id: string, source: { providerId: string; accountId?: string }) => {
+      if (source.accountId) await bindSessionPluginEngineAccount(id, source.providerId, source.accountId);
+    });
+    const handlers = createModelGroupHandlers({
+      isDeviceLink: () => true, deviceLinkOrigin: () => 'owner',
+      runtime: () => { throw new Error('Unexpected runtime lookup'); },
+      readSessionTarget: async () => ({ status: 'active', agentKind: 'acp', providerId: PROVIDER,
+        model: route.model, sdkSessionId: handle.id, userSendAt: null, lastTurnEndedAt: null, activeTurnStartedAt: null }),
+      readTaskAccount: readSessionBoundPluginEngineAccount, readStartedPluginEngineAccount,
+      cancelDeferredRouteChoice: async () => false, pinLocalSource, routeNotePorts: {} as never,
+    });
+    try {
+      await handlers.bindSession({ sessionId, selection: { type: 'route', id: 'phone' }, route });
+    } finally {
+      await handle.close();
+    }
+    try {
+      const resumed = await agent.startSession({ ...options, resumeSessionId: handle.id });
+      await resumed.close();
+      expect(started).toEqual([B, B]);
+      expect(await readModelGroupRoutedAccount(sessionId, PROVIDER)).toBe(B);
+      expect(readPluginEngineBinding(ENGINE, `task:${sessionId}`)?.accountId).toBe(B);
+      expect(readPluginEngineBinding(ENGINE, 'native:native-b')?.accountId).toBe(B);
+      expect(pinLocalSource).toHaveBeenCalledExactlyOnceWith(sessionId, { providerId: PROVIDER, accountId: B });
+    } finally {
+      unbindModelGroupSession(sessionId);
+    }
   });
 
   it.each(['limited', 'paused'] as const)('leaves a %s routed account to Smart Routing at send and startup', async (reason) => {

@@ -33,7 +33,7 @@ interface PoolFile {
   bindings: Record<string, PluginEngineBinding>;
 }
 
-import { ENGINE_KEY_RE, PROVIDER_SUFFIX_RE } from '../../shared/pluginEngineProviderId.js';
+import { ENGINE_KEY_RE, PROVIDER_SUFFIX_RE, parsePluginEngineProviderId, pluginEngineProviderId } from '../../shared/pluginEngineProviderId.js';
 export { ENGINE_KEY_RE, PROVIDER_SUFFIX_RE };
 const MAX_ENGINES = 256;
 const MAX_BINDINGS = 20_000;
@@ -143,6 +143,22 @@ const bindingKey = (engineKey: string, key: string) => `${engineKey}|${key}`;
 export function readPluginEngineBinding(engineKey: string, key: string): PluginEngineBinding | undefined {
   store.invalidateIfChanged();
   return store.read().bindings[bindingKey(engineKey, key)];
+}
+
+export function readStartedPluginEngineAccount(sessionId: string, providerId: string, nativeSessionId: string): string | undefined {
+  const ref = parsePluginEngineProviderId(providerId);
+  if (!ref || ref.hostProviderId || !nativeSessionId || nativeSessionId === '<pending>') return undefined;
+  store.invalidateIfChanged();
+  const { bindings, engines } = store.read();
+  const task = bindings[bindingKey(ref.engineKey, `task:${sessionId}`)];
+  const native = bindings[bindingKey(ref.engineKey, `native:${nativeSessionId}`)];
+  if (!task || !native || task.accountId !== native.accountId) return undefined;
+  const primary = pluginEngineProviderId(ref.engineKey);
+  if ((task.via ?? primary) !== providerId || (native.via ?? primary) !== providerId) return undefined;
+  const pool = engines[ref.engineKey] ?? defaultPluginEnginePool();
+  if ((pool.placement?.[task.accountId] ?? null) !== ref.suffix ||
+      !pool.accounts.some(account => account.id === task.accountId)) return undefined;
+  return task.accountId;
 }
 
 export async function writePluginEngineBindings(

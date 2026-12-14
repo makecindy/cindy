@@ -1,5 +1,6 @@
 import { isSameAcpModelRoute } from '@cindy/maker-shared/model-route';
 import type { StoredSessionModelChoice } from '../localDb/sessionModelChoice.js';
+import type { SessionRowSnapshot } from '../localDb/sessionDispatchSnapshot.js';
 import {
   MODEL_GROUP_LIMITS,
   SOURCE_ROUTE_METADATA_FIELDS,
@@ -47,12 +48,16 @@ import {
   writeModelGroupsConfig,
 } from './store.js';
 
+type BindingSessionTarget = ModelGroupSessionTarget & Partial<Pick<SessionRowSnapshot,
+  'sdkSessionId' | 'remoteHostId' | 'userSendAt' | 'lastTurnEndedAt' | 'activeTurnStartedAt'>>;
+
 export interface ModelGroupHandlersPorts {
   runtime(): ModelGroupRuntime;
   isDeviceLink(): boolean;
   isProfileHeld?(): boolean;
   deviceLinkOrigin(): 'owner' | 'scoped' | undefined;
-  readSessionTarget(sessionId: string): Promise<ModelGroupSessionTarget | null>;
+  readSessionTarget(sessionId: string): Promise<BindingSessionTarget | null>;
+  readStartedPluginEngineAccount?(sessionId: string, providerId: string, nativeSessionId: string): string | undefined;
   readTaskAccount(sessionId: string, providerId: string): string | undefined;
   readPendingSessionTarget?(sessionId: string): PendingModelGroupTarget | null;
   markPendingModelGroupPick?(sessionId: string, pickedKey: string): void;
@@ -294,7 +299,6 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
         || agentDeviceId === null || accountId === null) {
         throwIpcError('INVALID_PARAMS', 'model group selection and route are required');
       }
-      const pickedKey = modelGroupCandidateKey({ agentKind, providerId, model, agentDeviceId, accountId });
       return withSelectionLock(sessionId, async (assertCurrent) => {
         assertCurrent();
         const bindOptions = typeof value.taskEffort === 'boolean'
@@ -305,18 +309,26 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
                 : {}),
             }
           : undefined;
-        const current = agentKind === 'acp' && ports.cancelDeferredRouteChoice
+        const current = agentKind === 'acp' && (ports.cancelDeferredRouteChoice || ports.readStartedPluginEngineAccount)
           ? await ports.readSessionTarget(sessionId) : null;
         assertCurrent();
+        const sameActiveRoute = current?.status === 'active' && current.model === model &&
+          isSameAcpModelRoute(current, { agentKind, providerId, agentDeviceId });
+        const startedAccountId = sameActiveRoute && accountId && !agentDeviceId && !current.remoteHostId
+          && current.userSendAt === null && current.lastTurnEndedAt == null && current.activeTurnStartedAt == null
+          && current.sdkSessionId && !ports.readPendingSessionTarget?.(sessionId)
+          ? ports.readStartedPluginEngineAccount?.(sessionId, providerId, current.sdkSessionId)
+          : undefined;
+        const boundAccountId = startedAccountId ?? accountId;
+        const pickedKey = modelGroupCandidateKey({ agentKind, providerId, model, agentDeviceId, accountId: boundAccountId });
         persistAppliedModelGroupBinding(sessionId, { selection, pickedKey, options: bindOptions });
-        if (current?.status === 'active' && current.model === model &&
-            isSameAcpModelRoute(current, { agentKind, providerId, agentDeviceId })) {
+        if (sameActiveRoute) {
           await ports.cancelDeferredRouteChoice?.(sessionId);
           assertCurrent();
         }
         ports.markPendingModelGroupPick?.(sessionId, pickedKey);
         if (!agentDeviceId && ports.pinLocalSource) {
-          await ports.pinLocalSource(sessionId, { providerId, ...(accountId ? { accountId } : {}) });
+          await ports.pinLocalSource(sessionId, { providerId, ...(boundAccountId ? { accountId: boundAccountId } : {}) });
         }
       });
     },

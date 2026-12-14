@@ -768,6 +768,44 @@ describe('model group session bindings', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
+  it.each([
+    { name: 'active plugin', target: {}, expected: 'started' },
+    { name: 'manual selection after sending', target: { userSendAt: 100 }, expected: 'requested' },
+    { name: 'historical task', target: { lastTurnEndedAt: 200 }, expected: 'requested' },
+    { name: 'running task', target: { activeTurnStartedAt: 300 }, expected: 'requested' },
+    { name: 'different model', target: { model: 'other' }, expected: 'requested' },
+    { name: 'other provider', target: { providerId: 'acp-plugin:other:engine' }, expected: 'requested' },
+    { name: 'remote engine', target: { agentDeviceId: 'other' }, expected: 'requested' },
+    { name: 'hosted task', target: { remoteHostId: 'other' }, expected: 'requested' },
+    { name: 'no native session', target: { sdkSessionId: null }, expected: 'requested' },
+    { name: 'archived task', target: { status: 'archived' }, expected: 'requested' },
+    { name: 'pending switch', target: {}, expected: 'requested', pending: true },
+  ])('binds the right plugin account for $name', async ({ name, target, expected, pending }) => {
+    const sessionId = `late-${name.replaceAll(' ', '-')}`;
+    const route = { agentKind: 'acp' as const, providerId: 'acp-plugin:test:engine', model: 'one' };
+    const readStartedPluginEngineAccount = vi.fn(() => 'started');
+    const markPendingModelGroupPick = vi.fn();
+    const pinLocalSource = vi.fn();
+    const handlers = createModelGroupHandlers({
+      runtime: () => { throw new Error('Unexpected runtime lookup'); },
+      isDeviceLink: () => false, deviceLinkOrigin: () => undefined,
+      readSessionTarget: async () => ({ status: 'active', ...route, sdkSessionId: 'native',
+        userSendAt: null, lastTurnEndedAt: null, activeTurnStartedAt: null, ...target }),
+      readPendingSessionTarget: () => pending ? { ...route, accountId: 'requested' } : null,
+      readTaskAccount: () => 'unverified',
+      readStartedPluginEngineAccount, markPendingModelGroupPick, pinLocalSource, routeNotePorts: {} as never,
+    });
+    await handlers.bindSession({
+      sessionId, selection: { type: 'route', id: 'next' }, route: { ...route, accountId: 'requested' },
+      taskEffort: true, taskEffortLevel: 'high',
+    }, () => {});
+    const pickedKey = modelGroupCandidateKey({ ...route, accountId: expected });
+    expect(readStartedPluginEngineAccount).toHaveBeenCalledTimes(expected === 'started' ? 1 : 0);
+    expect(readModelGroupSessionBinding(sessionId)).toMatchObject({ pickedKey, taskEffort: true, taskEffortLevel: 'high' });
+    expect(markPendingModelGroupPick).toHaveBeenCalledExactlyOnceWith(sessionId, pickedKey);
+    expect(pinLocalSource).toHaveBeenCalledExactlyOnceWith(sessionId, { providerId: route.providerId, accountId: expected });
+  });
+
   it('rejects a failed route write before canceling a deferred choice or pinning the source', async () => {
     const sessionId = 'route-write';
     const route = { agentKind: 'acp' as const, providerId: 'acp-plugin:test:engine', model: 'B' };
