@@ -6,6 +6,7 @@ import { WebSocketServer, type WebSocket } from 'ws';
 
 import { ManagedChromeOwnershipError, resetBrowserProxyDnsVerdictCache } from '@cindy/browser-control-runtime';
 
+import * as portReclaim from '../../../cindy-brain/portReclaim.js';
 import {
   BrowserProxyAuthCoordinator,
   closeAdoptedManagedBrowser,
@@ -181,6 +182,7 @@ async function createFakeCdp(options: {
   return {
     cdpUrl: `http://127.0.0.1:${port}`,
     commands,
+    server,
     sendEvent(event: Record<string, unknown>) {
       if (!browserSocket) throw new Error('fake CDP browser socket is not connected');
       browserSocket.send(JSON.stringify(event));
@@ -924,11 +926,17 @@ describe('BrowserProxyAuthCoordinator', () => {
   it('terminates the browser over a fresh connection when its own channel is dead', async () => {
     const userDataDir = '/managed/browser/Cindy/user-data';
     const cdp = await createFakeCdp({ closeOnBrowserClose: true, reportedUserDataDir: userDataDir });
+    const verifyOwner = vi.fn(async () => true);
+    const handoff = process.platform === 'win32' ? {
+      assertOwnership: async () => {},
+      isRevoked: () => false,
+      close: () => closeAdoptedManagedBrowser(cdp.cdpUrl, userDataDir, verifyOwner),
+    } : undefined;
     const coordinator = new BrowserProxyAuthCoordinator({
       mode: 'proxied',
       server: 'http://proxy.test:8080',
       allowedHostnames: ['allowed.example'],
-    }, { warn: vi.fn() }, () => {}, publicLookup, userDataDir);
+    }, { warn: vi.fn() }, () => {}, publicLookup, userDataDir, handoff);
     await coordinator.start(cdp.cdpUrl);
     const before = cdp.commands.filter(({ method }) => method === 'Browser.close').length;
 
@@ -939,6 +947,7 @@ describe('BrowserProxyAuthCoordinator', () => {
       expect(after).toBeGreaterThan(before);
     }, { timeout: 10_000 });
     await coordinator.dispose();
+    if (handoff) expect(verifyOwner).toHaveBeenCalledOnce();
     expect(await waitForCdpPortFree(cdp.cdpUrl, { deadlineMs: 0 })).toBe(true);
   }, 20_000);
 
@@ -1034,8 +1043,33 @@ describe('BrowserProxyAuthCoordinator', () => {
   it('closes and verifies an adopted managed browser through loopback CDP', async () => {
     const userDataDir = '/managed/browser/Cindy Profile/user-data';
     const cdp = await createFakeCdp({ closeOnBrowserClose: true, reportedUserDataDir: userDataDir });
-    await expect(closeAdoptedManagedBrowser(cdp.cdpUrl, userDataDir)).resolves.toBe(true);
-    expect(cdp.commands).toContainEqual(expect.objectContaining({ method: 'Browser.close' }));
+    const verifyOwner = vi.fn(async () => true);
+
+    await expect(closeAdoptedManagedBrowser(cdp.cdpUrl, userDataDir, verifyOwner)).resolves.toBe(true);
+    expect(verifyOwner).toHaveBeenCalledOnce();
+    expect(cdp.commands.map(({ method }) => method)).toEqual(['SystemInfo.getInfo', 'Browser.close']);
+  });
+
+  it('refuses the test process as a Windows listener even when CDP advertises the managed profile', async () => {
+    const userDataDir = '/isolated/windows/Cindy Profile/user-data';
+    const cdp = await createFakeCdp({ reportedUserDataDir: userDataDir });
+    const owners = vi.spyOn(portReclaim, 'findPortOwnerPids');
+    if (process.platform !== 'win32') {
+      vi.stubGlobal('process', Object.create(process, { platform: { value: 'win32' } }));
+      owners.mockResolvedValue([process.pid]);
+    }
+    vi.useFakeTimers({ toFake: ['Date'] });
+    cdp.server.on('request', () => vi.setSystemTime(Date.now() + 11_000));
+    try {
+      await expect(closeAdoptedManagedBrowser(cdp.cdpUrl, userDataDir)).resolves.toBe(false);
+      expect(owners).toHaveResolvedWith([process.pid]);
+      expect(cdp.commands).toEqual([]);
+      expect((await fetch(cdp.cdpUrl + '/json/version')).status).toBe(200);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+      owners.mockRestore();
+    }
   });
 
   it('does not send Browser.close after a verified listener loses ownership', async () => {

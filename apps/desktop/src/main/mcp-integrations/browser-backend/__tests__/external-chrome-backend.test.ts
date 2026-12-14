@@ -456,7 +456,7 @@ describe('ExternalChromeBackend proxy lifecycle', () => {
     const initial = {
       call: vi.fn(async (req: BrowserControlRequest): Promise<BrowserControlResult> => {
         if (req.action === 'status') {
-          return { ok: true, action: req.action, status: 200, data: { running } };
+          return { ok: true, action: req.action, status: 200, data: { running, pid: running ? 6321 : null } };
         }
         if (req.action === 'start') {
           running = true;
@@ -541,7 +541,7 @@ describe('ExternalChromeBackend proxy lifecycle', () => {
     const initial = {
       call: vi.fn(async (req: BrowserControlRequest): Promise<BrowserControlResult> => {
         if (req.action === 'status') {
-          return { ok: true, action: req.action, status: 200, data: { running } };
+          return { ok: true, action: req.action, status: 200, data: { running, pid: running ? 6321 : null } };
         }
         if (req.action === 'stop') {
           running = false;
@@ -1244,7 +1244,7 @@ describe('ExternalChromeBackend proxy lifecycle', () => {
     const runtime = {
       call: vi.fn(async (req: BrowserControlRequest): Promise<BrowserControlResult> => {
         if (req.action === 'status') {
-          return { ok: true, action: req.action, status: 200, data: { running } };
+          return { ok: true, action: req.action, status: 200, data: { running, pid: running ? 6321 : null } };
         }
         if (req.action === 'stop') {
           running = false;
