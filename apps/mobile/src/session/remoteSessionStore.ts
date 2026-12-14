@@ -4173,14 +4173,14 @@ export const remoteSessionStore = {
     recomputeSessions();
   },
 
-  hydrateDeviceSessionsIfEmpty(deviceId: string, deviceName: string, rawSessions: readonly RemoteSession[]): void {
+  hydrateDeviceSessionsIfEmpty(deviceId: string, deviceName: string, rawSessions: readonly RemoteSession[]): boolean {
     if (!deviceId || rawSessions.length === 0 || sessionListRefreshSeen.has(deviceId)
-      || deviceSessionListMutationEpochs.has(deviceId)) return;
+      || deviceSessionListMutationEpochs.has(deviceId)) return false;
     const existing = shards.get(deviceId);
     const existingIds = new Set(existing?.sessions.map((session) => session.id));
     const missing = rawSessions.filter((session) => !existingIds.has(session.id)
       && sessionPendingWrites.pendingFields(session.id).length === 0);
-    if (missing.length === 0) return;
+    if (missing.length === 0) return false;
     const currentDeviceName = resolveStoredDeviceName(deviceId, existing?.deviceName ?? '', deviceName);
     shards.set(deviceId, {
       deviceId,
@@ -4189,6 +4189,7 @@ export const remoteSessionStore = {
         stamp({ ...s, cacheSeeded: true }, deviceId, currentDeviceName))],
     });
     recomputeSessions();
+    return true;
   },
 
   upsertDeviceSession(
