@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { readFileSync } from 'node:fs';
-import { act, createElement } from 'react';
+import { act, createElement, useEffect } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import ts from 'typescript';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -25,7 +25,9 @@ import {
   type PresenceSnapshot,
 } from '@cindy/device-link';
 import { HISTORY_VIEW_VERSION, isHistoryViewUnavailable, type HistoryViewPage } from '@cindy/maker-shared/message-window';
-import { DeviceLinkProvider, isLocalIpRouteReplaced, normalizeLocalIpSignature, useDeviceLink, type DeviceLinkContextValue } from '../device-link/DeviceLinkContext';
+import { DeviceLinkContext, DeviceLinkProvider, isLocalIpRouteReplaced, normalizeLocalIpSignature, useDeviceLink, type DeviceLinkContextValue } from '../device-link/DeviceLinkContext';
+import { useDeviceLinkPeerDetail, useDeviceLinkSubscriptionIdentity } from '../device-link/deviceLinkStateStore';
+import { useDeviceLinkActions } from '../device-link/useDeviceLinkActions';
 import { createPluginManagementClient, type PluginManagementInvoke } from '../plugins/pluginManagementClient';
 import { createPluginManagementController } from '../plugins/pluginManagementController';
 import { setMobileAuthOwner } from '../auth/authOwnerGeneration';
@@ -3111,5 +3113,164 @@ describe('Provider Agent-Net peer redial window', () => {
     auth.accountGeneration += 1;
     await act(async () => render());
     expect(context.getPresenceSnapshots?.()).toEqual([]);
+  });
+
+  it('publishes topic subscription acknowledgements to decoupled session observers without rerendering peer detail', async () => {
+    const client = transport.clients[0]!;
+    const shared = sharedTaskHostPeer('shared-sub-task', 'host');
+    client.separate = new transport.Client();
+    client.scopedPeers.add(shared);
+    client.openLink.mockResolvedValue(accepted(supported));
+
+    let sessionObserverRenders = 0;
+    let peerDetailRenders = 0;
+    const observed: { ack: number | null; sharedAck: number | null } = {
+      ack: null,
+      sharedAck: null,
+    };
+    const recoveryTriggers: string[] = [];
+
+    function DecoupledSessionObserver() {
+      sessionObserverRenders += 1;
+      useDeviceLinkActions();
+      const { connectionEpoch, status } = useDeviceLinkPeerDetail('host');
+      const subscriptionAck = useDeviceLinkSubscriptionIdentity('host', ['sessions', 'session:s1']);
+      observed.ack = subscriptionAck;
+      const contentRecoveryKey = subscriptionAck === null
+        ? null
+        : JSON.stringify(['host', 's1', connectionEpoch, subscriptionAck]);
+      useEffect(() => {
+        if (contentRecoveryKey && status === 'online') {
+          recoveryTriggers.push(contentRecoveryKey);
+        }
+      }, [contentRecoveryKey, status]);
+      return null;
+    }
+
+    function PeerDetailOnlyObserver() {
+      peerDetailRenders += 1;
+      useDeviceLinkPeerDetail('host');
+      return null;
+    }
+
+    function SharedSubscriptionObserver() {
+      observed.sharedAck = useDeviceLinkSubscriptionIdentity(shared, ['sessions', 'session:task']);
+      return null;
+    }
+
+    await act(async () => {
+      render(createElement(
+        'div',
+        null,
+        createElement(DecoupledSessionObserver),
+        createElement(PeerDetailOnlyObserver),
+        createElement(SharedSubscriptionObserver),
+      ));
+      client.statusChanged('online');
+      client.crossAccountStatusChanged('online');
+    });
+    expect(observed.ack).toBeNull();
+    expect(observed.sharedAck).toBeNull();
+    expect(recoveryTriggers).toEqual([]);
+    const rendersBeforeSub = sessionObserverRenders;
+    const peerRendersBeforeSub = peerDetailRenders;
+
+    await act(async () => {
+      await context.openLink('host');
+      await context.subscribe('home', 'host', ['sessions']);
+    });
+    expect(observed.ack).toBeNull();
+    expect(recoveryTriggers).toEqual([]);
+    expect(sessionObserverRenders).toBe(rendersBeforeSub);
+    expect(peerDetailRenders).toBe(peerRendersBeforeSub);
+
+    await act(async () => {
+      await context.subscribe('session:s1', 'host', ['sessions', 'session:s1']);
+    });
+    const firstAck = observed.ack;
+    expect(typeof firstAck).toBe('number');
+    if (typeof firstAck !== 'number') throw new Error('expected numeric subscription acknowledgement');
+    expect(sessionObserverRenders).toBe(rendersBeforeSub + 1);
+    expect(peerDetailRenders).toBe(peerRendersBeforeSub);
+    expect(recoveryTriggers).toHaveLength(1);
+
+    await act(async () => {
+      await context.subscribe('session:s2', 'host', ['session:s2']);
+      await context.openLink('other-host');
+      await context.subscribe('other', 'other-host', ['sessions', 'session:s1']);
+    });
+    expect(observed.ack).toBe(firstAck);
+    expect(sessionObserverRenders).toBe(rendersBeforeSub + 1);
+    expect(peerDetailRenders).toBe(peerRendersBeforeSub);
+    expect(recoveryTriggers).toHaveLength(1);
+
+    await act(async () => {
+      await context.unsubscribe('session:s1', 'host', ['sessions', 'session:s1']);
+    });
+    expect(observed.ack).toBeNull();
+    expect(sessionObserverRenders).toBe(rendersBeforeSub + 2);
+    expect(peerDetailRenders).toBe(peerRendersBeforeSub);
+
+    await act(async () => {
+      await context.subscribe('session:s1', 'host', ['sessions', 'session:s1']);
+    });
+    expect(observed.ack).toBeGreaterThan(firstAck);
+    expect(sessionObserverRenders).toBe(rendersBeforeSub + 3);
+    expect(peerDetailRenders).toBe(peerRendersBeforeSub);
+    expect(recoveryTriggers).toHaveLength(2);
+
+    await act(async () => {
+      await context.openLink(shared);
+      await context.subscribe('shared-screen', shared, ['session:task']);
+    });
+    expect(typeof observed.sharedAck).toBe('number');
+  });
+
+  it('supports DeviceLinkContext fallback without DeviceLinkStateStoreContext across empty deviceId and topics toggles', async () => {
+    let observed: number | null | undefined;
+    function FallbackObserver(props: { deviceId: string | undefined; topics: readonly ('sessions' | `session:${string}`)[] }) {
+      observed = useDeviceLinkSubscriptionIdentity(props.deviceId, props.topics);
+      return null;
+    }
+    const makeCtx = (ack: number | null) => ({
+      ...context,
+      getSubscriptionIdentity: (_deviceId: string, topics: readonly string[]) => (topics.length === 0 ? 0 : ack),
+    });
+
+    await act(async () => {
+      root.render(createElement(
+        DeviceLinkContext.Provider,
+        { value: makeCtx(null) },
+        createElement(FallbackObserver, { deviceId: undefined, topics: [] }),
+      ));
+    });
+    expect(observed).toBeNull();
+
+    await act(async () => {
+      root.render(createElement(
+        DeviceLinkContext.Provider,
+        { value: makeCtx(3) },
+        createElement(FallbackObserver, { deviceId: 'host', topics: [] }),
+      ));
+    });
+    expect(observed).toBeNull();
+
+    await act(async () => {
+      root.render(createElement(
+        DeviceLinkContext.Provider,
+        { value: makeCtx(3) },
+        createElement(FallbackObserver, { deviceId: 'host', topics: ['sessions', 'session:s1'] }),
+      ));
+    });
+    expect(observed).toBe(3);
+
+    await act(async () => {
+      root.render(createElement(
+        DeviceLinkContext.Provider,
+        { value: makeCtx(4) },
+        createElement(FallbackObserver, { deviceId: 'host', topics: ['sessions', 'session:s1'] }),
+      ));
+    });
+    expect(observed).toBe(4);
   });
 });

@@ -64,6 +64,7 @@ import {
   useDeviceLinkPeerDetail,
   useDeviceLinkPresenceBatchEffect,
   useDeviceLinkStatus,
+  useDeviceLinkSubscriptionIdentity,
 } from '@/device-link/deviceLinkStateStore';
 import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
@@ -865,5 +866,154 @@ describe('mobile fluidity regressions', () => {
     expect(usage1Renders).toBe(2);
     expect(lastUsage1).toBe(999);
     expect(workspaceDev1Renders).toBe(1);
+  });
+
+  it('tracks topic subscription acknowledgements in useDeviceLinkSubscriptionIdentity without rerendering unrelated selectors or falling back to useDeviceLink', async () => {
+    const acknowledged = new Map<string, Map<string, number>>();
+    let subscriptionVersion = 0;
+    let nextRevision = 1;
+    const setAck = (deviceId: string, topic: string, active: boolean) => {
+      let topics = acknowledged.get(deviceId);
+      if (!topics) {
+        topics = new Map();
+        acknowledged.set(deviceId, topics);
+      }
+      if (active) topics.set(topic, nextRevision++);
+      else topics.delete(topic);
+      subscriptionVersion += 1;
+    };
+    const getSubscriptionIdentity = (deviceId: string, topics: readonly string[]): number | null => {
+      if (topics.length === 0) return 0;
+      const held = acknowledged.get(deviceId);
+      if (!held) return null;
+      let latest = 0;
+      for (const topic of topics) {
+        const rev = held.get(topic);
+        if (rev === undefined) return null;
+        if (rev > latest) latest = rev;
+      }
+      return latest;
+    };
+    const makeSnap = () => ({
+      status: 'online' as const,
+      connectionEpoch: 1,
+      connectionIssue: null,
+      availabilityVersion: 1,
+      presenceVersion: 1,
+      rosterVersion: 1,
+      subscriptionVersion,
+      recoveringDeviceIds: new Set<string>(),
+      getConnectionState: () => ({ status: 'online' as const, connectionEpoch: 1, connectionIssue: null }),
+      getPresenceAvailability: () => true,
+      getPresenceSnapshots: () => [],
+      getDevicePresenceEpoch: () => 1,
+      getConnectionEpoch: () => 1,
+      getSubscriptionIdentity,
+    });
+    const store = createDeviceLinkStateStore(makeSnap());
+
+    let subRenders = 0;
+    let peerDetailRenders = 0;
+    let homeRenders = 0;
+    let newSessionRenders = 0;
+    const observed: {
+      ack: number | null | undefined;
+      emptyTopicsAck: number | null | undefined;
+      emptyDeviceAck: number | null | undefined;
+    } = {
+      ack: undefined,
+      emptyTopicsAck: undefined,
+      emptyDeviceAck: undefined,
+    };
+
+    function SessionSubscriptionObserver() {
+      subRenders += 1;
+      observed.ack = useDeviceLinkSubscriptionIdentity('dev-a', ['sessions', 'session:s1']);
+      observed.emptyTopicsAck = useDeviceLinkSubscriptionIdentity('dev-a', []);
+      observed.emptyDeviceAck = useDeviceLinkSubscriptionIdentity(undefined, ['sessions', 'session:s1']);
+      return null;
+    }
+    function PeerDetailObserver() {
+      peerDetailRenders += 1;
+      useDeviceLinkPeerDetail('dev-a');
+      return null;
+    }
+    function HomeObserver() {
+      homeRenders += 1;
+      useDeviceLinkHomeState();
+      return null;
+    }
+    function NewSessionObserver() {
+      newSessionRenders += 1;
+      useDeviceLinkNewSessionState('dev-a');
+      return null;
+    }
+
+    await act(async () => root.render(
+      createElement(
+        DeviceLinkStateStoreContext.Provider,
+        { value: store },
+        createElement(SessionSubscriptionObserver),
+        createElement(PeerDetailObserver),
+        createElement(HomeObserver),
+        createElement(NewSessionObserver),
+      ),
+    ));
+    expect(subRenders).toBe(1);
+    expect(peerDetailRenders).toBe(1);
+    expect(homeRenders).toBe(1);
+    expect(newSessionRenders).toBe(1);
+    expect(observed.ack).toBeNull();
+    expect(observed.emptyTopicsAck).toBeNull();
+    expect(observed.emptyDeviceAck).toBeNull();
+
+    await act(async () => {
+      setAck('dev-b', 'sessions', true);
+      setAck('dev-b', 'session:s1', true);
+      setAck('dev-a', 'session:s2', true);
+      setAck('dev-a', 'sessions', true);
+      store.publish(makeSnap());
+    });
+    expect(subRenders).toBe(1);
+    expect(peerDetailRenders).toBe(1);
+    expect(homeRenders).toBe(1);
+    expect(newSessionRenders).toBe(1);
+    expect(observed.ack).toBeNull();
+
+    await act(async () => {
+      setAck('dev-a', 'session:s1', true);
+      store.publish(makeSnap());
+    });
+    const firstAck = observed.ack;
+    expect(typeof firstAck).toBe('number');
+    if (typeof firstAck !== 'number') throw new Error('expected numeric subscription acknowledgement');
+    expect(subRenders).toBe(2);
+    expect(peerDetailRenders).toBe(1);
+    expect(homeRenders).toBe(1);
+    expect(newSessionRenders).toBe(1);
+
+    await act(async () => {
+      setAck('dev-a', 'session:s3', true);
+      store.publish(makeSnap());
+    });
+    expect(subRenders).toBe(2);
+    expect(observed.ack).toBe(firstAck);
+
+    await act(async () => {
+      setAck('dev-a', 'session:s1', false);
+      store.publish(makeSnap());
+    });
+    expect(subRenders).toBe(3);
+    expect(observed.ack).toBeNull();
+
+    await act(async () => {
+      setAck('dev-a', 'session:s1', true);
+      store.publish(makeSnap());
+    });
+    expect(subRenders).toBe(4);
+    expect(observed.ack).toBeGreaterThan(firstAck);
+    expect(peerDetailRenders).toBe(1);
+    expect(homeRenders).toBe(1);
+    expect(newSessionRenders).toBe(1);
   });
 });

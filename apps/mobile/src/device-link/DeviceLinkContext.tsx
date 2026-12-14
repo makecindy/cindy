@@ -3187,6 +3187,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     availabilityVersion,
     presenceVersion,
     rosterVersion,
+    subscriptionVersion,
     recoveringDeviceIds,
     providerShareCatalogVersions,
     lastPresenceSnapshot,
@@ -3196,6 +3197,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     getPresenceSnapshots,
     getDevicePresenceEpoch,
     getConnectionEpoch: connectionEpochFor,
+    getSubscriptionIdentity,
   }));
   useLayoutEffect(() => {
     stateStore.publish({
@@ -3207,6 +3209,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       availabilityVersion,
       presenceVersion,
       rosterVersion,
+      subscriptionVersion,
       recoveringDeviceIds,
       providerShareCatalogVersions,
       lastPresenceSnapshot,
@@ -3216,6 +3219,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       getPresenceSnapshots,
       getDevicePresenceEpoch,
       getConnectionEpoch: connectionEpochFor,
+      getSubscriptionIdentity,
     });
   }, [
     stateStore,
@@ -3230,9 +3234,11 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     getPresenceSnapshots,
     getDevicePresenceEpoch,
     connectionEpochFor,
+    getSubscriptionIdentity,
     availabilityVersion,
     presenceVersion,
     rosterVersion,
+    subscriptionVersion,
     recoveringDeviceIds,
     providerShareCatalogVersions,
     lastPresenceSnapshot,
@@ -3268,6 +3274,7 @@ function VisualMockDeviceLinkProvider({ children }: { children: ReactNode }) {
         availabilityVersion: value.availabilityVersion,
         presenceVersion: value.presenceVersion,
         rosterVersion: value.rosterVersion,
+        subscriptionVersion: 0,
         recoveringDeviceIds: value.recoveringDeviceIds,
         providerShareCatalogVersions: value.providerShareCatalogVersions,
         lastPresenceSnapshot: value.lastPresenceSnapshot,
@@ -3281,6 +3288,7 @@ function VisualMockDeviceLinkProvider({ children }: { children: ReactNode }) {
         getPresenceSnapshots: value.getPresenceSnapshots,
         getDevicePresenceEpoch: value.getDevicePresenceEpoch,
         getConnectionEpoch: value.getConnectionEpoch,
+        getSubscriptionIdentity: value.getSubscriptionIdentity,
       })
       : null
   ), [value]);
