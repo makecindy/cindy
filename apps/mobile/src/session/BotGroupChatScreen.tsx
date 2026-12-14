@@ -5,6 +5,7 @@ import { canMentionAllInBotGroup, interleaveBotGroupWork } from '@cindy/maker-sh
 import type { BotGroupWorkRow } from './BotGroupWorkArea';
 import { ComposerPullThroughScrollView, useComposerPullThroughBridge } from './composerPullThrough';
 import { DockKeyboardBottomSpacer } from './ComposerDockKeyboardFollow';
+import { ChatSnowfall } from './ChatSnow';
 import { LegendList, type LegendListProps, type LegendListRef } from '@legendapp/list/react-native';
 import { mobileHistoryTopOffsetAdjustment } from './messageHistoryAnchor';
 import { ProcessDisclosureViewport, useProcessDisclosureViewport } from './useProcessDisclosureViewport';
@@ -174,6 +175,8 @@ import type { ResolveRemoteMediaFn } from './remoteMedia';
 import { useBotGroupChat } from './useBotGroupChat';
 import { useBotGroupRemoteMedia } from './useBotGroupRemoteMedia';
 import { botGroupRoute } from './botGroupNavigation';
+import { unpinMobileBotGroup } from './teammatePinStore';
+import { homeNavigationOwner } from './useHomeMode';
 import { incomingShareGroupDestination } from './incomingShare';
 import { BotGroupThreadEntry, BotGroupThreadFollow, BotGroupThreadShare, BotGroupThreadPosted } from './BotGroupThreadViews';
 import { toggleReaction, useOptimisticReactions } from '@/chat/optimisticReactions';
@@ -504,13 +507,14 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   const freshMentions = mask.mentions.filter(mention => !dismissedMentions.has(mention.messageId));
   const mentionBatch = JSON.stringify(freshMentions.map(mention => mention.messageId).sort());
   const hintActive = focused && foreground && !threadRootId;
+  const persistMentionHint = group?.chatMode === 'topic' && group.conversationKind !== 'direct';
   const mentionVisit = useRef({ scope: mentionScope, active: false, generation: 0, batch: mentionBatch });
   if (mentionVisit.current.scope === mentionScope) mentionVisit.current.batch = mentionBatch;
   const dismissMentionBatch = () => mobileMentionDismissals.dismiss(mentionScope, JSON.parse(mentionBatch) as string[]);
   useEffect(() => {
     const visit = { scope: mentionScope, active: hintActive, generation: mentionVisit.current.generation + 1, batch: mentionBatch };
     mentionVisit.current = visit;
-    if (!hintActive) return;
+    if (!hintActive || persistMentionHint) return;
     return () => {
       const leaving = JSON.parse(visit.batch) as string[];
       queueMicrotask(() => {
@@ -519,12 +523,12 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
         }
       });
     };
-  }, [mentionScope, hintActive]);
+  }, [mentionScope, hintActive, persistMentionHint]);
   useEffect(() => {
-    if (!hintActive || mentionBatch === '[]') return;
+    if (!hintActive || persistMentionHint || mentionBatch === '[]') return;
     const timer = setTimeout(() => mobileMentionDismissals.dismiss(mentionScope, JSON.parse(mentionBatch) as string[]), GROUP_MENTION_HINT_MS);
     return () => clearTimeout(timer);
-  }, [mentionScope, hintActive, mentionBatch]);
+  }, [mentionScope, hintActive, persistMentionHint, mentionBatch]);
   const [diagram, setDiagram] = useState<{ owner: string; messageId: string; sourceMessageId: string; sourceContent: string; payload: MessagePayload } | null>(null);
   const openDiagram = useCallback((source: string, message: BotGroupMessageView) => setDiagram({
     owner: viewportOwner, messageId: message.id, sourceMessageId: message.threadShare?.messageId ?? message.id,
@@ -1131,10 +1135,12 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     if (hidePending.current) return;
     hidePending.current = true;
     const captured = currentHideScope;
+    const pinOwner = homeNavigationOwner(user);
     try {
       if (!await showConfirm({ title: t('groupChat.lifecycle.hide'), message: t('groupChat.lifecycle.hideNote'),
         cancelLabel: t('devices.common.cancel'), confirmLabel: t('groupChat.lifecycle.hide'), destructive: true }) || hideScope.current !== captured) return;
       await chat.act('hide');
+      if (pinOwner) void unpinMobileBotGroup(pinOwner, groupId);
       leaveCurrentChat(captured);
     } catch (error) { if (hideScope.current === captured) presentNativeInformationalAlert(botGroupActionErrorText(t, error, 'groupChat.lifecycle.failed')); }
     finally { hidePending.current = false; }
@@ -1915,6 +1921,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     paddingRight: panePersistent ? 0 : insets.right,
   };
   return <RichContentContext.Provider value={richContent}><View style={[styles.flex, screenInsets]} testID="botGroup.screen">
+    <ChatSnowfall />
     {threadRootId ? <Stack.Screen options={{ gestureEnabled: previousIsGroup }} /> : null}
     {nativeHeader || systemBack ? null : <Stack.Screen options={{ headerShown: false }} />}
     {floatingHeader ? <>
@@ -2965,11 +2972,17 @@ function BotGroupTimelineItem({
   }
   if (topicCard) {
     const replyCount = message.replyCount ?? 0;
+    const isSelfTopic = message.authorKind === 'user' && message.isSelf !== false;
+    const topicUnreadCount = message.threadUnread?.count ?? 0;
+    const topicUnreadMentioned = message.threadUnread?.mentioned === true;
     return <GroupMessageOriginal highlighted={highlighted} style={styles.topicCardRow} testID="botGroup.topicCard" messageId={message.id}>
       {authorAvatar}
       <View style={styles.topicCardColumn}>
         <View style={styles.authorRow}>
           <Text numberOfLines={1} style={styles.authorName}>{authorDisplayName || author.name}</Text>
+          {isSelfTopic ? <View style={styles.departmentPill} testID="botGroup.topicCard.selfTag">
+            <Text numberOfLines={1} style={styles.departmentText}>{t('groupChat.mask.catchup.me')}</Text>
+          </View> : null}
           {isOtherHuman && member?.external === true ? <BotGroupExternalBadge /> : null}
           {isOtherHuman && member?.department ? <View style={styles.departmentPill} testID="botGroup.author.department">
             <Text numberOfLines={1} style={styles.departmentText}>{member.department}</Text>
@@ -3020,6 +3033,17 @@ function BotGroupTimelineItem({
               <Text style={replyCount > 0 ? styles.topicCardFooterCount : styles.topicCardFooterLabel}>
                 {replyCount > 0 ? t('groupChat.thread.replies', { count: replyCount }) : t('groupChat.topicCard.replyTopic')}
               </Text>
+              {replyCount > 0 && topicUnreadMentioned ? (
+                <View style={styles.topicCardUnreadPill} testID="botGroup.topicCard.unreadMention">
+                  <View style={styles.topicCardUnreadDot} />
+                  <Text style={styles.topicCardUnreadText}>{t('groupChat.thread.mentioned')}</Text>
+                </View>
+              ) : null}
+              {replyCount > 0 && topicUnreadCount > 0 ? (
+                <View style={styles.topicCardUnreadPill} testID="botGroup.topicCard.unreadCount">
+                  <Text style={styles.topicCardUnreadText}>{t('groupChat.thread.newReplies', { count: topicUnreadCount })}</Text>
+                </View>
+              ) : null}
             </View>
             {replyCount > 0 ? <View style={styles.topicCardFooterRight}>
               <Text style={styles.topicCardFooterAction}>{t('groupChat.topicCard.replyTopic')}</Text>
@@ -3227,11 +3251,14 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   topicCardReactions: { paddingHorizontal: spacing.md },
   topicCardFooter: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 44, paddingHorizontal: spacing.md, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
   topicCardFooterPressed: { backgroundColor: colors.surfaceChip },
-  topicCardFooterLeft: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, flexShrink: 1 },
+  topicCardFooterLeft: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: spacing.xs, flexShrink: 1 },
   topicCardFooterRight: { flexDirection: 'row', alignItems: 'center', gap: 2, flexShrink: 0 },
   topicCardFooterCount: { color: colors.textPrimary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.semibold, fontVariant: ['tabular-nums'] },
   topicCardFooterLabel: { color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
   topicCardFooterAction: { color: colors.textTertiary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
+  topicCardUnreadPill: { flexDirection: 'row', alignItems: 'center', gap: 4, borderRadius: radius.pill, paddingHorizontal: spacing.xs + 2, paddingVertical: 1, backgroundColor: colors.surfaceChip },
+  topicCardUnreadDot: { width: 6, height: 6, borderRadius: radius.pill, backgroundColor: colors.botUnread },
+  topicCardUnreadText: { color: colors.textPrimary, fontSize: typeScale.micro, lineHeight: lineHeight.micro, fontWeight: fontWeight.medium, fontVariant: ['tabular-nums'] },
   userBubble: { ...messageBubbleBase, ...userMessageBubble(colors) },
   userBubbleCompact: compactMessageBubble,
   botBlock: { gap: spacing.xs },

@@ -7,6 +7,7 @@ import {
   peerMediaPlayback,
   releasePeerMedia,
 } from "./peerFileRegistry";
+import { exportAbsoluteMediaFile } from './absoluteMediaExport';
 import { withTransientRemoteRetry } from "./remoteRetry";
 import { getActiveMobileSessionRealm } from '@/config/env';
 import { expandGhostCommand, parseGhostCommandWord, splitGhostDirective } from '@cindy/maker-shared/ghost-command';
@@ -1200,9 +1201,16 @@ export function createMobileMakerTransport({
                   (result) => ({ hit: result !== null }),
                 )
               : Promise.resolve(null),
-          fallback: () => {
+          fallback: (prepared) => {
             if (!fallback || isSharedTaskPeer(deviceId)) {
               try { opts?.onProgress?.(0, 0); } catch { }
+            }
+            if (!stream && !fallback && !peerPreview && !opts?.thumbnail && !videoCompat && !isScopedPeer(deviceId)
+              && opts?.onFileExportStart && prepared.supportsFileExport && validFileVersion(prepared.version)) {
+              return stage('upload', () => exportAbsoluteMediaFile(
+                request => call(DEVICE_LINK_MEDIA_FETCH_CHANNEL, [request]),
+                url, prepared, fileIsCurrent, opts,
+              ), describeResult);
             }
             return stage("upload", !isSharedTaskPeer(deviceId) && fallback ? fallback : () => fetch(false), describeResult);
           },

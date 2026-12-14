@@ -1,11 +1,18 @@
 import path from 'node:path';
+import { parseRemoteWorkerDefault } from '@cindy/maker-shared/orca-team';
 import { collaborationSettingsDefaults, type CollaborationSettings } from '../maker-host/collaborationSettingsCore.js';
 import { createCollaborationSettingsStore } from '../maker-host/collaborationSettingsStoreCore.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { captureBotResourceRoot } from './botReadStateCore.js';
 
 type Key = keyof CollaborationSettings;
-function validate(key: Key, value: unknown, current: CollaborationSettings): number {
+function validate(key: Key, value: unknown, current: CollaborationSettings): CollaborationSettings[Key] {
+  if (key === 'remoteWorkerModel') {
+    if (value === null) return undefined;
+    const model = parseRemoteWorkerDefault(value);
+    if (!model) throwIpcError('INVALID_PARAMS', 'Invalid remote Worker model');
+    return model;
+  }
   if (typeof value !== 'number' || !Number.isInteger(value)) throwIpcError('INVALID_PARAMS', `${key} must be an integer`);
   const idle = key === 'workerIdleReleaseMinutes';
   if (value < (idle ? 0 : 1) || value > (idle ? 120 : 20)) throwIpcError('INVALID_PARAMS', `${key} out of range`);
@@ -41,7 +48,8 @@ export function createCollaborationSettingsCommands(
       const input = args[0];
       if (args.length !== 1 || !input || typeof input !== 'object' || Array.isArray(input)
         || Object.keys(input).some(key => key !== 'key' && key !== 'value')
-        || !('key' in input) || typeof input.key !== 'string' || !Object.hasOwn(collaborationSettingsDefaults, input.key) || !('value' in input))
+        || !('key' in input) || typeof input.key !== 'string'
+        || (input.key !== 'remoteWorkerModel' && !Object.hasOwn(collaborationSettingsDefaults, input.key)) || !('value' in input))
         throwIpcError('INVALID_PARAMS', 'Invalid collaboration setting');
       const key = input.key as Key;
       await store.updateAtomic(current => ({ [key]: validate(key, input.value, current.value) }), { assertWritable: check });

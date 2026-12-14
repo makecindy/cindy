@@ -1712,7 +1712,7 @@ export function readCachedSubscriptionPoolUsage(
   return accountUsage(cached.usage).usage ?? null;
 }
 
-export { readSessionBoundSubscriptionAccount } from './taskAccount.js';
+export { bindSessionSubscriptionAccount, readSessionBoundSubscriptionAccount } from './taskAccount.js';
 
 export function validateRoutedSubscriptionAccount(providerId: string, accountId: string): boolean {
   const ref = resolveSubscriptionPoolProvider(providerId);
@@ -1759,28 +1759,6 @@ export async function resetRoutedTaskSubscriptionAccount(
     await restoreTask().catch(() => log.warn('subscription task binding rollback failed', { sessionId }));
     throw error;
   }
-}
-
-export async function bindSessionSubscriptionAccount(
-  sessionId: string,
-  providerId: string,
-  accountId: string,
-  options: { replace?: boolean } = {},
-): Promise<boolean> {
-  const ref = resolveSubscriptionPoolProvider(providerId);
-  if (!ref) return false;
-  const bound = readAccountBinding(`task:${sessionId}`, ref.kind);
-  if (bound && bound.accountId !== accountId && !options.replace) return false;
-  if (bound?.accountId === accountId && (bound.via ?? ref.kind) === ref.providerId) return true;
-  const pool = readPool(ref.kind);
-  const nativeMatch = pool
-    ? providerAccounts(ref.kind, pool.accounts, ref.providerId).some((account) => account.id === accountId)
-    : false;
-  const apiMatch = ref.kind === 'openai'
-    && apiKeyPoolMembers(ref.providerId).some((member) => member.id === accountId);
-  if (!nativeMatch && !apiMatch) return false;
-  await writeAccountBindings([`task:${sessionId}`], ref.kind, accountId, ref.providerId);
-  return true;
 }
 
 export async function clearSessionSubscriptionAccount(

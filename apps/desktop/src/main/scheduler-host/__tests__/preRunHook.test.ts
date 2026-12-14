@@ -69,6 +69,42 @@ describe('executePreRunHook', () => {
     });
     expect(result.checkSucceeded).toBe(exitCode === 1 ? undefined : true);
   });
+
+  it.runIf(process.platform !== 'win32')('exposes a user-installed gh only to the PR gate with Node already on PATH', async () => {
+    const { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } = await import('node:fs');
+    const home = mkdtempSync(path.join(os.tmpdir(), 'pr gate home-'));
+    const account = vi.spyOn(os, 'userInfo').mockReturnValue({ ...os.userInfo(), homedir: home });
+    try {
+      const bin = path.join(home, '.local', 'bin');
+      const wrapper = path.join(home, 'pr-node.cjs');
+      mkdirSync(bin, { recursive: true });
+      writeFileSync(path.join(bin, 'gh'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      symlinkSync(process.execPath, path.join(home, 'node'));
+      writeFileSync(wrapper, `
+        require('node:child_process').execFileSync('gh', ['--version']);
+        console.log('CINDY_PRECHECK_OK');
+        process.exit(2);
+      `);
+      const env = { HOME: home, PATH: home };
+      const processPath = process.env.PATH;
+      const run = (args: string) => executePreRunHook({
+        command: `node "${wrapper}" ${args}`, env, stdinPayload: payload,
+      });
+
+      await expect(run('pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/19481')).resolves.toMatchObject({
+        decision: 'skip', status: 'skipped', exitCode: 2, checkSucceeded: true,
+      });
+      await expect(run('ordinary-check.mjs')).resolves.toMatchObject({
+        decision: 'block', status: 'failed', stderr: expect.stringContaining('spawnSync gh ENOENT'),
+      });
+      expect(env).toEqual({ HOME: home, PATH: home });
+      expect(process.env.PATH).toBe(processPath);
+    } finally {
+      account.mockRestore();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it('records a blocked PR probe with its own device and retry deadline', async () => {
     const probe = { kind: 'dns', host: 'api.github.com', retryAt: 1_800_000, failures: 3, device: 'viewer' };
     const data = Buffer.from(JSON.stringify(probe)).toString('base64');
@@ -709,6 +745,40 @@ describe('CINDY_NEXT_CHECK_AT, CINDY_PR_WEBHOOK_HEALTHY and fallback Node PATH',
     expect(clamped.decision).toBe('skip');
     expect(clamped.nextCheckAt).toBeDefined();
     expect(clamped.nextCheckAt!).toBeLessThanOrEqual(Date.now() + 24 * 3_600_000 + 5_000);
+  });
+
+  it('appends only executable user tools to a PR gate when standard Node directories are empty', async () => {
+    const { mkdirSync, mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
+    const home = mkdtempSync(path.join(os.tmpdir(), 'pr gate tools-'));
+    const account = vi.spyOn(os, 'userInfo').mockReturnValue({ ...os.userInfo(), homedir: home });
+    try {
+      const bin = path.join(home, '.local', 'bin');
+      const nodeBin = path.join(home, '.local', 'node', 'bin');
+      const node = path.join(nodeBin, process.platform === 'win32' ? 'node.exe' : 'node');
+      const gh = path.join(bin, process.platform === 'win32' ? 'gh.exe' : 'gh');
+      mkdirSync(nodeBin, { recursive: true });
+      mkdirSync(bin, { recursive: true });
+      writeFileSync(node, '', { mode: 0o755 });
+      writeFileSync(gh, '', { mode: 0o755 });
+      const env = { HOME: home, PATH: path.join(home, 'empty') };
+      const options = { prGate: true, fallbackDirs: [] };
+      const resolved = await resolveHookNodeEnv(env, options);
+      if (process.platform === 'win32') {
+        expect(resolved).toEqual({ env, executable: undefined });
+      } else {
+        expect(resolved.executable).toBe(node);
+        expect(resolved.env.PATH).toBe([env.PATH, nodeBin, bin].join(path.delimiter));
+        const repeated = await resolveHookNodeEnv(resolved.env, options);
+        expect(repeated.env.PATH).toBe(resolved.env.PATH);
+      }
+      for (const HOME of ['.', home + path.delimiter + 'other']) {
+        const badHome = { ...env, HOME };
+        expect((await resolveHookNodeEnv(badHome, options)).env).toBe(badHome);
+      }
+    } finally {
+      account.mockRestore();
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 
   it('resolveHookNodeEnv appends fallback Node dir to PATH only when node is absent from PATH', async () => {

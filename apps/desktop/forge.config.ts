@@ -10,6 +10,7 @@ import { PersonalNativeLaunchPlugin } from './forge-personal-launch';
 import { FusesPlugin } from '@electron-forge/plugin-fuses';
 import { VitePlugin } from '@electron-forge/plugin-vite';
 import { serializeCiVitePackaging } from './scripts/ci/forge-ci-vite';
+import { rebuildOrRestoreBetterSqlite3 } from './scripts/ci/better-sqlite3-rebuild-cache';
 import type { ForgeArch, ForgeConfig, ForgePlatform } from '@electron-forge/shared-types';
 import { CindyMakerDeb, linuxDesktopMimeTypes, stageLinuxBuildInfo } from './forge-linux';
 import {
@@ -25,7 +26,7 @@ import { prunePackagedRuntime, prunePackagedMigrationSnapshots } from './forge-p
 import { copyRuntimeDependencyTrees as copyRuntimeTrees } from './forge-runtime-deps';
 import { packagedResourcesPath, stagePackagedThirdPartyNotices } from './forge-third-party-notices';
 import { stageMacPermissionLocales } from './forge-mac-locales';
-import { stageRemoteDaemonExtraResource } from './forge-remote-daemon';
+import { refreshWindowsDaemonDigest, stageRemoteDaemonExtraResource } from './forge-remote-daemon';
 import {
   signOneWindowsPeWithExternalCommand,
   signPackagedWindowsBinaries,
@@ -252,29 +253,17 @@ async function rebuildNativeDepsInPackage(
   arch: string,
 ): Promise<void> {
   const nodePty = preparePackagedNodePty(buildPath, platform, arch);
-  const modules = ['better-sqlite3'];
-  if (nodePty.rebuild) modules.push('node-pty');
-  console.log(
-    `[forge:afterCopy] rebuilding native modules (${modules.join(', ')}) for Electron ${electronVersion} (${arch})...`,
-  );
-  await electronRebuild({
+  const extraModules = nodePty.rebuild ? ['node-pty'] : [];
+  const rebuildResult = await rebuildOrRestoreBetterSqlite3({
     buildPath,
     electronVersion,
+    platform,
     arch,
-    force: true,
-    onlyModules: modules,
+    extraModules,
+    cacheDir: path.join(__dirname, 'node_modules', '.cache', 'cindy-electron-rebuild'),
+    rebuild: electronRebuild,
   });
-  const sqliteNative = path.join(
-    buildPath,
-    'node_modules',
-    'better-sqlite3',
-    'build',
-    'Release',
-    'better_sqlite3.node',
-  );
-  if (!fs.existsSync(sqliteNative)) {
-    throw new Error(`[forge:afterCopy] rebuild reported success but ${sqliteNative} is missing`);
-  }
+  const sqliteNative = rebuildResult.nativePath;
   const ptyNative = nodePty.nativePath;
   if (!fs.existsSync(ptyNative)) {
     throw new Error(`[forge:afterCopy] node-pty native module missing: ${ptyNative}`);
@@ -293,7 +282,9 @@ async function rebuildNativeDepsInPackage(
     console.log(`[forge:afterCopy] pruned node-gyp intermediates: ${ptyObjTarget}`);
   }
 
-  console.log(`[forge:afterCopy] rebuild ok: ${sqliteNative}, ${ptyNative}`);
+  console.log(
+    `[forge:afterCopy] rebuild ok (${rebuildResult.cacheHit ? 'better-sqlite3 cache hit' : 'rebuilt'}): ${sqliteNative}, ${ptyNative}`,
+  );
   prunePackagedRuntime(buildPath);
 }
 
@@ -786,16 +777,20 @@ function buildSwiftHelperForForgeArch(
 
 function buildLinuxVoiceInputHelper(platform: ForgePlatform): void {
   const destDir = path.join(__dirname, 'resources', 'tools', 'voice-input');
-  const dest = path.join(destDir, 'linux-x11-text-insertion.py');
+  const scripts = ['linux-x11-text-insertion.py', 'linux-x11-function-key-listener.py'];
   if (platform !== 'linux') {
-    fs.rmSync(dest, { force: true });
+    for (const script of scripts) {
+      fs.rmSync(path.join(destDir, script), { force: true });
+    }
     return;
   }
   fs.mkdirSync(destDir, { recursive: true });
-  fs.copyFileSync(
-    path.join(__dirname, 'native', 'voice-input', 'linux-x11-text-insertion.py'),
-    dest,
-  );
+  for (const script of scripts) {
+    fs.copyFileSync(
+      path.join(__dirname, 'native', 'voice-input', script),
+      path.join(destDir, script),
+    );
+  }
 }
 
 function buildRemoteDesktopInput(platform: ForgePlatform, arch: ForgeArch): void {
@@ -1930,6 +1925,9 @@ const config: ForgeConfig = {
             executableName: CINDY_EXE,
             platform: opts.platform,
           });
+          if (opts.platform === 'win32' && REMOTE_DAEMON_RESOURCE) {
+            await refreshWindowsDaemonDigest(buildPath);
+          }
           applyMacPackagedDisplayName(buildPath, opts.platform);
           await applyMacUniqueExecutableUuid(buildPath, opts.platform);
           installMacAgentActivityExtension(buildPath, opts.platform, opts.arch);
@@ -2024,6 +2022,11 @@ const config: ForgeConfig = {
         {
           entry: 'src/main/reviewer/reviewPdfUtilityProcess.ts',
           config: 'vite.review-pdf-process.config.ts',
+          target: 'preload',
+        },
+        {
+          entry: 'src/main/windowsBadgeRenderProcess.ts',
+          config: 'vite.windows-badge-process.config.ts',
           target: 'preload',
         },
         {

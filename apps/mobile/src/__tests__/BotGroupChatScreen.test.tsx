@@ -180,7 +180,7 @@ vi.mock('react-native', () => {
   return {
     PanResponder: { create: () => ({ panHandlers: {} }) },
     UIManager: {}, LayoutAnimation: { configureNext() {} },
-    View: box('div'), ScrollView: ({ ref, children, ...props }: any) => {
+    View: box('div'), Image: () => null, ScrollView: ({ ref, children, ...props }: any) => {
       h.scroll = props;
       h.scrolls[props.testID] = props;
       useImperativeHandle(ref, () => ({ scrollToEnd: h.scrollToEnd, scrollTo: h.scrollTo }));
@@ -7104,5 +7104,83 @@ describe('Topic Mode interactive UI flows', () => {
     await render(topicGroup, 'ready', undefined, '');
     expect(byId('botGroup.settings.topicPostPermission')).not.toBeNull();
     expect(byId('botGroup.settings.botReplyInThread')).toBeNull();
+  });
+
+  it('shows self tag and @mention/unread badges on topic cards in topic mode', async () => {
+    h.chat.server = true;
+    h.chat.verified = true;
+    const room = 'mobile-topic-card-badges';
+    const selfTopic = message('topic-self', 1, {
+      authorKind: 'user',
+      isSelf: true,
+      authorName: '我',
+      authorBotId: 'u-self',
+      title: 'My Topic',
+      content: 'Topic body',
+      replyCount: 2,
+      threadUnread: { count: 2, mentioned: true, latest: 5 },
+    });
+    const peerTopic = message('topic-peer', 2, {
+      authorKind: 'user',
+      isSelf: false,
+      authorName: 'Peer',
+      authorBotId: 'u-peer',
+      content: 'Peer topic',
+      replyCount: 0,
+    });
+    const data = group({
+      id: room,
+      serverBacked: true,
+      supportsPersonalMask: true,
+      chatMode: 'topic',
+      topicPostPermission: 'all',
+      messages: [selfTopic, peerTopic],
+      hasMoreBefore: false,
+      plans: [],
+      openPlan: null,
+    });
+    await render(data, 'ready', undefined, '', room);
+    expect(byId('botGroup.topicCard.selfTag')?.textContent).toBe('groupChat.mask.catchup.me');
+    expect(byId('botGroup.topicCard.unreadMention')?.textContent).toContain('groupChat.thread.mentioned');
+    expect(byId('botGroup.topicCard.unreadCount')?.textContent).toContain('groupChat.thread.newReplies');
+  });
+
+  it('keeps the @mention floating hint persistent in topic mode until explicitly dismissed', async () => {
+    vi.useFakeTimers();
+    h.chat.server = true;
+    h.chat.verified = true;
+    const room = 'mobile-topic-mention-persist';
+    const selfTopic = message('topic-self', 1, {
+      authorKind: 'user',
+      isSelf: true,
+      authorName: '我',
+      authorBotId: 'u-self',
+      title: 'My Topic',
+      content: 'Topic body',
+      replyCount: 2,
+      threadUnread: { count: 2, mentioned: true, latest: 5 },
+    });
+    const mention = { messageId: 'm-reply', threadRootId: selfTopic.id, sequence: '5', authorName: 'Peer', text: '@我 请看回复' };
+    h.chat.act.mockImplementation(async (action: string) => {
+      if (action === 'mask-mentions') return { result: { mentions: [mention], hasMore: false } };
+      return { ok: true };
+    });
+    const data = group({
+      id: room,
+      serverBacked: true,
+      supportsPersonalMask: true,
+      chatMode: 'topic',
+      topicPostPermission: 'all',
+      messages: [selfTopic],
+      hasMoreBefore: false,
+      plans: [],
+      openPlan: null,
+    });
+    await render(data, 'ready', undefined, 'mac', room);
+    expect(byId('botGroup.mentionHint')).not.toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(byId('botGroup.mentionHint')).not.toBeNull();
+    await click('botGroup.mentionsDismiss');
+    expect(byId('botGroup.mentionHint')).toBeNull();
   });
 });

@@ -495,6 +495,7 @@ interface Run {
   tunnel?: RunTunnel;
   releaseAttachmentPreservation?: () => void;
   execStartupBatches?: Map<string, ReturnType<typeof createExecServerStartupBatch>>;
+  execBatchWindowDepth?: number;
   attachmentsDir: string;
   workspaceDir?: string;
   virtualRoot?: string;
@@ -1984,6 +1985,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     });
     let status: 'ok' | 'failed' = 'failed';
     let startupComplete = false;
+    let startupBatchWindowOpened = false;
     let nativeStartRequested = false;
     const execServerStats = {
       shortcutEnabled: false,
@@ -2054,6 +2056,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       run.virtualRoot = payload.virtualWorkspace ? mirrorRoot : undefined;
       const shortcut = payload.virtualWorkspace && !applicationMcp ? createExecServerShortcut(shortcutLayout) : null;
       execServerStats.shortcutEnabled = shortcut !== null;
+      startupBatchWindowOpened = true;
+      run.execBatchWindowDepth = (run.execBatchWindowDepth ?? 0) + 1;
       const claudeConfigDirs = new Set<string>();
       if (guestHome) claudeConfigDirs.add(guestHome);
       const toolResultsInterceptor = run.kind === 'claude-code'
@@ -2070,6 +2074,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         createRunTunnel({
           trackStartupMcp: run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND,
           ...(applicationMcp ? { allowWebSockets: false } : {}),
+          ...(deps.now ? { now: deps.now } : {}),
           http: async (request, signal) => {
             if (applicationMcp && request.path.split('?')[0] !== `/mcp/${applicationMcp}`) {
               return { status: 403, headers: [] };
@@ -2113,9 +2118,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             if (wsPath.split('?')[0] === EXEC_SERVER_WS_PATH) {
               execConns.add(connId);
               if (!startupComplete) execServerStats.connections += 1;
-              if (!startupComplete && shortcut) {
+              if (shortcut) {
                 (run.execStartupBatches ??= new Map()).set(connId, createExecServerStartupBatch({
                   shortcut,
+                  initialActive: (run.execBatchWindowDepth ?? 0) > 0,
                   forward: data => {
                     if (!startupComplete) execServerStats.forwarded += 1;
                     append(run, { t: 'ws', connId, kind: 'message', data });
@@ -2124,6 +2130,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
                     if (!startupComplete) execServerStats.answered += 1;
                     run.tunnel?.sendWs(connId, data);
                   },
+                  onProgress: () => run.tunnel?.recordExecProgress?.(),
                 }));
               }
             }
@@ -2379,7 +2386,12 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       if (drainingCancelledStartup()) await run.tunnel?.close().catch(() => undefined);
       if (!nativeStartRequested) await settleArchiveMarker(run, 'startup-ended');
       startupComplete = true;
-      for (const batch of run.execStartupBatches?.values() ?? []) batch.finish();
+      if (startupBatchWindowOpened) {
+        run.execBatchWindowDepth = Math.max(0, (run.execBatchWindowDepth ?? 1) - 1);
+        if (run.execBatchWindowDepth === 0) {
+          for (const batch of run.execStartupBatches?.values() ?? []) batch.finish();
+        }
+      }
       timing.finish(status, execServerStats);
     }
   }
@@ -2457,6 +2469,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     run.releaseAttachmentPreservation = undefined;
     await run.tunnel?.close().catch(() => undefined);
     run.execStartupBatches?.clear();
+    run.execBatchWindowDepth = 0;
     await imagePreparation.get(run);
     run.tunnel = undefined;
     for (const connId of run.localWs ?? []) append(run, { t: 'ws', connId, kind: 'close' });
@@ -3579,6 +3592,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     run.releaseAttachmentPreservation = undefined;
     if (!run.startupAbort || run.handle) await run.tunnel?.close().catch(() => undefined);
     run.execStartupBatches?.clear();
+    run.execBatchWindowDepth = 0;
     await imagePreparation.get(run);
     if (!skipClosedEvent) run.log.append({ t: 'closed', reason, ...(run.idleReclaimed ? { idleReclaimed: true } : {}) });
     run.log.end();
@@ -3833,6 +3847,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         if (run.closing) fail('REMOTE_AGENT_EXPIRED', 'task has ended');
         if (!delegatedRunAllowed(run)) fail('REMOTE_AGENT_UNAVAILABLE', 'this shared task is no longer authorized');
       }
+      let execBatchWindowOpened = false;
       try {
         if (method === 'send') {
           try {
@@ -3847,6 +3862,12 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             fail('SUBSCRIPTION_ACCOUNT_UNAVAILABLE', 'the assigned provider group member is paused or no longer available');
           }
           sendInvoked = true;
+          execBatchWindowOpened = true;
+          const prevDepth = run.execBatchWindowDepth ?? 0;
+          run.execBatchWindowDepth = prevDepth + 1;
+          if (prevDepth === 0) {
+            for (const batch of run.execStartupBatches?.values() ?? []) batch.beginWindow?.();
+          }
         }
         const runtimeDeviceId = runtimeAxes ? deps.runtimeSelectionDeviceId?.() : undefined;
         runtimeSelectionMutated = method === 'setModel' && runtimeAxes !== undefined;
@@ -3876,6 +3897,13 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       } catch (error) {
         rollbackProvider?.();
         throw error;
+      } finally {
+        if (execBatchWindowOpened) {
+          run.execBatchWindowDepth = Math.max(0, (run.execBatchWindowDepth ?? 1) - 1);
+          if (run.execBatchWindowDepth === 0) {
+            for (const batch of run.execStartupBatches?.values() ?? []) batch.finish();
+          }
+        }
       }
       if (nextProviderId && !run.closing) run.providerId = nextProviderId;
       if (method === 'setModel' && typeof args[0] === 'string' && !run.closing) {

@@ -36,7 +36,7 @@ import { promises as attachmentFs } from 'node:fs';
 import { cleanupSessionTempAttachments, normalizeUserMessage } from '../normalizeAttachments.desktop.js';
 import { channelTurnReservation, withChannelTurnSource, HOST_WAKE_ROUTE, captureHostWakeRoute, createChannelTurnObserver, noteAppSteer, onChannelTurn } from '../channelTurnSignal';
 import { withSharedSessionResumeRecovery, type SharedSessionResumeRecoveryDeps } from '../sharedSessionResumeRecovery.js';
-import { createAgentHandoffPendingRegistry } from '../agentHandoff.js';
+import { buildHandoff, buildUserReplayHandoff, createAgentHandoffPendingRegistry } from '../agentHandoff.js';
 import { CONTINUE_AFTER_ERROR_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
 import { ROUTINE_TRIGGER_DATA_LEAD } from '../../../shared/botAutonomy.js';
 import {
@@ -2247,6 +2247,7 @@ describe('maker SEND transaction', () => {
   it('links both attachment and text inputs to accepted Pi entries for exact retries', async () => {
     const { deps, session } = createDeps();
     session.agentKind = 'pi';
+    deps.prepareUnhealthySession = vi.fn(async () => false);
     const transaction = createMakerSendTransaction(deps);
 
     await transaction.sendToAgentAccepted(
@@ -2285,12 +2286,14 @@ describe('maker SEND transaction', () => {
     );
     expect(deps.linkPiUserEntry).toHaveBeenCalledTimes(2);
     expect(deps.linkPiUserEntry).toHaveBeenLastCalledWith('session-1', 'plain-client', 'pi-user-entry');
+    expect(deps.prepareUnhealthySession).toHaveBeenLastCalledWith('session-1', undefined, 'plain-client');
     deps.readPiUserEntry = vi.fn(async () => 'pi-user-entry');
     await transaction.sendToAgentAccepted('session-1', { type: 'user', content: 'Plain text' }, undefined, {
       retryUserClientId: 'plain-client',
       persistUserMessage: { clientId: 'retry-client', content: 'Plain text' },
     });
     expect(deps.readPiUserEntry).toHaveBeenCalledWith('session-1', 'plain-client');
+    expect(deps.prepareUnhealthySession).toHaveBeenLastCalledWith('session-1', undefined, undefined);
     expect(vi.mocked(session.send).mock.lastCall?.[1]?.retryTranscriptUserEntryId).toBe('pi-user-entry');
   });
 
@@ -6270,6 +6273,39 @@ describe('session-agent-switch handoff injection', () => {
     expect(consumePendingHandoff).toHaveBeenCalledWith('session-1');
   });
 
+  it('consumes an empty account replay only after the provider accepts the retry', async () => {
+    const history = [{ role: 'user', clientId: 'first', content: 'first request', createdAt: 1 }];
+    const options = { fromLabel: 'worker', toLabel: 'local' };
+    const { handoff } = buildHandoff(history, options);
+    const replay = buildUserReplayHandoff(history, options, { sourceClientIds: ['first'], retryClientId: 'failed' });
+    expect(handoff).toContain('first request');
+    expect(replay?.text).toBe('');
+    const consumed = vi.fn();
+    const pending = createAgentHandoffPendingRegistry(
+      async () => consumed.mock.calls.length ? null : { text: handoff, replay }, consumed,
+    );
+    pending.set('session-1', handoff, undefined, replay);
+    const { deps, session } = createDeps({ peekPendingHandoff: pending.peek, consumePendingHandoff: pending.consume });
+    const transaction = createMakerSendTransaction(deps);
+    const retry = (clientId: string) => transaction.sendToAgentAccepted('session-1', 'first request', undefined, {
+      persistUserMessage: { clientId, content: 'first request', handoffRetryClientId: 'failed' },
+    });
+    vi.mocked(session.send).mockRejectedValueOnce(new Error('provider offline'));
+    await expect(retry('offline')).rejects.toThrow('provider offline');
+    vi.mocked(session.send).mockResolvedValueOnce({ accepted: false, reason: 'cancelled-before-dispatch' });
+    await expect(retry('retry-1')).resolves.toMatchObject({ accepted: false });
+    expect(consumed).not.toHaveBeenCalled();
+    expect(await pending.peek('session-1')).toBe(handoff);
+    pending.clear('session-1');
+    await expect(retry('retry-2')).resolves.toMatchObject({ accepted: true });
+    expect(session.send).toHaveBeenLastCalledWith('first request', expect.anything());
+    expect(await pending.peek('session-1')).toBeNull();
+    pending.clear('session-1');
+    await transaction.sendToAgentAccepted('session-1', 'next request');
+    expect(session.send).toHaveBeenLastCalledWith('next request', expect.anything());
+    expect(consumed).toHaveBeenCalledExactlyOnceWith('session-1');
+  });
+
   it('dispatch 未 accepted 时不 consume(pending 保留下次重试)', async () => {
     const consumePendingHandoff = vi.fn();
     const session = createSession({
@@ -7515,6 +7551,20 @@ describe('repeatable environment notes are sent only when they change', () => {
     expect(sentAt(session, 0)).not.toContain('[UI language]');
     expect(sentAt(session, 0)).toContain('[客户端说明]');
     expect(sentAt(session, 1)).toBe('again');
+  });
+
+  it('matches the failed attempt on an automatic retry while rebuilding from its visible input', async () => {
+    const peekPendingHandoff = vi.fn(async () => 'earlier history');
+    const prepareUnhealthySession = vi.fn(async () => false);
+    const { transaction } = setup({ peekPendingHandoff, prepareUnhealthySession });
+    await transaction.sendToAgentAccepted('session-1', 'retry', undefined, {
+      persistUserMessage: {
+        clientId: 'next', content: 'retry', autoResume: true,
+        automaticReplaySourceClientId: 'visible', handoffRetryClientId: 'failed',
+      },
+    });
+    expect(prepareUnhealthySession).toHaveBeenCalledWith('session-1', expect.objectContaining({ userClientId: 'visible' }));
+    expect(peekPendingHandoff).toHaveBeenCalledWith('session-1', 'failed');
   });
 
   it('resends just the device note when the controller changes, and the full set after a handoff', async () => {

@@ -19,6 +19,18 @@ import {
 } from '../scheduledModelSelection';
 import { admitRemotePluginEngineSwitchTarget } from '../pluginEngineSessionAdmission';
 import { createDeviceUnresponsiveError } from '../../device-link/responsivenessTracker';
+import { AgentInputCoordinator } from '../agent-input-coordinator.desktop';
+import { applyPendingAgentSwitchIfIdle, createPendingAgentSwitchRegistry } from '../sessionAgentSwitchHandler';
+import { createKeepSessionTaskChoice, createSessionControlRuntimeWriter } from '../sessionControlRuntimeWriter';
+import { createSessionControlService } from '../sessionControlService';
+import { getSessionRuntimeControlSnapshot } from '../sessionRuntimeControl';
+import { runModelGroupBeforeSend } from '../../model-groups/applyTurnRouting';
+import { createMakerSendTransaction } from '../makerSendTransaction';
+import { getMainClassicalStyle, getResolvedMainLocale } from '../../i18n.desktop';
+import { createHandleSetModel } from '../sessionRuntimeSelectionApply.js';
+import { createSelectSameAgentModel } from '../sessionRuntimeSelectionLanding.js';
+import { createSharedTaskSettingGuard } from '../sharedTaskSetting.js';
+import { setCurrentDbClient, clearCurrentDbClient } from '../../localDb/client/current.js';
 
 const selection: ScheduledModelSelection = {
   agentKind: 'pi', model: 'test-model', providerId: 'custom', effort: null, fastMode: false,
@@ -1082,11 +1094,6 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
       subscriptionProvider?: ProviderView;
     } = {},
   ) {
-    const { createHandleSetModel } = await import('../sessionRuntimeSelectionApply.js');
-    const { createSelectSameAgentModel } = await import('../sessionRuntimeSelectionLanding.js');
-    const { createSharedTaskSettingGuard } = await import('../sharedTaskSetting.js');
-    const { createPendingAgentSwitchRegistry } = await import('../sessionAgentSwitchHandler.js');
-    const { setCurrentDbClient, clearCurrentDbClient } = await import('../../localDb/client/current.js');
     type SelectionPorts = import('../sessionRuntimeSelectionApply.js').SessionRuntimeSelectionPorts;
 
     const id = 'scheduled-override-task';
@@ -1262,12 +1269,6 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
   }
 
   it('sends the failed head once on the explicitly selected local runtime', async () => {
-    const { AgentInputCoordinator } = await import('../agent-input-coordinator.desktop');
-    const { applyPendingAgentSwitchIfIdle } = await import('../sessionAgentSwitchHandler');
-    const { createKeepSessionTaskChoice, createSessionControlRuntimeWriter } = await import('../sessionControlRuntimeWriter');
-    const { createSessionControlService } = await import('../sessionControlService');
-    const { getSessionRuntimeControlSnapshot } = await import('../sessionRuntimeControl');
-    const { runModelGroupBeforeSend } = await import('../../model-groups/applyTurnRouting');
     const store = testModelChoiceStore(() => 'fixture-owner');
     const model = 'gpt-6.2-astra';
     const h = await setupSetModelHarness({ agentKind: 'codex', model, providerId: 'openai', scheduledModelBaseline: null }, { choiceStore: store });
@@ -1299,10 +1300,12 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
     const staleSelection = vi.fn(async () => { throw new Error('fixture route unavailable'); });
     const persisted = vi.fn();
     const dispatched = vi.fn();
+    const failedHead = Promise.withResolvers<void>();
+    const retrySettled = Promise.withResolvers<void>();
     const accepted = vi.fn();
+    let retryStarted = false;
+    const clientId = 'original';
     const botGroup = vi.fn(async () => ({ type: 'route' as const, id: 'bot-profile' }));
-    const { createMakerSendTransaction } = await import('../makerSendTransaction');
-    const { getMainClassicalStyle, getResolvedMainLocale } = await import('../../i18n.desktop');
     const local: import('../makerSendTransaction').MakerSendTransactionSession = {
       id: h.id, instanceId: 'local', agentKind: 'codex', workDir: '/repo', remoteHostId: null, isTurnRunning: () => false,
       send: async (_input, options) => {
@@ -1338,13 +1341,21 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
     });
     const coordinator = new AgentInputCoordinator({
       closeSessionForRebuild: async () => {},
-      sendToAgent: async (...args) => (await transaction.sendToAgentAccepted(...args)).outcome,
+      sendToAgent: async (...args) => {
+        try {
+          return (await transaction.sendToAgentAccepted(...args)).outcome;
+        } finally {
+          if (retryStarted) retrySettled.resolve();
+        }
+      },
       getAgentKind: () => 'codex', getSdkSessionId: async () => undefined,
-      isTurnRunning: () => false, hasPendingInteraction: () => false, emitProjection: vi.fn(),
+      isTurnRunning: () => false, hasPendingInteraction: () => false,
+      emitProjection: ({ recovery }) => {
+        if (recovery?.kind === 'queue-head' && recovery.clientId === clientId) failedHead.resolve();
+      },
       touchUserSend: vi.fn(async () => {}), createUserMessage: vi.fn(), steerToAgent: vi.fn(), abortSession: vi.fn(),
       onAcceptedQueuedMessage: accepted,
     });
-    const clientId = 'original';
     const owner = await import('../../ownerContext');
     const fixtureDir = await mkdtemp(join(tmpdir(), 'cindy-next-send-'));
     const ownerId = vi.spyOn(owner, 'activeDataOwnerId').mockReturnValue('fixture-owner');
@@ -1355,7 +1366,8 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
         chatMessage: { clientId, role: 'user', content: 'fixture', createdAt: '2026-01-01', isStreaming: false },
         createOpts: { agentKind: 'codex', workingDir: '/repo', model, permissionMode: 'default' },
       } as Parameters<typeof coordinator.enqueue>[1]);
-      await vi.waitFor(() => expect(coordinator.getProjection(h.id).recovery).toMatchObject({ kind: 'queue-head', clientId }));
+      await failedHead.promise;
+      expect(coordinator.getProjection(h.id).recovery).toMatchObject({ kind: 'queue-head', clientId });
       expect(persisted).not.toHaveBeenCalled();
       const selectLocal = (preserveModelGroupBinding: boolean) => control.setSessionRuntime({
         targetSessionId: h.id, expectedGeneration: getSessionRuntimeControlSnapshot(h.id).generation, preserveModelGroupBinding,
@@ -1367,8 +1379,10 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
       expect(result).toMatchObject({ ok: true, status: 'deferred', effectiveBoundary: 'next_send' });
       coordinator.resume(h.id);
       expect(coordinator.getProjection(h.id).recovery).toMatchObject({ kind: 'queue-head', clientId });
-      await coordinator.retryLastError(h.id, clientId);
-      await vi.waitFor(() => expect(dispatched, coordinator.getProjection(h.id).error ?? '').toHaveBeenCalledOnce());
+      retryStarted = true;
+      expect((await coordinator.retryLastErrorWithOutcome(h.id, clientId)).outcome).toBe('resumed');
+      await retrySettled.promise;
+      expect(dispatched, coordinator.getProjection(h.id).error ?? '').toHaveBeenCalledOnce();
       expect((await coordinator.retryLastErrorWithOutcome(h.id, clientId)).outcome).toBe('superseded');
       expect(persisted).toHaveBeenCalledExactlyOnceWith(clientId);
       expect(dispatched).toHaveBeenCalledExactlyOnceWith(null, 'openai', model);
