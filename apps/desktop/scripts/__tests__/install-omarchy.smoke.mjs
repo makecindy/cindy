@@ -23,7 +23,7 @@ test('Arch / Omarchy / Fedora bootstrap with verified native packages', { skip: 
   const writeTool = (name, body) => fs.writeFileSync(path.join(bin, name), `#!/bin/bash\nset -eu\n${body}\n`, { mode: 0o755 });
   writeTool('uname', 'case "$1" in -s) echo "${TEST_KERNEL:-Linux}" ;; -m) echo "${TEST_MACHINE:-x86_64}" ;; esac');
   writeTool('pgrep', 'exit "${TEST_RUNNING_STATUS:-1}"');
-  writeTool('pacman', 'case "$1" in -T) exit "${TEST_RUNTIME_STATUS:-0}" ;; -Qo) exit "${TEST_PACMAN_STATUS:-1}" ;; *) exit 90 ;; esac');
+  writeTool('pacman', 'case "$1" in -T) if [[ "${2:-}" == python-gobject ]]; then exit "${TEST_PYGOBJECT_STATUS:-0}"; fi; exit "${TEST_RUNTIME_STATUS:-0}" ;; -Qo) exit "${TEST_PACMAN_STATUS:-1}" ;; *) exit 90 ;; esac');
   writeTool('rpm', 'case "$1" in -qf) exit "${TEST_RPM_OWNER_STATUS:-1}" ;; -q) [[ " ${TEST_RPM_MISSING:-} " != *" ${!#} "* ]] ;; *) exit 90 ;; esac');
   writeTool('dpkg-query', 'exit "${TEST_DPKG_STATUS:-1}"');
   writeTool('update-mime-database', 'exit 0');
@@ -269,6 +269,26 @@ esac`);
     fails(run(home, v1, { args: ['--prefix', '/usr/cindy'] }), /inside HOME/);
     fails(run(home, v1, { args: ['--prefix', path.join(home, 'bad%name')] }), /PREFIX must/);
     assert.ok(!fs.existsSync(path.join(home, 'downloads')));
+  });
+  await t.test('missing python-gobject prints a non-fatal Wayland shortcut hint without failing installation', () => {
+    const home = fixture('optional-pygobject');
+    const withoutGi = run(home, v1, { env: { TEST_PYGOBJECT_STATUS: '127' } });
+    ok(withoutGi);
+    assert.match(withoutGi.stdout, /sudo pacman -S --needed python-gobject/);
+    const withGi = run(home, v1, { env: { TEST_PYGOBJECT_STATUS: '0' } });
+    ok(withGi);
+    assert.doesNotMatch(withGi.output, /python-gobject/);
+  });
+  await t.test('Fedora prints its own non-fatal Wayland shortcut hint and never mentions pacman', () => {
+    const home = fixture('fedora-wayland');
+    fs.writeFileSync(path.join(home, 'os-release'), 'ID=fedora\n');
+    const withoutGi = run(home, v1, { env: { TEST_RPM_MISSING: 'python3-gobject', TEST_PYGOBJECT_STATUS: '127' } });
+    ok(withoutGi);
+    assert.match(withoutGi.stdout, /sudo dnf install python3-gobject/);
+    assert.doesNotMatch(withoutGi.output, /pacman/);
+    const withGi = run(home, v2, { env: { TEST_PYGOBJECT_STATUS: '127' } });
+    ok(withGi);
+    assert.doesNotMatch(withGi.output, /gobject|pacman/);
   });
   await t.test('a truncated curl pipe never starts downloading or installing', () => {
     const home = fixture('truncated');

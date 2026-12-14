@@ -31,7 +31,7 @@ export function applyGhostCardBusyVisual(doc: Document, busy: GhostCardBusyState
     el.setAttribute('aria-busy', 'true');
     if (!busy.label || el.dataset.xdtBusy === busy.label) continue;
     el.dataset.xdtBusy = busy.label;
-    const spinner = doc.createElement('span');
+    const spinner = doc.createElement('cindy-card-spinner');
     spinner.setAttribute('data-xdt-busy-spinner', '');
     spinner.setAttribute('aria-hidden', 'true');
     if (!el.textContent?.trim() && el.hasAttribute('aria-label')) {

@@ -508,7 +508,7 @@ describe('sleep-aware scheduler gate', () => {
       await h.advance(SLEEP_SCHEDULER_NETWORK_WAIT_MS - 1);
       expect(h.canTick(h.due)).toBe(false);
       await h.advance(1);
-      expect(h.canTick(h.due)).toBe(true);
+      expect(h.canTick(h.due)).toBe('sleep-catch-up');
       expect(probe).toHaveBeenCalledOnce();
       expect(h.log).toHaveBeenCalledWith('scheduler released after wake', expect.objectContaining({ reason: 'network-timeout' }));
     } finally { h.dispose(); }
@@ -521,10 +521,10 @@ describe('sleep-aware scheduler gate', () => {
       h.wake();
       expect(h.canTick(h.due)).toBe(false);
       await h.advance(0);
-      expect(h.canTick(h.due)).toBe(true);
+      expect(h.canTick(h.due)).toBe('sleep-catch-up');
       expect(h.canTick({ ...h.due, scheduleId: 'two' })).toBe(false);
       await h.advance(3_000);
-      expect(h.canTick({ ...h.due, scheduleId: 'two' })).toBe(true);
+      expect(h.canTick({ ...h.due, scheduleId: 'two' })).toBe('sleep-catch-up');
       expect(probe).toHaveBeenCalledOnce();
     } finally { h.dispose(); }
   });
@@ -551,7 +551,7 @@ describe('sleep-aware scheduler gate', () => {
       expect(h.canTick()).toBe(true);
       expect(h.canTick(h.due)).toBe(false);
       await h.advance(0);
-      expect(h.canTick(h.due)).toBe(true);
+      expect(h.canTick(h.due)).toBe('sleep-catch-up');
       expect(h.log).toHaveBeenCalledWith('scheduler released after wake', expect.objectContaining({ wakeConfirmation: 'unlock' }));
     } finally { h.dispose(); }
   });
@@ -610,7 +610,7 @@ describe('sleep-aware scheduler gate', () => {
       h.emit('unlock-screen');
       expect(h.canTick(h.due)).toBe(false);
       await h.advance(0);
-      expect(h.canTick(h.due)).toBe(true);
+      expect(h.canTick(h.due)).toBe('sleep-catch-up');
       expect(h.probeConnectivity).toHaveBeenCalledOnce();
     } finally { h.dispose(); }
   });
@@ -633,7 +633,7 @@ describe('sleep-aware scheduler gate', () => {
       expect(h.canTick()).toBe(true);
       expect(h.canTick(h.due)).toBe(false);
       await h.advance(0);
-      expect(h.canTick(h.due)).toBe(true);
+      expect(h.canTick(h.due)).toBe('sleep-catch-up');
       expect(h.log).toHaveBeenCalledWith('scheduler released after wake', expect.objectContaining({ wakeConfirmation: 'resume-fallback' }));
     } finally { h.dispose(); }
   });
@@ -672,7 +672,7 @@ describe('sleep-aware scheduler gate', () => {
       expect(h.canTick()).toBe(true);
       expect(h.canTick(h.due)).toBe(false);
       await h.advance(0);
-      expect(h.canTick(h.due)).toBe(true);
+      expect(h.canTick(h.due)).toBe('sleep-catch-up');
       expect(h.log).toHaveBeenCalledWith('scheduler released after wake', expect.objectContaining({ wakeConfirmation: reason }));
     } finally { h.dispose(); }
   });
@@ -730,6 +730,25 @@ describe('sleep-aware scheduler gate', () => {
       h.emit('unlock-screen');
       expect(h.canTick(h.due)).toBe(true);
       expect(h.probeConnectivity).not.toHaveBeenCalled();
+    } finally { h.dispose(); }
+  });
+
+  it.each([
+    { plannedOffset: -1, catchUp: false },
+    { plannedOffset: 0, catchUp: true },
+    { plannedOffset: 1, catchUp: false },
+  ])('requires a due time within the observed sleep and at least 60 seconds late ($plannedOffset)', async ({ plannedOffset, catchUp }) => {
+    const h = schedulerGate();
+    try {
+      const suspendedAt = h.getNow();
+      const due = { ...h.due, plannedFireAt: suspendedAt + plannedOffset };
+      h.emit('suspend');
+      h.jump(60_000);
+      h.emit('resume');
+      h.emit('unlock-screen');
+      expect(h.canTick(due)).toBe(false);
+      await h.advance(0);
+      expect(h.canTick(due)).toBe(catchUp ? 'sleep-catch-up' : true);
     } finally { h.dispose(); }
   });
 

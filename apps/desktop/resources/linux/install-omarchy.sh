@@ -234,6 +234,12 @@ cindy_bootstrap() (
     printf 'Cindy was installed, but desktop registration failed. Retry with:\nbash %q %q\n' "$prefix/current/resources/linux/register-desktop.sh" "$prefix" >&2
     exit 1
   fi
+  if [[ $family == arch ]] && ! pacman -T python-gobject >/dev/null 2>&1; then
+    printf 'Note: install python-gobject for Wayland global voice shortcuts: sudo pacman -S --needed python-gobject\n'
+  fi
+  if [[ $family == fedora ]] && ! rpm -q --quiet python3-gobject >/dev/null 2>&1; then
+    printf 'Note: install python3-gobject for Wayland global voice shortcuts: sudo dnf install python3-gobject\n'
+  fi
   printf 'Cindy %s is ready. Open Cindy from your application menu, or run:\n%q\n' "$version" "$prefix/launch"
 )
 

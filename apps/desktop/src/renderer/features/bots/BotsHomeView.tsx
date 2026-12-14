@@ -16,6 +16,7 @@ import {
   Bot,
   Camera,
   ChevronRight,
+  Copy,
   FolderOpen,
 } from 'lucide-react';
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
@@ -60,6 +61,8 @@ import {
 import { useCompanionCloud } from './companionCloudStore';
 import { cloudCompanionAt, withoutShadowedBots } from './companionCloudPresentation';
 import { BotHomeComputerSetting } from './BotHomeComputerSetting';
+import { BotConfigSyncDialog, useOnlineControllableComputers } from './BotConfigSyncDialog';
+import type { BotConfigSyncSource } from './botConfigSync';
 import { BotLifecycleSettings } from './BotLifecycleSettings';
 import { BotInvitationWelcome } from './BotInvitationWelcome';
 import { BotModelChainEditor } from './BotModelChainEditor';
@@ -183,6 +186,8 @@ export function BotSettings({
   const target = useBotSettingsTarget();
   const isRemote = target.kind === 'remote';
   const cloud = useCompanionCloud();
+  const controllablePeers = useOnlineControllableComputers(target.deviceId);
+  const [configSyncOpen, setConfigSyncOpen] = useState(false);
   const [name, setName] = useState(bot.name);
   const [description, setDescription] = useState(bot.description);
   const profiles = target.useRoster();
@@ -609,6 +614,42 @@ export function BotSettings({
             ) : (
               <p className="mt-4 truncate text-12 text-[var(--text-tertiary)]">{target.deviceName}</p>
             )}
+            {bot.templateId !== 'cindy' && bot.id !== 'cindy-default' && (isRemote || controllablePeers.length > 0) ? (
+              <div className="mt-3 overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)]">
+                <button
+                  type="button"
+                  data-testid="bot-config-sync-row"
+                  onClick={() => setConfigSyncOpen(true)}
+                  className="flex min-h-12 w-full items-center gap-3 px-4 py-3 text-left text-14 text-[var(--text-primary)] outline-none hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]"
+                >
+                  <Copy size={18} className="shrink-0 text-[var(--text-secondary)]" />
+                  <span className="min-w-0 flex-1">
+                    {t(isRemote ? 'bots.configSync.settingsRemoteRow' : 'bots.configSync.settingsLocalRow')}
+                  </span>
+                  <ChevronRight size={14} className="shrink-0 text-[var(--text-tertiary)]" />
+                </button>
+              </div>
+            ) : null}
+            <BotConfigSyncDialog
+              open={configSyncOpen}
+              onOpenChange={setConfigSyncOpen}
+              source={configSyncOpen ? (isRemote
+                ? {
+                    kind: 'remote',
+                    bot: {
+                      id: bot.id,
+                      name: bot.name,
+                      avatar: bot.avatar,
+                      avatarColor: bot.avatarColor,
+                      deviceId: target.deviceId!,
+                      deviceName: target.deviceName ?? '',
+                      online: target.online,
+                      templateId: bot.templateId,
+                    },
+                    cloudSynced: Boolean(cloudCompanionAt(cloud, target.deviceId!, bot.id)),
+                  }
+                : { kind: 'local', bot }) as BotConfigSyncSource : null}
+            />
             <div className="mt-6">
               <BotLifecycleSettings
                 bot={bot}
