@@ -303,7 +303,7 @@ export function startCompanionCloud(input: {
     signal: aborts.signal,
   };
   type InstallOwner = 'mine' | 'other' | 'handed';
-  const installs = new Map<string, { actorId: string; owner: InstallOwner | 'pending'; checkedAt: number }>();
+  const installs = new Map<string, { actorId: string; owner: InstallOwner | 'pending'; checkedAt: number; settledEpoch?: number }>();
   const installChecks = new Map<string, { actorId: string; promise: Promise<void> }>();
   const installId = input.host.installationId?.();
   const installOwner = (botId: string) => installId ? installs.get(botId)?.owner : 'mine';
@@ -570,6 +570,13 @@ export function startCompanionCloud(input: {
     return next;
   };
   const currentInstallEpoch = (botId: string, epoch: number) => installEpochs.get(botId) === epoch;
+  const settledInstallOwner = (botId: string, actorId: string): InstallOwner | null => {
+    const latest = installs.get(botId);
+    const currentEpoch = installEpochs.get(botId);
+    return latest?.actorId === actorId && latest.owner !== 'pending' && currentEpoch !== undefined && latest.settledEpoch === currentEpoch
+      ? latest.owner
+      : null;
+  };
 
   async function claimInstall(
     actor: CompanionRuntimeActor,
@@ -580,8 +587,7 @@ export function startCompanionCloud(input: {
     if (!installId) return 'mine';
     const row = await readPreference(api, actor.id, COMPANION_INSTALL_KEY);
     if (mode === 'check' && !currentInstallEpoch(actor.externalId, epoch)) {
-      const latest = installs.get(actor.externalId);
-      return latest?.actorId === actor.id && latest.owner !== 'pending' ? latest.owner : 'other';
+      return settledInstallOwner(actor.externalId, actor.id) ?? 'other';
     }
     const record = row?.value && typeof row.value === 'object' ? row.value as { installationId?: unknown; deviceId?: unknown } : {};
     const current = record.installationId;
@@ -605,13 +611,13 @@ export function startCompanionCloud(input: {
         if (!chatRejection(error, 409, 'REVISION_CONFLICT')) throw error;
       }
     }
+    let settledEpoch = epoch;
     if (claimed && mode !== 'check') {
-      nextInstallEpoch(actor.externalId);
+      settledEpoch = nextInstallEpoch(actor.externalId);
     } else if (!currentInstallEpoch(actor.externalId, epoch)) {
-      const latest = installs.get(actor.externalId);
-      return latest?.actorId === actor.id && latest.owner !== 'pending' ? latest.owner : owner;
+      return settledInstallOwner(actor.externalId, actor.id) ?? owner;
     }
-    installs.set(actor.externalId, { actorId: actor.id, owner, checkedAt: Date.now() });
+    installs.set(actor.externalId, { actorId: actor.id, owner, checkedAt: Date.now(), settledEpoch });
     return owner;
   }
 
@@ -636,17 +642,17 @@ export function startCompanionCloud(input: {
           ? 'other'
           : 'unclaimed';
     if (!currentInstallEpoch(actor.externalId, epoch)) {
-      const latest = installs.get(actor.externalId);
-      if (latest?.actorId === actor.id && latest.owner !== 'pending') return latest.owner;
+      const latest = settledInstallOwner(actor.externalId, actor.id);
+      if (latest) return latest;
       throw new Error('INSTALL_CHECK_SUPERSEDED');
     }
     if (owner === 'mine' || owner === 'other') {
       const prior = installs.get(actor.externalId);
-      installs.set(actor.externalId, { actorId: actor.id, owner, checkedAt: Date.now() });
+      installs.set(actor.externalId, { actorId: actor.id, owner, checkedAt: Date.now(), settledEpoch: epoch });
       if (prior?.actorId !== actor.id || prior.owner !== owner) publish();
     } else if (owner === 'handed') {
       const prior = installs.get(actor.externalId);
-      installs.set(actor.externalId, { actorId: actor.id, owner: 'handed', checkedAt: Number.NEGATIVE_INFINITY });
+      installs.set(actor.externalId, { actorId: actor.id, owner: 'handed', checkedAt: Number.NEGATIVE_INFINITY, settledEpoch: epoch });
       if (prior?.owner === 'mine' || prior?.owner === 'other') publish();
     }
     return owner;
@@ -663,7 +669,12 @@ export function startCompanionCloud(input: {
     const known = prior?.actorId === actor.id ? prior : undefined;
     if (known && Date.now() - known.checkedAt < INSTALL_RECHECK_MS) return;
     const epoch = nextInstallEpoch(actor.externalId);
-    const checking = { actorId: actor.id, owner: known?.owner ?? 'pending' as const, checkedAt: Date.now() };
+    const checking = {
+      actorId: actor.id,
+      owner: known?.owner ?? 'pending' as const,
+      checkedAt: Date.now(),
+      ...(known?.settledEpoch !== undefined ? { settledEpoch: known.settledEpoch } : {}),
+    };
     installs.set(actor.externalId, checking);
     const promise = claimInstall(actor, 'check', backgroundIdentityApi, epoch).then(owner => {
       if (!currentInstallEpoch(actor.externalId, epoch)) {
