@@ -5138,6 +5138,7 @@ function clearSessionThreads(sessionId: string): string[] {
   }
   return threadIds;
 } function unregister(sessionId: string): void {
+  upstreamCapacityListenersBySession.delete(sessionId);
   const threadIds = clearSessionThreads(sessionId);
   if (threadIds.length === 0) return;
 

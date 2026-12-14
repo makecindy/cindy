@@ -2094,11 +2094,29 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
   const maxBodyBytes = opts.maxRequestBodyBytes ?? DEFAULT_MAX_REQUEST_BODY_BYTES;
   const oversizedRequestCompactor: OversizedRequestCompactor | undefined = opts.oversizedRequestCompactor;
   const requestSizeController = opts.requestSizeController;
+  const MAX_LEARNED_REQUEST_SIZE_ROUTES = 512;
   const learnedRequestSizeRoutes = new Map<string, RequestSizeBudget>();
+  const getLearnedRequestSizeRoute = (key: string): RequestSizeBudget | undefined => {
+    const existing = learnedRequestSizeRoutes.get(key);
+    if (!existing) return undefined;
+    learnedRequestSizeRoutes.delete(key);
+    learnedRequestSizeRoutes.set(key, existing);
+    return existing;
+  };
+  const setLearnedRequestSizeRoute = (key: string, budget: RequestSizeBudget): void => {
+    learnedRequestSizeRoutes.delete(key);
+    learnedRequestSizeRoutes.set(key, budget);
+    while (learnedRequestSizeRoutes.size > MAX_LEARNED_REQUEST_SIZE_ROUTES) {
+      const oldest = learnedRequestSizeRoutes.keys().next().value;
+      if (oldest === undefined) break;
+      learnedRequestSizeRoutes.delete(oldest);
+    }
+  };
   const requestSizeRouteKey = (ctx: RequestTransformCtx, body: unknown, format: string, route: ImageRouteInfo): string => {
     const model = route.modelId ?? (isRecord(body) && typeof body.model === 'string' ? body.model : '');
-    const account = ctx.headers.authorization ?? ctx.headers['x-api-key'] ?? '';
-    return JSON.stringify([account, route.providerId ?? '', route.endpoint ?? ctx.url, model, 'http', format]);
+    const rawAccount = ctx.headers.authorization ?? ctx.headers['x-api-key'] ?? '';
+    const accountHash = rawAccount ? createHash('sha256').update(rawAccount).digest('hex') : '';
+    return JSON.stringify([accountHash, route.providerId ?? '', route.endpoint ?? ctx.url, model, 'http', format]);
   };
   const configuredOversizedIngressBytes = opts.oversizedRequestIngressBytes;
   const oversizedIngressOverride =
@@ -2363,7 +2381,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
           replayStore.setMemory(body);
         }
       }
-      const learned = sizeControlEnabled ? learnedRequestSizeRoutes.get(sizeIdentity.key) : undefined;
+      const learned = sizeControlEnabled ? getLearnedRequestSizeRoute(sizeIdentity.key) : undefined;
       return withParsedBodyHint(body, options?.parsedBody, () => requestSizeController.control(body, format, {
         route, signal, context: requestCtx, allowRemoval: sizeControlEnabled,
         ...learned, ...(learned ? { reason: 'learned' } : {}),
@@ -2992,8 +3010,10 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       ...originalLifecycle,
       onComplete: status => {
         if (pendingBudget && status >= 200 && status < 300 && sizeControlEnabled && requestSizeController?.enabled?.() !== false) {
-          learnedRequestSizeRoutes.set(pendingBudget.key,
-            mergeRequestSizeBudgets(learnedRequestSizeRoutes.get(pendingBudget.key), pendingBudget.rule));
+          setLearnedRequestSizeRoute(
+            pendingBudget.key,
+            mergeRequestSizeBudgets(learnedRequestSizeRoutes.get(pendingBudget.key), pendingBudget.rule),
+          );
         }
         pendingBudget = undefined;
         originalLifecycle?.onComplete?.(status);
@@ -3628,6 +3648,8 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         try { s.destroy(); } catch { }
       }
       outboundAgentPool.destroy();
+      learnedRequestSizeRoutes.clear();
+      provenWebSocketHandshakes.clear();
       await Promise.all(Array.from(activeReplayStores, store => store.release()));
       await new Promise<void>((resolve) => server.close(() => resolve()));
     },

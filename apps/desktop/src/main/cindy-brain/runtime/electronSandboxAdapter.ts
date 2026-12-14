@@ -610,6 +610,7 @@ class ElectronSandboxHandle implements SandboxHandle {
     this.destroyed = true;
     const win = this.win;
     this.win = null;
+    ghostWebContentsIds.delete(this.logicWebContentsId);
     logicWebContentsToGhost.delete(this.logicWebContentsId);
     if (win && !win.isDestroyed()) win.destroy();
   }

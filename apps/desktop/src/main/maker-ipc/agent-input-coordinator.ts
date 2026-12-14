@@ -1321,6 +1321,8 @@ export class AgentInputCoordinator {
   }
 
   private readonly states = new Map<string, SessionInputState>();
+  private readonly closedSessionLru = new Set<string>();
+  private static readonly MAX_CLOSED_SESSION_STATES = 256;
   private readonly queueHeadWaits = new WeakMap<NonNullable<AgentInputRecovery>, string | null>();
   private readonly tailFailureEpochs = new WeakMap<SessionInputState, number>();
   private readonly emittedTailRecoveries = new WeakMap<SessionInputState, string>();
@@ -1585,7 +1587,7 @@ export class AgentInputCoordinator {
   }
 
   getProjection(sessionId: string): AgentInputProjection {
-    return this.toProjection(sessionId, this.getState(sessionId));
+    return this.toProjection(sessionId, this.states.get(sessionId) ?? createInitialInputState());
   }
 
   refreshProjection(sessionId: string): void {
@@ -1593,7 +1595,8 @@ export class AgentInputCoordinator {
   }
 
   private emitProjection(sessionId: string, projection = this.getProjection(sessionId)): void {
-    this.emittedTailRecoveries.set(this.getState(sessionId), tailRecoveryKey(projection.tailRecovery));
+    const state = this.states.get(sessionId);
+    if (state) this.emittedTailRecoveries.set(state, tailRecoveryKey(projection.tailRecovery));
     this.deps.emitProjection(projection);
   }
 
@@ -1710,11 +1713,11 @@ export class AgentInputCoordinator {
   }
 
   isGenerationCurrent(sessionId: string, generation: number): boolean {
-    return this.getState(sessionId).generation === generation;
+    return (this.states.get(sessionId)?.generation ?? 0) === generation;
   }
 
   getClearBoundaryMs(sessionId: string): number | null {
-    return this.getState(sessionId).clearBoundaryMs;
+    return this.states.get(sessionId)?.clearBoundaryMs ?? null;
   }
 
   observeClearBoundary(sessionId: string, clearedAt: unknown): void {
@@ -4991,7 +4994,7 @@ export class AgentInputCoordinator {
     sessionId: string,
     meta?: { sessionTurnGeneration?: number; sessionInstanceId?: string },
   ): boolean {
-    return isMatchingFencedStaleTerminal(this.getState(sessionId).fencedStaleTerminal, meta);
+    return isMatchingFencedStaleTerminal(this.states.get(sessionId)?.fencedStaleTerminal ?? null, meta);
   }
 
   noteSuppressedTerminalError(
@@ -5583,6 +5586,77 @@ export class AgentInputCoordinator {
       this.scheduleDrain(sessionId, 'session-closed-preserved-auto-resume');
     } else if (opts?.wakeQueuedInput && state.pendingQueue.length > 0) {
       this.scheduleDrain(sessionId, 'session-closed-unexpected');
+    } else {
+      this.noteClosedSessionForEviction(sessionId, state);
+    }
+  }
+
+  private canEvictClosedSessionState(sessionId: string, state: SessionInputState): boolean {
+    return (
+      !this.queueRestorePromises.has(sessionId) &&
+      !this.pendingAutoResumeRecoveries.has(sessionId) &&
+      !this.sharedReconnectClaims.has(sessionId) &&
+      !this.steerAbortControllers.has(sessionId) &&
+      !this.steerRequestLineages.has(sessionId) &&
+      !this.inputBoundaryAbortControllers.has(sessionId) &&
+      state.pendingQueue.length === 0 &&
+      state.unsentInputs.size === 0 &&
+      state.pendingCompacts.length === 0 &&
+      state.directSteeringItems.length === 0 &&
+      state.acceptedSteersByUuid.size === 0 &&
+      state.pendingEdits.size === 0 &&
+      state.queueEditLocks.length === 0 &&
+      state.queueInteractionLocks.length === 0 &&
+      state.interactionLocksPreservedOnStop.length === 0 &&
+      state.activeTurn === null &&
+      state.recovery === null &&
+      state.error === null &&
+      state.stickyError === null &&
+      state.detachedSteerPersistenceError === null &&
+      state.toolLoop === null &&
+      state.outputLimit === null &&
+      state.autoResumePending === null &&
+      state.autoResumeAttemptToken === null &&
+      state.usageLimitWait === null &&
+      state.networkRecoveryWait === null &&
+      state.providerGroupSwitchHold === null &&
+      state.remoteStartupLease === null &&
+      state.credentialSwitchWait === null &&
+      !state.queuePaused &&
+      !state.queuePausedByRestore &&
+      !state.executionPausedByOwner &&
+      state.executionPauseWriteHolders === 0 &&
+      state.orcaReportsStopped !== true &&
+      state.uncertainDeliveryClientId === null &&
+      !state.drainScheduled &&
+      !state.pendingExternalTerminalDone &&
+      !state.queueAbortPending &&
+      state.abortBoundaryToken === null &&
+      state.abortReconcileRetryTimer === null &&
+      state.sessionRunningRetryTimer === null &&
+      state.credentialSwitchRetryTimer === null &&
+      state.pendingExternalTerminalDoneTimer === null
+    );
+  }
+
+  private noteClosedSessionForEviction(sessionId: string, state: SessionInputState): void {
+    state.retractedSteerUuids.clear();
+    if (!this.canEvictClosedSessionState(sessionId, state)) {
+      this.closedSessionLru.delete(sessionId);
+      return;
+    }
+    this.closedSessionLru.delete(sessionId);
+    this.closedSessionLru.add(sessionId);
+    while (this.closedSessionLru.size > AgentInputCoordinator.MAX_CLOSED_SESSION_STATES) {
+      const candidateId = this.closedSessionLru.values().next().value;
+      if (candidateId === undefined) break;
+      this.closedSessionLru.delete(candidateId);
+      const candidateState = this.states.get(candidateId);
+      if (!candidateState || !this.canEvictClosedSessionState(candidateId, candidateState)) continue;
+      this.states.delete(candidateId);
+      this.restoredQueueSessions.delete(candidateId);
+      this.restoreAttempted.delete(candidateId);
+      this.lastQueueSnapshotJson.delete(candidateId);
     }
   }
 
@@ -5639,6 +5713,7 @@ export class AgentInputCoordinator {
   }
 
   private getState(sessionId: string): SessionInputState {
+    this.closedSessionLru.delete(sessionId);
     let state = this.states.get(sessionId);
     if (!state) {
       state = createInitialInputState();
