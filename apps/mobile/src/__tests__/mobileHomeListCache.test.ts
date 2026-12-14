@@ -436,6 +436,33 @@ describe('mobileHomeListCache', () => {
     }
   });
 
+  it('discards a stale Home prefetch started during a confirmed restore write', async () => {
+    const { cacheConfirmedHomeSessionStatus, prefetchCachedHomeListState } = await import('@/session/mobileHomeListCache');
+    const storage = (await import('@react-native-async-storage/async-storage')).default;
+    const task = makeSession('restored-during-prefetch', 'mac', { status: 'archived', archivedAt: isoAt(4) });
+    await cacheHomeListSnapshot(USER_ID, [task]);
+
+    const writeStarted = Promise.withResolvers<void>();
+    const finishWrite = Promise.withResolvers<void>();
+    vi.mocked(storage.setItem).mockImplementationOnce(async (key, value) => {
+      writeStarted.resolve();
+      await finishWrite.promise;
+      store.set(key, value);
+    });
+    const restore = cacheConfirmedHomeSessionStatus(USER_ID, 'mac', task.id, {
+      status: 'active', updatedAt: isoAt(5),
+    }, () => true);
+    await writeStarted.promise;
+    prefetchCachedHomeListState(USER_ID);
+    const reopening = getCachedHomeListSnapshot(USER_ID);
+    finishWrite.resolve();
+    await restore;
+
+    expect((await reopening)[0].sessions[0]).toMatchObject({
+      id: task.id, status: 'active', archivedAt: null, updatedAt: isoAt(5),
+    });
+  });
+
   it('preserves snooze fields when a host push coalesces restore and snooze', async () => {
     const task = makeSession('restored-and-snoozed', 'mac', { status: 'archived', archivedAt: isoAt(4) });
     setMobileAuthOwner(USER_ID);

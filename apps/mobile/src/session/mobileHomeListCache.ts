@@ -137,7 +137,6 @@ export function cacheConfirmedHomeSessionStatus(
   if (!userId || (status !== 'archived' && status !== 'active')) return Promise.resolve();
   if (!isCurrent()) return Promise.resolve();
   const epoch = writeEpoch;
-  if (prefetchedHomeList?.userId === userId) prefetchedHomeList = null;
   return enqueueHomeCacheWrite(async () => {
     const key = storageKeyForUser(userId);
     const raw = await AsyncStorage.getItem(key);
@@ -166,6 +165,7 @@ export function cacheConfirmedHomeSessionStatus(
     if (typeof updatedAt === 'string' && updatedAt > row.updatedAt) row.updatedAt = updatedAt;
     lastPersistedContentByUser.delete(userId);
     await AsyncStorage.setItem(key, JSON.stringify(saved));
+    if (prefetchedHomeList?.userId === userId) prefetchedHomeList = null;
   }).catch(() => undefined);
 }
 
