@@ -545,6 +545,39 @@ describe('setDetached', () => {
     expect(h.sendTargets[handoffIndex]).toBe(win.webContents.id);
   });
 
+  it('hands a mixed plugin’s two entries across detach and merge once each without moving the task', () => {
+    const h = makeHarness();
+    h.controller.setContext(ctx);
+    const instanceId = 'acme-ui-showcase';
+    const handoff = {
+      snapshots: [{
+        sessionId: ctx.sessionId,
+        tabs: [
+          { id: 'legacy', kind: 'plugin-view', state: { instanceId, view: 'panel' } },
+          { id: 'resource', kind: 'plugin-task', state: { instanceId, resourceViewId: 'board', resourceInput: { draft: 's1' } } },
+        ],
+        activeTabId: 'resource',
+        persistable: false,
+      }],
+    };
+    h.controller.setDetached(true, handoff);
+    const win = h.windows[0];
+    markReady(h.controller, win);
+    win.emitWindowEvent('minimize');
+    h.controller.open();
+    const handoffs = () => h.sends.flatMap((entry, index) => entry.channel === 'handoff-channel'
+      ? [{ recipient: h.sendTargets[index], payload: entry.payload }]
+      : []);
+    expect(handoffs()).toEqual([{ recipient: win.webContents.id, payload: handoff }]);
+
+    h.controller.setDetached(false, handoff);
+    expect(handoffs()).toEqual([
+      { recipient: win.webContents.id, payload: handoff },
+      { recipient: h.mainWin.webContents.id, payload: handoff },
+    ]);
+    expect(win.destroy).toHaveBeenCalledOnce();
+  });
+
   it('true: drops a queued snapshot if the main context changes before renderer ready', () => {
     const h = makeHarness();
     h.controller.setContext(ctx);
