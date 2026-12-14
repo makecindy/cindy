@@ -194,7 +194,8 @@ function readPolicy(deviceId: string, status: PeerAppUpdateStatus | null): Mobil
 
 function entryFromStatus(status: PeerAppUpdateStatus, checkedAt?: number): PeerUpdateEntry {
   const legacyChannel = checkedAt !== undefined && status.channelChecked !== true;
-  const verified = checkedAt !== undefined && !legacyChannel ? { verifiedAt: checkedAt } : {};
+  const verifiedAt = checkedAt !== undefined && !legacyChannel ? checkedAt : undefined;
+  const verified = verifiedAt !== undefined ? { verifiedAt } : {};
   if (status.lastErrorCode && verifiedAt === undefined) {
     return { kind: 'unavailable', reason: status.lastErrorCode, currentVersion: status.currentVersion };
   }
@@ -230,6 +231,33 @@ function entryFromStatus(status: PeerAppUpdateStatus, checkedAt?: number): PeerU
     case 'failed':
       return { kind: 'unavailable', reason: status.lastErrorCode ?? status.errorCode, currentVersion: status.currentVersion };
   }
+}
+
+function preserveSameVersionVerification(
+  previous: PeerUpdateEntry | undefined,
+  next: PeerUpdateEntry,
+): PeerUpdateEntry {
+  if (!previous) return next;
+  if (
+    previous.kind === 'up-to-date'
+    && next.kind === 'up-to-date'
+    && previous.verifiedAt !== undefined
+    && next.verifiedAt === undefined
+    && previous.currentVersion === next.currentVersion
+  ) {
+    return { ...next, verifiedAt: previous.verifiedAt };
+  }
+  if (
+    previous.kind === 'available'
+    && next.kind === 'available'
+    && previous.verifiedAt !== undefined
+    && next.verifiedAt === undefined
+    && previous.currentVersion === next.currentVersion
+    && previous.targetVersion === next.targetVersion
+  ) {
+    return { ...next, verifiedAt: previous.verifiedAt };
+  }
+  return next;
 }
 
 function isUnsupportedChannelError(error: unknown): boolean {
@@ -344,9 +372,18 @@ export async function probeMobilePeerUpdate(
       readPolicy(deviceId, parsed);
       const stillOnPreviousVersion = existing?.kind === 'updating'
         && parsed?.state === 'up-to-date' && parsed.currentVersion === existing.currentVersion;
-      next = stillOnPreviousVersion
-        ? { kind: 'unavailable', reason: parsed?.lastErrorCode ?? 'running_previous_version', currentVersion: parsed?.currentVersion }
-        : parsed ? entryFromStatus(parsed, options.force ? now() : undefined) : { kind: 'unavailable' };
+      if (stillOnPreviousVersion) {
+        next = {
+          kind: 'unavailable',
+          reason: parsed?.lastErrorCode ?? 'running_previous_version',
+          currentVersion: parsed?.currentVersion,
+        };
+      } else if (!parsed) {
+        next = { kind: 'unavailable' };
+      } else {
+        const parsedEntry = entryFromStatus(parsed, options.force ? now() : undefined);
+        next = options.force ? parsedEntry : preserveSameVersionVerification(existing, parsedEntry);
+      }
     }
     if (entries.get(deviceId)?.kind === 'updating' && watchAbort.has(deviceId) && next.kind !== 'updating') {
       return entries.get(deviceId)!;

@@ -24,6 +24,7 @@ import {
 } from '@/device-link/machineStatusStore';
 import { probeDeviceListLive } from '@/device-link/deviceListLiveProbe';
 import {
+  PEER_UPDATE_PROBE_COOLDOWN_MS,
   canProbeMobilePeerUpdate,
   isNonDevAppVersion,
   peerAppUpdateStore,
@@ -497,6 +498,104 @@ describe('peerAppUpdateStore', () => {
     expect(peerAppUpdateStore.getSnapshot().entries.get('mac-stale-race')).toMatchObject({
       kind: 'available',
       targetVersion: '2.5.0',
+    });
+  });
+
+  it('preserves same-version verifiedAt on non-force status replies after cooldown and drops it on version or status change', async () => {
+    let clock = 10_000;
+    const invoke = vi.fn()
+      .mockResolvedValueOnce({
+        version: PEER_APP_UPDATE_VERSION,
+        state: 'up-to-date',
+        currentVersion: '2.4.0',
+        channelChecked: true,
+      })
+      .mockResolvedValueOnce({
+        version: PEER_APP_UPDATE_VERSION,
+        state: 'up-to-date',
+        currentVersion: '2.4.0',
+      })
+      .mockResolvedValueOnce({
+        version: PEER_APP_UPDATE_VERSION,
+        state: 'up-to-date',
+        currentVersion: '2.5.0',
+      })
+      .mockResolvedValueOnce({
+        version: PEER_APP_UPDATE_VERSION,
+        state: 'available',
+        currentVersion: '2.5.0',
+        targetVersion: '2.6.0',
+        channelChecked: true,
+      })
+      .mockResolvedValueOnce({
+        version: PEER_APP_UPDATE_VERSION,
+        state: 'available',
+        currentVersion: '2.5.0',
+        targetVersion: '2.6.0',
+      })
+      .mockResolvedValueOnce({
+        version: PEER_APP_UPDATE_VERSION,
+        state: 'available',
+        currentVersion: '2.5.0',
+        targetVersion: '2.7.0',
+      })
+      .mockResolvedValueOnce({
+        version: PEER_APP_UPDATE_VERSION,
+        state: 'up-to-date',
+        currentVersion: '2.5.0',
+        lastErrorCode: 'relaunch_not_started',
+      });
+
+    expect(await probeMobilePeerUpdate(invoke, 'mac-preserve', { force: true, now: () => clock })).toEqual({
+      kind: 'up-to-date',
+      currentVersion: '2.4.0',
+      verifiedAt: 10_000,
+    });
+
+    clock += PEER_UPDATE_PROBE_COOLDOWN_MS + 1_000;
+    expect(await probeMobilePeerUpdate(invoke, 'mac-preserve', { now: () => clock })).toEqual({
+      kind: 'up-to-date',
+      currentVersion: '2.4.0',
+      verifiedAt: 10_000,
+    });
+
+    clock += PEER_UPDATE_PROBE_COOLDOWN_MS + 1_000;
+    expect(await probeMobilePeerUpdate(invoke, 'mac-preserve', { now: () => clock })).toEqual({
+      kind: 'up-to-date',
+      currentVersion: '2.5.0',
+    });
+
+    clock += 1_000;
+    expect(await probeMobilePeerUpdate(invoke, 'mac-preserve', { force: true, now: () => clock })).toMatchObject({
+      kind: 'available',
+      currentVersion: '2.5.0',
+      targetVersion: '2.6.0',
+      verifiedAt: clock,
+    });
+    const availableVerifiedAt = clock;
+
+    clock += PEER_UPDATE_PROBE_COOLDOWN_MS + 1_000;
+    expect(await probeMobilePeerUpdate(invoke, 'mac-preserve', { now: () => clock })).toMatchObject({
+      kind: 'available',
+      currentVersion: '2.5.0',
+      targetVersion: '2.6.0',
+      verifiedAt: availableVerifiedAt,
+    });
+
+    clock += PEER_UPDATE_PROBE_COOLDOWN_MS + 1_000;
+    const changedTarget = await probeMobilePeerUpdate(invoke, 'mac-preserve', { now: () => clock });
+    expect(changedTarget).toMatchObject({
+      kind: 'available',
+      currentVersion: '2.5.0',
+      targetVersion: '2.7.0',
+    });
+    expect(changedTarget.kind === 'available' ? changedTarget.verifiedAt : undefined).toBeUndefined();
+
+    clock += PEER_UPDATE_PROBE_COOLDOWN_MS + 1_000;
+    expect(await probeMobilePeerUpdate(invoke, 'mac-preserve', { now: () => clock })).toEqual({
+      kind: 'unavailable',
+      reason: 'relaunch_not_started',
+      currentVersion: '2.5.0',
     });
   });
 });

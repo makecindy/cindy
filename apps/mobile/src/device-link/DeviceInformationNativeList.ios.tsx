@@ -100,6 +100,10 @@ export function DeviceInformationNativeList({
         ? t(updateProblemKey(updateEntry.reason))
         : null
   );
+  const showingChecking = !updateIssue
+    && updateEntry?.kind !== 'available'
+    && updateEntry?.kind !== 'updating'
+    && !(updateEntry?.kind === 'up-to-date' && verifiedTime !== null);
   const runningVersion = updateEntry && 'currentVersion' in updateEntry ? updateEntry.currentVersion : null;
   const updateFootnotes = update
     ? [
@@ -224,12 +228,12 @@ export function DeviceInformationNativeList({
               </HStack>
             ) : (
               <Text testID="deviceInformation.peerUpdate.result">
-                {updateIssue ?? (updateEntry?.kind === 'up-to-date' && verifiedTime
-                  ? t('devices.management.peerUpdate.noAvailableNow')
-                  : t('devices.management.peerUpdate.checking'))}
+                {updateIssue ?? (showingChecking
+                  ? t('devices.management.peerUpdate.checking')
+                  : t('devices.management.peerUpdate.noAvailableNow'))}
               </Text>
             )}
-            {updateEntry?.kind !== 'updating' && !update.submitting && updateEntry?.kind !== 'checking' ? (
+            {updateEntry?.kind !== 'updating' && !update.submitting && !showingChecking ? (
               <Button
                 label={updateIssue ? t('devices.management.retry') : t('devices.management.peerUpdate.checkAgain')}
                 onPress={update.onCheckAgain}

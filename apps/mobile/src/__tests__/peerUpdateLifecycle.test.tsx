@@ -1,10 +1,16 @@
 // @vitest-environment jsdom
-import { act, createElement } from 'react';
+import { act, createElement, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { DeviceLinkError, PEER_APP_UPDATE_CHANNEL, type DeviceView, type PeerAppUpdateRequest } from '@cindy/device-link';
+import { DeviceInformationNativeList } from '@/device-link/DeviceInformationNativeList.ios';
 import { useSingleDeviceLiveMonitoring } from '@/device-link/useDeviceLiveMonitoring';
-import { peerAppUpdateStore } from '@/device-link/peerAppUpdateStore';
+import {
+  PEER_UPDATE_PROBE_COOLDOWN_MS,
+  peerAppUpdateStore,
+  probeMobilePeerUpdate,
+  type PeerUpdateEntry,
+} from '@/device-link/peerAppUpdateStore';
 
 const fixture = vi.hoisted(() => ({
   link: {
@@ -23,6 +29,74 @@ vi.mock('react-native', () => ({
   AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) },
 }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => fixture.link }));
+vi.mock('@expo/ui/swift-ui', () => {
+  const container = ({ children, testID }: { children?: ReactNode; testID?: string }) =>
+    createElement('div', testID ? { 'data-testid': testID } : null, children);
+  return {
+    Button: ({ label, children, testID }: { label?: string; children?: ReactNode; testID?: string }) =>
+      createElement('button', testID ? { 'data-testid': testID } : null, label ?? null, children),
+    HStack: container,
+    Host: container,
+    Image: () => null,
+    LabeledContent: container,
+    List: container,
+    Picker: container,
+    ProgressView: () => null,
+    RNHostView: container,
+    Section: ({ children, footer }: { children?: ReactNode; footer?: ReactNode }) =>
+      createElement('section', null, children, footer),
+    Spacer: () => null,
+    Text: ({ children, testID }: { children?: ReactNode; testID?: string }) =>
+      createElement('span', testID ? { 'data-testid': testID } : null, children),
+    Toggle: container,
+    VStack: container,
+  };
+});
+vi.mock('@expo/ui/swift-ui/modifiers', () => {
+  const modifier = () => ({});
+  return {
+    accessibilityLabel: modifier,
+    buttonBorderShape: modifier,
+    buttonStyle: modifier,
+    contentShape: modifier,
+    controlSize: modifier,
+    disabled: modifier,
+    fixedSize: modifier,
+    font: modifier,
+    foregroundStyle: modifier,
+    frame: modifier,
+    lineLimit: modifier,
+    listRowBackground: modifier,
+    listRowInsets: modifier,
+    listSectionSpacing: modifier,
+    listStyle: modifier,
+    monospacedDigit: modifier,
+    pickerStyle: modifier,
+    refreshable: modifier,
+    scrollContentBackground: modifier,
+    shapes: { rectangle: modifier },
+    tag: modifier,
+    textSelection: modifier,
+    tint: modifier,
+    truncationMode: modifier,
+  };
+});
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({
+    t: (key: string, opts?: Record<string, unknown>) =>
+      opts ? `${key}:${JSON.stringify(opts)}` : key,
+    i18n: { language: 'zh-CN' },
+  }),
+}));
+vi.mock('@/theme', async () => {
+  const tokens = await import('@/theme/tokens');
+  return {
+    useTheme: () => ({
+      mode: 'light' as const,
+      colors: tokens.resolveThemeColors('light', false),
+    }),
+  };
+});
 
 const device = {
   deviceId: 'qa-mac',
@@ -161,4 +235,147 @@ it('keeps the result on an online return while manual checking shows feedback', 
   expect(result.updateEntry).toEqual({ kind: 'checking' });
   await act(async () => { finish(available); });
   expect(result.updateEntry).toMatchObject({ kind: 'available', targetVersion: '2.4.0' });
+});
+
+async function renderNativeUpdateSection(entry: PeerUpdateEntry | undefined, blocked: string | null = null) {
+  const host = document.createElement('div');
+  const viewRoot = createRoot(host);
+  await act(async () => {
+    viewRoot.render(createElement(DeviceInformationNativeList, {
+      glyph: createElement('span'),
+      title: 'QA Mac',
+      subtitle: 'macOS',
+      statusText: 'Online',
+      power: null,
+      onOpenRemoteTerminal: null,
+      onImportSessions: null,
+      onOpenProviderShares: null,
+      onOpenMcpServers: null,
+      update: {
+        entry,
+        feedback: null,
+        blocked,
+        onCheckAgain: vi.fn(),
+        policy: undefined,
+        onSavePolicy: vi.fn(async () => true),
+        submitting: false,
+        onRequestUpdate: vi.fn(),
+      },
+      agentNetUpgrade: null,
+      liveStatus: null,
+      appVersion: {
+        value: '2.3.1',
+        eligible: true,
+        entry,
+        onCheckAgain: vi.fn(),
+        onRequestUpdate: vi.fn(),
+      },
+      fields: [],
+      busy: false,
+      onRename: vi.fn(),
+      onDelete: vi.fn(),
+      onRefresh: vi.fn(async () => {}),
+    }));
+  });
+  return {
+    resultText: host.querySelector('[data-testid="deviceInformation.peerUpdate.result"]')?.textContent ?? null,
+    checkAgainText: host.querySelector('[data-testid="deviceInformation.peerUpdate.checkAgain"]')?.textContent ?? null,
+    unmount: () => act(() => viewRoot.unmount()),
+  };
+}
+
+it('keeps verified up-to-date status across a >15s list return and detail re-entry without flashing checking', async () => {
+  const requests: PeerAppUpdateRequest[] = [];
+  let finishReentryForceCheck: ((reply: unknown) => void) | undefined;
+  let forceChecks = 0;
+
+  fixture.link.invoke.mockImplementation(async (_deviceId: string, channel: string, [request]: [PeerAppUpdateRequest]) => {
+    if (channel !== PEER_APP_UPDATE_CHANNEL) return null;
+    requests.push(request);
+    if (request.action !== 'status' || !request.forceRefresh) {
+      return { version: 1, state: 'up-to-date', currentVersion: '2.3.1' };
+    }
+    forceChecks += 1;
+    if (forceChecks === 1) {
+      return { version: 1, state: 'up-to-date', currentVersion: '2.3.1', channelChecked: true };
+    }
+    return new Promise((resolve) => {
+      finishReentryForceCheck = resolve;
+    });
+  });
+
+  await render(true);
+  expect(result.updateEntry).toEqual({ kind: 'up-to-date', currentVersion: '2.3.1', verifiedAt: 0 });
+
+  await render(false);
+  vi.advanceTimersByTime(PEER_UPDATE_PROBE_COOLDOWN_MS + 1_000);
+  await act(async () => {
+    await probeMobilePeerUpdate(fixture.link.invoke, device.deviceId, { observedVersion: device.appVersion });
+  });
+  expect(peerAppUpdateStore.getSnapshot().entries.get(device.deviceId)).toEqual({
+    kind: 'up-to-date',
+    currentVersion: '2.3.1',
+    verifiedAt: 0,
+  });
+
+  await render(true);
+  expect(finishReentryForceCheck).toBeTypeOf('function');
+  expect(result.updateEntry).toEqual({ kind: 'up-to-date', currentVersion: '2.3.1', verifiedAt: 0 });
+
+  const whileReentering = await renderNativeUpdateSection(result.updateEntry);
+  try {
+    expect(whileReentering.resultText).toBe('devices.management.peerUpdate.noAvailableNow');
+    expect(whileReentering.checkAgainText).toBe('devices.management.peerUpdate.checkAgain');
+  } finally {
+    whileReentering.unmount();
+  }
+
+  await act(async () => {
+    finishReentryForceCheck?.({ version: 1, state: 'up-to-date', currentVersion: '2.3.1', channelChecked: true });
+  });
+  expect(result.updateEntry).toEqual({
+    kind: 'up-to-date',
+    currentVersion: '2.3.1',
+    verifiedAt: PEER_UPDATE_PROBE_COOLDOWN_MS + 1_000,
+  });
+  expect(requests).toEqual([
+    { action: 'status', forceRefresh: true },
+    { action: 'status' },
+    { action: 'status', forceRefresh: true },
+  ]);
+});
+
+it.each([
+  { label: 'undefined entry', entry: undefined },
+  { label: 'explicit checking entry', entry: { kind: 'checking' as const } },
+  { label: 'unverified up-to-date entry', entry: { kind: 'up-to-date' as const, currentVersion: '2.3.1' } },
+])('hides the check-again button while displaying checking state for $label', async ({ entry }) => {
+  const rendered = await renderNativeUpdateSection(entry);
+  try {
+    expect(rendered.resultText).toBe('devices.management.peerUpdate.checking');
+    expect(rendered.checkAgainText).toBeNull();
+  } finally {
+    rendered.unmount();
+  }
+});
+
+it('shows check-again or retry button only when update section is not checking or updating', async () => {
+  const verified = await renderNativeUpdateSection({ kind: 'up-to-date', currentVersion: '2.3.1', verifiedAt: 1_000 });
+  const failed = await renderNativeUpdateSection({ kind: 'unavailable', reason: 'INVOKE_TIMEOUT' });
+  const updating = await renderNativeUpdateSection({
+    kind: 'updating',
+    phase: 'downloading',
+    currentVersion: '2.3.1',
+    targetVersion: '2.4.0',
+  });
+  try {
+    expect(verified.resultText).toBe('devices.management.peerUpdate.noAvailableNow');
+    expect(verified.checkAgainText).toBe('devices.management.peerUpdate.checkAgain');
+    expect(failed.checkAgainText).toBe('devices.management.retry');
+    expect(updating.checkAgainText).toBeNull();
+  } finally {
+    verified.unmount();
+    failed.unmount();
+    updating.unmount();
+  }
 });

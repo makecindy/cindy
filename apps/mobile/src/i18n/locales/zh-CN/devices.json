@@ -150,6 +150,7 @@
       "windowStart": "开始时间",
       "anyTime": "空闲时不限时间",
       "windowDuration": "持续时间",
+      "windowHours_one": "{{count}} 小时",
       "windowHours_other": "{{count}} 小时",
       "desktopTimeZone": "按电脑时区 {{zone}}",
       "savingPolicy": "正在保存并向电脑回读…",
