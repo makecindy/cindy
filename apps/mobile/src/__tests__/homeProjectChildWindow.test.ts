@@ -177,6 +177,36 @@ describe('home project child window', () => {
     }
   });
 
+  it('covers every scroll position in a tablet anchor step, including after a split-screen resize', () => {
+    const childOffsets = buildHomeProjectChildOffsets(Array.from({ length: 200 }, () => 52));
+    const options = { anchor: 40, childOffsets, overscan: 4, windowSize: 15 };
+    const compact = resolveHomeProjectChildWindow(options);
+    for (const height of [680, 1280, 800, 1440, 680]) {
+      const range = resolveHomeProjectChildWindow({ ...options, viewport: { height, shift: 4 } });
+      expect(range.start).toBe(compact.start);
+      expect(childOffsets[range.end]).toBeGreaterThanOrEqual(childOffsets[44] + height);
+      expect(range.end - range.start).toBeLessThanOrEqual(Math.max(23, Math.ceil(height / 52) + 9));
+      expect(range.trailingSpacerHeight).toBe(childOffsets[200] - childOffsets[range.end]);
+      if (height === 680) expect(range).toEqual(compact);
+    }
+  });
+
+  it('covers mixed and nested groups without sizing every window for the shortest possible row', () => {
+    const childOffsets = buildHomeProjectChildOffsets(
+      Array.from({ length: 200 }, (_, i) => i === 43 ? 6500 : i % 2 ? 70 : 52),
+    );
+    const viewport = { height: 1280, shift: 4 };
+    const options = { childOffsets, overscan: 4, windowSize: 15 };
+    const before = resolveHomeProjectChildWindow({ ...options, anchor: 36, viewport });
+    expect(before).toEqual(resolveHomeProjectChildWindow({ ...options, anchor: 36 }));
+    const within = resolveHomeProjectChildWindow({ ...options, anchor: 40, viewport });
+    expect(childOffsets[within.end]).toBeGreaterThanOrEqual(childOffsets[44] + viewport.height);
+    expect(within.end - within.start).toBeLessThan(31);
+    const tail = resolveHomeProjectChildWindow({ ...options, anchor: 188, viewport });
+    expect(tail.end).toBe(200);
+    expect(tail.trailingSpacerHeight).toBe(0);
+  });
+
   it('locates mixed-height rows without changing their total occupied height', () => {
     const offsets = buildHomeProjectChildOffsets([60, 78, 60, 78, 60, 78]);
 
