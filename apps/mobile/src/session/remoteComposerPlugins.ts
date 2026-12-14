@@ -5,9 +5,10 @@ import {
   subscribeMobileAuthOwner,
   type MobileAuthOwnerGeneration,
 } from '@/auth/authOwnerGeneration';
+import * as iconDisk from './composerPluginIconDiskCache';
 
-export const COMPOSER_ICON_REF_RE = /^[0-9a-f]{32}$/;
-export const MAX_COMPOSER_KNOWN_ICONS = 512;
+export const COMPOSER_ICON_REF_RE = iconDisk.COMPOSER_ICON_REF_RE;
+export const MAX_COMPOSER_KNOWN_ICONS = iconDisk.MAX_COMPOSER_KNOWN_ICONS;
 
 export const composerPluginListSchema = z.array(z.object({
   manifest: z.object({
@@ -33,6 +34,11 @@ export interface ComposerPluginListOptions {
   knownIcons?: string[];
   omitIcons?: true;
 }
+
+export type ComposerPluginCatalogInvalidationEvent =
+  | { kind: 'invalidate'; deviceId?: string }
+  | { kind: 'evict'; deviceId: string }
+  | { kind: 'clear-all' };
 
 export function isComposerPluginCatalogUnsupportedError(error: unknown): boolean {
   const code = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
@@ -82,10 +88,40 @@ const cachedCommandCatalogs = new Map<string, CachedComposerCommandCatalog>();
 const deviceCatalogScopes = new Map<string, { revision: number }>();
 const MAX_TRACKED_CATALOG_SCOPES = 256;
 const legacyOptionsDevices = new Set<string>();
+const hydratedIconDevices = new Set<string>();
+const hydratingIconDevices = new Map<string, Promise<void>>();
+const evictEpochByDevice = new Map<string, number>();
+const catalogInvalidationListeners = new Set<(event: ComposerPluginCatalogInvalidationEvent) => void>();
 let cacheOwnerKey = '';
+let observedDiskClearAllEpoch = iconDisk.getComposerIconDiskClearAllEpoch();
 
 function ownerScopeKey(owner: MobileAuthOwnerGeneration): string {
   return JSON.stringify([owner.accountKey, owner.generation]);
+}
+
+const persistOwnerKey = (owner: MobileAuthOwnerGeneration): string | null =>
+  owner.switching === true ? null : owner.accountKey.trim() || null;
+
+function syncDiskClearEpoch(): void {
+  const epoch = iconDisk.getComposerIconDiskClearAllEpoch();
+  if (observedDiskClearAllEpoch !== epoch) {
+    observedDiskClearAllEpoch = epoch;
+    hydratedIconDevices.clear();
+    hydratingIconDevices.clear();
+  }
+}
+
+function notifyCatalogInvalidation(event: ComposerPluginCatalogInvalidationEvent): void {
+  for (const listener of catalogInvalidationListeners) {
+    try { listener(event); } catch {}
+  }
+}
+
+export function subscribeComposerPluginCatalogInvalidation(
+  listener: (event: ComposerPluginCatalogInvalidationEvent) => void,
+): () => void {
+  catalogInvalidationListeners.add(listener);
+  return () => { catalogInvalidationListeners.delete(listener); };
 }
 
 function ensureOwnerScope(owner: MobileAuthOwnerGeneration): boolean {
@@ -148,6 +184,37 @@ function readCachedComposerIcon(deviceId: string, ref: string): string | undefin
   return entry.dataUrl;
 }
 
+export function needsComposerPluginIconHydration(deviceId: string, owner: MobileAuthOwnerGeneration): boolean {
+  syncDiskClearEpoch();
+  return ensureOwnerScope(owner) && Boolean(persistOwnerKey(owner)) && !hydratedIconDevices.has(deviceId);
+}
+
+export function hydrateComposerPluginIcons(deviceId: string, owner: MobileAuthOwnerGeneration): Promise<void> {
+  syncDiskClearEpoch();
+  if (!ensureOwnerScope(owner) || hydratedIconDevices.has(deviceId)) return Promise.resolve();
+  const ownerKey = persistOwnerKey(owner);
+  if (!ownerKey) { hydratedIconDevices.add(deviceId); return Promise.resolve(); }
+  const trimmedDeviceId = deviceId.trim();
+  const hydrateKey = JSON.stringify([cacheOwnerKey, deviceId]);
+  const existing = hydratingIconDevices.get(hydrateKey);
+  if (existing) return existing;
+  const startEvictEpoch = evictEpochByDevice.get(trimmedDeviceId) ?? 0;
+  const startClearEpoch = iconDisk.getComposerIconDiskClearAllEpoch();
+  const task = iconDisk.readOwnerComposerIconsFromDisk(ownerKey)
+    .then((data) => {
+      if (!ensureOwnerScope(owner) || (evictEpochByDevice.get(trimmedDeviceId) ?? 0) !== startEvictEpoch || iconDisk.getComposerIconDiskClearAllEpoch() !== startClearEpoch) return;
+      for (const ref of data.deviceRefs[trimmedDeviceId] ?? []) {
+        const entry = data.icons[ref];
+        if (entry && !cachedIcons.has(iconCacheKey(deviceId, ref))) rememberComposerIcon(deviceId, ref, entry.dataUrl);
+      }
+      hydratedIconDevices.add(deviceId);
+    })
+    .catch(() => { if (ensureOwnerScope(owner)) hydratedIconDevices.add(deviceId); })
+    .finally(() => { if (hydratingIconDevices.get(hydrateKey) === task) hydratingIconDevices.delete(hydrateKey); });
+  hydratingIconDevices.set(hydrateKey, task);
+  return task;
+}
+
 export function prepareComposerPluginListRequest(
   deviceId: string,
   owner: MobileAuthOwnerGeneration,
@@ -174,17 +241,36 @@ export function resolveComposerPluginIcons(
   plugins: ComposerPlugin[],
   owner: MobileAuthOwnerGeneration,
   knownIconSnapshot?: ReadonlyMap<string, string>,
+  opts?: { persist?: boolean },
 ): ComposerPlugin[] {
   if (!ensureOwnerScope(owner)) return plugins;
-  return plugins.map((entry) => {
+  const refs: string[] = [];
+  const newIcons: Record<string, string> = {};
+  const resolved = plugins.map((entry) => {
     if (!entry.iconRef) return entry;
+    refs.push(entry.iconRef);
     if (entry.iconDataUrl) {
       rememberComposerIcon(deviceId, entry.iconRef, entry.iconDataUrl);
+      newIcons[entry.iconRef] = entry.iconDataUrl;
       return entry;
     }
     const cached = readCachedComposerIcon(deviceId, entry.iconRef) ?? knownIconSnapshot?.get(entry.iconRef);
-    return cached ? { ...entry, iconDataUrl: cached } : entry;
+    if (!cached) return entry;
+    newIcons[entry.iconRef] = cached;
+    return { ...entry, iconDataUrl: cached };
   });
+  if (opts?.persist !== false) {
+    const ownerKey = persistOwnerKey(owner);
+    const trimmedDeviceId = deviceId.trim();
+    if (ownerKey && trimmedDeviceId) {
+      const startEvictEpoch = evictEpochByDevice.get(trimmedDeviceId) ?? 0;
+      iconDisk.enqueuePersistComposerIconsToDisk({
+        ownerKey, deviceId: trimmedDeviceId, refs, newIcons,
+        isStillValid: () => isMobileAuthOwnerCurrent(owner) && (evictEpochByDevice.get(trimmedDeviceId) ?? 0) === startEvictEpoch,
+      });
+    }
+  }
+  return resolved;
 }
 
 export function captureComposerPluginCatalogScope(deviceId: string) {
@@ -259,7 +345,7 @@ export function markLegacyComposerPluginDevice(
   }
 }
 
-export function invalidateComposerPluginCatalogCache(deviceId?: string): void {
+function clearCommandCatalogsForDevice(deviceId?: string): void {
   if (deviceId === undefined) {
     cachedCommandCatalogs.clear();
     for (const scope of deviceCatalogScopes.values()) scope.revision += 1;
@@ -272,20 +358,34 @@ export function invalidateComposerPluginCatalogCache(deviceId?: string): void {
   }
 }
 
+export function invalidateComposerPluginCatalogCache(deviceId?: string): void {
+  clearCommandCatalogsForDevice(deviceId);
+  notifyCatalogInvalidation({ kind: 'invalidate', deviceId });
+}
+
 export function resetComposerPluginConnection(deviceId: string): void {
-  invalidateComposerPluginCatalogCache(deviceId);
+  clearCommandCatalogsForDevice(deviceId);
   deviceCatalogScopes.delete(deviceId);
   legacyOptionsDevices.delete(deviceId);
 }
 
 export function evictComposerPluginCacheForDevice(deviceId: string): void {
+  const trimmed = deviceId.trim();
+  const nextEvict = (evictEpochByDevice.get(trimmed) ?? 0) + 1;
+  evictEpochByDevice.delete(trimmed);
+  evictEpochByDevice.set(trimmed, nextEvict);
+  while (evictEpochByDevice.size > MAX_TRACKED_CATALOG_SCOPES) evictEpochByDevice.delete(evictEpochByDevice.keys().next().value!);
   resetComposerPluginConnection(deviceId);
+  hydratedIconDevices.delete(deviceId);
   const refs = iconRefsByDevice.get(deviceId);
   if (refs) {
     for (const ref of [...refs]) {
       deleteCachedIconByKey(iconCacheKey(deviceId, ref));
     }
   }
+  notifyCatalogInvalidation({ kind: 'evict', deviceId });
+  const ownerKey = persistOwnerKey(getMobileAuthOwner());
+  if (ownerKey) iconDisk.enqueueEvictComposerIconDeviceFromDisk(ownerKey, deviceId);
 }
 
 export function clearComposerPluginCache(): void {
@@ -295,9 +395,19 @@ export function clearComposerPluginCache(): void {
   cachedCommandCatalogs.clear();
   deviceCatalogScopes.clear();
   legacyOptionsDevices.clear();
+  hydratedIconDevices.clear();
+  hydratingIconDevices.clear();
+  iconDisk.resetLoadedComposerIconDiskCache();
+  notifyCatalogInvalidation({ kind: 'clear-all' });
 }
 
+let lastActiveAccountKey = persistOwnerKey(getMobileAuthOwner());
 subscribeMobileAuthOwner?.(() => {
+  const prevAccountKey = lastActiveAccountKey;
+  const nextOwner = getMobileAuthOwner();
+  const nextAccountKey = persistOwnerKey(nextOwner);
   clearComposerPluginCache();
-  cacheOwnerKey = ownerScopeKey(getMobileAuthOwner());
+  cacheOwnerKey = ownerScopeKey(nextOwner);
+  lastActiveAccountKey = nextAccountKey;
+  if (prevAccountKey && prevAccountKey !== nextAccountKey) iconDisk.enqueueDeleteComposerIconOwnerFromDisk(prevAccountKey);
 });

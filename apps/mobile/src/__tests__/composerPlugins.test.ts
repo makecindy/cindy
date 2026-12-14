@@ -18,7 +18,7 @@ describe('mobile composer plugin selection', () => {
     expect(filterComposerPlugins(plugins, '')).toEqual(plugins);
     expect(filterComposerPlugins(plugins, 'plugin13')).toEqual([plugins[13]]);
   });
-  it.each([['new', '\n'], ['new', '\r\n'], ['[sessionId]', '\n'], ['[sessionId]', '\r\n']])('places plugins inside the existing %s context sheet with %j line endings', (page, newline) => {
+  it.each([['new', '\n'], ['new', '\r\n'], ['[sessionId]', '\n'], ['[sessionId]', '\r\n']])('places plugins inside the existing %s context sheet and gates palette loading on pluginPaletteVisible with %j line endings', (page, newline) => {
     const source = readFileSync(new URL('../../app/sessions/' + page + '.tsx', import.meta.url), 'utf8')
       .replace(/\r?\n/g, newline);
     const sheetStart = source.search(/<ContextSheet\s/);
@@ -27,6 +27,13 @@ describe('mobile composer plugin selection', () => {
     expect(sheetStart).toBeGreaterThan(0);
     expect(plugins).toBeGreaterThan(sheetStart);
     expect(plugins).toBeLessThan(sheetEnd);
+    const paletteTagStart = source.indexOf('<ComposerPluginPalette');
+    const paletteTagEnd = source.indexOf('/>', paletteTagStart);
+    expect(paletteTagStart).toBeGreaterThan(0);
+    const paletteTag = source.slice(paletteTagStart, paletteTagEnd);
+    expect(paletteTag).toContain('enabled={pluginPaletteVisible}');
+    expect(paletteTag).toContain('visible={pluginPaletteVisible}');
+    expect(paletteTag).not.toContain('contextSheetOpen');
   });
   it('prepends the plugin command and preserves the draft', () => {
     expect(composerDocumentProjectedText(placeComposerPlugin(textComposerDocument('draw a cat'), art, roster)))

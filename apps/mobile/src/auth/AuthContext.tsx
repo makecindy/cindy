@@ -143,6 +143,7 @@ import { clearRemoteResourceCache } from '@/device-link/remoteResourceCache';
 import { isSelfHostedRelayBaseUrl, getSelfHostedRelayRouteGeneration } from '@/device-link/selfHostedRelayRouting';
 import { clearCachedHomeListSnapshot } from '@/session/mobileHomeListCache';
 import { clearProjectIconDiskCache } from '@/session/projectIconDiskCacheExpo';
+import { clearComposerPluginIconDiskCache } from '@/session/composerPluginIconDiskCache';
 import { clearAllMobileOfflineInboxIntents } from '@/session/offlineInboxIntents';
 import { clearHomeSessionPrCache } from '@/session/homeSessionPrStore';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent, invalidateMobileAuthOwnerForSwitch, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
@@ -890,6 +891,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       clearRemoteResourceCache().catch(() => undefined),
       clearCachedHomeListSnapshot().catch(() => undefined),
       clearProjectIconDiskCache().catch(() => undefined),
+      clearComposerPluginIconDiskCache().catch(() => undefined),
       clearAllMobileOfflineInboxIntents().catch(() => undefined),
       clearHomeSessionPrCache().catch(() => undefined),
       clearPluginResultCardCache().catch(() => undefined),
@@ -3183,6 +3185,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         clearRemoteResourceCache().catch(() => undefined),
         clearCachedHomeListSnapshot().catch(() => undefined),
         clearProjectIconDiskCache().catch(() => undefined),
+        clearComposerPluginIconDiskCache().catch(() => undefined),
         clearAllMobileOfflineInboxIntents().catch(() => undefined),
         clearHomeSessionPrCache().catch(() => undefined),
         clearPluginResultCardCache().catch(() => undefined),

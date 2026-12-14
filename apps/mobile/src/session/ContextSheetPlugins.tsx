@@ -1,18 +1,93 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { Image } from 'expo-image';
 import { Plug, RotateCcw } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { Text } from '@/components/AppText';
 import { useAuth } from '@/auth/AuthContext';
-import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
+import { getMobileAuthOwner, isMobileAuthOwnerCurrent, type MobileAuthOwnerGeneration } from '@/auth/authOwnerGeneration';
 import { useDeviceLinkPeerConnection } from '@/device-link/deviceLinkStateStore';
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { useMobileMakerTransport } from '@/device-link/useMobileMakerTransport';
 import { ContextSheetGroup, ContextSheetRow } from './ContextSheet';
 import { detectComposerPluginTrigger, filterComposerPlugins } from './composerPlugins';
-import type { ComposerPlugin } from './remoteComposerPlugins';
+import {
+  subscribeComposerPluginCatalogInvalidation,
+  type ComposerPlugin,
+  type ComposerPluginCatalogInvalidationEvent,
+} from './remoteComposerPlugins';
 import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
+
+export const COMPOSER_PLUGIN_CATALOG_REUSE_MS = 5 * 60_000;
+export const COMPOSER_PLUGIN_CATALOG_SOFT_REFRESH_MS = 60_000;
+const MAX_CACHED_PLUGIN_CATALOGS = 16;
+const STALE_CATALOG_LOAD = new Error('Stale composer plugin catalog');
+
+const catalogCache = new Map<string, { deviceId: string; plugins: ComposerPlugin[]; cachedAt: number }>();
+const inflightCatalogLoads = new Map<string, { deviceId: string; globalGen: number; generation: number; connectionEpoch: number; maker: unknown; request: Promise<ComposerPlugin[]> }>();
+const deviceGenerations = new Map<string, number>();
+const activeCatalogListeners = new Set<(event: ComposerPluginCatalogInvalidationEvent) => void>();
+let globalCatalogGeneration = 0;
+
+function bumpDeviceGeneration(deviceId: string): void {
+  const next = (deviceGenerations.get(deviceId) ?? 0) + 1;
+  deviceGenerations.delete(deviceId);
+  deviceGenerations.set(deviceId, next);
+  while (deviceGenerations.size > 256) deviceGenerations.delete(deviceGenerations.keys().next().value!);
+}
+
+function readCachedCatalog(scope: string) {
+  const entry = catalogCache.get(scope);
+  if (!entry) return undefined;
+  catalogCache.delete(scope);
+  catalogCache.set(scope, entry);
+  return entry;
+}
+
+subscribeComposerPluginCatalogInvalidation((event) => {
+  if (event.kind === 'clear-all') {
+    globalCatalogGeneration += 1;
+    catalogCache.clear();
+    inflightCatalogLoads.clear();
+    deviceGenerations.clear();
+  } else if (event.deviceId === undefined) {
+    globalCatalogGeneration += 1;
+    catalogCache.clear();
+    inflightCatalogLoads.clear();
+  } else {
+    bumpDeviceGeneration(event.deviceId);
+    for (const [scope, entry] of [...catalogCache.entries()]) if (entry.deviceId === event.deviceId) catalogCache.delete(scope);
+    for (const [scope, entry] of [...inflightCatalogLoads.entries()]) if (entry.deviceId === event.deviceId) inflightCatalogLoads.delete(scope);
+  }
+  for (const listener of activeCatalogListeners) {
+    try { listener(event); } catch {}
+  }
+});
+
+function loadPluginCatalog(
+  scope: string, deviceId: string, workingDir: string | undefined, connectionEpoch: number,
+  owner: MobileAuthOwnerGeneration, openLink: (deviceId: string) => Promise<unknown>,
+  maker: ReturnType<typeof useMobileMakerTransport>,
+): Promise<ComposerPlugin[]> {
+  const globalGen = globalCatalogGeneration;
+  const generation = deviceGenerations.get(deviceId) ?? 0;
+  const pending = inflightCatalogLoads.get(scope);
+  if (pending && pending.globalGen === globalGen && pending.generation === generation && pending.connectionEpoch === connectionEpoch && pending.maker === maker) return pending.request;
+  const stale = () => !isMobileAuthOwnerCurrent(owner) || globalCatalogGeneration !== globalGen || (deviceGenerations.get(deviceId) ?? 0) !== generation;
+  const request = openLink(deviceId)
+    .then(() => { if (stale()) throw STALE_CATALOG_LOAD; return maker.listComposerPlugins(workingDir); })
+    .then((plugins) => {
+      if (stale()) throw STALE_CATALOG_LOAD;
+      catalogCache.delete(scope);
+      catalogCache.set(scope, { deviceId, plugins, cachedAt: Date.now() });
+      while (catalogCache.size > MAX_CACHED_PLUGIN_CATALOGS) catalogCache.delete(catalogCache.keys().next().value!);
+      return plugins;
+    })
+    .catch((error: unknown) => { throw stale() ? STALE_CATALOG_LOAD : error; })
+    .finally(() => { if (inflightCatalogLoads.get(scope)?.request === request) inflightCatalogLoads.delete(scope); });
+  inflightCatalogLoads.set(scope, { deviceId, globalGen, generation, connectionEpoch, maker, request });
+  return request;
+}
 
 interface PluginCatalogOptions {
   deviceId?: string;
@@ -25,30 +100,62 @@ function useComposerPluginCatalog({ deviceId, workingDir, enabled }: PluginCatal
   const { openLink } = useDeviceLinkActions();
   const { connectionEpoch } = useDeviceLinkPeerConnection(deviceId);
   const maker = useMobileMakerTransport(deviceId ?? '');
-  const scope = JSON.stringify([accountGeneration, deviceId, workingDir ?? '', connectionEpoch]);
-  const [retry, setRetry] = useState(0);
+  const owner = getMobileAuthOwner();
+  const scope = JSON.stringify([owner.accountKey, owner.generation, accountGeneration, deviceId ?? '', workingDir ?? '']);
+  const enabledRef = useRef(enabled);
+  enabledRef.current = enabled;
+  const deviceIdRef = useRef(deviceId);
+  deviceIdRef.current = deviceId;
+  const [refresh, setRefresh] = useState({ count: 0, force: false });
   const [result, setResult] = useState<{ scope: string; plugins: ComposerPlugin[]; loading: boolean; failed: boolean }>();
+  const reload = useCallback(() => setRefresh((value) => ({ count: value.count + 1, force: true })), []);
 
+  useEffect(() => {
+    const listener = (event: ComposerPluginCatalogInvalidationEvent) => {
+      if (event.kind === 'clear-all') { setResult(undefined); return; }
+      if (event.deviceId && event.deviceId !== deviceIdRef.current) return;
+      if (event.kind === 'evict' || !enabledRef.current) setResult(undefined);
+      if (enabledRef.current && deviceIdRef.current) setRefresh((value) => ({ count: value.count + 1, force: true }));
+    };
+    activeCatalogListeners.add(listener);
+    return () => { activeCatalogListeners.delete(listener); };
+  }, []);
+
+  const lastActiveScopeRef = useRef<string | null>(null);
+  const handledRefreshRef = useRef(0);
   useEffect(() => {
     if (!enabled || !deviceId) return;
     let cancelled = false;
-    const owner = getMobileAuthOwner();
-    const current = () => !cancelled && isMobileAuthOwnerCurrent(owner);
-    setResult((previous) => previous?.scope === scope && !previous.failed
-      ? previous
-      : { scope, plugins: [], loading: true, failed: false });
-    void openLink(deviceId).then(() => {
-      if (!current()) return null;
-      return maker.listComposerPlugins(workingDir);
-    }).then((plugins) => {
-      if (plugins && current()) setResult({ scope, plugins, loading: false, failed: false });
-    }).catch(() => {
-      if (current()) setResult({ scope, plugins: [], loading: false, failed: true });
-    });
+    const capturedOwner = getMobileAuthOwner();
+    const isCurrent = () => !cancelled && isMobileAuthOwnerCurrent(capturedOwner);
+    const firstOpen = lastActiveScopeRef.current !== scope;
+    lastActiveScopeRef.current = scope;
+    const force = refresh.force && handledRefreshRef.current !== refresh.count;
+    handledRefreshRef.current = refresh.count;
+    const cached = readCachedCatalog(scope);
+    if (cached) {
+      setResult({ scope, plugins: cached.plugins, loading: false, failed: false });
+      const ttlMs = firstOpen ? COMPOSER_PLUGIN_CATALOG_REUSE_MS : COMPOSER_PLUGIN_CATALOG_SOFT_REFRESH_MS;
+      const age = Date.now() - cached.cachedAt;
+      if (!force && age >= 0 && age < ttlMs) return;
+    } else {
+      setResult((previous) => previous?.scope === scope && !previous.failed ? previous : { scope, plugins: [], loading: true, failed: false });
+    }
+    void loadPluginCatalog(scope, deviceId, workingDir, connectionEpoch, capturedOwner, openLink, maker)
+      .then((plugins) => { if (isCurrent()) setResult({ scope, plugins, loading: false, failed: false }); })
+      .catch((error: unknown) => {
+        if (error === STALE_CATALOG_LOAD || !isCurrent()) return;
+        catalogCache.delete(scope);
+        setResult({ scope, plugins: [], loading: false, failed: true });
+      });
     return () => { cancelled = true; };
-  }, [deviceId, enabled, maker, openLink, retry, scope, workingDir]);
+  }, [connectionEpoch, deviceId, enabled, maker, openLink, refresh, scope, workingDir]);
 
-  return { current: result?.scope === scope ? result : undefined, reload: () => setRetry((value) => value + 1) };
+  const cachedForScope = deviceId && enabled ? readCachedCatalog(scope) : undefined;
+  const current = result?.scope === scope
+    ? result
+    : cachedForScope ? { scope, plugins: cachedForScope.plugins, loading: false, failed: false } : undefined;
+  return { current, reload };
 }
 
 export function ContextSheetPlugins({ disabled, onOpen, testID }: {

@@ -13,10 +13,12 @@ import { expandGhostCommand, parseGhostCommandWord, splitGhostDirective } from '
 import {
   captureComposerPluginCatalogScope,
   composerPluginListSchema,
+  hydrateComposerPluginIcons,
   isComposerPluginCatalogUnsupportedError as isPluginCatalogUnsupportedError,
   isComposerPluginInvalidParamsError,
   isLegacyComposerPluginDevice,
   markLegacyComposerPluginDevice,
+  needsComposerPluginIconHydration,
   prepareComposerPluginListRequest,
   readCachedComposerPluginCommands,
   rememberComposerPluginCommands,
@@ -998,13 +1000,21 @@ export function createMobileMakerTransport({
   ): Promise<ComposerPlugin[]> => {
     if (!isCurrent()) throw new Error('Plugin catalog read superseded');
     const legacyArgs = workingDir ? [workingDir] : [];
-    const request = isLegacyComposerPluginDevice(deviceId, fileOwner)
-      ? null
-      : prepareComposerPluginListRequest(deviceId, fileOwner, opts);
     const scope = captureComposerPluginCatalogScope(deviceId);
     const assertReadCurrent = () => {
       if (!isCurrent() || !scope.isConnectionCurrent()) throw new Error('Plugin catalog read superseded');
     };
+    if (
+      !opts?.omitIcons &&
+      !isLegacyComposerPluginDevice(deviceId, fileOwner) &&
+      needsComposerPluginIconHydration(deviceId, fileOwner)
+    ) {
+      await hydrateComposerPluginIcons(deviceId, fileOwner);
+      assertReadCurrent();
+    }
+    const request = isLegacyComposerPluginDevice(deviceId, fileOwner)
+      ? null
+      : prepareComposerPluginListRequest(deviceId, fileOwner, opts);
     let knownIconSnapshot = request?.knownIconSnapshot;
     let result: unknown;
     try {
@@ -1019,7 +1029,9 @@ export function createMobileMakerTransport({
     }
     assertReadCurrent();
     const parsed = composerPluginListSchema.parse(result);
-    const resolved = resolveComposerPluginIcons(deviceId, parsed, fileOwner, knownIconSnapshot);
+    const resolved = resolveComposerPluginIcons(deviceId, parsed, fileOwner, knownIconSnapshot, {
+      persist: !opts?.omitIcons,
+    });
     if (scope.isCatalogCurrent()) rememberComposerPluginCommands(deviceId, workingDir, resolved, fileOwner);
     return resolved;
   };

@@ -4,6 +4,11 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ComposerPluginPalette, ContextSheetPlugins } from '@/session/ContextSheetPlugins';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import {
+  clearComposerPluginCache,
+  evictComposerPluginCacheForDevice,
+  invalidateComposerPluginCatalogCache,
+} from '@/session/remoteComposerPlugins';
 
 const state = vi.hoisted(() => ({
   epoch: 1,
@@ -52,6 +57,7 @@ const renderPalette = (deviceId = 'host', enabled = true, draft = '$art', visibl
   <ComposerPluginPalette deviceId={deviceId} workingDir={workingDir} enabled={enabled} visible={visible} draft={draft} onSelect={onSelect} testID="plugins" />,
 ));
 beforeEach(() => {
+  clearComposerPluginCache();
   state.epoch = 1;
   state.accountGeneration = 1;
   setMobileAuthOwner('ui-test');
@@ -62,7 +68,11 @@ beforeEach(() => {
   host = document.createElement('div');
   root = createRoot(host);
 });
-afterEach(() => act(() => root.unmount()));
+afterEach(() => {
+  act(() => root.unmount());
+  clearComposerPluginCache();
+  vi.useRealTimers();
+});
 
 it('keeps the + sheet compact and opens the composer palette entry', async () => {
   await renderEntry();
@@ -73,35 +83,28 @@ it('keeps the + sheet compact and opens the composer palette entry', async () =>
   expect(onOpen).toHaveBeenCalledOnce();
 });
 
-it('loads the list only while the palette is open and scopes it to the workdir', async () => {
+it('loads only when enabled, reuses the TTL cache across reopen and reconnect, and soft-refreshes after 60s', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-12-13T00:00:00.000Z'));
   await renderPalette('host', false);
   expect(state.maker.listComposerPlugins).not.toHaveBeenCalled();
   await renderPalette();
   expect(state.maker.listComposerPlugins).toHaveBeenCalledExactlyOnceWith('/project');
+  expect(host.textContent).toContain('Art');
   await renderPalette('host', false);
+  vi.advanceTimersByTime(20_000);
   await renderPalette();
-  expect(state.maker.listComposerPlugins).toHaveBeenCalledTimes(2);
+  expect(state.maker.listComposerPlugins).toHaveBeenCalledTimes(1);
   state.epoch++;
   await renderPalette();
-  expect(state.maker.listComposerPlugins).toHaveBeenCalledTimes(3);
-});
-
-it('preloads from the + sheet without rendering rows and opens the real list immediately', async () => {
-  await renderPalette('host', true, '$', false);
-  expect(host.textContent).toBe('');
-  expect(state.maker.listComposerPlugins).toHaveBeenCalledExactlyOnceWith('/project');
-  await renderPalette('host', true, '$', true);
-  expect(host.textContent).toContain('Art');
-  expect(host.textContent).not.toContain('pluginsLoading');
   expect(state.maker.listComposerPlugins).toHaveBeenCalledTimes(1);
-});
-
-it('keeps the last real list visible on reopening and replaces it with the fresh response', async () => {
-  await renderPalette();
+  expect(host.textContent).toContain('Art');
   await renderPalette('host', false);
+  vi.advanceTimersByTime(45_000);
   let resolve!: (value: unknown) => void;
   state.maker.listComposerPlugins.mockReturnValueOnce(new Promise((done) => { resolve = done; }));
   await renderPalette();
+  expect(state.maker.listComposerPlugins).toHaveBeenCalledTimes(2);
   expect(host.textContent).toContain('Art');
   expect(host.textContent).not.toContain('pluginsLoading');
   await act(async () => resolve([{ ...art, manifest: { id: 'new', name: 'New Plugin', command: 'art' } }]));
@@ -109,13 +112,92 @@ it('keeps the last real list visible on reopening and replaces it with the fresh
   expect(host.querySelector('[data-testid="plugins.art"]')).toBeNull();
 });
 
-it.each(['device', 'workdir', 'connection', 'account'])('hides the previous list immediately when %s changes', async (change) => {
+it('reuses a fresh directory catalog across remounts within 5 minutes and refreshes after expiry', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-12-13T00:00:00.000Z'));
+  await renderPalette();
+  expect(state.maker.listComposerPlugins).toHaveBeenCalledTimes(1);
+  act(() => root.unmount());
+  host = document.createElement('div');
+  root = createRoot(host);
+  vi.advanceTimersByTime(3 * 60_000);
+  await renderPalette();
+  expect(state.maker.listComposerPlugins).toHaveBeenCalledTimes(1);
+  expect(host.textContent).toContain('Art');
+  expect(host.textContent).not.toContain('pluginsLoading');
+  act(() => root.unmount());
+  host = document.createElement('div');
+  root = createRoot(host);
+  vi.advanceTimersByTime(2 * 60_000 + 1);
+  state.maker.listComposerPlugins.mockResolvedValueOnce([{ ...art, manifest: { id: 'fresh', name: 'Fresh Plugin', command: 'art' } }]);
+  await renderPalette();
+  expect(state.maker.listComposerPlugins).toHaveBeenCalledTimes(2);
+  expect(host.textContent).toContain('Fresh Plugin');
+});
+
+it('invalidates the cached catalog on plugins push while open, while closed, and mid-flight', async () => {
+  await renderPalette();
+  state.maker.listComposerPlugins.mockResolvedValueOnce([{ ...art, manifest: { id: 'v2', name: 'Art V2', command: 'art' } }]);
+  await act(async () => { invalidateComposerPluginCatalogCache('host'); });
+  expect(state.maker.listComposerPlugins).toHaveBeenCalledTimes(2);
+  expect(host.textContent).toContain('Art V2');
+  await renderPalette('host', false);
+  await act(async () => { invalidateComposerPluginCatalogCache('host'); });
+  expect(state.maker.listComposerPlugins).toHaveBeenCalledTimes(2);
+  let resolveStale!: (value: unknown) => void;
+  let resolveFresh!: (value: unknown) => void;
+  state.maker.listComposerPlugins
+    .mockReturnValueOnce(new Promise((done) => { resolveStale = done; }))
+    .mockReturnValueOnce(new Promise((done) => { resolveFresh = done; }));
+  await renderPalette();
+  await act(async () => { invalidateComposerPluginCatalogCache('host'); });
+  expect(state.maker.listComposerPlugins).toHaveBeenCalledTimes(4);
+  await act(async () => {
+    resolveStale([{ ...art, manifest: { id: 'stale', name: 'Stale', command: 'stale' } }]);
+    resolveFresh([{ ...art, manifest: { id: 'v3', name: 'Art V3', command: 'art' } }]);
+  });
+  expect(host.textContent).toContain('Art V3'); expect(host.textContent).not.toContain('Stale');
+  let resolveGlobalStale!: (value: unknown) => void; let resolveGlobalFresh!: (value: unknown) => void;
+  state.maker.listComposerPlugins
+    .mockReturnValueOnce(new Promise((done) => { resolveGlobalStale = done; }))
+    .mockReturnValueOnce(new Promise((done) => { resolveGlobalFresh = done; }));
+  await renderPalette('fresh-host');
+  await act(async () => { invalidateComposerPluginCatalogCache(); });
+  await act(async () => {
+    resolveGlobalFresh([{ ...art, manifest: { id: 'gfresh', name: 'Global Fresh', command: 'art' } }]);
+    resolveGlobalStale([{ ...art, manifest: { id: 'gstale', name: 'Global Stale', command: 'art' } }]);
+  });
+  await renderPalette('fresh-host', false); await renderPalette('fresh-host');
+  expect(host.textContent).toContain('Global Fresh'); expect(host.textContent).not.toContain('Global Stale');
+});
+
+it('evicts cached entries on device eviction and retries automatically on reconnect after failure', async () => {
+  await renderPalette();
+  state.maker.listComposerPlugins.mockRejectedValueOnce(new Error('ACCESS_REVOKED'));
+  await act(async () => { evictComposerPluginCacheForDevice('host'); });
+  expect(host.textContent).not.toContain('Art'); expect(host.textContent).toContain('pluginsReload');
+  state.maker.listComposerPlugins.mockResolvedValueOnce([art]);
+  state.epoch++; await renderPalette();
+  expect(host.textContent).toContain('Art'); expect(state.maker.listComposerPlugins).toHaveBeenCalledTimes(3);
+});
+
+it('deduplicates concurrent in-flight loads when rapidly toggling the palette', async () => {
+  let resolve!: (value: unknown) => void;
+  state.maker.listComposerPlugins.mockReturnValueOnce(new Promise((done) => { resolve = done; }));
+  await renderPalette(); await renderPalette('host', false); await renderPalette();
+  expect(state.maker.listComposerPlugins).toHaveBeenCalledTimes(1);
+  await act(async () => resolve([art]));
+  expect(host.textContent).toContain('Art');
+});
+
+it.each(['device', 'workdir', 'account'])('hides the previous list immediately when %s changes', async (change) => {
   await renderPalette();
   state.maker.listComposerPlugins.mockReturnValueOnce(new Promise(() => {}));
-  if (change === 'connection') state.epoch++;
   if (change === 'account') {
     state.accountGeneration++;
-    setMobileAuthOwner('other-account');
+    act(() => {
+      setMobileAuthOwner('other-account');
+    });
   }
   await renderPalette(change === 'device' ? 'other-host' : 'host', true, '$', true, change === 'workdir' ? '/other' : '/project');
   expect(host.textContent).not.toContain('Art');
@@ -123,8 +205,11 @@ it.each(['device', 'workdir', 'connection', 'account'])('hides the previous list
 });
 
 it('clears the retained list when refresh fails instead of leaving stale selections available', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-12-13T00:00:00.000Z'));
   await renderPalette();
   await renderPalette('host', false);
+  vi.advanceTimersByTime(60_001);
   state.maker.listComposerPlugins.mockRejectedValueOnce(new Error('DEVICE_OFFLINE'));
   await renderPalette();
   expect(host.textContent).not.toContain('Art');
