@@ -4,7 +4,7 @@ import type { Schedule, SchedulerEvent } from '@cindy/maker-scheduler';
 import { isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import { createLogger } from '@/lib/logger';
-import { activeScheduleFailures, isUnreadScheduleRun } from '@cindy/maker-shared/schedule-model';
+import { activeScheduleFailuresByRunId, isUnreadScheduleRun } from '@cindy/maker-shared/schedule-model';
 import { loadScheduleSidebarIndexRuns, type ScheduleSidebarIndexRun } from '../lib/scheduleSidebarIndexRuns';
 import {
   markScheduleRunsReadAndSync,
@@ -25,7 +25,7 @@ export function collectActionableUnreadRuns(
   runs: readonly ScheduleSidebarIndexRun[],
   visibleScheduleIds: ReadonlySet<string>,
 ): ScheduleSidebarIndexRun[] {
-  const activeFailures = activeScheduleFailures(runs.map((run) => ({ ...run, id: run.runId })));
+  const activeFailures = activeScheduleFailuresByRunId(runs, (run) => run.runId);
   return runs.filter((run) => {
     if (!visibleScheduleIds.has(run.scheduleId)) return false;
     if (!isUnreadScheduleRun(run)) return false;

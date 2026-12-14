@@ -1,5 +1,5 @@
 import {
-  activeScheduleFailures,
+  activeScheduleFailuresByRunId,
   readPrecheckContext,
   classifyScheduleFailureReason,
   formatSubscriptionResetTime,
@@ -331,9 +331,7 @@ export function buildEnvironmentHealthAlerts(
 
   const scheduleRuns = inputs.scheduleRuns ?? [];
   if (scheduleRuns.length > 0) {
-    const activeFailureIds = activeScheduleFailures(
-      scheduleRuns.map((run) => ({ ...run, id: run.runId })),
-    );
+    const activeFailureIds = activeScheduleFailuresByRunId(scheduleRuns, (run) => run.runId);
     const scheduleSessionById =
       inputs.scheduleSessions && inputs.scheduleSessions.length > 0
         ? new Map(inputs.scheduleSessions.map((session) => [session.id, session]))
