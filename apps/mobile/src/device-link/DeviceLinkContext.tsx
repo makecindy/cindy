@@ -422,6 +422,7 @@ export interface DeviceLinkContextValue {
   getPresenceAvailability(deviceId: string): boolean | null;
   getPresenceSnapshots?(): readonly PresenceSnapshot[];
   getDevicePresenceEpoch?(deviceId: string): number;
+  getReadRecoveryGeneration?(deviceId: string): string | undefined;
   readDeviceList(options?: { fresh?: boolean }): Promise<{ devices: DeviceView[]; stale?: boolean; partial?: boolean;
     accountDirectory?: true;
     displayBudget?: { remainingMs: number } }>;
@@ -3149,6 +3150,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     sharedTaskAvailable,
     sharedTaskConnection,
     getConnectionState,
+    getReadRecoveryGeneration,
     recoveringDeviceIds,
     connectionIssue,
     presenceVersion,
@@ -3173,6 +3175,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     sharedTaskAvailable,
     sharedTaskConnection,
     getConnectionState,
+    getReadRecoveryGeneration,
     subscriptionVersion,
   ]);
 

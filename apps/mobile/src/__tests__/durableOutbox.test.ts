@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { editedMaintenanceDraft, isMaintenanceDraft, maintenanceDraftText } from '../session/maintenanceOutboxDraft';
 import { DeviceLinkError } from '@cindy/device-link';
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   classifyOutboxCreationFailure,
   describeOutboxEnqueueRefusal,
@@ -36,7 +36,12 @@ import {
   type DurableOutboxRecord,
   type OutboxStorage,
 } from "../session/durableOutbox";
-import { canConnectOutboxPeer } from '../session/mobileOutboxSessionAdapter';
+import { localNetworkStore } from '@/device-link/localNetworkStatus';
+import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
+import {
+  canConnectOutboxPeer, captureOutboxProjectionGuard, createOutboxSessionAccess,
+  outboxNeedsReconciliation, subscribeOutboxNetwork,
+} from '../session/mobileOutboxSessionAdapter';
 import { createMobileOutboxCreationHandlers } from '../session/mobileOutboxCreation';
 import {
   bindOutboxProjection,
@@ -222,6 +227,161 @@ async function setup(storage = disk()) {
     },
   };
 }
+
+describe('ordinary foreground sends on Android Wi-Fi without verified internet', () => {
+  const wifi = { type: 'WIFI', isConnected: true, isInternetReachable: false };
+  afterEach(() => localNetworkStore.update());
+
+  async function foregroundOutbox() {
+    const { store, deps } = await setup();
+    const record = { ...message(), clearBoundaryMs: null };
+    await store.add(record);
+    const route = { active: true, device: record.deviceId, generation: 1, closed: 0, reachable: true };
+    const link = {
+      status: 'online',
+      getConnectionState: () => ({ status: 'online' }),
+      getPresenceAvailability: () => true,
+      getReadRecoveryGeneration: (id: string) =>
+        id === route.device && route.reachable && !revokedDevicesStore.has(id) ? 'online' : undefined,
+      getUserCloseEpoch: () => route.closed,
+      getPeerLinkIdentity: () => ({
+        carrier: route, connection: route, connectionEpoch: 1, linkGeneration: route.generation, sessionGeneration: 0,
+      }),
+    };
+    const access = createOutboxSessionAccess({
+      getSessions: () => [{ id: record.item.sessionId, deviceLinkDeviceId: record.deviceId, source: 'cc' }],
+      getRecords: store.getSnapshot, isCurrent: deps.isCurrent, guard: () => {},
+      invoke: async () => { throw new Error('unexpected invoke'); },
+      readSession: async () => { throw new Error('unexpected session read'); },
+      isForeground: () => route.active, canContinueInBackground: () => true,
+      isCreationHeld: () => false, hasCreationTask: () => false,
+      needsReconciliation: r => outboxNeedsReconciliation(r, false),
+      canConnect: (deviceId, row) => canConnectOutboxPeer(link, deviceId, {
+        network: localNetworkStore.getSnapshot(), androidForeground: route.active, record: row,
+      }),
+    });
+    const live = { ...projection(), sessionId: record.item.sessionId };
+    deps.projection.mockResolvedValue(live);
+    const delivery = {
+      ...deps, canRun: access.canRun, sessionPolicy: access.sessionPolicy,
+      captureProjectionGuard: (id: string) => captureOutboxProjectionGuard(() => link, id),
+      knownProjection: () => live, canSkipPreSendProjection: () => true,
+    };
+    return { delivery, runner: createDurableOutboxDelivery(delivery), store, deps, route, access, live, record };
+  }
+
+  it('wakes a deferred target when NONE becomes Wi-Fi and reads the host before writing once', async ({ onTestFinished }) => {
+    localNetworkStore.update(wifi);
+    const { store, runner, access, deps, record } = await foregroundOutbox();
+    deps.projection.mockRejectedValueOnce(new DeviceLinkError('NOT_CONNECTED', 'stale link'));
+    await runner.run();
+    expect(deps.enqueue).not.toHaveBeenCalled();
+    const wake = vi.fn(runner.wake);
+    let scan = Promise.resolve();
+    const off = subscribeOutboxNetwork(
+      () => store.getSnapshot().filter(access.canRun).map(r => r.deviceId), wake, () => { scan = runner.run(); },
+    );
+    onTestFinished(off);
+    localNetworkStore.update({ type: 'NONE', isConnected: false });
+    await scan;
+    expect(wake).not.toHaveBeenCalled();
+    localNetworkStore.update(wifi);
+    await scan;
+    expect(wake).toHaveBeenCalledExactlyOnceWith(record.deviceId);
+    expect(deps.projection).toHaveBeenCalledTimes(2);
+    expect(deps.projection).toHaveBeenLastCalledWith(expect.objectContaining({ deviceId: record.deviceId }), true);
+    off();
+    runner.wake();
+    await runner.run();
+    expect(deps.enqueue).toHaveBeenCalledOnce();
+    expect(store.getSnapshot()[0].state).toBe('host-owned');
+  });
+
+  it('rechecks the link at the actual write and reconciles an uncertain acceptance without replay', async () => {
+    localNetworkStore.update(wifi);
+    const { delivery, store, deps, route, live, record } = await foregroundOutbox();
+    const written = deferred<void>();
+    const reply = deferred<void>();
+    const write = vi.fn();
+    const runner = createDurableOutboxDelivery({
+      ...delivery,
+      enqueue: async (row, preSend, onRequestWritten) => {
+        preSend?.();
+        write(row.item.clientId);
+        onRequestWritten?.();
+        written.resolve();
+        await reply.promise;
+        preSend?.();
+        return live;
+      },
+    });
+    const first = runner.run();
+    await written.promise;
+    runner.wake();
+    await runner.run();
+    route.generation++;
+    reply.resolve();
+    await first;
+    expect(store.getSnapshot()[0]).toMatchObject({ state: 'confirming', enqueueStarted: true });
+    deps.projection.mockResolvedValue({ ...live, ...projection(record.item.clientId, 'accepted') });
+    runner.wake();
+    await runner.run();
+    expect(store.getSnapshot()[0].state).toBe('host-owned');
+    expect(write).toHaveBeenCalledExactlyOnceWith(record.item.clientId);
+  });
+
+  it('does not write through a link that expires in the send queue', async () => {
+    localNetworkStore.update(wifi);
+    const { delivery, route } = await foregroundOutbox();
+    const write = vi.fn();
+    await createDurableOutboxDelivery({
+      ...delivery,
+      enqueue: async (row, preSend) => {
+        route.reachable = false;
+        preSend?.();
+        write();
+        return projection(row.item.clientId);
+      },
+    }).run();
+    expect(route.reachable).toBe(false);
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it('does not trust an online snapshot for an expired route, a different peer or background work', async () => {
+    localNetworkStore.update(wifi);
+    const { route, runner, deps, record } = await foregroundOutbox();
+    route.reachable = false;
+    await runner.run();
+    route.reachable = true;
+    route.device = 'mac-b';
+    await runner.run();
+    route.device = record.deviceId;
+    route.active = false;
+    await runner.run();
+    expect(deps.projection).not.toHaveBeenCalled();
+    expect(deps.enqueue).not.toHaveBeenCalled();
+  });
+
+  it.each(['replace', 'expire', 'revoke', 'close', 'wrong-session'] as const)(
+    'ignores late projection on %s', async (change) => {
+      localNetworkStore.update(wifi);
+      const { route, runner, deps, live, record } = await foregroundOutbox();
+      deps.projection.mockImplementationOnce(async () => {
+        if (change === 'replace') route.generation++;
+        if (change === 'expire') route.reachable = false;
+        if (change === 'close') route.closed++;
+        if (change === 'revoke') {
+          revokedDevicesStore.markRevoked(record.deviceId);
+          revokedDevicesStore.clearRevoked(record.deviceId);
+        }
+        return change === 'wrong-session' ? { ...live, sessionId: 'other' } : live;
+      });
+      await runner.run();
+      expect(deps.projection).toHaveBeenCalledOnce();
+      expect(deps.enqueue).not.toHaveBeenCalled();
+    },
+  );
+});
 
 it('hands a retained input to the host timeline without retrying delivery or checking history', async () => {
   const { store, deps, runner } = await setup();
@@ -2636,15 +2796,15 @@ describe('offline durable creation, monotonic ordering, and peer wake gating', (
   it('pauses canConnectOutboxPeer when local network is unavailable or peer circuit is open', () => {
     const link = { status: 'online', getPresenceAvailability: () => true };
     expect(canConnectOutboxPeer(link, 'mac-1', {
-      localNetworkStatus: 'available',
+      network: { status: 'available' },
       isDeviceUnresponsive: () => false,
     })).toBe(true);
     expect(canConnectOutboxPeer(link, 'mac-1', {
-      localNetworkStatus: 'unavailable',
+      network: { status: 'unavailable' },
       isDeviceUnresponsive: () => false,
     })).toBe(false);
     expect(canConnectOutboxPeer(link, 'mac-1', {
-      localNetworkStatus: 'available',
+      network: { status: 'available' },
       isDeviceUnresponsive: (id) => id === 'mac-1',
     })).toBe(false);
   });
