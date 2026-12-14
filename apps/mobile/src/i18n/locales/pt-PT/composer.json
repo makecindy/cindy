@@ -15,7 +15,6 @@
     "removeFailed": "Remover anexo com falha {{name}}",
     "cancelUpload": "Cancelar carregamento de {{name}}",
     "uploadFailed": "{{name}} · Falha no carregamento",
-    "uploadInProgressHint": "Carregamento em curso. Sair desta conversa, mudar de aplicação ou bloquear o ecrã vai interromper o carregamento.",
     "collapsedBadge": "{{count}} anexos, toque para expandir",
     "imageNotAnnotatable": "Não é possível anotar nem reencaminhar esta imagem.",
     "downloadOriginalFailed": "Não foi possível transferir a imagem original. Tente novamente mais tarde (HTTP {{status}}).",

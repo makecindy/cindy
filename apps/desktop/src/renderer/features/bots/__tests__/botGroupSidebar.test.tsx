@@ -450,6 +450,18 @@ describe('TeammatesSection group chats', () => {
     expect(mocks.manage).not.toHaveBeenCalled();
   });
 
+  it('hides a cloud group from the sidebar context menu after confirmation', async () => {
+    mocks.confirm.mockResolvedValueOnce(true);
+    mocks.groups = [group({ serverBacked: true, supportsListRemoval: true, revision: 3 })];
+    mocks.pathname = '/bots/groups/g1';
+    mocks.params = { groupId: 'g1' };
+    await renderSidebar();
+    fireEvent.contextMenu(screen.getByRole('button', { name: '周末出游' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.groupChat.lifecycle.hide' }));
+    await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({ groupId: 'g1', action: { type: 'hide' } }));
+    expect(mocks.navigate).toHaveBeenCalledWith('/bots');
+  });
+
   it('lists groups alongside teammates with an author preview and opens them', async () => {
     mocks.groups = [group(), group({ id: 'g2', name: '读书会', lastMessage: null, updatedAt: 1 })];
     mocks.pathname = '/bots/groups/g1';
@@ -820,7 +832,7 @@ describe('icon strip mentions', () => {
     expect(view.container.querySelector('[data-teammate-status]')).toBeNull();
   });
 
-  it('treats ordinary bot replies as normal unread instead of a green dot, reserving green for own nested task completion', async () => {
+  it('treats ordinary bot replies as normal unread without a green dot', async () => {
     mocks.profiles = [];
     mocks.groups = [group({ teammateActivity: { phase: 'completed' }, serverUnread: { count: 3, mentioned: false } })];
     const view = await renderSidebar();
@@ -875,7 +887,7 @@ describe('icon strip mentions', () => {
     expect(view.container.querySelector('[data-bot-group-id="g-mentions-hit"]')).not.toBeNull();
   });
 
-  it('keeps a muted group with a completed task out of the collapsed sidebar', async () => {
+  it('keeps completed tasks out of group avatars and the collapsed sidebar', async () => {
     mocks.profiles = [];
     mocks.groups = [group({ notificationMode: 'none', assistantSessionIds: ['group-task'] })];
     mocks.sessions = [{
@@ -889,12 +901,16 @@ describe('icon strip mentions', () => {
     try {
       const view = await renderSidebar();
       const row = () => view.container.querySelector('[data-bot-group-id="g1"]');
-      expect(row()?.querySelector('[data-teammate-status="done"]')).not.toBeNull();
+      expect(row()).not.toBeNull();
+      expect(row()?.querySelector('[data-teammate-status="done"]')).toBeNull();
 
       fireEvent.click(screen.getByRole('button', { name: 'bots.title' }));
       expect(row()).toBeNull();
 
       mocks.groups = [{ ...mocks.groups[0]!, notificationMode: 'mentions' }];
+      view.rerender(<TeammatesSection />);
+      expect(row()).toBeNull();
+      mocks.groups = [{ ...mocks.groups[0]!, serverUnread: { count: 1, mentioned: true } }];
       view.rerender(<TeammatesSection />);
       expect(row()).not.toBeNull();
     } finally {

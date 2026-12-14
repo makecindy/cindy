@@ -85,6 +85,7 @@ export const generalSettings = defineSettings({
     targetId: 'settings-window-behavior',
     titleKey: 'settings.sections.windowBehavior',
     sectionKey: 'settings.sections.windowBehavior',
+    isVisible: ({ managedCloudInstance }) => !managedCloudInstance,
   },
   awayFromComputer: {
     id: 'general.awayFromComputer',
@@ -92,6 +93,7 @@ export const generalSettings = defineSettings({
     targetId: 'settings-away-from-computer',
     titleKey: 'settings.sections.awayFromComputer',
     sectionKey: 'settings.sections.awayFromComputer',
+    isVisible: ({ managedCloudInstance }) => !managedCloudInstance,
   },
   composer: {
     id: 'general.composer',

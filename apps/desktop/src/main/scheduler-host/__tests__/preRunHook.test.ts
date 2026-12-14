@@ -7,6 +7,7 @@
  * @vitest-environment node
  */
 
+import { withPreRunHookDiagnosis } from '../pre-run-hook-diagnosis';
 import { EventEmitter } from 'node:events';
 import os from 'node:os';
 import path from 'node:path';
@@ -205,6 +206,45 @@ describe('executePreRunHook', () => {
     expect(formatPreRunHookFailure(result)).toBe(
       `pre-run hook failed with exit code 1: Error: Cannot find module '${missing}'`,
     );
+    const noisy = await withPreRunHookDiagnosis({
+      ...result, stderr: `Windows service lookup failed (10108)\r\n${result.stderr}`,
+    }, 'node gate.mjs', undefined);
+    expect(noisy.precheckContext?.code).toBe('MODULE_NOT_FOUND');
+    expect(formatPreRunHookFailure(noisy)).toBe(formatPreRunHookFailure(result));
+    expect(formatPreRunHookFailure({ ...noisy, stderrTruncated: true })).toContain('10108');
+    expect(formatPreRunHookFailure({ ...noisy, error: 'explicit failure' })).toBe('pre-run hook failed: explicit failure');
+  });
+
+  it.each([
+    ['single loader', ['- C:\\project\\gate.cjs']],
+    ['nested loader', ['- C:\\work tree\\step.cjs', '- C:\\work tree\\gate.cjs']],
+  ])('recognizes a CommonJS require stack after a startup warning (%s)', async (_case, entries) => {
+    const error = "Error: Cannot find module 'missing.cjs'";
+    const stderr = [
+      'Windows service lookup failed (10108)', 'node:internal/modules/cjs/loader:1524',
+      '  throw err;', '  ^', '', error, 'Require stack:', ...entries,
+      '    at Function._resolveFilename (node:internal/modules/cjs/loader:1421:15)',
+      "  code: 'MODULE_NOT_FOUND',",
+    ].join('\r\n');
+    const result = await withPreRunHookDiagnosis({
+      status: 'failed', decision: 'block', exitCode: 1, durationMs: 1,
+      stdout: '', stderr, stdoutTruncated: false, stderrTruncated: false, timedOut: false, aborted: false,
+    }, 'cindy-node-script "gate.cjs"', undefined);
+    expect(result.precheckContext?.code).toBe('MODULE_NOT_FOUND');
+    expect(formatPreRunHookFailure(result)).toBe('pre-run hook failed with exit code 1: ' + error);
+    expect(formatPreRunHookFailure({ ...result, stderrTruncated: true })).toContain('10108');
+  });
+
+  it('reports a missing dependency when node -e prints a warning before require fails', async () => {
+    const missing = `./cindy-missing-check-${process.pid}.cjs`;
+    const command = `node -e "console.error('Windows service lookup failed (10108)'); require('${missing}')"`;
+    const result = await executePreRunHook({ command, stdinPayload: payload });
+    expect(result.decision).toBe('block');
+    expect(result.stderr).toContain('Windows service lookup failed (10108)');
+    expect(result.stderr).toContain('Require stack:');
+    expect(formatPreRunHookFailure(result)).toBe(
+      `pre-run hook failed with exit code 1: Error: Cannot find module '${missing}'`,
+    );
   });
 
   it('recognizes a Node crash location before truncating a long path', () => {
@@ -224,6 +264,12 @@ describe('executePreRunHook', () => {
     ['blank message', '{\n  "error": {"message": "  \\n"}\n}', false, '{'],
     ['non-string message', '{\n  "error": {"message": 42}\n}', false, '{'],
     ['plain text', 'gh not found\nsecond line', false, 'gh not found'],
+    ['unrelated error', 'check failed\nError: detail\n    at test', false, 'check failed'],
+    ['location without stack', 'check failed\n/file.js:42\n^\nError: quoted', false, 'check failed'],
+    ['empty require stack', "check failed\n/file.js:42\n^\nError: Cannot find module 'x'\nRequire stack:\n    at fn", false, 'check failed'],
+    ['require stack without frame', "check failed\n/file.js:42\n^\nError: Cannot find module 'x'\nRequire stack:\n- /x.js", false, 'check failed'],
+    ['unrelated stack text', 'check failed\n/file.js:42\n^\nError: quoted\nRequire stack:\n- /x.js\n    at fn', false, 'check failed'],
+    ['earlier error', 'Error: primary\nnode:internal/test:1\n^\nError: later\n    at fn', false, 'Error: primary'],
   ])('formats a failed hook with %s', (_case, stderr, stderrTruncated, reason) => {
     expect(formatPreRunHookFailure({
       status: 'failed', decision: 'block', exitCode: 1, durationMs: 1,
@@ -758,4 +804,30 @@ describe('probeSpawnWorkingDir bounded concurrency', () => {
       client.dispose();
     }
   });
+});
+
+it('keeps the check filename and HTTP error even when the first 200 characters omit the cause', async () => {
+  const hook = { status: 'failed', decision: 'block', exitCode: 1, durationMs: 1,
+    stdout: '', stderr: 'x'.repeat(220) + ' (HTTP 404)', stdoutTruncated: false,
+    stderrTruncated: false, timedOut: false, aborted: false } as const;
+  for (const command of ["node '/private/path/watch.mjs'", 'node "C:\\local path\\watch.mjs"']) {
+    expect((await withPreRunHookDiagnosis(hook, command, undefined)).precheckContext)
+      .toEqual({ script: 'watch.mjs', code: 'HTTP 404' });
+  }
+  for (const command of [
+    'cindy-node-script "../.memory-review-check-v1.cjs"',
+    'cindy-node-script "C:\\local path\\.memory-review-check-v1.cjs"',
+  ]) {
+    expect((await withPreRunHookDiagnosis(hook, command, undefined)).precheckContext)
+      .toEqual({ script: '.memory-review-check-v1.cjs', code: 'HTTP 404' });
+  }
+  for (const command of [
+    'node watch.mjs --extra private',
+    'cindy-node-script "watch.cjs" --extra private',
+    'cindy-node-script "private.txt"',
+    'cindy-node-script "private$secret.cjs"',
+  ]) {
+    expect((await withPreRunHookDiagnosis(hook, command, undefined)).precheckContext)
+      .toEqual({ code: 'HTTP 404' });
+  }
 });

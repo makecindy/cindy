@@ -121,6 +121,8 @@ export interface SessionActivitySnapshot {
   sessionId: string;
   phase: SessionActivityPhase;
   currentTurnActive?: boolean;
+  turnInboxPolicy?: 'silent' | 'notify';
+  inflightSilenced?: boolean;
   workingPhase?: WorkingPhase;
   recordStatus?: SessionRecordStatus;
   startedAtMs: number | null;

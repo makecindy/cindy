@@ -160,8 +160,8 @@ describe('SubscriptionCapacityStore & runtime extraction', () => {
       nowMs: t0 + 300_000,
     });
     expect(estimate?.status).toBe('ready');
-    expect(estimate?.fullUsd).toBeCloseTo(227.5, 2);
-    expect(estimate?.remainingUsd).toBeCloseTo(227.5 * 0.8, 2);
+    expect(estimate?.fullUsd).toBeCloseTo(225, 2);
+    expect(estimate?.remainingUsd).toBeCloseTo(225 * 0.8, 2);
 
     activeOwner = 'owner-b';
     expect(reloaded.readEstimate('anthropic:default', CAPACITY_WEEKLY_POOL_KEY)).toBeNull();
@@ -424,6 +424,127 @@ describe('SubscriptionCapacityStore & runtime extraction', () => {
     vi.setSystemTime(now + 5_000 + 2 * 60_000 + 1);
     observeClaudeCapacityQuota('work', claudeAt(30), now + 5_000 + 2 * 60_000 + 1, store);
     expect(active('work')?.active?.baselineUsedPercent).toBe(30);
+  });
+
+  it('settles a reading taken while overlapping Claude turns run with the spend each turn made before it', () => {
+    const store = new SubscriptionCapacityStore(() => path.join(tmpDir, 'overlapping-turns.json'), 0);
+    const now = Date.UTC(2026, 11, 4, 9);
+    const at = (seconds: number) => now + seconds * 1_000;
+    vi.useFakeTimers({ now });
+    const resetSec = Math.floor((now + 5 * 86_400_000) / 1000);
+    const claudeAt = (utilization: number, seconds: number) =>
+      observeClaudeCapacityQuota('work', { sevenDay: { utilization, resetsAt: resetSec } }, at(seconds), store);
+    const pool = () => store.readPoolRecords('anthropic:work')[0];
+    const runTurn = (sessionId: string, startSeconds: number) => {
+      vi.setSystemTime(at(startSeconds));
+      markLocalCapacityTurnInFlight(sessionId, 'anthropic', 'claude-opus-5-5', 'claude-code', false, 1);
+    };
+    const finishTurn = (sessionId: string, endSeconds: number, usd: number) => {
+      vi.setSystemTime(at(endSeconds));
+      settleLocalCapacityTurn(sessionId, 1);
+      const finishBooking = beginLocalCapacityBooking(sessionId, true, 1);
+      recordSubscriptionCapacityTurn({
+        sessionId, agentKind: 'claude-code', providerId: 'anthropic', model: 'claude-opus-5-5',
+        billingRoute: 'subscription', atMs: at(endSeconds),
+        money: { amount: usd, currency: 'USD', kind: 'actual-cost', approximate: false },
+        tokens: { inputTokens: 200_000, outputTokens: 20_000, cacheReadTokens: 0, cacheCreateTokens: 0 },
+      }, store);
+      finishBooking?.();
+    };
+    for (const sessionId of ['first', 'second', 'third']) accounts.bindings.set(`anthropic|task:${sessionId}`, 'work');
+    claudeAt(12, 0);
+
+    runTurn('first', 0);
+    finishTurn('first', 100, 100);
+    runTurn('second', 100);
+    runTurn('third', 150);
+    vi.setSystemTime(at(200));
+    claudeAt(22, 200);
+    expect(pool()?.active?.pendingCut).toMatchObject({ baselineUsedPercent: 12, usedPercent: 22, segmentUsd: 100 });
+
+    finishTurn('second', 300, 160);
+    vi.setSystemTime(at(320));
+    claudeAt(27, 320);
+    expect(pool()?.samples).toEqual([]);
+
+    finishTurn('third', 350, 80);
+    vi.setSystemTime(at(360));
+    claudeAt(29, 360);
+    expect(pool()?.samples).toMatchObject([
+      { deltaPercent: 10, usd: 200, fullUsd: 2_000, observedAtMs: at(200) },
+      { deltaPercent: 7, usd: 140, fullUsd: expect.closeTo(2_000, 6), observedAtMs: at(360) },
+    ]);
+    expect(pool()?.active).toMatchObject({ baselineUsedPercent: 29, segmentUsd: 0 });
+  });
+
+  it('keeps a frozen reading open while a booking outlasts the settle window and drops it after a relaunch', async () => {
+    const file = path.join(tmpDir, 'slow-booking.json');
+    const store = new SubscriptionCapacityStore(() => file, 0);
+    const now = Date.UTC(2026, 11, 4, 9);
+    const at = (seconds: number) => now + seconds * 1_000;
+    vi.useFakeTimers({ now });
+    const sevenDay = (utilization: number) => ({ sevenDay: { utilization, resetsAt: Math.floor((now + 5 * 86_400_000) / 1000) } });
+    const pool = () => store.readPoolRecords('anthropic:work')[0];
+    for (const sessionId of ['booked', 'slow', 'later']) accounts.bindings.set(`anthropic|task:${sessionId}`, 'work');
+    const bookTurn = (sessionId: string, seconds: number, usd: number) => {
+      vi.setSystemTime(at(seconds));
+      settleLocalCapacityTurn(sessionId, 1);
+      const finish = beginLocalCapacityBooking(sessionId, true, 1);
+      recordSubscriptionCapacityTurn({
+        sessionId, agentKind: 'claude-code', providerId: 'anthropic', model: 'claude-opus-5-5',
+        billingRoute: 'subscription', atMs: at(seconds),
+        money: { amount: usd, currency: 'USD', kind: 'actual-cost', approximate: false },
+        tokens: { inputTokens: 200_000, outputTokens: 20_000, cacheReadTokens: 0, cacheCreateTokens: 0 },
+      }, store);
+      finish?.();
+    };
+    observeClaudeCapacityQuota('work', sevenDay(12), at(0), store);
+    markLocalCapacityTurnInFlight('booked', 'anthropic', 'claude-opus-5-5', 'claude-code', false, 1);
+    bookTurn('booked', 100, 100);
+    markLocalCapacityTurnInFlight('slow', 'anthropic', 'claude-opus-5-5', 'claude-code', false, 1);
+    vi.setSystemTime(at(200));
+    observeClaudeCapacityQuota('work', sevenDay(22), at(200), store);
+    vi.setSystemTime(at(210));
+    markLocalCapacityTurnInFlight('later', 'anthropic', 'claude-opus-5-5', 'claude-code', false, 1);
+    bookTurn('later', 240, 40);
+    vi.setSystemTime(at(250));
+    settleLocalCapacityTurn('slow', 1);
+    const finishSlow = beginLocalCapacityBooking('slow', true, 1);
+    vi.setSystemTime(at(250 + 3 * 60));
+    observeClaudeCapacityQuota('work', sevenDay(23), at(250 + 3 * 60), store);
+    expect(pool()?.samples).toEqual([]);
+    expect(pool()?.active).toMatchObject({ segmentUsd: 40, pendingCut: { usedPercent: 22, segmentUsd: 100 } });
+
+    store.flush();
+    // reset-modules: 模拟应用重启，在途对话表随进程重新开始
+    vi.resetModules();
+    const relaunched = await import('../subscriptionCapacityRuntime.js');
+    const { SubscriptionCapacityStore: RelaunchedStore } = await import('../subscriptionCapacityStore.js');
+    const relaunchedStore = new RelaunchedStore(() => file, 0);
+    relaunched.observeClaudeCapacityQuota('work', sevenDay(30), at(500), relaunchedStore);
+    const [afterRelaunch] = relaunchedStore.readPoolRecords('anthropic:work');
+    expect(afterRelaunch?.samples).toEqual([]);
+    expect(afterRelaunch?.active).toMatchObject({ baselineUsedPercent: 30, segmentUsd: 0 });
+    expect(afterRelaunch?.active?.pendingCut).toBeUndefined();
+    finishSlow?.();
+  });
+
+  it('saves the discard-only reading that replaces a frozen one when the app relaunches mid-turn at an unchanged reading', () => {
+    const fileFor = () => path.join(tmpDir, 'relaunch-discard.json');
+    const store = new SubscriptionCapacityStore(fileFor, 0);
+    const now = Date.UTC(2026, 11, 4, 9);
+    const window = { accountScopeKey: 'anthropic:work', poolKey: CAPACITY_WEEKLY_POOL_KEY, windowMinutes: 10_080, resetsAtMs: now + 5 * 86_400_000, percentPrecision: 'integer' as const };
+    store.observeQuota({ ...window, usedPercent: 12, atMs: now, localTurnTrackerId: 'launch-a' });
+    store.recordTurn({ ...window, usd: 100, tokens: 200_000, cacheReadTokens: 0, atMs: now + 100_000, spanStartMs: now + 50_000 });
+    store.observeQuota({ ...window, usedPercent: 22, atMs: now + 200_000, localTurnTrackerId: 'launch-a', localTurnInFlight: true, localTurnsUnbookedSinceMs: now + 150_000 });
+    store.flush();
+    expect(new SubscriptionCapacityStore(fileFor).readPoolRecords('anthropic:work')[0]?.active?.pendingCut).toMatchObject({ turnTrackerId: 'launch-a', usedPercent: 22 });
+
+    store.observeQuota({ ...window, usedPercent: 22, atMs: now + 300_000, localTurnTrackerId: 'launch-b', localTurnInFlight: true, localTurnsUnbookedSinceMs: now + 250_000 });
+    store.flush();
+    const restored = new SubscriptionCapacityStore(fileFor).readPoolRecords('anthropic:work')[0];
+    expect(restored?.samples).toEqual([]);
+    expect(restored?.active?.pendingCut).toMatchObject({ turnTrackerId: 'launch-b', discard: true, atMs: now + 300_000 });
   });
 
   it('books a Codex turn to an account placed in another provider while the built-in route is off', () => {

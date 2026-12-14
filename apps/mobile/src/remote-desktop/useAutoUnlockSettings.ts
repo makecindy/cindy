@@ -10,7 +10,7 @@ import {
 } from "@/auth/authOwnerGeneration";
 import { getActiveMobileSessionRealm } from "@/config/env";
 import { useTheme } from "@/theme";
-import { useDeviceLink } from "@/device-link/DeviceLinkContext";
+import { useDeviceLinkActions } from "@/device-link/useDeviceLinkActions";
 import { remoteCredentials as native } from "../../modules/cindy-remote-credentials/src";
 import { configureCredentialIdentity } from "./credentialIdentity";
 import { credentialStep } from "./credentialDiagnostics";
@@ -36,7 +36,7 @@ export function useAutoUnlockSettings(
   getHostPlatform: () => string | undefined,
 ) {
   const auth = useAuth(),
-    link = useDeviceLink();
+    link = useDeviceLinkActions();
   const { t, i18n } = useTranslation(),
     { mode } = useTheme();
   const [settings, setSettings] = useState(defaults);

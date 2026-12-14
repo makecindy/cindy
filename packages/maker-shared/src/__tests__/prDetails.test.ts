@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { PrStatusResult } from '../sessionPrRefs';
+import {
+  parsePrRefsChangedPayload,
+  parsePushedPrStatusResult,
+  prStatusContentDigest,
+  type PrStatusResult,
+} from '../sessionPrRefs';
 import {
   PR_DETAIL_MAX_ROWS,
   PrDetailsCache,
@@ -369,4 +374,139 @@ describe('PrDetailsCache through repeated panel opens', () => {
       }
     },
   );
+});
+
+describe('parsePushedPrStatusResult, prStatusContentDigest and parsePrRefsChangedPayload', () => {
+  it('parses valid GitHub and GitLab status payloads and strips unknown fields', () => {
+    const github = parsePushedPrStatusResult({
+      ok: true,
+      owner: 'makecindy',
+      repo: 'cindy',
+      prNumber: 136,
+      status: 'merged',
+      title: 'Fix sync',
+      htmlUrl: 'https://github.com/makecindy/cindy/pull/136',
+      branch: 'fix/pr-sync',
+      unresolvedCount: 0,
+      commentCount: 2,
+      checks: { total: 4, failed: 0, passed: 4, pending: 0, skipped: 0 },
+      mergeState: 'CLEAN',
+      conflicts: false,
+      reviewDecision: 'APPROVED',
+      headSha: 'abc123',
+      baseBranch: 'main',
+      observedAt: 1700000000000,
+      revision: 'rev-1',
+      metadata: { secret: 'ignored' },
+    });
+    expect(github).toEqual({
+      ok: true,
+      owner: 'makecindy',
+      repo: 'cindy',
+      prNumber: 136,
+      status: 'merged',
+      title: 'Fix sync',
+      htmlUrl: 'https://github.com/makecindy/cindy/pull/136',
+      branch: 'fix/pr-sync',
+      unresolvedCount: 0,
+      commentCount: 2,
+      checks: { total: 4, failed: 0, passed: 4, pending: 0, skipped: 0 },
+      mergeState: 'CLEAN',
+      conflicts: false,
+      reviewDecision: 'APPROVED',
+      headSha: 'abc123',
+      baseBranch: 'main',
+      observedAt: 1700000000000,
+      revision: 'rev-1',
+    });
+
+    const gitlab = parsePushedPrStatusResult({
+      ok: true,
+      provider: 'gitlab',
+      host: 'GitLab.Example.com',
+      owner: 'group/sub',
+      repo: 'app',
+      prNumber: 9,
+      status: 'open',
+      title: 'MR',
+      htmlUrl: 'https://gitlab.example.com/group/sub/app/-/merge_requests/9',
+      branch: 'feat',
+      unresolvedCount: null,
+    });
+    expect(gitlab).toMatchObject({ provider: 'gitlab', host: 'gitlab.example.com', status: 'open' });
+
+    expect(parsePushedPrStatusResult({
+      ok: false,
+      owner: 'makecindy',
+      repo: 'cindy',
+      prNumber: 136,
+      reason: 'not-found',
+    })).toEqual({
+      ok: false,
+      owner: 'makecindy',
+      repo: 'cindy',
+      prNumber: 136,
+      reason: 'not-found',
+    });
+  });
+
+  it('rejects malformed or host-mismatched status payloads and invalid refs payloads', () => {
+    expect(parsePushedPrStatusResult(null)).toBeNull();
+    expect(parsePushedPrStatusResult({ ok: false, owner: 'o', repo: 'r', prNumber: 1, reason: 'fetch-failed' })).toBeNull();
+    expect(parsePushedPrStatusResult({
+      ok: true, provider: 'gitlab', owner: 'o', repo: 'r', prNumber: 1,
+      status: 'open', title: '', htmlUrl: '', branch: '', unresolvedCount: 0,
+    })).toBeNull();
+    expect(parsePushedPrStatusResult({
+      ok: true, provider: 'github', host: 'evil.example.com', owner: 'o', repo: 'r', prNumber: 1,
+      status: 'open', title: '', htmlUrl: '', branch: '', unresolvedCount: 0,
+    })).toBeNull();
+    expect(parsePushedPrStatusResult({
+      ok: true, owner: 'o', repo: 'r', prNumber: 0,
+      status: 'open', title: '', htmlUrl: '', branch: '', unresolvedCount: 0,
+    })).toBeNull();
+    expect(parsePushedPrStatusResult({
+      ok: true, owner: 'o', repo: 'r', prNumber: 1,
+      status: 'unknown', title: '', htmlUrl: '', branch: '', unresolvedCount: 0,
+    })).toBeNull();
+
+    expect(parsePrRefsChangedPayload({ sessionId: 'sess-1' })).toEqual({ sessionId: 'sess-1' });
+    expect(parsePrRefsChangedPayload({ sessionId: '' })).toBeNull();
+    expect(parsePrRefsChangedPayload(null)).toBeNull();
+  });
+
+  it('computes content digest independent of observedAt, revision, metadata and property order', () => {
+    const a: PrStatusResult = {
+      ok: true,
+      owner: 'Acme',
+      repo: 'App',
+      prNumber: 7,
+      status: 'open',
+      title: 'Fix',
+      htmlUrl: 'https://github.com/acme/app/pull/7',
+      branch: 'fix/x',
+      unresolvedCount: 1,
+      checks: { total: 2, passed: 1, failed: 0, pending: 1, skipped: 0 },
+      observedAt: 1000,
+      revision: 'r1',
+      metadata: { extra: 1 },
+    };
+    const b: PrStatusResult = {
+      branch: 'fix/x',
+      htmlUrl: 'https://github.com/acme/app/pull/7',
+      title: 'Fix',
+      status: 'open',
+      prNumber: 7,
+      repo: 'app',
+      owner: 'acme',
+      ok: true,
+      unresolvedCount: 1,
+      checks: { skipped: 0, pending: 1, failed: 0, passed: 1, total: 2 },
+      observedAt: 9999,
+      revision: 'r2',
+    };
+    expect(prStatusContentDigest(a)).toBe(prStatusContentDigest(b));
+    expect(prStatusContentDigest({ ...a, status: 'merged' })).not.toBe(prStatusContentDigest(a));
+    expect(prStatusContentDigest({ ...a, unresolvedCount: 0 })).not.toBe(prStatusContentDigest(a));
+  });
 });

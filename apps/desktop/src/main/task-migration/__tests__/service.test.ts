@@ -756,6 +756,34 @@ describe('resumable cross-computer copy', () => {
     expect(state.exported).not.toHaveBeenCalled();
   });
 
+  it('rejects a task whose agent runs on another computer with MIGRATION_REMOTE_AGENT_UNSUPPORTED while keeping same-machine project move available', async () => {
+    const row = state.rows.get('A')!.get('fork')!;
+    row.agentDeviceId = 'B';
+    await expect(start()).rejects.toThrow('MIGRATION_REMOTE_AGENT_UNSUPPORTED');
+    await expect(
+      requestTaskMigration({ action: 'estimate', sessionId: 'fork' }),
+    ).rejects.toThrow('MIGRATION_REMOTE_AGENT_UNSUPPORTED');
+    expect(state.exported).not.toHaveBeenCalled();
+    expect(state.snapshot).not.toHaveBeenCalled();
+
+    vi.mocked(moveSessionProjectFromHost).mockResolvedValueOnce({
+      ok: true,
+      sessionId: 'fork',
+      workingDir: '/another',
+      projectDir: '/another',
+      workspaceKind: 'project',
+    });
+    const moved = await requestTaskMigration({
+      action: 'move-project',
+      sessionId: 'fork',
+      workingDir: '/another',
+    });
+    expect(moved.projectMove).toMatchObject({ sessionId: 'fork', workingDir: '/another' });
+
+    row.status = 'archived';
+    await expect(start()).rejects.toThrow('MIGRATION_TASK_UNSUPPORTED');
+  });
+
   it('rejects an idle runtime whose terminal delivery or accepted queue is still pending', async () => {
     state.boundaryBusy = true;
     await expect(start()).rejects.toThrow('MIGRATION_TASK_RUNNING');
@@ -1808,19 +1836,70 @@ describe('resumable cross-computer copy', () => {
       expect(host.bindings.resumeGoals).not.toHaveBeenCalled();
     });
 
-    it('lets the running turn finish first and moves once the task is idle', async () => {
+    it('moves after the turn finishes even when the initiating IPC frame has changed', async () => {
       state.boundaryBusy = true;
       const info = await requestTaskMigration({ action: 'move-info', sessionId: 'fork' });
       expect(info.moveInfo).toMatchObject({ running: true, bindings: [] });
-      const waiting = await startMove({ autoContinue: true });
+      const { ipcMain } = await import('electron');
+      const handler = vi.mocked(ipcMain.handle).mock.calls
+        .findLast(([channel]) => channel === TASK_MIGRATION_LOCAL_CHANNEL)![1];
+      const event = { senderFrame: {} };
+      const waiting = await handler(event as never, null, {
+        action: 'start', sessionId: 'fork', targetDeviceId: 'B', move: { autoContinue: true },
+      });
       expect(waiting).toMatchObject({ stage: 'preparing', waitingForTurn: true });
       expect(readTaskMoveState('fork')).toBeNull();
       await new Promise((resolve) => setImmediate(resolve));
       expect(state.snapshot).not.toHaveBeenCalled();
+      event.senderFrame = {};
       state.boundaryBusy = false;
       idle('fork');
+      await vi.waitFor(() => expect(state.snapshot).toHaveBeenCalledTimes(1));
       expect((await moved()).waitingForTurn).toBeUndefined();
-      expect(state.snapshot).toHaveBeenCalledTimes(1);
+    });
+
+    it('finishes a direct move when the initiating IPC frame changes during transfer', async () => {
+      const { ipcMain } = await import('electron');
+      const handler = vi.mocked(ipcMain.handle).mock.calls
+        .findLast(([channel]) => channel === TASK_MIGRATION_LOCAL_CHANNEL)![1];
+      const event = { senderFrame: {} };
+      state.archiveDownloadGate = vi.fn(async () => { event.senderFrame = {}; });
+
+      await handler(event as never, null, {
+        action: 'start', sessionId: 'fork', targetDeviceId: 'B', move: { autoContinue: false },
+      });
+
+      await vi.waitFor(
+        () => expect(migrationScope().read('fork')).toMatchObject({ stage: 'complete', finalized: true }),
+        { timeout: process.platform === 'win32' ? 60_000 : 5_000 },
+      );
+      expect(state.archiveDownloadGate).toHaveBeenCalledOnce();
+      expect(host.bindings.settle).toHaveBeenCalledOnce();
+    });
+
+    it('finishes status-triggered settlement when the polling IPC frame changes', async () => {
+      await startMove({ autoContinue: false });
+      await moved();
+      await vi.waitFor(async () =>
+        expect(await requestTaskMigration({ action: 'status', sessionId: 'fork' })).toMatchObject({ running: false }),
+      );
+      const journal = migrationScope();
+      const record = journal.read('fork');
+      if (record?.kind !== 'outgoing') throw new Error('Expected an outgoing move');
+      journal.save({ ...record, finalized: undefined });
+      host.bindings.settle.mockClear();
+      const { ipcMain } = await import('electron');
+      const handler = vi.mocked(ipcMain.handle).mock.calls
+        .findLast(([channel]) => channel === TASK_MIGRATION_LOCAL_CHANNEL)![1];
+      const event = { senderFrame: {} };
+      host.writeDivider.mockImplementation(async (sessionId) => {
+        if (sessionId === 'fork') event.senderFrame = {};
+      });
+
+      await handler(event as never, null, { action: 'status', sessionId: 'fork' });
+
+      await vi.waitFor(() => expect(journal.read('fork')).toMatchObject({ finalized: true }));
+      expect(host.bindings.settle).toHaveBeenCalledOnce();
     });
 
     it('keeps the task here when the user writes to it before the turn ends', async () => {
@@ -1896,6 +1975,25 @@ describe('resumable cross-computer copy', () => {
       expect(readTaskMoveState('fork')?.state).toBe('moved');
       expect(state.imports).toHaveBeenCalledTimes(1);
       expect(host.bindings.settle).toHaveBeenCalledExactlyOnceWith(['fork'], restored);
+    });
+
+    it('returns the completed move when the cancelling IPC frame changes during settlement', async () => {
+      state.loseReply = 'receive';
+      await startMove({ autoContinue: false });
+      expect(await settled()).toMatchObject({ stage: 'transferring', confirming: true });
+      const { ipcMain } = await import('electron');
+      const handler = vi.mocked(ipcMain.handle).mock.calls
+        .findLast(([channel]) => channel === TASK_MIGRATION_LOCAL_CHANNEL)![1];
+      const event = { senderFrame: {} };
+      host.bindings.settle.mockImplementation(async () => {
+        event.senderFrame = {};
+        return { moved: [], paused: [] };
+      });
+
+      await expect(handler(event as never, null, { action: 'cancel', sessionId: 'fork' }))
+        .resolves.toMatchObject({ stage: 'complete', pausedBindings: [] });
+      expect(migrationScope().read('fork')).toMatchObject({ stage: 'complete', finalized: true });
+      expect(host.closeRuntime).toHaveBeenCalledExactlyOnceWith('fork');
     });
 
     it('only releases the source after a durable cancellation, never during receive or on a lost reply', async () => {
@@ -2003,6 +2101,20 @@ describe('resumable cross-computer copy', () => {
       expect(
         (await requestTaskMigration({ action: 'move-info', sessionId: 'fork' })).moveInfo,
       ).toMatchObject({ blocked: 'MIGRATION_FEISHU_TASK' });
+      expect(state.snapshot).not.toHaveBeenCalled();
+    });
+
+    it('reports MIGRATION_REMOTE_AGENT_UNSUPPORTED on move-info and startMove once the task switches to another computer’s agent', async () => {
+      const row = state.rows.get('A')!.get('fork')!;
+      expect(
+        (await requestTaskMigration({ action: 'move-info', sessionId: 'fork' })).moveInfo?.blocked,
+      ).toBeUndefined();
+      row.agentDeviceId = 'B';
+      await expect(startMove({ autoContinue: true })).rejects.toThrow('MIGRATION_REMOTE_AGENT_UNSUPPORTED');
+      expect(
+        (await requestTaskMigration({ action: 'move-info', sessionId: 'fork' })).moveInfo,
+      ).toMatchObject({ blocked: 'MIGRATION_REMOTE_AGENT_UNSUPPORTED' });
+      expect(state.exported).not.toHaveBeenCalled();
       expect(state.snapshot).not.toHaveBeenCalled();
     });
 

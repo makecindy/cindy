@@ -1,10 +1,24 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { createMediaPublicationLock } from '../../../desktop/src/main/cindy-media/mediaPublicationLock.js';
+import { createDesktopRemoteOutboxStore } from '../../../desktop/src/main/maker-host/remoteOutboxStoreCore.js';
 import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import Database from 'better-sqlite3';
+import { acquireHostAdmission, WRITER_ADMISSION_MARKER_FILE } from '@cindy/maker-core/handover-gate';
+import { beginAppSessionBoundary } from '../../../desktop/src/main/appSessionState.js';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
+import { botProfileDir } from '../../../desktop/src/main/maker-ipc/botProfileFolder.js';
+import { listBotProjectOptions } from '../../../desktop/src/main/maker-ipc/botProjectOptionsCore.js';
+import { createAccountRecordSources } from '../agent/account-record-sources.js';
+import { configureHostOwner } from '../agent/claude-auth.mjs';
+import { createEventHub } from '../events.mjs';
+import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import * as schema from '../../../desktop/src/main/localDb/schema.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
@@ -37,7 +51,7 @@ async function fixture(t: TestContext) {
   let state: RecordOwner = { ownerId: 'A', generation: 1, profile: root, accountDirectory: a.directory,
     db: a.db, clientEpoch: 1, holdGeneration: 1, lease };
   const source = { document: {}, origin: 'document' as const, sharedTask: false, assertAuthorized(_channel: string) {} };
-  const records = assembleAccountRecordOperations(() => state, () => ({
+  const runtime: Parameters<typeof assembleAccountRecordOperations>[1] = () => ({
     records: {
       assertTopicWriter: unexpected, ensureTopic: unexpected, listTopics: unexpected,
       projectAccess: unexpected, updateProfile: unexpected, approveAdditions: unexpected,
@@ -50,8 +64,9 @@ async function fixture(t: TestContext) {
     outbox: { now: () => clock, assertMediaAvailable: unexpected,
       withMediaLock: run => run(() => atPublish()),
     },
-  }));
-  return { a, b, records, source, actions: records.attach(source), notifications: () => notify,
+  });
+  const records = assembleAccountRecordOperations(() => state, runtime);
+  return { a, b, records, runtime, source, actions: records.attach(source), notifications: () => notify,
     retire: () => { admitted = false; }, admit: () => { admitted = true; },
     reinstall: () => { state = { ...state, clientEpoch: 2 }; },
     nextOwner: () => { state = { ...state, db: b.db, accountDirectory: b.directory, ownerId: 'B', generation: 2 }; },
@@ -108,6 +123,44 @@ const pending = { kind: 'message', deviceId: 'device', sessionId: 's', clientId:
   queued: { clientId: 'c', content: 'synthetic', createdAt: new Date(1).toISOString() } };
 const queueFile = 'desktop-remote-outbox.json';
 
+test('independent desktop and host writers publish consecutive records under one profile media lock', needsNoFollow, async t => {
+  const f = await fixture(t), root = path.dirname(f.a.directory);
+  const lock = createMediaPublicationLock(() => root);
+  const source = `
+    import { createScopedOutbox } from ${JSON.stringify(new URL('../../../desktop/src/main/maker-host/outboxOperationScopeCore.ts', import.meta.url).href)};
+    import { createMediaPublicationLock } from ${JSON.stringify(new URL('../../../desktop/src/main/cindy-media/mediaPublicationLock.ts', import.meta.url).href)};
+    const [root, accountDirectory, row] = process.argv.slice(1);
+    const lock = createMediaPublicationLock(() => root);
+    const store = createScopedOutbox({ accountDirectory, assertMediaAvailable() {}, withMediaLock(run) {
+      process.send('waiting'); return lock.withMediaLock(run);
+    } });
+    const saved = await store.upsert({ origin: 'document', document: {}, read() {}, write() {} }, JSON.parse(row));
+    process.send(saved.localSeq);
+  `;
+  const desktop = createDesktopRemoteOutboxStore({
+    resolveOwnerScope: () => 'A', resolveProfileRoot: () => root, resolveFilePath: () => path.join(f.a.directory, queueFile),
+    withMediaLock: work => lock.withMediaLock(async publish => {
+      const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', source, root, f.a.directory,
+        JSON.stringify({ ...pending, clientId: 'other', queued: { ...pending.queued, clientId: 'other' } })],
+        { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
+      const exit = once(child, 'exit');
+      const messages: unknown[] = [];
+      child.on('message', message => messages.push(message));
+      t.after(async () => { if (child.exitCode === null && child.signalCode === null) child.kill(); await exit; });
+      completed = exit.then(([code]) => { assert.equal(code, 0); assert.deepEqual(messages, ['waiting', 2]); });
+      void completed.catch(() => {});
+      await Promise.race([once(child, 'message'), exit.then(() => { throw Error('child exited before acquiring lock'); })]);
+      return work(publish);
+    }),
+  });
+  let completed: Promise<void> | undefined;
+  assert.equal((await desktop.upsert(pending)).localSeq, 1);
+  await completed;
+  const saved = JSON.parse(await readFile(path.join(f.a.directory, queueFile), 'utf8'));
+  assert.deepEqual(saved.records.map((record: { clientId: string }) => record.clientId), ['c', 'other']);
+  assert.equal(saved.nextSeq, 3);
+});
+
 test('an existing account queue opens only with native no-follow protection', async t => {
   const f = await fixture(t), file = path.join(f.a.directory, queueFile);
   const bytes = JSON.stringify({ version: 1, nextSeq: 1, records: [] });
@@ -116,7 +169,7 @@ test('an existing account queue opens only with native no-follow protection', as
   if (fs.constants.O_NOFOLLOW) {
     await f.actions['desktop:remote-outbox:list']();
     await f.actions['desktop:remote-outbox:upsert'](pending);
-    const flags = open.mock.calls.filter(c => String(c.arguments[0]).startsWith(file)).map(c => Number(c.arguments[1]));
+    const flags = open.mock.calls.filter(c => path.basename(String(c.arguments[0])).startsWith(queueFile)).map(c => Number(c.arguments[1]));
     assert.ok(flags.length >= 3);
     assert.ok(flags.every(flag => (flag & fs.constants.O_NOFOLLOW) !== 0));
   } else {
@@ -211,13 +264,16 @@ test('a changed file after its descriptor read or a redirected directory at publ
   hook.mock.restore();
   await fs.promises.rename(file + '.old', file);
   const backup = f.a.directory + '-original';
-  f.setPublishHook(() => {
-    if (fs.readdirSync(f.a.directory).some(name => name.endsWith('.tmp'))) {
+  const write = fs.writeFileSync;
+  const swap = t.mock.method(fs, 'writeFileSync', (...args: Parameters<typeof write>) => {
+    write(...args);
+    if (typeof args[0] === 'number' && fs.readdirSync(f.a.directory).some(name => name.endsWith('.tmp'))) {
       fs.renameSync(f.a.directory, backup);
       fs.symlinkSync(f.b.directory, f.a.directory, 'junction');
     }
   });
   await assert.rejects(f.actions['desktop:remote-outbox:remove-session']('s'), /outbox identity/i);
+  swap.mock.restore();
   assert.equal(await readFile(other, 'utf8'), 'other account');
   assert.deepEqual(await fs.promises.readdir(f.b.directory), [queueFile]);
   assert.equal(await readFile(path.join(backup, queueFile), 'utf8'), original);
@@ -275,4 +331,185 @@ test('history requires the authenticated device grant and outbox stays bound to 
   await assert.rejects(f.records.attach(device)['desktop:remote-outbox:list'](), /Trusted outbox document/);
   assert.throws(() => f.records.attach({ ...device, sharedTask: true })['local-db:history:query']({}), /Caller changed/);
   assert.equal(Object.keys(f.actions).length, 19);
+});
+
+test('an attachment edit is rejected before SQLite clears review metadata or updates content', async t => {
+  const f = await fixture(t);
+  const snapshot = () => f.a.sqlite.prepare('SELECT total_changes() AS writes, content, agent_meta FROM messages').get();
+  const before = snapshot();
+  const edit = f.actions['local-db:messages:updateContent'];
+  await assert.rejects(edit('s', 'm', [{ image: { url: 'cindy-media://blobs/' + 'a'.repeat(64) + '.png' } }]),
+    { code: 'UNSUPPORTED_CAPABILITY' });
+  assert.deepEqual(snapshot(), before);
+  assert.equal(f.notifications(), 0);
+});
+
+async function accountSourceFixture(t: TestContext) {
+  const base = await fixture(t);
+  const profile = await realpath(await mkdtemp(path.join(tmpdir(), 'account-sources-')));
+  const emptyProfile = async (root: string) => {
+    assert.equal(root, profile);
+    assert.deepEqual(fs.readdirSync(root).filter(file => file !== WRITER_ADMISSION_MARKER_FILE && !file.startsWith('writer-admission.sqlite')), []);
+  };
+  const occupancy = await acquireHostAdmission(profile, { verifyRetirement: emptyProfile, fenceDatabases: emptyProfile }, true);
+  assert.ok(occupancy.admission);
+  const ownerId = 'account-alpha';
+  const configure = (id: string | null) => configureHostOwner({ userDataDir: profile, ownerId: id });
+  configure(ownerId);
+  let close = () => {};
+  t.after(async () => {
+    close();
+    occupancy.release();
+    configure(null);
+    await rm(profile, { recursive: true, force: true });
+  });
+  const layout = hostRuntimeLayout();
+  const opened = await openOwnerDatabase({ userDataDir: profile, ownerId, isPackaged: false,
+    drizzleDir: layout.drizzleDir, sqliteVecExtPath: layout.sqliteVecPath, admission: occupancy.admission });
+  const client = createDbClientForHandle(opened);
+  setCurrentDbClient(client, ownerId);
+  close = () => {
+    clearCurrentDbClient(client);
+    if (opened.db.open) opened.db.close();
+  };
+  const bot = 'buddy';
+  const directory = path.join(profile, 'project');
+  await mkdir(directory);
+  opened.drizzle.insert(schema.botProfiles).values({ id: bot, displayName: bot, createdAt: 1, updatedAt: 1 }).run();
+  opened.drizzle.insert(schema.recentWorkdirs).values({ path: directory, lastUsedAt: 1 }).run();
+  opened.drizzle.insert(schema.projectAliases).values({ projectKey: 'local:' + directory, alias: 'Alpha', updatedAt: 1 }).run();
+  const [option] = await listBotProjectOptions([], [{ path: directory, exists: true }], [], () => [],
+    () => occupancy.admission!.assertCurrent());
+  const hub = createEventHub();
+  let generation = 0, held = false;
+  const sources = createAccountRecordSources({
+    profileDir: profile, lease: () => occupancy.admission, profileHoldGeneration: () => generation,
+    assertWritable() { if (held) throw new Error('writes held'); }, publish: hub.publish,
+  });
+  const root = sources.current()!.accountDirectory;
+  await mkdir(root, { recursive: true });
+  const operations = assembleAccountRecordOperations(sources.current, db => {
+    const runtime = base.runtime(db);
+    runtime.records.projectAccess = sources.projectAccess;
+    return runtime;
+  });
+  const actions = operations.attach(base.source);
+  const file = path.join(botProfileDir(root, bot), 'workbench.json');
+  let before = () => {}, after = () => {}, publications = 0;
+  const { writeFile: write, rename } = fs.promises;
+  t.mock.method(fs.promises, 'writeFile', async (...args: Parameters<typeof write>) => {
+    await write(...args);
+    if (String(args[0]).startsWith(file + '.')) before();
+  });
+  t.mock.method(fs.promises, 'rename', async (...args: Parameters<typeof rename>) => {
+    await rename(...args);
+    if (args[1] === file) { publications++; after(); }
+  });
+  return {
+    file, directory, client, actions, opened, close, messages: base.notifications,
+    link: (linked = true) => actions['local-db:bots:projects:set'](bot, option.id, linked),
+    publications: () => publications, events: () => hub.getEventsSince(0),
+    onStage(fn: () => void) { before = fn; }, onCommit(fn: () => void) { after = fn; },
+    advance() { generation++; }, hold() { held = true; }, release: occupancy.release,
+    switchOwner: () => configure('account-beta'), reinstall: () => setCurrentDbClient(client, ownerId),
+    retireDocument() { base.source.document = {}; },
+  };
+}
+
+test('M9 committed link survives hold and a lost unlink receipt is reconciled without replay', async t => {
+  const f = await accountSourceFixture(t);
+  f.onCommit(f.advance);
+  assert.partialDeepStrictEqual(await f.link(), [{ name: 'Alpha', path: f.directory, linked: true }]);
+  assert.partialDeepStrictEqual(f.events(), [
+    { type: 'plugin_push', channel: 'maker:bot-workbench:changed', payload: { botId: 'buddy' } },
+    { type: 'companion_roster_changed' },
+  ]);
+  assert.equal(JSON.parse(await readFile(f.file, 'utf8')).directories[0].path, f.directory);
+  f.onCommit(() => { throw new Error('receipt lost'); });
+  await assert.rejects(f.link(false), { code: 'RESULT_UNKNOWN' });
+  assert.deepEqual(JSON.parse(await readFile(f.file, 'utf8')).directories, []);
+  assert.partialDeepStrictEqual(await f.link(false), [{ linked: false }]);
+  assert.equal(f.publications(), 2);
+  f.close();
+  const reader = new Database(f.opened.dbPath, { readonly: true });
+  try {
+    assert.deepEqual(reader.prepare('SELECT path FROM recent_workdirs').all(), [{ path: f.directory }]);
+  } finally { reader.close(); }
+});
+
+test('M9 original admission and scope are required through the final workbench publication', async t => {
+  const f = await accountSourceFixture(t);
+  let end = () => {};
+  for (const invalidate of [f.advance, () => { end = beginAppSessionBoundary(); }, f.release]) {
+    f.onStage(invalidate);
+    try { await assert.rejects(f.link(), /admission changed|Account changed|HANDOVER_UNVERIFIED/); }
+    finally { end(); }
+    assert.equal(f.publications(), 0);
+    assert.equal(fs.existsSync(f.file), false);
+    assert.deepEqual(fs.readdirSync(path.dirname(f.file)), []);
+    assert.equal(f.events().length, 0);
+  }
+});
+
+test('M9 staged workbench does not grant a replacement project or write across accounts', async t => {
+  const f = await accountSourceFixture(t);
+  f.onStage(() => {
+    fs.renameSync(f.directory, f.directory + '-previous');
+    fs.mkdirSync(f.directory);
+  });
+  await assert.rejects(f.link(), /Project changed/);
+  f.onStage(f.switchOwner);
+  await assert.rejects(f.link(), /Account changed/);
+  assert.equal(f.publications(), 0);
+  assert.deepEqual(fs.readdirSync(path.dirname(f.file)), []);
+  assert.equal(f.events().length, 0);
+});
+
+test('M9 inactive buddy, redirected workbench and held writer never publish', async t => {
+  const f = await accountSourceFixture(t);
+  f.opened.drizzle.update(schema.botProfiles).set({ status: 'paused' }).run();
+  await assert.rejects(f.link(), /not active/);
+  f.opened.drizzle.update(schema.botProfiles).set({ status: 'active' }).run();
+  await mkdir(path.dirname(path.dirname(f.file)), { recursive: true });
+  await fs.promises.symlink(f.directory, path.dirname(f.file), 'junction');
+  await assert.rejects(f.link(), /Unsafe resource path/);
+  await fs.promises.unlink(path.dirname(f.file));
+  f.hold();
+  await assert.rejects(f.link(), /writes held/);
+  assert.equal(f.publications(), 0);
+  assert.deepEqual(fs.readdirSync(f.directory), []);
+});
+
+for (const edge of ['switchOwner', 'release', 'reinstall', 'retireDocument'] as const) {
+  test('M9 no stale workbench delivery after ' + edge, async t => {
+    const f = await accountSourceFixture(t);
+    f.onCommit(f[edge]);
+    await assert.rejects(f.link(), /Account changed|HANDOVER_UNVERIFIED|Document retired/);
+    assert.equal(f.publications(), 1);
+    assert.equal(f.events().length, 0);
+  });
+}
+
+test('M9 message transaction rolls back on hold and loses delivery after real profile release', async t => {
+  const f = await accountSourceFixture(t);
+  const { db, drizzle: store, dbPath } = f.opened;
+  store.insert(schema.sessions).values({ id: 's', createdAt: 1, updatedAt: 1 }).run();
+  store.insert(schema.messages).values({ id: 'row', clientId: 'c', sessionId: 's', createdAt: 1, role: 'user', content: 'old' }).run();
+  db.function('advance_hold', () => { f.advance(); return 1; });
+  db.exec('CREATE TEMP TRIGGER advance AFTER UPDATE OF content ON messages BEGIN SELECT advance_hold(); END');
+  const edit = () => f.actions['local-db:messages:updateContent']('s', 'c', 'updated');
+  await assert.rejects(edit(), /admission changed/);
+  assert.equal(db.prepare('SELECT content FROM messages').pluck().get(), 'old');
+  db.exec('DROP TRIGGER advance');
+  const pending = edit();
+  const other = new Database(dbPath, { readonly: true });
+  try { assert.equal(other.prepare('SELECT content FROM messages').pluck().get(), 'updated'); }
+  finally { other.close(); }
+  f.release();
+  await assert.rejects(pending, /HANDOVER_UNVERIFIED/);
+  assert.equal(f.messages(), 0);
+  f.close();
+  const reader = new Database(dbPath, { readonly: true });
+  try { assert.equal(reader.prepare('SELECT content FROM messages').pluck().get(), 'updated'); }
+  finally { reader.close(); }
 });

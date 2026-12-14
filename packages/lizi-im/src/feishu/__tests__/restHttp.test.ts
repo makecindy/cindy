@@ -11,7 +11,7 @@ it('keeps the App Secret and bearer out of SDK logs and errors returned by the H
   const appendLog = vi.fn();
   const im = createRestTestIM(true, appendLog);
 
-  let cardDenied: { status: number; code: number; subject: string } | undefined;
+  let permissionDenial: { status: number; code: number; scopes?: readonly string[] } | undefined;
   let rejectToken = true;
   let rejectSend = true;
   const replyUuids: string[] = [];
@@ -20,10 +20,12 @@ it('keeps the App Secret and bearer out of SDK logs and errors returned by the H
     const tokenRoute = config.url?.endsWith('/tenant_access_token/internal');
     if (tokenRoute) expect(config.data).toContain(secret);
     else expect(config.headers.get('Authorization')).toBe('Bearer ' + bearer);
-    if (!tokenRoute && cardDenied) {
-      const { code, status, subject } = cardDenied;
-      const data = { code, msg: secret, error: { permission_violations: [{ subject, description: secret }] } };
-      if (status === 403) throw Object.assign(new Error(secret), { config, response: { status, data } });
+    if (!tokenRoute && permissionDenial) {
+      const { code, status, scopes } = permissionDenial;
+      const data = { code, msg: secret, ...(scopes && { error: { permission_violations: [
+        ...scopes.map(subject => ({ subject, description: secret })), { subject: scopes[0] }, { subject: 'https://untrusted.example' },
+      ] } }) };
+      if (status !== 200) throw Object.assign(new Error(secret), { config, response: { status, data } });
       return { data, config, status, statusText: 'OK', headers: {} };
     }
     if (tokenRoute && rejectToken) {
@@ -67,14 +69,22 @@ it('keeps the App Secret and bearer out of SDK logs and errors returned by the H
     expect(timeout).not.toHaveProperty('config');
     expect(timeout).not.toHaveProperty('response');
     expect(inspect(timeout, { depth: 8 })).not.toContain(bearer);
-    for (const [status, code, subject, missing] of [
-      [403, 99991672, 'cardkit:card:write', true], [200, 99991672, 'cardkit:card:write', true],
-      [403, 99991672, 'im:message', false], [200, 230001, 'cardkit:card:write', false],
+    const cardPath = '/open-apis/cardkit/v1/cards';
+    const preflightPath = '/open-apis/im/v1/chats/oc_group/members/is_in_chat';
+    for (const [status, code, scopes, path] of [
+      [403, 99991672, ['cardkit:card:write'], cardPath],
+      [200, 99991672, ['cardkit:card:write', 'im:message:send_as_bot'], cardPath],
+      [403, 99991672, ['im:message', 'im:chat:readonly'], cardPath],
+      [403, 99991672, undefined, cardPath], [200, 99991672, undefined, cardPath],
+      [400, 99991672, ['im:chat', 'im:chat:readonly', 'im:chat.group_info:readonly', 'im:chat.members:read'], preflightPath],
+      [200, 230001, ['cardkit:card:write'], cardPath],
     ] as const) {
-      cardDenied = { status, code, subject };
-      const refusal = im.callApi({ method: 'POST', path: '/open-apis/cardkit/v1/cards' });
-      await expect(refusal).rejects.toMatchObject({ code, missingCardWritePermission: missing });
-      expect(inspect(await refusal.catch(err => err))).not.toContain(secret);
+      permissionDenial = { status, code, scopes };
+      const refusal = im.callApi({ method: path === preflightPath ? 'GET' : 'POST', path });
+      await expect(refusal).rejects.toMatchObject({ code, httpStatus: status, missingPermissions: code === 99991672 ? scopes ?? [] : [] });
+      const diagnostic = inspect(await refusal.catch(err => err));
+      expect(diagnostic).not.toContain(secret);
+      expect(diagnostic).not.toContain('untrusted.example');
     }
     const logs = inspect(appendLog.mock.calls, { depth: 8 });
     expect(logs).not.toContain(secret);
@@ -101,6 +111,35 @@ const originalAdapter = defaultHttpInstance.defaults.adapter;
 
 afterEach(() => {
   defaultHttpInstance.defaults.adapter = originalAdapter;
+});
+
+it('keeps the four permission subjects from a refused group membership check', async () => {
+  const im = createRestTestIM(true);
+  const subjects = ['im:chat:readonly', 'im:chat', 'im:chat.group_info:readonly', 'im:chat.members:read'];
+  defaultHttpInstance.defaults.adapter = async config => {
+    if (config.url?.endsWith('/tenant_access_token/internal')) {
+      return { config, data: { code: 0, tenant_access_token: 'fixture-token', expire: 3600 }, status: 200, statusText: 'OK', headers: {} };
+    }
+    expect(config.method).toBe('get');
+    expect(config.url).toContain('/open-apis/im/v1/chats/oc_fixture/members/is_in_chat');
+    const data = {
+      code: 99991672,
+      msg: 'One of these scopes is required. https://untrusted.example',
+      error: { permission_violations: subjects.map(subject => ({ type: 'action_scope_required', subject })) },
+    };
+    throw Object.assign(new Error('permission denied'), { response: { status: 400, data } });
+  };
+  try {
+    runInScope(im.scope, () => bindClient(credentials));
+    const request = im.callApi({ method: 'GET', path: '/open-apis/im/v1/chats/oc_fixture/members/is_in_chat' });
+    await expect(request).rejects.toMatchObject({
+      code: 99991672, httpStatus: 400, missingPermissions: subjects,
+      permissionApp: { service: 'feishu', appId: credentials.appId },
+    });
+    expect(inspect(await request.catch(error => error))).not.toContain('untrusted.example');
+  } finally {
+    await im.dispose();
+  }
 });
 
 it.each([
@@ -310,6 +349,67 @@ it('rejects a malformed token before reading history and recovers on the next re
     expect(historyBearers).toEqual(['Bearer ' + token, 'Bearer ' + token]);
     const diagnostics = inspect({ error, logs: appendLog.mock.calls }, { depth: null });
     for (const canary of [secret, rawBody, token]) expect(diagnostics).not.toContain(canary);
+  } finally {
+    await im.dispose();
+  }
+});
+
+it('enforces requestGuard assertCurrent and propagates abort signal to Feishu HTTP requests', async () => {
+  let valid = true;
+  const controller = new AbortController();
+  const secret = 'synthetic_guard_secret_canary';
+  const im = createFeishuIM({
+    secrets: { read: () => null, write: () => false, remove() {}, isAvailable: () => true },
+    ipc: { handle() {}, broadcast() {}, throwIpcError: () => { throw new Error('Unexpected IPC'); } },
+    paths: { feishuMediaDir: '' },
+    httpPostForm: async () => { throw new Error('Unexpected form request'); },
+  }, {
+    ipc: false,
+    redactRestErrors: true,
+    requestGuard: {
+      signal: controller.signal,
+      assertCurrent() {
+        controller.signal.throwIfAborted();
+        if (!valid) throw new Error('FEISHU_GUARD_EXPIRED');
+      },
+    },
+  });
+  let messages = 0;
+  let observedSignal: AbortSignal | undefined;
+  const inflightEntered = Promise.withResolvers<void>();
+  defaultHttpInstance.defaults.adapter = async config => {
+    const ok = (data: object) => ({ config, data, status: 200, statusText: 'OK', headers: {} });
+    const signal = config.signal as AbortSignal | undefined;
+    expect(signal).toBeDefined();
+    if (config.url?.endsWith('/tenant_access_token/internal')) {
+      return ok({ code: 0, tenant_access_token: 'fixture-guard-token', expire: 3600 });
+    }
+    messages += 1;
+    if (messages === 1) return ok({ code: 0, data: { message_id: 'om_first' } });
+    observedSignal = signal;
+    inflightEntered.resolve();
+    return new Promise((_resolve, reject) => {
+      signal?.addEventListener('abort', () => {
+        reject(Object.assign(new Error('canceled: ' + secret), { name: 'CanceledError', code: 'ERR_CANCELED', config }));
+      }, { once: true });
+    });
+  };
+  try {
+    runInScope(im.scope, () => bindClient({ ...credentials, appSecret: secret }));
+    await expect(im.sendText('ou_receiver', 'first')).resolves.toMatchObject({ messageId: 'om_first' });
+    valid = false;
+    await expect(im.sendText('ou_receiver', 'blocked')).rejects.toThrow('FEISHU_GUARD_EXPIRED');
+    expect(messages).toBe(1);
+    valid = true;
+    const inflight = im.sendText('ou_receiver', 'inflight');
+    await inflightEntered.promise;
+    controller.abort();
+    const abortError = await inflight.catch((err: unknown) => err);
+    expect(observedSignal?.aborted).toBe(true);
+    expect(abortError).toMatchObject({ code: 'ERR_CANCELED', message: 'Feishu platform request failed' });
+    expect(inspect(abortError, { depth: 8 })).not.toContain(secret);
+    await expect(im.sendText('ou_receiver', 'after-abort')).rejects.toThrow();
+    expect(messages).toBe(2);
   } finally {
     await im.dispose();
   }
