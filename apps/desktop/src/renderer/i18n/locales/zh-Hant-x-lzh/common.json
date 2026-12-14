@@ -6720,9 +6720,9 @@
         "title": "代操瀏覽器",
         "description": "Agent 專用之獨立瀏覽器，與君日常之 Chrome 兩不相擾",
         "toggleAria": "切換代操瀏覽器",
-        "toggleHint": "本案之瀏覽器設定，於本案 Agent 會話開啟或重啟時生效。",
+        "toggleHint": "本案之瀏覽器設定施於新開 Agent 會話，亦自動同步於本案支援熱同步之方行會話（方答之會話俟閒或下一輪生效）。",
         "userDefaultScopeHint": "此處所改，乃本機常例。欲改遙端專案之設定，須往該專案所在之機開啟設定。",
-        "userDefaultToggleHint": "更易瀏覽器常例，Cindy 待本機 Codex 閒時自動更新。原差事與對話紀錄悉存。Codex 重讀諸內置工具之設定，先從各案覆寫。Pi 等其餘 Agent 俟再啟之時從瀏覽器常例。",
+        "userDefaultToggleHint": "更易瀏覽器常例，Cindy 待本機 Codex 閒時自動更新。原差事與對話紀錄悉存。Codex 重讀諸內置工具之設定，先從各案覆寫。Pi 等其餘支援熱同步之 Agent 亦於閒時或下一輪自動同步瀏覽器常例。",
         "noProjectHint": "自案中差事開「規制」，可為該案開關代操瀏覽器。",
         "detected": "已偵得 {{browser}}",
         "snapDetected": "已偵得 Snap 版 {{browser}}。Snap 沙箱所限，獨立瀏覽器不得讀寫 Cindy 專用配置目錄；宜改用「側欄瀏覽器」，或裝原生之版（如 Google Chrome .deb 套件）。",
@@ -7013,7 +7013,7 @@
       "description": "設 Agent 會話之常例，或為指定之案另立覆寫。案之設定先於使用者常例。",
       "empty": "工具匣中空空，暫無可用者。",
       "toggleAria": "啟閉 {{name}} 之器",
-      "toggleHint": "Agent 會話新開或重啟，乃從此處之工具設定。",
+      "toggleHint": "新開 Agent 會話及支援熱同步之方行會話，皆自動同步此處之工具設定。",
       "loadFailed": "工具列表載入未成",
       "scopePicker": {
         "ariaLabel": "切換內建工具設定之範圍",
@@ -7029,8 +7029,8 @@
         "productTooltip": "沿用 Cindy 產品常例"
       },
       "toast": {
-        "enabled": "{{name}} 已啟 — 下次 Agent 會話生效",
-        "disabled": "{{name}} 已停 — 下次 Agent 會話生效",
+        "enabled": "{{name}} 已啟 — 新開及支援熱同步之方行 Agent 會話皆自動生效",
+        "disabled": "{{name}} 已停 — 新開及支援熱同步之方行 Agent 會話皆自動生效",
         "toggleFailed": "切換工具未成",
         "cannotModifyEssential": "{{name}} 乃根基之工具，不可關閉。"
       },
@@ -11387,7 +11387,7 @@
       "dialog": {
         "createTitle": "增 MCP 伺服器",
         "editTitle": "修 MCP 伺服器",
-        "desc": "僅支援遠端 http / sse 型 MCP。存後新開或重啟之 Agent 會話即可呼叫，方行之 Agent 會話不受影響。",
+        "desc": "僅支援遠端 http / sse 型 MCP。存後新開 Agent 會話即用之，支援熱同步之方行會話俟閒或下一輪自動同步。",
         "embeddedGuide": "助手為此差事啟 MCP 設定表。依供方所示，核已填之項，補其闕，乃存之。",
         "teammateDesc": "僅支援遠端 http / sse 型 MCP。存後同伴自納為己用，於此言談下一則訊息起即可用之，毋須新開差事。"
       },
@@ -11421,7 +11421,7 @@
       },
       "deleteConfirm": {
         "title": "刪 “{{name}}” 乎？",
-        "message": "刪之，則新開或重啟之 Agent 會話不再載此 MCP。",
+        "message": "刪之，則新開 Agent 會話不再載此 MCP，支援熱同步之方行會話俟閒或下一輪自動同步移除。",
         "confirm": "刪"
       },
       "duplicates": {
@@ -24571,6 +24571,7 @@
       "set": "目標已設，自此推進",
       "cleared": "目標已清"
     },
+    "wakeByMessage": "此端尚不可徑喚目標。發一言即可續行。",
     "wake": "喚醒目標",
     "networkResumeNotice": "網路已復，續推目標"
   },
@@ -27360,6 +27361,54 @@
     "packageReadyHint": "Cindy 法器或主題卷，可徑直納之"
   },
   "modelGroups": {
+    "alignment": {
+      "entry_other": "{{count}} 事可依新設調度 · 閱",
+      "title_other": "依新設調度 {{count}} 事",
+      "applyDescription": "施行後，各事自下條消息起易源。快取已逾期、對話短者先移，進行中的不動。",
+      "plannedTarget": "施行後 → {{target}}",
+      "pendingEntry_other": "{{count}} 事待換 · 閱",
+      "otherComputers_other": "不計他機之 {{count}} 事",
+      "pendingTitle": "待換諸事",
+      "pendingDescription_other": "尚有 {{count}} 事待換 · 次訊乃換",
+      "error": "未能調齊，請核新案而再試。",
+      "apply": "施行",
+      "cancel": "取消",
+      "undo": "撤回",
+      "close": "關閉",
+      "moveList": "擬移之事",
+      "pendingList": "待換之事",
+      "waiting": "候次訊",
+      "taskCount_other": "{{count}} 事",
+      "unchanged": "不移 {{count}} 事（{{reasons}}）",
+      "older_other": "較早的 {{count}} 事此次不調。",
+      "sourceUnknown": "此源不可用",
+      "reason": {
+        "cache-expired": "快取已逾期",
+        "shorter": "對話較短",
+        "account-only": "僅換帳號",
+        "recently-aligned": "近已移"
+      },
+      "stay": {
+        "context": "目標不容",
+        "unavailable": "目標不可用",
+        "engine": "引擎不同",
+        "running": "行中",
+        "at-target": "已在目標之源",
+        "pending": "已有換源之約",
+        "unassigned": "待分",
+        "not-needed": "無需移"
+      },
+      "unchangedCount": {
+        "context": "{{count}} 事：目標不容",
+        "unavailable": "{{count}} 事：目標不可用",
+        "engine": "{{count}} 事：引擎不同",
+        "running": "{{count}} 事：行中",
+        "at-target": "{{count}} 事：已在目標之源",
+        "pending": "{{count}} 事：已有換源之約",
+        "unassigned": "{{count}} 事：待分",
+        "not-needed": "{{count}} 事：無需移"
+      }
+    },
     "hideAccounts": "隱名籍",
     "hiddenAccountsHint": "名籍已隱，復顯可改徑。",
     "privateRoute": "徑 {{index}}",
@@ -27674,6 +27723,7 @@
       "deviceLoading": "方讀彼機之設…"
     },
     "turnSwitch": {
+      "alignment": "依路由之比，自 {{from}} 易至 {{to}}",
       "preflightUnavailable": "今源暫不可用或額已滿，發前自易他源",
       "sourceDisabled": "君於智慧路由閉 {{source}}，已自易他源",
       "sourceDisabledCredits": "君於智慧路由閉 {{source}}，已自易他源，今用 credits",

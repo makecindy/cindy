@@ -3712,6 +3712,10 @@ describe('makerChatStore text delta batching', () => {
     expect(input.retryLastError).not.toHaveBeenCalled();
     expect(input.persistTurnErrorDeferred).toHaveBeenCalledOnce();
     expect(makerChatStore.getSnapshot(SESSION_ID).error).toContain('LiteLLM_VerificationTokenTable');
+    expect(errorBannerLog).toHaveBeenCalledWith(
+      'SDK error surfaced to user',
+      expect.stringContaining('LiteLLM_VerificationTokenTable'),
+    );
   });
 
   it('deferred persist IPC 回执只绑定 persistId，写失败时离开视图也不清 live error', async () => {

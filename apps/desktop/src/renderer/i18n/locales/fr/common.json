@@ -6861,9 +6861,9 @@
         "title": "Automatisation du navigateur",
         "description": "Un navigateur dédié aux Agents, distinct de votre Chrome habituel",
         "toggleAria": "Activer ou désactiver l'automatisation du navigateur",
-        "toggleHint": "Le réglage du navigateur de ce projet s’applique au démarrage ou au redémarrage de ses sessions Agent.",
+        "toggleHint": "Le réglage du navigateur de ce projet s’applique aux nouvelles sessions Agent et se synchronise automatiquement avec les sessions en cours compatibles (les sessions occupées l’appliquent dès qu’elles sont inactives ou au tour suivant).",
         "userDefaultScopeHint": "Ce réglage modifie la valeur par défaut sur cet ordinateur. Pour modifier le réglage d’un projet distant, ouvre les paramètres sur l’ordinateur où le projet s’exécute.",
-        "userDefaultToggleHint": "Quand le réglage par défaut du navigateur change, Codex local se met à jour automatiquement dès qu’il est inactif. Vos tâches et l’historique du chat sont conservés. Codex recharge les réglages de tous les outils intégrés, en donnant la priorité à ceux du projet. Pi et les autres Agents appliquent le réglage par défaut du navigateur lors de leur prochain démarrage ou redémarrage.",
+        "userDefaultToggleHint": "Quand le réglage par défaut du navigateur change, Codex local se met à jour automatiquement dès qu’il est inactif. Vos tâches et l’historique du chat sont conservés. Codex recharge les réglages de tous les outils intégrés, en donnant la priorité à ceux du projet. Pi et les autres Agents compatibles synchronisent aussi automatiquement le réglage par défaut du navigateur lorsqu’ils sont inactifs ou au tour suivant.",
         "noProjectHint": "Ouvrez les Paramètres depuis une tâche de projet pour activer ou désactiver l'automatisation du navigateur pour ce projet.",
         "detected": "{{browser}} détecté",
         "snapDetected": "{{browser}} au format Snap détecté. Le bac à sable Snap empêche le navigateur autonome d’accéder au répertoire de profil de Cindy ; passez au navigateur de la barre latérale ou installez un paquet natif (comme Google Chrome .deb).",
@@ -7154,7 +7154,7 @@
       "description": "Définissez les réglages par défaut des outils ou adaptez-les à un projet. Les paramètres du projet sont prioritaires.",
       "empty": "Aucun outil disponible.",
       "toggleAria": "Activer/désactiver l'outil {{name}}",
-      "toggleHint": "Les sessions Agent nouvelles ou redémarrées utilisent ces réglages d’outils.",
+      "toggleHint": "Les nouvelles sessions Agent et les sessions en cours compatibles synchronisent automatiquement ces réglages d’outils.",
       "loadFailed": "Échec du chargement de la liste des outils",
       "scopePicker": {
         "ariaLabel": "Changer la portée des paramètres des outils intégrés",
@@ -7170,8 +7170,8 @@
         "productTooltip": "Hérité des valeurs par défaut du produit Cindy"
       },
       "toast": {
-        "enabled": "{{name}} activé : prend effet à la prochaine session",
-        "disabled": "{{name}} désactivé : prend effet à la prochaine session",
+        "enabled": "{{name}} activé : s’applique automatiquement aux sessions Agent nouvelles et compatibles en cours",
+        "disabled": "{{name}} désactivé : s’applique automatiquement aux sessions Agent nouvelles et compatibles en cours",
         "toggleFailed": "Échec du changement d'état de l'outil",
         "cannotModifyEssential": "{{name}} est un outil essentiel et ne peut pas être désactivé."
       },
@@ -11552,7 +11552,7 @@
       "dialog": {
         "createTitle": "Ajouter un serveur MCP",
         "editTitle": "Modifier le serveur MCP",
-        "desc": "MCP distant http / sse uniquement. Les nouvelles sessions peuvent l'appeler après l'enregistrement ; les sessions en cours ne sont pas affectées.",
+        "desc": "MCP distant http / sse uniquement. Après l’enregistrement, les nouvelles sessions Agent l’utilisent et les sessions en cours compatibles le synchronisent automatiquement dès qu’elles sont inactives ou au tour suivant.",
         "embeddedGuide": "Ton assistant a ouvert ce formulaire pour configurer MCP pour la tâche en cours. Suis les instructions du fournisseur de services pour vérifier les informations préremplies, compléter les champs manquants et enregistrer la configuration.",
         "teammateDesc": "MCP distant http / sse uniquement. Après l'enregistrement, votre ami l'ajoute à ses outils et peut l'utiliser dès le prochain message de cette conversation, sans nouvelle tâche."
       },
@@ -11586,7 +11586,7 @@
       },
       "deleteConfirm": {
         "title": "Supprimer « {{name}} » ?",
-        "message": "Les nouvelles sessions ne chargeront plus ce MCP.",
+        "message": "Après la suppression, les nouvelles sessions Agent ne chargeront plus ce MCP, et les sessions en cours compatibles synchronisent le retrait dès qu’elles sont inactives ou au tour suivant.",
         "confirm": "Supprimer"
       },
       "duplicates": {
@@ -24997,6 +24997,7 @@
       "set": "Objectif défini : travail en cours",
       "cleared": "Objectif effacé"
     },
+    "wakeByMessage": "Ce client ne peut pas réveiller l’objectif directement. Envoyez un message pour continuer.",
     "wake": "Réveiller l'objectif",
     "networkResumeNotice": "Réseau rétabli — reprise de l’objectif"
   },
@@ -27843,6 +27844,68 @@
     "packageReadyHint": "Paquet de plugin ou de thème Cindy prêt à installer."
   },
   "modelGroups": {
+    "alignment": {
+      "entry_many": "Tâches ajustables selon les nouveaux réglages : {{count}} · Voir",
+      "entry_one": "Tâches ajustables selon les nouveaux réglages : {{count}} · Voir",
+      "entry_other": "Tâches ajustables selon les nouveaux réglages : {{count}} · Voir",
+      "title_many": "Ajuster les tâches aux nouveaux réglages ({{count}})",
+      "title_one": "Ajuster les tâches aux nouveaux réglages ({{count}})",
+      "title_other": "Ajuster les tâches aux nouveaux réglages ({{count}})",
+      "applyDescription": "Une fois les changements appliqués, chaque tâche changera de source à son prochain message. Les caches expirés et les conversations courtes sont prioritaires. Les tâches en cours restent en place.",
+      "plannedTarget": "Après application → {{target}}",
+      "pendingEntry_many": "Changements en attente : {{count}} · Voir",
+      "pendingEntry_one": "Changements en attente : {{count}} · Voir",
+      "pendingEntry_other": "Changements en attente : {{count}} · Voir",
+      "otherComputers_other": "Hors {{count}} tâches sur d’autres ordinateurs",
+      "otherComputers_many": "Hors {{count}} tâches sur d’autres ordinateurs",
+      "otherComputers_one": "Hors {{count}} tâche sur un autre ordinateur",
+      "pendingTitle": "Changements de source en attente",
+      "pendingDescription_many": "Changements en attente : {{count}} · Au prochain message de chaque tâche",
+      "pendingDescription_one": "Changements en attente : {{count}} · Au prochain message de chaque tâche",
+      "pendingDescription_other": "Changements en attente : {{count}} · Au prochain message de chaque tâche",
+      "error": "Impossible de mettre à jour l’alignement. Vérifiez le plan actuel, puis réessayez.",
+      "apply": "Appliquer l’alignement",
+      "cancel": "Annuler",
+      "undo": "Retirer l’alignement",
+      "close": "Fermer",
+      "moveList": "Tâches à déplacer",
+      "pendingList": "Tâches en attente de changement",
+      "waiting": "En attente du prochain message",
+      "taskCount_many": "{{count}} tâches",
+      "taskCount_one": "{{count}} tâche",
+      "taskCount_other": "{{count}} tâches",
+      "unchanged": "Sans changement : {{count}} ({{reasons}})",
+      "older_many": "Tâches plus anciennes laissées en place : {{count}}.",
+      "older_one": "Tâches plus anciennes laissées en place : {{count}}.",
+      "older_other": "Tâches plus anciennes laissées en place : {{count}}.",
+      "sourceUnknown": "Source indisponible",
+      "reason": {
+        "cache-expired": "Cache expiré",
+        "shorter": "Conversation plus courte",
+        "account-only": "Changement de compte uniquement",
+        "recently-aligned": "Déplacement récent"
+      },
+      "stay": {
+        "context": "Fenêtre cible trop petite",
+        "unavailable": "Cible indisponible",
+        "engine": "Moteur différent",
+        "running": "En cours",
+        "at-target": "Déjà sur la source cible",
+        "pending": "Changement déjà prévu",
+        "unassigned": "Non attribué",
+        "not-needed": "Aucun changement nécessaire"
+      },
+      "unchangedCount": {
+        "context": "{{count}}: Fenêtre cible trop petite",
+        "unavailable": "{{count}}: Cible indisponible",
+        "engine": "{{count}}: Moteur différent",
+        "running": "{{count}}: En cours",
+        "at-target": "{{count}}: Déjà sur la source cible",
+        "pending": "{{count}}: Changement déjà prévu",
+        "unassigned": "{{count}}: Non attribué",
+        "not-needed": "{{count}}: Aucun changement nécessaire"
+      }
+    },
     "hideAccounts": "Masquer les infos du compte",
     "hiddenAccountsHint": "Les infos du compte sont masquées. Désactivez cette option pour modifier les routes.",
     "privateRoute": "Route {{index}}",
@@ -28170,6 +28233,7 @@
       "deviceLoading": "Lecture des réglages de cet ordinateur…"
     },
     "turnSwitch": {
+      "alignment": "Passage de {{from}} à {{to}} pour ajuster la répartition de la route",
       "preflightUnavailable": "Source actuelle indisponible ou quota épuisé ; bascule avant envoi",
       "sourceDisabled": "Vous avez désactivé {{source}} dans le Routage intelligent ; passage automatique à une autre source",
       "sourceDisabledCredits": "Vous avez désactivé {{source}} dans le Routage intelligent ; passage automatique à une autre source. Cette fois, des crédits sont utilisés",

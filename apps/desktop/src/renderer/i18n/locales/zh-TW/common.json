@@ -6720,9 +6720,9 @@
         "title": "自動操作瀏覽器",
         "description": "一個 Agent 專用的獨立瀏覽器，與你日常的 Chrome 互不影響",
         "toggleAria": "切換瀏覽器自動化",
-        "toggleHint": "此專案的瀏覽器設定在該專案的 Agent 會話啟動或重新啟動時生效。",
+        "toggleHint": "此專案的瀏覽器設定適用於新建 Agent 會話，並會自動同步至該專案支援熱同步的執行中會話（正在回覆的會話會在閒置或下一輪時生效）。",
         "userDefaultScopeHint": "這裡修改的是本機預設值。若要修改遠端專案的設定，請在專案所在的電腦開啟設定。",
-        "userDefaultToggleHint": "變更瀏覽器預設值後，Cindy 會在本機 Codex 閒置時自動重新載入。原任務和對話記錄會保留。Codex 會重新讀取所有內建工具設定，並優先採用專案覆蓋。Pi 等其他 Agent 在下次啟動或重新啟動時採用瀏覽器預設值。",
+        "userDefaultToggleHint": "變更瀏覽器預設值後，Cindy 會在本機 Codex 閒置時自動重新載入。原任務和對話記錄會保留。Codex 會重新讀取所有內建工具設定，並優先採用專案覆蓋。Pi 等其他支援的 Agent 也會在閒置或下一輪時自動同步瀏覽器預設值。",
         "noProjectHint": "從專案任務中開啟「設定」可針對該專案開關瀏覽器自動化。",
         "detected": "已偵測到 {{browser}}",
         "snapDetected": "偵測到 Snap 版 {{browser}}。Snap 沙箱會限制獨立瀏覽器讀寫 Cindy 專用設定目錄；建議改用「側邊欄瀏覽器」，或安裝原生版本（如 Google Chrome .deb 套件）。",
@@ -7013,7 +7013,7 @@
       "description": "設定 Agent 會話預設值，或為指定專案新增覆蓋。專案設定優先於使用者預設值。",
       "empty": "暫無可用的工具。",
       "toggleAria": "切換 {{name}} 工具",
-      "toggleHint": "新建或重新啟動的 Agent 會話會採用這裡的工具設定。",
+      "toggleHint": "新建 Agent 會話與支援熱同步的執行中會話會自動同步這裡的工具設定。",
       "loadFailed": "載入工具列表失敗",
       "scopePicker": {
         "ariaLabel": "切換內建工具設定的作用域",
@@ -7029,8 +7029,8 @@
         "productTooltip": "沿用 Cindy 產品預設值"
       },
       "toast": {
-        "enabled": "{{name}} 已啟用 — 下次 Agent 會話生效",
-        "disabled": "{{name}} 已停用 — 下次 Agent 會話生效",
+        "enabled": "{{name}} 已啟用 — 新建及支援熱同步的執行中 Agent 會話皆會自動生效",
+        "disabled": "{{name}} 已停用 — 新建及支援熱同步的執行中 Agent 會話皆會自動生效",
         "toggleFailed": "切換工具失敗",
         "cannotModifyEssential": "{{name}} 是基礎設施工具，不可關閉。"
       },
@@ -11387,7 +11387,7 @@
       "dialog": {
         "createTitle": "新增 MCP 伺服器",
         "editTitle": "編輯 MCP 伺服器",
-        "desc": "僅支援遠端 http / sse 型 MCP。儲存後新建或重啟的 Agent 會話即可呼叫，正在執行的 Agent 會話不受影響。",
+        "desc": "僅支援遠端 http / sse 型 MCP。儲存後新建 Agent 會話即可使用，支援熱同步的執行中會話會在閒置或下一輪時自動同步。",
         "embeddedGuide": "助手為目前的任務開啟了 MCP 設定表單。請依照服務供應商的說明核對已填資訊，補齊缺少的欄位，再儲存設定。",
         "teammateDesc": "僅支援遠端 http / sse 型 MCP。儲存後夥伴會把它加入自己的工具，在本對話的下一則訊息起即可使用，無需新建任務。"
       },
@@ -11421,7 +11421,7 @@
       },
       "deleteConfirm": {
         "title": "刪除「{{name}}」？",
-        "message": "刪除後新建或重啟的 Agent 會話將不再載入該 MCP。",
+        "message": "刪除後，新建 Agent 會話將不再載入該 MCP，支援熱同步的執行中會話會在閒置或下一輪時自動同步移除。",
         "confirm": "刪除"
       },
       "duplicates": {
@@ -24571,6 +24571,7 @@
       "set": "目標已設定，開始自動推進",
       "cleared": "目標已清除"
     },
+    "wakeByMessage": "目前的用戶端暫不支援直接喚醒。傳送一則訊息即可繼續。",
     "wake": "喚醒目標",
     "networkResumeNotice": "網路已恢復，繼續推進目標"
   },
@@ -27360,6 +27361,54 @@
     "packageReadyHint": "Cindy 插件或主題套件，可直接安裝"
   },
   "modelGroups": {
+    "alignment": {
+      "entry_other": "{{count}} 個任務可依新設定調整 · 查看",
+      "title_other": "依新設定調整 {{count}} 個任務",
+      "applyDescription": "套用後，各任務從下一則訊息起更換來源。優先移動快取已過期或對話較短的任務，執行中的任務維持原樣。",
+      "plannedTarget": "套用後 → {{target}}",
+      "pendingEntry_other": "{{count}} 個任務待換 · 查看",
+      "otherComputers_other": "不含其他電腦上的 {{count}} 個任務",
+      "pendingTitle": "待換任務",
+      "pendingDescription_other": "還有 {{count}} 個任務待換 · 每個任務下一則訊息時才換",
+      "error": "無法更新對齊。請核對最新方案後再試。",
+      "apply": "套用",
+      "cancel": "取消",
+      "undo": "復原",
+      "close": "關閉",
+      "moveList": "要移動的任務",
+      "pendingList": "待換的任務",
+      "waiting": "等待下一則訊息",
+      "taskCount_other": "{{count}} 個",
+      "unchanged": "不移動的 {{count}} 個（{{reasons}}）",
+      "older_other": "較早的 {{count}} 個任務這次不調整。",
+      "sourceUnknown": "來源已無法使用",
+      "reason": {
+        "cache-expired": "快取已過期",
+        "shorter": "對話較短",
+        "account-only": "只換帳號",
+        "recently-aligned": "最近已調整"
+      },
+      "stay": {
+        "context": "目標來源放不下",
+        "unavailable": "目標來源無法使用",
+        "engine": "不能跨引擎移動",
+        "running": "執行中",
+        "at-target": "已在目標來源",
+        "pending": "已有換源安排",
+        "unassigned": "待分配",
+        "not-needed": "這次不需要移動"
+      },
+      "unchangedCount": {
+        "context": "{{count}} 個：目標來源放不下",
+        "unavailable": "{{count}} 個：目標來源無法使用",
+        "engine": "{{count}} 個：不能跨引擎移動",
+        "running": "{{count}} 個：執行中",
+        "at-target": "{{count}} 個：已在目標來源",
+        "pending": "{{count}} 個：已有換源安排",
+        "unassigned": "{{count}} 個：待分配",
+        "not-needed": "{{count}} 個：這次不需要移動"
+      }
+    },
     "hideAccounts": "隱藏帳號資訊",
     "hiddenAccountsHint": "帳號資訊已隱藏。關閉開關後即可編輯路由。",
     "privateRoute": "路由 {{index}}",
@@ -27669,6 +27718,7 @@
       "deviceLoading": "正在讀取那台電腦的設定…"
     },
     "turnSwitch": {
+      "alignment": "按路由比例調整，從 {{from}} 換到 {{to}}",
       "preflightUnavailable": "目前來源暫不可用或配額已滿，傳送前自動切換",
       "sourceDisabled": "你在智慧路由裡關掉了 {{source}}，已自動換來源",
       "sourceDisabledCredits": "你在智慧路由裡關掉了 {{source}}，已自動換來源，這次用的是 credits",
