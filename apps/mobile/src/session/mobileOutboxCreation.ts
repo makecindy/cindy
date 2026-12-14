@@ -17,6 +17,7 @@ import type { DurableOutboxRecord } from './durableOutbox';
 import {
   applyHostModelGroupResult,
   applyHostModelGroupRoute,
+  bindHostModelGroupSession,
   buildHostModelGroupRouteNote,
   hostModelGroupUnavailableText,
   resolveHostModelGroup,
@@ -69,6 +70,7 @@ export interface MobileOutboxCreationDeps {
   confirmAgentAuth?: typeof confirmNewSessionAgentAuth;
   getCachedCapabilities?: typeof getCachedAgentCapabilities;
   resolveModelGroup?: typeof resolveHostModelGroup;
+  bindModelGroupSession?: typeof bindHostModelGroupSession;
   applyModelGroupResult?: typeof applyHostModelGroupResult;
   enableOrca?: typeof enableOrcaTeam;
   rememberOrcaFailure?: typeof rememberOrcaStartFailure;
@@ -84,6 +86,7 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
   const confirmAgentAuth = deps.confirmAgentAuth ?? confirmNewSessionAgentAuth;
   const getCachedCapabilities = deps.getCachedCapabilities ?? getCachedAgentCapabilities;
   const resolveModelGroup = deps.resolveModelGroup ?? resolveHostModelGroup;
+  const bindModelGroupSession = deps.bindModelGroupSession ?? bindHostModelGroupSession;
   const applyModelGroupResult = deps.applyModelGroupResult ?? applyHostModelGroupResult;
   const enableOrca = deps.enableOrca ?? enableOrcaTeam;
   const rememberOrcaFailure = deps.rememberOrcaFailure ?? rememberOrcaStartFailure;
@@ -407,6 +410,28 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
 
     if (!deps.canRun(currentRecord) || deps.hidden(currentRecord)) return false;
 
+    const latestModelRoute = currentRecord.creation?.modelRoute;
+    if (latestModelRoute?.resolvedResult?.outcome === 'routed' && !latestModelRoute.applied) {
+      const prebound = await bindModelGroupSession(
+        host,
+        currentRecord.item.sessionId,
+        latestModelRoute.routeId,
+        latestModelRoute.resolvedResult,
+        {
+          ...(latestModelRoute.taskEffort
+            ? { taskEffort: true, taskEffortLevel: latestModelRoute.taskEffort }
+            : {}),
+          throwOnError: isAutoRecoveringRemoteError,
+        },
+      );
+      if (prebound && !latestModelRoute.prebound) {
+        await persistCreation({
+          modelRoute: { ...latestModelRoute, prebound: true },
+        });
+      }
+      if (!deps.canRun(currentRecord) || deps.hidden(currentRecord)) return false;
+    }
+
     const deferRuntimeStart = shouldDeferDialogueRuntimeStart(effectiveDraft);
     const epochBeforeCreate = deps.connectionEpochFor(currentRecord.deviceId);
     const projectDir = currentRecord.creation?.worktree?.fallbackToBaseDir
@@ -484,6 +509,7 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
           ...(modelRoute.taskEffort
             ? { taskEffort: true, taskEffortLevel: modelRoute.taskEffort }
             : {}),
+          ...(modelRoute.prebound ? { skipBind: true } : {}),
           throwOnError: isAutoRecoveringRemoteError,
         },
       );
