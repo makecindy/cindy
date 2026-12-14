@@ -48,45 +48,54 @@ function useNativeCycle(enabled: boolean, duration: number) {
 const SWEEP_BANDS = [{ share: 0.42, opacity: 0.4 }, { share: 0.28, opacity: 0.5 }, { share: 0.14, opacity: 1 }] as const;
 const SWEEP_INPUT = [0, 0.6, 1];
 
-export function WorkStepText({ live, style, numberOfLines, boxStyle, children }: {
-  live: boolean;
+type WorkStepLabel = {
   style: StyleProp<TextStyle>;
   numberOfLines?: number;
-  boxStyle?: StyleProp<ViewStyle>;
   children: ReactNode;
+};
+
+export function WorkStepText({ live, style, numberOfLines, boxStyle, children }: WorkStepLabel & {
+  live: boolean;
+  boxStyle?: StyleProp<ViewStyle>;
 }) {
   const { colors } = useTheme();
+  const [motion, setMotion] = useState(false);
+  const color = live ? (motion ? colors.textSecondary : colors.textPrimary) : undefined;
+  return (
+    <View style={boxStyle}>
+      <Text numberOfLines={numberOfLines} style={[style, color !== undefined && { color }]}>{children}</Text>
+      {live && <WorkStepSweep style={style} numberOfLines={numberOfLines} onMotion={setMotion}>{children}</WorkStepSweep>}
+    </View>
+  );
+}
+
+function WorkStepSweep({ style, numberOfLines, children, onMotion }: WorkStepLabel & { onMotion: (motion: boolean) => void }) {
+  const { colors } = useTheme();
   const motion = useWorkMotion();
+  useLayoutEffect(() => onMotion(motion), [motion, onMotion]);
   const [width, setWidth] = useState(0);
-  const tone = live && motion;
-  const animate = live && motion && width > 0;
+  const animate = motion && width > 0;
   const progress = useNativeCycle(animate, motionDuration.workStepSweep);
-  const color = live ? (tone ? colors.textSecondary : colors.textPrimary) : undefined;
   const lead = width * SWEEP_BANDS[0].share / 2;
   return (
-    <View style={boxStyle} onLayout={(event) => setWidth(Math.round(event.nativeEvent.layout.width))}>
-      <Text numberOfLines={numberOfLines} style={[style, color !== undefined && { color }]}>{children}</Text>
-      {animate && (
-        <View pointerEvents="none" accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
-          style={StyleSheet.absoluteFill}>
-          {SWEEP_BANDS.map(({ share, opacity }) => {
-            const band = width * share;
-            const from = -lead - band / 2;
-            const to = width + lead - band / 2;
-            return (
-              <Animated.View key={share} style={[styles.sweepWindow, { width: band, opacity, transform: [
-                { translateX: progress.interpolate({ inputRange: SWEEP_INPUT, outputRange: [from, to, to] }) },
-              ] }]}>
-                <Animated.View style={{ width, transform: [
-                  { translateX: progress.interpolate({ inputRange: SWEEP_INPUT, outputRange: [-from, -to, -to] }) },
-                ] }}>
-                  <Text numberOfLines={numberOfLines} style={[style, { color: colors.textPrimary }]}>{children}</Text>
-                </Animated.View>
-              </Animated.View>
-            );
-          })}
-        </View>
-      )}
+    <View pointerEvents="none" accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
+      style={StyleSheet.absoluteFill} onLayout={(event) => setWidth(Math.round(event.nativeEvent.layout.width))}>
+      {animate && SWEEP_BANDS.map(({ share, opacity }) => {
+        const band = width * share;
+        const from = -lead - band / 2;
+        const to = width + lead - band / 2;
+        return (
+          <Animated.View key={share} style={[styles.sweepWindow, { width: band, opacity, transform: [
+            { translateX: progress.interpolate({ inputRange: SWEEP_INPUT, outputRange: [from, to, to] }) },
+          ] }]}>
+            <Animated.View style={{ width, transform: [
+              { translateX: progress.interpolate({ inputRange: SWEEP_INPUT, outputRange: [-from, -to, -to] }) },
+            ] }}>
+              <Text numberOfLines={numberOfLines} style={[style, { color: colors.textPrimary }]}>{children}</Text>
+            </Animated.View>
+          </Animated.View>
+        );
+      })}
     </View>
   );
 }
