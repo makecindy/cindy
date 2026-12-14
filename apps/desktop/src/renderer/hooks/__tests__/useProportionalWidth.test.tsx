@@ -119,6 +119,28 @@ describe('useProportionalWidth resize hot path', () => {
     expect(renders).toBe(renderCountAfterBreakpoint);
   });
 
+  it('saves and resets selection menu placement independently of the layout width', () => {
+    localStorage.setItem('chat.selectionMenuPlacement', 'unknown');
+    localStorage.setItem('chat.layoutWidthPercent', '80');
+    let controls: ReturnType<typeof useChatLayoutPreference>;
+    function Harness() {
+      controls = useChatLayoutPreference();
+      return <span>{controls.selectionMenuPlacement}</span>;
+    }
+    const { container, unmount } = render(<Harness />);
+    expect(container.textContent).toBe('auto');
+    act(() => controls.setSelectionMenuPlacement('below'));
+    expect(container.textContent).toBe('below');
+    expect(localStorage.getItem('chat.selectionMenuPlacement')).toBe('below');
+    unmount();
+    const next = render(<Harness />);
+    expect(next.container.textContent).toBe('below');
+    act(() => controls.setSelectionMenuPlacement('auto'));
+    expect(next.container.textContent).toBe('auto');
+    expect(localStorage.getItem('chat.selectionMenuPlacement')).toBeNull();
+    expect(localStorage.getItem('chat.layoutWidthPercent')).toBe('80');
+  });
+
   it('applies the live wide preference, bounds narrow panes and falls back from invalid saved ratios', () => {
     measuredWidth = 1600;
     localStorage.setItem('chat.layoutMode', 'wide');
