@@ -5286,8 +5286,14 @@ export const remoteSessionStore = {
     sessionId: string,
     projection: unknown,
     expectedEpoch: number,
-    options: { expectedRemoteEpoch?: number; acceptedClientId?: string; source?: QueueProjectionSource } = {},
+    options: {
+      expectedRemoteEpoch?: number;
+      expectedDeviceId?: string;
+      acceptedClientId?: string;
+      source?: QueueProjectionSource;
+    } = {},
   ): boolean {
+    if (!sessionStateWriteAllowed(sessionId, options.expectedDeviceId)) return false;
     const { expectedRemoteEpoch, acceptedClientId, source } = options;
     const remoteEpoch = inputProjectionRemoteEpochs.get(sessionId) ?? inputProjectionRemoteEpochFloor;
     const currentEpoch = inputProjectionAuthorityEpochs.get(sessionId) ?? inputProjectionAuthorityEpochFloor;
