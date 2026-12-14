@@ -2958,6 +2958,7 @@ function BotGroupTimelineItem({
   }
   if (topicCard) {
     const replyCount = message.replyCount ?? 0;
+    const replyCountLabel = replyCount > 0 ? t('groupChat.thread.replyCount', { count: replyCount }) : undefined;
     return <GroupMessageOriginal highlighted={highlighted} style={styles.topicCardRow} testID="botGroup.topicCard" messageId={message.id}>
       {authorAvatar}
       <View style={styles.topicCardColumn}>
@@ -3003,15 +3004,16 @@ function BotGroupTimelineItem({
           {footer ? <View style={styles.topicCardReactions}>{footer}</View> : null}
           {onOpenTopicCard ? <Pressable
             accessibilityRole="button"
-            accessibilityLabel={replyCount > 0 ? t('groupChat.thread.open', { count: replyCount }) : t('groupChat.topicCard.replyTopic')}
+            accessibilityLabel={replyCount > 0 ? t('groupChat.thread.open') : t('groupChat.topicCard.replyTopic')}
+            accessibilityValue={replyCountLabel ? { text: replyCountLabel } : undefined}
             onPress={onOpenTopicCard}
-            style={({ pressed }) => [styles.topicCardFooter, pressed && styles.topicCardFooterPressed]}
+            style={({ pressed }) => [styles.topicCardFooter, replyCount > 0 && styles.topicCardFooterWithReplies, pressed && styles.topicCardFooterPressed]}
             testID="botGroup.topicCard.replyBar"
           >
             <View style={styles.topicCardFooterLeft}>
               <MessageSquare size={iconSize.sm} color={colors.textTertiary} strokeWidth={iconStroke.regular} />
               <Text style={replyCount > 0 ? styles.topicCardFooterCount : styles.topicCardFooterLabel}>
-                {replyCount > 0 ? t('groupChat.thread.replies', { count: replyCount }) : t('groupChat.topicCard.replyTopic')}
+                {replyCountLabel ?? t('groupChat.topicCard.replyTopic')}
               </Text>
             </View>
             {replyCount > 0 ? <View style={styles.topicCardFooterRight}>
@@ -3219,12 +3221,13 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   topicCardCollapseText: { color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.medium },
   topicCardReactions: { paddingHorizontal: spacing.md },
   topicCardFooter: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 44, paddingHorizontal: spacing.md, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
+  topicCardFooterWithReplies: { flexWrap: 'wrap', columnGap: spacing.sm, rowGap: spacing.xs, paddingVertical: spacing.xs },
   topicCardFooterPressed: { backgroundColor: colors.surfaceChip },
   topicCardFooterLeft: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, flexShrink: 1 },
-  topicCardFooterRight: { flexDirection: 'row', alignItems: 'center', gap: 2, flexShrink: 0 },
-  topicCardFooterCount: { color: colors.textPrimary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.semibold, fontVariant: ['tabular-nums'] },
-  topicCardFooterLabel: { color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
-  topicCardFooterAction: { color: colors.textTertiary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
+  topicCardFooterRight: { flexDirection: 'row', alignItems: 'center', gap: 2, marginStart: 'auto', flexShrink: 1 },
+  topicCardFooterCount: { flexShrink: 1, color: colors.textPrimary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.semibold, fontVariant: ['tabular-nums'] },
+  topicCardFooterLabel: { flexShrink: 1, color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
+  topicCardFooterAction: { flexShrink: 1, color: colors.textTertiary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
   userBubble: { ...messageBubbleBase, ...userMessageBubble(colors) },
   userBubbleCompact: compactMessageBubble,
   botBlock: { gap: spacing.xs },
