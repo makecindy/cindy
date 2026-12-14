@@ -389,20 +389,22 @@ export function unbindClient(): void {
 interface LaneAnchorState {
   queue: string[];
   held: string | null;
+  topicRootId?: string;
   heldOpenerTrigger?: string;
   quotedHeld: boolean;
   inThreadReply: boolean;
 }
 
 
-export function pushReplyAnchor(laneUserId: string, messageId: string): void {
-  const state = S().laneAnchors.get(laneUserId) ?? {
+export function pushReplyAnchor(laneUserId: string, messageId: string, topicRootId?: string): void {
+  const state: LaneAnchorState = S().laneAnchors.get(laneUserId) ?? {
     queue: [],
     held: null,
     quotedHeld: false,
     inThreadReply: false,
   };
   state.queue.push(messageId);
+  if (topicRootId) state.topicRootId = topicRootId;
   S().laneAnchors.set(laneUserId, state);
 }
 
@@ -789,66 +791,12 @@ interface GroupTopicMessage {
   deleted?: boolean;
 }
 
-function matchesGroupTopic(message: GroupTopicMessage, chatId: string, threadId?: string): boolean {
-  return !message.deleted && message.chat_id === chatId && isFeishuMessageId(message.message_id) &&
-    isFeishuTopicId(message.thread_id) && (threadId === undefined || message.thread_id === threadId);
-}
-
-export async function readGroupTopicThreadId(
-  chatId: string, messageId: string, reply?: { rootId?: string; parentId?: string },
-): Promise<string | undefined> {
-  const hintId = reply?.rootId ?? reply?.parentId;
-  if (!isFeishuMessageId(messageId) || (reply && !isFeishuMessageId(hintId))) return;
-  const client = ensureClient();
-  const epoch = S().accountEpoch;
-  const deadline = new AbortController();
-  const current = () => !deadline.signal.aborted && client === S().client && epoch === S().accountEpoch;
-  const matches = (item: GroupTopicMessage, id: string) =>
-    !item.deleted && item.message_id === id && item.chat_id === chatId;
-  const get = async (id: string) => {
-    if (!current()) return;
-    const res = await client.request<{ code?: number; data?: { items?: GroupTopicMessage[] } }>({
-      method: 'GET', url: 'open-apis/im/v1/messages/' + encodeURIComponent(id), signal: deadline.signal,
-    });
-    return current() && res.code === 0 ? res.data?.items?.[0] : undefined;
-  };
-  const lookup = async () => {
-    const message = await get(messageId).catch(() => undefined);
-    if (!current() || (message && !matches(message, messageId))) return;
-    if (message?.root_id && reply?.rootId && message.root_id !== reply.rootId) return;
-    if (isFeishuTopicId(message?.thread_id)) return message.thread_id;
-    if (!reply) return;
-    const rootId = message?.root_id || reply?.rootId;
-    const candidate = rootId || hintId;
-    if (!isFeishuMessageId(candidate) || candidate === messageId) return;
-    const hint = await get(candidate);
-    if (!current() || !hint || !matches(hint, candidate) || !isFeishuTopicId(hint.thread_id)) return;
-    const threadId = hint.thread_id;
-    if (message?.thread_id && message.thread_id !== threadId) return;
-    const listed = await client.request<{ code?: number; data?: { items?: GroupTopicMessage[] } }>({
-      method: 'GET', url: 'open-apis/im/v1/messages',
-      params: { container_id_type: 'thread', container_id: threadId, page_size: 50, sort_type: 'ByCreateTimeDesc' },
-      signal: deadline.signal,
-    });
-    if (!current() || listed.code !== 0) return;
-    const match = listed.data?.items?.find(item => matches(item, messageId) &&
-      (!item.thread_id || item.thread_id === threadId) && (!rootId || !item.root_id || item.root_id === rootId));
-    return match ? threadId : undefined;
-  };
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<undefined>(resolve => {
-    timer = setTimeout(() => { deadline.abort(); resolve(undefined); }, 3000);
-  });
-  try {
-    return await Promise.race([lookup().catch(() => undefined), timeout]);
-  } finally { clearTimeout(timer); }
-}
-
 export async function resolveGroupTopicReplyAnchor(
   userId: string, assertCurrent?: () => void | Promise<void>,
 ): Promise<string | undefined> {
   const lane = decodeLaneUserId(userId);
-  if (!lane || !isFeishuTopicId(lane.threadId)) return;
+  const rootId = S().laneAnchors.get(userId)?.topicRootId;
+  if (!lane || !isFeishuTopicId(lane.threadId) || !isFeishuMessageId(rootId)) return;
   const client = ensureClient();
   const epoch = S().accountEpoch;
   const current = async () => {
@@ -856,22 +804,16 @@ export async function resolveGroupTopicReplyAnchor(
     await assertCurrent?.();
     if (client !== S().client || epoch !== S().accountEpoch) throw new Error('CARD_ROUTE_CHANGED');
   };
-  const anchors = S().laneAnchors.get(userId);
-  const candidate = anchors?.queue.at(-1) ?? anchors?.held;
-  if (candidate && isFeishuMessageId(candidate)) {
-    await current();
-    const threadId = await readGroupTopicThreadId(lane.chatId, candidate).catch(() => undefined);
-    await current();
-    if (threadId === lane.threadId) return candidate;
-  }
-
   await current();
-  const res = await client.im.v1.message.list({
-    params: { container_id_type: 'thread', container_id: lane.threadId, sort_type: 'ByCreateTimeDesc', page_size: 50 },
+  const signal = AbortSignal.timeout(3000);
+  const res = await client.request<{ code?: number; data?: { items?: GroupTopicMessage[] } }>({
+    method: 'GET', url: 'open-apis/im/v1/messages/' + encodeURIComponent(rootId), signal,
   }).catch(() => undefined);
   await current();
-  if (res?.code !== 0) return;
-  return res.data?.items?.find(message => matchesGroupTopic(message, lane.chatId, lane.threadId))?.message_id;
+  if (signal.aborted || res?.code !== 0) return;
+  const root = res.data?.items?.[0];
+  if (root && !root.deleted && root.message_id === rootId && root.chat_id === lane.chatId &&
+    root.thread_id === lane.threadId && (!root.root_id || root.root_id === rootId)) return rootId;
 }
 
 async function requireSendTarget(userId: string, opts?: { advanceRound?: boolean; threadTs?: string; replyTo?: ReplyPin }): Promise<SendTarget> {

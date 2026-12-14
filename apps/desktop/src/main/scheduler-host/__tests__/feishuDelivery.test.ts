@@ -393,12 +393,13 @@ it('sends a desktop-bound plan to the personal topic and refuses to widen the ta
   expect(posts.every(call => call.path === '/open-apis/im/v1/messages/om_anchor/reply')).toBe(true);
   runId = 'another';
   native.mockClear();
-  resolveGroupTopicReplyAnchor.mockResolvedValue(undefined);
+  resolveGroupTopicReplyAnchor.mockClear().mockResolvedValue(undefined);
   const missing = await begin();
   try {
     await expect(runFeishuCard(card, host)).rejects.toThrow('CARD_SCHEDULE_TOPIC_UNAVAILABLE');
     expect(await missing.finish('fallback')).toContain('原飞书对话已不可用');
     expect(readRunDeliveries()(runId)).toEqual({ card: 'BOUND_SCOPE_UNAVAILABLE' });
   } finally { missing.release(); }
+  expect(resolveGroupTopicReplyAnchor).toHaveBeenCalledExactlyOnceWith('g/oc_group/omt_topic', expect.any(Function));
   expect(native).toHaveBeenCalledExactlyOnceWith({ method: 'GET', path: '/open-apis/im/v1/chats/oc_group/members/is_in_chat' });
 });
