@@ -14,6 +14,8 @@ describe('scheduled model selection diagnostic', () => {
     ['model_alias', 'provider_alias'],
     ['hf_model', 'provider_hf_alias'],
     ['model.alias.v1', 'provider.alias.v1'],
+    ['npm_fixture', 'glpat-fixture'],
+    ['sk_live_fixture', 'rk_test_fixture'],
   ])('shows the model %s and its runtime source %s', (model, source) => {
     expect(formatScheduledModelSelectionFailure(model, source, 'superseded')).toBe(
       `${prefix} (model: ${model}, source: ${source}; reason: the selection was superseded)`,
@@ -79,6 +81,37 @@ describe('scheduled model selection diagnostic', () => {
         `${prefix} (model: model.alias.v1, source: [redacted]; reason: model switch failed)`,
       );
     }
+  });
+
+  it.each([
+    ['npm', 'npm_' + 'X'.repeat(36)],
+    ['GitLab', 'glpat-' + 'X'.repeat(20)],
+    ['Stripe secret', 'sk_live_' + 'X'.repeat(24)],
+    ['Stripe restricted', 'rk_test_' + 'X'.repeat(16)],
+  ])('redacts %s credentials in both diagnostic fields', (_family, credential) => {
+    for (const label of [credential, `alias.${credential}`]) {
+      expect(formatScheduledModelSelectionFailure(label, 'source.alias', 'switch-failed')).toBe(
+        `${prefix} (model: [redacted], source: source.alias; reason: model switch failed)`,
+      );
+      expect(formatScheduledModelSelectionFailure('model.alias', label, 'switch-failed')).toBe(
+        `${prefix} (model: model.alias, source: [redacted]; reason: model switch failed)`,
+      );
+    }
+  });
+
+  it('redacts an encrypted JWT with an empty key segment in both fields', () => {
+    const header = Buffer.from('{"alg":"dir","enc":"A128GCM"}').toString('base64url');
+    const iv = Buffer.alloc(12, 1).toString('base64url');
+    const ciphertext = Buffer.alloc(11, 2).toString('base64url');
+    const tag = Buffer.alloc(16, 3).toString('base64url');
+    const token = [header, '', iv, ciphertext, tag].join('.');
+    expect(token).toHaveLength(96);
+    expect(formatScheduledModelSelectionFailure(token, 'source.alias', 'switch-failed')).toBe(
+      `${prefix} (model: [redacted], source: source.alias; reason: model switch failed)`,
+    );
+    expect(formatScheduledModelSelectionFailure('model.alias', token, 'switch-failed')).toBe(
+      `${prefix} (model: model.alias, source: [redacted]; reason: model switch failed)`,
+    );
   });
 
   it('shows a namespaced custom model after exact runtime catalog resolution for a remote selection', async () => {

@@ -39,12 +39,15 @@ const xaiAccountSelectionSource = /^xai~[a-z0-9][a-z0-9_-]*$/i;
 const catalogConfirmedSelections = new WeakSet<ScheduledModelSelection>();
 
 function isCompactJwt(value: string): boolean {
-  const segments = /^([A-Za-z0-9_-]+)\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*(?=$|[^A-Za-z0-9_-])/.exec(value);
+  const encrypted = /^([A-Za-z0-9_-]+)\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?=$|[^A-Za-z0-9_-])/.exec(value);
+  const signed = /^([A-Za-z0-9_-]+)\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*(?=$|[^A-Za-z0-9_-])/.exec(value);
+  const segments = encrypted ?? signed;
   if (!segments) return false;
   try {
     const header: unknown = JSON.parse(Buffer.from(segments[1]!, 'base64url').toString('utf8'));
     return typeof header === 'object' && header !== null && 'alg' in header &&
-      typeof header.alg === 'string' && header.alg.length > 0;
+      typeof header.alg === 'string' && header.alg.length > 0 &&
+      (signed !== null || ('enc' in header && typeof header.enc === 'string' && header.enc.length > 0));
   } catch {
     return false;
   }
@@ -58,7 +61,7 @@ function containsDiagnosticCredential(value: string, normalized: string): boolea
 function safeSelectionIdentifier(value: string): boolean {
   if (value.length > 96 || /abort/i.test(value)) return false;
   const normalized = value.toLowerCase();
-  if (/(?:^|[^a-z0-9])(?:gh[pousr]_|github_pat_|xox[baprs]-|hf_[a-z0-9]{20,})/.test(normalized) ||
+  if (/(?:^|[^a-z0-9])(?:gh[pousr]_|github_pat_|xox[abposr]-|hf_[a-z0-9]{20,}|npm_[a-z0-9]{36}|glpat-[a-z0-9_-]{20,}|(?:sk|rk)_(?:live|test)_[a-z0-9]{16,})/.test(normalized) ||
       containsDiagnosticCredential(value, normalized)) return false;
   for (const boundary of value.matchAll(/[._:/@~-]/g)) {
     const start = boundary.index + 1;
