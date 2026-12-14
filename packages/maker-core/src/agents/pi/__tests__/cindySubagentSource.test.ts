@@ -591,13 +591,19 @@ describe('cindy-subagent extension source', () => {
         ],
       }) as {
         updatedAt: number;
+        usageSegmentCount?: number;
         usageSegments: Array<{ id: string }>;
-        tasks: Array<{ output?: string; usageSegments?: Array<{ id: string }> }>;
+        tasks: Array<{ output?: string; outputRef?: string; usageSegmentCount?: number; usageSegments?: Array<{ id: string }> }>;
       };
 
       expect(hydrated.updatedAt).toBe(9000);
+      expect(hydrated.usageSegmentCount).toBeUndefined();
       expect(hydrated.tasks[0]?.output).toBe('hydrated output');
+      expect(hydrated.tasks[0]?.outputRef).toBeUndefined();
+      expect(hydrated.tasks[0]?.usageSegmentCount).toBeUndefined();
       expect(hydrated.tasks[1]?.output).toBeUndefined();
+      expect(hydrated.tasks[1]?.outputRef).toBeUndefined();
+      expect(hydrated.tasks[1]?.usageSegmentCount).toBeUndefined();
       expect(hydrated.usageSegments.map((seg) => seg.id)).toEqual(['child-1:1']);
       expect(hydrated.tasks[0]?.usageSegments?.map((seg) => seg.id)).toEqual(['child-1:1']);
     } finally {

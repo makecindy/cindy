@@ -1,10 +1,14 @@
 import { execFile, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
+  closeSync,
   constants as fsConstants,
   createReadStream,
+  fstatSync,
   lstatSync,
+  openSync,
   readFileSync,
+  readSync,
   readdirSync,
   renameSync,
   writeFileSync,
@@ -640,9 +644,25 @@ async function readBoundedRunFile(
 
 function readBoundedRunFileSync(file: string, maxBytes: number): string | null {
   try {
-    const stat = lstatSync(file);
-    if (stat.isSymbolicLink() || !stat.isFile() || stat.size > maxBytes) return null;
-    return readFileSync(file, 'utf8');
+    const preflight = lstatSync(file);
+    if (preflight.isSymbolicLink() || !preflight.isFile() || preflight.size > maxBytes) return null;
+    const openFlags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+    const fd = openSync(file, openFlags);
+    try {
+      const stat = fstatSync(fd);
+      if (!stat.isFile() || stat.size > maxBytes) return null;
+      const buffer = Buffer.allocUnsafe(stat.size + 1);
+      let used = 0;
+      while (used < buffer.length) {
+        const bytesRead = readSync(fd, buffer, used, buffer.length - used, used);
+        if (bytesRead === 0) break;
+        used += bytesRead;
+      }
+      if (used > stat.size) return null;
+      return buffer.toString('utf8', 0, used);
+    } finally {
+      closeSync(fd);
+    }
   } catch {
     return null;
   }
@@ -734,6 +754,15 @@ async function readUsageSegmentsSidecar(runDir: string): Promise<{
   return { all, byChild };
 }
 
+async function isSafeOutputsDirectory(runDir: string): Promise<boolean> {
+  try {
+    const stat = await fs.lstat(path.join(runDir, 'outputs'));
+    return !stat.isSymbolicLink() && stat.isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 async function hydrateRunStatus(runDir: string, status: PiSubagentRunStatus): Promise<PiSubagentRunStatus> {
   const withHeartbeat = await hydrateRunHeartbeat(runDir, status);
   const hasCounts = withHeartbeat.tasks.every((task) => typeof task.usageSegmentCount === 'number');
@@ -746,19 +775,20 @@ async function hydrateRunStatus(runDir: string, status: PiSubagentRunStatus): Pr
     || withHeartbeat.tasks.some((task) => task.outputRef !== undefined || task.usageSegmentCount !== undefined);
   if (!needSidecarOutputs && !needSidecarSegments && !hasInternalFields) return withHeartbeat;
 
-  const [sidecarSegments, hydratedTasks]: [
+  const [sidecarSegments, outputsDirSafe]: [
     Awaited<ReturnType<typeof readUsageSegmentsSidecar>>,
-    PiSubagentTaskStatus[],
+    boolean,
   ] = await Promise.all([
     needSidecarSegments ? readUsageSegmentsSidecar(runDir) : Promise.resolve(null),
-    needSidecarOutputs
-      ? Promise.all(withHeartbeat.tasks.map(async (task): Promise<PiSubagentTaskStatus> => {
-          if (typeof task.output === 'string' || !isSafeOutputRef(task.outputRef)) return task;
-          const output = await readBoundedRunFile(path.join(runDir, 'outputs', task.outputRef), MAX_OUTPUT_SIDECAR_BYTES);
-          return output !== null ? { ...task, output } : task;
-        }))
-      : Promise.resolve(withHeartbeat.tasks),
+    needSidecarOutputs ? isSafeOutputsDirectory(runDir) : Promise.resolve(false),
   ]);
+  const hydratedTasks: PiSubagentTaskStatus[] = needSidecarOutputs && outputsDirSafe
+    ? await Promise.all(withHeartbeat.tasks.map(async (task): Promise<PiSubagentTaskStatus> => {
+        if (typeof task.output === 'string' || !isSafeOutputRef(task.outputRef)) return task;
+        const output = await readBoundedRunFile(path.join(runDir, 'outputs', task.outputRef), MAX_OUTPUT_SIDECAR_BYTES);
+        return output !== null ? { ...task, output } : task;
+      }))
+    : withHeartbeat.tasks;
 
   const countsSatisfied = !hasCounts || (
     sidecarSegments !== null

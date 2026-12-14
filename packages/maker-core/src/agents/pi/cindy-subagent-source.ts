@@ -576,11 +576,20 @@ function hydrateDurableStatus(runDir, status) {
       } catch (err) { /* ignore transient partial heartbeat */ }
     }
   }
-  for (const task of status.tasks) {
-    if (!task || typeof task.output === 'string' || typeof task.outputRef !== 'string') continue;
-    if (!/^[A-Za-z0-9._-]{1,128}\.txt$/.test(task.outputRef) || task.outputRef.startsWith('.')) continue;
-    const text = readBoundedDurableText(join(runDir, 'outputs', task.outputRef), 512 * 1024);
-    if (text !== null) task.output = text;
+  let outputsDirSafe = false;
+  try {
+    const outputsStat = lstatSync(join(runDir, 'outputs'));
+    outputsDirSafe = !outputsStat.isSymbolicLink() && outputsStat.isDirectory();
+  } catch (err) {
+    outputsDirSafe = false;
+  }
+  if (outputsDirSafe) {
+    for (const task of status.tasks) {
+      if (!task || typeof task.output === 'string' || typeof task.outputRef !== 'string') continue;
+      if (!/^[A-Za-z0-9._-]{1,128}\.txt$/.test(task.outputRef) || task.outputRef.startsWith('.')) continue;
+      const text = readBoundedDurableText(join(runDir, 'outputs', task.outputRef), 512 * 1024);
+      if (text !== null) task.output = text;
+    }
   }
   if (!Array.isArray(status.usageSegments)) {
     const hasCounts = status.tasks.every(function (task) {
@@ -629,6 +638,12 @@ function hydrateDurableStatus(runDir, status) {
         }
       }
     }
+  }
+  delete status.usageSegmentCount;
+  for (const task of status.tasks) {
+    if (!task) continue;
+    delete task.outputRef;
+    delete task.usageSegmentCount;
   }
   return status;
 }

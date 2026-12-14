@@ -3788,4 +3788,30 @@ describe('PI durable subagent run store', () => {
     expect(hydrated?.usageSegments).toEqual([seg1]);
     expect(hydrated?.tasks[0]?.usageSegments).toEqual([seg1]);
   });
+
+  it('skips non-directory outputs and rejects oversized heartbeat in sync liveness check', async () => {
+    const agentHome = await makeRoot();
+    const root = piSubagentRunRoot(agentHome, 'session-sync-bounds');
+    const now = Date.now();
+    const runId = '123e4567-e89b-42d3-a456-426614174095';
+    const runDir = path.join(root, runId);
+    await writeStatus(root, {
+      ...status(runId, {
+        runnerPid: 999_999,
+        runnerInstanceId: 'runner-bounds',
+        startedAt: now - 30_000,
+        updatedAt: now - 30_000,
+      }),
+      tasks: [{ ...status(runId).tasks[0]!, outputRef: 'child-1.txt' }],
+    } as unknown as PiSubagentRunStatus);
+    await writeFile(path.join(runDir, 'outputs'), 'not-a-directory');
+    await writeFile(
+      path.join(runDir, 'heartbeat'),
+      `${JSON.stringify({ version: 1, runnerInstanceId: 'runner-bounds', at: now, pad: 'X'.repeat(2048) })}\n`,
+    );
+
+    expect(hasActivePiSubagentRunsSync(agentHome)).toBe(false);
+    const listed = await listPiSubagentRuns(root);
+    expect(listed).toEqual([]);
+  });
 });

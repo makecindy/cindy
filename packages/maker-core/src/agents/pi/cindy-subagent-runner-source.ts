@@ -259,6 +259,7 @@ function flushTranscriptSync(state, closeFd) {
     clearTimeout(state.transcriptTimer);
     state.transcriptTimer = undefined;
   }
+  let ok = true;
   if (state.transcriptQueue.length > 0) {
     const chunk = state.transcriptQueue.join('');
     state.transcriptQueue.length = 0;
@@ -267,8 +268,15 @@ function flushTranscriptSync(state, closeFd) {
       if (state.transcriptFd === null) {
         state.transcriptFd = fs.openSync(state.transcriptPath, 'a', 0o600);
       }
-      fs.writeSync(state.transcriptFd, chunk);
+      const buf = Buffer.from(chunk, 'utf8');
+      let offset = 0;
+      while (offset < buf.length) {
+        const written = fs.writeSync(state.transcriptFd, buf, offset, buf.length - offset);
+        if (written <= 0) throw new Error('short transcript write');
+        offset += written;
+      }
     } catch (_) {
+      ok = false;
       if (state.transcriptFd !== null) {
         try { fs.closeSync(state.transcriptFd); } catch (_) {}
         state.transcriptFd = null;
@@ -279,6 +287,7 @@ function flushTranscriptSync(state, closeFd) {
     try { fs.closeSync(state.transcriptFd); } catch (_) {}
     state.transcriptFd = null;
   }
+  return ok;
 }
 
 function scheduleTranscriptFlush(state) {
@@ -291,7 +300,7 @@ function scheduleTranscriptFlush(state) {
   }
 }
 
-function safeAppendTranscript(state, record) {
+function safeAppendTranscript(state, record, flushNow) {
   if (state.transcriptTruncated) return false;
   const line = JSON.stringify(record) + '\n';
   const bytes = Buffer.byteLength(line, 'utf8');
@@ -313,6 +322,9 @@ function safeAppendTranscript(state, record) {
   state.transcriptQueue.push(line);
   state.transcriptQueuedBytes += bytes;
   state.transcriptBytes += bytes;
+  if (flushNow === true) {
+    return flushTranscriptSync(state, false);
+  }
   if (state.transcriptQueuedBytes >= TRANSCRIPT_FLUSH_BYTES) {
     flushTranscriptSync(state, false);
   } else {
@@ -603,6 +615,7 @@ function main() {
       clearTimeout(state.statusTimer);
       state.statusTimer = undefined;
     }
+    let outputWriteFailed = false;
     for (const task of tasks) {
       if (!task.outputDirty) continue;
       const fileName = task.outputFileName || safeOutputFileName(task.childId);
@@ -610,11 +623,16 @@ function main() {
         atomicWriteTextNoSync(path.join(outputsDir, fileName), task.output);
         task.outputFileName = fileName;
         task.outputDirty = false;
-      } catch (_) {}
+      } catch (_) {
+        outputWriteFailed = true;
+      }
     }
     const snapshot = statusPayload();
     const dirtyKey = JSON.stringify(Object.assign({}, snapshot, { updatedAt: 0 }));
-    if (dirtyKey === state.lastFlushedStatusKey) return;
+    if (dirtyKey === state.lastFlushedStatusKey) {
+      if (outputWriteFailed) scheduleStatus();
+      return;
+    }
     let failed = false;
     try {
       atomicWriteJson(statusPath, statusPayload());
@@ -622,7 +640,10 @@ function main() {
       failed = true;
       scheduleStatus();
     }
-    if (!failed) state.lastFlushedStatusKey = dirtyKey;
+    if (!failed) {
+      state.lastFlushedStatusKey = dirtyKey;
+      if (outputWriteFailed) scheduleStatus();
+    }
   }
 
   // The terminal status is the opposite case and must not reuse the path above:
@@ -759,7 +780,7 @@ function main() {
       }
       return outcome;
     };
-    const recorded = safeAppendTranscript(state, { type: 'cindy.subagent.control', at: Date.now(), control: control });
+    const recorded = safeAppendTranscript(state, { type: 'cindy.subagent.control', at: Date.now(), control: control }, true);
     if (recorded && requestId) {
       state.recordedControlRequests.add(requestId);
       while (state.recordedControlRequests.size > MAX_PROCESSED_CONTROL_IDS) {
