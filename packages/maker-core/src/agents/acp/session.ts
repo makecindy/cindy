@@ -421,13 +421,24 @@ export function filterMcpServers(
   return { accepted, dropped };
 }
 
-function authAware(error: unknown, init: AcpInitializeResult): unknown {
+function logAcpSignInRequired(logger: Logger | undefined, error: AcpRpcError): void {
+  if (!logger) return;
+  const reason = asRecord(error.data).reason;
+  const reasonCode = typeof reason === 'string' && /^[a-z0-9][a-z0-9._-]{0,63}$/i.test(reason)
+    ? reason
+    : reason === undefined ? 'absent' : 'invalid';
+  logger.warn('acp: sign-in required', { method: error.method, code: error.code, reason: reasonCode });
+}
+
+function authAware(error: unknown, init: AcpInitializeResult, logger: Logger | undefined): unknown {
   const classified = error instanceof AcpRpcError ? readAcpCindyError(error.data) : null;
   if (classified?.kind === 'network-error') return new AcpNetworkError(classified, error);
   if (classified && classified.kind !== 'auth-required') return new AcpAccountError(classified, error);
-  return error instanceof AcpRpcError && (error.code === ACP_ERROR_AUTH_REQUIRED || classified?.kind === 'auth-required')
-    ? new AcpAuthRequiredError(init.authMethods)
-    : error;
+  if (error instanceof AcpRpcError && (error.code === ACP_ERROR_AUTH_REQUIRED || classified?.kind === 'auth-required')) {
+    logAcpSignInRequired(logger, error);
+    return new AcpAuthRequiredError(init.authMethods);
+  }
+  return error;
 }
 
 class AcpRouter {
@@ -613,7 +624,7 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
           { onResult: onSessionOpened },
         );
       } catch (error) {
-        const mapped = authAware(error, init);
+        const mapped = authAware(error, init, opts.logger);
         if (mapped instanceof AcpAuthRequiredError || mapped instanceof AcpAccountError
           || mapped instanceof AcpNetworkError
           || error instanceof AcpConnectionClosedError || error instanceof AcpRequestTimeoutError) throw mapped;
@@ -630,7 +641,7 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
           { onResult: onSessionOpened },
         );
       } catch (error) {
-        throw authAware(error, init);
+        throw authAware(error, init, opts.logger);
       }
       const created = asNonEmptyString(result.sessionId);
       if (!created) throw new Error('ACP session/new returned no sessionId');
@@ -1899,7 +1910,7 @@ export class AcpSession {
       try {
         await this.setModel(requestedModel);
       } catch (error) {
-        const mapped = authAware(error, this.initializeResult);
+        const mapped = authAware(error, this.initializeResult, this.logger);
         if (mapped instanceof AcpAuthRequiredError || mapped instanceof AcpAccountError
           || mapped instanceof AcpNetworkError || error instanceof AcpConnectionClosedError) {
           throw mapped;
@@ -2562,6 +2573,7 @@ export class AcpSession {
     }
     const classified = error instanceof AcpRpcError ? readAcpCindyError(error.data) : null;
     if (error instanceof AcpRpcError && (error.code === ACP_ERROR_AUTH_REQUIRED || classified?.kind === 'auth-required')) {
+      logAcpSignInRequired(this.logger, error);
       return { error: 'The agent needs you to sign in again.', reason: 'acp-auth-required' };
     }
     if (classified?.kind === 'network-error') {

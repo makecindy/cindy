@@ -8,12 +8,28 @@ import { constants, realpathSync } from 'node:fs';
 import { auditPackages, auditPe, check, digest, fileArgs, powershell } from './package-checks.ts';
 import { probeHelper } from './ntfs-helper.ts';
 import { windowsInstallKey } from '../../apps/desktop/src/main/windowsInstallationVersion.ts';
-import { authResults, finish, guard, installation, overall, pair, qualificationTarget, verifyUpload, type Candidate, type Identity, type Lifecycle,
+import { authResults, finish, guard, installation, overall, pair, qualificationTarget, verifyUpload, verifyProducer, type ProducerRecord, type Candidate, type Identity, type Lifecycle,
   type Outcome, type ProcessId, type Snapshot, type State } from './run-contract.ts';
 
 type Entry = Parameters<typeof auditPackages>[1][number];
-type Index = { candidate: Candidate; version: string; key: string; setup: string; update: string; lifecycle: string;
+export type Index = { gitlab?: ProducerRecord; candidate: Candidate; version: string; key: string; setup: string; update: string; lifecycle: string;
   hostFiles: Record<string,string>; producer: Candidate; artifactId:string; entries: Entry[]; policy: Parameters<typeof auditPe>[2] };
+
+export async function verifyOrigin(index: Index, receipt: Lifecycle,
+  metadata: (route: string) => Promise<Parameters<typeof verifyUpload>[1] & { jobs: Parameters<typeof verifyUpload>[2] }>,
+  gitlabPin?: string) {
+  pair(index.candidate, index.producer, receipt);
+  check(/^[1-9]\d*$/.test(index.artifactId), 'invalid-artifact-id');
+  if (gitlabPin !== undefined || index.gitlab !== undefined) {
+    check(index.gitlab && index.gitlab.jobId === index.artifactId, 'wrong-gitlab-job');
+    verifyProducer(index.gitlab, index.candidate, index.lifecycle, gitlabPin);
+    return;
+  }
+  const meta = await metadata('artifacts/'+index.artifactId);
+  const jobs = await metadata('runs/'+index.candidate.runId+'/attempts/'+index.candidate.attempt+'/jobs?per_page=100');
+  verifyUpload(index.candidate,meta,jobs.jobs);
+}
+
 type PeRow = { area:string; sha256:string; inventory:boolean; signatures:{index:number; fingerprint:string; timestamp:string}[] };
 type LockEvidence = { status: string; source?: string; sourceErrorCode?: number; targetOutcome?: string | null; targetErrorCode?: number | null;
   oldHandle?: string; differentParent?: string; crossVolume?: string; reason?: string };
@@ -309,17 +325,14 @@ export async function execute(action: string, runId: string, probe?: (op:string)
     await artifact(path.join(input,'host.tar.gz'),index.candidate.host);
     check(['cn','global'].includes(index.candidate.region),'invalid-region');
     const receipt = path.join(input,'windows-managed-stop-'+index.candidate.region,'windows-lifecycle.json');
-    await artifact(receipt,index.lifecycle); pair(index.candidate,index.producer,await json<Lifecycle>(receipt));
-    check(/^[1-9]\d*$/.test(index.artifactId),'invalid-artifact-id');
+    await artifact(receipt,index.lifecycle);
     async function metadata(route:string) {
       const response = await fetch('https://api.github.com/repos/makecindy/cindy/actions/'+route, { redirect:'error',
         signal:AbortSignal.timeout(15000) }).catch(() => null);
       if (!response?.ok) throw new Waiting();
       return response.json();
     }
-    const meta = await metadata('artifacts/'+index.artifactId);
-    const jobs = await metadata('runs/'+index.candidate.runId+'/attempts/'+index.candidate.attempt+'/jobs?per_page=100');
-    verifyUpload(index.candidate,meta,jobs.jobs);
+    await verifyOrigin(index, await json<Lifecycle>(receipt), metadata, process.env.CINDY_QUALIFICATION_GITLAB_SOURCE_SHA256);
     j.candidate = index.candidate; j.lifecycle = 'passed'; await save();
     await installation(j,{ read:() => ready(),save,qualify,uninstall:removeInstall,
       setup:async () => { await ready(); native('install',await signed('setup',setup)); },

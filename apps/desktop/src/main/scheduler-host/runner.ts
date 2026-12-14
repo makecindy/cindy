@@ -4819,7 +4819,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
 
 export function buildScheduledRunPrompt(
   schedule: Schedule,
-  ctx: Pick<FireContext, 'firedAt' | 'webhook'>,
+  ctx: Pick<FireContext, 'firedAt' | 'webhook' | 'sleepCatchUpPlannedAt'>,
   checkOutput = '',
   options?: { cindyGroupDelivery?: boolean },
 ): string {
@@ -4843,7 +4843,7 @@ export function buildScheduledRunPrompt(
 
 function buildScheduledRunContextInstruction(
   schedule: Pick<Schedule, 'id' | 'name' | 'source' | 'timezone'>,
-  ctx: Pick<FireContext, 'firedAt'>,
+  ctx: Pick<FireContext, 'firedAt' | 'sleepCatchUpPlannedAt'>,
 ): string {
   const zonedParts = Object.fromEntries(
     new Intl.DateTimeFormat('en-US', {
@@ -4871,6 +4871,9 @@ function buildScheduledRunContextInstruction(
     `firedAtEpochMs: ${ctx.firedAt}`,
     `firedAtUtc: ${new Date(ctx.firedAt).toISOString()}`,
     `firedAtInScheduleTimezone: ${firedAtInScheduleTimezone}`,
+    ...(ctx.sleepCatchUpPlannedAt === undefined ? [] : [
+      `Catch-up after computer sleep: originally scheduled for ${new Date(ctx.sleepCatchUpPlannedAt).toISOString()}, started ${Math.floor((ctx.firedAt - ctx.sleepCatchUpPlannedAt) / 1000)} seconds late.`,
+    ]),
     'These timestamps identify when this run was triggered, not when a queued run started processing. Use the task instructions to determine the requested time range.',
     'Unattended: nobody is watching this run. Do not call blocking ask_user_question / request_user_input — finish this run with a stated default. When a decision genuinely needs the user’s input, you may ask asynchronously via your non-blocking async question tool (request_user_input_async or ask_user_question_async, if available; check manage_user_questions first to avoid duplicating an unanswered question from an earlier round) and/or offer clickable cindy-ui send buttons, and still summarize the open question in the final report. In plan mode the plan review cannot be approved automatically: put the plan in the final report and leave execution to the user.',
   ].join('\n');

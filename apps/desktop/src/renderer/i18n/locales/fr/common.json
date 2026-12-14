@@ -1578,6 +1578,7 @@
     "REMOTE_PROVIDER_UNSUPPORTED": "Ce fournisseur n'est pas pris en charge dans les sessions SSH distantes. Choisissez une autre source",
     "REMOTE_NATIVE_OAUTH_UNAVAILABLE": "Les tâches distantes ne peuvent pas utiliser un abonnement Claude. Choisissez un modèle via passerelle ou clé API",
     "DEVICE_LINK_DEVICE_UNRESPONSIVE": "L'appareil cible ne répond pas pour le moment. Le réseau est peut-être lent ou l'appareil occupé. Cindy vérifie la connexion automatiquement ; réessayez une fois qu'elle est rétablie.",
+    "DB_SCAN_TIMEOUT": "Le délai d’analyse de la base de données a expiré. Réessayez plus tard.",
     "INTERNAL": "Échec de l'opération. Réessayez plus tard.",
     "SSH_CONFIG_CONCURRENT_MODIFICATION": "La configuration SSH a été modifiée sur le disque. Rechargez-la et réessayez.",
     "SSH_CONFIG_RELOAD_REQUIRED": "La configuration SSH a été enregistrée, mais Cindy n'a pas pu l'actualiser. Rechargez la configuration SSH.",
@@ -3751,7 +3752,13 @@
           "recordingFailed": "Impossible de démarrer l'enregistrement du raccourci : {{error}}",
           "listenerUnavailable": "Impossible de démarrer l'écoute des raccourcis : redémarrez Cindy et réessayez",
           "pendingInputMonitoring": "Raccourci enregistré : il prendra effet une fois l'autorisation d'écoute des raccourcis accordée"
-        }
+        },
+        "waylandPortalUnavailable": "Ce bureau Wayland ne fournit pas le portail GlobalShortcuts ; les raccourcis vocaux globaux ne sont donc pas disponibles. Choisissez un bureau X11 (Xorg) à la connexion ou utilisez le bouton de saisie vocale dans l’application.",
+        "waylandPortalAvailable": "Maintenez appuyé pour parler via le portail système GlobalShortcuts. Sous Wayland, le texte reconnu est copié dans le presse-papiers — appuyez sur Ctrl+V pour coller.",
+        "waylandPortalAppIdRequired": "Le système n’a pas pu identifier Cindy ; les raccourcis vocaux globaux ne peuvent donc pas être enregistrés via GlobalShortcuts. Lancez la version installée de Cindy depuis le menu des applications ou utilisez le bouton de saisie vocale dans l’application.",
+        "waylandPortalHelperDependencyMissing": "Les raccourcis vocaux globaux sous Wayland nécessitent PyGObject, qui n’est pas installé sur ce système. Installez-le puis redémarrez Cindy (Ubuntu/Debian : sudo apt install python3-gi ; Arch : sudo pacman -S python-gobject ; Fedora : sudo dnf install python3-gobject), ou utilisez le bouton de saisie vocale dans l’application.",
+        "waylandPortalBound": "Associé",
+        "waylandPortalHyprlandHint": "Enregistré auprès de Hyprland. Associez une touche à {{shortcutId}} dans votre configuration Hyprland, par exemple {{legacyBind}} ou en Lua Hyprland 0.56 : {{luaBind}}."
       },
       "permissions": {
         "granted": "Accordée",
@@ -5006,6 +5013,12 @@
           "noPricing": "Aucune donnée tarifaire pour cette route",
           "perMtok": "/ million de jetons",
           "discount": "Réduction",
+          "reasoningToggle": "Auto · Réflexion oui/non",
+          "reasoningManual": "Manuel · {{levels}}",
+          "reasoningOmit": "Non spécifié",
+          "reasoningUnknownHint": "Aucun niveau indiqué. Choisissez manuellement si le service le permet.",
+          "reasoningManualHint": "Ce réglage concerne ce modèle uniquement. Le service doit accepter ces niveaux.",
+          "reasoningOmitHint": "Utiliser la valeur par défaut du service sans envoyer d’effort de raisonnement.",
           "defaultEffort": "Effort de raisonnement par défaut",
           "defaultEffortHint": "L'effort initial pour les nouvelles tâches. Vous pouvez toujours l'ajuster au sein d'une tâche.",
           "contextLimit": "Limite de contexte",
@@ -6692,6 +6705,9 @@
     "collaboration": {
       "loading": "Chargement des paramètres de collaboration…",
       "title": "Collaboration",
+      "remoteWorkerModel": "Modèle par défaut des Workers distants",
+      "remoteWorkerModelHint": "Les Workers envoyés depuis cet ordinateur vers un autre utilisent par défaut ce modèle et cet effort de raisonnement, y compris pour les tâches confiées par l’IA. L’ordinateur d’exécution choisit le fournisseur.",
+      "remoteWorkerModelUnavailable": "L’ordinateur choisi ne prend pas en charge le modèle ou l’effort de raisonnement par défaut. Choisissez une autre option.",
       "workerSoftLimit": "Limite souple de Workers",
       "workerSoftLimitHint": "Avertissement non bloquant lorsque le nombre de Workers atteint ce seuil.",
       "workerHardLimit": "Limite stricte de Workers",
@@ -9930,7 +9946,10 @@
       "resetAllConfirm": {
         "heading": "Rétablir tous les raccourcis par défaut ?",
         "message": "Cela restaure {{count}} raccourcis personnalisés à leur combinaison par défaut."
-      }
+      },
+      "waylandPortalConfigure": "Configurer les raccourcis système",
+      "waylandUnsupportedBadge": "Non pris en charge",
+      "waylandScreenshotUnavailable": "La capture d’écran par zone n’est pas encore disponible sous Wayland. Choisissez un bureau X11 (Xorg) à la connexion pour l’utiliser."
     },
     "ghosts": {
       "title": "Plugins",
@@ -11198,9 +11217,6 @@
         "cancel": "Annuler",
         "action": "Donner mon avis",
         "distribution": "Répartition des notes",
-        "open": "Évaluer le plugin",
-        "collapse": "Fermer l’avis",
-        "choosePlugin": "Choisir un plugin",
         "loading": "Chargement de l’avis…",
         "loadFailed": "Impossible de charger ou d’enregistrer l’avis.",
         "notInstalled": "Installez ce plugin pour l’évaluer.",
@@ -15264,7 +15280,8 @@
       "useAvatar": "Utiliser ce portrait",
       "liveAvatars": "Avatars animés",
       "liveBlackCat": "Chat noir minimaliste",
-      "liveBlackCatHint": "Réagit en direct aux états de conversation"
+      "liveBlackCatHint": "Réagit en direct aux états de conversation",
+      "remoteCreateUnsupported": "{{device}} nécessite une version plus récente de Cindy pour créer des amis à distance."
     },
     "import": {
       "title": "Importer un ami",
@@ -15492,7 +15509,16 @@
         "offline": "Impossible de joindre le cloud. Réessayez plus tard",
         "stillClearing": "Le contenu du cloud est encore en cours de suppression. Réactivez la synchronisation une fois terminé",
         "failed": "Impossible de modifier la synchronisation cloud de {{name}}. Réessayez plus tard"
-      }
+      },
+      "requestRemoteControl": "Demander le contrôle à distance",
+      "requestRemoteControlPurpose": "Se connecter à l’ami {{name}} depuis un autre ordinateur",
+      "requestRemoteControlPending": "Demande envoyée à « {{device}} ». En attente de validation sur cet ordinateur…",
+      "requestRemoteControlEnabled": "Le contrôle à distance est activé sur « {{device}} ». Reconnexion…",
+      "requestRemoteControlDeclined": "La demande de contrôle à distance a été refusée sur « {{device}} ».",
+      "requestRemoteControlExpired": "La demande de confirmation sur « {{device}} » a expiré.",
+      "requestRemoteControlBusy": "« {{device}} » traite une autre demande ou en a reçu une récemment. Réessayez bientôt.",
+      "requestRemoteControlNoResponse": "« {{device}} » n’a pas répondu. Il est peut-être injoignable ou utilise une ancienne version de Cindy.",
+      "requestRemoteControlUnavailable": "Impossible de joindre « {{device}} ». Vérifiez qu’il est en ligne."
     },
     "market": {
       "heading": "Découvrir des amis",
@@ -16011,6 +16037,42 @@
       "metaSource": "Source",
       "metaWorkspace": "Espace",
       "metaGoal": "Objectif"
+    },
+    "configSync": {
+      "title": "Copier la configuration de « {{name}} »",
+      "description": "Copie la personnalité, le profil, les Skills propres et les préférences de capacités vers un autre ordinateur sans déplacer l’ordinateur principal.",
+      "syncToComputer": "Copier la configuration vers un autre ordinateur…",
+      "copyToThisComputer": "Copier la configuration sur cet ordinateur…",
+      "copyHereShort": "Copier la configuration ici",
+      "settingsLocalRow": "Copier la configuration vers un autre ordinateur",
+      "settingsRemoteRow": "Copier la configuration sur cet ordinateur",
+      "targetComputer": "Ordinateur cible",
+      "noTargetComputer": "Aucun autre ordinateur en ligne avec le contrôle à distance activé.",
+      "modeLabel": "Destination",
+      "modeCreate": "Nouvel ami indépendant",
+      "modeUpdate": "Mettre à jour un ami existant",
+      "newBuddyName": "Nom du nouvel ami",
+      "targetBuddy": "Ami existant",
+      "confirmOverwrite": "Remplacer la description, la personnalité, l’avatar, les Skills propres et les préférences de capacités de « {{name}} ». L’historique, la mémoire, l’espace de travail, le modèle, les autorisations et les canaux restent intacts.",
+      "scopeIncluded": "Copié : personnalité, description, contexte utilisateur, avatar, Skills propres et préférences de capacités.",
+      "scopeExcluded": "Non copié : historique, mémoire, fichiers de travail, canaux IM, identifiants et secrets. Le modèle et les autorisations suivent les réglages par défaut de la cible.",
+      "submitCreate": "Copier en nouvel ami",
+      "submitUpdate": "Remplacer la configuration",
+      "created": "Configuration copiée vers le nouvel ami « {{name}} » sur {{device}}.",
+      "updated": "Configuration de « {{name}} » mise à jour sur {{device}}.",
+      "openBuddy": "Ouvrir l’ami",
+      "missingCapabilitiesNotice": "{{count}} capacités référencées ne sont pas installées sur l’ordinateur cible ({{items}}).",
+      "partialSkillsNotice": "{{count}} Skills propres n’ont pas pu être copiés.",
+      "errors": {
+        "snapshotMissing": "Aucun instantané synchronisé dans le cloud pour « {{name}} ». Mettez son ordinateur principal en ligne ou activez le contrôle à distance.",
+        "remoteUnsupported": "{{device}} nécessite une version plus récente de Cindy pour copier une configuration.",
+        "remoteOffline": "{{device}} est hors ligne. Remettez-le en ligne puis réessayez.",
+        "remoteControlOff": "{{device}} n’autorise pas le contrôle à distance.",
+        "remoteModelUnavailable": "Définissez un modèle par défaut disponible sur {{device}}, puis réessayez.",
+        "cindyBlocked": "L’identité Cindy par défaut ne peut pas être copiée vers un autre ordinateur.",
+        "failed": "Impossible de copier la configuration de « {{name}} » vers {{device}}.",
+        "partialRemoteCreate": "« {{createdName}} » a été créé sur « {{device}} », mais l’application des paramètres a échoué. Confirmez ci-dessous pour réessayer la mise à jour."
+      }
     }
   },
   "common": {
@@ -18544,7 +18606,9 @@
       "inputFailed": "Échec de la saisie",
       "transcriptKept": "Texte reconnu conservé",
       "permissionRequired": "Autorisation requise",
-      "error": "Échec de la saisie vocale"
+      "error": "Échec de la saisie vocale",
+      "copiedToClipboard": "Copié dans le presse-papiers",
+      "clipboardUnconfirmed": "Copier manuellement"
     },
     "hint": "Appuyez à nouveau sur le raccourci pour saisir",
     "placeholder": "Parlez…",
@@ -18555,7 +18619,9 @@
       "unconfirmed": "Impossible de confirmer la réussite de la saisie automatique. Copiez la transcription si nécessaire.",
       "permission": "L'autorisation d'accessibilité est requise pour saisir le texte dicté dans l'application actuelle. Accordez l'autorisation, puis réessayez.",
       "appNotAllowed": "{{app}} n’est pas autorisé à contrôler cette app, le texte n’a donc pas été saisi. Ajoutez cette app pour {{app}} dans « System & App Protection Override », ou copiez le texte et collez-le vous-même.",
-      "failed": "Échec de la saisie automatique. Copiez la transcription et saisissez-la manuellement."
+      "failed": "Échec de la saisie automatique. Copiez la transcription et saisissez-la manuellement.",
+      "copiedToClipboard": "Appuyez sur Ctrl+V pour coller dans l’application active.",
+      "clipboardUnconfirmed": "Impossible de confirmer la mise à jour du presse-papiers système. Cliquez sur Copier pour copier le texte manuellement."
     },
     "permissionPrompts": {
       "microphone": {
@@ -18635,6 +18701,7 @@
       "retryFailed": "La transmission est toujours impossible. Vérifiez que l'ordinateur source est en ligne."
     },
     "failedSamplingAttempt": "Cette réponse n'a pas abouti. Son contenu est fourni à titre indicatif uniquement.",
+    "loadFollowingMessages": "Charger les messages suivants",
     "jumpToBottom": "Aller en bas",
     "prevMessageJump": "Aller au prompt précédent : {{preview}}",
     "sessionLoading": "Chargement de la tâche",
@@ -18936,6 +19003,8 @@
       "gatewayQuotaExhausted": "Votre solde Cindy AI est épuisé. Ajoutez des fonds pour continuer.",
       "viewBalance": "Voir le solde",
       "pluginEngineSignIn": "Se connecter",
+      "pluginLoginRequired": "Vous devez vous connecter à {{pluginName}}. Connectez-vous dans les paramètres du plugin, puis réessayez.",
+      "openPluginSettings": "Ouvrir les paramètres du plugin",
       "viewBalanceTitle": "Ouvrir Facturation pour consulter votre solde et ajouter des fonds",
       "credentialSwitchBusy": "Une autre tâche Codex est toujours en cours d'exécution : le fournisseur de cette tâche ne peut donc pas encore être appliqué (le processus Codex partagé doit redémarrer). Réessayez une fois ces tâches terminées.",
       "accountBoundaryPending": "Cindy est encore en train de changer l'état du compte : cette tâche ne peut donc pas encore démarrer. Patientez un instant, puis cliquez sur Réessayer. Si le problème persiste, redémarrez Cindy.",
@@ -21948,6 +22017,8 @@
       "infoGit": "Supprime uniquement les worktrees inactifs fusionnés ou poussés sans modification locale. Les tâches actives restent protégées.",
       "infoMacOsNote": "Sous macOS APFS, les tailles sont des estimations maximales liées aux blocs partagés.",
       "loadingTip": "Analyse de l’espace worktree…",
+      "notMeasured": "Non estimé",
+      "lastMeasured": "Dernière estimation : {{time}}",
       "diskLowSummary": "Espace libre : {{free}} ({{percent}} %)",
       "shortDirty": "{{count}} modification(s) non enregistrées",
       "shortUnpushed": "{{count}} commit(s) locaux non envoyés",
@@ -22302,6 +22373,7 @@
       "boundPluginEngineSelectionLocationRecovery": "L’automatisation ne peut pas s’exécuter à l’emplacement du moteur de plugin sélectionné. Dans les réglages du modèle de l’automatisation, choisissez un moteur sur un ordinateur pris en charge.",
       "boundPluginEngineTaskLocationRecovery": "L’automatisation ne peut pas s’exécuter à l’emplacement du moteur de plugin de la tâche liée. Déplacez le moteur de la tâche vers un ordinateur pris en charge ou liez une tâche compatible.",
       "boundPluginEngineModelRecovery": "Les réglages du modèle de l’automatisation sont incompatibles avec le moteur de plugin de la tâche liée. Configurez l’automatisation pour qu’elle utilise le modèle de la tâche.",
+      "sleepCatchUp": "Exécution après la veille (initialement prévue à {{time}})",
       "queueWaitTimeoutRecovery": "L’attente a expiré avant l’envoi du message. Une fois la tâche cible libre, choisissez {{action}} pour l’exécuter.",
       "prHookStatusOnlyRecovery": "Seul l’état de la PR a été vérifié durant ce cycle, sans exécuter le script préalable. Il s’exécute lors du changement sélectionné. Pour l’exécuter à chaque cycle, choisissez Activité comme déclencheur.",
       "automationHost": {
@@ -27969,6 +28041,7 @@
       "quotaOf": "Quota : {{name}}",
       "managedBy": "Géré par « {{name}} »",
       "detach": "Détacher",
+      "bindingUnconfirmed": "Impossible de confirmer le routage intelligent. Vérifiez le modèle dans cette tâche.",
       "detached": "Détaché du routage intelligent. Le modèle actuel est conservé.",
       "autoTab": "Modèles intelligents",
       "routeDefault": "Défaut de route",

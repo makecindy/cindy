@@ -16,7 +16,8 @@
     "./webhook-formats": "./src/webhook-formats.ts",
     "./plugin-events": "./src/plugin-events.ts",
     "./github-item": "./src/github-item.ts",
-    "./precheck-transient": "./src/precheck-transient.ts"
+    "./precheck-transient": "./src/precheck-transient.ts",
+    "./sleep-catch-up-note": "./src/sleepCatchUpNote.ts"
   },
   "scripts": {
     "build": "tsc --noEmit",
