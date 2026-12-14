@@ -74,6 +74,7 @@ it('keeps the App Secret and bearer out of SDK logs and errors returned by the H
     for (const [status, code, scopes, path] of [
       [403, 99991672, ['cardkit:card:write'], cardPath],
       [200, 99991672, ['cardkit:card:write', 'im:message:send_as_bot'], cardPath],
+      [403, 99991672, ['im:message', 'im:chat:readonly'], cardPath],
       [403, 99991672, undefined, cardPath], [200, 99991672, undefined, cardPath],
       [400, 99991672, ['im:chat', 'im:chat:readonly', 'im:chat.group_info:readonly', 'im:chat.members:read'], preflightPath],
       [200, 230001, ['cardkit:card:write'], cardPath],

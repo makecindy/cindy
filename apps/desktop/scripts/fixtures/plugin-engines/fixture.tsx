@@ -1,7 +1,7 @@
 import { ANTIGRAVITY_MARK_DATA_URL } from '@cindy/maker-shared/branding';
 import { useState } from 'react';
 import { MemoryRouter } from 'react-router-dom';
-import type { ProviderView } from '@cindy/model-providers';
+import type { CatalogModel, ProviderView } from '@cindy/model-providers';
 import { mountPage, subscription } from '../../ui-page/harness';
 import { getDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
 import { beginProvidersRefresh, commitProvidersSnapshot } from '../../../src/renderer/lib/providersSnapshotStore';
@@ -101,12 +101,16 @@ const byokProvider: ProviderView = {
 };
 
 function BoundDroidPicker({ scenario }: { scenario: string }) {
-  const ready = scenario === 'byok-droid-ready';
+  const hasEffort = scenario === 'byok-droid-effort';
+  const ready = scenario === 'byok-droid-ready' || hasEffort;
   const [active, setActive] = useState<PluginEngineSelection | null>(null);
   const provider = {
     ...byokProvider,
     byokPluginModels: [...pluginOnlyModels, ...byokProvider.byokPluginModels!].map(model => ({
       ...model, byokPluginEngine: { wireProtocol: 'anthropic-messages' as const },
+      ...(hasEffort && model.id === 'claude-sonnet-droid'
+        ? { efforts: ['low', 'medium', 'high', 'xhigh', 'max'] as CatalogModel['efforts'], defaultEffort: 'high' as const }
+        : {}),
     })),
   };
   const view: PluginEngineView = {

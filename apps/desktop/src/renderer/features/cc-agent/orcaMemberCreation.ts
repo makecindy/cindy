@@ -202,7 +202,10 @@ export function invokeCreateOrcaMember(
   });
 }
 
-export async function requestCreateOrcaMember(input: OrcaAppendMemberInput): Promise<OrcaMemberCreationResult> {
+export async function requestCreateOrcaMember(
+  input: OrcaAppendMemberInput,
+  mode: 'single' | 'team' = 'team',
+): Promise<OrcaMemberCreationResult> {
   const { leadSessionId, form, label } = input;
   const deviceId = input.deviceId ?? getSessionDeviceId(leadSessionId);
   let stage: CreationStage = 'preflight';
@@ -215,7 +218,7 @@ export async function requestCreateOrcaMember(input: OrcaAppendMemberInput): Pro
     }
     assertCreationMayProceed(input.shouldProceed);
     stage = deviceId ? 'remote-write' : 'local-write';
-    return creationReceipt(await invokeCreateOrcaMember({ ...input, deviceId }, 'team'), leadSessionId, label);
+    return creationReceipt(await invokeCreateOrcaMember({ ...input, deviceId }, mode), leadSessionId, label);
   } catch (cause) {
     return failedCreation(cause, leadSessionId, stage);
   }
