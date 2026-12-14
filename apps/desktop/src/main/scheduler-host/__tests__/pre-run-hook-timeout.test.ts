@@ -9,10 +9,22 @@ vi.mock('node:child_process', async importOriginal => ({
   ...await importOriginal<typeof import('node:child_process')>(),
   spawn,
 }));
-vi.mock('../proc-util', async importOriginal => ({
-  ...await importOriginal<typeof import('../proc-util')>(),
-  killProcessTree: vi.fn((_pid: number, child: EventEmitter) => child.emit('close', null)),
-}));
+vi.mock('../proc-util', async importOriginal => {
+  const actual = await importOriginal<typeof import('../proc-util')>();
+  return {
+    ...actual,
+    killProcessTree: vi.fn((_pid: number, child: EventEmitter) => child.emit('close', null)),
+    ownProcess: (child: Parameters<typeof actual.ownProcess>[0]) => {
+      const owner = actual.ownProcess(child);
+      const terminate = owner.terminate.bind(owner);
+      owner.terminate = (killWaitMs: number) => {
+        killProcessTree(child.pid, child);
+        return terminate(killWaitMs);
+      };
+      return owner;
+    },
+  };
+});
 
 function startHook(platform: NodeJS.Platform, mode?: SleepAwareMode) {
   vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
