@@ -16,7 +16,8 @@ export interface WorkspaceClutterDeps {
   listFailedRecyclePaths?: () => Promise<string[]>;
   realpath?: (p: string) => Promise<string>;
   resolveCheckout?: (p: string) => Promise<string | null>;
-  estimateDiskBytes?: (p: string) => Promise<{ bytes: number; approximate: boolean } | null>;
+  estimateDiskBytes?: (p: string) => Promise<{ bytes: number; approximate: boolean; measuredAt?: number } | null>;
+  includeSizeTimestamp?: boolean;
 }
 
 const CINDY_BRANCH_PATTERN = /^(?:cindy|xdt)\//;
@@ -185,16 +186,20 @@ export async function readWorkspaceClutterSummary(
 
   const estimateFn = deps?.estimateDiskBytes ?? (!deps?.gitExec ? estimateDirectoryDiskBytes : undefined);
   let estimatedIdleBytes: number | undefined;
+  let sizeMeasuredAt: number | undefined;
   if (estimateFn && idleWorktreePaths.length > 0) {
     const sizes = await mapBounded(idleWorktreePaths.slice(0, 20), 4, async (wtPath) => {
       try {
-        return (await estimateFn(wtPath))?.bytes ?? 0;
+        return await estimateFn(wtPath);
       } catch {
-        return 0;
+        return null;
       }
     });
-    const sum = sizes.reduce((acc, n) => acc + n, 0);
-    if (sum > 0) estimatedIdleBytes = sum;
+    for (const estimate of sizes) {
+      if (!estimate) continue;
+      estimatedIdleBytes = (estimatedIdleBytes ?? 0) + estimate.bytes;
+      if (estimate.measuredAt !== undefined) sizeMeasuredAt = Math.min(sizeMeasuredAt ?? Infinity, estimate.measuredAt);
+    }
   }
 
   const cindyManagedPrefix =
@@ -234,6 +239,7 @@ export async function readWorkspaceClutterSummary(
     failedCleanupCount,
     protectedWorktreePaths,
     ...(estimatedIdleBytes !== undefined ? { estimatedIdleBytes } : {}),
+    ...(deps?.includeSizeTimestamp && sizeMeasuredAt !== undefined ? { sizeMeasuredAt } : {}),
     tier,
   };
 }

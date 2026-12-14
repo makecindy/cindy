@@ -21,6 +21,10 @@ vi.mock('../../ownerContext.js', () => ({
   activeDataOwnerId: () => 'owner',
   ownerScopedPath: (name: string) => join(task.dir, name),
 }));
+vi.mock('../../appSessionState.js', () => ({
+  activeOwnerScopeKey: () => 'owner',
+  isAppSessionBoundaryPending: () => false,
+}));
 vi.mock('../../device-link/invoke-context.js', () => ({
   isDeviceLinkInvoke: () => true,
   readDeviceLinkModelSelectionOrigin: () => 'owner',
