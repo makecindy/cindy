@@ -1984,7 +1984,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         restored ||= added;
       }
       if (late && restored) {
-        scheduleHomeListSnapshotPersist(homeCacheUserId, () => sameScope() ? remoteSessionStore.getSessions() : null);
+        scheduleHomeListSnapshotPersist(homeCacheUserId, () => remoteSessionStore.getSessions());
       }
     };
     void read.initial

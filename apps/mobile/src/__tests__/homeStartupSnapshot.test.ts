@@ -3,6 +3,8 @@ import ts from 'typescript';
 import { afterEach, expect, it, vi } from 'vitest';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { isSharedTaskPeer } from '@cindy/device-link';
+import { getMobileAuthOwner, isMobileAuthOwnerCurrent, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import * as routing from '@/device-link/selfHostedRelayRouting';
 import { observeDirectoryBudgetExpiry, toDeviceListItems } from '@/device-link/devices';
 import * as presence from '@/device-link/presenceDevices';
 import { runIndependentSnapshotReads } from '@/device-link/sessionSnapshotSingleFlight';
@@ -30,7 +32,7 @@ const source = ts.createSourceFile('HomeSurface.tsx', readFileSync('src/session/
 const callbacks = new Map<string, string>();
 function collect(node: ts.Node) {
   if (ts.isVariableDeclaration(node) && node.initializer && ts.isCallExpression(node.initializer)
-    && ['hydrateDeviceSessionsOnce', 'hydrateDeviceSessions', 'loadHome', 'startSilentHomeSync'].includes(node.name.getText(source))) {
+    && ['hydrateDeviceSessionsOnce', 'hydrateDeviceSessions', 'loadHome', 'startSilentHomeSync', 'commitDisplayOrder'].includes(node.name.getText(source))) {
     callbacks.set(node.name.getText(source), node.initializer.arguments[0].getText(source));
   }
   if (ts.isCallExpression(node) && node.expression.getText(source) === 'useEffect'
@@ -44,7 +46,7 @@ function collect(node: ts.Node) {
 }
 collect(source);
 const code = ts.transpileModule([...callbacks].map(([name, value]) => `const ${name} = ${value};`).join('\n') +
-  '\nreturn { startup, loadHome, startSilentHomeSync };', { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  '\nreturn { startup, loadHome, startSilentHomeSync, commitDisplayOrder };', { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 
 const user = 'test-owner';
 const key = cache.__testing.storageKeyForUser(user);
@@ -76,6 +78,8 @@ async function boot(preferencesReady = true) {
   const revokedDevices = new Set<string>();
   const owner = ref(1);
   const route = ref(1);
+  setMobileAuthOwner(user);
+  vi.spyOn(routing, 'getSelfHostedRelayRouteGeneration').mockImplementation(() => route.current);
   const rosterVersionRef = ref(0);
   const directoryBudgetRef = ref({ expired: false, wallUntil: Infinity, monoUntil: Infinity });
   const readDeviceList = vi.fn(async () => directory);
@@ -88,8 +92,8 @@ async function boot(preferencesReady = true) {
     runIndependentSnapshotReads, toDeviceListItems, observeDirectoryBudgetExpiry, isSharedTaskPeer,
     HOME_LIST_SUBSCRIPTION_OWNER: 'home', HOME_DEVICE_HYDRATE_CONCURRENCY: 2, LIST_LIMIT: 200,
     homeCacheUserId: user, accountGeneration: 1, homeAccountGenerationRef: owner,
-    getMobileAuthOwner: () => owner.current, isMobileAuthOwnerCurrent: (n: number) => n === owner.current,
-    getSelfHostedRelayRouteGeneration: () => route.current, rosterVersionRef, directoryBudgetRef,
+    getMobileAuthOwner, isMobileAuthOwnerCurrent,
+    getSelfHostedRelayRouteGeneration: routing.getSelfHostedRelayRouteGeneration, rosterVersionRef, directoryBudgetRef,
     deviceIdentityCacheReady: true, homeViewPreferencesHydrated: preferencesReady, homeListCacheHydrated: false,
     screenFocusedRef: ref(true), devicesRef: ref([]), deviceRosterStateRef: ref('none'),
     homeDeviceRosterPublisher: new HomeDeviceRosterPublisher(), selectedDeviceIdRef: ref(null),
@@ -120,18 +124,21 @@ async function boot(preferencesReady = true) {
   };
   const create = new Function(...Object.keys(bindings), code);
   const mount = () => create(...Object.values(bindings));
-  const { startup, loadHome } = mount();
+  const { startup, loadHome, commitDisplayOrder } = mount();
   loadHomeRef.current = loadHome;
   const cancel = startup();
   const finishPreferences = () => { bindings.homeViewPreferencesHydrated = true; mount().startSilentHomeSync(); };
   return { directory, owner, route, rosterVersionRef, directoryBudgetRef, revokedDevices, invoke, readDeviceList,
-    finishPreferences, hydrateRemoteProjectAliases,
-    setDisplayOrderSeed, cancel, loadHome, deliver: () => read.resolve(original), finish: () => list.resolve([row('new-a', 'a')]) };
+    finishPreferences, hydrateRemoteProjectAliases, commitDisplayOrder,
+    setDisplayOrderSeed, cancel, loadHome, deliver: () => read.resolve(original),
+    finish: (rows = [row('new-a', 'a')]) => list.resolve(rows) };
 }
 
 afterEach(async () => {
   await cache.clearCachedHomeListSnapshot();
   remoteSessionStore.clear();
+  setMobileAuthOwner(null);
+  vi.restoreAllMocks();
   vi.useRealTimers();
 });
 
@@ -201,7 +208,10 @@ it.each(['empty', 'deleted', 'archived', 'removed', 'disabled', 'revoked', 'unli
     remoteSessionStore.applySessionPatch('b', 'old-b', { status: boundary });
   }
   if (boundary === 'account') app.owner.current++;
-  if (boundary === 'route') app.route.current++;
+  if (boundary === 'route') {
+    await advance(1200);
+    app.route.current++;
+  }
   if (boundary === 'roster') app.rosterVersionRef.current++;
   if (boundary === 'expired') app.directoryBudgetRef.current.wallUntil = Date.now();
   if (boundary === 'cancel') app.cancel();
@@ -215,6 +225,16 @@ it.each(['empty', 'deleted', 'archived', 'removed', 'disabled', 'revoked', 'unli
   } finally { release(); }
 });
 
+it('keeps a successful empty RPC authoritative while restoring the offline computer', async () => {
+  const app = await boot();
+  await advance(2000);
+  app.deliver();
+  await advance();
+  app.finish([]);
+  await advance();
+  await checkRows(['old-b']);
+});
+
 it.each(['owner', 'route'] as const)('does not collect another scope during a deferred write (%s)', async scope => {
   const app = await boot();
   await advance(2000);
@@ -224,7 +244,9 @@ it.each(['owner', 'route'] as const)('does not collect another scope during a de
   app.deliver();
   await advance();
   expect(remoteSessionStore.getSessions()).toHaveLength(2);
-  app[scope].current++;
+  app.commitDisplayOrder({ scope: 'current', keys: ['new-a', 'old-b'] });
+  if (scope === 'owner') setMobileAuthOwner('other');
+  else app.route.current++;
   remoteSessionStore.clear();
   remoteSessionStore.setDeviceSessions('c', 'c', [row('other', 'c')]);
   await advance(1200);

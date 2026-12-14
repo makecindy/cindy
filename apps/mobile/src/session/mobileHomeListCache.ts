@@ -8,6 +8,8 @@ import { parseTaskCompanion, parseTaskTeammate } from './teammateTaskSource';
 import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
 import { normalizeTaskTags } from '@cindy/maker-shared';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
+import { getSelfHostedRelayRouteGeneration } from '@/device-link/selfHostedRelayRouting';
 import type { RemoteSession } from '@/session/types';
 import { normalizeRemoteMoney } from '@/session/remoteMoney';
 
@@ -176,8 +178,12 @@ export function rememberHomeDisplayOrder(userId: string, order: HomeDisplayOrder
 
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 let writeEpoch = 0;
-type HomeListCollector = () => readonly RemoteSession[] | null;
-let pendingPersist: { userId: string; collect: HomeListCollector } | null = null;
+let pendingPersist: {
+  userId: string;
+  collect: () => readonly RemoteSession[];
+  owner: ReturnType<typeof getMobileAuthOwner>;
+  route: number;
+} | null = null;
 
 export function flushHomeListSnapshotPersist(): Promise<void> {
   if (persistTimer) {
@@ -186,11 +192,11 @@ export function flushHomeListSnapshotPersist(): Promise<void> {
   }
   const pending = pendingPersist;
   pendingPersist = null;
-  if (!pending) return pendingWrite;
+  if (!pending || !isMobileAuthOwnerCurrent(pending.owner) || pending.route !== getSelfHostedRelayRouteGeneration()) {
+    return pendingWrite;
+  }
   try {
-    const sessions = pending.collect();
-    if (sessions === null) return pendingWrite;
-    return cacheHomeListSnapshot(pending.userId, sessions).catch(() => undefined);
+    return cacheHomeListSnapshot(pending.userId, pending.collect()).catch(() => undefined);
   } catch {
     return Promise.resolve();
   }
@@ -198,10 +204,12 @@ export function flushHomeListSnapshotPersist(): Promise<void> {
 
 export function scheduleHomeListSnapshotPersist(
   userId: string,
-  collect: HomeListCollector,
+  collect: () => readonly RemoteSession[],
   debounceMs: number = HOME_LIST_PERSIST_DEBOUNCE_MS,
 ): void {
-  pendingPersist = { userId, collect };
+  const owner = getMobileAuthOwner();
+  if (owner.switching || (owner.accountId && owner.accountId !== userId)) return;
+  pendingPersist = { userId, collect, owner, route: getSelfHostedRelayRouteGeneration() };
   if (persistTimer) clearTimeout(persistTimer);
   persistTimer = setTimeout(() => {
     void flushHomeListSnapshotPersist();
