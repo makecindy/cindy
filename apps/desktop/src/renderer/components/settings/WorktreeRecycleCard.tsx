@@ -608,6 +608,7 @@ export function WorktreeRecycleCard() {
               <div className="flex shrink-0 items-center gap-1.5">
                 {projects.length > 1 && (
                   <Select
+                    data-settings-search-action="Choose which project's worktree storage this card shows without changing settings"
                     size="compact"
                     width="sm"
                     label={t('newChat.folderPicker.selectProject')}
@@ -620,6 +621,7 @@ export function WorktreeRecycleCard() {
                 )}
                 {overview?.repos[0]?.nextCursor && !overview.repos[0].retryLater && (
                   <Button size="sm" variant="secondary" disabled={cleaningRepo !== null}
+                    data-settings-search-action="Check the next batch of idle worktrees in the selected project"
                     onClick={() => void refreshGovernance(false, overview.repos[0].nextCursor)}>
                     {t('ccAgent.worktreeStorage.nextBatch')}
                   </Button>
