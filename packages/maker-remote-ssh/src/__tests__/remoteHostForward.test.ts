@@ -306,6 +306,32 @@ describe('RemoteHost remote forwarding', () => {
     expect(client.unforwardInCalls).toHaveLength(1);
   });
 
+  it('a stale handle closing after a forced close leaves the re-registered forward alone', async () => {
+    const client = new FakeClient();
+    const host = makeReadyHost(client);
+    const stale = await host.ensureRemoteForward({ localHost: '127.0.0.1', localPort: 7890 });
+    await host.closeRemoteForward('127.0.0.1', 7890);
+    expect(client.unforwardInCalls).toEqual([
+      { addr: '127.0.0.1', port: DEFAULT_REMOTE_FORWARD_PORT_BASE },
+    ]);
+    expect(host.listRemoteForwards()).toEqual([]);
+
+    const fresh = await host.ensureRemoteForward({ localHost: '127.0.0.1', localPort: 7890 });
+    expect(host.listRemoteForwards()).toEqual([
+      { localHost: '127.0.0.1', localPort: 7890, remotePort: DEFAULT_REMOTE_FORWARD_PORT_BASE, armed: true },
+    ]);
+
+    await stale.close();
+    expect(host.listRemoteForwards()).toEqual([
+      { localHost: '127.0.0.1', localPort: 7890, remotePort: DEFAULT_REMOTE_FORWARD_PORT_BASE, armed: true },
+    ]);
+    expect(client.unforwardInCalls).toHaveLength(1);
+
+    await fresh.close();
+    expect(client.unforwardInCalls).toHaveLength(2);
+    expect(host.listRemoteForwards()).toEqual([]);
+  });
+
   it('re-arms on reconnect and reports a changed port via onRearmed', async () => {
     const client1 = new FakeClient();
     const host = makeReadyHost(client1);
