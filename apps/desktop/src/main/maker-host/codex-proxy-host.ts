@@ -4011,13 +4011,14 @@ async function createCodexProxyHandle(
     const kind = headerValue(headers, 'x-openai-subagent');
     if ((!kind && routedChild) || hasHostedSessionModelAccess(sessionId) || guestProviderRouteForSession(sessionId)) return;
     const threadId = selectedThreadIdFromHeaders(headers);
+    const root = sessionToThread.get(sessionId);
+    const child = !!kind || (root !== undefined && threadId !== root);
     const identity: RequestIdentity = {
-      sessionId, agentKind: 'codex', providerId, independentTurnBudget: !!kind,
-      companionEligible: () => !kind && sessionToThread.get(sessionId) === threadId
+      sessionId, agentKind: 'codex', providerId, independentTurnBudget: child,
+      companionEligible: () => !child && sessionToThread.get(sessionId) === threadId
         && !hasHostedSessionModelAccess(sessionId) && !guestProviderRouteForSession(sessionId),
     };
-    if (!kind || isCollabSpawnRequest(headers)) return identity;
-    const root = sessionToThread.get(sessionId);
+    if (!child) return identity;
     if (!root || root === threadId || !ports.canCodexDescendantCallGhost) return;
     const verified: Array<{ instance: string; tool: string }> = [];
     const current = () => sessionToThread.get(sessionId) === root && threadToSession.get(threadId) === sessionId

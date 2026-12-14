@@ -460,7 +460,6 @@ describe('Codex proxy gated WebSocket passthrough for guest and hosted OpenAI OA
     authorizeInbound?: ProxyOptions['authorizeInbound'];
     extraOpenAiProviders?: ReadonlySet<string>;
     onFitRequest?: () => Promise<void>;
-    withRuntimeModelRequestPolicy?: CodexProxyHostPorts['withRuntimeModelRequestPolicy'];
   }) {
     const host = createCodexProxyHost({
       bearerKeyFromHeaders: () => null,
@@ -497,7 +496,6 @@ describe('Codex proxy gated WebSocket passthrough for guest and hosted OpenAI OA
       setAppliedCustomProviderRoutes: () => {},
       ...opts.policyPorts,
       ...(opts.authorizeInbound ? { authorizeInbound: opts.authorizeInbound } : {}),
-      ...(opts.withRuntimeModelRequestPolicy ? { withRuntimeModelRequestPolicy: opts.withRuntimeModelRequestPolicy } : {}),
     } as unknown as CodexProxyHostPorts);
     cleanups.push(() => host.disposeCodexProxy());
     return host;
@@ -591,7 +589,12 @@ describe('Codex proxy gated WebSocket passthrough for guest and hosted OpenAI OA
   it.skipIf(!binary)('native Codex retries the collab upgrade over HTTP through the registered task policy', async () => {
     const upstream = await startLoopbackWsUpstream();
     const policy = vi.fn<NonNullable<CodexProxyHostPorts['withRuntimeModelRequestPolicy']>>(decision => decision);
-    const host = createLiveCodexHost({ upstreamUrl: upstream.url, withRuntimeModelRequestPolicy: policy });
+    const host = createLiveCodexHost({ upstreamUrl: upstream.url, policyPorts: {
+      withRuntimeModelRequestPolicy: policy,
+      hasAttestedCodexDescendantMcpContext: (thread, root, session) =>
+        !!thread && thread !== root && root === 'native-root' && session === 'native-session',
+      canCodexDescendantCallGhost: async () => true,
+    } });
     host.setCodexProxyAuthInjection('oauth-bearer');
     host.registerComposed('native-session', 'native-root', 'prompt');
     await host.ensureCodexProxyReady();
@@ -619,7 +622,9 @@ describe('Codex proxy gated WebSocket passthrough for guest and hosted OpenAI OA
       expect(stderr).toMatch(/falling back to HTTP.*426/);
       expect(stdout).toContain('fallback-ok');
       expect(policy).toHaveBeenCalledTimes(1);
-      expect(policy.mock.calls[0]?.[1]).toMatchObject({ sessionId: 'native-session', independentTurnBudget: true });
+      expect(policy.mock.calls[0]?.[1]).toMatchObject({
+        sessionId: 'native-session', independentTurnBudget: true, isReadbackAvailable: expect.any(Function),
+      });
       expect(upstream.httpReceived).toHaveLength(1);
       expect(upstream.received).toEqual([]);
     } finally {
@@ -627,24 +632,31 @@ describe('Codex proxy gated WebSocket passthrough for guest and hosted OpenAI OA
     }
   }, 45_000);
 
-  it('declines a collab WebSocket upgrade and applies the request policy to a subsequent HTTP request', async () => {
+  it('only forwards retrievable collab folds after WebSocket falls back to HTTP', async () => {
     const upstream = await startLoopbackWsUpstream();
-    const identities: Array<{ sessionId: string | null | undefined; independentTurnBudget: boolean | undefined }> = [];
-    const host = createLiveCodexHost({
-      upstreamUrl: upstream.url,
-      withRuntimeModelRequestPolicy: (decision, identity) => {
-        identities.push({ sessionId: identity.sessionId, independentTurnBudget: identity.independentTurnBudget });
-        return {
-          ...decision,
-          transformRequestBody: async (body, ctx) => {
-            const prior = decision?.transformRequestBody ? await decision.transformRequestBody(body, ctx) : { body };
-            const parsed = JSON.parse(prior.body.toString('utf8')) as { input: Array<{ output: string }> };
-            parsed.input[0].output = 'folded-pointer';
-            return { ...prior, body: Buffer.from(JSON.stringify(parsed)) };
-          },
-        };
-      },
+    const readSettings = () => withRuntimePluginDefaults(undefined, [{ pluginId: 'folder', points: ['will-model-request'] }]);
+    const payload = (output: string) => ({
+      model: 'gpt-5.5', input: [{ type: 'function_call_output', call_id: 'call_1', output }],
     });
+    let declared = false;
+    let gateway = false;
+    let current = true;
+    const screen = vi.fn(async () => ({
+      action: 'transform' as const, ghostId: 'folder', ghostName: 'Folder',
+      request: payload('folded-pointer'),
+      ...(declared ? { readbackTool: 'read_original' } : {}),
+    }));
+    const control = createRuntimePluginControl({ readSettings, readTaskSettings: () => undefined, captureOwner: () => () => true, screen });
+    const policy = createRuntimeModelRequestProxyPolicy({ control: () => control, readSettings });
+    const probe = vi.fn(async () => false);
+    const host = createLiveCodexHost({ upstreamUrl: upstream.url, policyPorts: {
+      withRuntimeModelRequestPolicy: policy.withScopedRuntimeModelRequestPolicy,
+      hasAttestedCodexDescendantMcpContext: (thread, root, task) =>
+        thread === 'collab-live-child' && root === 'collab-live-root' && task === 'collab-live-session',
+      canCodexDescendantCallGhost: async () => gateway,
+      canCodexDescendantReadback: probe,
+      isCodexDescendantReadbackCurrent: () => current,
+    } });
     host.setCodexProxyAuthInjection('oauth-bearer');
     host.registerComposed('collab-live-session', 'collab-live-root', 'prompt');
     expect(host.registerChildThread('collab-live-root', 'collab-live-child')).toBe(true);
@@ -656,18 +668,33 @@ describe('Codex proxy gated WebSocket passthrough for guest and hosted OpenAI OA
       'x-codex-parent-thread-id': 'collab-live-root',
     };
     await expectUpgradeStatus(wsUrl(endpoint), headers, 426);
-    expect(identities).toEqual([]);
-
-    const response = await fetch(`${endpoint}/v1/responses`, {
-      method: 'POST',
-      headers: { ...headers, 'content-type': 'application/json' },
-      body: JSON.stringify({ model: 'gpt-5.5', input: [{ type: 'function_call_output', call_id: 'call_1', output: 'original-payload' }] }),
-    });
-    expect(response.status).toBe(200);
-    expect(identities).toEqual([{ sessionId: 'collab-live-session', independentTurnBudget: true }]);
-    expect(upstream.httpReceived).toHaveLength(1);
-    expect(upstream.httpReceived[0]).toMatchObject({ input: [{ output: 'folded-pointer' }] });
-    expect(JSON.stringify(upstream.httpReceived[0])).not.toContain('original-payload');
+    const send = async (expected: string) => {
+      const response = await fetch(`${endpoint}/v1/responses`, {
+        method: 'POST',
+        headers: { ...headers, 'content-type': 'application/json' },
+        body: JSON.stringify(payload('original-payload')),
+      });
+      expect(response.status).toBe(200);
+      await response.text();
+      expect(upstream.httpReceived.at(-1)).toMatchObject({ input: [{ output: expected }] });
+    };
+    await send('original-payload');
+    expect(screen).not.toHaveBeenCalled();
+    gateway = true;
+    await send('original-payload');
+    expect(screen).toHaveBeenCalledOnce();
+    expect(probe).not.toHaveBeenCalled();
+    declared = true;
+    await send('original-payload');
+    expect(probe).toHaveBeenCalledWith('collab-live-child', 'collab-live-root', 'collab-live-session', 'folder', 'read_original');
+    probe.mockRejectedValueOnce(new Error('tool probe failed'));
+    await send('original-payload');
+    probe.mockResolvedValue(true);
+    await send('folded-pointer');
+    current = false;
+    await send('original-payload');
+    expect(upstream.httpReceived).toHaveLength(6);
+    expect(upstream.received).toEqual([]);
   });
 
   it('forwards incremental guest OpenAI OAuth WS frames, enforces Fast policy, and meters usage', async () => {
