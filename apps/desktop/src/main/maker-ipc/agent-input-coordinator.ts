@@ -1,6 +1,8 @@
 import { cancelSessionUsageWait, editQueueText, finalizeQueueContent, hasQueuedCompactBarrier, nextSessionClearBoundary, toggleQueueLock, updateInteractionLock } from './sessionControlCore.js';
 import { bindRemoteRunResume, type RemoteRunResumePin } from '../remote-agent/controller/readRecovery';
+import { isSteerDeliveryUncertainError } from './steerDeliveryCore.js';
 import { compactDispatchReceipt, compactDispatchException, isSessionRunningError } from './compactDispatchReceiptCore.js';
+import type { UserReplayTarget } from './agentHandoff.js';
 import type { SharedLiveQuotaRejection } from '../remote-agent/controller/proxyHandle.js';
 import { handOffSendToSessionLock } from './sendToSessionLock.js';
 import type { CapturedLiveQuotaRecovery } from './makerSendTransaction.js';
@@ -108,11 +110,15 @@ import {
 } from './interruptedTurnAutoResume.js';
 import type { SuppressedTurnErrorOwner } from './autoResumeBookkeeping.js';
 import {
+  accountReplayTarget,
   canRecoverDirectSessionOrigin,
+  isAutomaticInputReplay,
   isIndependentSchedulerOrigin,
+  replayIdentity,
   restoreTrustedDesktopQueuedOrigin,
   revokeTrustedDesktopQueuedOrigin,
   TRUSTED_DESKTOP_PI_COMMAND_SNAPSHOT,
+  visibleReplayClientId,
 } from './queuedInputOrigin.js';
 import type {
   DesktopSessionDispatchFailure,
@@ -356,6 +362,7 @@ export interface AgentInputSendOpts {
     expectedInputGeneration?: number;
     autoResume?: boolean;
     automaticReplaySourceClientId?: string;
+    handoffRetryClientId?: string;
     autoResumeInfo?: AutoResumeInfo;
     recoveryCheckpoint?: RecoveryCheckpoint;
     origin?: AgentInputQueuedMessage['origin'];
@@ -1035,11 +1042,6 @@ function isStaleTurnError(err: unknown): boolean {
   return /\[STALE_TURN\]/i.test(msg);
 }
 
-function isSteerDeliveryUncertainError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err);
-  return /did not acknowledge within|delivery uncertain/i.test(msg);
-}
-
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
@@ -1583,6 +1585,26 @@ export class AgentInputCoordinator {
       && (state.autoResumePending !== null || isProviderGroupSwitchHoldLive(state)
         || (state.usageLimitWait?.recovery === recovery && state.usageLimitWait.resumeAt !== null)
         || (state.networkRecoveryWait?.recovery === recovery && state.networkRecoveryWait.expiresAt !== null));
+  }
+
+  accountSelectionReplay(sessionId: string, sendingClientId?: string): UserReplayTarget | undefined {
+    const state = this.states.get(sessionId);
+    if (sendingClientId === undefined) {
+      const recovery = state?.recovery;
+      if (state && recovery?.kind === 'queue-head') {
+        const head = state.pendingQueue[0];
+        if (!head?.replayOf || head.clientId !== recovery.clientId) return;
+        return accountReplayTarget(this.selectDrainBatch(state, head), 'sending');
+      }
+      if (recovery?.kind !== 'active-turn') return;
+      const head = recovery.item;
+      const followers = this.persistedBatchFollowers.get(head)?.followers ?? [];
+      return accountReplayTarget([head, ...followers], 'recovery');
+    }
+    const active = state?.activeTurn;
+    const head = active?.item;
+    if (!head || head.clientId !== sendingClientId) return;
+    return accountReplayTarget(active?.batchItems ?? [head], 'sending');
   }
 
   getProjection(sessionId: string): AgentInputProjection {
@@ -3971,6 +3993,7 @@ export class AgentInputCoordinator {
           clientId,
           text: continueText,
           originalSyntheticTrigger: 'continue',
+          replayOf: undefined,
           persistedContent: continueText,
           autoResume: automatic ? true : undefined,
           recoveryCheckpoint,
@@ -4140,8 +4163,7 @@ export class AgentInputCoordinator {
           clientId,
           autoResume: automatic ? true : undefined,
           autoResumeInfo: automatic ? (automaticResumeInfo ?? undefined) : undefined,
-          retrySourceClientId: recovery.item.retrySourceClientId ?? recovery.item.supersedesUserClientId ?? recovery.item.clientId,
-          supersedesUserClientId: automatic ? undefined : recovery.item.clientId,
+          ...replayIdentity(recovery.item, automatic),
           chatMessage: {
             ...(retryItem ?? recovery.item).chatMessage,
             clientId,
@@ -4158,8 +4180,7 @@ export class AgentInputCoordinator {
             clientId: followerClientId,
             autoResume: automatic ? true : undefined,
             autoResumeInfo: automatic ? (automaticResumeInfo ?? undefined) : undefined,
-            retrySourceClientId: member.retrySourceClientId ?? member.supersedesUserClientId ?? member.clientId,
-            supersedesUserClientId: automatic ? undefined : member.clientId,
+            ...replayIdentity(member, automatic),
             chatMessage: { ...source.chatMessage, clientId: followerClientId, createdAt: new Date().toISOString() },
           })];
         });
@@ -4598,6 +4619,7 @@ export class AgentInputCoordinator {
         this.ownerManualCompanionFailoverItems.add(replacement);
       }
       replacement.retrySourceClientId = current.retrySourceClientId;
+      replacement.replayOf = current.replayOf;
     }
     return replacement;
   }
@@ -6285,8 +6307,7 @@ export class AgentInputCoordinator {
     const draft: AgentInputQueuedMessage = {
       ...member,
       clientId,
-      retrySourceClientId: member.retrySourceClientId ?? member.supersedesUserClientId ?? member.clientId,
-      supersedesUserClientId: member.clientId,
+      ...replayIdentity(member, false),
       chatMessage: { ...member.chatMessage, clientId, createdAt: new Date().toISOString() },
     };
     const copy = confirmedPersisted ? acceptTaskActionRecoveryCopy(member, draft) : draft;
@@ -6739,8 +6760,8 @@ export class AgentInputCoordinator {
           expectedClearBoundaryMs: active.clearBoundaryMs,
           expectedInputGeneration: active.generation,
           ...(item.autoResume ? { autoResume: true } : {}),
-          ...(item.autoResume && item.retrySourceClientId && item.originalSyntheticTrigger !== 'continue'
-            ? { automaticReplaySourceClientId: item.retrySourceClientId } : {}),
+          ...(item.replayOf ? { handoffRetryClientId: item.replayOf.clientId } : {}),
+          ...(isAutomaticInputReplay(item) ? { automaticReplaySourceClientId: visibleReplayClientId(item) } : {}),
           ...(item.autoResumeInfo ? { autoResumeInfo: item.autoResumeInfo } : {}),
           ...(item.recoveryCheckpoint ? { recoveryCheckpoint: item.recoveryCheckpoint } : {}),
           ...(item.origin ? { origin: item.origin } : {}),
@@ -6958,6 +6979,7 @@ export class AgentInputCoordinator {
         return;
       }
       for (const item of items) {
+        if (item.replayOf) delete item.replayOf.pendingDispatch;
         this.failedQueueHeads.delete(item);
         this.orcaBatchDispatch.delete(item);
         this.safetyRefusalRetryMeta.delete(item);
