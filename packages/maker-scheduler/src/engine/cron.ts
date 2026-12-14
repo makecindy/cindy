@@ -203,6 +203,7 @@ export function fromWallClock(y: number, mo: number, d: number, h: number, mi: n
 }
 
 const MAX_ITERATIONS = 366 * 24 * 60;
+const MAX_DAYS_BY_MONTH = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31] as const;
 
 function isOwnWallInstant(ms: number, tz: string): boolean {
   const w = wallClock(ms, tz);
@@ -244,6 +245,10 @@ function wallClockAtOrAfter(y: number, mo: number, d: number, h: number, mi: num
 
 export function nextRun(expr: string, fromMs: number, tz: string): number {
   const cron = parseCron(expr);
+  if (cron.domRestricted && !cron.dowRestricted &&
+    cron.month.every((month) => cron.dayOfMonth[0] > MAX_DAYS_BY_MONTH[month - 1])) {
+    throw new Error(`Invalid cron expression (no matching calendar date): ${expr}`);
+  }
   const startMs = skipFirstPass(Math.floor(fromMs / 60_000) * 60_000 + 60_000, tz);
   let cur = startMs;
 

@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import fc from 'fast-check';
 import { parseCron, nextRun, cronToHuman, fromWallClock, wallClock, type WallClock } from '../engine/cron.js';
 
@@ -71,6 +71,29 @@ describe('nextRun', () => {
     const from = Date.UTC(2026, 0, 2, 2, 0, 0);
     const next = nextRun('0 9 * * 1-5', from, 'Asia/Shanghai');
     expect(next).toBe(Date.UTC(2026, 0, 5, 1, 0, 0));
+  });
+
+  it.each(['0 9 30-31 2 *', '0 9 31 4,6,9,11 *'])(
+    'rejects impossible calendar dates before searching: %s',
+    (expr) => {
+      const format = vi.spyOn(Intl.DateTimeFormat.prototype, 'formatToParts').mockImplementation(() => {
+        throw new Error('Unexpected wall-clock search');
+      });
+      try {
+        expect(() => nextRun(expr, Date.UTC(2026, 1, 1), 'UTC')).toThrow(/no matching calendar date/);
+        expect(format).not.toHaveBeenCalled();
+      } finally {
+        format.mockRestore();
+      }
+    },
+  );
+
+  it('keeps leap days, mixed date lists and weekday alternatives reachable', () => {
+    const from = Date.UTC(2026, 1, 1);
+    expect(nextRun('0 9 29 2 *', from, 'UTC')).toBe(Date.UTC(2028, 1, 29, 9));
+    expect(nextRun('0 9 31 2,3 *', from, 'UTC')).toBe(Date.UTC(2026, 2, 31, 9));
+    expect(nextRun('0 9 28,31 2 *', from, 'UTC')).toBe(Date.UTC(2026, 1, 28, 9));
+    expect(nextRun('0 9 31 2 1', from, 'UTC')).toBe(Date.UTC(2026, 1, 2, 9));
   });
 
   it('Feb 27 14:30 UTC — from 2026-02-28 → 2027-02-27 14:30 UTC', () => {
