@@ -1,4 +1,6 @@
 import { useSyncExternalStore } from 'react';
+import { PROVIDER_GROUP_CHANGED_CHANNEL } from '@cindy/device-link';
+import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
@@ -29,11 +31,41 @@ export type ModelPickerRowActionState =
   | { status: 'running'; requestId: string }
   | (ModelPickerRowActionOutcome & { updatedAt: number });
 
+const RESULT_TTL_MS = 5 * 60_000;
+const MAX_RESULTS = 100;
+let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+let unsubscribeProviders: (() => void) | undefined;
+let unsubscribeRemoteProviders: (() => void) | undefined;
 const states = new Map<string, ModelPickerRowActionState>();
 const controllers = new Map<string, { requestId: string; controller: AbortController }>();
 const listeners = new Set<() => void>();
 
+function pruneResults() {
+  const cutoff = Date.now() - RESULT_TTL_MS;
+  const results: string[] = [];
+  let nextExpiry = Infinity;
+  for (const [key, state] of states) {
+    if (state.status === 'running') continue;
+    if (state.updatedAt <= cutoff) states.delete(key);
+    else results.push(key);
+  }
+  const excess = Math.max(0, results.length - MAX_RESULTS);
+  for (const key of results.slice(0, excess)) states.delete(key);
+  for (const state of states.values()) {
+    if (state.status !== 'running') nextExpiry = Math.min(nextExpiry, state.updatedAt + RESULT_TTL_MS);
+  }
+  if (expiryTimer !== undefined) clearTimeout(expiryTimer);
+  expiryTimer = Number.isFinite(nextExpiry) ? setTimeout(notify, Math.max(0, nextExpiry - Date.now())) : undefined;
+  if (!states.size && !controllers.size) {
+    unsubscribeProviders?.();
+    unsubscribeProviders = undefined;
+    unsubscribeRemoteProviders?.();
+    unsubscribeRemoteProviders = undefined;
+  }
+}
+
 function notify() {
+  pruneResults();
   for (const listener of listeners) listener();
 }
 
@@ -156,7 +188,13 @@ export async function runModelPickerRowAction(
   controller.signal.addEventListener('abort', () => {
     void window.electronAPI.maker.mcpApps(null, { op: 'plugin-action-cancel', requestId }).catch(() => {});
   }, { once: true });
+  unsubscribeProviders ??= window.electronAPI.maker.onProvidersChanged?.(clearAllStates);
+  unsubscribeRemoteProviders ??= window.electronAPI.deviceLink?.onRemotePush?.((push, stamp) => {
+    if ((push.channel === 'maker:provider:changed' || push.channel === PROVIDER_GROUP_CHANGED_CHANNEL) &&
+      isDeviceLinkRemotePushCurrent(push, stamp)) clearAllStates();
+  });
   controllers.set(cacheKey, { requestId, controller });
+  states.delete(cacheKey);
   states.set(cacheKey, { status: 'running', requestId });
   notify();
   try {
@@ -185,33 +223,34 @@ export async function runModelPickerRowAction(
     }
     const outcome = parseModelPickerRowActionResult(raw);
     if (outcome) {
+      states.delete(cacheKey);
       states.set(cacheKey, { ...outcome, updatedAt: Date.now() });
       return;
     }
-    states.set(cacheKey, {
-      status: 'error',
-      summary: fallbackErrorMessage,
-      detail: fallbackErrorMessage,
-      updatedAt: Date.now(),
-    });
+    setFailure(cacheKey, fallbackErrorMessage);
   } catch {
     if (!isDataOwnerGenerationCurrent(owner) || controller.signal.aborted || controllers.get(cacheKey)?.requestId !== requestId) return;
     if (!isEntryStillActive(entry)) {
       states.delete(cacheKey);
       return;
     }
-    states.set(cacheKey, {
-      status: 'error',
-      summary: fallbackErrorMessage,
-      detail: fallbackErrorMessage,
-      updatedAt: Date.now(),
-    });
+    setFailure(cacheKey, fallbackErrorMessage);
   } finally {
     if (isDataOwnerGenerationCurrent(owner) && controllers.get(cacheKey)?.requestId === requestId) {
       controllers.delete(cacheKey);
     }
     notify();
   }
+}
+
+function setFailure(cacheKey: string, fallbackErrorMessage: string) {
+  states.delete(cacheKey);
+  states.set(cacheKey, {
+    status: 'error',
+    summary: fallbackErrorMessage,
+    detail: fallbackErrorMessage,
+    updatedAt: Date.now(),
+  });
 }
 
 export function resetModelPickerRowActionCacheForTests(): void {

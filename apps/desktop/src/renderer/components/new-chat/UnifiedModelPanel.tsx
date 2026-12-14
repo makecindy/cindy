@@ -1909,7 +1909,7 @@ function UnifiedModelPanelContent({
         measurementOnly={sizer}
         rowActionCount={rowPluginActionCount(row.entry.providerId, config.agent)}
         rowActions={
-          sizer
+          sizer || !rowPluginActionCount(row.entry.providerId, config.agent)
             ? undefined
             : renderRowPluginActions(
                 {
@@ -2181,7 +2181,7 @@ function UnifiedModelPanelContent({
         anchor={row.anchor}
         config={null}
         rowActionCount={mainOption || measurementOnly ? rowActionEntries.length : 0}
-        rowActions={!measurementOnly && mainOption ? renderRowPluginActions({
+        rowActions={!measurementOnly && mainOption && rowPluginActionCount(mainOption.providerId, 'acp') ? renderRowPluginActions({
           providerId: mainOption.providerId,
           modelId: row.entry.modelId,
           agent: 'acp',
@@ -2289,7 +2289,7 @@ function UnifiedModelPanelContent({
         {...(compactEffortLabelOf ? { compactEffortLabelOf } : {})}
         {...navigation}
         rowActionCount={rowPluginActionCount(row.entry.providerId, config.agent)}
-        rowActions={renderRowPluginActions(
+        rowActions={rowPluginActionCount(row.entry.providerId, config.agent) ? renderRowPluginActions(
           {
             providerId: row.entry.providerId,
             modelId: config.wireModelId ?? row.entry.modelId,
@@ -2302,7 +2302,7 @@ function UnifiedModelPanelContent({
           },
           rowDisabled || !!locked.paymentRequired,
           navigation?.tabIndex,
-        )}
+        ) : undefined}
         entry={row.entry}
         anchor={row.anchor}
         config={config}

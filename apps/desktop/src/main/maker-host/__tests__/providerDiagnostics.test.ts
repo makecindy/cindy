@@ -685,6 +685,26 @@ it.each([
   expect(fetcher).toHaveBeenCalledTimes(1);
 });
 
+it('requires generated output only for a saved provider model probe', async () => {
+  const providerId = 'saved-responses-model-probe';
+  const modelId = 'gpt-4.1-mini';
+  setCustomProviders([buildUserProvider({
+    id: providerId, name: providerId, auth: { method: 'apiKey' }, runtimes: {
+      codex: { baseUrl: 'https://provider.test/v1', wireProtocol: 'openai-responses',
+        models: [{ id: modelId, name: 'Mini' }] },
+    },
+  })]);
+  const failed = vi.fn<typeof fetch>(async () => fakeResponse(200, '{"status":"failed","output":[]}'));
+  const saved = { kind: 'saved' as const, providerId, agent: 'codex' as const };
+  await expect(testProviderConnection(saved, failed)).resolves.toMatchObject({ ok: true });
+  await expect(testProviderConnection({ ...saved, modelId, requireGeneration: true }, failed))
+    .resolves.toMatchObject({ ok: false, code: 'UPSTREAM_ERROR' });
+  const completed = vi.fn<typeof fetch>(async () => fakeResponse(200,
+    '{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"pong"}]}]}'));
+  await expect(testProviderConnection({ ...saved, modelId, requireGeneration: true }, completed))
+    .resolves.toMatchObject({ ok: true });
+});
+
 it('keeps billing holds per key and uses Retry-After only for rate limits', async () => {
   const [first, second] = ['limited-openai-one', 'limited-openai-two'];
   setCustomProviders([first!, second!].map(id => buildUserProvider({

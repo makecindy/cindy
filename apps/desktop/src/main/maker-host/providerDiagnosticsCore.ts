@@ -686,7 +686,13 @@ export function createProviderDiagnostics({ outboundFetch, keyReader, oauthProbe
     try {
       return await runProviderConnectionTest(
         () => input.kind === 'saved' ? resolveSavedProbeSpec(input.providerId, input.agent, input.modelId) : input.spec,
-        async spec => ({ ...(await probeConnection(input, spec, fetchImpl, signal)), modelId: spec.modelId }),
+        async spec => {
+          const probeSpec = input.kind === 'saved' && input.requireGeneration &&
+            (spec.wireProtocol === 'openai-responses' || (spec.wireProtocol === undefined && spec.agent !== 'claude-code'))
+            ? { ...spec, requireResponsesGeneration: true }
+            : spec;
+          return { ...(await probeConnection(input, probeSpec, fetchImpl, signal)), modelId: spec.modelId };
+        },
         () => signal?.throwIfAborted());
     } catch (error) {
       if (error instanceof Error && ['provider_oauth_refresh_failed', 'provider_oauth_login_changed'].includes(error.message))

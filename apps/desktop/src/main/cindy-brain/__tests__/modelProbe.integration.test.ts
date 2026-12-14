@@ -54,7 +54,8 @@ function setup(dir?: string, approved = true, stall = false) {
           operations.push(request.kind);
           if (request.kind === 'create') {
             if (!request.hidden || !request.isolatedWorkspace || !request.callId ||
-              !dispatcher.modelRowTarget(id, request.callId)) throw new Error('Expected an isolated task bound to the probe row');
+              !request.callId.startsWith('model-row:') || !request.route ||
+              !dispatcher.modelRowTaskSignal(id, request.callId, request.route)) throw new Error('Expected an isolated task bound to the probe row');
             route = request.route;
             return { taskId: 'task', hidden: true, revision: 3, resolvedConfig: route };
           }
@@ -76,7 +77,7 @@ function setup(dir?: string, approved = true, stall = false) {
   });
   const controller = new AbortController();
   const invoke = (model: Record<string, unknown>, name = tool, rowAction = name === tool) =>
-    dispatcher.callGhostTool({ ghostId: id, tool: name, args: { model }, ...(rowAction ? { modelRowAction: true } : {}), signal: controller.signal });
+    dispatcher.callGhostTool({ ghostId: id, tool: name, args: { model }, ...(rowAction ? { modelRowAction: true, callId: 'model-row:' + webcrypto.randomUUID() } : {}), signal: controller.signal });
   return { invoke, controller, connection, operations, fetch, route: () => route, bridge };
 }
 
@@ -127,7 +128,7 @@ if (directory) describe('official model-probe through the desktop page bridge', 
     await expect(h.invoke({}, 'list_models')).resolves.toMatchObject({ result: { models: [{ modelId: 'sample' }] } });
     expect(h.fetch).toHaveBeenCalledWith('/agent-models');
     await expect(h.invoke(direct)).resolves.toMatchObject({ result: { status: 'ok', method: 'direct-probe' } });
-    expect(h.connection).toHaveBeenCalledWith({ kind: 'saved', ...direct }, expect.anything());
+    expect(h.connection).toHaveBeenCalledWith({ kind: 'saved', ...direct, requireGeneration: true }, expect.anything());
     expect(h.operations).toEqual([]);
   });
 

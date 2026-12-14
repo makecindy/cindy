@@ -2706,7 +2706,7 @@ function getCindyGhostsMcpDeps(
           },
         };
       }
-      const callId = randomUUID();
+      const callId = pageCall?.modelRowAction ? 'model-row:' + randomUUID() : randomUUID();
       let attachmentUrls = [...new Set(attachments ?? [])];
       const handoffDeclared = toolDeclaresHandoff(target, tool);
       let handoffPrepared: Extract<Awaited<ReturnType<typeof prepareHandoffAttachments>>, { ok: true }> | null = null;

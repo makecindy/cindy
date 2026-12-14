@@ -71,7 +71,7 @@ describe('runDesktopModelProbe', () => {
       { isCustomProvider: (id) => id === 'api-tokenrhythm', testConnection },
     );
     expect(testConnection).toHaveBeenCalledWith(
-      { kind: 'saved', providerId: 'api-tokenrhythm', agent: 'pi', modelId: 'kimi-k2.6' },
+      { kind: 'saved', providerId: 'api-tokenrhythm', agent: 'pi', modelId: 'kimi-k2.6', requireGeneration: true },
       undefined,
     );
     expect(result).toEqual({

@@ -33,7 +33,7 @@ export async function runDesktopModelProbe(
     throw new Error('PROVIDER_CONFIG_MUTATING');
   }
   const result = await deps.testConnection(
-    { kind: 'saved', providerId: query.providerId, agent: query.agent, modelId: query.modelId },
+    { kind: 'saved', providerId: query.providerId, agent: query.agent, modelId: query.modelId, requireGeneration: true },
     signal,
   );
   signal?.throwIfAborted();

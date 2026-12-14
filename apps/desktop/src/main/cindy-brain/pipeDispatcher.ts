@@ -331,6 +331,13 @@ export class GhostPipeDispatcher {
     return entry.lifetime.signal;
   }
 
+  modelRowTaskSignal(ghostId: string, callId: string, route: { providerId?: string | null; model?: string; agentKind?: string; agentDeviceId?: string }): AbortSignal | null {
+    const target = this.modelRowTarget(ghostId, callId);
+    if (!target || target.providerId !== route.providerId || target.modelId !== route.model ||
+      target.agentDeviceId !== route.agentDeviceId || (target.agent === 'claude-code' ? 'cc' : target.agent) !== route.agentKind) return null;
+    return this.getPendingCallSignal(ghostId, callId);
+  }
+
   modelRowTarget(ghostId: string, callId: string): Readonly<Record<string, unknown>> | null {
     const entry = this.pending.get(callId);
     if (!entry?.modelRowTarget || entry.ghostId !== ghostId || entry.lifetime.signal.aborted ||
