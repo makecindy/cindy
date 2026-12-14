@@ -8,6 +8,11 @@ import { requireString, throwIpcError } from '../utils/ipcValidate.js';
 
 type AroundRow = Parameters<typeof messageToCamelWithRowid>[0];
 type SnapshotRow = AroundRow & { clearedAtMs: number | null };
+type AnchorField = 'messageId' | 'clientId';
+type AroundSnapshot =
+  | { rows: SnapshotRow[]; clearedAtMs: number | null }
+  | { missing: 'session' | 'message' };
+
 
 function neighborRowids(side: 'before' | 'after'): string {
   const comparison = side === 'before' ? '<' : '>';
@@ -21,17 +26,13 @@ function neighborRowids(side: 'before' | 'after'): string {
     LIMIT ?`;
 }
 
-export async function readMessagesAround(
+export async function readMessagesAroundSnapshot(
   client: DbClient,
-  sessionId: unknown,
-  anchorId: unknown,
-  opts: unknown,
-  restoreTaskImages?: (client: DbClient, rows: AroundRow[]) => Promise<AroundRow[]>,
-  anchorField: 'messageId' | 'clientId' = 'messageId',
-) {
-  const sid = requireString(sessionId, 'sessionId');
-  const id = requireString(anchorId, anchorField);
-  const radius = clampAroundRadius((opts as { radius?: unknown } | undefined)?.radius);
+  sid: string,
+  id: string,
+  radius: number,
+  anchorField: AnchorField,
+): Promise<AroundSnapshot> {
   const anchorColumn = anchorField === 'clientId' ? 'client_id' : 'id';
   const rows = await client.query<SnapshotRow>(
     `WITH anchor AS (
@@ -56,9 +57,27 @@ export async function readMessagesAround(
   );
   if (!rows.length) {
     const [session] = await client.drizzle.select({ id: sessions.id }).from(sessions).where(eq(sessions.id, sid)).limit(1);
-    throwIpcError('NOT_FOUND', session ? 'Message 不存在' : 'Session 不存在');
+    return { missing: session ? 'message' : 'session' };
   }
-  const { clearedAtMs } = rows[0];
+  return { rows, clearedAtMs: rows[0].clearedAtMs };
+}
+
+export async function readMessagesAround(
+  client: DbClient,
+  sessionId: unknown,
+  anchorId: unknown,
+  opts: unknown,
+  restoreTaskImages?: (client: DbClient, rows: AroundRow[]) => Promise<AroundRow[]>,
+  anchorField: AnchorField = 'messageId',
+) {
+  const sid = requireString(sessionId, 'sessionId');
+  const id = requireString(anchorId, anchorField);
+  const radius = clampAroundRadius((opts as { radius?: unknown } | undefined)?.radius);
+  const snapshot = await readMessagesAroundSnapshot(client, sid, id, radius, anchorField);
+  if ('missing' in snapshot) {
+    throwIpcError('NOT_FOUND', snapshot.missing === 'session' ? 'Session 不存在' : 'Message 不存在');
+  }
+  const { rows, clearedAtMs } = snapshot;
   const restored = restoreTaskImages ? await restoreTaskImages(client, rows) : rows;
   return hydrateLegacyUserTurnCosts(restored.map(messageToCamelWithRowid), { clearedAtMs, contiguousWindow: true });
 }
