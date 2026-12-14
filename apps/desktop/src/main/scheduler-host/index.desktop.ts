@@ -28,6 +28,7 @@ import { getAgentIslandService } from '../agent-island/service.js';
 import { getDesktopNotificationsEnabled } from '../notificationService.js';
 import {
   applyPiImModelSelectionUnderLock,
+  applyScheduledModelSelectionUnderLock,
   acquirePendingAgentSwitchForDirectSend,
   readSessionPermanentModelGroupSelection,
   recoverScheduledBoundModelGroup,
@@ -186,6 +187,8 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
         acquirePendingAgentSwitchForDirectSend(
           sessionId, signal, selection, scheduledModelOverride, { scheduled: true, assertModelCurrent },
         ),
+      applyQueuedModelSelection: (sessionId, selection, signal, assertModelCurrent) =>
+        applyScheduledModelSelectionUnderLock(sessionId, selection, signal, assertModelCurrent),
       prepareModelPreferences: prepareScheduledModelPreferencesUnderLock,
       onModelDispatched: recordDispatchedModel,
       applyPiModelSelectionUnderLock: applyPiImModelSelectionUnderLock,

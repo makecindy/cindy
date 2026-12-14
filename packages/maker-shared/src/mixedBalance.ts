@@ -128,6 +128,24 @@ export function scopedLabelAppliesToModel(
   );
 }
 
+export function hasResolvedPluginWindowModels(
+  windows: readonly { models?: readonly string[] | null }[] | null | undefined,
+): boolean {
+  return (windows ?? []).some((window) => Array.isArray(window.models) && window.models.length > 0);
+}
+
+export function pluginWindowScopeAppliesToModel(
+  window: { label?: string | null; models?: readonly string[] | null },
+  model: PluginQuotaModelRef,
+  hasResolvedModelScopes: boolean,
+): boolean {
+  if (!Array.isArray(window.models)) return true;
+  if (hasResolvedModelScopes || window.models.length > 0) {
+    return Boolean(model.id && window.models.includes(model.id));
+  }
+  return labelHasModelScope(window.label) && scopedLabelAppliesToModel(window.label, model);
+}
+
 const SHORT_WINDOW_MAX_MINUTES = 6 * 60;
 
 function cycleOrBlockedShortRemaining(
