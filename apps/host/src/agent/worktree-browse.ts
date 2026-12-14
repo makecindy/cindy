@@ -1,4 +1,4 @@
-import { measureSessionWorktree } from '../../../desktop/src/main/worktree/sessionWorktreeSizeCore.js';
+import { matchesLocalSessionCheckout, measureSessionWorktree } from '../../../desktop/src/main/worktree/sessionWorktreeSizeCore.js';
 import type { WorktreeStoragePageRequest } from '../../../desktop/src/shared/worktreeWorkspaceClutter.js';
 import path from 'node:path';
 import { lstat, realpath } from 'node:fs/promises';
@@ -137,7 +137,7 @@ export function createWorktreeBrowseReads(profileDir: string) {
       const meta = registry(input).find(entry => entry.sessionId === sessionId);
       const checkout = row?.worktreePath;
       if (!meta || meta.quarantinePath || !checkout || row.status === 'archived' || row.status === 'deleted') return null;
-      if (!row.projectDir || path.relative(row.projectDir, meta.baseRepo) !== '') return null;
+      if (!matchesLocalSessionCheckout(row, meta)) return null;
       return measureSessionWorktree(meta, checkout, signal, () => admit(meta));
     },
     async registeredClutter(repo: string, input: BrowseScope, registeredProjects: readonly string[]) {

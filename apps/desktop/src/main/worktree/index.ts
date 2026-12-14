@@ -1,4 +1,4 @@
-import { measureSessionWorktree, readLocalSessionCheckout, sessionStillOwnsCheckout } from './sessionWorktreeSizeCore.js';
+import { matchesLocalSessionCheckout, measureSessionWorktree, readLocalSessionCheckout, sessionStillOwnsCheckout } from './sessionWorktreeSizeCore.js';
 import { checkoutAdvice } from './checkoutAdviceCore.js';
 import { createWorktreeCreateProgressEmitter } from './createProgressThrottleCore.js';
 import path from 'node:path';
@@ -231,7 +231,7 @@ export function registerWorktreeIpc(
     if (signal.aborted || !directory || !owner || owner !== getCurrentDbClientSnapshot()) return null;
     const meta = worktreeStore.getForRead(sessionId);
     if (!meta || meta.quarantinePath || (meta.ownerStamp && meta.ownerStamp.dataOwnerId !== owner.userId)
-      || !ref?.projectDir || path.relative(ref.projectDir, meta.baseRepo) !== '') return null;
+      || !matchesLocalSessionCheckout(ref, meta)) return null;
     const result = await withWorktreeProbeEntry('current-size', () => measureSessionWorktree(meta, directory, signal,
       () => sessionStillOwnsCheckout(owner, meta)));
     return owner === getCurrentDbClientSnapshot() ? result : null;

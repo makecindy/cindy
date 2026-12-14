@@ -254,6 +254,46 @@ test('Host measures only the registered local session worktree and shares the si
   assert.equal((await invoke('worktree:current-size:v1', [{ sessionId: 'session-a', viewId: 'with-path', path: foreign }])).status, 400);
 });
 
+test('current size measures a registered local checkout without a project directory', { timeout: 15_000 }, async t => {
+  const { db, invoke } = await fixture(t);
+  db.exec("UPDATE sessions SET project_dir = NULL WHERE id = 'session-a'");
+  worktreeProbeMetrics.reset();
+  const measure = (viewId: string) => invoke('worktree:current-size:v1', [{ sessionId: 'session-a', viewId }]);
+  const response = await measure('no-project-directory');
+  assert.equal(response.status, 200, JSON.stringify(response.body));
+  assert.ok(response.body.result.bytes > 0);
+  assert.deepEqual((await measure('no-project-directory-cached')).body.result, response.body.result);
+  assert.deepEqual(worktreeProbeMetrics.snapshot().map(({ key, count }) => [key, count]),
+    process.platform === 'win32' ? [] : [['current-size:du', 1]]);
+});
+
+test('current size rejects mismatched checkout metadata without a project directory', { timeout: 15_000 }, async t => {
+  const { db, git, repo, linked, idle, invoke } = await fixture(t);
+  db.exec("UPDATE sessions SET project_dir = NULL WHERE id = 'session-a'");
+  worktreeProbeMetrics.reset();
+  const rejectMeasurement = async (viewId: string) => {
+    const response = await invoke('worktree:current-size:v1', [{ sessionId: 'session-a', viewId }]);
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    assert.equal(response.body.result, null);
+    assert.deepEqual(worktreeProbeMetrics.snapshot(), []);
+  };
+
+  const setCheckout = db.prepare("UPDATE sessions SET worktree_path = ? WHERE id = 'session-a'");
+  setCheckout.run(idle);
+  await rejectMeasurement('wrong-checkout-path');
+  setCheckout.run(linked);
+
+  const gitDir = git('-C', linked, 'rev-parse', '--absolute-git-dir').trim();
+  const backlink = path.join(gitDir, 'gitdir');
+  const originalBacklink = fs.readFileSync(backlink);
+  fs.writeFileSync(backlink, path.join(idle, '.git') + '\n');
+  await rejectMeasurement('wrong-backlink');
+  fs.writeFileSync(backlink, originalBacklink);
+
+  fs.writeFileSync(path.join(gitDir, 'commondir'), path.join(repo, '.git', 'worktrees') + '\n');
+  await rejectMeasurement('wrong-common-directory');
+});
+
 test('current size rechecks the session before starting an admitted scan', { timeout: 15_000 }, async t => {
   const { db, invoke, lifecycle } = await fixture(t);
   worktreeProbeMetrics.reset();
