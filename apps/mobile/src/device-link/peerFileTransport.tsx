@@ -426,6 +426,7 @@ export function PeerFileTransport() {
     let connection: {
       id: string;
       remote: string;
+      closeLocal: () => void;
       device: string;
       rpc: boolean;
       attachments: boolean;
@@ -517,14 +518,22 @@ export function PeerFileTransport() {
         }
       }
     };
+    const createLocalCloser = (id: string) => {
+      let closed = false;
+      return () => {
+        if (closed) return;
+        closed = true;
+        if (current()) void command("close", [id]).catch(() => {});
+        else streams.current.delete(id);
+      };
+    };
     const close = (notify = true) => {
       clearTimeout(idle);
       const old = connection;
       connection = null;
       if (old) {
         clearRpcSlots(old.id);
-        if (!current()) streams.current.delete(old.id);
-        if (current()) void command("close", [old.id]).catch(() => {});
+        old.closeLocal();
         if (notify && epoch.current === generation && liveOwner.current === transportOwner)
           void link
             .invoke(old.device, FILE_PEER_CHANNEL, [
@@ -547,7 +556,6 @@ export function PeerFileTransport() {
         p.reject(new Error('FILE_PEER_UNAVAILABLE'));
       }
     };
-    const transportCurrent = current;
     const unregisterReset = installPeerReset((device) => {
       deviceGenerations.set(device, {});
       partialResume.current.clearForDevice(device);
@@ -619,6 +627,8 @@ export function PeerFileTransport() {
         close();
       clearTimeout(idle);
       const id = connection?.id ?? randomUUID();
+      let closeLocal = connection?.closeLocal;
+      let handedOff = connection !== null;
       let remote = connection?.remote,
         target: File | undefined,
         complete = false;
@@ -628,7 +638,7 @@ export function PeerFileTransport() {
       });
       const cancel = () => {
         rejectReceive(id, 'FILE_PEER_CANCELLED');
-        if (current()) void command("close", [id]).catch(() => {});
+        if (current()) closeLocal?.();
       };
       signal?.addEventListener("abort", cancel, { once: true });
       const invoke = (request: unknown) => {
@@ -681,6 +691,7 @@ export function PeerFileTransport() {
               throw new Error("FILE_PEER_ANSWER");
             remote = opened.connection;
             streams.current.set(id, { device, remote });
+            closeLocal = createLocalCloser(id);
             if (!current() || signal?.aborted) throw new Error("FILE_PEER_CANCELLED");
             if (requireDirectStream && !hasDirectStream(device)) return null;
           } else if (requireDirectStream) {
@@ -707,6 +718,7 @@ export function PeerFileTransport() {
           if (!current() || signal?.aborted)
             throw new Error("FILE_PEER_CANCELLED");
           step = "offer";
+          closeLocal = createLocalCloser(id);
           const sdp = await command("offer", [
             id,
             servers,
@@ -737,6 +749,7 @@ export function PeerFileTransport() {
           connection = {
             id,
             remote,
+            closeLocal,
             device,
             rpc: caps.streaming === true,
             attachments: caps.attachments === true,
@@ -746,6 +759,7 @@ export function PeerFileTransport() {
             path: 'unknown',
             reuseMs: filePeerReuseMs(caps.idleMs, caps.sessionBound),
           };
+          handedOff = true;
           mobileDebugLog("debug", "files", "direct transfer connected", {
             trace,
             ms: Date.now() - startedAt,
@@ -894,7 +908,7 @@ export function PeerFileTransport() {
             slow = true;
             mobileDebugLog('debug', 'files', 'slow transfer fallback', { trace, reason, path: connection?.path });
             rejectReceive(id, 'FILE_PEER_SLOW');
-            void command('close', [id]).catch(() => {});
+            closeLocal?.();
           }
           if (slow || sampling) return;
           sampling = true;
@@ -1042,10 +1056,11 @@ export function PeerFileTransport() {
           if (target?.exists) target.delete();
         } catch {
         }
-        if (complete && current()) scheduleIdle();
-        else {
-          close();
-          if (transportCurrent()) void command("close", [id]).catch(() => {});
+        if (connection?.id === id) {
+          if (complete && current()) scheduleIdle();
+          else close();
+        } else if (!handedOff) {
+          closeLocal?.();
           if (remote && liveOwner.current === transportOwner)
             void link.invoke(device, FILE_PEER_CHANNEL, [
               { action: 'close', connection: remote },

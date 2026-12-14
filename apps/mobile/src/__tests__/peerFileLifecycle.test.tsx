@@ -4,10 +4,10 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { PeerFileTransport } from "@/device-link/peerFileTransport";
 import { DirectLinkTransport } from "@/device-link/DirectLinkTransport";
-import { createDirectRuntimeBridge } from "@cindy/device-link";
+import { createDirectRuntimeBridge, FILE_PEER_CHANNEL } from "@cindy/device-link";
 import { setMobileAuthOwner } from "@/auth/authOwnerGeneration";
 import { installMobileAgentNetMedia } from "@/device-link/agentNetMediaRegistry";
-import { installPeerStreamTransport, resetMobilePeer } from "@/device-link/peerFileRegistry";
+import { installPeerStreamTransport, PEER_FILE_DISK_RESERVE_BYTES, resetMobilePeer } from "@/device-link/peerFileRegistry";
 import { setActiveSelfHostedRelay } from "@/device-link/selfHostedRelayRouting";
 import { parseAttachmentOssRef } from "@/session/attachmentOssRef";
 import { uploadMobileAttachmentFromFile } from "@/session/mobileAttachmentUpload";
@@ -36,6 +36,7 @@ const state = vi.hoisted(() => ({
   debug: false,
   log: vi.fn(),
   written: [] as number[],
+  availableDiskSpace: 10 * 1024 ** 3,
   uploadBytes: null as Uint8Array | null,
   invokeHandler: null as ((payload: any, body?: string, timeoutMs?: number) => unknown | Promise<unknown>) | null,
 }));
@@ -161,7 +162,7 @@ vi.mock("expo-file-system", () => ({
     }
     delete() { this.exists = false; state.deleted(); }
   },
-  Paths: { cache: "/cache", availableDiskSpace: 10 * 1024 ** 3 },
+  Paths: { cache: "/cache", get availableDiskSpace() { return state.availableDiskSpace; } },
 }));
 vi.mock("expo-crypto", () => ({ randomUUID: () => `id-${++state.sequence}` }));
 vi.mock("@/device-link/peerFileCache", () => ({
@@ -237,6 +238,8 @@ const offers = () =>
   state.rpc.mock.calls.filter(([, , [r]]) => r.action === "offer");
 const closes = () =>
   state.rpc.mock.calls.filter(([, , [r]]) => r.action === "close");
+const webViewCloses = () =>
+  state.commands.filter(c => c.action === "close").map(c => c.args[0]);
 beforeEach(() => {
   vi.useFakeTimers();
   state.sequence = 0;
@@ -250,6 +253,7 @@ beforeEach(() => {
   state.rangeFile = undefined;
   state.debug = false;
   state.written = [];
+  state.availableDiskSpace = 10 * 1024 ** 3;
   state.uploadBytes = null;
   state.invokeHandler = null;
   state.log.mockClear();
@@ -392,6 +396,69 @@ it.each(["idle", "offer", "receive"])("disposes on relay loss during %s and reco
   expect(offers()).toHaveLength(count + 1);
 });
 
+it.each(["webrtc", "stream"])("closes a %s download once when staging space runs out", async (path) => {
+  const stream = path === "stream";
+  const off = installPeerStreamTransport(device => stream && device === "device");
+  const remote = "cccccccc-cccc-cccc-cccc-cccccccccccc";
+  const size = 4;
+  state.availableDiskSpace = PEER_FILE_DISK_RESERVE_BYTES + 2 * size - 1;
+  const normal = state.rpc.getMockImplementation()!;
+  state.rpc.mockImplementation(async (...args) => {
+    const request = args[2][0];
+    if (request.action === "caps") return { ...(await normal(...args)), streamTransport: stream };
+    if (request.action === (stream ? "stream-open" : "offer")) return { connection: remote, sdp: "v=0" };
+    if (request.action === "open") return { ...(await normal(...args)), size };
+    return normal(...args);
+  });
+  try {
+    expect(await state.download("device", "url")).toBeNull();
+    expect(state.log).toHaveBeenCalledWith(
+      "debug", "files", "direct transfer skipped", expect.objectContaining({ reason: "storage", size }),
+    );
+    expect(state.written).toEqual([]);
+    expect(closes()).toEqual([["device", FILE_PEER_CHANNEL, [{ action: "close", connection: remote }]]]);
+    expect(webViewCloses()).toEqual(stream ? [] : [state.commands.find(c => c.action === "offer").args[0]]);
+  } finally {
+    off();
+  }
+});
+
+it("closes a reused peer once on cancellation and keeps the retry alive after a late close", async () => {
+  expect(await state.download("device", "first")).toMatchObject({ size: 0 });
+  expect(closes()).toHaveLength(0);
+  const id = state.commands.find(c => c.action === "offer").args[0];
+  state.holdReceive = true;
+  const controller = new AbortController();
+  const pending = state.download("device", "second", controller.signal);
+  const cancelled = expect(pending).rejects.toThrow("FILE_PEER_CANCELLED");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(state.commands.filter(c => c.action === "receive").map(c => c.args[0])).toEqual([id, id]);
+  controller.abort();
+  await cancelled;
+  expect(webViewCloses()).toEqual([id]);
+  expect(closes()).toHaveLength(1);
+
+  state.holdReceive = false;
+  expect(await state.download("device", "retry")).toMatchObject({ size: 0 });
+  expect(offers()).toHaveLength(2);
+  act(() => message({ type: "closed", connection: id }));
+  expect(await read()).toEqual({ ok: true, result: "preview" });
+  expect(closes()).toHaveLength(1);
+});
+
+it("does not repeat cleanup when the peer closes during a download", async () => {
+  state.holdReceive = true;
+  const pending = state.download("device", "url");
+  await vi.advanceTimersByTimeAsync(0);
+  const id = state.commands.find(c => c.action === "receive").args[0];
+  act(() => message({ type: "closed", connection: id }));
+  expect(await pending).toBeNull();
+  expect(webViewCloses()).toEqual([id]);
+  expect(closes()).toHaveLength(1);
+  expect(await state.download("device", "retry")).toBeNull();
+  expect(offers()).toHaveLength(1);
+});
+
 it("releases a late host answer after backgrounding during setup", async () => {
   const normal = state.rpc.getMockImplementation()!;
   let answer!: (value: unknown) => void;
@@ -523,6 +590,8 @@ it.each(["unknown", "timeout", "route-change", "debug-enabled"])("samples paths 
     expect(state.stats.mock.calls.length).toBeGreaterThan(1);
     expect(state.log).toHaveBeenCalledWith("debug", "files", "slow transfer fallback", expect.objectContaining({ reason: "stalled", path: "relay" }));
     expect(state.log.mock.calls.some((c) => c[2] === "direct transfer progress")).toBe(state.debug);
+    expect(webViewCloses()).toEqual([receive.args[0]]);
+    expect(closes()).toHaveLength(1);
     expect(state.deleted).toHaveBeenCalledOnce();
     const samples = state.stats.mock.calls.length;
     await vi.advanceTimersByTimeAsync(5000);
