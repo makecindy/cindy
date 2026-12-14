@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import chalk from 'chalk';
 import { findRepoRoot } from '../git.js';
-import { loadConfig, migrateLegacyContextRoot, resolvePaths } from '../config.js';
+import { loadConfig, migrateLegacyContextRoot, resolvePaths, resolveReadOnlyPaths } from '../config.js';
 import { readKnowledgeFile, writeKnowledgeFile } from '../knowledge.js';
 import { readManifest, rebuildManifestFromDisk, writeManifest } from '../manifest.js';
 import { makeAdapter } from '../adapters/factory.js';
@@ -44,8 +44,8 @@ Avoid:
 export async function runRefresh(options: RefreshOptions): Promise<RefreshResult> {
   const cwd = options.cwd ?? process.cwd();
   const repoRoot = await findRepoRoot(cwd);
-  migrateLegacyContextRoot(repoRoot);
-  const paths = resolvePaths(repoRoot);
+  if (!options.checkOnly) migrateLegacyContextRoot(repoRoot);
+  const paths = options.checkOnly ? resolveReadOnlyPaths(repoRoot) : resolvePaths(repoRoot);
 
   if (!fs.existsSync(paths.contextDir)) {
     throw new Error(
@@ -65,8 +65,8 @@ export async function runRefresh(options: RefreshOptions): Promise<RefreshResult
     return { refreshed: [], skipped: [], failed: [] };
   }
 
-  const lockHandle = tryAcquireLock(paths.lockPath);
-  if (!lockHandle) {
+  const lockHandle = options.checkOnly ? null : tryAcquireLock(paths.lockPath);
+  if (options.checkOnly ? fs.existsSync(paths.lockPath) : lockHandle === null) {
     console.log(chalk.dim('refresh: another instance is running (lock held). Skipping.'));
     return { refreshed: [], skipped: [], failed: [] };
   }
@@ -76,7 +76,6 @@ export async function runRefresh(options: RefreshOptions): Promise<RefreshResult
   if (options.checkOnly) {
     console.log(chalk.dim('  (check-only: no LLM calls, no files written)'));
     for (const t of targets) console.log(`    ? ${t.id}${t.stale ? chalk.yellow(' [stale]') : ''}`);
-    releaseLock(paths.lockPath, lockHandle);
     return {
       refreshed: [],
       skipped: targets.map((t) => ({ id: t.id, reason: 'check-only' })),

@@ -7,6 +7,9 @@ import { SHADOWED_COMPANION_INPUT_MESSAGE } from '../../../shared/companionCloud
 import { BotCapabilityRefreshDeferredError } from '../botCompactRuntimeRefresh.js';
 import { BotRouteWaitingForIdleError } from '../modelSelectionBusyError.js';
 import { BackgroundWakeDeferral, canStartBackgroundWake } from '../../remote-agent/controller/backgroundJobWakeup.js';
+import * as sendDiagnostics from '../../remote-agent/sendDiagnostics.js';
+import { findErrorTailMessage } from '../../../renderer/lib/errorTailMessage.js';
+import type { ChatMessage } from '../../../renderer/lib/makerChatStore.js';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import { createSharedTaskDelivery } from '../../mcp-integrations/sharedTaskDelivery.js';
 import { stampSharedTaskInput } from '../sharedTaskInput.js';
@@ -9165,6 +9168,39 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(projection.errorRetryText).toBe('first');
   });
 
+  it.each([false, true])('keeps persisted-input recovery when its diagnostic fails=%s', async fail => {
+    const record = sendDiagnostics.recordSendDiagnostic;
+    const fault = vi.fn(() => { throw new Error('diagnostics unavailable'); });
+    const observed = vi.spyOn(sendDiagnostics, 'recordSendDiagnostic').mockImplementation((event, category, fields) => {
+      record(event, `persisted-test:${fail}:${category}`, fail ? fault : fields);
+    });
+    const h = createHarness();
+    const sid = 'session-with-private-reference';
+    const item = makeItem('client-with-private-reference', 'private prompt');
+    let generation: number | undefined;
+    h.sendToAgent.mockImplementationOnce(async (sessionId, _message, _createOpts, sendOpts) => {
+      await persistQueuedUserMessage(sessionId, sendOpts);
+      generation = sendOpts.expectedInputGeneration;
+      sendDiagnostics.rememberRemoteSendRejection('local-to-host', 'link-ensure', new Error('private link details'));
+      return toDesktopSessionDispatchOutcome({
+        accepted: false, reason: 'provider-rejected-before-dispatch',
+      }, { source: 'maker-ipc', context: sid });
+    });
+
+    h.coordinator.enqueue(sid, item);
+    await flush();
+    expect(mocks.createMessage).toHaveBeenCalledTimes(1);
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    expect(h.coordinator.getProjection(sid).recovery).toEqual({ kind: 'active-turn', item });
+    const entries = observed.mock.calls.map(([event, category, fields]) => [event, category, fields()]);
+    expect(entries).toContainEqual(['send not dispatched after persistence', 'link-ensure', {
+      hop: 'local-to-host', stage: 'link-ensure', queueStage: 'sending', generation,
+      persisted: true, outcome: 'provider-rejected-before-dispatch', clientRef: sendDiagnostics.sendDiagnosticRef(item.clientId),
+    }]);
+    expect(fault).toHaveBeenCalledTimes(fail ? 1 : 0);
+    expect(JSON.stringify(entries)).not.toContain('private');
+  });
+
   it.each(['cancelled', 'history-frame-too-large', 'acp-image-prompt-too-large'])('keeps a persisted ordinary send recoverable after %s', async failure => {
     const h = createHarness();
     const sid = 'send-persisted-dispatch-failure';
@@ -18144,6 +18180,50 @@ describe('Orca report durable recovery', () => {
       (await transaction.sendToAgentAccepted(...args)).outcome;
     return send;
   }
+
+  it.each(['replaced', 'withdrawn'] as const)(
+    'logs a failed Orca delivery once when %s and preserves baseline dispatch counts', async action => {
+      const record = sendDiagnostics.recordSendDiagnostic;
+      const faults = new Set<string>();
+      const observed = vi.spyOn(sendDiagnostics, 'recordSendDiagnostic').mockImplementation((event, category, fields) => {
+        record(event, `failed-head:${action}:${category}`, () => {
+          if (action !== 'withdrawn') return fields();
+          faults.add(event);
+          throw new Error('diagnostics unavailable');
+        });
+      });
+      const removals = () => observed.mock.calls
+        .filter(([event]) => event === 'failed queue head removed')
+        .map(([event, category, fields]) => [event, category, fields()]);
+      const h = createHarness();
+      const sid = 'lead';
+      const history: ChatMessage[] = [{ clientId: 'timeout', role: 'error', content: 'The request timed out.' }];
+      h.persistTerminalSendError.mockImplementation((_sessionId, message) => {
+        history.push({ clientId: 'later-error', role: 'error', content: message });
+      });
+      h.sendToAgent.mockRejectedValueOnce(new Error('[REMOTE_AGENT_UNAVAILABLE] [DEVICE_LINK_NOT_CONNECTED] share unavailable'));
+      await h.coordinator.ensureQueueRestored(sid);
+      h.coordinator.enqueue(sid, report());
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+      expect(h.coordinator.getProjection(sid).recovery).toEqual({ kind: 'queue-head', clientId: 'report-1' });
+      expect(removals()).toEqual([]);
+
+      if (action === 'withdrawn') h.coordinator.remove(sid, 'report-1');
+      h.coordinator.enqueue(sid, makeItem('owner-message', 'Continue'));
+      await flush();
+      h.coordinator.remove(sid, 'report-1');
+      expect(removals()).toEqual([['failed queue head removed', 'discarded', {
+        action: 'discarded', origin: 'orca-report', clientRef: sendDiagnostics.sendDiagnosticRef('report-1'),
+      }]]);
+      expect(findErrorTailMessage(history)?.clientId).toBe('timeout');
+      expect(h.persistTerminalSendError).not.toHaveBeenCalled();
+      expect([...faults]).toEqual(action === 'withdrawn' ? ['pre-accept send failed', 'failed queue head removed'] : []);
+      expect(h.sendToAgent.mock.calls.map(([, , , options]) => options.persistUserMessage?.clientId))
+        .toEqual(['report-1', 'owner-message']);
+      expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+    },
+  );
 
   function wireHostReportRecovery(h: ReturnType<typeof createHarness>, workerInputs = new WeakSet<object>()) {
     const botFallbackInputs = new WeakSet<object>();
