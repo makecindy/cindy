@@ -1,9 +1,9 @@
 import { promisify } from 'node:util';
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { createInterface, type Interface } from 'node:readline';
 import type {
   CloseHandler,
   LineHandler,
+  LineLimit,
   StderrHandler,
   Transport,
 } from './transport.js';
@@ -33,8 +33,6 @@ export function createStdioTransport(opts: StdioTransportOptions): Transport {
   const lineHandlers = new Set<LineHandler>();
   const stderrHandlers = new Set<StderrHandler>();
   const closeHandlers = new Set<CloseHandler>();
-  const lineBuffer: string[] = [];
-  let lineHandlerArmed = false;
   let closed = false;
   let closePromise: Promise<void> | null = null;
   let exited = false;
@@ -65,20 +63,60 @@ export function createStdioTransport(opts: StdioTransportOptions): Transport {
     }
   }
 
-  child.stdout.setEncoding('utf8');
-  child.stdout.on('data', () => { sawStdout = true; });
-  const rl: Interface = createInterface({
-    input: child.stdout,
-    crlfDelay: Infinity,
-  });
-  rl.on('line', (line) => {
-    if (closed) return;
-    if (!lineHandlerArmed) {
-      lineBuffer.push(line);
+  let lineLimit: LineLimit | undefined;
+  let pendingLine = '';
+  let pendingBytes = 0;
+  let oversizedHead: string | undefined;
+  const resetLine = (): void => {
+    pendingLine = '';
+    pendingBytes = 0;
+    oversizedHead = undefined;
+  };
+  const appendLine = (part: string): void => {
+    pendingLine += part;
+    pendingBytes += Buffer.byteLength(part);
+    if (!lineLimit || pendingBytes <= lineLimit.maxBytes + 1) return;
+    const { peekChars } = lineLimit;
+    if (oversizedHead === undefined || oversizedHead.length < peekChars) {
+      oversizedHead = pendingLine.slice(0, peekChars);
+    }
+    pendingLine = pendingLine.slice(-peekChars - 1);
+  };
+  const emitLine = (): void => {
+    const cr = pendingLine.endsWith('\r');
+    const line = cr ? pendingLine.slice(0, -1) : pendingLine;
+    const bytes = pendingBytes - (cr ? 1 : 0);
+    const head = oversizedHead;
+    resetLine();
+    if (lineLimit && bytes > lineLimit.maxBytes) {
+      lineLimit.onOversized(head ?? line.slice(0, lineLimit.peekChars), line.slice(-lineLimit.peekChars), bytes);
       return;
     }
+    if (head !== undefined) return;
     for (const cb of lineHandlers) cb(line);
-  });
+  };
+  const onStdout = (chunk: string): void => {
+    sawStdout = true;
+    if (!lineHandlers.size) return;
+    let start = 0;
+    while (!closed && start < chunk.length) {
+      const end = chunk.indexOf('\n', start);
+      if (end === -1) {
+        appendLine(chunk.slice(start));
+        break;
+      }
+      appendLine(chunk.slice(start, end));
+      emitLine();
+      start = end + 1;
+    }
+  };
+  const flushStdout = (): void => {
+    if (!closed && pendingBytes > 0) emitLine();
+  };
+  child.stdout.setEncoding('utf8');
+  child.stdout.pause();
+  child.stdout.on('data', onStdout);
+  child.stdout.on('end', flushStdout);
 
   child.stderr.setEncoding('utf8');
   let stderrBuffer = '';
@@ -102,7 +140,8 @@ export function createStdioTransport(opts: StdioTransportOptions): Transport {
   const fireClose = (reason: string): void => {
     if (closed) return;
     closed = true;
-    lineBuffer.length = 0;
+    resetLine();
+    if (!outputFinalized) child.stdout.resume();
     for (const cb of closeHandlers) {
       try { cb({ reason }); } catch { }
     }
@@ -112,11 +151,15 @@ export function createStdioTransport(opts: StdioTransportOptions): Transport {
     if (outputFinalized) return;
     outputFinalized = true;
     if (drainTimer) clearTimeout(drainTimer);
-    if (drained) emitStderrLine(stderrBuffer);
+    child.stdout.off('data', onStdout);
+    child.stdout.off('end', flushStdout);
+    if (drained) {
+      flushStdout();
+      emitStderrLine(stderrBuffer);
+    }
     stderrBuffer = '';
     nativeSqliteInitializationFailed = drained && exited && exitCode === 1 && exitSignal === null
-      && !closed && !sawStdout && sqliteInitializationError;
-    try { rl.close(); } catch { }
+      && !closed && !sawStdout && child.stdout.readableLength === 0 && sqliteInitializationError;
     fireClose(reason);
   };
 
@@ -196,18 +239,17 @@ export function createStdioTransport(opts: StdioTransportOptions): Transport {
       });
     },
 
-    onLine(handler: LineHandler): () => void {
+    onLine(handler: LineHandler, limit?: LineLimit): () => void {
+      if (limit) lineLimit = limit;
       lineHandlers.add(handler);
-      if (!lineHandlerArmed) {
-        lineHandlerArmed = true;
-        if (lineBuffer.length > 0) {
-          const drained = lineBuffer.splice(0);
-          for (const line of drained) {
-            for (const cb of lineHandlers) cb(line);
-          }
-        }
+      if (child.stdout.isPaused()) {
+        child.stdout.resume();
+        if (child.stdout.readableLength) child.stdout.read(child.stdout.readableLength);
       }
-      return () => { lineHandlers.delete(handler); };
+      return () => {
+        lineHandlers.delete(handler);
+        if (limit === lineLimit) lineLimit = undefined;
+      };
     },
 
     onStderr(handler: StderrHandler): () => void {

@@ -139,13 +139,13 @@ function readTrailingMembers(line: string, closers: number): Record<string, unkn
   return null;
 }
 
-function peekOversizedEnvelope(line: string): OversizedEnvelope {
+function peekOversizedEnvelope(head: string, tail: string): OversizedEnvelope {
   const envelope: OversizedEnvelope = {};
-  readEnvelopeMembers(line.slice(0, OVERSIZED_ENVELOPE_PEEK_CHARS), envelope);
+  readEnvelopeMembers(head.slice(0, OVERSIZED_ENVELOPE_PEEK_CHARS), envelope);
   if (envelope.turn) {
-    Object.assign(envelope.turn, readTrailingMembers(line, 3));
+    Object.assign(envelope.turn, readTrailingMembers(tail, 3));
   } else if (envelope.threadId === undefined || envelope.turnId === undefined) {
-    const params = readTrailingMembers(line, 2);
+    const params = readTrailingMembers(tail, 2);
     if (typeof params?.threadId === 'string') envelope.threadId ??= params.threadId;
     if (typeof params?.turnId === 'string') envelope.turnId ??= params.turnId;
   }
@@ -428,7 +428,11 @@ export class AppServerClient {
     this.started = true;
     const transport = this.createTransport();
     this.transport = transport;
-    transport.onLine((line) => this.handleLine(line));
+    transport.onLine((line) => this.handleLine(line), {
+      maxBytes: this.maxLineBytes,
+      peekChars: OVERSIZED_ENVELOPE_PEEK_CHARS,
+      onOversized: (head, tail, bytes) => this.handleOversizedLine(head, tail, bytes),
+    });
     transport.onStderr?.((line) => this.handleStderrLine(line));
     transport.onClose((info) => this.handleTransportClose(info.reason));
   }
@@ -598,19 +602,17 @@ export class AppServerClient {
 
   private handleLine(line: string): void {
     if (!line) return;
-    if (line.length > this.maxLineBytes) {
-      this.handleOversizedLine(line);
+    const bytes = Buffer.byteLength(line);
+    if (bytes > this.maxLineBytes) {
+      this.handleOversizedLine(line, line, bytes);
       return;
     }
 
     let msg: IncomingMessage;
     try {
       msg = JSON.parse(line) as IncomingMessage;
-    } catch (e) {
-      this.logger.warn('invalid JSON line', {
-        message: (e as Error).message,
-        preview: line.slice(0, 200),
-      });
+    } catch {
+      this.logger.warn('invalid JSON line', { bytes });
       return;
     }
 
@@ -635,13 +637,12 @@ export class AppServerClient {
       void this.dispatchNotification(msg.method, (msg as { params?: unknown }).params);
       return;
     }
-    this.logger.warn('unrecognized incoming message', { preview: line.slice(0, 200) });
+    this.logger.warn('unrecognized incoming message', { bytes });
   }
 
-  private handleOversizedLine(line: string): void {
-    const length = line.length;
+  private handleOversizedLine(head: string, tail: string, length: number): void {
     const limit = this.maxLineBytes;
-    const { id, method, ...scope } = peekOversizedEnvelope(line);
+    const { id, method, ...scope } = peekOversizedEnvelope(head, tail);
     if (id !== undefined && method !== undefined) {
       this.logger.warn('oversized server request rejected', { method, id, length, limit });
       this.sendErrorResponse(id, {
