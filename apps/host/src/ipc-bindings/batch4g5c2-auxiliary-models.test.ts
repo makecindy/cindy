@@ -10,6 +10,7 @@ import { pathToFileURL } from 'node:url';
 
 import type { ProviderView } from '@cindy/model-providers';
 import { HOST_IPC_FAMILIES } from '@cindy/maker-shared/host-ipc-registry';
+import { eq } from 'drizzle-orm';
 
 import '../boot-settings.ts';
 import { createHostServer } from '../server.mjs';
@@ -41,12 +42,14 @@ import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, isAppSessionBoundaryP
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { getActiveCatalog, isXdGatewayPaymentRequiredRoute, setXdGatewayModels } from '../../../desktop/src/main/maker-host/active-catalog.ts';
 import { readModelDisableOverrides } from '../../../desktop/src/main/maker-host/model-disable-store.ts';
-import { updatePool, writeAccountBindings } from '../../../desktop/src/main/subscription-accounts/store.ts';
+import { acquireSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
+import { readSessionBoundSubscriptionAccount } from '../../../desktop/src/main/subscription-accounts/taskAccount.ts';
+import { readAccountBinding, updatePool, writeAccountBindings } from '../../../desktop/src/main/subscription-accounts/store.ts';
 import { createSessionModelChoiceStore } from '../../../desktop/src/main/localDb/sessionModelChoice.ts';
 import { sessions } from '../../../desktop/src/main/localDb/schema.ts';
 import { MODEL_GROUP_ALIGNMENT_WINDOW_MS } from '../../../desktop/src/main/model-groups/alignmentCore.ts';
 import { createModelGroupAlignmentRuntime } from '../../../desktop/src/main/model-groups/alignmentSessionCore.ts';
-import { bindModelGroupSession } from '../../../desktop/src/main/model-groups/sessionBindings.ts';
+import { bindModelGroupSession, readModelGroupRoutedAccount } from '../../../desktop/src/main/model-groups/sessionBindings.ts';
 import type { ModelGroupCandidate } from '../../../desktop/src/shared/modelGroups.ts';
 import { writeModelGroupsConfig } from '../../../desktop/src/main/model-groups/store.ts';
 import { modelGroupCandidateKey } from '../../../desktop/src/shared/modelGroups.ts';
@@ -117,7 +120,10 @@ function closeServer(server: http.Server): Promise<void> {
   });
 }
 
-async function createHarness(t: TestContext, options: { realRoutes?: boolean; claudeBinary?: string; providers?: ProviderView[] } = {}) {
+async function createHarness(t: TestContext, options: {
+  realRoutes?: boolean; claudeBinary?: string; providers?: ProviderView[];
+  rebuildForAccountChange?: (id: string, assertCurrent: () => void) => Promise<void>;
+} = {}) {
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-batch4g5c2-'));
   const cleanups: Array<() => void | Promise<void>> = [];
   t.after(async () => {
@@ -176,7 +182,10 @@ async function createHarness(t: TestContext, options: { realRoutes?: boolean; cl
     },
     listLocalAgents: () => options.providers ? ['codex'] : ['claude-code'], runningSessions: () => [], readPricing: async () => ({ gateway: null, reference: null }),
     createDbMessage: async () => undefined,
+    hasLiveSession: () => false,
+    rebuildForAccountChange: options.rebuildForAccountChange ?? (async () => assert.fail('Unexpected account change')),
     isProfileHeld: () => queue.isHeldForDesktop(),
+    profileHoldGeneration: () => queue.profileHoldGeneration(),
   }) : null;
   if (groups) cleanups.push(() => groups.dispose());
   const aux = createHostAuxiliaryModels({
@@ -963,6 +972,138 @@ test('Host session reads and binding updates both project the live account for a
   await writeAccountBindings([`task:${sessionId}`], 'openai', 'default');
   assert.equal(h.groups.projectBinding(sessionId, target)?.currentAccountId, 'default');
   assert.equal((await h.groups.handlers.getSessionBinding({ sessionId }))?.currentAccountId, 'default');
+});
+
+test('Host serializes a confirmed account bind and a later detach with task sends', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createHarness(t, { realRoutes: true });
+  assert.ok(h.groups);
+  const { handlers } = h.groups;
+  bindNativeProviderAuth('openai');
+  await updatePool('openai', pool => pool);
+  const sessionId = 'serialized-bind';
+  const target = { agentKind: 'codex' as const, providerId: 'openai', model: 'gpt-5.5' };
+  await getDbClient().drizzle.insert(sessions).values({ id: sessionId, createdAt: 1, updatedAt: 1, ...target }).run();
+  const bind = () => handlers.bindSession({
+    sessionId, selection: { type: 'route', id: ROUTE_ID }, route: { ...target, accountId: 'default' }, confirmBinding: true,
+  });
+  const [receipt, detached] = await Promise.all([bind(), handlers.unbindSession({ sessionId })]);
+  assert.equal(receipt?.deferred, false);
+  assert.equal(detached.unbound, true);
+  assert.equal(await readModelGroupRoutedAccount(sessionId, 'openai'), undefined);
+
+  const release = await acquireSendToSessionLock(sessionId);
+  const rejected = assert.rejects(bind(), { code: 'PRECONDITION_FAILED' });
+  try {
+    h.hold();
+    assert.equal(await h.queue.releaseDesktopHold(), true);
+  } finally {
+    release();
+  }
+  await rejected;
+  assert.equal(await readModelGroupRoutedAccount(sessionId, 'openai'), undefined);
+});
+
+for (const transition of ['bind', 'restore']) {
+  test(`Host stops the account ${transition} when Desktop takes the profile during lock acquisition`, { timeout: TEST_TIMEOUT_MS }, async t => {
+    const h = await createHarness(t, { realRoutes: true });
+    assert.ok(h.groups);
+    bindNativeProviderAuth('openai');
+    await updatePool('openai', pool => pool);
+    const sessionId = 'hold-at-write';
+    const target = { agentKind: 'codex' as const, providerId: 'openai', model: 'gpt-5.5' };
+    await getDbClient().drizzle.insert(sessions).values({ id: sessionId, createdAt: 1, updatedAt: 1, ...target }).run();
+    const file = ownerScopedUserDataPath('subscription-accounts.json');
+    const open = fs.promises.open;
+    let locks = 0;
+    t.mock.method(fs.promises, 'open', async (...args: Parameters<typeof open>) => {
+      const handle = await open(...args);
+      if (args[0] === file + '.lock' && ++locks === (transition === 'bind' ? 1 : 2)) h.hold();
+      return handle;
+    });
+    const rename = fs.renameSync;
+    let writesDuringHold = 0;
+    t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
+      if (to === file && h.queue.isHeldForDesktop()) writesDuringHold++;
+      if (to === ownerScopedUserDataPath('model-group-session-bindings.json')) throw new Error('Route write failed');
+      return rename(from, to);
+    });
+    await assert.rejects(h.groups.handlers.bindSession({
+      sessionId, selection: { type: 'route', id: ROUTE_ID }, route: { ...target, accountId: 'default' }, confirmBinding: true,
+    }), { code: 'PRECONDITION_FAILED' });
+    assert.equal(h.queue.isHeldForDesktop(), true);
+    assert.equal(writesDuringHold, 0);
+    assert.equal(readSessionBoundSubscriptionAccount(sessionId, 'openai'), transition === 'bind' ? undefined : 'default');
+    assert.equal(await readModelGroupRoutedAccount(sessionId, 'openai'), undefined);
+  });
+}
+
+test('Host retires a mismatched native session before confirming the task account', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const sessionId = 'cold-resume';
+  const sdkSessionId = 'previous-native';
+  const previous = 'cindy-abcdef123456-12345678-1234-1234-1234-123456789abc';
+  let attempts = 0;
+  const h = await createHarness(t, { realRoutes: true, rebuildForAccountChange: async (id, assertCurrent) => {
+    assertCurrent();
+    assert.equal(id, sessionId);
+    assert.equal(readSessionBoundSubscriptionAccount(id, 'openai'), previous);
+    assert.equal(await readModelGroupRoutedAccount(id, 'openai'), undefined);
+    if (++attempts === 2) await getDbClient().drizzle.update(sessions).set({ sdkSessionId: null }).where(eq(sessions.id, id)).run();
+  } });
+  assert.ok(h.groups);
+  bindNativeProviderAuth('openai');
+  await updatePool('openai', pool => pool);
+  const target = { agentKind: 'codex' as const, providerId: 'openai', model: 'gpt-5.5' };
+  await getDbClient().drizzle.insert(sessions).values({ id: sessionId, sdkSessionId, createdAt: 1, updatedAt: 1, ...target }).run();
+  await writeAccountBindings([`task:${sessionId}`, `native:${sdkSessionId}`], 'openai', previous);
+  const bind = () => h.groups!.handlers.bindSession({
+    sessionId, selection: { type: 'route', id: ROUTE_ID }, route: { ...target, accountId: 'default' }, confirmBinding: true,
+  });
+  assert.equal(await bind(), undefined);
+  assert.equal(readSessionBoundSubscriptionAccount(sessionId, 'openai'), previous);
+  assert.equal((await bind())?.deferred, false);
+  assert.equal(readSessionBoundSubscriptionAccount(sessionId, 'openai'), 'default');
+  assert.equal(readAccountBinding(`native:${sdkSessionId}`, 'openai')?.accountId, previous);
+});
+
+test('Host confirms only an account applied to the task, including replacement', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createHarness(t, { realRoutes: true });
+  assert.ok(h.groups);
+  bindNativeProviderAuth('openai');
+  await updatePool('openai', pool => pool);
+  const sessionId = 'account-replacement';
+  const target = { agentKind: 'codex' as const, providerId: 'openai', model: 'gpt-5.5' };
+  await getDbClient().drizzle.insert(sessions).values({ id: sessionId, createdAt: 1, updatedAt: 1, ...target }).run();
+  const selection = { type: 'route' as const, id: ROUTE_ID };
+  const bind = (accountId: string) => h.groups!.handlers.bindSession({
+    sessionId, selection, route: { ...target, accountId }, confirmBinding: true,
+  });
+  assert.equal(await bind('removed'), undefined);
+  assert.equal(await readModelGroupRoutedAccount(sessionId, 'openai'), undefined);
+  const previous = 'cindy-abcdef123456-12345678-1234-1234-1234-123456789abc';
+  const file = ownerScopedUserDataPath('model-group-session-bindings.json');
+  const rename = fs.renameSync;
+  const failWrite = () => t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
+    if (to === file) throw new Error('Route storage unavailable');
+    return rename(from, to);
+  });
+  const first = failWrite();
+  await assert.rejects(bind('default'), { code: 'PRECONDITION_FAILED' });
+  first.mock.restore();
+  assert.equal(readSessionBoundSubscriptionAccount(sessionId, 'openai'), undefined);
+  await writeAccountBindings([`task:${sessionId}`], 'openai', previous);
+  assert.equal(bindModelGroupSession(sessionId, selection, modelGroupCandidateKey({ ...target, accountId: previous })), true);
+  const replacement = failWrite();
+  await assert.rejects(bind('default'), { code: 'PRECONDITION_FAILED' });
+  replacement.mock.restore();
+  assert.equal(readSessionBoundSubscriptionAccount(sessionId, 'openai'), previous);
+  assert.equal(await readModelGroupRoutedAccount(sessionId, 'openai'), previous);
+  assert.deepEqual(await bind('default'), {
+    deferred: false, sessionId, selection, pickedKey: modelGroupCandidateKey({ ...target, accountId: 'default' }),
+  });
+  assert.equal(await readModelGroupRoutedAccount(sessionId, 'openai'), 'default');
+  assert.equal(await bind('removed'), undefined);
+  assert.equal(await readModelGroupRoutedAccount(sessionId, 'openai'), 'default');
+  assert.equal(readSessionBoundSubscriptionAccount(sessionId, 'openai'), 'default');
 });
 
 test('Host smart routing always reads subscription quota and uses credits fallback only with opt-in', { timeout: TEST_TIMEOUT_MS }, async t => {

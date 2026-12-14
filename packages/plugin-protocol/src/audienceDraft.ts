@@ -1,6 +1,19 @@
-import { VISIBILITY_AUDIENCE_MAX_ITEMS } from '@cindy/plugin-protocol';
+import { VISIBILITY_AUDIENCE_EMAIL_MAX_LENGTH, VISIBILITY_AUDIENCE_MAX_ITEMS } from './visibilityAudience.js';
 
-import type { AuthorDepartment, AuthorVisibilityAudience } from '../../../../shared/pluginAuthor';
+export interface AudienceDepartment {
+  id: string;
+  name: string;
+  parentId: string | null;
+  sortOrder: number;
+}
+
+export type DraftVisibilityAudience = { type: 'all' } | {
+  type: 'matchAny';
+  departmentIds?: string[];
+  membershipIds?: string[];
+  emails?: string[];
+  roles?: string[];
+};
 
 export interface AudienceMember {
   membershipId: string;
@@ -35,7 +48,7 @@ export function memberDetail(member: AudienceMember): string | null {
 }
 
 export function draftOf(
-  audience: AuthorVisibilityAudience | undefined,
+  audience: DraftVisibilityAudience | undefined,
   known: readonly AudienceMember[] = [],
 ): AudienceDraft {
   if (!audience || audience.type === 'all') return { ...ALL_MEMBERS_DRAFT };
@@ -69,7 +82,7 @@ export function audienceOverLimit(draft: AudienceDraft): { kind: AudienceLimitKi
   return over ? { kind: over[0], count: over[1], max: VISIBILITY_AUDIENCE_MAX_ITEMS } : null;
 }
 
-export function audienceOf(draft: AudienceDraft): AuthorVisibilityAudience | null {
+export function audienceOf(draft: AudienceDraft): DraftVisibilityAudience | null {
   if (draft.mode === 'all') return { type: 'all' };
   if (draftItemCount(draft) === 0) return null;
   const membershipIds = draft.members.map((member) => member.membershipId);
@@ -82,9 +95,9 @@ export function audienceOf(draft: AudienceDraft): AuthorVisibilityAudience | nul
   };
 }
 
-export type DepartmentIndex = ReadonlyMap<string, AuthorDepartment>;
+export type DepartmentIndex = ReadonlyMap<string, AudienceDepartment>;
 
-export function indexDepartments(departments: readonly AuthorDepartment[] | null): DepartmentIndex {
+export function indexDepartments(departments: readonly AudienceDepartment[] | null): DepartmentIndex {
   return new Map((departments ?? []).map((department) => [department.id, department]));
 }
 
@@ -98,6 +111,15 @@ export function departmentAncestors(id: string, byId: DepartmentIndex): string[]
     chain.push(parent);
   }
   return chain;
+}
+
+export function isDepartmentCovered(id: string, selected: ReadonlySet<string>, byId: DepartmentIndex): boolean {
+  return departmentAncestors(id, byId).some(parent => selected.has(parent));
+}
+
+export function isMemberCovered(member: AudienceMember, selected: ReadonlySet<string>, byId: DepartmentIndex): boolean {
+  const id = member.department?.id;
+  return !!id && (selected.has(id) || isDepartmentCovered(id, selected, byId));
 }
 
 export function departmentParentName(id: string, byId: DepartmentIndex): string | null {
@@ -114,10 +136,10 @@ export function departmentPath(id: string, byId: DepartmentIndex): string {
 }
 
 export function childDepartments(
-  departments: readonly AuthorDepartment[],
+  departments: readonly AudienceDepartment[],
   byId: DepartmentIndex,
   parent: string | null,
-): AuthorDepartment[] {
+): AudienceDepartment[] {
   return departments
     .filter((department) => (department.parentId && byId.has(department.parentId) ? department.parentId : null) === parent)
     .sort((left, right) => left.sortOrder - right.sortOrder || left.name.localeCompare(right.name));
@@ -137,6 +159,17 @@ export function toggleMember(draft: AudienceDraft, member: AudienceMember, check
   return { ...draft, members: checked ? [...without, member] : without };
 }
 
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+export function isAudienceEmail(text: string): boolean {
+  return text.length <= VISIBILITY_AUDIENCE_EMAIL_MAX_LENGTH && EMAIL_PATTERN.test(text);
+}
+
+export function audienceEmailCandidate(keyword: string, found: readonly AudienceMember[] | null, searchFailed: boolean): string | null {
+  const email = keyword.trim().toLowerCase();
+  if (!isAudienceEmail(email) || (!found && !searchFailed) || found?.some(member => member.email?.toLowerCase() === email)) return null;
+  return email;
+}
+
 export function toggleEmail(draft: AudienceDraft, email: string, checked: boolean): AudienceDraft {
   const normalized = email.trim().toLowerCase();
   const without = draft.emails.filter((item) => item !== normalized);
@@ -149,7 +182,7 @@ export function removeRole(draft: AudienceDraft, role: string): AudienceDraft {
 
 export function audienceSummaryNames(
   draft: AudienceDraft,
-  departments: readonly AuthorDepartment[] | null,
+  departments: readonly AudienceDepartment[] | null,
   labels: { unknownDepartment: string; role: (role: string) => string; memberId: (id: string) => string },
 ): string[] | null {
   if (draft.departmentIds.length > 0 && !departments) return null;

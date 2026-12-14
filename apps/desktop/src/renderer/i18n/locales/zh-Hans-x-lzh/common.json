@@ -1542,6 +1542,7 @@
     "REMOTE_PROVIDER_UNSUPPORTED": "此供方不支持 SSH 远程会话，请易来源",
     "REMOTE_NATIVE_OAUTH_UNAVAILABLE": "远程差事不可用 Claude 订阅，请择网关或 API Key 模型",
     "DEVICE_LINK_DEVICE_UNRESPONSIVE": "目标设备暂无回应，或网络迟滞，或设备繁忙。Cindy 自当续察，待连接复通而后再试",
+    "DB_SCAN_TIMEOUT": "检库逾时，请稍后再试。",
     "INTERNAL": "操作未成，请稍后再试。",
     "SSH_CONFIG_CONCURRENT_MODIFICATION": "SSH 设置已于磁盘上变更，请重载而后再试。",
     "SSH_CONFIG_RELOAD_REQUIRED": "SSH 设置已存，然 Cindy 重整未成。请重载 SSH 设置。",
@@ -3665,7 +3666,13 @@
           "recordingFailed": "未能始录快捷键：{{error}}",
           "listenerUnavailable": "未能启快捷键监听器，请重启 Cindy 后再试",
           "pendingInputMonitoring": "快捷键已存，授监听权柄后生效"
-        }
+        },
+        "waylandPortalUnavailable": "当前 Wayland 桌面未具系统全域快捷键接口（GlobalShortcuts），未能注全域语音快捷键。可于登录时易为 X11（Xorg），或改用应用内之语音输入钮。",
+        "waylandPortalAvailable": "借系统全域快捷键接口（GlobalShortcuts）按住而言。于 Wayland 下，所识之文将录于剪贴板，请按 Ctrl+V 粘贴。",
+        "waylandPortalAppIdRequired": "系统未能识 Cindy，未能借 GlobalShortcuts 注全域语音快捷键。请自桌面应用选单启安装版 Cindy，或改用应用内之语音输入钮。",
+        "waylandPortalHelperDependencyMissing": "Wayland 下全域语音快捷键须赖 PyGObject，今系统未备。请装毕重启 Cindy（Ubuntu/Debian：sudo apt install python3-gi；Arch：sudo pacman -S python-gobject；Fedora：sudo dnf install python3-gobject），或改用应用内之语音输入钮。",
+        "waylandPortalBound": "已系",
+        "waylandPortalHyprlandHint": "已于 Hyprland 登全域快捷键，请于 Hyprland 配置中系键于 {{shortcutId}}。例：{{legacyBind}}；Hyprland 0.56 Lua：{{luaBind}}。"
       },
       "permissions": {
         "granted": "已授",
@@ -4870,6 +4877,12 @@
           "noPricing": "此路由无报价数据",
           "perMtok": "/ 百万 tokens",
           "discount": "折扣",
+          "reasoningToggle": "自识 · 启闭思考",
+          "reasoningManual": "自定 · {{levels}}",
+          "reasoningOmit": "不指定",
+          "reasoningUnknownHint": "未明其等。知其可用，乃可自定。",
+          "reasoningManualHint": "惟施于此模型，视服务所能而定。",
+          "reasoningOmitHint": "从服务之初设，不传思之深浅。",
           "defaultEffort": "预设思之深浅",
           "defaultEffortHint": "新差事选此模型时之初档，差事中仍可临时调之。",
           "contextLimit": "上下文上限",
@@ -6551,6 +6564,9 @@
     "collaboration": {
       "loading": "方载协同之设…",
       "title": "协同",
+      "remoteWorkerModel": "远端 Worker 常用模型",
+      "remoteWorkerModelHint": "由此机遣 Worker 至他机，皆先用此模型与推理强度，AI 所遣亦然。供方由彼机择之。",
+      "remoteWorkerModelUnavailable": "彼机不支持此模型或推理强度，请另择。",
       "workerSoftLimit": "Worker 软限",
       "workerSoftLimitHint": "Worker 之数达此阈时，予以软提醒。",
       "workerHardLimit": "Worker 硬限",
@@ -9773,7 +9789,10 @@
       "resetAllConfirm": {
         "heading": "尽复常例捷径乎？",
         "message": "此举将还原已自定之 {{count}} 项捷径，悉复初设。"
-      }
+      },
+      "waylandPortalConfigure": "配置系统快捷键",
+      "waylandUnsupportedBadge": "暂不支持",
+      "waylandScreenshotUnavailable": "Wayland 暂不支持框选截图，可于登录时选 X11（Xorg）。"
     },
     "ghosts": {
       "title": "法器",
@@ -11019,9 +11038,6 @@
         "cancel": "取消",
         "action": "写评语",
         "distribution": "评分分布",
-        "open": "评法器",
-        "collapse": "收评",
-        "choosePlugin": "择所评法器",
         "loading": "正读评…",
         "loadFailed": "未能读取或存评。",
         "notInstalled": "装此法器即可评。",
@@ -15061,7 +15077,8 @@
       "useAvatar": "用此",
       "liveAvatars": "灵动之象",
       "liveBlackCat": "玄猫极简",
-      "liveBlackCatHint": "随语境实时应答"
+      "liveBlackCatHint": "随语境实时应答",
+      "remoteCreateUnsupported": "「{{device}}」所行 Cindy 版本尚旧，未能遥立同伴，请更版本后再试。"
     },
     "import": {
       "title": "纳同伴",
@@ -15287,7 +15304,16 @@
         "offline": "云端不通，请少顷再试",
         "stillClearing": "云端所存方删，删毕乃启同步",
         "failed": "未能改 {{name}} 之云端同步，请少顷再试"
-      }
+      },
+      "requestRemoteControl": "请开遥驭",
+      "requestRemoteControlPurpose": "自他机直连同伴「{{name}}」",
+      "requestRemoteControlPending": "已致请于「{{device}}」，候彼机允诺…",
+      "requestRemoteControlEnabled": "「{{device}}」已开遥驭，方复连接…",
+      "requestRemoteControlDeclined": "「{{device}}」辞遥驭之请。",
+      "requestRemoteControlExpired": "「{{device}}」久未应允，遥驭未开。",
+      "requestRemoteControlBusy": "「{{device}}」方理他请或方才受请，请少顷再试。",
+      "requestRemoteControlNoResponse": "「{{device}}」未应，或暂不可达，或版本尚旧。",
+      "requestRemoteControlUnavailable": "未能致请于「{{device}}」，请察彼机是否在网。"
     },
     "market": {
       "heading": "访同伴",
@@ -15790,6 +15816,42 @@
       "metaSource": "所出",
       "metaWorkspace": "治所",
       "metaGoal": "所期"
+    },
+    "configSync": {
+      "title": "录「{{name}}」之置",
+      "description": "唯录同伴性情、简介、自修之技与所好之能，不迁主司之机。",
+      "syncToComputer": "录置至他机…",
+      "copyToThisComputer": "录置至此机…",
+      "copyHereShort": "录置至此机",
+      "settingsLocalRow": "录配置至他机",
+      "settingsRemoteRow": "录配置至此机",
+      "targetComputer": "受录之机",
+      "noTargetComputer": "今无他机在网且开遥驭者。",
+      "modeLabel": "受录之法",
+      "modeCreate": "别立新同伴",
+      "modeUpdate": "覆新旧同伴之置",
+      "newBuddyName": "新同伴名",
+      "targetBuddy": "受覆同伴",
+      "confirmOverwrite": "确覆「{{name}}」之简介、性情、肖像、自修之技与所好之能（其谈录、记忆、案牍、模型、权制与讯道皆存如故）。",
+      "scopeIncluded": "所录：性情、简介、用者之情、肖像、自修之技与所好之能。",
+      "scopeExcluded": "不录：谈录、久忆、案牍、讯道所系、凭信与密钥；模型及权制皆循受录之机常例。",
+      "submitCreate": "录为新同伴",
+      "submitUpdate": "确覆其置",
+      "created": "已于「{{device}}」别立同伴「{{name}}」。",
+      "updated": "已更「{{device}}」上「{{name}}」之置。",
+      "openBuddy": "启同伴",
+      "missingCapabilitiesNotice": "受录之机未具所引之能 {{count}} 项（{{items}}），余置已存。",
+      "partialSkillsNotice": "有自修之技 {{count}} 项未能写入。",
+      "errors": {
+        "snapshotMissing": "云间尚无「{{name}}」之全置录影，请令主司之机在网同步或先开遥驭。",
+        "remoteUnsupported": "「{{device}}」所行 Cindy 版本尚旧，未能跨机录置，请更版本后再试。",
+        "remoteOffline": "「{{device}}」已离网，请俟在网后再试。",
+        "remoteControlOff": "「{{device}}」未开遥驭。",
+        "remoteModelUnavailable": "请先于「{{device}}」定可用之常模，再试。",
+        "cindyBlocked": "常设 Cindy 本身不可跨机复录。",
+        "failed": "未能录「{{name}}」之置至「{{device}}」，请再试。",
+        "partialRemoteCreate": "已于「{{device}}」立「{{createdName}}」，然写设未竟。确下项可续更之。"
+      }
     }
   },
   "common": {
@@ -18274,7 +18336,9 @@
       "inputFailed": "输入未成",
       "transcriptKept": "所识之文已存",
       "permissionRequired": "需授权",
-      "error": "声入未成"
+      "error": "声入未成",
+      "copiedToClipboard": "已录于剪贴板",
+      "clipboardUnconfirmed": "请手自录之"
     },
     "hint": "再按快捷键以输入",
     "placeholder": "洗耳恭听…",
@@ -18285,7 +18349,9 @@
       "unconfirmed": "未能确知是否已自动输入。君可录其文，再手自输入。",
       "permission": "须开辅助功能权柄，方能将声文自动输入此应用。授权后可再试。",
       "appNotAllowed": "{{app}} 未获准控制此应用，未能自动输入。可于「System & App Protection Override」为 {{app}} 添此应用，或复制文字后手动粘贴。",
-      "failed": "未能自动输入。君可录其文，再手自输入。"
+      "failed": "未能自动输入。君可录其文，再手自输入。",
+      "copiedToClipboard": "请按 Ctrl+V 粘贴于当前应用。",
+      "clipboardUnconfirmed": "未能确知系统剪贴板是否已新。请点复制钮手自录而贴之。"
     },
     "permissionPrompts": {
       "microphone": {
@@ -18393,6 +18459,7 @@
       "retryFailed": "暂不能交付，请确认生图之机在线。"
     },
     "failedSamplingAttempt": "此答未竟，所言仅供参酌。",
+    "loadFollowingMessages": "续载后文",
     "jumpToBottom": "至底",
     "prevMessageJump": "至上一问：{{preview}}",
     "askUserQuestion": {
@@ -18675,6 +18742,8 @@
       "gatewayQuotaExhausted": "Cindy AI 余资不足，请储值后续之",
       "viewBalance": "览余资",
       "pluginEngineSignIn": "去登录",
+      "pluginLoginRequired": "{{pluginName}} 须登录。请于法器设置登录后再试。",
+      "openPluginSettings": "启法器设置",
       "viewBalanceTitle": "开「耗用与计费」，览余资并储值",
       "credentialSwitchBusy": "Codex 方行于他差事，暂不能依此差事所择之模型来源而易（须重启共用之 Codex 后台进程）。俟其毕，点「再试」即可。",
       "accountBoundaryPending": "Cindy 方易名籍之态，暂不能始此差事。稍候片刻，点「再试」；若屡见之，请重启 Cindy。",
@@ -21555,6 +21624,8 @@
       "infoGit": "仅清已合或已推且无改动之闲置副本，不动未归档或有本地改动之差事。",
       "infoMacOsNote": "macOS APFS 共享块下所占为上限之估。",
       "loadingTip": "方稽 worktree 所占…",
+      "notMeasured": "未计",
+      "lastMeasured": "前次计于 {{time}}",
       "diskLowSummary": "磁盘余 {{free}}（{{percent}}%）",
       "shortDirty": "有 {{count}} 处未录改易",
       "shortUnpushed": "有 {{count}} 录未传远端",
@@ -21909,6 +21980,7 @@
       "boundPluginEngineSelectionLocationRecovery": "所选法器引擎之所在不可行此自运。宜于自运模型设定中择可用电脑之引擎。",
       "boundPluginEngineTaskLocationRecovery": "所系差事之法器引擎所在不可行此自运。宜移其引擎至可用之电脑，或另系相容差事。",
       "boundPluginEngineModelRecovery": "自运所设模型与所系差事之法器引擎不合。宜设自运循差事之模型。",
+      "sleepCatchUp": "休眠后补行（原定 {{time}}）",
       "queueWaitTimeoutRecovery": "排候逾时，提示词未发。待所系任务闲，按「{{action}}」补行。",
       "prHookStatusOnlyRecovery": "此轮仅核 PR 之态，未行前置检查脚本。遇所选之变方行；欲每轮行之，请改触发之条件为「有变」。",
       "automationHost": {
@@ -27467,6 +27539,7 @@
       "quotaOf": "额度：{{name}}",
       "managedBy": "今由「{{name}}」常管",
       "detach": "解管",
+      "bindingUnconfirmed": "智能路由之设未明，请于差事中察所用模型。",
       "detached": "已解智能路由常管，仍用今之模型",
       "autoTab": "智能模型",
       "routeDefault": "路定",

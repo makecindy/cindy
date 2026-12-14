@@ -43,7 +43,8 @@ export interface SchedulerQueueBridge {
   recoverySourceClientId(sessionId: string, item: AgentInputQueuedMessage): string | undefined;
   onPersistedSendRejected(sessionId: string, message: string, item?: AgentInputQueuedMessage, recovering?: boolean): void;
   releasePrompt(sessionId: string, clientId: string): void;
-  runSchedulerQueuedPreparation(sessionId: string, clientId: string | undefined): Promise<void>;
+  runSchedulerQueuedPreparation(sessionId: string, clientId: string | undefined): Promise<boolean>;
+  hasPendingPreparation(sessionId: string, clientId: string | undefined): boolean;
   prepareSnapshot(snapshots: Pick<GitSnapshotCoordinator, 'onTurnStart'> | null | undefined,
     sessionId: string, item: AgentInputQueuedMessage, signal?: AbortSignal): Promise<void>;
   onQueueAccepted(sessionId: string, clientId: string): void;
@@ -98,7 +99,8 @@ export function createSchedulerQueueBridge<Meta>(deps: SchedulerQueueBridgeDeps<
   return {
     async runSchedulerQueuedPreparation(sessionId, clientId) {
       const entry = find(sessionId, clientId);
-      if (!entry?.preparationPending) return;
+      if (!entry?.preparationPending) return false;
+      entry.preparationPending = false;
       entry.preparationPending = false;
       try {
         await entry.req.onPreparing?.();
@@ -110,7 +112,9 @@ export function createSchedulerQueueBridge<Meta>(deps: SchedulerQueueBridgeDeps<
         try { entry.req.onPreparationFailed?.(error); } catch { }
         throw new SchedulerQueuedPreparationError(error);
       }
+      return true;
     },
+    hasPendingPreparation: (sessionId, clientId) => find(sessionId, clientId)?.preparationPending === true,
     async prepareSnapshot(snapshots, sessionId, item, signal) {
       const entry = find(sessionId, item.clientId);
       const runSignal = entry?.queued ? entry.req.signal : undefined;
