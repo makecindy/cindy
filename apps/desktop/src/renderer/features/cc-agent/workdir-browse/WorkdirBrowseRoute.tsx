@@ -1,6 +1,6 @@
 import { readBindingActionState } from '../lib/sessionBindingAction';
 
-import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
@@ -134,6 +134,13 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
   }, [sessionsHook.sessions, browsableWorkdir, currentSession]);
 
   const selectedPath = searchParams.get('file');
+  const documentRouteSearch = searchParams.toString();
+  const createSessionNavigationOwner = useRef<symbol | null>(null);
+  useLayoutEffect(() => {
+    createSessionNavigationOwner.current = Symbol();
+    return () => { createSessionNavigationOwner.current = null; };
+  }, [sessionId, browsableWorkdir, remoteHostId, deviceId, documentRouteSearch]);
+
   const { content, setLocal: setLocalContent } = useFileContent(browsableWorkdir, selectedPath, remoteHostId, deviceId);
   const rail = useChatRailResize();
   const railCollapse = useChatRailCollapsed();
@@ -223,6 +230,7 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
     if (!browsableWorkdir) return;
     if (deviceId) return;
     const owner = getDataOwnerGeneration();
+    const navigationOwner = createSessionNavigationOwner.current;
     try {
       const defaults = resolveDirectLocalSessionDefaults(agentKind, {
         remoteHostId: remoteHostId ?? null,
@@ -248,6 +256,7 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
         remoteHostId: remoteHostId ?? null,
         workingDir: browsableWorkdir,
       });
+      if (!navigationOwner || navigationOwner !== createSessionNavigationOwner.current) return;
       const search = searchParams.toString();
       navigate(`/cc-agent/files/${newSession.id}${search ? `?${search}` : ''}`, { replace: true });
     } catch (err) {
