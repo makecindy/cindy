@@ -4,6 +4,7 @@ import type { createRequestDocumentRegistry } from '../../assembly/request-docum
 import { createDomesticImSources, type DomesticImSources } from '../im-domestic-sources.js';
 import { assertHostTaskOwner } from '../provisional-session-commit.js';
 import type { createImRegionalHandover } from './imRegionalHandover.js';
+import { holdImAccountBoundary } from './imAccountBoundaryOwners.js';
 import { createImRegionalPush, type SendToDocument } from './imRegionalPush.js';
 
 type Control = ReturnType<ReturnType<typeof createImRegionalHandover>['forRequest']>;
@@ -29,10 +30,12 @@ export function createImRegionalControllers(ports: RegionalControllerPorts) {
   const signal = AbortSignal.any([lease.signal, lifetime.signal]);
   const resources = new Map<string, ReturnType<Term['reserveCredential']>>();
   let controllers: Parameters<DomesticImSources['attach']>[0] | undefined;
+  let boundary: ReturnType<typeof holdImAccountBoundary> | undefined;
   let ready = false, closed = false;
 
   function retained() {
     signal.throwIfAborted();
+    boundary?.assertCurrent();
     assertHostTaskOwner(ports, stamp);
     ports.assertProfileCurrent();
     if (ports.identity.dataOwnerId !== account || ports.identity.ownerGeneration !== generation ||
@@ -109,6 +112,7 @@ export function createImRegionalControllers(ports: RegionalControllerPorts) {
     start() {
       write();
       if (started) return started;
+      boundary = holdImAccountBoundary(profile, stamp, signal);
       opening = Promise.resolve().then(async () => {
         startup();
         write();

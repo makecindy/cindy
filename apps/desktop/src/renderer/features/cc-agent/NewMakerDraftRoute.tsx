@@ -5681,7 +5681,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               pastedTextRanges: opts?.pastedTextRanges, slashCommandRanges: opts?.slashCommandRanges,
             };
             if (remoteDeviceId) {
-              previewRemoteCreation({
+              await previewRemoteCreation({
                 deviceId: remoteDeviceId, deviceName: remoteDeviceName, remoteSessionId: presetSessionId,
                 createArgs, workDir: selectedWorkingDir, nowIso, logTag: 'draft send plugin engine',
                 ...(mentions?.length ? { mentions } : {}),
@@ -5702,11 +5702,16 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                     }
                   : {}),
               }, title, previewMessage, files);
+              if (!isCurrentDataOwner()) return;
               remoteOptimisticTitleSessionId = presetSessionId;
             } else {
               sessionsStore.setCreationPreview(buildTaskCreationPreview(
                 presetSessionId, undefined, createArgs, nowIso, title, previewMessage, files, 'worktree',
               ));
+              worktreeCreationStore.set(presetSessionId, {
+                status: 'creating',
+                name: selectedWorktree.name.trim(),
+              });
               markSessionStarting(presetSessionId);
             }
             markedStartingSessionId = presetSessionId;
@@ -5739,6 +5744,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               if (remoteDeviceId) {
                 remoteProjectsStore.clearPendingTitlePreview(presetSessionId);
                 remoteProjectsStore.clearPendingFirstSend(presetSessionId);
+              } else {
+                worktreeCreationStore.clear(presetSessionId);
               }
               const editAfterFailure = async () => {
                 const editingRoute = getCurrentRoutePath();
@@ -5810,24 +5817,30 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               navigate(`/cc-agent/${presetSessionId}`, { replace: true, flushSync: true });
             }
             if (!remoteDeviceId) {
-              let name = selectedWorktree.name.trim();
-              if (!baseRepo) throw new Error('Missing worktree repository');
-              if (!name) {
-                const suggested = await window.electronAPI.worktreeSuggestName({ baseRepo });
-                name = suggested.name?.trim() || `auto-${Date.now().toString(36).slice(-6)}`;
+              let session: Awaited<ReturnType<typeof createSessionRow>> = null;
+              try {
+                let name = selectedWorktree.name.trim();
+                if (!baseRepo) throw new Error('Missing worktree repository');
+                if (!name) {
+                  const suggested = await window.electronAPI.worktreeSuggestName({ baseRepo });
+                  name = suggested.name?.trim() || `auto-${Date.now().toString(36).slice(-6)}`;
+                }
+                if (!isCurrentDataOwner()) return;
+                name = await resolveTaskWorktreeName(message, name);
+                if (!isCurrentDataOwner()) return;
+                worktreeCreationStore.set(presetSessionId, { status: 'creating', name });
+                session = await createSessionRow({
+                  id: presetSessionId, ...createFields, permissionMode: enginePermissionMode,
+                  fastMode: false, planModeEnabled: false, workingDir: baseRepo, workspaceKind: 'project',
+                  localPluginWorktree: {
+                    name,
+                    sourceBranch,
+                    ...(selectedWorktree.sparseProfile ? { sparseProfile: selectedWorktree.sparseProfile } : {}),
+                  }, extraDirs: effectiveExtraDirs, writableDirs: effectiveWritableDirs,
+                }, error => { createSessionErrorRef.current = error; });
+              } finally {
+                worktreeCreationStore.clear(presetSessionId);
               }
-              if (!isCurrentDataOwner()) return;
-              name = await resolveTaskWorktreeName(message, name);
-              if (!isCurrentDataOwner()) return;
-              const session = await createSessionRow({
-                id: presetSessionId, ...createFields, permissionMode: enginePermissionMode,
-                fastMode: false, planModeEnabled: false, workingDir: baseRepo, workspaceKind: 'project',
-                localPluginWorktree: {
-                  name,
-                  sourceBranch,
-                  ...(selectedWorktree.sparseProfile ? { sparseProfile: selectedWorktree.sparseProfile } : {}),
-                }, extraDirs: effectiveExtraDirs, writableDirs: effectiveWritableDirs,
-              }, error => { createSessionErrorRef.current = error; });
               if (!isCurrentDataOwner()) return;
               if (!session || session.id !== presetSessionId || !session.worktreePath || session.worktreePath !== session.workingDir) {
                 failedPreview();
@@ -6933,7 +6946,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                       .find((name): name is string => typeof name === 'string' && name.length > 0)
                   : undefined)
               : undefined;
-            previewRemoteCreation({
+            await previewRemoteCreation({
               deviceId, deviceName, remoteSessionId: presetSessionId, createArgs, workDir: selectedWorkingDir,
               nowIso, logTag: 'draft send',
               ...(remoteSeedModelName ? { modelDisplayName: remoteSeedModelName } : {}),
@@ -6973,6 +6986,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             }, title, { ...firstMessageIdentity, role: 'user', content: message,
               quotesEncoded: opts?.quotesEncoded, agentReferences: opts?.agentReferences,
               pastedTextRanges: opts?.pastedTextRanges, slashCommandRanges: opts?.slashCommandRanges }, files);
+            if (!isCurrentDataOwner()) return;
             remoteOptimisticTitleSessionId = presetSessionId;
             markedStartingSessionId = presetSessionId;
             let recoveredFiles = files;

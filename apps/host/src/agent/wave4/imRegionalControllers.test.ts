@@ -9,6 +9,8 @@ import { setImmediate } from 'node:timers/promises';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { createOwnerScopedImSecretStore } from '../../../../desktop/src/main/im/ownerScopedSecretStore.js';
 import { dataOwnerStorageKey, ownerScopedPath } from '../../../../desktop/src/main/dataOwnerPath.js';
+import { captureImAccountGeneration, deactivateImAccountBoundary, runInImAccountGeneration } from '../../../../desktop/src/main/im/accountBoundary.js';
+import { holdImAccountBoundary } from './imAccountBoundaryOwners.js';
 import { createRegionalOwnership } from '../../../../desktop/src/main/im/regionalOwnershipCore.js';
 import { readPersonalChannelChoice, writePersonalChannelChoice } from '../../../../desktop/src/main/im/shared/personalChannelStore.js';
 import { createHostConfirmations } from '../../host-confirmations.js';
@@ -266,3 +268,28 @@ for (const change of ['hold', 'release', 'document']) {
     assert.deepEqual(f.saved(), []);
   });
 }
+
+test('a standalone controller starts a generation and hands it back at lease retirement', async t => {
+  deactivateImAccountBoundary();
+  const f = await fixture(t);
+  const token = captureImAccountGeneration();
+  assert.notEqual(token, null);
+  const peer = holdImAccountBoundary(f.profile, f.state.owner);
+  peer.release();
+  assert.equal(captureImAccountGeneration(), token);
+  const pending = runInImAccountGeneration(token!, async () => 'old');
+  f.retire();
+  assert.equal(captureImAccountGeneration(), null);
+  await assert.rejects(pending, { code: 'IM_ACCOUNT_SCOPE_CLOSED' });
+});
+
+test('controller teardown cannot release another account or a replacement generation', async t => {
+  const f = await fixture(t);
+  const previous = captureImAccountGeneration();
+  const next = holdImAccountBoundary(f.profile, { ...f.state.owner, ownerGeneration: 8 });
+  t.after(() => { next.release(); });
+  assert.notEqual(captureImAccountGeneration(), previous);
+  await assert.rejects(f.a.invoke('wecomBot:get-status'));
+  await f.drain();
+  next.assertCurrent();
+});
