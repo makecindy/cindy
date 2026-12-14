@@ -21,7 +21,7 @@ const renderer = source.statements.find((node): node is ts.FunctionDeclaration =
 const callbackNames = [
   'markProgrammaticScroll', 'clearProgrammaticScroll', 'markMobileMvcpSettle',
   'isUserControllingScroll', 'revealPositionedHistory', 'getTailFollower', 'scrollToEndProgrammatically', 'runStickToLatestVerify',
-  'repinAfterViewportExpand', 'checkTurnTopAnchor', 'reconcileDisclosureViewportShrink',
+  'repinAfterViewportExpand', 'checkTurnTopAnchor', 'reconcileDisclosureViewportShrink', 'normalizeMessageScrollMetrics',
   'scrollToOffsetProgrammatically', 'scrollToIndexProgrammatically',
   'saveCurrentReadingPosition', 'refreshReadingPositionAfterResize', 'takeOverEntryPosition',
   'scrollToBottom', 'handleScroll', 'handleHistoryTouchStart', 'maybeTriggerHistoryTouch',
@@ -65,6 +65,7 @@ function harness(richContent: RichContentRuntime | null = new RichContentRuntime
     focusedItemKeyRef: ref<string | null>(null),
     disclosureResizePendingRef: ref(new Map<string, boolean>()),
     disclosureFollowSuspendedRef: ref(false),
+    disclosureViewportRef: ref<scrollModel.MessageScrollMetrics | null>(null),
     inlineEditorCountRef: ref(0),
     isDraggingRef: ref(false), isMomentumScrollingRef: ref(false),
     pendingViewportExpandPreviousHeightRef: ref(0),
