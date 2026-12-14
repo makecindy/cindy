@@ -116,6 +116,7 @@ export const RightSidebar = forwardRef<RightSidebarHandle, RightSidebarProps>(fu
 
   const visibleCollapsed = instant ? isCollapsed : displayCollapsed;
   const visibleAnimating = !instant && animating;
+  const interactionHidden = requestedCollapsed || isCollapsed || visibleCollapsed;
 
   const expandedSidebarStyle: CSSProperties | undefined =
     !visibleCollapsed && !isMaximized
@@ -147,7 +148,8 @@ export const RightSidebar = forwardRef<RightSidebarHandle, RightSidebarProps>(fu
         visibleCollapsed && 'w-0',
       )}
       style={expandedSidebarStyle}
-      aria-hidden={isCollapsed || undefined}
+      aria-hidden={interactionHidden || undefined}
+      inert={interactionHidden || undefined}
     >
       <div
         className="flex h-full min-h-0 min-w-0 w-full flex-col overflow-hidden"
