@@ -4,8 +4,9 @@ import { InvokeScheduler } from '../../../../../../../packages/device-link/src/i
 
 import { copyRenderedSelection } from '../../../../test/vitest/rendererSelectionStyles';
 
+import { useBotGroupQuoteDraft } from '../useBotGroupQuoteDraft';
 import { useLayoutEffect, useState } from 'react';
-import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, createEvent, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import type { Editor } from '@tiptap/core';
 import { Tooltip } from '@/components/ui/tooltip';
 import userEvent from '@testing-library/user-event';
@@ -379,6 +380,11 @@ it.each([false, true])('renders a private task entry inside the personal reply (
   renderView();
   const bubble = await screen.findByTestId(topicMode ? 'bot-group-topic-card' : 'bot-group-self-bubble');
   expect(within(bubble).getByTestId('bot-group-task-entries').textContent).toBe('private-task');
+  if (topicMode) {
+    expect(screen.getByTestId('bot-group-topic-self-tag').textContent).toBe('bots.groupChat.mask.catchup.me');
+  } else {
+    expect(screen.queryByTestId('bot-group-topic-self-tag')).toBeNull();
+  }
 });
 
 it('refreshes the open group header when only the group photo changes', async () => {
@@ -2483,6 +2489,83 @@ describe('BotGroupChatView', () => {
       expect(options.map(option => option.textContent).filter(name => name === '咪咪' || name === '小满')).toEqual(['咪咪', '小满']);
       fireEvent.keyDown(input, { key: 'Escape' });
     }
+  });
+
+  it.each([false, true])('syncs an accepted quote after reopening a thread (replaced: %s)', replaced => {
+    const useDraft = () => useBotGroupQuoteDraft('thread-reopen-' + replaced);
+    const first = renderHook(useDraft);
+    const sent = { messageId: 'first', sequence: 1, authorKind: 'bot' as const, authorName: 'Aster',
+      excerpt: 'First', attachmentCount: 0, attachmentName: null };
+    act(() => first.result.current.setQuoteDraft(sent));
+    const accept = first.result.current.acceptQuote;
+    first.unmount();
+    const reopened = renderHook(useDraft);
+    expect(reopened.result.current.quoteDraft).toBe(sent);
+    const next = { ...sent, messageId: 'second' };
+    if (replaced) act(() => reopened.result.current.setQuoteDraft(next));
+    act(() => accept(sent));
+    expect(reopened.result.current.quoteDraft).toBe(replaced ? next : null);
+  });
+
+  it.each(['standard', 'topic'] as const)('replaces the automatic mention after reopening a quoted %s thread draft', async chatMode => {
+    const rootId = '40000000-0000-4000-8000-000000000211';
+    const replyId = '40000000-0000-4000-8000-000000000212';
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true, chatMode, messages: [] }) });
+    mocks.thread.mockResolvedValue({ ok: true, hasMore: false,
+      root: msg({ id: rootId, authorKind: 'bot', authorBotId: 'mimi', authorName: '咪咪', content: 'Question' }),
+      replies: [msg({ id: replyId, threadRootId: rootId, sequence: 2, authorKind: 'bot', authorBotId: 'xiaoman', authorName: '小满', content: 'Answer' })] });
+    const open = async () => {
+      mocks.locationSearch = `?messageId=${replyId}&threadRootId=${rootId}`;
+      const view = renderView();
+      const panel = await screen.findByRole('complementary');
+      await within(panel).findAllByText('Answer');
+      const quote = (id: string) => fireEvent.click(within(panel.querySelector<HTMLElement>(`[data-bot-group-message-id="${id}"]`)!)
+        .getByRole('button', { name: 'bots.groupChat.server.quoteReply' }));
+      return { view, quote, input: within(panel).getByRole('textbox') as HTMLTextAreaElement };
+    };
+    const first = await open();
+    first.quote(replyId);
+    fireEvent.change(first.input, { target: { value: '@小满 Continue' } });
+    first.view.unmount();
+    const reopened = await open();
+    expect(reopened.input.value).toBe('@小满 Continue');
+    reopened.quote(rootId);
+    expect(reopened.input.value).toBe('@咪咪 Continue');
+    fireEvent.keyDown(reopened.input, { key: 'Enter' });
+    await waitFor(() => expect(mocks.reply).toHaveBeenCalledWith(expect.objectContaining({
+      rootId, quote: { messageId: rootId }, mentions: { all: false, botIds: ['mimi'] },
+    })));
+  });
+
+  it.each(['standard', 'topic'] as const)('quotes a consecutive reply and retries in the same %s thread', async chatMode => {
+    const rootId = '40000000-0000-4000-8000-000000000201';
+    const replyId = '40000000-0000-4000-8000-000000000203';
+    const answer = { authorKind: 'bot' as const, authorBotId: 'xiaoman', authorName: '小满', threadRootId: rootId };
+    mocks.locationSearch = `?messageId=${replyId}&threadRootId=${rootId}`;
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true, chatMode, messages: [] }) });
+    mocks.thread.mockResolvedValue({ ok: true, hasMore: false, root: msg({ id: rootId, content: 'Question' }),
+      replies: [msg({ ...answer, id: 'first', sequence: 2, content: 'First reply' }),
+        msg({ ...answer, id: replyId, sequence: 3, content: 'Second reply' })] });
+    mocks.reply.mockResolvedValueOnce({ ok: false, errorCode: 'REQUEST_FAILED' });
+    renderView();
+    const panel = await screen.findByRole('complementary');
+    await within(panel).findByText('Second reply');
+    const row = panel.querySelector<HTMLElement>(`[data-bot-group-message-id="${replyId}"]`)!;
+    fireEvent.click(within(row).getByRole('button', { name: 'bots.groupChat.server.quoteReply' }));
+    const input = within(panel).getByRole('textbox') as HTMLTextAreaElement;
+    expect(input.value).toBe('@小满 ');
+    expect(within(panel).getByTestId('bot-group-quote-preview').textContent).toContain('Second reply');
+    fireEvent.change(input, { target: { value: '@咪咪 Continue' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(mocks.reply).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(input.value).toBe('@咪咪 Continue'));
+    expect(mocks.reply.mock.calls[0][0]).toMatchObject({ rootId, quote: { messageId: replyId }, mentions: { botIds: ['mimi'] } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(mocks.reply).toHaveBeenCalledTimes(2));
+    expect(mocks.reply.mock.calls[1][0]).toEqual(mocks.reply.mock.calls[0][0]);
+    await waitFor(() => expect(within(panel).queryByTestId('bot-group-quote-preview')).toBeNull());
+    expect(mocks.sendBotGroupMessage).not.toHaveBeenCalled();
+    expect(mocks.shareToMain).not.toHaveBeenCalled();
   });
 
   it('uses the configured send shortcut in the topic opened from the group page', async () => {
@@ -7470,7 +7553,7 @@ describe('sidebar topic reply navigation', () => {
     { kind: 'ordinary focus', personalMention: false, stalled: false, expected: [800, 700, 600, 500, 400] },
     { kind: 'stalled personal mention', personalMention: true, stalled: true, expected: [800, 700] },
   ])('follows only advancing topic history for $kind', async ({ kind, personalMention, stalled, expected }) => {
-    const group = detail({ id: `topic-history-${kind}`, serverBacked: true, historyRevision: 'focus-history' });
+    const group = detail({ id: `topic-history-${kind}`, serverBacked: true, historyRevision: `focus-history-${++revision}` });
     const root = msg({ id: rootId, content: 'History topic' });
     const original = msg({ id: messageId, sequence: 100, authorKind: 'bot', authorBotId: 'mimi', threadRootId: rootId, content: 'Old personal mention original' });
     mocks.thread.mockImplementation(async ({ before }: { before?: number }) => {
@@ -7740,6 +7823,49 @@ describe('sidebar topic reply navigation', () => {
     await waitFor(() => expect(document.querySelector('img[src="cindy-media://blobs/settled-older.png"]')).toBeTruthy());
   });
 
+  it('keeps the first running topic visible through an empty index, live reply and later index refresh', async () => {
+    const now = Date.now();
+    const row = {
+      rootId: 'u1', rootText: 'Review delivery', rootAuthorName: 'Jo', rootAuthorBotId: null,
+      rootCreatedAt: now, participated: true, replyCount: 1, unread: { count: 0, mentioned: false },
+      lastReply: { authorName: 'Kai', text: 'Ready for review', createdAt: now + 1 },
+    };
+    const listThreads = vi.fn().mockResolvedValueOnce({ ok: true, threads: [], hasMore: false, nextBefore: null })
+      .mockResolvedValue({ ok: true, threads: [row], hasMore: false, nextBefore: null });
+    Object.assign((window.electronAPI as unknown as { maker: { chatServer: Record<string, unknown> } }).maker.chatServer, { listThreads });
+    const snapshot = (done: boolean) => detail({
+      serverBacked: true, supportsGroupThreadIndex: true, threads: done ? [row] : [],
+      messages: [msg({ id: 'u1', sequence: 1, authorName: 'Jo', isSelf: true, content: row.rootText, createdAt: now, replyCount: done ? 1 : 0 })],
+      round: { status: 'running', canContinue: false, speakers: [{
+        botId: 'mimi', sessionId: null, activity: 'reply', executionStatus: 'running', threadRootId: done ? null : 'u1',
+      }] },
+    });
+    let currentGroup = snapshot(false);
+    mocks.getBotGroup.mockImplementation(async () => ({ ok: true, group: currentGroup }));
+    renderView();
+    fireEvent.click(await screen.findByTestId('bot-group-threads-button'));
+    const panel = await screen.findByTestId('bot-group-thread-list-panel');
+    await within(panel).findByText('Review delivery');
+    expect(listThreads).toHaveBeenCalledTimes(1);
+    expect(panel.querySelector('[data-thread-index-row="u1"] [role="status"]')).toBeTruthy();
+    vi.useFakeTimers();
+    try {
+      currentGroup = snapshot(true);
+      await act(async () => {
+        for (const push of mocks.pushes) push({ groupId: 'g1', change: 'messages' });
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      expect(within(panel).getByText('Kai · Ready for review')).toBeTruthy();
+      expect(listThreads).toHaveBeenCalledTimes(1);
+      expect(panel.querySelector('[data-thread-index-row="u1"] [role="status"]')).toBeNull();
+      await act(async () => { await vi.advanceTimersByTimeAsync(350); });
+      expect(listThreads).toHaveBeenCalledTimes(2);
+      expect(panel.querySelectorAll('[data-thread-index-row="u1"]')).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('opens the in-group thread index from header, filters participated/@me threads, and navigates list <-> thread', async () => {
     const participatedRoot = '50000000-0000-4000-8000-000000000001';
     const mentionRoot = '50000000-0000-4000-8000-000000000002';
@@ -7779,7 +7905,7 @@ describe('sidebar topic reply navigation', () => {
               following: false,
               unread: { count: 1, mentioned: true, latest: 10 },
               lastMention: { messageId: mentionReplyId, authorName: 'Alice', text: '@Me please verify amount', createdAt: 2000 },
-              lastReply: { authorName: 'Alice', text: '@Me please verify amount', createdAt: 2000 },
+              lastReply: { authorName: 'Bob', text: 'invoice.pdf', createdAt: 3000 },
             },
             {
               rootId: unrelatedRoot,
@@ -7814,7 +7940,9 @@ describe('sidebar topic reply navigation', () => {
     expect(within(panel).getByText('[bots.groupChat.server.thread.rootKind.task] Deploy pipeline tweak')).toBeTruthy();
     expect(within(panel).getByText('Billing invoice question')).toBeTruthy();
     expect(within(panel).queryByText('Random coffee chat')).toBeNull();
-    expect(within(panel).queryByText(/Looks good/)).toBeNull();
+    expect(within(panel).getByText('Alice · Looks good')).toBeTruthy();
+    expect(within(panel).getByText('Alice · @Me please verify amount')).toBeTruthy();
+    expect(within(panel).queryByText('Bob · invoice.pdf')).toBeNull();
     const issueBtn = within(panel).getByRole('button', { name: 'makecindy/cindy#13022' });
     const prBtn = within(panel).getByRole('button', { name: 'makecindy/cindy#13080' });
     expect(issueBtn.textContent).toContain('#13022');
@@ -7831,6 +7959,7 @@ describe('sidebar topic reply navigation', () => {
     ]);
 
     fireEvent.click(within(panel).getByRole('tab', { name: 'bots.groupChat.server.thread.filterAll' }));
+    expect(within(panel).getByText('Bob · invoice.pdf')).toBeTruthy();
     const older = within(panel).getByRole('button', { name: /ccAgent.sidebar.dateGroup.older/ });
     expect(older.getAttribute('aria-expanded')).toBe('false');
     expect(within(panel).queryByText('Random coffee chat')).toBeNull();
@@ -9009,6 +9138,7 @@ describe('sidebar topic reply navigation', () => {
     fireEvent.click(await screen.findByTestId('bot-group-threads-button'));
     const panel = await screen.findByTestId('bot-group-thread-list-panel');
     await within(panel).findByText('Unfollowed multi-mention topic');
+    expect(panel.textContent).not.toContain('@Me latest');
 
     expect(within(panel).getByText('bots.groupChat.server.thread.mentionedYou')).toBeTruthy();
     expect(panel.querySelector('[data-thread-index-unread="1"]')).toBeTruthy();

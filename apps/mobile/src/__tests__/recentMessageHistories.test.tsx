@@ -348,12 +348,23 @@ describe('resident five-task message lists outside route lifetimes', () => {
     expect(original.textContent).toBe('fresh:420');
     expect(mounts.get('a')).toBe(1);
   });
-  it('evicts only the least recently used task when opening a sixth on native host', async () => {
+  it('caps native-host resident lists at three and evicts the least recently used task while preserving a side-chat covered parent', async () => {
     state.native = true;
-    for (const id of ['a','b','c','d','e','a','f']) await show(id);
+    for (const id of ['a', 'b', 'c', 'a', 'd']) await show(id);
     expect(unmounts).toEqual(['b']);
-    expect(container.querySelectorAll('button')).toHaveLength(5);
-    await show('b'); expect(mounts.get('b')).toBe(2);
+    expect(container.querySelectorAll('button')).toHaveLength(3);
+    expect(container.querySelector('[data-task="a"]')).not.toBeNull();
+    expect(container.querySelector('[data-task="c"]')).not.toBeNull();
+    expect(container.querySelector('[data-task="d"]')).not.toBeNull();
+    await show('b');
+    expect(mounts.get('b')).toBe(2);
+    expect(unmounts).toEqual(['b', 'c']);
+    state.sheetParams = { sideChat: '1', sideChatParentId: 'a', deviceId: 'pc' };
+    await show('e');
+    expect(container.querySelector('[data-task="a"]')).not.toBeNull();
+    expect(container.querySelector('[data-task="d"]')).not.toBeNull();
+    expect(container.querySelector('[data-task="b"]')).not.toBeNull();
+    expect(container.querySelector('[data-task="e"]')).not.toBeNull();
   });
   it('caps Android JS fallback resident lists at two while preserving a side-chat covered parent', async () => {
     for (const id of ['a','b','c','d']) await show(id);

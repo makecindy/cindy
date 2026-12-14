@@ -3127,4 +3127,49 @@ describe('schedule_create dedicatedSession atomic provisioning', () => {
     expect(invoke).toHaveBeenLastCalledWith(device, 'update', ['remote-plan', { groupDelivery: null }]);
   });
 
+  it('forwards expectedRepo from GitHub prTrigger.url when provisioning a dedicated session without workingDir', async () => {
+    const provisionDedicatedSession = vi.fn(async () => ({
+      sessionId: 'dedicated-pr-602',
+      title: 'PR #602',
+      workingDir: '/repos/cindy-official-plugins/.cindy-worktrees/pr-602',
+      worktreePath: '/repos/cindy-official-plugins/.cindy-worktrees/pr-602',
+      worktreeStatus: 'ready' as const,
+      commit: vi.fn(),
+      rollback: vi.fn(async () => {}),
+    }));
+    const h = await makeHarness({
+      provisionDedicatedSession,
+      context: { sessionId: 'src-session', agentKind: 'claude-code', workingDir: '/repos/cindy' },
+    });
+    try {
+      const { workingDir: _omitWorkingDir, ...withoutWorkingDir } = baseCreate;
+      const res = await h.client.callTool({
+        name: 'call_tool',
+        arguments: {
+          name: 'schedule_create',
+          args: {
+            ...withoutWorkingDir,
+            name: 'PR #602',
+            prTrigger: {
+              url: 'https://github.com/MakeCindy/cindy-official-plugins/pull/602',
+              change: 'any',
+            },
+            dedicatedSession: {
+              title: '#602 feat(slack)',
+              useWorktree: 'auto',
+            },
+          },
+        },
+      });
+      const parsed = parseToolResult(res as { content: unknown[]; isError?: boolean });
+      expect(parsed.isError).toBe(false);
+      expect(provisionDedicatedSession).toHaveBeenCalledWith(expect.objectContaining({
+        sourceSessionId: 'src-session',
+        expectedRepo: 'makecindy/cindy-official-plugins',
+      }));
+    } finally {
+      await h.cleanup();
+    }
+  });
+
 });

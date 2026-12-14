@@ -102,8 +102,9 @@ describe('ChatInput session switch focus contract', () => {
 
   it('enables storageKey refocus for routed session and new-draft views', () => {
     expect(sessionViewSource).toContain(
-      'const ownsRoute = paneFocused && (routeOwner ?? (!sessionIdProp && !isCompactRail && !isOrcaMode));',
+      'const isPrimarySessionView = routeOwner ?? (!sessionIdProp && !isCompactRail && !isOrcaMode);',
     );
+    expect(sessionViewSource).toContain('const ownsRoute = paneFocused && isPrimarySessionView;');
     expect(sessionViewSource).toContain('focusOnStorageKeyChange={ownsRoute || focusComposerOnOpen}');
     expect(sessionViewSource).toContain('keyboardShortcutsEnabled={ownsHardwareTaskActions}');
     expect(sessionViewSource).toContain(

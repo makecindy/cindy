@@ -5,7 +5,6 @@ import {
   modelGroupAutoSwitchOn,
   modelGroupAutoSwitchFor,
   modelGroupAgentDeviceId,
-  isAutoModelGroupId,
   modelGroupCandidateAccountId,
   modelGroupCandidateBaseKey,
   modelGroupCandidateKey,
@@ -15,6 +14,7 @@ import {
   type ModelGroupsConfig,
   type ModelGroupSelection,
   type ModelGroupSessionBindingView,
+  type ModelGroupSessionListBindingView,
 } from '../../shared/modelGroups.js';
 import { modelGroupRouteFor } from '../../shared/modelGroupRouteFor.js';
 import { readModelGroupsConfigForSelected } from './store.js';
@@ -371,22 +371,30 @@ export function claimModelGroupAlignment(sessionId: string, expected: ModelGroup
   return () => { applyingAlignments.delete(key); };
 }
 
-export function clearModelGroupAlignments(routeId: string, id: string, sessionId?: string): number {
+function clearAlignments(routeId: string, matches: (sessionId: string, id: string) => boolean): string[] {
   const file = filePath();
-  if (!file) return 0;
+  if (!file) return [];
   const state = readFrom(file, { repair: false });
   const cleared: string[] = [];
   for (const [key, entry] of state.bindings) {
-    if ((sessionId && key !== sessionId) || entry.alignment?.routeId !== routeId || entry.alignment.id !== id
-      || applyingAlignments.get(alignmentClaimKey(file, key))?.id === id) continue;
-    const { alignment: _cleared, ...next } = entry;
-    state.bindings.set(key, { ...next, undoneAlignmentId: id });
+    const { alignment, ...next } = entry;
+    if (alignment?.routeId !== routeId || !matches(key, alignment.id)
+      || applyingAlignments.get(alignmentClaimKey(file, key))?.id === alignment.id) continue;
+    state.bindings.set(key, { ...next, undoneAlignmentId: alignment.id });
     cleared.push(key);
   }
-  if (!cleared.length) return 0;
-  if (!writeTo(file, state)) return 0;
+  if (!cleared.length || !writeTo(file, state)) return [];
   for (const key of cleared) notifyBindingChanged(key);
-  return cleared.length;
+  return cleared;
+}
+
+export function clearModelGroupAlignments(routeId: string, id: string, sessionId?: string): number {
+  return clearAlignments(routeId, (key, planId) => planId === id && (!sessionId || key === sessionId)).length;
+}
+
+export function expireModelGroupAlignments(routeId: string, expired: ReadonlyMap<string, string>): string[] {
+  if (!expired.size) return [];
+  return clearAlignments(routeId, (key, planId) => expired.get(key) === planId);
 }
 
 export function cancelPendingModelGroupAlignment(sessionId: string): void {
@@ -548,12 +556,22 @@ export function projectModelGroupSessionBinding(params: {
   if (!selection) return null;
   const route = findModelGroupRoute(config, selection);
   if (!route) return null;
+  const matchedCurrent = entry !== null && targetMatchesPickedKey(entry.pickedKey, current);
+  const currentRoute = deferredRoute && matchedCurrent ? findModelGroupRoute(config, entry?.selection) : route;
+  const recordedAccountId = entry && matchedCurrent && currentRoute?.parent
+    ? modelGroupCandidateAccountId(entry.pickedKey) : undefined;
+  const currentAccountId = recordedAccountId && current?.providerId && !current.agentDeviceId
+    ? params.readTaskAccount(current.providerId) ?? recordedAccountId
+    : recordedAccountId;
+  const currentAccountFields = currentAccountId ? { currentAccountId } : {};
   if (deferredRoute) {
     const cleanDeferredEffort = sanitizeTaskEffortLevel(deferredEffort);
     return {
       selection, routeName: route.parent?.name ?? route.name,
       ...(route.parent ? { parentId: route.parent.id, parentName: route.parent.name, isSourceRoute: true as const } : {}),
       autoSwitch: modelGroupAutoSwitchOn(route), pendingSwitch: true,
+      ...(entry && matchedCurrent && currentRoute ? { currentSelection: entry.selection } : {}),
+      ...currentAccountFields,
       ...(cleanDeferredEffort ? { deferredEffort: cleanDeferredEffort } : {}),
       ...(deferredFastMode === true || deferredFastMode === 'ultrafast' ? { deferredFastMode } : {}),
     };
@@ -563,25 +581,20 @@ export function projectModelGroupSessionBinding(params: {
     ...(entry.taskEffort ? { taskEffort: true as const } : {}),
     ...(entry.taskEffort && entry.taskEffortLevel ? { taskEffortLevel: entry.taskEffortLevel } : {}),
   };
-  const matchedCurrent = targetMatchesPickedKey(entry.pickedKey, current);
-  const recordedAccountId = matchedCurrent && route.parent && isAutoModelGroupId(route.parent.id)
-    ? modelGroupCandidateAccountId(entry.pickedKey) : undefined;
-  const currentAccountId = recordedAccountId && current?.providerId && !current.agentDeviceId
-    ? params.readTaskAccount(current.providerId) ?? recordedAccountId
-    : recordedAccountId;
-  const currentAccountFields = currentAccountId ? { currentAccountId } : {};
   if (pending) {
     if (pending.pickedKey !== undefined && pending.pickedKey !== entry.pickedKey) return null;
     if (!targetMatchesPickedKey(entry.pickedKey, {
       ...pending,
       agentDeviceId: pending.agentDeviceId === undefined ? current?.agentDeviceId : pending.agentDeviceId,
     })) return null;
+    const pendingAccountId = !matchedCurrent ? modelGroupCandidateAccountId(entry.pickedKey) : undefined;
     return {
       selection: entry.selection,
       routeName: route.parent?.name ?? route.name,
       ...(route.parent ? { parentId: route.parent.id, parentName: route.parent.name, isSourceRoute: true as const } : {}),
       autoSwitch: modelGroupAutoSwitchOn(route),
       ...(!matchedCurrent ? { pendingSwitch: true as const } : {}),
+      ...(pendingAccountId ? { pendingAccountId } : {}),
       ...currentAccountFields,
       ...taskEffortFields,
     };
@@ -600,5 +613,23 @@ export function projectModelGroupSessionBinding(params: {
     } } : {}),
     ...currentAccountFields,
     ...taskEffortFields,
+  };
+}
+
+export function projectModelGroupSessionListBinding(
+  params: Parameters<typeof projectModelGroupSessionBinding>[0] & { deferredManual?: boolean },
+): ModelGroupSessionListBindingView {
+  const modelGroupBinding = params.deferredManual ? null : projectModelGroupSessionBinding(params);
+  const showCurrent = !!modelGroupBinding?.currentSelection || (!modelGroupBinding && (params.deferredManual || params.pending));
+  const current = showCurrent
+    ? projectModelGroupSessionBinding({ ...params, pending: null, deferredRoute: undefined, includeAlignment: false })
+    : null;
+  return {
+    modelGroupBinding,
+    modelGroupCurrentBinding: current ? {
+      currentSelection: current.selection,
+      ...(current.parentId ? { parentId: current.parentId } : {}),
+      ...(current.currentAccountId ? { currentAccountId: current.currentAccountId } : {}),
+    } : null,
   };
 }

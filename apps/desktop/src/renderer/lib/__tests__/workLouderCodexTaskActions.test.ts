@@ -1,7 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   listMessagesFor: vi.fn(),
+  writeText: vi.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined),
   forkAtMessage: vi.fn(),
   emitRefresh: vi.fn(),
   getSessionDeviceId: vi.fn(),
@@ -27,9 +28,6 @@ vi.mock('@/features/device-link/refreshRemoteSessions', () => ({
 vi.mock('@/lib/toast', () => ({
   toast: mocks.toast,
 }));
-vi.mock('@/lib/sessionMessageText', () => ({
-  sessionMessageDisplayText: (message: { content?: string }) => message.content ?? null,
-}));
 
 import {
   copyCurrentTaskMarkdown,
@@ -39,7 +37,13 @@ import {
 describe('workLouderCodexTaskActions', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.listMessagesFor.mockReset();
     mocks.getSessionDeviceId.mockReturnValue(undefined);
+    vi.stubGlobal('navigator', { clipboard: { writeText: mocks.writeText } });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
   });
 
   it('forks at the latest assistant reply and opens the new task', async () => {
@@ -82,16 +86,110 @@ describe('workLouderCodexTaskActions', () => {
         { role: 'assistant', content: 'world', id: 'old-2', createdAt: '2026-08-18T00:01:00.000Z' },
         { role: 'user', content: 'hello', id: 'old-1', createdAt: '2026-08-18T00:00:00.000Z' },
       ]);
-    const writeText = vi.fn().mockResolvedValue(undefined);
-    Object.assign(navigator, { clipboard: { writeText } });
 
     await copyCurrentTaskMarkdown('session-1', { navigate: vi.fn(), t: (key) => key });
 
-    expect(writeText).toHaveBeenCalledWith(
+    expect(mocks.writeText).toHaveBeenCalledWith(
       expect.stringMatching(/^## User\n\nhello\n\n## Cindy\n\nworld[\s\S]*## Cindy\n\nlatest$/),
     );
     expect(mocks.listMessagesFor).toHaveBeenCalledTimes(2);
     expect(mocks.toast.success).toHaveBeenCalled();
+  });
+
+  it('continues across trimmed remote pages even when a page contains only tool rows', async () => {
+    const createdAt = '2026-08-18T02:00:00.000Z';
+    const agentMeta = { remoteRowsTrimmed: true, remoteContentTruncated: true };
+    mocks.listMessagesFor
+      .mockResolvedValueOnce([
+        { role: 'tool_result', id: 'm4', content: 'result', createdAt, agentMeta },
+        { role: 'tool_use', id: 'm3', content: 'call', createdAt, agentMeta },
+      ])
+      .mockResolvedValueOnce([
+        { role: 'assistant', id: 'm2', content: 'reply', createdAt, agentMeta },
+      ])
+      .mockResolvedValueOnce([
+        { role: 'user', id: 'm1', content: 'question', createdAt },
+      ]);
+
+    await copyCurrentTaskMarkdown('session-1', { navigate: vi.fn(), t: (key) => key });
+
+    const beforeTs = Date.parse(createdAt);
+    expect(mocks.listMessagesFor.mock.calls).toEqual([
+      ['session-1', { limit: 100 }],
+      ['session-1', { limit: 100, before: 'm3', beforeTs }],
+      ['session-1', { limit: 100, before: 'm2', beforeTs }],
+    ]);
+    expect(mocks.writeText).toHaveBeenCalledOnce();
+    expect(mocks.writeText).toHaveBeenCalledWith('## User\n\nquestion\n\n## Cindy\n\nreply');
+    expect(mocks.toast.warning).not.toHaveBeenCalled();
+  });
+
+  it('stops on a short page when only message content was truncated', async () => {
+    mocks.listMessagesFor.mockResolvedValueOnce([
+      { role: 'assistant', id: 'm1', content: 'preview', agentMeta: { remoteContentTruncated: true } },
+    ]);
+
+    await copyCurrentTaskMarkdown('session-1', { navigate: vi.fn(), t: (key) => key });
+
+    expect(mocks.listMessagesFor).toHaveBeenCalledOnce();
+    expect(mocks.writeText).toHaveBeenCalledWith('## Cindy\n\npreview');
+  });
+
+  it('fails without replacing the clipboard when a trimmed page repeats its cursor', async () => {
+    const page = [
+      { role: 'assistant', id: 'm2', content: 'reply', agentMeta: { remoteRowsTrimmed: true } },
+    ];
+    mocks.listMessagesFor
+      .mockResolvedValueOnce(page)
+      .mockResolvedValueOnce(page)
+      .mockResolvedValue([]);
+
+    await copyCurrentTaskMarkdown('session-1', { navigate: vi.fn(), t: (key) => key });
+
+    expect(mocks.listMessagesFor).toHaveBeenCalledTimes(2);
+    expect(mocks.writeText).not.toHaveBeenCalled();
+    expect(mocks.toast.error).toHaveBeenCalledWith(
+      'settings.shortcuts.workLouderCodex.commands.copyConversationMarkdown.failed',
+    );
+  });
+
+  it('preserves the first code line in user text, assistant text and assistant blocks', async () => {
+    mocks.listMessagesFor.mockResolvedValue([
+      {
+        role: 'assistant',
+        content: [
+          { type: 'text', text: '\tif ready:\n' },
+          { type: 'tool_use', text: 'ignored' },
+          { type: 'text', text: '\t\tship()' },
+        ],
+      },
+      { role: 'assistant', content: '    # demo.py\n    print(42)' },
+      { role: 'user', content: JSON.stringify({ text: ' \r\n    def run():\n        pass\n' }) },
+    ]);
+
+    await copyCurrentTaskMarkdown('session-1', { navigate: vi.fn(), t: (key) => key });
+
+    expect(mocks.writeText).toHaveBeenCalledWith(
+      '## User\n\n    def run():\n        pass\n\n' +
+      '## Cindy\n\n    # demo.py\n    print(42)\n\n' +
+      '## Cindy\n\n\tif ready:\n\t\tship()',
+    );
+  });
+
+  it('keeps quote text and attachment names while skipping empty and non-dialogue rows', async () => {
+    mocks.listMessagesFor.mockResolvedValue([
+      { role: 'assistant', content: ' \t\n' },
+      { role: 'tool_result', content: 'ignored' },
+      { role: 'user', content: { text: '  ', files: [{ name: 'brief.pdf', path: '/brief.pdf' }] } },
+      {
+        role: 'user',
+        content: { text: '> <!-- cindy-composer-quote -->\n> quoted\n\nreply', quotesEncoded: true },
+      },
+    ]);
+
+    await copyCurrentTaskMarkdown('session-1', { navigate: vi.fn(), t: (key) => key });
+
+    expect(mocks.writeText).toHaveBeenCalledWith('## User\n\n> quoted\n\nreply\n\n## User\n\nbrief.pdf');
   });
 
   it('shows an error when there is no assistant reply to fork from', async () => {
@@ -108,6 +206,7 @@ describe('workLouderCodexTaskActions', () => {
 
     await copyCurrentTaskMarkdown('session-1', { navigate: vi.fn(), t: (key) => key });
 
+    expect(mocks.writeText).not.toHaveBeenCalled();
     expect(mocks.toast.warning).toHaveBeenCalledWith(
       'settings.shortcuts.workLouderCodex.commands.copyConversationMarkdown.empty',
     );

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
+import { ACP_MODEL_NOT_OFFERED_MESSAGE, parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
 import type { AgentEvent, InteractionDecision, InteractionRequest } from '../../types/events.js';
 import { NotSupportedError } from '../../types/capabilities.js';
 import {
@@ -3415,7 +3415,7 @@ describe('AcpAgent (the acp engine)', () => {
     ['a hosted guest requests an approved model that the engine does not apply', {
       agentCapabilities: { mcpCapabilities: { http: true } },
       configOptions: [{ id: 'model', category: 'model', name: 'Model', type: 'select', currentValue: 'default-unapproved', options: [{ value: 'default-unapproved', name: 'Default' }] }],
-    }, { deviceHosted: { ...hosted, guest: true }, model: 'approved-only' }, 'does not offer model'],
+    }, { deviceHosted: { ...hosted, guest: true }, model: 'approved-only' }, ACP_MODEL_NOT_OFFERED_MESSAGE],
   ])('refuses a remote task when %s', async (_name, agentOptions, extra, message) => {
     const agent = createFakeAgent(agentOptions);
     await expect(createAcpAgent(() => agent.transport).startSession({
@@ -3468,9 +3468,12 @@ describe('AcpAgent (the acp engine)', () => {
     } } });
     const engine = createAcpAgent(() => fake.transport);
     const policy = { mode: 'allowlist' as const, configured: [], catalog: [] };
-    await expect(engine.startSession({ workingDir: '/w', model: 'chosen', providerId: 'acp-plugin:sample:engine',
+    const failure = await engine.startSession({ workingDir: '/w', model: 'chosen', providerId: 'acp-plugin:sample:engine',
       botRuntimeProfile: { botId: 'research', profileVersion: 1, skillPolicy: policy, mcpPolicy: policy, toolsetPolicy: policy },
-    })).rejects.toThrow(/model/i);
+    }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(AgentStartupStoppedError);
+    expect((failure as Error).message).toMatch(/model/i);
+    expect((failure as Error).message === ACP_MODEL_NOT_OFFERED_MESSAGE).toBe(condition === 'missing');
     expect(fake.prompts).toHaveLength(0);
     expect(fake.closedByClient).toBe(true);
   });
@@ -7559,6 +7562,187 @@ describe('AcpSession auto-review and MCP approval policy', () => {
       await session.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['allow', 'regrant', 'block', 'latest-block', 'twice', 'stop', 'revoke-extra', 'revoke-writable'] as const)(
+    'handles library focus change vs authorization invalidation during ACP auto-review (%s) (#15137)',
+    async (scenario) => {
+      const library = '/plugin-library';
+      const userWritable = '/user-writable';
+      const startsWithLibrary = scenario !== 'regrant';
+      const entered = deferred<void>();
+      const release = deferred<void>();
+      const requests: AutoReviewRequest[] = [];
+      const agent = createFakeAgent({
+        configOptions: modeConfigOptions,
+        agentCapabilities: { mcpCapabilities: { http: true } },
+      });
+      const { session, events } = await open(agent, {
+        permissionMode: 'auto',
+        extraDirs: startsWithLibrary ? [library] : [],
+        writableDirs: scenario === 'revoke-writable' ? [userWritable] : [],
+        libraryRoot: startsWithLibrary ? library : null,
+        mcpServers: [{ type: 'http', name: 'cindy', url: 'http://127.0.0.1:1/mcp/cindy', headers: [] }],
+        reviewAutoPermissionAction: async (request) => {
+          requests.push(request);
+          if (requests.length === 1) {
+            entered.resolve();
+            await release.promise;
+          } else if (scenario === 'twice') {
+            await session.setExtraDirs([library], library);
+          }
+          return scenario === 'block' || (scenario === 'latest-block' && requests.length === 2)
+            ? { verdict: 'block', reason: 'SECRET_MODEL_TEXT' }
+            : { verdict: 'allow' };
+        },
+      });
+      try {
+        await session.send({ type: 'user', content: 'Look up this GitHub issue.' });
+        await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+        const reply = agent.requestPermission({
+          toolCall: {
+            toolCallId: 'lookup',
+            name: 'mcp__cindy__ghost_call',
+            rawInput: { ghost_id: 'cindy-github', tool: 'get_issue' },
+          },
+          options: PERMISSION_OPTIONS,
+        });
+        await entered.promise;
+
+        if (scenario === 'regrant') {
+          await session.setExtraDirs([library], library);
+        } else if (scenario === 'revoke-writable') {
+          await session.setWritableDirs([]);
+        } else {
+          await session.setExtraDirs([], null);
+        }
+        if (scenario === 'stop') await session.abort();
+        if (scenario === 'revoke-extra') await session.setExtraDirs(['/changed-reference']);
+        release.resolve();
+
+        const expectedOutcome = scenario === 'stop'
+          ? { outcome: 'cancelled' }
+          : { outcome: 'selected', optionId: scenario === 'allow' || scenario === 'regrant' ? 'yes' : 'no' };
+        expect(await reply).toEqual({ outcome: expectedOutcome });
+
+        const expectedLibraryRoots = scenario === 'regrant'
+          ? [false, true]
+          : scenario === 'allow' || scenario === 'twice' || scenario === 'latest-block'
+            ? [true, false]
+            : [true];
+        expect(requests.map((request) => request.workspaceRoots.includes(library))).toEqual(expectedLibraryRoots);
+
+        const blockNotices = events.filter((event) =>
+          event.type === 'error'
+          && (event.data as AcpRecord).isTerminal === false
+          && String((event.data as AcpRecord).message).includes('[MCP_APPROVAL_AUTO_BLOCKED]'),
+        );
+        if (scenario === 'allow' || scenario === 'regrant' || scenario === 'stop') {
+          expect(blockNotices).toHaveLength(0);
+        } else if (scenario === 'block' || scenario === 'latest-block') {
+          expect(blockNotices).toHaveLength(1);
+          const msg = String((blockNotices[0]!.data as AcpRecord).message);
+          expect(msg).toBe('[MCP_APPROVAL_AUTO_BLOCKED] Automatic approval review blocked this tool call. No user rejection was received.');
+          expect(msg).not.toContain('SECRET_MODEL_TEXT');
+        } else {
+          expect(blockNotices).toHaveLength(1);
+          const msg = String((blockNotices[0]!.data as AcpRecord).message);
+          expect(msg).toContain('[MCP_APPROVAL_AUTO_BLOCKED]');
+          expect(msg).toContain('Directory permissions changed; retry with the current scope.');
+        }
+      } finally {
+        release.resolve();
+        agent.prompts[0]?.settle.resolve({ stopReason: 'end_turn' });
+        await session.close();
+      }
+    },
+  );
+
+  it('re-normalizes once on libraryRoot-only change during path realpath and rejects if writableDirs is revoked during capture (#15137)', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'acp-lib-drift-'));
+    try {
+      const workDir = join(root, 'work');
+      const libraryDir = join(root, 'library');
+      const writableDir = join(root, 'writable');
+      mkdirSync(workDir, { recursive: true });
+      mkdirSync(libraryDir, { recursive: true });
+      mkdirSync(writableDir, { recursive: true });
+      const target = join(workDir, 'note.md');
+      const outsideTarget = join(root, 'outside.md');
+      writeFileSync(target, 'hello\n');
+      writeFileSync(outsideTarget, 'outside\n');
+
+      const requests: AutoReviewRequest[] = [];
+      const agent = createFakeAgent({ configOptions: modeConfigOptions });
+      let sessionRef: AcpSession | undefined;
+      let revokeDuringCapture = false;
+      const { session, events } = await open(agent, {
+        cwd: workDir,
+        extraDirs: [libraryDir],
+        writableDirs: [writableDir],
+        libraryRoot: libraryDir,
+        permissionMode: 'auto',
+        reviewAutoPermissionAction: async (request) => {
+          requests.push(request);
+          return { verdict: 'allow' };
+        },
+        turnChangeCapture: {
+          beforeKnownFileWrite: async () => {
+            if (revokeDuringCapture) {
+              revokeDuringCapture = false;
+              await sessionRef?.setWritableDirs([]);
+            }
+          },
+          noteOpaqueWrite: () => {},
+        },
+      });
+      sessionRef = session;
+      await session.send({ type: 'user', content: 'Update files' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+      const fsPromises = (await import('node:fs')).promises;
+      const realRealpath = fsPromises.realpath.bind(fsPromises);
+      let drifted = false;
+      const realpathSpy = vi.spyOn(fsPromises, 'realpath').mockImplementation(async (path, ...rest) => {
+        const resolved = await realRealpath(path, ...rest);
+        if (String(path) === outsideTarget && !drifted) {
+          drifted = true;
+          await session.setExtraDirs([], null);
+        }
+        return resolved;
+      });
+      try {
+        const first = await agent.requestPermission({
+          toolCall: { toolCallId: 'edit-drift', kind: 'edit', rawInput: { path: outsideTarget } },
+          options: PERMISSION_OPTIONS,
+        });
+        expect(drifted).toBe(true);
+        expect(first).toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+        expect(requests).toHaveLength(1);
+        expect(requests[0]!.workspaceRoots.includes(libraryDir)).toBe(false);
+      } finally {
+        realpathSpy.mockRestore();
+      }
+
+      revokeDuringCapture = true;
+      const second = await agent.requestPermission({
+        toolCall: { toolCallId: 'edit-capture-revoke', kind: 'edit', rawInput: { path: target } },
+        options: PERMISSION_OPTIONS,
+      });
+      expect(second).toEqual({ outcome: { outcome: 'selected', optionId: 'no' } });
+      expect(events).toContainEqual({
+        type: 'error',
+        data: {
+          isTerminal: false,
+          message: '[MCP_APPROVAL_AUTO_BLOCKED] Automatic approval review blocked this tool call. No user rejection was received. Directory permissions changed; retry with the current scope.',
+        },
+      });
+
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await session.close();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 });
