@@ -19901,6 +19901,8 @@
     },
     "botTaskLetter": {
       "replied": "覆書",
+      "ownReply": "我的回信",
+      "ownReplyToggle": "展開或收起對「{{title}}」的回信",
       "toggle": "啟閉「{{title}}」之覆書",
       "openTask": "啟差事"
     },

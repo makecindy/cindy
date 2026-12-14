@@ -1,10 +1,13 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
-import { ChevronDown, ChevronRight, CornerDownLeft, CornerDownRight, Info } from 'lucide-react';
+import { ChevronDown, ChevronRight, CornerDownLeft, CornerDownRight, GitPullRequest, Info } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
 import type { ChatMessage } from '@/hooks/useCCAgentChat';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
+import { usePrActions, usePrStatuses } from '@/contexts/PrRefsContext';
+import { prStatusColor } from '@/features/cc-agent/gitContextPrVisuals';
+import type { PrStatusResult } from '@/lib/gitContext.types';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
 import { useRemoteDevices, useRemoteSessionTitle } from '@/features/device-link/remoteProjectsStore';
@@ -676,6 +679,84 @@ export function BotTaskLetterPill({ senderSessionId, senderTitle, hostSessionId,
           ? <ChevronDown size={14} aria-hidden className="shrink-0 text-[var(--text-tertiary)]" />
           : <ChevronRight size={14} aria-hidden className="shrink-0 text-[var(--text-tertiary)]" />}
       </button>
+      <SessionPrChip sessionId={senderSessionId} hostSessionId={hostSessionId} />
+    </div>
+  );
+}
+
+export interface SessionPrLinkInfo {
+  prNumber: number;
+  htmlUrl: string;
+  status: Extract<PrStatusResult, { ok: true }>['status'];
+}
+
+export function pickSessionPrLink(
+  statuses: ReadonlyMap<string, PrStatusResult>,
+): SessionPrLinkInfo | null {
+  const successful = [...statuses.values()].filter(
+    (status): status is Extract<PrStatusResult, { ok: true }> => status.ok,
+  );
+  successful.sort((a, b) => a.prNumber - b.prNumber);
+  const first = successful[0];
+  return first ? { prNumber: first.prNumber, htmlUrl: first.htmlUrl, status: first.status } : null;
+}
+
+function SessionPrChip({ sessionId, hostSessionId }: { sessionId?: string; hostSessionId?: string }) {
+  const target = parseLinkedSessionTarget(sessionId);
+  const bareSessionId = target?.sessionId ?? sessionId ?? '';
+  const stickyDeviceId = target?.deviceId ?? getStickySessionDeviceId(hostSessionId);
+  const deviceId = stickyDeviceId && stickyDeviceId !== 'local' ? stickyDeviceId : undefined;
+  const { successfulStatuses } = usePrStatuses(bareSessionId);
+  const { registerPrConsumer } = usePrActions();
+  useEffect(() => {
+    if (!bareSessionId) return;
+    return registerPrConsumer(bareSessionId, deviceId);
+  }, [bareSessionId, deviceId, registerPrConsumer]);
+  const pr = pickSessionPrLink(successfulStatuses);
+  if (!pr) return null;
+  return (
+    <a
+      href={pr.htmlUrl}
+      target="_blank"
+      rel="noreferrer"
+      onClick={(event) => event.stopPropagation()}
+      className="ml-1.5 inline-flex h-7 shrink-0 items-center gap-1 rounded-full bg-[var(--msg-md-inline-code-bg)] px-2 text-12 font-medium text-[var(--msg-assistant-text)] hover:bg-[var(--cmd-palette-item-hover)]"
+    >
+      <GitPullRequest size={12} aria-hidden style={{ color: prStatusColor(pr.status) }} />
+      #{pr.prNumber}
+    </a>
+  );
+}
+
+export function BotBuddyReplyPill({ senderSessionId, senderTitle, hostSessionId, preview, expanded, onToggle }: {
+  senderSessionId?: string;
+  senderTitle: string | null;
+  hostSessionId?: string;
+  preview: string;
+  expanded: boolean;
+  onToggle: () => void;
+}) {
+  const { t } = useTranslation();
+  const title = useLinkedTaskTitle(senderSessionId, hostSessionId, senderTitle) || t('chat.botStartedTasks.untitled');
+  const showPreview = !expanded && Boolean(preview);
+  return (
+    <div className="flex w-full min-w-0 items-start [container-type:inline-size]">
+      <button
+        type="button"
+        aria-expanded={expanded}
+        title={t('chat.botTaskLetter.ownReplyToggle', { title })}
+        onClick={onToggle}
+        className={cn(BOT_TASK_PILL_CLASS, CHAT_FOCUS_CLASS, CHAT_COLOR_TRANSITION_CLASS, 'hover:bg-[var(--cmd-palette-item-hover)]')}
+      >
+        <CornerDownRight size={14} strokeWidth={1.75} aria-hidden className="shrink-0 text-[var(--text-secondary)]" />
+        <span className={cn('min-w-0 truncate font-medium', showPreview && 'max-w-[45cqi] shrink-0')}>{title}</span>
+        <span className="shrink-0 text-[var(--text-secondary)]">{t('chat.botTaskLetter.ownReply')}</span>
+        {showPreview ? <span className="min-w-0 truncate text-[var(--text-secondary)]">{preview}</span> : null}
+        {expanded
+          ? <ChevronDown size={14} aria-hidden className="shrink-0 text-[var(--text-tertiary)]" />
+          : <ChevronRight size={14} aria-hidden className="shrink-0 text-[var(--text-tertiary)]" />}
+      </button>
+      <SessionPrChip sessionId={senderSessionId} hostSessionId={hostSessionId} />
     </div>
   );
 }

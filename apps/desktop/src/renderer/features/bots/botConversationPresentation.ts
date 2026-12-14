@@ -330,6 +330,50 @@ export function tailReplyClientIds(messages: readonly ChatMessage[]): ReadonlySe
   return ids;
 }
 
+export interface BuddyLetterReplyTarget {
+  senderSessionId?: string;
+  senderTitle?: string | null;
+}
+
+export function isBuddyTaskLetterMessage(
+  message: Pick<ChatMessage, 'role' | 'automationOrigin' | 'hookSource' | 'sourcePlugin'> | undefined,
+): boolean {
+  return message?.role === 'user'
+    && !message.hookSource
+    && !message.sourcePlugin
+    && message.automationOrigin?.kind === 'session'
+    && !message.automationOrigin.orca
+    && !message.automationOrigin.groupRequest
+    && !message.automationOrigin.groupThread;
+}
+
+export function buddyLetterReplyTargets(
+  messages: readonly ChatMessage[],
+): ReadonlyMap<string, BuddyLetterReplyTarget> {
+  const byClientId = new Map(messages.map((message) => [message.clientId, message]));
+  const targets = new Map<string, BuddyLetterReplyTarget>();
+  let turnOpener: ChatMessage | null = null;
+  for (const message of messages) {
+    if (startsNewTurn(message)) {
+      turnOpener = message;
+      continue;
+    }
+    if (message.role !== 'assistant' || !message.replyToClientId || message.systemCardType) continue;
+    if (message.replyAccess?.length) continue;
+    if (turnOpener && !isBuddyTaskLetterMessage(turnOpener)) continue;
+    const target = byClientId.get(message.replyToClientId);
+    if (!isBuddyTaskLetterMessage(target) || target?.automationOrigin?.kind !== 'session') continue;
+    targets.set(message.clientId, {
+      ...(target.automationOrigin.senderSessionId
+        ? { senderSessionId: target.automationOrigin.senderSessionId } : {}),
+      senderTitle: target.automationOrigin.senderSessionTitle
+        ?? target.automationOrigin.senderBotName
+        ?? null,
+    });
+  }
+  return targets;
+}
+
 function startsNewTurn(message: ChatMessage): boolean {
   return message.role === 'user' && !isSteerUserRow(message) && !isContinuationMessage(message);
 }

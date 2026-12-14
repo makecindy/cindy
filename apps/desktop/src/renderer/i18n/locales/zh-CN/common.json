@@ -19901,6 +19901,8 @@
     },
     "botTaskLetter": {
       "replied": "回信",
+      "ownReply": "我的回信",
+      "ownReplyToggle": "展开或收起对「{{title}}」的回信",
       "toggle": "展开或收起「{{title}}」的回信",
       "openTask": "打开任务"
     },

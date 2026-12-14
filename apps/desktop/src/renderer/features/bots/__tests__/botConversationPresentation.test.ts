@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import { groupWorkRuns, type MessageRenderItem, type ToolSegmentRenderItem, type RenderItem } from '@/components/chat/messageWorkGroups';
 import { readBotGroupProcessMessages, projectBotGroupProcess, type BotGroupProcessMessage } from '@cindy/maker-shared/botGroupChat';
-import { botProcessItems, botTimeGroupRows, botTurnContinuations, botUnreadBoundaryItemKey, latestBotAvatarItemKey, latestSettledAssistantMs, simplifyBotRenderItems, tailReplyClientIds } from '../botConversationPresentation';
+import { buddyLetterReplyTargets, botProcessItems, botTimeGroupRows, botTurnContinuations, botUnreadBoundaryItemKey, isBuddyTaskLetterMessage, latestBotAvatarItemKey, latestSettledAssistantMs, simplifyBotRenderItems, tailReplyClientIds } from '../botConversationPresentation';
 import { collectBotMessageTimeGroups, findFirstUnreadBotReplyClientId } from '../botConversationTimeline';
 
 const message = (id: string, role: ChatMessage['role'], content = id,
@@ -910,5 +910,90 @@ describe('botProcessItems duration', () => {
         deferred: { owner: {}, key: 'k', expanded: false, loading: false, failed: false, previewComplete: false, toggle: vi.fn(), retry: vi.fn() } },
     ], false);
     expect(unknownDuration[0]?.type === 'work_group' && unknownDuration[0].durationMs).toBeUndefined();
+  });
+});
+
+describe('buddy letter reply capsule targets', () => {
+  const raw = (id: string, role: ChatMessage['role'], extra: Partial<ChatMessage> = {}): ChatMessage =>
+    ({ clientId: id, role, content: id, ...extra }) as ChatMessage;
+  const letter = (id: string, extra: Partial<ChatMessage> = {}) => raw(id, 'user', {
+    automationOrigin: {
+      kind: 'session', senderSessionId: 'sender-1', senderSessionTitle: 'Sender task',
+    },
+    ...extra,
+  });
+  const reply = (id: string, replyToClientId: string, extra: Partial<ChatMessage> = {}) =>
+    raw(id, 'assistant', { replyToClientId, ...extra });
+
+  it('marks only replies whose target is a buddy or task letter', () => {
+    const messages = [
+      letter('letter-1'),
+      reply('reply-1', 'letter-1'),
+      raw('owner-1', 'user'),
+      reply('reply-owner', 'owner-1'),
+      reply('reply-missing', 'nope'),
+      raw('reply-unattributed', 'assistant'),
+    ];
+    const targets = buddyLetterReplyTargets(messages);
+    expect([...targets.keys()]).toEqual(['reply-1']);
+    expect(targets.get('reply-1')).toEqual({ senderSessionId: 'sender-1', senderTitle: 'Sender task' });
+  });
+
+  it('falls back to the sender bot name when the letter has no session title', () => {
+    const messages = [
+      raw('letter-1', 'user', {
+        automationOrigin: { kind: 'session', senderSessionId: 'sender-1', senderBotName: 'Buddy A' },
+      }),
+      reply('reply-1', 'letter-1'),
+    ];
+    expect(buddyLetterReplyTargets(messages).get('reply-1')).toEqual({
+      senderSessionId: 'sender-1', senderTitle: 'Buddy A',
+    });
+  });
+
+  it.each([
+    ['orca origin', { automationOrigin: { kind: 'session' as const, orca: true as const, senderSessionId: 's1' } }],
+    ['group request origin', { automationOrigin: { kind: 'session' as const, groupRequest: { roomId: 'r1' } as never } }],
+    ['group thread origin', { automationOrigin: { kind: 'session' as const, groupThread: { roomId: 'r1', threadId: 't1' } as never } }],
+    ['scheduler origin', { automationOrigin: { kind: 'scheduler' as const, scheduleId: 'sch-1' } }],
+    ['hook source', { hookSource: { scheduleId: 'hook:1' } as never }],
+    ['plugin source', { sourcePlugin: { pluginId: 'plugin-1' } }],
+  ])('does not treat a %s message as a buddy letter', (_label, extra) => {
+    const target = letter('letter-1', extra as Partial<ChatMessage>);
+    expect(isBuddyTaskLetterMessage(target)).toBe(false);
+    expect(buddyLetterReplyTargets([target, reply('reply-1', 'letter-1')]).size).toBe(0);
+  });
+
+  it('does not mark system card replies', () => {
+    const messages = [letter('letter-1'), reply('reply-1', 'letter-1', { systemCardType: 'mcp-app' })];
+    expect(buddyLetterReplyTargets(messages).size).toBe(0);
+  });
+
+  it('does not mark the owner answer when a buddy letter is steered into the owner turn', () => {
+    const messages = [
+      raw('owner-1', 'user'),
+      letter('letter-1', { delivery: 'steer' }),
+      reply('reply-1', 'letter-1'),
+    ];
+    expect(buddyLetterReplyTargets(messages).size).toBe(0);
+  });
+
+  it('marks a reply to a second buddy letter in a letter-opened turn', () => {
+    const messages = [
+      letter('letter-1'),
+      letter('letter-2'),
+      reply('reply-1', 'letter-2'),
+    ];
+    expect(buddyLetterReplyTargets(messages).has('reply-1')).toBe(true);
+  });
+
+  it('does not mark replies that still need reply access from the owner', () => {
+    const messages = [
+      letter('letter-1'),
+      reply('reply-1', 'letter-1', {
+        replyAccess: [{ block: 'remote-control', deviceId: null, delivered: false }],
+      }),
+    ];
+    expect(buddyLetterReplyTargets(messages).size).toBe(0);
   });
 });

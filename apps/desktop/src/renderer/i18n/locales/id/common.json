@@ -19994,6 +19994,8 @@
     },
     "botTaskLetter": {
       "replied": "membalas",
+      "ownReply": "balasan saya",
+      "ownReplyToggle": "Tampilkan atau sembunyikan balasan kepada “{{title}}”",
       "toggle": "Tampilkan atau sembunyikan balasan dari “{{title}}”",
       "openTask": "Buka tugas"
     },

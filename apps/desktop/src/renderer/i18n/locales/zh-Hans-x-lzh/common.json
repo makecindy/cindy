@@ -19901,6 +19901,8 @@
     },
     "botTaskLetter": {
       "replied": "覆书",
+      "ownReply": "覆书",
+      "ownReplyToggle": "启闭「{{title}}」之覆书",
       "toggle": "启闭「{{title}}」之覆书",
       "openTask": "启差事"
     },
