@@ -13,6 +13,7 @@ export interface BotGroupThreadReplyAttempt {
   text: string;
   draft: string;
   clientId: string;
+  quoteMessageId?: string;
   attachmentSignature: string;
   files: readonly AttachedFile[];
   prepared?: readonly AttachedFile[];

@@ -2634,6 +2634,22 @@ describe('PI durable subagent run store', () => {
     await expect(readFile(path.join(root, terminalId, 'permission.json'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
+  it('rechecks the directory writer before publishing a subagent permission file', async () => {
+    const root = await makeRoot();
+    const run = '123e4567-e89b-42d3-a456-426614174014';
+    await writeStatus(root, status(run, { runtimeOwnerId: 'owner' }));
+    const directory = path.join(root, run);
+    const file = path.join(directory, 'permission.json');
+    await writeFile(file, 'original');
+    const assertCurrent = () => {
+      if (readdirSync(directory).some(name => name.startsWith('permission.json.tmp-'))) throw Error('writer retired');
+    };
+    await expect(syncPiSubagentPermissions(root, { readOnlyRoots: ['/retired'] }, 'owner', assertCurrent))
+      .rejects.toThrow('writer retired');
+    expect(await readFile(file, 'utf8')).toBe('original');
+    expect((await readdir(directory)).filter(name => name.startsWith('permission.json.tmp-'))).toEqual([]);
+  });
+
   it('hot-syncs permissions only into active runs owned by the current runtime', async () => {
     const root = await makeRoot();
     const ownedId = '123e4567-e89b-42d3-a456-426614174014';
@@ -2869,6 +2885,33 @@ describe('PI durable subagent run store', () => {
       supported: false,
       entries: [],
     });
+  });
+
+  it('preserves ambiguous identical instructions and failed controls across pages', async () => {
+    const root = await makeRoot();
+    const runId = '123e4567-e89b-42d3-a456-426614174004';
+    await writeStatus(root, status(runId));
+    const transcript = [
+      { type: 'cindy.subagent.control', at: 100, control: { action: 'steer', childId: 'child-1', message: 'check again' } },
+      { type: 'cindy.subagent.child_event', at: 101, childId: 'child-1', event: {
+        type: 'response', command: 'steer', success: false, error: 'not delivered',
+      } },
+      { type: 'cindy.subagent.child_event', at: 102, childId: 'child-1', event: {
+        type: 'message_end', message: { role: 'user', content: [{ type: 'text', text: 'check again' }] },
+      } },
+    ].map((record) => JSON.stringify(record)).join('\n') + '\n';
+    await writeFile(path.join(root, runId, 'transcript.jsonl'), transcript);
+
+    const entries = [];
+    let cursor: string | undefined;
+    do {
+      const page = await readPiSubagentTranscriptPage(root, runId, { cursor, limit: 1 });
+      entries.push(...page.entries);
+      cursor = page.nextCursor;
+    } while (cursor);
+    expect(entries.map((item) => [item.role, item.content])).toEqual([
+      ['parent', 'check again'], ['system', 'not delivered'], ['parent', 'check again'],
+    ]);
   });
 
   it('normalizes tool frames into paired card data instead of raw event JSON', async () => {

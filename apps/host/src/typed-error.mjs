@@ -1,3 +1,4 @@
+import { AdmissionError } from '@cindy/maker-core/handover-error';
 import { isProfileReleaseFailure } from '../../desktop/src/shared/ipc-errors.ts';
 import { releaseFailure } from './agent/profile-hold.ts';
 
@@ -37,6 +38,9 @@ const CODED_ERROR = /^\[([A-Z][A-Z0-9_]*)\] ([\s\S]*)$/;
  * @returns {{ code: string, message: string, reason?: 'HOST_PROFILE_RELEASE_FAILED' } | null}
  */
 export function parseTypedError(error) {
+  if (error instanceof AdmissionError) {
+    return { code: 'PRECONDITION_FAILED', message: error.message };
+  }
   const code = typeof error?.code === 'string' ? error.code : null;
   const match = error instanceof Error ? CODED_ERROR.exec(error.message) : null;
   if (!code || !match || match[1] !== code) return null;

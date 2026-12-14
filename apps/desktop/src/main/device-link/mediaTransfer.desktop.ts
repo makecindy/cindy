@@ -1,6 +1,12 @@
 import { net } from 'electron';
 import { requireAppCapability } from '../appCapabilities.js';
-import { deviceLinkApiFetch, officialDeviceLinkApiFetch } from './deviceLinkApi.desktop.js';
+import { desktopAgentNetMediaRoute } from './agentNetMediaRouteStore.js';
+import {
+  deviceLinkApiFetch,
+  officialDeviceLinkApiBase,
+  officialDeviceLinkApiFetch,
+  resolveDeviceLinkApiBase,
+} from './deviceLinkApi.desktop.js';
 import { createMediaTransfer } from './mediaTransfer.js';
 
 export { mimeOf, MAX_MEDIA_BYTES, AttachmentIntegrityError } from './mediaTransfer.js';
@@ -15,4 +21,6 @@ export const {
   deviceLinkApiFetch: (...args) => deviceLinkApiFetch(...args),
   officialDeviceLinkApiFetch: (...args) => officialDeviceLinkApiFetch(...args),
   requireAppCapability: (...args) => requireAppCapability(...args),
+  mediaRouteForUpload: (sharedTaskId) =>
+    desktopAgentNetMediaRoute(sharedTaskId ? officialDeviceLinkApiBase() : resolveDeviceLinkApiBase()),
 });

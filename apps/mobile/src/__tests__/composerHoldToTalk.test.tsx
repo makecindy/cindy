@@ -109,6 +109,25 @@ it('sends, edits and restores recognised words through the page callback', async
   ]);
 });
 
+it('keeps the hold active until its result reaches the composer and releases on cancel and teardown', async () => {
+  const events: string[] = [];
+  await mountHook({
+    onHoldActiveChange: active => events.push(active ? 'hold' : 'release'),
+    onAction: action => events.push(action.text),
+  });
+  const start = () => act(() => bridge.props!.onHoldStart({ nativeEvent: {} }));
+  start();
+  emitOutcome({ kind: 'edit', text: 'dictated' });
+  start();
+  emitOutcome({ kind: 'cancelled' });
+  start();
+  emitOutcome({ kind: 'failed', reason: 'micDenied' });
+  start();
+  bridge.callActive = true;
+  act(() => bridge.listeners.forEach(listener => listener()));
+  expect(events).toEqual(['hold', 'dictated', 'release', 'hold', 'release', 'hold', 'release', 'hold', 'release']);
+});
+
 it('shows a short notice when nothing was heard and clears it on the next hold', async () => {
   vi.useFakeTimers();
   const { state, onAction } = await mountHook();
