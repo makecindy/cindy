@@ -16,6 +16,7 @@ import { Text } from '@/components/AppText';
 import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
 import { playHaptic } from '@/platform/haptics';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
+import { fontWeight, iconSize, iconStroke, lineHeight, radius, typeScale } from '@/theme/tokens';
 import {
   chooseMobileVoiceOverlayAction,
   getMobileVoiceOverlaySnapshot,
@@ -235,8 +236,8 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
               >
                 <X
                   color={state.zone === 'cancel' ? colors.ctaText : colors.textPrimary}
-                  size={26}
-                  strokeWidth={2.2}
+                  size={iconSize.xxl}
+                  strokeWidth={iconStroke.medium}
                 />
               </View>
               <Text
@@ -267,8 +268,8 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
               >
                 <Pencil
                   color={state.zone === 'edit' ? colors.ctaText : colors.textPrimary}
-                  size={24}
-                  strokeWidth={2.2}
+                  size={iconSize.xxl}
+                  strokeWidth={iconStroke.medium}
                 />
               </View>
               <Text
@@ -333,7 +334,7 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
             ) : null}
             {state.tapMode ? (
               <View style={styles.tapSendLabelRow}>
-                <ArrowUp color={colors.textPrimary} size={18} strokeWidth={2.4} />
+                <ArrowUp color={colors.textPrimary} size={iconSize.lg} strokeWidth={iconStroke.bold} />
                 <Text style={styles.tapSendLabel}>{state.strings.send}</Text>
               </View>
             ) : null}
@@ -368,7 +369,7 @@ function makeStyles(colors: ThemeColors) {
       alignSelf: 'center',
       backgroundColor: colors.surfaceElevated,
       borderColor: colors.border,
-      borderRadius: 24,
+      borderRadius: radius.container,
       borderWidth: StyleSheet.hairlineWidth,
       marginHorizontal: 24,
       overflow: 'hidden',
@@ -392,7 +393,8 @@ function makeStyles(colors: ThemeColors) {
     },
     preparingText: {
       color: colors.textSecondary,
-      fontSize: 15,
+      fontSize: typeScale.bodySmall,
+      lineHeight: lineHeight.bodySmall,
     },
     levelBarsRow: {
       alignItems: 'center',
@@ -405,7 +407,7 @@ function makeStyles(colors: ThemeColors) {
     },
     levelBar: {
       backgroundColor: colors.textPrimary,
-      borderRadius: 2,
+      borderRadius: radius.pill,
       width: 4,
     },
     transcriptWrap: {
@@ -416,8 +418,8 @@ function makeStyles(colors: ThemeColors) {
       maxHeight: 260,
     },
     transcriptText: {
-      fontSize: 18,
-      lineHeight: 26,
+      fontSize: typeScale.subtitle,
+      lineHeight: lineHeight.subtitle,
       paddingHorizontal: 20,
       paddingVertical: 16,
     },
@@ -434,8 +436,9 @@ function makeStyles(colors: ThemeColors) {
     },
     hintText: {
       color: colors.textSecondary,
-      fontSize: 15,
-      fontWeight: '500',
+      fontSize: typeScale.bodySmall,
+      lineHeight: lineHeight.bodySmall,
+      fontWeight: fontWeight.medium,
       marginTop: 16,
       textAlign: 'center',
     },
@@ -454,7 +457,7 @@ function makeStyles(colors: ThemeColors) {
       alignItems: 'center',
       backgroundColor: colors.surfaceElevated,
       borderColor: colors.border,
-      borderRadius: 36,
+      borderRadius: radius.pill,
       borderWidth: StyleSheet.hairlineWidth,
       height: 72,
       justifyContent: 'center',
@@ -467,8 +470,9 @@ function makeStyles(colors: ThemeColors) {
     },
     zoneLabel: {
       color: colors.textSecondary,
-      fontSize: 13,
-      fontWeight: '500',
+      fontSize: typeScale.footnote,
+      lineHeight: lineHeight.caption,
+      fontWeight: fontWeight.medium,
     },
     zoneLabelActive: {
       color: colors.textPrimary,
@@ -509,7 +513,7 @@ function makeStyles(colors: ThemeColors) {
       justifyContent: 'center',
     },
     waveformBar: {
-      borderRadius: 2,
+      borderRadius: radius.pill,
       width: 3,
     },
     tapSendLabelRow: {
@@ -519,8 +523,9 @@ function makeStyles(colors: ThemeColors) {
     },
     tapSendLabel: {
       color: colors.textPrimary,
-      fontSize: 15,
-      fontWeight: '600',
+      fontSize: typeScale.bodySmall,
+      lineHeight: lineHeight.bodySmall,
+      fontWeight: fontWeight.semibold,
     },
   });
 }
