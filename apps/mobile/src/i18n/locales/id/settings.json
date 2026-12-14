@@ -55,6 +55,7 @@
   },
   "appearance": {
     "chatSnow": "Salju di obrolan",
+    "chatSnowSaveFailed": "Pengaturan salju gagal disimpan. Coba lagi.",
     "title": "Tampilan",
     "modeLabel": "Mode tampilan",
     "options": {

@@ -14,15 +14,31 @@ import { ActionInfoRow, ChoicePickerRow, SettingsGroup, SettingsSwitchRow } from
 import { SheetModal } from '@/session/SheetModal';
 import { SheetSurface } from '@/session/SheetSurface';
 import { THEME_PREFERENCES, useTheme } from '@/theme';
-import { setChatSnowEnabled, useChatSnowEnabled } from '@/theme/chatSnowPreference';
+import { setChatSnowEnabled, supportsChatSnow, useChatSnowEnabled } from '@/theme/chatSnowPreference';
 import { supportsAppWallpaper, useAppWallpaper } from '@/theme/wallpaper';
 import { useGuardedPush } from '@/utils/useGuardedPush';
+
+function ChatSnowSetting() {
+  const { t } = useTranslation();
+  const chatSnowEnabled = useChatSnowEnabled();
+  return (
+    <SettingsSwitchRow
+      label={t('settings.appearance.chatSnow')}
+      onValueChange={value => {
+        void setChatSnowEnabled(value).catch(() => {
+          Alert.alert(t('settings.appearance.chatSnow'), t('settings.appearance.chatSnowSaveFailed'));
+        });
+      }}
+      switchTestID="settings.appearance.chatSnow"
+      value={chatSnowEnabled}
+    />
+  );
+}
 
 export default function AppearanceSettingsScreen() {
   const { t } = useTranslation();
   const push = useGuardedPush();
   const appIconChoice = useAppIconChoice();
-  const chatSnowEnabled = useChatSnowEnabled();
   const { preference: themePreference, setPreference: setThemePreference } = useTheme();
   const { selected: wallpaper } = useAppWallpaper();
   const windowDimensions = useWindowDimensions();
@@ -118,16 +134,7 @@ export default function AppearanceSettingsScreen() {
           testID="settings.wallpaper.open"
         />}
         <UserBubbleSettings />
-        {Platform.OS === 'ios' ? <SettingsSwitchRow
-          label={t('settings.appearance.chatSnow')}
-          onValueChange={value => {
-            void setChatSnowEnabled(value).catch(() => {
-              Alert.alert(t('settings.appearance.chatSnow'), t('settings.appearance.saveFailed'));
-            });
-          }}
-          switchTestID="settings.appearance.chatSnow"
-          value={chatSnowEnabled}
-        /> : null}
+        {supportsChatSnow(Platform.OS) ? <ChatSnowSetting /> : null}
         {appIconChoice ? <AppIconSettings choice={appIconChoice} /> : null}
       </SettingsGroup>
     </SettingsSubpage>

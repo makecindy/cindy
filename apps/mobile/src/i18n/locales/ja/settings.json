@@ -55,6 +55,7 @@
   },
   "appearance": {
     "chatSnow": "チャットの雪エフェクト",
+    "chatSnowSaveFailed": "雪エフェクトの設定を保存できませんでした。もう一度お試しください。",
     "title": "外観",
     "modeLabel": "表示モード",
     "options": {

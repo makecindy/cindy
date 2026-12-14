@@ -4,15 +4,21 @@ import { Animated, Easing, Platform, StyleSheet, View, type ViewStyle } from 're
 import Svg, { Path } from 'react-native-svg';
 import { useLoopingAnimation } from '@/hooks/useLoopingAnimation';
 import { useTheme } from '@/theme';
-import { useChatSnowEnabled } from '@/theme/chatSnowPreference';
+import { supportsChatSnow, useChatSnowEnabled } from '@/theme/chatSnowPreference';
 
 const FALL_HEIGHT = 144;
+const SNOWCAP_RIM_STROKE = 0.7;
 const SNOWCAP = 'M1 9 C4 8 6 5 12 5 C17 5 18 2 24 2 C30 2 34 6 39 6 C43 6 45 8 48 9 C39 10 31 8 22 9 C15 10 7 10 1 9 Z M62 9 C66 8 69 6 74 6 C79 6 81 4 86 4 C91 4 93 8 99 9 C94 10 90 9 85 9 C79 10 68 10 62 9 Z';
 
 export function ChatSnow({ inset = 0 }: { inset?: number }) {
+  if (!supportsChatSnow(Platform.OS)) return null;
+  return <FocusedChatSnow inset={inset} />;
+}
+
+function FocusedChatSnow({ inset }: { inset: number }) {
   const enabled = useChatSnowEnabled();
   const focused = useIsFocused();
-  return Platform.OS === 'ios' && enabled && focused ? <SnowDecoration inset={inset} /> : null;
+  return enabled && focused ? <SnowDecoration inset={inset} /> : null;
 }
 
 function SnowDecoration({ inset }: { inset: number }) {
@@ -35,8 +41,19 @@ function SnowDecoration({ inset }: { inset: number }) {
         <Snowflake key={index} index={index} count={flakeCount} color={dark ? colors.textPrimary : colors.inputCaret} dark={dark} />
       ))}
       <Svg width="100%" height={12} viewBox="0 0 100 12" preserveAspectRatio="none" style={styles.snowcap}>
-        <Path d={SNOWCAP} fill={dark ? colors.textPrimary : colors.surfaceElevated} />
-        <Path d={SNOWCAP} fill="none" stroke={dark ? colors.textTertiary : colors.inputCaret} strokeOpacity={0.28} strokeWidth={0.7} vectorEffect="non-scaling-stroke" />
+        <Path
+          d={SNOWCAP}
+          fill={dark ? colors.textPrimary : colors.surfaceElevated}
+          fillOpacity={dark ? 0.48 : 1}
+        />
+        <Path
+          d={SNOWCAP}
+          fill="none"
+          stroke={dark ? colors.textPrimary : colors.inputCaret}
+          strokeOpacity={dark ? 0.24 : 0.28}
+          strokeWidth={SNOWCAP_RIM_STROKE}
+          vectorEffect="non-scaling-stroke"
+        />
       </Svg>
     </View>
   );

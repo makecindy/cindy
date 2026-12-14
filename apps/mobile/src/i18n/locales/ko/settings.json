@@ -55,6 +55,7 @@
   },
   "appearance": {
     "chatSnow": "채팅에 눈 내리기",
+    "chatSnowSaveFailed": "눈 내리기 설정을 저장하지 못했습니다. 다시 시도해 주세요.",
     "title": "외관",
     "modeLabel": "표시 모드",
     "options": {

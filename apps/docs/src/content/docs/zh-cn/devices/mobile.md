@@ -12,6 +12,7 @@ sources:
   - "apps/mobile/app/qr-scan.tsx"
   - "apps/mobile/app/settings/appearance.tsx"
   - "apps/mobile/src/session/ChatSnow.tsx"
+  - "apps/mobile/app/sessions/new.tsx"
   - "apps/mobile/app/sessions/[sessionId].tsx"
   - "apps/mobile/src/auth/**"
   - "apps/mobile/src/device-link/DeviceIconEditorSheet.tsx"
@@ -40,6 +41,6 @@ verifiedRevision: 9248f60a951ec211e09830e934e34220f3e37b23
 
 如果任务关联了拉取请求（PR），点输入框上方的圆环可以查看列表，再点其中一项查看详情。圆环里的红叉表示检查失败。
 
-## 在 iPhone 和 iPad 的聊天里开启飘雪
+## 在 iPhone 和 iPad 的对话里开启飘雪
 
-在 iPhone 或 iPad 上打开 **设置** → **外观**，开启 **聊天飘雪**。单聊和群聊的输入框上方会飘雪，输入框上沿会显示一层积雪。开启 iOS 的「减弱动态效果」时，只显示静态积雪。关闭「聊天飘雪」即可去除这两种效果。
+在 iPhone 或 iPad 上打开 **设置** → **外观**，开启 **对话飘雪**。新建任务、单聊和群聊的输入框上方会飘雪，输入框上沿会显示一层积雪。开启 iOS 的「减弱动态效果」时，只显示静态积雪。关闭「对话飘雪」即可去除这两种效果。
