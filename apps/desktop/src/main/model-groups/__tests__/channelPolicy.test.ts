@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { modelGroupCandidateKey, type ModelGroupRoute } from '../../../shared/modelGroups.js';
+import { modelGroupCandidateBaseKey, modelGroupCandidateKey, type ModelGroupRoute } from '../../../shared/modelGroups.js';
 import { pickModelGroupCandidate, type ModelGroupCandidateFacts } from '../pick.js';
 import { computeModelGroupSwitchOffer } from '../switchOffer.js';
 
@@ -78,6 +78,33 @@ describe('multi-channel upstream policy', () => {
       candidateFacts: async () => route.candidates.map(() => fact(40)),
     }, 's', { current, visited: new Set(), accountUnavailable: false, excludeCurrentModel: true, recordUnavailable: () => {} });
     expect(offer).toBeNull();
+  });
+
+  it.each([
+    [false, false], [false, true], [true, false], [true, true],
+  ] as const)('excludes the refused current model while retaining an older binding (base key: %s, hint: %s)', async (baseKey, hint) => {
+    const route: ModelGroupRoute = { id: 'stale', name: 'Stale', strategy: 'order', candidates: [
+      { agentKind: 'codex', providerId: 'a', model: 'gpt-a', accountId: 'one' },
+      { agentKind: 'codex', providerId: 'b', model: 'gpt-b' },
+      { agentKind: 'codex', providerId: 'c', model: 'gpt-b' },
+    ] };
+    const boundKey = modelGroupCandidateKey(route.candidates[0]);
+    const current = route.candidates[1];
+    const deps = {
+      readBinding: () => ({ selection: { type: 'route' as const, id: route.id }, pickedKey: boundKey, at: 0 }),
+      readSession: async () => ({ source: 'desktop', ...current }),
+      isShared: () => false, hasGoal: async () => false, config: () => ({ routes: [route] }), now: () => 0,
+      candidateFacts: async (candidateRoute: ModelGroupRoute) => candidateRoute.candidates.map(() => fact(40)),
+    };
+    const recovery = { current, visited: new Set([baseKey ? modelGroupCandidateBaseKey(boundKey) : boundKey]),
+      accountUnavailable: false, recordUnavailable: () => {} };
+    expect(await computeModelGroupSwitchOffer(deps, 's', recovery)).toMatchObject({ selection: { type: 'route', id: route.id } });
+    const refusal = { ...recovery, ...(hint ? {} : { excludeCurrentModel: true as const }) };
+    const refusalHint = hint ? { excludeCurrentModel: true } : undefined;
+    expect(await computeModelGroupSwitchOffer(deps, 's', refusal, refusalHint)).toBeNull();
+    route.candidates.push({ agentKind: 'codex', providerId: 'b', model: 'gpt-c' });
+    expect(await computeModelGroupSwitchOffer(deps, 's', refusal, refusalHint)).toMatchObject({ providerId: 'b', model: 'gpt-c' });
+    expect(await computeModelGroupSwitchOffer(deps, 's', { ...refusal, accountUnavailable: true }, refusalHint)).toBeNull();
   });
 
   it.each([false, true])('excludes the same underlying model across channels and providers after a safety refusal (nested: %s)', async nested => {

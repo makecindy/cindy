@@ -226,6 +226,7 @@ export async function computeModelGroupSwitchOffer(
   };
   const excludedModels = excludeCurrentModel
     ? new Set<string>([
+        modelIdentity(current.model),
         modelIdentity(visitedModelFromKey(lastPickedKey) ?? current.model),
         ...Array.from(recovery?.visited ?? [])
           .map(visitedModelFromKey)
