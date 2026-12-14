@@ -2949,6 +2949,7 @@ function getCindyGhostsMcpDeps(
           callId,
           signal,
           sessionId: callSessionContext?.sessionId,
+          ...(pageCall?.sharedGuest ? { sharedGuest: true } : {}),
           ...(startupTarget || settingsCall ? { isCurrent: grantTarget.isCurrent } : {}),
           ...(settingsCall?.timeoutMs !== undefined ? { timeoutMs: settingsCall.timeoutMs } : {}),
           onProgress: pageCall?.onProgress,

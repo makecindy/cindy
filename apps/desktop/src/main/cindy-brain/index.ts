@@ -2958,9 +2958,10 @@ let dispatcherSingleton: GhostPipeDispatcher | null = null;
 export function getPendingGhostCallLookup(): PendingGhostCallLookup | null {
   if (!dispatcherSingleton) return null;
   return {
-    hasPendingCallFor: (id, cid) => dispatcherSingleton!.hasPendingCallFor(id, cid),
+    pendingCallInfoFor: (id, cid) => dispatcherSingleton!.pendingCallInfoFor(id, cid),
     pendingCallSessionIdFor: (id, cid) => dispatcherSingleton!.pendingCallSessionIdFor(id, cid),
     pendingCallSessionIdsFor: (id) => dispatcherSingleton!.pendingCallSessionIdsFor(id),
+    hasPendingSharedGuestCallFor: (id) => dispatcherSingleton!.hasPendingSharedGuestCallFor(id),
   };
 }
 

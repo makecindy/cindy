@@ -54,6 +54,7 @@ interface PendingCall {
   usageAccepted?: boolean;
   usageOutcome?: PluginUsageOutcome;
   sessionId?: string;
+  sharedGuest?: true;
   ghostId: string;
   tool: string;
   ownerScopeSnapshot: unknown;
@@ -135,12 +136,30 @@ export class GhostPipeDispatcher {
     return entry;
   }
 
-  hasPendingCallFor(ghostId: string, callId: string): boolean {
-    return this.livePendingCall(ghostId, callId) !== null;
+  pendingCallInfoFor(ghostId: string, callId: string): { sessionId: string | null; sharedGuest: boolean } | null {
+    const entry = this.livePendingCall(ghostId, callId);
+    if (!entry) return null;
+    return { sessionId: entry.sessionId ?? null, sharedGuest: entry.sharedGuest === true };
   }
 
   pendingCallSessionIdFor(ghostId: string, callId: string): string | null {
     return this.livePendingCall(ghostId, callId)?.sessionId ?? null;
+  }
+
+  hasPendingSharedGuestCallFor(ghostId: string): boolean {
+    for (const entry of this.pending.values()) {
+      if (
+        entry.ghostId !== ghostId ||
+        entry.sharedGuest !== true ||
+        entry.lifetime.signal.aborted ||
+        entry.sourceSignal?.aborted ||
+        !this.ownerScopeUsable(ghostId, entry.ownerScopeSnapshot)
+      ) {
+        continue;
+      }
+      return true;
+    }
+    return false;
   }
 
   pendingCallSessionIdsFor(ghostId: string): string[] {
@@ -192,6 +211,7 @@ export class GhostPipeDispatcher {
     timeoutMs?: number;
     signal?: AbortSignal;
     sessionId?: string;
+    sharedGuest?: true;
     isCurrent?: () => boolean;
     recordUsage?: false;
     onProgress?: (progress: GhostToolProgress) => void;
@@ -257,6 +277,7 @@ export class GhostPipeDispatcher {
       const baseTimeoutMs = this.baseTimeoutMs(request.timeoutMs);
       const entry: PendingCall = {
         sessionId: request.sessionId,
+        ...(request.sharedGuest ? { sharedGuest: true } : {}),
         ghostId: storagePart,
         tool,
         ownerScopeSnapshot,

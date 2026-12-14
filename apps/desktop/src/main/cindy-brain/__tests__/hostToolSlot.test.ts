@@ -265,7 +265,7 @@ it('admits groups through installation approval, enforces explicit targets, bloc
   const ROOM_ID = '20000000-0000-4000-8000-000000000001';
   const MSG_ID = '30000000-0000-4000-8000-000000000001';
   const posted: Array<{ roomId: string; body: Record<string, unknown>; actorId?: string }> = [];
-  const pendingCalls = new Map<string, string | null>();
+  const pendingCalls = new Map<string, { sessionId: string | null; sharedGuest: boolean }>();
   const guestSessions = new Set<string>();
   let disableDuringRead = false;
   let disableBeforeWrite = false;
@@ -366,9 +366,12 @@ it('admits groups through installation approval, enforces explicit targets, bloc
         plugin.caller.pluginId,
         plugin.callId,
         {
-          hasPendingCallFor: (id, cid) => id === 'dashboard' && pendingCalls.has(cid),
-          pendingCallSessionIdFor: (id, cid) => (id === 'dashboard' ? (pendingCalls.get(cid) ?? null) : null),
-          pendingCallSessionIdsFor: (id) => (id === 'dashboard' ? [...pendingCalls.values()].filter((s): s is string => s !== null) : []),
+          pendingCallInfoFor: (id, cid) => (id === 'dashboard' ? (pendingCalls.get(cid) ?? null) : null),
+          pendingCallSessionIdFor: (id, cid) => (id === 'dashboard' ? (pendingCalls.get(cid)?.sessionId ?? null) : null),
+          pendingCallSessionIdsFor: (id) => (id === 'dashboard'
+            ? [...pendingCalls.values()].map(entry => entry.sessionId).filter((s): s is string => s !== null)
+            : []),
+          hasPendingSharedGuestCallFor: (id) => id === 'dashboard' && [...pendingCalls.values()].some(entry => entry.sharedGuest),
         },
         sessionId => guestSessions.has(sessionId),
       );
@@ -434,7 +437,7 @@ it('admits groups through installation approval, enforces explicit targets, bloc
   expect(code(await invoke('list_groups', {}, { callId: 'not-pending' }))).toBe('PERMISSION_DENIED');
   expect(code(await invoke('send_group_message', { group_id: ROOM_ID, text: 'forged callId' }, { callId: 'not-pending' }))).toBe('PERMISSION_DENIED');
 
-  pendingCalls.set('guest-call-1', 'guest-session');
+  pendingCalls.set('guest-call-1', { sessionId: 'guest-session', sharedGuest: false });
   guestSessions.add('guest-session');
   expect(code(await invoke('list_groups', {}))).toBe('PERMISSION_DENIED');
   expect(code(await invoke('list_groups', {}, { callId: 'guest-call-1' }))).toBe('PERMISSION_DENIED');
@@ -442,9 +445,9 @@ it('admits groups through installation approval, enforces explicit targets, bloc
   expect(code(await invoke('send_group_message', { group_id: ROOM_ID, text: 'guest write' }))).toBe('PERMISSION_DENIED');
   expect(code(await invoke('send_group_message', { group_id: ROOM_ID, text: 'guest spoof' }, { callId: 'not-pending' }))).toBe('PERMISSION_DENIED');
 
-  pendingCalls.set('owner-call-1', 'owner-session');
+  pendingCalls.set('owner-call-1', { sessionId: 'owner-session', sharedGuest: false });
   expect(payload(await invoke('list_groups', {}, { callId: 'owner-call-1' }))).toMatchObject({ ok: true, total: 1 });
-  pendingCalls.set('global-view-call-1', null);
+  pendingCalls.set('global-view-call-1', { sessionId: null, sharedGuest: false });
   expect(payload(await invoke('list_groups', {}, { callId: 'global-view-call-1' }))).toMatchObject({ ok: true, total: 1 });
   expect(payload(await invoke('send_group_message', { group_id: ROOM_ID, text: 'from global view' }, { callId: 'global-view-call-1' }))).toMatchObject({
     ok: true, group_id: ROOM_ID, author_actor_id: SELF_ID,
@@ -454,6 +457,16 @@ it('admits groups through installation approval, enforces explicit targets, bloc
   expect(code(await invoke('list_groups', {}, { callId: 'global-view-call-1' }))).toBe('PERMISSION_DENIED');
   pendingCalls.clear();
   guestSessions.clear();
+
+  pendingCalls.set('shared-page-guest-call', { sessionId: 'shared-page-session', sharedGuest: true });
+  expect(code(await invoke('list_groups', {}))).toBe('PERMISSION_DENIED');
+  expect(code(await invoke('list_groups', {}, { callId: 'shared-page-guest-call' }))).toBe('PERMISSION_DENIED');
+  expect(code(await invoke('send_group_message', { group_id: ROOM_ID, text: 'shared page guest write' }, { callId: 'shared-page-guest-call' }))).toBe('PERMISSION_DENIED');
+  expect(code(await invoke('send_group_message', { group_id: ROOM_ID, text: 'shared page guest omitted' }))).toBe('PERMISSION_DENIED');
+  pendingCalls.set('concurrent-owner-page-call', { sessionId: 'owner-page-session', sharedGuest: false });
+  expect(payload(await invoke('list_groups', {}, { callId: 'concurrent-owner-page-call' }))).toMatchObject({ ok: true, total: 1 });
+  expect(code(await invoke('list_groups', {}))).toBe('PERMISSION_DENIED');
+  pendingCalls.clear();
   expect(posted).toHaveLength(4);
 
   expect(isPluginHostToolSharedGuestCaller('dashboard', 'not-pending', null, () => false)).toBe(true);

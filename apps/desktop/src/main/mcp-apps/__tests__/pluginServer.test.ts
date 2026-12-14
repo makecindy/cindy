@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { sharedTaskGuestPeer } from '@cindy/device-link';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import path from 'node:path';
 import { McpAppsHost, type McpAppResourceBinding } from '../host.js';
@@ -152,7 +153,45 @@ describe('plugin virtual App server', () => {
       expect(result).toContainEqual(expect.objectContaining({ message: expect.objectContaining({ id: 2,
         result: { content: [{ type: 'text', text: '{"value":"saved"}' }] } }) }));
       expect(grants[0]?.pluginSession).toBe(pageSession ? true : undefined);
+      expect(grants[0]?.sharedGuest).toBeUndefined();
       expect(authorizeTool).not.toHaveBeenCalled();
+    } finally { await host.reset(); }
+  });
+  it.each([
+    { label: 'binding flag', caller: 'device:guest-device', bindingSharedGuest: true, expected: true },
+    { label: 'scoped guest peer', caller: `device:${sharedTaskGuestPeer('shared-task-1', 'member-1', 'guest-device')}`, bindingSharedGuest: false, expected: true },
+    { label: 'same-account remote device', caller: 'device:owner-phone', bindingSharedGuest: false, expected: undefined },
+  ])('propagates sharedGuest origin into PluginPageCall tickets ($label)', async ({ caller, bindingSharedGuest, expected }) => {
+    const { client, grant, grants } = await fixture();
+    const config: AppServerConfig = { id: 'plugin-source', url: '', transport: 'in-process',
+      plugin: { instance: grant.instance, revision: grant.revision, domains: ['https://api.example.com'],
+        directory: '/installed/fixture', title: 'Named', trust: 'unverified', packageSha256: 'fixture',
+        createTransport: () => { throw new Error('Use the fixture connection'); },
+        browserFeatures: () => undefined, assetPage: () => undefined, assertCurrent() {} } };
+    const owner = {};
+    const host = new McpAppsHost({
+      localPluginEnvironment: () => undefined,
+      owner: () => owner, config: () => undefined,
+      readCard: vi.fn(), writeCard: vi.fn(), sendMessage: vi.fn(), authorizeTool: vi.fn(),
+      pluginFiles: { describe: async () => null, read: async () => new Response(null, { status: 404 }) },
+      connection: () => ({ tools: async () => (await client.listTools()).tools, getClient: async () => client,
+        resource: async (uri: string) => ({ result: await client.readResource({ uri }), meta: {} }),
+        listen: () => () => {}, close: async () => {} }) as unknown as AppConnection });
+    try {
+      const binding: McpAppResourceBinding = { config, id: 'named', title: 'Named',
+        serverId: config.id, serverRevision: host.serverRevision(config), resourceUri: 'ui://planner',
+        assertCurrent: grant.assertCurrent, pluginSession: true,
+        ...(bindingSharedGuest ? { sharedGuest: true } : {}) };
+      const document = await host.openResource(caller, 'shared-page-session', binding, {});
+      await host.dispatch(caller, 'shared-page-session', document.viewId, { jsonrpc: '2.0', id: 1, method: 'ui/initialize',
+        params: { protocolVersion: '2026-01-26', appInfo: { name: 'Named', version: '1' }, appCapabilities: {} } });
+      await host.poll(caller, 'shared-page-session', document.viewId, 0);
+      await host.dispatch(caller, 'shared-page-session', document.viewId, { jsonrpc: '2.0', method: 'ui/notifications/initialized' });
+      await host.dispatch(caller, 'shared-page-session', document.viewId, { jsonrpc: '2.0', id: 2, method: 'tools/call',
+        params: { name: 'save', arguments: { from: 'page' } } });
+      await vi.waitFor(() => expect(grants).toHaveLength(1));
+      expect(grants[0]?.sharedGuest).toBe(expected);
+      expect(grants[0]?.sessionId).toBe('shared-page-session');
     } finally { await host.reset(); }
   });
   it.each([null, 'task'])('runs a native action without Agent approval and preserves its source ticket (%s)', async sessionId => {

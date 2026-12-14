@@ -1112,40 +1112,54 @@ describe('asynchronous sandbox delivery', () => {
     const p2 = h.dispatcher.callGhostTool({ ...CALL, sessionId: 'sess-2', signal: cancelledAbort.signal });
     const p3 = h.dispatcher.callGhostTool({ ...CALL, sessionId: 'sess-1' });
     const p4 = h.dispatcher.callGhostTool({ ...CALL });
+    const guestAbort = new AbortController();
+    const p5 = h.dispatcher.callGhostTool({ ...CALL, sessionId: 'page-shared', sharedGuest: true, signal: guestAbort.signal });
     await Promise.resolve();
 
-    expect(h.dispatcher.pendingCallSessionIdsFor('art')).toEqual(['sess-1', 'sess-2']);
+    expect(h.dispatcher.pendingCallSessionIdsFor('art')).toEqual(['sess-1', 'sess-2', 'page-shared']);
     expect(h.dispatcher.pendingCallSessionIdsFor('other')).toEqual([]);
-    expect(h.dispatcher.hasPendingCallFor('art', sent[0]!)).toBe(true);
-    expect(h.dispatcher.hasPendingCallFor('art', sent[1]!)).toBe(true);
-    expect(h.dispatcher.hasPendingCallFor('art', sent[3]!)).toBe(true);
-    expect(h.dispatcher.hasPendingCallFor('other', sent[0]!)).toBe(false);
-    expect(h.dispatcher.hasPendingCallFor('other', sent[3]!)).toBe(false);
-    expect(h.dispatcher.hasPendingCallFor('art', 'forged-call-id')).toBe(false);
+    expect(h.dispatcher.pendingCallInfoFor('art', sent[0]!)).toEqual({ sessionId: 'sess-1', sharedGuest: false });
+    expect(h.dispatcher.pendingCallInfoFor('art', sent[1]!)).toEqual({ sessionId: 'sess-2', sharedGuest: false });
+    expect(h.dispatcher.pendingCallInfoFor('art', sent[3]!)).toEqual({ sessionId: null, sharedGuest: false });
+    expect(h.dispatcher.pendingCallInfoFor('art', sent[4]!)).toEqual({ sessionId: 'page-shared', sharedGuest: true });
+    expect(h.dispatcher.pendingCallInfoFor('other', sent[0]!)).toBeNull();
+    expect(h.dispatcher.pendingCallInfoFor('other', sent[3]!)).toBeNull();
+    expect(h.dispatcher.pendingCallInfoFor('art', 'forged-call-id')).toBeNull();
+    expect(h.dispatcher.hasPendingSharedGuestCallFor('art')).toBe(true);
+    expect(h.dispatcher.hasPendingSharedGuestCallFor('other')).toBe(false);
     expect(h.dispatcher.pendingCallSessionIdFor('art', sent[0]!)).toBe('sess-1');
     expect(h.dispatcher.pendingCallSessionIdFor('art', sent[1]!)).toBe('sess-2');
     expect(h.dispatcher.pendingCallSessionIdFor('art', sent[3]!)).toBeNull();
     expect(h.dispatcher.pendingCallSessionIdFor('other', sent[0]!)).toBeNull();
 
     cancelledAbort.abort();
-    expect(h.dispatcher.pendingCallSessionIdsFor('art')).toEqual(['sess-1']);
-    expect(h.dispatcher.hasPendingCallFor('art', sent[1]!)).toBe(false);
+    expect(h.dispatcher.pendingCallSessionIdsFor('art')).toEqual(['sess-1', 'page-shared']);
+    expect(h.dispatcher.pendingCallInfoFor('art', sent[1]!)).toBeNull();
     expect(h.dispatcher.pendingCallSessionIdFor('art', sent[1]!)).toBeNull();
+    expect(h.dispatcher.hasPendingSharedGuestCallFor('art')).toBe(true);
 
     ownerCurrent = false;
     expect(h.dispatcher.pendingCallSessionIdsFor('art')).toEqual([]);
-    expect(h.dispatcher.hasPendingCallFor('art', sent[0]!)).toBe(false);
-    expect(h.dispatcher.hasPendingCallFor('art', sent[3]!)).toBe(false);
+    expect(h.dispatcher.pendingCallInfoFor('art', sent[0]!)).toBeNull();
+    expect(h.dispatcher.pendingCallInfoFor('art', sent[3]!)).toBeNull();
+    expect(h.dispatcher.pendingCallInfoFor('art', sent[4]!)).toBeNull();
+    expect(h.dispatcher.hasPendingSharedGuestCallFor('art')).toBe(false);
     expect(h.dispatcher.pendingCallSessionIdFor('art', sent[0]!)).toBeNull();
 
     ownerCurrent = true;
+    expect(h.dispatcher.hasPendingSharedGuestCallFor('art')).toBe(true);
+    guestAbort.abort();
+    expect(h.dispatcher.pendingCallInfoFor('art', sent[4]!)).toBeNull();
+    expect(h.dispatcher.hasPendingSharedGuestCallFor('art')).toBe(false);
+
     for (const callId of sent) {
       h.dispatcher.handleToolResult('art', { callId, ok: true, result: 'ok' });
     }
-    await Promise.all([p1, p2, p3, p4]);
+    await Promise.all([p1, p2, p3, p4, p5]);
     expect(h.dispatcher.pendingCallSessionIdsFor('art')).toEqual([]);
-    expect(h.dispatcher.hasPendingCallFor('art', sent[0]!)).toBe(false);
-    expect(h.dispatcher.hasPendingCallFor('art', sent[3]!)).toBe(false);
+    expect(h.dispatcher.pendingCallInfoFor('art', sent[0]!)).toBeNull();
+    expect(h.dispatcher.pendingCallInfoFor('art', sent[3]!)).toBeNull();
+    expect(h.dispatcher.hasPendingSharedGuestCallFor('art')).toBe(false);
     expect(h.dispatcher.pendingCallSessionIdFor('art', sent[0]!)).toBeNull();
   });
 });
