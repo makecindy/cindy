@@ -6729,7 +6729,10 @@ export async function captureSessionAgentRequest(sessionId: string, supplement: 
     ownerVerified || relayed, ownerVerified, target?.sessionId);
   const turnOrigin = session?.getCurrentTurnOrigin();
   if (!request.autoReviewUserText.request && turnOrigin?.kind === 'scheduler' && turnOrigin.scheduleId) {
-    const replyInput = await scheduleReplyOrigins.read(turnOrigin.scheduleId, sessionId);
+    const replyInput = await scheduleReplyOrigins.read(turnOrigin.scheduleId, sessionId, {
+      runId: turnOrigin.runId,
+      scheduler: getSchedulerIfInitialized(),
+    });
     if (replyInput) request.autoReviewUserText.request = { ...replyInput, plainBody: true };
   }
   if (!isDataOwnerBroadcastScopeCurrent(scope)) throw new Error('Data owner changed before request capture');

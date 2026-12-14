@@ -1,8 +1,23 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
+import type { Scheduler } from '@cindy/maker-scheduler';
 import { ChannelReplyUnavailableError, type ChannelReplyRequest } from '../maker-ipc/channelReplyRequest';
 
 interface ReplyOriginMutation { targetSessionId: string; request?: ChannelReplyRequest }
+interface ActiveScheduleRun {
+  runId?: string;
+  scheduler: Pick<Scheduler, 'resolveInflightRunForSession' | 'getInflightRunAttributions'> | null;
+}
+
+function isIndependentScheduleRun(scheduleId: string, sessionId: string, active?: ActiveScheduleRun): boolean {
+  const { runId, scheduler } = active ?? {};
+  if (!runId || !scheduler || scheduler.resolveInflightRunForSession(sessionId) !== runId) return false;
+  return scheduler.getInflightRunAttributions().some(run =>
+    run.runId === runId && run.scheduleId === scheduleId && run.phase === 'running' &&
+    run.scheduleAttributed && run.targetSessionId === undefined,
+  );
+}
+
 const mutation = new AsyncLocalStorage<ReplyOriginMutation>();
 
 export function withScheduleReplyOrigin<T>(origin: ReplyOriginMutation, work: () => Promise<T>,
@@ -71,16 +86,16 @@ export class ScheduleReplyOrigins implements ScheduleReplyOriginPersistence {
     });
   }
 
-  async read(id: string, targetSessionId: string): Promise<ChannelReplyRequest | null> {
+  async read(id: string, targetSessionId: string, active?: ActiveScheduleRun): Promise<ChannelReplyRequest | null> {
     const storage = this.capture();
     storage.assertCurrent();
     const raw = await storage.read(id);
     storage.assertCurrent();
     if (raw === null) return null;
     const value = JSON.parse(raw);
-    if (value?.version !== 1 || value.state !== 'active' || value.targetSessionId !== targetSessionId) {
-      throw new ChannelReplyUnavailableError();
-    }
+    if (value?.version !== 1 || value.state !== 'active') throw new ChannelReplyUnavailableError();
+    if (value.targetSessionId === null && value.request === null && isIndependentScheduleRun(id, targetSessionId, active)) return null;
+    if (value.targetSessionId !== targetSessionId) throw new ChannelReplyUnavailableError();
     if (value.request === null) return null;
     if (value.request?.sessionId !== targetSessionId || typeof value.request?.clientId !== 'string' ||
         !value.request.clientId) throw new ChannelReplyUnavailableError();
