@@ -349,6 +349,10 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     else this.retryFlushAttempt = 0;
   }
 
+  enableScheduledTopicUpgrade(): void {
+    this.scope.scheduledTopicUpgrade = true;
+  }
+
   async init(): Promise<void> {
     this.log.info('init starting');
     const announceEnabled = storage.readLifecycleAnnouncement();
@@ -491,13 +495,15 @@ export class FeishuIM extends BaseIM implements ChannelIM {
   startStreamingText(
     userId: string,
     initial?: string,
-    opts?: { threadTs?: string; verifyGroupTopic?: () => void },
+    opts?: { threadTs?: string; verifyGroupTopic?: () => void; readTopicBindingCreatedAt?: () => Promise<number | undefined> },
   ): Promise<StreamingTextHandle> {
     return streamingText.start(userId, initial, opts, { resultOnly: this.resultOnlyReplies() });
   }
 
-  resolveGroupTopicReplyAnchor(userId: string, assertCurrent?: () => void | Promise<void>): Promise<string | undefined> {
-    return outbound.resolveGroupTopicReplyAnchor(userId, assertCurrent);
+  resolveGroupTopicReplyAnchor(
+    userId: string, assertCurrent?: () => void | Promise<void>, readBindingCreatedAt?: () => Promise<number | undefined>,
+  ): Promise<string | undefined> {
+    return outbound.resolveGroupTopicReplyAnchor(userId, assertCurrent, readBindingCreatedAt);
   }
 
   patchMarkdownCard(messageId: string, markdown: string): Promise<void> {
