@@ -11535,15 +11535,17 @@ describe('AgentInputCoordinator steer transaction', () => {
     expect(mocks.touchUserSendInDb).toHaveBeenCalledWith(sid, undefined);
   });
 
-  it('pauses the queue when the steer ack times out instead of auto-redispatching (outcome uncertain)', async () => {
+  it.each([
+    ['codex', 'Codex turn/steer did not acknowledge within 10000ms'],
+    ['pi', '[INTERNAL] pi rpc timeout after 30000ms: steer'],
+    ['pi', '[INTERNAL] pi rpc timeout after 30000ms: prompt'],
+  ] as const)('pauses the queue instead of auto-redispatching after a %s steer timeout: %s', async (agentKind, message) => {
     const h = createHarness();
-    h.setAgentKind('codex');
+    h.setAgentKind(agentKind);
     const sid = 'steer-ack-timeout-pause';
     const first = makeItem('q-1', 'first');
     const second = makeItem('q-2', 'second');
-    h.steerToAgent.mockImplementationOnce(() =>
-      Promise.reject(new Error('Codex turn/steer did not acknowledge within 10000ms')),
-    );
+    h.steerToAgent.mockRejectedValueOnce(new Error(message));
 
     h.coordinator.enqueue(sid, first);
     await flush();
@@ -11556,7 +11558,8 @@ describe('AgentInputCoordinator steer transaction', () => {
     expect(ok).toBe(false);
     const afterFailure = latestProjection(h.projections);
     expect(afterFailure.queuePaused).toBe(true);
-    expect(afterFailure.error).toContain('did not acknowledge');
+    expect(h.coordinator.isPausedForUncertainDelivery(sid)).toBe(true);
+    expect(afterFailure.error).toContain(message);
     expect(afterFailure.steeringQueueClientIds).toEqual([]);
     expect(afterFailure.pendingQueue.map((q) => q.clientId)).toEqual(['q-2']);
 
@@ -11568,6 +11571,24 @@ describe('AgentInputCoordinator steer transaction', () => {
     const afterDone = latestProjection(h.projections);
     expect(afterDone.queuePaused).toBe(true);
     expect(afterDone.pendingQueue.map((q) => q.clientId)).toEqual(['q-2']);
+  });
+
+  it('does not pause for delivery when a non-delivery Pi RPC times out', async () => {
+    const h = createHarness();
+    h.setAgentKind('pi');
+    const sid = 'steer-pi-state-timeout';
+    h.steerToAgent.mockRejectedValueOnce(new Error('[INTERNAL] pi rpc timeout after 30000ms: get_state'));
+    h.coordinator.enqueue(sid, makeItem('q-1', 'first'));
+    await flush();
+    const second = makeItem('q-2', 'second');
+    h.coordinator.enqueue(sid, second);
+    await flush();
+
+    expect(await h.coordinator.steer(sid, second, { removeFromQueue: true })).toBe(false);
+    await flush();
+    expect(h.steerToAgent).toHaveBeenCalledOnce();
+    expect(h.coordinator.isPausedForUncertainDelivery(sid)).toBe(false);
+    expect(latestProjection(h.projections).queuePaused).toBe(false);
   });
 
   it.each(['pi', 'acp'] as const)('restores a rejected %s image steer to the queue head for retry', async agentKind => {
@@ -14996,6 +15017,29 @@ describe('AgentInputCoordinator steer transaction', () => {
 });
 
 describe('AgentInputCoordinator queue mutations', () => {
+  it('cancels an edit-locked head and drains the following ordinary input without steering', async () => {
+    const h = createHarness();
+    const sid = 'cancel-edit-locked-head';
+    h.coordinator.enqueue(sid, makeItem('active', 'active'));
+    await flush();
+    h.coordinator.enqueue(sid, makeItem('editing', 'unfinished edit'));
+    h.coordinator.setEditLock(sid, 'editing', true);
+    h.coordinator.enqueue(sid, makeItem('next', 'ordinary follow-up'));
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+
+    const projection = h.coordinator.remove(sid, 'editing');
+    expect(projection.pendingQueue.map(item => item.clientId)).toEqual(['next']);
+    expect(projection.queueEditLocks).toEqual([]);
+    await flush();
+
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(h.sendToAgent.mock.calls[1]?.[1]).toEqual({ type: 'user', content: 'ordinary follow-up' });
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+  });
+
   it('lets rows before an edited row drain, then waits when the edited row reaches the head', async () => {
     const h = createHarness();
     const sid = 'edit-lock';

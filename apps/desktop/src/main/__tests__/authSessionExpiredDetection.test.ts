@@ -38,20 +38,31 @@ describe('desktop auth session-expiry detection', () => {
     [true, true, 'agent-net', true, true, true],
     [true, true, 'agent-net', false, true, false],
     [false, true, 'agent-net', false, false, false, true],
-  ] as const)('selects a permitted daemon transport (self-hosted=%s, enrolled=%s, mode=%s, fallback=%s, legacy=%s, signed=%s)', async (
-    selfHosted, enrolled, expectedMode, fallback, allowsLegacy, signed, renewOfficial: boolean = false,
+    [false, true, 'agent-net', false, true, false, false, true],
+    [false, false, null, false, true, false, false, true],
+  ] as const)('selects a permitted daemon transport (self-hosted=%s, enrolled=%s, mode=%s, fallback=%s, legacy=%s, signed=%s, renew=%s, desktop-only=%s)', async (
+    selfHosted, enrolled, expectedMode, fallback, allowsLegacy, signed, renewOfficial: boolean = false, desktopOnly: boolean = false,
   ) => {
     const names = new Set(['buildDesktopRemoteDaemonEdgeConfig', 'decodeJwtExpiresAtMs']);
     const source = linkSource.statements.filter((node) =>
       ts.isFunctionDeclaration(node) && node.name && names.has(node.name.text),
     ).map((node) => node.getText(linkSource).replace(/^export /, '')).join('\n');
     const code = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-    let certificate = { expiresAt: Date.now() + (renewOfficial ? -60_000 : 60_000), serial: 'initial' };
+    let certificate = {
+      subject: 'fixture-user', deviceId: 'fixture-device', networkId: 'account:fixture-user',
+      expiresAt: Date.now() + (renewOfficial ? -60_000 : 60_000), serial: 'initial',
+    };
     const ensureOfficialAgentNetClient = vi.fn(async () => {
-      certificate = { expiresAt: Date.now() + 60_000, serial: 'renewed' };
+      certificate = { ...certificate, expiresAt: Date.now() + 60_000, serial: 'renewed' };
     });
     const ports = {
-      authManager: { getAuthState: () => ({ isAuthenticated: true }), getAccessToken: vi.fn(() => 'fixture-access'), refresh: vi.fn() },
+      authManager: {
+        getAuthState: () => ({ isAuthenticated: true }),
+        getCurrentUserId: () => 'fixture-user',
+        getDeviceId: () => 'fixture-device',
+        getAccessToken: vi.fn(() => 'fixture-access'),
+        refresh: vi.fn(),
+      },
       isAppSessionBoundaryPending: () => false,
       normalizeAgentNetReportedName: (name: string) => name,
       deviceName: () => 'fixture',
@@ -71,7 +82,7 @@ describe('desktop auth session-expiry detection', () => {
       wsUrl: () => 'wss://relay.example.test',
     };
     const build = new Function(...Object.keys(ports), code + '\nreturn buildDesktopRemoteDaemonEdgeConfig;')(...Object.values(ports));
-    const config = await build(renewOfficial);
+    const config = await build(renewOfficial, desktopOnly);
     expect(config?.mode ?? null).toBe(expectedMode);
     expect(ensureOfficialAgentNetClient).toHaveBeenCalledTimes(renewOfficial ? 1 : 0);
     if (renewOfficial) expect(config?.certificate.serial).toBe('renewed');
@@ -79,7 +90,7 @@ describe('desktop auth session-expiry detection', () => {
     if (selfHosted && fallback) expect(config.fallbackRelayIdentity).toEqual({
       relayId: 'test-relay', deviceId: 'test-device', ownerPublicKey: 'test-public-key', signingSeed: 'test-signing-seed',
     });
-    if (!allowsLegacy) expect(ports.authManager.getAccessToken).not.toHaveBeenCalled();
+    if (!allowsLegacy || desktopOnly) expect(ports.authManager.getAccessToken).not.toHaveBeenCalled();
   });
 
   it('drops a legacy config that finishes after encryption is required and withdraws the old edge without an encrypted identity', async () => {

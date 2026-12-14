@@ -175,6 +175,7 @@ function stubElectronApi(host: FakeHost): void {
   const fanOut = () => () => () => {};
   (globalThis as { window?: unknown }).window = {
     electronAPI: {
+      remoteOutbox: { list: async () => [], upsert: async () => {}, remove: async () => {}, removeSession: async () => {} },
       maker: {
         onEvent: fanOut(),
         onStatusChanged: fanOut(),
