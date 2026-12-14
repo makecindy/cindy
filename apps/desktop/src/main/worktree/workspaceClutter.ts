@@ -254,19 +254,22 @@ export function readRegisteredWorkspaceClutter(
 ): WorkspaceClutterSummary {
   const owned = new Map(refs.map(ref => [ref.id, ref.status]));
   const root = normalizePathKey(baseRepo);
-  const byPath = new Map<string, boolean>();
+  const byPath = new Map<string, { directory: string; active: boolean }>();
+  const record = (directory: string, active: boolean) => {
+    const key = normalizePathKey(directory);
+    const seen = byPath.get(key);
+    byPath.set(key, { directory: seen?.directory ?? directory, active: seen?.active === true || active });
+  };
   for (const ref of refs) {
     if (!ref.projectDir || !ref.worktreePath || normalizePathKey(ref.projectDir) !== root) continue;
-    const key = normalizePathKey(ref.worktreePath);
-    byPath.set(key, byPath.get(key) === true || (ref.status !== 'archived' && ref.status !== 'deleted'));
+    record(ref.worktreePath, ref.status !== 'archived' && ref.status !== 'deleted');
   }
   for (const entry of registry) {
     if (entry.ephemeral || !owned.has(entry.sessionId) || normalizePathKey(entry.baseRepo) !== root) continue;
     const status = owned.get(entry.sessionId);
-    const key = normalizePathKey(entry.path);
-    byPath.set(key, byPath.get(key) === true || (status !== 'archived' && status !== 'deleted'));
+    record(entry.path, status !== 'archived' && status !== 'deleted');
   }
-  const protectedWorktreePaths = [...byPath].filter(([, active]) => active).map(([directory]) => directory);
+  const protectedWorktreePaths = [...byPath.values()].filter(entry => entry.active).map(entry => entry.directory);
   const counts = {
     localBranchCount: 0, cindyBranchCount: 0, worktreeCount: byPath.size,
     idleWorktreeCount: byPath.size - protectedWorktreePaths.length,
@@ -275,7 +278,7 @@ export function readRegisteredWorkspaceClutter(
   let measuredCount = 0;
   let estimatedIdleBytes = 0;
   let sizeMeasuredAt = Infinity;
-  for (const [directory, active] of byPath) {
+  for (const { directory, active } of byPath.values()) {
     if (active) continue;
     const known = readLastWorktreeSizeEstimate(directory);
     if (!known) continue;
