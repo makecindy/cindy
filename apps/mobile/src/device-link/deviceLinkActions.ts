@@ -12,6 +12,7 @@ export type DeviceLinkActionsValue = Pick<
   | 'getPresenceAvailability'
   | 'getPresenceSnapshots'
   | 'getDevicePresenceEpoch'
+  | 'getRosterAccessEpoch'
   | 'readDeviceList'
   | 'openLink'
   | 'recoverWaitingPeer'

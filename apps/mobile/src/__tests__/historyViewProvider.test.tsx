@@ -71,7 +71,7 @@ import { acquireDeviceSendSlot, resetDeviceResponsivenessTracking, settleDeviceS
 import { revokedDevicesStore } from '../device-link/revokedDevicesStore';
 import { localNetworkStore, type NetworkState } from '../device-link/localNetworkStatus';
 import { remoteSessionStore, sessionPendingWrites } from '../session/remoteSessionStore';
-import { restoreHomeListAfterSync } from '../session/homeListRestore';
+import { restoreHomeListAfterSync, restoreHomeListBeforeSync } from '../session/homeListRestore';
 import { __testing as homeCache, clearCachedHomeListSnapshot, flushHomeListSnapshotPersist } from '../session/mobileHomeListCache';
 import { getRemoteHistoryView, mountRemoteHistoryView } from '../session/remoteHistoryViews';
 import { normalizeRemoteMessages } from '../session/messageNormalize';
@@ -969,6 +969,35 @@ describe('Provider device roster reads', () => {
       expect(roster.accountDirectory).toBe(accountDirectory);
       expect(roster.rawAccountDevices).toEqual(accountDirectory ? [device] : undefined);
     });
+  });
+
+  it('allows an on-time Home seed after account initialization but invalidates reads across a roster denial', async () => {
+    const readAccess = context.getRosterAccessEpoch;
+    const initial = readAccess?.();
+    expect(context.rosterVersion).toBeGreaterThan(0);
+    expect(initial).toBeTypeOf('number');
+    const now = new Date(1).toISOString();
+    const snapshot = { displayOrder: null, devices: [
+      { deviceId: 'offline', deviceName: 'Offline', sessions: [noticeSession('kept', now, now)] },
+    ] };
+    try {
+      expect(restoreHomeListBeforeSync('fixture', snapshot, 'cleared', false, initial)).toBe(false);
+      expect(remoteSessionStore.getHomeSessions()).toEqual([]);
+      expect(restoreHomeListBeforeSync('fixture', snapshot, 'cleared', true, initial)).toBe(true);
+      expect(remoteSessionStore.getHomeSessions().map(row => row.id)).toEqual(['kept']);
+      auth.apiFetch.mockRejectedValueOnce(Object.assign(new Error('denied'), { statusCode: 403 }));
+      await act(async () => {
+        await expect(context.readDeviceList({ fresh: true })).rejects.toThrow('denied');
+      });
+      expect(readAccess?.()).toBeNull();
+      expect(restoreHomeListBeforeSync('fixture', snapshot, 'cleared', true, readAccess?.())).toBe(false);
+      expect(remoteSessionStore.getHomeSessions()).toEqual([]);
+      await act(async () => { await context.readDeviceList({ fresh: true }); });
+      expect(readAccess?.()).toBeTypeOf('number');
+      expect(readAccess?.()).not.toBe(initial);
+    } finally {
+      remoteSessionStore.clear();
+    }
   });
 
   it('keeps directory control restrictions when presence goes offline during a late Home read', async () => {

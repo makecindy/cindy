@@ -4173,6 +4173,18 @@ export const remoteSessionStore = {
     recomputeSessions();
   },
 
+  discardCachedDeviceSessions(excluded: (deviceId: string) => boolean): void {
+    let changed = false;
+    for (const shard of shards.values()) {
+      if (!excluded(shard.deviceId)) continue;
+      const remaining = shard.sessions.filter(row => !row.cacheSeeded || sessionPendingWrites.pendingFields(row.id).length > 0);
+      if (remaining.length === shard.sessions.length) continue;
+      shard.sessions = remaining;
+      changed = true;
+    }
+    if (changed) recomputeSessions();
+  },
+
   hydrateDeviceSessionsIfEmpty(deviceId: string, deviceName: string, rawSessions: readonly RemoteSession[]): boolean {
     if (!deviceId || rawSessions.length === 0 || sessionListRefreshSeen.has(deviceId)
       || deviceSessionListMutationEpochs.has(deviceId)) return false;

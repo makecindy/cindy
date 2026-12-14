@@ -422,6 +422,7 @@ export interface DeviceLinkContextValue {
   getPresenceAvailability(deviceId: string): boolean | null;
   getPresenceSnapshots?(): readonly PresenceSnapshot[];
   getDevicePresenceEpoch?(deviceId: string): number;
+  getRosterAccessEpoch?(): number | null;
   readDeviceList(options?: { fresh?: boolean }): Promise<{ devices: DeviceView[]; stale?: boolean; partial?: boolean;
     accountDirectory?: true;
     rawAccountDevices?: readonly DeviceView[];
@@ -757,7 +758,8 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     promise: ReturnType<DeviceLinkContextValue['readDeviceList']> } | null>(null);
   const rosterRequestGenerationRef = useRef(0);
   const rosterGenerationRef = useRef(0);
-  const rosterDeniedRef = useRef(false);
+  const rosterAccessEpochRef = useRef<number | null>(0);
+  const getRosterAccessEpoch = useCallback(() => rosterAccessEpochRef.current, []);
   const presenceAvailabilityEpochsRef = useRef(createPresenceAvailabilityEpochs());
   const deviceAvailabilityEpochsRef = useRef(createPresenceAvailabilityEpochs());
   const presencePendingRecoveryDeviceIdsRef = useRef(new Set<string>());
@@ -919,13 +921,18 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     return status === 0 || status === 429 || (typeof status === 'number' && status >= 500 && status < 600)
       || row.code === 'NOT_CONNECTED' || row.code === 'NETWORK_ERROR'
       || (status === undefined && /^(Network request failed|Failed to fetch)$/.test(String(row.message)));
-  }, onDenied: () => {
+  }, onDenied: (_resource, error) => {
     rosterGenerationRef.current += 1;
     rosterRequestGenerationRef.current += 1;
     rosterRequestRef.current = null;
-    if (!rosterDeniedRef.current) {
-      rosterDeniedRef.current = true;
+    if (rosterAccessEpochRef.current !== null) {
+      rosterAccessEpochRef.current = null;
       setRosterVersion((version) => version + 1);
+    }
+    const row = error && typeof error === 'object' ? error as { status?: number; statusCode?: number } : {};
+    const status = row.statusCode ?? row.status;
+    if (status === 401 || status === 403 || isProviderAccessDeniedError(error)) {
+      remoteSessionStore.discardCachedDeviceSessions(id => !isSharedTaskPeer(id));
     }
   } }));
 
@@ -972,7 +979,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         return { ...device, online: true, remoteControlEnabled: nonMobile && !stickyDisabled };
       }) };
       if (!snapshot.stale) {
-        rosterDeniedRef.current = false;
+        rosterAccessEpochRef.current ??= rosterGenerationRef.current;
         if (rosterRequestGenerationRef.current === generation) apply?.(rawDevices);
       }
       return { ...result, ...(snapshot.stale ? { stale: true as const } : {}),
@@ -990,7 +997,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
 
   const clearPerAccountDeviceLinkState = useCallback(() => {
     rosterGenerationRef.current += 1;
-    rosterDeniedRef.current = false;
+    rosterAccessEpochRef.current ??= rosterGenerationRef.current;
     rosterRequestRef.current = null;
     rosterContinuity.clear();
     remoteSessionStore.clear();
@@ -3106,6 +3113,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     getPresenceAvailability,
     getPresenceSnapshots,
     getDevicePresenceEpoch,
+    getRosterAccessEpoch,
     readDeviceList,
     openLink,
     recoverWaitingPeer,
@@ -3129,6 +3137,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     getPresenceAvailability,
     getPresenceSnapshots,
     getDevicePresenceEpoch,
+    getRosterAccessEpoch,
     readDeviceList,
     openLink,
     recoverWaitingPeer,

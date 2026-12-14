@@ -437,6 +437,52 @@ describe('mobileHomeListCache', () => {
     expect(store.has(__testing.legacyStorageKey)).toBe(false);
   });
 
+  it('keeps the initial order and offline seed but drops cached rows excluded by the raw directory before writing', async () => {
+    const { remoteSessionStore, sessionPendingWrites } = await import('@/session/remoteSessionStore');
+    const { reconcileHomeListSeeds, restoreHomeListBeforeSync } = await import('@/session/homeListRestore');
+    const { clearCachedHomeListSnapshot, getCachedHomeListState, prefetchCachedHomeListState,
+      rememberHomeDisplayOrder, scheduleHomeListSnapshotPersist } = await import('@/session/mobileHomeListCache');
+    const order = { scope: 'all', keys: ['offline', 'old'] };
+    const projected = [computer('a', true), computer('b', false), computer('disabled', false), computer('removed', false)];
+    const raw = [computer('a', true), computer('b', false), { ...computer('disabled', true), remoteControlEnabled: false }];
+    vi.useFakeTimers();
+    remoteSessionStore.clear();
+    try {
+      await clearCachedHomeListSnapshot();
+      rememberHomeDisplayOrder(USER_ID, order);
+      await cacheHomeListSnapshot(USER_ID, [
+        makeSession('old', 'a'), makeSession('offline', 'b'), makeSession('excluded', 'disabled'),
+        makeSession('missing', 'removed'), makeSession('pending', 'removed'),
+      ]);
+      prefetchCachedHomeListState(USER_ID);
+      const read = startBoundedStartupRead(getCachedHomeListState(USER_ID), { devices: [], displayOrder: null });
+      const initial = await read.initial;
+      expect(initial.timedOut).toBe(false);
+      expect(initial.value.displayOrder).toEqual(order);
+      expect(restoreHomeListBeforeSync(USER_ID, initial.value, 'cleared', true, 0)).toBe(true);
+      expect(remoteSessionStore.getHomeSessions()).toHaveLength(5);
+      remoteSessionStore.upsertDeviceSession('disabled', 'Current', makeSession('live', 'disabled'));
+      const release = sessionPendingWrites.track('pending', ['title']);
+      try {
+        reconcileHomeListSeeds(raw, projected);
+        expect(remoteSessionStore.getSessions().map(row => row.id).sort()).toEqual(['live', 'offline', 'old', 'pending']);
+      } finally {
+        release();
+      }
+      remoteSessionStore.setDeviceSessions('a', 'A', []);
+      reconcileHomeListSeeds(raw, projected);
+      scheduleHomeListSnapshotPersist(USER_ID, () => remoteSessionStore.getSessions());
+      await vi.advanceTimersByTimeAsync(1201);
+      const saved = await getCachedHomeListState(USER_ID);
+      expect(saved.displayOrder).toEqual(order);
+      expect(saved.devices.flatMap(device => device.sessions.map(row => row.id)).sort()).toEqual(['live', 'offline']);
+    } finally {
+      remoteSessionStore.clear();
+      await clearCachedHomeListSnapshot();
+      vi.useRealTimers();
+    }
+  });
+
   it.each([false, true])('restores only the unsynced computer when the startup read finishes late (already flushed: %s)', async flushed => {
     const { remoteSessionStore } = await import('@/session/remoteSessionStore');
     const { restoreHomeListAfterSync } = await import('@/session/homeListRestore');
