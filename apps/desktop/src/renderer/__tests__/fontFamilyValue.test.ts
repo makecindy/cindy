@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   formatFontFamilyCss,
   hasUnquotedComma,
+  isCssFontExpression,
   isCssFontKeyword,
   quoteFontFamily,
   unquoteFontFamily,
@@ -46,12 +47,17 @@ describe('quoteFontFamily & formatFontFamilyCss', () => {
     expect(formatFontFamilyCss('"0xProto"')).toBe('"0xProto"');
     expect(formatFontFamilyCss('-apple-system, "Segoe UI"')).toBe('-apple-system, "Segoe UI"');
     expect(formatFontFamilyCss('var(--app-font-code-default)')).toBe('var(--app-font-code-default)');
+    expect(formatFontFamilyCss('VAR(--my-font)')).toBe('VAR(--my-font)');
+    expect(formatFontFamilyCss('Var(--my-font)')).toBe('Var(--my-font)');
     expect(formatFontFamilyCss('monospace')).toBe('monospace');
     expect(formatFontFamilyCss('-apple-system')).toBe('-apple-system');
     expect(formatFontFamilyCss('BlinkMacSystemFont')).toBe('BlinkMacSystemFont');
     expect(isCssFontKeyword('-apple-system')).toBe(true);
     expect(isCssFontKeyword('BlinkMacSystemFont')).toBe(true);
     expect(isCssFontKeyword('PingFang SC')).toBe(false);
+    expect(isCssFontExpression('VAR(--my-font)')).toBe(true);
+    expect(isCssFontExpression('-apple-system')).toBe(true);
+    expect(isCssFontExpression('PingFang SC')).toBe(false);
   });
 
   it('detects unquoted commas without misclassifying quoted family names', () => {

@@ -22,7 +22,7 @@ import { SearchInput } from '@/components/ui/search-input';
 import { DefaultOverrideControls } from './DefaultOverrideControls';
 import {
   formatFontFamilyCss,
-  isCssFontKeyword,
+  isCssFontExpression,
   quoteFontFamily,
   unquoteFontFamily,
 } from './fontFamilyValue';
@@ -30,7 +30,6 @@ import {
   familyHasUsableGlyphs,
   isBlockedFontFamilyName,
   isFontFamilyInstalled,
-  isFontFamilyStack,
   loadLocalFontFamilies,
   searchFontFamilies,
   type LocalFontAvailability,
@@ -521,7 +520,7 @@ export function FontFamilyPicker({
       const trimmed = candidate.trim();
       if (!trimmed) return true;
       if (presetOptions.some((option) => option.family === trimmed)) return true;
-      if (isFontFamilyStack(trimmed) || trimmed.startsWith('var(') || isCssFontKeyword(trimmed)) {
+      if (isCssFontExpression(trimmed)) {
         return true;
       }
       const unquoted = unquoteFontFamily(trimmed);
@@ -576,12 +575,7 @@ export function FontFamilyPicker({
 
   useEffect(() => {
     const isPreset = presetOptions.some((option) => option.family === trimmedValue);
-    if (
-      !appliedFamily ||
-      isPreset ||
-      isFontFamilyStack(trimmedValue) ||
-      isCssFontKeyword(trimmedValue)
-    ) {
+    if (!appliedFamily || isPreset || isCssFontExpression(trimmedValue)) {
       setGlyphWarning(false);
       return;
     }
@@ -594,9 +588,7 @@ export function FontFamilyPicker({
   const showMissingFontHint = useMemo(() => {
     if (!installedFamilies) return false;
     if (!appliedFamily) return false;
-    if (isFontFamilyStack(trimmedValue)) return false;
-    if (trimmedValue.startsWith('var(')) return false;
-    if (isCssFontKeyword(trimmedValue)) return false;
+    if (isCssFontExpression(trimmedValue)) return false;
     if (presetOptions.some((option) => option.family === trimmedValue)) return false;
     return !isFontFamilyInstalled(installedFamilies, appliedFamily);
   }, [appliedFamily, installedFamilies, presetOptions, trimmedValue]);

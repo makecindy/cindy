@@ -21,10 +21,22 @@ const CSS_UNQUOTED_FONT_KEYWORDS = new Set([
   'revert-layer',
 ]);
 
+const CSS_SUBSTITUTION_FN_RE = /^(?:var|env)\(/i;
+
 export function isCssFontKeyword(value: string): boolean {
   const trimmed = value.trim();
   if (!trimmed) return false;
   return CSS_UNQUOTED_FONT_KEYWORDS.has(trimmed.toLowerCase());
+}
+
+export function isCssFontExpression(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  return (
+    hasUnquotedComma(trimmed) ||
+    CSS_SUBSTITUTION_FN_RE.test(trimmed) ||
+    isCssFontKeyword(trimmed)
+  );
 }
 
 function isSingleQuotedString(value: string): boolean {
@@ -78,8 +90,6 @@ export function quoteFontFamily(family: string): string {
 export function formatFontFamilyCss(value: string): string {
   const trimmed = value.trim();
   if (!trimmed) return '';
-  if (hasUnquotedComma(trimmed) || trimmed.startsWith('var(')) return trimmed;
-  if (isSingleQuotedString(trimmed)) return trimmed;
-  if (isCssFontKeyword(trimmed)) return trimmed;
+  if (isCssFontExpression(trimmed) || isSingleQuotedString(trimmed)) return trimmed;
   return quoteFontFamily(trimmed);
 }

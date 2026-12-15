@@ -270,6 +270,14 @@ describe('FontFamilyPicker 本机字体浏览', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: '应用字体' }));
     expect(onChange).toHaveBeenCalledWith('BlinkMacSystemFont');
+
+    onChange.mockClear();
+    openPicker();
+    fireEvent.change(screen.getByPlaceholderText('输入字体名称，如 Arial'), {
+      target: { value: 'VAR(--my-font)' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '应用字体' }));
+    expect(onChange).toHaveBeenCalledWith('VAR(--my-font)');
   });
 
   it('直接禁止选用缺失可用字形或纯符号的坏字体（列表点击、键盘 Enter 与手填均硬拦截）', async () => {
@@ -480,6 +488,16 @@ describe('FontFamilyPicker 本机字体浏览', () => {
     cleanup();
 
     renderPicker({ value: '-apple-system' });
+    openPicker();
+    fireEvent.click(screen.getByRole('button', { name: '浏览本机字体' }));
+    await screen.findByRole('option', { name: 'PingFang SC' });
+    await waitFor(() =>
+      expect(screen.queryByText('未在本机列表中找到该字体，可能使用后备字体')).toBeNull(),
+    );
+
+    cleanup();
+
+    renderPicker({ value: 'VAR(--my-font)' });
     openPicker();
     fireEvent.click(screen.getByRole('button', { name: '浏览本机字体' }));
     await screen.findByRole('option', { name: 'PingFang SC' });

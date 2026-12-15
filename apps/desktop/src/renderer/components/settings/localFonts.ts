@@ -1,6 +1,6 @@
 import {
   hasUnquotedComma,
-  isCssFontKeyword,
+  isCssFontExpression,
   quoteFontFamily,
   unquoteFontFamily,
 } from './fontFamilyValue';
@@ -93,7 +93,7 @@ const BLOCKED_ORNAMENTS_RE = /\bornaments$/i;
 
 export function isBlockedFontFamilyName(value: string): boolean {
   const raw = value.trim();
-  if (!raw || isFontFamilyStack(raw) || raw.startsWith('var(') || isCssFontKeyword(raw)) {
+  if (!raw || isCssFontExpression(raw)) {
     return false;
   }
   const cleaned = unquoteFontFamily(raw);
@@ -260,7 +260,7 @@ export function isFontFamilyInstalled(families: readonly string[], value: string
 
 export function familyHasUsableGlyphs(family: string): boolean {
   const raw = family.trim();
-  if (!raw || isFontFamilyStack(raw) || raw.startsWith('var(') || isCssFontKeyword(raw)) {
+  if (!raw || isCssFontExpression(raw)) {
     return true;
   }
   if (isBlockedFontFamilyName(raw)) return false;
