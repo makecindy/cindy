@@ -45,6 +45,23 @@ interface UserInfoSectionProps {
   onOpenUpdateNotice?: () => void;
 }
 
+function OrganizationBadge({ name, logo }: { name: string; logo: string | null }) {
+  const [failed, setFailed] = useState(false);
+  return (
+    <span
+      title={name}
+      aria-hidden="true"
+      className="absolute -bottom-0.5 -left-0.5 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-foreground text-background ring-2 ring-sidebar"
+    >
+      {logo && !failed ? (
+        <img src={logo} alt="" className="h-full w-full rounded-full object-cover" onError={() => setFailed(true)} />
+      ) : (
+        <Building2 size={10} strokeWidth={2.25} />
+      )}
+    </span>
+  );
+}
+
 function AccountMenuAvatar({ account }: { account: DesktopSavedAccount }) {
   const [imageFailed, setImageFailed] = useState(false);
   const imageUrl = account.kind === 'org' ? account.orgLogoUrl : account.avatarUrl;
@@ -103,11 +120,15 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
 
   const isLocal = mode === 'local';
   const displayName = user?.name ?? (isLocal ? t('settings.userProfile.local.name') : '');
-  const moreLabel = t('sidebar.user.moreLabel', { name: displayName });
+  const organization = user?.membershipKind === 'org'
+    ? user.orgName?.trim() || t('settings.providers.xd.organization')
+    : null;
+  const identity = organization && organization !== displayName ? `${organization} · ${displayName}` : displayName;
+  const moreLabel = t('sidebar.user.moreLabel', { name: identity });
   const avatarUrl = user?.avatar ?? null;
   useEffect(() => {
     setAvatarError(false);
-  }, [avatarUrl]);
+  }, [avatarUrl, accountsOwnerKey]);
 
   useEffect(() => {
     accountsLoadGenerationRef.current += 1;
@@ -120,6 +141,9 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
 
   if (!user && !isLocal) return null;
 
+  const organizationBadge = organization && user ? (
+    <OrganizationBadge key={user.orgLogoUrl} name={organization} logo={user.orgLogoUrl} />
+  ) : null;
   const initial = displayName.charAt(0).toUpperCase();
   const showNotSignedInGlyph = !user && isLocal;
   const appDisplayVersion = window.electronAPI.appDisplayVersion;
@@ -426,6 +450,7 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
                       )}
                     </div>
                   )}
+                  {organizationBadge}
                   {isCanary && (
                     <span
                       aria-label={t('sidebar.user.canaryBadge')}
@@ -501,6 +526,7 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
                   )}
                 </div>
               )}
+              {organizationBadge}
               {isCanary && (
                 <span
                   aria-label={t('sidebar.user.canaryBadge')}
@@ -523,7 +549,7 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
               )}
             >
               <p className="truncate text-14 font-semibold leading-[1.286] text-[var(--sidebar-user-card-text)]">
-                {displayName}
+                {identity}
               </p>
               <p
                 className="flex min-w-0 items-center gap-1 text-10 leading-[1.3] text-[var(--sidebar-user-card-text)]"
