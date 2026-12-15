@@ -1,11 +1,15 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import { app } from 'electron';
 import { MacGpuCapture, macGpuCaptureEnabled } from '../macGpuCapture';
 
-vi.mock('electron', () => ({ sharedTexture: { importSharedTexture: vi.fn() } }));
+vi.mock('electron', () => ({
+  app: { isHardwareAccelerationEnabled: vi.fn(() => true) },
+  sharedTexture: { importSharedTexture: vi.fn() },
+}));
 vi.mock('../../logger', () => ({ createLogger: () => ({ info: vi.fn() }) }));
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
-function setup() {
+function setup(adaptive = false) {
   const session = {};
   const surface = { owner: {}, handle: Buffer.alloc(8), change: 0.25, width: 1920, height: 1080 };
   const source = {
@@ -26,13 +30,68 @@ function setup() {
   const current = vi.fn(() => true);
   const target = { isDestroyed: vi.fn(() => false), mainFrame: {} } as unknown as Electron.WebContents;
   const owner = new MacGpuCapture({
-    target, current, display: '42', excluded: [51, 62], fps: 60, edge: 2560,
+    target, current, display: '42', excluded: [51, 62], fps: 60, edge: 2560, adaptive,
   }, source, textures as unknown as Electron.SharedTexture);
   return { current, source, owner, surface, textures, released, imported, session, target };
 }
 
-it('restricts native textures to enabled Mac sessions with GPU acceleration', () => {
+it('coalesces tiny background updates and delivers their final surface even after the producer goes idle', async () => {
+  vi.useFakeTimers();
+  const { owner, surface, released, source, textures, session } = setup(true);
+  await owner.frame(true);
+  released[0]();
+  await vi.advanceTimersByTimeAsync(1200);
+  surface.change = 0.001;
+  expect(await owner.frame(false)).toHaveProperty('textureId');
+  released[1]();
+  for (let i = 0; i < 3; i++) {
+    await vi.advanceTimersByTimeAsync(17);
+    expect(await owner.frame(false)).toEqual({ unchanged: true, cursor: null });
+  }
+  expect(textures.sendSharedTexture).toHaveBeenCalledTimes(2);
+  expect(source.release).toHaveBeenCalledTimes(5);
+  await vi.advanceTimersByTimeAsync(17);
+  surface.change = 0;
+  expect(await owner.frame(false)).toMatchObject({ change: 0.003, textureId: expect.any(String) });
+  expect(source.next).toHaveBeenLastCalledWith(session, true, 17);
+  released[2]();
+  source.next.mockResolvedValueOnce(null);
+  expect(await owner.frame(false)).toMatchObject({ unchanged: true });
+  expect(source.next).toHaveBeenLastCalledWith(session, false, 17);
+  owner.stop();
+});
+
+it.each(['input', 'keyframe', 'motion', 'manual'])('keeps immediate updates for %s', async (reason) => {
+  vi.useFakeTimers();
+  const { owner, surface, source, released, session } = setup(reason !== 'manual');
+  await owner.frame(true);
+  released[0]();
+  await vi.advanceTimersByTimeAsync(1200);
+  surface.change = 0.001;
+  await owner.frame(false);
+  released[1]();
+  if (reason !== 'manual') {
+    await vi.advanceTimersByTimeAsync(17);
+    expect(await owner.frame(false)).toMatchObject({ unchanged: true });
+  }
+  if (reason === 'input') owner.noteActivity();
+  if (reason === 'motion') surface.change = 0.5;
+  await vi.advanceTimersByTimeAsync(17);
+  expect(await owner.frame(reason === 'keyframe')).toHaveProperty('textureId');
+  expect(source.next).toHaveBeenLastCalledWith(session, reason === 'input' || reason === 'keyframe', 17);
+  released[2]();
+  owner.stop();
+});
+
+it('defaults to native textures on accelerated Apple silicon only and honors the override', () => {
   const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin');
+  const arch = vi.spyOn(process, 'arch', 'get').mockReturnValue('arm64');
+  expect(macGpuCaptureEnabled({})).toBe(true);
+  vi.mocked(app.isHardwareAccelerationEnabled).mockReturnValueOnce(false);
+  expect(macGpuCaptureEnabled({})).toBe(false);
+  expect(macGpuCaptureEnabled({ XDT_REMOTE_DESKTOP_MAC_GPU_CAPTURE: '0' })).toBe(false);
+  arch.mockReturnValue('x64');
+  expect(macGpuCaptureEnabled({})).toBe(false);
   const enabled = { XDT_REMOTE_DESKTOP_MAC_GPU_CAPTURE: '1' };
   expect(macGpuCaptureEnabled(enabled)).toBe(true);
   expect(macGpuCaptureEnabled({ XDT_REMOTE_DESKTOP_MAC_GPU_CAPTURE: '0' })).toBe(false);

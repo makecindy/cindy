@@ -2699,6 +2699,7 @@ export function registerRemoteDesktopIpc(
         throwIpcError('PERMISSION_DENIED', 'Invalid desktop host input');
       try {
         remoteDesktop.input(lease, sequence, events, unordered === true);
+        if (process.platform === 'darwin') nativeCapture.noteInput();
       } catch (error) {
         if (error instanceof Error && error.message === 'DESKTOP_VIEW_ONLY') return;
         throwIpcError('PERMISSION_DENIED', 'Desktop input rejected');

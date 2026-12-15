@@ -5,12 +5,14 @@ import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import type { NativeTextureFrame, NativeUnchangedFrame } from '../../shared/remoteDesktop';
+import { DESKTOP_MOTION } from '../../shared/remoteDesktopQuality';
 import { createLogger } from '../logger';
 
 const log = createLogger('remote-desktop:mac-gpu');
 const requireNative = createRequire(import.meta.url);
 const MAX_IN_FLIGHT = 3;
 const SURFACE_DEADLINE_MS = 160;
+const IDLE_FRAME_MS = 1000 / 15;
 
 interface MacSurface {
   handle: Buffer;
@@ -32,13 +34,15 @@ export interface MacGpuOptions {
   edge: number;
   excluded: number[];
   cursorHelper?: string;
+  adaptive?: boolean;
   current(): boolean;
 }
 
 export function macGpuCaptureEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return process.platform === 'darwin' && env.XDT_REMOTE_DESKTOP_MAC_GPU_CAPTURE === '1' &&
+  const mode = env.XDT_REMOTE_DESKTOP_MAC_GPU_CAPTURE;
+  return process.platform === 'darwin' && (mode === '1' || (mode === undefined && process.arch === 'arm64')) &&
     env.XDT_DISABLE_HARDWARE_ACCELERATION !== '1' &&
-    typeof sharedTexture?.importSharedTexture === 'function';
+    typeof sharedTexture?.importSharedTexture === 'function' && app.isHardwareAccelerationEnabled?.() !== false;
 }
 
 function loadMacScreen(): MacScreen {
@@ -99,6 +103,9 @@ export class MacGpuCapture {
   private readonly cursor?: ReturnType<typeof openCursor>;
   private closed = false;
   private first = true;
+  private activeUntil = 0;
+  private lastSentAt = -Infinity;
+  private deferredChange = 0;
   private inFlight = 0;
   private wakeReader?: () => void;
 
@@ -115,6 +122,10 @@ export class MacGpuCapture {
       source.close(this.session);
       throw error;
     }
+  }
+
+  noteActivity(): void {
+    this.activeUntil = performance.now() + DESKTOP_MOTION.stillAfterMs;
   }
 
   stop(): void {
@@ -148,9 +159,11 @@ export class MacGpuCapture {
       if (this.closed || !current() || target.isDestroyed()) return null;
     }
     const cursor = this.cursor?.read() ?? null;
-    const frame = await this.source.next(this.session, keyframe, this.first ? 1500 : Math.ceil(1000 / fps));
+    const now = performance.now();
+    const flush = this.deferredChange > 0 && (now < this.activeUntil || now - this.lastSentAt >= IDLE_FRAME_MS);
+    const frame = await this.source.next(this.session, keyframe || flush, this.first ? 1500 : Math.ceil(1000 / fps));
     if (!frame) {
-      if (this.first || keyframe) throw new Error('DESKTOP_GPU_MISSING_FRAME');
+      if (this.first || keyframe || flush) throw new Error('DESKTOP_GPU_MISSING_FRAME');
       return this.closed || !current() ? null : { unchanged: true, cursor };
     }
     this.inFlight++;
@@ -166,7 +179,18 @@ export class MacGpuCapture {
       release();
       return null;
     }
-    const { width, height, change } = frame;
+    const { width, height } = frame;
+    const change = Math.min(1, frame.change + this.deferredChange);
+    const arrivedAt = performance.now();
+    if (this.first || frame.change > DESKTOP_MOTION.changedShare) this.noteActivity();
+    if (this.options.adaptive && !keyframe && !flush && arrivedAt >= this.activeUntil &&
+        arrivedAt - this.lastSentAt < IDLE_FRAME_MS && change > 0 && change <= DESKTOP_MOTION.changedShare) {
+      this.deferredChange = change;
+      release();
+      return { unchanged: true, cursor };
+    }
+    this.deferredChange = 0;
+    this.lastSentAt = arrivedAt;
     const textureId = randomUUID();
     let imported: Electron.SharedTextureImported;
     try {
