@@ -1,7 +1,8 @@
-import { builtInSkillsRoot, resolveBuiltInSkillsRoot, sharedBuiltInSkillsRoot } from '../maker-host/built-in-skill-activation';
+import { builtInSkillsRoot, resolveBuiltInSkillsRoot, sharedBuiltInSkillsRoot, validActiveBundle } from '../maker-host/built-in-skill-activation';
 import { CINDY_BUILT_IN_SKILL_NAMES } from '../../shared/cindyBuiltInSkills';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { getAppDataDir, getUserDataDir, isIsolatedUserDataDir } from '../userDataPath';
 import { createLogger } from '../logger';
@@ -31,14 +32,42 @@ export function skillActivationKey(source: string): string {
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
+function realDirectoryPath(source: string): string {
+  try { return fs.realpathSync.native(source); }
+  catch { return path.resolve(source); }
+}
+
+function isolatedFormalSkillPaths(): string[] {
+  if (!isIsolatedUserDataDir(getUserDataDir())) return [];
+  const normalize = (source: string) => process.platform === 'win32' ? source.toLowerCase() : source;
+  const shared = normalize(realDirectoryPath(sharedBuiltInSkillsRoot(getAppDataDir())));
+  const home = os.homedir();
+  const paths: string[] = [];
+  for (const config of ['.claude', '.agents']) {
+    for (const name of CINDY_BUILT_IN_SKILL_NAMES) {
+      const alias = path.join(home, config, 'skills', name);
+      let target: string;
+      try { target = normalize(fs.realpathSync.native(alias)); } catch { continue; }
+      const relative = path.relative(shared, target).split(path.sep);
+      if ((relative.length === 1 && relative[0] === name) ||
+        (relative.length === 3 && relative[0] === '.versions' && validActiveBundle(relative[1]) && relative[2] === name)) {
+        paths.push(alias, target);
+      }
+    }
+  }
+  return paths;
+}
+
 function currentActivationPreferences(value: SkillActivationPreferences): SkillActivationPreferences {
   const profile = getUserDataDir();
   if (!isIsolatedUserDataDir(profile)) return value;
   const normalize = (source: string) => process.platform === 'win32' ? path.resolve(source).toLowerCase() : path.resolve(source);
-  const legacyKeys = new Map(CINDY_BUILT_IN_SKILL_NAMES.map((name) => [
-    normalize(path.join(sharedBuiltInSkillsRoot(getAppDataDir()), name)),
+  const shared = sharedBuiltInSkillsRoot(getAppDataDir());
+  const legacyRoots = [...new Set([shared, realDirectoryPath(shared)])];
+  const legacyKeys = new Map(CINDY_BUILT_IN_SKILL_NAMES.flatMap((name) => legacyRoots.map((legacyRoot) => [
+    normalize(path.join(legacyRoot, name)),
     skillActivationKey(path.join(builtInSkillsRoot(profile), '.active', name)),
-  ]));
+  ] as const)));
   const currentKey = (source: string) => legacyKeys.get(normalize(source)) ?? source;
   const remap = <T>(record: Record<string, T> | undefined): Record<string, T> => {
     const result: Record<string, T> = {};
@@ -80,7 +109,8 @@ const store = createOverrideSettingsFile<SkillActivationPreferences>({
 export function readDisabledSkillPaths(descriptors?: readonly BuiltInSkillDescriptor[]): readonly string[] {
   store.invalidateIfChanged();
   const value = currentActivationPreferences(store.read());
-  if (value.disabledPaths.length === 0) return [];
+  const suppressed = isolatedFormalSkillPaths();
+  if (value.disabledPaths.length === 0) return suppressed;
   const disabledSet = new Set(value.disabledPaths);
   const paths = value.disabledPaths.flatMap((source) => [source,
     ...(value.discoveryPaths?.[source] ?? []).filter((alias) => {
@@ -102,12 +132,13 @@ export function readDisabledSkillPaths(descriptors?: readonly BuiltInSkillDescri
       }
     }
   }
-  return [...new Set(paths)];
+  return [...new Set([...paths, ...suppressed])];
 }
 
 export function readDisabledSkillPathsForListing(): readonly string[] {
   store.invalidateIfChanged();
-  return [...currentActivationPreferences(store.read()).disabledPaths];
+  return [...new Set([...currentActivationPreferences(store.read()).disabledPaths,
+    ...isolatedFormalSkillPaths().map(skillActivationKey)])];
 }
 
 export function isCindySkillEnabled(source: string): boolean {

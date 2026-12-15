@@ -2,13 +2,15 @@ import { configureAppDataDir, configureUserDataDir } from '../../userDataPath';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-skill-preferences-')));
 configureAppDataDir(root);
 configureUserDataDir(root);
 vi.mock('electron', () => ({ app: { getPath: () => root } }));
 vi.mock('../../logger', () => ({ createLogger: () => ({ info: vi.fn(), warn: vi.fn() }) }));
+beforeEach(() => { vi.spyOn(os, 'homedir').mockReturnValue(path.join(root, 'fixture-home')); });
+afterEach(() => { vi.restoreAllMocks(); });
 beforeAll(async () => {
   const bundledRoot = path.join(root, 'bundled');
   for (const name of ['cindy-skill-creator', 'learn', 'cindy-plugin-creator', 'cindy-theme-creator']) {
@@ -27,18 +29,28 @@ beforeAll(async () => {
 afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
 
 describe('Skill activation preferences', () => {
-  it.each(['directory', 'linked-directory'])('preserves old isolated built-in disabled intent through private bundle upgrade and explicit reenable (%s)', async (layout) => {
+  it.each(['directory', 'linked-directory', 'linked-app-data', 'linked-shared-root'])('preserves old isolated built-in disabled intent through private bundle upgrade and explicit reenable (%s)', async (layout) => {
     const profile = path.join(root, `old-isolated-profile-${layout}`);
     if (layout === 'linked-directory') {
       const physical = path.join(root, 'physical-old-isolated-profile');
       fs.mkdirSync(physical);
       fs.symlinkSync(physical, profile, process.platform === 'win32' ? 'junction' : 'dir');
     }
+    let appDataDir = root;
+    if (layout === 'linked-app-data') {
+      const physical = path.join(root, 'physical-app-data');
+      fs.mkdirSync(physical);
+      appDataDir = path.join(root, 'linked-app-data');
+      fs.symlinkSync(physical, appDataDir, process.platform === 'win32' ? 'junction' : 'dir');
+    } else if (layout === 'linked-shared-root') {
+      appDataDir = path.join(root, 'shared-root-app-data');
+    }
+    configureAppDataDir(appDataDir);
     configureUserDataDir(profile);
     const builtIns = await import('../../maker-host/built-in-skills');
     const prefs = await import('../activationPreferences');
     const options = {
-      userDataDir: profile, appDataDir: root, homeDir: path.join(root, 'fixture-home'), bundledRoot: path.join(root, 'bundled'),
+      userDataDir: profile, appDataDir, homeDir: path.join(root, 'fixture-home'), bundledRoot: path.join(root, 'bundled'),
       withSharedMutation: async <T>(_names: readonly string[], operation: () => Promise<T>) => operation(),
       replaceDirectoryEntryAtomically: async (replacement: string, destination: string) => {
         const previous = fs.readlinkSync(destination);
@@ -52,6 +64,12 @@ describe('Skill activation preferences', () => {
     };
     try {
       const old = await builtIns.prepareBuiltInSkills(options);
+      if (layout === 'linked-shared-root') {
+        const shared = path.join(appDataDir, 'Cindy', 'shared-system-skills');
+        const physical = path.join(root, 'physical-shared-root');
+        fs.renameSync(shared, physical);
+        fs.symlinkSync(physical, shared, process.platform === 'win32' ? 'junction' : 'dir');
+      }
       for (const descriptor of old.descriptors) await prefs.setCindySkillEnabled(descriptor.absolutePath, false);
       configureUserDataDir(profile, { isolated: true });
       const prepared = await builtIns.prepareBuiltInSkills(options);
@@ -73,6 +91,70 @@ describe('Skill activation preferences', () => {
       expect(prefs.isCindyLearnSkillEnabledForListing(prepared.descriptors)).toBe(true);
       expect(prefs.isCindyLearnSkillEnabledForCommandListing()).toBe(true);
     } finally {
+      configureAppDataDir(root);
+      configureUserDataDir(root);
+    }
+  });
+
+  it('suppresses preserved formal global links in isolated runtime overrides without disabling user copies', async () => {
+    const profile = path.join(root, 'global-link-isolation');
+    const homeDir = path.join(root, 'global-link-home');
+    const project = path.join(root, 'global-link-project');
+    fs.mkdirSync(path.join(project, '.git'), { recursive: true });
+    const homeSpy = vi.spyOn(os, 'homedir').mockReturnValue(homeDir);
+    configureUserDataDir(profile);
+    const builtIns = await import('../../maker-host/built-in-skills');
+    const prefs = await import('../activationPreferences');
+    try {
+      const formal = builtIns.builtInSkillDescriptors(profile, root).find((skill) => skill.name === 'learn')!;
+      const aliases = ['.claude', '.agents'].map((dir) => path.join(homeDir, dir, 'skills', 'learn'));
+      for (const alias of aliases) {
+        fs.mkdirSync(path.dirname(alias), { recursive: true });
+        fs.symlinkSync(formal.absolutePath, alias, process.platform === 'win32' ? 'junction' : 'dir');
+      }
+      const userCopy = path.join(homeDir, '.claude', 'skills', 'cindy-skill-creator');
+      fs.mkdirSync(userCopy);
+      fs.writeFileSync(path.join(userCopy, 'SKILL.md'), '---\nname: user-copy\ndescription: Synthetic user copy\n---\n');
+      const originalTargets = aliases.map((alias) => fs.readlinkSync(alias));
+      await prefs.setCindySkillEnabled(formal.absolutePath, false);
+      configureUserDataDir(profile, { isolated: true });
+      const prepared = await builtIns.prepareBuiltInSkills({
+        userDataDir: profile, appDataDir: root, homeDir, bundledRoot: path.join(root, 'bundled'),
+        withSharedMutation: async (_names, operation) => operation(),
+      });
+      const learn = prepared.descriptors.find((skill) => skill.name === 'learn')!;
+      expect(prefs.isCindySkillEnabled(learn.absolutePath)).toBe(false);
+      const { scanClaudeRuntimeSkills } = await import('../../../../../../packages/maker-core/src/agents/claude-code/customization-scanner');
+      const { claudeDisabledSkillOverrides, filterDisabledSkillEntries } = await import('../../../../../../packages/maker-core/src/agents/shared/skill-activation');
+      const listed = await scanClaudeRuntimeSkills(project, path.join(homeDir, '.claude'));
+      expect(listed.items.some((item) => item.name === 'learn')).toBe(true);
+      const disabled = () => prefs.readDisabledSkillPaths(prepared.descriptors);
+      expect(claudeDisabledSkillOverrides(listed.items, disabled())).toHaveProperty('learn', 'off');
+      const agentsEntry = path.join(aliases[1]!, 'SKILL.md');
+      expect(await filterDisabledSkillEntries([{ path: agentsEntry }], disabled())).toEqual([]);
+      await prefs.setCindySkillEnabled(learn.absolutePath, true);
+      expect(prefs.isCindySkillEnabled(learn.absolutePath)).toBe(true);
+      expect(claudeDisabledSkillOverrides(listed.items, disabled())).toHaveProperty('learn', 'off');
+      expect(claudeDisabledSkillOverrides(listed.items, disabled())).not.toHaveProperty('user-copy');
+      expect(prefs.readDisabledSkillPathsForListing()).toContain(prefs.skillActivationKey(aliases[0]!));
+      expect(aliases.map((alias) => fs.readlinkSync(alias))).toEqual(originalTargets);
+      const { buildSkillList } = await import('../skillListProjection');
+      const projected = buildSkillList({
+        projects: [], listed: { ...listed, items: [...listed.items] }, registryEntries: [],
+        managedSkillRoots: [profile], builtInSkills: prepared.descriptors,
+        disabledPaths: prefs.readDisabledSkillPathsForListing(), userDataDir: profile, appDataDir: root,
+      });
+      const formalIdentity = fs.realpathSync.native(formal.absolutePath);
+      expect(projected.skills.find((skill) => fs.realpathSync.native(skill.absolutePath) === formalIdentity)?.cindyEnabled).toBe(false);
+      const projectCopy = path.join(project, '.claude', 'skills', 'learn');
+      fs.mkdirSync(projectCopy, { recursive: true });
+      fs.writeFileSync(path.join(projectCopy, 'SKILL.md'), '---\nname: learn\ndescription: Synthetic project copy\n---\n');
+      const shadowed = await scanClaudeRuntimeSkills(project, path.join(homeDir, '.claude'));
+      expect(claudeDisabledSkillOverrides(shadowed.items, disabled())).not.toHaveProperty('learn');
+      configureUserDataDir(profile);
+      expect(prefs.readDisabledSkillPaths()).toEqual([]);
+    } finally {
+      homeSpy.mockRestore();
       configureUserDataDir(root);
     }
   });
