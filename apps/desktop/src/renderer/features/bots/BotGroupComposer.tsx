@@ -67,9 +67,16 @@ import {
   type BotGroupMention,
   type BotGroupQuoteDisplay,
   type BotGroupQuoteView,
+  type BotGroupSlowmodeScope,
   type ChatServerResult,
   type ChatServerApi,
 } from '../../../shared/botGroupChat';
+import {
+  formatBotGroupSlowmodeDuration,
+  recordBotGroupSlowmodeLimit,
+  recordBotGroupSlowmodeSent,
+  useBotGroupSlowmodeCooldown,
+} from './botGroupSlowmode';
 import { BotGroupQuotePreview } from './BotGroupQuote';
 import {
   botGroupAttachmentSignature,
@@ -177,6 +184,9 @@ export function BotGroupComposer({
   disabled = false,
   topicMode = false,
   canPostTopic = true,
+  slowmodeSeconds = 0,
+  slowmodeScope,
+  slowmodeSelfLastSentAt = null,
   planState = null,
   divisionSteps = false,
   allowMentionAll = true,
@@ -208,6 +218,9 @@ export function BotGroupComposer({
   disabled?: boolean;
   topicMode?: boolean;
   canPostTopic?: boolean;
+  slowmodeSeconds?: number;
+  slowmodeScope?: BotGroupSlowmodeScope;
+  slowmodeSelfLastSentAt?: number | null;
   planState?: BotGroupComposerPlanState | null;
   divisionSteps?: boolean;
   allowMentionAll?: boolean;
@@ -382,9 +395,16 @@ export function BotGroupComposer({
     if (topicMode && !thread && attachmentCount > previousAttachmentCount.current) setTopicComposerOpen(true);
     previousAttachmentCount.current = attachmentCount;
   }, [attachmentCount, thread, topicMode]);
+  const effectiveSlowmodeScope: BotGroupSlowmodeScope = slowmodeScope ?? (topicMode && !thread ? 'topic_post' : 'message');
+  const slowmodeCooldown = useBotGroupSlowmodeCooldown({
+    groupId,
+    scope: effectiveSlowmodeScope,
+    intervalSeconds: slowmodeSeconds,
+    selfLastSentAt: slowmodeSelfLastSentAt,
+  });
   const tooManyAttachments = attachmentCount > BOT_GROUP_ATTACHMENTS_MAX;
   const canSend =
-    !disabled && !voice.isBusy && (trimmed.length > 0 || attachmentCount > 0) && !tooLong && !tooManyAttachments && hasMembers;
+    !disabled && !voice.isBusy && !slowmodeCooldown.active && (trimmed.length > 0 || attachmentCount > 0) && !tooLong && !tooManyAttachments && hasMembers;
   const showStop = !voice.isBusy && !thread && canStop && running && trimmed.length === 0 && attachmentCount === 0;
 
   useEffect(() => {
@@ -480,7 +500,15 @@ export function BotGroupComposer({
         ...(prepared.length ? { attachments: toBotGroupAttachmentInputs(prepared) } : {}),
       });
       if (!isDataOwnerGenerationCurrent(owner) || !isDraftDiscardTokenCurrent(discardTokenRef.current)) return;
-      if (!result.ok) { fail(chatErrorKey(result.errorCode)); return; }
+      if (!result.ok) {
+        if (result.errorCode === 'SLOWMODE_LIMITED') {
+          const retryAt = result.retryAt ?? (result.retryAfterMs ? Date.now() + result.retryAfterMs : Date.now() + 5_000);
+          recordBotGroupSlowmodeLimit(groupId, result.slowmodeScope ?? 'message', retryAt);
+        }
+        fail(chatErrorKey(result.errorCode));
+        return;
+      }
+      recordBotGroupSlowmodeSent(groupId, 'message');
       const sentFiles = new Map(files.map(file => [file.id, file]));
       const keepFile = (file: AttachedFile) => {
         const sent = sentFiles.get(file.id);
@@ -598,6 +626,7 @@ export function BotGroupComposer({
       quote: sentQuote,
       files,
       attachmentScope,
+      slowmodeScope: effectiveSlowmodeScope,
       enqueueOperationId: attempt.enqueueOperationId,
       ...(attempt.editSource ? { editSource: attempt.editSource } : {}),
     });
@@ -704,13 +733,22 @@ export function BotGroupComposer({
     }
   };
 
+  const slowmodeHint = slowmodeCooldown.active
+    ? t(effectiveSlowmodeScope === 'topic_post' ? 'bots.groupChat.composer.slowmodeTopicCooldown' : 'bots.groupChat.composer.slowmodeCooldown', {
+        duration: formatBotGroupSlowmodeDuration(slowmodeCooldown.remainingSeconds, t),
+      })
+    : slowmodeSeconds > 0
+      ? t(effectiveSlowmodeScope === 'topic_post' ? 'bots.groupChat.composer.slowmodeTopicActive' : 'bots.groupChat.composer.slowmodeActive', {
+          duration: formatBotGroupSlowmodeDuration(slowmodeSeconds, t),
+        })
+      : null;
   const hint = !hasMembers
     ? t('bots.groupChat.composer.noMembers')
     : tooLong
       ? t('bots.groupChat.composer.tooLong', { max: BOT_GROUP_MESSAGE_MAX_CHARS })
       : tooManyAttachments
         ? t('bots.groupChat.composer.tooManyAttachments', { max: BOT_GROUP_ATTACHMENTS_MAX })
-        : null;
+        : slowmodeHint;
   const actionLabel = showStop
     ? t('bots.groupChat.composer.stop')
     : thread ? t('bots.groupChat.server.sendReply') : t('bots.send');
@@ -802,7 +840,7 @@ export function BotGroupComposer({
   if (!topicComposerExpanded) {
     return (
       <div data-bot-group-composer className={BOT_GROUP_COMPOSER_DOCK}>
-        <div className={cn(BOT_GROUP_COMPOSER_COLUMN, 'flex items-center justify-start')}>
+        <div className={cn(BOT_GROUP_COMPOSER_COLUMN, 'flex items-center justify-start gap-3')}>
           <button
             type="button"
             data-testid="bot-group-new-topic-button"
@@ -813,6 +851,11 @@ export function BotGroupComposer({
             <Plus size={15} strokeWidth={2.2} aria-hidden />
             <span>{t('bots.groupChat.composer.newTopic')}</span>
           </button>
+          {slowmodeHint ? (
+            <span data-testid="bot-group-slowmode-hint" className="min-w-0 truncate text-12 tabular-nums text-[var(--text-tertiary)]" aria-live="polite">
+              {slowmodeHint}
+            </span>
+          ) : null}
         </div>
       </div>
     );
@@ -1018,7 +1061,7 @@ export function BotGroupComposer({
               </DropdownMenu>
               {footerStart?.(sending)}
               {groupMask && !thread && conversationKind !== 'direct' && <GroupMaskIndicator groupId={groupId} onTakeOver={() => textareaRef.current?.focus()} />}
-              <span className="min-w-0 truncate text-12 text-[var(--text-tertiary)]" aria-live="polite">
+              <span data-testid={slowmodeHint && hint === slowmodeHint ? 'bot-group-slowmode-hint' : undefined} className="min-w-0 truncate text-12 tabular-nums text-[var(--text-tertiary)]" aria-live="polite">
                 {hint}
               </span>
             </div>

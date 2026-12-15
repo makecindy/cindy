@@ -976,6 +976,80 @@ describe('createChannelModelGroupOverloadFallback', () => {
     }
   });
 
+  it('rebuilds Antigravity after an executor missing-tool-step error up to twice and falls over in model groups after exhaustion', () => {
+    const agyProvider = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const executorStepError = {
+      reason: 'acp-request-failed',
+      message: 'ACP session/prompt failed (-32603): agent executor error: expected tool step at index 250, got CORTEX_STEP_TYPE_UNSPECIFIED',
+      providerId: agyProvider,
+    };
+
+    expect(extractChannelTurnErrorSignals(executorStepError).errorStatus).toBeUndefined();
+    expect(requiresAcpTransientRuntimeRebuild(executorStepError)).toBe(true);
+    expect(requiresAcpTransientRuntimeRebuild({ ...executorStepError, providerId: 'acp-plugin:grok-acp:grok' })).toBe(false);
+
+    const unbind = bindImRuntimeFixture({ interruptedTurnsResume: () => true });
+    try {
+      expect(isAcpTransientRetryableChannelError(executorStepError)).toBe(true);
+      expect(decideChannelFallbackRecovery({
+        errorData: executorStepError,
+        sameSourceAttempt: 0,
+        hasOutput: false,
+        hasRecoverableSessionContext: true,
+        hadInTurnOverloadRetry: false,
+        canSwitchAccount: false,
+        modelGroupAutoSwitch: false,
+        botFallback: false,
+        random: () => 0.5,
+      })).toMatchObject({ action: 'retry-same-source', attempt: 1, maxAttempts: 2, forceContinuation: true });
+      expect(decideChannelFallbackRecovery({
+        errorData: executorStepError,
+        sameSourceAttempt: 1,
+        hasOutput: false,
+        hasRecoverableSessionContext: true,
+        hadInTurnOverloadRetry: false,
+        canSwitchAccount: false,
+        modelGroupAutoSwitch: false,
+        botFallback: false,
+        random: () => 0.5,
+      })).toMatchObject({ action: 'retry-same-source', attempt: 2, maxAttempts: 2, forceContinuation: true });
+      expect(decideChannelFallbackRecovery({
+        errorData: executorStepError,
+        sameSourceAttempt: 2,
+        hasOutput: false,
+        hasRecoverableSessionContext: true,
+        hadInTurnOverloadRetry: false,
+        canSwitchAccount: false,
+        modelGroupAutoSwitch: false,
+        botFallback: false,
+        random: () => 0.5,
+      })).toEqual({ action: 'stop' });
+      expect(decideChannelFallbackRecovery({
+        errorData: executorStepError,
+        sameSourceAttempt: 0,
+        hasOutput: false,
+        hasRecoverableSessionContext: false,
+        hadInTurnOverloadRetry: false,
+        canSwitchAccount: false,
+        modelGroupAutoSwitch: false,
+        botFallback: false,
+        random: () => 0.5,
+      })).toEqual({ action: 'stop' });
+      expect(decideChannelFallbackRecovery({
+        errorData: executorStepError,
+        sameSourceAttempt: 2,
+        hasOutput: true,
+        hadInTurnOverloadRetry: false,
+        canSwitchAccount: false,
+        modelGroupAutoSwitch: true,
+        botFallback: false,
+        random: () => 0.5,
+      })).toMatchObject({ action: 'switch-model-group', forceContinuation: true, cause: 'failed' });
+    } finally {
+      unbind();
+    }
+  });
+
   it('retries upstream-server-error on the same source twice before switching model group in IM channels', () => {
     const errorData = {
       reason: 'upstream-server-error',

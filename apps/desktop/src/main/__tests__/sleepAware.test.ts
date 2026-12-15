@@ -846,4 +846,29 @@ describe('sleep-aware chronological replay', () => {
     expect(bounces).toBe(147);
     expect(h.log.mock.calls.filter(([message, fields]) => message === 'state changed' && fields.reason === 'unlock').length).toBeGreaterThan(0);
   });
+
+  it('tracks real OS suspend and resume timestamps independently of shadow mode for gap classification', () => {
+    const off = harness('linux');
+    expect(off.tracker.didSystemSuspendSince(0)).toBeUndefined();
+
+    const h = harness('darwin', 'shadow');
+    const t0 = h.getNow();
+    expect(h.tracker.didSystemSuspendSince(t0)).toBe(false);
+
+    h.jump(45_000);
+    expect(h.tracker.didSystemSuspendSince(t0)).toBe(false);
+
+    const beforeSuspend = h.getNow();
+    h.emit('suspend');
+    expect(h.tracker.didSystemSuspendSince(beforeSuspend)).toBe(true);
+
+    h.jump(60_000);
+    h.emit('resume');
+    const afterResume = h.getNow();
+    expect(h.tracker.didSystemSuspendSince(beforeSuspend)).toBe(true);
+
+    h.advance(SLEEP_WAKE_STABLE_MS);
+    expect(h.tracker.getState()).toBe('awake');
+    expect(h.tracker.didSystemSuspendSince(afterResume + 1)).toBe(false);
+  });
 });

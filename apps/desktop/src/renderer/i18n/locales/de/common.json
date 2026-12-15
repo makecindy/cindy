@@ -14267,7 +14267,11 @@
         "removeTopicTitle": "Thementitel entfernen",
         "topicPostManagersOnly": "Nur Gruppenbesitzer und Admins können neue Themen starten. Öffne ein vorhandenes Thema, um mitzudiskutieren.",
         "newTopic": "Neues Thema",
-        "closeNewTopic": "Eingabefeld schließen"
+        "closeNewTopic": "Eingabefeld schließen",
+        "slowmodeActive": "Langsamer Modus: 1 Nachricht alle {{duration}}",
+        "slowmodeTopicActive": "Langsamer Modus: 1 neues Thema alle {{duration}}",
+        "slowmodeCooldown": "Langsamer Modus · noch {{duration}} bis zum Senden",
+        "slowmodeTopicCooldown": "Langsamer Modus · noch {{duration}} bis zum neuen Thema"
       },
       "outbox": {
         "sending": "Wird gesendet…",
@@ -14309,7 +14313,14 @@
         "deleteMessage": "Löschen",
         "deleteMessageTitle": "Diese Nachricht löschen?",
         "deleteMessageHint": "Die Nachricht wird für alle Mitglieder in der Gruppe entfernt.",
-        "deleteMessageFailed": "Nachricht konnte nicht gelöscht werden."
+        "deleteMessageFailed": "Nachricht konnte nicht gelöscht werden.",
+        "lockTopic": "Thema sperren",
+        "unlockTopic": "Thema entsperren",
+        "lockTopicFailed": "Sperrstatus des Themas konnte nicht aktualisiert werden.",
+        "chatModeSwitchedToTopic": "Ab hier gilt der Themenmodus",
+        "chatModeSwitchedToStandard": "Ab hier gilt wieder der Standardchat",
+        "chatModeSwitchedToTopicBy": "{{name}} hat den Themenmodus aktiviert · neue Nachrichten erscheinen als Themen",
+        "chatModeSwitchedToStandardBy": "{{name}} hat zum Standardchat gewechselt"
       },
       "notice": {
         "memberJoined": "{{name}} ist der Gruppe beigetreten",
@@ -14443,7 +14454,10 @@
         "topicPostForbidden": "Nur Gruppenbesitzer und Admins können neue Themen erstellen.",
         "threadShareForbidden": "Im Themenmodus können Antworten nicht in den Hauptverlauf geteilt werden.",
         "topicRootDeleted": "Dieses Thema wurde gelöscht. Neue Antworten sind nicht mehr möglich.",
-        "messageDeleteForbidden": "Du kannst diese Nachricht nicht löschen."
+        "messageDeleteForbidden": "Du kannst diese Nachricht nicht löschen.",
+        "slowmodeLimited": "Der langsame Modus ist aktiv. Warte die Abkühlzeit ab.",
+        "topicLocked": "Dieses Thema ist gesperrt und akzeptiert keine neuen Antworten.",
+        "topicLockForbidden": "Nur Gruppeninhaber oder Admins können Themen sperren oder entsperren."
       },
       "organizer": "Organisator",
       "plan": {
@@ -14937,7 +14951,17 @@
           "transferLeaveLabel": "Neue Gruppenleitung",
           "transferLeaveConfirm": "Übertragen und verlassen",
           "transferLeaveRowHint": "Inhaberschaft in einem Schritt übertragen und verlassen",
-          "hideQuiet": "Nur aus meiner Liste ausblenden"
+          "hideQuiet": "Nur aus meiner Liste ausblenden",
+          "slowmodeOff": "Aus",
+          "slowmodeSeconds": "{{count}} Sek.",
+          "slowmodeMinutes": "{{count}} Min.",
+          "slowmodeHours": "{{count}} Std.",
+          "messageSlowmode": "Langsamer Modus",
+          "messageSlowmodeHint": "Mindestwartezeit zwischen Nachrichten für Mitglieder. Gruppeninhaber, Admins und Freunde sind ausgenommen.",
+          "topicPostSlowmode": "Intervall für neue Themen",
+          "topicPostSlowmodeHint": "Mindestwartezeit zwischen neuen Themen für Mitglieder. Gruppeninhaber, Admins und Freunde sind ausgenommen.",
+          "topicReplySlowmode": "Intervall für Themenantworten",
+          "topicReplySlowmodeHint": "Mindestwartezeit zwischen Antworten in Themen für Mitglieder. Gruppeninhaber, Admins und Freunde sind ausgenommen."
         },
         "edit": {
           "bannerTitle": "Nachricht bearbeiten",
@@ -14999,7 +15023,9 @@
       "topicCard": {
         "replyTopic": "Auf Thema antworten",
         "expand": "Erweitern",
-        "collapse": "Einklappen"
+        "collapse": "Einklappen",
+        "lockedBadge": "Gesperrt",
+        "viewTopic": "Thema ansehen"
       }
     },
     "joined": {
@@ -18791,6 +18817,7 @@
       "sharedTurnBusy": "Deine Nachricht wurde nicht gesendet. Der Computer, auf dem der Agent läuft, bearbeitet noch die vorherige Nachricht. Versuche es gleich noch einmal.",
       "sharedTurnStopped": "Deine Nachricht wurde nicht gesendet. Der Computer, auf dem der Agent läuft, hat sie vor dem Senden gestoppt.",
       "acpPluginUpdateInterrupted": "Das Engine-Plugin wurde für ein Update angehalten und diese Antwort unterbrochen. Nach dem Neustart kannst du in dieser Aufgabe fortfahren.",
+      "acpExecutorStepInterrupted": "Die Plugin-Engine ist auf einen internen Ausführungsstatusfehler gestoßen und hat diese Antwort unterbrochen. Versuche es erneut oder fahre in dieser Aufgabe fort, um einen neuen Engine-Prozess zu starten.",
       "byokModelRelayRevoked": "Die Berechtigung zur Nutzung der BYOK-Modelle des Unternehmens ist nicht mehr gültig. Prüfe, ob du weiterhin Zugriff hast, und versuche es dann erneut.",
       "byokPluginBindingRemoved": "Dein Administrator hat diese Plugin-Engine für das Modell deaktiviert. Wähle ein anderes Modell, um fortzufahren.",
       "acpModelNotOffered": "Beim Start bot die Plugin-Engine das ausgewählte Modell nicht an.",
@@ -21762,6 +21789,12 @@
       "infoGit": "Entfernt nur saubere gemergte oder gepushte ungenutzte Worktrees. Aktive Aufgaben und lokale Änderungen bleiben geschützt.",
       "infoMacOsNote": "Unter macOS APFS sind Größen aufgrund geteilter Blöcke Obergrenzen.",
       "loadingTip": "Worktree-Speicher wird geprüft…",
+      "notChecked": "Nicht geprüft",
+      "nextBatch": "Nächste Gruppe",
+      "cleanBatch": "Diese Gruppe bereinigen",
+      "retryScanLater": "Diese Prüfung wurde nicht fortgesetzt. Später erneut versuchen.",
+      "measurementProgress": "In dieser Gruppe erfasst {{measured}}/{{total}}",
+      "notCounted": "Nicht erfasst",
       "notMeasured": "Nicht geschätzt",
       "lastMeasured": "Zuletzt geschätzt {{time}}",
       "diskLowSummary": "Freier Speicher: {{free}} ({{percent}} %)",
@@ -24321,7 +24354,7 @@
     "newTaskTeam": {
       "plannerTitle": "Neue Aufgabe · Team zusammenstellen",
       "lead": "Lead",
-      "writeToLead": "An Lead schreiben",
+      "writeToLead": "Erste Nachricht schreiben",
       "createTogether": "Mit der ersten Nachricht werden Aufgabe und Team erstellt",
       "members": "Mitglieder im Team: {{names}}",
       "sendAndEnable": "Senden und Zusammenarbeit starten",
@@ -24448,6 +24481,7 @@
         },
         "blank": "Leeres Team",
         "modified": "Ungespeichert",
+        "adjustedForThisRun": "Nur dieses Mal",
         "restore": "Gespeichertes Team wiederherstellen",
         "removeConfirmTitle": "Gespeichertes Team entfernen?",
         "removeConfirmBody": "„{{name}}“ wird aus den gespeicherten Teams entfernt. Bereits erstellte Teams und ihre Mitglieder bleiben erhalten.",
@@ -24488,9 +24522,9 @@
       "limitsUnavailable": "Die Teamgrenze ist nicht verfügbar.",
       "applyHardLimit": "Dies würde das Limit von {{count}} Mitgliedern überschreiten. Füge sie einzeln hinzu, wenn noch Platz ist, oder archiviere bestehende Mitglieder.",
       "hardLimit": "Teamgrenze erreicht ({{count}}).",
-      "hardLimitWithResolution": "Das Team hat {{active}} Mitglieder. Das Limit liegt bei {{limit}}. Archiviere ein Mitglied oder erhöhe das Limit in den Einstellungen.",
-      "reachesHardLimit": "Mit diesen Mitgliedern erreichst du das Limit von {{count}}.",
-      "overHardLimit": "Du kannst noch {{available}} hinzufügen. Entferne {{excess}} aus diesem Entwurf. Archiviere ein Mitglied oder erhöhe das Limit in den Einstellungen.",
+      "hardLimitWithResolution": "Das Teamlimit von {{limit}} ist erreicht. Das Team hat derzeit {{active}} Mitglieder. Archiviere ein Mitglied oder erhöhe das Limit in den Einstellungen.",
+      "reachesHardLimit": "Mit diesen Mitgliedern erreichst du das Limit von {{count}}. Wenn du mehr Mitglieder brauchst, erhöhe das Limit in den Einstellungen.",
+      "overHardLimit": "Mit diesen Mitgliedern würdest du das Limit von {{limit}} überschreiten. Du kannst noch {{available}} hinzufügen. Entferne {{excess}} aus dem Entwurf, archiviere ein Mitglied oder erhöhe das Limit in den Einstellungen.",
       "submitDeviceOffline": "{{name}} ist offline",
       "submitDeviceNeedsUpdate": "{{name}} benötigt ein Update",
       "lead": "Lead · {{name}}",
@@ -24655,7 +24689,7 @@
       "from": "Branch erstellen von",
       "fromSuffix": "(änderbar)",
       "splitWarning": "Ein neuer Branch beginnt beim neuesten Commit auf {{branch}}. Nicht committete Änderungen des Leads werden nicht übernommen. Spätere Änderungen bleiben bis zum Merge getrennt.",
-      "dialogue": "Die aktuelle Aufgabe hat kein Projekt, daher kann kein Worktree erstellt werden. Der Worker arbeitet in {{directory}}.",
+      "dialogue": "Die aktuelle Aufgabe hat kein Projekt, daher kann kein Worktree erstellt werden.",
       "notGit": "Dieses Verzeichnis ist kein Git-Repository, daher kann kein Worktree erstellt werden. Der Worker arbeitet in {{directory}}.",
       "emptyRepo": "Dieses Repository hat noch keine Commits, daher kann kein Worktree erstellt werden. Der Worker arbeitet in {{directory}}.",
       "detachedHead": "Detached HEAD · {{sha}}",
@@ -27823,6 +27857,7 @@
       "allowCredits": "Nach Verbrauch des Kontingents mit Credits fortfahren",
       "poolCreditsNote": "Kontogruppen nutzen credits nach ihren eigenen Regeln. Das lässt sich hier nicht separat einstellen.",
       "useSource": "Diese Route {{name}} verwenden lassen",
+      "sourceOffAlignmentHint": "Neue Aufgaben überspringen diese Quelle. Bestehende Aufgaben bleiben bis zur Angleichung, solange die Quelle verfügbar ist.",
       "sourceOffHint": "Wenn ausgeschaltet, nutzen neue Aufgaben sie nicht mehr. Aufgaben, die sie gerade nutzen, werden nicht unterbrochen und wechseln ab ihrer nächsten Nachricht automatisch zu einer anderen Quelle.",
       "sourceOffHintNoAlternative": "Gerade kann keine andere Quelle übernehmen. Wenn ausgeschaltet, nutzen Aufgaben, die sie verwenden, sie vorerst weiter und wechseln automatisch, sobald eine andere Quelle verfügbar ist; neue Aufgaben nutzen das Modell, das du ursprünglich gewählt hast.",
       "try": {
@@ -28106,6 +28141,8 @@
     "useExistingFolder": "Vorhandenen Ordner verwenden",
     "createNamedFolder": "{{name}} erstellen",
     "checkLocationFailed": "Der Speicherort konnte nicht geprüft werden. Bitte erneut versuchen.",
+    "chooseImportParent": "Übergeordneten Ordner wählen",
+    "thisImport": "Für diesen Import ausgewählt",
     "automaticMain": "Voraussichtlicher Speicherort. Gibt es den Ordner bereits, hängt Cindy -2, -3 usw. an.",
     "source_local": "Lokaler Ordner",
     "sourceShort_local": "Lokaler Ordner",

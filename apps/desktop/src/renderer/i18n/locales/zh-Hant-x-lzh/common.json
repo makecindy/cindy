@@ -14198,7 +14198,11 @@
         "removeTopicTitle": "去題名",
         "topicPostManagersOnly": "唯群長與管事可啟新題，可入既有之題與議。",
         "newTopic": "新啟一題",
-        "closeNewTopic": "斂此撰框"
+        "closeNewTopic": "斂此撰框",
+        "slowmodeActive": "緩發：每 {{duration}} 發一言",
+        "slowmodeTopicActive": "緩發：每 {{duration}} 啟一題",
+        "slowmodeCooldown": "緩發 · 尚須 {{duration}} 方可發言",
+        "slowmodeTopicCooldown": "緩發 · 尚須 {{duration}} 方可啟新題"
       },
       "outbox": {
         "sending": "方遣…",
@@ -14240,7 +14244,14 @@
         "deleteMessage": "刪去",
         "deleteMessageTitle": "刪去此言？",
         "deleteMessageHint": "刪後合群皆不見此言。",
-        "deleteMessageFailed": "刪言未果。"
+        "deleteMessageFailed": "刪言未果。",
+        "lockTopic": "封此話題",
+        "unlockTopic": "啟此話題",
+        "lockTopicFailed": "封啟話題未果。",
+        "chatModeSwitchedToTopic": "自此始行話題之制",
+        "chatModeSwitchedToStandard": "自此復歸常言",
+        "chatModeSwitchedToTopicBy": "{{name}} 啟話題之式 · 嗣後新言以話題陳列",
+        "chatModeSwitchedToStandardBy": "{{name}} 復歸常言"
       },
       "notice": {
         "memberJoined": "{{name}}入群議",
@@ -14374,7 +14385,10 @@
         "topicPostForbidden": "唯群長與管事可啟新題。",
         "threadShareForbidden": "既為話題之制，不可復貼回主堂。",
         "topicRootDeleted": "原題已刪，不可續言。",
-        "messageDeleteForbidden": "無權刪此一言。"
+        "messageDeleteForbidden": "無權刪此一言。",
+        "slowmodeLimited": "緩發之制已啟，須俟冷卻畢再發。",
+        "topicLocked": "此話題已封，不可復答。",
+        "topicLockForbidden": "唯群主與執事可封啟話題。"
       },
       "organizer": "主事",
       "plan": {
@@ -14868,7 +14882,17 @@
           "transferLeaveLabel": "將群主讓渡予",
           "transferLeaveConfirm": "讓渡並退出",
           "transferLeaveRowHint": "擇新群主一步讓渡並退出",
-          "hideQuiet": "僅自吾錄隱去"
+          "hideQuiet": "僅自吾錄隱去",
+          "slowmodeOff": "停用",
+          "slowmodeSeconds": "{{count}} 秒",
+          "slowmodeMinutes": "{{count}} 分",
+          "slowmodeHours": "{{count}} 時",
+          "messageSlowmode": "緩發間隔",
+          "messageSlowmodeHint": "限常員連發之最小間隔；群主、執事與同伴不在此限。",
+          "topicPostSlowmode": "啟新題間隔",
+          "topicPostSlowmodeHint": "限常員立新話題之最小間隔；群主、執事與同伴不在此限。",
+          "topicReplySlowmode": "題內答覆間隔",
+          "topicReplySlowmodeHint": "限常員話題內連答之最小間隔；群主、執事與同伴不在此限。"
         },
         "edit": {
           "bannerTitle": "改訂此言",
@@ -14930,7 +14954,9 @@
       "topicCard": {
         "replyTopic": "續議此題",
         "expand": "展閱",
-        "collapse": "收卷"
+        "collapse": "收卷",
+        "lockedBadge": "已封",
+        "viewTopic": "觀此話題"
       }
     },
     "joined": {
@@ -18717,6 +18743,7 @@
       "sharedTurnBusy": "此信未發：行 Agent 之機尚理前信。請稍候再試。",
       "sharedTurnStopped": "此信未發：行 Agent 之機於發前止之。",
       "acpPluginUpdateInterrupted": "引擎法器因更新而止，本輪中斷。重啟後，可於原任務續行。",
+      "acpExecutorStepInterrupted": "法器引擎內部執行狀態有異，本輪回覆中斷。於此差事重試或續行，Cindy 自當重建引擎程序。",
       "byokModelRelayRevoked": "企業 BYOK 模型呼叫之授權已失效。請察尚有呼叫之權，而後再試。",
       "byokPluginBindingRemoved": "管理員已停用此模型之法器引擎。另擇模型以繼續。",
       "acpModelNotOffered": "上次啟動，法器引擎未備所選模型。",
@@ -21626,6 +21653,12 @@
       "infoGit": "僅清已合或已推且無改動之閒置副本，不動未歸檔或有本機改動之差事。",
       "infoMacOsNote": "macOS APFS 共享區塊下所占為上限之估。",
       "loadingTip": "方稽 worktree 所占…",
+      "notChecked": "未查",
+      "nextBatch": "次批",
+      "cleanBatch": "清此批",
+      "retryScanLater": "此批未查，稍後再試。",
+      "measurementProgress": "此批已計 {{measured}}/{{total}}",
+      "notCounted": "未計",
       "notMeasured": "未計",
       "lastMeasured": "前次計於 {{time}}",
       "diskLowSummary": "磁碟餘 {{free}}（{{percent}}%）",
@@ -24183,7 +24216,7 @@
     "newTaskTeam": {
       "plannerTitle": "新立差事 · 團隊編排",
       "lead": "Lead",
-      "writeToLead": "致 Lead",
+      "writeToLead": "撰首條消息",
       "createTogether": "首言既發，差事與團隊同建",
       "recheckTeam": "差事之機已更，先核團隊成員之設。",
       "recheckMember": "請核此成員在差事之機上的設定。",
@@ -24306,6 +24339,7 @@
         },
         "blank": "空白團隊",
         "modified": "有改未存",
+        "adjustedForThisRun": "僅此番調整",
         "restore": "復所存團隊之舊",
         "removeConfirmTitle": "移常用團隊乎？",
         "removeConfirmBody": "「{{name}}」將移出常用團隊，已立之團隊與成員無礙。",
@@ -24346,9 +24380,9 @@
       "limitsUnavailable": "暫不可知人數之限。",
       "applyHardLimit": "用之將逾 {{count}} 人之限。有餘額則逐一增之，或先歸檔舊員以騰其位。",
       "hardLimit": "已至 {{count}} 員之限。",
-      "hardLimitWithResolution": "今有 {{active}} 員，以 {{limit}} 員為限。可歸檔一員，或於設定中調高其限。",
-      "reachesHardLimit": "既添，則至 {{count}} 員之限。",
-      "overHardLimit": "尚可添 {{available}} 員，請減 {{excess}} 員。可歸檔一員，或於設定中調高其限。",
+      "hardLimitWithResolution": "已至 {{limit}} 員之限，今有 {{active}} 員。可歸檔一員，或於設定中調高其限。",
+      "reachesHardLimit": "既添，則至 {{count}} 員之限。若欲添員，可於設定中調高其限。",
+      "overHardLimit": "若添則逾 {{limit}} 員之限。尚可添 {{available}} 員，請減 {{excess}} 員。可歸檔一員，或於設定中調高其限。",
       "submitDeviceOffline": "{{name}} 已離線",
       "submitDeviceNeedsUpdate": "{{name}} 須更新",
       "lead": "Lead · {{name}}",
@@ -24512,7 +24546,7 @@
       "from": "自",
       "fromSuffix": "立之（可易）",
       "splitWarning": "將自 {{branch}} 最新之提交立新分支。Lead 未提交之變更不隨之往，此後雙方變更互不相見，須再合併。",
-      "dialogue": "今之差事未指定案，無從新立 worktree。Worker 將於 {{directory}} 作業。",
+      "dialogue": "今之差事未指定案，無從新立 worktree。",
       "notGit": "此目錄非 Git 儲存庫，無從新立 worktree。Worker 將於 {{directory}} 作業。",
       "emptyRepo": "儲存庫尚無任何提交，無從新立 worktree。Worker 將於 {{directory}} 作業。",
       "detachedHead": "分離 HEAD · {{sha}}",
@@ -27655,6 +27689,7 @@
       "allowCredits": "額盡則以 credits 續之",
       "poolCreditsNote": "帳號組循組規使用 credits，此處不可另設",
       "useSource": "令此路用 {{name}}",
+      "sourceOffAlignmentHint": "閉則新事不用；舊事待調齊而換。源不可用，則仍自換。",
       "sourceOffHint": "閉之，則新差事不復用之；正用之差事不中輟，自下一言起自易他源。",
       "sourceOffHintNoAlternative": "今無他源可代之。閉之，則正用之差事姑仍用之，待他源可用乃自易之；新差事用君初擇之模型。",
       "try": {
@@ -27936,6 +27971,8 @@
     "useExistingFolder": "用既有目錄",
     "createNamedFolder": "新建 {{name}}",
     "checkLocationFailed": "未能查此處，請重試。",
+    "chooseImportParent": "擇上層目錄",
+    "thisImport": "此次匯入所擇",
     "automaticMain": "擬建於此。若已有同名目錄，則於名末依次綴 -2、-3 等。",
     "source_local": "本機資料夾",
     "sourceShort_local": "本機資料夾",

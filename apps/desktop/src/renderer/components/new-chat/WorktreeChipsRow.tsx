@@ -1424,6 +1424,7 @@ export function BranchWorktreeChip({
 
   const capsuleTooltipText = (() => {
     if (!branchOnly && clutter.showRedDot && clutter.summary) {
+      if (clutter.summary.countsPartial) return t('newChat.workspaceCleanup.entrySuggestTitle');
       return t('newChat.workspaceCleanup.capsuleRedDotTooltip', {
         branches: clutter.summary.localBranchCount,
         worktrees: clutter.summary.idleWorktreeCount,

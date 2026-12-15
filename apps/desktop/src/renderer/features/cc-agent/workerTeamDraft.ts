@@ -40,7 +40,7 @@ export interface WorkerTeamExistingMember {
   agentDeviceId?: string;
   providerId?: string;
   modelId?: string;
-  modelLabel?: string;
+  modelGroupRouteName?: string;
   effort?: string | null;
   projectLabel?: string;
   projectPath?: string;

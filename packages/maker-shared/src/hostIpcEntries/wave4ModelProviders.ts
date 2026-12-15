@@ -32,6 +32,25 @@ const connection: HostIpcSchema = { type: 'oneOf', variants: [
       requestPath: { type: 'string', optional: true } } },
   } },
 ] };
+const text = { ...id, maxLength: 512 };
+const optionalText = { ...text, optional: true };
+const flag = { type: 'boolean', optional: true } as const;
+const switchRequest = {
+  type: 'object', properties: {
+    sessionId: text, providerGroupExhausted: flag, excludeCurrentModel: flag,
+    offer: { type: 'object', properties: {
+      selection: { type: 'object', properties: {
+        type: { type: 'string', enum: ['route'] }, id: text, deviceId: optionalText,
+      } },
+      agentKind: { type: 'string', enum: ['cc', 'codex', 'pi', 'acp'] },
+      providerId: text, model: text, agentDeviceId: optionalText, accountId: optionalText,
+      groupName: { type: 'string' }, modelName: { type: 'string' }, sourceName: { type: 'string' },
+      fromLabel: { type: 'string', optional: true },
+      crossEngine: { type: 'boolean' }, crossLocation: flag, effort: { type: 'string', optional: true },
+      fastMode: { type: 'oneOf', optional: true, variants: [{ type: 'boolean' }, { type: 'string', enum: ['ultrafast'] }] },
+    } },
+  },
+} as const;
 const local = {
   contractVersion: 1, audience: ['local'], access: 'write', nativeOnly: true, documentScope: 'connection',
   sender: 'trusted-app-renderer', result: json,
@@ -43,11 +62,21 @@ export const WAVE4_MODEL_PROVIDERS_IPC: readonly HostIpcEntry[] = [
   { ...local, channel: 'maker:provider:import:local-edit', params: [id, json] },
   { ...local, channel: 'maker:provider:import:local-scan', params: [] },
   { ...local, channel: 'maker:provider:import:preview', params: [id, { ...id, optional: true, nullable: true, encodeUndefinedAsNull: true }] },
+  { ...local, channel: 'maker:provider:models-auto-refresh', params: [
+    { type: 'string', enum: ['providers-open', 'model-selector-open', 'network-restored'] },
+  ] },
   { ...local, channel: 'maker:provider:models-fetch', params: [
     { type: 'object', properties: { ...catalog, savedProviderId: { ...id, optional: true } } },
   ] },
+  { ...local, channel: 'maker:provider:models-rediscover', params: [id] },
+  { ...local, channel: 'maker:provider:models-refresh', params: [
+    { type: 'string', enum: ['xd', 'anthropic', 'openai', 'xai'] },
+  ] },
   { ...local, channel: 'maker:provider:test-connection', params: [connection] },
   { ...local, channel: 'maker:sync-provider-model-memory', ipcKind: 'event', params: [json], result: { type: 'void' } },
+  { ...local, channel: 'model-access:rotate', params: [] },
+  { ...local, channel: 'model-groups:apply-switch-offer', params: [switchRequest],
+    result: { type: 'string', enum: ['switched', 'stale', 'failed'] } },
   { ...local, channel: 'provider-share:set-received-note', params: [
     { type: 'object', properties: { dataOwnerId: { ...id, maxLength: 512 }, ownerGeneration: { type: 'number', integer: true } } },
     { ...id, maxLength: 128 }, { type: 'string', maxLength: 10000 },
