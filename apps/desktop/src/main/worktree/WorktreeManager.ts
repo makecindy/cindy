@@ -78,6 +78,7 @@ import {
   recordBackgroundCheckoutFailure,
 } from './backgroundCheckoutFailure';
 import { physicalWorktreeKey, withWorktreeResourceLock } from './resourceLock';
+import { canRetryLongPathCheckout, restoreMissingLongPaths } from './longPathCheckout';
 import { withCheckoutQueue, withMultiboxHeavyOpQueue, withRepoWorktreeQueue } from './worktreeConcurrency';
 import {
   acquireWorktreeRuntimeLease,
@@ -1284,6 +1285,52 @@ export async function awaitBackgroundCheckout(sessionId: string): Promise<void> 
   await activeBackgroundCheckouts.get(sessionId)?.done;
 }
 
+async function retryLongPathCheckout(
+  meta: WorktreeMeta,
+  signal: AbortSignal | undefined,
+  options: { assertWriteAllowed?: () => void },
+): Promise<boolean> {
+  const owner = store.captureOwnerStamp();
+  if (meta.ownerStamp && meta.ownerStamp.dataOwnerId !== owner.dataOwnerId) return false;
+  const assertCurrent = () => {
+    signal?.throwIfAborted();
+    options.assertWriteAllowed?.();
+    const current = store.captureOwnerStamp();
+    if (current.dataOwnerId !== owner.dataOwnerId || current.ownerGeneration !== owner.ownerGeneration) {
+      throw new Error('Worktree owner changed before background checkout retry');
+    }
+  };
+  return withWorktreeResourceLock(meta.path, async () => {
+    const latest = readAfterWait(meta.sessionId, options);
+    if (!latest || latest.generation !== meta.generation || latest.path !== meta.path || latest.branch !== meta.branch
+      || latest.baseRepo !== meta.baseRepo || latest.ownerStamp?.dataOwnerId !== meta.ownerStamp?.dataOwnerId) return false;
+    if (!latest.backgroundCheckoutPending) return true;
+    if (!canRetryLongPathCheckout(latest, getBackgroundCheckoutFailure(meta.sessionId))) return false;
+    const lease = await acquireWorktreeRuntimeLease('checkout:' + meta.sessionId, meta.path, assertCurrent);
+    if (!lease) return false;
+    let release = true;
+    try {
+      const restored = await withCheckoutQueue(() => restoreMissingLongPaths(latest, {
+        signal, assertBeforeSpawn: assertCurrent, onSpawn: pid => recordWorktreeRuntimeLeaseChild(lease, pid),
+      }), signal);
+      if (!restored) return false;
+      assertCurrent();
+      const next = { ...latest };
+      delete next.backgroundCheckoutPending;
+      await store.set(meta.sessionId, next, assertCurrent, {
+        owner, expectedGeneration: meta.generation, syncDb: false, assertWriteAllowed: assertCurrent,
+      });
+      clearBackgroundCheckoutFailure(meta.sessionId);
+      return true;
+    } catch (error) {
+      if (error instanceof GitExecError && error.cleanupUnconfirmed) release = false;
+      throw error;
+    } finally {
+      if (release) await releaseWorktreeRuntimeLease(lease);
+    }
+  }, signal, assertCurrent);
+}
+
 export async function ensureBackgroundCheckoutReady(
   sessionId: string,
   signal?: AbortSignal,
@@ -1293,8 +1340,11 @@ export async function ensureBackgroundCheckoutReady(
   const active = activeBackgroundCheckouts.get(sessionId);
   if (!active) {
     const priorFailure = getBackgroundCheckoutFailure(sessionId);
+    const meta = readAfterWait(sessionId, readOptions);
+    if (meta?.backgroundCheckoutPending && meta.sessionId === sessionId && canRetryLongPathCheckout(meta, priorFailure)
+      && await retryLongPathCheckout(meta, signal, readOptions)) return;
     if (priorFailure) throw priorFailure;
-    if (readAfterWait(sessionId, readOptions)?.backgroundCheckoutPending) {
+    if (meta?.backgroundCheckoutPending) {
       throw new Error(
         `Worktree background checkout for session ${sessionId} did not complete; refusing to run against an incomplete tree`,
       );

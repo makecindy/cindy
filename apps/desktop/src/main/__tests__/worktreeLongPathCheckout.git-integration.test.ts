@@ -1,0 +1,105 @@
+import { execFile } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { app } from 'electron';
+import { getBranchName } from '../../shared/managedWorktreeBranches';
+import { MANAGED_WORKTREE_DIR_NAME } from '../../shared/managedWorktreePaths';
+import { _resetInMemoryBackgroundCheckoutStateForTests, ensureBackgroundCheckoutReady } from '../worktree/WorktreeManager';
+import { recordBackgroundCheckoutFailure } from '../worktree/backgroundCheckoutFailure';
+import { GitExecError } from '../worktree/gitExec';
+import type { WorktreeMeta } from '../worktree/types';
+
+const registry = vi.hoisted(() => new Map<string, WorktreeMeta>());
+vi.mock('../worktree/worktreeStore', () => ({
+  get: (id: string) => registry.get(id),
+  captureOwnerStamp: () => ({ dataOwnerId: 'active', ownerGeneration: 1 }),
+  set: async (id: string, meta: WorktreeMeta) => { registry.set(id, meta); },
+}));
+vi.mock('../worktree/runtimeLeases', () => ({
+  acquireWorktreeRuntimeLease: async () => ({}),
+  recordWorktreeRuntimeLeaseChild: vi.fn(),
+  releaseWorktreeRuntimeLease: vi.fn(),
+}));
+
+const exec = promisify(execFile);
+const id = 'retry-long-path';
+const longFile = ['source', 'a'.repeat(112), 'b'.repeat(112), 'file with space.txt'].join('/');
+let root: string;
+let tree: string;
+const git = (cwd: string, ...args: string[]) => exec('git', ['-c', 'core.longpaths=true', ...args], { cwd, windowsHide: true });
+
+beforeEach(async () => {
+  for (const key of Object.keys(process.env)) {
+    if (key.startsWith('GIT_')) vi.stubEnv(key, undefined);
+  }
+  vi.stubEnv('GIT_CONFIG_GLOBAL', os.devNull);
+  vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
+  root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-checkout-')));
+  vi.spyOn(app, 'getPath').mockReturnValue(root);
+  const name = 'retry';
+  const branch = getBranchName(name);
+  tree = path.join(root, MANAGED_WORKTREE_DIR_NAME, name);
+  await git(root, 'init', '-b', 'main');
+  await fs.mkdir(path.dirname(path.join(root, longFile)), { recursive: true });
+  await fs.writeFile(path.join(root, longFile), 'missing contents');
+  await fs.writeFile(path.join(root, 'short.txt'), 'original');
+  await git(root, 'add', '--', longFile, 'short.txt');
+  await git(root, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-m', 'fixture');
+  await git(root, 'worktree', 'add', '--no-checkout', '-b', branch, tree, 'HEAD');
+  await git(tree, 'read-tree', 'HEAD');
+  await git(tree, 'checkout-index', '-u', '--', 'short.txt');
+  await fs.writeFile(path.join(tree, 'short.txt'), 'my edits');
+  await fs.writeFile(path.join(tree, 'notes.txt'), 'untracked notes');
+  registry.set(id, {
+    sessionId: id, baseRepo: root, path: tree, name, branch, sourceBranch: 'main', generation: 'first',
+    createdAt: new Date().toISOString(), creationMs: 25, backgroundCheckoutPending: true,
+    ownerStamp: { dataOwnerId: 'active' },
+  });
+  vi.spyOn(os, 'platform').mockReturnValue('win32');
+});
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  registry.clear();
+  _resetInMemoryBackgroundCheckoutStateForTests();
+  if (root) await fs.rm(root, { force: true, recursive: true });
+});
+
+function checkoutFailure(stderr: string) {
+  return new GitExecError({
+    args: ['checkout', '--no-recurse-submodules', 'HEAD', '--', '.', ':(exclude).claude', ':(exclude).sivi'],
+    exitCode: 255, stdout: '', stderr,
+  });
+}
+
+it.each(['cached', 'restart'])('repairs only the never-written long file after %s failure', async (mode) => {
+  if (mode === 'cached') recordBackgroundCheckoutFailure(id, checkoutFailure('error: unable to create file ' + longFile + ': Filename too long'));
+  await Promise.all([ensureBackgroundCheckoutReady(id), ensureBackgroundCheckoutReady(id)]);
+  expect(await fs.readFile(path.join(tree, longFile), 'utf8')).toBe('missing contents');
+  expect(await fs.readFile(path.join(tree, 'short.txt'), 'utf8')).toBe('my edits');
+  expect(await fs.readFile(path.join(tree, 'notes.txt'), 'utf8')).toBe('untracked notes');
+  expect((await git(tree, 'diff', '--cached', '--name-only')).stdout).toBe('');
+  expect(registry.get(id)).not.toHaveProperty('backgroundCheckoutPending');
+  await expect(ensureBackgroundCheckoutReady(id)).resolves.toBeUndefined();
+});
+
+it.each(['staged', 'short deletion', 'deliberate deletion', 'unrelated error', 'different owner', 'different branch'])(
+  'leaves pending checkout alone for %s', async (reason) => {
+    if (reason === 'staged') await git(tree, 'add', '--', 'short.txt');
+    if (reason === 'short deletion') await fs.unlink(path.join(tree, 'short.txt'));
+    if (reason === 'deliberate deletion') {
+      await git(tree, 'checkout-index', '-u', '--', longFile);
+      await fs.unlink(path.join(tree, longFile));
+    }
+    if (reason === 'unrelated error') recordBackgroundCheckoutFailure(id, checkoutFailure('error: smudge filter failed'));
+    if (reason === 'different owner') registry.set(id, { ...registry.get(id)!, ownerStamp: { dataOwnerId: 'other' } });
+    if (reason === 'different branch') await git(tree, 'branch', '-m', 'different');
+    await expect(ensureBackgroundCheckoutReady(id)).rejects.toThrow(/did not complete|smudge filter failed/);
+    expect(registry.get(id)?.backgroundCheckoutPending).toBe(true);
+    await expect(fs.stat(path.join(tree, longFile))).rejects.toMatchObject({ code: 'ENOENT' });
+  },
+);
