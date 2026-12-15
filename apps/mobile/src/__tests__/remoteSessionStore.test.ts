@@ -8540,4 +8540,65 @@ describe('optimistic session attention suppression & maker:list-active Turn 2 sa
       vi.useRealTimers();
     }
   });
+
+  it('batches MAKER_EVENT_BATCH_CHANNEL notifications and merges teammate enrichment without clobbering live patches', () => {
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac Studio', [
+      session('s-live', {
+        title: 'Initial title',
+        createdAt: '2026-12-15T00:00:00Z',
+        updatedAt: '2026-12-15T00:00:00Z',
+      }),
+    ]);
+    const membershipEpoch = remoteSessionStore.captureDeviceSessionListMembershipEpoch('dev-1');
+    remoteSessionStore.applyRemotePush('dev-1', 'local-db:sessions:patched', {
+      sessionId: 's-live',
+      patch: { title: 'Live patched title', updatedAt: '2026-12-15T00:05:00Z' },
+    });
+    const applied = remoteSessionStore.applyDeviceTeammateTaskEnrichment(
+      'dev-1',
+      'Mac Studio',
+      [
+        session('s-live', {
+          title: 'Stale snapshot title',
+          createdAt: '2026-12-15T00:00:00Z',
+          updatedAt: '2026-12-15T00:00:00Z',
+          taskTeammate: { id: 'bot-1', name: 'Helper' },
+        }),
+        session('s-bot-task', {
+          title: 'Bot task',
+          source: 'bot',
+          companion: { id: 'bot-1', role: 'routine' },
+          createdAt: '2026-12-15T00:01:00Z',
+          updatedAt: '2026-12-15T00:01:00Z',
+          taskTeammate: { id: 'bot-1', name: 'Helper' },
+        }),
+      ],
+      undefined,
+      membershipEpoch,
+    );
+    expect(applied).toBe(true);
+    const mergedLive = remoteSessionStore.getSessions().find((row) => row.id === 's-live');
+    expect(mergedLive?.title).toBe('Live patched title');
+    expect(mergedLive?.taskTeammate).toEqual({ id: 'bot-1', name: 'Helper' });
+    const botTask = remoteSessionStore.getSessions().find((row) => row.id === 's-bot-task');
+    expect(botTask?.taskTeammate).toEqual({ id: 'bot-1', name: 'Helper' });
+
+    remoteSessionStore.setMessages('s-live', []);
+    const sub = vi.fn();
+    const off = remoteSessionStore.subscribe(sub);
+    try {
+      remoteSessionStore.applyRemotePush('dev-1', MAKER_EVENT_BATCH_CHANNEL, {
+        sessionId: 's-live',
+        events: [
+          { sessionId: 's-live', persistId: 'p-1', event: { type: 'text', data: { text: 'one', isFinal: true } } },
+          { sessionId: 's-live', persistId: 'p-2', event: { type: 'text', data: { text: 'two', isFinal: true } } },
+          { sessionId: 's-live', persistId: 'p-3', event: { type: 'text', data: { text: 'three', isFinal: true } } },
+        ],
+      });
+      expect(sub).toHaveBeenCalledTimes(1);
+      expect(remoteSessionStore.getMessages('s-live')).toHaveLength(3);
+    } finally {
+      off();
+    }
+  });
 });

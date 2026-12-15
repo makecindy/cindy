@@ -168,4 +168,41 @@ describe('remotePathVerdict', () => {
     expect(peekRemotePathVerdict('dev2', '/w', '/w/a.ts')).toBeUndefined();
     expect(peekRemotePathVerdict('dev1', '/w2', '/w/a.ts')).toBeUndefined();
   });
+
+  it('backs off repeated unknown failures exponentially and dispatches keyed listeners only for their own key', async () => {
+    vi.useFakeTimers();
+    try {
+      const failing = vi.fn(async (): Promise<RemotePathStatResult> => {
+        throw new Error('offline');
+      });
+      const keyA = remotePathVerdictKey('dev', '/w', '/w/a.ts');
+      const keyB = remotePathVerdictKey('dev', '/w', '/w/b.ts');
+      const seenA: string[] = [];
+      const seenB: string[] = [];
+      const offA = subscribeRemotePathVerdictChange((key) => seenA.push(key), keyA);
+      const offB = subscribeRemotePathVerdictChange((key) => seenB.push(key), keyB);
+
+      await verifyRemotePathCached('dev', '/w', '/w/a.ts', failing);
+      expect(seenA).toEqual([keyA]);
+      expect(seenB).toEqual([]);
+      expect(failing).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(30_001);
+      await verifyRemotePathCached('dev', '/w', '/w/a.ts', failing);
+      expect(failing).toHaveBeenCalledTimes(2);
+
+      await vi.advanceTimersByTimeAsync(30_001);
+      await verifyRemotePathCached('dev', '/w', '/w/a.ts', failing);
+      expect(failing).toHaveBeenCalledTimes(2);
+
+      await vi.advanceTimersByTimeAsync(30_000);
+      await verifyRemotePathCached('dev', '/w', '/w/a.ts', statOf('file'));
+      expect(peekRemotePathVerdict('dev', '/w', '/w/a.ts')).toBe('file');
+      expect(seenB).toEqual([]);
+      offA();
+      offB();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

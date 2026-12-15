@@ -758,6 +758,7 @@ type InvokeAttempt =
 export class DeviceLinkClient {
   private readonly stallDiagnostics = new StallDiagnostics(message => this.log.info(message));
   private readonly receivedDiagnosticBytes = new WeakMap<Envelope, number>();
+  private readonly receivedPayloadBytes = new WeakMap<Envelope, number>();
   private readonly receivedReadExpiresAt = new WeakMap<Envelope, number>();
   private readonly invokeScheduler = new InvokeScheduler((id) => {
     const peer = this.peerTransport.get(id);
@@ -2083,7 +2084,7 @@ export class DeviceLinkClient {
             allowClosedTargetTransport: options?.allowClosedTargetTransport === true,
           },
         );
-        this.reportInvokeMetric(wirePayload, env.payload as InvokeResultPayload);
+        this.reportInvokeMetric(wirePayload, env.payload as InvokeResultPayload, this.receivedPayloadBytes.get(env));
         decodeStarted = this.monotonicNow();
         const result = transfer
           ? await transfer.decode(env.payload as InvokeResultPayload, (timing) => this.reportInvokeDecode(wirePayload, timing))
@@ -2466,12 +2467,20 @@ export class DeviceLinkClient {
     return this.opts.invokeMetrics?.label?.(payload.channel, payload.args) ?? payload.channel;
   }
 
-  private reportInvokeMetric(payload: InvokePayload, result?: InvokeResultPayload): void {
+  private reportInvokeMetric(payload: InvokePayload, result?: InvokeResultPayload, knownBytes?: number): void {
     try {
       if (!this.opts.invokeMetrics?.enabled()) return;
       const channel = this.invokeMetricChannel(payload);
+      const payloadBytes = result === undefined
+        ? 0
+        : knownBytes ?? (
+          result.ok && result.result === null && typeof result.transfer?.gzipBase64 === 'string'
+            ? byteLength(JSON.stringify({ ...result, transfer: { ...result.transfer, gzipBase64: '' } }))
+              + result.transfer.gzipBase64.length
+            : byteLength(JSON.stringify(result))
+        );
       this.opts.invokeMetrics.record(result === undefined ? { channel, phase: 'sent' } : {
-        channel, phase: 'result', payloadBytes: byteLength(JSON.stringify(result)),
+        channel, phase: 'result', payloadBytes,
         notModified: result.ok && result.transfer?.notModified === true,
         gzip: result.ok && typeof result.transfer?.gzipBase64 === 'string',
         delta: result.ok && result.transfer?.delta !== undefined,
@@ -4119,14 +4128,6 @@ export class DeviceLinkClient {
       + ` request=${typeof env.id === 'string' ? env.id.slice(0, 8) : 'none'} kind=${env.kind}`
       + ` next=${stream.lastDeliveredSeq + 1} delivering=${stream.deliveringSeq ?? 'none'}`
       + ` ready=${stream.ready.size} assemblies=${stream.assemblies.size} bufferedBytes=${stream.bufferedBytes}`;
-    const isSkip = !meta.segment && (() => {
-      try {
-        return isTransportSkipPayload(decodeTransportJson(parsed.data));
-      } catch {
-        return false;
-      }
-    })();
-
     if (meta.seq <= stream.lastDeliveredSeq) {
       this.sendTransportAck(env.src, meta.streamId, stream.lastDeliveredSeq);
       return { handled: true };
@@ -4136,7 +4137,24 @@ export class DeviceLinkClient {
       this.sendTransportAck(env.src, meta.streamId, stream.lastDeliveredSeq);
       return { handled: true };
     }
-    if (stream.ready.has(meta.seq) && !isSkip) {
+
+    let decodedCache: { ok: true; value: unknown } | { ok: false } | null = null;
+    const decodeNonSegmentPayload = (): { ok: true; value: unknown } | { ok: false } => {
+      if (decodedCache !== null) return decodedCache;
+      try {
+        decodedCache = { ok: true, value: decodeTransportJson(parsed.data) };
+      } catch {
+        decodedCache = { ok: false };
+      }
+      return decodedCache;
+    };
+    const isSkipPayload = (): boolean => {
+      if (meta.segment) return false;
+      const decoded = decodeNonSegmentPayload();
+      return decoded.ok && isTransportSkipPayload(decoded.value);
+    };
+
+    if (stream.ready.has(meta.seq) && !isSkipPayload()) {
       this.sendTransportAck(env.src, meta.streamId, stream.lastDeliveredSeq);
       const result = this.drainTransportStream(env.src, meta.streamId, stream);
       return { handled: true, result };
@@ -4146,6 +4164,7 @@ export class DeviceLinkClient {
     if (!segment) {
       const bytes = byteLength(parsed.data);
       const existingAssembly = stream.assemblies.get(meta.seq);
+      const isSkip = (stream.ready.has(meta.seq) || existingAssembly) ? isSkipPayload() : false;
       if (isSkip) {
         this.removeReceiveEntry(stream, meta.seq);
       } else if (existingAssembly) {
@@ -4158,12 +4177,8 @@ export class DeviceLinkClient {
           && existingAssembly.src === env.src
           && existingAssembly.dst === env.dst
         ) {
-          try {
-            const decoded = decodeTransportJson(parsed.data);
-            allowErrorSupersede = isRecord(decoded) && decoded.ok === false;
-          } catch {
-            allowErrorSupersede = false;
-          }
+          const decoded = decodeNonSegmentPayload();
+          allowErrorSupersede = decoded.ok && isRecord(decoded.value) && decoded.value.ok === false;
         }
         if (allowErrorSupersede) {
           this.removeReceiveEntry(stream, meta.seq);
@@ -4180,15 +4195,15 @@ export class DeviceLinkClient {
         this.sendTransportAck(env.src, meta.streamId, stream.lastDeliveredSeq);
         return { handled: true };
       }
-      let decodedPayload: unknown;
-      try {
-        decodedPayload = decodeTransportJson(parsed.data);
-      } catch {
+      const decoded = decodeNonSegmentPayload();
+      if (!decoded.ok) {
         this.log.warn(`dropping invalid reliable payload seq=${meta.seq}`);
         return { handled: true };
       }
+      const decodedPayload = decoded.value;
+      const resolvedIsSkip = isSkip || isTransportSkipPayload(decodedPayload);
       const receivedAt = this.monotonicNow();
-      const readyDeadlineAt = isSkip
+      const readyDeadlineAt = resolvedIsSkip
         ? undefined
         : this.resolveInboundInvokeDeadlineAt(peer, env, meta, receivedAt);
       stream.ready.set(meta.seq, {
@@ -4340,7 +4355,10 @@ export class DeviceLinkClient {
           try {
             const payload = ready.hasDecoded ? ready.decodedPayload : decodeTransportJson(ready.json);
             logical = { ...ready.env, payload };
-            if (logical.kind === 'invoke-result') this.receivedDiagnosticBytes.set(logical, deliveredBytes);
+            if (logical.kind === 'invoke-result') {
+              this.receivedDiagnosticBytes.set(logical, deliveredBytes);
+              this.receivedPayloadBytes.set(logical, deliveredBytes);
+            }
             if (logical.kind === 'invoke' && ready.readyDeadlineAt !== undefined) {
               this.receivedReadExpiresAt.set(logical, ready.readyDeadlineAt);
             }

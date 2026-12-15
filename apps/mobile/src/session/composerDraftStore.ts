@@ -91,7 +91,9 @@ export async function readComposerDocumentDraft(sessionId: string): Promise<Comp
   try {
     const parsed = parseStoredComposerDocument(JSON.parse(stored));
     if (!parsed) return null;
+    documentDrafts.delete(normalizedSessionId);
     documentDrafts.set(normalizedSessionId, parsed);
+    trimMapCache(documentDrafts, pendingDocumentPersistTimers);
     return parsed;
   } catch {
     return null;
@@ -118,7 +120,9 @@ export async function readComposerDraft(sessionId: string): Promise<string | nul
   if (freshMemoryDraft !== undefined) return freshMemoryDraft;
   if (clearedDrafts.has(normalizedSessionId)) return null;
   if (!storedDraft) return null;
+  drafts.delete(normalizedSessionId);
   drafts.set(normalizedSessionId, storedDraft);
+  trimMapCache(drafts, pendingPersistTimers);
   return storedDraft;
 }
 
@@ -135,8 +139,10 @@ export function clearComposerDraft(sessionId: string): void {
   cancelPendingDocumentPersist(normalizedSessionId);
   drafts.delete(normalizedSessionId);
   clearedDrafts.add(normalizedSessionId);
+  trimSetCache(clearedDrafts);
   documentDrafts.delete(normalizedSessionId);
   clearedDocumentDrafts.add(normalizedSessionId);
+  trimSetCache(clearedDocumentDrafts);
   enqueueStorageOperation(normalizedSessionId, () => AsyncStorage.multiRemove([
     storageKeyForSession(normalizedSessionId),
     documentStorageKeyForSession(normalizedSessionId),

@@ -20,6 +20,7 @@ export function truncateQuoteText(text: string): string {
 
 const STORAGE_KEY_PREFIX = 'xdt.chatQuotes.v1';
 const PERSIST_DEBOUNCE_MS = 400;
+const MAX_CACHED_SESSIONS = 64;
 const EMPTY_QUOTES: readonly ChatQuote[] = Object.freeze([]);
 
 const quotesBySession = new Map<string, readonly ChatQuote[]>();
@@ -29,6 +30,24 @@ const hydratedSessions = new Set<string>();
 const listenersBySession = new Map<string, Set<() => void>>();
 const pendingPersistTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const pendingStorageOperations = new Map<string, Promise<void>>();
+
+function trimSessionMap<V>(map: Map<string, V>): void {
+  if (map.size <= MAX_CACHED_SESSIONS) return;
+  for (const key of [...map.keys()]) {
+    if (map.size <= MAX_CACHED_SESSIONS) break;
+    if (pendingPersistTimers.has(key) || listenersBySession.has(key)) continue;
+    map.delete(key);
+  }
+}
+
+function trimSessionSet(set: Set<string>): void {
+  if (set.size <= MAX_CACHED_SESSIONS) return;
+  for (const key of [...set]) {
+    if (set.size <= MAX_CACHED_SESSIONS) break;
+    if (pendingPersistTimers.has(key) || listenersBySession.has(key)) continue;
+    set.delete(key);
+  }
+}
 
 export function appendQuote(sessionId: string, quote: ChatQuote): void {
   const normalized = normalizeSessionId(sessionId);
@@ -105,6 +124,7 @@ export async function hydrateQuotes(sessionId: string): Promise<void> {
   const normalized = normalizeSessionId(sessionId);
   if (!normalized || hydratedSessions.has(normalized)) return;
   hydratedSessions.add(normalized);
+  trimSessionSet(hydratedSessions);
   if (quotesBySession.has(normalized) || clearedSessions.has(normalized)) return;
 
   const stored = await AsyncStorage.getItem(storageKeyForSession(normalized)).catch(() => null);
@@ -112,9 +132,13 @@ export async function hydrateQuotes(sessionId: string): Promise<void> {
   if (quotesBySession.has(normalized) || clearedSessions.has(normalized)) return;
   const parsed = parseStoredState(stored);
   if (parsed.quotes.length === 0) return;
+  quotesBySession.delete(normalized);
   quotesBySession.set(normalized, Object.freeze(parsed.quotes));
+  trimSessionMap(quotesBySession);
   if (parsed.orderedDraft) {
+    orderedDraftBySession.delete(normalized);
     orderedDraftBySession.set(normalized, Object.freeze(parsed.orderedDraft));
+    trimSessionMap(orderedDraftBySession);
   }
   notify(normalized);
 }
@@ -138,10 +162,15 @@ function setQuotesInternal(
   orderedDraft?: OrderedQuoteDraft,
 ): void {
   const frozen = Object.freeze(quotes);
+  quotesBySession.delete(normalized);
   quotesBySession.set(normalized, frozen);
+  trimSessionMap(quotesBySession);
   const frozenDraft = orderedDraft ? Object.freeze({ ...orderedDraft }) : undefined;
-  if (frozenDraft) orderedDraftBySession.set(normalized, frozenDraft);
-  else orderedDraftBySession.delete(normalized);
+  if (frozenDraft) {
+    orderedDraftBySession.delete(normalized);
+    orderedDraftBySession.set(normalized, frozenDraft);
+    trimSessionMap(orderedDraftBySession);
+  } else orderedDraftBySession.delete(normalized);
   clearedSessions.delete(normalized);
   schedulePersist(normalized, frozen, frozenDraft);
   notify(normalized);
@@ -152,6 +181,7 @@ function clearQuotesInternal(normalized: string): void {
   const hadValue = quotesBySession.delete(normalized);
   orderedDraftBySession.delete(normalized);
   clearedSessions.add(normalized);
+  trimSessionSet(clearedSessions);
   enqueueStorageOperation(normalized, () =>
     AsyncStorage.removeItem(storageKeyForSession(normalized)),
   );
