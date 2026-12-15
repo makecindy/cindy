@@ -7696,7 +7696,7 @@ assertRouteCurrent();
             source: 'codex',
           });
           eventQueue.end();
-          throw new Error(message);
+          throw new Error(message, { cause: e });
         }
       }
     } else {
@@ -7713,7 +7713,7 @@ assertRouteCurrent();
           source: 'codex',
         });
         eventQueue.end();
-        throw new Error(message);
+        throw new Error(message, { cause: e });
       }
     }
 

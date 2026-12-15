@@ -1764,6 +1764,25 @@ describe('maker SEND transaction', () => {
       expect(ackInterruptedTurnDispatched).not.toHaveBeenCalled();
     },
   );
+  it.each(['rejected', 'exception'] as const)('rolls back the dispatched retry identity after %s', async outcome => {
+    const { deps, session } = createDeps();
+    const undo = vi.fn();
+    const bind = vi.fn(() => undo);
+    vi.mocked(session.send).mockImplementation(async (_message, opts) => {
+      opts?.onTurnReserved?.(4);
+      expect(bind).not.toHaveBeenCalled();
+      opts?.onDispatching?.();
+      expect(bind).toHaveBeenCalledExactlyOnceWith({ sessionInstanceId: session.instanceId, turnGeneration: 4 });
+      if (outcome === 'exception') throw new Error('failed before acceptance');
+      return { accepted: false, reason: 'provider-rejected-before-dispatch' };
+    });
+    const sending = createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'retry', undefined, {
+      onSchedulerRetryDispatching: bind,
+    });
+    if (outcome === 'exception') await expect(sending).rejects.toThrow('failed before acceptance');
+    else await expect(sending).resolves.toMatchObject({ accepted: false });
+    expect(undo).toHaveBeenCalledOnce();
+  });
   it('dispatches a bound lazy session after one timed-out probe without probing again at bootstrap', async () => {
     const h = createPreflightHarness();
     h.io.stat.mockRejectedValue(filesystemError('WORKDIR_PROBE_TIMEOUT'));
