@@ -1,7 +1,13 @@
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...actual, readFile: vi.fn(actual.readFile) };
+});
+
 const state = vi.hoisted(() => ({ root: '', boundaryPending: false, owner: { dataOwnerId: 'a', generation: 1 }, pin: vi.fn(), add: vi.fn(), remove: vi.fn() }));
 vi.mock('../../appSessionState.js', () => ({
   ownerScopedUserDataPath: (...parts: string[]) => path.join(state.root, state.owner.dataOwnerId, ...parts),
@@ -245,4 +251,156 @@ it('persists room thread index across restarts, fences owners and removes revoke
   expect(await restarted.load(roomId)).toBeNull();
   restarted.dispose();
   otherActor.dispose();
+});
+
+function narrowThreadIndex(roomId: string, cursor: string): CachedRoomThreadIndex {
+  return { version: THREAD_INDEX_CACHE_VERSION, roomId, cursor, historyRevision: 'fixture-rev', backfillComplete: true, entries: {} };
+}
+
+function suspendNextThreadIndexRead(rejectRead = false) {
+  let started!: () => void;
+  let release!: () => void;
+  const captured = new Promise<void>((resolve) => { started = resolve; });
+  const released = new Promise<void>((resolve) => { release = resolve; });
+  vi.mocked(readFile).mockImplementationOnce(async (file) => {
+    if (typeof file !== 'string') throw new Error('Expected a cache file path');
+    const oldBytes = readFileSync(file, 'utf8');
+    started();
+    await released;
+    if (rejectRead) throw new Error('fixture read failed');
+    return oldBytes;
+  });
+  return { captured, release };
+}
+
+it('does not deduplicate a return to A against a stale pre-B file read', async () => {
+  const create = () => createChatThreadIndexCache('https://chat.example', () => 'thread-index-regression', () => true);
+  const room = 'fixture-room';
+  const a = narrowThreadIndex(room, '1');
+  const b = narrowThreadIndex(room, '2');
+  const original = create();
+  original.save(room, a);
+  await original.flush();
+  original.dispose();
+
+  const cache = create();
+  const read = suspendNextThreadIndexRead();
+  const loading = cache.load(room);
+  await read.captured;
+  cache.save(room, b);
+  await cache.flush();
+  const verifyB = create();
+  expect(await verifyB.load(room)).toEqual(b);
+  verifyB.dispose();
+
+  cache.save(room, a);
+  read.release();
+  await loading;
+  await cache.flush();
+  const restarted = create();
+  expect(await restarted.load(room)).toEqual(a);
+  restarted.dispose();
+  cache.dispose();
+});
+
+it.each([false, true])('keeps the latest memory view after a delayed disk read settles (reject=%s)', async (rejectRead) => {
+  const create = () => createChatThreadIndexCache('https://chat.example', () => 'thread-index-memory', () => true);
+  const room = 'fixture-room';
+  const a = narrowThreadIndex(room, '1');
+  const b = narrowThreadIndex(room, '2');
+  const original = create();
+  original.save(room, a);
+  await original.flush();
+  original.dispose();
+  const cache = create();
+  const read = suspendNextThreadIndexRead(rejectRead);
+  const loading = cache.load(room);
+  await read.captured;
+  cache.save(room, b);
+  await cache.flush();
+  read.release();
+  await loading;
+  expect(cache.peek(room)).toEqual(b);
+  cache.dispose();
+});
+
+it('does not invalidate a different room disk read when saving or forgetting another room', async () => {
+  const create = () => createChatThreadIndexCache('https://chat.example', () => 'thread-index-two-rooms', () => true);
+  const room = 'fixture-room';
+  const otherRoom = 'fixture-other';
+  const a = narrowThreadIndex(room, '1');
+  const original = create();
+  original.save(room, a);
+  await original.flush();
+  original.dispose();
+  const cache = create();
+  const read = suspendNextThreadIndexRead();
+  const loading = cache.load(room);
+  await read.captured;
+  cache.save(otherRoom, narrowThreadIndex(otherRoom, '2'));
+  cache.forget(otherRoom);
+  read.release();
+  expect(await loading).toEqual(a);
+  await cache.flush();
+  expect(cache.peek(room)).toEqual(a);
+  cache.dispose();
+});
+
+it('does not let an evicted pre-commit read replace the durable write marker', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const create = () => createChatThreadIndexCache('https://chat.example', () => 'thread-index-eviction', () => true);
+    const room = 'fixture-room';
+    const a = narrowThreadIndex(room, '1');
+    const b = narrowThreadIndex(room, '2');
+    const seed = create();
+    seed.save(room, a);
+    await seed.flush();
+    seed.dispose();
+
+    const cache = create();
+    cache.save(room, b);
+    for (let i = 0; i < 24; i++) {
+      const filler = 'fixture-filler-' + i;
+      cache.save(filler, narrowThreadIndex(filler, '0'));
+    }
+    expect(cache.peek(room)).toBeUndefined();
+    const read = suspendNextThreadIndexRead();
+    const loading = cache.load(room);
+    await read.captured;
+    await cache.flush();
+    read.release();
+    await loading;
+    cache.save(room, a);
+    await cache.flush();
+    const restarted = create();
+    expect(await restarted.load(room)).toEqual(a);
+    cache.dispose();
+    restarted.dispose();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('still ignores a slow read after forgetting its room', async () => {
+  const create = () => createChatThreadIndexCache('https://chat.example', () => 'thread-index-forgotten', () => true);
+  const room = 'fixture-room';
+  const old = create();
+  old.save(room, narrowThreadIndex(room, '1'));
+  await old.flush();
+  old.dispose();
+
+  const cache = create();
+  const read = suspendNextThreadIndexRead();
+  const loading = cache.load(room);
+  await read.captured;
+  cache.forget(room);
+  read.release();
+  expect(await loading).toBeNull();
+  await cache.flush();
+  expect(cache.peek(room)).toBeNull();
+  const restarted = create();
+  expect(await restarted.load(room)).toBeNull();
+  cache.dispose();
+  restarted.dispose();
 });
