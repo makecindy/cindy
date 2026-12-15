@@ -539,8 +539,23 @@ import { useComposerPressFallback } from '@/session/composerPressFallback';
 import { useComposerDock } from '@/session/composerMorph';
 import { DockKeyboardLift, DockKeyboardViewportSpacer } from '@/session/ComposerDockKeyboardFollow';
 import { useComposerPillOpen } from '@/session/useComposerPillOpen';
+import { getLocales } from 'expo-localization';
 import { canHoldToTalk } from '@/session/composerHoldToTalk';
-import { useComposerHoldToTalk, type ComposerHoldToTalkOptions } from '@/session/useComposerHoldToTalk';
+import { createMobileHybridHoldToTalkDriver } from '@/session/mobileHybridHoldToTalk';
+import {
+  createMobileOnDeviceAsrProvider,
+  warmOnDeviceSpeechAssets,
+} from '@/session/mobileOnDeviceAsrProvider';
+import {
+  hydrateMobileSpokenLocale,
+  recordObservedSpokenText,
+  resolveMobileOnDeviceSpeechLocale,
+} from '@/session/mobileSpokenLocaleStore';
+import {
+  useComposerHoldToTalk,
+  type ComposerHoldToTalkOptions,
+  type HoldToTalkHybridDriver,
+} from '@/session/useComposerHoldToTalk';
 import { useVoiceDraftTapToStop } from '@/session/voiceDraftTapToStop';
 import { composerBottomContentPadding, composerGeometry } from '@/session/composerGeometry';
 import {
@@ -789,8 +804,10 @@ import {
   isAgentCapabilitiesGenerationCurrent,
   subscribeAgentCapabilities,
 } from '@/session/agentCapabilitiesCache';
+import { useModelPickerCapabilities, type ModelSelectionCapabilities } from '@/session/useModelPickerCapabilities';
 import { useSessionCapabilitiesRefreshNonce } from '@/session/sessionCapabilitiesRecovery';
 import {
+  insertVoiceTranscriptDraftWithRange,
   isMobileVoiceMicPermissionError,
   mobileVoiceMicPermissionError,
   mobileVoiceRealtimeAudioUnavailableError,
@@ -2911,6 +2928,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         : maker).getCapabilities(agent),
     [executionMakerForDevice, maker, orcaRemoteAgentDeviceId],
   );
+  const composerPickerCapabilities = useModelPickerCapabilities(
+    modelSheetOpen && canConfigureSessionModel, deviceId, loadComposerAgentCapabilities,
+  );
   const currentProviderId = currentSession?.providerId ?? null;
   const sessionProviderGroup = useSessionProviderGroup({
     enabled: agentLocationMovable && modelSheetOpen && !intentChangesAgentLocation(agentSwitchIntent),
@@ -3615,21 +3635,153 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     holdToTalkActiveRef.current = active;
     if (!active) resumeHomeMoveIfIdle();
   }, [resumeHomeMoveIfIdle]);
+  const openVoiceOverlayRef = useRef<(() => boolean) | null>(null);
+  const voiceOverlayAvailableRef = useRef(false);
+  const holdToTalkDraftSnapshotRef = useRef<{
+    initialDraft: string;
+    initialDocument: ComposerDocument;
+    initialSelection: { start: number; end: number };
+    insertedRange?: { start: number; end: number; text: string };
+  } | null>(null);
+  const handleHoldToTalkStart = useCallback(() => {
+    failedVoiceRetry.clear();
+    clearVoiceSpeakerFiltered();
+    setVoiceError(null);
+    const initialDraft = draftRef.current;
+    const initialDocument = composerDocumentRef.current;
+    const initialSelection = composerInputRef.current?.getSelection(initialDraft)
+      ?? { start: initialDraft.length, end: initialDraft.length };
+    holdToTalkDraftSnapshotRef.current = {
+      initialDraft,
+      initialDocument,
+      initialSelection: {
+        start: Math.max(0, Math.min(initialDraft.length, initialSelection.start)),
+        end: Math.max(0, Math.min(initialDraft.length, initialSelection.end)),
+      },
+    };
+  }, [clearVoiceSpeakerFiltered, failedVoiceRetry]);
   const handleHoldToTalkAction = useCallback<ComposerHoldToTalkOptions['onAction']>((action) => {
-    setTypedComposerDraft(action.text);
+    const fallbackDraft = draftRef.current;
+    const snapshot = holdToTalkDraftSnapshotRef.current ?? {
+      initialDraft: fallbackDraft,
+      initialDocument: composerDocumentRef.current,
+      initialSelection: { start: fallbackDraft.length, end: fallbackDraft.length },
+    };
+    const merged = insertVoiceTranscriptDraftWithRange(
+      snapshot.initialDraft,
+      action.text,
+      snapshot.initialSelection,
+    );
+    if (!merged.insertion) return;
+    const mergedDocument = replaceComposerTextRange(
+      snapshot.initialDocument,
+      snapshot.initialSelection.start,
+      snapshot.initialSelection.end,
+      [{ type: 'text', text: merged.insertion.text }],
+    );
+    holdToTalkDraftSnapshotRef.current = {
+      ...snapshot,
+      insertedRange: merged.insertion,
+    };
+    applyTypedComposerChange(mergedDocument);
     voiceDictationMarks.mark(voiceDictationScope());
     if (action.type === 'send') {
-      void sendLatestRef.current?.({ draftOverride: action.text });
+      void sendLatestRef.current?.({ documentOverride: mergedDocument });
       return;
     }
     if (action.type !== 'edit') return;
     const input = composerInputRef.current;
+    const targetSelection = merged.insertion.end;
     requestAnimationFrame(() => {
       if (input && composerInputRef.current === input) {
-        input.applyDocumentAndFocusSelection(composerDocumentRef.current, action.text.length);
+        input.applyDocumentAndFocusSelection(composerDocumentRef.current, targetSelection);
       }
     });
-  }, [setTypedComposerDraft, voiceDictationMarks, voiceDictationScope]);
+  }, [applyTypedComposerChange, voiceDictationMarks, voiceDictationScope]);
+  const renderItemsForHoldToTalkRef = useRef<Parameters<typeof buildMobileVoiceSessionRefinementContext>[1]>([]);
+  const holdToTalkDriverDepsRef = useRef({
+    auth,
+    maker,
+    openLink,
+    applyTypedComposerChange,
+    failedVoiceRetry,
+    prewarmAgentOnTyping,
+    showVoiceSpeakerFiltered,
+  });
+  holdToTalkDriverDepsRef.current = {
+    auth,
+    maker,
+    openLink,
+    applyTypedComposerChange,
+    failedVoiceRetry,
+    prewarmAgentOnTyping,
+    showVoiceSpeakerFiltered,
+  };
+  const holdToTalkHybridDriver = useMemo<HoldToTalkHybridDriver | null>(() => {
+    if (!deviceId) return null;
+    return createMobileHybridHoldToTalkDriver({
+      getDeviceId: () => deviceId,
+      getAccessToken: () => holdToTalkDriverDepsRef.current.auth.getAccessToken(),
+      refreshAccessToken: () => holdToTalkDriverDepsRef.current.auth.refreshAccessToken(),
+      apiFetch: (path, options) => holdToTalkDriverDepsRef.current.auth.apiFetch(path, options),
+      openLink: (targetDeviceId) => holdToTalkDriverDepsRef.current.openLink(targetDeviceId),
+      fetchVoiceDictionary: () => holdToTalkDriverDepsRef.current.maker.getVoiceDictionary(),
+      buildRefinementContext: () => {
+        const snapshot = holdToTalkDraftSnapshotRef.current;
+        const currentDraft = snapshot?.initialDraft ?? draftRef.current;
+        const currentSelection = snapshot?.initialSelection
+          ?? { start: currentDraft.length, end: currentDraft.length };
+        return buildMobileVoiceSessionRefinementContext(
+          currentDraft,
+          renderItemsForHoldToTalkRef.current,
+          currentSelection,
+        );
+      },
+      onBeforeStart: () => {
+        holdToTalkDriverDepsRef.current.prewarmAgentOnTyping();
+        stopReplyForRecording.current?.();
+      },
+      onSpeakerFiltered: () => {
+        holdToTalkDriverDepsRef.current.showVoiceSpeakerFiltered();
+      },
+      onRetainedFailedAudio: (audio) => {
+        holdToTalkDriverDepsRef.current.failedVoiceRetry.retain(audio);
+      },
+      onBackgroundEditRefined: ({ refinedText }) => {
+        const snapshot = holdToTalkDraftSnapshotRef.current;
+        const inserted = snapshot?.insertedRange;
+        if (!snapshot || !inserted) return;
+        const currentDraft = draftRef.current;
+        if (currentDraft.slice(inserted.start, inserted.end) !== inserted.text) return;
+        const nextDocument = replaceComposerTextRange(
+          composerDocumentRef.current,
+          inserted.start,
+          inserted.end,
+          [{ type: 'text', text: refinedText }],
+        );
+        const nextEnd = inserted.start + refinedText.length;
+        holdToTalkDraftSnapshotRef.current = {
+          ...snapshot,
+          insertedRange: { start: inserted.start, end: nextEnd, text: refinedText },
+        };
+        holdToTalkDriverDepsRef.current.applyTypedComposerChange(nextDocument);
+        const input = composerInputRef.current;
+        requestAnimationFrame(() => {
+          if (input && composerInputRef.current === input) {
+            input.applyDocumentAndSetSelection(composerDocumentRef.current, nextEnd);
+          }
+        });
+      },
+      onRefinementApplied: (input) => {
+        voiceDictionaryLearningTrackerRef.current?.captureRefinedInsertion(input);
+      },
+    });
+  }, [deviceId]);
+  const holdToTalkHybridDriverRef = useRef(holdToTalkHybridDriver);
+  holdToTalkHybridDriverRef.current = holdToTalkHybridDriver;
+  useEffect(() => () => {
+    holdToTalkHybridDriver?.cancel();
+  }, [holdToTalkHybridDriver]);
 
   const writeVoiceDraft = useComposerVoiceDraftWriter(sessionId, (
     { voiceRun, ...update }: ComposerVoiceDraftUpdate & { voiceRun: ComposerVoiceDictationRun },
@@ -5114,6 +5266,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const renderItems = useMemo(() => !companionChat && optimisticClientIds.size === 0 ? renderWindow.items : renderWindow.items.filter((item) =>
     !isHiddenSyntheticTriggerItem(item) && !(item.type === 'message' && optimisticClientIds.has(item.message.source.clientId))),
   [companionChat, renderWindow.items, optimisticClientIds]);
+  renderItemsForHoldToTalkRef.current = renderItems;
   const timelineItems = useMemo(
     () => companionChat
       ? companionProcessItems(renderWindow.items, isMessageListStreaming)
@@ -5875,6 +6028,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       voiceStartupInFlightRef.current = true;
       void openLink(deviceId).catch(() => undefined);
       void refreshMobileVoiceDictionary(deviceId, () => maker.getVoiceDictionary());
+      void hydrateMobileSpokenLocale();
       const prewarmedVoice = await (takePrewarmedMobileVoiceAsr(deviceId) ?? Promise.resolve(null));
       let localVoiceInputHistory: readonly string[] | undefined;
       void getMobileVoiceInputHistoryForHost(deviceId, prewarmedVoice?.credential.settings?.voiceInputHistory)
@@ -5892,6 +6046,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           credential.settings?.language,
           CINDY_MANAGED_REFINER_PROVIDER,
         );
+      const deviceLanguageTag = getLocales()[0]?.languageTag;
+      const onDeviceSpeechLocale = resolveMobileOnDeviceSpeechLocale({
+        appLanguage: i18n.language,
+        deviceLanguageTag,
+        recentHistory: prewarmedVoice?.credential.settings?.voiceInputHistory,
+      });
+      warmOnDeviceSpeechAssets(onDeviceSpeechLocale);
       const audioGate = createMobileSpeakerGate(() => {
         if (voiceStartupSeqRef.current === startupSeq) showVoiceSpeakerFiltered();
       });
@@ -5911,6 +6072,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           audioGate,
           requestedAt,
           ...(prewarmedVoice ? { asr: prewarmedVoice.asr } : {}),
+          onDeviceAsr: createMobileOnDeviceAsrProvider({
+            locale: onDeviceSpeechLocale,
+            sampleRate: credential.asr.pcmSampleRate ?? 16_000,
+          }),
+          onCloudTranscriptObserved: (text) => {
+            recordObservedSpokenText(text, { appLanguage: i18n.language, deviceLanguageTag });
+          },
           connectionProvider: (providerId: string) => voiceContext.createAsrConnection(providerId),
           refinerTargetProvider: (providerId: string, options?: { refreshAccessToken?: boolean }) =>
             voiceContext.createRefinerTarget(providerId, options),
@@ -6091,6 +6259,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       voiceCaretPlacementSeqRef.current += 1;
       setVoiceCaretPlacementPending(false);
       if (controller) void controller.cancel().catch(() => undefined);
+      holdToTalkHybridDriverRef.current?.cancel();
+      holdToTalkDraftSnapshotRef.current = null;
       discardPendingPrewarm();
     };
   }, [sessionId]);
@@ -6288,6 +6458,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       refreshAccessToken: () => auth.refreshAccessToken(),
       apiFetch: auth.apiFetch,
     });
+    if (voiceOverlayAvailableRef.current) return;
     if (voiceStartupInFlightRef.current || voiceStopInFlightRef.current) return;
     voiceStartedOnPressInRef.current = true;
     const pendingSeq = ++voiceStartPendingSeqRef.current;
@@ -6303,6 +6474,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   useHandheldVoiceKey({
     start: () => {
       voiceSuppressNextPressRef.current = false;
+      if (voiceOverlayAvailableRef.current) {
+        if (!voiceRecordingActiveRef.current && voiceState !== 'listening' && !voiceIsProcessing) {
+          void startVoiceRecording();
+        }
+        return;
+      }
       handleVoiceButtonPressIn();
       voiceStartedOnPressInRef.current = false;
     },
@@ -8177,6 +8354,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         pointerEvents={Platform.OS === 'ios' || Platform.OS === 'android' ? 'box-only' : undefined}
         onPressIn={handleVoiceButtonPressIn}
         onLongPress={() => {
+          if (voiceOverlayAvailableRef.current) {
+            openVoiceOverlayRef.current?.();
+            voiceSuppressNextPressRef.current = true;
+            return;
+          }
           voiceLongPressActiveRef.current = true;
           voiceSuppressNextPressRef.current = true;
           measureSendButtonTarget();
@@ -8189,6 +8371,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           }
           if (voiceStartedOnPressInRef.current) {
             voiceStartedOnPressInRef.current = false;
+            return;
+          }
+          if (!voiceRecordingActiveRef.current && voiceState !== 'listening' && voiceOverlayAvailableRef.current) {
+            openVoiceOverlayRef.current?.();
             return;
           }
           toggleVoiceRecording();
@@ -8208,6 +8394,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         }}
         onResponderMove={updateVoiceReleaseToSendTarget}
         onTouchCancel={() => {
+          if (voiceOverlayAvailableRef.current) {
+            discardPendingPrewarm();
+          }
           if (!voiceStartedOnPressInRef.current) return;
           voiceStartedOnPressInRef.current = false;
           cancelVoiceForGestureTermination();
@@ -9986,6 +10175,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const selectUnifiedComposerModel = useCallback(async (
     config: MobileModelConfiguration,
     source?: { deviceId: string | null; preserveModelGroupBinding?: boolean },
+    readCapabilities?: ModelSelectionCapabilities,
   ): Promise<boolean> => {
     if (!canUseRemoteSessionControls || !currentSession || controlBusy) return false;
     safetySwitchInFlightCountRef.current += 1;
@@ -10001,8 +10191,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           ? resolveAgentCapability(fallbackProviders, config.providerId, config.modelId, config.agent)
           : null);
       if (!capability) return false;
-      const targetCapabilities = normalizeMobileAgentCapabilities(
-        await loadComposerAgentCapabilities(config.agent, catalogDeviceId));
+      const targetCapabilities = readCapabilities
+        ? await readCapabilities(config.agent, catalogDeviceId)
+        : normalizeMobileAgentCapabilities(await loadComposerAgentCapabilities(config.agent, catalogDeviceId));
       if (!targetCapabilities || deviceIdRef.current !== deviceId) return false;
       if (config.fast && (!capability.supportsFastMode || !targetCapabilities.hasFastMode)) return false;
       const location = resolveAgentLocationPick({
@@ -13554,7 +13745,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 commitAgentCapabilities(targetDeviceId, agent, generation, result, raw);
                 return result;
               },
-              onSelect: selectUnifiedComposerModel,
+              onSelect: (config, source) => selectUnifiedComposerModel(config, source, composerPickerCapabilities),
               ...(composerPluginEngineOptions ? { pluginEngines: composerPluginEngineOptions } : {}),
               ...(composerModelGroupOptions ? { modelGroups: composerModelGroupOptions } : {}),
               ...(agentLocationMovable || orcaRemoteAgentDeviceId
@@ -14671,8 +14862,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 onInputTopLayout={handleComposerInputTopLayout}
                 composerPullThrough={composerPullThrough}
                 renderControls={renderComposerControls}
+                onHoldToTalkStart={handleHoldToTalkStart}
                 onHoldToTalkAction={handleHoldToTalkAction}
                 onHoldToTalkActiveChange={handleHoldToTalkActiveChange}
+                openVoiceOverlayRef={openVoiceOverlayRef}
+                voiceOverlayAvailableRef={voiceOverlayAvailableRef}
+                holdToTalkHybridDriver={holdToTalkHybridDriver}
                   />
                 </>
                         ) : null}
@@ -15586,8 +15781,12 @@ interface SessionComposerInputProps {
   onInputTopLayout: (event: LayoutChangeEvent) => void;
   composerPullThrough: ComposerPullThroughBridge;
   renderControls: (state: SessionComposerControlState) => SessionComposerControls;
+  onHoldToTalkStart: () => void;
   onHoldToTalkAction: ComposerHoldToTalkOptions['onAction'];
   onHoldToTalkActiveChange: (active: boolean) => void;
+  openVoiceOverlayRef: RefObject<(() => boolean) | null>;
+  voiceOverlayAvailableRef: RefObject<boolean>;
+  holdToTalkHybridDriver?: HoldToTalkHybridDriver | null;
 }
 
 function SessionComposerInput({
@@ -15598,7 +15797,7 @@ function SessionComposerInput({
   onDismissPromptRecommendation,
   source, sessionId, composerInputRef, canUseComposer, canStopComposer, canUseRemoteSessionControls, remoteUnavailableReason, voiceState, voiceStartPending, voiceCaretPlacementPending, voiceError, voiceSpeakerFiltered, canRetryVoice, retryVoiceRecording, composerVoiceHoldArmed, setComposerVoiceHoldArmed, modelSheetOpen, permissionSheetOpen, sending, queueBusy, nativeShellLayout, composerTouchLayout, keyboardState, attachmentError, visualFocusComposer, applyRichComposerChange, setComposerDraft, handleComposerInputPressIn, beginPastePlaceholders, failPastePlaceholders, resolvePastedSessionLinkLabel, openVoiceSettings,
   composerSendUnavailableReason, attachmentCount, pendingUploadCount,
-  onPasteImages, onDragActiveChange, onInputTopLayout, composerPullThrough, renderControls, onHoldToTalkAction, onHoldToTalkActiveChange,
+  onPasteImages, onDragActiveChange, onInputTopLayout, composerPullThrough, renderControls, onHoldToTalkStart, onHoldToTalkAction, onHoldToTalkActiveChange, openVoiceOverlayRef, voiceOverlayAvailableRef, holdToTalkHybridDriver,
 }: SessionComposerInputProps) {
   const { document: composerDocument, draft } = useSyncExternalStore(source.subscribe, source.getSnapshot);
   const { t, i18n: i18nInstance } = useTranslation();
@@ -15695,10 +15894,17 @@ function SessionComposerInput({
       voiceStartPending,
       sending,
     }),
+    tapEnabled: canUseComposer && !composerLayout.input.disabled && !voiceIsBusy && !voiceStartPending && !sending,
+    inputFocused: composerFocused,
+    onHoldStart: onHoldToTalkStart,
     onAction: onHoldToTalkAction,
     onHoldActiveChange: onHoldToTalkActiveChange,
+    onShortPress: composerPillOpen.onCollapsedPress ?? focusComposer,
+    hybridDriver: holdToTalkHybridDriver,
     testID: 'session.holdToTalk',
   });
+  openVoiceOverlayRef.current = holdToTalk.tapOverlayAvailable ? holdToTalk.openTapOverlay : null;
+  voiceOverlayAvailableRef.current = holdToTalk.tapOverlayAvailable;
   const composerPlaceholder = holdToTalk.available && !composerLayout.input.disabled && !voiceIsBusy && !voiceStartPending
     ? t('session.screen.holdToTalkPlaceholder')
     : composerLayout.input.placeholder;
@@ -15961,7 +16167,7 @@ function SessionComposerInput({
                       >
                         <Settings color={colors.textSecondary} size={iconSize.md} strokeWidth={iconStroke.regular} />
                       </RouteActionButton>
-                    ) : canRetryVoice && voiceError && !holdToTalk.notice && !voiceIsBusy && !voiceStartPending ? (
+                    ) : canRetryVoice && (voiceError || holdToTalk.notice === 'failed') && !voiceIsBusy && !voiceStartPending ? (
                       <Pressable
                         accessibilityLabel={t('composer.voice.retryRecognition')}
                         accessibilityRole="button"
