@@ -674,15 +674,15 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         focusHeader,
         uiLocale: caller?.paging?.locale ?? (usesGhostDisplayLocale(entry.channel) ? readGhostDisplayLocale(deps.readUiLocale?.()) : undefined),
       }).finally(download?.unsubscribe);
-      if (stream && (stream.signal.aborted || deps.modelConnection?.() !== stream ||
+      const lease = stream && caller?.id ? connectedLeases.get(caller.id) : undefined;
+      if (stream && (stream.signal.aborted || deps.modelConnection?.() !== stream || instance !== instanceId ||
+          !lease || lease.stream !== stream || lease.ticket !== lifetime?.documentTicket ||
+          Date.now() >= (lease.validUntil ?? 0) ||
           deps.isOwnerBoundaryPending?.() || !matchesHostIpcOwnerStamp(owner, deps.readOwner())))
         throw createIpcError(connectedWrite ? 'RESULT_UNKNOWN' : 'OWNER_CHANGED', 'Window connection changed');
-      if (caller?.signal.aborted) {
-        if (acceptedWork) {
-          throw createIpcError('RESULT_UNKNOWN', 'The page changed while waiting; the run record is the source of truth');
-        }
-        caller.signal.throwIfAborted();
-      }
+      if (caller?.signal.aborted && acceptedWork)
+        throw createIpcError('RESULT_UNKNOWN', 'The page changed while waiting; the run record is the source of truth');
+      caller?.signal.throwIfAborted();
       return interpret(entry, reply, instance, acceptedWork);
     };
     if (document?.focusRelease !== undefined) {

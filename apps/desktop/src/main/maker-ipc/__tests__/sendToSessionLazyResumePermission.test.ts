@@ -41,7 +41,7 @@ import { canRecoverDirectSessionOrigin } from '../queuedInputOrigin.js';
 import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import { AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, AUTO_REVIEW_DELEGATED_CONTINUATION, TurnDispatchRejectedError, toSessionDispatchOutcome, type SendOptions, type SessionSendOptions } from '@cindy/maker-core';
 import { assertDesktopSendDispatched } from '../../maker-host/send-outcome.js';
-import { restoreAutoReviewUserIntent } from '../autoReviewUserIntent.js';
+import { restoreAutoReviewUserIntent, restoreDelegatedAutoReviewIntent } from '../autoReviewUserIntent.js';
 import { captureAgentRequest } from '../forwardedRequest.js';
 import { ScheduleReplyOrigins, withScheduleReplyOrigin } from '../../scheduler-host/replyOrigin.js';
 import { verifiedOwnerRequestText } from '../../../shared/forwardedRequest.js';
@@ -276,7 +276,7 @@ function botTaskDispatchHarness(
     TurnDispatchRejectedError, toSessionDispatchOutcome,
     BotRouteWaitingForIdleError, BotCapabilityRefreshDeferredError,
     AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, AUTO_REVIEW_DELEGATED_CONTINUATION,
-    restoreAutoReviewUserIntent, readAutoReviewHistory, verifiedOwnerRequestText,
+    restoreAutoReviewUserIntent, restoreDelegatedAutoReviewIntent, readAutoReviewHistory, verifiedOwnerRequestText,
     maker: {
       getSession: (id: string) => live[id],
       getSessionMeta: async (id: string) => ({

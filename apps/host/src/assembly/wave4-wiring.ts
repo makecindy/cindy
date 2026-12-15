@@ -2,6 +2,7 @@ import path from 'node:path';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { getOrCreateHostDeviceId } from '../auth/device-identity.mjs';
 import { createCredentialStore } from '../credentials/store.mjs';
+import type { DeletionRetirement } from '../agent/wave4/runtimeOwners.js';
 import { batchAccount, batchOneSources, batchThreeSources, batchTwoSources } from './wiring/services.js';
 
 type AccountServices = Parameters<typeof batchAccount>[0];
@@ -20,6 +21,7 @@ export interface Wave4WiringDeps {
   withRefreshFlight: NonNullable<AccountAuth['withRefreshFlight']>;
   publishAccessToken: NonNullable<AccountAuth['publishAccessToken']>;
   profile: NonNullable<AccountAuth['profile']>;
+  deletion?: Omit<DeletionRetirement, 'store'>;
 }
 
 export interface Wave4StartupInput {
@@ -51,11 +53,12 @@ export function createWave4Wiring(readServices: () => AccountServices & BatchTwo
   const openStore = deps.openCredentialStore ?? createCredentialStore;
   function account(store: Store) {
     const services = readServices();
-    return batchAccount(services, store, () => deps.currentDeviceId() ?? getOrCreateHostDeviceId(services.profileDir), {
+    const inputs = batchAccount(services, store, () => deps.currentDeviceId() ?? getOrCreateHostDeviceId(services.profileDir), {
       withRefreshFlight: deps.withRefreshFlight,
       publishAccessToken: deps.publishAccessToken,
       profile: deps.profile,
     });
+    return deps.deletion ? { ...inputs, deletion: { ...deps.deletion, store } } : inputs;
   }
   async function signedOut() {
     const services = readServices();
