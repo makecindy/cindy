@@ -133,6 +133,25 @@ it.each(['cancelled', 'store failure'])('finishes an already restored checkout a
   expect(await fs.readFile(path.join(tree, 'notes.txt'), 'utf8')).toBe('untracked notes');
 });
 
+it.each(['missing', 'restored'])('retries after an interrupted index update when the other long file is %s', async state => {
+  await git(tree, 'config', 'diff.autoRefreshIndex', 'false');
+  await fs.writeFile(path.join(tree, '.gitattributes'), '*.txt -diff\n');
+  await git(tree, 'checkout-index', '--', longFile);
+  if (state === 'restored') await git(tree, 'checkout-index', '--', secondLongFile);
+  expect((await git(tree, 'diff-files', '--name-only', '-z', '--', longFile)).stdout).toBe(longFile + '\0');
+  const commands = vi.spyOn(gitCommands, 'gitExec');
+  await ensureBackgroundCheckoutReady(id);
+  expect(commands.mock.calls.filter(([args]) => args.includes('checkout-index')).map(([, , opts]) => opts?.input))
+    .toEqual(state === 'missing' ? [secondLongFile + '\0'] : []);
+  expect(await fs.readFile(path.join(tree, longFile), 'utf8')).toBe('missing contents');
+  expect(await fs.readFile(path.join(tree, secondLongFile), 'utf8')).toBe('second missing contents');
+  expect(await fs.readFile(path.join(tree, 'short.txt'), 'utf8')).toBe('my edits');
+  expect(await fs.readFile(path.join(tree, 'notes.txt'), 'utf8')).toBe('untracked notes');
+  expect((await git(tree, 'diff', '--cached', '--name-only')).stdout).toBe('');
+  expect((await git(tree, 'config', 'diff.autoRefreshIndex')).stdout.trim()).toBe('false');
+  expect(registry.get(id)).not.toHaveProperty('backgroundCheckoutPending');
+});
+
 it.each(['missing', 'restored'])('rejects a manual replacement when the other long file is %s', async state => {
   if (state === 'restored') await git(tree, 'checkout-index', '-u', '--', secondLongFile);
   await fs.mkdir(path.dirname(path.join(tree, longFile)), { recursive: true });

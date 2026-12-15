@@ -73,7 +73,10 @@ export async function restoreMissingLongPaths(meta: WorktreeMeta, options: GitEx
       hasLongFile = true;
     }
     if (!hasLongFile) return null;
-    const changes = await git(['diff-files', '--no-renames', '--name-only', '--diff-filter=d', '--ignore-submodules=none', '-z', '--']);
+    const changes = await git([
+      '-c', 'diff.autoRefreshIndex=true', 'diff', '--no-ext-diff', '--no-textconv', '--no-renames',
+      '--name-only', '--diff-filter=d', '--ignore-submodules=none', '-z', '--',
+    ]);
     if (changes.split('\0').some(file => isLongCheckoutPath(meta.path, file))) return null;
     return oid;
   };
