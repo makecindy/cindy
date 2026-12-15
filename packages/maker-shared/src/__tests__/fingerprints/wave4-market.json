@@ -1,3 +1,13 @@
 {
-  "plugin-market:list-sources": "744c41dd7adb6c5a"
+  "plugin-market:detail": "d26e5cbb84124e22",
+  "plugin-market:list-sources": "744c41dd7adb6c5a",
+  "plugin-market:local-icons": "9e08608152023c52",
+  "plugin-market:lookup": "d5112d10ab9dadc8",
+  "plugin-market:my-review": "92a83b8407354918",
+  "plugin-market:put-my-review": "a04d837eee51c225",
+  "plugin-market:query": "3f5db7dfedfef8b3",
+  "plugin-market:recommendations": "8bb4c9275b3c29d1",
+  "plugin-market:review-target": "303f17e26088c115",
+  "plugin-market:reviews": "39225219a2d88c89",
+  "plugin-market:snapshot": "6bf1fe9af6430972"
 }

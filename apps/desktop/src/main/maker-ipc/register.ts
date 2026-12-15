@@ -59,7 +59,7 @@ import {
   readBuiltInSkillDescriptorsInRequestScope,
   runWithManagedSkillsRequestScope,
 } from '../maker-host/managed-skills.js';
-import { canSwitchSubscriptionAccount, captureLocalAccountSwitchGuard, isLocalSubscriptionMultiAccountTurn, prepareSubscriptionAccountFailover, readSubscriptionAccountSwitch, type AccountFailoverDeps } from '../subscription-accounts/failover.js';
+import { canSwitchSubscriptionAccount, captureLocalAccountSwitchGuard, isLocalSubscriptionMultiAccountTurn, maySwitchOrphanedCodexAccount, prepareSubscriptionAccountFailover, readSubscriptionAccountSwitch, type AccountFailoverDeps } from '../subscription-accounts/failover.js';
 import { isLocalAccountPoolTurn, readPoolExecutionRoute, readSessionSubscriptionAccountBinding } from '../subscription-accounts/session.js';
 import { readTaskPoolAccount } from '../subscription-accounts/taskAccount.js';
 import { accountIdValid, readAccountBinding } from '../subscription-accounts/store.js';
@@ -146,6 +146,7 @@ import { createUserSession } from '../localDb/ipc/createUserSession.js';
 import { resolveSessionContextWindow } from '../../shared/sessionContextWindow.js';
 import { createPluginTaskReviewResolver } from './pluginTaskReviewContext.js';
 import { createOrcaWorkerApprovalContext, readOrcaWorkerApprovalInput, type OrcaWorkerApprovalContext } from './orcaWorkerApprovalContext.js';
+import { createOrcaLeadReviewContext } from './orcaLeadReviewContext.js';
 import { createPluginTargetReviewLoader } from '../cindy-brain/pluginTargetReview.js';
 import { PluginFollowUpLookupError } from './pluginFollowUpLookupError.js';
 import { isPluginTaskPermissionAllowed, assertPluginTaskResult, createPluginTaskService, PluginTaskError, type PluginTaskService } from './pluginTaskService.js';
@@ -380,7 +381,7 @@ import {
   toSessionDispatchOutcome, verifyPiResponsesCompletion, PI_CACHE_RECOVERY_EXPECTATION, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT,
   INHERITED_CAPABILITY_SELECTION, MAIN_OWNED_SEND_CONTEXT, ASYNC_QUESTION_ANSWER, SUPERSEDE_ASYNC_QUESTIONS, TurnDispatchRejectedError,
 } from '@cindy/maker-core';
-import { AUTO_REVIEW_DELEGATED_CONTINUATION, readAutoReviewUserText, restoreAutoReviewSteerIntent, restoreAutoReviewUserIntent } from './autoReviewUserIntent.js';
+import { AUTO_REVIEW_DELEGATED_CONTINUATION, readAutoReviewUserText, restoreAutoReviewSteerIntent, restoreAutoReviewUserIntent, restoreDelegatedAutoReviewIntent } from './autoReviewUserIntent.js';
 import { redactEventForRenderer } from './rendererEventRedaction.js';
 import { getPluginEngineHandoffWindow, getPluginEngineResumeSupport } from '../maker-host/pluginEngineModelCache.js';
 import { listPluginEngineViews, pluginEngineDescriptors, pluginEngineModelsOf, pluginEngineSettingsOf, registerPluginEnginesIpc } from './pluginEnginesIpc.js';
@@ -767,6 +768,7 @@ import {
   supersedeRetriedUserTurn,
   updateMessageContent,
 } from '../localDb/ipc/messages.js';
+import { readWorkerAutoReviewHistoryPage } from '../localDb/agentHandoffHistory.js';
 import { invalidateWorkersByLeadSingleFlight } from '../localDb/ipc/orcaWorkerListSingleFlight.js';
 import { finalizePlainPreview, messageToCamel, setSessionRuntimeProjector } from '../localDb/mapper.js';
 import { visibleMessageText, visibleMessageTextForConversationSearch } from '../localDb/conversationSearch.pure.js';
@@ -7033,6 +7035,8 @@ async function readSubscriptionRuntimeSession(id: string) {
     ? { ...row, model: effective.model, providerId: effective.providerId } : row;
 }
 
+const resolveCodexHistoryHome = async (threadId: string) => (await readCodexThreadStorageReadOnly(threadId))?.historyHome;
+
 const subscriptionAccountRecoveryDeps = {
   readSession: readSubscriptionRuntimeSession,
   invokeRemote: remoteBackgroundInvoke,
@@ -7075,7 +7079,7 @@ const subscriptionAccountRecoveryDeps = {
 
 export async function canSwitchTaskAccount(sessionId: string): Promise<boolean> {
   return (await canSwitchPluginEngineTaskAccount(sessionId, readSubscriptionRuntimeSession, remoteBackgroundInvoke).catch(() => false))
-    || canSwitchSubscriptionAccount(sessionId, readSubscriptionRuntimeSession, remoteBackgroundInvoke);
+    || canSwitchSubscriptionAccount(sessionId, readSubscriptionRuntimeSession, remoteBackgroundInvoke, resolveCodexHistoryHome);
 }
 
 export async function prepareUnhealthySessionForSend(
@@ -7107,7 +7111,7 @@ async function prepareSessionAccountsAndHistory(
   });
   const switched = pluginSwitched || await prepareSubscriptionAccountForSend(sessionId, {
     ...accountRecovery,
-    resolveCodexHistoryHome: async threadId => (await readCodexThreadStorageReadOnly(threadId))?.historyHome,
+    resolveCodexHistoryHome,
     rebuild: async (id, assertCurrent) => {
       await accountRecovery.rebuild(id, assertCurrent);
       agentInputCoordinatorHolder?.cancelUsageLimitWait(id);
@@ -8596,6 +8600,7 @@ export interface RegisterMakerIpcOptions {
   builtinApiKeyDeps: BuiltinApiKeyBridgeDeps;
   onAnySessionTurnKeepaliveChange?: (isRunning: boolean) => void;
   refreshXdGatewayModels(): Promise<void>;
+  requestByokPickerRefresh(): void;
   waitForAccountProviderModelsReady(): Promise<void>;
   onProviderModelAutoRefreshConfigured(): void;
 }
@@ -9766,6 +9771,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     refreshBuiltinModels: refreshProviderModelsManually,
     requestModelsAutoRefresh: requestProviderModelAutoRefresh,
+    requestByokPickerRefresh: () => options.requestByokPickerRefresh(),
     scanLocalCli: async includeLocalPi => {
       const detections = await scanLocalCliAuth(createLocalCliScanDeps());
       if (includeLocalPi && !cloudManagementExecution() && hasLocalPiGoogleAiUltraLogin()) {
@@ -13862,6 +13868,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     isLocalAccountPoolTurn,
     isLocalSubscriptionMultiAccountTurn,
+    maySwitchOrphanedCodexAccount: id => maySwitchOrphanedCodexAccount(id, sessionBindings.getSession(id)),
     prepareLocalAccountPool: prepareLegacyOpenAiPool,
     isMigratedLocalAccountGroup: migratedLocalAccountGroup,
     router: getProviderGroupRouter(),
@@ -13982,8 +13989,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           })
         : 'superseded';
     },
-    readAccountSwitch: (sessionId) =>
-      readSubscriptionAccountSwitch(sessionId, readSubscriptionRuntimeSession, remoteBackgroundInvoke),
+    readAccountSwitch: (sessionId, orphanOnly) =>
+      readSubscriptionAccountSwitch(sessionId, readSubscriptionRuntimeSession, remoteBackgroundInvoke, resolveCodexHistoryHome, orphanOnly),
     fallback: async (sessionId, signals, token, recovery) => {
       if (await usageLimitAutoResume.onTurnError(sessionId, signals, token, recovery)) return true;
       if (isHardOfflineFailure(signals)) noteHostHardOfflineFailure();
@@ -16474,7 +16481,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             ...(params.autoReviewUserText !== undefined ? {
               [AUTO_REVIEW_SOURCE_CONTENT]: typeof params.autoReviewUserText === 'string' ? params.autoReviewUserText : '',
               ...(typeof params.autoReviewUserText === 'string' ? {} : params.autoReviewUserText.kind === 'delegated-continuation' ? {
-                [AUTO_REVIEW_USER_INTENT]: restoreAutoReviewUserIntent(await readAutoReviewHistory(targetSessionId)),
+                [AUTO_REVIEW_USER_INTENT]: restoreDelegatedAutoReviewIntent(await readAutoReviewHistory(targetSessionId)),
                 [AUTO_REVIEW_DELEGATED_CONTINUATION]: true as const,
               } : { [AUTO_REVIEW_USER_INTENT]: verifiedOwnerRequestText(params.autoReviewUserText) ?? '' }),
             } : {}),
@@ -16606,7 +16613,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           ...(params.autoReviewUserText !== undefined ? {
             [AUTO_REVIEW_SOURCE_CONTENT]: typeof params.autoReviewUserText === 'string' ? params.autoReviewUserText : '',
             ...(typeof params.autoReviewUserText === 'string' ? {} : params.autoReviewUserText.kind === 'delegated-continuation' ? {
-              [AUTO_REVIEW_USER_INTENT]: restoreAutoReviewUserIntent(await readAutoReviewHistory(targetSessionId)),
+              [AUTO_REVIEW_USER_INTENT]: restoreDelegatedAutoReviewIntent(await readAutoReviewHistory(targetSessionId)),
               [AUTO_REVIEW_DELEGATED_CONTINUATION]: true as const,
             } : { [AUTO_REVIEW_USER_INTENT]: verifiedOwnerRequestText(params.autoReviewUserText) ?? '' }),
           } : {}),
@@ -21792,7 +21799,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           return desktopModelGroupRuntime.resolver.resolve(request, limits);
         },
         commitDeferredSelection: (decisionId) => { desktopModelGroupRuntime.resolver.commit(decisionId); },
-        readTaskAccount: readSessionBoundSubscriptionAccount,
+        readTaskAccount: readDesktopModelGroupTaskAccount,
         applySameEngineRoute: async ({ sessionId: sid, model, providerId, effort, fastMode, effortExplicit, fastExplicit, applyingUnattendedSelection, routeChangeAttribution, modelChoiceCommit }) =>
           applySessionRuntimeSelection(
             sid,
@@ -23523,8 +23530,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   const readAutoReviewHistory = async (sessionId: string) => {
     await drainPersistQueue();
+    const owner = getCurrentDbClientSnapshot();
+    const session = maker.getSession(sessionId);
+    if (owner && session?.stablePermissionModeState?.mode === 'auto' && !session.remoteHostId && !session.agentDeviceId) {
+      return readWorkerAutoReviewHistoryPage(sessionId, owner);
+    }
     return readAutoReviewHistoryPage(sessionId);
   };
+  const reviewOrcaLead = createOrcaLeadReviewContext({
+    getOwner: () => isAppSessionBoundaryPending() ? null : getCurrentDbClientSnapshot(),
+    getSession: id => maker.getSession(id),
+    drainLeadHistory: drainPersistQueue,
+  });
   const loadPluginTargetReview = createPluginTargetReviewLoader({
     owner: getCurrentDbClientSnapshot,
     drain: drainPersistQueue,
@@ -23543,7 +23560,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         instanceId: session.instanceId, turnGeneration: session.getTurnGeneration() };
     },
   });
-  setAutoReviewContextResolver(orcaWorkerApproval.reviewContext(createPluginTaskReviewResolver(loadPluginTargetReview)));
+  setAutoReviewContextResolver(orcaWorkerApproval.reviewContext(reviewOrcaLead(createPluginTaskReviewResolver(loadPluginTargetReview))));
 
   pluginTargetReviewReady = true;
 

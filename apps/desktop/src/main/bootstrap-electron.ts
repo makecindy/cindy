@@ -113,6 +113,8 @@ import {
 import { isProjectProtectedFromHibernation } from './task-management/service.js';
 import { desktopHibernationPorts } from './mcp-integrations/hibernateTaskWorktree.js';
 import { startIdleWorktreeMaintenance } from './mcp-integrations/idleImWorktrees.js';
+import { createBotCanonicalSession } from './localDb/ipc/bots.js';
+import { startBotCanonicalRotationMaintenance } from './localDb/ipc/botCanonicalRotationCore.js';
 import { hasActiveHookBinding } from './hook-control/inboxBinding.js';
 import { getWorktreeAutoCleanupPolicy } from './worktree/autoCleanupPolicyCore.js';
 import { tryGetDbClient } from './localDb/client/current';
@@ -266,6 +268,8 @@ async function shutdownMaker(): Promise<{ piSessionFailures: number }> {
   await disposeLocalAgentHost();
   stopIdleImMaintenance?.();
   stopIdleImMaintenance = undefined;
+  stopBotCanonicalRotation?.();
+  stopBotCanonicalRotation = undefined;
   stopWorktreeRecycleMaintenance();
   stopMultiboxAutoUpdate();
   await waitForTurnChangeSetActions();
@@ -490,7 +494,7 @@ import {
   getAllRegisteredDraftUrls,
   reportDraftUrls as registerWindowDraftUrls,
 } from './cindy-media/draftUrlRegistry';
-import { getDesktopProtectedComposerMediaUrlsSync } from './maker-ipc/composerDraftSync';
+import { getDesktopComposerDraft, getDesktopProtectedComposerMediaUrlsSync } from './maker-ipc/composerDraftSync';
 import { loadAllQueueSnapshotPayloads } from './localDb/agentInputQueueSnapshots';
 import {
   registerRemoteMediaProtocolHandler,
@@ -530,6 +534,7 @@ import {
   registerHostDelegatedIpc,
   registerHostDelegatedSync,
   forwardScheduleEvent,
+  announceHostWindowKey,
   resolveHostDelegation,
   startHostEventBridge,
   type HostClient,
@@ -824,10 +829,12 @@ import { loadPackagedWindowsShellNative, loadWindowsTaskbarNative } from './wind
 import { createWindowsDeepLinkHandoff, deepLinkRequestData } from './windowsDeepLinkHandoff';
 import { setWindowsWindowDarkMode } from './windowsWindowDarkMode';
 import {
+  consumeWritableDirectoryPickerGrants,
   issueWritableDirectoryPickerGrant,
   issueWritableDirectoryRecentGrant,
   WritableDirectoryPickerGrantError,
 } from './maker-ipc/writableDirectoryPickerGrant.js';
+import { inspectProjectFolder } from './projectCreation.js';
 import { projectDirectoryGrantScope } from './projectInfoAuthorization.js';
 import { abortAllProjectImports, hasActiveProjectImports } from './projectImportCore.js';
 import { configureProjectDirectoryProbe } from './projectDirectoryValidation.js';
@@ -1451,6 +1458,7 @@ import {
   noteManualXdKeySaved,
   noteManualXdKeyRemoved,
   refreshXdGatewayModels,
+  requestByokPickerRefresh,
 } from './model-access/index.js';
 import { effectiveXdGatewayBaseUrl } from './model-access/effectiveEndpoint.js';
 import { installEvaluationRuntime } from './cindy-evaluate/runtime.js';
@@ -1634,6 +1642,7 @@ function hostDelegation(): HostDelegationConfig | null {
 }
 
 const hostClientMode = hostDelegation() !== null;
+announceHostWindowKey(hostDelegation());
 let capturePickerDocument: ((sender: Electron.WebContents) => { id: string; signal: AbortSignal }) | undefined;
 let localModeClient: (() => HostClient | undefined) | undefined;
 let localModeWindow: ((document: { id: string; signal: AbortSignal }) => Promise<{ instance: string; stream: string } | null>) | undefined;
@@ -7850,6 +7859,7 @@ const registerIpcHandlers = () => {
           notifyUpdateAutoRelaunchBusyStateChanged();
         },
         refreshXdGatewayModels,
+        requestByokPickerRefresh,
         waitForAccountProviderModelsReady: waitForCurrentAccountProviderModelsReady,
         onProviderModelAutoRefreshConfigured: markMakerProviderRefreshConfigured,
       });
@@ -8454,6 +8464,23 @@ const registerIpcHandlers = () => {
       return { success: true, path: displayedPath };
     },
   );
+
+  ipcMain.handle('dialog:preview-project-import', async (event, input) => {
+    assertTrustedAppRendererEvent(event);
+    const owner = projectWindowOwnerStamp();
+    const scopeId = projectDirectoryGrantScope(owner, input?.projectGrantScope);
+    if (typeof input.parent !== 'string' || !input.parent || input.parent.length > 4096)
+      throwIpcError('INVALID_PARAMS', 'Invalid project parent');
+    await consumeWritableDirectoryPickerGrants({
+      senderId: event.sender.id, scopeId, requestedDirs: [input.parent], previousDirs: [],
+      projectPaths: [input.parent], checkOnly: true,
+    });
+    const folder = await inspectProjectFolder(input.name, input.parent);
+    const current = projectWindowOwnerStamp();
+    if (isAppSessionBoundaryPending() || owner.dataOwnerId !== current.dataOwnerId || owner.ownerGeneration !== current.ownerGeneration)
+      throwIpcError('PRECONDITION_FAILED', 'Project account changed');
+    return folder.availablePath;
+  });
 
   const recentWritableDirectoryLog = createLogger('writable-directory:recent-grant');
   ipcMain.handle('dialog:authorize-recent-writable-directory', async (event, input: unknown) => {
@@ -11710,6 +11737,7 @@ if (
 }
 
 let stopIdleImMaintenance: (() => void) | undefined;
+let stopBotCanonicalRotation: (() => void) | undefined;
 let worktreeRuntimeCloseReady = false;
 let lastWorktreeMaintenanceDb: ReturnType<typeof tryGetDbClient> = null;
 const worktreeMaintenanceReadyWindows = new WeakSet<BrowserWindow>();
@@ -11734,6 +11762,19 @@ function startReadyWorktreeMaintenance(): void {
       policy: () => getWorktreeAutoCleanupPolicy(),
     };
   });
+  stopBotCanonicalRotation ??= startBotCanonicalRotationMaintenance(() => {
+    const client = tryGetDbClient();
+    if (!client || !isReady()) return null;
+    return {
+      client,
+      assertCurrent() {
+        if (!isReady() || isAppSessionBoundaryPending() || tryGetDbClient() !== client) throw new Error('Account changed');
+      },
+      rotate: input => createBotCanonicalSession(input, undefined, { allowMissingModel: true }),
+      hasDraft: async id => (await getDesktopComposerDraft(id)).draft !== null,
+      log: dbClientLog,
+    };
+  }, { log: dbClientLog });
   startWorktreeRecycleMaintenance({
     isReady,
     onReady: async () => {

@@ -733,7 +733,10 @@ export type BotGroupErrorVariant =
   | 'topicPostForbidden'
   | 'threadShareForbidden'
   | 'topicRootDeleted'
-  | 'messageDeleteForbidden';
+  | 'messageDeleteForbidden'
+  | 'slowmodeLimited'
+  | 'topicLocked'
+  | 'topicLockForbidden';
 
 const ERROR_VARIANTS: ReadonlyMap<string, BotGroupErrorVariant> = new Map<BotGroupErrorCode, BotGroupErrorVariant>([
   ['INVALID_ATTACHMENT', 'invalidAttachment'],
@@ -765,6 +768,9 @@ const ERROR_VARIANTS: ReadonlyMap<string, BotGroupErrorVariant> = new Map<BotGro
   ['THREAD_SHARE_FORBIDDEN', 'threadShareForbidden'],
   ['TOPIC_ROOT_DELETED', 'topicRootDeleted'],
   ['MESSAGE_DELETE_FORBIDDEN', 'messageDeleteForbidden'],
+  ['SLOWMODE_LIMITED', 'slowmodeLimited'],
+  ['TOPIC_LOCKED', 'topicLocked'],
+  ['TOPIC_LOCK_FORBIDDEN', 'topicLockForbidden'],
 ]);
 
 export function botGroupErrorVariant(errorCode: BotGroupErrorCode | null | undefined): BotGroupErrorVariant | null {

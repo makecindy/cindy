@@ -8147,6 +8147,64 @@ describe('unbound Codex history account recovery', () => {
     };
     return { row, deps };
   }
+  it.each(['removed', 'paused'] as const)('rebuilds Cindy home history when the system account is %s', async state => {
+    const { row, deps } = fixture();
+    deps.resolveCodexHistoryHome.mockResolvedValue(h.codexHome);
+    if (state === 'paused') h.pools.openai!.accounts.push({ ...account('default'), paused: true });
+    const start = vi.fn(async (_opts: StartSessionOptions) => ({ id: 'new-thread', close: async () => {} }));
+    const agent = withSubscriptionAccounts({ kind: 'codex', startSession: start } as unknown as BaseAgent,
+      { getState: h.legacyRead, resolveCodexHistoryHome: deps.resolveCodexHistoryHome });
+    const options = { sessionId: 'old-task', providerId: 'openai', model: row.model } as StartSessionOptions;
+    await expect(agent.startSession({ ...options, resumeSessionId: 'legacy' })).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+    expect(start).not.toHaveBeenCalled();
+    expect(h.bindings.size).toBe(0);
+    expect(await prepareSubscriptionAccountForSend('old-task', deps)).toBe(true);
+    expect(deps.rebuild).toHaveBeenCalledOnce();
+    const handle = await agent.startSession(options);
+    expect(start.mock.calls[0][0].resumeSessionId).toBeUndefined();
+    expect(start.mock.calls[0][0][NATIVE_SUBSCRIPTION_ACCOUNT]?.configDir).toBe('openai/second');
+    expect(h.bindings.get('task:old-task')?.accountId).toBe('second');
+    expect(h.bindings.get('native:new-thread')?.accountId).toBe('second');
+    expect(h.bindings.has('native:legacy')).toBe(false);
+    await handle.close();
+  });
+  it.each(['connected-default', 'mixed', 'disconnected', 'unknown', 'ssh', 'remote', 'custom'] as const)(
+    'does not infer a removed system account from Cindy home for %s', async mode => {
+      const { row, deps } = fixture();
+      deps.resolveCodexHistoryHome.mockResolvedValue(mode === 'unknown' ? '/private/custom-home' : h.codexHome);
+      if (mode === 'connected-default') h.pools.openai!.accounts.push(account('default'));
+      if (mode === 'mixed') h.apiMembers = [{ ...account('key'), connectionId: 'api', providerId: 'openai' }];
+      if (mode === 'disconnected') h.pools.openai!.disconnected = true;
+      if (mode === 'ssh') row.remoteHostId = 'other';
+      if (mode === 'remote') row.agentDeviceId = 'other';
+      if (mode === 'custom') row.providerId = 'custom';
+      expect(await prepareSubscriptionAccountForSend('old-task', deps)).toBe(false);
+      expect(deps.rebuild).not.toHaveBeenCalled();
+      expect(h.bindings.size).toBe(0);
+    });
+  it('keeps the old thread when the only replacement has exhausted its plan', async () => {
+    const { row, deps } = fixture();
+    deps.resolveCodexHistoryHome.mockResolvedValue(h.codexHome);
+    h.usage.mockResolvedValue({ codexUsage: { appServerBuckets: { codex: {
+      limitId: 'codex', updatedAt: Date.now(),
+      primary: { usedPercent: 100, windowMinutes: 300, resetsAt: Date.now() / 1000 + 3600 },
+      secondary: null,
+    } }, webSnapshot: null } });
+    await expect(prepareSubscriptionAccountForSend('old-task', deps)).rejects.toThrow();
+    expect(deps.rebuild).not.toHaveBeenCalled();
+    expect(row.sdkSessionId).toBe('legacy');
+    expect(h.bindings.size).toBe(0);
+  });
+  it('does not switch away from a restored system account during handoff', async () => {
+    const { deps } = fixture();
+    deps.resolveCodexHistoryHome.mockResolvedValue(h.codexHome);
+    deps.rebuild.mockImplementation(async (_id, assertCurrent) => {
+      h.pools.openai!.accounts.push(account('default'));
+      assertCurrent();
+    });
+    await expect(prepareSubscriptionAccountForSend('old-task', deps)).rejects.toThrow('account changed');
+    expect(h.bindings.size).toBe(0);
+  });
   it.each(['removed', 'paused'] as const)('hands off %s history before starting a fresh native session', async cause => {
     const { row, deps } = fixture();
     if (cause === 'paused') h.pools.openai!.accounts.push({ ...account('imported'), paused: true });

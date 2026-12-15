@@ -87,7 +87,11 @@ import {
 import { QUEUED_MESSAGE_PROJECTION, type QueuedMessageProjection } from './queuedMessageProjection.js';
 import { mergeManualQueueContent } from './manualQueueMergeCore.js';
 import { QUEUED_TURN_BATCH, QUEUED_TURN_BATCH_ATTEMPT, type QueuedTurnBatchAttempt, QUEUE_BATCH_MAX_ITEMS, QUEUE_BATCH_MAX_CHARS, combineQueuedTurnMessages, queuedTurnBatchSource, sameQueueBatchDispatchOptions, queueBatchTextLength, queuedBatchDeliveryUncertain } from './queuedTurnBatch.js';
-import { AUTO_REVIEW_DELEGATED_CONTINUATION, readAutoReviewUserText } from './autoReviewUserIntent.js';
+import {
+  AUTO_REVIEW_DELEGATED_CONTINUATION,
+  AUTO_REVIEW_INTERRUPTED_CONTINUATION,
+  readAutoReviewUserText,
+} from './autoReviewUserIntent.js';
 import type { createMessage as createDbMessage } from '../localDb/ipc/messages.js';
 import { REPLY_QUOTE_SOURCE_CONTENT } from './chatReplyQuoteNote.js';
 import type { touchUserSendInDb } from '../localDb/ipc/sessions.js';
@@ -98,6 +102,7 @@ import { HOST_STARTUP_ERROR_REASON, LOCAL_ACP_STARTUP_RETRY_GENERATION } from '.
 import { sessionRuntimeGenerationMatches } from './sessionRuntimeControl.js';
 import type { QueuedAttachmentReceipt } from './queuedAttachmentOwnership.js';
 import {
+  ACP_TRANSIENT_EXECUTOR_STEP_AUTO_RESUME_REASON,
   ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON,
   acpTransientRebuildMaxAttemptsForReason,
   autoResumeReasonForSignals,
@@ -310,10 +315,12 @@ export interface AgentInputSendOpts {
   readonly [SUPERSEDE_ASYNC_QUESTIONS]?: true;
   beforeProviderStart?: () => Promise<void>;
   feishuGuestScope?: AgentInputQueuedMessage['feishuGuestScope'];
+  channelGuestInput?: AgentInputQueuedMessage['channelGuestInput'];
   [FEISHU_CARD_REPLY]?: AgentInputQueuedMessage['feishuCardReply'];
   directSessionRecovery?: AgentInputQueuedMessage['directSessionRecovery'];
   readonly [MCP_APP_MESSAGE_GUARD]?: McpAppMessageGuard;
   readonly [AUTO_REVIEW_DELEGATED_CONTINUATION]?: true;
+  readonly [AUTO_REVIEW_INTERRUPTED_CONTINUATION]?: true;
   retryUserClientId?: string;
   cleanSafetyRebuild?: true | { retryClientId?: string; refusedTurnClientId?: string };
   toolsDisabled?: boolean;
@@ -3101,6 +3108,8 @@ export class AgentInputCoordinator {
         } } : {}),
         ...(appMessageGuard ? { [MCP_APP_MESSAGE_GUARD]: appMessageGuard } : {}),
         ...(item.sharedTaskAuthor ? { sharedTaskAuthor: item.sharedTaskAuthor } : {}),
+        ...(item.feishuGuestScope ? { feishuGuestScope: item.feishuGuestScope } : {}),
+        ...(item.channelGuestInput ? { channelGuestInput: item.channelGuestInput } : {}),
         [ASYNC_QUESTION_ANSWER]: item.clientId.startsWith('question-reply:') ? true : undefined,
         [AUTO_REVIEW_SOURCE_CONTENT]: queuedAutoReviewText(item),
         ...(verifiedOwnerRequestText(item.autoReviewUserText) !== undefined ? {
@@ -7000,7 +7009,13 @@ export class AgentInputCoordinator {
         ...(verifiedOwnerRequestText(head.autoReviewUserText) !== undefined
           ? { [AUTO_REVIEW_USER_INTENT]: verifiedOwnerRequestText(head.autoReviewUserText) } : {}),
         ...(head.autoReviewUserText && typeof head.autoReviewUserText === 'object' && head.autoReviewUserText.kind === 'delegated-continuation'
-          ? { [AUTO_REVIEW_DELEGATED_CONTINUATION]: true as const } : {}),
+          ? {
+              [AUTO_REVIEW_DELEGATED_CONTINUATION]: true as const,
+              ...(head.autoReviewUserText.interrupted === true
+                ? { [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true as const }
+                : {}),
+            }
+          : {}),
         messageUuid: active.messageUuid,
         userName: head.userName,
         ...(head.toolsDisabled === true ? { toolsDisabled: true } : {}),
@@ -7008,6 +7023,7 @@ export class AgentInputCoordinator {
           !head.sessionRefs?.length && !head.mentions?.length && !head.agentReferences?.length &&
           !head.contextFiles?.length && !head.mergedDeliveryClientIds?.length && { [FEISHU_CARD_REPLY]: head.feishuCardReply }),
         ...(head.feishuGuestScope && { feishuGuestScope: head.feishuGuestScope }),
+        ...(head.channelGuestInput && { channelGuestInput: head.channelGuestInput }),
         throwOnStartFailure: true,
         onVendorTurnReserved: (generation) =>
           this.captureReservedVendorGeneration(sessionId, active, generation),
@@ -9278,13 +9294,18 @@ export class AgentInputCoordinator {
       providerId: failure.providerId ?? item?.createOpts.providerId,
     };
     const reason = autoResumeReasonForSignals(enrichedFailure);
-    if (!isInterruptedTurnError(enrichedFailure) || acpTransientRebuildMaxAttemptsForReason(reason) === undefined) {
+    const isCatalogError = reason === ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON;
+    const isPoisonedAcpError =
+      isCatalogError || reason === ACP_TRANSIENT_EXECUTOR_STEP_AUTO_RESUME_REASON;
+    const validTransientFailure = isPoisonedAcpError
+      ? isInterruptedTurnError({ ...enrichedFailure, hasRecoverableSessionContext: true })
+      : isInterruptedTurnError(enrichedFailure);
+    if (!validTransientFailure || acpTransientRebuildMaxAttemptsForReason(reason) === undefined) {
       if (recovery) this.acpTransientRebuildRecoveries.set(recovery, { runtimeSession: null, excluded: true });
       return;
     }
     const runtimeSession = this.deps.getTurnSessionIdentity?.(sessionId) ?? null;
-    const isCatalogError = reason === ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON;
-    if (runtimeSession && isCatalogError) {
+    if (runtimeSession && isPoisonedAcpError) {
       this.poisonedAcpRuntimeSessions.add(runtimeSession);
     }
     if (!recovery) return;
@@ -10721,6 +10742,8 @@ export class AgentInputCoordinator {
           agentMeta: {
             uuid: active.messageUuid,
             ...(item.sharedTaskAuthor ? { sharedTaskAuthor: item.sharedTaskAuthor } : {}),
+            ...(item.feishuGuestScope ? { feishuGuestScope: item.feishuGuestScope } : {}),
+            ...(item.channelGuestInput ? { channelGuestInput: true } : {}),
             ...(item.voiceDictation === true && this.voiceDictationNoteAppliedItems.has(item)
               ? { voiceDictation: true }
               : {}),

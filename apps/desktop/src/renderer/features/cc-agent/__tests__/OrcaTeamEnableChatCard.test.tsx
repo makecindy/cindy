@@ -10,6 +10,7 @@ import { i18n } from '@/i18n';
 import { makerChatStore } from '@/lib/makerChatStore';
 import type { AgentInputProjection } from '../../../../shared/agentInputQueue';
 import { OrcaTeamProgressViewContext } from '../OrcaTeamEnableChatCard';
+import { revalidateWorkersProjection } from '../hooks/workerProjectionStore';
 import { useOrcaTeamEnableRun } from '../OrcaTeamEnableDialog';
 import { dispatchDeferredUiAssignment } from '../deferredUiAssignment';
 import type { OrcaMemberCreationResult } from '../orcaMemberCreation';
@@ -135,11 +136,44 @@ it('updates the same local card in the background and retries only a definite fa
   expect(persist).not.toHaveBeenCalled();
 });
 
+it('replaces an unresolved route with the actual model after the final member is created', async () => {
+  const lead = 'lead-with-route';
+  const receipt = Promise.withResolvers<OrcaMemberCreationResult>();
+  const member = {
+    ...members[0],
+    modelLabel: '专家',
+    form: { ...members[0].form, model: 'gpt-5.6-sol', modelGroup: '1dc0967d-1983-4cf4-af5b-580a6795b4bf' },
+  };
+  const listWorkersByLead = vi.fn(async () => [{
+    id: 'worker-1', sessionId: 'worker-session-1',
+    session: { agentKind: 'codex', model: 'byok-openai-codex/gpt-6.2-sol', modelGroupRouteName: '专家' },
+  }]);
+  Object.assign(window.electronAPI.localDb, { orcaWorkflows: { listWorkersByLead } });
+  const run = orcaTeamEnableRuns.start({
+    leadSessionId: lead, members: [member], enableFirst: () => receipt.promise,
+    append: vi.fn(), readActiveTeamState: async () => noTeam,
+  }, draft, vi.fn(), { viewId })!;
+  const finishing = run.queue.start();
+  render(<LeadTimeline sessionId={lead} />);
+  expect(screen.getByText('专家')).toBeTruthy();
+  expect(screen.queryByText('GPT-5.6-Sol')).toBeNull();
+
+  await act(async () => {
+    receipt.resolve(created(lead, 1, true));
+    await finishing;
+    await revalidateWorkersProjection(lead);
+  });
+
+  expect(screen.getByText('GPT-6.2 Sol')).toBeTruthy();
+  expect(screen.queryByText('专家')).toBeNull();
+});
+
 it.each([
   { scenario: 'named remote', leadDeviceId: 'studio', computer: { name: 'Mac Studio', platform: 'darwin', isCurrent: false }, label: 'Mac Studio' },
   { scenario: 'unnamed remote', leadDeviceId: 'studio', computer: { name: 'Lead 所在电脑', platform: null, isCurrent: false, nameIsFallback: true }, label: '任务所在电脑' },
   { scenario: 'remote without a canvas', leadDeviceId: 'studio', computer: undefined, label: '任务所在电脑' },
   { scenario: 'local', leadDeviceId: undefined, computer: undefined, label: '本机' },
+  { scenario: 'named local', leadDeviceId: undefined, computer: { name: 'Local workstation with a long name', platform: 'darwin', isCurrent: true }, label: '本机' },
 ])('shows the default execution computer for $scenario and preserves explicitly named devices', async ({ scenario, leadDeviceId, computer, label }) => {
   const lead = `summary-device-${scenario}`;
   const receipt = Promise.withResolvers<OrcaMemberCreationResult>();

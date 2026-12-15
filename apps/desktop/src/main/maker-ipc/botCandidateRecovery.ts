@@ -11,6 +11,7 @@ import {
 import {
   isAcceptedTurnContinuationOnlyReason,
   isAcpTransientEntityNotFoundError,
+  isAcpTransientExecutorStepError,
   isAcpTransientInvalidArgumentError,
   isAcpTransientModelCatalogError,
   isRemoteAgentRouteLostReason,
@@ -163,6 +164,7 @@ export function isBotCandidateUnavailable(signals: InterruptedTurnErrorSignals):
   return sessionLimit || isNetworkishErrorMessage(message) || isOverloadErrorMessage(message, signals.errorStatus)
     || isAcpTransientEntityNotFoundError(signals)
     || transientInvalidArgument
+    || isAcpTransientExecutorStepError(signals)
     || MODEL_GROUP_UNAVAILABLE_TEXT.test(message)
     || SUBSCRIPTION_ACCOUNT_UNAVAILABLE_TEXT.test(message)
     || SUBSCRIPTION_LOGIN_TEXT.test(message)

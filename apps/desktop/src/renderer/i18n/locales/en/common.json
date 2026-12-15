@@ -3707,6 +3707,7 @@
         },
         "waylandPortalUnavailable": "This Wayland desktop doesn’t provide the GlobalShortcuts portal, so global voice shortcuts aren’t available. Choose an X11 (Xorg) desktop at login, or use the in-app voice input button instead.",
         "waylandPortalAvailable": "Hold to speak via the system GlobalShortcuts portal. On Wayland, recognized text is copied to your clipboard — press Ctrl+V to paste.",
+        "waylandPortalHyprlandAvailable": "Hold to speak via the system GlobalShortcuts portal. On Hyprland, recognized text is pasted automatically into the active app, or copied to your clipboard if auto-paste isn’t available.",
         "waylandPortalAppIdRequired": "The desktop couldn’t identify Cindy, so global voice shortcuts can’t be registered via GlobalShortcuts. Launch the installed Cindy app from your application menu, or use the in-app voice input button instead.",
         "waylandPortalHelperDependencyMissing": "Global voice shortcuts on Wayland require PyGObject, which isn’t installed on this system. Install it and restart Cindy (Ubuntu/Debian: sudo apt install python3-gi; Arch: sudo pacman -S python-gobject; Fedora: sudo dnf install python3-gobject), or use the in-app voice input button instead.",
         "waylandPortalBound": "Bound",
@@ -14267,7 +14268,11 @@
         "removeTopicTitle": "Remove topic title",
         "topicPostManagersOnly": "Only the group owner and admins can start new topics. Open any existing topic to join the discussion.",
         "newTopic": "New topic",
-        "closeNewTopic": "Close topic composer"
+        "closeNewTopic": "Close topic composer",
+        "slowmodeActive": "Slowmode: 1 message every {{duration}}",
+        "slowmodeTopicActive": "Slowmode: 1 new topic every {{duration}}",
+        "slowmodeCooldown": "Slowmode · wait {{duration}} to send",
+        "slowmodeTopicCooldown": "Slowmode · wait {{duration}} to start a topic"
       },
       "outbox": {
         "sending": "Sending…",
@@ -14309,7 +14314,14 @@
         "deleteMessage": "Delete",
         "deleteMessageTitle": "Delete this message?",
         "deleteMessageHint": "This removes the message for everyone in the group.",
-        "deleteMessageFailed": "Could not delete the message."
+        "deleteMessageFailed": "Could not delete the message.",
+        "lockTopic": "Lock topic",
+        "unlockTopic": "Unlock topic",
+        "lockTopicFailed": "Could not update topic lock status.",
+        "chatModeSwitchedToTopic": "Topic mode starts here",
+        "chatModeSwitchedToStandard": "Standard chat resumes here",
+        "chatModeSwitchedToTopicBy": "{{name}} turned on topic mode · new messages appear as topics",
+        "chatModeSwitchedToStandardBy": "{{name}} switched to standard chat"
       },
       "notice": {
         "memberJoined": "{{name}} joined the group",
@@ -14443,7 +14455,10 @@
         "topicPostForbidden": "Only the group owner and admins can start new topics.",
         "threadShareForbidden": "Topic replies cannot be shared to the main timeline in topic mode.",
         "topicRootDeleted": "This topic was deleted. New replies are disabled.",
-        "messageDeleteForbidden": "You cannot delete this message."
+        "messageDeleteForbidden": "You cannot delete this message.",
+        "slowmodeLimited": "Slowmode is active. Wait for the cooldown before sending again.",
+        "topicLocked": "This topic is locked and no longer accepts replies.",
+        "topicLockForbidden": "Only the group owner or admins can lock or unlock topics."
       },
       "organizer": "Organizer",
       "plan": {
@@ -14937,7 +14952,17 @@
           "transferLeaveLabel": "New group owner",
           "transferLeaveConfirm": "Transfer and leave",
           "transferLeaveRowHint": "Pick a new group owner and leave in one step",
-          "hideQuiet": "Hide from my list only"
+          "hideQuiet": "Hide from my list only",
+          "slowmodeOff": "Off",
+          "slowmodeSeconds": "{{count}}s",
+          "slowmodeMinutes": "{{count}}m",
+          "slowmodeHours": "{{count}}h",
+          "messageSlowmode": "Message slowmode",
+          "messageSlowmodeHint": "Minimum wait between messages for members. Group owners, admins, and buddies are exempt.",
+          "topicPostSlowmode": "New topic slowmode",
+          "topicPostSlowmodeHint": "Minimum wait between starting new topics for members. Group owners, admins, and buddies are exempt.",
+          "topicReplySlowmode": "Topic reply slowmode",
+          "topicReplySlowmodeHint": "Minimum wait between replies inside topics for members. Group owners, admins, and buddies are exempt."
         },
         "edit": {
           "bannerTitle": "Edit message",
@@ -14999,7 +15024,9 @@
       "topicCard": {
         "replyTopic": "Reply to topic",
         "expand": "Expand",
-        "collapse": "Collapse"
+        "collapse": "Collapse",
+        "lockedBadge": "Locked",
+        "viewTopic": "View topic"
       }
     },
     "joined": {
@@ -18827,6 +18854,7 @@
       "sharedTurnBusy": "Your message was not sent. The computer running the Agent is still handling the previous message. Try again in a moment.",
       "sharedTurnStopped": "Your message was not sent. The computer running the Agent stopped it before sending.",
       "acpPluginUpdateInterrupted": "The engine plugin stopped for an update, interrupting this reply. You can continue in this session after it restarts.",
+      "acpExecutorStepInterrupted": "The plugin engine ran into an internal execution state error, interrupting this reply. Retry or continue in this session to start a fresh engine process.",
       "byokModelRelayRevoked": "Authorization to use enterprise BYOK models is no longer valid. Check that you still have access, then try again.",
       "byokPluginBindingRemoved": "Your administrator disabled this plugin engine for the model. Choose another model to continue.",
       "acpModelNotOffered": "The plugin engine didn’t offer the selected model at startup.",
@@ -21761,6 +21789,12 @@
       "infoGit": "Only removes clean merged or pushed idle worktrees. Active sessions and local edits stay protected.",
       "infoMacOsNote": "On macOS APFS, sizes are upper-bound estimates due to shared blocks.",
       "loadingTip": "Checking worktree storage…",
+      "notChecked": "Not checked",
+      "nextBatch": "Next batch",
+      "cleanBatch": "Clean this batch",
+      "retryScanLater": "This scan made no progress. Try again later.",
+      "measurementProgress": "Measured in this batch {{measured}}/{{total}}",
+      "notCounted": "Not measured",
       "notMeasured": "Not estimated",
       "lastMeasured": "Last estimated {{time}}",
       "diskLowSummary": "Disk free: {{free}} ({{percent}}%)",
@@ -24320,7 +24354,7 @@
     "newTaskTeam": {
       "plannerTitle": "New session · Team setup",
       "lead": "Lead",
-      "writeToLead": "Write to Lead",
+      "writeToLead": "Write the first message",
       "createTogether": "Sending the first message creates the session and team together",
       "members": "Team members: {{names}}",
       "sendAndEnable": "Send and start collaboration",
@@ -24447,6 +24481,7 @@
         },
         "blank": "Blank team",
         "modified": "Unsaved",
+        "adjustedForThisRun": "This time only",
         "restore": "Restore saved team",
         "removeConfirmTitle": "Remove saved team?",
         "removeConfirmBody": "“{{name}}” will be removed from saved teams. Existing teams and members won’t be affected.",
@@ -24487,9 +24522,9 @@
       "limitsUnavailable": "Team limits are unavailable.",
       "applyHardLimit": "Applying this would exceed the {{count}}-member limit. Add members individually if there is room, or archive existing members to free up space.",
       "hardLimit": "Team limit reached ({{count}}).",
-      "hardLimitWithResolution": "The team has {{active}} members; the limit is {{limit}}. Archive a member or raise the limit in Settings.",
-      "reachesHardLimit": "Adding these members will reach the {{count}}-member limit.",
-      "overHardLimit": "You can add {{available}} more. Remove {{excess}} from this draft. Archive an existing member or raise the limit in Settings.",
+      "hardLimitWithResolution": "The team has reached its limit of {{limit}}. The current team size is {{active}}. Archive a member or raise the limit in Settings.",
+      "reachesHardLimit": "Adding these members will reach the {{count}}-member limit. To add more members, raise the limit in Settings.",
+      "overHardLimit": "Adding these members would exceed the limit of {{limit}}. You can add {{available}} more. Remove {{excess}} from this draft, archive a member, or raise the limit in Settings.",
       "submitDeviceOffline": "{{name}} is offline",
       "submitDeviceNeedsUpdate": "{{name}} needs an update",
       "lead": "Lead · {{name}}",
@@ -24652,7 +24687,7 @@
       "from": "Branch from",
       "fromSuffix": "(changeable)",
       "splitWarning": "A new branch will start at the latest commit on {{branch}}. Lead’s uncommitted changes will not carry over. Later changes stay separate until merged.",
-      "dialogue": "The current session has no project, so a worktree cannot be created. The Worker will work in {{directory}}.",
+      "dialogue": "The current session has no project, so a worktree cannot be created.",
       "notGit": "This directory is not a Git repository, so a worktree cannot be created. The Worker will work in {{directory}}.",
       "emptyRepo": "This repository has no commits yet, so a worktree cannot be created. The Worker will work in {{directory}}.",
       "detachedHead": "Detached HEAD · {{sha}}",
@@ -27820,6 +27855,7 @@
       "allowCredits": "Continue with credits when quota runs out",
       "poolCreditsNote": "Account groups use credits according to their own rules. You can’t configure this here.",
       "useSource": "Let this route use {{name}}",
+      "sourceOffAlignmentHint": "New sessions skip this source. Existing sessions stay until you apply alignment, unless the source becomes unavailable.",
       "sourceOffHint": "When turned off, new sessions stop using it. Sessions already using it aren’t interrupted and switch to another source automatically from their next message.",
       "sourceOffHintNoAlternative": "No other source can take over right now. When turned off, sessions using it keep using it for now and switch away automatically once another source is available; new sessions use the model you originally chose.",
       "try": {
@@ -28103,6 +28139,8 @@
     "useExistingFolder": "Use existing folder",
     "createNamedFolder": "Create {{name}}",
     "checkLocationFailed": "Couldn’t check the folder name. Try again.",
+    "chooseImportParent": "Choose parent folder",
+    "thisImport": "Selected for this import",
     "automaticMain": "Expected location. If the folder already exists, Cindy adds -2, -3, and so on.",
     "source_local": "Local folder",
     "sourceShort_local": "Local folder",

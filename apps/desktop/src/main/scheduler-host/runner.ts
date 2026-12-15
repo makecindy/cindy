@@ -305,7 +305,7 @@ export interface SchedulerQueueDeps {
 }
 
 export interface MakerScheduleRunnerDeps {
-  replyRequest?: (schedule: Schedule) => Promise<ChannelReplyRequest | undefined>;
+  replyRequest?: (schedule: Schedule, isActiveStandaloneRun?: () => boolean) => Promise<ChannelReplyRequest | undefined>;
   projectForNewTask?: ScheduleProjectLookup;
   modelGroupStart?: Pick<ModelGroupSessionStart, 'prepare' | 'canRoute' | 'exists'>;
   resolveBoundModelGroup?: (
@@ -528,6 +528,7 @@ export interface SchedulerRunnerRuntime {
       finish(text: string, silent?: boolean): Promise<string | { needsConfirmation: true } | undefined>;
       advancePersistentBinding?(previous: Schedule, next: Schedule): Promise<void>;
     } | undefined>;
+  didSystemSuspendSince?(sinceMs: number): boolean | undefined;
   remotePiNotFoundHint(): string;
   billingWaitMessage?(): string;
   terminalErrorText(data: unknown): string;
@@ -597,6 +598,14 @@ export class MakerScheduleRunner implements ScheduleRunner {
 
   attachScheduler(scheduler: Scheduler): void {
     this.scheduler = scheduler;
+  }
+
+  private readReplyRequest(schedule: Schedule, ctx: FireContext, sessionId: string) {
+    if (ctx.resumeSessionId !== sessionId || schedule.targetSessionId !== sessionId) {
+      return this.deps.replyRequest?.(schedule);
+    }
+    return this.deps.replyRequest?.(schedule, () =>
+      this.scheduler?.isActiveStandaloneRun(schedule.id, ctx.runId, sessionId) === true);
   }
 
   private async startsNewTask(schedule: Schedule): Promise<boolean> {
@@ -1262,51 +1271,6 @@ export class MakerScheduleRunner implements ScheduleRunner {
     confirmedBoundSessionId = initialBound.confirmedSessionId;
     if (initialBound.outcome) return initialBound.outcome;
 
-    if (savedDefinition.targetSessionId && this.scheduler && this.runtime.beginFeishuDelivery &&
-        savedDefinition.executionMode !== 'script') {
-      let matched: 'personal' | 'official' | undefined;
-      try {
-        const row = boundTarget ?? (savedDefinition.source === 'bot'
-          ? await this.runtime.getSessionRowSnapshot(savedDefinition.targetSessionId).catch(() => null) : null);
-        matched = this.runtime.scheduledFeishuTarget?.(savedDefinition, row);
-        if (matched) holder.feishuDelivery = await this.runtime.beginFeishuDelivery(savedDefinition, ctx.runId, ctx.signal,
-          () => this.scheduler!.get(savedDefinition.id), matched);
-      } catch {
-        this.deps.logger.warn?.('[runner] could not prepare scheduled Feishu delivery');
-        if (matched) holder.feishuDelivery = { release() {}, finish: async () => this.runtime.feishuDeliveryUnavailable?.() ?? 'Feishu delivery unavailable' };
-      }
-    }
-
-    if ((savedDefinition.groupDelivery || savedDefinition.targetSessionId) && this.scheduler && this.runtime.beginCindyGroupDelivery &&
-        savedDefinition.executionMode !== 'script') {
-      let matchedGroup = false;
-      try {
-        matchedGroup = savedDefinition.groupDelivery
-          ? true
-          : (await this.runtime.scheduledCindyGroupTarget?.(savedDefinition)) === true;
-        if (matchedGroup) {
-          holder.cindyGroupDelivery = await this.runtime.beginCindyGroupDelivery(
-            savedDefinition,
-            ctx.runId,
-            ctx.signal,
-            () => this.scheduler!.get(savedDefinition.id),
-          );
-        }
-      } catch {
-        this.deps.logger.warn?.('[runner] could not prepare scheduled Cindy group delivery');
-        if (matchedGroup) {
-          holder.cindyGroupDelivery = {
-            hasTarget: true,
-            finish: async () => this.runtime.cindyGroupDeliveryUnavailable?.() ?? 'Cindy group delivery unavailable',
-          };
-        }
-      }
-    }
-
-    if (holder.cindyGroupDelivery?.hasTarget) {
-      holder.closeGroupOutput = beginScheduledGroupOutput(schedule.id, ctx.runId);
-    }
-
     const deferBusyBoundTarget = async (): Promise<FireResult | undefined> => {
       if (schedule.source === 'bot' || !schedule.targetSessionId || !this.canDefer(schedule, ctx)) return;
       if (this.deps.schedulerQueue?.hasQueuedPrompt(schedule.targetSessionId, schedule.id)) {
@@ -1483,6 +1447,78 @@ export class MakerScheduleRunner implements ScheduleRunner {
 
     if (ctx.acquireExecutionSlot && !ctx.acquireExecutionSlot()) {
       return this.deferFire(schedule, schedule.targetSessionId ?? '', 'concurrency-gate', 15_000);
+    }
+
+    let preparedDelivery = false;
+    if (savedDefinition.targetSessionId && this.scheduler && this.runtime.beginFeishuDelivery &&
+        savedDefinition.executionMode !== 'script') {
+      preparedDelivery = true;
+      let matched: 'personal' | 'official' | undefined;
+      try {
+        const row = boundTarget ?? (savedDefinition.source === 'bot'
+          ? await awaitWithAbort(
+              this.runtime.getSessionRowSnapshot(savedDefinition.targetSessionId).catch(() => null),
+              ctx.signal,
+              'delivery preparation',
+            )
+          : null);
+        matched = this.runtime.scheduledFeishuTarget?.(savedDefinition, row);
+        if (matched) {
+          holder.feishuDelivery = await awaitWithAbort(
+            this.runtime.beginFeishuDelivery(savedDefinition, ctx.runId, ctx.signal,
+              () => this.scheduler!.get(savedDefinition.id), matched),
+            ctx.signal,
+            'delivery preparation',
+          );
+        }
+      } catch (error) {
+        if (ctx.signal.aborted) throw error;
+        this.deps.logger.warn?.('[runner] could not prepare scheduled Feishu delivery');
+        if (matched) holder.feishuDelivery = { release() {}, finish: async () => this.runtime.feishuDeliveryUnavailable?.() ?? 'Feishu delivery unavailable' };
+      }
+    }
+
+    if ((savedDefinition.groupDelivery || savedDefinition.targetSessionId) && this.scheduler && this.runtime.beginCindyGroupDelivery &&
+        savedDefinition.executionMode !== 'script') {
+      preparedDelivery = true;
+      let matchedGroup = false;
+      try {
+        matchedGroup = savedDefinition.groupDelivery
+          ? true
+          : (await awaitWithAbort(
+              Promise.resolve(this.runtime.scheduledCindyGroupTarget?.(savedDefinition)),
+              ctx.signal,
+              'delivery preparation',
+            )) === true;
+        if (matchedGroup) {
+          holder.cindyGroupDelivery = await awaitWithAbort(
+            this.runtime.beginCindyGroupDelivery(
+              savedDefinition,
+              ctx.runId,
+              ctx.signal,
+              () => this.scheduler!.get(savedDefinition.id),
+            ),
+            ctx.signal,
+            'delivery preparation',
+          );
+        }
+      } catch (error) {
+        if (ctx.signal.aborted) throw error;
+        this.deps.logger.warn?.('[runner] could not prepare scheduled Cindy group delivery');
+        if (matchedGroup) {
+          holder.cindyGroupDelivery = {
+            hasTarget: true,
+            finish: async () => this.runtime.cindyGroupDeliveryUnavailable?.() ?? 'Cindy group delivery unavailable',
+          };
+        }
+      }
+    }
+
+    if (holder.cindyGroupDelivery?.hasTarget) {
+      holder.closeGroupOutput = beginScheduledGroupOutput(schedule.id, ctx.runId);
+    }
+    if (preparedDelivery) {
+      throwIfFireAborted(ctx.signal, 'delivery preparation');
     }
 
     if (!ctx.resumeSessionId && !schedule.model?.trim()) {
@@ -2862,7 +2898,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         return this.settleInvalidatedDispatch(schedule, ctx, session.id);
       }
       assertScheduledBillingAvailable(session, this.runtime.billingWaitMessage);
-      const replyRequest = await this.deps.replyRequest?.(schedule);
+      const replyRequest = await this.readReplyRequest(schedule, ctx, session.id);
       sendStarted = true;
       const dispatchMoveBlock = this.readTaskMoveBlock(schedule);
       if (dispatchMoveBlock) throw new TaskMoveDispatchBlocked(dispatchMoveBlock);
@@ -3415,7 +3451,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     };
 
     const enqueuePrompt = options?.enqueuePrompt ?? sq.enqueuePrompt.bind(sq);
-    const replyRequest = await this.deps.replyRequest?.(schedule);
+    const replyRequest = await this.readReplyRequest(schedule, ctx, sessionId);
     const enqueueMoveBlock = this.readTaskMoveBlock(schedule);
     if (enqueueMoveBlock) throw new TaskMoveDispatchBlocked(enqueueMoveBlock);
     const enqueueResult = await enqueuePrompt({
@@ -3861,17 +3897,27 @@ export class MakerScheduleRunner implements ScheduleRunner {
     let lastTrackPollAt = Date.now();
     const trackPoll = setInterval(() => {
       const pollNow = Date.now();
-      const suspendGap = pollNow - lastTrackPollAt - QUEUED_DISPATCH_TRACK_POLL_MS;
+      const prevPollAt = lastTrackPollAt;
+      const suspendGap = pollNow - prevPollAt - QUEUED_DISPATCH_TRACK_POLL_MS;
       lastTrackPollAt = pollNow;
       if (suspendGap > QUEUED_DISPATCH_SUSPEND_GAP_MS) {
         queuedAt += suspendGap;
-        this.deps.logger.info?.('[runner] absorbed system-suspend gap into queued dispatch wait', {
+        const cause = this.runtime.didSystemSuspendSince?.(prevPollAt) === false
+          ? 'event-loop-stall'
+          : 'system-suspend';
+        const gapMeta = {
           scheduleId: schedule.id,
           runId: ctx.runId,
           sessionId,
           clientId,
           suspendGapMs: suspendGap,
-        });
+          cause,
+        };
+        if (cause === 'event-loop-stall') {
+          this.deps.logger.warn?.('[runner] absorbed event-loop stall gap into queued dispatch wait', gapMeta);
+        } else {
+          this.deps.logger.info?.('[runner] absorbed system-suspend gap into queued dispatch wait', gapMeta);
+        }
       }
       if (dispatched) return;
       const moveBlock = this.readTaskMoveBlock(schedule);
@@ -4604,8 +4650,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     let stopped = false;
     let stopListeningTurn: (() => void) | undefined;
     const turnFinished = new Promise<void>((resolve, reject) => {
-      let interruptedDoneTimer: NodeJS.Timeout | undefined;
-      let ignorePairedInterruptedDone = false;
+      let interruptedTurn: { generation: number | undefined; timer: NodeJS.Timeout } | undefined;
       let pendingSettleUnsub: (() => void) | undefined;
       let pendingContinuationUnsub: (() => void) | undefined;
       let autoResumeFailureUnsub: (() => void) | undefined;
@@ -4616,17 +4661,17 @@ export class MakerScheduleRunner implements ScheduleRunner {
       let settled = false;
       let quotaWaiting = false;
       let lastTerminalError: string | undefined;
-      const clearInterruptedDoneTimer = (): void => {
-        if (interruptedDoneTimer) {
-          clearTimeout(interruptedDoneTimer);
-          interruptedDoneTimer = undefined;
-        }
+      const clearInterruptedTurn = (): void => {
+        if (!interruptedTurn) return;
+        clearTimeout(interruptedTurn.timer);
+        interruptedTurn = undefined;
       };
       const isCurrentAutoResumePending = (): boolean =>
         this.deps.schedulerQueue?.isAutoResumePending?.(sessionId, options.origin.runId) === true;
       const isSharedReconnectPending = (): boolean =>
         this.deps.schedulerQueue?.isSharedReconnectPending?.(sessionId, options.origin.runId) === true;
       const clearSessionListeners = (): void => {
+        clearInterruptedTurn();
         pendingContinuationUnsub?.();
         pendingContinuationUnsub = undefined;
         off();
@@ -4641,7 +4686,6 @@ export class MakerScheduleRunner implements ScheduleRunner {
           quotaWaiting = false;
           options.endQueueWait?.(false);
         }
-        clearInterruptedDoneTimer();
         pendingSettleUnsub?.();
         pendingSettleUnsub = undefined;
         autoResumeFailureUnsub?.();
@@ -4741,10 +4785,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
         }
         if (ev.type === 'done') {
           if (owner === initialSession && isSharedReconnectPending()) return;
-          if (ignorePairedInterruptedDone) {
-            ignorePairedInterruptedDone = false;
-            clearInterruptedDoneTimer();
-            return;
+          if (interruptedTurn) {
+            const resumedTurn = interruptedTurn.generation !== undefined &&
+              ev.sessionTurnGeneration !== undefined && ev.sessionTurnGeneration > interruptedTurn.generation;
+            clearInterruptedTurn();
+            if (!resumedTurn) return;
           }
           if (isCurrentAutoResumePending()) return;
           const terminalOutcome = ev.data as { status?: unknown; cancelled?: boolean } | null;
@@ -4832,18 +4877,16 @@ export class MakerScheduleRunner implements ScheduleRunner {
             }
           }
           lastTerminalError = error;
-          ignorePairedInterruptedDone = true;
-          clearInterruptedDoneTimer();
-          interruptedDoneTimer = setTimeout(() => {
-            ignorePairedInterruptedDone = false;
-            interruptedDoneTimer = undefined;
-          }, INTERRUPTED_ERROR_DONE_FALLBACK_MS);
-          interruptedDoneTimer.unref?.();
+          clearInterruptedTurn();
+          interruptedTurn = {
+            generation: ev.sessionTurnGeneration,
+            timer: setTimeout(clearInterruptedTurn, INTERRUPTED_ERROR_DONE_FALLBACK_MS),
+          };
+          interruptedTurn.timer.unref?.();
           queueMicrotask(() => {
             if (settled) return;
             if (owner === initialSession && isSharedReconnectPending()) {
-              ignorePairedInterruptedDone = false;
-              clearInterruptedDoneTimer();
+              clearInterruptedTurn();
               return;
             }
             if (!isCurrentAutoResumePending()) fail(new Error(error));
@@ -5087,6 +5130,7 @@ type FireAbortStage =
   | 'runner entry'
   | 'quota wait check'
   | 'bound target restoration'
+  | 'delivery preparation'
   | 'queue snapshot restore'
   | 'workspace allocation'
   | 'session creation'
@@ -5108,6 +5152,23 @@ function assertModelFireCurrent(ctx: FireContext): void {
 function throwIfFireAborted(signal: AbortSignal, stage: FireAbortStage): void {
   if (signal.aborted) {
     throw new Error(`schedule fire aborted before ${stage}`);
+  }
+}
+
+async function awaitWithAbort<T>(promise: Promise<T>, signal: AbortSignal, stage: FireAbortStage): Promise<T> {
+  throwIfFireAborted(signal, stage);
+  let onAbort: (() => void) | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        onAbort = () => reject(new Error(`schedule fire aborted before ${stage}`));
+        signal.addEventListener('abort', onAbort, { once: true });
+      }),
+    ]);
+  } finally {
+    if (onAbort) signal.removeEventListener('abort', onAbort);
+    void promise.catch(() => undefined);
   }
 }
 

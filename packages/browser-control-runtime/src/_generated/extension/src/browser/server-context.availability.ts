@@ -43,6 +43,8 @@ import type {
   ProfileRuntimeState,
 } from "./server-context.types.js";
 
+import { getWindowsChromeProcessControl } from "../../../../shim/managed-launch-guard.js";
+
 type AvailabilityDeps = {
   opts: ContextOptions;
   profile: ResolvedBrowserProfile;
@@ -225,6 +227,7 @@ export function createProfileAvailability({
 
   const attachRunning = (running: NonNullable<ProfileRuntimeState["running"]>) => {
     setProfileRunning(running);
+    if (running.windowsHandoff) return;
     running.proc.on("exit", () => {
       // Guard against server teardown (e.g., SIGUSR1 restart)
       if (!opts.getState()) {
@@ -254,19 +257,24 @@ export function createProfileAvailability({
     );
   };
 
-  const reconcileProfileRuntime = async (): Promise<void> => {
+  const reconcileProfileRuntime = async (): Promise<boolean> => {
     const profileState = getProfileState();
     const reconcile = profileState.reconcile;
     if (!reconcile) {
-      return;
+      return false;
     }
     profileState.reconcile = null;
     profileState.lastTargetId = null;
 
     const previousProfile = reconcile.previousProfile;
     resetManagedLaunchFailure(profileState);
-    if (profileState.running) {
-      await stopOpenClawChrome(profileState.running).catch(() => {});
+    const running = profileState.running;
+    if (running) {
+      if (running.windowsHandoff) {
+        await stopOpenClawChrome(running);
+      } else {
+        await stopOpenClawChrome(running).catch(() => {});
+      }
       setProfileRunning(null);
     }
     if (getBrowserProfileCapabilities(previousProfile).usesChromeMcp) {
@@ -277,6 +285,7 @@ export function createProfileAvailability({
     if (previousProfile.cdpUrl !== profile.cdpUrl) {
       await closePlaywrightBrowserConnectionForProfile(profile.cdpUrl);
     }
+    return Boolean(running?.windowsHandoff);
   };
 
   const waitForCdpReadyAfterLaunch = async (): Promise<void> => {
@@ -354,7 +363,13 @@ export function createProfileAvailability({
     const remoteCdp = capabilities.isRemote;
     const attachOnly = profile.attachOnly;
     const profileState = getProfileState();
+    const requireManagedListener = !remoteCdp && !attachOnly && Boolean(getWindowsChromeProcessControl());
     const httpReachable = await isHttpReachable();
+    if (httpReachable && requireManagedListener && !profileState.running) {
+      throw new BrowserProfileUnavailableError(
+        `Chrome CDP listener ownership could not be verified for profile "${profile.name}".`,
+      );
+    }
     const launchOptions = launchOptionsForEnsure(options);
 
     if (!httpReachable) {
@@ -367,7 +382,7 @@ export function createProfileAvailability({
       // Browser control service can restart while a loopback OpenClaw browser is still
       // alive. Give that pre-existing browser one longer probe window before falling
       // back to local executable resolution.
-      if (!attachOnly && !remoteCdp && profile.cdpIsLoopback && !profileState.running) {
+      if (!requireManagedListener && !attachOnly && !remoteCdp && profile.cdpIsLoopback && !profileState.running) {
         if (
           (await isHttpReachable(PROFILE_ATTACH_RETRY_TIMEOUT_MS)) &&
           (await isReachable(PROFILE_ATTACH_RETRY_TIMEOUT_MS))
@@ -384,9 +399,13 @@ export function createProfileAvailability({
         );
       }
       const launched = await launchManagedChrome(profileState, current, launchOptions);
-      attachRunning(launched);
+      if (!launched.confirmWindowsLaunch) attachRunning(launched);
       try {
         await waitForCdpReadyAfterLaunch();
+        if (launched.confirmWindowsLaunch) {
+          await launched.confirmWindowsLaunch();
+          attachRunning(launched);
+        }
         resetManagedLaunchFailure(profileState);
       } catch (err) {
         await stopOpenClawChrome(launched).catch(() => {});
@@ -436,7 +455,7 @@ export function createProfileAvailability({
     setProfileRunning(null);
 
     const relaunched = await launchManagedChrome(profileState, current, launchOptions);
-    attachRunning(relaunched);
+    if (!relaunched.confirmWindowsLaunch) attachRunning(relaunched);
 
     if (!(await isReachable(PROFILE_POST_RESTART_WS_TIMEOUT_MS))) {
       const err = new Error(
@@ -444,8 +463,19 @@ export function createProfileAvailability({
           PROFILE_POST_RESTART_WS_TIMEOUT_MS,
         )}`,
       );
+      if (relaunched.confirmWindowsLaunch) await stopOpenClawChrome(relaunched).catch(() => {});
       recordManagedLaunchFailure(profileState, err);
       throw err;
+    }
+    if (relaunched.confirmWindowsLaunch) {
+      try {
+        await relaunched.confirmWindowsLaunch();
+        attachRunning(relaunched);
+      } catch (err) {
+        await stopOpenClawChrome(relaunched).catch(() => {});
+        recordManagedLaunchFailure(profileState, err);
+        throw err;
+      }
     }
     resetManagedLaunchFailure(profileState);
   };
@@ -473,7 +503,7 @@ export function createProfileAvailability({
   };
 
   const stopRunningBrowser = async (): Promise<{ stopped: boolean }> => {
-    await reconcileProfileRuntime();
+    if (await reconcileProfileRuntime()) return { stopped: true };
     if (capabilities.usesChromeMcp) {
       const { closeChromeMcpSession } = await getChromeMcpModule();
       const stopped = await closeChromeMcpSession(profile.name);
