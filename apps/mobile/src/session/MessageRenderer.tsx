@@ -7212,8 +7212,6 @@ function MarkdownBodyBase({
       renderInlineContent(inlines, SpanText, baseStyle, keyPrefix, renderManagedImage),
     [renderInlineContent, renderManagedImage],
   );
-  // Text runs already exclude previewable images. A width change only needs to
-  // reflow their native text, not recreate spans with unchanged typography.
   const renderTextRunInlines = Platform.OS === 'android' ? renderInlineContent : renderInlines;
   const textRunGroupingOptions = useMemo(() => ({
     ...(Platform.OS === 'android' ? ANDROID_SELECTABLE_TEXT_RUN_GROUPING_OPTIONS : {}),

@@ -318,7 +318,6 @@ vi.mock("@/theme", async () => {
     monoFont: "monospace",
     useTheme: () => ({ colors: wall.mode ? tokens.palettes[wall.mode] : colors, mode: wall.mode ?? "light" }),
     useThemedStyles: (make: any) => {
-      // Match the native theme cache: geometry changes do not recreate the typography styles.
       const palette = wall.mode ? tokens.palettes[wall.mode] : colors;
       let byPalette = sheets.get(make);
       if (!byPalette) sheets.set(make, byPalette = new WeakMap());
