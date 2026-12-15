@@ -6,6 +6,7 @@ import {
   getWorkerDisplayOrder,
   parseWorkerOrder,
   readWorkerOrderSnapshot,
+  reorderVisibleWorkers,
   subscribeWorkerOrder,
   workerOrderKey,
   writeWorkerOrder,
@@ -18,11 +19,14 @@ export function useWorkerTabOrder(workers: WorkerInfo[], leadSessionId?: string)
     leadDeviceId: getStickySessionDeviceId(leadSessionId),
     leadSessionId,
   }) : null;
-  const subscribe = useCallback((notify: () => void) => subscribeWorkerOrder(scope, notify), [scope]);
+  const [localOrder, setLocalOrder] = useState<{ scope: string | null; snapshot: string | null; ids: string[] } | null>(null);
+  const subscribe = useCallback((notify: () => void) => subscribeWorkerOrder(scope, () => {
+    setLocalOrder((current) => current?.scope === scope ? null : current);
+    notify();
+  }), [scope]);
   const read = useCallback(() => readWorkerOrderSnapshot(scope), [scope]);
   const snapshot = useSyncExternalStore(subscribe, read, () => null);
   const stored = useMemo(() => parseWorkerOrder(snapshot), [snapshot]);
-  const [localOrder, setLocalOrder] = useState<{ scope: string | null; snapshot: string | null; ids: string[] } | null>(null);
   const savedIds = localOrder?.scope === scope && localOrder.snapshot === snapshot ? localOrder.ids : stored;
   const ordered = useMemo(
     () => savedIds.length ? getWorkerDisplayOrder(workers, savedIds) : workers,
@@ -36,7 +40,8 @@ export function useWorkerTabOrder(workers: WorkerInfo[], leadSessionId?: string)
     const retained = new Set(next);
     next.push(...ordered.filter((worker) => !retained.has(worker.workerId)).map((worker) => worker.workerId));
     if (next.every((id, index) => id === ordered[index]?.workerId)) return;
-    setLocalOrder(scope && writeWorkerOrder(scope, next) ? null : { scope, snapshot, ids: next });
+    const ids = reorderVisibleWorkers(next, savedIds);
+    setLocalOrder(scope && writeWorkerOrder(scope, ids, currentIds) ? null : { scope, snapshot, ids });
   };
   return { workers: ordered, reorder, scope };
 }

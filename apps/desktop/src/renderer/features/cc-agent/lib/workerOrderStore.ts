@@ -44,9 +44,13 @@ export function subscribeWorkerOrder(key: string | null, notify: () => void): ()
   };
 }
 
-export function writeWorkerOrder(key: string, ids: readonly string[]): boolean {
+const maxSavedWorkerOrder = 500;
+
+export function writeWorkerOrder(key: string, ids: readonly string[], rosterIds: ReadonlySet<string>): boolean {
+  let absentSlots = Math.max(0, maxSavedWorkerOrder - rosterIds.size);
+  const bounded = ids.filter((id) => rosterIds.has(id) || absentSlots-- > 0);
   try {
-    localStorage.setItem(key, JSON.stringify(ids));
+    localStorage.setItem(key, JSON.stringify(bounded));
   } catch {
     return false;
   }
@@ -62,19 +66,30 @@ function compareUnsavedWorkers(left: OrcaWorkerOrderMember, right: OrcaWorkerOrd
   return left.workerId.localeCompare(right.workerId);
 }
 
+function getWorkerOrderWithAbsent(roster: readonly OrcaWorkerOrderMember[], savedIds: readonly string[]): string[] {
+  if (!savedIds.length) return roster.map((worker) => worker.workerId);
+  const saved = new Set(savedIds);
+  const unsaved = roster.filter((worker) => !saved.has(worker.workerId)).sort(compareUnsavedWorkers);
+  return [...unsaved.map((worker) => worker.workerId), ...savedIds];
+}
+
 export function getWorkerDisplayOrder<T extends OrcaWorkerOrderMember>(
   roster: readonly T[],
   savedIds: readonly string[],
 ): T[] {
-  if (!savedIds.length) return [...roster];
-  const remaining = new Map(roster.map((worker) => [worker.workerId, worker]));
-  const saved = savedIds.flatMap((id) => {
-    const worker = remaining.get(id);
-    if (!worker) return [];
-    remaining.delete(id);
-    return [worker];
+  const byId = new Map(roster.map((worker) => [worker.workerId, worker]));
+  return getWorkerOrderWithAbsent(roster, savedIds).flatMap((id) => {
+    const worker = byId.get(id);
+    return worker ? [worker] : [];
   });
-  return [...Array.from(remaining.values()).sort(compareUnsavedWorkers), ...saved];
+}
+
+export function reorderVisibleWorkers(visibleIds: readonly string[], savedIds: readonly string[]): string[] {
+  const visible = new Set(visibleIds);
+  const previouslySaved = new Set(savedIds);
+  const unsaved = visibleIds.filter((id) => !previouslySaved.has(id));
+  let next = 0;
+  return [...unsaved, ...savedIds].map((id) => visible.has(id) ? visibleIds[next++] : id);
 }
 
 export function prependOrcaWorkerOrder(
@@ -85,6 +100,7 @@ export function prependOrcaWorkerOrder(
   if (!batchIds.length) return true;
   const key = workerOrderKey(scope);
   const batch = new Set(batchIds);
-  const displayed = getWorkerDisplayOrder(roster, parseWorkerOrder(readWorkerOrderSnapshot(key)));
-  return writeWorkerOrder(key, [...batch, ...displayed.map((worker) => worker.workerId).filter((id) => !batch.has(id))]);
+  const previous = getWorkerOrderWithAbsent(roster, parseWorkerOrder(readWorkerOrderSnapshot(key)));
+  return writeWorkerOrder(key, [...batch, ...previous.filter((id) => !batch.has(id))],
+    new Set(roster.map((worker) => worker.workerId)));
 }

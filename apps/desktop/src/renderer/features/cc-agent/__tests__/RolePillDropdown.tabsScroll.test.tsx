@@ -307,6 +307,96 @@ describe('WorkerTabsList overflow scrolling', () => {
     expect(props.onSwitchFocus).not.toHaveBeenCalled();
   });
 
+  it('preserves the first batch’s pending member when a second batch is prepended', () => {
+    setDataOwnerGeneration('owner-a');
+    const scope = { dataOwnerId: 'owner-a', leadSessionId: 'lead-two-batches' };
+    const [a, b, late] = manyWorkers(3);
+    const props = { leadSessionId: scope.leadSessionId, worker: a, workers: [a, b],
+      selectedWorkerId: a.workerId, activeWorkerCount: 2, softLimit: 5, hardLimit: 8,
+      onSwitchFocus: vi.fn(), onOpenCreate: vi.fn(), onArchiveWorker: vi.fn() };
+    const order = () => [...screen.getByTestId('worker-tabs-scroller').querySelectorAll<HTMLElement>('[data-sortable-id]')]
+      .map((row) => row.dataset.sortableId);
+    const view = render(<WorkerListToolbar {...props} />);
+
+    act(() => { prependOrcaWorkerOrder(scope, [late.workerId, a.workerId], props.workers); });
+    act(() => { prependOrcaWorkerOrder(scope, [b.workerId], props.workers); });
+    const expected = [b.workerId, late.workerId, a.workerId];
+    expect(JSON.parse(localStorage.getItem(workerOrderKey(scope))!)).toEqual(expected);
+    expect(order()).toEqual([b.workerId, a.workerId]);
+    view.rerender(<WorkerListToolbar {...props} workers={[late, a, b]} />);
+    expect(order()).toEqual(expected);
+  });
+
+  it.each(['pending', 'temporarily absent'])('keeps a %s member in its slot through a dropdown drag', (scenario) => {
+    setDataOwnerGeneration('owner-a');
+    const scope = { dataOwnerId: 'owner-a', leadSessionId: 'lead-drag-absent' };
+    const [a, b, absent] = manyWorkers(3);
+    const roster = scenario === 'pending' ? [a, b] : [a, absent, b];
+    prependOrcaWorkerOrder(scope, [a.workerId, absent.workerId], roster);
+    const props = { leadSessionId: scope.leadSessionId, worker: a, workers: roster,
+      selectedWorkerId: a.workerId, activeWorkerCount: 2, softLimit: 5, hardLimit: 8,
+      onSwitchFocus: vi.fn(), onOpenCreate: vi.fn(), onArchiveWorker: vi.fn() };
+    const createSortable = vi.spyOn(Sortable, 'create');
+    const view = render(<WorkerListToolbar {...props} />);
+    view.rerender(<WorkerListToolbar {...props} workers={[a, b]} />);
+    fireEvent.click(screen.getByRole('button', { name: 'orca.rolePill.layoutMenuLabel' }));
+    const list = view.container.querySelector<HTMLElement>('[data-sortable-scope^="orca-worker-menu-"]')!;
+    const order = () => [...list.querySelectorAll<HTMLElement>('[data-sortable-id]')].map((row) => row.dataset.sortableId);
+    expect(order()).toEqual([a.workerId, b.workerId]);
+    const options = createSortable.mock.calls.find(([container]) => container === list)?.[1];
+    act(() => options!.onEnd!.call(Sortable.get(list)!, {
+      from: list, item: list.querySelector('[data-sortable-id]'), oldIndex: 0, newIndex: 1,
+    } as SortableEvent));
+
+    const expected = [b.workerId, absent.workerId, a.workerId];
+    expect(JSON.parse(localStorage.getItem(workerOrderKey(scope))!)).toEqual(expected);
+    expect(order()).toEqual([b.workerId, a.workerId]);
+    view.rerender(<WorkerListToolbar {...props} workers={[a, b, absent]} />);
+    expect(order()).toEqual(expected);
+  });
+
+  it('trims earlier reserved IDs before current members when the stored order reaches its limit', () => {
+    const scope = { dataOwnerId: 'owner-a', leadSessionId: 'lead-bounded' };
+    const roster = manyWorkers(2);
+    const ids = Array.from({ length: 498 }, (_, index) => `pending-${index}`);
+    const key = workerOrderKey(scope);
+    const current = roster.map((worker) => worker.workerId);
+    expect(prependOrcaWorkerOrder(scope, ids, roster)).toBe(true);
+    expect(prependOrcaWorkerOrder(scope, ['pending-new'], roster)).toBe(true);
+
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual(['pending-new', ...ids.slice(0, -1), ...current]);
+  });
+
+  it('restores the mounted order after a failed write and a successful write of identical storage', () => {
+    setDataOwnerGeneration('owner-a');
+    const scope = { dataOwnerId: 'owner-a', leadSessionId: 'lead-recovered-write' };
+    const workers = manyWorkers(2);
+    const expected = workers.map((worker) => worker.workerId);
+    const key = workerOrderKey(scope);
+    const saved = JSON.stringify(expected);
+    localStorage.setItem(key, saved);
+    const view = render(<WorkerListToolbar leadSessionId={scope.leadSessionId} worker={workers[0]} workers={workers}
+      selectedWorkerId={workers[0].workerId} activeWorkerCount={2} softLimit={5} hardLimit={8}
+      onSwitchFocus={vi.fn()} onOpenCreate={vi.fn()} onArchiveWorker={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'orca.rolePill.layoutMenuLabel' }));
+    const order = (selector: string) => [...view.container.querySelectorAll<HTMLElement>(`${selector} [data-sortable-id]`)]
+      .map((row) => row.dataset.sortableId);
+    const tabs = '[data-testid="worker-tabs-scroller"]';
+    const menu = '[data-sortable-scope^="orca-worker-menu-"]';
+    expect(order(tabs)).toEqual(expected);
+    const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => { throw new Error('quota'); });
+    fireEvent.keyDown(screen.getByTestId('worker-tabs-scroller').querySelector('[data-worker-tab]')!, { key: 'ArrowRight', altKey: true });
+    expect(order(tabs)).toEqual([...expected].reverse());
+    expect(order(menu)).toEqual(order(tabs));
+    expect(localStorage.getItem(key)).toBe(saved);
+
+    write.mockRestore();
+    act(() => { expect(prependOrcaWorkerOrder(scope, [expected[0]], workers)).toBe(true); });
+    expect(localStorage.getItem(key)).toBe(saved);
+    expect(order(tabs)).toEqual(expected);
+    expect(order(menu)).toEqual(expected);
+  });
+
   it('follows the host roster before any manual sort, including after remount', () => {
     const workers = manyWorkers(4);
     const props = { leadSessionId: 'lead-arrivals', worker: workers[0], workers: [workers[1], workers[0]],
