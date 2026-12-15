@@ -644,6 +644,8 @@
     "copyLinkAction": "Copier le lien",
     "unpin": "Désépingler",
     "pin": "Épingler",
+    "markAsUnread": "Marquer comme non lu",
+    "markUnreadUnsupported": "Mettez à jour Cindy sur l’ordinateur connecté pour marquer des tâches comme non lues.",
     "restore": "Désarchiver",
     "archive": "Archiver",
     "deleteAction": "Supprimer la tâche",

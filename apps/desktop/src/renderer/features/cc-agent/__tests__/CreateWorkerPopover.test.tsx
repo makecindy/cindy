@@ -1277,7 +1277,7 @@ describe('CreateWorkerPopover', () => {
     fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.developmentTest' }));
     const canvas = within(screen.getByTestId('worker-team-canvas'));
     fireEvent.click(canvas.getByRole('button', { name: 'orca.createWorker.templates.developer.name' }));
-    fireEvent.click(canvas.getByRole('button', { name: 'orca.teamView.removeMember' }));
+    fireEvent.click(within(canvas.getByRole('button', { pressed: true }).parentElement!).getByRole('button', { name: 'orca.teamView.removeMember' }));
     expect(screen.getByText('orca.teamView.modifiedTemplate')).toBeTruthy();
     const start = () => screen.getByRole('button', { name: 'orca.teamView.start' }) as HTMLButtonElement;
     await waitFor(() => expect(start().disabled).toBe(false));
@@ -1429,6 +1429,7 @@ describe('CreateWorkerPopover', () => {
     onTestFinished(() => setDataOwnerGeneration(null));
     const tester = 'orca.createWorker.templates.tester.name';
     const model = { id: 'gpt-6.3-astra', displayName: 'GPT-6.3-Astra' };
+    const displayModelName = 'GPT-6.3 Astra';
     mocks.capabilitiesByAgent.codex = { availableModels: [model] };
     const selectableModel = { ...model, efforts: [], defaultEffort: null };
     mocks.modelsByAgent.codex = [selectableModel];
@@ -1530,7 +1531,7 @@ describe('CreateWorkerPopover', () => {
       const canvas = within(screen.getByTestId('worker-team-canvas'));
       for (const label of plannedLabels) {
         const card = canvas.getByRole('button', { name: displayName(label) });
-        await waitFor(() => expect(card.textContent).toContain(model.displayName));
+        await waitFor(() => expect(card.textContent).toContain(displayModelName));
       }
       if (knownNamesake) expect(canvas.getByText(displayName(baseLabel))).toBeTruthy();
     } else {
@@ -1545,7 +1546,7 @@ describe('CreateWorkerPopover', () => {
       ? 'orca.teamChatCard.append.incomplete' : 'orca.teamChatCard.append.finished' });
     expect(orcaTeamEnableRuns.getSnapshot().runs[0].members.map(member => member.displayName)).toEqual(plannedLabels.map(displayName));
     for (const label of plannedLabels) {
-      expect(within(card).getByText(displayName(label)).parentElement?.textContent).toContain(model.displayName);
+      expect(within(card).getByText(displayName(label)).parentElement?.textContent).toContain(displayModelName);
     }
     if (collision) {
       fireEvent.click(within(card).getByRole('button', { name: 'orca.teamChatCard.retryFailed' }));
@@ -1561,18 +1562,18 @@ describe('CreateWorkerPopover', () => {
     const details = within(progress).getByRole('list', { hidden: true });
     for (const label of actualLabels) {
       const name = displayName(label);
-      expect(within(card).getByText(name).parentElement?.textContent).toContain(model.displayName);
-      expect(canvas.getByRole('button', { name }).textContent).toContain(model.displayName);
-      expect(within(details).getByText(name).parentElement?.textContent).toContain(model.displayName);
+      expect(within(card).getByText(name).parentElement?.textContent).toContain(displayModelName);
+      expect(canvas.getByRole('button', { name }).textContent).toContain(displayModelName);
+      expect(within(details).getByText(name).parentElement?.textContent).toContain(displayModelName);
     }
     if (knownNamesake) expect(canvas.getByText(displayName(baseLabel))).toBeTruthy();
     fireEvent.click(within(progress).getByRole('button', { name: 'orca.teamProgress.done' }));
     const sidebar = await screen.findByRole('button', { name: displayName(actualLabels.at(-1)!) });
     fireEvent.click(sidebar);
     for (const label of knownNamesake ? [baseLabel, ...actualLabels] : actualLabels) {
-      const row = screen.getByRole('button', { name: name => name.includes(model.displayName)
-        && name.split(model.displayName)[0].replace(/\s/g, '') === displayName(label).replace(/\s/g, '') });
-      expect(within(row).getByText(model.displayName, { selector: '[data-worker-model-name]' })).toBeTruthy();
+      const row = screen.getByRole('button', { name: name => name.includes(displayModelName)
+        && name.split(displayModelName)[0].replace(/\s/g, '') === displayName(label).replace(/\s/g, '') });
+      expect(within(row).getByText(displayModelName, { selector: '[data-worker-model-name]' })).toBeTruthy();
     }
   });
 
@@ -6456,30 +6457,32 @@ describe('local Worker project selection', () => {
     expect(projectContext).toHaveBeenCalledTimes(1);
   });
 
-  it.each([false, true])('distinguishes the default Lead dialogue directory from a new independent dialogue (%s)', async chooseNew => {
-    const dialogue = { ...project, baseRepo: null, branch: null, headState: undefined };
+  it.each([false, true])('keeps the Lead dialogue path private and distinguishes follow Lead from an independent dialogue (%s)', async returnToLead => {
+    const directory = '/dialogues/631c3bed-a97a-4cdf-81bd-a519e06a1cda';
+    const dialogue = { ...project, directory, baseRepo: null, branch: null, headState: undefined };
     projectContext.mockResolvedValue({
-      ...context, dialogue: true, inherited: dialogue, selected: dialogue,
-      projects: [{ path: dialogue.directory, name: 'lead-dir', description: dialogue.directory, missing: false }],
+      ...context, recordedDirectory: directory, dialogue: true, inherited: dialogue, selected: dialogue,
+      projects: [{ path: directory, name: 'lead-dir', description: directory, missing: false }],
     });
     const onCreate = vi.fn();
     render(<CreateWorkerPopover open leadSessionId="lead" onClose={vi.fn()} onCreate={onCreate} />);
     await openMoreSettings();
     const current = await screen.findByRole('button', { name: 'orca.workerProject.current' });
+    expect(screen.getByText('orca.workerProject.dialogue')).toBeTruthy();
+    expect(screen.queryByText(/631c3bed/)).toBeNull();
     fireEvent.click(current);
-    expect(screen.getByRole('button', { name: /lead-dir/ })).toBeTruthy();
-    if (chooseNew) {
-      fireEvent.click(screen.getByRole('button', { name: 'newChat.folderPicker.dialogue' }));
-      await waitFor(() => expect(screen.getByText('orca.createWorker.remoteDirChatHint')).toBeTruthy());
-    } else {
-      const row = screen.getByRole('button', { name: /lead-dir/ });
-      fireEvent.click(row);
+    expect(screen.queryByRole('button', { name: /lead-dir|631c3bed/ })).toBeNull();
+    fireEvent.click(await screen.findByRole('button', { name: 'newChat.folderPicker.dialogue' }));
+    await waitFor(() => expect(screen.getByText('orca.createWorker.remoteDirChatHint')).toBeTruthy());
+    if (returnToLead) {
+      fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.followLeadProject' }));
+      expect(screen.getByRole('button', { name: 'orca.workerProject.current' })).toBeTruthy();
     }
     expect(screen.queryByText('orca.workerProject.newWorktree')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
     await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
-    if (chooseNew) expect(onCreate.mock.calls[0]![0]).toMatchObject({ workerDialogue: true });
-    else expect(onCreate.mock.calls[0]![0]).not.toHaveProperty('workerDialogue');
+    if (returnToLead) expect(onCreate.mock.calls[0]![0]).not.toHaveProperty('workerDialogue');
+    else expect(onCreate.mock.calls[0]![0]).toMatchObject({ workerDialogue: true });
     for (const field of ['workingDir', 'projectPath', 'worktree']) expect(onCreate.mock.calls[0]![0]).not.toHaveProperty(field);
     expect(projectContext).toHaveBeenCalledTimes(1);
   });

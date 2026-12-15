@@ -249,7 +249,7 @@ import { acquireHostRuntimeLease, acquireHostServiceLease, type HostRuntimeLease
 import { publishHostEndpoint, readHostProcessStatus, requestHostStop, requestHostRemote } from './control.mjs';
 import { readAdoptedSessionState } from './credentials/session.mjs';
 import { hostAccountVaultLock, HostRefreshDeferredError, HostSessionMissingError } from './auth/refresh.mjs';
-import type { DeletionRetirement } from './agent/wave4/runtimeOwners.js';
+import { createAccountDeletionRetirement } from './agent/wave4/accountDeletionRetirementCore.js';
 import { configureHostOwner, readClaudeSubscriptionState } from './agent/claude-auth.mjs';
 import { attachAgentsToMakerMemory, refreshHostMakerMemorySettings, type createHostMemoryManager } from './agent/memory.js';
 import { createHostMemoryReceipts } from './agent/memory-receipts.js';
@@ -1152,15 +1152,15 @@ async function performAuthRefresh(): Promise<boolean> {
 }
 
 let invalidation: Promise<void> | null = null;
-let deletionFlight: 'preparing' | 'committed' | undefined;
+let deletionFlight: ReturnType<typeof createAccountDeletionRetirement> | undefined;
 function invalidateHostSession(_reason: string): Promise<void> {
   if (invalidation) return invalidation;
-  const deleted = deletionFlight === 'committed';
+  const deleted = deletionFlight?.committed === true;
   if (!deleted && authClosed) return Promise.resolve();
   const targetEpoch = authRefreshEpoch;
   const targetGeneration = getActiveAppSession().generation;
   const targetActive = () => (deleted
-    ? deletionFlight === 'committed'
+    ? deletionFlight?.committed === true
     : !authClosed && authRefreshEpoch === targetEpoch)
     && getActiveAppSession().generation === targetGeneration;
   let release = () => {};
@@ -1214,7 +1214,7 @@ function invalidateHostSession(_reason: string): Promise<void> {
     }
   }).finally(() => {
     finishInvalidation();
-    if (deleted) deletionFlight = undefined;
+    if (deleted) deletionFlight?.finishInvalidation();
     invalidation = null;
   });
   return invalidation;
@@ -2434,11 +2434,16 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   completeWave4Startup({
     current: wave4Current,
     ...wave4Wiring.startupSources({
-      current: wave4Current, credentials, modelAccess: originalModelAccess, config: providerConfig,
+      current: wave4Current, layout, credentials, modelAccess: originalModelAccess, config: providerConfig,
       modelGroups: hostModelGroups, fallback: runtimeSelection.maybeApplySessionRuntimeFallback,
       observeControl: runtimeSelection.broadcastBindingProjection, invalidateBot: publishCompanionProfileChanged,
       auxiliary: hostAuxiliaryModels, members: { ...sessionDirectoryPorts, getOrca: () => orca },
-      drizzleDir: layout.drizzleDir, plugins: () => plugins, deviceLink: () => deviceLink,
+      plugins: () => plugins, deviceLink: () => deviceLink,
+      market: pluginMarketApi, refresh: refreshAuthSession, invalidate: invalidateHostSession,
+      groupEntry: () => groupEntry, idleMaintenance: () => stopIdleImMaintenance ?? null,
+      background: getClaudeSessionBackgroundActivity, getScheduler: hostScheduler.getSchedulerIfInitialized,
+      sessionCreated: sessionDraftPorts.emitSessionCreated,
+      codexAuthInjection: () => codexRuntime?.proxy.getCodexProxyAuthInjectionState() ?? null,
     }),
     rotate(scope) {
       const assertBeforeCommit = () => {
@@ -3705,57 +3710,24 @@ function captureOfficialIm() {
   const lease = sessionControlAdmission?.current();
   return lease && telegram ? telegram.captureOfficialConnection(lease) : null;
 }
-let detachingDeletion = false;
-const suspendDeletion: DeletionRetirement['suspend'] = original => {
-  const check = () => {
-    if (shuttingDown || authClosed || invalidation || logoutInFlight || loginFlow.isCommitSealed() ||
-        inputQueue.hasRunningTurns() || accountUser?.id !== original.id || accountUser.passportId !== original.passportId ||
-        account.realm !== original.realm || getActiveAppSession().generation !== original.epoch)
-      throwIpcError('PRECONDITION_FAILED', 'Account transition unavailable');
-  };
-  check();
-  deletionFlight = 'preparing';
-  return {
-    async drain() {
-      clearAuthRefreshTimer();
-      loginFlow.cancel();
-      await authRefreshFlight;
-      check();
-    },
-    detach() {
-      check();
-      if (authRefreshFlight) throwIpcError('PRECONDITION_FAILED', 'Account refresh in progress');
-      detachingDeletion = true;
-      queueMicrotask(() => { detachingDeletion = false; });
-    },
-    restore() {
-      detachingDeletion = false;
-      deletionFlight = undefined;
-      if (!authClosed && !logoutInFlight && !shuttingDown) scheduleAuthRefresh();
-    },
-    committed() {
-      detachingDeletion = false;
-      deletionFlight = 'committed';
-      authClosed = true;
-      remoteIdentityReady = false;
-      currentSessionToken = null;
-      accountUser = null;
-      account = { authenticated: false, realm: original.realm };
-      endAuthRefreshes();
-    },
-    finished() {
-      queueMicrotask(() => {
-        const next = getActiveAppSession();
-        if (deletionFlight !== 'committed') return;
-        if (next.mode !== 'signed-out' || next.generation !== original.epoch + 1 || shuttingDown) {
-          deletionFlight = undefined;
-          return;
-        }
-        void invalidateHostSession('account-deleted').catch(() => hostLog.warn('Deletion cleanup incomplete'));
-      });
-    },
-  };
-};
+deletionFlight = createAccountDeletionRetirement({
+  shuttingDown: () => shuttingDown, authClosed: () => authClosed, invalidating: () => !!invalidation,
+  loggingOut: () => logoutInFlight, loginSealed: () => loginFlow.isCommitSealed(),
+  runningTurns: () => inputQueue.hasRunningTurns(), user: () => accountUser, realm: () => account.realm,
+  clearTimer: clearAuthRefreshTimer, cancelLogin: () => loginFlow.cancel(),
+  refresh: () => authRefreshFlight, scheduleRefresh: scheduleAuthRefresh,
+  signOut(realm) {
+    authClosed = true;
+    remoteIdentityReady = false;
+    currentSessionToken = null;
+    accountUser = null;
+    account = { authenticated: false, realm };
+    endAuthRefreshes();
+  },
+  cleanup() {
+    void invalidateHostSession('account-deleted').catch(() => hostLog.warn('Deletion cleanup incomplete'));
+  },
+});
 const wave4Wiring = createWave4Wiring(() => hostWiringServices, {
   currentDeviceId: () => currentDeviceId,
   keyringApplication: () => process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined,
@@ -3770,7 +3742,7 @@ const wave4Wiring = createWave4Wiring(() => hostWiringServices, {
       ...mapMembershipToAuthUser(me.membership, me.passportId), orgSlug: accountUser?.orgSlug ?? null,
     }, sequence, original.realm, 'auth'),
   },
-  deletion: { suspend: suspendDeletion, busy: () => accountSwitcher.isBusy(), handoff: () => withNativeSkillHandoff(() => {}) },
+  deletion: { suspend: deletionFlight.suspend, busy: () => accountSwitcher.isBusy(), handoff: () => withNativeSkillHandoff(() => {}) },
 });
 const wave4 = createWave4RuntimeOwners({
   signedOut: wave4Wiring.signedOut,
@@ -3788,10 +3760,7 @@ function stopWave4Ingress() {
 const retireMaintenance = () => { void wiredMaintenance.retire().catch(error => hostLog.warn('receiver retirement failed', { error })); };
 const releaseMaintenanceOwner = onAppSessionInvalidated(() => {
   liveRuntime.retire(); stopWave4Ingress(); retireMaintenance();
-  if (!detachingDeletion) {
-    if (deletionFlight === 'preparing') deletionFlight = undefined;
-    hostConfirmations?.retireDocuments();
-  }
+  deletionFlight?.invalidateDocuments(() => hostConfirmations?.retireDocuments());
 });
 const releaseMaintenanceHold = profileHolds.subscribe(retireMaintenance);
 const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiringServices = {
@@ -4378,7 +4347,7 @@ const serverDeps = {
   },
   logout: async () => {
     await startup;
-    if (deletionFlight === 'committed') throwIpcError('PRECONDITION_FAILED', 'Account deletion in progress');
+    if (deletionFlight?.committed === true) throwIpcError('PRECONDITION_FAILED', 'Account deletion in progress');
     logoutInFlight = true;
     liveRuntime.retire(); stopWave4Ingress();
     authClosed = true;
@@ -4819,7 +4788,7 @@ function projectAuthState() {
     generation: session.generation, deviceId: currentDeviceId, unavailable: runtime.unavailable ?? null });
 }
 
-let stopIdleImMaintenance: (() => void) | undefined;
+let stopIdleImMaintenance: ReturnType<typeof startIdleWorktreeMaintenance> | undefined;
 let stopBotCanonicalRotation: (() => void) | undefined;
 
 async function disposeOwnerRuntime(): Promise<void> {
@@ -5002,7 +4971,7 @@ const accountSwitcher = createHostAccountSwitcher({
   withVaultLock: hostAccountVaultLock(resolveHostDataDir()),
   createAuthClient: createHostAuthClient,
   isProfileHeld: checkHostProfileHeldForAuth,
-  isLogoutInFlight: () => logoutInFlight || !!deletionFlight,
+  isLogoutInFlight: () => logoutInFlight || !!deletionFlight?.busy,
   isLoginCommitSealed: () => loginFlow.isCommitSealed(),
   hasActiveRuntime: () => activeOwner !== null,
   hasRunningTurns: () => inputQueue.hasRunningTurns(),

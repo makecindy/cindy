@@ -148,7 +148,7 @@ import { OrcaTeamModeSwitch } from './OrcaTeamModeSwitch';
 import { isOrcaTeamModeEnabled } from './orcaTeamMode';
 import type { TeamEnableMember } from './orcaTeamEnableRun';
 import { existingWorkerTeamIdentities, planWorkerTeamNames } from './workerLabel';
-import { formatWorkerModelName } from './workerModelName';
+import { formatWorkerModelName, selectedWorkerModelId } from './workerModelName';
 import { getActiveWorkerCount, refreshWorkerCreationState } from './hooks/workerProjectionStore';
 import type { WorkerProjectContext } from '../../../shared/orca-worker-project';
 import {
@@ -2059,10 +2059,15 @@ function CreateWorkerPopoverForm({
   };
 
   const preparedMemberId = teamMember?.member.id;
-  const memberModelId = activePluginEngine?.modelId ?? model;
-  const memberModelName = formatWorkerModelName(memberModelId,
-    currentModel?.id === memberModelId ? currentModel.displayName : undefined,
-    pluginEngineModelName(activePluginEngine?.engine, activePluginEngine?.modelId));
+  const memberModelId = activePluginEngine?.modelId ?? selectedWorkerModelId(model, modelGroup);
+  const routeName = modelGroup && modelGroupsConfig
+    ? findModelGroupRoute(modelGroupsConfig, { type: 'route', id: modelGroup })?.name : undefined;
+  const memberModelName = formatWorkerModelName({
+    modelId: memberModelId,
+    modelName: currentModel && currentModel.id === memberModelId ? currentModel.displayName : undefined,
+    pluginModelName: pluginEngineModelName(activePluginEngine?.engine, activePluginEngine?.modelId),
+    routeName,
+  });
   const reportTeamMember = teamMember?.context.report;
   const explicitLocalWorkingDir = projectEnabled && draft.project.target && 'directory' in draft.project.target
     ? project.context?.selected.directory : undefined;
