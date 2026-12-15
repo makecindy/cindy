@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const mock = vi.hoisted(() => ({
+  platform: 'ios',
   dismissTo: vi.fn(), back: vi.fn(), canGoBack: vi.fn(() => true), replace: vi.fn(), select: vi.fn(), dispatch: vi.fn(),
   routes: [] as Array<{ name: string; params?: Record<string, string> }>,
   routeIndex: undefined as number | undefined,
@@ -20,7 +21,7 @@ const mock = vi.hoisted(() => ({
   groups: { items: [] as any[], loading: false, error: null, supported: true, isOnline: (_host: any) => true, refresh: vi.fn() },
 }));
 vi.mock('react-native', () => ({
-  Platform: { OS: 'ios' }, StyleSheet: { create: (x: unknown) => x, hairlineWidth: 1 },
+  Platform: { get OS() { return mock.platform; } }, StyleSheet: { create: (x: unknown) => x, hairlineWidth: 1 },
   View: ({ children, testID }: any) => el('div', { 'data-testid': testID }, children),
   ScrollView: ({ children }: any) => el('div', null, children),
   Image: ({ accessibilityLabel }: any) => el('img', { alt: accessibilityLabel }),
@@ -48,7 +49,13 @@ vi.mock('lucide-react-native', () => ({
   Plus: () => null,
   X: () => null,
 }));
-vi.mock('react-native-safe-area-context', () => ({ SafeAreaView: ({ children }: any) => el('div', null, children) }));
+vi.mock('react-native-safe-area-context', () => ({
+  SafeAreaView: ({ children, style }: { children: ReactNode; style?: unknown }) => {
+    const { paddingLeft, paddingRight } = Object.assign({}, ...[style].flat());
+    return el('div', { 'data-testid': 'incomingShare.safeArea', 'data-padding-left': paddingLeft,
+      'data-padding-right': paddingRight }, children);
+  },
+}));
 vi.mock('expo-router', () => ({
   useIsFocused: () => true,
   useRouter: () => ({ dismissTo: mock.dismissTo, back: mock.back, canGoBack: mock.canGoBack, replace: mock.replace }),
@@ -128,6 +135,9 @@ import {
   incomingShareGroupDestination,
   stageIncomingShareBatch,
 } from '@/session/incomingShare';
+import type { ReactNode } from 'react';
+import { GeometryContext } from '@/platform/geometryContext';
+import type { WindowGeometry } from '@/platform/windowGeometry';
 import IncomingShareScreen from '../../app/incoming-share';
 import { parseNewSessionDeviceOptions, pickNewSessionDefaultDevice } from '@/session/newSession';
 
@@ -137,6 +147,7 @@ let container: HTMLDivElement;
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   vi.clearAllMocks();
+  mock.platform = 'ios';
   mock.dismissTo.mockReset();
   mock.back.mockReset();
   mock.canGoBack.mockReset().mockReturnValue(true);
@@ -159,7 +170,7 @@ beforeEach(() => {
   container = document.createElement('div'); root = createRoot(container);
 });
 
-afterEach(async () => { await act(() => root.unmount()); });
+afterEach(async () => { await act(() => root.unmount()); container.remove(); });
 
 const desktop = (deviceId: string, extra = {}) => ({
   deviceId, name: deviceId, busy: false, isSelf: false,
@@ -480,4 +491,86 @@ it('advances to the next queued share instead of stranding it when cancelling on
   await act(() => cancelButton.click());
   expect(mock.acknowledge).toHaveBeenCalledOnce();
   expect(mock.back).toHaveBeenCalledOnce();
+});
+
+const foldedUrlPicker: WindowGeometry = {
+  width: 960, height: 650, insets: { left: 12, right: 8, top: 16, bottom: 24 },
+  barEdge: 'none', regularWidth: true, regularHeight: true, reservedRegionsSupported: true,
+  regions: [{ kind: 'division', x: 470, y: 0, width: 24, height: 650 }],
+};
+
+function shareInWindow(geometry: WindowGeometry) {
+  return el(GeometryContext.Provider, { value: geometry }, el(IncomingShareScreen));
+}
+
+it('keeps the same URL chooser and device focus in the wider Android pane when the hinge changes', async () => {
+  mock.platform = 'android';
+  mock.routes = [{ name: 'sessions/new' }, { name: 'incoming-share' }];
+  mock.readDevices.mockResolvedValue({ devices: [desktop('first'), desktop('second')] });
+  const second = vi.fn();
+  stageIncomingShareBatch([{
+    value: 'https://example.invalid/next', shareType: 'url', contentUri: 'https://example.invalid/next', contentType: 'website',
+    contentMimeType: null, originalName: null, contentSize: null,
+  }], second, 'share-2');
+  document.body.appendChild(container);
+  await act(async () => root.render(shareInWindow({ ...foldedUrlPicker, regions: [] })));
+  const safe = container.querySelector('[data-testid="incomingShare.safeArea"]')!;
+  const list = container.querySelector('[data-testid="destination-list"]');
+  const chip = container.querySelector('[data-testid="incomingShare.newTaskDevice"]') as HTMLButtonElement;
+  const cancel = container.querySelector('[data-testid="incomingShare.cancel"]') as HTMLButtonElement;
+  expect(safe.getAttribute('data-padding-left')).toBeNull();
+  expect(container.textContent).toContain('https://example.invalid/next');
+  expect(chip.textContent).toContain('first');
+  await act(() => { chip.click(); chip.focus(); });
+  expect(chip.textContent).toContain('second');
+  await act(async () => root.render(shareInWindow(foldedUrlPicker)));
+  expect(safe.getAttribute('data-padding-left')).toBe('482');
+  expect(safe.getAttribute('data-padding-right')).toBe('0');
+  expect(container.querySelector('[data-testid="destination-list"]')).toBe(list);
+  expect(container.querySelector('[data-testid="incomingShare.cancel"]')).toBe(cancel);
+  expect(document.activeElement).toBe(chip);
+  expect(chip.textContent).toContain('second');
+  await act(async () => root.render(shareInWindow({ ...foldedUrlPicker, height: 250, regularHeight: false,
+    regions: [{ kind: 'division', x: 610, y: 0, width: 24, height: 250 }],
+  })));
+  expect(safe.getAttribute('data-padding-left')).toBe('0');
+  expect(safe.getAttribute('data-padding-right')).toBe('342');
+  expect(document.activeElement).toBe(chip);
+  expect(mock.select).not.toHaveBeenCalled();
+  expect(mock.acknowledge).not.toHaveBeenCalled();
+  expect(second).not.toHaveBeenCalled();
+  await act(() => (container.querySelector('[data-testid="incomingShare.queueSwitch"]') as HTMLButtonElement).click());
+  expect(container.textContent).toContain('https://example.invalid/shared');
+  await act(() => (container.querySelector('[data-testid="incomingShare.newTask"]') as HTMLButtonElement).click());
+  expect(mock.select).toHaveBeenCalledExactlyOnceWith('share-1', 'new', { deviceId: 'second', name: 'second' });
+  expect(mock.dismissTo.mock.calls[0]![0]).toMatchObject({
+    pathname: '/sessions/new', params: { deviceId: 'second', deviceExplicit: '1' },
+  });
+});
+
+it('keeps Android Cancel reachable on a zero-width separating crease without double-counting safe insets', async () => {
+  mock.platform = 'android';
+  mock.readDevices.mockResolvedValue({ devices: [desktop('first')] });
+  await act(async () => root.render(shareInWindow({ ...foldedUrlPicker,
+    regions: [{ kind: 'division', x: 440, y: 0, width: 0, height: 650 }],
+  })));
+  const safe = container.querySelector('[data-testid="incomingShare.safeArea"]')!;
+  expect(safe.getAttribute('data-padding-left')).toBe('428');
+  expect(safe.getAttribute('data-padding-right')).toBe('0');
+  await act(() => (container.querySelector('[data-testid="incomingShare.cancel"]') as HTMLButtonElement).click());
+  expect(mock.select).not.toHaveBeenCalled();
+  expect(mock.back).toHaveBeenCalledOnce();
+});
+
+it.each([
+  { platform: 'android', geometry: { ...foldedUrlPicker, width: 390, regularWidth: false, regions: [] } },
+  { platform: 'android', geometry: { ...foldedUrlPicker, regions: [{ kind: 'division' as const, x: 0, y: 310, width: 960, height: 22 }] } },
+  { platform: 'ios', geometry: foldedUrlPicker },
+])('preserves the original chooser layout outside a vertical Android division ($platform)', async ({ platform, geometry }) => {
+  mock.platform = platform;
+  mock.readDevices.mockResolvedValue({ devices: [desktop('first')] });
+  await act(async () => root.render(shareInWindow(geometry)));
+  const safe = container.querySelector('[data-testid="incomingShare.safeArea"]')!;
+  expect(safe.getAttribute('data-padding-left')).toBeNull();
+  expect(safe.getAttribute('data-padding-right')).toBeNull();
 });
