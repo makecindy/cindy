@@ -1,6 +1,6 @@
 import { linuxCutoverPaths } from './linuxCutoverBinding.js';
 import { onceWebContentsEvent, onWebContentsEvent } from './webContentsEventHubCore.js';
-import { pendingManagedRetirement, requestManagedRetirement } from './profileHandoverLauncher.js';
+import { hasManagedRetirement, pendingManagedRetirement, requestManagedRetirement } from './profileHandoverLauncher.js';
 import { authenticatedClientSingleton, retireDesktopTransports } from './host-cutover-launch.js';
 import { captureProjectRoot, type ProjectRootIdentity } from '@cindy/maker-core/at-resources';
 import {
@@ -534,6 +534,7 @@ import {
   registerHostDelegatedIpc,
   registerHostDelegatedSync,
   forwardScheduleEvent,
+  announceHostWindowKey,
   resolveHostDelegation,
   startHostEventBridge,
   type HostClient,
@@ -789,6 +790,7 @@ import {
   setAwayCaptureExcludedWindows,
   startLinuxAwayCover,
 } from './remote-desktop';
+import { registerAiVirtualDisplayIpc } from './ai-virtual-display';
 import { registerLocalNetworkIpc } from './local-network/index.js';
 import { isAwayCoverUp, registerAwayGuardIpc, startAwayGuard } from './remote-desktop/awayGuardService';
 import { DisplayDemand } from './remote-desktop/displayDemand';
@@ -1457,6 +1459,7 @@ import {
   noteManualXdKeySaved,
   noteManualXdKeyRemoved,
   refreshXdGatewayModels,
+  requestByokPickerRefresh,
 } from './model-access/index.js';
 import { effectiveXdGatewayBaseUrl } from './model-access/effectiveEndpoint.js';
 import { installEvaluationRuntime } from './cindy-evaluate/runtime.js';
@@ -1640,6 +1643,7 @@ function hostDelegation(): HostDelegationConfig | null {
 }
 
 const hostClientMode = hostDelegation() !== null;
+announceHostWindowKey(hostDelegation());
 let capturePickerDocument: ((sender: Electron.WebContents) => { id: string; signal: AbortSignal }) | undefined;
 let localModeClient: (() => HostClient | undefined) | undefined;
 let localModeWindow: ((document: { id: string; signal: AbortSignal }) => Promise<{ instance: string; stream: string } | null>) | undefined;
@@ -7460,7 +7464,7 @@ const registerIpcHandlers = () => {
         .finally(() => { if (!hostClientMode) authCredentialRecovery.request(); });
       const markAuthMilestone = (s: authManager.AuthState) => {
         if (s.isAuthenticated) markStartupMilestone('auth-initialized');
-        if (!hostClientMode && s.canEnterApp && s.dataOwnerId && process.env.CINDY_MANAGED_HANDOVER === '1') {
+        if (!hostClientMode && s.canEnterApp && s.dataOwnerId && hasManagedRetirement()) {
           setImmediate(() => {
             const owner = getActiveAppSession();
             if (app.hasSingleInstanceLock() && !isAppSessionBoundaryPending() && !s.ownerBoundaryPending &&
@@ -7856,6 +7860,7 @@ const registerIpcHandlers = () => {
           notifyUpdateAutoRelaunchBusyStateChanged();
         },
         refreshXdGatewayModels,
+        requestByokPickerRefresh,
         waitForAccountProviderModelsReady: waitForCurrentAccountProviderModelsReady,
         onProviderModelAutoRefreshConfigured: markMakerProviderRefreshConfigured,
       });
@@ -11214,6 +11219,7 @@ async function initializeReadyDesktop(): Promise<void> {
     },
     getLiveScreenHost,
   );
+  registerAiVirtualDisplayIpc();
   void startupPurgeDrain
     .then(({ purged, pending }) => {
       if (purged > 0 || pending > 0) {
@@ -11490,7 +11496,7 @@ onQuit('orca-idle-watcher', () => stopOrcaIdleWatcher(), 'sync');
 onQuit('pi-idle-release-watcher', () => stopPiIdleReleaseWatcher(), 'sync');
 onQuit('im', () => {
   const proceed = pendingManagedRetirement(app.getPath('userData'), getActiveAppSession());
-  if (!proceed && process.env.CINDY_MANAGED_HANDOVER === '1') return stopImConnection('quit');
+  if (!proceed && (hasManagedRetirement() || process.env.CINDY_MANAGED_HANDOVER === '1')) return stopImConnection('quit');
   if (!app.isPackaged || (!proceed && (!['darwin', 'linux'].includes(process.platform) || !process.argv.includes('--handover-to-host'))) ||
       process.env.CINDY_HOST_API) return stopImConnection('quit');
   return retireDesktopTransports(app.getPath('userData'), getActiveAppSession,

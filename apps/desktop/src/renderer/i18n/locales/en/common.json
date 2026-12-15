@@ -24352,7 +24352,7 @@
     "newTaskTeam": {
       "plannerTitle": "New session · Team setup",
       "lead": "Lead",
-      "writeToLead": "Write to Lead",
+      "writeToLead": "Write the first message",
       "createTogether": "Sending the first message creates the session and team together",
       "members": "Team members: {{names}}",
       "sendAndEnable": "Send and start collaboration",
@@ -24479,6 +24479,7 @@
         },
         "blank": "Blank team",
         "modified": "Unsaved",
+        "adjustedForThisRun": "This time only",
         "restore": "Restore saved team",
         "removeConfirmTitle": "Remove saved team?",
         "removeConfirmBody": "“{{name}}” will be removed from saved teams. Existing teams and members won’t be affected.",
@@ -24519,9 +24520,9 @@
       "limitsUnavailable": "Team limits are unavailable.",
       "applyHardLimit": "Applying this would exceed the {{count}}-member limit. Add members individually if there is room, or archive existing members to free up space.",
       "hardLimit": "Team limit reached ({{count}}).",
-      "hardLimitWithResolution": "The team has {{active}} members; the limit is {{limit}}. Archive a member or raise the limit in Settings.",
-      "reachesHardLimit": "Adding these members will reach the {{count}}-member limit.",
-      "overHardLimit": "You can add {{available}} more. Remove {{excess}} from this draft. Archive an existing member or raise the limit in Settings.",
+      "hardLimitWithResolution": "The team has reached its limit of {{limit}}. The current team size is {{active}}. Archive a member or raise the limit in Settings.",
+      "reachesHardLimit": "Adding these members will reach the {{count}}-member limit. To add more members, raise the limit in Settings.",
+      "overHardLimit": "Adding these members would exceed the limit of {{limit}}. You can add {{available}} more. Remove {{excess}} from this draft, archive a member, or raise the limit in Settings.",
       "submitDeviceOffline": "{{name}} is offline",
       "submitDeviceNeedsUpdate": "{{name}} needs an update",
       "lead": "Lead · {{name}}",
@@ -24684,7 +24685,7 @@
       "from": "Branch from",
       "fromSuffix": "(changeable)",
       "splitWarning": "A new branch will start at the latest commit on {{branch}}. Lead’s uncommitted changes will not carry over. Later changes stay separate until merged.",
-      "dialogue": "The current session has no project, so a worktree cannot be created. The Worker will work in {{directory}}.",
+      "dialogue": "The current session has no project, so a worktree cannot be created.",
       "notGit": "This directory is not a Git repository, so a worktree cannot be created. The Worker will work in {{directory}}.",
       "emptyRepo": "This repository has no commits yet, so a worktree cannot be created. The Worker will work in {{directory}}.",
       "detachedHead": "Detached HEAD · {{sha}}",
@@ -27852,6 +27853,7 @@
       "allowCredits": "Continue with credits when quota runs out",
       "poolCreditsNote": "Account groups use credits according to their own rules. You can’t configure this here.",
       "useSource": "Let this route use {{name}}",
+      "sourceOffAlignmentHint": "New sessions skip this source. Existing sessions stay until you apply alignment, unless the source becomes unavailable.",
       "sourceOffHint": "When turned off, new sessions stop using it. Sessions already using it aren’t interrupted and switch to another source automatically from their next message.",
       "sourceOffHintNoAlternative": "No other source can take over right now. When turned off, sessions using it keep using it for now and switch away automatically once another source is available; new sessions use the model you originally chose.",
       "try": {
@@ -27929,9 +27931,12 @@
         "off": "Not in use",
         "memberNote": "{{name}}: {{note}}",
         "creditsLeft": "{{left}}% · {{credits}} credits",
+        "creditsAmount": "{{credits}} credits",
         "creditsDisabled": "{{left}}% · {{credits}} credits not enabled",
+        "creditsAmountDisabled": "{{credits}} credits not enabled",
         "creditsDisabledHint": "Smart routing won’t use these credits. Enable them in the route settings.",
-        "creditsUnlimited": "{{left}}% · unlimited credits"
+        "creditsUnlimited": "{{left}}% · unlimited credits",
+        "creditsAmountUnlimited": "unlimited credits"
       },
       "recentTitle": "Recent choices",
       "recentEmpty": "No session has used a route yet.",
@@ -28468,5 +28473,31 @@
         "countPrefix": "Repeat action N times"
       }
     }
+  },
+  "aiVirtualDisplay": {
+    "title": "AI Virtual Display",
+    "description": "Run Agent browser automation and desktop work on an isolated display without stealing focus from your main screen.",
+    "statusRunning": "Running",
+    "statusIdle": "Off",
+    "statusUnsupported": "Unavailable",
+    "start": "Start virtual display",
+    "stop": "Stop",
+    "routeBrowser": "Move Agent browser here",
+    "backend": {
+      "macos-cg-virtual-display": "macOS CoreGraphics extended display",
+      "linux-hyprland-headless": "Linux Hyprland headless display",
+      "linux-xvfb": "Linux Xvfb headless display",
+      "windows-unsupported": "Windows (not supported yet)",
+      "unsupported": "Unavailable"
+    },
+    "metaGeometry": "{{width}} × {{height}} · ID {{id}}",
+    "metaX11": "DISPLAY {{display}}",
+    "windowsHint": "Windows requires a signed Virtual Display Driver and is planned for a separate update.",
+    "linuxDependencyHint": "Install Xvfb and xauth (for example, xvfb and xauth, or xorg-server-xvfb and xorg-xauth) or run Cindy under Hyprland to enable the AI virtual display.",
+    "errorGeneric": "Could not update the AI virtual display. Check system permissions or dependencies and try again.",
+    "routeBrowserSuccess": "Agent browser moved to the AI virtual display without taking focus.",
+    "routeBrowserXvfbHint": "This virtual display runs headlessly (DISPLAY {{display}}); Cindy automatically configures display and auth when launching or restarting the Agent browser.",
+    "routeBrowserMissing": "No running Cindy managed browser was found. Start Browser Use first.",
+    "permissionRequired": "Grant Accessibility permission in System Settings to move windows without stealing focus."
   }
 }

@@ -106,6 +106,7 @@ export class GitExecError extends Error {
 
 export interface GitExecOpts {
   disableAutoMaintenance?: boolean;
+  enableLongPaths?: boolean;
   disableFsMonitor?: boolean;
   reuseBuiltinFsMonitor?: boolean;
   repairSafeDirectory?: boolean;
@@ -762,6 +763,9 @@ export async function gitExec(
   const prefixArgs: string[] = [];
   if (opts?.disableAutoMaintenance) {
     prefixArgs.push('-c', 'gc.auto=0', '-c', 'maintenance.auto=false');
+  }
+  if (opts?.enableLongPaths && process.platform === 'win32') {
+    prefixArgs.push('-c', 'core.longpaths=true');
   }
   if (opts?.disableFsMonitor) {
     prefixArgs.push('-c', 'core.fsmonitor=', '-c', 'core.useBuiltinFSMonitor=false');
