@@ -1,4 +1,6 @@
+import { sameLibraryFilesystemEntry } from '../cindy-brain/libraryFilesystemIdentity.js';
 import fs from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { inspectSettingsJson, isSettingsRecord, type SettingsJsonInspection } from '../maker-host/inspect-settings-json.js';
 import { validateOptionalSettingsFields } from '../maker-host/settings-inspection.js';
@@ -51,6 +53,7 @@ export const DEFAULT_SLACK_LIFECYCLE_ANNOUNCEMENT = false;
 
 export interface SlackHookStoreDeps {
   filePath: string;
+  assertWritable?: () => void;
   legacyFilePath?: string;
   cleanupLegacySecrets?: (legacyIds: string[]) => void;
   defaultUrl: () => string;
@@ -128,7 +131,10 @@ export function inspectOfficialHookSettings(filePath: string, fingerprint: strin
   return createSlackHookStore({ filePath, legacyFilePath, defaultUrl: () => '', log: { info() {}, warn() {} } }).inspect(fingerprint);
 }
 
+type ProjectPublication = (settle: (committed: boolean) => void) => void;
+
 export interface SlackHookStore {
+  withWriteAdmission?<T>(admit: () => void, action: () => T, onProjectPublication?: ProjectPublication): T;
   commitPreferences?(patch: Partial<Pick<SlackHookConfigState, 'lifecycleAnnouncementOverride' | 'telegramDefaultWorkspace' | 'xDefaultWorkspace'>>): SlackHookConfigState;
   get(): SlackHookConfigState;
   effectiveUrl(): string;
@@ -163,7 +169,10 @@ export interface SlackHookStore {
 export const OFFICIAL_COMPANION_PROVIDERS = ['slack', 'telegram', 'feishu', 'discord', 'x'] as const;
 export type OfficialCompanionProvider = (typeof OFFICIAL_COMPANION_PROVIDERS)[number];
 
-export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore & { inspect(fingerprint: string | null): OfficialHookInspection } {
+export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore & {
+  inspect(fingerprint: string | null): OfficialHookInspection;
+  readInbox(fingerprint: string): SlackHookConfigState | null;
+} {
   const { filePath, legacyFilePath, cleanupLegacySecrets, log } = deps;
 
   interface AccountState {
@@ -214,11 +223,46 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
   const EMPTY_ACCOUNTS = (): Record<string, AccountState> =>
     Object.create(null) as Record<string, AccountState>;
 
+  let requestAdmission: (() => void) | undefined;
+  let onProjectPublication: ProjectPublication | undefined;
   function writeDocument(state: StoredDocument): void {
+    if (onProjectPublication) state.projectCatalogMigrated = true;
+    requestAdmission?.();
+    deps.assertWritable?.();
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    const tmp = `${filePath}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(state, null, 2), 'utf-8');
-    fs.renameSync(tmp, filePath);
+    const tmp = `${filePath}.${randomUUID()}.tmp`;
+    const fd = fs.openSync(tmp, 'wx', requestAdmission ? 0o600 : 0o666);
+    let backup: string | undefined;
+    try {
+      try { fs.writeFileSync(fd, JSON.stringify(state, null, 2), 'utf8'); } finally { fs.closeSync(fd); }
+      const publication = onProjectPublication;
+      const staged = publication ? fs.lstatSync(tmp, { bigint: true }) : undefined;
+      if (publication) {
+        deps.assertWritable?.();
+        requestAdmission?.();
+        try {
+          fs.linkSync(filePath, tmp + '.previous');
+          backup = tmp + '.previous';
+        } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+      }
+      deps.assertWritable?.();
+      requestAdmission?.();
+      fs.renameSync(tmp, filePath);
+      if (publication && staged) publication(committed => {
+        if (!committed) {
+          const current = fs.lstatSync(filePath, { bigint: true });
+          if (!sameLibraryFilesystemEntry(current, staged) || current.size !== staged.size || current.mtimeNs !== staged.mtimeNs) throw new Error('Official settings changed during settlement');
+          if (backup) fs.renameSync(backup, filePath);
+          else fs.unlinkSync(filePath);
+        } else if (backup) {
+          try { fs.unlinkSync(backup); } catch { deps.log.warn('Could not remove previous Hook settings after commit'); }
+        }
+      });
+    } catch (error) {
+      if (backup) fs.rmSync(backup, { force: true });
+      fs.rmSync(tmp, { force: true });
+      throw error;
+    }
   }
 
   function migrateLegacy(): SlackHookConfigState | null {
@@ -425,8 +469,14 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
 
   function readDocument(): StoredDocument {
     try {
-      if (!fs.existsSync(filePath)) {
-        const migrated = migrateLegacy();
+      const missing = requestAdmission
+        ? fs.lstatSync(filePath, { bigint: true, throwIfNoEntry: false }) === undefined
+        : !fs.existsSync(filePath);
+      if (missing) {
+        if (requestAdmission && legacyFilePath && fs.lstatSync(legacyFilePath, { bigint: true, throwIfNoEntry: false })) {
+          throw new Error('Official settings migration required');
+        }
+        const migrated = requestAdmission ? null : migrateLegacy();
         if (migrated) {
           const document = fromLegacyState(migrated);
           writeDocument(document);
@@ -435,6 +485,8 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
         return { version: 2, urlOverride: null, workspaces: {}, accounts: EMPTY_ACCOUNTS() };
       }
       const raw = JSON.parse(fs.readFileSync(filePath, 'utf-8')) as unknown;
+      if (requestAdmission && (!isSettingsRecord(raw) || raw.version !== 2 || !isSettingsRecord(raw.accounts)
+        || raw.legacyAccount !== undefined)) throw new Error('Invalid or unmigrated official settings');
       if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
         return { version: 2, urlOverride: null, workspaces: {}, accounts: EMPTY_ACCOUNTS() };
       }
@@ -487,6 +539,7 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
         discordDefaultWorkspace: null,
       });
     } catch (err) {
+      if (requestAdmission) throw new Error('Unable to read official settings', { cause: err });
       log.warn(
         `read slack-hook config failed: ${err instanceof Error ? err.message : String(err)}`,
       );
@@ -616,6 +669,13 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
 
 
   return {
+    withWriteAdmission(admit, action, publication) {
+      const priorPublication = onProjectPublication;
+      onProjectPublication = publication;
+      const previous = requestAdmission;
+      requestAdmission = admit;
+      try { return action(); } finally { requestAdmission = previous; onProjectPublication = priorPublication; }
+    },
     commitPreferences(patch) {
       const current = read();
       const fingerprint = parseAccountFingerprint(deps.getAccountFingerprint?.());
@@ -634,6 +694,17 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
       if (patch.xDefaultWorkspace !== undefined) ((account.x ??= {}) as Record<string, unknown>).defaultWorkspace = patch.xDefaultWorkspace;
       writeDocument(document as unknown as StoredDocument);
       return { ...current, ...patch };
+    },
+    readInbox(fingerprint) {
+      if (!parseAccountFingerprint(fingerprint)) return null;
+      const inspection = inspectSettingsJson(filePath, raw => raw);
+      if (inspection.status !== 'ready' || inspection.missing) return null;
+      const raw = inspection.raw;
+      if (raw.version !== 2 || !isSettingsRecord(raw.accounts) || !isSettingsRecord(raw.accounts[fingerprint])) return null;
+      return viewOf({
+        version: 2, urlOverride: null, workspaces: parseWorkspaces(raw.workspaces),
+        accounts: { [fingerprint]: parseAccount(raw.accounts[fingerprint]) },
+      }, fingerprint);
     },
     inspect(fingerprint) {
       if (!parseAccountFingerprint(fingerprint)) return { status: 'unavailable' };

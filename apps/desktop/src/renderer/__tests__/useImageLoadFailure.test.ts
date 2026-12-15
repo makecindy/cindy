@@ -93,6 +93,7 @@ it.each(['focus', 'online'])(
     expect(result.current.status).toBeNull();
     act(() => result.current.onError());
     expect(result.current.status).toBe('unavailable');
+    expect(result.current.canRetry).toBe(true);
     expect(read).not.toHaveBeenCalled();
     act(() => window.dispatchEvent(new Event(event)));
     expect(result.current.status).toBeNull();

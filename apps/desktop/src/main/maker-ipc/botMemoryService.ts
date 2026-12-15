@@ -182,7 +182,14 @@ export function createBotMemoryService(deps: BotMemoryServiceDeps) {
     return storeForOwner(botId, owner);
   }
 
-  function scheduleRefresh(owner: BotMemoryOwner, changedFilename?: string): void {
+  type RefreshGuard = (() => void) & { canIndex?: () => boolean };
+
+  function indexGuard(guard?: RefreshGuard): [() => boolean] | [] {
+    return guard?.canIndex ? [guard.canIndex] : [];
+  }
+
+  function scheduleRefresh(owner: BotMemoryOwner, changedFilename?: string, assertWriteAllowed?: () => void, assertRefreshAllowed?: RefreshGuard): void {
+    try { (assertRefreshAllowed?.canIndex ? assertRefreshAllowed : assertWriteAllowed)?.(); } catch { return; }
     if (owner.scopeKey && changedFilename && changedFilename !== 'MEMORY.md') return;
     const sessionId = owner.canonicalSessionId;
     if (!sessionId) return;
@@ -193,7 +200,11 @@ export function createBotMemoryService(deps: BotMemoryServiceDeps) {
       setTimer(() => {
         pendingRefresh.delete(sessionId);
         try {
-          owner.assertCurrent?.();
+          if (assertRefreshAllowed) assertRefreshAllowed();
+          else {
+            owner.assertCurrent?.();
+            assertWriteAllowed?.();
+          }
           void deps.requestRefresh(sessionId).catch(() => {});
         } catch {
         }
@@ -287,7 +298,7 @@ export function createBotMemoryService(deps: BotMemoryServiceDeps) {
       return toDetail(await store.read(filename).catch(translateStoreError));
     },
 
-    async update(input: BotMemoryUpdateInput): Promise<BotMemoryDetail> {
+    async update(input: BotMemoryUpdateInput, assertWriteAllowed?: () => void, assertRefreshAllowed?: RefreshGuard): Promise<BotMemoryDetail> {
       const expected = readExpected(input.expectedUpdatedAt);
       if (typeof input.title !== 'string' || typeof input.body !== 'string') {
         throwIpcError('INVALID_PARAMS', 'Invalid memory');
@@ -313,10 +324,11 @@ export function createBotMemoryService(deps: BotMemoryServiceDeps) {
           current.body === body
             ? current.frontmatter.description
             : botMemoryDescriptionFromBody(body) || title;
+        assertWriteAllowed?.();
         const saved = toDetail(await store
-          .update(filename, expected, { title, description, body })
+          .update(filename, expected, { title, description, body }, ...indexGuard(assertRefreshAllowed))
           .catch(translateStoreError));
-        scheduleRefresh(owner, filename);
+        scheduleRefresh(owner, filename, assertWriteAllowed, assertRefreshAllowed);
         return saved;
       });
     },
@@ -374,16 +386,17 @@ export function createBotMemoryService(deps: BotMemoryServiceDeps) {
       scheduleRefresh(owner, filename);
     },
 
-    async delete(input: BotMemoryDeleteInput): Promise<void> {
+    async delete(input: BotMemoryDeleteInput, assertWriteAllowed?: () => void, assertRefreshAllowed?: RefreshGuard): Promise<void> {
       const expected = readExpected(input.expectedUpdatedAt);
       const owner = await ownerOf(input.botId);
       const filename = readFilename(input.filename, !!owner.scopeKey);
       const { store } = await storeForOwner(input.botId, owner);
       await serialized(`${input.botId}/${filename}`, async () => {
         await readCurrent(store, filename, expected);
-        await store.delete(filename, expected).catch(translateStoreError);
+        assertWriteAllowed?.();
+        await store.delete(filename, expected, ...indexGuard(assertRefreshAllowed)).catch(translateStoreError);
       });
-      scheduleRefresh(owner, filename);
+      scheduleRefresh(owner, filename, assertWriteAllowed, assertRefreshAllowed);
     },
   };
 }

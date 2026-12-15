@@ -10,11 +10,19 @@ sources:
   - "apps/desktop/src/renderer/components/settings/UserProfileCard.tsx"
   - "apps/mobile/app/(auth)/login.tsx"
   - "apps/mobile/app/qr-scan.tsx"
+  - "apps/mobile/app/settings/appearance.tsx"
+  - "apps/mobile/src/session/ChatSnow.tsx"
+  - "apps/mobile/app/sessions/new.tsx"
+  - "apps/mobile/app/sessions/[sessionId].tsx"
+  - "apps/mobile/src/session/BotGroupChatScreen.tsx"
   - "apps/mobile/src/auth/**"
   - "apps/mobile/src/device-link/DeviceIconEditorSheet.tsx"
   - "apps/mobile/src/session/HomeSurface.tsx"
-verified: 2026-12-02
-verifiedRevision: 7a8d18b075a118e4c82581007b34f2eb9711ef92
+  - "apps/mobile/src/session/ComposerPrButton.tsx"
+  - "apps/mobile/src/session/PromptRecommendation.tsx"
+  - "apps/mobile/src/session/usePromptRecommendationVisibility.ts"
+verified: 2026-12-12
+verifiedRevision: 9248f60a951ec211e09830e934e34220f3e37b23
 ---
 
 1. 在电脑上登录 Cindy。打开 **设置** → **通用**，点账号卡片右侧的二维码图标 **我的二维码**，打开 **远程控制 Cindy**。
@@ -25,3 +33,17 @@ verifiedRevision: 7a8d18b075a118e4c82581007b34f2eb9711ef92
 手机找不到电脑时，先比对两端的账号、国际版或中国版，再检查电脑是否休眠。想看见电脑屏幕？继续[开启远程桌面](/docs/zh-cn/devices/remote-desktop/)。
 
 在手机任务列表顶部点设备名称，可以切换查看范围。当前设备旁显示勾，其他设备显示各自的图标。要换图标，打开菜单底部的 **管理设备**，选择电脑，点 **编辑图标**。可以选预设、从相册选图，或恢复自动识别。修改保存在这部手机的当前账号下。
+
+## 在 iPhone 上继续对话
+
+回复结束后，如果输入框上方出现 ↘，点旁边的文字就能把整条建议填入输入框。长建议只预览一行，点开后可以修改，点发送才会发出。
+
+有草稿时，建议会暂时隐藏。清空草稿并收起键盘后，原建议会再次出现。想跳过这条建议，在文字上向左或向右滑动即可。本轮再打开输入框时，它会保持隐藏。
+
+如果任务关联了拉取请求（PR），点输入框上方的圆环可以查看列表，再点其中一项查看详情。圆环里的红叉表示检查失败。
+
+## iPhone 和 iPad 的 12 月对话飘雪
+
+每年按设备本地时间，12 月默认在新建任务、单聊和群聊的对话区飘雪。输入框和独立的「＋」按钮上沿会有积雪。开启 iOS 的「减弱动态效果」后，只显示静态积雪。其他月份自动停止这两种效果。
+
+在 **设置** → **外观** 关闭 **对话飘雪**，这台设备会记住选择，重启和次年 12 月也会保持关闭。重新打开后，仅在 12 月生效。

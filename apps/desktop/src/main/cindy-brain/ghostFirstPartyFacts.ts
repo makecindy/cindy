@@ -1,6 +1,9 @@
 import type { PluginMarketInstallationRecord } from '../plugin-market/ledger.js';
 import type { OrganizationPrefixLookup } from '../plugin-market/organizationPrefixStore.js';
-import { isTrustedPublicCindyResource } from './ghostFirstPartyPrivilege.js';
+import {
+  isTrustedPublicCindyResource,
+  isTrustedPublicSlackBrokerPackage,
+} from './ghostFirstPartyPrivilege.js';
 import type {
   GhostFirstPartyFacts,
   GhostFirstPartyMarketRecord,
@@ -236,7 +239,14 @@ export function loadGhostFirstPartyFactsLoader(
       try {
         lookup = options.lookupOrganizationPrefix(identity.orgId);
       } catch {
-        if (builtin || trustedSource || legacyFirstPartyEligible) return builtinOnlyFacts();
+        if (
+          builtin ||
+          trustedSource ||
+          legacyFirstPartyEligible ||
+          isTrustedPublicSlackBrokerPackage(builtinOnlyFacts().facts)
+        ) {
+          return builtinOnlyFacts();
+        }
         return unavailable('organization-prefix-unavailable');
       }
 
@@ -260,7 +270,14 @@ export function loadGhostFirstPartyFactsLoader(
         };
       }
 
-      if (builtin || trustedSource || legacyFirstPartyEligible) return builtinOnlyFacts();
+      if (
+        builtin ||
+        trustedSource ||
+        legacyFirstPartyEligible ||
+        isTrustedPublicSlackBrokerPackage(builtinOnlyFacts().facts)
+      ) {
+        return builtinOnlyFacts();
+      }
 
       return unavailable(
         lookup.kind === 'absent'

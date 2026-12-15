@@ -1,3 +1,5 @@
+import { acquireDocumentPanelSlot, releaseDocumentPanelSlot, panelSlotToken } from './pluginWindowRepliesCore.js';
+import { activeOwnerScopeKey, isAppSessionBoundaryPending, onAppSessionInvalidated } from '../appSessionState.js';
 import type { IpcMain, IpcMainInvokeEvent, WebContents } from 'electron';
 
 import { isPluginInstanceKey } from '../../shared/pluginIdentity.js';
@@ -7,7 +9,6 @@ export const GHOST_PANEL_SLOT_ACQUIRE_CHANNEL = 'ghosts:acquire-panel-slot';
 export const GHOST_PANEL_SLOT_RELEASE_CHANNEL = 'ghosts:release-panel-slot';
 export const DEFAULT_GHOST_PANEL_SLOT_WAIT_TIMEOUT_MS = 3_000;
 
-const MAX_TOKEN_LENGTH = 128;
 const MAX_SCOPE_LENGTH = 512;
 
 export interface GhostPanelSlotAcquireResult {
@@ -402,26 +403,26 @@ function validateInstanceKey(raw: unknown): string {
   return raw;
 }
 
-function validateTokenString(raw: unknown, name: string, maxLength = MAX_TOKEN_LENGTH): string {
-  if (typeof raw !== 'string' || raw.length === 0 || raw.length > maxLength) {
-    throwIpcError('INVALID_PARAMS', `${name} must be a non-empty string`);
-  }
-  return raw;
-}
-
 export function registerGhostPanelGuestRegistryIpc(opts: {
   ipcMain: Pick<IpcMain, 'handle'>;
   assertTrustedSender: (event: IpcMainInvokeEvent) => void;
   registry: GhostPanelGuestRegistry;
 }): void {
   const { ipcMain, assertTrustedSender, registry } = opts;
-  const watchedOwners = new Set<number>();
+  const watchedOwners = new Map<number, number>();
+  onAppSessionInvalidated(() => {
+    for (const [owner, generation] of watchedOwners) {
+      watchedOwners.set(owner, generation + 1);
+      registry.releaseOwner(owner);
+    }
+  });
 
   const watchOwner = (sender: WebContents): void => {
     const ownerId = sender.id;
     if (watchedOwners.has(ownerId)) return;
-    watchedOwners.add(ownerId);
+    watchedOwners.set(ownerId, 0);
     const onGone = () => {
+      watchedOwners.set(ownerId, (watchedOwners.get(ownerId) ?? 0) + 1);
       registry.releaseOwner(ownerId);
     };
     const onNavigation = (
@@ -441,7 +442,7 @@ export function registerGhostPanelGuestRegistryIpc(opts: {
           ? eventObj.isSameDocument
           : isInPlace === true;
       if (mainFrame && !sameDocument) {
-        registry.releaseOwner(ownerId);
+        onGone();
       }
     };
     const onDestroyed = () => {
@@ -466,18 +467,23 @@ export function registerGhostPanelGuestRegistryIpc(opts: {
       assertTrustedSender(event);
       const instanceKey = validateInstanceKey(rawInstanceKey);
       const requestId =
-        rawRequestId === undefined ? undefined : validateTokenString(rawRequestId, 'requestId');
+        rawRequestId === undefined ? undefined : panelSlotToken(rawRequestId, 'requestId');
       const scope =
-        rawScope === undefined ? undefined : validateTokenString(rawScope, 'scope', MAX_SCOPE_LENGTH);
+        rawScope === undefined ? undefined : panelSlotToken(rawScope, 'scope', MAX_SCOPE_LENGTH);
       if (event.sender.isDestroyed?.()) {
         return { acquired: false, token: null };
       }
       watchOwner(event.sender);
-      return registry.acquire(instanceKey, {
+      const owner = activeOwnerScopeKey();
+      const generation = watchedOwners.get(event.sender.id);
+      const current = () => !event.sender.isDestroyed?.() && !isAppSessionBoundaryPending() &&
+        generation === watchedOwners.get(event.sender.id) && activeOwnerScopeKey() === owner &&
+        event.senderFrame === event.sender.mainFrame;
+      return acquireDocumentPanelSlot(current, () => registry.acquire(instanceKey, {
         ...(requestId !== undefined ? { requestId } : {}),
         ...(scope !== undefined ? { scope } : {}),
         ownerId: event.sender.id,
-      });
+      }), token => registry.release(instanceKey, token, event.sender.id, scope));
     },
   );
 
@@ -491,11 +497,11 @@ export function registerGhostPanelGuestRegistryIpc(opts: {
     ) => {
       assertTrustedSender(event);
       const instanceKey = validateInstanceKey(rawInstanceKey);
-      const token = validateTokenString(rawToken, 'token');
+      const token = panelSlotToken(rawToken, 'token');
       const scope =
-        rawScope === undefined ? undefined : validateTokenString(rawScope, 'scope', MAX_SCOPE_LENGTH);
-      const released = registry.release(instanceKey, token, event.sender.id, scope);
-      return { released };
+        rawScope === undefined ? undefined : panelSlotToken(rawScope, 'scope', MAX_SCOPE_LENGTH);
+      return releaseDocumentPanelSlot(() => !isAppSessionBoundaryPending() && event.senderFrame === event.sender.mainFrame,
+        () => registry.release(instanceKey, token, event.sender.id, scope));
     },
   );
 }

@@ -23,6 +23,8 @@ function visibilityKeyIsUnambiguous(target: { providerId: string; modelId: strin
 
 export function configureModelSettingsActions(value: Actions): void { actions = value; }
 
+export function broadcastModelSettingsChanged(): void { actions?.broadcastChanged?.(); }
+
 export async function manageAppModels(input: AppModelsRequest, assertCurrent: () => Promise<void>,
   requestSecret: RequestProviderSecret = async () => { throw new Error('SECRET_INPUT_UNAVAILABLE'); }, signal?: AbortSignal,
   routeSources?: CustomRouteSources) {
@@ -123,6 +125,7 @@ export async function manageAppModels(input: AppModelsRequest, assertCurrent: ()
     const model = catalog.providers.find(provider => provider.id === input.target.providerId)?.models[input.target.agent]?.find(model => model.id === input.target.modelId);
     const override = catalog.modelVisibilityOverrides[`${input.target.agent}:${input.target.providerId}:${input.target.modelId}`];
     return { scope: 'local', target: input.target, context, imageInput, price,
+      reasoning: model && { value: model.reasoningOverride ?? null, efforts: model.efforts, thinkingToggle: model.thinkingToggle ?? false },
       visibility: { visible: isModelVisible(override, model?.defaultEnabled), customized: override !== undefined, disabled: model?.disabled === true } };
 
   }
@@ -156,6 +159,7 @@ export async function manageAppModels(input: AppModelsRequest, assertCurrent: ()
       }
       case 'contextLimit': result = await api.setContext(target, change.value, owner); break;
       case 'compactionPercent': result = await api.setCompaction(target, change.value, owner); break;
+      case 'reasoning': result = await api.setReasoning(target, change.value, owner); break;
       case 'imageInput': result = await api.setImageInput(target, change.value, owner); break;
       case 'price': result = change.value === null ? await api.resetPrice(target) : await api.setPrice(target, change.value); break;
     }

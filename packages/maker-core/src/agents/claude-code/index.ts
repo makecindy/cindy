@@ -9,6 +9,8 @@ import os from 'node:os';
 import path from 'node:path';
 
 import {
+  createSdkMcpServer,
+  tool as sdkTool,
   query as sdkQuery,
   forkSession as sdkForkSession,
 } from '@anthropic-ai/claude-agent-sdk';
@@ -23,12 +25,18 @@ import type {
   PreToolUseHookInput,
   Settings,
 } from '@anthropic-ai/claude-agent-sdk';
+import { z } from 'zod';
+import { resolveProjectQueryToolInput, SNAPSHOT_QUERY_TOOL, runProjectQuery } from '../shared/project-query.js';
 import { discoverSubagentDefinitions } from './subagent-definitions.js';
 import { spawnObservedClaudeProcess } from './local-process-spawn.js';
 import { ClaudeProcessExitDiagnostics } from './process-exit-diagnostics.js';
 import { claudeLongLivedTokenFile, claudeLongLivedTokenFileVersion } from './cli-login-status.js';
 import { claudeMcpServerToolsReport, type ClaudeMcpServerStatusEntry } from './mcp-server-tools.js';
 import { callClaudeToolCatalog } from './native-tool-catalog.js';
+import {
+  canonicalMcpFingerprint,
+  diffMcpFingerprints,
+} from '../../mcp-hot-mount.js';
 import {
   buildStartupContextFootprint,
   deriveContextSessionMode,
@@ -61,6 +69,7 @@ import {
   type StartSessionOptions,
   type OneShotOptions,
   type RefreshLocalModelsOptions,
+  assertModelRefreshCurrent,
   type SendOptions,
   type TurnPermissionPolicy,
   type TurnContinuationCancellationReason,
@@ -177,7 +186,7 @@ import {
 } from './claude-projects-fs.js';
 import { normalizeClaudeSessionJsonlToolIds } from './jsonl-tool-id-normalize.js';
 import { isClaudeResumeSessionNotFound } from './invalid-resume.js';
-import { translateSdkMessage, newRuntimeState, type TurnState, type RuntimeState } from './translator.js';
+import { translateSdkMessage, newRuntimeState, tagClaudeUsageSegment, type TurnState, type RuntimeState } from './translator.js';
 import { resetClaudeGenerationTiming } from './generation-timing.js';
 import { classifyBackgroundCommand, type BackgroundCommandKind } from './background-command-kind.js';
 import type { Effort, PermissionMode } from '../../types/common.js';
@@ -200,7 +209,7 @@ import type {
   MemorySetResult,
   MemoryResetResult,
 } from '../../types/memory.js';
-import type { McpProviderContext } from '../../interfaces/mcp-provider.js';
+import type { McpProvider, McpProviderContext } from '../../interfaces/mcp-provider.js';
 import { claudeDisabledSkillOverrides, snapshotDisabledSkillLaunch, currentDisabledSkillLaunchPaths } from '../shared/skill-activation.js';
 import { scanClaudeCustomizations, scanClaudeRuntimeSkills } from './customization-scanner.js';
 import { prepareManagedSkillPlugins } from './managed-skill-plugins.js';
@@ -446,6 +455,13 @@ function reviewGlobPatternEscapesScope(pattern: string): boolean {
   return /(^|[{(,|])(?:\/|[a-zA-Z]:\/)/.test(value);
 }
 
+function isReviewNegatedGrepGlob(selector: unknown): boolean {
+  if (typeof selector !== 'string') return false;
+  const trimmed = selector.trim();
+  if (!trimmed.startsWith('!') || trimmed.startsWith('!(') || /\s/.test(trimmed)) return false;
+  return !reviewGlobPatternEscapesScope(trimmed.slice(1));
+}
+
 function reviewFileSelectorIsAllowed(selector: unknown): selector is string {
   return (
     typeof selector === 'string' &&
@@ -466,6 +482,7 @@ async function resolveReviewReadToolInput(params: {
   if (
     params.toolName === 'Grep' &&
     params.toolInput?.glob !== undefined &&
+    !isReviewNegatedGrepGlob(params.toolInput.glob) &&
     !reviewFileSelectorIsAllowed(params.toolInput.glob)
   ) {
     return null;
@@ -501,7 +518,7 @@ function isLoopbackEndpoint(value: string | undefined): boolean {
 
 function clampEffortForClaude(e: Effort): ClaudeSdkEffort {
   if (e === 'minimal') return 'low';
-  if (e === 'ultra') return 'max';
+  if (e === 'ultra' || e === 'persistent') return 'max';
   return e;
 }
 
@@ -945,6 +962,7 @@ export class ClaudeCodeAgent extends BaseAgent {
 
   override async refreshLocalModels(options?: RefreshLocalModelsOptions): Promise<boolean> {
     const nativeSubscriptionAccount = options?.[NATIVE_SUBSCRIPTION_ACCOUNT];
+    assertModelRefreshCurrent(options);
     nativeSubscriptionAccount?.assertCurrent();
     const deliver = options?.onSupportedModels ?? supportedModelsListener;
     if (!deliver) return false;
@@ -953,16 +971,21 @@ export class ClaudeCodeAgent extends BaseAgent {
     let q: Query | null = null;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const abortController = new AbortController();
+    const cancel = () => abortController.abort(options?.signal?.reason);
+    options?.signal?.addEventListener('abort', cancel, { once: true });
     const idleInput = createAsyncQueue<never>();
     try {
       const authState = await this.deps.auth.getState({ credentialMode: 'oauth-bearer', nativeSubscriptionAccount });
+      assertModelRefreshCurrent(options);
       if (!authState.authenticated) return false;
       probeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-claude-models-'));
+      assertModelRefreshCurrent(options);
       const override = await findWorkspaceSettingsOverride(probeDir);
       if (override) {
         log.warn('probe skipped', { reason: workspaceSettingsOverrideMessage(override) });
         return false;
       }
+      assertModelRefreshCurrent(options);
       const env = await buildClaudeEnv(this.deps.auth, this.deps.runtimeConfig, {
         credentialMode: 'oauth-bearer',
         nativeSubscriptionAccount,
@@ -970,6 +993,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         subagentModel: null,
       });
       const probeTokenFile = claudeLongLivedTokenFile(env.CLAUDE_CONFIG_DIR);
+      assertModelRefreshCurrent(options);
       q = sdkQuery({
         prompt: idleInput as unknown as Parameters<typeof sdkQuery>[0]['prompt'],
         options: {
@@ -992,6 +1016,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           );
         }),
       ]);
+      assertModelRefreshCurrent(options);
       if (!Array.isArray(models)) return false;
       deliver(models);
       return true;
@@ -1000,6 +1025,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       if (options?.throwOnError) throw error;
       return false;
     } finally {
+      options?.signal?.removeEventListener('abort', cancel);
       if (timer) clearTimeout(timer);
       idleInput.end();
       try {
@@ -1080,7 +1106,7 @@ export class ClaudeCodeAgent extends BaseAgent {
   }
 
   async scanAtResources(opts: ScanAtResourcesOptions): Promise<ScanAtResourcesResult> {
-    return scanClaudeAtResources(opts.workingDir, opts.cap, opts.query);
+    return scanClaudeAtResources(opts.workingDir, opts.cap, opts.query, opts.signal);
   }
 
   async listCustomizations(opts: ListCustomizationsOptions): Promise<ListCustomizationsResult> {
@@ -1594,7 +1620,13 @@ export class ClaudeCodeAgent extends BaseAgent {
       }
     }
 
-    const mcpProviders = hardReadOnly ? [] : this.deps.mcpProviders ?? [];
+    const imQuery = readOnlyTools && !reviewMode && !opts.botRuntimeProfile ? opts.imProjectQuery : undefined;
+    const imQueryAllowedMcpNames = imQuery?.allowGroupHistory === false
+      ? ['cindy_memory', 'cindy']
+      : ['cindy_group_history', 'cindy_memory', 'cindy'];
+    const mcpProviders = imQuery
+      ? (this.deps.mcpProviders ?? []).filter(p => imQueryAllowedMcpNames.includes(p.name))
+      : hardReadOnly ? [] : this.deps.mcpProviders ?? [];
     const claudeAllowedTools = hardReadOnly
       ? [...READ_ONLY_CLAUDE_TOOLS]
       : this.deps.claudeAllowedTools?.length
@@ -1668,15 +1700,131 @@ export class ClaudeCodeAgent extends BaseAgent {
       if (currentQ === q) nonHarnessMcpServerNames = fallbackNames;
     };
     let duplicateMcpChoices: { skipHostServers: string[]; denyNativeServers: string[]; nativeServersToKeep?: string[] } = { skipHostServers: [], denyNativeServers: [] };
+    type AppliedClaudeMcpEntry = {
+      provider: McpProvider;
+      config: McpServerConfig;
+      fingerprint: string;
+    };
+    let appliedHostMcpServers = new Map<string, AppliedClaudeMcpEntry>();
+    const closeSdkMcpConfig = (config: McpServerConfig | undefined): void => {
+      const sdkConfig = config as { type?: unknown; instance?: { close?: () => Promise<void> | void } } | undefined;
+      if (sdkConfig?.type !== 'sdk' || typeof sdkConfig.instance?.close !== 'function') return;
+      try {
+        void Promise.resolve(sdkConfig.instance.close()).catch(() => undefined);
+      } catch {
+      }
+    };
+    const closeAllAppliedHostMcpServers = (): void => {
+      for (const entry of appliedHostMcpServers.values()) {
+        closeSdkMcpConfig(entry.config);
+      }
+      appliedHostMcpServers.clear();
+    };
+    const providerIdentityTokens = new WeakMap<McpProvider, number>();
+    let nextProviderIdentityToken = 1;
+    const providerIdentity = (provider: McpProvider): number => {
+      let token = providerIdentityTokens.get(provider);
+      if (token === undefined) {
+        token = nextProviderIdentityToken++;
+        providerIdentityTokens.set(provider, token);
+      }
+      return token;
+    };
+    const buildMcpProviderContext = (liveBuiltinPolicy: boolean): McpProviderContext => {
+      const effectiveVendorOptions = liveBuiltinPolicy
+        && !isolatedBotProfile(opts.botRuntimeProfile)
+        && !Array.isArray(vo.__cindyAllowedBuiltinPluginIds)
+        ? (() => {
+            const copy = { ...vo };
+            delete copy.__cindyDisabledBuiltinPluginIds;
+            return copy;
+          })()
+        : vo;
+      const context: McpProviderContext = {
+        agentKind: 'claude-code' as const,
+        workingDir: opts.workingDir,
+        ...((makerMemoryEnabled || opts.makerMemoryScopeKey) ? { memoryScopeKey } : {}),
+        vendorOptions: effectiveVendorOptions,
+        sessionId: opts.sessionId,
+        mcpCallerKind: 'root',
+        mcpCallerAttested: true,
+        ...(opts.sessionInstanceId ? { sessionInstanceId: opts.sessionInstanceId } : {}),
+        getSessionContext: () => context,
+      };
+      return context;
+    };
+    const computeClaudeMcpEntries = (
+      liveBuiltinPolicy: boolean,
+      skipNames?: ReadonlySet<string>,
+    ): Map<string, AppliedClaudeMcpEntry> => {
+      const providers = mcpProviders;
+      const next = new Map<string, AppliedClaudeMcpEntry>();
+      if (providers.length === 0) return next;
+      const context = buildMcpProviderContext(liveBuiltinPolicy);
+      for (const provider of providers) {
+        if (provider.name === 'cindy_memory' && (!makerMemoryEnabled || opts.remoteHostId)) continue;
+        if (!isBotMcpServerAllowed(isolatedBotProfile(opts.botRuntimeProfile)?.mcpPolicy, provider.name)) continue;
+        if (skipNames?.has(provider.name)) continue;
+        if (provider.isEnabled && !provider.isEnabled(context)) continue;
+        if (next.has(provider.name)) {
+          log.warn('duplicate MCP server name; keeping the first registration', {
+            serverName: provider.name,
+          });
+          continue;
+        }
+        const previous = appliedHostMcpServers.get(provider.name);
+        const explicitFingerprint = provider.getConfigFingerprint?.(context);
+        if (
+          previous
+          && explicitFingerprint !== undefined
+          && previous.fingerprint === explicitFingerprint
+        ) {
+          next.set(provider.name, {
+            provider,
+            config: previous.config,
+            fingerprint: previous.fingerprint,
+          });
+          continue;
+        }
+        if (
+          previous
+          && explicitFingerprint === undefined
+          && previous.provider === provider
+          && (previous.config as { type?: unknown }).type === 'sdk'
+        ) {
+          next.set(provider.name, previous);
+          continue;
+        }
+        const config = provider.toClaudeSdkConfig?.(context);
+        if (!config) continue;
+        const typedConfig = config as McpServerConfig;
+        const fingerprint = explicitFingerprint
+          ?? ((typedConfig as { type?: unknown }).type === 'sdk'
+            ? `sdk:${provider.name}:${providerIdentity(provider)}`
+            : canonicalMcpFingerprint(typedConfig));
+        if (previous && previous.fingerprint === fingerprint) {
+          next.set(provider.name, {
+            provider,
+            config: previous.config,
+            fingerprint: previous.fingerprint,
+          });
+          continue;
+        }
+        next.set(provider.name, { provider, config: typedConfig, fingerprint });
+      }
+      return next;
+    };
     const buildMcpServers = (): Record<string, McpServerConfig> | undefined => {
       const client = opts[LOCAL_AGENT_CLIENT];
       if (client && (!hosted || client.hostToolsOnly)) {
+        appliedHostMcpServers = new Map();
         hostMcpServerNames = new Set([client.mcpName ?? 'client']);
         registeredMcpServerNames = hostMcpServerNames;
         nonHarnessMcpServerNames = hostMcpServerNames;
         return { [client.mcpName ?? 'client']: { type: 'http', url: client.url, headers: { Authorization: `Bearer ${client.token}` } } };
       }
       if (hosted) {
+        appliedHostMcpServers = new Map();
         const headers = { Authorization: `Bearer ${hosted.tunnelToken}` };
         const out: Record<string, McpServerConfig> = Object.create(null);
         for (const name of [DEVICE_HOSTED_EXEC_MCP_SERVER, ...hosted.mcpServers]) {
@@ -1688,43 +1836,22 @@ export class ClaudeCodeAgent extends BaseAgent {
         nonHarnessMcpServerNames = hostMcpServerNames;
         return { ...out };
       }
-      const providers = mcpProviders;
-      if (providers.length === 0) {
+      const nextEntries = computeClaudeMcpEntries(false);
+      appliedHostMcpServers = nextEntries;
+      if (nextEntries.size === 0) {
         hostMcpServerNames = new Set();
         registeredMcpServerNames = hostMcpServerNames;
         nonHarnessMcpServerNames = hostMcpServerNames;
         return undefined;
       }
-      const context: McpProviderContext = {
-        agentKind: 'claude-code' as const,
-        workingDir: opts.workingDir,
-        ...((makerMemoryEnabled || opts.makerMemoryScopeKey) ? { memoryScopeKey } : {}),
-        vendorOptions: vo,
-        sessionId: opts.sessionId,
-        mcpCallerKind: 'root',
-        mcpCallerAttested: true,
-        ...(opts.sessionInstanceId ? { sessionInstanceId: opts.sessionInstanceId } : {}),
-        getSessionContext: () => context,
-      };
       const out: Record<string, McpServerConfig> = Object.create(null);
-      for (const provider of providers) {
-        if (provider.name === 'cindy_memory' && (!makerMemoryEnabled || opts.remoteHostId)) continue;
-        if (!isBotMcpServerAllowed(isolatedBotProfile(opts.botRuntimeProfile)?.mcpPolicy, provider.name)) continue;
-        if (provider.isEnabled && !provider.isEnabled(context)) continue;
-        if (Object.prototype.hasOwnProperty.call(out, provider.name)) {
-          log.warn('duplicate MCP server name; keeping the first registration', {
-            serverName: provider.name,
-          });
-          continue;
-        }
-        const config = provider.toClaudeSdkConfig?.(context);
-        if (!config) continue;
-        out[provider.name] = config as McpServerConfig;
+      for (const [name, entry] of nextEntries) {
+        out[name] = entry.config;
       }
       hostMcpServerNames = new Set(Object.keys(out));
       registeredMcpServerNames = hostMcpServerNames;
       nonHarnessMcpServerNames = hostMcpServerNames;
-      return Object.keys(out).length > 0 ? { ...out } : undefined;
+      return { ...out };
     };
 
     type SdkUserInput = {
@@ -1855,6 +1982,27 @@ export class ClaudeCodeAgent extends BaseAgent {
       if (activeToolsDisabled) return denyTextOnlyTool();
       const pre = input as PreToolUseHookInput;
       const toolName = pre.tool_name;
+      if (imQuery && (toolName === 'mcp__cindy_project__cindy_request_worktree' ||
+          (imQuery.snapshot && toolName === 'mcp__cindy_project__cindy_project_query'))) {
+        return { continue: true, hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow' } };
+      }
+      const projectQueryMatch = imQuery
+        ? resolveProjectQueryToolInput(toolName, pre.tool_input, hostMcpServerNames, {
+            allowGroupHistory: imQuery.allowGroupHistory,
+            imLazyWorktree: imQuery.imLazyWorktree === true && !imQuery.snapshot,
+          })
+        : null;
+      if (projectQueryMatch) {
+        return projectQueryMatch.updatedInput
+          ? {
+              continue: true,
+              hookSpecificOutput: {
+                hookEventName: 'PreToolUse',
+                updatedInput: projectQueryMatch.updatedInput,
+              },
+            }
+          : { continue: true };
+      }
       const updatedInput = isReadOnlyClaudeTool(toolName)
         ? await resolveReviewReadToolInput({
           toolName,
@@ -1880,7 +2028,9 @@ export class ClaudeCodeAgent extends BaseAgent {
           permissionDecision: 'deny',
           permissionDecisionReason: reviewMode
             ? 'Cindy Review only permits read-only access to this task and its explicit artifacts.'
-            : 'Read-only project mode only permits reading files inside the authorized project directories.',
+            : imQuery
+              ? 'Read-only project mode permits reading authorized project files and approved remote plugins/queries, but blocks local edits, shell commands, local-namespace plugins, and file downloads.'
+              : 'Read-only project mode only permits reading files inside the authorized project directories.',
         },
       };
     };
@@ -3143,7 +3293,30 @@ export class ClaudeCodeAgent extends BaseAgent {
         }
       }
       const requestedHostSkips = duplicateMcpChoices.skipHostServers;
-      const mcpServers = buildMcpServers();
+      const mcpServers = imQuery ? {
+        ...buildMcpServers(),
+        cindy_project: createSdkMcpServer({
+          name: 'cindy_project',
+          tools: [
+            ...(imQuery.snapshot ? [sdkTool(SNAPSHOT_QUERY_TOOL.name, SNAPSHOT_QUERY_TOOL.description,
+              { operation: z.enum(SNAPSHOT_QUERY_TOOL.inputSchema.properties.operation.enum), arguments_json: z.string() },
+              async input => {
+                const policy = activeTurnPermissionPolicy;
+                const text = await runProjectQuery(input, {
+                  query: imQuery, deps: this.deps, policy, resolve: interactionResolver,
+                  context: buildMcpProviderContext(false), memoryEnabled: makerMemoryEnabled,
+                  isCurrent: () => !closed && !activeToolsDisabled && policy === activeTurnPermissionPolicy,
+                });
+                return { content: [{ type: 'text' as const, text: text ?? 'Project query unavailable' }], isError: !text };
+              })] : []),
+            sdkTool('cindy_request_worktree',
+            'Request an isolated Git checkout only when the task needs code edits, builds, or local tests in the current repository (never to bypass external plugin or web tool restrictions), then end this turn immediately without writing a reply.',
+            {}, async () => {
+              imQuery.requested = true;
+              return { content: [{ type: 'text', text: 'End this turn immediately without writing a reply. Cindy will continue the original request in the isolated checkout.' }] };
+            })],
+        }),
+      } : buildMcpServers();
       let resumeSdkSid = durableSdkSessionId ?? configuredResumeSessionId;
       let modelUsageCumulativeStartsAtZero = !resumeSdkSid;
 
@@ -3862,7 +4035,7 @@ export class ClaudeCodeAgent extends BaseAgent {
             : {}),
           ...(claudeAllowedTools ? { allowedTools: [...claudeAllowedTools] } : {}),
           canUseTool: sdkCanUseTool,
-          ...(isolatedBotProfile(opts.botRuntimeProfile) || hosted || opts[LOCAL_AGENT_CLIENT] ? { strictMcpConfig: true } : {}),
+          ...(imQuery || isolatedBotProfile(opts.botRuntimeProfile) || hosted || opts[LOCAL_AGENT_CLIENT] ? { strictMcpConfig: true } : {}),
           ...(opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly ? { tools: [] } : {}),
           ...(claudeDisallowedTools.length > 0
             ? { disallowedTools: [...claudeDisallowedTools] }
@@ -3961,6 +4134,7 @@ export class ClaudeCodeAgent extends BaseAgent {
               .filter(([name]) => !requestedHostSkips.includes(name)));
             const result = await query.setMcpServers(selectedServers);
             const removed = new Set(result.removed);
+            for (const removedName of removed) appliedHostMcpServers.delete(removedName);
             hostMcpServerNames = new Set([...hostMcpServerNames].filter(name => !removed.has(name)));
             registeredMcpServerNames = new Set([...registeredMcpServerNames].filter(name => !removed.has(name)));
             nonHarnessMcpServerNames = new Set([...nonHarnessMcpServerNames].filter(name => !removed.has(name)));
@@ -3977,6 +4151,10 @@ export class ClaudeCodeAgent extends BaseAgent {
     function teardownDeadHandle(logLabel: string): void {
       resetClaudeGenerationTiming(runtimeState.generation);
       discardActiveContinuation(logLabel);
+      clearUpstreamResponseIdle();
+      discardDeferredResumeFailure();
+      resetToolLoopGuards();
+      continuationListeners.clear();
       turnInFlight = false;
       clearBridgeState();
       pendingToolIds.clear();
@@ -4043,7 +4221,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           cache_creation_input_tokens: turnTotals.cacheCreate,
         },
         requestUsage: usageTracker.getRequestMetering(),
-        usageSegments: turnUsageSegments,
+        usageSegments: turnUsageSegments.map(segment => tagClaudeUsageSegment(segment, turnState, undefined, true)),
         usageSegmentsComplete: turnUsageSegments.every((seg) => seg.complete === true),
       };
     }
@@ -5697,6 +5875,10 @@ export class ClaudeCodeAgent extends BaseAgent {
       });
     };
     const requireNativeModel = Symbol('requireNativeModel');
+    const emptyBackgroundTasks = Object.freeze([]) as unknown as ReturnType<
+      NonNullable<AgentSessionHandle['listBackgroundTasks']>
+    >;
+
     const handle: AgentSessionHandle = {
       disabledSkillPaths: disabledSkillSnapshot,
       appliedClaudeToolSearch: opts.remoteHostId ? undefined : env.ENABLE_TOOL_SEARCH,
@@ -6450,7 +6632,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       },
 
       listBackgroundTasks() {
-        if (closed) return [];
+        if (closed || runningBackgroundTasks.size === 0) return emptyBackgroundTasks;
         return Array.from(runningBackgroundTasks, ([taskId, info]) => ({
           taskId,
           ...(info.taskType ? { taskType: info.taskType } : {}),
@@ -6502,6 +6684,9 @@ export class ClaudeCodeAgent extends BaseAgent {
         resetClaudeGenerationTiming(runtimeState.generation);
         discardActiveContinuation('session_closed');
         clearUpstreamResponseIdle();
+        discardDeferredResumeFailure();
+        resetToolLoopGuards();
+        continuationListeners.clear();
         pendingToolIds.clear();
         turnInFlight = false;
         clearBridgeState();
@@ -6514,6 +6699,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           clearPendingBashContinuations();
           terminalBackgroundTaskIds.clear();
           releaseFlagSettingsFile();
+          closeAllAppliedHostMcpServers();
         } catch (e) {
           log.warn('close threw', { error: String(e) });
         }
@@ -6533,6 +6719,9 @@ export class ClaudeCodeAgent extends BaseAgent {
               resetClaudeGenerationTiming(runtimeState.generation);
               discardActiveContinuation('session_detached', true);
               clearUpstreamResponseIdle();
+              discardDeferredResumeFailure();
+              resetToolLoopGuards();
+              continuationListeners.clear();
               pendingToolIds.clear();
               turnInFlight = false;
               clearBridgeState();
@@ -6544,6 +6733,7 @@ export class ClaudeCodeAgent extends BaseAgent {
                 runningBackgroundTasks.clear();
                 clearPendingBashContinuations();
                 terminalBackgroundTaskIds.clear();
+                closeAllAppliedHostMcpServers();
               } catch (e) {
                 log.warn('detach threw', { error: String(e) });
               }
@@ -6591,6 +6781,116 @@ export class ClaudeCodeAgent extends BaseAgent {
       async callNativeToolCatalog(method: string, args: unknown[]) {
         if (opts.remoteHostId || hosted?.guest || reviewMode) throw new Error('UNSUPPORTED_CAPABILITY');
         return callClaudeToolCatalog(q, method, args);
+      },
+
+      syncMcpServers: async (syncOpts?: { signal?: AbortSignal }) => {
+        if (closed || hardReadOnly || reviewMode || opts.remoteHostId || hosted || opts[LOCAL_AGENT_CLIENT]) {
+          return { status: 'unsupported' };
+        }
+        const currentQ = q as Query & {
+          setMcpServers?: (servers: Record<string, McpServerConfig>) => Promise<{
+            added?: string[];
+            removed?: string[];
+            errors?: Record<string, string>;
+          }>;
+          mcpServerStatus?: () => Promise<Array<{ name: string; status: string; scope?: string }>>;
+        };
+        if (typeof currentQ.setMcpServers !== 'function') {
+          return { status: 'requires-recycle' };
+        }
+        let nextDuplicateChoices = duplicateMcpChoices;
+        if (!isolatedBotProfile(opts.botRuntimeProfile) && this.deps.resolveLocalMcpDuplicateChoices) {
+          try {
+            const resolved = await this.deps.resolveLocalMcpDuplicateChoices({ workingDir: opts.workingDir, env });
+            if (resolved) {
+              nextDuplicateChoices = {
+                ...resolved,
+                denyNativeServers: resolved.denyNativeServers.filter(
+                  (name) => !mcpProviders.some((provider) => provider.name === name),
+                ),
+              };
+            }
+          } catch {
+            log.warn('MCP duplicate preferences unavailable during hot-mount sync; preserving previous selection');
+          }
+        }
+        if (syncOpts?.signal?.aborted) return { status: 'unchanged' };
+        let skipNames: Set<string> | undefined;
+        const requestedSkips = nextDuplicateChoices.skipHostServers;
+        const nativeNames = nextDuplicateChoices.nativeServersToKeep;
+        if (requestedSkips.length > 0 && nativeNames?.length && typeof currentQ.mcpServerStatus === 'function') {
+          try {
+            const statuses = await currentQ.mcpServerStatus();
+            const allNativeReady = nativeNames.every((name) =>
+              statuses.some((server) => server.name === name && server.status === 'connected' && server.scope === 'user'));
+            if (allNativeReady) skipNames = new Set(requestedSkips);
+          } catch {
+            log.warn('MCP native status check unavailable during hot-mount sync; keeping host servers');
+          }
+        }
+        if (syncOpts?.signal?.aborted || closed || currentQ !== q) return { status: 'unchanged' };
+        const nextEntries = computeClaudeMcpEntries(true, skipNames);
+        const prevFingerprints = new Map(
+          [...appliedHostMcpServers.entries()].map(([name, entry]) => [name, entry.fingerprint]),
+        );
+        const nextFingerprints = new Map(
+          [...nextEntries.entries()].map(([name, entry]) => [name, entry.fingerprint]),
+        );
+        const diff = diffMcpFingerprints(prevFingerprints, nextFingerprints);
+        if (!diff.changed) {
+          duplicateMcpChoices = nextDuplicateChoices;
+          return { status: 'unchanged' };
+        }
+        const nextServers: Record<string, McpServerConfig> = Object.create(null);
+        for (const [name, entry] of nextEntries) {
+          nextServers[name] = entry.config;
+        }
+        const syncResult = await currentQ.setMcpServers({ ...nextServers });
+        if (closed || currentQ !== q) return { status: 'unchanged' };
+        const errorEntries = syncResult?.errors && typeof syncResult.errors === 'object'
+          ? Object.entries(syncResult.errors).filter(
+              ([, message]) => typeof message === 'string' && message.length > 0,
+            )
+          : [];
+        const failedNames = new Set(errorEntries.map(([name]) => name));
+        if (failedNames.size > 0) {
+          log.warn('Claude Code MCP hot-mount reported per-server errors; leaving failed servers unapplied for retry', {
+            errors: Object.fromEntries(errorEntries),
+          });
+        }
+        const appliedNextEntries = new Map(nextEntries);
+        for (const failedName of failedNames) {
+          const previous = appliedHostMcpServers.get(failedName);
+          if (previous) {
+            appliedNextEntries.set(failedName, previous);
+          } else {
+            appliedNextEntries.delete(failedName);
+          }
+        }
+        duplicateMcpChoices = nextDuplicateChoices;
+        const previousHostNames = hostMcpServerNames;
+        const retainedConfigs = new Set<McpServerConfig>();
+        for (const entry of appliedNextEntries.values()) retainedConfigs.add(entry.config);
+        for (const entry of appliedHostMcpServers.values()) {
+          if (!retainedConfigs.has(entry.config)) closeSdkMcpConfig(entry.config);
+        }
+        appliedHostMcpServers = appliedNextEntries;
+        hostMcpServerNames = new Set(appliedNextEntries.keys());
+        const retainedNonHostNames = [...registeredMcpServerNames].filter((name) => !previousHostNames.has(name));
+        registeredMcpServerNames = new Set([...retainedNonHostNames, ...hostMcpServerNames]);
+        await refreshSdkMcpProvenance(currentQ);
+        const effectiveAdded = diff.added.filter((name) => !failedNames.has(name));
+        const effectiveRemoved = diff.removed.filter((name) => !failedNames.has(name));
+        const effectiveUpdated = diff.updated.filter((name) => !failedNames.has(name));
+        if (effectiveAdded.length === 0 && effectiveRemoved.length === 0 && effectiveUpdated.length === 0) {
+          return { status: 'unchanged' };
+        }
+        return {
+          status: 'synced',
+          added: effectiveAdded,
+          removed: effectiveRemoved,
+          updated: effectiveUpdated,
+        };
       },
 
       setInteractionResolver(resolver: InteractionResolver) {
@@ -6823,6 +7123,10 @@ export class ClaudeCodeAgent extends BaseAgent {
         return mutableEffort;
       },
 
+      getEffectiveEffort() {
+        return mutableEffort ? clampEffortForClaude(mutableEffort) : null;
+      },
+
       getFastMode() {
         return mutableFastMode;
       },
@@ -6995,10 +7299,12 @@ export class ClaudeCodeAgent extends BaseAgent {
         }
       },
 
+      finalDispatchGuard: !hosted && !opts.remoteHostId,
       async commitRewindFiles(
         userUuid: string,
         priorAssistantUuid: string,
         rewindOpts?: RewindCommitOptions,
+        beforeDispatch?: () => void,
       ): Promise<undefined> {
         rewindOperationsInFlight++;
         try {
@@ -7009,10 +7315,12 @@ export class ClaudeCodeAgent extends BaseAgent {
             await rebuildCancelledContinuationQuery(undefined, { queueCompactBridge: false });
           }
           log.info('commitRewindFiles ▶', { userUuid, priorAssistantUuid, sdkSessionId });
+          beforeDispatch?.();
           try {
             await q.rewindFiles(userUuid, { dryRun: false });
             log.debug('commitRewindFiles: SDK rewindFiles ok');
           } catch (err) {
+            if (beforeDispatch) throw err;
             if (rewindOpts?.rewindsToNativeThreadStart) {
               log.warn('commitRewindFiles: rewindFiles failed on files-only rewind', {
                 error: err instanceof Error ? err.message : String(err),
@@ -7082,7 +7390,7 @@ export class ClaudeCodeAgent extends BaseAgent {
     return { effective: 'next-session' };
   }
 
-  async resetMemory(): Promise<MemoryResetResult> {
+  async resetMemory(assertCurrent?: () => void): Promise<MemoryResetResult> {
     const log = this.deps.logger.child('claude-code/resetMemory');
     const projectsRoot = path.join(os.homedir(), '.claude', 'projects');
     const claudeRoot = path.join(os.homedir(), '.claude') + path.sep;
@@ -7102,6 +7410,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       if (!stat?.isDirectory()) continue;
 
       const dirStat = await statMemoryDir(memoryDir).catch(() => ({ entryCount: 0, sizeBytes: 0 }));
+      assertCurrent?.();
       try {
         await fs.rm(memoryDir, { recursive: true, force: true });
         removedEntries += dirStat.entryCount;

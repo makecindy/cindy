@@ -35,7 +35,7 @@ import {
   fetchPrSummary,
   summarizeChecks,
 } from '../git-context/prSummary';
-import { PrFollowWatch, prStatusSignature } from '../git-context/prFollowWatch';
+import { PrFollowWatch, prStatusSignature, type PrFollowWatchDeps } from '../git-context/prFollowWatch';
 import { GithubReadTransport } from '../git-context/githubReadTransport';
 import { PR_FOLLOW_END_GRACE_MS } from '../scheduler-host/prFollowEnd';
 import { admitTaskAction, assertTaskActionCurrent } from '../maker-ipc/taskActionAuthorization';
@@ -1556,8 +1556,8 @@ describe('PR follow watch', () => {
         inflight: (id) => scheduler.getInflightCount(id),
         hasCapacity: () => scheduler.hasFreeSlot(),
         autoRunAllowed: () => true,
-        runNow: (id, trigger) => {
-          const p = scheduler.runNow(id, { deferToCaller: true, trigger });
+        runNow: (id, trigger, expectedSchedule, mrObservation) => {
+          const p = scheduler.dispatchEvent(id, { kind: 'watch', trigger, expectedSchedule, mrObservation });
           pendingWatchRun = p;
           return p;
         },
@@ -2346,6 +2346,39 @@ describe('PR follow watch', () => {
     expect(batchSpy.mock.calls[0]?.[1]).toHaveLength(PR_GRAPHQL_BATCH_MAX);
     expect(batchSpy.mock.calls[1]?.[1]).toHaveLength(2);
     expect(singleSpy).not.toHaveBeenCalled();
+  });
+
+  it('passes eligible busy PR work to the scheduler and retries the deferred model round when the Worker becomes idle', async () => {
+    const url = 'https://github.com/makecindy/cindy/pull/551';
+    const worker = schedule('worker-follow', url, { targetSessionId: 'worker' });
+    const ordinary = schedule('ordinary-follow', url, { targetSessionId: 'ordinary' });
+    const custom = schedule('custom-follow', url, { targetSessionId: 'custom' });
+    const busy = new Set(['worker', 'ordinary', 'custom']);
+    const canPrecheckBusyPrWatch = vi.fn<NonNullable<PrFollowWatchDeps['canPrecheckBusyPrWatch']>>(async task => task.id === 'worker-follow');
+    const runNow = vi.fn(async (_id: string) => ({ runId: 'precheck', deferred: true }));
+    const watch = new PrFollowWatch({
+      listActive: async () => [worker, ordinary, custom],
+      inflight: () => 0,
+      hasCapacity: () => true,
+      autoRunAllowed: () => true,
+      isSessionBusy: id => busy.has(id),
+      canPrecheckBusyPrWatch,
+      runNow,
+    });
+
+    try {
+      await watch.notify(url);
+      expect(canPrecheckBusyPrWatch.mock.calls.map(([task]) => task.id)).toEqual(['worker-follow', 'ordinary-follow', 'custom-follow']);
+      expect(runNow).toHaveBeenCalledExactlyOnceWith('worker-follow', { kind: 'watch', source: 'pr-status', detail: url }, worker, undefined);
+
+      runNow.mockResolvedValue({ runId: 'model', deferred: false });
+      busy.delete('worker');
+      watch.notifySessionIdle('worker');
+      await vi.waitFor(() => expect(runNow).toHaveBeenCalledTimes(2));
+      expect(runNow.mock.calls.map(call => call[0])).toEqual(['worker-follow', 'worker-follow']);
+    } finally {
+      watch.reset();
+    }
   });
 
   it('backs off repeated busy deferrals, wakes immediately on session idle, and stops looping on handled or grace-expired merged PRs', async () => {

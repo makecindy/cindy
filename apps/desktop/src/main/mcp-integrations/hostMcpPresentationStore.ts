@@ -5,11 +5,11 @@ import {
   hasHostPresentationTokens,
   parseAcpMcpToolName,
   preservesHostPresentationTokens,
-  type McpToolResultBucket,
 } from '@cindy/maker-core';
 
 const MAX_TRACKED_SESSIONS = 128;
 const MAX_ENTRIES_PER_SESSION = 64;
+const MAX_RECEIPT_CHARS = 16 * 1024 * 1024;
 const RECEIPT_TTL_MS = 5 * 60 * 1000;
 
 interface ToolUseReceipt {
@@ -19,7 +19,7 @@ interface ToolUseReceipt {
 
 interface SessionPresentationStore {
   byToolUseId: Map<string, ToolUseReceipt>;
-  bucket: McpToolResultBucket;
+  bucket: ReturnType<typeof createMcpToolResultBucket>;
 }
 
 export interface RecordHostMcpPresentationInput {
@@ -43,6 +43,36 @@ export interface RecoverHostMcpPresentationInput {
 }
 
 const storesBySession = new Map<string, SessionPresentationStore>();
+let sweep: ReturnType<typeof setInterval> | undefined;
+
+function retainedChars(store: SessionPresentationStore): number {
+  let chars = store.bucket.retainedChars();
+  for (const receipt of store.byToolUseId.values()) chars += receipt.fullText.length;
+  return chars;
+}
+
+function enforceRetention(): void {
+  let total = 0;
+  for (const store of storesBySession.values()) total += retainedChars(store);
+  for (const [id, store] of storesBySession) {
+    if (total <= MAX_RECEIPT_CHARS) break;
+    total -= retainedChars(store);
+    clearHostMcpPresentationReceipts(id);
+  }
+  if (sweep || !storesBySession.size) return;
+  sweep = setInterval(() => {
+    const now = Date.now();
+    for (const [id, store] of storesBySession) {
+      pruneToolUseMap(store.byToolUseId, now);
+      cleanupEmptyStore(id, store);
+    }
+    if (!storesBySession.size) {
+      clearInterval(sweep);
+      sweep = undefined;
+    }
+  }, RECEIPT_TTL_MS);
+  sweep.unref?.();
+}
 
 function pruneToolUseMap(map: Map<string, ToolUseReceipt>, now: number): void {
   for (const [id, entry] of map) {
@@ -100,9 +130,10 @@ export function recordHostMcpPresentationReceipt(
     const store = getOrCreateSessionStore(entry.sessionId);
     if (typeof entry.toolUseId === 'string' && entry.toolUseId.length > 0) {
       const now = Date.now();
-      pruneToolUseMap(store.byToolUseId, now);
       store.byToolUseId.delete(entry.toolUseId);
       store.byToolUseId.set(entry.toolUseId, { fullText: storedText, recordedAt: now });
+      pruneToolUseMap(store.byToolUseId, now);
+      enforceRetention();
       return;
     }
     if (!entry.serverName || !entry.toolName) return;
@@ -113,6 +144,7 @@ export function recordHostMcpPresentationReceipt(
       fullText: storedText,
       isError: false,
     });
+    enforceRetention();
   } catch {
   }
 }
@@ -174,5 +206,7 @@ export function __resetHostMcpPresentationReceiptsForTesting(): void {
     store.byToolUseId.clear();
     store.bucket.clear();
   }
+  if (sweep) clearInterval(sweep);
+  sweep = undefined;
   storesBySession.clear();
 }

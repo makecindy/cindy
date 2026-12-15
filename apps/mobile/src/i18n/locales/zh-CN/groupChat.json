@@ -100,7 +100,11 @@
     "removeTitle": "移除标题",
     "managersOnlyTopicNotice": "当前仅群主和管理员可发起新话题，你可以打开已有话题参与讨论。",
     "newTopic": "新建话题",
-    "closeNewTopic": "收起发帖框"
+    "closeNewTopic": "收起发帖框",
+    "slowmodeActive": "慢速模式：每 {{duration}} 1 条",
+    "slowmodeTopicActive": "慢速模式：每 {{duration}} 可发 1 个新话题",
+    "slowmodeCooldown": "慢速模式 · 还需 {{duration}} 可发言",
+    "slowmodeTopicCooldown": "慢速模式 · 还需 {{duration}} 可发新话题"
   },
   "timeline": {
     "newMessages_one": "{{count}} 条新消息",
@@ -378,6 +382,8 @@
     "allowMemberMentionAllHint": "开启后，所有成员都可 @所有人；关闭时仅群主和管理员可用。仅群主和管理员可更改。",
     "allowMentionAllBots": "允许 @所有伙伴",
     "allowMentionAllBotsHint": "仅群主可更改。伙伴可能都会回复，大群请谨慎开启。此开关不影响 AI 代答。",
+    "botReplyInThread": "机器人在话题中回复",
+    "botReplyInThreadHint": "开启后，群 Cindy 和伙伴会在原消息下回复。已有话题内的对话不变。",
     "topicModeSection": "话题模式",
     "topicMode": "话题模式",
     "topicModeHint": "开启后，群首页按新话题排列，回复留在各自话题内，不支持将话题回复同步到群首页。",
@@ -387,7 +393,18 @@
     "topicPostPermission": "谁可以发起新话题",
     "topicPostPermissionAll": "所有成员",
     "topicPostPermissionManagers": "仅群主和管理员",
-    "replyModeTopicAllNote": "话题模式下，自动回复仅对群首页新话题生效；话题内回复需 @ 提及或引用对应伙伴。"
+    "replyModeTopicAllNote": "话题模式下，自动回复仅对群首页新话题生效；话题内回复需 @ 提及或引用对应伙伴。",
+    "slowmodeSection": "慢速模式",
+    "slowmodeOff": "关闭",
+    "slowmodeSeconds": "{{count}} 秒",
+    "slowmodeMinutes": "{{count}} 分钟",
+    "slowmodeHours": "{{count}} 小时",
+    "messageSlowmode": "发言间隔",
+    "messageSlowmodeHint": "限制普通成员连续发言的最小间隔；群主、管理员与伙伴不受限制。",
+    "topicPostSlowmode": "发新话题间隔",
+    "topicPostSlowmodeHint": "限制普通成员发新话题与话题内回复的最小间隔；群主、管理员与伙伴不受限制。",
+    "topicReplySlowmode": "话题内回复间隔",
+    "topicReplySlowmodeHint": "限制普通成员在话题内连续回复的最小间隔；群主、管理员与伙伴不受限制。"
   },
   "errors": {
     "memberLimit": "一个群需要 2–6 位伙伴",
@@ -421,7 +438,10 @@
     "topicPostForbidden": "当前仅群主和管理员可以发起新话题。",
     "threadShareForbidden": "话题模式下不支持将话题回复同步到群首页。",
     "topicRootDeleted": "原话题已删除，无法继续回复。",
-    "messageDeleteForbidden": "你没有权限删除这条消息。"
+    "messageDeleteForbidden": "你没有权限删除这条消息。",
+    "slowmodeLimited": "当前已开启慢速模式，冷却结束后再发送。",
+    "topicLocked": "该话题已锁定，无法继续回复。",
+    "topicLockForbidden": "只有群主或管理员可以锁定或解锁话题。"
   },
   "followUp": {
     "next": "分工 · 下一步",
@@ -448,7 +468,7 @@
   },
   "lifecycle": {
     "dissolve": "解散群聊",
-    "dissolveNote": "解散后无法恢复。所有成员将无法发送消息，进行中的工作会停止，邀请会失效。成员仍可查看原本有权访问的历史消息。",
+    "dissolveNote": "解散后无法恢复。所有成员将无法发送消息，进行中的工作会停止，邀请会失效，且群聊将自动从你的列表移出。如需查看历史消息，可在已隐藏的群聊或搜索中找回。",
     "hide": "从我的列表移除",
     "hideNote": "从你所有设备的列表中移除此群聊。不改变成员关系，不删除历史消息、不停止进行中的工作，也不影响其他成员。",
     "leave": "退出群聊",
@@ -456,7 +476,9 @@
     "unavailable": "当前服务器或电脑暂不支持此操作。",
     "dissolved": "群聊已解散，仍可查看有权访问的历史消息。",
     "failed": "操作未完成，请重试。",
-    "lastOwner": "请先转让群主或解散群聊，再退出。"
+    "lastOwner": "请先转让群主或解散群聊，再退出。",
+    "leaveAndDissolve": "退出并解散群聊",
+    "leaveAndDissolveNote": "群里没有其他成员，退出后将直接解散此群聊并从你的列表移出。如需查看历史消息，可在已隐藏的群聊或搜索中找回。"
   },
   "thread": {
     "openFailed": "无法打开话题，请重试。",
@@ -550,11 +572,19 @@
     "deleteMessageBody": "删除后将无法恢复，群内所有成员都将不再看到这条消息。",
     "deleteTopicTitle": "删除这个话题？",
     "deleteTopicMessage": "原话题将被删除且无法恢复，已有回复将保留为只读记录。",
-    "deleteMessageConfirm": "删除"
+    "deleteMessageConfirm": "删除",
+    "lockTopic": "锁定话题",
+    "unlockTopic": "解锁话题",
+    "lockTopicFailed": "更新话题锁定状态失败。",
+    "chatModeSwitchedToTopic": "从这里开始使用话题模式",
+    "chatModeSwitchedToStandard": "从这里恢复普通对话",
+    "chatModeSwitchedToTopicBy": "{{name}} 开启了话题模式 · 以下新消息以话题呈现",
+    "chatModeSwitchedToStandardBy": "{{name}} 切换回了普通对话"
   },
   "mask": {
     "toolAccess": "工具权限",
     "catchup": {
+      "mentionedYou": "提到你",
       "title": "@ 我的消息",
       "me": "我",
       "markAll": "全部标为已读",
@@ -736,7 +766,14 @@
     "saveFailed": "没能保存，请再试一次。",
     "authorizeTitle": "授权本群使用 {{name}} 的工具与资料？",
     "toolsHint": "本群成员可以使用伙伴已有的工具与私人资料，结果对全群可见。原有操作审批仍有效；撤回会停止进行中的请求，已执行的操作无法撤销。",
-    "yourTeammate": "你的伙伴"
+    "yourTeammate": "你的伙伴",
+    "leaveAndDissolveHint": "群里没有其他成员，退出后将直接解散并从列表移出",
+    "transferLeaveTitle": "转让群主并退出",
+    "transferLeaveDescription": "选择一位新群主接管群聊，确认后将完成转让并退出；你的伙伴也会一并离开。",
+    "transferLeaveLabel": "将群主转交给",
+    "transferLeaveConfirm": "转让并退出",
+    "transferLeaveRowHint": "选择新群主并一步完成转让退出",
+    "hideQuiet": "仅从我的列表隐藏"
   },
   "invitation": {
     "join": "加入群聊",
@@ -808,6 +845,8 @@
   "topicCard": {
     "replyTopic": "回复话题",
     "expand": "展开",
-    "collapse": "收起"
+    "collapse": "收起",
+    "lockedBadge": "已锁定",
+    "viewTopic": "查看话题"
   }
 }

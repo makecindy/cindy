@@ -101,6 +101,9 @@ export interface RemoteOpArgs {
   maxMatches?: number;
   transferId?: string;
   maxBytes?: number;
+  videoCompat?: 'mp4';
+  reusable?: boolean;
+  skipCache?: boolean;
   name?: unknown;
   file?: unknown;
 }
@@ -132,7 +135,16 @@ export interface FileBrowserRemoteOpPorts {
     gate?: { beforeSend: () => void | Promise<void> };
   }) => Promise<unknown>;
   fileUrl?: (workdir: string, relPath: string) => Promise<unknown>;
-  exportFileStart?: (workdir: string, relPath: string, maxBytes?: number) => Promise<unknown>;
+  exportFileStart?: (
+    workdir: string,
+    relPath: string,
+    options: {
+      maxBytes?: number;
+      videoCompat?: 'mp4';
+      reusable?: boolean;
+      skipCache?: boolean;
+    },
+  ) => Promise<unknown>;
   exportFileStatus?: (transferId: string | undefined) => unknown;
   exportDirStart?: (workdir: string, relPath: string) => Promise<unknown>;
   exportDirStatus?: (transferId: string | undefined) => unknown;
@@ -403,7 +415,12 @@ async function executeLocalOp(
     }
     case 'exportFileStart': {
       if (!ports.exportFileStart) return badRemoteOp('REMOTE_UNSUPPORTED');
-      return ports.exportFileStart(workdir, args.relPath ?? '', args.maxBytes);
+      return ports.exportFileStart(workdir, args.relPath ?? '', {
+        maxBytes: args.maxBytes,
+        videoCompat: args.videoCompat,
+        reusable: args.reusable,
+        skipCache: args.skipCache,
+      });
     }
     case 'exportFileStatus': {
       if (!ports.exportFileStatus) return badRemoteOp('REMOTE_UNSUPPORTED');

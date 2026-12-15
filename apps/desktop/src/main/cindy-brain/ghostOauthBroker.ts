@@ -9,9 +9,11 @@ import {
   type GhostOauthTokenBundle,
 } from './ghostOauthFlow.js';
 
-export const SUPPORTED_TOKEN_BROKERS: ReadonlySet<string> = new Set(['feishu', 'jira']);
+export const SUPPORTED_TOKEN_BROKERS: ReadonlySet<string> = new Set(['feishu', 'jira', 'slack']);
 
-const CLIENT_ISSUING_TOKEN_BROKERS: ReadonlySet<string> = new Set(['feishu']);
+const CLIENT_ISSUING_TOKEN_BROKERS: ReadonlySet<string> = new Set(['feishu', 'slack']);
+
+const TRANSACTION_ISSUING_TOKEN_BROKERS: ReadonlySet<string> = new Set(['feishu']);
 
 export function tokenBrokerIssuesClientId(slug: string | undefined): boolean {
   return slug !== undefined && CLIENT_ISSUING_TOKEN_BROKERS.has(slug);
@@ -20,6 +22,7 @@ export function tokenBrokerIssuesClientId(slug: string | undefined): boolean {
 const UPSTREAM_REJECTION_CODES: ReadonlySet<string> = new Set([
   'FEISHU_OAUTH_FAILED',
   'JIRA_OAUTH_FAILED',
+  'SLACK_OAUTH_FAILED',
 ]);
 
 interface BrokerTokenResponse {
@@ -149,16 +152,25 @@ export function createGhostOauthBrokerClient(deps: GhostOauthBrokerDeps): GhostO
     const posted = await post(slug, 'bootstrap', { redirectUri });
     if (!posted.ok) return { ok: false, error: posted.error, detail: posted.detail };
     const parsed = (typeof posted.raw === 'object' && posted.raw !== null ? posted.raw : {}) as BrokerBootstrapResponse;
+    const requiresTransactionId = TRANSACTION_ISSUING_TOKEN_BROKERS.has(slug);
+    const transactionId =
+      typeof parsed.transactionId === 'string' && parsed.transactionId.length > 0
+        ? parsed.transactionId
+        : undefined;
     if (
       typeof parsed.clientId !== 'string' || parsed.clientId.length === 0
-      || typeof parsed.transactionId !== 'string' || parsed.transactionId.length === 0
+      || (requiresTransactionId && transactionId === undefined)
     ) {
       return { ok: false, error: 'EXCHANGE_FAILED', detail: 'broker 授权应用响应字段不完整' };
     }
     if (parsed.redirectUri !== redirectUri) {
       return { ok: false, error: 'EXCHANGE_FAILED', detail: 'broker 返回的回调地址与本机不一致' };
     }
-    return { ok: true, clientId: parsed.clientId, transactionId: parsed.transactionId };
+    return {
+      ok: true,
+      clientId: parsed.clientId,
+      ...(transactionId !== undefined ? { transactionId } : {}),
+    };
   };
 
   return {

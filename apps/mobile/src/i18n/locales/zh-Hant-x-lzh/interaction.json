@@ -210,6 +210,10 @@
     "input_handoff": {
       "title": "待君代書",
       "label": "代書"
+    },
+    "plugin_publish_confirm": {
+      "title": "擇可見之域",
+      "label": "發布"
     }
   },
   "rewind": {
@@ -565,5 +569,41 @@
     "attribution": "署名：{{name}}",
     "environment": "附執行環境",
     "identitySettings": "署名與帳號"
+  },
+  "pluginPublish": {
+    "confirmTitle": "發布 {{name}}",
+    "cancel": "罷",
+    "confirm": "發布",
+    "denied": {
+      "title": "此法器不可發佈",
+      "forbidden": "本企業未開成員發佈，或爾無發佈之權。可詢於管理者。",
+      "archived": "此法器已歸檔，不可再發新版。",
+      "commonManaged": "此法器由管理統理，不可於此發版或改之。",
+      "repositoryManaged": "此法器由程式碼倉庫管其發佈，請由倉庫發新版。"
+    },
+    "all": "全體之眾",
+    "specified": "擇部與人",
+    "keepCurrent": "仍舊域",
+    "blockedLocked": "爾不可改此法器之可見之域，或暫不能讀之。可罷而不指域發佈，或請法器作者改之。",
+    "blockedLegacyRoles": "此法器今之域含舊之角色條件，發佈時不可改。可罷而不指域發佈，既發佈後至法器詳情改其域。",
+    "notFound": "未尋得",
+    "ambiguous": "同名者眾，請於擇器中擇之",
+    "roleLabels": {
+      "owner": "總管",
+      "admin": "管理",
+      "finance": "司財",
+      "department_manager": "部之管理",
+      "member": "尋常之眾"
+    },
+    "tooMany": "{{kind}}至多 {{max}} 項，今有 {{count}} 項，請先刪之。",
+    "search": "尋部、人名或郵址",
+    "remove": "除 {{name}}",
+    "addEmail": "以郵址添 {{email}}",
+    "loadMore": "載更多",
+    "selected": "已擇 {{count}} 項",
+    "retry": "再試",
+    "members": "人",
+    "departments": "部",
+    "loadFailed": "載入未成"
   }
 }

@@ -27,6 +27,14 @@ import {
   type RemoteWorkingDirCheckResult,
 } from '../device-link/remote-workdir-guard.js';
 import { uploadLocalFile } from '../device-link/mediaTransfer.desktop.js';
+import { activeOwnerScopeKey } from '../appSessionState.js';
+import { agentNetMediaCacheScope } from '../device-link/agentNetMediaRouting.js';
+import { resolveCompatMp4ForFile } from '../device-link/videoCompatCacheCore.js';
+import {
+  createExportUploadCoordinator,
+  startCoordinatedExportJob,
+  type ExportJobState,
+} from './exportUploadCacheCore.js';
 import { pushToTopicSubscribers } from '../device-link/dispatch.desktop.js';
 import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { getSafeDataOwnerPushStamp } from '../device-link/broadcast-tap.js';
@@ -113,19 +121,13 @@ async function resolveWorkdirExecution(
 
 const bad = badRemoteOp;
 
-interface ExportJob {
-  state: 'uploading' | 'done' | 'error';
-  key?: string;
-  message?: string;
-  size: number;
-  uploaded: number;
-}
-const exportJobs = new Map<string, ExportJob>();
+const exportJobs = new Map<string, ExportJobState>();
+const exportUploadCoordinator = createExportUploadCoordinator<ExportJobState>();
 let dirExportDeps: DirExportDeps | undefined;
 
 const EXPORT_JOB_LINGER_MS = 10 * 60 * 1000;
 
-function setExportJobTerminal(transferId: string, job: ExportJob): void {
+function setExportJobTerminal(transferId: string, job: ExportJobState): void {
   exportJobs.set(transferId, job);
   const timer = setTimeout(() => exportJobs.delete(transferId), EXPORT_JOB_LINGER_MS);
   timer.unref?.();
@@ -348,10 +350,10 @@ const handleRemoteOp = createFileBrowserRemoteOpHandler({
     url.searchParams.set('maxBytes', String(Math.max(1, st.size)));
     return { ok: true, url: url.toString(), size: st.size, mtimeMs: st.mtimeMs };
   },
-  exportFileStart: async (workdir, relPath, maxBytes) => {
+  exportFileStart: async (workdir, relPath, options) => {
     try {
       const st = await statEntry(workdir, relPath);
-      if (maxBytes !== undefined && st.size > maxBytes) {
+      if (options.maxBytes !== undefined && st.size > options.maxBytes) {
         return bad('REMOTE_FILE_TOO_LARGE');
       }
       const abs = path.resolve(workdir, relPath);
@@ -360,34 +362,42 @@ const handleRemoteOp = createFileBrowserRemoteOpHandler({
       if (realAbs !== realRoot && !realAbs.startsWith(realRoot + path.sep)) {
         return bad(`path escapes workdir: ${relPath}`);
       }
-      const transferId = `exp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-      exportJobs.set(transferId, { state: 'uploading', size: st.size, uploaded: 0 });
-      void uploadLocalFile(realAbs, {
-        ...(maxBytes !== undefined ? { maxBytes } : {}),
-        onProgress: (uploadedBytes) => {
-          const j = exportJobs.get(transferId);
-          if (j && j.state === 'uploading') j.uploaded = uploadedBytes;
-        },
-      })
-        .then((up) => {
-          setExportJobTerminal(transferId, {
-            state: 'done',
-            key: up.key,
-            size: up.size,
-            uploaded: up.size,
-          });
-        })
-        .catch((err) => {
-          const message = err instanceof Error ? err.message || err.name : String(err);
-          log.warn('exportFile upload failed', { transferId }, err);
-          setExportJobTerminal(transferId, {
-            state: 'error',
-            message,
-            size: st.size,
-            uploaded: 0,
-          });
-        });
-      return { ok: true as const, transferId, size: st.size, mtimeMs: st.mtimeMs };
+      const videoCompat = options.videoCompat === 'mp4' ? 'mp4' : undefined;
+      const ownerScope = activeOwnerScopeKey();
+      const sharedTaskScope = getDeviceLinkInvokeContext()?.sharedTask?.author.sharedTaskId ?? '';
+      const transportScope = agentNetMediaCacheScope() ?? '';
+      const dedupKey = JSON.stringify([
+        ownerScope,
+        transportScope,
+        sharedTaskScope,
+        realAbs,
+        st.size,
+        st.mtimeMs,
+        options.maxBytes ?? null,
+        videoCompat ?? null,
+      ]);
+      const reuseKey = `${dedupKey}:reusable`;
+      const assertCurrent = () => {
+        if (activeOwnerScopeKey() !== ownerScope) throw new Error('DEVICE_LINK_SCOPE_CHANGED');
+      };
+      return startCoordinatedExportJob(exportUploadCoordinator, {
+        ownerScope,
+        dedupKey,
+        reuseKey,
+        realAbs,
+        initialSize: st.size,
+        mtimeMs: st.mtimeMs,
+        maxBytes: options.maxBytes,
+        videoCompat,
+        reusable: options.reusable === true,
+        skipCache: options.skipCache === true,
+        jobs: exportJobs,
+        setTerminal: setExportJobTerminal,
+        assertCurrent,
+        resolveCompat: (filePath) => resolveCompatMp4ForFile(filePath, undefined),
+        upload: (filePath, opts) => uploadLocalFile(filePath, opts),
+        onError: (transferId, err) => log.warn('exportFile upload failed', { transferId }, err),
+      });
     } catch (err) {
       return bad(String(err));
     }
@@ -402,6 +412,7 @@ const handleRemoteOp = createFileBrowserRemoteOpHandler({
       message: job.message,
       size: job.size,
       uploaded: job.uploaded,
+      ...(job.mimeType ? { mimeType: job.mimeType } : {}),
     };
   },
   exportDirStart: async (workdir, relPath) => {

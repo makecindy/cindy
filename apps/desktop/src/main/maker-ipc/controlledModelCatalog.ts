@@ -44,16 +44,29 @@ export const CONTROLLED_SOURCE_ADMISSION_REUSE_MS = 5_000;
 
 export function createControlledModelCatalogReader(deps: ControlledModelCatalogDeps) {
   let recent: { snapshot: LocationsSnapshot; at: number; assertOwner: () => void } | undefined;
+  let inFlightLocations: { generation: number; promise: Promise<LocationsSnapshot> } | undefined;
   let directoryGeneration = 0;
   const readLocations = async (assertOwner: () => void): Promise<LocationsSnapshot> => {
     const generation = directoryGeneration;
-    const startedAt = Date.now();
-    const snapshot = await deps.locations();
-    assertOwner();
-    if (generation === directoryGeneration && (!recent || recent.at <= startedAt)) {
-      recent = snapshot.status === 'complete' ? { snapshot, at: startedAt, assertOwner } : undefined;
+    if (inFlightLocations && inFlightLocations.generation === generation) {
+      const snapshot = await inFlightLocations.promise;
+      assertOwner();
+      return snapshot;
     }
-    return snapshot;
+    const startedAt = Date.now();
+    const promise = deps.locations();
+    const flight = { generation, promise };
+    inFlightLocations = flight;
+    try {
+      const snapshot = await promise;
+      assertOwner();
+      if (generation === directoryGeneration && (!recent || recent.at <= startedAt)) {
+        recent = snapshot.status === 'complete' ? { snapshot, at: startedAt, assertOwner } : undefined;
+      }
+      return snapshot;
+    } finally {
+      if (inFlightLocations === flight) inFlightLocations = undefined;
+    }
   };
   const admissionLocations = async (deviceId: string, assertOwner: () => void): Promise<LocationsSnapshot> => {
     const cached = recent;

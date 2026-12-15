@@ -811,11 +811,12 @@ it('converges archived page activity to idle across post-commit ledger write fai
 
     let failArchiveCleanup = false;
     let committedArchiveCalls = 0;
+    const relocateSourceState = vi.fn((from: string, to: string) => h.taskStore.relocatePlugin(from, to));
     const makeManager = () => new GhostManager({
       getRootDir: () => path.join(h.root, 'ghosts'),
       getStateDir: () => path.join(h.root, 'approval'),
       onUninstallSourceState: async () => {},
-      onArchiveSourceState: (from, to) => h.taskStore.relocatePlugin(from, to),
+      onArchiveSourceState: relocateSourceState,
       onCommittedSourceArchive: async (archivePart) => {
         committedArchiveCalls += 1;
         if (failArchiveCleanup) throw new Error('db unavailable during post-commit archive cleanup');
@@ -881,7 +882,6 @@ it('converges archived page activity to idle across post-commit ledger write fai
     const inspectedB = await manager.inspect(pkgB);
     if ('rejection' in inspectedB) throw new Error(inspectedB.rejection.reason);
 
-    let nextArchiveId = '_ns__cindy-archive-00000000-0000-4000-8000-000000000098__alpha';
     let postCommitCleanerAvailable = true;
     const buildMarketEntry = createGhostProductionCallbacks<{
       installOrUpdateMarketGhostPackageLocked: (
@@ -916,7 +916,6 @@ it('converges archived page activity to idle across post-commit ledger write fai
       getGhostAgentSlot: () => ({ clearGhost: () => {} }),
       getGhostErrandSlot: () => ({ clearGhost: () => {} }),
       getGhostOauthAccountManager: () => ({ prepareAccountsForChangedClients: () => undefined }),
-      ghostSourceStateArchiveId: () => nextArchiveId,
       getPluginSessionCleanupKey: (ghost: InstalledGhost) => registry.getCleanupKey!(ghost),
       getPluginSessionInstallationKey: (ghost: InstalledGhost) => registry.getKey!(ghost),
       pluginPageActivityCleaner: async (pluginId: string, sourceKey: string) => {
@@ -953,8 +952,7 @@ it('converges archived page activity to idle across post-commit ledger write fai
     expect(await projectPage(runningPage.taskId)).toMatchObject({ instanceId, phase: 'running' });
     expect(await projectPage(waitingPage.taskId)).toMatchObject({ instanceId, phase: 'needs-interaction' });
 
-    const committedArchiveId = '_ns__cindy-archive-00000000-0000-4000-8000-000000000099__alpha';
-    nextArchiveId = committedArchiveId;
+    relocateSourceState.mockClear();
     failArchiveCleanup = true;
     postCommitCleanerAvailable = false;
     await expect(installOrUpdateMarketGhostPackageLocked(pkgB, {
@@ -967,6 +965,8 @@ it('converges archived page activity to idle across post-commit ledger write fai
       afterCommitInLock: async () => { throw new Error('ledger write failed after package commit'); },
     })).rejects.toThrow('ledger write failed after package commit');
 
+    expect(relocateSourceState).toHaveBeenCalledExactlyOnceWith(instanceId, expect.stringMatching(/^arch_[a-f0-9]{32}$/));
+    const committedArchiveId = relocateSourceState.mock.calls[0]![1];
     expect(manager.hasPendingMutationRecovery()).toBe(true);
     expect(await projectPage(runningPage.taskId)).toMatchObject({ instanceId: committedArchiveId, phase: 'running' });
     expect(await projectPage(waitingPage.taskId)).toMatchObject({ instanceId: committedArchiveId, phase: 'needs-interaction' });

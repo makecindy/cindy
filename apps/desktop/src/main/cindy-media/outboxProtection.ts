@@ -1,41 +1,19 @@
 import fs from 'node:fs/promises';
-import fsSync from 'node:fs';
-import { randomUUID } from 'node:crypto';
 import { readBoundedFileNoFollow } from '../utils/readBoundedFile.js';
-import { stageExclusiveFileSync } from '../utils/atomicWriteFile.js';
 import path from 'node:path';
 import os from 'node:os';
 import { app } from 'electron';
-import { withCrossProcessLock } from '../device-link/crossProcessLock.js';
+import { createMediaPublicationLock } from './mediaPublicationLock.js';
+import { composerDraftMediaUrls } from '../maker-host/composerDraftsCore.js';
 import { outboxMediaUrls } from '../maker-host/remoteOutboxStoreCore.js';
 import { getBlobsRoot, hasContainedBlobSync, parseBlobUrl } from './blobStore.desktop.js';
 
 const filename = 'desktop-remote-outbox.json';
 const batchSize = 8;
 
-let pending: Promise<void> = Promise.resolve();
-function withRootLock<T>(work: () => Promise<T>): Promise<T> {
-  const result = pending.then(() => withCrossProcessLock(path.join(app.getPath('userData'), '.outbox-media.lock'),
-    { label: 'outbox-media', waitMs: 12000 }, async status => {
-      if (!status.held) throw new Error('Outbox media is busy');
-      return work();
-    }));
-  pending = result.then(() => {}, () => {});
-  return result;
-}
-
-function revisionPath(): string {
-  return path.join(app.getPath('userData'), '.outbox-media-revision');
-}
-
-export function withOutboxMediaLock<T>(work: (beforePublish: () => void) => Promise<T>): Promise<T> {
-  return withRootLock(() => work(() => {
-    const file = revisionPath();
-    const temporary = stageExclusiveFileSync(file, randomUUID(), 0o600);
-    try { fsSync.renameSync(temporary, file); }
-    finally { fsSync.rmSync(temporary, { force: true }); }
-  }));
-}
+const publication = createMediaPublicationLock(() => app.getPath('userData'));
+const { withRootLock, revisionPath } = publication;
+export const withOutboxMediaLock = publication.withMediaLock;
 
 async function readRevision(): Promise<string | undefined> {
   try {
@@ -58,18 +36,18 @@ async function lstatBigintIfPresent(file: string) {
 
 async function sources(): Promise<Map<string, string>> {
   const profile = app.getPath('userData');
-  const files = [path.join(profile, filename)];
+  const roots = [profile];
   for (const root of [path.join(profile, 'owners'), path.join(os.tmpdir(), 'cindy-no-session')]) {
     const info = await lstatBigintIfPresent(root);
     if (!info) continue;
     if (!info.isDirectory()) throw new Error('Unknown outbox directory');
     for (const entry of await fs.readdir(root, { withFileTypes: true })) {
       if (!entry.isDirectory()) throw new Error('Unknown outbox source');
-      files.push(path.join(root, entry.name, filename));
+      roots.push(path.join(root, entry.name));
     }
   }
   const result = new Map<string, string>();
-  for (const file of files) {
+  for (const file of roots.flatMap(root => [path.join(root, filename), path.join(root, 'composer-drafts.json')])) {
     const info = await lstatBigintIfPresent(file);
     if (!info) continue;
     if (!info.isFile()) throw new Error('Unreadable outbox source');
@@ -104,7 +82,8 @@ export async function filterOutboxCandidates(
           for (const [file, stamp] of before) {
             let entry = cache.get(file);
             if (entry?.stamp !== stamp) {
-              const urls = outboxMediaUrls(JSON.parse(await fs.readFile(file, 'utf8')));
+              const extract = path.basename(file) === filename ? outboxMediaUrls : composerDraftMediaUrls;
+              const urls = extract(JSON.parse(await fs.readFile(file, 'utf8')));
               const referenced = new Set<string>();
               for (const url of urls) {
                 const blob = parseBlobUrl(url);

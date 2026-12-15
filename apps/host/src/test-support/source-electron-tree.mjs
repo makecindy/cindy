@@ -9,12 +9,13 @@ export function createSourceElectronTree(root) {
   const electron = path.join(desktop, 'node_modules', 'electron');
   fs.mkdirSync(path.join(host, 'node_modules'), { recursive: true });
   fs.mkdirSync(electron, { recursive: true });
-  for (const file of ['package.json', 'apps/host/package.json', 'apps/host/tsconfig.json',
+  fs.mkdirSync(path.join(root, 'scripts', 'shared'), { recursive: true });
+  for (const file of ['package.json', 'scripts/shared/local-work-budget.mjs', 'apps/host/package.json', 'apps/host/tsconfig.json',
     'apps/desktop/package.json', 'apps/desktop/tsconfig.json']) {
     fs.copyFileSync(path.join(repo, file), path.join(root, file));
   }
   fs.cpSync(path.join(repo, 'apps/host/src'), path.join(host, 'src'), { recursive: true });
-  for (const dir of ['node_modules', 'packages', 'config', 'apps/desktop/src', 'apps/desktop/resources', 'apps/remote-daemon']) {
+  for (const dir of ['node_modules', 'packages', 'config', 'tools', 'apps/desktop/src', 'apps/desktop/resources', 'apps/remote-daemon']) {
     fs.symlinkSync(path.join(repo, dir), path.join(root, dir), 'junction');
   }
   fs.symlinkSync(electron, path.join(host, 'node_modules', 'electron'), 'junction');

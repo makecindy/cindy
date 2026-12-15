@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { PersonalFeishuCardPermissionError } from '@cindy/maker-shared/feishu-card-setup';
 import type { CardText, FeishuCard, FeishuCardAction, FeishuCardField, FeishuCardFields, FeishuCardRequest } from '@cindy/slack-hook-protocol';
 import { FeishuApiError, type FeishuIM } from '@cindy/im';
 
@@ -66,17 +67,20 @@ export interface CardEntity {
 }
 type Target = { chatId: string; replyTo?: string; thread?: boolean };
 export async function applyCardKit(
-  im: Pick<FeishuIM, 'callApi'>, target: Target, state: CardEntity, req: FeishuCardRequest,
+  im: Pick<FeishuIM, 'callApi'> & Partial<Pick<FeishuIM, 'getCardSetupApp'>>, target: Target, state: CardEntity, req: FeishuCardRequest,
   save: () => Promise<void>, assertCurrent: () => void, consumed: string[], sequence: number,
 ) {
   const root = '/open-apis/cardkit/v1/cards';
   const api: typeof im.callApi = async args => {
     assertCurrent();
+    const app = args.method !== 'GET' ? im.getCardSetupApp?.() : undefined;
     try {
       return await im.callApi(args);
     } catch (err) {
-      if (args.path.startsWith(root) && err instanceof FeishuApiError && err.missingCardWritePermission) {
-        throw new Error('CARD_PERMISSION_MISSING_PERSONAL_APP');
+      if (args.method !== 'GET' && err instanceof FeishuApiError && err.code === 99991672) {
+        const current = im.getCardSetupApp?.();
+        const verified = app && current?.appId === app.appId && current.service === app.service ? app : undefined;
+        throw new PersonalFeishuCardPermissionError(verified?.service, verified?.appId, err.missingPermissions);
       }
       throw err;
     }
