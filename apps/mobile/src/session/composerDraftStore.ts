@@ -36,7 +36,6 @@ export async function persistComposerDraftBeforeDetach(
     const document = documentDrafts.get(id) ?? before;
     await AsyncStorage.setItem(documentStorageKeyForSession(id), serializeDraftDocument(id, document));
     guard();
-    // The editor's clear event can arrive before the detached send has a recovery record.
     cancelPendingDocumentPersist(id);
     draftDetachCheckpoints.set(id, checkpoint);
   }, true);

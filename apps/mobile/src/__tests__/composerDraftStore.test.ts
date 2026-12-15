@@ -95,6 +95,7 @@ describe('composerDraftStore', () => {
     drafts.saveComposerDocumentDraft('s1', next);
     await drafts.persistDetachedComposerSend(record, () => {});
 
+    // reset-modules: cold launch loses the composer draft and send caches while keeping the journal
     vi.resetModules();
     const restarted = await import('@/session/composerDraftStore');
     expect(await restarted.readDetachedComposerSend('s1', 'account-b', 'device-a')).toBeUndefined();
@@ -188,6 +189,7 @@ describe('composerDraftStore', () => {
       await drafts.flushComposerDraftWrites('s1');
       expect(store.get(drafts.__testing.storageKeyForSession('s1'))).toBe(latestText);
       if (restart === 'before-retry') {
+        // reset-modules: forced exit during write refusal drops in-memory recovery state
         vi.resetModules();
         drafts = await import('@/session/composerDraftStore');
         outbox = createDurableOutbox(storage);
@@ -207,6 +209,7 @@ describe('composerDraftStore', () => {
       expect(outbox.getLocalSaves()).toEqual([]);
       expect(outbox.getSnapshot().map(({ item }) => [item.clientId, item.text])).toEqual([['send-a', 'message A']]);
 
+      // reset-modules: restart after retry must use the outbox and draft from disk only
       vi.resetModules();
       const reopenedDrafts = await import('@/session/composerDraftStore');
       const reopenedOutbox = createDurableOutbox(storage, async (saved, guard) => {
@@ -274,6 +277,7 @@ describe('composerDraftStore', () => {
       drafts.saveComposerDocumentDraft(session, next);
       await expect(save(failed, () => {})).rejects.toThrow('recovery record unavailable');
 
+      // reset-modules: cold launch reconciles A while the newer B exists only in persisted recovery
       vi.resetModules();
       drafts = await import('@/session/composerDraftStore');
       expect(await drafts.readDetachedComposerSend(session, 'other-account', device)).toBeUndefined();
@@ -289,6 +293,7 @@ describe('composerDraftStore', () => {
       drafts.saveComposerDraft(session, 'message C edited after restart');
       await drafts.flushComposerDraftWrites(session);
 
+      // reset-modules: second cold launch must restore B after autosave with empty process caches
       vi.resetModules();
       drafts = await import('@/session/composerDraftStore');
       outbox = await start();

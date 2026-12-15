@@ -3845,7 +3845,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     });
     return () => {
       cancelled = true;
-      // The teammate route can finish resolving while this scope is still reading its draft.
       if (!finished && appliedRouteDraftRef.current === key) appliedRouteDraftRef.current = null;
       void flushComposerDraftWrites(sessionId);
     };
