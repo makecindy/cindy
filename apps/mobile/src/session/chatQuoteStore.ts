@@ -30,6 +30,25 @@ const hydratedSessions = new Set<string>();
 const listenersBySession = new Map<string, Set<() => void>>();
 const pendingPersistTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const pendingStorageOperations = new Map<string, Promise<void>>();
+const MAX_MUTATION_EPOCH_ENTRIES = MAX_CACHED_SESSIONS * 4;
+const mutationEpochs = new Map<string, number>();
+let mutationCounter = 0;
+let mutationEpochFloor = 0;
+
+function bumpMutationEpoch(normalized: string): void {
+  mutationEpochs.delete(normalized);
+  mutationEpochs.set(normalized, ++mutationCounter);
+  while (mutationEpochs.size > MAX_MUTATION_EPOCH_ENTRIES) {
+    const oldest = mutationEpochs.keys().next().value;
+    if (oldest === undefined) break;
+    mutationEpochs.delete(oldest);
+    mutationEpochFloor = ++mutationCounter;
+  }
+}
+
+function readMutationEpoch(normalized: string): number {
+  return mutationEpochs.get(normalized) ?? mutationEpochFloor;
+}
 
 function isSessionPinned(key: string): boolean {
   return (
@@ -146,9 +165,11 @@ export async function hydrateQuotes(sessionId: string): Promise<void> {
   trimHydratedSessions();
   if (quotesBySession.has(normalized) || clearedSessions.has(normalized)) return;
 
+  const epochAtRead = readMutationEpoch(normalized);
   const stored = await AsyncStorage.getItem(storageKeyForSession(normalized)).catch(() => null);
   if (!stored) return;
   if (quotesBySession.has(normalized) || clearedSessions.has(normalized)) return;
+  if (readMutationEpoch(normalized) !== epochAtRead) return;
   const parsed = parseStoredState(stored);
   if (parsed.quotes.length === 0) return;
   quotesBySession.delete(normalized);
@@ -179,6 +200,7 @@ function setQuotesInternal(
   quotes: ChatQuote[],
   orderedDraft?: OrderedQuoteDraft,
 ): void {
+  bumpMutationEpoch(normalized);
   const frozen = Object.freeze(quotes);
   quotesBySession.delete(normalized);
   quotesBySession.set(normalized, frozen);
@@ -194,6 +216,7 @@ function setQuotesInternal(
 }
 
 function clearQuotesInternal(normalized: string): void {
+  bumpMutationEpoch(normalized);
   cancelPendingPersist(normalized);
   const hadValue = quotesBySession.delete(normalized);
   orderedDraftBySession.delete(normalized);
@@ -346,6 +369,8 @@ export const __testing = {
     orderedDraftBySession.clear();
     clearedSessions.clear();
     hydratedSessions.clear();
+    mutationEpochs.clear();
+    mutationEpochFloor = ++mutationCounter;
     listenersBySession.clear();
   },
 };

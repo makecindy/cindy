@@ -172,6 +172,22 @@ describe('chatQuoteStore', () => {
     expect(getQuotes('s2')).toEqual([{ text: 'q2' }]);
   });
 
+  it('discards a delayed hydrate after the cleared marker was trimmed by many other clears', async () => {
+    const storage = (await import('@react-native-async-storage/async-storage')).default;
+    const { __testing, clearQuotes, getQuotes, hydrateQuotes } = await import('@/session/chatQuoteStore');
+    store.set(__testing.storageKeyForSession('target'), JSON.stringify([{ text: 'stale' }]));
+    let release!: (value: string | null) => void;
+    vi.mocked(storage.getItem).mockImplementationOnce(() => new Promise<string | null>((resolve) => { release = resolve; }));
+    const pending = hydrateQuotes('target');
+    clearQuotes('target');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    for (let i = 0; i < 300; i += 1) clearQuotes(`other-${i}`);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    release(JSON.stringify([{ text: 'stale' }]));
+    await pending;
+    expect(getQuotes('target')).toEqual([]);
+  });
+
   it('truncateQuoteText caps at QUOTE_MAX_CHARS with an ellipsis', async () => {
     const { QUOTE_MAX_CHARS, truncateQuoteText } = await import('@/session/chatQuoteStore');
     const long = 'x'.repeat(QUOTE_MAX_CHARS + 20);
