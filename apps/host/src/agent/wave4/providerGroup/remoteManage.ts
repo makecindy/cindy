@@ -42,7 +42,7 @@ export interface ProviderGroupRemoteManageSources {
   readonly isProfileHeld: () => boolean;
   readonly holdGeneration: () => number;
   readonly localDeviceId: () => string | null;
-  readonly captureDocument: (ctx: ProviderGroupRemoteCaller, readOwner: () => HostIpcOwnerStamp | null, delivery: { assertCurrent(): void }) => RequestDocumentScope | null;
+  readonly captureDocument: (ctx: ProviderGroupRemoteCaller, readOwner: () => HostIpcOwnerStamp | null, delivery: { assertCurrent(): void }) => (RequestDocumentScope & { assertBeforeCommit?(): void }) | null;
   readonly deviceLink: () => ProviderGroupRemoteLinkPort | null;
   readonly captureRemoteAccess?: (deviceId: string) => () => boolean;
   readonly revocation?: HostShareDirectoryDeps['revocation'];
@@ -115,6 +115,7 @@ export function createProviderGroupRemoteManage(sources: ProviderGroupRemoteMana
     const writeLease = mode === 'write' ? admitted(() => captureSessionControlLease(sources.sessionControl, lease)) : null;
     const beforeCommit = () => {
       deliverable();
+      docScope.assertBeforeCommit?.();
       admitted(() => (writeLease ? writeLease() : lease.assertCurrent()));
       if (sources.isProfileHeld() || sources.holdGeneration() !== holdGen) throwIpcError('PRECONDITION_FAILED', 'Profile ownership changed while the request was waiting');
     };
@@ -267,5 +268,6 @@ export function createProviderGroupRemoteManage(sources: ProviderGroupRemoteMana
     if (command.request.action !== 'manage-group' || command.request.command.action === 'candidates') return reply.result;
     return finalizeView(reply.result, command.request.command.providerId, scope.signal, recover, assertDelivery);
   }
-  return { remoteManage, remoteView, readSharedMember, captureShareMemberAccess, captureShareRecovery, close };
+  const captureConnection = (deviceId: string) => capturePeerAccess(deviceId).assertCurrent;
+  return { captureConnection, remoteManage, remoteView, readSharedMember, captureShareMemberAccess, captureShareRecovery, close };
 }
