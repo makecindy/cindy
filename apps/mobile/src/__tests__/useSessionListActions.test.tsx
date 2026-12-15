@@ -2232,4 +2232,61 @@ describe('inbox Done in-place removal (no bounce-back)', () => {
     expect(remoteSessionStore.isManualUnreadHeld('unread-reconnect', 'host')).toBe(false);
     unregisterViewed();
   });
+
+  it('preserves manual unread marker and viewed hold across empty active-sessions-v2 snapshots and interleaved reconnect replay', async () => {
+    mount('host');
+    const coldSession = {
+      ...task,
+      id: 'unread-cold',
+      deviceLinkDeviceId: 'host',
+      canonicalDeviceId: 'host',
+      status: 'active',
+      title: 'Cold task without live runtime',
+      userSendAt: '2026-12-10T00:00:00.000Z',
+    } as RemoteSession;
+    remoteSessionStore.setDeviceSessions('host', 'Host', [coldSession]);
+    const unregisterViewed = remoteSessionStore.registerViewedSession('unread-cold', 'host');
+
+    mocks.invoke.mockResolvedValueOnce({ marked: true, completionToken: 'manual:cold-1' });
+    await expect(actions.markSessionUnread(coldSession)).resolves.toBe(true);
+    expect(remoteSessionStore.getSessionLiveActivity('unread-cold', 'host')?.completionToken).toBe('manual:cold-1');
+    expect(remoteSessionStore.isManualUnreadHeld('unread-cold', 'host')).toBe(true);
+
+    const homeSyncEpoch = remoteSessionStore.captureActiveSessionSnapshotEpoch();
+    remoteSessionStore.setActiveSessionSnapshots('host', { format: 'active-sessions-v2', sessions: [] }, homeSyncEpoch);
+    expect(remoteSessionStore.getSessionLiveActivity('unread-cold', 'host')).toMatchObject({
+      phase: 'completed',
+      attention: true,
+      completionToken: 'manual:cold-1',
+    });
+    expect(remoteSessionStore.isManualUnreadHeld('unread-cold', 'host')).toBe(true);
+
+    remoteSessionStore.markDeviceOffline('host');
+    expect(remoteSessionStore.getSessionLiveActivity('unread-cold', 'host')).toBeNull();
+
+    const reconnectEpoch = remoteSessionStore.captureActiveSessionSnapshotEpoch();
+    remoteSessionStore.setActiveSessionSnapshots('host', { format: 'active-sessions-v2', sessions: [] }, reconnectEpoch);
+
+    remoteSessionStore.applySessionActivity('host', {
+      sessionId: 'unread-cold',
+      phase: 'completed',
+      attention: true,
+      completionToken: 'manual:cold-1',
+    });
+    expect(remoteSessionStore.getSessionLiveActivity('unread-cold', 'host')).toMatchObject({
+      phase: 'completed',
+      attention: true,
+      completionToken: 'manual:cold-1',
+    });
+    expect(remoteSessionStore.isManualUnreadHeld('unread-cold', 'host')).toBe(true);
+
+    remoteSessionStore.applySessionActivity('host', {
+      sessionId: 'unread-cold',
+      phase: 'completed',
+      attention: true,
+      completionToken: 'turn:replacement-2',
+    });
+    expect(remoteSessionStore.isManualUnreadHeld('unread-cold', 'host')).toBe(false);
+    unregisterViewed();
+  });
 });

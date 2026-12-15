@@ -738,6 +738,13 @@ function normalizeManualUnreadToken(completionToken: string | undefined): string
     : undefined;
 }
 
+function isManualUnreadLiveActivity(activity: RemoteSessionLiveActivity | undefined): boolean {
+  return activity?.phase === 'completed'
+    && activity.attention === true
+    && typeof activity.completionToken === 'string'
+    && activity.completionToken.startsWith('manual:');
+}
+
 function matchesBoundManualUnreadHold(
   hold: Pick<ManualUnreadHold, 'completionToken'>,
   activity: RemoteSessionLiveActivity | undefined,
@@ -5660,8 +5667,10 @@ export const remoteSessionStore = {
           || (sessionMakerActivityEpochs.get(sessionId) ?? 0) > activityEpochAtFetchStart) continue;
         changed = flushAndFinalizeRemoteStreamingMessages(sessionId) || changed;
         changed = writeMakerTurnRunning(sessionId, false) || changed;
-        suppressedSessionActivity.delete(sessionId);
-        changed = deleteSessionLiveActivity(sessionId) || changed;
+        if (!isManualUnreadLiveActivity(sessionLiveActivity.get(sessionId))) {
+          suppressedSessionActivity.delete(sessionId);
+          changed = deleteSessionLiveActivity(sessionId, { preserveManualUnreadHold: true }) || changed;
+        }
         const current = readSessionRunStatus(sessionId);
         changed = writeSessionRunStatus(sessionId, {
           ...current,
