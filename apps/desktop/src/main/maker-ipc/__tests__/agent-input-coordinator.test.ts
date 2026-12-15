@@ -7271,6 +7271,78 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(h.supersedeRetriedUserTurn).not.toHaveBeenCalled();
   });
 
+  it('supersedes the failed user row when the persisted retry clone throws before vendor dispatch', async () => {
+    const h = createHarness();
+    const sid = 'retry-supersede-persisted-throw';
+    const exhausted = 'PI_REQUEST_BODY_RECOVERY_EXHAUSTED: Error: Pi cannot compact the request rejected with a body size limit';
+    h.setHasAssistantProgressAfter(async () => false);
+
+    h.coordinator.enqueue(sid, makeItem('q-first', 'compare these images'));
+    await flush();
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', '413 {"error":{"type":"request_too_large"}}');
+    await flush();
+
+    h.sendToAgent.mockImplementationOnce(async (sessionId, _message, _createOpts, sendOpts) => {
+      await persistQueuedUserMessage(sessionId, sendOpts);
+      throw new Error(exhausted);
+    });
+    await h.coordinator.retryLastError(sid);
+    await flush();
+
+    const clone = h.sendToAgent.mock.calls[1]?.[3]?.persistUserMessage;
+    expect(clone?.clientId).toEqual(expect.any(String));
+    expect(clone?.clientId).not.toBe('q-first');
+    expect(h.persistTerminalSendError).toHaveBeenLastCalledWith(sid, exhausted);
+    expect(h.supersedeRetriedUserTurn).toHaveBeenCalledExactlyOnceWith(sid, {
+      supersededUserClientId: 'q-first',
+      retryUserClientId: clone?.clientId,
+    });
+
+    await h.coordinator.retryLastError(sid);
+    await flush();
+
+    const resend = h.sendToAgent.mock.calls[2]?.[3];
+    expect(resend?.retryUserClientId).toBe(clone?.clientId);
+    expect(resend?.persistUserMessage?.content).toEqual(clone?.content);
+    expect(h.supersedeRetriedUserTurn).toHaveBeenLastCalledWith(sid, {
+      supersededUserClientId: clone?.clientId,
+      retryUserClientId: resend?.persistUserMessage?.clientId,
+    });
+  });
+
+  it('keeps both user rows when Stop interrupts a persisted retry clone before vendor dispatch', async () => {
+    const h = createHarness();
+    const sid = 'retry-supersede-stopped-during-recovery';
+    h.setHasAssistantProgressAfter(async () => false);
+
+    h.coordinator.enqueue(sid, makeItem('q-first', 'compare these images'));
+    await flush();
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', '413 {"error":{"type":"request_too_large"}}');
+    await flush();
+
+    const persisted = deferred<void>();
+    const stopped = deferred<void>();
+    h.sendToAgent.mockImplementationOnce(async (sessionId, _message, _createOpts, sendOpts) => {
+      await persistQueuedUserMessage(sessionId, sendOpts);
+      persisted.resolve();
+      await stopped.promise;
+      return sessionDispatchFailure('SEND/retry-stopped-during-pi-recovery');
+    });
+    const retry = h.coordinator.retryLastError(sid);
+    await persisted.promise;
+    h.coordinator.stop(sid);
+    stopped.resolve();
+    await retry;
+    await flush();
+
+    const clone = h.sendToAgent.mock.calls[1]?.[3]?.persistUserMessage?.clientId;
+    expect(clone).toEqual(expect.any(String));
+    expect(h.onDiscardedQueuedMessage).not.toHaveBeenCalledWith(sid, expect.objectContaining({ clientId: clone }));
+    expect(h.supersedeRetriedUserTurn).not.toHaveBeenCalled();
+  });
+
   it('signals an explicit UI retry on both retry shapes (continue prompt and original resend)', async () => {
     for (const hasProgress of [true, false]) {
       const h = createHarness();

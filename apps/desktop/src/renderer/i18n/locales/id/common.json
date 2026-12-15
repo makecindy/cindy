@@ -15475,6 +15475,41 @@
           "always": "Selalu"
         }
       },
+      "plugin": {
+        "disabled": "Plugin dinonaktifkan",
+        "uninstalled": "Plugin dicopot",
+        "settings": "Pengaturan plugin",
+        "find": "Cari plugin",
+        "removeDescription": "Ini akan memutus hubungan plugin dengan {{name}}. Riwayat percakapan tetap tersimpan.",
+        "platforms": "Platform plugin",
+        "privateChatConfigured": "Akses obrolan pribadi aktif",
+        "privateChatUnconfigured": "Akses obrolan pribadi nonaktif",
+        "bind": {
+          "action": "Hubungkan",
+          "title": "Hubungkan {{platform}} ke {{name}}?",
+          "description": "Setelah terhubung, plugin dapat meneruskan pesan ke {{name}} dan membalas di obrolan asal.",
+          "privateAccess": "Opsional. Isi hanya dengan data obrolan pribadi Anda sendiri. Dengan begitu, {{name}} dapat menggunakan ingatan pribadi dan fitur perangkat ini di obrolan tersebut. Obrolan pribadi lain dan obrolan grup tetap dibatasi.",
+          "senderLabel": "ID akun Anda",
+          "senderPlaceholder": "ID akun yang tertera di pengaturan plugin",
+          "routeLabel": "ID obrolan pribadi",
+          "routePlaceholder": "ID obrolan pribadi dari pengaturan plugin",
+          "pairRequired": "Isi kedua kolom atau kosongkan keduanya.",
+          "invalid": "Periksa format ID akun dan ID obrolan pribadi.",
+          "failed": "Tidak dapat menghubungkan {{platform}}.",
+          "unavailable": "Plugin ini tidak lagi tersedia untuk dihubungkan.",
+          "openSettings": "Buka pengaturan plugin",
+          "candidatesLabel": "Pilih obrolan langsung untuk diizinkan",
+          "noPrivateAccess": "Jangan izinkan obrolan pribadi",
+          "manualToggle": "Isi manual",
+          "hideManualToggle": "Sembunyikan kolom manual"
+        },
+        "edit": {
+          "title": "Edit koneksi {{platform}}",
+          "description": "Kosongkan kedua kolom untuk menonaktifkan akses obrolan pribadi.",
+          "action": "Simpan",
+          "failed": "Pengaturan {{platform}} tidak dapat disimpan."
+        }
+      },
       "lanes": {
         "title": "Tugas {{platform}}",
         "expand": "Bentangkan tugas {{platform}}",
@@ -24490,6 +24525,7 @@
       "submitDeviceOffline": "{{name}} sedang offline",
       "submitDeviceNeedsUpdate": "{{name}} perlu diperbarui",
       "lead": "Lead · {{name}}",
+      "chooseRole": "Pilih peran",
       "changeRole": "Ubah peran {{name}}",
       "start_one": "Mulai Kolaborasi · {{count}} anggota",
       "start_other": "Mulai Kolaborasi · {{count}} anggota",
@@ -24542,6 +24578,7 @@
         "cancel": "Batal"
       },
       "addRole": "Tambah peran",
+      "useCustomRole": "Gunakan peran",
       "moreSettings": "Pengaturan lainnya",
       "executionDeviceLabel": "Dijalankan di",
       "thisComputer": "Komputer ini",
@@ -24617,6 +24654,7 @@
       "deviceUnreachable": "Status sementara tidak tersedia",
       "unknownDevice": "komputer lain",
       "archiveRemoteWorkerConfirmDesc": "Menghapusnya dari kolaborasi ini dan menghentikan giliran yang sedang berjalan di {{device}}. Tugas, catatan, dan berkas di {{device}} tetap tersimpan dan ditandai “Kolaborasi berakhir”, jadi bisa terus dilihat di komputer itu.",
+      "archiveRemoteOwnedWorktreeConfirmDesc": "Mengeluarkan Worker ini dari kolaborasi dan menghentikan giliran yang sedang berjalan di {{device}}. Perubahan yang belum di-commit di worktree disimpan sebagai snapshot sebelum direktorinya dihapus. Worker ini dapat dipulihkan sebagai tugas biasa di {{device}}.",
       "editWorkerAria": "Ubah Worker {{name}}"
     },
     "split": {
@@ -25299,7 +25337,8 @@
     },
     "providers": {
       "alipay": "Alipay",
-      "stripe": "Stripe"
+      "stripe": "Stripe",
+      "wechat_pay": "WeChat Pay"
     },
     "currentSubscription": {
       "title": "Langganan saat ini",
@@ -27814,6 +27853,7 @@
       "poolCreditsNote": "Grup akun menggunakan credits sesuai aturan grup. Pengaturan ini tidak dapat diubah secara terpisah di sini.",
       "useSource": "Biarkan mode ini memakai {{name}}",
       "sourceOffAlignmentHint": "Tugas baru melewati sumber ini. Tugas yang sudah ada tetap menggunakannya sampai penyelarasan diterapkan, kecuali jika sumber tidak tersedia.",
+      "sourceOffAlignmentManualHint": "Tugas baru melewati sumber ini. Selama sumber masih tersedia, tugas yang sudah menggunakannya akan tetap memakainya hingga Anda menerapkan penyelarasan.",
       "sourceOffHint": "Jika dimatikan, tugas baru tidak lagi memakainya. Tugas yang sedang memakainya tidak terganggu dan otomatis berpindah ke sumber lain mulai pesan berikutnya.",
       "sourceOffHintNoAlternative": "Saat ini tidak ada sumber lain yang bisa menggantikannya. Jika dimatikan, tugas yang sedang memakainya tetap memakainya untuk sementara dan otomatis berpindah saat ada sumber lain yang tersedia; tugas baru memakai model yang kamu pilih semula.",
       "try": {

@@ -15431,6 +15431,41 @@
           "always": "盡應"
         }
       },
+      "plugin": {
+        "disabled": "法器已停",
+        "uninstalled": "法器已卸",
+        "settings": "法器設定",
+        "find": "尋法器",
+        "removeDescription": "此舉斷法器與 {{name}} 之聯，舊談悉存。",
+        "platforms": "法器諸臺",
+        "privateChatConfigured": "私談已授權",
+        "privateChatUnconfigured": "私談未授權",
+        "bind": {
+          "action": "聯接",
+          "title": "可將{{platform}}聯於 {{name}}？",
+          "description": "聯後，法器可傳外訊於 {{name}}，仍於原談作答。",
+          "privateAccess": "可不填。唯填己之私談，俾 {{name}} 於此談用個人所記及本機諸能。餘私談與群談仍有限。",
+          "senderLabel": "汝之名籍號",
+          "senderPlaceholder": "於法器規制中查個人名籍號",
+          "routeLabel": "私談識號",
+          "routePlaceholder": "自法器規制抄取私談識號",
+          "pairRequired": "兩項須同填或同空。",
+          "invalid": "請查名籍號與私談識號之格式。",
+          "failed": "未能聯接{{platform}}。",
+          "unavailable": "此法器已不可聯。",
+          "openSettings": "啟法器規制",
+          "candidatesLabel": "擇所授之私談",
+          "noPrivateAccess": "暫不啟私談之權",
+          "manualToggle": "手書以填",
+          "hideManualToggle": "斂手書欄"
+        },
+        "edit": {
+          "title": "更訂 {{platform}} 之聯",
+          "description": "兩項皆空，即撤私談之權。",
+          "action": "存",
+          "failed": "未能存 {{platform}} 之規制。"
+        }
+      },
       "lanes": {
         "title": "{{platform}}差事",
         "expand": "展{{platform}}差事",
@@ -24390,6 +24425,7 @@
       "submitDeviceOffline": "{{name}} 已離線",
       "submitDeviceNeedsUpdate": "{{name}} 須更新",
       "lead": "Lead · {{name}}",
+      "chooseRole": "請選角色",
       "changeRole": "更 {{name}} 之職",
       "start_one": "啟協作 · {{count}} 員",
       "start_other": "啟協作 · {{count}} 員",
@@ -24442,6 +24478,7 @@
         "cancel": "罷"
       },
       "addRole": "增角色",
+      "useCustomRole": "用此職",
       "moreSettings": "其餘規制",
       "executionDeviceLabel": "行於何機",
       "thisComputer": "此機",
@@ -24516,6 +24553,7 @@
       "deviceUnreachable": "暫不得其狀",
       "unknownDevice": "他機",
       "archiveRemoteWorkerConfirmDesc": "此將自本協同中移除之，並止 {{device}} 上方行之此輪。{{device}} 上之差事、記錄與卷皆存，標以「協同已結束」，可於彼機續覽。",
+      "archiveRemoteOwnedWorktreeConfirmDesc": "此將自本協同中移除之，並止 {{device}} 上方行之此輪。worktree 中未提交之變動先存為快照，乃回收其目錄。其後可於 {{device}} 上復此為常任務。",
       "editWorkerAria": "修 Worker {{name}}"
     },
     "split": {
@@ -25196,7 +25234,8 @@
     },
     "providers": {
       "alipay": "支付寶",
-      "stripe": "Stripe"
+      "stripe": "Stripe",
+      "wechat_pay": "微信支付"
     },
     "currentSubscription": {
       "title": "今之訂閱",
@@ -27695,6 +27734,7 @@
       "poolCreditsNote": "帳號組循組規使用 credits，此處不可另設",
       "useSource": "令此路用 {{name}}",
       "sourceOffAlignmentHint": "閉則新事不用；舊事待調齊而換。源不可用，則仍自換。",
+      "sourceOffAlignmentManualHint": "閉則新事不用。源尚可用，舊事待調齊而換。",
       "sourceOffHint": "閉之，則新差事不復用之；正用之差事不中輟，自下一言起自易他源。",
       "sourceOffHintNoAlternative": "今無他源可代之。閉之，則正用之差事姑仍用之，待他源可用乃自易之；新差事用君初擇之模型。",
       "try": {

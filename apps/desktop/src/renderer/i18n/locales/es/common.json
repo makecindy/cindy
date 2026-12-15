@@ -15636,6 +15636,41 @@
           "always": "Siempre"
         }
       },
+      "plugin": {
+        "disabled": "Complemento desactivado",
+        "uninstalled": "Complemento desinstalado",
+        "settings": "Ajustes del complemento",
+        "find": "Buscar complemento",
+        "removeDescription": "Se desconectará el complemento de {{name}}. Se conservará el historial de conversaciones.",
+        "platforms": "Plataformas de complementos",
+        "privateChatConfigured": "Acceso al chat privado activado",
+        "privateChatUnconfigured": "Acceso al chat privado desactivado",
+        "bind": {
+          "action": "Conectar",
+          "title": "¿Conectar {{platform}} con {{name}}?",
+          "description": "Una vez conectado, el complemento puede reenviar mensajes a {{name}} y responder en la conversación original.",
+          "privateAccess": "Opcional. Introduce solo los datos de tu propio chat privado. Así {{name}} podrá usar su memoria personal y las funciones de este dispositivo en ese chat. Los demás chats privados y grupales seguirán teniendo acceso limitado.",
+          "senderLabel": "ID de tu cuenta",
+          "senderPlaceholder": "ID de tu cuenta en los ajustes del complemento",
+          "routeLabel": "ID del chat privado",
+          "routePlaceholder": "ID del chat privado copiado de los ajustes del complemento",
+          "pairRequired": "Completa ambos campos o deja ambos vacíos.",
+          "invalid": "Comprueba el formato del ID de la cuenta y del chat privado.",
+          "failed": "No se pudo conectar {{platform}}.",
+          "unavailable": "Este complemento ya no está disponible para conectarlo.",
+          "openSettings": "Abrir ajustes del complemento",
+          "candidatesLabel": "Elige un chat directo para autorizar",
+          "noPrivateAccess": "No autorizar un chat privado",
+          "manualToggle": "Introducir manualmente",
+          "hideManualToggle": "Ocultar campos manuales"
+        },
+        "edit": {
+          "title": "Editar la conexión con {{platform}}",
+          "description": "Deja ambos campos vacíos para desactivar el acceso al chat privado.",
+          "action": "Guardar",
+          "failed": "No se pudieron guardar los ajustes de {{platform}}."
+        }
+      },
       "lanes": {
         "title": "Tareas de {{platform}}",
         "expand": "Expandir tareas de {{platform}}",
@@ -24813,6 +24848,7 @@
       "submitDeviceOffline": "{{name}} está sin conexión",
       "submitDeviceNeedsUpdate": "{{name}} necesita una actualización",
       "lead": "Lead · {{name}}",
+      "chooseRole": "Elige un rol",
       "changeRole": "Cambiar el rol de {{name}}",
       "start_one": "Iniciar colaboración · {{count}} miembro",
       "start_many": "Iniciar colaboración · {{count}} miembros",
@@ -24866,6 +24902,7 @@
         "cancel": "Cancelar"
       },
       "addRole": "Agregar rol",
+      "useCustomRole": "Usar rol",
       "moreSettings": "Más configuración",
       "executionDeviceLabel": "Ejecutar en",
       "thisComputer": "Local",
@@ -24941,6 +24978,7 @@
       "deviceUnreachable": "Estado no disponible",
       "unknownDevice": "Otra computadora",
       "archiveRemoteWorkerConfirmDesc": "Lo elimina de esta colaboración y detiene la ronda actual en {{device}}. La tarea, el historial y los archivos en {{device}} se conservan y se marcan como “Colaboración finalizada”, para que puedas seguir consultándolos allí.",
+      "archiveRemoteOwnedWorktreeConfirmDesc": "Elimina este Worker de la colaboración y detiene la ronda actual en {{device}}. Los cambios sin confirmar del worktree se guardan en una instantánea antes de eliminar el directorio. Puedes restaurarlo como tarea normal en {{device}}.",
       "editWorkerAria": "Editar Worker {{name}}",
       "workerCountSummary_many": "{{totalCount}} Workers · {{activeCount}} en ejecución"
     },
@@ -25626,7 +25664,8 @@
     },
     "providers": {
       "alipay": "Alipay",
-      "stripe": "Stripe"
+      "stripe": "Stripe",
+      "wechat_pay": "WeChat Pay"
     },
     "currentSubscription": {
       "title": "Suscripción actual",
@@ -28199,6 +28238,7 @@
       "poolCreditsNote": "Los grupos de cuentas usan credits según sus propias reglas. No puedes configurarlo por separado aquí.",
       "useSource": "Permitir que esta ruta use {{name}}",
       "sourceOffAlignmentHint": "Las tareas nuevas omiten esta fuente. Las existentes se quedan hasta que apliques la alineación, salvo si la fuente deja de estar disponible.",
+      "sourceOffAlignmentManualHint": "Las tareas nuevas omiten esta fuente. Mientras esté disponible, las que ya la usan seguirán usándola hasta que apliques la alineación.",
       "sourceOffHint": "Al desactivarla, las tareas nuevas dejan de usarla. Las tareas que ya la usan no se interrumpen y cambian automáticamente a otra fuente a partir de su siguiente mensaje.",
       "sourceOffHintNoAlternative": "Ahora no hay otra fuente que pueda sustituirla. Al desactivarla, las tareas que la usan la seguirán usando por ahora y cambiarán automáticamente cuando haya otra fuente disponible; las tareas nuevas usarán el modelo que elegiste originalmente.",
       "try": {

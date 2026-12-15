@@ -144,6 +144,7 @@ import { AUTO_REVIEW_DELEGATED_CONTINUATION, restoreInterruptedContinuationScope
 import { AUTO_REVIEW_USER_INTENT, AUTO_REVIEW_SOURCE_CONTENT, ASYNC_QUESTION_ANSWER, SUPERSEDE_ASYNC_QUESTIONS } from '@cindy/maker-core';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { GIT_SETTLEMENT_SEQUENCES } from '../../../desktop/src/main/maker-ipc/__tests__/gitBaselineSettlementSequences.ts';
+import { pendingTurnEndSnapshot } from '../../../desktop/src/main/git-snapshot/turnEndSnapshot.ts';
 import { GitSnapshotCoordinator } from '../../../desktop/src/main/git-snapshot/gitSnapshotCoordinator.ts';
 import { createHash } from 'node:crypto';
 import { createHostGeneratedImages } from './generated-images.ts';
@@ -3697,8 +3698,8 @@ test('a failed turn in one task leaves the next turn of another task in the same
   const dispatched = new Map(['repo-task-a', 'repo-task-b'].map(id => [id, Promise.withResolvers()]));
   const snapshotEnded = Promise.withResolvers();
   const onTurnEnd = snapshot.onTurnEnd.bind(snapshot);
-  snapshot.onTurnEnd = id => {
-    const completion = onTurnEnd(id);
+  snapshot.onTurnEnd = (...args) => {
+    const completion = onTurnEnd(...args);
     completion.then(snapshotEnded.resolve, snapshotEnded.reject);
     return completion;
   };
@@ -3717,7 +3718,13 @@ test('a failed turn in one task leaves the next turn of another task in the same
   writeFileSync(path.join(repo, 'a.txt'), 'two\n');
   const b = h.maker.getSession('repo-task-b');
   b.emit({ type: 'done', data: {}, sessionTurnGeneration: b.generation });
+  const pending = pendingTurnEndSnapshot(b, b.generation);
+  assert.ok(pending);
+  assert.equal(pendingTurnEndSnapshot(b, b.generation + 1), undefined);
+  assert.equal(pendingTurnEndSnapshot(a, a.generation), undefined);
+  await pending;
   await snapshotEnded.promise;
+  assert.equal(pendingTurnEndSnapshot(b, b.generation), undefined);
   const labels = (await listShadowSavepoints(repo, 'repo-task-b')).entries.map(entry => entry.label);
   assert.deepEqual(labels, ['改动 a.txt', '本轮开始时的工作区基线']);
 });

@@ -36,6 +36,8 @@ export interface DeviceLinkInvokeContext {
   prepareMemberReply?: (prepare: () => Promise<() => void>) => void;
   memberNotification?: { scope: DataOwnerBroadcastScope; current(): boolean };
   assertOrcaMemberAccess?: () => void;
+  assertOwnedWorkerAccess?: () => void;
+  assertOwnedWorkerProject?: (directory: string) => Promise<void>;
   assertWorkerPreferenceAccess?: () => void;
   assertGithubPluginWriteAccess?: () => void;
 }
