@@ -2411,7 +2411,7 @@ describe('forkSessionAtMessage', () => {
     }
   });
 
-  it.each(['remote', 'local', 'remote-fork-failed'] as const)(
+  it.each(['remote', 'local', 'remote-fork-failed', 'remote-moved-twice'] as const)(
     'keeps the earlier conversation when forking from the first user after the history moved between computers: %s', async (mode) => {
       const agentDeviceId = mode === 'local' ? null : 'device-b';
       const notice = 'Your native conversation history was restored on another computer.';
@@ -2424,7 +2424,12 @@ describe('forkSessionAtMessage', () => {
           fromSdkSessionId: 'native-before-move', handoff: notice, resumed: true, nativeHistory: 'restored', consumed: true }) });
       selectQueue.push([makeSourceRow({ agentDeviceId, sdkSessionId: 'native-after-move' })]);
       selectQueue.push([makeMessageRow({ clientId: 'unsent-client', role: 'user', createdAt: 3000, rowid: 4 })]);
-      selectQueue.push([question, reply, move]);
+      const movedAgain = mode !== 'remote-moved-twice' ? [] : [
+        makeMessageRow({ id: 'refused', clientId: 'refused-client', role: 'user', createdAt: 2600, rowid: 4 }),
+        makeMessageRow({ ...move, id: 'move-again', clientId: 'move-again-client', createdAt: 2700, rowid: 5,
+          content: JSON.stringify({ ...JSON.parse(move.content), fromSdkSessionId: 'native-between-moves', fromAgentDeviceId: 'device-c' }) }),
+      ];
+      selectQueue.push([question, reply, move, ...movedAgain]);
       selectQueue.push([makeSourceRow({ id: 'child', agentDeviceId })]);
       const child = { newSdkSessionId: 'native-child', uuidMap: [['reply-before-move', 'reply-in-child']] as Array<[string, string]> };
       forkSdkSessionMock.mockResolvedValue({ ...child, uuidMap: new Map(child.uuidMap) });
@@ -2432,9 +2437,9 @@ describe('forkSessionAtMessage', () => {
         if (request.op === 'caps') return { ok: true, result: {
           version: 1, agents: [], maxRuns: 16, uploadChunkBytes: 1024, maxPayloadBytes: 2048, nativeFork: true,
         } };
-        return mode === 'remote'
-          ? { ok: true, result: child }
-          : { ok: false, error: { code: 'REMOTE_AGENT_FORK_FAILED', message: 'native fork failed' } };
+        return mode === 'remote-fork-failed'
+          ? { ok: false, error: { code: 'REMOTE_AGENT_FORK_FAILED', message: 'native fork failed' } }
+          : { ok: true, result: child };
       });
 
       await forkSessionAtMessage('src-session', 'unsent-client');
@@ -2453,7 +2458,7 @@ describe('forkSessionAtMessage', () => {
         expect(handoff).not.toContain(notice);
       } else {
         expect(args.newSession).toMatchObject({ agentDeviceId, sdkSessionId: 'native-child' });
-        expect(args.resetHandoffBoundaryClientId).toBe('move-client');
+        expect(args.resetHandoffBoundaryClientId).toBe(mode === 'remote-moved-twice' ? 'move-again-client' : 'move-client');
         expect(args.recoveryMarker).toBeUndefined();
       }
     },

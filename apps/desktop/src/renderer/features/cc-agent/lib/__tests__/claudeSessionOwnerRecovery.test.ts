@@ -106,6 +106,8 @@ describe('findClaudeHistoryOrigin', () => {
 const chat = (clientId: string, role: ChatMessage['role'], content = clientId, patch: Partial<ChatMessage> = {}): ChatMessage =>
   ({ clientId, role, content, ...patch });
 const refused = (clientId: string) => chat(clientId, 'error', REFUSAL);
+const switched = (clientId: string, systemCardData: Record<string, unknown> = {}) =>
+  chat(clientId, 'assistant', '', { systemCardType: 'agent-switch', systemCardData });
 
 describe('findClaudeUnsentTurn', () => {
   it('collects every message refused since the last reply and starts the copy before the first one', () => {
@@ -127,6 +129,32 @@ describe('findClaudeUnsentTurn', () => {
     expect(turn).toEqual({ messageClientId: 'a1', unsent: [] });
   });
 
+  it('starts the copy on the current computer when only an automatic continuation was refused after a move', () => {
+    const turn = findClaudeUnsentTurn([
+      chat('u1', 'user'), chat('a1', 'assistant'), switched('s1'),
+      chat('auto', 'user', '', { isSyntheticTrigger: true, systemCardType: 'auto-resume' }), refused('e1'),
+      chat('auto2', 'user', '', { isSyntheticTrigger: true }), refused('e2'),
+    ]);
+    expect(turn).toEqual({ messageClientId: 'auto', unsent: [] });
+  });
+
+  it('starts the copy on the current computer and keeps every unsent message after several moves', () => {
+    const turn = findClaudeUnsentTurn([
+      chat('a1', 'assistant'), switched('s1'), chat('u2', 'user'), refused('e2'),
+      switched('s2'), chat('u3', 'user'), refused('e3'), chat('u4', 'user'), refused('e4'),
+    ]);
+    expect(turn?.messageClientId).toBe('u3');
+    expect(turn?.unsent.map((message) => message.clientId)).toEqual(['u2', 'u3', 'u4']);
+  });
+
+  it('does not count a model change on the same computer as a move', () => {
+    const turn = findClaudeUnsentTurn([
+      chat('a1', 'assistant'), chat('u2', 'user'), refused('e2'),
+      switched('model', { dispatchModelBoundary: true }), chat('u3', 'user'), refused('e3'),
+    ]);
+    expect(turn?.messageClientId).toBe('u2');
+  });
+
   it('does not treat a message that failed for another reason as unsent', () => {
     const turn = findClaudeUnsentTurn([
       chat('a1', 'assistant'), chat('u1', 'user'), chat('e1', 'error', 'API Error: 500'), chat('u2', 'user'), refused('e2'),
@@ -136,6 +164,7 @@ describe('findClaudeUnsentTurn', () => {
 
   it.each([
     ['no reply came before it', [chat('u1', 'user'), refused('e1')]],
+    ['nothing was sent since the latest move', [chat('a1', 'assistant'), switched('s1'), chat('u1', 'user'), refused('e1'), switched('s2')]],
     ['it is still being saved', [chat('a1', 'assistant'), chat('u1', 'user', 'u1', { isPendingPersist: true })]],
   ])('offers no copy when %s', (_name, messages) => {
     expect(findClaudeUnsentTurn(messages)).toBeNull();

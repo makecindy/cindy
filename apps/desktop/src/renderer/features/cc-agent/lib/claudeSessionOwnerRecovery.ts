@@ -79,10 +79,22 @@ export interface ClaudeUnsentTurn {
   unsent: ChatMessage[];
 }
 
+function isRouteSwitch(message: ChatMessage): boolean {
+  return message.systemCardType === 'agent-switch' && message.systemCardData?.dispatchModelBoundary !== true;
+}
+
 export function findClaudeUnsentTurn(messages: readonly ChatMessage[]): ClaudeUnsentTurn | null {
   const unsent: ChatMessage[] = [];
+  let switchedSince = false;
+  let firstInputOnCurrentRoute: string | null = null;
+  const startCopyAt = (messageClientId: string): ClaudeUnsentTurn | null => {
+    const start = switchedSince ? firstInputOnCurrentRoute : messageClientId;
+    return start ? { messageClientId: start, unsent } : null;
+  };
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]!;
+    if (isRouteSwitch(message)) switchedSince = true;
+    if (message.role === 'user' && !switchedSince) firstInputOnCurrentRoute = message.clientId;
     if (message.systemCardType || message.isSyntheticTrigger || message.diagnosticOnly) continue;
     if (message.role === 'error' && isClaudeSessionOwnerRefusedError(message.content, message.errorReason)) continue;
     if (message.role === 'user') {
@@ -92,8 +104,8 @@ export function findClaudeUnsentTurn(messages: readonly ChatMessage[]): ClaudeUn
       unsent.unshift(message);
       continue;
     }
-    if (unsent.length > 0) return { messageClientId: unsent[0]!.clientId, unsent };
-    return message.role === 'assistant' && !message.isStreaming ? { messageClientId: message.clientId, unsent } : null;
+    if (unsent.length > 0) return startCopyAt(unsent[0]!.clientId);
+    return message.role === 'assistant' && !message.isStreaming ? startCopyAt(message.clientId) : null;
   }
   return null;
 }
