@@ -17,9 +17,12 @@ export function dragFeedback(limit: number, changed: () => void, dragging = () =
   let networkLimit = Infinity;
   let drainedSamples = 0;
   let missingSamples = 0;
+  let previousBandwidth = 0;
+  let previousQueue = 0;
   const clearNetworkLimit = () => {
     networkLimit = Infinity;
     drainedSamples = missingSamples = 0;
+    previousBandwidth = previousQueue = 0;
   };
   return {
     ceiling: (dragging = true) =>
@@ -53,24 +56,37 @@ export function dragFeedback(limit: number, changed: () => void, dragging = () =
           if (measured) missingSamples = 0;
           const prior = previous;
           previous = row;
+          const lastBandwidth = previousBandwidth;
+          const lastQueue = previousQueue;
+          previousBandwidth = measured ? available : 0;
+          previousQueue = 0;
           if (!prior || prior.id !== row.id) return;
           const packets = row.packetsSent - prior.packetsSent;
           const delay = row.totalPacketSendDelay - prior.totalPacketSendDelay;
           if (!Number.isFinite(packets) || packets < 1 || !Number.isFinite(delay) || delay < 0) return;
           const queueMs = (delay * 1000) / packets;
+          previousQueue = queueMs;
           const retries = (row.retransmittedPacketsSent ?? 0) - (prior.retransmittedPacketsSent ?? 0);
           const before = networkLimit;
-          const congested = queueMs >= 10 || (queueMs >= 4 && packets >= 10 && retries >= packets * 0.1);
-          const firstWarning = !Number.isFinite(networkLimit) &&
-            row.qualityLimitationReason === 'bandwidth' && queueMs >= 3;
-          if (measured && available < limit && (congested || firstWarning)) {
-            const budget = Math.max(WINDOWS_AUTO_MIN_KBPS * 1000, Math.floor((available * 0.8) / 50_000) * 50_000);
+          const loss = queueMs >= 4 && packets >= 10 && retries >= packets * 0.1;
+          const congested = queueMs >= 10 || loss;
+          const falling = available < lastBandwidth * 0.9;
+          const firstWarning =
+            !Number.isFinite(networkLimit) && row.qualityLimitationReason === 'bandwidth' && queueMs >= 3;
+          const queued = queueMs >= 150 || (queueMs >= 10 && (lastQueue >= 5 || falling));
+          if (measured && available < limit && (loss || queued || firstWarning)) {
+            const budget = Math.max(
+              WINDOWS_AUTO_MIN_KBPS * 1000,
+              Math.floor((available * 0.8) / 50_000) * 50_000,
+            );
             if (budget < networkLimit * 0.9) networkLimit = budget;
             drainedSamples = 0;
           } else if (measured && Number.isFinite(networkLimit)) {
-            drainedSamples = queueMs < 3 ? drainedSamples + 1 : 0;
+            if (queueMs < 3 || (queueMs < 10 && !retries && !falling)) drainedSamples++;
+            else if (loss || queued || falling) drainedSamples = 0;
             if (drainedSamples >= 4) {
-              const probe = Math.min(networkLimit * 1.5, available);
+              const headroom = networkLimit >= available * 0.9 ? 1.25 : 1;
+              const probe = Math.min(networkLimit * 1.5, available * headroom);
               if (available >= limit && probe >= limit) clearNetworkLimit();
               else if (probe > networkLimit * 1.05) networkLimit = Math.floor(probe);
               drainedSamples = 0;

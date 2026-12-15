@@ -79,3 +79,42 @@ it('keeps the weak-link cap through zero packets and ignores lossless probe jitt
   expect(monitor.ceiling(false)).toBe(Infinity);
   expect(monitor.ceiling()).toBe(8_000_000);
 });
+
+it('probes above the estimate without mistaking individual large frames for network loss', async () => {
+  vi.useFakeTimers();
+  const tune = vi.fn();
+  const monitor = dragFeedback(8_000_000, tune, () => false);
+  const row = {
+    id: 'v', kind: 'video', type: 'outbound-rtp', transportId: 't',
+    packetsSent: 0, totalPacketSendDelay: 0, retransmittedPacketsSent: 0,
+    qualityLimitationReason: 'bandwidth',
+  };
+  const sample = async (availableOutgoingBitrate: number, delay: number, retries = 0) => {
+    row.packetsSent += 100;
+    row.totalPacketSendDelay += delay / 10;
+    row.retransmittedPacketsSent += retries;
+    const stats = new Map<string, object>([
+      ['v', { ...row }],
+      ['t', { selectedCandidatePairId: 'p' }],
+      ['p', { availableOutgoingBitrate }],
+    ]);
+    await monitor.sample({ getStats: async () => stats } as unknown as RTCPeerConnection);
+    vi.advanceTimersByTime(250);
+  };
+  await sample(1_500_000, 0);
+  await sample(1_500_000, 35, 12);
+  expect(monitor.ceiling(false)).toBe(1_200_000);
+  for (let i = 0; i < 4; i++) await sample(1_500_000, 0);
+  expect(monitor.ceiling(false)).toBe(1_500_000);
+  for (const delay of [10.81, 0, 62.5, 0, 120.99, 0, 0]) await sample(1_600_000, delay);
+  expect(monitor.ceiling(false)).toBe(2_000_000);
+  expect(tune).toHaveBeenCalledTimes(3);
+  await sample(1_600_000, 21);
+  expect(monitor.ceiling(false)).toBe(2_000_000);
+  await sample(1_600_000, 26);
+  expect(monitor.ceiling(false)).toBe(1_250_000);
+  await sample(1_000_000, 15);
+  expect(monitor.ceiling(false)).toBe(800_000);
+  await sample(900_000, 6, 15);
+  expect(monitor.ceiling(false)).toBe(700_000);
+});
