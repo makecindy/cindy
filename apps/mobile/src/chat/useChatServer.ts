@@ -17,7 +17,9 @@ import {
 } from '@/session/inFlightUploadAdoption';
 import { cancelNativeBackgroundUpload } from '@/session/nativeBackgroundUpload';
 import { buildOutboxItem } from '@/session/sessionOutbox';
-import type { DurableUpload } from '@/session/durableOutbox';
+import type { DurableChatDraftMetadata, DurableUpload } from '@/session/durableOutbox';
+import type { BotGroupRejectedDraftReason } from '@/session/botGroupRejectedDrafts';
+import { nextMobileBotGroupSlowmodeSyncEpoch } from '@/session/botGroupSlowmode';
 import { enqueueChatMessage, enqueueChatShare, settleChatOutbox } from './chatOutbox';
 import { BUILD_AUTH_REGION, getActiveMobileSessionRealm, getMobileEndpointForRealm, loadMobileEndpointsForRealm } from '@/config/env';
 import { createChatInviteShares } from './chatInviteShare';
@@ -69,6 +71,8 @@ interface ChatAccountSession {
   rateLimitRemainingMs(): number;
   notifyPosted(roomId: string, message: ChatMessage): void;
   subscribePosted(listener: (roomId: string, message: ChatMessage) => void): () => void;
+  notifyWithdrawn(roomId: string, threadRootId: string | undefined, code: BotGroupRejectedDraftReason): void;
+  subscribeWithdrawn(listener: (roomId: string, threadRootId: string | undefined, code: BotGroupRejectedDraftReason) => void): () => void;
   notifyActorsChanged(): void;
   subscribeActorsChanged(listener: () => void): () => void;
   optimisticReads: ChatOptimisticReadStore;
@@ -126,6 +130,7 @@ function chatAccountSession(owner: string, auth: ChatAuth): ChatAccountSession {
   const histories = new Map<string, Promise<ChatHistory>>();
   const resolvedHistories = new Map<string, ChatHistory>();
   const postedListeners = new Set<(roomId: string, message: ChatMessage) => void>();
+  const withdrawnListeners = new Set<(roomId: string, threadRootId: string | undefined, code: BotGroupRejectedDraftReason) => void>();
   const userId = auth.user?.id ?? '';
   const peekHistory = (human: string) => resolvedHistories.get(human);
   const notifyPosted = (roomId: string, message: ChatMessage) => {
@@ -135,6 +140,14 @@ function chatAccountSession(owner: string, auth: ChatAuth): ChatAccountSession {
   const subscribePosted = (listener: (roomId: string, message: ChatMessage) => void) => {
     postedListeners.add(listener);
     return () => { postedListeners.delete(listener); };
+  };
+  const notifyWithdrawn = (roomId: string, threadRootId: string | undefined, code: BotGroupRejectedDraftReason) => {
+    if (!current()) return;
+    for (const listener of [...withdrawnListeners]) listener(roomId, threadRootId, code);
+  };
+  const subscribeWithdrawn = (listener: (roomId: string, threadRootId: string | undefined, code: BotGroupRejectedDraftReason) => void) => {
+    withdrawnListeners.add(listener);
+    return () => { withdrawnListeners.delete(listener); };
   };
   const actorListeners = new Set<() => void>();
   const subscribeActorsChanged = (listener: () => void) => {
@@ -201,7 +214,7 @@ function chatAccountSession(owner: string, auth: ChatAuth): ChatAccountSession {
   const session: ChatAccountSession = { owner, realm, authOwner, storeEpoch: mobileChatHistoryStoreEpoch(), auth,
     interruptDiscovery() { discovering = undefined; },
     identity: { request, peekHistory }, current, baseUrl, endpoint, request, peekHistory, noteRateLimit, rateLimitRemainingMs,
-    notifyPosted, subscribePosted, notifyActorsChanged, subscribeActorsChanged, optimisticReads, applyOptimisticReads, flushOptimisticReads,
+    notifyPosted, subscribePosted, notifyWithdrawn, subscribeWithdrawn, notifyActorsChanged, subscribeActorsChanged, optimisticReads, applyOptimisticReads, flushOptimisticReads,
     history(human) {
       let opened = histories.get(human);
       if (!opened) {
@@ -302,6 +315,10 @@ export function useChatClient() {
       noteRateLimit: session.noteRateLimit,
       notifyPosted: (roomId: string, message: ChatMessage) => { if (current()) session.notifyPosted(roomId, message); },
       subscribePosted: session.subscribePosted,
+      notifyWithdrawn: (roomId: string, threadRootId: string | undefined, code: BotGroupRejectedDraftReason) => {
+        if (current()) session.notifyWithdrawn(roomId, threadRootId, code);
+      },
+      subscribeWithdrawn: session.subscribeWithdrawn,
       notifyActorsChanged: session.notifyActorsChanged,
       subscribeActorsChanged: session.subscribeActorsChanged,
       optimisticReads: session.optimisticReads,
@@ -635,7 +652,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     }
     return saved;
   })();
-  const [state, setState] = useJsonSnapshotState<{ identity: string; value: BotGroupChatState; online: boolean; verified: boolean; verifiedNotification?: string; loadingOlder: boolean }>(() => {
+  const [state, setState] = useJsonSnapshotState<{ identity: string; value: BotGroupChatState; online: boolean; verified: boolean; verifiedEpoch?: number; verifiedNotification?: string; pendingTopicLock?: boolean; loadingOlder: boolean }>(() => {
     if (cached) api.client.groupAssistant(cached.page.snapshot.room, cached.self);
     const cachedPage = cached ? { ...cached.page, snapshot: api.applyOptimisticReads(groupId, cached.page.snapshot) } : null;
     return { identity, value: cached && cachedPage ? { kind: 'ready', group: chatGroupView(cachedPage, cached.self, cached.actors, 'group') } : { kind: 'loading' },
@@ -647,6 +664,8 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
   const deferredMetadataVersion = useRef(0);
   const freshRead = useRef(false);
   const fullRead = useRef({ identity, at: 0 });
+  const withdrawnEpochRef = useRef({ identity, epoch: 0 });
+  if (withdrawnEpochRef.current.identity !== identity) withdrawnEpochRef.current = { identity, epoch: 0 };
   const recoveryControl = useRef<{ identity: string; schedule: (retryAt?: number) => void; ensureScheduled: (retryAt?: number) => void; clear: () => void; reset: () => void } | null>(null);
   const actorsRead = useRef({ identity, ok: false });
   const opening = useRef({ identity, at: Date.now(), shownMs: cached ? 0 : -1, source: cached ? 'memory' : '', fresh: false });
@@ -806,6 +825,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
   const request = useRemoteSyncCoordinator(async run => {
     if (!enabled || !api.enabled) return;
     const generation = accessGeneration.current;
+    const readStartEpoch = nextMobileBotGroupSlowmodeSyncEpoch();
     const requestNotification = notificationRef.current.key;
     const needsNotificationRefresh = !!requestNotification && notificationRef.current.verifiedKey !== requestNotification;
     if (needsNotificationRefresh) {
@@ -882,7 +902,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
         const actorsList = previousEntry?.actors ?? [];
         const mergedPartial = preserveNewerMessages(partial);
         page.current = { identity, page: mergedPartial, self: selfId, actors: actorsList };
-        setState(old => ({ identity, value: { kind: 'ready', group: view(mergedPartial, selfId, actorsList) }, online: true, verified: old.identity === identity && old.verified, verifiedNotification: old.identity === identity ? old.verifiedNotification : undefined, loadingOlder: false }));
+        setState(old => ({ identity, value: { kind: 'ready', group: view(mergedPartial, selfId, actorsList) }, online: true, verified: old.identity === identity && old.verified, verifiedEpoch: old.identity === identity ? old.verifiedEpoch : undefined, verifiedNotification: old.identity === identity ? old.verifiedNotification : undefined, pendingTopicLock: old.identity === identity && Boolean(old.pendingTopicLock), loadingOlder: false }));
       };
       const metadataVersionAtLoad = deferredMetadataVersion.current;
       const shownMessageIds = readingIdsRef.current.ids.size ? [...readingIdsRef.current.ids] : undefined;
@@ -925,7 +945,20 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
       if (requestNotification && notificationRef.current.identity === identity) {
         notificationRef.current.verifiedKey = requestNotification;
       }
-      setState({ identity, value: { kind: 'ready', group: view(next, self, actors) }, online: true, verified: true, verifiedNotification: requestNotification, loadingOlder: false });
+      const staleAfterWithdrawal = withdrawnEpochRef.current.identity === identity
+        && readStartEpoch <= withdrawnEpochRef.current.epoch;
+      if (staleAfterWithdrawal) freshRead.current = false;
+      const roomSettingsRefreshed = !staleAfterWithdrawal && !reused && !skipMetadata && complete;
+      setState(old => ({
+        identity,
+        value: { kind: 'ready', group: view(next, self, actors) },
+        online: true,
+        verified: staleAfterWithdrawal ? false : true,
+        verifiedEpoch: roomSettingsRefreshed ? readStartEpoch : (old.identity === identity ? old.verifiedEpoch : undefined),
+        verifiedNotification: staleAfterWithdrawal ? (old.identity === identity ? old.verifiedNotification : undefined) : requestNotification,
+        pendingTopicLock: staleAfterWithdrawal ? (old.identity === identity && Boolean(old.pendingTopicLock)) : false,
+        loadingOlder: false,
+      }));
       void hydrate(page.current).catch(() => undefined);
       if (!complete && recoveryControl.current?.identity === identity) {
         if (deferredDuringLoad && !loadedNext.metadataRetryAt) recoveryControl.current.ensureScheduled();
@@ -945,7 +978,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
           elapsedMs: Date.now() - started,
           thread: !!threadRootId,
         });
-        setState(old => ({ identity, value: old.identity === identity && old.value.kind === 'ready' ? old.value : { kind: 'error', message: error instanceof Error && error.message === 'CHAT_ENDPOINT_UNAVAILABLE' ? error.message : 'CHAT_READ_FAILED' }, online: false, verified: old.identity === identity && old.verified, verifiedNotification: old.identity === identity ? old.verifiedNotification : undefined, loadingOlder: false }));
+        setState(old => ({ identity, value: old.identity === identity && old.value.kind === 'ready' ? old.value : { kind: 'error', message: error instanceof Error && error.message === 'CHAT_ENDPOINT_UNAVAILABLE' ? error.message : 'CHAT_READ_FAILED' }, online: false, verified: old.identity === identity && old.verified, verifiedEpoch: old.identity === identity ? old.verifiedEpoch : undefined, verifiedNotification: old.identity === identity ? old.verifiedNotification : undefined, pendingTopicLock: old.identity === identity && Boolean(old.pendingTopicLock), loadingOlder: false }));
         if (recoveryControl.current?.identity === identity) {
           recoveryControl.current.schedule(api.noteRateLimit(error));
         }
@@ -1150,7 +1183,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
                   if (saved && valid() && generation === accessGeneration.current) return settleChatOutbox(mobileDurableOutbox, groupId, new Set(nextPage.messages.map(message => message.id)),
                     new Set(Object.entries(chatThreadMetadata(nextPage, currentEntry.self).shares).filter(([, share]) => share.bySelf).map(([replyId]) => replyId)));
                 }).catch(() => undefined);
-                setState(old => ({ identity, value: { kind: 'ready', group: view(nextPage, currentEntry.self, currentEntry.actors) }, online: true, verified: old.identity === identity && old.verified, verifiedNotification: old.identity === identity ? old.verifiedNotification : undefined, loadingOlder: false }));
+                setState(old => ({ identity, value: { kind: 'ready', group: view(nextPage, currentEntry.self, currentEntry.actors) }, online: true, verified: old.identity === identity && old.verified, verifiedEpoch: old.identity === identity ? old.verifiedEpoch : undefined, verifiedNotification: old.identity === identity ? old.verifiedNotification : undefined, pendingTopicLock: old.identity === identity && Boolean(old.pendingTopicLock), loadingOlder: false }));
                 projectedDirectly = true;
                 if (hasAggregate) void hydrate(page.current).catch(() => undefined);
               }
@@ -1217,11 +1250,27 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
         value: { kind: 'ready', group: view(nextPage, currentEntry.self, currentEntry.actors) },
         online: true,
         verified: old.identity === identity && old.verified,
+        verifiedEpoch: old.identity === identity ? old.verifiedEpoch : undefined,
         verifiedNotification: old.identity === identity ? old.verifiedNotification : undefined,
+        pendingTopicLock: old.identity === identity && Boolean(old.pendingTopicLock),
         loadingOlder: false,
       }));
     });
   }, [api, enabled, groupId, identity, threadRootId, valid, view]);
+  useEffect(() => {
+    if (!enabled || !api.enabled || !groupId) return;
+    return api.subscribeWithdrawn((roomId, withdrawnThreadRootId, code) => {
+      if (roomId !== groupId || !valid()) return;
+      if (code === 'TOPIC_LOCKED' && threadRootId && withdrawnThreadRootId && threadRootId !== withdrawnThreadRootId) return;
+      withdrawnEpochRef.current = { identity, epoch: nextMobileBotGroupSlowmodeSyncEpoch() };
+      freshRead.current = false;
+      const lockPending = code === 'TOPIC_LOCKED' && Boolean(threadRootId) && (!withdrawnThreadRootId || threadRootId === withdrawnThreadRootId);
+      setState(old => old.identity === identity
+        ? { ...old, verified: false, ...(lockPending ? { pendingTopicLock: true } : {}) }
+        : old);
+      if (focused && AppState.currentState === 'active') reload();
+    });
+  }, [api, enabled, focused, groupId, identity, reload, threadRootId, valid]);
   const unresolvedReceipts = pending.filter(row => {
     if (!row.chat?.messageId) return false;
     const currentEntry = page.current?.identity === identity ? page.current : null;
@@ -1442,6 +1491,9 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     const readyAttachments = (input.attachments as RemoteSerializedAttachment[] | undefined) ?? [];
     const pendingUploads = (input.pendingUploads as PreparedOutboxAttachment[] | undefined) ?? [];
     const onUploadsCommitted = input.onUploadsCommitted as ((adopt?: MobileAttachmentHandoffReleaseOptions['adopt']) => void) | undefined;
+    const draft = input.draft && typeof input.draft === 'object' && !Array.isArray(input.draft)
+      ? input.draft as DurableChatDraftMetadata
+      : undefined;
     const sendInput = {
       ...(latest.page.snapshot.room.kind === 'direct' ? { conversationKind: 'direct' as const } : {}),
       clientId: String(input.clientId), text: String(input.text), ...(title ? { title } : {}), threadRootId,
@@ -1498,6 +1550,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
           {
             uploads,
             item,
+            ...(draft ? { draft } : {}),
             beforePublish: (saved) => onUploadsCommitted?.((localId) => {
               const slot = item.slotByLocalId[localId];
               if (slot === undefined) return null;
@@ -1523,6 +1576,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
         latest.page.messages.length,
         input.quote as import('@cindy/maker-shared/botGroupChat').BotGroupQuoteView | undefined,
         afterSeq,
+        draft ? { draft } : undefined,
       );
     }
     if (!isMobileAuthOwnerCurrent(owner)) throw new Error('OWNER_CHANGED');
@@ -1748,7 +1802,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
   }, [api, enabled, groupId, latest, optimisticReadVersion]);
   return { state: state.identity === identity ? state.value : { kind: 'loading' } as BotGroupChatState,
     listHidden: api.current() && api.client.personalList.hidden(groupId),
-    online: state.identity === identity && state.online, verified: state.identity === identity && state.verified && (!notificationKey || state.verifiedNotification === notificationKey), reload, act, pending, pendingAction, threadMeta, followThread, shareToMain, react, reactors,
+    online: state.identity === identity && state.online, verified: state.identity === identity && state.verified && (!notificationKey || state.verifiedNotification === notificationKey), verifiedEpoch: state.identity === identity ? state.verifiedEpoch : undefined, pendingTopicLock: state.identity === identity && Boolean(state.pendingTopicLock), reload, act, pending, pendingAction, threadMeta, followThread, shareToMain, react, reactors,
     listThreads, backfillThreads, threadsSyncing: state.identity === identity && threadsSyncing,
     canQueue: enabled && api.enabled && state.identity === identity && state.value.kind === 'ready' && !api.client.personalList.hidden(groupId),
     acceptListState, isListHidden: () => api.client.personalList.hidden(groupId), loadReadingPage, loadOlder, loadingOlder: state.loadingOlder, media, markRead, uploadAttachment, resolveMessage };

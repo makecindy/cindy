@@ -19,6 +19,7 @@ import { hasActiveNativeModal, presentNativeActionMenu } from '@/session/nativeM
 const testThemeContext = createContext('light');
 
 const h = vi.hoisted(() => ({
+  asyncStorage: new Map<string, string>(),
   window: { width: 390, height: 844, fontScale: 1, scale: 3 },
   processRead: vi.fn(),
   processSubscribe: vi.fn(async () => {}),
@@ -89,8 +90,21 @@ const h = vi.hoisted(() => ({
   headerBlur: [] as number[], headerFade: [] as (number | undefined)[], screenOptions: [] as any[],
 }));
 
-import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import {
+  peekBotGroupRejectedDraft,
+  resetBotGroupRejectedDraftsForTest,
+  saveBotGroupRejectedDraft,
+} from '@/session/botGroupRejectedDrafts';
 import { resetOptimisticReactionsForTest } from '@/chat/optimisticReactions';
+vi.mock('@react-native-async-storage/async-storage', () => ({
+  default: {
+    getItem: vi.fn(async (key: string) => h.asyncStorage.get(key) ?? null),
+    setItem: vi.fn(async (key: string, value: string) => { h.asyncStorage.set(key, value); }),
+    removeItem: vi.fn(async (key: string) => { h.asyncStorage.delete(key); }),
+    getAllKeys: vi.fn(async () => [...h.asyncStorage.keys()]),
+  },
+}));
 vi.mock('react-native-webview', () => ({ WebView: () => null }));
 vi.mock('@/session/ConversationShareSvg', () => ({ ConversationShareSvg: ({ ref, messages }: any) => {
   h.exported.push(messages); useImperativeHandle(ref, () => ({ exportPng: h.pngExport })); return null;
@@ -149,8 +163,11 @@ vi.mock('@legendapp/list/react-native', () => ({ LegendList: ({ ref, data, rende
   return el('div', { 'data-testid': props.testID }, ListHeaderComponent, cells, ListFooterComponent);
 } }));
 vi.mock('react-native', () => {
-  const box = (tag: string) => ({ children, testID, accessibilityLabel, style, onLayout, onTouchStart, ref }: any) =>
+  const box = (tag: string) => ({ children, testID, accessibilityLabel, pointerEvents, accessibilityElementsHidden, importantForAccessibility, style, onLayout, onTouchStart, ref }: any) =>
     el(tag, { 'data-testid': testID, 'aria-label': accessibilityLabel,
+      'data-pointer-events': pointerEvents,
+      'aria-hidden': accessibilityElementsHidden ? 'true' : undefined,
+      'data-important-for-accessibility': importantForAccessibility,
       'data-fill': Object.assign({}, ...[style].flat()).backgroundColor,
       onTouchStart, ref: (node: any) => {
         if (node) {
@@ -449,7 +466,11 @@ vi.mock('@/session/useMobileLocalAttachments', () => ({
 }));
 vi.mock('@/session/mobileAttachmentUpload', () => ({ discardMobileUploadedAttachment: (attachment: unknown) => h.discarded.push(attachment) }));
 vi.mock('@/session/useContextSheetMediaAssets', () => ({ resolveContextSheetMediaAssetForUpload: vi.fn() }));
-vi.mock('expo-file-system/legacy', () => ({ deleteAsync: async (uri: string) => { h.deleted.push(uri); } }));
+vi.mock('expo-file-system/legacy', () => ({
+  documentDirectory: 'file:///test-docs/',
+  deleteAsync: async (uri: string) => { h.deleted.push(uri); },
+  getInfoAsync: async () => ({ exists: true, isDirectory: false, size: 10 }),
+}));
 vi.mock('@/session/ContextSheet', () => ({
   ContextSheet: ({ visible, children, media, error, title, testID }: any) => visible
     ? el('div', { 'data-testid': testID, 'aria-label': title }, media, children, error) : null,
@@ -1894,7 +1915,7 @@ describe('group composer', () => {
     await click(`botGroup.thread.context.${originalId}.action.quote`);
     await click('botGroup.composer.send');
     expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({
-      text: '@咪咪 引用回复', mentions: { all: false, botIds: ['mimi'] }, quote: { messageId: originalId }, clientId: 'uuid-1',
+      text: '@咪咪 引用回复', mentions: { all: false, botIds: ['mimi'] }, quote: server ? expect.objectContaining({ messageId: originalId }) : { messageId: originalId }, clientId: 'uuid-1',
     }));
     expect(byId('botGroup.cancelReply')).toBeNull();
     expect(h.row.value).toBe('');
@@ -4376,7 +4397,7 @@ describe('mobile group threads', () => {
     expect(h.push).not.toHaveBeenCalled();
     await act(async () => h.row.onChangeText('Quote in main'));
     await click('botGroup.composer.send');
-    expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({ quote: { messageId: rootId } }));
+    expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({ quote: expect.objectContaining({ messageId: rootId }) }));
     await openTopicMenu(rootId);
     await click(`botGroup.thread.context.${rootId}.action.thread`);
     expect(h.push).toHaveBeenLastCalledWith({ pathname: '/companions/groups/[groupId]', params: { groupId: 'g1', threadRootId: rootId } });
@@ -7171,7 +7192,12 @@ describe('Topic Mode interactive UI flows', () => {
 
     await render(mixedGroup, 'ready', 'root-locked', '');
     expect(byId('botGroup.topicRootLocked')).not.toBeNull();
-    expect(byId('botGroup.composer')).toBeNull();
+    const lockedComposerContainer = byId('botGroup.composerContainer');
+    expect(lockedComposerContainer).not.toBeNull();
+    expect(lockedComposerContainer?.style.display).toBe('none');
+    expect(lockedComposerContainer?.getAttribute('data-pointer-events')).toBe('none');
+    expect(lockedComposerContainer?.getAttribute('aria-hidden')).toBe('true');
+    expect(lockedComposerContainer?.getAttribute('data-important-for-accessibility')).toBe('no-hide-descendants');
     await click('botGroup.topicRootLocked.unlock');
     expect(h.chat.act).toHaveBeenCalledWith('lockTopic', { messageId: 'root-locked', locked: false });
 
@@ -7262,5 +7288,357 @@ describe('Topic Mode interactive UI flows', () => {
     expect(byId('botGroup.mentionHint')).not.toBeNull();
     await click('botGroup.mentionsDismiss');
     expect(byId('botGroup.mentionHint')).toBeNull();
+  });
+
+  it('preserves composer draft, tracked mention, quote, and attachments across topic lock and unlock while closing modals', async () => {
+    h.chat.server = true;
+    const base = group({
+      serverBacked: true,
+      supportsAttachments: true,
+      chatMode: 'topic',
+      supportsTopicLock: true,
+      members: [
+        { botId: 'u-self', actorId: 'u-self', actorKind: 'human', role: 'admin', isSelf: true, name: '我', avatar: '', avatarColor: '', status: 'active' },
+        { botId: 'mimi', actorId: 'mimi', actorKind: 'bot', role: 'member', name: '咪咪', avatar: '', avatarColor: '', status: 'active' },
+      ],
+      messages: [
+        message('root-1', 1, { serverSequence: '1', authorKind: 'user', authorBotId: 'u-self', authorName: '我', title: '主题', content: '首帖', locked: false, canLock: true, replyCount: 1 }),
+        message('reply-1', 2, { serverSequence: '2', threadRootId: 'root-1', authorKind: 'bot', authorBotId: 'mimi', authorName: '咪咪', content: '回复一' }),
+      ],
+    });
+    await render(base, 'ready', 'root-1', '');
+    await openTopicMenu('reply-1');
+    await click('botGroup.thread.context.reply-1.action.quote');
+    expect(byId('botGroup.cancelReply')).not.toBeNull();
+    expect(h.row.value).toBe('@咪咪 ');
+    await act(async () => { h.row.onChangeText('@咪咪 继续补充'); });
+    const readyFile = {
+      id: 'att-lock-1',
+      name: 'spec.png',
+      ext: '.png',
+      mimeType: 'image/png',
+      category: 'image' as const,
+      size: 10,
+      path: 'cindy-peer-attach://att-lock-1',
+      url: 'cindy-peer-attach://att-lock-1',
+    };
+    await act(async () => {
+      h.local.options.onUploaded(readyFile, { kind: 'image', uri: 'file:///tmp/spec.png', name: 'spec.png', mimeType: 'image/png', size: 10 });
+    });
+    await click('botGroup.composer.more');
+    expect(byId('botGroup.contextSheet')).not.toBeNull();
+    await act(async () => { h.row.onFocus?.(); });
+
+    h.inputBlur.mockClear();
+    h.keyboardDismiss.mockClear();
+    const locked = {
+      ...base,
+      messages: base.messages.map((item) => (item.id === 'root-1' ? { ...item, locked: true } : item)),
+    };
+    await render(locked, 'ready', 'root-1', '');
+    expect(byId('botGroup.topicRootLocked')).not.toBeNull();
+    expect(byId('botGroup.cancelReply')).toBeNull();
+    expect(byId('botGroup.contextSheet')).toBeNull();
+    expect(h.inputBlur).toHaveBeenCalled();
+    expect(h.keyboardDismiss).toHaveBeenCalled();
+    const hiddenContainer = byId('botGroup.composerContainer');
+    expect(hiddenContainer?.style.display).toBe('none');
+    expect(hiddenContainer?.getAttribute('data-pointer-events')).toBe('none');
+    expect(hiddenContainer?.getAttribute('aria-hidden')).toBe('true');
+    expect(hiddenContainer?.getAttribute('data-important-for-accessibility')).toBe('no-hide-descendants');
+
+    await render(base, 'ready', 'root-1', '');
+    expect(byId('botGroup.topicRootLocked')).toBeNull();
+    expect(byId('botGroup.cancelReply')).not.toBeNull();
+    expect(byId('botGroup.composerContainer')?.style.display).not.toBe('none');
+    expect(byId('botGroup.composerContainer')?.getAttribute('data-pointer-events')).toBe('auto');
+    expect(h.row.value).toBe('@咪咪 继续补充');
+    await click('botGroup.composer.send');
+    expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({
+      text: '@咪咪 继续补充',
+      mentions: { all: false, botIds: ['mimi'] },
+      quote: expect.objectContaining({ messageId: 'reply-1' }),
+      attachments: [readyFile],
+    }));
+  });
+
+  it('restores rejected slowmode/topic-lock drafts safely, opens untitled topic composer, protects active edits, and isolates accounts', async () => {
+    h.asyncStorage.clear();
+    setMobileAuthOwner('u-draft');
+    const accountKey = getMobileAuthOwner().accountKey;
+    resetBotGroupRejectedDraftsForTest();
+    onTestFinished(() => {
+      h.asyncStorage.clear();
+      resetBotGroupRejectedDraftsForTest();
+      setMobileAuthOwner(null);
+    });
+    h.chat.server = true;
+    const topicGroup = group({
+      id: 'g-draft',
+      serverBacked: true,
+      supportsAttachments: true,
+      chatMode: 'topic',
+      topicPostPermission: 'all',
+      members: [
+        { botId: 'u-self', actorId: 'u-self', actorKind: 'human', role: 'member', isSelf: true, name: '我', avatar: '', avatarColor: '', status: 'active' },
+        { botId: 'mimi', actorId: 'mimi', actorKind: 'bot', role: 'member', name: '咪咪', avatar: '', avatarColor: '', status: 'active' },
+      ],
+      messages: [
+        message('root-2', 1, { serverSequence: '1', authorKind: 'user', authorBotId: 'u-self', authorName: '我', title: '话题二', content: '内容' }),
+      ],
+    });
+    const otherAccountDraft = {
+      clientId: 'other-acc-draft',
+      accountId: '["global","someone-else"]',
+      roomId: 'g-draft',
+      reason: 'SLOWMODE_LIMITED' as const,
+      text: 'Do not leak across accounts',
+      attachments: [],
+      createdAt: 1000,
+    };
+    await saveBotGroupRejectedDraft(otherAccountDraft);
+
+    await saveBotGroupRejectedDraft({
+      clientId: 'slow-untitled-1',
+      accountId: accountKey,
+      roomId: 'g-draft',
+      reason: 'SLOWMODE_LIMITED',
+      text: '@咪咪 无标题话题草稿',
+      tracked: [{ botId: 'mimi', label: '咪咪', start: 0 }],
+      topicComposerOpen: true,
+      quote: {
+        messageId: 'root-2',
+        authorName: '我',
+        authorKind: 'user',
+        excerpt: '内容',
+        attachmentCount: 0,
+        attachmentName: null,
+        sequence: 1,
+      },
+      attachments: [{
+        id: 'att-restored-1',
+        name: 'doc.png',
+        ext: '.png',
+        mimeType: 'image/png',
+        category: 'image',
+        size: 10,
+        path: 'cindy-peer-attach://att-restored-1',
+        url: 'cindy-peer-attach://att-restored-1',
+      }],
+      previews: { 'att-restored-1': 'file:///stage/doc.png' },
+      createdAt: 2000,
+    });
+
+    h.alert.mockClear();
+    await render(topicGroup, 'ready', undefined, '', 'g-draft');
+
+    expect(byId('botGroup.composer.titleRow')).not.toBeNull();
+    expect(h.row.value).toBe('@咪咪 无标题话题草稿');
+    expect(byId('botGroup.cancelReply')).not.toBeNull();
+    expect(h.alert).toHaveBeenCalledTimes(1);
+    expect(h.alert.mock.calls[0]?.[0]).toBe('groupChat.errors.slowmodeLimited');
+    expect(peekBotGroupRejectedDraft(accountKey, 'g-draft')).toMatchObject({
+      clientId: 'slow-untitled-1',
+      notified: true,
+    });
+    expect(peekBotGroupRejectedDraft('["global","someone-else"]', 'g-draft')?.clientId).toBe('other-acc-draft');
+
+    h.alert.mockClear();
+    await act(async () => root.render(null));
+    await render(topicGroup, 'ready', undefined, '', 'g-draft');
+    expect(byId('botGroup.composer.titleRow')).not.toBeNull();
+    expect(h.row.value).toBe('@咪咪 无标题话题草稿');
+    expect(byId('botGroup.cancelReply')).not.toBeNull();
+    expect(h.alert).not.toHaveBeenCalled();
+
+    await act(async () => {
+      h.row.onChangeText?.('@咪咪 已编辑草稿');
+    });
+    await click('botGroup.cancelReply');
+    await act(async () => root.render(null));
+    await render(topicGroup, 'ready', undefined, '', 'g-draft');
+    expect(h.row.value).toBe('@咪咪 已编辑草稿');
+    expect(byId('botGroup.cancelReply')).toBeNull();
+    expect(h.alert).not.toHaveBeenCalled();
+
+    h.alert.mockClear();
+    await act(async () => {
+      await saveBotGroupRejectedDraft({
+        clientId: 'slow-deferred-2',
+        accountId: accountKey,
+        roomId: 'g-draft',
+        reason: 'SLOWMODE_LIMITED',
+        text: 'Deferred draft',
+        topicComposerOpen: true,
+        attachments: [],
+        createdAt: 3000,
+      });
+    });
+
+    expect(h.row.value).toBe('@咪咪 已编辑草稿');
+    expect(peekBotGroupRejectedDraft(accountKey, 'g-draft')?.clientId).toBe('slow-untitled-1');
+    expect(h.alert).toHaveBeenCalledTimes(1);
+
+    h.alert.mockClear();
+    await click('botGroup.composer.send');
+    expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({
+      text: '@咪咪 已编辑草稿',
+      mentions: { all: false, botIds: ['mimi'] },
+    }));
+    expect(h.chat.act.mock.calls.at(-1)?.[1]?.clientId).not.toBe('slow-untitled-1');
+    expect(h.row.value).toBe('Deferred draft');
+    expect(peekBotGroupRejectedDraft(accountKey, 'g-draft')?.clientId).toBe('slow-deferred-2');
+    expect(h.alert).not.toHaveBeenCalled();
+
+    await act(async () => {
+      h.row.onChangeText?.('');
+    });
+    expect(peekBotGroupRejectedDraft(accountKey, 'g-draft')).toBeNull();
+  });
+
+  it('retains a TOPIC_LOCKED rejected draft durably while locked and restores it without duplicate alert on unlock', async () => {
+    h.asyncStorage.clear();
+    setMobileAuthOwner('u-lock-draft');
+    const accountKey = getMobileAuthOwner().accountKey;
+    resetBotGroupRejectedDraftsForTest();
+    onTestFinished(() => {
+      h.asyncStorage.clear();
+      resetBotGroupRejectedDraftsForTest();
+      setMobileAuthOwner(null);
+    });
+    h.chat.server = true;
+    const lockedThread = group({
+      id: 'g-lock-draft',
+      serverBacked: true,
+      chatMode: 'topic',
+      supportsTopicLock: true,
+      members: [
+        { botId: 'u-self', actorId: 'u-self', actorKind: 'human', role: 'admin', isSelf: true, name: '我', avatar: '', avatarColor: '', status: 'active' },
+      ],
+      messages: [
+        message('root-locked-draft', 1, { serverSequence: '1', authorKind: 'user', authorBotId: 'u-self', authorName: '我', title: '锁定话题', content: '首帖', locked: true, canLock: true }),
+      ],
+    });
+    await saveBotGroupRejectedDraft({
+      clientId: 'locked-reply-1',
+      accountId: accountKey,
+      roomId: 'g-lock-draft',
+      threadRootId: 'root-locked-draft',
+      reason: 'TOPIC_LOCKED',
+      text: '被锁前写的回复',
+      attachments: [],
+      createdAt: 4000,
+    });
+
+    const unlockedThread = {
+      ...lockedThread,
+      messages: lockedThread.messages.map((item) => ({ ...item, locked: false })),
+    };
+
+    h.appState = 'background';
+    h.chat.verified = true;
+    h.alert.mockClear();
+    await render(unlockedThread, 'ready', 'root-locked-draft', '', 'g-lock-draft');
+    expect(h.alert).not.toHaveBeenCalled();
+    expect(peekBotGroupRejectedDraft(accountKey, 'g-lock-draft', 'root-locked-draft')?.clientId).toBe('locked-reply-1');
+
+    h.chat.verified = false;
+    await render(unlockedThread, 'ready', 'root-locked-draft', '', 'g-lock-draft');
+    h.appState = 'active';
+    await act(async () => {
+      for (const listener of h.appStateListeners) listener('active');
+    });
+    expect(h.alert).toHaveBeenCalledTimes(1);
+    expect(h.alert.mock.calls[0]?.[0]).toBe('groupChat.errors.topicLocked');
+    expect(peekBotGroupRejectedDraft(accountKey, 'g-lock-draft', 'root-locked-draft')).toMatchObject({
+      clientId: 'locked-reply-1',
+      notified: true,
+    });
+
+    h.alert.mockClear();
+    h.chat.verified = true;
+    await render(lockedThread, 'ready', 'root-locked-draft', '', 'g-lock-draft');
+    expect(byId('botGroup.topicRootLocked')).not.toBeNull();
+    expect(h.alert).not.toHaveBeenCalled();
+    expect(peekBotGroupRejectedDraft(accountKey, 'g-lock-draft', 'root-locked-draft')).toMatchObject({
+      clientId: 'locked-reply-1',
+      notified: true,
+    });
+
+    await render(unlockedThread, 'ready', 'root-locked-draft', '', 'g-lock-draft');
+    expect(byId('botGroup.topicRootLocked')).toBeNull();
+    expect(h.row.value).toBe('被锁前写的回复');
+    expect(peekBotGroupRejectedDraft(accountKey, 'g-lock-draft', 'root-locked-draft')).toMatchObject({
+      clientId: 'locked-reply-1',
+      notified: true,
+    });
+    expect(h.alert).not.toHaveBeenCalled();
+    await click('botGroup.composer.send');
+    expect(peekBotGroupRejectedDraft(accountKey, 'g-lock-draft', 'root-locked-draft')).toBeNull();
+
+    const managersOnlyTopicGroup = group({
+      id: 'g-restricted-draft',
+      serverBacked: true,
+      chatMode: 'topic',
+      topicPostPermission: 'managers',
+      members: [
+        { botId: 'u-self', actorId: 'u-self', actorKind: 'human', role: 'member', isSelf: true, name: '我', avatar: '', avatarColor: '', status: 'active' },
+      ],
+      messages: [
+        message('root-r1', 1, { serverSequence: '1', authorKind: 'user', authorBotId: 'u-self', authorName: '我', title: '话题', content: '内容' }),
+      ],
+    });
+    await saveBotGroupRejectedDraft({
+      clientId: 'restricted-topic-draft',
+      accountId: accountKey,
+      roomId: 'g-restricted-draft',
+      reason: 'SLOWMODE_LIMITED',
+      text: '保留直到可编辑',
+      topicComposerOpen: true,
+      attachments: [],
+      createdAt: 5000,
+    });
+    h.alert.mockClear();
+    await render(managersOnlyTopicGroup, 'ready', undefined, '', 'g-restricted-draft');
+    expect(byId('botGroup.topicManagersOnly')).not.toBeNull();
+    expect(h.alert).toHaveBeenCalledTimes(1);
+    expect(peekBotGroupRejectedDraft(accountKey, 'g-restricted-draft')?.clientId).toBe('restricted-topic-draft');
+
+    const standardGroup = group({
+      id: 'g-mode-switched',
+      serverBacked: true,
+      chatMode: 'standard',
+      members: [
+        { botId: 'u-self', actorId: 'u-self', actorKind: 'human', role: 'member', isSelf: true, name: '我', avatar: '', avatarColor: '', status: 'active' },
+      ],
+      messages: [
+        message('m-std-1', 1, { serverSequence: '1', authorKind: 'user', authorBotId: 'u-self', authorName: '我', content: '普通消息' }),
+      ],
+    });
+    await saveBotGroupRejectedDraft({
+      clientId: 'titled-draft-mode-switch',
+      accountId: accountKey,
+      roomId: 'g-mode-switched',
+      reason: 'SLOWMODE_LIMITED',
+      title: '原标题',
+      text: '正文内容',
+      topicComposerOpen: true,
+      attachments: [],
+      createdAt: 6000,
+    });
+    h.alert.mockClear();
+    await render(standardGroup, 'ready', undefined, '', 'g-mode-switched', true);
+    expect(h.alert).not.toHaveBeenCalled();
+    expect(peekBotGroupRejectedDraft(accountKey, 'g-mode-switched')?.clientId).toBe('titled-draft-mode-switch');
+
+    await render(standardGroup, 'ready', undefined, '', 'g-mode-switched', false);
+    expect(h.alert).toHaveBeenCalledTimes(1);
+    expect(h.row.value).toBe('原标题\n\n正文内容');
+    expect(peekBotGroupRejectedDraft(accountKey, 'g-mode-switched')).toMatchObject({
+      clientId: 'titled-draft-mode-switch',
+      notified: true,
+    });
+    await click('botGroup.composer.send');
+    expect(peekBotGroupRejectedDraft(accountKey, 'g-mode-switched')).toBeNull();
   });
 });

@@ -1,7 +1,7 @@
 import * as FileSystem from "expo-file-system/legacy";
 import { Directory } from "expo-file-system";
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { DURABLE_OUTBOX_PREFIX, isLoadableOutboxRecord, type DurableOutboxRecord, type DurableUpload } from "./durableOutbox";
+import { BOT_GROUP_REJECTED_DRAFTS_PREFIX, DURABLE_OUTBOX_PREFIX, isLoadableOutboxRecord, type DurableOutboxRecord, type DurableUpload } from "./durableOutbox";
 import type { MobileLocalAttachmentUploadCandidate } from "./mobileLocalAttachmentUpload";
 import { isAttachmentOssRef } from './attachmentOssRef';
 import { isPeerAttachmentRef } from '@cindy/device-link';
@@ -73,7 +73,46 @@ export async function retainOutboxFile(
 const runtime = globalThis as typeof globalThis & {
   __cindyOutboxStageInitialized?: boolean;
   __cindyOutboxFilesInitialized?: Promise<void>;
+  __cindyActiveRejectedDraftFiles?: Map<string, number>;
+  __cindyPendingDeleteRejectedDirs?: Set<string>;
 };
+
+function activeRejectedDraftFileCounts(): Map<string, number> {
+  runtime.__cindyActiveRejectedDraftFiles ??= new Map<string, number>();
+  return runtime.__cindyActiveRejectedDraftFiles;
+}
+
+function pendingDeleteRejectedDirs(): Set<string> {
+  runtime.__cindyPendingDeleteRejectedDirs ??= new Set<string>();
+  return runtime.__cindyPendingDeleteRejectedDirs;
+}
+
+function hasActiveRejectedFilesUnder(directory: string): boolean {
+  for (const activeUri of activeRejectedDraftFileCounts().keys()) {
+    if (activeUri.startsWith(directory)) return true;
+  }
+  return false;
+}
+
+export function acquireRejectedDraftFile(uri: string): void {
+  if (!isRejectedDraftFileUri(uri)) return;
+  const counts = activeRejectedDraftFileCounts();
+  counts.set(uri, (counts.get(uri) ?? 0) + 1);
+}
+
+export function releaseRejectedDraftFile(uri: string): void {
+  const counts = activeRejectedDraftFileCounts();
+  const current = counts.get(uri) ?? 0;
+  if (current <= 1) counts.delete(uri);
+  else counts.set(uri, current - 1);
+  if (counts.has(uri)) return;
+  const pending = pendingDeleteRejectedDirs();
+  for (const dir of [...pending]) {
+    if (!uri.startsWith(dir) || hasActiveRejectedFilesUnder(dir)) continue;
+    pending.delete(dir);
+    void FileSystem.deleteAsync(dir, { idempotent: true }).catch(() => undefined);
+  }
+}
 
 export function initializeOutboxFiles(): Promise<void> {
   if (runtime.__cindyOutboxFilesInitialized) return runtime.__cindyOutboxFilesInitialized;
@@ -110,6 +149,55 @@ export function initializeOutboxFiles(): Promise<void> {
       }
     };
     await visit(root, 0);
+    const retainedRejected = new Set<string>();
+    for (const key of keys.filter((key) => key.startsWith(BOT_GROUP_REJECTED_DRAFTS_PREFIX))) {
+      const raw = await AsyncStorage.getItem(key);
+      if (!raw) continue;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        continue;
+      }
+      if (!Array.isArray(parsed)) continue;
+      for (const entry of parsed) {
+        if (!entry || typeof entry !== 'object') continue;
+        const draft = entry as {
+          accountId?: unknown;
+          clientId?: unknown;
+          pendingFiles?: Array<{ fileKey?: unknown }>;
+          previewFileKeys?: Record<string, unknown>;
+        };
+        if (typeof draft.accountId !== 'string' || !draft.accountId || typeof draft.clientId !== 'string' || !draft.clientId) continue;
+        if (Array.isArray(draft.pendingFiles)) {
+          for (const file of draft.pendingFiles) {
+            if (typeof file?.fileKey === 'string' && file.fileKey) {
+              retainedRejected.add(rejectedDraftFileUri(draft.accountId, draft.clientId, file.fileKey));
+            }
+          }
+        }
+        if (draft.previewFileKeys && typeof draft.previewFileKeys === 'object') {
+          for (const fileKey of Object.values(draft.previewFileKeys)) {
+            if (typeof fileKey === 'string' && fileKey) {
+              retainedRejected.add(rejectedDraftFileUri(draft.accountId, draft.clientId, fileKey));
+            }
+          }
+        }
+      }
+    }
+    const visitRejected = async (directory: string, depth: number): Promise<void> => {
+      const info = await FileSystem.getInfoAsync(directory);
+      if (!info.exists || !info.isDirectory) return;
+      for (const name of await FileSystem.readDirectoryAsync(directory)) {
+        if (!name || name === '.' || name === '..' || /[\\/]/.test(name)) continue;
+        const uri = directory + segment(name);
+        if (depth < 2) await visitRejected(uri + '/', depth + 1);
+        else if (!retainedRejected.has(uri) && !activeRejectedDraftFileCounts().has(uri)) {
+          await FileSystem.deleteAsync(uri, { idempotent: true });
+        }
+      }
+    };
+    await visitRejected(`${FileSystem.documentDirectory}rejected-draft-files/`, 0);
   })();
   runtime.__cindyOutboxFilesInitialized = pending;
   void pending.catch(() => {
@@ -164,4 +252,45 @@ export async function removeOutboxFiles(
   await FileSystem.deleteAsync(durableOutboxDirectory(record), {
     idempotent: true,
   });
+}
+
+function rejectedDraftDirectory(accountId: string, clientId: string): string {
+  if (!FileSystem.documentDirectory) throw new Error('OUTBOX_STORAGE_UNAVAILABLE');
+  return `${FileSystem.documentDirectory}rejected-draft-files/${segment(accountId)}/${segment(clientId)}/`;
+}
+
+export function isRejectedDraftFileUri(uri: string): boolean {
+  if (!FileSystem.documentDirectory) return false;
+  return uri.startsWith(`${FileSystem.documentDirectory}rejected-draft-files/`);
+}
+
+export function rejectedDraftFileUri(accountId: string, clientId: string, fileKey: string): string {
+  return rejectedDraftDirectory(accountId, clientId) + segment(fileKey);
+}
+
+export async function retainRejectedDraftFile(
+  accountId: string,
+  clientId: string,
+  fileKey: string,
+  uri: string,
+  size: number,
+): Promise<string> {
+  await initializeOutboxFiles();
+  const directory = rejectedDraftDirectory(accountId, clientId);
+  pendingDeleteRejectedDirs().delete(directory);
+  await FileSystem.makeDirectoryAsync(directory, { intermediates: true });
+  const target = rejectedDraftFileUri(accountId, clientId, fileKey);
+  await copyRetainedBytes(uri, target, size);
+  return target;
+}
+
+export async function removeRejectedDraftFiles(accountId: string, clientId: string): Promise<void> {
+  if (!FileSystem.documentDirectory) return;
+  const directory = rejectedDraftDirectory(accountId, clientId);
+  if (hasActiveRejectedFilesUnder(directory)) {
+    pendingDeleteRejectedDirs().add(directory);
+    return;
+  }
+  pendingDeleteRejectedDirs().delete(directory);
+  await FileSystem.deleteAsync(directory, { idempotent: true });
 }

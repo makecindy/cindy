@@ -64,10 +64,17 @@ import { useBotGroupRoster } from '@/session/useBotGroupRoster';
 import { botGroupRoute } from '@/session/botGroupNavigation';
 import { mobileDurableOutbox } from '@/session/mobileDurableOutbox';
 import { createDurableOutbox } from '@/session/durableOutbox';
-import { enqueueChatMessage } from '@/chat/chatOutbox';
+import { chatErrorCode, createChatOutboxDelivery, enqueueChatMessage } from '@/chat/chatOutbox';
 import { useChatOutboxDelivery } from '@/chat/useChatOutboxDelivery';
-import { createChatOutboxDelivery } from '@/chat/chatOutbox';
-import { createChatServerClient } from '@/chat/chatServerClient';
+import {
+  peekBotGroupRejectedDraft,
+  resetBotGroupRejectedDraftsForTest,
+} from '@/session/botGroupRejectedDrafts';
+import {
+  clearMobileBotGroupSlowmodeCooldown,
+  useMobileBotGroupSlowmodeCooldown,
+} from '@/session/botGroupSlowmode';
+import { chatRateLimitDeadline, createChatServerClient } from '@/chat/chatServerClient';
 import { forgetChatMessages } from '@/chat/chatMessageCache';
 import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { clearHistoryDisk } from '@/session/remoteHistoryDiskCache';
@@ -3257,5 +3264,553 @@ describe('foreground group send fast path, concurrency, and backoff', () => {
     h.focused = false;
     await render();
     await expect(chat.act('stop')).rejects.toThrow('OWNER_CHANGED');
+  });
+});
+
+describe('slowmode and topic-lock outbox classification, per-lane isolation, and draft withdrawal', () => {
+  beforeEach(() => {
+    resetBotGroupRejectedDraftsForTest();
+    clearMobileBotGroupSlowmodeCooldown();
+  });
+
+  function makeStorage() {
+    return {
+      getAllKeys: async () => [...h.disk.keys()],
+      getItem: async (key: string) => h.disk.get(key) ?? null,
+      setItem: async (key: string, value: string) => { h.disk.set(key, value); },
+      removeItem: async (key: string) => { h.disk.delete(key); },
+    };
+  }
+
+  it('extracts structured ApiError.code and falls back to message codes only for generic wrappers', () => {
+    expect(chatErrorCode(new ApiError('SLOWMODE_LIMITED', 429, 'Slow down'))).toBe('SLOWMODE_LIMITED');
+    expect(chatErrorCode(new ApiError('HTTP_429', 429, '[HTTP_429] SLOWMODE_LIMITED'))).toBe('SLOWMODE_LIMITED');
+    expect(chatErrorCode(new ApiError('HTTP_429', 429, 'HTTP 429: SLOWMODE_LIMITED'))).toBe('SLOWMODE_LIMITED');
+    expect(chatRateLimitDeadline(new ApiError('HTTP_429', 429, '[HTTP_429] SLOWMODE_LIMITED'))).toBeUndefined();
+    expect(chatRateLimitDeadline(new ApiError('RATE_LIMITED', 429, 'Too many requests'))).toBeTypeOf('number');
+    expect(chatErrorCode(new ApiError('TOPIC_LOCKED', 409, 'Topic locked'))).toBe('TOPIC_LOCKED');
+    expect(chatErrorCode(new ApiError('TOPIC_POST_FORBIDDEN', 403, 'Managers only'))).toBe('TOPIC_POST_FORBIDDEN');
+    expect(chatErrorCode(new ApiError('INVALID_PARAMS', 400, '[INVALID_PARAMS] MENTION_UNAVAILABLE'))).toBe('MENTION_UNAVAILABLE');
+    expect(chatErrorCode(new ApiError('HTTP_400', 400, 'QUOTE_UNAVAILABLE'))).toBe('QUOTE_UNAVAILABLE');
+    expect(chatErrorCode(new ApiError('HTTP_403', 403, 'Forbidden'))).toBe('HTTP_403');
+    expect(chatErrorCode(new ApiError('NOT_MEMBER', 403, 'Not a member'))).toBe('NOT_MEMBER');
+    expect(chatErrorCode(new ApiError('CONVERSATION_NOT_FOUND', 404, 'Not found'))).toBe('CONVERSATION_NOT_FOUND');
+    expect(chatErrorCode(new Error('lost response'))).toBe('CHAT_SEND_FAILED');
+  });
+
+  it('classifies HTTP 429 SLOWMODE_LIMITED by ApiError.code without backoff, records untitled topic_post scope, and withdraws into rejected draft store', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-15T01:00:00Z'));
+    const account = getMobileAuthOwner().accountKey;
+    const store = createDurableOutbox(makeStorage());
+    await store.activate(account);
+    await cacheChatMessages(id, {
+      version: 1,
+      page: {
+        snapshot: {
+          room: { ...room, response_mode: 'all' as const, speaking_mode: 'auto' as const, chat_mode: 'topic' as const },
+          members: [],
+          messages: [],
+          cursor: '1',
+        },
+        messages: [],
+        before: null,
+      },
+      self,
+      actors: [],
+    }, false);
+    const onRetryScheduled = vi.fn();
+    const onWithdrawn = vi.fn();
+    const accessLost = vi.fn(async () => {});
+    const client = {
+      personalList: { hidden: () => false },
+      syncListState: async () => {},
+      members: async () => [],
+      me: async () => self,
+      actors: async () => [],
+      send: vi.fn(async (_room, input, durable) => {
+        await durable.save(durable.body ?? { operationId: input.clientId, content: [], mentions: [] });
+        throw new ApiError('SLOWMODE_LIMITED', 429, 'Slow down', { retryAfterMs: 20_000 });
+      }),
+      load: async () => ({ snapshot: { room, members: [], messages: [], cursor: '1' }, messages: [], before: null }),
+    } as any;
+    const runner = createChatOutboxDelivery({
+      store,
+      client,
+      current: () => true,
+      canRun: () => true,
+      accessLost,
+      respectBackoff: true,
+      onRetryScheduled,
+      onWithdrawn,
+    });
+    const readyAttachment = {
+      id: 'media-1',
+      name: 'note.png',
+      ext: '.png',
+      path: 'chat-media://media-1',
+      size: 120,
+      mimeType: 'image/png',
+      category: 'image' as const,
+    };
+    const quote = {
+      messageId: '00000000-0000-4000-8000-000000000099',
+      authorName: 'Leo',
+      authorKind: 'user' as const,
+      excerpt: 'Original post',
+      attachmentCount: 0,
+      attachmentName: null,
+      sequence: 1,
+    };
+    await enqueueChatMessage(
+      store,
+      account,
+      id,
+      {
+        clientId: 'slowmode-topic-1',
+        text: 'Untitled topic post',
+        mentions: { all: false, botIds: [] },
+        attachments: [readyAttachment],
+      },
+      0,
+      quote,
+      undefined,
+      {
+        draft: {
+          text: 'Untitled topic post ',
+          topicComposerOpen: true,
+          previews: { 'media-1': 'file:///stage/note.png' },
+        },
+      },
+    );
+
+    await runner.run();
+
+    expect(onRetryScheduled).not.toHaveBeenCalled();
+    expect(accessLost).not.toHaveBeenCalled();
+    expect(store.getSnapshot()).toEqual([]);
+    expect(onWithdrawn).toHaveBeenCalledWith(id, expect.objectContaining({ item: expect.objectContaining({ clientId: 'slowmode-topic-1' }) }), 'SLOWMODE_LIMITED');
+
+    const recovered = peekBotGroupRejectedDraft(account, id);
+    expect(recovered).toMatchObject({
+      clientId: 'slowmode-topic-1',
+      accountId: account,
+      roomId: id,
+      reason: 'SLOWMODE_LIMITED',
+      text: 'Untitled topic post ',
+      topicComposerOpen: true,
+      quote,
+      attachments: [readyAttachment],
+      previews: { 'media-1': 'file:///stage/note.png' },
+    });
+
+    let topicCooldown = { remainingMs: 0, remainingSeconds: 0, active: false };
+    let messageCooldown = { remainingMs: 0, remainingSeconds: 0, active: false };
+    function CooldownProbe() {
+      topicCooldown = useMobileBotGroupSlowmodeCooldown({ groupId: id, scope: 'topic_post', intervalSeconds: 0 });
+      messageCooldown = useMobileBotGroupSlowmodeCooldown({ groupId: id, scope: 'message', intervalSeconds: 0 });
+      return null;
+    }
+    await render(CooldownProbe);
+    expect(topicCooldown.active).toBe(true);
+    expect(topicCooldown.remainingSeconds).toBe(20);
+    expect(messageCooldown.active).toBe(false);
+    vi.useRealTimers();
+  });
+
+  it.each([
+    ['ALL_HUMANS_MENTION_FORBIDDEN', 403, false],
+    ['ALL_BOTS_MENTION_DISABLED', 403, false],
+    ['TOPIC_LOCK_FORBIDDEN', 403, false],
+    ['TOPIC_ROOT_DELETED', 404, false],
+    ['QUOTE_UNAVAILABLE', 404, false],
+    ['MENTION_UNAVAILABLE', 400, false],
+    ['ATTACHMENT_UNAVAILABLE', 404, false],
+    ['MEDIA_NOT_FOUND', 404, false],
+    ['NOT_MEMBER', 403, true],
+    ['CONVERSATION_NOT_FOUND', 404, true],
+    ['HTTP_403', 403, true],
+    ['HTTP_404', 404, true],
+  ] as const)('protects room access on operation refusal %s (%i) while revoking on access loss (%s)', async (code, status, shouldLose) => {
+    const account = getMobileAuthOwner().accountKey;
+    const store = createDurableOutbox(makeStorage());
+    await store.activate(account);
+    const accessLost = vi.fn(async () => {});
+    const client = {
+      personalList: { hidden: () => false },
+      syncListState: async () => {},
+      members: async () => [],
+      me: async () => self,
+      actors: async () => [],
+      send: vi.fn(async () => { throw new ApiError(code, status, 'server refusal'); }),
+      load: async () => ({ snapshot: { room, members: [], messages: [], cursor: '1' }, messages: [], before: null }),
+    } as any;
+    const runner = createChatOutboxDelivery({ store, client, current: () => true, canRun: () => true, accessLost });
+    await enqueueChatMessage(store, account, id, { clientId: `op-${code}`, text: 'hello', mentions: { all: false, botIds: [] } }, 0);
+    await runner.run();
+    expect(accessLost).toHaveBeenCalledTimes(shouldLose ? 1 : 0);
+    expect(store.getSnapshot()[0]).toMatchObject({ state: 'failed', error: code });
+    expect(Boolean(store.getSnapshot()[0]?.suspended)).toBe(shouldLose);
+  });
+
+  it('isolates failed rows per thread lane while preserving same-lane FIFO and continuing after withdrawn TOPIC_LOCKED', async () => {
+    const account = getMobileAuthOwner().accountKey;
+    const store = createDurableOutbox(makeStorage());
+    await store.activate(account);
+    const threadA = '00000000-0000-4000-8000-000000000901';
+    const threadB = '00000000-0000-4000-8000-000000000902';
+    const threadLocked = '00000000-0000-4000-8000-000000000903';
+    const sent: string[] = [];
+    const client = {
+      personalList: { hidden: () => false },
+      syncListState: async () => {},
+      members: async () => [],
+      me: async () => self,
+      actors: async () => [],
+      send: vi.fn(async (_room, input, durable) => {
+        await durable.save(durable.body ?? { operationId: input.clientId, content: [], mentions: [] });
+        sent.push(input.clientId);
+        if (input.clientId === 'a-1') throw new ApiError('MENTION_UNAVAILABLE', 400, 'invalid mention');
+        if (input.clientId === 'locked-1') throw new ApiError('TOPIC_LOCKED', 409, 'Topic locked');
+        return { id: `00000000-0000-4000-8000-00000000100${sent.length}` };
+      }),
+      load: async () => ({ snapshot: { room, members: [], messages: [], cursor: '1' }, messages: [], before: null }),
+    } as any;
+    const runner = createChatOutboxDelivery({ store, client, current: () => true, canRun: () => true, accessLost: async () => {} });
+
+    await enqueueChatMessage(store, account, id, { clientId: 'a-1', text: 'A1', threadRootId: threadA, mentions: { all: false, botIds: [] } }, 0);
+    await enqueueChatMessage(store, account, id, { clientId: 'a-2', text: 'A2', threadRootId: threadA, mentions: { all: false, botIds: [] } }, 1);
+    await enqueueChatMessage(store, account, id, { clientId: 'locked-1', text: 'Locked reply', threadRootId: threadLocked, mentions: { all: false, botIds: [] } }, 2);
+    await enqueueChatMessage(store, account, id, { clientId: 'b-1', text: 'B1', threadRootId: threadB, mentions: { all: false, botIds: [] } }, 3);
+    await enqueueChatMessage(store, account, id, { clientId: 'main-1', text: 'Main1', mentions: { all: false, botIds: [] } }, 4);
+
+    await runner.send(false);
+
+    expect(sent).toEqual(['a-1', 'locked-1', 'b-1', 'main-1']);
+    expect(store.getSnapshot().find(row => row.item.clientId === 'a-1')).toMatchObject({ state: 'failed', error: 'MENTION_UNAVAILABLE' });
+    expect(store.getSnapshot().find(row => row.item.clientId === 'a-2')).toMatchObject({ state: 'queued' });
+    expect(store.getSnapshot().find(row => row.item.clientId === 'locked-1')).toBeUndefined();
+    expect(peekBotGroupRejectedDraft(account, id, threadLocked)).toMatchObject({
+      clientId: 'locked-1',
+      reason: 'TOPIC_LOCKED',
+      text: 'Locked reply',
+    });
+  });
+
+  it('copies un-uploaded outbox files into composer stage before removing withdrawn row and never withdraws previouslyStarted rows', async () => {
+    const account = getMobileAuthOwner().accountKey;
+    const store = createDurableOutbox(makeStorage());
+    await store.activate(account);
+    const fsLegacy = await import('expo-file-system/legacy');
+    vi.mocked(fsLegacy.copyAsync).mockClear();
+    vi.mocked(fsLegacy.deleteAsync).mockClear();
+
+    const pendingItem = buildOutboxItem({
+      clientId: 'upload-refused',
+      sessionId: id,
+      text: 'With pending file',
+      permissionModeAtSend: 'default',
+      readyAttachments: [],
+      claimedUploads: [{ localId: 'loc-1', failed: false, kind: 'image', previewUri: 'file:///tmp/pic.png', name: 'pic.png' }],
+    });
+    const uploadMeta = {
+      slot: 0,
+      fileName: 'slot-0-abc.png',
+      name: 'pic.png',
+      mimeType: 'image/png',
+      kind: 'image' as const,
+      size: 42,
+    };
+    const client = {
+      personalList: { hidden: () => false },
+      syncListState: async () => {},
+      members: async () => [],
+      me: async () => self,
+      actors: async () => [],
+      send: vi.fn(async () => { throw new ApiError('TOPIC_LOCKED', 409, 'Locked'); }),
+      load: async () => ({ snapshot: { room, members: [], messages: [], cursor: '1' }, messages: [], before: null }),
+    } as any;
+    const upload = vi.fn(async () => { throw new ApiError('TOPIC_LOCKED', 409, 'Locked during upload'); });
+    const runner = createChatOutboxDelivery({ store, client, upload, current: () => true, canRun: () => true, accessLost: async () => {} });
+
+    await enqueueChatMessage(
+      store,
+      account,
+      id,
+      { clientId: 'upload-refused', text: 'With pending file', threadRootId: self, mentions: { all: false, botIds: [] } },
+      0,
+      undefined,
+      undefined,
+      { uploads: [uploadMeta], item: pendingItem },
+    );
+    await runner.send(false);
+
+    expect(store.getSnapshot()).toEqual([]);
+    expect(fsLegacy.copyAsync).toHaveBeenCalledWith(expect.objectContaining({
+      from: expect.stringContaining('message-outbox/'),
+      to: expect.stringContaining('rejected-draft-files/'),
+    }));
+    expect(peekBotGroupRejectedDraft(account, id, self)).toMatchObject({
+      clientId: 'upload-refused',
+      reason: 'TOPIC_LOCKED',
+      pendingFiles: [expect.objectContaining({
+        fileKey: 'pending-0-slot-0-abc.png',
+        name: 'pic.png',
+        kind: 'image',
+        size: 42,
+        slot: 0,
+      })],
+    });
+
+    const uncertainRow = await enqueueChatMessage(
+      store,
+      account,
+      id,
+      { clientId: 'already-started', text: 'Uncertain send', threadRootId: self, mentions: { all: false, botIds: [] } },
+      1,
+    );
+    await store.update(uncertainRow, { enqueueStarted: true });
+    await runner.send(false);
+
+    expect(store.getSnapshot()).toHaveLength(1);
+    expect(store.getSnapshot()[0]).toMatchObject({
+      item: expect.objectContaining({ clientId: 'already-started' }),
+      state: 'failed',
+      enqueueStarted: true,
+      error: 'TOPIC_LOCKED',
+    });
+    expect(peekBotGroupRejectedDraft(account, id, self)?.clientId).toBe('upload-refused');
+  });
+
+  it('aborts withdrawal when pending file retention fails and rolls back draft when outbox removal fails', async () => {
+    const account = getMobileAuthOwner().accountKey;
+    const store = createDurableOutbox(makeStorage());
+    await store.activate(account);
+    const fsLegacy = await import('expo-file-system/legacy');
+    vi.mocked(fsLegacy.copyAsync).mockRejectedValueOnce(new Error('ENOSPC'));
+    vi.mocked(fsLegacy.deleteAsync).mockClear();
+
+    const uploadItem = buildOutboxItem({
+      clientId: 'copy-fail-1',
+      sessionId: id,
+      text: '',
+      permissionModeAtSend: 'default',
+      readyAttachments: [],
+      claimedUploads: [{ localId: 'loc-fail', failed: false, kind: 'image', previewUri: 'file:///tmp/big.png', name: 'big.png' }],
+    });
+    const client = {
+      personalList: { hidden: () => false },
+      syncListState: async () => {},
+      members: async () => [],
+      me: async () => self,
+      actors: async () => [],
+      send: vi.fn(async () => { throw new ApiError('TOPIC_LOCKED', 409, 'Locked'); }),
+      load: async () => ({ snapshot: { room, members: [], messages: [], cursor: '1' }, messages: [], before: null }),
+    } as any;
+    const upload = vi.fn(async () => { throw new ApiError('TOPIC_LOCKED', 409, 'Locked'); });
+    const runner = createChatOutboxDelivery({ store, client, upload, current: () => true, canRun: () => true, accessLost: async () => {} });
+
+    await enqueueChatMessage(
+      store,
+      account,
+      id,
+      { clientId: 'copy-fail-1', text: '', threadRootId: self, mentions: { all: false, botIds: [] } },
+      0,
+      undefined,
+      undefined,
+      {
+        uploads: [{ slot: 0, fileName: 'slot-0-big.png', name: 'big.png', mimeType: 'image/png', kind: 'image', size: 42 }],
+        item: uploadItem,
+      },
+    );
+    await runner.send(false);
+
+    expect(store.getSnapshot()).toHaveLength(1);
+    expect(store.getSnapshot()[0]).toMatchObject({ state: 'failed', error: 'TOPIC_LOCKED' });
+    expect(peekBotGroupRejectedDraft(account, id, self)).toBeNull();
+    expect(fsLegacy.deleteAsync).not.toHaveBeenCalledWith(expect.stringContaining('message-outbox/'), expect.anything());
+
+    const removeFailThread = '00000000-0000-4000-8000-000000000999';
+    const removeSpy = vi.spyOn(store, 'remove').mockRejectedValueOnce(new Error('DISK_WRITE_FAILED'));
+    await enqueueChatMessage(
+      store,
+      account,
+      id,
+      { clientId: 'remove-fail-1', text: 'Should roll back draft', threadRootId: removeFailThread, mentions: { all: false, botIds: [] } },
+      1,
+    );
+    await runner.send(false);
+    removeSpy.mockRestore();
+
+    expect(store.getSnapshot().find(row => row.item.clientId === 'remove-fail-1')).toMatchObject({ state: 'failed', error: 'TOPIC_LOCKED' });
+    expect(peekBotGroupRejectedDraft(account, id, removeFailThread)).toBeNull();
+
+    const retryThread = '00000000-0000-4000-8000-000000000998';
+    const retryStore = createDurableOutbox(makeStorage());
+    await retryStore.activate(account);
+    const retryItem = buildOutboxItem({
+      clientId: 'retry-after-crash',
+      sessionId: id,
+      text: 'Retry upload',
+      permissionModeAtSend: 'default',
+      readyAttachments: [],
+      claimedUploads: [{ localId: 'loc-retry', failed: false, kind: 'image', previewUri: 'file:///tmp/retry.png', name: 'retry.png' }],
+    });
+    await enqueueChatMessage(
+      retryStore,
+      account,
+      id,
+      { clientId: 'retry-after-crash', text: 'Retry upload', threadRootId: retryThread, mentions: { all: false, botIds: [] } },
+      0,
+      undefined,
+      undefined,
+      {
+        uploads: [{ slot: 0, fileName: 'slot-0-retry.png', name: 'retry.png', mimeType: 'image/png', kind: 'image', size: 42 }],
+        item: retryItem,
+      },
+    );
+    const { saveBotGroupRejectedDraft } = await import('@/session/botGroupRejectedDrafts');
+    await saveBotGroupRejectedDraft({
+      clientId: 'retry-after-crash',
+      accountId: account,
+      roomId: id,
+      threadRootId: retryThread,
+      reason: 'TOPIC_LOCKED',
+      text: 'Retry upload',
+      attachments: [],
+      createdAt: 1000,
+    }, { deferPublish: true });
+    resetBotGroupRejectedDraftsForTest();
+
+    const fsOrder: string[] = [];
+    vi.mocked(fsLegacy.deleteAsync).mockImplementation(async (uri: string) => {
+      fsOrder.push(`delete:${uri}`);
+    });
+    vi.mocked(fsLegacy.copyAsync).mockImplementation(async (opts: { from: string; to: string }) => {
+      fsOrder.push(`copy:${opts.to}`);
+    });
+    const retryRunner = createChatOutboxDelivery({ store: retryStore, client, upload, current: () => true, canRun: () => true, accessLost: async () => {} });
+    await retryRunner.send(false);
+
+    const staleDeleteIdx = fsOrder.findIndex((entry) => entry.startsWith('delete:') && entry.includes('rejected-draft-files/') && entry.includes('retry-after-crash'));
+    const retryCopyIdx = fsOrder.findIndex((entry) => entry.startsWith('copy:') && entry.includes('rejected-draft-files/') && entry.includes('retry-after-crash'));
+    expect(staleDeleteIdx).toBeGreaterThanOrEqual(0);
+    expect(retryCopyIdx).toBeGreaterThan(staleDeleteIdx);
+    expect(fsOrder.slice(retryCopyIdx + 1).some((entry) => entry.startsWith('delete:') && entry.includes('rejected-draft-files/'))).toBe(false);
+    expect(peekBotGroupRejectedDraft(account, id, retryThread)).toMatchObject({
+      clientId: 'retry-after-crash',
+      pendingFiles: [expect.objectContaining({ fileKey: 'pending-0-slot-0-retry.png' })],
+    });
+
+    const deliveredThread = '00000000-0000-4000-8000-000000000997';
+    const deliveredStore = createDurableOutbox(makeStorage());
+    await deliveredStore.activate(account);
+    const deliveredRow = await enqueueChatMessage(
+      deliveredStore,
+      account,
+      id,
+      { clientId: 'delivered-after-crash', text: 'Already delivered', threadRootId: deliveredThread, mentions: { all: false, botIds: [] } },
+      0,
+    );
+    await saveBotGroupRejectedDraft({
+      clientId: 'delivered-after-crash',
+      accountId: account,
+      roomId: id,
+      threadRootId: deliveredThread,
+      reason: 'SLOWMODE_LIMITED',
+      text: 'Already delivered',
+      attachments: [],
+      createdAt: 1000,
+    }, { deferPublish: true });
+    resetBotGroupRejectedDraftsForTest();
+    const postedMsg = {
+      id: '00000000-0000-4000-8000-000000000777',
+      seq: '5',
+      revision: 1,
+      authorId: self,
+      author: { kind: 'human', name: 'Me' },
+      createdAt: '2026-01-01T00:00:00.000Z',
+      deleted: false,
+      threadRootId: deliveredThread,
+      mentions: [],
+      content: [{ type: 'text', text: 'Already delivered' }],
+    };
+    const deliveringClient = {
+      ...client,
+      send: vi.fn(async () => postedMsg),
+      load: async () => ({ snapshot: { room, members: [], messages: [postedMsg], cursor: '5' }, messages: [postedMsg], before: null }),
+    } as any;
+    const deliveredRunner = createChatOutboxDelivery({ store: deliveredStore, client: deliveringClient, current: () => true, canRun: () => true, accessLost: async () => {} });
+    await deliveredRunner.send(false);
+    const settledRow = deliveredStore.getSnapshot()[0];
+    if (settledRow) await deliveredStore.remove(settledRow);
+    const { hydrateBotGroupRejectedDrafts } = await import('@/session/botGroupRejectedDrafts');
+    await hydrateBotGroupRejectedDrafts(account, id, deliveredThread);
+    expect(peekBotGroupRejectedDraft(account, id, deliveredThread)).toBeNull();
+  });
+
+  it('reloads active room state immediately when outbox withdraws a TOPIC_LOCKED reply', async () => {
+    const rootId = '00000000-0000-4000-8000-000000000950';
+    let locked = false;
+    const members = [
+      { id: self, kind: 'human', state: 'joined', name: 'Me', ownerActorId: self, ownerName: '', role: 'member', avatar: null },
+    ];
+    const makeRoot = () => ({
+      id: rootId,
+      seq: '1',
+      revision: locked ? 2 : 1,
+      authorId: self,
+      author: { kind: 'human', name: 'Me' },
+      content: [{ type: 'text', text: 'Topic root' }],
+      createdAt: '2026-10-09',
+      deleted: false,
+      threadRootId: null,
+      locked,
+    });
+    h.auth.apiFetch.mockImplementation(async (path: string, options: any) => {
+      options.assertCurrent();
+      if (path === '/v1/me') return { actor: { id: self, kind: 'human' }, capabilities: { groupTopicLock: 1 } };
+      if (path === '/v1/actors') return [];
+      if (path.endsWith('/snapshot')) return { room: { ...room, chat_mode: 'topic' }, members, messages: [makeRoot()], cursor: locked ? '2' : '1' };
+      if (path.startsWith('/v1/changes?')) {
+        return {
+          head: locked ? '2' : '1',
+          cursor: locked ? '2' : '1',
+          changes: locked ? [{ type: 'message.updated', entityId: rootId, data: { message: makeRoot() } }] : [],
+          hasMore: false,
+        };
+      }
+      if (path.endsWith(`/messages/${rootId}`)) return makeRoot();
+      if (path.includes('/messages?')) return [];
+      if (path.endsWith('/messages') && options.method === 'POST') {
+        locked = true;
+        throw new ApiError('TOPIC_LOCKED', 409, 'Topic locked');
+      }
+      return [];
+    });
+    function LiveDeliveryProbe() {
+      useChatOutboxDelivery(getMobileAuthOwner().accountKey);
+      chat = useBotGroupChat(host, id, rootId);
+      return null;
+    }
+    await render(LiveDeliveryProbe);
+    expect(chat.state.kind === 'ready' && Boolean(chat.state.group.messages[0]?.locked)).toBe(false);
+
+    await act(async () => {
+      await chat.act('send', {
+        clientId: 'race-locked-reply',
+        text: 'Late reply',
+        mentions: { all: false, botIds: [] },
+      });
+      for (let tick = 0; tick < 30; tick++) await Promise.resolve();
+    });
+
+    expect(mobileDurableOutbox.getSnapshot()).toEqual([]);
+    expect(peekBotGroupRejectedDraft(getMobileAuthOwner().accountKey, id, rootId)).toMatchObject({
+      clientId: 'race-locked-reply',
+      reason: 'TOPIC_LOCKED',
+      text: 'Late reply',
+    });
+    expect(chat.state.kind === 'ready' && chat.state.group.messages[0]?.locked).toBe(true);
   });
 });

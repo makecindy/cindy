@@ -4,7 +4,7 @@ import type {
   DurableUpload,
 } from "../session/durableOutbox";
 import { buildMobileRemoteFileAttachment, buildMobileUploadedAttachment } from '../session/attachments';
-import { createDurableOutbox } from '../session/durableOutbox';
+import { BOT_GROUP_REJECTED_DRAFTS_PREFIX, createDurableOutbox } from '../session/durableOutbox';
 import { enqueueChatMessage } from '../chat/chatOutbox';
 const fs = vi.hoisted(() => ({
   ledger: new Map<string, string>(),
@@ -37,7 +37,11 @@ vi.mock('expo-file-system', () => ({ Directory: class {
 } }));
 import {
   durableOutboxDirectory,
+  acquireRejectedDraftFile,
   durableOutboxUploadUri,
+  rejectedDraftFileUri,
+  releaseRejectedDraftFile,
+  removeRejectedDraftFiles,
   retainOutboxFile,
   retainComposerAttachmentFile,
   removeRetainedOutboxFiles,
@@ -62,6 +66,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   delete (globalThis as { __cindyOutboxStageInitialized?: boolean }).__cindyOutboxStageInitialized;
   delete (globalThis as { __cindyOutboxFilesInitialized?: Promise<void> }).__cindyOutboxFilesInitialized;
+  delete (globalThis as { __cindyActiveRejectedDraftFiles?: Map<string, number> }).__cindyActiveRejectedDraftFiles;
+  delete (globalThis as { __cindyPendingDeleteRejectedDirs?: Set<string> }).__cindyPendingDeleteRejectedDirs;
   fs.ledger.clear();
   fs.directories.clear();
   fs.readDirectoryAsync.mockImplementation(async (uri) => fs.directories.get(uri) ?? []);
@@ -290,5 +296,48 @@ describe("outbox-owned attachment bytes", () => {
         fileName: "../other/file.jpg",
       } as DurableUpload),
     ).toThrow("OUTBOX_FILE_INVALID");
+  });
+  it("preserves referenced rejected-draft files with dots across startup GC and deletes unreferenced orphans", async () => {
+    fs.ledger.set(
+      `${BOT_GROUP_REJECTED_DRAFTS_PREFIX}acct/room/main`,
+      JSON.stringify([{
+        clientId: "c-keep",
+        accountId: "acct",
+        roomId: "room",
+        reason: "TOPIC_LOCKED",
+        text: "Draft",
+        attachments: [],
+        pendingFiles: [{ fileKey: "pending-0-slot-0.png", name: "photo.png", kind: "image", size: 123 }],
+        createdAt: 1000,
+      }]),
+    );
+    fs.directories.set("file:///sandbox/Documents/rejected-draft-files/", ["acct"]);
+    fs.directories.set("file:///sandbox/Documents/rejected-draft-files/acct/", ["c-keep", "c-orphan"]);
+    fs.directories.set("file:///sandbox/Documents/rejected-draft-files/acct/c-keep/", ["pending-0-slot-0.png", "stale.png"]);
+    fs.directories.set("file:///sandbox/Documents/rejected-draft-files/acct/c-orphan/", ["orphan.png"]);
+    fs.getInfoAsync.mockImplementation(async (uri: string) => ({
+      exists: fs.directories.has(uri),
+      isDirectory: fs.directories.has(uri),
+      size: 0,
+    }));
+
+    await initializeOutboxFiles();
+
+    const keptUri = rejectedDraftFileUri("acct", "c-keep", "pending-0-slot-0.png");
+    expect(fs.deleteAsync).not.toHaveBeenCalledWith(keptUri, expect.anything());
+    expect(fs.deleteAsync).toHaveBeenCalledWith(rejectedDraftFileUri("acct", "c-keep", "stale.png"), { idempotent: true });
+    expect(fs.deleteAsync).toHaveBeenCalledWith(rejectedDraftFileUri("acct", "c-orphan", "orphan.png"), { idempotent: true });
+  });
+  it("defers rejected-draft directory deletion until active file handles release", async () => {
+    const activeUri = rejectedDraftFileUri("acct", "c-active", "pending-0.png");
+    acquireRejectedDraftFile(activeUri);
+    await removeRejectedDraftFiles("acct", "c-active");
+    expect(fs.deleteAsync).not.toHaveBeenCalled();
+
+    releaseRejectedDraftFile(activeUri);
+    expect(fs.deleteAsync).toHaveBeenCalledWith(
+      "file:///sandbox/Documents/rejected-draft-files/acct/c-active/",
+      { idempotent: true },
+    );
   });
 });
