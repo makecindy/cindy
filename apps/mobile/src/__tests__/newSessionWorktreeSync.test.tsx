@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, createElement } from 'react';
+import { remoteWorktreeProjectKey, type WorktreeMode } from '@cindy/maker-shared/worktree-paths';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
@@ -102,6 +103,62 @@ function mount(remembered?: boolean, allowDeferred = false) {
     },
   };
 }
+
+function mountSubdirectory(defaultEnabled: boolean) {
+  const h = mount(defaultEnabled, true);
+  const input: NewSessionWorktreeSyncInput = h.bindings;
+  const modes: Record<string, WorktreeMode> = {};
+  input.worktreeModeByProject = modes;
+  input.saveProjectWorktreeMode = (key, mode) => { modes[key] = mode; };
+  input.draft.workingDir = '/repo/src';
+  input.worktreeBranchTargetRef.current = { deviceId: h.deviceId, workingDir: input.draft.workingDir };
+  const eligible = input.worktreeEligibility;
+  const probe = (result: NewSessionWorktreeEligibility) => {
+    input.worktreeEligibility = result;
+    input.worktreeEligibilityRef.current = result;
+    h.render();
+  };
+  h.render();
+  return { h, input, modes, eligible, probe };
+}
+
+it.each(['before', 'during'] as const)('keeps a subdirectory on the main checkout when disabled %s a reconnect', timing => {
+  const { h, input, modes, eligible, probe } = mountSubdirectory(true);
+  const disable = () => {
+    expect(h.state.worktreeToggleDisabled).toBe(false);
+    act(() => h.state.toggleWorktree());
+    h.render();
+    expect(h.state.worktreeEnabled).toBe(false);
+  };
+  if (timing === 'before') disable();
+  input.connectionEpoch += 1;
+  probe({ status: 'probing' });
+  if (timing === 'during') disable();
+  expect(h.state.create()).toMatchObject({ enabled: false, eligibility: { status: 'probing' } });
+  probe(eligible);
+  expect(h.state.worktreeEnabled).toBe(false);
+  expect(h.state.createGoalSession()?.enabled).toBe(false);
+  expect(modes).toEqual({ [remoteWorktreeProjectKey(h.deviceId, '/repo')!]: 'main' });
+  expect(h.bindings.maker.applyNewMakerWorktreePref).not.toHaveBeenCalled();
+});
+
+it('does not enable a worktree from the previous repository while detection is pending', () => {
+  const { h, probe } = mountSubdirectory(false);
+  act(() => h.state.selectWorktreeMode(true));
+  h.render();
+  expect(h.state.worktreeOnDemand).toBe(true);
+  probe({ status: 'recovering' });
+  expect(h.state.worktreeEnabled).toBe(false);
+});
+
+it('uses the default after moving to another directory while detection is pending', () => {
+  const { h, input, probe } = mountSubdirectory(true);
+  act(() => h.state.toggleWorktree());
+  input.draft.workingDir = '/other/src';
+  input.worktreeBranchTargetRef.current = { deviceId: h.deviceId, workingDir: input.draft.workingDir };
+  probe({ status: 'probing' });
+  expect(h.state.worktreeEnabled).toBe(true);
+});
 
 it('captures deferred worktree creation over an online link without using the temporary branch', () => {
   const harness = mount(true, true);
