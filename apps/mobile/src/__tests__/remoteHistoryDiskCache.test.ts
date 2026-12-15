@@ -334,6 +334,7 @@ describe('persistent history integration', () => {
   });
 
   it('skips background disk flush on resume transition background -> inactive -> active', async () => {
+    vi.useFakeTimers();
     setMobileAuthOwner('resume-no-flush');
     const beginWork = vi.fn(async () => ({ budgetMs: 10_000, end: vi.fn() }));
     const extraFlushed = vi.fn();
@@ -341,18 +342,20 @@ describe('persistent history integration', () => {
     const stop = startHistoryDiskBackgroundFlush({ beginWork });
     try {
       for (const listener of [...appState]) listener('background');
-      await vi.waitFor(() => expect(extraFlushed).toHaveBeenCalledTimes(1));
+      await vi.advanceTimersByTimeAsync(10);
+      expect(extraFlushed).toHaveBeenCalledTimes(1);
       extraFlushed.mockClear();
       beginWork.mockClear();
       for (const listener of [...appState]) listener('inactive');
-      await new Promise((resolve) => setTimeout(resolve, 25));
+      await vi.advanceTimersByTimeAsync(50);
       for (const listener of [...appState]) listener('active');
-      await new Promise((resolve) => setTimeout(resolve, 25));
+      await vi.advanceTimersByTimeAsync(50);
       expect(extraFlushed).not.toHaveBeenCalled();
       expect(beginWork).not.toHaveBeenCalled();
     } finally {
       unregisterExtra();
       stop();
+      vi.useRealTimers();
     }
   });
 

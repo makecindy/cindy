@@ -2120,7 +2120,7 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
         await vi.advanceTimersByTimeAsync(20);
         expect(initiator.isActive('peer-stable')).toBe(true);
 
-        initiator.setDirectPreferred(true);
+        initiator.setDirectPreferred('peer-stable', true);
         expect(initiator.isActive('peer-stable')).toBe(true);
 
         clock += 2_000;
