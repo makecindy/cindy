@@ -143,11 +143,15 @@ export function ProjectSettingsDialog({
   const nameEdited = useRef(!!project.displayName.trim());
   const [repositoryUrl, setRepositoryUrl] = useState('');
   const [shallowClone, setShallowClone] = useState(false);
+  const [importParent, setImportParent] = useState<string>();
+  const [previewRevision, refreshPreview] = useState(0);
+  const [importPreview, setImportPreview] = useState<{ key: string; path: string }>();
   const [source, setSource] = useState<'local' | 'repository'>('local');
   const repositoryExpanded = source === 'repository';
   const chooseSource = (next: 'local' | 'repository') => {
     if (next === source) return;
     setSource(next);
+    setImportParent(undefined);
     setRepositoryUrl('');
     setShallowClone(false);
     setDirectory('');
@@ -168,13 +172,19 @@ export function ProjectSettingsDialog({
     setConflict(null);
     return () => { formEpoch.current++; };
   }, [project.deviceLinkDeviceId, name, directory, source, snapshot?.creationRoot, snapshot?.ownerStamp?.ownerGeneration]);
-  const directoryPreview = automaticDirectory
+  const importName = name || parseProjectRepository(repositoryUrl)?.name || 'Project';
+  const importRoot = importParent ?? snapshot?.creationRoot;
+  const localImport = repositoryExpanded && automaticDirectory && !!snapshot?.creationRootSource &&
+    !project.deviceLinkDeviceId && !isBrowserHostClient;
+  const previewKey = JSON.stringify([importRoot, importParent, importName, previewRevision]);
+  const verifiedPreview = localImport && importPreview?.key === previewKey ? importPreview.path : undefined;
+  const directoryPreview = verifiedPreview ?? (automaticDirectory
     ? projectCreationDirectoryPreview(
-        snapshot?.creationRoot,
+        repositoryExpanded ? importRoot : snapshot?.creationRoot,
         snapshot?.platform,
         name || parseProjectRepository(repositoryUrl)?.name || 'Project',
       )
-    : directory;
+    : directory);
   const changeRepository = (value: string) => {
     const previous = parseProjectRepository(repositoryUrl);
     const next = parseProjectRepository(value);
@@ -259,6 +269,23 @@ export function ProjectSettingsDialog({
   const lock = useRef(false);
   const file = useRef<HTMLInputElement>(null);
   const [owner] = useState(getDataOwnerGeneration);
+  useEffect(() => {
+    if (!localImport) return;
+    let current = true;
+    const timer = setTimeout(() => {
+      const read = importParent
+        ? window.electronAPI.dialog.previewProjectImport({ parent: importParent, name: importName, projectGrantScope })
+        : window.electronAPI.localDb.projectAliases.snapshot({ previewName: importName }).then((reply) =>
+            reply.ownerStamp?.dataOwnerId === owner.dataOwnerId && reply.ownerStamp?.ownerGeneration === owner.generation
+              ? reply.folderAvailability?.availablePath : undefined);
+      void read.then((path) => {
+        if (!current || !isDataOwnerGenerationCurrent(owner)) return;
+        if (path) setImportPreview({ key: previewKey, path });
+        else setError(t('projectSettings.checkLocationFailed'));
+      }).catch(() => { if (current) setError(t('projectSettings.checkLocationFailed')); });
+    }, 120);
+    return () => { current = false; clearTimeout(timer); };
+  }, [localImport, importName, importParent, projectGrantScope, previewKey, owner, t]);
   const canEditMute = (snapshot?.settingsVersion ?? 0) >= HOST_PROJECT_SETTINGS_VERSION_NOTIFICATIONS_MUTED;
   const available = !!initial && (snapshot?.settingsVersion ?? 0) >= (create ? 6 : 2);
   const dirty =
@@ -310,7 +337,7 @@ export function ProjectSettingsDialog({
     if (
       lock.current ||
       !available ||
-      !dirty ||
+      !dirty || (localImport && !verifiedPreview) ||
       (create && (snapshot?.settingsVersion ?? 0) < 7 && !directory.trim()) ||
       !snapshot?.ownerStamp ||
       !isDataOwnerGenerationCurrent(owner)
@@ -369,6 +396,8 @@ export function ProjectSettingsDialog({
       const request = {
         create,
         ...(create && repositoryUrl.trim() ? { repositoryUrl: repositoryUrl.trim() } : {}),
+        ...(localImport && importParent ? { importParent } : {}),
+        ...(verifiedPreview ? { previewPath: verifiedPreview } : {}),
         ...(isAsyncRepositoryImport ? { asyncImport: true } : {}),
         ...(isAsyncRepositoryImport && shallowClone ? { shallow: true } : {}),
         projectKey: key,
@@ -415,6 +444,7 @@ export function ProjectSettingsDialog({
         onClose();
       }
     } catch (error) {
+      if (localImport) refreshPreview((n) => n + 1);
       const parsedError = extractIpcError(error);
       if (parsedError?.code !== 'MUTATION_CANCELLED') {
         setError(
@@ -735,10 +765,16 @@ export function ProjectSettingsDialog({
                       </div>
                     )}
                     {!conflict && (<ProjectDirectoriesEditor
+                      importLocation={localImport ? {
+                        source: importParent ? label('thisImport') :
+                          t(snapshot?.creationRootSource === 'setting' ? 'settings.defaults.customizedBadge' :
+                            snapshot?.creationRootSource === 'inferred' ? 'settings.about.storage.projectsRootInferred' : 'settings.about.storage.projectsRootDefault'),
+                        openSettings: () => leave(() => { void window.electronAPI.openSettingsNavigation?.('storage'); }),
+                      } : undefined}
                       mainDirectory={directoryPreview}
                       automatic={automaticDirectory}
                       onChooseMainDirectory={
-                        repositoryCreation && source === 'local'
+                        repositoryCreation && (source === 'local' || localImport)
                           ? async () => {
                               if (project.deviceLinkDeviceId) {
                                 setRemoteBrowse('main');
@@ -752,8 +788,10 @@ export function ProjectSettingsDialog({
                                   result.success &&
                                   result.path &&
                                   isDataOwnerGenerationCurrent(owner)
-                                )
-                                  setDirectory(result.path);
+                                ) {
+                                  if (localImport) setImportParent(result.path);
+                                  else setDirectory(result.path);
+                                }
                               } catch {
                                 setError(label('failed'));
                               }
@@ -1086,7 +1124,7 @@ export function ProjectSettingsDialog({
                   disabled={
                     !available ||
                     (stage === 'profile'
-                      ? !!conflict || !dirty ||
+                      ? !!conflict || !dirty || (localImport && !verifiedPreview) ||
                         (create && (snapshot?.settingsVersion ?? 0) < 7 && !directory.trim())
                       : pickerInvalid)
                   }

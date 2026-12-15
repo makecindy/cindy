@@ -100,7 +100,11 @@
     "removeTitle": "제목 제거",
     "managersOnlyTopicNotice": "그룹 소유자와 관리자만 새 토픽을 시작할 수 있습니다. 기존 토픽을 열어 대화에 참여하세요.",
     "newTopic": "새 토픽",
-    "closeNewTopic": "작성창 닫기"
+    "closeNewTopic": "작성창 닫기",
+    "slowmodeActive": "느린 모드: {{duration}}당 1개 메시지",
+    "slowmodeTopicActive": "느린 모드: {{duration}}당 새 주제 1개",
+    "slowmodeCooldown": "느린 모드 · {{duration}} 후 전송 가능",
+    "slowmodeTopicCooldown": "느린 모드 · {{duration}} 후 새 주제 작성 가능"
   },
   "timeline": {
     "newMessages_one": "새 메시지 {{count}}개",
@@ -389,7 +393,18 @@
     "topicPostPermission": "새 토픽을 시작할 수 있는 사람",
     "topicPostPermissionAll": "모든 멤버",
     "topicPostPermissionManagers": "그룹 소유자와 관리자만",
-    "replyModeTopicAllNote": "토픽 모드에서는 자동 답장이 그룹 홈의 새 토픽에만 적용됩니다. 토픽 내 답글은 @멘션이나 인용이 필요합니다."
+    "replyModeTopicAllNote": "토픽 모드에서는 자동 답장이 그룹 홈의 새 토픽에만 적용됩니다. 토픽 내 답글은 @멘션이나 인용이 필요합니다.",
+    "slowmodeSection": "느린 모드",
+    "slowmodeOff": "끄기",
+    "slowmodeSeconds": "{{count}}초",
+    "slowmodeMinutes": "{{count}}분",
+    "slowmodeHours": "{{count}}시간",
+    "messageSlowmode": "메시지 간격",
+    "messageSlowmodeHint": "멤버의 연속 메시지 최소 간격입니다. 그룹 소유자, 관리자 및 동반자는 제외됩니다.",
+    "topicPostSlowmode": "새 주제 간격",
+    "topicPostSlowmodeHint": "멤버의 새 주제 및 답글 최소 간격입니다. 그룹 소유자, 관리자 및 동반자는 제외됩니다.",
+    "topicReplySlowmode": "주제 답글 간격",
+    "topicReplySlowmodeHint": "멤버의 주제 내 연속 답글 최소 간격입니다. 그룹 소유자, 관리자 및 동반자는 제외됩니다."
   },
   "errors": {
     "memberLimit": "그룹 채팅에는 동반자가 2~6명 필요합니다",
@@ -423,7 +438,10 @@
     "topicPostForbidden": "그룹 소유자와 관리자만 새 토픽을 시작할 수 있습니다.",
     "threadShareForbidden": "토픽 모드에서는 답글을 그룹 홈으로 공유할 수 없습니다.",
     "topicRootDeleted": "원래 토픽이 삭제되어 더 이상 답글을 남길 수 없습니다.",
-    "messageDeleteForbidden": "이 메시지를 삭제할 권한이 없습니다."
+    "messageDeleteForbidden": "이 메시지를 삭제할 권한이 없습니다.",
+    "slowmodeLimited": "느린 모드가 활성화되어 있습니다. 대기 시간이 끝난 뒤 다시 보내세요.",
+    "topicLocked": "이 주제는 잠겨 있어 더 이상 답글을 달 수 없습니다.",
+    "topicLockForbidden": "그룹 소유자 또는 관리자만 주제를 잠그거나 잠금 해제할 수 있습니다."
   },
   "followUp": {
     "next": "분담 · 다음 단계",
@@ -554,7 +572,14 @@
     "deleteMessageBody": "삭제하면 되돌릴 수 없으며 그룹의 모든 멤버에게서 사라집니다.",
     "deleteTopicTitle": "이 토픽을 삭제할까요?",
     "deleteTopicMessage": "원래 토픽이 영구 삭제되며 기존 답글은 읽기 전용으로 남습니다.",
-    "deleteMessageConfirm": "삭제"
+    "deleteMessageConfirm": "삭제",
+    "lockTopic": "주제 잠그기",
+    "unlockTopic": "주제 잠금 해제",
+    "lockTopicFailed": "주제 잠금 상태를 업데이트하지 못했습니다.",
+    "chatModeSwitchedToTopic": "여기서부터 주제 모드",
+    "chatModeSwitchedToStandard": "여기서부터 일반 채팅",
+    "chatModeSwitchedToTopicBy": "{{name}}님이 주제 모드를 켰습니다 · 새 메시지가 주제로 표시됩니다",
+    "chatModeSwitchedToStandardBy": "{{name}}님이 일반 채팅으로 전환했습니다"
   },
   "mask": {
     "toolAccess": "도구 권한",
@@ -820,6 +845,8 @@
   "topicCard": {
     "replyTopic": "토픽에 답글",
     "expand": "펼치기",
-    "collapse": "접기"
+    "collapse": "접기",
+    "lockedBadge": "잠김",
+    "viewTopic": "주제 보기"
   }
 }

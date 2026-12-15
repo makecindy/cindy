@@ -54,6 +54,8 @@
     "reset": "恢復預設"
   },
   "appearance": {
+    "chatSnow": "對話飄雪",
+    "chatSnowSaveFailed": "未能儲存對話飄雪設定，請稍後重試。",
     "title": "外觀",
     "modeLabel": "顯示模式",
     "options": {

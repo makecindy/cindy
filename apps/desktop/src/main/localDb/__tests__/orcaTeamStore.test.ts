@@ -742,6 +742,45 @@ describe('orcaTeamStore', () => {
     });
   });
 
+  it('lists active and archived workers for a team while excluding deleted sessions and keeping listWorkersByLead active-only', async () => {
+    const { listWorkersByLead, listWorkersByTeamIncludingArchived } = await import('../orcaTeamStore.js');
+    const client = createTestDbClient();
+    setCurrentDbClient(client, 'test-user');
+
+    await seedOrcaWorkers(client);
+    const now = Date.now();
+    await client.exec(
+      'INSERT INTO sessions (id, title, agent_kind, orca_role, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      ['worker-session-3', 'Worker 3', 'claude-code', 'worker', 'deleted', now, now],
+    );
+    await client.exec(
+      'INSERT INTO orca_workers (id, team_id, session_id, status, label, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      ['worker-3', 'team-1', 'worker-session-3', 'done', 'eval-3', now, now],
+    );
+    await client.exec('UPDATE sessions SET status = ? WHERE id = ?', ['archived', 'worker-session-1']);
+    await client.exec('UPDATE orca_workers SET status = ?, label = ? WHERE id = ?', ['done', 'eval-1', 'worker-1']);
+    await client.exec('UPDATE orca_workers SET label = ? WHERE id = ?', ['eval-2', 'worker-2']);
+
+    const activeOnly = await listWorkersByLead('lead-session-1');
+    expect(activeOnly.map((w) => w.id)).toEqual(['worker-2']);
+    expect(activeOnly[0]?.archived).toBeUndefined();
+
+    const withArchived = await listWorkersByTeamIncludingArchived('team-1');
+    expect(withArchived.map((w) => ({ id: w.id, archived: w.archived ?? false }))).toEqual(
+      expect.arrayContaining([
+        { id: 'worker-1', archived: true },
+        { id: 'worker-2', archived: false },
+      ]),
+    );
+    expect(withArchived).toHaveLength(2);
+    expect(withArchived.some((w) => w.id === 'worker-3')).toBe(false);
+
+    await client.exec('UPDATE orca_teams SET status = ? WHERE id = ?', ['completed', 'team-1']);
+    expect(await listWorkersByLead('lead-session-1')).toEqual([]);
+    const endedTeamWorkers = await listWorkersByTeamIncludingArchived('team-1');
+    expect(endedTeamWorkers).toHaveLength(2);
+  });
+
   it('cleans archived worker runtime state before releasing route locks and broadcasting', async () => {
     const { archiveWorkersByTeam } = await import('../orcaTeamStore.js');
     const client = createTestDbClient();

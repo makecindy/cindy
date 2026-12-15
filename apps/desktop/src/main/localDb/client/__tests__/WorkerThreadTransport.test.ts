@@ -15,6 +15,49 @@ import { sampleWorkerMemory } from '../../../process-monitor/worker-memory.js';
 import { WorkerThreadTransport } from '../WorkerThreadTransport.js';
 
 describe('WorkerThreadTransport', () => {
+  it.each(['file', 'inline'])('reconciles send-time bot permissions through the %s worker', async (worker) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-db-worker-permission-'));
+    let transport: WorkerThreadTransport | undefined;
+    try {
+      const db = new WorkerThreadTransport({
+        ...(worker === 'inline' ? { useInlineWorker: true } : { workerScriptPath: await buildDbWorkerBundle(path.join(dir, 'build')) }),
+        betterSqliteModulePath: require.resolve('better-sqlite3'),
+      });
+      transport = db;
+      const reconcile = (sessionId: string) => db.send('tx', { name: 'bots.reconcileLanePermission', args: { sessionId } });
+      for (const sql of [
+        `CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, status TEXT, permission_mode TEXT, updated_at INTEGER, scheduled_model_baseline TEXT)`,
+        `CREATE TABLE bot_profiles (id TEXT PRIMARY KEY, status TEXT, current_version INTEGER)`,
+        `CREATE TABLE bot_profile_versions (bot_id TEXT, version INTEGER, capabilities_json TEXT)`,
+        `CREATE TABLE bot_session_links (session_id TEXT, bot_id TEXT, role TEXT, route_key TEXT, archived_at INTEGER)`,
+        `INSERT INTO sessions VALUES
+          ('ordinary', 'desktop', 'active', 'ask', 0, NULL),
+          ('main', 'bot', 'active', 'bypassPermissions', 0, '{"scopeId":"s","agentKind":"claude-code","model":"m","providerId":null,"effort":null,"fastMode":false,"permissionMode":"ask"}'),
+          ('group', 'bot', 'active', 'bypassPermissions', 0, NULL)`,
+        `INSERT INTO bot_profiles VALUES ('b', 'active', 1)`,
+        `INSERT INTO bot_profile_versions VALUES ('b', 1, '{"permissions":"ask"}')`,
+        `INSERT INTO bot_session_links VALUES
+          ('main', 'b', 'canonical', NULL, NULL),
+          ('group', 'b', 'group', 'group:g:access:tools:1:policy:ro', NULL)`,
+      ]) await db.send('exec', { sql });
+      await expect(reconcile('ordinary')).resolves.toEqual({ mode: null, changed: false });
+      await expect(reconcile('group')).resolves.toEqual({ mode: 'ask', changed: true, canonicalSessionId: 'main' });
+      await expect(reconcile('group')).resolves.toEqual({ mode: 'ask', changed: false });
+      await expect(db.send('query', {
+        sql: `SELECT permission_mode, json_extract(scheduled_model_baseline, '$.permissionMode') AS baseline FROM sessions ORDER BY id`,
+      })).resolves.toEqual([
+        { permission_mode: 'ask', baseline: null },
+        { permission_mode: 'bypassPermissions', baseline: 'bypassPermissions' },
+        { permission_mode: 'ask', baseline: null },
+      ]);
+      await db.send('exec', { sql: "UPDATE bot_profile_versions SET capabilities_json = 'invalid'" });
+      await expect(reconcile('group')).rejects.toThrow('Bot profile capabilities are unreadable');
+    } finally {
+      await transport?.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it.each(['file', 'inline'])('reads worktree references alongside empty placeholders through the %s worker', async (worker) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-db-worker-refs-'));
     const drizzleDir = path.join(dir, 'drizzle');
@@ -225,6 +268,28 @@ describe('WorkerThreadTransport', () => {
       expect({ error, rows }).toEqual({ error: revoked, rows: [] });
     } finally {
       await transport.close();
+    }
+  });
+
+  it.each(['file', 'inline'])('blocks queued and posted work on external corruption in the %s worker', async worker => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-db-corruption-'));
+    const transport = new WorkerThreadTransport({
+      ...(worker === 'inline' ? { useInlineWorker: true } : { workerScriptPath: await buildDbWorkerBundle(dir) }),
+      betterSqliteModulePath: require.resolve('better-sqlite3'),
+      maxInFlightRpcs: 1,
+    });
+    try {
+      const posted = transport.send('exec', { sql: 'CREATE TABLE must_not_run (id INTEGER)' });
+      const queued = transport.send('query', { sql: 'SELECT 1' });
+      const results = Promise.allSettled([posted, queued]);
+      transport.recordCorruption({ code: 'SQLITE_CORRUPT', message: 'external scan' });
+      for (const result of await results) {
+        expect(result).toMatchObject({ status: 'rejected', reason: { code: DB_TRANSPORT_NOT_SENT } });
+      }
+      await expect(transport.send('query', { sql: 'SELECT 1' })).rejects.toMatchObject({ code: DB_TRANSPORT_NOT_SENT });
+    } finally {
+      await transport.close();
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 

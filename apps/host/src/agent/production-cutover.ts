@@ -1,3 +1,5 @@
+import Database from 'better-sqlite3';
+import { retiredWriterPath, sharedRetirementBinder } from '../../../desktop/src/main/sharedTaskRetirementProofCore.js';
 import { execFile as run } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
@@ -130,7 +132,7 @@ function readDesktopRetirement(profile: string) {
   const db = new DatabaseSync(file, { readOnly: true });
   try {
     db.exec('PRAGMA trusted_schema=OFF');
-    const rows = db.prepare('SELECT id,boot,scope,identity,owner,generation FROM transport_close').all();
+    const rows = db.prepare('SELECT * FROM transport_close').all();
     const row = rows[0];
     if (rows.length !== 1 || row.scope !== cutoverScope(profile) || row.identity !== identity ||
         identity !== retirementFileIdentity(file, links) || typeof row.id !== 'string' || !/^[a-f0-9]{48}$/.test(row.id) ||
@@ -138,7 +140,7 @@ function readDesktopRetirement(profile: string) {
         !Number.isSafeInteger(row.generation)) throw new AdmissionError('HANDOVER_UNVERIFIED');
     const unpublished = links === 2n ? join(profile, '.handover-' + row.id) : undefined;
     if (unpublished && retirementFileIdentity(unpublished, 2n) !== identity) throw new AdmissionError('HANDOVER_UNVERIFIED');
-    return { unpublished, id: row.id, boot: row.boot, identity, owner: row.owner, generation: row.generation };
+    return { unpublished, id: row.id, boot: row.boot, identity, owner: row.owner, generation: Number(row.generation), shared: row.shared };
   } catch { throw new AdmissionError('HANDOVER_UNVERIFIED'); } finally { db.close(); }
 }
 
@@ -252,10 +254,11 @@ export async function openProductionCutover(profile: string, snapshot: Awaited<R
       const receipt = readDesktopRetirement(profile);
       if (receipt.id !== snapshot.retired.id || receipt.identity !== snapshot.retired.identity ||
           receipt.boot !== snapshot.retired.boot || receipt.owner !== snapshot.retired.owner ||
-          receipt.generation !== snapshot.retired.generation) throw new AdmissionError('HANDOVER_UNVERIFIED');
+          receipt.generation !== snapshot.retired.generation || receipt.shared !== snapshot.retired.shared) throw new AdmissionError('HANDOVER_UNVERIFIED');
     };
     verifyReceipt();
     const publication = readDesktopRetirement(profile);
+    if (publication.shared !== snapshot.retired.shared) throw new AdmissionError('HANDOVER_UNVERIFIED');
     if (publication.unpublished) {
       unlinkSync(publication.unpublished);
       verifyReceipt();
@@ -295,12 +298,21 @@ export async function openProductionCutover(profile: string, snapshot: Awaited<R
       },
     });
     let released: Promise<void> | undefined;
+    let admitted = false;
     let checkpoint: { id: string; cohort: Awaited<ReturnType<typeof inventory>> } | undefined;
     return {
+      bindSharedTaskRetirement: sharedRetirementBinder(profile, profile, publication, () => {
+        if (released || !admitted) throw new AdmissionError('HANDOVER_UNVERIFIED');
+        verifyReceipt();
+      }, owner => {
+        const writer = new Database(retiredWriterPath(profile, owner), { timeout: 0, fileMustExist: true });
+        try { writer.exec('BEGIN EXCLUSIVE'); } finally { writer.close(); }
+      }),
       cutover: { ...proof, sealRetirement() {
         verifyReceipt();
         db.exec('DELETE FROM clean_exit');
         proof.sealRetirement?.();
+        admitted = true;
       } }, signal,
       clientBarrier: { ...barrier, async release() {} },
       async checkpoint() {
@@ -361,9 +373,12 @@ export async function startHostProfileCutover(profile: string, startup: Awaited<
     try { await cutover?.release(); } finally { releaseServiceLease(); }
     throw error;
   });
+  const bind = cutover && 'bindSharedTaskRetirement' in cutover && cutover.bindSharedTaskRetirement;
+  const lease = occupancy.admission;
   let opening: ReturnType<typeof listenForCutoverClient> | undefined;
   return {
-    admission: occupancy.admission,
+    admission: lease,
+    bindSharedTaskRetirement: bind && lease ? (current: Parameters<typeof bind>[1]) => bind(lease, current) : undefined,
     signal: cutover?.signal,
     clientRegistry(directory: string) { return occupancy.admission ? join(directory, CLIENT_REGISTRY_DIRECTORY) : directory; },
     listen(endpoint: CutoverEndpoint, token: string, lost: () => void) {
