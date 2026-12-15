@@ -140,6 +140,26 @@ describe('model and IM settings native persistence', () => {
     }
     expect(fs.readdirSync(context.root)).toEqual([]);
   });
+  it('labels only the selected Claude Code route in the remote read-only settings batch', async () => {
+    const { writeModelGroupsConfig } = await import('../../model-groups/store.js');
+    writeModelGroupsConfig({ routes: [
+      { id: 'coding', name: 'Coding', strategy: 'order', candidates: [] },
+      { id: 'other', name: 'Unrelated', strategy: 'order', candidates: [] },
+    ] });
+    const selected = { modelId: 'route:coding', providerId: null };
+    writeSubagentModelSettingsPatch({ claudeCode: selected.modelId, claudeCodeProviderId: selected.providerId });
+    context.managedCloud = false;
+    configureHostSettingsApplication({ databaseWarning() {} });
+    const result = settingsWebResultSchema.parse(await createDesktopDeviceRemoteSettingsHandler().handle({
+      op: 'command', command: { kind: 'readBatch', domains: ['subagentModel'] },
+    }, 'controller', () => {}));
+    if (!result.ok || !('entries' in result)) throw new Error('Expected a settings batch');
+    const entry = result.entries[0]?.result;
+    expect(entry).toMatchObject({ ok: true, settings: { status: 'ready', value: { claudeCode: selected },
+      choices: { claudeCode: expect.arrayContaining([{ value: selected, label: 'Coding' }]) } } });
+    expect(JSON.stringify(entry)).not.toContain('Unrelated');
+    expect((await modelSettingsChoices('subagentModel')).claudeCode).toEqual([{ value: route, label: 'Fixture Model · Fixture Provider' }]);
+  });
   it('reads the two desktop model settings over Device Link without granting a save', async () => {
     context.managedCloud = false;
     configureHostSettingsApplication({ databaseWarning() {} });

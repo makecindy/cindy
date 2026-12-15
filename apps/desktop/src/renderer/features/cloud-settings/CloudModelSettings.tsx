@@ -6,7 +6,7 @@ import { Switch } from '@/components/ui/switch';
 import { subagentModelSettings } from '@/components/settings/SubagentModelSection.settings-search';
 import { SubagentModelSectionView } from '@/components/settings/SubagentModelSection';
 import { AuxiliaryModelSectionView } from '@/components/settings/AuxiliaryModelSection';
-import { AUTO_AUXILIARY_MODEL_CHAIN_I18N_KEYS } from '../../../shared/auxiliaryModelChain';
+import { AUTO_AUXILIARY_MODEL_CHAIN_I18N_KEYS, auxiliaryRouteRefId } from '../../../shared/auxiliaryModelChain';
 import { decodeCatalogModelPin } from '../../../shared/catalogModelPin';
 import type { AuxiliaryModelOption } from '../../../shared/auxiliaryModelSettings';
 import type { CloudSettingsDomain, CloudSettingsState } from '../../../shared/cloudSettings';
@@ -39,9 +39,13 @@ export function CloudSubagentSettings({
   const { t } = useTranslation();
   const route = isRoute(state.value?.claudeCode) ? state.value.claudeCode : null;
   if (!attempt) {
-    const selected = state.choices?.claudeCode?.find(({ value }) =>
+    const choices = state.choices?.claudeCode;
+    const selected = choices?.find(({ value }) =>
       isRoute(value) && value.providerId === route?.providerId && value.modelId === route?.modelId,
     );
+    const fallback = route?.providerId === null && auxiliaryRouteRefId(route.modelId)
+      ? t(choices?.length === 0 ? 'settings.auxiliaryModels.missingRoute' : 'modelGroups.title')
+      : [route?.modelId, route?.providerId].filter(Boolean).join(' · ');
     const smart = subagentModelSettings.subagentModelsSmartRoutingLabel;
     return (
       <SettingsSection
@@ -51,8 +55,7 @@ export function CloudSubagentSettings({
         <SettingsCard>
           <SettingsRow
             title="Claude Code"
-            value={route ? selected?.label ?? [route.modelId, route.providerId].filter(Boolean).join(' · ')
-              : t('settings.subagentModels.unspecified')}
+            value={route ? selected?.label ?? fallback : t('settings.subagentModels.unspecified')}
           />
           <SettingsRow
             title={<span id={smart.targetId}>{t(smart.titleKey)}</span>}
