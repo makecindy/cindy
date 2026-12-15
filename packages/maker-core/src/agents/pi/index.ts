@@ -1510,6 +1510,12 @@ async function buildPiPrompt(message: UserMessage, opts?: { remote?: boolean }):
   return { text: textParts.join(' ').trim(), images };
 }
 
+export const PI_PROTECTED_RUNTIME_PROMPT = [
+  '<cindy-protected-runtime-directory>',
+  'Cindy keeps a per-session runtime directory holding read-only copies of the instructions and skills shown you, and only those copies are read-only — the originals in the project or working directory, including AGENTS.md and skills, stay editable whenever the task permissions allow edits, so do not create or modify files in the runtime directory and write working files in the task working directory or a system temporary directory.',
+  '</cindy-protected-runtime-directory>',
+].join('\n');
+
 export { piExtraDirsPrompt };
 
 interface FailedPiStartupCleanup {
@@ -3517,6 +3523,7 @@ export class PiAgent extends BaseAgent {
       ['memoryIndex', makerMemoryIndex.trim()],
       ['user', reviewMode ? undefined : opts.botUserProfilePrompt?.trim()],
       ['user', reviewMode || isolatedBotProfile(opts.botRuntimeProfile) ? undefined : opts.userPrompt?.trim()],
+      ['directories', PI_PROTECTED_RUNTIME_PROMPT],
       ['directories', directorySnapshot.declaration
         ? 'Initial file access. Later permission and directory updates supersede this section.\n' + directorySnapshot.declaration
         : undefined],
