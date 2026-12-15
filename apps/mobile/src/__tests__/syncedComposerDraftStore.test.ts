@@ -1,5 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { listBackgroundCacheFlushers } from '@/session/backgroundCacheFlushRegistry';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import {
   hasSyncedComposerDraft,
@@ -23,6 +24,14 @@ function save(sessionKey: string, deviceId = 'phone') {
   }, { immediate: true });
 }
 
+function typeDraft(sessionKey: string, text: string) {
+  writeSyncedComposerDraft('phone', sessionKey, {
+    deviceId: 'phone', sessionKey, text, attachments: [], dirtyText: true, revision: 1, updatedAt: Date.now(),
+  });
+}
+
+const flushBackground = () => Promise.all(listBackgroundCacheFlushers().map(flush => flush()));
+
 async function reload() {
   await vi.advanceTimersByTimeAsync(0);
   resetSyncedComposerDraftStoreForTest();
@@ -39,6 +48,55 @@ describe('synced draft presence after a cold load', () => {
     resetSyncedComposerDraftStoreForTest();
     vi.clearAllMocks();
     vi.useRealTimers();
+  });
+
+  it('persists the latest debounced text and every session index before suspension', async () => {
+    typeDraft('new', 'first');
+    typeDraft('existing', 'other draft');
+    typeDraft('new', 'latest');
+    await vi.advanceTimersByTimeAsync(50);
+    expect(AsyncStorage.setItem).not.toHaveBeenCalled();
+    await flushBackground();
+    await reload();
+    expect(await hasSyncedComposerDraft('new')).toBe(true);
+    expect(await hasSyncedComposerDraft('existing')).toBe(true);
+    expect(await readSyncedComposerDraft('phone', 'new')).toMatchObject({ text: 'latest', dirtyText: true });
+  });
+
+  it.each(['entry', 'index'])('keeps the background pass open for an in-flight %s write', async part => {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const write = vi.mocked(AsyncStorage.setItem);
+    if (part === 'index') write.mockImplementationOnce(async (key, value) => { disk.set(key, value); });
+    write.mockImplementationOnce(async (key, value) => { await gate; disk.set(key, value); });
+    save('saving');
+    await vi.advanceTimersByTimeAsync(0);
+    const finished = vi.fn();
+    const pending = flushBackground().then(finished);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(finished).not.toHaveBeenCalled();
+    } finally {
+      release();
+      await pending;
+    }
+    await reload();
+    expect(await hasSyncedComposerDraft('saving')).toBe(true);
+  });
+
+  it('does not replay timers across repeated background events or resurrect a cleared draft', async () => {
+    typeDraft('kept', 'keep');
+    typeDraft('cleared', 'remove');
+    writeSyncedComposerDraft('phone', 'cleared', null);
+    await flushBackground();
+    expect(await readSyncedComposerDraft('phone', 'kept')).toMatchObject({ text: 'keep' });
+    const writes = vi.mocked(AsyncStorage.setItem).mock.calls.length;
+    await flushBackground();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(AsyncStorage.setItem).toHaveBeenCalledTimes(writes);
+    await reload();
+    expect(await hasSyncedComposerDraft('kept')).toBe(true);
+    expect(await hasSyncedComposerDraft('cleared')).toBe(false);
   });
 
   it('finds drafts from concurrent saves without first knowing the device', async () => {
