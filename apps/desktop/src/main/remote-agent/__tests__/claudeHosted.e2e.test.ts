@@ -672,7 +672,8 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
           | 'daemon' | 'agent-net' | 'report-race-agent-net' | 'daemon-before-write' | 'stop-before-write' | 'replacement-unknown'
           | 'input-during-replacement-open' | 'inputs-before-replacement-write' | 'input-with-lost-replacement-receipt'
           | 'orca-during-replacement-open' | 'ui-during-orca-replacement-open'
-          | 'input-after-credential-capture' | 'input-before-credential-reply' | 'stop-during-replacement-open' | 'input-without-replacement-done'
+          | 'input-after-credential-capture' | 'orca-after-credential-capture' | 'input-before-credential-reply'
+          | 'stop-during-replacement-open' | 'input-without-replacement-done'
           | 'offer-near-expiry' | 'offer-expires-after-write' | 'expired-in-flight' | 'expired-in-flight-no-account'
           | 'upgrade-send' | 'upgrade-stop' | 'upgrade-error' | 'upgrade-without-result';
         relayLiveFailure?: 'paused' | 'removed' | 'login' | 'member';
@@ -802,7 +803,8 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
     const checkQueuedTails = Boolean(relayCold) || liveQuotaInput === 'report' || (!!inputBeforeQuotaReply && inputBeforeQuotaReply !== 'stop');
     const inputDuringOpen = reopenQuotaInput === 'input-during-replacement-open'
       || reopenQuotaInput === 'orca-during-replacement-open' || reopenQuotaInput === 'ui-during-orca-replacement-open';
-    const inputAfterOffer = reopenQuotaInput === 'input-after-credential-capture';
+    const orcaInputAfterOffer = reopenQuotaInput === 'orca-after-credential-capture';
+    const inputAfterOffer = reopenQuotaInput === 'input-after-credential-capture' || orcaInputAfterOffer;
     const inputBeforeOffer = reopenQuotaInput === 'input-before-credential-reply';
     const stopDuringOpen = reopenQuotaInput === 'stop-during-replacement-open';
     const hideReplacementDone = reopenQuotaInput === 'input-without-replacement-done';
@@ -2040,6 +2042,10 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
                   expect(live).toBe(originalSession);
                   expect(originalSession?.hasStartedClosing()).toBe(false);
                   enqueueReopenTails();
+                  if (orcaInputAfterOffer) {
+                    expect(onAutomaticEnqueue).toHaveBeenCalledWith(task,
+                      expect.objectContaining({ clientId: 'B', origin: expect.objectContaining({ kind: 'orca' }) }), true);
+                  }
                   enqueueReopenTails = undefined;
                 }
               },
@@ -2116,7 +2122,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
         if (queuesDuringReopen) enqueueReopenTails = includeReport => {
           for (const id of includeReport ? ['B', 'C'] : ['B']) {
             const text = `${followUp} ${id}`;
-            const report = id === 'C' || reopenQuotaInput === 'orca-during-replacement-open';
+            const report = id === 'C' || reopenQuotaInput === 'orca-during-replacement-open' || orcaInputAfterOffer;
             coordinator.enqueue(task, {
               ...input, clientId: id, text, persistedContent: text,
               ...(report ? { origin: { kind: 'orca' as const, senderLabel: 'Worker', senderSessionId: 'fixture-worker' },
@@ -3335,7 +3341,8 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
     'settles a quota rejection while reopening an idle shared Claude run (%s)', { timeout: 90_000 },
     async reopenQuotaInput => exercise('a', 'reconnect', { reopenQuotaInput }));
   it.each(['input-during-replacement-open', 'orca-during-replacement-open', 'ui-during-orca-replacement-open',
-    'input-after-credential-capture', 'input-before-credential-reply', 'stop-during-replacement-open', 'inputs-before-replacement-write',
+    'input-after-credential-capture', 'orca-after-credential-capture', 'input-before-credential-reply',
+    'stop-during-replacement-open', 'inputs-before-replacement-write',
     'input-with-lost-replacement-receipt', 'input-without-replacement-done'] as const)(
     'keeps shared Claude queue ownership across an idle quota reopen (%s)', { timeout: 90_000 },
     async reopenQuotaInput => exercise('a', 'reconnect', { reopenQuotaInput }));
