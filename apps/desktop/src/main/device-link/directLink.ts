@@ -41,7 +41,45 @@ function failed() {
 
 let retiring = false;
 let retiredWindow: { destroy(): void; finished: Promise<void> } | undefined;
-const executions = new Map<string, { sender: Electron.WebContents; frame: Electron.WebFrameMain; peer: string }>();
+const executions = new Map<string, {
+  sender: Electron.WebContents; frame: Electron.WebFrameMain; peer: string; generation: number;
+  deadline?: number; settled?: () => void;
+}>();
+
+function settleExecution(id: string, confirmed: boolean) {
+  const execution = executions.get(id);
+  if (!execution) return;
+  executions.delete(id);
+  bridge.receive({ type: 'executor-close', id, connection: execution.peer,
+    confirmed: confirmed && (execution.deadline === undefined || performance.now() < execution.deadline) });
+  execution.settled?.();
+}
+
+function suspendExecutors(generation: number, finish: NonNullable<typeof finishDataTraffic>) {
+  const pending = [...executions].filter(([, execution]) => execution.generation === generation);
+  if (!pending.length) return finish;
+  let destroyWindow: (() => void) | undefined;
+  let remaining = pending.length;
+  const budget = 1000;
+  const deadline = performance.now() + budget;
+  const timeout = setTimeout(() => {
+    for (const [id] of pending) settleExecution(id, false);
+  }, budget);
+  for (const [, execution] of pending) {
+    execution.deadline = deadline;
+    execution.settled = () => {
+      if (--remaining) return;
+      clearTimeout(timeout);
+      destroyWindow?.();
+    };
+  }
+  return (contents: Electron.WebContents, destroy: () => void) => {
+    finish(contents, () => {
+      if (remaining) destroyWindow = destroy;
+      else destroy();
+    });
+  };
+}
 
 export async function retireDesktopDirectRuntime(stop: () => Promise<void>) {
   if (retiring) throw new Error('DIRECT_RUNTIME_CLOSED');
@@ -54,25 +92,28 @@ export async function retireDesktopDirectRuntime(stop: () => Promise<void>) {
     suspend();
     retiredWindow?.destroy();
     retiredWindow = undefined;
-    executions.clear();
+    for (const id of executions.keys()) settleExecution(id, false);
   }
 }
 
 function suspend() {
-  epoch += 1;
+  const generation = epoch++;
   clearTimeout(stableTimer);
   detach?.();
   detach = undefined;
   detachAgentNetRtc?.();
   detachAgentNetRtc = undefined;
   starting = undefined;
-  if (!retiring) executions.clear();
   const finish = finishDataTraffic;
-  host.dispose(retiring && finish ? (contents, destroy) => {
+  if (!finish || !retiring) {
+    host.dispose(finish && suspendExecutors(generation, finish));
+    return;
+  }
+  host.dispose((contents, destroy) => {
     const { promise, resolve } = Promise.withResolvers<void>();
     retiredWindow = { destroy, finished: promise };
     finish(contents, resolve);
-  } : finish);
+  });
 }
 function ensureStarted(): Promise<void> {
   if (retiring) return Promise.reject(new Error('DIRECT_RUNTIME_CLOSED'));
@@ -86,19 +127,19 @@ function ensureStarted(): Promise<void> {
       AGENT_NET_TRAFFIC: AGENT_NET_RTC_LOCAL.TRAFFIC,
     });
     ipcMain.handle(DIRECT_LINK_LOCAL.EVENT, (event, payload: unknown) => {
-      if (host.retiringSender(event)) {
-        if (!retiring) return;
-      } else host.assertSender(event);
-      const receipt = payload as { type?: unknown; id?: unknown; connection?: unknown };
+      const suspended = host.retiringSender(event);
+      if (!suspended) host.assertSender(event);
+      const receipt = payload as { type?: unknown; id?: unknown; connection?: unknown; confirmed?: unknown };
       if (receipt?.type === 'executor-close') {
         if (typeof receipt.id !== 'string') return;
         const original = executions.get(receipt.id);
         if (!original || original.sender !== event.sender || original.frame !== event.senderFrame ||
             original.peer !== receipt.connection) return;
-        executions.delete(receipt.id);
-        if (retiring) bridge.receive(payload);
-        else finishDataTraffic!.receive(event.sender, () => bridge.receive(payload));
-      } else if (!retiring) finishDataTraffic!.receive(event.sender, () => bridge.receive(payload));
+        const id = receipt.id;
+        const settle = () => settleExecution(id, receipt.confirmed === true);
+        if (suspended) settle();
+        else finishDataTraffic!.receive(event.sender, settle);
+      } else if (!suspended && !retiring) finishDataTraffic!.receive(event.sender, () => bridge.receive(payload));
     });
     ipcMain.handle(AGENT_NET_RTC_LOCAL.EVENT, (event, payload: unknown) => {
       if (retiring || host.retiringSender(event)) return;
@@ -113,7 +154,7 @@ function ensureStarted(): Promise<void> {
       const contents = host.contents;
       if (!contents || contents.isDestroyed()) throw new Error('DIRECT_RUNTIME_CLOSED');
       if (executions.size < DIRECT_LINK_DESKTOP_MAX_PEERS * 2 && (command.action === 'offer' || command.action === 'accept'))
-        executions.set(command.id, { sender: contents, frame: contents.mainFrame, peer: command.connection });
+        executions.set(command.id, { sender: contents, frame: contents.mainFrame, peer: command.connection, generation });
       contents.send(DIRECT_LINK_LOCAL.COMMAND, command);
     });
     detachAgentNetRtc = agentNetRtcBridge.attach((command) => {

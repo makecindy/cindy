@@ -30,18 +30,20 @@ const state = vi.hoisted(() => ({
   db: { client: { query: vi.fn() }, clientEpoch: 5, userId: 'alice' },
   owner: 'alice', generation: 2, device: 'desktop', write: vi.fn(),
   sender: { mainFrame: {}, send: vi.fn(), isDestroyed: vi.fn(() => false) },
-  retiring: false, receive: vi.fn((_: object, work: () => void) => work()), destroyed: vi.fn(), finish: vi.fn(),
+  retired: new Set<unknown>(), retiring: false, receive: vi.fn((_: object, work: () => void) => work()), destroyed: vi.fn(), finish: vi.fn(),
 }));
 vi.mock('electron', () => ({ ipcMain: { handle: (key: string, fn: never) => state.handlers.set(key, fn) } }));
 vi.mock('../../remote-desktop/captureWindow', () => ({ DesktopCaptureWindow: class {
   get contents() { return state.retiring ? null : state.sender; }
   async start() { expect(state.retiring).toBe(false); }
   assertSender(event: { sender: unknown }) { if (event.sender !== this.contents) throw Error('untrusted'); }
-  retiringSender(event: { sender: unknown }) { return state.retiring && event.sender === state.sender; }
+  retiringSender(event: { sender: unknown }) { return state.retired.has(event.sender); }
   dispose(finish: typeof state.finish) {
     if (!this.contents) return;
     state.retiring = true;
-    finish(state.sender, state.destroyed);
+    const sender = state.sender;
+    state.retired.add(sender);
+    finish(sender, () => { state.retired.delete(sender); state.destroyed(sender); });
   }
 } }));
 vi.mock('../linkTraffic.desktop', () => ({
@@ -80,6 +82,7 @@ afterEach(async () => {
   state.device = 'desktop';
   state.handlers.clear();
   state.retiring = false;
+  state.retired.clear();
   vi.unstubAllGlobals();
   vi.useRealTimers();
   vi.clearAllMocks();
@@ -308,25 +311,91 @@ it('hands off once only after physical close and an authenticated original execu
   expect(receipt.assertSurrendered).toThrow();
 });
 
-it('preserves the lock on missing executor receipt and destroys the retired window', async () => {
-  // reset-modules: 模拟重新启动，上一进程的直连桥已经不可逆退役。
-  vi.resetModules();
-  vi.useFakeTimers();
-  const direct = await import('../directLink');
-  const f = fixture(direct);
-  const sender = state.sender;
-  sender.send.mockImplementation((_channel: string, request: DirectRuntimeCommand) => {
-    if (request.action === 'offer') state.handlers.get(DIRECT_LINK_LOCAL.EVENT)!({ sender, senderFrame: sender.mainFrame },
-      { type: 'reply', id: request.id, ok: true, value: 'offer' });
-  });
-  state.finish.mockImplementation((_sender, finish) => finish());
-  await direct.desktopDirectRuntime.create('timeout', events()).offer();
-  const rejected = expect(f.retire()).rejects.toThrow('DISCONNECT_TIMEOUT');
-  await vi.advanceTimersByTimeAsync(10_001);
-  await rejected;
-  expect(state.destroyed).toHaveBeenCalledOnce();
-  expect(f.writer.isHeld()).toBe(true);
-});
+it.each(['retiring', 'suspended', 'proof first', 'negative', 'missing', 'wrong generation'])(
+  'checks executor receipts across window generations under the writer lock: %s',
+  async scenario => {
+    // reset-modules: 模拟重新启动，上一进程的直连桥已经不可逆退役。
+    vi.resetModules();
+    vi.useFakeTimers();
+    const direct = await import('../directLink');
+    const f = fixture(direct);
+    const runtime = direct.desktopDirectRuntime;
+    const deliver = (sender: typeof state.sender, payload: DirectRuntimeEvent, senderFrame = sender.mainFrame) =>
+      state.handlers.get(DIRECT_LINK_LOCAL.EVENT)!({ sender, senderFrame }, payload);
+    const open = async () => {
+      state.retiring = false;
+      const sender = state.sender = { mainFrame: {}, send: vi.fn(), isDestroyed: vi.fn(() => false) };
+      let id = '';
+      sender.send.mockImplementation((_channel: string, request: DirectRuntimeCommand) => {
+        if (request.action !== 'offer') return;
+        id = request.id;
+        deliver(sender, { type: 'reply', id, ok: true, value: 'offer' });
+      });
+      await runtime.create('same-peer', events()).offer();
+      return { sender, proof: { type: 'executor-close', id, connection: 'same-peer', confirmed: true } as const };
+    };
+    state.finish.mockImplementation((_sender, finish) => finish());
+    const first = await open();
+    if (scenario === 'proof first') {
+      let finishTraffic!: () => void;
+      state.finish.mockImplementationOnce((_sender, finish) => { finishTraffic = finish; });
+      runtime.suspend?.();
+      deliver(first.sender, first.proof);
+      finishTraffic();
+      const next = await open();
+      const closing = expect(f.retire()).resolves.toHaveProperty('assertSurrendered');
+      await vi.advanceTimersByTimeAsync(1);
+      deliver(next.sender, next.proof);
+      await vi.advanceTimersByTimeAsync(10_001);
+      await closing;
+      expect(f.contender()).toBe('owned');
+      return;
+    }
+    if (scenario === 'retiring') {
+      const rejected = expect(f.retire()).rejects.toThrow('DISCONNECT_TIMEOUT');
+      await vi.advanceTimersByTimeAsync(10_001);
+      await rejected;
+      expect(state.destroyed).toHaveBeenCalledOnce();
+      expect(f.writer.isHeld()).toBe(true);
+      return;
+    }
+    runtime.suspend?.();
+    runtime.suspend?.();
+    const second = await open();
+    const closing = f.retire();
+    const outcome = vi.fn();
+    void closing.then(outcome, outcome);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(state.destroyed).not.toHaveBeenCalled();
+    deliver(first.sender, second.proof);
+    deliver(second.sender, first.proof);
+    deliver(first.sender, first.proof, {});
+    deliver(first.sender, { ...first.proof, connection: 'other' });
+    if (scenario !== 'wrong generation') deliver(second.sender, second.proof);
+    if (scenario === 'wrong generation') deliver(first.sender, first.proof);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(outcome).not.toHaveBeenCalled();
+    expect(f.writer.isHeld()).toBe(true);
+    if (scenario === 'suspended') {
+      deliver(first.sender, first.proof);
+      await vi.advanceTimersByTimeAsync(10_001);
+      (await closing).assertSurrendered();
+      expect(f.contender()).toBe('owned');
+    } else {
+      if (scenario === 'negative') deliver(first.sender, { ...first.proof, confirmed: false });
+      if (scenario === 'missing') {
+        await vi.advanceTimersByTimeAsync(998);
+        expect(outcome).toHaveBeenCalledOnce();
+        expect(() => deliver(first.sender, first.proof)).toThrow('untrusted');
+      }
+      await vi.advanceTimersByTimeAsync(10_001);
+      await expect(closing).rejects.toThrow(scenario === 'wrong generation' ? 'DISCONNECT_TIMEOUT' : 'DISCONNECT_UNVERIFIED');
+      expect(f.contender()).toBe('SQLITE_BUSY');
+      expect(f.writer.isHeld()).toBe(true);
+    }
+    expect(state.destroyed).toHaveBeenCalledTimes(2);
+  },
+);
 
 it('recovers from a transient dial failure via openLinkWebSocket executorClosed and publishes a verified #19744 receipt', async () => {
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
