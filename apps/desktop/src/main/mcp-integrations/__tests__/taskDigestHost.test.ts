@@ -244,6 +244,89 @@ describe('desktop task digest error sources', () => {
     expect(await read({ sessionId: 'laptop::task' })).toMatchObject({ ok: true, digest: { phase: 'running' } });
   });
 
+  it.each([
+    { shared: false, callerSessionId: 'caller', phase: 'errored', reads: 1 },
+    { shared: true, callerSessionId: 'caller', phase: 'idle', reads: 0 },
+    { shared: false, callerSessionId: undefined, phase: 'idle', reads: 0 },
+  ])('checks an idle unqueued task only for a private caller ($shared, $callerSessionId)', async ({ shared, callerSessionId, phase, reads }) => {
+    const { host, read } = setup();
+    const readRemoteRuntime = vi.fn(async () => ({
+      ok: true as const,
+      runtime: { phase: 'error', currentTurnActive: false, attention: true },
+    }));
+    Object.assign(host, { readRemoteRuntime });
+    vi.mocked(host.invokeRemote).mockImplementation(async (_device, channel) => ({ ok: true, result:
+      channel === 'local-db:sessions:get' ? { ...row, source: shared ? 'shared' : 'desktop' } :
+      channel === 'maker:list-active' ? { format: 'active-sessions-v2', sessions: [{ sessionId: 'task', activityPhase: 'idle' }] } :
+      channel === 'maker:input:get-projection' ? { queuedCount: 0, queuePaused: false } :
+      channel === DL_HISTORY_MESSAGES_CHANNEL ? { items: [], terminal: null } : [],
+    }));
+
+    const result = await read({ sessionId: 'laptop::task', callerSessionId });
+
+    expect(result).toMatchObject({ ok: true, digest: { phase, queued_count: 0, error: null } });
+    expect(result).not.toHaveProperty('digest.queue_block');
+    expect(readRemoteRuntime).toHaveBeenCalledTimes(reads);
+  });
+
+  it('uses one caller-scoped remote runtime snapshot for phase and queue block when history has no terminal event', async () => {
+    const { host, read } = setup();
+    const runtime = {
+      phase: 'error',
+      currentTurnActive: false,
+      attention: true,
+      queueBlock: { code: 'NOT_FOUND', queuedMessageId: 'queued-1', nextAction: 'list_session_queue' },
+    };
+    const readRemoteRuntime = vi.fn(async () => ({ ok: true as const, runtime }));
+    Object.assign(host, { readRemoteRuntime });
+    vi.mocked(host.invokeRemote).mockImplementation(async (_device, channel) => ({ ok: true, result:
+      channel === 'local-db:sessions:get' ? row :
+      channel === 'maker:list-active' ? { format: 'active-sessions-v2', sessions: [] } :
+      channel === 'maker:input:get-projection' ? { queuedCount: 1, queuePaused: false } :
+      channel === DL_HISTORY_MESSAGES_CHANNEL ? { items: [], terminal: null } : [],
+    }));
+
+    const result = await read({ sessionId: 'laptop::task', callerSessionId: 'caller' });
+
+    expect(result).toMatchObject({ ok: true, digest: { phase: 'errored', error: null, queue_block: runtime.queueBlock } });
+    expect(readRemoteRuntime).toHaveBeenCalledWith('laptop', 'task', 'caller');
+    expect(readRemoteRuntime).toHaveBeenCalledTimes(1);
+    expect(host.invokeRemote).toHaveBeenCalledWith('laptop', 'maker:list-active', [{ summary: true, snapshotVersion: 2 }]);
+  });
+
+  it('falls back to the legacy remote activity summary when runtime reads are unsupported', async () => {
+    const { host, read } = setup();
+    const readRemoteRuntime = vi.fn(async () => ({ ok: false as const, errorCode: 'REMOTE_UNSUPPORTED' }));
+    Object.assign(host, { readRemoteRuntime });
+    vi.mocked(host.invokeRemote).mockImplementation(async (_device, channel) => ({ ok: true, result:
+      channel === 'local-db:sessions:get' ? row :
+      channel === 'maker:list-active' ? { format: 'active-sessions-v2', sessions: [{ sessionId: 'task', activityPhase: 'error' }] } :
+      channel === DL_HISTORY_MESSAGES_CHANNEL ? { items: [], terminal: null } : [],
+    }));
+
+    const result = await read({ sessionId: 'laptop::task', callerSessionId: 'caller' });
+
+    expect(result).toMatchObject({ ok: true, digest: { phase: 'errored', error: null } });
+    expect(readRemoteRuntime).not.toHaveBeenCalled();
+    expect(host.invokeRemote).toHaveBeenCalledWith('laptop', 'maker:list-active', [{ summary: true, snapshotVersion: 2 }]);
+  });
+
+  it('keeps the listed idle state when a caller-scoped runtime read is unsupported', async () => {
+    const { host, read } = setup();
+    const readRemoteRuntime = vi.fn(async () => ({ ok: false as const, errorCode: 'REMOTE_UNSUPPORTED' }));
+    Object.assign(host, { readRemoteRuntime });
+    vi.mocked(host.invokeRemote).mockImplementation(async (_device, channel) => ({ ok: true, result:
+      channel === 'local-db:sessions:get' ? row :
+      channel === 'maker:list-active' ? { format: 'active-sessions-v2', sessions: [] } :
+      channel === DL_HISTORY_MESSAGES_CHANNEL ? { items: [], terminal: null } : [],
+    }));
+
+    const result = await read({ sessionId: 'laptop::task', callerSessionId: 'caller' });
+
+    expect(result).toMatchObject({ ok: true, digest: { phase: 'idle', error: null } });
+    expect(readRemoteRuntime).toHaveBeenCalledTimes(1);
+  });
+
   it.each([502, 403])('returns HTTP %s from runtime even without a caller or watcher', async (status) => {
     const { read } = setup('error', status);
     expect(await read({ sessionId: 'task' })).toMatchObject({ ok: true, digest: { phase: 'errored', error: expect.stringContaining(`HTTP ${status}`) } });
@@ -635,6 +718,8 @@ describe('desktop task digest worktree provisioning visibility', () => {
 
   it('reports remote provisioning and failed provisioning from maker:list-active additive fields', async () => {
     const { host, read } = setup('completed', null);
+    const readRemoteRuntime = vi.fn(async () => ({ ok: true as const, runtime: { phase: 'running' } }));
+    Object.assign(host, { readRemoteRuntime });
     const startedAt = Date.now() - 180_000;
     vi.mocked(host.invokeRemote).mockImplementation(async (_device, channel) => ({
       ok: true,
@@ -651,7 +736,7 @@ describe('desktop task digest worktree provisioning visibility', () => {
           }],
         } : [],
     }));
-    const prov = await read({ sessionId: 'mac-mini::task' });
+    const prov = await read({ sessionId: 'mac-mini::task', callerSessionId: 'caller' });
     expect(prov).toMatchObject({
       ok: true,
       digest: { phase: 'provisioning', error: null, suggested_route: null },
@@ -675,15 +760,18 @@ describe('desktop task digest worktree provisioning visibility', () => {
           }],
         } : [],
     }));
-    const failed = await read({ sessionId: 'mac-mini::task' });
+    const failed = await read({ sessionId: 'mac-mini::task', callerSessionId: 'caller' });
     expect(failed).toMatchObject({
       ok: true,
       digest: { phase: 'errored', error: 'multibox failed: disk full', suggested_route: null },
     });
+    expect(readRemoteRuntime).not.toHaveBeenCalled();
   });
 
   it('surfaces activityCurrentActionSummary from maker:list-active v2 responses in remote digests', async () => {
     const { host, read } = setup('completed', null);
+    const readRemoteRuntime = vi.fn(async () => ({ ok: true as const, runtime: { phase: 'error' } }));
+    Object.assign(host, { readRemoteRuntime });
     vi.mocked(host.invokeRemote).mockImplementation(async (_device, channel) => ({
       ok: true,
       result: channel === 'local-db:sessions:get' ? row :
@@ -698,10 +786,11 @@ describe('desktop task digest worktree provisioning visibility', () => {
           }],
         } : [],
     }));
-    const running = await read({ sessionId: 'mac-mini::task' });
+    const running = await read({ sessionId: 'mac-mini::task', callerSessionId: 'caller' });
     expect(running).toMatchObject({
       ok: true,
       digest: { phase: 'running', current_action_summary: '正在运行工具' },
     });
+    expect(readRemoteRuntime).not.toHaveBeenCalled();
   });
 });

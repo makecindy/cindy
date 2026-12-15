@@ -2,6 +2,7 @@ import type { TFunction } from 'i18next';
 import { CONTEXT_OVERFLOW_REASON, PROVIDER_CONTEXT_LENGTH_EXCEEDED_REASON, isContextOverflowErrorMessage, isContextOverflowReason } from '@cindy/maker-shared/context-overflow-error';
 import type { ReconnectHandoff } from '../../../shared/agentInputQueue';
 import {
+  CLAUDE_SESSION_LOGIN_MISMATCH_REASON,
   UPSTREAM_SERVER_ERROR_REASON,
   ACP_BYOK_MODEL_RELAY_REVOKED_REASON,
   ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON,
@@ -23,6 +24,7 @@ import { UPSTREAM_OVERLOAD_REASON } from '@/utils/overloadError';
 import { UPSTREAM_STREAM_INTERRUPTED_REASON } from '@/utils/streamInterruptError';
 
 export const ERROR_REASON_I18N_KEYS: Record<string, string> = {
+  [CLAUDE_SESSION_LOGIN_MISMATCH_REASON]: 'chat.errorBanner.claudeSessionLoginMismatch',
   request_budget_exceeded: 'chat.errorBanner.requestBudgetExceeded',
   user_model_access_denied: 'chat.errorBanner.modelAccessDenied',
   'malformed-tool-markup': 'logic.errors.malformedToolMarkup',

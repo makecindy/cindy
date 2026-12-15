@@ -15409,7 +15409,7 @@
       },
       "remove": "除",
       "removeAria": "除 {{platform}}",
-      "empty": "增君已有之機器人，或於下方接個人微信，{{name}} 即於彼處回覆。",
+      "empty": "往「設定 → IM 機器人」接入平台，付 {{name}} 應答。",
       "feishuReply": {
         "reactions": "表情回應",
         "reactionsHint": "收訊即以表情應之。",
@@ -15615,7 +15615,13 @@
       "handedOver": "{{apps}} 已於設定中付 {{name}} 應答。",
       "handedOverSeparator": "、",
       "manageInSettings": "往設定理之",
-      "handedOverHint": "下文所添乃 {{name}} 獨用之機器人，與設定中者各行不悖。"
+      "handedOverHint": "下文所添乃 {{name}} 獨用之機器人，與設定中者各行不悖。",
+      "emptyTitle": "尚未接入訊息平台",
+      "manageMoreInSettings": "往「設定 → IM 機器人」理之或增設",
+      "remoteEmpty": "於 {{device}} 之「設定 → IM 機器人」接入平台，付 {{name}} 應答。",
+      "remoteShared": {
+        "title": "{{device}} 上之他平台"
+      }
     },
     "voiceMode": {
       "realtime": {
@@ -18772,6 +18778,7 @@
       "acpImagePromptTooLarge": "信未發。請分次傳圖，或縮圖再試。",
       "piRetryHistoryTooLarge": "此信未發。Pi 讀取舊錄以重試時，一幀逾本機 16 MiB 之限。可另啟任務。",
       "piRetryHistoryUnavailable": "此信未發。Pi 讀舊錄以發信時失誤。可再試，或另啟任務。",
+      "claudeSessionLoginMismatch": "今所登入者不可續此 Claude Code 差事。請復用初建時之帳號或 API 金鑰，或另開差事。",
       "requestBudgetExceeded": "此請逾可用之資。",
       "upstreamServerError": "模型供方返異（server_error），此覆未竟。",
       "upstreamStatusError": "模型供方返異（HTTP {{status}}），此覆未竟。",
@@ -26615,6 +26622,14 @@
     "fullscreen": "滿屏"
   },
   "richAnswer": {
+    "rejection": {
+      "line": "第 {{line}} 行",
+      "invalid": "{{field}} 有誤",
+      "missing": "缺 {{field}}",
+      "limit": "{{field}} 逾限",
+      "duplicate": "{{field}} 重出",
+      "more": "另有 {{count}} 行不可析"
+    },
     "invalidImageReference": "圖之引用無效，未能示之。",
     "requestImageAgain": "請重示此圖",
     "requestImageAgainMessage": "請重示此既有之圖（{{name}}，引用：{{source}}）。核原工具之果或原檔，以實址示之，勿另生新圖；若未能辨其所指，先問於我。",
