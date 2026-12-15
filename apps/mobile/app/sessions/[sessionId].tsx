@@ -3927,10 +3927,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         if (capabilitiesLoadSeqRef.current !== seq) return;
         const normalized = normalizeMobileAgentCapabilities(result);
         if (normalized) {
-          if (!commitAgentCapabilities(deviceId, currentAgentKind, attemptGeneration, normalized, result)) {
-            setCapabilities(normalized);
-            setCapabilitiesError(null);
-          }
+          commitAgentCapabilities(deviceId, currentAgentKind, attemptGeneration, normalized, result);
         } else {
           if (!isAgentCapabilitiesGenerationCurrent(deviceId, attemptGeneration)) return;
           if (!cachedCapabilities) setCapabilities(null);
@@ -4035,10 +4032,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         if (alternateCapabilitiesLoadSeqRef.current !== seq) return;
         const normalized = normalizeMobileAgentCapabilities(result);
         if (normalized) {
-          if (!commitAgentCapabilities(modelCapabilitiesDeviceId, targetAgentKind, attemptGeneration, normalized, result)) {
-            setAlternateCapabilities(normalized);
-            setAlternateCapabilitiesError(null);
-          }
+          commitAgentCapabilities(modelCapabilitiesDeviceId, targetAgentKind, attemptGeneration, normalized, result);
         } else {
           if (!isAgentCapabilitiesGenerationCurrent(modelCapabilitiesDeviceId, attemptGeneration)) return;
           if (!cached) setAlternateCapabilities(null);

@@ -2988,3 +2988,36 @@ it('tracks busyRowKey while model selection is in flight and clears it on settle
   expect(test.view.busy).toBe(false);
   expect(test.view.busyRowKey).toBeNull();
 });
+
+it('rereads an agent capability snapshot that is retired while the picker stays open', async () => {
+  resetAgentCapabilitiesCache();
+  try {
+    const devId = 'dev-retired';
+    const loadCapabilities = vi.fn(async () => ({ hasFastMode: true }));
+    await mount(vi.fn(async () => true), {
+      agentKind: 'codex',
+      capabilities: null,
+      unified: {
+        scope: JSON.stringify(['u1', devId]),
+        agents: ['codex'],
+        loadCapabilities,
+        onSelect: vi.fn(async () => true),
+      },
+    });
+    const before = loadCapabilities.mock.calls.length;
+    commitAgentCapabilities(devId, 'codex', getAgentCapabilitiesGeneration(devId), {
+      availableModels: [],
+      hasFastMode: true,
+      effortLevels: [],
+      permissionModes: [],
+      planModeSupported: false,
+    });
+    await act(async () => {
+      resetAgentCapabilitiesCache();
+      await Promise.resolve();
+    });
+    expect(loadCapabilities.mock.calls.length).toBeGreaterThan(before);
+  } finally {
+    resetAgentCapabilitiesCache();
+  }
+});

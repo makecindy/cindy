@@ -695,6 +695,8 @@ function UnifiedModelPickerSheetBody(
           setCaps((current) => (current[agent] === next ? current : { ...current, [agent]: next }));
         } else {
           setCaps((current) => (current[agent] ? { ...current, [agent]: undefined } : current));
+          loadedCapabilityAgentsRef.current.delete(agent);
+          setCapabilityRetryNonce((value) => value + 1);
         }
       }),
     );

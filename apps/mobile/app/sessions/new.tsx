@@ -2554,9 +2554,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         if (capabilitiesSeqRef.current !== seq) return;
         const normalized = normalizeMobileAgentCapabilities(result);
         if (normalized) {
-          if (!commitAgentCapabilities(selectedDeviceId, agentKind, attemptGeneration, normalized, result)) {
-            applyCapabilities(normalized);
-          }
+          commitAgentCapabilities(selectedDeviceId, agentKind, attemptGeneration, normalized, result);
           return;
         }
         if (!isAgentCapabilitiesGenerationCurrent(selectedDeviceId, attemptGeneration)) return;

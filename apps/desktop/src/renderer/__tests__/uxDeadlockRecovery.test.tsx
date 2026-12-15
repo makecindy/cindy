@@ -50,7 +50,11 @@ describe('Desktop UX deadlock recovery', () => {
         ? { providers: [{ id: 'openai', name: 'OpenAI', agents: ['codex'], connected: true, models: { codex: [] }, routing: { codex: {} } }] }
         : { availableModels: [], hasFastMode: true, effortLevels: [], permissionModes: [] }
     ));
-    vi.stubGlobal('window', { electronAPI: { deviceLink: { invoke } } });
+    vi.stubGlobal('window', {
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      electronAPI: { deviceLink: { invoke } },
+    });
 
     const singleProviders = renderHook(() => useDeviceProviders('dev-retire'));
     const multiProviders = renderHook(() => useDevicesProviders(['dev-retire'], { retainDisplaySnapshot: true }));
@@ -109,6 +113,8 @@ describe('Desktop UX deadlock recovery', () => {
         },
       ]);
     vi.stubGlobal('window', {
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
       electronAPI: {
         deviceLink: {
           invoke,
@@ -145,6 +151,8 @@ describe('Desktop UX deadlock recovery', () => {
       .mockRejectedValueOnce(new Error('IPC not ready'))
       .mockResolvedValueOnce({ linkStatus: 'connecting', directDataDeviceIds: ['peer-1'] });
     vi.stubGlobal('window', {
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
       electronAPI: {
         deviceLink: {
           getState,
