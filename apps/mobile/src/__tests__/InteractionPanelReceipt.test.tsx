@@ -677,6 +677,41 @@ it.each(['send', 'close', 'stopped', 'stopped-empty', 'execution-pause', 'alread
   } else expect(asyncReply.input.enqueue).not.toHaveBeenCalled();
 });
 
+it.each(['enqueue', 'resume'] as const)('keeps newer queue pushes while sending a retained answer: %s', async (step) => {
+  remoteSessionStore.setPendingInteractions('s1', [{
+    persistId: 'original-row',
+    request: { kind: 'ask_user_question', requestId, delivery: 'async', questions: [{ question: 'Original?' }] },
+  }]);
+  const projection = { ...remoteSessionStore.getInputProjection('s1'), sessionId: 's1', queuePaused: step === 'resume' };
+  remoteSessionStore.setInputProjection('s1', projection);
+  await act(async () => root.render(<Harness />));
+  await type('interaction.ask.textInput', 'Finished');
+  await act(async () => remoteSessionStore.setPendingInteractions('s1', []));
+  resolveInteraction.mockResolvedValue({ accepted: false });
+  asyncReply.aroundMessagesByClientId.mockResolvedValue([{
+    clientId: 'original-row', role: 'ask_user', content: { requestId, status: 'cancelled' },
+  }]);
+  asyncReply.getSession.mockResolvedValue({ id: 's1', agentKind: 'codex', model: 'test', workingDir: '/repo' });
+  asyncReply.input.steer.mockResolvedValue(false);
+  asyncReply.input.enqueue.mockResolvedValue(projection);
+  let beforeReply: string[] = [];
+  asyncReply.input[step].mockImplementation(async () => {
+    const newer = {
+      clientId: 'newer', text: 'keep', persistedContent: 'keep', workingDir: '/repo', model: 'test', createOpts: {},
+      chatMessage: { clientId: 'newer', role: 'user', content: 'keep' },
+    };
+    remoteSessionStore.applyRemotePush('d1', 'maker:input:projection', { sessionId: 's1', pendingQueue: [newer] }, 1);
+    beforeReply = remoteSessionStore.getInputProjection('s1').pendingQueue.map(row => row.clientId);
+    return { ...projection, queuePaused: false };
+  });
+  await click('interaction.ask.submitButton');
+  expect(asyncReply.input.enqueue).toHaveBeenCalledOnce();
+  expect(asyncReply.input.resume).toHaveBeenCalledTimes(step === 'resume' ? 1 : 0);
+  expect(beforeReply).toEqual(['newer']);
+  expect(readAskUserDraft(requestId)).toBeNull();
+  expect(remoteSessionStore.getInputProjection('s1').pendingQueue.map(row => row.clientId)).toEqual(['newer']);
+});
+
 it('does not retain an untouched async card', async () => {
   remoteSessionStore.setPendingInteractions('s1', [{
     request: { kind: 'ask_user_question', requestId, delivery: 'async', questions: [{ question: 'Original?' }] },

@@ -750,13 +750,15 @@ function InteractionItem({
           if (steered !== true && steered !== false) throw new Error('Supplement receipt unavailable');
           if (!steered) {
             if (!current()) return;
+            let commitIfCurrent = remoteSessionStore.captureInputProjectionCommit(sessionId, deviceId);
             let projection = await maker.input.enqueue(sessionId, queued, { sendAtMs: Date.now() });
             if (!current()) return;
             if (projection.queuePaused && inputProjection.queuePaused && !isExecutionPausedLocks(projection.queueInteractionLocks)) {
+              commitIfCurrent = remoteSessionStore.captureInputProjectionCommit(sessionId, deviceId);
               projection = await maker.input.resume(sessionId, { resumeExecution: false });
             }
             if (!current()) return;
-            remoteSessionStore.setInputProjection(sessionId, projection);
+            commitIfCurrent(projection);
           }
         }
       } else {

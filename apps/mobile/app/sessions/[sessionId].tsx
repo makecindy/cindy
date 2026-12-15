@@ -9386,11 +9386,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         ? await maker.input.steer(sessionId, queued, { touchUserSend: true })
         : false;
       if (!steered) {
+        let commitIfCurrent = remoteSessionStore.captureInputProjectionCommit(sessionId, deviceId);
         let projection = await maker.input.enqueue(sessionId, queued, { sendAtMs: Date.now() });
         if (projection.queuePaused && inputProjection.queuePaused && !isExecutionPausedLocks(projection.queueInteractionLocks)) {
+          commitIfCurrent = remoteSessionStore.captureInputProjectionCommit(sessionId, deviceId);
           projection = await maker.input.resume(sessionId, { resumeExecution: false });
         }
-        remoteSessionStore.setInputProjection(sessionId, projection);
+        commitIfCurrent(projection);
       }
       return true;
     } catch (err) {
@@ -9401,6 +9403,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     canUseComposer,
     collapsedPendingRequestIds,
     currentSession,
+    deviceId,
     inputProjection.queuePaused,
     maker,
     pending,
