@@ -5,6 +5,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { VitePlugin } from '@electron-forge/plugin-vite';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { cindyRuntimeSourcePlugin } from '../../cindy-runtime-source';
 import {
   VITE_CONCURRENCY_ENV,
   cloneViteConfigValue,
@@ -207,15 +208,26 @@ describe('forge-ci-vite', () => {
     expect(configs[0].build?.rollupOptions?.external).not.toContain('better-sqlite3');
   });
 
-  it('builds a watched Node main entry through Forge with working file URLs and lazy imports', async () => {
-    const root = fs.realpathSync(fs.mkdtempSync(path.join(tempRoot, 'dev-main-')));
+  it.each([false, true])('loads the same Node entry, CommonJS dependency and lazy module (isProd=%s)', async (isProd) => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(tempRoot, 'main-')));
     const entry = path.join(root, 'entry.ts');
+    const lazy = path.join(root, 'lazy.ts');
+    const identity = path.join(root, 'cindy-make', 'runtimeVersion.ts');
+    const dep = path.join(root, 'node_modules', 'fixture-commonjs');
+    fs.mkdirSync(path.dirname(identity));
+    fs.mkdirSync(dep, { recursive: true });
+    fs.writeFileSync(path.join(dep, 'package.json'), JSON.stringify({ name: 'fixture-commonjs', main: 'index.js' }));
+    fs.writeFileSync(path.join(dep, 'index.js'), 'module.exports = { value: 40 };');
+    fs.writeFileSync(identity, 'export const source = import.meta.env.CINDY_RUNTIME_SOURCE;');
     fs.writeFileSync(entry, [
+      'import dependency from "fixture-commonjs";',
+      'export { source } from "./cindy-make/runtimeVersion.js";',
       'export const url: string = import.meta.url;',
-      'export const load = async () => (await import("./lazy.js")).value;',
+      'export const load = async () => dependency.value + (await import("./lazy.js")).value;',
     ].join('\n'));
-    fs.writeFileSync(path.join(root, 'lazy.ts'), 'export const value = 42;');
+    fs.writeFileSync(lazy, 'export const value = 2;');
     const engines = [];
+    let source = { commit: 'a'.repeat(40), dirty: false };
     const plugin = serializeCiVitePackaging(
       new VitePlugin({ build: [{ target: 'main', entry, config: 'main.ts' }], renderer: [] }),
       false,
@@ -224,26 +236,59 @@ describe('forge-ci-vite', () => {
           config: {
             root,
             logLevel: 'silent',
-            plugins: [{
-              name: 'record-engine',
-              buildStart() { engines.push(this.meta.rolldownVersion); },
-            }],
+            plugins: [
+              cindyRuntimeSourcePlugin(root, !isProd, () => source),
+              {
+                name: 'record-engine',
+                buildStart() { engines.push(this.meta.rolldownVersion); },
+              },
+            ],
           },
         }),
       },
     );
     plugin.setDirectories(root);
+    plugin.isProd = isProd;
+    const output = path.join(root, '.vite', 'build', 'entry.js');
+    const requireEntry = createRequire(import.meta.url);
+    const checkEntry = async (value) => {
+      delete requireEntry.cache[output];
+      const main = requireEntry(output);
+      expect(main.url).toBe(pathToFileURL(output).href);
+      expect(main.source).toEqual(source);
+      await expect(main.load()).resolves.toBe(value);
+    };
     try {
       const [task] = await plugin.build({ newListr: (tasks) => tasks });
       await task.task({}, {});
-      expect(engines).toEqual([expect.any(String)]);
-      expect(plugin.watchers).toHaveLength(1);
-      const output = path.join(root, '.vite', 'build', 'entry.js');
-      const main = createRequire(import.meta.url)(output);
-      expect(main.url).toBe(pathToFileURL(output).href);
-      await expect(main.load()).resolves.toBe(42);
+      expect(engines).toEqual([isProd ? undefined : expect.any(String)]);
+      expect(plugin.watchers).toHaveLength(isProd ? 0 : 1);
+      await checkEntry(42);
+      if (isProd) return;
+      const [watcher] = plugin.watchers;
+      const edit = async (code) => {
+        const next = createDeferred();
+        const handle = (event) => {
+          if (event.code === 'ERROR' || event.code === 'BUNDLE_END') next.resolve(event.code);
+        };
+        watcher.on('event', handle);
+        try {
+          fs.writeFileSync(lazy, code);
+          return await next.promise;
+        } finally {
+          watcher.off('event', handle);
+        }
+      };
+      source = { ...source, dirty: true };
+      expect(await edit('export const value = 3;')).toBe('BUNDLE_END');
+      await checkEntry(43);
+      expect(await edit('export const value = ;')).toBe('ERROR');
+      source = { commit: 'b'.repeat(40), dirty: false };
+      expect(await edit('export const value = 4;')).toBe('BUNDLE_END');
+      await checkEntry(44);
     } finally {
       await Promise.all(plugin.watchers.map((watcher) => watcher.close()));
+      delete requireEntry.cache[output];
     }
   });
 
