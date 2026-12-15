@@ -237,7 +237,7 @@ const IosModelRow = memo(function IosModelRow({
   mixed,
   showQuota,
   busy,
-  rowBusy,
+  selecting,
   testIDPrefix,
   rowQuick,
   onSelect,
@@ -250,7 +250,7 @@ const IosModelRow = memo(function IosModelRow({
   mixed: boolean;
   showQuota: boolean;
   busy: boolean;
-  rowBusy: boolean;
+  selecting: boolean;
   testIDPrefix: string;
   rowQuick?: UnifiedMobilePickerViewProps["rowQuick"];
   onSelect(row: UnifiedMobileRow): void;
@@ -407,8 +407,8 @@ const IosModelRow = memo(function IosModelRow({
             ) : null}
           </VStack>
           <Spacer />
-          {rowBusy ? (
-            <ProgressView modifiers={[controlSize("small")]} />
+          {selecting ? (
+            <ProgressView testID={`${testID}.selecting`} modifiers={[accessibilityLabel(t("models.picker.loadingDefault"))]} />
           ) : row.selected ? (
             <ChromeSymbol systemName="checkmark" size={iconSize.md} color={colors.textPrimary} />
           ) : null}
@@ -497,7 +497,7 @@ const IosModelGroupSection = memo(function IosModelGroupSection({
   quotaExpanded,
   onToggleQuota,
   busy,
-  busyRowKey,
+  selectingModelKey,
   testIDPrefix,
   rowQuick,
   onSelect,
@@ -510,7 +510,7 @@ const IosModelGroupSection = memo(function IosModelGroupSection({
   quotaExpanded: boolean;
   onToggleQuota(groupKey: string): void;
   busy: boolean;
-  busyRowKey?: string | null;
+  selectingModelKey?: string;
   testIDPrefix: string;
   rowQuick?: UnifiedMobilePickerViewProps["rowQuick"];
   onSelect(row: UnifiedMobileRow): void;
@@ -649,7 +649,7 @@ const IosModelGroupSection = memo(function IosModelGroupSection({
           mixed={mixed}
           showQuota={showRowQuota}
           busy={busy}
-          rowBusy={busyRowKey === row.key}
+          selecting={selectingModelKey === row.key}
           testIDPrefix={testIDPrefix}
           rowQuick={rowQuick}
           onSelect={onSelect}
@@ -1115,7 +1115,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
       ),
       selected: row.selected,
       disabled: p.busy || row.disabled,
-      busy: p.busyRowKey === `pluginEngine:${row.key}`,
+      busy: p.selectingModelKey === `pluginEngine:${row.key}`,
       onPress: () => p.pluginEngines?.onSelect(row),
       trailing: onQuickEffort ? (
         <Menu
@@ -1214,7 +1214,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
       ),
       selected: row.selected,
       disabled: p.busy,
-      busy: p.busyRowKey === `modelGroup:${row.id}`,
+      busy: p.selectingModelKey === `modelGroup:${row.id}`,
       onPress: () => p.modelGroups?.onSelect(row.id),
       trailing: effortMenu ? (
         <Menu
@@ -1379,7 +1379,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
           quotaExpanded={quotaOpen === group.key}
           onToggleQuota={toggleQuotaOpen}
           busy={p.busy}
-          busyRowKey={p.busyRowKey}
+          selectingModelKey={p.selectingModelKey}
           testIDPrefix={p.testID}
           rowQuick={p.rowQuick}
           onSelect={p.onSelect}
@@ -1441,7 +1441,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
                   mixed={mixed}
                   showQuota={showRowQuota}
                   busy={p.busy}
-                  rowBusy={p.busyRowKey === item.row.key}
+                  selecting={p.selectingModelKey === item.row.key}
                   testIDPrefix={p.testID}
                   rowQuick={p.rowQuick}
                   onSelect={p.onSelect}
@@ -1482,7 +1482,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
             accessibility: [p.fallbackOption.title, p.fallbackOption.subtitle].filter(Boolean).join(", "),
             selected: p.fallbackOption.selected,
             disabled: p.busy,
-            busy: p.busyRowKey === "fallback",
+            busy: p.selectingModelKey === "fallback",
             onPress: p.fallbackOption.onSelect,
           })}
         </Section>

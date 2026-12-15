@@ -1,3 +1,4 @@
+import { assertMcpAppSessionOwner } from './viewSessionCore.js';
 import { createViewStateStorage } from './viewStateStore.js';
 import { randomUUID } from 'node:crypto';
 import { and, eq, isNull, sql } from 'drizzle-orm';
@@ -243,7 +244,7 @@ export function createMcpAppsService(ports: McpAppsServicePorts) {
         .from(messages)
         .where(and(eq(messages.sessionId, sessionId), eq(messages.clientId, clientId)))
         .limit(1);
-      if (currentOwner() !== owner) throw new Error('MCP_APP_OWNER_CHANGED');
+      assertMcpAppSessionOwner(currentOwner(), owner);
       if (row) {
         if (row.rewindAt || (session.clearedAt && row.createdAt <= session.clearedAt))
           throw new Error('MCP_APP_CARD_UNAVAILABLE');

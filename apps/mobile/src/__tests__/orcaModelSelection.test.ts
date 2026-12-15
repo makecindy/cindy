@@ -54,8 +54,6 @@ function setup(orcaRole: 'lead' | 'worker' | null, supported = true, agentDevice
     resolveRowSelection: () => selection, reconcileRuntimeDraftWithCapabilities: () => selection,
     resolveAgentCapability: () => ({ supportsFastMode: true, contextWindow: windowState.target ?? 200000 }),
     normalizeMobileAgentCapabilities: (value: unknown) => value ?? ({ hasFastMode: true, supportsModelWindowSwitchGuard: windowState.hostGuard !== false }),
-    modelCapabilitiesDeviceId: 'host', openLink: vi.fn(async () => undefined),
-    loadMobileAgentCapabilities: async (o: any) => bindings.normalizeMobileAgentCapabilities(await o.getCapabilities(o.agentKind)),
     maker: { getCapabilities: vi.fn(), setEffort: vi.fn(), setFastMode: vi.fn() },
     executionMakerForDevice: vi.fn((_id: string) => ({ getCapabilities: remoteCapabilities })),
     isProviderShareAgentDeviceId: (id: unknown) => typeof id === 'string' && id.startsWith('share:'),

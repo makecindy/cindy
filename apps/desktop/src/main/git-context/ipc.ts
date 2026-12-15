@@ -420,7 +420,6 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
     scope: githubReadScope,
     fetchPr: fetchPrRemote,
     fetchPrBatch: fetchPrRemoteBatch,
-    staleTtlMs: 0,
     eventCacheTtlMs: query => query.provider !== 'gitlab' && getScheduleWebhookHost()?.githubEventsHealthy(sessionPrUrl(query))
       ? GITHUB_EVENT_CACHE_TTL_MS : undefined,
     adaptiveCacheTtlMs: (query, scope) => {

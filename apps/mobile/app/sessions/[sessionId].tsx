@@ -791,6 +791,7 @@ import {
   subscribeAgentCapabilities,
 } from '@/session/agentCapabilitiesCache';
 import { loadMobileAgentCapabilities } from '@/session/loadMobileAgentCapabilities';
+import { useModelPickerCapabilities, type ModelSelectionCapabilities } from '@/session/useModelPickerCapabilities';
 import { useSessionCapabilitiesRefreshNonce } from '@/session/sessionCapabilitiesRecovery';
 import {
   isMobileVoiceMicPermissionError,
@@ -2912,6 +2913,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         ? executionMakerForDevice(catalogDeviceId)
         : maker).getCapabilities(agent),
     [executionMakerForDevice, maker, orcaRemoteAgentDeviceId],
+  );
+  const composerPickerCapabilities = useModelPickerCapabilities(
+    modelSheetOpen && canConfigureSessionModel, deviceId, loadComposerAgentCapabilities,
   );
   const currentProviderId = currentSession?.providerId ?? null;
   const sessionProviderGroup = useSessionProviderGroup({
@@ -10010,6 +10014,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const selectUnifiedComposerModel = useCallback(async (
     config: MobileModelConfiguration,
     source?: { deviceId: string | null; preserveModelGroupBinding?: boolean },
+    readCapabilities?: ModelSelectionCapabilities,
   ): Promise<boolean> => {
     if (!canUseRemoteSessionControls || !currentSession || controlBusy) return false;
     safetySwitchInFlightCountRef.current += 1;
@@ -10025,16 +10030,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           ? resolveAgentCapability(fallbackProviders, config.providerId, config.modelId, config.agent)
           : null);
       if (!capability) return false;
-      const targetCapabilitiesDeviceId = catalogDeviceId && !isProviderShareAgentDeviceId(catalogDeviceId)
-        ? catalogDeviceId
-        : modelCapabilitiesDeviceId;
-      const targetCapabilities = await loadMobileAgentCapabilities({
-        deviceId: targetCapabilitiesDeviceId,
-        agentKind: config.agent,
-        openLink,
-        getCapabilities: (kind) => loadComposerAgentCapabilities(kind as MobileSessionAgentKind, catalogDeviceId),
-        isCurrent: () => deviceIdRef.current === deviceId,
-      }).catch(() => null);
+      const targetCapabilities = readCapabilities
+        ? await readCapabilities(config.agent, catalogDeviceId)
+        : normalizeMobileAgentCapabilities(await loadComposerAgentCapabilities(config.agent, catalogDeviceId));
       if (!targetCapabilities || deviceIdRef.current !== deviceId) return false;
       if (config.fast && (!capability.supportsFastMode || !targetCapabilities.hasFastMode)) return false;
       const location = resolveAgentLocationPick({
@@ -13573,7 +13571,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 openLink,
                 getCapabilities: (kind) => loadComposerAgentCapabilities(kind as MobileSessionAgentKind),
               }),
-              onSelect: selectUnifiedComposerModel,
+              onSelect: (config, source) => selectUnifiedComposerModel(config, source, composerPickerCapabilities),
               ...(composerPluginEngineOptions ? { pluginEngines: composerPluginEngineOptions } : {}),
               ...(composerModelGroupOptions ? { modelGroups: composerModelGroupOptions } : {}),
               ...(agentLocationMovable || orcaRemoteAgentDeviceId

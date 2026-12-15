@@ -11,8 +11,7 @@ vi.mock('react-native', async () => {
   const View = ({ children, accessibilityElementsHidden, pointerEvents, accessibilityValue, accessibilityLabel, testID }: any) => el('div', { 'aria-hidden': accessibilityElementsHidden, 'data-pointer-events': pointerEvents, 'data-quota': accessibilityValue?.now, 'aria-label': accessibilityLabel, 'data-testid': testID }, children);
   return {
     Platform: { OS: "android" },
-    ActivityIndicator: ({ size, color }: any) => el('span', { 'data-activity-indicator': size, 'data-color': color }),
-    View, ScrollView: View,
+    View, ScrollView: View, ActivityIndicator: View,
     FlatList: ({
       ref,
       testID,
@@ -196,6 +195,23 @@ it('shows both available providers and two folded Studio models in the new-task 
   const studioQuick = host.querySelector<HTMLElement>('[data-testid*="studio-reasoning"][data-testid$=".quick"]');
   expect(studioQuick).not.toBeNull();
 });
+it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as const)(
+  'shows progress only on the tapped model while the picker waits on %s', async (_platform, Component) => {
+    const rows = ['first', 'second'].map(key => ({
+      key, entry: { displayName: key, modelId: key }, config: { agent: 'codex', effort: 'high' },
+      subtitle: 'Codex', effortLabel: 'High', providerMark: {}, selected: key === 'first',
+    }));
+    const render = (selectingModelKey?: string) => act(async () => root.render(createElement(Component, {
+      visible: true, testID: 'picker', query: '', filter: 'all', filters: [],
+      groups: [{ key: 'provider', title: 'Provider', rows }], busy: !!selectingModelKey, selectingModelKey,
+    } as any)));
+    await render('second');
+    expect(host.querySelector('[data-testid="picker.model.second.selecting"]')).toBeTruthy();
+    expect(host.querySelector('[data-testid="picker.model.first.selecting"]')).toBeNull();
+    await render();
+    expect(host.querySelector('[data-testid$=".selecting"]')).toBeNull();
+  },
+);
 it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as const)(
   'exposes the disclosure, rowQuick, and single-tap select from folded model rows on %s', async (_platform, Component) => {
     const row = { key: 'studio', subtitle: 'Studio · Medium', entry: { displayName: 'Studio Reasoning', modelId: 'studio-reasoning' },
@@ -1362,43 +1378,4 @@ it('suppresses iOS initialScrollTargetId while hidden, searching, pending, or af
 
   await act(async () => root.render(createElement(IosModelPickerView, { ...baseProps, filter: 'all' } as any)));
   expect(target()).toBeNull();
-});
-
-it('shows a busy progress indicator on the active busyRowKey row on iOS and Android', async () => {
-  const row = {
-    key: 'openai:gpt-6',
-    selected: true,
-    disabled: false,
-    entry: { displayName: 'GPT-6', capabilities: { codex: { wireModelId: 'gpt-6', efforts: [] } } },
-    config: { agent: 'codex', providerId: 'openai', modelId: 'gpt-6', effort: '', fast: false },
-    subtitle: 'OpenAI',
-    providerMark: { providerId: 'openai', name: 'OpenAI' },
-  };
-  const baseProps = {
-    visible: true,
-    testID: 'picker',
-    title: 'Models',
-    query: '',
-    filter: 'all',
-    filters: [{ id: 'all', label: 'All' }, { id: 'openai', label: 'OpenAI' }],
-    groups: [{ key: 'openai', title: 'OpenAI', rows: [row] }],
-    busy: true,
-    busyRowKey: row.key,
-    error: null,
-    loading: false,
-    emptyHint: 'Empty',
-    onClose: vi.fn(),
-    onQuery: vi.fn(),
-    onFilter: vi.fn(),
-    onSelect: vi.fn(),
-    onOptions: vi.fn(),
-  };
-
-  await act(async () => root.render(createElement(IosModelPickerView, baseProps as any)));
-  expect(host.innerHTML).toContain('controlSize');
-  expect(host.querySelector('[data-symbol="checkmark"]')).toBeNull();
-
-  await act(async () => root.render(createElement(UnifiedModelPickerView, baseProps as any)));
-  expect(host.querySelector('[data-activity-indicator="small"]')).not.toBeNull();
-  expect(host.querySelector('[data-testid="picker.model.openai:gpt-6"]')?.getAttribute('disabled')).not.toBeNull();
 });
