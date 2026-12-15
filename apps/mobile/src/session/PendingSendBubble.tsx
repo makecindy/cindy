@@ -288,9 +288,6 @@ export function PendingSendBubble({
   onOpenImage?: (payload: MessagePayload) => void;
 }) {
   const styles = usePendingReadingStyles();
-  useLayoutEffect(() => {
-    return () => cancelAnimationFrame(frame);
-  }, [item.clientId]);
   const { colors, mode } = useTheme();
   const { selected: wallpaper, appearance: paperAppearance } = useWallpaper();
   const { t } = useTranslation();
