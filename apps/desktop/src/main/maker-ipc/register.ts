@@ -7931,7 +7931,10 @@ const sessionBindings = createSessionBindingLifecycle<WiredSession, WiredSession
       clearTurnState: () => {
         sessionTurnActivityTracker.deleteSession(session.id);
         sessionListActivityTracker.deleteSession(session.id);
-        turnNotificationRegistry.clearSession(session.id);
+        turnNotificationRegistry.clearSession(session.id, {
+          preserveDeferredQuietArchive: context.closeReason === 'runtime-refresh'
+            || rehydrateCloseSuppression.isSuppressed(session.id),
+        });
         orcaTeamServiceForEvents?.forgetSessionMemoryState(session.id);
         getAgentIslandService()?.releaseSilentTurnHold(session.id);
         sessionTurnBoundaryGenerationById.delete(session.id);
@@ -8315,19 +8318,20 @@ const sessionEventDependencies: Omit<SessionEventDependencies, 'handleSilentStop
   clearHeldTurnEndForAutoResume,
   sessionListActivityTracker,
   turnNotificationRegistry,
-  onQuietSilentTurnArchive: (sessionId, policy, _turnToken, excludeRunId) => {
+  onQuietSilentTurnArchive: (sessionId, policy, _turnToken, excludeRunId, attempt) => {
     const ownerScope = captureDataOwnerBroadcastScope();
     void (async () => {
       try {
         await drainPersistQueue();
         if (!isDataOwnerBroadcastScopeCurrent(ownerScope)) return;
-        await archiveQuietSilentTask(sessionId, policy.startedAtMs, policy.priorArchivedAt ?? null, excludeRunId);
+        await archiveQuietSilentTask(sessionId, policy.startedAtMs, policy.priorArchivedAt ?? null, excludeRunId, attempt);
       } catch (error) {
         log.warn('quiet silent-turn archive failed', {
           sessionId,
           error: error instanceof Error ? error.message : String(error),
         });
       } finally {
+        attempt?.finish();
         getAgentIslandService()?.releaseSilentTurnHold(sessionId);
       }
     })();
@@ -9054,7 +9058,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   });
   setSessionActivityProvisioningLookup((sessionId) => handoffProvisioningHolder?.getSnapshot(sessionId) ?? null);
   setSessionActivityTurnRunningLookup((sessionId) => maker.getSession(sessionId)?.isTurnRunning() === true);
-  setSessionRuntimeCleanup(createSessionRuntimeCleanup({
+  const cleanupSessionRuntime = createSessionRuntimeCleanup({
     forgetPendingModelSelection: (sessionId) => agentSwitchPending.forget(sessionId),
     clearDeferredCredentialSelection: sessionId => pendingCredentialSwitchHolder?.clearDeferredSelection(sessionId),
     cancelPendingRemoteStart: (sessionId) => {
@@ -9066,7 +9070,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     discardWorkingDirectoryRecovery: (sessionId) => workingDirectoryRecovery.discard(sessionId),
     broadcastSessionRuntimeProjection,
     log,
-  }), sessionId => {
+  });
+  setSessionRuntimeCleanup(sessionId => {
+    turnNotificationRegistry.cancelDeferredQuietArchive(sessionId);
+    cleanupSessionRuntime(sessionId);
+  }, sessionId => {
     agentInputCoordinatorHolder?.cancelLiveQuotaRecovery(sessionId);
     providerGroupService?.noteUserAction(sessionId);
   });
@@ -25473,6 +25481,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         clientId: item.clientId,
         quietArchive: item.quietArchiveOnSilentComplete,
         preserveExistingForAutoResume: item.autoResume === true,
+        queuedInput: restoredFromSnapshot ? undefined : item,
       });
       await orcaInterAgentDispatcher.runQueuedOrcaInterAgentAcceptedCallback(sessionId, item, restoredFromSnapshot,
         schedulerQueueBridgeHolder?.recoverySourceClientId(sessionId, item));

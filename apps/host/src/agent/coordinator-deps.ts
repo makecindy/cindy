@@ -294,6 +294,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
         clientId: item.clientId,
         quietArchive: item.quietArchiveOnSilentComplete,
         preserveExistingForAutoResume: item.autoResume === true,
+        queuedInput: restoredFromSnapshot ? undefined : item,
       });
       const recoverySourceId = ctx.scheduleBridge().recoverySourceClientId(id, item);
       await ctx.acceptedCallbacks.run(id, item, recoverySourceId);

@@ -3,13 +3,28 @@ import { withSessionRouteLock } from '../localDb/sessionRouteLock.js';
 import { ARCHIVE_CANDIDATE_SELECT, type ArchiveCandidateRow } from '../task-management/eligibility.js';
 import { isWorktreeDirty } from '../worktree/dirty.js';
 
-const OWNER_MESSAGE_SINCE_SQL = `SELECT 1 AS hit FROM messages
+const OWNER_MESSAGE_SINCE = `SELECT 1 AS hit FROM messages
   WHERE session_id = ? AND role IN ('user', 'ask_user', 'plan_review') AND created_at >= ? AND rewind_at IS NULL
     AND CASE WHEN role = 'user' AND json_valid(agent_meta)
       THEN COALESCE(json_extract(agent_meta, '$.autoReviewUserText.kind'), '')
         NOT IN ('scheduled-continuation', 'delegated-continuation')
         AND COALESCE(json_extract(agent_meta, '$.silentInput'), 0) != 1
-      ELSE 1 END
+      ELSE 1 END`;
+
+const OWNER_MESSAGE_SINCE_SQL = `${OWNER_MESSAGE_SINCE} LIMIT 1`;
+
+const OWNER_MESSAGE_SINCE_WITH_WORKER_CHECK_SQL = `${OWNER_MESSAGE_SINCE}
+  AND CASE WHEN role = 'user' AND json_valid(agent_meta)
+    AND json_extract(agent_meta, '$.origin.kind') = 'orca'
+    THEN NOT EXISTS (
+      SELECT 1 FROM orca_workers w
+      JOIN orca_teams t ON t.id = w.team_id
+      WHERE w.session_id = json_extract(messages.agent_meta, '$.origin.senderSessionId')
+        AND t.lead_session_id = messages.session_id
+        AND w.created_at <= messages.created_at
+        AND (t.status = 'active' OR messages.created_at <= t.completed_at)
+    )
+    ELSE 1 END
   LIMIT 1`;
 
 const CANDIDATE_SQL = `${ARCHIVE_CANDIDATE_SELECT.replace('SELECT s.id,', 'SELECT s.snoozed_at AS snoozedAt, s.id,')} WHERE s.id = ?`;
@@ -32,11 +47,19 @@ const ACTIVE_ORCA_COLLABORATION_SQL = `SELECT 1 AS hit
     WHERE t.lead_session_id = ? AND t.status != 'active' AND s.status = 'active'
   )`;
 
-export async function shouldKeepSilentDispatchOpen(row: ArchiveCandidateRow): Promise<boolean> {
+type QuietArchiveVeto = boolean | 'collaboration';
+
+export interface QuietArchiveAttempt {
+  readonly afterCollaboration: boolean;
+  isCurrent(): boolean;
+  finish(result?: 'collaboration' | 'archived'): void;
+}
+
+export async function shouldKeepSilentDispatchOpen(row: ArchiveCandidateRow): Promise<QuietArchiveVeto> {
   const db = getDbClient();
   if (row.worktreePath && await isWorktreeDirty(row.worktreePath).catch(() => true)) return true;
   try {
-    return Boolean(await db.queryOne(ACTIVE_ORCA_COLLABORATION_SQL, [row.id, row.id]));
+    return await db.queryOne(ACTIVE_ORCA_COLLABORATION_SQL, [row.id, row.id]) ? 'collaboration' : false;
   } catch {
     return true;
   }
@@ -50,7 +73,7 @@ export interface QuietRunArchivePorts {
   hasInflightScheduledRun(sessionId: string, excludeRunId?: string): boolean;
   waitForSettlement?(sessionId: string, sinceMs: number, excludeRunId?: string): Promise<void>;
   flushQueueSnapshots?(sessionId: string): Promise<void>;
-  shouldKeepOpen?(row: ArchiveCandidateRow): Promise<boolean> | boolean;
+  shouldKeepOpen?(row: ArchiveCandidateRow): Promise<QuietArchiveVeto> | QuietArchiveVeto;
   writeArchive(sessionId: string, options: { beforeWrite(): void; archivedAt: number | null }): Promise<void>;
   writeDeleteUnused?(sessionId: string, options: { beforeWrite(): void }): Promise<void>;
   afterDeleteUnused?(sessionId: string): Promise<void> | void;
@@ -69,39 +92,50 @@ export function createQuietRunArchive(ports: QuietRunArchivePorts) {
       since: number,
       archivedAt: number | null = null,
       excludeRunId?: string,
+      attempt?: QuietArchiveAttempt,
     ): Promise<void> {
+      const currentAndIdle = () => (!attempt || attempt.isCurrent()) && untouched(id, since, excludeRunId);
       ports.assertOwner?.();
       if (ports.waitForSettlement) {
         await ports.waitForSettlement(id, since, excludeRunId);
         ports.assertOwner?.();
       }
-      if (!untouched(id, since, excludeRunId)) return;
+      if (!currentAndIdle()) return;
       if (ports.flushQueueSnapshots) {
         await ports.flushQueueSnapshots(id);
         ports.assertOwner?.();
       }
-      if (!untouched(id, since, excludeRunId)) return;
+      if (!currentAndIdle()) return;
 
       await withSessionRouteLock(id, async () => {
         ports.assertOwner?.();
+        if (!currentAndIdle()) return;
         const db = getDbClient();
         const row = await db.queryOne<ArchiveCandidateRow & { snoozedAt: number | null }>(CANDIDATE_SQL, [id]);
         if (!row || row.status !== 'active' || row.pinnedAt != null || row.queued
           || (row.snoozedAt ?? 0) >= since) return;
-        if (await db.queryOne(OWNER_MESSAGE_SINCE_SQL, [id, since])) return;
+        const ownerMessageSql = attempt?.afterCollaboration
+          ? OWNER_MESSAGE_SINCE_WITH_WORKER_CHECK_SQL
+          : OWNER_MESSAGE_SINCE_SQL;
+        if (await db.queryOne(ownerMessageSql, [id, since])) return;
         if (ports.shouldKeepOpen) {
           ports.assertOwner?.();
-          if (await ports.shouldKeepOpen(row)) return;
+          const veto = await ports.shouldKeepOpen(row);
           ports.assertOwner?.();
+          if (veto) {
+            if (veto === 'collaboration' && currentAndIdle()) attempt?.finish('collaboration');
+            return;
+          }
         }
 
         const superseded = new Error('Quiet round no longer owns the idle task');
         const beforeWrite = () => {
           ports.assertOwner?.();
-          if (!untouched(id, since, excludeRunId)) throw superseded;
+          if (!currentAndIdle()) throw superseded;
         };
         try {
           await ports.writeArchive(id, { beforeWrite, archivedAt });
+          attempt?.finish('archived');
         } catch (error) {
           if (error !== superseded) throw error;
         }

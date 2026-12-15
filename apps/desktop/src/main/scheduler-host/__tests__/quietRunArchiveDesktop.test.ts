@@ -158,17 +158,21 @@ it('keeps a quiet Lead open until the team and its active workers have ended', a
       return queryCandidate(sql, params);
     });
 
-    await archiveQuietSilentTask('lead', 1000, null);
+    const attempt = { afterCollaboration: false, isCurrent: () => true, finish: vi.fn() };
+    await archiveQuietSilentTask('lead', 1000, null, undefined, attempt);
 
     expect(h.patch).not.toHaveBeenCalled();
+    expect(attempt.finish).toHaveBeenLastCalledWith('collaboration');
 
     db.exec("UPDATE orca_teams SET status = 'completed'");
-    await archiveQuietSilentTask('lead', 1000);
+    await archiveQuietSilentTask('lead', 1000, null, undefined, attempt);
     expect(h.patch).not.toHaveBeenCalled();
+    expect(attempt.finish.mock.calls).toEqual([['collaboration'], ['collaboration']]);
 
     db.exec("UPDATE sessions SET status = 'archived'");
-    await archiveQuietSilentTask('lead', 1000);
+    await archiveQuietSilentTask('lead', 1000, null, undefined, attempt);
     expect(h.patch).toHaveBeenCalledOnce();
+    expect(attempt.finish).toHaveBeenLastCalledWith('archived');
 
     db.exec("UPDATE orca_teams SET status = 'active'; DELETE FROM orca_workers");
     h.patch.mockClear();
@@ -195,6 +199,81 @@ it.each(['read failure', 'owner change'])('keeps a quiet task open after a colla
   }
   expect(h.patch).not.toHaveBeenCalled();
 });
+
+it('recognizes a stored Host Worker report only on a previously deferred attempt', async () => {
+  const db = new Database(':memory:');
+  try {
+    db.exec(`
+      CREATE TABLE messages (session_id TEXT, role TEXT, created_at INTEGER, rewind_at INTEGER, agent_meta TEXT);
+      CREATE TABLE orca_teams (id TEXT, lead_session_id TEXT, status TEXT, completed_at INTEGER);
+      CREATE TABLE orca_workers (team_id TEXT, session_id TEXT, created_at INTEGER);
+      CREATE TABLE sessions (id TEXT, status TEXT);
+      INSERT INTO orca_teams VALUES ('team', 'lead', 'completed', 1600);
+      INSERT INTO orca_workers VALUES ('team', 'worker', 1100);
+      INSERT INTO sessions VALUES ('worker', 'archived');
+    `);
+    const addMessage = db.prepare('INSERT INTO messages VALUES (\'lead\', ?, ?, NULL, ?)');
+    addMessage.run('user', 1500, JSON.stringify({ origin: { kind: 'orca', senderSessionId: 'worker' } }));
+    const queryCandidate = h.query.getMockImplementation()!;
+    h.query.mockImplementation(async (sql: string, params: string[]) =>
+      sql.includes('FROM messages') || sql.includes('SELECT 1 FROM orca_teams')
+        ? db.prepare(sql).get(...params) ?? null
+        : queryCandidate(sql, params));
+
+    const attempt = { afterCollaboration: false, isCurrent: () => true, finish: vi.fn() };
+    await archiveQuietSilentTask('lead', 1000, null, undefined, attempt);
+    expect(h.patch).not.toHaveBeenCalled();
+
+    const retry = { ...attempt, afterCollaboration: true };
+    await archiveQuietSilentTask('lead', 1000, null, undefined, retry);
+    expect(h.patch).toHaveBeenCalledOnce();
+
+    h.patch.mockClear();
+    addMessage.run('user', 1700, JSON.stringify({ origin: { kind: 'orca', senderSessionId: 'worker' } }));
+    await archiveQuietSilentTask('lead', 1000, null, undefined, retry);
+    expect(h.patch).not.toHaveBeenCalled();
+
+    db.exec('DELETE FROM messages WHERE created_at = 1700');
+    addMessage.run('user', 1500, JSON.stringify({ origin: { kind: 'orca', senderSessionId: 'unrelated' } }));
+    await archiveQuietSilentTask('lead', 1000, null, undefined, retry);
+    expect(h.patch).not.toHaveBeenCalled();
+
+    db.exec("DELETE FROM messages WHERE json_extract(agent_meta, '$.origin.senderSessionId') = 'unrelated'");
+    addMessage.run('ask_user', 1500, JSON.stringify({ origin: { kind: 'orca', senderSessionId: 'worker' } }));
+    await archiveQuietSilentTask('lead', 1000, null, undefined, retry);
+    expect(h.patch).not.toHaveBeenCalled();
+  } finally {
+    db.close();
+  }
+});
+
+it.each(['dirty', 'read failure', 'owner activity', 'in-flight run', 'superseded attempt', 'takeover before write'])(
+  'cannot confirm a collaboration deferral on %s',
+  async reason => {
+    h.row.worktreePath = '/repo/.cindy-worktrees/w1';
+    h.dirty = reason === 'dirty';
+    if (reason === 'in-flight run') setInflightScheduledRunProbe(() => true);
+    let current = true;
+    const attempt = { afterCollaboration: false, isCurrent: () => current, finish: vi.fn() };
+    const queryCandidate = h.query.getMockImplementation()!;
+    h.query.mockImplementation(async (sql: string, params: string[]) => {
+      if (!sql.includes('orca_teams')) return queryCandidate(sql, params);
+      if (reason === 'read failure') throw new Error('Could not read collaboration');
+      if (reason === 'owner activity') h.action = 1001;
+      if (reason === 'superseded attempt') current = false;
+      return reason === 'takeover before write' ? null : { hit: 1 };
+    });
+    let wrote = false;
+    h.patch.mockImplementationOnce(async (_id, _patch, options) => {
+      current = false;
+      options.beforeWrite();
+      wrote = true;
+    });
+    await archiveQuietSilentTask('lead', 1000, null, undefined, attempt);
+    expect(attempt.finish).not.toHaveBeenCalled();
+    expect(wrote).toBe(false);
+  },
+);
 
 it('skips quiet archival and unused cleanup when another scheduled run is in-flight for the task', async () => {
   const inflight = new Set<string>(['run-active']);

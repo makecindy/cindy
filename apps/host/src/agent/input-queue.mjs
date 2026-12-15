@@ -2638,6 +2638,7 @@ export function createInputQueue(deps) {
         turnNotificationRegistry.setMode(sessionId, mode);
         return { ok: true, sessionId, mode };
       },
+      cancelDeferredQuietArchive: id => turnNotificationRegistry.cancelDeferredQuietArchive(id),
       wakePresetSilentTurnForInteraction(sessionId) {
         if (turnNotificationRegistry.noteUserInteraction(sessionId)) {
           void deps.touchUserSend?.(sessionId)?.catch(() => undefined);

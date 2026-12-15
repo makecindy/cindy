@@ -451,7 +451,7 @@ import { promoteProjectQuery } from '../../desktop/src/main/hook-control/promote
 import { prepareHandoffWorktree } from '../../desktop/src/main/maker-ipc/handoffWorktree.js';
 import { hostHandoffSourceResolvers } from './agent/handoff-source-resolvers.js';
 import { getForSession, getMultiboxEnvForWorkingDir, listAll, revParseCommit } from '../../desktop/src/main/worktree/WorktreeManager.js';
-import { shouldKeepSilentDispatchOpen } from '../../desktop/src/main/scheduler-host/quietRunArchiveCore.js';
+import { shouldKeepSilentDispatchOpen, type QuietArchiveAttempt } from '../../desktop/src/main/scheduler-host/quietRunArchiveCore.js';
 import { createHostQuietRunArchive } from './agent/scheduler-quiet-archive.js';
 import { requireBuiltinAgentKind } from '../../desktop/src/main/maker-host/engineKind.ts';
 import { createInteractionBroker } from './agent/interactions.mjs';
@@ -2848,6 +2848,7 @@ const inputQueue = createInputQueue({
     policy: { startedAtMs: number; priorArchivedAt?: number | null },
     _turnToken: string,
     excludeRunId?: string,
+    attempt?: QuietArchiveAttempt,
   ) => {
     const owner = getCurrentDbClientSnapshot();
     const ownerScope = activeOwnerScopeKey();
@@ -2870,7 +2871,11 @@ const inputQueue = createInputQueue({
           snoozedAt: null, snoozedUntil: null },
       }),
     });
-    void archive.archiveIfUntouched(sessionId, policy.startedAtMs, policy.priorArchivedAt ?? null, excludeRunId)
+    const writableAttempt = attempt && {
+      ...attempt,
+      isCurrent: () => attempt.isCurrent() && !inputQueue.isHeldForDesktop(),
+    };
+    void archive.archiveIfUntouched(sessionId, policy.startedAtMs, policy.priorArchivedAt ?? null, excludeRunId, writableAttempt)
       .catch((error: unknown) => {
         hostLog.warn('host quiet silent-turn archive failed', {
           sessionId,
@@ -2878,6 +2883,7 @@ const inputQueue = createInputQueue({
         });
       })
       .finally(() => {
+        attempt?.finish();
         deviceLink?.releaseSilentTurnHold(sessionId);
       });
   },
@@ -3259,7 +3265,13 @@ const hostSessionControl = createHostSessionControl({
     await orca.assertLocalExecution(id, row);
   },
 });
-bindHostSessionRuntimeHooks(runtimeSelection);
+bindHostSessionRuntimeHooks({
+  sessionRuntimeProjector: runtimeSelection.sessionRuntimeProjector,
+  sessionRuntimeCleanup(sessionId) {
+    inputQueue.cancelDeferredQuietArchive(sessionId);
+    runtimeSelection.sessionRuntimeCleanup(sessionId);
+  },
+});
 
 const subagentReads = createSubagentReadService({
   locateCodexChild: async (parent, child) => codexRuntime?.codexHistory.locateCodexChild(parent, child),

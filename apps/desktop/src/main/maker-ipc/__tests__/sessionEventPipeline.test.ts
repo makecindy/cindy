@@ -892,6 +892,7 @@ describe('production Session event pipeline', () => {
         { startedAtMs: 5_000, createdForSilentDispatch: true },
         'silent-tok',
         'quiet-run',
+        undefined,
       );
       expect(onPresetSilentTurnNotified).not.toHaveBeenCalled();
 
