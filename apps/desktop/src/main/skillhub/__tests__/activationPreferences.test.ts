@@ -27,8 +27,13 @@ beforeAll(async () => {
 afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
 
 describe('Skill activation preferences', () => {
-  it('preserves old isolated built-in disabled intent through private bundle upgrade and explicit reenable', async () => {
-    const profile = path.join(root, 'old-isolated-profile');
+  it.each(['directory', 'linked-directory'])('preserves old isolated built-in disabled intent through private bundle upgrade and explicit reenable (%s)', async (layout) => {
+    const profile = path.join(root, `old-isolated-profile-${layout}`);
+    if (layout === 'linked-directory') {
+      const physical = path.join(root, 'physical-old-isolated-profile');
+      fs.mkdirSync(physical);
+      fs.symlinkSync(physical, profile, process.platform === 'win32' ? 'junction' : 'dir');
+    }
     configureUserDataDir(profile);
     const builtIns = await import('../../maker-host/built-in-skills');
     const prefs = await import('../activationPreferences');

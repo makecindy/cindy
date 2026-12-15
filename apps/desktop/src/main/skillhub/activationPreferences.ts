@@ -37,7 +37,7 @@ function currentActivationPreferences(value: SkillActivationPreferences): SkillA
   const normalize = (source: string) => process.platform === 'win32' ? path.resolve(source).toLowerCase() : path.resolve(source);
   const legacyKeys = new Map(CINDY_BUILT_IN_SKILL_NAMES.map((name) => [
     normalize(path.join(sharedBuiltInSkillsRoot(getAppDataDir()), name)),
-    skillActivationKey(path.join(builtInSkillsRoot(profile), name)),
+    skillActivationKey(path.join(builtInSkillsRoot(profile), '.active', name)),
   ]));
   const currentKey = (source: string) => legacyKeys.get(normalize(source)) ?? source;
   const remap = <T>(record: Record<string, T> | undefined): Record<string, T> => {
@@ -119,8 +119,8 @@ export function isCindyLearnSkillEnabledForListing(descriptors: readonly { name:
   const disabled = readDisabledSkillPathsForListing();
   return ![
     path.join(builtInSkillsRoot(getUserDataDir()), BUILT_IN_LEARN_SKILL_NAME),
-    path.join(resolveBuiltInSkillsRoot(getUserDataDir(), getAppDataDir()), BUILT_IN_LEARN_SKILL_NAME),
-  ].some((value) => disabled.includes(process.platform === 'win32' ? value.toLowerCase() : value));
+    path.join(resolveBuiltInSkillsRoot(getUserDataDir(), getAppDataDir()), '.active', BUILT_IN_LEARN_SKILL_NAME),
+  ].some((value) => disabled.includes(skillActivationKey(value)));
 }
 
 export function isCindyLearnSkillEnabled(): boolean {

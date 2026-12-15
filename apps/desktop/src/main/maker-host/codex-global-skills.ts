@@ -111,8 +111,13 @@ function isManagedSkillTarget(
 ): boolean {
   const normalized = normalizeForCompare(target);
   if (
-    roots.some((root) => isSameOrInside(normalized, normalizeForCompare(root))) &&
-    hasManagedSkillLayout(normalized.split(path.sep))
+    roots.some((root) => {
+      const normalizedRoot = normalizeForCompare(root);
+      return isSameOrInside(normalized, normalizedRoot) && (
+        hasManagedSkillLayout(normalized.split(path.sep)) ||
+        isProfileManagedSkillSegments(path.relative(normalizedRoot, normalized).split(path.sep))
+      );
+    })
   ) {
     return true;
   }

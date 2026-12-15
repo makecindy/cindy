@@ -11,6 +11,8 @@ import {
   prepareCodexGlobalSkillsLinks,
 } from '../maker-host/codex-global-skills';
 import { removeManagedLink } from '../maker-host/managed-dir-links';
+import { configureUserDataDir } from '../userDataPath';
+import { resolveBuiltInSkillsRoot } from '../maker-host/built-in-skill-activation';
 
 let tmpDirs: string[] = [];
 
@@ -45,6 +47,43 @@ afterEach(async () => {
 });
 
 describe('prepareCodexGlobalSkillsLinks', () => {
+  it('reuses and upgrades private built-in links outside the appData profile layout', async () => {
+    const root = await makeTmpDir();
+    const profile = path.join(root, 'custom-profile');
+    const appDataDir = path.join(root, 'app-data');
+    const codexHome = path.join(profile, 'codex');
+    configureUserDataDir(profile, { isolated: true });
+    try {
+      const builtInRoot = resolveBuiltInSkillsRoot(profile, appDataDir);
+      const first = path.join(builtInRoot, '.versions', 'bundle402');
+      const next = path.join(builtInRoot, '.versions', 'bundle406');
+      await writeSkill(first, 'learn');
+      await writeSkill(next, 'learn');
+      const foreign = path.join(profile, 'dialogues', 'system-skills', 'learn');
+      await fs.mkdir(foreign, { recursive: true });
+      await fs.mkdir(path.join(codexHome, 'skills'), { recursive: true });
+      const foreignLink = path.join(codexHome, 'skills', 'cindy-foreign-private-layout');
+      await fs.symlink(foreign, foreignLink, process.platform === 'win32' ? 'junction' : 'dir');
+      const options = (bundle: string) => ({
+        homeDir: path.join(root, 'synthetic-home'), appDataDir,
+        managedRoots: [profile, builtInRoot],
+        managedSkills: [{ path: path.join(bundle, 'learn', 'SKILL.md'), claudeCommandName: 'cindy:learn' }],
+      });
+      await prepareCodexGlobalSkillsLinks(codexHome, options(first));
+      const link = path.join(codexHome, 'skills', codexManagedSkillLinkName('cindy:learn'));
+      const repeated = await prepareCodexGlobalSkillsLinks(codexHome, options(first));
+      expect(repeated.sources.find((source) => source.link === link)?.status).toBe('kept');
+      await prepareCodexGlobalSkillsLinks(codexHome, options(next));
+      expect(await sameRealPath(link, path.join(next, 'learn'))).toBe(true);
+      await prepareCodexGlobalSkillsLinks(codexHome, { ...options(next), managedSkills: [] });
+      await expect(fs.lstat(link)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(await sameRealPath(foreignLink, foreign)).toBe(true);
+      expect(await fs.readFile(path.join(next, 'learn', 'SKILL.md'), 'utf8')).toContain('body');
+    } finally {
+      configureUserDataDir(root);
+    }
+  });
+
   it('loads only verified individual sources, retires old aggregates and preserves foreign occupants', async () => {
     const root = await makeTmpDir();
     const homeDir = path.join(root, 'home');
