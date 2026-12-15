@@ -414,6 +414,17 @@ describe('local client runtime lifecycle', () => {
     const answer = await listener({kind:'permission',toolName:'read',metadata:{hostOwnedConfirmation:'shared_provider_credential'}});
     expect(answer).toEqual({kind:'permission',behavior:'deny',reason:'host_interaction_unavailable'});
   });
+  it('does not auto-approve a catastrophic delete confirmation in full access mode', async () => {
+    const f = await fixture({ access: 'full' });
+    const listener = f.first.setInteractionListener.mock.calls[0][0];
+    const answer = await listener({
+      kind: 'permission',
+      toolName: 'Bash',
+      input: { command: 'rm -rf ~' },
+      metadata: { permissionScope: 'once', hostOwnedConfirmation: 'catastrophic_delete' },
+    });
+    expect(answer).toEqual({ kind: 'permission', behavior: 'deny', reason: 'host_interaction_unavailable' });
+  });
   it('persists visible steer before delivery and never delivers a failed write', async () => {
     const f = await fixture({ visible: true });
     await f.runtime.call('send', { parts: message.parts });

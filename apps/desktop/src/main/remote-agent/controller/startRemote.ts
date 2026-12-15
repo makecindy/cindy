@@ -339,10 +339,19 @@ export function credentialConfirmation(
   });
 }
 
-export function approvalConfirmation(action: ExecutorAction, description?: string): LocalConfirmation {
+export function approvalConfirmation(action: ExecutorAction): LocalConfirmation {
   return confirmationFor(action, {
-    ...(description ? { description } : {}),
     metadata: { permissionScope: 'once' },
+  });
+}
+
+export function catastrophicDeleteConfirmation(action: ExecutorAction, description: string): LocalConfirmation {
+  return confirmationFor(action, {
+    description,
+    metadata: {
+      permissionScope: 'once',
+      hostOwnedConfirmation: 'catastrophic_delete',
+    },
   });
 }
 
@@ -612,10 +621,16 @@ async function prepareAndStartRemoteAgentSession(
           signal,
         ) ?? false;
       }
-      const catastrophicDescription = catastrophic
-        ? `Dangerous recursive delete targets protected path "${catastrophic.resolvedPath}" on this computer. Confirm before running.`
-        : undefined;
-      return controller?.confirm(approvalConfirmation(action, catastrophicDescription), signal) ?? false;
+      if (catastrophic) {
+        return controller?.confirm(
+          catastrophicDeleteConfirmation(
+            action,
+            `Dangerous recursive delete targets protected path "${catastrophic.resolvedPath}" on this computer. Confirm before running.`,
+          ),
+          signal,
+        ) ?? false;
+      }
+      return controller?.confirm(approvalConfirmation(action), signal) ?? false;
     },
     ...(credentialConsent
       ? {

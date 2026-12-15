@@ -4879,7 +4879,7 @@ function extractDeleteOperands(args: string[], stripSlashFlags: boolean): string
   return out;
 }
 
-function recursiveDeleteTargets(tokens: string[]): string[] {
+function recursiveDeleteInvocation(tokens: string[]): { recursive: boolean; targets: string[] } {
   const bin = executableName(tokens[0] ?? '');
   const args = tokens.slice(1);
   if (bin === 'rm') {
@@ -4888,8 +4888,8 @@ function recursiveDeleteTargets(tokens: string[]): string[] {
       if (token === '--') break;
       if (token.startsWith('-')) flags.push(token);
     }
-    if (!flags.some(isRecursiveRmFlag)) return [];
-    return extractDeleteOperands(args, false);
+    if (!flags.some(isRecursiveRmFlag)) return { recursive: false, targets: [] };
+    return { recursive: true, targets: extractDeleteOperands(args, false) };
   }
   if (bin === 'remove-item' || bin === 'ri') {
     const flags: string[] = [];
@@ -4897,15 +4897,19 @@ function recursiveDeleteTargets(tokens: string[]): string[] {
       if (token === '--') break;
       if (token.startsWith('-')) flags.push(token);
     }
-    if (!flags.some(isPowerShellRecurseFlag)) return [];
-    return extractDeleteOperands(args, false);
+    if (!flags.some(isPowerShellRecurseFlag)) return { recursive: false, targets: [] };
+    return { recursive: true, targets: extractDeleteOperands(args, false) };
   }
   if (bin === 'rd' || bin === 'rmdir' || bin === 'del' || bin === 'erase') {
     const recursive = args.some((token) => /^\/s$/i.test(token) || isPowerShellRecurseFlag(token));
-    if (!recursive) return [];
-    return extractDeleteOperands(args, true);
+    if (!recursive) return { recursive: false, targets: [] };
+    return { recursive: true, targets: extractDeleteOperands(args, true) };
   }
-  return [];
+  return { recursive: false, targets: [] };
+}
+
+function recursiveDeleteTargets(tokens: string[]): string[] {
+  return recursiveDeleteInvocation(tokens).targets;
 }
 
 function isFilesystemRootNormalized(normalized: string): boolean {
@@ -4998,7 +5002,7 @@ function classifyResolvedCatastrophicPath(
     }
     if (folded.startsWith(`${foldedHome}/`)) {
       const rel = folded.slice(foldedHome.length + 1);
-      if (HOME_CRITICAL_SUBDIRS.has(rel)) return 'home-critical-subdir';
+      if (HOME_CRITICAL_SUBDIRS.has(rel.toLowerCase())) return 'home-critical-subdir';
     }
   }
 
@@ -5022,14 +5026,32 @@ function classifyResolvedCatastrophicPath(
   return null;
 }
 
+function decodeShellOperand(
+  value: string,
+  platform: NodeJS.Platform,
+  shellKind: CatastrophicDeleteShell,
+): string {
+  if (shellKind === 'posix') {
+    if (platform !== 'win32') {
+      return value.replace(/\\(.)/g, '$1');
+    }
+    return value.replace(/\\([\s'"()[\]{}!&;|<>?*$`])/g, '$1');
+  }
+  if (shellKind === 'powershell') {
+    return value.replace(/`([\s'"()[\]{}!&;|<>?*$`])/g, '$1');
+  }
+  return value;
+}
+
 function checkCatastrophicDeleteTarget(
   rawTarget: string,
   workspaceRoots: readonly string[],
-  opts: { cwd?: string; cwdUnknown?: boolean; platform: NodeJS.Platform; homeDir: string },
+  opts: { cwd?: string; cwdUnknown?: boolean; platform: NodeJS.Platform; homeDir: string; shellKind: CatastrophicDeleteShell },
 ): CatastrophicDeleteMatch | null {
   const expanded = expandCatastrophicVars(rawTarget, opts.platform, opts.homeDir, opts.cwd);
   if (!expanded || expanded === '-') return null;
-  let candidate = toForwardSlashes(expanded);
+  const decoded = decodeShellOperand(expanded, opts.platform, opts.shellKind);
+  let candidate = toForwardSlashes(decoded);
   if (/^\/\*\*?$/.test(candidate)) {
     candidate = '/';
   } else if (/^[A-Za-z]:\/\*\*?$/.test(candidate)) {
@@ -5076,6 +5098,134 @@ function catastrophicDirectoryChangeTarget(
   return directoryChangeTarget(tokens);
 }
 
+const PIPELINE_PASSTHROUGH_BINS: ReadonlySet<string> = new Set([
+  'sort',
+  'uniq',
+  'head',
+  'tail',
+  'cat',
+  'tee',
+  'grep',
+  'rg',
+  'tr',
+]);
+
+const XARGS_VALUE_FLAGS: ReadonlySet<string> = new Set([
+  '-a',
+  '-d',
+  '-E',
+  '-I',
+  '-J',
+  '-L',
+  '-n',
+  '-P',
+  '-s',
+  '--arg-file',
+  '--delimiter',
+  '--eof',
+  '--replace',
+  '--max-lines',
+  '--max-args',
+  '--max-procs',
+  '--max-chars',
+]);
+
+const PARALLEL_VALUE_FLAGS: ReadonlySet<string> = new Set([
+  '-j',
+  '-n',
+  '-N',
+  '-I',
+  '-d',
+  '-E',
+  '-a',
+  '--jobs',
+  '--max-args',
+  '--delimiter',
+  '--eof',
+  '--arg-file',
+  '--replace',
+]);
+
+interface PipedCatastrophicTarget {
+  target: string;
+  cwd?: string;
+  cwdUnknown: boolean;
+}
+
+function parseXargsInvocation(
+  tokens: string[],
+  bin: 'xargs' | 'parallel',
+): { command: string[]; replaceStr?: string } {
+  let replaceStr: string | undefined = bin === 'parallel' ? '{}' : undefined;
+  const valueFlags = bin === 'xargs' ? XARGS_VALUE_FLAGS : PARALLEL_VALUE_FLAGS;
+  let i = 1;
+  for (; i < tokens.length; i += 1) {
+    const token = tokens[i];
+    if (token === '--') {
+      i += 1;
+      break;
+    }
+    if (!token.startsWith('-') || token === '-') break;
+    if (token === '-I' || token === '-J' || token === '--replace') {
+      replaceStr = tokens[i + 1] ?? '{}';
+      i += 1;
+      continue;
+    }
+    if (token.startsWith('-I') && token.length > 2) {
+      replaceStr = token.slice(2);
+      continue;
+    }
+    if (token.startsWith('-J') && token.length > 2) {
+      replaceStr = token.slice(2);
+      continue;
+    }
+    if (token.startsWith('--replace=')) {
+      replaceStr = token.slice('--replace='.length) || '{}';
+      continue;
+    }
+    if (valueFlags.has(token)) {
+      i += 1;
+    }
+  }
+  return { command: tokens.slice(i), replaceStr };
+}
+
+function pipelineProducedTargets(
+  bin: string,
+  tokens: string[],
+  cwd: string | undefined,
+  cwdUnknown: boolean,
+  previous: readonly PipedCatastrophicTarget[],
+): PipedCatastrophicTarget[] {
+  const wrap = (items: readonly string[]): PipedCatastrophicTarget[] =>
+    items.filter((item) => item.length > 0).map((target) => ({ target, cwd, cwdUnknown }));
+  if (bin === 'find') return wrap(findDeleteRoots(tokens));
+  if (bin === 'echo') {
+    const args: string[] = [];
+    let flagsDone = false;
+    for (const token of tokens.slice(1)) {
+      if (!flagsDone && /^-[neE]+$/.test(token)) continue;
+      flagsDone = true;
+      args.push(token);
+    }
+    return wrap(args);
+  }
+  if (bin === 'printf') {
+    const args = tokens[1] === '--' ? tokens.slice(2) : tokens.slice(1);
+    if (args.length === 0) return [];
+    if (args.length === 1) {
+      if (args[0].includes('%')) return [];
+      return wrap([args[0].replace(/(?:\\[0nr])+$/g, '')]);
+    }
+    return wrap(args.slice(1));
+  }
+  if (bin === 'get-item' || bin === 'gi' || bin === 'get-childitem' || bin === 'gci' || bin === 'ls' || bin === 'dir') {
+    return wrap(extractDeleteOperands(tokens.slice(1), false));
+  }
+  if (PIPELINE_PASSTHROUGH_BINS.has(bin)) return [...previous];
+  return [];
+}
+
 function scanCatastrophicDeleteCommand(
   command: string,
   workspaceRoots: readonly string[],
@@ -5092,6 +5242,7 @@ function scanCatastrophicDeleteCommand(
   }
   let currentCwd: string | undefined = opts.cwd ?? workspaceRoots[0];
   let currentCwdUnknown = opts.cwdUnknown === true;
+  let pipedTargets: PipedCatastrophicTarget[] = [];
   const powerShellQuotes = opts.platform === 'win32';
   for (const { text: segment, separatorAfter } of splitExecutableSegments(command, { powerShellQuotes })) {
     const unwrapped = unwrapCommand(tokenize(segment, { powerShellQuotes }), currentCwd, currentCwdUnknown);
@@ -5102,9 +5253,25 @@ function scanCatastrophicDeleteCommand(
       cwdUnknown: unwrapped.cwdUnknown,
     };
     const bin = executableName(tokens[0] ?? '');
-    for (const target of recursiveDeleteTargets(tokens)) {
+    const directDelete = recursiveDeleteInvocation(tokens);
+    for (const target of directDelete.targets) {
       const hit = checkCatastrophicDeleteTarget(target, workspaceRoots, segmentOpts);
       if (hit) return hit;
+    }
+    if (
+      directDelete.recursive
+      && pipedTargets.length > 0
+      && (bin === 'remove-item' || bin === 'ri' || (opts.shellKind === 'powershell' && (bin === 'rm' || bin === 'del' || bin === 'erase')))
+      && directDelete.targets.length === 0
+    ) {
+      for (const piped of pipedTargets) {
+        const hit = checkCatastrophicDeleteTarget(piped.target, workspaceRoots, {
+          ...segmentOpts,
+          cwd: piped.cwd,
+          cwdUnknown: piped.cwdUnknown,
+        });
+        if (hit) return hit;
+      }
     }
     if (bin === 'find') {
       const roots = findDeleteRoots(tokens);
@@ -5131,11 +5298,45 @@ function scanCatastrophicDeleteCommand(
         }
       }
     }
-    const nestedRm = tokens.findIndex((token) => executableName(token) === 'rm');
-    if ((bin === 'xargs' || bin === 'parallel') && nestedRm >= 0) {
-      for (const target of recursiveDeleteTargets(tokens.slice(nestedRm))) {
-        const hit = checkCatastrophicDeleteTarget(target, workspaceRoots, segmentOpts);
-        if (hit) return hit;
+    if (bin === 'xargs' || bin === 'parallel') {
+      const parsed = parseXargsInvocation(tokens, bin);
+      const nestedUnwrapped = unwrapCommand(parsed.command, segmentOpts.cwd, segmentOpts.cwdUnknown);
+      const nestedScope = {
+        ...segmentOpts,
+        cwd: nestedUnwrapped.cwd,
+        cwdUnknown: nestedUnwrapped.cwdUnknown,
+      };
+      const nestedDelete = recursiveDeleteInvocation(nestedUnwrapped.tokens);
+      if (nestedDelete.recursive) {
+        const placeholder = parsed.replaceStr;
+        let usedPlaceholder = false;
+        for (const target of nestedDelete.targets) {
+          if (placeholder && target.includes(placeholder)) {
+            usedPlaceholder = true;
+            for (const piped of pipedTargets) {
+              const substituted = target.split(placeholder).join(piped.target);
+              const hit = checkCatastrophicDeleteTarget(substituted, workspaceRoots, {
+                ...nestedScope,
+                cwd: piped.cwd,
+                cwdUnknown: piped.cwdUnknown,
+              });
+              if (hit) return hit;
+            }
+          } else {
+            const hit = checkCatastrophicDeleteTarget(target, workspaceRoots, nestedScope);
+            if (hit) return hit;
+          }
+        }
+        if (!usedPlaceholder) {
+          for (const piped of pipedTargets) {
+            const hit = checkCatastrophicDeleteTarget(piped.target, workspaceRoots, {
+              ...nestedScope,
+              cwd: piped.cwd,
+              cwdUnknown: piped.cwdUnknown,
+            });
+            if (hit) return hit;
+          }
+        }
       }
     }
     const shellPayload = shellCommandPayload(tokens);
@@ -5152,6 +5353,11 @@ function scanCatastrophicDeleteCommand(
     if (psPayload) {
       const hit = scanCatastrophicDeleteCommand(psPayload, workspaceRoots, { ...segmentOpts, shellKind: 'powershell' }, depth + 1);
       if (hit) return hit;
+    }
+    if (separatorAfter === 'pipe') {
+      pipedTargets = pipelineProducedTargets(bin, tokens, unwrapped.cwd, unwrapped.cwdUnknown, pipedTargets);
+    } else {
+      pipedTargets = [];
     }
     const cwdChange = catastrophicDirectoryChangeTarget(tokens, opts.shellKind);
     if (!cwdChange.changesDirectory || separatorAfter === 'pipe' || separatorAfter === 'background') continue;
@@ -5194,10 +5400,14 @@ function resolveCatastrophicCwd(
     return { cwd: undefined, cwdUnknown: true };
   }
   const expanded = expandCatastrophicVars(target, platform, homeDir, currentCwd);
-  if (!expanded || expanded === '-' || /[$`*?[\]%]/.test(expanded)) {
+  if (!expanded || expanded === '-') {
     return { cwd: undefined, cwdUnknown: true };
   }
-  const fwd = toForwardSlashes(expanded);
+  const decoded = decodeShellOperand(expanded, platform, shellKind);
+  if (/[$`*?[\]%]/.test(decoded)) {
+    return { cwd: undefined, cwdUnknown: true };
+  }
+  const fwd = toForwardSlashes(decoded);
   if (isAbsolutePath(fwd) || /^\/\/[^/]/.test(fwd)) {
     return { cwd: normalizeCatastrophicPath(fwd, platform), cwdUnknown: false };
   }

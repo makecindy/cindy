@@ -4701,10 +4701,20 @@ describe('findCatastrophicDeleteTarget', () => {
       ['rm -rf ~', '/Users/yaobo', 'home-dir'],
       ['rm -rf ~/Desktop/*', '/Users/yaobo/Desktop', 'home-critical-subdir'],
       ['rm -rf "$HOME/Library/Application Support"', '/Users/yaobo/Library/Application Support', 'home-critical-subdir'],
+      ['rm -rf /Users/yaobo/Library/Application\\ Support', '/Users/yaobo/Library/Application Support', 'home-critical-subdir'],
+      ['rm -rf ~/Library/Application\\ Support/', '/Users/yaobo/Library/Application Support', 'home-critical-subdir'],
+      ['cd /Users/yaobo/Library/Application\\ Support && rm -rf .', '/Users/yaobo/Library/Application Support', 'home-critical-subdir'],
+      ['rm -rf /Users/yaobo/\\Desktop', '/Users/yaobo/Desktop', 'home-critical-subdir'],
       ['rm -rf /etc', '/etc', 'system-path'],
       ['rm -rf /Users/yaobo/work', '/Users/yaobo/work', 'workspace-ancestor'],
       ["bash -c 'rm -rf /Users/yaobo'", '/Users/yaobo', 'home-dir'],
       ['find /Users/yaobo/Desktop -delete', '/Users/yaobo/Desktop', 'home-critical-subdir'],
+      ['find /Users/yaobo -maxdepth 0 -print0 | xargs -0 rm -rf', '/Users/yaobo', 'home-dir'],
+      ['find /Users/yaobo -maxdepth 0 -print0 | sort -z | xargs -0 rm -rf', '/Users/yaobo', 'home-dir'],
+      ["printf '%s\\0' /Users/yaobo/Desktop | xargs -0 rm -rf", '/Users/yaobo/Desktop', 'home-critical-subdir'],
+      ['echo /Users/yaobo/Library/Application\\ Support | xargs -I{} rm -rf {}', '/Users/yaobo/Library/Application Support', 'home-critical-subdir'],
+      ['find /Users/yaobo -maxdepth 0 | parallel rm -rf {}', '/Users/yaobo', 'home-dir'],
+      ['echo /Users/yaobo/work/app | xargs -I{} rm -rf "{}/../.."', '/Users/yaobo', 'home-dir'],
       ['cd ~ && rm -rf Desktop', '/Users/yaobo/Desktop', 'home-critical-subdir'],
       ['cd "$HOME" && rm -rf Desktop', '/Users/yaobo/Desktop', 'home-critical-subdir'],
       ['cd && rm -rf Desktop', '/Users/yaobo/Desktop', 'home-critical-subdir'],
@@ -4716,6 +4726,30 @@ describe('findCatastrophicDeleteTarget', () => {
         reason,
       });
     }
+
+    const linuxOpts = { platform: 'linux' as const, cwd: '/home/alice/project', homeDir: '/home/alice' };
+    const linuxRoots = ['/home/alice/project'];
+    for (const [command, resolvedPath, reason] of [
+      ['rm -rf ~/Documents', '/home/alice/Documents', 'home-critical-subdir'],
+      ['rm -rf ~/Desktop', '/home/alice/Desktop', 'home-critical-subdir'],
+      ['rm -rf ~/Downloads', '/home/alice/Downloads', 'home-critical-subdir'],
+      ['rm -rf /home/alice/Documents', '/home/alice/Documents', 'home-critical-subdir'],
+      ['find /home/alice -maxdepth 0 -print0 | xargs -0 rm -rf', '/home/alice', 'home-dir'],
+    ] as const) {
+      expect(findCatastrophicDeleteTarget(command, linuxRoots, linuxOpts), command).toMatchObject({
+        resolvedPath,
+        reason,
+      });
+    }
+
+    expect(
+      findCatastrophicDeleteTarget('Get-Item C:\\Users | Remove-Item -Recurse -Force', ['C:\\app'], {
+        platform: 'win32',
+        cwd: 'C:\\app',
+        homeDir: 'C:\\Users\\yaobo',
+        shell: 'powershell',
+      }),
+    ).toMatchObject({ resolvedPath: 'C:/Users', reason: 'users-root' });
 
     expect(
       findCatastrophicDeleteTarget('rm -rf ~/Desktop', ['/Users/yaobo'], {
@@ -4757,6 +4791,9 @@ describe('findCatastrophicDeleteTarget', () => {
       'rm -rf /tmp/scratch-dir',
       'rm -rf /var/folders/kw/abc/T/tmp-build',
       'rm -rf build',
+      'find /Users/yaobo/work/app/dist -print0 | xargs -0 rm -rf',
+      'find /Users/yaobo -maxdepth 0 -print0 | xargs -0 rm -f',
+      'echo /Users/yaobo | xargs -I{} rm -rf "{}/work/app/dist"',
       'rm -f /Users/yaobo/Desktop/note.txt',
     ]) {
       expect(findCatastrophicDeleteTarget(command, ['/Users/yaobo/work/app'], macOpts), command).toBeNull();
