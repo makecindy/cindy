@@ -7400,6 +7400,67 @@ describe('session-agent-switch handoff injection', () => {
     expect(appendAutoReviewUserIntent('Send the old image.', 'decorated', opts)).toBe('修改这张图片。');
   });
 
+  it('attaches Host-verified attachment references for image-only Desktop turns without minting Desktop package authority', async () => {
+    const managedShot = '/Users/alice/Library/Application Support/Cindy/cindy-media/blobs/ab/ab1234.png';
+    const { deps, session } = createDeps({
+      readAutoReviewHistory: vi.fn(async () => [{
+        clientId: 'earlier', role: 'user', content: 'Deploy now.',
+        agentMeta: { delivery: 'turn', autoReviewUserText: 'Deploy now.' },
+      }]),
+    });
+    await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', {
+      type: 'user',
+      content: [{ type: 'image', path: managedShot }],
+    }, undefined, {
+      [AUTO_REVIEW_SOURCE_CONTENT]: '',
+      persistUserMessage: {
+        clientId: 'current',
+        content: JSON.stringify({ text: '', images: [{ url: 'cindy-media://blobs/ab1234.png' }] }),
+      },
+    });
+    const opts = vi.mocked(session.send).mock.calls[0]![1]!;
+    expect(opts[MAIN_OWNED_SEND_CONTEXT]).toBeUndefined();
+    expect(opts[AUTO_REVIEW_USER_INTENT]).toEqual({
+      earlierUserMessages: [],
+      currentUserMessage: '',
+      currentUserReferences: {
+        attachments: { images: 1, files: 0 },
+        readOnlyAttachmentPaths: [managedShot],
+      },
+    });
+    expect(appendAutoReviewUserIntent('Deploy now.', 'decorated', opts)).toEqual({
+      earlierUserMessages: [],
+      currentUserMessage: '',
+      currentUserReferences: {
+        attachments: { images: 1, files: 0 },
+        readOnlyAttachmentPaths: [managedShot],
+      },
+    });
+  });
+
+  it('attaches managed readOnlyAttachmentPaths for Desktop turns with authored text and media blobs', async () => {
+    const managedVideo = '/Users/alice/Library/Application Support/Cindy/cindy-media/blobs/cd/cd5678.mp4';
+    const { deps, session } = createDeps({ readAutoReviewHistory: vi.fn(async () => []) });
+    await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', {
+      type: 'user',
+      content: [{ type: 'text', text: '这是什么动物' }, { type: 'file', path: managedVideo }],
+    }, undefined, {
+      [AUTO_REVIEW_SOURCE_CONTENT]: '这是什么动物',
+      persistUserMessage: {
+        clientId: 'current',
+        content: JSON.stringify({ text: '这是什么动物', files: [{ url: 'cindy-media://blobs/cd5678.mp4' }] }),
+      },
+    });
+    const opts = vi.mocked(session.send).mock.calls[0]![1]!;
+    expect(opts[AUTO_REVIEW_USER_INTENT]).toEqual({
+      earlierUserMessages: [],
+      currentUserMessage: '这是什么动物',
+      currentUserReferences: {
+        readOnlyAttachmentPaths: [managedVideo],
+      },
+    });
+  });
+
   it('keeps PR authorization and restrictions across repeated persisted script follow-ups', async () => {
     const human = 'Fix and test the plugin, then push the PR. Do not merge.';
     const history: AutoReviewHistoryMessage[] = [{ clientId: 'human', role: 'user', content: human,

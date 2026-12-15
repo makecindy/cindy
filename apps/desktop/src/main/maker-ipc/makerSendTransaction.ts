@@ -20,7 +20,11 @@ export { TRUSTED_DESKTOP_QUEUE_ORIGIN, TRUSTED_DESKTOP_PI_COMMAND_SNAPSHOT, stam
 import { FORWARDED_REQUEST_RECEIPT } from '../../shared/forwardedRequest.js';
 import { teammateRoutineReviewIntent } from '../../shared/botAutonomy.js';
 import { SnapshotOperationDeadlineError } from '../utils/operationBudget.js';
-import type { AutoReviewUserIntent } from '@cindy/maker-core';
+import type { AutoReviewUserIntent, AutoReviewUserReferences } from '@cindy/maker-core';
+import {
+  projectAutoReviewUserReferences,
+  withAutoReviewUserReferences,
+} from '@cindy/maker-shared/auto-review-intent';
 import {
   AcpConnectionClosedError,
   AgentStartupCleanupPendingError,
@@ -673,6 +677,47 @@ function readPersistUserMessageOption(sendOpts: MakerSendOptions): {
       ? { expectedInputGeneration: persist.expectedInputGeneration }
       : {}),
   };
+}
+
+function extractDesktopAutoReviewReferences(
+  normalized: IpcUserMessage,
+  persistContent: unknown,
+  includeAttachmentCounts: boolean,
+): AutoReviewUserReferences | undefined {
+  let images = 0;
+  let files = 0;
+  const readOnlyAttachmentPaths: string[] = [];
+  if (typeof normalized === 'object' && normalized !== null && Array.isArray(normalized.content)) {
+    for (const block of normalized.content) {
+      if (!block || typeof block !== 'object') continue;
+      const record = block as Record<string, unknown>;
+      if (record.type !== 'image' && record.type !== 'file') continue;
+      if (record.type === 'image') images += 1;
+      else files += 1;
+      if (typeof record.path === 'string' && record.path.length > 0) {
+        readOnlyAttachmentPaths.push(record.path);
+      }
+    }
+  }
+  if (includeAttachmentCounts && images === 0 && files === 0 && persistContent !== undefined) {
+    let parsed: unknown = persistContent;
+    if (typeof parsed === 'string' && parsed.trimStart().startsWith('{')) {
+      try {
+        parsed = JSON.parse(parsed);
+      } catch {
+        parsed = null;
+      }
+    }
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const record = parsed as Record<string, unknown>;
+      if (Array.isArray(record.images)) images = record.images.length;
+      if (Array.isArray(record.files)) files = record.files.length;
+    }
+  }
+  return projectAutoReviewUserReferences({
+    ...(includeAttachmentCounts ? { attachments: { images, files } } : {}),
+    ...(readOnlyAttachmentPaths.length > 0 ? { readOnlyAttachmentPaths } : {}),
+  });
 }
 
 function readDesktopQueueSendContext(
@@ -2104,6 +2149,25 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           content: persistUserMessage?.content ?? { text: trustedUserText },
           authoredText: trustedUserText,
         });
+        if (
+          !persistUserMessage?.sharedTaskAuthor &&
+          !persistUserMessage?.sourcePlugin &&
+          !so.feishuGuestScope &&
+          !so.channelGuestInput &&
+          !mainOwnedSendContext?.autoReviewReferences
+        ) {
+          const desktopRefs = extractDesktopAutoReviewReferences(
+            normalized,
+            persistUserMessage?.content,
+            trustedUserText.trim().length === 0,
+          );
+          if (desktopRefs) {
+            restoredAutoReviewIntent = withAutoReviewUserReferences(
+              restoredAutoReviewIntent,
+              desktopRefs,
+            );
+          }
+        }
       }
       const topLevelClearBoundary = normalizeExpectedClearBoundary(so.expectedClearBoundaryMs);
       const topLevelInputGeneration = normalizeExpectedInputGeneration(so.expectedInputGeneration);
