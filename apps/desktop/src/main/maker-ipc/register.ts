@@ -12748,8 +12748,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       model: route.model, providerId: route.providerId, effort: (route.effort || undefined) as Effort | undefined,
       fastMode: route.fastMode } : undefined;
   };
-  const readVisibleOrcaWorkerRoutingContext = async (snapshotOnly?: boolean) => {
+  const readVisibleOrcaWorkerRoutingContext = async (snapshotOnly?: boolean, assertCurrent?: () => void) => {
     await waitForModelVisibilityMirror();
+    assertCurrent?.();
     const discoveryDeps = {
       providerService: getDesktopProviderService({ allowSideEffects: !snapshotOnly }),
       getCatalog: getActiveCatalog,
@@ -12758,6 +12759,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return snapshotOnly
       ? readOrcaWorkerProviderRoutingContextSnapshot(discoveryDeps)
       : readOrcaWorkerProviderRoutingContext(discoveryDeps);
+  };
+  const readVisibleWorkerModels = async (agent: AgentKind, snapshotOnly: boolean, assertCurrent?: () => void) => {
+    const routing = await readVisibleOrcaWorkerRoutingContext(snapshotOnly, assertCurrent);
+    assertCurrent?.();
+    return localAvailableModels(maker.getCapabilities(agent).availableModels, routing.availability[agent] ?? [],
+      routing.resolveDefaultProviderIdForModel, agent);
   };
   const writeOrcaRemoteLead = async (sessionId: string, lead: OrcaRemoteLead, expected?: { origin: string; deviceId: string | null }) => {
     const [updated] = await getDbClient()
@@ -12849,11 +12856,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       modelGroupStart: modelGroupSessionStart,
       isSelfDeviceId: deviceId => deviceId === getSelfDeviceId(),
       readLocalDraftDefault,
-      readVisibleLocalModels: async agent => {
-        const routing = await readVisibleOrcaWorkerRoutingContext(true);
-        return localAvailableModels(maker.getCapabilities(agent).availableModels, routing.availability[agent] ?? [],
-          routing.resolveDefaultProviderIdForModel, agent);
-      },
+      readVisibleLocalModels: agent => readVisibleWorkerModels(agent, true),
+      discoverVisibleLocalModels: (agent, assertCurrent) => readVisibleWorkerModels(agent, false, assertCurrent),
       resolveBotWorkerSpec: resolveLocalBotWorkerSpec,
       linkBotToCollabSession: async (botId, sessionId) => Boolean(await linkBotToCollabSession(botId, sessionId)),
       unlinkBotCollabSession,

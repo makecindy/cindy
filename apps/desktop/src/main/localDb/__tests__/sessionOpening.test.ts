@@ -12,7 +12,8 @@ vi.mock('../../maker-host/git-safety-settings-store', () => ({ readGitSafetySett
 import { openSession, setSessionOpeningModelAdmission, type OpenedSessionRow, type SessionOpenBody } from '../sessionOpening';
 import { createSessionExecutionResolver, resolveSessionExecutionSelection, type SessionExecutionResolverDeps } from '../../maker-ipc/sessionExecutionSelection';
 import { createOrcaRemoteWorkerHost, createOrcaRemoteWorkerSessionOpener } from '../../maker-ipc/orcaRemoteWorkerHost';
-import { buildLocalProviderRoutingContext, localAvailableModels, readOrcaWorkerProviderRoutingContextSnapshot } from '../../maker-ipc/orcaProviderRoutingContext';
+import { buildLocalProviderRoutingContext, localAvailableModels, readOrcaWorkerProviderRoutingContext,
+  readOrcaWorkerProviderRoutingContextSnapshot } from '../../maker-ipc/orcaProviderRoutingContext';
 import { resolveWorkerCreationDefaults } from '../../maker-ipc/orcaWorkerDefaults';
 import { createSessionOptionsReconciler } from '../../maker-ipc/sessionOptionsReconciler';
 import type { MakerSessionCreateOpts } from '../../maker-ipc/sessionRequest';
@@ -33,6 +34,9 @@ function remoteOpener() {
   const broadcastSessionCreated = vi.fn();
   const open = createOrcaRemoteWorkerSessionOpener({
     openSession,
+    readLocalDraftDefault: () => undefined,
+    readVisibleLocalModels: async () => [],
+    discoverVisibleLocalModels: null,
     insertSession: async row => { await h.values(row).run(); },
     bootstrapSession, broadcastSessionCreated,
   });
@@ -278,13 +282,18 @@ describe('visible provider defaults for new remote Workers', () => {
     const admissionRouting = buildLocalProviderRoutingContext(views);
     const availableModels = [{ id: workerModel, displayName: model.name, efforts: model.efforts }];
     const listProviders = vi.fn(async () => views.map(view => ({ ...view, hidden: hidden.includes(view.id) })));
-    const readVisibleLocalModels = vi.fn(async (agent: AgentKind) => {
-      const routing = await readOrcaWorkerProviderRoutingContextSnapshot({
-        providerService: { listProviders }, getCatalog: () => catalog,
-        discoveryVisibility: (_agent, provider, id) => provider === modelHiddenOn && id === workerModel ? false : undefined,
-      });
+    const discovery = {
+      providerService: { listProviders }, getCatalog: () => catalog,
+      discoveryVisibility: (_agent: AgentKind, provider: string, id: string) => provider === modelHiddenOn && id === workerModel ? false : undefined,
+    };
+    const readLocalModels = async (agent: AgentKind, snapshotOnly: boolean) => {
+      const routing = await (snapshotOnly
+        ? readOrcaWorkerProviderRoutingContextSnapshot(discovery)
+        : readOrcaWorkerProviderRoutingContext(discovery));
       return localAvailableModels(availableModels, routing.availability[agent], routing.resolveDefaultProviderIdForModel, agent);
-    });
+    };
+    const readVisibleLocalModels = vi.fn((agent: AgentKind) => readLocalModels(agent, true));
+    const discoverVisibleLocalModels = vi.fn((agent: AgentKind) => readLocalModels(agent, false));
     const owner = h.owner;
     const captureOwner = () => () => {
       if (h.owner !== owner) throw new Error('[PRECONDITION_FAILED] Worker account changed');
@@ -315,7 +324,7 @@ describe('visible provider defaults for new remote Workers', () => {
         admission(input.body);
         return openSession(input, commit);
       },
-      readVisibleLocalModels, readLocalDraftDefault, captureOwner, resolveAgentSelection, modelGroupStart: { prepare },
+      readVisibleLocalModels, discoverVisibleLocalModels, readLocalDraftDefault, captureOwner, resolveAgentSelection, modelGroupStart: { prepare },
       resolveBotWorkerSpec, linkBotToCollabSession,
       insertSession: async (row: OpenedSessionRow) => { await h.values(row).run(); },
       bootstrapSession, broadcastSessionCreated: vi.fn(),
@@ -335,7 +344,8 @@ describe('visible provider defaults for new remote Workers', () => {
       withSessionLock: async (_id, task) => task(),
       now: () => 1_000,
     });
-    return { createHost, readVisibleLocalModels, readLocalDraftDefault, admission, bootstrapSession, prepare, resolveAgentSelection,
+    return { createHost, listProviders, readVisibleLocalModels, discoverVisibleLocalModels, readLocalDraftDefault,
+      admission, bootstrapSession, prepare, resolveAgentSelection,
       linkBotToCollabSession, storedRow };
   }
 
@@ -357,12 +367,50 @@ describe('visible provider defaults for new remote Workers', () => {
     expect(fixture.storedRow()).toMatchObject({ model: workerModel, providerId: 'qa-b' });
     expect(fixture.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({ providerId: 'qa-b' }), expect.any(Function));
     expect(fixture.readVisibleLocalModels).toHaveBeenCalledExactlyOnceWith(workerAgent);
+    expect(fixture.discoverVisibleLocalModels).not.toHaveBeenCalled();
   });
 
   it('skips a model hidden on one provider while that provider is still visible', async () => {
     const fixture = setupRoutes([], 'qa-a');
     await fixture.createHost().open(implicitRequest);
     expect(fixture.storedRow()?.providerId).toBe('qa-b');
+  });
+
+  it('opens with the visible provider found by discovery after a snapshot miss', async () => {
+    const fixture = setupRoutes();
+    fixture.listProviders.mockResolvedValueOnce([]);
+    fixture.readLocalDraftDefault.mockReturnValue(localDraft);
+    await fixture.createHost().open(implicitRequest);
+    expect(fixture.listProviders).toHaveBeenCalledTimes(2);
+    expect(fixture.listProviders).toHaveBeenNthCalledWith(1, expect.objectContaining({ snapshotOnly: true, allowSideEffects: false }));
+    expect(fixture.listProviders).toHaveBeenNthCalledWith(2, expect.objectContaining({ waitForDiscovery: true, allowSideEffects: true }));
+    const selected = { model: workerModel, providerId: 'qa-b', effort: 'high', fastMode: true };
+    expect(fixture.storedRow()).toMatchObject(selected);
+    expect(fixture.bootstrapSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(selected), expect.any(Function));
+  });
+
+  it('rejects a model still hidden after discovery before opening a session', async () => {
+    const fixture = setupRoutes(['qa-a', 'qa-b']);
+    fixture.listProviders.mockResolvedValueOnce([]);
+    await expect(fixture.createHost().open(implicitRequest)).rejects.toMatchObject({ code: 'PROVIDER_ROUTE_UNAVAILABLE' });
+    expect(fixture.discoverVisibleLocalModels).toHaveBeenCalledExactlyOnceWith(workerAgent, expect.any(Function));
+    expect(fixture.admission).not.toHaveBeenCalled();
+    expect(h.values).not.toHaveBeenCalled();
+    expect(fixture.bootstrapSession).not.toHaveBeenCalled();
+  });
+
+  it('rejects an account change during discovery before opening a session', async () => {
+    const fixture = setupRoutes();
+    fixture.listProviders.mockResolvedValueOnce([]).mockImplementationOnce(async () => {
+      await Promise.resolve();
+      h.owner = {};
+      return [];
+    });
+    await expect(fixture.createHost().open(implicitRequest)).rejects.toThrow('[PRECONDITION_FAILED] Worker account changed');
+    expect(fixture.discoverVisibleLocalModels).toHaveBeenCalledExactlyOnceWith(workerAgent, expect.any(Function));
+    expect(fixture.admission).not.toHaveBeenCalled();
+    expect(h.values).not.toHaveBeenCalled();
+    expect(fixture.bootstrapSession).not.toHaveBeenCalled();
   });
 
   it.each([null, 'qa-a'])('inherits options for the requested model with draft provider %s', async providerId => {
@@ -509,6 +557,7 @@ describe('visible provider defaults for new remote Workers', () => {
     await reconcile(implicitRequest.sessionId, resumed);
     expect(resumed.providerId).toBe('qa-a');
     expect(fixture.readVisibleLocalModels).not.toHaveBeenCalled();
+    expect(fixture.discoverVisibleLocalModels).not.toHaveBeenCalled();
     expect(fixture.readLocalDraftDefault).not.toHaveBeenCalled();
     expect(h.run).toHaveBeenCalledOnce();
     expect(fixture.bootstrapSession).toHaveBeenCalledOnce();
@@ -552,9 +601,10 @@ describe('visible provider defaults for new remote Workers', () => {
     fixture.readVisibleLocalModels.mockImplementationOnce(async () => {
       await Promise.resolve();
       h.owner = {};
-      return [{ id: workerModel, label: workerModel, providers: [], defaultProviderId: 'qa-b' }];
+      return [];
     });
     await expect(fixture.createHost().open(request)).rejects.toThrow('[PRECONDITION_FAILED] Worker account changed');
+    expect(fixture.discoverVisibleLocalModels).not.toHaveBeenCalled();
     expect(fixture.admission).not.toHaveBeenCalled();
     expect(h.values).not.toHaveBeenCalled();
   });
@@ -563,6 +613,7 @@ describe('visible provider defaults for new remote Workers', () => {
     const fixture = setupRoutes();
     fixture.readVisibleLocalModels.mockRejectedValueOnce(new Error('catalog snapshot failed'));
     await expect(fixture.createHost().open(implicitRequest)).rejects.toThrow('catalog snapshot failed');
+    expect(fixture.discoverVisibleLocalModels).not.toHaveBeenCalled();
     expect(fixture.admission).not.toHaveBeenCalled();
     expect(h.values).not.toHaveBeenCalled();
   });

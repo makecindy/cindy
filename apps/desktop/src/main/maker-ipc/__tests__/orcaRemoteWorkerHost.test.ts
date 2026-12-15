@@ -26,6 +26,12 @@ const request = {
   lead: { leadSessionId: 'lead-1', leadTitle: '整理产品访谈报告', workerLabel: '转写' },
 };
 
+const localModelReaders = {
+  readLocalDraftDefault: () => undefined,
+  readVisibleLocalModels: async () => [],
+  discoverVisibleLocalModels: null,
+};
+
 const { archiveLog } = vi.hoisted(() => ({ archiveLog: vi.fn() }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ info: archiveLog }) }));
 
@@ -92,6 +98,7 @@ describe('orca remote worker host', () => {
       const value = await commit(row, () => {}); return { row, value }; });
     const resolveAgentSelection = vi.fn(async input => ({ ...input, model: 'remote-only', providerId }));
     const opener = createOrcaRemoteWorkerSessionOpener({
+      ...localModelReaders,
       openSession: openSession as unknown as Parameters<typeof createOrcaRemoteWorkerSessionOpener>[0]['openSession'],
       insertSession, bootstrapSession, broadcastSessionCreated, resolveAgentSelection,
     });
@@ -104,6 +111,7 @@ describe('orca remote worker host', () => {
   it('returns the model computer refusal to the Lead before opening the remote Worker', async () => {
     const openSession = vi.fn();
     const opener = createOrcaRemoteWorkerSessionOpener({
+      ...localModelReaders,
       openSession, insertSession: vi.fn(), bootstrapSession: vi.fn(), broadcastSessionCreated: vi.fn(),
       resolveAgentSelection: async () => { throw Object.assign(new Error('denied'), { code: 'ACCESS_REVOKED' }); },
     });
@@ -116,7 +124,7 @@ describe('orca remote worker host', () => {
   it('rejects an owner switch while resolving the model computer', async () => {
     const openSession = vi.fn();
     let current = true;
-    const opener = createOrcaRemoteWorkerSessionOpener({ openSession,
+    const opener = createOrcaRemoteWorkerSessionOpener({ ...localModelReaders, openSession,
       captureOwner: () => () => { if (!current) throw new Error('owner changed'); },
       resolveAgentSelection: async input => { current = false; return input; },
       insertSession: vi.fn(), bootstrapSession: vi.fn(), broadcastSessionCreated: vi.fn(),
@@ -195,6 +203,7 @@ describe('orca remote worker host', () => {
       supportsModelGroup: true,
       supportsPluginEngines: true,
       openSession: createOrcaRemoteWorkerSessionOpener({
+        ...localModelReaders,
         resolveAgentSelection: admit,
         openSession: openSession as unknown as Parameters<typeof createOrcaRemoteWorkerSessionOpener>[0]['openSession'],
         modelGroupStart: { prepare }, bootstrapSession, broadcastSessionCreated: vi.fn(),
@@ -541,6 +550,7 @@ describe('orca remote worker host', () => {
       return { row };
     });
     const opener = createOrcaRemoteWorkerSessionOpener({
+      ...localModelReaders,
       openSession: openSession as never,
       insertSession: vi.fn(async () => { events.push('insert'); }),
       bootstrapSession: vi.fn(async () => { events.push('bootstrap'); }),
@@ -587,6 +597,7 @@ describe('orca remote worker host', () => {
   it('unlinks companion collab binding when remote Worker bootstrap fails', async () => {
     const unlinkBotCollabSession = vi.fn(async () => {});
     const opener = createOrcaRemoteWorkerSessionOpener({
+      ...localModelReaders,
       openSession: (async (input: { id?: string; body: Record<string, unknown> }, persist: (opened: Record<string, unknown>, assertCurrent: () => void) => Promise<void>) => {
         const row = { id: input.id ?? 'w_fail', workingDir: '/tmp', model: 'm', agentKind: 'cc' };
         await persist(row, () => {});
@@ -624,6 +635,7 @@ describe('orca remote worker host', () => {
       return { row };
     });
     const opener = createOrcaRemoteWorkerSessionOpener({
+      ...localModelReaders,
       openSession: openSession as never,
       insertSession: vi.fn(async () => {}),
       bootstrapSession: vi.fn(async () => {}),

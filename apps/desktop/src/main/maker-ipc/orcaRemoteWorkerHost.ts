@@ -14,6 +14,7 @@ import {
   type OrcaRemoteWorkerCompanionSummary,
   type OrcaRemoteWorkerOpenRequest,
   type OrcaRemoteWorkerOpenResult,
+  type OrcaRemoteWorkerModel,
   type OrcaRemoteWorkerModelsRequest,
   type OrcaRemoteWorkerModelsResult,
 } from '@cindy/device-link';
@@ -26,7 +27,7 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import type { ModelGroupSessionStart } from '../model-groups/sessionStart.js';
 import type { OrcaRemoteLead } from '../../shared/orcaRemoteWorker.js';
 import type { IpcHandlerRegistry } from './ipcHandlerRegistry.js';
-import type { localAvailableModels } from './orcaProviderRoutingContext.js';
+import type { OrcaWorkerProviderSnapshot } from './orcaWorkerCreationService.js';
 import type { SessionExecutionResolverDeps } from './sessionExecutionSelection.js';
 import type { OpenedSessionRow, openSession } from '../localDb/sessionOpening.js';
 
@@ -49,6 +50,14 @@ export type RemoteCompanionWorkerSpecResult =
     }
   | { ok: false; errorCode: string; message: string };
 
+interface VisibleLocalWorkerModel extends OrcaRemoteWorkerModel {
+  providers?: Array<{
+    id: string;
+    name: string;
+    modelDetails?: NonNullable<OrcaWorkerProviderSnapshot['modelDetailsByModel']>[string];
+  }>;
+}
+
 export function createOrcaRemoteWorkerSessionOpener(deps: {
   openSession: typeof openSession;
   insertSession(row: OpenedSessionRow): Promise<void>;
@@ -56,8 +65,9 @@ export function createOrcaRemoteWorkerSessionOpener(deps: {
   modelGroupStart?: Pick<ModelGroupSessionStart, 'prepare'>;
   broadcastSessionCreated(sessionId: string): void;
   isSelfDeviceId?(deviceId: string): boolean;
-  readLocalDraftDefault?: SessionExecutionResolverDeps['readDefault'];
-  readVisibleLocalModels?(agent: AgentKind): Promise<Readonly<ReturnType<typeof localAvailableModels>>>;
+  readLocalDraftDefault: SessionExecutionResolverDeps['readDefault'];
+  readVisibleLocalModels(agent: AgentKind): Promise<readonly VisibleLocalWorkerModel[]>;
+  discoverVisibleLocalModels: ((agent: AgentKind, assertCurrent: () => void) => Promise<readonly VisibleLocalWorkerModel[]>) | null;
   resolveAgentSelection?(request: OrcaRemoteWorkerOpenRequest): Promise<OrcaRemoteWorkerOpenRequest>;
   resolveBotWorkerSpec?(botId: string): Promise<RemoteCompanionWorkerSpecResult>;
   linkBotToCollabSession?(botId: string, sessionId: string): Promise<boolean>;
@@ -149,10 +159,9 @@ export function createOrcaRemoteWorkerSessionOpener(deps: {
         throw error;
       }
       assertOwner();
-    } else if (deps.readVisibleLocalModels && !modelGroup && request.agentDeviceId == null
-      && request.providerId == null) {
+    } else if (!modelGroup && request.agentDeviceId == null && request.providerId == null) {
       assertOwner();
-      const draft = companionDefaultsApplied ? undefined : deps.readLocalDraftDefault?.();
+      const draft = companionDefaultsApplied ? undefined : deps.readLocalDraftDefault();
       const model = request.model ?? draft?.model;
       if (model) {
         const matchingDraft = draft?.agentKind === request.agentKind && draft.model === model ? draft : undefined;
@@ -162,10 +171,15 @@ export function createOrcaRemoteWorkerSessionOpener(deps: {
         if (!providerId) {
           const models = await deps.readVisibleLocalModels(request.agentKind);
           assertOwner();
-          const availableModel = models.find(entry => entry.id === model);
+          let availableModel = models.find(entry => entry.id === model);
+          if (!availableModel?.defaultProviderId && deps.discoverVisibleLocalModels) {
+            const discovered = await deps.discoverVisibleLocalModels(request.agentKind, assertOwner);
+            assertOwner();
+            availableModel = discovered.find(entry => entry.id === model);
+          }
           if (!availableModel?.defaultProviderId) throwIpcError('PROVIDER_ROUTE_UNAVAILABLE', 'Choose a visible Worker model');
           providerId = availableModel.defaultProviderId;
-          const tuning = availableModel.providers.find(provider => provider.id === providerId)?.modelDetails;
+          const tuning = availableModel.providers?.find(provider => provider.id === providerId)?.modelDetails;
           if (rememberedEffort && !tuning?.effortsUnknown && !tuning?.efforts.includes(rememberedEffort)) {
             rememberedEffort = undefined;
           }
