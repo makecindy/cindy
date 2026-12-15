@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { UI_ACTION_TRIGGER_PREFIX } from '../../../../shared/interruptedTurn.js';
 import { planMessageDelete } from './messageDeletePlan.js';
 import { PROJECT_ARCHIVE_GUARD_SQL, type ProjectArchiveGuard } from '../../projectArchiveGuard.js';
-import { ACTIVE_REMOTE_WORKER_PROXY_SQL, activeRemoteWorkerArchiveError } from '../../orcaRemoteWorkerArchiveGuard.js';
+import { ACTIVE_REMOTE_WORKER_PROXY_SQL, ATTACHED_OWNED_REMOTE_WORKER_SQL, activeRemoteWorkerArchiveError } from '../../orcaRemoteWorkerArchiveGuard.js';
 import { deleteDeletedSessionViewStates, saveMcpAppViewState } from './mcpAppViewState.js';
 import { fastModeFromStorage, fastModeToStorage } from '@cindy/maker-shared';
 import { effectiveBotLanePermissionMode, groupLaneGuestPolicy } from '@cindy/maker-shared/botGroupChat';
@@ -2559,7 +2559,8 @@ function sessionsSetStatus(db: Database.Database, args: unknown): Array<{
           code: 'PRECONDITION_FAILED',
         });
       }
-      if (status === 'archived' && db.prepare(ACTIVE_REMOTE_WORKER_PROXY_SQL).get(sessionId)) {
+      if ((status === 'archived' && db.prepare(ACTIVE_REMOTE_WORKER_PROXY_SQL).get(sessionId))
+        || db.prepare(ATTACHED_OWNED_REMOTE_WORKER_SQL).get(sessionId)) {
         throw activeRemoteWorkerArchiveError(sessionId);
       }
       if (existing.source === 'bot' && (status === 'archived' || existing.status === 'archived')) {
@@ -2645,7 +2646,8 @@ function sessionsSetTerminalStatus(db: Database.Database, args: unknown): Sessio
       assertSessionDeleteTarget({ ...existing, hasCommittedWorker }, payload.deleteTarget);
     }
     if (existing.source === 'bot' && !db.prepare(TASK_LIST_BOT_LANE_SQL).get(sessionId)) throw Object.assign(new Error('Bot sessions must use Bot lifecycle: ' + sessionId), { code: 'PRECONDITION_FAILED' });
-    if (status === 'archived' && db.prepare(ACTIVE_REMOTE_WORKER_PROXY_SQL).get(sessionId)) throw activeRemoteWorkerArchiveError(sessionId);
+    if ((status === 'archived' && db.prepare(ACTIVE_REMOTE_WORKER_PROXY_SQL).get(sessionId))
+        || db.prepare(ATTACHED_OWNED_REMOTE_WORKER_SQL).get(sessionId)) throw activeRemoteWorkerArchiveError(sessionId);
     const now = Date.now();
     if (existing.source === 'bot') {
       db.prepare("UPDATE bot_session_links SET archived_at = COALESCE(archived_at, ?) WHERE session_id = ? AND role = 'group'").run(now, sessionId);
@@ -3898,13 +3900,26 @@ function orcaReconcileInactiveTeamWorkersForLead(
   return transaction() as string[];
 }
 
-function orcaUpsertWorker(db: Database.Database, args: unknown): void {
+export function orcaUpsertWorker(db: Database.Database, args: unknown, assertCommit?: () => void): void {
   const payload = asRecord(args, 'orca.upsertWorker args');
   const id = expectString(payload.id, 'id');
   const teamId = expectString(payload.teamId, 'teamId');
   const sessionId = expectString(payload.sessionId, 'sessionId');
   const now = expectNumber(payload.now, 'now');
   db.transaction(() => {
+    assertCommit?.();
+    if (payload.ownedLeadId !== undefined) {
+      const leadId = expectString(payload.ownedLeadId, 'ownedLeadId');
+      const validTeam = db.prepare("SELECT 1 FROM orca_teams WHERE id=? AND lead_session_id=? AND status='active'").get(teamId, leadId);
+      const remote = asRecord(payload.remoteExecution, 'remoteExecution');
+      const reserved = db.prepare('SELECT 1 FROM orca_worker_creation_reservations WHERE id=? AND team_id=? AND label=? AND expires_at>?')
+        .get(id, teamId, payload.label, Date.now());
+      if (!validTeam || !reserved || db.prepare('SELECT 1 FROM sessions WHERE id=?').get(sessionId) ||
+          db.prepare('SELECT 1 FROM orca_workers WHERE id=? OR session_id=? OR (execution_device_id=? AND remote_session_id=?)')
+            .get(id, sessionId, expectString(remote.deviceId, 'deviceId'), expectString(remote.remoteSessionId, 'remoteSessionId'))) {
+        throw new Error('[PRECONDITION_FAILED] Worker worktree registration changed');
+      }
+    }
     const activeTeam = db.prepare(ORCA_WORKER_LINK_TEAM_SQL).get(teamId);
     if (!activeTeam) {
       throw new Error(`Orca team ${teamId} is no longer active`);
@@ -3994,6 +4009,7 @@ function orcaUpsertWorker(db: Database.Database, args: unknown): void {
       now,
     );
     persistRemoteExecution();
+    assertCommit?.();
   })();
 }
 

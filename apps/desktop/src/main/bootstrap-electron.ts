@@ -507,6 +507,7 @@ import {
   getSensitiveMediaBlocklist,
   isPathAllowedAgainst,
 } from './filePathPolicy';
+import { resolveExistingLocalPathWithPercentFallback } from './percentEncodedPathCore.js';
 import { readFileThumbnail } from './fileThumbnail';
 import { createOpenWithHandlers, decodeRegOutput, parseChcpCodepage } from './openWithApps';
 import {
@@ -9466,6 +9467,7 @@ const registerIpcHandlers = () => {
     ): Promise<{ success: boolean; error?: string }> => {
       try {
         let absPath: string | null = null;
+        let allowPercentFallback = false;
         if (params?.url?.startsWith('xdt-image://')) {
           try {
             absPath = imageCacheStore.resolveSafe(params.url).absPath;
@@ -9486,18 +9488,20 @@ const registerIpcHandlers = () => {
           }
         } else if (params?.filePath && path.isAbsolute(params.filePath)) {
           absPath = params.filePath;
+          allowPercentFallback = true;
         }
         if (!absPath) {
           return { success: false, error: 'url 或 filePath 必须二选一' };
         }
-        absPath = path.normalize(absPath);
-        if (!isPathAllowed(absPath)) {
-          return { success: false, error: '不允许访问该路径' };
+        const resolved = resolveExistingLocalPathWithPercentFallback(path.normalize(absPath), {
+          allowFallback: allowPercentFallback,
+          isAllowed: isPathAllowed,
+          exists: fs.existsSync,
+        });
+        if (!resolved.ok) {
+          return { success: false, error: resolved.reason === 'denied' ? '不允许访问该路径' : '文件不存在' };
         }
-        if (!fs.existsSync(absPath)) {
-          return { success: false, error: '文件不存在' };
-        }
-        shell.showItemInFolder(absPath);
+        shell.showItemInFolder(resolved.absPath);
         return { success: true };
       } catch (err) {
         return { success: false, error: err instanceof Error ? err.message : String(err) };
@@ -9513,6 +9517,7 @@ const registerIpcHandlers = () => {
     ): Promise<{ success: boolean; error?: string }> => {
       try {
         let absPath: string | null = null;
+        let allowPercentFallback = false;
         let kind: 'image' | 'video' | 'unknown' = 'unknown';
         if (params?.url?.startsWith('xdt-image://')) {
           try {
@@ -9538,16 +9543,20 @@ const registerIpcHandlers = () => {
           }
         } else if (params?.filePath && path.isAbsolute(params.filePath)) {
           absPath = params.filePath;
+          allowPercentFallback = true;
         }
         if (!absPath) {
           return { success: false, error: 'url 或 filePath 必须二选一' };
         }
-        if (!isPathAllowed(absPath)) {
-          return { success: false, error: '不允许访问该路径' };
+        const resolved = resolveExistingLocalPathWithPercentFallback(path.normalize(absPath), {
+          allowFallback: allowPercentFallback,
+          isAllowed: isPathAllowed,
+          exists: fs.existsSync,
+        });
+        if (!resolved.ok) {
+          return { success: false, error: resolved.reason === 'denied' ? '不允许访问该路径' : '文件不存在' };
         }
-        if (!fs.existsSync(absPath)) {
-          return { success: false, error: '文件不存在' };
-        }
+        absPath = resolved.absPath;
         try {
           if (process.platform === 'win32') {
             await copyFileToClipboardWindows(absPath);

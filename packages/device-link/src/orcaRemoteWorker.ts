@@ -1,6 +1,7 @@
 export const ORCA_REMOTE_WORKER_CAPS_CHANNEL = 'maker:orca:remote-worker:caps';
 export const ORCA_REMOTE_WORKER_MODELS_CHANNEL = 'maker:orca:remote-worker:models';
 export const ORCA_REMOTE_WORKER_OPEN_CHANNEL = 'maker:orca:remote-worker:open';
+export const ORCA_REMOTE_WORKER_WORKTREE_CHANNEL = 'maker:orca:remote-worker:worktree:v1';
 export const ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL = 'maker:orca:remote-worker:archive';
 export const ORCA_REMOTE_WORKER_RELEASE_CHANNEL = 'maker:orca:remote-worker:release';
 export const ORCA_REMOTE_WORKER_BRIDGE_CHANNEL = 'maker:orca:remote-worker:bridge';
@@ -64,6 +65,7 @@ export interface OrcaRemoteWorkerCaps {
   version: number;
   workerBridge?: true;
   archiveReasons?: true;
+  ownedWorktree?: 1;
   agentDevice?: boolean;
   modelCatalogSnapshot?: true;
   modelGroup?: true;
@@ -222,6 +224,62 @@ export interface OrcaRemoteWorkerOpenResult {
   agentDeviceId?: string | null;
   providerId?: string | null;
   companion?: OrcaRemoteWorkerCompanionSummary;
+}
+
+export interface OrcaRemoteWorkerWorktreeIdentity {
+  sessionId: string;
+  leadSessionId: string;
+  teamId: string;
+  workerId: string;
+}
+
+export type OrcaRemoteWorkerWorktreeRequest =
+  | (OrcaRemoteWorkerWorktreeIdentity & OrcaRemoteWorkerOpenRequest & {
+      action: 'open';
+      workingDir: string;
+      sourceRef?: string;
+    })
+  | (OrcaRemoteWorkerWorktreeIdentity & { action: 'status' | 'archive' | 'abandon' });
+
+export type OrcaRemoteWorkerWorktreeResult = OrcaRemoteWorkerWorktreeIdentity & (
+  | { state: 'missing' | 'archived' }
+  | { state: 'abandoned'; creationFailure?: string; retainedWorktreePath?: string | null }
+  | { state: 'pending'; reason?: 'checkout-identity-unconfirmed' }
+  | { state: 'ready'; worker: OrcaRemoteWorkerOpenResult; branch: string; generation: string }
+);
+
+export function parseOrcaRemoteWorkerWorktreeRequest(raw: unknown): OrcaRemoteWorkerWorktreeRequest {
+  if (!isRecord(raw)) throw new Error('[INVALID_PARAMS] Worker worktree request must be an object');
+  const { action, sessionId, leadSessionId, teamId, workerId } = raw;
+  if (!isOrcaRemoteWorkerSessionId(sessionId) || !isOrcaRemoteWorkerSessionId(leadSessionId)
+    || !isOrcaRemoteWorkerSessionId(teamId) || !isOrcaRemoteWorkerSessionId(workerId)) {
+    throw new Error('[INVALID_PARAMS] invalid Worker worktree identity');
+  }
+  const identity = { sessionId, leadSessionId, teamId, workerId };
+  if (action === 'status' || action === 'archive' || action === 'abandon') {
+    if (Object.keys(raw).some(key => key !== 'action' && !Object.hasOwn(identity, key))) {
+      throw new Error('[INVALID_PARAMS] unexpected Worker worktree field');
+    }
+    return { ...identity, action };
+  }
+  if (action !== 'open') throw new Error('[INVALID_PARAMS] unknown Worker worktree action');
+  const open = parseOrcaRemoteWorkerOpenRequest(raw);
+  if (Object.keys(raw).some(key => !Object.hasOwn(open, key) && !Object.hasOwn(identity, key)
+    && key !== 'action' && key !== 'sourceRef')) {
+    throw new Error('[INVALID_PARAMS] unexpected Worker worktree field');
+  }
+  if (!open.workingDir || open.lead.leadSessionId !== leadSessionId || open.agentDeviceId) {
+    throw new Error('[INVALID_PARAMS] Worker worktree requires a project and Agent on the execution computer');
+  }
+  const sourceRef = optString(raw.sourceRef, 512);
+  if (sourceRef && (sourceRef.startsWith('-') || /[\0\r\n]/.test(sourceRef))) {
+    throw new Error('[INVALID_PARAMS] invalid Worker worktree source');
+  }
+  return { ...open, ...identity, action, workingDir: open.workingDir, ...(sourceRef ? { sourceRef } : {}) };
+}
+
+export function isOrcaRemoteWorkerWorktreeStatus(raw: unknown): boolean {
+  return isRecord(raw) && raw.action === 'status';
 }
 
 export interface OrcaRemoteWorkerReleaseRequest {

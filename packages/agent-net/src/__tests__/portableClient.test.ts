@@ -751,3 +751,25 @@ it('measures relayRttMs from relay-probe to relay-pong and ignores unsolicited p
     vi.useRealTimers();
   }
 });
+
+it.each(['portable', 'node'] as const)('syncs clock offset from Date header and retries once on %s 401 PROOF_INVALID', async kind => {
+  const serverSkewMs = 180_000;
+  const timestamps: number[] = [];
+  const fetchStub: typeof globalThis.fetch = vi.fn(async (_url, init) => {
+    const auth = new Headers(init?.headers).get('authorization') ?? '';
+    const raw = auth.slice('AgentNet '.length);
+    const decoded = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8')) as { proof: { at: number } };
+    timestamps.push(decoded.proof.at);
+    if (timestamps.length === 1) {
+      return Response.json(
+        { error: { code: 'PROOF_INVALID', message: 'Invalid signature' } },
+        { status: 401, headers: { date: new Date(Date.now() + serverSkewMs).toUTCString() } },
+      );
+    }
+    return Response.json({ devices: [] });
+  });
+  const value = fixture(false, kind, fetchStub);
+  await expect(value.api.request('GET', '/directory')).resolves.toEqual({ devices: [] });
+  expect(timestamps).toHaveLength(2);
+  expect(timestamps[1]! - timestamps[0]!).toBeGreaterThanOrEqual(serverSkewMs - 2_000);
+});

@@ -18865,6 +18865,7 @@
       "acpImagePromptTooLarge": "Pesan kamu tidak terkirim. Kirim lebih sedikit gambar sekaligus atau perkecil ukurannya, lalu coba lagi.",
       "piRetryHistoryTooLarge": "Pesanmu tidak terkirim. Pi tidak dapat membaca riwayat yang diperlukan untuk mencoba lagi setelah satu frame melewati batas lokal 16 MiB. Kamu bisa melanjutkan di tugas baru.",
       "piRetryHistoryUnavailable": "Pesanmu tidak terkirim. Pi tidak dapat membaca riwayat yang diperlukan untuk mengirimnya. Kamu bisa mencoba lagi, atau melanjutkan di tugas baru.",
+      "claudeSessionLoginMismatch": "Claude Code tidak dapat melanjutkan tugas ini dengan login saat ini. Gunakan akun atau kunci API semula, atau mulai tugas baru.",
       "requestBudgetExceeded": "Permintaan ini melebihi anggaran yang tersedia.",
       "upstreamServerError": "Layanan penyedia model mengembalikan galat (server_error). Balasan ini tidak selesai.",
       "upstreamStatusError": "Layanan penyedia model mengembalikan galat (HTTP {{status}}). Balasan ini tidak selesai.",
@@ -24532,6 +24533,7 @@
       "submitDeviceOffline": "{{name}} sedang offline",
       "submitDeviceNeedsUpdate": "{{name}} perlu diperbarui",
       "lead": "Lead · {{name}}",
+      "chooseRole": "Pilih peran",
       "changeRole": "Ubah peran {{name}}",
       "start_one": "Mulai Kolaborasi · {{count}} anggota",
       "start_other": "Mulai Kolaborasi · {{count}} anggota",
@@ -24584,6 +24586,7 @@
         "cancel": "Batal"
       },
       "addRole": "Tambah peran",
+      "useCustomRole": "Gunakan peran",
       "moreSettings": "Pengaturan lainnya",
       "executionDeviceLabel": "Dijalankan di",
       "thisComputer": "Komputer ini",
@@ -24659,6 +24662,7 @@
       "deviceUnreachable": "Status sementara tidak tersedia",
       "unknownDevice": "komputer lain",
       "archiveRemoteWorkerConfirmDesc": "Menghapusnya dari kolaborasi ini dan menghentikan giliran yang sedang berjalan di {{device}}. Tugas, catatan, dan berkas di {{device}} tetap tersimpan dan ditandai “Kolaborasi berakhir”, jadi bisa terus dilihat di komputer itu.",
+      "archiveRemoteOwnedWorktreeConfirmDesc": "Mengeluarkan Worker ini dari kolaborasi dan menghentikan giliran yang sedang berjalan di {{device}}. Perubahan yang belum di-commit di worktree disimpan sebagai snapshot sebelum direktorinya dihapus. Worker ini dapat dipulihkan sebagai tugas biasa di {{device}}.",
       "editWorkerAria": "Ubah Worker {{name}}"
     },
     "split": {
@@ -25341,7 +25345,8 @@
     },
     "providers": {
       "alipay": "Alipay",
-      "stripe": "Stripe"
+      "stripe": "Stripe",
+      "wechat_pay": "WeChat Pay"
     },
     "currentSubscription": {
       "title": "Langganan saat ini",

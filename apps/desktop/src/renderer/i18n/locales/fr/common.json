@@ -19033,6 +19033,7 @@
       "acpImagePromptTooLarge": "Votre message n’a pas été envoyé. Envoyez moins d’images à la fois ou réduisez leur taille, puis réessayez.",
       "piRetryHistoryTooLarge": "Message non envoyé. En lisant l’historique nécessaire au nouvel essai, Pi a rencontré une trame dépassant la limite locale de 16 MiB. Vous pouvez continuer dans une nouvelle tâche.",
       "piRetryHistoryUnavailable": "Message non envoyé. Pi n’a pas pu lire l’historique nécessaire à l’envoi. Vous pouvez réessayer ou continuer dans une nouvelle tâche.",
+      "claudeSessionLoginMismatch": "Claude Code ne peut pas reprendre cette tâche avec les identifiants actuels. Utilisez le compte ou la clé API d’origine, ou démarrez une nouvelle tâche.",
       "requestBudgetExceeded": "Cette requête dépasse le budget disponible.",
       "upstreamServerError": "Le service du fournisseur de modèles a renvoyé une erreur (server_error). La réponse n’a pas pu aboutir.",
       "upstreamStatusError": "Le service du fournisseur de modèles a renvoyé une erreur (HTTP {{status}}). La réponse n’a pas pu aboutir.",
@@ -24855,6 +24856,7 @@
       "submitDeviceOffline": "{{name}} est hors ligne",
       "submitDeviceNeedsUpdate": "{{name}} doit être mis à jour",
       "lead": "Lead · {{name}}",
+      "chooseRole": "Choisir un rôle",
       "changeRole": "Modifier le rôle de {{name}}",
       "start_one": "Démarrer la collaboration · {{count}} membre",
       "start_many": "Démarrer la collaboration · {{count}} membres",
@@ -24908,6 +24910,7 @@
         "cancel": "Annuler"
       },
       "addRole": "Ajouter un rôle",
+      "useCustomRole": "Utiliser le rôle",
       "moreSettings": "Autres paramètres",
       "executionDeviceLabel": "Exécuter sur",
       "thisComputer": "Local",
@@ -24983,6 +24986,7 @@
       "deviceUnreachable": "État indisponible",
       "unknownDevice": "Un autre ordinateur",
       "archiveRemoteWorkerConfirmDesc": "Le retire de cette collaboration et arrête le tour en cours sur {{device}}. La tâche, l'historique et les fichiers sur {{device}} sont conservés et marqués « Collaboration terminée », vous pouvez donc continuer à les consulter là-bas.",
+      "archiveRemoteOwnedWorktreeConfirmDesc": "Retire ce Worker de la collaboration et arrête le tour en cours sur {{device}}. Les modifications non validées du worktree sont enregistrées dans un instantané avant la suppression du dossier. Vous pouvez le restaurer comme tâche ordinaire sur {{device}}.",
       "editWorkerAria": "Modifier le Worker {{name}}",
       "workerCountSummary_many": "{{totalCount}} Workers · {{activeCount}} en cours d'exécution"
     },
@@ -25668,7 +25672,8 @@
     },
     "providers": {
       "alipay": "Alipay",
-      "stripe": "Stripe"
+      "stripe": "Stripe",
+      "wechat_pay": "WeChat Pay"
     },
     "currentSubscription": {
       "title": "Abonnement actuel",

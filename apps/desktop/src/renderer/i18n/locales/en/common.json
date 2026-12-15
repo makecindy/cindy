@@ -18881,6 +18881,7 @@
       "acpImagePromptTooLarge": "Your message was not sent. Send fewer images at once or reduce their size and try again.",
       "piRetryHistoryTooLarge": "Your message was not sent. Pi could not read the history needed to retry after a frame exceeded the local 16 MiB limit. You can continue in a new session.",
       "piRetryHistoryUnavailable": "Your message was not sent. Pi could not read the history needed to send it. You can retry, or continue in a new session.",
+      "claudeSessionLoginMismatch": "Claude Code can’t resume this session with the current sign-in. Use the original account or API key, or start a new session.",
       "requestBudgetExceeded": "This request exceeds the available budget.",
       "upstreamServerError": "The model provider service returned an error (server_error). This reply did not complete.",
       "upstreamStatusError": "The model provider service returned an error (HTTP {{status}}). This reply did not complete.",
@@ -24572,6 +24573,7 @@
       "submitDeviceOffline": "{{name}} is offline",
       "submitDeviceNeedsUpdate": "{{name}} needs an update",
       "lead": "Lead · {{name}}",
+      "chooseRole": "Choose a role",
       "changeRole": "Change role for {{name}}",
       "start_one": "Start Collaboration · {{count}} member",
       "start_other": "Start Collaboration · {{count}} members",
@@ -24624,6 +24626,7 @@
         "cancel": "Cancel"
       },
       "addRole": "Add Role",
+      "useCustomRole": "Use role",
       "moreSettings": "More Settings",
       "executionDeviceLabel": "Run on",
       "thisComputer": "Local",
@@ -24699,6 +24702,7 @@
       "deviceUnreachable": "Status unavailable",
       "unknownDevice": "Another computer",
       "archiveRemoteWorkerConfirmDesc": "Removes it from this collaboration and stops the current round on {{device}}. The session, history and files on {{device}} are kept and marked “Collaboration ended”, so you can keep viewing them there.",
+      "archiveRemoteOwnedWorktreeConfirmDesc": "Removes this Worker from the collaboration and stops the current round on {{device}}. Uncommitted changes in its worktree are saved as a snapshot before the directory is removed. You can restore it as a regular session on {{device}}.",
       "editWorkerAria": "Edit worker {{name}}"
     },
     "split": {
@@ -25381,7 +25385,8 @@
     },
     "providers": {
       "alipay": "Alipay",
-      "stripe": "Stripe"
+      "stripe": "Stripe",
+      "wechat_pay": "WeChat Pay"
     },
     "currentSubscription": {
       "title": "Current subscription",
