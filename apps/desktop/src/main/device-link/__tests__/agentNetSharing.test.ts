@@ -2963,6 +2963,34 @@ it('parks guest sharing/transport after 3 consecutive 404s or paused status unti
   }
 });
 
+it('wakes a backed-off guest transport as soon as a paused share is listed active again', async () => {
+  vi.useFakeTimers();
+  let primary: RoutedDeviceLinkClient | undefined;
+  let stop: (() => void) | undefined;
+  try {
+    const admitted = await admitPrivateGuest('paused-resume-provider');
+    primary = admitted.primary;
+    stop = admitted.stop;
+    const transportCalls = () => state.http.mock.calls.filter(([url]) => String(url).endsWith('/sharing/transport')).length;
+
+    state.http.mockClear();
+    primary.start();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(transportCalls()).toBe(1);
+
+    admitted.guest.status = 'paused';
+    await providerShareApi.listReceived();
+    admitted.guest.status = 'active';
+    await providerShareApi.listReceived();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(transportCalls()).toBe(2);
+  } finally {
+    primary?.stop();
+    stop?.();
+    vi.useRealTimers();
+  }
+});
+
 it('bounds transient renewal backoff by remaining lease lifetime so recovery before expiry still renews in time', async () => {
   const h = await runningSharedTaskGuest();
   try {

@@ -1620,11 +1620,14 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
         ids.add(row.shareId);
         if (!source.route) continue;
         let route = known.find(r => r.resourceId === row.shareId);
+        // Read before the first status overwrite below so a paused -> active transition stays observable.
+        let previousGuestStatus: string | undefined;
         if (!received && row.hostDeviceId === getDeviceId()) {
           rememberAgentNetSharingHost('provider-share', row.shareId, resourceRoute(source.route, 'provider-share', row.shareId, row.hostDeviceId));
           route = agentNetSharingRoute('provider-share', row.shareId)!;
         } else if (received && row.memberId) {
           const shareKey = keyOf('provider-share', row.shareId);
+          previousGuestStatus = state.guestStatus.get(shareKey);
           if (typeof row.status === 'string') state.guestStatus.set(shareKey, row.status);
           route = rememberAgentNetSharingGuest(resourceRoute(source.route, 'provider-share', row.shareId, row.hostDeviceId), row.memberId);
         }
@@ -1635,7 +1638,7 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
           const shareKey = keyOf('provider-share', row.shareId);
           const online = Boolean(row.hostDeviceOnline ?? row.hostOnline);
           const wasOnline = state.hostOnline.get(shareKey);
-          const prevStatus = state.guestStatus.get(shareKey);
+          const prevStatus = previousGuestStatus;
           state.hostOnline.set(shareKey, online);
           if (typeof row.status === 'string') state.guestStatus.set(shareKey, row.status);
           if (row.status === 'active') {
@@ -2058,7 +2061,7 @@ function installRoute(state: Session, route: AgentNetSharingRoute): void {
           diagnostic({ stage, outcome: 'ok', grant: api.delegation, startedAt });
           state.sockets.set(key, Object.assign(live, { socket }));
           let renewal: ReturnType<typeof setTimeout> | undefined, ended = false, inRetryBackoff = false;
-          let renewTransientFailures = 0, renewRejectedFailures = 0, renewServerRetryUntil = 0;
+          let renewTransientFailures = 0, renewRejectedFailures = 0, renewServerRetryUntil = 0, renewParked = false;
           const schedule = (delayMs?: number) => {
             if (ended || !lease || !identity || !live.api.delegation) return;
             if (renewal) clearTimeout(renewal);
@@ -2078,7 +2081,7 @@ function installRoute(state: Session, route: AgentNetSharingRoute): void {
               stage = 'replace'; startedAt = Date.now();
               const next = new AgentNetClient(route.server, identity, delegation.issuerCertificate, route.rootPublicKey, delegation, live.api.transport);
               await socket.replaceClient(next); guard(); live.api = next;
-              renewTransientFailures = 0; renewRejectedFailures = 0; renewServerRetryUntil = 0;
+              renewTransientFailures = 0; renewRejectedFailures = 0; renewServerRetryUntil = 0; renewParked = false;
               if (control) { control.failures = 0; control.notFoundStreak = 0; control.retryAt = 0; control.serverRetryAt = 0; control.parked = false; }
               diagnostic({ stage, outcome: 'ok', grant: delegation, startedAt }); schedule();
             } catch (error) { if (!ended && state.sockets.get(key) === live) {
@@ -2092,7 +2095,7 @@ function installRoute(state: Session, route: AgentNetSharingRoute): void {
               if (stage === 'renew' && (status === 400 || status === 403 || status === 404)) {
                 renewRejectedFailures += 1;
                 if (status === 404 && renewRejectedFailures >= 3 && control) {
-                  control.parked = true;
+                  control.parked = true; renewParked = true;
                   diagnostic({ stage, outcome: 'failed', grant, error, startedAt });
                   return;
                 }
@@ -2113,7 +2116,8 @@ function installRoute(state: Session, route: AgentNetSharingRoute): void {
           };
           if (control) {
             control.wakeRenew = () => {
-              if (ended || state.sockets.get(key) !== live || !inRetryBackoff || renewServerRetryUntil > Date.now()) return;
+              if (ended || state.sockets.get(key) !== live || (!inRetryBackoff && !renewParked) || renewServerRetryUntil > Date.now()) return;
+              renewParked = false;
               renewRejectedFailures = 0;
               renewTransientFailures = 0;
               if (renewal) clearTimeout(renewal);
