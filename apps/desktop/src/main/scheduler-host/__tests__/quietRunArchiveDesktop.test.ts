@@ -1,3 +1,4 @@
+import Database from 'better-sqlite3';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   busy: false, pending: false, action: 0, used: false, dirty: false,
@@ -134,6 +135,31 @@ it('archiveQuietSilentTask archives clean tasks, excludes silentInput from owner
   h.isWorktreeDirty.mockRejectedValueOnce(new Error('git failed'));
   await archiveQuietSilentTask('silent-task', 1000, null);
   expect(h.patch).not.toHaveBeenCalled();
+});
+
+it('keeps a quiet Lead open while its team still has an active worker', async () => {
+  const db = new Database(':memory:');
+  try {
+    db.exec(`
+      CREATE TABLE orca_teams (id TEXT PRIMARY KEY, lead_session_id TEXT, status TEXT);
+      CREATE TABLE orca_workers (team_id TEXT, session_id TEXT);
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT);
+      INSERT INTO orca_teams VALUES ('team', 'lead', 'active');
+      INSERT INTO orca_workers VALUES ('team', 'worker');
+      INSERT INTO sessions VALUES ('worker', 'active');
+    `);
+    const queryCandidate = h.query.getMockImplementation()!;
+    h.query.mockImplementation(async (sql: string, params: string[]) => {
+      if (sql.includes('orca_teams')) return db.prepare(sql).get(...params) ?? null;
+      return queryCandidate(sql, params);
+    });
+
+    await archiveQuietSilentTask('lead', 1000, null);
+
+    expect(h.patch).not.toHaveBeenCalled();
+  } finally {
+    db.close();
+  }
 });
 
 it('skips quiet archival and unused cleanup when another scheduled run is in-flight for the task', async () => {
