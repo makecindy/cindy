@@ -9803,6 +9803,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   <ProjectSettingsDialog
                     key={`${effectiveDeviceLinkDeviceId}:${projectSettingsMode}:${effectiveWorkingDir}`}
                     create={projectSettingsMode === 'create'}
+                    navigate={navigate}
                     project={{
                       projectKey: effectiveRemoteHostId
                         ? `remote:${encodeURIComponent(effectiveRemoteHostId)}:${effectiveWorkingDir}`
