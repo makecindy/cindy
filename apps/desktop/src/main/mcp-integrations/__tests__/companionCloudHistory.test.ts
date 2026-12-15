@@ -16,6 +16,8 @@ vi.mock('../../localDb/client/current.js', () => ({
   isDbClientNotReadyError: () => false,
 }));
 
+import { fakeApi } from '../../companion-cloud/__tests__/fakes.js';
+import { readCompanionRoomHistory } from '../../companion-cloud/room.js';
 import { getMessagesForHistory } from '../../localDb/chatHistoryReader.js';
 import {
   buildLocalCloudMessageMatcher,
@@ -243,7 +245,7 @@ describe('createCompanionCloudHistoryCallbacks', () => {
   } = {}) => {
     const searchOwnRoom = overrides.searchOwnRoom ?? vi.fn(async () => ({ hits: [], failed: [], incomplete: false }));
     const searchOtherRooms = overrides.searchOtherRooms ?? vi.fn(async () => ({ hits: [], failed: [], incomplete: false }));
-    const readOwnRoomHistory = overrides.readOwnRoomHistory ?? vi.fn(async () => ({ messages: [], incomplete: false, failed: null }));
+    const readOwnRoomHistory = overrides.readOwnRoomHistory ?? vi.fn(async () => ({ messages: [], incomplete: false, failed: null, snapshotBefore: '0' }));
     const runtime = { searchOwnRoom, searchOtherRooms, readOwnRoomHistory };
     const baseGetMessages = vi.fn(async (args: GetMessagesArgs) => ({
       ok: true as const,
@@ -498,6 +500,7 @@ describe('createCompanionCloudHistoryCallbacks', () => {
         ],
         incomplete: false,
         failed: null,
+        snapshotBefore: '3',
       }));
       const { getMessages } = makeHarness({ readOwnRoomHistory });
 
@@ -525,7 +528,7 @@ describe('createCompanionCloudHistoryCallbacks', () => {
           readOwnRoomHistory: vi.fn(async () => {
             await Promise.resolve();
             if (when === 'during the cloud read') importMessage();
-            return { messages: [cloud], incomplete: false, failed: null };
+            return { messages: [cloud], incomplete: false, failed: null, snapshotBefore: '2' };
           }),
           readLocalMessages: (args, db) => {
             if (when === 'before the local page') importMessage();
@@ -545,7 +548,7 @@ describe('createCompanionCloudHistoryCallbacks', () => {
         id, seq: String(9 + index), role: 'assistant' as const, text: id, createdAt: 1_000,
       }));
       const { getMessages } = makeHarness({
-        readOwnRoomHistory: vi.fn(async () => ({ messages: cloud, incomplete: false, failed: null })),
+        readOwnRoomHistory: vi.fn(async () => ({ messages: cloud, incomplete: false, failed: null, snapshotBefore: '12' })),
       });
       const first = await getMessages(baseArgs({ order, limit: 1 }));
       const ids = order === 'asc' ? ['z', 'a', 'm'] : ['m', 'a', 'z'];
@@ -572,7 +575,7 @@ describe('createCompanionCloudHistoryCallbacks', () => {
       const { getMessages } = makeHarness({
         readOwnRoomHistory: vi.fn(async () => ({
           messages: [{ id: 'sent', seq: '1', role: 'user', text: 'sent', createdAt: 1_000 }],
-          incomplete: false, failed: null,
+          incomplete: false, failed: null, snapshotBefore: '2',
         })),
       });
       const first = await getMessages(baseArgs({ order, limit: 1 }));
@@ -589,6 +592,54 @@ describe('createCompanionCloudHistoryCallbacks', () => {
         ok: true,
         page: { items: [order === 'asc' ? { id: 'anchor' } : { id: 'receipt', createdAt: 1_000 }], hasMore: false },
       });
+    });
+
+    it.each(['asc', 'desc'] as const)('keeps an existing receipt in place across a successful %s room refresh', async (order) => {
+      insertLocalMessage({ id: 'anchor', sessionId: 'bot-a-main', role: 'assistant', text: 'anchor', createdAt: 2_000 });
+      insertLocalMessage({
+        id: 'receipt', clientId: 'chat-direct:exec:sent', sessionId: 'bot-a-main',
+        role: 'user', text: 'sent', createdAt: 3_000,
+      });
+      let sourceVisible = false;
+      const { api } = fakeApi(route => sourceVisible && !route.includes('before=0') ? [{
+        id: 'sent', seq: '1', authorId: 'human', createdAt: new Date(1_000).toISOString(),
+        content: [{ type: 'text', text: 'sent' }],
+      }] : []);
+      const readOwnRoomHistory = vi.fn((_botId: string, before?: string) => readCompanionRoomHistory(api, {
+        id: 'actor-a', externalId: 'bot-a', name: 'Cindy', room: async () => 'room-a',
+      }, { before }));
+      const { getMessages } = makeHarness({ readOwnRoomHistory });
+      const args = baseArgs({ order, limit: 1 });
+      const [firstId, lastId] = order === 'asc' ? ['anchor', 'receipt'] : ['receipt', 'anchor'];
+      const first = await getMessages(args);
+      expect(first).toMatchObject({ ok: true, page: { items: [{ id: firstId }], hasMore: true } });
+      if (!first.ok) throw new Error('Expected the first page');
+
+      sourceVisible = true;
+      await expect(getMessages({ ...args, cursor: first.page.nextCursor })).resolves.toMatchObject({
+        ok: true, page: { items: [{ id: lastId }], hasMore: false, nextCursor: null },
+      });
+      await expect(getMessages({ ...args, limit: 2 })).resolves.toMatchObject({
+        ok: true, page: { items: order === 'asc' ? [{ id: 'receipt', createdAt: 1_000 }, { id: 'anchor' }]
+          : [{ id: 'anchor' }, { id: 'receipt', createdAt: 1_000 }], hasMore: false },
+      });
+    });
+
+    it('requires a fresh query when a source in the active room window is removed', async () => {
+      insertLocalMessage({ id: 'anchor', sessionId: 'bot-a-main', role: 'assistant', text: 'anchor', createdAt: 2_000 });
+      const messages = [{ id: 'sent', seq: '1', role: 'user', text: 'sent', createdAt: 1_000 }];
+      const readOwnRoomHistory = vi.fn()
+        .mockResolvedValueOnce({ messages, incomplete: false, failed: null, snapshotBefore: '2' })
+        .mockResolvedValueOnce({ messages: [], incomplete: false, failed: null, snapshotBefore: '2' });
+      const { getMessages } = makeHarness({ readOwnRoomHistory });
+      const args = baseArgs({ order: 'desc', limit: 1 });
+      const first = await getMessages(args);
+      expect(first).toMatchObject({ ok: true, page: { items: [{ id: 'anchor' }], hasMore: true } });
+      if (!first.ok) throw new Error('Expected the first page');
+      await expect(getMessages({ ...args, cursor: first.page.nextCursor })).resolves.toMatchObject({
+        ok: false, errorCode: 'INVALID_ARGS',
+      });
+      expect(readOwnRoomHistory).toHaveBeenLastCalledWith('bot-a', '2');
     });
 
     it('rejects an unrestricted scope that expires during caller lookup before invoking the base reader', async () => {
@@ -635,6 +686,7 @@ describe('createCompanionCloudHistoryCallbacks', () => {
         ],
         incomplete: false,
         failed: null,
+        snapshotBefore: '8',
       }));
       const { getMessages } = makeHarness({ readOwnRoomHistory });
 
@@ -681,6 +733,7 @@ describe('createCompanionCloudHistoryCallbacks', () => {
           messages: [{ id: 'c-old', seq: '1', role: 'assistant' as const, text: 'older', createdAt: 500 }],
           incomplete: true,
           failed: null,
+          snapshotBefore: '2',
         })),
       });
       const capRes = await capped(baseArgs());
@@ -700,9 +753,9 @@ describe('createCompanionCloudHistoryCallbacks', () => {
       }
       const failure = { teammateId: 'bot-a', teammateName: 'Cindy', code: 'TIMEOUT' };
       const readOwnRoomHistory = vi.fn()
-        .mockResolvedValueOnce({ messages, incomplete: false, failed: null })
+        .mockResolvedValueOnce({ messages, incomplete: false, failed: null, snapshotBefore: '3' })
         .mockResolvedValueOnce({ messages: [], incomplete: true, failed: failure })
-        .mockResolvedValueOnce({ messages, incomplete: false, failed: null });
+        .mockResolvedValueOnce({ messages, incomplete: false, failed: null, snapshotBefore: '3' });
       const { getMessages } = makeHarness({ readOwnRoomHistory });
       const args = baseArgs({ order, limit: 1 });
       const [firstId, lastId] = order === 'asc' ? ['row-z', 'row-a'] : ['row-a', 'row-z'];
@@ -728,7 +781,7 @@ describe('createCompanionCloudHistoryCallbacks', () => {
       }
       const readOwnRoomHistory = vi.fn()
         .mockResolvedValueOnce({ messages: [], incomplete: true, failed: { code: 'TIMEOUT' } })
-        .mockResolvedValue({ messages: [{ id: 'z', seq: '1', role: 'assistant', text: 'z', createdAt: 1_000 }], incomplete: false, failed: null });
+        .mockResolvedValue({ messages: [{ id: 'z', seq: '1', role: 'assistant', text: 'z', createdAt: 1_000 }], incomplete: false, failed: null, snapshotBefore: '2' });
       const { getMessages } = makeHarness({ readOwnRoomHistory });
       const args = baseArgs({ order: 'asc', limit: 1 });
       const first = await getMessages(args);
@@ -779,6 +832,7 @@ describe('createCompanionCloudHistoryCallbacks', () => {
           ],
           incomplete: false,
           failed: null,
+          snapshotBefore: '3',
         })),
       });
       const beforeDelivery = await getMessages(baseArgs({ fromMs: 2_000, toMs: 2_400 }));
@@ -806,7 +860,7 @@ describe('createCompanionCloudHistoryCallbacks', () => {
         scopeCurrent: () => current,
         readOwnRoomHistory: vi.fn(async () => {
           current = false;
-          return { messages: [{ id: 'c1', seq: '1', role: 'user' as const, text: 'leak', createdAt: 1_000 }], incomplete: false, failed: null };
+          return { messages: [{ id: 'c1', seq: '1', role: 'user' as const, text: 'leak', createdAt: 1_000 }], incomplete: false, failed: null, snapshotBefore: '2' };
         }),
       });
       const switchedRes = await switched(baseArgs());

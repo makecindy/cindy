@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { and, desc, eq, gte, inArray, lt, sql } from 'drizzle-orm';
 import type {
   CompanionCloudHistoryFailure,
@@ -347,6 +348,7 @@ type GetMessagesResult = ControlResult<{
 }, HistoryReadErrorCode>;
 
 const accountChanged = { ok: false, errorCode: 'HOST_NOT_READY', message: 'Account changed' } as const;
+const restartHistory = { ok: false, errorCode: 'INVALID_ARGS', message: '当前查询无法沿用伙伴历史游标，请从首页重新读取。' } as const;
 const ROOM_CURSOR_PREFIX = 'room-order:';
 const LOCAL_CURSOR_PREFIX = 'local-order:';
 
@@ -482,10 +484,16 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
         if (!callerSessionId || args.sessionIds?.some((id) => id.includes('::'))) return baseGetMessages(args);
 
         const originalCursor = args.cursor;
-        const cursorPrefix = [ROOM_CURSOR_PREFIX, LOCAL_CURSOR_PREFIX].find(prefix => originalCursor?.id.startsWith(prefix));
-        const cursor = originalCursor && cursorPrefix
-          ? { ...originalCursor, id: originalCursor.id.slice(cursorPrefix.length) }
-          : originalCursor;
+        const roomCursor = originalCursor?.id.startsWith(ROOM_CURSOR_PREFIX) ?? false;
+        const localCursor = originalCursor?.id.startsWith(LOCAL_CURSOR_PREFIX) ?? false;
+        const roomSnapshot = roomCursor
+          ? /^(\d{1,21}):([a-f0-9]{64}):([\s\S]+)$/.exec(originalCursor!.id.slice(ROOM_CURSOR_PREFIX.length))
+          : null;
+        if (roomCursor && !roomSnapshot) return restartHistory;
+        const cursor = !originalCursor ? null : {
+          ...originalCursor,
+          id: roomSnapshot?.[3] ?? (localCursor ? originalCursor.id.slice(LOCAL_CURSOR_PREFIX.length) : originalCursor.id),
+        };
         const pauseRoomPage = (failure?: CompanionCloudHistoryFailure | null): GetMessagesResult => ({
           ok: true,
           page: { items: [], hasMore: true, nextCursor: originalCursor },
@@ -496,9 +504,7 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
         if (!db || !deps.isScopeCurrent(db)) return accountChanged;
         const readBase = async (): Promise<GetMessagesResult> => {
           if (!deps.isScopeCurrent(db)) return accountChanged;
-          if (cursorPrefix) {
-            return { ok: false, errorCode: 'INVALID_ARGS', message: '当前查询无法沿用伙伴历史游标，请从首页重新读取。' };
-          }
+          if (roomCursor || localCursor) return restartHistory;
           const result = await baseGetMessages({ ...args, cursor });
           return deps.isScopeCurrent(db) ? result : accountChanged;
         };
@@ -543,7 +549,7 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
           };
           const localArgs = { ...args, cursor, tieBreaker: 'cloud-id' as const };
           const readLocalPage = async (failure?: CompanionCloudHistoryFailure | null): Promise<GetMessagesResult> => {
-            if (cursorPrefix === ROOM_CURSOR_PREFIX) return pauseRoomPage(failure);
+            if (roomCursor) return pauseRoomPage(failure);
             const page = await deps.readLocalMessages(localArgs, db);
             if (!deps.isScopeCurrent(db)) return accountChanged;
             return {
@@ -552,14 +558,18 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
               ...(failure ? { cloudFailed: [failure] } : {}),
             };
           };
-          if (cursorPrefix === LOCAL_CURSOR_PREFIX) return await readLocalPage();
+          if (localCursor) return await readLocalPage();
 
-          const cloudResult = await runtime?.readOwnRoomHistory(caller.context.botId).catch(() => null);
+          const cloudResult = await runtime?.readOwnRoomHistory(caller.context.botId, roomSnapshot?.[1]).catch(() => null);
           if (!deps.isScopeCurrent(db)) return accountChanged;
           if (!cloudResult || !canUseRoom() || cloudResult.failed) return await readLocalPage(cloudResult?.failed);
 
           const matchesWindow = historyWindowMatcher(args);
           const windowMessages = cloudResult.messages.filter(matchesWindow);
+          const snapshotDigest = createHash('sha256')
+            .update(JSON.stringify(windowMessages.map(({ id, seq, createdAt, role }) => [id, seq, createdAt, role])))
+            .digest('hex');
+          if (roomSnapshot && roomSnapshot[2] !== snapshotDigest) return restartHistory;
           const localRows = await readLocalDedupRows(db, ownRoom.dedupSessionIds, windowMessages, matchesWindow);
           if (!deps.isScopeCurrent(db)) return accountChanged;
 
@@ -607,7 +617,8 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
             cloudIncomplete: cloudResult.incomplete,
             cloudFailed: [],
           });
-          return { ok: true, ...merged, page: tagHistoryCursor(merged.page, ROOM_CURSOR_PREFIX) };
+          const prefix = `${ROOM_CURSOR_PREFIX}${cloudResult.snapshotBefore}:${snapshotDigest}:`;
+          return { ok: true, ...merged, page: tagHistoryCursor(merged.page, prefix) };
         } catch (err) {
           if (!deps.isScopeCurrent(db)) return accountChanged;
           const message = err instanceof Error ? err.message : String(err);

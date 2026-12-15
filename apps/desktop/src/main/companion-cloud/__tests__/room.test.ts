@@ -174,6 +174,7 @@ describe('reading companion room history for history tools', () => {
 
     const full = await readCompanionRoomHistory(api, companion('a'), { maxPages: 5 });
     expect(full.failed).toBeNull();
+    expect(full).toMatchObject({ snapshotBefore: '251' });
     expect(full.incomplete).toBe(false);
     expect(full.messages).toHaveLength(250);
     expect(full.messages[0]?.createdAt).toBe(10_000);
@@ -183,6 +184,24 @@ describe('reading companion room history for history tools', () => {
     expect(capped.failed).toBeNull();
     expect(capped.incomplete).toBe(true);
     expect(capped.messages).toHaveLength(200);
+  });
+
+  it('replays a capped room window below its original highest sequence after newer rows arrive', async () => {
+    const rows = Array.from({ length: 101 }, (_, index) => message(index + 1, 10_000 + index));
+    rows.push({ ...message(102, 9_000), content: [] });
+    const { api, calls } = fakeApi(route => {
+      const before = /before=(\d+)/.exec(route)?.[1];
+      return rows.filter(row => !before || BigInt(row.seq) < BigInt(before)).slice(-100).reverse();
+    });
+    const first = await readCompanionRoomHistory(api, companion('a'), { maxPages: 1 });
+    expect(first).toMatchObject({ failed: null, incomplete: true, snapshotBefore: '103' });
+    expect(first.messages).toHaveLength(99);
+    if (first.failed) throw new Error('Expected the first room window');
+
+    rows.push(message(103, 8_000));
+    const replay = await readCompanionRoomHistory(api, companion('a'), { maxPages: 1, before: first.snapshotBefore });
+    expect(replay).toEqual(first);
+    expect(calls[1]?.route).toContain('before=103');
   });
 
   it('reports timeout and API failures without throwing', async () => {

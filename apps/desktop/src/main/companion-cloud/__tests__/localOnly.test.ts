@@ -461,6 +461,7 @@ describe('turning a companion\'s cloud sync off and on', () => {
         }
         if (route.includes(`/conversations/${ROOM}/messages?`)) {
           historyCalls += 1;
+          if (route.includes('before=1')) return [];
           return [{ id: 'm1', seq: '1', authorId: 'human', createdAt: new Date(2_000).toISOString(), content: [{ type: 'text', text: 'from old mac' }] }];
         }
         return [];
@@ -482,6 +483,11 @@ describe('turning a companion\'s cloud sync off and on', () => {
     expect(first?.messages.map(m => m.id)).toEqual(['m1']);
     expect(second?.messages.map(m => m.id)).toEqual(['m1']);
     expect(third?.messages.map(m => m.id)).toEqual(['m1']);
+    await expect(t.runtime.readOwnRoomHistory('bot_mia', '2')).resolves.toEqual(first);
+    expect(historyCalls).toBe(1);
+    await expect(t.runtime.readOwnRoomHistory('bot_mia', '1')).resolves.toMatchObject({ messages: [], snapshotBefore: '1' });
+    await expect(t.runtime.readOwnRoomHistory('bot_mia')).resolves.toEqual(first);
+    expect(historyCalls).toBe(3);
 
     const excluded = await t.runtime.searchOtherRooms('coffee', { excludeBotId: 'bot_other' });
     expect(excluded.hits).toEqual([]);

@@ -107,7 +107,7 @@ export interface CompanionCloudRuntime {
   isDirectRoom: (roomId: string) => boolean;
   searchOtherRooms: (query: string, options: { teammateId?: string; excludeBotId?: string; filter?: CompanionRoomSearchFilter }) => Promise<CompanionRoomSearchResult>;
   searchOwnRoom: (botId: string, query: string, filter?: CompanionRoomSearchFilter) => Promise<CompanionRoomSearchResult | null>;
-  readOwnRoomHistory: (botId: string) => Promise<CompanionRoomHistoryResult | null>;
+  readOwnRoomHistory: (botId: string, before?: string) => Promise<CompanionRoomHistoryResult | null>;
   syncNow: () => Promise<void>;
   reconcile: (localProfiles: Array<{ id: string; status: string }>) => Promise<void>;
   takeOver: (
@@ -532,8 +532,15 @@ export function startCompanionCloud(input: {
 
   const transcripts = createCompanionTranscriptCache();
   const ROOM_HISTORY_CACHE_MS = 30_000;
-  const roomHistoryCache = new Map<string, { at: number; result: CompanionRoomHistoryResult }>();
-  const roomHistoryInFlight = new Map<string, Promise<CompanionRoomHistoryResult | null>>();
+  const roomHistoryCache = new Map<string, {
+    at: number;
+    before: string | undefined;
+    result: Extract<CompanionRoomHistoryResult, { failed: null }>;
+  }>();
+  const roomHistoryInFlight = new Map<string, {
+    before: string | undefined;
+    result: Promise<CompanionRoomHistoryResult | null>;
+  }>();
   let roomHistoryGeneration = 0;
   const invalidateRoomHistory = (actorId?: string) => {
     roomHistoryGeneration += 1;
@@ -1503,32 +1510,31 @@ export function startCompanionCloud(input: {
       return live() && !localOnly(botId) ? result : null;
     },
 
-    async readOwnRoomHistory(botId) {
+    async readOwnRoomHistory(botId, before) {
       if (!live() || localOnly(botId)) return null;
       const actor = actorOf(botId);
       if (!actor) return null;
       const cached = roomHistoryCache.get(actor.id);
-      if (cached && Date.now() - cached.at < ROOM_HISTORY_CACHE_MS) return cached.result;
+      if (cached && Date.now() - cached.at < ROOM_HISTORY_CACHE_MS
+        && (before === undefined ? cached.before === undefined : cached.result.snapshotBefore === before)) return cached.result;
       const pending = roomHistoryInFlight.get(actor.id);
-      if (pending) return pending;
+      if (pending && pending.before === before) return pending.result;
       const generation = roomHistoryGeneration;
       const run = readCompanionRoomHistory(input.api, {
         id: actor.id,
         externalId: actor.externalId,
         name: actor.name,
         room: () => mirror.ensureRoom(actor.externalId, actor.id, actor.name),
-      }).then((result) => {
+      }, { before }).then((result) => {
         if (!live() || localOnly(botId)) return null;
-        if (!result.failed && generation === roomHistoryGeneration) {
-          roomHistoryCache.set(actor.id, { at: Date.now(), result });
-        } else if (result.failed) {
-          roomHistoryCache.delete(actor.id);
+        if (!result.failed && generation === roomHistoryGeneration && roomHistoryInFlight.get(actor.id)?.result === run) {
+          roomHistoryCache.set(actor.id, { at: Date.now(), before, result });
         }
         return result;
       }).finally(() => {
-        if (roomHistoryInFlight.get(actor.id) === run) roomHistoryInFlight.delete(actor.id);
+        if (roomHistoryInFlight.get(actor.id)?.result === run) roomHistoryInFlight.delete(actor.id);
       });
-      roomHistoryInFlight.set(actor.id, run);
+      roomHistoryInFlight.set(actor.id, { before, result: run });
       return run;
     },
 

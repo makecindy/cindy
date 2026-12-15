@@ -172,16 +172,18 @@ export async function searchCompanionRooms(api: CompanionApi, companions: Array<
 export const ROOM_HISTORY_READ_MAX_PAGES = 50;
 const ROOM_HISTORY_READ_TIMEOUT_MS = 8_000;
 
-export interface CompanionRoomHistoryResult {
+export type CompanionRoomHistoryResult = {
   messages: CompanionTranscriptMessage[];
   incomplete: boolean;
-  failed: { teammateId: string; teammateName: string; code: string } | null;
-}
+} & (
+  | { failed: null; snapshotBefore: string }
+  | { failed: { teammateId: string; teammateName: string; code: string } }
+);
 
 export async function readCompanionRoomHistory(
   api: CompanionApi,
   companion: { id: string; externalId: string; name: string; room: () => Promise<string> },
-  options: { maxPages?: number; timeoutMs?: number } = {},
+  options: { maxPages?: number; timeoutMs?: number; before?: string } = {},
 ): Promise<CompanionRoomHistoryResult> {
   const maxPages = options.maxPages ?? ROOM_HISTORY_READ_MAX_PAGES;
   const timeoutMs = options.timeoutMs ?? ROOM_HISTORY_READ_TIMEOUT_MS;
@@ -189,20 +191,31 @@ export async function readCompanionRoomHistory(
   let done = false;
   const collected: CompanionTranscriptMessage[] = [];
   let incomplete = false;
+  let snapshotBefore = options.before;
   const read = async () => {
+    let before = options.before;
+    if (before === '0') return;
     const roomId = await companion.room();
-    let before: string | undefined;
     for (let page = 0; !done; page += 1) {
       if (page === maxPages) {
         incomplete = true;
         return;
       }
-      const result = await readTranscriptPage(api, roomId, companion.id, before);
+      const rows = await readRoomPage(api, roomId, before);
       if (done) return;
-      collected.push(...result.messages);
-      if (!result.nextBefore) return;
-      if (before !== undefined && BigInt(result.nextBefore) >= BigInt(before)) throw new Error('ROOM_HISTORY_STALLED');
-      before = result.nextBefore;
+      let oldest: bigint | undefined;
+      let newest: bigint | undefined;
+      for (const row of rows) {
+        const seq = BigInt(row.seq);
+        if (oldest === undefined || seq < oldest) oldest = seq;
+        if (newest === undefined || seq > newest) newest = seq;
+        const message = roomMessageView(row, companion.id);
+        if (message) collected.push(message);
+      }
+      if (before !== undefined && newest !== undefined && newest >= BigInt(before)) throw new Error('ROOM_HISTORY_STALLED');
+      snapshotBefore ??= newest === undefined ? '0' : String(newest + 1n);
+      if (rows.length < PAGE || oldest === undefined) return;
+      before = String(oldest);
     }
   };
   try {
@@ -213,7 +226,7 @@ export async function readCompanionRoomHistory(
       }),
     ]);
     collected.sort(byMessageTime);
-    return { messages: collected, incomplete, failed: null };
+    return { messages: collected, incomplete, failed: null, snapshotBefore: snapshotBefore ?? '0' };
   } catch (error) {
     return {
       messages: [],
