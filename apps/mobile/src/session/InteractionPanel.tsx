@@ -2085,6 +2085,7 @@ function PlanReviewCard({
   const [localViewerState, setLocalViewerState] = useState<MobilePlanViewerState>('half');
   const [lastExpandedState, setLastExpandedState] = useState<RestorablePlanViewerState>('half');
   const [feedback, setFeedback] = useState(() => readPlanReviewDraft(requestId)?.feedback ?? '');
+  const feedbackRef = useRef(feedback);
   const [feedbackOpen, setFeedbackOpen] = useState(() => readPlanReviewDraft(requestId)?.feedbackOpen ?? false);
   const [activeOutlineId, setActiveOutlineId] = useState<string | null>(null);
   const previewScrollRef = useRef<ScrollViewInstance | null>(null);
@@ -2112,7 +2113,8 @@ function PlanReviewCard({
     skipNextPlanDraftSaveRef.current = true;
     const draft = readPlanReviewDraft(requestId);
     setPlanText(draft?.planText ?? planReviewPlan(item.request));
-    setFeedback(draft?.feedback ?? '');
+    feedbackRef.current = draft?.feedback ?? '';
+    setFeedback(feedbackRef.current);
     setFeedbackOpen(draft?.feedbackOpen ?? false);
     if (!viewerStateControlled) setLocalViewerState('half');
     setLastExpandedState('half');
@@ -2144,8 +2146,11 @@ function PlanReviewCard({
   };
 
   const denyWithFeedback = () => {
-    const trimmed = feedback.trim();
+    const trimmed = feedbackRef.current.trim();
     if (!trimmed || resolveBusy) return;
+    if (feedbackRef.current !== feedback) {
+      savePlanReviewDraft(requestId, { feedback: feedbackRef.current, feedbackOpen, planText });
+    }
     Keyboard.dismiss();
     onDecision(buildPlanReviewDecision(false, planText, trimmed));
   };
@@ -2353,7 +2358,10 @@ function PlanReviewCard({
             <TextInput
               accessibilityLabel={t('interaction.panel.planFeedbackLabel')}
               multiline
-              onChangeText={setFeedback}
+              onChangeText={(value) => {
+                feedbackRef.current = value;
+                setFeedback(value);
+              }}
               placeholder={t('interaction.panel.planFeedbackPlaceholder')}
               placeholderTextColor={colors.textPlaceholder}
               style={styles.answerComposerInput}
