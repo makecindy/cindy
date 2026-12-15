@@ -11,19 +11,19 @@
 #include <condition_variable>
 #include <mutex>
 
-struct Picture {
+struct CindyGpuPicture {
   CVPixelBufferRef buffer;
   IOSurfaceRef surface;
-  explicit Picture(CVPixelBufferRef source) : buffer(CVPixelBufferRetain(source)),
+  explicit CindyGpuPicture(CVPixelBufferRef source) : buffer(CVPixelBufferRetain(source)),
       surface(CVPixelBufferGetIOSurface(source)) {
     IOSurfaceIncrementUseCount(surface);
   }
-  ~Picture() {
+  ~CindyGpuPicture() {
     IOSurfaceDecrementUseCount(surface);
     CVPixelBufferRelease(buffer);
   }
 };
-using PictureRef = std::shared_ptr<Picture>;
+using PictureRef = std::shared_ptr<CindyGpuPicture>;
 
 struct Frames {
   std::mutex lock;
@@ -43,7 +43,7 @@ struct Frames {
   void publish(CVPixelBufferRef buffer, double area) {
     std::lock_guard guard(lock);
     if (closed || (area == 0 && latest)) return;
-    latest = std::make_shared<Picture>(buffer);
+    latest = std::make_shared<CindyGpuPicture>(buffer);
     change = std::min(1.0, change + area);
     fresh = true;
     ready.notify_one();
