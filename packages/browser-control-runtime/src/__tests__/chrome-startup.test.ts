@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { launchOpenClawChrome, stopOpenClawChrome } from '../_generated/extension/src/browser/chrome.js';
 import { CHROME_STDERR_HINT_MAX_CHARS } from '../_generated/extension/src/browser/cdp-timeouts.js';
-import { readChromeVersion, type ChromeVersion } from '../_generated/extension/src/browser/chrome.diagnostics.js';
+import { diagnoseChromeCdp, readChromeVersion, type ChromeVersion } from '../_generated/extension/src/browser/chrome.diagnostics.js';
 import { resolveBrowserConfig, resolveProfile } from '../_generated/extension/src/browser/config.js';
 import { ensureOutputDirectory } from '../_generated/extension/src/browser/output-directories.js';
 import { monitorChromeStartup, type WindowsChromeProcessControl } from '../shim/chrome-startup.js';
@@ -39,10 +39,14 @@ vi.mock('../_generated/extension/src/browser/chrome.profile-decoration.js', () =
   ensureProfileCleanExit: vi.fn(),
   decorateOpenClawProfile: vi.fn(),
 }));
-vi.mock('../_generated/extension/src/browser/chrome.diagnostics.js', async (original) => ({
-  ...await original<typeof import('../_generated/extension/src/browser/chrome.diagnostics.js')>(),
-  readChromeVersion: vi.fn(),
-}));
+vi.mock('../_generated/extension/src/browser/chrome.diagnostics.js', async (original) => {
+  const actual = await original<typeof import('../_generated/extension/src/browser/chrome.diagnostics.js')>();
+  return {
+    ...actual,
+    diagnoseChromeCdp: vi.fn(actual.diagnoseChromeCdp),
+    readChromeVersion: vi.fn(),
+  };
+});
 
 const userChrome = path.win32.join('C:\\Users\\test\\AppData\\Local', 'Google', 'Chrome', 'Application', 'chrome.exe');
 const systemChrome = path.win32.join('C:\\Program Files', 'Google', 'Chrome', 'Application', 'chrome.exe');
@@ -288,6 +292,100 @@ describe('Windows Chrome launcher handoff', () => {
     expect(close).toHaveBeenCalledOnce();
     expect(running.pid).toBe(children[1].pid);
     expect(children[0].kill).not.toHaveBeenCalled();
+  });
+
+  it('confirms a previously verified Windows handoff after the initial launch deadline expires', async () => {
+    plans = [{ exitCode: 0 }];
+    const timeoutMs = 1_000;
+    const find = vi.fn<WindowsChromeProcessControl['find']>().mockResolvedValue(listener);
+    const close = vi.fn<WindowsChromeProcessControl['close']>().mockResolvedValue(true);
+    const running = await withProcessControl({ find, close }, timeoutMs);
+    await vi.advanceTimersByTimeAsync(timeoutMs + 100);
+    await expect(running.confirmWindowsLaunch?.()).resolves.toBeUndefined();
+    expect(find).toHaveBeenCalledTimes(2);
+    expect(close).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('verifies a launcher that exits cleanly after the initial launch deadline expires', async () => {
+    plans = ['ready'];
+    const timeoutMs = 1_000;
+    const find = vi.fn<WindowsChromeProcessControl['find']>().mockResolvedValue(listener);
+    const close = vi.fn<WindowsChromeProcessControl['close']>().mockResolvedValue(true);
+    const running = await withProcessControl({ find, close }, timeoutMs);
+    await vi.advanceTimersByTimeAsync(timeoutMs + 100);
+    children[0].exitCode = 0;
+    children[0].emit('exit', 0, null);
+    await expect(running.confirmWindowsLaunch?.()).resolves.toBeUndefined();
+    expect(running.pid).toBe(listener.pid);
+    expect(running.windowsHandoff?.listener).toEqual(listener);
+    expect(find).toHaveBeenCalledOnce();
+    expect(close).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('bounds Windows handoff confirmation with its own 5s deadline after launch deadline expiry', async () => {
+    plans = [{ exitCode: 0 }];
+    const timeoutMs = 1_000;
+    const blocked = Promise.withResolvers<null>();
+    const find = vi.fn<WindowsChromeProcessControl['find']>()
+      .mockResolvedValueOnce(listener)
+      .mockImplementationOnce(() => blocked.promise);
+    const close = vi.fn<WindowsChromeProcessControl['close']>();
+    const running = await withProcessControl({ find, close }, timeoutMs);
+    await vi.advanceTimersByTimeAsync(timeoutMs + 100);
+    const failed = expect(running.confirmWindowsLaunch?.()).rejects.toThrow('listener ownership could not be verified');
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+    await vi.advanceTimersByTimeAsync(1);
+    await failed;
+    expect(find).toHaveBeenCalledTimes(2);
+    expect(close).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('verifies Windows handoff when final diagnostic confirms HTTP discovery after the launch deadline', async () => {
+    plans = ['ready'];
+    const timeoutMs = 1_000;
+    vi.mocked(readChromeVersion).mockRejectedValue(new Error('not ready'));
+    vi.mocked(diagnoseChromeCdp).mockImplementationOnce(async () => {
+      children[0].exitCode = 0;
+      children[0].emit('exit', 0, null);
+      return {
+        ok: false,
+        code: 'websocket_handshake_failed',
+        cdpUrl: 'http://127.0.0.1:18800',
+        message: 'ws pending',
+        elapsedMs: 10,
+      };
+    });
+    const find = vi.fn<WindowsChromeProcessControl['find']>().mockResolvedValue(listener);
+    const close = vi.fn<WindowsChromeProcessControl['close']>().mockResolvedValue(true);
+    const started = withProcessControl({ find, close }, timeoutMs);
+    await vi.advanceTimersByTimeAsync(timeoutMs);
+    const running = await started;
+    expect(running.pid).toBe(listener.pid);
+    expect(running.windowsHandoff?.listener).toEqual(listener);
+    expect(find).toHaveBeenCalledOnce();
+    expect(close).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('verifies and tears down a bootstrapped Windows Chrome even when prefs readiness hits the bootstrap deadline', async () => {
+    preferencesExist = false;
+    plans = [{ exitCode: 0 }, 'ready'];
+    const find = vi.fn<WindowsChromeProcessControl['find']>().mockResolvedValue(listener);
+    const close = vi.fn<WindowsChromeProcessControl['close']>().mockResolvedValue(true);
+    const started = withProcessControl({ find, close });
+    await vi.advanceTimersByTimeAsync(9_900);
+    preferencesExist = true;
+    await vi.advanceTimersByTimeAsync(200);
+    const running = await started;
+    expect(find).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledOnce();
+    expect(running.pid).toBe(children[1].pid);
+    expect(children[0].kill).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('still aborts on a termination signal during discovery', async () => {

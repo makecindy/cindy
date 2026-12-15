@@ -1164,6 +1164,7 @@ export async function launchOpenClawChrome(
   };
 
   const startedAt = Date.now();
+  const WINDOWS_HANDOFF_VERIFY_TIMEOUT_MS = 5_000;
   const windowsProcessControl = getWindowsChromeProcessControl();
   const verifyWindowsHandoff = async (
     startup: Awaited<ReturnType<typeof spawnOnce>>,
@@ -1191,7 +1192,7 @@ export async function launchOpenClawChrome(
     return {
       listener,
       verify: async () => sameListener(await findChromeListenerBefore(
-        windowsProcessControl, launch, Date.now() + 5_000,
+        windowsProcessControl, launch, Date.now() + WINDOWS_HANDOFF_VERIFY_TIMEOUT_MS,
       )),
       close: () => windowsProcessControl.close(launch, listener),
     };
@@ -1225,7 +1226,10 @@ export async function launchOpenClawChrome(
             ))) break;
             await startup.delay(Math.max(0, Math.min(CHROME_BOOTSTRAP_PREFS_POLL_MS, deadline - Date.now())));
           }
-          const handoff = await verifyWindowsHandoff(startup, deadline);
+          const handoff = await verifyWindowsHandoff(
+            startup,
+            Math.max(deadline, Date.now() + WINDOWS_HANDOFF_VERIFY_TIMEOUT_MS),
+          );
           if (!(await handoff.close())) {
             throw new Error("Windows Chrome profile bootstrap could not be torn down safely.");
           }
@@ -1329,8 +1333,15 @@ export async function launchOpenClawChrome(
         }
       }
 
+      const launchVerifyTimeoutMs = Math.min(
+        WINDOWS_HANDOFF_VERIFY_TIMEOUT_MS,
+        resolved.localLaunchTimeoutMs ?? CHROME_LAUNCH_READY_WINDOW_MS,
+      );
       const windowsHandoff = isWindowsChromeLauncherExit(proc.exitCode, proc.signalCode)
-        ? await verifyWindowsHandoff(startup, readyDeadline)
+        ? await verifyWindowsHandoff(
+            startup,
+            Math.max(readyDeadline, Date.now() + launchVerifyTimeoutMs),
+          )
         : undefined;
       const running: RunningChrome = {
         pid: windowsHandoff?.listener.pid ?? proc.pid ?? -1,
@@ -1346,7 +1357,11 @@ export async function launchOpenClawChrome(
       if (windowsProcessControl) {
         running.confirmWindowsLaunch = async () => {
           if (isWindowsChromeLauncherExit(proc.exitCode, proc.signalCode)) {
-            const handoff = await verifyWindowsHandoff(startup, readyDeadline, running.windowsHandoff?.listener);
+            const handoff = await verifyWindowsHandoff(
+              startup,
+              Date.now() + WINDOWS_HANDOFF_VERIFY_TIMEOUT_MS,
+              running.windowsHandoff?.listener,
+            );
             running.pid = handoff.listener.pid;
             running.windowsHandoff = handoff;
           } else if (proc.exitCode !== null || proc.signalCode !== null) {
