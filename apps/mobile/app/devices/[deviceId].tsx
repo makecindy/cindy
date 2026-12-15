@@ -2,6 +2,8 @@ import { useOrcaQuestionRows } from '@/session/orcaQuestionRows';
 import { TaskSnoozeSheet } from '@/session/TaskSnoozeSheet';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { readTeammateTasks } from '@/session/readTeammateTasks';
+import { EarlierTasksFooter } from '@/session/EarlierTasksFooter';
+import { firstRemoteTaskPage, type RemoteTaskPages } from '@/session/remoteTaskPages';
 import { deviceDisplayName } from '@/device-link/deviceName';
 import { Redirect, useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
 import { useHeaderHeight } from 'expo-router/react-navigation';
@@ -244,6 +246,9 @@ function DeviceDetailScreenContent() {
   const effectiveError = resolveVisibleConnectionError(error, deviceUnresponsive);
   const showCachedHistoryNotice = localNetworkStatus !== 'unavailable'
     && shouldShowCachedHistoryNotice(status, getPresenceAvailability(deviceId));
+  const initialTaskPagesRef = useRef(projectWorkingDir && !automationScopeKey && status === 'online'
+    && localNetworkStatus !== 'unavailable' && !deviceUnresponsive && !showCachedHistoryNotice
+    ? remoteSessionStore.getDeviceTaskPages(deviceId) : undefined);
   const searchOrigins = useMemo(() => (deviceId ? [{
     deviceId,
     deviceName,
@@ -337,15 +342,21 @@ function DeviceDetailScreenContent() {
     setError(null);
     try {
       const mutationEpoch = remoteSessionStore.captureDeviceSessionListMutationEpoch(deviceId);
-      const list = await withTransientRemoteRetry(async () => {
+      const initialPages = initialTaskPagesRef.current;
+      initialTaskPagesRef.current = undefined;
+      const snapshot = await withTransientRemoteRetry(async () => {
         await subscribe(`device:${deviceId}`, deviceId, ['sessions']);
-        const sessions = await invoke<RemoteSession[]>(deviceId, 'local-db:sessions:list', [
+        if (initialPages?.expandedAt && initialPages.filter === requestedListFilter
+          && remoteSessionStore.getDeviceTaskPages(deviceId) === initialPages) return null;
+        const pages: RemoteTaskPages = { filter: requestedListFilter, cursors: [], legacy: false };
+        const result = await invoke<unknown>(deviceId, 'local-db:sessions:list', [
           LIST_LIMIT,
           requestedListFilter,
-          { includePinned: true, fresh: true },
+          { includePinned: true, fresh: true, taskPage: true },
         ]);
-        return readTeammateTasks({ invoke, deviceId, deviceName, scope: JSON.stringify([owner, deviceId, listQueryScope]),
-          sessions: Array.isArray(sessions) ? sessions : [], previous: remoteSessionStore.getHomeSessions(),
+        const sessions = firstRemoteTaskPage(result, requestedListFilter, pages, LIST_LIMIT);
+        const list = await readTeammateTasks({ invoke, deviceId, deviceName, scope: JSON.stringify([owner, deviceId, listQueryScope]),
+          sessions, previous: remoteSessionStore.getHomeSessions(),
           status: requestedListFilter, limit: LIST_LIMIT, current: isCurrentQuery,
           publishInitial: rows => {
             if (isCurrentQuery() && remoteSessionStore.isDeviceSessionListMutationEpochCurrent(deviceId, mutationEpoch)) {
@@ -353,13 +364,14 @@ function DeviceDetailScreenContent() {
             }
           },
         });
+        return { list, pages };
       });
       if (!isCurrentQuery()) return;
       if (!remoteSessionStore.isDeviceSessionListMutationEpochCurrent(deviceId, mutationEpoch)) {
         remoteSessionStore.requestReseed(deviceId);
         return;
       }
-      remoteSessionStore.setDeviceSessions(deviceId, deviceName, Array.isArray(list) ? list : []);
+      if (snapshot) remoteSessionStore.setDeviceSessions(deviceId, deviceName, snapshot.list, snapshot.pages);
       remoteScheduleEventStore.clearDeviceMirrorInvalidation(deviceId);
       invalidateOfflineScheduleIndexFailureFor(deviceId);
       void loadSharedSessionScheduleIndex(deviceId, maker, canLoadScheduleIndex, { includeHistory: includeScheduleHistory })
@@ -369,7 +381,7 @@ function DeviceDetailScreenContent() {
           setScheduleIndex(nextIndex);
         })
         .catch(() => undefined);
-      setLastSyncedAt(Date.now());
+      setLastSyncedAt(snapshot ? Date.now() : initialPages?.expandedAt ?? null);
       setSyncedListQueryScope(listQueryScope);
     } catch (err) {
       if (isCurrentQuery()) setError(formatRemoteError(err));
@@ -692,6 +704,12 @@ function DeviceDetailScreenContent() {
             renderSectionHeader={() => null}
             contentContainerStyle={[styles.listContent, { paddingBottom: spacing.xxl }]}
             testID="deviceDetail.projectSessionList"
+            ListFooterComponent={!automationScopeKey && projectWorkingDir && !searchQuery.trim() && !loading
+              && syncedListQueryScope === listQueryScope && status === 'online' && localNetworkStatus !== 'unavailable'
+              && !showConnectionBanner && !showCachedHistoryNotice ? (
+                <EarlierTasksFooter deviceId={deviceId} filter={requestedListFilter} invoke={invoke}
+                  projectWorkingDir={projectWorkingDir} limit={LIST_LIMIT} />
+              ) : undefined}
             ListHeaderComponent={<View style={styles.projectSearchChrome}>
               {searchOpen || !!searchQuery.trim() ? (
                 <HomeSearchBar
