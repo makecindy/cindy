@@ -205,7 +205,6 @@ describe('mobile composer rich input HTML', () => {
       editor.focus();
       caret();
       if (signal === 'compositionstart') editor.dispatchEvent(new window.CompositionEvent('compositionstart'));
-      // A split window can resize an active editor without replacing its document.
       composer.setConfig({ maxHeight: 112 });
       const prevented = press(signal === 'isComposing');
       expect({
@@ -214,7 +213,7 @@ describe('mobile composer rich input HTML', () => {
         changes: messages.filter((message) => message.type === 'change'),
       }).toEqual({ prevented: false, originalReference: true, changes: [] });
       if (finish === 'blur') {
-        editor.blur(); // Focus can leave the WebView without a compositionend.
+        editor.blur();
         editor.focus();
       } else if (finish !== 'none') {
         editor.dispatchEvent(new window.CompositionEvent(finish));
