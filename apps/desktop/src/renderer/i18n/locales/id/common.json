@@ -24612,6 +24612,7 @@
       "deviceUnreachable": "Status sementara tidak tersedia",
       "unknownDevice": "komputer lain",
       "archiveRemoteWorkerConfirmDesc": "Menghapusnya dari kolaborasi ini dan menghentikan giliran yang sedang berjalan di {{device}}. Tugas, catatan, dan berkas di {{device}} tetap tersimpan dan ditandai “Kolaborasi berakhir”, jadi bisa terus dilihat di komputer itu.",
+      "archiveRemoteOwnedWorktreeConfirmDesc": "Mengeluarkan Worker ini dari kolaborasi dan menghentikan giliran yang sedang berjalan di {{device}}. Perubahan yang belum di-commit di worktree disimpan sebagai snapshot sebelum direktorinya dihapus. Worker ini dapat dipulihkan sebagai tugas biasa di {{device}}.",
       "editWorkerAria": "Ubah Worker {{name}}"
     },
     "split": {

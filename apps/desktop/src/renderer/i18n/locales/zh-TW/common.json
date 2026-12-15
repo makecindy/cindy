@@ -24511,6 +24511,7 @@
       "deviceUnreachable": "暫時無法取得狀態",
       "unknownDevice": "另一台電腦",
       "archiveRemoteWorkerConfirmDesc": "它會從這個協同裡移除，並停止 {{device}} 上正在進行的這一輪。{{device}} 上的任務、記錄和檔案都會保留，標註「協同已結束」，可以在那台繼續查看。",
+      "archiveRemoteOwnedWorktreeConfirmDesc": "它會從這個協同裡移除，並停止 {{device}} 上正在進行的這一輪。worktree 中尚未提交的變更會先儲存為快照，再回收目錄。之後可以在 {{device}} 上將它作為一般任務復原。",
       "editWorkerAria": "編輯 Worker {{name}}"
     },
     "split": {

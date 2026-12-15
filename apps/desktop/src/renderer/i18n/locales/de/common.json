@@ -24654,6 +24654,7 @@
       "deviceUnreachable": "Status nicht verfügbar",
       "unknownDevice": "Anderer Computer",
       "archiveRemoteWorkerConfirmDesc": "Entfernt ihn aus dieser Zusammenarbeit und stoppt die aktuelle Runde auf {{device}}. Die Aufgabe, der Verlauf und die Dateien auf {{device}} bleiben erhalten und werden als „Zusammenarbeit beendet“ markiert. Du kannst sie dort weiterhin ansehen.",
+      "archiveRemoteOwnedWorktreeConfirmDesc": "Entfernt den Worker aus der Zusammenarbeit und stoppt die aktuelle Runde auf {{device}}. Nicht festgeschriebene Änderungen im Worktree werden als Snapshot gespeichert, bevor das Verzeichnis entfernt wird. Auf {{device}} kannst du den Worker als normale Aufgabe wiederherstellen.",
       "editWorkerAria": "Worker {{name}} bearbeiten"
     },
     "split": {

@@ -24511,6 +24511,7 @@
       "deviceUnreachable": "상태를 가져올 수 없음",
       "unknownDevice": "다른 컴퓨터",
       "archiveRemoteWorkerConfirmDesc": "이 협업에서 제거하고 {{device}}에서 진행 중인 라운드를 중지합니다. {{device}}의 작업, 기록, 파일은 유지되며 「협업 종료됨」으로 표시되어 그 컴퓨터에서 계속 볼 수 있습니다.",
+      "archiveRemoteOwnedWorktreeConfirmDesc": "이 Worker를 협업에서 제외하고 {{device}}에서 진행 중인 라운드를 중지합니다. worktree의 커밋되지 않은 변경 사항을 스냅샷으로 저장한 다음 디렉터리를 삭제합니다. {{device}}에서 일반 작업으로 복원할 수 있습니다.",
       "editWorkerAria": "Worker {{name}} 편집"
     },
     "split": {

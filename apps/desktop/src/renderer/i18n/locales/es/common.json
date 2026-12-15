@@ -24936,6 +24936,7 @@
       "deviceUnreachable": "Estado no disponible",
       "unknownDevice": "Otra computadora",
       "archiveRemoteWorkerConfirmDesc": "Lo elimina de esta colaboración y detiene la ronda actual en {{device}}. La tarea, el historial y los archivos en {{device}} se conservan y se marcan como “Colaboración finalizada”, para que puedas seguir consultándolos allí.",
+      "archiveRemoteOwnedWorktreeConfirmDesc": "Elimina este Worker de la colaboración y detiene la ronda actual en {{device}}. Los cambios sin confirmar del worktree se guardan en una instantánea antes de eliminar el directorio. Puedes restaurarlo como tarea normal en {{device}}.",
       "editWorkerAria": "Editar Worker {{name}}",
       "workerCountSummary_many": "{{totalCount}} Workers · {{activeCount}} en ejecución"
     },
