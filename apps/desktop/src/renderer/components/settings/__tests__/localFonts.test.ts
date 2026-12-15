@@ -2,9 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   collectFontFamilies,
   familyHasUsableGlyphs,
+  getFontFamilyAlias,
   isBlockedFontFamilyName,
   loadLocalFontFamilies,
   resetLocalFontFamiliesCache,
+  searchFontFamilies,
 } from '../localFonts';
 
 interface CanvasBehavior {
@@ -149,5 +151,34 @@ describe('localFonts runtime guards', () => {
         { family: 'Segoe UI' },
       ]),
     ).toEqual(['Segoe UI']);
+  });
+
+  it('ignores Object.prototype keys in alias lookup and search', () => {
+    const families = [
+      'constructor',
+      'toString',
+      '__proto__',
+      'valueOf',
+      'hasOwnProperty',
+      'PingFang SC',
+    ];
+    for (const key of families.slice(0, 5)) {
+      expect(getFontFamilyAlias(key)).toBeUndefined();
+    }
+    expect(getFontFamilyAlias('PingFang SC')).toBe('苹方-简');
+    expect(searchFontFamilies(families, '')).toEqual([
+      { family: 'constructor', alias: undefined, matchedByAlias: false },
+      { family: 'toString', alias: undefined, matchedByAlias: false },
+      { family: '__proto__', alias: undefined, matchedByAlias: false },
+      { family: 'valueOf', alias: undefined, matchedByAlias: false },
+      { family: 'hasOwnProperty', alias: undefined, matchedByAlias: false },
+      { family: 'PingFang SC', alias: '苹方-简', matchedByAlias: false },
+    ]);
+    expect(searchFontFamilies(families, 'con')).toEqual([
+      { family: 'constructor', alias: undefined, matchedByAlias: false },
+    ]);
+    expect(searchFontFamilies(families, '苹方')).toEqual([
+      { family: 'PingFang SC', alias: '苹方-简', matchedByAlias: true },
+    ]);
   });
 });
