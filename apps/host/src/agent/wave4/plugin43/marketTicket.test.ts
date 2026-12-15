@@ -20,6 +20,7 @@ import { createDbClientForHandle } from '../../../../../desktop/src/main/localDb
 import { openOwnerDatabase } from '../../../../../desktop/src/main/localDb/startupCore.js';
 import { configureAppDataDir } from '../../../../../desktop/src/main/userDataPath.js';
 import type { GhostInstallConsentRequest } from '../../../../../desktop/src/shared/ghostInstallConsent.js';
+import { isIpcError } from '../../../../../desktop/src/shared/ipc-errors.js';
 import { createRequestDocumentRegistry } from '../../../assembly/request-document.js';
 import { createHostDocumentRegistry, getHostDocumentLifetime } from '../../../ipc/document-lifetime.js';
 import { createHostGhostManager } from '../../../plugins-installed.js';
@@ -128,7 +129,7 @@ async function fixture(t: TestContext) {
   const selected = structuredClone(detail);
   const ticket = { pluginId: id, ghostId: manifestId, releaseId, namespace: null, sizeBytes: bytes.length,
     sha256, expiresAt: new Date(Date.now() + 120_000).toISOString() };
-  const hooks: { approve?(file: string): Promise<void>; committed?(): void } = {};
+  const hooks: { approve?(file: string): Promise<boolean | void>; committed?(): void } = {};
   const requests: string[] = [];
   const server = createServer((req, res) => {
     requests.push(req.url!);
@@ -184,14 +185,15 @@ async function fixture(t: TestContext) {
       const pending = bridge.request({ id: first.id, send(value) { prompts++; requestId = value.requestId; return true; },
         dismiss() {} }, payload, { signal: scope.signal });
       assert.equal(bridge.resolve(second.id, requestId, true), false);
+      let decision: boolean | void;
       try {
-        await hooks.approve?.(staged);
+        decision = await hooks.approve?.(staged);
       } catch (error) {
         bridge.resolve(first.id, requestId, false);
         await pending.catch(() => {});
         throw error;
       }
-      bridge.resolve(first.id, requestId, true);
+      bridge.resolve(first.id, requestId, decision !== false);
       return pending;
     },
     progress(scope, event) { progress.get(scope.registration.connection)!.push(event.download.phase); },
@@ -243,8 +245,14 @@ for (const mismatch of ['version', 'sha', 'release', 'expired']) {
   });
 }
 
-type InjectionStage = 'rename' | 'symlink' | 'writeFile' | 'verify';
+type InjectionStage = 'beforeStat' | 'beforeRead' | 'rename' | 'symlink' | 'writeFile' | 'verify';
 type InjectionFailure = { stage: InjectionStage; error: unknown };
+
+function isWindowsRenameBusy(error: unknown): error is NodeJS.ErrnoException {
+  if (process.platform !== 'win32') return false;
+  const errno = error as NodeJS.ErrnoException | null | undefined;
+  return errno?.code === 'EBUSY' && errno?.syscall === 'rename';
+}
 
 function formatInjectionFailure(replacement: string, failure: InjectionFailure) {
   const err = failure.error instanceof Error ? failure.error : undefined;
@@ -264,6 +272,9 @@ for (const replacement of ['file', 'symlink', 'identical']) {
     const f = await fixture(t);
     let injected = false;
     let injectionFailure: InjectionFailure | undefined;
+    let renameBusy: NodeJS.ErrnoException | undefined;
+    let busyVerified = false;
+    let busyCheckFailure: unknown;
     async function runInjectionStep<T>(stage: InjectionStage, step: () => Promise<T>): Promise<T> {
       try {
         return await step();
@@ -274,7 +285,43 @@ for (const replacement of ['file', 'symlink', 'identical']) {
     }
     f.hooks.approve = async file => {
       t.after(() => fs.rm(path.dirname(file), { recursive: true, force: true }));
-      await runInjectionStep('rename', () => fs.rename(file, file + '.saved'));
+      const beforeStat = await runInjectionStep('beforeStat', () => fs.lstat(file, { bigint: true }));
+      const beforeBytes = await runInjectionStep('beforeRead', () => fs.readFile(file));
+      try {
+        await fs.rename(file, file + '.saved');
+      } catch (error) {
+        if (isWindowsRenameBusy(error)) {
+          renameBusy = error;
+        } else {
+          injectionFailure = { stage: 'rename', error };
+          throw error;
+        }
+      }
+      if (renameBusy) {
+        try {
+          assert.equal(beforeStat.isFile(), true);
+          assert.equal(beforeStat.isSymbolicLink(), false);
+          assert.notEqual(beforeStat.ino, 0n);
+          const afterStat = await fs.lstat(file, { bigint: true });
+          assert.equal(afterStat.isFile(), true);
+          assert.equal(afterStat.isSymbolicLink(), false);
+          assert.equal(afterStat.dev, beforeStat.dev);
+          assert.equal(afterStat.ino, beforeStat.ino);
+          assert.equal(afterStat.birthtimeNs, beforeStat.birthtimeNs);
+          assert.equal(afterStat.size, beforeStat.size);
+          assert.equal(afterStat.nlink, beforeStat.nlink);
+          assert.equal(afterStat.mtimeNs, beforeStat.mtimeNs);
+          const afterBytes = await fs.readFile(file);
+          assert.deepEqual(afterBytes, beforeBytes);
+          assert.deepEqual(afterBytes, f.bytes);
+          assert.equal(nodeFs.existsSync(file + '.saved'), false);
+          busyVerified = true;
+        } catch (error) {
+          busyCheckFailure = error;
+          throw error;
+        }
+        return false;
+      }
       if (replacement === 'symlink') await runInjectionStep('symlink', () => fs.symlink(file + '.saved', file));
       else await runInjectionStep('writeFile', () => fs.writeFile(file, replacement === 'file' ? 'successor' : f.bytes));
       const stat = await runInjectionStep('verify', () => fs.lstat(file));
@@ -297,14 +344,36 @@ for (const replacement of ['file', 'symlink', 'identical']) {
       rejected = true;
       runError = error;
     }
+    if (busyCheckFailure) throw busyCheckFailure;
     if (injectionFailure) throw formatInjectionFailure(replacement, injectionFailure);
+    if (renameBusy) {
+      assert.equal(busyVerified, true, `expected ${replacement} rename-EBUSY pre-cleanup check to complete`);
+      assert.equal(injected, false);
+      assert.equal(rejected, true, `expected run to end with MUTATION_CANCELLED after ${replacement} rename EBUSY veto`);
+      assert.ok(isIpcError(runError), `expected IPC error after ${replacement} rename EBUSY veto`);
+      assert.equal(runError.code, 'MUTATION_CANCELLED');
+      assert.deepEqual(f.counts(), { prompts: 1, commits: 0 });
+      assert.ok(!f.record());
+      assert.ok(!f.manager.readApprovedInstallReceipt(manifestId));
+      assert.deepEqual(f.marks, []);
+      t.diagnostic(
+        `[marketTicket:${replacement}] branch=windows-rename-ebusy-veto (rename failed with code=${renameBusy.code} syscall=${renameBusy.syscall}; original staged file verified unchanged before cleanup; consent vetoed -> MUTATION_CANCELLED; successor not verified)`,
+      );
+      return;
+    }
     if (!injected) throw new Error(`expected ${replacement} replacement injection to complete before run settled`, { cause: runError });
     assert.equal(rejected, true, `expected run to reject after ${replacement} replacement`);
     assert.ok(runError instanceof Error);
+    assert.equal(isIpcError(runError) && runError.code === 'MUTATION_CANCELLED', false);
     assert.equal((await fs.lstat(f.staged())).isSymbolicLink(), replacement === 'symlink');
     assert.deepEqual(await fs.readFile(f.staged()), replacement === 'file' ? Buffer.from('successor') : f.bytes);
     assert.ok(!f.record());
+    assert.ok(!f.manager.readApprovedInstallReceipt(manifestId));
+    assert.deepEqual(f.marks, []);
     assert.deepEqual(f.counts(), { prompts: 1, commits: 0 });
+    t.diagnostic(
+      `[marketTicket:${replacement}] branch=real-successor-rejected (replacement completed and preserved; product rejected install with 0 commits)`,
+    );
   });
 }
 
