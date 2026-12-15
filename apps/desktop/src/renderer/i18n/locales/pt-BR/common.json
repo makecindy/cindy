@@ -438,6 +438,7 @@
     "joinedTab": "Das quais participo",
     "reconnecting": "Reconectando…",
     "ownedLoadFailed": "Não foi possível carregar",
+    "statusUnconfirmed": "Não foi possível confirmar o status do compartilhamento. Recarregue.",
     "loadingOwned": "Carregando…",
     "retryAction": "Recarregar",
     "invitationCopyFailed": "Não foi possível copiar o link do convite. Tente novamente.",
@@ -10022,7 +10023,6 @@
         "chatAria": "Conversar com {{name}}",
         "manageAction": "Gerenciar",
         "manageAria": "Gerenciar {{name}}",
-        "agentInvoked": "Invocado pelo Agent",
         "oauthAuthorizationExpired": "Autorização expirada — é necessário reconectar",
         "installAria": "Instalar {{name}}"
       },
@@ -24629,7 +24629,9 @@
     "newTaskTeam": {
       "plannerTitle": "Nova tarefa · Configuração da equipe",
       "lead": "Lead",
-      "writeToLead": "Escrever para o Lead",
+      "writeToLead": "Escrever a primeira mensagem",
+      "cancelTeam": "Cancelar a equipe e voltar à mensagem",
+      "reviewChanges": "Confirme as alterações na equipe antes de enviar.",
       "createTogether": "Enviar a primeira mensagem cria a tarefa e a equipe",
       "members": "Membros da equipe: {{names}}",
       "sendAndEnable": "Enviar e iniciar colaboração",
@@ -24759,6 +24761,7 @@
           "worktree": "Escolha uma branch de worktree disponível."
         },
         "blank": "Equipe vazia",
+        "restoreDraft": "Restaurar o rascunho anterior",
         "modified": "Não salvo",
         "adjustedForThisRun": "Só desta vez",
         "restore": "Restaurar equipe salva",
@@ -24803,9 +24806,9 @@
       "limitsUnavailable": "O limite de membros está indisponível.",
       "applyHardLimit": "Aplicar esta opção excederia o limite de {{count}} membros. Adicione um de cada vez se houver espaço ou arquive membros existentes.",
       "hardLimit": "Limite da equipe atingido ({{count}}).",
-      "hardLimitWithResolution": "A equipe tem {{active}} membros e o limite é de {{limit}}. Arquive um membro ou aumente o limite nas configurações.",
-      "reachesHardLimit": "Ao adicionar esses membros, a equipe atingirá o limite de {{count}}.",
-      "overHardLimit": "Você ainda pode adicionar {{available}}. Remova {{excess}} deste rascunho. Arquive um membro ou aumente o limite nas configurações.",
+      "hardLimitWithResolution": "O limite de {{limit}} foi atingido. A equipe tem {{active}} membros no momento. Arquive um membro ou aumente o limite nas configurações.",
+      "reachesHardLimit": "Ao adicionar esses membros, a equipe atingirá o limite de {{count}}. Para adicionar mais membros, aumente o limite nas configurações.",
+      "overHardLimit": "Adicionar esses membros ultrapassaria o limite de {{limit}}. Você ainda pode adicionar {{available}}. Remova {{excess}} do rascunho, arquive um membro ou aumente o limite nas configurações.",
       "submitDeviceOffline": "{{name}} está offline",
       "submitDeviceNeedsUpdate": "{{name}} precisa ser atualizado",
       "lead": "Lead · {{name}}",
@@ -24970,7 +24973,7 @@
       "from": "Criar branch a partir de",
       "fromSuffix": "(alterável)",
       "splitWarning": "Uma nova branch começará no commit mais recente de {{branch}}. As alterações sem commit do Lead não serão transferidas. As alterações posteriores permanecerão separadas até serem mescladas.",
-      "dialogue": "A tarefa atual não tem projeto, então não é possível criar um worktree. O Worker trabalhará em {{directory}}.",
+      "dialogue": "A tarefa atual não tem projeto, então não é possível criar um worktree.",
       "notGit": "Este diretório não é um repositório Git, então não é possível criar um worktree. O Worker trabalhará em {{directory}}.",
       "emptyRepo": "Este repositório ainda não tem commits, então não é possível criar um worktree. O Worker trabalhará em {{directory}}.",
       "detachedHead": "HEAD desanexado · {{sha}}",
@@ -28268,9 +28271,12 @@
         "off": "Fora de uso",
         "memberNote": "{{name}}: {{note}}",
         "creditsLeft": "{{left}}% · {{credits}} créditos",
+        "creditsAmount": "{{credits}} créditos",
         "creditsDisabled": "{{left}}% · {{credits}} credits desativados",
+        "creditsAmountDisabled": "{{credits}} credits desativados",
         "creditsDisabledHint": "O roteamento inteligente não vai usar estes credits. Você pode ativá-los nas configurações da rota.",
-        "creditsUnlimited": "{{left}}% · créditos ilimitados"
+        "creditsUnlimited": "{{left}}% · créditos ilimitados",
+        "creditsAmountUnlimited": "créditos ilimitados"
       },
       "recentTitle": "Escolhas recentes",
       "recentEmpty": "Nenhuma tarefa usou uma rota ainda.",
@@ -28816,5 +28822,31 @@
         "countPrefix": "Repetir ação N vezes"
       }
     }
+  },
+  "aiVirtualDisplay": {
+    "title": "Tela virtual AI",
+    "description": "Execute a automação do navegador e o trabalho de área de trabalho do Agent em uma tela isolada sem roubar o foco da sua tela principal.",
+    "statusRunning": "Em execução",
+    "statusIdle": "Desligada",
+    "statusUnsupported": "Indisponível",
+    "start": "Iniciar tela virtual",
+    "stop": "Parar",
+    "routeBrowser": "Mover navegador do Agent para cá",
+    "backend": {
+      "macos-cg-virtual-display": "Tela estendida macOS CoreGraphics",
+      "linux-hyprland-headless": "Tela headless Linux Hyprland",
+      "linux-xvfb": "Tela headless Linux Xvfb",
+      "windows-unsupported": "Windows (ainda não suportado)",
+      "unsupported": "Indisponível"
+    },
+    "metaGeometry": "{{width}} × {{height}} · ID {{id}}",
+    "metaX11": "DISPLAY {{display}}",
+    "windowsHint": "O Windows exige um driver de tela virtual assinado e está previsto para uma atualização separada.",
+    "linuxDependencyHint": "Instale o Xvfb (por exemplo, xvfb ou xorg-server-xvfb) ou execute o Cindy no Hyprland para habilitar a tela virtual AI.",
+    "errorGeneric": "Não foi possível atualizar a tela virtual AI. Verifique as permissões do sistema ou dependências e tente novamente.",
+    "routeBrowserSuccess": "O navegador do Agent foi movido para a tela virtual AI sem tirar o foco.",
+    "routeBrowserXvfbHint": "Use DISPLAY {{display}} para iniciar sessões de navegador headless nesta tela virtual.",
+    "routeBrowserMissing": "Nenhum navegador gerenciado pelo Cindy em execução foi encontrado. Inicie primeiro a automação do navegador.",
+    "permissionRequired": "Conceda permissão de Acessibilidade nos Ajustes do Sistema para mover janelas sem roubar o foco."
   }
 }

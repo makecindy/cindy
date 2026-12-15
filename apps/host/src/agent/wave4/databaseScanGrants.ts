@@ -5,12 +5,12 @@ import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { onAppSessionInvalidated } from '../../../../desktop/src/main/appSessionState.js';
 import { getCurrentDbClientSnapshot, onCurrentDbClientInstalled } from '../../../../desktop/src/main/localDb/client/current.js';
-import { readDbSlimmingScan } from '../../../../desktop/src/main/localDb/dbSlimmingScan.js';
+import { runHostDatabaseScan } from './databaseScanCore.js';
 import { createDbMaintenanceCommands, type LocalDbMaintenanceIpcDeps } from '../../../../desktop/src/main/localDb/ipc/maintenance.js';
 import { getUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import type { DbSlimmingScanInput, DbSlimmingScheduleInput } from '../../../../desktop/src/shared/localDbMaintenance.js';
-import type { DocumentRegistration } from '../../assembly/request-document.js';
+import type { DocumentRegistration, RequestDocumentScope } from '../../assembly/request-document.js';
 import type { createHostConfirmations } from '../../host-confirmations.js';
 import { ownerDatabasePath } from '../../profile-path.mjs';
 import { assertHostTaskOwner, captureHostTaskWriteAdmission, type HostTaskWriteAdmissionDeps } from '../provisional-session-commit.js';
@@ -35,7 +35,7 @@ interface Ports {
     cancel(target: StartupTarget, beforeCommit: Check): Promise<boolean>;
   };
   canSchedule(): boolean;
-  confirm(registration: DocumentRegistration, options: { active: boolean; backupEnabled: boolean }): Promise<boolean>;
+  confirm(registration: DocumentRegistration, options: { active: boolean; backupEnabled: boolean }, scope: RequestDocumentScope): Promise<boolean>;
   relaunch(scanId: string): void;
 }
 
@@ -65,12 +65,15 @@ export function createDatabaseScanGrants(ports: Ports) {
   const file = ownerDatabasePath(profile, ownerId);
   const physical = database && identity(file);
   const sessions = new Map<DocumentRegistration, ReturnType<typeof createSession>>();
-  const operation = new AsyncLocalStorage<Check>();
+  const operation = new AsyncLocalStorage<RequestDocumentScope>();
+  const lifetime = new AbortController();
+  const pending = new Set<Promise<void>>();
   let closed = false;
 
   function close() {
     if (closed) return;
     closed = true;
+    lifetime.abort();
     unsubscribe();
     unsubscribeOwner();
     ownerLeaseRetired.removeEventListener('abort', close);
@@ -100,27 +103,31 @@ export function createDatabaseScanGrants(ports: Ports) {
     const write = () => { deliver(); admit(); lease.assertCurrent(); };
     ctx.registerReplyCheck(() => { try { deliver(); return true; } catch { return false; } });
     write();
-    return { registration: scope.registration, write, deliver };
+    return { registration: scope.registration, signal: AbortSignal.any([scope.signal, lifetime.signal]),
+      assertCurrent: write, deliver };
   }
 
   function createSession(registration: DocumentRegistration) {
     const stamp = { ownerId, scopeKey: randomUUID() };
     const grants = new Map<string, NodeJS.Timeout>();
-    const check = () => (operation.getStore() ?? changed())();
+    const original = () => operation.getStore() ?? changed();
+    const check = () => original().assertCurrent();
     const commands = createDbMaintenanceCommands({
       captureOwner: () => { check(); return stamp; },
       isOwnerCurrent: value => { check(); return value === stamp; },
       getDbClient: () => { check(); return database?.client ?? changed(); },
       scanDatabase: async (input, reportCorruption) => {
         check();
-        return ports.scanDatabase ? await ports.scanDatabase(input, reportCorruption) : readDbSlimmingScan(input);
+        if (!physical || input.dbFilePath !== file) changed();
+        if (ports.scanDatabase) return ports.scanDatabase(input, reportCorruption);
+        return runHostDatabaseScan(input, physical, original().signal, check, reportCorruption);
       },
       getDbClientOwnerId: () => database?.userId ?? null,
       getCurrentDbPath: () => { check(); return file; },
       getUserDataDir: () => { check(); return profile; },
       canSchedule: () => { check(); return ports.canSchedule(); },
-      confirmActiveTaskCleanup: ({ backupEnabled }) => { check(); return ports.confirm(registration, { active: true, backupEnabled }); },
-      confirmWithoutBackup: () => { check(); return ports.confirm(registration, { active: false, backupEnabled: false }); },
+      confirmActiveTaskCleanup: ({ backupEnabled }) => { check(); return ports.confirm(registration, { active: true, backupEnabled }, original()); },
+      confirmWithoutBackup: () => { check(); return ports.confirm(registration, { active: false, backupEnabled: false }, original()); },
       selectBackupDirectory: unsupported, revealFile: unsupported,
       relaunch: id => ports.relaunch(id),
     });
@@ -137,12 +144,15 @@ export function createDatabaseScanGrants(ports: Ports) {
   }
 
   async function scan(input: DbSlimmingScanInput, ctx: HostIpcHandlerContext) {
-    const { registration, write } = request(ctx);
+    const scope = request(ctx);
+    const { registration } = scope;
     if (!database) changed();
-    if (!input || typeof input !== 'object' || Array.isArray(input)) throwIpcError('INVALID_PARAMS', 'Invalid scan options');
+    if (!input || typeof input !== 'object' || Array.isArray(input) ||
+        Object.keys(input).some(key => key !== 'archiveAgeMonths' && key !== 'includeActiveTasks'))
+      throwIpcError('INVALID_PARAMS', 'Invalid scan options');
     const session = sessions.get(registration) ?? createSession(registration);
-    const result = await operation.run(write, () => session.commands.scan(input));
-    write();
+    const result = await operation.run(scope, () => session.commands.scan(input));
+    scope.assertCurrent();
     const { grants } = session;
     const timer = setTimeout(() => grants.delete(result.scanId), 30 * 60 * 1000);
     grants.set(result.scanId, timer.unref());
@@ -150,20 +160,24 @@ export function createDatabaseScanGrants(ports: Ports) {
   }
 
   async function consumeScanGrant(input: DbSlimmingScheduleInput, ctx: HostIpcHandlerContext) {
-    const { registration, write, deliver } = request(ctx);
+    const scope = request(ctx);
+    const { registration, deliver } = scope;
+    if (!input || typeof input !== 'object' || Array.isArray(input) ||
+        Object.keys(input).some(key => !['scanId', 'backupEnabled', 'backupDirectoryGrantId'].includes(key)))
+      throwIpcError('INVALID_PARAMS', 'Invalid schedule options');
     const session = sessions.get(registration);
     const scanId = input?.scanId;
     const timer = session?.grants.get(scanId);
     if (!session || !timer) changed();
     session.grants.delete(scanId);
     clearTimeout(timer);
-    const result = await operation.run(write, () => session.commands.schedule({ ...input, scanId }));
+    const result = await operation.run(scope, () => session.commands.schedule({ ...input, scanId }));
     deliver();
     return result;
   }
 
   async function cancelStartup(ctx: HostIpcHandlerContext) {
-    const { write, deliver } = request(ctx);
+    const { assertCurrent: write, deliver } = request(ctx);
     if (!startup || !target) unsupported();
     const original = () => {
       let live: StartupTarget | null;
@@ -190,7 +204,21 @@ export function createDatabaseScanGrants(ports: Ports) {
     } finally { open = false; }
   }
 
-  return { scan, consumeScanGrant, schedule: consumeScanGrant, cancelStartup, close,
+  function track<A extends unknown[], T>(work: (...args: A) => Promise<T>) {
+    return async (...args: A) => {
+      if (closed) changed();
+      const task = Promise.withResolvers<void>();
+      pending.add(task.promise);
+      try { return await work(...args); }
+      finally { pending.delete(task.promise); task.resolve(); }
+    };
+  }
+  const schedule = track(consumeScanGrant);
+  return { scan: track(scan), consumeScanGrant: schedule, schedule, cancelStartup: track(cancelStartup), close,
+    async drain() {
+      close();
+      await Promise.allSettled(pending);
+    },
     get pendingGrants() {
       let count = 0;
       for (const session of sessions.values()) count += session.grants.size;

@@ -6460,6 +6460,7 @@ assertRouteCurrent();
     let reconnectStallTurnId: string | null = null;
     let reconnectStallTurnGeneration = 0;
     let reconnectStallErrorStatus: number | undefined;
+    let reconnectStallSawServerError = false;
     let reconnectStallAttempt: ReconnectAttempt | null = null;
     let reconnectStallCapacitySignal: CodexUpstreamCapacitySignal | null = null;
     let reconnectStallCapacityNoticeEmitted = false;
@@ -8869,6 +8870,7 @@ assertRouteCurrent();
       reconnectStallTurnId = null;
       reconnectStallTurnGeneration = 0;
       reconnectStallErrorStatus = undefined;
+      reconnectStallSawServerError = false;
       reconnectStallAttempt = null;
       reconnectStallCapacitySignal = null;
       reconnectStallCapacityNoticeEmitted = false;
@@ -9093,6 +9095,7 @@ assertRouteCurrent();
           `The model connection has been retrying for ${Math.round(CODEX_RECONNECT_STALL_TIMEOUT_MS / 1000)}s ` +
           `without making progress. The turn was interrupted automatically.${attemptDetail} ` +
           `Pending tool calls at interruption: ${pendingToolItemIds.size}.` +
+          (reconnectStallSawServerError ? ' An upstream response failed (server_error).' : '') +
           (pendingToolItemIds.size > 0 ? ' There were unconfirmed tool results when the connection stalled.' : '');
         const emitStalled = (reason: string, message: string): void => {
           if (
@@ -12979,6 +12982,9 @@ assertRouteCurrent();
             };
           } else {
             armReconnectStall(reconnectTurnId);
+            if (params.turnId && reconnectStallTurnId === params.turnId) {
+              reconnectStallSawServerError ||= observedUpstreamServerError(params.threadId, params.turnId);
+            }
           }
         }
         if (isTerminalError && isTransportError && !targetsCurrentTurn) {
@@ -14092,6 +14098,7 @@ assertRouteCurrent();
           : null;
         const reconnectGenerationAtStop = reconnectStallTurnGeneration;
         const reconnectErrorStatusAtStop = reconnectStallErrorStatus;
+        const reconnectSawServerErrorAtStop = reconnectStallSawServerError;
         const reconnectAttemptAtStop = reconnectStallAttempt;
         const reconnectCapacitySignalAtStop = reconnectStallCapacitySignal;
         const reconnectTimeoutBudgetAtStop = reconnectStallTimeoutBudgetMs;
@@ -14123,6 +14130,7 @@ assertRouteCurrent();
             );
             if (reconnectStallTurnId === turnId) {
               reconnectStallErrorStatus = reconnectErrorStatusAtStop;
+              reconnectStallSawServerError = reconnectSawServerErrorAtStop;
               reconnectStallAttempt = reconnectAttemptAtStop;
             }
           }

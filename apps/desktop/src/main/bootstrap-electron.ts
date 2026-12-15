@@ -1,6 +1,6 @@
 import { linuxCutoverPaths } from './linuxCutoverBinding.js';
 import { onceWebContentsEvent, onWebContentsEvent } from './webContentsEventHubCore.js';
-import { pendingManagedRetirement, requestManagedRetirement } from './profileHandoverLauncher.js';
+import { hasManagedRetirement, pendingManagedRetirement, requestManagedRetirement } from './profileHandoverLauncher.js';
 import { authenticatedClientSingleton, retireDesktopTransports } from './host-cutover-launch.js';
 import { captureProjectRoot, type ProjectRootIdentity } from '@cindy/maker-core/at-resources';
 import {
@@ -521,12 +521,11 @@ import { createDesktopReadyInitializer } from './desktopStartupLifecycle.js';
 import { fetchReleaseNotes, fetchReleaseNotesIndex } from './releaseNotesService';
 import { resolveWorkspacePathCached, resolveWorkspacePathBatchCached } from './pathResolver';
 import { registerLocalDbIpc } from './localDb/ipc/registerAll';
-import { createLocalModeRequest } from './host-window-adapters/m8LocalModeRequest.js';
+import { requestWindowLocalMode, type LocalModeHost } from './host-window-adapters/m8LocalModeRequest.js';
 import './localDb/orcaTeamStore.desktop.js';
 import {
   claimProxiedChannels,
   createHostClient,
-  hostLocalModeAuthorizer,
   createHostGhostComposerRead,
   installUnsupportedMakerFallbacks,
   HOST_CLIENT_CAPABILITIES,
@@ -790,6 +789,7 @@ import {
   setAwayCaptureExcludedWindows,
   startLinuxAwayCover,
 } from './remote-desktop';
+import { registerAiVirtualDisplayIpc } from './ai-virtual-display';
 import { registerLocalNetworkIpc } from './local-network/index.js';
 import { isAwayCoverUp, registerAwayGuardIpc, startAwayGuard } from './remote-desktop/awayGuardService';
 import { DisplayDemand } from './remote-desktop/displayDemand';
@@ -1458,6 +1458,7 @@ import {
   noteManualXdKeySaved,
   noteManualXdKeyRemoved,
   refreshXdGatewayModels,
+  requestByokPickerRefresh,
 } from './model-access/index.js';
 import { effectiveXdGatewayBaseUrl } from './model-access/effectiveEndpoint.js';
 import { installEvaluationRuntime } from './cindy-evaluate/runtime.js';
@@ -1616,7 +1617,7 @@ import { registerGoalHandlers, broadcastGoalStatus } from './maker-ipc/goal.js';
 import { createLogger as createSchedulerLogger } from './logger.js';
 import { forwardProjectWrite } from './host-platform/project-writes.desktop.js';
 import { EventEmitter, once } from 'node:events';
-import { bindDelegatedMigrationAttachmentAuth, delegatedHostAuth, readDelegatedMigrationScope, refreshDelegatedMigrationAuth, shouldResetMigrationAttachment } from './delegatedHostAuth.js';
+import { bindDelegatedMigrationAttachmentAuth, delegatedHostAuth, isRepeatedSignedOutAttachment, readDelegatedMigrationScope, refreshDelegatedMigrationAuth, shouldResetMigrationAttachment } from './delegatedHostAuth.js';
 import { registerMigrationWindow } from './localDb/migrationWindow.js';
 import { registerWindowImTaskDefaults } from './im/taskDefaultsAdmission.js';
 import { createSessionPreferenceWindow } from './host-platform/session-model-preference.desktop.js';
@@ -1643,7 +1644,9 @@ function hostDelegation(): HostDelegationConfig | null {
 const hostClientMode = hostDelegation() !== null;
 announceHostWindowKey(hostDelegation());
 let capturePickerDocument: ((sender: Electron.WebContents) => { id: string; signal: AbortSignal }) | undefined;
-let localModeClient: (() => HostClient | undefined) | undefined;
+let localModeHost: LocalModeHost & {
+  apply(auth: authManager.AuthState): Promise<void>;
+} | undefined;
 let localModeWindow: ((document: { id: string; signal: AbortSignal }) => Promise<{ instance: string; stream: string } | null>) | undefined;
 const windowDocuments = new WeakMap<Electron.WebContents, AbortController>();
 function embeddedDocument(sender: Electron.WebContents) {
@@ -1712,34 +1715,34 @@ function captureWindowAction(raw: unknown, expected?: unknown) {
 }
 
 async function changeHostMode(event: Electron.IpcMainInvokeEvent, action: 'enter-local' | 'exit-local') {
-  const client = localModeClient?.();
+  const host = localModeHost;
   const document = capturePickerDocument?.(event.sender);
-  if (!client?.instanceId || !document || isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending)
+  if (!host || !document)
     throwIpcError('PRECONDITION_FAILED', 'Host local mode unavailable');
   const frame = event.senderFrame;
+  const instance = host.instance();
   const window = { ...document, assertCurrent() {
     assertTrustedAppRendererEvent(event);
-    if (document.signal.aborted || event.senderFrame !== frame)
+    if (document.signal.aborted || event.senderFrame !== frame || isAppSessionBoundaryPending() ||
+        authManager.getAuthState().ownerBoundaryPending || host.instance() !== instance)
       throwIpcError('PRECONDITION_FAILED', 'Host document changed');
   } };
-  const request = createLocalModeRequest({
-    client,
-    captureTrustedDocument: () => window,
-    current() {
-      const { mode, dataOwnerId, ownerGeneration } = authManager.getAuthState();
-      return { mode, dataOwnerId, ownerGeneration };
-    },
-    authorize: hostLocalModeAuthorizer(client, localModeWindow),
-  });
-  const reply = await request(event, action) as unknown as authManager.AuthState;
+  const reply = await requestWindowLocalMode(
+    event, action, window, host, authManager.getAuthState, localModeWindow,
+  ) as unknown as authManager.AuthState;
   const current = projectWindowOwnerStamp();
-  const attached = localModeClient?.();
+  window.assertCurrent();
   const enter = action === 'enter-local';
   if (!isDataOwnerPushStamp(reply) || reply.ownerBoundaryPending || reply.mode !== (enter ? 'local' : 'signed-out') ||
       reply.dataOwnerId !== (enter ? LOCAL_PROFILE_DATA_OWNER_ID : null) || reply.ownerGeneration < current.ownerGeneration ||
-      (attached ? attached.instanceId !== client.instanceId : !matchesHostIpcOwnerStamp(reply, current)) ||
       (reply.ownerGeneration === current.ownerGeneration && reply.dataOwnerId !== current.dataOwnerId))
     throwIpcError('PRECONDITION_FAILED', 'Local mode change not confirmed');
+  if (!matchesHostIpcOwnerStamp(reply, current)) {
+    await host.apply(reply);
+    window.assertCurrent();
+    if (!matchesHostIpcOwnerStamp(reply, projectWindowOwnerStamp()))
+      throwIpcError('PRECONDITION_FAILED', 'Local mode change not confirmed');
+  }
   return reply;
 }
 
@@ -2335,8 +2338,18 @@ function installHostClientMode(): boolean {
   };
   let connectedInstance = delegation.instanceId;
   let hostConnectionState: HostConnectionState | null = null;
-  localModeClient = () => hostConnectionState?.status === 'connected' && delegatedHostAuth.state &&
-    !delegatedHostAuth.state.hostUnavailable ? confirmedMigrationClient?.() : undefined;
+  localModeHost = {
+    instance: () => delegatedHostAuth.state && !delegatedHostAuth.state.hostUnavailable ? connectedInstance : undefined,
+    connectedClient: () => hostConnectionState?.status === 'connected' ? confirmedMigrationClient?.() : undefined,
+    authClient: () => {
+      if (!connectedInstance) return;
+      return connectedInstance === delegation.instanceId ? hostClient : createHostClient({ ...delegation, instanceId: connectedInstance });
+    },
+    apply: auth => {
+      eventBridge.reconnect();
+      return applyHostAuthStateImpl(auth);
+    },
+  };
   localModeWindow = async document => (await ipcProxy.openLocalModeWindow?.(document)) ?? null;
   const refreshWindowBindings = (disconnected = false) => {
     for (const win of BrowserWindow.getAllWindows()) {
@@ -2403,9 +2416,11 @@ function installHostClientMode(): boolean {
         && confirmedMigrationClient?.() === eventClient) {
         const auth = bindDelegatedMigrationAttachmentAuth(hostAuth, eventClient,
           () => confirmedMigrationClient?.(), attachment);
+        const repeated = auth.mode === 'signed-out' && isRepeatedSignedOutAttachment(auth, connectedInstance, instanceId);
         connectedInstance = instanceId;
         const ownerWillChange = !matchesHostIpcOwnerStamp(auth, projectWindowOwnerStamp());
-        await applyHostAuthStateImpl(auth);
+        if (repeated) delegatedHostAuth.state = auth;
+        else await applyHostAuthStateImpl(auth);
         if (signal.aborted) return;
         finishRosterAttach(auth);
         await pinnedCardMode.replay();
@@ -7462,7 +7477,7 @@ const registerIpcHandlers = () => {
         .finally(() => { if (!hostClientMode) authCredentialRecovery.request(); });
       const markAuthMilestone = (s: authManager.AuthState) => {
         if (s.isAuthenticated) markStartupMilestone('auth-initialized');
-        if (!hostClientMode && s.canEnterApp && s.dataOwnerId && process.env.CINDY_MANAGED_HANDOVER === '1') {
+        if (!hostClientMode && s.canEnterApp && s.dataOwnerId && hasManagedRetirement()) {
           setImmediate(() => {
             const owner = getActiveAppSession();
             if (app.hasSingleInstanceLock() && !isAppSessionBoundaryPending() && !s.ownerBoundaryPending &&
@@ -7858,6 +7873,7 @@ const registerIpcHandlers = () => {
           notifyUpdateAutoRelaunchBusyStateChanged();
         },
         refreshXdGatewayModels,
+        requestByokPickerRefresh,
         waitForAccountProviderModelsReady: waitForCurrentAccountProviderModelsReady,
         onProviderModelAutoRefreshConfigured: markMakerProviderRefreshConfigured,
       });
@@ -11216,6 +11232,7 @@ async function initializeReadyDesktop(): Promise<void> {
     },
     getLiveScreenHost,
   );
+  registerAiVirtualDisplayIpc();
   void startupPurgeDrain
     .then(({ purged, pending }) => {
       if (purged > 0 || pending > 0) {
@@ -11492,7 +11509,7 @@ onQuit('orca-idle-watcher', () => stopOrcaIdleWatcher(), 'sync');
 onQuit('pi-idle-release-watcher', () => stopPiIdleReleaseWatcher(), 'sync');
 onQuit('im', () => {
   const proceed = pendingManagedRetirement(app.getPath('userData'), getActiveAppSession());
-  if (!proceed && process.env.CINDY_MANAGED_HANDOVER === '1') return stopImConnection('quit');
+  if (!proceed && (hasManagedRetirement() || process.env.CINDY_MANAGED_HANDOVER === '1')) return stopImConnection('quit');
   if (!app.isPackaged || (!proceed && (!['darwin', 'linux'].includes(process.platform) || !process.argv.includes('--handover-to-host'))) ||
       process.env.CINDY_HOST_API) return stopImConnection('quit');
   return retireDesktopTransports(app.getPath('userData'), getActiveAppSession,

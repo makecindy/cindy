@@ -16,6 +16,7 @@ import { ContributionApiCore } from '../../../../desktop/src/main/plugin-contrib
 import type { ContributionRuntimeScope } from '../../../../desktop/src/main/plugin-contributions/contributionsRuntimeCore.js';
 import { PluginPublisherApiCore } from '../../../../desktop/src/main/plugin-publisher/apiCore.js';
 import type { PublisherRequester } from '../../../../desktop/src/main/plugin-publisher/publisherRuntimeCore.js';
+import { captureContributionScope } from './pluginContributionScopeCore.js';
 import { createHostPluginContribRuntime } from './pluginContribRuntime.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -247,6 +248,57 @@ async function prepareAndSubmit(f: Awaited<ReturnType<typeof fixture>>, scope: C
   const started = await f.runtime.contributions.submitContribution(prepared.preparedId, undefined, scope);
   return { prepared, started };
 }
+
+test('normal request cleanup preserves only the document and original transfer admission', async t => {
+  const f = await fixture(t);
+  const lifetime = new AbortController();
+  const document = { assertCurrent: f.scope.assertDeliveryCurrent! };
+  const ports = { profileHoldGeneration: () => f.state.generation, assertWritable: f.scope.assertCurrent };
+  function request() {
+    const transport = new AbortController();
+    const active = new AbortController();
+    let finish!: () => void;
+    const grant = { document,
+      assertCurrent() { transport.signal.throwIfAborted(); active.signal.throwIfAborted(); document.assertCurrent(); },
+      assertBeforeCommit() { grant.assertCurrent(); ports.assertWritable(); },
+    };
+    const scope = captureContributionScope({
+      signal: transport.signal, onReplyFinished: fn => { finish = fn; },
+    }, grant, lifetime.signal, ports, f.strictScope);
+    return { scope, end(cancel = false) {
+      if (cancel) transport.abort();
+      active.abort();
+      finish();
+      assert.throws(grant.assertCurrent);
+    } };
+  }
+  const service = f.runtime.contributions;
+  const first = request();
+  const { preparedId } = await service.prepareContribution(f.instanceId, 'manual', undefined, first.scope);
+  first.end();
+  const aborted = request();
+  aborted.end(true);
+  await assert.rejects(service.submitContribution(preparedId, undefined, aborted.scope), /cancelled/);
+  assert.equal(f.server.uploads.length, 0);
+  const next = request();
+  const view = await service.submitContribution(preparedId, undefined, next.scope);
+  next.end();
+  await settle(f.untilRemoved(1), () => service.contributionTransferStatus(view.localId));
+  await assert.rejects(service.submitContribution(preparedId, undefined, request().scope));
+  assert.equal(f.server.uploads.length, 1);
+  assert.equal(f.server.hits.filter(hit => hit.path.endsWith('/commit')).length, 1);
+  f.state.held = true;
+  assert.throws(next.scope.assertCurrent, /held/);
+  next.scope.assertDeliveryCurrent();
+  f.state.held = false;
+  f.state.generation++;
+  assert.throws(first.scope.assertCurrent, /admission changed/);
+  f.state.revoked = true;
+  assert.throws(first.scope.assertDeliveryCurrent, /revoked/);
+  f.state.revoked = false;
+  lifetime.abort();
+  assert.throws(next.scope.assertDeliveryCurrent, { name: 'AbortError' });
+});
 
 test('constructs real contribution, prepared, review and publisher runtimes in pure Node', async t => {
   const f = await fixture(t);
