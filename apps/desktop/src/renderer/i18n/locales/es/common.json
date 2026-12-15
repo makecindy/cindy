@@ -438,6 +438,7 @@
     "joinedTab": "En las que participo",
     "reconnecting": "Reconectando…",
     "ownedLoadFailed": "No se puede cargar",
+    "statusUnconfirmed": "No se pudo confirmar el estado de la tarea compartida. Vuelve a cargarla.",
     "loadingOwned": "Cargando…",
     "retryAction": "Recargar",
     "invitationCopyFailed": "No se pudo copiar el enlace de invitación. Inténtalo de nuevo.",

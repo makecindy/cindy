@@ -432,6 +432,7 @@
     "joinedTab": "Meine Beitritte",
     "reconnecting": "Verbindung wird wiederhergestellt…",
     "ownedLoadFailed": "Laden nicht möglich",
+    "statusUnconfirmed": "Der Freigabestatus lässt sich gerade nicht bestätigen. Bitte erneut laden.",
     "loadingOwned": "Wird geladen…",
     "retryAction": "Neu laden",
     "invitationCopyFailed": "Einladungslink konnte nicht kopiert werden. Versuche es erneut.",

@@ -438,6 +438,7 @@
     "joinedTab": "Rejointes par moi",
     "reconnecting": "Reconnexion…",
     "ownedLoadFailed": "Chargement impossible",
+    "statusUnconfirmed": "Impossible de confirmer le statut du partage. Veuillez actualiser.",
     "loadingOwned": "Chargement…",
     "retryAction": "Recharger",
     "invitationCopyFailed": "Impossible de copier le lien d'invitation. Réessayez.",

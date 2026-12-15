@@ -432,6 +432,7 @@
     "joinedTab": "参加した共有",
     "reconnecting": "再接続中…",
     "ownedLoadFailed": "取得できません",
+    "statusUnconfirmed": "共有状態を確認できません。再読み込みしてください。",
     "loadingOwned": "取得中…",
     "retryAction": "再読み込み",
     "invitationCopyFailed": "招待リンクをコピーできませんでした。もう一度お試しください。",

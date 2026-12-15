@@ -438,6 +438,7 @@
     "joinedTab": "A que aderi",
     "reconnecting": "A restabelecer a ligação…",
     "ownedLoadFailed": "Não foi possível carregar",
+    "statusUnconfirmed": "Não foi possível confirmar o estado da partilha. Volte a carregar.",
     "loadingOwned": "A carregar…",
     "retryAction": "Recarregar",
     "invitationCopyFailed": "Não foi possível copiar a ligação do convite. Tente novamente.",
