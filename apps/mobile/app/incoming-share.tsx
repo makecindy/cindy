@@ -263,12 +263,10 @@ export default function IncomingShareScreen() {
     return () => { disposed = true; };
   }, [focused, hasActiveBatch, accountGeneration, readDeviceList, openLink, invoke, status, presenceVersion, attempt, revoked]);
 
-  const selectedDevice = useMemo(() => (
-    devices.find((item) => item.deviceId === pickedDeviceId)
-    ?? devices.find((item) => item.deviceId === preferredDeviceId)
-    ?? devices[0]
-    ?? null
-  ), [devices, pickedDeviceId, preferredDeviceId]);
+  const selectedDevice = useMemo(() => {
+    if (pickedDeviceId !== null) return devices.find((item) => item.deviceId === pickedDeviceId) ?? null;
+    return devices.find((item) => item.deviceId === preferredDeviceId) ?? devices[0] ?? null;
+  }, [devices, pickedDeviceId, preferredDeviceId]);
 
   const rows = useMemo<Row[]>(() => {
     const bots = orderedTeammates(roster.items, '', i18n.language)
@@ -421,8 +419,8 @@ export default function IncomingShareScreen() {
   };
 
   const cycleNewTaskDevice = () => {
-    if (devices.length <= 1 || !selectedDevice) return;
-    const index = devices.findIndex((item) => item.deviceId === selectedDevice.deviceId);
+    if (devices.length === 0) return;
+    const index = devices.findIndex((item) => item.deviceId === selectedDevice?.deviceId);
     const next = devices[(index + 1) % devices.length];
     if (next) setPickedDeviceId(next.deviceId);
   };
@@ -601,6 +599,7 @@ export default function IncomingShareScreen() {
                 return <Text style={styles.status}>{row.label}</Text>;
               }
               if (row.kind === 'new') {
+                const deviceLabel = selectedDevice?.name ?? t('session.new.selectDevice');
                 const openNewTask = () => {
                   if (!selectedDevice) return;
                   const explicitDevice = pickedDeviceId === selectedDevice.deviceId ? selectedDevice : undefined;
@@ -632,7 +631,7 @@ export default function IncomingShareScreen() {
                 };
                 return (
                   <View style={styles.newTaskRowWrap}>
-                    <View style={[styles.newTaskRow, !selectedDevice && styles.disabledTile]}>
+                    <View style={[styles.newTaskRow, devices.length === 0 && styles.disabledTile]}>
                       <Pressable
                         accessibilityRole="button"
                         testID="incomingShare.newTask"
@@ -645,31 +644,31 @@ export default function IncomingShareScreen() {
                         </View>
                         <View style={styles.rowContent}>
                           <Text style={styles.title}>{t('composer.incomingShare.newTask')}</Text>
-                          {!selectedDevice && (
+                          {devices.length === 0 && (
                             <Text style={styles.note}>
                               {t(loading ? 'composer.incomingShare.loadingDevices' : 'devices.list.error.noDevice')}
                             </Text>
                           )}
                         </View>
                       </Pressable>
-                      {selectedDevice && (
-                        devices.length > 1 ? (
+                      {devices.length > 0 && (
+                        devices.length > 1 || !selectedDevice ? (
                           <Pressable
                             accessibilityRole="button"
-                            accessibilityLabel={selectedDevice.name}
+                            accessibilityLabel={deviceLabel}
                             testID="incomingShare.newTaskDevice"
                             hitSlop={DEVICE_CHIP_HIT_SLOP}
                             style={({ pressed }) => [styles.deviceChip, pressed && mobileInteractionStyles.pressed]}
                             onPress={cycleNewTaskDevice}
                           >
                             <Laptop color={colors.textSecondary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
-                            <Text numberOfLines={1} style={styles.deviceChipLabel}>{selectedDevice.name}</Text>
+                            <Text numberOfLines={1} style={styles.deviceChipLabel}>{deviceLabel}</Text>
                             <ChevronDown color={colors.textTertiary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
                           </Pressable>
                         ) : (
                           <View testID="incomingShare.newTaskDevice" style={styles.deviceChip}>
                             <Laptop color={colors.textSecondary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
-                            <Text numberOfLines={1} style={styles.deviceChipLabel}>{selectedDevice.name}</Text>
+                            <Text numberOfLines={1} style={styles.deviceChipLabel}>{deviceLabel}</Text>
                           </View>
                         )
                       )}
