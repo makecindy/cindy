@@ -1,4 +1,5 @@
 import { i18n } from '@/i18n';
+import { spacing } from '@/theme/tokens';
 import {
   buildFileBrowserGridItems as buildFileBrowserGridItemsShared,
   buildWorkdirPathLevels as buildWorkdirPathLevelsShared,
@@ -20,6 +21,23 @@ export {
   type FileBrowserSortMode,
   type FileBrowserViewMode,
 } from '@cindy/maker-shared/file-browser-grid';
+
+export const FILE_BROWSER_DOC_THUMB_WIDTH = 80;
+const FILE_GRID_PREFERRED_MIN_COLUMNS = 3;
+const FILE_GRID_MAX_COLUMNS = 6;
+const FILE_GRID_PREFERRED_CELL_WIDTH = 130;
+
+export function fileBrowserGridLayout(screenWidth: number, fitThumbnails: boolean) {
+  const preferred = Math.min(
+    FILE_GRID_MAX_COLUMNS,
+    Math.max(FILE_GRID_PREFERRED_MIN_COLUMNS, Math.floor(screenWidth / FILE_GRID_PREFERRED_CELL_WIDTH)),
+  );
+  const available = screenWidth - spacing.lg * 2;
+  const fitting = Math.max(1, Math.floor((available + spacing.md) / (FILE_BROWSER_DOC_THUMB_WIDTH + spacing.md)));
+  const gridColumns = fitThumbnails ? Math.min(preferred, fitting) : preferred;
+  const cellWidth = Math.max(1, Math.floor((available - spacing.md * (gridColumns - 1)) / gridColumns));
+  return { gridColumns, cellWidth };
+}
 
 export function formatFileBrowserDate(mtimeMs: number, nowMs: number): string {
   if (!mtimeMs) return '';

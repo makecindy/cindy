@@ -1,6 +1,7 @@
 import { afterAll, describe, expect, it } from 'vitest';
 import { i18n } from '@/i18n';
-import { buildFileBrowserGridItems, summarizeFileBrowserGrid } from '@/session/fileBrowserGrid';
+import { buildFileBrowserGridItems, FILE_BROWSER_DOC_THUMB_WIDTH, fileBrowserGridLayout, summarizeFileBrowserGrid } from '@/session/fileBrowserGrid';
+import { spacing } from '@/theme/tokens';
 
 const entry = (size: number) => [{
   name: 'archive.zip',
@@ -15,6 +16,28 @@ describe('mobile file browser grid meta label', () => {
     expect(buildFileBrowserGridItems(entry(1024 * 1024 - 1), 'name', 0)[0].metaLabel).toBe('1.0 MB');
     expect(buildFileBrowserGridItems(entry(18700), 'name', 0)[0].metaLabel).toBe('18.3 KB');
     expect(buildFileBrowserGridItems(entry(1024), 'name', 0)[0].metaLabel).toBe('1.0 KB');
+  });
+});
+
+describe('Android file grid layout in split windows', () => {
+  it.each([
+    [240, 2, 98],
+    [295, 2, 125],
+    [296, 3, 80],
+    [168, 1, 136],
+    [390, 3, 111],
+    [1024, 6, 155],
+  ])('fits the available %i dp without overlapping document thumbnails', (width, columns, cell) => {
+    const { gridColumns, cellWidth } = fileBrowserGridLayout(width, true);
+    expect({ gridColumns, cellWidth }).toEqual({ gridColumns: columns, cellWidth: cell });
+    expect(cellWidth).toBeGreaterThanOrEqual(FILE_BROWSER_DOC_THUMB_WIDTH);
+    expect(gridColumns * cellWidth + (gridColumns - 1) * spacing.md + spacing.lg * 2).toBeLessThanOrEqual(width);
+  });
+
+  it('uses one positive-width cell below the document width and preserves the other platform density', () => {
+    expect(fileBrowserGridLayout(102, true)).toEqual({ gridColumns: 1, cellWidth: 70 });
+    expect(fileBrowserGridLayout(0, true)).toEqual({ gridColumns: 1, cellWidth: 1 });
+    expect(fileBrowserGridLayout(240, false)).toEqual({ gridColumns: 3, cellWidth: 61 });
   });
 });
 
