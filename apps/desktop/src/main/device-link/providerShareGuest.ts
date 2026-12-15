@@ -266,16 +266,21 @@ export async function withdrawProviderShareRequest(requestId: string): Promise<v
 
 export async function leaveProviderShare(memberId: string): Promise<void> {
   const rt = guest.requireSession();
-  const shareId = rt.shareOfMember(memberId);
-  const forgetPrefs = shareId ? captureProviderShareGuestPrefsRemoval(shareId) : null;
+  let shareId = rt.shareOfMember(memberId);
+  if (!shareId) {
+    await Promise.all([refreshReceivedSharesAfterCurrent('leave-lookup'), waitForCrossRegionReceived()]);
+    if (!rt.current()) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Account changed');
+    shareId = rt.shareOfMember(memberId);
+    if (!shareId) throwIpcError('NOT_FOUND', 'Could not verify which provider share to leave');
+  }
+  const departedShareId = shareId;
+  const forgetPrefs = captureProviderShareGuestPrefsRemoval(departedShareId);
   let forgetting: Promise<void> | undefined;
-  let left = false;
   const noteLeft = () => {
-    if (left) return;
-    left = true;
-    rt.noteLeft(shareId, memberId);
-    forgetting ??= forgetPrefs?.();
-    void forgetting?.catch(() => undefined);
+    if (forgetting) return;
+    rt.noteLeft(departedShareId, memberId);
+    forgetting = forgetPrefs();
+    void forgetting.catch(() => undefined);
   };
   const crossRegion = await crossRegionLeave(memberId, noteLeft);
   let refreshed: Promise<void> | undefined;
@@ -289,5 +294,5 @@ export async function leaveProviderShare(memberId: string): Promise<void> {
       refreshed = refreshReceivedShares('left');
     }
   } else noteLeft();
-  await Promise.all([forgetting ?? forgetPrefs?.(), changed, refreshed]);
+  await Promise.all([forgetting, changed, refreshed]);
 }

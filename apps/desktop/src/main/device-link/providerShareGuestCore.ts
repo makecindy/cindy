@@ -102,7 +102,7 @@ export interface ProviderShareGuestSession {
   refreshMembership(): Promise<void>;
   settled(state: ProviderShareRequestState, preview: ProviderShareLinkPreview | null): void;
   shareOfMember(memberId: string): string | null;
-  noteLeft(shareId: string | null, memberId: string): void;
+  noteLeft(shareId: string, memberId: string): void;
   dropMember(memberId: string): Promise<void> | void;
 }
 
@@ -624,9 +624,10 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
       active: () => runtime === rt && !rt.stopped,
       refreshMembership: () => refreshReceivedSharesAfterCurrent('already-member', rt),
       settled: (state, preview) => rt.events.settled(state, preview),
-      shareOfMember: memberId => [...rt.knownMembers].find(([, member]) => member === memberId)?.[0] ?? null,
+      shareOfMember: memberId => allReceived(rt).find(share => share.memberId === memberId)?.shareId
+        ?? [...rt.knownMembers].find(([, member]) => member === memberId)?.[0] ?? null,
       noteLeft(shareId, memberId) {
-        if (shareId) rt.leftShareIds.add(shareId);
+        rt.leftShareIds.add(shareId);
         const ids = pendingDepartures.get(rt.departureScope)?.ids ?? new Set<string>();
         ids.add(memberId);
         pendingDepartures.set(rt.departureScope, { ids, revision: ++leftMemberSequence });

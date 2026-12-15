@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -1823,6 +1824,55 @@ describe('provider share guest routing', () => {
       expect(getReceivedSharesSnapshot().received).toEqual([original]);
       expect(receivedShareCredentialTrustInfo('share:share-1')?.ownerName).toBe('Magi');
       expect(skipsReceivedShareCredentialConsent('share:share-1')).toBe(false);
+    });
+
+    it.each(['saved', 'write-failed'])('resolves the member before leaving with an empty cache (%s)', async (removal) => {
+      const original = received('active');
+      const events = { changed: vi.fn(), settled: vi.fn() };
+      await setProviderShareCredentialConsent('share-1', 'global', true);
+      await setProviderShareCredentialConsent('unrelated-share', 'global', true);
+      startProviderShareGuest(events);
+      await refreshReceivedShares('empty-at-start');
+      expect(getReceivedSharesSnapshot().received).toEqual([]);
+
+      state.received = [original];
+      if (removal === 'write-failed') {
+        const rename = vi.spyOn(fsp, 'rename').mockRejectedValueOnce(new Error('disk unavailable'));
+        try {
+          await expect(leaveProviderShare('m1')).rejects.toThrow('disk unavailable');
+          expect(skipsReceivedShareCredentialConsent('share:share-1')).toBe(false);
+        } finally {
+          rename.mockRestore();
+        }
+      } else {
+        await leaveProviderShare('m1');
+      }
+      expect(providerShareApi.leave).toHaveBeenCalledExactlyOnceWith('m1');
+      expect(getReceivedSharesSnapshot().leftMemberIds).toEqual(['m1']);
+      expect(isProviderShareCredentialConsentSkipped('share-1')).toBe(false);
+      expect(isProviderShareCredentialConsentSkipped('unrelated-share')).toBe(true);
+
+      await flushProviderShareGuestPrefs();
+      state.received = [original];
+      await refreshReceivedShares('rejoined-same-member');
+      expect(skipsReceivedShareCredentialConsent('share:share-1')).toBe(false);
+      stopProviderShareGuest();
+      configureProviderShareGuestPrefs({ resolvePath: prefsFile });
+      startProviderShareGuest(events);
+      await refreshReceivedShares('after-restart');
+      expect(getReceivedSharesSnapshot().received).toEqual([original]);
+      expect(skipsReceivedShareCredentialConsent('share:share-1')).toBe(false);
+    });
+
+    it('keeps trust when the member identity cannot be resolved and no leave was sent', async () => {
+      await setProviderShareCredentialConsent('share-1', 'global', true);
+      startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+      await refreshReceivedShares('empty-at-start');
+
+      await expect(leaveProviderShare('m1')).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      expect(providerShareApi.leave).not.toHaveBeenCalled();
+      expect(crossRegionLeave).not.toHaveBeenCalled();
+      expect(isProviderShareCredentialConsentSkipped('share-1')).toBe(true);
     });
 
     it('honors trust when the same share returns with a different member ID', async () => {
