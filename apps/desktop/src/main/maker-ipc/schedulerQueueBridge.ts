@@ -24,7 +24,11 @@ export async function prepareQueuedPromptSnapshot(
   sessionId: string, item: AgentInputQueuedMessage, signal?: AbortSignal,
 ): Promise<void> {
   const runSignal = watchers.get(item.clientId)?.signal;
-  await snapshots?.onTurnStart(sessionId, runSignal && signal ? AbortSignal.any([signal, runSignal]) : signal);
+  const effectiveSignal = runSignal && signal ? AbortSignal.any([signal, runSignal]) : signal;
+  const anchor = typeof item.clientId === 'string' && item.clientId.length > 0 ? item.clientId : undefined;
+  await (anchor
+    ? snapshots?.onTurnStart(sessionId, effectiveSignal, { anchor })
+    : snapshots?.onTurnStart(sessionId, effectiveSignal));
 }
 
 export interface SchedulerQueuedPromptRequest {
@@ -37,7 +41,7 @@ export interface SchedulerQueuedPromptRequest {
   onPreparing?: () => Promise<void>;
   onPreparationFailed?: (error: unknown) => void;
   onPersistedFailure?: (message: string, recovering: boolean) => void;
-  onAccepted: (queuedPermissions?: { permissionMode?: string; planMode?: boolean }) => void | Promise<void>;
+  onAccepted: (queuedPermissions?: { permissionMode?: string; planMode?: boolean; recovered?: boolean }) => void | Promise<void>;
   onAcceptedRollback?: () => void | Promise<void>;
   onDiscarded?: () => void;
 }

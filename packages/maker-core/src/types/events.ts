@@ -122,6 +122,8 @@ export interface SendOrigin {
   goalSessionId?: string;
 }
 
+export const ERROR_DRAIN_COMPLETE = Symbol('cindy.errorDrainComplete');
+
 export interface AgentEvent {
   type: AgentEventType;
   data: unknown;
@@ -132,11 +134,13 @@ export interface AgentEvent {
   turnAttemptToken?: number;
   sessionTurnGeneration?: number;
   sessionInstanceId?: string;
+  hostTurn?: { runtime: string; seq: number };
   runtimeRecovery?: true;
   hostProjection?: true;
   standaloneText?: true;
   turnContinuationId?: number;
   agentMeta?: Record<string, unknown>;
+  [ERROR_DRAIN_COMPLETE]?: true;
 }
 
 export function isTerminalAgentErrorEvent(event: AgentEvent): boolean {
@@ -331,6 +335,11 @@ export interface ForkSdkSessionOptions {
   title?: string;
   workingDir?: string;
   stripEncryptedReasoning?: boolean;
+  shouldRestoreArchivedSource?: () => boolean | Promise<boolean>;
+  localStripWriter?: {
+    assertCurrent(): void;
+    registerRollout(receipt: { check(): void; discard(): void }): void;
+  };
   remoteHostId?: string | null;
 }
 

@@ -11,6 +11,8 @@ import { useTranslation } from 'react-i18next';
 
 import { useGoalStatus } from '@/hooks/useGoalStatus';
 import { goalApiFor } from '@/lib/makerTransport';
+import { toast } from '@/lib/toast';
+import { extractIpcError } from '@/utils/ipcError';
 import {
   GOAL_NETWORK_OUTAGE_LAST_REASON,
   GOAL_OVERLOAD_LAST_REASON,
@@ -253,10 +255,54 @@ function GoalEditor({
   );
 }
 
+function ResumeGoalButton({ sessionId, waiting }: { sessionId: string; waiting: boolean }) {
+  const { t } = useTranslation();
+  const [pending, setPending] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
+  const label = t(waiting ? 'goal.wake' : 'goal.resume');
+
+  async function resume() {
+    if (pending) return;
+    setPending(true);
+    try {
+      const result = await goalApiFor(sessionId).resumeGoal(sessionId);
+      if (button.current && !result?.ok) toast.error(t('ipcError.INTERNAL'));
+    } catch (error) {
+      if (button.current) {
+        toast.error(
+          t(
+            extractIpcError(error)?.code === 'UNSUPPORTED_CAPABILITY'
+              ? 'logic.errors.remoteCapabilityUnavailable'
+              : 'ipcError.INTERNAL',
+          ),
+        );
+      }
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <button
+      ref={button}
+      type="button"
+      aria-label={label}
+      title={label}
+      disabled={pending}
+      className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full transition-colors hover:opacity-80 disabled:opacity-50"
+      style={{ color: 'var(--accent-cta-bg)' }}
+      onClick={resume}
+    >
+      <Play size={12} strokeWidth={2.5} />
+    </button>
+  );
+}
+
 export function GoalIndicator({ sessionId }: GoalIndicatorProps): React.ReactElement | null {
   const { t } = useTranslation();
   const goal = useGoalStatus(sessionId);
-  const active = goal?.status === 'active';
+  const waiting = goal?.status === 'active' && goal?.waitingSince != null;
+  const active = goal?.status === 'active' && !waiting;
   const [nowMs, setNowMs] = useState(() => Date.now());
   useEffect(() => {
     if (!active) return;
@@ -269,13 +315,19 @@ export function GoalIndicator({ sessionId }: GoalIndicatorProps): React.ReactEle
   const attention = isAttentionStatus(goal.status);
   const isCapacityBackoff = isGoalCapacityBackoff(goal.status, goal.lastReason);
   const isNetworkWaiting = isGoalNetworkWaiting(goal.status, goal.lastReason);
-  const statusLabel = isCapacityBackoff
-    ? t('goal.status.capacityLimited')
-    : isNetworkWaiting
-      ? t('goal.status.networkWaiting')
-      : t(`goal.status.${goal.status}`);
+  const statusLabel = waiting
+    ? t('goal.status.waiting')
+    : isCapacityBackoff
+      ? t('goal.status.capacityLimited')
+      : isNetworkWaiting
+        ? t('goal.status.networkWaiting')
+        : t(`goal.status.${goal.status}`);
   const resetTimeText = formatResetTime(goal.usageResetAt);
-  const elapsedMs = active ? Math.max(0, nowMs - goal.startedAt) : 0;
+  const elapsedMs = waiting
+    ? Math.max(0, (goal.waitingSince ?? goal.startedAt) - goal.startedAt)
+    : active
+      ? Math.max(0, nowMs - goal.startedAt)
+      : 0;
   const reason = goal.lastReason?.trim();
   const unknownReason =
     !reason ||
@@ -342,7 +394,7 @@ export function GoalIndicator({ sessionId }: GoalIndicatorProps): React.ReactEle
             ? t('goal.turns', { used: goal.turnsUsed })
             : t('goal.turnsWithMax', { used: goal.turnsUsed, max: goal.maxTurns })}
         </span>
-        {active && (
+        {(active || waiting) && (
           <span
             className="shrink-0 tabular-nums"
             style={{ color: 'var(--text-tertiary)' }}
@@ -368,19 +420,13 @@ export function GoalIndicator({ sessionId }: GoalIndicatorProps): React.ReactEle
         )}
         {(goal.status === 'paused' ||
           goal.status === 'blocked' ||
-          goal.status === 'usageLimited') && (
-          <button
-            type="button"
-            aria-label={t('goal.resume')}
-            title={t('goal.resume')}
-            className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full transition-colors hover:opacity-80"
-            style={{ color: 'var(--accent-cta-bg)' }}
-            onClick={() => {
-              void goalApiFor(sessionId).resumeGoal(sessionId);
-            }}
-          >
-            <Play size={12} strokeWidth={2.5} />
-          </button>
+          goal.status === 'usageLimited' ||
+          waiting) && (
+          <ResumeGoalButton
+            key={JSON.stringify([sessionId, goal.status, goal.waitingSince])}
+            sessionId={sessionId}
+            waiting={waiting}
+          />
         )}
         <button
           type="button"

@@ -8,6 +8,7 @@ import { isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
 import { toast } from '@/lib/toast';
 import { PluginPermissionList, usePluginConsentPermissionFacts, type PluginPermissionFact } from '@/features/plugin/PluginPermissionList';
 import { permissionItemIcon } from '@/features/plugin/lib/permissionItemIcon';
+import { consentPluginIdentitySource, pageBrowserFeatureLines, pageBrowserFeatureSummary, type PluginIdentitySource } from '../../shared/ghostPermissionDetail';
 import type { GhostPermissionItem } from '../../shared/ghost';
 import {
   ghostInstallConsentOriginSourceText,
@@ -69,16 +70,17 @@ const riskDisplayPriority: Partial<Record<GhostInstallConsentRisk['consequence']
   safetySettings: 3,
 };
 
-function ConsentSection({ title, items, ui, showCount, change, fullSubjectDetails }: {
+function ConsentSection({ title, items, ui, showCount, change, fullSubjectDetails, identitySource }: {
   title: string;
   items: readonly GhostPermissionItem[];
   ui?: GhostInstallUiPresentation;
   showCount?: boolean;
   change?: 'added' | 'removed';
   fullSubjectDetails?: boolean;
+  identitySource?: PluginIdentitySource;
 }) {
   const { t } = useTranslation();
-  const displayFacts = usePluginConsentPermissionFacts(items, ui, fullSubjectDetails ? 'capability' : 'details');
+  const displayFacts = usePluginConsentPermissionFacts(items, ui, fullSubjectDetails ? 'capability' : 'details', identitySource);
   const groups = new Map<ConsentPermissionGroup, typeof displayFacts>();
   const byKey = new Map(items.map(item => [item.key, item.kind]));
   for (const fact of displayFacts) {
@@ -196,7 +198,7 @@ function ConsentRisks({ risks, updating }: { risks: readonly GhostInstallConsent
   );
 }
 
-function ConsentOverview({ facts, hideEmptyUpdate = false }: { facts: GhostInstallConsentFacts; hideEmptyUpdate?: boolean }) {
+function ConsentOverview({ facts, hideEmptyUpdate = false, identitySource }: { facts: GhostInstallConsentFacts; hideEmptyUpdate?: boolean; identitySource?: PluginIdentitySource }) {
   const { t, i18n } = useTranslation();
   const updating = facts.kind === 'update';
   const authorSummary = facts.summary?.trim();
@@ -206,8 +208,8 @@ function ConsentOverview({ facts, hideEmptyUpdate = false }: { facts: GhostInsta
   );
   const addedKeys = new Set(permissions.map(item => item.key));
   const removed = updating ? facts.removed.filter(item => !addedKeys.has(item.key)) : [];
-  const additions = usePluginConsentPermissionFacts(permissions, facts.uiPresentation?.next, 'overview');
-  const removals = usePluginConsentPermissionFacts(removed, facts.uiPresentation?.previous, 'overview');
+  const additions = usePluginConsentPermissionFacts(permissions, facts.uiPresentation?.next, 'overview', identitySource);
+  const removals = usePluginConsentPermissionFacts(removed, facts.uiPresentation?.previous, 'overview', identitySource);
   const list = new Intl.ListFormat(i18n?.resolvedLanguage ?? i18n?.language);
   const summarize = (items: readonly PluginPermissionFact[]) => {
     const titles = [...new Set(items.flatMap(item => item.overview ?? [item.title]))];
@@ -269,7 +271,8 @@ function ConsentOverview({ facts, hideEmptyUpdate = false }: { facts: GhostInsta
   );
 }
 
-export function GhostInstallConsentContent({ facts, origin, communityMarket, capabilityOnly = false, replacement = false, sourceChanged = false, originSourceChanged = false, originSource, runningEngineTurnCount, allowDeferAfterEngineTurns = false }: {
+export function GhostInstallConsentContent({ facts, origin, communityMarket, capabilityOnly = false, replacement = false, sourceChanged = false, originSourceChanged = false, originSource, runningEngineTurnCount, allowDeferAfterEngineTurns = false, identitySource }: {
+  identitySource?: PluginIdentitySource;
   facts: GhostInstallConsentFacts; origin?: GhostInstallConsentRequest['origin'];
   communityMarket?: GhostInstallConsentRequest['communityMarket'];
   capabilityOnly?: boolean; replacement?: boolean; sourceChanged?: boolean;
@@ -293,7 +296,9 @@ export function GhostInstallConsentContent({ facts, origin, communityMarket, cap
     replacement ? sourceChanged ? 'settings.ghosts.installConsent.sourceChanged' : 'sharing.localReplaceRetainsState' : undefined,
     capabilityOnly && updating && facts.builtinOauthClientChanged ? 'settings.ghosts.installConsent.oauthClientChanged' : undefined,
   ].filter((key): key is string => !!key);
-  const hasPermissionChanges = items.length > 0 || (updating && facts.removed.length > 0);
+  const unchangedPages = updating ? facts.unchangedPageBrowserFeatures : undefined;
+  const unchangedPageSummary = pageBrowserFeatureSummary(unchangedPages, t);
+  const hasPermissions = items.length > 0 || (updating && facts.removed.length > 0) || Boolean(unchangedPageSummary);
   return (
     <div className="space-y-4">
       {activeEngineTurns > 0 ? (
@@ -309,14 +314,15 @@ export function GhostInstallConsentContent({ facts, origin, communityMarket, cap
       {sourceChangedNotice ? (
         <p className="text-13 font-medium text-[var(--warning-fg)]">{t(sourceChangedNotice)}</p>
       ) : null}
-      {!capabilityOnly ? <ConsentOverview facts={facts} hideEmptyUpdate={activeEngineTurns > 0} /> : null}
+      {!capabilityOnly ? <ConsentOverview facts={facts} hideEmptyUpdate={activeEngineTurns > 0} identitySource={identitySource} /> : null}
       {!capabilityOnly && facts.risks?.length ? <ConsentRisks risks={facts.risks} updating={updating} /> : null}
       {notices.length ? (
         <div className="space-y-2">
           {notices.map(key => <p key={key} className="text-13 leading-5 text-[var(--confirm-desc)]">{t(key)}</p>)}
         </div>
       ) : null}
-      {hasPermissionChanges ? (
+      {unchangedPageSummary && <p className="text-13 leading-[1.54] text-[var(--confirm-desc)]">{unchangedPageSummary}</p>}
+      {hasPermissions ? (
         <details open={expanded}>
           <summary onClick={event => { event.preventDefault(); setExpanded(value => !value); }} className="cursor-pointer rounded-sm text-13 font-medium leading-5 text-[var(--text-primary)]">
             {t('settings.ghosts.detail.permissionsTitle')}
@@ -326,9 +332,14 @@ export function GhostInstallConsentContent({ facts, origin, communityMarket, cap
               ? 'settings.ghosts.installConsent.addedTitle'
               : 'settings.ghosts.installConsent.grantsTitle')}
               items={items} ui={facts.uiPresentation?.next} showCount={!updating} change={updating ? 'added' : undefined}
-              fullSubjectDetails={capabilityOnly} /> : null}
+              fullSubjectDetails={capabilityOnly} identitySource={identitySource} /> : null}
             {updating && facts.removed.length ? <ConsentSection title={t('settings.ghosts.installConsent.removedTitle')}
-              items={facts.removed} ui={facts.uiPresentation?.previous} change="removed" fullSubjectDetails={capabilityOnly} /> : null}
+              items={facts.removed} ui={facts.uiPresentation?.previous} change="removed" fullSubjectDetails={capabilityOnly} identitySource={identitySource} /> : null}
+            {unchangedPageSummary && <PluginPermissionList compact items={[{
+              key: 'ui:pages', title: t('settings.ghosts.perm.mcpUi'),
+              descriptions: pageBrowserFeatureLines(unchangedPages, t),
+              technicalDetails: [t('settings.ghosts.perm.pageBrowserFeatureDetail')],
+            }]} />}
             {updating && facts.unchangedCount > 0 ? <p className="mt-3 text-12 leading-5 text-[var(--text-secondary)]">
               {t('settings.ghosts.installConsent.unchangedCount', { count: facts.unchangedCount })}
             </p> : null}
@@ -427,7 +438,8 @@ export function GhostInstallConsentHost() {
                   replacement={replacement} sourceChanged={request.target?.sourceChanged}
                   originSourceChanged={request.originSourceChanged === true} originSource={request.originSource}
                   runningEngineTurnCount={activeEngineTurns || undefined}
-                  allowDeferAfterEngineTurns={canDeferAfterTasks} />
+                  allowDeferAfterEngineTurns={canDeferAfterTasks}
+                  identitySource={consentPluginIdentitySource(request)} />
               </>,
               maxWidth: canDeferAfterTasks ? 540 : 440,
               textClassName: GHOST_INSTALL_CONSENT_TEXT_CLASS,

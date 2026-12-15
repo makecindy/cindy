@@ -20,7 +20,7 @@ const user = (id = 'user-1'): ChatMessage =>
   ({ clientId: id, role: 'user', content: 'hello' }) as ChatMessage;
 const reply = (id = 'reply-1'): ChatMessage =>
   ({ clientId: id, role: 'assistant', content: 'Hello back', turnCompleted: true }) as ChatMessage;
-function fixture() {
+function fixture(remoteDeviceId?: string) {
   let listener: (event: VoiceConversationEvent) => void = () => {};
   let inputs = 0;
   let calls = 0;
@@ -99,6 +99,7 @@ function fixture() {
     api,
     botId: 'bot',
     sessionId: 'task',
+    remoteDeviceId,
     microphone: createMicrophone,
     player: () => player,
     playCue,
@@ -540,6 +541,101 @@ describe('ordinary question routing in a live voice call', () => {
 describe('automatic voice exit', () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
+
+  it.each(['hang up', 'end call', '挂断'])(
+    'ends a host-managed speech call on the shared exit command %s',
+    async (phrase) => {
+      const f = fixture('mac-studio');
+      f.api.start.mockResolvedValueOnce({ callId: 'call-1', mode: 'speech' });
+      await f.controller.startRemote();
+      f.emit({ type: 'utterance', id: 'exit-command', text: phrase }, 'call-1');
+      expect(f.onAutoEnd).toHaveBeenCalledOnce();
+      expect(f.microphone.stop).toHaveBeenCalledOnce();
+      expect(f.api.end).toHaveBeenCalledExactlyOnceWith('call-1');
+      expect(f.send).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([true, false])('retains remote draft across permission pause and retries only with host capability %s', async (supported) => {
+    const f = fixture('mac-studio');
+    const submitTurn = vi.fn(async () => true);
+    Object.assign(f.api, { submitTurn });
+    const start = { callId: 'call-1', mode: 'speech' as const, ...(supported ? { submitRetainedText: true as const } : {}) };
+    f.api.start.mockResolvedValueOnce(start).mockResolvedValueOnce({ ...start, callId: 'call-2' });
+    await f.controller.startRemote();
+    f.emit({ type: 'draft', text: '保留这句话' }, 'call-1');
+    f.controller.setBlocked(true);
+    expect(f.controller.getSnapshot().unsent).toBe('保留这句话');
+    f.controller.setBlocked(false);
+    await f.controller.startRemote();
+    f.controller.retryUnsent();
+    await vi.advanceTimersByTimeAsync(0);
+    if (supported) {
+      expect(submitTurn).toHaveBeenCalledExactlyOnceWith('call-2', expect.any(String), '保留这句话', false);
+      expect(f.controller.getSnapshot().unsent).toBe('');
+    } else {
+      expect(submitTurn).not.toHaveBeenCalled();
+      expect(f.controller.getSnapshot()).toMatchObject({ unsent: '保留这句话', error: 'unsupportedHost' });
+    }
+    expect(f.api.end).toHaveBeenCalledExactlyOnceWith('call-1');
+    expect(f.send).not.toHaveBeenCalled();
+    f.controller.end();
+  });
+
+  it.each(['speech', 'realtime'] as const)(
+    'returns to idle after retained remote %s playback even when the submission reply arrives late',
+    async (mode) => {
+      const f = fixture('mac-studio');
+      let accept!: (accepted: boolean) => void;
+      const submitTurn = vi.fn(() => new Promise<boolean>((resolve) => { accept = resolve; }));
+      Object.assign(f.api, { submitTurn });
+      f.api.start.mockResolvedValueOnce({ callId: 'call-1', mode, submitRetainedText: true })
+        .mockResolvedValueOnce({ callId: 'call-2', mode, submitRetainedText: true });
+      await f.controller.startRemote();
+      f.emit({ type: 'draft', text: '保留文字' }, 'call-1');
+      f.controller.setBlocked(true);
+      f.controller.setBlocked(false);
+      await f.controller.startRemote();
+      f.controller.retryUnsent();
+      expect(submitTurn).toHaveBeenCalledExactlyOnceWith('call-2', expect.any(String), '保留文字', false);
+      f.emit({ type: 'realtime-thinking' }, 'call-2');
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(f.controller.getSnapshot().exitCountdown).toBeNull();
+      f.emit({ type: 'realtime-audio', itemId: 'remote-reply', sampleRate: 24_000 }, 'call-2');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(f.player.play).toHaveBeenCalledTimes(1);
+      expect(f.controller.getSnapshot().phase).toBe('listening');
+      accept(true);
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(f.controller.getSnapshot().exitCountdown).toBeNull();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(f.controller.getSnapshot().exitCountdown).toEqual({ reason: 'idle', secondsRemaining: 10 });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(f.api.end.mock.calls).toEqual([['call-1'], ['call-2']]);
+      expect(f.api.speak).not.toHaveBeenCalled();
+      expect(f.onAutoEnd).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('uses the shared remote farewell matcher and allows cancelling the countdown', async () => {
+    const f = fixture('mac-studio');
+    f.api.start.mockResolvedValueOnce({ callId: 'call-1', mode: 'speech' });
+    await f.controller.startRemote();
+    f.emit({ type: 'utterance', id: 'farewell', text: '先这样吧' }, 'call-1');
+    expect(f.controller.getSnapshot().exitCountdown).toEqual({ reason: 'farewell', secondsRemaining: 3 });
+    f.controller.cancelExit();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(f.api.end).not.toHaveBeenCalled();
+    f.emit({ type: 'utterance', id: 'continue', text: '不要挂断' }, 'call-1');
+    expect(f.controller.getSnapshot().exitCountdown).toBeNull();
+    expect(f.api.end).not.toHaveBeenCalled();
+    f.emit({ type: 'utterance', id: 'farewell', text: '先这样吧' }, 'call-1');
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(f.api.end).toHaveBeenCalledExactlyOnceWith('call-1');
+    expect(f.onAutoEnd).toHaveBeenCalledOnce();
+    expect(f.send).not.toHaveBeenCalled();
+  });
 
   it('dispatches immediately and keeps subsequent sends and TTS independent of a pending classifier', async () => {
     const f = fixture();
@@ -2752,5 +2848,261 @@ describe('microphone-only mute', () => {
     f.microphone.onPcm16k.mock.calls[0][0]({ pcm16k: new ArrayBuffer(640) });
     expect(f.api.audio).toHaveBeenCalledTimes(1);
     expect(order).toEqual(['mic-stop', 'api-end']);
+  });
+
+  it('runs remote speech calls as host-managed streams with exact sampleRate and non-echoing interrupts', async () => {
+    const base = fixture();
+    const playOpeningGreeting = vi.fn(async () => ({ played: true, text: '你好！' }));
+    base.api.start.mockResolvedValueOnce({
+      callId: 'remote-call-1',
+      inputGeneration: 2,
+      mode: 'speech',
+      openingGreeting: true,
+    });
+    const controller = new VoiceConversationController({
+      api: { ...base.api, playOpeningGreeting },
+      sessionId: 'remote-task',
+      remoteDeviceId: 'mac-studio',
+      locale: 'zh-CN',
+      microphone: base.createMicrophone,
+      player: () => base.player,
+      micRecoveryDelayMs: 0,
+      send: base.send,
+      isTaskBusy: base.taskBusy,
+      isQuestionPending: base.questionPending,
+      getQuestionTarget: base.questionTarget,
+      onAutoEnd: base.onAutoEnd,
+    });
+
+    await controller.startRemote();
+    expect(base.api.start).toHaveBeenCalledWith({
+      remote: true,
+      deviceId: 'mac-studio',
+      callId: expect.any(String),
+      sessionId: 'remote-task',
+      locale: 'zh-CN',
+    });
+    await vi.waitFor(() => expect(playOpeningGreeting).toHaveBeenCalledWith('remote-call-1'));
+    expect(base.api.speak).not.toHaveBeenCalled();
+
+    base.microphone.onPcm16k.mock.calls[0]![0]({ pcm16k: new ArrayBuffer(640) });
+    expect(base.api.audio).toHaveBeenCalledWith({
+      callId: 'remote-call-1',
+      pcm: expect.any(ArrayBuffer),
+      inputGeneration: 2,
+    });
+
+    base.emit({ type: 'utterance', id: 'u1', text: '看一下测试' }, 'remote-call-1', 2);
+    expect(base.send).not.toHaveBeenCalled();
+
+    let finishAudio!: () => void;
+    base.player.play.mockImplementationOnce(
+      async (_read, _sampleRate, onStarted) => {
+        onStarted?.();
+        await new Promise<void>((resolve) => {
+          finishAudio = resolve;
+        });
+      },
+    );
+    base.emit({ type: 'realtime-audio', itemId: 'sp-1', sampleRate: 22_050 }, 'remote-call-1', 2);
+    await vi.waitFor(() => expect(base.player.play).toHaveBeenCalledWith(expect.any(Function), 22_050, expect.any(Function)));
+
+    base.emit({ type: 'realtime-interrupt', throughResponse: 0 }, 'remote-call-1', 2);
+    expect(base.player.cancel).toHaveBeenCalled();
+    expect(base.api.interrupt).not.toHaveBeenCalled();
+
+    controller.interrupt('user_stop');
+    expect(base.api.interrupt).toHaveBeenCalledWith('remote-call-1');
+
+    finishAudio();
+    controller.end();
+  });
+
+  it.each([
+    ['VOICE_MODEL_UNAVAILABLE', 'modelUnavailable'],
+    ['VOICE_UNSUPPORTED_HOST', 'unsupportedHost'],
+    ['VOICE_HOST_OFFLINE', 'hostOffline'],
+  ] as const)('maps remote start error %s to %s', async (ipcCode, expectedError) => {
+    const base = fixture();
+    base.api.start.mockRejectedValueOnce(new Error(`[${ipcCode}] remote failure`));
+    const controller = new VoiceConversationController({
+      api: base.api,
+      sessionId: 'remote-task',
+      remoteDeviceId: 'mac-studio',
+      microphone: base.createMicrophone,
+      player: () => base.player,
+      micRecoveryDelayMs: 0,
+      send: base.send,
+      isTaskBusy: base.taskBusy,
+      onAutoEnd: base.onAutoEnd,
+    });
+
+    await controller.startRemote();
+    expect(controller.getSnapshot()).toMatchObject({ phase: 'error', error: expectedError });
+  });
+
+  it('restarts idle exit countdown after a first-attempt realtime reconnect whose snapshot stays unchanged', async () => {
+    vi.useFakeTimers();
+    const base = fixture();
+    const realtimeSelection = {
+      mode: 'realtime' as const,
+      providerId: 'openai',
+      agent: 'codex' as const,
+      modelId: 'gpt-realtime-2',
+      protocol: 'openai-realtime' as const,
+      voice: 'marin',
+    };
+    await base.controller.start(realtimeSelection);
+    expect(base.controller.getSnapshot()).toMatchObject({ phase: 'listening', reconnecting: null });
+
+    const snapshotBefore = base.controller.getSnapshot();
+    const snapshotListener = vi.fn();
+    base.controller.subscribe(snapshotListener);
+
+    base.emit({ type: 'realtime-reconnecting', attempt: 1, maxAttempts: 3 });
+    base.emit({ type: 'realtime-reconnected' });
+    expect(base.controller.getSnapshot()).toBe(snapshotBefore);
+    expect(snapshotListener).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(base.controller.getSnapshot().exitCountdown).toEqual({
+      reason: 'idle',
+      secondsRemaining: 10,
+    });
+    base.controller.end();
+    vi.useRealTimers();
+  });
+
+  it('coalesces high-frequency audio levels off snapshot listeners and invalidates pending levels across lifecycle resets', async () => {
+    vi.useFakeTimers();
+    const base = fixture();
+    let emitPlayerLevel: (level: number) => void = () => {};
+    let triggerMicInterrupted: () => void = () => {};
+    const controller = new VoiceConversationController({
+      api: base.api,
+      botId: 'bot',
+      sessionId: 'task',
+      microphone: (onInterrupted, onStateChange) => {
+        triggerMicInterrupted = onInterrupted;
+        return base.createMicrophone(onInterrupted, onStateChange);
+      },
+      player: (onLevel) => {
+        emitPlayerLevel = onLevel;
+        return base.player;
+      },
+      playCue: base.playCue,
+      micRecoveryDelayMs: 0,
+      entryCueEchoGuardMs: 0,
+      send: base.send,
+      isTaskBusy: base.taskBusy,
+      isQuestionPending: base.questionPending,
+      getQuestionTarget: base.questionTarget,
+      onAutoEnd: base.onAutoEnd,
+    });
+
+    await controller.start(selection);
+    const snapshotListener = vi.fn();
+    const levelListener = vi.fn();
+    controller.subscribe(snapshotListener);
+    controller.subscribeLevel(levelListener);
+
+    const makePcm = (amplitude: number) => {
+      const samples = new Int16Array(640);
+      samples.fill(amplitude);
+      return { pcm16k: samples.buffer, trace: { capturedAt: 0, convertedAt: 0, chunkIndex: 0, sampleRate: 16_000, durationMs: 40 } };
+    };
+    const pushPcm = () => base.microphone.onPcm16k.mock.calls.at(-1)![0] as (chunk: ReturnType<typeof makePcm>) => void;
+
+    pushPcm()(makePcm(0));
+    pushPcm()(makePcm(20));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(snapshotListener).not.toHaveBeenCalled();
+    expect(levelListener).not.toHaveBeenCalled();
+    expect(controller.getLevel()).toBe(0);
+
+    for (let i = 1; i <= 10; i += 1) {
+      pushPcm()(makePcm(500 + i * 200));
+    }
+    expect(controller.getLevel()).toBe(0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(snapshotListener).not.toHaveBeenCalled();
+    expect(levelListener).toHaveBeenCalledTimes(1);
+    expect(controller.getLevel()).toBeCloseTo(2500 / 5000, 4);
+
+    pushPcm()(makePcm(2550));
+    await vi.advanceTimersByTimeAsync(60);
+    expect(levelListener).toHaveBeenCalledTimes(1);
+
+    pushPcm()(makePcm(0));
+    await vi.advanceTimersByTimeAsync(60);
+    expect(controller.getLevel()).toBe(0);
+    expect(levelListener).toHaveBeenCalledTimes(2);
+
+    pushPcm()(makePcm(3000));
+    await controller.toggleMute();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(controller.getLevel()).toBe(0);
+    await controller.toggleMute();
+
+    pushPcm()(makePcm(3000));
+    base.emit({ type: 'dictation-suspended', suspended: true }, 'call-1', 2);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(controller.getLevel()).toBe(0);
+    base.emit({ type: 'dictation-suspended', suspended: false }, 'call-1', 3);
+    await vi.advanceTimersByTimeAsync(0);
+
+    pushPcm()(makePcm(3000));
+    triggerMicInterrupted();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(controller.getLevel()).toBe(0);
+
+    pushPcm()(makePcm(3000));
+    base.emit({ type: 'realtime-reconnecting', attempt: 1, maxAttempts: 3 }, 'call-1', 3);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(controller.getLevel()).toBe(0);
+    base.emit({ type: 'realtime-reconnected' }, 'call-1', 3);
+
+    pushPcm()(makePcm(3000));
+    controller.interrupt('user_stop');
+    await vi.advanceTimersByTimeAsync(100);
+    expect(controller.getLevel()).toBe(0);
+
+    emitPlayerLevel(0.8);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(controller.getLevel()).toBe(0);
+
+    pushPcm()(makePcm(3000));
+    controller.end();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(controller.getLevel()).toBe(0);
+    vi.useRealTimers();
+  });
+
+  it('resets meter level immediately and invalidates pending level flushes on semantic exit pause', async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    f.api.classifyExit.mockResolvedValue(true);
+    await f.controller.start(selection);
+    const makePcm = (amplitude: number) => {
+      const samples = new Int16Array(640);
+      samples.fill(amplitude);
+      return { pcm16k: samples.buffer, trace: { capturedAt: 0, convertedAt: 0, chunkIndex: 0, sampleRate: 16_000, durationMs: 40 } };
+    };
+    const pushPcm = f.microphone.onPcm16k.mock.calls.at(-1)![0] as (chunk: ReturnType<typeof makePcm>) => void;
+
+    pushPcm(makePcm(2500));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.controller.getLevel()).toBeCloseTo(0.5, 4);
+
+    pushPcm(makePcm(4000));
+    f.utterance('今天先聊到这里吧');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.controller.getSnapshot().exitCountdown?.reason).toBe('semantic');
+    expect(f.controller.getLevel()).toBe(0);
+
+    await vi.advanceTimersByTimeAsync(100);
+    expect(f.controller.getLevel()).toBe(0);
+    f.controller.end();
+    vi.useRealTimers();
   });
 });

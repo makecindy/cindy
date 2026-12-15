@@ -1102,13 +1102,19 @@ describe('sidebarSettingsStore', () => {
   });
 
   it('treats repeated hidden intents as no-ops without broadcasting', async () => {
+    const { onProjectCatalogChanged } = await import('../projectCatalogEvents');
+    const catalogChanged = vi.fn();
+    const unsubscribe = onProjectCatalogChanged(catalogChanged);
     await hiddenHandler(request({ projectKey: 'local:/workspace/alpha', hidden: true }));
+    expect(catalogChanged).toHaveBeenCalledTimes(1);
     harness.send.mockClear();
 
     await expect(
       hiddenHandler(request({ projectKey: 'local:/workspace/alpha/', hidden: true })),
     ).resolves.toBe(false);
     expect(harness.send).not.toHaveBeenCalled();
+    expect(catalogChanged).toHaveBeenCalledTimes(1);
+    unsubscribe();
   });
 
   it('rejects malformed writes before persistence', async () => {
@@ -1867,6 +1873,23 @@ describe('sidebarSettingsStore', () => {
       expect(catalogChanged).not.toHaveBeenCalled();
 
       hostWrite({ pinnedOrder: ['session-host'], hiddenProjectKeys: [] });
+      broadcastSidebarSettingsFromFile();
+      expect(catalogChanged).toHaveBeenCalledTimes(1);
+      unsubscribe();
+    });
+
+    it('refreshes the project catalog when a Desktop read lands between the Host write and the push', async () => {
+      const { broadcastSidebarSettingsFromFile } = await import('../sidebarSettingsStore');
+      const { onProjectCatalogChanged } = await import('../projectCatalogEvents');
+      await seedDesktopState();
+      const catalogChanged = vi.fn();
+      const unsubscribe = onProjectCatalogChanged(catalogChanged);
+
+      hostWrite({ pinnedOrder: [], hiddenProjectKeys: [] });
+      expect(loadSnapshot().hiddenProjectKeys).toEqual([]);
+      broadcastSidebarSettingsFromFile();
+      expect(catalogChanged).toHaveBeenCalledTimes(1);
+
       broadcastSidebarSettingsFromFile();
       expect(catalogChanged).toHaveBeenCalledTimes(1);
       unsubscribe();

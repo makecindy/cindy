@@ -32,7 +32,10 @@ export class VoiceCallCoordinator {
 
   subscribe(sender: number): VoiceCallStatus | null {
     this.subscribers.add(sender);
-    return this.status;
+    const current = this.status;
+    const deps = this.deps;
+    if (deps && sender !== deps.hostSender()) deps.send(sender, STATUS_CHANNEL, { status: current });
+    return current;
   }
 
   publish(sender: number, update: VoiceCallStatusUpdate): void {

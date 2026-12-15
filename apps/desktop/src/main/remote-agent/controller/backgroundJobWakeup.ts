@@ -18,6 +18,7 @@ export interface RemoteExecBackgroundDispatchInput {
 export interface RemoteExecBackgroundContinuation {
   dispatch(input: RemoteExecBackgroundDispatchInput): Promise<{ ok: boolean; queuedMessageId?: string }>;
   cancelQueued?(sessionId: string, clientId: string): boolean;
+  isDelivering?(sessionId: string, clientId: string): boolean;
 }
 
 export interface RemoteExecBackgroundNotifierOptions {
@@ -178,9 +179,10 @@ export class RemoteExecBackgroundNotifier {
       for (const [key, existing] of [...this.trackedBatches.entries()]) {
         if (!existing.enqueued || existing.cancelled || existing.generation !== generation) continue;
         const removed = this.safeCancelQueued(existing.clientId);
-        existing.cancelled = true;
+        if (!removed && this.opts.continuation.isDelivering?.(this.opts.sessionId, existing.clientId)) continue;
         this.trackedBatches.delete(key);
         if (removed) {
+          existing.cancelled = true;
           for (const [id, event] of existing.jobs) {
             mergedJobs.set(id, event);
           }
@@ -191,7 +193,6 @@ export class RemoteExecBackgroundNotifier {
       mergedJobs.set(job.id, job);
     }
 
-    const jobs = [...mergedJobs.values()];
     const clientId = `${REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX}${this.opts.newId()}`;
     const batch: TrackedBatch = {
       clientId,
@@ -202,12 +203,13 @@ export class RemoteExecBackgroundNotifier {
     };
     this.trackedBatches.set(clientId, batch);
 
-    const message = formatBackgroundJobContinuationMessage(jobs);
     void Promise.resolve()
       .then(() => runTaskActionRequest(() => this.opts.continuation.dispatch({
         sessionId: this.opts.sessionId,
         clientId,
-        message,
+        get message() {
+          return formatBackgroundJobContinuationMessage([...batch.jobs.values()]);
+        },
         assertDispatchCurrent: () => {
           if (this.isBatchSuperseded(batch)) {
             throw new BackgroundContinuationSupersededError('Background job continuation superseded before enqueue');
@@ -291,7 +293,7 @@ export class BackgroundWakeDeferral implements RemoteExecBackgroundContinuation 
   private readonly held = new Map<string, Map<string, HeldWake>>();
   private readonly abandoned = new Map<string, Set<string>>();
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
-  private readonly delivering = new Set<string>();
+  private readonly delivering = new Map<string, string>();
 
   constructor(private readonly opts: BackgroundWakeDeferralOptions) {
     this.settleMs = Math.max(0, Math.floor(opts.settleMs ?? DEFAULT_BACKGROUND_WAKE_SETTLE_MS));
@@ -321,6 +323,10 @@ export class BackgroundWakeDeferral implements RemoteExecBackgroundContinuation 
     return this.opts.port.cancelQueued?.(sessionId, clientId) === true;
   }
 
+  isDelivering(sessionId: string, clientId: string): boolean {
+    return this.delivering.get(sessionId) === clientId;
+  }
+
   onSessionMaybeIdle(sessionId: string): void {
     if (!this.held.has(sessionId) || this.timers.has(sessionId)) return;
     const timer = setTimeout(() => {
@@ -348,6 +354,7 @@ export class BackgroundWakeDeferral implements RemoteExecBackgroundContinuation 
   }
 
   private hold(wake: HeldWake): { ok: true; queuedMessageId: string } {
+    wake.input.assertDispatchCurrent?.();
     const { sessionId, clientId } = wake.input;
     let bucket = this.held.get(sessionId);
     if (!bucket) {
@@ -388,6 +395,7 @@ export class BackgroundWakeDeferral implements RemoteExecBackgroundContinuation 
   }
 
   private keepAfterRejection(wake: HeldWake): { ok: true; queuedMessageId: string } {
+    wake.input.assertDispatchCurrent?.();
     const { sessionId, clientId } = wake.input;
     const rejections = wake.rejections + 1;
     if (rejections < MAX_BACKGROUND_WAKE_DELIVERY_ATTEMPTS) {
@@ -414,13 +422,16 @@ export class BackgroundWakeDeferral implements RemoteExecBackgroundContinuation 
 
   private async deliver(wake: HeldWake): Promise<{ ok: boolean; queuedMessageId?: string }> {
     const { input } = wake;
+    input.assertDispatchCurrent?.();
     const { sessionId } = input;
     let notReady = false;
     let superseded = false;
-    this.delivering.add(sessionId);
+    this.delivering.set(sessionId, input.clientId);
     try {
       return await this.opts.port.send({
-        ...input,
+        sessionId,
+        clientId: input.clientId,
+        get message() { return input.message; },
         assertDispatchCurrent: () => {
           try {
             input.assertDispatchCurrent?.();

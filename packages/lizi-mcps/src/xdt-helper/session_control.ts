@@ -97,6 +97,7 @@ export interface SessionRuntimeSnapshot<Kind extends EngineKind = AgentKind> ext
   queueBlock?: SessionQueueBlock;
   localAppToolPolicy?: 'native' | 'client-only';
   permissionMode?: PermissionMode;
+  readonly contextTokens?: number;
   runtimeGeneration?: number;
   baselineProfile?: SessionRuntimeProfile<Kind>;
   effectiveProfile?: SessionRuntimeProfile<Kind>;
@@ -289,13 +290,15 @@ export function registerControlSessionTool(registry: XdtHelperToolRegistry, deps
     description: '控制本机或同账号已授权电脑上的指定任务（本机传 session_id 或 local::sessionId，跨电脑传 deviceId::sessionId）：' +
       'pause 暂停后续输入和待答交互的执行，不中止已在运行的模型或工具；' +
       '暂停不冻结 IM 渠道已发出提问的原有超时，到期按原逻辑取消。' +
-      'resume 解除执行暂停并恢复原队列；retry 复用原错误重试；compact 复用引擎原生手动压缩。' +
+      'resume 解除执行暂停并恢复原队列；retry 复用原错误重试；compact 使用目标引擎的原生手动压缩。仅 Pi 任务支持附加 instructions。' +
       '送达未知的消息不会自动重放；显式 resume/retry 沿用用户继续／重试入口，调用前须核实投递状态。' +
       '原生能力或目标电脑版本不支持时明确报错。Agent 与声明 control 的插件共用原生产事务。',
     inputShape: {
       session_id: z.string().min(1).describe('目标 session id；跨电脑传 deviceId::sessionId。'),
       action: z.enum(['pause', 'resume', 'retry', 'compact']),
-      instructions: z.string().max(32768).optional().describe('仅 compact 支持的压缩说明。'),
+      instructions: z.string().max(32768).optional().describe(
+        '仅当 action 为 compact 且目标任务使用 Pi 时可传入压缩说明。Codex 原生压缩不支持自定义说明，请省略此参数。',
+      ),
     },
     handler: async ({ session_id, action, instructions }) => {
       if (instructions !== undefined && action !== 'compact')
@@ -544,8 +547,10 @@ export function registerSteerSessionTool(
     name: 'steer_session',
     category: 'control',
     description:
-      '向正在运行的本机或同账号已授权电脑上的 session 高优先级插话（跨电脑传 deviceId::sessionId）；消息复用该 session 的原生 same-turn steer，' +
-      '在 provider 的下一个输入安全间隙可见，不等待当前 turn 结束。目标不在运行、不支持或目标电脑版本过旧时明确失败。',
+      '向正在运行的本机或同账号已授权电脑上的 session 严格同轮插话（跨电脑传 deviceId::sessionId）；消息复用该 session 的原生 same-turn steer，' +
+      '在 provider 的下一个输入安全间隙可见，不等待当前 turn 结束。目标不在运行、不支持或目标电脑版本过旧时明确失败，不会退化成排队或唤醒。' +
+      '常规给已有任务发消息/纠偏时优先用 handoff 类的 send_to_session(..., delivery="steer")（运行中优先插话、空闲自动启动、不支持或边界忙时安全回退排队）；' +
+      '仅在明确要求「只在当前轮仍在跑时注入、跑完则放弃不发」时使用本工具。',
     inputShape: {
       session_id: z.string().min(1).describe('目标 session id；跨电脑传 deviceId::sessionId。'),
       message: z.string().min(1).describe('要注入当前 turn 的完整消息正文。'),
@@ -627,7 +632,7 @@ export function registerGetSessionRuntimeTool(
       '以及运行时模型组合（含 provider_device_id 供应电脑）、脱敏来源投影（route_source：local/device/share、设备名、本机订阅账号槽位、路由托管方与当前绑定的自定义路由/模型组 model_group）、' +
       '最近一次路由切换归因（last_route_change：时间/发起方/原因码/from→to）、待生效修改和 generation；' +
       'pending.source=user 表示用户在面板里登记、下一条消息发送时才生效的选择。不返回提示词正文、工具参数、邮箱或凭证。' +
-      'fallback_enabled=true 表示该任务由智能路由托管、出错会自动换来源（关掉用 set_session_runtime 的 model_group=null）。上下文窗口与档位用 get_session_context_window。',
+      'fallback_enabled=true 表示该任务由智能路由托管、出错会自动换来源（关掉用 set_session_runtime 的 model_group=null）。可选 context_tokens 为当前上下文 token 数；上下文窗口与档位用 get_session_context_window。',
     inputShape: {
       session_id: z.string().min(1).optional().describe('目标 session id；省略时查询当前任务，跨电脑传 deviceId::sessionId。'),
     },
@@ -657,6 +662,7 @@ export function registerGetSessionRuntimeTool(
         record_status: runtime.recordStatus ?? null,
         ...(runtime.localAppToolPolicy && { local_app_tool_policy: runtime.localAppToolPolicy }),
         ...(runtime.permissionMode !== undefined ? { permission_mode: runtime.permissionMode } : {}),
+        ...(runtime.contextTokens !== undefined ? { context_tokens: runtime.contextTokens } : {}),
         source: runtime.source,
         attention: runtime.attention,
         workflow: runtime.workflow,
@@ -686,7 +692,7 @@ export function registerGetSessionRuntimeTool(
   });
 }
 
-const EFFORT_VALUES = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
+const EFFORT_VALUES = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'] as const;
 
 function formatProviderDeviceId(agentDeviceId: string | null | undefined): string {
   return agentDeviceId ?? LOCAL_AGENT_DEVICE;

@@ -1,36 +1,11 @@
 import { createHmac, randomBytes } from 'node:crypto';
-import { REMOTE_INVOKE_ALLOWLIST, type DeviceLinkErrorCode } from '@cindy/device-link';
+import { REMOTE_INVOKE_ALLOWLIST } from '@cindy/device-link';
 import type { DeviceLinkIpcDeps } from './ipc';
-
-const ERROR_CODES = {
-  DEVICE_OFFLINE: true,
-  REMOTE_DISABLED: true,
-  VERSION_MISMATCH: true,
-  PAYLOAD_TOO_LARGE: true,
-  RATE_LIMITED: true,
-  BAD_REQUEST: true,
-  INTERNAL: true,
-  CHANNEL_NOT_ALLOWED: true,
-  NOT_FOUND: true,
-  ACCESS_REVOKED: true,
-  INVOKE_TIMEOUT: true,
-  PEER_RESET: true,
-  LINK_NOT_OPEN: true,
-  NOT_CONNECTED: true,
-  BACKPRESSURE: true,
-  MEDIA_FETCH_FAILED: true,
-  VOICE_TRANSCRIBE_FAILED: true,
-  VOICE_CREDENTIAL_SYNC_FAILED: true,
-  VOICE_CREDENTIAL_SYNC_REMOVED: true,
-  VOICE_DICTIONARY_LEARNING_FAILED: true,
-  VOICE_DICTIONARY_GET_FAILED: true,
-  IPC_ERROR: true,
-  DEVICE_UNRESPONSIVE: true,
-} satisfies Record<DeviceLinkErrorCode | 'IPC_ERROR' | 'DEVICE_UNRESPONSIVE', true>;
+import { isDeviceLinkDiagnosticCode, recordSyncDiagnostic } from '../log-upload/diagnosticSink';
 
 function errorCode(error: unknown): string {
   const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
-  if (typeof code === 'string' && Object.hasOwn(ERROR_CODES, code)) return code;
+  if (typeof code === 'string' && isDeviceLinkDiagnosticCode(code)) return code;
   if (error instanceof Error && error.message.startsWith('[DEVICE_LINK_NOT_CONNECTED]')) {
     return 'MAPPED_NOT_CONNECTED';
   }
@@ -51,8 +26,35 @@ export type DeviceLinkIpcDiagnosticsLevel = 'info' | 'debug';
 
 const MAX_OK_CHANNELS = 8;
 
+export interface DeviceLinkIpcFailure {
+  operation: Operation;
+  channel: string;
+  code: string;
+  peer: string;
+  rawError?: string;
+}
+
+function recordStructuredSyncFailure(failure: DeviceLinkIpcFailure): void {
+  recordSyncDiagnostic({
+    operation: failure.operation,
+    channel: failure.channel,
+    code: failure.code,
+    rawError: failure.rawError,
+    peerId: failure.peer,
+  });
+}
+
+function rawErrorText(error: unknown): string | undefined {
+  if (typeof error === 'string') return error.slice(0, 512);
+  if (error && typeof error === 'object' && 'message' in error && typeof error.message === 'string') {
+    return error.message.slice(0, 512);
+  }
+  return undefined;
+}
+
 export function createDeviceLinkIpcDiagnostics(
   emit: (event: string, fields: Record<string, unknown>, level?: DeviceLinkIpcDiagnosticsLevel) => void,
+  onFailure: ((failure: DeviceLinkIpcFailure) => void) | null = recordStructuredSyncFailure,
 ) {
   const salt = randomBytes(32);
   const buckets = new Map<string, Bucket>();
@@ -114,6 +116,7 @@ export function createDeviceLinkIpcDiagnostics(
     operation: Operation,
     channel: string,
     code: string,
+    rawError?: string,
   ): void {
     if (!timer) {
       startedAt = Date.now();
@@ -140,7 +143,18 @@ export function createDeviceLinkIpcDiagnostics(
     }
     const bucket: Bucket = { windowId, peer, operation, channel: safeChannel, code, completed: 1 };
     buckets.set(key, bucket);
-    if (code !== 'OK') safeEmit('transport first failure', { ...bucket });
+    if (code !== 'OK') {
+      safeEmit('transport first failure', { ...bucket });
+      notifyFailure({ operation, channel: safeChannel, code, peer, rawError });
+    }
+  }
+
+  function notifyFailure(failure: DeviceLinkIpcFailure): void {
+    try {
+      onFailure?.(failure);
+    } catch {
+      return;
+    }
   }
 
   async function observe<T>(
@@ -151,18 +165,22 @@ export function createDeviceLinkIpcDiagnostics(
     call: () => Promise<T>,
   ): Promise<T> {
     let code = 'OK';
+    let rawError: string | undefined;
     try {
       const result = await call();
       if (result && typeof result === 'object' && 'ok' in result && result.ok === false) {
-        code = errorCode('error' in result ? result.error : undefined);
+        const failure = 'error' in result ? result.error : undefined;
+        code = errorCode(failure);
+        rawError = rawErrorText(failure);
       }
       return result;
     } catch (error) {
       code = errorCode(error);
+      rawError = rawErrorText(error);
       throw error;
     } finally {
       try {
-        record(windowId, deviceId, operation, channel, code);
+        record(windowId, deviceId, operation, channel, code, rawError);
       } catch {
       }
     }

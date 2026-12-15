@@ -54,6 +54,8 @@
     "reset": "Restaurar padrão"
   },
   "appearance": {
+    "chatSnow": "Neve nas conversas",
+    "chatSnowSaveFailed": "Não foi possível salvar a configuração de neve. Tente novamente.",
     "title": "Aparência",
     "modeLabel": "Modo de aparência",
     "options": {
@@ -191,7 +193,7 @@
     "checking": "Verificando",
     "checkingAccessibility": "Verificando atualizações",
     "testFlightCheckingAccessibility": "Verificando atualizações de conteúdo",
-    "testFlightUpdateManaged": "Instale novas versões de teste pelo TestFlight.",
+    "testFlightUpdateManaged": "Instale novas versões de teste pelo TestFlight. Ative as Atualizações Automáticas no TestFlight para atualizar em segundo plano.",
     "testFlightNoContentUpdate": "Nenhuma atualização de conteúdo disponível.",
     "testFlightContentUpdateUnavailable": "Esta versão não pode verificar atualizações de conteúdo.",
     "googlePlayUpdateManaged": "Atualize para novas versões pelo Google Play.",
@@ -243,7 +245,10 @@
     "liveActivityHint": "Mostra tarefas em andamento na Tela Bloqueada e na Dynamic Island. É separado das notificações; desativar um não afeta o outro.",
     "liveActivitySystemOff": "As Atividades ao Vivo do {{appName}} estão desativadas nos Ajustes do iOS. Ative-as lá para ver as tarefas.",
     "liveActivityOpenSystem": "Abrir Ajustes",
-    "liveActivitySaveFailed": "A configuração vale por enquanto, mas não foi possível salvá-la."
+    "liveActivitySaveFailed": "A configuração vale por enquanto, mas não foi possível salvá-la.",
+    "liveUpdates": "Atualizações ao Vivo",
+    "liveUpdatesHint": "Mostra tarefas em andamento na Tela Bloqueada e na barra de status. É separado das notificações; desativar um não afeta o outro.",
+    "liveUpdatesSystemOff": "As Atualizações ao Vivo do {{appName}} estão desativadas nas Configurações do Android. Ative-as lá para ver as tarefas."
   },
   "about": {
     "sectionTitle": "Sobre este celular",
@@ -257,8 +262,8 @@
     "connecting": "Conectando ao Relay",
     "stopped": "Relay desconectado",
     "lastSynced": "Última sincronização: {{time}}",
-    "canSync": "As sessões remotas podem ser sincronizadas.",
-    "reconnectHint": "As sessões remotas retomarão as assinaturas automaticamente quando a rede for restabelecida.",
+    "canSync": "As tarefas remotas podem ser sincronizadas.",
+    "reconnectHint": "As tarefas remotas retomarão as assinaturas automaticamente quando a rede for restabelecida.",
     "resumeHint": "A conexão é retomada quando você volta ao app ou entra novamente."
   },
   "header": {
@@ -322,8 +327,8 @@
   },
   "account": {
     "logoutConfirmTitle": "Sair?",
-    "logoutConfirmRunning": "Algumas sessões ainda estão em execução. Elas continuam no computador, mas este celular deixa de recebê-las e controlá-las, e todas as contas e cópias locais salvas neste celular são apagadas.",
-    "logoutHint": "Apaga todas as contas e a cópia remota neste celular. As sessões no computador não são afetadas.",
+    "logoutConfirmRunning": "Algumas tarefas ainda estão em execução. Elas continuam no computador, mas este celular deixa de recebê-las e controlá-las, e todas as contas e cópias locais salvas neste celular são apagadas.",
+    "logoutHint": "Apaga todas as contas e a cópia remota neste celular. As tarefas no computador não são afetadas.",
     "logout": "Sair",
     "loggingOut": "Saindo",
     "loggingOutAccessibility": "Saindo"
@@ -518,7 +523,7 @@
       "triggerScrollKeys": "L2 / R2 + direcional cima/baixo",
       "triggerScroll": "Rolar conteúdo visível",
       "sendText": "Enviar texto digitado",
-      "taskHint": "Estes atalhos funcionam nas páginas de sessão. Um botão atribuído à voz tem prioridade; ao soltá-lo, o texto fica na caixa de mensagem."
+      "taskHint": "Estes atalhos funcionam nas páginas de tarefa. Um botão atribuído à voz tem prioridade; ao soltá-lo, o texto fica na caixa de mensagem."
     }
   },
   "projectInfo": {
@@ -632,7 +637,44 @@
     "unmuteNotifications": "Permitir notificações",
     "muteNotificationsHint": "As tarefas deste projeto ficam silenciosas por padrão: conclusões normais não enviam notificações, não mostram ponto de não lido nem entram em Pendentes. Erros e confirmações continuam alertando normalmente.",
     "muteFailed": "Não foi possível atualizar a configuração de notificações do projeto. Tente novamente.",
-    "mutedBadge": "Silenciado"
+    "mutedBadge": "Silenciado",
+    "startingClone": "Iniciando clonagem…",
+    "shallowClone": "Clonagem rasa",
+    "shallowCloneHint": "Baixa apenas o commit mais recente (--depth 1). Mais rápido para repositórios grandes.",
+    "importCompletedToast": "O projeto {{name}} está pronto",
+    "importStatus": {
+      "failed": "Falhou"
+    },
+    "importActions": {
+      "cancel": "Cancelar clonagem",
+      "cancelFailed": "Não foi possível cancelar a clonagem",
+      "retry": "Tentar novamente",
+      "dismiss": "Dispensar"
+    },
+    "importProgress": {
+      "connecting": "Conectando…",
+      "cancelling": "Cancelando…",
+      "phase": {
+        "enumerating": "Enumerando",
+        "counting": "Contando",
+        "compressing": "Comprimindo",
+        "receiving": "Recebendo",
+        "resolving": "Resolvendo",
+        "checkout": "Extraindo arquivos",
+        "filtering": "Baixando arquivos"
+      }
+    },
+    "importErrors": {
+      "stalledTimeout": "A clonagem parou sem progresso por 5 minutos.",
+      "timeout": "Tempo limite da clonagem excedido.",
+      "authFailed": "Falha na autenticação Git. Verifique as credenciais ou chaves SSH.",
+      "notFound": "Repositório não encontrado ou acesso negado.",
+      "networkError": "Erro de rede ao clonar o repositório.",
+      "diskFull": "Espaço em disco insuficiente para clonar este repositório.",
+      "directoryNotEmpty": "A pasta de destino já existe e não está vazia.",
+      "tooManyImports": "Muitas clonagens estão em andamento. Aguarde uma terminar ou cancele.",
+      "unknown": "Não foi possível clonar o repositório. Verifique a URL e o acesso ao Git."
+    }
   },
   "navigation": {
     "unavailable": "Não foi possível abrir as configurações do computador de destino. Verifique se está online e permite controle remoto; atualize o Cindy se estiver em uma versão antiga."
@@ -690,5 +732,128 @@
   },
   "sharing": {
     "title": "Compartilhamento e vales-presente"
+  },
+  "community": {
+    "sectionTitle": "Comunidade",
+    "officialGroupLabel": "Comunidade Cindy",
+    "officialGroupHint": "Entre no grupo oficial no Cindy para compartilhar feedback e dicas com a equipe e outros usuários."
+  },
+  "autoDiagnostics": {
+    "sectionTitle": "Diagnóstico e feedback",
+    "toggle": "Enviar diagnósticos de falhas e erros",
+    "footer": "Desativado por padrão nas versões da loja e ativado por padrão nos builds TestFlight, Beta e Canary. Você pode desativar a qualquer momento. Só são enviados tipos de erro, códigos de erro e contagens anonimizados — nunca suas conversas, anexos ou os logs de depuração detalhados deste celular.",
+    "unconfigured": "O envio de diagnósticos não está disponível nesta versão.",
+    "status": {
+      "idle": "Nenhum diagnóstico pendente",
+      "uploading": "Enviando…",
+      "pending": "{{n}} pendentes",
+      "lastUpload": "Último envio {{time}}",
+      "lastUploadCode": "Último envio {{time}} · #{{code}}",
+      "waitingNetwork": "Será reenviado quando voltar a ficar online"
+    },
+    "snapshot": "Enviar snapshot do status",
+    "upload": "Enviar diagnósticos",
+    "sending": "Enviando…",
+    "enabledFeedback": "Ativado. Falhas e erros enviarão diagnósticos automaticamente.",
+    "disabledFeedback": "Desativado. Os diagnósticos pendentes neste celular foram apagados.",
+    "saveFailed": "Não foi possível salvar a configuração. Ela pode voltar ao valor anterior após reiniciar.",
+    "result": {
+      "uploaded": "Enviado. Referência #{{code}}",
+      "uploadedCopied": "Enviado. Referência #{{code}} copiada",
+      "uploadedNoCode": "Enviado",
+      "queuedOffline": "Sem conexão. Será enviado quando você ficar online.",
+      "queuedRetry": "Ainda não enviado. Nova tentativa automática.",
+      "offline": "Sem conexão. Tente novamente quando estiver online.",
+      "unconfigured": "O envio de diagnósticos não está disponível nesta versão.",
+      "consentRequired": "Aceite a Política de Privacidade antes de enviar diagnósticos.",
+      "consentUnknown": "Não foi possível confirmar seu consentimento de privacidade. Tente novamente em instantes.",
+      "authPending": "Ainda confirmando seu login. Tente novamente em instantes.",
+      "busy": "Já está enviando. Aguarde.",
+      "disabled": "Ative primeiro os diagnósticos de falhas e erros.",
+      "failed": "Falha no envio. Tente novamente mais tarde."
+    }
+  },
+  "mcp": {
+    "title": "Servidores MCP",
+    "description": "Gerencie servidores MCP HTTP ou SSE personalizados nos seus computadores Cindy online.",
+    "refresh": "Atualizar",
+    "retry": "Tentar novamente",
+    "loading": "Carregando servidores MCP…",
+    "deviceOffline": "Este computador está offline.",
+    "emptyDevices": "Nenhum computador disponível ainda.",
+    "emptyServers": "Nenhum servidor MCP personalizado configurado.",
+    "badges": {
+      "token": "Token Bearer",
+      "headers": "{{count}} cabeçalho(s)"
+    },
+    "actions": {
+      "addServer": "Adicionar servidor MCP personalizado",
+      "add": "Adicionar",
+      "save": "Salvar",
+      "edit": "Editar servidor",
+      "setToken": "Definir token Bearer",
+      "replaceToken": "Substituir token Bearer",
+      "removeToken": "Remover token Bearer",
+      "addHeader": "Adicionar ou atualizar cabeçalho",
+      "removeHeader": "Remover cabeçalho",
+      "removeNamedHeader": "Remover cabeçalho: {{header}}",
+      "delete": "Excluir servidor"
+    },
+    "editor": {
+      "addTitle": "Adicionar servidor MCP",
+      "editTitle": "Editar servidor MCP",
+      "tokenTitle": "Token Bearer",
+      "headerTitle": "Cabeçalho personalizado"
+    },
+    "fields": {
+      "url": "URL do servidor",
+      "urlPlaceholder": "https://mcp.example.com/mcp",
+      "name": "Nome",
+      "namePlaceholder": "Meu servidor MCP",
+      "transport": "Transporte",
+      "token": "Token Bearer",
+      "tokenPlaceholder": "Cole o token Bearer",
+      "headerName": "Nome do cabeçalho",
+      "headerNamePlaceholder": "X-Api-Key",
+      "headerValue": "Valor do cabeçalho",
+      "headerValuePlaceholder": "Digite o valor"
+    },
+    "confirm": {
+      "endpointChangeTitle": "Alterar URL do servidor?",
+      "endpointChangeBody": "Atualizar a URL reconectará este servidor MCP ao novo endereço.",
+      "removeTokenTitle": "Remover token Bearer?",
+      "removeTokenBody": "Remover o token Bearer salvo de “{{name}}”?",
+      "removeHeaderTitle": "Remover cabeçalho?",
+      "removeHeaderBody": "Remover o cabeçalho “{{header}}” de “{{name}}”?",
+      "deleteTitle": "Excluir servidor MCP?",
+      "deleteBody": "Excluir “{{name}}” deste computador?"
+    },
+    "feedback": {
+      "added": "Servidor MCP adicionado.",
+      "saved": "Servidor MCP atualizado.",
+      "tokenSaved": "Token Bearer atualizado.",
+      "tokenRemoved": "Token Bearer removido.",
+      "headerSaved": "Cabeçalho salvo.",
+      "headerRemoved": "Cabeçalho removido.",
+      "deleted": "Servidor MCP excluído."
+    },
+    "errors": {
+      "loadDevicesFailed": "Não foi possível carregar seus computadores.",
+      "hostUnsupported": "O gerenciamento remoto de MCP personalizados não é compatível com dispositivos Host sem interface.",
+      "updateRequired": "Atualize o Cindy neste computador para gerenciar servidores MCP remotamente.",
+      "revoked": "O controle remoto está desativado ou revogado neste computador.",
+      "unavailable": "Não foi possível carregar os servidores MCP deste computador.",
+      "changed": "As configurações de MCP mudaram neste computador. Lista atualizada — revise e tente novamente.",
+      "expired": "Esta visualização expirou. Lista atualizada — tente novamente.",
+      "clearCredentialsFirst": "Remova o token Bearer e os cabeçalhos personalizados antes de alterar a URL.",
+      "invalidInput": "Configuração inválida. Verifique os campos e tente novamente.",
+      "invalidUrl": "Digite uma URL http:// ou https:// válida sem credenciais ou #.",
+      "nameRequired": "Digite um nome para o servidor.",
+      "tokenRequired": "Digite um token Bearer.",
+      "invalidHeaderName": "Digite um nome de cabeçalho HTTP válido.",
+      "headerValueRequired": "Digite um valor para o cabeçalho.",
+      "unknownOutcome": "Conexão interrompida antes da confirmação. Lista atualizada com o estado atual.",
+      "actionFailed": "Não foi possível atualizar o servidor MCP. Tente novamente."
+    }
   }
 }

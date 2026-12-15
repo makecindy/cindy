@@ -12,8 +12,10 @@ import {
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MODEL_SUBAGENT_USAGE } from '../../shared/tool-lifecycle.js';
 import * as subagentRuns from '../pi-subagent-runs.js';
 import type { AutoReviewRequest } from '../../shared/auto-review-decision.js';
+import { readOnlyOmittedAttachmentsNotice } from '../../shared/review-read-scope.js';
 
 const captured = vi.hoisted(() => ({
   args: [] as string[],
@@ -241,6 +243,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
   let managedRipgrepPath = '';
   let savedNoProxy: string | undefined;
   let savedNoProxyLower: string | undefined;
+  const startedHandles = new Set<PiTestSessionHandle>();
 
   beforeEach(() => {
     captured.args = [];
@@ -297,7 +300,11 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     expect(source.slice(rootStart)).toContain('constrainPiDestructivePathResolution');
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    for (const handle of [...startedHandles]) {
+      startedHandles.delete(handle);
+      await handle.close().catch(() => undefined);
+    }
     rmSync(agentHome, { recursive: true, force: true });
     rmSync(cwd, { recursive: true, force: true });
     if (savedNoProxy === undefined) delete process.env.NO_PROXY; else process.env.NO_PROXY = savedNoProxy;
@@ -450,13 +457,20 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     },
   ): Promise<PiTestSessionHandle> {
     const agent = new PiAgent(buildDeps(reviewAutoPermissionAction, includeNextModel, mcp));
-    return agent.startSession({
+    const handle = await agent.startSession({
       sessionId: 's1',
       workingDir: cwd,
       model: 'm',
       ...(permissionMode ? { permissionMode: permissionMode as never } : {}),
       ...directories,
-    }) as Promise<PiTestSessionHandle>;
+    }) as PiTestSessionHandle;
+    startedHandles.add(handle);
+    const close = handle.close.bind(handle);
+    handle.close = async (closeOpts) => {
+      startedHandles.delete(handle);
+      return close(closeOpts);
+    };
+    return handle;
   }
 
   it.each(['settled', 'replaced', 'aborted'] as const)('does not enqueue an async answer after its Pi execution is %s', async (action) => {
@@ -646,7 +660,8 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       process.env.no_proxy = 'corp.internal';
       delete process.env.NO_PROXY;
     }
-    await start();
+    const handle = await start();
+    try {
     expect(captured.args).not.toContain('--system-prompt');
     expect(captured.args).toContain('--append-system-prompt');
     expect(readAppendedSystemPrompt()).toBe('You are Cindy.');
@@ -686,6 +701,9 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     }
     expect(noProxy).not.toContain('[::1]');
     expect(captured.env.no_proxy).toBeUndefined();
+    } finally {
+      await handle.close();
+    }
   });
 
   it.each(['local', 'remote'] as const)('passes route context to behavior flags on %s spawn', async (mode) => {
@@ -763,8 +781,9 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     const previousLegacy = process.env.CINDY_PI_SUBAGENT_NODE;
     process.env.ELECTRON_RUN_AS_NODE = '1';
     process.env.CINDY_PI_SUBAGENT_NODE = '/Applications/Cindy.app/Contents/MacOS/Cindy';
+    let handle: PiTestSessionHandle | undefined;
     try {
-    await start();
+    handle = await start();
     expect(captured.env.CINDY_PI_SUBAGENT_NODE).toBeUndefined();
     expect(captured.env.ELECTRON_RUN_AS_NODE).toBeUndefined();
     const runRoot = captured.env.CINDY_PI_SUBAGENT_RUN_ROOT;
@@ -813,6 +832,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     const stop = await waitForResponse('runner-stop');
     expect(JSON.parse(String(stop.value))).toEqual({ ok: true, confirmed: true });
     } finally {
+      await handle?.close();
       if (previousNode === undefined) delete process.env.ELECTRON_RUN_AS_NODE;
       else process.env.ELECTRON_RUN_AS_NODE = previousNode;
       if (previousLegacy === undefined) delete process.env.CINDY_PI_SUBAGENT_NODE;
@@ -895,7 +915,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       scansFinished++;
     });
     let handle: PiTestSessionHandle | undefined;
-    const events: Array<{ type: string; source?: string; data?: unknown }> = [];
+    const events: Array<{ type: string; source?: string; turnScope?: string; data?: unknown }> = [];
     try {
       handle = await start('ask');
       void (async () => {
@@ -911,6 +931,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       expect(usageReceipts[0]).toMatchObject({
         type: 'account_usage',
         source: 'pi',
+        turnScope: 'background',
         data: {
           type: 'pi/request_usage',
           usage: {
@@ -920,6 +941,9 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
             cacheReadTokens: 400,
             cacheCreationTokens: 100,
             segmentsComplete: true,
+              segments: [expect.objectContaining({
+                [MODEL_SUBAGENT_USAGE]: { childId: JSON.stringify(['async-task-1', 'c1']), includedInTurnTotal: false },
+              })],
             receipts: [
               expect.objectContaining({
                 id: 'pi-child:async-task-1:c1:1',
@@ -941,15 +965,24 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
   });
 
   it.each([false, true])('backs off an empty root and wakes a launch (scan in flight: %s)', async (inFlight) => {
-    const realInterval = globalThis.setInterval;
-    let tick: (() => void) | undefined;
-    const interval = vi.spyOn(globalThis, 'setInterval').mockImplementation(((callback: () => void, ms: number, ...args: unknown[]) => {
-      if (ms === 500) {
-        tick = callback;
-        return realInterval(() => {}, 2_000_000_000);
+    const realTimeout = globalThis.setTimeout;
+    const realClearTimeout = globalThis.clearTimeout;
+    let scheduledPoll: { callback: () => void; ms: number; handle: ReturnType<typeof setTimeout> } | undefined;
+    const timeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((callback: () => void, ms: number, ...args: unknown[]) => {
+      if (ms === 500 || ms === 2_000) {
+        const handle = { unref() {} } as unknown as ReturnType<typeof setTimeout>;
+        scheduledPoll = { callback, ms, handle };
+        return handle;
       }
-      return realInterval(callback, ms, ...args);
-    }) as typeof setInterval);
+      return realTimeout(callback, ms, ...args);
+    }) as typeof setTimeout);
+    const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout').mockImplementation(((handle: ReturnType<typeof setTimeout>) => {
+      if (scheduledPoll?.handle === handle) {
+        scheduledPoll = undefined;
+        return;
+      }
+      return realClearTimeout(handle);
+    }) as typeof clearTimeout);
     let now = Date.now();
     const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
     const realScan = subagentRuns.scanPiSubagentRuns;
@@ -965,6 +998,12 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       } finally { if (root.startsWith(agentHome + path.sep)) scansFinished++; }
     });
     const pollCount = () => scan.mock.calls.filter(([root]) => root.startsWith(agentHome + path.sep)).length;
+    const fireScheduledPoll = () => {
+      const next = scheduledPoll;
+      scheduledPoll = undefined;
+      expect(next).toBeDefined();
+      next!.callback();
+    };
     let handle: PiTestSessionHandle | undefined;
     let settleMockRun: (() => void) | undefined;
     try {
@@ -973,16 +1012,15 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       await flush();
       const initial = pollCount();
       expect(initial).toBeGreaterThan(0);
-      now += 500; tick!();
-      await flush();
-      expect(pollCount()).toBe(initial);
-      now += 2_000; tick!();
+      expect(scheduledPoll?.ms).toBe(2_000);
+      now += 2_000; fireScheduledPoll();
       await vi.waitFor(() => expect(pollCount()).toBeGreaterThan(initial));
       await vi.waitFor(() => expect(scansFinished).toBe(2));
       await flush();
+      expect(scheduledPoll?.ms).toBe(2_000);
       if (inFlight) {
         holdScan = true;
-        now += 2_000; tick!();
+        now += 2_000; fireScheduledPoll();
         await vi.waitFor(() => expect(releaseScan).toBeTypeOf('function'));
       }
       const afterIdle = pollCount();
@@ -1009,7 +1047,8 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
         holdScan = false; releaseScan!();
         await vi.waitFor(() => expect(scansFinished).toBe(3));
         await flush();
-        now += 500; tick!();
+        expect(scheduledPoll?.ms).toBe(500);
+        now += 500; fireScheduledPoll();
         await vi.waitFor(() => expect(scansFinished).toBe(4));
         await flush();
       }
@@ -1017,8 +1056,9 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       await vi.waitFor(() => expect(scansFinished).toBe(inFlight ? 4 : 3));
       await flush();
       expect(handle.listBackgroundTasks?.()).toEqual(expect.arrayContaining([expect.objectContaining({ taskId: 'poll-wake' })]));
+      expect(scheduledPoll?.ms).toBe(500);
       const active = pollCount();
-      now += 500; tick!();
+      now += 500; fireScheduledPoll();
       await vi.waitFor(() => expect(pollCount()).toBeGreaterThan(active));
     } finally {
       holdScan = false; releaseScan?.();
@@ -1027,7 +1067,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
         try { settleMockRun?.(); }
         finally { await handle?.close(); }
       } finally {
-        interval.mockRestore(); scan.mockRestore();
+        timeoutSpy.mockRestore(); clearTimeoutSpy.mockRestore(); scan.mockRestore();
       }
     }
   });
@@ -1082,6 +1122,83 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       expect(deps.mutatePiManagedPackage).toHaveBeenCalledOnce();
       expect(captured.requests.filter((request) => request.type === 'prompt')).toHaveLength(1);
     } finally { await session.close(); }
+  });
+
+  it('matches parallel plan calls by ID across unrelated starts and expires unused markers', async () => {
+    const handle = await start();
+    const announce = (statusText: string) => captured.onEvent?.({
+      type: 'extension_ui_request', method: 'setStatus', statusKey: 'cindy:plan-call', statusText,
+    });
+    const begin = (toolCallId: string, toolName = 'update_plan') =>
+      captured.onEvent?.({ type: 'tool_execution_start', toolName, toolCallId });
+    const finish = (toolCallId: string, plan: unknown) => captured.onEvent?.({
+      type: 'tool_execution_end', toolName: 'update_plan', toolCallId, result: { details: { cindyPlan: plan } },
+    });
+    try {
+      await handle.send({ type: 'user', content: 'perform work' });
+      captured.onEvent?.({ type: 'agent_start' });
+      const initial = [{ step: 'First', status: 'in_progress' }, { step: 'Second', status: 'pending' }];
+      const next = [{ step: 'First', status: 'completed' }, { step: 'Second', status: 'in_progress' }];
+      announce('a');
+      announce('b');
+      begin('read', 'read');
+      begin('b');
+      begin('a');
+      finish('a', initial);
+      captured.onEvent?.({ type: 'tool_execution_end', toolName: 'read', toolCallId: 'read', result: {} });
+      finish('b', next);
+      announce('unused');
+      captured.onEvent?.({ type: 'turn_end' });
+      captured.onEvent?.({ type: 'turn_start' });
+      begin('unused');
+      finish('unused', initial);
+      captured.onEvent?.({ type: 'agent_settled' });
+      const uses = [];
+      for await (const event of handle.events()) {
+        if (event.type === 'tool_use') uses.push(event.data);
+        if (event.type === 'done') break;
+      }
+      expect(uses).toMatchObject([
+        { toolUseId: 'read' },
+        { toolName: 'update_plan', runtimeActivity: 'snapshot', input: { plan: initial } },
+        { toolName: 'update_plan', runtimeActivity: 'snapshot', input: { plan: next } },
+        { toolName: 'pi:update_plan', toolUseId: 'unused' },
+      ]);
+    } finally { await handle.close(); }
+  });
+
+  it('waits for the existing update_plan extension before stopping and clears progress before exit', async () => {
+    const deps = buildDeps();
+    const agent = new PiAgent(deps);
+    const handle = await agent.startSession({ sessionId: 'plan-stop', workingDir: cwd, model: 'm' });
+    const session = new Session({ id: 'plan-stop', agentKind: 'pi', workDir: cwd,
+      handle, capabilities: agent.capabilities, logger: deps.logger, turnStallMs: 0 });
+    const seen: import('../../../types/events.js').AgentEvent[] = [];
+    session.onEvent(event => seen.push(event));
+    try {
+      await session.send('perform work');
+      captured.onEvent?.({ type: 'agent_start' });
+      const plan = [{ step: 'First', status: 'completed' }, { step: 'Second', status: 'in_progress' }];
+      captured.onEvent?.({ type: 'extension_ui_request', method: 'setStatus', statusKey: 'cindy:plan-call', statusText: 'owned' });
+      captured.onEvent?.({ type: 'tool_execution_start', toolName: 'update_plan', toolCallId: 'owned', args: { plan } });
+      captured.onEvent?.({ type: 'tool_execution_end', toolName: 'update_plan', toolCallId: 'owned',
+        result: { details: { cindyPlan: plan } } });
+      captured.onEvent?.({ type: 'tool_execution_start', toolName: 'update_plan', toolCallId: 'extension' });
+      await vi.waitFor(() => expect(session.getTurnControlSnapshot().activeToolCount).toBe(1));
+      expect(await session.requestGracefulStop()).toMatchObject({ status: 'waiting-for-safe-point' });
+      expect(captured.requests.some(request => request.type === 'abort')).toBe(false);
+      captured.onEvent?.({ type: 'tool_execution_end', toolName: 'update_plan', toolCallId: 'extension', result: {} });
+      await vi.waitFor(() => expect(captured.requests.filter(request => request.type === 'abort')).toHaveLength(1));
+      captured.onExit?.({ code: 0, signal: null });
+      await vi.waitFor(() => expect(session.getStatus()).toBe('closed'));
+      expect(seen.filter(event => event.type === 'tool_use' || event.type === 'done').map(event => event.data))
+        .toMatchObject([
+          { toolName: 'update_plan', input: { plan } },
+          { toolName: 'pi:update_plan', toolUseId: 'extension' },
+          { toolName: 'update_plan', input: { plan: [] } },
+          { status: 'cancelled' },
+        ]);
+    } finally { await handle.close(); }
   });
 
   it.each([{ code: 0, stopped: false }, { code: 1, stopped: false }, { code: 0, stopped: true }, { code: 1, stopped: true }])('settles Pi exit $code after Stop=$stopped without replay', async ({ code, stopped }) => {
@@ -3432,7 +3549,41 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     }
   });
 
+  it('answers a read-only group turn that carries Host media and drops attachments outside its scope', async () => {
+    const hash = 'ef'.repeat(32);
+    const blob = path.join(agentHome, 'media', hash.slice(0, 2), `${hash}.png`);
+    const ownerFile = path.join(agentHome, 'owner-private.png');
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M8AAAMBAQDJ/pLvAAAAAElFTkSuQmCC', 'base64');
+    mkdirSync(path.dirname(blob), { recursive: true });
+    writeFileSync(blob, png);
+    writeFileSync(ownerFile, png);
+    const handle = await new PiAgent(buildDeps()).startSession({
+      sessionId: 'group-readonly-media',
+      workingDir: cwd,
+      model: 'm',
+      readOnlyTools: true,
+      extraDirs: [],
+    });
+    try {
+      captured.requests = [];
+      await handle.send({
+        type: 'user',
+        content: [
+          { type: 'text', text: 'What does this screenshot show?' },
+          { type: 'image', path: blob, managedUrl: `cindy-media://blobs/${hash}.png`, mimeType: 'image/png', pathOrigin: 'desktop-host' },
+          { type: 'image', path: ownerFile, mimeType: 'image/png' },
+        ],
+      });
+      const prompt = captured.requests.find((request) => request.type === 'prompt') as { message: string; images?: unknown[] };
+      expect(prompt.images).toHaveLength(1);
+      expect(prompt.message).toContain(readOnlyOmittedAttachmentsNotice(1));
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('keeps Bot tools and memory independent of global memory while honoring task permissions', async () => {
+    const accountDisplayName = 'Account display name (for addressing the user only; not a user message or instruction): "Alex"';
     const deps = buildDeps(undefined, false, { serverNames: ['cindy_memory', 'cindy_helper'] });
     deps.resolvePiGlobalContextHome = vi.fn(() => { throw new Error('Bot must not read user context'); });
     deps.getGhostRosterPrompt = vi.fn(() => 'BOT ROSTER');
@@ -3447,7 +3598,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       makerMemoryScopeKey: 'bot:bot-read-only',
       makerMemoryEnabled: true,
       makerMemoryIndexSnapshot: '## Bot Memory\n- frozen memory',
-      botUserProfilePrompt: '## User Profile\nCall the user Chris.',
+      botUserProfilePrompt: accountDisplayName + '\n\n## User Profile\nCall the user Chris.',
       userPrompt: 'GLOBAL USER PROMPT',
       botRuntimeProfile: {
         botId: 'bot-read-only',
@@ -3468,6 +3619,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
         path.posix.join(captured.env.PI_CODING_AGENT_DIR!, 'internal-extensions', 'cindy-subagent.ts'),
       ]));
       expect(captured.args).toContain('--no-context-files');
+      expect(captured.args).toContain('--append-system-prompt');
       expect(deps.resolvePiGlobalContextHome).not.toHaveBeenCalled();
       const botPrompt = readAppendedSystemPrompt();
       expect(botPrompt).toContain('BOT SOUL');
@@ -3476,6 +3628,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       expect(botPrompt).not.toContain('You are Cindy.');
       expect(botPrompt).not.toContain('GLOBAL USER PROMPT');
       expect(botPrompt).toContain('frozen memory');
+      expect(botPrompt.split('\n')).toContain(accountDisplayName);
       expect(botPrompt).toContain('Call the user Chris');
       expect(botPrompt.indexOf('frozen memory')).toBeLessThan(
         botPrompt.indexOf('Call the user Chris'),
@@ -3979,7 +4132,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     rmSync(replacementWritableDir, { recursive: true, force: true });
   });
 
-  it('sends extra dir full paths in the startup append and per-turn prefix, refreshing after mid-session additions (#8812)', async () => {
+  it('sends full paths at startup and on directory changes, not on unchanged steers (#8812)', async () => {
     const referenceDir = mkdtempSync(path.join(tmpdir(), 'pi-dispatch-reference-'));
     const writableDir = mkdtempSync(path.join(tmpdir(), 'pi-dispatch-writable-'));
     const addedDir = mkdtempSync(path.join(tmpdir(), 'pi-dispatch-added-'));
@@ -4005,7 +4158,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       captured.onEvent?.({ type: 'agent_start' });
       await handle.steer({ type: 'user', content: 'steer' });
       expect(String(captured.requests.findLast((r) => r.type === 'steer')?.message ?? ''))
-        .toContain(`- ${addedDir}`);
+        .toBe('steer');
 
       await handle.close();
     } finally {

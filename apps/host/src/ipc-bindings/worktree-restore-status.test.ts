@@ -484,6 +484,25 @@ test('local client restores an archived task and its untracked bytes through the
   await assert.rejects(f.restore(id), { code: 'PRECONDITION_FAILED' });
   assert.equal(fs.existsSync(checkout), false);
   assert.deepEqual(fs.readFileSync(journalPath), originalJournal);
+  const emptyDb = path.join(f.profile, 'cindy-unused.db');
+  fs.writeFileSync(emptyDb, '');
+  fs.writeFileSync(emptyDb + '-journal', '');
+  const snapshot = record.snapshot;
+  const checkRefs = () => {
+    assert.equal(f.git('rev-parse', snapshot.ref), snapshot.commit);
+    assert.equal(f.git('rev-parse', 'refs/heads/' + branch), snapshot.head);
+  };
+  await assert.rejects(f.restore(id), { code: 'WORKTREE_REFERENCES_UNVERIFIED' });
+  assert.equal(fs.existsSync(checkout), false);
+  assert.deepEqual(fs.readFileSync(journalPath), originalJournal);
+  checkRefs();
+
+  fs.unlinkSync(emptyDb + '-journal');
+  const occupied = path.join(f.root, 'other-checkout');
+  f.git('worktree', 'add', occupied, branch);
+  assert.deepEqual(await f.restore(id), { ok: false, reason: 'git-error' });
+  checkRefs();
+  f.git('worktree', 'remove', occupied);
   assert.deepEqual(await f.restore(id), { ok: true, snapshotApplied: true });
   assert.deepEqual(fs.readFileSync(path.join(checkout, 'draft16139.txt')), bytes);
   assert.equal(f.git('-C', checkout, 'branch', '--show-current'), branch);
@@ -503,6 +522,8 @@ test('Host preflight holds borrower tasks while a managed directory is being rem
   const { checkWorkDirExists } = createHostWorkingDirectory({
     readBoundWorkingDir: async id => [id === 'live' ? f.live : borrowerDir],
     listActiveSessions: () => [],
+    restoreManagedWorktree: async () => 'retry',
+    ensureAttachedWorktreeReady: async () => ({ status: 'ready' }),
     log: { debug() {}, info() {}, warn() {} },
   });
   for (const [phase, ownerReady, borrowerReady] of [
@@ -545,6 +566,8 @@ test('Host preflight allows sends after branch-only restore with a discarded rec
   const { checkWorkDirExists } = createHostWorkingDirectory({
     readBoundWorkingDir: async () => [worktreeDir],
     listActiveSessions: () => [],
+    restoreManagedWorktree: async () => 'retry',
+    ensureAttachedWorktreeReady: async () => ({ status: 'ready' }),
     log: { debug() {}, info() {}, warn() {} },
   });
   assert.deepEqual(await f.invoke(id), { state: 'restorable', worktreePath: worktreeDir, hasSnapshot: false });
@@ -570,6 +593,8 @@ test('Host preflight holds a session with a historical removed record after anot
   const { checkWorkDirExists } = createHostWorkingDirectory({
     readBoundWorkingDir: async id => [id === 'borrower' ? borrowerDir : f.live],
     listActiveSessions: () => [],
+    restoreManagedWorktree: async () => 'retry',
+    ensureAttachedWorktreeReady: async () => ({ status: 'ready' }),
     log: { debug() {}, info() {}, warn() {} },
   });
   assert.equal(await checkWorkDirExists('live', f.live, 'codex'), true);

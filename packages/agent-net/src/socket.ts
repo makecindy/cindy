@@ -10,7 +10,7 @@ import os from 'node:os';
 import type { KeyObject } from 'node:crypto';
 import { NativeTransport } from './nativeTransport.js';
 import { NodeNativeEngine, loadNodeNativeBinding, type NodeNativeBinding } from './nodeNativeEngine.js';
-import { resolveUdpHost, splitHostPort } from './stun.js';
+import { resolveUdpHost, resolveUdpHosts, splitHostPort } from './stun.js';
 import { createPortMapSession } from './portMap.js';
 
 export interface AgentNetSocketOptions extends Omit<PortableSocketOptions, 'client' | 'bindings'> {
@@ -102,6 +102,17 @@ async function resolveUdpServer(server: string): Promise<string> {
     return address.includes(':') ? `[${address}]:${port}` : `${address}:${port}`;
   } finally { clearTimeout(timer); }
 }
+async function resolveUdpServerCandidates(server: string): Promise<string[]> {
+  const [host, port] = splitHostPort(server);
+  if (!host || !Number.isInteger(port) || port < 1 || port > 65_535) return [server];
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), UDP_SERVER_RESOLVE_TIMEOUT_MS); });
+  try {
+    const addresses = await Promise.race([resolveUdpHosts(host), late]);
+    if (!addresses || addresses.length === 0) return [server];
+    return addresses.map((address) => (address.includes(':') ? `[${address}]:${port}` : `${address}:${port}`));
+  } finally { clearTimeout(timer); }
+}
 const UDP_SERVER_RESOLVE_TIMEOUT_MS = 3_000;
 const rawPrivateKey = (key: KeyObject): string => {
   const raw = key.export({ format: 'jwk' }).d;
@@ -120,7 +131,7 @@ async function createNativeTransport(options: AgentNetSocketOptions, native: Non
   } catch (error) { await engine.destroy(); throw error; }
   const enablePortMap = options.udp !== false && !options.publicCandidatesOnly && options.portMapping !== false;
   return NativeTransport.create(engine, { ...request, stunServers: options.stunServers, relayUdpServer: options.relayUdpServer,
-    udpTraffic: options.udpTraffic, publicCandidatesOnly: options.publicCandidatesOnly, resolveUdpServer, onLog: options.onLog,
+    udpTraffic: options.udpTraffic, publicCandidatesOnly: options.publicCandidatesOnly, resolveUdpServer, resolveUdpServerCandidates, onLog: options.onLog,
     webrtcRuntime: options.webrtcRuntime, webrtcRole: options.webrtcRole,
     ...(enablePortMap ? { createPortMap: createPortMapSession } : {}) },
     interfaceAddresses, true);

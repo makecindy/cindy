@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import path from 'node:path';
+import { existsSync } from 'node:fs';
 import { isPathInsideDirectory, versionDirectoryFor } from '../paths.js';
 import { VersionedDaemonStore } from '../upgrade/versionedStore.js';
 
@@ -41,9 +42,11 @@ export async function superviseDaemon(options: {
       if (!version) throw new Error('REMOTE_DAEMON_NO_ACTIVE_VERSION');
       if (stopping) break;
       const versionDir = versionDirectoryFor(store.paths, version);
+      const runtime = path.join(versionDir, 'native', process.platform === 'win32' ? 'node.exe' : 'node');
+      const node = existsSync(runtime) ? runtime : process.execPath;
       const executable = appBundleExecutable
         ? path.join(versionDir, path.relative(store.paths.currentLink, appBundleExecutable))
-        : process.execPath;
+        : node;
       const args = appBundleExecutable ? [] : [path.join(versionDir, 'daemon.mjs')];
       args.push('start', '--managed', '--root', store.paths.root, '--version', version);
       if (options.synthetic) args.push('--synthetic');
@@ -52,7 +55,7 @@ export async function superviseDaemon(options: {
         child = spawn(executable, args, {
           stdio: 'inherit',
           windowsHide: true,
-          env: { ...process.env, CINDY_REMOTE_DAEMON_NODE: process.execPath },
+          env: { ...process.env, CINDY_REMOTE_DAEMON_NODE: node },
         });
         child.once('error', (error) => {
           process.stderr.write('[cindy-remote-daemon] startup failed: ' + error.message + '\n');

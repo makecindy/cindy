@@ -363,10 +363,13 @@ describe('Shared create project picker', () => {
     );
     const localCreate = goal.indexOf('const newSession = await createSession({');
     const localWorktree = goal.indexOf('await prepareLocalGoalWorktree({', localCreate);
-    const localSetGoal = goal.indexOf('await window.electronAPI.maker.setGoal(', localWorktree);
+    const localGoalRequest = goal.indexOf('const setGoal = () => window.electronAPI.maker.setGoal(', localWorktree);
+    const localSetGoal = goal.indexOf('await setGoal();', localGoalRequest);
     expect(localCreate).toBeGreaterThan(-1);
     expect(localWorktree).toBeGreaterThan(localCreate);
-    expect(localSetGoal).toBeGreaterThan(localWorktree);
+    expect(localGoalRequest).toBeGreaterThan(localWorktree);
+    expect(localSetGoal).toBeGreaterThan(localGoalRequest);
+    expect(goal.indexOf('goalAccepted = true;', localSetGoal)).toBeGreaterThan(localSetGoal);
 
     const remoteWorktree = goal.indexOf("invokeRemote('worktree:create'");
     const remoteClaim = goal.indexOf('createRemoteSessionWithPrecreatedWorktree({', remoteWorktree);
@@ -670,7 +673,7 @@ describe('Shared create project picker', () => {
     );
     expect(action).toContain('if (deviceChanged) {\n          setDlSel(\n');
     expect(action).toContain(
-      '...(deviceChanged || req.workingDir == null ? { extraDirs: [], writableDirs: [] } : {}),',
+      '...(deviceChanged || req.workingDir == null || req.clearExtraDirs ? { extraDirs: [], writableDirs: [] } : {}),',
     );
     expect(action).toContain('if (deviceChanged || workingDirChanged) {');
     expect(action).not.toContain('setWtEnabled(false);');
@@ -964,7 +967,7 @@ describe('Shared create project picker', () => {
 
   it('routes every draft-target transition through the single action', () => {
     const calls = newMakerDraftRouteSource.match(/applyDraftTarget\(\{/g) ?? [];
-    expect(calls.length).toBe(8);
+    expect(calls.length).toBe(11);
     expect(newMakerDraftRouteSource).not.toContain('deviceLinkDeviceId: deviceId,');
     expect(newMakerDraftRouteSource).not.toContain('deviceLinkDeviceId: target.deviceId,');
     expect(newMakerDraftRouteSource).not.toContain('deviceLinkDeviceId: null,');

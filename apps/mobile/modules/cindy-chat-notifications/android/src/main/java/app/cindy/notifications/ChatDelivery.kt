@@ -53,6 +53,15 @@ object ChatDelivery {
     }
     body.optJSONObject("taskActivity")?.let { TaskBadgeDelivery.apply(context, it) }
     if (body.optString("category") == "task-badge") return
+    if (body.optString("category") == "live-activity") {
+      try {
+        Class.forName("app.cindy.agentactivity.AgentActivityDelivery")
+          .getMethod("applyRemote", Context::class.java, String::class.java)
+          .invoke(null, context, body.toString())
+      } catch (_: Exception) {
+      }
+      return
+    }
     if (body.optString("category") == "chat-message") {
       val prefs = context.getSharedPreferences(STORE, Context.MODE_PRIVATE)
       val actor = prefs.getString("actor", "") ?: ""

@@ -60,6 +60,7 @@ const EMPTY_QUERY_SECTIONS: ReadonlyArray<ReadonlySet<AtResourceType>> = [
 export type PaletteAgentKind = 'claude-code' | 'codex' | 'pi';
 
 export interface AtResourceScanContext {
+  requestSource?: string;
   sessionId?: string;
   includeLocalContext?: boolean;
   includeTaskHistory?: boolean;
@@ -309,7 +310,7 @@ export async function scanAtResources(
           agentKind,
           { workingDir, cap, query },
         ]) as Promise<RawWorkspaceScan>)
-      : window.electronAPI.maker.scanAtResources(agentKind, { workingDir, cap, query })
+      : window.electronAPI.maker.scanAtResources(agentKind, { workingDir, cap, query }, context?.requestSource)
     : Promise.resolve(null);
   const contextPromise = includeLocalContext
     ? window.electronAPI.maker.listAtContext({
@@ -452,6 +453,7 @@ export async function scanAtResources(
     : [];
   return {
     success: true,
+    ...(workspaceFailed && res?.error ? { error: res.error } : {}),
     items: [...contextual, ...historicalTasks, ...workspace],
     truncated: !!res?.truncated,
   };

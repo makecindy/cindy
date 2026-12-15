@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { BrowserWindow } from 'electron';
 
+import { getEffectiveAppShortcuts, type AppShortcutCombo } from '../../../shared/appShortcuts';
 import type { VoiceInputShortcut } from '../../../shared/voiceInputData.js';
 import type { GlobalVoiceInputIpcDeps } from '../global.js';
 
@@ -85,6 +86,10 @@ const mocks = vi.hoisted(() => {
   const windowsStop = vi.fn();
   const windowsReleaseActiveTrigger = vi.fn();
   const windowsIsReady = vi.fn();
+  const linuxX11SetShortcut = vi.fn();
+  const linuxX11Stop = vi.fn();
+  const linuxX11ReleaseActiveTrigger = vi.fn();
+  const linuxX11IsReady = vi.fn();
   const quitDisposers: Array<{ name: string; fn: () => void }> = [];
   const onQuit = vi.fn((name: string, fn: () => void) => {
     quitDisposers.push({ name, fn });
@@ -107,6 +112,10 @@ const mocks = vi.hoisted(() => {
     onRestartLimitReached?: () => void;
   } = {};
   const windowsListenerOptions: {
+    onTrigger?: (phase: 'tap' | 'start' | 'end') => void;
+    onRestartLimitReached?: () => void;
+  } = {};
+  const linuxX11ListenerOptions: {
     onTrigger?: (phase: 'tap' | 'start' | 'end') => void;
     onRestartLimitReached?: () => void;
   } = {};
@@ -135,15 +144,87 @@ const mocks = vi.hoisted(() => {
       setFocusable: vi.fn(),
       loadURL: vi.fn(),
       loadFile: vi.fn(),
-      webContents: { id: 200, isDestroyed: vi.fn(() => false), send: vi.fn(), on: vi.fn(), once: vi.fn() },
+      webContents: {
+        id: 200,
+        isDestroyed: vi.fn(() => false),
+        send: vi.fn(),
+        on: vi.fn(),
+        off: vi.fn(),
+        removeListener: vi.fn(),
+        once: vi.fn(),
+      },
     };
     createdOverlayWindows.push(window);
     return window;
   };
   const canOverlayStartDictation = vi.fn(async () => true);
   const voiceInputReadyListeners: Array<() => void> = [];
+  const clipboardState = { text: '' };
+  const clipboardWriteText = vi.fn((text: string) => {
+    clipboardState.text = text;
+  });
+  const clipboardReadText = vi.fn(() => clipboardState.text);
+  const clipboardClear = vi.fn(() => {
+    clipboardState.text = '';
+  });
+  const clipboardAvailableFormats = vi.fn(() => (clipboardState.text ? ['text/plain'] : []));
+  const waylandPortalStart = vi.fn(async () => true);
+  const waylandPortalStop = vi.fn();
+  const waylandPortalClearActive = vi.fn();
+  const waylandClipboardWriteAndVerify = vi.fn<
+    (text: string, options?: { allowElectronFallback?: boolean }) => Promise<import('../waylandClipboard.js').WaylandClipboardWriteResult>
+  >(async () => ({
+    ok: true,
+    verified: true,
+    backend: 'data-control',
+  }));
+  const waylandClipboardCaptureSnapshot = vi.fn<
+    () => Promise<import('../waylandClipboard.js').WaylandSystemClipboardSnapshot>
+  >(async () => ({
+    kind: 'native',
+    content: { text: 'OLD-CLIP' },
+  }));
+  const waylandClipboardRestoreSnapshot = vi.fn<
+    (
+      snapshot: import('../waylandClipboard.js').WaylandSystemClipboardSnapshot,
+      expectedTemporaryText: string,
+    ) => Promise<import('../waylandClipboard.js').WaylandClipboardRestoreOutcome>
+  >(async () => 'restored');
+  const waylandClipboardStopWriter = vi.fn();
+  const waylandCopiedHint = vi.fn(() => true);
+  const waylandPortalHandlers: {
+    onActivated?: (timestamp: number) => void;
+    onDeactivated?: (timestamp: number) => void;
+    onInterrupted?: (reason: string) => void;
+  } = {};
+  const waylandPortalRegister = vi.fn(
+    (
+      id: string,
+      handlers: {
+        onActivated?: (timestamp: number) => void;
+        onDeactivated?: (timestamp: number) => void;
+        onInterrupted?: (reason: string) => void;
+      },
+    ) => {
+      if (id === 'voice-input') {
+        waylandPortalHandlers.onActivated = handlers.onActivated;
+        waylandPortalHandlers.onDeactivated = handlers.onDeactivated;
+        waylandPortalHandlers.onInterrupted = handlers.onInterrupted;
+      }
+      return () => {
+        if (id === 'voice-input') {
+          waylandPortalHandlers.onActivated = undefined;
+          waylandPortalHandlers.onDeactivated = undefined;
+          waylandPortalHandlers.onInterrupted = undefined;
+        }
+      };
+    },
+  );
+  const hyprlandCaptureTarget = vi.fn();
+  const hyprlandPasteVerified = vi.fn();
 
   return {
+    shortcutOverrides: {} as Record<string, AppShortcutCombo | null>,
     handlers,
     onHandlers,
     registeredShortcuts,
@@ -151,6 +232,23 @@ const mocks = vi.hoisted(() => {
     createOverlayWindowMock,
     canOverlayStartDictation,
     voiceInputReadyListeners,
+    clipboardState,
+    clipboardWriteText,
+    clipboardReadText,
+    clipboardClear,
+    clipboardAvailableFormats,
+    waylandPortalStart,
+    waylandPortalStop,
+    waylandPortalClearActive,
+    waylandClipboardWriteAndVerify,
+    waylandClipboardCaptureSnapshot,
+    waylandClipboardRestoreSnapshot,
+    waylandClipboardStopWriter,
+    waylandCopiedHint,
+    waylandPortalRegister,
+    waylandPortalHandlers,
+    hyprlandCaptureTarget,
+    hyprlandPasteVerified,
     focusedWindow,
     recordingEvent,
     mainWindow,
@@ -178,6 +276,10 @@ const mocks = vi.hoisted(() => {
     windowsStop,
     windowsReleaseActiveTrigger,
     windowsIsReady,
+    linuxX11SetShortcut,
+    linuxX11Stop,
+    linuxX11ReleaseActiveTrigger,
+    linuxX11IsReady,
     quitDisposers,
     onQuit,
     assertTrustedAppRenderer,
@@ -186,6 +288,7 @@ const mocks = vi.hoisted(() => {
     ipcDeps,
     listenerOptions,
     windowsListenerOptions,
+    linuxX11ListenerOptions,
     updateSettings,
     getSettings,
     setStoredShortcut,
@@ -194,6 +297,43 @@ const mocks = vi.hoisted(() => {
   };
 });
 
+vi.mock('../../linux-wayland-shortcuts/WaylandGlobalShortcutsService.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../../linux-wayland-shortcuts/WaylandGlobalShortcutsService.js')>();
+  return {
+    ...actual,
+    waylandGlobalShortcutsService: {
+      start: mocks.waylandPortalStart,
+      stop: mocks.waylandPortalStop,
+      clearActiveShortcuts: mocks.waylandPortalClearActive,
+      registerShortcutHandler: mocks.waylandPortalRegister,
+    },
+  };
+});
+
+vi.mock('../linuxHyprlandTextInsertion.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../linuxHyprlandTextInsertion.js')>();
+  return {
+    ...actual,
+    linuxHyprlandTextInsertionClient: {
+      captureTarget: mocks.hyprlandCaptureTarget,
+      pasteVerified: mocks.hyprlandPasteVerified,
+    },
+  };
+});
+
+vi.mock('../waylandCopyHint.js', () => ({
+  showWaylandCopiedToClipboardHint: mocks.waylandCopiedHint,
+}));
+
+vi.mock('../waylandClipboard.js', () => ({
+  waylandVoiceClipboard: {
+    writeAndVerifyText: mocks.waylandClipboardWriteAndVerify,
+    captureSystemSnapshot: mocks.waylandClipboardCaptureSnapshot,
+    restoreSystemSnapshot: mocks.waylandClipboardRestoreSnapshot,
+    stopWriter: mocks.waylandClipboardStopWriter,
+  },
+}));
 vi.mock('electron', () => ({
   app: {
     focus: vi.fn(),
@@ -220,7 +360,19 @@ vi.mock('electron', () => ({
       }),
     },
   ),
-  clipboard: {},
+  clipboard: {
+    writeText: mocks.clipboardWriteText,
+    readText: mocks.clipboardReadText,
+    clear: mocks.clipboardClear,
+    availableFormats: mocks.clipboardAvailableFormats,
+    readHTML: vi.fn(() => ''),
+    readRTF: vi.fn(() => ''),
+    readImage: vi.fn(() => ({ isEmpty: () => true })),
+    readBuffer: vi.fn(() => Buffer.alloc(0)),
+    write: vi.fn((data: { text?: string }) => {
+      if (typeof data?.text === 'string') mocks.clipboardState.text = data.text;
+    }),
+  },
   globalShortcut: {
     register: vi.fn((accelerator: string, callback: () => void) => {
       if (!mocks.registerShortcut(accelerator)) return false;
@@ -310,10 +462,38 @@ vi.mock('../WindowsFunctionKeyShortcutListener.js', () => ({
     }),
 }));
 
+vi.mock('../LinuxX11FunctionKeyShortcutListener.js', () => ({
+  LinuxX11FunctionKeyShortcutListener: vi
+    .fn()
+    .mockImplementation((options: { onTrigger?: (phase: 'tap' | 'start' | 'end') => void }) => {
+      mocks.linuxX11ListenerOptions.onTrigger = options?.onTrigger;
+      mocks.linuxX11ListenerOptions.onRestartLimitReached = (
+        options as { onRestartLimitReached?: () => void }
+      )?.onRestartLimitReached;
+      return {
+        setShortcut: mocks.linuxX11SetShortcut,
+        isReady: mocks.linuxX11IsReady,
+        stop: mocks.linuxX11Stop,
+        releaseActiveTrigger: mocks.linuxX11ReleaseActiveTrigger,
+      };
+    }),
+}));
+
+vi.mock('../../app-shortcuts', () => ({
+  getAppShortcutStore: () => ({
+    getOverrides: () => mocks.shortcutOverrides,
+    getEffectiveMap: (yieldTo: readonly AppShortcutCombo[] = []) => getEffectiveAppShortcuts({}, 'darwin', yieldTo),
+    subscribe: () => () => {},
+  }),
+  isAppShortcutRecordingActive: () => false,
+  subscribeAppShortcutRecording: () => () => {},
+  setGlobalShortcutRegistrationFailures: vi.fn(),
+}));
 vi.mock('../VoiceInputDataStore.js', () => ({
   voiceInputDataStore: {
     updateSettings: mocks.updateSettings,
     getSettings: mocks.getSettings,
+    subscribeShortcut: () => () => {},
   },
 }));
 
@@ -336,6 +516,7 @@ function setPlatform(value: NodeJS.Platform): void {
 describe('voice input global shortcut registration', () => {
   beforeEach(() => {
     vi.resetModules();
+    mocks.shortcutOverrides = {};
     setTimeoutSpy = vi
       .spyOn(globalThis, 'setTimeout')
       .mockImplementation(() => 0 as unknown as ReturnType<typeof setTimeout>);
@@ -370,6 +551,12 @@ describe('voice input global shortcut registration', () => {
     mocks.windowsReleaseActiveTrigger.mockClear();
     mocks.windowsIsReady.mockReset();
     mocks.windowsIsReady.mockReturnValue(true);
+    mocks.linuxX11SetShortcut.mockReset();
+    mocks.linuxX11SetShortcut.mockResolvedValue({ ok: true });
+    mocks.linuxX11Stop.mockClear();
+    mocks.linuxX11ReleaseActiveTrigger.mockClear();
+    mocks.linuxX11IsReady.mockReset();
+    mocks.linuxX11IsReady.mockReturnValue(true);
     mocks.assertTrustedAppRenderer.mockReset();
     mocks.guardTrustedAppRendererIpcOn.mockReset();
     mocks.guardTrustedAppRendererIpcOn.mockReturnValue(true);
@@ -404,6 +591,127 @@ describe('voice input global shortcut registration', () => {
     setPlatform(originalPlatform);
     setTimeoutSpy?.mockRestore();
     setTimeoutSpy = null;
+  });
+
+  it('rejects a retained away key before changing the saved voice key or its registration', async () => {
+    setPlatform('darwin');
+    const { registerGlobalVoiceInputIpc } = await import('../global.js');
+    const { onVoiceShortcutRegistrationChanged } = await import('../shortcutRegistrationEvents');
+    registerGlobalVoiceInputIpc(mocks.ipcDeps);
+    const previous: VoiceInputShortcut = { code: 'KeyL', key: 'l', modifiers: { meta: false, ctrl: true, alt: false, shift: true, fn: false } };
+    const candidate: VoiceInputShortcut = { ...previous, code: 'KeyK', key: 'k' };
+    mocks.setStoredShortcut(previous);
+    await mocks.handlers.get('voice-input:global-shortcut:set')?.({}, previous);
+    const callback = mocks.registeredShortcuts.get('Ctrl+Shift+L');
+    expect(callback).toBeTypeOf('function');
+    mocks.shortcutOverrides = { 'away-guard': { code: 'KeyK', meta: false, ctrl: true, alt: false, shift: true } };
+    mocks.registerShortcut.mockClear();
+    const changed = vi.fn();
+    const unsubscribe = onVoiceShortcutRegistrationChanged(changed);
+    try {
+      expect(await mocks.handlers.get('voice-input:settings:update-shortcut')?.({}, candidate)).toMatchObject({ ok: false });
+      expect(mocks.getSettings().shortcut).toEqual(previous);
+      expect(mocks.updateSettings).not.toHaveBeenCalled();
+      expect(mocks.registerShortcut).not.toHaveBeenCalled();
+      expect(mocks.registeredShortcuts.size).toBe(1);
+      expect(mocks.registeredShortcuts.get('Ctrl+Shift+L')).toBe(callback);
+      expect(changed).not.toHaveBeenCalled();
+    } finally { unsubscribe(); }
+  });
+
+  it('hands the away default to a newly selected voice key before persisting it', async () => {
+    setPlatform('darwin');
+    const { registerGlobalVoiceInputIpc } = await import('../global.js');
+    const { installAwayGuardShortcut } = await import('../../remote-desktop/awayGuardShortcut');
+    registerGlobalVoiceInputIpc(mocks.ipcDeps);
+    mocks.registerShortcut.mockImplementation((key: string) => !mocks.registeredShortcuts.has(key));
+    const activate = vi.fn(async () => {});
+    const { stop: dispose } = installAwayGuardShortcut(() => true, activate);
+    try {
+      const originalCallback = mocks.registeredShortcuts.get('Ctrl+Command+L');
+      expect(originalCallback).toBeTypeOf('function');
+      const shortcut: VoiceInputShortcut = { code: 'KeyL', key: 'l', modifiers: { meta: true, ctrl: true, alt: false, shift: false, fn: false } };
+      mocks.updateSettings.mockImplementation((patch: { shortcut: VoiceInputShortcut | null }) => {
+        mocks.setStoredShortcut(patch.shortcut);
+        return patch;
+      });
+      const update = mocks.handlers.get('voice-input:settings:update-shortcut');
+      const result = await update?.({}, shortcut);
+      expect(result).toEqual({ ok: true, settings: { shortcut } });
+      expect(mocks.getSettings().shortcut).toEqual(shortcut);
+      expect(mocks.registeredShortcuts.get('Ctrl+Command+L')).not.toBe(originalCallback);
+      expect(activate).not.toHaveBeenCalled();
+    } finally { dispose(); }
+  });
+
+  it.each(['registration', 'persistence'] as const)('restores the away binding after a failed voice %s', async (failure) => {
+    setPlatform('darwin');
+    const { registerGlobalVoiceInputIpc } = await import('../global.js');
+    const { installAwayGuardShortcut } = await import('../../remote-desktop/awayGuardShortcut');
+    const { getPendingVoiceShortcutCandidate } = await import('../shortcutRegistrationEvents');
+    registerGlobalVoiceInputIpc(mocks.ipcDeps);
+    mocks.registerShortcut.mockImplementation((key: string) => !mocks.registeredShortcuts.has(key));
+    const activate = vi.fn(async () => {});
+    const { stop: dispose } = installAwayGuardShortcut(() => true, activate);
+    try {
+      const shortcut: VoiceInputShortcut = { code: 'KeyL', key: 'l', modifiers: { meta: true, ctrl: true, alt: false, shift: false, fn: false } };
+      const update = mocks.handlers.get('voice-input:settings:update-shortcut');
+      if (failure === 'registration') {
+        mocks.registerShortcut.mockReturnValueOnce(false);
+        expect(await update?.({}, shortcut)).toMatchObject({ ok: false });
+        expect(mocks.updateSettings).not.toHaveBeenCalled();
+      } else {
+        mocks.updateSettings.mockImplementationOnce(() => { throw new Error('disk full'); });
+        await expect(update?.({}, shortcut)).rejects.toThrow('disk full');
+      }
+      await Promise.resolve();
+      expect(getPendingVoiceShortcutCandidate()).toBeUndefined();
+      expect(mocks.getSettings().shortcut).toBeNull();
+      expect(mocks.registeredShortcuts.has('Ctrl+Command+L')).toBe(true);
+      mocks.registeredShortcuts.get('Ctrl+Command+L')?.();
+      expect(activate).toHaveBeenCalledOnce();
+    } finally { dispose(); }
+  });
+
+  it('restores the original voice key when clearing it cannot be persisted', async () => {
+    setPlatform('darwin');
+    const { registerGlobalVoiceInputIpc } = await import('../global.js');
+    const { installAwayGuardShortcut } = await import('../../remote-desktop/awayGuardShortcut');
+    registerGlobalVoiceInputIpc(mocks.ipcDeps);
+    mocks.registerShortcut.mockImplementation((key: string) => !mocks.registeredShortcuts.has(key));
+    const shortcut: VoiceInputShortcut = { code: 'KeyL', key: 'l', modifiers: { meta: true, ctrl: true, alt: false, shift: false, fn: false } };
+    mocks.setStoredShortcut(shortcut);
+    await mocks.handlers.get('voice-input:global-shortcut:set')?.({}, shortcut);
+    const originalCallback = mocks.registeredShortcuts.get('Ctrl+Command+L');
+    const activate = vi.fn(async () => {});
+    const { stop: dispose } = installAwayGuardShortcut(() => true, activate);
+    try {
+      mocks.updateSettings.mockImplementationOnce(() => { throw new Error('disk full'); });
+      await expect(mocks.handlers.get('voice-input:settings:update-shortcut')?.({}, null)).rejects.toThrow('disk full');
+      await Promise.resolve();
+      expect(mocks.getSettings().shortcut).toEqual(shortcut);
+      expect(mocks.registeredShortcuts.get('Ctrl+Command+L')).toBe(originalCallback);
+      expect(activate).not.toHaveBeenCalled();
+    } finally { dispose(); }
+  });
+
+  it('notifies other shortcuts only after a successful voice registration has released its old key', async () => {
+    setPlatform('darwin');
+    const { registerGlobalVoiceInputIpc } = await import('../global.js');
+    const { onVoiceShortcutRegistrationChanged } = await import('../shortcutRegistrationEvents');
+    registerGlobalVoiceInputIpc(mocks.ipcDeps);
+    const setShortcut = mocks.handlers.get('voice-input:global-shortcut:set');
+    const shortcut: VoiceInputShortcut = { code: 'KeyL', key: 'l', modifiers: { meta: true, ctrl: true, shift: false, alt: false, fn: false } };
+    mocks.setStoredShortcut(shortcut);
+    await setShortcut?.({}, shortcut);
+    expect(mocks.registeredShortcuts.size).toBe(1);
+    const released = vi.fn(() => expect(mocks.registeredShortcuts.size).toBe(0));
+    const unsubscribe = onVoiceShortcutRegistrationChanged(released);
+    try {
+      mocks.setStoredShortcut(null);
+      await setShortcut?.({}, null);
+      expect(released).toHaveBeenCalledTimes(1);
+    } finally { unsubscribe(); }
   });
 
   it('uses the macOS native listener for F16 phases and Electron only to reserve the key', async () => {
@@ -2247,6 +2555,13 @@ describe('voice input global shortcut registration', () => {
     const originalWayland = process.env.WAYLAND_DISPLAY;
     const originalSessionType = process.env.XDG_SESSION_TYPE;
 
+    beforeEach(async () => {
+      const { BrowserWindow } = await import('electron');
+      vi.mocked(BrowserWindow.getFocusedWindow).mockReturnValue(
+        mocks.focusedWindow as unknown as BrowserWindow,
+      );
+    });
+
     afterEach(() => {
       if (originalDisplay === undefined) delete process.env.DISPLAY;
       else process.env.DISPLAY = originalDisplay;
@@ -2298,6 +2613,811 @@ describe('voice input global shortcut registration', () => {
 
       expect(result).toMatchObject({ ok: false, errorCode: 'unavailable' });
       expect(mocks.registeredShortcuts.size).toBe(0);
+    });
+
+    it('uses LinuxX11FunctionKeyShortcutListener with a no-op Electron reservation for bare F-keys on Linux X11', async () => {
+      setPlatform('linux');
+      process.env.DISPLAY = ':0';
+      process.env.XDG_SESSION_TYPE = 'x11';
+      delete process.env.WAYLAND_DISPLAY;
+
+      const f5Shortcut: VoiceInputShortcut = {
+        trigger: 'keyboard',
+        code: 'F5',
+        key: 'F5',
+        modifiers: { meta: false, ctrl: false, alt: false, shift: false, fn: false },
+      };
+
+      const { registerGlobalVoiceInputIpc, releaseActiveGlobalVoiceInputShortcut } =
+        await import('../global.js');
+      registerGlobalVoiceInputIpc(mocks.ipcDeps);
+      mocks.setStoredShortcut(f5Shortcut);
+
+      const result = await mocks.handlers.get('voice-input:global-shortcut:set')?.({}, f5Shortcut);
+      expect(result).toEqual({ ok: true });
+      expect(mocks.registeredShortcuts.has('F5')).toBe(true);
+      expect(mocks.linuxX11SetShortcut).toHaveBeenCalledWith(f5Shortcut);
+
+      mocks.focusedWindow.webContents.send.mockClear();
+      mocks.registeredShortcuts.get('F5')?.();
+      expect(mocks.focusedWindow.webContents.send).not.toHaveBeenCalled();
+
+      mocks.linuxX11ListenerOptions.onTrigger?.('start');
+      expect(mocks.focusedWindow.webContents.send).toHaveBeenCalledWith(
+        'voice-input:global-shortcut-trigger',
+        expect.objectContaining({ id: expect.any(String), phase: 'start' }),
+      );
+
+      releaseActiveGlobalVoiceInputShortcut();
+      expect(mocks.linuxX11ReleaseActiveTrigger).toHaveBeenCalledTimes(1);
+
+      mocks.linuxX11ListenerOptions.onRestartLimitReached?.();
+      expect(mocks.registeredShortcuts.has('F5')).toBe(false);
+    });
+
+    it('unregisters reserved bare F6 and reports sanitized error when Linux X11 helper fails to start', async () => {
+      setPlatform('linux');
+      process.env.DISPLAY = ':0';
+      process.env.XDG_SESSION_TYPE = 'x11';
+      delete process.env.WAYLAND_DISPLAY;
+
+      const f6Shortcut: VoiceInputShortcut = {
+        trigger: 'keyboard',
+        code: 'F6',
+        key: 'F6',
+        modifiers: { meta: false, ctrl: false, alt: false, shift: false, fn: false },
+      };
+
+      mocks.linuxX11SetShortcut.mockResolvedValueOnce({ ok: false, error: '/internal/secret/path ENOENT' });
+      const { registerGlobalVoiceInputIpc } = await import('../global.js');
+      registerGlobalVoiceInputIpc(mocks.ipcDeps);
+      mocks.setStoredShortcut(f6Shortcut);
+
+      const result = await mocks.handlers.get('voice-input:global-shortcut:set')?.({}, f6Shortcut);
+      expect(result).toMatchObject({ ok: false, errorCode: 'failed' });
+      expect((result as { error?: string }).error).not.toContain('/internal/secret/path');
+      expect(mocks.registeredShortcuts.has('F6')).toBe(false);
+    });
+
+    it('clears stale Linux X11 reservation when switching bare F-keys fails and previous restore also fails', async () => {
+      setPlatform('linux');
+      process.env.DISPLAY = ':0';
+      process.env.XDG_SESSION_TYPE = 'x11';
+      delete process.env.WAYLAND_DISPLAY;
+
+      const f5Shortcut: VoiceInputShortcut = {
+        trigger: 'keyboard',
+        code: 'F5',
+        key: 'F5',
+        modifiers: { meta: false, ctrl: false, alt: false, shift: false, fn: false },
+      };
+      const f6Shortcut: VoiceInputShortcut = {
+        trigger: 'keyboard',
+        code: 'F6',
+        key: 'F6',
+        modifiers: { meta: false, ctrl: false, alt: false, shift: false, fn: false },
+      };
+
+      const { registerGlobalVoiceInputIpc } = await import('../global.js');
+      registerGlobalVoiceInputIpc(mocks.ipcDeps);
+      mocks.setStoredShortcut(f5Shortcut);
+      await expect(mocks.handlers.get('voice-input:global-shortcut:set')?.({}, f5Shortcut)).resolves.toEqual({
+        ok: true,
+      });
+      expect(mocks.registeredShortcuts.has('F5')).toBe(true);
+
+      mocks.linuxX11SetShortcut
+        .mockResolvedValueOnce({ ok: false, error: 'f6 start failed' })
+        .mockResolvedValueOnce({ ok: false, error: 'f5 restore failed' });
+      mocks.setStoredShortcut(f6Shortcut);
+      const failed = await mocks.handlers.get('voice-input:global-shortcut:set')?.({}, f6Shortcut);
+      expect(failed).toMatchObject({ ok: false, errorCode: 'failed' });
+      expect(mocks.registeredShortcuts.has('F6')).toBe(false);
+      expect(mocks.registeredShortcuts.has('F5')).toBe(false);
+    });
+
+    it('replaces an active Electron globalShortcut callback with a no-op reservation when Linux X11 listener takes over the same F-key', async () => {
+      setPlatform('linux');
+      process.env.DISPLAY = ':0';
+      process.env.XDG_SESSION_TYPE = 'x11';
+      delete process.env.WAYLAND_DISPLAY;
+
+      const f5Shortcut: VoiceInputShortcut = {
+        trigger: 'keyboard',
+        code: 'F5',
+        key: 'F5',
+        modifiers: { meta: false, ctrl: false, alt: false, shift: false, fn: false },
+      };
+
+      setPlatform('freebsd' as NodeJS.Platform);
+      const { registerGlobalVoiceInputIpc } = await import('../global.js');
+      registerGlobalVoiceInputIpc(mocks.ipcDeps);
+      mocks.setStoredShortcut(f5Shortcut);
+      await expect(mocks.handlers.get('voice-input:global-shortcut:set')?.({}, f5Shortcut)).resolves.toEqual({
+        ok: true,
+      });
+
+      setPlatform('linux');
+      mocks.linuxX11IsReady.mockReturnValue(false);
+      await expect(mocks.handlers.get('voice-input:global-shortcut:set')?.({}, f5Shortcut)).resolves.toEqual({
+        ok: true,
+      });
+      expect(mocks.linuxX11SetShortcut).toHaveBeenCalledWith(f5Shortcut);
+
+      mocks.focusedWindow.webContents.send.mockClear();
+      mocks.registeredShortcuts.get('F5')?.();
+      expect(mocks.focusedWindow.webContents.send).not.toHaveBeenCalled();
+    });
+
+    it('stops Linux X11 listener on combo switch, disable, and quit, and notifies registration listeners on restart-limit abandon', async () => {
+      setPlatform('linux');
+      process.env.DISPLAY = ':0';
+      process.env.XDG_SESSION_TYPE = 'x11';
+      delete process.env.WAYLAND_DISPLAY;
+
+      const f5Shortcut: VoiceInputShortcut = {
+        trigger: 'keyboard',
+        code: 'F5',
+        key: 'F5',
+        modifiers: { meta: false, ctrl: false, alt: false, shift: false, fn: false },
+      };
+
+      const { onVoiceShortcutRegistrationChanged } = await import('../shortcutRegistrationEvents.js');
+      const { registerGlobalVoiceInputIpc } = await import('../global.js');
+      const onChanged = vi.fn();
+      const unsubscribe = onVoiceShortcutRegistrationChanged(onChanged);
+      registerGlobalVoiceInputIpc(mocks.ipcDeps);
+
+      mocks.setStoredShortcut(f5Shortcut);
+      await expect(mocks.handlers.get('voice-input:global-shortcut:set')?.({}, f5Shortcut)).resolves.toEqual({
+        ok: true,
+      });
+
+      onChanged.mockClear();
+      mocks.linuxX11ListenerOptions.onRestartLimitReached?.();
+      expect(mocks.registeredShortcuts.has('F5')).toBe(false);
+      expect(onChanged).toHaveBeenCalledTimes(1);
+
+      await expect(mocks.handlers.get('voice-input:global-shortcut:set')?.({}, f5Shortcut)).resolves.toEqual({
+        ok: true,
+      });
+      mocks.linuxX11Stop.mockClear();
+      mocks.setStoredShortcut(ctrlShiftSpace);
+      await expect(mocks.handlers.get('voice-input:global-shortcut:set')?.({}, ctrlShiftSpace)).resolves.toEqual({
+        ok: true,
+      });
+      expect(mocks.linuxX11Stop).toHaveBeenCalledTimes(1);
+      expect(mocks.registeredShortcuts.has('F5')).toBe(false);
+
+      mocks.setStoredShortcut(f5Shortcut);
+      await expect(mocks.handlers.get('voice-input:global-shortcut:set')?.({}, f5Shortcut)).resolves.toEqual({
+        ok: true,
+      });
+      mocks.linuxX11Stop.mockClear();
+      mocks.setStoredShortcut(null);
+      await expect(mocks.handlers.get('voice-input:global-shortcut:set')?.({}, null)).resolves.toEqual({
+        ok: true,
+      });
+      expect(mocks.linuxX11Stop).toHaveBeenCalledTimes(1);
+
+      mocks.linuxX11Stop.mockClear();
+      mocks.quitDisposers.find((entry) => entry.name === 'voice-input-global-shortcut')?.fn();
+      expect(mocks.linuxX11Stop).toHaveBeenCalledTimes(1);
+      unsubscribe();
+    });
+  });
+
+  describe('Linux Wayland GlobalShortcuts and clipboard fallback', () => {
+    it('wires Wayland GlobalShortcuts Activated/Deactivated signals to hold-to-talk and tap phases', async () => {
+      vi.useFakeTimers();
+      vi.stubEnv('WAYLAND_DISPLAY', 'wayland-0');
+      vi.stubEnv('XDG_SESSION_TYPE', 'wayland');
+      setPlatform('linux');
+      mocks.waylandPortalStart.mockClear();
+      mocks.waylandPortalRegister.mockClear();
+      const { BrowserWindow } = await import('electron');
+      vi.mocked(BrowserWindow.getFocusedWindow).mockReturnValue(
+        mocks.focusedWindow as unknown as BrowserWindow,
+      );
+      try {
+        const { registerGlobalVoiceInputIpc, registerActiveInlineVoiceInputWebContents } = await import('../global.js');
+        registerGlobalVoiceInputIpc(mocks.ipcDeps);
+        registerActiveInlineVoiceInputWebContents(
+          mocks.focusedWindow.webContents as unknown as Parameters<typeof registerActiveInlineVoiceInputWebContents>[0],
+        );
+
+        expect(mocks.waylandPortalStart).toHaveBeenCalledOnce();
+        expect(mocks.waylandPortalStart).toHaveBeenCalledWith(
+          expect.objectContaining({
+            id: 'voice-input',
+            description: expect.any(String),
+            preferredTrigger: 'CTRL+ALT+space',
+          }),
+        );
+        expect(mocks.waylandPortalRegister).toHaveBeenCalledWith(
+          'voice-input',
+          expect.objectContaining({
+            onActivated: expect.any(Function),
+            onDeactivated: expect.any(Function),
+          }),
+        );
+
+        mocks.waylandPortalHandlers.onActivated?.(100);
+        expect(mocks.focusedWindow.webContents.send).toHaveBeenCalledWith(
+          'voice-input:global-shortcut-trigger',
+          expect.objectContaining({ phase: 'start' }),
+        );
+        mocks.focusedWindow.webContents.send.mockClear();
+
+        vi.advanceTimersByTime(500);
+        mocks.waylandPortalHandlers.onDeactivated?.(600);
+        expect(mocks.focusedWindow.webContents.send).toHaveBeenCalledWith(
+          'voice-input:global-shortcut-trigger',
+          expect.objectContaining({ phase: 'end' }),
+        );
+        mocks.focusedWindow.webContents.send.mockClear();
+
+        mocks.waylandPortalHandlers.onActivated?.(700);
+        expect(mocks.focusedWindow.webContents.send).toHaveBeenCalledWith(
+          'voice-input:global-shortcut-trigger',
+          expect.objectContaining({ phase: 'start' }),
+        );
+        mocks.focusedWindow.webContents.send.mockClear();
+
+        vi.advanceTimersByTime(100);
+        mocks.waylandPortalHandlers.onDeactivated?.(800);
+        expect(mocks.focusedWindow.webContents.send).toHaveBeenCalledWith(
+          'voice-input:global-shortcut-trigger',
+          expect.objectContaining({ phase: 'tap' }),
+        );
+      } finally {
+        vi.useRealTimers();
+        vi.unstubAllEnvs();
+      }
+    });
+
+    it('copies recognized text via system Wayland clipboard and distinguishes verified, unverified, and mismatched readback', async () => {
+      vi.stubEnv('WAYLAND_DISPLAY', 'wayland-0');
+      vi.stubEnv('XDG_SESSION_TYPE', 'wayland');
+      vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', 'http://localhost:5173');
+      setPlatform('linux');
+      mocks.clipboardState.text = '你好 Wayland';
+      mocks.clipboardClear.mockClear();
+      mocks.waylandClipboardWriteAndVerify.mockReset();
+      mocks.waylandCopiedHint.mockClear();
+      const { BrowserWindow } = await import('electron');
+      vi.mocked(BrowserWindow.getFocusedWindow).mockReturnValue(null);
+      try {
+        const { registerGlobalVoiceInputIpc } = await import('../global.js');
+        registerGlobalVoiceInputIpc(mocks.ipcDeps);
+        const pasteHandler = mocks.handlers.get('voice-input:global-paste');
+
+        mocks.waylandPortalHandlers.onActivated?.(10);
+        const overlayWindow = mocks.createdOverlayWindows.at(-1) as
+          | { isVisible: ReturnType<typeof vi.fn>; hide: ReturnType<typeof vi.fn> }
+          | undefined;
+        expect(overlayWindow).toBeDefined();
+
+        mocks.waylandClipboardWriteAndVerify.mockResolvedValueOnce({
+          ok: true,
+          verified: true,
+          backend: 'data-control',
+        });
+        overlayWindow!.isVisible.mockReturnValue(true);
+        overlayWindow!.hide.mockClear();
+        const verifiedResult = await pasteHandler?.({}, { text: '你好 Wayland' });
+        expect(verifiedResult).toEqual({ ok: true });
+        expect(mocks.waylandClipboardWriteAndVerify).toHaveBeenLastCalledWith('你好 Wayland');
+        expect(mocks.clipboardClear).not.toHaveBeenCalled();
+        expect(overlayWindow!.hide).toHaveBeenCalled();
+        expect(mocks.waylandCopiedHint).toHaveBeenCalledTimes(1);
+
+        mocks.waylandClipboardWriteAndVerify.mockResolvedValueOnce({
+          ok: true,
+          verified: true,
+          backend: 'wl-copy',
+          dataControlFailureReason: 'data_control_protocol_unavailable',
+        });
+        overlayWindow!.isVisible.mockReturnValue(true);
+        overlayWindow!.hide.mockClear();
+        const wlCopyVerifiedResult = await pasteHandler?.({}, { text: '你好 GNOME 首次复制' });
+        expect(wlCopyVerifiedResult).toEqual({ ok: true });
+        expect(overlayWindow!.hide).toHaveBeenCalled();
+
+        mocks.waylandClipboardWriteAndVerify.mockResolvedValueOnce({
+          ok: true,
+          verified: true,
+          backend: 'electron',
+          dataControlFailureReason: 'data_control_protocol_unavailable',
+        });
+        overlayWindow!.isVisible.mockReturnValue(true);
+        overlayWindow!.hide.mockClear();
+        const electronVerifiedResult = await pasteHandler?.({}, { text: '你好 GNOME 焦点归还' });
+        expect(electronVerifiedResult).toEqual({ ok: true });
+        expect(overlayWindow!.hide).toHaveBeenCalled();
+
+        mocks.waylandClipboardWriteAndVerify.mockResolvedValueOnce({
+          ok: false,
+          verified: false,
+          reason: 'system_readback_mismatch',
+          dataControlFailureReason: 'data_control_protocol_unavailable',
+        });
+        overlayWindow!.isVisible.mockReturnValue(true);
+        overlayWindow!.hide.mockClear();
+        mocks.waylandCopiedHint.mockClear();
+        const mismatchResult = await pasteHandler?.({}, { text: '你好 Wayland' });
+        expect(mismatchResult).toMatchObject({
+          ok: false,
+          errorCode: 'clipboardUnconfirmed',
+        });
+        expect(overlayWindow!.hide).not.toHaveBeenCalled();
+
+        mocks.waylandClipboardWriteAndVerify.mockResolvedValueOnce({
+          ok: true,
+          verified: false,
+          backend: 'electron',
+          reason: 'no_system_verifier',
+        });
+        overlayWindow!.isVisible.mockReturnValue(true);
+        overlayWindow!.hide.mockClear();
+        const unconfirmedResult = await pasteHandler?.({}, { text: '你好 GNOME' });
+        expect(unconfirmedResult).toMatchObject({
+          ok: false,
+          errorCode: 'clipboardUnconfirmed',
+        });
+        expect(overlayWindow!.hide).not.toHaveBeenCalled();
+        expect(mocks.waylandCopiedHint).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllGlobals();
+        vi.unstubAllEnvs();
+      }
+    });
+
+    it('does not hide a newer overlay when an earlier Wayland copy finishes late', async () => {
+      vi.stubEnv('WAYLAND_DISPLAY', 'wayland-0');
+      vi.stubEnv('XDG_SESSION_TYPE', 'wayland');
+      vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', 'http://localhost:5173');
+      setPlatform('linux');
+      mocks.waylandClipboardWriteAndVerify.mockReset();
+      mocks.waylandCopiedHint.mockClear();
+      const { BrowserWindow } = await import('electron');
+      vi.mocked(BrowserWindow.getFocusedWindow).mockReturnValue(null);
+      try {
+        const { registerGlobalVoiceInputIpc } = await import('../global.js');
+        registerGlobalVoiceInputIpc(mocks.ipcDeps);
+        const pasteHandler = mocks.handlers.get('voice-input:global-paste');
+
+        mocks.waylandPortalHandlers.onActivated?.(10);
+        mocks.waylandPortalHandlers.onDeactivated?.(20);
+        const overlayWindow = mocks.createdOverlayWindows.at(-1) as
+          | { isVisible: ReturnType<typeof vi.fn>; hide: ReturnType<typeof vi.fn> }
+          | undefined;
+        expect(overlayWindow).toBeDefined();
+        overlayWindow!.isVisible.mockReturnValue(true);
+
+        let finishWrite!: (value: import('../waylandClipboard.js').WaylandClipboardWriteResult) => void;
+        mocks.waylandClipboardWriteAndVerify.mockImplementationOnce(
+          () => new Promise((resolve) => { finishWrite = resolve; }),
+        );
+        const pending = pasteHandler?.({}, { text: '上一轮的识别结果' });
+        await vi.waitFor(() => expect(mocks.waylandClipboardWriteAndVerify).toHaveBeenCalledOnce());
+
+        await mocks.handlers.get('voice-input:global-overlay-close')?.({}, {});
+        mocks.waylandPortalHandlers.onActivated?.(30);
+        const currentOverlay = mocks.createdOverlayWindows.at(-1) as
+          | { isVisible: ReturnType<typeof vi.fn>; hide: ReturnType<typeof vi.fn> }
+          | undefined;
+        currentOverlay!.isVisible.mockReturnValue(true);
+        currentOverlay!.hide.mockClear();
+
+        finishWrite({ ok: true, verified: true, backend: 'wl-copy' });
+        await expect(pending).resolves.toEqual({ ok: true });
+        expect(currentOverlay!.hide).not.toHaveBeenCalled();
+        expect(mocks.waylandCopiedHint).toHaveBeenCalledTimes(1);
+      } finally {
+        mocks.waylandPortalHandlers.onDeactivated?.(40);
+        vi.unstubAllGlobals();
+        vi.unstubAllEnvs();
+      }
+    });
+
+    it('does not register global Escape shortcut on Linux Wayland and handles Escape only while the voice overlay has focus', async () => {
+      vi.stubEnv('WAYLAND_DISPLAY', 'wayland-0');
+      vi.stubEnv('XDG_SESSION_TYPE', 'wayland');
+      vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', 'http://localhost:5173');
+      setPlatform('linux');
+      const { BrowserWindow } = await import('electron');
+      vi.mocked(BrowserWindow.getFocusedWindow).mockReturnValue(null);
+      try {
+        const { registerGlobalVoiceInputIpc } = await import('../global.js');
+        registerGlobalVoiceInputIpc(mocks.ipcDeps);
+
+        mocks.waylandPortalHandlers.onActivated?.(10);
+        const overlayWindow = mocks.createdOverlayWindows.at(-1) as
+          | {
+            webContents: {
+              id: number;
+              send: ReturnType<typeof vi.fn>;
+              on: ReturnType<typeof vi.fn>;
+              off: ReturnType<typeof vi.fn>;
+              removeListener: ReturnType<typeof vi.fn>;
+            };
+          }
+          | undefined;
+        expect(overlayWindow).toBeDefined();
+
+        mocks.onHandlers.get('voice-input:global-overlay-ready')?.({
+          sender: overlayWindow!.webContents,
+        });
+        expect(mocks.registeredShortcuts.has('Escape')).toBe(false);
+
+        const beforeInputCall = overlayWindow!.webContents.on.mock.calls.find(
+          (call: unknown[]) => call[0] === 'before-input-event',
+        );
+        expect(beforeInputCall).toBeDefined();
+        const beforeInputListener = beforeInputCall![1] as (
+          event: { preventDefault: () => void },
+          input: Record<string, unknown>,
+        ) => void;
+
+        overlayWindow!.webContents.send.mockClear();
+        const preventDefault = vi.fn();
+        beforeInputListener(
+          { preventDefault },
+          {
+            type: 'keyDown',
+            key: 'Escape',
+            isAutoRepeat: false,
+            control: false,
+            alt: false,
+            meta: false,
+            shift: false,
+          },
+        );
+        expect(preventDefault).toHaveBeenCalledOnce();
+        expect(overlayWindow!.webContents.send).toHaveBeenCalledWith(
+          'voice-input:global-overlay-command',
+          { type: 'cancel' },
+        );
+
+        await mocks.handlers.get('voice-input:global-overlay-close')?.({}, {});
+        const removedListener =
+          overlayWindow!.webContents.off.mock.calls.some(
+            (call: unknown[]) => call[0] === 'before-input-event' && call[1] === beforeInputListener,
+          ) ||
+          overlayWindow!.webContents.removeListener.mock.calls.some(
+            (call: unknown[]) => call[0] === 'before-input-event' && call[1] === beforeInputListener,
+          );
+        expect(removedListener).toBe(true);
+
+        mocks.handlers.get('voice-input:global-overlay-show-passive')?.({});
+        expect(mocks.registeredShortcuts.has('Escape')).toBe(false);
+      } finally {
+        vi.unstubAllGlobals();
+        vi.unstubAllEnvs();
+      }
+    });
+
+    it('keeps global Escape shortcut registration for the voice overlay on Linux X11', async () => {
+      vi.stubEnv('DISPLAY', ':0');
+      vi.stubEnv('XDG_SESSION_TYPE', 'x11');
+      vi.stubEnv('WAYLAND_DISPLAY', '');
+      vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', 'http://localhost:5173');
+      setPlatform('linux');
+      const { BrowserWindow } = await import('electron');
+      vi.mocked(BrowserWindow.getFocusedWindow).mockReturnValue(null);
+      try {
+        const { registerGlobalVoiceInputIpc } = await import('../global.js');
+        registerGlobalVoiceInputIpc(mocks.ipcDeps);
+        const combo: VoiceInputShortcut = {
+          trigger: 'keyboard',
+          code: 'Space',
+          key: ' ',
+          modifiers: { meta: false, ctrl: false, alt: true, shift: false, fn: false },
+        };
+        mocks.setStoredShortcut(combo);
+        await mocks.handlers.get('voice-input:global-shortcut:set')?.({}, combo);
+        mocks.registeredShortcuts.get('Alt+Space')?.();
+
+        const overlayWindow = mocks.createdOverlayWindows.at(-1) as
+          | { webContents: { id: number } }
+          | undefined;
+        expect(overlayWindow).toBeDefined();
+        mocks.onHandlers.get('voice-input:global-overlay-ready')?.({
+          sender: overlayWindow!.webContents,
+        });
+        expect(mocks.registeredShortcuts.has('Escape')).toBe(true);
+      } finally {
+        vi.unstubAllGlobals();
+        vi.unstubAllEnvs();
+      }
+    });
+
+    it('ends an active Wayland hold cleanly (phase=end, never tap) when the portal disconnects mid-hold', async () => {
+      vi.useFakeTimers();
+      vi.stubEnv('WAYLAND_DISPLAY', 'wayland-0');
+      vi.stubEnv('XDG_SESSION_TYPE', 'wayland');
+      setPlatform('linux');
+      const { BrowserWindow } = await import('electron');
+      vi.mocked(BrowserWindow.getFocusedWindow).mockReturnValue(
+        mocks.focusedWindow as unknown as BrowserWindow,
+      );
+      try {
+        const { registerGlobalVoiceInputIpc, registerActiveInlineVoiceInputWebContents } = await import('../global.js');
+        registerGlobalVoiceInputIpc(mocks.ipcDeps);
+        registerActiveInlineVoiceInputWebContents(
+          mocks.focusedWindow.webContents as unknown as Parameters<typeof registerActiveInlineVoiceInputWebContents>[0],
+        );
+
+        expect(mocks.waylandPortalHandlers.onInterrupted).toEqual(expect.any(Function));
+        mocks.waylandPortalHandlers.onActivated?.(100);
+        mocks.focusedWindow.webContents.send.mockClear();
+
+        vi.advanceTimersByTime(150);
+        mocks.waylandPortalHandlers.onInterrupted?.('portal-restarted');
+        expect(mocks.focusedWindow.webContents.send).toHaveBeenCalledWith(
+          'voice-input:global-shortcut-trigger',
+          expect.objectContaining({ phase: 'end' }),
+        );
+      } finally {
+        vi.useRealTimers();
+        vi.unstubAllEnvs();
+      }
+    });
+
+    it('ignores repeated Activated signals during GNOME hold-to-talk and recovers on session-closed, suspend/lock, watchdog, and overlay close', async () => {
+      vi.useFakeTimers();
+      vi.stubEnv('WAYLAND_DISPLAY', 'wayland-0');
+      vi.stubEnv('XDG_SESSION_TYPE', 'wayland');
+      setPlatform('linux');
+      mocks.waylandPortalClearActive.mockClear();
+      const { BrowserWindow } = await import('electron');
+      vi.mocked(BrowserWindow.getFocusedWindow).mockReturnValue(
+        mocks.focusedWindow as unknown as BrowserWindow,
+      );
+      try {
+        const {
+          registerGlobalVoiceInputIpc,
+          registerActiveInlineVoiceInputWebContents,
+          releaseActiveGlobalVoiceInputShortcut,
+        } = await import('../global.js');
+        registerGlobalVoiceInputIpc(mocks.ipcDeps);
+        registerActiveInlineVoiceInputWebContents(
+          mocks.focusedWindow.webContents as unknown as Parameters<typeof registerActiveInlineVoiceInputWebContents>[0],
+        );
+
+        mocks.focusedWindow.webContents.send.mockClear();
+        mocks.waylandPortalHandlers.onActivated?.(100);
+        vi.advanceTimersByTime(500);
+        for (let i = 0; i < 12; i += 1) {
+          mocks.waylandPortalHandlers.onActivated?.(600 + i * 30);
+          vi.advanceTimersByTime(30);
+        }
+        mocks.waylandPortalHandlers.onDeactivated?.(1_000);
+        const repeatPhases = mocks.focusedWindow.webContents.send.mock.calls
+          .filter(([channel]) => channel === 'voice-input:global-shortcut-trigger')
+          .map(([, payload]) => (payload as { phase: string }).phase);
+        expect(repeatPhases).toEqual(['start', 'end']);
+
+        mocks.focusedWindow.webContents.send.mockClear();
+        mocks.waylandPortalHandlers.onActivated?.(2_000);
+        vi.advanceTimersByTime(100);
+        mocks.waylandPortalHandlers.onDeactivated?.(2_100);
+        const tapPhases = mocks.focusedWindow.webContents.send.mock.calls
+          .filter(([channel]) => channel === 'voice-input:global-shortcut-trigger')
+          .map(([, payload]) => (payload as { phase: string }).phase);
+        expect(tapPhases).toEqual(['start', 'tap']);
+
+        mocks.focusedWindow.webContents.send.mockClear();
+        mocks.waylandPortalHandlers.onActivated?.(3_000);
+        vi.advanceTimersByTime(200);
+        mocks.waylandPortalHandlers.onInterrupted?.('session-closed');
+        mocks.waylandPortalHandlers.onActivated?.(3_500);
+        const sessionClosePhases = mocks.focusedWindow.webContents.send.mock.calls
+          .filter(([channel]) => channel === 'voice-input:global-shortcut-trigger')
+          .map(([, payload]) => (payload as { phase: string }).phase);
+        expect(sessionClosePhases).toEqual(['start', 'end', 'start']);
+
+        mocks.focusedWindow.webContents.send.mockClear();
+        mocks.waylandPortalClearActive.mockClear();
+        releaseActiveGlobalVoiceInputShortcut();
+        expect(mocks.waylandPortalClearActive).toHaveBeenCalled();
+        expect(mocks.focusedWindow.webContents.send).toHaveBeenCalledWith(
+          'voice-input:global-shortcut-trigger',
+          expect.objectContaining({ phase: 'end' }),
+        );
+        mocks.focusedWindow.webContents.send.mockClear();
+        mocks.waylandPortalHandlers.onActivated?.(4_000);
+        expect(mocks.focusedWindow.webContents.send).toHaveBeenCalledWith(
+          'voice-input:global-shortcut-trigger',
+          expect.objectContaining({ phase: 'start' }),
+        );
+
+        mocks.focusedWindow.webContents.send.mockClear();
+        mocks.waylandPortalClearActive.mockClear();
+        vi.advanceTimersByTime(121_000);
+        expect(mocks.waylandPortalClearActive).toHaveBeenCalled();
+        expect(mocks.focusedWindow.webContents.send).toHaveBeenCalledWith(
+          'voice-input:global-shortcut-trigger',
+          expect.objectContaining({ phase: 'end' }),
+        );
+        mocks.focusedWindow.webContents.send.mockClear();
+
+        mocks.waylandPortalHandlers.onActivated?.(200_000);
+        mocks.focusedWindow.webContents.send.mockClear();
+        const closeOverlay = mocks.handlers.get('voice-input:global-overlay-close');
+        await closeOverlay?.({}, {});
+        mocks.waylandPortalHandlers.onActivated?.(201_000);
+        expect(mocks.focusedWindow.webContents.send).toHaveBeenCalledWith(
+          'voice-input:global-shortcut-trigger',
+          expect.objectContaining({ phase: 'start' }),
+        );
+      } finally {
+        vi.useRealTimers();
+        vi.unstubAllEnvs();
+      }
+    });
+
+    it('auto-pastes on Hyprland only after system clipboard verification, never pastes on mismatch/unverified, and restores via system clipboard', async () => {
+      vi.useFakeTimers();
+      vi.stubEnv('WAYLAND_DISPLAY', 'wayland-1');
+      vi.stubEnv('XDG_SESSION_TYPE', 'wayland');
+      vi.stubEnv('HYPRLAND_INSTANCE_SIGNATURE', 'sig123');
+      setPlatform('linux');
+      mocks.clipboardState.text = '你好 Hyprland';
+      mocks.clipboardWriteText.mockClear();
+      mocks.clipboardClear.mockClear();
+      mocks.hyprlandPasteVerified.mockReset();
+      mocks.waylandClipboardWriteAndVerify.mockReset();
+      mocks.waylandClipboardCaptureSnapshot.mockReset();
+      mocks.waylandClipboardRestoreSnapshot.mockReset();
+      try {
+        const { registerGlobalVoiceInputIpc } = await import('../global.js');
+        registerGlobalVoiceInputIpc(mocks.ipcDeps);
+        const pasteHandler = mocks.handlers.get('voice-input:global-paste');
+
+        mocks.waylandClipboardCaptureSnapshot.mockResolvedValueOnce({
+          kind: 'native',
+          content: { text: 'OLD-CLIP' },
+        });
+        mocks.waylandClipboardWriteAndVerify.mockResolvedValueOnce({
+          ok: true,
+          verified: true,
+          backend: 'data-control',
+        });
+        mocks.hyprlandPasteVerified.mockResolvedValueOnce({
+          ok: true,
+          outcome: 'command_issued',
+          commandIssued: true,
+          shortcut: 'ctrl+v',
+          currentProcessName: 'kwrite',
+        });
+        const okResult = await pasteHandler?.({}, { text: '你好 Hyprland' });
+        expect(okResult).toEqual({ ok: true });
+        expect(mocks.hyprlandPasteVerified).toHaveBeenCalledOnce();
+        expect(mocks.waylandClipboardWriteAndVerify).toHaveBeenCalledWith('你好 Hyprland', {
+          allowElectronFallback: false,
+        });
+        await vi.advanceTimersByTimeAsync(1_300);
+        expect(mocks.waylandClipboardRestoreSnapshot).toHaveBeenCalledWith(
+          { kind: 'native', content: { text: 'OLD-CLIP' } },
+          '你好 Hyprland',
+        );
+
+        mocks.hyprlandPasteVerified.mockReset();
+        mocks.waylandClipboardWriteAndVerify.mockReset();
+        mocks.waylandClipboardCaptureSnapshot.mockResolvedValueOnce({
+          kind: 'native',
+          content: { text: 'OLD-CLIP' },
+        });
+        mocks.waylandClipboardWriteAndVerify
+          .mockResolvedValueOnce({
+            ok: false,
+            verified: false,
+            reason: 'system_readback_mismatch',
+          })
+          .mockResolvedValueOnce({
+            ok: false,
+            verified: false,
+            reason: 'system_readback_mismatch',
+          });
+        const mismatchResult = await pasteHandler?.({}, { text: '你好 Hyprland' });
+        expect(mocks.hyprlandPasteVerified).not.toHaveBeenCalled();
+        expect(mismatchResult).toMatchObject({ ok: false, errorCode: 'clipboardUnconfirmed' });
+
+        mocks.hyprlandPasteVerified.mockReset();
+        mocks.waylandClipboardWriteAndVerify.mockReset();
+        mocks.waylandClipboardCaptureSnapshot.mockResolvedValueOnce({
+          kind: 'unsupported',
+          reason: 'wl_paste_unavailable',
+        });
+        mocks.waylandClipboardWriteAndVerify
+          .mockResolvedValueOnce({
+            ok: true,
+            verified: false,
+            backend: 'data-control',
+            reason: 'no_system_verifier',
+          })
+          .mockResolvedValueOnce({
+            ok: true,
+            verified: false,
+            backend: 'electron',
+            reason: 'no_system_verifier',
+          });
+        const unconfirmedResult = await pasteHandler?.({}, { text: '无系统核对' });
+        expect(mocks.hyprlandPasteVerified).not.toHaveBeenCalled();
+        expect(unconfirmedResult).toMatchObject({ ok: false, errorCode: 'clipboardUnconfirmed' });
+
+        mocks.hyprlandPasteVerified.mockReset();
+        mocks.waylandClipboardWriteAndVerify.mockReset();
+        mocks.waylandClipboardCaptureSnapshot.mockResolvedValueOnce({
+          kind: 'unsupported',
+          reason: 'unsupported_format',
+        });
+        const preservedResult = await pasteHandler?.({}, { text: '剪贴板里是文件' });
+        expect(mocks.waylandClipboardWriteAndVerify).not.toHaveBeenCalled();
+        expect(mocks.hyprlandPasteVerified).not.toHaveBeenCalled();
+        expect(preservedResult).toMatchObject({ ok: false, errorCode: 'unavailable' });
+
+        mocks.hyprlandPasteVerified.mockReset();
+        mocks.waylandClipboardWriteAndVerify.mockReset();
+        mocks.waylandClipboardRestoreSnapshot.mockReset();
+        mocks.waylandClipboardCaptureSnapshot.mockResolvedValueOnce({
+          kind: 'native',
+          content: { text: 'OLD-CLIP-2' },
+        });
+        mocks.waylandClipboardWriteAndVerify
+          .mockResolvedValueOnce({
+            ok: true,
+            verified: true,
+            backend: 'data-control',
+          })
+          .mockResolvedValueOnce({
+            ok: true,
+            verified: true,
+            backend: 'data-control',
+          });
+        mocks.hyprlandPasteVerified.mockResolvedValueOnce({
+          ok: false,
+          outcome: 'failed',
+          reason: 'virtual_keyboard_unavailable',
+          commandIssued: false,
+        });
+        mocks.waylandCopiedHint.mockClear();
+        const fallbackResult = await pasteHandler?.({}, { text: '降级到剪贴板' });
+        expect(fallbackResult).toEqual({ ok: true });
+        expect(mocks.waylandCopiedHint).toHaveBeenCalledTimes(1);
+
+        mocks.hyprlandPasteVerified.mockReset();
+        mocks.waylandClipboardWriteAndVerify.mockReset();
+        mocks.waylandClipboardRestoreSnapshot.mockReset();
+        mocks.waylandClipboardCaptureSnapshot.mockResolvedValueOnce({
+          kind: 'native',
+          content: { text: 'OLD-CLIP-3' },
+        });
+        mocks.waylandClipboardWriteAndVerify.mockResolvedValueOnce({
+          ok: true,
+          verified: true,
+          backend: 'data-control',
+        });
+        mocks.hyprlandPasteVerified.mockResolvedValueOnce({
+          ok: false,
+          outcome: 'target_changed',
+          reason: 'hyprland_target_changed',
+          commandIssued: false,
+        });
+        mocks.waylandCopiedHint.mockClear();
+        const changedResult = await pasteHandler?.({}, { text: '焦点已切走' });
+        expect(changedResult).toMatchObject({ ok: false, errorCode: 'unavailable' });
+        expect(mocks.waylandCopiedHint).not.toHaveBeenCalled();
+        expect(mocks.waylandClipboardRestoreSnapshot).toHaveBeenCalledWith(
+          { kind: 'native', content: { text: 'OLD-CLIP-3' } },
+          '焦点已切走',
+        );
+      } finally {
+        vi.useRealTimers();
+        vi.unstubAllEnvs();
+      }
     });
   });
 });

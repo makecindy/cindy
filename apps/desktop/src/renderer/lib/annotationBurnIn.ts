@@ -249,6 +249,11 @@ async function persistBurnedAttachment(
       mimeType,
       size: blob.size,
       annotated: true,
+      remoteTargetDeviceId: undefined,
+      remoteMediaUrl: undefined,
+      remoteStagedPath: undefined,
+      remoteMaterializedSourceUrl: undefined,
+      remoteMaterializedSourcePath: undefined,
       ...annotationRegions,
       ...(opts?.stripAnnotationMeta
         ? { annotationSourceUrl: undefined, annotationStrokes: undefined }
@@ -264,6 +269,11 @@ async function persistBurnedAttachment(
     mimeType,
     size: blob.size,
     annotated: true,
+    remoteTargetDeviceId: undefined,
+    remoteMediaUrl: undefined,
+    remoteStagedPath: undefined,
+    remoteMaterializedSourceUrl: undefined,
+    remoteMaterializedSourcePath: undefined,
     ...annotationRegions,
   };
 }
@@ -347,6 +357,11 @@ async function privatizeSharedAttachment(
       mimeType: meta.mimeType,
       size: meta.size,
       cacheUrlShared: undefined,
+      remoteTargetDeviceId: undefined,
+      remoteMediaUrl: undefined,
+      remoteStagedPath: undefined,
+      remoteMaterializedSourceUrl: undefined,
+      remoteMaterializedSourcePath: undefined,
     };
   } catch (err) {
     log.warn('privatizing shared attachment failed, sending as-is', {

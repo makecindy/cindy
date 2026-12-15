@@ -3,16 +3,10 @@ import path from 'node:path';
 
 import { isReviewSensitiveCredentialPath } from '@cindy/maker-core';
 
-import { readReviewBranchDiff } from '../git-review/ipc.js';
 import { runGit } from '../git-review/gitRunner.js';
-import { withSessionReviewWorkspace } from '../git-review/scopeResolver.js';
+import { withSessionReviewWorkspace } from '../git-review/scopeResolverCore.js';
 import type { TouchedDir } from '../git-context/sessionDirResolver.js';
-import {
-  loadReviewBranchEvidence,
-  readReviewWorkspaceSnapshot,
-  reviewBranchBaselineIsCurrent,
-  reviewWorkspaceFingerprintIsCurrent,
-} from './reviewEvidence.js';
+import type { ReviewEvidence } from './reviewEvidence.js';
 import { repositoryHasChanges, type ReviewRepositoryEvidence } from './reviewPrompt.js';
 
 const MAX_ADDITIONAL_REPOSITORIES = 4;
@@ -88,6 +82,7 @@ export async function reviewRepositoryChangedSince(
 }
 
 export async function loadAdditionalReviewRepositories(input: {
+  evidence: Pick<ReviewEvidence, 'readReviewWorkspaceSnapshot' | 'loadReviewBranchEvidence'>;
   sourceSessionId: string;
   primaryRoot: string | null;
   touchedDirs: readonly TouchedDir[];
@@ -126,13 +121,10 @@ export async function loadAdditionalReviewRepositories(input: {
     }
     try {
       const repo = await withSessionReviewWorkspace(input.sourceSessionId, candidate.root, async () => {
-        const snapshot = await readReviewWorkspaceSnapshot(input.sourceSessionId);
+        const snapshot = await input.evidence.readReviewWorkspaceSnapshot(input.sourceSessionId);
         const workspace = snapshot?.workspace ?? null;
         if (!snapshot || !workspace || workspace.disabledReason) return null;
-        const branchEvidence = await loadReviewBranchEvidence(
-          input.sourceSessionId,
-          readReviewBranchDiff,
-        );
+        const branchEvidence = await input.evidence.loadReviewBranchEvidence(input.sourceSessionId);
         const loaded: LoadedReviewRepository = {
           root: candidate.root,
           workspace,
@@ -165,11 +157,12 @@ export async function loadAdditionalReviewRepositories(input: {
 export async function additionalReviewRepositoriesAreCurrent(
   sourceSessionId: string,
   repos: readonly LoadedReviewRepository[],
+  evidence: Pick<ReviewEvidence, 'reviewWorkspaceFingerprintIsCurrent' | 'reviewBranchBaselineIsCurrent'>,
 ): Promise<boolean> {
   for (const repo of repos) {
     const current = await withSessionReviewWorkspace(sourceSessionId, repo.root, async () =>
-      (await reviewWorkspaceFingerprintIsCurrent(sourceSessionId, repo.fingerprint)) &&
-      (await reviewBranchBaselineIsCurrent(sourceSessionId, repo.branch)),
+      (await evidence.reviewWorkspaceFingerprintIsCurrent(sourceSessionId, repo.fingerprint)) &&
+      (await evidence.reviewBranchBaselineIsCurrent(sourceSessionId, repo.branch)),
     ).catch(() => false);
     if (!current) return false;
   }

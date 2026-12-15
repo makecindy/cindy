@@ -152,7 +152,7 @@ export type RealtimeVoiceModel = {
 };
 export type RealtimePlaybackPosition = { itemId: string; playedMs: number };
 export type RealtimeVoiceEvent =
-  | { type: 'realtime-audio'; itemId: string }
+  | { type: 'realtime-audio'; itemId: string; sampleRate?: number }
   | { type: 'realtime-interrupt'; throughResponse: number }
   | { type: 'realtime-thinking' }
   | { type: 'realtime-request-rejected' }

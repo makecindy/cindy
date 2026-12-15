@@ -1,6 +1,7 @@
 import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
+import { isCindyPackageFilePath } from '../../../../shared/cindyFile';
 import { OpenInSystemActions } from './OpenInSystemActions';
 import { FileTypeTile } from '@/components/ui/file-type-tile';
 import { basename, formatBytes, formatMtime, joinPath } from './lib/fileMeta';
@@ -27,6 +28,8 @@ export function UnrenderablePlaceholder({
   const { t } = useTranslation();
   const name = basename(relPath);
   const absPath = joinPath(workdir, relPath);
+  const isCindyPackage =
+    isCindyPackageFilePath(relPath) && !oversize && (!remote || Boolean(localCopyPath));
 
   return (
     <div className="flex h-full w-full flex-col items-center justify-center gap-5 px-8">
@@ -45,20 +48,22 @@ export function UnrenderablePlaceholder({
         </div>
         <div className="text-13 text-[var(--cmd-palette-item-meta)]">
           {t(
-            localCopyPath
-              ? 'ccAgent.workdirBrowse.unrenderable.cachedLocally'
-              : oversize
-                ? 'ccAgent.workdirBrowse.unrenderable.remoteOversize'
-                : remote
-                  ? 'ccAgent.workdirBrowse.unrenderable.remoteNotSupported'
-                  : 'ccAgent.workdirBrowse.unrenderable.notSupported',
+            isCindyPackage
+              ? 'cindyFiles.packageReadyHint'
+              : localCopyPath
+                ? 'ccAgent.workdirBrowse.unrenderable.cachedLocally'
+                : oversize
+                  ? 'ccAgent.workdirBrowse.unrenderable.remoteOversize'
+                  : remote
+                    ? 'ccAgent.workdirBrowse.unrenderable.remoteNotSupported'
+                    : 'ccAgent.workdirBrowse.unrenderable.notSupported',
           )}
         </div>
       </div>
       {localCopyPath ? (
-        <OpenInSystemActions absPath={localCopyPath} systemPreview={false} />
+        <OpenInSystemActions absPath={localCopyPath} fileName={relPath} systemPreview={false} />
       ) : (
-        !remote && <OpenInSystemActions absPath={absPath} />
+        !remote && <OpenInSystemActions absPath={absPath} fileName={relPath} />
       )}
     </div>
   );

@@ -1,20 +1,38 @@
-import { useEffect, useState, type ButtonHTMLAttributes, type CSSProperties, type ReactNode } from 'react';
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ButtonHTMLAttributes,
+  type CSSProperties,
+  type ReactNode,
+  type RefObject,
+} from 'react';
 import { ChevronRight } from 'lucide-react';
+import { orderEffortsForDisplay } from '@cindy/model-providers/effort-resolution';
 import { useTranslation } from 'react-i18next';
 
 import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover';
 
 import { EffortSlider } from '@/components/ui/effort-slider';
+import { TrackbarRow } from '@/components/ui/trackbar-row';
 import { SegmentedControl, type SegmentedOption } from '@/components/ui/segmented-control';
 import type { Effort } from '@/lib/userPreferences.types';
 import { cn } from '@/lib/utils';
 import { effortTierColor } from '@/themes/effortTierColors';
 
 import { SpeedIcon } from './SpeedIcon';
+import {
+  useEffortScrubGesture,
+  useEffortScrubPos,
+  type EffortScrubOutcome,
+  type EffortScrubPosChannel,
+  type EffortWriteResult,
+} from './useEffortScrubGesture';
 
 type SpeedValue = boolean | 'ultrafast';
 type SpeedKey = 'standard' | 'fast' | 'ultrafast';
-type WriteResult = void | boolean | Promise<void | boolean>;
+type WriteResult = EffortWriteResult;
 
 export interface EffortQuickMenuSpeed {
   value: SpeedValue;
@@ -40,6 +58,7 @@ export function EffortQuickMenu({
   action = null,
   disabled = false,
   externalDragPos = null,
+  externalDragChannel = null,
   className,
 }: {
   efforts: readonly Effort[];
@@ -56,9 +75,13 @@ export function EffortQuickMenu({
   action?: { label: string; onClick: () => void } | null;
   disabled?: boolean;
   externalDragPos?: number | null;
+  externalDragChannel?: EffortScrubPosChannel | null;
   className?: string;
 }) {
   const { t } = useTranslation();
+  const orderedEfforts = useMemo(() => orderEffortsForDisplay(efforts), [efforts]);
+  const channelDragPos = useEffortScrubPos(externalDragChannel);
+  const resolvedExternalDragPos = externalDragPos ?? channelDragPos;
   const [preview, setPreview] = useState<Effort | null>(null);
   const [pendingEffort, setPendingEffort] = useState<{ base: Effort | null; next: Effort } | null>(null);
   const [pendingSpeed, setPendingSpeed] = useState<{ base: SpeedValue; next: SpeedValue } | null>(null);
@@ -72,8 +95,12 @@ export function EffortQuickMenu({
 
   const shownEffort = pendingEffort && pendingEffort.base === effort ? pendingEffort.next : effort;
   const shownSpeed = pendingSpeed && pendingSpeed.base === speedValue ? pendingSpeed.next : speedValue;
-  const showSlider = efforts.length > 1 && (shownEffort !== null || !!unselectedLabel);
-  const labelEffort = preview ?? shownEffort;
+  const showSlider = orderedEfforts.length > 1 && (shownEffort !== null || !!unselectedLabel);
+  const externalPreview =
+    !disabled && resolvedExternalDragPos !== null && orderedEfforts.length > 0
+      ? orderedEfforts[Math.min(orderedEfforts.length - 1, Math.max(0, Math.round(resolvedExternalDragPos)))] ?? null
+      : null;
+  const labelEffort = preview ?? externalPreview ?? shownEffort;
 
   const settle = <T,>(result: WriteResult, pending: T, clear: (match: (current: T | null) => T | null) => void) => {
     const drop = () => clear((current) => (current === pending ? null : current));
@@ -98,12 +125,12 @@ export function EffortQuickMenu({
     <div data-effort-quick-menu className={cn('flex max-w-full flex-col', className ?? 'w-[244px]')}>
       {showSlider && (
         <div>
-          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-12 leading-[1.333]">
-            <span className="text-[var(--text-tertiary)]">{t('newChat.modelSelector.effortLabel')}</span>
-            {labelEffort ? (
+          <TrackbarRow
+            label={<span className="text-[var(--text-tertiary)]">{t('newChat.modelSelector.effortLabel')}</span>}
+            value={labelEffort ? (
               <span
                 data-effort-quick-value={labelEffort}
-                className="ml-auto flex min-w-0 max-w-full items-center gap-1.5 font-medium text-[var(--text-primary)]"
+                className="flex min-w-0 items-center justify-end gap-1.5 font-medium text-[var(--text-primary)]"
               >
                 <span
                   aria-hidden
@@ -120,7 +147,7 @@ export function EffortQuickMenu({
             ) : unselectedLabel ? (
               <span
                 data-effort-quick-value="custom"
-                className="ml-auto flex min-w-0 max-w-full items-center gap-1.5 font-medium text-[var(--text-secondary)]"
+                className="flex min-w-0 items-center justify-end gap-1.5 font-medium text-[var(--text-secondary)]"
               >
                 <span
                   aria-hidden
@@ -129,26 +156,27 @@ export function EffortQuickMenu({
                 <span className="truncate">{unselectedLabel}</span>
               </span>
             ) : null}
-          </div>
-          <EffortSlider
-            className="mt-0.5 pb-3"
-            stops={efforts}
-            value={shownEffort}
-            recommended={recommended}
-            unselectedLabel={unselectedLabel}
-            canCommitCurrent={canCommitCurrent}
-            labelOf={labelOf}
-            showBubble={false}
-            endLabels="always"
-            externalDragPos={externalDragPos}
-            onPreviewChange={setPreview}
-            onChange={(next) => {
-              const pending = { base: effort, next };
-              if (next !== shownEffort) setPendingEffort(pending);
-              settle(onEffortChange(next), pending, setPendingEffort);
-            }}
-            disabled={disabled}
-          />
+          >
+            <EffortSlider
+              className="mt-0.5 pb-3"
+              stops={orderedEfforts}
+              value={shownEffort}
+              recommended={recommended}
+              unselectedLabel={unselectedLabel}
+              canCommitCurrent={canCommitCurrent}
+              labelOf={labelOf}
+              showBubble={false}
+              endLabels="always"
+              externalDragPos={resolvedExternalDragPos}
+              onPreviewChange={setPreview}
+              onChange={(next) => {
+                const pending = { base: effort, next };
+                if (next !== shownEffort) setPendingEffort(pending);
+                settle(onEffortChange(next), pending, setPendingEffort);
+              }}
+              disabled={disabled}
+            />
+          </TrackbarRow>
           {resetAction && (
             <div className="mt-1 flex items-center justify-end">
               <button
@@ -240,17 +268,31 @@ export function EffortQuickMenuPopover({
   anchor,
   label,
   className,
+  scrubbing = false,
+  scrubbingRef,
   onClose,
   children,
 }: {
   anchor: HTMLElement;
   label: string;
   className?: string | undefined;
+  scrubbing?: boolean;
+  scrubbingRef?: RefObject<boolean>;
   onClose: () => void;
   children: ReactNode;
 }) {
+  const liveScrubbingRef = useRef(scrubbing);
+  liveScrubbingRef.current = scrubbing;
+  const isScrubbingNow = () => Boolean(scrubbingRef?.current || liveScrubbingRef.current);
+
   return (
-    <Popover open onOpenChange={(next) => { if (!next) onClose(); }}>
+    <Popover
+      modal={false}
+      open
+      onOpenChange={(next) => {
+        if (!next && !isScrubbingNow()) onClose();
+      }}
+    >
       <PopoverAnchor virtualRef={{ current: anchor }} />
       <PopoverContent
         side="bottom"
@@ -260,7 +302,14 @@ export function EffortQuickMenuPopover({
         data-row-quick-menu
         aria-label={label}
         className={cn(EFFORT_QUICK_MENU_SURFACE_CLASS, className)}
+        onOpenAutoFocus={(event) => {
+          if (isScrubbingNow()) event.preventDefault();
+        }}
         onInteractOutside={(event) => {
+          if (isScrubbingNow()) {
+            event.preventDefault();
+            return;
+          }
           const node = event.target;
           if (node instanceof Node && anchor.contains(node)) event.preventDefault();
         }}
@@ -275,19 +324,74 @@ export function EffortQuickMenuPopover({
   );
 }
 
+const EMPTY_EFFORTS: readonly Effort[] = [];
+const noopEffortChange = () => {};
+
+export interface RowEffortScrubConfig {
+  efforts: readonly Effort[];
+  effort: Effort | null;
+  recommended?: Effort | null;
+  canCommitCurrent?: boolean;
+  onEffortChange: (effort: Effort) => WriteResult;
+  onScrubStart: (element: HTMLElement, initialPos: number) => void;
+  onScrubMove: (pos: number) => void;
+  onScrubEnd: (outcome: EffortScrubOutcome) => void;
+}
+
+export interface RowQuickConfigRenderState {
+  displayEffort: Effort | null;
+  isScrubbing: boolean;
+}
+
 export function RowQuickConfigButton({
   open,
+  effortScrub,
   className,
   children,
+  disabled,
+  onClick,
+  onPointerDown,
   ...props
-}: { open: boolean } & ButtonHTMLAttributes<HTMLButtonElement>) {
+}: {
+  open: boolean;
+  effortScrub?: RowEffortScrubConfig | null;
+  children: ReactNode | ((state: RowQuickConfigRenderState) => ReactNode);
+} & Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'children'>) {
+  const scrubEnabled = Boolean(effortScrub && effortScrub.efforts.length >= 2 && !disabled);
+  const {
+    isScrubbing,
+    displayEffort,
+    handlePointerDown,
+    consumeSuppressedClick,
+  } = useEffortScrubGesture({
+    efforts: effortScrub?.efforts ?? EMPTY_EFFORTS,
+    effort: effortScrub?.effort ?? null,
+    recommended: effortScrub?.recommended ?? null,
+    canCommitCurrent: effortScrub?.canCommitCurrent ?? false,
+    disabled: !scrubEnabled,
+    onEffortChange: effortScrub?.onEffortChange ?? noopEffortChange,
+    onScrubStart: effortScrub?.onScrubStart,
+    onScrubMove: effortScrub?.onScrubMove,
+    onScrubEnd: effortScrub?.onScrubEnd,
+  });
+
   return (
     <button
       type="button"
       aria-haspopup="dialog"
       aria-expanded={open}
+      disabled={disabled}
       data-row-quick-config
+      data-scrubbing={isScrubbing ? 'true' : undefined}
       {...props}
+      onPointerDown={(event) => {
+        onPointerDown?.(event);
+        if (scrubEnabled) handlePointerDown(event);
+      }}
+      onClick={(event) => {
+        if (consumeSuppressedClick(event)) return;
+        onClick?.(event);
+      }}
       onDoubleClick={(event) => event.stopPropagation()}
       onKeyDown={(event) => event.stopPropagation()}
       className={cn(
@@ -297,7 +401,9 @@ export function RowQuickConfigButton({
         'hover:!bg-[var(--row-quick-config-hover)] hover:!text-[var(--text-primary)]',
         'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
         'disabled:cursor-not-allowed',
-        open && '!bg-[var(--row-quick-config-hover)] !text-[var(--text-primary)]',
+        scrubEnabled && 'touch-pan-y select-none',
+        isScrubbing && 'touch-none cursor-ew-resize',
+        (open || isScrubbing) && '!bg-[var(--row-quick-config-hover)] !text-[var(--text-primary)]',
         className,
       )}
       style={{
@@ -305,7 +411,7 @@ export function RowQuickConfigButton({
         '--row-quick-config-hover': 'color-mix(in srgb, var(--text-primary) 12%, transparent)',
       } as CSSProperties}
     >
-      {children}
+      {typeof children === 'function' ? children({ displayEffort, isScrubbing }) : children}
     </button>
   );
 }

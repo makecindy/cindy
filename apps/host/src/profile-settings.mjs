@@ -5,7 +5,7 @@ import { dataOwnerStorageKey } from '../../desktop/src/main/dataOwnerPath.ts';
 import { withCrossProcessLock } from '../../desktop/src/main/device-link/crossProcessLock.ts';
 import { coerceLayout } from '../../desktop/src/shared/layoutTree.ts';
 import { normalizeAppearanceSettings } from '../../desktop/src/shared/appearanceSettings.ts';
-import { normalizeAppShortcutOverrides } from '../../desktop/src/shared/appShortcuts.ts';
+import { appShortcutOverridesOf, normalizeAppShortcutOverrides } from '../../desktop/src/shared/appShortcuts.ts';
 import { normalizeVoiceInputDataSnapshot } from '../../desktop/src/shared/voiceInputData.ts';
 
 const FILE_NAMES = {
@@ -126,7 +126,7 @@ export function readProfileSettings(input) {
     layout,
     analytics: normalizeAnalytics(analyticsFile.value),
     appShortcuts: {
-      overrides: normalizeAppShortcutOverrides(shortcutsFile.value, platform),
+      overrides: normalizeAppShortcutOverrides(appShortcutOverridesOf(shortcutsFile.value), platform),
       platform,
     },
     sidebar: normalizeSidebar(sidebarFile.value),
@@ -167,13 +167,4 @@ export function writeLayout(input, layout) {
   if (coerced.fallback) throw new Error(`invalid layout: ${coerced.reason ?? 'unknown reason'}`);
   writeJsonAtomic(paths.layout, coerced.layout);
   return coerced.layout;
-}
-
-export function writeAppShortcutOverrides(input, overrides, platform = process.platform) {
-  const paths = profileSettingPaths(input.dataDir, input.ownerId);
-  writeJsonAtomic(paths.shortcuts, overrides ?? {});
-  return {
-    overrides: normalizeAppShortcutOverrides(overrides, platform),
-    platform,
-  };
 }

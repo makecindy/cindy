@@ -1,10 +1,17 @@
 import { useCallback, useEffect, useState } from 'react';
 
+import {
+  AUTO_DIAGNOSTICS_DEFAULT_SOURCES,
+  type AutoDiagnosticsDefaultSource,
+} from '../../shared/logUpload';
+
 export interface LogUploadSettingsState {
   targetConfigured: boolean;
   privacyConsentAccepted: boolean;
   crashAutoUploadEnabled: boolean;
   crashAutoUploadCustomized: boolean;
+  autoDiagnosticsDefaultEnabled: boolean;
+  autoDiagnosticsDefaultSource: AutoDiagnosticsDefaultSource;
   manualUploadAvailable: boolean;
   manualUploadConsentRequired: boolean;
   loading: boolean;
@@ -15,10 +22,18 @@ const INITIAL: LogUploadSettingsState = {
   privacyConsentAccepted: false,
   crashAutoUploadEnabled: false,
   crashAutoUploadCustomized: false,
+  autoDiagnosticsDefaultEnabled: false,
+  autoDiagnosticsDefaultSource: 'stable',
   manualUploadAvailable: false,
   manualUploadConsentRequired: false,
   loading: true,
 };
+
+function normalizeDefaultSource(value: unknown): AutoDiagnosticsDefaultSource {
+  return (AUTO_DIAGNOSTICS_DEFAULT_SOURCES as readonly unknown[]).includes(value)
+    ? (value as AutoDiagnosticsDefaultSource)
+    : 'stable';
+}
 
 function normalize(payload: LogUploadSettingsPayload): LogUploadSettingsState {
   return {
@@ -26,6 +41,8 @@ function normalize(payload: LogUploadSettingsPayload): LogUploadSettingsState {
     privacyConsentAccepted: payload.privacyConsentAccepted === true,
     crashAutoUploadEnabled: payload.crashAutoUploadEnabled === true,
     crashAutoUploadCustomized: payload.crashAutoUploadCustomized === true,
+    autoDiagnosticsDefaultEnabled: payload.autoDiagnosticsDefaultEnabled === true,
+    autoDiagnosticsDefaultSource: normalizeDefaultSource(payload.autoDiagnosticsDefaultSource),
     manualUploadAvailable: payload.manualUploadAvailable === true,
     manualUploadConsentRequired: payload.manualUploadConsentRequired === true,
     loading: false,

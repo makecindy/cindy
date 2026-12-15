@@ -111,6 +111,7 @@ export interface AuthContextValue {
   hasAccountDeletionReceipt: boolean;
   accountDeletionRestored: boolean;
   credentialStoreUnavailable: boolean;
+  recoveringSession: boolean;
   hostUnavailableReason: HostStartFailureReason | null;
   getAccountDeletionAvailability: ReturnType<
     typeof createAuthService
@@ -176,6 +177,7 @@ export function AuthProvider({
   const [hasAccountDeletionReceipt, setHasAccountDeletionReceipt] = useState(false);
   const [accountDeletionRestored, setAccountDeletionRestored] = useState(false);
   const [credentialStoreUnavailable, setCredentialStoreUnavailable] = useState(false);
+  const [recoveringSession, setRecoveringSession] = useState(false);
   const [hostUnavailableReason, setHostUnavailableReason] = useState<HostStartFailureReason | null>(null);
   const [loginState, setLoginState] = useState<DesktopLoginState | null>(null);
   const loginOperationRef = useRef(0);
@@ -342,6 +344,7 @@ export function AuthProvider({
       setHasAccountDeletionReceipt(state.hasAccountDeletionReceipt);
       setAccountDeletionRestored(state.accountDeletionRestored);
       setCredentialStoreUnavailable(state.credentialStoreUnavailable);
+      setRecoveringSession(state.recoveringSession === true);
       setHostUnavailableReason(state.hostUnavailable?.reason ?? null);
       setOwnerBoundaryPending(state.ownerBoundaryPending === true);
       if (!state.ownerBoundaryPending) setIsInitializing(false);
@@ -396,12 +399,14 @@ export function AuthProvider({
         clearWorkersCache();
         setUser(null);
         setCredentialStoreUnavailable(false);
+        setRecoveringSession(false);
         setOwnerBoundaryPending(false);
         setIsInitializing(false);
       });
 
     return () => {
       disposed = true;
+      loginOperationRef.current++;
       unsubscribe();
     };
   }, [applyIncomingState]);
@@ -552,6 +557,9 @@ export function AuthProvider({
     if (operation === loginOperationRef.current) setLoginState(null);
   }, []);
 
+  const nativeLocalMode = !!window.electronAPI && (window.electronAPI.hostConnection?.client === undefined ||
+    window.electronAPI.hostConnection.client === 'desktop');
+
   const enterLocalMode = useCallback(async () => {
     const operation = ++loginOperationRef.current;
     try {
@@ -577,9 +585,21 @@ export function AuthProvider({
   }, [applyIncomingState, runDataOwnerBoundary]);
 
   const exitLocalMode = useCallback(async () => {
-    const state = await runDataOwnerBoundary(() => authServiceRef.current!.exitLocalMode());
+    const delegated = window.electronAPI?.hostClientMode === true;
+    const operation = delegated ? ++loginOperationRef.current : undefined;
+    const generation = activeDataOwnerGenerationRef.current;
+    const service = authServiceRef.current;
+    if (!service || !nativeLocalMode) throw new Error('Native window required');
+    const state = await runDataOwnerBoundary(async () => {
+      const reply = await service.exitLocalMode();
+      if (service !== authServiceRef.current ||
+          (delegated && (operation !== loginOperationRef.current || reply.mode !== 'signed-out' || reply.dataOwnerId !== null || reply.ownerBoundaryPending ||
+          reply.ownerGeneration <= generation || reply.ownerGeneration < activeDataOwnerGenerationRef.current)))
+        throw new Error('Local mode exit was not confirmed');
+      return reply;
+    });
     applyIncomingState(state);
-  }, [applyIncomingState, runDataOwnerBoundary]);
+  }, [applyIncomingState, runDataOwnerBoundary, nativeLocalMode]);
 
   const getAccountDeletionAvailability = useCallback(
     () => authServiceRef.current!.getAccountDeletionAvailability(),
@@ -639,11 +659,12 @@ export function AuthProvider({
       switchAccount,
       beginAddAccount,
       cancelAddAccount,
-      enterLocalMode: window.electronAPI?.hostConnection?.client === 'browser' ? null : enterLocalMode,
+      enterLocalMode: nativeLocalMode ? enterLocalMode : null,
       exitLocalMode,
       hasAccountDeletionReceipt,
       accountDeletionRestored,
       credentialStoreUnavailable,
+      recoveringSession,
       hostUnavailableReason,
       getAccountDeletionAvailability,
       requestAccountDeletionChallenge,
@@ -674,10 +695,12 @@ export function AuthProvider({
       beginAddAccount,
       cancelAddAccount,
       enterLocalMode,
+      nativeLocalMode,
       exitLocalMode,
       hasAccountDeletionReceipt,
       accountDeletionRestored,
       credentialStoreUnavailable,
+      recoveringSession,
       hostUnavailableReason,
       getAccountDeletionAvailability,
       requestAccountDeletionChallenge,

@@ -96,6 +96,9 @@ module.exports = {
         "../desktop/src/renderer/assets/bot-presets/cindy.png",
         "../desktop/resources/legacy-teammate-avatars/dash.png",
         "../desktop/resources/legacy-teammate-avatars/lizi.png",
+        "assets/bot-presets/cindy.webp",
+        "assets/bot-presets/dash.webp",
+        "assets/bot-presets/lizi.webp",
       ].map((filePath) => ({ type: "file", filePath, reasons: ["notification sender portraits"] })),
       {
         type: "dir",

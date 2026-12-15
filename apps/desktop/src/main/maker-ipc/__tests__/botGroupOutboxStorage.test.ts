@@ -408,17 +408,18 @@ it('settlement write failure keeps the head blocked, retries the known result wi
   expect(success).toHaveBeenCalledTimes(1);
 });
 
-it('transport failures retry the original clientId/payload but content refusals do not auto-retry', async () => {
+it.each(['QUOTE_UNAVAILABLE', 'TOPIC_POST_FORBIDDEN'] as const)('transport failures retry the original clientId/payload but %s does not auto-retry', async errorCode => {
   let storage = make(); const sender = windowSender().sender; const row = draft('a');
   await enqueue(storage, sender, row);
   await storage.send(sender, row.input as unknown as BotGroupSendInput, await claim(storage, sender, row), async () => { throw new Error('connection lost'); });
   storage = make();
   const failed = (await command(storage, sender, { action: 'snapshot' })).entries[0]!;
   expect(failed).toMatchObject({ status: 'failed', retryable: true });
-  const refusing = vi.fn<(input: BotGroupSendInput) => Promise<BotGroupSendResult>>(async () => ({ ok: false, errorCode: 'QUOTE_UNAVAILABLE', message: 'gone' }));
+  const refusing = vi.fn<(input: BotGroupSendInput) => Promise<BotGroupSendResult>>(async () => ({ ok: false, errorCode, message: 'refused' }));
   await storage.send(sender, row.input as unknown as BotGroupSendInput, await claim(storage, sender, row), refusing);
   expect(refusing.mock.calls[0]![0]).toEqual(row.input);
-  expect((await command(storage, sender, { action: 'snapshot' })).entries[0]).toMatchObject({ status: 'failed', retryable: false, quote: null });
+  expect((await command(storage, sender, { action: 'snapshot' })).entries[0]).toMatchObject({ status: 'failed', retryable: false });
+  if (errorCode === 'QUOTE_UNAVAILABLE') expect((await command(storage, sender, { action: 'snapshot' })).entries[0]?.quote).toBeNull();
   await expect(claim(storage, sender, row)).rejects.toThrow('NOT_CLAIMABLE');
 });
 

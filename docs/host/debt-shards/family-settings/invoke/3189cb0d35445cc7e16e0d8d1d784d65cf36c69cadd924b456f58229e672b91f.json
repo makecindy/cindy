@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:settings:open-local",
+  "row": "| `maker:settings:open-local` | invoke | W（受信任桌面窗口打开本机设置，不经 Host） | 两次快照都未注册（按需注册或未走到） | 0 | `settingsNavigationIpc.ts` |",
+  "retiredDebt": false
+}

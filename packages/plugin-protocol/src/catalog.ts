@@ -6,6 +6,7 @@ import { PluginProtocolError, isoDate, object, string } from './internal/parse.j
 export interface PluginCatalogCounts {
   all: number; public: number; organization: number; personal: number;
   official?: number; community?: number;
+  organizationAdopted?: number;
 }
 export function pluginCatalogPublisherGroup(scope: VisiblePluginSummary['scope'], kind: string | null | undefined) {
   if (scope !== 'public') return null;
@@ -69,8 +70,15 @@ export function parsePluginCatalogPage(value: unknown, options?: PluginObjectUrl
       throw new PluginProtocolError(`response.counts.${key} 不合法`);
     result[key] = count;
   }
+  const adopted = counts.organizationAdopted;
+  if (adopted !== undefined) {
+    if (typeof adopted !== 'number' || !Number.isSafeInteger(adopted) || adopted < 0)
+      throw new PluginProtocolError('response.counts.organizationAdopted 不合法');
+    result.organizationAdopted = adopted;
+  }
   if (result.all !== result.public + result.organization + result.personal
-    || (result.official ?? 0) + (result.community ?? 0) > result.public)
+    || (result.official ?? 0) + (result.community ?? 0) > result.public
+    || (result.organizationAdopted ?? 0) > result.public)
     throw new PluginProtocolError('response.counts 总数不一致');
   return { ...page, counts: result };
 }

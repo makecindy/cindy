@@ -1,8 +1,9 @@
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import { createOverrideSettingsFile, OverrideSettingsError } from '../maker-host/override-settings-file.js';
-import { isProviderGroupProviderId, withLocalProviderGroupAccounts } from '../../shared/providerGroup.js';
+import { isProviderGroupProviderId, isLocalProviderGroupId, isLocalProviderGroupMemberKey, withLocalProviderGroupAccounts } from '../../shared/providerGroup.js';
 import { captureProviderManagementScope, withProviderGroupMutation } from './managementScope.js';
+import { isPluginGroupProviderId } from '../../shared/pluginGroupIdentity.js';
 import type { ProviderGroupBindingCleanup } from './store.js';
 
 
@@ -50,28 +51,27 @@ const { completeProviderGroupBindingCleanup, listProviderGroupBindingCleanups, r
 
 
 const SESSION_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
-const MEMBER_KEY_PATTERN = /^[A-Za-z0-9_.:-]{1,300}$/;
 const DEVICE_ID_PATTERN = /^[A-Za-z0-9_.-]{1,128}$/; const MAX_PROVIDER_GROUP_BINDINGS = 4000;
 
 function normalizeBinding(raw: unknown, remote: boolean): ProviderGroupBinding | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const value = raw as Record<string, unknown>;
-  if (!isProviderGroupProviderId(value.providerId)) return null;
-  if (typeof value.memberKey !== 'string' || !MEMBER_KEY_PATTERN.test(value.memberKey)) return null;
+  if (!(remote ? isProviderGroupProviderId(value.providerId) : isLocalProviderGroupId(value.providerId))) return null;
+  if (!isLocalProviderGroupMemberKey(value.providerId as string, value.memberKey)) return null;
   const at = typeof value.at === 'number' && Number.isFinite(value.at) && value.at > 0 ? value.at : 0;
-  if (!remote) return { providerId: value.providerId, memberKey: value.memberKey, at };
+  if (!remote) return { providerId: value.providerId as string, memberKey: value.memberKey, at };
   if (typeof value.groupDeviceId !== 'string' || !DEVICE_ID_PATTERN.test(value.groupDeviceId)) return null;
-  return { providerId: value.providerId, memberKey: value.memberKey, groupDeviceId: value.groupDeviceId, at };
+  return { providerId: value.providerId as string, memberKey: value.memberKey, groupDeviceId: value.groupDeviceId, at };
 }
 
 function normalizeRelease(raw: unknown): ProviderGroupRelease | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const value = raw as Record<string, unknown>;
-  if (!isProviderGroupProviderId(value.providerId)) return null;
+  if (!(value.groupDeviceId === undefined ? isLocalProviderGroupId(value.providerId) : isProviderGroupProviderId(value.providerId))) return null;
   const at = typeof value.at === 'number' && Number.isFinite(value.at) && value.at > 0 ? value.at : 0;
-  if (value.groupDeviceId === undefined) return { providerId: value.providerId, at };
+  if (value.groupDeviceId === undefined) return { providerId: value.providerId as string, at };
   if (typeof value.groupDeviceId !== 'string' || !DEVICE_ID_PATTERN.test(value.groupDeviceId)) return null;
-  return { providerId: value.providerId, groupDeviceId: value.groupDeviceId, at };
+  return { providerId: value.providerId as string, groupDeviceId: value.groupDeviceId, at };
 }
 
 function prune<T extends { at: number }>(sessions: Record<string, T>): Record<string, T> {
@@ -162,7 +162,10 @@ function pendingRelease(
   cleanups: Readonly<Record<string, ProviderGroupBindingCleanup>>,
 ): boolean {
   const cleanup = cleanups[binding.providerId];
-  return cleanup !== undefined && (cleanup.keepMemberKeys === null || !cleanup.keepMemberKeys.includes(binding.memberKey));
+  return cleanup !== undefined && (
+    cleanup.keepMemberKeys === null ||
+    (!isPluginGroupProviderId(binding.providerId) && !cleanup.keepMemberKeys.includes(binding.memberKey))
+  );
 }
 
 async function finishPendingCleanups(assertCurrent: () => void, assertWritable?: () => void): Promise<void> {
@@ -211,6 +214,7 @@ async function writeIn(
   sessionId: string,
   binding: ProviderGroupBinding | null,
   assertCurrent: () => void,
+  assertWritable?: () => void,
 ): Promise<void> {
   await target.updateAtomic(({ value }) => {
     assertCurrent();
@@ -225,13 +229,15 @@ async function writeIn(
       return { sessions: prune(sessions), released };
     }
     return { sessions: prune(sessions) };
-  });
+  }, { assertWritable });
 } async function writeProviderGroupBinding(
   sessionId: string,
   binding: { providerId: string; memberKey: string; groupDeviceId?: string | null } | null,
   now: number = Date.now(),
+  assertWritable?: () => void,
 ): Promise<void> {
-  const assertCurrent = captureProviderManagementScope();
+  const owner = captureProviderManagementScope();
+  const assertCurrent = () => { owner(); assertWritable?.(); };
   if (!SESSION_ID_PATTERN.test(sessionId)) throw new Error('Invalid session id');
   const remote = typeof binding?.groupDeviceId === 'string';
   const normalized = binding ? normalizeBinding({ ...binding, at: now }, remote) : null;
@@ -243,12 +249,12 @@ async function writeIn(
     };
     if (remote) assertCurrent();
     else assertLocalBindingWritable();
-    await finishPendingCleanups(assertCurrent);
+    await finishPendingCleanups(assertCurrent, assertWritable);
     assertCurrent();
-    await writeIn(remote ? remoteStore : store, sessionId, normalized, remote ? assertCurrent : assertLocalBindingWritable);
+    await writeIn(remote ? remoteStore : store, sessionId, normalized, remote ? assertCurrent : assertLocalBindingWritable, assertWritable);
     assertCurrent();
     if (remote) {
-      await writeIn(store, sessionId, null, assertCurrent);
+      await writeIn(store, sessionId, null, assertCurrent, assertWritable);
     } else {
       try {
         await remoteStore.commitAtomic((_current, { sessions }) => {
@@ -256,7 +262,7 @@ async function writeIn(
           const remaining = { ...sessions };
           delete remaining[sessionId];
           return Object.keys(remaining).length ? { set: { sessions: remaining } } : { clear: ['sessions'] };
-        }, { assertCurrent, compactIfOversized: true });
+        }, { assertCurrent, assertWritable, compactIfOversized: true });
       } catch (error) {
         assertCurrent();
         throw new ProviderGroupCleanupIncompleteError(sessionId, error);
@@ -272,10 +278,10 @@ async function writeIn(
         const sessions = { ...value.sessions };
         delete sessions[sessionId];
         return { sessions };
-      });
+      }, { assertWritable });
       assertCurrent();
     }
-  });
+  }, { assertWritable });
   assertCurrent();
 } function isProviderGroupReleased(sessionId: string, group: ProviderGroupRef): boolean {
   if (!SESSION_ID_PATTERN.test(sessionId)) return false;
@@ -326,6 +332,7 @@ async function writeReleases(
     assertCurrent();
     const stored = readProviderGroup(providerId);
     const current = stored ? withLocalProviderGroupAccounts(stored, providerId) : null;
+    if (current && isPluginGroupProviderId(providerId)) return;
     if (current && (keepMemberKeys === null || current.members.length !== keepMemberKeys.size
       || current.members.some((member) => !keepMemberKeys.has(member.key)))) return;
     await store.updateAtomic(({ value }) => {

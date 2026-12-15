@@ -7,7 +7,7 @@ import { collectLogsFromDisk } from './log-upload/collectRuntime';
 import type { CollectRequest } from './log-upload/collect';
 import type { CollectResult } from './log-upload/types';
 import { isFatalCrashReason } from './log-upload/crashTriggers';
-import { consumeStartupInterruptedResumeMarker } from './maker-host/startupInterruptedResume.js';
+import { consumeLatchedStartupInterruptedResumeMarkerForRenderer } from './maker-host/startupInterruptedResume.js';
 
 export function createCrashDiagnosisService(deps: {
   reports(): readonly PreviousRunReport[];
@@ -95,6 +95,6 @@ export function initCrashDiagnosisService(): void {
   });
   ipcMain.handle('startup:consume-resume-interrupted-tasks', (event) => {
     assertTrustedAppRendererEvent(event);
-    return consumeStartupInterruptedResumeMarker(app.getPath('userData'));
+    return consumeLatchedStartupInterruptedResumeMarkerForRenderer(app.getPath('userData'));
   });
 }

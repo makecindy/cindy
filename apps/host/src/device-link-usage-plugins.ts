@@ -49,6 +49,7 @@ import {
   finishRemoteGhostComposerList,
   prepareRemoteGhostComposerListRequest,
 } from '../../desktop/src/main/cindy-brain/ghostComposerIpcCore.js';
+import { readGhostComposerOrderHints } from '../../desktop/src/main/cindy-brain/ghostOrderMetadata.js';
 import { listDisabledGhostIdsForWorkdir } from '../../desktop/src/main/cindy-brain/ghostWorkdirPrefs.js';
 import { getDeviceLinkInvokeContext, isDeviceLinkInvoke, type DeviceLinkInvokeContext } from '../../desktop/src/main/device-link/invoke-context.js';
 import type { createInvokeRegistry } from '../../desktop/src/main/device-link/invokeRegistryCore.js';
@@ -167,6 +168,7 @@ export interface HostSubscriptionAccountsPorts {
 }
 
 export interface HostModelCatalogPorts {
+  assertReceivedShareNotRemoved(shareId: string): void;
   locations?(): Promise<{ status: 'complete' | 'degraded'; locations: ControlledModelLocation[] }>;
   retryShareDirectory?(agentDeviceId: string): Promise<{ receivedChangeSequence?: number }>;
   invoke?(deviceId: string, channel: string, args: unknown[], assertOwner: () => void): Promise<InvokeResultPayload>;
@@ -1076,6 +1078,7 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
   } | undefined;
 
   const readControlledCatalog = createControlledModelCatalogReader({
+    assertReceivedShareNotRemoved: args.modelCatalog ? shareId => args.modelCatalog!.assertReceivedShareNotRemoved(shareId) : null,
     assertCaller: () => {
       const caller = getDeviceLinkInvokeContext();
       if (!caller || caller.sharedTask || isScopedPeer(caller.controllerDeviceId)) {
@@ -1146,7 +1149,7 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
     const ghosts = args.composerPlugins ? await args.composerPlugins.listAvailableGhosts() : [];
     assertCurrent();
     const disabledIds = args.composerPlugins?.disabledIds ?? listDisabledGhostIdsForWorkdir;
-    return finishRemoteGhostComposerList(ghosts, request, disabledIds);
+    return finishRemoteGhostComposerList(ghosts, request, disabledIds, readGhostComposerOrderHints(ghosts));
   });
 
   registerPluginListHandler(

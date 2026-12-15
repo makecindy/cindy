@@ -74,12 +74,13 @@ export class DingTalkApiClient {
     await this.getAccessToken();
   }
 
-  async sendText(target: DingTalkOutboundTarget, text: string): Promise<void> {
+  async sendText(target: DingTalkOutboundTarget, text: string, assertCurrent?: () => void): Promise<void> {
     await this.sendReply(
       target,
       { msgtype: "text", text: { content: text } },
       "sampleText",
       { content: text },
+      assertCurrent,
     );
   }
 
@@ -98,8 +99,10 @@ export class DingTalkApiClient {
     webhookBody: Record<string, unknown>,
     msgKey: "sampleText" | "sampleMarkdown",
     params: { content: string } | { title: string; text: string },
+    assertCurrent?: () => void,
   ): Promise<void> {
     if (target.sessionWebhook && this.isWebhookUsable(target)) {
+      assertCurrent?.();
       try {
         await this.postJson(target.sessionWebhook, webhookBody);
         return;
@@ -107,7 +110,9 @@ export class DingTalkApiClient {
       }
     }
 
+    assertCurrent?.();
     const token = await this.getAccessToken();
+    assertCurrent?.();
     const recipient = target.kind === "group"
       ? { openConversationId: target.id }
       : { userIds: [target.id] };

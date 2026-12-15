@@ -1,5 +1,13 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createAuthService, type AuthState } from '../authService';
+
+const route = vi.hoisted(() => ({ navigate: vi.fn(), error: vi.fn(), exitLocalMode: vi.fn() }));
+vi.mock('@/lib/toast', () => ({ toast: { error: route.error } }));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('react-router-dom', () => ({ useNavigate: () => route.navigate }));
+vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ mode: 'local', exitLocalMode: route.exitLocalMode }) }));
 
 vi.mock('@/lib/logger', () => ({
   createLogger: () => ({ info: vi.fn(), error: vi.fn() }),
@@ -18,6 +26,7 @@ const signedOut: AuthState = {
   hasAccountDeletionReceipt: false,
   accountDeletionRestored: false,
   credentialStoreUnavailable: false,
+  recoveringSession: false,
 };
 const local: AuthState = {
   ...signedOut,
@@ -151,6 +160,15 @@ describe('renderer auth service', () => {
     expect(listener.mock.calls[2][0]).toStrictEqual(signedOut);
   });
 
+  it('preserves recoveringSession across normalization', () => {
+    const service = createAuthService();
+    const listener = vi.fn();
+    service.onAuthStateChange(listener);
+    push({ ...signedOut, recoveringSession: true });
+    push(signedOut);
+    expect(listener.mock.calls.map(([state]) => state.recoveringSession)).toEqual([true, false]);
+  });
+
   it('propagates a real initialization failure without inventing an auth snapshot', async () => {
     const service = createAuthService();
     const pending = service.initialize();
@@ -158,4 +176,23 @@ describe('renderer auth service', () => {
     await expect(pending).rejects.toThrow('unavailable');
     expect(service.getSnapshot()).toBeNull();
   });
+});
+
+it('keeps the local page on a refused exit and navigates with returnTo only after the retry succeeds', async () => {
+  const { useSignInToCindy } = await import('../../hooks/useSignInToCindy');
+  const service = createAuthService();
+  const exit = vi.fn().mockRejectedValueOnce(Error('Window retired')).mockRejectedValueOnce(Error('Exit refused')).mockResolvedValueOnce(signedOut);
+  Object.assign(window.electronAPI, { authExitLocal: exit });
+  route.exitLocalMode.mockImplementation(() => service.exitLocalMode());
+  let click!: () => Promise<void>;
+  function SignIn() { click = useSignInToCindy('/plugins'); return null; }
+  renderToStaticMarkup(createElement(SignIn));
+  await expect(click()).rejects.toThrow('Window retired');
+  const notified = new Promise<void>(resolve => { route.error.mockImplementationOnce(resolve); });
+  void click();
+  await notified;
+  expect(route.error.mock.calls).toEqual([['login.errors.AUTH_REQUEST_FAILED'], ['login.errors.AUTH_REQUEST_FAILED']]);
+  expect(route.navigate).not.toHaveBeenCalled();
+  await click();
+  expect(route.navigate.mock.calls).toEqual([['/login', { state: { returnTo: '/plugins' } }]]);
 });

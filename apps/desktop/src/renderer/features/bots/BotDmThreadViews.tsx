@@ -43,6 +43,7 @@ function useRootMessage(rootSessionId: string, rootClientId: string, visible: bo
 
 export type BotDmThreadPanelState =
   | { kind: 'opening' }
+  | { kind: 'unavailable' }
   | { kind: 'ready'; sessionId: string }
   | { kind: 'failed'; message: string };
 
@@ -150,8 +151,10 @@ export function BotDmThreadPanel({ bot, rootSessionId, rootClientId, state, ment
               </div>
             ) : (
               <div role="alert" className="flex shrink-0 flex-col items-center gap-3 px-5 py-6 text-center">
-                <p className="text-13 leading-5 text-[var(--text-secondary)]">{state.message}</p>
-                <Button variant="secondary" size="sm" onClick={onRetry}>{t('bots.retry')}</Button>
+                <p className="text-13 leading-5 text-[var(--text-secondary)]">{state.kind === 'unavailable' ? t('bots.dmThread.clientUnavailable') : state.message}</p>
+                {state.kind === 'failed' && (
+                  <Button variant="secondary" size="sm" onClick={onRetry}>{t('bots.retry')}</Button>
+                )}
               </div>
             )}
           </>

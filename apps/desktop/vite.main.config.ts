@@ -1,6 +1,8 @@
 import fs from 'node:fs';
+import { gzipSync } from 'node:zlib';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { managedHostBuild } from './forge-managed-host';
 import { defineConfig, loadEnv, type Plugin } from 'vite';
 import { desktopClientBuildEnv } from '../../scripts/shared/client-endpoint-build-env.mjs';
 import { cindyRuntimeSourcePlugin } from './cindy-runtime-source';
@@ -19,8 +21,8 @@ function emitMainI18nLocalesPlugin(desktopRoot: string): Plugin {
         const srcPath = path.join(localesRoot, locale, 'common.json');
         this.emitFile({
           type: 'asset',
-          fileName: `i18n-locales/${locale}.json`,
-          source: fs.readFileSync(srcPath, 'utf8'),
+          fileName: `i18n-locales/${locale}.json.gz`,
+          source: gzipSync(fs.readFileSync(srcPath), { level: 9 }),
         });
       }
     },
@@ -79,6 +81,19 @@ function emitMainProviderModelsPlugin(desktopRoot: string): Plugin {
   };
 }
 
+function unzipperOptionalS3Plugin(): Plugin {
+  return {
+    name: 'cindy-unzipper-optional-s3',
+    enforce: 'pre',
+    transform(code, id) {
+      if (!id.replaceAll('\\', '/').endsWith('/unzipper/lib/Open/index.js')) return null;
+      const lazy = code.replace(/\brequire\((['"])@aws-sdk\/client-s3\1\)/g,
+        "require('node:module').createRequire(__filename)('@aws-sdk/client-s3')");
+      return lazy === code ? null : { code: lazy, map: null };
+    },
+  };
+}
+
 const loginFixturesStub = path.resolve(
   configDir,
   '../../packages/auth-client/fixtures/loginScenarios.production-stub.ts',
@@ -101,6 +116,7 @@ export default defineConfig(({ mode }) => {
     plugins: [
       cindyRuntimeSourcePlugin(path.resolve(configDir, '../..'), mode === 'development'),
       zodLocaleSideEffectsPlugin(),
+      unzipperOptionalS3Plugin(),
       emitMainI18nLocalesPlugin(configDir),
       emitMainProviderModelsPlugin(configDir),
     ],
@@ -111,6 +127,8 @@ export default defineConfig(({ mode }) => {
           : [],
     },
     define: {
+      __CINDY_MANAGED_RELEASE__: JSON.stringify(managedHostBuild(process.env.CINDY_FORGE_HANDOVER)?.pin ?? null),
+      'import.meta.env.VITE_CINDY_ORCA_TEAM_MODE': JSON.stringify(readMainEnv('VITE_CINDY_ORCA_TEAM_MODE')),
       'import.meta.env.VITE_CINDY_AUTH_REGION': JSON.stringify(
         readViteEnv('VITE_CINDY_AUTH_REGION'),
       ),
@@ -166,6 +184,9 @@ export default defineConfig(({ mode }) => {
     build: {
       watch:
         mode === 'development' ? { buildDelay: DEV_WATCH_BUILD_DELAY_MS } : undefined,
+      commonjsOptions: {
+        ignore: ['@aws-sdk/client-s3'],
+      },
       rollupOptions: {
         output: {
           manualChunks(id: string) {
@@ -190,7 +211,6 @@ export default defineConfig(({ mode }) => {
           'protobufjs/minimal',
           '@parcel/watcher',
           'sharp',
-          'loudness',
           'ssh2',
           'cpu-features',
           'ssh-config',
@@ -200,6 +220,7 @@ export default defineConfig(({ mode }) => {
           'discord.js',
           'zlib-sync',
           'node-pty',
+          'exceljs',
         ],
         onwarn(warning, defaultHandler) {
           if (
