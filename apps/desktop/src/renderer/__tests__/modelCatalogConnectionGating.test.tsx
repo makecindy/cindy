@@ -12,6 +12,7 @@ import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore'
 import { SharedProviderGroupStatus } from '@/features/provider-share/SharedProviderGroupStatus';
 import {
   evictAllRemoteCapabilities,
+  evictDeviceCapabilities,
   prefetchDeviceCapabilities,
   subscribeDeviceCapabilities,
   useAgentCapabilities,
@@ -294,6 +295,112 @@ afterEach(async () => {
   __resetAvailableAgentsCacheForTest();
   remoteProjectsStore.clear();
   vi.useRealTimers();
+});
+
+describe('mounted catalog recovery without a locations watcher', () => {
+  const pendingAuthorization = '[REMOTE_AGENT_UNAVAILABLE] [SHARED_TASK_RECOVERY_authorization] [SHARED_TASK_STAGE_owner] Shared task recovery failed';
+
+  it('retains only display metadata on an authorization gap and recovers the visible share in place', async () => {
+    vi.useFakeTimers();
+    const h = createDeviceLinkHarness();
+    const key = 'share:a';
+    const hook = await renderHookFixture(() => ({
+      providers: providers.useDeviceProviders(key),
+      caps: useAgentCapabilities('claude-code', key),
+    }));
+    expect(hook.result.current.providers.providers[0]?.id).toBe('direct-a');
+    h.invoke.mockRejectedValueOnce(new Error(pendingAuthorization)).mockRejectedValueOnce(new Error(pendingAuthorization));
+    await act(async () => {
+      providers.evictDeviceProviders(key, { retainDisplaySnapshot: true });
+      evictDeviceCapabilities(key, { retainDisplaySnapshot: true });
+      await Promise.all([providers.prefetchDeviceProviders(key), prefetchDeviceCapabilities(key, ['claude-code'])]);
+    });
+    expect(providers.getCachedDeviceProviders(key)).toBeNull();
+    expect(hook.result.current.providers.error).toBe(pendingAuthorization);
+    expect(hook.result.current.providers.providers[0]?.id).toBe('direct-a');
+    expect(hook.result.current.caps.capabilities?.availableModels[0]?.id).toBe('model-1');
+    h.invoke.mockClear();
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(h.invoke).toHaveBeenCalledTimes(2);
+    expect(hook.result.current.providers.error).toBeNull();
+    expect(hook.result.current.caps.error).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(h.invoke).toHaveBeenCalledTimes(2);
+  });
+
+  it('only retries failed routed reads for the reopened host and coalesces simultaneous network events', async () => {
+    const key = modelCatalogKey('share:a', 'host')!;
+    const h = createDeviceLinkHarness();
+    h.invoke.mockRejectedValueOnce(new Error('[DEVICE_LINK_TIMEOUT] timed out'))
+      .mockRejectedValueOnce(new Error('[DEVICE_LINK_TIMEOUT] timed out'));
+    const hook = await renderHookFixture(() => ({
+      providers: providers.useDeviceProviders(key),
+      caps: useAgentCapabilities('claude-code', key),
+    }));
+    expect(hook.result.current.providers.error).toContain('TIMEOUT');
+    expect(hook.result.current.caps.error).toContain('TIMEOUT');
+    h.invoke.mockClear();
+    await act(async () => { h.emitPeerReopened('other'); });
+    expect(h.invoke).not.toHaveBeenCalled();
+    await act(async () => {
+      h.emitPeerReopened('host');
+      h.emitStatus({ status: 'online' });
+      window.dispatchEvent(new Event('online'));
+    });
+    expect(h.catalogReads()).toHaveLength(2);
+    expect(hook.result.current.providers.providers[0]?.id).toBe('shared-a');
+    expect(hook.result.current.caps.error).toBeNull();
+  });
+
+  it('bounds silent authorization retries and lets a fresh online signal recover after the budget', async () => {
+    vi.useFakeTimers();
+    const h = createDeviceLinkHarness();
+    h.invoke.mockRejectedValue(new Error(pendingAuthorization));
+    const first = await renderHookFixture(() => providers.useDeviceProviders('share:a'));
+    await act(async () => { await vi.advanceTimersByTimeAsync(600_000); });
+    expect(h.invoke).toHaveBeenCalledTimes(6);
+    h.invoke.mockResolvedValue({ providers: [sampleProvider('back')] });
+    await act(async () => { h.emitStatus({ status: 'online' }); });
+    expect(first.result.current.providers[0]?.id).toBe('back');
+    expect(h.invoke).toHaveBeenCalledTimes(7);
+  });
+
+  it.each(['unmount', 'owner', 'retire', 'revoked'] as const)('cancels delayed authorization recovery on %s', async (reason) => {
+    vi.useFakeTimers();
+    const h = createDeviceLinkHarness();
+    h.invoke.mockRejectedValue(new Error(pendingAuthorization));
+    const key = 'share:a';
+    const hook = await renderHookFixture(() => providers.useDeviceProviders(key));
+    expect(hook.result.current.error).toBe(pendingAuthorization);
+    if (reason === 'unmount') await hook.unmount();
+    if (reason === 'owner') setDataOwnerGeneration('owner-2', 2);
+    if (reason === 'retire') act(() => { providers.evictDeviceProviders(key); });
+    if (reason === 'revoked') {
+      h.invoke.mockRejectedValue(new Error('[DEVICE_LINK_ACCESS_REVOKED] revoked after DEVICE_LINK_TIMEOUT'));
+      await act(async () => { window.dispatchEvent(new Event('online')); });
+      expect(hook.result.current.error).toContain('REVOKED');
+    }
+    h.invoke.mockClear();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(600_000);
+      window.dispatchEvent(new Event('online'));
+    });
+    expect(h.invoke).not.toHaveBeenCalled();
+  });
+
+  it('recovers a direct share on network return and stops on a confirmed refusal', async () => {
+    const h = createDeviceLinkHarness();
+    h.invoke.mockRejectedValueOnce(new Error('[DEVICE_LINK_NOT_CONNECTED] sharing unavailable'));
+    const hook = await renderHookFixture(() => providers.useDeviceProviders('share:a'));
+    h.invoke.mockRejectedValueOnce(new Error('[REMOTE_AGENT_SHARE_REMOVED] removed'));
+    await act(async () => { window.dispatchEvent(new Event('online')); });
+    expect(hook.result.current.error).toContain('SHARE_REMOVED');
+    await act(async () => {
+      h.emitStatus({ status: 'online' });
+      window.dispatchEvent(new Event('focus'));
+    });
+    expect(h.invoke).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('controlled model locations connection gating and recovery', () => {

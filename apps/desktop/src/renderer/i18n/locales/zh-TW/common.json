@@ -15422,6 +15422,41 @@
           "always": "全回應"
         }
       },
+      "plugin": {
+        "disabled": "插件已停用",
+        "uninstalled": "插件已解除安裝",
+        "settings": "插件設定",
+        "find": "尋找插件",
+        "removeDescription": "這會中斷插件與 {{name}} 的連線。現有對話記錄會保留。",
+        "platforms": "插件平台",
+        "privateChatConfigured": "已開啟私聊授權",
+        "privateChatUnconfigured": "未開啟私聊授權",
+        "bind": {
+          "action": "連線",
+          "title": "將{{platform}}連線至 {{name}}？",
+          "description": "連線後，插件可將外部訊息轉給 {{name}}，並在原對話中回覆。",
+          "privateAccess": "選填。只填寫你自己的私聊，讓 {{name}} 在這段對話中使用個人記憶和這台裝置的功能。其他私聊與群組對話仍受限。",
+          "senderLabel": "你的帳號 ID",
+          "senderPlaceholder": "在插件設定頁查看的個人帳號 ID",
+          "routeLabel": "私聊對話識別碼",
+          "routePlaceholder": "從插件設定頁複製的私聊識別碼",
+          "pairRequired": "請同時填寫或清除這兩項。",
+          "invalid": "請檢查帳號 ID 和私聊對話識別碼的格式。",
+          "failed": "無法連線至{{platform}}。",
+          "unavailable": "此插件已無法連線。",
+          "openSettings": "開啟插件設定",
+          "candidatesLabel": "選擇要授權的私聊",
+          "noPrivateAccess": "暫不開啟私聊授權",
+          "manualToggle": "手動填寫",
+          "hideManualToggle": "收合手動填寫"
+        },
+        "edit": {
+          "title": "編輯 {{platform}} 連線",
+          "description": "將兩欄留空即可取消私聊授權。",
+          "action": "儲存",
+          "failed": "無法儲存 {{platform}} 的設定。"
+        }
+      },
       "lanes": {
         "title": "{{platform}}任務",
         "expand": "展開{{platform}}任務",
@@ -24390,6 +24425,7 @@
       "submitDeviceOffline": "{{name}} 已離線",
       "submitDeviceNeedsUpdate": "{{name}} 需要更新",
       "lead": "Lead · {{name}}",
+      "chooseRole": "請選擇角色",
       "changeRole": "變更 {{name}} 的角色",
       "start_one": "開啟協同 · {{count}} 人",
       "start_other": "開啟協同 · {{count}} 人",
@@ -24442,6 +24478,7 @@
         "cancel": "取消"
       },
       "addRole": "新增角色",
+      "useCustomRole": "使用此角色",
       "moreSettings": "更多設定",
       "executionDeviceLabel": "執行裝置",
       "thisComputer": "本機",
@@ -24516,6 +24553,7 @@
       "deviceUnreachable": "暫時無法取得狀態",
       "unknownDevice": "另一台電腦",
       "archiveRemoteWorkerConfirmDesc": "它會從這個協同裡移除，並停止 {{device}} 上正在進行的這一輪。{{device}} 上的任務、記錄和檔案都會保留，標註「協同已結束」，可以在那台繼續查看。",
+      "archiveRemoteOwnedWorktreeConfirmDesc": "它會從這個協同裡移除，並停止 {{device}} 上正在進行的這一輪。worktree 中尚未提交的變更會先儲存為快照，再回收目錄。之後可以在 {{device}} 上將它作為一般任務復原。",
       "editWorkerAria": "編輯 Worker {{name}}"
     },
     "split": {
@@ -25196,7 +25234,8 @@
     },
     "providers": {
       "alipay": "支付寶",
-      "stripe": "Stripe"
+      "stripe": "Stripe",
+      "wechat_pay": "微信支付"
     },
     "currentSubscription": {
       "title": "當前訂閱",
@@ -27694,6 +27733,7 @@
       "poolCreditsNote": "帳號群組依群組內的規則使用 credits，無法在這裡單獨設定",
       "useSource": "讓這個路由使用 {{name}}",
       "sourceOffAlignmentHint": "關閉後，新任務不再使用。使用中的任務會等到套用對齊才換；來源無法使用時仍會自動切換。",
+      "sourceOffAlignmentManualHint": "關閉後，新任務不再使用這個來源。只要來源仍可用，現有任務就會繼續使用，直到你套用對齊。",
       "sourceOffHint": "關掉後，新任務不再用它；正在用它的任務不會被打斷，從下一則訊息起自動換到別的來源。",
       "sourceOffHintNoAlternative": "現在沒有別的來源能接替它。關掉後，正在用它的任務會先繼續用它，等有別的來源可用了再自動換走；新任務會用你原來選的模型。",
       "try": {

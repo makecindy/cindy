@@ -111,6 +111,35 @@ describe('cloud model settings', () => {
     expect(screen.getByTestId('subagent')).toBeTruthy();
   });
 
+  it.each([
+    ['route:gone', 'route:kept', 'cat:provider-a:codex:model-a'],
+    ['route:kept', 'cat:provider-a:codex:model-a', 'route:gone'],
+  ])('keeps read-only auxiliary slots in order with %s first', (...models) => {
+    const labels = new Map([
+      ['route:kept', 'Kept route'],
+      ['cat:provider-a:codex:model-a', 'Model A'],
+    ]);
+    const choices = { models: Array.from(labels, ([value, label]) => ({ value, label })) };
+    const { container } = render(
+      <CloudAuxiliarySettings state={state('auxiliaryModel', { models }, { choices })} disabled={false} attempt={undefined} />,
+    );
+    expect(screen.getByText('projectSettings.readAccess')).toBeTruthy();
+    expect(container.textContent).not.toContain('route:');
+    const slots = ['preferred', 'fallback1', 'fallback2'];
+    models.forEach((id, index) => {
+      const value = labels.get(id) ?? 'modelGroups.title · settings.auxiliaryModels.unavailable';
+      expect(container.textContent).toContain(`settings.auxiliaryModels.${slots[index]}.label${value}`);
+    });
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  it('shows the automatic chain when no auxiliary slots are saved', () => {
+    render(<CloudAuxiliarySettings state={state('auxiliaryModel', { models: [] })} disabled={false} attempt={undefined} />);
+    expect(screen.getByText('settings.auxiliaryModels.automatic')).toBeTruthy();
+    expect(screen.getByText(/settings.auxiliaryModels.chain.cindyDeepseekV4Flash/)).toBeTruthy();
+    expect(screen.queryByText('settings.auxiliaryModels.preferred.label')).toBeNull();
+  });
+
   it('offers target auxiliary pins, keeps missing saved pins visible and clears to automatic', async () => {
     const attempt = vi.fn(async () => true);
     const offered = 'cat:provider-a:codex:model-a';
@@ -118,8 +147,11 @@ describe('cloud model settings', () => {
       <CloudAuxiliarySettings
         state={state(
           'auxiliaryModel',
-          { models: [offered, 'cat:gone:pi:model-b'] },
-          { choices: { models: [{ value: offered, label: 'Codex · Model A · Provider A' }] } },
+          { models: [offered, 'cat:gone:pi:model-b', 'route:gone'] },
+          { choices: { models: [
+            { value: offered, label: 'Codex · Model A · Provider A' },
+            { value: 'route:kept', label: 'Kept · route' },
+          ] } },
         )}
         disabled={false}
         attempt={attempt}
@@ -129,7 +161,9 @@ describe('cloud model settings', () => {
     expect(props.signInHint).toBe(false);
     expect(props.options).toMatchObject([
       { id: offered, group: 'Provider A', modelName: 'Model A', agentKind: 'codex', providerId: 'provider-a', available: true },
+      { id: 'route:kept', modelName: 'Kept · route', available: true },
       { id: 'cat:gone:pi:model-b', providerId: 'gone', available: false },
+      { id: 'route:gone', modelName: 'modelGroups.title · settings.auxiliaryModels.unavailable', available: false },
     ]);
     await act(async () => props.setDrafting(true));
     props = last(views.auxiliary);

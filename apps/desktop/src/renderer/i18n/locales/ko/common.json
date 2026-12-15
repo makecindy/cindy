@@ -15431,6 +15431,41 @@
           "always": "항상"
         }
       },
+      "plugin": {
+        "disabled": "플러그인 비활성화됨",
+        "uninstalled": "플러그인 제거됨",
+        "settings": "플러그인 설정",
+        "find": "플러그인 찾기",
+        "removeDescription": "플러그인과 {{name}}의 연결을 끊습니다. 기존 대화 기록은 유지됩니다.",
+        "platforms": "플러그인 플랫폼",
+        "privateChatConfigured": "개인 대화 권한 켜짐",
+        "privateChatUnconfigured": "개인 대화 권한 꺼짐",
+        "bind": {
+          "action": "연결",
+          "title": "{{platform}}을(를) {{name}}에 연결할까요?",
+          "description": "연결하면 플러그인이 {{name}}에게 메시지를 전달하고 원래 대화에서 답장할 수 있습니다.",
+          "privateAccess": "선택 사항입니다. 본인의 개인 대화 정보만 입력하세요. 해당 대화에서 {{name}}이 개인 메모리와 이 기기의 기능을 사용할 수 있습니다. 다른 개인 대화와 그룹 대화는 계속 제한됩니다.",
+          "senderLabel": "내 계정 ID",
+          "senderPlaceholder": "플러그인 설정에 표시된 계정 ID",
+          "routeLabel": "개인 대화 ID",
+          "routePlaceholder": "플러그인 설정에서 복사한 개인 대화 ID",
+          "pairRequired": "두 항목을 모두 입력하거나 모두 비워 두세요.",
+          "invalid": "계정 ID와 개인 대화 ID 형식을 확인하세요.",
+          "failed": "{{platform}}을(를) 연결할 수 없습니다.",
+          "unavailable": "이 플러그인은 더 이상 연결할 수 없습니다.",
+          "openSettings": "플러그인 설정 열기",
+          "candidatesLabel": "권한을 부여할 1:1 대화 선택",
+          "noPrivateAccess": "개인 대화 권한 부여 안 함",
+          "manualToggle": "직접 입력",
+          "hideManualToggle": "직접 입력 숨기기"
+        },
+        "edit": {
+          "title": "{{platform}} 연결 편집",
+          "description": "두 항목을 모두 비우면 개인 대화 권한이 해제됩니다.",
+          "action": "저장",
+          "failed": "{{platform}} 설정을 저장하지 못했습니다."
+        }
+      },
       "lanes": {
         "title": "{{platform}} 작업",
         "expand": "{{platform}} 작업 펼치기",
@@ -24390,6 +24425,7 @@
       "submitDeviceOffline": "{{name}}이(가) 오프라인 상태입니다",
       "submitDeviceNeedsUpdate": "{{name}}을(를) 업데이트해야 합니다",
       "lead": "Lead · {{name}}",
+      "chooseRole": "역할 선택",
       "changeRole": "{{name}}의 역할 변경",
       "start_one": "협업 시작 · {{count}}명",
       "start_other": "협업 시작 · {{count}}명",
@@ -24442,6 +24478,7 @@
         "cancel": "취소"
       },
       "addRole": "역할 추가",
+      "useCustomRole": "이 역할 사용",
       "moreSettings": "추가 설정",
       "executionDeviceLabel": "실행 기기",
       "thisComputer": "이 기기",
@@ -24516,6 +24553,7 @@
       "deviceUnreachable": "상태를 가져올 수 없음",
       "unknownDevice": "다른 컴퓨터",
       "archiveRemoteWorkerConfirmDesc": "이 협업에서 제거하고 {{device}}에서 진행 중인 라운드를 중지합니다. {{device}}의 작업, 기록, 파일은 유지되며 「협업 종료됨」으로 표시되어 그 컴퓨터에서 계속 볼 수 있습니다.",
+      "archiveRemoteOwnedWorktreeConfirmDesc": "이 Worker를 협업에서 제외하고 {{device}}에서 진행 중인 라운드를 중지합니다. worktree의 커밋되지 않은 변경 사항을 스냅샷으로 저장한 다음 디렉터리를 삭제합니다. {{device}}에서 일반 작업으로 복원할 수 있습니다.",
       "editWorkerAria": "Worker {{name}} 편집"
     },
     "split": {
@@ -25196,7 +25234,8 @@
     },
     "providers": {
       "alipay": "Alipay",
-      "stripe": "Stripe"
+      "stripe": "Stripe",
+      "wechat_pay": "위챗페이"
     },
     "currentSubscription": {
       "title": "현재 구독",
@@ -27695,6 +27734,7 @@
       "poolCreditsNote": "계정 그룹은 그룹 내 규칙에 따라 credits를 사용해요. 여기서는 따로 설정할 수 없어요.",
       "useSource": "이 라우트에서 {{name}} 사용",
       "sourceOffAlignmentHint": "새 작업은 이 소스를 건너뜁니다. 기존 작업은 분배를 적용할 때까지 유지되지만, 소스를 사용할 수 없으면 자동으로 전환합니다.",
+      "sourceOffAlignmentManualHint": "새 작업은 이 소스를 건너뜁니다. 소스를 사용할 수 있는 동안에는 분배를 적용할 때까지 기존 작업이 이 소스를 계속 사용합니다.",
       "sourceOffHint": "끄면 새 작업에서는 더 이상 쓰지 않습니다. 이 소스를 쓰던 작업은 중단되지 않고 다음 메시지부터 자동으로 다른 소스로 바뀝니다.",
       "sourceOffHintNoAlternative": "지금은 이 소스를 대신할 다른 소스가 없습니다. 끄면 이 소스를 쓰던 작업은 우선 계속 쓰다가, 다른 소스를 쓸 수 있게 되면 자동으로 바뀝니다. 새 작업은 원래 선택한 모델을 사용합니다.",
       "try": {

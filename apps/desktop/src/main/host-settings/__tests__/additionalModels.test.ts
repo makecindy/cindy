@@ -52,7 +52,7 @@ vi.mock('../../usage/accountReferencePrice.js', () => ({ accountReferencePriceQu
 vi.mock('../../cindy-brain/index.js', () => ({ getHostPluginPreferenceContext: () => [{ id: 'fixture-plugin', name: 'Fixture Plugin', supported: { cindy: true, agent: true, model: true, mainView: true }, options: { 'image.generate': [{ id: 'fixture-image', label: 'Fixture Image' }] } }], notifyHostPluginPreferenceChanged: vi.fn() }));
 vi.mock('../../maker-host/provider-order-store.js', () => ({ readProviderOrder: () => [] }));
 vi.mock('../../utility-model/oneshotProviderUsability.js', () => ({ hasOneshotProviderCredential: () => true }));
-vi.mock('../../utility-model/textOneshotPinOptions.js', () => ({ buildTextOneshotPinOptions: () => [{ id: 'fixture-pin', label: 'Fixture Auxiliary Model' }] }));
+vi.mock('../../utility-model/textOneshotPinOptions.js', () => ({ buildTextOneshotPinOptions: () => [{ id: pin, label: 'Fixture Auxiliary Model' }] }));
 const canClaimLegacy = vi.hoisted(() => vi.fn(() => false));
 vi.mock('../../ownerNamespaceMigration.js', () => ({ isLegacyOwnerNamespaceClaimedByOtherOwner: () => true, hasExclusiveSharedLegacyUserDataAccess: () => false, hasLegacyOwnerNamespaceClaim: canClaimLegacy }));
 
@@ -60,6 +60,8 @@ import { configureHostSettingsApplication, getHostSettings, getHostSettingsOpera
 import { normalizeHostSettingsChange, type HostSettingsDomain, type HostSettingsUpdate } from '../../../shared/hostSettings.js';
 import { modelSettingsChoices, readModelSettings, validateModelSettingsChange, commitModelSettings } from '../additionalModels.js';
 import { settingsWebReadResultSchema, settingsWebResultSchema, type SettingsWebCommand } from '../../../shared/settingsWeb.js';
+import { writeModelGroupsConfig } from '../../model-groups/store.js';
+import { writeAuxiliaryModelSettingsPatch, readAuxiliaryModelSettings } from '../../utility-model/auxiliary-model-settings-store.js';
 import { createDesktopDeviceRemoteSettingsHandler } from '../deviceLinkRuntime.js';
 import { readModelContextLimit } from '../../maker-host/model-context-limit-store.js';
 import { readModelDisableOverrides } from '../../maker-host/model-disable-store.js';
@@ -72,6 +74,7 @@ import { configureUserDataDir } from '../../userDataPath.js';
 import { registerRuntimeSectionsForTest } from './settingsSectionFixture.js';
 import { registerRuntimeSettingsSection, runtimeSettingsSections } from '../../app-settings/runtime.js';
 const caller = { id: 'model-test', assertCurrent() {} };
+const pin = 'cat:fixture-provider:codex:fixture-model';
 const route = { providerId: 'fixture-provider', modelId: 'fixture-model' };
 async function request(domain: HostSettingsDomain, values: Pick<HostSettingsUpdate, 'set' | 'clear'>) {
   const state = await getHostSettings(caller, domain);
@@ -149,7 +152,7 @@ describe('model and IM settings native persistence', () => {
     );
     const settings = [
       ['subagentModel', { claudeCode: route }],
-      ['auxiliaryModel', { models: ['fixture-pin'] }],
+      ['auxiliaryModel', { models: [pin] }],
     ] as const;
     const result = await send({ kind: 'readBatch', domains: ['subagentModel', 'auxiliaryModel', 'modelVisibility', 'personalization', 'terminal'] });
     if (!result.ok || !('entries' in result)) throw new Error('Expected a settings batch');
@@ -199,6 +202,40 @@ describe('model and IM settings native persistence', () => {
     fs.writeFileSync(file, '{');
     expect(await read()).toEqual([]);
     expect(fs.readFileSync(file, 'utf8')).toBe('{');
+  });
+  it.each([
+    { models: ['route:gone'] },
+    { models: ['route:gone', pin, 'route:kept'] },
+    { models: ['route:kept', 'route:gone', pin] },
+    { models: [] },
+  ])('keeps saved auxiliary slots readable over Device Link for $models', async ({ models }) => {
+    context.managedCloud = false;
+    configureHostSettingsApplication({ databaseWarning() {} });
+    writeModelGroupsConfig({ routes: [{
+      id: 'kept', name: 'Kept route', strategy: 'expiring',
+      candidates: [{ agentKind: 'codex', providerId: route.providerId, model: route.modelId }],
+    }] });
+    if (models.length) await writeAuxiliaryModelSettingsPatch({ models });
+    const handler = createDesktopDeviceRemoteSettingsHandler();
+    const result = settingsWebResultSchema.parse(await handler.handle({
+      op: 'command', command: { kind: 'readBatch', domains: ['auxiliaryModel', 'terminal'] },
+    }, 'controller', () => {}));
+    if (!result.ok || !('entries' in result)) throw new Error('Expected a settings batch');
+    expect(result.entries.map(entry => entry.result)).toMatchObject([
+      { ok: true, settings: { domain: 'auxiliaryModel', status: 'ready', value: { models }, choices: { models: [
+        { value: 'route:kept', label: 'Kept route' },
+        { value: pin, label: 'Fixture Auxiliary Model' },
+      ] } } },
+      { ok: true, settings: { domain: 'terminal', status: 'ready' } },
+    ]);
+    expect(readAuxiliaryModelSettings().models).toEqual(models);
+  });
+  it('rejects reintroducing a removed auxiliary route after clearing it', async () => {
+    await writeAuxiliaryModelSettingsPatch({ models: ['route:gone'] });
+    expect(await updateHostSettings(caller, await request('auxiliaryModel', { clear: ['models'] }))).toMatchObject({ saved: true });
+    expect(await updateHostSettings(caller, await request('auxiliaryModel', { set: { models: ['route:gone'] } })))
+      .toMatchObject({ saved: false, code: 'MODEL_UNAVAILABLE' });
+    expect(readAuxiliaryModelSettings().models).toEqual([]);
   });
   it('updates and clears both halves of the native subagent route', async () => {
     expect(await updateHostSettings(caller, await request('subagentModel', { set: { claudeCode: route } }))).toMatchObject({ saved: true });

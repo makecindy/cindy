@@ -111,7 +111,7 @@ vi.mock('@/voice-input/useFieldVoiceInput', async () => {
 });
 
 function Editor(props: WorkerTeamEditorProps) {
-  return <WorkerTeamMemberFields {...props} permission={null} model={{ selector: null, savedModelUnavailable: false }} moreSettings={null} />;
+  return <WorkerTeamMemberFields {...props} identity={null} permission={null} model={{ selector: null, savedModelUnavailable: false }} moreSettings={null} />;
 }
 
 function Planner({ onSubmit, limits, favoritesContext, devices = [], devicesReady, directory, directoryDeviceId, worktreeChecked = false, autoOpenAddMember, initiallyEmpty, initialMembers, activeCreationDeviceIds, leadComputer, firstMemberValues, engineName, memberStatus, memberPermission, existingMembers, submitHint, onOpenLimitSettings, restoreMember = () => createWorkerDraft(false) }: {

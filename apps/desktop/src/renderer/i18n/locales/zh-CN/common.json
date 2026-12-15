@@ -15422,6 +15422,41 @@
           "always": "全响应"
         }
       },
+      "plugin": {
+        "disabled": "插件已停用",
+        "uninstalled": "插件已卸载",
+        "settings": "插件设置",
+        "find": "查找插件",
+        "removeDescription": "这会断开插件与 {{name}} 的连接。已有对话记录会保留。",
+        "platforms": "插件平台",
+        "privateChatConfigured": "已开启私聊授权",
+        "privateChatUnconfigured": "未开启私聊授权",
+        "bind": {
+          "action": "连接",
+          "title": "将{{platform}}连接到 {{name}}？",
+          "description": "连接后，插件可把外部消息转给 {{name}}，并在原对话中回复。",
+          "privateAccess": "可选。只填写你自己的私聊，允许 {{name}} 在这段对话中使用个人记忆和本机功能。其他私聊和群聊仍受限。",
+          "senderLabel": "你的账号 ID",
+          "senderPlaceholder": "在插件设置页查看的个人账号 ID",
+          "routeLabel": "私聊标识",
+          "routePlaceholder": "从插件设置页复制的私聊标识",
+          "pairRequired": "请同时填写或同时清空这两项。",
+          "invalid": "请检查账号 ID 和私聊标识的格式。",
+          "failed": "无法连接{{platform}}。",
+          "unavailable": "此插件已无法连接。",
+          "openSettings": "打开插件设置",
+          "candidatesLabel": "选择要授权的私聊",
+          "noPrivateAccess": "暂不开启私聊授权",
+          "manualToggle": "手动填写",
+          "hideManualToggle": "收起手动填写"
+        },
+        "edit": {
+          "title": "编辑 {{platform}} 连接",
+          "description": "两项都留空即可取消私聊授权。",
+          "action": "保存",
+          "failed": "未能保存 {{platform}} 的设置。"
+        }
+      },
       "lanes": {
         "title": "{{platform}}任务",
         "expand": "展开{{platform}}任务",
@@ -24393,6 +24428,7 @@
       "submitDeviceOffline": "{{name}} 已离线",
       "submitDeviceNeedsUpdate": "{{name}} 需要更新",
       "lead": "Lead · {{name}}",
+      "chooseRole": "请选择角色",
       "changeRole": "更改 {{name}} 的角色",
       "start_one": "开启协同 · {{count}} 人",
       "start_other": "开启协同 · {{count}} 人",
@@ -24445,6 +24481,7 @@
         "cancel": "取消"
       },
       "addRole": "添加角色",
+      "useCustomRole": "使用此角色",
       "moreSettings": "更多设置",
       "executionDeviceLabel": "运行电脑",
       "thisComputer": "本机",
@@ -24519,6 +24556,7 @@
       "deviceUnreachable": "暂时无法获取状态",
       "unknownDevice": "另一台电脑",
       "archiveRemoteWorkerConfirmDesc": "它会从这个协同里移除，并停止 {{device}} 上正在进行的这一轮。{{device}} 上的任务、记录和文件都会保留，标注「协同已结束」，可以在那台电脑上继续查看。",
+      "archiveRemoteOwnedWorktreeConfirmDesc": "它会从这个协同里移除，并停止 {{device}} 上正在进行的这一轮。worktree 中未提交的改动会先保存为快照，再回收目录。之后可以在 {{device}} 上将它作为普通任务恢复。",
       "editWorkerAria": "编辑 Worker {{name}}"
     },
     "split": {
@@ -25199,7 +25237,8 @@
     },
     "providers": {
       "alipay": "支付宝",
-      "stripe": "Stripe"
+      "stripe": "Stripe",
+      "wechat_pay": "微信支付"
     },
     "currentSubscription": {
       "title": "当前订阅",
@@ -27697,6 +27736,7 @@
       "poolCreditsNote": "账号组按组内规则使用 credits，这里无法单独设置",
       "useSource": "让这个路由使用 {{name}}",
       "sourceOffAlignmentHint": "关闭后，新任务不再用它。正在用它的任务保持不变，直到应用对齐；来源不可用时仍会自动换走。",
+      "sourceOffAlignmentManualHint": "关闭后，新任务不再用它。只要来源仍可用，正在用它的任务会继续使用，直到你应用对齐。",
       "sourceOffHint": "关掉后，新任务不再用它；正在用它的任务不会被打断，从下一条消息起自动换到别的来源。",
       "sourceOffHintNoAlternative": "现在没有别的来源能接替它。关掉后，正在用它的任务会先继续用它，等有别的来源可用了再自动换走；新任务会用你原来选的模型。",
       "try": {

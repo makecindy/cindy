@@ -184,6 +184,8 @@
   },
   "common": {
     "modelHiddenReselect": "{{model}} はオフになっています。送信する前に、有効なモデルを選んでください。",
+    "boundByokReselect": "選択したモデルまたは思考レベルは利用できなくなりました。モデルを選び直してください。",
+    "boundByokPluginSignIn": "このタスクを実行するパソコンで {{plugin}} の設定からログインし、もう一度お試しください。",
     "modelUnavailableReselect": "{{model}} はこのコンピューターでは利用できなくなりました。送信する前に、別のモデルを選んでください。",
     "cancel": "キャンセル",
     "stopRun": "停止",

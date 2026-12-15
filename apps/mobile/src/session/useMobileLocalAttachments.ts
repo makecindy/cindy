@@ -493,9 +493,21 @@ export function useMobileLocalAttachments(
         optionsRef.current.onError(t('composer.upload.noFileRead'));
         return;
       }
-      const size = typeof asset.size === 'number' && Number.isFinite(asset.size) && asset.size > 0
+      let size = typeof asset.size === 'number' && Number.isFinite(asset.size) && asset.size > 0
         ? asset.size
         : 0;
+      try {
+        const FileSystem = await import('expo-file-system/legacy');
+        const info = await FileSystem.getInfoAsync(uri);
+        if (!info.exists || info.isDirectory) {
+          optionsRef.current.onError(t('composer.upload.noFileRead'));
+          return;
+        }
+        if (typeof info.size === 'number' && Number.isFinite(info.size) && info.size > 0) {
+          size = info.size;
+        }
+      } catch {
+      }
       if (!isAttachmentScopeActive()) return;
       if (getRemainingSlots() <= 0) {
         optionsRef.current.onError(t('composer.upload.maxAttachments', { count: MOBILE_MAX_ATTACHMENTS }));

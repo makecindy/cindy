@@ -15431,6 +15431,41 @@
           "always": "常時"
         }
       },
+      "plugin": {
+        "disabled": "プラグインは無効です",
+        "uninstalled": "プラグインはアンインストール済みです",
+        "settings": "プラグイン設定",
+        "find": "プラグインを探す",
+        "removeDescription": "プラグインと {{name}} の接続を解除します。これまでの会話履歴は残ります。",
+        "platforms": "プラグインのプラットフォーム",
+        "privateChatConfigured": "自分の個別チャットへの許可あり",
+        "privateChatUnconfigured": "自分の個別チャットへの許可なし",
+        "bind": {
+          "action": "接続",
+          "title": "{{platform}} を {{name}} に接続しますか？",
+          "description": "接続すると、プラグインはメッセージを {{name}} に転送し、元のチャットに返信できます。",
+          "privateAccess": "任意です。自分の個別チャットの情報だけを入力してください。そのチャットで {{name}} が個人のメモリとこの端末の機能を使えるようになります。ほかの個別チャットやグループでは引き続き利用が制限されます。",
+          "senderLabel": "自分のアカウント ID",
+          "senderPlaceholder": "プラグイン設定に表示されるアカウント ID",
+          "routeLabel": "個別チャット ID",
+          "routePlaceholder": "プラグイン設定からコピーした個別チャット ID",
+          "pairRequired": "両方を入力するか、両方を空欄にしてください。",
+          "invalid": "アカウント ID と個別チャット ID の形式を確認してください。",
+          "failed": "{{platform}} を接続できませんでした。",
+          "unavailable": "このプラグインは接続できなくなりました。",
+          "openSettings": "プラグイン設定を開く",
+          "candidatesLabel": "許可するダイレクトチャットを選択",
+          "noPrivateAccess": "プライベートチャットを許可しない",
+          "manualToggle": "手動で入力",
+          "hideManualToggle": "手動入力を閉じる"
+        },
+        "edit": {
+          "title": "{{platform}} の接続を編集",
+          "description": "両方の欄を空にすると、個別チャットへの許可を取り消せます。",
+          "action": "保存",
+          "failed": "{{platform}} の設定を保存できませんでした。"
+        }
+      },
       "lanes": {
         "title": "{{platform}}のタスク",
         "expand": "{{platform}}のタスクを展開",
@@ -24390,6 +24425,7 @@
       "submitDeviceOffline": "{{name}} はオフラインです",
       "submitDeviceNeedsUpdate": "{{name}} は更新が必要です",
       "lead": "Lead · {{name}}",
+      "chooseRole": "役割を選択",
       "changeRole": "{{name}} の役割を変更",
       "start_one": "コラボレーションを開始 · {{count}} 人",
       "start_other": "コラボレーションを開始 · {{count}} 人",
@@ -24442,6 +24478,7 @@
         "cancel": "キャンセル"
       },
       "addRole": "ロールを追加",
+      "useCustomRole": "このロールを使う",
       "moreSettings": "その他の設定",
       "executionDeviceLabel": "実行デバイス",
       "thisComputer": "このデバイス",
@@ -24516,6 +24553,7 @@
       "deviceUnreachable": "状態を取得できません",
       "unknownDevice": "別のパソコン",
       "archiveRemoteWorkerConfirmDesc": "この協同から外し、{{device}} で進行中のラウンドを停止します。{{device}} 上のタスク、履歴、ファイルは保持され「協同は終了しました」と表示されるので、そちらで引き続き確認できます。",
+      "archiveRemoteOwnedWorktreeConfirmDesc": "この Worker を協同から外し、{{device}} で進行中のラウンドを停止します。worktree 内の未コミットの変更は、ディレクトリを削除する前にスナップショットとして保存されます。{{device}} 上で通常のタスクとして復元できます。",
       "editWorkerAria": "Worker {{name}} を編集"
     },
     "split": {
@@ -25196,7 +25234,8 @@
     },
     "providers": {
       "alipay": "Alipay",
-      "stripe": "Stripe"
+      "stripe": "Stripe",
+      "wechat_pay": "WeChat Pay"
     },
     "currentSubscription": {
       "title": "現在のサブスクリプション",
@@ -27695,6 +27734,7 @@
       "poolCreditsNote": "アカウントグループはグループ内のルールに従って credits を使用します。ここでは個別に設定できません。",
       "useSource": "このルートで {{name}} を使う",
       "sourceOffAlignmentHint": "新しいタスクではこのソースを使いません。既存のタスクは調整を適用するまでこのソースを使いますが、利用できなくなった場合は自動で切り替わります。",
+      "sourceOffAlignmentManualHint": "新しいタスクではこのソースを使いません。利用できる限り、使用中のタスクは調整を適用するまでこのソースを使い続けます。",
       "sourceOffHint": "オフにすると、新しいタスクでは使われなくなります。使用中のタスクは中断されず、次のメッセージから自動的にほかのソースに切り替わります。",
       "sourceOffHintNoAlternative": "今はほかに代わりになるソースがありません。オフにすると、使用中のタスクはひとまずこのソースを使い続け、ほかのソースが使えるようになったら自動的に切り替わります。新しいタスクでは最初に選んだモデルが使われます。",
       "try": {

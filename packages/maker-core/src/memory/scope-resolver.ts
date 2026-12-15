@@ -310,6 +310,29 @@ export function localMemoryPathIdentity(value: string): string {
   return process.platform === 'win32' && path.isAbsolute(value) ? normalizeLocalMemoryPath(value).toLowerCase() : value;
 }
 
+function isWindowsProjectPath(key: string): boolean {
+  return path.isAbsolute(key) && path.parse(key).root.length > 1;
+}
+
+export function findListedMemoryProject<T extends { kind: 'user' | 'project'; scopeKey: string }>(
+  scopes: readonly T[],
+  project: string | null,
+): T | undefined {
+  if (!project) return undefined;
+  const exact = scopes.find((scope) => scope.kind === 'project' && scope.scopeKey === project);
+  if (exact || process.platform !== 'win32' || !isWindowsProjectPath(project)) return exact;
+
+  const identity = localMemoryPathIdentity(project);
+  let match: T | undefined;
+  for (const scope of scopes) {
+    if (scope.kind !== 'project' || !isWindowsProjectPath(scope.scopeKey)) continue;
+    if (localMemoryPathIdentity(scope.scopeKey) !== identity) continue;
+    if (match) return undefined;
+    match = scope;
+  }
+  return match;
+}
+
 function samePath(a: string, b: string): boolean {
   return localMemoryPathIdentity(a) === localMemoryPathIdentity(b);
 }

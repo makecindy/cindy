@@ -184,6 +184,8 @@
   },
   "common": {
     "modelHiddenReselect": "{{model}} 已阖，请择已启之模型再遣。",
+    "boundByokReselect": "所择模型或思虑之度已不可用，请重择模型。",
+    "boundByokPluginSignIn": "请于运行此任务之电脑，开 {{plugin}} 法器规制，登入后再试。",
     "modelUnavailableReselect": "{{model}} 于此机已不可用，请另择模型再遣。",
     "cancel": "罢",
     "stopRun": "止",

@@ -108,7 +108,7 @@ export function CloudSubagentSettings({
 function auxiliaryOption(id: string, label: string, available: boolean): AuxiliaryModelOption {
   const route = decodeCatalogModelPin(id);
   const [agentSuffix = '', modelName = route?.model ?? id, group = route?.providerId ?? ''] =
-    label.split(' · ');
+    auxiliaryRouteRefId(id) ? ['', label] : label.split(' · ');
   return {
     id,
     label,
@@ -138,6 +138,9 @@ export function CloudAuxiliarySettings({
   const { t } = useTranslation();
   const [drafting, setDrafting] = useState(false);
   const models = Array.isArray(state.value?.models) ? state.value.models.map(String) : [];
+  const fallbackLabel = (id: string) => auxiliaryRouteRefId(id)
+    ? `${t('modelGroups.title')} · ${t('settings.auxiliaryModels.unavailable')}`
+    : id;
   if (!attempt) {
     const slots = ['preferred', 'fallback1', 'fallback2'] as const;
     return (
@@ -151,7 +154,7 @@ export function CloudAuxiliarySettings({
             <SettingsRow
               key={slots[index]}
               title={t(`settings.auxiliaryModels.${slots[index]}.label`)}
-              value={state.choices?.models?.find(({ value }) => value === id)?.label ?? id}
+              value={state.choices?.models?.find(({ value }) => value === id)?.label ?? fallbackLabel(id)}
             />
           )) : (
             <SettingsRow
@@ -168,7 +171,7 @@ export function CloudAuxiliarySettings({
   );
   const options = [
     ...offered,
-    ...models.filter((id) => !offered.some((option) => option.id === id)).map((id) => auxiliaryOption(id, id, false)),
+    ...models.filter((id) => !offered.some((option) => option.id === id)).map((id) => auxiliaryOption(id, fallbackLabel(id), false)),
   ];
   return (
     <AuxiliaryModelSectionView

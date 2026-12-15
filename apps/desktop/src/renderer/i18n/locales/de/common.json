@@ -15501,6 +15501,41 @@
           "always": "Immer"
         }
       },
+      "plugin": {
+        "disabled": "Plugin deaktiviert",
+        "uninstalled": "Plugin deinstalliert",
+        "settings": "Plugin-Einstellungen",
+        "find": "Plugin suchen",
+        "removeDescription": "Dadurch wird das Plugin von {{name}} getrennt. Der Gesprächsverlauf bleibt erhalten.",
+        "platforms": "Plugin-Plattformen",
+        "privateChatConfigured": "Zugriff im Privatchat aktiviert",
+        "privateChatUnconfigured": "Zugriff im Privatchat aus",
+        "bind": {
+          "action": "Verbinden",
+          "title": "{{platform}} mit {{name}} verbinden?",
+          "description": "Nach dem Verbinden kann das Plugin Nachrichten an {{name}} weiterleiten und im ursprünglichen Chat antworten.",
+          "privateAccess": "Optional. Gib nur die Daten deines eigenen Privatchats ein. So kann {{name}} dort persönliche Erinnerungen und Funktionen auf diesem Gerät nutzen. Andere Privatchats und Gruppenchats bleiben eingeschränkt.",
+          "senderLabel": "Deine Konto-ID",
+          "senderPlaceholder": "Konto-ID aus den Plugin-Einstellungen",
+          "routeLabel": "Privatchat-ID",
+          "routePlaceholder": "Privatchat-ID aus den Plugin-Einstellungen kopieren",
+          "pairRequired": "Fülle beide Felder aus oder lasse beide leer.",
+          "invalid": "Prüfe das Format der Konto-ID und der Privatchat-ID.",
+          "failed": "{{platform}} konnte nicht verbunden werden.",
+          "unavailable": "Dieses Plugin kann nicht mehr verbunden werden.",
+          "openSettings": "Plugin-Einstellungen öffnen",
+          "candidatesLabel": "Direktchat zur Freigabe auswählen",
+          "noPrivateAccess": "Keinen Privatchat freigeben",
+          "manualToggle": "Manuell eingeben",
+          "hideManualToggle": "Manuelle Felder ausblenden"
+        },
+        "edit": {
+          "title": "Verbindung mit {{platform}} bearbeiten",
+          "description": "Lass beide Felder leer, um den Zugriff im Privatchat zu deaktivieren.",
+          "action": "Speichern",
+          "failed": "Die Einstellungen für {{platform}} konnten nicht gespeichert werden."
+        }
+      },
       "lanes": {
         "title": "{{platform}}-Aufgaben",
         "expand": "{{platform}}-Aufgaben aufklappen",
@@ -24532,6 +24567,7 @@
       "submitDeviceOffline": "{{name}} ist offline",
       "submitDeviceNeedsUpdate": "{{name}} benötigt ein Update",
       "lead": "Lead · {{name}}",
+      "chooseRole": "Rolle auswählen",
       "changeRole": "Rolle von {{name}} ändern",
       "start_one": "Zusammenarbeit starten · {{count}} Mitglied",
       "start_other": "Zusammenarbeit starten · {{count}} Mitglieder",
@@ -24584,6 +24620,7 @@
         "cancel": "Abbrechen"
       },
       "addRole": "Rolle hinzufügen",
+      "useCustomRole": "Rolle verwenden",
       "moreSettings": "Weitere Einstellungen",
       "executionDeviceLabel": "Ausführen auf",
       "thisComputer": "Lokal",
@@ -24659,6 +24696,7 @@
       "deviceUnreachable": "Status nicht verfügbar",
       "unknownDevice": "Anderer Computer",
       "archiveRemoteWorkerConfirmDesc": "Entfernt ihn aus dieser Zusammenarbeit und stoppt die aktuelle Runde auf {{device}}. Die Aufgabe, der Verlauf und die Dateien auf {{device}} bleiben erhalten und werden als „Zusammenarbeit beendet“ markiert. Du kannst sie dort weiterhin ansehen.",
+      "archiveRemoteOwnedWorktreeConfirmDesc": "Entfernt den Worker aus der Zusammenarbeit und stoppt die aktuelle Runde auf {{device}}. Nicht festgeschriebene Änderungen im Worktree werden als Snapshot gespeichert, bevor das Verzeichnis entfernt wird. Auf {{device}} kannst du den Worker als normale Aufgabe wiederherstellen.",
       "editWorkerAria": "Worker {{name}} bearbeiten"
     },
     "split": {
@@ -25341,7 +25379,8 @@
     },
     "providers": {
       "alipay": "Alipay",
-      "stripe": "Stripe"
+      "stripe": "Stripe",
+      "wechat_pay": "WeChat Pay"
     },
     "currentSubscription": {
       "title": "Aktuelles Abo",
@@ -27864,6 +27903,7 @@
       "poolCreditsNote": "Kontogruppen nutzen credits nach ihren eigenen Regeln. Das lässt sich hier nicht separat einstellen.",
       "useSource": "Diese Route {{name}} verwenden lassen",
       "sourceOffAlignmentHint": "Neue Aufgaben überspringen diese Quelle. Bestehende Aufgaben bleiben bis zur Angleichung, solange die Quelle verfügbar ist.",
+      "sourceOffAlignmentManualHint": "Neue Aufgaben überspringen diese Quelle. Solange sie verfügbar ist, nutzen bisherige Aufgaben sie weiter, bis du die Angleichung anwendest.",
       "sourceOffHint": "Wenn ausgeschaltet, nutzen neue Aufgaben sie nicht mehr. Aufgaben, die sie gerade nutzen, werden nicht unterbrochen und wechseln ab ihrer nächsten Nachricht automatisch zu einer anderen Quelle.",
       "sourceOffHintNoAlternative": "Gerade kann keine andere Quelle übernehmen. Wenn ausgeschaltet, nutzen Aufgaben, die sie verwenden, sie vorerst weiter und wechseln automatisch, sobald eine andere Quelle verfügbar ist; neue Aufgaben nutzen das Modell, das du ursprünglich gewählt hast.",
       "try": {
