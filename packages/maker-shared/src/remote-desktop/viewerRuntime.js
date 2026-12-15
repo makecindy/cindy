@@ -179,6 +179,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     lastLocalMove = 0,
     localCursorAwake = false;
   let nativeTouchpad = null;
+  let foldTouchpad = false;
   let touchCursor = null,
     touchCursorTimer = null,
     touchCursorVisible = false;
@@ -2483,11 +2484,12 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         break;
       }
       case "nativeTouchpad": {
-        if (!nativeMouseControls || !control) break;
+        if (!control || (!nativeMouseControls && !foldTouchpad)) break;
         if (message.phase === "start") {
           nativeTouchpad = { down: true };
           break;
         }
+        if (!nativeMouseControls && !nativeTouchpad?.down) break;
         if (message.phase === "end") {
           if (nativeTouchpad) {
             nativeTouchpad.down = false;
@@ -2537,6 +2539,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       }
       case "mouseButtons": {
         nativeMouseControls = message.native === true;
+        foldTouchpad = !config.desktop && message.foldTouchpad === true;
+        if (!nativeMouseControls && !foldTouchpad) nativeTouchpad = null;
         const before = layout(),
           previousTopInset = viewportTopInset,
           previousBottomInset = viewportBottomInset,
@@ -2647,6 +2651,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         break;
       }
       case "init":
+        foldTouchpad = false;
         image.onload = null;
         nativeVideoActive = false;
         image.style.visibility = "";
@@ -2849,6 +2854,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           sending = false;
         break;
       case "stop":
+        foldTouchpad = false;
         image.onload = null;
         nativeVideoActive = false;
         image.style.visibility = "";

@@ -437,6 +437,62 @@ describe("remote desktop viewport", () => {
     v.flush();
     expect(v.messages.flatMap(m => m.events ?? [])).toHaveLength(afterRelease);
   });
+  it.each(['touch', 'pointer'])('accepts the Android fold pad alongside web mouse buttons in %s mode', (mode) => {
+    const v = viewer();
+    v.send({ type: 'init', epoch: 'fold', width: 1600, height: 800 });
+    v.send({ type: 'mode', mode });
+    v.send({ type: 'control', enabled: true });
+    v.send({ type: 'mouseButtons', native: false, enabled: true, foldTouchpad: true });
+    expect(v.elements['mouse-buttons'].style.display).toBe('block');
+    v.send({ type: 'nativeTouchpad', phase: 'start' });
+    v.send({ type: 'nativeTouchpad', dx: 40, dy: 0 });
+    v.send({ type: 'nativeTouchpad', phase: 'end' });
+    v.flush();
+    v.ack();
+    v.send({ type: 'mouseButtons', native: false, enabled: false, foldTouchpad: true });
+    v.send({ type: 'nativeTouchpad', phase: 'start' });
+    v.send({ type: 'nativeTouchpad', tap: true });
+    v.send({ type: 'nativeTouchpad', phase: 'end' });
+    v.flush();
+    expect(v.messages.flatMap(m => m.events ?? [])).toMatchObject([
+      { kind: 'move' }, { kind: 'button', button: 0, down: true }, { kind: 'button', button: 0, down: false },
+    ]);
+  });
+  it('requires control, a visible fold pad and a fresh gesture after release', () => {
+    const v = viewer();
+    const pad = { type: 'mouseButtons', native: false, foldTouchpad: true };
+    const start = () => v.send({ type: 'nativeTouchpad', phase: 'start' });
+    const tap = () => {
+      v.send({ type: 'nativeTouchpad', tap: true });
+      v.send({ type: 'nativeTouchpad', phase: 'end' });
+      v.flush();
+      v.ack();
+    };
+    v.send({ type: 'init', epoch: 'fold', width: 1600, height: 800 });
+    v.send(pad);
+    start();
+    tap();
+    v.send({ type: 'control', enabled: true });
+    start();
+    v.send({ type: 'control', enabled: false });
+    tap();
+    v.send({ type: 'control', enabled: true });
+    tap();
+    start();
+    v.send({ type: 'mouseButtons', native: false, enabled: true });
+    tap();
+    start();
+    tap();
+    v.send(pad);
+    start();
+    v.send({ type: 'stop' });
+    tap();
+    v.send({ type: 'init', epoch: 'other', width: 1600, height: 800 });
+    v.send({ type: 'control', enabled: true });
+    start();
+    tap();
+    expect(v.messages.flatMap(m => m.events ?? []).filter(e => e.kind === 'button')).toEqual([]);
+  });
   it('allows touchpad taps with hidden buttons and does not release an active drag', () => {
     const v = viewer();
     v.send({ type: 'control', enabled: true });

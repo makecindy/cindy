@@ -7182,7 +7182,9 @@ describe("remote desktop controls", () => {
     const starts = requests().filter((r) => r.op === "start").length;
     const stops = requests().filter((r) => r.op === "stop").length;
     const deck = '[data-testid="remoteDesktop.foldKeyboard"]';
+    const buttons = () => sent().findLast((m) => m.type === "mouseButtons");
     expect(host.querySelector(deck)).not.toBeNull();
+    expect(buttons()).toMatchObject({ native: false, foldTouchpad: true });
     act(() =>
       fixture.views["remoteDesktop.keys"].onLayout({
         nativeEvent: { layout: { width: 680, height: 260 } },
@@ -7254,13 +7256,16 @@ describe("remote desktop controls", () => {
     fixture.size = { width: 700, height: 550 };
     render({ ...geometry, ...fixture.size });
     expect(host.querySelector(deck)).toBeNull();
+    expect(buttons().foldTouchpad).toBeUndefined();
     fixture.size = { width: 700, height: 900 };
     render(geometry);
     expect(host.querySelector(deck)).not.toBeNull();
+    expect(buttons().foldTouchpad).toBe(true);
     const reopened = fixture.views["remoteDesktop.keys"];
     act(() => reopened.onTouchStart(touch(4, "inputMethod")));
     act(() => reopened.onTouchEnd(touch(4, "inputMethod")));
     expect(host.querySelector(deck)).toBeNull();
+    expect(buttons().foldTouchpad).toBeUndefined();
     expect(
       host.querySelector('[data-testid="remoteDesktop.keyboardPanel"]'),
     ).not.toBeNull();
