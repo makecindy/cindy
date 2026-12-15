@@ -13,8 +13,8 @@ import {
   resetUseSyncedComposerDraftForTest, useRemoteDraftImagePreviews, useSyncedComposerDraft, type UseSyncedComposerDraftResult,
 } from '@/session/useSyncedComposerDraft';
 import {
-  composerDocumentFromSerializedMessage, composerDocumentProjectedText, composerDocumentsEqual, emptyComposerDocument,
-  resolveComposerDraftSyncAction, serializeComposerDocument, textComposerDocument,
+  composerDocumentFromSerializedMessage, composerDocumentHasContent, composerDocumentProjectedText, composerDocumentsEqual,
+  emptyComposerDocument, normalizeComposerDocument, resolveComposerDraftSyncAction, serializeComposerDocument, textComposerDocument,
 } from '@/session/composerDocument';
 import { normalizeRemoteMessages } from '@/session/messageNormalize';
 import { buildMediaPayload } from '@/session/messagePayload';
@@ -63,7 +63,7 @@ function callbacks(path: string, names: string[]) {
 const bubble = callbacks('src/session/MessageRenderer.tsx', ['selectControlAction', 'selectMenuAction']);
 const page = callbacks('app/sessions/[sessionId].tsx', [
   'previewRewindAtMessage', 'confirmRewind', 'cancelRewind', 'applyComposerDocument',
-  'composerAttachmentPreviews', 'composerGalleryImages',
+  'composerAttachmentPreviews', 'composerGalleryImages', 'restoreMessageEditStash', 'exitQueueEdit', 'syncedComposerDraft',
 ]);
 const createdAt = '2026-01-01T00:00:00Z';
 const session: RemoteSession = {
@@ -430,14 +430,56 @@ describe('reopening a rewound draft', () => {
     expect(sent.text).not.toContain('old draft');
   });
 
-  async function resumeOffline(h: Awaited<ReturnType<typeof open>>) {
-    const stash = h.b.attachmentsRef.current;
-    h.b.attachmentsRef.current = [picked];
+  async function resumeOffline(h: Awaited<ReturnType<typeof open>>, mode: 'cancel' | 'failed' | 'sent' | 'queue' | 'saved' = 'cancel') {
+    const { b, applyComposerDocument } = h;
+    const editing = { stashedDocument: b.composerDocumentRef.current, stashedAttachments: b.attachmentsRef.current };
+    const bindings = {
+      ...b, applyComposerDocument, composerDocumentHasContent, normalizeComposerDocument, composerInputRef: { current: null },
+    };
+    b.attachmentsRef.current = [picked];
+    applyComposerDocument(textComposerDocument('resend'), { persist: false });
     await h.render({ connected: false, paused: true });
-    h.b.attachmentsRef.current = stash;
+    const submitting = mode === 'failed' || mode === 'sent';
+    if (submitting) {
+      const { paused } = page('syncedComposerDraft', {
+        ...bindings, ...rewindSource, preserveLocalDraftOnRebind: false, auth: {}, invoke, remoteHistoryAvailable: false,
+        queueEditing: null, messageEditing: null, submittingMessageEdit: editing, messageEditSubmitting: true,
+        isCompanionSubpage: false, composerDraftHydrated: true,
+      });
+      await h.render({ connected: false, paused });
+      expect((await h.resend()).files).toMatchObject([{ id: picked.id }]);
+      if (mode === 'sent') {
+        b.sendInFlightRef.current = true;
+        applyComposerDocument(emptyComposerDocument());
+        b.attachmentsRef.current = [];
+        b.sendInFlightRef.current = false;
+      }
+    }
+    if (mode === 'queue' || mode === 'saved') {
+      page('exitQueueEdit', {
+        ...bindings, queueEditingRef: { current: { ...editing, clientId: 'q' } }, setQueueEditing: vi.fn(),
+        queueEditLockOwnerRef: { current: null }, queueEditSaveOwnerRef: { current: null },
+        discardQueueEditTransientAttachments: vi.fn(),
+      })(mode === 'saved');
+    } else {
+      page('restoreMessageEditStash', bindings)(editing, submitting ? 'merge' : 'replace');
+    }
     await h.render({ connected: false });
-    expect(h.b.attachmentsRef.current).toBe(stash);
+    expect(b.attachmentsRef.current).toEqual(mode === 'failed' ? [picked, ...editing.stashedAttachments] : editing.stashedAttachments);
   }
+
+  it.each([
+    ['failed', 'resend\n\nstashed'], ['sent', 'stashed'], ['cancel', 'stashed'],
+    ['queue', 'stashed'], ['saved', 'stashed\n\nresend'],
+  ] as const)('restores the stashed attachments before saving the document (%s)', async (mode, text) => {
+    const { h, attachment } = await rewindThenUpload();
+    h.applyComposerDocument(textComposerDocument('stashed'));
+    await resumeOffline(h, mode);
+    await vi.advanceTimersByTimeAsync(500);
+    const sent = await reopenAndResend();
+    expect(sent.text).toBe(text);
+    expect(sent.files).toMatchObject([{ url: image.url }, inline, file, { id: attachment.id }]);
+  });
 
   it.each(['offline', 'online', 'addAttachment', 'setText', 'resumeEdit'] as const)(
     'keeps rewound attachments ahead of a later upload on reload or push (%s)', async delivery => {

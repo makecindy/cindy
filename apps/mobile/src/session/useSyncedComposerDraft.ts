@@ -1466,6 +1466,44 @@ export function useSyncedComposerDraft(
     [clearPresentation, getPendingClearFlight, getPendingText, noteClearedAt, observeLocalClear, settleObservedClear],
   );
 
+  const syncText = useCallback(
+    (text: string) => {
+      if (applyingRemoteRef.current) return;
+      const targetDeviceId = optionsRef.current.deviceId;
+      const targetSessionKey = optionsRef.current.sessionKey;
+      if (!targetDeviceId || !targetSessionKey || optionsRef.current.paused) return;
+
+      const scope = getOrCreateLocalDraftScope(localDraftScopeKey(targetDeviceId, targetSessionKey));
+      if (pendingTextRef.current?.text === text && scope.textEdit?.text === text && textTimerRef.current !== null) {
+        return;
+      }
+      const updatedAt = Date.now();
+      const observedRevision = Math.max(revisionRef.current, scope.latestRemote?.record.revision ?? 0, scope.submittedEdit?.observedRevision ?? 0);
+      pendingTextRef.current = scope.textEdit = { text, updatedAt, observedRevision };
+      delete scope.failedEdit;
+      scope.failedEditAttempts = 0;
+      delete scope.handoffEdit;
+      persistLocalSnapshot(
+        targetDeviceId,
+        targetSessionKey,
+        text,
+        cachedHostAttachmentsRef.current,
+        revisionRef.current,
+        updatedAt,
+        { dirtyText: true },
+      );
+
+      if (textTimerRef.current) clearTimeout(textTimerRef.current);
+      const epoch = scopeEpochRef.current;
+      textTimerRef.current = setTimeout(() => {
+        textTimerRef.current = null;
+        if (!optionsRef.current.connected || optionsRef.current.paused) return;
+        void flushTextNow(targetDeviceId, targetSessionKey, epoch);
+      }, TEXT_SYNC_DEBOUNCE_MS);
+    },
+    [flushTextNow, persistLocalSnapshot],
+  );
+
   useEffect(() => {
     scopeEpochRef.current += 1;
     clearEpochRef.current += 1;
@@ -1594,6 +1632,7 @@ export function useSyncedComposerDraft(
           const visible = inCurrentDraft(current, pendingRemovedIdsRef.current);
           cachedHostAttachmentsRef.current = cached.attachments.filter(visible);
           if (!restored.some(visible)) skippedRewindRevisionRef.current = cached.revision;
+          else if (currentText !== cached.text) syncText(currentText);
           return;
         }
       }
@@ -1624,7 +1663,7 @@ export function useSyncedComposerDraft(
         textTimerRef.current = null;
       }
     };
-  }, [deviceId, sessionKey, paused, applyRecord, cacheAndMergeAttachments, clearPresentation, getPendingText, noteClearedAt, observeLocalClear, restorePendingText]);
+  }, [deviceId, sessionKey, paused, applyRecord, cacheAndMergeAttachments, clearPresentation, getPendingText, noteClearedAt, observeLocalClear, restorePendingText, syncText]);
 
   useEffect(() => () => {
     const targetDeviceId = optionsRef.current.deviceId;
@@ -1839,44 +1878,6 @@ export function useSyncedComposerDraft(
     restorePendingText,
     settleAttachmentRemoval,
   ]);
-
-  const syncText = useCallback(
-    (text: string) => {
-      if (applyingRemoteRef.current) return;
-      const targetDeviceId = optionsRef.current.deviceId;
-      const targetSessionKey = optionsRef.current.sessionKey;
-      if (!targetDeviceId || !targetSessionKey || optionsRef.current.paused) return;
-
-      const scope = getOrCreateLocalDraftScope(localDraftScopeKey(targetDeviceId, targetSessionKey));
-      if (pendingTextRef.current?.text === text && scope.textEdit?.text === text && textTimerRef.current !== null) {
-        return;
-      }
-      const updatedAt = Date.now();
-      const observedRevision = Math.max(revisionRef.current, scope.latestRemote?.record.revision ?? 0, scope.submittedEdit?.observedRevision ?? 0);
-      pendingTextRef.current = scope.textEdit = { text, updatedAt, observedRevision };
-      delete scope.failedEdit;
-      scope.failedEditAttempts = 0;
-      delete scope.handoffEdit;
-      persistLocalSnapshot(
-        targetDeviceId,
-        targetSessionKey,
-        text,
-        cachedHostAttachmentsRef.current,
-        revisionRef.current,
-        updatedAt,
-        { dirtyText: true },
-      );
-
-      if (textTimerRef.current) clearTimeout(textTimerRef.current);
-      const epoch = scopeEpochRef.current;
-      textTimerRef.current = setTimeout(() => {
-        textTimerRef.current = null;
-        if (!optionsRef.current.connected || optionsRef.current.paused) return;
-        void flushTextNow(targetDeviceId, targetSessionKey, epoch);
-      }, TEXT_SYNC_DEBOUNCE_MS);
-    },
-    [flushTextNow, persistLocalSnapshot],
-  );
 
   const flushPendingText = useCallback(() => {
     const targetDeviceId = optionsRef.current.deviceId;

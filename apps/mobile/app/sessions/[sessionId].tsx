@@ -1032,7 +1032,7 @@ import { normalizeRemoteOpDirEntries, parentRelPath } from '@/session/fileBrowse
 import * as Clipboard from 'expo-clipboard';
 import { imageMimeFromUrl } from '@/session/remoteMediaDiskCache';
 import { downloadRemoteMediaShareTemp } from '@/session/remoteMediaDiskCacheExpo';
-import { isInlineRewindImage, rewindImageUrl } from '@/session/rewindAttachmentSource';
+import { isInlineRewindImage, isRewindAttachmentId, rewindImageUrl } from '@/session/rewindAttachmentSource';
 import {
   buildRewindDraftAttachments,
   buildRewindPreviewState,
@@ -1704,7 +1704,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const [queueEditing, setQueueEditing] = useState<QueueEditingState | null>(null);
   const [messageEditing, setMessageEditing] = useState<MessageEditingState | null>(null);
   const messageEditingRef = useRef<MessageEditingState | null>(null);
-  const [messageEditSubmitting, setMessageEditSubmitting] = useState(false);
+  const [submittingMessageEdit, setSubmittingMessageEdit] = useState<MessageEditingState | null>(null);
+  const messageEditSubmitting = submittingMessageEdit !== null;
   const messageEditSubmittingRef = useRef(false);
   const messageEditLockGenerationRef = useRef(0);
   const messageEditSeqRef = useRef(0);
@@ -3879,7 +3880,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     setMessageEditing(null);
     messageEditLockGenerationRef.current += 1;
     messageEditSubmittingRef.current = false;
-    setMessageEditSubmitting(false);
+    setSubmittingMessageEdit(null);
     setSettlingQueueItems(() => EMPTY_SETTLING_ITEMS);
     settlingAddedAtRef.current.clear();
     setSettlingBaseline({ ...EMPTY_SETTLING_BASELINE, sessionId });
@@ -5636,6 +5637,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     paused: Boolean(
       queueEditing ||
         messageEditing ||
+        submittingMessageEdit?.stashedAttachments.some(file => isRewindAttachmentId(file.id)) ||
         isCompanionSubpage ||
         !sessionId ||
         !deviceId ||
@@ -8959,12 +8961,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       ...current,
       ...editing.stashedAttachments.filter((attachment) => !currentIds.has(attachment.id)),
     ];
+    attachmentsRef.current = nextAttachments;
+    setAttachments(nextAttachments);
     composerInputRef.current?.applyDocumentAndSetSelection(
       document, composerDocumentProjectedText(document).length,
     );
     applyComposerDocument(document);
-    attachmentsRef.current = nextAttachments;
-    setAttachments(nextAttachments);
   }, [applyComposerDocument]);
 
   const cancelMessageEdit = useCallback(() => {
@@ -9108,7 +9110,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       return;
     }
     messageEditSubmittingRef.current = true;
-    setMessageEditSubmitting(true);
+    setSubmittingMessageEdit(editing);
     const lockGeneration = ++messageEditLockGenerationRef.current;
     setError(null);
     setComposerVoiceHoldArmed(false);
@@ -9165,7 +9167,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     } finally {
       if (messageEditLockGenerationRef.current === lockGeneration) {
         messageEditSubmittingRef.current = false;
-        setMessageEditSubmitting(false);
+        setSubmittingMessageEdit(null);
       }
     }
   }
@@ -9287,12 +9289,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     } else {
       discardQueueEditTransientAttachments(editing);
     }
+    attachmentsRef.current = [...editing.stashedAttachments];
+    setAttachments(attachmentsRef.current);
     composerInputRef.current?.applyDocumentAndSetSelection(
       restoredDocument, composerDocumentProjectedText(restoredDocument).length,
     );
     applyComposerDocument(restoredDocument);
-    attachmentsRef.current = [...editing.stashedAttachments];
-    setAttachments([...editing.stashedAttachments]);
   }, [applyComposerDocument, discardQueueEditTransientAttachments, voiceDictationMarks, voiceDictationScope]);
 
   const cancelQueueEdit = useCallback(() => exitQueueEdit(false), [exitQueueEdit]);
