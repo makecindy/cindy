@@ -1270,15 +1270,21 @@ describe('restart persistence (text only)', () => {
   });
 
   it.each([
-    { hasAttachmentRecord: false, rejectRecovery: false, replaceBackup: false },
-    { hasAttachmentRecord: true, rejectRecovery: false, replaceBackup: false },
-    { hasAttachmentRecord: true, rejectRecovery: true, replaceBackup: false },
-    { hasAttachmentRecord: true, rejectRecovery: false, replaceBackup: true },
-  ])('recovers immediate text through Host hydration after partial commit (%j)', async ({ hasAttachmentRecord, rejectRecovery, replaceBackup }) => {
+    { hasAttachmentRecord: false, rejectRecovery: false, replaceBackup: false, initialHostText: '', hostText: '', acceptedPending: false },
+    { hasAttachmentRecord: true, rejectRecovery: false, replaceBackup: false, initialHostText: '', hostText: '', acceptedPending: false },
+    { hasAttachmentRecord: true, rejectRecovery: true, replaceBackup: false, initialHostText: '', hostText: '', acceptedPending: false },
+    { hasAttachmentRecord: true, rejectRecovery: false, replaceBackup: true, initialHostText: '', hostText: '', acceptedPending: false },
+    { hasAttachmentRecord: true, rejectRecovery: false, replaceBackup: false, initialHostText: 'older host input', hostText: 'older host input', acceptedPending: false },
+    { hasAttachmentRecord: true, rejectRecovery: false, replaceBackup: false, initialHostText: 'older host input', hostText: 'newer host input', acceptedPending: false },
+    { hasAttachmentRecord: true, rejectRecovery: false, replaceBackup: false, initialHostText: '', hostText: 'hello\n\nretain before checkout', acceptedPending: true },
+  ])('recovers immediate text through Host hydration after partial commit (%j)', async ({ hasAttachmentRecord, rejectRecovery, replaceBackup, initialHostText, hostText, acceptedPending }) => {
     vi.useFakeTimers();
     const storage = new MemoryStorage();
     vi.stubGlobal('localStorage', storage);
-    const list = vi.fn(async () => ({ drafts: [], revision: 0, clearedBySessionKey: {} }));
+    const list = vi.fn(async () => ({ drafts: initialHostText ? [{
+      sessionKey: 'host-task', text: initialHostText, richDoc: plainTextToTiptapDoc(initialHostText),
+      updatedAt: Date.now(), attachments: [], revision: 1,
+    }] : [], revision: initialHostText ? 1 : 0, clearedBySessionKey: {} }));
     const pendingMutation = vi.fn(() => new Promise(() => {}));
     vi.stubGlobal('window', { electronAPI: { composerDraft: {
       mutate: pendingMutation, list, onChanged: () => () => {},
@@ -1286,15 +1292,18 @@ describe('restart persistence (text only)', () => {
     try {
       const current = await restart();
       current.setComposerDraftOwner('host-worktree-recovery');
-      await Promise.resolve();
+      await current.waitForComposerDraftHydration();
       const text = plainTextToTiptapDoc('retain before checkout');
-      current.saveDraft('host-task', draft({ text }), { silent: true, persistImmediately: true });
+      if (acceptedPending) {
+        current.saveDraft('host-task', draft({ text: plainTextToTiptapDoc(hostText) }), { silent: true, persistImmediately: true });
+        current.acceptFirstInputDraft('host-task', draft({ text: plainTextToTiptapDoc('hello') }));
+      } else current.saveDraft('host-task', draft({ text }), { silent: true, persistImmediately: true });
       current.clearDraft('new-maker', { reason: 'sent' });
       expect(pendingMutation).toHaveBeenCalledWith(expect.objectContaining({ op: 'setText', sessionKey: 'host-task' }));
       const key = 'cindy.composerDraft.v1:owner:host-worktree-recovery:host-task';
       expect(JSON.parse(storage.getItem(key)!).text).toEqual(text);
       const records: Array<{ sessionKey: string; text: string; richDoc?: unknown; updatedAt: number; attachments: unknown[]; revision: number }> = hasAttachmentRecord ? [{
-        sessionKey: 'host-task', text: '', updatedAt: Date.now(), revision: 1,
+        sessionKey: 'host-task', text: hostText, ...(hostText ? { richDoc: plainTextToTiptapDoc(hostText) } : {}), updatedAt: Date.now(), revision: 1,
         attachments: [{ id: 'notes', name: 'notes.txt', ext: 'txt', category: 'text',
           mimeType: 'text/plain', size: 1, localPath: '/fixture/notes.txt', addedAt: Date.now() }],
       }] : [];
@@ -1321,7 +1330,10 @@ describe('restart persistence (text only)', () => {
       const fresh = await restart();
       fresh.setComposerDraftOwner('host-worktree-recovery');
       await fresh.waitForComposerDraftHydration();
-      expect(fresh.getDraft('host-task')?.text).toEqual(text);
+      if (hostText === 'newer host input') {
+        expect(JSON.stringify(fresh.getDraft('host-task')?.text)).toContain('retain before checkout');
+        expect(JSON.stringify(fresh.getDraft('host-task')?.text)).toContain('newer host input');
+      } else expect(fresh.getDraft('host-task')?.text).toEqual(text);
       if (hasAttachmentRecord) expect(fresh.getDraft('host-task')?.attachments).toHaveLength(1);
       if (rejectRecovery) expect(JSON.parse(storage.getItem(key)!).text).toEqual(text);
       else if (replaceBackup) expect(JSON.parse(storage.getItem(key)!).text).toEqual(plainTextToTiptapDoc('newer backup from another window'));

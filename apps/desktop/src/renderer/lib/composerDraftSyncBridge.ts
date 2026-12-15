@@ -38,6 +38,7 @@ import {
 } from '@/lib/composerDraftPersistence';
 import {
   composerDocumentToPlainText,
+  insertComposerDocumentForRestore,
   plainTextToComposerDocument,
 } from '@/lib/composerListDocument';
 import type { AttachedFile, FileCategory } from '@/lib/fileTypes';
@@ -567,6 +568,15 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     }
     if (!isValidComposerDraftSessionKey(localKey)) return null;
     return { kind: 'local', sessionKey: localKey };
+  }
+
+  function getLocalTextBaseline(localKey: string): string[] {
+    const key = scopedKey(localKey);
+    return [...new Set([
+      syncedTextByHostKey.get(hostRevisionKey(key))?.richKey ?? 'null',
+      inFlightTextByKey.get(key)?.richKey,
+      queuedLocalTextByKey.has(key) ? JSON.stringify(queuedLocalTextByKey.get(key)!.textDoc) : undefined,
+    ].filter((item): item is string => item !== undefined))];
   }
 
   function stageLocalTextEdit(localKey: string, text: JSONContent | null): void {
@@ -1329,23 +1339,31 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         confirmedLocalLegacy.push(item);
         continue;
       }
-      if (composerDocumentToPlainText(current.text).trim()) {
+      const currentKey = JSON.stringify(current.text ?? null);
+      const backupKey = JSON.stringify(item.text);
+      if (currentKey === backupKey ||
+        (item.baseTextKeys === undefined && composerDocumentToPlainText(current.text).trim())) {
         confirmedLocalLegacy.push(item);
         continue;
       }
-      adapter.applySyncedState(item.sessionId, { op: 'hydrate', text: item.text });
-      stageLocalTextEdit(item.sessionId, item.text);
-      await pushText(item.sessionId, item.text);
+      const restored = composerDocumentToPlainText(current.text).trim() &&
+        item.baseTextKeys !== undefined && !item.baseTextKeys.includes(currentKey)
+        ? insertComposerDocumentForRestore(item.text, current.text!, 0).document
+        : item.text;
+      adapter.applySyncedState(item.sessionId, { op: 'hydrate', text: restored });
+      stageLocalTextEdit(item.sessionId, restored);
+      await pushText(item.sessionId, restored);
       if (!isRequestOwnerCurrent(ownerId, generation, localOwner)) return;
       const synced = syncedTextByHostKey.get(revKey);
-      if (synced?.richKey === JSON.stringify(item.text)) {
+      if (synced?.richKey === JSON.stringify(restored)) {
         confirmedLocalLegacy.push(item);
       }
     }
     const latestLegacy = new Map(readPersistedComposerDrafts(prefix).map(item => [item.sessionId, item]));
     clearMigratedPersistedComposerDrafts(prefix, confirmedLocalLegacy.filter(item => {
       const latest = latestLegacy.get(item.sessionId);
-      return latest?.updatedAt === item.updatedAt && JSON.stringify(latest.text) === JSON.stringify(item.text);
+      return latest?.updatedAt === item.updatedAt && JSON.stringify(latest.baseTextKeys) === JSON.stringify(item.baseTextKeys) &&
+        JSON.stringify(latest.text) === JSON.stringify(item.text);
     }).map(item => item.sessionId));
   }
 
@@ -2460,6 +2478,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   return {
     hydrateOwner,
     stageLocalTextEdit,
+    getLocalTextBaseline,
     stageConfirmedImeText,
     syncRemoteDraft,
     watchRemoteDraft,

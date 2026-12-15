@@ -16,12 +16,14 @@ const CLEARED_MARKER = JSON.stringify({ v: 1, cleared: true });
 
 interface StoredComposerDraft {
   v: 1;
+  baseTextKeys?: string[];
   text: JSONContent;
   updatedAt: number;
 }
 
 export interface PersistedComposerDraft {
   sessionId: string;
+  baseTextKeys?: string[];
   text: JSONContent;
   updatedAt: number;
 }
@@ -67,12 +69,15 @@ export function writePersistedComposerDraft(
   ownerScopedKey: string,
   text: JSONContent,
   now = Date.now(),
+  baseTextKeys?: string[],
 ): boolean {
   const store = storage();
   if (!store) return false;
   const key = storageKeyFor(ownerScopedKey);
   try {
-    const value = JSON.stringify({ v: 1, text, updatedAt: now } satisfies StoredComposerDraft);
+    const value = JSON.stringify({ v: 1, text, updatedAt: now,
+      ...(baseTextKeys !== undefined ? { baseTextKeys } : {}),
+    } satisfies StoredComposerDraft);
     if (value.length * 2 > COMPOSER_DRAFT_MAX_BYTES) {
       store.removeItem(key);
       return false;
@@ -160,6 +165,7 @@ export function readPersistedComposerDrafts(
   }
   return live.map(({ sessionId, draft }) => ({
     sessionId,
+    ...(Array.isArray(draft.baseTextKeys) && draft.baseTextKeys.every(key => typeof key === 'string') ? { baseTextKeys: draft.baseTextKeys } : {}),
     text: draft.text,
     updatedAt: draft.updatedAt,
   }));

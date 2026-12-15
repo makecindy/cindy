@@ -756,7 +756,7 @@ function persistDraftText(sessionId: string, key: string): void {
   if (isHostComposerDraftBridgeAvailable()) {
     if (persistedTextSnapshots.has(key)) {
       if (text && tiptapDocHasContent(text)) {
-        if (writePersistedComposerDraft(key, text)) persistedTextSnapshots.set(key, JSON.stringify(text));
+        if (writePersistedComposerDraft(key, text, Date.now(), syncBridge.getLocalTextBaseline(sessionId))) persistedTextSnapshots.set(key, JSON.stringify(text));
       } else {
         removePersistedComposerDraft(key);
         persistedTextSnapshots.delete(key);
@@ -1066,7 +1066,8 @@ function saveDraftAtKey(
   schedulePersistDraft(sessionId, key);
   if (opts?.persistImmediately && isPersistableDraftKey(sessionId, key)) {
     const text = drafts.get(key)?.text;
-    if (text && tiptapDocHasContent(text) && writePersistedComposerDraft(key, text)) {
+    if (text && tiptapDocHasContent(text) && writePersistedComposerDraft(key, text, Date.now(),
+      isHostComposerDraftBridgeAvailable() ? syncBridge.getLocalTextBaseline(sessionId) : undefined)) {
       persistedTextSnapshots.set(key, JSON.stringify(text));
     }
     cancelPersistDraft(key);
