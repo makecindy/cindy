@@ -1,4 +1,6 @@
 import { EventEmitter } from 'node:events';
+import { IncomingMessage, ServerResponse } from 'node:http';
+import { Socket } from 'node:net';
 
 import { describe, expect, it, vi } from 'vitest';
 
@@ -65,6 +67,25 @@ function leadingSystemRequest(): ResponsesRequest {
 }
 
 describe('createResponsesChatHandler', () => {
+  it.each([false, true])('skips dispatch and writes after disconnect during header resolution (reject=%s)', async (reject) => {
+    const res = new ServerResponse(new IncomingMessage(new Socket()));
+    const buildHeaders = vi.fn(async () => {
+      res.destroy();
+      if (reject) throw new Error('header resolution failed');
+      return {};
+    });
+    const fetchImpl = vi.fn(async () => new Response(null, { status: 204 }));
+    const handler = createResponsesChatHandler({
+      upstreamBase: 'https://provider.example/v1',
+      buildHeaders,
+    }, { fetchImpl });
+    await handler.handle({ parsedBody: { model: 'm', input: 'hi' }, res });
+    expect(buildHeaders).toHaveBeenCalledOnce();
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(res.headersSent).toBe(false);
+    expect(res.listenerCount('close')).toBe(0);
+  });
+
   it.each([undefined, 'coalesce-leading'] as const)(
     'retries a rejected consecutive system prefix (#3583), policy=%s',
     async (systemMessagePolicy) => {
@@ -994,6 +1015,35 @@ describe('createResponsesChatHandler', () => {
     expect(res.chunks.join('')).toContain('event: response.completed');
   });
 
+  it.each([true, false])('finishes at DONE without reading past it or waiting for EOF (stream=%s)', async (stream) => {
+    const cancel = vi.fn(() => new Promise<void>(() => {}));
+    const pull = vi.fn((controller: ReadableStreamDefaultController<Uint8Array>) => {
+      if (pull.mock.calls.length > 1) return controller.close();
+      controller.enqueue(new TextEncoder().encode(
+        'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\n'
+        + 'data: {"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":2}}\n\n'
+        + 'data: [DONE]\r\n\r\n'
+        + 'data: {"choices":[{"delta":{"content":"stale"}}]}\n\n',
+      ));
+    });
+    const body = new ReadableStream<Uint8Array>({ pull, cancel }, { highWaterMark: 0 });
+    const handler = createResponsesChatHandler({
+      upstreamBase: 'https://provider.example/v1',
+      buildHeaders: async () => ({}),
+    }, { fetchImpl: async () => new Response(body, { headers: { 'content-type': 'text/event-stream' } }) });
+    const res = new FakeResponse();
+    await handler.handle({ parsedBody: { model: 'm', input: 'hi', stream }, res: res as never });
+    expect(pull).toHaveBeenCalledOnce();
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(body.locked).toBe(false);
+    expect(res.ended).toBe(true);
+    const wire = res.chunks.join('');
+    expect(wire).not.toContain('stale');
+    expect(wire).toContain('"total_tokens":7');
+    if (stream) expect(wire.match(/event: response.completed/g)).toHaveLength(1);
+    else expect(JSON.parse(wire).status).toBe('completed');
+  });
+
   it('broadcasts a streamed provider error before failing the Responses stream', async () => {
     const onUpstreamError = vi.fn(async () => undefined);
     const handler = createResponsesChatHandler({
@@ -1068,6 +1118,25 @@ describe('createResponsesChatHandler', () => {
     expect(cancelled).toHaveBeenCalled();
   });
 
+  it('cancels and releases the reader on a malformed SSE frame', async () => {
+    const cancel = vi.fn();
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('data: {not-json}\n\n'));
+      },
+      cancel,
+    });
+    const handler = createResponsesChatHandler({
+      upstreamBase: 'https://provider.example/v1',
+      buildHeaders: async () => ({}),
+    }, { fetchImpl: async () => new Response(body, { headers: { 'content-type': 'text/event-stream' } }) });
+    const res = new FakeResponse();
+    await handler.handle({ parsedBody: { model: 'm', input: 'hi' }, res: res as never });
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(body.locked).toBe(false);
+    expect(res.chunks.join('')).toContain('event: response.failed');
+  });
+
   it('fails a malformed SSE frame instead of silently completing', async () => {
     const handler = createResponsesChatHandler({
       upstreamBase: 'https://provider.example/v1',
@@ -1099,6 +1168,23 @@ describe('createResponsesChatHandler', () => {
     expect(res.status).toBe(400);
     expect(res.chunks.join('')).toContain('unsupported_feature');
     expect(buildHeaders).not.toHaveBeenCalled();
+  });
+
+  it.each([200, 204])('reports a bodyless HTTP %s as a bridge failure', async (status) => {
+    const onUpstreamError = vi.fn();
+    const handler = createResponsesChatHandler({
+      upstreamBase: 'https://provider.example/v1',
+      buildHeaders: async () => ({}),
+      onUpstreamError,
+    }, { fetchImpl: async () => new Response(null, { status }) });
+    const res = new FakeResponse();
+    await handler.handle({ parsedBody: { model: 'm', input: 'hi' }, res: res as never });
+    expect(res.status).toBe(502);
+    expect(JSON.parse(res.chunks.join(''))).toMatchObject({
+      error: { type: 'server_error', code: 'upstream_empty_response' },
+    });
+    expect(onUpstreamError).not.toHaveBeenCalled();
+    expect(res.listenerCount('close')).toBe(0);
   });
 
   it('runs the provider error callback before returning the original status', async () => {
@@ -1210,7 +1296,7 @@ describe('createResponsesChatHandler', () => {
     const encoder = new TextEncoder();
     const padding = new Uint8Array(1024 * 1024).fill(0x20);
     let paddingChunks = 0;
-    const cancel = vi.fn();
+    const cancel = vi.fn(() => new Promise<void>(() => {}));
     const body = new ReadableStream<Uint8Array>({
       start(controller) {
         controller.enqueue(encoder.encode(json));
@@ -1243,6 +1329,7 @@ describe('createResponsesChatHandler', () => {
     expect(res.status).toBe(200);
     expect(response.output[0].content?.[0].text).toBe('bounded');
     expect(cancel).toHaveBeenCalledOnce();
+    expect(body.locked).toBe(false);
   });
 
   it('surfaces Ollama prompt-validation 500 without relabeling it as overload', async () => {

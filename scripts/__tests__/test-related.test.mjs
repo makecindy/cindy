@@ -59,7 +59,7 @@ const packageJsonByCwd = {
 	},
 	"packages/maker-shared": {
 		name: "@cindy/maker-shared",
-		dependencies: {},
+		dependencies: { "project-context": "workspace:*" },
 	},
 	"packages/project-context": {
 		name: "project-context",
@@ -185,6 +185,31 @@ test("planRelatedUnitTests runs dependents fully when a shared package source ch
 			["packages/maker-shared", ["packages/maker-shared/src/index.ts"]],
 		],
 	);
+});
+
+test("a source without its own suite still schedules its tested consumers", () => {
+	const plan = planRelatedUnitTests({
+		changedFiles: ["packages/project-context/src/index.ts"],
+		workspaces,
+		packageJsonByCwd,
+	});
+	assert.equal(plan.mode, "related");
+	assert.equal(plan.runTestRunner, false);
+	assert.deepEqual(plan.runs.map(({ cwd, relatedFiles }) => [cwd, relatedFiles]), [
+		["apps/desktop", null],
+		["packages/maker-core", null],
+		["packages/maker-shared", null],
+	]);
+});
+
+test("a test-only edit in a workspace without its own suite does not expand consumers", () => {
+	const plan = planRelatedUnitTests({
+		changedFiles: ["packages/project-context/src/__mocks__/entry.ts"],
+		workspaces,
+		packageJsonByCwd,
+	});
+	assert.equal(plan.mode, "skip");
+	assert.deepEqual(plan.runs, []);
 });
 
 test("planRelatedUnitTests does not fan out dependents for a test-only change", () => {

@@ -270,10 +270,12 @@ export function createResponsesHandler(opts: ResponsesHandlerOptions): Responses
       parsed.metadata?.user_id ??
       undefined;
 
+    if (res.destroyed || res.writableEnded) return;
     let providerHeaders: Record<string, string>;
     try {
       providerHeaders = await provider.buildHeaders({ sessionId });
     } catch (err) {
+      if (res.destroyed || res.writableEnded) return;
       if (isOwnerBoundaryPendingError(err)) {
         writeOwnerBoundaryPending(res, err);
         return;
@@ -286,6 +288,7 @@ export function createResponsesHandler(opts: ResponsesHandlerOptions): Responses
       return;
     }
 
+    if (res.destroyed || res.writableEnded) return;
     const reasoningSupported = provider.supportsReasoning ? provider.supportsReasoning(realModel) : true;
     const prefEffort = normalizeReasoningEffort(prefs?.reasoningEffort, provider.supportedReasoningEfforts?.(realModel));
     const reasoningEffort = !reasoningSupported ? 'none' : prefEffort;

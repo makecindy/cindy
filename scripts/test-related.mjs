@@ -293,6 +293,7 @@ export function planRelatedUnitTests({
 		const cwd = workspaceForFile(file, workspaceCwds);
 		if (!cwd) continue;
 		const workspace = byCwd.get(cwd);
+		if (isPackagePublicSource(file)) sourceChangedCwds.add(cwd);
 		if (!workspace || !hasRequiredUnitTier(workspace)) continue;
 		if (!ownerRelated.has(cwd)) ownerRelated.set(cwd, new Set());
 		if (fileExists(file)) ownerRelated.get(cwd).add(file);
@@ -301,7 +302,6 @@ export function planRelatedUnitTests({
 			/(^|\/)vitest\.config\.[cm]?[jt]s$/.test(file.slice(cwd.length + 1)) ||
 			!fileExists(file)
 		) fullWorkspaces.add(cwd);
-		if (isPackagePublicSource(file)) sourceChangedCwds.add(cwd);
 	}
 
 	const dependents = collectTransitiveDependents(

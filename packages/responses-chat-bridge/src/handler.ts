@@ -16,7 +16,6 @@ import {
 import {
   type ChatBridgeLogger,
   type ChatBridgeProviderConfig,
-  type ChatMessage,
   type ResponsesChatBridgeHandler,
   type ResponsesRequest,
 } from './types.js';
@@ -123,31 +122,25 @@ async function readResponseText(upstream: Response): Promise<string> {
   const decoder = new TextDecoder();
   const chunks: string[] = [];
   let bytesRead = 0;
+  let readerDone = false;
   try {
     while (bytesRead < MAX_RESPONSE_BODY_BYTES) {
       const { done, value } = await reader.read();
       if (done) {
+        readerDone = true;
         chunks.push(decoder.decode());
-        return chunks.join('');
+        break;
       }
       const remaining = MAX_RESPONSE_BODY_BYTES - bytesRead;
       const bounded = value.byteLength > remaining ? value.subarray(0, remaining) : value;
       bytesRead += bounded.byteLength;
       chunks.push(decoder.decode(bounded, { stream: true }));
-      if (bounded.byteLength < value.byteLength || bytesRead >= MAX_RESPONSE_BODY_BYTES) {
-        await reader.cancel();
-        return chunks.join('');
-      }
     }
-    await reader.cancel();
     return chunks.join('');
   } catch {
-    try {
-      await reader.cancel();
-    } catch {
-    }
     return '';
   } finally {
+    if (!readerDone) void reader.cancel().catch(() => undefined);
     reader.releaseLock();
   }
 }
@@ -223,10 +216,12 @@ export function createResponsesChatHandler(
         return;
       }
 
+      if (res.destroyed || res.writableEnded) return;
       let providerHeaders: Record<string, string>;
       try {
         providerHeaders = await provider.buildHeaders();
       } catch (error) {
+        if (res.destroyed || res.writableEnded) return;
         log.error?.('responses-chat bridge auth unavailable', {
           model: request.model,
           error: error instanceof Error ? error.message : String(error),
@@ -235,6 +230,7 @@ export function createResponsesChatHandler(
         return;
       }
 
+      if (res.destroyed || res.writableEnded) return;
       const abort = new AbortController();
       const abortUpstream = (): void => abort.abort();
       res.once('close', abortUpstream);
@@ -300,7 +296,7 @@ export function createResponsesChatHandler(
         }
       };
 
-      if (!upstream.ok || !upstream.body) {
+      if (!upstream.ok) {
         const text = upstreamErrorText ?? await readErrorText(upstream);
         log.warn?.('responses-chat bridge upstream error', {
           model: request.model,
@@ -314,6 +310,12 @@ export function createResponsesChatHandler(
           upstream.status,
           responsesError(upstream.status, 'upstream_error', text || `provider returned HTTP ${upstream.status}`),
         );
+        return;
+      }
+
+      if (!upstream.body) {
+        res.off('close', abortUpstream);
+        writeJson(res, 502, responsesError(502, 'upstream_empty_response', 'provider returned a successful response without a body'));
         return;
       }
 
@@ -416,7 +418,7 @@ export function createResponsesChatHandler(
         if (!payload) return false;
         if (payload === '[DONE]') {
           translator.markTerminal();
-          return false;
+          return true;
         }
         let event: unknown;
         try {
@@ -441,11 +443,14 @@ export function createResponsesChatHandler(
         for (const output of translator.push(event)) emit(output);
         return false;
       };
-      let upstreamErrored = false;
+      let readerDone = false;
       try {
         readLoop: for (;;) {
           const { done, value } = await reader.read();
-          if (done) break;
+          if (done) {
+            readerDone = true;
+            break;
+          }
           buffer += decoder.decode(value, { stream: true });
           let start = 0;
           let newline: number;
@@ -453,23 +458,14 @@ export function createResponsesChatHandler(
             const line = buffer.slice(start, newline).replace(/\r$/, '');
             start = newline + 1;
             if (!line.startsWith('data:')) continue;
-            if (parseDataPayload(line.slice(5).trim())) {
-              upstreamErrored = true;
-              break readLoop;
-            }
+            if (parseDataPayload(line.slice(5).trim())) break readLoop;
           }
           if (start > 0) buffer = buffer.slice(start);
           if (buffer.length > MAX_SSE_BUFFER_CHARS) {
             throw new Error('upstream SSE line exceeds 1 MiB');
           }
         }
-        if (upstreamErrored) {
-          try {
-            reader.cancel().catch(() => {
-            });
-          } catch {
-          }
-        } else {
+        if (readerDone) {
           buffer += decoder.decode();
           if (buffer.trim()) {
             for (const line of buffer.split(/\r?\n/)) {
@@ -486,6 +482,8 @@ export function createResponsesChatHandler(
           for (const output of translator.fail(message)) emit(output);
         }
       } finally {
+        if (!readerDone) void reader.cancel().catch(() => undefined);
+        reader.releaseLock();
         res.off('close', abortUpstream);
         if (!streamFailed && !abort.signal.aborted) {
           for (const output of translator.finish(true)) emit(output);

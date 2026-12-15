@@ -306,9 +306,11 @@ export function createResponsesAnthropicHandler(
           codec: provider.imageCodec,
           tierBias: imageTierBias,
         });
+        if (abort.signal.aborted || res.destroyed || res.writableEnded) return;
         try {
           providerHeaders = retryHeaders ?? await provider.buildHeaders();
         } catch (error) {
+          if (abort.signal.aborted || res.destroyed || res.writableEnded) return;
           log.error?.('responses-anthropic bridge auth unavailable', {
             model: incoming.model,
             error: error instanceof Error ? error.message : String(error),
@@ -316,6 +318,7 @@ export function createResponsesAnthropicHandler(
           writeJson(res, 502, responsesError(502, 'authentication_unavailable', 'provider authentication is unavailable'));
           return;
         }
+        if (abort.signal.aborted || res.destroyed || res.writableEnded) return;
         try {
           upstream = await fetchImpl(upstreamUrl, {
             method: 'POST',

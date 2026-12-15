@@ -428,14 +428,13 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
           if (reason !== 'transport-timeout') this.legacyOutboundPeers.delete(frame.src);
         }
         if (frame.id && (frame.kind === 'link-open' || frame.kind === 'invoke')) {
-          if (this.legacyReplies.size >= 10_000) {
-            this.blockedLegacyFrames.add(frame);
-            if (frame.kind === 'invoke') connection.sendInvokeResult(frame.src, frame.id, { ok: false, error: { code: 'BACKPRESSURE', message: 'Too many pending requests' } });
-            else connection.closeLink(frame.src, 'transport-timeout');
-            return;
-          }
           const key = frame.src + '\0' + frame.id;
           this.primaryReplies.delete(key);
+          this.legacyReplies.delete(key);
+          if (this.legacyReplies.size >= 10_000) {
+            const oldest = this.legacyReplies.values().next().value;
+            if (oldest !== undefined) this.legacyReplies.delete(oldest);
+          }
           this.legacyReplies.add(key);
         }
         if (!this.legacyPrefersPrimary.has(frame.src) && !this.legacyRoutes.has(frame.src)) {

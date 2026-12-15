@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  backupDb,
   cleanupFailedBackupArtifacts,
   estimateDbSizeBytes,
   getFreeDiskBytes,
@@ -12,6 +13,7 @@ import {
   pruneIsoBackupsToBudget,
   tryRestoreWithFallback,
 } from '../backup';
+import { createBetterSqliteDatabase } from '../betterSqliteFactory';
 
 const GB = 1024 ** 3;
 
@@ -34,6 +36,31 @@ afterEach(() => {
 });
 
 describe('pruneIsoBackupsToBudget', () => {
+  it('磁盘不足时保留最新备份本体，不把伴随文件算作更新的备份', () => {
+    const older = makeBackup('2026-07-01T00-00-00', 100);
+    const latest = makeBackup('2026-07-02T00-00-00-000Z', 100);
+    const sidecars = ['-journal', '-shm', '-wal'].map((suffix) => latest + suffix);
+    for (const sidecar of sidecars) fs.writeFileSync(sidecar, 'sidecar');
+
+    const removed = pruneIsoBackupsToBudget(dbFilePath, { maxCount: 0, maxTotalBytes: 0 });
+
+    expect(removed).toEqual([older]);
+    expect(listIsoBackups(dbFilePath)).toEqual([latest]);
+    for (const sidecar of sidecars) expect(fs.readFileSync(sidecar, 'utf8')).toBe('sidecar');
+  });
+
+  it('忽略中断备份的空文件、同名目录和附加后缀，兼容秒级备份名', () => {
+    const complete = makeBackup('2026-07-01T00-00-00', 100);
+    makeBackup('2026-07-02T00-00-00-000Z', 0);
+    fs.mkdirSync(`${dbFilePath}.bak.2026-07-03T00-00-00-000Z`);
+    const partial = makeBackup('2026-07-04T00-00-00-000Z.partial', 100);
+
+    expect(listIsoBackups(dbFilePath)).toEqual([complete]);
+    expect(pruneIsoBackupsToBudget(dbFilePath, { maxCount: 0, maxTotalBytes: 0 })).toEqual([]);
+    expect(fs.existsSync(complete)).toBe(true);
+    expect(fs.existsSync(partial)).toBe(true);
+  });
+
   it('小库场景：3 份小备份都在预算内 → 全保留', () => {
     makeBackup('2026-07-01T00-00-00-000Z', 100);
     makeBackup('2026-07-02T00-00-00-000Z', 100);
@@ -131,6 +158,37 @@ describe('isoBackupTotalBudgetBytes', () => {
 });
 
 describe('tryRestoreWithFallback', () => {
+  it('跳过空白新备份，从现有在线备份恢复保存的数据', async () => {
+    const db = createBetterSqliteDatabase(dbFilePath);
+    try {
+      db.exec("CREATE TABLE sample (value TEXT); INSERT INTO sample VALUES ('saved')");
+      const backup = await backupDb(db, dbFilePath);
+      expect(listIsoBackups(dbFilePath)).toEqual([backup]);
+      db.exec('DELETE FROM sample');
+    } finally {
+      db.close();
+    }
+    makeBackup('9999-12-31T23-59-59-999Z', 0);
+
+    expect(tryRestoreWithFallback(dbFilePath)?.source).toBe('iso');
+    const restored = createBetterSqliteDatabase(dbFilePath, { readonly: true });
+    try {
+      expect(restored.prepare('SELECT value FROM sample').get()).toEqual({ value: 'saved' });
+    } finally {
+      restored.close();
+    }
+  });
+
+  it('只有空备份与孤立伴随文件时，不覆盖原库或报告恢复成功', () => {
+    fs.writeFileSync(dbFilePath, 'original');
+    fs.writeFileSync(`${dbFilePath}.bak.clean`, '');
+    makeBackup('2026-07-02T00-00-00-000Z', 0);
+    makeBackup('2026-07-03T00-00-00-000Z-wal', 10);
+
+    expect(tryRestoreWithFallback(dbFilePath)).toBeNull();
+    expect(fs.readFileSync(dbFilePath, 'utf8')).toBe('original');
+  });
+
   it('自动损坏恢复不会读取数据库瘦身备份', () => {
     fs.writeFileSync(`${dbFilePath}.slimming-backup`, 'not an automatic recovery source');
 

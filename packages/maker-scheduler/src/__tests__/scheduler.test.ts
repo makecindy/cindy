@@ -5343,6 +5343,37 @@ describe('Scheduler', () => {
     expect(sch.intervalMs).toBe(5 * 60_000);
   });
 
+  const invalidIntervals = [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER];
+
+  it.each(invalidIntervals)('rejects invalid intervalMs %s before creating a schedule', async (intervalMs) => {
+    const generateId = vi.fn(makeIdGen());
+    const validateModelSelection = vi.fn(async () => undefined);
+    const local = makeHarness({ generateId, validateModelSelection });
+    const changed = vi.fn();
+    local.scheduler.on('changed', changed);
+    await expect(local.scheduler.create({ ...baseInput, intervalMs })).rejects.toThrow(/invalid intervalMs/);
+    expect(local.storage.schedules.size).toBe(0);
+    expect(generateId).not.toHaveBeenCalled();
+    expect(validateModelSelection).not.toHaveBeenCalled();
+    expect(changed).not.toHaveBeenCalled();
+  });
+
+  it.each(invalidIntervals)('rejects invalid intervalMs %s without modifying an existing schedule', async (intervalMs) => {
+    const validateModelSelection = vi.fn(async () => undefined);
+    const local = makeHarness({ validateModelSelection });
+    const schedule = await local.scheduler.create({ ...baseInput, intervalMs: 60_000 });
+    const update = vi.spyOn(local.storage, 'update');
+    const changed = vi.fn();
+    local.scheduler.on('changed', changed);
+    validateModelSelection.mockClear();
+    local.clock.advance(10_000);
+    await expect(local.scheduler.update(schedule.id, { intervalMs })).rejects.toThrow(/invalid intervalMs/);
+    expect(update).not.toHaveBeenCalled();
+    expect(validateModelSelection).not.toHaveBeenCalled();
+    expect(changed).not.toHaveBeenCalled();
+    expect(await local.storage.get(schedule.id)).toEqual(schedule);
+  });
+
   it('create() rejects invalid cron metadata even when intervalMs controls the first fire', async () => {
     await expect(h.scheduler.create({
       ...baseInput,

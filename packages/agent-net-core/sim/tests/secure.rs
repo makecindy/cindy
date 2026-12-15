@@ -809,6 +809,22 @@ fn initiation_to(responder: &[u8; 32], seed: u64) -> Vec<u8> {
     buffer
 }
 
+fn initiation_with_mac1(responder: &[u8; 32], seed: u64, len: usize) -> Vec<u8> {
+    const MAC_LEN: usize = 16;
+    let crypto = TestCrypto::<AesGcm>::from_seed(seed);
+    let label: &[u8] = b"mac1----";
+    let responder: &[u8] = responder;
+    let key = crypto.hash(&[label, responder]);
+    let mut rng = Rng::new(seed);
+    let mut packet = vec![0x81; len];
+    for byte in &mut packet[1..len - 2 * MAC_LEN] {
+        *byte = rng.next_u64() as u8;
+    }
+    let mac1 = crypto.hmac(&key, &[&packet[..len - 2 * MAC_LEN]]);
+    packet[len - 2 * MAC_LEN..len - MAC_LEN].copy_from_slice(&mac1[..MAC_LEN]);
+    packet
+}
+
 fn drain(node: &mut Node, now: u64) -> Vec<(Vec<u8>, SocketAddr)> {
     let mut buffer = vec![0; 2048];
     let mut out = Vec::new();
@@ -836,6 +852,52 @@ fn initiations_without_our_key_cost_no_dh_and_get_no_reply() {
     assert!(drain(&mut node, 5_000).is_empty(), "replied to a stranger");
     assert_eq!(node.stats().bad_mac1, 10_000);
     assert_eq!(node.ids().count(), 0);
+}
+
+#[test]
+fn short_initiations_with_our_key_get_no_cookie_reply() {
+    let public = listener_public();
+    let probe = Rc::new(Probe::default());
+    let (mut server, mut client) = (listener(&probe), dialer(80));
+    let server_addr = SocketAddr::from(([198, 51, 100, 1], 443));
+    let client_addr = SocketAddr::from(([192, 0, 2, 1], 5_000));
+    let burst = Admission::default().handshake_burst as u64;
+    for index in 0..=burst {
+        server.on_datagram(0, spoofed(index), &initiation_with_mac1(&public, 1_000 + index, 33));
+    }
+    assert!(drain(&mut server, 0).is_empty(), "a packet shorter than any handshake request got a reply");
+
+    let id = client.connect(0, TestCrypto::from_seed(83), Config::default(), PROLOGUE, &public, b"", server_addr).expect("connect");
+    let established = |client: &Node, server: &Node| {
+        client.connection(id).is_some_and(SecureConnection::is_established) && server.ids().any(|id| server.connection(id).is_some_and(SecureConnection::is_established))
+    };
+    let mut now = 0;
+    while !established(&client, &server) && now < 1_000_000 {
+        for (packet, _) in drain(&mut client, now) {
+            server.on_datagram(now, client_addr, &packet);
+        }
+        for (packet, _) in drain(&mut server, now) {
+            client.on_datagram(now, server_addr, &packet);
+        }
+        now += 1_000;
+    }
+    assert!(established(&client, &server));
+    assert_eq!(client.connection(id).expect("client connection").security_stats().cookies_received, 0, "the short packets used up the handshake budget");
+    assert_eq!(server.stats().cookie_replies, 0);
+
+    let mut busy = listener(&probe);
+    let mut index = 0;
+    while busy.stats().cookie_replies == 0 {
+        assert!(index <= burst, "the endpoint never got busy");
+        busy.on_datagram(0, spoofed(index), &initiation_with_mac1(&public, 2_000 + index, 135));
+        index += 1;
+    }
+    let replies = drain(&mut busy, 0);
+    assert_eq!(replies.len(), 1, "a full-length request gets one cookie reply once busy");
+    assert_eq!(replies[0].0.len(), 81);
+    busy.on_datagram(0, spoofed(index), &initiation_with_mac1(&public, 3_000, 33));
+    assert!(drain(&mut busy, 0).is_empty(), "a short request got a cookie reply while busy");
+    assert_eq!(busy.stats().cookie_replies, 1);
 }
 
 #[test]

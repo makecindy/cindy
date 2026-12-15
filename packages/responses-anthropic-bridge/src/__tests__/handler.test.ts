@@ -1,4 +1,6 @@
 import { EventEmitter } from 'node:events';
+import { IncomingMessage, ServerResponse } from 'node:http';
+import { Socket } from 'node:net';
 
 import { describe, expect, it, vi } from 'vitest';
 
@@ -64,6 +66,25 @@ const ctx = {
 };
 
 describe('createResponsesAnthropicHandler', () => {
+  it.each([false, true])('skips dispatch and writes after disconnect during header resolution (reject=%s)', async (reject) => {
+    const res = new ServerResponse(new IncomingMessage(new Socket()));
+    const buildHeaders = vi.fn(async () => {
+      res.destroy();
+      if (reject) throw new Error('header resolution failed');
+      return {};
+    });
+    const fetchImpl = vi.fn(async () => new Response(null, { status: 204 }));
+    const handler = createResponsesAnthropicHandler({
+      upstreamBase: 'https://provider.example/v1',
+      buildHeaders,
+    }, { fetchImpl });
+    await handler.handle({ parsedBody: { model: 'm', input: 'hi' }, ctx, res });
+    expect(buildHeaders).toHaveBeenCalledOnce();
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(res.headersSent).toBe(false);
+    expect(res.listenerCount('close')).toBe(0);
+  });
+
   it('posts an Anthropic request and emits Responses SSE', async () => {
     const fetchImpl = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
       const body = JSON.parse(String(init?.body));
