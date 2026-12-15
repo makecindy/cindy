@@ -28190,6 +28190,7 @@
       "poolCreditsNote": "Os grupos de contas usam credits de acordo com as próprias regras. Não é possível configurar isso separadamente aqui.",
       "useSource": "Permitir que esta rota use {{name}}",
       "sourceOffAlignmentHint": "Novas tarefas ignoram esta origem. As atuais continuam nela até você aplicar o alinhamento, a menos que a origem fique indisponível.",
+      "sourceOffAlignmentManualHint": "Novas tarefas ignoram esta origem. Enquanto ela estiver disponível, as tarefas que já a utilizam continuam nela até você aplicar o alinhamento.",
       "sourceOffHint": "Ao desligar, novas tarefas deixam de usá-la. As tarefas que já a usam não são interrompidas e trocam automaticamente para outra fonte a partir da próxima mensagem.",
       "sourceOffHintNoAlternative": "No momento, nenhuma outra fonte pode substituí-la. Ao desligar, as tarefas que a usam continuam com ela por enquanto e trocam automaticamente quando outra fonte estiver disponível; novas tarefas usam o modelo que você escolheu originalmente.",
       "try": {
