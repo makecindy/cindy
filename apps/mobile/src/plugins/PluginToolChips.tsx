@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useState } from "react";
 import { StyleSheet, View, useWindowDimensions } from "react-native";
 import { Wrench } from "lucide-react-native";
 import { MAX_FONT_SIZE_MULTIPLIER, Text } from "@/components/AppText";
@@ -8,6 +8,7 @@ import {
   radius,
   spacing,
   typeScale,
+  type ThemeColors,
   useTheme,
 } from "@/theme";
 import type { PluginDetailModel } from "./pluginDetailModel";
@@ -29,7 +30,6 @@ export function PluginToolChips({
     lineHeight.bodySmall * Math.min(fontScale, MAX_FONT_SIZE_MULTIPLIER) +
     spacing.xs * 2;
   const collapsedHeight = chipHeight * 2 + spacing.sm;
-  const [hidden, setHidden] = useState<Set<number>>(new Set());
   return (
     <View
       testID="plugins.toolChips"
@@ -46,47 +46,63 @@ export function PluginToolChips({
           onOverflowChange(layout.height > collapsedHeight + 0.5)
         }
       >
-        {tools.map((tool, index) => {
-          const clipped = !expanded && hidden.has(index);
-          return (
-            <View
-              key={tool.name + index}
-              testID={"plugins.toolChip." + index}
-              accessibilityElementsHidden={clipped}
-              importantForAccessibility={
-                clipped ? "no-hide-descendants" : "auto"
-              }
-              onLayout={({ nativeEvent: { layout } }) => {
-                const beyondSecondRow =
-                  layout.y + layout.height > collapsedHeight + 0.5;
-                setHidden((previous) => {
-                  if (previous.has(index) === beyondSecondRow) return previous;
-                  const next = new Set(previous);
-                  if (beyondSecondRow) next.add(index);
-                  else next.delete(index);
-                  return next;
-                });
-              }}
-              style={[
-                styles.chip,
-                { height: chipHeight, backgroundColor: colors.surfaceChip },
-                clipped && styles.hidden,
-              ]}
-            >
-              <Wrench size={iconSize.xs} color={colors.textSecondary} />
-              <Text
-                numberOfLines={1}
-                style={[styles.name, { color: colors.textSecondary }]}
-              >
-                {tool.name}
-              </Text>
-            </View>
-          );
-        })}
+        {tools.map((tool, index) => (
+          <PluginToolChip
+            key={index + ":" + tool.name}
+            index={index}
+            name={tool.name}
+            expanded={expanded}
+            chipHeight={chipHeight}
+            collapsedHeight={collapsedHeight}
+            colors={colors}
+          />
+        ))}
       </View>
     </View>
   );
 }
+
+const PluginToolChip = memo(function PluginToolChip({
+  index,
+  name,
+  expanded,
+  chipHeight,
+  collapsedHeight,
+  colors,
+}: {
+  index: number;
+  name: string;
+  expanded: boolean;
+  chipHeight: number;
+  collapsedHeight: number;
+  colors: ThemeColors;
+}) {
+  const [beyondSecondRow, setBeyondSecondRow] = useState(false);
+  const clipped = !expanded && beyondSecondRow;
+  return (
+    <View
+      testID={"plugins.toolChip." + index}
+      accessibilityElementsHidden={clipped}
+      importantForAccessibility={clipped ? "no-hide-descendants" : "auto"}
+      onLayout={({ nativeEvent: { layout } }) =>
+        setBeyondSecondRow(layout.y + layout.height > collapsedHeight + 0.5)
+      }
+      style={[
+        styles.chip,
+        { height: chipHeight, backgroundColor: colors.surfaceChip },
+        clipped && styles.hidden,
+      ]}
+    >
+      <Wrench size={iconSize.xs} color={colors.textSecondary} />
+      <Text
+        numberOfLines={1}
+        style={[styles.name, { color: colors.textSecondary }]}
+      >
+        {name}
+      </Text>
+    </View>
+  );
+});
 
 const styles = StyleSheet.create({
   clip: { overflow: "hidden" },
