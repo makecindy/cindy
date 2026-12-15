@@ -179,8 +179,9 @@ export function permitsProjectQuery(
   if (!github && !gitlab && !contacts && !feishu) {
     if (!options?.imLazyWorktree || isKnownPlugin) return false;
     if (typeof params.ghost_id !== 'string' || !params.ghost_id) return false;
-    if (params.namespace === 'local') return false;
-    if (params.namespace !== undefined && params.namespace !== null && typeof params.namespace !== 'string') return false;
+    // An omitted namespace lets the desktop handler resolve a bare name to a local install, so require it to be explicit.
+    if (params.namespace === undefined || params.namespace === 'local') return false;
+    if (params.namespace !== null && typeof params.namespace !== 'string') return false;
     if (method === 'ghost_info') return keys(params, 'ghost_id namespace');
     if (method === 'ghost_manual') return manualParamsAllowed(params);
     if (method !== 'ghost_call' || !keys(params, 'ghost_id namespace tool args')) return false;
@@ -230,7 +231,8 @@ export function resolveProjectQueryToolInput(
     return null;
   }
   const params = record(input);
-  if (!params || params.namespace !== undefined || typeof params.ghost_id !== 'string' || !publicRootGhosts.has(params.ghost_id)) {
+  if (!params || params.namespace !== undefined || typeof params.ghost_id !== 'string'
+    || !(publicRootGhosts.has(params.ghost_id) || options?.imLazyWorktree)) {
     return null;
   }
   const pinned: Record<string, unknown> = { ...params, namespace: null };
