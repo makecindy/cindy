@@ -432,6 +432,7 @@
     "joinedTab": "我加入的",
     "reconnecting": "正在重新连接…",
     "ownedLoadFailed": "暂时无法获取",
+    "statusUnconfirmed": "暂时无法确认共享状态，请重新加载。",
     "loadingOwned": "正在获取…",
     "retryAction": "重新加载",
     "invitationCopyFailed": "未能复制邀请链接，请重试",

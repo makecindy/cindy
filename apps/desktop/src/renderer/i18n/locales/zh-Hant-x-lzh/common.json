@@ -432,6 +432,7 @@
     "joinedTab": "吾所入者",
     "reconnecting": "方重連…",
     "ownedLoadFailed": "暫不能取",
+    "statusUnconfirmed": "共享之狀未明，請重載。",
     "loadingOwned": "方取…",
     "retryAction": "重載",
     "invitationCopyFailed": "不能錄邀請連結，請再試",

@@ -432,6 +432,7 @@
     "joinedTab": "Yang kamu ikuti",
     "reconnecting": "Menyambung ulang…",
     "ownedLoadFailed": "Tidak bisa memuat",
+    "statusUnconfirmed": "Status berbagi belum dapat dikonfirmasi. Muat ulang.",
     "loadingOwned": "Sedang memuat…",
     "retryAction": "Muat ulang",
     "invitationCopyFailed": "Gagal menyalin tautan undangan. Coba lagi.",

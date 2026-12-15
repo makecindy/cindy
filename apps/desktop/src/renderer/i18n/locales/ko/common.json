@@ -432,6 +432,7 @@
     "joinedTab": "참여한 공유",
     "reconnecting": "다시 연결 중…",
     "ownedLoadFailed": "불러올 수 없음",
+    "statusUnconfirmed": "공유 상태를 확인할 수 없습니다. 다시 불러오세요.",
     "loadingOwned": "불러오는 중…",
     "retryAction": "새로고침",
     "invitationCopyFailed": "초대 링크를 복사하지 못했습니다. 다시 시도하세요.",

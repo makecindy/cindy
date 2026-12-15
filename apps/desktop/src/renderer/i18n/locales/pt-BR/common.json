@@ -438,6 +438,7 @@
     "joinedTab": "Das quais participo",
     "reconnecting": "Reconectando…",
     "ownedLoadFailed": "Não foi possível carregar",
+    "statusUnconfirmed": "Não foi possível confirmar o status do compartilhamento. Recarregue.",
     "loadingOwned": "Carregando…",
     "retryAction": "Recarregar",
     "invitationCopyFailed": "Não foi possível copiar o link do convite. Tente novamente.",
