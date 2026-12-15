@@ -3,6 +3,7 @@ import {
   buildMobileModelSwitchConfirmation,
   buildSessionRuntimeOptions,
   normalizeMobileAgentCapabilities,
+  normalizeTaskHostPickerCapabilities,
   reconcileRuntimeDraftWithCapabilities,
 } from '@/session/agentCapabilities';
 import type { RemoteSession } from '@/session/types';
@@ -65,6 +66,17 @@ const desktopCapabilitiesPayload = {
 };
 
 describe('mobile agent capabilities', () => {
+  it('requires positive task-host model picker evidence without rejecting compatibility-only replies elsewhere', () => {
+    for (const value of [null, {}, { availableModels: null }, { hasFastMode: 'yes' }, { metadata: {} }]) {
+      expect(normalizeTaskHostPickerCapabilities(value)).toBeNull();
+    }
+    const workerFlags = { supportsOrcaWorkerPermissionMode: true };
+    expect(normalizeTaskHostPickerCapabilities(workerFlags)).toBeNull();
+    expect(normalizeMobileAgentCapabilities(workerFlags)?.supportsOrcaWorkerPermissionMode).toBe(true);
+    expect(normalizeTaskHostPickerCapabilities({ availableModels: [] })?.availableModels).toEqual([]);
+    expect(normalizeTaskHostPickerCapabilities({ hasFastMode: false })?.hasFastMode).toBe(false);
+  });
+
   it('normalizes desktop capability payloads for mobile runtime controls', () => {
     const capabilities = normalizeMobileAgentCapabilities(desktopCapabilitiesPayload);
 

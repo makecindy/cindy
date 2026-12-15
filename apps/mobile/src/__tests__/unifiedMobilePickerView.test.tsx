@@ -1362,3 +1362,38 @@ it('suppresses iOS initialScrollTargetId while hidden, searching, pending, or af
   await act(async () => root.render(createElement(IosModelPickerView, { ...baseProps, filter: 'all' } as any)));
   expect(target()).toBeNull();
 });
+
+it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as const)(
+  'exposes a real capability retry button on %s without disabling remote rows',
+  async (_platform, Component) => {
+    const onRetry = vi.fn();
+    const onSelect = vi.fn();
+    const onOptions = vi.fn();
+    const entry = { displayName: 'Synthetic GLM', capabilities: { codex: { wireModelId: 'glm', efforts: ['high'] } } };
+    const local = {
+      key: 'local-glm', entry, config: { providerId: 'host', modelId: 'glm', agent: 'codex', effort: 'high', fast: false },
+      capabilityNotice: 'Engine check failed', disabled: true, providerMark: {},
+    };
+    const remote = {
+      ...local, key: 'remote-glm', capabilityNotice: undefined, disabled: false,
+      remoteDevice: { deviceId: 'other-host', name: 'Synthetic remote' },
+    };
+    await act(async () => root.render(createElement(Component, {
+      visible: true, testID: 'picker', query: '', filter: 'all',
+      filters: [{ id: 'all', label: 'All' }],
+      groups: [{ key: 'models', title: 'Models', rows: [local, remote] }],
+      capabilityRetry: { message: 'Check the host connection', label: 'Retry', onPress: onRetry },
+      onSelect, onOptions,
+    } as any)));
+    expect(host.textContent).toContain('Check the host connection');
+    expect(host.textContent).toContain('Engine check failed');
+    const retry = host.querySelector<HTMLElement>('[data-testid="picker.capabilityRetry"]');
+    const remoteRow = host.querySelector<HTMLElement>('[data-testid="picker.model.remote-glm"]');
+    expect(retry).not.toBeNull();
+    expect(remoteRow).not.toBeNull();
+    await act(async () => { retry!.click(); remoteRow!.click(); });
+    expect(onRetry).toHaveBeenCalledOnce();
+    expect(onSelect).toHaveBeenCalledWith(remote);
+    expect(onOptions).not.toHaveBeenCalled();
+  },
+);

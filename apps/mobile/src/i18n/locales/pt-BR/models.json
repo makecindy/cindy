@@ -69,6 +69,11 @@
     "browseAccessibility": "Explorar modelos de {{agent}}"
   },
   "unified": {
+    "hostEngineUnavailable": "Neste computador, este modelo não é compatível com o mecanismo selecionado.",
+    "hostCapabilityUnavailableRow": "Não foi possível verificar a compatibilidade do mecanismo.",
+    "hostCapabilityLoading": "Verificando a compatibilidade do mecanismo…",
+    "hostCapabilityLoadFailed": "Não foi possível verificar quais mecanismos o computador da tarefa pode executar. Tente novamente.",
+    "hostCapabilityRetry": "Tentar novamente",
     "remoteCopyUnavailableOn": "“{{device}}” não consegue usar {{provider}} no momento.",
     "remoteCopyUnavailableOnTaskComputer": "O computador da tarefa não consegue usar {{provider}} no momento.",
     "accountCount_one": "{{count}} conta",

@@ -2687,9 +2687,9 @@ it('enables model rows and retries failed agent capabilities when capabilities a
   expect(onSelect).toHaveBeenCalledTimes(1);
 });
 
-it('updates already-cached primary capabilities when refreshed capabilities arrive while open', async () => {
+it('refreshes the scoped capability through the loader when live capability metadata changes', async () => {
   const onSelect = vi.fn(async () => true);
-  const loadCapabilities = vi.fn(async () => ({ hasFastMode: false }));
+  const loadCapabilities = vi.fn().mockResolvedValueOnce({ hasFastMode: false }).mockResolvedValue({ hasFastMode: true });
   const renderSheet = async (capabilities: { hasFastMode: boolean }) => {
     await act(async () => root.render(createElement(UnifiedModelPickerSheet, {
       visible: true,
@@ -2713,6 +2713,7 @@ it('updates already-cached primary capabilities when refreshed capabilities arri
 
   await renderSheet({ hasFastMode: true });
   expect(test.view.options.fastCapable).toBe(true);
+  expect(loadCapabilities).toHaveBeenCalledTimes(2);
 });
 
 it('shows visible failure feedback and keeps the sheet open when selection callbacks resolve to false', async () => {
@@ -2890,4 +2891,200 @@ it('auto-retries an empty online share once on selection, allows re-tap retry, a
 
   await act(async () => test.view.onFilter(shareFilter));
   expect(onRetry).toHaveBeenCalledTimes(3);
+});
+
+function pickerCapabilityDeferred() {
+  let resolve!: (value: { hasFastMode: boolean }) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<{ hasFastMode: boolean }>((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+}
+
+it.each([false, true])('recovers host model rows without blocking remote models (existing task: %s)', async existingSessionRoute => {
+  const first = pickerCapabilityDeferred();
+  const retry = pickerCapabilityDeferred();
+  const loadCapabilities = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(retry.promise);
+  const onSelect = vi.fn(async () => true);
+  test.entries = [{ ...test.entries[0], displayName: 'Synthetic Kimi' }];
+  test.prefs.favorites = [{
+    uid: 'host-favorite', providerId: 'account', modelId: 'codex/model',
+    agent: 'codex', effort: 'high', fast: false,
+  }];
+  await mount(onSelect, {
+    capabilities: { hasFastMode: true },
+    existingSessionRoute,
+    unified: {
+      scope: 'synthetic-account/task-host', agents: ['codex'], loadCapabilities, onSelect,
+      remote: { catalogs: [studioCatalog], selectedDeviceId: studioCatalog.deviceId },
+    },
+  });
+  const rows = () => test.view.groups.flatMap((group: any) => group.rows);
+  const local = () => rows().find((row: any) => !row.remoteDevice && !row.favorite);
+  const remote = () => rows().find((row: any) => row.remoteDevice);
+  const favorite = () => rows().find((row: any) => row.favorite?.uid === 'host-favorite');
+  expect(local()).toMatchObject({ disabled: true, capabilityNotice: 'models.unified.hostCapabilityLoading' });
+  expect(favorite()).toMatchObject({ disabled: true });
+  expect(remote()).toMatchObject({ disabled: false });
+  await act(async () => { first.reject(new Error('Transient failure')); });
+  expect(local()).toMatchObject({ disabled: true, capabilityNotice: 'models.unified.hostCapabilityUnavailableRow' });
+  expect(test.view.capabilityRetry).toBeDefined();
+  const retryAction = test.view.capabilityRetry.onPress;
+  await act(async () => { retryAction(); retryAction(); });
+  expect(loadCapabilities).toHaveBeenCalledTimes(2);
+  expect(local().capabilityNotice).toBe('models.unified.hostCapabilityLoading');
+  await act(async () => { retry.resolve({ hasFastMode: true }); });
+  expect(favorite()).toMatchObject({ disabled: false });
+  expect(local()).toMatchObject({ disabled: false });
+  expect(remote()).toMatchObject({ disabled: false });
+  await act(async () => test.view.onOptions(local()));
+  expect(test.view.options.agents).toEqual(['codex']);
+  await act(async () => test.view.options.onBack?.());
+  await act(async () => test.view.onSelect(local()));
+  expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ agent: 'codex', modelId: 'codex/model' }), { deviceId: null });
+});
+
+it('ignores a late host response after a different task or computer opens', async () => {
+  const hostA = pickerCapabilityDeferred();
+  const hostB = pickerCapabilityDeferred();
+  const onSelect = vi.fn(async () => true);
+  const mountHost = (host: string, task: string, loadCapabilities: () => Promise<any>, visible = true) =>
+    mount(onSelect, {
+      subscriptionTaskId: task, visible,
+      unified: { scope: host, agents: ['codex'], loadCapabilities, onSelect },
+    });
+  await mountHost('host-a', 'task-a', () => hostA.promise);
+  await mountHost('host-b', 'task-b', () => hostB.promise);
+  await act(async () => { hostA.resolve({ hasFastMode: true }); });
+  const model = () => test.view.groups.flatMap((group: any) => group.rows).find((row: any) => !row.remoteDevice);
+  expect(model()).toMatchObject({ disabled: true, capabilityNotice: 'models.unified.hostCapabilityLoading' });
+  await act(async () => { hostB.resolve({ hasFastMode: false }); });
+  expect(model()).toMatchObject({ disabled: false });
+  const sameHostNextTask = pickerCapabilityDeferred();
+  await mountHost('host-b', 'task-c', () => sameHostNextTask.promise);
+  expect(model()).toMatchObject({ disabled: true });
+  await mountHost('host-b', 'task-c', () => sameHostNextTask.promise, false);
+  await act(async () => { sameHostNextTask.reject(new Error('Closed')); });
+  await mountHost('host-b', 'task-c', async () => ({ hasFastMode: true }));
+  expect(model()).toMatchObject({ disabled: false });
+  expect(test.view.capabilityRetry).toBeUndefined();
+});
+
+it('keeps only directory-supported harnesses with verified host capabilities configurable', async () => {
+  const entry = test.entries[0];
+  test.entries = [{ ...entry, candidates: ['codex', 'claude-code', 'pi'], capabilities: {
+    ...entry.capabilities, pi: { ...entry.capabilities.codex, wireModelId: 'pi/model' },
+  } }];
+  const onSelect = vi.fn(async () => true);
+  const loadCapabilities = vi.fn(async (agent: string) => {
+    if (agent === 'claude-code') throw new Error('Temporary provider bridge failure');
+    return { hasFastMode: agent === 'codex' };
+  });
+  await mount(onSelect, {
+    existingSessionRoute: false,
+    unified: { scope: 'windows-fixture', agents: ['codex', 'claude-code', 'pi'], loadCapabilities, onSelect },
+  });
+  const row = test.view.groups.flatMap((g: any) => g.rows).find((item: any) => !item.favorite);
+  await act(async () => test.view.onOptions(row));
+  expect(test.view.options.agents).toEqual(['codex', 'pi']);
+  await act(async () => test.view.options.onChange({ ...row.config, agent: 'claude-code' }));
+  expect(onSelect).not.toHaveBeenCalled();
+});
+
+it('does not seed an explicitly unsupported task-host engine from another computer', async () => {
+  const onSelect = vi.fn(async () => true);
+  const loadCapabilities = vi.fn(async () => { throw Object.assign(new Error('Not supported'), { code: 'UNSUPPORTED_CAPABILITY' }); });
+  await mount(onSelect, {
+    capabilities: { hasFastMode: true },
+    unified: {
+      scope: 'synthetic-task-host', agents: ['codex'], loadCapabilities, onSelect,
+      remote: { catalogs: [{ ...studioCatalog, offline: true }], selectedDeviceId: studioCatalog.deviceId },
+    },
+  });
+  const local = test.view.groups.flatMap((g: any) => g.rows).find((row: any) => !row.remoteDevice);
+  expect(local).toMatchObject({ disabled: true, capabilityNotice: 'models.unified.hostEngineUnavailable' });
+  expect(test.view.capabilityRetry).toBeUndefined();
+  await act(async () => { test.view.onSelect(local); test.view.onOptions(local); });
+  expect(onSelect).not.toHaveBeenCalled();
+  expect(test.view.options).toBeUndefined();
+});
+
+it('reads only newly advertised engines when the host agent directory expands', async () => {
+  const onSelect = vi.fn(async () => true);
+  const loadCapabilities = vi.fn(async () => ({ hasFastMode: true }));
+  const props = (agents: string[]) => ({
+    capabilities: null,
+    unified: { scope: 'same-task-host', agents, loadCapabilities, onSelect },
+  });
+  await mount(onSelect, props(['codex']));
+  await mount(onSelect, props(['codex', 'claude-code', 'pi']));
+  expect(loadCapabilities.mock.calls).toEqual([['codex'], ['claude-code'], ['pi']]);
+});
+
+it('does not keep a formerly verified engine enabled after capabilities are withdrawn', async () => {
+  const onSelect = vi.fn(async () => true);
+  const stale = pickerCapabilityDeferred();
+  const verified = { hasFastMode: true };
+  const loadCapabilities = vi.fn().mockResolvedValueOnce(verified).mockReturnValueOnce(stale.promise);
+  const props = (capabilities: typeof verified | null) => ({
+    capabilities,
+    unified: { scope: 'same-host-and-task', agents: ['codex'], loadCapabilities, onSelect },
+  });
+  await mount(onSelect, props(verified));
+  expect(test.view.groups[0].rows[0].disabled).toBe(false);
+  await mount(onSelect, props(null));
+  expect(test.view.groups[0].rows[0]).toMatchObject({ disabled: true, capabilityNotice: 'models.unified.hostCapabilityLoading' });
+  await act(async () => { stale.reject(new Error('No longer reachable')); });
+  expect(test.view.groups[0].rows[0]).toMatchObject({ disabled: true, capabilityNotice: 'models.unified.hostCapabilityUnavailableRow' });
+  await act(async () => test.view.onSelect(test.view.groups[0].rows[0]));
+  expect(onSelect).not.toHaveBeenCalled();
+});
+
+it.each(['codex', 'claude-code', 'pi'] as const)(
+  'selects both task-host Kimi and GLM with verified catalog rows through %s',
+  async agentKind => {
+    const { mobileUnifiedEntries } = await vi.importActual<typeof import('@/session/unifiedMobileModels')>('@/session/unifiedMobileModels');
+    test.entriesFor = (providers, agents) => mobileUnifiedEntries(providers, agents, undefined, true);
+    test.activeSource = () => 'synthetic-kimi';
+    const providers = [
+      ['synthetic-kimi', 'Kimi', 'kimi-k3-fixture'],
+      ['synthetic-glm', 'GLM', 'glm-5-fixture'],
+    ].map(([id, name, model]) => ({
+      id, name, source: 'user', agents: [agentKind], connected: true,
+      auth: { method: 'apiKey' }, routing: { [agentKind]: {} },
+      models: { [agentKind]: [{ id: model, name: model, efforts: ['high'], defaultEffort: 'high' }] },
+    }));
+    const onSelect = vi.fn(async () => true);
+    await mount(onSelect, {
+      providers, agentKind, capabilities: null,
+      activeModelId: 'kimi-k3-fixture', selectedProviderId: 'synthetic-kimi',
+      unified: { scope: 'windows-test-host', agents: [agentKind], loadCapabilities: async () => ({}), onSelect },
+    });
+    const rows = test.view.groups.flatMap((group: any) => group.rows);
+    for (const p of providers) {
+      const row = rows.find((value: any) => value.entry.providerId === p.id);
+      expect(row).toMatchObject({ disabled: false });
+      await act(async () => test.view.onSelect(row));
+      expect(onSelect).toHaveBeenLastCalledWith(expect.objectContaining({ providerId: p.id, agent: agentKind }), { deviceId: null });
+    }
+  },
+);
+
+it('invalidates confirmed capabilities when the active account begins switching', async () => {
+  const { invalidateMobileAuthOwnerForSwitch, setMobileAuthOwner } = await import('@/auth/authOwnerGeneration');
+  const onSelect = vi.fn(async () => true);
+  try {
+    await act(async () => { setMobileAuthOwner('synthetic-user'); });
+    await mount(onSelect, {
+      capabilities: null,
+      unified: { scope: 'same-uid-and-host', agents: ['codex'], loadCapabilities: async () => ({ hasFastMode: true }), onSelect },
+    });
+    expect(test.view.groups[0].rows[0].disabled).toBe(false);
+    await act(async () => { invalidateMobileAuthOwnerForSwitch(); });
+    const row = test.view.groups[0].rows[0];
+    expect(row.disabled).toBe(true);
+    await act(async () => test.view.onSelect(row));
+    expect(onSelect).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => { setMobileAuthOwner(null); });
+  }
 });

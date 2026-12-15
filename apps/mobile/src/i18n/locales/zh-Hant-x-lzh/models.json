@@ -69,6 +69,11 @@
     "browseAccessibility": "覽 {{agent}} 模型"
   },
   "unified": {
+    "hostEngineUnavailable": "此機之模型不支援所選引擎。",
+    "hostCapabilityUnavailableRow": "未能驗引擎可用與否。",
+    "hostCapabilityLoading": "方驗引擎可用與否…",
+    "hostCapabilityLoadFailed": "未能查差事所在之機可用何引擎，請再試。",
+    "hostCapabilityRetry": "再試",
     "remoteCopyUnavailableOn": "「{{device}}」之 {{provider}} 今不可用。",
     "remoteCopyUnavailableOnTaskComputer": "差事所在之機，{{provider}} 今不可用。",
     "accountCount_one": "{{count}} 個名籍",

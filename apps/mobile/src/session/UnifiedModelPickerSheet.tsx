@@ -17,7 +17,7 @@ import { mobileProviderAccountTitle } from "./mobileModelRowPresentation";
 import { mobileCostMarks } from "./mobileModelRowPresentation";
 import { formatQuotaResetCountdown } from "./sessionUsagePresentation";
 import { useMobileModelQuotas } from "./useMobileModelQuotas";
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject } from "react";
 import { NATIVE_SHEET_DISMISS_FALLBACK_MS } from "./nativeModalPresentation";
 import * as ExpoCrypto from "expo-crypto";
 import {
@@ -91,6 +91,8 @@ import {
 } from "./remoteAgentModelMemory";
 import { useSessionModelMirrorVersion } from "./sessionModelMirror";
 import { UnifiedModelPickerView } from "./UnifiedModelPickerView";
+import { useModelPickerCapabilities } from "./useModelPickerCapabilities";
+import { getMobileAuthOwner, subscribeMobileAuthOwner } from "@/auth/authOwnerGeneration";
 import { budgetRowDisabled, presentPickerPrice } from "./modelPickerRows";
 import { mobileCycleQuota, mobileWeeklyQuota } from "./mobileModelRowPresentation";
 import { useMobileMixedBalances } from "./useMobileMixedBalances";
@@ -313,6 +315,7 @@ export interface UnifiedMobileRow {
   disabled: boolean;
   subtitle: string;
   sourceUnavailableReason?: string;
+  capabilityNotice?: string;
   windowNotice?: string;
   costMarks: string | null;
   effortLabel: string;
@@ -404,6 +407,7 @@ export interface UnifiedMobilePickerViewProps {
     onSelect(): void;
   };
   warningNotice?: string | null;
+  capabilityRetry?: { message: string; label: string; onPress(): void };
   catalogDeviceLabel?: string | null;
   pluginEngines?: {
     groups: UnifiedMobilePluginEngineGroup[];
@@ -534,6 +538,11 @@ export function UnifiedModelPickerSheet(
   );
 }
 
+function modelPickerAuthScope(): string {
+  const owner = getMobileAuthOwner();
+  return `${owner.switching ? "switching" : "ready"}:${owner.generation}`;
+}
+
 function UnifiedModelPickerSheetBody(
   p: ModelPickerSheetProps & {
     unified: UnifiedMobilePickerOptions;
@@ -591,9 +600,18 @@ function UnifiedModelPickerSheetBody(
     effort: PluginEngineEffort | null;
   } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [caps, setCaps] = useState<
-    Partial<Record<AgentKind, MobileAgentCapabilities>>
-  >({});
+  const authScope = useSyncExternalStore(subscribeMobileAuthOwner, modelPickerAuthScope, modelPickerAuthScope);
+  const pickerRequestScope = JSON.stringify([
+    authScope, p.unified.scope, p.unified.remote?.hostDeviceId, p.subscriptionTaskId, rememberRemote,
+  ]);
+  const { states: hostCapabilities, retryFailed } = useModelPickerCapabilities({
+    visible: p.visible && !authScope.startsWith("switching:"),
+    scope: pickerRequestScope,
+    agents: p.unified.agents,
+    load: p.unified.loadCapabilities,
+    refreshAgent: p.agentKind,
+    refreshSignal: p.capabilities,
+  });
   const [busy, setBusy] = useState(false);
   const lock = p.lockRef;
   const opening = useRef(0);
@@ -618,15 +636,10 @@ function UnifiedModelPickerSheetBody(
     pluginEnginesOpenedScopeRef.current = p.unified.scope;
     onPluginEnginesOpenRef.current?.();
   }, [p.visible, p.unified.scope, hasOnPluginEnginesOpen]);
-  const agentsKey = p.unified.agents.join(",");
-  const loadCapabilitiesRef = useRef(p.unified.loadCapabilities);
-  loadCapabilitiesRef.current = p.unified.loadCapabilities;
-  const loadedCapabilityAgentsRef = useRef<Set<AgentKind>>(new Set());
   useEffect(() => {
     if (!p.visible) return;
     if (rememberRemote) void hydrateRemoteAgentModelMemory();
     opening.current += 1;
-    loadedCapabilityAgentsRef.current.clear();
     setQuery("");
     setFilter("all");
     setOtherExpanded(null);
@@ -641,38 +654,10 @@ function UnifiedModelPickerSheetBody(
     setPluginFavoriteEdit(null);
     setNotice(null);
     setError(null);
-    setCaps({ [p.agentKind]: p.capabilities });
     return () => {
       opening.current += 1;
     };
-  }, [p.visible, p.unified.scope, rememberRemote]);
-  useEffect(() => {
-    if (!p.visible || !p.capabilities) return;
-    setCaps((current) =>
-      current[p.agentKind] === p.capabilities ? current : { ...current, [p.agentKind]: p.capabilities },
-    );
-  }, [p.visible, p.agentKind, p.capabilities]);
-  useEffect(() => {
-    if (!p.visible) return;
-    const openGen = opening.current;
-    const pendingAgents = p.unified.agents.filter(
-      (agent) => !loadedCapabilityAgentsRef.current.has(agent),
-    );
-    if (!pendingAgents.length) return;
-    for (const agent of pendingAgents) {
-      loadedCapabilityAgentsRef.current.add(agent);
-      void loadCapabilitiesRef
-        .current(agent)
-        .then((value) => {
-          if (opening.current === openGen)
-            setCaps((current) => ({ ...current, [agent]: value }));
-        })
-        .catch(() => {
-          if (opening.current === openGen)
-            loadedCapabilityAgentsRef.current.delete(agent);
-        });
-    }
-  }, [p.visible, p.unified.scope, rememberRemote, agentsKey, p.capabilities]);
+  }, [p.visible, pickerRequestScope, rememberRemote]);
   const remoteCatalogs = p.unified.remote?.catalogs ?? NO_REMOTE_CATALOGS;
   const selectedDeviceId = p.unified.remote?.selectedDeviceId ?? null;
   const modelGroupOptions = p.unified.modelGroups;
@@ -1061,7 +1046,21 @@ function UnifiedModelPickerSheetBody(
         fast: current.selectedFastMode,
       }
     : selection;
-  const fastCapable = (agent: AgentKind) => caps[agent]?.hasFastMode === true;
+  const hostCapabilityReady = (agent: AgentKind) => hostCapabilities[agent]?.status === "ready";
+  const fastCapable = (agent: AgentKind) => {
+    const capability = hostCapabilities[agent];
+    return capability?.status === "ready" && capability.value.hasFastMode === true;
+  };
+  const hostRowCapabilityNotice = (entry: UnifiedModelEntry, agent: AgentKind) => {
+    if (!entry.capabilities[agent] || hostCapabilities[agent]?.status === "unsupported") return t("models.unified.hostEngineUnavailable", {
+      defaultValue: "This model does not support the selected engine on this computer.",
+    });
+    if (hostCapabilityReady(agent)) return undefined;
+    return hostCapabilities[agent]?.status === "failed"
+      ? t("models.unified.hostCapabilityUnavailableRow", { defaultValue: "Engine support could not be checked." })
+      : t("models.unified.hostCapabilityLoading", { defaultValue: "Checking engine support…" });
+  };
+  const hostCapabilitiesFailed = Object.values(hostCapabilities).some((value) => value.status === "failed");
   const effortText = (config: MobileModelConfiguration) =>
     config.effort
       ? t(`models.options.effortLevels.${config.effort}`, {
@@ -1220,7 +1219,8 @@ function UnifiedModelPickerSheetBody(
         : {}),
       selected: !favorite && selected && !otherChoiceActive,
       disabled:
-        !caps[config.agent] ||
+        !entry.capabilities[config.agent] ||
+        !hostCapabilityReady(config.agent) ||
         budgetRowDisabled(
           config.modelId,
           p.apiKeyStatus ?? "unknown",
@@ -1229,6 +1229,7 @@ function UnifiedModelPickerSheetBody(
       subtitle: describe(entry, config),
       windowNotice: windowNotice(entry, config, provider),
       sourceUnavailableReason: sourceUnavailableReason(provider, null),
+      capabilityNotice: hostRowCapabilityNotice(entry, config.agent),
       effortLabel: effortText(config),
       costMarks: mobileCostMarks(
         provider,
@@ -1581,7 +1582,7 @@ function UnifiedModelPickerSheetBody(
     sourceId,
     groupInfo,
     p.unified.remote?.hostDeviceName,
-    caps,
+    hostCapabilities,
     p.apiKeyStatus,
     p.pricing,
     p.modelMemory,
@@ -2278,7 +2279,7 @@ function UnifiedModelPickerSheetBody(
       : null;
   };
   const select = (row: UnifiedMobileRow) => {
-    if (row.disabled) return;
+    if (row.disabled || (!row.remoteDevice && !hostCapabilityReady(row.config.agent))) return;
     void transact(async (isCurrent) => {
       const mergedHit = !row.remoteDevice
         ? sourceRoutes.hit(row.entry.providerId, row.entry.modelId, row.config.agent)
@@ -2552,7 +2553,11 @@ function UnifiedModelPickerSheetBody(
   const detailRow = row;
   const change = (config: MobileModelConfiguration, reset = false, quickRow?: UnifiedMobileRow) => {
     const row = quickRow ?? detailRow;
-    if (!row) return;
+    if (!row || !row.entry.capabilities[config.agent]) return;
+    if (!row.remoteDevice && (
+      !hostCapabilityReady(config.agent)
+      || budgetRowDisabled(config.modelId, p.apiKeyStatus ?? "unknown", displayProviderById.get(row.entry.providerId))
+    )) return;
     const detail = !quickRow;
     if (detail && favoriteEdit) {
       if (!lock.current && !p.disabled)
@@ -3347,7 +3352,7 @@ function UnifiedModelPickerSheetBody(
     selectRef.current(item);
   }, []);
   const handleOpenOptions = useCallback((item: UnifiedMobileRow) => {
-    if (lock.current) return;
+    if (lock.current || item.disabled) return;
     setPluginTarget(null);
     setPluginFavoriteEdit(null);
     setFavoriteEdit(null);
@@ -3683,6 +3688,13 @@ function UnifiedModelPickerSheetBody(
         : {})}
       {...(shownFallbackOption ? { fallbackOption: shownFallbackOption } : {})}
       warningNotice={p.unified.warningNotice ?? null}
+      {...(hostCapabilitiesFailed ? { capabilityRetry: {
+        message: t("models.unified.hostCapabilityLoadFailed", {
+          defaultValue: "Could not check which engines this computer can run. Try again.",
+        }),
+        label: t("models.unified.hostCapabilityRetry", { defaultValue: "Retry" }),
+        onPress: retryFailed,
+      } } : {})}
       catalogDeviceLabel={knownMobileDeviceName(
         hostDeviceId ?? '',
         p.unified.catalogDeviceLabel ?? p.unified.remote?.hostDeviceName,
@@ -3724,7 +3736,7 @@ function UnifiedModelPickerSheetBody(
           ? {
               row,
               agents: row.entry.candidates.filter((agent) =>
-                ALL_AGENTS.includes(agent),
+                ALL_AGENTS.includes(agent) && (!!row.remoteDevice || hostCapabilityReady(agent)),
               ),
               ...(matchedHostRoutedHarnesses.length ? { hostRoutedHarnesses: matchedHostRoutedHarnesses } : {}),
               fastCapable:

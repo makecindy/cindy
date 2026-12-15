@@ -26,7 +26,7 @@ import {
 } from '@/session/remoteComposerPlugins';
 import type { OrcaWorkerAgentKind, OrcaWorkerPermissionMode } from "@cindy/maker-shared/orca-team";
 import type { QueueMoveAnchor } from "@cindy/maker-shared/queue";
-import { fetchAgentCapabilities } from "@/session/agentCapabilitiesCache";
+import { fetchTransportAgentCapabilities } from "@/session/agentCapabilitiesCache";
 import {
   getMobileAuthOwner,
   isMobileAuthOwnerCurrent,
@@ -1238,7 +1238,7 @@ export function createMobileMakerTransport({
         firstMessage: expanded as unknown as Record<string, unknown>,
       }]);
     },
-    getCapabilities: (agentKind) => fetchAgentCapabilities(deviceId, agentKind, () => {
+    getCapabilities: (agentKind) => fetchTransportAgentCapabilities(deviceId, agentKind, () => {
       if (!isCurrent()) throw new Error("Capabilities read superseded");
       return call("maker:get-capabilities", [agentKind]);
     }),

@@ -69,6 +69,11 @@
     "browseAccessibility": "{{agent}} 모델 보기"
   },
   "unified": {
+    "hostEngineUnavailable": "이 컴퓨터에서는 이 모델이 선택한 엔진을 지원하지 않습니다.",
+    "hostCapabilityUnavailableRow": "엔진 지원 여부를 확인하지 못했습니다.",
+    "hostCapabilityLoading": "엔진 지원 여부 확인 중…",
+    "hostCapabilityLoadFailed": "작업이 있는 컴퓨터에서 실행할 수 있는 엔진을 확인하지 못했습니다. 다시 시도해 주세요.",
+    "hostCapabilityRetry": "다시 시도",
     "remoteCopyUnavailableOn": "‘{{device}}’의 {{provider}}을(를) 지금 사용할 수 없습니다.",
     "remoteCopyUnavailableOnTaskComputer": "작업이 있는 컴퓨터의 {{provider}}을(를) 지금 사용할 수 없습니다.",
     "accountCount_one": "계정 {{count}}개",

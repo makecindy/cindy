@@ -408,6 +408,7 @@ import type { AskSheetSnap } from '@/session/askSheetDragModel';
 import {
   buildSessionRuntimeOptions,
   normalizeMobileAgentCapabilities,
+  normalizeTaskHostPickerCapabilities,
   reconcileRuntimeDraftWithCapabilities,
   type MobileAgentCapabilities,
   type MobileModelOption,
@@ -783,6 +784,7 @@ import {
   fetchAgentCapabilities,
   getAgentCapabilitiesGeneration,
   getCachedAgentCapabilities,
+  getFreshTaskHostPickerCapabilities,
   isAgentCapabilitiesFresh,
   isAgentCapabilitiesGenerationCurrent,
   subscribeAgentCapabilities,
@@ -13303,8 +13305,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 agents: forkPickerAgents,
                 loadCapabilities: async (agent) => {
                   const cacheKey = deviceId ? buildAgentCapabilitiesCacheKey(deviceId, agent) : null;
-                  const cached = cacheKey ? getCachedAgentCapabilities(cacheKey) : null;
-                  if (cached && cacheKey && isAgentCapabilitiesFresh(cacheKey)) return cached;
+                  const cached = cacheKey ? getFreshTaskHostPickerCapabilities(cacheKey) : null;
+                  if (cached) return cached;
                   const generation = deviceId ? getAgentCapabilitiesGeneration(deviceId) : 0;
                   const raw = deviceId
                     ? await fetchAgentCapabilities(deviceId, agent, async () => {
@@ -13312,9 +13314,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                         return maker.getCapabilities(agent);
                       })
                     : await maker.getCapabilities(agent);
-                  const result = normalizeMobileAgentCapabilities(raw);
+                  const result = normalizeTaskHostPickerCapabilities(raw);
                   if (!result) throw new Error('Capabilities unavailable');
-                  if (deviceId) commitAgentCapabilities(deviceId, agent, generation, result, raw);
+                  if (deviceId && !commitAgentCapabilities(deviceId, agent, generation, result, raw)) {
+                    throw new Error('Capabilities unavailable');
+                  }
                   return result;
                 },
                 onSelect: async (config, source) => {
@@ -13454,8 +13458,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               agents: forkPickerAgents,
               loadCapabilities: async agent => {
                 const cacheKey = deviceId ? buildAgentCapabilitiesCacheKey(deviceId, agent) : null;
-                const cached = cacheKey ? getCachedAgentCapabilities(cacheKey) : null;
-                if (cached && cacheKey && isAgentCapabilitiesFresh(cacheKey)) return cached;
+                const cached = cacheKey ? getFreshTaskHostPickerCapabilities(cacheKey) : null;
+                if (cached) return cached;
                 const generation = deviceId ? getAgentCapabilitiesGeneration(deviceId) : 0;
                 const raw = deviceId
                   ? await fetchAgentCapabilities(deviceId, agent, async () => {
@@ -13463,9 +13467,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                       return maker.getCapabilities(agent);
                     })
                   : await maker.getCapabilities(agent);
-                const result = normalizeMobileAgentCapabilities(raw);
+                const result = normalizeTaskHostPickerCapabilities(raw);
                 if (!result) throw new Error('Capabilities unavailable');
-                if (deviceId) commitAgentCapabilities(deviceId, agent, generation, result, raw);
+                if (deviceId && !commitAgentCapabilities(deviceId, agent, generation, result, raw)) {
+                  throw new Error('Capabilities unavailable');
+                }
                 return result;
               },
               onSelect: async (config, source) => forkRecovery.pick({
@@ -13508,16 +13514,18 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               loadCapabilities: async (agent) => {
                 const targetDeviceId = modelCapabilitiesDeviceId;
                 const cacheKey = targetDeviceId ? buildAgentCapabilitiesCacheKey(targetDeviceId, agent) : null;
-                const cached = cacheKey ? getCachedAgentCapabilities(cacheKey) : null;
-                if (cached && cacheKey && isAgentCapabilitiesFresh(cacheKey)) return cached;
+                const cached = cacheKey ? getFreshTaskHostPickerCapabilities(cacheKey) : null;
+                if (cached) return cached;
                 const generation = getAgentCapabilitiesGeneration(targetDeviceId);
                 const raw = await fetchAgentCapabilities(targetDeviceId, agent, async () => {
                   await openLink(targetDeviceId);
                   return loadComposerAgentCapabilities(agent);
                 });
-                const result = normalizeMobileAgentCapabilities(raw);
+                const result = normalizeTaskHostPickerCapabilities(raw);
                 if (!result) throw new Error('Capabilities unavailable');
-                commitAgentCapabilities(targetDeviceId, agent, generation, result, raw);
+                if (!commitAgentCapabilities(targetDeviceId, agent, generation, result, raw)) {
+                  throw new Error('Capabilities unavailable');
+                }
                 return result;
               },
               onSelect: selectUnifiedComposerModel,
@@ -13609,7 +13617,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   });
                   const result = normalizeMobileAgentCapabilities(raw);
                   if (!result) throw new Error('Capabilities unavailable');
-                  commitAgentCapabilities(targetDeviceId, agent, generation, result, raw);
+                  if (!commitAgentCapabilities(targetDeviceId, agent, generation, result, raw)) {
+                    throw new Error('Capabilities unavailable');
+                  }
                   return result;
                 }
                 const result = normalizeMobileAgentCapabilities(await collab.workerForm.maker.getCapabilities(agent));
