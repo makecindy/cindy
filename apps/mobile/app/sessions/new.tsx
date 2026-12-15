@@ -260,8 +260,10 @@ import {
   getCachedAgentCapabilities,
   isAgentCapabilitiesFresh,
   isAgentCapabilitiesGenerationCurrent,
+  isAgentCapabilitiesSupersededError,
   subscribeAgentCapabilities,
 } from '@/session/agentCapabilitiesCache';
+import { loadMobileAgentCapabilities } from '@/session/loadMobileAgentCapabilities';
 import {
   ContextSheet,
   ContextSheetFooterButton,
@@ -1505,41 +1507,18 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     [availableAgentKinds],
   );
   const closeModelSheet = useCallback(() => setModelSheetOpen(false), []);
-  const loadNewSessionCapabilities = useCallback(async (agent: AgentKind) => {
-    const targetDeviceId = selectedDeviceIdRef.current;
-    if (targetDeviceId) {
-      const cacheKey = buildAgentCapabilitiesCacheKey(targetDeviceId, agent);
-      const cached = getCachedAgentCapabilities(cacheKey);
-      if (cached && isAgentCapabilitiesFresh(cacheKey)) return cached;
-      const generation = getAgentCapabilitiesGeneration(targetDeviceId);
-      await openLink(targetDeviceId);
-      const raw = await maker.getCapabilities(agent);
-      const result = normalizeMobileAgentCapabilities(raw);
-      if (!result) throw new Error('Capabilities unavailable');
-      commitAgentCapabilities(targetDeviceId, agent, generation, result, raw);
-      return result;
-    }
-    const result = normalizeMobileAgentCapabilities(await maker.getCapabilities(agent));
-    if (!result) throw new Error('Capabilities unavailable');
-    return result;
-  }, [maker, openLink]);
-  const loadCollabCapabilities = useCallback(async (agent: AgentKind) => {
-    if (collabWorkerDeviceId) {
-      const cacheKey = buildAgentCapabilitiesCacheKey(collabWorkerDeviceId, agent);
-      const cached = getCachedAgentCapabilities(cacheKey);
-      if (cached && isAgentCapabilitiesFresh(cacheKey)) return cached;
-      const generation = getAgentCapabilitiesGeneration(collabWorkerDeviceId);
-      await openLink(collabWorkerDeviceId);
-      const raw = await collabForm.maker.getCapabilities(agent);
-      const result = normalizeMobileAgentCapabilities(raw);
-      if (!result) throw new Error('Capabilities unavailable');
-      commitAgentCapabilities(collabWorkerDeviceId, agent, generation, result, raw);
-      return result;
-    }
-    const result = normalizeMobileAgentCapabilities(await collabForm.maker.getCapabilities(agent));
-    if (!result) throw new Error('Capabilities unavailable');
-    return result;
-  }, [collabForm.maker, collabWorkerDeviceId, openLink]);
+  const loadNewSessionCapabilities = useCallback((agent: AgentKind) => loadMobileAgentCapabilities({
+    deviceId: selectedDeviceIdRef.current,
+    agentKind: agent,
+    openLink,
+    getCapabilities: (kind) => maker.getCapabilities(kind as AgentKind),
+  }), [maker, openLink]);
+  const loadCollabCapabilities = useCallback((agent: AgentKind) => loadMobileAgentCapabilities({
+    deviceId: collabWorkerDeviceId,
+    agentKind: agent,
+    openLink,
+    getCapabilities: (kind) => collabForm.maker.getCapabilities(kind as AgentKind),
+  }), [collabForm.maker, collabWorkerDeviceId, openLink]);
   const draftMemory = useMemo(() => draftModelMemoryFor(selectedDeviceId), [selectedDeviceId]);
   useEffect(() => {
     void hydrateDraftModelMemory();
@@ -2518,7 +2497,6 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     let cancelled = false;
     const agentKind = draft.agentKind;
     const capabilitiesCacheKey = buildAgentCapabilitiesCacheKey(selectedDeviceId, agentKind);
-    const generation = getAgentCapabilitiesGeneration(selectedDeviceId);
     const applyCapabilities = (next: MobileAgentCapabilities | null): void => {
       if (cancelled) return;
       setCapabilities(next, capabilitiesCacheKey);
@@ -2553,18 +2531,35 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       setCapabilitiesLoading(true);
     }
     setCapabilitiesError(null);
+    let attemptGeneration = getAgentCapabilitiesGeneration(selectedDeviceId);
+    let unwrappedError: unknown;
     void withTransientRemoteRetry(async () => {
+      unwrappedError = undefined;
       await openLink(selectedDeviceId);
-      return maker.getCapabilities(agentKind);
-    })
+      attemptGeneration = getAgentCapabilitiesGeneration(selectedDeviceId);
+      try {
+        return await maker.getCapabilities(agentKind);
+      } catch (error) {
+        if (isAgentCapabilitiesSupersededError(error) && capabilitiesSeqRef.current === seq) {
+          unwrappedError = error;
+          throw new Error('LINK_NOT_OPEN');
+        }
+        throw error;
+      }
+    }, { shouldRetry: () => capabilitiesSeqRef.current === seq })
+      .catch((error) => {
+        throw unwrappedError ?? error;
+      })
       .then((result) => {
         if (capabilitiesSeqRef.current !== seq) return;
         const normalized = normalizeMobileAgentCapabilities(result);
         if (normalized) {
-          commitAgentCapabilities(selectedDeviceId, agentKind, generation, normalized, result);
+          if (!commitAgentCapabilities(selectedDeviceId, agentKind, attemptGeneration, normalized, result)) {
+            applyCapabilities(normalized);
+          }
           return;
         }
-        if (!isAgentCapabilitiesGenerationCurrent(selectedDeviceId, generation)) return;
+        if (!isAgentCapabilitiesGenerationCurrent(selectedDeviceId, attemptGeneration)) return;
         if (!normalized && getCachedAgentCapabilities(capabilitiesCacheKey)) {
           setCapabilitiesError(t('session.common.capabilitiesUnsupported'));
           return;
@@ -2574,7 +2569,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       })
       .catch((err) => {
         if (capabilitiesSeqRef.current !== seq) return;
-        if (!isAgentCapabilitiesGenerationCurrent(selectedDeviceId, generation)) return;
+        if (!isAgentCapabilitiesGenerationCurrent(selectedDeviceId, attemptGeneration)) return;
         if (getCachedAgentCapabilities(capabilitiesCacheKey)) {
           setCapabilitiesError(formatRemoteError(err));
           return;
@@ -2583,10 +2578,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         setCapabilitiesError(formatRemoteError(err));
       })
       .finally(() => {
-        if (
-          capabilitiesSeqRef.current === seq
-          && isAgentCapabilitiesGenerationCurrent(selectedDeviceId, generation)
-        ) setCapabilitiesLoading(false);
+        if (capabilitiesSeqRef.current === seq) setCapabilitiesLoading(false);
       });
     return () => {
       cancelled = true;
@@ -2962,10 +2954,19 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     const remoteDeviceId = source?.deviceId ?? null;
     const deviceAtStart = selectedDeviceId;
     const sequence = ++runtimeActionSeqRef.current;
+    const targetCapDeviceId = remoteDeviceId && !isProviderShareAgentDeviceId(remoteDeviceId)
+      ? remoteDeviceId
+      : selectedDeviceId;
     const capabilitiesMaker = remoteDeviceId && !isProviderShareAgentDeviceId(remoteDeviceId)
       ? executionMakerForDevice(remoteDeviceId)
       : maker;
-    const targetCapabilities = normalizeMobileAgentCapabilities(await capabilitiesMaker.getCapabilities(config.agent));
+    const targetCapabilities = await loadMobileAgentCapabilities({
+      deviceId: targetCapDeviceId,
+      agentKind: config.agent,
+      openLink,
+      getCapabilities: (kind) => capabilitiesMaker.getCapabilities(kind as AgentKind),
+      isCurrent: () => selectedDeviceIdRef.current === deviceAtStart && runtimeActionSeqRef.current === sequence,
+    }).catch(() => null);
     if (!targetCapabilities) return false;
     const currentEffectivePermission = activePluginEngine?.permissionMode ?? draft.permissionMode;
     const preferredPermission =

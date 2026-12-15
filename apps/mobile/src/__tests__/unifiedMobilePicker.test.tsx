@@ -4,6 +4,12 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { UnifiedModelPickerSheet } from '@/session/UnifiedModelPickerSheet';
 import {
+  commitAgentCapabilities,
+  getAgentCapabilitiesGeneration,
+  markAgentCapabilitiesStaleForDevice,
+  resetAgentCapabilitiesCache,
+} from '@/session/agentCapabilitiesCache';
+import {
   providerShareFavoriteSource,
   providerShareFavoriteWireKey,
   type ProviderShareFavoriteSource,
@@ -2890,4 +2896,95 @@ it('auto-retries an empty online share once on selection, allows re-tap retry, a
 
   await act(async () => test.view.onFilter(shareFilter));
   expect(onRetry).toHaveBeenCalledTimes(3);
+});
+
+it('seeds retained capabilities from cache on open, updates on cache commits, and auto-retries transient failures', async () => {
+  vi.useFakeTimers();
+  resetAgentCapabilitiesCache();
+  try {
+    const devId = 'dev-seeded';
+    const gen = getAgentCapabilitiesGeneration(devId);
+    commitAgentCapabilities(devId, 'codex', gen, {
+      availableModels: [],
+      hasFastMode: true,
+      effortLevels: [],
+      permissionModes: [],
+      planModeSupported: false,
+    });
+    markAgentCapabilitiesStaleForDevice(devId);
+
+    const pendingCodex = new Promise<{ hasFastMode: boolean }>(() => {});
+    const onSelect = vi.fn(async () => true);
+    await mount(onSelect, {
+      agentKind: 'claude-code',
+      activeModelId: '',
+      selectedProviderId: null,
+      capabilities: null,
+      existingSessionRoute: false,
+      unified: {
+        scope: JSON.stringify(['u1', devId]),
+        agents: ['codex', 'claude-code'],
+        loadCapabilities: (agent: string) =>
+          agent === 'codex' ? pendingCodex : Promise.reject(new Error('DEVICE_OFFLINE')),
+        onSelect,
+      },
+    });
+    expect(test.view.groups[0].rows[0].disabled).toBe(false);
+
+    resetAgentCapabilitiesCache();
+    let attempts = 0;
+    const loadCapabilities = vi.fn(async (agent: string) => {
+      if (agent === 'claude-code') throw new Error('Pi not installed');
+      attempts += 1;
+      if (attempts === 1) throw new Error('[DEVICE_OFFLINE] offline');
+      return { hasFastMode: true };
+    });
+    await mount(onSelect, {
+      agentKind: 'codex',
+      capabilities: null,
+      unified: {
+        scope: JSON.stringify(['u1', 'dev-retry']),
+        agents: ['codex', 'claude-code'],
+        loadCapabilities,
+        onSelect,
+      },
+    });
+    expect(test.view.groups[0].rows[0].disabled).toBe(true);
+    expect(loadCapabilities).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(test.view.groups[0].rows[0].disabled).toBe(false);
+    expect(loadCapabilities.mock.calls.filter(([agent]) => agent === 'codex')).toHaveLength(2);
+    expect(loadCapabilities.mock.calls.filter(([agent]) => agent === 'claude-code')).toHaveLength(1);
+  } finally {
+    resetAgentCapabilitiesCache();
+    vi.useRealTimers();
+  }
+});
+
+it('tracks busyRowKey while model selection is in flight and clears it on settle', async () => {
+  let resolveSelect!: (ok: boolean) => void;
+  const onSelect = vi.fn(() => new Promise<boolean>((resolve) => {
+    resolveSelect = resolve;
+  }));
+  await mount(onSelect);
+  const row = test.view.groups[0].rows[0];
+  expect(test.view.busy).toBe(false);
+  expect(test.view.busyRowKey).toBeNull();
+
+  let selecting!: Promise<void>;
+  await act(async () => {
+    selecting = Promise.resolve(test.view.onSelect(row));
+  });
+  expect(test.view.busy).toBe(true);
+  expect(test.view.busyRowKey).toBe(row.key);
+
+  await act(async () => {
+    resolveSelect(true);
+    await selecting;
+  });
+  expect(test.view.busy).toBe(false);
+  expect(test.view.busyRowKey).toBeNull();
 });

@@ -11,6 +11,7 @@ vi.mock('react-native', async () => {
   const View = ({ children, accessibilityElementsHidden, pointerEvents, accessibilityValue, accessibilityLabel, testID }: any) => el('div', { 'aria-hidden': accessibilityElementsHidden, 'data-pointer-events': pointerEvents, 'data-quota': accessibilityValue?.now, 'aria-label': accessibilityLabel, 'data-testid': testID }, children);
   return {
     Platform: { OS: "android" },
+    ActivityIndicator: ({ size, color }: any) => el('span', { 'data-activity-indicator': size, 'data-color': color }),
     View, ScrollView: View,
     FlatList: ({
       ref,
@@ -101,7 +102,7 @@ vi.mock('@expo/ui/swift-ui', async () => {
 vi.mock('@expo/ui/swift-ui/modifiers', () => ({...Object.fromEntries(
   ['id', 'containerRelativeFrame', 'onGeometryChange', 'scrollPosition', 'scrollTargetLayout'].map(key => [key, (value: any) => ({ [key]: value ?? true })]),
 ), ...Object.fromEntries(
-  ['background', 'fixedSize', 'accessibilityElement', 'accessibilityHidden', 'opacity', 'scrollDisabled', 'scrollContentBackground', 'scrollDismissesKeyboard', 'onScrollPhaseChange', 'presentationDetents', 'presentationDragIndicator', 'interactiveDismissDisabled', 'contentShape', 'accessibilityLabel', 'buttonStyle', 'disabled', 'font', 'foregroundStyle', 'frame', 'pickerStyle', 'progressViewStyle', 'tint', 'tag', 'padding', 'autocorrectionDisabled', 'textInputAutocapitalization', 'lineLimit', 'accessibilityAddTraits', 'listRowBackground', 'listRowInsets', 'listRowSeparator', 'multilineTextAlignment', 'submitLabel'].map(key => [key, (value: any) => ({ [key]: value })]),
+  ['background', 'fixedSize', 'accessibilityElement', 'accessibilityHidden', 'opacity', 'scrollDisabled', 'scrollContentBackground', 'scrollDismissesKeyboard', 'onScrollPhaseChange', 'presentationDetents', 'presentationDragIndicator', 'interactiveDismissDisabled', 'contentShape', 'controlSize', 'accessibilityLabel', 'buttonStyle', 'disabled', 'font', 'foregroundStyle', 'frame', 'pickerStyle', 'progressViewStyle', 'tint', 'tag', 'padding', 'autocorrectionDisabled', 'textInputAutocapitalization', 'lineLimit', 'accessibilityAddTraits', 'listRowBackground', 'listRowInsets', 'listRowSeparator', 'multilineTextAlignment', 'submitLabel'].map(key => [key, (value: any) => ({ [key]: value })]),
 ), shapes:{rectangle:()=>({}), capsule:()=>({}), circle:()=>({}), roundedRectangle:(value: any)=>value}}));
 vi.mock('@expo/ui', () => ({Host:({children}:any)=>children}));
 vi.mock('@/session/ComposerSheet', () => import('@/session/ComposerSheet.ios'));
@@ -1361,4 +1362,43 @@ it('suppresses iOS initialScrollTargetId while hidden, searching, pending, or af
 
   await act(async () => root.render(createElement(IosModelPickerView, { ...baseProps, filter: 'all' } as any)));
   expect(target()).toBeNull();
+});
+
+it('shows a busy progress indicator on the active busyRowKey row on iOS and Android', async () => {
+  const row = {
+    key: 'openai:gpt-6',
+    selected: true,
+    disabled: false,
+    entry: { displayName: 'GPT-6', capabilities: { codex: { wireModelId: 'gpt-6', efforts: [] } } },
+    config: { agent: 'codex', providerId: 'openai', modelId: 'gpt-6', effort: '', fast: false },
+    subtitle: 'OpenAI',
+    providerMark: { providerId: 'openai', name: 'OpenAI' },
+  };
+  const baseProps = {
+    visible: true,
+    testID: 'picker',
+    title: 'Models',
+    query: '',
+    filter: 'all',
+    filters: [{ id: 'all', label: 'All' }, { id: 'openai', label: 'OpenAI' }],
+    groups: [{ key: 'openai', title: 'OpenAI', rows: [row] }],
+    busy: true,
+    busyRowKey: row.key,
+    error: null,
+    loading: false,
+    emptyHint: 'Empty',
+    onClose: vi.fn(),
+    onQuery: vi.fn(),
+    onFilter: vi.fn(),
+    onSelect: vi.fn(),
+    onOptions: vi.fn(),
+  };
+
+  await act(async () => root.render(createElement(IosModelPickerView, baseProps as any)));
+  expect(host.innerHTML).toContain('controlSize');
+  expect(host.querySelector('[data-symbol="checkmark"]')).toBeNull();
+
+  await act(async () => root.render(createElement(UnifiedModelPickerView, baseProps as any)));
+  expect(host.querySelector('[data-activity-indicator="small"]')).not.toBeNull();
+  expect(host.querySelector('[data-testid="picker.model.openai:gpt-6"]')?.getAttribute('disabled')).not.toBeNull();
 });

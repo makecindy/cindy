@@ -57,7 +57,7 @@ export type DeviceProvidersEvent =
   | { status: 'loading'; retainDisplaySnapshot?: boolean }
   | { status: 'stale' }
   | ({ status: 'ready' } & DeviceProvidersPayload)
-  | { status: 'error'; error: string; unsupported: boolean };
+  | { status: 'error'; error: string; unsupported: boolean; clearDisplay?: true };
 const listeners = new Map<string, Set<(event: DeviceProvidersEvent) => void>>();
 const observers = new Map<string, Set<(event: DeviceProvidersEvent) => void>>();
 
@@ -383,7 +383,7 @@ export function useDeviceProviders(deviceId?: string): UseDeviceProvidersResult 
         );
         retryGeneration = recoverable ? (deviceGen.get(deviceId) ?? 0) : undefined;
         setOwnerDeviceId(deviceId);
-        if (!recoverable || errorCode === 'MODEL_VISIBILITY_NOT_READY') {
+        if (event.clearDisplay || !recoverable || errorCode === 'MODEL_VISIBILITY_NOT_READY') {
           setPayload(EMPTY_PAYLOAD);
         }
         setLoading(false);
@@ -594,7 +594,12 @@ export function evictDeviceProviders(
   const event: DeviceProvidersEvent = options?.keepIdle
     ? hasDisplay
       ? { status: 'stale' }
-      : { status: 'error', error: MODEL_CATALOG_TARGET_OFFLINE, unsupported: false }
+      : {
+          status: 'error',
+          error: MODEL_CATALOG_TARGET_OFFLINE,
+          unsupported: false,
+          ...(!options.retainDisplaySnapshot ? { clearDisplay: true as const } : {}),
+        }
     : {
         status: 'loading',
         ...(options?.retainDisplaySnapshot ? { retainDisplaySnapshot: true } : {}),
@@ -608,7 +613,7 @@ export function evictDeviceProviders(
   return deviceGen.get(deviceId)!;
 }
 
-export function evictAllDeviceProviders(): void {
+export function evictAllDeviceProviders(options?: { keepIdle?: boolean }): void {
   allEvictGen += 1;
   resetRemoteDeviceProviderModelsAutoRefresh();
   const devices = new Set([
@@ -618,6 +623,6 @@ export function evictAllDeviceProviders(): void {
     ...listeners.keys(),
     ...deviceGen.keys(),
   ]);
-  for (const deviceId of devices) evictDeviceProviders(deviceId);
+  for (const deviceId of devices) evictDeviceProviders(deviceId, options);
   notifyRoutedProviderInvalidation(null);
 }

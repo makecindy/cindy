@@ -2964,6 +2964,10 @@ function ExpandedView({
         if (!loaded && hydratedRemoteImportsOwnerRef.current === ownerKeyAtStart) {
           hydratedRemoteImportsRef.current.delete(deviceId);
         }
+      }).catch(() => {
+        if (hydratedRemoteImportsOwnerRef.current === ownerKeyAtStart) {
+          hydratedRemoteImportsRef.current.delete(deviceId);
+        }
       });
     }
   }, [readyRemoteImportKey, remoteImportsOwnerKey, sidebarSettingsSnapshot.dataOwnerId]);
