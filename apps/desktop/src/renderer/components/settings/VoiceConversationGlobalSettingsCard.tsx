@@ -5,7 +5,7 @@ import { useSearchParams } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Select } from '@/components/ui/select';
-import { Slider } from '@/components/ui/slider';
+import { VoiceSpeedSlider } from '@/features/bots/voice/VoiceSpeedSlider';
 import { Switch } from '@/components/ui/switch';
 import {
   SETTINGS_HINT,
@@ -383,11 +383,6 @@ export function VoiceConversationGlobalSettingsCard() {
         (model) => model.pickerVisible !== false || model === speechResolved.selectedModel,
       ),
     [speechModels, speechResolved.selectedModel],
-  );
-
-  const speedLabel = useCallback(
-    (value: number) => t('bots.voiceMode.speedValue', { speed: value.toFixed(2).replace(/0$/, '') }),
-    [t],
   );
 
   const runWrite = useCallback(
@@ -848,34 +843,19 @@ export function VoiceConversationGlobalSettingsCard() {
       ) : null}
 
       {activeRealtimeSelection && realtimeSpeedRangeValue && selectedRealtimeModel ? (
-        <SettingsRow
-          wrap
-          title={t('bots.voiceMode.speed')}
-          trailing={
-            <div className="grid w-[320px] max-w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1">
-              <Slider
-                data-setting-id={voiceInputSettings.conversationVoice.id}
-                aria-label={t('bots.voiceMode.speed')}
-                aria-valuetext={speedLabel(effectiveRealtimeSpeed)}
-                min={realtimeSpeedRangeValue.min}
-                max={realtimeSpeedRangeValue.max}
-                step={0.05}
-                value={[effectiveRealtimeSpeed]}
-                disabled={loading || saving}
-                onValueChange={([value]) => {
-                  void preview.stop();
-                  setRtSpeedDraft(value);
-                }}
-                onValueCommit={([value]) => {
-                  handleRealtimeSpeedCommit(value);
-                }}
-              />
-              <span className="w-12 shrink-0 text-right text-13 tabular-nums text-[var(--text-primary)]">
-                {speedLabel(effectiveRealtimeSpeed)}
-              </span>
-            </div>
-          }
-        />
+        <SettingsBlock>
+          <VoiceSpeedSlider
+            data-setting-id={voiceInputSettings.conversationVoice.id}
+            range={realtimeSpeedRangeValue}
+            value={effectiveRealtimeSpeed}
+            disabled={loading || saving}
+            onChange={(value) => {
+              void preview.stop();
+              setRtSpeedDraft(value);
+            }}
+            onCommit={handleRealtimeSpeedCommit}
+          />
+        </SettingsBlock>
       ) : null}
     </>
   );
@@ -1002,35 +982,21 @@ export function VoiceConversationGlobalSettingsCard() {
       ) : null}
 
       {speechResolved.selectedModel && speechResolved.speedRange ? (
-        <SettingsRow
-          wrap
-          title={t('bots.voiceMode.speed')}
-          trailing={
-            <div className="grid w-[320px] max-w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1">
-              <Slider
-                data-setting-id={voiceInputSettings.conversationSpeechModel.id}
-                aria-label={t('bots.voiceMode.speed')}
-                aria-valuetext={speedLabel(speechResolved.speed ?? 1)}
-                min={speechResolved.speedRange.min}
-                max={speechResolved.speedRange.max}
-                step={0.05}
-                value={[speechResolved.speed ?? 1]}
-                disabled={loading || saving}
-                onValueChange={([value]) => {
-                  void preview.stop();
-                  setSpeechSpeedDraft(value);
-                }}
-                onValueCommit={([value]) => {
-                  if (!speechResolved.selection) return;
-                  handleSpeechSave({ ...speechResolved.selection, speed: value });
-                }}
-              />
-              <span className="w-12 shrink-0 text-right text-13 tabular-nums text-[var(--text-primary)]">
-                {speedLabel(speechResolved.speed ?? 1)}
-              </span>
-            </div>
-          }
-        />
+        <SettingsBlock>
+          <VoiceSpeedSlider
+            data-setting-id={voiceInputSettings.conversationSpeechModel.id}
+            range={speechResolved.speedRange}
+            value={speechResolved.speed ?? 1}
+            disabled={loading || saving}
+            onChange={(value) => {
+              void preview.stop();
+              setSpeechSpeedDraft(value);
+            }}
+            onCommit={(value) => {
+              if (speechResolved.selection) handleSpeechSave({ ...speechResolved.selection, speed: value });
+            }}
+          />
+        </SettingsBlock>
       ) : null}
 
       <SettingsRow

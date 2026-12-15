@@ -11,7 +11,8 @@ export function regionalPlatformOf(name: string): RegionalPlatform | null {
 }
 
 export async function quiesceRegionalSessions(sessions: readonly { channel: string; disposeAllSessions(): Promise<void> }[]) {
-  await Promise.all(sessions.filter(session => regionalPlatformOf(session.channel)).map(session => finishRegionalSessions(session)));
+  const results = await Promise.allSettled(sessions.filter(session => regionalPlatformOf(session.channel)).map(finishRegionalSessions));
+  for (const result of results) if (result.status === 'rejected') throw result.reason;
 }
 
 export interface RegionalTransport {
@@ -51,7 +52,7 @@ interface Entry {
   claims: Map<string, ReturnType<Lease['reserveCredential']> & { confirmClosed(): void }>;
   closing?: Promise<void>;
 }
-interface Pending { op: string; epoch: number; finish: 'drained' | 'abort'; resume: Phase; job?: Promise<RegionalReceipt> }
+interface Pending { closed?: Set<Entry>; op: string; epoch: number; finish: 'drained' | 'abort'; resume: Phase; job?: Promise<RegionalReceipt> }
 interface TeammateTransport { im: { init(): Promise<void>; dispose(strict?: boolean): Promise<void> } }
 
 function refuse(code = 'REGIONAL_IM_NOT_HELD'): never { throw new Error(`[PRECONDITION_FAILED] ${code}`); }
@@ -116,8 +117,8 @@ export function createRegionalClientGate() {
     return track(operation(capture()));
   }
 
-  function runInbound<T>(channel: string, operation: (check?: Check) => T): T | undefined {
-    if (!ports || (!regionalPlatformOf(channel) && !ports.teammates)) return operation();
+  function runInbound<T>(channel: string, operation: (check?: Check) => T, source?: 'personal' | 'teammate'): T | undefined {
+    if (!ports || (!regionalPlatformOf(channel) && (!ports.teammates || source === 'personal'))) return operation();
     let check: Check;
     try { check = capture(); } catch { return; }
     return track(operation(check));
@@ -219,9 +220,16 @@ export function createRegionalClientGate() {
       await p.quiesce();
       while (inflight.size) await Promise.allSettled([...inflight]);
       await p.serialize(async () => undefined);
-      const closed = await Promise.allSettled([...entries].map(closeEntry));
+      const confirmed = job.closed ??= new Set<Entry>();
+      const closed = await Promise.allSettled([...entries].map(async entry => {
+        if (confirmed.has(entry)) return;
+        await closeEntry(entry);
+        confirmed.add(entry);
+      }));
       if (closed.some(result => result.status === 'rejected')) throw new Error('IM_TRANSPORT_CLOSE_UNCONFIRMED');
       await p.quiesce();
+      if (inflight.size || [...entries].some(entry => entry.live || entry.claims.size || entry.closing))
+        refuse('REGIONAL_IM_NOT_DRAINED');
     };
     try {
       if (p.teammates) await p.teammates.drain({ operationId: job.op, epoch: job.epoch, generation: p.identity.ownerGeneration }, finish, () => [...inflight]);

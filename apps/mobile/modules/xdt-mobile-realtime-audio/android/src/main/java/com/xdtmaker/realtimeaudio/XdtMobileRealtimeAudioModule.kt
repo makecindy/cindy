@@ -1,5 +1,6 @@
 package com.xdtmaker.realtimeaudio
 
+import java.util.concurrent.atomic.AtomicBoolean
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
@@ -66,6 +67,7 @@ class XdtMobileRealtimeAudioModule : Module() {
   private var prewarmCleanupTask: ScheduledFuture<*>? = null
   private val recentChunks = ArrayDeque<Map<String, Any>>(MAX_RECENT_CHUNKS)
   private var captureId: String = ""
+  private var dictationStartCue: AtomicBoolean? = null
   private var sessionActivatedAt: Double = 0.0
   private var engineStartedAt: Double = 0.0
   private var isCapturing: Boolean = false
@@ -127,6 +129,18 @@ class XdtMobileRealtimeAudioModule : Module() {
       runOnStateThread {
         if (isCapturing && voiceProcessingMode) {
           player.playCue(kind)
+        }
+      }
+    }
+
+    AsyncFunction("playDictationStartCue") { requestedCaptureId: String ->
+      runOnStateThread {
+        val cue = dictationStartCue
+        if (!isCapturing || voiceProcessingMode || captureId != requestedCaptureId || cue == null) {
+          false
+        } else {
+          player.playCue("connected") { cue.get() }
+          true
         }
       }
     }
@@ -310,6 +324,7 @@ class XdtMobileRealtimeAudioModule : Module() {
       .takeIf { it.isFinite() && it > 0.0 }
       ?.roundToInt()
       ?: 24_000
+    dictationStartCue = if (!voiceProcessing && options?.get("enableStartCue") == true) AtomicBoolean(true) else null
     captureId = options?.get("captureId") as? String ?: ""
     recentChunks.clear()
 
@@ -386,6 +401,8 @@ class XdtMobileRealtimeAudioModule : Module() {
   }
 
   private fun stopCaptureLocked(releasePrewarmed: Boolean) {
+    dictationStartCue?.set(false)
+    dictationStartCue = null
     val wasVoiceProcessing = voiceProcessingMode
     drainTask?.cancel(false)
     drainTask = null
