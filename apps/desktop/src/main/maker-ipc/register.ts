@@ -6660,6 +6660,7 @@ export async function releaseSessionAfterHistoryAction(
 export async function withSessionInputStoppedForRewind<T>(
   sessionId: string,
   action: () => Promise<T>,
+  checkRunningTurn?: () => void,
 ): Promise<T> {
   const coordinator = agentInputCoordinatorHolder;
   let releaseInputLockOnExit = true;
@@ -6670,6 +6671,7 @@ export async function withSessionInputStoppedForRewind<T>(
     throwIpcError('SESSION_RUNNING', 'A rewind is already in progress for this session');
   }
 
+  let pauseQueue = !checkRunningTurn;
   rewindInputSessions.add(sessionId);
   try {
     await coordinator.ensureQueueRestored(sessionId).catch(() => undefined);
@@ -6677,15 +6679,20 @@ export async function withSessionInputStoppedForRewind<T>(
       throwIpcError('INTERNAL', 'Failed to restore queued input before rewind');
     }
 
+    checkRunningTurn?.();
     coordinator.setInteractionLock(sessionId, SESSION_REWIND_INPUT_LOCK_ID, true, {
       preserveOnStop: true,
     });
     if (coordinator.hasActiveTurnForRewind(sessionId)) {
       await goalStopObserver?.(sessionId);
-      const stopping = runTaskActionRewindBoundary(sessionId, undefined, 'stop', () =>
-        coordinator.stop(sessionId, { keepQueue: true, pauseQueue: true }));
+      const stopping = runTaskActionRewindBoundary(sessionId, undefined, 'stop', () => {
+        checkRunningTurn?.();
+        pauseQueue = true;
+        return coordinator.stop(sessionId, { keepQueue: true, pauseQueue: true });
+      });
       if (stopping instanceof Promise) await stopping;
     } else {
+      if (checkRunningTurn) throwIpcError('PRECONDITION_FAILED', 'Rewind preview expired');
       coordinator.pausePendingQueueForRewind(sessionId);
     }
 
@@ -6709,7 +6716,7 @@ export async function withSessionInputStoppedForRewind<T>(
 
     return await action();
   } finally {
-    coordinator.pausePendingQueueForRewind(sessionId);
+    if (pauseQueue) coordinator.pausePendingQueueForRewind(sessionId);
     if (releaseInputLockOnExit) {
       coordinator.setInteractionLock(sessionId, SESSION_REWIND_INPUT_LOCK_ID, false);
       rewindInputSessions.delete(sessionId);

@@ -8,6 +8,7 @@ import {
   PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE,
   classifyAskUserCard,
 } from '@cindy/maker-shared/interaction';
+import { RewindPreviewPanel } from '@/session/RewindPreviewPanel';
 import { AuthorizationMessageCard } from '@/session/AuthorizationMessageCard';
 import { AskUserHistoryCard } from '@/session/AskUserHistoryCard';
 import type { NormalizedRemoteMessage } from '@/session/messageNormalize';
@@ -1939,4 +1940,21 @@ it('clears only the matching publish draft on desktop dismissal or an authoritat
   remoteSessionStore.applyRemotePush('d1', 'maker:interaction-dismissed', { sessionId: 's1', requestId: 'still-pending', reason: 'resolved' });
   expect(readPluginPublishDraft('s1', 'still-pending')).toBeUndefined();
   expect(readPluginPublishDraft('s2', 'other-task')).toEqual(draft);
+});
+
+it('labels the interruption explicitly and locks both choices while stopping', async () => {
+  const state = { kind: 'running' as const, runningTurn: 'a'.repeat(64), clientId: 'm2', draftText: '', draftQuotes: [] };
+  const onCancel = vi.fn();
+  const onConfirm = vi.fn();
+  const panel = (committing: boolean) => <RewindPreviewPanel {...{ state, onCancel, onConfirm, committing }} />;
+  await act(async () => root.render(panel(false)));
+  expect(host.textContent).toContain('interaction.rewind.detailRunning');
+  expect(host.querySelector('[data-testid="rewind.confirmButton"]')?.getAttribute('aria-label')).toBe('interaction.rewind.stopAndRewind');
+  expect(onConfirm).not.toHaveBeenCalled();
+  await click('rewind.confirmButton');
+  await act(async () => root.render(panel(true)));
+  await click('rewind.cancelButton');
+  await click('rewind.confirmButton');
+  expect(onCancel).not.toHaveBeenCalled();
+  expect(onConfirm).toHaveBeenCalledOnce();
 });

@@ -12,6 +12,7 @@ import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js
 import { isDeviceLinkInvoke } from '../device-link/invoke-context.js';
 import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent } from '../device-link/broadcast-tap.js';
 import { broadcastSubagentRunsInvalidated } from '../localDb/ipc/subagentRuns.js';
+import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { orcaTeamRosterNotes } from '../localDb/orcaTeamStore.js';
 import {
   listVisibleSubagentObservationIdentities,
@@ -26,8 +27,10 @@ import {
 import { isIpcError, type IpcErrorCode } from '../../shared/ipc-errors.js';
 import { requireString, throwIpcError } from '../utils/ipcValidate.js';
 
+import { bindRewindTarget, previewRunningRewind } from './runningRewindCore.js';
 import { MAKER_INVOKE } from './channels.js';
 import {
+  getTaskActionSession,
   withSessionInputStoppedForRewind,
   prepareSessionForHistoryAction,
   releaseSessionAfterHistoryAction,
@@ -41,6 +44,16 @@ function assertRewindOwner(scope: RewindCommitOptions['ownerScope']) {
   if (scope && !isDataOwnerBroadcastScopeCurrent(scope)) {
     throwIpcError('PRECONDITION_FAILED', 'Account changed while preparing rewind');
   }
+}
+
+function runningRewindPorts(scope: RewindCommitOptions['ownerScope']) {
+  return {
+    getSession: getTaskActionSession,
+    currentDb: () => {
+      assertRewindOwner(scope);
+      return getCurrentDbClientSnapshot();
+    },
+  };
 }
 
 function assertTrustedRewindCaller(event: Electron.IpcMainInvokeEvent) {
@@ -89,6 +102,7 @@ export function registerMakerRewindIpc(): void {
       event: Electron.IpcMainInvokeEvent,
       sessionId: unknown,
       clientId: unknown,
+      options?: unknown,
     ) => {
       assertTrustedRewindCaller(event);
       const sid = requireString(sessionId, 'sessionId');
@@ -100,7 +114,8 @@ export function registerMakerRewindIpc(): void {
             assertRewindOwner(ownerScope);
             await prepareSessionForHistoryAction(sid, 'rewind');
             assertRewindOwner(ownerScope);
-            return await previewRewindAtMessage(sid, cid, () => assertRewindOwner(ownerScope));
+            return await previewRewindAtMessage(sid, cid, () => assertRewindOwner(ownerScope))
+              .catch(error => previewRunningRewind(error, options, sid, cid, runningRewindPorts(ownerScope)));
           } finally {
             await releaseSessionAfterHistoryAction(sid);
             assertRewindOwner(ownerScope);
@@ -122,7 +137,7 @@ export function registerMakerRewindIpc(): void {
 export async function commitTaskRewind(sessionId: unknown, clientId: unknown, opts?: unknown) {
   const ownerScope = captureDataOwnerBroadcastScope();
   const sid = requireString(sessionId, 'sessionId');
-  const cid = requireString(clientId, 'clientId');
+  const { clientId: cid, check } = await bindRewindTarget(sid, clientId, opts, runningRewindPorts(ownerScope));
   await assertTaskActionCurrent(sid, cid);
   const requireLatestUser =
     !!opts && typeof opts === 'object' &&
@@ -156,7 +171,7 @@ export async function commitTaskRewind(sessionId: unknown, clientId: unknown, op
     await assertTaskActionCurrent();
     const result = stopIfRunning
       ? await withSessionInputStoppedForRewind(sid, () =>
-          retryStoppedRewind(() => commitAfterPersistBarrier(sid, cid, commitOpts)))
+          retryStoppedRewind(() => commitAfterPersistBarrier(sid, cid, commitOpts)), check)
       : await commitAfterPersistBarrier(sid, cid, commitOpts);
     visibleSubagentIdentitiesAfterCommit =
       await listVisibleSubagentObservationIdentities(sid);

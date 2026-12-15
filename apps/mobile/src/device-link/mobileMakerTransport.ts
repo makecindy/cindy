@@ -128,7 +128,7 @@ export type RemoteInvoke = <T = unknown>(
 
 export interface MobileMakerTransportDeps {
   deviceId: string;
-  invoke: RemoteInvoke;
+  invoke<T = unknown>(...args: [...Parameters<RemoteInvoke>, options?: { preSend?: () => void }]): Promise<T>;
   isCurrent?: () => boolean;
 }
 
@@ -687,11 +687,13 @@ export interface MobileMakerTransport {
   rewindPreview(
     sessionId: string,
     clientId: string,
+    options?: { runningConfirmation: 1 },
   ): Promise<RewindPreviewPayload>;
   rewindCommit(
     sessionId: string,
     clientId: string,
-    opts?: { allowFileRestore?: boolean; requireLatestUser?: boolean; confirmedBatchClientIds?: readonly string[] },
+    opts?: { allowFileRestore?: boolean; requireLatestUser?: boolean; confirmedBatchClientIds?: readonly string[]; stopIfRunning?: true },
+    confirmation?: { runningTurn: string; current(): boolean },
   ): Promise<RemoteSession>;
   deleteMessage(
     sessionId: string,
@@ -1547,13 +1549,21 @@ export function createMobileMakerTransport({
     requestFork: (request) => call('maker:fork', [request]),
     forkStripEncrypted: (sourceSessionId) =>
       call("maker:fork-strip-encrypted", [sourceSessionId]),
-    rewindPreview: (sessionId, clientId) =>
-      call("maker:rewind:preview", [sessionId, clientId]),
-    rewindCommit: (sessionId, clientId, opts) =>
-      call(
-        "maker:rewind:commit",
-        opts ? [sessionId, clientId, opts] : [sessionId, clientId],
-      ),
+    rewindPreview: (sessionId, clientId, options) =>
+      call("maker:rewind:preview", options ? [sessionId, clientId, options] : [sessionId, clientId]),
+    rewindCommit: async (sessionId, clientId, opts, confirmation) => {
+      if (!opts?.stopIfRunning) {
+        return call("maker:rewind:commit", opts ? [sessionId, clientId, opts] : [sessionId, clientId]);
+      }
+      const preSend = () => {
+        if (!deviceId || isSharedTaskPeer(deviceId) || !isCurrent() || !confirmation?.current()
+          || opts.allowFileRestore !== false) throw new Error('PREVIEW_CANCELLED');
+      };
+      preSend();
+      return invoke(deviceId, "maker:rewind:commit", [
+        sessionId, { clientId, runningTurn: confirmation?.runningTurn }, opts,
+      ], { preSend });
+    },
     deleteMessage: (sessionId, clientId) =>
       call("maker:message:delete", [sessionId, clientId]),
     closeSession: (sessionId) => call("maker:close-session", [sessionId]),

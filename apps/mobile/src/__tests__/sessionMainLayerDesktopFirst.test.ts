@@ -3,6 +3,8 @@ import { resolve } from 'node:path';
 import ts from 'typescript';
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
+import { composerDocumentsEqual, textComposerDocument } from '@/session/composerDocument';
+import * as rewind from '@/session/rewindPreview';
 
 const page = ts.createSourceFile('session.tsx', readFileSync(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 function findNode<T extends ts.Node>(find: (node: ts.Node) => node is T): T {
@@ -47,6 +49,59 @@ function containingCondition(node: ts.Node): ts.ConditionalExpression {
 }
 
 describe('mobile session page async controls', () => {
+  it.each(['cancel', 'switch', 'edit', 'confirm', 'late edit', 'lost reply'])(
+    'only stops once for the current running preview (%s)', async action => {
+      const runningTurn = 'a'.repeat(64);
+      const document = textComposerDocument('second');
+      const reply = deferred<{ id: string }>();
+      const maker = {
+        rewindPreview: vi.fn(async () => ({ canRewind: false, code: 'SESSION_RUNNING', runningTurn })),
+        rewindCommit: vi.fn(() => reply.promise),
+      };
+      const b = {
+        ...rewind, maker, deviceId: 'd', sessionId: 's', messageActionBusy: null,
+        deviceIdRef: { current: 'd' }, outboxSessionAliveRef: { current: 's' },
+        messageScreenFocusedRef: { current: true }, messageAppActiveRef: { current: true },
+        getMobileAuthOwner: () => ({}), isMobileAuthOwnerCurrent: () => true,
+        isSharedTaskPeer: () => false, isDeviceAccessRevoked: false,
+        latestMessagesRef: { current: [{ sessionId: 's', clientId: 'm', role: 'user' }] },
+        rewindRequestSeqRef: { current: 0 }, setMessageActionBusy: vi.fn(), setError: vi.fn(),
+        rewindState: { kind: 'idle' } as rewind.RewindPreviewState,
+        setRewindState: (state: rewind.RewindPreviewState) => { b.rewindState = state; },
+        composerDocumentsEqual, composerDocumentRef: { current: textComposerDocument('prior') },
+        sendInFlightRef: { current: false }, hasAttachmentInput: () => false, attachmentsRef: { current: [] },
+        queueEditingRef: { current: null }, messageEditingRef: { current: null },
+        remoteSessionStore: { applySessionPatch: vi.fn() }, requestSync: vi.fn(async () => {}),
+        voiceDictationMarks: { clear: vi.fn() }, voiceDictationScope: vi.fn(), clearQuotes: vi.fn(),
+        applyComposerDocument: vi.fn(), t: String, formatRemoteError: String,
+      };
+      await callback('previewRewindAtMessage', b)('m', { text: 'second', document, quotes: [], sessionId: 's' });
+      expect(maker.rewindPreview).toHaveBeenCalledExactlyOnceWith('s', 'm', { runningConfirmation: 1 });
+      expect(b.rewindState.kind).toBe('running');
+      expect(maker.rewindCommit).not.toHaveBeenCalled();
+      const cancelRewind = callback('cancelRewind', b);
+      const confirm = callback('confirmRewind', { ...b, cancelRewind });
+      if (action === 'cancel') cancelRewind();
+      if (action === 'switch') b.outboxSessionAliveRef.current = 'other';
+      if (action === 'edit') b.composerDocumentRef.current = textComposerDocument('changed');
+      if (action === 'lost reply') maker.rewindCommit.mockRejectedValueOnce(new Error('timeout'));
+      const pending = Promise.all([confirm(), confirm()]);
+      if (action === 'late edit') b.composerDocumentRef.current = textComposerDocument('new');
+      reply.resolve({ id: 's' });
+      await pending;
+      if (['cancel', 'switch', 'edit'].includes(action)) {
+        expect(maker.rewindCommit).not.toHaveBeenCalled();
+        expect(b.requestSync).not.toHaveBeenCalled();
+      } else {
+        expect(maker.rewindCommit).toHaveBeenCalledExactlyOnceWith('s', 'm',
+          { stopIfRunning: true, allowFileRestore: false }, { runningTurn, current: expect.any(Function) });
+        expect(b.requestSync).toHaveBeenCalledExactlyOnceWith({ reason: 'rewind-commit', replaceMessages: true });
+      }
+      if (action === 'confirm') expect(b.applyComposerDocument).toHaveBeenCalledExactlyOnceWith(document);
+      else expect(b.applyComposerDocument).not.toHaveBeenCalled();
+    },
+  );
+
   it('replaces revoked shared content with the ended state and suppresses retry controls', () => {
     const ended = findNode((node): node is ts.JsxSelfClosingElement => ts.isJsxSelfClosingElement(node) && node.tagName.getText(page) === 'SharedTaskEndedState');
     const banner = findNode((node): node is ts.JsxSelfClosingElement => ts.isJsxSelfClosingElement(node) && node.tagName.getText(page) === 'ConnectionBanner');

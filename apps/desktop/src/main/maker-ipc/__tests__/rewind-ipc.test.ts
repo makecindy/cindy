@@ -4,6 +4,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
   previewRewindAtMessage: vi.fn(),
+  getTaskActionSession: vi.fn(),
+  client: { queryOne: vi.fn() },
   commitRewindAtMessage: vi.fn(),
   drainPersistQueue: vi.fn(),
   prepareSessionForHistoryAction: vi.fn(),
@@ -37,7 +39,15 @@ vi.mock('../../messagePersistBroadcaster.desktop.js', () => ({
   drainPersistQueue: mocks.drainPersistQueue,
 }));
 
+vi.mock('../../localDb/client/current.js', () => {
+  const snapshot = { client: mocks.client };
+  return { getCurrentDbClientSnapshot: () => snapshot };
+});
+
+vi.mock('../agentHandoffPendingSingleton.js', () => ({ agentHandoffPending: { clear: vi.fn() } }));
+
 vi.mock('../register.js', () => ({
+  getTaskActionSession: mocks.getTaskActionSession,
   prepareSessionForHistoryAction: mocks.prepareSessionForHistoryAction,
   releaseSessionAfterHistoryAction: mocks.releaseSessionAfterHistoryAction,
   withSessionInputStoppedForRewind: mocks.withSessionInputStoppedForRewind,
@@ -121,6 +131,46 @@ describe('maker rewind IPC stop-then-rewind', () => {
     });
     mocks.listVisibleSubagentObservationIdentities.mockResolvedValue([]);
     registerMakerRewindIpc();
+  });
+
+  it('binds a chat-only stop to the previewed message and checks the live turn again before stopping', async () => {
+    const preview = mocks.handlers.get(MAKER_INVOKE.REWIND_PREVIEW)!;
+    const commit = mocks.handlers.get(MAKER_INVOKE.REWIND_COMMIT)!;
+    const session = { instanceId: 'instance', isTurnRunning: () => true, getTurnGeneration: vi.fn(() => 1) };
+    mocks.getTaskActionSession.mockReturnValue(session);
+    mocks.client.queryOne.mockResolvedValue({ id: 'row', batch: 0 });
+    mocks.previewRewindAtMessage.mockRejectedValue(sessionRunningError());
+    await expect(preview({}, 's', 'm')).rejects.toMatchObject({ code: 'SESSION_RUNNING' });
+    const result = await preview({}, 's', 'm', { runningConfirmation: 1 }) as { runningTurn: string };
+    expect(result).toEqual({ code: 'SESSION_RUNNING', canRewind: false, runningTurn: expect.any(String) });
+    const target = { clientId: 'm', runningTurn: result.runningTurn };
+    const options = { stopIfRunning: true, allowFileRestore: false };
+    await expect(commit({}, 's', target, { stopIfRunning: true })).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    await expect(commit({}, 's', { ...target, clientId: 'other' }, options)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    mocks.client.queryOne.mockResolvedValueOnce({ id: 'row', batch: 1 });
+    await expect(commit({}, 's', target, options)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(mocks.withSessionInputStoppedForRewind).not.toHaveBeenCalled();
+    mocks.withSessionInputStoppedForRewind.mockImplementationOnce(async (_id, action, check) => {
+      mocks.isOwnerCurrent.mockReturnValue(false);
+      check();
+      return action();
+    });
+    await expect(commit({}, 's', target, options)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    mocks.isOwnerCurrent.mockReturnValue(true);
+    mocks.withSessionInputStoppedForRewind.mockImplementationOnce(async (_id, action, check) => {
+      session.getTurnGeneration.mockReturnValue(2);
+      check();
+      return action();
+    });
+    await expect(commit({}, 's', target, options)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    await expect(commit({}, 's', target, options)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(mocks.commitRewindAtMessage).not.toHaveBeenCalled();
+    const next = await preview({}, 's', 'm', { runningConfirmation: 1 }) as { runningTurn: string };
+    mocks.commitRewindAtMessage.mockResolvedValueOnce({ id: 's' });
+    await expect(commit({}, 's', { clientId: 'm', runningTurn: next.runningTurn }, options)).resolves.toEqual({ id: 's' });
+    expect(mocks.commitRewindAtMessage).toHaveBeenCalledExactlyOnceWith('s', 'm',
+      { allowFileRestore: false, requireLatestUser: false, ownerScope: mocks.ownerScope });
+    mocks.previewRewindAtMessage.mockReset();
   });
 
   it.each([MAKER_INVOKE.REWIND_PREVIEW, MAKER_INVOKE.REWIND_COMMIT])(
@@ -246,6 +296,7 @@ describe('maker rewind IPC stop-then-rewind', () => {
     expect(mocks.withSessionInputStoppedForRewind).toHaveBeenCalledWith(
       'session-1',
       expect.any(Function),
+      undefined,
     );
     expect(mocks.drainPersistQueue).toHaveBeenCalledOnce();
     expect(mocks.drainPersistQueue.mock.invocationCallOrder[0]!).toBeLessThan(
