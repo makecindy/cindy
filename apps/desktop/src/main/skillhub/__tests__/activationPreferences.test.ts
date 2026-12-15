@@ -149,14 +149,14 @@ describe('Skill activation preferences', () => {
       };
       const projected = buildSkillList(projectionInput);
       const formalIdentity = fs.realpathSync.native(formal.absolutePath);
-      expect(projected.skills.find((skill) => fs.realpathSync.native(skill.absolutePath) === formalIdentity)?.cindyEnabled).toBe(false);
+      expect(projected.skills.find((skill) => fs.realpathSync.native(skill.absolutePath) === formalIdentity)).toBeUndefined();
       const projectionModule = pathToFileURL(path.resolve(process.cwd(), 'src/main/skillhub/skillListProjection.ts')).href;
       const fresh = JSON.parse(execFileSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e',
         `import { buildSkillList } from ${JSON.stringify(projectionModule)}; let input = ''; for await (const chunk of process.stdin) input += chunk; process.stdout.write(JSON.stringify(buildSkillList(JSON.parse(input))));`], {
         cwd: process.cwd(), input: JSON.stringify(projectionInput), encoding: 'utf8',
         env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: homeDir, USERPROFILE: homeDir, TEMP: root, TMP: root, TSX_DISABLE_CACHE: '1' },
       }));
-      expect(fresh.skills.find((skill: { absolutePath: string }) => fs.realpathSync.native(skill.absolutePath) === formalIdentity)?.cindyEnabled).toBe(false);
+      expect(fresh.skills.find((skill: { absolutePath: string }) => fs.realpathSync.native(skill.absolutePath) === formalIdentity)).toBeUndefined();
       const projectCopy = path.join(project, '.claude', 'skills', 'learn');
       fs.mkdirSync(projectCopy, { recursive: true });
       fs.writeFileSync(path.join(projectCopy, 'SKILL.md'), '---\nname: learn\ndescription: Synthetic project copy\n---\n');
@@ -170,8 +170,8 @@ describe('Skill activation preferences', () => {
     }
   });
 
-  it('keeps isolated Learn activation attached to its private bundle', async () => {
-    const profile = path.join(root, 'isolated-profile');
+  it.each(['separate', 'nested'])('keeps isolated Learn activation attached to its private bundle (%s)', async (layout) => {
+    const profile = layout === 'nested' ? path.join(root, 'Cindy', 'shared-system-skills', 'isolated-profile') : path.join(root, 'isolated-profile');
     configureUserDataDir(profile, { isolated: true });
     const builtIns = await import('../../maker-host/built-in-skills');
     const prefs = await import('../activationPreferences');
@@ -182,6 +182,14 @@ describe('Skill activation preferences', () => {
       });
       expect(prepared.projectionSafe).toBe(true);
       const learn = prepared.descriptors.find(d => d.name === 'learn')!;
+      const { buildSkillList } = await import('../skillListProjection');
+      const projected = buildSkillList({
+        projects: [], listed: { items: [], errors: [] }, registryEntries: [],
+        managedSkillRoots: [profile], builtInSkills: prepared.descriptors,
+        disabledPaths: [], userDataDir: profile, appDataDir: root,
+        builtInSkillStorageRoot: builtIns.resolveBuiltInSkillsRoot(profile, root),
+      });
+      expect(projected.skills.find(skill => skill.name === 'learn')?.builtIn).toBe(true);
       expect(prefs.skillActivationKey(learn.absolutePath)).toBe(prefs.skillActivationKey(path.join(profile, 'system-skills', 'learn')));
       await prefs.setCindySkillEnabled(learn.absolutePath, false);
       expect(prefs.isCindyLearnSkillEnabled()).toBe(false);

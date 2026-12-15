@@ -231,6 +231,63 @@ describe('registerSkillhubIpc usage handlers', () => {
     });
   });
 
+  it.each([
+    { layout: 'directory', kind: 'skill' },
+    { layout: 'linked-shared-root', kind: 'skill' },
+    { layout: 'formal-inside-private', kind: 'skill' },
+    { layout: 'directory', kind: 'command' },
+  ] as const)('denies editing retained formal aliases without blocking user skills ($layout/$kind)', async ({ layout, kind }) => {
+    const { buildSkillList } = await import('../skillListProjection');
+    const actual = await vi.importActual<typeof import('../scanner')>('../scanner');
+    const root = fs.mkdtempSync(path.join(fixtureRoot, 'isolated-formal-'));
+    const appData = path.join(root, 'app-data');
+    const sharedRoot = path.join(appData, 'Cindy', 'shared-system-skills');
+    const formalStorage = layout === 'directory' ? sharedRoot : layout === 'formal-inside-private'
+      ? path.join(root, 'profile', 'system-skills', 'formal-storage') : path.join(root, 'external', 'formal-skills');
+    const formal = path.join(formalStorage, '.versions', `v1-${'a'.repeat(16)}-11111111-1111-1111-1111-111111111111`, 'learn');
+    const alias = path.join(root, 'home', '.claude', kind === 'skill' ? 'skills' : 'commands', 'learn');
+    const userCopy = path.join(root, 'other-home', '.claude', kind === 'skill' ? 'skills' : 'commands', 'learn');
+    for (const dir of [formal, path.dirname(alias), userCopy]) fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(formal, 'SKILL.md'), '# Formal fixture\n');
+    fs.writeFileSync(path.join(userCopy, 'SKILL.md'), '# User fixture\n');
+    fs.symlinkSync(formal, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    if (layout !== 'directory') {
+      fs.mkdirSync(path.dirname(sharedRoot), { recursive: true });
+      fs.symlinkSync(formalStorage, sharedRoot, process.platform === 'win32' ? 'junction' : 'dir');
+    }
+    const input = {
+      projects: [], registryEntries: [], managedSkillRoots: [], builtInSkills: [], disabledPaths: [],
+      userDataDir: path.join(root, 'profile'), appDataDir: appData,
+      builtInSkillStorageRoot: path.join(root, 'profile', 'system-skills'),
+      listed: { errors: [], items: [alias, userCopy].map(absolutePath => ({
+        engine: 'claude-code' as const, kind, scope: 'global', name: path.basename(absolutePath),
+        absolutePath: kind === 'skill' ? absolutePath : path.join(absolutePath, 'SKILL.md'), mdPath: path.join(absolutePath, 'SKILL.md'),
+      })) },
+    };
+    const result = buildSkillList(input);
+    const formalView = buildSkillList({ ...input, builtInSkillStorageRoot: sharedRoot });
+    expect(formalView.skills.some(skill => skill.absolutePath === fs.realpathSync(kind === 'skill' ? formal : path.join(formal, 'SKILL.md')))).toBe(true);
+    resolveExistingSkillPathForGrant.mockImplementation(actual.resolveExistingSkillPathForGrant);
+    isExistingSkillPathGranted.mockImplementation(actual.isExistingSkillPathGranted);
+    scanAllSkills.mockResolvedValueOnce(result);
+    writeSkillFile.mockResolvedValueOnce({ success: true });
+    const event = { sender: { id: 324, on: vi.fn(), once: vi.fn() } };
+    try {
+      await handlers.get('skillhub:scan')!(event, { projects: [] });
+      await expect(handlers.get('skillhub:write-file')!(event, {
+        filePath: path.join(alias, 'SKILL.md'), content: '# changed',
+      })).resolves.toMatchObject({ success: false });
+      expect(writeSkillFile).not.toHaveBeenCalled();
+      expect(fs.readFileSync(path.join(formal, 'SKILL.md'), 'utf8')).toBe('# Formal fixture\n');
+      await expect(handlers.get('skillhub:write-file')!(event, {
+        filePath: path.join(userCopy, 'SKILL.md'), content: '# User changed',
+      })).resolves.toMatchObject({ success: true });
+      expect(writeSkillFile).toHaveBeenCalledExactlyOnceWith({
+        filePath: path.join(userCopy, 'SKILL.md'), content: '# User changed',
+      });
+    } finally { writeSkillFile.mockReset(); }
+  });
+
   it.each(['unchanged', 'generation', 'revoked', 'failure', '429', '503', 'network', '404'] as const)(
     'binds publication comparison to the scanned local identity and original account: %s', async (transition) => {
       const sender = { id: 75, on: vi.fn(), once: vi.fn() };
