@@ -408,7 +408,7 @@ export function WorktreeBranchSheet({
               {remoteBranches.length > 0 ? (
                 <View style={styles.group}>
                   <Text style={styles.groupLabel}>{t('session.branchSync.remoteGroup')}</Text>
-                  {remoteBranches.map((branch) => {
+                  <BranchOptionRows branches={remoteBranches}>{(branch) => {
                     const label = displayWorktreeBranch(branch);
                     const selected = branch === activeBranch;
                     const occupied = !worktreeEnabled && !selected && occupiedSet.has(localBranchForOccupiedCheck(branch));
@@ -430,7 +430,7 @@ export function WorktreeBranchSheet({
                         colors={colors}
                       />
                     );
-                  })}
+                  }}</BranchOptionRows>
                 </View>
               ) : null}
 
@@ -439,7 +439,7 @@ export function WorktreeBranchSheet({
                   {hasRemote ? (
                     <Text style={styles.groupLabel}>{t('session.branchSync.localGroup')}</Text>
                   ) : null}
-                  {localBranches.map((branch) => {
+                  <BranchOptionRows branches={localBranches}>{(branch) => {
                     const selected = branch === activeBranch;
                     const occupied = !worktreeEnabled && !selected && occupiedSet.has(localBranchForOccupiedCheck(branch));
                     const rowDisabled = Boolean(disabled || checkout.busy || (!selected && (optionBlocked || occupied)));
@@ -461,7 +461,7 @@ export function WorktreeBranchSheet({
                         colors={colors}
                       />
                     );
-                  })}
+                  }}</BranchOptionRows>
                 </View>
               ) : null}
             </View>
@@ -470,6 +470,13 @@ export function WorktreeBranchSheet({
       </SheetSurface>
     </SheetModal>
   );
+}
+
+function BranchOptionRows({ branches, children }: {
+  branches: readonly string[];
+  children: (branch: string) => React.ReactElement;
+}) {
+  return branches.map(children);
 }
 
 function BranchOptionRow({
@@ -492,21 +499,8 @@ function BranchOptionRow({
   colors: ThemeColors;
 }) {
   const { t } = useTranslation();
-  return (
-    <Pressable
-      accessibilityLabel={[label, running ? t('session.checkout.running') : undefined, details].filter(Boolean).join(', ')}
-      accessibilityRole="button"
-      accessibilityState={{ selected, disabled: disabled || undefined }}
-      disabled={disabled}
-      onPress={onPress}
-      style={({ pressed }) => [
-        styles.branchRow,
-        selected && styles.branchRowSelected,
-        disabled && styles.disabled,
-        pressed && !disabled && styles.pressed,
-      ]}
-      testID="newSession.worktreeBranchSheet.option"
-    >
+  const content = useMemo(() => (
+    <>
       <View style={styles.branchRowMain}>
         <View style={styles.branchRowTop}>
           <Text style={styles.branchRowLabel} numberOfLines={1}>
@@ -527,6 +521,24 @@ function BranchOptionRow({
       {selected ? (
         <Check color={colors.textPrimary} size={iconSize.md} strokeWidth={iconStroke.medium} />
       ) : null}
+    </>
+  ), [colors.textPrimary, details, label, running, selected, styles, t]);
+  return (
+    <Pressable
+      accessibilityLabel={[label, running ? t('session.checkout.running') : undefined, details].filter(Boolean).join(', ')}
+      accessibilityRole="button"
+      accessibilityState={{ selected, disabled: disabled || undefined }}
+      disabled={disabled}
+      onPress={onPress}
+      style={({ pressed }) => [
+        styles.branchRow,
+        selected && styles.branchRowSelected,
+        disabled && styles.disabled,
+        pressed && !disabled && styles.pressed,
+      ]}
+      testID="newSession.worktreeBranchSheet.option"
+    >
+      {content}
     </Pressable>
   );
 }
