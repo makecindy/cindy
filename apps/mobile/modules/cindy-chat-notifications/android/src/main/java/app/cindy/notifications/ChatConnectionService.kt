@@ -25,7 +25,11 @@ import java.util.concurrent.TimeUnit
 
 internal data class ChatConnection(val owner: String, val actor: String, val base: String, val token: String,
   val title: String, val stopLabel: String, val preview: Boolean, val language: String = "en",
-  val taskBase: String = "", val taskUser: String = "")
+  val taskBase: String = "", val taskUser: String = "") {
+  /** Socket-level identity: presentation-only changes (title, preview, language) keep the same transport. */
+  fun sameTransport(other: ChatConnection) =
+    owner == other.owner && base == other.base && actor == other.actor && token == other.token
+}
 
 class ChatConnectionService : Service() {
   companion object {
@@ -129,7 +133,10 @@ class ChatConnectionService : Service() {
     stopForeground(STOP_FOREGROUND_REMOVE)
     super.onDestroy()
   }
-  private fun current(config: ChatConnection) = !stopped && active === config && configuration?.owner == config.owner
+  // Socket callbacks capture the config they were created with; compare by transport identity so a
+  // presentation-only update (preview/language) that reuses the socket does not invalidate them.
+  private fun current(config: ChatConnection) = !stopped && configuration?.owner == config.owner &&
+    active?.sameTransport(config) == true
   private fun get(config: ChatConnection, path: String): String {
     check(current(config))
     http.newCall(Request.Builder().url(config.base + "/v1" + path).header("Authorization", "Bearer ${config.token}").header("Accept-Language", config.language).build()).execute().use { response ->
@@ -154,12 +161,7 @@ class ChatConnectionService : Service() {
   private fun connect(config: ChatConnection) {
     if (stopped || configuration?.owner != config.owner) return
     val old = active
-    val sameTransport = old != null
-      && socket != null
-      && old.owner == config.owner
-      && old.base == config.base
-      && old.actor == config.actor
-      && old.token == config.token
+    val sameTransport = old != null && socket != null && old.sameTransport(config)
     if (sameTransport) {
       active = config
       return

@@ -78,10 +78,6 @@ export interface HistoryDiskIO {
 }
 type Entry = { file: string; bytes: number; accessed: number };
 
-const FULL_HASH_MAX_CHARS = 65_536;
-const SAMPLED_EDGE_CHARS = 2_048;
-const SAMPLED_MID_POINTS = 4_096;
-
 function hashCharRange(
   text: string,
   start: number,
@@ -103,6 +99,8 @@ function hashCharRange(
   state[3] = h4;
 }
 
+// The digest decides whether a write can be skipped, so it must cover the whole text: a sampled
+// digest would treat an edit at an unsampled position as "unchanged" and leave a stale snapshot.
 function contentDigest(text: string, bytes: number): string {
   const len = text.length;
   const state: [number, number, number, number] = [
@@ -111,16 +109,7 @@ function contentDigest(text: string, bytes: number): string {
     0x85ebca77 | 0,
     0xc2b2ae3d | 0,
   ];
-  if (len <= FULL_HASH_MAX_CHARS) {
-    hashCharRange(text, 0, len, 1, state);
-  } else {
-    hashCharRange(text, 0, SAMPLED_EDGE_CHARS, 1, state);
-    const tailStart = len - SAMPLED_EDGE_CHARS;
-    const midSpan = Math.max(1, tailStart - SAMPLED_EDGE_CHARS);
-    const step = Math.max(1, Math.floor(midSpan / SAMPLED_MID_POINTS));
-    hashCharRange(text, SAMPLED_EDGE_CHARS, tailStart, step, state);
-    hashCharRange(text, tailStart, len, 1, state);
-  }
+  hashCharRange(text, 0, len, 1, state);
   return `${bytes}:${len}:${(state[0] >>> 0).toString(16)}:${(state[1] >>> 0).toString(16)}:${(state[2] >>> 0).toString(16)}:${(state[3] >>> 0).toString(16)}`;
 }
 
