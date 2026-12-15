@@ -704,3 +704,131 @@ it.each([false, true])('edits iMessage settings with a blank password and refres
   expect(screen.queryByText('Old group')).toBeNull();
   expect(screen.getByRole('radio', { name: 'bots.channels.groups.mode.always' })).toBeTruthy();
 });
+
+it('loads and polls IM lanes only while the task section is expanded', async () => {
+  vi.useFakeTimers();
+  try {
+    lanesApi = {
+      listLanes: vi.fn(async () => ({
+        connectionId: 'a1b2c3d4e5f6',
+        lanes: [
+          {
+            sessionId: 'lane',
+            kind: 'topic',
+            chatId: 'group',
+            threadId: 'topic',
+            name: 'Release room',
+            state: 'idle',
+            lastActivityAt: null,
+            contextMessageCount: 0,
+          },
+        ],
+      })),
+      resetLane: vi.fn(),
+    };
+    const feishuConn = connection({ channel: 'feishu' });
+    const api = installApi({ connections: [feishuConn] });
+    render(<BotImConnectionDialog connection={feishuConn} api={api} botName={mia.name} open />);
+    const label = { platform: 'bots.channels.platform.feishu' };
+    expect(screen.getByText(`bots.channels.lanes.title:${JSON.stringify(label)}`)).toBeTruthy();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(25_000);
+    });
+    expect(lanesApi.listLanes).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: `bots.channels.lanes.expand:${JSON.stringify(label)}` }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(lanesApi.listLanes).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20_000);
+    });
+    expect(lanesApi.listLanes).toHaveBeenCalledTimes(2);
+
+    fireEvent.click(screen.getByRole('button', { name: `bots.channels.lanes.collapse:${JSON.stringify(label)}` }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(40_000);
+    });
+    expect(lanesApi.listLanes).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('adds a local iMessage connection from BotChannelsPage and hides the create action on remote targets', async () => {
+  const created = connection({ id: 'imsg-1', channel: 'imessage', botContextId: 'imessage-imsg-1' });
+  const api = installApi({ connections: [] });
+  api.add.mockResolvedValueOnce({ connections: [created], connection: created });
+
+  render(<BotChannelsPage bot={mia} />);
+  const addButton = await screen.findByRole('button', {
+    name: 'bots.channels.add.button bots.channels.platform.imessage',
+  });
+  fireEvent.click(addButton);
+
+  const dialog = await screen.findByRole('dialog', {
+    name: `bots.channels.add.title:${JSON.stringify({ name: mia.name })}`,
+  });
+  const submit = within(dialog).getByRole('button', { name: 'bots.channels.add.confirm' });
+  expect((submit as HTMLButtonElement).disabled).toBe(true);
+
+  fireEvent.change(within(dialog).getByLabelText('bots.channels.add.imessage.serverUrlLabel'), {
+    target: { value: 'http://127.0.0.1:1234' },
+  });
+  fireEvent.change(within(dialog).getByLabelText('bots.channels.add.imessage.passwordLabel'), {
+    target: { value: 'secret-pass' },
+  });
+  fireEvent.change(within(dialog).getByLabelText('bots.channels.add.imessage.ownerAddressLabel'), {
+    target: { value: 'owner@example.test' },
+  });
+  fireEvent.change(within(dialog).getByLabelText('bots.channels.add.imessage.chatGuidsLabel'), {
+    target: { value: 'any;-;owner@example.test, any;+;team-room' },
+  });
+  fireEvent.change(within(dialog).getByLabelText('bots.channels.add.imessage.listenHostLabel'), {
+    target: { value: '127.0.0.1' },
+  });
+  fireEvent.change(within(dialog).getByLabelText('bots.channels.add.imessage.listenPortLabel'), {
+    target: { value: '18749' },
+  });
+
+  expect((submit as HTMLButtonElement).disabled).toBe(false);
+  fireEvent.click(submit);
+
+  await waitFor(() =>
+    expect(api.add).toHaveBeenCalledWith({
+      botId: mia.id,
+      channel: 'imessage',
+      serverUrl: 'http://127.0.0.1:1234',
+      password: 'secret-pass',
+      ownerAddress: 'owner@example.test',
+      groupAliases: [mia.name],
+      chatGuids: ['any;-;owner@example.test', 'any;+;team-room'],
+      listenHost: '127.0.0.1',
+      listenPort: 18749,
+    }),
+  );
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(await screen.findByText('imessage••••sg-1')).toBeTruthy();
+
+  cleanup();
+  const remoteApi = installApi({ connections: [] });
+  render(
+    <BotSettingsTargetContext.Provider
+      value={{
+        ...localBotSettingsTarget,
+        kind: 'remote',
+        deviceId: 'remote-mac',
+        deviceName: 'Studio',
+        channels: { im: remoteApi, canEnterCredentials: false, wechat: null, x: null },
+      }}
+    >
+      <BotChannelsPage bot={mia} />
+    </BotSettingsTargetContext.Provider>,
+  );
+  expect(await screen.findByText('bots.channels.emptyTitle')).toBeTruthy();
+  expect(
+    screen.queryByRole('button', { name: 'bots.channels.add.button bots.channels.platform.imessage' }),
+  ).toBeNull();
+});

@@ -7,12 +7,14 @@ import {
   Hash,
   MessageCircle,
   MessageSquare,
+  Plus,
   Send,
   Zap,
   type LucideIcon,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 
+import { Button } from '@/components/ui/button';
 import {
   SETTINGS_DIVIDER,
   SettingsCard,
@@ -39,6 +41,7 @@ import {
   useBotImConnections,
 } from './botImConnectionClient';
 import {
+  BotIMessageFormDialog,
   BotImConnectionDialog,
   ChannelStatusValue,
   botImIdentityLabel,
@@ -455,9 +458,11 @@ export function BotChannelsPage({ bot }: { bot: BotProfile }) {
   const handover = useHandedOverSettingsApps(bot.id, isLocal);
   const [wechatExpanded, setWechatExpanded] = useState(false);
   const [dialogConnectionId, setDialogConnectionId] = useState<string | null>(null);
+  const [addingIMessage, setAddingIMessage] = useState(false);
 
   useEffect(() => {
     setDialogConnectionId(null);
+    setAddingIMessage(false);
   }, [bot.id]);
 
   const mine = (payload?.connections ?? []).filter((item) => item.botId === bot.id);
@@ -505,6 +510,7 @@ export function BotChannelsPage({ bot }: { bot: BotProfile }) {
 
   const initialLoading = (loading && !payload) || !handover.ready;
   const hasLocalPlatforms = handover.apps.length > 0 || mine.length > 0;
+  const canAddIMessage = isLocal && target.channels.canEnterCredentials && typeof im?.add === 'function';
   const hasRemoteExtra = Boolean(remoteX || wechat);
 
   return (
@@ -517,49 +523,67 @@ export function BotChannelsPage({ bot }: { bot: BotProfile }) {
         ) : (
           <>
             {isLocal ? (
-              hasLocalPlatforms ? (
-                <SettingsCard>
-                  {handover.apps.map((entry) => (
-                    <div key={`settings-${entry.app}`} className={SETTINGS_DIVIDER}>
-                      <SettingsRow
-                        lead={<SettingsAppIcon app={entry.app} />}
-                        title={t(`settings.imBot.apps.${entry.app}`)}
-                        hint={entry.account}
-                        value={
-                          entry.status
-                            ? <ChannelStatusValue status={entry.status} />
-                            : t('bots.channels.manageInSettings')
-                        }
-                        chevron
-                        onClick={() => navigate(`/settings?tab=im-bot&imApp=${entry.app}`)}
-                      />
-                      {entry.app === 'feishu' && handover.feishuSetup ? (
-                        <div className="px-4 pb-3">
-                          <div className="w-full">
-                            <FeishuCardSetupLinks {...handover.feishuSetup} />
+              <>
+                {hasLocalPlatforms ? (
+                  <SettingsCard>
+                    {handover.apps.map((entry) => (
+                      <div key={`settings-${entry.app}`} className={SETTINGS_DIVIDER}>
+                        <SettingsRow
+                          lead={<SettingsAppIcon app={entry.app} />}
+                          title={t(`settings.imBot.apps.${entry.app}`)}
+                          hint={entry.account}
+                          value={
+                            entry.status
+                              ? <ChannelStatusValue status={entry.status} />
+                              : t('bots.channels.manageInSettings')
+                          }
+                          chevron
+                          onClick={() => navigate(`/settings?tab=im-bot&imApp=${entry.app}`)}
+                        />
+                        {entry.app === 'feishu' && handover.feishuSetup ? (
+                          <div className="px-4 pb-3">
+                            <div className="w-full">
+                              <FeishuCardSetupLinks {...handover.feishuSetup} />
+                            </div>
                           </div>
-                        </div>
-                      ) : null}
-                    </div>
-                  ))}
-                  {renderLegacyRows()}
-                  <SettingsRow
-                    title={t('bots.channels.manageMoreInSettings')}
-                    chevron
-                    onClick={() => navigate('/settings?tab=im-bot')}
-                  />
-                </SettingsCard>
-              ) : (
-                <SettingsCard>
-                  <SettingsRow
-                    title={t('bots.channels.emptyTitle')}
-                    hint={t('bots.channels.empty', { name: bot.name })}
-                    value={t('bots.channels.manageInSettings')}
-                    chevron
-                    onClick={() => navigate('/settings?tab=im-bot')}
-                  />
-                </SettingsCard>
-              )
+                        ) : null}
+                      </div>
+                    ))}
+                    {renderLegacyRows()}
+                    <SettingsRow
+                      title={t('bots.channels.manageMoreInSettings')}
+                      chevron
+                      onClick={() => navigate('/settings?tab=im-bot')}
+                    />
+                  </SettingsCard>
+                ) : (
+                  <SettingsCard>
+                    <SettingsRow
+                      title={t('bots.channels.emptyTitle')}
+                      hint={t('bots.channels.empty', { name: bot.name })}
+                      value={t('bots.channels.manageInSettings')}
+                      chevron
+                      onClick={() => navigate('/settings?tab=im-bot')}
+                    />
+                  </SettingsCard>
+                )}
+                {canAddIMessage ? (
+                  <div>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      tone="quiet"
+                      size="sm"
+                      compact
+                      aria-label={`${t('bots.channels.add.button')} ${t('bots.channels.platform.imessage')}`}
+                      onClick={() => setAddingIMessage(true)}
+                    >
+                      <Plus size={14} aria-hidden />
+                      {t('bots.channels.platform.imessage')}
+                    </Button>
+                  </div>
+                ) : null}
+              </>
             ) : (
               <>
                 {mine.length > 0 ? <SettingsCard>{renderLegacyRows()}</SettingsCard> : null}
@@ -601,6 +625,15 @@ export function BotChannelsPage({ bot }: { bot: BotProfile }) {
             open
             onOpenChange={(open) => { if (!open) setDialogConnectionId(null); }}
             onApplied={apply}
+          />
+        ) : null}
+        {addingIMessage ? (
+          <BotIMessageFormDialog
+            botId={bot.id}
+            botName={bot.name}
+            api={im}
+            onApplied={apply}
+            onOpenChange={setAddingIMessage}
           />
         ) : null}
       </section>

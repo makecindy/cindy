@@ -28,17 +28,20 @@ import { FeishuCardSetupLinks } from '@/components/settings/FeishuCardSetupLinks
 import { FeishuReplyRows } from '@/components/settings/FeishuReplySettings';
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
+import { extractIpcError } from '@/utils/ipcError';
 import { formatRelative } from '@/hooks/useRelativeTime';
-import type {
-  BotIMessageConfig,
-  BotImConnectionGroup,
-  BotImConnectionLane,
-  BotImConnectionListPayload,
-  BotImConnectionView,
-  BotImGroupActivationMode,
+import {
+  BOT_IM_CONNECT_TIMEOUT_REASON,
+  type BotIMessageConfig,
+  type BotImConnectionGroup,
+  type BotImConnectionLane,
+  type BotImConnectionListPayload,
+  type BotImConnectionView,
+  type BotImGroupActivationMode,
 } from '../../../shared/botImConnection';
 import { useBotTranslation } from './botPronounContext';
 import {
+  addBotImConnection,
   archiveBotImConnectionLane,
   botImConnectionDiscordChannelsSupported,
   botImConnectionFeishuReplySupported,
@@ -346,7 +349,7 @@ export function BotImConnectionDialog({
         </Dialog.Portal>
       </Dialog.Root>
       {editing ? (
-        <BotIMessageEditDialog
+        <BotIMessageFormDialog
           botName={botName}
           api={api}
           editing={editing}
@@ -548,6 +551,7 @@ function ConnectionLanesBody({
   apiRef.current = api;
 
   useEffect(() => {
+    if (!expanded) return;
     let cancelled = false;
     const load = () => {
       const generation = loadGeneration.current;
@@ -570,7 +574,7 @@ function ConnectionLanesBody({
       cancelled = true;
       clearInterval(timer);
     };
-  }, [connectionId, reloadToken]);
+  }, [connectionId, expanded, reloadToken]);
 
   useEffect(() => {
     if (!archivePendingId) return;
@@ -643,7 +647,6 @@ function ConnectionLanesBody({
     }
   };
 
-  if (lanes === null && !loadFailed) return null;
   const others = (lanes ?? []).filter((lane) => lane.kind !== 'owner-dm');
   return (
     <SettingsBlock className="flex flex-col gap-2 py-3">
@@ -663,6 +666,11 @@ function ConnectionLanesBody({
         <p className="text-11 leading-[1.5] text-[var(--text-tertiary)]">
           {t('bots.channels.lanes.hint', { name: botName })}
         </p>
+        {lanes === null && !loadFailed ? (
+          <div className="flex justify-center py-2 text-[var(--text-tertiary)]">
+            <Spinner size={14} />
+          </div>
+        ) : null}
         {loadFailed ? (
           <p className="flex items-center gap-2 text-12 text-[var(--text-danger)]">
             <span>{t('bots.channels.lanes.loadFailed')}</span>
@@ -781,27 +789,29 @@ function ConnectionLanesBody({
   );
 }
 
-function BotIMessageEditDialog({
+export function BotIMessageFormDialog({
+  botId,
   botName,
   api,
   editing,
   onApplied,
   onOpenChange,
 }: {
+  botId?: string;
   botName: string;
   api: BotImConnectionApi | null;
-  editing: { id: string; config: BotIMessageConfig };
+  editing?: { id: string; config: BotIMessageConfig };
   onApplied: (next: BotImConnectionListPayload) => void;
   onOpenChange: (open: boolean) => void;
 }) {
   const { t } = useBotTranslation();
   const [imessage, setIMessage] = useState({
-    serverUrl: editing.config.serverUrl,
+    serverUrl: editing?.config.serverUrl ?? '',
     password: '',
-    ownerAddress: editing.config.ownerAddress,
-    chatGuids: editing.config.chatGuids.join(', '),
-    listenHost: editing.config.listenHost,
-    listenPort: String(editing.config.listenPort),
+    ownerAddress: editing?.config.ownerAddress ?? '',
+    chatGuids: editing?.config.chatGuids.join(', ') ?? '',
+    listenHost: editing?.config.listenHost ?? '',
+    listenPort: String(editing?.config.listenPort ?? 18747),
   });
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -809,34 +819,58 @@ function BotIMessageEditDialog({
   const apiRef = useRef(api);
   apiRef.current = api;
 
-  const canSubmit = [
-    imessage.serverUrl,
-    imessage.ownerAddress,
-    imessage.chatGuids,
-    imessage.listenHost,
-    imessage.listenPort,
-  ].every((value) => value.trim().length > 0);
+  const canSubmit =
+    [
+      imessage.serverUrl,
+      imessage.ownerAddress,
+      imessage.chatGuids,
+      imessage.listenHost,
+      imessage.listenPort,
+    ].every((value) => value.trim().length > 0) &&
+    (Boolean(editing) || imessage.password.trim().length > 0);
 
   const submit = async (event?: FormEvent) => {
     event?.preventDefault();
-    if (!canSubmit || busyRef.current || !apiRef.current?.updateIMessageConfig) return;
+    if (!canSubmit || busyRef.current) return;
+    if (editing && !apiRef.current?.updateIMessageConfig) return;
+    if (!editing && !botId) return;
     busyRef.current = true;
     setBusy(true);
     setError(null);
+    const config = {
+      ...imessage,
+      groupAliases: [botName],
+      chatGuids: imessage.chatGuids.split(/[,\n]/).map((value) => value.trim()).filter(Boolean),
+      listenPort: Number(imessage.listenPort),
+    };
     try {
-      const next = await apiRef.current.updateIMessageConfig({
-        id: editing.id,
-        config: {
-          ...imessage,
-          groupAliases: [botName],
-          chatGuids: imessage.chatGuids.split(/[,\n]/).map((value) => value.trim()).filter(Boolean),
-          listenPort: Number(imessage.listenPort),
-        },
-      });
+      const next = editing
+        ? await apiRef.current!.updateIMessageConfig!({ id: editing.id, config })
+        : await addBotImConnection(apiRef.current, { botId: botId!, channel: 'imessage', ...config });
       onApplied(next);
       onOpenChange(false);
-    } catch {
-      setError(t('bots.channels.edit.failed'));
+    } catch (failure) {
+      if (editing) {
+        setError(t('bots.channels.edit.failed'));
+      } else {
+        const ipc = extractIpcError(failure);
+        const message = ipc?.message ?? '';
+        if (message.includes('TOKEN_IN_USE') || message.includes('APP_IN_USE')) {
+          setError(t('bots.channels.add.errors.conflict'));
+        } else if (ipc?.code === 'NOT_FOUND' || message.includes('BOT_INACTIVE')) {
+          setError(t('bots.channels.add.errors.botUnavailable', { name: botName }));
+        } else if (message.includes('CONNECT_FAILED')) {
+          const marker = 'CONNECT_FAILED: ';
+          const reason = message.slice(message.indexOf(marker) + marker.length).trim();
+          setError(
+            reason === BOT_IM_CONNECT_TIMEOUT_REASON
+              ? t('bots.channels.add.errors.connectTimedOut')
+              : t('bots.channels.add.errors.connectFailed', { reason: reason || '…' }),
+          );
+        } else {
+          setError(t('bots.channels.add.errors.failed'));
+        }
+      }
     } finally {
       busyRef.current = false;
       setBusy(false);
@@ -856,10 +890,10 @@ function BotIMessageEditDialog({
         >
           <form className="flex min-h-0 flex-col" onSubmit={(event) => void submit(event)}>
             <Dialog.Title className="text-18 font-medium text-[var(--confirm-title)]">
-              {t('bots.channels.edit.title')}
+              {editing ? t('bots.channels.edit.title') : t('bots.channels.add.title', { name: botName })}
             </Dialog.Title>
             <Dialog.Description className="mt-2 text-13 leading-[1.5] text-[var(--confirm-desc)]">
-              {t('bots.channels.edit.description')}
+              {editing ? t('bots.channels.edit.description') : t('bots.channels.add.description')}
             </Dialog.Description>
             <div className="-mx-1 -mb-1 mt-3 flex min-h-48 flex-col gap-3 overflow-x-hidden overflow-y-auto px-1 pb-1 pt-1">
               <p className="text-12 leading-[1.5] text-[var(--text-secondary)]">{t('bots.channels.add.imessage.hint')}</p>
@@ -873,7 +907,7 @@ function BotIMessageEditDialog({
                       value={imessage[key]}
                       onChange={(value) => setIMessage((previous) => ({ ...previous, [key]: value }))}
                       placeholder={
-                        key === 'password'
+                        key === 'password' && editing
                           ? t('bots.channels.edit.keepPassword')
                           : t(`bots.channels.add.imessage.${key}Placeholder`)
                       }
@@ -904,7 +938,11 @@ function BotIMessageEditDialog({
                 loading={busy}
                 disabled={!canSubmit || busy}
               >
-                {busy ? t('bots.channels.add.connecting') : t('bots.channels.edit.save')}
+                {busy
+                  ? t('bots.channels.add.connecting')
+                  : editing
+                    ? t('bots.channels.edit.save')
+                    : t('bots.channels.add.confirm')}
               </Button>
             </div>
           </form>
