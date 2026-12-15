@@ -33,6 +33,7 @@ export default {
     'standalone-custom': { about: 'Standalone billing hold in a weighted custom route', data: { sourceStatus: true, standalone: true, customBilling: true }, viewport: { width: 1024, height: 1080 } },
     'standalone-connection': { about: 'The same key on its provider details page', data: { sourceStatus: true, standalone: true, connectionDetail: true }, viewport: { width: 1024, height: 1080 } },
     'custom-billing': { about: 'A billing reason leaves all three weighted route model fields at their usual width', data: { sourceStatus: true, customBilling: true }, viewport: { width: 1024, height: 1080 } },
+    'alignment-hint': { about: 'Hovering a local model switch explains when existing tasks move', data: { sourceStatus: true, customBilling: true }, viewport: { width: 1024, height: 960 } },
     billing: { about: 'Connected API key on billing hold for both Codex and Pi, alongside a disabled share', data: { sourceStatus: true }, viewport: { width: 1024, height: 1080 } },
     default: { about: 'One route by model and two that combine whole providers' },
     'command-quota': { about: 'Readable and unavailable subscription balances beside a metered API key', data: { commandQuota: true }, viewport: { width: 1180, height: 760 } },
@@ -232,6 +233,16 @@ export default {
     if (ui.data.customBilling) {
       await page.locator('[data-model-group-node="route:custom-billing"]').click();
       const detail = page.getByTestId('model-group-route-detail');
+      if (ui.case === 'alignment-hint') {
+        const source = detail.locator('[data-model-group-candidate="1"]').getByRole('switch');
+        await source.hover();
+        if (ui.role !== 'before') {
+          await page.getByRole('tooltip', { name: await ui.t('modelGroups.settings.sourceOffAlignmentHint') }).waitFor();
+          assert.equal(await source.getAttribute('data-state'), 'checked');
+        }
+        await ui.capture('source-switch');
+        return;
+      }
       const row = detail.locator('[data-model-group-candidate="0"]');
       const widths = await detail.locator('[data-model-group-candidate] [data-model-field]').evaluateAll(fields =>
         fields.map(field => field.getBoundingClientRect().width));
