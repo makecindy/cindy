@@ -495,27 +495,40 @@ function explicitNativeProviderAuthOwner(
     : null;
 }
 
-export function readExplicitNativeProviderAuthOwner(
-  provider: NativeProviderId,
-): string | null {
-  const read = readBindingsOrFail();
-  if (!read.ok) return null;
-  const boundOwner = explicitNativeProviderAuthOwner(read.bindings, provider);
-  if (!boundOwner) return null;
-  const isolatedOwner = instanceIsolatedCredentialOwners(read.bindings)[provider]?.trim();
-  return isolatedOwner === boundOwner ? boundOwner : null;
+function hasSharedSystemCredential(bindings: BindingFile, providerId: NativeProviderId): boolean {
+  const owner = bindings[providerId]?.trim();
+  return Boolean(owner && bindings.sharedSystemCredential?.[providerId]?.trim() === owner);
 }
 
-export function readLegacyExplicitNativeProviderAuthOwner(
-  provider: NativeProviderId,
-): string | null {
-  const read = readBindingsOrFail();
-  if (!read.ok) return null;
-  const owner = explicitNativeProviderAuthOwner(read.bindings, provider);
-  if (!owner) return null;
-  if (sharedSystemCredentialOwners(read.bindings)[provider] !== undefined) return null;
-  if (instanceIsolatedCredentialOwners(read.bindings)[provider] !== undefined) return null;
-  return owner;
+type NativeProviderCredentialProvenance =
+  | { kind: 'system-shared' }
+  | { kind: 'instance-isolated'; owner: string }
+  | { kind: 'legacy-explicit'; owner: string }
+  | { kind: 'unproven' };
+
+export function readNativeProviderCredentialProvenance(
+  providerId: NativeProviderId,
+): NativeProviderCredentialProvenance {
+  const shared = readBindingsOrFail();
+  if (shared.ok && hasSharedSystemCredential(shared.bindings, providerId)) {
+    return { kind: 'system-shared' };
+  }
+
+  const isolated = shared.ok ? shared : readBindingsOrFail();
+  if (isolated.ok) {
+    const owner = explicitNativeProviderAuthOwner(isolated.bindings, providerId);
+    if (owner && isolated.bindings.instanceIsolatedCredential?.[providerId]?.trim() === owner) {
+      return { kind: 'instance-isolated', owner };
+    }
+  }
+
+  const legacy = isolated.ok ? isolated : readBindingsOrFail();
+  if (legacy.ok && legacy.bindings.sharedSystemCredential?.[providerId] === undefined &&
+      legacy.bindings.instanceIsolatedCredential?.[providerId] === undefined) {
+    const owner = explicitNativeProviderAuthOwner(legacy.bindings, providerId);
+    if (owner) return { kind: 'legacy-explicit', owner };
+  }
+  return { kind: 'unproven' };
 }
 
 export function migrateLegacyExplicitNativeProviderAuthToInstanceIsolated(
@@ -575,11 +588,7 @@ export function markNativeProviderAuthSharedSystemCredential(
 
 export function isNativeProviderAuthSharedSystemCredential(provider: NativeProviderId, { repair = true } = {}): boolean {
   const read = readBindingsOrFail(repair);
-  if (!read.ok) return false;
-  const owner = read.bindings[provider]?.trim();
-  return Boolean(
-    owner && sharedSystemCredentialOwners(read.bindings)[provider]?.trim() === owner,
-  );
+  return read.ok && hasSharedSystemCredential(read.bindings, provider);
 }
 
 export async function isNativeProviderAuthBoundToSharedSystemCredential(provider: NativeProviderId): Promise<boolean> {
