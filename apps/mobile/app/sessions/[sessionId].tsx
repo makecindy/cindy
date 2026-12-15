@@ -21,6 +21,8 @@ import {
   useMobileVoiceFloatingTopInset,
 } from '@/voice-call/mobileVoiceCallStore';
 import { composerRowChrome } from '@/session/composerGeometry';
+import { resolveComposerHeightBudget } from '@/session/composerResize';
+import { winterCatPerchHeight } from '@/session/ChatWinterCatArt';
 import { ResizableComposerInputRow } from '@/session/ResizableComposerInputRow';
 import { useComposerDragOpen } from '@/session/useComposerDragOpen';
 import type { ViewInstance, ScrollViewInstance } from 'react-native';
@@ -15585,7 +15587,6 @@ function SessionComposerInput({
   const windowDimensions = useAdaptiveWindow();
   const composerDock = useComposerDock();
   const [composerFocused, setComposerFocused] = useState(false);
-  const showWinterCat = winterCatVisible && canUseComposer;
   const lookAtComposerCaret = useCallback((point: { x: number; y: number }, typing: boolean) => {
     winterCatRef.current?.lookAtCaret(point, typing);
   }, []);
@@ -15723,7 +15724,7 @@ function SessionComposerInput({
     && (composerSendSlotIsStop || composerShowInlineStop);
   const headerHeight = showHeader ? MOBILE_COMPOSER_MIN_TOUCH_TARGET + spacing.xs : 0;
   useComposerCardTransition(composerCardActive, keyboardState, modelSheetOpen || permissionSheetOpen, showHeader);
-  const composerChromeHeight = useMemo(() => {
+  const baseComposerChromeHeight = useMemo(() => {
     const statusReserve = voiceStatusVisible
       ? COMPOSER_STATUS_ROW_RESERVED_HEIGHT + COMPOSER_STACK_GAP_HEIGHT
       : 0;
@@ -15734,13 +15735,17 @@ function SessionComposerInput({
       COMPOSER_VERTICAL_PADDING_HEIGHT + headerHeight + statusReserve + rowChrome + composerAttachmentTrayHeight
     );
   }, [composerAttachmentTrayHeight, composerCardActive, headerHeight, voiceStatusVisible]);
-  const composerInputMaxContentHeight = useMemo(() => {
-    const availableHeight = nativeShellLayout.composerMaxHeight - composerChromeHeight;
-    return Math.min(
-      COMPOSER_INPUT_MAX_CONTENT_HEIGHT,
-      Math.max(COMPOSER_INPUT_SINGLE_LINE_CONTENT_HEIGHT, availableHeight),
-    );
-  }, [composerChromeHeight, nativeShellLayout.composerMaxHeight]);
+  const {
+    showDecoration: showWinterCat,
+    composerChromeHeight,
+    autoMaxContentHeight: composerInputMaxContentHeight,
+  } = resolveComposerHeightBudget({
+    composerMaxHeight: nativeShellLayout.composerMaxHeight,
+    baseChromeHeight: baseComposerChromeHeight,
+    decorationHeight: winterCatVisible && canUseComposer ? winterCatPerchHeight + spacing.xs : 0,
+    singleLineContentHeight: COMPOSER_INPUT_SINGLE_LINE_CONTENT_HEIGHT,
+    autoContentLimit: COMPOSER_INPUT_MAX_CONTENT_HEIGHT,
+  });
   const handleComposerSnapToAuto = useCallback(() => {
     setComposerVoiceHoldArmed(false);
     composerInputRef.current?.blur();

@@ -179,6 +179,32 @@ export function buildComposerResizeTouchHandlers(onActiveChange: (active: boolea
   };
 }
 
+export function resolveComposerHeightBudget({
+  composerMaxHeight,
+  baseChromeHeight,
+  decorationHeight,
+  singleLineContentHeight,
+  autoContentLimit,
+}: {
+  composerMaxHeight: number;
+  baseChromeHeight: number;
+  decorationHeight: number;
+  singleLineContentHeight: number;
+  autoContentLimit: number;
+}) {
+  const showDecoration = decorationHeight > 0
+    && composerMaxHeight >= baseChromeHeight + decorationHeight + singleLineContentHeight;
+  const composerChromeHeight = baseChromeHeight + (showDecoration ? decorationHeight : 0);
+  return {
+    showDecoration,
+    composerChromeHeight,
+    autoMaxContentHeight: Math.min(
+      autoContentLimit,
+      Math.max(singleLineContentHeight, composerMaxHeight - composerChromeHeight),
+    ),
+  };
+}
+
 export interface ComputeComposerResizeBoundsInput {
   windowHeight: number;
   keyboardHeight: number;

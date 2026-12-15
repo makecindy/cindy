@@ -12,6 +12,7 @@ import {
   buildComposerResizeTouchHandlers,
   computeComposerResizeBounds,
   resolveComposerInputHeight,
+  resolveComposerHeightBudget,
   settleComposerResizeDrag,
   textScrollEdgeFromEvent,
   shouldClaimComposerResizeDrag,
@@ -19,6 +20,44 @@ import {
 } from '@/session/composerResize';
 
 const bounds = { minContentHeight: 28, maxContentHeight: 400 };
+
+describe('resolveComposerHeightBudget', () => {
+  const input = {
+    composerMaxHeight: 210,
+    baseChromeHeight: 90,
+    decorationHeight: 44.2,
+    singleLineContentHeight: 28,
+    autoContentLimit: 270,
+  };
+
+  it('reserves the perch and its gap in both auto and manual modes with the keyboard visible', () => {
+    const budget = resolveComposerHeightBudget(input);
+    const dragInput = { windowHeight: 874, keyboardHeight: 328, singleLineContentHeight: 28 };
+    const manualBounds = computeComposerResizeBounds({ ...dragInput, ...budget });
+    const plainBounds = computeComposerResizeBounds({
+      ...dragInput, ...resolveComposerHeightBudget({ ...input, decorationHeight: 0 }),
+    });
+
+    expect(budget.showDecoration).toBe(true);
+    expect(budget.composerChromeHeight).toBeCloseTo(134.2);
+    expect(budget.autoMaxContentHeight).toBeCloseTo(75.8);
+    expect(applyComposerResizeDrag({
+      startContentHeight: 28, translationY: -500, bounds: manualBounds,
+    })).toBe(plainBounds.maxContentHeight - 44);
+  });
+
+  it('gives the full viewport budget back to text below the perch threshold', () => {
+    const short = { ...input, composerMaxHeight: 162 };
+    expect(resolveComposerHeightBudget(short)).toEqual({
+      showDecoration: false, composerChromeHeight: 90, autoMaxContentHeight: 72,
+    });
+    expect(resolveComposerHeightBudget({ ...short, decorationHeight: 0 })).toEqual(
+      resolveComposerHeightBudget(short),
+    );
+    expect(resolveComposerHeightBudget({ ...input, composerMaxHeight: 163 }).showDecoration).toBe(true);
+    expect(resolveComposerHeightBudget({ ...input, decorationHeight: 0 }).autoMaxContentHeight).toBe(120);
+  });
+});
 
 describe('resolveComposerInputHeight', () => {
   it('keeps the legacy auto-grow behavior when no user height is set', () => {
