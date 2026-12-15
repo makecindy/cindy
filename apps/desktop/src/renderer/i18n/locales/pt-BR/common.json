@@ -3208,8 +3208,8 @@
       },
       "linuxUpdates": {
         "title": "Instalação e atualizações no Linux",
-        "description": "O Ubuntu usa pacotes .deb do sistema. Arch Linux e Omarchy usam o instalador gerenciado por usuário com o mesmo conteúdo .deb verificado, sem um gerenciador de pacotes Debian.",
-        "item1": "Ubuntu: use sudo apt install ./cindy-<version>-<arch>.deb. Arch/Omarchy: siga o guia de instalação por usuário em docs/linux.md.",
+        "description": "O Ubuntu usa pacotes .deb do sistema. Arch Linux, Omarchy e Fedora usam o instalador gerenciado por usuário com o mesmo conteúdo .deb verificado, sem um gerenciador de pacotes Debian.",
+        "item1": "Ubuntu: use sudo apt install ./cindy-<version>-<arch>.deb. Arch/Omarchy/Fedora: siga o guia de instalação por usuário em docs/linux.md.",
         "item2": "Após escolher Atualizar, instalações .deb do sistema solicitam autorização; instalações gerenciadas por usuário trocam de versão sem senha do sistema. Outras instalações gerenciadas por pacotes usam seu gerenciador de pacotes.",
         "item3": "Linux x64 e arm64 são compatíveis com o canal Beta. Instalações gerenciadas por usuário podem instalar atualizações automaticamente durante a inatividade; instalações .deb do sistema com autorização sem senha também podem instalar atualizações durante a inatividade, enquanto as demais só aplicam atualizações quando você escolhe reiniciar."
       },
@@ -3755,6 +3755,7 @@
         },
         "waylandPortalUnavailable": "Este ambiente Wayland não oferece o portal GlobalShortcuts, portanto os atalhos globais de voz não estão disponíveis. Escolha o ambiente X11 (Xorg) ao entrar ou use o botão de entrada de voz no aplicativo.",
         "waylandPortalAvailable": "Segure para falar usando o portal GlobalShortcuts do sistema. No Wayland, o texto reconhecido é copiado para a área de transferência — pressione Ctrl+V para colar.",
+        "waylandPortalHyprlandAvailable": "Segure para falar usando o portal GlobalShortcuts do sistema. No Hyprland, o texto reconhecido é colado automaticamente no aplicativo ativo ou copiado para a área de transferência se a colagem automática não estiver disponível.",
         "waylandPortalAppIdRequired": "O sistema não conseguiu identificar o Cindy, portanto não foi possível registrar atalhos globais de voz pelo GlobalShortcuts. Abra o Cindy instalado pelo menu de aplicativos ou use o botão de entrada de voz no aplicativo.",
         "waylandPortalHelperDependencyMissing": "Os atalhos globais de voz no Wayland exigem o PyGObject, que não está instalado neste sistema. Instale-o e reinicie o Cindy (Ubuntu/Debian: sudo apt install python3-gi; Arch: sudo pacman -S python-gobject; Fedora: sudo dnf install python3-gobject) ou use o botão de entrada de voz no aplicativo.",
         "waylandPortalBound": "Vinculado",
@@ -10622,6 +10623,7 @@
         "uiHost": "Fornecer interfaces e ações do host no Cindy",
         "uiHostAccess": "{{subject}}: {{access}}",
         "hostUi": {
+          "composerPet": "Exibir um bichinho acima do campo de texto. Ele recebe os movimentos relativos do ponteiro na conversa, a atividade de digitação, a posição do cursor e o estado da tarefa, sem o texto da mensagem.",
           "viewScope": "Mostrar uma página do plugin ({{scope}})",
           "view": "Mostrar uma página {{scope}} com “{{name}}”",
           "resource": "Usar o recurso de {{kind}} “{{name}}”",
