@@ -106,31 +106,6 @@ describe('browserCommentPreload command protocol', () => {
     });
   });
 
-  it('lets a focused guest exit selection once on plain Escape only', async () => {
-    const target = document.createElement('button');
-    document.body.appendChild(target);
-    target.focus();
-    dispatchCommand(BROWSER_COMMENT_ENTER_MODE_CHANNEL, {
-      requestId: 'enter-escape',
-      payload: { markerNumber: 1 },
-    });
-    await expectCommandResult('enter-escape', true);
-    ipcMocks.sendToHost.mockClear();
-    const escape = (extra: KeyboardEventInit = {}) =>
-      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true, ...extra });
-    const consumed = escape();
-    consumed.preventDefault();
-    target.dispatchEvent(consumed);
-    for (const extra of [{ shiftKey: true }, { repeat: true }, { isComposing: true }, { keyCode: 229 }]) {
-      expect(target.dispatchEvent(escape(extra))).toBe(true);
-    }
-    expect(ipcMocks.sendToHost).not.toHaveBeenCalled();
-    expect(target.dispatchEvent(escape())).toBe(false);
-    expect(latestOverlayShadow?.host.isConnected).toBe(false);
-    expect(target.dispatchEvent(escape())).toBe(true);
-    expect(ipcMocks.sendToHost.mock.calls).toEqual([[BROWSER_COMMENT_MODE_EXITED_CHANNEL]]);
-  });
-
   it('rejects malformed enter commands instead of silently entering a divergent state', async () => {
     dispatchCommand(BROWSER_COMMENT_ENTER_MODE_CHANNEL, {
       requestId: 'enter-invalid',
@@ -178,10 +153,6 @@ describe('browserCommentPreload command protocol', () => {
         expect.objectContaining({ markerNumber: 1 }),
       );
     });
-
-    const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
-    expect(target.dispatchEvent(escape)).toBe(true);
-    expect(ipcMocks.sendToHost).not.toHaveBeenCalledWith(BROWSER_COMMENT_MODE_EXITED_CHANNEL);
 
     dispatchCommand(BROWSER_COMMENT_PREPARE_SCREENSHOT_CHANNEL, {
       requestId: 'prepare-pending',
@@ -237,5 +208,64 @@ describe('browserCommentPreload command protocol', () => {
       BROWSER_COMMENT_ELEMENT_SELECTED_CHANNEL,
       expect.objectContaining({ kind: 'region', region: { x: 20, y: 30, width: 60, height: 60 } }),
     );
+  });
+
+  it('exits guest selection on plain Escape while ignoring modified, repeated, composing, or pending Escape', async () => {
+    const target = document.createElement('button');
+    target.textContent = 'Save';
+    document.body.appendChild(target);
+    Object.defineProperty(document, 'elementsFromPoint', {
+      configurable: true,
+      value: vi.fn(() => [target]),
+    });
+    dispatchCommand(BROWSER_COMMENT_ENTER_MODE_CHANNEL, {
+      requestId: 'enter-for-escape',
+      payload: { markerNumber: 1 },
+    });
+    await expectCommandResult('enter-for-escape', true);
+
+    for (const init of [
+      { ctrlKey: true },
+      { shiftKey: true },
+      { altKey: true },
+      { metaKey: true },
+      { repeat: true },
+      { isComposing: true },
+      { keyCode: 229 },
+    ]) {
+      const ignored = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+        ...init,
+      });
+      window.dispatchEvent(ignored);
+      expect(ignored.defaultPrevented).toBe(false);
+    }
+    expect(ipcMocks.sendToHost).not.toHaveBeenCalledWith(BROWSER_COMMENT_MODE_EXITED_CHANNEL);
+
+    const blocker = latestOverlayShadow!.querySelector<HTMLElement>('.blocker')!;
+    blocker.dispatchEvent(new MouseEvent('click', { clientX: 20, clientY: 30 }));
+    const pendingEsc = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(pendingEsc);
+    expect(pendingEsc.defaultPrevented).toBe(false);
+    expect(ipcMocks.sendToHost).not.toHaveBeenCalledWith(BROWSER_COMMENT_MODE_EXITED_CHANNEL);
+
+    dispatchCommand(BROWSER_COMMENT_CANCEL_PENDING_CHANNEL, { requestId: 'cancel-before-escape' });
+    await expectCommandResult('cancel-before-escape', true);
+
+    const exitEsc = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(exitEsc);
+    expect(exitEsc.defaultPrevented).toBe(true);
+    expect(latestOverlayShadow?.host.isConnected ?? false).toBe(false);
+    expect(ipcMocks.sendToHost).toHaveBeenCalledWith(BROWSER_COMMENT_MODE_EXITED_CHANNEL);
   });
 });

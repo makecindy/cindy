@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Gauge, RotateCw, X } from 'lucide-react';
 
@@ -9,7 +9,6 @@ import { SwipeNavigationIndicator } from '@/components/layout/SwipeNavigationInd
 
 import { normalizePersistableFavicon } from '../../../../../shared/faviconPersistence';
 import { useAppShortcut } from '@/hooks/useAppShortcut';
-import { isAppInteractionLocked } from '@/lib/appInteractionLock';
 import { createLogger } from '@/lib/logger';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { toast } from '@/lib/toast';
@@ -29,6 +28,11 @@ import type { TabKindHostContext } from '../../types';
 import { BookmarkStartPage } from './BrowserBookmarks';
 import { BrowserChrome, type BrowserChromeHandle } from './BrowserChrome';
 import { BrowserCommentPopover } from './BrowserCommentPopover';
+import {
+  hasBlockingEscapeOverlay,
+  shouldBrowserCommentHandleHostEscape,
+  shouldFocusWebviewForCommentSelection,
+} from './lib/browserCommentEscape';
 import { useBrowserComment } from './useBrowserComment';
 import { useHiddenPageAudioMute } from './useHiddenPageAudioMute';
 import { useLocalHtmlAutoReload } from './useLocalHtmlAutoReload';
@@ -210,7 +214,7 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
     handleNavigate(url);
   }
 
-  const browserShortcutGuard = useCallback((e: KeyboardEvent): boolean => {
+  const browserShortcutGuard = (e: KeyboardEvent): boolean => {
     const target = e.target;
     if (target && !(target instanceof Element)) return false;
     if (target && !rootRef.current?.contains(target) && !wrapperRef.current?.contains(target))
@@ -223,7 +227,7 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
       return false;
     }
     return true;
-  }, []);
+  };
   useAppShortcut(
     'browser-focus-url',
     (e) => {
@@ -311,6 +315,49 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
   pageUrlRef.current = browser.url || state.url || 'about:blank';
   const getPageUrl = useCallback(() => pageUrlRef.current, []);
   const comment = useBrowserComment(tabId, sessionId, browser.webview, getPageUrl, tabVisible);
+  const commentExitRef = useRef(comment.exit);
+  commentExitRef.current = comment.exit;
+  const chromeOverlayOpenRef = useRef(chromeOverlayOpen);
+  chromeOverlayOpenRef.current = chromeOverlayOpen;
+  const previousCommentModeRef = useRef(comment.mode);
+  useEffect(() => {
+    const previousMode = previousCommentModeRef.current;
+    previousCommentModeRef.current = comment.mode;
+    if (!tabVisible || comment.mode !== 'selecting' || previousMode === 'selecting') return;
+    const webview = browser.webview;
+    if (!webview || document.activeElement === webview) return;
+    if (
+      !shouldFocusWebviewForCommentSelection({
+        root: rootRef.current,
+        wrapper: wrapperRef.current,
+        chromeOverlayOpen: chromeOverlayOpenRef.current,
+      })
+    ) {
+      return;
+    }
+    if (typeof webview.focus === 'function') {
+      webview.focus({ preventScroll: true });
+    }
+  }, [tabVisible, comment.mode, browser.webview]);
+  const canHandleHostEscape = useCallback(
+    (event: KeyboardEvent) =>
+      shouldBrowserCommentHandleHostEscape(event, {
+        root: rootRef.current,
+        wrapper: wrapperRef.current,
+        chromeOverlayOpen,
+      }),
+    [chromeOverlayOpen],
+  );
+  useEffect(() => {
+    if (!tabVisible || (comment.mode !== 'starting' && comment.mode !== 'selecting')) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (!canHandleHostEscape(event)) return;
+      event.preventDefault();
+      commentExitRef.current();
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [tabVisible, comment.mode, canHandleHostEscape]);
   const swipeIndicator = useBrowserWebviewSwipe({
     webview: browser.webview,
     enabled: tabVisible && comment.mode === 'off',
@@ -320,41 +367,23 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
     goForward: browser.goForward,
   });
   const commentSupported = !isSidebarWindow() && Boolean(sessionId) && Boolean(browser.webview);
+
   const selectingComment = comment.mode === 'starting' || comment.mode === 'selecting';
   const commentKeysEnabled =
     tabVisible && commentSupported && !showBookmarks && !browser.crash && !chromeOverlayOpen;
   useAppShortcut(
     'browser-toggle-comment',
     (event) => {
-      if (event.defaultPrevented || event.keyCode === 229 || !browserShortcutGuard(event)) return false;
+      if (
+        event.defaultPrevented || event.keyCode === 229 ||
+        !browserShortcutGuard(event) || hasBlockingEscapeOverlay(document)
+      ) return false;
       if (!event.target && document.activeElement !== browser.webview) return false;
       comment.toggle();
       return true;
     },
     { enabled: commentKeysEnabled && (comment.mode === 'off' || selectingComment) },
   );
-
-  const toggleComment = comment.toggle;
-  useLayoutEffect(() => {
-    if (!commentKeysEnabled || !selectingComment) return;
-    const onEscape = (event: KeyboardEvent) => {
-      if (
-        event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
-        event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
-        document.body.dataset.appShortcutRecording === '1' || isAppInteractionLocked()
-      ) return;
-      const focusReleased = event.target === document.body && document.activeElement === document.body;
-      if (!focusReleased && !browserShortcutGuard(event)) return;
-      if (document.querySelector(
-        '[data-lightbox-layer], [data-morph-side], [role="dialog"][aria-modal="true"], [role="alertdialog"], [data-radix-popper-content-wrapper] :is([role="menu"], [role="dialog"], [role="listbox"])',
-      )) return;
-      event.preventDefault();
-      event.stopPropagation();
-      toggleComment();
-    };
-    window.addEventListener('keydown', onEscape, true);
-    return () => window.removeEventListener('keydown', onEscape, true);
-  }, [browserShortcutGuard, commentKeysEnabled, selectingComment, toggleComment]);
 
   const handleRecover = useCallback(() => {
     if (browser.crash?.reason === 'unresponsive' || browser.crash?.reason === 'navigation-loop') {
@@ -466,6 +495,7 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
           comment.mode === 'submitting') &&
           comment.pendingTarget && (
             <BrowserCommentPopover
+              visible={tabVisible}
               anchor={comment.pendingTarget.point}
               submitting={comment.mode !== 'pending'}
               designBaseline={comment.pendingTarget.designBaseline}
@@ -475,6 +505,7 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
               onCancel={comment.cancelPending}
               onPreviewDesign={comment.previewDesign}
               onResetDesign={comment.resetDesign}
+              canHandleHostEscape={canHandleHostEscape}
             />
           )}
       </div>

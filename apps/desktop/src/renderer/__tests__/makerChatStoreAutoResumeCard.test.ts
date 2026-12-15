@@ -49,12 +49,15 @@ import { drainPersistQueue, recordStartupError } from '../../main/messagePersist
 import * as messages from '../../main/localDb/ipc/messages';
 import { startHostEventBridge } from '../../main/host-delegation';
 import { CONTINUE_AFTER_ERROR_PROMPT } from '../../shared/interruptedTurn.js';
+import { forceUpgradeCcMgr } from '@/state/ccMgrUpgradeStore';
 
 const inputStop = vi.fn(async () => projection({ queuePaused: false }));
 const inputGetProjection = vi.fn<() => Promise<unknown>>(async () =>
   Promise.reject(new Error('n/a in test')),
 );
 const markAttention = vi.fn(async () => {});
+const logToMain = vi.fn();
+const ccMgrForceUpgrade = vi.fn<() => Promise<{ daemonReady: boolean }>>();
 
 let inputProjectionCb: ((projection: unknown) => void) | null = null;
 let messageCreatedCb: ((payload: unknown) => void) | null = null;
@@ -95,8 +98,10 @@ function makeElectronApiStub() {
       return () => { messageCreatedCb = null; };
     } } },
     deviceLink: { onRemotePush: fanOut() },
+    remoteSsh: { ccMgrForceUpgrade },
     notificationMarkSessionAttention: markAttention,
     onUsageMessageTurnCost: fanOut(),
+    logToMain,
   };
 }
 
@@ -1476,5 +1481,105 @@ describe('供应商组换电脑期间不报错(provider-groups.md §6.1)', () =>
     });
     expect(info?.groupSwitchPending).toEqual({ cause: 'usage-limit' });
     expect(info?.attempt).toBeUndefined();
+  });
+});
+
+describe('错误横幅日志只记用户真正看到的红条', () => {
+  const ACP_NOT_FOUND = 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.';
+  const bannerLogs = (level: 'error' | 'info') =>
+    logToMain.mock.calls
+      .filter(([callLevel, scope]) => callLevel === level && scope === 'maker/error-banner')
+      .map(([, , line]) => {
+        const text = String(line);
+        const fieldsStart = text.indexOf(' {');
+        return { message: text.slice(0, fieldsStart), fields: JSON.parse(text.slice(fieldsStart + 1)) };
+      });
+  const suppressedLog = (fields: Record<string, unknown>) => ({
+    message: 'SDK error suppressed (no banner shown)',
+    fields: expect.objectContaining({ sessionId: SID, suppressed: true, ...fields }),
+  });
+  const surfacedLog = (fields: Record<string, unknown>) => ({
+    message: 'SDK error surfaced to user',
+    fields: expect.objectContaining({ sessionId: SID, ...fields }),
+  });
+  const emitError = (source: string, data: Record<string, unknown>) =>
+    makerEventCb!({ sessionId: SID, event: { type: 'error', source, data } });
+
+  beforeEach(() => {
+    (globalThis as { window?: unknown }).window = { electronAPI: makeElectronApiStub() };
+    makerChatStore.initGlobalListeners();
+  });
+
+  afterEach(() => {
+    makerChatStore.purgeSession(SID);
+    makerChatStore.__teardownGlobalListeners();
+    delete (globalThis as { window?: unknown }).window;
+    vi.clearAllMocks();
+  });
+
+  it('ACP 瞬态 404 由自动续跑接管时只记 info，重试耗尽亮红条时才记一次 error', () => {
+    inputProjectionCb!(projection({
+      autoResumePending: { ...PENDING_INFO, error: ACP_NOT_FOUND, recoveryAction: 'retry' },
+    }));
+    emitError('acp', { message: ACP_NOT_FOUND, isTerminal: true });
+
+    expect(makerChatStore.getSnapshot(SID).error).toBeNull();
+    expect(bannerLogs('error')).toEqual([]);
+    expect(bannerLogs('info')).toEqual([
+      suppressedLog({ message: ACP_NOT_FOUND, isTerminal: true, reason: 'auto-resume' }),
+    ]);
+
+    inputProjectionCb!(projection({ error: ACP_NOT_FOUND, errorRetryText: 'original input' }));
+    inputProjectionCb!(projection({ error: ACP_NOT_FOUND, errorRetryText: 'original input' }));
+
+    expect(makerChatStore.getSnapshot(SID).error).toBe(ACP_NOT_FOUND);
+    expect(bannerLogs('error')).toEqual([
+      surfacedLog({ message: ACP_NOT_FOUND, sdkError: null, autoResumeExhausted: true }),
+    ]);
+  });
+
+  it.each(['claude-code', 'codex', 'pi', 'acp'] as const)('%s 的非终态重试事件不亮红条，只记 info', (source) => {
+    emitError(source, { message: 'Temporary upstream error', isTerminal: false, willRetry: true });
+
+    expect(makerChatStore.getSnapshot(SID).error).toBeNull();
+    expect(bannerLogs('error')).toEqual([]);
+    expect(bannerLogs('info')).toEqual([
+      suppressedLog({ message: 'Temporary upstream error', isTerminal: false, reason: 'retrying' }),
+    ]);
+  });
+
+  it('真实终态错误照常记 error，之后迟到的非终态事件不把旧红条再算一次', () => {
+    const crash = 'Claude Code process exited (exit code: 1, last event: message_delta). Cause unknown.';
+    emitError('claude-code', { reason: 'sdk_stream_crashed', sdkError: 'unknown', message: crash, isTerminal: true });
+
+    expect(makerChatStore.getSnapshot(SID).error).toBe(crash);
+    expect(bannerLogs('error')).toEqual([surfacedLog({ message: crash, sdkError: 'unknown' })]);
+
+    emitError('codex', { message: 'late reconnect attempt', isTerminal: false, willRetry: true });
+
+    expect(makerChatStore.getSnapshot(SID).error).toBe(crash);
+    expect(bannerLogs('error')).toHaveLength(1);
+    expect(bannerLogs('info')).toEqual([
+      suppressedLog({ message: 'late reconnect attempt', isTerminal: false, reason: 'ignored' }),
+    ]);
+  });
+
+  it('计划内升级断开远端守护进程时只记 info，升级结束后同样的断开照常记 error', async () => {
+    const upgrade = deferred<{ daemonReady: boolean }>();
+    ccMgrForceUpgrade.mockReturnValueOnce(upgrade.promise);
+    const upgrading = forceUpgradeCcMgr('remote-host', SID);
+    const closed = { message: 'Remote daemon closed the connection', reason: 'remote_daemon_closed', isTerminal: true };
+    emitError('claude-code', closed);
+
+    expect(makerChatStore.getSnapshot(SID).error).toBeNull();
+    expect(bannerLogs('error')).toEqual([]);
+    expect(bannerLogs('info')).toEqual([suppressedLog({ isTerminal: true, reason: 'planned-upgrade' })]);
+
+    upgrade.resolve({ daemonReady: true });
+    await upgrading;
+    emitError('claude-code', closed);
+
+    expect(makerChatStore.getSnapshot(SID).error).not.toBeNull();
+    expect(bannerLogs('error')).toEqual([surfacedLog({ message: closed.message })]);
   });
 });

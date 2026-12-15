@@ -309,11 +309,7 @@ export const BrowserChrome = forwardRef<BrowserChromeHandle, BrowserChromeProps>
             visible={visible}
             icon={MessageSquarePlus}
             active={commentActive}
-            onClick={(event) => {
-              if (editing) cancelEdit();
-              event.currentTarget.focus({ preventScroll: true });
-              onToggleComment();
-            }}
+            onClick={onToggleComment}
             tooltipShortcut={commentShortcut}
             tooltip={
               commentActive
@@ -414,7 +410,7 @@ function ChromeIconButton({
   disabled?: boolean;
   active?: boolean;
   spinning?: boolean;
-  onClick: React.MouseEventHandler<HTMLButtonElement>;
+  onClick: () => void;
   tooltip: string;
   tooltipShortcut?: string;
   disabledTooltip?: string;

@@ -1117,7 +1117,7 @@ function ActivityWorkGroupBlock({
     <div className="work-group flex w-full min-w-0 justify-start" data-work-summary={summary || undefined}>
       <div className="w-full min-w-0">
         {hasRhythm ? (
-          <div className={cn('relative flex min-w-0 items-center', fitHeader ? 'w-fit max-w-full' : 'w-full')}>
+          <div data-work-rhythm-header="" className={cn('relative flex min-w-0 items-center', fitHeader ? 'w-fit max-w-full' : 'w-full')}>
             {header}
             <WorkRhythmBar phases={phases} brush={brush} onOpenPhase={onOpenPhase} />
           </div>

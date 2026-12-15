@@ -435,45 +435,6 @@ describe('BrowserTabBody navigation', () => {
     }
   });
 
-  it('exits page selection on Escape after a toolbar click without focusing the guest', async () => {
-    const { button, send, acknowledge } = renderCommentTab();
-    fireEvent.click(screen.getByRole('button', { name: browserState.url }));
-    const input = screen.getByRole('textbox');
-    act(() => input.focus());
-    fireEvent.change(input, { target: { value: 'unsent.example' } });
-    fireEvent.mouseDown(button);
-    fireEvent.click(button);
-    expect(browserNavigate).not.toHaveBeenCalled();
-    expect(document.activeElement).toBe(button);
-    expect(send.mock.calls[0]?.[0]).toBe(BROWSER_COMMENT_ENTER_MODE_CHANNEL);
-    await acknowledge();
-    expect(screen.getByText('rightSidebar.browser.commentModeHint')).toBeTruthy();
-    for (const extra of [{ ctrlKey: true }, { isComposing: true }, { keyCode: 229 }, { repeat: true }]) {
-      expect(fireEvent.keyDown(button, { key: 'Escape', ...extra })).toBe(true);
-    }
-    expect(send).toHaveBeenCalledOnce();
-    expect(fireEvent.keyDown(button, { key: 'Escape' })).toBe(false);
-    expect(send.mock.lastCall?.[0]).toBe(BROWSER_COMMENT_EXIT_MODE_CHANNEL);
-    expect(screen.queryByText('rightSidebar.browser.commentModeHint')).toBeNull();
-    expect(fireEvent.keyDown(button, { key: 'Escape' })).toBe(true);
-  });
-
-  it('ignores outside Escape and cannot re-enter selection on a late startup acknowledgement', async () => {
-    const outside = render(createElement('button')).getByRole('button');
-    act(() => outside.focus());
-    const { button, send, acknowledge } = renderCommentTab();
-    fireEvent.click(button);
-    expect(document.activeElement).toBe(button);
-    act(() => outside.focus());
-    expect(fireEvent.keyDown(outside, { key: 'Escape' })).toBe(true);
-    expect(send).toHaveBeenCalledOnce();
-    act(() => button.focus());
-    expect(fireEvent.keyDown(button, { key: 'Escape' })).toBe(false);
-    await acknowledge(0);
-    expect(send.mock.lastCall?.[0]).toBe(BROWSER_COMMENT_EXIT_MODE_CHANNEL);
-    expect(screen.queryByText('rightSidebar.browser.commentModeHint')).toBeNull();
-  });
-
   it('accepts the rebound toggle from browser chrome and only its own visible guest', async () => {
     const original = shortcuts.getAppShortcutCombos;
     const shortcut = vi.spyOn(shortcuts, 'getAppShortcutCombos').mockImplementation((id) =>
@@ -493,6 +454,10 @@ describe('BrowserTabBody navigation', () => {
       fireEvent.keyDown(input, { key: 'Escape' });
       expect(send).not.toHaveBeenCalled();
       act(() => button.focus());
+      const modal = render(createElement('div', { role: 'dialog', 'aria-modal': true }));
+      expect(fireEvent.keyDown(button, keys)).toBe(true);
+      expect(send).not.toHaveBeenCalled();
+      modal.unmount();
       expect(fireEvent.keyDown(button, keys)).toBe(false);
       expect(send.mock.lastCall?.[0]).toBe(BROWSER_COMMENT_ENTER_MODE_CHANNEL);
       await acknowledge();
@@ -509,7 +474,7 @@ describe('BrowserTabBody navigation', () => {
     }
   });
 
-  it('leaves the first Escape to the pending editor and exits selection on the next press', async () => {
+  it('rejects comment toggles in a pending editor and keeps upstream Escape routing', async () => {
     const { button, webview, send, emit, acknowledge } = renderCommentTab();
     fireEvent.click(button);
     await acknowledge();

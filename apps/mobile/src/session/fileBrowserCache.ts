@@ -7,15 +7,16 @@ import { decodeGzipBase64Text } from "@/session/fileBrowserActions";
 import type { FileBrowserRemoteOpEntry } from "@/session/fileBrowserGrid";
 
 const LISTING_PREFIX = "xdt.fileBrowserListing.v2";
-const LISTING_INDEX_KEY = `${LISTING_PREFIX}.index`;
 const LISTING_MAX_PERSISTED = 150;
 
 const SNIPPET_PREFIX = "xdt.fileBrowserSnippet.v2";
-const SNIPPET_INDEX_KEY = `${SNIPPET_PREFIX}.index`;
 const SNIPPET_MAX_PERSISTED = 240;
 export const DOC_SNIPPET_MAX_FILE_BYTES = 96 * 1024;
 const DOC_SNIPPET_MAX_CHARS = 2000;
 const DOC_SNIPPET_CONCURRENCY = 3;
+
+const persistListing = createCacheWriter(LISTING_PREFIX, LISTING_MAX_PERSISTED);
+const persistSnippet = createCacheWriter(SNIPPET_PREFIX, SNIPPET_MAX_PERSISTED);
 
 const PREVIEW_TEXT_MAX_ENTRIES = 15;
 
@@ -72,14 +73,7 @@ export function storeCachedListing(
   const scan = allFilesInflight.get(workdir);
   if (scan) scan.invalidated = true;
   const key = listingStorageKey(workdir, relPath);
-  void AsyncStorage.setItem(
-    key,
-    JSON.stringify({ v: 1, at: Date.now(), entries }),
-  )
-    .then(() =>
-      touchPersistIndex(LISTING_INDEX_KEY, key, LISTING_MAX_PERSISTED),
-    )
-    .catch(() => undefined);
+  persistListing(key, JSON.stringify({ v: 1, at: Date.now(), entries }));
 }
 
 const snippetMemory = new Map<string, string | null>();
@@ -162,17 +156,7 @@ export function loadDocSnippet(
       return content.slice(0, DOC_SNIPPET_MAX_CHARS);
     });
     snippetMemory.set(key, snippet);
-    if (snippet !== null) {
-      void AsyncStorage.setItem(storageKey, snippet)
-        .then(() =>
-          touchPersistIndex(
-            SNIPPET_INDEX_KEY,
-            storageKey,
-            SNIPPET_MAX_PERSISTED,
-          ),
-        )
-        .catch(() => undefined);
-    }
+    if (snippet !== null) persistSnippet(storageKey, snippet);
     return snippet;
   })()
     .catch(() => null)
@@ -452,33 +436,67 @@ export function loadAllFilesIndex(
   return scan.result;
 }
 
-async function touchPersistIndex(
-  indexKey: string,
-  storageKey: string,
-  cap: number,
-): Promise<void> {
-  try {
+function createCacheWriter(prefix: string, cap: number) {
+  const indexKey = `${prefix}.index`;
+  let pending = new Map<string, string>();
+  let draining = false;
+
+  async function persist(batch: Map<string, string>) {
+    const written = await Promise.all(
+      Array.from(batch, async ([key, value]) => {
+        try {
+          await AsyncStorage.setItem(key, value);
+          return key;
+        } catch {
+          return null;
+        }
+      }),
+    );
+    const keys = written.filter((key): key is string => key !== null);
+    if (!keys.length) return;
+
     const raw = await AsyncStorage.getItem(indexKey);
-    let index: string[] = [];
+    const index = new Set<string>();
     if (raw) {
       try {
-        const parsed = JSON.parse(raw) as unknown;
-        if (Array.isArray(parsed))
-          index = parsed.filter(
-            (item): item is string => typeof item === "string",
-          );
+        const parsed: unknown = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          for (const key of parsed) {
+            if (typeof key === "string" && key.startsWith(`${prefix}.`) && key !== indexKey) {
+              index.add(key);
+            }
+          }
+        }
       } catch {
-        index = [];
       }
     }
-    index = index.filter((item) => item !== storageKey);
-    index.push(storageKey);
-    const evicted =
-      index.length > cap ? index.splice(0, index.length - cap) : [];
-    await AsyncStorage.setItem(indexKey, JSON.stringify(index));
-    if (evicted.length > 0) await AsyncStorage.multiRemove(evicted);
-  } catch {
+    for (const key of keys) {
+      index.delete(key);
+      index.add(key);
+    }
+    const ordered = [...index];
+    const evicted = ordered.splice(0, Math.max(0, ordered.length - cap));
+    await AsyncStorage.setItem(indexKey, JSON.stringify(ordered));
+    if (evicted.length) await AsyncStorage.multiRemove(evicted);
   }
+
+  async function drain() {
+    await Promise.resolve();
+    while (pending.size) {
+      const batch = pending;
+      pending = new Map();
+      await persist(batch).catch(() => undefined);
+    }
+    draining = false;
+  }
+
+  return (key: string, value: string) => {
+    pending.delete(key);
+    pending.set(key, value);
+    if (draining) return;
+    draining = true;
+    void drain();
+  };
 }
 
 export const __testing = {
@@ -487,5 +505,4 @@ export const __testing = {
   previewTextMemory,
   exportUrlMemory,
   exportUploadMemory,
-  touchPersistIndex,
 };

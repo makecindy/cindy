@@ -545,24 +545,32 @@ export function buildMainListEntries({
   return sortMainListEntries(entries, sortBy, projectOrder, manualProjectOrder, projectKeyScope, ctx);
 }
 
-function compareEntriesBySortBy(
-  a: MainListEntry,
-  b: MainListEntry,
+function createEntryComparator(
   sortBy: FilterSortBy,
   ctx: MainListPriorityContext,
-): number {
+): (a: MainListEntry, b: MainListEntry) => number {
   if (sortBy === 'priority') {
-    return compareSessionGroupsByPriority(
+    return (a, b) => compareSessionGroupsByPriority(
       getMainListEntrySessions(a),
       getMainListEntrySessions(b),
       ctx,
     );
   }
-  const timeDifference = entryTimeMs(b, sortBy) - entryTimeMs(a, sortBy);
-  if (timeDifference !== 0 || sortBy !== 'created') return timeDifference;
-  return (getMainListEntrySessions(a)[0]?.id ?? '').localeCompare(
-    getMainListEntrySessions(b)[0]?.id ?? '',
-  );
+  const times = new Map<MainListEntry, number>();
+  const timeFor = (entry: MainListEntry) => {
+    const cached = times.get(entry);
+    if (cached !== undefined) return cached;
+    const time = entryTimeMs(entry, sortBy);
+    times.set(entry, time);
+    return time;
+  };
+  return (a, b) => {
+    const timeDifference = timeFor(b) - timeFor(a);
+    if (timeDifference !== 0 || sortBy !== 'created') return timeDifference;
+    return (getMainListEntrySessions(a)[0]?.id ?? '').localeCompare(
+      getMainListEntrySessions(b)[0]?.id ?? '',
+    );
+  };
 }
 
 function sortMainListEntries(
@@ -573,6 +581,8 @@ function sortMainListEntries(
   projectKeyScope: ProjectKeyComparisonScope,
   ctx: MainListPriorityContext,
 ): MainListEntry[] {
+  if (entries.length < 2) return entries.slice();
+  const compare = createEntryComparator(sortBy, ctx);
   const makeGroups = entries.filter((entry) => entry.kind === 'cindy-make-group');
   entries = entries.filter((entry) => entry.kind !== 'cindy-make-group');
   if (projectOrder === 'custom') {
@@ -596,15 +606,12 @@ function sortMainListEntries(
             Number.MAX_SAFE_INTEGER)
         );
       }
-      return compareEntriesBySortBy(a, b, sortBy, ctx);
+      return compare(a, b);
     });
     return [...makeGroups, ...sorted];
   }
 
-  return [
-    ...makeGroups,
-    ...entries.slice().sort((a, b) => compareEntriesBySortBy(a, b, sortBy, ctx)),
-  ];
+  return [...makeGroups, ...entries.slice().sort(compare)];
 }
 
 export interface MainListDeviceSection {

@@ -484,16 +484,29 @@ describe('openAcpSession handshake', () => {
     await session.close();
   });
 
-  it('maps auth-required to a typed error and closes the endpoint', async () => {
+  it.each([
+    { data: { reason: 'Session.New-no_auth', extra: 'untrusted detail' }, reason: 'Session.New-no_auth' },
+    { data: { reason: 'private detail\nnext line' }, reason: 'invalid' },
+    { data: { reason: 'code\n' }, reason: 'invalid' },
+    { data: { reason: 'a'.repeat(65) }, reason: 'invalid' },
+    { data: { reason: { detail: 'untrusted detail' } }, reason: 'invalid' },
+    { data: undefined, reason: 'absent' },
+  ])('maps auth-required to a typed error and logs only the safe reason ($reason)', async ({ data, reason }) => {
+    const warn = vi.fn();
     const agent = createFakeAgent({
       authMethods: [{ id: 'login', name: 'Sign in' }],
-      handlers: { 'session/new': () => { throw Object.assign(new Error('auth'), { code: -32000 }); } },
+      handlers: {
+        'session/new': () => { throw Object.assign(new Error('untrusted peer message'), { code: -32000, data }); },
+      },
     });
-    const failure = await openAcpSession({ transport: agent.transport, cwd: '/w', clientInfo: { name: 'c', version: '1' } })
-      .catch((error: unknown) => error);
+    const failure = await open(agent, { logger: { ...silentLogger, warn } }).catch((error: unknown) => error);
     expect(failure).toBeInstanceOf(AcpAuthRequiredError);
-    expect((failure as AcpAuthRequiredError).authMethods).toEqual([{ id: 'login', name: 'Sign in' }]);
+    expect(failure).toMatchObject({
+      message: 'The agent needs you to sign in before it can start a session',
+      authMethods: [{ id: 'login', name: 'Sign in' }],
+    });
     expect(agent.closedByClient).toBe(true);
+    expect(warn.mock.calls).toEqual([['acp: sign-in required', { method: 'session/new', code: -32000, reason }]]);
   });
 
   it.each([
@@ -742,9 +755,51 @@ describe('openAcpSession handshake', () => {
     expect(agent.closedByClient).toBe(true);
   });
 
+  it.each([
+    { method: 'session/resume', code: -32603, detail: 'Failed to read session or load', reason: 'session-read-failed' },
+    { method: 'session/load', code: -32002, detail: 'unavailable', reason: 'resource-not-found' },
+    { method: 'session/resume', code: -32601, detail: 'unsupported', reason: 'method-not-found' },
+    { method: 'session/load', code: -32602, detail: 'rejected', reason: 'invalid-params' },
+    { method: 'session/resume', code: -32603, detail: 'unrecognized plugin error', reason: 'rpc-error' },
+  ])('logs only the diagnostic category for $method failure $reason', async ({ method, code, detail, reason }) => {
+    const warn = vi.fn();
+    const error = Object.assign(new Error(detail + ' private-session /private/workspace private-text'), {
+      code, data: { message: 'private-prompt', token: 'private-value' },
+    });
+    const agent = createFakeAgent({
+      agentCapabilities: method === 'session/load' ? { loadSession: true } : { sessionCapabilities: { resume: {} } },
+      handlers: { [method]: () => { throw error; } },
+    });
+    const failure = await open(agent, { resumeSessionId: 'private-session', logger: { ...silentLogger, warn } })
+      .catch((cause: unknown) => cause);
+    expect(failure).toBeInstanceOf(AcpResumeUnavailableError);
+    expect(failure).toMatchObject({ why: 'failed', cause: { code } });
+    expect(warn.mock.calls).toEqual([['acp: session restore unavailable', {
+      method, errorType: 'AcpRpcError', rpcCode: code, reason,
+    }]]);
+    expect(agent.methods()).toEqual(['initialize', method]);
+    expect(agent.closedByClient).toBe(true);
+  });
+
+  it('preserves classified authentication failures without reporting a missing session', async () => {
+    const warn = vi.fn();
+    const agent = createFakeAgent({
+      agentCapabilities: { loadSession: true },
+      handlers: { 'session/load': () => { throw Object.assign(new Error('sign in'), { code: -32000 }); } },
+    });
+    await expect(open(agent, { resumeSessionId: 'old-1', logger: { ...silentLogger, warn } }))
+      .rejects.toBeInstanceOf(AcpAuthRequiredError);
+    expect(warn.mock.calls).toEqual([['acp: sign-in required', {
+      method: 'session/load', code: -32000, reason: 'absent',
+    }]]);
+  });
+
   it('refuses to silently start fresh when the agent cannot resume', async () => {
     const agent = createFakeAgent();
-    await expect(open(agent, { resumeSessionId: 'old-1' })).rejects.toBeInstanceOf(AcpResumeUnavailableError);
+    const warn = vi.fn();
+    await expect(open(agent, { resumeSessionId: 'old-1', logger: { ...silentLogger, warn } }))
+      .rejects.toBeInstanceOf(AcpResumeUnavailableError);
+    expect(warn.mock.calls).toEqual([['acp: session restore unavailable', { reason: 'unsupported' }]]);
     expect(agent.methods()).toEqual(['initialize']);
     expect(agent.closedByClient).toBe(true);
   });
@@ -2268,7 +2323,11 @@ describe('AcpSession stop and failure', () => {
       message: 'upstream busy',
       expected: { reason: 'acp-overloaded', message: 'upstream busy', errorStatus: 529 },
     },
-    { kind: 'auth-required', message: 'upstream said no', expected: { reason: 'acp-auth-required' } },
+    {
+      kind: 'auth-required',
+      message: 'upstream said no',
+      expected: { reason: 'acp-auth-required', message: 'The agent needs you to sign in again.' },
+    },
     {
       kind: 'network-error',
       proxy: '127.0.0.1:54620',
@@ -2313,16 +2372,25 @@ describe('AcpSession stop and failure', () => {
     { kind: 'something-new', message: 'upstream said no', expected: { reason: 'acp-request-failed' } },
   ])('reports a turn the agent classified as $kind with failure fields Cindy understands', async ({ kind, resetsAt, proxy, message, expected, forbidAccountSignals }) => {
     const agent = createFakeAgent();
-    const { session, events } = await open(agent);
+    const warn = vi.fn();
+    const { session, events } = await open(agent, { logger: { ...silentLogger, warn } });
     await session.send({ type: 'user', content: 'go' });
     await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
     agent.prompts[0]!.settle.reject(Object.assign(new Error(message), {
       code: -32603,
-      data: { _meta: { cindy: { kind, ...(resetsAt ? { resetsAt } : {}), ...(proxy ? { proxy } : {}) } } },
+      data: {
+        ...(kind === 'auth-required' ? { reason: 'prompt-login-required' } : {}),
+        _meta: { cindy: { kind, ...(resetsAt ? { resetsAt } : {}), ...(proxy ? { proxy } : {}) } },
+      },
     }));
     await vi.waitFor(() => expect(events.at(-1)?.type).toBe('error'));
     const data = events.at(-1)?.data as Record<string, unknown>;
     expect(data).toMatchObject({ isTerminal: true, ...expected });
+    if (kind === 'auth-required') {
+      expect(warn.mock.calls).toEqual([['acp: sign-in required', {
+        method: 'session/prompt', code: -32603, reason: 'prompt-login-required',
+      }]]);
+    }
     if (forbidAccountSignals) {
       expect(data.usageLimit).toBeUndefined();
       expect(data.errorStatus).toBeUndefined();

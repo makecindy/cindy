@@ -793,9 +793,19 @@ function enterMode(payload: BrowserCommentEnterModePayload): void {
   };
   const onKeyDown = (e: KeyboardEvent) => {
     if (
-      s.pending || e.key !== 'Escape' || e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.repeat ||
-      e.altKey || e.ctrlKey || e.metaKey || e.shiftKey
-    ) return;
+      e.key !== 'Escape' ||
+      e.defaultPrevented ||
+      e.repeat ||
+      e.isComposing ||
+      e.keyCode === 229 ||
+      e.altKey ||
+      e.ctrlKey ||
+      e.metaKey ||
+      e.shiftKey
+    ) {
+      return;
+    }
+    if (s.pending) return;
     e.preventDefault();
     e.stopPropagation();
     exitMode();
