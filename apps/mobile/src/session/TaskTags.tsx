@@ -745,7 +745,6 @@ export function TaskTagsPanel({
     (supportedColors.includes(color) || (editing?.color === 'none' && color === 'white'));
   function submit() {
     if (!editor || editorRef.current !== editor || editor.submitting || busy || blocked || !canSubmit) return;
-    // Native press events can arrive before React commits the disabled state.
     editor.submitting = true;
     void (async () => {
       if (pendingAttach) {

@@ -423,7 +423,6 @@ it("finishes one create and attach despite repeated presses submitted from the s
   expect(state.tags.find((item) => item.id === created.id)?.selected).toBe(true);
   expect(state.message).toBeUndefined();
 
-  // A queued event from the completed form must not act on the next editor.
   await act(async () => state.onAdd());
   await act(async () => state.form.onNameChange("Next"));
   await act(async () => queuedPress());
