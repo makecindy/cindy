@@ -52,7 +52,6 @@ vi.mock('react-native-reanimated', async () => {
   return {
     default: { View },
     useSharedValue: (value: unknown) => useRef({ value }).current,
-    // Observe the worklet math, not native timing or animation.
     useAnimatedStyle: (sample: () => unknown) => ({ sample }),
     runOnJS: (fn: unknown) => fn, withTiming: (value: unknown) => value,
     Easing: { bezier: () => null }, cancelAnimation: vi.fn(), ReduceMotion: { System: 'system' },
@@ -145,7 +144,6 @@ it.each([3, 200])('moves the thumb without rendering %s Android tag rows on each
   layout(contentHeight);
   expect(container.querySelector('[data-thumb]')).toBeNull();
 
-  // Attaching and reordering remain actual task-tag actions after scrolling.
   await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Custom 1"]')!.click());
   expect(native.invoke.mock.calls.at(-1)?.[2][0]).toMatchObject({ action: 'attach', tagIds: ['tag-1'] });
   await act(async () => native.dragAdjustments.get('taskTags.reorderLabel:Custom 0')!({ nativeEvent: { actionName: 'increment' } }));

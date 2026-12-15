@@ -373,7 +373,6 @@ export function TaskTagsPanel({
   const insets = useSafeAreaInsets();
   const [viewportHeight, setViewportHeight] = useState(0);
   const [contentHeight, setContentHeight] = useState(0);
-  // Native scroll updates the thumb, not the task-tag rows.
   const thumbOffset = useSharedValue(0);
   const showScrollThumb = viewportHeight > 0 && contentHeight > viewportHeight + 1;
   const thumbHeight = showScrollThumb ? Math.max(24, (viewportHeight * viewportHeight) / contentHeight) : 0;
