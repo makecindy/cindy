@@ -22,7 +22,7 @@ export default {
     'custom-port': { about: 'Azure and Vertex custom ports stay custom and are saved unchanged' },
     'local-noauth': { about: 'Local empty key remains editable; key changes affect test auth and saving keeps no-auth' },
     reenable: { about: 'A checked model with an old disabled draft is enabled in the saved payload' },
-    empty: { about: 'HTML design: one default connection, collapsed manual entry and bottom actions' },
+    empty: { about: 'New connection opens with authentication and all runtime tabs visible' },
     'edit-single': { about: 'Edit a saved Pi connection and inspect the selected models' },
     return: { about: 'Return from the identified wizard with inputs preserved and no automatic navigation' },
     default: { about: 'Official address matches DeepSeek and enters its existing connection step' },
@@ -34,6 +34,11 @@ export default {
   },
   async ready(page) { await page.getByRole('dialog').waitFor(); },
   async check(page, ui) {
+    if (ui.role === 'after' && ['empty', 'edit-single'].includes(ui.case)) {
+      assert.equal(await page.getByRole('tab').count(), 3);
+      assert.equal(await page.getByRole('radio').count(), 3);
+      assert.equal(await page.getByRole('button', { name: await ui.t('settings.providers.custom.runtimeFill.action') }).isVisible(), true);
+    }
     if (ui.case === 'edit-single') {
       await page.getByPlaceholder(await ui.t('settings.providers.custom.fields.apiKeyEditPlaceholder')).waitFor();
       const locator = page.getByRole('dialog');
@@ -159,7 +164,6 @@ export default {
       return;
     }
     if (ui.case === 'empty') {
-      assert.equal(await page.getByRole('tablist').count(), 0);
       assert.equal(await page.getByLabel(await ui.t('settings.providers.connection.manualId'), { exact: true }).count(), 0);
       await ui.capture('empty-add', { locator: page.getByRole('dialog') });
       return;

@@ -25,6 +25,7 @@ function Page({ scenario }: { scenario: string }) {
     onReturnCustom={value => { setDraft(value); setIdentified(undefined); }}
     onClose={() => undefined} onDone={() => undefined} onOpenCustomForm={() => undefined} />
     : <ProviderConnectionDialog draft={draft} onDetected={setIdentified}
+      onSelectProvider={scenario === 'empty' ? forbid('onSelectProvider') : undefined}
       onClose={() => undefined} onSaved={() => undefined} />;
 }
 mountPage({

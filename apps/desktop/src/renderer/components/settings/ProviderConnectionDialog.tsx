@@ -489,7 +489,7 @@ export function ProviderConnectionDialog({
   const reportFieldError = useCallback(
     (key: string, message: string) => {
       if (key.includes(':manualModel') || key.endsWith(':add-model')) setManualOpen(true);
-      if (key.startsWith('oauth:') || key.includes(':header:') || key.endsWith(':requestPath') || key.endsWith(':wireProtocol')) setShowAdvanced(true);
+      if (key.includes(':header:') || key.endsWith(':requestPath') || key.endsWith(':wireProtocol')) setShowAdvanced(true);
       setFieldError({ id: `${formId}-${key}`, message });
     },
     [formId],
@@ -524,7 +524,7 @@ export function ProviderConnectionDialog({
   const [imageGenerationReloadConfirmation, setImageGenerationReloadConfirmation] =
     useState<ImageGenerationReloadConfirmation | null>(null);
   const [selectedAuthMode, setAuthModeState] = useState<CustomProviderAuthMode | undefined>(
-    detecting ? undefined : initial?.auth?.method ?? 'apiKey',
+    detecting ? draft?.config.auth?.method : initial?.auth?.method ?? 'apiKey',
   );
   const authMode = selectedAuthMode ?? (
     AGENTS.some(agent => rt[agent].baseUrl.trim()) && Object.values(rt).every(fields =>
@@ -973,6 +973,8 @@ export function ProviderConnectionDialog({
   const detectionSignature = `${activeTab}:${providerModelFetchRequestSignature(rt[activeTab], authMode)}`;
   const detectionContext = useRef({ name, activeTab, onDetected, signature: detectionSignature });
   const previousDetectionSignatures = useRef(new Map<DialogAgentKind, string>());
+  const piProtocolChosen = useRef(draft?.piProtocolChosen ?? false);
+  const verifiedPiModels = useRef(new Set(draft?.verifiedPiModels));
   detectionContext.current = { name, activeTab, onDetected, signature: detectionSignature };
 
   const enterDetectedProvider = useCallback((preset: ProviderPreset) => {
@@ -1025,6 +1027,7 @@ export function ProviderConnectionDialog({
     void (cache?.signature === context.signature ? cache.promise : Promise.resolve(undefined)).then(catalog => {
       if (detectionContext.current.signature !== context.signature || savingRef.current || childLayerRef.current || runtimeFillRef.current) return;
       context.onDetected?.({ preset: bound, agent, apiKey: authMethod === 'apiKey' ? fields.apiKey : '', keys, catalog,
+        piProtocolChosen: piProtocolChosen.current, verifiedPiModels: [...verifiedPiModels.current],
         config: { id: 'draft', name: context.name, auth: { method: authMethod }, runtimes } });
     });
   }, []);
@@ -1391,23 +1394,6 @@ export function ProviderConnectionDialog({
     });
   }, []);
 
-  const piProtocolChosen = useRef(false);
-  const changeWireProtocol = useCallback(
-    (agent: DialogAgentKind, wireProtocol: ProviderWireProtocol) => {
-      if (agent === 'pi') piProtocolChosen.current = true;
-      setRtSynced((prev) => prev[agent].catalogPresetId || prev[agent].wireProtocol === wireProtocol ? prev : ({
-        ...prev,
-        [agent]: {
-          ...prev[agent],
-          wireProtocol,
-          requestPath: '',
-        },
-      }));
-      setTest((prev) => ({ ...prev, [agent]: IDLE_TEST }));
-    },
-    [setRtSynced],
-  );
-
   const f = rt[activeTab];
   const mediaOnly = f.models.some(model => model.id.trim()) && !firstProviderChatModel(f.models, catalogModels?.[activeTab]);
   const boundPreset = presets.find(preset => preset.id === f.catalogPresetId);
@@ -1444,6 +1430,24 @@ export function ProviderConnectionDialog({
     }
   }, [activeTab, connectionSignature, dialog.open, cancelConnectionTest]);
   useEffect(() => () => cancelConnectionTest(), [cancelConnectionTest]);
+
+  function changeWireProtocol(agent: DialogAgentKind, wireProtocol: ProviderWireProtocol) {
+    if (rt[agent].catalogPresetId) return;
+    const verified = verifiedPiModels.current;
+    if (agent === 'pi') {
+      cancelConnectionTest();
+      piProtocolChosen.current = true;
+      verifiedPiModels.current = new Set();
+    }
+    patch(agent, runtime => ({
+      ...runtime,
+      wireProtocol,
+      requestPath: runtime.wireProtocol === wireProtocol ? runtime.requestPath : '',
+      models: agent === 'pi' && verified.size ? runtime.models.map(model =>
+        verified.has(model.id.trim()) && !model.route ? { ...model, api: undefined, piApi: undefined } : model,
+      ) : runtime.models,
+    }));
+  }
 
   const handleTest = useCallback(async () => {
     if (connectionTestRef.current || modelFetchInFlightRef.current || picker) return;
@@ -1532,7 +1536,8 @@ export function ProviderConnectionDialog({
         setTest(previous => ({ ...previous, [agent]: IDLE_TEST }));
         return;
       }
-      if (automatic && !piProtocolChosen.current && result.ok && result.selected) {
+      if (automatic && result.ok && result.selected) {
+        verifiedPiModels.current.add(firstModel);
         const selected = result.selected;
         const api = selected.wireProtocol === 'openai-chat' ? 'openai-completions' as const : selected.wireProtocol;
         setRtSynced(previous => ({ ...previous, [agent]: { ...previous[agent],
@@ -2221,7 +2226,6 @@ export function ProviderConnectionDialog({
 
   const selectedModels = f.models.filter(model => model.id.trim());
   const selectedModelCount = selectedModels.length;
-  const showEngineTabs = showAdvanced || AGENTS.some(agent => agent !== activeTab && rt[agent].baseUrl.trim());
   const storedModelFetchSummary = modelFetchSummary[activeTab];
   const activeModelFetchSummary = storedModelFetchSummary?.signature ===
     providerModelFetchRequestSignature(f, authMode) &&
@@ -2401,14 +2405,13 @@ export function ProviderConnectionDialog({
             <FormField
               id={fieldId('name')}
               label={t('settings.providers.custom.fields.name')}
-              className="[&>div>p:last-child]:!min-h-4"
               error={errorFor('name')}
               required
               reserveFeedback
             >
               {(control) => (
                 !editing && onSelectProvider ? (
-                  <ProviderNameSearch {...control} surface="ivory" size="md" value={name} onChange={setName}
+                  <ProviderNameSearch {...control} surface="ivory" value={name} onChange={setName}
                     placeholder={t('settings.providers.custom.fields.namePlaceholder')}
                     choices={providerChoices} disabled={saving} open={!saving && childLayer?.kind === 'provider-search'}
                     onOpenChange={open => setChildLayer(current => open
@@ -2418,8 +2421,8 @@ export function ProviderConnectionDialog({
                 ) : (
                 <SettingsTextInput
                   {...control}
+                  data-settings-search-action="Name this custom provider connection"
                   surface="ivory"
-                  size="md"
                   value={name}
                   onChange={setName}
                   placeholder={t('settings.providers.custom.fields.namePlaceholder')}
@@ -2430,22 +2433,7 @@ export function ProviderConnectionDialog({
           </div>
 
           {!initial?.auth?.native && <>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <button
-              type="button"
-              onClick={() => setShowAdvanced(open => !open)}
-              aria-expanded={showAdvanced}
-              aria-controls={showAdvanced ? [fieldId('authentication'), fieldId('engines'), fieldId('advanced-fields')].join(' ') : undefined}
-              className="flex min-h-8 items-center gap-1 rounded-full text-13 font-medium text-[var(--settings-section-title)]"
-            >
-              <ChevronDown size={14} aria-hidden className={cn('transition-transform', showAdvanced && 'rotate-180')} />
-              {t('settings.providers.custom.advanced.label')}
-            </button>
-            {!showAdvanced && <span className="text-12 text-[var(--text-secondary)]">
-              {t(TAB_META[activeTab].labelKey)} · {t(`settings.providers.custom.authMode.${authMode}`)}
-            </span>}
-          </div>
-          {showAdvanced && <div id={fieldId('authentication')} className="flex flex-col gap-2">
+          <div className="flex flex-col gap-2">
             <FieldLabel>{t('settings.providers.custom.authMode.label')}</FieldLabel>
             <SegmentedControl
               data-settings-search-action="Choose how the custom provider authenticates"
@@ -2520,9 +2508,9 @@ export function ProviderConnectionDialog({
                 {t('settings.providers.custom.authMode.noneHelp')}
               </span>
             )}
-          </div>}
+          </div>
 
-          {showEngineTabs && <div id={fieldId('engines')} className="flex flex-col gap-2">
+          <div className="flex flex-col gap-2">
             <FieldLabel>{t('settings.providers.custom.fields.protocols')}</FieldLabel>
             <SegmentedControl
               data-settings-search-action="Switch which runtime's endpoint, protocol and models are being edited"
@@ -2561,7 +2549,7 @@ export function ProviderConnectionDialog({
                 </>
               ) : t(TAB_META[activeTab].helpKey)}
             </span>
-          </div>}
+          </div>
 
           <div
             className="flex flex-col gap-4 rounded-xl p-4"
@@ -2589,12 +2577,13 @@ export function ProviderConnectionDialog({
                     {t('settings.providers.custom.runtimeFill.action')}
                   </Button>
                 )}
+                reserveFeedback
               >
                 {(control) => (
                   <SettingsTextInput
                     {...control}
+                    data-settings-search-action="Enter the base URL for this runtime draft"
                     surface="ivory"
-                    size="md"
                     value={displayedBaseUrl}
                     readOnly={fixedTemplateEndpoint}
                     onChange={(v) => {
@@ -2635,7 +2624,6 @@ export function ProviderConnectionDialog({
                       data-settings-search-action="Enter the API key of the current provider draft"
                       key={activeTab}
                       surface="ivory"
-                      size="md"
                       value={f.apiKey}
                       onChange={(v) => {
                         keyEditRevisionRef.current[activeTab] += 1;
@@ -2652,6 +2640,7 @@ export function ProviderConnectionDialog({
                         patch(activeTab, (x) => ({ ...x, apiKey: v }));
                       }}
                       placeholder={keyPlaceholder}
+                      mono
                       secret
                     />
                   )}
@@ -2792,6 +2781,17 @@ export function ProviderConnectionDialog({
                   </div>}
                 </div>
 
+            <button
+              type="button"
+              data-settings-search-action="Expand protocol, request header and media options for this runtime"
+              onClick={() => setShowAdvanced(open => !open)}
+              aria-expanded={showAdvanced}
+              aria-controls={showAdvanced ? fieldId('advanced-fields') : undefined}
+              className="flex min-h-8 items-center gap-1 self-start text-13 font-medium text-[var(--settings-section-title)] rounded-full focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+            >
+              <ChevronDown size={14} aria-hidden className={cn('transition-transform', showAdvanced && 'rotate-180')} />
+              {t('settings.providers.custom.advanced.label')}
+            </button>
             {showAdvanced && (
               <div id={fieldId('advanced-fields')} className="flex flex-col gap-4">
             {!templateBound && (
@@ -3282,6 +3282,7 @@ export function ProviderConnectionDialog({
           </Button>
           <Button
             ref={saveButtonRef}
+            data-settings-search-action="Save the custom provider connection and its configured runtimes"
             variant="primary"
             size="lg"
             loading={saving}

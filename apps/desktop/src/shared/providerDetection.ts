@@ -18,5 +18,7 @@ export interface DetectedProviderDraft {
   config: CustomProviderConfig;
   apiKey: string;
   keys?: Partial<Record<AgentKind, string>>;
+  piProtocolChosen?: boolean;
+  verifiedPiModels?: string[];
   catalog?: DetectionCatalog;
 }
