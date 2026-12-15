@@ -239,6 +239,17 @@ describe('Bot candidate recovery', () => {
     }
   });
 
+  it.each([true, false])('does not retry a Claude session sign-in mismatch (companion: %s)', bot => {
+    const h = harness(bot);
+    const signals = { reason: 'claude-session-login-mismatch', sdkError: 'invalid_request' };
+    expect(modelGroupFailureScope(signals)).toBeNull();
+    expect(h.isResumableTurnErrorCandidate(signals, h.item)).toBe(false);
+    expect(h.onResumableTurnError('s', signals, h.item)).toBeNull();
+    expect(h.guard).not.toHaveBeenCalled();
+    expect(h.fallback).not.toHaveBeenCalled();
+    expect(h.resume).not.toHaveBeenCalled();
+  });
+
   it.each([undefined, 'unknown'])('recovers a text-only session limit with SDK tag %s', async (sdkError) => {
     const signals = { sdkError, message: "You've hit your session limit · resets 9:30pm (Asia/Shanghai)" };
     const ordinary = harness(false);

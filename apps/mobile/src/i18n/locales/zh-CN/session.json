@@ -184,6 +184,8 @@
   },
   "common": {
     "modelHiddenReselect": "{{model}} 已关闭，请选择已开启的模型后再发送。",
+    "boundByokReselect": "所选模型或推理强度已不可用，请重新选择模型。",
+    "boundByokPluginSignIn": "请在运行此任务的电脑上打开 {{plugin}} 的插件设置，登录后重试。",
     "modelUnavailableReselect": "{{model}} 在这台电脑上已不可用，请重新选择模型后再发送。",
     "cancel": "取消",
     "stopRun": "停止",
@@ -818,6 +820,7 @@
     "upstreamStatusErrorWithProvider": "{{provider}} 服务返回异常（HTTP {{status}}），本次回复未完成。",
     "modelAccessDenied": "当前模型供应商账号无权访问此模型。请切换模型，或向供应商确认模型访问权限",
     "modelAccessDeniedWithProvider": "当前 {{provider}} 账号无权访问此模型。请切换模型，或确认模型访问权限",
+    "claudeSessionLoginMismatch": "当前登录无法继续这个 Claude Code 任务。请切回创建任务时的账号或 API 密钥，或新建任务。",
     "requestBudgetExceeded": "本次请求超出可用预算。请缩短请求，或选择预算更充足的模型后重试。",
     "providerQuotaExhausted": "模型供应商账户配额或余额不足，请检查供应商账户",
     "providerQuotaExhaustedWithProvider": "{{provider}} 账户配额或余额不足，请检查账户状态",
