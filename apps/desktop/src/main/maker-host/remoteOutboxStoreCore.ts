@@ -510,14 +510,14 @@ async function openAsyncOutbox(file: string) {
   if (noFollow) {
     const handle = await fsPromises.open(file, readFlags | noFollow);
     return {
-      stat: () => handle.stat({ bigint: true }),
+      statBigint: () => handle.stat({ bigint: true }),
       read: () => fsPromises.readFile(handle, 'utf8'),
       close: () => handle.close(),
     };
   }
   const fd = checkedOpen(file, readFlags);
   return {
-    stat: () => fs.fstatSync(fd, { bigint: true }),
+    statBigint: () => fs.fstatSync(fd, { bigint: true }),
     read: () => new Promise<string>((resolve, reject) => {
       fs.readFile(fd, 'utf8', (error, bytes) => error ? reject(error) : resolve(bytes));
     }),
@@ -548,10 +548,10 @@ export function bindOutboxFile(filePath: string) {
         if (!expected) return { expected, raw: emptyFile() };
         const handle = await openAsyncOutbox(file);
         try {
-          if (version(await handle.stat()) !== expected) changed();
+          if (version(await handle.statBigint()) !== expected) changed();
           const bytes = await handle.read();
           checkRoot();
-          if (version(fileAt(file)) !== expected || version(await handle.stat()) !== expected) changed();
+          if (version(fileAt(file)) !== expected || version(await handle.statBigint()) !== expected) changed();
           return { expected, raw: JSON.parse(bytes) as PersistedOutboxFile };
         } finally { await handle.close(); }
       } finally { pin.close(); }
