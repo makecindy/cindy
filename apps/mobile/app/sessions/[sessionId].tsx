@@ -61,7 +61,7 @@ import { useAdaptiveWindow, useAdaptiveWindowDimensions, PaneViewportProvider } 
 import { useSessionHeaderHeight } from '@/session/useSessionHeaderHeight';
 import { useDoubleTap } from '@/session/useDoubleTap';
 import { useSessionPaneLayout, useSessionSidebarWidthPreference } from '@/session/ResidentHomeList';
-import { nativeComposerAvailable } from '@/session/ComposerNativeInput';
+import { nativeComposerAvailable, nativeComposerEarlyEditsAvailable } from '@/session/ComposerNativeInput';
 import { getActiveMobileSessionRealm } from '@/config/env';
 import { FailedScheduleNotice } from '@/session/FailedScheduleNotice';
 import { shouldShowFailedScheduleNotice, type FailedScheduleRunSnapshot } from '@cindy/maker-shared/schedule-model';
@@ -544,8 +544,9 @@ import { useComposerHoldToTalk, type ComposerHoldToTalkOptions } from '@/session
 import { useVoiceDraftTapToStop } from '@/session/voiceDraftTapToStop';
 import { composerBottomContentPadding, composerGeometry } from '@/session/composerGeometry';
 import {
-  beginComposerDraftSend,
-  finishComposerDraftSend,
+  discardDetachedComposerSend,
+  persistComposerDraftBeforeDetach,
+  persistDetachedComposerSend,
   clearComposerDraft,
   flushComposerDraftWrites,
   readComposerDocumentDraft,
@@ -1501,6 +1502,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     ? remoteSessionRunStatus.terminalError.clientId : null;
   const taskUpdates = useSessionTaskUpdates(sessionId);
   const activeComposerDraftScopeKey = composerDraftScopeKey(sessionId, routeDraft);
+  const preservesTeammateDraftEdits = Platform.OS === 'ios' && readRouteParam(params.resourceKind) === 'bot'
+    && readRouteParam(params.resourceCollectionId) === 'teammates'
+    && !readRouteParam(params.resourceThreadRootSessionId) && !readRouteParam(params.resourceThreadRootClientId);
   const [composerDraftStateKey, setComposerDraftStateKey] = useState(activeComposerDraftScopeKey);
   const [composerDraftSource, setComposerDraftSource] = useState(() =>
     createComposerDraftSource(readImmediateComposerDraftScope(sessionId, routeDraft).document),
@@ -3782,7 +3786,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       ? Promise.resolve()
       : hydrateQuotes(sessionId);
 
-    void reconcileMobileOutboxDrafts(sessionId).then(() => Promise.all([
+    const recoveryDeviceId = preservesTeammateDraftEdits ? deviceId : undefined;
+    void reconcileMobileOutboxDrafts(sessionId, recoveryDeviceId, t('session.screen.operationFailed')).then(() => Promise.all([
       quoteHydration,
       readComposerDocumentDraft(sessionId),
       readComposerDraft(sessionId),
@@ -3826,6 +3831,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       if (cancelled || appliedRouteDraftRef.current !== key) return;
       const message = error instanceof Error ? error.message : String(error);
       const pendingHandoff = message.includes('COMPOSER_DRAFT_INVALID')
+        || message.includes('COMPOSER_DRAFT_RECOVERY_READ_FAILED')
         || message.includes('OUTBOX_STALE_WRITE')
         || message.includes('OUTBOX_OWNER_CHANGED');
       if (!pendingHandoff) {
@@ -3838,7 +3844,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       cancelled = true;
       void flushComposerDraftWrites(sessionId);
     };
-  }, [activeComposerDraftScopeKey, applyComposerDocument, routeDraft, sessionId]);
+  }, [activeComposerDraftScopeKey, applyComposerDocument, deviceId, preservesTeammateDraftEdits, routeDraft, sessionId, t]);
 
   useEffect(() => {
     if (!composerDraftHydrated || quotes.length === 0) return;
@@ -6438,9 +6444,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       { text: t('session.common.cancel'), style: 'cancel' },
       { text: t('session.common.delete'), style: 'destructive', onPress: () => {
         if (mobileDurableOutbox.getLocalSaves().includes(localSave) && localSave.error !== null) {
-          finishComposerDraftSend(sessionId, localSave.record.item.clientId);
-          mobileDurableOutbox.dismissLocalSave(localSave.record);
-          setError(null);
+          const owner = getMobileAuthOwner();
+          void discardDetachedComposerSend(sessionId, localSave.record.item.clientId, () => {
+            if (!isMobileAuthOwnerCurrent(owner) || owner.accountKey !== localSave.record.accountId) {
+              throw new Error('OUTBOX_OWNER_CHANGED');
+            }
+          }).then(() => {
+            mobileDurableOutbox.dismissLocalSave(localSave.record);
+            setError(null);
+          }).catch((error) => setError(formatRemoteError(error)));
         }
       } },
     ]);
@@ -7042,6 +7054,20 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
     let visibleDocument: ComposerDocument | undefined;
     const inputAtSend = composerInputRef.current;
+    const draftAtClick = inputAtSend?.captureDraftDetachForSend && composerDocumentRef.current;
+    const freezePlainTeammateDraft = draftAtClick && resourceRefAtSend?.collectionId === 'teammates' && Platform.OS === 'ios'
+      && !independent && !options.messageEditResend && !options.voiceDictation
+      && options.documentOverride === undefined && options.draftOverride === undefined
+      && !queueEditingRef.current && attachmentsRef.current.length === 0 && getPendingUploadCount() === 0
+      && (runtimeOptions?.planModeSupported === true || permissionModeOrAsk(currentSession?.permissionMode) !== 'plan')
+      && !hasPastePlaceholders() && !getPendingCompanionReplyQuote(pendingReplyScope)
+      && !voiceDictationMarks.has(voiceDictationScope())
+      && !readRouteParam(params.resourceThreadRootSessionId) && !readRouteParam(params.resourceThreadRootClientId)
+      && draftAtClick.nodes.every(node => node.type === 'text' && !node.slashCommand);
+    const plainTextAtClick = freezePlainTeammateDraft && draftAtClick ? composerDocumentProjectedText(draftAtClick).trim() : '';
+    const detachDraftAtClick = draftAtClick && plainTextAtClick && !plainTextAtClick.startsWith('/')
+      ? inputAtSend?.captureDraftDetachForSend?.(draftAtClick, clickedAt)
+      : undefined;
     if (!independent && options.documentOverride === undefined && options.draftOverride === undefined && !inputAtSend) {
       keepScreenForFeedback = true;
       Alert.alert(t('session.screen.operationFailed'), t('session.screen.inputSyncFailed'));
@@ -7055,7 +7081,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         accountId: ownerAtSend.accountKey, deviceId, item: { sessionId, clientId: reservedClientId },
       }, holdBackgroundConnection, beginBackgroundWork);
     }
-    if (!independent && options.documentOverride === undefined && options.draftOverride === undefined && inputAtSend?.flushDocument) {
+    if (detachDraftAtClick) {
+      visibleDocument = draftAtClick;
+    } else if (!independent && options.documentOverride === undefined && options.draftOverride === undefined && inputAtSend?.flushDocument) {
       const queueEditAtFlush = queueEditingRef.current;
       const flushScopeAlive = () => isMobileAuthOwnerCurrent(ownerAtSend)
         && outboxSessionAliveRef.current === sessionId && deviceIdRef.current === deviceId
@@ -7242,6 +7270,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       && !voiceDictationAtSend && !replyQuoteAtSend
       && !readRouteParam(params.resourceThreadRootSessionId) && !readRouteParam(params.resourceThreadRootClientId)
       && documentAtSend.nodes.every((node) => node.type === 'text');
+    const detachTeammateDraft = keepsTeammateComposerFocused
+      ? detachDraftAtClick ?? inputAtSend?.captureDraftDetachForSend?.(documentAtSend, clickedAt)
+        ?? (inputAtSend?.detachDraftForSend ? () => inputAtSend.detachDraftForSend!(documentAtSend) : undefined)
+      : undefined;
     if (keepsTeammateComposerFocused) setComposerVoiceHoldArmed(false);
     else if (!independent && !options.messageEditResend) collapseComposerAfterSend();
     if (!useDurableOutbox && finishHandoff) {
@@ -7489,11 +7521,22 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           if (keepsTeammateComposerFocused) {
             mobileDurableOutbox.showLocalSave(record);
             requestMessageListFollowLatest();
-            if (inputAtSend?.detachDraftForSend && !queueEditAtSendStart) {
-              beginComposerDraftSend(sessionId, item.clientId, documentBeforeSend);
-              detachedTeammateDraft = await inputAtSend.detachDraftForSend(documentBeforeSend).catch(() => false);
+            if (detachTeammateDraft) {
+              const guardDraft = () => {
+                if (!isMobileAuthOwnerCurrent(ownerAtSend)) throw new Error('OUTBOX_OWNER_CHANGED');
+              };
+              try {
+                await persistComposerDraftBeforeDetach(sessionId, documentBeforeSend, guardDraft);
+              } catch (error) {
+                mobileDurableOutbox.dismissLocalSave(record);
+                throw error;
+              }
+              if (!sendScopeStillAlive()) {
+                mobileDurableOutbox.dismissLocalSave(record);
+                return;
+              }
+              detachedTeammateDraft = await detachTeammateDraft().catch(() => false);
               if (!detachedTeammateDraft) {
-                if (isMobileAuthOwnerCurrent(ownerAtSend)) finishComposerDraftSend(sessionId, item.clientId);
                 mobileDurableOutbox.dismissLocalSave(record);
                 if (sendScopeStillAlive()) {
                   keepScreenForFeedback = true;
@@ -7504,6 +7547,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               record.draftHandoff = {
                 before: documentBeforeSend, after: documentAfterOptimisticClear, detached: true,
               };
+              try {
+                await persistDetachedComposerSend(record, guardDraft);
+              } catch (error) {
+                mobileDurableOutbox.noteLocalSaveFailure(record, formatRemoteError(error));
+                throw error;
+              }
               if (!sendScopeStillAlive() || !isMobileAuthOwnerCurrent(ownerAtSend)) {
                 if (isMobileAuthOwnerCurrent(ownerAtSend)) {
                   mobileDurableOutbox.noteLocalSaveFailure(record, t('session.screen.inputSyncFailed'));
@@ -14686,6 +14735,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 onDismissPromptRecommendation={dismissPromptRecommendation}
                 key={activeComposerDraftScopeKey}
                 source={composerDraftSource}
+                preserveEditsBeforeSendClear={preservesTeammateDraftEdits}
                 sessionId={sessionId}
                 composerInputRef={composerInputRef}
                 canUseComposer={canUseComposer}
@@ -15594,6 +15644,7 @@ interface SessionComposerControls {
   voiceButton: (style?: StyleProp<ViewStyle>) => ReactNode;
 }
 interface SessionComposerInputProps {
+  preserveEditsBeforeSendClear?: boolean;
   split: boolean;
   renderActivity?: (compact: boolean) => ReactNode;
   prDeviceId?: string;
@@ -15653,11 +15704,13 @@ function SessionComposerInput({
   dictationBlockedByVoiceCall = false,
   promptRecommendation,
   onDismissPromptRecommendation,
+  preserveEditsBeforeSendClear,
   source, sessionId, composerInputRef, canUseComposer, canStopComposer, canUseRemoteSessionControls, remoteUnavailableReason, voiceState, voiceStartPending, voiceCaretPlacementPending, voiceError, voiceSpeakerFiltered, canRetryVoice, retryVoiceRecording, composerVoiceHoldArmed, setComposerVoiceHoldArmed, modelSheetOpen, permissionSheetOpen, sending, queueBusy, nativeShellLayout, composerTouchLayout, keyboardState, attachmentError, visualFocusComposer, applyRichComposerChange, setComposerDraft, handleComposerInputPressIn, beginPastePlaceholders, failPastePlaceholders, resolvePastedSessionLinkLabel, openVoiceSettings,
   composerSendUnavailableReason, attachmentCount, pendingUploadCount,
   onPasteImages, onDragActiveChange, onInputTopLayout, composerPullThrough, renderControls, onHoldToTalkAction, onHoldToTalkActiveChange,
 }: SessionComposerInputProps) {
   const { document: composerDocument, draft } = useSyncExternalStore(source.subscribe, source.getSnapshot);
+  const usesNativeComposer = nativeComposerAvailable && (nativeComposerEarlyEditsAvailable || !preserveEditsBeforeSendClear);
   const { t, i18n: i18nInstance } = useTranslation();
   const voiceDraftTap = useVoiceDraftTapToStop(handleComposerInputPressIn);
   const { colors } = useTheme();
@@ -15861,7 +15914,7 @@ function SessionComposerInput({
     || composerResize.mode === 'manual'
     || (draft.length > 0
       && (draft.includes('\n') || composerEffectiveContentHeight > COMPOSER_INPUT_MULTILINE_CONTENT_THRESHOLD));
-  const collapsedDraftPreview = split && nativeComposerAvailable && !composerCardActive && composerInputIsMultiline
+  const collapsedDraftPreview = split && usesNativeComposer && !composerCardActive && composerInputIsMultiline
     && canUseComposer && !composerLayout.input.disabled && composerDocument.nodes.every(node => node.type === 'text')
     ? draft.trimStart().replace(/[\r\n]+/g, ' ') : undefined;
   const composerInputVisibleHeight = composerResize.visibleContentHeight;
@@ -15902,7 +15955,7 @@ function SessionComposerInput({
   }, []);
 
   const voiceDraftInsertionEnd = composerInputRef.current?.getSelection(draft).end ?? draft.length;
-  const renderComposerInputOverlay = () => voiceIsListening && nativeComposerAvailable ? (
+  const renderComposerInputOverlay = () => voiceIsListening && usesNativeComposer ? (
     <Pressable accessibilityLabel={t('session.common.voiceStopRecording')} accessibilityRole="button" onPress={voiceDraftTap.onPress} onTouchStart={voiceDraftTap.onTouchStart} onTouchMove={voiceDraftTap.onTouchMove} onTouchEnd={voiceDraftTap.onTouchEnd} onTouchCancel={voiceDraftTap.onTouchCancel} style={styles.voiceDraftOverlay} testID="session.voiceDraftOverlay" />
   ) : voiceIsListening ? (
     <Pressable
@@ -16102,13 +16155,14 @@ function SessionComposerInput({
                         inputElement={
                           <ComposerRichInput
                             ref={composerInputRef}
+                            preserveEditsBeforeSendClear={preserveEditsBeforeSendClear}
                             accessibilityHint={composerLayout.input.disabledReason ?? undefined}
                             accessibilityLabel={t('session.screen.composerPlaceholder')}
                             document={composerDocument}
                             editable={!composerLayout.input.disabled}
                             height={composerInputVisibleHeight}
                             animatedHeight={composerResize.contentHeight}
-                            hidden={!!collapsedDraftPreview || (voiceIsListening && !nativeComposerAvailable)}
+                            hidden={!!collapsedDraftPreview || (voiceIsListening && !usesNativeComposer)}
                             caretHidden={voiceIsListening || voiceCaretPlacementPending}
                             maxHeight={composerResize.inputMaxHeight}
                             opticalPadding={composerCardActive}

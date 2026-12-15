@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { DurableOutboxRecord } from '@/session/durableOutbox';
 
 const store = vi.hoisted(() => new Map<string, string>());
 
@@ -77,6 +78,54 @@ describe('composerDraftStore', () => {
     }));
 
     expect(await readComposerDocumentDraft('s1')).toEqual(textComposerDocument('message A\n\nmessage B'));
+  });
+
+  it('restores a detached failed send by its original ID and keeps the next editor draft separate after restart', async () => {
+    const drafts = await import('@/session/composerDraftStore');
+    const { emptyComposerDocument, textComposerDocument } = await import('@/session/composerDocument');
+    const before = textComposerDocument('message A');
+    const next = textComposerDocument('message B');
+    const record = {
+      accountId: 'account-a', deviceId: 'device-a',
+      item: { sessionId: 's1', clientId: 'send-a', text: 'message A' },
+      draftHandoff: { before, after: emptyComposerDocument(), detached: true },
+    } as DurableOutboxRecord;
+
+    await drafts.persistComposerDraftBeforeDetach('s1', before, () => {});
+    drafts.saveComposerDocumentDraft('s1', next);
+    await drafts.persistDetachedComposerSend(record, () => {});
+
+    vi.resetModules();
+    const restarted = await import('@/session/composerDraftStore');
+    expect(await restarted.readDetachedComposerSend('s1', 'account-b', 'device-a')).toBeUndefined();
+    expect(await restarted.readDetachedComposerSend('s1', 'account-a', 'device-b')).toBeUndefined();
+    expect(await restarted.readDetachedComposerSend('s1', 'account-a', 'device-a')).toEqual(record);
+    expect(await restarted.readComposerDocumentDraft('s1')).toEqual(next);
+    await restarted.reconcileCommittedComposerDraft('s1', record.draftHandoff!, () => {}, 'send-a');
+    expect(await restarted.readDetachedComposerSend('s1', 'account-a', 'device-a')).toBeUndefined();
+    expect(await restarted.readComposerDocumentDraft('s1')).toEqual(next);
+  });
+
+  it('propagates a recovery write failure and retains the last persisted and active drafts', async () => {
+    const drafts = await import('@/session/composerDraftStore');
+    const { emptyComposerDocument, textComposerDocument } = await import('@/session/composerDocument');
+    const storage = (await import('@react-native-async-storage/async-storage')).default;
+    const before = textComposerDocument('message A');
+    const next = textComposerDocument('message B');
+    const record = {
+      accountId: 'account-a', deviceId: 'device-a',
+      item: { sessionId: 's1', clientId: 'send-a', text: 'message A' },
+      draftHandoff: { before, after: emptyComposerDocument(), detached: true },
+    } as DurableOutboxRecord;
+
+    await drafts.persistComposerDraftBeforeDetach('s1', before, () => {});
+    drafts.saveComposerDocumentDraft('s1', next);
+    vi.mocked(storage.setItem).mockRejectedValueOnce(new Error('recovery storage unavailable'));
+    await expect(drafts.persistDetachedComposerSend(record, () => {})).rejects.toThrow('recovery storage unavailable');
+    expect(JSON.parse(store.get(drafts.__testing.documentStorageKeyForSession('s1'))!)).toEqual(before);
+    expect(drafts.readComposerDocumentDraftSync('s1')).toEqual(next);
+    await drafts.persistDetachedComposerSend(record, () => {});
+    expect(await drafts.readDetachedComposerSend('s1', 'account-a', 'device-a')).toEqual(record);
   });
 
   beforeEach(async () => {

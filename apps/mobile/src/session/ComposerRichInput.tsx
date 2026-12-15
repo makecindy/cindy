@@ -1,4 +1,4 @@
-import { ComposerNativeInput, nativeComposerAvailable } from './ComposerNativeInput';
+import { ComposerNativeInput, nativeComposerAvailable, nativeComposerEarlyEditsAvailable } from './ComposerNativeInput';
 import { forwardRef, useCallback, useEffect, useMemo, useRef } from 'react';
 import { Platform, StyleSheet } from 'react-native';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
@@ -33,6 +33,7 @@ import { Gesture, GestureDetector } from '@/platform/gestureHandler';
 export interface ComposerRichInputHandle {
   flushDocument?(isCurrent?: () => boolean): Promise<ComposerDocument>;
   detachDraftForSend?(expected: ComposerDocument): Promise<boolean>;
+  captureDraftDetachForSend?(expected: ComposerDocument, clickedAt: number): () => Promise<boolean>;
   getSelection(draft: string): ComposerSelection;
   rememberSelection(draft: string, selection: { start: number; end: number }): void;
   applyDocumentAndSetSelectionToEnd(document: ComposerDocument): void;
@@ -44,6 +45,7 @@ export interface ComposerRichInputHandle {
 }
 
 export interface ComposerRichInputProps {
+  preserveEditsBeforeSendClear?: boolean;
   accessibilityHint?: string;
   accessibilityLabel: string;
   document: ComposerDocument;
@@ -107,6 +109,7 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
     const localDocumentsRef = useRef(new WeakSet<ComposerDocument>());
     const projectedDraft = useMemo(() => composerDocumentProjectedText(document), [document]);
     const webDocumentRef = useRef({ document, draft: projectedDraft, id: 0 });
+    const editRevisionRef = useRef(0);
     const selectionRef = useRef<(ComposerSelection & { draft: string }) | null>(null);
     const pendingDocumentRef = useRef<{
       document: ComposerDocument;
@@ -204,6 +207,7 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
       rejectSnapshot();
       if (value !== webDocumentRef.current.document && selectionRef.current?.atomRange) selectionRef.current = null;
       const documentId = webDocumentRef.current.id + 1;
+      editRevisionRef.current = 0;
       webDocumentRef.current = { document: value, draft: composerDocumentProjectedText(value), id: documentId };
       if (!readyRef.current) {
         pendingDocumentRef.current = { document: value, focusAfter, caret };
@@ -244,6 +248,22 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
         flushDocument: (isCurrent) => requestSnapshot(
           requestId => inject(`window.cindyComposer.snapshot(${requestId});`), isCurrent,
         ),
+        captureDraftDetachForSend(expected, clickedAt) {
+          const { id } = webDocumentRef.current;
+          const revision = editRevisionRef.current;
+          return async () => {
+            if (webDocumentRef.current.id !== id) return false;
+            try {
+              await requestSnapshot(
+                requestId => inject(`window.cindyComposer.detachDraftAfterEdits(${requestId}, ${JSON.stringify(expected)}, ${id}, ${revision}, ${clickedAt});`),
+                undefined, true,
+              );
+              return true;
+            } catch {
+              return false;
+            }
+          };
+        },
         detachDraftForSend: async (expected) => {
           if (!composerDocumentsEqual(expected, webDocumentRef.current.document)) return false;
           try {
@@ -455,6 +475,17 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
           if (message.pendingPaste || message.documentId !== pending.documentId) { rejectSnapshot(); return; }
         }
         if ((message.documentId ?? 0) !== webDocumentRef.current.id) return;
+        if ('editRevision' in message && message.editRevision !== undefined) {
+          if (message.editRevision < editRevisionRef.current) {
+            if (pending) {
+              pendingSnapshotRef.current = null;
+              clearTimeout(pending.timer);
+              pending.resolve(webDocumentRef.current.document);
+            }
+            return;
+          }
+          editRevisionRef.current = message.editRevision;
+        }
         const next = parseStoredComposerDocument(message.document);
         if (!next) { if (pending) rejectSnapshot(); return; }
         const normalized = normalizeComposerDocument(next);
@@ -590,5 +621,6 @@ const styles = StyleSheet.create({
 });
 
 export const ComposerRichInput = forwardRef<ComposerRichInputHandle, ComposerRichInputProps>(function ComposerRichInput(props, ref) {
-  return nativeComposerAvailable ? <ComposerNativeInput {...props} ref={ref} /> : <ComposerWebInput {...props} ref={ref} />;
+  const useNative = nativeComposerAvailable && (nativeComposerEarlyEditsAvailable || !props.preserveEditsBeforeSendClear);
+  return useNative ? <ComposerNativeInput {...props} ref={ref} /> : <ComposerWebInput {...props} ref={ref} />;
 });

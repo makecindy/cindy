@@ -550,6 +550,14 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
     },
     getSnapshot: () => records,
     getLocalSaves: () => localSaves,
+    restoreLocalSave(record: DurableOutboxRecord, error: string): void {
+      const key = keyFor(record);
+      if (!isLoadableOutboxRecord(record, accountId, key)) throw new Error('COMPOSER_DRAFT_INVALID');
+      if (records.some((existing) => keyFor(existing) === key)
+        || localSaves.some((entry) => keyFor(entry.record) === key)) return;
+      localSaves = [...localSaves, { record, error }];
+      emit();
+    },
     showLocalSave(record: DurableOutboxRecord): void {
       assertOwner(record.accountId, generation);
       localSaves = [...localSaves, { record, error: null }];

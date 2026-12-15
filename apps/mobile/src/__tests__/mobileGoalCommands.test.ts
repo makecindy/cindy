@@ -152,7 +152,7 @@ function existingHarness(args = 'target') {
     attachmentPreviews: {}, incomingShareSlotOrder, buildOutboxItem, createOutboxClientId: () => 'ordinary-message',
     status: 'online', holdBackgroundConnection: () => noop, beginBackgroundWork: noop,
     isPendingPlainText, hasOutboxBackgroundSend: () => true, beginOutboxBackgroundSend: vi.fn(() => noop), mobileDebugLog: noop,
-    beginComposerDraftSend: vi.fn(), finishComposerDraftSend: vi.fn(),
+    persistComposerDraftBeforeDetach: vi.fn(async () => {}), persistDetachedComposerSend: vi.fn(async () => {}),
     mobileDurableOutbox: { add: vi.fn(async (_record: unknown) => {}), showLocalSave: vi.fn(), dismissLocalSave: vi.fn(), noteLocalSaveFailure: vi.fn(), getLocalSaves: () => [] }, rememberSentAttachmentPreviews: noop,
     releaseUploadedSources: noop, setMediaAssetAttachments: noop, setAttachmentPreviews: noop,
     composerAnnotationsRef: { current: null }, setAttachments: noop, setAttachmentError: noop,
@@ -458,7 +458,7 @@ describe('existing task /goal send boundary', () => {
     Object.assign(h.bindings.composerInputRef.current, { detachDraftForSend: undefined });
 
     await expect(h.run()).resolves.toBe(true);
-    expect(h.bindings.beginComposerDraftSend).not.toHaveBeenCalled();
+    expect(h.bindings.persistComposerDraftBeforeDetach).not.toHaveBeenCalled();
     expect(h.bindings.mobileDurableOutbox.add).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       item: expect.objectContaining({ text: 'older iOS build' }),
     }));
@@ -510,6 +510,51 @@ describe('existing task /goal send boundary', () => {
     await expect(h.run()).resolves.toBe(true);
     expect(h.bindings.mobileDurableOutbox.add.mock.calls.map(([record]) => (record as DurableOutboxRecord).item.text))
       .toEqual(['message A', 'message B']);
+  });
+
+  it('captures the iOS draft boundary before rebalance so edits before detachment belong to the next message', async () => {
+    const h = existingHarness();
+    h.bindings.Platform.OS = 'ios';
+    h.bindings.params = { resourceCollectionId: 'teammates', resourceKind: 'bot', resourceId: 'writer' };
+    const first = textComposerDocument('甲');
+    const next = textComposerDocument('你好');
+    h.bindings.composerDocumentRef.current = first;
+    const capture = vi.fn((expected: ReturnType<typeof textComposerDocument>) => {
+      expect(h.bindings.composerDocumentRef.current).toEqual(expected);
+      return async () => {
+        h.bindings.composerDocumentRef.current = expected === first ? next : emptyComposerDocument();
+        return true;
+      };
+    });
+    Object.assign(h.bindings.composerInputRef.current, { captureDraftDetachForSend: capture });
+    h.bindings.offerMobileSessionRebalance = vi.fn().mockImplementationOnce(async () => {
+      expect(capture).toHaveBeenCalledExactlyOnceWith(first, expect.any(Number));
+      h.bindings.composerDocumentRef.current = textComposerDocument('甲你好');
+    });
+
+    await expect(h.run()).resolves.toBe(true);
+    expect(h.bindings.composerDocumentRef.current).toEqual(next);
+    await expect(h.run()).resolves.toBe(true);
+    expect(h.bindings.mobileDurableOutbox.add.mock.calls.map(([record]) => (record as DurableOutboxRecord).item.text))
+      .toEqual(['甲', '你好']);
+  });
+
+  it('keeps the active draft when the recovery seed cannot be written', async () => {
+    const h = existingHarness();
+    h.bindings.Platform.OS = 'ios';
+    h.bindings.params = { resourceCollectionId: 'teammates', resourceKind: 'bot', resourceId: 'writer' };
+    const draft = textComposerDocument('message A');
+    h.bindings.composerDocumentRef.current = draft;
+    h.bindings.outboxDispatchBlockedNow = () => true;
+    Object.assign(h.bindings, { removeOutboxFiles: vi.fn(async () => {}) });
+    const detach = vi.fn();
+    Object.assign(h.bindings.composerInputRef.current, { detachDraftForSend: detach });
+    h.bindings.persistComposerDraftBeforeDetach.mockRejectedValueOnce(new Error('disk busy'));
+    await expect(h.run()).resolves.toBe(false);
+    expect(detach).not.toHaveBeenCalled();
+    expect(h.bindings.composerDocumentRef.current).toEqual(draft);
+    expect(h.bindings.mobileDurableOutbox.add).not.toHaveBeenCalled();
+    expect(h.bindings.setError).toHaveBeenCalledWith('Error: disk busy');
   });
 
   it.each(['message B', 'message A', ''])('keeps a failed first message separate from the next draft (%j)', async (nextText) => {

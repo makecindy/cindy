@@ -32,6 +32,10 @@ type NativeHandle = {
   blur(): Promise<void>;
   setDocument(document: Payload, offset: number, focus: boolean): Promise<void>;
   detachDraftForSend(text: string, expectedRevision: number): Promise<number | null>;
+  detachDraftAfterEdits(text: string, expectedRevision: number): Promise<{
+    document: unknown;
+    revision: number;
+  } | null>;
   insertNodes(
     nodes: Payload["nodes"],
     revision: number,
@@ -74,8 +78,10 @@ const nativeComposerModule = requireOptionalNativeModule<{
   available?: boolean;
   keyboardRecovery?: boolean;
   detachDraftForSend?: boolean;
+  detachDraftAfterEdits?: boolean;
 }>("CindyComposer");
 export const nativeComposerAvailable = !!nativeComposerModule;
+export const nativeComposerEarlyEditsAvailable = nativeComposerModule?.detachDraftAfterEdits === true;
 const nativeKeyboardRecoveryAvailable =
   nativeComposerModule?.keyboardRecovery === true;
 const NativeInput = nativeComposerAvailable
@@ -127,6 +133,26 @@ export const ComposerNativeInput = forwardRef<
     };
   }, []);
   useImperativeHandle(ref, () => ({
+    ...(nativeComposerEarlyEditsAvailable ? {
+      captureDraftDetachForSend(expected: ComposerDocument) {
+        const editor = native.current;
+        const expectedRevision = revision.current;
+        const text = composerDocumentProjectedText(expected);
+        return async () => {
+          const detached = await editor?.detachDraftAfterEdits(text, expectedRevision);
+          if (!detached) return false;
+          if (mounted.current && revision.current < detached.revision) {
+            const document = parseStoredComposerDocument(detached.document);
+            if (!document) return false;
+            rememberedSelection.current = null;
+            revision.current = detached.revision;
+            current.current = document;
+            onChangeDocumentRef.current(document);
+          }
+          return true;
+        };
+      },
+    } : {}),
     ...(nativeComposerModule?.detachDraftForSend === true ? {
       async detachDraftForSend(expected: ComposerDocument) {
         const acknowledged = await native.current?.detachDraftForSend(

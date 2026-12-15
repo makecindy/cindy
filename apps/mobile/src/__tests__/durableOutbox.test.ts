@@ -121,6 +121,19 @@ it('keeps a local write failure out of dispatch and retries the original ID once
   expect(setItem).toHaveBeenCalledTimes(2);
 });
 
+it('does not re-create a failed recovery bubble once its original ID is in the durable ledger', async () => {
+  const { store, storage } = await setup();
+  const recovery = message();
+  store.restoreLocalSave(recovery, 'restored failure');
+  store.restoreLocalSave({ ...recovery }, 'restored failure');
+  expect(store.getLocalSaves()).toHaveLength(1);
+  await store.retryLocalSave(store.getLocalSaves()[0]!);
+  const { store: restarted } = await setup(storage);
+  restarted.restoreLocalSave({ ...recovery }, 'stale recovery');
+  expect(restarted.getLocalSaves()).toEqual([]);
+  expect(restarted.getSnapshot().map(({ item }) => item.clientId)).toEqual([recovery.item.clientId]);
+});
+
 describe('cancelled worktree draft recovery across restarts', () => {
   it('retains one durable record and its attachments while successive retries rotate remote IDs', async () => {
     const storage = disk();
@@ -506,6 +519,65 @@ it('stops at a known refusal and does not dispatch the next message', async () =
   expect(store.getSnapshot()[1].state).toBe('queued');
   expect(deps.history).not.toHaveBeenCalled();
   expect(deps.enqueue.mock.calls.map(([r]) => r.item.clientId)).toEqual(['id-1']);
+});
+
+it('retries two durable delivery refusals in order and reconciles both lost retry replies without another enqueue', async () => {
+  const { store, storage, deps } = await setup();
+  const first = message('first');
+  const second = { ...message('second'), createdAt: 2 };
+  first.item.text = '甲';
+  second.item.text = '你好';
+  await store.add(first);
+  await store.add(second);
+  const reloaded = createDurableOutbox(storage);
+  await reloaded.activate('alice');
+  expect(reloaded.getSnapshot().map(({ item }) => [item.clientId, item.text]))
+    .toEqual([['first', '甲'], ['second', '你好']]);
+
+  const refused = new Error('receiver refused before enqueue');
+  const attempted = new Set<string>();
+  const received: Array<[string, string]> = [];
+  const wasReceived = (clientId: string) => received.some(([id]) => id === clientId);
+  deps.enqueue.mockImplementation(async ({ item }) => {
+    if (!attempted.has(item.clientId)) {
+      attempted.add(item.clientId);
+      throw refused;
+    }
+    received.push([item.clientId, item.text]);
+    throw new DeviceLinkError('INVOKE_TIMEOUT', 'receiver committed but the reply was lost');
+  });
+  deps.projection.mockImplementation(async ({ item }) => ({
+    ...projection(item.clientId, wasReceived(item.clientId) ? 'accepted' : 'unknown'),
+    sessionId: item.sessionId,
+  }));
+  const runner = createDurableOutboxDelivery({
+    ...deps, store: reloaded, isEnqueueRefusal: error => error === refused,
+    history: async ({ item }) => wasReceived(item.clientId),
+  });
+
+  await runner.run();
+  expect(reloaded.getSnapshot().map(({ state }) => state)).toEqual(['failed', 'queued']);
+  expect(received).toEqual([]);
+  await reloaded.update(reloaded.getSnapshot()[0]!, { state: 'queued', error: undefined });
+  runner.wake();
+  await runner.run();
+  runner.wake();
+  await runner.run();
+  runner.wake();
+  await runner.run();
+  expect(received).toEqual([['first', '甲']]);
+  const failedSecond = reloaded.getSnapshot().find(({ item }) => item.clientId === 'second')!;
+  expect(failedSecond).toMatchObject({ state: 'failed', item: second.item });
+
+  await reloaded.update(failedSecond, { state: 'queued', error: undefined });
+  runner.wake();
+  await runner.run();
+  runner.wake();
+  await runner.run();
+  expect(reloaded.getSnapshot().every(({ state }) => state === 'host-owned')).toBe(true);
+  expect(received).toEqual([['first', '甲'], ['second', '你好']]);
+  expect(deps.enqueue.mock.calls.map(([{ item }]) => item.clientId))
+    .toEqual(['first', 'first', 'second', 'second']);
 });
 
 it.each([false, true])('stops a delayed enqueue after archive (first request already written: %s)', async written => {

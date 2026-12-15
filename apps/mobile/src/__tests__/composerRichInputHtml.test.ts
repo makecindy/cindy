@@ -96,7 +96,7 @@ it.each([false, true])('stops dictation only on a tap of the overlay, not when a
     onTouchCancel: () => tracker.touchEnd(),
     onPress: () => tracker.press(),
   };
-  const bindings = { React, voiceIsListening: true, nativeComposerAvailable, Pressable: 'Pressable', ScrollView: 'ScrollView', View: 'View', Text: 'Text', VoiceMicWaveCaret: 'Caret',
+  const bindings = { React, voiceIsListening: true, usesNativeComposer: nativeComposerAvailable, Pressable: 'Pressable', ScrollView: 'ScrollView', View: 'View', Text: 'Text', VoiceMicWaveCaret: 'Caret',
     t: (key: string) => key, styles: {}, voiceDraftTap, voiceDraftScrollRef: {}, voiceDraftCaretFrame: { top: 0 },
     composerCardActive: true, composerInputScrollEnabled: false, voiceDraftShowsListeningPrompt: true, colors: { textPrimary: '#000' }, composerLayout: { input: { placeholder: 'Listening' } } };
   const overlay = pageCallback('renderComposerInputOverlay', bindings)();
@@ -215,11 +215,13 @@ describe('mobile composer rich input HTML', () => {
       runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/i)![1], {
         window, document: window.document, Node: window.Node,
         ResizeObserver: class { observe() {} },
+        setTimeout: (callback: () => void, delay: number) => { if (delay === 0) callback(); },
       });
       const composer = (window as unknown as { cindyComposer: {
         applyDocument(value: unknown, focus: boolean, caret: unknown, id: number): void;
         snapshot(id: number): void;
         detachDraftForSend(id: number, expected: unknown): void;
+        detachDraftAfterEdits(id: number, expected: unknown, documentId: number, revision: number, clickedAt: number): void;
       } }).cindyComposer;
       const root = window.document.getElementById('editor')!;
       const draft = { version: 1, nodes: [
@@ -296,6 +298,34 @@ describe('mobile composer rich input HTML', () => {
       composer.detachDraftForSend(44, replacement);
       expect(messages.at(-1)).toMatchObject({ requestId: 44, pendingPaste: false,
         document: textComposerDocument('') });
+      composer.applyDocument(first, true, null, 10);
+      const clickedAt = Date.now();
+      const node = root.firstChild!;
+      select(node, 'message A'.length);
+      root.dispatchEvent(new window.InputEvent('beforeinput', { inputType: 'insertText' }));
+      node.nodeValue = (node.nodeValue ?? '') + 'message B';
+      root.dispatchEvent(new window.InputEvent('input', { inputType: 'insertText' }));
+      composer.detachDraftAfterEdits(45, first, 10, 0, clickedAt);
+      expect(messages.at(-1)).toMatchObject({ requestId: 45, pendingPaste: false, document: replacement });
+
+      const chinese = textComposerDocument('甲');
+      composer.applyDocument(chinese, true, null, 11);
+      const composingNode = root.firstChild!;
+      select(composingNode, 1);
+      root.dispatchEvent(new window.Event('compositionstart'));
+      root.dispatchEvent(new window.InputEvent('beforeinput', { inputType: 'insertCompositionText' }));
+      composingNode.nodeValue = '甲nihao';
+      root.dispatchEvent(new window.InputEvent('input', { inputType: 'insertCompositionText' }));
+      composer.detachDraftAfterEdits(46, chinese, 11, 0, clickedAt);
+      expect(root.textContent).toBe('甲nihao');
+      select(composingNode, 1, composingNode, 6);
+      root.dispatchEvent(new window.InputEvent('beforeinput', { inputType: 'insertCompositionText' }));
+      composingNode.nodeValue = '甲你好';
+      root.dispatchEvent(new window.InputEvent('input', { inputType: 'insertCompositionText' }));
+      root.dispatchEvent(new window.Event('compositionend'));
+      expect(messages).toContainEqual(expect.objectContaining({
+        requestId: 46, pendingPaste: false, document: textComposerDocument('你好'),
+      }));
     } finally {
       window.close();
       frame.remove();
@@ -635,7 +665,7 @@ describe('mobile composer rich input HTML', () => {
     listeners.get('compositionstart')?.();
     children[0].nodeValue = '자동완성 껐';
     windowStub.cindyComposer?.snapshot(77);
-    expect(messages.at(-1)).toEqual({ type: 'snapshot', requestId: 77, documentId: 0,
+    expect(messages.at(-1)).toMatchObject({ type: 'snapshot', requestId: 77, documentId: 0,
       document: textComposerDocument('자동완성 껐'), pendingPaste: false });
     expect(children[0].nodeValue).toBe('자동완성 껐');
     children[0].nodeValue = '자동완성 껐는데';

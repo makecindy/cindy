@@ -14,7 +14,7 @@ import { buildAttachmentOssRef } from './attachmentOssRef';
 import { outboxItemAttachments, type MobileOutboxItem } from "./sessionOutbox";
 import { discardMobileUploadedAttachment } from "./mobileAttachmentUpload";
 import type { RemoteSerializedAttachment } from "./types";
-import { reconcileCommittedComposerDraft } from './composerDraftStore';
+import { readDetachedComposerSend, reconcileCommittedComposerDraft } from './composerDraftStore';
 import { withAsyncStorageFullRecovery } from './asyncStorageFull';
 import { migrateLegacySessionMessageCache } from './mobileSessionMessageCache';
 import { cancelledCreationDraft } from './cancelledCreationDraft';
@@ -70,12 +70,19 @@ export async function persistCancelledCreationDraft(record: { sessionId: string;
   }
   guard();
 }
-export async function reconcileMobileOutboxDrafts(sessionId: string): Promise<void> {
+export async function reconcileMobileOutboxDrafts(sessionId: string, deviceId: string | null | undefined, recoveryError: string): Promise<void> {
   const owner = getMobileAuthOwner();
+  const guard = () => {
+    if (!isMobileAuthOwnerCurrent(owner)) throw new Error('OUTBOX_OWNER_CHANGED');
+  };
   if (!owner.accountKey) return;
   await mobileDurableOutbox.activate(owner.accountKey);
-  if (!isMobileAuthOwnerCurrent(owner)) throw new Error('OUTBOX_OWNER_CHANGED');
+  guard();
   await mobileDurableOutbox.reconcileDrafts(sessionId);
+  if (!deviceId) return;
+  const recovery = await readDetachedComposerSend(sessionId, owner.accountKey, deviceId, guard);
+  guard();
+  if (recovery) mobileDurableOutbox.restoreLocalSave(recovery, recoveryError);
 }
 
 export async function cancelSideChatOutboxRecords(sessionId: string, deviceId: string): Promise<void> {
