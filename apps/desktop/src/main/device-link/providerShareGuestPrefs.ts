@@ -33,7 +33,7 @@ let writes: Promise<void> = Promise.resolve();
 let pendingWrites = 0;
 let generation = 0;
 const pendingSettings = new Set<PendingSetting>();
-const revokedShares = new Map<string | null, Map<string, symbol>>();
+const revokedShares = new Map<string, Map<string, symbol>>();
 
 export function configureProviderShareGuestPrefs(options: { resolvePath: (() => string) | null }): void {
   resolvePath = options.resolvePath;
@@ -57,7 +57,9 @@ function currentFile(quiet = false): string | null {
 function parse(raw: string): Map<string, GuestPrefRecord> {
   const shares = new Map<string, GuestPrefRecord>();
   const parsed = JSON.parse(raw) as Partial<StoredPrefs> | null;
-  if (!parsed || parsed.version !== 1 || !parsed.shares || typeof parsed.shares !== 'object') return shares;
+  if (!parsed || parsed.version !== 1 || !parsed.shares || typeof parsed.shares !== 'object' || Array.isArray(parsed.shares)) {
+    throw new Error('Invalid provider share preferences');
+  }
   for (const [shareId, value] of Object.entries(parsed.shares as Record<string, unknown>)) {
     if (!SHARE_ID.test(shareId) || !value || typeof value !== 'object') continue;
     const record = value as Partial<GuestPrefRecord>;
@@ -67,18 +69,24 @@ function parse(raw: string): Map<string, GuestPrefRecord> {
   return shares;
 }
 
+function readFileStrict(file: string): Map<string, GuestPrefRecord> {
+  try {
+    return parse(fs.readFileSync(file, 'utf8'));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    return new Map();
+  }
+}
+
 function readFile(file: string | null, quiet = false): Map<string, GuestPrefRecord> {
-  let shares = new Map<string, GuestPrefRecord>();
   if (file) {
     try {
-      shares = parse(fs.readFileSync(file, 'utf8'));
+      return readFileStrict(file);
     } catch (error) {
-      if (!quiet && (error as NodeJS.ErrnoException).code !== 'ENOENT') {
-        log.warn('guest prefs unreadable; treating as none', { error: error instanceof Error ? error.message : String(error) });
-      }
+      if (!quiet) log.warn('guest prefs unreadable; treating as none', { error: error instanceof Error ? error.message : String(error) });
     }
   }
-  return shares;
+  return new Map();
 }
 
 function load(file = currentFile(), quiet = false): Map<string, GuestPrefRecord> {
@@ -98,7 +106,7 @@ function persist(file: string | null, update: (shares: Map<string, GuestPrefReco
     assertCurrent();
     const commit = async () => {
       assertCurrent();
-      const shares = new Map(file ? readFile(file) : load(file));
+      const shares = file ? readFileStrict(file) : new Map(load(file));
       if (update(shares) && file) {
         await writeFile(file, { version: 1, shares: Object.fromEntries(shares) }, assertCurrent);
       }
@@ -134,7 +142,7 @@ async function writeFile(file: string, snapshot: StoredPrefs, assertCurrent: () 
 export function isProviderShareCredentialConsentSkipped(shareId: string, mode?: 'quiet' | 'diagnostic'): boolean {
   const quiet = mode !== undefined;
   const file = currentFile(quiet);
-  if (revokedShares.get(file)?.has(shareId) || (quiet && !file)) return false;
+  if (file ? revokedShares.get(file)?.has(shareId) : quiet) return false;
   const shares = mode === 'diagnostic'
     ? (cache?.file === file ? cache.shares : readFile(file, true))
     : load(file, quiet);
@@ -154,13 +162,13 @@ export async function setProviderShareCredentialConsent(shareId: string, region:
       shares.set(shareId, { region, skipCredentialConsent: true });
       return true;
     });
-    if (!setting.cancelled) revokedShares.get(file)?.delete(shareId);
+    if (file && !setting.cancelled) revokedShares.get(file)?.delete(shareId);
   } finally {
     pendingSettings.delete(setting);
   }
 }
 
-function removePrefs(file: string | null, shareIds: ReadonlySet<string>): Promise<void> {
+function removePrefs(file: string, shareIds: ReadonlySet<string>): Promise<void> {
   const revoked = revokedShares.get(file) ?? new Map();
   revokedShares.set(file, revoked);
   const removal = Symbol();
@@ -182,18 +190,16 @@ function removePrefs(file: string | null, shareIds: ReadonlySet<string>): Promis
   });
 }
 
-export function captureProviderShareGuestPrefsRemoval(shareId: string): () => Promise<void> {
-  const file = currentFile();
-  return () => removePrefs(file, new Set([shareId]));
-}
-
 export function forgetProviderShareGuestPrefs(shareId: string): Promise<void> {
-  return captureProviderShareGuestPrefsRemoval(shareId)();
+  const file = currentFile();
+  if (!file) return Promise.reject(new Error('Provider share preferences path is unavailable'));
+  return removePrefs(file, new Set([shareId]));
 }
 
 export function retryProviderShareGuestPrefsRemovals(): Promise<void> | void {
   if (pendingWrites > 0) return;
   const file = currentFile();
+  if (!file) return;
   const retry = new Set(revokedShares.get(file)?.keys());
   if (retry.size > 0) return removePrefs(file, retry).catch(() => undefined);
 }

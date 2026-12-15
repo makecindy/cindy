@@ -38,7 +38,7 @@ import {
   startProviderShareCrossRegion,
   stopProviderShareCrossRegion,
 } from './providerShareCrossRegion.js';
-import { captureProviderShareGuestPrefsRemoval, isProviderShareCredentialConsentSkipped, retryProviderShareGuestPrefsRemovals } from './providerShareGuestPrefs.js';
+import { forgetProviderShareGuestPrefs, isProviderShareCredentialConsentSkipped, retryProviderShareGuestPrefsRemovals } from './providerShareGuestPrefs.js';
 import { setProviderShareCredentialConsentFromIpc } from './providerShareGuestPrefsIpc.js';
 import { invalidateProviderMetadataContinuity } from './providerMetadataContinuity.js';
 import { resetStandbyCatalogBackoff } from './providerShareAvailabilityBackoff.js';
@@ -268,19 +268,29 @@ export async function leaveProviderShare(memberId: string): Promise<void> {
   const rt = guest.requireSession();
   let shareId = rt.shareOfMember(memberId);
   if (!shareId) {
-    await Promise.all([refreshReceivedSharesAfterCurrent('leave-lookup'), waitForCrossRegionReceived()]);
+    await refreshReceivedSharesAfterCurrent('leave-lookup');
     if (!rt.current()) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Account changed');
     shareId = rt.shareOfMember(memberId);
+  }
+  if (!shareId) {
+    const crossReady = await waitForCrossRegionReceived();
+    if (!rt.current()) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Account changed');
+    shareId = rt.shareOfMember(memberId);
+    if (!shareId && !crossReady) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Provider sharing is not ready');
     if (!shareId) throwIpcError('NOT_FOUND', 'Could not verify which provider share to leave');
   }
   const departedShareId = shareId;
-  const forgetPrefs = captureProviderShareGuestPrefsRemoval(departedShareId);
-  let forgetting: Promise<void> | undefined;
+  try {
+    await forgetProviderShareGuestPrefs(departedShareId);
+  } catch {
+    throwIpcError('INTERNAL', 'Failed to save provider share credential consent');
+  }
+  if (!rt.current()) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Account changed');
+  let left = false;
   const noteLeft = () => {
-    if (forgetting) return;
+    if (left) return;
+    left = true;
     rt.noteLeft(departedShareId, memberId);
-    forgetting = forgetPrefs();
-    void forgetting.catch(() => undefined);
   };
   const crossRegion = await crossRegionLeave(memberId, noteLeft);
   let refreshed: Promise<void> | undefined;
@@ -294,5 +304,5 @@ export async function leaveProviderShare(memberId: string): Promise<void> {
       refreshed = refreshReceivedShares('left');
     }
   } else noteLeft();
-  await Promise.all([forgetting, changed, refreshed]);
+  await Promise.all([changed, refreshed]);
 }
