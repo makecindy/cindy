@@ -128,7 +128,8 @@ describe('clearing what the cloud kept', () => {
 let runtime: CompanionCloudRuntime | undefined;
 afterEach(() => { runtime?.dispose(); runtime = undefined; vi.useRealTimers(); });
 
-function setup(options: { home?: string | null; sync?: CompanionCloudSyncSetting; handler?: ApiHandler; retireLocalCopy?: CompanionCloudHost['retireLocalCopy'];
+function setup(options: { home?: string | null; sync?: CompanionCloudSyncSetting; installationId?: string; handler?: ApiHandler;
+  retireLocalCopy?: CompanionCloudHost['retireLocalCopy'];
   patch?: (body: unknown) => unknown; storeEnabled?: () => boolean; backgroundCheck?: () => void; backgroundIdentityGate?: (route: string) => void;
   writeCloudSync?: CompanionCloudHost['writeCloudSync'];
   rows?: Array<{ id: string; createdAt: number }> } = {}) {
@@ -161,6 +162,7 @@ function setup(options: { home?: string | null; sync?: CompanionCloudSyncSetting
     deliverToCanonical: async () => ({ ok: true }),
     materializer: fakeLocal().host, listDevices: async () => [],
     writeCloudSync, ...(options.retireLocalCopy ? { retireLocalCopy: options.retireLocalCopy } : {}),
+    ...(options.installationId ? { installationId: () => options.installationId! } : {}),
   };
   const refresh = vi.fn(async () => undefined);
   runtime = startCompanionCloud({ api, host, endpoint: 'https://chat', humanActorId: 'human', selfDeviceId: 'desk', current: () => true,
@@ -450,5 +452,22 @@ describe('turning a companion\'s cloud sync off and on', () => {
     if (actorMissing) t.actors.length = 0;
     expect(await t.runtime.setCloudSync('bot_mia', true)).toEqual({ ok: false, code: 'BUSY' });
     expect(t.writeCloudSync).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('leaves a companion owned by another installation on this device untouched (clear = %s)', async clearCloud => {
+    const t = setup({
+      sync: { off: false, since: 5 },
+      installationId: 'install-a',
+      handler: (route, method) => {
+        if (route === '/preferences' && method === 'GET') {
+          return [{ key: COMPANION_INSTALL_KEY, value: { installationId: 'install-b', deviceId: 'desk' }, revision: 1 }];
+        }
+        throw new Error(`unexpected ${method} ${route}`);
+      },
+    });
+    expect(await t.runtime.setCloudSync('bot_mia', false, { clearCloud })).toEqual({ ok: false, code: 'HOME_CONFLICT', homeDeviceId: 'desk' });
+    expect(t.order.filter(step => step.startsWith('PATCH'))).toEqual([]);
+    expect(t.calls.filter(call => call.method !== 'GET')).toEqual([]);
+    expect(t.sync()).toEqual({ off: false, since: 5 });
   });
 });
