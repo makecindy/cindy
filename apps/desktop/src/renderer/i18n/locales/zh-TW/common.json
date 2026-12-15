@@ -27962,6 +27962,8 @@
     "useExistingFolder": "使用現有資料夾",
     "createNamedFolder": "新增 {{name}}",
     "checkLocationFailed": "無法檢查目標位置，請重試。",
+    "chooseImportParent": "選擇上層目錄",
+    "thisImport": "本次匯入指定",
     "automaticMain": "預計位置。若資料夾已存在，Cindy 會在名稱後依序加上 -2、-3 等編號。",
     "source_local": "本機資料夾",
     "sourceShort_local": "本機資料夾",
