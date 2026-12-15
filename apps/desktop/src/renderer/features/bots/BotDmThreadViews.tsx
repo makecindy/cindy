@@ -66,9 +66,10 @@ export type BotDmThreadPanelState =
   | { kind: 'ready'; sessionId: string }
   | { kind: 'failed'; message: string };
 
-export function BotDmThreadPanel({ bot, rootSessionId, rootClientId, state, mentions, lastAssistantAt, replyCount, onRetry, onClose, resize, embedded = false, visible = true }: {
+export function BotDmThreadPanel({ bot, rootSessionId, sidebarSessionId = rootSessionId, rootClientId, state, mentions, lastAssistantAt, replyCount, onRetry, onClose, resize, embedded = false, visible = true }: {
   bot: BotChatIdentity;
   rootSessionId: string;
+  sidebarSessionId?: string;
   rootClientId: string;
   state: BotDmThreadPanelState;
   mentions: readonly ComposerBotMention[];
@@ -161,7 +162,7 @@ export function BotDmThreadPanel({ bot, rootSessionId, rootClientId, state, ment
             focusComposerOnOpen={visible}
             viewVisible={visible}
             navigationMode="sidebar-embedded"
-            sidebarTargetSessionId={rootSessionId}
+            sidebarTargetSessionId={sidebarSessionId}
             botIdentity={{ ...bot, sessionId: state.sessionId }}
             botMentions={mentions}
           />

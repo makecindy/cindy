@@ -2,13 +2,14 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
-import { act, createElement, Fragment, useState } from 'react';
+import { act, createElement, Fragment, useMemo, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { useHostManagedSession } from '@/session/hostManagedSession';
 import type { RemoteResource } from '@cindy/device-link';
 
 const h = vi.hoisted(() => ({
+  desktopTopics: [] as string[],
   sheetClosed: undefined as (() => void) | undefined,
   glance: {} as any, profile: {} as any, push: vi.fn(), dismiss: vi.fn(), returnHome: vi.fn(), screenOptions: [] as Array<Record<string, unknown>>,
   auth: { accountGeneration: 1, user: null },
@@ -39,11 +40,11 @@ vi.mock('lucide-react-native', () => ({ ChevronLeft: () => null, Settings2: () =
 vi.mock('@/session/HomeHeaderGlassButton', () => ({ HomeHeaderGlassButton: ({ onPress, testID, children, disabled }: any) =>
   createElement('button', { onClick: onPress, disabled, 'data-testid': testID }, children) }));
 vi.mock('@/session/CompanionPresenceRing', () => ({ CompanionPresenceRing: ({ active }: any) => active ? createElement('i', { 'data-testid': 'ring' }) : null }));
-vi.mock('@/session/useRemoteCompanionQuery', () => ({ useRemoteCompanionQuery: (_device: string, channel: string, args: string[]) => {
+vi.mock('@/session/useRemoteCompanionQuery', () => ({ useRemoteCompanionQuery: (_device: string, channel: string, args: string[], options?: { refreshKey?: number }) => {
   const topic = (id: string, rootSessionId: string) => ({ id, role: 'thread', status: 'active',
     threadRoot: { rootSessionId, rootClientId: 'same-message' } });
-  const sessions = args[0] === 'bot' ? [topic('trip', 'previous'), topic('current', 's1'),
-    { ...topic('archived', 'previous'), status: 'archived' }] : [topic('unrelated', 's1')];
+  const sessions = useMemo(() => args[0] === 'bot' ? [topic('trip', 'previous'), topic('current', 's1'), ...h.desktopTopics.map(id => topic(id, 's1')),
+    { ...topic('archived', 'previous'), status: 'archived' }] : [topic('unrelated', 's1')], [_device, args[0], options?.refreshKey]);
   return { online: true, value: channel === 'local-db:bots:get'
     ? { dmThreadsSupported: true, canonicalSessionId: 's1', sessions }
     : { id: args[0], source: 'bot', status: 'active', title: args[0] } };
@@ -72,6 +73,7 @@ let root: Root; let host: HTMLDivElement;
 const resource = { ref: { kind: 'bot', collectionId: 'bots', id: 'bot' }, display: { title: 'Cindy' } } as RemoteResource;
 const button = (id: string) => host.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!;
 beforeEach(() => {
+  h.desktopTopics = [];
   h.barEdge = 'none'; vi.clearAllMocks(); h.auth.accountGeneration = 1; h.profile = {}; h.glance = {}; h.screenOptions = [];
   h.cloud = { supported: false, actors: [] }; h.homeSheet = {};
   host = document.createElement('div'); root = createRoot(host);
@@ -94,6 +96,16 @@ it('hosts the companion identity and actions in the system bar while keeping the
   expect(h.profile.visible).toBe(true);
   await act(async () => button('companion.back').click());
   expect(onBack).toHaveBeenCalledOnce();
+});
+
+it('refreshes topic membership when reopening the index in the same focused chat', async () => {
+  await act(async () => root.render(<CompanionHeader topicsEnabled sessionId="s1" resource={resource}
+    deviceId="pc" deviceName="PC" online onBack={() => {}} onSearch={() => {}} />));
+  await act(async () => button('companion.threadsButton').click());
+  await act(async () => [...host.querySelectorAll('button')].find(row => row.textContent === 'trip')!.click());
+  h.desktopTopics.push('created-on-desktop');
+  await act(async () => button('companion.threadsButton').click());
+  expect([...host.querySelectorAll('button')].map(row => row.textContent)).toContain('created-on-desktop');
 });
 
 it.each(['resume', 'device', 'companion', 'account'])('selects a historical topic across main chats and fences dismissal (%s)', async change => {

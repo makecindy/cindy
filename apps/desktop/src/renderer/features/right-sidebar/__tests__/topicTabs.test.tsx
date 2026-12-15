@@ -42,12 +42,13 @@ vi.mock('@/features/bots/botDmThreads', async (importOriginal) => ({
 vi.mock('@/features/cc-agent/CCAgentSessionView', async () => {
   const { useTaskInfoWorktree } = await import('@/features/cc-agent/sidebar/sessionWorktreeInfo');
   return {
-    CCAgentSessionView: ({ sessionIdProp, messageStreamHeader }: {
+    CCAgentSessionView: ({ sessionIdProp, messageStreamHeader, sidebarTargetSessionId }: {
       sessionIdProp: string;
+      sidebarTargetSessionId?: string;
       messageStreamHeader: import('react').ReactNode;
     }) => {
       useTaskInfoWorktree({ id: sessionIdProp, workingDir: null }, true, { observeTelemetry: true });
-      return <>{messageStreamHeader}<textarea aria-label="Topic reply" /></>;
+      return <>{messageStreamHeader}<textarea data-sidebar-target={sidebarTargetSessionId} aria-label="Topic reply" /></>;
     },
   };
 });
@@ -602,6 +603,7 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
     await act(async () => pending.resolve([{ id: 'm1', clientId: 'same-opening', role: 'user', content: 'original after restore',
       createdAt: '2026-12-13T12:00:00Z' }]));
     expect(await screen.findByText('original after restore')).toBeTruthy();
+    expect(screen.getByLabelText('Topic reply').getAttribute('data-sidebar-target')).toBe('current');
   });
 
   it('distinguishes identical message IDs from two main chats inside the current sidebar', async () => {

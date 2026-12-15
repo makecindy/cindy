@@ -49,8 +49,9 @@ function CompanionHeaderContent({ nativeHeader, topicsEnabled = false, resource,
   const homed = Boolean(
     cloud.supported && cloud.actors.some(actor => actor.kind === 'bot' && actor.externalId === resource.ref.id && actor.homeDeviceId === deviceId),
   );
+  const [topicsRevision, refreshTopics] = useState(0);
   const profileQuery = useRemoteCompanionQuery<{ dmThreadsSupported?: boolean; canonicalSessionId?: string; sessions?: ProfileSession[] }>(
-    deviceId, 'local-db:bots:get', [resource.ref.id], { enabled: topicsEnabled });
+    deviceId, 'local-db:bots:get', [resource.ref.id], { enabled: topicsEnabled, refreshKey: topicsRevision });
   const canBrowse = topicsEnabled && profileQuery.value?.dmThreadsSupported === true && profileQuery.value.canonicalSessionId === sessionId;
   const [topics, setTopics] = useState(false);
   const [homeSheet, setHomeSheet] = useState(false);
@@ -84,7 +85,11 @@ function CompanionHeaderContent({ nativeHeader, topicsEnabled = false, resource,
       identityLabel={[name, resolvedDeviceName ?? (homed ? '' : displayDeviceName), connection].filter(Boolean).join(', ')}
       identityHint={t('devices.glance.open', { name })}
       additionalAccessory={canBrowse && <HomeHeaderGlassButton testID="companion.threadsButton" disabled={!online}
-        accessibilityLabel={t('groupChat.thread.openIndex')} onPress={() => { Keyboard.dismiss(); setTopics(true); }}>
+        accessibilityLabel={t('groupChat.thread.openIndex')} onPress={() => {
+          Keyboard.dismiss();
+          refreshTopics(revision => revision + 1);
+          setTopics(true);
+        }}>
         <MessagesSquare size={iconSize.lg} strokeWidth={CHAT_HEADER_GLYPH_STROKE} color={colors.textPrimary} />
       </HomeHeaderGlassButton>}
       accessory={<HomeHeaderGlassButton testID="companion.glance.open" accessibilityLabel={t('devices.glance.open', { name })}

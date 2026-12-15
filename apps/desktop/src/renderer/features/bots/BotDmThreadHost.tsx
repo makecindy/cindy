@@ -278,6 +278,7 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
             visible={windowShown}
             bot={bot}
             rootSessionId={open.rootSessionId}
+            sidebarSessionId={rootSessionId}
             rootClientId={open.rootClientId}
             state={open.state}
             mentions={mentions}
