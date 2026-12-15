@@ -4,6 +4,7 @@ import type { DurableOutboxRecord } from '@/session/durableOutbox';
 
 const STORAGE_KEY_PREFIX = 'xdt.mobileComposerDraft.v1';
 const DOCUMENT_STORAGE_KEY_PREFIX = 'xdt.mobileComposerDocument.v1';
+const DETACHED_DRAFT_BACKUP_KEY_PREFIX = 'xdt.mobileComposerDetachedDraft.v1';
 const PERSIST_DEBOUNCE_MS = 400;
 const MAX_CACHED_DRAFTS = 64;
 const drafts = new Map<string, string>();
@@ -14,6 +15,7 @@ const pendingDocumentPersistTimers = new Map<string, ReturnType<typeof setTimeou
 const pendingStorageOperations = new Map<string, Promise<void>>();
 const documentDrafts = new Map<string, ComposerDocument>();
 const draftDetachCheckpoints = new Map<string, symbol>();
+const detachedDraftBackups = new Set<string>();
 type ComposerDraftSend = {
   clientId: string;
   before?: ComposerDocument;
@@ -28,6 +30,9 @@ export async function persistComposerDraftBeforeDetach(
   const checkpoint = Symbol();
   await enqueueStorageOperation(id, async () => {
     guard();
+    if (detachedDraftBackups.has(id) && draftSends.get(id)?.recovery) {
+      throw new Error('COMPOSER_DRAFT_RECOVERY_NOT_READY');
+    }
     const document = documentDrafts.get(id) ?? before;
     await AsyncStorage.setItem(documentStorageKeyForSession(id), serializeDraftDocument(id, document));
     guard();
@@ -53,7 +58,23 @@ export function persistDetachedComposerSend(
   return enqueueStorageOperation(id, async () => {
     guard();
     const document = documentDrafts.get(id) ?? fallbackDraft;
-    await AsyncStorage.setItem(documentStorageKeyForSession(id), serializeDraftDocument(id, document));
+    const serialized = serializeDraftDocument(id, document);
+    if (detachedDraftBackups.has(id)) {
+      await AsyncStorage.setItem(detachedDraftBackupKey(id), serialized);
+      guard();
+    }
+    try {
+      await AsyncStorage.setItem(documentStorageKeyForSession(id), serialized);
+    } catch (error) {
+      guard();
+      detachedDraftBackups.add(id);
+      const latest = documentDrafts.get(id) ?? fallbackDraft;
+      await AsyncStorage.setItem(detachedDraftBackupKey(id), serializeDraftDocument(id, latest));
+      guard();
+      throw error;
+    }
+    guard();
+    await removeDetachedDraftBackup(id);
     guard();
   }, true);
 }
@@ -63,16 +84,17 @@ export async function readDetachedComposerSend(
 ): Promise<DurableOutboxRecord | undefined> {
   const id = normalizeSessionId(sessionId);
   await drainPendingStorageOperations(id);
-  const raw = await AsyncStorage.getItem(documentStorageKeyForSession(id)).catch((cause) => {
+  const stored = await readStoredDraftDocument(id).catch((cause) => {
     throw new Error('COMPOSER_DRAFT_RECOVERY_READ_FAILED', { cause });
   });
   guard();
-  if (!raw) return;
-  const pending = parseDraftDocument(raw)?.pendingSend;
+  if (!stored?.pendingSend) return;
+  const pending = stored.pendingSend;
   const recovery = pending?.recovery;
-  if (!pending || !recovery || recovery.accountId !== accountId || recovery.deviceId !== deviceId
-    || recovery.item.sessionId !== id) return;
-  if (!draftSends.has(id)) draftSends.set(id, pending);
+  if (recovery && (recovery.accountId !== accountId || recovery.deviceId !== deviceId
+    || recovery.item.sessionId !== id)) return;
+  if (stored.backup) detachedDraftBackups.add(id);
+  if ((stored.backup || recovery) && !draftSends.has(id)) draftSends.set(id, pending);
   return recovery;
 }
 
@@ -83,10 +105,23 @@ export function discardDetachedComposerSend(sessionId: string, clientId: string,
     if (draftSends.get(id)?.clientId !== clientId) return;
     const document = documentDrafts.get(id) ?? emptyComposerDocument();
     const done = { clientId };
-    await AsyncStorage.setItem(documentStorageKeyForSession(id), JSON.stringify({ ...document, pendingSend: done }));
+    const serialized = JSON.stringify({ ...document, pendingSend: done });
+    if (detachedDraftBackups.has(id)) {
+      await AsyncStorage.setItem(detachedDraftBackupKey(id), serialized);
+      guard();
+    }
+    await AsyncStorage.setItem(documentStorageKeyForSession(id), serialized);
     guard();
     draftSends.set(id, done);
+    await removeDetachedDraftBackup(id);
+    guard();
   }, true);
+}
+
+async function removeDetachedDraftBackup(id: string): Promise<void> {
+  if (!detachedDraftBackups.has(id)) return;
+  await AsyncStorage.removeItem(detachedDraftBackupKey(id));
+  detachedDraftBackups.delete(id);
 }
 
 function serializeDraftDocument(sessionId: string, document: ComposerDocument): string {
@@ -107,6 +142,16 @@ function parseDraftDocument(raw: string): {
   const recovery = pending.recovery?.item?.clientId === pending.clientId
     && pending.recovery?.draftHandoff?.detached === true ? pending.recovery : undefined;
   return { document, pendingSend: { clientId: pending.clientId, before: before ?? undefined, recovery } };
+}
+
+async function readStoredDraftDocument(id: string) {
+  const [primary, backup] = await Promise.all([
+    AsyncStorage.getItem(documentStorageKeyForSession(id)),
+    AsyncStorage.getItem(detachedDraftBackupKey(id)),
+  ]);
+  const parsed = backup ? parseDraftDocument(backup) : primary ? parseDraftDocument(primary) : null;
+  if (backup && !parsed?.pendingSend) throw new Error('COMPOSER_DRAFT_INVALID');
+  return parsed ? { ...parsed, backup: !!backup } : null;
 }
 
 function trimMapCache<K, V>(map: Map<K, V>, protectedKeys?: ReadonlyMap<K, unknown>): void {
@@ -165,7 +210,7 @@ export function saveComposerDocumentDraft(sessionId: string, document: ComposerD
   documentDrafts.set(normalizedSessionId, document);
   trimMapCache(documentDrafts, pendingDocumentPersistTimers);
   clearedDocumentDrafts.delete(normalizedSessionId);
-  if (!detaching) scheduleDocumentPersist(normalizedSessionId, key, document);
+  if (!detaching) scheduleDocumentPersist(normalizedSessionId, document);
 }
 
 export function readComposerDocumentDraftSync(sessionId: string): ComposerDocument | null {
@@ -180,28 +225,22 @@ export async function readComposerDocumentDraft(sessionId: string): Promise<Comp
   const memory = documentDrafts.get(normalizedSessionId);
   if (memory) return memory;
   if (clearedDocumentDrafts.has(normalizedSessionId)) return null;
-  const stored = await AsyncStorage.getItem(documentStorageKeyForSession(normalizedSessionId)).catch(() => null);
+  const stored = await readStoredDraftDocument(normalizedSessionId).catch(() => null);
   const freshMemory = documentDrafts.get(normalizedSessionId);
   if (freshMemory) return freshMemory;
   if (clearedDocumentDrafts.has(normalizedSessionId)) return null;
   if (!stored) return null;
-  try {
-    const parsed = parseDraftDocument(stored);
-    if (!parsed) return null;
-    const before = parsed.pendingSend?.before;
-    const document = before ? normalizeComposerDocument({
-      version: 1,
-      nodes: [
-        ...before.nodes,
-        ...(parsed.document.nodes.length ? [{ type: 'text' as const, text: '\n\n' }] : []),
-        ...parsed.document.nodes,
-      ],
-    }) : parsed.document;
-    documentDrafts.set(normalizedSessionId, document);
-    return document;
-  } catch {
-    return null;
-  }
+  const before = stored.pendingSend?.before;
+  const document = before ? normalizeComposerDocument({
+    version: 1,
+    nodes: [
+      ...before.nodes,
+      ...(stored.document.nodes.length ? [{ type: 'text' as const, text: '\n\n' }] : []),
+      ...stored.document.nodes,
+    ],
+  }) : stored.document;
+  documentDrafts.set(normalizedSessionId, document);
+  return document;
 }
 
 export function readComposerDraftSync(sessionId: string): string | null {
@@ -245,9 +284,11 @@ export function clearComposerDraft(sessionId: string): void {
   clearedDocumentDrafts.add(normalizedSessionId);
   draftDetachCheckpoints.delete(normalizedSessionId);
   draftSends.delete(normalizedSessionId);
+  detachedDraftBackups.delete(normalizedSessionId);
   enqueueStorageOperation(normalizedSessionId, () => AsyncStorage.multiRemove([
     storageKeyForSession(normalizedSessionId),
     documentStorageKeyForSession(normalizedSessionId),
+    detachedDraftBackupKey(normalizedSessionId),
   ]));
 }
 
@@ -258,12 +299,14 @@ export async function clearComposerDrafts(): Promise<void> {
   documentDrafts.clear();
   draftDetachCheckpoints.clear();
   draftSends.clear();
+  detachedDraftBackups.clear();
   clearedDrafts.clear();
   clearedDocumentDrafts.clear();
   await drainPendingStorageOperations();
   const keys = await AsyncStorage.getAllKeys().catch(() => [] as readonly string[]);
   const ownedKeys = keys.filter((key) => (
     key.startsWith(`${STORAGE_KEY_PREFIX}.`) || key.startsWith(`${DOCUMENT_STORAGE_KEY_PREFIX}.`)
+      || key.startsWith(`${DETACHED_DRAFT_BACKUP_KEY_PREFIX}.`)
   ));
   if (ownedKeys.length === 0) return;
   await AsyncStorage.multiRemove(ownedKeys).catch(() => undefined);
@@ -293,20 +336,15 @@ export async function flushComposerDraftWrites(sessionId?: string): Promise<void
   }
 
   await Promise.all([
+    ...pendingDocuments.map(([pendingSessionId]) => {
+      const document = documentDrafts.get(pendingSessionId);
+      if (!document) return Promise.resolve();
+      return persistDocumentIfCurrent(pendingSessionId, document);
+    }),
     ...pending.map(([pendingSessionId]) => {
       const value = drafts.get(pendingSessionId);
       if (value === undefined) return Promise.resolve();
       return persistIfCurrent(pendingSessionId, storageKeyForSession(pendingSessionId), value);
-    }),
-    ...pendingDocuments.map(([pendingSessionId]) => {
-      const document = documentDrafts.get(pendingSessionId);
-      if (!document) return Promise.resolve();
-      return persistDocumentIfCurrent(
-        pendingSessionId,
-        documentStorageKeyForSession(pendingSessionId),
-        document,
-        serializeDraftDocument(pendingSessionId, document),
-      );
     }),
   ]);
   await drainPendingStorageOperations(normalizedSessionId);
@@ -385,6 +423,10 @@ function documentStorageKeyForSession(normalizedSessionId: string): string {
   return `${DOCUMENT_STORAGE_KEY_PREFIX}.${encodeURIComponent(normalizedSessionId)}`;
 }
 
+function detachedDraftBackupKey(normalizedSessionId: string): string {
+  return `${DETACHED_DRAFT_BACKUP_KEY_PREFIX}.${encodeURIComponent(normalizedSessionId)}`;
+}
+
 function schedulePersist(normalizedSessionId: string, key: string, value: string): void {
   cancelPendingPersist(normalizedSessionId);
   const timer = setTimeout(() => {
@@ -396,14 +438,12 @@ function schedulePersist(normalizedSessionId: string, key: string, value: string
 
 function scheduleDocumentPersist(
   normalizedSessionId: string,
-  key: string,
   document: ComposerDocument,
 ): void {
   cancelPendingDocumentPersist(normalizedSessionId);
   const timer = setTimeout(() => {
     pendingDocumentPersistTimers.delete(normalizedSessionId);
-    if (clearedDocumentDrafts.has(normalizedSessionId) || documentDrafts.get(normalizedSessionId) !== document) return;
-    void persistDocumentIfCurrent(normalizedSessionId, key, document, serializeDraftDocument(normalizedSessionId, document));
+    void persistDocumentIfCurrent(normalizedSessionId, document);
   }, PERSIST_DEBOUNCE_MS);
   pendingDocumentPersistTimers.set(normalizedSessionId, timer);
 }
@@ -433,20 +473,28 @@ function cancelAllPendingDocumentPersists(): void {
 }
 
 async function persistIfCurrent(normalizedSessionId: string, key: string, value: string): Promise<void> {
-  if (clearedDrafts.has(normalizedSessionId)) return;
-  if (drafts.get(normalizedSessionId) !== value) return;
-  await enqueueStorageOperation(normalizedSessionId, () => AsyncStorage.setItem(key, value));
+  await enqueueStorageOperation(normalizedSessionId, async () => {
+    if (clearedDrafts.has(normalizedSessionId) || drafts.get(normalizedSessionId) !== value) return;
+    if (detachedDraftBackups.has(normalizedSessionId)) {
+      const document = documentDrafts.get(normalizedSessionId);
+      if (!document || composerDocumentProjectedText(document) !== value) return;
+      await AsyncStorage.setItem(detachedDraftBackupKey(normalizedSessionId), serializeDraftDocument(normalizedSessionId, document));
+    }
+    await AsyncStorage.setItem(key, value);
+  });
 }
 
 async function persistDocumentIfCurrent(
   normalizedSessionId: string,
-  key: string,
   document: ComposerDocument,
-  serialized: string,
 ): Promise<void> {
-  if (clearedDocumentDrafts.has(normalizedSessionId)) return;
-  if (documentDrafts.get(normalizedSessionId) !== document) return;
-  await enqueueStorageOperation(normalizedSessionId, () => AsyncStorage.setItem(key, serialized));
+  await enqueueStorageOperation(normalizedSessionId, async () => {
+    if (documentDrafts.get(normalizedSessionId) !== document || draftDetachCheckpoints.has(normalizedSessionId)) return;
+    const key = detachedDraftBackups.has(normalizedSessionId)
+      ? detachedDraftBackupKey(normalizedSessionId)
+      : documentStorageKeyForSession(normalizedSessionId);
+    await AsyncStorage.setItem(key, serializeDraftDocument(normalizedSessionId, document));
+  });
 }
 
 function enqueueStorageOperation(

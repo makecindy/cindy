@@ -130,16 +130,22 @@ describe('composerDraftStore', () => {
     expect(await drafts.readDetachedComposerSend('s1', 'account-a', 'device-a')).toEqual(record);
   });
 
-  it('does not retry a detached send until its latest draft can be saved, then reopens with only the next draft', async () => {
-    const drafts = await import('@/session/composerDraftStore');
-    const { emptyComposerDocument, textComposerDocument } = await import('@/session/composerDocument');
+  it.each(['before-retry', 'after-retry'] as const)('keeps a detached send and its edited draft separate across a %s restart', async (restart) => {
+    let drafts = await import('@/session/composerDraftStore');
+    const { composerDocumentProjectedText, emptyComposerDocument, textComposerDocument } = await import('@/session/composerDocument');
     const { createDurableOutbox } = await import('@/session/durableOutbox');
     const { buildOutboxItem } = await import('@/session/sessionOutbox');
     const storage = (await import('@react-native-async-storage/async-storage')).default;
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const before = textComposerDocument('message A');
     const next = textComposerDocument('message B');
-    const latest = textComposerDocument('message A is a deliberate prefix of the edited B');
+    const latest = {
+      version: 1 as const,
+      nodes: [
+        { type: 'text' as const, text: 'message A is a deliberate prefix of the edited B ' },
+        { type: 'mention' as const, kind: 'agent' as const, label: 'Triage', raw: '@Triage' },
+      ],
+    };
     const after = emptyComposerDocument();
     const record: DurableOutboxRecord = {
       version: 1, accountId: 'account-a', deviceId: 'device-a', createdAt: 1, state: 'queued',
@@ -165,7 +171,7 @@ describe('composerDraftStore', () => {
       drafts.saveComposerDocumentDraft('s1', next);
       await expect(drafts.persistDetachedComposerSend(record, () => {})).rejects.toThrow('recovery record unavailable');
 
-      const outbox = createDurableOutbox(storage);
+      let outbox = createDurableOutbox(storage);
       await outbox.activate(record.accountId);
       outbox.showLocalSave(record);
       outbox.noteLocalSaveFailure(record, 'recovery record unavailable');
@@ -177,6 +183,25 @@ describe('composerDraftStore', () => {
       expect(drafts.readComposerDocumentDraftSync('s1')).toEqual(next);
 
       drafts.saveComposerDocumentDraft('s1', latest);
+      const latestText = composerDocumentProjectedText(latest);
+      drafts.saveComposerDraft('s1', latestText);
+      await drafts.flushComposerDraftWrites('s1');
+      expect(store.get(drafts.__testing.storageKeyForSession('s1'))).toBe(latestText);
+      if (restart === 'before-retry') {
+        vi.resetModules();
+        drafts = await import('@/session/composerDraftStore');
+        outbox = createDurableOutbox(storage);
+        await outbox.activate(record.accountId);
+        expect(outbox.getSnapshot()).toEqual([]);
+        const recovery = await drafts.readDetachedComposerSend('s1', record.accountId, record.deviceId);
+        expect(await drafts.readComposerDocumentDraft('s1')).toEqual(latest);
+        expect(recovery).toEqual(record);
+        outbox.restoreLocalSave(recovery!, 'recovery record unavailable');
+        await outbox.retryLocalSave(outbox.getLocalSaves()[0]!, persist);
+        expect(outbox.getSnapshot()).toEqual([]);
+        expect(outbox.getLocalSaves()).toMatchObject([{ record, error: 'recovery record unavailable' }]);
+        await expect(drafts.persistComposerDraftBeforeDetach('s1', latest, () => {})).rejects.toThrow('COMPOSER_DRAFT_RECOVERY_NOT_READY');
+      }
       denyJournal = false;
       await outbox.retryLocalSave(outbox.getLocalSaves()[0]!, persist);
       expect(outbox.getLocalSaves()).toEqual([]);
