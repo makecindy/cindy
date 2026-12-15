@@ -26,7 +26,7 @@ import { emitTaskTagCatalog } from '@/features/task-tags/taskTagEvents';
 import { normalizeTaskTags } from '@cindy/maker-shared';
 import { createPluginRelayImSource, type ImMessageSource } from '../../shared/imMessageSource';
 import { splitPluginMessage } from '../../shared/pluginMessage';
-import { sharedTaskAuthorMemberId, sharedTaskAuthorName } from '@cindy/maker-shared';
+import { sharedTaskAuthorAccountId, sharedTaskAuthorMemberId, sharedTaskAuthorName } from '@cindy/maker-shared';
 import { readBotAuthorizationCard } from '../../shared/botAuthorization';
 import { readBotStarterOptions } from '../../shared/botStarterOptions';
 import { applyCindyMakeCardAttention } from './cindyMakeAttention';
@@ -527,6 +527,7 @@ export interface ChatMessage {
   automationOrigin?: MessageAutomationOrigin;
   sharedAuthorName?: string;
   sharedAuthorMemberId?: string;
+  sharedAuthorAccountId?: string;
   sourceDevice?: MessageSourceDevice;
   dispatchRoute?: import('@cindy/maker-shared/message-source').MessageDispatchRoute;
   sourcePlugin?: MessageSourcePlugin;
@@ -5445,7 +5446,7 @@ function hydratePersistedMessage(
   };
   for (const field of [
     'automationOrigin', 'sourceDevice', 'sourcePlugin', 'sourceGroup', 'dispatchRoute',
-    'hookSource', 'sharedAuthorName', 'sharedAuthorMemberId',
+    'hookSource', 'sharedAuthorName', 'sharedAuthorMemberId', 'sharedAuthorAccountId',
   ] as const) {
     if (persisted[field] === undefined) delete hydrated[field];
   }
@@ -19436,6 +19437,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         sharedAuthorName: sharedTaskAuthorName(m.agentMeta),
         ...(dispatchRoute ? { dispatchRoute } : {}),
         sharedAuthorMemberId: sharedTaskAuthorMemberId(m.agentMeta),
+        sharedAuthorAccountId: sharedTaskAuthorAccountId(m.agentMeta),
         clientId: m.clientId,
         role: m.role,
         content: parsed.text,

@@ -1475,7 +1475,8 @@
     "privacyScreen": "Pantalla de privacidad durante la conexión",
     "privacyScreenHint": "Cubre la pantalla de esta computadora durante el control remoto. Si alguien hace clic o presiona una tecla frente a la computadora, primero pregunta si quieres desconectarte.",
     "privacyActive": "La pantalla de privacidad está activada. Si alguien hace clic o presiona una tecla frente a la computadora, primero pregunta si quieres desconectarte.",
-    "privacyFailed": "No se pudo activar la pantalla de privacidad. Es posible que la pantalla de la computadora siga visible. Si el equipo remoto es un Mac, comprueba allí el permiso de control de la copia de Cindy en ejecución.",
+    "privacyFailed": "No se pudo activar la pantalla de privacidad. Es posible que la pantalla de la computadora siga visible.",
+    "privacyPermissionRequired": "No se pudo activar la pantalla de privacidad. Es posible que la pantalla de la computadora siga visible. Si el equipo remoto es un Mac, comprueba allí el permiso de control de la copia de Cindy en ejecución.",
     "hostMute": "Silenciar computadora controlada",
     "hostMuteHint": "Silenciar la computadora controlada mientras está conectada",
     "hostMuteFailed": "No se puede cambiar el estado de silencio de la computadora controlada",
@@ -2577,6 +2578,22 @@
       "deviceUnavailable": "No disponible"
     },
     "appearance": {
+      "userBubble": {
+        "title": "Color de burbuja de mi mensaje",
+        "presets": "Color",
+        "default": "Predeterminado",
+        "peach": "Primer borrador",
+        "yellow": "Amanecer",
+        "sage": "Chispa",
+        "blue": "Paisaje onírico",
+        "lavender": "Gato nocturno",
+        "red": "Collar rojo",
+        "custom": "Color personalizado",
+        "preview": "Vista previa del mensaje",
+        "sampleUser": "Ayúdame a organizar las ideas de hoy.",
+        "sampleAssistant": "Claro, trabajemos juntos en tus ideas.",
+        "hint": "Se ajusta al modo claro y oscuro para que el texto siga siendo legible. Guardado solo en este dispositivo."
+      },
       "chatLayout": {
         "label": "Diseño del chat",
         "standard": "Estándar",
@@ -24772,6 +24789,7 @@
       "appendMembers_other": "Añadir {{count}} miembros",
       "localComputerDescription": "Local · Este equipo",
       "leadAssignsWork": "Lead asigna todo el trabajo",
+      "unassignedByLead": "Lead asigna trabajo a los miembros sin tarea",
       "anotherComputerHint": "Elige dónde añadir un miembro",
       "onlyThisComputer": "Solo hay un ordenador disponible. Todos los miembros se ejecutan en él.",
       "emptyTeam": "Todavía no hay miembros",
@@ -24898,15 +24916,18 @@
       "templateLabel": "Qué hace el Worker",
       "templates": {
         "developer": {
-          "name": "Desarrollar"
+          "name": "Desarrollar",
+          "example": "Por ejemplo, implementar el inicio de sesión"
         },
         "reviewer": {
           "name": "Revisar",
-          "task": "Échale un vistazo al trabajo del Lead y da algunas sugerencias."
+          "task": "Échale un vistazo al trabajo del Lead y da algunas sugerencias.",
+          "example": "Por ejemplo, comprobar si falta algo en estos cambios"
         },
         "tester": {
           "name": "Probar",
-          "task": "Prueba el trabajo del Lead hasta ahora e informa de los fallos con los pasos para reproducirlos."
+          "task": "Prueba el trabajo del Lead hasta ahora e informa de los fallos con los pasos para reproducirlos.",
+          "example": "Por ejemplo, añadir pruebas para la nueva función"
         }
       },
       "removePreset": "Quitar {{role}}",
