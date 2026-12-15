@@ -113,8 +113,6 @@ export class ScrollViewMessageVisibility extends MessageListVisibility {
   private viewableLayouts(test: (layout: ScrollMessageLayout) => boolean) {
     const viewable: { key: string; isViewable: true }[] = [];
     if (!this.active) return viewable;
-    // An unmounted virtual row keeps a zero-size layout for mention positioning.
-    // It cannot be visible, so do not read its coordinates or create a result for it.
     this.layouts.forEach((layout, key) => {
       if (layout.height > 0 && test(layout)) viewable.push({ key, isViewable: true });
     });
