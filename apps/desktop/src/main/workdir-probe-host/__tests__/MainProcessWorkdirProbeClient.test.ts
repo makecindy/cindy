@@ -120,6 +120,138 @@ describe('MainProcessWorkdirProbeClient', () => {
     client.dispose();
   });
 
+  it('keeps a later caller alive after the first probe caller times out', async () => {
+    vi.useFakeTimers();
+    const slow = Promise.withResolvers<{ isDirectory(): boolean }>();
+    const stat = vi.fn(async () => slow.promise);
+    const client = new MainProcessWorkdirProbeClient({
+      log,
+      fs: { stat, mkdir: async () => undefined, realpath: async (dir) => dir, readdir: async () => [] },
+    });
+    const first = client.probe('/slow', '/slow', 20).catch((error) => error);
+    const later = client.probe('/slow', '/slow', 100);
+
+    await vi.advanceTimersByTimeAsync(20);
+    await expect(first).resolves.toMatchObject({ code: 'WORKDIR_PROBE_TIMEOUT' });
+    slow.resolve({ isDirectory: () => true });
+    await expect(later).resolves.toMatchObject({ ok: true, isDirectory: true });
+    expect(stat).toHaveBeenCalledExactlyOnceWith('/slow');
+    expect(log.warn).toHaveBeenCalledTimes(1);
+    client.dispose();
+  });
+
+  it('times out a late short-budget probe caller without ending a longer first caller', async () => {
+    vi.useFakeTimers();
+    const slow = Promise.withResolvers<{ isDirectory(): boolean }>();
+    const stat = vi.fn(async () => slow.promise);
+    const client = new MainProcessWorkdirProbeClient({
+      log,
+      fs: { stat, mkdir: async () => undefined, realpath: async (dir) => dir, readdir: async () => [] },
+    });
+    const first = client.probe('/slow', '/slow', 100);
+    const later = client.probe('/slow', '/slow', 20).catch((error) => error);
+    let laterSettled = false;
+    void later.then(() => { laterSettled = true; });
+
+    await vi.advanceTimersByTimeAsync(20);
+    expect(laterSettled).toBe(true);
+    await expect(later).resolves.toMatchObject({ code: 'WORKDIR_PROBE_TIMEOUT' });
+    slow.resolve({ isDirectory: () => true });
+    await expect(first).resolves.toMatchObject({ ok: true, isDirectory: true });
+    expect(stat).toHaveBeenCalledExactlyOnceWith('/slow');
+    expect(log.warn).toHaveBeenCalledTimes(1);
+    client.dispose();
+  });
+
+  it('shares a queued stat without spending the second budget before it joins', async () => {
+    vi.useFakeTimers();
+    const slot = Promise.withResolvers<void>();
+    const stat = vi.fn(async () => ({ isDirectory: () => true }));
+    const client = new MainProcessWorkdirProbeClient({
+      log, maxInFlight: 1,
+      fs: { stat, mkdir: async () => undefined, realpath: async (dir) => dir, readdir: async () => [] },
+    });
+    const occupying = client.runBounded('/other', 'other', 100, () => slot.promise);
+    const first = client.probe('/slow', '/slow', 50).catch((error) => error);
+    await vi.advanceTimersByTimeAsync(30);
+    const later = client.probe('/slow', '/slow', 50);
+    await vi.advanceTimersByTimeAsync(25);
+    await expect(first).resolves.toMatchObject({ code: 'WORKDIR_PROBE_TIMEOUT' });
+    expect(stat).not.toHaveBeenCalled();
+    slot.resolve();
+    await occupying;
+    await expect(later).resolves.toMatchObject({ ok: true, isDirectory: true });
+    expect(stat).toHaveBeenCalledExactlyOnceWith('/slow');
+    expect(log.warn).toHaveBeenCalledTimes(1);
+    client.dispose();
+  });
+
+  it('drops an expired batch before dispatch and permits a new probe for the same path', async () => {
+    vi.useFakeTimers();
+    const slot = Promise.withResolvers<void>();
+    const stat = vi.fn(async () => ({ isDirectory: () => true }));
+    const client = new MainProcessWorkdirProbeClient({
+      log, maxInFlight: 1, maxQueued: 1,
+      fs: { stat, mkdir: async () => undefined, realpath: async (dir) => dir, readdir: async () => [] },
+    });
+    const occupying = client.runBounded('/other', 'other', 100, () => slot.promise);
+    const first = client.probe('/slow', '/slow', 15).catch((error) => error);
+    const second = client.probe('/slow', '/slow', 30).catch((error) => error);
+    vi.setSystemTime(Date.now() + 40);
+    slot.resolve();
+    await occupying;
+    for (const call of [first, second]) {
+      await expect(call).resolves.toMatchObject({ code: 'WORKDIR_PROBE_TIMEOUT' });
+    }
+    expect(stat).not.toHaveBeenCalled();
+    expect(log.warn).toHaveBeenCalledTimes(1);
+    await expect(client.probe('/slow', '/slow', 50)).resolves.toMatchObject({ ok: true });
+    expect(stat).toHaveBeenCalledExactlyOnceWith('/slow');
+    client.dispose();
+  });
+
+  it('settles all remaining callers on disposal even after the first deadline', async () => {
+    vi.useFakeTimers();
+    const slow = Promise.withResolvers<{ isDirectory(): boolean }>();
+    const stat = vi.fn(() => slow.promise);
+    const client = new MainProcessWorkdirProbeClient({
+      log, fs: { stat, mkdir: async () => undefined, realpath: async (dir) => dir, readdir: async () => [] },
+    });
+    const first = client.probe('/slow', '/slow', 20).catch((error) => error);
+    const second = client.probe('/slow', '/slow', 80).catch((error) => error);
+    await vi.advanceTimersByTimeAsync(25);
+    const third = client.probe('/slow', '/slow', 80).catch((error) => error);
+    client.dispose();
+    await expect(first).resolves.toMatchObject({ code: 'WORKDIR_PROBE_TIMEOUT' });
+    for (const call of [second, third]) {
+      await expect(call).resolves.toMatchObject({ code: 'WORKDIR_PROBE_UNAVAILABLE' });
+    }
+    expect(vi.getTimerCount()).toBe(0);
+    slow.resolve({ isDirectory: () => true });
+    await vi.runAllTimersAsync();
+    expect(stat).toHaveBeenCalledExactlyOnceWith('/slow');
+  });
+
+  it('does not dispatch a queued guarded mkdir after its deadline when the event loop catches up', async () => {
+    vi.useFakeTimers();
+    const slow = Promise.withResolvers<{ isDirectory(): boolean }>();
+    const mkdir = vi.fn(async () => undefined);
+    const client = new MainProcessWorkdirProbeClient({
+      log,
+      maxInFlight: 1,
+      fs: { stat: async () => slow.promise, mkdir, realpath: async (dir) => dir, readdir: async () => [] },
+    });
+    const blocker = client.probe('/busy', '/busy', 1_000);
+    const expiredMkdir = client.probe('/target', '/target', 20, 'mkdir', () => true).catch((error) => error);
+    vi.setSystemTime(Date.now() + 30);
+
+    slow.resolve({ isDirectory: () => true });
+    await expect(blocker).resolves.toMatchObject({ ok: true, isDirectory: true });
+    await expect(expiredMkdir).resolves.toMatchObject({ code: 'WORKDIR_PROBE_TIMEOUT' });
+    expect(mkdir).not.toHaveBeenCalled();
+    client.dispose();
+  });
+
   it('rejects active probes immediately when disposed while letting I/O settle', async () => {
     let resolveSlow!: (value: { isDirectory(): boolean }) => void;
     const slow = new Promise<{ isDirectory(): boolean }>((resolve) => {
