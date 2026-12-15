@@ -11669,7 +11669,7 @@ describe('subscription bindings at smart route source changes', () => {
               updatedAt: Date.now(),
               fiveHour: null,
               sevenDay: { utilization: 20, resetsAt: sevenDayResetSec },
-              scoped: [],
+              scoped: [{ modelDisplayName: 'Fable', utilization: 3, resetsAt: sevenDayResetSec }],
             },
           };
         }
@@ -11854,6 +11854,109 @@ describe('subscription bindings at smart route source changes', () => {
       expect(h.clearCooling).toHaveBeenCalledWith('openai', 'alias', ['model:gpt-6-spark']);
       expect(readSubscriptionPoolAccountCoolingScopes('openai', 'default')).toBeUndefined();
       expect(readSubscriptionAccountBlocked('openai', 'default', 'gpt-6-spark')).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('retains Claude scoped-window and Codex dedicated-bucket provenance across cold starts and repeated omissions', async () => {
+    vi.useFakeTimers();
+    try {
+      const now = Date.now();
+      const weekResetSec = Math.floor((now + 4 * 86_400_000) / 1000);
+      const weekResetMs = weekResetSec * 1000;
+      const fiveHourResetSec = Math.floor((now + 3 * 3_600_000) / 1000);
+      h.pools.anthropic = { strategy: 'order', accounts: [account('default')] };
+      h.pools.openai = { strategy: 'order', accounts: [account('default')] };
+      h.read.mockImplementation(async (provider: string) => ({
+        authenticated: true,
+        identity: provider === 'anthropic' ? 'claude-scoped@example.com' : 'codex-cold@example.com',
+        plan: provider === 'anthropic' ? 'max' : 'pro',
+        ...(provider === 'openai' ? { planType: 'pro' } : {}),
+      }));
+      h.tokens.mockResolvedValue({
+        accessToken: 'tok-cold',
+        chatgptAccountId: 'acct-cold',
+        canDispatch: () => true,
+      });
+
+      let claudeState: 'exhausted' | 'omitted' | 'recovered' = 'exhausted';
+      let codexState: 'exhausted' | 'omitted' | 'recovered' = 'exhausted';
+      h.usage.mockImplementation(async (provider: string) => {
+        if (provider === 'anthropic') {
+          return {
+            claudeUsage: {
+              updatedAt: Date.now(),
+              fiveHour: { utilization: 10, resetsAt: fiveHourResetSec },
+              sevenDay: { utilization: 20, resetsAt: weekResetSec },
+              scoped: claudeState === 'omitted'
+                ? []
+                : [{ modelDisplayName: 'Opus', utilization: claudeState === 'exhausted' ? 100 : 8, resetsAt: weekResetSec }],
+            },
+          };
+        }
+        return {
+          codexUsage: {
+            appServerBuckets: {
+              codex: {
+                limitId: 'codex',
+                limitName: null,
+                updatedAt: Date.now(),
+                primary: { usedPercent: 12, windowMinutes: 300, resetsAt: fiveHourResetSec },
+                secondary: { usedPercent: 18, windowMinutes: 10080, resetsAt: weekResetSec },
+              },
+              ...(codexState !== 'omitted' ? {
+                codex_spark: {
+                  limitId: 'codex_spark',
+                  limitName: 'gpt-6-spark',
+                  updatedAt: Date.now(),
+                  primary: { usedPercent: codexState === 'exhausted' ? 100 : 10, windowMinutes: 300, resetsAt: fiveHourResetSec },
+                  secondary: { usedPercent: 15, windowMinutes: 10080, resetsAt: weekResetSec },
+                },
+              } : {}),
+            },
+            webSnapshot: null,
+          },
+          codexCredits: { hasCredits: true, unlimited: false, balance: '100' },
+        };
+      });
+
+      await refreshSubscriptionPool('anthropic', true);
+      await refreshSubscriptionPool('openai', true);
+      expect(h.storedUsage.has('anthropic:default')).toBe(true);
+      expect(h.storedUsage.has('openai:default')).toBe(true);
+
+      h.cooling = {
+        anthropic: { default: { 'claude:opus': weekResetMs } },
+        openai: { default: { 'model:gpt-6-spark': weekResetMs } },
+      };
+      h.owner = 'cold-start-provenance-owner';
+      h.clearCooling.mockClear();
+
+      claudeState = 'omitted';
+      codexState = 'omitted';
+      for (let attempt = 0; attempt < 2; attempt++) {
+        vi.advanceTimersByTime(1_000);
+        await refreshSubscriptionPool('anthropic', true);
+        await refreshSubscriptionPool('openai', true);
+        expect(h.clearCooling).not.toHaveBeenCalled();
+        expect(readSubscriptionPoolAccountCoolingScopes('anthropic', 'default')).toEqual({
+          'claude:opus': weekResetMs,
+        });
+        expect(readSubscriptionPoolAccountCoolingScopes('openai', 'default')).toEqual({
+          'model:gpt-6-spark': weekResetMs,
+        });
+      }
+
+      claudeState = 'recovered';
+      codexState = 'recovered';
+      vi.advanceTimersByTime(1_000);
+      await refreshSubscriptionPool('anthropic', true);
+      await refreshSubscriptionPool('openai', true);
+      expect(h.clearCooling).toHaveBeenCalledWith('anthropic', 'default', ['claude:opus']);
+      expect(h.clearCooling).toHaveBeenCalledWith('openai', 'default', ['model:gpt-6-spark']);
+      expect(readSubscriptionPoolAccountCoolingScopes('anthropic', 'default')).toBeUndefined();
+      expect(readSubscriptionPoolAccountCoolingScopes('openai', 'default')).toBeUndefined();
     } finally {
       vi.useRealTimers();
     }
