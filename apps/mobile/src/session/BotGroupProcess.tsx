@@ -1,8 +1,9 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useFocusEffect } from 'expo-router';
 import { remoteSessionStore } from './remoteSessionStore';
 import { startFocusedTopicSubscription } from '@/device-link/focusedTopicSubscription';
-import { ActivityIndicator, View, useWindowDimensions } from 'react-native';
+import { ActivityIndicator, View } from 'react-native';
+import { useWindowWidth } from '@/platform/windowDimension';
 import { useTranslation } from 'react-i18next';
 import { mobileToolRowWording } from '@/i18n/toolWording';
 import { projectBotGroupProcess, readBotGroupProcessMessages, isBotGroupProcessMessageVisible, type BotGroupProcessRef, type BotGroupProcessMessage } from '@cindy/maker-shared/botGroupChat';
@@ -22,7 +23,7 @@ import { ImageLightbox } from './ImageLightbox';
 import { isLightboxMediaKind } from './messageGallery';
 import { useBotGroupRemoteMedia } from './useBotGroupRemoteMedia';
 import { normalizeRemoteMessages } from './messageNormalize';
-import { buildMessageContentLayout } from './messageContentLayout';
+import { buildMessageContentLayout, type MessageContentLayout } from './messageContentLayout';
 import { fetchMobileToolInputDetail, formatFullToolInput, type MobileToolInputProjection } from './messageToolPayloadProjection';
 import type { RemoteMessage } from './types';
 
@@ -181,11 +182,11 @@ function BotGroupProcessHistory({ process, deviceId, cacheKey }: { process: BotG
   </TeammateProcess></View>;
 }
 
-export function BotGroupProcessEntries({ messages, id, deviceId, sessionId, running = false }: { messages: readonly ProcessMessage[]; id: string; deviceId: string; sessionId: string; running?: boolean }) {
-  const { t } = useTranslation();
+export const BotGroupProcessEntries = memo(function BotGroupProcessEntries({ messages, id, deviceId, sessionId, running = false }: {
+  messages: readonly ProcessMessage[]; id: string; deviceId: string; sessionId: string; running?: boolean;
+}) {
+  const { t, i18n } = useTranslation();
   const projection = useMemo(() => projectBotGroupProcess(messages, running), [messages, running]);
-  const { width } = useWindowDimensions();
-  const contentLayout = useMemo(() => buildMessageContentLayout({ screenWidth: width }), [width]);
   const [payload, setPayload] = useState<MessagePayload | null>(null);
   const closePayload = useCallback(() => setPayload(null), []);
   const { invoke } = useDeviceLinkActions();
@@ -202,7 +203,7 @@ export function BotGroupProcessEntries({ messages, id, deviceId, sessionId, runn
       role: message.role as RemoteMessage['role'],
       toolUseId: message.toolUseId ?? null, agentMeta: message.agentMeta ?? null,
       createdAt: message.createdAt ?? new Date(0).toISOString(),
-    })), { preserveSourceOrder: true, includeInteractionTools: true }).map(tool => [tool.source.clientId, tool])), [messages, sessionId]);
+    })), { preserveSourceOrder: true, includeInteractionTools: true }).map(tool => [tool.source.clientId, tool])), [messages, sessionId, i18n.language]);
   return <View style={{ gap: spacing.md }}>
     {payload && (lightboxImages && payload.kind === 'media'
       ? <ImageLightbox images={lightboxImages} initialUrl={payload.media.url} onClose={closePayload} onResolveRemoteMedia={resolveMedia} />
@@ -216,7 +217,7 @@ export function BotGroupProcessEntries({ messages, id, deviceId, sessionId, runn
       return <TeammateWorkSegment key={segment.key} id={`${id}:${segment.key}`} title={teammateWorkSummaryText(summary, active, t, mobileToolRowWording)}
         running={active && (summary.running || !summary.toolCount)} hasTools={summary.toolCount > 0}
         last={index === projection.segments.length - 1}>
-        {activities.map(activity => {
+        <ProcessToolRows>{contentLayout => activities.map(activity => {
           if (activity.kind !== 'tool') return null;
           const normalized = tools.get(activity.message.clientId);
           const tool = normalized?.orcaCard?.variant === 'dispatch'
@@ -228,8 +229,14 @@ export function BotGroupProcessEntries({ messages, id, deviceId, sessionId, runn
                 formatFullToolInput(activity.message.toolInput)))
               : undefined}
             activity={{ ...activity, message: { ...activity.message, normalized: tool } }} /> : null;
-        })}
+        })}</ProcessToolRows>
       </TeammateWorkSegment>;
     })}
   </View>;
+});
+
+function ProcessToolRows({ children }: { children(layout: MessageContentLayout): ReactNode }) {
+  const width = useWindowWidth();
+  const contentLayout = useMemo(() => buildMessageContentLayout({ screenWidth: width }), [width]);
+  return children(contentLayout);
 }

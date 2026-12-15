@@ -30,6 +30,7 @@ vi.mock('react-native', () => ({
   AccessibilityInfo: { isScreenReaderEnabled: vi.fn(async () => false), addEventListener: () => ({ remove() {} }) },
   Platform: { OS: 'ios', select: (value: Record<string, unknown>) => value.ios ?? value.default },
   useWindowDimensions: () => ({ width: 390, height: 844 }),
+  Dimensions: { get: () => ({ width: 390, height: 844 }), addEventListener: () => ({ remove() {} }) },
   StyleSheet: { create: (value: unknown) => value },
 }));
 vi.mock('@/components/MobilePrimitives', () => ({ MainWindowActionButton: ({ action }: any) => el('button', { onClick: action.onPress }, action.label) }));
@@ -70,6 +71,7 @@ vi.mock('@/session/CompanionPresenceRing', () => ({ CompanionPresenceRing: () =>
 vi.mock('@/platform/chrome/AnchoredPullDownMenu', () => ({ AnchoredPullDownMenu: ({ children }: { children: React.ReactNode }) => children }));
 vi.mock('@/session/BotGroupMenu', () => ({ BotGroupMenu: ({ children }: any) => children(() => {}) }));
 vi.mock('@/session/ThinkingDots', () => ({ ThinkingDots: () => null }));
+import * as messages from '@/session/messageNormalize';
 import { BotGroupSpeakerRow } from '@/session/BotGroupSpeakerRow';
 import { BotGroupWorkArea } from '@/session/BotGroupWorkArea';
 import i18n from '@/i18n';
@@ -262,6 +264,35 @@ it('removes live process entries when the round finishes', async () => {
   expect(node.querySelectorAll('[data-testid="botGroup.speaking"]')).toHaveLength(2);
   await renderWork({ ...group, round: { ...group.round, status: 'idle', speakers: [] } });
   expect(node.textContent).toBe('');
+});
+
+it('reuses live entries when only the speaker row changes and still accepts the next message', async () => {
+  const normalize = vi.spyOn(messages, 'normalizeRemoteMessages');
+  try {
+    const props = { groupId: 'g1', executionId: 'exec', startedAt: 0 };
+    h.invoke.mockResolvedValue([]);
+    await render(props);
+    await act(async () => remoteSessionStore.applyMakerEvent('s1', {
+      type: 'text', data: { text: 'First note', isFullText: true, isFinal: false },
+    }, 'first'));
+    expect(node.textContent).toContain('First note');
+    normalize.mockClear();
+    await render({ ...props, identity: { ...identity, name: 'New name' } });
+    expect(node.textContent).toContain('New name');
+    expect(node.textContent).toContain('First note');
+    expect(normalize).not.toHaveBeenCalled();
+    await act(async () => remoteSessionStore.applyMakerEvent('s1', {
+      type: 'text', data: { text: 'Second note', isFullText: true, isFinal: false },
+    }, 'second'));
+    expect(node.textContent).toContain('Second note');
+    expect(normalize).toHaveBeenCalled();
+    await render({ ...props, startedAt: Number.MAX_SAFE_INTEGER });
+    expect(node.textContent).not.toContain('Second note');
+    await render(props);
+    expect(node.textContent).toContain('Second note');
+  } finally {
+    normalize.mockRestore();
+  }
 });
 
 it('keeps new stage text visible after returning from the task and releases it on blur', async () => {
