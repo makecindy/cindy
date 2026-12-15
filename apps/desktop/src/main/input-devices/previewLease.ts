@@ -1,6 +1,7 @@
+import { subscribeWebContentsEvents } from '../webContentsEventHubCore.js';
 export interface LayoutPreviewOwner {
   id: number;
-  once(event: 'destroyed' | 'render-process-gone', listener: () => void): void;
+  on(event: 'destroyed' | 'render-process-gone', listener: () => void): void;
   removeListener(event: 'destroyed' | 'render-process-gone', listener: () => void): void;
 }
 
@@ -30,15 +31,13 @@ export function createLayoutPreviewLease(
         if (!owner) return;
         if (ownerId === owner.id) return;
         clearOwner();
+        const release = (): void => releaseIfOwner(owner.id);
+        detachOwner = subscribeWebContentsEvents(owner,
+          ['destroyed', release, 'once'],
+          ['render-process-gone', release, 'once'],
+        );
         ownerId = owner.id;
         setActive(true);
-        const release = (): void => releaseIfOwner(owner.id);
-        owner.once('destroyed', release);
-        owner.once('render-process-gone', release);
-        detachOwner = () => {
-          owner.removeListener('destroyed', release);
-          owner.removeListener('render-process-gone', release);
-        };
         return;
       }
       if (ownerId !== null && owner && owner.id !== ownerId) return;
@@ -51,7 +50,7 @@ export function createLayoutPreviewLease(
 export function layoutPreviewOwnerFromEvent(event: unknown): LayoutPreviewOwner | null {
   if (!event || typeof event !== 'object' || !('sender' in event)) return null;
   const sender = (event as { sender?: Partial<LayoutPreviewOwner> }).sender;
-  if (!sender || typeof sender.id !== 'number' || typeof sender.once !== 'function'
+  if (!sender || typeof sender.id !== 'number' || typeof sender.on !== 'function'
     || typeof sender.removeListener !== 'function') return null;
   return sender as LayoutPreviewOwner;
 }

@@ -5862,7 +5862,7 @@ const createWindow = () => {
   });
   let devLoadRetries = 0;
   if (personalMonitorEnvironment) {
-    mainWindow.webContents.on('did-start-navigation', (event) => {
+    onWebContentsEvent(mainWindow.webContents, 'did-start-navigation', (event) => {
       if (event.isMainFrame && !event.isSameDocument) personalLoadFailures.delete(mainWindow);
     });
   }
@@ -7667,7 +7667,7 @@ const registerIpcHandlers = () => {
     const owner = sender.id;
     if (!contactChangeOwners.has(owner)) {
       contactChangeOwners.add(owner);
-      sender.once('destroyed', () => {
+      onceWebContentsEvent(sender, 'destroyed', () => {
         contactChangeOwners.delete(owner);
         contactChangeHandlers.cancel(owner);
       });

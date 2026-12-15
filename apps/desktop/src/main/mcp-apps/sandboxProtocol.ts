@@ -1,3 +1,4 @@
+import { onWebContentsEvent } from '../webContentsEventHubCore.js';
 import { assetPrefix, type createPluginAssets } from './pluginAssets.js';
 import { McpAppWindowLimitError } from '@cindy/maker-shared/mcp-app-controller';
 import { withHostAppSdk } from '@cindy/maker-shared/mcp-app-sdk';
@@ -255,9 +256,9 @@ export function registerMcpAppProtocol(): void {
       for (const [id, entry] of documents) if (entry.caller === caller) removeMcpAppDocument(id);
       void callerCleanup?.(caller).catch(() => {});
     };
-    contents.on('destroyed', releaseCaller);
-    contents.on('render-process-gone', releaseCaller);
-    contents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+    onWebContentsEvent(contents, 'destroyed', releaseCaller);
+    onWebContentsEvent(contents, 'render-process-gone', releaseCaller);
+    onWebContentsEvent(contents, 'did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
       if (isMainFrame && !isInPlace) releaseCaller();
     });
     contents.on('before-input-event', (event, input) => {
