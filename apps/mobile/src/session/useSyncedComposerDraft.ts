@@ -392,7 +392,6 @@ export function useSyncedComposerDraft(
   const revisionRef = useRef(0);
   const lastAppliedClearRevisionRef = useRef(0);
   const lastClearedAtRef = useRef<number | null>(null);
-  const syncedAttachmentIdsRef = useRef<Set<string>>(new Set());
   const cachedHostAttachmentsRef = useRef<ComposerDraftAttachment[]>([]);
   const pendingRemovedIdsRef = useRef<Set<string>>(new Set());
   const inFlightAddIdsRef = useRef<Set<string>>(new Set());
@@ -419,23 +418,22 @@ export function useSyncedComposerDraft(
     else noteClearedAt(clearedAt);
   }, [noteClearedAt]);
 
-  const mergeAttachmentsWithLocal = useCallback(
+  const cacheAndMergeAttachments = useCallback(
     (incoming: readonly ComposerDraftAttachment[], restored?: readonly RemoteSerializedAttachment[]) => {
       const pendingRemoved = pendingRemovedIdsRef.current;
       const visibleIncoming = pendingRemoved.size
         ? incoming.filter((item) => !pendingRemoved.has(item.id))
         : incoming;
       const merged = visibleIncoming.map(composerDraftAttachmentToMobile);
-      const incomingIds = new Set(merged.map((item) => item.id));
+      const hostIds = new Set([...cachedHostAttachmentsRef.current, ...visibleIncoming].map((item) => item.id));
+      cachedHostAttachmentsRef.current = visibleIncoming.map((item) => ({ ...item }));
       const current = restored?.length ? restored : optionsRef.current.getCurrentAttachments();
       const rewound: RemoteSerializedAttachment[] = [];
       for (const item of current) {
-        if (incomingIds.has(item.id) || syncedAttachmentIdsRef.current.has(item.id) || pendingRemoved.has(item.id)) continue;
+        if (hostIds.has(item.id) || pendingRemoved.has(item.id)) continue;
         if (isRewindAttachmentId(item.id)) rewound.push(item);
         else merged.push(item);
       }
-      syncedAttachmentIdsRef.current = incomingIds;
-      cachedHostAttachmentsRef.current = visibleIncoming.map((item) => ({ ...item }));
       return rewound.length ? [...rewound, ...merged] : merged;
     },
     [],
@@ -508,7 +506,7 @@ export function useSyncedComposerDraft(
   ) => {
     observeAttachmentReceipt(targetDeviceId, targetSessionKey, 'removeAttachment', receipt);
     pendingRemovedIdsRef.current.delete(attachmentId);
-    clearPendingRemoteDraftAttachmentRemoval(targetDeviceId, targetSessionKey, attachmentId);
+    clearPendingRemoteDraftAttachmentRemoval(targetDeviceId, targetSessionKey, attachmentId, receipt);
   }, [observeAttachmentReceipt]);
 
   const persistLocalSnapshot = useCallback(
@@ -547,7 +545,7 @@ export function useSyncedComposerDraft(
         sessionKey: targetSessionKey,
         text: textEdit?.text ?? text,
         attachments,
-        ...(rewindAttachments?.length ? { rewindAttachments } : {}),
+        ...(rewindAttachments?.length ? { rewindAttachments, hostClearedAt: lastClearedAtRef.current ?? undefined } : {}),
         revision,
         updatedAt,
         ...(dirtyText ? { dirtyText: true } : {}),
@@ -837,9 +835,9 @@ export function useSyncedComposerDraft(
       const currentText = optionsRef.current.getCurrentText();
       applyingRemoteRef.current = true;
       try {
+        const merged = cacheAndMergeAttachments(record.attachments);
         if (op === 'addAttachment' || op === 'removeAttachment') {
           const hasUnsyncedLocalText = localPending !== null;
-          const merged = mergeAttachmentsWithLocal(record.attachments);
           if (hasUnsyncedLocalText) deferredRemoteTextRef.current = record;
           optionsRef.current.onApplyRemoteAttachments(merged);
           if (persist) {
@@ -861,7 +859,6 @@ export function useSyncedComposerDraft(
         }
         const remainingPending = getPendingText(targetDeviceId, targetSessionKey);
         deferredRemoteTextRef.current = remainingPending ? record : null;
-        const merged = mergeAttachmentsWithLocal(record.attachments);
         optionsRef.current.onApplyRemoteAttachments(merged);
 
         if (!remainingPending && currentText !== record.text &&
@@ -883,7 +880,7 @@ export function useSyncedComposerDraft(
         applyingRemoteRef.current = false;
       }
     },
-    [canConfirmDraftText, getPendingClearFlight, getPendingText, mergeAttachmentsWithLocal, noteDraftPresence, persistLocalSnapshot],
+    [cacheAndMergeAttachments, canConfirmDraftText, getPendingClearFlight, getPendingText, noteDraftPresence, persistLocalSnapshot],
   );
 
   const observeLocalClear = useCallback((
@@ -1384,7 +1381,6 @@ export function useSyncedComposerDraft(
       clearTimeout(textTimerRef.current);
       textTimerRef.current = null;
     }
-    syncedAttachmentIdsRef.current = new Set();
     cachedHostAttachmentsRef.current = [];
     pendingRemovedIdsRef.current = new Set();
     inFlightAddIdsRef.current = new Set();
@@ -1464,7 +1460,6 @@ export function useSyncedComposerDraft(
     revisionRef.current = 0;
     lastAppliedClearRevisionRef.current = 0;
     lastClearedAtRef.current = null;
-    syncedAttachmentIdsRef.current = new Set();
     cachedHostAttachmentsRef.current = [];
     pendingRemovedIdsRef.current = new Set();
     inFlightAddIdsRef.current = new Set();
@@ -1575,6 +1570,10 @@ export function useSyncedComposerDraft(
       }
       const currentText = optionsRef.current.getCurrentText();
       const restored = cached.rewindAttachments;
+      if (restored?.length) noteClearedAt(cached.hostClearedAt);
+      const merged = cached.attachments.length || restored?.length
+        ? cacheAndMergeAttachments(cached.attachments, restored)
+        : undefined;
       if (restored?.length && (optionsRef.current.hasPendingAttachmentInput?.()
         || optionsRef.current.getCurrentAttachments().length
         || (currentText && currentText !== cached.text))) return;
@@ -1583,9 +1582,7 @@ export function useSyncedComposerDraft(
         if (!currentText.trim() && cached.text.trim().length > 0) {
           optionsRef.current.onApplyRemoteText(cached.text);
         }
-        if (cached.attachments.length > 0 || restored?.length) {
-          optionsRef.current.onApplyRemoteAttachments(mergeAttachmentsWithLocal(cached.attachments, restored));
-        }
+        if (merged) optionsRef.current.onApplyRemoteAttachments(merged);
       } finally {
         applyingRemoteRef.current = false;
       }
@@ -1605,7 +1602,7 @@ export function useSyncedComposerDraft(
         textTimerRef.current = null;
       }
     };
-  }, [deviceId, sessionKey, paused, applyRecord, clearPresentation, getPendingText, mergeAttachmentsWithLocal, noteClearedAt, observeLocalClear, restorePendingText]);
+  }, [deviceId, sessionKey, paused, applyRecord, cacheAndMergeAttachments, clearPresentation, getPendingText, noteClearedAt, observeLocalClear, restorePendingText]);
 
   useEffect(() => () => {
     const targetDeviceId = optionsRef.current.deviceId;
@@ -1974,7 +1971,6 @@ export function useSyncedComposerDraft(
           if (!res?.applied) return;
           if (record) {
             cachedHostAttachmentsRef.current = record.attachments.map((item) => ({ ...item }));
-            syncedAttachmentIdsRef.current = new Set(record.attachments.map((item) => item.id));
             persistLocalSnapshot(
               targetDeviceId,
               targetSessionKey,
@@ -2006,11 +2002,10 @@ export function useSyncedComposerDraft(
       const targetSessionKey = optionsRef.current.sessionKey;
       if (!targetDeviceId || !targetSessionKey || optionsRef.current.paused) return;
       if (removeCachedRewindAttachments(targetDeviceId, targetSessionKey, [attachmentId])) return;
-      const wasSynced = syncedAttachmentIdsRef.current.delete(attachmentId);
+      const previous = cachedHostAttachmentsRef.current;
       const wasInFlight = inFlightAddIdsRef.current.has(attachmentId);
-      cachedHostAttachmentsRef.current = cachedHostAttachmentsRef.current.filter(
-        (item) => item.id !== attachmentId,
-      );
+      cachedHostAttachmentsRef.current = previous.filter((item) => item.id !== attachmentId);
+      const wasSynced = cachedHostAttachmentsRef.current.length !== previous.length;
       if (wasSynced || wasInFlight) {
         pendingRemovedIdsRef.current.add(attachmentId);
         recordPendingRemoteDraftAttachmentRemoval(targetDeviceId, targetSessionKey, attachmentId);
@@ -2070,7 +2065,6 @@ export function useSyncedComposerDraft(
       const clearScope = localDraftScopes.get(localDraftScopeKey(targetDeviceId, targetSessionKey));
       if (clearScope) delete clearScope.handoffEdit;
       deferredRemoteTextRef.current = null;
-      syncedAttachmentIdsRef.current = new Set();
       cachedHostAttachmentsRef.current = [];
       pendingRemovedIdsRef.current = new Set();
       inFlightAddIdsRef.current = new Set();

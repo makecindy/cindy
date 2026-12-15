@@ -174,9 +174,9 @@ describe('reopening a rewound draft', () => {
     if (busy === 'uploading') b.hasAttachmentInput.mockReturnValue(true);
     if (busy === 'picked') b.attachmentsRef.current = [picked];
     if (busy === 'typing') b.draftRef.current = 'mine';
-    function Composer() {
+    function Composer(props: { connected: boolean; paused?: boolean }) {
       b.syncedComposerDraftRef.current = useSyncedComposerDraft({
-        deviceId, sessionKey, connected, invoke: invoke as unknown as RemoteInvoke,
+        deviceId, sessionKey, ...props, invoke: invoke as unknown as RemoteInvoke,
         getCurrentText: () => b.draftRef.current,
         getCurrentAttachments: () => b.attachmentsRef.current,
         hasPendingAttachmentInput: b.hasAttachmentInput,
@@ -187,8 +187,9 @@ describe('reopening a rewound draft', () => {
       return null;
     }
     root = createRoot(document.createElement('div'));
-    await act(async () => root?.render(createElement(Composer)));
-    return h;
+    const render = (props: Parameters<typeof Composer>[0]) => act(async () => root?.render(createElement(Composer, props)));
+    await render({ connected });
+    return { ...h, render };
   }
 
   it('restores a file-only draft even when the host reports the same prior clear', async () => {
@@ -254,48 +255,97 @@ describe('reopening a rewound draft', () => {
     invoke.mockResolvedValueOnce({ sessionKey: 'other', draft: null, revision: 5, clearedAt: 2 });
     expect((await open('host', 's1', true)).b.attachmentsRef.current).toMatchObject([{ url: image.url }]);
     leave();
-    invoke.mockResolvedValueOnce({ sessionKey: 's1', draft: null, revision: 5, clearedAt: 2 });
+    invoke.mockResolvedValueOnce({ sessionKey: 's1', draft: null, revision: 5, clearedAt: 1 });
+    expect((await open('host', 's1', true)).b.attachmentsRef.current).toMatchObject([{ url: image.url }]);
+    leave();
+    invoke.mockResolvedValueOnce({ sessionKey: 's1', draft: null, revision: 6, clearedAt: 2 });
     expect((await open('host', 's1', true)).b.attachmentsRef.current).toEqual([]);
     leave();
     expect(await hasSyncedComposerDraft('s1', 'host')).toBe(false);
   });
 
-  it.each(['offline', 'online', 'addAttachment', 'setText'] as const)(
+  async function rewindThenUpload() {
+    const h = await open('host', 's1', true);
+    await h.preview({ text: '', images: [image, inline], files: [file] });
+    await h.confirm();
+    const upload = buildMobileUploadedAttachment({
+      ossKey: 'uploads/new.png', name: 'new.png', size: 123, sha256: 'a'.repeat(64),
+    })!;
+    const { id, name, mimeType, size, ext } = upload;
+    const mediaUrl = 'cindy-media://blobs/' + upload.sha256 + '.png';
+    const attachment = { id, name, mimeType, size, ext, category: 'image' as const, mediaUrl, addedAt: 2 };
+    const draft = { sessionKey: 's1', text: '', attachments: [attachment], revision: 5, updatedAt: 2 };
+    invoke.mockResolvedValueOnce({ applied: true, revision: 5, draft, attachment });
+    h.b.attachmentsRef.current = [...h.b.attachmentsRef.current, upload];
+    await act(async () => {
+      h.b.syncedComposerDraftRef.current!.syncUploadedAttachment(upload);
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    expect(invoke).toHaveBeenLastCalledWith('host', 'maker:composer-draft:mutate', [
+      expect.objectContaining({ op: 'addAttachment', attachment: expect.objectContaining({ id }) }),
+    ]);
+    return { h, draft, attachment };
+  }
+
+  async function resumeOffline(h: Awaited<ReturnType<typeof open>>) {
+    const stash = h.b.attachmentsRef.current;
+    h.b.attachmentsRef.current = [picked];
+    await h.render({ connected: false, paused: true });
+    h.b.attachmentsRef.current = stash;
+    await h.render({ connected: false });
+    expect(h.b.attachmentsRef.current).toBe(stash);
+  }
+
+  it.each(['offline', 'online', 'addAttachment', 'setText', 'resumeEdit'] as const)(
     'keeps rewound attachments ahead of a later upload on reload or push (%s)', async delivery => {
-      let h = await open('host', 's1', true);
-      await h.preview({ text: '', images: [image, inline], files: [file] });
-      await h.confirm();
-      const upload = buildMobileUploadedAttachment({
-        ossKey: 'uploads/new.png', name: 'new.png', size: 123, sha256: 'a'.repeat(64),
-      })!;
-      const { id, name, mimeType, size, ext } = upload;
-      const mediaUrl = 'cindy-media://blobs/' + upload.sha256 + '.png';
-      const attachment = { id, name, mimeType, size, ext, category: 'image' as const, mediaUrl, addedAt: 2 };
-      const draft = { sessionKey: 's1', text: '', attachments: [attachment], revision: 5, updatedAt: 2 };
-      invoke.mockResolvedValueOnce({ applied: true, revision: 5, draft, attachment });
-      h.b.attachmentsRef.current = [...h.b.attachmentsRef.current, upload];
-      await act(async () => {
-        h.b.syncedComposerDraftRef.current!.syncUploadedAttachment(upload);
-        await vi.advanceTimersByTimeAsync(300);
-      });
-      expect(invoke).toHaveBeenLastCalledWith('host', 'maker:composer-draft:mutate', [
-        expect.objectContaining({ op: 'addAttachment', attachment: expect.objectContaining({ id }) }),
-      ]);
-      if (delivery === 'offline' || delivery === 'online') {
-        leave();
-        if (delivery === 'online') invoke.mockResolvedValueOnce({ sessionKey: 's1', revision: 5, draft });
-        h = await open('host', 's1', delivery === 'online');
-      } else {
+      const { h, draft, attachment } = await rewindThenUpload();
+      const { id, mediaUrl, name, mimeType } = attachment;
+      let current = h;
+      if (delivery === 'addAttachment' || delivery === 'setText') {
         const push = vi.mocked(subscribeRemoteComposerDraftChanged).mock.lastCall![0];
         act(() => push('host', { sessionKey: 's1', revision: 5, updatedAt: 2, op: delivery, draft }));
+      } else {
+        if (delivery === 'resumeEdit') {
+          await resumeOffline(h);
+          h.applyComposerDocument(textComposerDocument('compare'));
+          await vi.advanceTimersByTimeAsync(500);
+        }
+        leave();
+        if (delivery === 'online') invoke.mockResolvedValueOnce({ sessionKey: 's1', revision: 5, draft });
+        current = await open('host', 's1', delivery === 'online');
       }
-      const sent = await h.resend();
+      const sent = await current.resend();
+      if (delivery === 'resumeEdit') expect(sent.text).toBe('compare');
       expect(sent.files).toMatchObject([{ url: image.url }, inline, file, { id, url: mediaUrl }]);
       const images = [image, inline, { url: mediaUrl, originalName: name, mimeType }];
       expect(JSON.parse(sent.persistedContent).images).toEqual(images);
       expect(sent.chatMessage.images).toEqual(images);
     },
   );
+
+  it('removes only the upload after resuming offline, even without a matching push', async () => {
+    const { h, attachment } = await rewindThenUpload();
+    await resumeOffline(h);
+    h.b.attachmentsRef.current = h.b.attachmentsRef.current.filter(item => item.id !== attachment.id);
+    h.b.syncedComposerDraftRef.current!.syncRemovedAttachment(attachment.id);
+    leave();
+    const offline = await open();
+    expect(invoke).toHaveBeenCalledTimes(2);
+    const empty = { sessionKey: 's1', revision: 6, draft: null, clearedAt: 3 };
+    invoke.mockResolvedValueOnce({ ...empty, applied: true }).mockResolvedValueOnce(empty);
+    await offline.render({ connected: true });
+    expect(invoke).toHaveBeenNthCalledWith(3, 'host', 'maker:composer-draft:mutate', [
+      expect.objectContaining({ op: 'removeAttachment', attachmentId: attachment.id, baseRevision: 5 }),
+    ]);
+    expect(invoke).toHaveBeenCalledTimes(4);
+    expect((await offline.resend()).files).toMatchObject([{ url: image.url }, inline, file]);
+    leave();
+    invoke.mockResolvedValueOnce({ ...empty, revision: 7 });
+    const next = await open('host', 's1', true);
+    expect((await next.resend()).files).toMatchObject([{ url: image.url }, inline, file]);
+    expect(invoke).toHaveBeenLastCalledWith('host', 'maker:composer-draft:get', ['s1']);
+    expect(invoke).toHaveBeenCalledTimes(5);
+  });
 
   it('retains local references when the host confirms just the text', async () => {
     const h = await open('host', 's1', true);

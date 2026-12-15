@@ -2,6 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import type {
   ComposerDraftAttachment,
   ComposerDraftClearReason,
+  ComposerDraftMutateResult,
 } from '@cindy/device-link';
 import * as authOwnerGeneration from '@/auth/authOwnerGeneration';
 import { readCachedRewindAttachments } from '@/session/rewindAttachmentSource';
@@ -20,6 +21,7 @@ export interface SyncedComposerDraftCacheEntry {
   text: string;
   attachments: ComposerDraftAttachment[];
   rewindAttachments?: RemoteSerializedAttachment[];
+  hostClearedAt?: number;
   revision: number;
   updatedAt: number;
   dirtyText?: boolean;
@@ -171,6 +173,7 @@ function parseStoredEntry(raw: string | null): SyncedComposerDraftCacheEntry | n
       text: parsed.text,
       attachments: Array.isArray(parsed.attachments) ? parsed.attachments : [],
       ...(rewindAttachments.length ? { rewindAttachments } : {}),
+      ...(rewindAttachments.length && Number.isFinite(parsed.hostClearedAt) ? { hostClearedAt: parsed.hostClearedAt } : {}),
       revision:
         typeof parsed.revision === 'number' && Number.isFinite(parsed.revision)
           ? parsed.revision
@@ -410,15 +413,13 @@ export function recordPendingRemoteDraftAttachmentRemoval(
     deviceId,
     sessionKey,
     {
+      ...prev,
       deviceId,
       sessionKey,
       text: prev?.text ?? '',
       attachments: (prev?.attachments ?? []).filter((item) => item.id !== attachmentId),
-      ...(prev?.rewindAttachments ? { rewindAttachments: prev.rewindAttachments } : {}),
       revision: prev?.revision ?? 0,
       updatedAt: Date.now(),
-      ...(prev?.dirtyText ? { dirtyText: true } : {}),
-      ...(prev?.pendingClear ? { pendingClear: prev.pendingClear } : {}),
       pendingRemovedAttachmentIds: [...ids],
     },
     { immediate: true },
@@ -429,16 +430,19 @@ export function clearPendingRemoteDraftAttachmentRemoval(
   deviceId: string,
   sessionKey: string,
   attachmentId: string,
+  receipt?: ComposerDraftMutateResult,
 ): void {
   const prev = readSyncedComposerDraftSync(deviceId, sessionKey);
-  if (!prev?.pendingRemovedAttachmentIds?.length) return;
+  if (!prev?.pendingRemovedAttachmentIds?.includes(attachmentId)) return;
   const remaining = prev.pendingRemovedAttachmentIds.filter((id) => id !== attachmentId);
   const next: SyncedComposerDraftCacheEntry = {
     ...prev,
-    ...(remaining.length > 0
-      ? { pendingRemovedAttachmentIds: remaining }
-      : { pendingRemovedAttachmentIds: undefined }),
+    pendingRemovedAttachmentIds: remaining.length ? remaining : undefined,
   };
+  if (prev.rewindAttachments?.length && receipt?.applied && !receipt.draft && receipt.revision >= prev.revision) {
+    next.revision = receipt.revision;
+    next.hostClearedAt = receipt.clearedAt;
+  }
   writeSyncedComposerDraft(
     deviceId,
     sessionKey,
