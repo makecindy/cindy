@@ -3368,7 +3368,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       && router.canGoBack() ? deferredGoBackOneLevel : undefined,
   });
   const sessionScreenGesture = useMemo(
-    () => Gesture.Simultaneous(sessionListDrawerPullGesture, winterCatGestures.gesture),
+    () => Gesture.Exclusive(winterCatGestures.gesture, sessionListDrawerPullGesture),
     [sessionListDrawerPullGesture, winterCatGestures.gesture],
   );
   const [answerGestureLock, setAnswerGestureLock] = useState(false);
@@ -16098,6 +16098,7 @@ function SessionComposerInput({
                     </View>
                   </ComposerFrame>
                   <ChatSnowcap inset={split && !composerCardActive && controls.detachedAttachment ? composerDock.pillHeight + spacing.sm : 0}
+                    anchor={showWinterCat ? winterCatGestures.snowAnchor : undefined}
                     opacity={showWinterCat ? winterCatGestures.rimOpacity : undefined} />
                 </View>
               </Reanimated.View>

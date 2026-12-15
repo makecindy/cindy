@@ -3,7 +3,7 @@ import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState,
 import { useTranslation } from 'react-i18next';
 import { Animated, Easing, Platform, StyleSheet, View } from 'react-native';
 import Reanimated, {
-  cancelAnimation, Easing as MotionEasing, getRelativeCoords, useAnimatedRef, useAnimatedStyle,
+  cancelAnimation, Easing as MotionEasing, getRelativeCoords, measure, useAnimatedRef, useAnimatedStyle,
   useSharedValue, withSpring, withTiming, type AnimatedRef, type SharedValue,
 } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
@@ -52,6 +52,7 @@ type WinterCatMotion = {
 
 export function useChatWinterCatGestures(visible: boolean, ref: RefObject<ChatWinterCatHandle | null>) {
   const anchor = useAnimatedRef<ComponentRef<typeof View>>();
+  const snowAnchor = useAnimatedRef<ComponentRef<typeof View>>();
   const enabled = useLoopingAnimation(visible);
   const doze = useSharedValue(0);
   const carryX = useSharedValue(0);
@@ -134,12 +135,15 @@ export function useChatWinterCatGestures(visible: boolean, ref: RefObject<ChatWi
       });
 
     const sweep = Gesture.Pan().enabled(enabled).maxPointers(1)
-      .activeOffsetX([-17, 17]).failOffsetY([-8, 8]).cancelsTouchesInView(true)
+      .activeOffsetX([-14, 14]).failOffsetY([-8, 8]).cancelsTouchesInView(true)
       .onTouchesDown(({ allTouches }, manager) => {
         const [touch] = allTouches;
-        const p = touch && getRelativeCoords(anchor, touch.absoluteX, touch.absoluteY);
-        if (allTouches.length !== 1 || !p || p.y < winterCatPerchHeight - 14 || p.y > winterCatPerchHeight - 1
-          || Math.abs(p.x - winterCatSize.width / 2) > 138 || p.x >= -7 && p.x <= winterCatSize.width + 7) {
+        const snow = touch && getRelativeCoords(snowAnchor, touch.absoluteX, touch.absoluteY);
+        const frame = measure(snowAnchor);
+        const cat = touch && getRelativeCoords(anchor, touch.absoluteX, touch.absoluteY);
+        if (allTouches.length !== 1 || !snow || !frame || !cat
+          || snow.y < -4 || snow.y > 12 || snow.x < 9 || snow.x > frame.width - 9
+          || cat.x >= -7 && cat.x <= winterCatSize.width + 7) {
           manager.fail();
         }
       })
@@ -157,9 +161,9 @@ export function useChatWinterCatGestures(visible: boolean, ref: RefObject<ChatWi
       });
 
     return Gesture.Race(tap, carry, sweep);
-  }, [anchor, brush, carryTilt, carryX, carryY, doze, dragging, enabled, holding, pet, rimOpacity, sweeping, wake]);
+  }, [anchor, brush, carryTilt, carryX, carryY, doze, dragging, enabled, holding, pet, rimOpacity, snowAnchor, sweeping, wake]);
   const motion = useMemo(() => ({ doze, carryX, carryY, carryTilt }), [doze, carryX, carryY, carryTilt]);
-  return { anchor, gesture, motion, rimOpacity };
+  return { anchor, gesture, motion, rimOpacity, snowAnchor };
 }
 
 export function ChatWinterCat({ ref, anchor, pose, listening }: {

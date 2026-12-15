@@ -1,14 +1,16 @@
 import { requireNativeViewManager, requireOptionalNativeModule } from 'expo-modules-core';
 import { useIsFocused } from 'expo-router';
-import { Image, Platform, StyleSheet } from 'react-native';
+import { type ComponentRef } from 'react';
+import { Image, Platform, StyleSheet, View } from 'react-native';
 import snowRim from '../../assets/chat-snow-rim.png';
 import snowButton from '../../assets/chat-snow-button.png';
-import Reanimated, { useAnimatedStyle, type SharedValue } from 'react-native-reanimated';
+import Reanimated, { useAnimatedStyle, type AnimatedRef, type SharedValue } from 'react-native-reanimated';
 import { useLoopingAnimation } from '@/hooks/useLoopingAnimation';
 import { useTheme } from '@/theme';
 import { supportsChatSnow, useChatSnowActive } from '@/theme/chatSnowPreference';
 
 type SnowScene = 'field' | 'rim' | 'button';
+type SnowRimAnchor = AnimatedRef<ComponentRef<typeof View>>;
 type SnowProps = { scene: SnowScene; ice: string; dark: boolean; style: object; pointerEvents: 'none' };
 
 const NativeSnow = supportsChatSnow(Platform.OS) && requireOptionalNativeModule('CindyChatSnow')
@@ -18,17 +20,17 @@ export function ChatSnowfall() {
   return supportsChatSnow(Platform.OS) && NativeSnow ? <FocusedSnow scene="field" /> : null;
 }
 
-export function ChatSnowcap({ inset = 0, button = false, opacity }: { inset?: number; button?: boolean; opacity?: SharedValue<number> }) {
-  return supportsChatSnow(Platform.OS) ? <FocusedSnow scene={button ? 'button' : 'rim'} inset={inset} opacity={opacity} /> : null;
+export function ChatSnowcap({ inset = 0, button = false, opacity, anchor }: { inset?: number; button?: boolean; opacity?: SharedValue<number>; anchor?: SnowRimAnchor }) {
+  return supportsChatSnow(Platform.OS) ? <FocusedSnow scene={button ? 'button' : 'rim'} inset={inset} opacity={opacity} anchor={anchor} /> : null;
 }
 
-function FocusedSnow({ scene, inset = 0, opacity }: { scene: SnowScene; inset?: number; opacity?: SharedValue<number> }) {
+function FocusedSnow({ scene, inset = 0, opacity, anchor }: { scene: SnowScene; inset?: number; opacity?: SharedValue<number>; anchor?: SnowRimAnchor }) {
   const enabled = useChatSnowActive();
   const focused = useIsFocused();
-  return enabled && focused ? <SnowDecoration scene={scene} inset={inset} opacity={opacity} /> : null;
+  return enabled && focused ? <SnowDecoration scene={scene} inset={inset} opacity={opacity} anchor={anchor} /> : null;
 }
 
-function SnowDecoration({ scene, inset, opacity }: { scene: SnowScene; inset: number; opacity?: SharedValue<number> }) {
+function SnowDecoration({ scene, inset, opacity, anchor }: { scene: SnowScene; inset: number; opacity?: SharedValue<number>; anchor?: SnowRimAnchor }) {
   const animating = useLoopingAnimation();
   const { colors, mode } = useTheme();
   const dark = mode === 'dark';
@@ -38,6 +40,8 @@ function SnowDecoration({ scene, inset, opacity }: { scene: SnowScene; inset: nu
   if (field && !animating) return null;
   return (
     <Reanimated.View
+      ref={anchor}
+      collapsable={false}
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
       pointerEvents="none"
