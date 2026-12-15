@@ -163,19 +163,19 @@ async function readLocalDedupRows(
   db: DbClient,
   sessionIds: readonly string[],
   cloudMessages: ReadonlyArray<{ id: string; createdAt: number }>,
-  localHitIds?: readonly string[],
+  localCandidateIds?: readonly string[],
 ): Promise<LocalCloudDedupRow[]> {
   if (sessionIds.length === 0 || cloudMessages.length === 0) return [];
   const timestamps = [...new Set(cloudMessages.map((m) => m.createdAt))];
   const cloudClientIds = [...new Set(cloudMessages.map((m) => `${COMPANION_HISTORY_CLIENT_PREFIX}${m.id}`))];
   const collected: LocalCloudDedupRow[] = [];
   const seen = new Set<string>();
-  const hits = localHitIds && new Set(localHitIds);
+  const candidates = localCandidateIds && new Set(localCandidateIds);
   const pushRows = (rows: Array<{ id: string; role: string; createdAt: number; clientId: string; rewindAt: number | null }>) => {
     for (const row of rows) {
       if (seen.has(row.id)) continue;
       const removed = row.rewindAt !== null || row.role === 'message_tombstone';
-      if (hits && !removed && !hits.has(row.id)) continue;
+      if (candidates && !removed && !candidates.has(row.id)) continue;
       seen.add(row.id);
       collected.push({
         role: row.role,
@@ -325,14 +325,12 @@ function selectDedupSessionIds(
   allowedSessionIds: readonly string[] | null | undefined,
 ): { targetsOwnDirect: boolean; dedupSessionIds: string[] } {
   const directSet = new Set(directSessionIds);
-  if (!requestedSessionIds || requestedSessionIds.length === 0) {
-    return { targetsOwnDirect: true, dedupSessionIds: [...directSet] };
-  }
   const allowedSet = allowedSessionIds ? new Set(allowedSessionIds) : null;
-  const matched = requestedSessionIds.filter((id) => directSet.has(id) && (!allowedSet || allowedSet.has(id)));
+  const matched = [...new Set(requestedSessionIds ?? directSessionIds)]
+    .filter((id) => directSet.has(id) && (!allowedSet || allowedSet.has(id)));
   return {
-    targetsOwnDirect: matched.length > 0,
-    dedupSessionIds: [...new Set(matched)],
+    targetsOwnDirect: requestedSessionIds == null || matched.length > 0,
+    dedupSessionIds: matched,
   };
 }
 
@@ -380,7 +378,7 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
       callerSessionId,
       callerMemoryScopeKey,
       query,
-      localHitIds,
+      localCandidateIds,
       teammateId,
       requestedSessionIds,
       scopedSessionIds,
@@ -389,7 +387,7 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
       fromMs,
       toMs,
     }) {
-      if (deps.isCallerBlocked(callerSessionId)) return null;
+      if (requestedSessionIds?.length === 0 || scopedSessionIds?.length === 0 || deps.isCallerBlocked(callerSessionId)) return null;
       const db = deps.getDb();
       const runtime = deps.getRuntime();
       if (!db || !runtime || !deps.isScopeCurrent(db)) return null;
@@ -418,7 +416,7 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
       }
 
       const shouldQueryOthers = unrestricted
-        && (!requestedSessionIds || requestedSessionIds.length === 0)
+        && requestedSessionIds == null
         && (!teammateId || caller.kind !== 'bot' || teammateId !== caller.context.botId);
 
       if (!shouldQueryOwn && !shouldQueryOthers) return null;
@@ -453,7 +451,7 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
           db,
           dedupSessionIds,
           ownResult.hits.map((hit) => ({ id: hit.messageId, createdAt: hit.createdAt })),
-          localHitIds,
+          localCandidateIds,
         );
         if (!deps.isScopeCurrent(db)) return null;
         const matcher = buildLocalCloudMessageMatcher(localRows);
@@ -491,7 +489,7 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
         };
 
         const hasRoleMatch = args.roles === null || args.roles.some((role) => role === 'user' || role === 'assistant');
-        const deniedScope = args.scopeUnrestricted === false && (!args.sessionIds || args.sessionIds.length === 0);
+        const deniedScope = args.sessionIds?.length === 0 || (args.scopeUnrestricted === false && !args.sessionIds);
         if (
           args.workdir !== null
           || args.agentKind !== null

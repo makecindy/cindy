@@ -193,6 +193,7 @@ export interface SearchChatHistorySessionMeta {
 
 export interface SearchChatHistoryResult {
   hits: SearchChatHistoryHit[];
+  candidateMessageIds?: string[];
   sessions: Record<string, SearchChatHistorySessionMeta>;
   vectorUsed: boolean;
   vectorSkipReason: string | null;
@@ -244,7 +245,7 @@ export interface XdtHelperHistoryDeps {
   ) => Promise<ControlResult<{ result: SearchChatHistoryResult }>>;
   searchCompanionRooms?: (args: {
     query: string;
-    localHitIds: readonly string[];
+    localCandidateIds: readonly string[];
     teammateId?: string;
     callerSessionId: string;
     callerMemoryScopeKey?: string;

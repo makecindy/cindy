@@ -173,13 +173,13 @@ export function registerSearchChatHistoryTool(
       const { result } = res;
       const sessionContext = deps.getSessionContext?.();
       const callerSessionId = sessionContext?.sessionId;
-      const canQueryCloud = scope.unrestricted || (scope.sessionIds !== null && scope.sessionIds.length > 0);
+      const canQueryCloud = scope.sessionIds === null ? scope.unrestricted : scope.sessionIds.length > 0;
       const cloud = callerSessionId && deps.history.searchCompanionRooms && (offset ?? 0) === 0
         && canQueryCloud && !workdir && !agent_kind && !args.source
         && effectiveRoles.some((role) => role === 'user' || role === 'assistant')
         ? await deps.history.searchCompanionRooms({
           query: query.trim(),
-          localHitIds: result.hits.map((hit) => hit.messageId),
+          localCandidateIds: result.candidateMessageIds ?? result.hits.map((hit) => hit.messageId),
           callerSessionId,
           ...(sessionContext?.memoryScopeKey ? { callerMemoryScopeKey: sessionContext.memoryScopeKey } : {}),
           requestedSessionIds: session_ids ?? null,
