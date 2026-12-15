@@ -921,7 +921,8 @@ it.each([true, false])('shows the pool credits note only while an account has cr
 });
 
 it.each([
-  { used: 34, balance: '29000', left: 66, tone: '--status-success' },
+  { used: 34, balance: '29000', left: 66, tone: '--text-secondary' },
+  { used: 69, balance: null, left: 31, tone: '--text-secondary' },
   { used: 70, balance: null, left: 30, tone: '--quota-bar-warn' },
   { used: 90, balance: '0', left: 10, tone: '--quota-bar-crit' },
 ])('colors the subscription percentage by quota at $left%', ({ used, balance, left, tone }) => {
