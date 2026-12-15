@@ -2248,7 +2248,13 @@ describe("remote desktop controls", () => {
     expect(await offerRoute("3")).not.toBe("direct");
   });
 
-  it.each([2000, 20000])("reuses a fresh direct video path after %i ms in the background", async (elapsed) => {
+  it.each([
+    ["ios", 2000],
+    ["ios", 20000],
+    ["android", 2000],
+    ["android", 20000],
+  ] as const)("%s reuses a fresh direct video path after %i ms in the background", async (platform, elapsed) => {
+    fixture.platform = platform;
     fixture.trickleIce = fixture.iceTransportPolicy = true;
     fixture.linkReading = { path: "direct", transport: "udp", rttMs: 6 };
     await connect();

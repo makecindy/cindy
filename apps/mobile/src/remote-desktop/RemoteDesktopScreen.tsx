@@ -2577,7 +2577,7 @@ export function RemoteDesktopSession({
           typeof value === "number" && Number.isFinite(value) && value >= 0
             ? value
             : null;
-        recentDirect.current = transport === "direct" && Platform.OS === "ios"
+        recentDirect.current = transport === "direct" && (Platform.OS === "ios" || Platform.OS === "android")
           ? { peer: deviceId, until: Date.now() + 15_000 }
           : null;
         setNetwork({
