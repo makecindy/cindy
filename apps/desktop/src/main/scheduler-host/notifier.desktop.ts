@@ -11,6 +11,7 @@ import {
   scheduleRunMissingPlugin,
   type FailedScheduleRunSnapshot,
 } from '@cindy/maker-shared/schedule-model';
+import { captureFeishuNotificationScope } from '../im/feishu/notificationScope';
 import { showDesktopSessionEvent } from '../notificationService';
 import { getSessionRowSnapshot } from '../localDb/sessionDispatchSnapshot';
 import { readScheduleNotificationTeammate } from '../localDb/sessionNotificationPreview';
@@ -88,6 +89,7 @@ export function formatDesktopScheduleFailureBody(run: ScheduleRun): string | und
 export class DesktopNotifier extends ScheduleNotifier {
   constructor(deps: DesktopNotifierDeps) {
     super(deps, {
+      captureFeishuNotificationScope: sessionIds => captureFeishuNotificationScope(sessionIds),
       getMobileNotifyGeneration: () => getMobileNotifyGeneration(),
       isSessionNotificationsMutedSync: id => isSessionNotificationsMutedSync(id),
       isRunProjectMuted: async ({ sessionId, workingDir }) => isSessionProjectMutedSync(

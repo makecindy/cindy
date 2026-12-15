@@ -4,6 +4,7 @@ import { stripXdtFileLinks, stripXdtImageLinks, type FeishuIM } from '@cindy/im'
 
 import type { Logger } from '@cindy/maker-scheduler';
 
+import type { FeishuNotificationScope } from '../im/feishu/notificationScope';
 import { imText } from '../im/shared/imText';
 import { stripTrailingPathSeparators } from '../../shared/pathText';
 import type { WecomGroupNotificationPublisher } from '../wecomGroupNotification';
@@ -20,6 +21,7 @@ export interface ScheduleNotifierDeps {
 }
 
 export interface ScheduleNotifierRuntime {
+  captureFeishuNotificationScope(sessionIds: readonly (string | undefined)[]): FeishuNotificationScope;
   getMobileNotifyGeneration(): number;
   isSessionNotificationsMutedSync(sessionId: string): boolean;
   isRunProjectMuted?(target: { sessionId?: string; workingDir?: string }): Promise<boolean>;
@@ -43,6 +45,9 @@ export class ScheduleNotifier implements Notifier {
 
   async notify(schedule: Schedule, run: ScheduleRun): Promise<void> {
     const generation = this.runtime.getMobileNotifyGeneration();
+    const feishuScope = schedule.notify.feishu
+      ? this.runtime.captureFeishuNotificationScope([schedule.targetSessionId, run.sessionId || schedule.targetSessionId])
+      : undefined;
     if (schedule.silentWhenIdle && run.status === 'failed') {
       try {
         if (await this.deps.hasUnrecoveredMatchingFailure?.(run)) return;
@@ -69,9 +74,9 @@ export class ScheduleNotifier implements Notifier {
         this.deps.logger.warn?.('desktop notify failed', err);
       }
     }
-    if (schedule.notify.feishu && !muted) {
+    if (feishuScope && !muted) {
       try {
-        await this.notifyFeishu(schedule, run);
+        await this.notifyFeishu(schedule, run, feishuScope);
       } catch (err) {
         this.deps.logger.warn?.('feishu notify failed', err);
       }
@@ -125,9 +130,10 @@ export class ScheduleNotifier implements Notifier {
     });
   }
 
-  private async notifyFeishu(schedule: Schedule, run: ScheduleRun): Promise<void> {
+  private async notifyFeishu(schedule: Schedule, run: ScheduleRun, scope: FeishuNotificationScope): Promise<void> {
     if (this.deps.shouldSendFeishuOwnerNotification &&
         !await this.deps.shouldSendFeishuOwnerNotification(schedule)) return;
+    if (!await scope.ownsTasks() || !scope.isCurrent()) return;
     const ownerOpenId = this.deps.feishuIm.getOwnerOpenId();
     if (!ownerOpenId) {
       this.deps.logger.warn?.(

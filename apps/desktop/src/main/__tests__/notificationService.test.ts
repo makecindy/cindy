@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import type { Session } from '@cindy/maker-core';
 import type { BrowserWindow } from 'electron';
@@ -383,8 +383,12 @@ function makeFeishuIm(ownerOpenId: string | null): FakeFeishuIM {
   };
 }
 
+const serviceUserData = mkdtempSync(join(tmpdir(), 'cindy-notification-service-'));
+afterAll(() => rmSync(serviceUserData, { recursive: true, force: true }));
+
 async function freshService() {
   vi.resetModules();
+  (await import('../userDataPath')).configureUserDataDir(serviceUserData);
   registeredHandlers.clear();
   notificationCtor.mockClear();
   notificationInstances.length = 0;
