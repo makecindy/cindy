@@ -18,7 +18,7 @@ function CatPage() {
       left: edge === 'right' ? undefined : 16, right: edge === 'right' ? 16 : undefined,
       top: edge === 'top' ? 60 : undefined, bottom: edge === 'top' ? undefined : edge === 'left' || edge === 'right' ? '35%' : 24 }}>
       <WinterMascot busy={false} />
-      <span className="text-sm text-muted-foreground">点击小猫打开 · 拖动保留 · Esc 关闭</span>
+      <input aria-label="外部输入框" className="w-full bg-transparent text-sm" placeholder="点击小猫打开 · 拖动保留 · Esc 关闭" />
     </div>
   </main>;
 }

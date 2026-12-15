@@ -52,6 +52,7 @@ export function PluginMascotPopover({ anchor, candidates, open, onOpenChange }: 
   const { t } = useTranslation();
   const [selected, setSelected] = useState('');
   const content = useRef<HTMLDivElement>(null);
+  const dismissedOutside = useRef(false);
   const virtualRef = useMemo(() => ({ current: { getBoundingClientRect: () => anchor.current?.getBoundingClientRect() ?? new DOMRect() } }), [anchor]);
   const approved = candidates.filter(isApproved);
   const entry = approved.find(entry => entry.key === selected) ?? approved[0];
@@ -67,10 +68,15 @@ export function PluginMascotPopover({ anchor, candidates, open, onOpenChange }: 
         event.preventDefault();
         modal.requestClose();
       }}
+      onOpenAutoFocus={() => { dismissedOutside.current = false; }}
       onInteractOutside={event => {
         if (event.target instanceof Node && anchor.current?.contains(event.target)) event.preventDefault();
+        else if (!event.defaultPrevented) dismissedOutside.current = true;
       }}
-      onCloseAutoFocus={event => { event.preventDefault(); anchor.current?.focus(); }}>
+      onCloseAutoFocus={event => {
+        event.preventDefault();
+        if (!dismissedOutside.current && document.activeElement === document.body) anchor.current?.focus();
+      }}>
       <div className="flex shrink-0 items-center justify-between gap-2 px-4 pb-1 pt-2">
         <span className="text-12 font-medium text-muted-foreground">{label}</span>
         <Button variant="secondary" tone="quiet" size="sm" className="h-7 w-7 min-w-0 px-0" aria-label={t('settings.appearance.limitedAppearance.catChat.close')} onClick={() => onOpenChange(false)}><X size={16} /></Button>

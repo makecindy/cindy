@@ -69,6 +69,16 @@ export default {
       throw new Error('Wrong plugin empty state');
     if (await cat.getAttribute('aria-expanded') !== 'true') throw new Error('Cat did not open');
     await ui.capture('open');
+    const editor = page.getByRole('textbox', { name: '外部输入框' });
+    for (const action of ['click', 'focus']) {
+      await editor[action]();
+      await dialog.waitFor({ state: 'hidden' });
+      await page.keyboard.type('a');
+      if (await editor.inputValue() !== 'a') throw new Error('Editor lost focus after ' + action);
+      await editor.clear();
+      await cat.press('Enter');
+      await dialog.waitFor();
+    }
     for (const edge of ['top', 'left', 'right', 'bottom']) {
       await page.getByLabel('锚点位置').selectOption(edge);
       await page.waitForTimeout(120);
@@ -85,6 +95,7 @@ export default {
     await dialog.waitFor();
     await page.getByRole('button', { name: await ui.t('settings.appearance.limitedAppearance.catChat.close'), exact: true }).click();
     await dialog.waitFor({ state: 'hidden' });
+    if (!await cat.evaluate(element => element === document.activeElement)) throw new Error('Close button did not restore focus');
     const box = await cat.boundingBox();
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     await page.mouse.down();
