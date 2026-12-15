@@ -20,17 +20,21 @@ static atomic_bool awaitingFrame;
 static _Atomic(int) activePhotos;
 static pthread_mutex_t stdoutLock = PTHREAD_MUTEX_INITIALIZER;
 
-static BOOL writeStdoutData(NSData *data) {
-  pthread_mutex_lock(&stdoutLock);
+static BOOL writeFrameData(NSData *data) {
   const uint8_t *bytes = data.bytes;
   size_t remaining = data.length;
-  BOOL ok = YES;
   while (remaining) {
     ssize_t count = write(STDOUT_FILENO, bytes, remaining);
-    if (count <= 0) { ok = NO; break; }
+    if (count <= 0) return NO;
     bytes += count;
     remaining -= count;
   }
+  return YES;
+}
+
+static BOOL writeStdoutData(NSData *header, NSData *payload) {
+  pthread_mutex_lock(&stdoutLock);
+  BOOL ok = writeFrameData(header) && (!payload || writeFrameData(payload));
   pthread_mutex_unlock(&stdoutLock);
   return ok;
 }
@@ -790,6 +794,7 @@ int main(int argc, const char *argv[]) {
       return encodeCaptureSurface(context, color, surface, quality, frameLimit, configured);
     }];
     __block BOOL requested = NO;
+    __block BOOL binaryReply = NO;
     // The picture version the parent last received in full.
     __block uint64_t sentVersion = 0;
     atomic_store(&lastRequest, time(NULL));
@@ -829,13 +834,20 @@ int main(int argc, const char *argv[]) {
         NSMutableData *data;
         if (configured) {
           if (separateCursor) refreshCursor();
-          data = [NSMutableData dataWithCapacity:(latest.length + 2) / 3 * 4 + cursorJSON.length + 64];
+          NSUInteger encodedSize = binaryReply ? 0 : (latest.length + 2) / 3 * 4;
+          data = [NSMutableData dataWithCapacity:encodedSize + cursorJSON.length + 128];
           if (same) appendText(data, "{\"same\":true");
           else {
-            // Base64 needs no JSON escaping; append it without an intermediate string.
-            appendText(data, "{\"jpeg\":\"");
-            [data appendData:[latest base64EncodedDataWithOptions:0]];
-            appendText(data, "\"");
+            if (binaryReply) {
+              char header[64];
+              snprintf(header, sizeof(header), "{\"bytes\":%zu", (size_t)latest.length);
+              appendText(data, header);
+            } else {
+              appendText(data, "{\"jpeg\":\"");
+              [data appendData:[latest base64EncodedDataWithOptions:0]];
+              appendText(data, "\"");
+              if (onRequest) appendText(data, ",\"binary\":true");
+            }
             double change = [frames takeChange];
             if (change >= 0) {
               char number[32];
@@ -855,7 +867,7 @@ int main(int argc, const char *argv[]) {
           data = [[latest base64EncodedDataWithOptions:0] mutableCopy];
           appendText(data, "\n");
         }
-        if (!writeStdoutData(data)) { quit(0); return; }
+        if (!writeStdoutData(data, binaryReply && !same ? latest : nil)) { quit(0); return; }
         atomic_store(&awaitingFrame, false);
       }
     };
@@ -871,7 +883,7 @@ int main(int argc, const char *argv[]) {
         atomic_fetch_sub(&activePhotos, 1);
         if (lifetime.stopping) return;
         NSData *replyData = formatWindowPhotoReply(reqId, jpeg);
-        if (!writeStdoutData(replyData)) quit(0);
+        if (!writeStdoutData(replyData, nil)) quit(0);
       };
       if (@available(macOS 12.3, *)) {
         [SCShareableContent getShareableContentExcludingDesktopWindows:YES onScreenWindowsOnly:YES
@@ -1103,10 +1115,14 @@ int main(int argc, const char *argv[]) {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
       char byte;
       while (read(STDIN_FILENO, &byte, 1) == 1) {
-        if (byte == 'f') {
+        if (byte == 'f' || (onRequest && byte == 'b')) {
           atomic_store(&lastRequest, time(NULL));
           atomic_store(&awaitingFrame, true);
-          dispatch_async(queue, ^{ requested = YES; reply(); });
+          dispatch_async(queue, ^{
+            requested = YES;
+            binaryReply = byte == 'b';
+            reply();
+          });
         } else if (byte == 'w') {
           char line[64];
           size_t len = 0;

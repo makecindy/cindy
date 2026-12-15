@@ -1,8 +1,6 @@
 import type { RemoteDesktopCursor } from '@cindy/device-link';
-import type { NativeCaptureFrame, NativeUnchangedFrame } from '../../../shared/remoteDesktop';
+import type { NativeVideoFrame } from '../../../shared/remoteDesktop';
 import { DESKTOP_MOTION, desktopFrameChange } from '../../../shared/remoteDesktopQuality';
-
-type NativeFrame = string | NativeCaptureFrame | NativeUnchangedFrame | null;
 
 const MOTION_SAMPLE_MS = 150;
 const STILL_UPDATE_MS = 80;
@@ -50,7 +48,7 @@ function decodeFrameBytes(jpeg: string): Uint8Array<ArrayBuffer> {
 }
 
 export async function nativeCaptureStream(
-  read: (keyframe: boolean) => Promise<NativeFrame>,
+  read: (keyframe: boolean) => Promise<NativeVideoFrame>,
   alive: () => boolean,
   failed: () => void,
   cursor: (value: RemoteDesktopCursor | null) => void = () => {},
@@ -157,15 +155,16 @@ export async function nativeCaptureStream(
       lastFrame = now;
       return true;
     }
-    const jpeg = typeof frame === 'string' ? frame : frame.jpeg;
-    if (!jpeg) return false;
+    const jpeg =
+      typeof frame === 'string' ? frame : 'jpegBytes' in frame ? frame.jpegBytes : frame.jpeg;
+    if (!jpeg?.length) return false;
     pendingPicture = null;
     const before =
       mac && !needPicture && !held && encodedFrames && track &&
       performance.now() - lastPicture >= STILL_UPDATE_MS
         ? encodedFrames(track).catch(() => undefined)
         : undefined;
-    const bytes = decodeFrameBytes(jpeg);
+    const bytes = typeof jpeg === 'string' ? decodeFrameBytes(jpeg) : jpeg;
     const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/jpeg' }));
     try {
       if (stopped || !alive() || current !== epoch) return false;

@@ -11,7 +11,8 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import type { NativeCaptureFrame, NativeUnchangedFrame } from '../../shared/remoteDesktop';
+import type { NativeVideoFrame } from '../../shared/remoteDesktop';
+import { MacCaptureReply, type CaptureMetadata } from './macCaptureReply';
 import { desktopVideoFramerate, desktopVideoProfile } from '../../shared/remoteDesktopQuality';
 import { createLogger } from '../logger';
 import { openWindowsDesktopConnection, type WindowsDesktopConnection } from './windowsHost';
@@ -427,7 +428,8 @@ export async function resolveX11CaptureDisplay(
 export class NativeDesktopCapture {
   constructor(private readonly options: { encodeOnRequest?: boolean } = {}) {}
 
-  private lastJpeg = '';
+  private lastJpeg: string | Uint8Array<ArrayBuffer> = '';
+  private binarySupported = false;
   private lastCursor: RemoteDesktopCursorFrame['cursor'] = null;
   private pictureVersion = 0;
   private deliveredVersion = 0;
@@ -506,7 +508,10 @@ export class NativeDesktopCapture {
   private cancel: ((error?: Error) => void) | null = null;
   private stdoutBuffer = '';
   private frameLineLimit = 0;
-  private onFrameLine: ((line: string) => void) | null = null;
+  private onFrame: {
+    receive: (data: string | Buffer) => void;
+    binaryReply?: MacCaptureReply;
+  } | null = null;
   private onStdoutData: ((chunk: Buffer) => void) | null = null;
   private photoWaiters = new Map<
     number,
@@ -591,13 +596,13 @@ export class NativeDesktopCapture {
     overlay: boolean,
     settings: RemoteDesktopVideoSettings | undefined,
     request: { unchanged: true; keyframe?: boolean },
-  ): Promise<string | NativeCaptureFrame | NativeUnchangedFrame | null>;
+  ): Promise<NativeVideoFrame>;
   async frame(
     display: string,
     overlay = false,
     settings?: RemoteDesktopVideoSettings,
     request?: { unchanged: true; keyframe?: boolean },
-  ): Promise<string | NativeCaptureFrame | NativeUnchangedFrame | null> {
+  ): Promise<NativeVideoFrame> {
     const windowId = this.onlyWindow;
     if (
       windowId !== null &&
@@ -641,7 +646,8 @@ export class NativeDesktopCapture {
           );
           if (typeof decoded === 'string') return decoded;
           if ('unchanged' in decoded) {
-            if (!this.lastJpeg) throw new Error('INVALID_CURSOR_FRAME');
+            if (!this.lastJpeg || typeof this.lastJpeg !== 'string')
+              throw new Error('INVALID_CURSOR_FRAME');
             if (
               request?.unchanged &&
               !request.keyframe &&
@@ -761,7 +767,7 @@ export class NativeDesktopCapture {
           this.childUsesMacSc = usesMacSc;
           this.stdoutBuffer = '';
           this.frameLineLimit = 0;
-          this.onFrameLine = null;
+          this.onFrame = null;
           if (usesMacSc) activeMacScCapture = this;
           this.display = display;
           this.config = config;
@@ -771,38 +777,34 @@ export class NativeDesktopCapture {
         if (!child) return null;
         child.stderr.resume();
         const onStdoutData = (chunk: Buffer) => {
-          if (this.child !== child) return;
-          this.stdoutBuffer += chunk.toString('ascii');
-          const bufferLimit = () =>
-            Math.max(
-              this.frameLineLimit,
-              this.photoWaiters.size > 0 || this.stdoutBuffer.startsWith('{"photo":')
-                ? WINDOW_PHOTO_TEXT_LIMIT
-                : 0,
-            );
-          let end = this.stdoutBuffer.indexOf('\n');
-          if (end < 0) {
-            const limit = bufferLimit();
-            if (limit > 0 && this.stdoutBuffer.length > limit) this.teardown(false);
-            return;
-          }
-          while (end >= 0) {
-            const line = this.stdoutBuffer.slice(0, end);
-            this.stdoutBuffer = this.stdoutBuffer.slice(end + 1);
-            if (line.startsWith('{"photo":')) {
-              this.handlePhotoLine(line);
-            } else {
-              if (this.frameLineLimit > 0 && line.length + 1 > this.frameLineLimit) {
-                this.teardown(false);
-                return;
-              }
-              this.onFrameLine?.(line);
-              if (this.child !== child) return;
+          while (this.child === child && chunk.length) {
+            const remaining = this.onFrame?.binaryReply?.remainingBytes ?? 0;
+            if (remaining > 0) {
+              const size = Math.min(remaining, chunk.length);
+              this.onFrame?.receive(chunk.subarray(0, size));
+              chunk = chunk.subarray(size);
+              continue;
             }
-            end = this.stdoutBuffer.indexOf('\n');
+            const end = chunk.indexOf(0x0a);
+            this.stdoutBuffer += (end < 0 ? chunk : chunk.subarray(0, end)).toString('ascii');
+            const photo = this.stdoutBuffer.startsWith('{"photo":');
+            if (end < 0) {
+              const limit = photo ? WINDOW_PHOTO_TEXT_LIMIT : this.frameLineLimit;
+              if (this.stdoutBuffer.length > limit) this.teardown(false);
+              return;
+            }
+            const line = this.stdoutBuffer;
+            this.stdoutBuffer = '';
+            chunk = chunk.subarray(end + 1);
+            if (photo) {
+              this.handlePhotoLine(line);
+            } else if (line.length + 1 > this.frameLineLimit) {
+              this.teardown(false);
+              return;
+            } else {
+              this.onFrame?.receive(line);
+            }
           }
-          const tailLimit = bufferLimit();
-          if (tailLimit > 0 && this.stdoutBuffer.length > tailLimit) this.teardown(false);
         };
         this.onStdoutData = onStdoutData;
         child.stdout.on('data', onStdoutData);
@@ -835,31 +837,33 @@ export class NativeDesktopCapture {
       const jpegLimit = Math.ceil(frameBytes / 3) * 4;
       const textLimit = jpegLimit + 166_664;
       this.frameLineLimit = textLimit;
-      return await new Promise<string | NativeCaptureFrame | NativeUnchangedFrame | null>(
+      const binaryReply =
+        this.binarySupported && request?.unchanged ? new MacCaptureReply(frameBytes) : undefined;
+      return await new Promise<NativeVideoFrame>(
         (resolve, reject) => {
-          const finish = (
-            frame: string | NativeCaptureFrame | NativeUnchangedFrame | null,
-            error?: Error,
-          ) => {
+          const finish = (frame: NativeVideoFrame, error?: Error) => {
             if (frame && generation === this.generation) {
               this.confirmedExclusion = this.excludedWindows;
               this.failures = 0;
             }
             clearTimeout(timer);
-            if (this.onFrameLine === receive) this.onFrameLine = null;
+            if (this.onFrame?.receive === receive) this.onFrame = null;
             this.cancel = null;
             if (error) reject(error);
             else resolve(frame);
           };
-          const receive = (text: string) => {
+          const receive = (data: string | Buffer) => {
+            const text = typeof data === 'string' ? data : '';
             if (overlay || !linux) {
               try {
-                const value = JSON.parse(text) as {
-                  jpeg?: unknown;
-                  cursor?: unknown;
-                  same?: unknown;
-                  change?: unknown;
-                };
+                const value: CaptureMetadata | undefined =
+                  binaryReply
+                    ? binaryReply.push(typeof data === 'string' ? Buffer.from(data + '\n') : data)
+                    : JSON.parse(text);
+                if (!value) {
+                  if (binaryReply) return;
+                  throw new Error('INVALID_CURSOR_FRAME');
+                }
                 const cursor = !overlay
                   ? null
                   : value.same === true && value.cursor === undefined
@@ -877,32 +881,49 @@ export class NativeDesktopCapture {
                     this.deliveredVersion === this.pictureVersion
                   )
                     return finish({ unchanged: true, cursor });
-                  if (request?.unchanged) this.deliveredVersion = this.pictureVersion;
-                  return finish(
-                    overlay || request?.unchanged ? { jpeg: this.lastJpeg, cursor } : this.lastJpeg,
-                  );
+                  if (request?.unchanged) {
+                    this.deliveredVersion = this.pictureVersion;
+                    return finish(
+                      typeof this.lastJpeg === 'string'
+                        ? { jpeg: this.lastJpeg, cursor }
+                        : { jpegBytes: this.lastJpeg, cursor },
+                    );
+                  }
+                  const jpeg =
+                    typeof this.lastJpeg === 'string'
+                      ? this.lastJpeg
+                      : Buffer.from(this.lastJpeg.buffer).toString('base64');
+                  return finish(overlay ? { jpeg, cursor } : jpeg);
                 }
+                const jpeg = value.jpeg;
                 if (
-                  typeof value.jpeg !== 'string' ||
-                  value.jpeg.length > jpegLimit ||
-                  !isStrictBase64Chars(value.jpeg)
+                  !(jpeg instanceof Uint8Array) &&
+                  (typeof jpeg !== 'string' || jpeg.length > jpegLimit || !isStrictBase64Chars(jpeg))
                 )
                   throw new Error('INVALID_CURSOR_FRAME');
+                if (
+                  value.binary === true &&
+                  process.platform === 'darwin' &&
+                  this.options.encodeOnRequest
+                )
+                  this.binarySupported = true;
                 const follows = this.deliveredVersion === this.pictureVersion;
                 this.pictureVersion++;
-                this.lastJpeg = process.platform === 'darwin' ? value.jpeg : '';
-                if (!request?.unchanged)
-                  return finish(overlay ? { jpeg: value.jpeg, cursor } : value.jpeg);
+                this.lastJpeg = process.platform === 'darwin' ? jpeg : '';
+                if (!request?.unchanged && typeof jpeg === 'string')
+                  return finish(overlay ? { jpeg, cursor } : jpeg);
                 this.deliveredVersion = this.pictureVersion;
                 const change = value.change;
+                const picture =
+                  typeof jpeg === 'string' ? { jpeg, cursor } : { jpegBytes: jpeg, cursor };
                 return finish(
                   follows &&
                     typeof change === 'number' &&
                     Number.isFinite(change) &&
                     change >= 0 &&
                     change <= 1
-                    ? { jpeg: value.jpeg, cursor, change }
-                    : { jpeg: value.jpeg, cursor },
+                    ? { ...picture, change }
+                    : picture,
                 );
               } catch {
                 this.stop();
@@ -922,8 +943,8 @@ export class NativeDesktopCapture {
             this.stop();
           }, waitMs);
           this.cancel = (error) => finish(null, error);
-          this.onFrameLine = receive;
-          child.stdin.write('f');
+          this.onFrame = { receive, binaryReply };
+          child.stdin.write(binaryReply ? 'b' : 'f');
         },
       );
     } finally {
@@ -940,7 +961,7 @@ export class NativeDesktopCapture {
     this.windows = null;
     this.cancel?.();
     this.cancel = null;
-    this.onFrameLine = null;
+    this.onFrame = null;
     this.stdoutBuffer = '';
     this.frameLineLimit = 0;
     const child = this.child;
@@ -953,6 +974,7 @@ export class NativeDesktopCapture {
     this.display = '';
     this.busy = false;
     this.lastJpeg = '';
+    this.binarySupported = false;
     this.lastCursor = null;
     this.pictureVersion = this.deliveredVersion = 0;
     this.clearPhotoWaiters('retry');

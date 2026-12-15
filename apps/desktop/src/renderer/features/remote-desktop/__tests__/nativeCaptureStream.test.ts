@@ -63,6 +63,25 @@ it.each([true, false])('preserves JPEG bytes with native base64 support = %s', a
   const [blob] = vi.mocked(createImageBitmap).mock.calls[0];
   expect([...new Uint8Array(await (blob as Blob).arrayBuffer())]).toEqual(expected);
 });
+it('draws native binary JPEGs without converting to text and still updates the cursor', async () => {
+  const { drawImage, bitmap } = setup();
+  vi.stubGlobal('Blob', NodeBlob);
+  const legacy = vi.spyOn(globalThis, 'atob');
+  const cursor = vi.fn();
+  const jpegBytes = new Uint8Array([255, 216, 10, 0, 191, 255, 217]);
+  const read = vi.fn().mockResolvedValueOnce({ jpegBytes, cursor: null, change: 0.1 })
+    .mockResolvedValue({ unchanged: true, cursor: null });
+  const owner = await nativeCaptureStream(read, () => true, vi.fn(), cursor, 60);
+  await vi.advanceTimersByTimeAsync(20);
+  owner.stop();
+  expect(legacy).not.toHaveBeenCalled();
+  const [blob] = vi.mocked(createImageBitmap).mock.calls[0];
+  expect(new Uint8Array(await (blob as Blob).arrayBuffer())).toEqual(jpegBytes);
+  expect(drawImage).toHaveBeenCalledTimes(1);
+  expect(bitmap.close).toHaveBeenCalledOnce();
+  expect(cursor).toHaveBeenCalledTimes(2);
+});
+
 it('preserves the base64 error on startup and releases the stream after a corrupt later frame', async () => {
   const h = setup();
   stubBase64Support(true);

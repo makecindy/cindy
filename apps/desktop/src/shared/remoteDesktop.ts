@@ -114,10 +114,19 @@ export interface RemoteDesktopApi {
 export interface NativeCaptureFrame extends RemoteDesktopCursorFrame {
   change?: number;
 }
+export interface NativeBinaryFrame extends Omit<NativeCaptureFrame, 'jpeg'> {
+  jpegBytes: Uint8Array<ArrayBuffer>;
+}
 export interface NativeUnchangedFrame {
   unchanged: true;
   cursor: RemoteDesktopCursor | null;
 }
+export type NativeVideoFrame =
+  | string
+  | NativeCaptureFrame
+  | NativeBinaryFrame
+  | NativeUnchangedFrame
+  | null;
 export interface DesktopCaptureApi {
   stop(): Promise<void>;
   registerHost(): Promise<void>;
@@ -128,7 +137,7 @@ export interface DesktopCaptureApi {
   nativeFrame(
     lease: string,
     keyframe?: boolean,
-  ): Promise<string | NativeCaptureFrame | NativeUnchangedFrame | null>;
+  ): Promise<NativeVideoFrame>;
   nativeAudio?(lease: string): Promise<Uint8Array>;
   liveScreenFrames?(lease: string, keyframe: boolean): Promise<Uint8Array[] | null>;
   gpuCapture?(lease: string): Promise<boolean>;
