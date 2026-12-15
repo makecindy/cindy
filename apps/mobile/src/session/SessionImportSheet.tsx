@@ -62,8 +62,10 @@ export function SessionImportSheet({ visible, onClose, onClosed, deviceId, devic
   const [busy, setBusy] = useState(false);
   const alive = useRef(true);
 
-  const get = useCallback(async (id: string) => {
+  const loadRevision = useRef(0);
+  const get = useCallback(async (id: string, current: () => boolean) => {
     await openLink(deviceId);
+    if (!current()) return;
     const raw = await invoke(deviceId, REMOTE_RESOURCE_GET_CHANNEL, [{
       ref: { collectionId: COLLECTION, kind: 'import', id },
       client: { protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION, primitives: SESSION_IMPORT_REMOTE_PRIMITIVES, locale: i18n.language },
@@ -72,37 +74,43 @@ export function SessionImportSheet({ visible, onClose, onClosed, deviceId, devic
   }, [deviceId, invoke, openLink, i18n.language]);
 
   const load = useCallback(async (force: boolean) => {
+    const revision = ++loadRevision.current;
+    const current = () => loadRevision.current === revision;
     setError(false);
     try {
-      const latest = await get('job:latest') as JobData | undefined;
-      if (alive.current && latest?.status === 'running') setJob(latest);
-      const data = await get(force ? 'scan:force' : 'scan') as ScanData | undefined;
-      if (alive.current && data?.kind === 'scan') setScan(data);
+      const latest = await get('job:latest', current) as JobData | undefined;
+      if (!current()) return;
+      if (latest?.kind === 'job') {
+        setJob(previous => latest.status === 'running' || previous?.requestId === latest.requestId ? latest : previous);
+      }
+      const data = await get(force ? 'scan:force' : 'scan', current) as ScanData | undefined;
+      if (current() && data?.kind === 'scan') setScan(data);
     } catch {
-      if (alive.current) setError(true);
+      if (current()) setError(true);
     }
   }, [get]);
 
   useEffect(() => {
     alive.current = true;
     if (visible) void load(false);
-    return () => { alive.current = false; };
+    return () => { alive.current = false; loadRevision.current++; };
   }, [visible, load]);
 
   const [pollTick, setPollTick] = useState(0);
   useEffect(() => {
-    if (!job || job.status !== 'running') return;
+    if (!visible || job?.status !== 'running') return;
+    let active = true;
     const timer = setTimeout(() => {
-      void get(`job:${job.requestId}`).then(data => {
-        if (!alive.current) return;
+      void get(`job:${job.requestId}`, () => active).then(data => {
+        if (!active) return;
         if ((data as JobData | undefined)?.kind === 'job') setJob(data as JobData);
         else setPollTick(n => n + 1);
       }).catch(() => {
-        if (alive.current) setPollTick(n => n + 1);
+        if (active) setPollTick(n => n + 1);
       });
     }, 1000);
-    return () => clearTimeout(timer);
-  }, [job, get, pollTick]);
+    return () => { active = false; clearTimeout(timer); };
+  }, [visible, job, get, pollTick]);
 
   const visibleItems = useMemo(() => {
     const kw = query.trim().toLocaleLowerCase();
