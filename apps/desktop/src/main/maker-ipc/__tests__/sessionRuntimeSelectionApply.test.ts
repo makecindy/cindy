@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { openAcpSession, type AcpLineTransport } from '@cindy/maker-core';
+import { createXdtHelperMcpServer } from '@cindy/mcps';
 import { BUNDLED_CATALOG, type Catalog, type CatalogModel } from '@cindy/model-providers';
 import {
   getActiveCatalog, getActiveCatalogWithCodexModels, setActiveCatalog, setDiscoveredCodexModels,
@@ -240,7 +242,11 @@ describe('Pi account-pool model window selection', () => {
 });
 
 describe('busy ACP session runtime deferral and settlement', () => {
-  function setupBusyAcp(options: { providerId: string; initialModel: string }) {
+  function setupBusyAcp(options: {
+    providerId: string;
+    initialModel: string;
+    onLiveSetModel?: (model: string, opts?: { effort?: unknown }) => Promise<void>;
+  }) {
     const id = 'acp-busy-session';
     let inTurn = true;
     const row = {
@@ -258,7 +264,10 @@ describe('busy ACP session runtime deferral and settlement', () => {
       sdkSessionId: 'native-acp-busy-1',
       scheduledModelBaseline: null,
     };
-    const setModel = vi.fn(async (model: string) => { live.model = model; });
+    const setModel = vi.fn(async (model: string, opts?: { effort?: unknown }) => {
+      if (options.onLiveSetModel) await options.onLiveSetModel(model, opts);
+      live.model = model;
+    });
     const live = {
       id,
       agentKind: 'acp' as const,
@@ -519,5 +528,90 @@ describe('busy ACP session runtime deferral and settlement', () => {
     expect(f.closeSessionIfCurrent).toHaveBeenCalledTimes(1);
     expect(f.row.model).toBe('grok-4-fast');
     expect(f.pendingSwitches.get(f.id)).toBeUndefined();
+  });
+
+  it('settles omitted-model same-ACP set_session_runtime once on next send against a concrete-only live AcpSession', async () => {
+    const lines = new Set<(line: string) => void>();
+    const setConfigCalls: Array<{ configId: string; value: string }> = [];
+    let currentValue = 'gemini-4-carbon';
+    const makeConfigOptions = () => [{
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      currentValue,
+      options: [
+        { value: 'gemini-4-carbon', name: 'Carbon' },
+        { value: 'gemini-4-neon', name: 'Neon' },
+      ],
+    }];
+    const toClient = (message: Record<string, unknown>) => {
+      for (const listener of [...lines]) listener(JSON.stringify({ jsonrpc: '2.0', ...message }));
+    };
+    const transport: AcpLineTransport = {
+      write(line) {
+        const msg = JSON.parse(line) as { id?: unknown; method?: string; params?: Record<string, unknown> };
+        if (msg.id === undefined || !msg.method) return;
+        queueMicrotask(() => {
+          if (msg.method === 'initialize') {
+            toClient({ id: msg.id, result: { protocolVersion: 1, agentCapabilities: {}, authMethods: [] } });
+          } else if (msg.method === 'session/new') {
+            toClient({ id: msg.id, result: { sessionId: 'acp-concrete-1', configOptions: makeConfigOptions() } });
+          } else if (msg.method === 'session/set_config_option') {
+            const configId = String(msg.params?.configId ?? '');
+            const value = String(msg.params?.value ?? '');
+            setConfigCalls.push({ configId, value });
+            if (configId === 'model') currentValue = value;
+            toClient({ id: msg.id, result: { configOptions: makeConfigOptions() } });
+          } else {
+            toClient({ id: msg.id, error: { code: -32601, message: 'Method not found' } });
+          }
+        });
+      },
+      onLine(listener) { lines.add(listener); return () => lines.delete(listener); },
+      onClose() { return () => {}; },
+      async close() {},
+    };
+    const acp = await openAcpSession({ transport, cwd: '/unused', clientInfo: { name: 'cindy', version: 'test' } });
+    await acp.setModel('gemini-4-neon');
+    setConfigCalls.length = 0;
+
+    const providerId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const f = setupBusyAcp({
+      providerId,
+      initialModel: 'gemini-4-neon',
+      onLiveSetModel: (model, opts) => acp.setModel(model, opts as { effort?: never }),
+    });
+    f.setBusy(false);
+    const server = createXdtHelperMcpServer(
+      { sessionControl: { setSessionRuntime: f.writer } as never },
+      { agentKind: 'codex', workingDir: '/unused', sessionId: f.id },
+    );
+    try {
+      const response = await server.hostTools.call('set_session_runtime', {
+        harness: 'acp',
+        provider_id: providerId,
+        expected_generation: 0,
+      });
+      const firstPart = response.content[0];
+      expect(JSON.parse(firstPart?.type === 'text' ? firstPart.text : '{}')).toMatchObject({
+        ok: true,
+        status: 'deferred',
+        effective_boundary: 'next_send',
+        pending: { profile: { harness: 'acp', provider_id: providerId, model: 'default' } },
+      });
+
+      await applyPendingAgentSwitchIfIdle(f.switchDeps, f.id);
+      await applyPendingAgentSwitchIfIdle(f.switchDeps, f.id);
+
+      expect(setConfigCalls).toEqual([{ configId: 'model', value: 'gemini-4-carbon' }]);
+      expect(acp.model).toBe('gemini-4-carbon');
+      expect(f.persistSessionFields).toHaveBeenCalledTimes(1);
+      expect(f.row.model).toBe('default');
+      expect(f.pendingSwitches.get(f.id)).toBeUndefined();
+    } finally {
+      await server.close();
+      await acp.close();
+    }
   });
 });
