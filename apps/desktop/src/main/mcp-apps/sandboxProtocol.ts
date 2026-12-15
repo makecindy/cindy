@@ -1,7 +1,7 @@
 import { assetPrefix, type createPluginAssets } from './pluginAssets.js';
 import { McpAppWindowLimitError } from '@cindy/maker-shared/mcp-app-controller';
 import { withHostAppSdk } from '@cindy/maker-shared/mcp-app-sdk';
-import { app, protocol, session, type WebContents, type WebFrameMain } from 'electron';
+import { app, protocol, session, type WebContents, type WebFrameMain, webFrameMain } from 'electron';
 import { createHash, randomUUID } from 'node:crypto';
 import { extractIpcError } from '../../shared/ipcError.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
@@ -36,6 +36,8 @@ const documents = new Map<
   {
     assets?: ReturnType<typeof createPluginAssets>; html: string; fileKey: string; document: McpAppDocument; owner: object | null; caller?: string; local?: boolean;
     remotePackage?: true;
+    resourceFrameTreeNodeId?: number;
+    resourceLost?: true;
     dispose?: () => void;
     bridge?: { key: string; frame?: WebFrameMain; invoke(input: unknown): Promise<unknown> };
   }
@@ -260,6 +262,40 @@ export function registerMcpAppProtocol(): void {
     contents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
       if (isMainFrame && !isInPlace) releaseCaller();
     });
+    const resourceFrame = (processId: number, routingId: number) => {
+      const frame = webFrameMain.fromId(processId, routingId);
+      const parent = frame?.parent;
+      if (!frame || frame.detached || !parent || parent.detached || !parent.url.startsWith('cindy-mcp-app:')) return;
+      const id = new URL(parent.url).hostname;
+      const entry = documents.get(id);
+      if (!entry?.bridge || entry.caller !== caller || entry.owner !== getCurrentDbClientSnapshot() ||
+          (entry.bridge.frame && entry.bridge.frame !== parent) || !isSandboxFrameUrl(parent.url, id)) return;
+      return { entry, frame, parent, id };
+    };
+    contents.on('did-frame-navigate', (_event, url, _code, _status, isMainFrame, processId, routingId) => {
+      if (isMainFrame) return;
+      try {
+        const resource = resourceFrame(processId, routingId);
+        if (!resource || resource.entry.resourceLost) return;
+        if (isMcpAppFrameNavigationAllowed(resource.parent.url, url))
+          resource.entry.resourceFrameTreeNodeId = resource.frame.frameTreeNodeId;
+      } catch (error) { if (!isDisposedFrameError(error)) throw error; }
+    });
+    const resourceLoadFailed = (_event: Electron.Event, _code: number, description: string, url: string,
+      isMainFrame: boolean, processId: number, routingId: number) => {
+      if (isMainFrame || description !== 'ERR_BLOCKED_BY_CSP') return;
+      try {
+        const resource = resourceFrame(processId, routingId);
+        if (!resource || resource.entry.resourceLost ||
+            resource.entry.resourceFrameTreeNodeId !== resource.frame.frameTreeNodeId ||
+            resource.frame.url !== url || isMcpAppFrameNavigationAllowed(resource.parent.url, url)) return;
+        resource.entry.resourceLost = true;
+        const failure = { jsonrpc: '2.0', method: 'ui/notifications/sandbox-failed', params: { code: 'MCP_APP_RESOURCE_NAVIGATION_FAILED' } };
+        void resource.parent.executeJavaScript(`window.parent.postMessage(${JSON.stringify(failure)}, '*')`).catch(() => {});
+      } catch (error) { if (!isDisposedFrameError(error)) throw error; }
+    };
+    contents.on('did-fail-provisional-load', resourceLoadFailed);
+    contents.on('did-fail-load', resourceLoadFailed);
     contents.on('before-input-event', (event, input) => {
       if (
         input.type !== 'keyDown' ||
@@ -291,16 +327,6 @@ export function registerMcpAppProtocol(): void {
     });
     contents.on('will-frame-navigate', (event) => {
       try {
-        const parentUrl = event.frame?.parent?.url;
-        if (parentUrl?.startsWith('cindy-mcp-app:')) {
-          const sandbox = new URL(parentUrl);
-          const entry = documents.get(sandbox.hostname);
-          if (entry?.caller === caller && entry.owner === getCurrentDbClientSnapshot() &&
-              isSandboxFrameUrl(parentUrl, sandbox.hostname)) {
-            if (!isMcpAppFrameNavigationAllowed(parentUrl, event.url)) event.preventDefault();
-            return;
-          }
-        }
         const source = event.frame?.url || event.initiator?.url || '';
         let nestedDomains: readonly string[] | undefined;
         for (let ancestor = event.frame?.parent; ancestor; ancestor = ancestor.parent) {
@@ -358,6 +384,7 @@ export function registerMcpAppProtocol(): void {
         const text = await readBridgeBody(request);
         if (documents.get(id) !== entry || entry.owner !== getCurrentDbClientSnapshot())
           return new Response(null, { status: 403 });
+        if (entry.resourceLost) return Response.json({ code: 'MCP_APP_RESOURCE_NAVIGATION_FAILED' }, { status: 410 });
         return Response.json(await bridge.invoke(JSON.parse(text)), { headers: { 'Cache-Control': 'no-store' } });
       } catch (error) {
         const code = error instanceof Error ? (extractIpcError(error)?.message ?? error.message) : undefined;

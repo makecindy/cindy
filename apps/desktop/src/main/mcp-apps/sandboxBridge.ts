@@ -38,7 +38,7 @@ const fail=error=>{
  if(stopped)return;
  stopped=true;clearTimeout(initializationTimer);
  const notice={jsonrpc:'2.0',method:'ui/notifications/sandbox-failed'};
- if(error?.message==='MCP_PLUGIN_UNAVAILABLE'||error?.message==='MCP_APP_SERVER_CHANGED')notice.params={code:error.message};
+ if(error?.message==='MCP_PLUGIN_UNAVAILABLE'||error?.message==='MCP_APP_SERVER_CHANGED'||error?.message==='MCP_APP_RESOURCE_NAVIGATION_FAILED')notice.params={code:error.message};
  window.parent.postMessage(notice,'*');
 };
 async function invoke(input){

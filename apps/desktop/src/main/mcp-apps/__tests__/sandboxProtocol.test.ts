@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createPageAssets, createPluginAssets } from '../pluginAssets.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { app, protocol, session, type WebContents } from 'electron';
+import { app, protocol, session, webFrameMain, type WebContents } from 'electron';
 import { runInNewContext } from 'node:vm';
 import { McpAppController } from '@cindy/maker-shared/mcp-app-controller';
 import { EventEmitter } from 'node:events';
@@ -19,6 +19,7 @@ vi.mock('electron', async (original) => {
   const electron = await original<typeof import('electron')>();
   return {
     ...electron,
+    webFrameMain: { ...electron.webFrameMain, fromId: vi.fn() },
     session: {
       ...electron.session,
       defaultSession: {
@@ -416,21 +417,34 @@ describe('MCP App local protocol isolation', () => {
     contents.emit('before-input-event', event, { type: 'keyDown', key: 'Escape' });
     expect(sandbox.executeJavaScript).toHaveBeenCalledOnce();
   });
-  it('restricts the direct sandbox child to the registered resource entry', () => {
+  it.each(['did-fail-provisional-load', 'did-fail-load'])('reports a committed resource loss once from %s', event => {
     registerMcpAppProtocol();
-    supplyMcpAppDocument(document, 'renderer:1');
+    const invoke = vi.fn(async () => []);
+    supplyMcpAppDocument(document, 'renderer:1', invoke);
     const contents = Object.assign(new EventEmitter(), { id: 1 });
     app.emit('web-contents-created', {}, contents);
-    const parent = { url: 'cindy-mcp-app://untrusted-id/sandbox?scheme=dark', parent: null };
+    const sandbox = { url: 'cindy-mcp-app://untrusted-id/sandbox?scheme=dark', executeJavaScript: vi.fn(async () => undefined) };
     const entry = 'cindy-mcp-app://untrusted-id-view/resource';
-    const decide = (source: string, url: string) => {
-      const preventDefault = vi.fn();
-      contents.emit('will-frame-navigate', { frame: { url: source, parent }, url, preventDefault });
-      return preventDefault;
-    };
-    expect(decide('about:blank', entry)).not.toHaveBeenCalled();
-    expect(decide(entry, entry + '#section')).not.toHaveBeenCalled();
-    expect(decide('about:blank', 'cindy-mcp-app://other-view/resource')).toHaveBeenCalledOnce();
+    const blocked = 'https://blocked.invalid/';
+    const frame = { parent: sandbox, frameTreeNodeId: 5, url: blocked };
+    vi.mocked(webFrameMain.fromId).mockReturnValue(frame as never);
+    const fail = (event: string) => contents.emit(event, {}, -30, 'ERR_BLOCKED_BY_CSP', blocked, false, 2, 3);
+    fail(event);
+    expect(sandbox.executeJavaScript).not.toHaveBeenCalled();
+    frame.url = entry;
+    contents.emit('did-frame-navigate', {}, entry, -1, '', false, 2, 3);
+    fail(event);
+    expect(sandbox.executeJavaScript).not.toHaveBeenCalled();
+    frame.url = blocked;
+    contents.emit('did-fail-load', {}, -3, 'ERR_ABORTED', blocked, false, 2, 3);
+    expect(sandbox.executeJavaScript).not.toHaveBeenCalled();
+    frame.frameTreeNodeId = 6;
+    fail(event);
+    expect(sandbox.executeJavaScript).not.toHaveBeenCalled();
+    frame.frameTreeNodeId = 5;
+    fail(event);
+    fail(event === 'did-fail-load' ? 'did-fail-provisional-load' : 'did-fail-load');
+    expect(sandbox.executeJavaScript).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('MCP_APP_RESOURCE_NAVIGATION_FAILED'));
   });
   it('keeps a disposed render frame from escaping WebContents callbacks and quitting the app', () => {
     registerMcpAppProtocol();

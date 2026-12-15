@@ -553,6 +553,65 @@ it('reveals static pages quickly and enforces the total reveal deadline', async 
   } finally { await act(async () => root.unmount()); container.remove(); }
 });
 
+it('releases a lost resource before reopening and stops after a second loss', async () => {
+  state.realController = true;
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+  vi.stubGlobal('matchMedia', () => ({ matches: false }));
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private callback: (entries: Array<{ isIntersecting: boolean }>) => void) {}
+    observe(element: Element) { state.intersections.set(element, this.callback); }
+    disconnect() {}
+  });
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  let finishRelease!: () => void;
+  const releasing = new Promise<void>(resolve => { finishRelease = resolve; });
+  let opened = 0;
+  const invoke = vi.fn(async (_session: string, input: { op: string; viewId?: string }) => {
+    if (input.op === 'open') return { viewId: `resource-${++opened}`, transport: 'sandbox', prefersBorder: true };
+    if (input.op === 'teardown' && input.viewId === 'resource-1') await releasing;
+    return {};
+  });
+  vi.stubGlobal('electronAPI', { maker: { mcpApps: invoke } });
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const show = (isIntersecting: boolean) => [...state.intersections.values()][0]([{ isIntersecting }]);
+  const loss = (source: MessageEventSource | null, origin: string) => window.dispatchEvent(new MessageEvent('message', {
+    source, origin, data: {
+      jsonrpc: '2.0', method: 'ui/notifications/sandbox-failed', params: { code: 'MCP_APP_RESOURCE_NAVIGATION_FAILED' },
+    },
+  }));
+  try {
+    await act(async () => root.render(<McpAppCard sessionId="task" clientId="card" title="Page" />));
+    await act(async () => show(true));
+    const firstFrame = container.querySelector('iframe')!;
+    const oldSource = firstFrame.contentWindow;
+    await act(async () => loss(oldSource, 'null'));
+    expect(invoke.mock.calls.map(([, input]) => input.op)).toEqual(['open']);
+    await act(async () => loss(oldSource, 'cindy-mcp-app://resource-1'));
+    expect(invoke.mock.calls.map(([, input]) => input.op)).toEqual(['open', 'teardown']);
+    expect(invoke).toHaveBeenLastCalledWith('task', { op: 'teardown', viewId: 'resource-1', alreadyNotified: true });
+    expect(opened).toBe(1);
+    await act(async () => finishRelease());
+    const nextFrame = container.querySelector('iframe')!;
+    expect(nextFrame).not.toBe(firstFrame);
+    expect(opened).toBe(2);
+    await act(async () => loss(oldSource, 'cindy-mcp-app://resource-1'));
+    expect(container.querySelector('iframe')).toBe(nextFrame);
+    await act(async () => loss(nextFrame.contentWindow, 'cindy-mcp-app://resource-2'));
+    expect(invoke).toHaveBeenLastCalledWith('task', { op: 'teardown', viewId: 'resource-2', alreadyNotified: true });
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('mcpApps.loadFailed');
+    expect(container.querySelector('iframe')).toBeNull();
+    await act(async () => show(false));
+    await act(async () => show(true));
+    expect(opened).toBe(2);
+    const retry = [...container.querySelectorAll('button')].find(button => button.textContent === 'mcpApps.retry')!;
+    await act(async () => retry.click());
+    expect(opened).toBe(3);
+  } finally { await act(async () => root.unmount()); container.remove(); }
+});
+
 it.each([undefined, 'document-load'] as const)('uses the bound Session readiness mode %s', async (readyWhen) => {
   vi.useFakeTimers();
   state.realController = true;
