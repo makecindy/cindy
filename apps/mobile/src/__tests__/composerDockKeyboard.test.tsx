@@ -90,8 +90,8 @@ function Harness({ adaptive = null }: { adaptive?: WindowGeometry | null }) {
     </GeometryContext.Provider>
   );
 }
-function HarnessInner() {
-  result = useComposerDockKeyboardHeight();
+function HarnessInner({ enabled = true }: { enabled?: boolean }) {
+  result = useComposerDockKeyboardHeight(enabled);
   return null;
 }
 function frame(
@@ -392,4 +392,21 @@ it("uses AdaptiveWindow dimensions and reconciles hidden keyboard state on foreg
     for (const listener of native.appStateListeners) listener("active");
   });
   expect(result.value).toBe(0);
+});
+
+it('detaches inactive dock listeners and reads current geometry again on return', () => {
+  act(() => root.render(<HarnessInner />));
+  expect(native.appStateListeners.size).toBe(1);
+  act(() => root.render(<HarnessInner enabled={false} />));
+  expect(native.appStateListeners.size).toBe(0);
+  expect([...native.listeners.values()].every(group => group.size === 0)).toBe(true);
+  native.keyboard.state.value = 1;
+  native.keyboard.height.value = 300;
+  expect(result.value).toBe(0);
+  native.keyboard.state.value = 2;
+  native.shown = true;
+  native.metrics = frame(310);
+  act(() => root.render(<HarnessInner />));
+  expect(result.value).toBe(310);
+  expect(native.appStateListeners.size).toBe(1);
 });

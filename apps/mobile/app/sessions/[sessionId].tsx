@@ -1412,7 +1412,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const adaptiveWindow = useAdaptiveWindow();
   const windowDimensions = useAdaptiveWindowDimensions();
   const insets = adaptiveWindow.insets;
-  const keyboardState = useMobileKeyboardState();
+  const pluginScreenFocused = useIsFocused();
+  const keyboardState = useMobileKeyboardState(pluginScreenFocused);
   const {
     getDevicePresenceEpoch,
     getPresenceAvailability,
@@ -2063,7 +2064,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     && !currentSession.remoteHostId
     && isPluginEngineSwitchSourceAllowed(currentSession.source)
     && currentSession.status !== 'archived';
-  const pluginScreenFocused = useIsFocused();
   const [pluginAppActive, setPluginAppActive] = useState(() => AppState.currentState === 'active');
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (nextState) => {
@@ -14231,7 +14231,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         </View>
 
         {!isSharedTaskAccessRevoked && nativeComposerFrameAvailable && sessionOperationLayout.composerSlot === 'editable' && !shareSelectionActive ? (
-          <DockKeyboardLift active={dockKeyboardFollow} restingBottom={composerDock.restingBottom} keyboardGap={composerDock.keyboardGap}
+          <DockKeyboardLift active={dockKeyboardFollow && pluginScreenFocused} restingBottom={composerDock.restingBottom} keyboardGap={composerDock.keyboardGap}
             pointerEvents="none" style={StyleSheet.absoluteFill}>
             <SessionHeaderNativeBlur
               edge="bottom"
@@ -14254,7 +14254,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         >
         {!isSharedTaskAccessRevoked && (
               <DockKeyboardLift
-          active={dockKeyboardFollow}
+          active={dockKeyboardFollow && pluginScreenFocused}
           restingBottom={pendingInteractionDock ? 0 : composerDock.restingBottom}
           keyboardGap={pendingInteractionDock ? 0 : composerDock.keyboardGap}
           pointerEvents="box-none"
@@ -14960,7 +14960,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             )}
         </SessionChromeLayer>
         <DockKeyboardViewportSpacer
-          active={dockKeyboardFollow}
+          active={dockKeyboardFollow && pluginScreenFocused}
           restingBottom={pendingInteractionDock ? 0 : composerDock.restingBottom}
           keyboardGap={pendingInteractionDock ? 0 : composerDock.keyboardGap}
         />
