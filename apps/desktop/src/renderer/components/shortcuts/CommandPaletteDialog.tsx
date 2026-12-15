@@ -789,7 +789,6 @@ function CommandPaletteContent({
     const taskMatches: Record<PaletteStatusTab, PaletteEntry[]> = { active: [], archived: [], all: [] };
     if (commandsOnly || projectsOnly) return { statusCounts, taskMatches };
 
-    // A query needs the exact count for every tab, but only the first page of rows.
     for (const entry of sessionEntries) {
       if (!matchesQuery(entry, queryTerms, '')) continue;
       const tab = entry.archived ? 'archived' : 'active';
