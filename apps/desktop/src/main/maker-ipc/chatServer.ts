@@ -173,6 +173,7 @@ const PROFILE_REFRESH_MS = 300_000;
 const SNAPSHOT_REUSE_MS = 30_000;
 const SUMMARY_REUSE_MS = 60_000;
 const SUMMARY_CONCURRENCY = 8;
+const DETACHED_ROOM_WRITE_CONCURRENCY = 4;
 export const REACTION_REVISION_MESSAGE_LIMIT = 500;
 let reactionRevisionSequence = 0;
 export function isRetiredGroupWelcomeInput(item: { clientId: string; retrySourceClientId?: string; persistedContent: string }): boolean {
@@ -741,8 +742,28 @@ function createChatServer(
     return wasFollowed;
   }
   const pendingRoomLists = new Set<Set<string>>();
+  const listedCleanups = new Map<string, { actor: string; reason: 'left' | 'dissolved' }>();
+  const cleanupWrites = Array.from({ length: DETACHED_ROOM_WRITE_CONCURRENCY }, () => Promise.resolve());
+  function runCleanupWrite(valid: () => boolean, write: () => Promise<void> | undefined): Promise<void> {
+    const previous = cleanupWrites.shift()!;
+    const done = previous.then(() => valid() ? write() : undefined).catch(() => undefined);
+    cleanupWrites.push(done);
+    return done;
+  }
+  function cleanListedRoom(roomId: string, reason: 'left' | 'dissolved') {
+    if (!canWriteRoom(roomId)) return;
+    const existing = listedCleanups.get(roomId);
+    if (existing?.actor === selfId && existing.reason === reason) return;
+    const ticket = { actor: selfId, reason };
+    listedCleanups.set(roomId, ticket);
+    const currentCleanup = () => listedCleanups.get(roomId) === ticket;
+    void cleanupDetachedRoom(roomId, reason, currentCleanup).finally(() => {
+      if (currentCleanup()) listedCleanups.delete(roomId);
+    }).catch(() => undefined);
+  }
   let reconcileInFlight: Promise<void> | null = null;
   function noteRoomTouched(roomId: string) {
+    listedCleanups.delete(roomId);
     for (const touched of pendingRoomLists) touched.add(roomId);
   }
   function stopFollowingInactiveRoom(roomId: string, dissolved = false) {
@@ -778,7 +799,7 @@ function createChatServer(
     }
     await executionCore.abortRoomRuns(roomId).catch(() => undefined);
     if (!canCleanup()) return;
-    await history()?.clear(roomId).catch(() => undefined);
+    await runCleanupWrite(canCleanup, () => history()?.clear(roomId, canCleanup));
     if (!canCleanup()) return;
     if (selfId) {
       try { workspaces().remove?.(roomId); } catch {}
@@ -795,7 +816,7 @@ function createChatServer(
       if (!canCleanup()) return;
       try { executionPorts.taskCardStore().removeRoom?.(roomId); } catch {}
     }
-    if (canCleanup()) await deps.archiveGroupLanes?.(roomId, canCleanup).catch(() => undefined);
+    if (canCleanup()) await runCleanupWrite(canCleanup, () => deps.archiveGroupLanes?.(roomId, canCleanup));
   }
   async function collectLocalCloudRoomIds(): Promise<Set<string>> {
     const candidates = new Set<string>();
@@ -3839,7 +3860,10 @@ function createChatServer(
           const page = await readChatRooms(backgroundApi, after);
           for (const room of page) {
             if (room.dissolved_at) dissolvedRoomIds.add(room.id);
-            else if (room.state === 'joined') allJoinedRoomIds.add(room.id);
+            else if (room.state === 'joined') {
+              allJoinedRoomIds.add(room.id);
+              if (listedCleanups.has(room.id) && current() && canWriteRoom(room.id)) listedCleanups.delete(room.id);
+            }
           }
           const joined = page.filter(r => r.state === 'joined' && isGroupRoom(r) && !personalList.hidden(r.id));
           const active: typeof joined = [];
@@ -3865,9 +3889,9 @@ function createChatServer(
           for (const roomId of candidates) {
             if (allJoinedRoomIds.has(roomId) || !untouched(roomId)) continue;
             if (dissolvedRoomIds.has(roomId)) {
-              void cleanupDetachedRoom(roomId, 'dissolved', () => untouched(roomId));
+              cleanListedRoom(roomId, 'dissolved');
             } else if (!personalList.hidden(roomId)) {
-              void cleanupDetachedRoom(roomId, 'left', () => untouched(roomId));
+              cleanListedRoom(roomId, 'left');
             }
           }
         }

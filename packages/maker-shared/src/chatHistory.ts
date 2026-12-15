@@ -35,6 +35,7 @@ export interface ChatHistoryWriteDelta {
 }
 export interface ChatHistoryStore {
   read: (room: string) => Promise<ChatHistoryState | undefined>;
+  prepareClear?: (room: string) => Promise<boolean>;
   write: (room: string, state: ChatHistoryState | null, delta?: ChatHistoryWriteDelta) => Promise<void>;
 }
 export interface ChatHistoryChange {
@@ -109,7 +110,7 @@ export function createChatHistory(input: {
     await input.store.write(room, state, delta);
     pendingDeltas.delete(room);
   }
-  function serial<T>(room: string, run: () => Promise<T>): Promise<T> {
+  function serial<T>(room: string, run: () => Promise<T>, retryConflicts = true): Promise<T> {
     const pending = (chains.get(room) ?? Promise.resolve()).catch(() => undefined).then(async () => {
       assertCurrent();
       for (let attempt = 0; ; attempt++) {
@@ -129,7 +130,7 @@ export function createChatHistory(input: {
         catch (error) {
           unsaved.delete(room); pendingDeltas.delete(room); afterCommit.delete(room);
           states.delete(room); checked.delete(room); metadataConnection.delete(room);
-          if (errorCode(error) === 'CHAT_CACHE_CONFLICT' && attempt < 2) continue;
+          if (retryConflicts && errorCode(error) === 'CHAT_CACHE_CONFLICT' && attempt < 2) continue;
           if (ROOM_LOST.includes(errorCode(error))) {
             assertCurrent();
             try { await input.store.write(room, null); }
@@ -790,7 +791,15 @@ export function createChatHistory(input: {
       state.snapshot.messages = state.snapshot.messages.map(m => state.messages[m.id] ?? m);
       await save(room, state);
     }),
-    clear: (room: string) => serial(room, () => remove(room)),
+    clear: (room: string, canClear?: () => boolean) => serial(room, async () => {
+      if (canClear && !canClear()) return;
+      if (canClear && !states.has(room) && input.store.prepareClear) {
+        const exists = await input.store.prepareClear(room);
+        assertCurrent();
+        if (!exists || !canClear()) return;
+      }
+      await remove(room);
+    }, !canClear),
   };
 }
 export type ChatHistory = ReturnType<typeof createChatHistory>;
