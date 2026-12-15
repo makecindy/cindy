@@ -573,8 +573,6 @@ export default function RemoteTerminalScreen() {
         bufferRef.current.setCols(resizedWhileOpening ? currentGeometry.cols : opened.cols);
         if (ownsViewport) {
           tabletViewportOwner.current.readyAttempt = attempt;
-          // The open request already includes its measured size. Replace any
-          // queued resize with the latest layout only if it changed in flight.
           if (resizeTimerRef.current !== null) clearTimeout(resizeTimerRef.current);
           resizeTimerRef.current = null;
         }
