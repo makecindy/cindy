@@ -91,6 +91,7 @@ export function useRemoteMobileFavorites(scope: string, visible: boolean) {
   const current = useRef(binding);
   current.current = binding;
   const seq = useRef(0);
+  const snapshotOwner = useRef(0);
   const [state, setState] = useState<{
     binding: string;
     items: RemoteModelFavorite[];
@@ -110,6 +111,7 @@ export function useRemoteMobileFavorites(scope: string, visible: boolean) {
       if (valid() && seq.current === request) {
         lastFavorites.set(cacheKey, items);
         setState({ binding, items });
+        snapshotOwner.current = request;
         setErrorState(null);
       }
     } catch (error) {
@@ -139,7 +141,7 @@ export function useRemoteMobileFavorites(scope: string, visible: boolean) {
       off();
       stop();
       app.remove();
-      ++seq.current;
+      snapshotOwner.current = ++seq.current;
     };
   }, [binding, deviceId, invoke, subscribe, unsubscribe, unavailable]);
   const cached = deviceId ? lastFavorites.get(cacheKey) : undefined;
@@ -156,6 +158,7 @@ export function useRemoteMobileFavorites(scope: string, visible: boolean) {
       if (!deviceId || !valid() || !loaded || status !== "online")
         throw new Error("Favorites not ready");
       const saveSeq = ++seq.current;
+      snapshotOwner.current = saveSeq;
       try {
         const applied = await invoke(deviceId, MODEL_FAVORITES_APPLY, [mutation]);
         if (!valid()) throw new Error("Device changed");
@@ -165,7 +168,7 @@ export function useRemoteMobileFavorites(scope: string, visible: boolean) {
         } catch {
           parsed = null;
         }
-        if (parsed !== null && seq.current === saveSeq) {
+        if (parsed !== null && snapshotOwner.current === saveSeq) {
           lastFavorites.set(cacheKey, parsed);
           setState({ binding, items: parsed });
           setErrorState(null);
