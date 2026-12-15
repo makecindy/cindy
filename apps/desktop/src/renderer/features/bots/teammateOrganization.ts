@@ -36,8 +36,8 @@ export type TeammateOrganizationAction =
   | { type: 'delete'; id: string }
   | { type: 'toggle'; id: string }
   | { type: 'reveal'; id: string }
-  | { type: 'move-buddy'; key: string; folderId: string | null }
-  | { type: 'pin'; key: string; pinned: boolean; legacy: readonly string[] }
+  | { type: 'move-buddy'; key: string; folderId: string | null; mergedCindyMembers?: readonly string[] }
+  | { type: 'pin'; key: string; pinned: boolean; legacy: readonly string[]; mergedCindyMembers?: readonly string[] }
   | { type: 'reorder'; key: string; adjacent: string; legacy: readonly string[]; visiblePins?: readonly string[] };
 
 type OrganizationBuddy = { id: string; deviceId?: string; templateId?: string };

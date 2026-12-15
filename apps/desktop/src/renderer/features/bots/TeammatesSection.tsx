@@ -1104,14 +1104,26 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
   };
   const organizationMenuItems = (key: string, name: string) => {
     const folderId = organization.membership[key];
+    const mergedCindyMembers = showCindy && key === mergedCindyKey && key !== LEGACY_CINDY_ORGANIZATION_KEY
+      ? cindyOptions.map(option => option.key) : undefined;
     const shownPins = pinnedChats.filter(entry => entry.kind !== 'group').map(organizationKey);
     const position = shownPins.indexOf(key);
     return (
       <>
-        <DropdownMenuItem onSelect={() => applyOrganization({ type: 'pin', key, pinned: position < 0, legacy: legacyPins }, key, folderId)}>
+        <DropdownMenuItem onSelect={() => {
+          const owner = menuOwnerRef.current;
+          if (!owner || !isDataOwnerGenerationCurrent(owner)) return;
+          applyOrganization({ type: 'pin', key, pinned: position < 0, legacy: legacyPins, mergedCindyMembers },
+            mergedCindyMembers ? LEGACY_CINDY_ORGANIZATION_KEY : key, folderId);
+        }}>
           <Pin size={14} className="mr-2" />{t(position < 0 ? 'bots.list.pin' : 'bots.list.unpin')}
         </DropdownMenuItem>
-        {hasFolders && <DropdownMenuItem onSelect={() => openFolderDialog({ kind: 'move-buddy', key, name }, menuOriginRef.current)}>
+        {hasFolders && <DropdownMenuItem onSelect={() => {
+          const owner = menuOwnerRef.current;
+          if (owner && isDataOwnerGenerationCurrent(owner)) {
+            openFolderDialog({ kind: 'move-buddy', key, name, mergedCindyMembers }, menuOriginRef.current);
+          }
+        }}>
           <Folder size={14} className="mr-2" />{t('bots.folders.moveBuddy')}
         </DropdownMenuItem>}
         {position >= 0 && folderId && <DropdownMenuItem onSelect={() => {
@@ -1585,13 +1597,16 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
       {folderDialog && resolvedFolderRequest && isDataOwnerGenerationCurrent(folderDialog.owner) && (
         <TeammateFolderDialog request={resolvedFolderRequest} organization={organization}
           close={() => setFolderDialog(null)}
-          submit={action => updateOrganization(action, folderDialog.owner, observedLegacyCindyKeys)}
+          submit={action => {
+            if (action.type === 'move-buddy' && action.mergedCindyMembers?.some(key => !observedLegacyCindyKeys.includes(key))) return false;
+            return updateOrganization(action, folderDialog.owner, observedLegacyCindyKeys);
+          }}
           restoreFocus={move => {
             if (!isDataOwnerGenerationCurrent(folderDialog.owner)) return;
             if (folderDialog.origin?.isConnected && !folderDialog.origin.closest(HIDDEN_ORGANIZATION_TARGET)) {
               folderDialog.origin.focus();
             } else if (move?.type === 'move-buddy') {
-              focusOrganization(resolveBuddyKey(move.key), move.folderId ?? undefined);
+              focusOrganization(move.mergedCindyMembers ? LEGACY_CINDY_ORGANIZATION_KEY : resolveBuddyKey(move.key), move.folderId ?? undefined);
             } else if (move?.type === 'move-folder') {
               focusOrganization(undefined, move.parentId ?? undefined, move.id);
             } else {

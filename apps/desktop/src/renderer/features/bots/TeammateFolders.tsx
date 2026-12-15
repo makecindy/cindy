@@ -13,7 +13,7 @@ import { teammateCanMoveFolder, teammateFolderPath, type TeammateFolder, type Te
 export type TeammateFolderDialogRequest =
   | { kind: 'create'; parentId: string | null }
   | { kind: 'rename' | 'move-folder' | 'delete'; folder: TeammateFolder }
-  | { kind: 'move-buddy'; key: string; name: string };
+  | { kind: 'move-buddy'; key: string; name: string; mergedCindyMembers?: readonly string[] };
 
 type MoveAction = Extract<TeammateOrganizationAction, { type: 'move-buddy' | 'move-folder' }>;
 
@@ -59,7 +59,7 @@ export function TeammateFolderDialog({ request, organization, submit, close, res
       case 'rename': action = { type: 'rename', id: request.folder.id, name }; break;
       case 'delete': action = { type: 'delete', id: request.folder.id }; break;
       case 'move-folder': action = { type: 'move-folder', id: request.folder.id, parentId: target }; break;
-      case 'move-buddy': action = { type: 'move-buddy', key: request.key, folderId: target }; break;
+      case 'move-buddy': action = { type: 'move-buddy', key: request.key, folderId: target, mergedCindyMembers: request.mergedCindyMembers }; break;
     }
     if (!submit(action)) { setError(true); return; }
     if (action.type === 'move-buddy' || action.type === 'move-folder') completedMove.current = action;

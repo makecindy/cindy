@@ -378,6 +378,57 @@ describe('one Cindy entry across devices', () => {
     expect(pinned()).toBeNull();
   });
 
+  it.each(['pin', 'unpin', 'move'] as const)('keeps explicit merged Cindy %s after hiding its original device', async operation => {
+    const storageKey = 'sidebar.teammateOrganization.v1.owner.fixture-owner';
+    const original = '["peer","cindy-default"]';
+    const aggregate = '["cindy"]';
+    const folders = [{ id: 'work', name: 'Work', parentId: null, collapsed: false },
+      { id: 'personal', name: 'Personal', parentId: null, collapsed: false }];
+    mocks.remoteBots = [remote('peer', 'Peer', { name: 'Peer Cindy' })];
+    mocks.params = { botId: 'cindy-default', deviceId: 'peer' };
+    const originalPins = operation === 'pin' ? [] : [original];
+    localStorage.setItem(storageKey, JSON.stringify({ folders, membership: { [original]: 'work' }, pins: originalPins, legacyUnpinned: [] }));
+    const view = await renderSidebar();
+    mocks.profiles = [bot({ id: 'cindy-default', name: 'Local Cindy' })];
+    view.rerender(<TeammatesSection />);
+    const merged = () => screen.getByTestId('cindy-device-row').querySelector('button')!;
+    expect(merged().closest('[data-teammate-organization-key]')?.getAttribute('data-teammate-organization-key')).toBe(original);
+    fireEvent.contextMenu(merged());
+    if (operation === 'move') {
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.folders.moveBuddy' }));
+      fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Enter' });
+      fireEvent.click(await screen.findByRole('option', { name: 'Personal' }));
+      fireEvent.click(screen.getByRole('button', { name: 'bots.folders.save' }));
+    } else {
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.' + operation }));
+    }
+    fireEvent.contextMenu(merged());
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.hide' }));
+    const row = screen.getByText('Local Cindy').closest('[data-teammate-organization-key]');
+    expect.soft(row?.getAttribute('data-teammate-organization-key')).toBe(aggregate);
+    expect.soft(Boolean(row?.closest('[aria-label="bots.folders.pinned"]'))).toBe(operation !== 'unpin');
+    const stored = JSON.parse(localStorage.getItem(storageKey)!);
+    expect.soft(stored.membership).toEqual({ [original]: 'work', [aggregate]: operation === 'move' ? 'personal' : 'work' });
+    expect.soft(stored.pins.filter((key: string) => key === original)).toEqual(originalPins);
+    expect.soft(stored.legacyUnpinned).toEqual(operation === 'unpin' ? [aggregate] : []);
+    expect.soft(stored.aggregateCindyMemberKeys).toEqual(['["peer","cindy-default"]', '[null,"cindy-default"]']);
+
+    mocks.remoteBots = [...mocks.remoteBots, remote('new-peer', 'New Peer', { name: 'New Cindy' })];
+    view.rerender(<TeammatesSection />);
+    expect(screen.getByText('New Cindy').closest('[data-teammate-organization-key]')?.getAttribute('data-teammate-organization-key'))
+      .toBe('["new-peer","cindy-default"]');
+    fireEvent.click(screen.getByRole('button', { name: 'bots.list.showHidden' }));
+    fireEvent.click(screen.getByRole('button', { name: 'bots.list.unhideNamed:{"name":"Peer Cindy"}' }));
+    expect(merged().closest('[data-teammate-organization-key]')?.getAttribute('data-teammate-organization-key')).toBe(aggregate);
+    const saved = localStorage.getItem(storageKey);
+    mocks.dataOwnerId = 'other-owner';
+    act(() => setDataOwnerGeneration('other-owner'));
+    view.rerender(<TeammatesSection />);
+    expect(screen.queryByRole('region', { name: 'bots.folders.pinned' })).toBeNull();
+    expect(localStorage.getItem('sidebar.teammateOrganization.v1.owner.other-owner')).toBeNull();
+    expect(localStorage.getItem(storageKey)).toBe(saved);
+  });
+
   it.each([true, false])('keeps the original aggregate preferences when a legacy Cindy leaves the roster (pinned: %s)', async pinned => {
     const key = 'sidebar.teammateOrganization.v1.owner.fixture-owner';
     const aggregate = '["cindy"]';
